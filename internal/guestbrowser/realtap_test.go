@@ -57,13 +57,29 @@ func TestRealChromeMapsAPointOnThePictureOntoThePage(t *testing.T) {
 	input := dial(t, addrs["input"])
 
 	// THE INPUT'S VIEW IS READ AWAY, so its frames never fill the socket and hold the
-	// engine's write to it past its bound; the read ends when the test closes it.
-	drained := make(chan error, 1)
+	// engine's write to it past its bound; the read ends when the test closes it. Its
+	// end is said by closing drained, which every case may see, and kept in drainErr.
+	drained := make(chan struct{})
+
+	var drainErr error
 
 	go func() {
-		_, err := io.Copy(io.Discard, input)
-		drained <- err
+		defer close(drained)
+
+		_, drainErr = io.Copy(io.Discard, input)
 	}()
+
+	// open fails a case whose input's view has ended, the engine's clean close (nil) or
+	// anything else.
+	open := func(t *testing.T, when string) {
+		t.Helper()
+
+		select {
+		case <-drained:
+			t.Fatalf("the input's view ended %s: %v (nil is the engine's own close)", when, drainErr)
+		default:
+		}
+	}
 
 	for _, setup := range []struct {
 		name  string
@@ -82,11 +98,7 @@ func TestRealChromeMapsAPointOnThePictureOntoThePage(t *testing.T) {
 		}},
 	} {
 		t.Run(setup.name, func(t *testing.T) {
-			select {
-			case err := <-drained:
-				t.Fatalf("the input's view ended before its taps: %v", err)
-			default:
-			}
+			open(t, "before this case's taps")
 
 			setup.apply()
 
@@ -143,16 +155,22 @@ func TestRealChromeMapsAPointOnThePictureOntoThePage(t *testing.T) {
 						withScroll[1], seen[0], seen[1])
 				}
 			}
+
+			open(t, "during this case's taps")
 		})
 	}
 
-	// THE INPUT'S VIEW ENDED ONLY BY ITS CLOSE here, never by the engine.
+	// THE INPUT'S VIEW ENDED ONLY BY ITS CLOSE here, never by the engine: a local close
+	// of a TCP connection ends its read with net.ErrClosed, and the engine's clean close
+	// with nil.
 	if err := input.Close(); err != nil {
 		t.Errorf("closing the input's view: %v", err)
 	}
 
-	if err := <-drained; err != nil && !errors.Is(err, net.ErrClosed) {
-		t.Errorf("the input's view ended other than by its close: %v", err)
+	<-drained
+
+	if !errors.Is(drainErr, net.ErrClosed) {
+		t.Errorf("the input's view ended other than by its close: %v (nil is the engine's own close)", drainErr)
 	}
 }
 

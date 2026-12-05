@@ -343,7 +343,7 @@ export class LiveView {
       opt.selected = p.watched === true;
       select.append(opt);
     }
-    this.root.classList.toggle("tabs", pages.length > 1);
+    this.root.classList.toggle("tabs", readable > 1);
   }
 
   // onFocus is the page's word on which field it has in focus. A field is mirrored only

@@ -355,11 +355,13 @@ test("a tap on a field the page has already named makes no field of the tap's ow
 test("a field nobody is typing into is made anew for a text area, in its place", () => {
   const { view, field } = tapped();
   const wrap = field.parentNode;
+  wrap.append(new El("span"));
   field.blur();
   view.showMirror(mirrorFor({ tag: "textarea" }));
   assert.notEqual(view.field, field, "an input not focused does not take a text area's role");
   assert.equal(view.field.tagName, "TEXTAREA");
-  assert.equal(view.field.parentNode, wrap, "the new field is where the old one was");
+  assert.equal(wrap.children.length, 2, "the old field goes as the new one comes");
+  assert.equal(wrap.children[0], view.field, "the new field is where the old one was, before what follows it");
   assert.equal(field.parentNode, null);
 });
 
