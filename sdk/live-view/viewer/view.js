@@ -21,6 +21,7 @@ import {
   autocompleteFor,
   enterTypesNewLine,
   fieldTypeFor,
+  keepsComposition,
   keepsField,
   Mirror,
   SENTINEL,
@@ -160,9 +161,12 @@ export class LiveView {
       this.opened = true;
       this.say("Waiting for the page…");
       this.emit("connected", {});
+      this.display.visible(!document.hidden, clock());
       this.display.connected(clock());
       this.checkDisplay();
     });
+    // A VIEW IN THE BACKGROUND is not drawn: its first-display wait pauses until it shows.
+    document.addEventListener("visibilitychange", () => this.display.visible(!document.hidden, clock()));
     ws.addEventListener("message", (ev) => this.onMessage(ev.data));
     ws.addEventListener("close", (ev) => this.end(ev.code));
     this.listen();
@@ -265,7 +269,15 @@ export class LiveView {
       return;
     }
     this.drawing = true;
-    createImageBitmap(new Blob([screen.jpeg], { type: "image/jpeg" }))
+    // A DECODER THAT THROWS AT ONCE (a WebView without createImageBitmap) fails this frame
+    // as a decode does, so drawing ends.
+    let decoded;
+    try {
+      decoded = createImageBitmap(new Blob([screen.jpeg], { type: "image/jpeg" }));
+    } catch (err) {
+      decoded = Promise.reject(err);
+    }
+    decoded
       .then((bitmap) => {
         if (this.canvas.width !== bitmap.width || this.canvas.height !== bitmap.height) {
           this.canvas.width = bitmap.width;
@@ -275,7 +287,6 @@ export class LiveView {
         this.ctx.drawImage(bitmap, 0, 0);
         bitmap.close();
         this.display.drawn();
-        clearTimeout(this.displayTimer);
         if (this.meta && !sameDoc(this.meta, screen.meta)) {
           this.endMirror();
           this.dropGestures();
@@ -313,8 +324,11 @@ export class LiveView {
     const select = this.pagesSelect;
     select.replaceChildren();
     const pages = v && Array.isArray(v.pages) ? v.pages.slice(0, MAX_PAGE_ENTRIES) : [];
-    // A VIEW OF NO PAGE waits for the next as it always did: its first-display wait pauses.
-    this.display.pages(pages.length, clock());
+    // A VIEW OF NO PAGE waits for the next as it always did: its first-display wait
+    // pauses. A list that could not be read says nothing of whether there is a page.
+    if (v && Array.isArray(v.pages)) {
+      this.display.pages(pages.filter((p) => p && typeof p.id === "string").length, clock());
+    }
     for (const p of pages) {
       if (!p || typeof p.id !== "string") {
         continue;
@@ -377,8 +391,9 @@ export class LiveView {
     // role in place. Unmeasured on a phone yet: whether Enter and a multi-line paste reach the
     // page from an input in a text area's role on every keyboard is #1330's run to say.
     const focused = !!this.field && document.activeElement === this.field;
-    const takesRole = focused && this.field.dataset.element !== want.element;
     if (this.field && keepsField(this.field.dataset.element, focused, want.element)) {
+      const keeps = keepsComposition(this.field.dataset.provisional === "1", focused,
+        this.field.dataset.element, want.element);
       // CHANGED IN PLACE, so a field a person is typing into keeps the keyboard (a field
       // made anew outside the person's gesture would not raise it on a phone); a change
       // of kind starts it empty, so a composition begun for one field is never sent to
@@ -388,9 +403,9 @@ export class LiveView {
       // already being dropped stays as it is (clearField carries it), never begun again.
       // DROPPED BEFORE THE FIELD IS RESHAPED: a browser may end the composition as the
       // field's type changes, and its end must find it dropped.
-      // THE TAP'S OWN FIELD TAKING ITS ROLE keeps what the person is composing in it: it is the
-      // field they began on, not another.
-      if (changed && !takesRole) {
+      // THE TAP'S OWN FIELD TAKING ITS ROLE keeps what the person is composing in it
+      // (keepsComposition): it is the field they began on, not another.
+      if (changed && !keeps) {
         if (this.mirror.composing) {
           this.mirror.discard();
         }
@@ -398,6 +413,8 @@ export class LiveView {
       }
       this.shape(this.field, want);
       this.field.dataset.kind = kindOf(want);
+      // THE PAGE HAS NAMED THE FIELD: it is no longer the tap's own.
+      delete this.field.dataset.provisional;
     } else {
       this.makeField(want);
     }
@@ -632,7 +649,12 @@ export class LiveView {
     const current = this.focus && sameDoc(this.focusDoc, this.meta) ? this.focus : null;
     this.arm.tap(this.meta, clock(), kindOf(current));
     const want = current || mirrorFor({ tag: "input", type: "text" });
+    const made = !this.field;
     const field = this.field || this.makeField(want);
+    // THE TAP'S OWN FIELD, made for no field the page has named yet.
+    if (made && !current) {
+      field.dataset.provisional = "1";
+    }
     // SHOWN BEFORE IT IS FOCUSED: a hidden field takes no focus, and the page's word on
     // which field it focused comes only after the tap that must raise the keyboard.
     if (!current) {

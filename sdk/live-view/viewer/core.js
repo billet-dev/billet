@@ -601,17 +601,22 @@ export function kindOf(want) {
   return want ? `${want.element}:${want.type}:${want.autocomplete}` : "";
 }
 
-// DISPLAY_WAIT is how long a view that connected may show no picture of a page there is
-// before it ends as no-picture, in milliseconds (#1332): a decode that fails on every frame,
-// or an engine that sends none, would otherwise leave its embedder told it connected and never
-// that it ended. Two of the engine's attempts to start its screencast, each bounded at ten
-// seconds, and the wait between them fit within it.
+// DISPLAY_WAIT is how long a view that connected may show no picture of a page there
+// is before it ends as no-picture, in milliseconds (#1332): a decode that fails on every
+// frame, or an engine that sends none, would otherwise leave its embedder told it
+// connected and never that it ended. It holds the engine's worst start of its screencast:
+// two attempts, each up to three calls bounded at ten seconds, and the second's
+// one-second wait.
 export const DISPLAY_WAIT = 60000;
 
-// Display is whether a view has shown the page since it connected: its wait runs only while
-// the browser has a page (a view whose pages were all closed waits for the next as it always
-// did), starting again when one comes, and drawn ends it for good. Each method takes the time,
-// so a test steers the clock.
+// DECODE_GRACE is how long, once, a frame being decoded as the wait ends is given.
+export const DECODE_GRACE = 1000;
+
+// Display is whether a view has shown the page since it connected. Its wait runs only
+// while the browser has a page and the view's own page is visible (a view whose pages
+// were all closed waits for the next as it always did, and one in the background is not
+// drawn), starting again when both hold; drawn ends it for good. Each method takes the
+// time, so a test steers the clock.
 export class Display {
   constructor(wait = DISPLAY_WAIT) {
     this.wait = wait;
@@ -619,26 +624,43 @@ export class Display {
     this.shown = false;
     this.open = false;
     this.paged = true;
+    this.seen = true;
+    this.graced = false;
   }
 
   connected(now) {
     this.open = true;
-    if (!this.shown && this.paged) {
-      this.since = now;
+    this.restart(now);
+  }
+
+  // pages is the count of pages a list names, at now: none pauses the wait, and the
+  // first after none starts it again.
+  pages(count, now) {
+    const was = this.paged;
+    this.paged = count > 0;
+    if (!this.paged) {
+      this.since = null;
+    } else if (!was) {
+      this.restart(now);
     }
   }
 
-  // pages is the page list's count at now: none pauses the wait, and the first after none
-  // starts it again.
-  pages(count, now) {
-    if (count === 0) {
-      this.paged = false;
+  // visible is whether the view's own page is shown, at now: hidden pauses the wait, and
+  // shown again starts it again.
+  visible(shown, now) {
+    const was = this.seen;
+    this.seen = shown;
+    if (!shown) {
       this.since = null;
-    } else if (!this.paged) {
-      this.paged = true;
-      if (this.open && !this.shown) {
-        this.since = now;
-      }
+    } else if (!was) {
+      this.restart(now);
+    }
+  }
+
+  restart(now) {
+    if (this.open && !this.shown && this.paged && this.seen) {
+      this.since = now;
+      this.graced = false;
     }
   }
 
@@ -646,9 +668,10 @@ export class Display {
     this.shown = true;
   }
 
-  // check says at now what the view does: "done" once a picture was shown, "end" once its wait
-  // has passed with none shown and none being decoded, and "wait" otherwise; and, waiting, in
-  // how many milliseconds to ask again.
+  // check says at now what the view does: "done" once a picture was shown, "end" once
+  // its wait has passed with none shown, and "wait" otherwise, with in how many
+  // milliseconds to ask again. A frame being decoded as the wait ends is given
+  // DECODE_GRACE once, never again: a decode that never settles ends the view all the same.
   check(now, decoding) {
     if (this.shown) {
       return { step: "done", after: 0 };
@@ -660,8 +683,11 @@ export class Display {
     if (left > 0) {
       return { step: "wait", after: left };
     }
-    // A FRAME BEING DECODED as the wait ends is given its moment.
-    return decoding ? { step: "wait", after: 1000 } : { step: "end", after: 0 };
+    if (decoding && !this.graced) {
+      this.graced = true;
+      return { step: "wait", after: DECODE_GRACE };
+    }
+    return { step: "end", after: 0 };
   }
 }
 
@@ -691,6 +717,15 @@ export function autocompleteFor(tag, want) {
     return "off";
   }
   return want.autocomplete || "off";
+}
+
+// keepsComposition says a composition under way in a kept field goes on into the page's
+// field of want: only in the field a tap made for no field yet named (provisional),
+// focused, taking a text area's role, since it is the field the person began on. A field
+// shaped for another of the page's fields drops it, so what was composed for one field
+// never reaches another.
+export function keepsComposition(provisional, focused, element, want) {
+  return provisional && focused && element === "input" && want === "textarea";
 }
 
 // enterTypesNewLine says Enter in a field of role types a new line into the page's, rather than

@@ -10,11 +10,13 @@ import {
   Mirror,
   OPEN,
   COMMIT_WAIT,
+  DECODE_GRACE,
   DISPLAY_WAIT,
   Display,
   autocompleteFor,
   enterTypesNewLine,
   fieldTypeFor,
+  keepsComposition,
   keepsField,
   SENTINEL,
   decodeFrame,
@@ -439,7 +441,9 @@ test("a view that connected and shows no picture of a page there is within its w
   d.connected(1000);
   assert.deepEqual(d.check(1000 + DISPLAY_WAIT - 1, false), { step: "wait", after: 1 }, "within the wait it waits what is left");
   assert.deepEqual(d.check(1000 + DISPLAY_WAIT, false), { step: "end", after: 0 }, "at the wait it ends");
-  assert.deepEqual(d.check(1000 + DISPLAY_WAIT, true), { step: "wait", after: 1000 }, "a frame being decoded is given its moment");
+  assert.deepEqual(d.check(1000 + DISPLAY_WAIT, true), { step: "wait", after: DECODE_GRACE }, "a frame being decoded is given its moment");
+  assert.deepEqual(d.check(1000 + DISPLAY_WAIT + DECODE_GRACE, true), { step: "end", after: 0 },
+    "once: a decode that never settles ends the view all the same");
 
   const shown = new Display(DISPLAY_WAIT);
   shown.connected(1000);
@@ -473,6 +477,43 @@ test("a view's first-display wait pauses while the browser has no page and start
   listed.connected(1000);
   listed.pages(3, 50000);
   assert.equal(listed.check(1000 + DISPLAY_WAIT, false).step, "end", "a page list naming pages starts no new wait");
+});
+
+test("a view's first-display wait pauses while its own page is hidden and starts again when it shows", () => {
+  const d = new Display(DISPLAY_WAIT);
+  d.visible(false, 0);
+  d.connected(1000);
+  assert.equal(d.check(1000 + DISPLAY_WAIT * 10, false).step, "wait", "a view connected in the background waits");
+  d.visible(true, 900000);
+  assert.deepEqual(d.check(900000 + DISPLAY_WAIT - 1, false), { step: "wait", after: 1 }, "the wait starts when it shows");
+  d.visible(false, 900000 + 10);
+  d.visible(true, 2000000);
+  assert.equal(d.check(2000000 + DISPLAY_WAIT - 1, false).step, "wait", "hidden again, it starts again when it shows");
+  assert.equal(d.check(2000000 + DISPLAY_WAIT, false).step, "end");
+
+  const both = new Display(DISPLAY_WAIT);
+  both.connected(0);
+  both.pages(0, 10);
+  both.visible(false, 20);
+  both.pages(1, 30);
+  assert.equal(both.check(30 + DISPLAY_WAIT, false).step, "wait", "a page listed while hidden starts no wait");
+  both.visible(true, 5000);
+  assert.equal(both.check(5000 + DISPLAY_WAIT, false).step, "end", "it starts once both hold");
+
+  const graced = new Display(DISPLAY_WAIT);
+  graced.connected(0);
+  assert.equal(graced.check(DISPLAY_WAIT, true).step, "wait");
+  graced.pages(0, DISPLAY_WAIT + 1);
+  graced.pages(1, DISPLAY_WAIT + 2);
+  assert.equal(graced.check(2 * DISPLAY_WAIT + 2, true).step, "wait", "a wait started again has its own grace");
+});
+
+test("a composition goes on only in the tap's own field taking a text area's role", () => {
+  assert.equal(keepsComposition(true, true, "input", "textarea"), true);
+  assert.equal(keepsComposition(false, true, "input", "textarea"), false, "a field shaped for another of the page's fields drops it");
+  assert.equal(keepsComposition(true, false, "input", "textarea"), false, "a field nobody is typing into");
+  assert.equal(keepsComposition(true, true, "input", "input"), false, "an input's change of kind drops it");
+  assert.equal(keepsComposition(true, true, "textarea", "textarea"), false);
 });
 
 test("the field a tap focused is kept for a text area, and a field the page names as an input is made as one", () => {
