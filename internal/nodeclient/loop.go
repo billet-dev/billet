@@ -193,6 +193,10 @@ type LoopOptions struct {
 	// is a node that says nothing of its images, as every node but a Firecracker one.
 	ImagesNow   func(ctx context.Context, names []string) ([]string, error)
 	ImagesEvery time.Duration
+	// GainWait is how long a gain waits for nothing handed out to be in flight before the
+	// node takes no more work and registers it once what is in flight ends (#1302, #1544);
+	// DefaultGainWait when zero.
+	GainWait time.Duration
 	// images is what every registration of this process says of its guest images.
 	images *guestImages
 	// MemoryGuard is what this node's memory guard holds its purchases to (#754), and
@@ -434,6 +438,10 @@ func Run(ctx context.Context, c *Client, compute Compute, opts LoopOptions) erro
 
 	if opts.ImagesEvery <= 0 {
 		opts.ImagesEvery = DefaultImagesEvery
+	}
+
+	if opts.GainWait <= 0 {
+		opts.GainWait = DefaultGainWait
 	}
 
 	// STARTED ONCE, AFTER THE FIRST SUCCESSFUL REGISTRATION, and stopped with Run.
@@ -1673,6 +1681,8 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 	var gained, imagesGained, imagesReading atomic.Bool
 	var imagesAt atomic.Int64
 	var imagesReads sync.WaitGroup
+	// gainSince is when a gain first waited to be registered, zero while none waits.
+	var gainSince time.Time
 	imagesCtx, endImages := context.WithCancel(ctx)
 	defer func() {
 		endImages()
@@ -1790,13 +1800,22 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 		// command it was handed has run or runs beside the loop, and serve joins those before it
 		// returns; so a registration now is the same as one after the plane restarted. Not only
 		// at an empty poll: a running control plane tends and sweeps every node every thirty
-		// seconds, inside a poll's fifty, so a node may never see one.
-		if (gained.Load() || imagesGained.Load()) && len(launches.inFlight()) == 0 && !destroys.busy() {
-			held, _ := opts.images.get()
-			log.Info("this node can do more than it registered; registering again",
-				"workspaces", opts.workspaces.get(), "images", held)
+		// seconds, inside a poll's fifty, so a node may never see one. AND AFTER GainWait
+		// WHATEVER IS IN FLIGHT: a node kept busy may never be idle, so it polls for no more
+		// work, and registers once what it holds ends, which serve's return waits for.
+		if gained.Load() || imagesGained.Load() {
+			if gainSince.IsZero() {
+				gainSince = time.Now()
+			}
 
-			return errCapabilityGained
+			idle := len(launches.inFlight()) == 0 && !destroys.busy()
+			if idle || time.Since(gainSince) >= opts.GainWait {
+				held, _ := opts.images.get()
+				log.Info("this node can do more than it registered; registering again once what it holds "+
+					"ends", "workspaces", opts.workspaces.get(), "images", held, "idle", idle)
+
+				return errCapabilityGained
+			}
 		}
 
 		cmd, ok, err := c.PollHolding(ctx, destroys.held())

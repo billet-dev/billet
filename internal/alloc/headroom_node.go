@@ -579,7 +579,8 @@ func (a *Allocator) NodesWaitingForImages(ctx context.Context) ([]ImagesWaited, 
 		for i := range nodes {
 			n := &nodes[i]
 			var lacking []string
-			for _, t := range a.tiers {
+			for label := range a.tiers {
+				t := a.tiers[label]
 				name, verified := t.FirecrackerVerifiedName()
 				if !verified || !t.AcceptsProvider(n.provider) || (t.Node != "" && t.Node != n.name) ||
 					(t.Site != "" && t.Site != n.site) ||

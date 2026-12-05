@@ -127,9 +127,9 @@ func TestStatusNamesNoHostOfAnotherArchitectureWaitingForAnImage(t *testing.T) {
 	verified.Arch, verified.Image = config.ArchX64, "ubuntu-2404-x64@verified"
 
 	elsewhere := tier("elsewhere", 2, 4*config.GiB)
-	elsewhere.Image, elsewhere.Node = "pinned-elsewhere@verified", "a-host-of-its-own"
+	elsewhere.Arch, elsewhere.Image, elsewhere.Node = config.ArchX64, "pinned-elsewhere@verified", "a-host-of-its-own"
 	away := tier("away", 2, 4*config.GiB)
-	away.Image, away.Site = "other-site@verified", "another-site"
+	away.Arch, away.Image, away.Site = config.ArchX64, "other-site@verified", "another-site"
 
 	a := newBareAllocator(t, Limits{MaxVCPU: 64, MaxMemory: 128 * config.GiB},
 		[]config.Tier{verified, elsewhere, away})

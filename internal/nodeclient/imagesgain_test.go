@@ -88,8 +88,10 @@ func newImagesRig(t *testing.T, older bool) *imagesRig {
 			r.refused.Add(1)
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusBadRequest)
-			_ = json.NewEncoder(w).Encode(nodeapi.ErrorResponse{Code: nodeapi.CodeRefused,
-				Message: `json: unknown field "images"`})
+			if err := json.NewEncoder(w).Encode(nodeapi.ErrorResponse{Code: nodeapi.CodeRefused,
+				Message: `json: unknown field "images"`}); err != nil {
+				t.Errorf("refuse as an older plane: %v", err)
+			}
 
 			return
 		}
@@ -105,7 +107,9 @@ func newImagesRig(t *testing.T, older bool) *imagesRig {
 		var answer map[string]any
 		if err := json.Unmarshal(rec.Body.Bytes(), &answer); err != nil || rec.Code != http.StatusOK {
 			w.WriteHeader(rec.Code)
-			_, _ = w.Write(rec.Body.Bytes())
+			if _, err := w.Write(rec.Body.Bytes()); err != nil {
+				t.Errorf("relay the plane's refusal: %v", err)
+			}
 
 			return
 		}

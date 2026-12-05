@@ -11,6 +11,11 @@ import (
 // announces, and each read is one question of the store per image asked.
 const DefaultImagesEvery = 30 * time.Second
 
+// DefaultGainWait is how long a gain waits for a moment with nothing in flight before the
+// node stops taking work to register it: a minute of placement it is not yet given, against
+// the few seconds its in-flight launches and destroys hold it.
+const DefaultGainWait = time.Minute
+
 // imagesReadBound is the longest one read of a node's guest images may take: a store that
 // has not answered by then could not tell, and is asked again ImagesEvery after.
 const imagesReadBound = 2 * time.Minute

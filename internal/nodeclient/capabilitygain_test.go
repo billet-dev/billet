@@ -13,7 +13,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/junioryono/billet/internal/alloc"
 	"github.com/junioryono/billet/internal/config"
+	"github.com/junioryono/billet/internal/dispatch"
 	"github.com/junioryono/billet/internal/nodeapi"
 	"github.com/junioryono/billet/internal/nodeclient"
 )
@@ -192,4 +194,169 @@ func TestACapabilityIsNotAskedForOnceEverythingItGatesIsPublished(t *testing.T) 
 	if n := asked.Load(); n != 1 {
 		t.Fatalf("the capability was asked for %d times, want once: published with one flag, it gains the other", n)
 	}
+}
+
+// busyCompute holds each launch open for hold, counting how many are open and how many began.
+type busyCompute struct {
+	*fakeCompute
+
+	hold time.Duration
+
+	mu       sync.Mutex
+	inflight int
+	began    int
+}
+
+func (b *busyCompute) Launch(ctx context.Context, lease *alloc.Lease, tier *nodeapi.TierSpec, job dispatch.Job) error {
+	b.mu.Lock()
+	b.inflight++
+	b.began++
+	b.mu.Unlock()
+
+	select {
+	case <-time.After(b.hold):
+	case <-ctx.Done():
+	}
+
+	b.mu.Lock()
+	b.inflight--
+	b.mu.Unlock()
+
+	return b.fakeCompute.Launch(ctx, lease, tier, job)
+}
+
+func (b *busyCompute) counts() (inflight, began int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	return b.inflight, b.began
+}
+
+// A GAIN IS REGISTERED WITHIN A BOUND ON A NODE THAT IS NEVER IDLE (#1302, #1544): work never
+// stops and so no poll comes back empty and no moment has nothing in flight, and the node
+// still says what it gained within GainWait and the end of what it holds, by taking no more
+// work until it has, and goes on taking work after.
+func TestAGainIsRegisteredWithinABoundOnANodeThatIsNeverIdle(t *testing.T) {
+	t.Parallel()
+
+	var (
+		mu   sync.Mutex
+		seen []*nodeapi.WorkspaceCapability
+	)
+
+	p, c := harnessBehind(t, 30*time.Second, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/v1/register" {
+				body, err := io.ReadAll(r.Body)
+				if err != nil {
+					t.Errorf("read a registration: %v", err)
+				}
+
+				var req nodeapi.RegisterRequest
+				if err := json.Unmarshal(body, &req); err != nil {
+					t.Errorf("decode a registration: %v", err)
+				}
+
+				mu.Lock()
+				seen = append(seen, req.Workspaces)
+				mu.Unlock()
+
+				r.Body = io.NopCloser(bytes.NewReader(body))
+			}
+
+			next.ServeHTTP(w, r)
+		})
+	})
+
+	compute := &busyCompute{fakeCompute: &fakeCompute{}, hold: 120 * time.Millisecond}
+
+	var ready atomic.Bool
+
+	ctx, cancel := context.WithCancel(t.Context())
+
+	var work sync.WaitGroup
+
+	done := make(chan error, 1)
+
+	go func() {
+		done <- nodeclient.Run(ctx, c, compute, nodeclient.LoopOptions{
+			VCPU: testNodeVCPU, Memory: testNodeMemory, Provider: config.ProviderDocker,
+			GuestOS: []config.GuestOS{config.GuestLinux}, Deployment: deployment,
+			Log: slog.New(slog.DiscardHandler), Backoff: 20 * time.Millisecond, SweepEvery: 20 * time.Millisecond,
+			LaunchConcurrency: 4, GainWait: 300 * time.Millisecond,
+			Workspaces: &nodeapi.WorkspaceCapability{Store: "ceph:s/p", Builds: true},
+			WorkspacesNow: func(context.Context) *nodeapi.WorkspaceCapability {
+				if !ready.Load() {
+					return &nodeapi.WorkspaceCapability{Store: "ceph:s/p", Builds: true}
+				}
+
+				return &nodeapi.WorkspaceCapability{Store: "ceph:s/p", Runs: true}
+			},
+		})
+	}()
+
+	t.Cleanup(func() {
+		cancel()
+		work.Wait()
+
+		if err := <-done; err != nil && !errors.Is(err, context.Canceled) {
+			t.Errorf("the loop stopped for a reason other than shutdown: %v", err)
+		}
+	})
+
+	waitUntil(t, "the node's registration", func() bool { return len(p.Nodes()) == 1 })
+
+	// WORK THAT NEVER STOPS: a launch every 30 ms, each held 120 ms, so several are always in
+	// flight and every poll carries one.
+	work.Go(func() {
+		for i := 0; ctx.Err() == nil; i++ {
+			work.Go(func() {
+				_ = p.NewRunner().Launch(ctx, testLease(1000+i), dispatch.Job{RequestID: int64(1000 + i)})
+			})
+
+			select {
+			case <-ctx.Done():
+			case <-time.After(30 * time.Millisecond):
+			}
+		}
+	})
+
+	waitUntil(t, "several launches in flight", func() bool {
+		inflight, _ := compute.counts()
+
+		return inflight >= 2
+	})
+
+	registered := func() []*nodeapi.WorkspaceCapability {
+		mu.Lock()
+		defer mu.Unlock()
+
+		return append([]*nodeapi.WorkspaceCapability(nil), seen...)
+	}
+
+	ready.Store(true)
+	gainedAt := time.Now()
+
+	waitUntil(t, "a registration carrying the gain", func() bool {
+		for _, w := range registered() {
+			if w != nil && w.Runs {
+				return true
+			}
+		}
+
+		return false
+	})
+
+	// WITHIN THE BOUND: GainWait, the launches held when it passed, and a sweep's turn.
+	if took := time.Since(gainedAt); took > 5*time.Second {
+		t.Fatalf("the gain was registered %v after it was found, past its bound", took)
+	}
+
+	// AND IT GOES ON TAKING WORK.
+	_, before := compute.counts()
+	waitUntil(t, "more launches after the gain was registered", func() bool {
+		_, began := compute.counts()
+
+		return began >= before+3
+	})
 }
