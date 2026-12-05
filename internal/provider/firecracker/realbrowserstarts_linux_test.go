@@ -90,9 +90,9 @@ func TestRealFirecrackerStartsBrowserSessionsBesideEachOther(t *testing.T) {
 			}
 
 			if !t.Run(fmt.Sprintf("%d %s", n, way), func(t *testing.T) {
-				span := measureRealStarts(t, p, env, snapshot, evidence, n, together, inTurn)
+				restores := measureRealStarts(t, p, env, snapshot, evidence, n, together, inTurn, "")
 				if !together {
-					inTurn = span
+					inTurn = restores
 				}
 			}) {
 				return
@@ -113,11 +113,12 @@ type realStart struct {
 
 // measureRealStarts starts n sessions from the golden, at once or one after another, logs what
 // each took and what the batch made of the host, asserts each started apart from the others, and
-// settles every one. It answers the batch's restore span, from the first restore's beginning to
-// the last's end; inTurn is that of the same number started one after another, which a batch at
-// once must clearly beat.
+// settles every one. It answers the sum of the batch's restores; inTurn is that of the same
+// number started one after another, which a batch at once must clearly beat from its first
+// restore's beginning to its last's end. running is the link of a session meant to run on past
+// the batch, which its settle leaves alone.
 func measureRealStarts(t *testing.T, p *Provider, env realHost, snapshot string, evidence provider.SnapshotEvidence,
-	n int, together bool, inTurn time.Duration,
+	n int, together bool, inTurn time.Duration, running string,
 ) time.Duration {
 	starts := make([]realStart, n)
 
@@ -135,7 +136,12 @@ func measureRealStarts(t *testing.T, p *Provider, env realHost, snapshot string,
 		ctx, cancel := teardownContext(t)
 		defer cancel()
 
-		if err := settleRealSessions(ctx, p, names); err != nil {
+		var keep []string
+		if running != "" {
+			keep = append(keep, running)
+		}
+
+		if err := settleRealSessions(ctx, p, names, keep...); err != nil {
 			t.Errorf("settle the batch: %v", err)
 		}
 	})
@@ -198,13 +204,19 @@ func measureRealStarts(t *testing.T, p *Provider, env realHost, snapshot string,
 	}
 
 	// THE RESTORES' SPAN, from the first's beginning to the last's end: AT ONCE MEANS CLEARLY LESS
-	// than the same number in turn, which a provider running them in turn inside would not be.
-	var first, last time.Time
+	// than the same number's restores took in turn, which a provider running them in turn inside
+	// would not be.
+	var (
+		first, last time.Time
+		restores    time.Duration
+	)
 
 	for _, s := range starts {
 		if s.err != nil {
 			continue
 		}
+
+		restores += s.restore
 
 		if first.IsZero() || s.began.Before(first) {
 			first = s.began
@@ -231,7 +243,7 @@ func measureRealStarts(t *testing.T, p *Provider, env realHost, snapshot string,
 		map[bool]string{false: "one after another", true: "at once"}[together], wall.Round(time.Millisecond),
 		float64(n)/wall.Minutes(), before, after)
 
-	return span
+	return restores
 }
 
 // startRealSession restores s from the golden as a session whose egress is a full workspace's,
@@ -342,6 +354,8 @@ func measureStartsBesideAView(t *testing.T, p *Provider, env realHost, snapshot 
 		t.Fatalf("start the viewed session: %v", viewer.err)
 	}
 
+	// THE COLOUR BY HUE, never written with a # in a data: URL, which would end the page there.
+
 	// A PAGE THAT NEVER STOPS CHANGING, the newest, which the engine casts.
 	stream, err := p.DialBrowser(t.Context(), viewer.name, viewer.session, guestbrowser.CDPPort)
 	if err != nil {
@@ -357,7 +371,7 @@ func measureStartsBesideAView(t *testing.T, p *Provider, env realHost, snapshot 
 	cdp := dialCDP(t, cdpConn)
 	cdp.call(t, "", "Target.createTarget", map[string]any{"url": "data:text/html,<body style=margin:0><canvas id=c " +
 		"width=1280 height=800></canvas><script>const x=document.getElementById('c').getContext('2d');" +
-		"(function f(){x.fillStyle='#'+((Math.random()*0xffffff)|0).toString(16).padStart(6,'0');" +
+		"(function f(){x.fillStyle='hsl('+((Math.random()*360)|0)+',80%,50%)';" +
 		"x.fillRect(0,0,1280,800);requestAnimationFrame(f)})()</script>"}, nil)
 
 	view, err := p.DialBrowser(t.Context(), viewer.name, viewer.session, guestbrowser.ViewPort)
@@ -374,7 +388,7 @@ func measureStartsBesideAView(t *testing.T, p *Provider, env realHost, snapshot 
 		reading.Wait()
 	})
 
-	window := func(what string, during func()) {
+	window := func(what string, least float64, during func()) {
 		frames.reset()
 		began := time.Now()
 		during()
@@ -384,14 +398,20 @@ func measureStartsBesideAView(t *testing.T, p *Provider, env realHost, snapshot 
 			what, count, elapsed.Round(time.Millisecond), float64(count)/elapsed.Seconds(),
 			float64(bytes)/elapsed.Seconds()/(1<<20), longest.Round(time.Millisecond))
 
-		if count == 0 {
-			t.Errorf("the view %s was sent no frame", what)
+		if rate := float64(count) / elapsed.Seconds(); rate < least {
+			t.Errorf("the view %s was sent %.1f frames a second, want at least %.0f: its page did not change", what,
+				rate, least)
 		}
 	}
 
-	window("idle", func() { time.Sleep(10 * time.Second) })
-	window(fmt.Sprintf("while %d sessions started at once beside it", n), func() {
-		measureRealStarts(t, p, env, snapshot, evidence, n, true, 0)
+	res, err := resourcesOf(p.jailFor(viewer.name))
+	if err != nil || res.Workspace == nil {
+		t.Fatalf("the viewed session's record: %v", err)
+	}
+
+	window("idle", 10, func() { time.Sleep(10 * time.Second) })
+	window(fmt.Sprintf("while %d sessions started at once beside it", n), 0, func() {
+		measureRealStarts(t, p, env, snapshot, evidence, n, true, 0, res.Workspace.Link)
 	})
 }
 

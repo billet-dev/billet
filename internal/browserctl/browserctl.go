@@ -393,6 +393,10 @@ type Controller struct {
 	// startsPerHost; under mu.
 	startingOn    map[string]int
 	startsPerHost int
+	// heldBack is the hosts that turned a starting session away at startsPerHost since a slot
+	// of theirs was last freed, and kicked when the controller was last kicked for one; under mu.
+	heldBack map[string]bool
+	kicked   time.Time
 }
 
 // StartsPerHost is how many sessions' starts the controller asks of one host at once (#1132):
@@ -426,6 +430,7 @@ func New(a *alloc.Allocator, wire workspacectl.Wire, cfg *config.BrowsersConfig,
 		Requests: &Requests{alloc: a, cfg: cfg, now: o.now, kick: o.kick, profiles: o.profiles},
 		computes: computes, wire: wire, log: log, every: o.every, deny: o.deny, busy: map[string]bool{},
 		busySessions: map[string]bool{}, startingOn: map[string]int{}, startsPerHost: StartsPerHost,
+		heldBack: map[string]bool{},
 	}, nil
 }
 
@@ -608,6 +613,9 @@ func (c *Controller) work(ctx context.Context, node string, work []sessionAndCom
 func (c *Controller) startSessionWorker(ctx context.Context, node, session, compute string, starting bool) {
 	c.mu.Lock()
 	if c.busySessions[session] || (starting && c.startingOn[node] >= c.startsPerHost) {
+		if !c.busySessions[session] {
+			c.heldBack[node] = true
+		}
 		c.mu.Unlock()
 
 		return
@@ -640,11 +648,17 @@ func (c *Controller) startSessionWorker(ctx context.Context, node, session, comp
 				delete(c.startingOn, node)
 			}
 
-			// A SLOT FREED is taken at once by the next session waiting for its host, not at the
-			// next tick.
-			select {
-			case c.kick <- struct{}{}:
-			default:
+			// A SLOT FREED ON A HOST THAT TURNED A SESSION AWAY is taken at once, not at the next
+			// tick; AT MOST ONCE A SECOND, since a start that ends at once (its host gone) would
+			// otherwise have the controller pass as fast as its ledger answers.
+			if c.heldBack[node] && c.now().Sub(c.kicked) >= time.Second {
+				delete(c.heldBack, node)
+				c.kicked = c.now()
+
+				select {
+				case c.kick <- struct{}{}:
+				default:
+				}
 			}
 		}
 

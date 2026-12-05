@@ -1439,3 +1439,56 @@ func TestAHostIsAskedNoMoreStartsAtOnceThanItRuns(t *testing.T) {
 		t.Fatal("the session left for a later pass was never asked")
 	}
 }
+
+// A WORKER ENDING KICKS THE CONTROLLER ONLY FOR A HOST THAT TURNED A SESSION AWAY, AT MOST ONCE A
+// SECOND (#1132): a start that ends at once would otherwise have it pass without pause.
+func TestAStartsEndKicksOnlyForAHostThatHeldOneBack(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.c.startsPerHost = 1
+
+	kicked := func() bool {
+		select {
+		case <-h.c.kick:
+			return true
+		default:
+			return false
+		}
+	}
+
+	if _, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	kicked() // the start's own kick
+
+	h.pass(t)
+
+	if kicked() {
+		t.Error("a start's end kicked the controller with nothing held back")
+	}
+
+	for range 2 {
+		if _, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID}); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+	}
+
+	kicked()
+	h.pass(t)
+
+	if !kicked() {
+		t.Error("a start's end did not kick the controller for the session its host held back")
+	}
+
+	// A SECOND WITHIN THE SAME SECOND is left to the tick.
+	h.c.mu.Lock()
+	h.c.heldBack[host] = true
+	h.c.mu.Unlock()
+	h.pass(t)
+
+	if kicked() {
+		t.Error("the controller was kicked twice within a second")
+	}
+}

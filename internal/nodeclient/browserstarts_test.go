@@ -371,9 +371,13 @@ func TestAStartIsNotHeldByASweepQueuedBehindATeardown(t *testing.T) {
 		return compute.destroying
 	})
 
+	// A SWEEP COMES DUE AND QUEUES BEHIND THE DESTROY: longer than a poll's window and a sweep's
+	// interval together.
+	time.Sleep(150 * time.Millisecond)
+
 	started := send(t, &commands, p, node, nodeapi.CommandBrowserLaunch, aStart(strings.Repeat("a", 32)))
 
-	// OPEN WHILE THE DESTROY HOLDS THE LINE and the sweeps that come due queue behind it.
+	// OPEN WHILE THE DESTROY HOLDS THE LINE, a sweep queued behind it.
 	waitFor(t, func() bool {
 		open, _ := compute.opened()
 

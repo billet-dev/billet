@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"net"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -235,7 +236,10 @@ func settleRealSession(ctx context.Context, p *Provider, instance string) error 
 // settleRealSessions is settleRealSession for sessions started together: each destroyed and
 // found gone first, and only then the host held to none of their links and rules, since a
 // workspace link left on the host while another of the batch still runs is that one's.
-func settleRealSessions(ctx context.Context, p *Provider, instances []string) error {
+//
+// running names the links of sessions that are meant to run on past these, which the check that
+// no link is left does not count.
+func settleRealSessions(ctx context.Context, p *Provider, instances []string, running ...string) error {
 	var (
 		errs      []error
 		destroyed []string
@@ -259,7 +263,7 @@ func settleRealSessions(ctx context.Context, p *Provider, instances []string) er
 	// NO WORKSPACE LINK STAYS once every one is destroyed: the host was empty of them before the
 	// test, so one now is a session's, which its destroy kept for an owner it could not prove.
 	if len(destroyed) == len(instances) {
-		if link, left, err := leftWorkspaceLink(); err != nil {
+		if link, left, err := leftWorkspaceLink(running...); err != nil {
 			errs = append(errs, err)
 		} else if left {
 			errs = append(errs, fmt.Errorf("the destroyed sessions %v left a workspace link %q on the host", instances,
@@ -377,14 +381,15 @@ func rulesName(ctx context.Context, instance string) (bool, error) {
 }
 
 // leftWorkspaceLink is a workspace veth, or one pending, in this network namespace.
-func leftWorkspaceLink() (string, bool, error) {
+func leftWorkspaceLink(running ...string) (string, bool, error) {
 	links, err := net.Interfaces()
 	if err != nil {
 		return "", false, fmt.Errorf("list this namespace's links: %w", err)
 	}
 
 	for _, l := range links {
-		if strings.HasPrefix(l.Name, workspacenet.LinkPrefix) || strings.HasPrefix(l.Name, workspacenet.PendingPrefix) {
+		if (strings.HasPrefix(l.Name, workspacenet.LinkPrefix) || strings.HasPrefix(l.Name, workspacenet.PendingPrefix)) &&
+			!slices.Contains(running, l.Name) {
 			return l.Name, true, nil
 		}
 	}

@@ -1590,8 +1590,10 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 	// CommandSweep) from ever running beside a session's start (#1132): no restore has ever run
 	// beside the sweep's keeping of workspaces, its sweep of profiles and its reconciliation of
 	// every guest's egress. A start holds it shared while it runs, and a turn takes it whole only
-	// as its own turn runs, so a turn waits for the starts running then and a start for a turn
-	// running then, and NEITHER WAITS ON THE LOOP OR ON A TEARDOWN in the destroys' line ahead.
+	// as its own turn runs, so NEITHER WAITS ON THE LOOP OR ON A TEARDOWN in the destroys' line
+	// ahead: a turn waits for the starts running when it asks (one start's time, 7 to 26
+	// seconds, at most), and the destroys' line behind it with it; a start taken meanwhile holds
+	// its slot and waits for those and the turn's own run.
 	var turnGate sync.RWMutex
 	// DESTROYS RUN BESIDE THE LOOP where launches may overlap (destroyQueue), and on
 	// it where the provider runs one command at a time, as a node always did.
@@ -1950,8 +1952,8 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 		// overlap the other. Released before the report, which may take it.
 		if (cmd.Kind == nodeapi.CommandTend || cmd.Kind == nodeapi.CommandSweep) && destroysBeside && !draining {
 			destroys.after(launches.inFlight(), func() error {
-				// NEVER BESIDE A SESSION'S START (turnGate), taken before custody, which a start's
-				// lost report takes under the gate's shared hold.
+				// NEVER BESIDE A SESSION'S START (turnGate), taken before custody, as the node's own
+				// turn takes them.
 				turnGate.Lock()
 
 				if opts.inLine != nil {
