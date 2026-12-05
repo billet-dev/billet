@@ -387,6 +387,8 @@ func TestAKeysUseTheRecordDoesNotKeepIsLeftOut(t *testing.T) {
 		"a route past its width": {func(u *KeyUse) { u.Route = strings.Repeat("r", keyUseSubjectWidth) },
 			"names a route the audit does not keep"},
 		"a route with a newline": {func(u *KeyUse) { u.Route = "GET /a\n" }, "names a route the audit does not keep"},
+		"a route past ASCII":     {func(u *KeyUse) { u.Route = "GET /caf\u00e9" }, "names a route the audit does not keep"},
+		"a source past ASCII":    {func(u *KeyUse) { u.Source = "203.0.113.\u0661" }, "names a source"},
 		"a key that is no id":    {func(u *KeyUse) { u.KeyID = strings.Repeat("Z", 32) }, "by their ids"},
 		"an application no id":   {func(u *KeyUse) { u.ApplicationID = strings.Repeat("Z", 32) }, "by their ids"},
 		"a source with a space":  {func(u *KeyUse) { u.Source = "203.0.113.7 x" }, "names a source"},
@@ -447,7 +449,8 @@ func TestTheAuditIsPagedByTimeAndID(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	minute := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	// LONG BEFORE ANY RUN, so no record the allocator's real clock stamps falls in a range.
+	minute := time.Date(2020, 3, 1, 12, 0, 0, 0, time.UTC)
 
 	var uses []KeyUse
 
@@ -745,21 +748,27 @@ func TestAnApplicationsShowLeavesTheAuditOut(t *testing.T) {
 }
 
 // THE KINDS SHOW LEAVES OUT ARE THE AUDIT'S OWN, written in three places: Go's list,
-// ListApplicationEvents' NOT IN and the partial index that read is served by, which
-// SQLite takes only where the two read alike. Each is held to the Go list.
+// ListApplicationEvents' NOT IN and the partial index that read is served by, in each
+// engine's migration, which a planner takes only where the two read alike. Each is held
+// to the Go list.
 func TestTheKindsShowLeavesOutAreTheAudits(t *testing.T) {
 	t.Parallel()
 
 	want := slices.Sorted(slices.Values(application.AuditEvents))
 
-	migration, err := os.ReadFile(filepath.Join("..", "state", "migrations", "0124_application_audit.sql"))
-	if err != nil {
-		t.Fatal(err)
+	migration := func(dir string) string {
+		b, err := os.ReadFile(filepath.Join("..", "state", dir, "0124_application_audit.sql"))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return string(b)
 	}
 
 	for where, text := range map[string]string{
-		"ListApplicationEvents": generatedQueryIn(t, "applications.sql.go", "listApplicationEvents"),
-		"the partial index":     string(migration),
+		"ListApplicationEvents":      generatedQueryIn(t, "applications.sql.go", "listApplicationEvents"),
+		"SQLite's partial index":     migration("migrations"),
+		"PostgreSQL's partial index": migration("pgmigrations"),
 	} {
 		_, rest, ok := strings.Cut(text, "kind NOT IN (")
 		list, _, closed := strings.Cut(rest, ")")
@@ -783,20 +792,26 @@ func TestTheKindsShowLeavesOutAreTheAudits(t *testing.T) {
 	}
 }
 
-// THE AUDIT'S READS SEEK THEIR INDEXES, which a plan alone tells from an index that is
-// decoration: show's past every key's use, one application's export, every one's, and
-// the retention's question of whether a quotas' record is its application's latest,
-// inside the writer's transaction.
+// THE AUDIT'S READS SEEK THEIR INDEXES, each step by the constraint that bounds it, which a
+// plan alone tells from an index that is decoration: show's past every key's use, each
+// export from its place (its one lower bound) to its end, the retention's oldest rows and
+// its question of whether a quotas' record is its application's latest, and the embed
+// origins' rate over its minute. None scans a table or sorts in a temporary tree. SQLite's
+// plans alone: PostgreSQL's planner has its own vocabulary, and its suite runs these reads.
 func TestTheAuditsReadsSeekTheirIndexes(t *testing.T) {
 	skipOnPostgres(t, "EXPLAIN QUERY PLAN and the SEARCH/USING INDEX vocabulary are SQLite's")
 
 	a, _ := newBrowserAllocator(t, nil)
 
-	for name, index := range map[string]string{
-		"listApplicationEvents":        "application_events_shown_idx",
-		"listApplicationAuditOf":       "application_events_application_at_idx",
-		"listApplicationAudit":         "application_events_at_idx",
-		"forgetApplicationAuditBefore": "application_events_kind_idx",
+	for name, steps := range map[string][]string{
+		"listApplicationEvents": {"application_events_shown_idx (application_id=?)"},
+		"listApplicationAuditOf": {
+			"application_events_application_at_idx (application_id=? AND at>? AND at<?)"},
+		"listApplicationAudit": {"application_events_at_idx (at>? AND at<?)"},
+		"forgetApplicationAuditBefore": {"SEARCH e USING INDEX application_events_at_idx (at<?)",
+			"application_events_kind_idx (application_id=? AND kind=? AND at>?)"},
+		"applicationKeyEventsSince": {
+			"application_events_application_at_idx (application_id=? AND at>? AND at<?)"},
 	} {
 		query := generatedQueryIn(t, "applications.sql.go", name)
 
@@ -806,17 +821,20 @@ func TestTheAuditsReadsSeekTheirIndexes(t *testing.T) {
 		}
 
 		plan := queryPlanOf(t, a, query, args...)
+		lines := strings.Split(strings.TrimSpace(plan), "\n")
 
-		searched := false
-
-		for _, step := range strings.Split(plan, "\n") {
-			if strings.HasPrefix(step, "SEARCH ") && strings.Contains(step, index) {
-				searched = true
+		for _, want := range steps {
+			if !slices.ContainsFunc(lines, func(step string) bool {
+				return strings.HasPrefix(step, "SEARCH ") && strings.Contains(step, want)
+			}) {
+				t.Errorf("%s does not search %s:\n%s", name, want, plan)
 			}
 		}
 
-		if !searched {
-			t.Errorf("%s does not search %s:\n%s", name, index, plan)
+		for _, step := range lines {
+			if strings.HasPrefix(step, "SCAN ") || strings.Contains(step, "TEMP B-TREE") {
+				t.Errorf("%s walks or sorts (%s):\n%s", name, step, plan)
+			}
 		}
 	}
 }
@@ -903,5 +921,37 @@ func TestAReleaseIsAuditedAsWhoeverAskedIt(t *testing.T) {
 		application.ActorClass(r.Actor) != application.ActorClassOperator || r.KeyID != "" || r.KeyPrefix != "" ||
 		r.Detail != string(browser.ReleaseOperator) || r.Source != "" {
 		t.Errorf("the operator's release was recorded %+v", r)
+	}
+}
+
+// A RECORD NAMES A KEY ITS ACTOR NAMES ONLY AS ITS OWN APPLICATION'S: an action on one
+// application's context whose actor's words name another application's key records no
+// key, and so no prefix, for the application to read as its own.
+func TestARecordNamesNoOtherApplicationsKey(t *testing.T) {
+	a, _ := newBrowserAllocator(t, nil)
+	app := newApp(t, a)
+
+	other, err := a.CreateApplication(t.Context(), NewApplication{Name: "other",
+		Owner:  ApplicationOwner{ID: 4242, Login: "acme", Type: "Organization"},
+		Quotas: appQuotas, Ceilings: appCeilings, By: "operator ops"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	otherKey, err := a.CreateApplicationKey(t.Context(), keyFor(other, "other-key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	c := newContext(t, a, app, "user-1")
+
+	if _, err := a.DeleteBrowserContextOf(t.Context(), app.ID, c.ID,
+		application.ActorKey(other.ID, otherKey.ID)); err != nil {
+		t.Fatalf("DeleteBrowserContextOf: %v", err)
+	}
+
+	deleted := recordsOf(auditOf(t, a, app.ID), application.EventContextDeleted)
+	if len(deleted) != 1 || deleted[0].KeyID != "" || deleted[0].KeyPrefix != "" {
+		t.Fatalf("the deletion was recorded %+v; want no key of another application", deleted)
 	}
 }

@@ -161,6 +161,13 @@ func (a *Allocator) AuditRange(ctx context.Context, applicationID string, since,
 		return nil, errors.New("alloc: a page of the audit holds at least one record")
 	}
 
+	// THE PLACE IS THE RANGE'S ONE LOWER BOUND: its start, before every id there, unless the
+	// page is after a record later than it.
+	place := AuditPlace{At: since}
+	if after.At.After(since) || (after.At.Equal(since) && after.ID != "") {
+		place = after
+	}
+
 	var out []AuditRecord
 
 	err := a.db.View(ctx, func(q querier) error {
@@ -172,13 +179,12 @@ func (a *Allocator) AuditRange(ctx context.Context, applicationID string, since,
 		// ONE APPLICATION'S IS READ BY ITS OWN INDEX, never through every application's rows.
 		if applicationID == "" {
 			rows, err = state.ReadQueries(q).ListApplicationAudit(ctx, ledgerdb.ListApplicationAuditParams{
-				Since: ts(since), Until: ts(until), AfterAt: stampOrZero(after.At), AfterID: after.ID,
-				MaxRows: int64(limit),
+				AfterAt: ts(place.At), AfterID: place.ID, Until: ts(until), MaxRows: int64(limit),
 			})
 		} else {
 			rows, err = state.ReadQueries(q).ListApplicationAuditOf(ctx, ledgerdb.ListApplicationAuditOfParams{
-				ApplicationID: applicationID, Since: ts(since), Until: ts(until), AfterAt: stampOrZero(after.At),
-				AfterID: after.ID, MaxRows: int64(limit),
+				ApplicationID: applicationID, AfterAt: ts(place.At), AfterID: place.ID, Until: ts(until),
+				MaxRows: int64(limit),
 			})
 		}
 
@@ -195,16 +201,6 @@ func (a *Allocator) AuditRange(ctx context.Context, applicationID string, since,
 	})
 
 	return out, err
-}
-
-// stampOrZero is t as the ledger writes a time, or the empty string, which sorts before
-// every stamp, for none.
-func stampOrZero(t time.Time) string {
-	if t.IsZero() {
-		return ""
-	}
-
-	return ts(t)
 }
 
 func auditFrom(r *ledgerdb.ApplicationEvent) AuditRecord {
@@ -326,6 +322,18 @@ func (a *Allocator) RecordKeyUses(ctx context.Context, uses []KeyUse) (int64, er
 	return recorded, nil
 }
 
+// printableASCII says s is printable ASCII alone: the packed record pads each field by
+// characters and is cut by bytes, so a byte past ASCII would move every field after it.
+func printableASCII(s string) bool {
+	for i := range len(s) {
+		if s[i] < 0x20 || s[i] > 0x7e {
+			return false
+		}
+	}
+
+	return true
+}
+
 // keyUseFits says u fits the record of a key's use, or why it does not.
 func keyUseFits(u KeyUse) error {
 	subject := application.Subject(application.SubjectRoute, u.Route)
@@ -334,12 +342,11 @@ func keyUseFits(u KeyUse) error {
 	switch {
 	case !edgeSessionID.MatchString(u.ApplicationID) || !edgeSessionID.MatchString(u.KeyID):
 		return errors.New("alloc: a key's use names its application and key by their ids")
-	case len(subject) > keyUseSubjectWidth || strings.ContainsAny(subject, "\x00\r\n") ||
-		strings.TrimRight(subject, " ") != subject:
+	case len(subject) > keyUseSubjectWidth || !printableASCII(subject) || strings.TrimRight(subject, " ") != subject:
 		return errors.New("alloc: a key's use names a route the audit does not keep")
 	case len(detail) > keyUseDetailWidth || u.Status < 100 || u.Status > 999:
 		return errors.New("alloc: a key's use names a method or status the audit does not keep")
-	case len(u.Source) > keyUseSourceWidth || strings.ContainsAny(u.Source, " \x00"):
+	case len(u.Source) > keyUseSourceWidth || !printableASCII(u.Source) || strings.Contains(u.Source, " "):
 		return errors.New("alloc: a key's use names a source the audit does not keep")
 	case u.Uses <= 0:
 		return errors.New("alloc: a key's use counts at least one")

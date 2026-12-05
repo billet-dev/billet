@@ -375,7 +375,8 @@ func TestTheApplicationsStoreRecordsAKeysUsesWhole(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	minute := time.Date(2026, 12, 5, 12, 3, 0, 0, time.UTC)
+	// LONG BEFORE ANY RUN, so the registration the real clock stamps is in no range read.
+	minute := time.Date(2020, 3, 1, 12, 3, 0, 0, time.UTC)
 
 	n, err := store.RecordKeyUses(ctx, []edge.KeyUse{{ApplicationID: app.ID, KeyID: k.ID, Method: "PATCH",
 		Route: "PATCH /api/v1/thing", Source: "198.51.100.9", Status: 418, Minute: minute, Uses: 7}})

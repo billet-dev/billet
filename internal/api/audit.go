@@ -43,10 +43,12 @@ type AuditRecordResponse struct {
 	// At is when it happened, RFC 3339 on billet's clock: for a key's use or a live view's
 	// opens, the minute they were counted in.
 	At string `json:"at"`
-	// Kind is what was done: key_used, session_started, session_ended, context_created,
-	// context_read, context_written, context_deleted, live_view_minted, live_view_revoked,
-	// live_view_opened, or one done to the application itself (application_created,
-	// quotas_changed, key_created, key_revoked, embed_origins, webhook_set, and the rest).
+	// Kind is what was done: key_used, session_started (a key's start of a session,
+	// recorded where it is asked, whether or not it then runs), session_release_asked,
+	// session_ended, context_created, context_read, context_written, context_deleted,
+	// live_view_minted, live_view_revoked, live_view_opened, or one done to the application
+	// itself (application_created, quotas_changed, key_created, key_revoked,
+	// embed_origins, webhook_set, and the rest).
 	Kind string `json:"kind"`
 	// Subject is what it was done to: a session, a context, a live view's token or a key by
 	// its id, or for a key's use the route by its pattern, never the path asked.
@@ -120,7 +122,7 @@ func (a *API) listAudit(w http.ResponseWriter, r *http.Request, g *webauth.Grant
 		return
 	}
 
-	page, refused := a.auditPage(r)
+	page, refused := a.auditPage(r, g.Principal.ApplicationID)
 	if refused != nil {
 		a.writeRefusal(w, refused)
 
@@ -161,7 +163,7 @@ func (a *API) listAudit(w http.ResponseWriter, r *http.Request, g *webauth.Grant
 
 	if len(records) == page.limit {
 		last := &records[len(records)-1]
-		out.Next = a.encodeAuditCursor(auditCursorJSON{At: last.At.UTC().Format(time.RFC3339Nano), ID: last.ID,
+		out.Next = a.encodeAuditCursor(g.Principal.ApplicationID, auditCursorJSON{At: last.At.UTC().Format(time.RFC3339Nano), ID: last.ID,
 			Since: out.Since, Until: out.Until})
 	}
 
@@ -206,7 +208,7 @@ var refuseAuditCursor = &Refusal{http.StatusBadRequest, CodeBadRequest,
 // application.AuditSettle ago, so no page answers a minute whose counts are still being
 // written; absent, it is that settled past, or with a cursor the end the cursor carries,
 // so every page of a range reads the range its first did.
-func (a *API) auditPage(r *http.Request) (auditPageOf, *Refusal) {
+func (a *API) auditPage(r *http.Request, applicationID string) (auditPageOf, *Refusal) {
 	q := r.URL.Query()
 	settled := a.now().Add(-application.AuditSettle)
 
@@ -232,7 +234,7 @@ func (a *API) auditPage(r *http.Request) (auditPageOf, *Refusal) {
 	}
 
 	if raw := q.Get("cursor"); raw != "" {
-		c, ok := a.decodeAuditCursor(raw)
+		c, ok := a.decodeAuditCursor(applicationID, raw)
 		if !ok || c.Since != since.UTC().Format(time.RFC3339Nano) {
 			return page, refuseAuditCursor
 		}
@@ -277,9 +279,16 @@ type auditCursorJSON struct {
 	Until string `json:"until"`
 }
 
+// auditCursorBinding is what an audit cursor is sealed with beside its body: what it is
+// a cursor of, and whose, so no other list's cursor under the same key, and no other
+// application's, opens as one.
+func auditCursorBinding(applicationID string) []byte {
+	return []byte("audit\x00" + applicationID)
+}
+
 // encodeAuditCursor is c sealed under this process's key, as the jobs' list seals its
 // own: a cursor from before a restart is refused, and the range begun again.
-func (a *API) encodeAuditCursor(c auditCursorJSON) string {
+func (a *API) encodeAuditCursor(applicationID string, c auditCursorJSON) string {
 	body, err := json.Marshal(c)
 	if err != nil {
 		return ""
@@ -290,10 +299,10 @@ func (a *API) encodeAuditCursor(c auditCursorJSON) string {
 		return ""
 	}
 
-	return base64.RawURLEncoding.EncodeToString(a.cursors.Seal(nonce, nonce, body, nil))
+	return base64.RawURLEncoding.EncodeToString(a.cursors.Seal(nonce, nonce, body, auditCursorBinding(applicationID)))
 }
 
-func (a *API) decodeAuditCursor(s string) (auditCursorJSON, bool) {
+func (a *API) decodeAuditCursor(applicationID, s string) (auditCursorJSON, bool) {
 	sealed, err := base64.RawURLEncoding.DecodeString(s)
 	if err != nil || len(sealed) > 512 || len(sealed) < a.cursors.NonceSize() {
 		return auditCursorJSON{}, false
@@ -301,7 +310,7 @@ func (a *API) decodeAuditCursor(s string) (auditCursorJSON, bool) {
 
 	n := a.cursors.NonceSize()
 
-	body, err := a.cursors.Open(nil, sealed[:n], sealed[n:], nil)
+	body, err := a.cursors.Open(nil, sealed[:n], sealed[n:], auditCursorBinding(applicationID))
 	if err != nil {
 		return auditCursorJSON{}, false
 	}

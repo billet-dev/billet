@@ -70,8 +70,9 @@ type ApplicationKeyEventsSinceParams struct {
 // since and no later than until happened, newest first, bounded: a rate's window, read
 // in the transaction that would add to it. An operator's events name no key and are not
 // among them, and an event stamped after until (a clock since stepped back) counts
-// nothing. The window is the index's range (application_id, at), so a write reads the
-// minute's events and never the application's history.
+// nothing. The window is a range of application_events_application_at_idx
+// (application_id, at), so a write reads the application's records of the minute and
+// never its history: the edge bounds the records each of its keys makes in a minute.
 func (q *Queries) ApplicationKeyEventsSince(ctx context.Context, arg ApplicationKeyEventsSinceParams) ([]string, error) {
 	rows, err := q.db.QueryContext(ctx, applicationKeyEventsSince,
 		arg.ApplicationID,
@@ -293,29 +294,29 @@ func (q *Queries) ForgetApplicationAuditBefore(ctx context.Context, arg ForgetAp
 const listApplicationAudit = `-- name: ListApplicationAudit :many
 SELECT id, at, kind, application_id, key_id, actor, detail, subject, source, key_prefix, uses
   FROM application_events
- WHERE at >= CAST($1 AS TEXT) AND at < CAST($2 AS TEXT)
-   AND (at, id) > (CAST($3 AS TEXT), CAST($4 AS TEXT))
+ WHERE (at, id) > (CAST($1 AS TEXT), CAST($2 AS TEXT))
+   AND at < CAST($3 AS TEXT)
  ORDER BY at, id
- LIMIT CAST($5 AS BIGINT)
+ LIMIT CAST($4 AS BIGINT)
 `
 
 type ListApplicationAuditParams struct {
-	Since   string
-	Until   string
 	AfterAt string
 	AfterID string
+	Until   string
 	MaxRows int64
 }
 
-// Every application's audit's records from @since and before @until, after the place
-// (@after_at, @after_id) in their order of (at, id), bounded: the operator's export's page,
-// a seek in application_events_at_idx from the later of the two, never a walk from @since.
+// Every application's audit's records after the place (@after_at, @after_id) in their
+// order of (at, id) and before @until, bounded: the operator's export's page. THE PLACE
+// IS THE ONE LOWER BOUND, a seek in application_events_at_idx: a range's first page is
+// asked after (its start, ”), which every id follows, so a later page never walks from
+// the range's start to its place.
 func (q *Queries) ListApplicationAudit(ctx context.Context, arg ListApplicationAuditParams) ([]ApplicationEvent, error) {
 	rows, err := q.db.QueryContext(ctx, listApplicationAudit,
-		arg.Since,
-		arg.Until,
 		arg.AfterAt,
 		arg.AfterID,
+		arg.Until,
 		arg.MaxRows,
 	)
 	if err != nil {
@@ -355,31 +356,30 @@ const listApplicationAuditOf = `-- name: ListApplicationAuditOf :many
 SELECT id, at, kind, application_id, key_id, actor, detail, subject, source, key_prefix, uses
   FROM application_events
  WHERE application_id = CAST($1 AS TEXT)
-   AND at >= CAST($2 AS TEXT) AND at < CAST($3 AS TEXT)
-   AND (at, id) > (CAST($4 AS TEXT), CAST($5 AS TEXT))
+   AND (at, id) > (CAST($2 AS TEXT), CAST($3 AS TEXT))
+   AND at < CAST($4 AS TEXT)
  ORDER BY at, id
- LIMIT CAST($6 AS BIGINT)
+ LIMIT CAST($5 AS BIGINT)
 `
 
 type ListApplicationAuditOfParams struct {
 	ApplicationID string
-	Since         string
-	Until         string
 	AfterAt       string
 	AfterID       string
+	Until         string
 	MaxRows       int64
 }
 
-// One application's audit's records from @since and before @until, after the place
-// (@after_at, @after_id) in their order of (at, id), bounded: an export's page, a seek in
-// application_events_application_at_idx, never a read of another application's rows.
+// One application's audit's records after the place (@after_at, @after_id) in their order
+// of (at, id) and before @until, bounded: an export's page, a seek in
+// application_events_application_at_idx from its place, never a read of another
+// application's rows or a walk from the range's start.
 func (q *Queries) ListApplicationAuditOf(ctx context.Context, arg ListApplicationAuditOfParams) ([]ApplicationEvent, error) {
 	rows, err := q.db.QueryContext(ctx, listApplicationAuditOf,
 		arg.ApplicationID,
-		arg.Since,
-		arg.Until,
 		arg.AfterAt,
 		arg.AfterID,
+		arg.Until,
 		arg.MaxRows,
 	)
 	if err != nil {

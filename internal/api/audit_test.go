@@ -168,6 +168,13 @@ func TestAnApplicationReadsItsAuditByARangeOfTime(t *testing.T) {
 		t.Fatalf("the next page with another end answered %d %s", code, body)
 	}
 
+	// A CURSOR IS ITS APPLICATION'S ALONE: another's key with the same range is refused it.
+	other := keyGrant(t, wsID(9), wsID(10), webauth.ScopeAuditRead)
+	if code, body := get(t, a, other, "/api/v1/audit", auditTarget(url.Values{"since": {since.Format(time.RFC3339)},
+		"cursor": {page.Next}})); code != http.StatusBadRequest {
+		t.Errorf("another application's key with this cursor answered %d %s", code, body)
+	}
+
 	// A CURSOR IS ITS RANGE'S ALONE, and one it did not hand out is refused.
 	for name, cursor := range map[string]string{"another range": page.Next, "forged": "AAAA" + page.Next[4:]} {
 		other := url.Values{"since": {since.Add(time.Second).Format(time.RFC3339)}, "cursor": {cursor}}
@@ -302,4 +309,43 @@ func TestAKeysUseIsAnsweredWithItsMethodAndStatus(t *testing.T) {
 // fmt3 is i written in three digits.
 func fmt3(i int) string {
 	return string([]byte{byte('0' + i/100), byte('0' + i/10%10), byte('0' + i%10)})
+}
+
+// WHAT A KEY ASKS IS NAMED AS ITS KEY'S, in the one spelling the audit reads back
+// (application.ActorKey): a session's release, a context's deletion and a live view's
+// revocation, so each record names the key that asked and answers it as the application.
+func TestWhatAKeyAsksIsNamedAsItsKeys(t *testing.T) {
+	t.Parallel()
+
+	want := application.ActorKey(wsID(7), wsID(8))
+
+	b := twoApplications()
+	browsers := browsersAPI(t, b)
+
+	if code, body := send(t, browsers, keyGrant(t, wsID(7), wsID(8), webauth.ScopeBrowserSessions), http.MethodPost,
+		"/api/v1/browser/sessions/{id}/release", "/api/v1/browser/sessions/"+wsID(20)+"/release", ""); code !=
+		http.StatusAccepted {
+		t.Fatalf("a release answered %d %s", code, body)
+	}
+
+	if code, body := send(t, browsers, keyGrant(t, wsID(7), wsID(8), webauth.ScopeBrowserLiveView),
+		http.MethodDelete, "/api/v1/browser/live-views/{id}", "/api/v1/browser/live-views/"+wsID(60), ""); code !=
+		http.StatusOK {
+		t.Fatalf("a revoke answered %d %s", code, body)
+	}
+
+	c := twoApplicationsContexts()
+
+	if code, body := send(t, contextsAPI(t, c), keyGrant(t, wsID(7), wsID(8), webauth.ScopeBrowserContexts),
+		http.MethodDelete, "/api/v1/browser/contexts/{id}", "/api/v1/browser/contexts/"+wsID(30), ""); code !=
+		http.StatusOK {
+		t.Fatalf("a deletion answered %d %s", code, body)
+	}
+
+	for what, by := range map[string][]string{"release": b.releasedBy, "revoke": b.revokedBy,
+		"deletion": c.deletedBy} {
+		if len(by) != 1 || by[0] != want {
+			t.Errorf("the %s named %q as asking; want %q", what, by, want)
+		}
+	}
 }
