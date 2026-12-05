@@ -230,6 +230,10 @@ var commitGrammar = regexp.MustCompile(`^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$`)
 // canonicalCommit is a whole commit's name as git writes one: in lower case.
 var canonicalCommit = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
 
+// IsCanonicalCommit reports whether s is a whole commit's name as git writes one: 40 or 64
+// lowercase hexadecimal digits.
+func IsCanonicalCommit(s string) bool { return canonicalCommit.MatchString(s) }
+
 // IsCommit reports whether ref names a commit whole, in either case, rather than a branch
 // or a tag.
 func IsCommit(ref string) bool { return commitGrammar.MatchString(ref) }

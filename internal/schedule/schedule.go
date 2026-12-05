@@ -139,13 +139,16 @@ const (
 	// which billet never pushes.
 	PublishBaseBranch = "base_branch"
 	// PublishBranchDiffers is a branch GitHub holds at a commit the checkout's is not: a stale
-	// branch of the same name, never overwritten. Rename the schedule's branch, or delete the
-	// stale one.
+	// branch of the same name, a pull request open for it or not, never overwritten nor recorded
+	// as the run's. Its runs use another branch, or its owner deletes the stale one.
 	PublishBranchDiffers = "branch_differs"
 	// PublishNoCommits is a branch with nothing its base lacks.
 	PublishNoCommits = "no_commits"
 	// PublishRejected is a push the remote refused: the branch it held moved meanwhile.
 	PublishRejected = "rejected"
+	// PublishRemoteRefused is a push GitHub refused for a rule of its own: a ruleset, push
+	// protection, or a token that may not change the repository's workflows.
+	PublishRemoteRefused = "remote_refused"
 	// PublishLayout is a checkout whose repository could send the push elsewhere, or hand its
 	// credential to another.
 	PublishLayout = "layout"

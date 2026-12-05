@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"syscall"
 	"time"
@@ -39,14 +40,18 @@ const (
 	// PublishNotBranch is a branch that is not one git takes, or not the one the checkout is
 	// on, which is the only one a run's agent left.
 	PublishNotBranch = "not_branch"
-	// PublishRejected is a push the remote refused: the branch it holds is not an ancestor
-	// of this one, which billet never overwrites.
+	// PublishRejected is a push the remote refused because the branch it holds is not an
+	// ancestor of this one, which billet never overwrites.
 	PublishRejected = "rejected"
+	// PublishRemoteRefused is a push the remote refused for a rule of its own: a ruleset, push
+	// protection, or a token that may not change the repository's workflows.
+	PublishRemoteRefused = "remote_refused"
 	// PublishLayout is a checkout whose repository could send the push elsewhere or hand its
 	// credential to another (a URL rewritten, a credential helper, an http setting or an
 	// include in its own configuration), shares another's, or holds submodules.
 	PublishLayout = "layout"
-	// PublishNetwork is a remote that could not be reached.
+	// PublishNetwork is a remote that could not be reached, or a push that did not end within
+	// PushBound, which may have landed: could-not-tell.
 	PublishNetwork = "network"
 	// PublishAuth is a remote that refused the credential, or a guest that held none.
 	PublishAuth = "auth"
@@ -61,9 +66,11 @@ const (
 	PublishRequest = "request"
 )
 
-var publishWhys = map[string]bool{PublishNotBranch: true, PublishRejected: true, PublishLayout: true,
+var publishWhys = map[string]bool{
+	PublishNotBranch: true, PublishRejected: true, PublishRemoteRefused: true, PublishLayout: true,
 	PublishNetwork: true, PublishAuth: true, PublishBusy: true, PublishGit: true, PublishNoCheckout: true,
-	PublishRequest: true}
+	PublishRequest: true,
+}
 
 // The publish's bounds: PushBound is how long a push may take, all of it; PublishAnswerBound
 // how long its asker waits for the answer.
@@ -96,7 +103,7 @@ var ErrMalformedPublish = errors.New("guestcheckout: the guest's answer is not a
 func (p Publish) Check() error {
 	switch p.State {
 	case PublishHead, PublishPushed:
-		if p.Why != "" || !objectName(p.Head) {
+		if p.Why != "" || !guestclone.IsCanonicalCommit(p.Head) {
 			return ErrMalformedPublish
 		}
 	case PublishRefused:
@@ -138,7 +145,7 @@ func ReadPublish(r io.Reader) (Publish, error) {
 	dec.DisallowUnknownFields()
 
 	var p Publish
-	if err := dec.Decode(&p); err != nil || dec.More() || !exactPublishMembers(line) {
+	if err := dec.Decode(&p); err != nil || dec.More() || !exactMembers(line, publishMembers) {
 		return Publish{}, ErrMalformedPublish
 	}
 
@@ -149,20 +156,8 @@ func ReadPublish(r io.Reader) (Publish, error) {
 	return p, nil
 }
 
-// exactPublishMembers refuses a member named twice, which Decode would take the last of.
-func exactPublishMembers(line []byte) bool {
-	var members map[string]json.RawMessage
-	if json.Unmarshal(line, &members) != nil {
-		return false
-	}
-
-	count := 0
-	for _, name := range []string{`"state"`, `"head"`, `"why"`} {
-		count += bytes.Count(line, []byte(name+":"))
-	}
-
-	return count == len(members)
-}
+// publishMembers are a publish answer's members, as its JSON names them.
+var publishMembers = map[string]bool{"state": true, "head": true, "why": true}
 
 // AskPublish writes request on stream and reads the publish answer.
 func AskPublish(stream io.ReadWriter, request string) (Publish, error) {
@@ -185,7 +180,7 @@ func HeadRequest(branch string) (string, error) {
 
 // PushRequest is a push of branch to repository, owner/name.
 func PushRequest(branch, repository string) (string, error) {
-	if !publishable(branch) || !repositoryName(repository) {
+	if !publishable(branch) || guestclone.CheckRepository(repository) != nil {
 		return "", errors.New("guestcheckout: a push names a branch git takes and a repository as owner/name")
 	}
 
@@ -196,51 +191,6 @@ func PushRequest(branch, repository string) (string, error) {
 // nothing a line or a field could split.
 func publishable(branch string) bool {
 	return branch != "" && guestclone.CheckRef(branch) == nil && !guestclone.IsCommit(branch)
-}
-
-// repositoryName says s is owner/name in GitHub's characters.
-func repositoryName(s string) bool {
-	owner, name, ok := strings.Cut(s, "/")
-	if !ok || owner == "" || name == "" || len(owner) > 100 || len(name) > 100 {
-		return false
-	}
-
-	// NEITHER PART A PATH'S STEP: the URL it is put into is GitHub's path.
-	for _, part := range []string{owner, name} {
-		if part == "." || part == ".." {
-			return false
-		}
-	}
-
-	for _, part := range []string{owner, name} {
-		for _, c := range part {
-			if !repositoryRune(c) {
-				return false
-			}
-		}
-	}
-
-	return true
-}
-
-// repositoryRune says c may be in a GitHub owner's or repository's name.
-func repositoryRune(c rune) bool {
-	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_' || c == '.'
-}
-
-// objectName says s is a git object name: 40 or 64 lowercase hex digits.
-func objectName(s string) bool {
-	if len(s) != 40 && len(s) != 64 {
-		return false
-	}
-
-	for _, c := range s {
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return false
-		}
-	}
-
-	return true
 }
 
 // Publisher is what a publish acts on: the guest's checkout through git, or a test's.
@@ -268,7 +218,8 @@ func parsePublish(line string) (publishAsk, bool) {
 	switch {
 	case len(fields) == 2 && fields[0] == RequestHead && publishable(fields[1]):
 		return publishAsk{op: RequestHead, branch: fields[1]}, true
-	case len(fields) == 3 && fields[0] == RequestPush && publishable(fields[1]) && repositoryName(fields[2]):
+	case len(fields) == 3 && fields[0] == RequestPush && publishable(fields[1]) &&
+		guestclone.CheckRepository(fields[2]) == nil:
 		return publishAsk{op: RequestPush, branch: fields[1], repository: fields[2]}, true
 	}
 
@@ -378,7 +329,36 @@ func (g *Git) Push(ctx context.Context, branch, repository string) Publish {
 		return refusedPublish(why)
 	}
 
+	// THE CHECKOUT KNOWS WHAT IT PUSHED: a push by URL moves no remote-tracking ref, so the
+	// removal guard would count the pushed commits as on no remote and keep the workspace.
+	r.track(ctx, url, branch, head)
+
 	return Publish{State: PublishPushed, Head: head}
+}
+
+// track points refs/remotes/<name>/<branch> at head for every remote of the repository whose
+// URL is exactly url, as a push to that remote by its name would: what the removal guard reads
+// as on the remote. One it cannot move is left as it was, which only keeps the workspace.
+func (r *gitRun) track(ctx context.Context, url, branch, head string) {
+	var names []string
+
+	// ONE RECORD A REMOTE'S URL, its key and its value split by a newline.
+	_ = r.records(ctx, true, func(rec []byte) { //nolint:errcheck // a remote that cannot be read is moved nowhere.
+		key, value, ok := bytes.Cut(rec, []byte("\n"))
+		if ok && string(value) == url {
+			names = append(names, strings.TrimSuffix(strings.TrimPrefix(string(key), "remote."), ".url"))
+		}
+	}, "config", "--file", filepath.Join(r.dir, ".git", "config"), "-z", "--get-regexp", `^remote\..*\.url$`)
+
+	for _, name := range names {
+		ref := name + "/" + branch
+		if name == "" || strings.Contains(name, "/") || guestclone.CheckRef(ref) != nil {
+			continue
+		}
+
+		_ = r.records(ctx, false, func([]byte) {}, //nolint:errcheck // an untracked push only keeps the workspace.
+			"update-ref", "--no-deref", "refs/remotes/"+ref, head)
+	}
 }
 
 // publishRun is the git run a publish reads the checkout with, or why there is none: a
@@ -446,21 +426,29 @@ func (r *gitRun) commitOf(ctx context.Context, branch string) (string, error) {
 	}
 
 	head := strings.TrimSuffix(string(out), "\n")
-	if !objectName(head) {
+	if !guestclone.IsCanonicalCommit(head) {
 		return "", errors.New("the branch's commit is not an object name")
 	}
 
 	return head, nil
 }
 
-// pushDenied are the configuration sections a repository's own file may not name for a push:
-// each could send it elsewhere (url.*.insteadOf, url.*.pushInsteadOf), hand its credential to
-// another (credential.*), carry it through a proxy or with TLS unverified (http.*), or read
-// any of those from another file (include, includeIf).
+// pushDenied are the configuration sections the repository's configuration may not name for a
+// push: each could send it elsewhere (url.*.insteadOf, url.*.pushInsteadOf), hand its
+// credential to another (credential.*), carry it through a proxy or with TLS unverified
+// (http.*), or read configuration from another file (include, includeIf), whose names this read
+// sees but whose file could change after it.
 var pushDenied = []string{"url.", "credential.", "http.", "include.", "includeif."}
 
-// pushable says why the repository's own configuration, or its index, could make the push
-// other than it is: one of pushDenied, or a submodule, which a push could recurse into.
+// pushable says why the repository's configuration, read as the push reads it (its own file,
+// its worktree's and whatever they include; never the system's or the owner's), or its index,
+// could make the push other than it is: one of pushDenied, a remote named by a URL, which git
+// applies to a push by that URL (its pushurl, its proxy), or a submodule, which a push could
+// recurse into.
+//
+// IT GUARDS AGAINST A REPOSITORY'S CONFIGURATION, NOT ITS OWNER: the workspace's account, which
+// may change the configuration between this read and the push, can already read the token its
+// helper hands git (ADR-043), so nothing it could reach this way is new to it.
 func (r *gitRun) pushable(ctx context.Context) string {
 	denied := false
 
@@ -469,7 +457,11 @@ func (r *gitRun) pushable(ctx context.Context) string {
 		for _, prefix := range pushDenied {
 			denied = denied || strings.HasPrefix(name, prefix)
 		}
-	}, "config", "--file", filepath.Join(r.dir, ".git", "config"), "--name-only", "--list", "-z"); err != nil {
+
+		if section, rest, ok := strings.Cut(name, "."); ok && section == "remote" && strings.Contains(rest, ":") {
+			denied = true
+		}
+	}, "config", "--list", "--name-only", "-z"); err != nil {
 		return PublishLayout
 	}
 
@@ -536,20 +528,24 @@ func (r *gitRun) push(ctx context.Context, url, helper, refspec string) string {
 }
 
 // classifyPush is why a push failed, read from what git said (git 2.43's words, measured on
-// 2026-12-05 against git's own http-backend), which is never quoted.
+// 2026-12-05 against git's own http-backend), which is never quoted. A push that did not end
+// within its bound may have landed, so it is could-not-tell. The URLs git names are taken out
+// first, so a repository's or an owner's name decides nothing.
 func classifyPush(ctx context.Context, said string) string {
-	lower := strings.ToLower(said)
+	lower := strings.ToLower(urlsIn.ReplaceAllString(said, "<url>"))
 
 	switch {
 	case ctx.Err() != nil:
-		return PublishGit
+		return PublishNetwork
+	case strings.Contains(lower, "[remote rejected]"):
+		return PublishRemoteRefused
 	case strings.Contains(lower, "[rejected]"), strings.Contains(lower, "non-fast-forward"),
-		strings.Contains(lower, "fetch first"), strings.Contains(lower, "[remote rejected]"):
+		strings.Contains(lower, "fetch first"):
 		return PublishRejected
 	case strings.Contains(lower, "authentication failed"), strings.Contains(lower, "could not read username"),
 		strings.Contains(lower, "told us to quit"),
 		strings.Contains(lower, "could not read password"), strings.Contains(lower, "terminal prompts disabled"),
-		strings.Contains(lower, "403"), strings.Contains(lower, "permission to"):
+		strings.Contains(lower, "returned error: 403"), strings.Contains(lower, "returned error: 401"):
 		return PublishAuth
 	case strings.Contains(lower, "could not resolve host"), strings.Contains(lower, "failed to connect"),
 		strings.Contains(lower, "connection refused"), strings.Contains(lower, "timed out"),
@@ -559,6 +555,9 @@ func classifyPush(ctx context.Context, said string) string {
 
 	return PublishGit
 }
+
+// urlsIn is every URL git may name in what it said.
+var urlsIn = regexp.MustCompile(`[a-z][a-z0-9+.-]*://[^\s'"]*`)
 
 // boundedSaid keeps at most limit bytes of what git said, taking the rest unkept.
 type boundedSaid struct {

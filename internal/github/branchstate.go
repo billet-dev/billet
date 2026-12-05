@@ -8,6 +8,8 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+
+	"github.com/junioryono/billet/internal/guestclone"
 )
 
 // BranchState is what GitHub says of a branch of a repository (#1321): whether the
@@ -64,7 +66,7 @@ func (w WorkspaceTokens) BranchState(ctx context.Context, repository string, rep
 		}
 
 		// THE COMMIT IT POINTS AT, an object name and nothing else, of the branch asked.
-		if json.Unmarshal(body, &got) != nil || got.Name != branch || !objectName(got.Commit.SHA) {
+		if json.Unmarshal(body, &got) != nil || got.Name != branch || !guestclone.IsCanonicalCommit(got.Commit.SHA) {
 			return BranchState{}, fmt.Errorf("%w: the branch's answer was not one billet can read", errNoAnswer)
 		}
 
@@ -104,9 +106,11 @@ func (w WorkspaceTokens) BranchState(ctx context.Context, repository string, rep
 		return BranchState{}, fmt.Errorf("%w: the pull requests' answer was not one billet can read", errNoAnswer)
 	}
 
-	// THE NEWEST WHOSE HEAD IS THIS BRANCH OF THIS REPOSITORY, by its id, never a fork's of
-	// the same name, its link held to the repository's own pull path.
+	// THE NEWEST OPEN ONE WHOSE HEAD IS THIS BRANCH OF THIS REPOSITORY, else the newest of
+	// any state: by the repository's id, never a fork's of the same name, its link held to the
+	// repository's own pull path. A newer closed one never hides an open one.
 	prefix := "https://github.com/" + repository + "/pull/"
+	found := false
 
 	for _, p := range pulls {
 		if p.Number <= 0 || p.Head.Ref != branch || p.Head.Repo == nil || p.Head.Repo.ID != repositoryID {
@@ -117,26 +121,16 @@ func (w WorkspaceTokens) BranchState(ctx context.Context, repository string, rep
 			continue
 		}
 
-		out.PRNumber, out.PRURL, out.PROpen = p.Number, p.HTMLURL, p.State == "open"
+		open := p.State == "open"
+		if !found || open && !out.PROpen {
+			out.PRNumber, out.PRURL, out.PROpen = p.Number, p.HTMLURL, open
+			found = true
+		}
 
-		break
-	}
-
-	return out, nil
-}
-
-// objectName says s is a git object name as GitHub writes one: 40 lowercase hex digits, or
-// 64 for a repository of SHA-256 objects.
-func objectName(s string) bool {
-	if len(s) != 40 && len(s) != 64 {
-		return false
-	}
-
-	for _, c := range s {
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return false
+		if open {
+			break
 		}
 	}
 
-	return true
+	return out, nil
 }

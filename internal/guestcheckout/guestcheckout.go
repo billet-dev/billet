@@ -381,7 +381,7 @@ func readReport(r io.ByteReader) (Report, error) {
 		return Report{}, err
 	}
 
-	if !exactMembers(line) {
+	if !exactMembers(line, reportMembers) {
 		return Report{}, fmt.Errorf("%w: it names a member it does not have, or one twice", ErrMalformed)
 	}
 
@@ -404,9 +404,9 @@ func readReport(r io.ByteReader) (Report, error) {
 	return rep, nil
 }
 
-// exactMembers reports whether line is a JSON object whose members are each one of a
-// report's, spelled exactly, once, and none of them null.
-func exactMembers(line []byte) bool {
+// exactMembers reports whether line is a JSON object whose members are each one of members,
+// spelled exactly, once, and none of them null.
+func exactMembers(line []byte, members map[string]bool) bool {
 	dec := json.NewDecoder(bytes.NewReader(line))
 
 	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
@@ -419,7 +419,7 @@ func exactMembers(line []byte) bool {
 		tok, err := dec.Token()
 
 		key, ok := tok.(string)
-		if err != nil || !ok || seen[key] || !reportMembers[key] {
+		if err != nil || !ok || seen[key] || !members[key] {
 			return false
 		}
 

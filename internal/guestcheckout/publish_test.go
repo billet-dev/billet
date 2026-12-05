@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -257,8 +258,9 @@ func TestARepositoryThatCouldRedirectThePushIsRefused(t *testing.T) {
 		"a proxy":                   {"http.proxy", "http://evil.example:3128"},
 		"TLS unverified":            {"http.sslVerify", "false"},
 		"an extra header":           {"http.extraHeader", "X-Leak: 1"},
-		"an include":                {"include.path", "/tmp/elsewhere"},
-		"a conditional include":     {"includeIf.gitdir:/.path", "/tmp/elsewhere"},
+		"an include":                {"include.path", "elsewhere"},
+		"a conditional include":     {"includeIf.gitdir:/.path", "elsewhere"},
+		"a remote named by a URL":   {"remote.https://github.com/acme/api.git.pushurl", "http://127.0.0.1/x"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -298,9 +300,14 @@ func TestAPushWithNoCredentialIsRefusedAsAuth(t *testing.T) {
 type fakePublisher struct {
 	head, push Publish
 	asked      []string
-	// hold, when set, holds a push until it is closed.
-	hold chan struct{}
+	// hold, when set, holds a push until it is closed, and started is closed as the first push
+	// begins.
+	hold, started chan struct{}
+	once, freed   sync.Once
 }
+
+// release lets a held push go, once.
+func (f *fakePublisher) release() { f.freed.Do(func() { close(f.hold) }) }
 
 func (f *fakePublisher) Head(_ context.Context, branch string) Publish {
 	f.asked = append(f.asked, "head "+branch)
@@ -310,6 +317,10 @@ func (f *fakePublisher) Head(_ context.Context, branch string) Publish {
 
 func (f *fakePublisher) Push(_ context.Context, branch, repository string) Publish {
 	f.asked = append(f.asked, "push "+branch+" "+repository)
+
+	if f.started != nil {
+		f.once.Do(func() { close(f.started) })
+	}
 
 	if f.hold != nil {
 		<-f.hold
@@ -384,7 +395,9 @@ func TestTheServiceAnswersAPublishRequest(t *testing.T) {
 func TestOnePushAtATime(t *testing.T) {
 	t.Parallel()
 
-	f := &fakePublisher{push: Publish{State: PublishPushed, Head: strings.Repeat("ab", 20)}, hold: make(chan struct{})}
+	f := &fakePublisher{push: Publish{State: PublishPushed, Head: strings.Repeat("ab", 20)}, hold: make(chan struct{}),
+		started: make(chan struct{})}
+	t.Cleanup(f.release)
 	s := &Server{Publisher: f}
 
 	first := make(chan error, 1)
@@ -397,15 +410,10 @@ func TestOnePushAtATime(t *testing.T) {
 	}()
 
 	// THE FIRST PUSH HOLDS THE SERVICE'S ONE PUSH BEFORE THE SECOND IS ASKED.
-	deadline := time.Now().Add(10 * time.Second)
-	for s.pushing.TryLock() {
-		s.pushing.Unlock()
-
-		if time.Now().After(deadline) {
-			t.Fatal("the first push never began")
-		}
-
-		time.Sleep(10 * time.Millisecond)
+	select {
+	case <-f.started:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the first push never began")
 	}
 
 	var out bytes.Buffer
@@ -420,7 +428,7 @@ func TestOnePushAtATime(t *testing.T) {
 		t.Errorf("a second push was answered %+v (%v), want busy", got, err)
 	}
 
-	close(f.hold)
+	f.release()
 
 	if err := <-first; err != nil {
 		t.Fatal(err)
@@ -441,7 +449,7 @@ func TestAPublishAnswerIsReadStrictly(t *testing.T) {
 		`{"state":"refused","why":"git","head":"` + head + `"}`,
 		`{"state":"merged","head":"` + head + `"}`,
 		`{"state":"pushed","head":"` + strings.ToUpper(head) + `"}`,
-		`{"state":"pushed","head":"` + head + `","state":"refused"}`,
+		`{"state":"refused","state":"pushed","head":"` + head + `"}`,
 		`{"state":"pushed","head":"` + head + `","extra":1}`,
 		`{"state":"pushed","head":"` + head + `"} {}`,
 		`[]`,
@@ -460,6 +468,114 @@ func TestAPublishAnswerIsReadStrictly(t *testing.T) {
 
 		if got, err := ReadPublish(bytes.NewReader(raw)); err != nil || got != p {
 			t.Errorf("%s was read as %+v (%v)", raw, got, err)
+		}
+	}
+}
+
+// A PUSH THAT LANDED IS TRACKED AS A PUSH BY THE REMOTE'S NAME WOULD BE: every remote whose URL is
+// the one pushed to points at the commit pushed, so the removal guard reads it as on the remote;
+// a remote of another URL is left as it was.
+func TestAPushThatLandedIsTracked(t *testing.T) {
+	t.Parallel()
+
+	s, checkout := newPushServer(t)
+	url := s.URL + "/acme/api.git"
+	pushGit(t, checkout, "remote", "set-url", "origin", url)
+	pushGit(t, checkout, "remote", "add", "other", s.bare)
+
+	g := s.git(t, checkout, tokenHelperFor(t))
+	want := pushGit(t, checkout, "rev-parse", "HEAD")
+
+	if got := g.Push(t.Context(), "billet/fix", "acme/api"); got != (Publish{State: PublishPushed, Head: want}) {
+		t.Fatalf("Push = %+v, want pushed at %s", got, want)
+	}
+
+	if got := pushGit(t, checkout, "rev-parse", "refs/remotes/origin/billet/fix"); got != want {
+		t.Errorf("origin/billet/fix is %s, want the commit pushed %s", got, want)
+	}
+
+	cmd := exec.CommandContext(t.Context(), "git", "-C", checkout, "rev-parse", "--verify", "-q",
+		"refs/remotes/other/billet/fix")
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
+
+	if out, err := cmd.Output(); err == nil {
+		t.Errorf("a remote of another URL was moved to %s", out)
+	}
+}
+
+// A REPOSITORY HOLDING A SUBMODULE, OR SHARING ANOTHER'S OBJECTS, IS NEVER PUSHED, and the server
+// is never asked.
+func TestARepositoryOfAnotherLayoutIsNotPushed(t *testing.T) {
+	t.Parallel()
+
+	for name, prepare := range map[string]func(t *testing.T, checkout string){
+		"a submodule": func(t *testing.T, checkout string) {
+			t.Helper()
+			pushGit(t, checkout, "update-index", "--add", "--cacheinfo",
+				"160000,"+strings.Repeat("ab", 20)+",sub")
+		},
+		"another's objects": func(t *testing.T, checkout string) {
+			t.Helper()
+
+			if err := os.WriteFile(filepath.Join(checkout, ".git", "commondir"), []byte("../elsewhere\n"),
+				0o600); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			s, checkout := newPushServer(t)
+			prepare(t, checkout)
+
+			if got := s.git(t, checkout, tokenHelperFor(t)).Push(t.Context(), "billet/fix", "acme/api"); got !=
+				refusedPublish(PublishLayout) {
+				t.Errorf("Push of %s = %+v, want layout", name, got)
+			}
+
+			if n := s.requests.Load(); n != 0 {
+				t.Errorf("the server was asked %d times", n)
+			}
+		})
+	}
+}
+
+// A PUSH'S REFUSAL IS READ FROM GIT'S WORDS, never quoted, and a URL in them decides nothing: a
+// branch that moved is rejected, GitHub's own rule refused apart, a refused credential auth, an
+// unreachable remote network, and a push past its bound could-not-tell, since it may have landed.
+func TestAPushsRefusalIsReadFromGitsWords(t *testing.T) {
+	t.Parallel()
+
+	expired, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	for name, tc := range map[string]struct {
+		ctx  context.Context
+		said string
+		want string
+	}{
+		"a branch that moved": {said: "To https://github.com/acme/api.git\n!\trefs/heads/b:refs/heads/b\t" +
+			"[rejected] (fetch first)\n", want: PublishRejected},
+		"GitHub's own rule": {said: "!\trefs/heads/b:refs/heads/b\t[remote rejected] (refusing to allow a " +
+			"GitHub App to create or update workflow)\n", want: PublishRemoteRefused},
+		"a wrong token": {said: "remote: Invalid username or token.\nfatal: Authentication failed for " +
+			"'https://github.com/acme/api.git/'\n", want: PublishAuth},
+		"GitHub's 403": {said: "fatal: unable to access 'https://github.com/acme/api.git/': The requested URL " +
+			"returned error: 403\n", want: PublishAuth},
+		"an unreachable remote whose name holds 403": {said: "fatal: unable to access " +
+			"'https://github.com/acme/repo-403.git/': Failed to connect to github.com port 443\n",
+			want: PublishNetwork},
+		"a push past its bound": {ctx: expired, said: "", want: PublishNetwork},
+		"anything else":         {said: "fatal: something git says\n", want: PublishGit},
+	} {
+		ctx := tc.ctx
+		if ctx == nil {
+			ctx = t.Context()
+		}
+
+		if got := classifyPush(ctx, tc.said); got != tc.want {
+			t.Errorf("%s was read as %s, want %s", name, got, tc.want)
 		}
 	}
 }

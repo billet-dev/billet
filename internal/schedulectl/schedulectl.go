@@ -120,6 +120,9 @@ type Controller struct {
 	// reads is when each running run's agent was last read, and asked when each refused
 	// suspend was last asked again.
 	reads, asked map[string]time.Time
+	// publishAsked is when each run held in ending last had its publish asked (#1321), in
+	// memory: a successor asks again at once, which costs one ask.
+	publishAsked map[string]time.Time
 	// restarted is each running run whose agent this controller saw its guest's supervisor start
 	// again (#1391): the empty record of an attempt after a restart says nothing of whether the
 	// agent began the run, so it is never failed as one that did not start. In memory, as reads
@@ -191,7 +194,8 @@ func New(d Deps, opts ...Option) (*Controller, error) {
 
 	c := &Controller{alloc: d.Alloc, proofs: d.Proofs, removals: d.Removals, agents: d.Agents, branches: d.Branches,
 		prs: d.PullRequests, publishes: d.Publishes, settings: d.Settings, homes: d.Homes, log: log, now: time.Now, every: defaultInterval,
-		reads: map[string]time.Time{}, asked: map[string]time.Time{}, restarted: map[string]bool{}}
+		reads: map[string]time.Time{}, asked: map[string]time.Time{}, restarted: map[string]bool{},
+		publishAsked: map[string]time.Time{}}
 
 	for _, opt := range opts {
 		opt(c)
@@ -269,6 +273,12 @@ func (c *Controller) Pass(ctx context.Context) error {
 		for id := range c.restarted {
 			if !open[id] {
 				delete(c.restarted, id)
+			}
+		}
+
+		for id := range c.publishAsked {
+			if !open[id] {
+				delete(c.publishAsked, id)
 			}
 		}
 	}
@@ -757,6 +767,13 @@ func (c *Controller) ending(ctx context.Context, run schedule.Run) error {
 
 	switch {
 	case finished:
+		// ASKED AT MOST EACH publishEvery while it is held, never every pass.
+		if last, ok := c.publishAsked[run.ID]; ok && c.now().Sub(last) < publishEvery {
+			return nil
+		}
+
+		c.publishAsked[run.ID] = c.now()
+
 		pub = undecided
 		if read {
 			pub = c.publish(ctx, run, s, ws, branch)

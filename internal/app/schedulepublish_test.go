@@ -80,6 +80,15 @@ func TestARunsPublishIsAskedOfItsWorkspacesGuest(t *testing.T) {
 		{name: "laid out to send it elsewhere", push: true, answer: answer(guestcheckout.Publish{
 			State: guestcheckout.PublishRefused, Why: guestcheckout.PublishLayout}),
 			want: schedulectl.PublishAnswer{Told: true, Refused: schedule.PublishLayout}},
+		{name: "a credential GitHub refused", push: true, answer: answer(guestcheckout.Publish{
+			State: guestcheckout.PublishRefused, Why: guestcheckout.PublishAuth}),
+			want: schedulectl.PublishAnswer{Told: true, Refused: schedule.PublishAuth}},
+		{name: "GitHub's own rule", push: true, answer: answer(guestcheckout.Publish{
+			State: guestcheckout.PublishRefused, Why: guestcheckout.PublishRemoteRefused}),
+			want: schedulectl.PublishAnswer{Told: true, Refused: schedule.PublishRemoteRefused}},
+		{name: "its git failing", push: true, answer: answer(guestcheckout.Publish{
+			State: guestcheckout.PublishRefused, Why: guestcheckout.PublishGit}),
+			want: schedulectl.PublishAnswer{Told: true, Refused: schedule.PublishGit}},
 		{name: "a guest that does not take it", answer: answer(guestcheckout.Publish{State: guestcheckout.PublishRefused,
 			Why: guestcheckout.PublishRequest}), want: schedulectl.PublishAnswer{Told: true,
 			Refused: schedule.PublishGoldenTooOld}},
@@ -141,12 +150,15 @@ func TestAPublishsStreamRefusalsAreReadByTheirCodes(t *testing.T) {
 		}
 	}
 
-	plane := &publishPlane{}
-	stopped := ws
-	stopped.State = workspace.StateSuspended
+	stopped, uncomputed := ws, ws
+	stopped.State, uncomputed.CurrentCompute = workspace.StateSuspended, ""
 
-	if got := (schedulePublishes{computes: publishComputes{}, plane: plane}).Push(t.Context(), stopped,
-		"billet/fix"); got != (schedulectl.PublishAnswer{}) || len(plane.opened) != 0 {
-		t.Errorf("a suspended workspace's publish answered %+v after %d opens", got, len(plane.opened))
+	for name, w := range map[string]workspace.Workspace{"suspended": stopped, "on no compute": uncomputed} {
+		plane := &publishPlane{}
+
+		if got := (schedulePublishes{computes: publishComputes{}, plane: plane}).Push(t.Context(), w,
+			"billet/fix"); got != (schedulectl.PublishAnswer{}) || len(plane.opened) != 0 {
+			t.Errorf("a workspace %s answered %+v after %d opens", name, got, len(plane.opened))
+		}
 	}
 }

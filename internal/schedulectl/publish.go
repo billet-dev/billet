@@ -48,8 +48,13 @@ type Opened struct {
 }
 
 // publishFor bounds how long after a publish began a run is held in ending while GitHub or its
-// guest cannot answer: past it, the publish is recorded unread and the run ends.
-const publishFor = 10 * time.Minute
+// guest cannot answer: past it, the publish is recorded unread and the run ends. publishEvery is
+// how often one run's publish is asked while it is held, so a guest that cannot push now never
+// holds every other run's pass.
+const (
+	publishFor   = 10 * time.Minute
+	publishEvery = 30 * time.Second
+)
 
 // published is what a publish came to, which ending records: decided false holds the run in
 // ending, to be asked again next pass.
@@ -67,13 +72,23 @@ func refusedFor(why string) published {
 	return published{decided: true, publish: schedule.PublishRefused, detail: why}
 }
 
+// refusedWith is refusedFor keeping whether GitHub says the branch is pushed, and never a pull
+// request, which a refused branch's is not the run's.
+func refusedWith(why string, pr PullRequest) published {
+	p := refusedFor(why)
+	p.pushed = pr.Pushed
+
+	return p
+}
+
 // undecided is a publish GitHub or the guest could not answer: asked again next pass.
 var undecided = published{}
 
 // publish publishes a finished run's branch (#1321), one bounded step a pass:
 //
 //   - a branch that is none, the schedule's base or the repository's default is refused;
-//   - a branch GitHub holds with an open pull request is recorded as found, nothing opened;
+//   - a branch GitHub holds with an open pull request is recorded as found, nothing opened, only
+//     where the checkout's branch is at the very commit GitHub holds; else it is a stale branch;
 //   - a branch GitHub holds with none is opened only where the checkout's branch is at the
 //     very commit GitHub holds, never a stale branch of the same name, which is refused;
 //   - a branch GitHub does not hold is pushed through the guest, as itself, never forced, and
@@ -95,10 +110,7 @@ func (c *Controller) publish(ctx context.Context, run schedule.Run, s schedule.S
 	case pr.Pushed == schedule.Unknown:
 		return undecided
 	case branch == s.Ref, branch == pr.DefaultBranch:
-		return refusedFor(schedule.PublishBaseBranch)
-	case pr.Pushed == schedule.Pushed && pr.Open:
-		return published{decided: true, publish: schedule.PublishFound, by: schedule.PRByFound,
-			pushed: schedule.Pushed, number: pr.Number, url: pr.URL}
+		return refusedWith(schedule.PublishBaseBranch, pr)
 	case pr.Pushed == schedule.Pushed:
 		a := c.publishes.Head(ctx, ws, branch)
 
@@ -106,11 +118,15 @@ func (c *Controller) publish(ctx context.Context, run schedule.Run, s schedule.S
 		case !a.Told:
 			return undecided
 		case a.Refused != "":
-			return refusedFor(a.Refused)
+			return refusedWith(a.Refused, pr)
 		case a.Head != pr.Head:
-			// A STALE BRANCH OF THE SAME NAME is never published over, nor its pull request
-			// opened: its owner renames the schedule's branch, or deletes the stale one.
-			return refusedFor(schedule.PublishBranchDiffers)
+			// A STALE BRANCH OF THE SAME NAME, a pull request open for it or not, is never
+			// published over, nor recorded as this run's: its runs use another branch, or its
+			// owner deletes the stale one.
+			return refusedWith(schedule.PublishBranchDiffers, pr)
+		case pr.Open:
+			return published{decided: true, publish: schedule.PublishFound, by: schedule.PRByFound,
+				pushed: schedule.Pushed, number: pr.Number, url: pr.URL}
 		}
 	default:
 		a := c.publishes.Push(ctx, ws, branch)
@@ -119,7 +135,7 @@ func (c *Controller) publish(ctx context.Context, run schedule.Run, s schedule.S
 		case !a.Told:
 			return undecided
 		case a.Refused != "":
-			return refusedFor(a.Refused)
+			return refusedWith(a.Refused, pr)
 		}
 
 		// OPENED ONLY ON GITHUB'S WORD THAT IT HOLDS THE COMMIT PUSHED.
@@ -149,7 +165,10 @@ func (c *Controller) open(ctx context.Context, run schedule.Run, s schedule.Sche
 		return published{decided: true, publish: schedule.PublishOpened, by: schedule.PRByBillet,
 			pushed: schedule.Pushed, number: o.Number, url: o.URL}
 	case o.Refused != "":
-		return refusedFor(o.Refused)
+		p := refusedFor(o.Refused)
+		p.pushed = schedule.Pushed
+
+		return p
 	case o.Exists:
 		// OPENED ALREADY, by billet before a failover or by another: read again, and recorded
 		// as found, never as billet's.

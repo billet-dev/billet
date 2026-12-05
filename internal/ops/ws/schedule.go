@@ -740,12 +740,15 @@ func publishWords(detail string) string {
 	case "base_branch":
 		return "its branch is the schedule's base or the repository's default branch, which billet never pushes"
 	case "branch_differs":
-		return "GitHub holds a branch of that name at another commit; rename the schedule's branch, or delete the " +
-			"stale one"
+		return "GitHub holds a branch of that name at another commit; have its runs use another branch, or delete " +
+			"the stale one"
 	case "no_commits":
 		return "its branch has nothing its base lacks"
 	case "rejected":
 		return "GitHub's branch moved meanwhile, and billet never overwrites it"
+	case "remote_refused":
+		return "GitHub refused the push by a rule of its own: a ruleset, push protection, or a change to the " +
+			"repository's workflows, which the workspace's token may not make"
 	case "layout":
 		return "its repository's own configuration could send the push elsewhere, or hand its credential to another"
 	case "auth":

@@ -115,10 +115,20 @@ func TestAPullRequestsOpenIsHeldToWhatWasAsked(t *testing.T) {
 		}), unknown: true},
 		{status: http.StatusCreated, answer: wrong(func(p map[string]any) { p["base"] = map[string]any{"ref": "dev"} }),
 			unknown: true},
+		// A MEMBER NAMED TWICE, ITS LAST VALUE A VALID ONE; THE TOKEN IN AN OTHERWISE VALID 201.
+		{status: http.StatusCreated, answer: wrong(func(p map[string]any) { p["number"] = 0 }), unknown: true},
 		{status: http.StatusCreated, answer: func() []byte {
-			return []byte(`{"number":31,"number":32}`)
+			raw := asJSON(t, openedPull("main"))()
+
+			return append([]byte(`{"state":"closed",`), raw[1:]...)
 		}, unknown: true},
-		{status: http.StatusCreated, answer: func() []byte { return []byte(`{"token":"ghs_pulls"}`) }, unknown: true},
+		{status: http.StatusCreated, answer: wrong(func(p map[string]any) { p["title"] = "ghs_pulls" }), unknown: true},
+		{status: http.StatusUnprocessableEntity, answer: asJSON(t, map[string]any{"message": "ghs_pulls",
+			"errors": []any{map[string]any{"message": "A pull request already exists for acme:billet/fix."}}}),
+			unknown: true},
+		{status: http.StatusCreated, answer: wrong(func(p map[string]any) {
+			p["head"] = map[string]any{"ref": "billet/fix", "repo": nil}
+		}), unknown: true},
 		{status: http.StatusUnprocessableEntity, answer: asJSON(t, map[string]any{"message": "Validation Failed",
 			"errors": []any{map[string]any{"resource": "PullRequest", "code": "custom",
 				"message": "A pull request already exists for acme:billet/fix."}}}), want: ErrPullRequestExists},
@@ -352,5 +362,49 @@ func TestARefusedOpenStillRevokesItsToken(t *testing.T) {
 
 	if len(revoked) != 1 || revoked[0] != mintedTok {
 		t.Errorf("a refused open's token was revoked %q, want once", revoked)
+	}
+}
+
+// A BASE GITHUB COULD NOT SAY IS A BRANCH IS COULD-NOT-TELL, never the default branch: nothing is
+// minted or opened. And BranchState names the repository's default branch, as its read says.
+func TestABaseGitHubCouldNotReadOpensNothing(t *testing.T) {
+	t.Parallel()
+
+	f := newWorkspacesFake(t)
+	f.repo["default_branch"] = "main"
+
+	var s pullsServer
+
+	mux := http.NewServeMux()
+	mux.Handle("/", f.handler())
+	mux.HandleFunc("GET /repositories/{id}/branches/{branch...}", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+	})
+	mux.HandleFunc("POST /repositories/{id}/pulls", s.handler(t, http.StatusCreated, asJSON(t, openedPull("release"))))
+
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	w := NewWorkspaceTokensAt(srv.URL, OrganizationTarget("acme"), 7, 42, testAppKey())
+
+	ask := fixAsk
+	ask.Base = "release"
+
+	if got, err := w.OpenPullRequest(t.Context(), adaOnWidgets, ask); err == nil || got != (OpenedPullRequest{}) {
+		t.Errorf("an open whose base GitHub could not read answered %+v, %v", got, err)
+	}
+
+	s.mu.Lock()
+	opened := s.count
+	s.mu.Unlock()
+
+	if mints := f.workspaceMints.Load(); mints != 0 || opened != 0 {
+		t.Errorf("an open whose base GitHub could not read minted %d tokens and was sent %d times", mints, opened)
+	}
+
+	b, _ := branchFake(t, http.StatusNotFound, nil)
+	if got, err := b.BranchState(t.Context(), "acme/widgets", fakeRepoID, "billet/fix"); err != nil ||
+		got.DefaultBranch != "" {
+		t.Errorf("a repository naming no default branch reads %+v (%v)", got, err)
 	}
 }

@@ -24,6 +24,7 @@ func branchFakeAnswering(t *testing.T, branchStatus int, raw string, pulls []map
 	t.Helper()
 
 	f := newWorkspacesFake(t)
+	f.repo["default_branch"] = "main"
 
 	var asked []string
 
@@ -96,19 +97,31 @@ func TestABranchsStateIsGitHubsWord(t *testing.T) {
 		t.Fatalf("BranchState: %v", err)
 	}
 
-	if !got.Pushed || got.Head != fakeHead || got.PRNumber != 7 || got.PRURL != own+"7" || !got.PROpen {
+	if !got.Pushed || got.Head != fakeHead || got.PRNumber != 7 || got.PRURL != own+"7" || !got.PROpen ||
+		got.DefaultBranch != "main" {
 		t.Errorf("the branch's state is %+v, want pushed at its commit with pull request 7 open, the newest of "+
 			"its own", got)
 	}
 
-	// THE NEWEST CLOSED, MERGED OR NOT: named, and said not open.
+	// A NEWER CLOSED ONE NEVER HIDES AN OPEN ONE; WITH NONE OPEN, THE NEWEST, merged or not, is
+	// named and said not open.
 	closed := pull(7, fakeRepoID, own+"7")
 	closed["state"] = "closed"
 
 	w, _ = branchFake(t, http.StatusOK, []map[string]any{closed, pull(6, fakeRepoID, own+"6")})
 	if got, err := w.BranchState(t.Context(), "acme/widgets", fakeRepoID, "billet/fix"); err != nil ||
+		got.PRNumber != 6 || !got.PROpen {
+		t.Errorf("a branch whose newest pull request is closed and an older open reads %+v (%v), want 6, open", got,
+			err)
+	}
+
+	older := pull(5, fakeRepoID, own+"5")
+	older["state"] = "closed"
+
+	w, _ = branchFake(t, http.StatusOK, []map[string]any{closed, older})
+	if got, err := w.BranchState(t.Context(), "acme/widgets", fakeRepoID, "billet/fix"); err != nil ||
 		got.PRNumber != 7 || got.PROpen {
-		t.Errorf("a branch whose newest pull request is closed reads %+v (%v), want 7, not open", got, err)
+		t.Errorf("a branch whose pull requests are all closed reads %+v (%v), want the newest, 7, not open", got, err)
 	}
 
 	if len(*asked) != 2 || (*asked)[0] != "branch billet/fix" || (*asked)[1] != "pulls acme:billet/fix all" {

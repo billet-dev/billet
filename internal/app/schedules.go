@@ -220,11 +220,12 @@ func publishOpenRefused(err error) schedulectl.PublishAnswer {
 // push under way, a branch read that moved, a checkout not mounted) are could-not-tell.
 func publishRefused(why string) schedulectl.PublishAnswer {
 	refused := map[string]string{
-		guestcheckout.PublishRejected: schedule.PublishRejected,
-		guestcheckout.PublishLayout:   schedule.PublishLayout,
-		guestcheckout.PublishAuth:     schedule.PublishAuth,
-		guestcheckout.PublishGit:      schedule.PublishGit,
-		guestcheckout.PublishRequest:  schedule.PublishGoldenTooOld,
+		guestcheckout.PublishRejected:      schedule.PublishRejected,
+		guestcheckout.PublishRemoteRefused: schedule.PublishRemoteRefused,
+		guestcheckout.PublishLayout:        schedule.PublishLayout,
+		guestcheckout.PublishAuth:          schedule.PublishAuth,
+		guestcheckout.PublishGit:           schedule.PublishGit,
+		guestcheckout.PublishRequest:       schedule.PublishGoldenTooOld,
 	}[why]
 
 	if refused == "" {

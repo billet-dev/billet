@@ -12,21 +12,25 @@ import (
 )
 
 // scriptedPulls answers Find in the order its script gives, the last answer repeated, and Open
-// with open; it records each open asked.
+// with open; it records each branch read and each open asked.
 type scriptedPulls struct {
-	mu    sync.Mutex
-	finds []PullRequest
-	n     int
-	open  Opened
-	asked []OpenAsk
+	mu     sync.Mutex
+	finds  []PullRequest
+	n      int
+	read   []string
+	open   Opened
+	asked  []OpenAsk
+	repoID []int64
 }
 
-func (p *scriptedPulls) Find(context.Context, string, int64, string) PullRequest {
+func (p *scriptedPulls) Find(_ context.Context, _ string, repositoryID int64, branch string) PullRequest {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
 	got := p.finds[min(p.n, len(p.finds)-1)]
 	p.n++
+	p.read = append(p.read, branch)
+	p.repoID = append(p.repoID, repositoryID)
 
 	return got
 }
@@ -47,39 +51,46 @@ func (p *scriptedPulls) opens() []OpenAsk {
 	return append([]OpenAsk(nil), p.asked...)
 }
 
-// scriptedPublishes answers a head read and a push as it is given, counting each.
-type scriptedPublishes struct {
-	mu             sync.Mutex
-	head, push     PublishAnswer
-	heads, pushes  int
-	headed, pushed []string
-}
-
-func (p *scriptedPublishes) Head(_ context.Context, _ workspace.Workspace, branch string) PublishAnswer {
+func (p *scriptedPulls) reads() ([]string, []int64) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	p.heads++
-	p.headed = append(p.headed, branch)
+	return append([]string(nil), p.read...), append([]int64(nil), p.repoID...)
+}
+
+// scriptedPublishes answers a head read and a push as it is given, recording the workspace and
+// the branch each was asked of.
+type scriptedPublishes struct {
+	mu         sync.Mutex
+	head, push PublishAnswer
+	headed     []string
+	pushed     []string
+}
+
+func (p *scriptedPublishes) Head(_ context.Context, ws workspace.Workspace, branch string) PublishAnswer {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	p.headed = append(p.headed, ws.ID+" "+branch)
 
 	return p.head
 }
 
-func (p *scriptedPublishes) Push(_ context.Context, _ workspace.Workspace, branch string) PublishAnswer {
+func (p *scriptedPublishes) Push(_ context.Context, ws workspace.Workspace, branch string) PublishAnswer {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	p.pushes++
-	p.pushed = append(p.pushed, branch)
+	p.pushed = append(p.pushed, ws.ID+" "+branch)
 
 	return p.push
 }
 
-func (p *scriptedPublishes) counts() (int, int) {
+// asked is what the guest was asked: each head read and each push, as "<workspace> <branch>".
+func (p *scriptedPublishes) asked() ([]string, []string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	return p.heads, p.pushes
+	return append([]string(nil), p.headed...), append([]string(nil), p.pushed...)
 }
 
 // branchOf answers every read of a checkout's branch with branch.
@@ -92,10 +103,24 @@ type unreadBranch struct{}
 
 func (unreadBranch) Branch(context.Context, workspace.Workspace) (string, bool) { return "", false }
 
+// baseRef is the ref the publish tests' schedule is opened from.
+const baseRef = "release"
+
 // rebuild gives h a controller over the same ledger and requests, reading branches, pulls and
-// publishes as given.
+// publishes as given, and its schedule the ref baseRef.
 func (h *harness) rebuild(t *testing.T, b Branches, prs PullRequests, pubs Publishes) {
 	t.Helper()
+
+	s, err := h.a.EditSchedule(t.Context(), h.s.ID, h.s.Epoch, func(s *schedule.Schedule) error {
+		s.Ref = baseRef
+
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("EditSchedule: %v", err)
+	}
+
+	h.s = s
 
 	c, err := New(Deps{Alloc: h.a, Proofs: h.req, Removals: h.req, Agents: h.agents, Branches: b,
 		PullRequests: prs, Publishes: pubs, Homes: true, Settings: h.c.settings}, WithClock(h.clock.now))
@@ -106,7 +131,7 @@ func (h *harness) rebuild(t *testing.T, b Branches, prs PullRequests, pubs Publi
 	h.c = c
 }
 
-// finish carries h's one run from its slot to its agent's finish and the pass that ends it.
+// finish carries h's one run from its slot to its agent's finish and the pass that publishes it.
 func (h *harness) finish(t *testing.T) {
 	t.Helper()
 
@@ -118,21 +143,30 @@ func (h *harness) finish(t *testing.T) {
 
 const otherHead = "fedcba9876543210fedcba9876543210fedcba98"
 
-// A FINISHED RUN'S BRANCH IS PUBLISHED BY BILLET, ONE CASE OF THE FLOW EACH (#1321): an open pull
-// request is found and nothing opened; a branch GitHub holds at the checkout's commit is opened
-// from; a stale branch of the same name is refused; a branch GitHub does not hold is pushed and
-// opened once GitHub holds the commit; GitHub's 422 for one open already is read again and
-// found; GitHub's refusals and the guest's are recorded by their closed reasons; a branch that
-// is none, or the default, is refused before the guest is asked anything.
+func pushedAt(head string, number int, open bool) PullRequest {
+	pr := PullRequest{Pushed: schedule.Pushed, Head: head, Number: number, Open: open, DefaultBranch: "main"}
+	if number > 0 {
+		pr.URL = "https://github.com/acme/test/pull/" + map[int]string{41: "41", 42: "42", 60: "60"}[number]
+	}
+
+	return pr
+}
+
+var notPushed = PullRequest{Pushed: schedule.NotPushed, DefaultBranch: "main"}
+
+// A FINISHED RUN'S BRANCH IS PUBLISHED BY BILLET, ONE CASE OF THE FLOW EACH (#1321): a pull request
+// open for the branch at the checkout's commit is found and nothing opened; a branch GitHub holds
+// at the checkout's commit is opened from; a stale branch of the same name, a pull request open for
+// it or not, is refused; a branch GitHub does not hold is pushed and opened once GitHub holds the
+// commit; GitHub's 422 for one open already is read again and found; GitHub's refusals and the
+// guest's are recorded by their closed reasons, keeping only whether GitHub says the branch is
+// pushed; a branch that is none, the schedule's ref or the default is refused before the guest is
+// asked anything.
 func TestAFinishedRunsBranchIsPublishedByBillet(t *testing.T) {
 	t.Parallel()
 
-	pushedAt := func(head string, number int, open bool) PullRequest {
-		return PullRequest{Pushed: schedule.Pushed, Head: head, Number: number, Open: open, DefaultBranch: "main",
-			URL: "https://github.com/acme/test/pull/" + map[int]string{41: "41", 42: "42", 60: "60"}[number]}
-	}
-	notPushed := PullRequest{Pushed: schedule.NotPushed, DefaultBranch: "main"}
 	opened := Opened{Told: true, Number: 50, URL: "https://github.com/acme/test/pull/50"}
+	atHead := PublishAnswer{Told: true, Head: fakeHead}
 
 	for name, tc := range map[string]struct {
 		branch        string
@@ -143,34 +177,50 @@ func TestAFinishedRunsBranchIsPublishedByBillet(t *testing.T) {
 		detail        string
 		by            schedule.PRBy
 		number        int
+		url           string
+		branchPushed  string
 		heads, pushes int
 		opens         int
 	}{
-		"an open pull request": {finds: []PullRequest{pushedAt(fakeHead, 42, true)},
-			publish: schedule.PublishFound, by: schedule.PRByFound, number: 42},
+		"an open pull request at the checkout's commit": {finds: []PullRequest{pushedAt(fakeHead, 42, true)},
+			head: atHead, publish: schedule.PublishFound, by: schedule.PRByFound, number: 42,
+			url: "https://github.com/acme/test/pull/42", branchPushed: schedule.Pushed, heads: 1},
+		"an open pull request at another commit": {finds: []PullRequest{pushedAt(otherHead, 42, true)}, head: atHead,
+			publish: schedule.PublishRefused, detail: schedule.PublishBranchDiffers, branchPushed: schedule.Pushed,
+			heads: 1},
 		"pushed with none open, at the checkout's commit": {finds: []PullRequest{pushedAt(fakeHead, 41, false)},
-			head: PublishAnswer{Told: true, Head: fakeHead}, open: opened,
-			publish: schedule.PublishOpened, by: schedule.PRByBillet, number: 50, heads: 1, opens: 1},
-		"pushed at another commit, a stale branch": {finds: []PullRequest{pushedAt(otherHead, 41, false)},
-			head:    PublishAnswer{Told: true, Head: fakeHead},
-			publish: schedule.PublishRefused, detail: schedule.PublishBranchDiffers, heads: 1},
-		"not pushed, then pushed": {finds: []PullRequest{notPushed, pushedAt(fakeHead, 0, false)},
-			push: PublishAnswer{Told: true, Head: fakeHead}, open: opened,
-			publish: schedule.PublishOpened, by: schedule.PRByBillet, number: 50, pushes: 1, opens: 1},
+			head: atHead, open: opened, publish: schedule.PublishOpened, by: schedule.PRByBillet, number: 50,
+			url: "https://github.com/acme/test/pull/50", branchPushed: schedule.Pushed, heads: 1, opens: 1},
+		"pushed at another commit, a stale branch": {finds: []PullRequest{pushedAt(otherHead, 41, false)}, head: atHead,
+			publish: schedule.PublishRefused, detail: schedule.PublishBranchDiffers, branchPushed: schedule.Pushed,
+			heads: 1},
+		"a head the guest refused": {finds: []PullRequest{pushedAt(fakeHead, 41, false)},
+			head:    PublishAnswer{Told: true, Refused: schedule.PublishGoldenTooOld},
+			publish: schedule.PublishRefused, detail: schedule.PublishGoldenTooOld, branchPushed: schedule.Pushed,
+			heads: 1},
+		"not pushed, then pushed": {finds: []PullRequest{notPushed, pushedAt(fakeHead, 0, false)}, push: atHead,
+			open: opened, publish: schedule.PublishOpened, by: schedule.PRByBillet, number: 50,
+			url: "https://github.com/acme/test/pull/50", branchPushed: schedule.Pushed, pushes: 1, opens: 1},
 		"opened already": {finds: []PullRequest{pushedAt(fakeHead, 41, false), pushedAt(fakeHead, 60, true)},
-			head: PublishAnswer{Told: true, Head: fakeHead}, open: Opened{Told: true, Exists: true},
-			publish: schedule.PublishFound, by: schedule.PRByFound, number: 60, heads: 1, opens: 1},
-		"nothing to merge": {finds: []PullRequest{pushedAt(fakeHead, 41, false)},
-			head: PublishAnswer{Told: true, Head: fakeHead}, open: Opened{Told: true, Refused: schedule.PublishNoCommits},
-			publish: schedule.PublishRefused, detail: schedule.PublishNoCommits, heads: 1, opens: 1},
+			head: atHead, open: Opened{Told: true, Exists: true}, publish: schedule.PublishFound, by: schedule.PRByFound,
+			number: 60, url: "https://github.com/acme/test/pull/60", branchPushed: schedule.Pushed, heads: 1,
+			opens: 1},
+		"nothing to merge": {finds: []PullRequest{pushedAt(fakeHead, 41, false)}, head: atHead,
+			open:    Opened{Told: true, Refused: schedule.PublishNoCommits},
+			publish: schedule.PublishRefused, detail: schedule.PublishNoCommits, branchPushed: schedule.Pushed,
+			heads: 1, opens: 1},
 		"a push the remote rejected": {finds: []PullRequest{notPushed},
 			push:    PublishAnswer{Told: true, Refused: schedule.PublishRejected},
-			publish: schedule.PublishRefused, detail: schedule.PublishRejected, pushes: 1},
+			publish: schedule.PublishRefused, detail: schedule.PublishRejected, branchPushed: schedule.NotPushed,
+			pushes: 1},
 		"a node too old to publish": {finds: []PullRequest{notPushed},
 			push:    PublishAnswer{Told: true, Refused: schedule.PublishNodeTooOld},
-			publish: schedule.PublishRefused, detail: schedule.PublishNodeTooOld, pushes: 1},
+			publish: schedule.PublishRefused, detail: schedule.PublishNodeTooOld, branchPushed: schedule.NotPushed,
+			pushes: 1},
 		"the default branch": {branch: "main", finds: []PullRequest{notPushed},
-			publish: schedule.PublishRefused, detail: schedule.PublishBaseBranch},
+			publish: schedule.PublishRefused, detail: schedule.PublishBaseBranch, branchPushed: schedule.NotPushed},
+		"the schedule's ref": {branch: baseRef, finds: []PullRequest{notPushed},
+			publish: schedule.PublishRefused, detail: schedule.PublishBaseBranch, branchPushed: schedule.NotPushed},
 		"no branch": {branch: "-", finds: []PullRequest{notPushed},
 			publish: schedule.PublishRefused, detail: schedule.PublishNoBranch},
 	} {
@@ -194,26 +244,45 @@ func TestAFinishedRunsBranchIsPublishedByBillet(t *testing.T) {
 
 			run := h.only(t)
 			if run.State != schedule.RunEnded || run.Outcome != schedule.OutcomeFinished || run.Publish != tc.publish ||
-				run.PublishDetail != tc.detail || run.PRBy != tc.by || run.PRNumber != tc.number {
-				t.Errorf("the run is %s/%s, published %q (%q) by %q with PR %d; want ended finished, %q (%q) by %q "+
-					"with PR %d", run.State, run.Outcome, run.Publish, run.PublishDetail, run.PRBy, run.PRNumber,
-					tc.publish, tc.detail, tc.by, tc.number)
+				run.PublishDetail != tc.detail || run.PRBy != tc.by || run.PRNumber != tc.number || run.PRURL != tc.url ||
+				run.BranchPushed != tc.branchPushed {
+				t.Errorf("the run is %s/%s, published %q (%q) by %q with PR %d %q, branch %q; want ended finished, "+
+					"%q (%q) by %q with PR %d %q, branch %q", run.State, run.Outcome, run.Publish, run.PublishDetail,
+					run.PRBy, run.PRNumber, run.PRURL, run.BranchPushed, tc.publish, tc.detail, tc.by, tc.number,
+					tc.url, tc.branchPushed)
 			}
 
-			heads, pushes := pubs.counts()
-			if heads != tc.heads || pushes != tc.pushes || len(prs.opens()) != tc.opens {
-				t.Errorf("the guest was asked %d heads and %d pushes, and GitHub %d opens; want %d, %d and %d", heads,
-					pushes, len(prs.opens()), tc.heads, tc.pushes, tc.opens)
+			// THE GUEST IS ASKED OF THE RUN'S OWN WORKSPACE AND BRANCH, AND GITHUB OF THE SCHEDULE'S
+			// REPOSITORY AND THE BRANCH.
+			heads, pushes := pubs.asked()
+			if len(heads) != tc.heads || len(pushes) != tc.pushes || len(prs.opens()) != tc.opens {
+				t.Errorf("the guest was asked %q heads and %q pushes, and GitHub %d opens; want %d, %d and %d",
+					heads, pushes, len(prs.opens()), tc.heads, tc.pushes, tc.opens)
+			}
+
+			for _, asked := range append(heads, pushes...) {
+				if asked != run.WorkspaceID+" "+branch {
+					t.Errorf("the guest was asked %q, want of %s %s", asked, run.WorkspaceID, branch)
+				}
+			}
+
+			branches, ids := prs.reads()
+			for i := range branches {
+				if branches[i] != branch || ids[i] != h.s.RepositoryID {
+					t.Errorf("GitHub was asked of %q in repository %d, want %q in %d", branches[i], ids[i], branch,
+						h.s.RepositoryID)
+				}
 			}
 
 			// THE OPEN NAMES THE RUN'S BRANCH INTO THE SCHEDULE'S REF, ITS OWNER BY THEIR IDS, AND SAYS
-			// WHO BILLET OPENED IT FOR.
+			// WHO BILLET OPENED IT FOR AND WHEN THE RUN STARTED, NEVER ITS PROMPT.
 			for _, ask := range prs.opens() {
-				if ask.Head != branch || ask.Base != h.s.Ref || ask.OwnerID != h.s.OwnerID ||
+				if ask.Head != branch || ask.Base != baseRef || ask.OwnerID != h.s.OwnerID ||
 					ask.OrganisationID != h.s.OrganisationID || ask.RepositoryID != h.s.RepositoryID ||
-					ask.Title != "nightly: "+branch ||
+					ask.Repository != h.s.Repository || ask.Title != "nightly: "+branch ||
 					!strings.Contains(ask.Body, "billet opened this pull request for octocat's schedule nightly, run "+
-						run.ID+".") || strings.Contains(ask.Body, h.s.Prompt) {
+						run.ID+".") || !strings.Contains(ask.Body, run.StartedAt.UTC().Format(time.RFC3339)) ||
+					strings.Contains(ask.Body, h.s.Prompt) {
 					t.Errorf("billet asked GitHub to open %+v", ask)
 				}
 			}
@@ -221,10 +290,53 @@ func TestAFinishedRunsBranchIsPublishedByBillet(t *testing.T) {
 	}
 }
 
-// A PUBLISH GITHUB CANNOT ANSWER HOLDS ITS RUN IN ENDING, ITS WORKSPACE RUNNING FOR IT, UNTIL ITS
-// BOUND: asked again each pass, then recorded unread and ended.
+// A PUBLISH ANYTHING COULD NOT ANSWER HOLDS ITS RUN IN ENDING, ONE ROW EACH: a guest that could not
+// say its head or push, GitHub not yet holding the commit pushed or holding another, and an open
+// GitHub says is there that a read again cannot find. Nothing is recorded refused.
+func TestAPublishThatCannotBeToldHoldsItsRun(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		finds      []PullRequest
+		head, push PublishAnswer
+		open       Opened
+	}{
+		"a head the guest could not say": {finds: []PullRequest{pushedAt(fakeHead, 41, false)}},
+		"a push the guest could not say": {finds: []PullRequest{notPushed}},
+		"a push GitHub does not show yet": {finds: []PullRequest{notPushed, notPushed},
+			push: PublishAnswer{Told: true, Head: fakeHead}},
+		"a push GitHub shows at another commit": {finds: []PullRequest{notPushed, pushedAt(otherHead, 0, false)},
+			push: PublishAnswer{Told: true, Head: fakeHead}},
+		"an open GitHub says exists and cannot be found": {finds: []PullRequest{pushedAt(fakeHead, 41, false)},
+			head: PublishAnswer{Told: true, Head: fakeHead}, open: Opened{Told: true, Exists: true}},
+		"an open GitHub could not answer": {finds: []PullRequest{pushedAt(fakeHead, 41, false)},
+			head: PublishAnswer{Told: true, Head: fakeHead}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			h := newHarness(t, schedule.EndDestroy, 0)
+			h.rebuild(t, branches{}, &scriptedPulls{finds: tc.finds, open: tc.open},
+				&scriptedPublishes{head: tc.head, push: tc.push})
+			h.finish(t)
+
+			if run := h.only(t); run.State != schedule.RunEnding || run.PublishSince.IsZero() || run.Publish != "" ||
+				run.Removal != "" {
+				t.Errorf("the run is %+v, want held in ending with its publish begun and nothing recorded", run)
+			}
+		})
+	}
+}
+
+// A PUBLISH GITHUB CANNOT ANSWER HOLDS ITS RUN IN ENDING, ITS WORKSPACE RUNNING FOR IT, FOR TEN
+// MINUTES: asked again at most every thirty seconds, then recorded unread and ended by its policy.
 func TestAPublishThatCannotBeToldIsHeldThenUnread(t *testing.T) {
 	t.Parallel()
+
+	if publishFor != 10*time.Minute || publishEvery != 30*time.Second {
+		t.Fatalf("a publish is held %s and asked every %s, want ten minutes and thirty seconds", publishFor,
+			publishEvery)
+	}
 
 	h := newHarness(t, schedule.EndDestroy, 0)
 	prs := &scriptedPulls{finds: []PullRequest{{Pushed: schedule.Unknown}}}
@@ -237,10 +349,24 @@ func TestAPublishThatCannotBeToldIsHeldThenUnread(t *testing.T) {
 	}
 
 	began := run.PublishSince
+	finds := func() int { read, _ := prs.reads(); return len(read) }
+	asked := finds()
 
-	// STILL WITHIN ITS BOUND: asked again, and held.
-	h.clock.set(began.Add(publishFor - time.Minute))
+	// WITHIN THIRTY SECONDS: not asked again.
+	h.clock.set(began.Add(publishEvery - time.Second))
 	h.pass(t)
+
+	if finds() != asked {
+		t.Errorf("a held run's publish was asked again within %s", publishEvery)
+	}
+
+	// PAST THEM, STILL WITHIN ITS BOUND: asked again, and held.
+	h.clock.set(began.Add(publishEvery))
+	h.pass(t)
+
+	if finds() != asked+1 {
+		t.Errorf("a held run's publish was asked %d more times past %s, want once", finds()-asked, publishEvery)
+	}
 
 	if run = h.only(t); run.State != schedule.RunEnding || !run.PublishSince.Equal(began) {
 		t.Fatalf("within its bound the run is %+v, want held, its publish's start kept", run)
@@ -256,21 +382,42 @@ func TestAPublishThatCannotBeToldIsHeldThenUnread(t *testing.T) {
 	}
 }
 
+// A PUBLISH HELD AND THEN ANSWERED ENDS ITS RUN ON THAT ANSWER: GitHub coming back within the bound
+// opens the pull request, and the run is never recorded unread.
+func TestAHeldPublishIsDecidedOnceAnswered(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t, schedule.EndDestroy, 0)
+	prs := &scriptedPulls{finds: []PullRequest{{Pushed: schedule.Unknown}, pushedAt(fakeHead, 41, false)},
+		open: Opened{Told: true, Number: 50, URL: "https://github.com/acme/test/pull/50"}}
+	h.rebuild(t, branches{}, prs, &scriptedPublishes{head: PublishAnswer{Told: true, Head: fakeHead}})
+	h.finish(t)
+
+	began := h.only(t).PublishSince
+	h.clock.set(began.Add(publishEvery))
+	h.pass(t)
+
+	if run := h.only(t); run.State != schedule.RunEnded || run.Publish != schedule.PublishOpened || run.PRNumber != 50 ||
+		!run.PublishSince.Equal(began) {
+		t.Errorf("a publish answered once held is %+v, want ended, opened, its start kept", run)
+	}
+}
+
 // A BRANCH ITS GUEST COULD NOT NAME HOLDS THE RUN TOO: could-not-tell, never no branch.
 func TestABranchThatCannotBeReadHoldsTheRun(t *testing.T) {
 	t.Parallel()
 
 	h := newHarness(t, schedule.EndDestroy, 0)
 	pubs := &scriptedPublishes{}
-	h.rebuild(t, unreadBranch{}, &scriptedPulls{finds: []PullRequest{{Pushed: schedule.NotPushed}}}, pubs)
+	h.rebuild(t, unreadBranch{}, &scriptedPulls{finds: []PullRequest{notPushed}}, pubs)
 	h.finish(t)
 
 	if run := h.only(t); run.State != schedule.RunEnding || run.Publish != "" {
 		t.Errorf("a run whose branch could not be read is %+v, want held in ending", run)
 	}
 
-	if heads, pushes := pubs.counts(); heads != 0 || pushes != 0 {
-		t.Errorf("the guest was asked %d heads and %d pushes", heads, pushes)
+	if heads, pushes := pubs.asked(); len(heads) != 0 || len(pushes) != 0 {
+		t.Errorf("the guest was asked %q and %q", heads, pushes)
 	}
 }
 
@@ -280,7 +427,7 @@ func TestOnlyAFinishedRunIsPublished(t *testing.T) {
 	t.Parallel()
 
 	h := newHarness(t, schedule.EndDestroy, 0)
-	prs := &scriptedPulls{finds: []PullRequest{{Pushed: schedule.NotPushed}}, open: Opened{Told: true, Number: 50}}
+	prs := &scriptedPulls{finds: []PullRequest{notPushed}, open: Opened{Told: true, Number: 50}}
 	pubs := &scriptedPublishes{push: PublishAnswer{Told: true, Head: fakeHead}}
 	h.rebuild(t, branches{}, prs, pubs)
 	h.timedOut(t, time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC))
@@ -292,7 +439,7 @@ func TestOnlyAFinishedRunIsPublished(t *testing.T) {
 		t.Errorf("a timed-out run is %+v, want ended unpublished, its branch recorded not pushed", run)
 	}
 
-	if heads, pushes := pubs.counts(); heads != 0 || pushes != 0 || len(prs.opens()) != 0 {
-		t.Errorf("a timed-out run asked %d heads, %d pushes and %d opens", heads, pushes, len(prs.opens()))
+	if heads, pushes := pubs.asked(); len(heads) != 0 || len(pushes) != 0 || len(prs.opens()) != 0 {
+		t.Errorf("a timed-out run asked %q, %q and %d opens", heads, pushes, len(prs.opens()))
 	}
 }

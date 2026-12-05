@@ -111,14 +111,15 @@ func (pulls) Open(context.Context, OpenAsk) Opened { return Opened{} }
 // fakeHead is the commit the fakes' branch points at.
 const fakeHead = "0123456789abcdef0123456789abcdef01234567"
 
-// publishes answers nothing: a harness whose pull request is found open never asks it.
+// publishes answers every branch at fakeHead, GitHub's, so the default pull request is found.
 type publishes struct{}
 
 func (publishes) Head(context.Context, workspace.Workspace, string) PublishAnswer {
-	return PublishAnswer{}
+	return PublishAnswer{Told: true, Head: fakeHead}
 }
+
 func (publishes) Push(context.Context, workspace.Workspace, string) PublishAnswer {
-	return PublishAnswer{}
+	return PublishAnswer{Told: true, Head: fakeHead}
 }
 
 // clock is the controller's and the ledger's time, moved by a test.
