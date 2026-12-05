@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"syscall"
 
+	"github.com/junioryono/billet/internal/agentauth"
 	"github.com/junioryono/billet/internal/agentguest"
 	"github.com/junioryono/billet/internal/cli"
 	"github.com/junioryono/billet/internal/guestcheckout"
@@ -27,7 +28,7 @@ const defaultCheckoutDevice = "/dev/vdb"
 // defaultHomeDir is where a workspace's guest mounts its owner's home, and
 // defaultAgentUnit the unit its coding agent runs in (#1151).
 const (
-	defaultHomeDir   = "/var/lib/billet/home"
+	defaultHomeDir   = agentauth.HomeMount
 	defaultAgentUnit = "billet-guest-coding-agent.service"
 )
 
@@ -68,8 +69,14 @@ func checkoutServe(ctx context.Context, env cli.Env, args []string) error {
 		}
 	}
 
-	// THE HOME BY ITS ONE SPELLING, whose parent is the directory above it, never itself.
+	// THE HOME BY ITS ONE SPELLING, whose parent is the directory above it, never itself; and
+	// THE RECEIVER'S, which mounts it at agentauth.HomeMount alone: a barrier acting on another
+	// path would find no home where the receiver's is, and never detach it.
 	*home = filepath.Clean(*home)
+	if *home != agentauth.HomeMount {
+		return fmt.Errorf("billet guest checkout serve: --home names %q, and the receiver mounts the owner's home "+
+			"at %s", *home, agentauth.HomeMount)
+	}
 
 	ctx, stop := signal.NotifyContext(ctx, syscall.SIGTERM, syscall.SIGINT)
 	defer stop()

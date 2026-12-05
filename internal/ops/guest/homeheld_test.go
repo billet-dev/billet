@@ -17,6 +17,7 @@ import (
 
 	"github.com/junioryono/billet/internal/agentauth"
 	"github.com/junioryono/billet/internal/agentguest"
+	"github.com/junioryono/billet/internal/cli"
 	"github.com/junioryono/billet/internal/guestcheckout"
 	"github.com/junioryono/billet/internal/guestsecrets"
 )
@@ -489,9 +490,10 @@ func TestTheReceiverMountsNothingBesideTheBarrier(t *testing.T) {
 	for state, mounts := range map[held]bool{
 		{guestcheckout.PhaseFreezing, "", ""}: false, {guestcheckout.PhaseFrozen, "", ""}: false,
 		{guestcheckout.PhaseUnmounting, "", ""}: false, {guestcheckout.PhaseSuspended, "", ""}: true,
-		{guestcheckout.PhaseWaking, guestcheckout.EndedWoken, ""}:        true,
-		{guestcheckout.PhaseWaking, guestcheckout.EndedWoken, "remount"}: false,
-		{guestcheckout.PhaseWaking, guestcheckout.EndedUnsuspended, ""}:  false,
+		{guestcheckout.PhaseWaking, guestcheckout.EndedWoken, ""}:                                true,
+		{guestcheckout.PhaseWaking, guestcheckout.EndedWoken, "remount"}:                         false,
+		{guestcheckout.PhaseWaking, guestcheckout.EndedUnsuspended, ""}:                          false,
+		{guestcheckout.PhaseWaking, guestcheckout.EndedUnsuspended, guestcheckout.HomeOpRemount}: true,
 	} {
 		phase := state.phase
 		f := newReceiverFixture(t)
@@ -1003,5 +1005,26 @@ func TestTheReceiverPreparesNoHomeThatAppearedUnasked(t *testing.T) {
 
 	if _, kept, err := f.held.confirmed(); err != nil || kept {
 		t.Errorf("a push over a home that appeared unasked confirmed its document (%v, %v)", kept, err)
+	}
+}
+
+// THE CHECKOUT SERVICE ACTS ON THE HOME THE RECEIVER MOUNTS AND NO OTHER: a --home elsewhere is
+// refused before anything is served, and the same home spelt with a trailing slash is the home.
+func TestTheCheckoutServiceActsOnTheReceiversHomeAlone(t *testing.T) {
+	t.Parallel()
+
+	env := cli.Env{Stdout: &strings.Builder{}, Stderr: &strings.Builder{}, Stdin: strings.NewReader("")}
+
+	err := checkoutServe(t.Context(), env, []string{"--home", "/srv/elsewhere"})
+	if err == nil || !strings.Contains(err.Error(), "--home names") {
+		t.Errorf("a checkout service over another home = %v, want it refused", err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	if err := checkoutServe(ctx, env, []string{"--home", agentauth.HomeMount + "/"}); err != nil &&
+		strings.Contains(err.Error(), "--home names") {
+		t.Errorf("the receiver's home spelt with a trailing slash was refused: %v", err)
 	}
 }

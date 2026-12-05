@@ -71,8 +71,9 @@ const homeMountBound = 30 * time.Second
 // AND KEPT FOR A SUSPENSION'S BARRIER (#514), which mounts it again from it after an
 // aborted suspend:
 //   - refused while the barrier holds the guest in any phase but suspended (the push before
-//     a wake) and a wake's own release (the push again of a home lost after its proof), or
-//     while its journal cannot be read, so no mount runs beside the barrier's own;
+//     a wake), a wake's own release (the push again of a home lost after its proof) and an
+//     unsuspend's owed remount (a document gone stale replaced), or while its journal cannot
+//     be read, so no mount runs beside the barrier's own;
 //   - under the home's lock, which the barrier's unmount and mount again also take, so one
 //     owner mutates the home at a time across both services;
 //   - its document kept as pending before it is mounted, and made the confirmed one only
@@ -108,8 +109,13 @@ func mountHome(ctx context.Context, owner agentguest.HomeOwner, held heldHome, b
 			}
 
 			// A PUSH BEFORE A WAKE, OR AGAIN DURING ITS RELEASE: a wake proves the home mounted
-			// before anything is released, and one whose home went since asks for it again.
-			waking := j.Phase == guestcheckout.PhaseWaking && j.Release == guestcheckout.EndedWoken && j.HomeOp == ""
+			// before anything is released, and one whose home went since asks for it again. AND
+			// ONE WHILE AN UNSUSPEND OWES THE HOME'S MOUNT AGAIN, which mounts it from the
+			// confirmed document: a push replaces one gone stale, and the unsuspend asked again
+			// proves the home pushed, never held for good on a document that cannot be mounted.
+			waking := j.Phase == guestcheckout.PhaseWaking &&
+				((j.Release == guestcheckout.EndedWoken && j.HomeOp == "") ||
+					(j.Release == guestcheckout.EndedUnsuspended && j.HomeOp == guestcheckout.HomeOpRemount))
 			if j.Phase != guestcheckout.PhaseIdle && j.Phase != guestcheckout.PhaseSuspended && !waking {
 				return fmt.Errorf("a suspension's barrier holds this guest (%s)", j.Phase)
 			}

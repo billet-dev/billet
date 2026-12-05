@@ -148,6 +148,10 @@ const (
 	homeOpRemount = "remount"
 )
 
+// HomeOpRemount is the home operation a journal names while an unsuspend owes the home's
+// mount again: the receiver takes a push then too, so a document gone stale is replaced.
+const HomeOpRemount = homeOpRemount
+
 // The journal's bounds, chosen so the largest journal they admit is far inside what its
 // reader reads (maxJournal): every cgroup at its longest, doubled by JSON's escapes, every
 // holder and every attempt beside them. A suspend refuses a cgroup past them before it is
