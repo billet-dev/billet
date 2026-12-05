@@ -1361,8 +1361,10 @@ func (d *Disk) RootStoreHolds(ctx context.Context, name, recorded string) error 
 // unflushed is not undone by a power loss after a caller acted on the answer: what a node
 // routing a root disk's discard by its record asks before it discards in the store without
 // the pool (#707), never waiting on a purge that holds the lock across a stalled discard.
-// A name is recorded only by its own launch, which no teardown of the name runs beside; a
-// registry that cannot be read is could-not-tell.
+// A name is recorded only by its own launch, which the provider's lock on the lease keeps
+// from any teardown of the name in its process; a teardown in another process (a handover)
+// that races one finds the volume held or not, and either answer discards safely, the
+// store's discard being idempotent. A registry that cannot be read is could-not-tell.
 func (d *Disk) HoldsVolume(name string) (bool, error) {
 	reg, err := thinpool.OpenRegistry(d.dir)
 	if err != nil {

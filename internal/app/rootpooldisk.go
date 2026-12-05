@@ -16,8 +16,8 @@ import (
 // every other disk (a golden build's, a restore's, a workspace's and its views, a browser
 // session's, a completion root's) in the site's store, which alone can capture, publish,
 // share or keep one. A launch chooses by RootDiskFor; anything asked of the composite
-// itself that is not a teardown's is the store's, so a call never classified never lands
-// on the pool.
+// itself is the store's but a teardown's discard and the pool's purge and pool-full stop,
+// so a call never classified never lands on the pool.
 //
 // NOTHING IS PROMOTED: each capability is forwarded by name, so one the provider asks for
 // that this does not route is one it does not have, which the provider refuses and the

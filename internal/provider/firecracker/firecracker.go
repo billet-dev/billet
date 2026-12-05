@@ -177,17 +177,6 @@ func rootUseOf(spec provider.Spec, restore bool) RootUse {
 	return RootForJob
 }
 
-// launchDisk is the disk a launch of use makes its root on.
-func (p *Provider) launchDisk(use RootUse) RootDisk {
-	if disks, ok := p.disk.(LaunchRootDisks); ok {
-		if disk := disks.RootDiskFor(use); disk != nil {
-			return disk
-		}
-	}
-
-	return p.disk
-}
-
 // Provider launches one Firecracker microVM per job.
 type Provider struct {
 	log   *slog.Logger
@@ -1075,6 +1064,17 @@ func (p *Provider) start(
 	// launch-time question of the disk below is asked of it, and the jail records its store.
 	disk := p.launchDisk(rootUseOf(spec, snapshot != ""))
 
+	// A RESTORE CLONES ITS GOLDEN'S DISK ON THE DISK CHOSEN, whose store the jail records.
+	if snapshot != "" {
+		chosen, ok := disk.(GoldenRootDisk)
+		if !ok {
+			return nil, errors.Join(fmt.Errorf("firecracker: %s's restore was given a disk that cannot clone a "+
+				"golden's system disk", spec.Name), p.unwindBeforeClone(ctx, j, res))
+		}
+
+		goldens = chosen
+	}
+
 	image, err := p.resolveRoot(ctx, disk, spec)
 	if err != nil {
 		return nil, errors.Join(err, p.unwindBeforeClone(ctx, j, res))
@@ -1087,7 +1087,7 @@ func (p *Provider) start(
 	// operator who points one config at two generations that need different kernels
 	// has no way to be right, and the resulting failure lands inside a job rather
 	// than at launch.
-	kernel, err := p.kernelFor(ctx, spec.Image)
+	kernel, err := p.kernelForOn(ctx, disk, spec.Image)
 	if err != nil {
 		return nil, errors.Join(err, p.unwindBeforeClone(ctx, j, res))
 	}
@@ -3444,6 +3444,17 @@ type completionRootResolver interface {
 	ResolveCompletionRoot(ctx context.Context, ref, guestContract string) (string, error)
 }
 
+// launchDisk is the disk a launch of use makes its root on.
+func (p *Provider) launchDisk(use RootUse) RootDisk {
+	if disks, ok := p.disk.(LaunchRootDisks); ok {
+		if disk := disks.RootDiskFor(use); disk != nil {
+			return disk
+		}
+	}
+
+	return p.disk
+}
+
 // resolveRoot turns spec.Image into the exact snapshot the launch clones: a
 // generation through ResolveGeneration, which refuses a completion root, or, for a
 // spec marked CompletionRoot, a completion root and nothing else.
@@ -3472,12 +3483,17 @@ func (p *Provider) resolveRoot(ctx context.Context, disk RootDisk, spec provider
 // Quietly booting the node's default instead is exactly the mismatch this exists
 // to prevent, and it would do it while reporting success.
 func (p *Provider) kernelFor(ctx context.Context, image string) (string, error) {
+	return p.kernelForOn(ctx, p.disk, image)
+}
+
+// kernelForOn is kernelFor, the generation's recorded kernel asked of disk.
+func (p *Provider) kernelForOn(ctx context.Context, disk RootDisk, image string) (string, error) {
 	name, generation, found := strings.Cut(image, "@")
 	if !found {
 		return "", fmt.Errorf("firecracker: %q names no generation", image)
 	}
 
-	recorded, ok, err := p.disk.KernelFor(ctx, name, generation)
+	recorded, ok, err := disk.KernelFor(ctx, name, generation)
 	if err != nil {
 		return "", err
 	}

@@ -397,8 +397,9 @@ type fakeDisk struct {
 	// rootStoreAsked is each name a teardown asked about.
 	rootStoreLocal bool
 	rootStoreAsked []string
-	// jobDisk is the disk a job's own root is made on (LaunchRootDisks), none when nil.
-	jobDisk *fakeDisk
+	// jobDisk and storeDisk are the disks a job's own root and every other launch's are made
+	// on (LaunchRootDisks), this disk itself when nil.
+	jobDisk, storeDisk *fakeDisk
 
 	// stamps are the views the store holds, each "volume@view" to the owner it is stamped
 	// with; forkViews are the forks' clones it holds; viewCalls is every view call, in
@@ -894,10 +895,14 @@ func (d *fakeDisk) CloneGolden(_ context.Context, ref, name string) (string, err
 	return d.device, nil
 }
 
-// RootDiskFor is jobDisk for a job's own root, and nil, the provider's own disk, otherwise.
+// RootDiskFor is jobDisk for a job's own root and storeDisk for any other, each nil (the
+// provider's own disk) unless a test set it.
 func (d *fakeDisk) RootDiskFor(use RootUse) RootDisk {
-	if use == RootForJob && d.jobDisk != nil {
+	switch {
+	case use == RootForJob && d.jobDisk != nil:
 		return d.jobDisk
+	case use != RootForJob && d.storeDisk != nil:
+		return d.storeDisk
 	}
 
 	return nil

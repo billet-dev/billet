@@ -4,8 +4,10 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"log/slog"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -42,9 +44,17 @@ func TestRealRootPoolKeepsEveryOtherDiskInCeph(t *testing.T) {
 	builderLease := hex.EncodeToString(lease)
 	golden := "golden-" + builderLease
 
+	forkLease := make([]byte, 16)
+	if _, err := rand.Read(forkLease); err != nil {
+		t.Fatal(err)
+	}
+
+	fork := provider.InstanceName(hex.EncodeToString(forkLease))
+
 	// THE GOLDEN'S DISK LAST, after every teardown and purge below (cleanups run in the
-	// reverse of their registration): a restore's clone reads it until its own is purged.
-	t.Cleanup(func() { env.removeImage(t, golden) })
+	// reverse of their registration): a restore's clone reads it until its own is deleted
+	// from the trash, which only the restore's clone is, never the cluster's other entries.
+	t.Cleanup(func() { env.removeImage(t, golden, fork) })
 
 	env.makePool(t, env.generationSize(t)+(2<<30))
 
@@ -118,13 +128,6 @@ func TestRealRootPoolKeepsEveryOtherDiskInCeph(t *testing.T) {
 	}
 
 	// A RESTORE OF IT: its root in Ceph, a clone of the golden's disk.
-	forkLease := make([]byte, 16)
-	if _, err := rand.Read(forkLease); err != nil {
-		t.Fatal(err)
-	}
-
-	fork := provider.InstanceName(hex.EncodeToString(forkLease))
-
 	t.Cleanup(func() { env.destroy(t, p, fork) })
 
 	inst, err := p.Restore(t.Context(), provider.Spec{
@@ -171,27 +174,54 @@ func (env *realRootPool) destroy(t *testing.T, p *firecracker.Provider, name str
 	}
 }
 
-// removeImage removes a test's image from the cache pool, its snapshots first, once its
-// clones in the trash are purged; a name it does not hold is no failure.
-func (env *realRootPool) removeImage(t *testing.T, name string) {
+// removeImage removes a test's image from the cache pool, its snapshots first, once the
+// clones of it the test made and moved to the trash (trashed, by name) are deleted from
+// it; a name the pool does not hold is no failure. Nothing else in the trash is touched.
+func (env *realRootPool) removeImage(t *testing.T, name string, trashed ...string) {
 	t.Helper()
 
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 3*time.Minute)
 	defer cancel()
 
-	if _, err := env.client.PurgeTrash(ctx); err != nil {
-		t.Logf("cleanup: purge the cache pool's trash: %v", err)
-	}
-
-	spec := env.cephCfg.CachePool + "/" + name
-
-	for _, args := range [][]string{{"snap", "purge", spec}, {"rm", spec}} {
+	rbd := func(args ...string) ([]byte, error) {
 		full := append([]string{"--id", env.cephCfg.User}, args...)
 		if env.cephCfg.KeyringPath != "" {
 			full = append([]string{"--keyring", env.cephCfg.KeyringPath}, full...)
 		}
 
-		out, err := exec.CommandContext(ctx, env.sandbox.RBD, full...).CombinedOutput()
+		return exec.CommandContext(ctx, env.sandbox.RBD, full...).CombinedOutput()
+	}
+
+	out, err := rbd("trash", "ls", "--format", "json", env.cephCfg.CachePool)
+	if err != nil {
+		t.Errorf("cleanup: rbd trash ls: %v: %s", err, strings.TrimSpace(string(out)))
+	}
+
+	var entries []struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}
+
+	if err == nil {
+		if err := json.Unmarshal(out, &entries); err != nil {
+			t.Errorf("cleanup: rbd trash ls answered %q: %v", out, err)
+		}
+	}
+
+	for _, e := range entries {
+		if !slices.Contains(trashed, e.Name) {
+			continue
+		}
+
+		if out, err := rbd("trash", "rm", env.cephCfg.CachePool+"/"+e.ID); err != nil {
+			t.Errorf("cleanup: rbd trash rm %s (%s): %v: %s", e.ID, e.Name, err, strings.TrimSpace(string(out)))
+		}
+	}
+
+	spec := env.cephCfg.CachePool + "/" + name
+
+	for _, args := range [][]string{{"snap", "purge", spec}, {"rm", spec}} {
+		out, err := rbd(args...)
 		if err != nil && !strings.Contains(string(out), "No such file or directory") {
 			t.Errorf("cleanup: rbd %s %s: %v: %s", args[0], spec, err, strings.TrimSpace(string(out)))
 		}
