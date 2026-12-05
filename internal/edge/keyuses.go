@@ -45,10 +45,6 @@ const (
 	keyUsesBudget     = 5 * time.Second
 )
 
-// KeyUseSettle is how long after a minute ends its keys' uses may still be written: the
-// export answers no range ending later than that ago, so what it answers is whole.
-const KeyUseSettle = keyUsesFlushEvery + keyUsesBudget + time.Minute
-
 // RouteUnmatched is what a key's use of no route of the API is recorded as: never the
 // path it asked.
 const RouteUnmatched = "unmatched"

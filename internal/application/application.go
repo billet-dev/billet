@@ -240,6 +240,11 @@ func Subject(kind, id string) string { return kind + ":" + id }
 // The actor a record names for what no person or key asked: the control plane.
 const ActorController = "controller"
 
+// AuditSettle is how long after a minute ends its counts of keys' uses may still be
+// written (the edge's write every ten seconds and its budget, inside a minute's margin):
+// the export answers no range ending later than that ago, so what it answers is whole.
+const AuditSettle = 2 * time.Minute
+
 // sourceKey is the context key the edge puts a request's source under.
 type sourceKey struct{}
 

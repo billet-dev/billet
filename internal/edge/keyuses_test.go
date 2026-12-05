@@ -221,3 +221,14 @@ func TestKeysUsesAreWrittenEachFlushAndAsTheEdgeStops(t *testing.T) {
 		}
 	})
 }
+
+// WHAT THE EXPORT WAITS FOR IS AT LEAST WHAT A MINUTE'S COUNTS TAKE TO BE WRITTEN: the
+// minute itself, a write's period and its budget.
+func TestTheAuditSettlesAfterTheLastWriteOfAMinute(t *testing.T) {
+	t.Parallel()
+
+	if worst := time.Minute + keyUsesFlushEvery + keyUsesBudget; worst > application.AuditSettle {
+		t.Fatalf("a minute's counts may be written %s after it began, past the export's %s", worst,
+			application.AuditSettle)
+	}
+}
