@@ -3,8 +3,8 @@ package edge
 import (
 	"context"
 	"net/http"
-	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/junioryono/billet/internal/application"
@@ -38,16 +38,18 @@ type AuditObserver interface {
 	AuditUsesDropped(n int)
 }
 
-// The bounds of counting keys' uses: the tuples held between writes; the records one
-// key's minute may make, however often its uses are written (its tuples with their source,
-// then without it, then one for each status); how often they are written; and each
-// write's budget.
+// The bounds of counting keys' uses: the tuples held between writes; what one key's
+// minute may make records of, however often its uses are written (the sources it keeps,
+// its records by route with a source, by source alone, and by route without a source,
+// then one for each status); how often they are written; and each write's budget.
 const (
-	keyUsesHeld               = 10000
-	keyUsesSourcedAKeyAMinute = 32
-	keyUsesFoldedAKeyAMinute  = 32
-	keyUsesFlushEvery         = 10 * time.Second
-	keyUsesBudget             = 5 * time.Second
+	keyUsesHeld                 = 10000
+	keyUsesSourcesAKeyAMinute   = 32
+	keyUsesRoutedAKeyAMinute    = 32
+	keyUsesBySourceAKeyAMinute  = 32
+	keyUsesUnsourcedAKeyAMinute = 32
+	keyUsesFlushEvery           = 10 * time.Second
+	keyUsesBudget               = 5 * time.Second
 )
 
 // RouteUnmatched is what a key's use of no route of the API is recorded as: never the
@@ -71,10 +73,12 @@ type keyMinute struct {
 	minute               time.Time
 }
 
-// keyAdmitted is what one key's minute has made a record of, across writes.
+// keyAdmitted is what one key's minute has made a record of, across writes: its tuples,
+// the sources it keeps, and how many of its records are of each sort.
 type keyAdmitted struct {
-	tuples          map[keyUseTuple]bool
-	sourced, folded int
+	tuples                      map[keyUseTuple]bool
+	sources                     map[string]bool
+	routed, bySource, unsourced int
 }
 
 // keyUses is the uses counted since the last write, and what each key's minute has
@@ -90,8 +94,8 @@ type keyUses struct {
 	inflight int
 	idle     chan struct{}
 	// finished says the last write was made: anything counted after it is reported
-	// dropped at once.
-	finished bool
+	// dropped at once, and the first of them said in the log.
+	finished, saidLate bool
 }
 
 // keyUsesOn says keys' uses are recorded.
@@ -99,11 +103,11 @@ func (s *Server) keyUsesOn() bool {
 	return s.applicationsOn() && s.opts.Applications.Uses != nil
 }
 
-// countKeyUses wraps the API: once a request an application's key made is answered, its
-// use is counted by the route's pattern the API matched, its method, its status and its
-// source. A request is in flight from its start until it is counted, which the last
-// write waits for: a stream ends inside the handler, before it is counted.
-func (s *Server) countKeyUses(next http.Handler) http.Handler {
+// keyUsesInFlight wraps what counts keys' uses from outside its authentication: a request
+// is in flight from before it is authenticated until it is counted, which the last write
+// waits for, so neither one still being authenticated nor a stream ending inside its
+// handler is missed by it.
+func (s *Server) keyUsesInFlight(next http.Handler) http.Handler {
 	if !s.keyUsesOn() {
 		return next
 	}
@@ -112,22 +116,69 @@ func (s *Server) countKeyUses(next http.Handler) http.Handler {
 		s.enterKeyUse()
 		defer s.leaveKeyUse()
 
-		sw := &statusWriter{ResponseWriter: w}
-
-		next.ServeHTTP(sw, r)
-
-		g, ok := webauth.GrantFrom(r.Context())
-		if !ok || !g.IsApplication() {
-			return
-		}
-
-		s.countKeyUse(keyUseTuple{applicationID: g.Principal.ApplicationID, keyID: g.Principal.KeyID,
-			method: methodWord(r.Method), route: routeOf(r), source: application.SourceFrom(r.Context()),
-			status: sw.answered(r), minute: s.opts.Now().UTC().Truncate(time.Minute)})
+		next.ServeHTTP(w, r)
 	})
 }
 
-// enterKeyUse and leaveKeyUse bracket a request until it is counted.
+// countKeyUses wraps the API: once a request an application's key made is answered, its
+// use is counted by the route's pattern the API matched, its method, its status and its
+// source.
+func (s *Server) countKeyUses(next http.Handler) http.Handler {
+	if !s.keyUsesOn() {
+		return next
+	}
+
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// THE REQUEST THE API IS HANDED, whose router writes the pattern it matched on it,
+		// carrying where a handler that takes the connection says what it answered.
+		hijacked := &hijackedAnswer{}
+		r = r.WithContext(context.WithValue(r.Context(), hijackedAnswerKey{}, hijacked))
+		sw := &statusWriter{ResponseWriter: w, hijacked: hijacked}
+
+		// COUNTED HOWEVER THE HANDLER ENDS, a panic among them (500 where nothing was
+		// written).
+		defer func() {
+			p := recover()
+			s.countAnswered(r, sw, p != nil)
+
+			if p != nil {
+				panic(p)
+			}
+		}()
+
+		next.ServeHTTP(sw, r)
+	})
+}
+
+// countAnswered counts the use r was, if an application's key made it.
+func (s *Server) countAnswered(r *http.Request, sw *statusWriter, panicked bool) {
+	g, ok := webauth.GrantFrom(r.Context())
+	if !ok || !g.IsApplication() {
+		return
+	}
+
+	s.countKeyUse(keyUseTuple{applicationID: g.Principal.ApplicationID, keyID: g.Principal.KeyID,
+		method: methodWord(r.Method), route: routeOf(r), source: application.SourceFrom(r.Context()),
+		status: sw.answered(panicked)})
+}
+
+// hijackedAnswerKey is the context key of a request's hijackedAnswer.
+type hijackedAnswerKey struct{}
+
+// hijackedAnswer is the status a handler wrote on a connection it took from net/http,
+// which no ResponseWriter sees.
+type hijackedAnswer struct{ status atomic.Int32 }
+
+// answeredOnConnection records that the handler of ctx's request wrote status on the
+// connection it took, where its use is counted.
+func answeredOnConnection(ctx context.Context, status int) {
+	if h, ok := ctx.Value(hijackedAnswerKey{}).(*hijackedAnswer); ok {
+		h.status.Store(int32(status)) //nolint:gosec // an HTTP status, three digits
+	}
+}
+
+// enterKeyUse and leaveKeyUse bracket a request from before it is authenticated until it
+// is counted.
 func (s *Server) enterKeyUse() {
 	s.uses.mu.Lock()
 	s.uses.inflight++
@@ -174,13 +225,29 @@ func (s *Server) countKeyUse(t keyUseTuple) {
 	s.uses.mu.Lock()
 
 	if s.uses.finished {
+		say := !s.uses.saidLate
+		s.uses.saidLate = true
 		s.uses.mu.Unlock()
-		s.usesDropped(1)
+
+		if o := s.opts.Applications.Observer; o != nil {
+			o.AuditUsesDropped(1)
+		}
+
+		if say {
+			s.opts.Log.Warn("an application's key was used after the edge's last write of its keys' uses; " +
+				"such uses are counted dropped")
+		}
 
 		return
 	}
 
 	defer s.uses.mu.Unlock()
+
+	// ITS MINUTE STAMPED UNDER THE LOCK, so no write between its stamp and its count forgets
+	// the minute's records it is counted against.
+	if t.minute.IsZero() {
+		t.minute = s.opts.Now().UTC().Truncate(time.Minute)
+	}
 
 	if s.uses.held == nil {
 		s.uses.held = map[keyUseTuple]int64{}
@@ -198,11 +265,15 @@ func (s *Server) countKeyUse(t keyUseTuple) {
 }
 
 // admit is the tuple t is counted under, bounding the records its key's minute makes
-// however often they are written: t itself while the minute has made fewer than
-// keyUsesSourcedAKeyAMinute records with a source, or already has t's; then t without its
-// source while fewer than keyUsesFoldedAKeyAMinute without one; then its overflow, by its
-// status alone. A key asking from many addresses, or of many routes, keeps its count, and
-// writes at most that many records a minute. Called holding mu.
+// however often they are written. An address keeps its place among the minute's first
+// keyUsesSourcesAKeyAMinute distinct sources, so another address using the key is
+// recorded with its address however busy the key's own client is: t itself while the
+// minute has fewer than keyUsesRoutedAKeyAMinute records by route with a source, then by
+// its source and status alone (route overflow) while fewer than keyUsesBySourceAKeyAMinute
+// of those. Past the sources it keeps, or those records, t is counted without its source:
+// by its route while fewer than keyUsesUnsourcedAKeyAMinute of those, then by its status
+// alone. A key keeps its count, and writes at most some hundred and thirty records a
+// minute. Called holding mu.
 func (u *keyUses) admit(t keyUseTuple) keyUseTuple {
 	if u.admitted == nil {
 		u.admitted = map[keyMinute]*keyAdmitted{}
@@ -212,7 +283,7 @@ func (u *keyUses) admit(t keyUseTuple) keyUseTuple {
 
 	a := u.admitted[km]
 	if a == nil {
-		a = &keyAdmitted{tuples: map[keyUseTuple]bool{}}
+		a = &keyAdmitted{tuples: map[keyUseTuple]bool{}, sources: map[string]bool{}}
 		u.admitted[km] = a
 	}
 
@@ -220,23 +291,39 @@ func (u *keyUses) admit(t keyUseTuple) keyUseTuple {
 		return t
 	}
 
-	if t.source != "" {
-		if a.sourced < keyUsesSourcedAKeyAMinute {
-			a.sourced++
+	if t.source != "" && (a.sources[t.source] || len(a.sources) < keyUsesSourcesAKeyAMinute) {
+		a.sources[t.source] = true
+
+		if a.routed < keyUsesRoutedAKeyAMinute {
+			a.routed++
 			a.tuples[t] = true
 
 			return t
 		}
 
-		t.source = ""
+		bySource := t
+		bySource.method, bySource.route = "OTHER", RouteOverflow
 
-		if a.tuples[t] {
-			return t
+		if a.tuples[bySource] {
+			return bySource
+		}
+
+		if a.bySource < keyUsesBySourceAKeyAMinute {
+			a.bySource++
+			a.tuples[bySource] = true
+
+			return bySource
 		}
 	}
 
-	if a.folded < keyUsesFoldedAKeyAMinute {
-		a.folded++
+	t.source = ""
+
+	if a.tuples[t] {
+		return t
+	}
+
+	if a.unsourced < keyUsesUnsourcedAKeyAMinute {
+		a.unsourced++
 		a.tuples[t] = true
 
 		return t
@@ -249,7 +336,8 @@ func (u *keyUses) admit(t keyUseTuple) keyUseTuple {
 }
 
 // forgetMinutesBefore forgets what the key's minutes before minute admitted: no use is
-// counted in a minute once it is past. Called holding mu.
+// counted in a minute once it is past. Called holding mu, with the minute before the
+// current one, which a use stamped as it began may still be counted in.
 func (u *keyUses) forgetMinutesBefore(minute time.Time) {
 	for km := range u.admitted {
 		if km.minute.Before(minute) {
@@ -345,7 +433,7 @@ func (s *Server) flushKeyUses(ctx context.Context) {
 	s.uses.mu.Lock()
 	held, dropped := s.uses.held, s.uses.dropped
 	s.uses.held, s.uses.dropped = nil, 0
-	s.uses.forgetMinutesBefore(s.opts.Now().UTC().Truncate(time.Minute))
+	s.uses.forgetMinutesBefore(s.opts.Now().UTC().Truncate(time.Minute).Add(-time.Minute))
 	s.uses.mu.Unlock()
 
 	s.usesDropped(dropped)
@@ -372,10 +460,12 @@ func (s *Server) flushKeyUses(ctx context.Context) {
 	s.usesDropped(int(total - recorded))
 }
 
-// statusWriter remembers the status a handler answered.
+// statusWriter remembers the status a handler answered, through the writer or on the
+// connection it took.
 type statusWriter struct {
 	http.ResponseWriter
-	status int
+	status   int
+	hijacked *hijackedAnswer
 }
 
 func (w *statusWriter) WriteHeader(code int) {
@@ -397,14 +487,17 @@ func (w *statusWriter) Write(p []byte) (int, error) {
 // Unwrap lets http.ResponseController reach the writer it wraps.
 func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
-// answered is the status written to r: where the handler wrote none, 101 for an upgrade
-// it hijacked (a stream a key opened, counted once it ends), and 200 otherwise.
-func (w *statusWriter) answered(r *http.Request) int {
+// answered is the status the handler wrote: through the writer, or on a connection it
+// took (a stream's 101, counted once the stream ends, or its refusal); where it wrote
+// none, 500 for a handler that panicked and 200 otherwise.
+func (w *statusWriter) answered(panicked bool) int {
 	switch {
 	case w.status != 0:
 		return w.status
-	case strings.EqualFold(r.Header.Get("Upgrade"), "websocket"):
-		return http.StatusSwitchingProtocols
+	case w.hijacked != nil && w.hijacked.status.Load() != 0:
+		return int(w.hijacked.status.Load())
+	case panicked:
+		return http.StatusInternalServerError
 	}
 
 	return http.StatusOK

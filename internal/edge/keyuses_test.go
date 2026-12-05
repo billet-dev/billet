@@ -270,10 +270,13 @@ func TestKeysUsesTheEdgeCannotRecordAreReportedDropped(t *testing.T) {
 }
 
 // A KEY'S MINUTE MAKES A BOUNDED NUMBER OF RECORDS, HOWEVER OFTEN ITS USES ARE WRITTEN,
-// and keeps its count: its first keyUsesSourcedAKeyAMinute tuples keep their source, the
-// next keyUsesFoldedAKeyAMinute are counted without one, and the rest by their status
-// alone, across every write of the minute. A tuple already recorded keeps its own, another
-// key of the same application keeps its sources, and the next minute starts again.
+// and keeps its count. Its first keyUsesSourcesAKeyAMinute distinct addresses keep their
+// address: by route for its first keyUsesRoutedAKeyAMinute records, then by address and
+// status alone, so another address using the key is recorded with its address however
+// busy the key's own client was. Past those addresses, or those records, its uses are
+// counted without one: by route for keyUsesUnsourcedAKeyAMinute records, then by status
+// alone. A tuple already recorded keeps its record, another key keeps its own, and the
+// minute's records are forgotten once a minute has passed it.
 func TestAKeysMinuteMakesBoundedRecords(t *testing.T) {
 	t.Parallel()
 
@@ -282,43 +285,62 @@ func TestAKeysMinuteMakesBoundedRecords(t *testing.T) {
 	now := minute.Add(5 * time.Second)
 	s := usesServer(uses, dropped, func() time.Time { return now })
 
-	busy := func(key, route, source string, at time.Time) keyUseTuple {
-		return keyUseTuple{applicationID: "app1", keyID: key, method: "GET", route: route, status: 200,
-			source: source, minute: at}
+	use := func(key, route, source string, status int) keyUseTuple {
+		return keyUseTuple{applicationID: "app1", keyID: key, method: "GET", route: route, status: status,
+			source: source, minute: minute}
 	}
 
-	// FROM FRESH ADDRESSES OVER SIX WRITES OF ONE MINUTE, then of many routes from none.
+	const client, thief = "198.51.100.1", "203.0.113.66"
+
 	asked := 0
-
-	for write := range 6 {
-		for i := range 50 {
-			s.countKeyUse(busy("key1", "r", "2001:db8::"+strconv.Itoa(write)+":"+strconv.Itoa(i), minute))
-			asked++
-		}
-
-		for i := range 20 {
-			s.countKeyUse(busy("key1", "r"+strconv.Itoa(write*20+i), "", minute))
-			asked++
-		}
-
-		s.flushKeyUses(t.Context())
+	count := func(t keyUseTuple) {
+		s.countKeyUse(t)
+		asked++
 	}
 
-	// ITS FIRST SOURCE AGAIN, which kept its record; AND ANOTHER KEY'S, which keeps its own.
-	s.countKeyUse(busy("key1", "r", "2001:db8::0:0", minute))
-	s.countKeyUse(busy("key2", "r", "198.51.100.4", minute))
-	asked++
+	// THE KEY'S CLIENT, BUSY: forty routes from its one address.
+	for i := range 40 {
+		count(use("key1", "r"+strconv.Itoa(i), client, 200))
+	}
 
+	s.flushKeyUses(t.Context())
+
+	// A THIEF'S ADDRESS, NEW TO THE MINUTE, after the client spent every record by route.
+	count(use("key1", "r0", thief, 200))
+	s.flushKeyUses(t.Context())
+
+	// FRESH ADDRESSES UNTIL THE MINUTE KEEPS NO MORE OF THEM.
+	for i := range 35 {
+		count(use("key1", "r", "2001:db8::"+strconv.Itoa(i), 200))
+	}
+
+	s.flushKeyUses(t.Context())
+
+	// ROUTES FROM NO ADDRESS, PAST THEIR RECORDS, under three statuses.
+	for i := range 40 {
+		count(use("key1", "u"+strconv.Itoa(i), "", 200))
+	}
+
+	count(use("key1", "u-refused", "", http.StatusNotFound))
+	count(use("key1", "u-failed", "", http.StatusInternalServerError))
+
+	// THE CLIENT'S FIRST ROUTE AGAIN, which kept its record; AND ANOTHER KEY'S.
+	count(use("key1", "r0", client, 200))
+	s.countKeyUse(use("key2", "r", "198.51.100.4", 200))
 	s.flushKeyUses(t.Context())
 
 	got, _ := uses.recorded()
 
-	records := map[KeyUse]int64{}
+	records := map[KeyUse]int{}
 
 	var counted int64
 
+	var other []KeyUse
+
 	for _, u := range got {
 		if u.KeyID != "key1" {
+			other = append(other, u)
+
 			continue
 		}
 
@@ -327,43 +349,66 @@ func TestAKeysMinuteMakesBoundedRecords(t *testing.T) {
 		records[u]++
 	}
 
-	var sourced, folded, overflow int
+	var routed, bySource, unsourced int
+
+	overflow := map[KeyUse]bool{}
 
 	for u := range records {
 		switch {
+		case u.Route == RouteOverflow && u.Source != "":
+			bySource++
 		case u.Route == RouteOverflow:
-			overflow++
-		case u.Source == "":
-			folded++
+			overflow[u] = true
+		case u.Source != "":
+			routed++
 		default:
-			sourced++
+			unsourced++
 		}
 	}
 
-	if sourced != keyUsesSourcedAKeyAMinute || folded != keyUsesFoldedAKeyAMinute || overflow != 1 ||
-		counted != int64(asked) || dropped.count() != 0 {
-		t.Fatalf("the key's minute made %d records with a source, %d without and %d past them, counting %d of %d "+
-			"uses, %d dropped", sourced, folded, overflow, counted, asked, dropped.count())
+	if routed != keyUsesRoutedAKeyAMinute || bySource != keyUsesBySourceAKeyAMinute ||
+		unsourced != keyUsesUnsourcedAKeyAMinute || counted != int64(asked) || dropped.count() != 0 {
+		t.Fatalf("the key's minute made %d records by route with an address, %d by address, %d by route without "+
+			"one, counting %d of %d uses, %d dropped", routed, bySource, unsourced, counted, asked, dropped.count())
 	}
 
-	if r := (KeyUse{ApplicationID: "app1", KeyID: "key1", Method: "GET", Route: "r", Source: "2001:db8::0:0",
+	// PAST THEM, ONE RECORD A STATUS, by its status alone.
+	for _, status := range []int{200, http.StatusNotFound, http.StatusInternalServerError} {
+		if r := (KeyUse{ApplicationID: "app1", KeyID: "key1", Method: "OTHER", Route: RouteOverflow, Status: status,
+			Minute: minute}); !overflow[r] {
+			t.Errorf("no record of the key's uses past its records answered %d: %v", status, overflow)
+		}
+	}
+
+	if len(overflow) != 3 {
+		t.Errorf("the key's minute made %d records by status alone; want three: %v", len(overflow), overflow)
+	}
+
+	// THE THIEF'S ADDRESS KEPT, though the client had spent the records by route.
+	if r := (KeyUse{ApplicationID: "app1", KeyID: "key1", Method: "OTHER", Route: RouteOverflow, Source: thief,
+		Status: 200, Minute: minute}); records[r] != 1 {
+		t.Errorf("the thief's use was not recorded with its address: %v", records)
+	}
+
+	if r := (KeyUse{ApplicationID: "app1", KeyID: "key1", Method: "GET", Route: "r0", Source: client,
 		Status: 200, Minute: minute}); records[r] != 2 {
-		t.Errorf("the first source's tuple was written %d times; want in its first write and again", records[r])
+		t.Errorf("the client's first route was written %d times; want in its first write and again", records[r])
 	}
 
-	for _, u := range got {
-		if u.KeyID == "key2" && u.Source != "198.51.100.4" {
-			t.Errorf("another key's use was counted %+v; want with its source", u)
-		}
+	if len(other) != 1 || other[0].Source != "198.51.100.4" || other[0].Uses != 1 {
+		t.Errorf("another key's use was counted %+v; want one record with its address", other)
 	}
 
-	// THE NEXT MINUTE STARTS AGAIN, its key's records forgotten once the minute is past.
-	now = minute.Add(time.Minute + 5*time.Second)
-	s.countKeyUse(busy("key1", "r", "2001:db8::ffff", minute.Add(time.Minute)))
+	// THE MINUTE IS FORGOTTEN ONCE A MINUTE HAS PASSED IT, and the next starts again.
+	now = minute.Add(2*time.Minute + 5*time.Second)
+	s.countKeyUse(keyUseTuple{applicationID: "app1", keyID: "key1", method: "GET", route: "r", status: 200,
+		source: "2001:db8::ffff"})
 	s.flushKeyUses(t.Context())
 
-	if got, _ := uses.recorded(); got[len(got)-1].Source != "2001:db8::ffff" {
-		t.Errorf("the next minute's first use was counted %+v; want with its source", got[len(got)-1])
+	if got, _ := uses.recorded(); got[len(got)-1].Source != "2001:db8::ffff" ||
+		!got[len(got)-1].Minute.Equal(minute.Add(2*time.Minute)) {
+		t.Errorf("a later minute's first use was counted %+v; want with its address, in its minute",
+			got[len(got)-1])
 	}
 
 	s.uses.mu.Lock()
@@ -371,7 +416,7 @@ func TestAKeysMinuteMakesBoundedRecords(t *testing.T) {
 
 	for km := range s.uses.admitted {
 		if km.minute.Before(minute.Add(time.Minute)) {
-			t.Errorf("a past minute's records are still held: %+v", km)
+			t.Errorf("a minute past its next is still held: %+v", km)
 		}
 	}
 }
@@ -422,82 +467,156 @@ func TestKeysUsesAreWrittenEachFlushAndOnceTheEdgeHasStopped(t *testing.T) {
 				uses.live, uses.deadlines)
 		}
 
-		// A USE AFTER THE LAST WRITE IS REPORTED DROPPED AT ONCE: no write follows it.
-		s.countKeyUse(keyUseTuple{applicationID: "app1", keyID: "key1", route: "too late", status: 200})
+		// USES AFTER THE LAST WRITE ARE REPORTED DROPPED AT ONCE: no write follows them.
+		for range 3 {
+			s.countKeyUse(keyUseTuple{applicationID: "app1", keyID: "key1", route: "too late", status: 200})
+		}
 
-		if got, _ := uses.recorded(); len(got) != 2 || dropped.count() != 1 {
-			t.Fatalf("a use after the last write was written %+v and reported %d dropped", got, dropped.count())
+		if got, _ := uses.recorded(); len(got) != 2 || dropped.count() != 3 {
+			t.Fatalf("uses after the last write were written %+v and reported %d dropped", got, dropped.count())
 		}
 	})
 }
 
-// THE LAST WRITE WAITS FOR WHAT IS STILL BEING ANSWERED, within its budget: a request in
-// flight when the edge stops (a stream its stop closed ends inside its handler, before it
-// is counted) is in the last write; one still running past the budget is reported
-// dropped once it ends, with no write to come.
+// keyRequest is a request an application's key made of route, through h.
+func keyRequest(t *testing.T, route string) *http.Request {
+	t.Helper()
+
+	g := webauth.NewApplicationGrant(t.Context(), webauth.Principal{Kind: webauth.KindApplication,
+		Issuer: webauth.IssuerApplication, ApplicationID: "app1", KeyID: "key1"}, nil, time.Time{})
+
+	r := httptest.NewRequestWithContext(webauth.WithGrant(t.Context(), g), http.MethodGet, route, http.NoBody)
+	r.Pattern = "GET " + route
+
+	return r
+}
+
+// THE LAST WRITE WAITS FOR WHAT IS STILL BEING ANSWERED, within its budget, and no longer
+// than it is: a request in flight when the edge stops (a stream its stop closed ends
+// inside its handler, before it is counted) is in the last write, made as soon as the
+// last of them is counted; one still running past the budget is reported dropped once it
+// ends, with no write to come.
 func TestTheLastWriteWaitsForWhatIsBeingAnswered(t *testing.T) {
 	t.Parallel()
 
-	synctest.Test(t, func(t *testing.T) {
-		uses, dropped := &memUses{}, &droppedCount{}
-		s := usesServer(uses, dropped, time.Now)
+	for name, slow := range map[string]bool{"every request ends": false, "one runs past the budget": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		release := map[string]chan struct{}{"quick": make(chan struct{}), "slow": make(chan struct{})}
-		h := s.countKeyUses(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			<-release[r.URL.Path[1:]]
-			w.WriteHeader(http.StatusOK)
-		}))
+			synctest.Test(t, func(t *testing.T) {
+				uses, dropped := &memUses{}, &droppedCount{}
+				s := usesServer(uses, dropped, time.Now)
 
-		g := webauth.NewApplicationGrant(t.Context(), webauth.Principal{Kind: webauth.KindApplication,
-			Issuer: webauth.IssuerApplication, ApplicationID: "app1", KeyID: "key1"}, nil, time.Time{})
+				release := map[string]chan struct{}{"/quick": make(chan struct{}), "/slow": make(chan struct{})}
+				h := s.keyUsesInFlight(s.countKeyUses(http.HandlerFunc(func(w http.ResponseWriter,
+					r *http.Request,
+				) {
+					<-release[r.URL.Path]
+					w.WriteHeader(http.StatusOK)
+				})))
 
-		served := make(chan struct{}, 2)
+				served := make(chan struct{}, 2)
 
-		for _, path := range []string{"/quick", "/slow"} {
-			r := httptest.NewRequestWithContext(webauth.WithGrant(t.Context(), g), http.MethodGet, path, http.NoBody)
-			r.Pattern = "GET " + path
+				for _, route := range []string{"/quick", "/slow"} {
+					go func() {
+						h.ServeHTTP(httptest.NewRecorder(), keyRequest(t, route))
+						served <- struct{}{}
+					}()
+				}
 
-			go func() {
-				h.ServeHTTP(httptest.NewRecorder(), r)
-				served <- struct{}{}
-			}()
-		}
+				synctest.Wait()
 
-		synctest.Wait()
+				start := time.Now()
+				finished := make(chan struct{})
 
-		finished := make(chan struct{})
+				go func() {
+					s.FinishKeyUses(t.Context())
+					close(finished)
+				}()
 
-		go func() {
-			s.FinishKeyUses(t.Context())
-			close(finished)
+				synctest.Wait()
+
+				select {
+				case <-finished:
+					t.Fatal("the last write was made with requests still being answered")
+				default:
+				}
+
+				// THE QUICK ONE ENDS A SECOND IN; THE SLOW ONE AT ONCE AFTER, or never within the
+				// budget.
+				time.Sleep(time.Second)
+				close(release["/quick"])
+				<-served
+
+				if !slow {
+					close(release["/slow"])
+					<-served
+				}
+
+				<-finished
+
+				waited := time.Since(start)
+				got, _ := uses.recorded()
+
+				switch {
+				case !slow && (waited != time.Second || len(got) != 2 || dropped.count() != 0 ||
+					!uses.deadlines[0].Equal(start.Add(time.Second+keyUsesBudget))):
+					t.Fatalf("the last write waited %v and wrote %+v, %d dropped, due %v; want made the moment the "+
+						"last request was counted, with both", waited, got, dropped.count(), uses.deadlines)
+				case slow && (waited != keyUsesBudget || len(got) != 1 || got[0].Route != "GET /quick" ||
+					dropped.count() != 0):
+					t.Fatalf("the last write waited %v and wrote %+v, %d dropped; want the budget, with the quick "+
+						"request's use alone", waited, got, dropped.count())
+				}
+
+				if slow {
+					close(release["/slow"])
+					<-served
+
+					if dropped.count() != 1 {
+						t.Fatalf("a use ended past the last write was reported %d dropped; want one", dropped.count())
+					}
+				}
+			})
+		})
+	}
+}
+
+// A USE IS COUNTED HOWEVER ITS HANDLER ENDS: one that panicked, having written nothing,
+// as a 500, and the panic goes on.
+func TestAUseIsCountedWhenItsHandlerPanics(t *testing.T) {
+	t.Parallel()
+
+	uses, dropped := &memUses{}, &droppedCount{}
+	s := usesServer(uses, dropped, time.Now)
+
+	h := s.keyUsesInFlight(s.countKeyUses(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		panic(http.ErrAbortHandler)
+	})))
+
+	func() {
+		defer func() {
+			if p := recover(); p != http.ErrAbortHandler { //nolint:errorlint // the very value panicked with
+				t.Errorf("the handler's panic went on as %v", p)
+			}
 		}()
 
-		synctest.Wait()
+		h.ServeHTTP(httptest.NewRecorder(), keyRequest(t, "/panics"))
+	}()
 
-		select {
-		case <-finished:
-			t.Fatal("the last write was made with requests still being answered")
-		default:
-		}
+	s.flushKeyUses(t.Context())
 
-		// THE QUICK ONE ENDS WITHIN THE BUDGET; THE SLOW ONE DOES NOT.
-		close(release["quick"])
-		<-served
+	if got, _ := uses.recorded(); len(got) != 1 || got[0].Status != http.StatusInternalServerError ||
+		got[0].Route != "GET /panics" {
+		t.Fatalf("a panicking handler's use was counted %+v; want one, a 500", got)
+	}
 
-		<-finished
+	s.uses.mu.Lock()
+	defer s.uses.mu.Unlock()
 
-		got, _ := uses.recorded()
-		if len(got) != 1 || got[0].Route != "GET /quick" || dropped.count() != 0 {
-			t.Fatalf("the last write wrote %+v, %d dropped; want the quick request's use alone", got, dropped.count())
-		}
-
-		close(release["slow"])
-		<-served
-
-		if dropped.count() != 1 {
-			t.Fatalf("a use ended past the last write was reported %d dropped; want one", dropped.count())
-		}
-	})
+	if s.uses.inflight != 0 {
+		t.Fatalf("a panicking handler's request is still in flight: %d", s.uses.inflight)
+	}
 }
 
 // A WRITE THE LOOP HAS BEGUN IS NOT CANCELLED BY ITS STOP: its uses were taken to be

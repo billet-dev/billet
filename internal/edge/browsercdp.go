@@ -334,6 +334,7 @@ func (s *Server) carryCDP(req context.Context, g *webauth.Grant, st *CDPStream, 
 	engine, ok := s.cdpHandshake(authority, st, conn, buffered.Reader, key)
 	if !ok || authority.Err() != nil {
 		st.Abort()
+		answeredOnConnection(req, http.StatusBadGateway)
 		writeRaw(conn, http.StatusBadGateway, "the browser session's browser did not take the connection")
 
 		return
@@ -345,9 +346,13 @@ func (s *Server) carryCDP(req context.Context, g *webauth.Grant, st *CDPStream, 
 		"Sec-WebSocket-Accept: " + acceptFor(key) + "\r\n\r\n"
 	if _, err := io.WriteString(client, answer); err != nil || authority.Err() != nil {
 		st.Abort()
+		// THE 101 NOT HEARD, so no stream opened: its use is the gateway's failure.
+		answeredOnConnection(req, http.StatusBadGateway)
 
 		return
 	}
+
+	answeredOnConnection(req, http.StatusSwitchingProtocols)
 
 	var wg sync.WaitGroup
 

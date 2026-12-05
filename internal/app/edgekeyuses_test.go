@@ -6,6 +6,7 @@ import (
 	"go/parser"
 	"go/printer"
 	"go/token"
+	"strings"
 	"testing"
 )
 
@@ -33,7 +34,7 @@ func TestTheEdgeWritesItsKeysUsesLastOnceItServesNothing(t *testing.T) {
 		return b.String()
 	}
 
-	loops, last := 0, false
+	loops, last, closed := 0, false, false
 
 	ast.Inspect(file, func(n ast.Node) bool {
 		call, ok := n.(*ast.CallExpr)
@@ -48,6 +49,24 @@ func TestTheEdgeWritesItsKeysUsesLastOnceItServesNothing(t *testing.T) {
 
 		loops++
 
+		// WHAT A DRAIN THAT RAN OUT OF TIME STILL SERVES IS CLOSED, before the edge's life
+		// ends: a request past it ends, and is counted, within the last write's wait.
+		ast.Inspect(lit, func(n ast.Node) bool {
+			ifs, ok := n.(*ast.IfStmt)
+			if !ok || ifs.Init == nil || !strings.Contains(render(ifs.Init), "httpServer.Shutdown(") {
+				return true
+			}
+
+			for _, st := range ifs.Body.List {
+				if inner, ok := st.(*ast.IfStmt); ok && inner.Init != nil &&
+					render(inner.Init) == "err := httpServer.Close()" {
+					closed = true
+				}
+			}
+
+			return true
+		})
+
 		body := lit.Body.List
 		if n := len(body); n >= 2 && render(body[n-2]) == "<-stopped" &&
 			render(body[n-1]) == "srv.FinishKeyUses(loop)" {
@@ -57,8 +76,8 @@ func TestTheEdgeWritesItsKeysUsesLastOnceItServesNothing(t *testing.T) {
 		return true
 	})
 
-	if loops != 1 || !last {
+	if loops != 1 || !last || !closed {
 		t.Fatalf("edge.go has %d loops serving the edge; want one, ending <-stopped then srv.FinishKeyUses(loop) "+
-			"(found %v)", loops, last)
+			"(found %v), closing what a failed drain still serves (found %v)", loops, last, closed)
 	}
 }

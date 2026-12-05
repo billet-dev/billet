@@ -491,6 +491,20 @@ func TestAnEngineThatDoesNotUpgradeIsRefused(t *testing.T) {
 
 				return ended == 1 && aborted >= 1 && held == 0 && len(cr.srv.cdps.slots) == 0
 			})
+
+			// AND THE KEY'S USE IS THE 502 IT WAS ANSWERED, never an upgrade it did not get.
+			waitFor(t, func() bool {
+				cr.srv.uses.mu.Lock()
+				defer cr.srv.uses.mu.Unlock()
+
+				return len(cr.srv.uses.held) == 1
+			})
+
+			cr.srv.flushKeyUses(t.Context())
+
+			if got, _ := cr.uses.recorded(); len(got) != 1 || got[0].Status != http.StatusBadGateway {
+				t.Errorf("a refused stream's use was recorded %+v; want a 502", got)
+			}
 		})
 	}
 }

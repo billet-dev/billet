@@ -23,6 +23,7 @@ import (
 type forgotRows struct {
 	mu       sync.Mutex
 	asked    map[string][]time.Time
+	order    []string
 	sessions error
 }
 
@@ -33,6 +34,7 @@ func (f *forgotRows) note(kind string, before time.Time) {
 		f.asked = map[string][]time.Time{}
 	}
 	f.asked[kind] = append(f.asked[kind], before)
+	f.order = append(f.order, kind)
 }
 
 func (f *forgotRows) ForgetEdgeSessionsBefore(_ context.Context, before time.Time) (int64, error) {
@@ -110,6 +112,14 @@ func TestTheAuditIsNotForgottenWithNoApplicationsBlock(t *testing.T) {
 
 	rows := &forgotRows{}
 	forgetEdgeRows(t.Context(), rows, time.Now(), 0, slog.New(slog.DiscardHandler))
+
+	// AND KEPT FOR A TIME, IT IS FORGOTTEN FIRST, so a key's absence proves its turn ran.
+	kept := &forgotRows{}
+	forgetEdgeRows(t.Context(), kept, time.Now(), 90*24*time.Hour, slog.New(slog.DiscardHandler))
+
+	if len(kept.order) != 6 || kept.order[0] != "audit" {
+		t.Errorf("a pass forgot in the order %v; want the audit first", kept.order)
+	}
 
 	if got := rows.asked["audit"]; len(got) != 0 {
 		t.Errorf("an audit kept for no time was forgotten before %v", got)
