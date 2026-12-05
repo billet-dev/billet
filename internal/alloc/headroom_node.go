@@ -20,15 +20,40 @@ type nodeRow struct {
 	site     string
 	vcpu     int
 	memory   config.ByteSize
-	shapes   []config.EC2InstanceType
 	// wire is the protocol the host's registration settled on.
 	wire int
 	// architectures are what the host reported it launches, or none.
 	architectures []config.Arch
-	// guestImages are the guest images the host said it can boot, and imagesKnown that it
-	// said (#1544).
+	// backend is what the host's backend said it can launch, nil where it said nothing.
+	// Behind a pointer because placement ranges over rows by value, and a row past 128
+	// bytes is one gocritic's rangeValCopy refuses at every such loop.
+	backend *nodeBackend
+}
+
+// nodeBackend is what a host's backend said it can launch: an EC2 or CodeBuild host's
+// shapes, and a Firecracker host's guest images and whether it said them (#1544).
+type nodeBackend struct {
+	shapes      []config.EC2InstanceType
 	guestImages []string
 	imagesKnown bool
+}
+
+// remoteShapes is the shapes a host reported, none for a host that runs on itself.
+func (n nodeRow) remoteShapes() []config.EC2InstanceType {
+	if n.backend == nil {
+		return nil
+	}
+
+	return n.backend.shapes
+}
+
+// imagesSaid is the guest images a host said it can boot, and whether it said (#1544).
+func (n nodeRow) imagesSaid() ([]string, bool) {
+	if n.backend == nil {
+		return nil, false
+	}
+
+	return n.backend.guestImages, n.backend.imagesKnown
 }
 
 // GuestImagesWireVersion is the oldest wire a Firecracker node says which guest images it
@@ -41,7 +66,7 @@ const GuestImagesWireVersion = 91
 // that has said which images it holds must hold the tier's, one that has not said is
 // held until it does, which it does within one poll of its registration, and a host below
 // that wire, of another backend, or a tier pinning a generation is as before.
-func (n *nodeRow) bootsImageFor(t config.Tier) bool {
+func (n nodeRow) bootsImageFor(t config.Tier) bool {
 	if n.provider != config.ProviderFirecracker || n.wire < GuestImagesWireVersion {
 		return true
 	}
@@ -50,7 +75,9 @@ func (n *nodeRow) bootsImageFor(t config.Tier) bool {
 		return true
 	}
 
-	return n.imagesKnown && slices.Contains(n.guestImages, name)
+	images, known := n.imagesSaid()
+
+	return known && slices.Contains(images, name)
 }
 
 // CacheAuthorityWireVersion is the oldest wire a node can honour a tier's cache
@@ -273,17 +300,20 @@ func nodeRowFrom(row *ledgerdb.ListPlaceableNodesRow) (nodeRow, error) {
 	}
 
 	n.architectures = archs
-	n.imagesKnown = row.GuestImagesKnown == 1
-	if row.GuestImages != "" {
-		n.guestImages = strings.Split(row.GuestImages, ",")
-	}
 
 	shapes, err := decodeRemoteShapes(n.provider, row.Ec2Shapes)
 	if err != nil {
 		return nodeRow{}, fmt.Errorf("alloc: read shapes for node %s: %w", n.name, err)
 	}
 
-	n.shapes = shapes
+	var images []string
+	if row.GuestImages != "" {
+		images = strings.Split(row.GuestImages, ",")
+	}
+
+	if known := row.GuestImagesKnown == 1; len(shapes) > 0 || len(images) > 0 || known {
+		n.backend = &nodeBackend{shapes: shapes, guestImages: images, imagesKnown: known}
+	}
 
 	return n, nil
 }
@@ -560,7 +590,8 @@ func (a *Allocator) NodesWaitingForImages(ctx context.Context) ([]ImagesWaited, 
 			}
 			if len(lacking) > 0 {
 				slices.Sort(lacking)
-				out = append(out, ImagesWaited{Node: n.name, Lacking: lacking, Unsaid: !n.imagesKnown})
+				_, known := n.imagesSaid()
+				out = append(out, ImagesWaited{Node: n.name, Lacking: lacking, Unsaid: !known})
 			}
 		}
 

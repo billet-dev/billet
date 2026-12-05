@@ -901,7 +901,8 @@ func (p *Pool) settling(ctx context.Context, orders []alloc.PoolOrder) (map[conf
 		byID[orders[i].ID] = &orders[i]
 	}
 	out := map[config.Arch][]shape{}
-	for _, h := range idle {
+	for i := range idle {
+		h := &idle[i]
 		o := byID[h.Order]
 		if o == nil || h.Joined.IsZero() || !h.Since.Equal(h.Joined) {
 			continue
@@ -962,7 +963,7 @@ func (p *Pool) order(ctx context.Context, arch config.Arch, choice Choice) (bool
 
 // lacksImage reports whether a joined host has not said it holds a guest image a
 // Firecracker tier of its architecture names by `@verified` (#1544).
-func (p *Pool) lacksImage(h alloc.PoolIdleHost) bool {
+func (p *Pool) lacksImage(h *alloc.PoolIdleHost) bool {
 	for _, name := range config.CatalogueFirecrackerVerifiedImages(p.cfg.Tiers, h.Arch) {
 		if !h.ImagesKnown || !slices.Contains(h.Images, name) {
 			return true

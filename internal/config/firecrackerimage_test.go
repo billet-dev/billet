@@ -9,17 +9,17 @@ import (
 // generation names itself, and an empty name names nothing.
 func TestAFirecrackerVerifiedImageIsItsName(t *testing.T) {
 	t.Parallel()
-	for image, want := range map[string]string{
-		"ubuntu-2404-x64@verified":   "ubuntu-2404-x64",
-		" ubuntu-2404-x64@verified ": "ubuntu-2404-x64",
-		"ubuntu-2404-x64@g20261205":  "",
-		"ubuntu-2404-x64":            "",
-		"@verified":                  "",
-		"a@b@verified":               "",
+	for _, tc := range []struct{ image, want string }{
+		{"ubuntu-2404-x64@verified", "ubuntu-2404-x64"},
+		{" ubuntu-2404-x64@verified ", "ubuntu-2404-x64"},
+		{"ubuntu-2404-x64@g20261205", ""},
+		{"ubuntu-2404-x64", ""},
+		{"@verified", ""},
+		{"a@b@verified", ""},
 	} {
-		got, ok := FirecrackerVerifiedImage(image)
-		if got != want || ok != (want != "") {
-			t.Errorf("%q: %q, %v; want %q", image, got, ok, want)
+		got, ok := FirecrackerVerifiedImage(tc.image)
+		if got != tc.want || ok != (tc.want != "") {
+			t.Errorf("%q: %q, %v; want %q", tc.image, got, ok, tc.want)
 		}
 	}
 }

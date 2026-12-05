@@ -161,7 +161,7 @@ func TestAVerifiedFirecrackerImageExcludesOnlyTheFirecrackerHostOfAMixedTier(t *
 
 	host := func(name string, kind config.ProviderKind, known bool, images ...string) nodeRow {
 		return nodeRow{name: name, provider: kind, vcpu: 64, memory: 128 * config.GiB, wire: GuestImagesWireVersion,
-			imagesKnown: known, guestImages: images}
+			backend: &nodeBackend{imagesKnown: known, guestImages: images}}
 	}
 
 	rows := []nodeRow{

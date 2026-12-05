@@ -932,7 +932,7 @@ func (c *Client) ImageAcceptance() ([]string, bool) {
 // this node whether it holds, whether that registration said, and false when its wire
 // does not ask (#1544): an answer below nodeapi.VersionGuestImages is silent, and a
 // registration that did not say leaves the node held from the work they boot.
-func (c *Client) GuestImagesAsked() (names []string, reported, asked bool) {
+func (c *Client) GuestImagesAsked() ([]string, bool, bool) {
 	c.regMu.Lock()
 	defer c.regMu.Unlock()
 
