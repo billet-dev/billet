@@ -67,7 +67,7 @@ Each invariant below is one line here and stated in full, with the incident or m
 - **Migration 117 carries workspace shares: one row per grantee, a revocation a delete, and every grant, change and revocation audited (#1322).**
 - **Migration 121 carries applications' events: each told in the transaction of its change, numbered by a counter on its application's row, its webhook sealed and each delivery a row beside it (#1028).**
 - **Migration 122 carries why a workspace's home persists none of its directories: a closed reason on the workspace's row, an observation that moves no epoch (#1339).**
-- **Migration 123 carries applications' audit: what each action was done to, where it came from, the key's listed prefix and a count, on the record of what was done to the application (#1029).**
+- **Migration 124 carries applications' audit: what each action was done to, where it came from, the key's listed prefix and a count, on the record of what was done to the application (#1029).**
 
 Measured facts for this area, dated: [references/measured-facts.md](references/measured-facts.md).
 

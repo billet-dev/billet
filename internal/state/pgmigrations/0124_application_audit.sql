@@ -1,6 +1,6 @@
--- migration 123: application audit
+-- migration 124: application audit
 --
--- The twin of internal/state/migrations/0123_application_audit.sql; the reasoning is there.
+-- The twin of internal/state/migrations/0124_application_audit.sql; the reasoning is there.
 --
 -- Everything between the markers below is PUBLISHED BYTES; the prose is not.
 -- Reformat one tab and every ledger that applied this migration refuses to open.

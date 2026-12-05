@@ -433,7 +433,7 @@ type ListApplicationEventsParams struct {
 
 // What was done to one application, newest first, bounded: never the audit's own records
 // of what was done with what billet runs for it, which the audit's export reads. THE KINDS
-// LEFT OUT ARE application.AuditEvents, in the very words of migration 123's partial index
+// LEFT OUT ARE application.AuditEvents, in the very words of migration 124's partial index
 // application_events_shown_idx, which this read is served by (a test holds both to the Go
 // set): a busy key's minutes are never walked past to find them.
 func (q *Queries) ListApplicationEvents(ctx context.Context, arg ListApplicationEventsParams) ([]ApplicationEvent, error) {

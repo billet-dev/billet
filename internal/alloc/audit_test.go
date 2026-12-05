@@ -751,7 +751,7 @@ func TestTheKindsShowLeavesOutAreTheAudits(t *testing.T) {
 
 	want := slices.Sorted(slices.Values(application.AuditEvents))
 
-	migration, err := os.ReadFile(filepath.Join("..", "state", "migrations", "0123_application_audit.sql"))
+	migration, err := os.ReadFile(filepath.Join("..", "state", "migrations", "0124_application_audit.sql"))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,4 +1,4 @@
--- migration 123: application audit
+-- migration 124: application audit
 --
 -- AN APPLICATION'S AUDIT (#1029): what was done with its keys, its browser sessions, its
 -- contexts and its live views' tokens, by whom and from where, kept for a configured time
