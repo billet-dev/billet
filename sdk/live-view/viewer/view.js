@@ -15,6 +15,8 @@ import {
   CLICK_SLOP,
   COMMIT_WAIT,
   Clicks,
+  DISPLAY_WAIT,
+  Display,
   KIND,
   Mirror,
   SENTINEL,
@@ -109,6 +111,9 @@ export class LiveView {
     this.focusTimer = 0;
     this.drawing = false;
     this.pending = null;
+    // display ends a view that connected and never showed the page (#1332).
+    this.display = new Display(DISPLAY_WAIT);
+    this.displayTimer = 0;
     this.opened = false;
     this.over = false;
     this.engineEnded = false;
@@ -151,10 +156,26 @@ export class LiveView {
       this.opened = true;
       this.say("Waiting for the page…");
       this.emit("connected", {});
+      this.display.connected(clock());
+      this.displayTimer = setTimeout(() => this.checkDisplay(), DISPLAY_WAIT + 10);
     });
     ws.addEventListener("message", (ev) => this.onMessage(ev.data));
     ws.addEventListener("close", (ev) => this.end(ev.code));
     this.listen();
+  }
+
+  // checkDisplay ends a view that has shown no picture of the page in DISPLAY_WAIT since it
+  // connected; a timer that runs early waits out what is left.
+  checkDisplay() {
+    if (this.over || this.display.shown) {
+      return;
+    }
+    if (this.display.due(clock())) {
+      this.finish("unavailable", "No picture of the page could be shown.", 0);
+      return;
+    }
+    this.displayTimer = setTimeout(() => this.checkDisplay(),
+      Math.max(1, DISPLAY_WAIT - (clock() - this.display.since)) + 10);
   }
 
   send(frame) {
@@ -248,6 +269,8 @@ export class LiveView {
         }
         this.ctx.drawImage(bitmap, 0, 0);
         bitmap.close();
+        this.display.drawn();
+        clearTimeout(this.displayTimer);
         if (this.meta && !sameDoc(this.meta, screen.meta)) {
           this.endMirror();
           this.dropGestures();
@@ -343,7 +366,14 @@ export class LiveView {
   // in a person's own gesture (a tap, the keyboard button), which is what a phone shows
   // its keyboard for.
   showMirror(want) {
-    if (this.field && this.field.dataset.element === want.element) {
+    // THE FIELD THE PERSON'S TAP FOCUSED IS KEPT for a text area (#1332): the provisional input
+    // a tap raises the keyboard on takes the text area's role in place, since a field made
+    // anew outside the gesture does not raise it on a phone. Never the other way: a field
+    // the page names as an input (a password's, an email's) is made as one, for what the
+    // platform offers to fill in it.
+    const takesRole = !!this.field && document.activeElement === this.field &&
+      this.field.dataset.element === "input" && want.element === "textarea";
+    if (this.field && (this.field.dataset.element === want.element || takesRole)) {
       // CHANGED IN PLACE, so a field a person is typing into keeps the keyboard (a field
       // made anew outside the person's gesture would not raise it on a phone); a change
       // of kind starts it empty, so a composition begun for one field is never sent to
@@ -368,10 +398,16 @@ export class LiveView {
     this.root.classList.add("typing");
   }
 
-  // shape gives field the page's field's type, inputmode and autocomplete.
+  // shape gives field the page's field's role, type, inputmode and autocomplete. An input
+  // taking a text area's role is a plain text field whose Enter types a new line.
   shape(field, want) {
-    if (want.element === "input" && field.type !== want.type) {
-      field.type = want.type;
+    field.dataset.role = want.element;
+    field.setAttribute("enterkeyhint", want.element === "textarea" ? "enter" : "go");
+    if (field.tagName === "INPUT") {
+      const type = want.element === "input" ? want.type : "text";
+      if (field.type !== type) {
+        field.type = type;
+      }
     }
     if (want.inputmode) {
       field.setAttribute("inputmode", want.inputmode);
@@ -395,7 +431,6 @@ export class LiveView {
     field.setAttribute("autocapitalize", "none");
     field.setAttribute("autocorrect", "off");
     field.setAttribute("spellcheck", "false");
-    field.setAttribute("enterkeyhint", want.element === "textarea" ? "enter" : "go");
     field.value = SENTINEL;
     // A FIELD REPLACED SAYS NOTHING MORE: a late event of the old field (a composition
     // ending as it leaves the page) reaches neither the new field's state nor the page.
@@ -531,7 +566,7 @@ export class LiveView {
       return;
     }
     const mods = modifiers(ev);
-    if ((ev.key === "Enter" && this.field.dataset.element === "input") || MIRROR_KEYS.includes(ev.key)) {
+    if ((ev.key === "Enter" && this.field.dataset.role === "input") || MIRROR_KEYS.includes(ev.key)) {
       ev.preventDefault();
       this.sendAll(keyPress(this.meta, ev.key, mods));
     } else if (ev.key === "Enter") {

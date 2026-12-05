@@ -596,6 +596,37 @@ export function kindOf(want) {
   return want ? `${want.element}:${want.type}:${want.autocomplete}` : "";
 }
 
+// DISPLAY_WAIT is how long a view that connected may show no picture of the page before it
+// ends as unavailable, in milliseconds (#1332): a decode that fails on every frame, or an
+// engine that sends none, would otherwise leave its embedder told it connected and never that
+// it ended.
+export const DISPLAY_WAIT = 30000;
+
+// Display is whether a view has shown the page since it connected. connected starts its wait
+// at now, drawn ends it for good, and due says at now that the wait has passed with nothing
+// shown. Each method takes the time, so a test steers the clock.
+export class Display {
+  constructor(wait = DISPLAY_WAIT) {
+    this.wait = wait;
+    this.since = null;
+    this.shown = false;
+  }
+
+  connected(now) {
+    if (!this.shown) {
+      this.since = now;
+    }
+  }
+
+  drawn() {
+    this.shown = true;
+  }
+
+  due(now) {
+    return !this.shown && this.since !== null && now - this.since >= this.wait;
+  }
+}
+
 // OPEN is the one message a framed viewer takes its token from.
 export const OPEN = "billet.live-view.open";
 

@@ -10,6 +10,8 @@ import {
   Mirror,
   OPEN,
   COMMIT_WAIT,
+  DISPLAY_WAIT,
+  Display,
   SENTINEL,
   decodeFrame,
   decodeScreen,
@@ -425,4 +427,23 @@ test("a discarded composition sends nothing of itself, to its commit", () => {
   assert.equal(chrome.compositionEnd("日本").send, null);
   chrome.settle();
   assert.equal(chrome.input(SENTINEL + "a", false).send, "a", "typing after a settled discard was dropped");
+});
+
+test("a view that connected and shows no picture of the page within its wait is due to end, and one shown never is", () => {
+  const d = new Display(DISPLAY_WAIT);
+  assert.equal(d.due(DISPLAY_WAIT * 10), false, "a view not yet connected waits for nothing");
+  d.connected(1000);
+  assert.equal(d.due(1000 + DISPLAY_WAIT - 1), false, "within the wait it is not due");
+  assert.equal(d.due(1000 + DISPLAY_WAIT), true, "at the wait it is due");
+
+  const shown = new Display(DISPLAY_WAIT);
+  shown.connected(1000);
+  shown.drawn();
+  assert.equal(shown.due(1000 + DISPLAY_WAIT * 10), false, "a view that showed the page is never due");
+  shown.connected(5000);
+  assert.equal(shown.due(5000 + DISPLAY_WAIT), false, "connecting again after a picture starts no wait");
+
+  const atZero = new Display(DISPLAY_WAIT);
+  atZero.connected(0);
+  assert.equal(atZero.due(DISPLAY_WAIT), true, "a clock that starts at zero still counts");
 });
