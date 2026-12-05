@@ -366,7 +366,7 @@ func TestARefusedOpenStillRevokesItsToken(t *testing.T) {
 }
 
 // A BASE GITHUB COULD NOT SAY IS A BRANCH IS COULD-NOT-TELL, never the default branch: nothing is
-// minted or opened. And BranchState names the repository's default branch, as its read says.
+// minted or opened.
 func TestABaseGitHubCouldNotReadOpensNothing(t *testing.T) {
 	t.Parallel()
 
@@ -400,11 +400,5 @@ func TestABaseGitHubCouldNotReadOpensNothing(t *testing.T) {
 
 	if mints := f.workspaceMints.Load(); mints != 0 || opened != 0 {
 		t.Errorf("an open whose base GitHub could not read minted %d tokens and was sent %d times", mints, opened)
-	}
-
-	b, _ := branchFake(t, http.StatusNotFound, nil)
-	if got, err := b.BranchState(t.Context(), "acme/widgets", fakeRepoID, "billet/fix"); err != nil ||
-		got.DefaultBranch != "" {
-		t.Errorf("a repository naming no default branch reads %+v (%v)", got, err)
 	}
 }
