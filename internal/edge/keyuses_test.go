@@ -732,6 +732,17 @@ func TestANewAddressKeepsItsPlaceWhateverOthersSpent(t *testing.T) {
 		t.Fatalf("a new address after the others spent the records was not recorded with its address: %+v", got)
 	}
 
+	// AN ADDRESS THAT HAS ITS RECORD, ANSWERED ANOTHER STATUS once the records by address are
+	// spent, is counted without its address: the exemption is one record an address.
+	s.countKeyUse(use("w", "2001:db8::0", http.StatusInternalServerError))
+	s.flushKeyUses(t.Context())
+
+	got, _ = uses.recorded()
+
+	if last := got[len(got)-1]; last.Source != "" || last.Route != "w" || last.Status != http.StatusInternalServerError {
+		t.Fatalf("an address with its record, past the records by address, was counted %+v; want without it", last)
+	}
+
 	// A USE DROPPED PAST WHAT IS HELD TAKES NO PLACE IN ITS MINUTE.
 	s.uses.mu.Lock()
 	s.uses.held = map[keyUseTuple]int64{}
