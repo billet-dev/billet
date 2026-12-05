@@ -122,7 +122,9 @@ func checkoutServe(ctx context.Context, env cli.Env, args []string) error {
 		Apps:        &guestcheckout.CgroupFreezer{},
 		Home:        newBarrierHome(*home, agentguest.HomeOwner{UID: owner.uid, GID: owner.gid}),
 		AgentCgroup: "system.slice/" + *agentUnit,
-		SetClock:    setClock,
+		// THE SUPERVISOR READS THE MARKER, under its lock, outside the agent's unit.
+		AgentHelpers: []string{"system.slice/" + agentSupervisorUnit},
+		SetClock:     setClock,
 	}
 
 	// RECOVERED HERE, NEVER UNDONE: a journal holding the guest stays held, its frozen cgroups

@@ -136,12 +136,13 @@ func SettleOf(path string, now time.Time) (bool, bool, error) {
 	return true, endedBefore(raw), nil
 }
 
-// endedBefore is whether a marker's bytes say its settle ended the agent: there, and not
-// idle.
+// endedBefore is whether the bytes of a marker that is there say its settle ended the agent:
+// anything but idle, A MARKER THAT SAYS NOTHING being one that could not be read whole, whose
+// start is owed.
 func endedBefore(raw []byte) bool {
 	fields := strings.Fields(string(raw))
 
-	return len(fields) > 0 && (len(fields) < 2 || fields[1] != settledIdle)
+	return len(fields) < 2 || fields[1] != settledIdle
 }
 
 // settledIdle follows the deadline in a marker whose settle found no agent running: the

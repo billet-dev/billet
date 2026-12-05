@@ -171,7 +171,8 @@ func (j Journal) check() error {
 	case len(j.Frozen) > maxFrozen || len(j.Done) > maxDone:
 		return fmt.Errorf("guestcheckout: a barrier journal naming more than %d cgroups or %d attempts", maxFrozen,
 			maxDone)
-	case len(j.Ended) > MaxHolders || j.EndedMore < 0 || j.EndedMore > MaxCount:
+	case len(j.Ended) > MaxHolders || j.EndedMore < 0 || j.EndedMore > MaxCount ||
+		(j.EndedMore > 0 && len(j.Ended) < MaxHolders):
 		return errors.New("guestcheckout: a barrier journal naming more holders than an answer may")
 	case j.HomeOp != "" && j.HomeOp != homeOpUnmount && j.HomeOp != homeOpRemount:
 		return errors.New("guestcheckout: a barrier journal naming a home operation outside the set")
@@ -179,8 +180,10 @@ func (j Journal) check() error {
 		return fmt.Errorf("guestcheckout: a barrier journal naming a home operation while %s", j.Phase)
 	case j.Phase == PhaseIdle && (len(j.Frozen) > 0 || j.HomeOp != "" || j.AgentEnded):
 		return errors.New("guestcheckout: an idle barrier journal that still holds something")
-	case (!j.HadHome || !j.HomeKnown) && j.HomeMount != 0, j.HadHome && !j.HomeKnown:
+	case (!j.HadHome || !j.HomeKnown) && j.HomeMount != 0, j.HadHome && (!j.HomeKnown || j.HomeMount == 0):
 		return errors.New("guestcheckout: a barrier journal naming a home it never read")
+	case j.Phase == PhaseUnmounting && !j.HadHome:
+		return errors.New("guestcheckout: a barrier journal unmounting a home it never found")
 	}
 
 	if err := j.checkOutcome(); err != nil {
@@ -353,6 +356,10 @@ type Barrier struct {
 	// AgentCgroup is the path of the agent's unit's cgroup beneath the cgroup root, thawed
 	// before the agent is started on the way back.
 	AgentCgroup string
+	// AgentHelpers are the cgroups of the other units that take the settle marker's lock (the
+	// agent's supervisor), thawed with the agent's unit: a holder the freeze caught inside it
+	// would hold the agent's start back.
+	AgentHelpers []string
 	// SetClock sets the guest's clock; Now reads it, nil being the system's.
 	SetClock func(time.Time) error
 	Now      func() time.Time
@@ -369,8 +376,8 @@ const (
 	// 373 to 390 ms for an EFS home, #1262).
 	UnmountBound = 10 * time.Second
 	// releaseBound is the most the way back takes once the home is mounted: the two thaws,
-	// and the agent's start between them.
-	releaseBound = AgentStartBound + 2*FreezeAppsBound
+	// and the agent's start between them, with its marker read and written under its lock.
+	releaseBound = AgentStartBound + 2*markerLockBound + 2*FreezeAppsBound
 	// SuspendBound is the most a suspend takes: its home's check, its agent's end, the freeze,
 	// the holders twice and a freeze again, the sync, the unmount, and a refusal's way back.
 	SuspendBound = UnmountBound + AgentEndBound + 2*FreezeAppsBound + 2*HoldersBound + SyncBound + UnmountBound +
@@ -563,15 +570,20 @@ func (r *barrierRun) suspend(ctx context.Context, req barrierRequest) Report {
 		return r.refuse(ctx, unsettled(why))
 	}
 
-	endCtx, cancel := context.WithTimeout(ctx, AgentEndBound)
-	ended := r.s.Agent.End(endCtx)
+	// AN AGENT WHOSE START IS KNOWN OWED OR NOT WAS ENDED BY AN EARLIER RUN OF THIS ATTEMPT,
+	// before anything was frozen: never asked again of a guest the freeze may hold, whose
+	// frozen processes could hold the marker's lock or ignore the end.
+	if !r.j.AgentOwedKnown {
+		endCtx, cancel := context.WithTimeout(ctx, AgentEndBound)
+		ended := r.s.Agent.End(endCtx)
 
-	cancel()
+		cancel()
 
-	if ended != nil {
-		r.s.logf("the coding agent did not end within its bound before a suspend", ended)
+		if ended != nil {
+			r.s.logf("the coding agent did not end within its bound before a suspend", ended)
 
-		return r.refuse(ctx, unsettled(WhyAgent))
+			return r.refuse(ctx, unsettled(WhyAgent))
+		}
 	}
 
 	// WHETHER ITS START IS OWED, READ BEFORE ANYTHING IS FROZEN: a process the freeze holds
@@ -617,6 +629,13 @@ func (r *barrierRun) suspend(ctx context.Context, req barrierRequest) Report {
 		return r.refuse(ctx, unsettled(WhySync))
 	}
 
+	// A SUSPEND THAT FOUND NO HOME DETACHES NOTHING: it proves, while it can still undo, that
+	// none is mounted anywhere nor waits to be confirmed, and is suspended with no unmount, so
+	// its way back never has to prove what no unmount could have changed.
+	if !r.j.HadHome {
+		return r.suspendedWithNoHome(ctx)
+	}
+
 	// FROM HERE THE HOME MAY BE DETACHED, and nothing is thawed before it is proved mounted
 	// again: written before the unmount is asked. A store that fails before the journal is
 	// replaced leaves it as it was, so the unmount was never asked and the refusal is undone
@@ -628,6 +647,31 @@ func (r *barrierRun) suspend(ctx context.Context, req barrierRequest) Report {
 	}
 
 	return r.unmount(ctx)
+}
+
+// suspendedWithNoHome ends a suspend that found no home, frozen and synced: suspended once no
+// home is proved anywhere, and refused for its home, undone, otherwise.
+func (r *barrierRun) suspendedWithNoHome(ctx context.Context) Report {
+	provedCtx, cancel := context.WithTimeout(ctx, UnmountBound)
+	proved := r.b.Home.Unmounted(provedCtx)
+
+	cancel()
+
+	if proved != nil {
+		r.s.logf("a suspend that found no home could not prove none is mounted anywhere", proved)
+
+		return r.refuse(ctx, unsettled(WhyHome))
+	}
+
+	answer := Report{State: Suspended, Holders: r.j.Ended, HoldersMore: r.j.EndedMore}
+
+	if err := r.set(func(j *Journal) { j.Phase, j.Outcome = PhaseSuspended, &answer }); err != nil {
+		r.s.logf("a suspend could not record its end", err)
+
+		return r.refuse(ctx, unsettled(WhyBarrier))
+	}
+
+	return answer
 }
 
 // readHome reads the home under its lock and records the first reading of it, with the
@@ -762,6 +806,25 @@ func (r *barrierRun) holders(ctx context.Context, end bool) (Report, bool) {
 	// of its own: frozen too, and proved, before the sync.
 	if why := r.freeze(ctx); why != "" {
 		return unsettled(why), false
+	}
+
+	// WHAT HOLDS THE HOME ONCE EVERYTHING IS FROZEN AGAIN refuses the suspend while it can
+	// still be undone, never only as the unmount's EBUSY.
+	listCtx, cancel = context.WithTimeout(ctx, HoldersBound)
+	left, err := r.b.Home.Holders(listCtx, r.j.HomeMount)
+
+	cancel()
+
+	if err != nil {
+		r.s.logf("whether anything holds the owner's home once its holders were ended could not be told", err)
+
+		return unsettled(WhyHolders), false
+	}
+
+	if len(left) > 0 {
+		named, more := boundHolders(left)
+
+		return Report{State: Unsettled, Why: WhyHolders, Holders: named, HoldersMore: more}, false
 	}
 
 	return Report{}, true
@@ -1019,14 +1082,24 @@ func (r *barrierRun) home(ctx context.Context, wake bool) string {
 	}
 
 	if !r.j.HadHome {
-		// NO HOME WAS MOUNTED WHEN IT BEGAN: none is mounted again, and none may have appeared.
-		if err := r.b.Home.Unmounted(homeCtx); err != nil {
-			r.s.logf("an unsuspend of a guest suspended with no home found one, or a document unconfirmed", err)
+		// NO HOME WAS MOUNTED WHEN IT BEGAN, AND NONE WAS DETACHED: what a wake proves is
+		// proved, a document left pending settled and any home mounted the confirmed one's.
+		err := r.b.Home.Mounted(homeCtx, false, func() error {
+			if why := r.clearHomeOp(); why != "" {
+				return errors.New("its mount could not be recorded")
+			}
+
+			return nil
+		})
+		if errors.Is(err, ErrThen) {
+			return WhyBarrier
+		} else if err != nil {
+			r.s.logf("an unsuspend of a guest suspended with no home found a home not the one confirmed", err)
 
 			return WhyHome
 		}
 
-		return r.clearHomeOp()
+		return ""
 	}
 
 	if err := r.b.Home.Remount(homeCtx); err != nil {
@@ -1055,8 +1128,10 @@ func (r *barrierRun) clearHomeOp() string {
 // and left owed, and the applications are thawed all the same. Answered Woken once everything
 // is thawed, Unsettled with what is still held otherwise.
 func (r *barrierRun) release(ctx context.Context) Report {
-	// THE AGENT'S UNIT FIRST, so its start does not wait on a frozen cgroup.
-	if err := r.thaw(ctx, func(cg Cgroup) bool { return cg.Path == r.b.AgentCgroup }); err != nil {
+	// THE AGENT'S UNIT AND WHAT SHARES ITS MARKER FIRST, so its start does not wait on a
+	// frozen cgroup.
+	agents := func(cg Cgroup) bool { return cg.Path == r.b.AgentCgroup || slices.Contains(r.b.AgentHelpers, cg.Path) }
+	if err := r.thaw(ctx, agents); err != nil {
 		r.s.logf("the coding agent's unit could not be thawed", err)
 
 		return unsettled(WhyApps)
@@ -1088,6 +1163,22 @@ func (r *barrierRun) release(ctx context.Context) Report {
 func (r *barrierRun) startAgent(ctx context.Context) {
 	if r.j.AgentOwedKnown && !r.j.AgentOwed {
 		return
+	}
+
+	// NEVER READ BEFORE ANYTHING WAS FROZEN (its end failed, or was never asked): the marker
+	// says whether the end stopped the agent, and nothing frozen holds its lock. One that
+	// cannot be read is owed; one that says not owed is an agent left running.
+	if !r.j.AgentOwedKnown {
+		owed, err := r.s.Agent.StartOwed()
+		if err != nil {
+			r.s.logf("whether a refused suspend ended the agent could not be read; its start is taken as owed", err)
+
+			owed = true
+		}
+
+		if !owed {
+			return
+		}
 	}
 
 	if err := r.s.Agent.OweStart(); err != nil {

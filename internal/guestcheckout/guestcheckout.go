@@ -264,7 +264,8 @@ type Holder struct {
 	Path    string `json:"path"`
 	// start is the process's start time as the scan read it, which with its pid names the
 	// process an end may signal; never written to an answer or a journal.
-	start uint64 //nolint:unused // read by holders_linux.go: only a Linux guest's holders are ended
+	//nolint:unused,nolintlint // read by holders_linux.go alone: unused elsewhere, and used on Linux
+	start uint64
 }
 
 // check refuses a holder this package would not write.

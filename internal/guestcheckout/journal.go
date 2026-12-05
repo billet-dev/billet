@@ -85,7 +85,7 @@ func (f FileJournal) Load() (Journal, error) {
 
 	// EXACTLY THE BYTES ITS WRITER WRITES FOR IT: a member named twice, in another case, null,
 	// or out of its order is a journal this barrier did not write, whatever it decodes to.
-	if canonical, err := json.Marshal(j); err != nil || !bytes.Equal(canonical, raw) {
+	if canonical, err := encodeJournal(j); err != nil || !bytes.Equal(canonical, raw) {
 		return Journal{}, errors.New("guestcheckout: the barrier's journal is not the bytes its writer writes")
 	}
 
@@ -99,7 +99,7 @@ func (f FileJournal) Store(j Journal) error {
 		return err
 	}
 
-	raw, err := json.Marshal(j)
+	raw, err := encodeJournal(j)
 	if err != nil {
 		return fmt.Errorf("guestcheckout: encode the barrier's journal: %w", err)
 	}
@@ -109,7 +109,7 @@ func (f FileJournal) Store(j Journal) error {
 		return fmt.Errorf("guestcheckout: a barrier journal of %d bytes, more than %d", len(raw), maxJournal)
 	}
 
-	if err := os.MkdirAll(f.Dir, 0o700); err != nil {
+	if err := PrivateDir(f.Dir); err != nil {
 		return fmt.Errorf("guestcheckout: make the barrier's directory: %w", err)
 	}
 
@@ -182,6 +182,37 @@ func ownedDir(dir string, uid uint32) error {
 		return fmt.Errorf("guestcheckout: %s is not its owner's", dir)
 	case info.Mode().Perm()&0o077 != 0:
 		return fmt.Errorf("guestcheckout: %s may be entered by another than its owner", dir)
+	}
+
+	return nil
+}
+
+// encodeJournal is a journal's one encoding, which Store writes and Load requires: JSON with
+// no HTML escapes, so no character of a path or a holder's name is written longer than twice
+// its length (a quote or a backslash), the bound maxJournal is chosen by.
+func encodeJournal(j Journal) ([]byte, error) {
+	var b bytes.Buffer
+
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+
+	if err := enc.Encode(j); err != nil {
+		return nil, err
+	}
+
+	return bytes.TrimSuffix(b.Bytes(), []byte("\n")), nil
+}
+
+// PrivateDir makes dir root's alone (0700) if it is not there, and any directory above it
+// that is not there 0755, as /run/billet must stay for the workspace's account to reach what
+// it holds; never every missing directory 0700, as os.MkdirAll would.
+func PrivateDir(dir string) error {
+	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
+		return err
+	}
+
+	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+		return err
 	}
 
 	return nil

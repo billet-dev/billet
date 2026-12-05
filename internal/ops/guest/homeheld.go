@@ -8,6 +8,8 @@ import (
 	"os"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/junioryono/billet/internal/guestcheckout"
 )
 
 // defaultHeldHome is where the receiver keeps the documents of the owner's home it mounted
@@ -41,7 +43,7 @@ type heldHome struct {
 // open makes the directory 0700 if it is not there, and answers its descriptor once it is
 // proved a directory, not a link, that uid owns and no one else may enter.
 func (h heldHome) open() (int, error) {
-	if err := os.MkdirAll(h.dir, 0o700); err != nil {
+	if err := guestcheckout.PrivateDir(h.dir); err != nil {
 		return -1, fmt.Errorf("make %s: %w", h.dir, err)
 	}
 

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"sync"
 	"time"
 
@@ -36,7 +35,7 @@ const homeLockPoll = 50 * time.Millisecond
 
 // take takes the lock within ctx, and answers what lets it go.
 func (l homeLock) take(ctx context.Context) (func(), error) {
-	if err := os.MkdirAll(l.dir, 0o700); err != nil {
+	if err := guestcheckout.PrivateDir(l.dir); err != nil {
 		return nil, fmt.Errorf("make %s: %w", l.dir, err)
 	}
 
@@ -120,10 +119,13 @@ func (l homeLock) homeOpCommitting(ctx context.Context, op func(commit func(func
 
 	done := make(chan error, 1)
 
+	// THE LOCK IS LET GO BEFORE THE ANSWER, so the next operation its asker asks finds it free.
 	go func() {
-		defer unlock()
+		err := op(commit)
 
-		done <- op(commit)
+		unlock()
+
+		done <- err
 	}()
 
 	select {
@@ -207,6 +209,19 @@ func settlePending(held heldHome, kernel homeKernel, target string, owner agentg
 		return errors.New("the home's pending document is not one this guest mounts")
 	}
 
+	return prepareMounted(kernel, home, target, owner, held.confirm)
+}
+
+// prepareMounted proves the home mounted at target is home, prepares it again (its owner's
+// directories, made by descriptor, which a receiver that stopped may never have made), proves
+// it again, and runs then: NOTHING OF A MOUNT IS CHANGED BEFORE IT IS PROVED THE HOME'S.
+func prepareMounted(kernel homeKernel, home agentauth.GuestHome, target string, owner agentguest.HomeOwner,
+	then func() error,
+) error {
+	if err := kernel.mounted(home, target); err != nil {
+		return err
+	}
+
 	if err := kernel.mount(home, target, owner); err != nil {
 		return err
 	}
@@ -215,7 +230,7 @@ func settlePending(held heldHome, kernel homeKernel, target string, owner agentg
 		return err
 	}
 
-	return held.confirm()
+	return then()
 }
 
 // document is the confirmed document parsed once any pending one is settled, and false where
@@ -329,6 +344,14 @@ func (h barrierHome) Remount(ctx context.Context) error {
 
 		if !kept {
 			return errors.New("no confirmed document to mount the home again from")
+		}
+
+		// A HOME MOUNTED ALREADY IS PROVED THE CONFIRMED ONE'S BEFORE IT IS PREPARED AGAIN.
+		switch err := h.kernel.at(h.target); {
+		case err == nil:
+			return prepareMounted(h.kernel, home, h.target, h.owner, func() error { return nil })
+		case !errors.Is(err, agentguest.ErrNoHome):
+			return err
 		}
 
 		if err := h.kernel.mount(home, h.target, h.owner); err != nil {

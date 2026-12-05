@@ -96,7 +96,9 @@ func (f *CgroupFreezer) kept() []string {
 
 // keptHere says path is kept, and above says it is an ancestor of one that is: a slice
 // descended into rather than frozen whole.
-func (f *CgroupFreezer) keptHere(path string) (kept, above bool) {
+func (f *CgroupFreezer) keptHere(path string) (bool, bool) {
+	var kept, above bool
+
 	for _, k := range f.kept() {
 		if k == path {
 			kept = true
@@ -249,6 +251,10 @@ func (f *CgroupFreezer) Freeze(ctx context.Context, owned []Cgroup, own func(Cgr
 	}
 
 	for pass := 0; ; pass++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+
 		if pass == maxFreezePasses {
 			return fmt.Errorf("guestcheckout: new cgroups kept appearing through %d passes of the freeze",
 				maxFreezePasses)
@@ -357,14 +363,18 @@ func (f *CgroupFreezer) freezeOne(path string, owned []Cgroup, own func(Cgroup) 
 // process of its own, and a process in the root that is not a kernel thread is waited out
 // as a usermode helper the kernel runs there, and refuses the freeze if it stays.
 func (f *CgroupFreezer) verify(ctx context.Context) error {
-	if err := f.verifyAt(""); err != nil {
+	if err := f.verifyAt(ctx, ""); err != nil {
 		return err
 	}
 
 	return f.rootHelpersEnd(ctx)
 }
 
-func (f *CgroupFreezer) verifyAt(path string) error {
+func (f *CgroupFreezer) verifyAt(ctx context.Context, path string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
 	kept, above := f.keptHere(path)
 
 	if path != "" && !kept {
@@ -392,10 +402,10 @@ func (f *CgroupFreezer) verifyAt(path string) error {
 			return err
 		case hasLine(events, []byte("frozen 1")):
 			return nil
-		case !above && hasLine(events, []byte("populated 0")):
-			return nil
 		case !above:
-			return fmt.Errorf("guestcheckout: %s runs and is neither kept nor frozen", path)
+			// EMPTY OR NOT: every cgroup the passes saw was frozen, and an empty one reads frozen
+			// at once, so one that does not was made since, for a process about to run in it.
+			return fmt.Errorf("guestcheckout: %s is neither kept nor frozen", path)
 		}
 	}
 
@@ -412,7 +422,7 @@ func (f *CgroupFreezer) verifyAt(path string) error {
 	}
 
 	for _, c := range children {
-		if err := f.verifyAt(c); err != nil {
+		if err := f.verifyAt(ctx, c); err != nil {
 			return err
 		}
 	}
@@ -455,10 +465,14 @@ func (f *CgroupFreezer) rootHelpersEnd(ctx context.Context) error {
 				left[0])
 		}
 
+		poll := time.NewTimer(wait / 10)
+
 		select {
 		case <-ctx.Done():
+			poll.Stop()
+
 			return fmt.Errorf("guestcheckout: process %d runs directly in the root cgroup: %w", left[0], ctx.Err())
-		case <-time.After(wait / 10):
+		case <-poll.C:
 		}
 	}
 }

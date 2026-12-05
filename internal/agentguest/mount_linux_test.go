@@ -84,20 +84,32 @@ func TestAHomeIsNeverMountedWhereItShouldNotBe(t *testing.T) {
 	}
 }
 
-// A TARGET WITH NO HOME ON IT IS ALREADY UNMOUNTED: an answer, not an error.
+// A TARGET WITH NO HOME ON IT IS ALREADY UNMOUNTED, a plain directory or none at all: an
+// answer, not an error, once no home is left anywhere; a target that is no directory is
+// could-not-tell.
 func TestUnmountingWhereNoHomeIsMountedIsAnAnswer(t *testing.T) {
 	t.Parallel()
 
 	// ONLY ROOT READS EVERY NAMESPACE; off root the answer is could-not-tell, which
 	// TestEveryMountNamespaceIsReadOnce holds through noHomeLeft on a /proc of its own.
-	if os.Geteuid() == 0 {
-		if err := Unmount(t.TempDir()); err != nil {
-			t.Errorf("Unmount of a plain directory: %v", err)
+	for name, target := range map[string]string{
+		"a plain directory": t.TempDir(), "a path that is not there": filepath.Join(t.TempDir(), "absent"),
+	} {
+		err := Unmount(target)
+		if os.Geteuid() == 0 && err != nil {
+			t.Errorf("Unmount of %s: %v", name, err)
+		} else if os.Geteuid() != 0 && err == nil {
+			t.Errorf("off root, Unmount of %s read as unmounted with no namespace read", name)
 		}
 	}
 
-	if err := Unmount(filepath.Join(t.TempDir(), "absent")); err == nil {
-		t.Error("Unmount of a path that is not there read as unmounted")
+	file := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := Unmount(file); err == nil {
+		t.Error("Unmount of a file read as unmounted")
 	}
 }
 

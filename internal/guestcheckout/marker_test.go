@@ -176,3 +176,21 @@ func TestASettleIsReadByWhetherItEndedAnAgent(t *testing.T) {
 		t.Error("a marker that cannot be read was read")
 	}
 }
+
+// A MARKER'S WORD IS ITS SETTLE'S, AND ONE THAT SAYS NOTHING IS OWED: only an idle settle owes
+// nothing, and a marker left empty or blank was never written whole.
+func TestAMarkerThatSaysNothingIsOwed(t *testing.T) {
+	t.Parallel()
+
+	for raw, owed := range map[string]bool{
+		"4102444800\n":      true,
+		"4102444800 owed\n": true,
+		"4102444800 idle\n": false,
+		"":                  true,
+		" \n":               true,
+	} {
+		if got := endedBefore([]byte(raw)); got != owed {
+			t.Errorf("a marker of %q is owed %t, want %t", raw, got, owed)
+		}
+	}
+}

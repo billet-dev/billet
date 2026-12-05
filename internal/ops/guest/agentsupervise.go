@@ -721,6 +721,9 @@ func (u systemdUnit) reload(ctx context.Context) error {
 	return nil
 }
 
+// agentSupervisorUnit is the unit `billet guest agent supervise` runs as, in the image.
+const agentSupervisorUnit = "billet-guest-agent-supervise.service"
+
 // agentSupervise is `billet guest agent supervise` (#1391): root, by the image's
 // billet-guest-agent-supervise unit, which a workspace's start starts beside the agent's state
 // service, outside the agent's unit's cgroup.

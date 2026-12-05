@@ -32,6 +32,7 @@ func TestAFileJournalReadsBackWhatItStored(t *testing.T) {
 	}
 
 	want := Journal{Phase: PhaseUnmounting, Attempt: attemptA, Frozen: threeCgroups, AgentEnded: true,
+		HomeKnown: true, HadHome: true, HomeMount: 41,
 		Ended:  []Holder{{PID: 7, User: "runner", Command: "bash", Path: "/var/lib/billet/home"}},
 		HomeOp: homeOpUnmount}
 
@@ -63,9 +64,12 @@ func TestAFileJournalReadsBackWhatItStored(t *testing.T) {
 		AgentEnded: true, AgentOwedKnown: true, AgentOwed: true, EndedMore: MaxCount, HomeOp: "",
 		Outcome: &Report{State: Unsettled, Why: WhyHolders}}
 
+	// EVERY OTHER PATH OF A CHARACTER HTML ESCAPING WOULD WRITE SIX TIMES OVER: the journal is
+	// written with none, so its worst is a quote's two.
 	for i := range maxFrozen {
 		prefix := "s/" + strconv.Itoa(i) + "/"
-		big.Frozen = append(big.Frozen, Cgroup{Path: prefix + strings.Repeat(`"`, maxCgroupPath-len(prefix)),
+		fill := []string{`"`, "<"}[i%2]
+		big.Frozen = append(big.Frozen, Cgroup{Path: prefix + strings.Repeat(fill, maxCgroupPath-len(prefix)),
 			Inode: ^uint64(0) - uint64(i)})
 	}
 
@@ -138,6 +142,12 @@ func TestAJournalTheBarrierWouldNotWriteIsRefused(t *testing.T) {
 			t.Helper()
 
 			writeJournal(t, f, `{"phase":"idle"}{"phase":"idle"}`)
+		}},
+		// GO'S DECODER MATCHES A MEMBER IN ANY CASE, and only the canonical bytes refuse it.
+		{"a member named in another case", func(t *testing.T, f FileJournal) {
+			t.Helper()
+
+			writeJournal(t, f, `{"Phase":"idle"}`)
 		}},
 		{"a member it does not have", func(t *testing.T, f FileJournal) {
 			t.Helper()
@@ -315,5 +325,30 @@ func TestTheTypedCallsReachTheBarrier(t *testing.T) {
 
 	if _, err := Suspend(nil, "not-an-attempt", false); err == nil {
 		t.Error("Suspend wrote an attempt the guest would not read")
+	}
+}
+
+// A PRIVATE DIRECTORY CLOSES ITSELF ALONE: a missing directory above it is made open to
+// traverse, as /run/billet must stay for the workspace's account, and an existing one is
+// left as it is.
+func TestAPrivateDirectoryClosesItselfAlone(t *testing.T) {
+	t.Parallel()
+
+	run := filepath.Join(t.TempDir(), "run", "billet")
+	dir := filepath.Join(run, "barrier")
+
+	if err := PrivateDir(dir); err != nil {
+		t.Fatal(err)
+	}
+
+	for path, want := range map[string]os.FileMode{run: 0o755, dir: 0o700} {
+		info, err := os.Stat(path)
+		if err != nil || info.Mode().Perm() != want {
+			t.Errorf("%s = %v, %v; want %v", path, info.Mode().Perm(), err, want)
+		}
+	}
+
+	if err := PrivateDir(dir); err != nil {
+		t.Errorf("a private directory made again: %v", err)
 	}
 }

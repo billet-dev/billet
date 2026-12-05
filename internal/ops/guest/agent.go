@@ -125,11 +125,7 @@ func mountHome(ctx context.Context, owner agentguest.HomeOwner, held heldHome, b
 					return errors.Join(errors.New("a home is mounted that this document did not establish"), cerr)
 				}
 
-				if err := kernel.mount(home, agentauth.HomeMount, owner); err != nil {
-					return err
-				}
-
-				return kernel.mounted(home, agentauth.HomeMount)
+				return prepareMounted(kernel, home, agentauth.HomeMount, owner, func() error { return nil })
 			case !errors.Is(err, agentguest.ErrNoHome):
 				return err
 			}

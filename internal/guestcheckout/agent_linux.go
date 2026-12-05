@@ -74,7 +74,9 @@ func (a SystemdAgent) End(ctx context.Context) error {
 	// AN EARLIER MARKER THAT CANNOT BE READ may say its settle ended the agent: its start is
 	// taken as owed, could-not-tell never being taken as nothing.
 	prior, err := os.ReadFile(a.marker())
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	hadPrior := !errors.Is(err, os.ErrNotExist)
+
+	if err != nil && hadPrior {
 		prior = []byte("0\n")
 	}
 
@@ -97,7 +99,7 @@ func (a SystemdAgent) End(ctx context.Context) error {
 	until := strconv.FormatInt(time.Now().Add(SettledFor).Unix(), 10)
 	mine := until + "\n"
 
-	if none && !endedBefore(prior) {
+	if none && (!hadPrior || !endedBefore(prior)) {
 		mine = until + " " + settledIdle + "\n"
 	}
 
@@ -324,11 +326,6 @@ func (a SystemdAgent) StartOwed() (bool, error) {
 		return false, nil
 	} else if err != nil {
 		return false, fmt.Errorf("guestcheckout: read the settle's marker: %w", err)
-	}
-
-	// A MARKER THAT SAYS NOTHING IS ONE THAT CANNOT BE READ, and its start is owed.
-	if len(strings.Fields(string(raw))) == 0 {
-		return true, nil
 	}
 
 	return endedBefore(raw), nil

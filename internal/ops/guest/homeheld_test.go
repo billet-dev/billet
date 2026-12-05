@@ -316,10 +316,20 @@ func TestTheReceiverConfirmsOnlyADocumentItsOwnMountProved(t *testing.T) {
 
 	mountsBefore := f.k.mountID
 
-	if got := f.handle(first); got.Outcome != guestsecrets.Mounted || f.k.acts() != "at,mount,mounted" ||
+	if got := f.handle(first); got.Outcome != guestsecrets.Mounted || f.k.acts() != "at,mounted,mount,mounted" ||
 		f.k.mountID != mountsBefore+1 {
 		t.Errorf("the same home pushed again = %+v, asked %s", got, f.k.acts())
 	}
+
+	// A MOUNT THERE NOT PROVED THE DOCUMENT'S HOME IS NEVER PREPARED: nothing of it changes.
+	f.k.clear()
+	f.k.mountedErr = errors.New("another file system")
+
+	if got := f.handle(first); got.Outcome != guestsecrets.HomeRefused || strings.Contains(f.k.acts(), "mount,") {
+		t.Errorf("the same home pushed again over a mount not proved its = %+v, asked %s", got, f.k.acts())
+	}
+
+	f.k.mountedErr = nil
 
 	// ANOTHER DOCUMENT WHILE A HOME IS MOUNTED: refused, the confirmed one as it was.
 	if got := f.handle(second); got.Outcome != guestsecrets.HomeRefused {
@@ -353,11 +363,13 @@ func TestTheReceiverConfirmsOnlyADocumentItsOwnMountProved(t *testing.T) {
 		t.Fatalf("a mount that may have left a home dropped its pending document (%v, %v)", pending, err)
 	}
 
+	// THE MOUNT NOW SUCCEEDS, so only the document decides: the pending one's home is settled
+	// first, and another is refused against it.
+	g.k.mountErr, g.k.mountLeaves = nil, false
+
 	if got := g.handle(second); got.Outcome != guestsecrets.HomeRefused {
 		t.Errorf("another document while the pending one's home is mounted = %+v, want refused", got)
 	}
-
-	g.k.mountErr, g.k.mountLeaves = nil, false
 
 	if got := g.handle(first); got.Outcome != guestsecrets.Mounted {
 		t.Fatalf("the pending document pushed again = %+v", got)
@@ -408,6 +420,10 @@ func TestTheReceiverMountsNothingBesideTheBarrier(t *testing.T) {
 		held := guestcheckout.Journal{Phase: phase, Attempt: attempt}
 		if phase == guestcheckout.PhaseWaking {
 			held.Release = guestcheckout.EndedWoken
+		}
+
+		if phase == guestcheckout.PhaseUnmounting {
+			held.HomeKnown, held.HadHome, held.HomeMount = true, true, 41
 		}
 
 		if err := f.journal.Store(held); err != nil {
@@ -546,7 +562,7 @@ func TestTheBarriersHomeIsTheConfirmedDocuments(t *testing.T) {
 
 	k.clear()
 
-	if err := h.Remount(ctx); err != nil || k.acts() != "mount,mounted" {
+	if err := h.Remount(ctx); err != nil || k.acts() != "at,mount,mounted" {
 		t.Errorf("a mount again = %v, asked %s", err, k.acts())
 	}
 
@@ -554,7 +570,8 @@ func TestTheBarriersHomeIsTheConfirmedDocuments(t *testing.T) {
 		t.Errorf("a mount again mounted %+v, not the confirmed document's home", k.mountedHome)
 	}
 
-	// A DOCUMENT NEVER CONFIRMED IS COULD-NOT-TELL TO EVERY ONE OF THEM.
+	// A DOCUMENT NEVER CONFIRMED THAT IS NO HOME THIS GUEST MOUNTS cannot be settled, and is
+	// could-not-tell to every one of them.
 	if err := h.held.keep([]byte(`{"kind":"nfs"}`)); err != nil {
 		t.Fatal(err)
 	}
@@ -614,7 +631,7 @@ func TestAPendingHomeDocumentIsSettledByWhatIsMounted(t *testing.T) {
 		t.Fatalf("a pending document whose home is mounted: Check = %+v, %v", state, err)
 	}
 
-	if k.acts() != "at,mount,mounted,id,mounted" {
+	if k.acts() != "at,mounted,mount,mounted,id,mounted" {
 		t.Errorf("a pending document whose home is mounted asked %s", k.acts())
 	}
 
@@ -714,5 +731,36 @@ func TestAnAbandonedProofCommitsNothing(t *testing.T) {
 	case <-ran:
 		t.Error("what follows a proof its asker gave up on ran")
 	default:
+	}
+}
+
+// WHAT FOLLOWS A PROOF ITS ASKER STILL WAITED FOR WHEN IT BEGAN IS SEEN THROUGH: its asker is
+// answered what it did, never its bound's end, so a write made is never reported unmade.
+func TestACommitBegunBeforeTheBoundIsAnswered(t *testing.T) {
+	t.Parallel()
+
+	home, document := nfsHome(t, "fs-0123456789abcdef0")
+
+	h, k := newTestBarrierHome(t)
+	confirm(t, h.held, document)
+
+	k.mountedHome, k.mountID = &home, 41
+
+	// LONG ENOUGH FOR THE PROOF TO REACH ITS COMMIT on a loaded machine; the commit then
+	// outlives it.
+	short, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+
+	ran := false
+
+	err := h.Mounted(short, true, func() error {
+		<-short.Done()
+
+		ran = true
+
+		return nil
+	})
+	if err != nil || !ran {
+		t.Errorf("a commit begun before its bound = %v, ran %t; want its own answer", err, ran)
 	}
 }

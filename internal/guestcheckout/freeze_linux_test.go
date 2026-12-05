@@ -92,7 +92,10 @@ func (c *fakeCgroups) events(fd int) ([]byte, error) {
 		return nil, err
 	}
 
-	rel, _ := filepath.Rel(c.root, dir)
+	rel, err := filepath.Rel(c.root, dir)
+	if err != nil {
+		return nil, err
+	}
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -221,7 +224,7 @@ func TestAThawLeavesACgroupThatReplacedItsOwn(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	dir := filepath.Join(c.root, "system.slice/postgresql.service")
+	dir := filepath.Join(c.root, "system.slice", "postgresql.service")
 	c.replace(t, "system.slice/postgresql.service")
 	writeCgroupFile(t, c.root, "system.slice/postgresql.service", "cgroup.freeze", "1\n")
 
@@ -288,14 +291,29 @@ func TestAFreezeRefusesWhatItCannotProveHeld(t *testing.T) {
 		want  string
 	}{
 		{"a cgroup that never reads frozen", func(t *testing.T, c *fakeCgroups) {
+			t.Helper()
+
 			c.stuck["user.slice"] = true
 		}, "did not read frozen 1"},
 		{"a process directly in a slice it descended into", func(t *testing.T, c *fakeCgroups) {
+			t.Helper()
+
 			writeCgroupFile(t, c.root, "system.slice", "cgroup.procs", "4242\n")
 		}, "runs directly in"},
 		{"a process in the root that is not a kernel thread", func(t *testing.T, c *fakeCgroups) {
+			t.Helper()
+
 			writeCgroupFile(t, c.root, "", "cgroup.procs", "2\n4242\n")
 		}, "runs directly in"},
+		// AN EMPTY CGROUP READS FROZEN AT ONCE ONCE FROZEN: one that does not, whoever asked its
+		// freeze, is one a process is about to run in.
+		{"an empty cgroup that does not read frozen", func(t *testing.T, c *fakeCgroups) {
+			t.Helper()
+
+			c.add(t, "machine.slice")
+			writeCgroupFile(t, c.root, "machine.slice", "cgroup.freeze", "1\n")
+			c.empty["machine.slice"], c.stuck["machine.slice"] = true, true
+		}, "neither kept nor frozen"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

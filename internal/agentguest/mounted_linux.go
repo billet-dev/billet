@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"golang.org/x/sys/unix"
@@ -37,7 +38,9 @@ func MountedHome(home agentauth.GuestHome, target string) error {
 	defer func() { _ = unix.Close(parent) }()
 
 	fd, err := unix.Openat(parent, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-	if err != nil {
+	if errors.Is(err, unix.ENOENT) {
+		return fmt.Errorf("%w: %s", ErrNoHome, target)
+	} else if err != nil {
 		return fmt.Errorf("agentguest: open %s: %w", target, err)
 	}
 	defer func() { _ = unix.Close(fd) }()
@@ -104,16 +107,20 @@ func HomeAt(target string) error {
 }
 
 // cephHomeMatches refuses a mount that is not home's at target: CephFS at the target itself,
-// at its file system's root as the mount sees it, whose source names home's cluster, file
-// system and path (`<entity>@<fsid>.<fs>=<path>`, the entity as the kernel prints it).
+// at its file system's root as the mount sees it, nosuid and nodev as Mount makes it, whose
+// source names an entity and home's cluster, file system and path
+// (`<entity>@<fsid>.<fs>=<path>`, the entity as the kernel prints it).
 func cephHomeMatches(m mountLine, home agentauth.Home, target string) error {
 	want := "@" + home.FSID + "." + home.FS + "=" + home.Path
 
 	switch {
 	case m.fstype != cephType || m.root != "/" || m.point != filepath.Clean(target):
 		return fmt.Errorf("agentguest: %s holds a %s mount that is not this home's", target, m.fstype)
-	case !strings.HasSuffix(m.source, want) || strings.Count(m.source, "@") != 1:
+	case !strings.HasSuffix(m.source, want) || strings.Count(m.source, "@") != 1 ||
+		strings.HasPrefix(m.source, "@"):
 		return fmt.Errorf("agentguest: %s holds a CephFS mount of another cluster, file system or path", target)
+	case !slices.Contains(m.flags, "nosuid") || !slices.Contains(m.flags, "nodev"):
+		return fmt.Errorf("agentguest: %s holds a CephFS mount that is not nosuid and nodev", target)
 	}
 
 	return nil
