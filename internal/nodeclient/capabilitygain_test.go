@@ -311,7 +311,12 @@ func TestAGainIsRegisteredWithinABoundOnANodeThatIsNeverIdle(t *testing.T) {
 	work.Go(func() {
 		for i := 0; ctx.Err() == nil; i++ {
 			work.Go(func() {
-				_ = p.NewRunner().Launch(ctx, testLease(1000+i), dispatch.Job{RequestID: int64(1000 + i)})
+				// LOGGED, NOT FAILED: a launch dispatched across the re-registration may be
+				// answered with an error, and this test is about the gain, not the work.
+				if err := p.NewRunner().Launch(ctx, testLease(1000+i),
+					dispatch.Job{RequestID: int64(1000 + i)}); err != nil && ctx.Err() == nil {
+					t.Logf("launch %d: %v", i, err)
+				}
 			})
 
 			select {
