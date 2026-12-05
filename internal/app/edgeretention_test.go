@@ -103,6 +103,23 @@ func TestTheEdgesRowsAreForgottenEveryHour(t *testing.T) {
 	})
 }
 
+// APPLICATIONS' AUDIT KEPT FOR NO TIME IS NEVER FORGOTTEN (#1029): with no applications
+// block the retention asks nothing of it, and still forgets every other kind.
+func TestTheAuditIsNotForgottenWithNoApplicationsBlock(t *testing.T) {
+	t.Parallel()
+
+	rows := &forgotRows{}
+	forgetEdgeRows(t.Context(), rows, time.Now(), 0, slog.New(slog.DiscardHandler))
+
+	if got := rows.asked["audit"]; len(got) != 0 {
+		t.Errorf("an audit kept for no time was forgotten before %v", got)
+	}
+
+	if got := rows.asked["sessions"]; len(got) != 1 {
+		t.Errorf("the sessions were forgotten %d times; want once", len(got))
+	}
+}
+
 // THE RETENTION RUNS WHETHER OR NOT AN EDGE IS SERVED (#1122): a controller with
 // no server.edge, and one whose edge fails to start (no way to sign in), each
 // forget an application's key revoked longer ago than the retention, through

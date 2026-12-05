@@ -25,10 +25,11 @@ type KeyUse struct {
 	Uses                                        int64
 }
 
-// KeyUseStore records keys' uses, each added to its minute's record: at most once, so a
-// write whose commit went unanswered is reported dropped and may also have been kept.
+// KeyUseStore records keys' uses, each added to its minute's record, and answers how many
+// it recorded: at most once, so a write whose commit went unanswered is reported dropped
+// and may also have been kept.
 type KeyUseStore interface {
-	RecordKeyUses(ctx context.Context, uses []KeyUse) error
+	RecordKeyUses(ctx context.Context, uses []KeyUse) (int64, error)
 }
 
 // AuditObserver is told how many keys' uses the edge could not record;
@@ -37,12 +38,13 @@ type AuditObserver interface {
 	AuditUsesDropped(n int)
 }
 
-// The bounds of counting keys' uses: the tuples held between writes, how often they are
-// written, and each write's budget.
+// The bounds of counting keys' uses: the tuples held between writes, and of them one
+// application's with their source, how often they are written, and each write's budget.
 const (
-	keyUsesHeld       = 10000
-	keyUsesFlushEvery = 10 * time.Second
-	keyUsesBudget     = 5 * time.Second
+	keyUsesHeld              = 10000
+	keyUsesHeldAnApplication = 1000
+	keyUsesFlushEvery        = 10 * time.Second
+	keyUsesBudget            = 5 * time.Second
 )
 
 // RouteUnmatched is what a key's use of no route of the API is recorded as: never the
@@ -60,6 +62,12 @@ type keyUseTuple struct {
 type keyUses struct {
 	mu   sync.Mutex
 	held map[keyUseTuple]int64
+	// sourced is how many of an application's tuples held name their source.
+	sourced map[string]int
+	// dropped is how many uses were not counted since the last write.
+	dropped int
+	// finished says the last write was made: nothing counted after it is written.
+	finished bool
 }
 
 // keyUsesOn says keys' uses are recorded.
@@ -85,17 +93,21 @@ func (s *Server) countKeyUses(next http.Handler) http.Handler {
 			return
 		}
 
-		// THE PATTERN THE API'S ROUTER MATCHED, written on the request it was handed:
-		// never the path, which may carry anything the caller wrote.
-		route := r.Pattern
-		if route == "" {
-			route = RouteUnmatched
-		}
-
 		s.countKeyUse(keyUseTuple{applicationID: g.Principal.ApplicationID, keyID: g.Principal.KeyID,
-			method: methodWord(r.Method), route: route, source: application.SourceFrom(r.Context()),
+			method: methodWord(r.Method), route: routeOf(r), source: application.SourceFrom(r.Context()),
 			status: sw.answered(r), minute: s.opts.Now().UTC().Truncate(time.Minute)})
 	})
+}
+
+// routeOf is the pattern the API's router matched, written on the request it was handed:
+// never the path, which may carry anything the caller wrote. A CONNECT is recorded as
+// unmatched, since the router's redirect of one names the path it asked as its pattern.
+func routeOf(r *http.Request) string {
+	if r.Pattern == "" || r.Method == http.MethodConnect {
+		return RouteUnmatched
+	}
+
+	return r.Pattern
 }
 
 // methodWord is a request's method as the audit keeps it: one HTTP defines, or "other".
@@ -109,24 +121,42 @@ func methodWord(m string) string {
 	return "OTHER"
 }
 
-// countKeyUse counts one use, or, where the tuples held are at their bound and it is a
-// new one, reports it dropped.
+// countKeyUse counts one use. Past keyUsesHeldAnApplication tuples of its application
+// with their source, a new one is counted without it, so a key asking from many addresses
+// keeps its count and takes no room from another application's; past keyUsesHeld tuples
+// a new one is dropped, and reported dropped at the next write; and after the last write,
+// every one.
 func (s *Server) countKeyUse(t keyUseTuple) {
 	s.uses.mu.Lock()
+	defer s.uses.mu.Unlock()
 
-	if s.uses.held == nil {
-		s.uses.held = map[keyUseTuple]int64{}
-	}
-
-	if _, ok := s.uses.held[t]; !ok && len(s.uses.held) >= keyUsesHeld {
-		s.uses.mu.Unlock()
-		s.usesDropped(1)
+	if s.uses.finished {
+		s.uses.dropped++
 
 		return
 	}
 
+	if s.uses.held == nil {
+		s.uses.held, s.uses.sourced = map[keyUseTuple]int64{}, map[string]int{}
+	}
+
+	if _, ok := s.uses.held[t]; !ok && t.source != "" && s.uses.sourced[t.applicationID] >= keyUsesHeldAnApplication {
+		t.source = ""
+	}
+
+	if _, ok := s.uses.held[t]; !ok {
+		if len(s.uses.held) >= keyUsesHeld {
+			s.uses.dropped++
+
+			return
+		}
+
+		if t.source != "" {
+			s.uses.sourced[t.applicationID]++
+		}
+	}
+
 	s.uses.held[t]++
-	s.uses.mu.Unlock()
 }
 
 // usesDropped reports n uses the edge could not record.
@@ -143,8 +173,8 @@ func (s *Server) usesDropped(n int) {
 		"uses", n)
 }
 
-// RecordKeyUses writes the keys' uses counted, every keyUsesFlushEvery and once more as
-// ctx ends, until ctx ends.
+// RecordKeyUses writes the keys' uses counted every keyUsesFlushEvery, until ctx ends;
+// FinishKeyUses writes the last of them.
 func (s *Server) RecordKeyUses(ctx context.Context) {
 	if !s.keyUsesOn() {
 		return
@@ -156,12 +186,6 @@ func (s *Server) RecordKeyUses(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
-			// WHAT WAS COUNTED LAST IS WRITTEN on the way out, within its budget, on a
-			// context of its own, since ctx has ended.
-			final, cancel := context.WithTimeout(context.WithoutCancel(ctx), keyUsesBudget)
-			s.flushKeyUses(final)
-			cancel()
-
 			return
 		case <-tick.C:
 			flush, cancel := context.WithTimeout(ctx, keyUsesBudget)
@@ -171,31 +195,55 @@ func (s *Server) RecordKeyUses(ctx context.Context) {
 	}
 }
 
-// flushKeyUses writes what was counted since the last write, once: a write that fails is
-// reported dropped, never counted again.
+// FinishKeyUses writes what was counted since the last write, within its budget, on a
+// context of its own since ctx may have ended: called once the edge serves nothing more,
+// so the requests its stop drained and the streams it closed are in it. Anything counted
+// after it is reported dropped.
+func (s *Server) FinishKeyUses(ctx context.Context) {
+	if !s.keyUsesOn() {
+		return
+	}
+
+	s.uses.mu.Lock()
+	s.uses.finished = true
+	s.uses.mu.Unlock()
+
+	final, cancel := context.WithTimeout(context.WithoutCancel(ctx), keyUsesBudget)
+	defer cancel()
+
+	s.flushKeyUses(final)
+}
+
+// flushKeyUses writes what was counted since the last write, once: what the write did
+// not record is reported dropped, never counted again.
 func (s *Server) flushKeyUses(ctx context.Context) {
 	s.uses.mu.Lock()
-	held := s.uses.held
-	s.uses.held = nil
+	held, dropped := s.uses.held, s.uses.dropped
+	s.uses.held, s.uses.sourced, s.uses.dropped = nil, nil, 0
 	s.uses.mu.Unlock()
+
+	s.usesDropped(dropped)
 
 	if len(held) == 0 {
 		return
 	}
 
 	uses := make([]KeyUse, 0, len(held))
-	total := 0
+
+	var total int64
 
 	for t, n := range held {
 		uses = append(uses, KeyUse{ApplicationID: t.applicationID, KeyID: t.keyID, Method: t.method, Route: t.route,
 			Source: t.source, Status: t.status, Minute: t.minute, Uses: n})
-		total += int(n)
+		total += n
 	}
 
-	if err := s.opts.Applications.Uses.RecordKeyUses(ctx, uses); err != nil {
+	recorded, err := s.opts.Applications.Uses.RecordKeyUses(ctx, uses)
+	if err != nil {
 		s.opts.Log.Warn("an application's keys' uses could not be recorded", "error", err)
-		s.usesDropped(total)
 	}
+
+	s.usesDropped(int(total - recorded))
 }
 
 // statusWriter remembers the status a handler answered.

@@ -82,11 +82,13 @@ const (
 	MaxAuditRetention     = 87600 * time.Hour
 )
 
-// AuditRetention is how long applications' audit is kept: the default with no
-// applications block or none written. Valid only after Validate.
+// AuditRetention is how long applications' audit is kept: the default where the
+// applications block writes none, and zero, nothing forgotten, with no applications
+// block, so taking the block away never shortens what an audit_retention kept. Valid
+// only after Validate.
 func (c *Config) AuditRetention() time.Duration {
 	if c == nil || c.Server == nil || c.Server.Edge == nil || c.Server.Edge.Applications == nil {
-		return DefaultAuditRetention
+		return 0
 	}
 
 	d, err := durationOr(c.Server.Edge.Applications.AuditRetention, DefaultAuditRetention)

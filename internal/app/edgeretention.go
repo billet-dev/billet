@@ -29,7 +29,8 @@ type edgeRows interface {
 // retainEdgeRows forgets, when it starts and every hour after until ctx ends,
 // the sessions, tokens and applications' keys that ended or expired edgeRowsKept
 // ago (#1122), and applications' events and settled webhook deliveries
-// applicationEvents old, and applications' audit auditKept old (#1029). It is the
+// applicationEvents old, and applications' audit auditKept old, none with auditKept zero
+// (#1029). It is the
 // controller's whether or not an edge is served:
 // rows a control plane wrote while it served one, or that `billet applications keys
 // revoke` ended since, are forgotten on the migrations' schedule even after
@@ -68,6 +69,12 @@ func forgetEdgeRows(ctx context.Context, rows edgeRows, now time.Time, auditKept
 		{"settled webhook deliveries", applicationEvents, rows.ForgetWebhookDeliveriesBefore},
 		{"application audit", auditKept, rows.ForgetAuditBefore},
 	} {
+		// NOTHING IS FORGOTTEN OF A KIND KEPT FOR NO TIME: applications' audit with no
+		// applications block, whose audit_retention is no longer written.
+		if kind.kept <= 0 {
+			continue
+		}
+
 		n, err := kind.forget(ctx, now.Add(-kind.kept))
 		switch {
 		case err != nil:

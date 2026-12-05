@@ -534,17 +534,26 @@ func TestEdgeApplicationsQuotasAreBounded(t *testing.T) {
 func TestApplicationsAuditRetentionIsBounded(t *testing.T) {
 	t.Parallel()
 
+	// NO APPLICATIONS BLOCK FORGETS NOTHING, so taking the block away never shortens what
+	// its audit_retention kept.
 	var none *Config
-	if none.AuditRetention() != DefaultAuditRetention || DefaultAuditRetention != 90*24*time.Hour {
-		t.Fatalf("no config keeps the audit %s", none.AuditRetention())
+	if none.AuditRetention() != 0 {
+		t.Fatalf("no config keeps the audit %s; want nothing forgotten", none.AuditRetention())
 	}
 
 	cfg, err := Load(writeConfig(t, edgeYAML(goodEdge)))
-	if err != nil || cfg.AuditRetention() != DefaultAuditRetention {
-		t.Fatalf("an edge with no applications keeps the audit %s, %v", cfg.AuditRetention(), err)
+	if err != nil || cfg.AuditRetention() != 0 {
+		t.Fatalf("an edge with no applications keeps the audit %s, %v; want nothing forgotten",
+			cfg.AuditRetention(), err)
 	}
 
-	for written, want := range map[string]time.Duration{"24h": 24 * time.Hour, "2160h": 2160 * time.Hour,
+	cfg, err = Load(writeConfig(t, edgeYAML(goodEdge+"applications: {}\n")))
+	if err != nil || cfg.AuditRetention() != DefaultAuditRetention || DefaultAuditRetention != 90*24*time.Hour {
+		t.Fatalf("an applications block writing none keeps the audit %s, %v; want 90 days", cfg.AuditRetention(),
+			err)
+	}
+
+	for written, want := range map[string]time.Duration{"24h": 24 * time.Hour, "2161h": 2161 * time.Hour,
 		"87600h": 87600 * time.Hour} {
 		cfg, err := Load(writeConfig(t, edgeYAML(goodEdge+"applications:\n  audit_retention: "+written+"\n")))
 		if err != nil || cfg.AuditRetention() != want {

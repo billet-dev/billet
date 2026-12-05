@@ -235,6 +235,10 @@ func serveEdge(ctx context.Context, cfg *config.Config, a *alloc.Allocator, plan
 			log.Error("the edge stopped serving", "error", err)
 		}
 		<-stopped
+
+		// THE KEYS' USES LAST, once the edge serves nothing more: the requests its stop
+		// drained and the streams it closed are counted in them.
+		srv.FinishKeyUses(loop)
 	})
 	background("edge session watch", srv.Watch)
 	background("edge key uses", srv.RecordKeyUses)
@@ -301,10 +305,12 @@ func edgeOptions(cfg *config.Config, a *alloc.Allocator, steering Steering, gete
 	// its keys (#1022): a session is an application's, and a person has none.
 	var apiOpts []api.Option
 
-	// AN APPLICATION'S EVENTS wherever the edge takes its keys (#1028), whether or not
-	// browser sessions still run here: what its sessions and contexts were told is kept.
+	// AN APPLICATION'S EVENTS AND ITS AUDIT wherever the edge takes its keys (#1028,
+	// #1029), whether or not browser sessions still run here: what its sessions and
+	// contexts were told, and what was done with them, is kept.
 	if e.Applications != nil {
-		apiOpts = append(apiOpts, api.WithEvents(edgeApplications{a: a, now: time.Now}), api.WithAudit(a))
+		apiOpts = append(apiOpts, api.WithEvents(edgeApplications{a: a, now: time.Now}))
+		apiOpts = append(apiOpts, api.WithAudit(a))
 	}
 
 	if e.Applications != nil && cfg.Server.Browsers != nil {

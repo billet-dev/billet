@@ -162,7 +162,7 @@ func (s edgeApplications) After(ctx context.Context, applicationID string, after
 }
 
 // RecordKeyUses adds keys' uses the edge counted to the audit (#1029).
-func (s edgeApplications) RecordKeyUses(ctx context.Context, uses []edge.KeyUse) error {
+func (s edgeApplications) RecordKeyUses(ctx context.Context, uses []edge.KeyUse) (int64, error) {
 	out := make([]alloc.KeyUse, 0, len(uses))
 	for _, u := range uses {
 		out = append(out, alloc.KeyUse{ApplicationID: u.ApplicationID, KeyID: u.KeyID, Method: u.Method,

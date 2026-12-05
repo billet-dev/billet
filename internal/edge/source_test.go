@@ -31,7 +31,7 @@ func TestARequestCarriesWhereItCameFrom(t *testing.T) {
 			got = application.SourceFrom(r.Context())
 		}))
 
-		r := httptest.NewRequest(http.MethodGet, "/api/v1/application", nil)
+		r := httptest.NewRequest(http.MethodGet, "/api/v1/application", http.NoBody)
 		r.RemoteAddr = remote
 		r.Header.Set("X-Forwarded-For", "198.51.100.1")
 
