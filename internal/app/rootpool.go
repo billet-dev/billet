@@ -75,7 +75,8 @@ func nodeProvider(ctx context.Context, cfg *config.Config, deployment string) (p
 		return nil, err
 	}
 
-	return firecracker.New(deployment, *cfg.Node.Firecracker, disk, FirecrackerOptions(cfg)...)
+	// A JOB'S ROOT ON THE POOL AND EVERY OTHER DISK IN THE STORE (#707), through the one client.
+	return firecracker.New(deployment, *cfg.Node.Firecracker, PoolRootDisk(disk, store), FirecrackerOptions(cfg)...)
 }
 
 // openRootPool proves the pool's drive is its alone, activates the pool (never

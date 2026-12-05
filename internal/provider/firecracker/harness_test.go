@@ -397,6 +397,8 @@ type fakeDisk struct {
 	// rootStoreAsked is each name a teardown asked about.
 	rootStoreLocal bool
 	rootStoreAsked []string
+	// jobDisk is the disk a job's own root is made on (LaunchRootDisks), none when nil.
+	jobDisk *fakeDisk
 
 	// stamps are the views the store holds, each "volume@view" to the owner it is stamped
 	// with; forkViews are the forks' clones it holds; viewCalls is every view call, in
@@ -890,6 +892,23 @@ func (d *fakeDisk) CloneGolden(_ context.Context, ref, name string) (string, err
 	d.goldenClones = append(d.goldenClones, ref+" -> "+name)
 
 	return d.device, nil
+}
+
+// RootDiskFor is jobDisk for a job's own root, and nil, the provider's own disk, otherwise.
+func (d *fakeDisk) RootDiskFor(use RootUse) RootDisk {
+	if use == RootForJob && d.jobDisk != nil {
+		return d.jobDisk
+	}
+
+	return nil
+}
+
+// rootClones is each root clone the disk was asked for, as "image -> name".
+func (d *fakeDisk) rootClones() []string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	return append([]string(nil), d.cloned...)
 }
 
 // goldenCalls is what the disk was asked to publish, withdraw and clone.
