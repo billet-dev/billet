@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net"
 	"os/exec"
@@ -228,41 +229,63 @@ func (s *realSession) destroy(t *testing.T, p *Provider) {
 // by its name, and a detach that failed keeps them for later, which a test that ends would
 // leave to whatever takes the name next, so its detach is asked again while they stand.
 func settleRealSession(ctx context.Context, p *Provider, instance string) error {
-	teardown, err := p.Destroy(ctx, instance)
-	if err != nil || teardown != provider.TeardownStopped {
-		return fmt.Errorf("destroy %s = %v, %w, want it stopped", instance, teardown, err)
+	return settleRealSessions(ctx, p, []string{instance})
+}
+
+// settleRealSessions is settleRealSession for sessions started together: each destroyed and
+// found gone first, and only then the host held to none of their links and rules, since a
+// workspace link left on the host while another of the batch still runs is that one's.
+func settleRealSessions(ctx context.Context, p *Provider, instances []string) error {
+	var errs []error
+
+	for _, instance := range instances {
+		teardown, err := p.Destroy(ctx, instance)
+		if err != nil || teardown != provider.TeardownStopped {
+			errs = append(errs, fmt.Errorf("destroy %s = %v, %w, want it stopped", instance, teardown, err))
+
+			continue
+		}
+
+		if _, found, err := p.Find(ctx, instance); err != nil || found {
+			errs = append(errs, fmt.Errorf("the destroyed session %s is found %t (%w)", instance, found, err))
+		}
 	}
 
-	if _, found, err := p.Find(ctx, instance); err != nil || found {
-		return fmt.Errorf("the destroyed session %s is found %t (%w)", instance, found, err)
+	if len(errs) > 0 {
+		return errors.Join(errs...)
 	}
 
 	// NO WORKSPACE LINK STAYS: the host was empty of them before the test, so one now is
-	// the session's, which its destroy kept for an owner it could not prove.
+	// a session's, which its destroy kept for an owner it could not prove.
 	link, left, err := leftWorkspaceLink()
 
 	switch {
 	case err != nil:
 		return err
 	case left:
-		return fmt.Errorf("the destroyed session %s left a workspace link %q on the host", instance, link)
+		return fmt.Errorf("the destroyed sessions %v left a workspace link %q on the host", instances, link)
 	}
 
-	for detaches := 0; ; detaches++ {
-		named, err := rulesName(ctx, instance)
+	for _, instance := range instances {
+	detach:
+		for detaches := 0; ; detaches++ {
+			named, err := rulesName(ctx, instance)
 
-		switch {
-		case err != nil:
-			return err
-		case !named:
-			return nil
-		case detaches == 3 || p.egress == nil:
-			return fmt.Errorf("the host's rules still name %s once it was destroyed, after %d detaches", instance,
-				detaches)
+			switch {
+			case err != nil:
+				return err
+			case !named:
+				break detach
+			case detaches == 3 || p.egress == nil:
+				return fmt.Errorf("the host's rules still name %s once it was destroyed, after %d detaches", instance,
+					detaches)
+			}
+
+			p.egress.Detach(ctx, instance)
 		}
-
-		p.egress.Detach(ctx, instance)
 	}
+
+	return nil
 }
 
 // realPage is a page of https://example.com/ in a session's browser, over its CDP.

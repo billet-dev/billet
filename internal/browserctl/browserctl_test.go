@@ -1323,6 +1323,7 @@ func TestASessionAtASiteNoLongerOfferedIsReleasedBeforeItsStart(t *testing.T) {
 
 // A HOST'S STARTING SESSIONS ARE ASKED OF IT AT ONCE (#1132): a node starts several beside each
 // other, and one worker asking them in turn would hold each start behind the last one's answer.
+// Each here is asked again, its compute already handed to its node.
 func TestAHostsStartingSessionsAreAskedAtOnce(t *testing.T) {
 	t.Parallel()
 
@@ -1335,8 +1336,19 @@ func TestAHostsStartingSessionsAreAskedAtOnce(t *testing.T) {
 	t.Cleanup(letGo)
 
 	for range 2 {
-		if _, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID}); err != nil {
+		s, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID})
+		if err != nil {
 			t.Fatalf("Start: %v", err)
+		}
+
+		// ITS COMPUTE ALREADY HANDED TO ITS NODE, as a start asked again after a lost answer is.
+		cmp, err := h.a.WorkspaceCompute(t.Context(), s.ComputeID)
+		if err == nil {
+			_, err = h.a.MarkComputeLaunching(t.Context(), cmp.ID, cmp.Epoch, holder)
+		}
+
+		if err != nil {
+			t.Fatalf("mark the session's compute launching: %v", err)
 		}
 	}
 
@@ -1359,5 +1371,61 @@ func TestAHostsStartingSessionsAreAskedAtOnce(t *testing.T) {
 
 	if err := h.c.Wait(); err != nil {
 		t.Fatalf("the workers met: %v", err)
+	}
+}
+
+// A HOST IS ASKED NO MORE STARTS AT ONCE THAN IT RUNS (#1132): past StartsPerHost the rest wait
+// for a later pass, so a burst never queues on a host's loop what it would run in turn, holding
+// up every command behind it.
+func TestAHostIsAskedNoMoreStartsAtOnceThanItRuns(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.c.startsPerHost = 1
+	h.wire.mu.Lock()
+	h.wire.launched, h.wire.letGo = make(chan string, 2), make(chan struct{})
+	h.wire.mu.Unlock()
+
+	letGo := sync.OnceFunc(func() { close(h.wire.letGo) })
+	t.Cleanup(letGo)
+
+	for range 2 {
+		if _, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID}); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+	}
+
+	if err := h.c.Pass(t.Context()); err != nil {
+		t.Fatalf("a pass: %v", err)
+	}
+
+	first := <-h.wire.launched
+
+	// A SECOND PASS while the first start is out asks the host nothing more.
+	if err := h.c.Pass(t.Context()); err != nil {
+		t.Fatalf("a pass: %v", err)
+	}
+
+	select {
+	case second := <-h.wire.launched:
+		t.Fatalf("a host held to one start was asked %s while %s was out", second, first)
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	letGo()
+
+	if err := h.c.Wait(); err != nil {
+		t.Fatalf("the workers met: %v", err)
+	}
+
+	h.pass(t)
+
+	select {
+	case second := <-h.wire.launched:
+		if second == first {
+			t.Fatalf("the later pass asked %s again, want the other session's start", second)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the session left for a later pass was never asked")
 	}
 }

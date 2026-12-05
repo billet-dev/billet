@@ -51,6 +51,9 @@ type destroyQueue struct {
 	mu      sync.Mutex
 	queue   []*queuedDestroy
 	holding map[string]*queuedDestroy
+	// turns is the maintenance turns (turn, after) queued or running, each closed once it has
+	// run: a browser session's start taken while one is waits behind it (#1132).
+	turns   map[chan struct{}]struct{}
 	running bool
 	err     error
 	idle    *sync.Cond
@@ -66,7 +69,7 @@ type queuedDestroy struct {
 
 // newDestroyQueue is a queue whose line ends when stop closes; nil never does.
 func newDestroyQueue(stop <-chan struct{}) *destroyQueue {
-	q := &destroyQueue{holding: map[string]*queuedDestroy{}, stop: stop}
+	q := &destroyQueue{holding: map[string]*queuedDestroy{}, turns: map[chan struct{}]struct{}{}, stop: stop}
 	q.idle = sync.NewCond(&q.mu)
 
 	return q
@@ -127,7 +130,23 @@ func (q *destroyQueue) after(behind []<-chan struct{}, work func() error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 
-	q.enqueueLocked(&queuedDestroy{done: make(chan struct{}), work: q.behind(behind, work)})
+	d := &queuedDestroy{done: make(chan struct{}), work: q.behind(behind, work)}
+	q.turns[d.done] = struct{}{}
+	q.enqueueLocked(d)
+}
+
+// turnsPending is a channel for each maintenance turn queued or running now, closed once it
+// has run.
+func (q *destroyQueue) turnsPending() []<-chan struct{} {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	out := make([]<-chan struct{}, 0, len(q.turns))
+	for done := range q.turns {
+		out = append(out, done)
+	}
+
+	return out
 }
 
 // behind is work run once every channel in launches has closed, unless the second
@@ -153,11 +172,13 @@ func (q *destroyQueue) turn(maintain func()) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 
-	q.enqueueLocked(&queuedDestroy{done: make(chan struct{}), work: func() error {
+	d := &queuedDestroy{done: make(chan struct{}), work: func() error {
 		maintain()
 
 		return nil
-	}})
+	}}
+	q.turns[d.done] = struct{}{}
+	q.enqueueLocked(d)
 }
 
 func (q *destroyQueue) enqueueLocked(d *queuedDestroy) {
@@ -191,6 +212,7 @@ func (q *destroyQueue) drain() {
 				if d.id != "" {
 					delete(q.holding, d.id)
 				}
+				delete(q.turns, d.done)
 				close(d.done)
 			}
 			q.queue = nil
@@ -216,6 +238,7 @@ func (q *destroyQueue) drain() {
 		if next.id != "" {
 			delete(q.holding, next.id)
 		}
+		delete(q.turns, next.done)
 		close(next.done)
 		q.idle.Broadcast()
 		if err != nil && q.err == nil {

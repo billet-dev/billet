@@ -387,9 +387,19 @@ type Controller struct {
 	// runs, under mu.
 	swept    time.Time
 	sweeping bool
-	// busySessions is the context sessions whose own worker is still carrying a step.
+	// busySessions is the sessions whose own worker is still carrying a step.
 	busySessions map[string]bool
+	// startingOn counts, by host, the sessions whose own worker is carrying a start, held to
+	// startsPerHost; under mu.
+	startingOn    map[string]int
+	startsPerHost int
 }
+
+// StartsPerHost is how many sessions' starts the controller asks of one host at once (#1132):
+// as many as a Firecracker node starts beside its loop (its launch concurrency, held equal by
+// internal/app's test), so a burst of sessions never queues more starts on a host than it
+// runs, holding up every command behind them and outliving their command's window there.
+const StartsPerHost = 4
 
 // New builds the controller. cfg nil is a control plane that starts no session: every
 // start is refused with ErrNotConfigured, and the controller still settles what an
@@ -415,7 +425,7 @@ func New(a *alloc.Allocator, wire workspacectl.Wire, cfg *config.BrowsersConfig,
 	return &Controller{
 		Requests: &Requests{alloc: a, cfg: cfg, now: o.now, kick: o.kick, profiles: o.profiles},
 		computes: computes, wire: wire, log: log, every: o.every, deny: o.deny, busy: map[string]bool{},
-		busySessions: map[string]bool{},
+		busySessions: map[string]bool{}, startingOn: map[string]int{}, startsPerHost: StartsPerHost,
 	}, nil
 }
 
@@ -482,8 +492,18 @@ func (c *Controller) Pass(ctx context.Context) error {
 		// and a node starts several beside each other, which one host worker asking them in turn
 		// would never ask of it.
 		if s.ContextID != "" || startsNow(s, cmp) {
-			c.startSessionWorker(ctx, cmp.Node, s.ID, cmp.ID)
+			c.startSessionWorker(ctx, cmp.Node, s.ID, cmp.ID, startsNow(s, cmp))
 
+			continue
+		}
+
+		// A SESSION ITS OWN WORKER STILL CARRIES is left to it: its start recorded, its session
+		// not yet, it is stepped there and nowhere else.
+		c.mu.Lock()
+		carried := c.busySessions[s.ID]
+		c.mu.Unlock()
+
+		if carried {
 			continue
 		}
 
@@ -583,16 +603,20 @@ func (c *Controller) work(ctx context.Context, node string, work []sessionAndCom
 }
 
 // startSessionWorker carries one session a step on a worker of its own, unless one still
-// carries it, which a later pass leaves to it.
-func (c *Controller) startSessionWorker(ctx context.Context, node, session, compute string) {
+// carries it, which a later pass leaves to it. A step that starts it is held to startsPerHost
+// on its host: past them it waits for a later pass.
+func (c *Controller) startSessionWorker(ctx context.Context, node, session, compute string, starting bool) {
 	c.mu.Lock()
-	if c.busySessions[session] {
+	if c.busySessions[session] || (starting && c.startingOn[node] >= c.startsPerHost) {
 		c.mu.Unlock()
 
 		return
 	}
 
 	c.busySessions[session] = true
+	if starting {
+		c.startingOn[node]++
+	}
 	c.mu.Unlock()
 
 	c.workers.Add(1)
@@ -610,6 +634,12 @@ func (c *Controller) startSessionWorker(ctx context.Context, node, session, comp
 		defer c.mu.Unlock()
 
 		delete(c.busySessions, session)
+
+		if starting {
+			if c.startingOn[node]--; c.startingOn[node] <= 0 {
+				delete(c.startingOn, node)
+			}
+		}
 
 		if err != nil && ctx.Err() == nil {
 			c.failures = append(c.failures, fmt.Errorf("session %s: %w", session, err))

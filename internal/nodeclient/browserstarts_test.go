@@ -7,14 +7,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/junioryono/billet/internal/alloc"
+	"github.com/junioryono/billet/internal/dispatch"
 	"github.com/junioryono/billet/internal/nodeapi"
 	"github.com/junioryono/billet/internal/nodeclient"
 	"github.com/junioryono/billet/internal/nodeplane"
 )
 
-// startingCompute holds every browser session's start open until release is closed,
-// counting the starts open at once, the most of one compute's, and whether a destroy or a
-// sweep reached the compute while any was.
+// startingCompute holds every browser session's start open until release is closed, and a
+// job's destroy until holdDestroy's channel closes, counting the starts open at once, the
+// most of one compute's, whether a workspace's destroy, a find or a sweep reached the compute
+// while any start was open, and each command the loop ran in line.
 type startingCompute struct {
 	*fakeCompute
 
@@ -27,7 +30,15 @@ type startingCompute struct {
 	most            int
 	mostOfOne       int
 	destroyedDuring bool
+	foundDuring     bool
 	sweptDuring     bool
+	sweeps          int
+	inLine          []string
+	destroyHeld     chan struct{}
+	destroying      bool
+	// launchHeld holds every job's launch while it is open, counting those held.
+	launchHeld chan struct{}
+	launching  int
 }
 
 func newStartingCompute() *startingCompute {
@@ -35,6 +46,8 @@ func newStartingCompute() *startingCompute {
 	s.onSweep = func(context.Context) error {
 		s.mu.Lock()
 		defer s.mu.Unlock()
+
+		s.sweeps++
 
 		if s.open > 0 {
 			s.sweptDuring = true
@@ -47,6 +60,36 @@ func newStartingCompute() *startingCompute {
 }
 
 func (s *startingCompute) letGo() { s.once.Do(func() { close(s.release) }) }
+
+// Destroy holds a job's destroy while destroyHeld is open, as a teardown that waits on its
+// guest does, so the destroys' line is busy.
+func (s *startingCompute) Destroy(ctx context.Context, requestID int64) error {
+	s.mu.Lock()
+	held := s.destroyHeld
+	s.destroying = true
+	s.mu.Unlock()
+
+	if held != nil {
+		<-held
+	}
+
+	return s.fakeCompute.Destroy(ctx, requestID)
+}
+
+// Launch holds a job's launch while launchHeld is open, so the launches' slots are taken.
+func (s *startingCompute) Launch(ctx context.Context, lease *alloc.Lease, tier *nodeapi.TierSpec, job dispatch.Job,
+) error {
+	s.mu.Lock()
+	held := s.launchHeld
+	s.launching++
+	s.mu.Unlock()
+
+	if held != nil {
+		<-held
+	}
+
+	return s.fakeCompute.Launch(ctx, lease, tier, job)
+}
 
 func (s *startingCompute) WorkspaceCommand(_ context.Context, kind nodeapi.CommandKind, cmd nodeapi.WorkspaceCommand,
 	_ bool,
@@ -66,10 +109,14 @@ func (s *startingCompute) WorkspaceCommand(_ context.Context, kind nodeapi.Comma
 		s.inflight[cmd.Compute]--
 		s.open--
 		s.mu.Unlock()
-	case nodeapi.CommandWorkspaceDestroy:
+	case nodeapi.CommandWorkspaceDestroy, nodeapi.CommandWorkspaceFind:
 		s.mu.Lock()
 		if s.open > 0 {
-			s.destroyedDuring = true
+			if kind == nodeapi.CommandWorkspaceDestroy {
+				s.destroyedDuring = true
+			} else {
+				s.foundDuring = true
+			}
 		}
 		s.mu.Unlock()
 	}
@@ -85,6 +132,20 @@ func (s *startingCompute) opened() (int, int) {
 	return s.open, s.most
 }
 
+// ranInLine says the loop has taken kind and is running it in line.
+func (s *startingCompute) ranInLine(kind nodeapi.CommandKind) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for _, k := range s.inLine {
+		if k == string(kind) {
+			return true
+		}
+	}
+
+	return false
+}
+
 // aStart is a browser session's start of compute.
 func aStart(compute string) nodeapi.WorkspaceCommand {
 	return nodeapi.WorkspaceCommand{Compute: compute, Browser: &nodeapi.BrowserStart{
@@ -93,13 +154,21 @@ func aStart(compute string) nodeapi.WorkspaceCommand {
 }
 
 // startingHarness runs compute on a loop with launch concurrency concurrency (and a sweep every
-// sweepEvery, none if zero), and answers the plane and the node's name once it registered.
+// sweepEvery, none if zero), recording what it runs in line, and answers the plane and the
+// node's name once it registered.
 func startingHarness(t *testing.T, compute *startingCompute, concurrency int, sweepEvery time.Duration,
 ) (*nodeplane.Plane, string) {
 	t.Helper()
 
 	p, c := harnessWithCommandTimeout(t, 30*time.Second)
-	runLoopWithOptions(t, c, compute, concurrency, func(o *nodeclient.LoopOptions) { o.SweepEvery = sweepEvery })
+	runLoopWithOptions(t, c, compute, concurrency, func(o *nodeclient.LoopOptions) {
+		o.SweepEvery = sweepEvery
+		nodeclient.SetInLineHookForTest(o, func(kind string) {
+			compute.mu.Lock()
+			compute.inLine = append(compute.inLine, kind)
+			compute.mu.Unlock()
+		})
+	})
 	t.Cleanup(compute.letGo)
 	waitFor(t, func() bool { return len(p.Nodes()) == 1 })
 
@@ -130,7 +199,7 @@ func send(t *testing.T, commands *sync.WaitGroup, p *nodeplane.Plane, node strin
 // A NODE STARTS BROWSER SESSIONS BESIDE EACH OTHER, AND A DESTROY WAITS FOR THEM (#1132): on its
 // loop one node started one session every 7 to 26 seconds whatever its room; beside it, starts
 // of several sessions are all asked before any answers, and a destroy, which may be of a
-// compute still starting, reaches the compute only once they have.
+// compute still starting, is taken and held in line until they have.
 func TestBrowserStartsRunBesideEachOtherAndADestroyWaitsForThem(t *testing.T) {
 	t.Parallel()
 
@@ -155,13 +224,8 @@ func TestBrowserStartsRunBesideEachOtherAndADestroyWaitsForThem(t *testing.T) {
 	destroyed := send(t, &commands, p, node, nodeapi.CommandWorkspaceDestroy,
 		nodeapi.WorkspaceCommand{Compute: strings.Repeat("a", 32)})
 
-	// A DESTROY THAT IS ANSWERED WHILE THE STARTS ARE HELD has overtaken them; destroyedDuring
-	// below is what carries the test.
-	select {
-	case res := <-destroyed:
-		t.Fatalf("a destroy was answered while starts were in flight: %+v", res)
-	case <-time.After(100 * time.Millisecond):
-	}
+	// TAKEN, AND HELD IN LINE behind the starts.
+	waitFor(t, func() bool { return compute.ranInLine(nodeapi.CommandWorkspaceDestroy) })
 
 	compute.letGo()
 
@@ -210,8 +274,8 @@ func TestAStartAskedAgainOfAComputeStillStartingRunsBehindIt(t *testing.T) {
 
 	again := send(t, &commands, p, node, nodeapi.CommandBrowserLaunch, aStart(strings.Repeat("a", 32)))
 
-	// Long enough for the second to have reached the compute had the loop started it beside.
-	time.Sleep(100 * time.Millisecond)
+	// TAKEN, AND HELD IN LINE behind the first.
+	waitFor(t, func() bool { return compute.ranInLine(nodeapi.CommandBrowserLaunch) })
 
 	compute.letGo()
 
@@ -261,14 +325,14 @@ func TestTheNodesSweepWaitsForTheStartsInFlight(t *testing.T) {
 
 	// AND THE SWEEP RUNS ONCE IT HAS: the loop was waiting, not stopped.
 	compute.mu.Lock()
-	before := compute.swept
+	before := compute.sweeps
 	compute.mu.Unlock()
 
 	waitFor(t, func() bool {
 		compute.mu.Lock()
 		defer compute.mu.Unlock()
 
-		return compute.swept > before
+		return compute.sweeps > before
 	})
 
 	compute.mu.Lock()
@@ -280,8 +344,75 @@ func TestTheNodesSweepWaitsForTheStartsInFlight(t *testing.T) {
 	}
 }
 
-// ONE AT A TIME WHERE LAUNCHES ARE, which is every provider but Firecracker.
-func TestBrowserStartsRunOneAtATimeWhereLaunchesDo(t *testing.T) {
+// A START TAKEN WHILE A SWEEP WAITS IN THE DESTROYS' LINE WAITS BEHIND IT (#1132): the sweep
+// waits only for the starts in flight when it was queued, so one the loop takes after must
+// never run beside it, on a node always tearing down as much as on one that is not.
+func TestAStartTakenWhileASweepWaitsInTheDestroysLineWaitsBehindIt(t *testing.T) {
+	t.Parallel()
+
+	compute := newStartingCompute()
+	compute.destroyHeld = make(chan struct{})
+	releaseDestroy := sync.OnceFunc(func() { close(compute.destroyHeld) })
+	t.Cleanup(releaseDestroy)
+
+	p, node := startingHarness(t, compute, 4, 20*time.Millisecond)
+
+	var commands sync.WaitGroup
+	t.Cleanup(commands.Wait)
+	t.Cleanup(compute.letGo)
+
+	destroyed := make(chan error, 1)
+	commands.Go(func() { destroyed <- p.NewRunner().Destroy(t.Context(), 42) })
+
+	waitFor(t, func() bool {
+		compute.mu.Lock()
+		defer compute.mu.Unlock()
+
+		return compute.destroying
+	})
+
+	// A SWEEP COMES DUE while the destroy holds the line, and is queued behind it.
+	time.Sleep(100 * time.Millisecond)
+
+	started := send(t, &commands, p, node, nodeapi.CommandBrowserLaunch, aStart(strings.Repeat("a", 32)))
+
+	// Long enough for the start to have reached the compute had it not waited.
+	time.Sleep(200 * time.Millisecond)
+
+	if open, _ := compute.opened(); open != 0 {
+		t.Error("a start reached the compute while a sweep queued before it had not run")
+	}
+
+	releaseDestroy()
+
+	if err := <-destroyed; err != nil {
+		t.Errorf("the destroy: %v", err)
+	}
+
+	waitFor(t, func() bool {
+		open, _ := compute.opened()
+
+		return open == 1
+	})
+
+	compute.letGo()
+
+	if res := <-started; !res.OK {
+		t.Errorf("the start answered %+v", res)
+	}
+
+	compute.mu.Lock()
+	during := compute.sweptDuring
+	compute.mu.Unlock()
+
+	if during {
+		t.Error("a sweep queued in the destroys' line ran beside a start taken after it")
+	}
+}
+
+// ONE AT A TIME, AND EVERY OTHER COMMAND IN LINE BEHIND IT, where launches are: every provider but
+// Firecracker.
+func TestBrowserStartsRunInLineWhereLaunchesDo(t *testing.T) {
 	t.Parallel()
 
 	compute := newStartingCompute()
@@ -291,10 +422,7 @@ func TestBrowserStartsRunOneAtATimeWhereLaunchesDo(t *testing.T) {
 	t.Cleanup(commands.Wait)
 	t.Cleanup(compute.letGo)
 
-	var starts []<-chan nodeapi.CommandResult
-	for _, c := range []string{"a", "b"} {
-		starts = append(starts, send(t, &commands, p, node, nodeapi.CommandBrowserLaunch, aStart(strings.Repeat(c, 32))))
-	}
+	start := send(t, &commands, p, node, nodeapi.CommandBrowserLaunch, aStart(strings.Repeat("a", 32)))
 
 	waitFor(t, func() bool {
 		open, _ := compute.opened()
@@ -302,16 +430,192 @@ func TestBrowserStartsRunOneAtATimeWhereLaunchesDo(t *testing.T) {
 		return open == 1
 	})
 
-	// Long enough for the second to have reached the compute had the loop started it beside.
-	time.Sleep(100 * time.Millisecond)
+	found := send(t, &commands, p, node, nodeapi.CommandWorkspaceFind,
+		nodeapi.WorkspaceCommand{Compute: strings.Repeat("b", 32)})
+
+	// Long enough for the find to have been polled had the loop gone on beside the start.
+	time.Sleep(200 * time.Millisecond)
 
 	compute.letGo()
 
-	for _, answered := range starts {
-		<-answered
+	for _, answered := range []<-chan nodeapi.CommandResult{start, found} {
+		if res := <-answered; !res.OK {
+			t.Errorf("a command answered %+v", res)
+		}
 	}
 
-	if _, most := compute.opened(); most != 1 {
-		t.Errorf("%d starts ran at once on a node configured for one", most)
+	compute.mu.Lock()
+	foundDuring := compute.foundDuring
+	compute.mu.Unlock()
+
+	if foundDuring {
+		t.Error("a command reached the compute beside a start on a node that runs one command at a time")
+	}
+
+	if compute.ranInLine(nodeapi.CommandBrowserLaunch) == false {
+		t.Error("the start did not run in line on a node that runs one command at a time")
+	}
+}
+
+// A START RUNS BESIDE THE LOOP AGAIN ONCE THE LAST OF ITS COMPUTE HAS ENDED (#1132): what marks
+// a compute starting goes with its start, or every later start of it would wait in line.
+func TestAStartOfAComputeWhoseLastStartEndedRunsBesideTheLoop(t *testing.T) {
+	t.Parallel()
+
+	compute := newStartingCompute()
+	compute.letGo()
+	p, node := startingHarness(t, compute, 4, 0)
+
+	var commands sync.WaitGroup
+	t.Cleanup(commands.Wait)
+
+	for range 2 {
+		if res := <-send(t, &commands, p, node, nodeapi.CommandBrowserLaunch, aStart(strings.Repeat("a", 32))); !res.OK {
+			t.Fatalf("a start answered %+v", res)
+		}
+	}
+
+	if compute.ranInLine(nodeapi.CommandBrowserLaunch) {
+		t.Error("a start of a compute whose last start had ended ran in line")
+	}
+}
+
+// STARTS ARE HELD TO THE NODE'S LAUNCH CONCURRENCY, IN A SET OF THEIR OWN (#1132): no more of them
+// open at once than it, and none kept waiting for a slot job launches hold.
+func TestBrowserStartsAreBoundedInASetOfTheirOwn(t *testing.T) {
+	t.Parallel()
+
+	t.Run("bounded", func(t *testing.T) {
+		t.Parallel()
+
+		compute := newStartingCompute()
+		p, node := startingHarness(t, compute, 2, 0)
+
+		var commands sync.WaitGroup
+		t.Cleanup(commands.Wait)
+		t.Cleanup(compute.letGo)
+
+		var starts []<-chan nodeapi.CommandResult
+		for _, c := range []string{"a", "b", "d"} {
+			starts = append(starts, send(t, &commands, p, node, nodeapi.CommandBrowserLaunch, aStart(strings.Repeat(c, 32))))
+		}
+
+		// ALL THREE TAKEN, two open and one waiting for a slot.
+		taken(t, p, node, 3)
+		waitFor(t, func() bool {
+			open, _ := compute.opened()
+
+			return open == 2
+		})
+
+		compute.letGo()
+
+		for _, answered := range starts {
+			if res := <-answered; !res.OK {
+				t.Errorf("a start answered %+v", res)
+			}
+		}
+
+		if _, most := compute.opened(); most != 2 {
+			t.Errorf("at most %d starts ran at once on a node of two launches, want 2", most)
+		}
+	})
+
+	t.Run("beside held launches", func(t *testing.T) {
+		t.Parallel()
+
+		compute := newStartingCompute()
+		compute.launchHeld = make(chan struct{})
+		releaseLaunches := sync.OnceFunc(func() { close(compute.launchHeld) })
+		t.Cleanup(releaseLaunches)
+
+		p, node := startingHarness(t, compute, 2, 0)
+
+		var commands sync.WaitGroup
+		t.Cleanup(commands.Wait)
+		t.Cleanup(compute.letGo)
+
+		for i := range 2 {
+			commands.Go(func() {
+				if err := p.NewRunner().Launch(t.Context(), testLease(i), dispatch.Job{RequestID: int64(300 + i)}); err != nil {
+					t.Errorf("Launch %d: %v", i, err)
+				}
+			})
+		}
+
+		waitFor(t, func() bool {
+			compute.mu.Lock()
+			defer compute.mu.Unlock()
+
+			return compute.launching == 2
+		})
+
+		started := send(t, &commands, p, node, nodeapi.CommandBrowserLaunch, aStart(strings.Repeat("a", 32)))
+
+		// OPEN while both launches' slots are held.
+		waitFor(t, func() bool {
+			open, _ := compute.opened()
+
+			return open == 1
+		})
+
+		compute.letGo()
+		releaseLaunches()
+
+		if res := <-started; !res.OK {
+			t.Errorf("the start answered %+v", res)
+		}
+	})
+}
+
+// THE PLANE'S SWEEP WAITS FOR THE STARTS IN FLIGHT (#1132): it takes its turn in the destroys'
+// line behind them, never beside one.
+func TestThePlanesSweepWaitsForTheStartsInFlight(t *testing.T) {
+	t.Parallel()
+
+	compute := newStartingCompute()
+	p, node := startingHarness(t, compute, 4, 0)
+
+	var commands sync.WaitGroup
+	t.Cleanup(commands.Wait)
+	t.Cleanup(compute.letGo)
+
+	started := send(t, &commands, p, node, nodeapi.CommandBrowserLaunch, aStart(strings.Repeat("a", 32)))
+
+	waitFor(t, func() bool {
+		open, _ := compute.opened()
+
+		return open == 1
+	})
+
+	swept := make(chan error, 1)
+	commands.Go(func() { swept <- p.NewRunner().Sweep(t.Context()) })
+
+	// TAKEN, beside the start, in the destroys' line.
+	taken(t, p, node, 2)
+
+	// Long enough for the sweep to have run had it not waited for the start.
+	time.Sleep(200 * time.Millisecond)
+
+	if compute.ranInLine(nodeapi.CommandSweep) {
+		t.Error("the plane's sweep took its turn while a start was in flight")
+	}
+
+	compute.letGo()
+
+	if res := <-started; !res.OK {
+		t.Errorf("the start answered %+v", res)
+	}
+
+	if err := <-swept; err != nil {
+		t.Errorf("the plane's sweep: %v", err)
+	}
+
+	compute.mu.Lock()
+	during := compute.sweptDuring
+	compute.mu.Unlock()
+
+	if during || !compute.ranInLine(nodeapi.CommandSweep) {
+		t.Errorf("the plane's sweep ran beside the start %t, or never took its turn", during)
 	}
 }

@@ -30,8 +30,10 @@ import (
 // restore, the uniqueness barrier and the engine's start learning the guest's fields, timed to a
 // usable engine. It logs, for each N and each way, every start's restore and engine times, the
 // wall time from the first start to the last ready, the starts a minute that makes, and the
-// host's load; and it asserts every session started, each released and proved unique, and no
-// two of a batch sharing a jail, a tap or a veth. Every session is destroyed and found gone
+// host's load; and it asserts every session started, each released and proved unique, no two
+// of a batch given the same tap or veth, and, for a batch at once, its restores overlapping in
+// time, so the batch was not run one after another inside the provider. Every session of a
+// batch is destroyed and found gone, and the host left with none of their links or rules,
 // before the next batch.
 //
 // It skips as TestRealFirecrackerRunsABrowserSession does, and runs in the sandbox
@@ -77,10 +79,12 @@ func TestRealFirecrackerStartsBrowserSessionsBesideEachOther(t *testing.T) {
 
 // realStart is what one session's start took, or why it did not start.
 type realStart struct {
-	name, session    string
-	restore, engine  time.Duration
-	jail, tap, vethH string
-	err              error
+	name, session   string
+	restore, engine time.Duration
+	// began and restored are when its restore began and ended.
+	began, restored time.Time
+	tap, veth       string
+	err             error
 }
 
 // measureRealStarts starts n sessions from the golden, at once or one after another, logs what
@@ -95,14 +99,18 @@ func measureRealStarts(t *testing.T, p *Provider, env realHost, snapshot string,
 		starts[i] = realStart{name: provider.InstanceName(freshLease(t)), session: freshLease(t)}
 	}
 
-	// EVERY SESSION SETTLED before the next batch, those that failed to start included.
+	// EVERY SESSION OF THE BATCH SETTLED before the next, those that failed to start included.
 	t.Cleanup(func() {
+		names := make([]string, 0, len(starts))
 		for _, s := range starts {
-			ctx, cancel := teardownContext(t)
-			if err := settleRealSession(ctx, p, s.name); err != nil {
-				t.Errorf("settle the session %s: %v", s.name, err)
-			}
-			cancel()
+			names = append(names, s.name)
+		}
+
+		ctx, cancel := teardownContext(t)
+		defer cancel()
+
+		if err := settleRealSessions(ctx, p, names); err != nil {
+			t.Errorf("settle the batch: %v", err)
 		}
 	})
 
@@ -135,7 +143,7 @@ func measureRealStarts(t *testing.T, p *Provider, env realHost, snapshot string,
 	wall := time.Since(began)
 	after := load()
 
-	jails, taps, veths := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	taps, veths := map[string]bool{}, map[string]bool{}
 
 	for i, s := range starts {
 		if s.err != nil {
@@ -149,14 +157,35 @@ func measureRealStarts(t *testing.T, p *Provider, env realHost, snapshot string,
 			(s.restore + s.engine).Round(time.Millisecond))
 
 		for _, given := range []struct {
-			what string
-			seen map[string]bool
-		}{{s.jail, jails}, {s.tap, taps}, {s.vethH, veths}} {
-			if given.what == "" || given.seen[given.what] {
-				t.Errorf("start %d of %d shares %q with another of its batch", i+1, n, given.what)
+			kind, name string
+			seen       map[string]bool
+		}{{"tap", s.tap, taps}, {"veth", s.veth, veths}} {
+			switch {
+			case given.name == "":
+				t.Errorf("start %d of %d records no %s", i+1, n, given.kind)
+			case given.seen[given.name]:
+				t.Errorf("start %d of %d was given %s %q, another of its batch's", i+1, n, given.kind, given.name)
 			}
 
-			given.seen[given.what] = true
+			given.seen[given.name] = true
+		}
+	}
+
+	// AT ONCE MEANS AT ONCE: some two restores of the batch overlapped in time.
+	if together && n > 1 {
+		overlapped := false
+
+		for i := range starts {
+			for j := range starts {
+				a, b := starts[i], starts[j]
+				if i != j && a.err == nil && b.err == nil && a.began.Before(b.restored) && b.began.Before(a.restored) {
+					overlapped = true
+				}
+			}
+		}
+
+		if !overlapped {
+			t.Errorf("no two of the %d restores started at once overlapped: the provider ran them one after another", n)
 		}
 	}
 
@@ -171,7 +200,7 @@ func measureRealStarts(t *testing.T, p *Provider, env realHost, snapshot string,
 func startRealSession(ctx context.Context, p *Provider, env realHost, snapshot string,
 	evidence provider.SnapshotEvidence, s realStart,
 ) realStart {
-	began := time.Now()
+	s.began = time.Now()
 
 	if _, err := p.LaunchBrowser(ctx, provider.Spec{
 		Name: s.name, Image: env.image, VCPU: 2, Memory: 4 * config.GiB, Trust: provider.TrustTrusted,
@@ -184,7 +213,8 @@ func startRealSession(ctx context.Context, p *Provider, env realHost, snapshot s
 		return s
 	}
 
-	s.restore = time.Since(began)
+	s.restored = time.Now()
+	s.restore = s.restored.Sub(s.began)
 
 	res, err := resourcesOf(p.jailFor(s.name))
 	if err != nil || !res.Released || !res.Unique.proved() || res.Workspace == nil {
@@ -194,7 +224,7 @@ func startRealSession(ctx context.Context, p *Provider, env realHost, snapshot s
 		return s
 	}
 
-	s.jail, s.tap, s.vethH = p.jailFor(s.name).dir(), res.Tap, res.Workspace.Link
+	s.tap, s.veth = res.Tap, res.Workspace.Link
 
 	engineFrom := time.Now()
 

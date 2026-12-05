@@ -1894,7 +1894,7 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 			startingMu.Unlock()
 
 			if !again {
-				begun := starts.start(ctx, func() error {
+				start := func() error {
 					defer func() {
 						startingMu.Lock()
 						delete(starting, compute)
@@ -1902,8 +1902,18 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 					}()
 
 					return run()
-				})
-				if begun {
+				}
+
+				// BEHIND A SWEEP OR A TEND QUEUED IN THE DESTROYS' LINE, holding no slot while it
+				// waits: they wait for the starts in flight when they were queued, and a start the
+				// loop takes after must never run beside them.
+				if turns := destroys.turnsPending(); len(turns) > 0 {
+					starts.startBehind(turns, start)
+
+					continue
+				}
+
+				if starts.start(ctx, start) {
 					continue
 				}
 
