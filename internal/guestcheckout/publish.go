@@ -214,14 +214,18 @@ func repositoryName(s string) bool {
 
 	for _, part := range []string{owner, name} {
 		for _, c := range part {
-			if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_' ||
-				c == '.') {
+			if !repositoryRune(c) {
 				return false
 			}
 		}
 	}
 
 	return true
+}
+
+// repositoryRune says c may be in a GitHub owner's or repository's name.
+func repositoryRune(c rune) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_' || c == '.'
 }
 
 // objectName says s is a git object name: 40 or 64 lowercase hex digits.
@@ -252,34 +256,39 @@ func publishLine(line string) bool {
 	return strings.HasPrefix(line, RequestHead+" ") || strings.HasPrefix(line, RequestPush+" ")
 }
 
+// publishAsk is a publish request's line, split.
+type publishAsk struct {
+	op, branch, repository string
+}
+
 // parsePublish is a publish request's line split, or false for a line that is none.
-func parsePublish(line string) (op, branch, repository string, ok bool) {
+func parsePublish(line string) (publishAsk, bool) {
 	fields := strings.Split(line, " ")
 
 	switch {
 	case len(fields) == 2 && fields[0] == RequestHead && publishable(fields[1]):
-		return RequestHead, fields[1], "", true
+		return publishAsk{op: RequestHead, branch: fields[1]}, true
 	case len(fields) == 3 && fields[0] == RequestPush && publishable(fields[1]) && repositoryName(fields[2]):
-		return RequestPush, fields[1], fields[2], true
+		return publishAsk{op: RequestPush, branch: fields[1], repository: fields[2]}, true
 	}
 
-	return "", "", "", false
+	return publishAsk{}, false
 }
 
 // publish answers one publish request, one push at a time.
 func (s *Server) publish(ctx context.Context, stream io.Writer, d deadliner, line string) error {
-	op, branch, repository, ok := parsePublish(line)
+	ask, ok := parsePublish(line)
 
 	var p Publish
 
 	switch {
 	case !ok || s.Publisher == nil:
 		p = refusedPublish(PublishRequest)
-	case op == RequestHead:
+	case ask.op == RequestHead:
 		head, cancel := context.WithTimeout(ctx, GitBound)
 		defer cancel()
 
-		p = s.Publisher.Head(head, branch)
+		p = s.Publisher.Head(head, ask.branch)
 	case !s.pushing.TryLock():
 		p = refusedPublish(PublishBusy)
 	default:
@@ -288,7 +297,7 @@ func (s *Server) publish(ctx context.Context, stream io.Writer, d deadliner, lin
 		push, cancel := context.WithTimeout(ctx, PushBound)
 		defer cancel()
 
-		p = s.Publisher.Push(push, branch, repository)
+		p = s.Publisher.Push(push, ask.branch, ask.repository)
 	}
 
 	raw, err := EncodePublish(p)
@@ -504,7 +513,9 @@ func (r *gitRun) push(ctx context.Context, url, helper, refspec string) string {
 	cmd.Dir = r.dir
 	cmd.Env = append(r.env(), "GIT_ALLOW_PROTOCOL="+scheme, "GIT_LFS_SKIP_PUSH=1")
 	cmd.Stdin = nil
-	cmd.Stdout = io.Discard
+	// BOTH STREAMS: a push's porcelain status (a rejection's among it) is on standard output,
+	// its diagnostics on standard error.
+	cmd.Stdout = said
 	cmd.Stderr = said
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Credential: r.owner}
 	// THE WHOLE GROUP: git's transport helpers are processes of their own.
@@ -524,7 +535,8 @@ func (r *gitRun) push(ctx context.Context, url, helper, refspec string) string {
 	return classifyPush(ctx, said.String())
 }
 
-// classifyPush is why a push failed, read from what git said, which is never quoted.
+// classifyPush is why a push failed, read from what git said (git 2.43's words, measured on
+// 2026-12-05 against git's own http-backend), which is never quoted.
 func classifyPush(ctx context.Context, said string) string {
 	lower := strings.ToLower(said)
 
@@ -535,6 +547,7 @@ func classifyPush(ctx context.Context, said string) string {
 		strings.Contains(lower, "fetch first"), strings.Contains(lower, "[remote rejected]"):
 		return PublishRejected
 	case strings.Contains(lower, "authentication failed"), strings.Contains(lower, "could not read username"),
+		strings.Contains(lower, "told us to quit"),
 		strings.Contains(lower, "could not read password"), strings.Contains(lower, "terminal prompts disabled"),
 		strings.Contains(lower, "403"), strings.Contains(lower, "permission to"):
 		return PublishAuth
