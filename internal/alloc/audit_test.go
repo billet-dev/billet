@@ -311,3 +311,120 @@ func TestAKeysUsesAreOneRecordAMinuteForEachTuple(t *testing.T) {
 		}
 	}
 }
+
+// THE AUDIT IS FORGOTTEN PAST ITS RETENTION, but never the record a standing application,
+// a standing key or a standing application's quotas stand on: its registration, the key's
+// making, and its latest quotas. A removed application's, a revoked key's and an older
+// quotas' are forgotten with the rest; a cutoff younger than the least retention is
+// refused, and forgets nothing.
+func TestTheAuditIsForgottenButWhatStandsOnIt(t *testing.T) {
+	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+
+	a, _ := newBrowserAllocator(t, clock)
+	app := newApp(t, a)
+
+	gone, err := a.CreateApplication(t.Context(), NewApplication{Name: "gone",
+		Owner:  ApplicationOwner{ID: 4242, Login: "acme", Type: "Organization"},
+		Quotas: appQuotas, Ceilings: appCeilings, By: "operator ops"})
+	if err != nil {
+		t.Fatalf("CreateApplication: %v", err)
+	}
+
+	standing, err := a.CreateApplicationKey(t.Context(), keyFor(app, "standing"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	revoked, err := a.CreateApplicationKey(t.Context(), keyFor(app, "revoked"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := a.RevokeApplicationKey(t.Context(), revoked.ID, ApplicationKeyRevoked, "operator ops"); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, n := range []int{2, 3} {
+		now = now.Add(time.Minute)
+		if _, err := a.SetApplicationQuotas(t.Context(), app.ID, QuotaChange{Contexts: &n}, appCeilings,
+			"operator ops"); err != nil {
+			t.Fatalf("SetApplicationQuotas: %v", err)
+		}
+	}
+
+	if _, err := a.RemoveApplication(t.Context(), gone.ID, "operator ops"); err != nil {
+		t.Fatal(err)
+	}
+
+	before := len(auditOf(t, a, app.ID))
+
+	// NOT YET KEPT LONG ENOUGH.
+	if n, err := a.ForgetAuditBefore(t.Context(), now.Add(-time.Hour)); err == nil || n != 0 {
+		t.Fatalf("a cutoff an hour ago forgot %d, %v", n, err)
+	}
+
+	if got := len(auditOf(t, a, app.ID)); got != before {
+		t.Fatalf("a refused cutoff left %d of %d records", got, before)
+	}
+
+	now = now.Add(100 * 24 * time.Hour)
+
+	if _, err := a.ForgetAuditBefore(t.Context(), now.Add(-90*24*time.Hour)); err != nil {
+		t.Fatalf("ForgetAuditBefore: %v", err)
+	}
+
+	kept := map[string]int{}
+
+	for _, r := range auditOf(t, a, app.ID) {
+		kept[r.Kind+" "+r.Subject+" "+r.Detail]++
+	}
+
+	want := map[string]int{
+		application.EventCreated + "  " + mustDetail(t, a, app.ID, application.EventCreated):   1,
+		application.EventKeyCreated + " key:" + standing.ID + " " + mustKeyDetail(t, a, standing.ID): 1,
+		application.EventQuotasChanged + "  contexts 3, concurrent sessions " +
+			strconv.Itoa(appQuotas.ConcurrentSessions) + ", sessions per minute " +
+			strconv.Itoa(appQuotas.SessionsPerMinute): 1,
+	}
+
+	if !reflect.DeepEqual(kept, want) {
+		t.Fatalf("kept %v; want %v", kept, want)
+	}
+
+	if got := auditOf(t, a, gone.ID); len(got) != 0 {
+		t.Fatalf("a removed application's records were kept: %+v", got)
+	}
+}
+
+// mustDetail is the detail of app's one record of kind.
+func mustDetail(t *testing.T, a *Allocator, appID, kind string) string {
+	t.Helper()
+
+	got := recordsOf(auditOf(t, a, appID), kind)
+	if len(got) != 1 {
+		t.Fatalf("%d %s records", len(got), kind)
+	}
+
+	return got[0].Detail
+}
+
+// mustKeyDetail is the detail of the record of key id's making.
+func mustKeyDetail(t *testing.T, a *Allocator, id string) string {
+	t.Helper()
+
+	k, err := a.ApplicationKey(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, r := range recordsOf(auditOf(t, a, k.ApplicationID), application.EventKeyCreated) {
+		if r.KeyID == id {
+			return r.Detail
+		}
+	}
+
+	t.Fatalf("no record of key %s's making", id)
+
+	return ""
+}

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/junioryono/billet/internal/application"
+	"github.com/junioryono/billet/internal/config"
 	"github.com/junioryono/billet/internal/state"
 	"github.com/junioryono/billet/internal/state/ledgerdb"
 )
@@ -194,19 +195,16 @@ func auditFrom(r *ledgerdb.ApplicationEvent) AuditRecord {
 // never holds the writer for the whole of a backlog.
 const auditForgetBatch = 1000
 
-// MinAuditRetention is the least time the audit is kept: a retention that would forget
-// records younger is refused, never read as "forget everything".
-const MinAuditRetention = 24 * time.Hour
-
 // ForgetAuditBefore forgets the audit's records from before before, in bounded batches,
 // but never the record of a standing application's registration, of a standing key's
 // making, or of a standing application's latest quotas, and answers how many it forgot.
-// A cutoff later than MinAuditRetention ago is refused.
+// A cutoff later than config.MinAuditRetention ago is refused, never read as "forget
+// everything".
 func (a *Allocator) ForgetAuditBefore(ctx context.Context, before time.Time) (int64, error) {
 	now := a.now()
-	if before.After(now.Add(-MinAuditRetention)) {
+	if before.After(now.Add(-config.MinAuditRetention)) {
 		return 0, fmt.Errorf("alloc: the audit is kept at least %s; refusing to forget what is younger",
-			MinAuditRetention)
+			config.MinAuditRetention)
 	}
 
 	var forgot int64

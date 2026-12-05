@@ -23,23 +23,27 @@ type edgeRows interface {
 	ForgetApplicationKeysBefore(ctx context.Context, before time.Time) (int64, error)
 	ForgetApplicationEventsBefore(ctx context.Context, before time.Time) (int64, error)
 	ForgetWebhookDeliveriesBefore(ctx context.Context, before time.Time) (int64, error)
+	ForgetAuditBefore(ctx context.Context, before time.Time) (int64, error)
 }
 
 // retainEdgeRows forgets, when it starts and every hour after until ctx ends,
 // the sessions, tokens and applications' keys that ended or expired edgeRowsKept
 // ago (#1122), and applications' events and settled webhook deliveries
-// applicationEvents old. It is the controller's whether or not an edge is served:
+// applicationEvents old, and applications' audit auditKept old (#1029). It is the
+// controller's whether or not an edge is served:
 // rows a control plane wrote while it served one, or that `billet applications keys
 // revoke` ended since, are forgotten on the migrations' schedule even after
 // `server.edge`, or its applications block, is taken away. The pass at the start
 // is what a control plane restarted more often than hourly would otherwise never
 // run.
-func retainEdgeRows(ctx context.Context, rows edgeRows, now func() time.Time, log *slog.Logger) {
+func retainEdgeRows(ctx context.Context, rows edgeRows, now func() time.Time, auditKept time.Duration,
+	log *slog.Logger,
+) {
 	ticker := time.NewTicker(edgeRetentionEvery)
 	defer ticker.Stop()
 
 	for {
-		forgetEdgeRows(ctx, rows, now(), log)
+		forgetEdgeRows(ctx, rows, now(), auditKept, log)
 
 		select {
 		case <-ctx.Done():
@@ -51,7 +55,7 @@ func retainEdgeRows(ctx context.Context, rows edgeRows, now func() time.Time, lo
 
 // forgetEdgeRows is one pass of the retention at now: each kind forgotten past what it
 // is kept for, a failure of one never keeping the others from theirs.
-func forgetEdgeRows(ctx context.Context, rows edgeRows, now time.Time, log *slog.Logger) {
+func forgetEdgeRows(ctx context.Context, rows edgeRows, now time.Time, auditKept time.Duration, log *slog.Logger) {
 	for _, kind := range []struct {
 		what   string
 		kept   time.Duration
@@ -62,6 +66,7 @@ func forgetEdgeRows(ctx context.Context, rows edgeRows, now time.Time, log *slog
 		{"application keys", edgeRowsKept, rows.ForgetApplicationKeysBefore},
 		{"application events", applicationEvents, rows.ForgetApplicationEventsBefore},
 		{"settled webhook deliveries", applicationEvents, rows.ForgetWebhookDeliveriesBefore},
+		{"application audit", auditKept, rows.ForgetAuditBefore},
 	} {
 		n, err := kind.forget(ctx, now.Add(-kind.kept))
 		switch {

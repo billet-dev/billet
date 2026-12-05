@@ -78,7 +78,7 @@ func (c *Controller) ServeEdge(ctx context.Context, wire *ServingWire) (*Serving
 	// is served is asked (#1122): rows an edge wrote, and keys revoked since, are
 	// forgotten on schedule even after server.edge is taken away.
 	c.loops.Background("edge retention", func(ctx context.Context) {
-		retainEdgeRows(ctx, cp.allocator, time.Now, slog.Default())
+		retainEdgeRows(ctx, cp.allocator, time.Now, cp.cfg.AuditRetention(), slog.Default())
 	})
 
 	if cp.cfg.Server.Edge == nil {

@@ -65,6 +65,12 @@ func (f *forgotRows) ForgetWebhookDeliveriesBefore(_ context.Context, before tim
 	return 4, nil
 }
 
+func (f *forgotRows) ForgetAuditBefore(_ context.Context, before time.Time) (int64, error) {
+	f.note("audit", before)
+
+	return 5, nil
+}
+
 // THE RETENTION FORGETS EVERY KIND THE EDGE KEEPS, WHEN IT STARTS AND EVERY HOUR,
 // thirty days back (#1122): sessions, tokens and applications' keys; and an
 // application's events and settled webhook deliveries a week back (#1028); a failure of
@@ -78,7 +84,7 @@ func TestTheEdgesRowsAreForgottenEveryHour(t *testing.T) {
 		ctx, stop := context.WithCancel(t.Context())
 		defer stop()
 		start := time.Now()
-		go retainEdgeRows(ctx, rows, time.Now, slog.New(slog.DiscardHandler))
+		go retainEdgeRows(ctx, rows, time.Now, 45*24*time.Hour, slog.New(slog.DiscardHandler))
 
 		time.Sleep(2*time.Hour + time.Second)
 		synctest.Wait()
@@ -87,7 +93,7 @@ func TestTheEdgesRowsAreForgottenEveryHour(t *testing.T) {
 		defer rows.mu.Unlock()
 		for kind, kept := range map[string]time.Duration{"sessions": 30 * 24 * time.Hour,
 			"tokens": 30 * 24 * time.Hour, "keys": 30 * 24 * time.Hour, "events": 7 * 24 * time.Hour,
-			"deliveries": 7 * 24 * time.Hour} {
+			"deliveries": 7 * 24 * time.Hour, "audit": 45 * 24 * time.Hour} {
 			want := []time.Time{start.Add(-kept), start.Add(time.Hour - kept), start.Add(2*time.Hour - kept)}
 			got := rows.asked[kind]
 			if len(got) != 3 || !got[0].Equal(want[0]) || !got[1].Equal(want[1]) || !got[2].Equal(want[2]) {

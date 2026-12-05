@@ -318,10 +318,13 @@ server:
   #   # Applications' keys (ADR-044): a program an operator registers with
   #   # `billet applications create` calls the API with a key of its own. Absent,
   #   # such a key is refused. Each application's quotas start at defaults, and
-  #   # `billet applications quota` may raise them up to ceilings.
+  #   # `billet applications quota` may raise them up to ceilings. audit_retention
+  #   # is how long their audit (each key's use, each session, context and live
+  #   # view's token) is kept, from 24h to 87600h; 2160h (90 days) when absent.
   #   applications:
   #     defaults: {contexts: 1000, concurrent_sessions: 5, sessions_per_minute: 30}
   #     ceilings: {contexts: 100000, concurrent_sessions: 1000, sessions_per_minute: 600}
+  #     audit_retention: 2160h
 
   # WORKSPACES (ADR-017): long-lived VMs restored from a golden snapshot, one per
   # task, which only an explicit request suspends or destroys. Absent, this control

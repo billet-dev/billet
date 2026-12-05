@@ -70,6 +70,31 @@ type EdgeApplicationsConfig struct {
 	// Ceilings are the most any application's quotas may be set to; absent members
 	// take the built-in ones.
 	Ceilings EdgeApplicationQuotas `yaml:"ceilings,omitempty"`
+	// AuditRetention is how long applications' audit is kept (#1029), a Go duration
+	// between MinAuditRetention and MaxAuditRetention; absent, DefaultAuditRetention.
+	AuditRetention string `yaml:"audit_retention,omitempty"`
+}
+
+// The bounds of applications' audit's retention, and what it is when none is written.
+const (
+	DefaultAuditRetention = 90 * 24 * time.Hour
+	MinAuditRetention     = 24 * time.Hour
+	MaxAuditRetention     = 87600 * time.Hour
+)
+
+// AuditRetention is how long applications' audit is kept: the default with no
+// applications block or none written. Valid only after Validate.
+func (c *Config) AuditRetention() time.Duration {
+	if c == nil || c.Server == nil || c.Server.Edge == nil || c.Server.Edge.Applications == nil {
+		return DefaultAuditRetention
+	}
+
+	d, err := durationOr(c.Server.Edge.Applications.AuditRetention, DefaultAuditRetention)
+	if err != nil {
+		return DefaultAuditRetention
+	}
+
+	return d
 }
 
 // EdgeApplicationQuotas are an application's three quotas, zero meaning the
@@ -347,6 +372,13 @@ func (e *EdgeConfig) applicationsErrors() []error {
 	defaults, ceilings := a.EffectiveDefaults(), a.EffectiveCeilings()
 
 	var errs []error
+
+	if d, err := durationOr(a.AuditRetention, DefaultAuditRetention); err != nil {
+		errs = append(errs, fmt.Errorf("server.edge.applications.audit_retention: %w", err))
+	} else if d < MinAuditRetention || d > MaxAuditRetention {
+		errs = append(errs, fmt.Errorf("server.edge.applications.audit_retention is %s; it is between %s and %s",
+			d, MinAuditRetention, MaxAuditRetention))
+	}
 	for _, q := range []struct {
 		name                string
 		writtenD, writtenC  int

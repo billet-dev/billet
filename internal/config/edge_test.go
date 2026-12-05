@@ -528,3 +528,39 @@ func TestEdgeApplicationsQuotasAreBounded(t *testing.T) {
 		}
 	}
 }
+
+// APPLICATIONS' AUDIT IS KEPT FOR A BOUNDED TIME (#1029): ninety days with no block or
+// none written, any Go duration from a day to ten years, and anything else refused.
+func TestApplicationsAuditRetentionIsBounded(t *testing.T) {
+	t.Parallel()
+
+	var none *Config
+	if none.AuditRetention() != DefaultAuditRetention || DefaultAuditRetention != 90*24*time.Hour {
+		t.Fatalf("no config keeps the audit %s", none.AuditRetention())
+	}
+
+	cfg, err := Load(writeConfig(t, edgeYAML(goodEdge)))
+	if err != nil || cfg.AuditRetention() != DefaultAuditRetention {
+		t.Fatalf("an edge with no applications keeps the audit %s, %v", cfg.AuditRetention(), err)
+	}
+
+	for written, want := range map[string]time.Duration{"24h": 24 * time.Hour, "2160h": 2160 * time.Hour,
+		"87600h": 87600 * time.Hour} {
+		cfg, err := Load(writeConfig(t, edgeYAML(goodEdge+"applications:\n  audit_retention: "+written+"\n")))
+		if err != nil || cfg.AuditRetention() != want {
+			t.Errorf("audit_retention %s keeps the audit %s, %v", written, cfg.AuditRetention(), err)
+		}
+	}
+
+	for written, want := range map[string]string{
+		"23h59m":  "audit_retention is 23h59m0s; it is between 24h0m0s and 87600h0m0s",
+		"87601h":  "audit_retention is 87601h0m0s; it is between",
+		"90 days": "audit_retention: \"90 days\" is not a Go duration",
+		"-24h":    "audit_retention is -24h0m0s",
+	} {
+		_, err := Load(writeConfig(t, edgeYAML(goodEdge+"applications:\n  audit_retention: "+written+"\n")))
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("audit_retention %q: err = %v; want one saying %q", written, err, want)
+		}
+	}
+}
