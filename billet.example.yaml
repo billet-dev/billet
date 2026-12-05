@@ -321,6 +321,7 @@ server:
   #   # `billet applications quota` may raise them up to ceilings. audit_retention
   #   # is how long their audit (each key's use, each session, context and live
   #   # view's token) is kept, from 24h to 87600h; 2160h (90 days) when absent.
+  #   # With no applications block at all, nothing of the audit is forgotten.
   #   applications:
   #     defaults: {contexts: 1000, concurrent_sessions: 5, sessions_per_minute: 30}
   #     ceilings: {contexts: 100000, concurrent_sessions: 1000, sessions_per_minute: 600}

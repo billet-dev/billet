@@ -272,15 +272,15 @@ Billet keeps an audit of what was done with what it runs for an application ([AD
 | Kind | Recorded |
 |---|---|
 | `key_used` | a key's use of the API, one record a minute for each route, method, status and source, its `uses` counting them |
-| `session_started`, `session_ended` | a session started by a key, and ended on its compute's proof |
+| `session_started`, `session_release_asked`, `session_ended` | a session started by a key, its release asked by a key or an operator, and its end on its compute's proof, with the reason it was released |
 | `context_created`, `context_read`, `context_written`, `context_deleted` | a context made, read by a session that starts from its saved version, written when a session's save is made its current version, and deleted |
 | `live_view_minted`, `live_view_opened`, `live_view_revoked` | a live view's token minted, its views opened (one record a minute for each source, `uses` counting the opens, so per-open detail is aggregated by the minute and the first open of a minute always recorded), and revoked |
 
-Beside them it keeps what was done to the application itself: its registration, its quotas, its keys made and revoked, its embed origins and its webhook. Each record names what it was done to (a session, a context, a token or a key by its id, or for a key's use the route by its pattern, never the path asked), who acted (a key of the application, a token's holder, an operator, or the controller), the network address the request came from as the edge saw it, and the listed prefix of the key that asked. Never a key, a token, a page's content, an input, or a context's external id. Behind a proxy the address is the proxy's: billet trusts no forwarded header.
+Beside them it keeps what was done to the application itself: its registration, its quotas, its keys made and revoked, its embed origins and its webhook. Each record names what it was done to (a session, a context, a token or a key by its id, or for a key's use the route by its pattern, never the path asked: a path the API has no route for is recorded as `/`), who acted (a key of the application, a token's holder, an operator, or the controller), the network address the request came from as the edge saw it, and the key the record is of by its id and listed prefix (the key that asked, or for `key_created` and `key_revoked` the key an operator made or revoked). Never a key, a token, a page's content, an input, or a context's external id. Behind a proxy the address is the proxy's: billet trusts no forwarded header.
 
-A key's uses are counted by the edge and written every ten seconds, at most once: a write that fails is dropped and counted on `billet_edge_audit_uses_dropped_total` ([Metrics](metrics.md)), so the audit may count fewer uses than were made, never more.
+A key's uses are counted by the edge and written every ten seconds, and once more after the edge stops serving, at most once: what a write did not record is dropped and counted on `billet_edge_audit_uses_dropped_total` ([Metrics](metrics.md)), so the audit may count fewer uses than were made, never more. An application asking from more than 1,000 sources between two writes has its further uses counted without their source (`source` absent on those `key_used` records), so it keeps its count and crowds out no other application's. An attempt by a revoked or expired key is refused before it is a use, and is not in the audit.
 
-The audit is kept for `server.edge.applications.audit_retention` (90 days when absent, from `24h` to `87600h`), and the controller forgets older records every hour, but never the record a standing application's registration, a standing key's making or a standing application's latest quotas stands on.
+The audit is kept for `server.edge.applications.audit_retention` (90 days when the applications block writes none, from `24h` to `87600h`), and the controller forgets older records every hour, but never the record a standing application's registration, a standing key's making or a standing application's latest quotas stands on. With no applications block nothing of it is forgotten, so removing the block never shortens what it kept. What was done to an application was kept for ever before this; on the upgrade, records older than the retention are forgotten within the hour, but for those three.
 
 The operator exports it by a range of time, one JSON object a line:
 
@@ -293,10 +293,10 @@ Without an application it exports every application's. An application reads its 
 
 ```console
 $ curl -s -H "Authorization: Bearer $BILLET_KEY" "https://billet.example.com/api/v1/audit?since=2026-12-04T00:00:00Z"
-{"records":[{"id":"9c1e…","at":"2026-12-05T10:02:00Z","kind":"key_used","subject":"route:POST /api/v1/browser/sessions","key_prefix":"bak_k9Xq2mPa","actor":"application","source":"203.0.113.7","uses":14}],"next":"…"}
+{"records":[{"id":"9c1e…","at":"2026-12-05T10:02:00Z","kind":"key_used","subject":"route:POST /api/v1/browser/sessions","key_id":"a3f2…","key_prefix":"bak_k9Xq2mPa","method":"POST","status":201,"actor":"application","source":"203.0.113.7","uses":14}],"since":"2026-12-04T00:00:00Z","until":"2026-12-05T10:58:12.418Z","next":"…"}
 ```
 
-The API answers who acted as a class (`application`, `live_view`, `operator`, `controller`), never an operator's account on the host or a record's detail. Either reads up to two minutes ago and no later, the default end of a range: the last minutes' counts are still being written, and a range that ends earlier is whole. A page holds at most 500 records; `next` is the cursor of the next page of the same range, and is refused after the control plane restarts, when the range is begun again.
+The API answers who acted as a class (`application`, `live_view`, `operator`, `controller`, `other`), never an operator's account on the host or a record's detail, and a key's use's method and status. Either reads up to two minutes ago and no later, the default end of a range: the last minutes' counts are still being written, and a range that ends earlier is whole. A page holds 100 records, or `limit` up to 500, and says the range it read; `next` is the cursor of the next page of the same range, asked with the same `since` (it carries the end), and is refused after the control plane restarts, when the range is begun again. The CLI prints every record of the range; with `--limit` it prints at most that many and fails if the range holds more.
 
 ## Removing an application
 
