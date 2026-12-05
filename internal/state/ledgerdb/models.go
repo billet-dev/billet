@@ -668,6 +668,10 @@ type WorkspaceScheduleRun struct {
 	AgentRestarts          int64
 	AgentOwnerStarts       int64
 	AgentOwnerStartRequest string
+	PrBy                   string
+	Publish                string
+	PublishDetail          string
+	PublishSince           string
 }
 
 type WorkspaceSecretEvent struct {

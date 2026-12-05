@@ -84,10 +84,19 @@ type Run struct {
 	// Branch is the branch the run's checkout was on, its guest's claim; BranchPushed what
 	// GitHub said of it (Pushed, NotPushed or Unknown), and PRNumber and PRURL the pull
 	// request whose head GitHub said it is.
-	Branch        string
-	BranchPushed  string
-	PRNumber      int
-	PRURL         string
+	Branch       string
+	BranchPushed string
+	PRNumber     int
+	PRURL        string
+	// PRBy is who opened the pull request it records (#1321): PRByBillet only from GitHub's
+	// own 201 to billet's open, PRByFound for one GitHub already had open for the branch.
+	PRBy PRBy
+	// Publish is what billet's publish of a finished run's branch came to, PublishDetail why
+	// it refused (a closed reason), and PublishSince when it began, which bounds how long the
+	// run is held in ending while it cannot be told.
+	Publish       Publish
+	PublishDetail string
+	PublishSince  time.Time
 	Removal       Removal
 	RemoveAfter   time.Time
 	RemovalDetail string
@@ -96,6 +105,61 @@ type Run struct {
 	Suspension Suspension
 	CreatedAt  time.Time
 }
+
+// PRBy is who opened the pull request a run records.
+type PRBy string
+
+const (
+	PRByBillet PRBy = "billet"
+	PRByFound  PRBy = "found"
+)
+
+// Publish is what billet's publish of a finished run's branch came to (#1321): the agent never
+// handles a credential, so billet pushes its branch through its guest and opens its pull
+// request through the workspaces App.
+type Publish string
+
+const (
+	// PublishOpened is a pull request billet opened.
+	PublishOpened Publish = "opened"
+	// PublishFound is a branch GitHub already had an open pull request for: none was opened.
+	PublishFound Publish = "found"
+	// PublishRefused is one billet would not publish, or GitHub refused, for a closed reason.
+	PublishRefused Publish = "refused"
+	// PublishUnread is one GitHub or the guest could not answer about within the bound.
+	PublishUnread Publish = "unread"
+)
+
+// Why a publish was refused: a closed set, so the run names one without quoting a guest or
+// GitHub.
+const (
+	// PublishNoBranch is a checkout on no branch, or one its guest could not name.
+	PublishNoBranch = "no_branch"
+	// PublishBaseBranch is a branch that is the schedule's base or the repository's default,
+	// which billet never pushes.
+	PublishBaseBranch = "base_branch"
+	// PublishBranchDiffers is a branch GitHub holds at a commit the checkout's is not: a stale
+	// branch of the same name, never overwritten. Rename the schedule's branch, or delete the
+	// stale one.
+	PublishBranchDiffers = "branch_differs"
+	// PublishNoCommits is a branch with nothing its base lacks.
+	PublishNoCommits = "no_commits"
+	// PublishRejected is a push the remote refused: the branch it held moved meanwhile.
+	PublishRejected = "rejected"
+	// PublishLayout is a checkout whose repository could send the push elsewhere, or hand its
+	// credential to another.
+	PublishLayout = "layout"
+	// PublishAuth is a push GitHub refused the credential of.
+	PublishAuth = "auth"
+	// PublishGoldenTooOld is a workspace whose golden's guest cannot publish: build it again.
+	PublishGoldenTooOld = "golden_too_old"
+	// PublishNodeTooOld is a workspace on a node too old to publish.
+	PublishNodeTooOld = "node_too_old"
+	// PublishNoWriteAccess is an owner GitHub no longer lets write the repository.
+	PublishNoWriteAccess = "no_write_access"
+	// PublishGit is the guest's git failing otherwise.
+	PublishGit = "git"
+)
 
 // What GitHub said of a run's branch.
 const (
