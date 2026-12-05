@@ -1586,6 +1586,13 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 	starting := map[string]bool{}
 
 	var startingMu sync.Mutex
+	// turnGate keeps a maintenance turn (the node's sweep and tend, the plane's CommandTend and
+	// CommandSweep) from ever running beside a session's start (#1132): no restore has ever run
+	// beside the sweep's keeping of workspaces, its sweep of profiles and its reconciliation of
+	// every guest's egress. A start holds it shared while it runs, and a turn takes it whole only
+	// as its own turn runs, so a turn waits for the starts running then and a start for a turn
+	// running then, and NEITHER WAITS ON THE LOOP OR ON A TEARDOWN in the destroys' line ahead.
+	var turnGate sync.RWMutex
 	// DESTROYS RUN BESIDE THE LOOP where launches may overlap (destroyQueue), and on
 	// it where the provider runs one command at a time, as a node always did.
 	destroys := newDestroyQueue(opts.Hurry)
@@ -1659,6 +1666,9 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 	}
 
 	maintain := func() {
+		turnGate.Lock()
+		defer turnGate.Unlock()
+
 		custody.Lock()
 		err := compute.Sweep(ctx)
 		custody.Unlock()
@@ -1719,12 +1729,9 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 		// any that come after, so a node always tearing down still sweeps. Only this
 		// goroutine queues destroys, so none starts beside a sweep run here.
 		if opts.SweepEvery > 0 && time.Now().After(sweepAt) {
-			// NOR BESIDE A SESSION'S START (#1132): the sweep keeps the workspaces it finds, sweeps
-			// the profiles nothing holds and reconciles the egress of every guest, and no restore
-			// has ever run beside those, so it waits for the starts in flight, on the loop.
-			starts.wait()
-
-			if destroys.busy() {
+			// NOR BESIDE A SESSION'S START (#1132), which turnGate holds it from: with a start in
+			// flight it takes a turn in the destroys' line too, so the loop never waits for one.
+			if destroys.busy() || starts.busy() {
 				destroys.turn(maintain)
 			} else {
 				maintain()
@@ -1901,16 +1908,12 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 						startingMu.Unlock()
 					}()
 
+					// NEVER BESIDE A MAINTENANCE TURN AS IT RUNS (turnGate): one queued in the
+					// destroys' line holds nothing up until its turn comes.
+					turnGate.RLock()
+					defer turnGate.RUnlock()
+
 					return run()
-				}
-
-				// BEHIND A SWEEP OR A TEND QUEUED IN THE DESTROYS' LINE, holding no slot while it
-				// waits: they wait for the starts in flight when they were queued, and a start the
-				// loop takes after must never run beside them.
-				if turns := destroys.turnsPending(); len(turns) > 0 {
-					starts.startBehind(turns, start)
-
-					continue
 				}
 
 				if starts.start(ctx, start) {
@@ -1946,7 +1949,11 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 		// since may be taking custody of its own lost report, and in line neither could
 		// overlap the other. Released before the report, which may take it.
 		if (cmd.Kind == nodeapi.CommandTend || cmd.Kind == nodeapi.CommandSweep) && destroysBeside && !draining {
-			destroys.after(append(launches.inFlight(), starts.inFlight()...), func() error {
+			destroys.after(launches.inFlight(), func() error {
+				// NEVER BESIDE A SESSION'S START (turnGate), taken before custody, which a start's
+				// lost report takes under the gate's shared hold.
+				turnGate.Lock()
+
 				if opts.inLine != nil {
 					opts.inLine(cmd.Kind)
 				}
@@ -1956,11 +1963,13 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 				// does not start, as nothing queued does.
 				if destroys.stopped() {
 					custody.Unlock()
+					turnGate.Unlock()
 
 					return nil
 				}
 				res := executePolled(ctx, launchCtx, &executing, compute, cmd, draining, c.reqTimeout, c.WireVersion())
 				custody.Unlock()
+				turnGate.Unlock()
 
 				return reportOutcome(ctx, launchCtx, c, compute, log, &custody, cmd, res)
 			})

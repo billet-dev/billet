@@ -1399,17 +1399,27 @@ func TestAHostIsAskedNoMoreStartsAtOnceThanItRuns(t *testing.T) {
 		t.Fatalf("a pass: %v", err)
 	}
 
-	first := <-h.wire.launched
+	var first string
 
-	// A SECOND PASS while the first start is out asks the host nothing more.
+	select {
+	case first = <-h.wire.launched:
+	case <-time.After(time.Minute):
+		t.Fatal("the first start was never asked")
+	}
+
+	// A SECOND PASS while the first start is out asks the host nothing more: Pass decides whom it
+	// gives a worker before it returns.
 	if err := h.c.Pass(t.Context()); err != nil {
 		t.Fatalf("a pass: %v", err)
 	}
 
-	select {
-	case second := <-h.wire.launched:
-		t.Fatalf("a host held to one start was asked %s while %s was out", second, first)
-	case <-time.After(200 * time.Millisecond):
+	h.c.mu.Lock()
+	onHost, carried := h.c.startingOn[host], len(h.c.busySessions)
+	h.c.mu.Unlock()
+
+	if onHost != 1 || carried != 1 {
+		t.Fatalf("with one start out on a host held to one, %d starts are counted on it and %d sessions carried, "+
+			"want one of each", onHost, carried)
 	}
 
 	letGo()

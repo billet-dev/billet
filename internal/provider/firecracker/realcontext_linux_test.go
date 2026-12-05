@@ -236,7 +236,10 @@ func settleRealSession(ctx context.Context, p *Provider, instance string) error 
 // found gone first, and only then the host held to none of their links and rules, since a
 // workspace link left on the host while another of the batch still runs is that one's.
 func settleRealSessions(ctx context.Context, p *Provider, instances []string) error {
-	var errs []error
+	var (
+		errs      []error
+		destroyed []string
+	)
 
 	for _, instance := range instances {
 		teardown, err := p.Destroy(ctx, instance)
@@ -246,46 +249,49 @@ func settleRealSessions(ctx context.Context, p *Provider, instances []string) er
 			continue
 		}
 
+		destroyed = append(destroyed, instance)
+
 		if _, found, err := p.Find(ctx, instance); err != nil || found {
 			errs = append(errs, fmt.Errorf("the destroyed session %s is found %t (%w)", instance, found, err))
 		}
 	}
 
-	if len(errs) > 0 {
-		return errors.Join(errs...)
+	// NO WORKSPACE LINK STAYS once every one is destroyed: the host was empty of them before the
+	// test, so one now is a session's, which its destroy kept for an owner it could not prove.
+	if len(destroyed) == len(instances) {
+		if link, left, err := leftWorkspaceLink(); err != nil {
+			errs = append(errs, err)
+		} else if left {
+			errs = append(errs, fmt.Errorf("the destroyed sessions %v left a workspace link %q on the host", instances,
+				link))
+		}
 	}
 
-	// NO WORKSPACE LINK STAYS: the host was empty of them before the test, so one now is
-	// a session's, which its destroy kept for an owner it could not prove.
-	link, left, err := leftWorkspaceLink()
-
-	switch {
-	case err != nil:
-		return err
-	case left:
-		return fmt.Errorf("the destroyed sessions %v left a workspace link %q on the host", instances, link)
-	}
-
-	for _, instance := range instances {
+	// EVERY DESTROYED ONE'S RULES GO, whatever else failed, or they stay for what takes its name next.
+	for _, instance := range destroyed {
 	detach:
 		for detaches := 0; ; detaches++ {
 			named, err := rulesName(ctx, instance)
 
 			switch {
 			case err != nil:
-				return err
+				errs = append(errs, err)
+
+				break detach
 			case !named:
 				break detach
 			case detaches == 3 || p.egress == nil:
-				return fmt.Errorf("the host's rules still name %s once it was destroyed, after %d detaches", instance,
-					detaches)
+				errs = append(errs, fmt.Errorf("the host's rules still name %s once it was destroyed, after %d "+
+					"detaches", instance, detaches))
+
+				break detach
 			}
 
 			p.egress.Detach(ctx, instance)
 		}
 	}
 
-	return nil
+	return errors.Join(errs...)
 }
 
 // realPage is a page of https://example.com/ in a session's browser, over its CDP.

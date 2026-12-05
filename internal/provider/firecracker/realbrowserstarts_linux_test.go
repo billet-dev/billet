@@ -4,10 +4,13 @@ package firecracker
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -31,10 +34,16 @@ import (
 // usable engine. It logs, for each N and each way, every start's restore and engine times, the
 // wall time from the first start to the last ready, the starts a minute that makes, and the
 // host's load; and it asserts every session started, each released and proved unique, no two
-// of a batch given the same tap or veth, and, for a batch at once, its restores overlapping in
-// time, so the batch was not run one after another inside the provider. Every session of a
-// batch is destroyed and found gone, and the host left with none of their links or rules,
-// before the next batch.
+// of a batch given the same tap or veth, and, for a batch at once, its restores taking clearly
+// less time from the first's beginning to the last's end than the same number took one after
+// another, so the provider did not run them in turn inside. Every session of a batch is
+// destroyed and found gone, and the host left with none of their links or rules, before the
+// next batch.
+//
+// Then, unless BILLET_TEST_BROWSER_VIEW is 0, it measures a live view beside the starts (#1332):
+// one more session's page changes without end, its live view is read from the guest's view port
+// as the node's relay reads it, and its frames a second and the longest wait between two are
+// logged idle for ten seconds and then while the largest batch starts at once beside it.
 //
 // It skips as TestRealFirecrackerRunsABrowserSession does, and runs in the sandbox
 // requireRealHost gives it.
@@ -61,7 +70,19 @@ func TestRealFirecrackerStartsBrowserSessionsBesideEachOther(t *testing.T) {
 
 	p, snapshot, evidence := newRealBrowserGolden(t.Context(), t, env, pool, "selftest-starts-")
 
+	defer func() {
+		if os.Getenv("BILLET_TEST_BROWSER_VIEW") == "0" || t.Failed() {
+			return
+		}
+
+		t.Run("at once beside a streaming view", func(t *testing.T) {
+			measureStartsBesideAView(t, p, env, snapshot, evidence, slices.Max(counts))
+		})
+	}()
+
 	for _, n := range counts {
+		var inTurn time.Duration
+
 		for _, together := range []bool{false, true} {
 			way := "in turn"
 			if together {
@@ -69,7 +90,10 @@ func TestRealFirecrackerStartsBrowserSessionsBesideEachOther(t *testing.T) {
 			}
 
 			if !t.Run(fmt.Sprintf("%d %s", n, way), func(t *testing.T) {
-				measureRealStarts(t, p, env, snapshot, evidence, n, together)
+				span := measureRealStarts(t, p, env, snapshot, evidence, n, together, inTurn)
+				if !together {
+					inTurn = span
+				}
 			}) {
 				return
 			}
@@ -89,10 +113,12 @@ type realStart struct {
 
 // measureRealStarts starts n sessions from the golden, at once or one after another, logs what
 // each took and what the batch made of the host, asserts each started apart from the others, and
-// settles every one.
+// settles every one. It answers the batch's restore span, from the first restore's beginning to
+// the last's end; inTurn is that of the same number started one after another, which a batch at
+// once must clearly beat.
 func measureRealStarts(t *testing.T, p *Provider, env realHost, snapshot string, evidence provider.SnapshotEvidence,
-	n int, together bool,
-) {
+	n int, together bool, inTurn time.Duration,
+) time.Duration {
 	starts := make([]realStart, n)
 
 	for i := range starts {
@@ -171,27 +197,41 @@ func measureRealStarts(t *testing.T, p *Provider, env realHost, snapshot string,
 		}
 	}
 
-	// AT ONCE MEANS AT ONCE: some two restores of the batch overlapped in time.
-	if together && n > 1 {
-		overlapped := false
+	// THE RESTORES' SPAN, from the first's beginning to the last's end: AT ONCE MEANS CLEARLY LESS
+	// than the same number in turn, which a provider running them in turn inside would not be.
+	var first, last time.Time
 
-		for i := range starts {
-			for j := range starts {
-				a, b := starts[i], starts[j]
-				if i != j && a.err == nil && b.err == nil && a.began.Before(b.restored) && b.began.Before(a.restored) {
-					overlapped = true
-				}
-			}
+	for _, s := range starts {
+		if s.err != nil {
+			continue
 		}
 
-		if !overlapped {
-			t.Errorf("no two of the %d restores started at once overlapped: the provider ran them one after another", n)
+		if first.IsZero() || s.began.Before(first) {
+			first = s.began
+		}
+
+		if s.restored.After(last) {
+			last = s.restored
+		}
+	}
+
+	span := last.Sub(first)
+
+	if together && n > 1 && inTurn > 0 {
+		t.Logf("%d restores at once spanned %s, %.2f of the %s they took in turn", n, span.Round(time.Millisecond),
+			span.Seconds()/inTurn.Seconds(), inTurn.Round(time.Millisecond))
+
+		if span >= inTurn*9/10 {
+			t.Errorf("%d restores at once spanned %s against %s in turn: the provider ran them one after another", n,
+				span.Round(time.Millisecond), inTurn.Round(time.Millisecond))
 		}
 	}
 
 	t.Logf("%d sessions started %s in %s, %.1f starts a minute; load %s before, %s after", n,
 		map[bool]string{false: "one after another", true: "at once"}[together], wall.Round(time.Millisecond),
 		float64(n)/wall.Minutes(), before, after)
+
+	return span
 }
 
 // startRealSession restores s from the golden as a session whose egress is a full workspace's,
@@ -279,5 +319,131 @@ func engineStart(ctx context.Context, p *Provider, name, session string) error {
 		case <-ctx.Done():
 		case <-time.After(100 * time.Millisecond):
 		}
+	}
+}
+
+// measureStartsBesideAView streams one session's live view, its page changing without end, and
+// logs what the view was given idle and while n sessions start at once beside it.
+func measureStartsBesideAView(t *testing.T, p *Provider, env realHost, snapshot string,
+	evidence provider.SnapshotEvidence, n int,
+) {
+	viewer := realStart{name: provider.InstanceName(freshLease(t)), session: freshLease(t)}
+
+	t.Cleanup(func() {
+		ctx, cancel := teardownContext(t)
+		defer cancel()
+
+		if err := settleRealSession(ctx, p, viewer.name); err != nil {
+			t.Errorf("settle the viewed session: %v", err)
+		}
+	})
+
+	if viewer = startRealSession(t.Context(), p, env, snapshot, evidence, viewer); viewer.err != nil {
+		t.Fatalf("start the viewed session: %v", viewer.err)
+	}
+
+	// A PAGE THAT NEVER STOPS CHANGING, the newest, which the engine casts.
+	stream, err := p.DialBrowser(t.Context(), viewer.name, viewer.session, guestbrowser.CDPPort)
+	if err != nil {
+		t.Fatalf("DialBrowser CDP: %v", err)
+	}
+	defer stream.Close()
+
+	cdpConn, ok := stream.(net.Conn)
+	if !ok {
+		t.Fatal("the guest's stream is no net.Conn")
+	}
+
+	cdp := dialCDP(t, cdpConn)
+	cdp.call(t, "", "Target.createTarget", map[string]any{"url": "data:text/html,<body style=margin:0><canvas id=c " +
+		"width=1280 height=800></canvas><script>const x=document.getElementById('c').getContext('2d');" +
+		"(function f(){x.fillStyle='#'+((Math.random()*0xffffff)|0).toString(16).padStart(6,'0');" +
+		"x.fillRect(0,0,1280,800);requestAnimationFrame(f)})()</script>"}, nil)
+
+	view, err := p.DialBrowser(t.Context(), viewer.name, viewer.session, guestbrowser.ViewPort)
+	if err != nil {
+		t.Fatalf("DialBrowser view: %v", err)
+	}
+
+	frames := &viewFrames{}
+
+	var reading sync.WaitGroup
+	reading.Go(func() { frames.read(view) })
+	t.Cleanup(func() {
+		_ = view.Close()
+		reading.Wait()
+	})
+
+	window := func(what string, during func()) {
+		frames.reset()
+		began := time.Now()
+		during()
+		count, bytes, longest := frames.since()
+		elapsed := time.Since(began)
+		t.Logf("the view %s: %d frames in %s (%.1f a second, %.1f MiB a second), the longest wait between two %s",
+			what, count, elapsed.Round(time.Millisecond), float64(count)/elapsed.Seconds(),
+			float64(bytes)/elapsed.Seconds()/(1<<20), longest.Round(time.Millisecond))
+
+		if count == 0 {
+			t.Errorf("the view %s was sent no frame", what)
+		}
+	}
+
+	window("idle", func() { time.Sleep(10 * time.Second) })
+	window(fmt.Sprintf("while %d sessions started at once beside it", n), func() {
+		measureRealStarts(t, p, env, snapshot, evidence, n, true, 0)
+	})
+}
+
+// viewFrames counts the screencast frames a view port sends, their bytes and the longest wait
+// between two, since the last reset.
+type viewFrames struct {
+	mu      sync.Mutex
+	count   int
+	bytes   int64
+	last    time.Time
+	longest time.Duration
+}
+
+func (v *viewFrames) reset() {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+
+	v.count, v.bytes, v.last, v.longest = 0, 0, time.Now(), 0
+}
+
+func (v *viewFrames) since() (int, int64, time.Duration) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+
+	return v.count, v.bytes, max(v.longest, time.Since(v.last))
+}
+
+// read reads frames, each a kind byte, a big-endian length and its payload, until r ends.
+func (v *viewFrames) read(r io.Reader) {
+	var head [5]byte
+
+	for {
+		if _, err := io.ReadFull(r, head[:]); err != nil {
+			return
+		}
+
+		n := binary.BigEndian.Uint32(head[1:])
+		if _, err := io.CopyN(io.Discard, r, int64(n)); err != nil {
+			return
+		}
+
+		if head[0] != 'f' {
+			continue
+		}
+
+		now := time.Now()
+
+		v.mu.Lock()
+		v.count++
+		v.bytes += int64(n)
+		v.longest = max(v.longest, now.Sub(v.last))
+		v.last = now
+		v.mu.Unlock()
 	}
 }

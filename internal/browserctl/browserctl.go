@@ -639,6 +639,13 @@ func (c *Controller) startSessionWorker(ctx context.Context, node, session, comp
 			if c.startingOn[node]--; c.startingOn[node] <= 0 {
 				delete(c.startingOn, node)
 			}
+
+			// A SLOT FREED is taken at once by the next session waiting for its host, not at the
+			// next tick.
+			select {
+			case c.kick <- struct{}{}:
+			default:
+			}
 		}
 
 		if err != nil && ctx.Err() == nil {
@@ -653,7 +660,7 @@ func (c *Controller) startSessionWorker(ctx context.Context, node, session, comp
 // startsNow says whether s's step is its start, asked of its node or asked again: a session
 // starting on a compute not yet proved running.
 func startsNow(s browser.Session, cmp workspace.Compute) bool {
-	return s.State == browser.StateStarting &&
+	return s.State == browser.StateStarting && s.Request != browser.RequestRelease &&
 		(cmp.Phase == workspace.PhasePlaced || cmp.Phase == workspace.PhaseLaunching)
 }
 
