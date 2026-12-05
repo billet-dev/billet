@@ -393,6 +393,17 @@ func (a *Allocator) RequestBrowserRelease(ctx context.Context, id string, reason
 				s.State = browser.StateReleasing
 			}
 
+			// A RELEASE A KEY OR AN OPERATOR ASKED IS AUDITED (#1029), once, where it is
+			// recorded; the controller's own asks are the reason its end records.
+			if c := application.ActorClass(by); c == application.ActorClassApplication ||
+				c == application.ActorClassOperator {
+				if err := a.auditTx(ctx, q, audit{applicationID: s.ApplicationID,
+					kind: application.EventSessionReleaseAsked, subject: application.Subject(
+						application.SubjectSession, s.ID), actor: by, detail: string(reason)}); err != nil {
+					return err
+				}
+			}
+
 			// AN IDLE TIMEOUT IS TOLD WHERE IT IS RECORDED (#1028): a release is asked once, and
 			// the first reason stands, so it is told at most once.
 			if reason != browser.ReleaseIdleTimeout {

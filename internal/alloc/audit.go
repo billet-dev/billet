@@ -36,8 +36,15 @@ type audit struct {
 }
 
 // auditTx records r in the transaction of the action it records, from the source ctx
-// carries and with the listed prefix of the key that asked.
+// carries and with the listed prefix of the key that asked: the one r names, or the one
+// its actor names as the application's own.
 func (a *Allocator) auditTx(ctx context.Context, q state.WriteOps, r audit) error {
+	if r.keyID == "" {
+		if app, key, ok := application.KeyOfActor(r.actor); ok && app == r.applicationID {
+			r.keyID = key
+		}
+	}
+
 	prefix, err := keyPrefixTx(ctx, q, r.keyID)
 	if err != nil {
 		return err
@@ -116,7 +123,7 @@ func actorOf(r audit) string {
 	case r.actor != "":
 		return r.actor
 	case r.keyID != "":
-		return "application " + r.applicationID + " key " + r.keyID
+		return application.ActorKey(r.applicationID, r.keyID)
 	default:
 		return application.ActorController
 	}
@@ -157,10 +164,24 @@ func (a *Allocator) AuditRange(ctx context.Context, applicationID string, since,
 	var out []AuditRecord
 
 	err := a.db.View(ctx, func(q querier) error {
-		rows, err := state.ReadQueries(q).ListApplicationAudit(ctx, ledgerdb.ListApplicationAuditParams{
-			Since: ts(since), Until: ts(until), ApplicationID: applicationID, AfterAt: stampOrZero(after.At),
-			AfterID: after.ID, MaxRows: int64(limit),
-		})
+		var (
+			rows []ledgerdb.ApplicationEvent
+			err  error
+		)
+
+		// ONE APPLICATION'S IS READ BY ITS OWN INDEX, never through every application's rows.
+		if applicationID == "" {
+			rows, err = state.ReadQueries(q).ListApplicationAudit(ctx, ledgerdb.ListApplicationAuditParams{
+				Since: ts(since), Until: ts(until), AfterAt: stampOrZero(after.At), AfterID: after.ID,
+				MaxRows: int64(limit),
+			})
+		} else {
+			rows, err = state.ReadQueries(q).ListApplicationAuditOf(ctx, ledgerdb.ListApplicationAuditOfParams{
+				ApplicationID: applicationID, Since: ts(since), Until: ts(until), AfterAt: stampOrZero(after.At),
+				AfterID: after.ID, MaxRows: int64(limit),
+			})
+		}
+
 		if err != nil {
 			return fmt.Errorf("alloc: read the audit: %w", err)
 		}
@@ -254,7 +275,7 @@ const (
 	keyUseAtWidth      = 30
 	keyUseSubjectWidth = 160
 	keyUseDetailWidth  = 16
-	keyUseSourceWidth  = 45
+	keyUseSourceWidth  = application.SourceWidth
 	keyUseCountWidth   = 19
 	keyUseRowWidth     = keyUseIDWidth + keyUseAtWidth + 2*32 + keyUseSubjectWidth + keyUseDetailWidth +
 		keyUseSourceWidth + keyUseCountWidth
@@ -263,16 +284,27 @@ const (
 
 // RecordKeyUses adds keys' uses to the audit, each to the record of its tuple and minute,
 // in transactions of at most keyUsesAStatement records each, so no write holds the
-// ledger's writer for a whole flush. A use that does not fit the record (an id that is
-// not billet's, a route or source past its width) is refused with the rest of its batch;
-// it answers the first error, the batches before it written.
-func (a *Allocator) RecordKeyUses(ctx context.Context, uses []KeyUse) error {
-	for start := 0; start < len(uses); start += keyUsesAStatement {
-		batch := uses[start:min(start+keyUsesAStatement, len(uses))]
+// ledger's writer for a whole flush, and answers how many uses it recorded. A use that
+// does not fit the record (an id that is not billet's, a route or source past its width)
+// is left out, never written, and never keeps the others from theirs; a batch that fails
+// ends the write with its error, the batches before it recorded.
+func (a *Allocator) RecordKeyUses(ctx context.Context, uses []KeyUse) (int64, error) {
+	fits := make([]KeyUse, 0, len(uses))
+
+	for _, u := range uses {
+		if keyUseFits(u) == nil {
+			fits = append(fits, u)
+		}
+	}
+
+	var recorded int64
+
+	for start := 0; start < len(fits); start += keyUsesAStatement {
+		batch := fits[start:min(start+keyUsesAStatement, len(fits))]
 
 		packed, err := packKeyUses(batch)
 		if err != nil {
-			return err
+			return recorded, err
 		}
 
 		if err := a.db.Tx(ctx, func(tx *sql.Tx) error {
@@ -283,8 +315,34 @@ func (a *Allocator) RecordKeyUses(ctx context.Context, uses []KeyUse) error {
 
 			return nil
 		}); err != nil {
-			return err
+			return recorded, err
 		}
+
+		for _, u := range batch {
+			recorded += u.Uses
+		}
+	}
+
+	return recorded, nil
+}
+
+// keyUseFits says u fits the record of a key's use, or why it does not.
+func keyUseFits(u KeyUse) error {
+	subject := application.Subject(application.SubjectRoute, u.Route)
+	detail := u.Method + " " + strconv.Itoa(u.Status)
+
+	switch {
+	case !edgeSessionID.MatchString(u.ApplicationID) || !edgeSessionID.MatchString(u.KeyID):
+		return errors.New("alloc: a key's use names its application and key by their ids")
+	case len(subject) > keyUseSubjectWidth || strings.ContainsAny(subject, "\x00\r\n") ||
+		strings.TrimRight(subject, " ") != subject:
+		return errors.New("alloc: a key's use names a route the audit does not keep")
+	case len(detail) > keyUseDetailWidth || u.Status < 100 || u.Status > 999:
+		return errors.New("alloc: a key's use names a method or status the audit does not keep")
+	case len(u.Source) > keyUseSourceWidth || strings.ContainsAny(u.Source, " \x00"):
+		return errors.New("alloc: a key's use names a source the audit does not keep")
+	case u.Uses <= 0:
+		return errors.New("alloc: a key's use counts at least one")
 	}
 
 	return nil
@@ -297,23 +355,12 @@ func packKeyUses(uses []KeyUse) (string, error) {
 	b.Grow(len(uses) * keyUseRowWidth)
 
 	for _, u := range uses {
-		subject := application.Subject(application.SubjectRoute, u.Route)
-		detail := u.Method + " " + strconv.Itoa(u.Status)
-
-		switch {
-		case !edgeSessionID.MatchString(u.ApplicationID) || !edgeSessionID.MatchString(u.KeyID):
-			return "", errors.New("alloc: a key's use names its application and key by their ids")
-		case len(subject) > keyUseSubjectWidth || strings.ContainsAny(subject, "\x00\r\n") ||
-			strings.TrimRight(subject, " ") != subject:
-			return "", errors.New("alloc: a key's use names a route the audit does not keep")
-		case len(detail) > keyUseDetailWidth || u.Status < 100 || u.Status > 999:
-			return "", errors.New("alloc: a key's use names a method or status the audit does not keep")
-		case len(u.Source) > keyUseSourceWidth || strings.ContainsAny(u.Source, " \x00"):
-			return "", errors.New("alloc: a key's use names a source the audit does not keep")
-		case u.Uses <= 0:
-			return "", errors.New("alloc: a key's use counts at least one")
+		if err := keyUseFits(u); err != nil {
+			return "", err
 		}
 
+		subject := application.Subject(application.SubjectRoute, u.Route)
+		detail := u.Method + " " + strconv.Itoa(u.Status)
 		minute := u.Minute.UTC().Truncate(time.Minute)
 		id := auditUseID(u.ApplicationID, application.EventKeyUsed, subject, u.KeyID, u.Source+" "+detail, minute)
 

@@ -101,11 +101,7 @@ func runApplications(ctx context.Context, env cli.Env, args []string, resolve ow
 
 // operatorBy is who an operator's write names.
 func operatorBy() string {
-	if name := alertMuter(); name != "" {
-		return "operator " + name
-	}
-
-	return "operator"
+	return application.ActorOperator(alertMuter())
 }
 
 // The ways an applications command opens the ledger.

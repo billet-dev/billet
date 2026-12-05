@@ -1210,7 +1210,8 @@ func (a *Allocator) ApplicationEvents(ctx context.Context, applicationID string,
 		}
 
 		out = make([]ApplicationEvent, 0, len(rows))
-		for _, r := range rows {
+		for i := range rows {
+			r := &rows[i]
 			out = append(out, ApplicationEvent{At: parseStamp(r.At), Kind: r.Kind, KeyID: r.KeyID, Actor: r.Actor,
 				Detail: r.Detail, Subject: r.Subject, Source: r.Source})
 		}

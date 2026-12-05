@@ -181,7 +181,7 @@ func CheckName(name string, required bool) error {
 }
 
 // What the ledger records happening to an application, in the transaction that
-// did it (application_events). A key's use is #1029's audit, not one of these.
+// did it (application_events); #1029's audit adds its own kinds, AuditEvents.
 const (
 	EventCreated       = "application_created"
 	EventRemoved       = "application_removed"
@@ -207,7 +207,11 @@ const (
 	EventKeyUsed        = "key_used"
 	EventSessionStarted = "session_started"
 	EventSessionEnded   = "session_ended"
-	EventContextCreated = "context_created"
+	// EventSessionReleaseAsked is a session's release asked by one of the application's
+	// keys or an operator; what the controller asks of its own (a timeout, a context's
+	// deletion) is the reason its session_ended records.
+	EventSessionReleaseAsked = "session_release_asked"
+	EventContextCreated      = "context_created"
 	// EventContextRead is a session started from a context's saved version.
 	EventContextRead = "context_read"
 	// EventContextWritten is a context's version saved and made its current one.
@@ -220,9 +224,11 @@ const (
 
 // AuditEvents are the audit's own kinds, which an application's show leaves out: what was
 // done with what billet runs for it, not what was done to it.
-var AuditEvents = []string{EventKeyUsed, EventSessionStarted, EventSessionEnded, EventContextCreated,
-	EventContextRead, EventContextWritten, EventContextDeleted, EventLiveViewMinted, EventLiveViewRevoked,
-	EventLiveViewOpened}
+// THE LEDGER NAMES THEM TOO, in ListApplicationEvents and migration 123's partial index,
+// which a test holds to this list.
+var AuditEvents = []string{EventKeyUsed, EventSessionStarted, EventSessionEnded, EventSessionReleaseAsked,
+	EventContextCreated, EventContextRead, EventContextWritten, EventContextDeleted, EventLiveViewMinted,
+	EventLiveViewRevoked, EventLiveViewOpened}
 
 // The kinds of thing a record's subject names, before its id.
 const (
@@ -240,17 +246,81 @@ func Subject(kind, id string) string { return kind + ":" + id }
 // The actor a record names for what no person or key asked: the control plane.
 const ActorController = "controller"
 
+// The classes of who acted, as an application may read them: never which operator's
+// account on the host, nor any other words.
+const (
+	ActorClassApplication = "application"
+	ActorClassLiveView    = "live_view"
+	ActorClassOperator    = "operator"
+	ActorClassController  = "controller"
+	ActorClassOther       = "other"
+)
+
+// ActorKey is the actor a record names for an application's key.
+func ActorKey(applicationID, keyID string) string {
+	return "application " + applicationID + " key " + keyID
+}
+
+// ActorLiveView is the actor a record names for a live view's token's holder.
+func ActorLiveView(viewID string) string { return "live view " + viewID }
+
+// ActorOperator is the actor a record names for an operator, by their account on the host
+// where it is known.
+func ActorOperator(account string) string {
+	if account == "" {
+		return "operator"
+	}
+
+	return "operator " + account
+}
+
+// keyActor is ActorKey's words, with the ids billet writes.
+var keyActor = regexp.MustCompile(`^application ([0-9a-f]{32}) key ([0-9a-f]{32})$`)
+
+// KeyOfActor is the application and key actor names, if ActorKey wrote it.
+func KeyOfActor(actor string) (applicationID, keyID string, ok bool) {
+	m := keyActor.FindStringSubmatch(actor)
+	if m == nil {
+		return "", "", false
+	}
+
+	return m[1], m[2], true
+}
+
+// ActorClass is the class of who actor names: one of the ActorClass words.
+func ActorClass(actor string) string {
+	switch {
+	case actor == ActorController:
+		return ActorClassController
+	case keyActor.MatchString(actor):
+		return ActorClassApplication
+	case strings.HasPrefix(actor, "live view ") && len(actor) > len("live view "):
+		return ActorClassLiveView
+	case actor == "operator" || strings.HasPrefix(actor, "operator "):
+		return ActorClassOperator
+	}
+
+	return ActorClassOther
+}
+
 // AuditSettle is how long after a minute ends its counts of keys' uses may still be
 // written (the edge's write every ten seconds and its budget, inside a minute's margin):
 // the export answers no range ending later than that ago, so what it answers is whole.
 const AuditSettle = 2 * time.Minute
 
+// AuditSettleWords is AuditSettle as the API and the CLI say it.
+var AuditSettleWords = strings.TrimSuffix(strings.TrimSuffix(AuditSettle.String(), "0s"), "0m")
+
 // sourceKey is the context key the edge puts a request's source under.
 type sourceKey struct{}
 
+// SourceWidth is the longest source the audit keeps: an IPv6 address mapping an IPv4 one,
+// written whole.
+const SourceWidth = 45
+
 // sourceShape is an IP address as the edge writes one: hexadecimal digits, full stops and
 // colons, bounded.
-var sourceShape = regexp.MustCompile(`^[0-9a-fA-F.:]{2,45}$`)
+var sourceShape = regexp.MustCompile(`^[0-9a-fA-F.:]{2,` + strconv.Itoa(SourceWidth) + `}$`)
 
 // WithSource is ctx carrying source, the network address a request came from, which the
 // edge parsed as one: what the audit records an action as coming from. Anything else

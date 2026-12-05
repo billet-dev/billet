@@ -176,8 +176,8 @@ func keyStandsTx(ctx context.Context, q state.ReadOps, keyID, applicationID stri
 	return nil
 }
 
-func liveViewFrom(id, session, application, key, mode, created, expires, revoked, by string) browser.LiveView {
-	return browser.LiveView{ID: id, SessionID: session, ApplicationID: application, KeyID: key,
+func liveViewFrom(id, session, app, key, mode, created, expires, revoked, by string) browser.LiveView {
+	return browser.LiveView{ID: id, SessionID: session, ApplicationID: app, KeyID: key,
 		Mode: browser.ViewMode(mode), CreatedAt: parseStamp(created), ExpiresAt: parseStamp(expires),
 		RevokedAt: endedStamp(revoked), RevokedBy: by}
 }
@@ -529,7 +529,7 @@ func (a *Allocator) MarkBrowserViewOpened(ctx context.Context, applicationID, id
 		// minute always makes its record. Opened by the token's holder, minted by its key.
 		if err := a.auditUseTx(ctx, q, audit{applicationID: v.ApplicationID, kind: application.EventLiveViewOpened,
 			keyID: v.KeyID, subject: application.Subject(application.SubjectLiveView, v.ID),
-			actor: "live view " + v.ID}); err != nil {
+			actor: application.ActorLiveView(v.ID)}); err != nil {
 			return err
 		}
 

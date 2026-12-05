@@ -382,8 +382,8 @@ func (a *API) releaseBrowserSession(w http.ResponseWriter, r *http.Request, g *w
 		}
 	}
 
-	if err := a.browsers.Release(r.Context(), id, "application "+g.Principal.ApplicationID+" key "+
-		g.Principal.KeyID); err != nil {
+	if err := a.browsers.Release(r.Context(), id,
+		application.ActorKey(g.Principal.ApplicationID, g.Principal.KeyID)); err != nil {
 		a.writeRefusal(w, browserRefusal(err))
 
 		return
