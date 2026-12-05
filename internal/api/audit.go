@@ -51,9 +51,15 @@ type AuditRecordResponse struct {
 	// Subject is what it was done to: a session, a context, a live view's token or a key by
 	// its id, or for a key's use the route by its pattern, never the path asked.
 	Subject string `json:"subject,omitempty"`
-	// KeyID and KeyPrefix are the key that asked, by its id and its listed prefix.
+	// KeyID and KeyPrefix are the key the record is of, by its id and its listed prefix:
+	// the key that asked, or for key_created and key_revoked the key made or revoked, which
+	// an operator did.
 	KeyID     string `json:"key_id,omitempty"`
 	KeyPrefix string `json:"key_prefix,omitempty"`
+	// Method and Status are a key's use's, for key_used alone: the method it asked by, one
+	// HTTP defines or OTHER, and the status it was answered.
+	Method string `json:"method,omitempty"`
+	Status int    `json:"status,omitempty"`
 	// Actor is who acted: application (one of its keys), live_view (a live view's token's
 	// holder), operator, or controller (billet itself, a timeout or a proof).
 	Actor string `json:"actor"`
@@ -69,7 +75,12 @@ type AuditRecordResponse struct {
 // AuditList is a page of the audit, in the order of its records' times.
 type AuditList struct {
 	Records []AuditRecordResponse `json:"records" nullable:"false"`
-	// Next is the cursor of the next page, absent when this one is the range's last.
+	// Since and Until are the range the page is of, RFC 3339: Until the one asked, or the
+	// settled past the first page was read at, which every later page of it keeps.
+	Since string `json:"since"`
+	Until string `json:"until"`
+	// Next is the cursor of the next page, absent when this one is the range's last. It
+	// carries the range's end, so a later page needs only the same since.
 	Next string `json:"next,omitempty"`
 }
 
@@ -79,9 +90,10 @@ func auditRoutes() []Route {
 			Summary:  "The application's audit over a range of time, in order: who did what with its keys, sessions, contexts and live views, and from where",
 			Response: AuditList{}, Parameters: []Parameter{
 				{Name: "since", Description: "the range's start, inclusive", Format: "date-time"},
-				{Name: "until", Description: "the range's end, exclusive, at most two minutes ago, while the last " +
-					"minutes' counts are still being written; absent, two minutes ago", Format: "date-time"},
-				{Name: "cursor", Description: "the last page's next, for the same range"},
+				{Name: "until", Description: "the range's end, exclusive, at most " + application.AuditSettleWords +
+					" ago, while the last minutes' counts are still being written; absent, " +
+					application.AuditSettleWords + " ago, or with a cursor the end it carries", Format: "date-time"},
+				{Name: "cursor", Description: "the last page's next, with the same since"},
 				{Name: "limit", Description: "at most this many, 1 to 500; absent, 100", Format: "int32"},
 			}, Refusals: []int{http.StatusBadRequest, http.StatusNotImplemented}, ApplicationKey: true},
 	}
@@ -123,7 +135,8 @@ func (a *API) listAudit(w http.ResponseWriter, r *http.Request, g *webauth.Grant
 		return
 	}
 
-	out := AuditList{Records: make([]AuditRecordResponse, 0, len(records))}
+	out := AuditList{Records: make([]AuditRecordResponse, 0, len(records)),
+		Since: page.since.UTC().Format(time.RFC3339Nano), Until: page.until.UTC().Format(time.RFC3339Nano)}
 
 	for i := range records {
 		rec := &records[i]
@@ -135,35 +148,47 @@ func (a *API) listAudit(w http.ResponseWriter, r *http.Request, g *webauth.Grant
 			return
 		}
 
-		out.Records = append(out.Records, AuditRecordResponse{ID: rec.ID, At: rec.At.UTC().Format(time.RFC3339Nano),
-			Kind: rec.Kind, Subject: rec.Subject, KeyID: rec.KeyID, KeyPrefix: rec.KeyPrefix, Actor: actorClass(rec),
-			Source: rec.Source, Uses: rec.Uses})
+		resp := AuditRecordResponse{ID: rec.ID, At: rec.At.UTC().Format(time.RFC3339Nano), Kind: rec.Kind,
+			Subject: rec.Subject, KeyID: rec.KeyID, KeyPrefix: rec.KeyPrefix,
+			Actor: application.ActorClass(rec.Actor), Source: rec.Source, Uses: rec.Uses}
+
+		if rec.Kind == application.EventKeyUsed {
+			resp.Method, resp.Status = keyUseOf(rec.Detail)
+		}
+
+		out.Records = append(out.Records, resp)
 	}
 
 	if len(records) == page.limit {
 		last := &records[len(records)-1]
 		out.Next = a.encodeAuditCursor(auditCursorJSON{At: last.At.UTC().Format(time.RFC3339Nano), ID: last.ID,
-			Since: page.since.UTC().Format(time.RFC3339Nano), Until: page.until.UTC().Format(time.RFC3339Nano)})
+			Since: out.Since, Until: out.Until})
 	}
 
 	WriteJSON(w, http.StatusOK, out)
 }
 
-// actorClass is who a record says acted, as an application may read it: never which
-// operator's account on the host, nor any other words.
-func actorClass(r *alloc.AuditRecord) string {
-	switch {
-	case r.Actor == application.ActorController:
-		return "controller"
-	case strings.HasPrefix(r.Actor, "application "):
-		return "application"
-	case strings.HasPrefix(r.Actor, "live view "):
-		return "live_view"
-	case r.Actor == "operator" || strings.HasPrefix(r.Actor, "operator "):
-		return "operator"
+// keyUseOf is the method and status a key's use's detail names, as alloc writes it ("GET
+// 200"); nothing where it is not that.
+func keyUseOf(detail string) (string, int) {
+	method, status, ok := strings.Cut(detail, " ")
+	if !ok {
+		return "", 0
 	}
 
-	return "other"
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete,
+		http.MethodOptions, "OTHER":
+	default:
+		return "", 0
+	}
+
+	n, err := strconv.Atoi(status)
+	if err != nil || n < 100 || n > 999 {
+		return "", 0
+	}
+
+	return method, n
 }
 
 // auditPageOf is a page of the audit as a request asks it.
@@ -173,9 +198,14 @@ type auditPageOf struct {
 	limit        int
 }
 
-// auditPage reads a page's range, cursor and size, holding the range's end at least
+// refuseAuditCursor refuses a cursor this list did not hand out for the range asked.
+var refuseAuditCursor = &Refusal{http.StatusBadRequest, CodeBadRequest,
+	"cursor is not one this list handed out for this range; start the range again"}
+
+// auditPage reads a page's range, cursor and size. The range's end is held at least
 // application.AuditSettle ago, so no page answers a minute whose counts are still being
-// written.
+// written; absent, it is that settled past, or with a cursor the end the cursor carries,
+// so every page of a range reads the range its first did.
 func (a *API) auditPage(r *http.Request) (auditPageOf, *Refusal) {
 	q := r.URL.Query()
 	settled := a.now().Add(-application.AuditSettle)
@@ -188,16 +218,36 @@ func (a *API) auditPage(r *http.Request) (auditPageOf, *Refusal) {
 	}
 
 	until := settled
+	asked := q.Get("until")
 
-	if raw := q.Get("until"); raw != "" {
-		if until, err = time.Parse(time.RFC3339, raw); err != nil {
+	if asked != "" {
+		if until, err = time.Parse(time.RFC3339, asked); err != nil {
 			return page, &Refusal{http.StatusBadRequest, CodeBadRequest, "until is the range's end, RFC 3339"}
 		}
 
 		if until.After(settled) {
 			return page, &Refusal{http.StatusBadRequest, CodeBadRequest, "until is at most " +
-				application.AuditSettle.String() + " ago: the last minutes' counts are still being written"}
+				application.AuditSettleWords + " ago: the last minutes' counts are still being written"}
 		}
+	}
+
+	if raw := q.Get("cursor"); raw != "" {
+		c, ok := a.decodeAuditCursor(raw)
+		if !ok || c.Since != since.UTC().Format(time.RFC3339Nano) {
+			return page, refuseAuditCursor
+		}
+
+		carried, err := time.Parse(time.RFC3339Nano, c.Until)
+		if err != nil || (asked != "" && !carried.Equal(until)) {
+			return page, refuseAuditCursor
+		}
+
+		at, err := time.Parse(time.RFC3339Nano, c.At)
+		if err != nil {
+			return page, refuseAuditCursor
+		}
+
+		until, page.after = carried, alloc.AuditPlace{At: at, ID: c.ID}
 	}
 
 	if !since.Before(until) {
@@ -214,22 +264,6 @@ func (a *API) auditPage(r *http.Request) (auditPageOf, *Refusal) {
 		}
 
 		page.limit = n
-	}
-
-	if raw := q.Get("cursor"); raw != "" {
-		c, ok := a.decodeAuditCursor(raw)
-		if !ok || c.Since != since.UTC().Format(time.RFC3339Nano) || c.Until != until.UTC().Format(time.RFC3339Nano) {
-			return page, &Refusal{http.StatusBadRequest, CodeBadRequest,
-				"cursor is not one this list handed out for this range; start the range again"}
-		}
-
-		at, err := time.Parse(time.RFC3339Nano, c.At)
-		if err != nil {
-			return page, &Refusal{http.StatusBadRequest, CodeBadRequest,
-				"cursor is not one this list handed out for this range; start the range again"}
-		}
-
-		page.after = alloc.AuditPlace{At: at, ID: c.ID}
 	}
 
 	return page, nil

@@ -17,9 +17,10 @@ import (
 // time, of one application or of all, one JSON object a line, with whom it names as
 // acting (an operator by their account on this host) and billet's own words for it.
 
-const applicationAuditUsage = "usage: billet applications audit [<application>] --since <time or span> " +
+var applicationAuditUsage = "usage: billet applications audit [<application>] --since <time or span> " +
 	"[--until <time or span>] [--limit N]: --since and --until are RFC 3339 times, or spans back from now such " +
-	"as 24h or 7d; --until is at most " + "2m ago, absent 2m ago"
+	"as 24h or 7d; --until is at most " + application.AuditSettleWords + " ago, absent " +
+	application.AuditSettleWords + " ago"
 
 // auditExportPage is how many records a read of the export takes at once.
 const auditExportPage = 500
@@ -43,8 +44,9 @@ func cmdApplicationsAudit(ctx context.Context, env cli.Env, args []string) error
 	fs := cli.NewFlagSet("billet applications audit", env.Stdout)
 	cfgPath := cli.AddConfigFlag(fs)
 	sinceText := fs.String("since", "", "the range's start: an RFC 3339 time, or a span back from now (24h, 7d)")
-	untilText := fs.String("until", "", "the range's end, exclusive, at most 2m ago: a time or a span; absent, 2m ago")
-	limit := fs.Int("limit", 100000, "print at most this many records")
+	untilText := fs.String("until", "", "the range's end, exclusive, at most "+application.AuditSettleWords+
+		" ago: a time or a span; absent, "+application.AuditSettleWords+" ago")
+	limit := fs.Int("limit", 0, "print at most this many records, and fail if the range holds more; absent, all")
 
 	named, err := cli.ParseWithName(fs, args)
 
@@ -55,8 +57,8 @@ func cmdApplicationsAudit(ctx context.Context, env cli.Env, args []string) error
 		return fmt.Errorf("%w; %s", err, applicationAuditUsage)
 	case *sinceText == "":
 		return errors.New(applicationAuditUsage)
-	case *limit < 1:
-		return errors.New("--limit is at least 1")
+	case *limit < 0:
+		return errors.New("--limit is at least 1, or absent for every record")
 	}
 
 	now := time.Now()
@@ -104,8 +106,9 @@ func cmdApplicationsAudit(ctx context.Context, env cli.Env, args []string) error
 	return exportAudit(ctx, env, a, applicationID, since, until, *limit)
 }
 
-// exportAudit prints the records of the range, in their order, a page at a time, at most
-// limit.
+// exportAudit prints the records of the range, in their order, a page at a time: every
+// one, or with a limit at most that many, failing where the range holds more, so an
+// export cut short never reads as the whole range.
 func exportAudit(ctx context.Context, env cli.Env, a *alloc.Allocator, applicationID string, since,
 	until time.Time, limit int,
 ) error {
@@ -113,8 +116,27 @@ func exportAudit(ctx context.Context, env cli.Env, a *alloc.Allocator, applicati
 
 	var after alloc.AuditPlace
 
-	for printed := 0; printed < limit; {
-		page, err := a.AuditRange(ctx, applicationID, since, until, after, min(auditExportPage, limit-printed))
+	for printed := 0; ; {
+		want := auditExportPage
+		if limit > 0 {
+			want = min(auditExportPage, limit-printed)
+		}
+
+		if want == 0 {
+			more, err := a.AuditRange(ctx, applicationID, since, until, after, 1)
+			if err != nil {
+				return err
+			}
+
+			if len(more) > 0 {
+				return fmt.Errorf("printed %d records, the --limit; the range holds more from %s: narrow it, or "+
+					"raise or drop --limit", printed, more[0].At.UTC().Format(time.RFC3339Nano))
+			}
+
+			return nil
+		}
+
+		page, err := a.AuditRange(ctx, applicationID, since, until, after, want)
 		if err != nil {
 			return err
 		}
@@ -130,15 +152,13 @@ func exportAudit(ctx context.Context, env cli.Env, a *alloc.Allocator, applicati
 
 		printed += len(page)
 
-		if len(page) < auditExportPage {
+		if len(page) < want {
 			return nil
 		}
 
 		last := &page[len(page)-1]
 		after = alloc.AuditPlace{At: last.At, ID: last.ID}
 	}
-
-	return nil
 }
 
 // auditTime is s as an RFC 3339 time, or a span back from now.

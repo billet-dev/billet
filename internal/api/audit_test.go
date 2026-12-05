@@ -43,9 +43,10 @@ func (f *fakeAudit) AuditRange(_ context.Context, applicationID string, since, u
 	// application is what these tests hold.
 	var out []alloc.AuditRecord
 
-	for _, r := range f.records {
+	for i := range f.records {
+		r := &f.records[i]
 		if (r.At.After(after.At) || (r.At.Equal(after.At) && r.ID > after.ID)) && len(out) < limit {
-			out = append(out, r)
+			out = append(out, *r)
 		}
 	}
 
@@ -55,12 +56,19 @@ func (f *fakeAudit) AuditRange(_ context.Context, applicationID string, since, u
 func auditAPI(t *testing.T, audit api.Audit) *api.API {
 	t.Helper()
 
+	return auditAPIAt(t, audit, func() time.Time { return now })
+}
+
+// auditAPIAt is the API serving audit on the clock clock.
+func auditAPIAt(t *testing.T, audit api.Audit, clock func() time.Time) *api.API {
+	t.Helper()
+
 	opts := []api.Option{}
 	if audit != nil {
 		opts = append(opts, api.WithAudit(audit))
 	}
 
-	a, err := api.New(&fakeJobs{}, backend(), nil, &fakeApplications{}, func() time.Time { return now }, opts...)
+	a, err := api.New(&fakeJobs{}, backend(), nil, &fakeApplications{}, clock, opts...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,11 +103,14 @@ func TestAnApplicationReadsItsAuditByARangeOfTime(t *testing.T) {
 
 	since := now.Add(-time.Hour)
 	f := &fakeAudit{records: []alloc.AuditRecord{
-		record(strings.Repeat("1", 32), since.Add(time.Minute), "application "+wsID(7)+" key "+wsID(8)),
+		record(strings.Repeat("1", 32), since.Add(time.Minute), application.ActorKey(wsID(7), wsID(8))),
 		record(strings.Repeat("2", 32), since.Add(2*time.Minute), "operator alice"),
 		record(strings.Repeat("3", 32), since.Add(3*time.Minute), application.ActorController),
 	}}
-	a := auditAPI(t, f)
+
+	// THE CLOCK MOVES BETWEEN PAGES, as it does between a client's requests.
+	clock := now
+	a := auditAPIAt(t, f, func() time.Time { return clock })
 	g := keyGrant(t, wsID(7), wsID(8), webauth.ScopeAuditRead)
 
 	q := url.Values{"since": {since.Format(time.RFC3339)}, "limit": {"2"}}
@@ -110,7 +121,10 @@ func TestAnApplicationReadsItsAuditByARangeOfTime(t *testing.T) {
 	}
 
 	page := auditList(t, body)
+	settled := now.Add(-application.AuditSettle).UTC().Format(time.RFC3339Nano)
+
 	if len(page.Records) != 2 || page.Next == "" || page.Records[0].Actor != "application" ||
+		page.Since != since.UTC().Format(time.RFC3339Nano) || page.Until != settled ||
 		page.Records[1].Actor != "operator" || page.Records[0].KeyPrefix != "bak_abcdefgh" ||
 		page.Records[0].Source != "203.0.113.7" || strings.Contains(string(body), "alice") ||
 		strings.Contains(string(body), "operator's words") {
@@ -124,16 +138,34 @@ func TestAnApplicationReadsItsAuditByARangeOfTime(t *testing.T) {
 		t.Fatalf("the audit was asked %+v", ask)
 	}
 
+	// THE NEXT PAGE, ASKED LATER WITH NO END, READS THE RANGE THE FIRST DID: its cursor
+	// carries the end.
+	clock = now.Add(37*time.Second + 123*time.Millisecond)
+
 	q.Set("cursor", page.Next)
 
 	code, body = get(t, a, g, "/api/v1/audit", auditTarget(q))
 	if next := auditList(t, body); code != http.StatusOK || len(next.Records) != 1 ||
-		next.Records[0].Actor != "controller" || next.Next != "" {
+		next.Records[0].Actor != "controller" || next.Next != "" || next.Until != settled {
 		t.Fatalf("the next page answered %d %s", code, body)
 	}
 
-	if ask := f.asked[1]; ask.after.ID != strings.Repeat("2", 32) || !ask.after.At.Equal(since.Add(2*time.Minute)) {
-		t.Fatalf("the next page was asked after %+v", ask.after)
+	if ask := f.asked[1]; ask.after.ID != strings.Repeat("2", 32) || !ask.after.At.Equal(since.Add(2*time.Minute)) ||
+		!ask.until.Equal(now.Add(-application.AuditSettle)) {
+		t.Fatalf("the next page was asked after %+v, to %v", ask.after, ask.until)
+	}
+
+	// AND WITH THE END IT CARRIES NAMED, the same; with another, refused.
+	q.Set("until", page.Until)
+
+	if code, body := get(t, a, g, "/api/v1/audit", auditTarget(q)); code != http.StatusOK {
+		t.Fatalf("the next page with its own end named answered %d %s", code, body)
+	}
+
+	q.Set("until", since.Add(30*time.Minute).Format(time.RFC3339))
+
+	if code, body := get(t, a, g, "/api/v1/audit", auditTarget(q)); code != http.StatusBadRequest {
+		t.Fatalf("the next page with another end answered %d %s", code, body)
 	}
 
 	// A CURSOR IS ITS RANGE'S ALONE, and one it did not hand out is refused.
@@ -162,10 +194,12 @@ func TestAnAuditRangeIsRefusedWhereItIsNotWhole(t *testing.T) {
 	for name, q := range map[string]url.Values{
 		"no start":             {},
 		"a start not RFC 3339": {"since": {"yesterday"}},
-		"an end not yet whole": {"since": {since}, "until": {now.Format(time.RFC3339)}},
-		"an end before start":  {"since": {since}, "until": {now.Add(-2 * time.Hour).Format(time.RFC3339)}},
-		"a limit past 500":     {"since": {since}, "limit": {"501"}},
-		"a limit of none":      {"since": {since}, "limit": {"0"}},
+		"an end not yet whole": {"since": {since}, "until": {now.Add(-application.AuditSettle + time.Second).
+			Format(time.RFC3339)}},
+		"no range at all":     {"since": {since}, "until": {since}},
+		"an end before start": {"since": {since}, "until": {now.Add(-2 * time.Hour).Format(time.RFC3339)}},
+		"a limit past 500":    {"since": {since}, "limit": {"501"}},
+		"a limit of none":     {"since": {since}, "limit": {"0"}},
 	} {
 		if code, body := get(t, a, g, "/api/v1/audit", auditTarget(q)); code != http.StatusBadRequest {
 			t.Errorf("%s: %d %s", name, code, body)
@@ -207,4 +241,65 @@ func TestTheAuditIsAKeysWithItsScopeAlone(t *testing.T) {
 		auditTarget(since)); code != http.StatusNotImplemented {
 		t.Errorf("an edge with no audit answered %d", code)
 	}
+}
+
+// A KEY'S USE IS ANSWERED WITH ITS METHOD AND STATUS, read from billet's own words for it
+// and nothing else; a page is a hundred records unless asked otherwise; and an end exactly
+// the settled past is whole.
+func TestAKeysUseIsAnsweredWithItsMethodAndStatus(t *testing.T) {
+	t.Parallel()
+
+	since := now.Add(-time.Hour)
+
+	var records []alloc.AuditRecord
+
+	for i := range 101 {
+		r := record(strings.Repeat("0", 29)+fmt3(i), since.Add(time.Duration(i)*time.Second),
+			application.ActorKey(wsID(7), wsID(8)))
+		r.Kind, r.Subject, r.Detail = application.EventKeyUsed, "route:GET /api/v1/things", "DELETE 409"
+
+		if i == 1 {
+			r.Detail = "GET <script>"
+		}
+
+		// A METHOD HTTP DOES NOT DEFINE BESIDE A STATUS: neither is answered.
+		if i == 2 {
+			r.Detail = "FETCH 200"
+		}
+
+		records = append(records, r)
+	}
+
+	f := &fakeAudit{records: records}
+	a := auditAPI(t, f)
+	g := keyGrant(t, wsID(7), wsID(8), webauth.ScopeAuditRead)
+
+	q := url.Values{"since": {since.Format(time.RFC3339)},
+		"until": {now.Add(-application.AuditSettle).Format(time.RFC3339)}}
+
+	code, body := get(t, a, g, "/api/v1/audit", auditTarget(q))
+	if code != http.StatusOK {
+		t.Fatalf("%d %s", code, body)
+	}
+
+	page := auditList(t, body)
+	if len(page.Records) != 100 || page.Next == "" || f.asked[0].limit != 100 {
+		t.Fatalf("a page with no limit held %d records, asked %d", len(page.Records), f.asked[0].limit)
+	}
+
+	if r := page.Records[0]; r.Method != http.MethodDelete || r.Status != http.StatusConflict {
+		t.Errorf("a key's use answered %q %d", r.Method, r.Status)
+	}
+
+	for _, i := range []int{1, 2} {
+		if r := page.Records[i]; r.Method != "" || r.Status != 0 || strings.Contains(string(body), "script") ||
+			strings.Contains(string(body), "FETCH") {
+			t.Errorf("words not billet's answered %q %d", r.Method, r.Status)
+		}
+	}
+}
+
+// fmt3 is i written in three digits.
+func fmt3(i int) string {
+	return string([]byte{byte('0' + i/100), byte('0' + i/10%10), byte('0' + i%10)})
 }

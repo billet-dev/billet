@@ -192,7 +192,7 @@
         "description": "AuditList is a page of the audit, in the order of its records' times.",
         "properties": {
           "next": {
-            "description": "Next is the cursor of the next page, absent when this one is the range's last.",
+            "description": "Next is the cursor of the next page, absent when this one is the range's last. It carries the range's end, so a later page needs only the same since.",
             "type": "string"
           },
           "records": {
@@ -200,10 +200,19 @@
               "$ref": "#/components/schemas/api.AuditRecordResponse"
             },
             "type": "array"
+          },
+          "since": {
+            "description": "Since and Until are the range the page is of, RFC 3339: Until the one asked, or the settled past the first page was read at, which every later page of it keeps.",
+            "type": "string"
+          },
+          "until": {
+            "type": "string"
           }
         },
         "required": [
-          "records"
+          "records",
+          "since",
+          "until"
         ],
         "type": "object"
       },
@@ -223,7 +232,7 @@
             "type": "string"
           },
           "key_id": {
-            "description": "KeyID and KeyPrefix are the key that asked, by its id and its listed prefix.",
+            "description": "KeyID and KeyPrefix are the key the record is of, by its id and its listed prefix: the key that asked, or for key_created and key_revoked the key made or revoked, which an operator did.",
             "type": "string"
           },
           "key_prefix": {
@@ -233,9 +242,17 @@
             "description": "Kind is what was done: key_used, session_started, session_ended, context_created, context_read, context_written, context_deleted, live_view_minted, live_view_revoked, live_view_opened, or one done to the application itself (application_created, quotas_changed, key_created, key_revoked, embed_origins, webhook_set, and the rest).",
             "type": "string"
           },
+          "method": {
+            "description": "Method and Status are a key's use's, for key_used alone: the method it asked by, one HTTP defines or OTHER, and the status it was answered.",
+            "type": "string"
+          },
           "source": {
             "description": "Source is the network address the request came from, as the edge saw it: a proxy's where one stands in front. Absent for what no request asked.",
             "type": "string"
+          },
+          "status": {
+            "format": "int64",
+            "type": "integer"
           },
           "subject": {
             "description": "Subject is what it was done to: a session, a context, a live view's token or a key by its id, or for a key's use the route by its pattern, never the path asked.",
@@ -4609,7 +4626,7 @@
             }
           },
           {
-            "description": "the range's end, exclusive, at most two minutes ago, while the last minutes' counts are still being written; absent, two minutes ago",
+            "description": "the range's end, exclusive, at most 2m ago, while the last minutes' counts are still being written; absent, 2m ago, or with a cursor the end it carries",
             "in": "query",
             "name": "until",
             "required": false,
@@ -4619,7 +4636,7 @@
             }
           },
           {
-            "description": "the last page's next, for the same range",
+            "description": "the last page's next, with the same since",
             "in": "query",
             "name": "cursor",
             "required": false,
