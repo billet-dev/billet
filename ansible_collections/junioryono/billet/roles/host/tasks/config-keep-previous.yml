@@ -1,18 +1,31 @@
 ---
 # THE CONFIGURATION A CONVERGE REPLACES IS KEPT (#1560), at
-# <billet_ordinary_config_path>.previous, with the installed file's owner,
-# group and mode, overwritten by each converge that changes the file and never
+# <billet_ordinary_config_path>.previous, root, the service group, 0640,
+# overwritten only by a converge that changes the file's bytes
+# (billet_config_rendering_checksum, the SHA-1 of what replaces it) and never
 # removed: what an operator puts back by hand when a converge that installed a
 # configuration failed afterwards (`install -o root -g billet -m 0640
 # /etc/billet/billet.yaml.previous /etc/billet/billet.yaml`). Never put back by
 # the role: once billet has accepted the rendering (config-validate.yml), the
 # later `billet check` fails for what the host or GitHub answered, and silently
 # reverting an intended change is worse than a failed converge with the copy at
-# hand. A binary upgrade keeps its own in the transaction's recovery directory.
+# hand. A file that is not a regular one, or a copy's place held by anything
+# but one, is reported and left alone.
 - name: Inspect the installed billet configuration before it is replaced
   ansible.builtin.stat:
     path: "{{ billet_ordinary_config_path }}"
+    follow: false
   register: billet_config_replaced
+  check_mode: false
+  become: "{{ billet_config_validate_become | default(true) | bool }}"
+
+- name: Inspect the copy of the billet configuration kept before
+  ansible.builtin.stat:
+    path: "{{ billet_ordinary_config_path }}.previous"
+    follow: false
+    get_checksum: false
+  register: billet_config_kept
+  check_mode: false
   become: "{{ billet_config_validate_become | default(true) | bool }}"
 
 - name: Keep the billet configuration this converge replaces
@@ -20,6 +33,7 @@
     src: "{{ billet_ordinary_config_path }}"
     dest: "{{ billet_ordinary_config_path }}.previous"
     remote_src: true
+    follow: false
     owner: "{{ 'root' if (billet_config_validate_become | default(true) | bool) else omit }}"
     group: "{{ billet_service_group if (billet_config_validate_become | default(true) | bool) else omit }}"
     mode: "0640"
@@ -27,3 +41,15 @@
   when:
     - billet_config_replaced.stat.exists
     - billet_config_replaced.stat.isreg
+    - not billet_config_kept.stat.exists or billet_config_kept.stat.isreg
+    - billet_config_replaced.stat.checksum != billet_config_rendering_checksum | default('')
+
+- name: Report a configuration replaced without a copy
+  ansible.builtin.debug:
+    msg: >-
+      {{ billet_ordinary_config_path }}{{ ' is not a regular file' if not billet_config_replaced.stat.isreg
+      else '.previous is held by something other than a regular file' }}, so no copy of the
+      configuration this converge replaces is kept at {{ billet_ordinary_config_path }}.previous.
+  when:
+    - billet_config_replaced.stat.exists
+    - not billet_config_replaced.stat.isreg or (billet_config_kept.stat.exists and not billet_config_kept.stat.isreg)

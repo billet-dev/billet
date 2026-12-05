@@ -2,9 +2,12 @@ package host
 
 import (
 	"bytes"
-	"context"
+	"errors"
+	"flag"
+	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -38,12 +41,17 @@ tiers:
 `
 }
 
+// runConfigOnly runs `billet check` and answers what it printed to stdout; it
+// fails the test on anything printed to stderr, which a refusal returns instead.
 func runConfigOnly(t *testing.T, args ...string) (string, error) {
 	t.Helper()
 
-	var out bytes.Buffer
+	var out, errOut bytes.Buffer
 
-	err := Check(context.Background(), cli.Env{Stdout: &out, Stderr: &out, Getenv: func(string) string { return "" }}, args)
+	err := Check(t.Context(), cli.Env{Stdout: &out, Stderr: &errOut, Getenv: func(string) string { return "" }}, args)
+	if errOut.Len() > 0 {
+		t.Fatalf("billet check %v wrote to stderr: %q", args, errOut.String())
+	}
 
 	return out.String(), err
 }
@@ -117,8 +125,56 @@ func TestCheckConfigOnlyRefusesAFullChecksFlags(t *testing.T) {
 
 	for _, flag := range []string{"--authorize", "--maintenance-probe", "--show-address"} {
 		_, err := runConfigOnly(t, "--config-only", flag, "--config", path)
-		if err == nil || !strings.Contains(err.Error(), "checks the file alone") {
+		if err == nil || !strings.Contains(err.Error(), "checks the file alone") || !strings.Contains(err.Error(), flag) {
 			t.Fatalf("%s beside --config-only: %v", flag, err)
 		}
+	}
+
+	// EVERY OTHER FLAG THE CHECK HAS, read from its own help rather than a list
+	// kept beside it, so a flag added to the full check later is refused too.
+	var help bytes.Buffer
+	if err := Check(t.Context(), cli.Env{Stdout: &help, Stderr: io.Discard, Getenv: func(string) string { return "" }},
+		[]string{"-h"}); !errors.Is(err, flag.ErrHelp) {
+		t.Fatalf("billet check -h answered %v, not help", err)
+	}
+
+	var others int
+
+	for _, m := range regexp.MustCompile(`(?m)^[ \t]+-([a-z-]+)`).FindAllStringSubmatch(help.String(), -1) {
+		if m[1] == "config" || m[1] == "config-only" {
+			continue
+		}
+
+		others++
+
+		_, err := runConfigOnly(t, "--config-only", "--"+m[1], "--config", path)
+		if err == nil || !strings.Contains(err.Error(), "checks the file alone") {
+			t.Fatalf("--%s beside --config-only: %v", m[1], err)
+		}
+	}
+
+	if others < 3 {
+		t.Fatalf("the full check's help named %d other flags:\n%s", others, help.String())
+	}
+}
+
+// THE CONTRACT THE HOST ROLE READS: `billet check -h` exits as help, not as an
+// error, and prints the flag on a line of its own, one dash and an indent, on
+// stdout (config-validate.yml matches exactly that line).
+func TestCheckHelpNamesConfigOnlyOnALineOfItsOwn(t *testing.T) {
+	var out, errOut bytes.Buffer
+
+	err := Check(t.Context(), cli.Env{Stdout: &out, Stderr: &errOut, Getenv: func(string) string { return "" }},
+		[]string{"-h"})
+	if !errors.Is(err, flag.ErrHelp) {
+		t.Fatalf("billet check -h answered %v, not help", err)
+	}
+
+	if !regexp.MustCompile(`(?m)^[ \t]+--?config-only([ \t]|$)`).MatchString(out.String()) {
+		t.Fatalf("the help names no --config-only line:\n%s", out.String())
+	}
+
+	if errOut.Len() > 0 {
+		t.Fatalf("billet check -h wrote to stderr: %q", errOut.String())
 	}
 }

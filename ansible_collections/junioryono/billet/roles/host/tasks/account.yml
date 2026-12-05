@@ -313,6 +313,18 @@
     - not billet_interrupted_upgrade | bool
     - not ansible_check_mode
 
+# THE RENDERING IS JUDGED BEFORE ANYTHING ACTS ON IT (#1560): see
+# config-validate-rendering.yml. Not in a dry run, which writes nothing, not
+# even the rendering it would judge; not on a retiring node's retained converge,
+# whose commands are admitted one by one (retirement-role-observe.py).
+- name: Validate the rendered billet configuration before it is installed
+  ansible.builtin.include_tasks: config-validate-rendering.yml
+  when:
+    - not billet_binary_upgrade | default(false)
+    - not billet_node_prepare_only | default(false) | bool
+    - not billet_retirement_node_ordinary | bool
+    - not ansible_check_mode
+
 # THE ENDPOINT DECISION, before the configuration is staged or rendered and
 # before the transaction's first stop: what the running node dials against what
 # the render would install, judged by the command over the rendering on stdin.
@@ -504,10 +516,40 @@
   vars:
     billet_config_validate_binary: "{{ billet_upgrade_recovery_dir }}/billet.candidate"
     billet_config_validate_path: "{{ billet_upgrade_recovery_dir }}/billet.yaml.candidate"
-    billet_config_validate_fallback: false
-    billet_config_validate_installed: true
     billet_config_validate_unchanged: >-
       Nothing was stopped, and the installed binary and configuration are unchanged.
+  when:
+    - billet_binary_upgrade | default(false)
+    - not billet_interrupted_upgrade | bool
+    - not ansible_check_mode
+    - not billet_retirement_node_ordinary | bool
+
+# AND THE FILE IT REPLACES IS KEPT where an ordinary converge keeps it, so the
+# copy beside the installed file is never older than the transaction's own; the
+# transaction's journal keeps its own for its rollback.
+- name: Inspect the transaction's candidate configuration
+  ansible.builtin.stat:
+    path: "{{ billet_upgrade_recovery_dir }}/billet.yaml.candidate"
+  register: billet_config_candidate_staged
+  check_mode: false
+  become: true
+  when:
+    - billet_binary_upgrade | default(false)
+    - not billet_interrupted_upgrade | bool
+    - not ansible_check_mode
+    - not billet_retirement_node_ordinary | bool
+
+- name: Publish the candidate configuration's checksum for the copy it replaces
+  ansible.builtin.set_fact:
+    billet_config_rendering_checksum: "{{ billet_config_candidate_staged.stat.checksum }}"
+  when:
+    - billet_binary_upgrade | default(false)
+    - not billet_interrupted_upgrade | bool
+    - not ansible_check_mode
+    - not billet_retirement_node_ordinary | bool
+
+- name: Keep the billet configuration the transaction replaces
+  ansible.builtin.include_tasks: config-keep-previous.yml
   when:
     - billet_binary_upgrade | default(false)
     - not billet_interrupted_upgrade | bool
@@ -556,19 +598,6 @@
   when:
     - not billet_binary_upgrade | default(false)
     - not billet_node_prepare_only | default(false) | bool
-
-# A RENDERING THAT CHANGES THE FILE IS JUDGED BEFORE ANYTHING ACTS ON IT (#1560):
-# see config-validate-rendering.yml. Not in a dry run, which writes nothing, not
-# even the rendering it would judge; not on a retiring node's retained converge,
-# whose commands are admitted one by one (retirement-role-observe.py).
-- name: Validate the rendered billet configuration before it is installed
-  ansible.builtin.include_tasks: config-validate-rendering.yml
-  when:
-    - not billet_binary_upgrade | default(false)
-    - not billet_node_prepare_only | default(false) | bool
-    - not billet_retirement_node_ordinary | bool
-    - billet_config_preview.changed | default(false) | bool
-    - not ansible_check_mode
 
 # NOT ON A RETIRING NODE'S RETAINED CONVERGE, whose commands are admitted one
 # by one (retirement-role-observe.py) and whose node a retirement holds to the

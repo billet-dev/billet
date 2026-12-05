@@ -11,21 +11,23 @@
 # The caller names:
 #   billet_config_validate_binary     the billet that judges
 #   billet_config_validate_path       the rendering, beside where it goes
-#   billet_config_validate_fallback   whether a billet from before
-#                                     `check --config-only` is asked a full
-#                                     `billet check` of the rendering instead
-#   billet_config_validate_installed  whether a configuration is installed now
 #   billet_config_validate_unchanged  what the failure says was left alone
 #
-# THE FALLBACK IS THE FULL CHECK the ordinary path has always run after its
-# install, so it is never weaker than what came before; it opens the ledger and
-# asks GitHub, so it is asked only where a configuration is installed: a host
-# with none has nothing a refusal would protect, and its first converge must not
-# fail on a check whose ledger and environment later tasks make. A candidate
-# from before the flag (a deliberate downgrade) is left to the transaction's own
-# check of its candidate, which rolls back to the preserved file.
+# THE QUESTION IS `billet check --config-only`, the configuration's own load and
+# validation and nothing of the host, so its answer does not depend on what this
+# converge has not prepared yet. Anything but exit 0, a timeout included,
+# refuses. A billet from before the flag cannot be asked it, and is NOT asked a
+# full `billet check` instead: that check opens the ledger (on SQLite, creating
+# one where the ledger's volume is not mounted yet), sources the server
+# environment and probes Firecracker and Ceph, none of which this converge has
+# prepared at this point. Its rendering is installed and judged by the
+# post-install check, as every rendering was before, with the replaced file kept
+# (config-keep-previous.yml); a candidate from before the flag is judged by the
+# transaction's own check of its candidate, which rolls back to the preserved
+# file.
 #
-# Anything but exit 0 from the question asked refuses, a timeout included.
+# Every release answers `check -h` with its usage and exit 0, so any other answer
+# (no binary, a crash, a hang) is a judge that cannot be asked, and refuses.
 - name: Ask the validating billet whether it checks a configuration alone
   ansible.builtin.command:
     argv:
@@ -42,14 +44,27 @@
   check_mode: false
   become: "{{ billet_config_validate_become | default(true) | bool }}"
 
-# Matched WITHOUT dashes: Go's flag help prints the single-dash form.
+- name: Refuse a judge that cannot be asked
+  ansible.builtin.assert:
+    that:
+      - billet_config_validate_help.rc is defined
+      - billet_config_validate_help.rc == 0
+    fail_msg: >-
+      Could not ask {{ billet_config_validate_binary }} whether it accepts the configuration this
+      converge renders for {{ inventory_hostname }}: `check -h` exited
+      {{ billet_config_validate_help.rc | default('without a status') }}
+      {{ (billet_config_validate_help.stderr | default(billet_config_validate_help.msg | default('')) | trim | truncate(1000)) }}.
+      {{ billet_config_validate_unchanged }}
+
+# Matched as the flag's own help line, which Go's flag package prints with one
+# dash and an indent: never a word elsewhere in the usage or an error.
 - name: Record whether the validating billet checks a configuration alone
   ansible.builtin.set_fact:
     billet_config_validate_alone: >-
-      {{ 'config-only' in ((billet_config_validate_help.stdout | default('')) ~
-                           (billet_config_validate_help.stderr | default(''))) }}
+      {{ (billet_config_validate_help.stdout | default('')) is search('(?m)^[ \t]+--?config-only([ \t]|$)') or
+         (billet_config_validate_help.stderr | default('')) is search('(?m)^[ \t]+--?config-only([ \t]|$)') }}
 
-- name: Validate the rendered configuration alone before it is installed
+- name: Validate the rendered configuration before it is installed
   ansible.builtin.command:
     argv:
       - timeout
@@ -61,70 +76,34 @@
       - --config-only
       - --config
       - "{{ billet_config_validate_path }}"
-  register: billet_config_validate_alone_result
+  register: billet_config_validate_result
   changed_when: false
   failed_when: false
   check_mode: false
   become: "{{ billet_config_validate_become | default(true) | bool }}"
   when: billet_config_validate_alone | bool
 
-# The environment file sourced on the target, for the post-install check's
-# reason (services.yml): a PostgreSQL ledger's DSN is a password.
-- name: Check the rendered configuration in full with a billet that cannot check it alone
-  ansible.builtin.command:
-    argv:
-      - /bin/sh
-      - -c
-      - >-
-        set -a;
-        if [ -f "$1" ]; then . "$1"; fi;
-        set +a;
-        exec timeout -k 10 600 "$2" check --config "$3"
-      - billet-check
-      - "{{ billet_server_environment_path }}"
-      - "{{ billet_config_validate_binary }}"
-      - "{{ billet_config_validate_path }}"
-  register: billet_config_validate_full_result
-  changed_when: false
-  failed_when: false
-  check_mode: false
-  become: "{{ billet_config_validate_become | default(true) | bool }}"
-  when:
-    - not billet_config_validate_alone | bool
-    - billet_config_validate_fallback | bool
-    - billet_config_validate_installed | bool
-
-- name: Report a rendering no billet here could validate before its install
+- name: Report a rendering this billet cannot judge before its install
   ansible.builtin.debug:
     msg: >-
-      {{ billet_config_validate_binary }} predates `billet check --config-only`
-      ({{ 'the candidate of a binary upgrade, whose transaction checks it and rolls back to the preserved file'
-          if not billet_config_validate_fallback | bool
-          else 'and no configuration is installed yet, so nothing is left to protect' }}),
-      so the rendering is installed without that check and `billet check` judges it afterwards.
-  when:
-    - not billet_config_validate_alone | bool
-    - not (billet_config_validate_fallback | bool and billet_config_validate_installed | bool)
+      {{ billet_config_validate_binary }} predates `billet check --config-only`, so the
+      rendering is not judged before it is installed: `billet check` judges it afterwards, as
+      it always did, and the replaced file is kept beside it.
+  when: not billet_config_validate_alone | bool
 
 - name: Refuse a rendered configuration billet does not accept
-  vars:
-    billet_config_validate_answer: >-
-      {{ billet_config_validate_alone_result if billet_config_validate_alone | bool
-         else billet_config_validate_full_result }}
   ansible.builtin.assert:
     that:
-      - billet_config_validate_answer.rc is defined
-      - billet_config_validate_answer.rc == 0
+      - billet_config_validate_result.rc is defined
+      - billet_config_validate_result.rc == 0
     fail_msg: >-
       billet refused the configuration this converge renders for
       {{ inventory_hostname }}, so it was not installed:
-      {{ (billet_config_validate_answer.stderr | default('') | trim | truncate(4000))
-         or (billet_config_validate_answer.stdout | default('') | trim | split('\n') | last)
-         or ('exit ' ~ billet_config_validate_answer.rc if billet_config_validate_answer.rc is defined
-             else billet_config_validate_answer.msg | default('no answer')) }}
-      ({{ billet_config_validate_binary }} {{ 'check --config-only' if billet_config_validate_alone | bool else 'check' }}
-      over the rendering). {{ billet_config_validate_unchanged }}
+      {{ (billet_config_validate_result.stderr | default('') | trim | truncate(4000))
+         or (billet_config_validate_result.msg | default('no answer')) }}
+      ({{ billet_config_validate_binary }} check --config-only over the rendering, exit
+      {{ billet_config_validate_result.rc | default('none') }}{{ ', its time ran out'
+         if billet_config_validate_result.rc | default(0) in [124, 137] else '' }}).
+      {{ billet_config_validate_unchanged }}
       Change the inventory and converge again.
-  when: >-
-    billet_config_validate_alone | bool or
-    (billet_config_validate_fallback | bool and billet_config_validate_installed | bool)
+  when: billet_config_validate_alone | bool

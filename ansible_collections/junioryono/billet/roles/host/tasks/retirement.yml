@@ -155,10 +155,20 @@
       Retirement route {{ billet_retirement_route }}: {{ billet_retirement_why }}
       {{ 'Check mode reports this route without retirement mutations or recovery.' if ansible_check_mode else '' }}
 
+# AN INSTALLED CONFIGURATION BILLET DOES NOT LOAD reads to the classifier as one
+# that names no ledger, and its words are about the row it could not read; the
+# cause, and its fix, are said plainly beside them (#1560).
 - name: Refuse a held or unavailable retirement route
   ansible.builtin.fail:
     msg: >-
       Retirement holds this host ({{ billet_retirement_route }}): {{ billet_retirement_why }}
+      {{ ('The installed ' ~ billet_ordinary_config_path ~ ' fails the validation billet makes of it, so nothing'
+          ~ ' could read the ledger or the retirement row through it: that, not a retirement, is what holds'
+          ~ ' this host (`billet check --config-only --config ' ~ billet_ordinary_config_path ~ '` says what'
+          ~ ' billet refuses). Correct the inventory, put back the configuration the last converge replaced'
+          ~ ' (sudo install -o root -g ' ~ billet_service_group ~ ' -m 0640 ' ~ billet_ordinary_config_path
+          ~ '.previous ' ~ billet_ordinary_config_path ~ ', where a converge kept one), and converge again.')
+         if (billet_retirement_classification.config | default('')) == 'malformed' else '' }}
   when:
     - not ansible_check_mode
     - billet_retirement_route not in ['ordinary', 'continue', 'recovery', 'new-request', 'cancel']
