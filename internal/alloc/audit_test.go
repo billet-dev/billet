@@ -505,6 +505,7 @@ func TestTheAuditIsPagedByTimeAndID(t *testing.T) {
 		"from its second minute":        {app.ID, minute.Add(time.Minute), minute.Add(3 * time.Minute), 3},
 		"before its second minute":      {app.ID, minute, minute.Add(time.Minute), 7},
 		"every application's first":     {"", minute, minute.Add(time.Minute), 8},
+		"every application's later":     {"", minute.Add(time.Minute), minute.Add(3 * time.Minute), 3},
 		"the other application's":       {other.ID, minute, minute.Add(3 * time.Minute), 1},
 		"a range before any":            {app.ID, minute.Add(-time.Hour), minute, 0},
 	} {
