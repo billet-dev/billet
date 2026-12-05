@@ -101,7 +101,7 @@ func (a SystemdAgent) End(ctx context.Context) error {
 		mine = until + " " + settledIdle + "\n"
 	}
 
-	err = os.WriteFile(a.marker(), []byte(mine), 0o644) //nolint:gosec // G306: root's, read by root's start
+	err = writeMarker(a.marker(), mine)
 	unlock()
 
 	if err != nil {
@@ -324,6 +324,11 @@ func (a SystemdAgent) StartOwed() (bool, error) {
 		return false, nil
 	} else if err != nil {
 		return false, fmt.Errorf("guestcheckout: read the settle's marker: %w", err)
+	}
+
+	// A MARKER THAT SAYS NOTHING IS ONE THAT CANNOT BE READ, and its start is owed.
+	if len(strings.Fields(string(raw))) == 0 {
+		return true, nil
 	}
 
 	return endedBefore(raw), nil

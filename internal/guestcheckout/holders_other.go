@@ -8,10 +8,11 @@ import "context"
 type HomeHolders struct {
 	Target string
 	Proc   string
+	Kept   []string
 }
 
 // List refuses: only a Linux guest is suspended.
-func (HomeHolders) List(context.Context) ([]Holder, error) { return nil, errNotLinux }
+func (HomeHolders) List(context.Context, uint64) ([]Holder, error) { return nil, errNotLinux }
 
 // End refuses: only a Linux guest is suspended.
-func (HomeHolders) End(context.Context, []Holder) error { return errNotLinux }
+func (HomeHolders) End(context.Context, uint64, []Holder) error { return errNotLinux }

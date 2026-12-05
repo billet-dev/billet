@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sync"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -57,10 +58,8 @@ func (l homeLock) take(ctx context.Context) (func(), error) {
 	for {
 		err := unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB)
 		if err == nil {
-			return func() {
-				_ = unix.Flock(fd, unix.LOCK_UN)
-				_ = unix.Close(fd)
-			}, nil
+			// THE LOCK IS THE DESCRIPTOR'S, released with its close.
+			return func() { _ = unix.Close(fd) }, nil
 		}
 
 		if !errors.Is(err, unix.EWOULDBLOCK) && !errors.Is(err, unix.EINTR) {
@@ -69,12 +68,16 @@ func (l homeLock) take(ctx context.Context) (func(), error) {
 			return nil, fmt.Errorf("take the home's lock: %w", err)
 		}
 
+		poll := time.NewTimer(homeLockPoll)
+
 		select {
 		case <-ctx.Done():
+			poll.Stop()
+
 			_ = unix.Close(fd)
 
 			return nil, fmt.Errorf("%w: %w", errHomeBusy, ctx.Err())
-		case <-time.After(homeLockPoll):
+		case <-poll.C:
 		}
 	}
 }
@@ -82,9 +85,37 @@ func (l homeLock) take(ctx context.Context) (func(), error) {
 // homeOp runs op under the home's lock, taken within ctx, and answers within ctx: an op that
 // outlives ctx is answered as ctx's error and holds the lock until the kernel returns.
 func (l homeLock) homeOp(ctx context.Context, op func() error) error {
+	return l.homeOpCommitting(ctx, func(func(func() error) error) error { return op() })
+}
+
+// errHomeOpAbandoned is a commit asked of an op whose asker gave up on it.
+var errHomeOpAbandoned = errors.New("the operation's asker gave up on it before it finished")
+
+// homeOpCommitting is homeOp whose op is given commit, which runs what it is handed, still
+// under the lock, only while the asker has not given up on the op, and never once it has: what
+// an abandoned op proved is never acted on, by a write its asker no longer stands behind.
+func (l homeLock) homeOpCommitting(ctx context.Context, op func(commit func(func() error) error) error) error {
 	unlock, err := l.take(ctx)
 	if err != nil {
 		return err
+	}
+
+	var (
+		mu                   sync.Mutex
+		abandoned, committed bool
+	)
+
+	commit := func(fn func() error) error {
+		mu.Lock()
+		defer mu.Unlock()
+
+		if abandoned {
+			return errHomeOpAbandoned
+		}
+
+		committed = true
+
+		return fn()
 	}
 
 	done := make(chan error, 1)
@@ -92,13 +123,25 @@ func (l homeLock) homeOp(ctx context.Context, op func() error) error {
 	go func() {
 		defer unlock()
 
-		done <- op()
+		done <- op(commit)
 	}()
 
 	select {
 	case err := <-done:
 		return err
 	case <-ctx.Done():
+		// AN OP THAT COMMITTED IS WAITED FOR, ITS COMMIT BEING ITS LAST ACT, AND ITS ANSWER TAKEN:
+		// what it wrote stands, and its asker is told so. One that did not never will.
+		mu.Lock()
+		if committed {
+			mu.Unlock()
+
+			return <-done
+		}
+
+		abandoned = true
+		mu.Unlock()
+
 		return fmt.Errorf("the operation on the owner's home did not return within its bound, and holds it until "+
 			"it does: %w", ctx.Err())
 	}
@@ -107,16 +150,17 @@ func (l homeLock) homeOp(ctx context.Context, op func() error) error {
 // homeKernel is what the guest's kernel is asked of the owner's home: agentguest's, unless a
 // test says otherwise, so a test of what is asked in which order never mounts anything.
 type homeKernel struct {
-	mount   func(agentauth.GuestHome, string, agentguest.HomeOwner) error
-	mounted func(agentauth.GuestHome, string) error
-	at      func(string) error
-	mountID func(string) (uint64, error)
-	unmount func(string, uint64) error
+	mount    func(agentauth.GuestHome, string, agentguest.HomeOwner) error
+	mounted  func(agentauth.GuestHome, string) error
+	at       func(string) error
+	mountID  func(string) (uint64, error)
+	unmount  func(string, uint64) error
+	noneLeft func(string) error
 }
 
 // guestKernel is the guest's own kernel.
 var guestKernel = homeKernel{mount: agentguest.MountHome, mounted: agentguest.MountedHome, at: agentguest.HomeAt,
-	mountID: agentguest.HomeMountID, unmount: agentguest.UnmountMount}
+	mountID: agentguest.HomeMountID, unmount: agentguest.UnmountMount, noneLeft: agentguest.NoHomeLeft}
 
 // barrierHome is the owner's home as a suspension's barrier acts on it (#514): mounted at
 // target for owner, from the documents held keeps, under lock, its holders found and ended
@@ -139,21 +183,47 @@ func newBarrierHome(target string, owner agentguest.HomeOwner) barrierHome {
 		kernel: guestKernel}
 }
 
-// errHomeUnconfirmed is a home document kept and never confirmed: a mount from it may be under
-// way, or may have been left by a receiver that stopped, so what the home is cannot be told.
-var errHomeUnconfirmed = errors.New("a home's document was kept and never confirmed, so what is mounted cannot " +
-	"be told")
-
-// document is the confirmed document parsed, and false where none is kept; a document kept
-// and never confirmed is could-not-tell.
-func (h barrierHome) document() (agentauth.GuestHome, bool, error) {
-	pending, err := h.held.pending()
-	if err != nil {
-		return agentauth.GuestHome{}, false, err
+// settlePending settles a document kept and never confirmed, under the home's lock, which
+// its caller holds. ONLY THE RECEIVER MOUNTS FROM A PENDING DOCUMENT, AND ONLY WHERE NO HOME
+// IS AT THE TARGET, so a home mounted there now is that document's: it is prepared again (its
+// owner's directories, which a receiver that stopped may never have made), proved, and
+// confirmed. No home there is nothing mounted from it, and it is dropped. Anything that
+// cannot be read leaves it pending, which is could-not-tell to everything that reads it.
+func settlePending(held heldHome, kernel homeKernel, target string, owner agentguest.HomeOwner) error {
+	raw, pending, err := held.pendingDocument()
+	if err != nil || !pending {
+		return err
 	}
 
-	if pending {
-		return agentauth.GuestHome{}, false, errHomeUnconfirmed
+	switch err := kernel.at(target); {
+	case errors.Is(err, agentguest.ErrNoHome):
+		return held.dropPending()
+	case err != nil:
+		return err
+	}
+
+	home, err := agentauth.ParseGuestHome(raw)
+	if err != nil {
+		return errors.New("the home's pending document is not one this guest mounts")
+	}
+
+	if err := kernel.mount(home, target, owner); err != nil {
+		return err
+	}
+
+	if err := kernel.mounted(home, target); err != nil {
+		return err
+	}
+
+	return held.confirm()
+}
+
+// document is the confirmed document parsed once any pending one is settled, and false where
+// none is kept.
+func (h barrierHome) document() (agentauth.GuestHome, bool, error) {
+	if err := settlePending(h.held, h.kernel, h.target, h.owner); err != nil {
+		return agentauth.GuestHome{}, false, fmt.Errorf("a home's document was kept and never confirmed, and could "+
+			"not be settled: %w", err)
 	}
 
 	raw, kept, err := h.held.confirmed()
@@ -171,12 +241,12 @@ func (h barrierHome) document() (agentauth.GuestHome, bool, error) {
 
 // Check reads what is mounted of the home under its lock: a home mounted is one the confirmed
 // document names, its mount's id answered; none mounted is answered so. A home mounted with no
-// document confirmed, another than the document names, or a document never confirmed, is an
-// error: a home that could not be mounted back is never unmounted.
+// document confirmed, or another than the document names, is an error: a home that could not
+// be mounted back is never unmounted.
 func (h barrierHome) Check(ctx context.Context) (guestcheckout.HomeState, error) {
 	var state guestcheckout.HomeState
 
-	err := h.lock.homeOp(ctx, func() error {
+	err := h.lock.homeOpCommitting(ctx, func(commit func(func() error) error) error {
 		home, kept, err := h.document()
 		if err != nil {
 			return err
@@ -184,7 +254,11 @@ func (h barrierHome) Check(ctx context.Context) (guestcheckout.HomeState, error)
 
 		id, err := h.kernel.mountID(h.target)
 		if errors.Is(err, agentguest.ErrNoHome) {
-			return nil
+			return commit(func() error {
+				state = guestcheckout.HomeState{}
+
+				return nil
+			})
 		} else if err != nil {
 			return err
 		}
@@ -197,22 +271,24 @@ func (h barrierHome) Check(ctx context.Context) (guestcheckout.HomeState, error)
 			return err
 		}
 
-		state = guestcheckout.HomeState{Mounted: true, Mount: id}
+		return commit(func() error {
+			state = guestcheckout.HomeState{Mounted: true, Mount: id}
 
-		return nil
+			return nil
+		})
 	})
 
 	return state, err
 }
 
-// Holders are every process holding the home.
-func (h barrierHome) Holders(ctx context.Context) ([]guestcheckout.Holder, error) {
-	return h.holders.List(ctx)
+// Holders are every process holding the home whose mount is mount.
+func (h barrierHome) Holders(ctx context.Context, mount uint64) ([]guestcheckout.Holder, error) {
+	return h.holders.List(ctx, mount)
 }
 
-// EndHolders ends each of holders that still holds the home.
-func (h barrierHome) EndHolders(ctx context.Context, holders []guestcheckout.Holder) error {
-	return h.holders.End(ctx, holders)
+// EndHolders ends each of holders that still holds the home whose mount is mount.
+func (h barrierHome) EndHolders(ctx context.Context, mount uint64, holders []guestcheckout.Holder) error {
+	return h.holders.End(ctx, mount, holders)
 }
 
 // Unmount drains and unmounts the home whose mount is mount, under its lock.
@@ -220,23 +296,30 @@ func (h barrierHome) Unmount(ctx context.Context, mount uint64) error {
 	return h.lock.homeOp(ctx, func() error { return h.kernel.unmount(h.target, mount) })
 }
 
-// Unmounted is nil when no home of either kind is mounted at the target, under its lock.
+// Unmounted is nil, under its lock, when no document waits to be confirmed (one settled is a
+// home mounted, or none), no home is at the target, and none is left in any mount namespace
+// the kernel lists.
 func (h barrierHome) Unmounted(ctx context.Context) error {
 	return h.lock.homeOp(ctx, func() error {
+		if err := settlePending(h.held, h.kernel, h.target, h.owner); err != nil {
+			return fmt.Errorf("a home's document was kept and never confirmed: %w", err)
+		}
+
 		switch err := h.kernel.at(h.target); {
 		case errors.Is(err, agentguest.ErrNoHome):
-			return nil
 		case err != nil:
 			return err
 		default:
 			return errors.New("a home is mounted")
 		}
+
+		return h.kernel.noneLeft(h.target)
 	})
 }
 
-// Remount mounts the home again from the confirmed document, under its lock, and proves the
-// mount that home; one mounted already is proved and left as it is. No document confirmed is
-// a home that cannot be mounted back.
+// Remount mounts the home again from the confirmed document, under its lock, prepares it, and
+// proves the mount that home; one mounted already is prepared again and proved. No document
+// confirmed is a home that cannot be mounted back.
 func (h barrierHome) Remount(ctx context.Context) error {
 	return h.lock.homeOp(ctx, func() error {
 		home, kept, err := h.document()
@@ -248,12 +331,7 @@ func (h barrierHome) Remount(ctx context.Context) error {
 			return errors.New("no confirmed document to mount the home again from")
 		}
 
-		switch err := h.kernel.at(h.target); {
-		case errors.Is(err, agentguest.ErrNoHome):
-			if err := h.kernel.mount(home, h.target, h.owner); err != nil {
-				return err
-			}
-		case err != nil:
+		if err := h.kernel.mount(home, h.target, h.owner); err != nil {
 			return err
 		}
 
@@ -261,29 +339,38 @@ func (h barrierHome) Remount(ctx context.Context) error {
 	})
 }
 
-// Mounted proves under its lock the home the confirmed document names mounted, or, with none
-// confirmed, that none was expected and none is mounted; and then runs then, still under the
-// lock.
+// Mounted proves under its lock that what is mounted is the home expected: with expected, the
+// confirmed document's home mounted; without, either it or none. Then it commits then, still
+// under the lock and only while its asker stands behind it; an error then answered wraps
+// guestcheckout.ErrThen.
 func (h barrierHome) Mounted(ctx context.Context, expected bool, then func() error) error {
-	return h.lock.homeOp(ctx, func() error {
+	return h.lock.homeOpCommitting(ctx, func(commit func(func() error) error) error {
 		home, kept, err := h.document()
 		if err != nil {
 			return err
 		}
 
-		switch {
-		case kept:
+		switch err := h.kernel.at(h.target); {
+		case errors.Is(err, agentguest.ErrNoHome):
+			if expected {
+				return errors.New("the guest had a home when it was suspended, and none is mounted")
+			}
+		case err != nil:
+			return err
+		case !kept:
+			return errors.New("a home is mounted that no confirmed document names")
+		default:
 			if err := h.kernel.mounted(home, h.target); err != nil {
 				return err
 			}
-		case expected:
-			return errors.New("the guest had a home when it was suspended, and none was pushed to it since")
-		default:
-			if err := h.kernel.at(h.target); !errors.Is(err, agentguest.ErrNoHome) {
-				return errors.Join(errors.New("a home is mounted that no confirmed document names"), err)
-			}
 		}
 
-		return then()
+		return commit(func() error {
+			if err := then(); err != nil {
+				return fmt.Errorf("%w: %w", guestcheckout.ErrThen, err)
+			}
+
+			return nil
+		})
 	})
 }

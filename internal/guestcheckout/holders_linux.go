@@ -4,10 +4,10 @@ package guestcheckout
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -33,6 +33,9 @@ type HomeHolders struct {
 	Target string
 	// Proc is procfs' mount; empty is /proc.
 	Proc string
+	// Kept are the cgroups whose processes are never ended, KeptCgroups for nil: a kept
+	// service that holds the home refuses the end, never dies of it.
+	Kept []string
 	// self is this process, never a holder; zero is os.Getpid.
 	self int
 }
@@ -85,16 +88,32 @@ func (h HomeHolders) identify() (homeID, error) {
 	return homeID{mounted: true, mntID: st.Mnt_id, major: st.Dev_major, minor: st.Dev_minor}, nil
 }
 
-// List names every process that holds the home, each once, by the first way one of its
-// tasks holds it; none where nothing is mounted at the target. A process that exits during
-// the scan holds nothing.
-func (h HomeHolders) List(ctx context.Context) ([]Holder, error) {
-	id, err := h.identify()
+// List names every process that holds the home whose mount is mount, each once, by the first
+// way one of its tasks holds it; none where nothing is mounted at the target, and another
+// mount there is an error, never that mount's holders. A process that exits during the scan
+// holds nothing.
+func (h HomeHolders) List(ctx context.Context, mount uint64) ([]Holder, error) {
+	id, err := h.mounted(mount)
 	if err != nil || !id.mounted {
 		return nil, err
 	}
 
 	return h.list(ctx, id)
+}
+
+// mounted is what is mounted at the target, held to mount.
+func (h HomeHolders) mounted(mount uint64) (homeID, error) {
+	id, err := h.identify()
+	if err != nil || !id.mounted {
+		return id, err
+	}
+
+	if id.mntID != mount {
+		return homeID{}, fmt.Errorf("guestcheckout: %s holds another mount than the home that was found there",
+			h.Target)
+	}
+
+	return id, nil
 }
 
 // list scans procfs for holders of id.
@@ -189,7 +208,7 @@ func (h HomeHolders) holds(ctx context.Context, pid int, id homeID) (string, boo
 			return "", false, err
 		}
 
-		path, held, err := h.taskHolds(filepath.Join(dir, "task", task.Name()), id)
+		path, held, err := h.taskHolds(ctx, filepath.Join(dir, "task", task.Name()), id)
 		if err != nil {
 			return "", false, fmt.Errorf("guestcheckout: process %d: %w", pid, err)
 		}
@@ -199,22 +218,26 @@ func (h HomeHolders) holds(ctx context.Context, pid int, id homeID) (string, boo
 		}
 	}
 
-	maps, err := os.ReadFile(filepath.Join(dir, "maps"))
+	maps, err := os.Open(filepath.Join(dir, "maps"))
+	if gone(err) {
+		return "", false, nil
+	} else if err != nil {
+		return "", false, fmt.Errorf("guestcheckout: read process %d's mappings: %w", pid, err)
+	}
+	defer func() { _ = maps.Close() }()
+
+	path, held, err := mapsHold(ctx, maps, id)
 	if gone(err) {
 		return "", false, nil
 	} else if err != nil {
 		return "", false, fmt.Errorf("guestcheckout: read process %d's mappings: %w", pid, err)
 	}
 
-	if path, ok := mapsHold(maps, id); ok {
-		return path, true, nil
-	}
-
-	return "", false, nil
+	return path, held, nil
 }
 
 // taskHolds answers how the task at dir holds the home, if it does.
-func (h HomeHolders) taskHolds(dir string, id homeID) (string, bool, error) {
+func (h HomeHolders) taskHolds(ctx context.Context, dir string, id homeID) (string, bool, error) {
 	for _, link := range []string{"cwd", "root"} {
 		on, err := onHome(filepath.Join(dir, link), id)
 		if gone(err) {
@@ -236,6 +259,10 @@ func (h HomeHolders) taskHolds(dir string, id homeID) (string, bool, error) {
 	}
 
 	for _, fd := range fds {
+		if err := ctx.Err(); err != nil {
+			return "", false, err
+		}
+
 		link := filepath.Join(dir, "fd", fd.Name())
 
 		on, err := onHome(link, id)
@@ -269,23 +296,28 @@ func onHome(link string, id homeID) (bool, error) {
 	return st.Mnt_id == id.mntID || (st.Dev_major == id.major && st.Dev_minor == id.minor), nil
 }
 
-// mapsHold answers the path of a mapping on id's device, if one is.
-func mapsHold(maps []byte, id homeID) (string, bool) {
-	sc := bufio.NewScanner(bytes.NewReader(maps))
+// mapsHold answers the path of a mapping on id's device, if one is, reading maps a line at
+// a time within ctx; a mappings file that cannot be read whole is could-not-tell.
+func mapsHold(ctx context.Context, maps io.Reader, id homeID) (string, bool, error) {
+	sc := bufio.NewScanner(maps)
 	sc.Buffer(make([]byte, 0, 4096), 1<<20)
 
 	for sc.Scan() {
+		if err := ctx.Err(); err != nil {
+			return "", false, err
+		}
+
 		fields := strings.Fields(sc.Text())
 		if len(fields) < 6 || fields[4] == "0" {
 			continue
 		}
 
 		if sameDevice(fields[3], id) {
-			return strings.Join(fields[5:], " "), true
+			return strings.Join(fields[5:], " "), true, nil
 		}
 	}
 
-	return "", false
+	return "", false, sc.Err()
 }
 
 // sameDevice says a maps line's major:minor, in hex, is id's.
@@ -350,6 +382,33 @@ func (h HomeHolders) userOf(pid int) string {
 	return "?"
 }
 
+// kept says pid runs in a cgroup the barrier keeps running, or beneath one, from its
+// /proc/<pid>/cgroup (cgroup v2's one line, "0::<path>").
+func (h HomeHolders) kept(pid int) (bool, error) {
+	raw, err := os.ReadFile(filepath.Join(h.proc(), strconv.Itoa(pid), "cgroup"))
+	if err != nil {
+		return false, fmt.Errorf("guestcheckout: read process %d's cgroup: %w", pid, err)
+	}
+
+	path, ok := strings.CutPrefix(strings.TrimSpace(string(raw)), "0::/")
+	if !ok || strings.Contains(path, "\n") {
+		return false, fmt.Errorf("guestcheckout: process %d's cgroup is not one cgroup v2 path", pid)
+	}
+
+	kept := h.Kept
+	if kept == nil {
+		kept = KeptCgroups
+	}
+
+	for _, k := range kept {
+		if path == k || strings.HasPrefix(path, k+"/") {
+			return true, nil
+		}
+	}
+
+	return false, nil
+}
+
 // endPoll is how often a holder's end is read back.
 const endPoll = 50 * time.Millisecond
 
@@ -357,8 +416,8 @@ const endPoll = 50 * time.Millisecond
 // scan named (its pid and its start time) and still a holder, so a pid the kernel gave to
 // another process is never signalled; and waits, within ctx, until nothing holds the home,
 // the whole guest scanned again. A frozen process still dies of SIGKILL (cgroup v2).
-func (h HomeHolders) End(ctx context.Context, holders []Holder) error {
-	id, err := h.identify()
+func (h HomeHolders) End(ctx context.Context, mount uint64, holders []Holder) error {
+	id, err := h.mounted(mount)
 	if err != nil || !id.mounted {
 		return err
 	}
@@ -425,6 +484,17 @@ func (h HomeHolders) kill(ctx context.Context, hd Holder, id homeID) error {
 
 	_, held, err := h.holds(ctx, hd.PID, id)
 	if err != nil || !held {
+		return err
+	}
+
+	// NEVER A PROCESS THE BARRIER KEEPS RUNNING: the end is refused, and the home stays held.
+	if kept, err := h.kept(hd.PID); err != nil || kept {
+		return errors.Join(fmt.Errorf("guestcheckout: process %d holds the home and runs in a cgroup the barrier "+
+			"keeps running, so it is not ended", hd.PID), err)
+	}
+
+	// THE LAST WORD IS THE BOUND'S: nothing is signalled after it.
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 

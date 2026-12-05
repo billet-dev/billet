@@ -528,7 +528,10 @@ func unmountHeldTo(target string, want *uint64) error {
 	defer func() { _ = unix.Close(parent) }()
 
 	fd, err := unix.Openat(parent, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-	if err != nil {
+	if errors.Is(err, unix.ENOENT) {
+		// NO TARGET IS NO HOME AT IT, and done only once none is left anywhere.
+		return noHomeLeft(procRoot, target)
+	} else if err != nil {
 		return fmt.Errorf("agentguest: open %s: %w", target, err)
 	}
 
@@ -620,6 +623,11 @@ func nothingAt(parent int, name string) error {
 	return nil
 }
 
+// NoHomeLeft is nil when the kernel lists no mount of a home's type in any mount namespace,
+// every one a thread or a handle holds read (#514): what a suspension's barrier proves before
+// it answers a guest suspended once more.
+func NoHomeLeft(target string) error { return noHomeLeft(procRoot, target) }
+
 // noHomeLeft answers whether the kernel lists no mount of a home's type in any mount
 // namespace.
 func noHomeLeft(proc, target string) error {
@@ -685,6 +693,12 @@ func mountsEverywhere(proc, fstype string) (map[uint64]string, error) {
 
 			dir := filepath.Join(proc, pid.Name(), "task", task.Name())
 
+			// EVERY THREAD'S OWN TABLE OF FILES: one made with a private descriptor table can hold
+			// the last handle to a namespace its process's leader never opened.
+			if err := handledNamespaces(filepath.Join(dir, "fd"), held, gone); err != nil {
+				return nil, err
+			}
+
 			var st unix.Stat_t
 			if err := unix.Stat(filepath.Join(dir, "ns", "mnt"), &st); err != nil {
 				if gone(err) {
@@ -738,10 +752,6 @@ func mountsEverywhere(proc, fstype string) (map[uint64]string, error) {
 			for id, dev := range ids {
 				all[id] = dev
 			}
-		}
-
-		if err := handledNamespaces(filepath.Join(proc, pid.Name(), "fd"), held, gone); err != nil {
-			return nil, err
 		}
 	}
 

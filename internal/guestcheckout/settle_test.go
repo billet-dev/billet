@@ -70,7 +70,11 @@ func (f *fakeAgent) Start(context.Context) error {
 	return f.startErr
 }
 
-func (f *fakeAgent) StartOwed() (bool, error) { return !f.notOwed, f.owedErr }
+func (f *fakeAgent) StartOwed() (bool, error) {
+	f.note("owed?")
+
+	return !f.notOwed, f.owedErr
+}
 
 func (f *fakeAgent) OweStart() error {
 	f.note("owe")

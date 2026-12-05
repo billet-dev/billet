@@ -67,11 +67,6 @@ func (f FileJournal) Load() (Journal, error) {
 		return Journal{}, fmt.Errorf("guestcheckout: read the barrier's journal: %w", err)
 	}
 
-	// EACH MEMBER ONCE, AT EVERY LEVEL: a second phase would otherwise override the first.
-	if !uniqueMembers(raw) {
-		return Journal{}, errors.New("guestcheckout: the barrier's journal names a member twice, or is not JSON")
-	}
-
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 
@@ -86,6 +81,12 @@ func (f FileJournal) Load() (Journal, error) {
 
 	if err := j.check(); err != nil {
 		return Journal{}, err
+	}
+
+	// EXACTLY THE BYTES ITS WRITER WRITES FOR IT: a member named twice, in another case, null,
+	// or out of its order is a journal this barrier did not write, whatever it decodes to.
+	if canonical, err := json.Marshal(j); err != nil || !bytes.Equal(canonical, raw) {
+		return Journal{}, errors.New("guestcheckout: the barrier's journal is not the bytes its writer writes")
 	}
 
 	return j, nil
@@ -139,67 +140,12 @@ func (f FileJournal) Store(j Journal) error {
 		return fmt.Errorf("guestcheckout: replace the barrier's journal: %w", err)
 	}
 
-	return syncDir(f.Dir)
-}
-
-// uniqueMembers says raw is one JSON value in which no object names a member twice, at any
-// depth.
-func uniqueMembers(raw []byte) bool {
-	dec := json.NewDecoder(bytes.NewReader(raw))
-
-	ok := uniqueValue(dec)
-	if !ok {
-		return false
+	// REPLACED: a sync that fails now says so, and that what it wrote is the journal.
+	if err := syncDir(f.Dir); err != nil {
+		return fmt.Errorf("%w: %w", ErrJournalPublished, err)
 	}
 
-	_, err := dec.Token()
-
-	return errors.Is(err, io.EOF)
-}
-
-// uniqueValue reads one JSON value from dec, answering false for an object that names a
-// member twice anywhere in it, or for anything that is not JSON.
-func uniqueValue(dec *json.Decoder) bool {
-	tok, err := dec.Token()
-	if err != nil {
-		return false
-	}
-
-	switch tok {
-	case json.Delim('{'):
-		seen := map[string]bool{}
-
-		for dec.More() {
-			key, err := dec.Token()
-			name, ok := key.(string)
-
-			if err != nil || !ok || seen[name] {
-				return false
-			}
-
-			seen[name] = true
-
-			if !uniqueValue(dec) {
-				return false
-			}
-		}
-
-		_, err := dec.Token()
-
-		return err == nil
-	case json.Delim('['):
-		for dec.More() {
-			if !uniqueValue(dec) {
-				return false
-			}
-		}
-
-		_, err := dec.Token()
-
-		return err == nil
-	default:
-		return true
-	}
+	return nil
 }
 
 // syncDir syncs a directory, so a rename in it is durable.

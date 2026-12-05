@@ -56,19 +56,44 @@ func TestAFileJournalReadsBackWhatItStored(t *testing.T) {
 		t.Errorf("a journal's directory holds %v, want the journal alone", entries)
 	}
 
-	// ONE ITS READER WOULD REFUSE IS NEVER WRITTEN.
-	big := Journal{Phase: PhaseFrozen, Attempt: attemptA}
+	// THE LARGEST JOURNAL ITS BOUNDS ADMIT IS ONE ITS READER READS: every cgroup at its longest
+	// and doubled by JSON's escapes, every holder and every attempt beside them, so no recorded
+	// freeze ever needs a write its reader would refuse. One cgroup more is refused.
+	big := Journal{Phase: PhaseFrozen, Attempt: attemptA, HomeKnown: true, HadHome: true, HomeMount: 9,
+		AgentEnded: true, AgentOwedKnown: true, AgentOwed: true, EndedMore: MaxCount, HomeOp: "",
+		Outcome: &Report{State: Unsettled, Why: WhyHolders}}
+
 	for i := range maxFrozen {
-		big.Frozen = append(big.Frozen, Cgroup{Path: "system.slice/" + strings.Repeat("x", 240) + strconv.Itoa(i),
-			Inode: uint64(i + 1)})
+		prefix := "s/" + strconv.Itoa(i) + "/"
+		big.Frozen = append(big.Frozen, Cgroup{Path: prefix + strings.Repeat(`"`, maxCgroupPath-len(prefix)),
+			Inode: ^uint64(0) - uint64(i)})
 	}
+
+	for i := range MaxHolders {
+		long := strings.Repeat(`\`, MaxName/2)
+		big.Ended = append(big.Ended, Holder{PID: maxPID - i, User: long, Command: long, Path: long})
+	}
+
+	for i := range maxDone {
+		big.Done = append(big.Done, Ended{Attempt: strings.Repeat(strconv.Itoa(i%10), 32), By: EndedUnsuspended})
+	}
+
+	if err := f.Store(big); err != nil {
+		t.Fatalf("the largest journal its bounds admit could not be written: %v", err)
+	}
+
+	if j, err := f.Load(); err != nil || !reflect.DeepEqual(j, big) {
+		t.Fatalf("the largest journal its bounds admit read back as %v", err)
+	}
+
+	big.Frozen = append(big.Frozen, Cgroup{Path: "one/more", Inode: 1})
 
 	if err := f.Store(big); err == nil {
-		t.Error("a journal past what its reader reads was written")
+		t.Error("a journal past its bounds was written")
 	}
 
-	if j, err := f.Load(); err != nil || !reflect.DeepEqual(j, want) {
-		t.Errorf("a refused write changed the journal: %+v, %v", j, err)
+	if err := f.Store(want); err != nil {
+		t.Fatal(err)
 	}
 
 	info, err := os.Stat(f.Dir)
@@ -88,45 +113,77 @@ func TestAJournalTheBarrierWouldNotWriteIsRefused(t *testing.T) {
 		setup func(t *testing.T, f FileJournal)
 	}{
 		{"a directory another may enter", func(t *testing.T, f FileJournal) {
+			t.Helper()
+
 			if err := os.Chmod(f.Dir, 0o755); err != nil {
 				t.Fatal(err)
 			}
 		}},
-		{"a directory of another owner", func(t *testing.T, f FileJournal) {}},
+		{"a directory of another owner", func(t *testing.T, f FileJournal) { t.Helper() }},
 		{"a link", func(t *testing.T, f FileJournal) {
+			t.Helper()
+
 			mustRemove(t, filepath.Join(f.Dir, journalFile))
 
 			if err := os.Symlink(filepath.Join(t.TempDir(), "elsewhere"), filepath.Join(f.Dir, journalFile)); err != nil {
 				t.Fatal(err)
 			}
 		}},
-		{"not JSON", func(t *testing.T, f FileJournal) { writeJournal(t, f, "phase: idle") }},
-		{"two values", func(t *testing.T, f FileJournal) { writeJournal(t, f, `{"phase":"idle"}{"phase":"idle"}`) }},
+		{"not JSON", func(t *testing.T, f FileJournal) {
+			t.Helper()
+
+			writeJournal(t, f, "phase: idle")
+		}},
+		{"two values", func(t *testing.T, f FileJournal) {
+			t.Helper()
+
+			writeJournal(t, f, `{"phase":"idle"}{"phase":"idle"}`)
+		}},
 		{"a member it does not have", func(t *testing.T, f FileJournal) {
+			t.Helper()
+
 			writeJournal(t, f, `{"phase":"idle","thawed":true}`)
 		}},
 		// THE LAST OF EACH WOULD PASS ON ITS OWN, so only the repeat refuses these.
 		{"a phase named twice", func(t *testing.T, f FileJournal) {
+			t.Helper()
+
 			writeJournal(t, f, `{"phase":"frozen","attempt":"`+attemptA+`","phase":"idle"}`)
 		}},
 		{"a member named twice in a cgroup", func(t *testing.T, f FileJournal) {
+			t.Helper()
+
 			writeJournal(t, f, `{"phase":"frozen","attempt":"`+attemptA+`","frozen":[{"path":"a","inode":3,"inode":4}]}`)
 		}},
 		{"a journal others may write", func(t *testing.T, f FileJournal) {
+			t.Helper()
+
 			if err := os.Chmod(filepath.Join(f.Dir, journalFile), 0o666); err != nil {
 				t.Fatal(err)
 			}
 		}},
 		{"a FIFO", func(t *testing.T, f FileJournal) {
+			t.Helper()
+
 			mustRemove(t, filepath.Join(f.Dir, journalFile))
 
 			if err := syscall.Mkfifo(filepath.Join(f.Dir, journalFile), 0o600); err != nil {
 				t.Fatal(err)
 			}
 		}},
-		{"a phase outside the set", func(t *testing.T, f FileJournal) { writeJournal(t, f, `{"phase":"asleep"}`) }},
-		{"a held guest of no attempt", func(t *testing.T, f FileJournal) { writeJournal(t, f, `{"phase":"frozen"}`) }},
+		{"a phase outside the set", func(t *testing.T, f FileJournal) {
+			t.Helper()
+
+			writeJournal(t, f, `{"phase":"asleep"}`)
+		}},
+		{"a held guest of no attempt", func(t *testing.T, f FileJournal) {
+			t.Helper()
+
+			writeJournal(t, f, `{"phase":"frozen"}`)
+		}},
 		{"a cgroup above the root", func(t *testing.T, f FileJournal) {
+			t.Helper()
+
 			writeJournal(t, f, `{"phase":"frozen","attempt":"`+attemptA+`","frozen":[{"path":"../x","inode":3}]}`)
 		}},
 	} {
@@ -221,7 +278,7 @@ func TestTheTypedCallsReachTheBarrier(t *testing.T) {
 	exchange := func(fn func(io.ReadWriter) (Report, error)) Report {
 		t.Helper()
 
-		ctx, cancel := context.WithCancel(context.Background())
+		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 
 		conn, _ := serve(t, ctx, g.srv)
@@ -243,14 +300,17 @@ func TestTheTypedCallsReachTheBarrier(t *testing.T) {
 
 	late := guestNow.Add(time.Hour)
 
+	g.home.mounted = true
+
 	got = exchange(func(c io.ReadWriter) (Report, error) { return Wake(c, attemptA, late) })
 	if got.State != Woken || len(g.clocked) != 1 || g.clocked[0].Before(late) || g.clocked[0].Sub(late) > time.Second {
 		t.Fatalf("Wake = %+v, set the clock to %v", got, g.clocked)
 	}
 
+	// AN UNSUSPEND OF AN ATTEMPT ITS WAKE RELEASED is not its to answer.
 	got = exchange(func(c io.ReadWriter) (Report, error) { return Unsuspend(c, attemptA, late) })
-	if got.State != Woken {
-		t.Fatalf("Unsuspend of a woken attempt = %+v", got)
+	if !reflect.DeepEqual(got, unsettled(WhyBarrier)) {
+		t.Fatalf("Unsuspend of an attempt a wake released = %+v", got)
 	}
 
 	if _, err := Suspend(nil, "not-an-attempt", false); err == nil {

@@ -84,7 +84,7 @@ const homeMountBound = 30 * time.Second
 //     left one keeps it, which holds every suspend as could-not-tell until a push succeeds.
 //
 // Its answers are the guest's own word; nothing of the document is logged.
-func mountHome(owner agentguest.HomeOwner, held heldHome, barrier guestcheckout.JournalStore, lock homeLock,
+func mountHome(ctx context.Context, owner agentguest.HomeOwner, held heldHome, barrier guestcheckout.JournalStore, lock homeLock,
 	kernel homeKernel, log *slog.Logger,
 ) func([]byte) guestsecrets.HomeAnswer {
 	refused := guestsecrets.HomeAnswer{Outcome: guestsecrets.HomeRefused, Reason: guestsecrets.HomeReasonMount}
@@ -97,7 +97,7 @@ func mountHome(owner agentguest.HomeOwner, held heldHome, barrier guestcheckout.
 			return guestsecrets.HomeAnswer{Outcome: guestsecrets.HomeRefused, Reason: guestsecrets.HomeReasonRules}
 		}
 
-		ctx, cancel := context.WithTimeout(context.Background(), homeMountBound)
+		ctx, cancel := context.WithTimeout(ctx, homeMountBound)
 		defer cancel()
 
 		err = lock.homeOp(ctx, func() error {
@@ -110,26 +110,26 @@ func mountHome(owner agentguest.HomeOwner, held heldHome, barrier guestcheckout.
 				return fmt.Errorf("a suspension's barrier holds this guest (%s)", j.Phase)
 			}
 
+			// A DOCUMENT AN EARLIER RECEIVER KEPT AND NEVER CONFIRMED IS SETTLED FIRST: its home
+			// mounted is confirmed for it, none is dropped. Only then is this one judged.
+			if err := settlePending(held, kernel, agentauth.HomeMount, owner); err != nil {
+				return fmt.Errorf("a home's document was kept and never confirmed: %w", err)
+			}
+
 			switch err := kernel.at(agentauth.HomeMount); {
 			case err == nil:
-				// MOUNTED ALREADY: a push asked again of the very document confirmed for it, or of
-				// the very one pending, whose receiver stopped after its mount and before it was
-				// confirmed, which is confirmed once its mount is proved that home.
+				// MOUNTED ALREADY: a push asked again of the very document confirmed for it is
+				// prepared again and proved; any other is refused.
 				confirmed, kept, cerr := held.confirmed()
-				if cerr == nil && kept && bytes.Equal(confirmed, document) {
-					return kernel.mounted(home, agentauth.HomeMount)
+				if cerr != nil || !kept || !bytes.Equal(confirmed, document) {
+					return errors.Join(errors.New("a home is mounted that this document did not establish"), cerr)
 				}
 
-				pending, waiting, perr := held.pendingDocument()
-				if cerr != nil || perr != nil || !waiting || !bytes.Equal(pending, document) {
-					return errors.Join(errors.New("a home is mounted that this document did not establish"), cerr, perr)
-				}
-
-				if err := kernel.mounted(home, agentauth.HomeMount); err != nil {
+				if err := kernel.mount(home, agentauth.HomeMount, owner); err != nil {
 					return err
 				}
 
-				return held.confirm()
+				return kernel.mounted(home, agentauth.HomeMount)
 			case !errors.Is(err, agentguest.ErrNoHome):
 				return err
 			}

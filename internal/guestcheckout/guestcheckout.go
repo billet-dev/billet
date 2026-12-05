@@ -186,7 +186,7 @@ const (
 
 var whys = map[string]bool{
 	WhyNoCheckout: true, WhyOwner: true, WhyGit: true, WhySubmodules: true, WhyFreeze: true, WhyBusy: true,
-	WhyRequest: true, WhyLayout: true, WhyHidden: true,
+	WhyRequest: true, WhyLayout: true, WhyHidden: true, WhyBarrier: true,
 }
 
 var unsettledWhys = map[string]bool{WhyAgent: true, WhySync: true, WhyNoAgent: true, WhyApps: true, WhyHome: true,
@@ -264,7 +264,7 @@ type Holder struct {
 	Path    string `json:"path"`
 	// start is the process's start time as the scan read it, which with its pid names the
 	// process an end may signal; never written to an answer or a journal.
-	start uint64
+	start uint64 //nolint:unused // read by holders_linux.go: only a Linux guest's holders are ended
 }
 
 // check refuses a holder this package would not write.
@@ -499,9 +499,59 @@ func exactMembers(line []byte) bool {
 		if err := dec.Decode(&value); err != nil || bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
 			return false
 		}
+
+		// EACH HOLDER HELD TO THE SAME: its own members, each once, exactly, none null.
+		if key == "holders" && !exactHolders(value) {
+			return false
+		}
 	}
 
 	return true
+}
+
+// holderMembers are a holder's members, as its JSON names them.
+var holderMembers = map[string]bool{"pid": true, "user": true, "command": true, "path": true}
+
+// exactHolders reports whether raw is a JSON array of objects each naming only a holder's
+// members, spelled exactly, once, and none of them null.
+func exactHolders(raw []byte) bool {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('[') {
+		return false
+	}
+
+	for dec.More() {
+		if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+			return false
+		}
+
+		seen := map[string]bool{}
+
+		for dec.More() {
+			tok, err := dec.Token()
+
+			key, ok := tok.(string)
+			if err != nil || !ok || seen[key] || !holderMembers[key] {
+				return false
+			}
+
+			seen[key] = true
+
+			var value json.RawMessage
+			if err := dec.Decode(&value); err != nil || bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
+				return false
+			}
+		}
+
+		if tok, err := dec.Token(); err != nil || tok != json.Delim('}') {
+			return false
+		}
+	}
+
+	_, err := dec.Token()
+
+	return err == nil
 }
 
 // readLine reads one line of at most limit bytes, without its newline.
@@ -820,9 +870,20 @@ func (s *Server) Answer(ctx context.Context, stream io.ReadWriter) error {
 		defer cancel()
 
 		return s.write(stream, d, s.Checkout.Report(report))
-	case RequestFreeze:
-		return s.freeze(ctx, stream, r, d, freezeBound, gitBound)
-	case RequestHold:
+	case RequestFreeze, RequestHold:
+		// NEVER BESIDE A SUSPENSION'S BARRIER (#514): a freeze of the checkout held across its
+		// sync would hold that sync in the kernel. Held for the whole of the freeze, so no
+		// barrier step begins while one is held.
+		unlock, refusal, ok := s.outsideBarrierHeld(unread(WhyBusy), unread(WhyBarrier))
+		if !ok {
+			return s.write(stream, d, refusal)
+		}
+		defer unlock()
+
+		if string(line) == RequestFreeze {
+			return s.freeze(ctx, stream, r, d, freezeBound, gitBound)
+		}
+
 		return s.hold(stream, r, d, freezeBound)
 	case RequestSettle:
 		return s.write(stream, d, s.outsideBarrier(func() Report { return s.settle(ctx) }))

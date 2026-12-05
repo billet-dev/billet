@@ -50,7 +50,7 @@ func TestTheHomeHandlerRefusesWhatTheRulesRefuse(t *testing.T) {
 	var logged bytes.Buffer
 
 	f := newReceiverFixture(t)
-	handle := mountHome(agentguest.HomeOwner{UID: 1001, GID: 1001}, f.held, f.journal, f.lock, f.k.kernel(),
+	handle := mountHome(t.Context(), agentguest.HomeOwner{UID: 1001, GID: 1001}, f.held, f.journal, f.lock, f.k.kernel(),
 		slog.New(slog.NewTextHandler(&logged, nil)))
 
 	for name, doc := range map[string]string{
@@ -76,7 +76,7 @@ func TestTheHomeHandlerRefusesWhatTheRulesRefuse(t *testing.T) {
 func TestTheReceiverHandsAHomeToItsMount(t *testing.T) {
 	t.Parallel()
 
-	h := receiverHandlers(&guestsecrets.Store{UID: 1001, GID: 1001}, slog.New(slog.DiscardHandler))
+	h := receiverHandlers(t.Context(), &guestsecrets.Store{UID: 1001, GID: 1001}, slog.New(slog.DiscardHandler))
 	if h.Set == nil || h.Home == nil {
 		t.Fatalf("the receiver's handlers are %+v, want a set's and a home's", h)
 	}

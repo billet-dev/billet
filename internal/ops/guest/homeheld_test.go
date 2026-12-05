@@ -136,6 +136,10 @@ type kernelLog struct {
 	mountedHome    *agentauth.GuestHome
 	mountID        uint64
 	unmountedID    uint64
+	// leftElsewhere is a home's mount left in another namespace, which the global proof finds.
+	leftElsewhere bool
+	// mountedWait, when set, holds a proof of a mounted home until it is closed.
+	mountedWait chan struct{}
 }
 
 func (k *kernelLog) note(act string) {
@@ -176,6 +180,10 @@ func (k *kernelLog) kernel() homeKernel {
 		},
 		mounted: func(_ agentauth.GuestHome, _ string) error {
 			k.note("mounted")
+
+			if k.mountedWait != nil {
+				<-k.mountedWait
+			}
 
 			if k.mountedErr != nil {
 				return k.mountedErr
@@ -219,6 +227,15 @@ func (k *kernelLog) kernel() homeKernel {
 
 			return k.unmountErr
 		},
+		noneLeft: func(string) error {
+			k.note("none-left")
+
+			if k.leftElsewhere {
+				return errors.New("a home's mount is left in another namespace")
+			}
+
+			return nil
+		},
 	}
 }
 
@@ -259,7 +276,7 @@ func newReceiverFixture(t *testing.T) *receiverFixture {
 		lock:    homeLock{dir: barrier, uid: uid},
 	}
 	f.k = &kernelLog{held: f.held}
-	f.handle = mountHome(agentguest.HomeOwner{UID: 1001, GID: 1001}, f.held, f.journal, f.lock, f.k.kernel(),
+	f.handle = mountHome(t.Context(), agentguest.HomeOwner{UID: 1001, GID: 1001}, f.held, f.journal, f.lock, f.k.kernel(),
 		slog.New(slog.DiscardHandler))
 
 	return f
@@ -293,10 +310,14 @@ func TestTheReceiverConfirmsOnlyADocumentItsOwnMountProved(t *testing.T) {
 		t.Fatalf("the confirmed document is %d bytes, %v, %v; want the one mounted", len(got), kept, err)
 	}
 
-	// PUSHED AGAIN, THE SAME DOCUMENT: answered mounted, nothing mounted again.
+	// PUSHED AGAIN, THE SAME DOCUMENT: prepared again over the mount there (its directories) and
+	// proved, never mounted over.
 	f.k.clear()
 
-	if got := f.handle(first); got.Outcome != guestsecrets.Mounted || strings.Contains(f.k.acts(), "mount,") {
+	mountsBefore := f.k.mountID
+
+	if got := f.handle(first); got.Outcome != guestsecrets.Mounted || f.k.acts() != "at,mount,mounted" ||
+		f.k.mountID != mountsBefore+1 {
 		t.Errorf("the same home pushed again = %+v, asked %s", got, f.k.acts())
 	}
 
@@ -336,12 +357,37 @@ func TestTheReceiverConfirmsOnlyADocumentItsOwnMountProved(t *testing.T) {
 		t.Errorf("another document while the pending one's home is mounted = %+v, want refused", got)
 	}
 
+	g.k.mountErr, g.k.mountLeaves = nil, false
+
 	if got := g.handle(first); got.Outcome != guestsecrets.Mounted {
 		t.Fatalf("the pending document pushed again = %+v", got)
 	}
 
 	if got, kept, err := g.held.confirmed(); err != nil || !kept || !bytes.Equal(got, first) {
 		t.Errorf("the pending document pushed again was not confirmed (%v, %v)", kept, err)
+	}
+
+	// CONFIRMED A, A UNMOUNTED, B MOUNTED BY A RECEIVER THAT STOPPED BEFORE CONFIRMING IT: B's
+	// mount is B's, settled before anything else, and a push of A again is refused, never
+	// answered mounted against B's home.
+	h := newReceiverFixture(t)
+	if got := h.handle(first); got.Outcome != guestsecrets.Mounted {
+		t.Fatal(got)
+	}
+
+	homeB, _ := nfsHome(t, "fs-fedcba9876543210f")
+	h.k.mountedHome = &homeB
+
+	if err := h.held.keep(second); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := h.handle(first); got.Outcome != guestsecrets.HomeRefused {
+		t.Errorf("the old document pushed while the pending one's home is mounted = %+v, want refused", got)
+	}
+
+	if got, _, err := h.held.confirmed(); err != nil || !bytes.Equal(got, second) {
+		t.Errorf("the pending document whose home is mounted was not the one confirmed (%v)", err)
 	}
 }
 
@@ -358,7 +404,13 @@ func TestTheReceiverMountsNothingBesideTheBarrier(t *testing.T) {
 		guestcheckout.PhaseWaking: false, guestcheckout.PhaseSuspended: true,
 	} {
 		f := newReceiverFixture(t)
-		if err := f.journal.Store(guestcheckout.Journal{Phase: phase, Attempt: attempt}); err != nil {
+
+		held := guestcheckout.Journal{Phase: phase, Attempt: attempt}
+		if phase == guestcheckout.PhaseWaking {
+			held.Release = guestcheckout.EndedWoken
+		}
+
+		if err := f.journal.Store(held); err != nil {
 			t.Fatal(err)
 		}
 
@@ -450,7 +502,7 @@ func confirm(t *testing.T, held heldHome, document []byte) {
 func TestTheBarriersHomeIsTheConfirmedDocuments(t *testing.T) {
 	t.Parallel()
 
-	ctx := context.Background()
+	ctx := t.Context()
 	home, document := nfsHome(t, "fs-0123456789abcdef0")
 
 	h, k := newTestBarrierHome(t)
@@ -494,7 +546,7 @@ func TestTheBarriersHomeIsTheConfirmedDocuments(t *testing.T) {
 
 	k.clear()
 
-	if err := h.Remount(ctx); err != nil || k.acts() != "at,mount,mounted" {
+	if err := h.Remount(ctx); err != nil || k.acts() != "mount,mounted" {
 		t.Errorf("a mount again = %v, asked %s", err, k.acts())
 	}
 
@@ -537,5 +589,130 @@ func TestTheBarriersHomeIsTheConfirmedDocuments(t *testing.T) {
 		return nil
 	}); err != nil || !ran {
 		t.Errorf("a wake's proof = %v, ran what follows it: %t", err, ran)
+	}
+}
+
+// A DOCUMENT LEFT PENDING IS SETTLED BY WHAT IS MOUNTED, before anything reads the home: a home
+// at the target is that document's (only the receiver mounts from one, and only where none
+// is), prepared again, proved and confirmed; no home there is nothing mounted from it, and it
+// is dropped. One whose home cannot be proved stays pending, and refuses.
+func TestAPendingHomeDocumentIsSettledByWhatIsMounted(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	home, document := nfsHome(t, "fs-0123456789abcdef0")
+
+	h, k := newTestBarrierHome(t)
+	if err := h.held.keep(document); err != nil {
+		t.Fatal(err)
+	}
+
+	k.mountedHome, k.mountID = &home, 41
+
+	state, err := h.Check(ctx)
+	if err != nil || !state.Mounted {
+		t.Fatalf("a pending document whose home is mounted: Check = %+v, %v", state, err)
+	}
+
+	if k.acts() != "at,mount,mounted,id,mounted" {
+		t.Errorf("a pending document whose home is mounted asked %s", k.acts())
+	}
+
+	if got, kept, err := h.held.confirmed(); err != nil || !kept || !bytes.Equal(got, document) {
+		t.Errorf("a pending document whose home is mounted was not confirmed (%v, %v)", kept, err)
+	}
+
+	// NO HOME THERE: dropped, and nothing confirmed is touched.
+	h2, k2 := newTestBarrierHome(t)
+	if err := h2.held.keep(document); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := h2.Unmounted(ctx); err != nil {
+		t.Errorf("a pending document with no home mounted: Unmounted = %v", err)
+	}
+
+	if _, pending, err := h2.held.pendingDocument(); err != nil || pending {
+		t.Errorf("a pending document with no home mounted was kept (%v, %v)", pending, err)
+	}
+
+	if strings.Contains(k2.acts(), "mount,") {
+		t.Errorf("a pending document with no home mounted asked %s", k2.acts())
+	}
+
+	// A HOME THAT CANNOT BE PROVED THE PENDING ONE'S: it stays pending, and refuses.
+	h3, k3 := newTestBarrierHome(t)
+	if err := h3.held.keep(document); err != nil {
+		t.Fatal(err)
+	}
+
+	k3.mountedHome, k3.mountedErr = &home, errors.New("another file system")
+
+	if err := h3.Mounted(ctx, true, func() error { return nil }); err == nil {
+		t.Error("a pending document whose home could not be proved passed a wake's proof")
+	}
+
+	if _, pending, err := h3.held.pendingDocument(); err != nil || !pending {
+		t.Errorf("a pending document whose home could not be proved was settled (%v, %v)", pending, err)
+	}
+}
+
+// A HOME LEFT IN ANOTHER MOUNT NAMESPACE IS A HOME MOUNTED: Unmounted asks the kernel's every
+// namespace, never the target alone.
+func TestAHomeLeftElsewhereIsNotUnmounted(t *testing.T) {
+	t.Parallel()
+
+	h, k := newTestBarrierHome(t)
+	k.leftElsewhere = true
+
+	if err := h.Unmounted(t.Context()); err == nil {
+		t.Error("a home left in another namespace was answered unmounted")
+	}
+
+	if !strings.Contains(k.acts(), "none-left") {
+		t.Errorf("Unmounted asked %s, never every namespace", k.acts())
+	}
+}
+
+// WHAT FOLLOWS A PROOF ITS ASKER GAVE UP ON NEVER RUNS: the proof returns late, and what it
+// would have committed is never committed.
+func TestAnAbandonedProofCommitsNothing(t *testing.T) {
+	t.Parallel()
+
+	home, document := nfsHome(t, "fs-0123456789abcdef0")
+
+	h, k := newTestBarrierHome(t)
+	confirm(t, h.held, document)
+
+	k.mountedHome, k.mountID = &home, 41
+	k.mountedWait = make(chan struct{})
+
+	short, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+
+	ran := make(chan struct{}, 1)
+
+	if err := h.Mounted(short, true, func() error {
+		ran <- struct{}{}
+
+		return nil
+	}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("a proof that outlived its bound = %v", err)
+	}
+
+	close(k.mountedWait)
+
+	// THE LOCK COMES BACK ONCE THE PROOF RETURNS: by then it has decided.
+	unlock, err := h.lock.take(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	unlock()
+
+	select {
+	case <-ran:
+		t.Error("what follows a proof its asker gave up on ran")
+	default:
 	}
 }

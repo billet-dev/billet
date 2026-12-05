@@ -106,15 +106,11 @@ func (h heldHome) keep(document []byte) error {
 	cerr := f.Close()
 
 	if err := errors.Join(werr, serr, cerr); err != nil {
-		_ = unix.Unlinkat(dir, staged, 0)
-
-		return fmt.Errorf("stage the home's document: %w", err)
+		return fmt.Errorf("stage the home's document: %w", errors.Join(err, unix.Unlinkat(dir, staged, 0)))
 	}
 
 	if err := unix.Renameat(dir, staged, dir, heldPending); err != nil {
-		_ = unix.Unlinkat(dir, staged, 0)
-
-		return fmt.Errorf("keep the home's document: %w", err)
+		return fmt.Errorf("keep the home's document: %w", errors.Join(err, unix.Unlinkat(dir, staged, 0)))
 	}
 
 	return unix.Fsync(dir)

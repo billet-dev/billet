@@ -248,9 +248,18 @@ func TestEveryMountNamespaceIsReadOnce(t *testing.T) {
 			}
 		}
 
-		for pidFd, nsName := range handles {
-			pid, fd, _ := strings.Cut(pidFd, "/")
-			if err := os.MkdirAll(filepath.Join(proc, pid, "fd"), 0o700); err != nil {
+		// A HANDLE IS KEYED "<tid>/<fd>", in that thread's own table of files: one made with a
+		// private table holds what its process's leader never opened.
+		for tidFd, nsName := range handles {
+			tid, fd, _ := strings.Cut(tidFd, "/")
+
+			i := slices.IndexFunc(threads, func(th thread) bool { return th.tid == tid })
+			if i < 0 {
+				t.Fatalf("a handle in thread %s, which the test does not make", tid)
+			}
+
+			fds := filepath.Join(proc, threads[i].pid, "task", tid, "fd")
+			if err := os.MkdirAll(fds, 0o700); err != nil {
 				t.Fatal(err)
 			}
 
@@ -259,7 +268,7 @@ func TestEveryMountNamespaceIsReadOnce(t *testing.T) {
 				to = "mnt:[" + strconv.FormatUint(n, 10) + "]"
 			}
 
-			if err := os.Symlink(to, filepath.Join(proc, pid, "fd", fd)); err != nil {
+			if err := os.Symlink(to, filepath.Join(fds, fd)); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -356,6 +365,13 @@ func TestEveryMountNamespaceIsReadOnce(t *testing.T) {
 		proc := build(t, []thread{{"1", "1", "a", "/", host}}, map[string]string{"1/5": "mnt:[4026532999]"})
 		if got, err := mountsEverywhere(proc, cephType); err == nil || !strings.Contains(err.Error(), "4026532999") {
 			t.Fatalf("a namespace held by a handle alone answered %v, %v", got, err)
+		}
+
+		// IN A THREAD'S OWN TABLE, which its leader's does not share.
+		proc = build(t, []thread{{"1", "1", "a", "/", host}, {"1", "2", "a", "/", host}},
+			map[string]string{"2/5": "mnt:[4026532997]"})
+		if got, err := mountsEverywhere(proc, cephType); err == nil || !strings.Contains(err.Error(), "4026532997") {
+			t.Fatalf("a namespace held by a thread's own handle alone answered %v, %v", got, err)
 		}
 
 		proc = build(t, []thread{{"1", "1", "a", "/",

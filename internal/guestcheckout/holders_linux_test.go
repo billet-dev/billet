@@ -7,13 +7,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"syscall"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -28,12 +31,29 @@ func TestAMappingsDeviceIsReadFromWhatTheKernelLists(t *testing.T) {
 		"7f00a000-7f00b000 rw-p 00000000 00:00 0 \n" +
 		"7f00c000-7f00d000 r--s 00000000 00:3a 77 /var/lib/billet/home/.claude/session.db\n")
 
-	if path, ok := mapsHold(maps, home); !ok || path != "/var/lib/billet/home/.claude/session.db" {
-		t.Errorf("a mapping of the home = %q, %t", path, ok)
+	ctx := t.Context()
+
+	if path, ok, err := mapsHold(ctx, bytes.NewReader(maps), home); err != nil || !ok ||
+		path != "/var/lib/billet/home/.claude/session.db" {
+		t.Errorf("a mapping of the home = %q, %t, %v", path, ok, err)
 	}
 
-	if _, ok := mapsHold(maps[:bytes.Index(maps, []byte("7f00c000"))], home); ok {
-		t.Error("mappings of another device and an anonymous one were taken for the home's")
+	if _, ok, err := mapsHold(ctx, bytes.NewReader(maps[:bytes.Index(maps, []byte("7f00c000"))]), home); ok ||
+		err != nil {
+		t.Errorf("mappings of another device and an anonymous one were taken for the home's (%v)", err)
+	}
+
+	// A MAPPINGS FILE NOT READ WHOLE IS COULD-NOT-TELL, never no mapping of the home.
+	cut := io.MultiReader(bytes.NewReader(maps[:40]), iotest.ErrReader(errors.New("the read was cut short")))
+	if _, ok, err := mapsHold(ctx, cut, home); ok || err == nil {
+		t.Errorf("mappings that could not be read whole = %t, %v", ok, err)
+	}
+
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+
+	if _, ok, err := mapsHold(cancelled, bytes.NewReader(maps), home); ok || !errors.Is(err, context.Canceled) {
+		t.Errorf("mappings read past their bound = %t, %v", ok, err)
 	}
 
 	if !sameDevice("103:0a", homeID{major: 0x103, minor: 0x0a}) || sameDevice("00:3b", home) {
@@ -45,7 +65,9 @@ func TestAMappingsDeviceIsReadFromWhatTheKernelLists(t *testing.T) {
 // namespace of the test's own that dies with the thread that made it, so nothing is mounted
 // in the host's: a tmpfs mounted as the home, a process whose working directory is on it
 // named with its account and command, ended through its pidfd once proved the same process,
-// and a directory that is no mount holding no one. Run on the shared Linux host.
+// never while it runs in a cgroup the barrier keeps, and never asked of another mount than
+// the one found; and a directory that is no mount holding no one. Run on the shared Linux
+// host.
 func TestAHolderOfARealMountIsNamedAndEnded(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("mounting a home needs root; run on the shared Linux host")
@@ -80,7 +102,7 @@ func holderRun(ctx context.Context, target string) error {
 		return fmt.Errorf("make the namespace's mounts private: %w", err)
 	}
 
-	if got, err := (HomeHolders{Target: target}).List(ctx); err != nil || len(got) != 0 {
+	if got, err := (HomeHolders{Target: target, Kept: []string{}}).List(ctx, 0); err != nil || len(got) != 0 {
 		return fmt.Errorf("a directory that is no mount = %v, %w; want no holders", got, err)
 	}
 
@@ -96,17 +118,32 @@ func holderRun(ctx context.Context, target string) error {
 		return err
 	}
 
-	exited := make(chan error, 1)
-	go func() { exited <- sleeper.Wait() }()
+	// CLOSED ONCE THE SLEEPER IS REAPED, so every check and the cleanup can each see it.
+	exited := make(chan struct{})
+	go func() {
+		_ = sleeper.Wait()
+
+		close(exited)
+	}()
 
 	defer func() {
 		_ = sleeper.Process.Kill()
 		<-exited
 	}()
 
-	h := HomeHolders{Target: target}
+	h := HomeHolders{Target: target, Kept: []string{}}
 
-	got, err := h.List(ctx)
+	id, err := h.identify()
+	if err != nil || !id.mounted {
+		return fmt.Errorf("the tmpfs was not found mounted: %w", err)
+	}
+
+	// ANOTHER MOUNT THAN THE ONE FOUND: refused, never that mount's holders.
+	if _, err := h.List(ctx, id.mntID+1); err == nil {
+		return errors.New("the holders of another mount than the one found were listed")
+	}
+
+	got, err := h.List(ctx, id.mntID)
 	if err != nil {
 		return err
 	}
@@ -125,7 +162,7 @@ func holderRun(ctx context.Context, target string) error {
 	impostor.start++
 
 	endCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
-	if err := h.End(endCtx, []Holder{impostor}); err == nil {
+	if err := h.End(endCtx, id.mntID, []Holder{impostor}); err == nil {
 		cancel()
 
 		return errors.New("End answered nothing holds the home while the real holder runs")
@@ -139,10 +176,44 @@ func holderRun(ctx context.Context, target string) error {
 	default:
 	}
 
+	// A HOLDER IN A CGROUP THE BARRIER KEEPS IS NEVER ENDED, and the end is refused.
+	own, err := os.ReadFile(fmt.Sprintf("/proc/%d/cgroup", sleeper.Process.Pid))
+	if err != nil {
+		return err
+	}
+
+	keeping := h
+	keeping.Kept = []string{strings.TrimPrefix(strings.TrimSpace(string(own)), "0::/")}
+
+	endCtx, cancel = context.WithTimeout(ctx, 500*time.Millisecond)
+	if err := keeping.End(endCtx, id.mntID, got[i:i+1]); err == nil {
+		cancel()
+
+		return errors.New("a holder in a kept cgroup was answered ended")
+	}
+
+	cancel()
+
+	select {
+	case <-exited:
+		return errors.New("a holder in a kept cgroup was signalled")
+	default:
+	}
+
+	if err := h.End(ctx, id.mntID+1, got[i:i+1]); err == nil {
+		return errors.New("a holder was ended as another mount's than the one found")
+	}
+
+	select {
+	case <-exited:
+		return errors.New("a holder asked of another mount was signalled")
+	default:
+	}
+
 	endCtx, cancel = context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
-	if err := h.End(endCtx, got[i:i+1]); err != nil {
+	if err := h.End(endCtx, id.mntID, got[i:i+1]); err != nil {
 		return fmt.Errorf("End: %w", err)
 	}
 
@@ -152,9 +223,7 @@ func holderRun(ctx context.Context, target string) error {
 		return errors.New("the holder was not ended")
 	}
 
-	exited <- nil
-
-	if left, err := h.List(ctx); err != nil || len(left) != 0 {
+	if left, err := h.List(ctx, id.mntID); err != nil || len(left) != 0 {
 		return fmt.Errorf("after End the home is held by %+v, %w", left, err)
 	}
 
