@@ -14,18 +14,24 @@ import (
 	"time"
 )
 
-// WHERE A POINT ON THE LIVE VIEW'S PICTURE LANDS ON THE PAGE, AT A PAGE SCALE (#1332).
+// A POINT ON THE LIVE VIEW'S PICTURE LANDS WHERE THE VIEWER MAPS IT (#1332).
 //
 // The viewer maps a point on a frame's picture onto the page by the frame's width and height
 // alone (sdk/live-view/viewer/core.js toPage), and the engine sends Input.dispatchMouseEvent
 // and Input.dispatchTouchEvent at what it is given. Chrome's screencast also says the page's
-// scale, its top offset and its scroll offsets. This measures, on a real Chrome under the
+// scale, its top offset and its scroll offsets, which toPage leaves out. Measured on Chrome 158
+// on 2026-12-05: under the engine's phone emulation the page's scale stays 1, a page with no
+// viewport meta laid out at the device's width too, and a click and a touch at toPage's point
+// land on the target, scrolled or not, while adding the frame's scroll offsets lands them off it,
+// since the input's coordinates are the visual viewport's, as the picture is. This holds it, on a
+// real Chrome under the
 // engine, a page with a red square at a known place, on a phone: under each viewport (a page
 // that fits the phone, scrolled; a page with no viewport meta, which the phone lays out wide
 // and shows zoomed out, at its top and scrolled), it reads a frame of the page as it stands
 // (its meta's scale and scroll the page's own), finds the square in the frame's picture, and
 // sends a click and a touch through the engine's input port at the point toPage gives and at
-// each candidate mapping. It logs what each landed on and where the page saw it.
+// the scroll-adding mapping, and asserts toPage's lands on the target and the other does not
+// wherever the page is scrolled.
 // (Emulation.setPageScaleFactor and Input.synthesizePinchGesture changed no frame's scale on
 // Chrome 158 here, measured 2026-12-05.)
 func TestRealChromeMapsAPointOnThePictureOntoThePage(t *testing.T) {
@@ -76,21 +82,25 @@ func TestRealChromeMapsAPointOnThePictureOntoThePage(t *testing.T) {
 
 			fx, fy := centre[0]/size[0], centre[1]/size[1]
 
-			candidates := map[string][2]float64{
-				"toPage (width, height)": {fx * meta.Width, fy * meta.Height},
-				"divided by page_scale":  {fx * meta.Width / meta.PageScale, fy * meta.Height / meta.PageScale},
-				"divided by page_scale, plus scroll": {meta.ScrollX + fx*meta.Width/meta.PageScale,
-					meta.ScrollY + fy*meta.Height/meta.PageScale},
-				"divided by page_scale, plus the visual offset": {vv["offsetLeft"] + fx*meta.Width/meta.PageScale,
-					vv["offsetTop"] + fy*meta.Height/meta.PageScale},
-				"offset_top taken off": {fx * meta.Width, fy*meta.Height - meta.OffsetTop},
+			if meta.PageScale != 1 {
+				t.Logf("the page's scale is %v: toPage's mapping is held here only at scale 1", meta.PageScale)
 			}
 
-			for name, at := range candidates {
-				for _, kind := range []string{"mouse", "touch"} {
-					hit, seen := tapAt(t, r, session, input, meta, kind, at)
-					t.Logf("%s by %s at (%.1f, %.1f): landed on %q, the page saw (%.1f, %.1f)", kind, name, at[0], at[1],
-						hit, seen[0], seen[1])
+			toPage := [2]float64{fx * meta.Width, fy * meta.Height}
+			withScroll := [2]float64{meta.ScrollX + toPage[0], meta.ScrollY + toPage[1]}
+
+			for _, kind := range []string{"mouse", "touch"} {
+				if hit, seen := tapAt(t, r, session, input, meta, kind, toPage); hit != "t" {
+					t.Errorf("a %s at toPage's (%.1f, %.1f) landed on %q, the page seeing (%.1f, %.1f), want the target",
+						kind, toPage[0], toPage[1], hit, seen[0], seen[1])
+				}
+
+				// THE CONTROL: adding the frame's scroll lands it off the target once the page is scrolled.
+				if meta.ScrollY > 0 {
+					if hit, _ := tapAt(t, r, session, input, meta, kind, withScroll); hit == "t" {
+						t.Errorf("a %s with the frame's scroll added also landed on the target: the scroll did not move it",
+							kind)
+					}
 				}
 			}
 		})

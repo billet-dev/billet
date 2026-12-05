@@ -95,7 +95,11 @@ export function decodeScreen(payload) {
 
 // toPage is where a point on the screen, in client pixels, falls on the page the frame
 // shows, in the page's CSS pixels, given where the picture is drawn (rect, as
-// getBoundingClientRect answers it, after any zoom); null outside it.
+// getBoundingClientRect answers it, after any zoom); null outside it. BY THE FRAME'S WIDTH
+// AND HEIGHT ALONE: the input's coordinates are the visual viewport's, as the picture is, so
+// the frame's scroll offsets are not added (measured on Chrome 158 under the engine's phone
+// emulation, 2026-12-05, internal/guestbrowser TestRealChromeMapsAPointOnThePictureOntoThePage,
+// where the page's scale stayed 1 however it was asked to change).
 // With clamp, a point outside the picture is taken to its nearest edge, as a press's
 // release dragged off the picture is.
 export function toPage(meta, rect, clientX, clientY, clamp = false) {
