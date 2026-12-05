@@ -56,6 +56,9 @@ var (
 	ErrStreamNotRunning  = errors.New("nodeplane: the workspace could not be proved running yet")
 	ErrStreamUnknownKind = errors.New("nodeplane: the node does not know that kind of stream")
 	ErrStreamBusy        = errors.New("nodeplane: the node holds as many relay streams as it may")
+	// ErrStreamGoldenTooOld is a workspace whose golden's guest cannot do what the stream asks
+	// (a publish, #1321): its golden must be built again.
+	ErrStreamGoldenTooOld = errors.New("nodeplane: the workspace's golden cannot do what the stream asks")
 	// ErrStreamUnavailable is could-not-tell: a node that could not reach the guest or
 	// could not tell, a refusal whose code this plane does not know, and a channel whose
 	// certificate could not be checked.
@@ -71,6 +74,7 @@ var refusalSentinels = map[string]error{
 	nodeapi.StreamNotRunning:   ErrStreamNotRunning,
 	nodeapi.StreamUnknownKind:  ErrStreamUnknownKind,
 	nodeapi.StreamUnavailable:  ErrStreamUnavailable,
+	nodeapi.StreamGoldenTooOld: ErrStreamGoldenTooOld,
 	mux.RefuseBusy:             ErrStreamBusy,
 }
 

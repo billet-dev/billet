@@ -12,13 +12,15 @@ import (
 
 // BranchState is what GitHub says of a branch of a repository (#1321): whether the
 // repository holds it and the commit it points at, and the newest pull request whose head it
-// is in that same repository, PRNumber zero for none, and whether that one is open.
+// is in that same repository, PRNumber zero for none, and whether that one is open; and the
+// repository's default branch, as its read says.
 type BranchState struct {
-	Pushed   bool
-	Head     string
-	PRNumber int
-	PRURL    string
-	PROpen   bool
+	Pushed        bool
+	Head          string
+	PRNumber      int
+	PRURL         string
+	PROpen        bool
+	DefaultBranch string
 }
 
 // BranchState reads, through the workspaces App's installation, whether repository (by its
@@ -39,7 +41,8 @@ func (w WorkspaceTokens) BranchState(ctx context.Context, repository string, rep
 
 	// THE REPOSITORY BY ITS ID FIRST, which must still be the one named: a 404 below is then
 	// the branch's, never a repository the App no longer reaches.
-	if _, err := w.readRepository(ctx, fmt.Sprintf("%s/repositories/%d", w.base, repositoryID), repository); err != nil {
+	repo, err := w.readRepository(ctx, fmt.Sprintf("%s/repositories/%d", w.base, repositoryID), repository)
+	if err != nil {
 		return BranchState{}, err
 	}
 
@@ -49,7 +52,7 @@ func (w WorkspaceTokens) BranchState(ctx context.Context, repository string, rep
 		return BranchState{}, err
 	}
 
-	var out BranchState
+	out := BranchState{DefaultBranch: repo.DefaultBranch}
 
 	switch status {
 	case http.StatusOK:

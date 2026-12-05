@@ -97,10 +97,28 @@ func (branches) Branch(context.Context, workspace.Workspace) (string, bool) {
 	return "billet/fix-flaky", true
 }
 
+// pulls answers every branch pushed with pull request 42 open, so a finished run's publish
+// records it found and opens nothing; publish_test.go scripts the rest.
 type pulls struct{}
 
 func (pulls) Find(context.Context, string, int64, string) PullRequest {
-	return PullRequest{Pushed: schedule.Pushed, Number: 42, URL: "https://github.com/acme/test/pull/42"}
+	return PullRequest{Pushed: schedule.Pushed, Head: fakeHead, Number: 42, URL: "https://github.com/acme/test/pull/42",
+		Open: true, DefaultBranch: "main"}
+}
+
+func (pulls) Open(context.Context, OpenAsk) Opened { return Opened{} }
+
+// fakeHead is the commit the fakes' branch points at.
+const fakeHead = "0123456789abcdef0123456789abcdef01234567"
+
+// publishes answers nothing: a harness whose pull request is found open never asks it.
+type publishes struct{}
+
+func (publishes) Head(context.Context, workspace.Workspace, string) PublishAnswer {
+	return PublishAnswer{}
+}
+func (publishes) Push(context.Context, workspace.Workspace, string) PublishAnswer {
+	return PublishAnswer{}
 }
 
 // clock is the controller's and the ledger's time, moved by a test.
@@ -196,7 +214,7 @@ func newHarnessSealed(t *testing.T, end schedule.EndPolicy, keepHours int, seale
 	h.s = s
 
 	h.c, err = New(Deps{Alloc: a, Proofs: req, Removals: req, Agents: h.agents, Branches: branches{},
-		PullRequests: pulls{}, Homes: true, Settings: config.ScheduleSettings{Timezone: "UTC", MaxPerOwner: 10,
+		PullRequests: pulls{}, Publishes: publishes{}, Homes: true, Settings: config.ScheduleSettings{Timezone: "UTC", MaxPerOwner: 10,
 			ConcurrentRuns: 2, RunsPerDay: 24, Grace: 15 * time.Minute}}, WithClock(clk.now))
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -897,7 +915,7 @@ func TestADueSuspendIsCarriedByTheNextPass(t *testing.T) {
 	}
 
 	successor, err := New(Deps{Alloc: h.a, Proofs: h.req, Removals: h.req, Agents: h.agents, Branches: branches{},
-		PullRequests: pulls{}, Homes: true, Settings: h.c.settings}, WithClock(h.clock.now))
+		PullRequests: pulls{}, Publishes: publishes{}, Homes: true, Settings: h.c.settings}, WithClock(h.clock.now))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1653,7 +1671,7 @@ func TestARunsRecordSaysItsAgentWasStartedAgain(t *testing.T) {
 		// ledger, its memory empty, and never counts a start the first counted.
 		if i == 3 {
 			c, err := New(Deps{Alloc: h.a, Proofs: h.req, Removals: h.req, Agents: h.agents, Branches: branches{},
-				PullRequests: pulls{}, Homes: true, Settings: config.ScheduleSettings{Timezone: "UTC",
+				PullRequests: pulls{}, Publishes: publishes{}, Homes: true, Settings: config.ScheduleSettings{Timezone: "UTC",
 					MaxPerOwner: 10, ConcurrentRuns: 2, RunsPerDay: 24, Grace: 15 * time.Minute}},
 				WithClock(h.clock.now))
 			if err != nil {
