@@ -381,7 +381,7 @@ func TestTheAuditIsForgottenButWhatStandsOnIt(t *testing.T) {
 	}
 
 	want := map[string]int{
-		application.EventCreated + "  " + mustDetail(t, a, app.ID, application.EventCreated):   1,
+		application.EventCreated + "  " + mustDetail(t, a, app.ID, application.EventCreated):         1,
 		application.EventKeyCreated + " key:" + standing.ID + " " + mustKeyDetail(t, a, standing.ID): 1,
 		application.EventQuotasChanged + "  contexts 3, concurrent sessions " +
 			strconv.Itoa(appQuotas.ConcurrentSessions) + ", sessions per minute " +
