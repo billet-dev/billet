@@ -75,21 +75,27 @@ const (
 	// RequestResumeAgent starts the coding agent again, on the conversation it ran, after a
 	// removal settled it and was refused. It is answered Restarted, or Unsettled.
 	RequestResumeAgent = "resume-agent"
-	// RequestSuspend prepares the guest for its suspension's capture (#514, ADR-017): the
-	// coding agent ends, every application is frozen behind the barrier, the home and the
-	// checkout are synced and the home is unmounted. It is answered Suspended, or Unsettled
-	// with what was done of it undone but the agent's end and the home's unmount, which the
-	// node's wake puts back.
+	// RequestSuspend, followed by its attempt (the generation it captures) and, when its
+	// owner asked, RequestEndHolders, prepares the guest for its suspension's capture (#514,
+	// ADR-017), behind the barrier (barrier.go): the coding agent ends, every application is
+	// frozen, the processes that hold the owner's home are named or ended, the home and the
+	// checkout are synced and the home is unmounted. It is answered Suspended, or Unsettled:
+	// before the unmount with everything it did undone, from the unmount on with the
+	// applications still held until an unsuspend mounts the home again.
 	RequestSuspend = "suspend"
-	// RequestWake, followed by the node's time in Unix nanoseconds, releases a restored
-	// suspension once the node has pushed it its new compute's home: the clock is set to the
-	// node's when it is off, the agent starts, and the applications are thawed last. It is
-	// answered Woken, or Unsettled with the applications still held.
+	// RequestEndHolders follows a suspend's attempt when its owner asked for the processes
+	// that hold the home to be ended rather than named (#514).
+	RequestEndHolders = "end-holders"
+	// RequestWake, followed by its attempt and the node's time in Unix nanoseconds, releases
+	// a restored suspension once the node has pushed it its new compute's home: the home
+	// proved mounted, the clock set to the node's when it is off, the agent started, and the
+	// applications thawed last. It is answered Woken, or Unsettled with the applications
+	// still held.
 	RequestWake = "wake"
-	// RequestUnsuspend, followed by the node's time as a wake's is, releases a guest whose
-	// suspend was aborted and whose VM never stopped: its owner's home is mounted again
-	// from the document its receiver mounted it from, since its compute and its key are
-	// the same ones, and then it is released as a wake is. It is answered Woken, or
+	// RequestUnsuspend, followed by its attempt and the node's time as a wake's is, releases
+	// a guest whose suspend was aborted and whose VM never stopped: its owner's home is
+	// mounted again from the document its receiver last confirmed, since its compute and its
+	// key are the same ones, and then it is released as a wake is. It is answered Woken, or
 	// Unsettled with the applications still held.
 	RequestUnsuspend = "unsuspend"
 )
@@ -161,13 +167,21 @@ const (
 	WhySync = "sync"
 	// WhyNoAgent is a service given no agent to settle.
 	WhyNoAgent = "no_agent"
-	// WhyApps is a suspend whose applications could not all be proved frozen, or a wake
-	// whose could not be thawed.
+	// WhyApps is a suspend whose applications could not all be proved frozen, a unit outside
+	// what the barrier keeps running found running, or a wake whose could not be thawed.
 	WhyApps = "apps"
-	// WhyHome is a suspend whose home could not be unmounted: something still holds it.
+	// WhyHome is a suspend whose home could not be proved the one its kept document names,
+	// or could not be unmounted, or a wake or an unsuspend whose home is not mounted.
 	WhyHome = "home"
+	// WhyHolders is a suspend refused because processes hold the owner's home, which it
+	// names, or whose holders could not all be ended.
+	WhyHolders = "holders"
 	// WhyClock is a wake whose clock could not be set to the node's.
 	WhyClock = "clock"
+	// WhyBarrier is a request the barrier refuses while it holds the guest, or whose journal
+	// could not be read: a settle, a sync or a resume-agent mid-suspension, or a suspend,
+	// wake or unsuspend of another attempt than the one it holds.
+	WhyBarrier = "barrier"
 )
 
 var whys = map[string]bool{
@@ -176,7 +190,7 @@ var whys = map[string]bool{
 }
 
 var unsettledWhys = map[string]bool{WhyAgent: true, WhySync: true, WhyNoAgent: true, WhyApps: true, WhyHome: true,
-	WhyClock: true}
+	WhyHolders: true, WhyClock: true, WhyBarrier: true, WhyBusy: true}
 
 // The bounds, sized from what was measured on 2026-12-01 on the shared Linux host
 // (git 2.43.0, a loop-mounted ext4 as the checkout, its owner not root): a frozen
@@ -208,8 +222,11 @@ const (
 	// maxAnswer bounds an answer's line: every name at its longest with JSON's escapes
 	// around it, well past what MaxNamed and MaxName allow.
 	maxAnswer = 64 << 10
-	// maxRequest bounds a request's line: a wake's and its node's time the longest.
-	maxRequest = 40
+	// maxRequest bounds a request's line: an unsuspend's, its attempt and its node's time the
+	// longest.
+	maxRequest = 80
+	// MaxHolders is the most holders of the home an answer names, the rest counted.
+	MaxHolders = 8
 )
 
 // Report is what the guest's checkout holds that is nowhere else, as the guest says.
@@ -229,7 +246,42 @@ type Report struct {
 	// or none (#1037): what a conversation its agent held is resumed on by default. A
 	// reader older than it refuses the member, which leaves a removal could-not-tell.
 	Branch string `json:"branch,omitempty"`
+	// Holders are the processes that hold the owner's home (#514): those a suspend refused
+	// for, or those it ended at its owner's asking, and HoldersMore how many more there
+	// were. Only a suspend's answer names any, and every one is the guest's word.
+	Holders     []Holder `json:"holders,omitempty"`
+	HoldersMore int      `json:"holders_more,omitempty"`
 }
+
+// Holder is a process that holds the owner's home, as the guest names it: its pid, the
+// account it runs as, its command's name and the path through which it holds the home
+// (its working directory, or a file it has open or mapped), each a Name. The guest's word,
+// shown labelled so, and never put in an error.
+type Holder struct {
+	PID     int    `json:"pid"`
+	User    string `json:"user"`
+	Command string `json:"command"`
+	Path    string `json:"path"`
+}
+
+// check refuses a holder this package would not write.
+func (h Holder) check() error {
+	if h.PID <= 0 || h.PID > maxPID {
+		return fmt.Errorf("%w: a holder whose pid is not one", ErrMalformed)
+	}
+
+	for _, field := range []string{h.User, h.Command, h.Path} {
+		if field == "" || len(field) > MaxName || !printable(field) {
+			return fmt.Errorf("%w: a holder with a name that is empty, longer than %d bytes or not printable",
+				ErrMalformed, MaxName)
+		}
+	}
+
+	return nil
+}
+
+// maxPID is the most a Linux pid can be (PID_MAX_LIMIT on 64-bit).
+const maxPID = 1 << 22
 
 // ErrMalformed is an answer that is not a report this package writes.
 var ErrMalformed = errors.New("guestcheckout: the guest's answer is not a report")
@@ -241,12 +293,29 @@ var ErrMalformed = errors.New("guestcheckout: the guest's answer is not a report
 func (r Report) Check() error {
 	// EACH COUNT JUDGED ON ITS OWN, so no sum of a guest's numbers can wrap to nothing.
 	named := len(r.Uncommitted) > 0 || len(r.Unpushed) > 0 || r.UncommittedMore > 0 || r.UnpushedMore > 0
+	holders := len(r.Holders) > 0 || r.HoldersMore > 0
 
 	switch {
 	case r.UncommittedMore < 0 || r.UnpushedMore < 0 || r.UncommittedMore > MaxCount || r.UnpushedMore > MaxCount:
 		return fmt.Errorf("%w: a count below zero or past %d", ErrMalformed, MaxCount)
 	case len(r.Uncommitted) > MaxNamed || len(r.Unpushed) > MaxNamed:
 		return fmt.Errorf("%w: more than %d names of a kind", ErrMalformed, MaxNamed)
+	case r.HoldersMore < 0 || r.HoldersMore > MaxCount || len(r.Holders) > MaxHolders:
+		return fmt.Errorf("%w: more than %d holders named, or a count of them below zero or past %d", ErrMalformed,
+			MaxHolders, MaxCount)
+	case r.HoldersMore > 0 && len(r.Holders) < MaxHolders:
+		return fmt.Errorf("%w: holders counted beyond fewer than %d named", ErrMalformed, MaxHolders)
+	}
+
+	for _, h := range r.Holders {
+		if err := h.check(); err != nil {
+			return err
+		}
+	}
+
+	// HOLDERS ONLY IN A SUSPEND'S ANSWER: those it ended, or those it refused for.
+	if holders && r.State != Suspended && (r.State != Unsettled || r.Why != WhyHolders) {
+		return fmt.Errorf("%w: holders named in an answer that is not a suspend's", ErrMalformed)
 	}
 
 	for _, names := range [][]string{r.Uncommitted, r.Unpushed} {
@@ -359,7 +428,7 @@ func Encode(r Report) ([]byte, error) {
 // reportMembers are a report's members, as its JSON names them.
 var reportMembers = map[string]bool{
 	"state": true, "uncommitted": true, "uncommitted_more": true, "unpushed": true, "unpushed_more": true,
-	"why": true, "branch": true,
+	"why": true, "branch": true, "holders": true, "holders_more": true,
 }
 
 // ReadReport reads one answer from r: one line of at most maxAnswer bytes, one JSON
@@ -466,6 +535,50 @@ func Ask(stream io.ReadWriter, request string) (Report, error) {
 
 	if _, err := io.WriteString(stream, request+"\n"); err != nil {
 		return Report{}, fmt.Errorf("guestcheckout: write %q: %w", request, err)
+	}
+
+	return readReport(unbuffered{stream})
+}
+
+// Suspend asks the guest on stream to prepare for attempt's capture (RequestSuspend),
+// ending the holders of its owner's home rather than refusing for them when endHolders, and
+// reads its answer. The caller bounds the time: a suspend takes at most SuspendBound.
+func Suspend(stream io.ReadWriter, attempt string, endHolders bool) (Report, error) {
+	line := RequestSuspend + " " + attempt
+	if endHolders {
+		line += " " + RequestEndHolders
+	}
+
+	return askBarrier(stream, line, attempt)
+}
+
+// Wake asks the guest on stream to release attempt's restored suspension at the node's time
+// at (RequestWake), and reads its answer. The caller bounds the time: a wake takes at most
+// WakeBound.
+func Wake(stream io.ReadWriter, attempt string, at time.Time) (Report, error) {
+	return askBarrier(stream, RequestWake+" "+attempt+" "+strconv.FormatInt(at.UnixNano(), 10), attempt)
+}
+
+// Unsuspend asks the guest on stream to release attempt's aborted suspend at the node's time
+// at (RequestUnsuspend), mounting its home again first, and reads its answer. The caller
+// bounds the time: an unsuspend takes at most WakeBound.
+func Unsuspend(stream io.ReadWriter, attempt string, at time.Time) (Report, error) {
+	return askBarrier(stream, RequestUnsuspend+" "+attempt+" "+strconv.FormatInt(at.UnixNano(), 10), attempt)
+}
+
+// askBarrier writes one barrier request, refused here unless it is one the guest reads, and
+// reads its answer.
+func askBarrier(stream io.ReadWriter, line, attempt string) (Report, error) {
+	if !isAttempt(attempt) {
+		return Report{}, fmt.Errorf("guestcheckout: %q is not an attempt", attempt)
+	}
+
+	if _, ok := parseBarrierRequest(line); !ok {
+		return Report{}, errors.New("guestcheckout: a barrier request this guest would not read")
+	}
+
+	if _, err := io.WriteString(stream, line+"\n"); err != nil {
+		return Report{}, fmt.Errorf("guestcheckout: write a barrier request: %w", err)
 	}
 
 	return readReport(unbuffered{stream})
@@ -629,9 +742,11 @@ type Server struct {
 	// Agent is what a settle, a sync and a resume-agent act on; nil answers each
 	// Unsettled.
 	Agent Agent
-	// Workloads is what a suspend and a wake freeze, thaw, unmount and set the clock
-	// through; nil answers each Unsettled.
-	Workloads Workloads
+	// Barrier is a suspension's barrier (#514): what a suspend, a wake and an unsuspend act
+	// on, and what a settle, a sync and a resume-agent are refused by while it holds the
+	// guest. Nil answers a suspend, a wake and an unsuspend Unsettled, and refuses nothing
+	// else.
+	Barrier *Barrier
 	// FreezeBound and GitBound default to the package's.
 	FreezeBound time.Duration
 	GitBound    time.Duration
@@ -639,13 +754,12 @@ type Server struct {
 	Thawed func()
 	// Log, when set, is told what the service cannot say to its asker.
 	Log *slog.Logger
-	// Clock is the guest's clock a wake reads; nil is the system's.
-	Clock func() time.Time
 
 	freezing sync.Mutex
-	// barrier is held by one suspend, wake or unsuspend at a time, from its first step to its
-	// answer: a wake asked while a suspend that outlived its caller still runs waits for it,
-	// rather than release what it is still holding.
+	// barrier is held by one suspend, wake, unsuspend, settle, sync or resume-agent at a
+	// time, from its first step to its answer, and TRIED, never waited for: a request that
+	// finds it held is refused busy at once, never queued behind a step that may outlive its
+	// asker.
 	barrier sync.Mutex
 }
 
@@ -702,32 +816,82 @@ func (s *Server) Answer(ctx context.Context, stream io.ReadWriter) error {
 	case RequestHold:
 		return s.hold(stream, r, d, freezeBound)
 	case RequestSettle:
-		return s.write(stream, d, s.settle(ctx))
+		return s.write(stream, d, s.outsideBarrier(func() Report { return s.settle(ctx) }))
 	case RequestSync:
-		return s.write(stream, d, s.sync(ctx))
+		return s.write(stream, d, s.outsideBarrier(func() Report { return s.sync(ctx) }))
 	case RequestResumeAgent:
-		return s.write(stream, d, s.resumeAgent(ctx))
+		return s.write(stream, d, s.outsideBarrier(func() Report { return s.resumeAgent(ctx) }))
+	}
+
+	// A SUSPEND, A WAKE AND AN UNSUSPEND CARRY THEIR ATTEMPT, and nothing else but a
+	// suspend's end-holders or a wake's time: anything else is none of them.
+	req, ok := parseBarrierRequest(string(line))
+	if !ok {
+		return s.write(stream, d, unread(WhyRequest))
+	}
+
+	return s.write(stream, d, s.barrierAnswer(ctx, req))
+}
+
+// barrierRequest is one suspend, wake or unsuspend, as its line says it.
+type barrierRequest struct {
+	kind       string
+	attempt    string
+	endHolders bool
+	at         time.Time
+}
+
+// parseBarrierRequest reads line as a suspend, a wake or an unsuspend: its word, an
+// attempt of 32 lowercase hex characters, and a suspend's optional RequestEndHolders or a
+// wake's or unsuspend's node time in Unix nanoseconds, written as FormatInt writes it.
+func parseBarrierRequest(line string) (barrierRequest, bool) {
+	fields := strings.Split(line, " ")
+	if len(fields) < 2 || !isAttempt(fields[1]) {
+		return barrierRequest{}, false
+	}
+
+	req := barrierRequest{kind: fields[0], attempt: fields[1]}
+
+	switch req.kind {
 	case RequestSuspend:
-		return s.write(stream, d, s.suspend(ctx))
-	}
-
-	// A WAKE AND AN UNSUSPEND CARRY THE NODE'S TIME, and nothing else: anything after it is
-	// neither.
-	for _, request := range []string{RequestWake, RequestUnsuspend} {
-		at, ok := strings.CutPrefix(string(line), request+" ")
-		if !ok {
-			continue
+		switch {
+		case len(fields) == 2:
+		case len(fields) == 3 && fields[2] == RequestEndHolders:
+			req.endHolders = true
+		default:
+			return barrierRequest{}, false
+		}
+	case RequestWake, RequestUnsuspend:
+		if len(fields) != 3 {
+			return barrierRequest{}, false
 		}
 
-		nanos, err := strconv.ParseInt(at, 10, 64)
-		if err != nil || nanos <= 0 || strconv.FormatInt(nanos, 10) != at {
-			return s.write(stream, d, unread(WhyRequest))
+		nanos, err := strconv.ParseInt(fields[2], 10, 64)
+		if err != nil || nanos <= 0 || strconv.FormatInt(nanos, 10) != fields[2] {
+			return barrierRequest{}, false
 		}
 
-		return s.write(stream, d, s.wake(ctx, time.Unix(0, nanos), request == RequestUnsuspend))
+		req.at = time.Unix(0, nanos)
+	default:
+		return barrierRequest{}, false
 	}
 
-	return s.write(stream, d, unread(WhyRequest))
+	return req, true
+}
+
+// isAttempt says s is an attempt's id: 32 lowercase hex characters, a generation's.
+func isAttempt(s string) bool {
+	if len(s) != 32 {
+		return false
+	}
+
+	for _, r := range s {
+		if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
+			return false
+		}
+	}
+
+	return true
 }
 
 // freeze answers a freeze, and holds it until the connection ends or its bound passes.

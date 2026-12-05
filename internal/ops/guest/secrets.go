@@ -15,6 +15,7 @@ import (
 	"github.com/junioryono/billet/internal/agentauth"
 	"github.com/junioryono/billet/internal/agentguest"
 	"github.com/junioryono/billet/internal/cli"
+	"github.com/junioryono/billet/internal/guestcheckout"
 	"github.com/junioryono/billet/internal/guestsecrets"
 )
 
@@ -109,7 +110,9 @@ func secretsServe(ctx context.Context, env cli.Env, args []string) error {
 // (#1191).
 func receiverHandlers(store *guestsecrets.Store, log *slog.Logger) guestsecrets.Handlers {
 	return guestsecrets.Handlers{Set: store.Apply,
-		Home:  mountHome(agentguest.HomeOwner{UID: store.UID, GID: store.GID}, heldHome{dir: defaultHeldHome}, log),
+		Home: mountHome(agentguest.HomeOwner{UID: store.UID, GID: store.GID}, heldHome{dir: defaultHeldHome},
+			guestcheckout.FileJournal{Dir: guestcheckout.DefaultBarrierDir}, homeLock{dir: guestcheckout.DefaultBarrierDir},
+			guestKernel, log),
 		Token: holdToken(store.HoldToken)}
 }
 

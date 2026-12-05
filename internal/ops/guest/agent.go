@@ -61,14 +61,29 @@ var (
 	conversationRe = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 )
 
+// homeMountBound is how long the receiver waits for the home's lock, and gives its mount.
+const homeMountBound = 30 * time.Second
+
 // mountHome is the receiver's handler of a home (#513): the document parsed strictly,
 // the home mounted at agentauth.HomeMount with the agents' directories in it, given to
-// owner, and the document kept in held, from which an aborted suspend mounts it again
-// (#514). KEPT BEFORE IT IS MOUNTED, so a home this guest mounted always has its document,
-// whatever stops the receiver between the two; a home whose document could not be kept is
-// refused before anything is mounted, since a suspend would unmount what nothing could
-// mount back. Its answers are the guest's own word; nothing of the document is logged.
-func mountHome(owner agentguest.HomeOwner, held heldHome, log *slog.Logger) func([]byte) guestsecrets.HomeAnswer {
+// owner.
+//
+// AND KEPT FOR A SUSPENSION'S BARRIER (#514), which mounts it again from it after an
+// aborted suspend:
+//   - refused while the barrier holds the guest in any phase but suspended (the push before
+//     a wake), or its journal cannot be read, so no mount runs beside the barrier's own;
+//   - under the home's lock, which the barrier's unmount and mount again also take, so one
+//     owner mutates the home at a time across both services;
+//   - its document kept as pending before it is mounted, and made the confirmed one only
+//     once its mount is proved that home, so the last confirmed one stays until a
+//     replacement is verified.
+//
+// Its answers are the guest's own word; nothing of the document is logged.
+func mountHome(owner agentguest.HomeOwner, held heldHome, barrier guestcheckout.JournalStore, lock homeLock,
+	kernel homeKernel, log *slog.Logger,
+) func([]byte) guestsecrets.HomeAnswer {
+	refused := guestsecrets.HomeAnswer{Outcome: guestsecrets.HomeRefused, Reason: guestsecrets.HomeReasonMount}
+
 	return func(document []byte) guestsecrets.HomeAnswer {
 		home, err := agentauth.ParseGuestHome(document)
 		if err != nil {
@@ -77,16 +92,37 @@ func mountHome(owner agentguest.HomeOwner, held heldHome, log *slog.Logger) func
 			return guestsecrets.HomeAnswer{Outcome: guestsecrets.HomeRefused, Reason: guestsecrets.HomeReasonRules}
 		}
 
-		if err := held.hold(document); err != nil {
-			log.Warn("the owner's home's document could not be kept for a suspend, so it is not mounted", "error", err)
+		ctx, cancel := context.WithTimeout(context.Background(), homeMountBound)
+		defer cancel()
 
-			return guestsecrets.HomeAnswer{Outcome: guestsecrets.HomeRefused, Reason: guestsecrets.HomeReasonMount}
-		}
+		err = lock.homeOp(ctx, func() error {
+			j, err := barrier.Load()
+			if err != nil {
+				return fmt.Errorf("the barrier's journal could not be read: %w", err)
+			}
 
-		if err := agentguest.MountHome(home, agentauth.HomeMount, owner); err != nil {
-			log.Warn("the owner's home could not be mounted", "home", home, "error", err)
+			if j.Phase != guestcheckout.PhaseIdle && j.Phase != guestcheckout.PhaseSuspended {
+				return fmt.Errorf("a suspension's barrier holds this guest (%s)", j.Phase)
+			}
 
-			return guestsecrets.HomeAnswer{Outcome: guestsecrets.HomeRefused, Reason: guestsecrets.HomeReasonMount}
+			if err := held.keep(document); err != nil {
+				return fmt.Errorf("its document could not be kept for a suspend: %w", err)
+			}
+
+			if err := kernel.mount(home, agentauth.HomeMount, owner); err != nil {
+				return err
+			}
+
+			if err := kernel.mounted(home, agentauth.HomeMount); err != nil {
+				return fmt.Errorf("what is mounted is not the home pushed: %w", err)
+			}
+
+			return held.confirm()
+		})
+		if err != nil {
+			log.Warn("the owner's home was not mounted", "home", home, "error", err)
+
+			return refused
 		}
 
 		log.Info("mounted the owner's home", "home", home, "at", agentauth.HomeMount)

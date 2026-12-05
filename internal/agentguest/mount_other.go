@@ -30,3 +30,12 @@ const (
 	cephType = "ceph"
 	nfsType  = "nfs4"
 )
+
+// ErrNoHome is a target at which no home of either kind is mounted.
+var ErrNoHome = errors.New("agentguest: no home is mounted there")
+
+// MountedHome refuses for the same reason.
+func MountedHome(agentauth.GuestHome, string) error { return errNotLinux }
+
+// HomeAt refuses for the same reason.
+func HomeAt(string) error { return errNotLinux }

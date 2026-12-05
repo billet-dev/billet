@@ -1,86 +1,161 @@
 package guest
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
-	"path/filepath"
-	"syscall"
+
+	"golang.org/x/sys/unix"
 )
 
-// defaultHeldHome is where the receiver keeps the document it last mounted the owner's home
-// from (#514): under /run, which is the guest's memory and never a disk, root's alone. An
-// aborted suspend unmounted the home, and its VM runs on with the same compute and the same
-// key, so the checkout service mounts it again from this, and no credential crosses the
-// wire for it. A resume's guest is pushed its new compute's home, which replaces it.
+// defaultHeldHome is where the receiver keeps the documents of the owner's home it mounted
+// (#514): under /run, which is the guest's memory and never a disk, root's alone. An aborted
+// suspend unmounted the home, and its VM runs on with the same compute and the same key, so
+// the checkout service mounts it again from the confirmed document and no credential crosses
+// the wire for it. A resume's guest is pushed its new compute's home, which replaces it.
 //
 // IT GIVES GUEST ROOT NOTHING IT DID NOT HAVE: root mounted the home with the same key, and
 // can read it from the mount's own client.
 const defaultHeldHome = "/run/billet/home"
 
-const heldHomeDocument = "document"
+// The documents kept: the one a mount is being made from, and the last one whose mount was
+// verified, which only a verified replacement takes the place of.
+const (
+	heldPending   = "pending"
+	heldConfirmed = "confirmed"
+)
 
-// maxHeldHome bounds the document read back: a home's document is a few hundred bytes.
+// maxHeldHome bounds a document read back: a home's document is a few hundred bytes.
 const maxHeldHome = 64 << 10
 
-// heldHome is the directory the document is kept in, and the uid that must own it: root's,
-// or a test's own.
+// heldHome is the directory the documents are kept in, and the uid that must own it: root's,
+// or a test's own. Every file in it is reached through the directory's descriptor, never a
+// path walked again, and no link is followed.
 type heldHome struct {
 	dir string
 	uid uint32
 }
 
-// hold keeps document, in a directory made 0700, replaced whole by a rename so a reader
-// never sees half of one.
-func (h heldHome) hold(document []byte) error {
+// open makes the directory 0700 if it is not there, and answers its descriptor once it is
+// proved a directory, not a link, that uid owns and no one else may enter.
+func (h heldHome) open() (int, error) {
 	if err := os.MkdirAll(h.dir, 0o700); err != nil {
-		return fmt.Errorf("make %s: %w", h.dir, err)
+		return -1, fmt.Errorf("make %s: %w", h.dir, err)
 	}
 
-	if err := ownedDirectory(h.dir, h.uid); err != nil {
-		return err
-	}
-
-	staged, err := os.CreateTemp(h.dir, ".document-*")
+	fd, err := unix.Open(h.dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return fmt.Errorf("stage the home's document: %w", err)
+		return -1, fmt.Errorf("open %s: %w", h.dir, err)
 	}
 
-	name := staged.Name()
+	if err := ownedFD(fd, h.dir, h.uid); err != nil {
+		_ = unix.Close(fd)
 
-	_, werr := staged.Write(document)
-	cerr := staged.Close()
-
-	if werr != nil || cerr != nil {
-		_ = os.Remove(name)
-
-		return fmt.Errorf("stage the home's document: %w", errors.Join(werr, cerr))
+		return -1, err
 	}
 
-	if err := os.Rename(name, filepath.Join(h.dir, heldHomeDocument)); err != nil {
-		_ = os.Remove(name)
+	return fd, nil
+}
 
-		return fmt.Errorf("keep the home's document: %w", err)
+// ownedFD refuses fd unless it is a directory uid owns and no one else may enter.
+func ownedFD(fd int, name string, uid uint32) error {
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		return fmt.Errorf("stat %s: %w", name, err)
+	}
+
+	switch {
+	case st.Mode&unix.S_IFMT != unix.S_IFDIR:
+		return fmt.Errorf("%s is not a directory", name)
+	case st.Uid != uid:
+		return fmt.Errorf("%s is not its owner's", name)
+	case st.Mode&0o077 != 0:
+		return fmt.Errorf("%s may be entered by another than its owner", name)
 	}
 
 	return nil
 }
 
-// document is the document kept, and false when none was ever kept.
-func (h heldHome) document() ([]byte, bool, error) {
-	if err := ownedDirectory(h.dir, h.uid); errors.Is(err, fs.ErrNotExist) {
-		return nil, false, nil
-	} else if err != nil {
-		return nil, false, err
+// keep keeps document as the pending one, replaced whole by a rename so a reader never sees
+// half of one: kept before its mount, so a home this guest mounted always has its document.
+func (h heldHome) keep(document []byte) error {
+	dir, err := h.open()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = unix.Close(dir) }()
+
+	var suffix [8]byte
+	if _, err := rand.Read(suffix[:]); err != nil {
+		return fmt.Errorf("name the home's staged document: %w", err)
 	}
 
-	f, err := os.OpenFile(filepath.Join(h.dir, heldHomeDocument), os.O_RDONLY|syscall.O_NOFOLLOW, 0)
-	if errors.Is(err, fs.ErrNotExist) {
+	staged := ".document-" + hex.EncodeToString(suffix[:])
+
+	fd, err := unix.Openat(dir, staged, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
+	if err != nil {
+		return fmt.Errorf("stage the home's document: %w", err)
+	}
+
+	f := os.NewFile(uintptr(fd), staged)
+
+	_, werr := f.Write(document)
+	serr := f.Sync()
+	cerr := f.Close()
+
+	if err := errors.Join(werr, serr, cerr); err != nil {
+		_ = unix.Unlinkat(dir, staged, 0)
+
+		return fmt.Errorf("stage the home's document: %w", err)
+	}
+
+	if err := unix.Renameat(dir, staged, dir, heldPending); err != nil {
+		_ = unix.Unlinkat(dir, staged, 0)
+
+		return fmt.Errorf("keep the home's document: %w", err)
+	}
+
+	return unix.Fsync(dir)
+}
+
+// confirm makes the pending document the confirmed one, once its mount was verified: the
+// last confirmed one stays until then.
+func (h heldHome) confirm() error {
+	dir, err := h.open()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = unix.Close(dir) }()
+
+	if err := unix.Renameat(dir, heldPending, dir, heldConfirmed); err != nil {
+		return fmt.Errorf("confirm the home's document: %w", err)
+	}
+
+	return unix.Fsync(dir)
+}
+
+// confirmed is the confirmed document, and false when none was ever confirmed.
+func (h heldHome) confirmed() ([]byte, bool, error) {
+	if _, err := os.Lstat(h.dir); errors.Is(err, os.ErrNotExist) {
+		return nil, false, nil
+	}
+
+	dir, err := h.open()
+	if err != nil {
+		return nil, false, err
+	}
+	defer func() { _ = unix.Close(dir) }()
+
+	fd, err := unix.Openat(dir, heldConfirmed, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if errors.Is(err, unix.ENOENT) {
 		return nil, false, nil
 	} else if err != nil {
 		return nil, false, fmt.Errorf("open the home's document: %w", err)
 	}
+
+	f := os.NewFile(uintptr(fd), heldConfirmed)
 	defer func() { _ = f.Close() }()
 
 	info, err := f.Stat()
@@ -98,26 +173,4 @@ func (h heldHome) document() ([]byte, bool, error) {
 	}
 
 	return document, true, nil
-}
-
-// ownedDirectory refuses dir unless it is a directory, not a link, that uid owns and no one
-// else may enter.
-func ownedDirectory(dir string, uid uint32) error {
-	info, err := os.Lstat(dir)
-	if err != nil {
-		return err
-	}
-
-	st, ok := info.Sys().(*syscall.Stat_t)
-
-	switch {
-	case !info.IsDir():
-		return fmt.Errorf("%s is not a directory", dir)
-	case !ok || st.Uid != uid:
-		return fmt.Errorf("%s is not its owner's", dir)
-	case info.Mode().Perm()&0o077 != 0:
-		return fmt.Errorf("%s may be entered by another than its owner", dir)
-	}
-
-	return nil
 }

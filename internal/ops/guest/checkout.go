@@ -105,9 +105,11 @@ func checkoutServe(ctx context.Context, env cli.Env, args []string) error {
 	agent := guestcheckout.SystemdAgent{Systemctl: *systemctl, Unit: *agentUnit, Home: *home, Checkout: *dir,
 		AttemptEnded: settle.attemptEnded, Restart: settle.startAgain, Ending: settle.ending}
 
-	// A SUSPENSION'S BARRIER (#514) freezes this guest's applications, unmounts the same
-	// home, and sets its clock on the way back; an aborted one mounts the home again, for
-	// the workspace's account, from the document its receiver kept.
+	// A SUSPENSION'S BARRIER (#514): its journal under /run, read again at every request, so a
+	// service that restarted mid-barrier continues where it was and thaws nothing it did not
+	// freeze; this guest's applications frozen through cgroup v2 but what it keeps running;
+	// the same home unmounted, and mounted again for the workspace's account from the
+	// document its receiver confirmed; and the clock set on the way back.
 	owner, err := agentAccount(*account)
 	if err != nil {
 		_ = listener.Close()
@@ -115,11 +117,27 @@ func checkoutServe(ctx context.Context, env cli.Env, args []string) error {
 		return fmt.Errorf("billet guest checkout serve: %w", err)
 	}
 
-	workloads := newSuspendWorkloads(*home, agentguest.HomeOwner{UID: owner.uid, GID: owner.gid},
-		heldHome{dir: defaultHeldHome})
+	barrier := &guestcheckout.Barrier{
+		Journal:     guestcheckout.FileJournal{Dir: guestcheckout.DefaultBarrierDir},
+		Apps:        &guestcheckout.CgroupFreezer{},
+		Home:        newBarrierHome(*home, agentguest.HomeOwner{UID: owner.uid, GID: owner.gid}),
+		AgentCgroup: "system.slice/" + *agentUnit,
+		SetClock:    setClock,
+	}
+
+	// RECOVERED HERE, NEVER UNDONE: a journal holding the guest stays held, its frozen cgroups
+	// frozen, until its node's wake or unsuspend releases it; one that cannot be read refuses
+	// every barrier request and every settle until it can.
+	if j, err := barrier.Journal.Load(); err != nil {
+		log.Warn("the barrier's journal could not be read; suspends, wakes and settles are refused until it can",
+			"error", err)
+	} else if j.Phase != guestcheckout.PhaseIdle {
+		log.Info("a suspension's barrier holds this guest", "phase", j.Phase, "attempt", j.Attempt,
+			"frozen", len(j.Frozen))
+	}
 
 	if err := guestcheckout.Serve(ctx, listener,
-		&guestcheckout.Server{Checkout: m, Agent: agent, Workloads: workloads, Log: log}, log); err != nil {
+		&guestcheckout.Server{Checkout: m, Agent: agent, Barrier: barrier, Log: log}, log); err != nil {
 		return fmt.Errorf("billet guest checkout serve: %w", err)
 	}
 

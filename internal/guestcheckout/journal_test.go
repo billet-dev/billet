@@ -1,0 +1,223 @@
+package guestcheckout
+
+import (
+	"context"
+	"io"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+)
+
+// ownJournal is a FileJournal in a directory of its own, owned by this test's user.
+func ownJournal(t *testing.T) FileJournal {
+	t.Helper()
+
+	return FileJournal{Dir: filepath.Join(t.TempDir(), "barrier"), UID: uint32(os.Getuid())}
+}
+
+// A JOURNAL IS KEPT WHOLE: one never written reads idle, one stored reads back as it was, and
+// one replaced leaves no staged file behind.
+func TestAFileJournalReadsBackWhatItStored(t *testing.T) {
+	t.Parallel()
+
+	f := ownJournal(t)
+
+	if j, err := f.Load(); err != nil || !reflect.DeepEqual(j, Journal{Phase: PhaseIdle}) {
+		t.Fatalf("a journal never written = %+v, %v", j, err)
+	}
+
+	want := Journal{Phase: PhaseUnmounting, Attempt: attemptA, Frozen: threeCgroups, AgentEnded: true,
+		Ended:  []Holder{{PID: 7, User: "runner", Command: "bash", Path: "/var/lib/billet/home"}},
+		HomeOp: homeOpUnmount}
+
+	if err := f.Store(want); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := f.Store(want); err != nil {
+		t.Fatal(err)
+	}
+
+	if j, err := f.Load(); err != nil || !reflect.DeepEqual(j, want) {
+		t.Fatalf("a journal read back = %+v, %v; want %+v", j, err, want)
+	}
+
+	entries, err := os.ReadDir(f.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(entries) != 1 || entries[0].Name() != journalFile {
+		t.Errorf("a journal's directory holds %v, want the journal alone", entries)
+	}
+
+	info, err := os.Stat(f.Dir)
+	if err != nil || info.Mode().Perm() != 0o700 {
+		t.Errorf("a journal's directory is %v, %v; want 0700", info.Mode(), err)
+	}
+}
+
+// A JOURNAL THAT IS NOT ONE THE BARRIER WRITES IS COULD-NOT-TELL, never idle: a directory
+// another may enter, or that is another's, a link where the journal should be, bytes that are
+// not one journal, or one naming what the barrier never would.
+func TestAJournalTheBarrierWouldNotWriteIsRefused(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T, f FileJournal)
+	}{
+		{"a directory another may enter", func(t *testing.T, f FileJournal) {
+			if err := os.Chmod(f.Dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"a directory of another owner", func(t *testing.T, f FileJournal) {}},
+		{"a link", func(t *testing.T, f FileJournal) {
+			mustRemove(t, filepath.Join(f.Dir, journalFile))
+
+			if err := os.Symlink(filepath.Join(t.TempDir(), "elsewhere"), filepath.Join(f.Dir, journalFile)); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"not JSON", func(t *testing.T, f FileJournal) { writeJournal(t, f, "phase: idle") }},
+		{"two values", func(t *testing.T, f FileJournal) { writeJournal(t, f, `{"phase":"idle"}{"phase":"idle"}`) }},
+		{"a member it does not have", func(t *testing.T, f FileJournal) {
+			writeJournal(t, f, `{"phase":"idle","thawed":true}`)
+		}},
+		{"a phase outside the set", func(t *testing.T, f FileJournal) { writeJournal(t, f, `{"phase":"asleep"}`) }},
+		{"a held guest of no attempt", func(t *testing.T, f FileJournal) { writeJournal(t, f, `{"phase":"frozen"}`) }},
+		{"a cgroup above the root", func(t *testing.T, f FileJournal) {
+			writeJournal(t, f, `{"phase":"frozen","attempt":"`+attemptA+`","frozen":[{"path":"../x","inode":3}]}`)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := ownJournal(t)
+			if err := f.Store(Journal{Phase: PhaseIdle}); err != nil {
+				t.Fatal(err)
+			}
+
+			tc.setup(t, f)
+
+			if tc.name == "a directory of another owner" {
+				f.UID++
+			}
+
+			if j, err := f.Load(); err == nil {
+				t.Errorf("%s read as %+v", tc.name, j)
+			}
+		})
+	}
+}
+
+func writeJournal(t *testing.T, f FileJournal, raw string) {
+	t.Helper()
+
+	if err := os.WriteFile(filepath.Join(f.Dir, journalFile), []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func mustRemove(t *testing.T, path string) {
+	t.Helper()
+
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A CGROUP'S PATH IS A PLAIN PATH BENEATH THE ROOT.
+func TestACgroupsPathIsBeneathTheRoot(t *testing.T) {
+	t.Parallel()
+
+	for path, ok := range map[string]bool{
+		"user.slice": true, "system.slice/docker-1.scope": true, "": false, "/user.slice": false,
+		"user.slice/": false, "a//b": false, "a/../b": false, "./a": false, "..": false, "a/\x00": false,
+	} {
+		if cgroupPath(path) != ok {
+			t.Errorf("cgroupPath(%q) = %t, want %t", path, !ok, ok)
+		}
+	}
+}
+
+// A BARRIER REQUEST IS ITS WORD, ITS ATTEMPT AND NOTHING ELSE but a suspend's end-holders or a
+// wake's time, written as the typed calls write them.
+func TestABarrierRequestIsReadExactly(t *testing.T) {
+	t.Parallel()
+
+	for line, ok := range map[string]bool{
+		"suspend " + attemptA:                            true,
+		"suspend " + attemptA + " end-holders":           true,
+		"wake " + attemptA + " 1764849600000000000":      true,
+		"unsuspend " + attemptA + " 1764849600000000000": true,
+		"suspend":                                   false,
+		"suspend " + strings.ToUpper(attemptA):      false,
+		"suspend " + attemptA[:31]:                  false,
+		"suspend " + attemptA + " end":              false,
+		"suspend " + attemptA + "  end-holders":     false,
+		"wake " + attemptA:                          false,
+		"wake " + attemptA + " 0":                   false,
+		"wake " + attemptA + " 01764849600":         false,
+		"wake " + attemptA + " 1764849600 x":        false,
+		"unsuspend " + attemptA + " end-holders":    false,
+		"settle " + attemptA:                        false,
+		"suspend " + attemptA + " end-holders more": false,
+	} {
+		if _, got := parseBarrierRequest(line); got != ok {
+			t.Errorf("parseBarrierRequest(%q) = %t, want %t", line, got, ok)
+		}
+	}
+}
+
+// THE TYPED CALLS REACH THE BARRIER AS WRITTEN: a suspend's end-holders and a wake's time
+// arrive as they were asked, over the service's own exchange.
+func TestTheTypedCallsReachTheBarrier(t *testing.T) {
+	t.Parallel()
+
+	g := newBarrierGuest(t)
+	g.home.holders = []Holder{{PID: 9, User: "runner", Command: "sleep", Path: "/var/lib/billet/home"}}
+
+	exchange := func(fn func(io.ReadWriter) (Report, error)) Report {
+		t.Helper()
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		conn, _ := serve(t, ctx, g.srv)
+		defer conn.Close()
+
+		got, err := fn(conn)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return got
+	}
+
+	got := exchange(func(c io.ReadWriter) (Report, error) { return Suspend(c, attemptA, true) })
+	if got.State != Suspended || len(got.Holders) != 1 || got.Holders[0].PID != 9 ||
+		!strings.Contains(g.agent.acts(), "end-holders") {
+		t.Fatalf("Suspend with end-holders = %+v, did %s", got, g.agent.acts())
+	}
+
+	late := guestNow.Add(time.Hour)
+
+	got = exchange(func(c io.ReadWriter) (Report, error) { return Wake(c, attemptA, late) })
+	if got.State != Woken || len(g.clocked) != 1 || !g.clocked[0].Equal(late) {
+		t.Fatalf("Wake = %+v, set the clock to %v", got, g.clocked)
+	}
+
+	got = exchange(func(c io.ReadWriter) (Report, error) { return Unsuspend(c, attemptA, late) })
+	if got.State != Woken {
+		t.Fatalf("Unsuspend of a woken attempt = %+v", got)
+	}
+
+	if _, err := Suspend(nil, "not-an-attempt", false); err == nil {
+		t.Error("Suspend wrote an attempt the guest would not read")
+	}
+}
