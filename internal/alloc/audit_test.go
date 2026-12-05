@@ -428,3 +428,43 @@ func mustKeyDetail(t *testing.T, a *Allocator, id string) string {
 
 	return ""
 }
+
+// WHAT WAS DONE TO AN APPLICATION IS LISTED APART FROM ITS AUDIT: `show` reads its
+// registration and its keys, never a key's uses or what its sessions did, which the
+// export reads.
+func TestAnApplicationsShowLeavesTheAuditOut(t *testing.T) {
+	a, epoch := newBrowserAllocator(t, nil)
+	g := publishedBrowserGolden(t, a, epoch)
+	app := newApp(t, a)
+
+	key, err := a.CreateApplicationKey(t.Context(), keyFor(app, "shown"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	startedSession(t, a, app, g)
+
+	if err := a.RecordKeyUses(t.Context(), []KeyUse{{ApplicationID: app.ID, KeyID: key.ID, Method: "GET",
+		Route: "GET /api/v1/application", Status: 200, Minute: time.Now(), Uses: 1}}); err != nil {
+		t.Fatal(err)
+	}
+
+	shown, err := a.ApplicationEvents(t.Context(), app.ID, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	kinds := map[string]bool{}
+	for _, e := range shown {
+		kinds[e.Kind] = true
+	}
+
+	if !kinds[application.EventCreated] || !kinds[application.EventKeyCreated] || len(kinds) != 2 {
+		t.Fatalf("show listed %v; want its registration and its key's making alone", kinds)
+	}
+
+	if audit := auditOf(t, a, app.ID); len(recordsOf(audit, application.EventKeyUsed)) != 1 ||
+		len(recordsOf(audit, application.EventSessionStarted)) != 1 {
+		t.Fatalf("the audit holds %+v", audit)
+	}
+}
