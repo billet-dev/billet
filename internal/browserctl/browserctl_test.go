@@ -43,6 +43,10 @@ type fakeWire struct {
 	offline bool
 	// held is the hosts whose commands wait until their channel closes.
 	held map[string]chan struct{}
+	// launched, when set, is told each browser launch's compute as it arrives, which then waits
+	// for letGo to close: a node starting several beside each other.
+	launched chan string
+	letGo    chan struct{}
 }
 
 func (w *fakeWire) WorkspaceTargetOf(name string) (nodeplane.WorkspaceTarget, bool) {
@@ -61,8 +65,18 @@ func (w *fakeWire) WorkspaceCommand(ctx context.Context, node string, kind nodea
 	body nodeapi.WorkspaceCommand, fence nodeplane.WorkspaceDispatch,
 ) (nodeapi.CommandResult, string, error) {
 	w.mu.Lock()
-	held := w.held[node]
+	held, launched, letGo := w.held[node], w.launched, w.letGo
 	w.mu.Unlock()
+
+	if launched != nil && kind == nodeapi.CommandBrowserLaunch {
+		launched <- body.Compute
+
+		select {
+		case <-letGo:
+		case <-ctx.Done():
+			return nodeapi.CommandResult{}, "", ctx.Err()
+		}
+	}
 
 	// A HELD HOST ANSWERS NOTHING until it is let go, as a host whose loop is busy.
 	if held != nil {
@@ -1206,5 +1220,46 @@ func TestASessionAtASiteNoLongerOfferedIsReleasedBeforeItsStart(t *testing.T) {
 	if got := h.session(t, running.ID); got.Request == browser.RequestRelease || got.State != browser.StateRunning {
 		t.Errorf("the session running at a site no longer offered reads %s, %s, want it running on", got.State,
 			got.Request)
+	}
+}
+
+// A HOST'S STARTING SESSIONS ARE ASKED OF IT AT ONCE (#1132): a node starts several beside each
+// other, and one worker asking them in turn would hold each start behind the last one's answer.
+func TestAHostsStartingSessionsAreAskedAtOnce(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.wire.mu.Lock()
+	h.wire.launched, h.wire.letGo = make(chan string, 2), make(chan struct{})
+	h.wire.mu.Unlock()
+
+	letGo := sync.OnceFunc(func() { close(h.wire.letGo) })
+	t.Cleanup(letGo)
+
+	for range 2 {
+		if _, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID}); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+	}
+
+	if err := h.c.Pass(t.Context()); err != nil {
+		t.Fatalf("a pass: %v", err)
+	}
+
+	asked := map[string]bool{}
+
+	for len(asked) < 2 {
+		select {
+		case compute := <-h.wire.launched:
+			asked[compute] = true
+		case <-time.After(10 * time.Second):
+			t.Fatalf("one host was asked %d of its two starts before either was answered", len(asked))
+		}
+	}
+
+	letGo()
+
+	if err := h.c.Wait(); err != nil {
+		t.Fatalf("the workers met: %v", err)
 	}
 }
