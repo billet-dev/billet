@@ -350,6 +350,36 @@ test("a view that ended reads nothing more, and a decode settling after shows an
   assert.equal(view.status.textContent, status, "the late picture says nothing");
   assert.equal(view.root.classList.contains("showing"), false, "and shows nothing");
   assert.deepEqual(events.filter((e) => e.type === "input"), [], "nor tells the embedder anything");
+  assert.deepEqual(doc.listeners.visibilitychange || [], [], "its visibility is heard no more");
+});
+
+test("a decode failing after the view ended says nothing", async () => {
+  let reject;
+  decode = () => new Promise((_, r) => {
+    reject = r;
+  });
+  const { view } = connected();
+  view.draw(screen());
+  tick(DISPLAY_WAIT + DECODE_GRACE + 100);
+  assert.equal(view.over, true);
+  const status = view.status.textContent;
+  reject(new Error("not a picture"));
+  await settle();
+  assert.equal(view.status.textContent, status);
+});
+
+test("a view's end keeps no timer for its first display", () => {
+  const { view, ended } = connected();
+  view.onMessage(message(KIND.refused, {}));
+  assert.deepEqual(ended().map((e) => e.why), ["refused"]);
+  let checked = 0;
+  const check = view.checkDisplay.bind(view);
+  view.checkDisplay = () => {
+    checked++;
+    check();
+  };
+  tick(DISPLAY_WAIT * 2);
+  assert.equal(checked, 0, "no first-display check runs after the end");
 });
 
 // tapped is a view connected and holding input, showing a document, whose person has
@@ -434,15 +464,42 @@ test("a second text area of another kind drops what was composed for the first",
   assert.equal(field.value, SENTINEL);
 });
 
-test("a second tap before the page names a field leaves the field the tap's own no longer", () => {
+test("a second tap before the page names a field drops what the first's was composing", () => {
   const { view, field, compose, focus } = tapped();
   compose();
   view.focusMirror();
   assert.equal(view.field, field, "the same plain field, for the same keyboard");
-  assert.equal(field.dataset.provisional, undefined, "but no longer the first tap's own");
+  assert.equal(view.mirror.discarding, "composing", "what was composed for the first tap is dropped");
+  assert.equal(field.dataset.provisional, "1", "and the field is the second tap's own");
+  focus({ tag: "textarea" });
+  assert.equal(view.field, field);
+  assert.equal(view.mirror.discarding, "composing", "never carried into the text area the second names");
+});
+
+test("what is composed after a second tap goes on into the text area it names", () => {
+  const { view, field, compose, focus } = tapped();
+  view.focusMirror();
+  compose();
+  const mirror = view.mirror;
   field.value = SENTINEL + "\u3042";
   focus({ tag: "textarea" });
-  assert.equal(view.mirror.discarding, "composing", "what the first tap's field held is not carried into the second's text area");
+  assert.equal(view.field, field);
+  assert.equal(view.mirror, mirror, "the mirror carrying it is kept");
+  assert.equal(view.mirror.composing, true);
+  assert.equal(view.mirror.discarding, "");
+  assert.equal(field.value, SENTINEL + "\u3042");
+});
+
+test("a tap that names no field makes the kept field plain again", () => {
+  const { view, field, focus } = tapped();
+  focus({ tag: "input", type: "number" });
+  assert.equal(field.getAttribute("inputmode"), "decimal");
+  // THE PAGE'S FOCUS NAMES ANOTHER DOCUMENT before its frame: the tap names no field.
+  view.onFocus({ tag: "input", type: "number", page: META.page, doc: META.doc + 1 });
+  view.focusMirror();
+  assert.equal(view.field, field, "a field of the same kind is kept");
+  assert.equal(field.getAttribute("inputmode"), null, "with no number keyboard");
+  assert.equal(view.mirrorWrap.querySelector("label").textContent, mirrorFor({ tag: "input", type: "text" }).label);
 });
 
 test("a field shaped for one of the page's fields is never focused again for a tap that names none", () => {
@@ -457,6 +514,18 @@ test("a field shaped for one of the page's fields is never focused again for a t
   assert.equal(view.field.getAttribute("autocomplete"), "off");
   assert.equal(view.field.dataset.provisional, "1");
   assert.equal(doc.activeElement, view.field);
+  assert.equal(view.arm.state.phase, "waiting", "the tap waits for the page to name its field");
+  assert.equal(view.mirrorWrap.querySelector("label").textContent, mirrorFor({ tag: "input", type: "text" }).label,
+    "under a plain field's words");
+});
+
+test("a tap on a field the page named is labelled for it", () => {
+  const { view } = connected();
+  view.onMessage(message(KIND.input, { held: true }));
+  view.meta = { ...META };
+  view.onFocus({ tag: "textarea", page: META.page, doc: META.doc });
+  view.focusMirror();
+  assert.equal(view.mirrorWrap.querySelector("label").textContent, mirrorFor({ tag: "textarea" }).label);
 });
 
 test("a tap on a field the page has already named makes no field of the tap's own", () => {

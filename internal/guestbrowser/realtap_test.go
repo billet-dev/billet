@@ -222,7 +222,7 @@ func squareInAFrame(t *testing.T, addr string, scale, left, top float64, before 
 		}
 
 		var meta frameMeta
-		if err := json.Unmarshal(payload[4:4+n], &meta); err != nil || meta.Doc == before ||
+		if err := json.Unmarshal(payload[4:4+n], &meta); err != nil || meta.Doc <= before ||
 			math.Abs(meta.PageScale-scale) > 0.01 ||
 			math.Abs(meta.ScrollX-left) > 1 || math.Abs(meta.ScrollY-top) > 1 {
 			continue

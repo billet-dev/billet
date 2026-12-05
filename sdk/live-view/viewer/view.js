@@ -349,6 +349,9 @@ export class LiveView {
     if (v && Array.isArray(v.pages) && (readable > 0 || pages.length === 0)) {
       this.display.pages(readable, clock());
       this.checkDisplay();
+      if (this.over) {
+        return;
+      }
     }
     for (const p of pages) {
       if (!p || typeof p.id !== "string") {
@@ -373,8 +376,6 @@ export class LiveView {
   // field takes ends at FOCUS_WAIT. So a page can never raise a field, a password's or
   // an address's that the platform would fill, but under the person's own tap on it.
   onFocus(v) {
-    // A REPORT NAMING ITS DOCUMENT ONLY IN PART is no report, whatever it says is focused:
-    // an engine names both or neither.
     // A REPORT NAMING ITS DOCUMENT ONLY IN PART is no report, whatever it says is focused
     // (an engine names both or neither), and leaves nothing focused: no field it confirmed
     // outlives a report the viewer cannot place.
@@ -677,20 +678,24 @@ export class LiveView {
     const made = !this.field || stale;
     const field = made ? this.makeField(want) : this.field;
     // THE TAP'S OWN FIELD, made for no field the page has named yet. A second tap before
-    // the page named one leaves it the tap's own no longer: what was composed for the
-    // first is never carried into a text area the second names.
+    // the page named one makes it the second tap's own: what was being composed for the
+    // first is dropped, so it never reaches a text area the second names, and the field is
+    // plain again (its inputmode among it); what is composed after it is the second's.
     if (!current) {
-      if (made) {
-        field.dataset.provisional = "1";
-      } else {
-        delete field.dataset.provisional;
+      if (!made) {
+        if (this.mirror.composing) {
+          this.mirror.discard();
+          this.clearField();
+        }
+        this.shape(field, want);
+        field.dataset.kind = kindOf(want);
       }
+      field.dataset.provisional = "1";
     }
     // SHOWN BEFORE IT IS FOCUSED: a hidden field takes no focus, and the page's word on
-    // which field it focused comes only after the tap that must raise the keyboard.
-    if (!current) {
-      this.mirrorWrap.querySelector("label").textContent = want.label;
-    }
+    // which field it focused comes only after the tap that must raise the keyboard. ITS
+    // LABEL THE TAP'S, the page's field's or a plain one's.
+    this.mirrorWrap.querySelector("label").textContent = want.label;
     this.root.classList.add("typing");
     field.focus({ preventScroll: true });
     clearTimeout(this.focusTimer);
