@@ -88,7 +88,8 @@ func (s *startingCompute) opened() (int, int) {
 // aStart is a browser session's start of compute.
 func aStart(compute string) nodeapi.WorkspaceCommand {
 	return nodeapi.WorkspaceCommand{Compute: compute, Browser: &nodeapi.BrowserStart{
-		Session: strings.Repeat("c", 32), Identity: `{"locale":"en-US"}`, Learn: true, Open: true}}
+		Session: strings.Repeat("c", 32), Identity: `{"locale":"en-US"}`, Learn: true},
+		Network: &nodeapi.WorkspaceNetwork{Public: true}}
 }
 
 // startingHarness runs compute on a loop with launch concurrency concurrency (and a sweep every
