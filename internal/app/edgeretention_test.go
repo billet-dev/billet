@@ -172,10 +172,18 @@ func TestTheEdgesRetentionRunsWithoutAnEdge(t *testing.T) {
 				"operator test"); err != nil {
 				t.Fatal(err)
 			}
+			// AND AN AUDIT RECORD OF 2020, which no applications block forgets: the controller
+			// reads the configuration's retention, which with no block is none.
 			if err := cp.db.Tx(ctx, func(tx *sql.Tx) error {
-				_, err := tx.ExecContext(ctx, `UPDATE application_keys SET created_at = $1, revoked_at = $2,
+				if _, err := tx.ExecContext(ctx, `UPDATE application_keys SET created_at = $1, revoked_at = $2,
 					revoked_reason = 'revoked', revoked_by = 'operator test' WHERE key_id = $3`,
-					"2020-01-01T00:00:00.000000000Z", "2020-01-02T00:00:00.000000000Z", k.ID)
+					"2020-01-01T00:00:00.000000000Z", "2020-01-02T00:00:00.000000000Z", k.ID); err != nil {
+					return err
+				}
+
+				_, err := tx.ExecContext(ctx, `UPDATE application_events SET at = $1 WHERE kind = $2
+					AND subject = $3`, "2020-01-01T00:00:00.000000000Z", application.EventKeyCreated,
+					application.Subject(application.SubjectKey, k.ID))
 
 				return err
 			}); err != nil {
@@ -207,6 +215,12 @@ func TestTheEdgesRetentionRunsWithoutAnEdge(t *testing.T) {
 						if _, err := cp.allocator.ApplicationKey(ctx, kept); err != nil {
 							t.Errorf("the retention took key %s, within its thirty days: %v", kept, err)
 						}
+					}
+
+					old, err := cp.allocator.AuditRange(ctx, app.ID, time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC),
+						time.Date(2020, 1, 2, 0, 0, 0, 0, time.UTC), alloc.AuditPlace{}, 10)
+					if err != nil || len(old) != 1 || old[0].Kind != application.EventKeyCreated {
+						t.Errorf("with no applications block, the 2020 audit reads %+v, %v; want kept", old, err)
 					}
 
 					return

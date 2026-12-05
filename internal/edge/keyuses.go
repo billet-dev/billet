@@ -38,18 +38,25 @@ type AuditObserver interface {
 	AuditUsesDropped(n int)
 }
 
-// The bounds of counting keys' uses: the tuples held between writes, and of them one
-// application's with their source, how often they are written, and each write's budget.
+// The bounds of counting keys' uses: the tuples held between writes; the records one
+// key's minute may make, however often its uses are written (its tuples with their source,
+// then without it, then one for each status); how often they are written; and each
+// write's budget.
 const (
-	keyUsesHeld              = 10000
-	keyUsesHeldAnApplication = 1000
-	keyUsesFlushEvery        = 10 * time.Second
-	keyUsesBudget            = 5 * time.Second
+	keyUsesHeld               = 10000
+	keyUsesSourcedAKeyAMinute = 32
+	keyUsesFoldedAKeyAMinute  = 32
+	keyUsesFlushEvery         = 10 * time.Second
+	keyUsesBudget             = 5 * time.Second
 )
 
 // RouteUnmatched is what a key's use of no route of the API is recorded as: never the
 // path it asked.
 const RouteUnmatched = "unmatched"
+
+// RouteOverflow is what a key's uses past its minute's records are counted as, by their
+// status alone: no route a router names.
+const RouteOverflow = "overflow"
 
 // keyUseTuple is what one count of a key's uses is kept by.
 type keyUseTuple struct {
@@ -58,15 +65,32 @@ type keyUseTuple struct {
 	minute                                      time.Time
 }
 
-// keyUses is the uses counted since the last write.
+// keyMinute is one key's minute.
+type keyMinute struct {
+	applicationID, keyID string
+	minute               time.Time
+}
+
+// keyAdmitted is what one key's minute has made a record of, across writes.
+type keyAdmitted struct {
+	tuples          map[keyUseTuple]bool
+	sourced, folded int
+}
+
+// keyUses is the uses counted since the last write, and what each key's minute has
+// made a record of.
 type keyUses struct {
-	mu   sync.Mutex
-	held map[keyUseTuple]int64
-	// sourced is how many of an application's tuples held name their source.
-	sourced map[string]int
+	mu       sync.Mutex
+	held     map[keyUseTuple]int64
+	admitted map[keyMinute]*keyAdmitted
 	// dropped is how many uses were not counted since the last write.
 	dropped int
-	// finished says the last write was made: nothing counted after it is written.
+	// inflight is how many requests a key made are being answered and not yet counted,
+	// and idle is closed when the last of them is, while the last write waits for them.
+	inflight int
+	idle     chan struct{}
+	// finished says the last write was made: anything counted after it is reported
+	// dropped at once.
 	finished bool
 }
 
@@ -77,13 +101,17 @@ func (s *Server) keyUsesOn() bool {
 
 // countKeyUses wraps the API: once a request an application's key made is answered, its
 // use is counted by the route's pattern the API matched, its method, its status and its
-// source.
+// source. A request is in flight from its start until it is counted, which the last
+// write waits for: a stream ends inside the handler, before it is counted.
 func (s *Server) countKeyUses(next http.Handler) http.Handler {
 	if !s.keyUsesOn() {
 		return next
 	}
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.enterKeyUse()
+		defer s.leaveKeyUse()
+
 		sw := &statusWriter{ResponseWriter: w}
 
 		next.ServeHTTP(sw, r)
@@ -97,6 +125,24 @@ func (s *Server) countKeyUses(next http.Handler) http.Handler {
 			method: methodWord(r.Method), route: routeOf(r), source: application.SourceFrom(r.Context()),
 			status: sw.answered(r), minute: s.opts.Now().UTC().Truncate(time.Minute)})
 	})
+}
+
+// enterKeyUse and leaveKeyUse bracket a request until it is counted.
+func (s *Server) enterKeyUse() {
+	s.uses.mu.Lock()
+	s.uses.inflight++
+	s.uses.mu.Unlock()
+}
+
+func (s *Server) leaveKeyUse() {
+	s.uses.mu.Lock()
+	defer s.uses.mu.Unlock()
+
+	s.uses.inflight--
+	if s.uses.inflight == 0 && s.uses.idle != nil {
+		close(s.uses.idle)
+		s.uses.idle = nil
+	}
 }
 
 // routeOf is the pattern the API's router matched, written on the request it was handed:
@@ -121,42 +167,95 @@ func methodWord(m string) string {
 	return "OTHER"
 }
 
-// countKeyUse counts one use. Past keyUsesHeldAnApplication tuples of its application
-// with their source, a new one is counted without it, so a key asking from many addresses
-// keeps its count and takes no room from another application's; past keyUsesHeld tuples
-// a new one is dropped, and reported dropped at the next write; and after the last write,
-// every one.
+// countKeyUse counts one use, under the tuple its key's minute admits it as; past
+// keyUsesHeld tuples held, a new one is dropped and reported at the next write; and after
+// the last write, reported dropped at once.
 func (s *Server) countKeyUse(t keyUseTuple) {
 	s.uses.mu.Lock()
-	defer s.uses.mu.Unlock()
 
 	if s.uses.finished {
+		s.uses.mu.Unlock()
+		s.usesDropped(1)
+
+		return
+	}
+
+	defer s.uses.mu.Unlock()
+
+	if s.uses.held == nil {
+		s.uses.held = map[keyUseTuple]int64{}
+	}
+
+	t = s.uses.admit(t)
+
+	if _, ok := s.uses.held[t]; !ok && len(s.uses.held) >= keyUsesHeld {
 		s.uses.dropped++
 
 		return
 	}
 
-	if s.uses.held == nil {
-		s.uses.held, s.uses.sourced = map[keyUseTuple]int64{}, map[string]int{}
-	}
-
-	if _, ok := s.uses.held[t]; !ok && t.source != "" && s.uses.sourced[t.applicationID] >= keyUsesHeldAnApplication {
-		t.source = ""
-	}
-
-	if _, ok := s.uses.held[t]; !ok {
-		if len(s.uses.held) >= keyUsesHeld {
-			s.uses.dropped++
-
-			return
-		}
-
-		if t.source != "" {
-			s.uses.sourced[t.applicationID]++
-		}
-	}
-
 	s.uses.held[t]++
+}
+
+// admit is the tuple t is counted under, bounding the records its key's minute makes
+// however often they are written: t itself while the minute has made fewer than
+// keyUsesSourcedAKeyAMinute records with a source, or already has t's; then t without its
+// source while fewer than keyUsesFoldedAKeyAMinute without one; then its overflow, by its
+// status alone. A key asking from many addresses, or of many routes, keeps its count, and
+// writes at most that many records a minute. Called holding mu.
+func (u *keyUses) admit(t keyUseTuple) keyUseTuple {
+	if u.admitted == nil {
+		u.admitted = map[keyMinute]*keyAdmitted{}
+	}
+
+	km := keyMinute{applicationID: t.applicationID, keyID: t.keyID, minute: t.minute}
+
+	a := u.admitted[km]
+	if a == nil {
+		a = &keyAdmitted{tuples: map[keyUseTuple]bool{}}
+		u.admitted[km] = a
+	}
+
+	if a.tuples[t] {
+		return t
+	}
+
+	if t.source != "" {
+		if a.sourced < keyUsesSourcedAKeyAMinute {
+			a.sourced++
+			a.tuples[t] = true
+
+			return t
+		}
+
+		t.source = ""
+
+		if a.tuples[t] {
+			return t
+		}
+	}
+
+	if a.folded < keyUsesFoldedAKeyAMinute {
+		a.folded++
+		a.tuples[t] = true
+
+		return t
+	}
+
+	t.method, t.route = "OTHER", RouteOverflow
+	a.tuples[t] = true
+
+	return t
+}
+
+// forgetMinutesBefore forgets what the key's minutes before minute admitted: no use is
+// counted in a minute once it is past. Called holding mu.
+func (u *keyUses) forgetMinutesBefore(minute time.Time) {
+	for km := range u.admitted {
+		if km.minute.Before(minute) {
+			delete(u.admitted, km)
+		}
+	}
 }
 
 // usesDropped reports n uses the edge could not record.
@@ -174,7 +273,8 @@ func (s *Server) usesDropped(n int) {
 }
 
 // RecordKeyUses writes the keys' uses counted every keyUsesFlushEvery, until ctx ends;
-// FinishKeyUses writes the last of them.
+// FinishKeyUses writes the last of them. Each write has its budget on a context of its
+// own, so ctx's end never cancels one already begun, whose uses were taken to be written.
 func (s *Server) RecordKeyUses(ctx context.Context) {
 	if !s.keyUsesOn() {
 		return
@@ -188,20 +288,45 @@ func (s *Server) RecordKeyUses(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
-			flush, cancel := context.WithTimeout(ctx, keyUsesBudget)
+			flush, cancel := context.WithTimeout(context.WithoutCancel(ctx), keyUsesBudget)
 			s.flushKeyUses(flush)
 			cancel()
 		}
 	}
 }
 
-// FinishKeyUses writes what was counted since the last write, within its budget, on a
-// context of its own since ctx may have ended: called once the edge serves nothing more,
-// so the requests its stop drained and the streams it closed are in it. Anything counted
+// FinishKeyUses makes the last write, once the edge serves nothing more: it waits, within
+// keyUsesBudget, for the requests still being answered to be counted (a stream its stop
+// closed is counted after its handler returns), then writes what was counted within a
+// budget of its own, on contexts of their own since ctx may have ended. Anything counted
 // after it is reported dropped.
 func (s *Server) FinishKeyUses(ctx context.Context) {
 	if !s.keyUsesOn() {
 		return
+	}
+
+	wait, cancelWait := context.WithTimeout(context.WithoutCancel(ctx), keyUsesBudget)
+	defer cancelWait()
+
+	s.uses.mu.Lock()
+
+	var idle chan struct{}
+
+	if s.uses.inflight > 0 {
+		if s.uses.idle == nil {
+			s.uses.idle = make(chan struct{})
+		}
+
+		idle = s.uses.idle
+	}
+
+	s.uses.mu.Unlock()
+
+	if idle != nil {
+		select {
+		case <-idle:
+		case <-wait.Done():
+		}
 	}
 
 	s.uses.mu.Lock()
@@ -219,7 +344,8 @@ func (s *Server) FinishKeyUses(ctx context.Context) {
 func (s *Server) flushKeyUses(ctx context.Context) {
 	s.uses.mu.Lock()
 	held, dropped := s.uses.held, s.uses.dropped
-	s.uses.held, s.uses.sourced, s.uses.dropped = nil, nil, 0
+	s.uses.held, s.uses.dropped = nil, 0
+	s.uses.forgetMinutesBefore(s.opts.Now().UTC().Truncate(time.Minute))
 	s.uses.mu.Unlock()
 
 	s.usesDropped(dropped)

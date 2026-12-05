@@ -145,7 +145,8 @@ func TestAnApplicationsKeyReachesTheAssembledEdgeUntilItIsRevoked(t *testing.T) 
 	// not offered; AND THE KEY'S USES ARE COUNTED INTO IT by the route's pattern, written
 	// off the request's path by the edge's own loop.
 	since := time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
-	if code, body := call("/api/v1/audit?since="+since, key); code != http.StatusForbidden {
+	if code, body := call("/api/v1/audit?since="+since, key); code != http.StatusForbidden ||
+		!strings.Contains(string(body), "does not carry the scope audit:read") {
 		t.Errorf("the audit to a key without audit:read: %d %s", code, body)
 	}
 

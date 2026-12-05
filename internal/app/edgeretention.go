@@ -55,19 +55,20 @@ func retainEdgeRows(ctx context.Context, rows edgeRows, now func() time.Time, au
 }
 
 // forgetEdgeRows is one pass of the retention at now: each kind forgotten past what it
-// is kept for, a failure of one never keeping the others from theirs.
+// is kept for, a failure of one never keeping the others from theirs. The audit goes
+// first: what it keeps of a standing key is read against the keys before they are.
 func forgetEdgeRows(ctx context.Context, rows edgeRows, now time.Time, auditKept time.Duration, log *slog.Logger) {
 	for _, kind := range []struct {
 		what   string
 		kept   time.Duration
 		forget func(context.Context, time.Time) (int64, error)
 	}{
+		{"application audit", auditKept, rows.ForgetAuditBefore},
 		{"sessions", edgeRowsKept, rows.ForgetEdgeSessionsBefore},
 		{"tokens", edgeRowsKept, rows.ForgetEdgeTokensBefore},
 		{"application keys", edgeRowsKept, rows.ForgetApplicationKeysBefore},
 		{"application events", applicationEvents, rows.ForgetApplicationEventsBefore},
 		{"settled webhook deliveries", applicationEvents, rows.ForgetWebhookDeliveriesBefore},
-		{"application audit", auditKept, rows.ForgetAuditBefore},
 	} {
 		// NOTHING IS FORGOTTEN OF A KIND KEPT FOR NO TIME: applications' audit with no
 		// applications block, whose audit_retention is no longer written.

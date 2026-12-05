@@ -218,6 +218,12 @@ func serveEdge(ctx context.Context, cfg *config.Config, a *alloc.Allocator, plan
 
 			if err := httpServer.Shutdown(shut); err != nil {
 				log.Warn("the edge did not drain in time; closing what it still serves", "error", err)
+
+				// WHAT IT STILL SERVES, CLOSED, so a request past the drain ends and is counted
+				// before the keys' uses' last write, which waits for it within its budget.
+				if err := httpServer.Close(); err != nil {
+					log.Warn("the edge's connections could not all be closed", "error", err)
+				}
 			}
 
 			// THE TERMINALS TOO, which a shutdown does not wait for: the edge's life ends, so
