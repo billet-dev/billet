@@ -1576,6 +1576,16 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 	// re-registration never runs beside a launch begun under the last one. The
 	// wait comes before the cancel: the other order would cancel what it waits for.
 	launches := newLaunchSet(opts.LaunchConcurrency)
+	// A BROWSER SESSION'S START RUNS BESIDE THE LOOP TOO (#1132), in a set of its own bounded
+	// as launches are, so neither waits for a slot the other holds: a start holds its command
+	// through the restore, the uniqueness barrier and the engine's start, 7 to 26 seconds on the
+	// reference node, and on the loop one node started one session at a time. starting names the
+	// computes with a start in flight, so a start asked again of one still starting runs in line,
+	// behind it, never beside it.
+	starts := newLaunchSet(opts.LaunchConcurrency)
+	starting := map[string]bool{}
+
+	var startingMu sync.Mutex
 	// DESTROYS RUN BESIDE THE LOOP where launches may overlap (destroyQueue), and on
 	// it where the provider runs one command at a time, as a node always did.
 	destroys := newDestroyQueue(opts.Hurry)
@@ -1596,6 +1606,7 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 
 	defer func() {
 		launches.wait()
+		starts.wait()
 		destroys.wait()
 		stopSaying()
 		endLaunches()
@@ -1685,6 +1696,10 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 			return err
 		}
 
+		if err := starts.failed(); err != nil {
+			return err
+		}
+
 		if err := destroys.failed(); err != nil {
 			return err
 		}
@@ -1704,6 +1719,11 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 		// any that come after, so a node always tearing down still sweeps. Only this
 		// goroutine queues destroys, so none starts beside a sweep run here.
 		if opts.SweepEvery > 0 && time.Now().After(sweepAt) {
+			// NOR BESIDE A SESSION'S START (#1132): the sweep keeps the workspaces it finds, sweeps
+			// the profiles nothing holds and reconciles the egress of every guest, and no restore
+			// has ever run beside those, so it waits for the starts in flight, on the loop.
+			starts.wait()
+
 			if destroys.busy() {
 				destroys.turn(maintain)
 			} else {
@@ -1775,7 +1795,7 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 			// already gone.
 			// AND NOT BESIDE A DESTROY, for the same reason as the sweep: the next idle
 			// poll after it tends.
-			if compute.Holding() && !destroys.busy() {
+			if compute.Holding() && !destroys.busy() && !starts.busy() {
 				if err := tend(); err != nil && ctx.Err() == nil {
 					log.Error("could not advance custody after the command poll; leases for "+
 						"compute that may already be gone will keep being renewed until this succeeds",
@@ -1861,6 +1881,38 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 			}
 		}
 
+		// A BROWSER SESSION'S START THE SAME (#1132), where launches may overlap and the node is
+		// not draining; ANY OTHER COMMAND OF ITS COMPUTE, a destroy, a save or a start asked again,
+		// waits for it, a start asked again in line and every other command there as always.
+		if cmd.Kind == nodeapi.CommandBrowserLaunch && opts.LaunchConcurrency > 1 && !draining &&
+			cmd.Workspace != nil && cmd.Workspace.Compute != "" {
+			compute := cmd.Workspace.Compute
+
+			startingMu.Lock()
+			again := starting[compute]
+			starting[compute] = true
+			startingMu.Unlock()
+
+			if !again {
+				begun := starts.start(ctx, func() error {
+					defer func() {
+						startingMu.Lock()
+						delete(starting, compute)
+						startingMu.Unlock()
+					}()
+
+					return run()
+				})
+				if begun {
+					continue
+				}
+
+				startingMu.Lock()
+				delete(starting, compute)
+				startingMu.Unlock()
+			}
+		}
+
 		// A DESTROY RUNS BESIDE THE LOOP where launches may overlap, behind the
 		// launches in flight now and every destroy before it (destroyQueue), so a
 		// teardown that waits on a guest never keeps the next launch from being
@@ -1884,7 +1936,7 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 		// since may be taking custody of its own lost report, and in line neither could
 		// overlap the other. Released before the report, which may take it.
 		if (cmd.Kind == nodeapi.CommandTend || cmd.Kind == nodeapi.CommandSweep) && destroysBeside && !draining {
-			destroys.after(launches.inFlight(), func() error {
+			destroys.after(append(launches.inFlight(), starts.inFlight()...), func() error {
 				if opts.inLine != nil {
 					opts.inLine(cmd.Kind)
 				}
@@ -1914,6 +1966,7 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 			opts.inLine(cmd.Kind)
 		}
 		launches.wait()
+		starts.wait()
 		destroys.wait()
 
 		// A SAVE'S BOUND RUNS FROM WHEN THIS PROCESS TOOK IT, not from when it runs: what it
@@ -1921,6 +1974,9 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 		// plane sends once the bound has passed is not held behind a save still running.
 		cmd = saveLeft(cmd, time.Since(taken))
 		if err := launches.failed(); err != nil {
+			return err
+		}
+		if err := starts.failed(); err != nil {
 			return err
 		}
 		if err := destroys.failed(); err != nil {

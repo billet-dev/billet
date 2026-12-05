@@ -470,8 +470,11 @@ func (c *Controller) Pass(ctx context.Context) error {
 
 		// A CONTEXT'S SESSION ON A WORKER OF ITS OWN, started here and never behind its host's:
 		// its push and its save each move up to a whole profile and are held to its save's
-		// bound, which no other session's step, and no busy host, may spend.
-		if s.ContextID != "" {
+		// bound, which no other session's step, and no busy host, may spend. AND A SESSION STILL
+		// STARTING (#1132): its start holds its step through the restore and the engine's start,
+		// and a node starts several beside each other, which one host worker asking them in turn
+		// would never ask of it.
+		if s.ContextID != "" || startsNow(s, cmp) {
 			c.startSessionWorker(ctx, cmp.Node, s.ID, cmp.ID)
 
 			continue
@@ -608,6 +611,13 @@ func (c *Controller) startSessionWorker(ctx context.Context, node, session, comp
 			}
 		}
 	}()
+}
+
+// startsNow says whether s's step is its start, asked of its node or asked again: a session
+// starting on a compute not yet proved running.
+func startsNow(s browser.Session, cmp workspace.Compute) bool {
+	return s.State == browser.StateStarting &&
+		(cmp.Phase == workspace.PhasePlaced || cmp.Phase == workspace.PhaseLaunching)
 }
 
 // maxFailures bounds what workers met that Wait answers.
