@@ -198,21 +198,19 @@ func TestACapabilityIsNotAskedForOnceEverythingItGatesIsPublished(t *testing.T) 
 
 // busyCompute holds each launch open until the next one has begun, or for hold if none
 // does: so while work keeps arriving, a launch is in flight at every moment by construction,
-// not by timing.
+// not by timing. began counts the launches begun.
 type busyCompute struct {
 	*fakeCompute
 
 	hold time.Duration
 
-	mu       sync.Mutex
-	inflight int
-	began    int
-	next     chan struct{}
+	mu    sync.Mutex
+	began int
+	next  chan struct{}
 }
 
 func (b *busyCompute) Launch(ctx context.Context, lease *alloc.Lease, tier *nodeapi.TierSpec, job dispatch.Job) error {
 	b.mu.Lock()
-	b.inflight++
 	b.began++
 	if b.next != nil {
 		close(b.next)
@@ -227,18 +225,14 @@ func (b *busyCompute) Launch(ctx context.Context, lease *alloc.Lease, tier *node
 	case <-ctx.Done():
 	}
 
-	b.mu.Lock()
-	b.inflight--
-	b.mu.Unlock()
-
 	return b.fakeCompute.Launch(ctx, lease, tier, job)
 }
 
-func (b *busyCompute) counts() (inflight, began int) {
+func (b *busyCompute) begun() int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	return b.inflight, b.began
+	return b.began
 }
 
 // A GAIN IS REGISTERED WITHIN A BOUND ON A NODE THAT IS NEVER IDLE (#1302, #1544): work never
@@ -341,7 +335,7 @@ func TestAGainIsRegisteredWithinABoundOnANodeThatIsNeverIdle(t *testing.T) {
 	})
 
 	waitUntil(t, "the work under way", func() bool {
-		_, began := compute.counts()
+		began := compute.begun()
 
 		return began >= 3
 	})
@@ -373,9 +367,9 @@ func TestAGainIsRegisteredWithinABoundOnANodeThatIsNeverIdle(t *testing.T) {
 	}
 
 	// AND IT GOES ON TAKING WORK.
-	_, before := compute.counts()
+	before := compute.begun()
 	waitUntil(t, "more launches after the gain was registered", func() bool {
-		_, began := compute.counts()
+		began := compute.begun()
 
 		return began >= before+3
 	})

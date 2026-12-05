@@ -925,7 +925,7 @@ func (p *Pool) settling(
 		// IMPORTING AN IMAGE WORK WAITS ON: a tier whose image never arrives, with nothing of
 		// its own waiting, holds back no growth for another's.
 		fresh := h.Since.Equal(h.Joined) && p.now().Sub(h.Joined) < p.cfg.DemandFreshness
-		if !fresh && !(p.importing(h) && lacksWaited(h, demand[h.Arch])) {
+		if !fresh && (!p.importing(h) || !lacksWaited(h, demand[h.Arch])) {
 			continue
 		}
 		out[h.Arch] = append(out[h.Arch], shapeOf(o))
