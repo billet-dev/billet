@@ -344,7 +344,7 @@ func keyUseFits(u KeyUse) error {
 		return errors.New("alloc: a key's use names its application and key by their ids")
 	case len(subject) > keyUseSubjectWidth || !printableASCII(subject) || strings.TrimRight(subject, " ") != subject:
 		return errors.New("alloc: a key's use names a route the audit does not keep")
-	case len(detail) > keyUseDetailWidth || u.Status < 100 || u.Status > 999:
+	case len(detail) > keyUseDetailWidth || !printableASCII(detail) || u.Status < 100 || u.Status > 999:
 		return errors.New("alloc: a key's use names a method or status the audit does not keep")
 	case len(u.Source) > keyUseSourceWidth || !printableASCII(u.Source) || strings.Contains(u.Source, " "):
 		return errors.New("alloc: a key's use names a source the audit does not keep")

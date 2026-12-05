@@ -294,7 +294,7 @@ func (q *Queries) ForgetApplicationAuditBefore(ctx context.Context, arg ForgetAp
 const listApplicationAudit = `-- name: ListApplicationAudit :many
 SELECT id, at, kind, application_id, key_id, actor, detail, subject, source, key_prefix, uses
   FROM application_events
- WHERE (at, id) > (CAST($1 AS TEXT), CAST($2 AS TEXT))
+ WHERE (at, id) > (CAST($1 AS TEXT), $2)
    AND at < CAST($3 AS TEXT)
  ORDER BY at, id
  LIMIT CAST($4 AS BIGINT)
@@ -309,9 +309,11 @@ type ListApplicationAuditParams struct {
 
 // Every application's audit's records after the place (@after_at, @after_id) in their
 // order of (at, id) and before @until, bounded: the operator's export's page. THE PLACE
-// IS THE ONE LOWER BOUND, a seek in application_events_at_idx: a range's first page is
-// asked after (its start, ”), which every id follows, so a later page never walks from
-// the range's start to its place.
+// IS THE ONE LOWER BOUND, a seek in application_events_at_idx by both its columns: a
+// range's first page is asked after (its start, ”), which every id follows, so a later
+// page never walks from the range's start, nor through the records of its place's
+// minute before it. @after_id is not cast: a cast id would give the comparison another
+// affinity than its column's, and SQLite would seek by at alone.
 func (q *Queries) ListApplicationAudit(ctx context.Context, arg ListApplicationAuditParams) ([]ApplicationEvent, error) {
 	rows, err := q.db.QueryContext(ctx, listApplicationAudit,
 		arg.AfterAt,
@@ -356,7 +358,7 @@ const listApplicationAuditOf = `-- name: ListApplicationAuditOf :many
 SELECT id, at, kind, application_id, key_id, actor, detail, subject, source, key_prefix, uses
   FROM application_events
  WHERE application_id = CAST($1 AS TEXT)
-   AND (at, id) > (CAST($2 AS TEXT), CAST($3 AS TEXT))
+   AND (at, id) > (CAST($2 AS TEXT), $3)
    AND at < CAST($4 AS TEXT)
  ORDER BY at, id
  LIMIT CAST($5 AS BIGINT)

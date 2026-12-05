@@ -168,11 +168,21 @@ func TestAnApplicationReadsItsAuditByARangeOfTime(t *testing.T) {
 		t.Fatalf("the next page with another end answered %d %s", code, body)
 	}
 
-	// A CURSOR IS ITS APPLICATION'S ALONE: another's key with the same range is refused it.
+	// A CURSOR IS ITS APPLICATION'S ALONE: another's key with the same range is refused it
+	// before anything is read; another key of the same application opens it.
+	asked := len(f.asked)
 	other := keyGrant(t, wsID(9), wsID(10), webauth.ScopeAuditRead)
-	if code, body := get(t, a, other, "/api/v1/audit", auditTarget(url.Values{"since": {since.Format(time.RFC3339)},
-		"cursor": {page.Next}})); code != http.StatusBadRequest {
-		t.Errorf("another application's key with this cursor answered %d %s", code, body)
+	cursorOnly := auditTarget(url.Values{"since": {since.Format(time.RFC3339)}, "cursor": {page.Next}})
+
+	if code, body := get(t, a, other, "/api/v1/audit", cursorOnly); code != http.StatusBadRequest ||
+		!strings.Contains(string(body), "cursor is not one this list handed out") || len(f.asked) != asked {
+		t.Errorf("another application's key with this cursor answered %d %s after %d reads", code, body,
+			len(f.asked)-asked)
+	}
+
+	if code, body := get(t, a, keyGrant(t, wsID(7), wsID(11), webauth.ScopeAuditRead), "/api/v1/audit",
+		cursorOnly); code != http.StatusOK {
+		t.Errorf("another key of the same application with this cursor answered %d %s", code, body)
 	}
 
 	// A CURSOR IS ITS RANGE'S ALONE, and one it did not hand out is refused.

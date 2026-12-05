@@ -389,6 +389,7 @@ func TestAKeysUseTheRecordDoesNotKeepIsLeftOut(t *testing.T) {
 		"a route with a newline": {func(u *KeyUse) { u.Route = "GET /a\n" }, "names a route the audit does not keep"},
 		"a route past ASCII":     {func(u *KeyUse) { u.Route = "GET /caf\u00e9" }, "names a route the audit does not keep"},
 		"a source past ASCII":    {func(u *KeyUse) { u.Source = "203.0.113.\u0661" }, "names a source"},
+		"a method past ASCII":    {func(u *KeyUse) { u.Method = "G\u00c9T" }, "a method or status"},
 		"a key that is no id":    {func(u *KeyUse) { u.KeyID = strings.Repeat("Z", 32) }, "by their ids"},
 		"an application no id":   {func(u *KeyUse) { u.ApplicationID = strings.Repeat("Z", 32) }, "by their ids"},
 		"a source with a space":  {func(u *KeyUse) { u.Source = "203.0.113.7 x" }, "names a source"},
@@ -497,6 +498,13 @@ func TestTheAuditIsPagedByTimeAndID(t *testing.T) {
 		t.Fatal("the pages never ended")
 
 		return nil
+	}
+
+	// A PLACE BEFORE THE RANGE'S START READS FROM THE START, never before it.
+	early, err := a.AuditRange(t.Context(), app.ID, minute.Add(time.Minute), minute.Add(3*time.Minute),
+		AuditPlace{At: minute.Add(-time.Hour), ID: strings.Repeat("f", 32)}, 100)
+	if err != nil || len(early) != 3 || early[0].At.Before(minute.Add(time.Minute)) {
+		t.Fatalf("a page placed before its range read %+v, %v; want its range's three", early, err)
 	}
 
 	for name, c := range map[string]struct {
@@ -794,7 +802,7 @@ func TestTheKindsShowLeavesOutAreTheAudits(t *testing.T) {
 
 // THE AUDIT'S READS SEEK THEIR INDEXES, each step by the constraint that bounds it, which a
 // plan alone tells from an index that is decoration: show's past every key's use, each
-// export from its place (its one lower bound) to its end, the retention's oldest rows and
+// export from its exact place, by both columns, to its end, the retention's oldest rows and
 // its question of whether a quotas' record is its application's latest, and the embed
 // origins' rate over its minute. None scans a table or sorts in a temporary tree. SQLite's
 // plans alone: PostgreSQL's planner has its own vocabulary, and its suite runs these reads.
@@ -806,8 +814,8 @@ func TestTheAuditsReadsSeekTheirIndexes(t *testing.T) {
 	for name, steps := range map[string][]string{
 		"listApplicationEvents": {"application_events_shown_idx (application_id=?)"},
 		"listApplicationAuditOf": {
-			"application_events_application_at_idx (application_id=? AND at>? AND at<?)"},
-		"listApplicationAudit": {"application_events_at_idx (at>? AND at<?)"},
+			"application_events_application_at_idx (application_id=? AND (at,id)>(?,?) AND at<?)"},
+		"listApplicationAudit": {"application_events_at_idx ((at,id)>(?,?) AND at<?)"},
 		"forgetApplicationAuditBefore": {"SEARCH e USING INDEX application_events_at_idx (at<?)",
 			"application_events_kind_idx (application_id=? AND kind=? AND at>?)"},
 		"applicationKeyEventsSince": {

@@ -276,12 +276,14 @@ SELECT id, at, kind, application_id, key_id, actor, detail, subject, source, key
 -- name: ListApplicationAudit :many
 -- Every application's audit's records after the place (@after_at, @after_id) in their
 -- order of (at, id) and before @until, bounded: the operator's export's page. THE PLACE
--- IS THE ONE LOWER BOUND, a seek in application_events_at_idx: a range's first page is
--- asked after (its start, ''), which every id follows, so a later page never walks from
--- the range's start to its place.
+-- IS THE ONE LOWER BOUND, a seek in application_events_at_idx by both its columns: a
+-- range's first page is asked after (its start, ''), which every id follows, so a later
+-- page never walks from the range's start, nor through the records of its place's
+-- minute before it. @after_id is not cast: a cast id would give the comparison another
+-- affinity than its column's, and SQLite would seek by at alone.
 SELECT id, at, kind, application_id, key_id, actor, detail, subject, source, key_prefix, uses
   FROM application_events
- WHERE (at, id) > (CAST(@after_at AS TEXT), CAST(@after_id AS TEXT))
+ WHERE (at, id) > (CAST(@after_at AS TEXT), @after_id)
    AND at < CAST(@until AS TEXT)
  ORDER BY at, id
  LIMIT CAST(@max_rows AS BIGINT);
@@ -294,7 +296,7 @@ SELECT id, at, kind, application_id, key_id, actor, detail, subject, source, key
 SELECT id, at, kind, application_id, key_id, actor, detail, subject, source, key_prefix, uses
   FROM application_events
  WHERE application_id = CAST(@application_id AS TEXT)
-   AND (at, id) > (CAST(@after_at AS TEXT), CAST(@after_id AS TEXT))
+   AND (at, id) > (CAST(@after_at AS TEXT), @after_id)
    AND at < CAST(@until AS TEXT)
  ORDER BY at, id
  LIMIT CAST(@max_rows AS BIGINT);
