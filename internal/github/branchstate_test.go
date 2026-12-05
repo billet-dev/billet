@@ -4,11 +4,23 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
+// fakeHead is the commit the fake's branch points at.
+const fakeHead = "0123456789abcdef0123456789abcdef01234567"
+
 // branchFake is the workspaces fake with a repository's branches and pull requests.
 func branchFake(t *testing.T, branchStatus int, pulls []map[string]any) (WorkspaceTokens, *[]string) {
+	t.Helper()
+
+	return branchFakeAnswering(t, branchStatus, "", pulls)
+}
+
+// branchFakeAnswering is branchFake whose branch answer is raw where it is not empty.
+func branchFakeAnswering(t *testing.T, branchStatus int, raw string, pulls []map[string]any,
+) (WorkspaceTokens, *[]string) {
 	t.Helper()
 
 	f := newWorkspacesFake(t)
@@ -23,7 +35,12 @@ func branchFake(t *testing.T, branchStatus int, pulls []map[string]any) (Workspa
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(branchStatus)
 
-		if _, err := w.Write([]byte(`{"name":"` + r.PathValue("branch") + `"}`)); err != nil {
+		body := `{"name":"` + r.PathValue("branch") + `","commit":{"sha":"` + fakeHead + `"}}`
+		if raw != "" {
+			body = raw
+		}
+
+		if _, err := w.Write([]byte(body)); err != nil {
 			t.Error(err)
 		}
 	})
@@ -44,8 +61,8 @@ func branchFake(t *testing.T, branchStatus int, pulls []map[string]any) (Workspa
 }
 
 func pull(number int, repoID int64, url string) map[string]any {
-	return map[string]any{"number": number, "html_url": url, "head": map[string]any{"ref": "billet/fix",
-		"repo": map[string]any{"id": repoID}}}
+	return map[string]any{"number": number, "html_url": url, "state": "open",
+		"head": map[string]any{"ref": "billet/fix", "repo": map[string]any{"id": repoID}}}
 }
 
 // A BRANCH'S STATE IS GITHUB'S WORD (#1321): pushed or not, and the newest pull request whose
@@ -79,8 +96,19 @@ func TestABranchsStateIsGitHubsWord(t *testing.T) {
 		t.Fatalf("BranchState: %v", err)
 	}
 
-	if !got.Pushed || got.PRNumber != 7 || got.PRURL != own+"7" {
-		t.Errorf("the branch's state is %+v, want pushed with pull request 7, the newest of its own", got)
+	if !got.Pushed || got.Head != fakeHead || got.PRNumber != 7 || got.PRURL != own+"7" || !got.PROpen {
+		t.Errorf("the branch's state is %+v, want pushed at its commit with pull request 7 open, the newest of "+
+			"its own", got)
+	}
+
+	// THE NEWEST CLOSED, MERGED OR NOT: named, and said not open.
+	closed := pull(7, fakeRepoID, own+"7")
+	closed["state"] = "closed"
+
+	w, _ = branchFake(t, http.StatusOK, []map[string]any{closed, pull(6, fakeRepoID, own+"6")})
+	if got, err := w.BranchState(t.Context(), "acme/widgets", fakeRepoID, "billet/fix"); err != nil ||
+		got.PRNumber != 7 || got.PROpen {
+		t.Errorf("a branch whose newest pull request is closed reads %+v (%v), want 7, not open", got, err)
 	}
 
 	if len(*asked) != 2 || (*asked)[0] != "branch billet/fix" || (*asked)[1] != "pulls acme:billet/fix all" {
@@ -105,5 +133,39 @@ func TestABranchsStateIsGitHubsWord(t *testing.T) {
 	if _, err := w.BranchState(t.Context(), "acme/widgets", fakeRepoID+1, "billet/fix"); err == nil ||
 		len(*asked) != 0 {
 		t.Errorf("a branch of an id that is not the repository's answered %v after asking %q", err, *asked)
+	}
+}
+
+// A BRANCH'S ANSWER NAMES THE BRANCH ASKED AND ITS COMMIT, or it is no answer: another
+// branch, no commit, or a commit that is no object name is could-not-tell.
+func TestABranchsAnswerNamesItsCommit(t *testing.T) {
+	t.Parallel()
+
+	for name, raw := range map[string]string{
+		"another branch":   `{"name":"billet/other","commit":{"sha":"` + fakeHead + `"}}`,
+		"no commit":        `{"name":"billet/fix"}`,
+		"a short commit":   `{"name":"billet/fix","commit":{"sha":"0123456"}}`,
+		"capitals":         `{"name":"billet/fix","commit":{"sha":"0123456789ABCDEF0123456789abcdef01234567"}}`,
+		"not a document":   `[]`,
+		"a commit of junk": `{"name":"billet/fix","commit":{"sha":"0123456789abcdef0123456789abcdef0123456g"}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			w, _ := branchFakeAnswering(t, http.StatusOK, raw, nil)
+			if got, err := w.BranchState(t.Context(), "acme/widgets", fakeRepoID, "billet/fix"); err == nil ||
+				got != (BranchState{}) {
+				t.Errorf("a branch answered %s reads %+v (%v), want could-not-tell", raw, got, err)
+			}
+		})
+	}
+
+	// A REPOSITORY OF SHA-256 OBJECTS names its commits in 64 digits.
+	long := strings.Repeat("ab", 32)
+
+	w, _ := branchFakeAnswering(t, http.StatusOK, `{"name":"billet/fix","commit":{"sha":"`+long+`"}}`, nil)
+	if got, err := w.BranchState(t.Context(), "acme/widgets", fakeRepoID, "billet/fix"); err != nil ||
+		got.Head != long {
+		t.Errorf("a branch at a SHA-256 commit reads %+v (%v)", got, err)
 	}
 }

@@ -188,7 +188,7 @@ const (
 	MinVersion = 12
 
 	// Version is the newest wire this build speaks, and the one it prefers.
-	Version = 91
+	Version = 92
 
 	// VersionNodeRelease is the version from which a registration names the
 	// node's release.
@@ -1226,6 +1226,19 @@ const (
 	// (alloc.KeepAliveWireVersion), and sends a probe to no node below it, so no older node
 	// is asked what it cannot answer. MinVersion does not move.
 	VersionBrowserProbe = 91
+
+	// VersionPublish is the version from which a node opens a relay stream on which billet
+	// publishes a scheduled run's branch (#1321, StreamWorkspacePublish): the node writes a head
+	// read or a push of the open's branch to the guest's checkout service, the push naming the
+	// repository the node recorded for the workspace, and the stream carries the guest's one
+	// answer alone. A node at it refuses a fork whose golden's guest cannot publish
+	// (StreamGoldenTooOld).
+	//
+	// REFUSED: the plane opens the kind only on a process at it (ErrChannelTooOld), and an older
+	// node refuses a kind it does not know (StreamUnknownKind); a run whose node is too old is
+	// recorded as not published. The open's new fields are read only at it, and an older node
+	// decodes an open leniently. MinVersion does not move.
+	VersionPublish = 92
 )
 
 // UpgradeClaimEvery is how often a node reports its host's upgrade claim: often

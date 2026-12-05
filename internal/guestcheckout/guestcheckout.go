@@ -637,6 +637,8 @@ type Server struct {
 	Agent Agent
 	// Starter is what an owner's start acts on (#1462); nil answers it Unsettled, no agent.
 	Starter Starter
+	// Publisher is what a head and a push act on (#1321); nil refuses each.
+	Publisher Publisher
 	// FreezeBound and GitBound default to the package's.
 	FreezeBound time.Duration
 	GitBound    time.Duration
@@ -646,6 +648,8 @@ type Server struct {
 	Log *slog.Logger
 
 	freezing sync.Mutex
+	// pushing holds the one push at a time.
+	pushing sync.Mutex
 
 	// starts holds the one start of the agent at a time, an owner's or a refused removal's
 	// (takeSlot), and started the owners' starts still carried out after their answers.
@@ -691,9 +695,18 @@ func (s *Server) Answer(ctx context.Context, stream io.ReadWriter) error {
 
 	r := bufio.NewReader(stream)
 
-	line, err := readLine(r, maxRequest)
+	// A PUBLISH'S LINE NAMES A BRANCH AND A REPOSITORY, past every other request's bound.
+	line, err := readLine(r, maxPublishRequest)
 	if err != nil {
 		return err
+	}
+
+	if publishLine(string(line)) {
+		return s.publish(ctx, stream, d, string(line))
+	}
+
+	if len(line) > maxRequest {
+		return s.write(stream, d, unread(WhyRequest))
 	}
 
 	switch string(line) {

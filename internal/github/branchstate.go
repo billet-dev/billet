@@ -11,12 +11,14 @@ import (
 )
 
 // BranchState is what GitHub says of a branch of a repository (#1321): whether the
-// repository holds it, and the newest pull request whose head it is in that same
-// repository, PRNumber zero for none.
+// repository holds it and the commit it points at, and the newest pull request whose head it
+// is in that same repository, PRNumber zero for none, and whether that one is open.
 type BranchState struct {
 	Pushed   bool
+	Head     string
 	PRNumber int
 	PRURL    string
+	PROpen   bool
 }
 
 // BranchState reads, through the workspaces App's installation, whether repository (by its
@@ -41,13 +43,8 @@ func (w WorkspaceTokens) BranchState(ctx context.Context, repository string, rep
 		return BranchState{}, err
 	}
 
-	segments := strings.Split(branch, "/")
-	for i := range segments {
-		segments[i] = url.PathEscape(segments[i])
-	}
-
 	status, body, err := w.get(ctx, fmt.Sprintf("%s/repositories/%d/branches/%s", w.base, repositoryID,
-		strings.Join(segments, "/")), "read the branch")
+		branchPath(branch)), "read the branch")
 	if err != nil {
 		return BranchState{}, err
 	}
@@ -56,7 +53,19 @@ func (w WorkspaceTokens) BranchState(ctx context.Context, repository string, rep
 
 	switch status {
 	case http.StatusOK:
-		out.Pushed = true
+		var got struct {
+			Name   string `json:"name"`
+			Commit struct {
+				SHA string `json:"sha"`
+			} `json:"commit"`
+		}
+
+		// THE COMMIT IT POINTS AT, an object name and nothing else, of the branch asked.
+		if json.Unmarshal(body, &got) != nil || got.Name != branch || !objectName(got.Commit.SHA) {
+			return BranchState{}, fmt.Errorf("%w: the branch's answer was not one billet can read", errNoAnswer)
+		}
+
+		out.Pushed, out.Head = true, got.Commit.SHA
 	case http.StatusNotFound:
 		return out, nil
 	default:
@@ -79,6 +88,7 @@ func (w WorkspaceTokens) BranchState(ctx context.Context, repository string, rep
 	var pulls []struct {
 		Number  int    `json:"number"`
 		HTMLURL string `json:"html_url"`
+		State   string `json:"state"`
 		Head    struct {
 			Ref  string `json:"ref"`
 			Repo *struct {
@@ -104,10 +114,26 @@ func (w WorkspaceTokens) BranchState(ctx context.Context, repository string, rep
 			continue
 		}
 
-		out.PRNumber, out.PRURL = p.Number, p.HTMLURL
+		out.PRNumber, out.PRURL, out.PROpen = p.Number, p.HTMLURL, p.State == "open"
 
 		break
 	}
 
 	return out, nil
+}
+
+// objectName says s is a git object name as GitHub writes one: 40 lowercase hex digits, or
+// 64 for a repository of SHA-256 objects.
+func objectName(s string) bool {
+	if len(s) != 40 && len(s) != 64 {
+		return false
+	}
+
+	for _, c := range s {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+
+	return true
 }

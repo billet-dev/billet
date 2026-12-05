@@ -652,6 +652,26 @@ type AgentStarter interface {
 	OpenAgentStart(ctx context.Context, instance string, restart bool) (io.ReadWriteCloser, error)
 }
 
+// ErrGuestCannotPublish is a workspace whose golden's guest cannot publish a branch (#1321):
+// its golden predates the publish, and must be built again.
+var ErrGuestCannotPublish = errors.New("provider: the workspace's golden cannot publish its branch")
+
+// CheckoutPublisher is a backend that asks a running workspace's guest to read, or push, a
+// branch of its checkout (#1321, internal/guestcheckout's RequestHead and RequestPush): how
+// billet publishes a scheduled run's branch to open its pull request, with no credential in
+// the agent's hands.
+//
+// AN OPTIONAL CAPABILITY WHOSE ABSENCE REFUSES: a backend without it publishes nothing, and
+// the run is recorded so.
+type CheckoutPublisher interface {
+	// OpenPublish reaches instance's guest's checkout service, writes the one request a head
+	// read of branch is, or its push when push, to the repository this backend recorded for
+	// the workspace, and answers the connection the guest's one answer comes on, unread. Only
+	// a workspace's VMM proved unique and released is reached, and one whose golden cannot
+	// publish is ErrGuestCannotPublish. It writes the request once.
+	OpenPublish(ctx context.Context, instance, branch string, push bool) (io.ReadWriteCloser, error)
+}
+
 // HomeSettler is a backend that asks a running workspace's guest to settle its owner's home
 // before its VMM is stopped (#1316): the VMM is stopped with no warning its guest sees, so
 // what the guest wrote to the home and never wrote back is lost from it, the coding agent's
