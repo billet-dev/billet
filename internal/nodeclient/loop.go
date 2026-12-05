@@ -1681,10 +1681,11 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 	var gained, imagesGained, imagesReading atomic.Bool
 	var imagesAt atomic.Int64
 	var imagesReads sync.WaitGroup
-	// gainSince is when a gain first waited to be registered, zero while none waits; and
-	// answered whether this process's last request to its plane was answered: its
-	// registration, then each poll. A gain is registered only while it is.
-	var gainSince time.Time
+	// gainAt is when a gain was found (UnixNano), zero while none waits, set where it is
+	// found, which may be the destroys' line; and answered whether this process's last
+	// request to its plane was answered: its registration, then each poll. A gain is
+	// registered only while it is.
+	var gainAt atomic.Int64
 	answered := true
 	imagesCtx, endImages := context.WithCancel(ctx)
 	defer func() {
@@ -1728,6 +1729,7 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 		// draining, which takes no work.
 		if !draining && opts.WorkspacesNow != nil && opts.workspaces.awaiting() &&
 			opts.workspaces.gain(opts.WorkspacesNow(ctx)) {
+			gainAt.CompareAndSwap(0, time.Now().UnixNano())
 			gained.Store(true)
 		}
 	}
@@ -1789,9 +1791,13 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 
 					switch {
 					case err != nil:
-						log.Warn("could not read which guest images this node holds; its control plane places "+
-							"it none of the work they boot until it can say", "error", err)
+						// QUIET WHEN serve CANCELLED IT: that is no store failing to answer.
+						if imagesCtx.Err() == nil {
+							log.Warn("could not read which guest images this node holds; its control plane "+
+								"places it none of the work they boot until it can say", "error", err)
+						}
 					case opts.images.gain(read) || !reported:
+						gainAt.CompareAndSwap(0, time.Now().UnixNano())
 						imagesGained.Store(true)
 					}
 				}()
@@ -1806,16 +1812,30 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 		// seconds, inside a poll's fifty, so a node may never see one. AND AFTER GainWait
 		// WHATEVER IS IN FLIGHT: a node kept busy may never be idle, so it polls for no more
 		// work, and registers once what it holds ends, which serve's return waits for.
+		// IDLE IS NO LAUNCH IN FLIGHT AND NO DESTROY HELD: a tend or a sweep in the destroys'
+		// line is maintenance the plane sends every thirty seconds, which would keep a node
+		// from ever being idle, and serve's return waits for it in moments. A node not idle
+		// joins what it holds here, its relay channel still up, before it returns.
 		if gained.Load() || imagesGained.Load() {
-			if gainSince.IsZero() {
-				gainSince = time.Now()
-			}
+			gainAt.CompareAndSwap(0, time.Now().UnixNano())
 
-			idle := len(launches.inFlight()) == 0 && !destroys.busy()
-			if answered && (idle || time.Since(gainSince) >= opts.GainWait) {
+			idle := len(launches.inFlight()) == 0 && len(destroys.held()) == 0
+			if answered && (idle || time.Since(time.Unix(0, gainAt.Load())) >= opts.GainWait) {
 				held, _ := opts.images.get()
 				log.Info("this node can do more than it registered; registering again once what it holds "+
 					"ends", "workspaces", opts.workspaces.get(), "images", held, "idle", idle)
+
+				if !idle {
+					launches.wait()
+					destroys.wait()
+
+					if err := launches.failed(); err != nil {
+						return err
+					}
+					if err := destroys.failed(); err != nil {
+						return err
+					}
+				}
 
 				return errCapabilityGained
 			}

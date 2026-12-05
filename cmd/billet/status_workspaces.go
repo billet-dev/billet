@@ -227,7 +227,8 @@ func imagesWaitedLines(hosts []alloc.ImagesWaited) []string {
 
 	for _, h := range hosts {
 		lacking := strings.Join(h.Lacking, ", ")
-		why := "holds no generation of " + lacking + " verified for its guest contract (importing, or none passed)"
+		why := "holds no generation of " + lacking + " verified for its guest contract with its kernel on the " +
+			"host (importing, or none passed)"
 		if h.Unsaid {
 			why = "has not said which images it holds yet (" + lacking + ")"
 		}

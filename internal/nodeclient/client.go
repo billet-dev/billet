@@ -141,6 +141,11 @@ type Client struct {
 	guestImages        []string
 	guestImagesCarried bool
 	imagesReported     bool
+	// imagesSaid is the list this process last said at nodeapi.VersionGuestImages or
+	// above, and imagesSaidKnown that it said one and has not registered below that wire
+	// since; under regMu (#1544).
+	imagesSaid      []string
+	imagesSaidKnown bool
 	// logIndexID is the index the last accepted registration named, empty where the
 	// control plane holds none or its wire carries none.
 	logIndexID string
@@ -907,7 +912,19 @@ func (c *Client) registerWith(ctx context.Context, at int, reg Registration, sen
 	if c.guestImagesCarried {
 		c.guestImages = slices.Clone(res.GuestImages)
 	}
-	c.imagesReported = sendsImages && reg.ImagesKnown
+	// A SILENT REGISTRATION AFTER ONE THAT SAID THE SAME LIST IS NO NEWS (#1544): a node its
+	// plane forgot registers before it knows the wire again, and the ledger keeps what this
+	// same process said (alloc.keepsGuestImages), so the node says it again only if it
+	// holds more, or registered below the wire meanwhile.
+	switch {
+	case res.Version < nodeapi.VersionGuestImages:
+		c.imagesSaid, c.imagesSaidKnown = nil, false
+	case sendsImages && reg.ImagesKnown:
+		c.imagesSaid, c.imagesSaidKnown = slices.Clone(reg.Images), true
+	}
+	c.imagesReported = sendsImages && reg.ImagesKnown ||
+		res.Version >= nodeapi.VersionGuestImages && c.imagesSaidKnown && reg.ImagesKnown &&
+			slices.Equal(c.imagesSaid, reg.Images)
 	c.logIndexID = ""
 	if res.Version >= nodeapi.VersionJobLogs {
 		c.logIndexID = res.LogIndexID

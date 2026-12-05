@@ -105,7 +105,7 @@ func TestStatusNamesTheHostsWaitingForAGuestImage(t *testing.T) {
 		"images    2 host(s) placed no work for a tier's @verified image they have not said they hold",
 		"          pool-o-1                 has not said which images it holds yet (ubuntu-2404-x64)",
 		"          pool-o-2                 holds no generation of browser-base, ubuntu-2404-x64 verified for its " +
-			"guest contract (importing, or none passed)",
+			"guest contract with its kernel on the host (importing, or none passed)",
 	}
 
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {

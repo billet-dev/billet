@@ -380,3 +380,116 @@ func TestAGainIsRegisteredWithinABoundOnANodeThatIsNeverIdle(t *testing.T) {
 		return began >= before+3
 	})
 }
+
+// A TEND OR A SWEEP KEEPS NO GAIN WAITING (#1302, #1544): on a node whose destroys run beside
+// its loop, the plane's maintenance every thirty seconds runs in the destroys' line, and a
+// gain registers once no launch is in flight and no destroy held, long before GainWait.
+func TestAMaintenanceTurnKeepsNoGainWaiting(t *testing.T) {
+	t.Parallel()
+
+	var (
+		mu   sync.Mutex
+		seen []*nodeapi.WorkspaceCapability
+	)
+
+	p, c := harnessBehind(t, 30*time.Second, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/v1/register" {
+				body, err := io.ReadAll(r.Body)
+				if err != nil {
+					t.Errorf("read a registration: %v", err)
+				}
+
+				var req nodeapi.RegisterRequest
+				if err := json.Unmarshal(body, &req); err != nil {
+					t.Errorf("decode a registration: %v", err)
+				}
+
+				mu.Lock()
+				seen = append(seen, req.Workspaces)
+				mu.Unlock()
+
+				r.Body = io.NopCloser(bytes.NewReader(body))
+			}
+
+			next.ServeHTTP(w, r)
+		})
+	})
+
+	var ready atomic.Bool
+
+	ctx, cancel := context.WithCancel(t.Context())
+
+	var work sync.WaitGroup
+
+	done := make(chan error, 1)
+
+	go func() {
+		done <- nodeclient.Run(ctx, c, &fakeCompute{}, nodeclient.LoopOptions{
+			VCPU: testNodeVCPU, Memory: testNodeMemory, Provider: config.ProviderDocker,
+			GuestOS: []config.GuestOS{config.GuestLinux}, Deployment: deployment,
+			Log: slog.New(slog.DiscardHandler), Backoff: 20 * time.Millisecond, SweepEvery: 20 * time.Millisecond,
+			LaunchConcurrency: 4, GainWait: time.Hour,
+			Workspaces: &nodeapi.WorkspaceCapability{Store: "ceph:s/p", Builds: true},
+			WorkspacesNow: func(context.Context) *nodeapi.WorkspaceCapability {
+				if !ready.Load() {
+					return &nodeapi.WorkspaceCapability{Store: "ceph:s/p", Builds: true}
+				}
+
+				return &nodeapi.WorkspaceCapability{Store: "ceph:s/p", Runs: true}
+			},
+		})
+	}()
+
+	t.Cleanup(func() {
+		cancel()
+		work.Wait()
+
+		select {
+		case err := <-done:
+			if err != nil && !errors.Is(err, context.Canceled) {
+				t.Errorf("the loop stopped for a reason other than shutdown: %v", err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Error("the loop did not stop within 10s of its cancellation")
+		}
+	})
+
+	waitUntil(t, "the node's registration", func() bool { return len(p.Nodes()) == 1 })
+
+	// MAINTENANCE THAT NEVER STOPS: a tend or a sweep every 10 ms, so every poll carries one.
+	work.Go(func() {
+		for i := 0; ctx.Err() == nil; i++ {
+			var err error
+			if i%2 == 0 {
+				err = p.NewRunner().Tend(ctx)
+			} else {
+				err = p.NewRunner().Sweep(ctx)
+			}
+			if err != nil && ctx.Err() == nil {
+				t.Logf("maintenance %d: %v", i, err)
+			}
+
+			select {
+			case <-ctx.Done():
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+	})
+
+	ready.Store(true)
+
+	// WITHIN waitUntil's ten seconds, an hour's GainWait away.
+	waitUntil(t, "a registration carrying the gain", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+
+		for _, w := range seen {
+			if w != nil && w.Runs {
+				return true
+			}
+		}
+
+		return false
+	})
+}

@@ -26,6 +26,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/junioryono/billet/internal/config"
@@ -2404,7 +2405,8 @@ func recordedGuestImages(reg NodeRegistration) ([]string, bool) {
 	var out []string
 	for _, name := range reg.GuestImages {
 		name = strings.TrimSpace(name)
-		if name != "" && !strings.ContainsAny(name, ", @") && !slices.Contains(out, name) {
+		if name != "" && !strings.ContainsAny(name, ",@") && !strings.ContainsFunc(name, unicode.IsSpace) &&
+			!slices.Contains(out, name) {
 			out = append(out, name)
 		}
 	}

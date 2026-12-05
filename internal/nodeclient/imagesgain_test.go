@@ -248,19 +248,15 @@ func TestAFirecrackerNodeSaysWhichGuestImagesItCanBoot(t *testing.T) {
 
 	imported.Store(true)
 
-	saysIt := func(from int) func() bool {
-		return func() bool {
-			for _, s := range r.registered()[from:] {
-				if s.known && slices.Equal(s.images, []string{"ubuntu-2404-x64"}) {
-					return true
-				}
+	waitUntil(t, "a registration saying the node holds the image", func() bool {
+		for _, s := range r.registered() {
+			if s.known && slices.Equal(s.images, []string{"ubuntu-2404-x64"}) {
+				return true
 			}
-
-			return false
 		}
-	}
 
-	waitUntil(t, "a registration saying the node holds the image", saysIt(0))
+		return false
+	})
 
 	// ONCE IT HOLDS WHAT IT WAS ASKED, it reads its store and registers no more.
 	after, readsAfter := len(r.registered()), reads.Load()
@@ -274,11 +270,25 @@ func TestAFirecrackerNodeSaysWhichGuestImagesItCanBoot(t *testing.T) {
 		t.Fatalf("the node read its store %d more times holding everything it was asked about", got-readsAfter)
 	}
 
-	// FORGOTTEN, IT REGISTERS AGAIN BEFORE IT KNOWS ITS PLANE'S WIRE, saying nothing, and says
-	// what it holds again at once, though it gained nothing: placement holds it until it does.
+	// FORGOTTEN, IT REGISTERS AGAIN BEFORE IT KNOWS ITS PLANE'S WIRE, saying nothing, and that
+	// is all: the ledger keeps what this same process said (alloc.keepsGuestImages), so it
+	// neither reads its store nor registers again for what it gained nothing of.
 	r.plane.ForgetForTest("n1")
 
-	waitUntil(t, "a registration after the plane forgot the node saying it holds the image", saysIt(after))
+	waitUntil(t, "a registration after the plane forgot the node", func() bool { return len(r.registered()) > after })
+	forgotten, readsForgotten := len(r.registered()), reads.Load()
+
+	r.afterPolls(t, 3)
+
+	if got := len(r.registered()); got != forgotten {
+		t.Fatalf("a node its plane forgot registered %d more times holding nothing more", got-forgotten)
+	}
+	if got := reads.Load(); got > readsForgotten+1 {
+		t.Fatalf("a node its plane forgot read its store %d more times holding nothing more", got-readsForgotten)
+	}
+	if last := r.registered()[forgotten-1]; last.known {
+		t.Fatalf("the registration after the plane forgot the node said %+v; it does not know the wire yet", last)
+	}
 }
 
 // A NODE'S FIRST REGISTRATION NEVER CARRIES ITS IMAGES, WHATEVER IT HOLDS (#1544): an older

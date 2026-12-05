@@ -37,6 +37,9 @@ type PoolIdleHost struct {
 	Images      []string
 	ImagesKnown bool
 	Wire        int
+	// Serving is whether its node is live and not drained: one that is not imports nothing
+	// the pool should wait for.
+	Serving bool
 }
 
 // PoolIdleHosts lists the joined pool hosts that hold nothing. A host whose idleness
@@ -62,7 +65,7 @@ func (a *Allocator) PoolIdleHosts(ctx context.Context) ([]PoolIdleHost, error) {
 			joined, _ := idleSince("", r.Joined)
 			h := PoolIdleHost{
 				Order: r.OrderID, Node: r.NodeName, Arch: config.Arch(r.Arch), Since: since, Joined: joined,
-				ImagesKnown: r.GuestImagesKnown == 1, Wire: int(r.WireVersion),
+				ImagesKnown: r.GuestImagesKnown == 1, Wire: int(r.WireVersion), Serving: r.Serving == 1,
 			}
 			if r.GuestImages != "" {
 				h.Images = strings.Split(r.GuestImages, ",")

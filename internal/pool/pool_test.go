@@ -95,7 +95,7 @@ func (l *fakeLedger) PoolIdleHosts(context.Context) ([]alloc.PoolIdleHost, error
 			said := l.imagesSaid[o.ID]
 			out = append(out, alloc.PoolIdleHost{
 				Order: o.ID, Node: o.NodeName, Arch: o.Arch, Since: since, Joined: l.joinedAt[o.ID],
-				Images: said.Images, ImagesKnown: said.ImagesKnown, Wire: said.Wire,
+				Images: said.Images, ImagesKnown: said.ImagesKnown, Wire: said.Wire, Serving: said.Serving,
 			})
 		}
 	}

@@ -1,6 +1,7 @@
 package pool
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -28,21 +29,24 @@ func TestAJoinedHostImportingItsImageIsComingUntilItsTokenWouldHaveEnded(t *test
 		ordered       int
 		ranPinnedWork bool
 	}{
-		{"not said yet, past the freshness", alloc.PoolIdleHost{Wire: alloc.GuestImagesWireVersion},
+		{"not said yet, past the freshness", alloc.PoolIdleHost{Serving: true, Wire: alloc.GuestImagesWireVersion},
 			DefaultDemandFreshness, 2, false},
-		{"holding another, past the freshness", alloc.PoolIdleHost{Wire: alloc.GuestImagesWireVersion,
+		{"holding another, past the freshness", alloc.PoolIdleHost{Serving: true, Wire: alloc.GuestImagesWireVersion,
 			ImagesKnown: true, Images: []string{"ubuntu-2404-arm64"}}, DefaultDemandFreshness, 2, false},
-		{"not said yet, just inside its token's life", alloc.PoolIdleHost{Wire: alloc.GuestImagesWireVersion},
+		{"not said yet, just inside its token's life", alloc.PoolIdleHost{Serving: true, Wire: alloc.GuestImagesWireVersion},
 			DefaultTokenLife - time.Second, 2, false},
-		{"not said yet, past its token's life", alloc.PoolIdleHost{Wire: alloc.GuestImagesWireVersion},
+		{"not said yet, past its token's life", alloc.PoolIdleHost{Serving: true, Wire: alloc.GuestImagesWireVersion},
 			DefaultTokenLife, 4, false},
-		{"holding it, past the freshness", alloc.PoolIdleHost{Wire: alloc.GuestImagesWireVersion,
+		{"holding it, past the freshness", alloc.PoolIdleHost{Serving: true, Wire: alloc.GuestImagesWireVersion,
 			ImagesKnown: true, Images: []string{"ubuntu-2404-x64"}}, DefaultDemandFreshness, 4, false},
-		{"too old to say, past the freshness", alloc.PoolIdleHost{Wire: alloc.GuestImagesWireVersion - 1},
+		{"too old to say, past the freshness", alloc.PoolIdleHost{Serving: true, Wire: alloc.GuestImagesWireVersion - 1},
 			DefaultDemandFreshness, 4, false},
-		{"not said yet, having run pinned work", alloc.PoolIdleHost{Wire: alloc.GuestImagesWireVersion},
+		// A NODE NOT SERVING (not live, or drained) imports nothing the pool should wait for.
+		{"not said yet, its node not serving", alloc.PoolIdleHost{Wire: alloc.GuestImagesWireVersion},
+			DefaultDemandFreshness, 4, false},
+		{"not said yet, having run pinned work", alloc.PoolIdleHost{Serving: true, Wire: alloc.GuestImagesWireVersion},
 			DefaultDemandFreshness, 2, true},
-		{"holding it, having run pinned work", alloc.PoolIdleHost{Wire: alloc.GuestImagesWireVersion,
+		{"holding it, having run pinned work", alloc.PoolIdleHost{Serving: true, Wire: alloc.GuestImagesWireVersion,
 			ImagesKnown: true, Images: []string{"ubuntu-2404-x64"}}, DefaultDemandFreshness, 4, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -104,7 +108,7 @@ func TestAJoinedHostIsAskedOnlyTheImagesItsArchitecturesVerifiedTiersName(t *tes
 	r.joinPlaced("o-1")
 	r.joinPlaced("o-2")
 	r.ledger.mu.Lock()
-	unsaid := alloc.PoolIdleHost{Wire: alloc.GuestImagesWireVersion}
+	unsaid := alloc.PoolIdleHost{Serving: true, Wire: alloc.GuestImagesWireVersion}
 	r.ledger.imagesSaid = map[string]alloc.PoolIdleHost{"o-1": unsaid, "o-2": unsaid}
 	r.ledger.mu.Unlock()
 
@@ -114,5 +118,69 @@ func TestAJoinedHostIsAskedOnlyTheImagesItsArchitecturesVerifiedTiersName(t *tes
 	step(t, r)
 	if got := len(r.first.requests()); got != 4 {
 		t.Fatalf("a pinned tier's work waiting past the freshness: %d ordered in all, want 4", got)
+	}
+}
+
+// A HOST IMPORTING ITS IMAGE HOLDS BACK ONLY THE FLOOR, AND IS NOT ITSELF RELEASED (#1544): it
+// counts toward the floor without serving the work its image boots, so above the floor the
+// pool still releases a ready host idle past idle_after, and never the one importing.
+func TestAnImportingHostHoldsBackOnlyTheFloor(t *testing.T) {
+	t.Parallel()
+
+	r := shrinkRig(t, Policy{Floor: 0, Max: 4}, map[string]time.Duration{"o-a": time.Hour, "o-b": 2 * time.Hour})
+	r.pool.cfg.Tiers[0].Image = "ubuntu-2404-x64@verified"
+	r.ledger.mu.Lock()
+	// o-b, IDLE LONGEST, is importing: the pool would release it first were it not.
+	r.ledger.joinedAt = map[string]time.Time{"o-b": r.now.Add(-time.Hour)}
+	r.ledger.imagesSaid = map[string]alloc.PoolIdleHost{
+		"o-a": {Serving: true, Wire: alloc.GuestImagesWireVersion, ImagesKnown: true, Images: []string{"ubuntu-2404-x64"}},
+		"o-b": {Serving: true, Wire: alloc.GuestImagesWireVersion},
+	}
+	r.ledger.mu.Unlock()
+
+	step(t, r)
+
+	r.ledger.mu.Lock()
+	asked := slices.Clone(r.ledger.idleReleases)
+	r.ledger.mu.Unlock()
+
+	if len(asked) != 1 || asked[0].order != "o-a" {
+		t.Fatalf("asked the release of %+v, want o-a's alone, the importing o-b kept", asked)
+	}
+}
+
+// A HOST LACKING ONLY AN IMAGE NO WAITING WORK BOOTS IS SERVING (#1544): a tier whose image
+// never arrives, with nothing of its own waiting, holds back no growth for another tier's
+// work, which the host holds the image of.
+func TestAnImageNoWorkWaitsOnHoldsBackNoGrowth(t *testing.T) {
+	t.Parallel()
+
+	verified := shapedTier("t")
+	verified.Image = "ubuntu-2404-x64@verified"
+	never := shapedTier("never")
+	never.Image = "never-imported@verified"
+
+	r := newRig(t, Policy{Max: 20, Choices: []Choice{sizedChoice()}}, verified, never)
+	r.reportShort("t", jobs(8))
+	r.reportQuiet("never", 0)
+	step(t, r)
+	if got := len(r.first.requests()); got != 2 {
+		t.Fatalf("eight jobs ordered %d hosts, want 2", got)
+	}
+	r.joinPlaced("o-1")
+	r.joinPlaced("o-2")
+	r.ledger.mu.Lock()
+	holdsT := alloc.PoolIdleHost{Serving: true, Wire: alloc.GuestImagesWireVersion, ImagesKnown: true,
+		Images: []string{"ubuntu-2404-x64"}}
+	r.ledger.imagesSaid = map[string]alloc.PoolIdleHost{"o-1": holdsT, "o-2": holdsT}
+	r.ledger.mu.Unlock()
+
+	r.now = r.now.Add(DefaultDemandFreshness)
+	r.reportShort("t", jobs(8))
+	r.reportQuiet("never", 0)
+	step(t, r)
+	if got := len(r.first.requests()); got != 4 {
+		t.Fatalf("t's work still waiting past the freshness, its hosts lacking only an image nothing waits on: "+
+			"%d ordered in all, want 4", got)
 	}
 }

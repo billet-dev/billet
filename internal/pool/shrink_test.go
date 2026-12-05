@@ -148,7 +148,7 @@ func TestThePoolKeepsItsHostsWhenItMayNotShrink(t *testing.T) {
 			r.ledger.mu.Lock()
 			defer r.ledger.mu.Unlock()
 			r.ledger.joinedAt = map[string]time.Time{"o-b": r.now.Add(-time.Hour)}
-			r.ledger.imagesSaid = map[string]alloc.PoolIdleHost{"o-b": {Wire: alloc.GuestImagesWireVersion}}
+			r.ledger.imagesSaid = map[string]alloc.PoolIdleHost{"o-b": {Serving: true, Wire: alloc.GuestImagesWireVersion}}
 		}},
 		"a host admitted whose node never registered, in the floor's place": {floor: 1, setup: func(r *rig) {
 			r.ledger.mu.Lock()
