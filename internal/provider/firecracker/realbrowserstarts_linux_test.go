@@ -360,9 +360,8 @@ func measureStartsBesideAView(t *testing.T, p *Provider, env realHost, snapshot 
 		t.Fatalf("start the viewed session: %v", viewer.err)
 	}
 
-	// THE COLOUR BY HUE, never written with a # in a data: URL, which would end the page there.
-
-	// A PAGE THAT NEVER STOPS CHANGING, the newest, which the engine casts.
+	// A PAGE THAT NEVER STOPS CHANGING, the newest, which the engine casts; its colour by hue,
+	// never written with a # in a data: URL, which would end the page there.
 	stream, err := p.DialBrowser(t.Context(), viewer.name, viewer.session, guestbrowser.CDPPort)
 	if err != nil {
 		t.Fatalf("DialBrowser CDP: %v", err)
@@ -410,14 +409,11 @@ func measureStartsBesideAView(t *testing.T, p *Provider, env realHost, snapshot 
 		}
 	}
 
-	res, err := resourcesOf(p.jailFor(viewer.name))
-	if err != nil || res.Workspace == nil {
-		t.Fatalf("the viewed session's record: %v", err)
-	}
-
-	window("idle", 10, func() { time.Sleep(10 * time.Second) })
+	// AT LEAST THREE FRAMES A SECOND IDLE: a page that changes every frame is sent many more, and
+	// one that did not change would be sent none (no measured rate is held here before the run).
+	window("idle", 3, func() { time.Sleep(10 * time.Second) })
 	window(fmt.Sprintf("while %d sessions started at once beside it", n), 0, func() {
-		measureRealStarts(t, p, env, snapshot, evidence, n, true, 0, res.Workspace.Link)
+		measureRealStarts(t, p, env, snapshot, evidence, n, true, 0, viewer.veth)
 	})
 }
 

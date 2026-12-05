@@ -1448,6 +1448,16 @@ func TestAStartsEndKicksOnlyForAHostThatHeldOneBack(t *testing.T) {
 	h := newHarness(t)
 	h.c.startsPerHost = 1
 
+	// AN APPLICATION WITH ROOM for every session this test starts.
+	app, err := h.a.CreateApplication(t.Context(), alloc.NewApplication{Name: "roomy",
+		Owner:    alloc.ApplicationOwner{ID: 4243, Login: "acme", Type: "Organization"},
+		Quotas:   application.Quotas{Contexts: 1, ConcurrentSessions: 10, SessionsPerMinute: 60},
+		Ceilings: application.Quotas{Contexts: 10, ConcurrentSessions: 10, SessionsPerMinute: 60},
+		By:       "operator ops"})
+	if err != nil {
+		t.Fatalf("CreateApplication: %v", err)
+	}
+
 	kicked := func() bool {
 		select {
 		case <-h.c.kick:
@@ -1457,7 +1467,7 @@ func TestAStartsEndKicksOnlyForAHostThatHeldOneBack(t *testing.T) {
 		}
 	}
 
-	if _, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID}); err != nil {
+	if _, err := h.c.Start(t.Context(), StartRequest{ApplicationID: app.ID}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 
@@ -1469,24 +1479,88 @@ func TestAStartsEndKicksOnlyForAHostThatHeldOneBack(t *testing.T) {
 		t.Error("a start's end kicked the controller with nothing held back")
 	}
 
+	// TWO STARTING, ONE HELD BACK while the other's start is held at its node.
+	h.wire.mu.Lock()
+	h.wire.launched, h.wire.letGo = make(chan string, 2), make(chan struct{})
+	h.wire.mu.Unlock()
+
+	letGo := sync.OnceFunc(func() { close(h.wire.letGo) })
+	t.Cleanup(letGo)
+
 	for range 2 {
-		if _, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID}); err != nil {
+		if _, err := h.c.Start(t.Context(), StartRequest{ApplicationID: app.ID}); err != nil {
 			t.Fatalf("Start: %v", err)
 		}
 	}
 
 	kicked()
-	h.pass(t)
+
+	if err := h.c.Pass(t.Context()); err != nil {
+		t.Fatalf("a pass: %v", err)
+	}
+
+	select {
+	case <-h.wire.launched:
+	case <-time.After(time.Minute):
+		t.Fatal("the first start was never asked")
+	}
+
+	h.c.mu.Lock()
+	held := h.c.heldBack[host]
+	h.c.mu.Unlock()
+
+	if !held {
+		t.Fatal("a host at its bound did not hold the second start back")
+	}
+
+	letGo()
+
+	if err := h.c.Wait(); err != nil {
+		t.Fatalf("the workers met: %v", err)
+	}
 
 	if !kicked() {
 		t.Error("a start's end did not kick the controller for the session its host held back")
 	}
 
-	// A SECOND WITHIN THE SAME SECOND is left to the tick.
+	// A SECOND WITHIN THE SAME SECOND (the harness's clock does not move) is left to the tick:
+	// another start held back behind the one let go, and its end sends nothing.
+	h.wire.mu.Lock()
+	h.wire.launched, h.wire.letGo = make(chan string, 2), make(chan struct{})
+	h.wire.mu.Unlock()
+
+	letGoAgain := sync.OnceFunc(func() { close(h.wire.letGo) })
+	t.Cleanup(letGoAgain)
+
+	if _, err := h.c.Start(t.Context(), StartRequest{ApplicationID: app.ID}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	kicked()
+
+	if err := h.c.Pass(t.Context()); err != nil {
+		t.Fatalf("a pass: %v", err)
+	}
+
+	select {
+	case <-h.wire.launched:
+	case <-time.After(time.Minute):
+		t.Fatal("the held session's start was never asked")
+	}
+
 	h.c.mu.Lock()
-	h.c.heldBack[host] = true
+	held = h.c.heldBack[host]
 	h.c.mu.Unlock()
-	h.pass(t)
+
+	if !held {
+		t.Fatal("a host at its bound did not hold the newest start back")
+	}
+
+	letGoAgain()
+
+	if err := h.c.Wait(); err != nil {
+		t.Fatalf("the workers met: %v", err)
+	}
 
 	if kicked() {
 		t.Error("the controller was kicked twice within a second")

@@ -473,6 +473,12 @@ func (c *Controller) Pass(ctx context.Context) error {
 		return err
 	}
 
+	// THE HOSTS HOLDING A START BACK NOW, as this pass finds them: a slot an earlier pass's
+	// worker frees kicks only for one this pass turned away.
+	c.mu.Lock()
+	clear(c.heldBack)
+	c.mu.Unlock()
+
 	byNode := map[string][]sessionAndCompute{}
 	open := make(map[string]bool, len(sessions))
 
