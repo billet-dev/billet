@@ -1681,8 +1681,11 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 	var gained, imagesGained, imagesReading atomic.Bool
 	var imagesAt atomic.Int64
 	var imagesReads sync.WaitGroup
-	// gainSince is when a gain first waited to be registered, zero while none waits.
+	// gainSince is when a gain first waited to be registered, zero while none waits; and
+	// answered whether this process's last request to its plane was answered: its
+	// registration, then each poll. A gain is registered only while it is.
 	var gainSince time.Time
+	answered := true
 	imagesCtx, endImages := context.WithCancel(ctx)
 	defer func() {
 		endImages()
@@ -1721,8 +1724,8 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 
 		// ONCE THE SWEEP HAS RUN, which is what readies an egress host whose namespace's
 		// tables another node held (#1302), whether it ran here or in the destroys' line:
-		// what it adds is registered again, after the next poll this process is still
-		// answered by. Not while draining, which takes no work.
+		// what it adds is registered again, at the top of the loop below. Not while
+		// draining, which takes no work.
 		if !draining && opts.WorkspacesNow != nil && opts.workspaces.awaiting() &&
 			opts.workspaces.gain(opts.WorkspacesNow(ctx)) {
 			gained.Store(true)
@@ -1809,7 +1812,7 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 			}
 
 			idle := len(launches.inFlight()) == 0 && !destroys.busy()
-			if idle || time.Since(gainSince) >= opts.GainWait {
+			if answered && (idle || time.Since(gainSince) >= opts.GainWait) {
 				held, _ := opts.images.get()
 				log.Info("this node can do more than it registered; registering again once what it holds "+
 					"ends", "workspaces", opts.workspaces.get(), "images", held, "idle", idle)
@@ -1819,6 +1822,10 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 		}
 
 		cmd, ok, err := c.PollHolding(ctx, destroys.held())
+		// A POLL NOT ANSWERED IS NO PROOF the plane still knows this process: a gain waits
+		// for one that is, so a process superseded meanwhile learns it, not takes its name
+		// back by registering.
+		answered = err == nil
 		if err != nil {
 			if errors.Is(err, ErrUnregistered) || errors.Is(err, ErrSuperseded) || ctx.Err() != nil {
 				return err

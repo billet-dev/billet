@@ -18,6 +18,7 @@ func TestAFirecrackerVerifiedImageIsItsName(t *testing.T) {
 		{"a@b@verified", ""},
 		{"a,b@verified", ""},
 		{"a b@verified", ""},
+		{"a\tb@verified", ""},
 	} {
 		got, ok := FirecrackerVerifiedImage(tc.image)
 		if got != tc.want || ok != (tc.want != "") {

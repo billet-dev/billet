@@ -95,7 +95,11 @@ func TestAJoinedHostIsAskedOnlyTheImagesItsArchitecturesVerifiedTiersName(t *tes
 	away.Image, away.Site = "ubuntu-2404-x64@verified", "another-site"
 
 	r := newRig(t, Policy{Max: 20, Choices: []Choice{sizedChoice()}}, pinned, other, elsewhere, away)
+	// AN ARCHITECTURE THE POOL ALSO ORDERS, so the arm64 tier is the pool's, and only its
+	// architecture keeps it from asking an x64 host.
+	r.pool.cfg.Archs[config.ArchARM64] = r.pool.cfg.Archs[config.ArchX64]
 	r.reportShort("t", jobs(8))
+	r.reportQuiet("arm", 0)
 	step(t, r)
 	r.joinPlaced("o-1")
 	r.joinPlaced("o-2")
@@ -106,6 +110,7 @@ func TestAJoinedHostIsAskedOnlyTheImagesItsArchitecturesVerifiedTiersName(t *tes
 
 	r.now = r.now.Add(DefaultDemandFreshness)
 	r.reportShort("t", jobs(8))
+	r.reportQuiet("arm", 0)
 	step(t, r)
 	if got := len(r.first.requests()); got != 4 {
 		t.Fatalf("a pinned tier's work waiting past the freshness: %d ordered in all, want 4", got)

@@ -1239,8 +1239,9 @@ const (
 	// plane's version the node does not know yet, nor to a controller failed over to: an
 	// older plane's strict decoder would refuse the fields and so the node; a refusal of
 	// them is asked again without. A plane at it holds a host at it that has not yet said,
-	// which it does once it has read its store and nothing it was handed is in flight; a
-	// host below it is placed as before. MinVersion does not move.
+	// which it does once it has read its store and nothing it was handed is in flight, or
+	// a minute after by taking no more work until what it holds ends; a host below it is
+	// placed as before. MinVersion does not move.
 	VersionGuestImages = 92
 )
 

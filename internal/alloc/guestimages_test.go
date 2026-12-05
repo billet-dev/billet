@@ -108,7 +108,8 @@ func TestAVerifiedFirecrackerTierIsPlacedOnlyOnAHostThatSaidItHoldsTheImage(t *t
 		t.Fatalf("status reads %+v waiting once the host holds its image", got)
 	}
 
-	// ITS NEWEST REGISTRATION IS THE ANSWER: one that did not say holds it again.
+	// ITS NEWEST REGISTRATION IS THE ANSWER: one that did not say holds it again, since a
+	// registration naming no incarnation is no process whose silence could be kept.
 	register("a-importing", GuestImagesWireVersion, false)
 
 	if got := headroom(t, a, "verified"); got != 0 {
@@ -130,9 +131,12 @@ func TestStatusNamesNoHostOfAnotherArchitectureWaitingForAnImage(t *testing.T) {
 	elsewhere.Arch, elsewhere.Image, elsewhere.Node = config.ArchX64, "pinned-elsewhere@verified", "a-host-of-its-own"
 	away := tier("away", 2, 4*config.GiB)
 	away.Arch, away.Image, away.Site = config.ArchX64, "other-site@verified", "another-site"
+	// AND ONE PINNED TO THE x64 HOST ITSELF, whose image it does wait on.
+	pinned := tier("pinned", 2, 4*config.GiB)
+	pinned.Arch, pinned.Image, pinned.Node = config.ArchX64, "pinned-here@verified", "host-"+string(config.ArchX64)
 
 	a := newBareAllocator(t, Limits{MaxVCPU: 64, MaxMemory: 128 * config.GiB},
-		[]config.Tier{verified, elsewhere, away})
+		[]config.Tier{verified, elsewhere, away, pinned})
 
 	for _, arch := range []config.Arch{config.ArchARM64, config.ArchX64} {
 		reg := testRegistration("host-"+string(arch), config.ProviderFirecracker)
@@ -149,8 +153,8 @@ func TestStatusNamesNoHostOfAnotherArchitectureWaitingForAnImage(t *testing.T) {
 		t.Fatalf("NodesWaitingForImages: %v", err)
 	}
 	if len(got) != 1 || got[0].Node != "host-"+string(config.ArchX64) ||
-		!slices.Equal(got[0].Lacking, []string{"ubuntu-2404-x64"}) {
-		t.Fatalf("status reads %+v waiting, want the x64 host alone, lacking only ubuntu-2404-x64", got)
+		!slices.Equal(got[0].Lacking, []string{"pinned-here", "ubuntu-2404-x64"}) {
+		t.Fatalf("status reads %+v waiting, want the x64 host alone, lacking pinned-here and ubuntu-2404-x64", got)
 	}
 }
 
@@ -172,6 +176,19 @@ func TestThePoolReadsWhatAJoinedHostSaidOfItsImages(t *testing.T) {
 	idle, err := a.PoolIdleHosts(ctx)
 	if err != nil || len(idle) != 1 || idle[0].Wire != 0 || idle[0].ImagesKnown || idle[0].Images != nil {
 		t.Fatalf("a host whose node has not registered: %+v, %v; want no wire and nothing said", idle, err)
+	}
+
+	// THE WIRE IT SETTLED ON, NOT THE MOST IT SPEAKS: at one below, it says nothing.
+	if _, err := a.RegisterNode(ctx, NodeRegistration{Name: PoolNodeName("pa"), Provider: config.ProviderFirecracker,
+		VCPU: 8, Memory: 32 * config.GiB, Architectures: []config.Arch{config.ArchX64},
+		WireMin: 12, WireMax: GuestImagesWireVersion, WireVersion: GuestImagesWireVersion - 1,
+		GuestImages: []string{"ubuntu-2404-x64"}, GuestImagesKnown: true}); err != nil {
+		t.Fatalf("register: %v", err)
+	}
+
+	idle, err = a.PoolIdleHosts(ctx)
+	if err != nil || len(idle) != 1 || idle[0].Wire != GuestImagesWireVersion-1 || idle[0].ImagesKnown {
+		t.Fatalf("a host registered one below the wire: %+v, %v; want that wire and nothing said", idle, err)
 	}
 
 	if _, err := a.RegisterNode(ctx, NodeRegistration{Name: PoolNodeName("pa"), Provider: config.ProviderFirecracker,
@@ -287,7 +304,19 @@ func TestAProcessItsPlaneForgotKeepsTheImagesItSaid(t *testing.T) {
 		}
 	}
 
+	// WHAT IT SAYS IS THE ANSWER, its silence alone kept: holding none, then the image.
+	register("process-1", true)
+
+	if got := headroom(t, a, "verified"); got != 0 {
+		t.Fatalf("verified headroom on a process that said it holds none = %d, want 0", got)
+	}
+
 	register("process-1", true, "ubuntu-2404-x64")
+
+	if got := headroom(t, a, "verified"); got == 0 {
+		t.Fatal("a process that said it holds the image, after saying none, was held")
+	}
+
 	register("process-1", false)
 
 	if got := headroom(t, a, "verified"); got == 0 {

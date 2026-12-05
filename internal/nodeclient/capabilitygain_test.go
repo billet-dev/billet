@@ -196,7 +196,9 @@ func TestACapabilityIsNotAskedForOnceEverythingItGatesIsPublished(t *testing.T) 
 	}
 }
 
-// busyCompute holds each launch open for hold, counting how many are open and how many began.
+// busyCompute holds each launch open until the next one has begun, or for hold if none
+// does: so while work keeps arriving, a launch is in flight at every moment by construction,
+// not by timing.
 type busyCompute struct {
 	*fakeCompute
 
@@ -205,15 +207,22 @@ type busyCompute struct {
 	mu       sync.Mutex
 	inflight int
 	began    int
+	next     chan struct{}
 }
 
 func (b *busyCompute) Launch(ctx context.Context, lease *alloc.Lease, tier *nodeapi.TierSpec, job dispatch.Job) error {
 	b.mu.Lock()
 	b.inflight++
 	b.began++
+	if b.next != nil {
+		close(b.next)
+	}
+	b.next = make(chan struct{})
+	mine := b.next
 	b.mu.Unlock()
 
 	select {
+	case <-mine:
 	case <-time.After(b.hold):
 	case <-ctx.Done():
 	}
@@ -299,15 +308,20 @@ func TestAGainIsRegisteredWithinABoundOnANodeThatIsNeverIdle(t *testing.T) {
 		cancel()
 		work.Wait()
 
-		if err := <-done; err != nil && !errors.Is(err, context.Canceled) {
-			t.Errorf("the loop stopped for a reason other than shutdown: %v", err)
+		select {
+		case err := <-done:
+			if err != nil && !errors.Is(err, context.Canceled) {
+				t.Errorf("the loop stopped for a reason other than shutdown: %v", err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Error("the loop did not stop within 10s of its cancellation")
 		}
 	})
 
 	waitUntil(t, "the node's registration", func() bool { return len(p.Nodes()) == 1 })
 
-	// WORK THAT NEVER STOPS: a launch every 30 ms, each held 120 ms, so several are always in
-	// flight and every poll carries one.
+	// WORK THAT NEVER STOPS: a launch every 30 ms, each held until the next has begun, so one
+	// is always in flight and every poll carries one.
 	work.Go(func() {
 		for i := 0; ctx.Err() == nil; i++ {
 			work.Go(func() {
@@ -326,10 +340,10 @@ func TestAGainIsRegisteredWithinABoundOnANodeThatIsNeverIdle(t *testing.T) {
 		}
 	})
 
-	waitUntil(t, "several launches in flight", func() bool {
-		inflight, _ := compute.counts()
+	waitUntil(t, "the work under way", func() bool {
+		_, began := compute.counts()
 
-		return inflight >= 2
+		return began >= 3
 	})
 
 	registered := func() []*nodeapi.WorkspaceCapability {
@@ -352,9 +366,10 @@ func TestAGainIsRegisteredWithinABoundOnANodeThatIsNeverIdle(t *testing.T) {
 		return false
 	})
 
-	// WITHIN THE BOUND: GainWait, the launches held when it passed, and a sweep's turn.
-	if took := time.Since(gainedAt); took > 5*time.Second {
-		t.Fatalf("the gain was registered %v after it was found, past its bound", took)
+	// NOT BEFORE GainWait: the node was never idle, so only the bound let the gain through,
+	// and it did not stop taking work at once. (The upper bound is waitUntil's.)
+	if took := time.Since(gainedAt); took < 300*time.Millisecond {
+		t.Fatalf("the gain was registered %v after it was found, before GainWait, on a node never idle", took)
 	}
 
 	// AND IT GOES ON TAKING WORK.

@@ -24,6 +24,10 @@ type bootKernels interface {
 	BootKernel(ctx context.Context, image string) (string, error)
 }
 
+// THE FIRECRACKER PROVIDER IS ONE, or NodeImagesNow's assertion fails quietly and every node
+// says nothing of its images, held from every `@verified` tier.
+var _ bootKernels = (*firecracker.Provider)(nil)
+
 // NodeImagesNow is how a Firecracker node reads which of the guest images named it can boot
 // (#1544): those its store holds a generation of that passed verification for its guest
 // contract, whose kernel is on this host, as its launch's `@verified` resolves them; nil

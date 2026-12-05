@@ -50,13 +50,20 @@ type imagesRig struct {
 func newImagesRig(t *testing.T, older bool) *imagesRig {
 	t.Helper()
 
+	return newImagesRigOf(t, older, "ubuntu-2404-x64@verified")
+}
+
+// newImagesRigOf is newImagesRig whose one tier names image.
+func newImagesRigOf(t *testing.T, older bool, image string) *imagesRig {
+	t.Helper()
+
 	log := slog.New(slog.DiscardHandler)
 	r := &imagesRig{older: older}
 	r.plane = nodeplane.New(log, deployment, time.Minute,
 		nodeplane.WithCommandTimeout(5*time.Second),
 		nodeplane.WithTierCatalog([]config.Tier{{
 			Label: "fc", Provider: config.ProviderFirecracker, GuestOS: config.GuestLinux, Arch: config.ArchX64,
-			VCPU: 2, Memory: 8 * config.GiB, Image: "ubuntu-2404-x64@verified",
+			VCPU: 2, Memory: 8 * config.GiB, Image: image,
 		}}))
 	r.plane.SetPollWindowForTest(60 * time.Millisecond)
 	handler := nodeplane.Handler(log, r.plane, stubStore{}, stubJIT{})
@@ -101,7 +108,8 @@ func newImagesRig(t *testing.T, older bool) *imagesRig {
 
 			return
 		}
-		// AN OLDER PLANE'S ANSWER: settled at 90, asking nothing of images.
+		// AN OLDER PLANE'S ANSWER: settled one below the wire, whatever else it carries, so
+		// only the node's own reading of the version keeps it from asking its store.
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
 		var answer map[string]any
@@ -113,8 +121,7 @@ func newImagesRig(t *testing.T, older bool) *imagesRig {
 
 			return
 		}
-		answer["version"], answer["max_version"] = 90, 90
-		delete(answer, "guest_images")
+		answer["version"], answer["max_version"] = nodeapi.VersionGuestImages-1, nodeapi.VersionGuestImages-1
 		w.Header().Set("Content-Type", "application/json")
 		if err := json.NewEncoder(w).Encode(answer); err != nil {
 			t.Errorf("answer as an older plane: %v", err)
@@ -139,12 +146,14 @@ func (r *imagesRig) registered() []saidImages {
 	return slices.Clone(r.seen)
 }
 
-// run runs the node's loop with imagesNow until the test ends.
-func (r *imagesRig) run(t *testing.T, imagesNow func(context.Context, []string) ([]string, error)) {
+// run runs the node's loop with imagesNow until the test ends, or until the stop it returns
+// is called, which waits for the loop to return.
+func (r *imagesRig) run(t *testing.T, imagesNow func(context.Context, []string) ([]string, error)) func() {
 	t.Helper()
 
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
+	var once sync.Once
 
 	go func() {
 		done <- nodeclient.Run(ctx, r.c, &fakeCompute{}, nodeclient.LoopOptions{
@@ -155,18 +164,23 @@ func (r *imagesRig) run(t *testing.T, imagesNow func(context.Context, []string) 
 		})
 	}()
 
-	t.Cleanup(func() {
-		cancel()
+	stop := func() {
+		once.Do(func() {
+			cancel()
 
-		select {
-		case err := <-done:
-			if err != nil && !errors.Is(err, context.Canceled) {
-				t.Errorf("the loop stopped for a reason other than shutdown: %v", err)
+			select {
+			case err := <-done:
+				if err != nil && !errors.Is(err, context.Canceled) {
+					t.Errorf("the loop stopped for a reason other than shutdown: %v", err)
+				}
+			case <-time.After(10 * time.Second):
+				t.Error("the loop did not stop within 10s of its cancellation")
 			}
-		case <-time.After(10 * time.Second):
-			t.Error("the loop did not stop within 10s of its cancellation")
-		}
-	})
+		})
+	}
+	t.Cleanup(stop)
+
+	return stop
 }
 
 // afterPolls waits until the node has polled n more times than when it was called: each
@@ -214,9 +228,11 @@ func TestAFirecrackerNodeSaysWhichGuestImagesItCanBoot(t *testing.T) {
 		return len(regs) >= 2 && regs[len(regs)-1].known
 	})
 
+	// NOTHING READ YET, so nothing said: TestAFirstRegistrationNeverCarriesItsImages is what
+	// holds a first registration silent whatever the node holds.
 	regs := r.registered()
 	if first := regs[0]; first.known || first.images != nil {
-		t.Fatalf("the first registration said %+v; a node that does not know its plane's wire says nothing", first)
+		t.Fatalf("the first registration said %+v; a node that has read nothing says nothing", first)
 	}
 	if last := regs[len(regs)-1]; len(last.images) != 0 {
 		t.Fatalf("a node holding none said %+v", last)
@@ -422,5 +438,118 @@ func TestAControllerFailedOverToIsNotSentTheImages(t *testing.T) {
 	}
 	if regs := second.registered(); len(regs) != 1 || regs[0].known {
 		t.Fatalf("the controller failed over to saw %+v, want one registration saying nothing", regs)
+	}
+}
+
+// A NODE OF AN OLDER PLANE NEVER SENDS THE IMAGES, however often it registers (#1544): the
+// wire it settled on is below theirs, so a strict decoder never sees them.
+func TestANodeOfAnOlderPlaneNeverSendsItsImages(t *testing.T) {
+	t.Parallel()
+
+	r := newImagesRig(t, true)
+	r.strict.Store(true)
+
+	for range 2 {
+		if err := r.c.Register(t.Context(), imagesRegistration()); err != nil {
+			t.Fatalf("Register: %v", err)
+		}
+	}
+
+	if got := r.refused.Load(); got != 0 {
+		t.Fatalf("an older plane was sent the images and refused them %d times", got)
+	}
+	for _, s := range r.registered() {
+		if strings.Contains(s.raw, `"images_known"`) {
+			t.Fatalf("a registration with an older plane carried the images: %s", s.raw)
+		}
+	}
+}
+
+// A REFUSAL OF A REGISTRATION THAT CARRIED NO IMAGES IS NOT ASKED AGAIN (#1544): it is the
+// plane's answer about this node, and stops it as before.
+func TestARefusalOfARegistrationWithoutImagesIsNotAskedAgain(t *testing.T) {
+	t.Parallel()
+
+	r := newImagesRig(t, false)
+	reg := imagesRegistration()
+	reg.Deployment = "another-deployment"
+
+	if err := r.c.Register(t.Context(), reg); !errors.Is(err, nodeclient.ErrRefused) {
+		t.Fatalf("a registration for another deployment answered %v, want ErrRefused", err)
+	}
+	if got := len(r.registered()); got != 1 {
+		t.Fatalf("%d registrations reached the plane, want the one refused", got)
+	}
+}
+
+// A PLANE THAT ASKS ABOUT NO IMAGE IS NOT ANSWERED (#1544): a node whose plane's tiers name
+// none by `@verified` reads nothing and registers once.
+func TestANodeAskedAboutNoImageReadsNothing(t *testing.T) {
+	t.Parallel()
+
+	r := newImagesRigOf(t, false, "ubuntu-2404-x64@20261106")
+
+	var reads atomic.Int32
+
+	r.run(t, func(context.Context, []string) ([]string, error) {
+		reads.Add(1)
+
+		return nil, nil
+	})
+
+	waitUntil(t, "the first registration", func() bool { return len(r.registered()) > 0 })
+	r.afterPolls(t, 5)
+
+	if got := reads.Load(); got != 0 {
+		t.Fatalf("a node asked about no image read its store %d times", got)
+	}
+	if regs := r.registered(); len(regs) != 1 {
+		t.Fatalf("a node asked about no image registered %d times, want once", len(regs))
+	}
+}
+
+// A STORE SLOW TO ANSWER HOLDS UP NO POLL (#1544): its read runs beside the loop, one at a
+// time, and is cancelled and joined before the loop returns.
+func TestASlowStoreReadHoldsUpNoPoll(t *testing.T) {
+	t.Parallel()
+
+	r := newImagesRig(t, false)
+
+	var (
+		running, most, reads atomic.Int32
+		cancelled            atomic.Bool
+	)
+
+	stop := r.run(t, func(ctx context.Context, _ []string) ([]string, error) {
+		reads.Add(1)
+		now := running.Add(1)
+		for {
+			old := most.Load()
+			if now <= old || most.CompareAndSwap(old, now) {
+				break
+			}
+		}
+		defer running.Add(-1)
+
+		<-ctx.Done()
+		cancelled.Store(true)
+
+		return nil, ctx.Err()
+	})
+
+	waitUntil(t, "a read of the store", func() bool { return reads.Load() == 1 })
+	r.afterPolls(t, 5)
+
+	if got := most.Load(); got != 1 {
+		t.Fatalf("%d reads of the store ran at once, want one", got)
+	}
+	if got := reads.Load(); got != 1 {
+		t.Fatalf("the store was read %d times while one read had not ended, want once", got)
+	}
+
+	stop()
+
+	if !cancelled.Load() {
+		t.Fatal("the loop returned before the read of the store it began was cancelled and ended")
 	}
 }

@@ -772,15 +772,16 @@ func (c *Client) Register(ctx context.Context, reg Registration) error {
 	for i := range c.targets {
 		at := (start + i) % len(c.targets)
 
-		err := c.registerWith(ctx, at, reg)
+		// DECIDED ONCE AN ATTEMPT, so the retry below asks about what was sent: another
+		// request answered unregistered meanwhile clears the wire this reads.
+		carries := c.carriesImagesTo(at, reg)
+		err := c.registerWith(ctx, at, reg, carries)
 		// A CONTROLLER THAT REFUSED THE IMAGES IS ASKED ONCE MORE WITHOUT THEM (#1544): a
 		// plane rolled back under a node that has not yet heard decodes strictly, and the
 		// refusal would stop the node undrained. Without them it is held from the work they
 		// boot until its next registration says them again.
-		if errors.Is(err, ErrRefused) && c.carriesImagesTo(at, reg) {
-			silent := reg
-			silent.Images, silent.ImagesKnown = nil, false
-			err = c.registerWith(ctx, at, silent)
+		if errors.Is(err, ErrRefused) && carries {
+			err = c.registerWith(ctx, at, reg, false)
 		}
 		if err == nil {
 			return nil
@@ -797,14 +798,14 @@ func (c *Client) Register(ctx context.Context, reg Registration) error {
 }
 
 // registerWith registers with the controller at index at, and on its
-// acceptance makes it the one every later request goes to.
-func (c *Client) registerWith(ctx context.Context, at int, reg Registration) error {
+// acceptance makes it the one every later request goes to. sendsImages is whether it says
+// reg's guest images, which Register decides (carriesImagesTo).
+func (c *Client) registerWith(ctx context.Context, at int, reg Registration, sendsImages bool) error {
 	var res nodeapi.RegisterResponse
 
 	// THE IMAGES ONLY ON A WIRE ALREADY NEGOTIATED AT THEIR VERSION: a first
 	// registration does not know its plane's, and an older plane's strict decoder would
 	// refuse the fields and so the node (#1544). The answer asks again until they are said.
-	sendsImages := c.carriesImagesTo(at, reg)
 	var images []string
 	if sendsImages && reg.ImagesKnown {
 		images = slices.Clone(reg.Images)
