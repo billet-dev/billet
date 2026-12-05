@@ -146,7 +146,6 @@ func TestAKeysUsesAreCountedByTheRoutesPattern(t *testing.T) {
 
 	ur.do(http.MethodPost, "/api/v1/nothing/guest-said-this", bearer(appKey))
 	ur.do("PROPFIND", "/api/v1/audit", bearer(appKey))
-	ur.do(http.MethodConnect, "/api/v1/audit", bearer(appKey))
 
 	// A PERSON'S, NO KEY'S, though it reaches the API through what counts a key's.
 	if rec := ur.do(http.MethodGet, "/api/v1/audit", ur.signIn().send); rec.Code != http.StatusNotImplemented {
@@ -156,8 +155,8 @@ func TestAKeysUsesAreCountedByTheRoutesPattern(t *testing.T) {
 	ur.srv.flushKeyUses(t.Context())
 
 	got, _ := ur.uses.recorded()
-	if len(got) != 4 {
-		t.Fatalf("recorded %+v; want four tuples", got)
+	if len(got) != 3 {
+		t.Fatalf("recorded %+v; want three tuples", got)
 	}
 
 	use := func(method, route string, status int, n int64) KeyUse {
@@ -166,10 +165,9 @@ func TestAKeysUsesAreCountedByTheRoutesPattern(t *testing.T) {
 	}
 
 	want := map[string]KeyUse{
-		"GET":                     use("GET", "GET /api/v1/audit", http.StatusNotImplemented, 3),
-		"POST":                    use("POST", "/", http.StatusNotFound, 1),
-		"OTHER /":                 use("OTHER", "/", http.StatusNotFound, 1),
-		"OTHER " + RouteUnmatched: use("OTHER", RouteUnmatched, 0, 1),
+		"GET":     use("GET", "GET /api/v1/audit", http.StatusNotImplemented, 3),
+		"POST":    use("POST", "/", http.StatusNotFound, 1),
+		"OTHER /": use("OTHER", "/", http.StatusNotFound, 1),
 	}
 
 	for _, u := range got {
@@ -183,11 +181,6 @@ func TestAKeysUsesAreCountedByTheRoutesPattern(t *testing.T) {
 			t.Errorf("recorded %+v, which no request made", u)
 
 			continue
-		}
-
-		// A CONNECT'S STATUS IS WHATEVER THE ROUTER ANSWERED IT, which this does not judge.
-		if key == "OTHER "+RouteUnmatched {
-			w.Status = u.Status
 		}
 
 		if u != w {

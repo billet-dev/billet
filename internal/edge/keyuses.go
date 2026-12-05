@@ -138,17 +138,15 @@ func (s *Server) countKeyUses(next http.Handler) http.Handler {
 		sw := &statusWriter{ResponseWriter: w, hijacked: hijacked}
 
 		// COUNTED HOWEVER THE HANDLER ENDS, a panic among them (500 where nothing was
-		// written).
-		defer func() {
-			p := recover()
-			s.countAnswered(r, sw, p != nil)
+		// written), which goes on as it was: the count runs as it unwinds, recovering
+		// nothing.
+		returned := false
 
-			if p != nil {
-				panic(p)
-			}
-		}()
+		defer func() { s.countAnswered(r, sw, !returned) }()
 
 		next.ServeHTTP(sw, r)
+
+		returned = true
 	})
 }
 
@@ -175,7 +173,7 @@ type hijackedAnswer struct{ status atomic.Int32 }
 // connection it took, where its use is counted.
 func answeredOnConnection(ctx context.Context, status int) {
 	if h, ok := ctx.Value(hijackedAnswerKey{}).(*hijackedAnswer); ok {
-		h.status.Store(int32(status)) //nolint:gosec // an HTTP status, three digits
+		h.status.Store(int32(status))
 	}
 }
 
