@@ -149,5 +149,4 @@ func TestAPublishsStreamRefusalsAreReadByTheirCodes(t *testing.T) {
 		"billet/fix"); got != (schedulectl.PublishAnswer{}) || len(plane.opened) != 0 {
 		t.Errorf("a suspended workspace's publish answered %+v after %d opens", got, len(plane.opened))
 	}
-
 }
