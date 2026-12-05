@@ -21,12 +21,14 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"sync"
 	"time"
 
 	"golang.org/x/sync/singleflight"
 
 	"github.com/junioryono/billet/internal/api"
+	"github.com/junioryono/billet/internal/application"
 	"github.com/junioryono/billet/internal/github"
 	"github.com/junioryono/billet/internal/oidc"
 	"github.com/junioryono/billet/internal/webauth"
@@ -530,8 +532,21 @@ func (s *Server) guarded(next http.Handler) http.Handler {
 
 		r.Body = http.MaxBytesReader(w, r.Body, limit)
 
-		next.ServeHTTP(w, r)
+		// WHERE IT CAME FROM, as this edge saw it, carried for the audit (#1029): a proxy's
+		// address where one stands in front, since no forwarded header is trusted.
+		next.ServeHTTP(w, r.WithContext(application.WithSource(r.Context(), requestSource(r))))
 	})
+}
+
+// requestSource is the address a request came from, as an IP address billet writes one:
+// empty where the edge's peer is no IP address (a Unix socket's, in a test).
+func requestSource(r *http.Request) string {
+	addr, err := netip.ParseAddr(requestAddress(r))
+	if err != nil {
+		return ""
+	}
+
+	return addr.Unmap().WithZone("").String()
 }
 
 // approval is a page a person approves on, or the sign-in they pass through on

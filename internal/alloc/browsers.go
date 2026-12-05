@@ -624,7 +624,7 @@ func (a *Allocator) sessionEndedTx(ctx context.Context, q state.WriteOps, c work
 	// was released, both billet's own words.
 	return a.auditTx(ctx, q, audit{applicationID: s.ApplicationID, kind: application.EventSessionEnded,
 		subject: application.Subject(application.SubjectSession, s.ID),
-		detail: strings.TrimSpace(string(s.State) + " " + string(s.Reason))})
+		detail:  strings.TrimSpace(string(s.State) + " " + string(s.Reason))})
 }
 
 func readSessionTx(ctx context.Context, q state.ReadOps, id string) (browser.Session, error) {
