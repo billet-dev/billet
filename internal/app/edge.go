@@ -309,8 +309,7 @@ func edgeOptions(cfg *config.Config, a *alloc.Allocator, steering Steering, gete
 	// #1029), whether or not browser sessions still run here: what its sessions and
 	// contexts were told, and what was done with them, is kept.
 	if e.Applications != nil {
-		apiOpts = append(apiOpts, api.WithEvents(edgeApplications{a: a, now: time.Now}))
-		apiOpts = append(apiOpts, api.WithAudit(a))
+		apiOpts = append(apiOpts, api.WithEvents(edgeApplications{a: a, now: time.Now}), api.WithAudit(a))
 	}
 
 	if e.Applications != nil && cfg.Server.Browsers != nil {

@@ -277,8 +277,9 @@ func ActorOperator(account string) string {
 // keyActor is ActorKey's words, with the ids billet writes.
 var keyActor = regexp.MustCompile(`^application ([0-9a-f]{32}) key ([0-9a-f]{32})$`)
 
-// KeyOfActor is the application and key actor names, if ActorKey wrote it.
-func KeyOfActor(actor string) (applicationID, keyID string, ok bool) {
+// KeyOfActor is the application's id and the key's id actor names, and whether ActorKey
+// wrote it.
+func KeyOfActor(actor string) (string, string, bool) {
 	m := keyActor.FindStringSubmatch(actor)
 	if m == nil {
 		return "", "", false

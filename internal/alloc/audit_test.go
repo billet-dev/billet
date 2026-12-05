@@ -774,7 +774,9 @@ func TestTheKindsShowLeavesOutAreTheAudits(t *testing.T) {
 			got = append(got, strings.Trim(strings.TrimSpace(kind), "'"))
 		}
 
-		if slices.Sort(got); !slices.Equal(got, want) {
+		slices.Sort(got)
+
+		if !slices.Equal(got, want) {
 			t.Errorf("%s leaves out %v; want application.AuditEvents, %v", where, got, want)
 		}
 	}

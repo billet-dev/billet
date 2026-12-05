@@ -183,7 +183,7 @@ func TestAConnectsRouteIsNeverItsPath(t *testing.T) {
 	t.Parallel()
 
 	for method, pattern := range map[string]string{http.MethodConnect: "/guest-said-this/", http.MethodGet: ""} {
-		r := httptest.NewRequest(method, "/", http.NoBody)
+		r := httptest.NewRequestWithContext(t.Context(), method, "/", http.NoBody)
 		r.Pattern = pattern
 
 		if got := routeOf(r); got != RouteUnmatched {

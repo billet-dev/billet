@@ -1717,12 +1717,26 @@ func TestTheEdgeOffersTheEventStream(t *testing.T) {
 				return true
 			}
 
+			// EACH OPTION AN APPEND TO apiOpts UNDER THAT CONDITION, however the appends are
+			// grouped.
 			for _, st := range n.Body.List {
-				switch render(st) {
-				case "apiOpts = append(apiOpts, api.WithEvents(edgeApplications{a: a, now: time.Now}))":
-					offered = true
-				case "apiOpts = append(apiOpts, api.WithAudit(a))":
-					audited = true
+				as, ok := st.(*ast.AssignStmt)
+				if !ok || len(as.Lhs) != 1 || len(as.Rhs) != 1 || render(as.Lhs[0]) != "apiOpts" {
+					continue
+				}
+
+				call, ok := as.Rhs[0].(*ast.CallExpr)
+				if !ok || render(call.Fun) != "append" || len(call.Args) < 2 || render(call.Args[0]) != "apiOpts" {
+					continue
+				}
+
+				for _, arg := range call.Args[1:] {
+					switch render(arg) {
+					case "api.WithEvents(edgeApplications{a: a, now: time.Now})":
+						offered = true
+					case "api.WithAudit(a)":
+						audited = true
+					}
 				}
 			}
 		case *ast.CallExpr:
