@@ -1041,6 +1041,12 @@ func (r *Runner) destroy(ctx context.Context, requestID int64) error {
 
 	state, err := r.provider.Destroy(ctx, inst.ID)
 	if err != nil {
+		// SAID HERE TOO, since the caller's answer goes to the control plane and the node's
+		// journal otherwise holds nothing of a stop that failed (#1554).
+		r.log.Warn("could not stop the compute for a job; its capacity stays held until a "+
+			"retry proves it gone", "runner", inst.Name, "request", requestID,
+			"elapsed", time.Since(destroyAt).Round(time.Millisecond), "error", err)
+
 		// KEPT in the map. The instance may still be running, and forgetting it
 		// here is how it becomes an orphan nobody can find by request id.
 		return fmt.Errorf("node: stop %s for request %d: %w", inst.Name, requestID, err)
