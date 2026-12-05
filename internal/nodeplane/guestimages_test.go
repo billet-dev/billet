@@ -27,6 +27,8 @@ func TestANodesGuestImagesAreReadOnlyAtTheWireThatSaysThem(t *testing.T) {
 		wantSet bool
 	}{
 		{"said at the wire", nodeapi.VersionGuestImages, []string{"b", "a", "b", ""}, true, []string{"a", "b"}, true},
+		// A NAME IT WAS NOT ASKED ABOUT is no placement's business, and is not written.
+		{"said beside one not asked", nodeapi.VersionGuestImages, []string{"a", "z"}, true, []string{"a"}, true},
 		{"none at the wire", nodeapi.VersionGuestImages, nil, true, nil, true},
 		{"unvouched at the wire", nodeapi.VersionGuestImages, []string{"a"}, false, nil, false},
 		{"said below the wire", nodeapi.VersionGuestImages - 1, []string{"a"}, true, nil, false},
@@ -35,7 +37,11 @@ func TestANodesGuestImagesAreReadOnlyAtTheWireThatSaysThem(t *testing.T) {
 			t.Parallel()
 
 			reg := &recordingRegistrar{}
-			p := New(slog.New(slog.DiscardHandler), deployment, time.Minute, WithRegistrar(reg))
+			p := New(slog.New(slog.DiscardHandler), deployment, time.Minute, WithRegistrar(reg),
+				WithTierCatalog([]config.Tier{
+					{Label: "a", Provider: config.ProviderFirecracker, Image: "a@verified"},
+					{Label: "b", Provider: config.ProviderFirecracker, Image: "b@verified"},
+				}))
 
 			node := releasedNode()
 			node.Provider = config.ProviderFirecracker
@@ -47,9 +53,12 @@ func TestANodesGuestImagesAreReadOnlyAtTheWireThatSaysThem(t *testing.T) {
 			}
 
 			reg.mu.Lock()
-			got := reg.last
+			got, calls := reg.last, reg.calls
 			reg.mu.Unlock()
 
+			if calls != 1 {
+				t.Fatalf("the registrar was called %d times, want once", calls)
+			}
 			if !slices.Equal(got.GuestImages, tc.want) || got.GuestImagesKnown != tc.wantSet {
 				t.Errorf("recorded %v, %v; want %v, %v", got.GuestImages, got.GuestImagesKnown, tc.want, tc.wantSet)
 			}
@@ -69,18 +78,27 @@ func TestARegistrationAsksAFirecrackerNodeAboutItsTiersVerifiedImages(t *testing
 		{Label: "z", Provider: config.ProviderFirecracker, Image: "browser-base@verified"},
 		{Label: "p", Provider: config.ProviderFirecracker, Arch: config.ArchX64, Image: "pinned@20261106"},
 		{Label: "d", Provider: config.ProviderDocker, Arch: config.ArchX64, Image: "docker@verified"},
+		// PINNED TO ANOTHER NODE, AND CONFINED TO ANOTHER SITE: no work of either is ever
+		// placed on n1 at site s1, so it is never asked about them.
+		{Label: "q", Provider: config.ProviderFirecracker, Arch: config.ArchX64, Image: "pinned-elsewhere@verified",
+			Node: "n2"},
+		{Label: "r", Provider: config.ProviderFirecracker, Arch: config.ArchX64, Image: "other-site@verified",
+			Site: "s2"},
+		{Label: "s", Provider: config.ProviderFirecracker, Arch: config.ArchX64, Image: "mine@verified",
+			Node: "n1", Site: "s1"},
 	}))
 
 	ask := func(version int, kind config.ProviderKind, archs ...config.Arch) nodeapi.RegisterResponse {
-		return p.wireResponse(version, nodeapi.RegisterRequest{Node: "n1", Provider: kind, Architectures: archs})
+		return p.wireResponse(version, nodeapi.RegisterRequest{Node: "n1", Site: "s1", Provider: kind,
+			Architectures: archs})
 	}
 
 	if got, want := ask(nodeapi.VersionGuestImages, config.ProviderFirecracker, config.ArchX64).GuestImages,
-		[]string{"browser-base", "ubuntu-2404-x64"}; !slices.Equal(got, want) {
+		[]string{"browser-base", "mine", "ubuntu-2404-x64"}; !slices.Equal(got, want) {
 		t.Errorf("an x64 node is asked about %v, want %v", got, want)
 	}
 	if got, want := ask(nodeapi.VersionGuestImages, config.ProviderFirecracker, config.ArchARM64, config.ArchX64).GuestImages,
-		[]string{"browser-base", "ubuntu-2404-arm64", "ubuntu-2404-x64"}; !slices.Equal(got, want) {
+		[]string{"browser-base", "mine", "ubuntu-2404-arm64", "ubuntu-2404-x64"}; !slices.Equal(got, want) {
 		t.Errorf("a node of both is asked about %v, want %v", got, want)
 	}
 	if got, want := ask(nodeapi.VersionGuestImages, config.ProviderFirecracker).GuestImages,

@@ -1637,7 +1637,8 @@ func (p *Plane) register(
 			negotiated >= nodeapi.VersionWorkspaceSuspends
 		reg.RunsBrowsers = capability.Browsers
 		reg.OwnAddress = ownAddressSaid(req, capability)
-		reg.GuestImages, reg.GuestImagesKnown = negotiatedGuestImages(req, negotiated)
+		reg.GuestImages, reg.GuestImagesKnown = negotiatedGuestImages(req, negotiated,
+			guestImagesAsked(slices.Collect(maps.Values(p.tiers)), req))
 
 		// A WORKSPACE NEVER RUNS WITHOUT ITS OWNER'S HOME (#513): on a deployment whose
 		// workspaces have homes, a node that does not list its backend runs none, so
@@ -1890,10 +1891,10 @@ func (p *Plane) wireResponse(negotiated int, req nodeapi.RegisterRequest) nodeap
 		res.MacOSVMLimit = &limit
 	}
 
-	// WHICH GUEST IMAGES IT IS ASKED WHETHER IT HOLDS (#1544): those a tier it could run
-	// names by `@verified`, to a Firecracker node alone, on the architectures it reported.
+	// WHICH GUEST IMAGES IT IS ASKED WHETHER IT HOLDS (#1544): those a tier that could be
+	// placed on it names by `@verified`, to a Firecracker node alone.
 	if negotiated >= nodeapi.VersionGuestImages && req.Provider == config.ProviderFirecracker {
-		res.GuestImages = guestImagesAsked(slices.Collect(maps.Values(p.tiers)), req.Architectures)
+		res.GuestImages = guestImagesAsked(slices.Collect(maps.Values(p.tiers)), req)
 	}
 
 	return res

@@ -277,8 +277,11 @@ SELECT provider FROM nodes WHERE name = @name;
 SELECT total_vcpu, total_memory, ec2_shapes FROM nodes WHERE name = @name;
 
 -- name: ReadNodeRegistration :one
--- The facts a re-registration has to be checked against.
-SELECT provider, site, ec2_shapes, codebuild_fleet, architectures FROM nodes WHERE name = @name;
+-- The facts a re-registration has to be checked against, and what the process it last
+-- recorded said of its guest images (#1544).
+SELECT provider, site, ec2_shapes, codebuild_fleet, architectures,
+       incarnation, guest_images, guest_images_known
+  FROM nodes WHERE name = @name;
 
 -- name: ListCodeBuildRegistrationPaths :many
 -- Every codebuild host and the Parameter Store path it stages registrations under.

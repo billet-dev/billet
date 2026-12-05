@@ -16,6 +16,8 @@ func TestAFirecrackerVerifiedImageIsItsName(t *testing.T) {
 		{"ubuntu-2404-x64", ""},
 		{"@verified", ""},
 		{"a@b@verified", ""},
+		{"a,b@verified", ""},
+		{"a b@verified", ""},
 	} {
 		got, ok := FirecrackerVerifiedImage(tc.image)
 		if got != tc.want || ok != (tc.want != "") {

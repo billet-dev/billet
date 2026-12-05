@@ -64,7 +64,7 @@ const GuestImagesWireVersion = 91
 // bootsImageFor reports whether a host could boot the guest image a tier names by
 // `@verified`, or cannot be asked (#1544): a Firecracker host at GuestImagesWireVersion
 // that has said which images it holds must hold the tier's, one that has not said is
-// held until it does, which it does within one poll of its registration, and a host below
+// held until it does, which it does once it has read its store, and a host below
 // that wire, of another backend, or a tier pinning a generation is as before.
 func (n nodeRow) bootsImageFor(t config.Tier) bool {
 	if n.provider != config.ProviderFirecracker || n.wire < GuestImagesWireVersion {
@@ -581,7 +581,8 @@ func (a *Allocator) NodesWaitingForImages(ctx context.Context) ([]ImagesWaited, 
 			var lacking []string
 			for _, t := range a.tiers {
 				name, verified := t.FirecrackerVerifiedName()
-				if !verified || !t.AcceptsProvider(n.provider) ||
+				if !verified || !t.AcceptsProvider(n.provider) || (t.Node != "" && t.Node != n.name) ||
+					(t.Site != "" && t.Site != n.site) ||
 					(t.Arch != "" && !slices.Contains(n.architectures, t.Arch)) || n.bootsImageFor(t) ||
 					slices.Contains(lacking, name) {
 					continue

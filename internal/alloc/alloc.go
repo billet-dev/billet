@@ -2383,6 +2383,16 @@ func recordedOwnAddress(reg NodeRegistration) string {
 	}
 }
 
+// keepsGuestImages reports whether a registration that did not say its guest images keeps
+// what its node said before (#1544): a Firecracker registration at GuestImagesWireVersion
+// from the very process the row last recorded, which had said. A new process, or one
+// below the wire, is unknown until it says.
+func keepsGuestImages(reg NodeRegistration, existed bool, incarnation string, saidBefore bool) bool {
+	return existed && saidBefore && !reg.GuestImagesKnown && reg.Provider == config.ProviderFirecracker &&
+		reg.WireVersion >= GuestImagesWireVersion && strings.TrimSpace(reg.Incarnation) != "" &&
+		strings.TrimSpace(reg.Incarnation) == incarnation
+}
+
 // recordedGuestImages is what of reg's guest images is recorded (#1544): what it said, once
 // each and sorted, and that it said, only from a Firecracker node at GuestImagesWireVersion
 // that vouched for the list; nothing, unknown, otherwise. A name that could not be stored
@@ -3001,8 +3011,17 @@ func (a *Allocator) RegisterNode(ctx context.Context, reg NodeRegistration) (int
 
 		// WHICH GUEST IMAGES IT CAN BOOT, as its newest registration said (#1544): a node
 		// that did not say is recorded unknown, which a node at the wire is placed none of
-		// the work they boot for, and one below it as before.
+		// the work they boot for, and one below it as before. But not a process that said
+		// before and registers again without saying: its plane forgot it, and it registers
+		// before it knows its plane's wire, so it says nothing until its next poll. What one
+		// process says only grows, so its silence is no news.
 		images, imagesKnown := recordedGuestImages(reg)
+		if keepsGuestImages(reg, existed, existing.Incarnation, existing.GuestImagesKnown == 1) {
+			images, imagesKnown = nil, true
+			if existing.GuestImages != "" {
+				images = strings.Split(existing.GuestImages, ",")
+			}
+		}
 		if err := q.RecordNodeGuestImages(ctx, ledgerdb.RecordNodeGuestImagesParams{
 			Name: name, GuestImages: strings.Join(images, ","), GuestImagesKnown: boolInt(imagesKnown),
 		}); err != nil {

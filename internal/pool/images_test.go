@@ -24,19 +24,26 @@ func TestAJoinedHostImportingItsImageIsComingUntilItsTokenWouldHaveEnded(t *test
 		said alloc.PoolIdleHost
 		// after is how long after they joined the work is read again, and ordered how many
 		// hosts were ordered by then in all.
-		after   time.Duration
-		ordered int
+		after         time.Duration
+		ordered       int
+		ranPinnedWork bool
 	}{
 		{"not said yet, past the freshness", alloc.PoolIdleHost{Wire: alloc.GuestImagesWireVersion},
-			DefaultDemandFreshness, 2},
+			DefaultDemandFreshness, 2, false},
 		{"holding another, past the freshness", alloc.PoolIdleHost{Wire: alloc.GuestImagesWireVersion,
-			ImagesKnown: true, Images: []string{"ubuntu-2404-arm64"}}, DefaultDemandFreshness, 2},
+			ImagesKnown: true, Images: []string{"ubuntu-2404-arm64"}}, DefaultDemandFreshness, 2, false},
+		{"not said yet, just inside its token's life", alloc.PoolIdleHost{Wire: alloc.GuestImagesWireVersion},
+			DefaultTokenLife - time.Second, 2, false},
 		{"not said yet, past its token's life", alloc.PoolIdleHost{Wire: alloc.GuestImagesWireVersion},
-			DefaultTokenLife, 4},
+			DefaultTokenLife, 4, false},
 		{"holding it, past the freshness", alloc.PoolIdleHost{Wire: alloc.GuestImagesWireVersion,
-			ImagesKnown: true, Images: []string{"ubuntu-2404-x64"}}, DefaultDemandFreshness, 4},
+			ImagesKnown: true, Images: []string{"ubuntu-2404-x64"}}, DefaultDemandFreshness, 4, false},
 		{"too old to say, past the freshness", alloc.PoolIdleHost{Wire: alloc.GuestImagesWireVersion - 1},
-			DefaultDemandFreshness, 4},
+			DefaultDemandFreshness, 4, false},
+		{"not said yet, having run pinned work", alloc.PoolIdleHost{Wire: alloc.GuestImagesWireVersion},
+			DefaultDemandFreshness, 2, true},
+		{"holding it, having run pinned work", alloc.PoolIdleHost{Wire: alloc.GuestImagesWireVersion,
+			ImagesKnown: true, Images: []string{"ubuntu-2404-x64"}}, DefaultDemandFreshness, 4, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -51,6 +58,13 @@ func TestAJoinedHostImportingItsImageIsComingUntilItsTokenWouldHaveEnded(t *test
 			r.joinPlaced("o-2")
 			r.ledger.mu.Lock()
 			r.ledger.imagesSaid = map[string]alloc.PoolIdleHost{"o-1": tc.said, "o-2": tc.said}
+			if tc.ranPinnedWork {
+				// IT RAN A PINNED GENERATION'S JOB SINCE IT JOINED, which no image holds back:
+				// its idleness no longer starts at its admission.
+				for _, id := range []string{"o-1", "o-2"} {
+					r.ledger.idleSince[id] = r.now.Add(time.Minute)
+				}
+			}
 			r.ledger.mu.Unlock()
 
 			r.now = r.now.Add(tc.after)
@@ -64,8 +78,9 @@ func TestAJoinedHostImportingItsImageIsComingUntilItsTokenWouldHaveEnded(t *test
 	}
 }
 
-// A TIER PINNING A GENERATION, or of another architecture, asks no image of a host (#1544):
-// past the freshness, a host that has not said what it holds is serving as before.
+// A TIER PINNING A GENERATION, or of another architecture, or pinned to another node, or
+// confined to another site, asks no image of a pool host (#1544): past the freshness, a host
+// that has not said what it holds is serving as before.
 func TestAJoinedHostIsAskedOnlyTheImagesItsArchitecturesVerifiedTiersName(t *testing.T) {
 	t.Parallel()
 
@@ -74,7 +89,12 @@ func TestAJoinedHostIsAskedOnlyTheImagesItsArchitecturesVerifiedTiersName(t *tes
 	other := firecrackerTier("arm")
 	other.Arch, other.Image = config.ArchARM64, "ubuntu-2404-arm64@verified"
 
-	r := newRig(t, Policy{Max: 20, Choices: []Choice{sizedChoice()}}, pinned, other)
+	elsewhere := shapedTier("elsewhere")
+	elsewhere.Image, elsewhere.Node = "ubuntu-2404-x64@verified", "a-host-of-its-own"
+	away := shapedTier("away")
+	away.Image, away.Site = "ubuntu-2404-x64@verified", "another-site"
+
+	r := newRig(t, Policy{Max: 20, Choices: []Choice{sizedChoice()}}, pinned, other, elsewhere, away)
 	r.reportShort("t", jobs(8))
 	step(t, r)
 	r.joinPlaced("o-1")

@@ -1,11 +1,15 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/junioryono/billet/internal/alloc"
 	"github.com/junioryono/billet/internal/config"
+	"github.com/junioryono/billet/internal/state"
+	"github.com/junioryono/billet/internal/state/ledgertest"
 	"github.com/junioryono/billet/internal/workspace"
 )
 
@@ -106,5 +110,67 @@ func TestStatusNamesTheHostsWaitingForAGuestImage(t *testing.T) {
 
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("status said\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// `billet status` NAMES A HOST WAITING FOR ITS GUEST IMAGE (#1544), driven through cmdStatus
+// against a ledger a Firecracker node registered in, so the line is proved printed by the
+// command and not only rendered.
+func TestStatusCommandNamesAHostWaitingForItsImage(t *testing.T) {
+	stateDir := ledgertest.Dir(t)
+	ctx := t.Context()
+
+	path := filepath.Join(t.TempDir(), "billet.yaml")
+	body := `
+server:
+  listen: 127.0.0.1:7717
+  state_dir: ` + stateDir + `
+  max_vcpu: 8
+  max_memory: 32GiB
+github:
+  org: acme
+  app_id: 1
+  installation_id: 2
+  private_key_path: /tmp/key.pem
+tiers:
+  - label: billet-fc-2
+    provider: firecracker
+    arch: x64
+    vcpu: 2
+    memory: 8GiB
+    image: ubuntu-2404-x64@verified
+`
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	db, err := state.Open(ctx, stateDir)
+	if err != nil {
+		t.Fatalf("open the ledger: %v", err)
+	}
+	tier := config.Tier{Label: "billet-fc-2", Provider: config.ProviderFirecracker, Arch: config.ArchX64,
+		GuestOS: config.GuestLinux, VCPU: 2, Memory: 8 * config.GiB, Image: "ubuntu-2404-x64@verified"}
+	a, err := alloc.New(db, alloc.Limits{MaxVCPU: 8, MaxMemory: 32 * config.GiB}, []config.Tier{tier})
+	if err != nil {
+		t.Fatalf("alloc.New: %v", err)
+	}
+	if _, err := a.RegisterNode(ctx, alloc.NodeRegistration{Name: "pool-o-1", Provider: config.ProviderFirecracker,
+		VCPU: 8, Memory: 32 * config.GiB, Architectures: []config.Arch{config.ArchX64},
+		WireMin: 12, WireMax: alloc.GuestImagesWireVersion, WireVersion: alloc.GuestImagesWireVersion}); err != nil {
+		t.Fatalf("RegisterNode: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	out := capture(t, func() {
+		if err := cmdStatus(ctx, processEnv(), []string{"--config", path}); err != nil {
+			t.Errorf("status: %v", err)
+		}
+	})
+
+	if !strings.Contains(out, "images    1 host(s) placed no work") ||
+		!strings.Contains(out, "pool-o-1                 has not said which images it holds yet (ubuntu-2404-x64)") {
+		t.Fatalf("status does not name the host waiting for its image:\n%s", out)
 	}
 }

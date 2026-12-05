@@ -1225,11 +1225,12 @@ const (
 	// on a host at this wire that said it holds name, so a host that registered before its
 	// image was imported takes none of that work until it registers again saying so.
 	//
-	// SENT ONLY ONCE NEGOTIATED, never on a first registration, whose plane's version the
-	// node does not know yet: an older plane's strict decoder would refuse the fields, and
-	// the node would never register. A plane at it holds a host at it that has not yet
-	// said, which it does within one poll of the answer naming what to look for; a host
-	// below it is placed as before. MinVersion does not move.
+	// SENT ONLY TO THE CONTROLLER THAT NEGOTIATED IT, never on a first registration, whose
+	// plane's version the node does not know yet, nor to a controller failed over to: an
+	// older plane's strict decoder would refuse the fields and so the node; a refusal of
+	// them is asked again without. A plane at it holds a host at it that has not yet said,
+	// which it does once it has read its store and nothing it was handed is in flight; a
+	// host below it is placed as before. MinVersion does not move.
 	VersionGuestImages = 91
 )
 

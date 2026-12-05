@@ -531,7 +531,7 @@ func (n *Node) Run(ctx context.Context, host NodeHost) error {
 		// AND WHICH GUEST IMAGES IT CAN BOOT (#1544), read of those its plane asks about
 		// until it holds each: a host that registered before its image was imported is
 		// placed none of the work that image boots until it says it holds it.
-		ImagesNow: NodeImagesNow(cfg),
+		ImagesNow: NodeImagesNow(cfg, n.provider),
 
 		Registered: func() {
 			if cacheService != nil {

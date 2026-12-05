@@ -1658,10 +1658,17 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 	unanswered := 0
 
 	// gained says a sweep found this node can do more with workspaces than it registered,
-	// and imagesGained that it holds guest images it has not said, or has said none of what
-	// its plane asked; imagesAt is when it next reads its store for them (#1544), at once.
-	var gained, imagesGained atomic.Bool
-	var imagesAt time.Time
+	// and imagesGained that it holds guest images it has not said, or has said nothing of
+	// what its plane asked (#1544). The store is read beside the loop, one read at a time
+	// (imagesReading), next at imagesAt, and every read is joined before serve returns.
+	var gained, imagesGained, imagesReading atomic.Bool
+	var imagesAt atomic.Int64
+	var imagesReads sync.WaitGroup
+	imagesCtx, endImages := context.WithCancel(ctx)
+	defer func() {
+		endImages()
+		imagesReads.Wait()
+	}()
 
 	tend := func() error {
 		custody.Lock()
@@ -1739,20 +1746,48 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 		// A GUEST IMAGE ASKED ABOUT IS READ FOR UNTIL IT IS SAID (#1544): a host that
 		// registered before its image was imported is placed none of the work that image
 		// boots until it registers again saying it holds it, and one whose registration did
-		// not say (a first one, which does not know its plane's wire) says now. Not while
-		// draining, which takes no work.
-		if !draining && opts.ImagesNow != nil && !time.Now().Before(imagesAt) {
-			imagesAt = time.Now().Add(opts.ImagesEvery)
+		// not say (a first one, which does not know its plane's wire) says now. BESIDE THE
+		// LOOP, bounded, so a store slow to answer holds up no command; the next read is
+		// counted from the end of this one. Not while draining, which takes no work, and not
+		// where nothing is asked.
+		if !draining && opts.ImagesNow != nil && !imagesReading.Load() && time.Now().UnixNano() >= imagesAt.Load() {
+			if asked, reported, ok := c.GuestImagesAsked(); ok && len(asked) > 0 &&
+				(!reported || opts.images.missing(asked)) {
+				imagesReading.Store(true)
+				imagesReads.Add(1)
 
-			if asked, reported, ok := c.GuestImagesAsked(); ok && (!reported || opts.images.missing(asked)) {
-				switch read, err := opts.ImagesNow(ctx, asked); {
-				case err != nil:
-					log.Warn("could not read which guest images this node holds; its control plane places it "+
-						"none of the work they boot until it can say", "error", err)
-				case opts.images.gain(read) || !reported:
-					imagesGained.Store(true)
-				}
+				go func() {
+					defer imagesReads.Done()
+					defer imagesReading.Store(false)
+
+					readCtx, cancel := context.WithTimeout(imagesCtx, imagesReadBound)
+					read, err := opts.ImagesNow(readCtx, asked)
+					cancel()
+					imagesAt.Store(time.Now().Add(opts.ImagesEvery).UnixNano())
+
+					switch {
+					case err != nil:
+						log.Warn("could not read which guest images this node holds; its control plane places "+
+							"it none of the work they boot until it can say", "error", err)
+					case opts.images.gain(read) || !reported:
+						imagesGained.Store(true)
+					}
+				}()
 			}
+		}
+
+		// A GAIN IS REGISTERED ONCE NOTHING HANDED OUT IS IN FLIGHT (#1302, #1544): the plane
+		// answered this process at its last poll, so no other has taken its name since, every
+		// command it was handed has run or runs beside the loop, and serve joins those before it
+		// returns; so a registration now is the same as one after the plane restarted. Not only
+		// at an empty poll: a running control plane tends and sweeps every node every thirty
+		// seconds, inside a poll's fifty, so a node may never see one.
+		if (gained.Load() || imagesGained.Load()) && len(launches.inFlight()) == 0 && !destroys.busy() {
+			held, _ := opts.images.get()
+			log.Info("this node can do more than it registered; registering again",
+				"workspaces", opts.workspaces.get(), "images", held)
+
+			return errCapabilityGained
 		}
 
 		cmd, ok, err := c.PollHolding(ctx, destroys.held())
@@ -1797,25 +1832,6 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 		}
 
 		unanswered = 0
-
-		// A GAIN IS REGISTERED AT A POLL THAT CAME BACK EMPTY (#1302): the plane answered this
-		// process, so no other has taken its name since the last, and nothing it handed out is
-		// left unrun; a registration after that is the same as one after the plane restarted.
-		if !ok && gained.Load() {
-			log.Info("this node can now do more with workspaces than it registered; registering again",
-				"workspaces", opts.workspaces.get())
-
-			return errCapabilityGained
-		}
-
-		// AND IMAGES IT HOLDS AND HAS NOT SAID, at the same moment and for the same reason
-		// (#1544): until it says, its plane places it none of the work they boot.
-		if !ok && imagesGained.Load() {
-			held, _ := opts.images.get()
-			log.Info("this node holds guest images it has not registered; registering again", "images", held)
-
-			return errCapabilityGained
-		}
 
 		if !ok {
 			// A LONG POLL IS ALSO THE CUSTODY CLOCK. Whole-host orphan inventory is

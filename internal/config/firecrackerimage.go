@@ -3,6 +3,7 @@ package config
 import (
 	"slices"
 	"strings"
+	"unicode"
 )
 
 // firecrackerVerifiedSuffix asks a Firecracker tier for the newest generation of its
@@ -11,10 +12,12 @@ const firecrackerVerifiedSuffix = "@verified"
 
 // FirecrackerVerifiedImage is the guest image a Firecracker tier's `<name>@verified`
 // names, and whether image is one. A pinned generation, `<name>@<generation>`, names
-// itself and is not one: its launch resolves it or refuses it.
+// itself and is not one: its launch resolves it or refuses it. Nor is a name a node could
+// not say back whole in the ledger's comma-joined list (a comma, a space, a second `@`):
+// such a tier is placed as it was before nodes said which images they hold (#1544).
 func FirecrackerVerifiedImage(image string) (string, bool) {
 	base, verified := strings.CutSuffix(strings.TrimSpace(image), firecrackerVerifiedSuffix)
-	if !verified || base == "" || strings.Contains(base, "@") {
+	if !verified || base == "" || strings.ContainsAny(base, "@,") || strings.ContainsFunc(base, unicode.IsSpace) {
 		return "", false
 	}
 

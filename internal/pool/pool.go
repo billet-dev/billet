@@ -358,7 +358,7 @@ func (p *Pool) shrink(ctx context.Context, orders []alloc.PoolOrder, quiet map[c
 		a := p.cfg.Archs[arch]
 		c := count(orders, arch)
 		if c.unknown > 0 || len(c.coming) > 0 || quiet[arch] == nil || quiet[arch].unknown ||
-			serving[arch] <= a.Floor {
+			serving[arch] <= a.Floor || p.importingOn(idle, arch) {
 			continue
 		}
 		var pick *alloc.PoolIdleHost
@@ -774,21 +774,7 @@ func (p *Pool) demand(ctx context.Context) (map[config.Arch]*shortfall, map[conf
 	var unknown []string
 	for i := range p.cfg.Tiers {
 		t := &p.cfg.Tiers[i]
-		// A TIER PINNED TO ONE NODE IS NO POOL'S DEMAND: no host the pool orders is that
-		// node, so growing for it would order hosts its work can never run on, up to the
-		// maximum, while it waits as before.
-		if !servesFirecracker(t) || t.Node != "" {
-			continue
-		}
-		// NOR IS A TIER CONFINED TO ANOTHER SITE: the pool's hosts join at its own, and
-		// would place none of its work.
-		if t.Site != "" && t.Site != p.cfg.Site {
-			continue
-		}
-		// NOR IS A TIER NO CHOICE'S HOST COULD EVER PLACE (one wider than every pool
-		// host, which the deployment's own hosts run): it neither grows the pool nor
-		// keeps it from shrinking, nor spends the ceiling a tier it could serve needs.
-		if !p.placeable(t) {
+		if !p.servesPool(t) {
 			continue
 		}
 		r, ok := reports[t.Label]
@@ -849,6 +835,26 @@ func (b *blockers) blocks(c Choice, known bool) bool {
 
 // placeable reports whether a host of any choice the pool orders could place a tier's
 // shape, on its architecture, or on any where it names none.
+// servesPool reports whether a tier's work is the pool's: a Firecracker tier, pinned to no
+// node, at the pool's site or none, that some choice's host could place.
+func (p *Pool) servesPool(t *config.Tier) bool {
+	// A TIER PINNED TO ONE NODE IS NO POOL'S DEMAND: no host the pool orders is that node,
+	// so growing for it would order hosts its work can never run on, up to the maximum,
+	// while it waits as before.
+	if !servesFirecracker(t) || t.Node != "" {
+		return false
+	}
+	// NOR IS A TIER CONFINED TO ANOTHER SITE: the pool's hosts join at its own, and would
+	// place none of its work.
+	if t.Site != "" && t.Site != p.cfg.Site {
+		return false
+	}
+	// NOR IS A TIER NO CHOICE'S HOST COULD EVER PLACE (one wider than every pool host, which
+	// the deployment's own hosts run): it neither grows the pool nor keeps it from
+	// shrinking, nor spends the ceiling a tier it could serve needs.
+	return p.placeable(t)
+}
+
 func (p *Pool) placeable(t *config.Tier) bool {
 	for arch, a := range p.cfg.Archs {
 		if t.Arch != "" && t.Arch != arch {
@@ -904,19 +910,11 @@ func (p *Pool) settling(ctx context.Context, orders []alloc.PoolOrder) (map[conf
 	for i := range idle {
 		h := &idle[i]
 		o := byID[h.Order]
-		if o == nil || h.Joined.IsZero() || !h.Since.Equal(h.Joined) {
+		if o == nil || h.Joined.IsZero() {
 			continue
 		}
-		// STILL IMPORTING AN IMAGE ITS WORK BOOTS (#1544): a node that said it lacks one
-		// the architecture's tiers name, or has not said, is placed none of their work
-		// until it holds it, which on an m8id.xlarge took forty minutes after it joined;
-		// read as serving it would have the surge ordered again. Bounded by the life of
-		// the token it joined with, past which a host still without its image is no
-		// host the pool waits for. A node below the wire that says is as before.
-		age := p.now().Sub(h.Joined)
-		importing := h.Wire >= alloc.GuestImagesWireVersion && age < p.cfg.TokenLife &&
-			p.lacksImage(h)
-		if age >= p.cfg.DemandFreshness && !importing {
+		fresh := h.Since.Equal(h.Joined) && p.now().Sub(h.Joined) < p.cfg.DemandFreshness
+		if !fresh && !p.importing(h) {
 			continue
 		}
 		out[h.Arch] = append(out[h.Arch], shapeOf(o))
@@ -961,11 +959,37 @@ func (p *Pool) order(ctx context.Context, arch config.Arch, choice Choice) (bool
 	return p.send(ctx, o, true)
 }
 
-// lacksImage reports whether a joined host has not said it holds a guest image a
-// Firecracker tier of its architecture names by `@verified` (#1544).
-func (p *Pool) lacksImage(h *alloc.PoolIdleHost) bool {
-	for _, name := range config.CatalogueFirecrackerVerifiedImages(p.cfg.Tiers, h.Arch) {
-		if !h.ImagesKnown || !slices.Contains(h.Images, name) {
+// importing reports whether a joined host is still importing an image its work boots
+// (#1544): its node, at the wire that says which images it holds, has not said it holds one
+// a tier of the pool's names by `@verified` on its architecture, so placement passes it over
+// for that work, which on an m8id.xlarge took forty minutes after it joined. Read as serving,
+// it would have the surge ordered again, and its idle neighbour released. Whatever it ran
+// meanwhile (a pinned generation's work, which no image holds back). Bounded by the life of
+// the token it joined with, past which a host still without its image is no host the pool
+// waits for; a node below that wire is as before.
+func (p *Pool) importing(h *alloc.PoolIdleHost) bool {
+	if h.Joined.IsZero() || h.Wire < alloc.GuestImagesWireVersion || p.now().Sub(h.Joined) >= p.cfg.TokenLife {
+		return false
+	}
+	for i := range p.cfg.Tiers {
+		t := &p.cfg.Tiers[i]
+		if !p.servesPool(t) || (t.Arch != "" && t.Arch != h.Arch) {
+			continue
+		}
+		if name, verified := t.FirecrackerVerifiedName(); verified && (!h.ImagesKnown || !slices.Contains(h.Images, name)) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// importingOn reports whether a joined host of arch is still importing its image: the
+// pool releases none of that architecture's hosts meanwhile, since it counts as serving
+// toward the floor without serving the work its image boots (#1544).
+func (p *Pool) importingOn(idle []alloc.PoolIdleHost, arch config.Arch) bool {
+	for i := range idle {
+		if idle[i].Arch == arch && p.importing(&idle[i]) {
 			return true
 		}
 	}

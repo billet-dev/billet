@@ -773,6 +773,15 @@ func (c *Client) Register(ctx context.Context, reg Registration) error {
 		at := (start + i) % len(c.targets)
 
 		err := c.registerWith(ctx, at, reg)
+		// A CONTROLLER THAT REFUSED THE IMAGES IS ASKED ONCE MORE WITHOUT THEM (#1544): a
+		// plane rolled back under a node that has not yet heard decodes strictly, and the
+		// refusal would stop the node undrained. Without them it is held from the work they
+		// boot until its next registration says them again.
+		if errors.Is(err, ErrRefused) && c.carriesImagesTo(at, reg) {
+			silent := reg
+			silent.Images, silent.ImagesKnown = nil, false
+			err = c.registerWith(ctx, at, silent)
+		}
 		if err == nil {
 			return nil
 		}
@@ -795,7 +804,7 @@ func (c *Client) registerWith(ctx context.Context, at int, reg Registration) err
 	// THE IMAGES ONLY ON A WIRE ALREADY NEGOTIATED AT THEIR VERSION: a first
 	// registration does not know its plane's, and an older plane's strict decoder would
 	// refuse the fields and so the node (#1544). The answer asks again until they are said.
-	sendsImages := c.wire.Load() >= nodeapi.VersionGuestImages
+	sendsImages := c.carriesImagesTo(at, reg)
 	var images []string
 	if sendsImages && reg.ImagesKnown {
 		images = slices.Clone(reg.Images)
@@ -926,6 +935,16 @@ func (c *Client) ImageAcceptance() ([]string, bool) {
 	}
 
 	return slices.Clone(c.imagesAccept), true
+}
+
+// carriesImagesTo reports whether a registration with the controller at index at says reg's
+// guest images (#1544): only where that controller is the one this node last registered
+// with and their registration settled at nodeapi.VersionGuestImages. Another controller,
+// failed over to, may be older, and its strict decoder would refuse the node; a first
+// registration knows no wire at all. Either answer asks again, and the next registration
+// says them.
+func (c *Client) carriesImagesTo(at int, reg Registration) bool {
+	return reg.ImagesKnown && int(c.current.Load()) == at && c.wire.Load() >= nodeapi.VersionGuestImages
 }
 
 // GuestImagesAsked is which guest images the last accepted registration's answer asked

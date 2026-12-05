@@ -11,6 +11,10 @@ import (
 // announces, and each read is one question of the store per image asked.
 const DefaultImagesEvery = 30 * time.Second
 
+// imagesReadBound is the longest one read of a node's guest images may take: a store that
+// has not answered by then could not tell, and is asked again ImagesEvery after.
+const imagesReadBound = 2 * time.Minute
+
 // guestImages is which guest images this process's registrations say it holds, of those
 // its plane asked about, and whether its store was ever read: one record every
 // registration reads, whichever path sends it.
