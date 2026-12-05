@@ -120,6 +120,8 @@ type realStart struct {
 func measureRealStarts(t *testing.T, p *Provider, env realHost, snapshot string, evidence provider.SnapshotEvidence,
 	n int, together bool, inTurn time.Duration, running string,
 ) time.Duration {
+	t.Helper()
+
 	starts := make([]realStart, n)
 
 	for i := range starts {
@@ -129,8 +131,8 @@ func measureRealStarts(t *testing.T, p *Provider, env realHost, snapshot string,
 	// EVERY SESSION OF THE BATCH SETTLED before the next, those that failed to start included.
 	t.Cleanup(func() {
 		names := make([]string, 0, len(starts))
-		for _, s := range starts {
-			names = append(names, s.name)
+		for i := range starts {
+			names = append(names, starts[i].name)
 		}
 
 		ctx, cancel := teardownContext(t)
@@ -177,7 +179,8 @@ func measureRealStarts(t *testing.T, p *Provider, env realHost, snapshot string,
 
 	taps, veths := map[string]bool{}, map[string]bool{}
 
-	for i, s := range starts {
+	for i := range starts {
+		s := &starts[i]
 		if s.err != nil {
 			t.Errorf("start %d of %d: %v", i+1, n, s.err)
 
@@ -211,7 +214,8 @@ func measureRealStarts(t *testing.T, p *Provider, env realHost, snapshot string,
 		restores    time.Duration
 	)
 
-	for _, s := range starts {
+	for i := range starts {
+		s := &starts[i]
 		if s.err != nil {
 			continue
 		}
@@ -270,7 +274,7 @@ func startRealSession(ctx context.Context, p *Provider, env realHost, snapshot s
 
 	res, err := resourcesOf(p.jailFor(s.name))
 	if err != nil || !res.Released || !res.Unique.proved() || res.Workspace == nil {
-		s.err = fmt.Errorf("the session's record says released %t, proved %t, namespace %t (%v)", res.Released,
+		s.err = fmt.Errorf("the session's record says released %t, proved %t, namespace %t (%w)", res.Released,
 			res.Unique.proved(), res.Workspace != nil, err)
 
 		return s

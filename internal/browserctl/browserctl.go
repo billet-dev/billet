@@ -644,7 +644,8 @@ func (c *Controller) startSessionWorker(ctx context.Context, node, session, comp
 		delete(c.busySessions, session)
 
 		if starting {
-			if c.startingOn[node]--; c.startingOn[node] <= 0 {
+			c.startingOn[node]--
+			if c.startingOn[node] <= 0 {
 				delete(c.startingOn, node)
 			}
 
