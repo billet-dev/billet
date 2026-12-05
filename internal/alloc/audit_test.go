@@ -1,0 +1,225 @@
+package alloc
+
+import (
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/junioryono/billet/internal/application"
+	"github.com/junioryono/billet/internal/browser"
+)
+
+// auditOf is every record of app's audit, in their order.
+func auditOf(t *testing.T, a *Allocator, appID string) []AuditRecord {
+	t.Helper()
+
+	got, err := a.AuditRange(t.Context(), appID, time.Time{}, time.Now().Add(1000*time.Hour), AuditPlace{}, 1000)
+	if err != nil {
+		t.Fatalf("AuditRange: %v", err)
+	}
+
+	return got
+}
+
+// recordsOf is the records of kind among records.
+func recordsOf(records []AuditRecord, kind string) []AuditRecord {
+	var out []AuditRecord
+
+	for _, r := range records {
+		if r.Kind == kind {
+			out = append(out, r)
+		}
+	}
+
+	return out
+}
+
+// EACH LISTED ACTION LEAVES EXACTLY ONE RECORD (#1029), in the transaction of the action:
+// a context's creation, read, write and deletion; a session's start and end; a live
+// view's token minted, opened and revoked. Each names what it was done to, the source the
+// request came from, and the listed prefix of the key that asked; the controller's own
+// actions name the controller and no source. A token's opens are one record a minute,
+// counted, its first always recorded; a revocation repeated records nothing more.
+func TestEachAuditedActionLeavesExactlyOneRecord(t *testing.T) {
+	a, epoch := newContextAllocator(t, nil)
+	g := publishedBrowserGolden(t, a, epoch)
+	app := newApp(t, a)
+	ring, _, keyID := keyed(t, a)
+
+	key, err := a.CreateApplicationKey(t.Context(), keyFor(app, "auditor", "browser:contexts", "browser:sessions"))
+	if err != nil {
+		t.Fatalf("CreateApplicationKey: %v", err)
+	}
+
+	const source = "203.0.113.7"
+
+	ctx := application.WithSource(t.Context(), source)
+
+	// A CONTEXT CREATED, its user's own words (its external id) a sentinel the audit
+	// must never carry.
+	c, err := a.CreateBrowserContext(ctx, BrowserContextRequest{ApplicationID: app.ID, KeyID: key.ID,
+		ExternalID: "user-s3ntinel", Chosen: chosenIdentity})
+	if err != nil {
+		t.Fatalf("CreateBrowserContext: %v", err)
+	}
+
+	dk := withDataKey(t, a, ring, keyID, c.ID)
+
+	// A PERSISTING SESSION STARTED, SAVED (the context written) AND ENDED.
+	req := contextSessionRequest(t, a, app, g, c.ID, true)
+	req.KeyID = key.ID
+
+	first, compute, err := a.CreateBrowserSession(ctx, req)
+	if err != nil {
+		t.Fatalf("CreateBrowserSession: %v", err)
+	}
+
+	launchedAndRunning(t, a, compute.ID, compute.Epoch)
+
+	if err := a.MarkBrowserStarted(t.Context(), first.ID, first.Epoch, BrowserStarted{Launch: "l1",
+		Product: chrome158, Identity: pinnedIdentity}); err != nil {
+		t.Fatalf("MarkBrowserStarted: %v", err)
+	}
+
+	v := savedVersion(t, a, sessionOf(t, a, first.ID), dk.ID)
+
+	if err := a.MarkContextVersionReady(t.Context(), v.ID, 4096, dk.ID); err != nil {
+		t.Fatalf("MarkContextVersionReady: %v", err)
+	}
+
+	endedSession(t, a, sessionOf(t, a, first.ID))
+
+	// A SESSION STARTED FROM ITS SAVED VERSION: the context read.
+	again := contextSessionRequest(t, a, app, g, c.ID, false)
+	again.KeyID = key.ID
+
+	second, compute, err := a.CreateBrowserSession(ctx, again)
+	if err != nil {
+		t.Fatalf("CreateBrowserSession from the saved version: %v", err)
+	}
+
+	launchedAndRunning(t, a, compute.ID, compute.Epoch)
+
+	if err := a.MarkBrowserStarted(t.Context(), second.ID, second.Epoch, BrowserStarted{Launch: "l2",
+		Product: chrome158, Identity: pinnedIdentity}); err != nil {
+		t.Fatalf("MarkBrowserStarted: %v", err)
+	}
+
+	// A LIVE VIEW'S TOKEN MINTED, OPENED THREE TIMES IN A MINUTE, AND REVOKED TWICE.
+	view, err := a.MintBrowserLiveView(ctx, NewBrowserLiveView{SessionID: second.ID, ApplicationID: app.ID,
+		KeyID: key.ID, Mode: browser.ViewInput, Hash: hashOf("view-s3ntinel"), TTL: browser.DefaultViewTTL,
+		Contexts: true})
+	if err != nil {
+		t.Fatalf("MintBrowserLiveView: %v", err)
+	}
+
+	for range 3 {
+		if err := a.MarkBrowserViewOpened(ctx, app.ID, view.ID, second.ID); err != nil {
+			t.Fatalf("MarkBrowserViewOpened: %v", err)
+		}
+	}
+
+	for range 2 {
+		if _, err := a.RevokeBrowserLiveView(ctx, view.ID, app.ID, key.ID, "application"); err != nil {
+			t.Fatalf("RevokeBrowserLiveView: %v", err)
+		}
+	}
+
+	// ANOTHER CONTEXT CREATED AND DELETED.
+	gone, err := a.CreateBrowserContext(ctx, BrowserContextRequest{ApplicationID: app.ID, KeyID: key.ID,
+		ExternalID: "user-2", Chosen: chosenIdentity})
+	if err != nil {
+		t.Fatalf("CreateBrowserContext: %v", err)
+	}
+
+	if _, err := a.DeleteBrowserContextOf(ctx, app.ID, gone.ID, "application "+app.ID+" key "+key.ID); err != nil {
+		t.Fatalf("DeleteBrowserContextOf: %v", err)
+	}
+
+	got := auditOf(t, a, app.ID)
+
+	session := func(id string) string { return application.Subject(application.SubjectSession, id) }
+	context := func(id string) string { return application.Subject(application.SubjectContext, id) }
+	viewed := application.Subject(application.SubjectLiveView, view.ID)
+
+	for _, want := range []struct {
+		kind, subject string
+		count         int
+		// asked says the record is of a request: its key and source; otherwise the
+		// controller's, with neither.
+		asked bool
+		uses  int64
+	}{
+		{application.EventContextCreated, context(c.ID), 1, true, 1},
+		{application.EventContextCreated, context(gone.ID), 1, true, 1},
+		{application.EventSessionStarted, session(first.ID), 1, true, 1},
+		{application.EventSessionStarted, session(second.ID), 1, true, 1},
+		{application.EventContextWritten, context(c.ID), 1, false, 1},
+		{application.EventSessionEnded, session(first.ID), 1, false, 1},
+		{application.EventContextRead, context(c.ID), 1, true, 1},
+		{application.EventLiveViewMinted, viewed, 1, true, 1},
+		{application.EventLiveViewOpened, viewed, 1, true, 3},
+		{application.EventLiveViewRevoked, viewed, 1, true, 1},
+		{application.EventContextDeleted, context(gone.ID), 1, true, 1},
+	} {
+		var matched []AuditRecord
+
+		for _, r := range recordsOf(got, want.kind) {
+			if r.Subject == want.subject {
+				matched = append(matched, r)
+			}
+		}
+
+		if len(matched) != want.count {
+			t.Errorf("%s of %s left %d records, want %d", want.kind, want.subject, len(matched), want.count)
+
+			continue
+		}
+
+		r := matched[0]
+
+		switch {
+		case r.Uses != want.uses:
+			t.Errorf("%s of %s counts %d uses, want %d", want.kind, want.subject, r.Uses, want.uses)
+		case want.asked && (r.Source != source || (r.KeyID != "" && r.KeyPrefix != key.Prefix)):
+			t.Errorf("%s of %s reads %+v; want source %s and key prefix %s", want.kind, want.subject, r, source,
+				key.Prefix)
+		case !want.asked && (r.Source != "" || r.Actor != application.ActorController):
+			t.Errorf("%s of %s reads %+v; want the controller's, with no source", want.kind, want.subject, r)
+		}
+	}
+
+	// NOTHING OF THE APPLICATION'S USER, ITS TOKEN OR WHAT A SESSION WAS ASKED.
+	for _, r := range got {
+		rendered := reflect.ValueOf(r)
+
+		for i := range rendered.NumField() {
+			field, ok := rendered.Field(i).Interface().(string)
+			if ok && (strings.Contains(field, "s3ntinel") || strings.Contains(field, hashOf("view-s3ntinel")) ||
+				strings.Contains(field, "locale")) {
+				t.Errorf("a %s record carries %q in %s", r.Kind, field, rendered.Type().Field(i).Name)
+			}
+		}
+	}
+}
+
+// A KEY'S OWN RECORDS NAME IT AS THEIR SUBJECT, with its listed prefix: never the key.
+func TestAKeysRecordsNameItAndItsPrefix(t *testing.T) {
+	a, _ := newBrowserAllocator(t, nil)
+	app := newApp(t, a)
+
+	n := keyFor(app, "named")
+
+	key, err := a.CreateApplicationKey(application.WithSource(t.Context(), "198.51.100.2"), n)
+	if err != nil {
+		t.Fatalf("CreateApplicationKey: %v", err)
+	}
+
+	created := recordsOf(auditOf(t, a, app.ID), application.EventKeyCreated)
+	if len(created) != 1 || created[0].Subject != application.Subject(application.SubjectKey, key.ID) ||
+		created[0].KeyPrefix != key.Prefix || created[0].Source != "198.51.100.2" ||
+		strings.Contains(created[0].Detail, n.Hash) {
+		t.Fatalf("a key's making recorded %+v", created)
+	}
+}

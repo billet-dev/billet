@@ -143,6 +143,9 @@ type ApplicationEvent struct {
 	KeyID  string
 	Actor  string
 	Detail string
+	// Subject is what it was done to, and Source the address it was asked from (#1029).
+	Subject string
+	Source  string
 }
 
 // EndedApplicationKey is a key that was revoked, and when.
@@ -255,18 +258,13 @@ func quotasDetail(q application.Quotas) string {
 func (a *Allocator) recordApplicationEventTx(ctx context.Context, q state.WriteOps, appID, kind, keyID, actor,
 	detail string,
 ) error {
-	id, err := newLeaseID()
-	if err != nil {
-		return err
+	subject := ""
+	if kind == application.EventKeyCreated || kind == application.EventKeyRevoked {
+		subject = application.Subject(application.SubjectKey, keyID)
 	}
 
-	if err := q.CreateApplicationEvent(ctx, ledgerdb.CreateApplicationEventParams{
-		ID: id, At: ts(a.now()), Kind: kind, ApplicationID: appID, KeyID: keyID, Actor: actor, Detail: detail,
-	}); err != nil {
-		return fmt.Errorf("alloc: record the %s event: %w", kind, err)
-	}
-
-	return nil
+	return a.auditTx(ctx, q, audit{applicationID: appID, kind: kind, keyID: keyID, subject: subject, actor: actor,
+		detail: detail})
 }
 
 func applicationFrom(r *ledgerdb.Application) Application {
@@ -1214,7 +1212,7 @@ func (a *Allocator) ApplicationEvents(ctx context.Context, applicationID string,
 		out = make([]ApplicationEvent, 0, len(rows))
 		for _, r := range rows {
 			out = append(out, ApplicationEvent{At: parseStamp(r.At), Kind: r.Kind, KeyID: r.KeyID, Actor: r.Actor,
-				Detail: r.Detail})
+				Detail: r.Detail, Subject: r.Subject, Source: r.Source})
 		}
 
 		return nil

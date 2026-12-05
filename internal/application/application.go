@@ -10,8 +10,10 @@
 package application
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -196,3 +198,72 @@ const (
 	EventWebhookRemoved       = "webhook_removed"
 	EventWebhookTested        = "webhook_tested"
 )
+
+// What the audit records of what an application did, or was done for it, with what
+// billet runs for it (#1029), in the same record: one a key's use of a route a minute
+// for each status and source, and one a live view's opens a minute for each source;
+// one an action for the rest. Never a page's content, an input, a value or a credential.
+const (
+	EventKeyUsed        = "key_used"
+	EventSessionStarted = "session_started"
+	EventSessionEnded   = "session_ended"
+	EventContextCreated = "context_created"
+	// EventContextRead is a session started from a context's saved version.
+	EventContextRead = "context_read"
+	// EventContextWritten is a context's version saved and made its current one.
+	EventContextWritten  = "context_written"
+	EventContextDeleted  = "context_deleted"
+	EventLiveViewMinted  = "live_view_minted"
+	EventLiveViewRevoked = "live_view_revoked"
+	EventLiveViewOpened  = "live_view_opened"
+)
+
+// AuditEvents are the audit's own kinds, which an application's show leaves out: what was
+// done with what billet runs for it, not what was done to it.
+var AuditEvents = []string{EventKeyUsed, EventSessionStarted, EventSessionEnded, EventContextCreated,
+	EventContextRead, EventContextWritten, EventContextDeleted, EventLiveViewMinted, EventLiveViewRevoked,
+	EventLiveViewOpened}
+
+// The kinds of thing a record's subject names, before its id.
+const (
+	SubjectSession  = "session"
+	SubjectContext  = "context"
+	SubjectLiveView = "view"
+	SubjectKey      = "key"
+	// SubjectRoute is a route of the API a key used, by its pattern, never the path asked.
+	SubjectRoute = "route"
+)
+
+// Subject is what a record names an action as done to: kind, a colon, and its id.
+func Subject(kind, id string) string { return kind + ":" + id }
+
+// The actor a record names for what no person or key asked: the control plane.
+const ActorController = "controller"
+
+// sourceKey is the context key the edge puts a request's source under.
+type sourceKey struct{}
+
+// sourceShape is an IP address as the edge writes one: hexadecimal digits, full stops and
+// colons, bounded.
+var sourceShape = regexp.MustCompile(`^[0-9a-fA-F.:]{2,45}$`)
+
+// WithSource is ctx carrying source, the network address a request came from, which the
+// edge parsed as one: what the audit records an action as coming from. Anything else
+// carries nothing, so no request writes its own words into a record.
+func WithSource(ctx context.Context, source string) context.Context {
+	if !sourceShape.MatchString(source) {
+		return ctx
+	}
+
+	return context.WithValue(ctx, sourceKey{}, source)
+}
+
+// SourceFrom is the source ctx carries: empty for what no request asked, the
+// controller's own actions and an operator's.
+func SourceFrom(ctx context.Context) string {
+	if s, ok := ctx.Value(sourceKey{}).(string); ok {
+		return s
+	}
+
+	return ""
+}

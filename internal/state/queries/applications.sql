@@ -185,9 +185,25 @@ DELETE FROM application_keys
     OR (expires_at <> '' AND expires_at < CAST(@before AS TEXT));
 
 -- name: CreateApplicationEvent :exec
--- One thing done to an application, in the transaction that did it.
-INSERT INTO application_events (id, at, kind, application_id, key_id, actor, detail)
-VALUES (@id, @at, @kind, @application_id, @key_id, @actor, @detail);
+-- One thing done to an application, or with what billet runs for it (#1029), in the
+-- transaction that did it: what it was done to, where it was asked from, and the listed
+-- prefix of the key that asked.
+INSERT INTO application_events (id, at, kind, application_id, key_id, actor, detail, subject, source, key_prefix)
+VALUES (@id, @at, @kind, @application_id, @key_id, @actor, @detail, @subject, @source, @key_prefix);
+
+-- name: AddApplicationEventUse :exec
+-- One more use counted in a record that stands for every use of its tuple in a minute,
+-- the record made by the first, in the transaction of the use: its id is the tuple's, so
+-- a second use of it adds to the first's count rather than writing a row.
+INSERT INTO application_events (id, at, kind, application_id, key_id, actor, detail, subject, source, key_prefix,
+                                uses)
+VALUES (@id, @at, @kind, @application_id, @key_id, @actor, '', @subject, @source, @key_prefix, 1)
+ON CONFLICT (id) DO UPDATE SET uses = application_events.uses + 1;
+
+-- name: ReadApplicationKeyPrefix :one
+-- The listed prefix of one key, which a record of what it did keeps beside its id so the
+-- record outlives the key's own retention. Never the key.
+SELECT display_prefix FROM application_keys WHERE key_id = @key_id;
 
 -- name: ApplicationKeyEventsSince :many
 -- When each of one application's events of one kind that a key of its own did after
@@ -207,9 +223,50 @@ SELECT at
  LIMIT CAST(@max_rows AS BIGINT);
 
 -- name: ListApplicationEvents :many
--- What was done to one application, newest first, bounded.
-SELECT id, at, kind, application_id, key_id, actor, detail
+-- What was done to one application, newest first, bounded: never the audit's own records
+-- of what was done with what billet runs for it, which the audit's export reads.
+SELECT id, at, kind, application_id, key_id, actor, detail, subject, source, key_prefix, uses
   FROM application_events
  WHERE application_id = @application_id
+   AND kind NOT IN ('key_used', 'session_started', 'session_ended', 'context_created', 'context_read',
+                    'context_written', 'context_deleted', 'live_view_minted', 'live_view_revoked',
+                    'live_view_opened')
  ORDER BY at DESC, id DESC
  LIMIT CAST(@max_rows AS BIGINT);
+
+-- name: ListApplicationAudit :many
+-- The audit's records from @since and before @until, of one application or, with none
+-- named, of every one, after the place (@after_at, @after_id) in their order of (at, id),
+-- bounded: the export's page, read in the index's order.
+SELECT id, at, kind, application_id, key_id, actor, detail, subject, source, key_prefix, uses
+  FROM application_events
+ WHERE at >= CAST(@since AS TEXT) AND at < CAST(@until AS TEXT)
+   AND (CAST(@application_id AS TEXT) = '' OR application_id = CAST(@application_id AS TEXT))
+   AND (at > CAST(@after_at AS TEXT) OR (at = CAST(@after_at AS TEXT) AND id > CAST(@after_id AS TEXT)))
+ ORDER BY at, id
+ LIMIT CAST(@max_rows AS BIGINT);
+
+-- name: ForgetApplicationAuditBefore :execrows
+-- Forgets at most @max_rows of the audit's records from before @before, oldest first, but
+-- never the record of a standing application's registration, of a standing key's making,
+-- or of a standing application's latest quotas: what the application and its keys are
+-- stands on those, however old.
+DELETE FROM application_events
+ WHERE id IN (
+    SELECT e.id
+      FROM application_events e
+     WHERE e.at < CAST(@before AS TEXT)
+       AND NOT (e.kind = 'application_created' AND EXISTS (
+                SELECT 1 FROM applications a WHERE a.application_id = e.application_id AND a.removed_at = ''))
+       AND NOT (e.kind = 'key_created' AND EXISTS (
+                SELECT 1 FROM application_keys k
+                 WHERE k.key_id = e.key_id AND k.revoked_at = ''
+                   AND (k.expires_at = '' OR k.expires_at > CAST(@now AS TEXT))))
+       AND NOT (e.kind = 'quotas_changed' AND EXISTS (
+                SELECT 1 FROM applications a WHERE a.application_id = e.application_id AND a.removed_at = '')
+                AND e.id = (SELECT q.id FROM application_events q
+                             WHERE q.application_id = e.application_id AND q.kind = 'quotas_changed'
+                             ORDER BY q.at DESC, q.id DESC
+                             LIMIT 1))
+     ORDER BY e.at, e.id
+     LIMIT CAST(@max_rows AS BIGINT));

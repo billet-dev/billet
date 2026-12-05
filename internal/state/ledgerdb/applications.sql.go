@@ -9,6 +9,43 @@ import (
 	"context"
 )
 
+const addApplicationEventUse = `-- name: AddApplicationEventUse :exec
+INSERT INTO application_events (id, at, kind, application_id, key_id, actor, detail, subject, source, key_prefix,
+                                uses)
+VALUES ($1, $2, $3, $4, $5, $6, '', $7, $8, $9, 1)
+ON CONFLICT (id) DO UPDATE SET uses = application_events.uses + 1
+`
+
+type AddApplicationEventUseParams struct {
+	ID            string
+	At            string
+	Kind          string
+	ApplicationID string
+	KeyID         string
+	Actor         string
+	Subject       string
+	Source        string
+	KeyPrefix     string
+}
+
+// One more use counted in a record that stands for every use of its tuple in a minute,
+// the record made by the first, in the transaction of the use: its id is the tuple's, so
+// a second use of it adds to the first's count rather than writing a row.
+func (q *Queries) AddApplicationEventUse(ctx context.Context, arg AddApplicationEventUseParams) error {
+	_, err := q.db.ExecContext(ctx, addApplicationEventUse,
+		arg.ID,
+		arg.At,
+		arg.Kind,
+		arg.ApplicationID,
+		arg.KeyID,
+		arg.Actor,
+		arg.Subject,
+		arg.Source,
+		arg.KeyPrefix,
+	)
+	return err
+}
+
 const applicationKeyEventsSince = `-- name: ApplicationKeyEventsSince :many
 SELECT at
   FROM application_events
@@ -125,8 +162,8 @@ func (q *Queries) CreateApplication(ctx context.Context, arg CreateApplicationPa
 }
 
 const createApplicationEvent = `-- name: CreateApplicationEvent :exec
-INSERT INTO application_events (id, at, kind, application_id, key_id, actor, detail)
-VALUES ($1, $2, $3, $4, $5, $6, $7)
+INSERT INTO application_events (id, at, kind, application_id, key_id, actor, detail, subject, source, key_prefix)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 `
 
 type CreateApplicationEventParams struct {
@@ -137,9 +174,14 @@ type CreateApplicationEventParams struct {
 	KeyID         string
 	Actor         string
 	Detail        string
+	Subject       string
+	Source        string
+	KeyPrefix     string
 }
 
-// One thing done to an application, in the transaction that did it.
+// One thing done to an application, or with what billet runs for it (#1029), in the
+// transaction that did it: what it was done to, where it was asked from, and the listed
+// prefix of the key that asked.
 func (q *Queries) CreateApplicationEvent(ctx context.Context, arg CreateApplicationEventParams) error {
 	_, err := q.db.ExecContext(ctx, createApplicationEvent,
 		arg.ID,
@@ -149,6 +191,9 @@ func (q *Queries) CreateApplicationEvent(ctx context.Context, arg CreateApplicat
 		arg.KeyID,
 		arg.Actor,
 		arg.Detail,
+		arg.Subject,
+		arg.Source,
+		arg.KeyPrefix,
 	)
 	return err
 }
@@ -203,10 +248,117 @@ func (q *Queries) DeleteApplicationKeysBefore(ctx context.Context, before string
 	return result.RowsAffected()
 }
 
+const forgetApplicationAuditBefore = `-- name: ForgetApplicationAuditBefore :execrows
+DELETE FROM application_events
+ WHERE id IN (
+    SELECT e.id
+      FROM application_events e
+     WHERE e.at < CAST($1 AS TEXT)
+       AND NOT (e.kind = 'application_created' AND EXISTS (
+                SELECT 1 FROM applications a WHERE a.application_id = e.application_id AND a.removed_at = ''))
+       AND NOT (e.kind = 'key_created' AND EXISTS (
+                SELECT 1 FROM application_keys k
+                 WHERE k.key_id = e.key_id AND k.revoked_at = ''
+                   AND (k.expires_at = '' OR k.expires_at > CAST($2 AS TEXT))))
+       AND NOT (e.kind = 'quotas_changed' AND EXISTS (
+                SELECT 1 FROM applications a WHERE a.application_id = e.application_id AND a.removed_at = '')
+                AND e.id = (SELECT q.id FROM application_events q
+                             WHERE q.application_id = e.application_id AND q.kind = 'quotas_changed'
+                             ORDER BY q.at DESC, q.id DESC
+                             LIMIT 1))
+     ORDER BY e.at, e.id
+     LIMIT CAST($3 AS BIGINT))
+`
+
+type ForgetApplicationAuditBeforeParams struct {
+	Before  string
+	Now     string
+	MaxRows int64
+}
+
+// Forgets at most @max_rows of the audit's records from before @before, oldest first, but
+// never the record of a standing application's registration, of a standing key's making,
+// or of a standing application's latest quotas: what the application and its keys are
+// stands on those, however old.
+func (q *Queries) ForgetApplicationAuditBefore(ctx context.Context, arg ForgetApplicationAuditBeforeParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, forgetApplicationAuditBefore, arg.Before, arg.Now, arg.MaxRows)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const listApplicationAudit = `-- name: ListApplicationAudit :many
+SELECT id, at, kind, application_id, key_id, actor, detail, subject, source, key_prefix, uses
+  FROM application_events
+ WHERE at >= CAST($1 AS TEXT) AND at < CAST($2 AS TEXT)
+   AND (CAST($3 AS TEXT) = '' OR application_id = CAST($3 AS TEXT))
+   AND (at > CAST($4 AS TEXT) OR (at = CAST($4 AS TEXT) AND id > CAST($5 AS TEXT)))
+ ORDER BY at, id
+ LIMIT CAST($6 AS BIGINT)
+`
+
+type ListApplicationAuditParams struct {
+	Since         string
+	Until         string
+	ApplicationID string
+	AfterAt       string
+	AfterID       string
+	MaxRows       int64
+}
+
+// The audit's records from @since and before @until, of one application or, with none
+// named, of every one, after the place (@after_at, @after_id) in their order of (at, id),
+// bounded: the export's page, read in the index's order.
+func (q *Queries) ListApplicationAudit(ctx context.Context, arg ListApplicationAuditParams) ([]ApplicationEvent, error) {
+	rows, err := q.db.QueryContext(ctx, listApplicationAudit,
+		arg.Since,
+		arg.Until,
+		arg.ApplicationID,
+		arg.AfterAt,
+		arg.AfterID,
+		arg.MaxRows,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ApplicationEvent
+	for rows.Next() {
+		var i ApplicationEvent
+		if err := rows.Scan(
+			&i.ID,
+			&i.At,
+			&i.Kind,
+			&i.ApplicationID,
+			&i.KeyID,
+			&i.Actor,
+			&i.Detail,
+			&i.Subject,
+			&i.Source,
+			&i.KeyPrefix,
+			&i.Uses,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listApplicationEvents = `-- name: ListApplicationEvents :many
-SELECT id, at, kind, application_id, key_id, actor, detail
+SELECT id, at, kind, application_id, key_id, actor, detail, subject, source, key_prefix, uses
   FROM application_events
  WHERE application_id = $1
+   AND kind NOT IN ('key_used', 'session_started', 'session_ended', 'context_created', 'context_read',
+                    'context_written', 'context_deleted', 'live_view_minted', 'live_view_revoked',
+                    'live_view_opened')
  ORDER BY at DESC, id DESC
  LIMIT CAST($2 AS BIGINT)
 `
@@ -216,7 +368,8 @@ type ListApplicationEventsParams struct {
 	MaxRows       int64
 }
 
-// What was done to one application, newest first, bounded.
+// What was done to one application, newest first, bounded: never the audit's own records
+// of what was done with what billet runs for it, which the audit's export reads.
 func (q *Queries) ListApplicationEvents(ctx context.Context, arg ListApplicationEventsParams) ([]ApplicationEvent, error) {
 	rows, err := q.db.QueryContext(ctx, listApplicationEvents, arg.ApplicationID, arg.MaxRows)
 	if err != nil {
@@ -234,6 +387,10 @@ func (q *Queries) ListApplicationEvents(ctx context.Context, arg ListApplication
 			&i.KeyID,
 			&i.Actor,
 			&i.Detail,
+			&i.Subject,
+			&i.Source,
+			&i.KeyPrefix,
+			&i.Uses,
 		); err != nil {
 			return nil, err
 		}
@@ -600,6 +757,19 @@ func (q *Queries) ReadApplicationKeyByHash(ctx context.Context, keyHash string) 
 		&i.ApplicationRemovedAt,
 	)
 	return i, err
+}
+
+const readApplicationKeyPrefix = `-- name: ReadApplicationKeyPrefix :one
+SELECT display_prefix FROM application_keys WHERE key_id = $1
+`
+
+// The listed prefix of one key, which a record of what it did keeps beside its id so the
+// record outlives the key's own retention. Never the key.
+func (q *Queries) ReadApplicationKeyPrefix(ctx context.Context, keyID string) (string, error) {
+	row := q.db.QueryRowContext(ctx, readApplicationKeyPrefix, keyID)
+	var display_prefix string
+	err := row.Scan(&display_prefix)
+	return display_prefix, err
 }
 
 const readApplicationKeysByID = `-- name: ReadApplicationKeysByID :many

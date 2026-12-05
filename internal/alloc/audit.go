@@ -1,0 +1,239 @@
+package alloc
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/junioryono/billet/internal/application"
+	"github.com/junioryono/billet/internal/state"
+	"github.com/junioryono/billet/internal/state/ledgerdb"
+)
+
+// AN APPLICATION'S AUDIT (#1029): what was done with its keys, its browser sessions, its
+// contexts and its live views' tokens, by whom and from where, recorded in the
+// transaction of the action itself, so a record exists if and only if its action
+// committed. It is application_events, which already records what was done to the
+// application; a record names what it was done to (its subject), the network address the
+// request came from (the edge's, carried on the context), and the listed prefix of the
+// key that asked. Never a page's content, an input, a value or a credential.
+
+// audit is one record of an application's audit.
+type audit struct {
+	applicationID, kind, keyID, subject string
+	// actor is who acted; empty is the key that asked, or the controller where none did.
+	actor string
+	// detail is billet's own words for it, never anything a request, a guest or a site
+	// wrote.
+	detail string
+}
+
+// auditTx records r in the transaction of the action it records, from the source ctx
+// carries and with the listed prefix of the key that asked.
+func (a *Allocator) auditTx(ctx context.Context, q state.WriteOps, r audit) error {
+	prefix, err := keyPrefixTx(ctx, q, r.keyID)
+	if err != nil {
+		return err
+	}
+
+	id, err := newLeaseID()
+	if err != nil {
+		return err
+	}
+
+	if err := q.CreateApplicationEvent(ctx, ledgerdb.CreateApplicationEventParams{
+		ID: id, At: ts(a.now()), Kind: r.kind, ApplicationID: r.applicationID, KeyID: r.keyID,
+		Actor: actorOf(r), Detail: r.detail, Subject: r.subject, Source: application.SourceFrom(ctx),
+		KeyPrefix: prefix,
+	}); err != nil {
+		return fmt.Errorf("alloc: record the %s event: %w", r.kind, err)
+	}
+
+	return nil
+}
+
+// auditUseTx counts one use in the record that stands for every use of r's tuple (its
+// kind, subject, key and source) in the minute of now, in the transaction of the use: the
+// first use of a minute makes the record, so it is always recorded, and every later one
+// adds to its count rather than writing a row.
+func (a *Allocator) auditUseTx(ctx context.Context, q state.WriteOps, r audit) error {
+	prefix, err := keyPrefixTx(ctx, q, r.keyID)
+	if err != nil {
+		return err
+	}
+
+	minute := a.now().UTC().Truncate(time.Minute)
+	source := application.SourceFrom(ctx)
+
+	if err := q.AddApplicationEventUse(ctx, ledgerdb.AddApplicationEventUseParams{
+		ID: auditUseID(r.applicationID, r.kind, r.subject, r.keyID, source, minute), At: ts(minute), Kind: r.kind,
+		ApplicationID: r.applicationID, KeyID: r.keyID, Actor: actorOf(r), Subject: r.subject, Source: source,
+		KeyPrefix: prefix,
+	}); err != nil {
+		return fmt.Errorf("alloc: count the %s use: %w", r.kind, err)
+	}
+
+	return nil
+}
+
+// auditUseID is the id of the record that stands for every use of one tuple in one
+// minute: the same tuple and minute always name it, and any other names another.
+func auditUseID(applicationID, kind, subject, keyID, source string, minute time.Time) string {
+	sum := sha256.Sum256([]byte(applicationID + "\x00" + kind + "\x00" + subject + "\x00" + keyID + "\x00" +
+		source + "\x00" + ts(minute)))
+
+	return hex.EncodeToString(sum[:16])
+}
+
+// keyPrefixTx is the listed prefix of key id, empty for none or a key no longer held.
+func keyPrefixTx(ctx context.Context, q state.ReadOps, id string) (string, error) {
+	if id == "" {
+		return "", nil
+	}
+
+	prefix, err := q.ReadApplicationKeyPrefix(ctx, id)
+
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return "", nil
+	case err != nil:
+		return "", fmt.Errorf("alloc: read key %s's prefix: %w", id, err)
+	}
+
+	return prefix, nil
+}
+
+// actorOf is who r names as acting: as given, or the key that asked, or the controller.
+func actorOf(r audit) string {
+	switch {
+	case r.actor != "":
+		return r.actor
+	case r.keyID != "":
+		return "application " + r.applicationID + " key " + r.keyID
+	default:
+		return application.ActorController
+	}
+}
+
+// AuditRecord is one record of an application's audit.
+type AuditRecord struct {
+	ID            string
+	At            time.Time
+	Kind          string
+	ApplicationID string
+	KeyID         string
+	KeyPrefix     string
+	Actor         string
+	Subject       string
+	Source        string
+	Detail        string
+	// Uses is how many actions the record stands for: one but for a key's use and a
+	// live view's opens, each one record a minute for its tuple.
+	Uses int64
+}
+
+// AuditPlace is a place in the audit's order of (at, id): the export's cursor.
+type AuditPlace struct {
+	At time.Time
+	ID string
+}
+
+// AuditRange is at most limit of the audit's records from since and before until, of
+// application applicationID or, empty, of every one, after place, in their order.
+func (a *Allocator) AuditRange(ctx context.Context, applicationID string, since, until time.Time, after AuditPlace,
+	limit int,
+) ([]AuditRecord, error) {
+	if limit <= 0 {
+		return nil, errors.New("alloc: a page of the audit holds at least one record")
+	}
+
+	var out []AuditRecord
+
+	err := a.db.View(ctx, func(q querier) error {
+		rows, err := state.ReadQueries(q).ListApplicationAudit(ctx, ledgerdb.ListApplicationAuditParams{
+			Since: ts(since), Until: ts(until), ApplicationID: applicationID, AfterAt: stampOrZero(after.At),
+			AfterID: after.ID, MaxRows: int64(limit),
+		})
+		if err != nil {
+			return fmt.Errorf("alloc: read the audit: %w", err)
+		}
+
+		out = make([]AuditRecord, 0, len(rows))
+		for i := range rows {
+			out = append(out, auditFrom(&rows[i]))
+		}
+
+		return nil
+	})
+
+	return out, err
+}
+
+// stampOrZero is t as the ledger writes a time, or the empty string, which sorts before
+// every stamp, for none.
+func stampOrZero(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+
+	return ts(t)
+}
+
+func auditFrom(r *ledgerdb.ApplicationEvent) AuditRecord {
+	return AuditRecord{ID: r.ID, At: parseStamp(r.At), Kind: r.Kind, ApplicationID: r.ApplicationID, KeyID: r.KeyID,
+		KeyPrefix: r.KeyPrefix, Actor: r.Actor, Subject: r.Subject, Source: r.Source, Detail: r.Detail, Uses: r.Uses}
+}
+
+// auditForgetBatch bounds the records one transaction of the retention forgets, so it
+// never holds the writer for the whole of a backlog.
+const auditForgetBatch = 1000
+
+// MinAuditRetention is the least time the audit is kept: a retention that would forget
+// records younger is refused, never read as "forget everything".
+const MinAuditRetention = 24 * time.Hour
+
+// ForgetAuditBefore forgets the audit's records from before before, in bounded batches,
+// but never the record of a standing application's registration, of a standing key's
+// making, or of a standing application's latest quotas, and answers how many it forgot.
+// A cutoff later than MinAuditRetention ago is refused.
+func (a *Allocator) ForgetAuditBefore(ctx context.Context, before time.Time) (int64, error) {
+	now := a.now()
+	if before.After(now.Add(-MinAuditRetention)) {
+		return 0, fmt.Errorf("alloc: the audit is kept at least %s; refusing to forget what is younger",
+			MinAuditRetention)
+	}
+
+	var forgot int64
+
+	for ctx.Err() == nil {
+		var n int64
+
+		err := a.db.Tx(ctx, func(tx *sql.Tx) error {
+			var err error
+
+			n, err = state.WriteQueries(tx).ForgetApplicationAuditBefore(ctx,
+				ledgerdb.ForgetApplicationAuditBeforeParams{Before: ts(before), Now: ts(now),
+					MaxRows: auditForgetBatch})
+			if err != nil {
+				return fmt.Errorf("alloc: forget the audit before %s: %w", ts(before), err)
+			}
+
+			return nil
+		})
+		if err != nil {
+			return forgot, err
+		}
+
+		forgot += n
+
+		if n < auditForgetBatch {
+			return forgot, nil
+		}
+	}
+
+	return forgot, ctx.Err()
+}

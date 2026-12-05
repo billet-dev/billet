@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/junioryono/billet/internal/appevent"
+	"github.com/junioryono/billet/internal/application"
 	"github.com/junioryono/billet/internal/browser"
 	"github.com/junioryono/billet/internal/state"
 	"github.com/junioryono/billet/internal/state/ledgerdb"
@@ -208,6 +209,19 @@ func (a *Allocator) CreateBrowserSession(ctx context.Context, req BrowserSession
 			Persist: boolInt(s.Persist), FromVersion: s.FromVersion,
 		}); err != nil {
 			return fmt.Errorf("alloc: record browser session %s: %w", s.ID, err)
+		}
+
+		// AUDITED WHERE IT IS RECORDED (#1029): its start, and the context's saved version
+		// it reads.
+		if err := a.auditTx(ctx, q, audit{applicationID: s.ApplicationID, kind: application.EventSessionStarted,
+			keyID: s.KeyID, subject: application.Subject(application.SubjectSession, s.ID)}); err != nil {
+			return err
+		}
+
+		if s.ContextID != "" && s.FromVersion != "" {
+			return a.auditTx(ctx, q, audit{applicationID: s.ApplicationID, kind: application.EventContextRead,
+				keyID: s.KeyID, subject: application.Subject(application.SubjectContext, s.ContextID),
+				detail: "session " + s.ID + " from version " + s.FromVersion})
 		}
 
 		return nil
@@ -600,9 +614,17 @@ func (a *Allocator) sessionEndedTx(ctx context.Context, q state.WriteOps, c work
 		ended = appevent.SessionFailed
 	}
 
-	return a.appendEventTx(ctx, q, appevent.Event{ApplicationID: s.ApplicationID, Type: ended,
+	if err := a.appendEventTx(ctx, q, appevent.Event{ApplicationID: s.ApplicationID, Type: ended,
 		Data: appevent.Data{SessionID: s.ID, ContextID: s.ContextID, State: string(s.State),
-			ReleaseReason: string(s.Reason)}})
+			ReleaseReason: string(s.Reason)}}); err != nil {
+		return err
+	}
+
+	// AUDITED WITH ITS PROOF (#1029), the controller's: its end, by its state and why it
+	// was released, both billet's own words.
+	return a.auditTx(ctx, q, audit{applicationID: s.ApplicationID, kind: application.EventSessionEnded,
+		subject: application.Subject(application.SubjectSession, s.ID),
+		detail: strings.TrimSpace(string(s.State) + " " + string(s.Reason))})
 }
 
 func readSessionTx(ctx context.Context, q state.ReadOps, id string) (browser.Session, error) {
