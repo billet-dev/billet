@@ -160,7 +160,7 @@ func TestAFreezeHoldsAllButWhatItKeepsAndOwnsEachFirst(t *testing.T) {
 
 	var owned []Cgroup
 
-	err := f.Freeze(t.Context(), nil, func(cg Cgroup) error {
+	err := f.Freeze(bounded(t), nil, func(cg Cgroup) error {
 		// OWNED BEFORE IT IS WRITTEN.
 		if got := c.freezeOf(t, cg.Path); got != "0" {
 			t.Errorf("%s was frozen before it was owned (%s)", cg.Path, got)
@@ -220,7 +220,7 @@ func TestAThawLeavesACgroupThatReplacedItsOwn(t *testing.T) {
 	f := c.freezer(guestKept)
 
 	var owned []Cgroup
-	if err := f.Freeze(t.Context(), nil, func(cg Cgroup) error { owned = append(owned, cg); return nil }); err != nil {
+	if err := f.Freeze(bounded(t), nil, func(cg Cgroup) error { owned = append(owned, cg); return nil }); err != nil {
 		t.Fatal(err)
 	}
 
@@ -258,7 +258,7 @@ func TestAFreezeFreezesWhatStartedWhileItFroze(t *testing.T) {
 
 	var owned []string
 
-	err := f.Freeze(t.Context(), nil, func(cg Cgroup) error {
+	err := f.Freeze(bounded(t), nil, func(cg Cgroup) error {
 		owned = append(owned, cg.Path)
 
 		if !started {
@@ -341,7 +341,7 @@ func TestAFreezeRefusesWhatItCannotProveHeld(t *testing.T) {
 	c := newFakeCgroups(t, append([]string{"user.slice"}, guestKept...)...)
 	writeCgroupFile(t, c.root, "", "cgroup.procs", "2\n3\n")
 
-	if err := c.freezer(guestKept).Freeze(t.Context(), nil, func(Cgroup) error { return nil }); err != nil {
+	if err := c.freezer(guestKept).Freeze(bounded(t), nil, func(Cgroup) error { return nil }); err != nil {
 		t.Errorf("a root holding kernel threads alone refused the freeze: %v", err)
 	}
 
@@ -349,7 +349,7 @@ func TestAFreezeRefusesWhatItCannotProveHeld(t *testing.T) {
 	c2 := newFakeCgroups(t, append([]string{"user.slice"}, guestKept...)...)
 	refused := errors.New("the journal's disk is full")
 
-	if err := c2.freezer(guestKept).Freeze(t.Context(), nil, func(Cgroup) error { return refused }); !errors.Is(err,
+	if err := c2.freezer(guestKept).Freeze(bounded(t), nil, func(Cgroup) error { return refused }); !errors.Is(err,
 		refused) {
 		t.Errorf("a freeze whose owner refused answered %v", err)
 	}
@@ -397,7 +397,7 @@ func TestAnOwnedCgroupIsFrozenAgainAndAReplacementIsANewTarget(t *testing.T) {
 
 	var owned []string
 
-	if err := f.Freeze(t.Context(), []Cgroup{recorded}, func(cg Cgroup) error {
+	if err := f.Freeze(bounded(t), []Cgroup{recorded}, func(cg Cgroup) error {
 		owned = append(owned, cg.Path)
 
 		return nil
@@ -418,7 +418,7 @@ func TestAnOwnedCgroupIsFrozenAgainAndAReplacementIsANewTarget(t *testing.T) {
 
 	owned = nil
 
-	if err := f.Freeze(t.Context(), []Cgroup{recorded}, func(cg Cgroup) error {
+	if err := f.Freeze(bounded(t), []Cgroup{recorded}, func(cg Cgroup) error {
 		owned = append(owned, cg.Path)
 
 		return nil
@@ -440,7 +440,7 @@ func TestAKeptCgroupsChildrenAreFrozen(t *testing.T) {
 
 	var owned []string
 
-	if err := c.freezer(guestKept).Freeze(t.Context(), nil, func(cg Cgroup) error {
+	if err := c.freezer(guestKept).Freeze(bounded(t), nil, func(cg Cgroup) error {
 		owned = append(owned, cg.Path)
 
 		return nil
@@ -464,21 +464,66 @@ func TestAHelperInTheRootIsWaitedOut(t *testing.T) {
 	c := newFakeCgroups(t, append([]string{"user.slice"}, guestKept...)...)
 	writeCgroupFile(t, c.root, "", "cgroup.procs", "2\n4242\n")
 
-	ended := make(chan struct{})
+	// THE HELPER ENDS THE FIRST TIME THE FREEZE ASKS ABOUT IT: no clock decides the test, and
+	// the wait is long enough only to stop a freeze that would never return.
+	f := c.freezer(guestKept)
+	f.helperWait = 5 * time.Second
 
-	go func() {
-		defer close(ended)
+	var once sync.Once
 
-		time.Sleep(50 * time.Millisecond)
-
-		if err := os.WriteFile(filepath.Join(c.root, "cgroup.procs"), []byte("2\n"), 0o644); err != nil {
-			t.Error(err)
+	f.kernelThread = func(pid int) (bool, error) {
+		if pid == 4242 {
+			once.Do(func() {
+				if err := os.WriteFile(filepath.Join(c.root, "cgroup.procs"), []byte("2\n"), 0o644); err != nil {
+					t.Error(err)
+				}
+			})
 		}
-	}()
 
-	if err := c.freezer(guestKept).Freeze(t.Context(), nil, func(Cgroup) error { return nil }); err != nil {
-		t.Errorf("a helper that ended within its wait refused the freeze: %v", err)
+		return pid < 100, nil
 	}
 
-	<-ended
+	if err := f.Freeze(bounded(t), nil, func(Cgroup) error { return nil }); err != nil {
+		t.Errorf("a helper that ended within its wait refused the freeze: %v", err)
+	}
+}
+
+// bounded is the test's context with a bound that only a freeze that never returns reaches.
+func bounded(t *testing.T) context.Context {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	t.Cleanup(cancel)
+
+	return ctx
+}
+
+// A THAW ITS ASKER GAVE UP ON WRITES NOTHING: the cgroup stays frozen, and owned, for the way
+// back asked again.
+func TestAThawGivenUpWritesNothing(t *testing.T) {
+	t.Parallel()
+
+	c := newFakeCgroups(t, append([]string{"user.slice"}, guestKept...)...)
+	f := c.freezer(guestKept)
+
+	var owned []Cgroup
+
+	if err := f.Freeze(bounded(t), nil, func(cg Cgroup) error {
+		owned = append(owned, cg)
+
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	if err := f.Thaw(ctx, owned[0]); err == nil {
+		t.Error("a thaw given up was answered done")
+	}
+
+	if got := c.freezeOf(t, owned[0].Path); got != "1" {
+		t.Errorf("a thaw given up wrote %s", got)
+	}
 }

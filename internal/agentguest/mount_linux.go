@@ -935,7 +935,9 @@ func parseMountIDs(raw []byte, fstype string) (map[uint64]string, error) {
 // anything of the owner's replaced with a link since is refused rather than followed,
 // so nothing billet does as root lands outside the home. One already there is kept,
 // held to 0700 and its owner.
-func makeAgentDirs(target, fstype string, nfs *agentauth.NFSHome, owner HomeOwner, chown bool) error {
+func makeAgentDirs(target, fstype string, nfs *agentauth.NFSHome, ceph *agentauth.Home, owner HomeOwner,
+	chown bool,
+) error {
 	parent, name, err := pinParent(target)
 	if err != nil {
 		return err
@@ -970,6 +972,13 @@ func makeAgentDirs(target, fstype string, nfs *agentauth.NFSHome, owner HomeOwne
 	// mount that was made a moment ago may have been replaced at the same path since.
 	if nfs != nil {
 		if err := nfsHomeMatches(m, *nfs, target); err != nil {
+			return err
+		}
+	}
+
+	// AND A CEPHFS HOME, by its whole mount line.
+	if ceph != nil {
+		if err := cephHomeMatches(m, *ceph, target); err != nil {
 			return err
 		}
 	}

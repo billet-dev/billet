@@ -106,7 +106,10 @@ func mountHome(ctx context.Context, owner agentguest.HomeOwner, held heldHome, b
 				return fmt.Errorf("the barrier's journal could not be read: %w", err)
 			}
 
-			if j.Phase != guestcheckout.PhaseIdle && j.Phase != guestcheckout.PhaseSuspended {
+			// A PUSH BEFORE A WAKE, OR AGAIN DURING ITS RELEASE: a wake proves the home mounted
+			// before anything is released, and one whose home went since asks for it again.
+			waking := j.Phase == guestcheckout.PhaseWaking && j.Release == guestcheckout.EndedWoken && j.HomeOp == ""
+			if j.Phase != guestcheckout.PhaseIdle && j.Phase != guestcheckout.PhaseSuspended && !waking {
 				return fmt.Errorf("a suspension's barrier holds this guest (%s)", j.Phase)
 			}
 
@@ -134,7 +137,7 @@ func mountHome(ctx context.Context, owner agentguest.HomeOwner, held heldHome, b
 				return fmt.Errorf("its document could not be kept for a suspend: %w", err)
 			}
 
-			if err := kernel.mount(home, agentauth.HomeMount, owner); err != nil {
+			if err := kernel.mountNew(home, agentauth.HomeMount, owner); err != nil {
 				// NOTHING MOUNTED IS NOTHING PENDING; anything else stays could-not-tell.
 				if errors.Is(kernel.at(agentauth.HomeMount), agentguest.ErrNoHome) {
 					err = errors.Join(err, held.dropPending())

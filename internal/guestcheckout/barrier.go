@@ -184,6 +184,8 @@ func (j Journal) check() error {
 		return errors.New("guestcheckout: a barrier journal naming a home it never read")
 	case j.Phase == PhaseUnmounting && !j.HadHome:
 		return errors.New("guestcheckout: a barrier journal unmounting a home it never found")
+	case j.AgentOwedKnown && !j.AgentEnded, j.AgentOwed && !j.AgentOwedKnown:
+		return errors.New("guestcheckout: a barrier journal owing a start of an agent it never ended")
 	}
 
 	if err := j.checkOutcome(); err != nil {
@@ -376,12 +378,14 @@ const (
 	// 373 to 390 ms for an EFS home, #1262).
 	UnmountBound = 10 * time.Second
 	// releaseBound is the most the way back takes once the home is mounted: the two thaws,
-	// and the agent's start between them, with its marker read and written under its lock.
-	releaseBound = AgentStartBound + 2*markerLockBound + 2*FreezeAppsBound
-	// SuspendBound is the most a suspend takes: its home's check, its agent's end, the freeze,
-	// the holders twice and a freeze again, the sync, the unmount, and a refusal's way back.
-	SuspendBound = UnmountBound + AgentEndBound + 2*FreezeAppsBound + 2*HoldersBound + SyncBound + UnmountBound +
-		releaseBound
+	// and the agent's start between them, with its marker read, marked owed, taken and marked
+	// owed again under its lock.
+	releaseBound = AgentStartBound + 4*markerLockBound + 2*FreezeAppsBound
+	// SuspendBound is the most a suspend takes: its home's check, its agent's end and whether
+	// its start is owed, the freeze, the holders listed, ended and listed again and a freeze
+	// again, the sync, the unmount, and a refusal's way back.
+	SuspendBound = UnmountBound + AgentEndBound + markerLockBound + 2*FreezeAppsBound + 3*HoldersBound + SyncBound +
+		UnmountBound + releaseBound
 	// WakeBound is the most a wake or an unsuspend takes: the home's mount again, and the
 	// way back.
 	WakeBound = UnmountBound + releaseBound
@@ -556,6 +560,12 @@ func (r *barrierRun) suspend(ctx context.Context, req barrierRequest) Report {
 	case r.j.Phase == PhaseSuspended:
 		return r.suspendedAgain(ctx)
 	case r.j.Phase == PhaseUnmounting:
+		// WHAT STARTED SINCE IS FROZEN AND PROVED BEFORE THE UNMOUNT IS ASKED AGAIN, never
+		// undone: the home may be detached already.
+		if why := r.freeze(ctx); why != "" {
+			return unsettled(why)
+		}
+
 		return r.unmount(ctx)
 	case r.j.Outcome != nil:
 		// A REFUSAL BEING UNDONE BY A SERVICE THAT RESTARTED: finished, and answered.
@@ -570,10 +580,12 @@ func (r *barrierRun) suspend(ctx context.Context, req barrierRequest) Report {
 		return r.refuse(ctx, unsettled(why))
 	}
 
-	// AN AGENT WHOSE START IS KNOWN OWED OR NOT WAS ENDED BY AN EARLIER RUN OF THIS ATTEMPT,
-	// before anything was frozen: never asked again of a guest the freeze may hold, whose
-	// frozen processes could hold the marker's lock or ignore the end.
-	if !r.j.AgentOwedKnown {
+	// AN AGENT WHOSE START IS KNOWN OWED OR NOT WAS ENDED BY AN EARLIER RUN OF THIS ATTEMPT:
+	// never asked again of a guest the freeze may hold, whose frozen processes could hold the
+	// marker's lock or ignore the end; but asked again while nothing is frozen, since its
+	// supervisor may have started it again once its settle lapsed.
+	again := r.j.AgentOwedKnown && r.j.Phase == PhaseFreezing && len(r.j.Frozen) == 0
+	if !r.j.AgentOwedKnown || again {
 		endCtx, cancel := context.WithTimeout(ctx, AgentEndBound)
 		ended := r.s.Agent.End(endCtx)
 
@@ -588,14 +600,16 @@ func (r *barrierRun) suspend(ctx context.Context, req barrierRequest) Report {
 
 	// WHETHER ITS START IS OWED, READ BEFORE ANYTHING IS FROZEN: a process the freeze holds
 	// may hold the settle marker's lock, and the way back reads nothing behind it. One that
-	// cannot be read is owed, never not.
-	if !r.j.AgentOwedKnown {
+	// cannot be read is owed, never not, and one owed by an earlier end stays owed.
+	if !r.j.AgentOwedKnown || again {
 		owed, err := r.s.Agent.StartOwed()
 		if err != nil {
 			r.s.logf("whether the suspend ended a running agent could not be read; its start is taken as owed", err)
 
 			owed = true
 		}
+
+		owed = owed || (r.j.AgentOwedKnown && r.j.AgentOwed)
 
 		if err := r.set(func(j *Journal) { j.AgentOwedKnown, j.AgentOwed = true, owed }); err != nil {
 			r.s.logf("a suspend could not record its agent's start", err)
@@ -841,7 +855,9 @@ func boundHolders(holders []Holder) ([]Holder, int) {
 
 // mergeHolders is the holders a journal names with add beside them, each pid once and bounded
 // as an answer names them: the count beyond those named is the larger of what was counted
-// and what add counts, so a batch scanned again is never counted twice.
+// and what add counts, so a batch scanned again is never counted twice. AT LEAST THAT MANY:
+// the pids beyond the bound are not kept, so two batches of different holders past it are
+// counted as the larger, never as their sum.
 func mergeHolders(named []Holder, more int, add []Holder) ([]Holder, int) {
 	all := slices.Clone(named)
 
@@ -1139,6 +1155,14 @@ func (r *barrierRun) release(ctx context.Context) Report {
 
 	if r.j.AgentEnded {
 		r.startAgent(ctx)
+
+		// A START ITS ASKER GAVE UP ON MAY NEVER HAVE BEEN MADE: the agent stays owed, for the
+		// way back asked again.
+		if err := ctx.Err(); err != nil {
+			r.s.logf("the way back was given up before its agent's start was known made", err)
+
+			return unsettled(WhyBarrier)
+		}
 
 		if err := r.set(func(j *Journal) { j.AgentEnded, j.AgentOwedKnown, j.AgentOwed = false, false, false }); err != nil {
 			r.s.logf("a release could not record its agent's start", err)

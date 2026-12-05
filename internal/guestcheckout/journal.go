@@ -207,6 +207,8 @@ func encodeJournal(j Journal) ([]byte, error) {
 // that is not there 0755, as /run/billet must stay for the workspace's account to reach what
 // it holds; never every missing directory 0700, as os.MkdirAll would.
 func PrivateDir(dir string) error {
+	dir = filepath.Clean(dir)
+
 	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
 		return err
 	}

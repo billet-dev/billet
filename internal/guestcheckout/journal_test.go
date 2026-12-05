@@ -313,7 +313,8 @@ func TestTheTypedCallsReachTheBarrier(t *testing.T) {
 	g.home.mounted = true
 
 	got = exchange(func(c io.ReadWriter) (Report, error) { return Wake(c, attemptA, late) })
-	if got.State != Woken || len(g.clocked) != 1 || g.clocked[0].Before(late) || g.clocked[0].Sub(late) > time.Second {
+	// THE NODE'S TIME ADVANCED BY WHAT PASSED IN THE GUEST SINCE THE REQUEST WAS READ.
+	if got.State != Woken || len(g.clocked) != 1 || !g.clocked[0].After(late) || g.clocked[0].Sub(late) > time.Second {
 		t.Fatalf("Wake = %+v, set the clock to %v", got, g.clocked)
 	}
 
@@ -350,5 +351,15 @@ func TestAPrivateDirectoryClosesItselfAlone(t *testing.T) {
 
 	if err := PrivateDir(dir); err != nil {
 		t.Errorf("a private directory made again: %v", err)
+	}
+
+	// A TRAILING SLASH NAMES THE SAME DIRECTORY, never one open to traverse.
+	other := filepath.Join(t.TempDir(), "barrier") + "/"
+	if err := PrivateDir(other); err != nil {
+		t.Fatal(err)
+	}
+
+	if info, err := os.Stat(other); err != nil || info.Mode().Perm() != 0o700 {
+		t.Errorf("a private directory named with a trailing slash is %v, %v", info.Mode().Perm(), err)
 	}
 }

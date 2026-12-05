@@ -33,8 +33,13 @@ var errHomeBusy = errors.New("an earlier operation on the owner's home has not r
 // homeLockPoll is how often a held lock of the home is asked for again.
 const homeLockPoll = 50 * time.Millisecond
 
-// take takes the lock within ctx, and answers what lets it go.
+// take takes the lock within ctx, and answers what lets it go: never once ctx has ended, so
+// nothing is begun on the home that its asker no longer waits for.
 func (l homeLock) take(ctx context.Context) (func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("%w: %w", errHomeBusy, err)
+	}
+
 	if err := guestcheckout.PrivateDir(l.dir); err != nil {
 		return nil, fmt.Errorf("make %s: %w", l.dir, err)
 	}
@@ -152,7 +157,10 @@ func (l homeLock) homeOpCommitting(ctx context.Context, op func(commit func(func
 // homeKernel is what the guest's kernel is asked of the owner's home: agentguest's, unless a
 // test says otherwise, so a test of what is asked in which order never mounts anything.
 type homeKernel struct {
+	// mount prepares a home proved mounted, or mounts one; mountNew mounts one where none is,
+	// refusing one found there.
 	mount    func(agentauth.GuestHome, string, agentguest.HomeOwner) error
+	mountNew func(agentauth.GuestHome, string, agentguest.HomeOwner) error
 	mounted  func(agentauth.GuestHome, string) error
 	at       func(string) error
 	mountID  func(string) (uint64, error)
@@ -161,7 +169,8 @@ type homeKernel struct {
 }
 
 // guestKernel is the guest's own kernel.
-var guestKernel = homeKernel{mount: agentguest.MountHome, mounted: agentguest.MountedHome, at: agentguest.HomeAt,
+var guestKernel = homeKernel{mount: agentguest.MountHome, mountNew: agentguest.MountNewHome,
+	mounted: agentguest.MountedHome, at: agentguest.HomeAt,
 	mountID: agentguest.HomeMountID, unmount: agentguest.UnmountMount, noneLeft: agentguest.NoHomeLeft}
 
 // barrierHome is the owner's home as a suspension's barrier acts on it (#514): mounted at
@@ -181,9 +190,12 @@ var _ guestcheckout.Home = barrierHome{}
 // newBarrierHome is the guest's home at target for owner.
 func newBarrierHome(target string, owner agentguest.HomeOwner) barrierHome {
 	return barrierHome{target: target, owner: owner, held: heldHome{dir: defaultHeldHome},
-		lock: homeLock{dir: guestcheckout.DefaultBarrierDir}, holders: guestcheckout.HomeHolders{Target: target},
-		kernel: guestKernel}
+		lock: guestHomeLock(), holders: guestcheckout.HomeHolders{Target: target}, kernel: guestKernel}
 }
+
+// guestHomeLock is the one lock of the owner's home that both services take: the barrier's
+// and the receiver's are this one, or the home has two owners.
+func guestHomeLock() homeLock { return homeLock{dir: guestcheckout.DefaultBarrierDir} }
 
 // settlePending settles a document kept and never confirmed, under the home's lock, which
 // its caller holds. ONLY THE RECEIVER MOUNTS FROM A PENDING DOCUMENT, AND ONLY WHERE NO HOME
@@ -354,7 +366,7 @@ func (h barrierHome) Remount(ctx context.Context) error {
 			return err
 		}
 
-		if err := h.kernel.mount(home, h.target, h.owner); err != nil {
+		if err := h.kernel.mountNew(home, h.target, h.owner); err != nil {
 			return err
 		}
 

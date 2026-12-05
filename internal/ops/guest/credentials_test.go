@@ -68,6 +68,10 @@ func TestTheHomeHandlerRefusesWhatTheRulesRefuse(t *testing.T) {
 	if strings.Contains(logged.String(), "SECRET-NOT-A-KEY") {
 		t.Errorf("the refusal logged the document: %s", logged.String())
 	}
+
+	if acts := f.k.acts(); acts != "" {
+		t.Errorf("a document the rules refuse asked the kernel %s", acts)
+	}
 }
 
 // THE RECEIVER MOUNTS A HOME IT IS HANDED (#513): its handlers carry the home's as well

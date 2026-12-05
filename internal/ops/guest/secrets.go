@@ -111,8 +111,7 @@ func secretsServe(ctx context.Context, env cli.Env, args []string) error {
 func receiverHandlers(ctx context.Context, store *guestsecrets.Store, log *slog.Logger) guestsecrets.Handlers {
 	return guestsecrets.Handlers{Set: store.Apply,
 		Home: mountHome(ctx, agentguest.HomeOwner{UID: store.UID, GID: store.GID}, heldHome{dir: defaultHeldHome},
-			guestcheckout.FileJournal{Dir: guestcheckout.DefaultBarrierDir}, homeLock{dir: guestcheckout.DefaultBarrierDir},
-			guestKernel, log),
+			guestcheckout.FileJournal{Dir: guestcheckout.DefaultBarrierDir}, guestHomeLock(), guestKernel, log),
 		Token: holdToken(store.HoldToken)}
 }
 

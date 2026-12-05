@@ -245,6 +245,10 @@ func (f *CgroupFreezer) Freeze(ctx context.Context, owned []Cgroup, own func(Cgr
 
 	// OWNED BEFORE THIS RUN: an intent a restart may have recorded and never carried out.
 	for _, cg := range owned {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+
 		if err := f.refreeze(cg); err != nil {
 			return err
 		}
@@ -268,6 +272,10 @@ func (f *CgroupFreezer) Freeze(ctx context.Context, owned []Cgroup, own func(Cgr
 		froze := false
 
 		for _, path := range targets {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+
 			cg, ok, err := f.freezeOne(path, owned, own)
 			if err != nil {
 				return err
@@ -525,6 +533,10 @@ func (f *CgroupFreezer) procs(path string) ([]int, error) {
 // inode, and waits until it reads thawed. A cgroup gone, or replaced under its path, is
 // nothing to let go of.
 func (f *CgroupFreezer) Thaw(ctx context.Context, cg Cgroup) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
 	if !cgroupPath(cg.Path) {
 		return fmt.Errorf("guestcheckout: %q is not a cgroup's path", cg.Path)
 	}

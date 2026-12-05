@@ -98,8 +98,8 @@ func TestUnmountingWhereNoHomeIsMountedIsAnAnswer(t *testing.T) {
 		err := Unmount(target)
 		if os.Geteuid() == 0 && err != nil {
 			t.Errorf("Unmount of %s: %v", name, err)
-		} else if os.Geteuid() != 0 && err == nil {
-			t.Errorf("off root, Unmount of %s read as unmounted with no namespace read", name)
+		} else if os.Geteuid() != 0 && (err == nil || !strings.Contains(err.Error(), "could not be told")) {
+			t.Errorf("off root, Unmount of %s = %v, want could-not-tell from every namespace's proof", name, err)
 		}
 	}
 

@@ -192,9 +192,8 @@ type fakeHome struct {
 	log     *fakeAgent
 	journal *memJournal
 
-	// mounted is a home mounted now; proved is a way back that proved it.
+	// mounted is a home mounted now.
 	mounted bool
-	proved  bool
 
 	checkErr, unmountErr, remountErr, mountedErr, endErr, holdersErr error
 	holders, afterEnd                                                []Holder
@@ -302,7 +301,7 @@ func (h *fakeHome) Remount(context.Context) error {
 		return h.remountErr
 	}
 
-	h.mounted, h.proved = true, true
+	h.mounted = true
 
 	return nil
 }
@@ -319,8 +318,6 @@ func (h *fakeHome) Mounted(_ context.Context, expected bool, then func() error) 
 	if expected && !h.mounted {
 		return errors.New("no home is mounted")
 	}
-
-	h.proved = true
 
 	// THE MOVE OUT OF PhaseSuspended IS MADE INSIDE THE PROOF, under its lock.
 	before := h.journal.get(h.t).Phase
@@ -846,7 +843,7 @@ func TestTheJournalCarriesTheBarrierAcrossARestart(t *testing.T) {
 		{"a refusal being undone, unsuspended", PhaseFrozen, "", &refusal, true, unsuspendReq(attemptA),
 			Report{State: Woken}, "thaw:" + agentCgroup + ",owe,start"},
 		{"unmounting, suspended again", PhaseUnmounting, homeOpUnmount, nil, true, suspendReq(attemptA, false),
-			Report{State: Suspended}, "unmount"},
+			Report{State: Suspended}, "freeze,unmount"},
 		{"unmounting, unsuspended", PhaseUnmounting, homeOpUnmount, nil, false, unsuspendReq(attemptA),
 			Report{State: Woken}, "remount,thaw:" + agentCgroup + ",owe,start"},
 		{"suspended, suspended again", PhaseSuspended, "", nil, false, suspendReq(attemptA, false),
@@ -1038,8 +1035,9 @@ func TestAJournalThatCannotBeWrittenPermitsNothing(t *testing.T) {
 	g3 := newBarrierGuest(t)
 	g3.journal.failStore = 5
 
-	if got := g3.ask(suspendReq(attemptA, false)); got.State != Unsettled {
-		t.Fatalf("a suspend that could not own a cgroup = %+v", got)
+	if got := g3.ask(suspendReq(attemptA, false)); !reflect.DeepEqual(got, unsettled(WhyApps)) ||
+		len(g3.apps.frozen) != 0 {
+		t.Fatalf("a suspend that could not own a cgroup = %+v, left %v frozen", got, g3.apps.frozen)
 	}
 
 	if strings.Contains(g3.agent.acts(), "thaw:system.slice/docker-abc.scope") {
@@ -1053,31 +1051,48 @@ func TestAJournalThatContradictsItselfIsRefused(t *testing.T) {
 	t.Parallel()
 
 	woken := Report{State: Woken}
+	holder := Holder{PID: 9, User: "runner", Command: "sleep", Path: "/var/lib/billet/home"}
 
-	for name, j := range map[string]Journal{
-		"idle, owning a cgroup":          {Phase: PhaseIdle, Frozen: threeCgroups[:1]},
-		"idle, its agent ended":          {Phase: PhaseIdle, AgentEnded: true},
-		"idle, a home operation":         {Phase: PhaseIdle, HomeOp: homeOpUnmount},
-		"an outcome of no attempt":       {Phase: PhaseIdle, Outcome: &woken},
-		"an undo that is no refusal":     {Phase: PhaseFrozen, Attempt: attemptA, Outcome: &woken},
-		"an outcome while waking":        {Phase: PhaseWaking, Attempt: attemptA, Outcome: &woken},
-		"a mount of a home it never had": {Phase: PhaseFrozen, Attempt: attemptA, HomeMount: 3},
-		"an attempt that is no attempt":  {Phase: PhaseIdle, Done: []Ended{{Attempt: "x", By: EndedRefused}}},
-		"an end outside the set":         {Phase: PhaseIdle, Done: []Ended{{Attempt: attemptA, By: "lost"}}},
-		"more attempts than it remembers": {Phase: PhaseIdle, Done: slices.Repeat([]Ended{{Attempt: attemptA,
-			By: EndedRefused}}, maxDone+1)},
-		"a suspended guest answered woken": {Phase: PhaseSuspended, Attempt: attemptA, Outcome: &woken},
-		"a refusal undone owing a remount": {Phase: PhaseFrozen, Attempt: attemptA, HomeOp: homeOpRemount,
-			Outcome: &Report{State: Unsettled, Why: WhySync}},
-		"waking by no request":     {Phase: PhaseWaking, Attempt: attemptA},
-		"a release it never made":  {Phase: PhaseFrozen, Attempt: attemptA, Release: EndedWoken},
-		"a home it never read":     {Phase: PhaseFrozen, Attempt: attemptA, HadHome: true},
-		"a home found on no mount": {Phase: PhaseFrozen, Attempt: attemptA, HomeKnown: true, HadHome: true},
-		"holders counted past fewer named": {Phase: PhaseFrozen, Attempt: attemptA, EndedMore: 1,
-			Ended: []Holder{{PID: 9, User: "runner", Command: "sleep", Path: "/var/lib/billet/home"}}},
+	for name, tc := range map[string]struct {
+		j      Journal
+		clause string
+	}{
+		"idle, owning a cgroup":      {Journal{Phase: PhaseIdle, Frozen: threeCgroups[:1]}, "still holds something"},
+		"idle, its agent ended":      {Journal{Phase: PhaseIdle, AgentEnded: true}, "still holds something"},
+		"idle, a home operation":     {Journal{Phase: PhaseIdle, HomeOp: homeOpUnmount}, "a home operation while"},
+		"idle, of a malformed id":    {Journal{Phase: PhaseIdle, Attempt: "x"}, "naming no attempt's id"},
+		"an outcome of no attempt":   {Journal{Phase: PhaseIdle, Outcome: &woken}, "answering no attempt"},
+		"an undo that is no refusal": {Journal{Phase: PhaseFrozen, Attempt: attemptA, Outcome: &woken}, "no refusal"},
+		"an outcome while waking": {Journal{Phase: PhaseWaking, Attempt: attemptA, Release: EndedWoken,
+			Outcome: &woken}, "an outcome while waking"},
+		"a mount of a home it never had": {Journal{Phase: PhaseFrozen, Attempt: attemptA, HomeMount: 3},
+			"a home it never read"},
+		"an attempt that is no attempt": {Journal{Phase: PhaseIdle, Done: []Ended{{Attempt: "x", By: EndedRefused}}},
+			"an attempt it cannot name"},
+		"an end outside the set": {Journal{Phase: PhaseIdle, Done: []Ended{{Attempt: attemptA, By: "lost"}}},
+			"an attempt it cannot name"},
+		"more attempts than it remembers": {Journal{Phase: PhaseIdle, Done: slices.Repeat([]Ended{{Attempt: attemptA,
+			By: EndedRefused}}, maxDone+1)}, "cgroups or"},
+		"a suspended guest answered woken": {Journal{Phase: PhaseSuspended, Attempt: attemptA, Outcome: &woken},
+			"other than Suspended"},
+		"a refusal undone owing a remount": {Journal{Phase: PhaseFrozen, Attempt: attemptA, HomeOp: homeOpRemount,
+			Outcome: &Report{State: Unsettled, Why: WhySync}}, "a home operation while"},
+		"waking by no request":    {Journal{Phase: PhaseWaking, Attempt: attemptA}, "by no request"},
+		"a release it never made": {Journal{Phase: PhaseFrozen, Attempt: attemptA, Release: EndedWoken}, "not making"},
+		"a home it never read":    {Journal{Phase: PhaseFrozen, Attempt: attemptA, HadHome: true}, "never read"},
+		"a home found on no mount": {Journal{Phase: PhaseFrozen, Attempt: attemptA, HomeKnown: true, HadHome: true},
+			"never read"},
+		"unmounting a home it never found": {Journal{Phase: PhaseUnmounting, Attempt: attemptA, HomeKnown: true,
+			HomeOp: homeOpUnmount}, "a home it never found"},
+		"an agent's start known and never ended": {Journal{Phase: PhaseFrozen, Attempt: attemptA,
+			AgentOwedKnown: true}, "an agent it never ended"},
+		"an agent's start owed and never read": {Journal{Phase: PhaseFrozen, Attempt: attemptA, AgentEnded: true,
+			AgentOwed: true}, "an agent it never ended"},
+		"holders counted past fewer named": {Journal{Phase: PhaseFrozen, Attempt: attemptA, EndedMore: 1,
+			Ended: []Holder{holder}}, "more holders"},
 	} {
-		if err := j.check(); err == nil {
-			t.Errorf("%s passed the check", name)
+		if err := tc.j.check(); err == nil || !strings.Contains(err.Error(), tc.clause) {
+			t.Errorf("%s: the check answered %v, want it refused for %q", name, err, tc.clause)
 		}
 	}
 }
@@ -1495,5 +1510,328 @@ func TestTheAgentsHelpersAreThawedBeforeItsStart(t *testing.T) {
 
 	if thawed < 0 || started < 0 || thawed > started {
 		t.Errorf("an unsuspend did %s; want the agent's supervisor thawed before its start", acts)
+	}
+}
+
+// AN AGENT IS ENDED AGAIN WHILE NOTHING IS FROZEN, since its supervisor may have started it
+// once its settle lapsed, and its start, owed by the first end, stays owed; once anything is
+// frozen it is never asked again.
+func TestAnAgentIsEndedAgainOnlyWhileNothingIsFrozen(t *testing.T) {
+	t.Parallel()
+
+	g := newBarrierGuest(t)
+	g.journal.set(t, Journal{Phase: PhaseFreezing, Attempt: attemptA, HomeKnown: true, HadHome: true,
+		HomeMount: homeMountID, AgentEnded: true, AgentOwedKnown: true, AgentOwed: true})
+	g.agent.notOwed = true
+
+	if got := g.ask(suspendReq(attemptA, false)); got.State != Suspended {
+		t.Fatal(got)
+	}
+
+	if acts := g.agent.acts(); !strings.HasPrefix(acts, "check,end,owed?,freeze") {
+		t.Errorf("a suspend asked again with nothing frozen did %s, want the agent ended again first", acts)
+	}
+
+	if j := g.journal.get(t); !j.AgentOwed {
+		t.Error("an agent's start owed by its first end was forgotten by its second")
+	}
+
+	g2 := newBarrierGuest(t)
+	g2.journal.set(t, Journal{Phase: PhaseFreezing, Attempt: attemptA, HomeKnown: true, HadHome: true,
+		HomeMount: homeMountID, AgentEnded: true, AgentOwedKnown: true, AgentOwed: true,
+		Frozen: threeCgroups[:1]})
+
+	if got := g2.ask(suspendReq(attemptA, false)); got.State != Suspended {
+		t.Fatal(got)
+	}
+
+	if acts := g2.agent.acts(); strings.Contains(acts, "end") {
+		t.Errorf("a suspend asked again with a cgroup frozen did %s, want no end", acts)
+	}
+}
+
+// A GUEST SUSPENDED WITH NO HOME ANSWERS A SUSPEND ASKED AGAIN AS IT WAS ANSWERED, once none is
+// proved anywhere; and a service restarted mid-suspend of one keeps holding it to none.
+func TestASuspendWithNoHomeIsCarriedAcrossARestart(t *testing.T) {
+	t.Parallel()
+
+	g := newBarrierGuest(t)
+	g.home.mounted = false
+
+	if got := g.ask(suspendReq(attemptA, false)); got.State != Suspended {
+		t.Fatal(got)
+	}
+
+	g.restart()
+
+	if got := g.ask(suspendReq(attemptA, false)); got.State != Suspended {
+		t.Errorf("a guest suspended with no home asked again = %+v", got)
+	}
+
+	g.clear()
+	g.home.leftElsewhere = errors.New("an nfs4 mount remains")
+
+	if got := g.ask(suspendReq(attemptA, false)); got.State == Suspended {
+		t.Errorf("a guest suspended with no home and a home's mount since was answered %+v", got)
+	}
+
+	g2 := newBarrierGuest(t)
+	g2.home.mounted = false
+	g2.journal.set(t, Journal{Phase: PhaseFrozen, Attempt: attemptA, HomeKnown: true, AgentEnded: true,
+		AgentOwedKnown: true, AgentOwed: true, Frozen: threeCgroups[:1]})
+	g2.restart()
+
+	if got := g2.ask(suspendReq(attemptA, false)); got.State != Suspended {
+		t.Fatalf("a restarted suspend with no home = %+v", got)
+	}
+
+	if acts := g2.agent.acts(); strings.Contains(acts, "holders") || strings.Contains(acts, "unmount,") {
+		t.Errorf("a restarted suspend with no home did %s", acts)
+	}
+}
+
+// THE HOLDERS A SUSPEND ENDS ARE RECORDED BESIDE THOSE AN EARLIER RUN OF ITS ATTEMPT ENDED, and
+// answered together.
+func TestHoldersEndedAcrossARestartAreAnsweredTogether(t *testing.T) {
+	t.Parallel()
+
+	first := Holder{PID: 7, User: "runner", Command: "bash", Path: "/var/lib/billet/home"}
+	second := Holder{PID: 9, User: "runner", Command: "sleep", Path: "/var/lib/billet/home"}
+
+	g := newBarrierGuest(t)
+	g.journal.set(t, Journal{Phase: PhaseFrozen, Attempt: attemptA, HomeKnown: true, HadHome: true,
+		HomeMount: homeMountID, AgentEnded: true, AgentOwedKnown: true, AgentOwed: true,
+		Frozen: threeCgroups[:1], Ended: []Holder{first}})
+	g.home.holders = []Holder{first, second}
+	g.restart()
+
+	got := g.ask(suspendReq(attemptA, true))
+	if got.State != Suspended || !reflect.DeepEqual(got.Holders, []Holder{first, second}) {
+		t.Errorf("a suspend ending holders after a restart = %+v, want both named", got)
+	}
+}
+
+// A WAKE SETS A GUEST'S CLOCK THAT IS AHEAD OF ITS NODE'S BACK to the node's time, and a clock
+// that cannot be set releases nothing.
+func TestAWakeSetsAClockAheadBackAndReleasesNothingOnAClockItCannotSet(t *testing.T) {
+	t.Parallel()
+
+	g := newBarrierGuest(t)
+	if got := g.ask(suspendReq(attemptA, false)); got.State != Suspended {
+		t.Fatal(got)
+	}
+
+	g.home.mounted = true
+	behind := wakeReq(attemptA)
+	behind.at = guestNow.Add(-time.Hour)
+
+	if got := g.ask(behind); got.State != Woken || len(g.clocked) != 1 || g.clocked[0].Before(behind.at) ||
+		g.clocked[0].After(guestNow) {
+		t.Errorf("a wake behind the guest's clock = %+v, set it to %v, want about %v", got, g.clocked, behind.at)
+	}
+
+	g2 := newBarrierGuest(t)
+	g2.srv.Barrier.SetClock = func(time.Time) error { return errors.New("the clock is not ours to set") }
+
+	if got := g2.ask(suspendReq(attemptA, false)); got.State != Suspended {
+		t.Fatal(got)
+	}
+
+	g2.clear()
+	g2.home.mounted = true
+
+	late := wakeReq(attemptA)
+	late.at = guestNow.Add(time.Hour)
+
+	if got := g2.ask(late); !reflect.DeepEqual(got, unsettled(WhyClock)) {
+		t.Errorf("a wake whose clock could not be set = %+v", got)
+	}
+
+	if acts := g2.agent.acts(); strings.Contains(acts, "thaw") || strings.Contains(acts, "start") {
+		t.Errorf("a wake whose clock could not be set did %s", acts)
+	}
+}
+
+// A JOURNAL THAT CANNOT BE READ REFUSES EVERY BARRIER REQUEST, and nothing is begun or let go
+// over a guest it may hold.
+func TestAnUnreadableJournalRefusesEveryBarrierRequest(t *testing.T) {
+	t.Parallel()
+
+	for _, req := range []barrierRequest{suspendReq(attemptA, false), wakeReq(attemptA), unsuspendReq(attemptA)} {
+		g := newBarrierGuest(t)
+		g.journal.loadErr = errors.New("unreadable")
+
+		if got := g.ask(req); !reflect.DeepEqual(got, unsettled(WhyBarrier)) || g.agent.acts() != "" {
+			t.Errorf("a %s over an unreadable journal = %+v, did %s", req.kind, got, g.agent.acts())
+		}
+	}
+}
+
+// AN IDLE BARRIER REMEMBERS HOW EACH ATTEMPT ENDED: a late request of one is refused, or answered
+// as it was answered, never run again; a wake and an unsuspend asked again are answered Woken,
+// and an unsuspend of one refused or never begun is answered Woken, all with nothing done.
+func TestAnIdleBarrierAnswersEachAttemptAsItEnded(t *testing.T) {
+	t.Parallel()
+
+	attemptC := strings.Repeat("c", 32)
+
+	g := newBarrierGuest(t)
+
+	// A WOKEN, B UNSUSPENDED, C REFUSED, D NEVER BEGUN.
+	if got := g.ask(suspendReq(attemptA, false)); got.State != Suspended {
+		t.Fatal(got)
+	}
+
+	g.home.mounted = true
+
+	if got := g.ask(wakeReq(attemptA)); got.State != Woken {
+		t.Fatal(got)
+	}
+
+	if got := g.ask(suspendReq(attemptB, false)); got.State != Suspended {
+		t.Fatal(got)
+	}
+
+	if got := g.ask(unsuspendReq(attemptB)); got.State != Woken {
+		t.Fatal(got)
+	}
+
+	g.agent.syncErr = errors.New("failed")
+
+	if got := g.ask(suspendReq(attemptC, false)); got.Why != WhySync {
+		t.Fatal(got)
+	}
+
+	g.agent.syncErr = nil
+
+	attemptD := strings.Repeat("d", 32)
+	if got := g.ask(unsuspendReq(attemptD)); got.State != Woken {
+		t.Fatal(got)
+	}
+
+	g.clear()
+
+	for _, tc := range []struct {
+		req  barrierRequest
+		want Report
+	}{
+		{wakeReq(attemptA), Report{State: Woken}},
+		{unsuspendReq(attemptB), Report{State: Woken}},
+		{unsuspendReq(attemptC), Report{State: Woken}},
+		{unsuspendReq(attemptD), Report{State: Woken}},
+		{suspendReq(attemptA, false), unsettled(WhyBarrier)},
+		{suspendReq(attemptB, false), unsettled(WhyBarrier)},
+		{suspendReq(attemptD, false), unsettled(WhyBarrier)},
+		{wakeReq(attemptB), unsettled(WhyBarrier)},
+		{unsuspendReq(attemptA), unsettled(WhyBarrier)},
+	} {
+		if got := g.ask(tc.req); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("an idle barrier asked %s of %.4s = %+v, want %+v", tc.req.kind, tc.req.attempt, got, tc.want)
+		}
+	}
+
+	if acts := g.agent.acts(); acts != "" {
+		t.Errorf("an idle barrier answering ended attempts did %s", acts)
+	}
+}
+
+// A FREEZE OF THE CHECKOUT HOLDS THE BARRIER WHILE IT HOLDS: a suspend asked meanwhile is busy,
+// never begun under a freeze that would hold its sync in the kernel.
+func TestAFreezeHeldKeepsTheBarrierBusy(t *testing.T) {
+	t.Parallel()
+
+	g := newBarrierGuest(t)
+	g.srv.Checkout = &fakeCheckout{report: Report{State: Saved}}
+
+	held, heldDone := serve(t, t.Context(), g.srv)
+	if rep := ask(t, held, RequestFreeze); rep.State != Saved {
+		t.Fatalf("the freeze answered %+v", rep)
+	}
+
+	other, _ := serve(t, t.Context(), g.srv)
+	defer func() { _ = other.Close() }()
+
+	if got, err := Suspend(other, attemptA, false); err != nil || !reflect.DeepEqual(got, unsettled(WhyBusy)) {
+		t.Errorf("a suspend while a freeze held = %+v, %v", got, err)
+	}
+
+	if acts := g.agent.acts(); acts != "" {
+		t.Errorf("a suspend while a freeze held did %s", acts)
+	}
+
+	_ = held.Close()
+	<-heldDone
+}
+
+// A GUEST SUSPENDED WITH NO HOME IS RELEASED BY ITS WAKE WITH THE CONFIRMED HOME ITS NODE PUSHED,
+// and its unsuspend refuses a home that is not the confirmed one.
+func TestAGuestSuspendedWithNoHomeTakesTheHomePushedAndNoOther(t *testing.T) {
+	t.Parallel()
+
+	g := newBarrierGuest(t)
+	g.home.mounted = false
+
+	if got := g.ask(suspendReq(attemptA, false)); got.State != Suspended {
+		t.Fatal(got)
+	}
+
+	g.home.mounted = true
+
+	if got := g.ask(wakeReq(attemptA)); got.State != Woken {
+		t.Errorf("a wake of a guest suspended with no home and its home pushed = %+v", got)
+	}
+
+	g2 := newBarrierGuest(t)
+	g2.home.mounted = false
+
+	if got := g2.ask(suspendReq(attemptA, false)); got.State != Suspended {
+		t.Fatal(got)
+	}
+
+	g2.home.mountedErr = errors.New("another home")
+
+	if got := g2.ask(unsuspendReq(attemptA)); !reflect.DeepEqual(got, unsettled(WhyHome)) || len(g2.apps.frozen) == 0 {
+		t.Errorf("an unsuspend of a guest suspended with no home and another home there = %+v", got)
+	}
+
+	if j := g2.journal.get(t); j.Phase != PhaseWaking || j.HomeOp != homeOpRemount {
+		t.Errorf("an unsuspend refused for its home left %s (%q), want its mount owed", j.Phase, j.HomeOp)
+	}
+
+	g2.home.mountedErr = nil
+	g2.restart()
+
+	if got := g2.ask(unsuspendReq(attemptA)); got.State != Woken || len(g2.apps.frozen) != 0 {
+		t.Errorf("the unsuspend asked again of a restarted service = %+v", got)
+	}
+}
+
+// A RELEASE ITS ASKER GAVE UP ON BEFORE ITS AGENT'S START WAS KNOWN MADE KEEPS THE START OWED:
+// the way back asked again makes it, never forgets it.
+func TestAReleaseGivenUpKeepsItsAgentsStartOwed(t *testing.T) {
+	t.Parallel()
+
+	g := newBarrierGuest(t)
+	if got := g.ask(suspendReq(attemptA, false)); got.State != Suspended {
+		t.Fatal(got)
+	}
+
+	g.home.mounted = true
+
+	ctx, cancel := context.WithCancel(t.Context())
+	g.agent.onStart = func() { cancel() }
+
+	if got := g.srv.barrierAnswer(ctx, wakeReq(attemptA)); got.State == Woken {
+		t.Fatalf("a wake given up during its agent's start = %+v", got)
+	}
+
+	if j := g.journal.get(t); !j.AgentEnded {
+		t.Error("a wake given up during its agent's start forgot the start it owes")
+	}
+
+	g.agent.onStart = nil
+
+	if got := g.ask(wakeReq(attemptA)); got.State != Woken || len(g.apps.frozen) != 0 {
+		t.Errorf("the wake asked again = %+v, left %v frozen", got, g.apps.frozen)
 	}
 }

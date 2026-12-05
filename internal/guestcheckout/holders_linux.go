@@ -72,7 +72,7 @@ func (h HomeHolders) identify() (homeID, error) {
 		return homeID{}, fmt.Errorf("guestcheckout: statx %s: %w", h.Target, err)
 	}
 
-	if err := unix.Statx(unix.AT_FDCWD, filepath.Dir(h.Target), unix.AT_STATX_DONT_SYNC, mask,
+	if err := unix.Statx(unix.AT_FDCWD, filepath.Dir(filepath.Clean(h.Target)), unix.AT_STATX_DONT_SYNC, mask,
 		&parent); err != nil {
 		return homeID{}, fmt.Errorf("guestcheckout: statx %s's parent: %w", h.Target, err)
 	}
@@ -231,6 +231,10 @@ func (h HomeHolders) holds(ctx context.Context, pid int, id homeID) (string, boo
 	// ONE MEMORY A PROCESS, READ THROUGH ITS FIRST TASK THAT SHOWS ANY: a leader that exited
 	// before its threads shows none, and its threads' mappings are still the process's.
 	for _, task := range tasks {
+		if err := ctx.Err(); err != nil {
+			return "", false, err
+		}
+
 		path, held, read, err := taskMaps(ctx, filepath.Join(dir, "task", task.Name()), id)
 		if gone(err) {
 			continue
@@ -465,6 +469,12 @@ func (h HomeHolders) End(ctx context.Context, mount uint64, holders []Holder) er
 	// A KEPT HOLDER REFUSES THE END BEFORE ANY HOLDER IS SIGNALLED, so nothing dies for an end
 	// that is refused. Each is asked again beside its signal, which a pidfd binds to it.
 	for _, hd := range holders {
+		// ONLY THE PROCESS THE SCAN NAMED: one gone, or another under its pid, holds nothing
+		// of the scan's, and kill skips it.
+		if start, err := h.startOf(hd.PID); gone(err) || (err == nil && start != hd.start) {
+			continue
+		}
+
 		kept, err := h.kept(hd.PID)
 		if gone(err) {
 			continue

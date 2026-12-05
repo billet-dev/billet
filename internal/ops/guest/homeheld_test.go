@@ -8,6 +8,8 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -80,6 +82,15 @@ func TestTheHomesDocumentsAreKeptOnlyWhereItsOwnerAloneReaches(t *testing.T) {
 		t.Error("a directory another account owns was read from")
 	}
 
+	// THE DIRECTORY'S OWNER ALONE REFUSES THESE, which read no file's.
+	if err := (heldHome{dir: held.dir, uid: uid + 1}).keep([]byte("x")); err == nil {
+		t.Error("a document was kept in a directory another account owns")
+	}
+
+	if _, err := (heldHome{dir: held.dir, uid: uid + 1}).pending(); err == nil {
+		t.Error("whether a document is pending was read from a directory another account owns")
+	}
+
 	link := heldHome{dir: filepath.Join(t.TempDir(), "link"), uid: uid}
 	if err := os.Symlink(held.dir, link.dir); err != nil {
 		t.Fatal(err)
@@ -127,6 +138,9 @@ func TestTheHomesDocumentsAreKeptOnlyWhereItsOwnerAloneReaches(t *testing.T) {
 type kernelLog struct {
 	mu    sync.Mutex
 	asked []string
+	// elsewhere is a target asked of the kernel that is not the home's: a fixture's cleanup
+	// fails the test on it, since the real kernel judges the target it is given.
+	elsewhere []string
 
 	held                                    heldHome
 	mountErr, mountedErr, atErr, unmountErr error
@@ -156,6 +170,32 @@ func (k *kernelLog) acts() string {
 	return strings.Join(k.asked, ",")
 }
 
+// target records a target asked that is not the home's.
+func (k *kernelLog) target(target string) {
+	if target == agentauth.HomeMount {
+		return
+	}
+
+	k.mu.Lock()
+	defer k.mu.Unlock()
+
+	k.elsewhere = append(k.elsewhere, target)
+}
+
+// watch fails t at its end on any target asked that was not the home's.
+func (k *kernelLog) watch(t *testing.T) {
+	t.Helper()
+
+	t.Cleanup(func() {
+		k.mu.Lock()
+		defer k.mu.Unlock()
+
+		if len(k.elsewhere) > 0 {
+			t.Errorf("the kernel was asked of %v, not the home", k.elsewhere)
+		}
+	})
+}
+
 func (k *kernelLog) clear() {
 	k.mu.Lock()
 	defer k.mu.Unlock()
@@ -164,22 +204,36 @@ func (k *kernelLog) clear() {
 }
 
 func (k *kernelLog) kernel() homeKernel {
+	mount := func(home agentauth.GuestHome, target string, _ agentguest.HomeOwner) error {
+		k.note("mount")
+		k.target(target)
+
+		if raw, err := os.ReadFile(filepath.Join(k.held.dir, heldPending)); err == nil {
+			k.pendingAtMount = raw
+		}
+
+		if k.mountErr == nil || k.mountLeaves {
+			k.mountedHome, k.mountID = &home, k.mountID+1
+		}
+
+		return k.mountErr
+	}
+
 	return homeKernel{
-		mount: func(home agentauth.GuestHome, _ string, _ agentguest.HomeOwner) error {
-			k.note("mount")
+		mount: mount,
+		// AS MountNewHome DOES: a home found there is refused, never prepared.
+		mountNew: func(home agentauth.GuestHome, target string, owner agentguest.HomeOwner) error {
+			if k.mountedHome != nil {
+				k.note("mount-refused")
 
-			if raw, err := os.ReadFile(filepath.Join(k.held.dir, heldPending)); err == nil {
-				k.pendingAtMount = raw
+				return agentguest.ErrMounted
 			}
 
-			if k.mountErr == nil || k.mountLeaves {
-				k.mountedHome, k.mountID = &home, k.mountID+1
-			}
-
-			return k.mountErr
+			return mount(home, target, owner)
 		},
-		mounted: func(_ agentauth.GuestHome, _ string) error {
+		mounted: func(_ agentauth.GuestHome, target string) error {
 			k.note("mounted")
+			k.target(target)
 
 			if k.mountedWait != nil {
 				<-k.mountedWait
@@ -195,7 +249,9 @@ func (k *kernelLog) kernel() homeKernel {
 
 			return nil
 		},
-		at: func(string) error {
+		at: func(target string) error {
+			k.target(target)
+
 			k.note("at")
 
 			if k.atErr != nil {
@@ -208,7 +264,9 @@ func (k *kernelLog) kernel() homeKernel {
 
 			return nil
 		},
-		mountID: func(string) (uint64, error) {
+		mountID: func(target string) (uint64, error) {
+			k.target(target)
+
 			k.note("id")
 
 			if k.mountedHome == nil {
@@ -217,7 +275,9 @@ func (k *kernelLog) kernel() homeKernel {
 
 			return k.mountID, nil
 		},
-		unmount: func(_ string, id uint64) error {
+		unmount: func(target string, id uint64) error {
+			k.target(target)
+
 			k.note("unmount")
 			k.unmountedID = id
 
@@ -227,7 +287,9 @@ func (k *kernelLog) kernel() homeKernel {
 
 			return k.unmountErr
 		},
-		noneLeft: func(string) error {
+		noneLeft: func(target string) error {
+			k.target(target)
+
 			k.note("none-left")
 
 			if k.leftElsewhere {
@@ -276,6 +338,7 @@ func newReceiverFixture(t *testing.T) *receiverFixture {
 		lock:    homeLock{dir: barrier, uid: uid},
 	}
 	f.k = &kernelLog{held: f.held}
+	f.k.watch(t)
 	f.handle = mountHome(t.Context(), agentguest.HomeOwner{UID: 1001, GID: 1001}, f.held, f.journal, f.lock, f.k.kernel(),
 		slog.New(slog.DiscardHandler))
 
@@ -325,7 +388,7 @@ func TestTheReceiverConfirmsOnlyADocumentItsOwnMountProved(t *testing.T) {
 	f.k.clear()
 	f.k.mountedErr = errors.New("another file system")
 
-	if got := f.handle(first); got.Outcome != guestsecrets.HomeRefused || strings.Contains(f.k.acts(), "mount,") {
+	if got := f.handle(first); got.Outcome != guestsecrets.HomeRefused || f.k.acts() != "at,mounted" {
 		t.Errorf("the same home pushed again over a mount not proved its = %+v, asked %s", got, f.k.acts())
 	}
 
@@ -404,23 +467,30 @@ func TestTheReceiverConfirmsOnlyADocumentItsOwnMountProved(t *testing.T) {
 }
 
 // THE RECEIVER MOUNTS NOTHING WHILE A SUSPENSION'S BARRIER HOLDS THE GUEST in any phase but
-// suspended, where the push before a wake is taken, nor while its journal cannot be read;
-// and none beside another operation on the home, whose lock it waits for within its bound.
+// suspended, where the push before a wake is taken, and a wake's release, whose home a wake
+// asked again proves; nor while its journal cannot be read; and none beside another operation
+// on the home, whose lock it waits for within its bound.
 func TestTheReceiverMountsNothingBesideTheBarrier(t *testing.T) {
 	t.Parallel()
 
 	const attempt = "0123456789abcdef0123456789abcdef"
 
-	for phase, mounts := range map[guestcheckout.Phase]bool{
-		guestcheckout.PhaseFreezing: false, guestcheckout.PhaseFrozen: false, guestcheckout.PhaseUnmounting: false,
-		guestcheckout.PhaseWaking: false, guestcheckout.PhaseSuspended: true,
+	type held struct {
+		phase           guestcheckout.Phase
+		release, homeOp string
+	}
+
+	for state, mounts := range map[held]bool{
+		{guestcheckout.PhaseFreezing, "", ""}: false, {guestcheckout.PhaseFrozen, "", ""}: false,
+		{guestcheckout.PhaseUnmounting, "", ""}: false, {guestcheckout.PhaseSuspended, "", ""}: true,
+		{guestcheckout.PhaseWaking, guestcheckout.EndedWoken, ""}:        true,
+		{guestcheckout.PhaseWaking, guestcheckout.EndedWoken, "remount"}: false,
+		{guestcheckout.PhaseWaking, guestcheckout.EndedUnsuspended, ""}:  false,
 	} {
+		phase := state.phase
 		f := newReceiverFixture(t)
 
-		held := guestcheckout.Journal{Phase: phase, Attempt: attempt}
-		if phase == guestcheckout.PhaseWaking {
-			held.Release = guestcheckout.EndedWoken
-		}
+		held := guestcheckout.Journal{Phase: phase, Attempt: attempt, Release: state.release, HomeOp: state.homeOp}
 
 		if phase == guestcheckout.PhaseUnmounting {
 			held.HomeKnown, held.HadHome, held.HomeMount = true, true, 41
@@ -491,6 +561,7 @@ func newTestBarrierHome(t *testing.T) (barrierHome, *kernelLog) {
 	uid := uint32(os.Getuid())
 	held := heldHome{dir: filepath.Join(t.TempDir(), "held"), uid: uid}
 	k := &kernelLog{held: held}
+	k.watch(t)
 
 	return barrierHome{target: "/var/lib/billet/home", owner: agentguest.HomeOwner{UID: 1001, GID: 1001},
 		held: held, lock: homeLock{dir: filepath.Join(t.TempDir(), "barrier"), uid: uid},
@@ -653,7 +724,7 @@ func TestAPendingHomeDocumentIsSettledByWhatIsMounted(t *testing.T) {
 		t.Errorf("a pending document with no home mounted was kept (%v, %v)", pending, err)
 	}
 
-	if strings.Contains(k2.acts(), "mount,") {
+	if k2.acts() != "at,at,none-left" {
 		t.Errorf("a pending document with no home mounted asked %s", k2.acts())
 	}
 
@@ -667,6 +738,10 @@ func TestAPendingHomeDocumentIsSettledByWhatIsMounted(t *testing.T) {
 
 	if err := h3.Mounted(ctx, true, func() error { return nil }); err == nil {
 		t.Error("a pending document whose home could not be proved passed a wake's proof")
+	}
+
+	if k3.acts() != "at,mounted" {
+		t.Errorf("a pending document whose home could not be proved asked %s, want nothing prepared", k3.acts())
 	}
 
 	if _, pending, err := h3.held.pendingDocument(); err != nil || !pending {
@@ -746,15 +821,18 @@ func TestACommitBegunBeforeTheBoundIsAnswered(t *testing.T) {
 
 	k.mountedHome, k.mountID = &home, 41
 
-	// LONG ENOUGH FOR THE PROOF TO REACH ITS COMMIT on a loaded machine; the commit then
-	// outlives it.
-	short, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	// THE ASKER GIVES UP FROM INSIDE THE COMMIT, so no clock decides which came first.
+	short, cancel := context.WithCancel(t.Context())
 	defer cancel()
 
 	ran := false
 
 	err := h.Mounted(short, true, func() error {
+		cancel()
+
+		// ITS ASKER IS SEEN TO HAVE GIVEN UP before the commit answers.
 		<-short.Done()
+		time.Sleep(20 * time.Millisecond)
 
 		ran = true
 
@@ -762,5 +840,144 @@ func TestACommitBegunBeforeTheBoundIsAnswered(t *testing.T) {
 	})
 	if err != nil || !ran {
 		t.Errorf("a commit begun before its bound = %v, ran %t; want its own answer", err, ran)
+	}
+}
+
+// THE CHECKOUT SERVICE'S BARRIER IS BUILT AS IT RUNS: its journal in the barrier's directory,
+// the agent's unit and its supervisor thawed first, the home held to the one lock the
+// receiver takes too, and the guest's own kernel asked, each of its calls the one that judges.
+func TestTheCheckoutServicesBarrierIsWiredAsItRuns(t *testing.T) {
+	t.Parallel()
+
+	owner := agentguest.HomeOwner{UID: 1001, GID: 1001}
+	b := newCheckoutBarrier("/var/lib/billet/home", owner, "billet-guest-coding-agent.service")
+
+	if b.Journal != (guestcheckout.FileJournal{Dir: guestcheckout.DefaultBarrierDir}) {
+		t.Errorf("the barrier's journal is %+v", b.Journal)
+	}
+
+	if b.AgentCgroup != "system.slice/billet-guest-coding-agent.service" ||
+		!slices.Equal(b.AgentHelpers, []string{"system.slice/billet-guest-agent-supervise.service"}) {
+		t.Errorf("the barrier thaws %q and %v first", b.AgentCgroup, b.AgentHelpers)
+	}
+
+	h, ok := b.Home.(barrierHome)
+	if !ok {
+		t.Fatalf("the barrier's home is a %T", b.Home)
+	}
+
+	if h.lock != guestHomeLock() || h.lock.dir != guestcheckout.DefaultBarrierDir || h.held.dir != defaultHeldHome ||
+		h.target != "/var/lib/billet/home" || h.owner != owner {
+		t.Errorf("the barrier's home is %+v", h)
+	}
+
+	same := func(a, b any) bool { return reflect.ValueOf(a).Pointer() == reflect.ValueOf(b).Pointer() }
+
+	for name, ok := range map[string]bool{
+		"mount":    same(h.kernel.mount, agentguest.MountHome),
+		"mountNew": same(h.kernel.mountNew, agentguest.MountNewHome),
+		"mounted":  same(h.kernel.mounted, agentguest.MountedHome),
+		"at":       same(h.kernel.at, agentguest.HomeAt),
+		"mountID":  same(h.kernel.mountID, agentguest.HomeMountID),
+		"unmount":  same(h.kernel.unmount, agentguest.UnmountMount),
+		"noneLeft": same(h.kernel.noneLeft, agentguest.NoHomeLeft),
+	} {
+		if !ok {
+			t.Errorf("the barrier's kernel's %s is not the guest's own", name)
+		}
+	}
+
+	// THE RECEIVER TAKES THE SAME LOCK, as its handlers are built.
+	src, err := os.ReadFile("secrets.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !strings.Contains(string(src), "guestHomeLock(), guestKernel, log)") {
+		t.Error("the receiver's home handler is not built over the one lock of the home and the guest's own kernel")
+	}
+}
+
+// A MOUNT AGAIN OVER A HOME ALREADY THERE PROVES IT THE CONFIRMED ONE'S BEFORE IT PREPARES IT,
+// and prepares nothing of one it cannot prove.
+func TestAMountAgainOverAHomeThereProvesItFirst(t *testing.T) {
+	t.Parallel()
+
+	home, document := nfsHome(t, "fs-0123456789abcdef0")
+
+	h, k := newTestBarrierHome(t)
+	confirm(t, h.held, document)
+
+	k.mountedHome, k.mountID = &home, 41
+
+	if err := h.Remount(t.Context()); err != nil || k.acts() != "at,mounted,mount,mounted" {
+		t.Errorf("a mount again over the confirmed home = %v, asked %s", err, k.acts())
+	}
+
+	k.clear()
+	k.mountedErr = errors.New("another home")
+
+	if err := h.Remount(t.Context()); err == nil || k.acts() != "at,mounted" {
+		t.Errorf("a mount again over a home not proved the confirmed one = %v, asked %s", err, k.acts())
+	}
+}
+
+// THE HOME'S LOCK IS NEVER TAKEN FOR AN ASKER THAT GAVE UP: nothing is begun on the home that
+// no one waits for, even when the lock is free.
+func TestTheHomesLockIsNotTakenForAnAskerThatGaveUp(t *testing.T) {
+	t.Parallel()
+
+	lock := homeLock{dir: filepath.Join(t.TempDir(), "barrier"), uid: uint32(os.Getuid())}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	ran := false
+
+	op := func() error {
+		ran = true
+
+		return nil
+	}
+
+	if err := lock.homeOp(ctx, op); err == nil {
+		t.Errorf("an operation for an asker that gave up = %v", err)
+	}
+
+	// ONCE THE LOCK IS FREE AGAIN, whatever was begun under it has returned.
+	unlock, err := lock.take(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	unlock()
+
+	if ran {
+		t.Error("an operation for an asker that gave up was begun")
+	}
+}
+
+// A HOME THAT APPEARS BETWEEN THE RECEIVER'S LOOK AND ITS MOUNT IS REFUSED, never prepared as
+// the document's: nothing proved it that home.
+func TestTheReceiverPreparesNoHomeThatAppearedUnasked(t *testing.T) {
+	t.Parallel()
+
+	f := newReceiverFixture(t)
+	other, _ := nfsHome(t, "fs-fedcba9876543210f")
+	_, document := nfsHome(t, "fs-0123456789abcdef0")
+
+	f.k.atErr, f.k.mountedHome = agentguest.ErrNoHome, &other
+
+	if got := f.handle(document); got.Outcome != guestsecrets.HomeRefused {
+		t.Errorf("a push over a home that appeared unasked = %+v", got)
+	}
+
+	if acts := f.k.acts(); !strings.Contains(acts, "mount-refused") || strings.Contains(acts, "mount,") ||
+		strings.HasSuffix(acts, ",mount") {
+		t.Errorf("a push over a home that appeared unasked asked %s", acts)
+	}
+
+	if _, kept, err := f.held.confirmed(); err != nil || kept {
+		t.Errorf("a push over a home that appeared unasked confirmed its document (%v, %v)", kept, err)
 	}
 }

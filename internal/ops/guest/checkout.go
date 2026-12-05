@@ -68,6 +68,9 @@ func checkoutServe(ctx context.Context, env cli.Env, args []string) error {
 		}
 	}
 
+	// THE HOME BY ITS ONE SPELLING, whose parent is the directory above it, never itself.
+	*home = filepath.Clean(*home)
+
 	ctx, stop := signal.NotifyContext(ctx, syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 
@@ -117,15 +120,7 @@ func checkoutServe(ctx context.Context, env cli.Env, args []string) error {
 		return fmt.Errorf("billet guest checkout serve: %w", err)
 	}
 
-	barrier := &guestcheckout.Barrier{
-		Journal:     guestcheckout.FileJournal{Dir: guestcheckout.DefaultBarrierDir},
-		Apps:        &guestcheckout.CgroupFreezer{},
-		Home:        newBarrierHome(*home, agentguest.HomeOwner{UID: owner.uid, GID: owner.gid}),
-		AgentCgroup: "system.slice/" + *agentUnit,
-		// THE SUPERVISOR READS THE MARKER, under its lock, outside the agent's unit.
-		AgentHelpers: []string{"system.slice/" + agentSupervisorUnit},
-		SetClock:     setClock,
-	}
+	barrier := newCheckoutBarrier(*home, agentguest.HomeOwner{UID: owner.uid, GID: owner.gid}, *agentUnit)
 
 	// RECOVERED HERE, NEVER UNDONE: a journal holding the guest stays held, its frozen cgroups
 	// frozen, until its node's wake or unsuspend releases it; one that cannot be read refuses
@@ -148,4 +143,19 @@ func checkoutServe(ctx context.Context, env cli.Env, args []string) error {
 	}
 
 	return nil
+}
+
+// newCheckoutBarrier is the guest's suspension barrier as the checkout service holds it: its
+// journal beside the home's one lock, the freezer of the guest's cgroups, the home at home
+// for owner, and the agent's unit with its supervisor, which reads the settle's marker under
+// its lock outside the agent's unit.
+func newCheckoutBarrier(home string, owner agentguest.HomeOwner, agentUnit string) *guestcheckout.Barrier {
+	return &guestcheckout.Barrier{
+		Journal:      guestcheckout.FileJournal{Dir: guestcheckout.DefaultBarrierDir},
+		Apps:         &guestcheckout.CgroupFreezer{},
+		Home:         newBarrierHome(home, owner),
+		AgentCgroup:  "system.slice/" + agentUnit,
+		AgentHelpers: []string{"system.slice/" + agentSupervisorUnit},
+		SetClock:     setClock,
+	}
 }

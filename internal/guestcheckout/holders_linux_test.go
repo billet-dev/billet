@@ -236,6 +236,21 @@ func holderRun(ctx context.Context, target string) error {
 		}
 	}
 
+	// THE REAL HOLDER IS ITSELF IN THE TABLE, its start and its tasks the kernel's, so an end
+	// that checked the kept one only beside its own signal would reach the real holder's;
+	// the kept one starts at 1, as the scan named it.
+	for _, name := range []string{"stat", "task"} {
+		kernels := fmt.Sprintf("/proc/%d/%s", sleeper.Process.Pid, name)
+		if err := os.Symlink(kernels, filepath.Join(fake, strconv.Itoa(sleeper.Process.Pid), name)); err != nil {
+			return err
+		}
+	}
+
+	keptStat := strconv.Itoa(maxPID) + " (kept) S " + strings.Repeat("0 ", 18) + "1\n"
+	if err := os.WriteFile(filepath.Join(fake, strconv.Itoa(maxPID), "stat"), []byte(keptStat), 0o644); err != nil {
+		return err
+	}
+
 	ordered := HomeHolders{Target: target, Proc: fake, Kept: []string{"kept.service"}}
 	kept := Holder{PID: maxPID, User: "root", Command: "kept", Path: target, start: 1}
 
