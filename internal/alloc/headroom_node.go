@@ -59,7 +59,7 @@ func (n nodeRow) imagesSaid() ([]string, bool) {
 // GuestImagesWireVersion is the oldest wire a Firecracker node says which guest images it
 // can boot on, mirrored from nodeapi.VersionGuestImages as CacheAuthorityWireVersion is
 // (#1544).
-const GuestImagesWireVersion = 91
+const GuestImagesWireVersion = 92
 
 // bootsImageFor reports whether a host could boot the guest image a tier names by
 // `@verified`, or cannot be asked (#1544): a Firecracker host at GuestImagesWireVersion

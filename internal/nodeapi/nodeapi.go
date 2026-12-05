@@ -188,7 +188,7 @@ const (
 	MinVersion = 12
 
 	// Version is the newest wire this build speaks, and the one it prefers.
-	Version = 91
+	Version = 92
 
 	// VersionNodeRelease is the version from which a registration names the
 	// node's release.
@@ -1217,6 +1217,16 @@ const (
 	// MinVersion does not move.
 	VersionBrowserPublic = 90
 
+	// VersionBrowserProbe is the version from which a node runs a browser session's
+	// signed-in probe (#1032): CommandBrowserProbe asks the session's engine to open an
+	// application's URL in a page of its own and read which of its two selectors matches,
+	// and WorkspaceResult.Probed carries the engine's answer, from a closed set.
+	//
+	// REFUSED: the plane places a context's keep-alive session only on a node at it
+	// (alloc.KeepAliveWireVersion), and sends a probe to no node below it, so no older node
+	// is asked what it cannot answer. MinVersion does not move.
+	VersionBrowserProbe = 91
+
 	// VersionGuestImages is the version from which a Firecracker node says which guest
 	// images it can boot (#1544): its registration names, of those its control plane's
 	// answer asked about (RegisterResponse.GuestImages), each it holds a generation of that
@@ -1231,7 +1241,7 @@ const (
 	// them is asked again without. A plane at it holds a host at it that has not yet said,
 	// which it does once it has read its store and nothing it was handed is in flight; a
 	// host below it is placed as before. MinVersion does not move.
-	VersionGuestImages = 91
+	VersionGuestImages = 92
 )
 
 // UpgradeClaimEvery is how often a node reports its host's upgrade claim: often

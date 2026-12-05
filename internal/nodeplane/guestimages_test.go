@@ -110,11 +110,11 @@ func TestARegistrationAsksAFirecrackerNodeAboutItsTiersVerifiedImages(t *testing
 	}
 
 	// LITERAL, so moving the constant cannot move the boundary a fleet already runs.
-	raw, err := json.Marshal(ask(90, config.ProviderFirecracker, config.ArchX64))
+	raw, err := json.Marshal(ask(91, config.ProviderFirecracker, config.ArchX64))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(string(raw), "guest_images") {
-		t.Errorf("an answer at wire 90 carries what wire 91 added: %s", raw)
+		t.Errorf("an answer at wire 91 carries what wire 92 added: %s", raw)
 	}
 }
