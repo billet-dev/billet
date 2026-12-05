@@ -343,6 +343,8 @@ func engineStart(ctx context.Context, p *Provider, name, session string) error {
 func measureStartsBesideAView(t *testing.T, p *Provider, env realHost, snapshot string,
 	evidence provider.SnapshotEvidence, n int,
 ) {
+	t.Helper()
+
 	viewer := realStart{name: provider.InstanceName(freshLease(t)), session: freshLease(t)}
 
 	t.Cleanup(func() {
