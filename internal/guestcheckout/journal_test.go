@@ -6,7 +6,9 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -54,6 +56,21 @@ func TestAFileJournalReadsBackWhatItStored(t *testing.T) {
 		t.Errorf("a journal's directory holds %v, want the journal alone", entries)
 	}
 
+	// ONE ITS READER WOULD REFUSE IS NEVER WRITTEN.
+	big := Journal{Phase: PhaseFrozen, Attempt: attemptA}
+	for i := range maxFrozen {
+		big.Frozen = append(big.Frozen, Cgroup{Path: "system.slice/" + strings.Repeat("x", 240) + strconv.Itoa(i),
+			Inode: uint64(i + 1)})
+	}
+
+	if err := f.Store(big); err == nil {
+		t.Error("a journal past what its reader reads was written")
+	}
+
+	if j, err := f.Load(); err != nil || !reflect.DeepEqual(j, want) {
+		t.Errorf("a refused write changed the journal: %+v, %v", j, err)
+	}
+
 	info, err := os.Stat(f.Dir)
 	if err != nil || info.Mode().Perm() != 0o700 {
 		t.Errorf("a journal's directory is %v, %v; want 0700", info.Mode(), err)
@@ -87,6 +104,25 @@ func TestAJournalTheBarrierWouldNotWriteIsRefused(t *testing.T) {
 		{"two values", func(t *testing.T, f FileJournal) { writeJournal(t, f, `{"phase":"idle"}{"phase":"idle"}`) }},
 		{"a member it does not have", func(t *testing.T, f FileJournal) {
 			writeJournal(t, f, `{"phase":"idle","thawed":true}`)
+		}},
+		// THE LAST OF EACH WOULD PASS ON ITS OWN, so only the repeat refuses these.
+		{"a phase named twice", func(t *testing.T, f FileJournal) {
+			writeJournal(t, f, `{"phase":"frozen","attempt":"`+attemptA+`","phase":"idle"}`)
+		}},
+		{"a member named twice in a cgroup", func(t *testing.T, f FileJournal) {
+			writeJournal(t, f, `{"phase":"frozen","attempt":"`+attemptA+`","frozen":[{"path":"a","inode":3,"inode":4}]}`)
+		}},
+		{"a journal others may write", func(t *testing.T, f FileJournal) {
+			if err := os.Chmod(filepath.Join(f.Dir, journalFile), 0o666); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"a FIFO", func(t *testing.T, f FileJournal) {
+			mustRemove(t, filepath.Join(f.Dir, journalFile))
+
+			if err := syscall.Mkfifo(filepath.Join(f.Dir, journalFile), 0o600); err != nil {
+				t.Fatal(err)
+			}
 		}},
 		{"a phase outside the set", func(t *testing.T, f FileJournal) { writeJournal(t, f, `{"phase":"asleep"}`) }},
 		{"a held guest of no attempt", func(t *testing.T, f FileJournal) { writeJournal(t, f, `{"phase":"frozen"}`) }},
@@ -208,7 +244,7 @@ func TestTheTypedCallsReachTheBarrier(t *testing.T) {
 	late := guestNow.Add(time.Hour)
 
 	got = exchange(func(c io.ReadWriter) (Report, error) { return Wake(c, attemptA, late) })
-	if got.State != Woken || len(g.clocked) != 1 || !g.clocked[0].Equal(late) {
+	if got.State != Woken || len(g.clocked) != 1 || g.clocked[0].Before(late) || g.clocked[0].Sub(late) > time.Second {
 		t.Fatalf("Wake = %+v, set the clock to %v", got, g.clocked)
 	}
 

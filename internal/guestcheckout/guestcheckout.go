@@ -262,6 +262,9 @@ type Holder struct {
 	User    string `json:"user"`
 	Command string `json:"command"`
 	Path    string `json:"path"`
+	// start is the process's start time as the scan read it, which with its pid names the
+	// process an end may signal; never written to an answer or a journal.
+	start uint64
 }
 
 // check refuses a holder this package would not write.
@@ -666,6 +669,12 @@ type Agent interface {
 	Sync(ctx context.Context) error
 	// Start starts the agent again, within ctx, on the conversation it ran.
 	Start(ctx context.Context) error
+	// StartOwed says the last settle's end found an agent running, so its start is owed:
+	// false where it found none, or no settle ended it (#514).
+	StartOwed() (bool, error)
+	// OweStart marks the agent's start owed again, so a Start whose taking of the settle's
+	// marker was all that happened before its service restarted still starts it (#514).
+	OweStart() error
 }
 
 // SettledMarker is the file a settle leaves while its VMM is being stopped (#1316): the
@@ -830,6 +839,10 @@ func (s *Server) Answer(ctx context.Context, stream io.ReadWriter) error {
 		return s.write(stream, d, unread(WhyRequest))
 	}
 
+	// WHEN IT WAS READ, by the monotonic clock, so a wake's node time is advanced by what
+	// passed here before it is compared or set.
+	req.received = time.Now()
+
 	return s.write(stream, d, s.barrierAnswer(ctx, req))
 }
 
@@ -839,6 +852,7 @@ type barrierRequest struct {
 	attempt    string
 	endHolders bool
 	at         time.Time
+	received   time.Time
 }
 
 // parseBarrierRequest reads line as a suspend, a wake or an unsuspend: its word, an

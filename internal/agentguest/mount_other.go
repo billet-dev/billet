@@ -39,3 +39,9 @@ func MountedHome(agentauth.GuestHome, string) error { return errNotLinux }
 
 // HomeAt refuses for the same reason.
 func HomeAt(string) error { return errNotLinux }
+
+// UnmountMount refuses for the same reason.
+func UnmountMount(string, uint64) error { return errNotLinux }
+
+// HomeMountID refuses for the same reason.
+func HomeMountID(string) (uint64, error) { return 0, errNotLinux }

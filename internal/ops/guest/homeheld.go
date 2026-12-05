@@ -136,8 +136,55 @@ func (h heldHome) confirm() error {
 	return unix.Fsync(dir)
 }
 
+// pending says a document was kept and not yet confirmed: a mount from it under way, or one a
+// receiver that stopped left. What is pending is could-not-tell to everything but the
+// receiver that keeps it.
+func (h heldHome) pending() (bool, error) {
+	if _, err := os.Lstat(h.dir); errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+
+	dir, err := h.open()
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = unix.Close(dir) }()
+
+	var st unix.Stat_t
+
+	switch err := unix.Fstatat(dir, heldPending, &st, unix.AT_SYMLINK_NOFOLLOW); {
+	case errors.Is(err, unix.ENOENT):
+		return false, nil
+	case err != nil:
+		return false, fmt.Errorf("look up the home's pending document: %w", err)
+	}
+
+	return true, nil
+}
+
+// dropPending removes the pending document, once nothing was mounted from it.
+func (h heldHome) dropPending() error {
+	dir, err := h.open()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = unix.Close(dir) }()
+
+	if err := unix.Unlinkat(dir, heldPending, 0); err != nil && !errors.Is(err, unix.ENOENT) {
+		return fmt.Errorf("remove the home's pending document: %w", err)
+	}
+
+	return unix.Fsync(dir)
+}
+
 // confirmed is the confirmed document, and false when none was ever confirmed.
-func (h heldHome) confirmed() ([]byte, bool, error) {
+func (h heldHome) confirmed() ([]byte, bool, error) { return h.read(heldConfirmed) }
+
+// pendingDocument is the document kept and not yet confirmed, and false when none is.
+func (h heldHome) pendingDocument() ([]byte, bool, error) { return h.read(heldPending) }
+
+// read is the document kept under name, and false when none is.
+func (h heldHome) read(name string) ([]byte, bool, error) {
 	if _, err := os.Lstat(h.dir); errors.Is(err, os.ErrNotExist) {
 		return nil, false, nil
 	}
@@ -148,26 +195,29 @@ func (h heldHome) confirmed() ([]byte, bool, error) {
 	}
 	defer func() { _ = unix.Close(dir) }()
 
-	fd, err := unix.Openat(dir, heldConfirmed, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	// NEVER WAITING ON A FIFO, and judged through the descriptor that is read: a regular file
+	// its owner alone may reach, of a document's size.
+	fd, err := unix.Openat(dir, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if errors.Is(err, unix.ENOENT) {
 		return nil, false, nil
 	} else if err != nil {
 		return nil, false, fmt.Errorf("open the home's document: %w", err)
 	}
 
-	f := os.NewFile(uintptr(fd), heldConfirmed)
+	f := os.NewFile(uintptr(fd), name)
 	defer func() { _ = f.Close() }()
 
-	info, err := f.Stat()
-	if err != nil {
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
 		return nil, false, fmt.Errorf("stat the home's document: %w", err)
 	}
 
-	if !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > maxHeldHome {
-		return nil, false, errors.New("the home's document is not a file of a document's size")
+	if st.Mode&unix.S_IFMT != unix.S_IFREG || st.Size == 0 || st.Size > maxHeldHome || st.Uid != h.uid ||
+		st.Mode&0o077 != 0 {
+		return nil, false, errors.New("the home's document is not its owner's file of a document's size")
 	}
 
-	document := make([]byte, info.Size())
+	document := make([]byte, st.Size)
 	if _, err := f.ReadAt(document, 0); err != nil {
 		return nil, false, fmt.Errorf("read the home's document: %w", err)
 	}

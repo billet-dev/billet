@@ -76,7 +76,12 @@ const homeMountBound = 30 * time.Second
 //     owner mutates the home at a time across both services;
 //   - its document kept as pending before it is mounted, and made the confirmed one only
 //     once its mount is proved that home, so the last confirmed one stays until a
-//     replacement is verified.
+//     replacement is verified;
+//   - A DOCUMENT IS CONFIRMED ONLY FOR A MOUNT IT MADE: a home already mounted is answered
+//     mounted only for the very document confirmed for it, and refused for any other, since
+//     an existing mount says nothing of a key or an access point it was never made with; a
+//     mount that failed leaving no home drops its pending document, and one that may have
+//     left one keeps it, which holds every suspend as could-not-tell until a push succeeds.
 //
 // Its answers are the guest's own word; nothing of the document is logged.
 func mountHome(owner agentguest.HomeOwner, held heldHome, barrier guestcheckout.JournalStore, lock homeLock,
@@ -105,11 +110,40 @@ func mountHome(owner agentguest.HomeOwner, held heldHome, barrier guestcheckout.
 				return fmt.Errorf("a suspension's barrier holds this guest (%s)", j.Phase)
 			}
 
+			switch err := kernel.at(agentauth.HomeMount); {
+			case err == nil:
+				// MOUNTED ALREADY: a push asked again of the very document confirmed for it, or of
+				// the very one pending, whose receiver stopped after its mount and before it was
+				// confirmed, which is confirmed once its mount is proved that home.
+				confirmed, kept, cerr := held.confirmed()
+				if cerr == nil && kept && bytes.Equal(confirmed, document) {
+					return kernel.mounted(home, agentauth.HomeMount)
+				}
+
+				pending, waiting, perr := held.pendingDocument()
+				if cerr != nil || perr != nil || !waiting || !bytes.Equal(pending, document) {
+					return errors.Join(errors.New("a home is mounted that this document did not establish"), cerr, perr)
+				}
+
+				if err := kernel.mounted(home, agentauth.HomeMount); err != nil {
+					return err
+				}
+
+				return held.confirm()
+			case !errors.Is(err, agentguest.ErrNoHome):
+				return err
+			}
+
 			if err := held.keep(document); err != nil {
 				return fmt.Errorf("its document could not be kept for a suspend: %w", err)
 			}
 
 			if err := kernel.mount(home, agentauth.HomeMount, owner); err != nil {
+				// NOTHING MOUNTED IS NOTHING PENDING; anything else stays could-not-tell.
+				if errors.Is(kernel.at(agentauth.HomeMount), agentguest.ErrNoHome) {
+					err = errors.Join(err, held.dropPending())
+				}
+
 				return err
 			}
 

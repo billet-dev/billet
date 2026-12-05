@@ -310,6 +310,28 @@ func (a SystemdAgent) Start(ctx context.Context) error {
 	return fmt.Errorf("guestcheckout: start the coding agent: %w", err)
 }
 
+// StartOwed says the settle's marker, read under its lock, says its settle ended an agent:
+// absent, or one whose settle found none, owes nothing.
+func (a SystemdAgent) StartOwed() (bool, error) {
+	unlock, err := lockMarker(a.marker())
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+
+	raw, err := os.ReadFile(a.marker())
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	} else if err != nil {
+		return false, fmt.Errorf("guestcheckout: read the settle's marker: %w", err)
+	}
+
+	return endedBefore(raw), nil
+}
+
+// OweStart marks the agent's start owed in the settle's marker, keeping its deadline.
+func (a SystemdAgent) OweStart() error { return MarkStartOwed(a.marker(), time.Now()) }
+
 // takeMarker reads the settle's marker and removes it, under its lock.
 func (a SystemdAgent) takeMarker() ([]byte, error) {
 	unlock, err := lockMarker(a.marker())

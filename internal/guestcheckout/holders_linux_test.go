@@ -5,9 +5,12 @@ package guestcheckout
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"syscall"
 	"testing"
@@ -16,18 +19,9 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// WHAT A PROCESS HOLDS IS READ FROM WHAT THE KERNEL LISTS, never asked of the home's server:
-// an open file's mount id from its fdinfo, a mapping's device from its maps line.
-func TestAHoldersFilesAndMappingsAreReadFromWhatTheKernelLists(t *testing.T) {
+// A MAPPING'S DEVICE IS READ FROM WHAT THE KERNEL LISTS, never asked of the home's server.
+func TestAMappingsDeviceIsReadFromWhatTheKernelLists(t *testing.T) {
 	t.Parallel()
-
-	if id, ok := fdinfoMount([]byte("pos:\t0\nflags:\t02100000\nmnt_id:\t412\nino:\t9\n")); !ok || id != 412 {
-		t.Errorf("an fdinfo's mount = %d, %t; want 412", id, ok)
-	}
-
-	if _, ok := fdinfoMount([]byte("pos:\t0\nflags:\t0\n")); ok {
-		t.Error("an fdinfo naming no mount was read as one")
-	}
 
 	home := homeID{mounted: true, mntID: 412, major: 0, minor: 0x3a}
 	maps := []byte("55d0a000-55d0b000 r--p 00000000 fd:01 1234 /usr/bin/vim\n" +
@@ -47,9 +41,11 @@ func TestAHoldersFilesAndMappingsAreReadFromWhatTheKernelLists(t *testing.T) {
 	}
 }
 
-// A HOLDER OF A REAL MOUNT IS NAMED AND ENDED (#514), as root on a Linux host: a tmpfs mounted
-// as the home, a process whose working directory is on it named, and ended through its pidfd;
-// a directory that is no mount has no holders. Run on the shared Linux host.
+// A HOLDER OF A REAL MOUNT IS NAMED AND ENDED (#514), as root on a Linux host, in a mount
+// namespace of the test's own that dies with the thread that made it, so nothing is mounted
+// in the host's: a tmpfs mounted as the home, a process whose working directory is on it
+// named with its account and command, ended through its pidfd once proved the same process,
+// and a directory that is no mount holding no one. Run on the shared Linux host.
 func TestAHolderOfARealMountIsNamedAndEnded(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("mounting a home needs root; run on the shared Linux host")
@@ -60,65 +56,107 @@ func TestAHolderOfARealMountIsNamedAndEnded(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if got, err := (HomeHolders{Target: target}).List(t.Context()); err != nil || len(got) != 0 {
-		t.Fatalf("a directory that is no mount = %v, %v; want no holders", got, err)
+	errs := make(chan error, 1)
+
+	go func() {
+		// NEVER UNLOCKED: the thread ends with this goroutine, and its namespace with it.
+		runtime.LockOSThread()
+
+		errs <- holderRun(t.Context(), target)
+	}()
+
+	if err := <-errs; err != nil {
+		t.Fatal(err)
+	}
+}
+
+// holderRun is the real holder test, on a thread in a mount namespace of its own.
+func holderRun(ctx context.Context, target string) error {
+	if err := unix.Unshare(unix.CLONE_NEWNS); err != nil {
+		return fmt.Errorf("unshare the mount namespace: %w", err)
+	}
+
+	if err := unix.Mount("", "/", "", unix.MS_REC|unix.MS_PRIVATE, ""); err != nil {
+		return fmt.Errorf("make the namespace's mounts private: %w", err)
+	}
+
+	if got, err := (HomeHolders{Target: target}).List(ctx); err != nil || len(got) != 0 {
+		return fmt.Errorf("a directory that is no mount = %v, %w; want no holders", got, err)
 	}
 
 	if err := unix.Mount("tmpfs", target, "tmpfs", 0, "size=1m"); err != nil {
-		t.Fatalf("mount a tmpfs: %v", err)
+		return fmt.Errorf("mount a tmpfs: %w", err)
 	}
-
-	t.Cleanup(func() {
-		if err := unix.Unmount(target, 0); err != nil {
-			t.Errorf("unmount the test's tmpfs: %v", err)
-		}
-	})
 
 	sleeper := exec.Command("sleep", "600")
 	sleeper.Dir = target
 	sleeper.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
 	if err := sleeper.Start(); err != nil {
-		t.Fatal(err)
+		return err
 	}
 
 	exited := make(chan error, 1)
 	go func() { exited <- sleeper.Wait() }()
 
-	t.Cleanup(func() { _ = sleeper.Process.Kill() })
+	defer func() {
+		_ = sleeper.Process.Kill()
+		<-exited
+	}()
 
 	h := HomeHolders{Target: target}
 
-	got, err := h.List(t.Context())
+	got, err := h.List(ctx)
 	if err != nil {
-		t.Fatal(err)
+		return err
 	}
 
 	i := slices.IndexFunc(got, func(hd Holder) bool { return hd.PID == sleeper.Process.Pid })
 	if i < 0 {
-		t.Fatalf("the process holding the home was not named: %+v", got)
+		return fmt.Errorf("the process holding the home was not named: %+v", got)
 	}
 
-	if got[i].Command != "sleep" || got[i].User != "root" || got[i].Path != target {
-		t.Errorf("the holder was named %+v", got[i])
+	if got[i].Command != "sleep" || got[i].User != "root" || got[i].Path != target || got[i].start == 0 {
+		return fmt.Errorf("the holder was named %+v", got[i])
 	}
 
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	// A HOLDER NAMED WITH ANOTHER START TIME IS ANOTHER PROCESS, and is never signalled.
+	impostor := got[i]
+	impostor.start++
+
+	endCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	if err := h.End(endCtx, []Holder{impostor}); err == nil {
+		cancel()
+
+		return errors.New("End answered nothing holds the home while the real holder runs")
+	}
+
+	cancel()
+
+	select {
+	case <-exited:
+		return errors.New("a process named with another start time was signalled")
+	default:
+	}
+
+	endCtx, cancel = context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
-	if err := h.End(ctx, got[i:i+1]); err != nil {
-		t.Fatalf("End: %v", err)
+	if err := h.End(endCtx, got[i:i+1]); err != nil {
+		return fmt.Errorf("End: %w", err)
 	}
 
 	select {
 	case <-exited:
 	case <-time.After(5 * time.Second):
-		t.Fatal("the holder was not ended")
+		return errors.New("the holder was not ended")
 	}
 
-	if left, err := h.List(t.Context()); err != nil || slices.ContainsFunc(left, func(hd Holder) bool {
-		return hd.PID == sleeper.Process.Pid
-	}) {
-		t.Errorf("after End the home is held by %+v, %v", left, err)
+	exited <- nil
+
+	if left, err := h.List(ctx); err != nil || len(left) != 0 {
+		return fmt.Errorf("after End the home is held by %+v, %w", left, err)
 	}
+
+	return nil
 }

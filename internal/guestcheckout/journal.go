@@ -40,7 +40,9 @@ func (f FileJournal) Load() (Journal, error) {
 		return Journal{}, err
 	}
 
-	file, err := os.OpenFile(filepath.Join(f.Dir, journalFile), os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	// NEVER WAITING ON A FIFO, and judged through the descriptor that is read: a regular file
+	// its owner alone may write, of a journal's size.
+	file, err := os.OpenFile(filepath.Join(f.Dir, journalFile), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if errors.Is(err, os.ErrNotExist) {
 		return Journal{Phase: PhaseIdle}, nil
 	} else if err != nil {
@@ -53,13 +55,21 @@ func (f FileJournal) Load() (Journal, error) {
 		return Journal{}, fmt.Errorf("guestcheckout: stat the barrier's journal: %w", err)
 	}
 
-	if !info.Mode().IsRegular() || info.Size() > maxJournal {
-		return Journal{}, errors.New("guestcheckout: the barrier's journal is not a file of a journal's size")
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !info.Mode().IsRegular() || info.Size() > maxJournal || !ok || st.Uid != f.UID ||
+		info.Mode().Perm()&0o022 != 0 {
+		return Journal{}, errors.New("guestcheckout: the barrier's journal is not its owner's file of a journal's " +
+			"size")
 	}
 
 	raw, err := io.ReadAll(io.LimitReader(file, maxJournal+1))
 	if err != nil {
 		return Journal{}, fmt.Errorf("guestcheckout: read the barrier's journal: %w", err)
+	}
+
+	// EACH MEMBER ONCE, AT EVERY LEVEL: a second phase would otherwise override the first.
+	if !uniqueMembers(raw) {
+		return Journal{}, errors.New("guestcheckout: the barrier's journal names a member twice, or is not JSON")
 	}
 
 	dec := json.NewDecoder(bytes.NewReader(raw))
@@ -91,6 +101,11 @@ func (f FileJournal) Store(j Journal) error {
 	raw, err := json.Marshal(j)
 	if err != nil {
 		return fmt.Errorf("guestcheckout: encode the barrier's journal: %w", err)
+	}
+
+	// NEVER ONE ITS READER WOULD REFUSE: what is not written is never acted on.
+	if len(raw) > maxJournal {
+		return fmt.Errorf("guestcheckout: a barrier journal of %d bytes, more than %d", len(raw), maxJournal)
 	}
 
 	if err := os.MkdirAll(f.Dir, 0o700); err != nil {
@@ -125,6 +140,66 @@ func (f FileJournal) Store(j Journal) error {
 	}
 
 	return syncDir(f.Dir)
+}
+
+// uniqueMembers says raw is one JSON value in which no object names a member twice, at any
+// depth.
+func uniqueMembers(raw []byte) bool {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+
+	ok := uniqueValue(dec)
+	if !ok {
+		return false
+	}
+
+	_, err := dec.Token()
+
+	return errors.Is(err, io.EOF)
+}
+
+// uniqueValue reads one JSON value from dec, answering false for an object that names a
+// member twice anywhere in it, or for anything that is not JSON.
+func uniqueValue(dec *json.Decoder) bool {
+	tok, err := dec.Token()
+	if err != nil {
+		return false
+	}
+
+	switch tok {
+	case json.Delim('{'):
+		seen := map[string]bool{}
+
+		for dec.More() {
+			key, err := dec.Token()
+			name, ok := key.(string)
+
+			if err != nil || !ok || seen[name] {
+				return false
+			}
+
+			seen[name] = true
+
+			if !uniqueValue(dec) {
+				return false
+			}
+		}
+
+		_, err := dec.Token()
+
+		return err == nil
+	case json.Delim('['):
+		for dec.More() {
+			if !uniqueValue(dec) {
+				return false
+			}
+		}
+
+		_, err := dec.Token()
+
+		return err == nil
+	default:
+		return true
+	}
 }
 
 // syncDir syncs a directory, so a rename in it is durable.

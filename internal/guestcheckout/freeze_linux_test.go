@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -61,8 +62,32 @@ func (c *fakeCgroups) add(t *testing.T, g string) {
 	}
 }
 
-func (c *fakeCgroups) events(dir string) ([]byte, error) {
-	raw, err := os.ReadFile(filepath.Join(dir, "cgroup.freeze"))
+// replace puts a new cgroup at g in place of the one there: made beside it and renamed over
+// it once it is removed, so it is another inode, as a unit started again under the same name
+// is (kernfs numbers each with a generation of its own; a plain filesystem may give a removed
+// directory's number to the next it makes).
+func (c *fakeCgroups) replace(t *testing.T, g string) {
+	t.Helper()
+
+	staged := g + ".new"
+	c.add(t, staged)
+
+	if err := os.RemoveAll(filepath.Join(c.root, g)); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Rename(filepath.Join(c.root, staged), filepath.Join(c.root, g)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (c *fakeCgroups) events(fd int) ([]byte, error) {
+	raw, err := readAt(fd, "cgroup.freeze")
+	if err != nil {
+		return nil, err
+	}
+
+	dir, err := os.Readlink("/proc/self/fd/" + strconv.Itoa(fd))
 	if err != nil {
 		return nil, err
 	}
@@ -87,7 +112,7 @@ func (c *fakeCgroups) events(dir string) ([]byte, error) {
 
 func (c *fakeCgroups) freezer(kept []string) *CgroupFreezer {
 	return &CgroupFreezer{Root: c.root, Kept: kept, events: c.events,
-		kernelThread: func(pid int) (bool, error) { return pid < 100, nil }}
+		kernelThread: func(pid int) (bool, error) { return pid < 100, nil }, helperWait: 200 * time.Millisecond}
 }
 
 func (c *fakeCgroups) freezeOf(t *testing.T, g string) string {
@@ -197,11 +222,7 @@ func TestAThawLeavesACgroupThatReplacedItsOwn(t *testing.T) {
 	}
 
 	dir := filepath.Join(c.root, "system.slice/postgresql.service")
-	if err := os.RemoveAll(dir); err != nil {
-		t.Fatal(err)
-	}
-
-	c.add(t, "system.slice/postgresql.service")
+	c.replace(t, "system.slice/postgresql.service")
 	writeCgroupFile(t, c.root, "system.slice/postgresql.service", "cgroup.freeze", "1\n")
 
 	if err := f.Thaw(t.Context(), owned[0]); err != nil {
@@ -337,4 +358,109 @@ func TestTheKeptListIsTheSystemsAndTheBarriers(t *testing.T) {
 			t.Errorf("KeptCgroups keeps %s running, which the barrier must freeze", k)
 		}
 	}
+}
+
+// AN OWNED CGROUP IS FROZEN AGAIN: a service that recorded a cgroup and stopped before its
+// write finishes the freeze when it is asked again, and a unit that replaced the one it owned
+// under the same name is a new target of its own, never the owned one.
+func TestAnOwnedCgroupIsFrozenAgainAndAReplacementIsANewTarget(t *testing.T) {
+	t.Parallel()
+
+	c := newFakeCgroups(t, append([]string{"system.slice/postgresql.service", "user.slice"}, guestKept...)...)
+	f := c.freezer(guestKept)
+
+	d, err := f.openCgroup("system.slice/postgresql.service")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	recorded := Cgroup{Path: "system.slice/postgresql.service", Inode: d.inode}
+	d.close()
+
+	var owned []string
+
+	if err := f.Freeze(t.Context(), []Cgroup{recorded}, func(cg Cgroup) error {
+		owned = append(owned, cg.Path)
+
+		return nil
+	}); err != nil {
+		t.Fatalf("Freeze: %v", err)
+	}
+
+	if got := c.freezeOf(t, recorded.Path); got != "1" {
+		t.Errorf("a cgroup recorded and never written reads %s after the freeze asked again", got)
+	}
+
+	if slices.Contains(owned, recorded.Path) {
+		t.Errorf("a cgroup already owned was owned again: %v", owned)
+	}
+
+	// A REPLACEMENT UNDER THE SAME NAME IS A TARGET OF ITS OWN.
+	c.replace(t, recorded.Path)
+
+	owned = nil
+
+	if err := f.Freeze(t.Context(), []Cgroup{recorded}, func(cg Cgroup) error {
+		owned = append(owned, cg.Path)
+
+		return nil
+	}); err != nil {
+		t.Fatalf("Freeze: %v", err)
+	}
+
+	if !slices.Contains(owned, recorded.Path) || c.freezeOf(t, recorded.Path) != "1" {
+		t.Errorf("a replacement under an owned name was not owned and frozen (owned %v)", owned)
+	}
+}
+
+// A KEPT CGROUP RUNS, ITS CHILDREN DO NOT: anything a kept unit delegated is frozen.
+func TestAKeptCgroupsChildrenAreFrozen(t *testing.T) {
+	t.Parallel()
+
+	child := "system.slice/billet-guest-checkout.service/worker"
+	c := newFakeCgroups(t, append([]string{child}, guestKept...)...)
+
+	var owned []string
+
+	if err := c.freezer(guestKept).Freeze(t.Context(), nil, func(cg Cgroup) error {
+		owned = append(owned, cg.Path)
+
+		return nil
+	}); err != nil {
+		t.Fatalf("Freeze: %v", err)
+	}
+
+	if !slices.Contains(owned, child) || c.freezeOf(t, child) != "1" {
+		t.Errorf("a kept unit's child was left running (owned %v)", owned)
+	}
+
+	if c.freezeOf(t, "system.slice/billet-guest-checkout.service") != "0" {
+		t.Error("the kept unit itself was frozen")
+	}
+}
+
+// A USERMODE HELPER IN THE ROOT IS WAITED OUT: one that ends within its wait refuses nothing.
+func TestAHelperInTheRootIsWaitedOut(t *testing.T) {
+	t.Parallel()
+
+	c := newFakeCgroups(t, append([]string{"user.slice"}, guestKept...)...)
+	writeCgroupFile(t, c.root, "", "cgroup.procs", "2\n4242\n")
+
+	ended := make(chan struct{})
+
+	go func() {
+		defer close(ended)
+
+		time.Sleep(50 * time.Millisecond)
+
+		if err := os.WriteFile(filepath.Join(c.root, "cgroup.procs"), []byte("2\n"), 0o644); err != nil {
+			t.Error(err)
+		}
+	}()
+
+	if err := c.freezer(guestKept).Freeze(t.Context(), nil, func(Cgroup) error { return nil }); err != nil {
+		t.Errorf("a helper that ended within its wait refused the freeze: %v", err)
+	}
+
+	<-ended
 }

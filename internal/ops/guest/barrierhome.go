@@ -110,12 +110,13 @@ type homeKernel struct {
 	mount   func(agentauth.GuestHome, string, agentguest.HomeOwner) error
 	mounted func(agentauth.GuestHome, string) error
 	at      func(string) error
-	unmount func(string) error
+	mountID func(string) (uint64, error)
+	unmount func(string, uint64) error
 }
 
 // guestKernel is the guest's own kernel.
 var guestKernel = homeKernel{mount: agentguest.MountHome, mounted: agentguest.MountedHome, at: agentguest.HomeAt,
-	unmount: agentguest.Unmount}
+	mountID: agentguest.HomeMountID, unmount: agentguest.UnmountMount}
 
 // barrierHome is the owner's home as a suspension's barrier acts on it (#514): mounted at
 // target for owner, from the documents held keeps, under lock, its holders found and ended
@@ -138,8 +139,23 @@ func newBarrierHome(target string, owner agentguest.HomeOwner) barrierHome {
 		kernel: guestKernel}
 }
 
-// document is the confirmed document parsed, and false where none is kept.
+// errHomeUnconfirmed is a home document kept and never confirmed: a mount from it may be under
+// way, or may have been left by a receiver that stopped, so what the home is cannot be told.
+var errHomeUnconfirmed = errors.New("a home's document was kept and never confirmed, so what is mounted cannot " +
+	"be told")
+
+// document is the confirmed document parsed, and false where none is kept; a document kept
+// and never confirmed is could-not-tell.
 func (h barrierHome) document() (agentauth.GuestHome, bool, error) {
+	pending, err := h.held.pending()
+	if err != nil {
+		return agentauth.GuestHome{}, false, err
+	}
+
+	if pending {
+		return agentauth.GuestHome{}, false, errHomeUnconfirmed
+	}
+
 	raw, kept, err := h.held.confirmed()
 	if err != nil || !kept {
 		return agentauth.GuestHome{}, false, err
@@ -147,44 +163,46 @@ func (h barrierHome) document() (agentauth.GuestHome, bool, error) {
 
 	home, err := agentauth.ParseGuestHome(raw)
 	if err != nil {
-		return agentauth.GuestHome{}, false, errors.New("the home's kept document is not one this guest mounts")
+		return agentauth.GuestHome{}, false, errors.New("the home's confirmed document is not one this guest mounts")
 	}
 
 	return home, true, nil
 }
 
-// Check is nil when what is mounted at the target is the home the confirmed document names,
-// or no home is mounted there; a home mounted with no document kept, or another than the
-// document names, could not be mounted back, and is never unmounted.
-func (h barrierHome) Check(ctx context.Context) error {
-	return h.lock.homeOp(ctx, func() error {
+// Check reads what is mounted of the home under its lock: a home mounted is one the confirmed
+// document names, its mount's id answered; none mounted is answered so. A home mounted with no
+// document confirmed, another than the document names, or a document never confirmed, is an
+// error: a home that could not be mounted back is never unmounted.
+func (h barrierHome) Check(ctx context.Context) (guestcheckout.HomeState, error) {
+	var state guestcheckout.HomeState
+
+	err := h.lock.homeOp(ctx, func() error {
 		home, kept, err := h.document()
 		if err != nil {
 			return err
 		}
 
-		if !kept {
-			return h.noHome()
-		}
-
-		if err := h.kernel.mounted(home, h.target); err != nil && !errors.Is(err, agentguest.ErrNoHome) {
+		id, err := h.kernel.mountID(h.target)
+		if errors.Is(err, agentguest.ErrNoHome) {
+			return nil
+		} else if err != nil {
 			return err
 		}
 
+		if !kept {
+			return errors.New("a home is mounted that no confirmed document names, so it could not be mounted back")
+		}
+
+		if err := h.kernel.mounted(home, h.target); err != nil {
+			return err
+		}
+
+		state = guestcheckout.HomeState{Mounted: true, Mount: id}
+
 		return nil
 	})
-}
 
-// noHome is nil when no home of either kind is mounted at the target.
-func (h barrierHome) noHome() error {
-	switch err := h.kernel.at(h.target); {
-	case errors.Is(err, agentguest.ErrNoHome):
-		return nil
-	case err != nil:
-		return err
-	default:
-		return errors.New("a home is mounted that no kept document names, so it could not be mounted back")
-	}
+	return state, err
 }
 
 // Holders are every process holding the home.
@@ -197,21 +215,45 @@ func (h barrierHome) EndHolders(ctx context.Context, holders []guestcheckout.Hol
 	return h.holders.End(ctx, holders)
 }
 
-// Unmount drains and unmounts the home, under its lock; one not mounted is nothing to do.
-func (h barrierHome) Unmount(ctx context.Context) error {
-	return h.lock.homeOp(ctx, func() error { return h.kernel.unmount(h.target) })
+// Unmount drains and unmounts the home whose mount is mount, under its lock.
+func (h barrierHome) Unmount(ctx context.Context, mount uint64) error {
+	return h.lock.homeOp(ctx, func() error { return h.kernel.unmount(h.target, mount) })
+}
+
+// Unmounted is nil when no home of either kind is mounted at the target, under its lock.
+func (h barrierHome) Unmounted(ctx context.Context) error {
+	return h.lock.homeOp(ctx, func() error {
+		switch err := h.kernel.at(h.target); {
+		case errors.Is(err, agentguest.ErrNoHome):
+			return nil
+		case err != nil:
+			return err
+		default:
+			return errors.New("a home is mounted")
+		}
+	})
 }
 
 // Remount mounts the home again from the confirmed document, under its lock, and proves the
-// mount is that home; none kept is nothing to do.
+// mount that home; one mounted already is proved and left as it is. No document confirmed is
+// a home that cannot be mounted back.
 func (h barrierHome) Remount(ctx context.Context) error {
 	return h.lock.homeOp(ctx, func() error {
 		home, kept, err := h.document()
-		if err != nil || !kept {
+		if err != nil {
 			return err
 		}
 
-		if err := h.kernel.mount(home, h.target, h.owner); err != nil {
+		if !kept {
+			return errors.New("no confirmed document to mount the home again from")
+		}
+
+		switch err := h.kernel.at(h.target); {
+		case errors.Is(err, agentguest.ErrNoHome):
+			if err := h.kernel.mount(home, h.target, h.owner); err != nil {
+				return err
+			}
+		case err != nil:
 			return err
 		}
 
@@ -219,15 +261,29 @@ func (h barrierHome) Remount(ctx context.Context) error {
 	})
 }
 
-// Mounted is nil when the home the confirmed document names is mounted at the target, or no
-// document is kept.
-func (h barrierHome) Mounted(ctx context.Context) error {
+// Mounted proves under its lock the home the confirmed document names mounted, or, with none
+// confirmed, that none was expected and none is mounted; and then runs then, still under the
+// lock.
+func (h barrierHome) Mounted(ctx context.Context, expected bool, then func() error) error {
 	return h.lock.homeOp(ctx, func() error {
 		home, kept, err := h.document()
-		if err != nil || !kept {
+		if err != nil {
 			return err
 		}
 
-		return h.kernel.mounted(home, h.target)
+		switch {
+		case kept:
+			if err := h.kernel.mounted(home, h.target); err != nil {
+				return err
+			}
+		case expected:
+			return errors.New("the guest had a home when it was suspended, and none was pushed to it since")
+		default:
+			if err := h.kernel.at(h.target); !errors.Is(err, agentguest.ErrNoHome) {
+				return errors.Join(errors.New("a home is mounted that no confirmed document names"), err)
+			}
+		}
+
+		return then()
 	})
 }
