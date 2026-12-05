@@ -53,6 +53,7 @@ Each invariant below is one line here and stated in full, with the incident or m
 - **The channel lists what the release carries, read from what the release carries.**
 - **A verification acts as the probe's holder only while its lock's name still leads to the file it locked.**
 - **A tier says `@verified` or an exact generation, never a bare name.**
+- **A Firecracker node is placed a tier's `@verified` work only once it said it holds that image verified for its contract (#1544).**
 - **A generation records its machine, an image holds one, and nothing resolves to another's (ADR-022).**
 - **A node takes up a newer published image by itself, and the same image is never imported twice.**
 - **An image that leaves components out is completed in a microVM before it is imported, or not imported at all (#584).**

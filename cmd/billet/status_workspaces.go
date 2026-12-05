@@ -197,3 +197,43 @@ func ownAddressLines(hosts map[string]string, required bool) []string {
 
 	return lines
 }
+
+// printImagesWaited names every Firecracker host placed none of a tier's work for want of the
+// guest image it boots (#1544): a pool host importing its image after it joined, or a host
+// whose store has no generation of it verified for its guest contract.
+//
+// IT NEVER FAILS THE COMMAND, for the reason printController does not.
+func printImagesWaited(ctx context.Context, env cli.Env, a *alloc.Allocator) {
+	hosts, err := a.NodesWaitingForImages(ctx)
+	if err != nil {
+		fmt.Fprintf(env.Stdout, "images    unavailable: %v\n", err)
+
+		return
+	}
+
+	for _, line := range imagesWaitedLines(hosts) {
+		fmt.Fprintln(env.Stdout, line)
+	}
+}
+
+// imagesWaitedLines renders the hosts waiting for a guest image: nothing when none is.
+func imagesWaitedLines(hosts []alloc.ImagesWaited) []string {
+	if len(hosts) == 0 {
+		return nil
+	}
+
+	lines := []string{fmt.Sprintf("images    %d host(s) placed no work for a tier's @verified image they have "+
+		"not said they hold", len(hosts))}
+
+	for _, h := range hosts {
+		lacking := strings.Join(h.Lacking, ", ")
+		why := "holds no generation of " + lacking + " verified for its guest contract (importing, or none passed)"
+		if h.Unsaid {
+			why = "has not said which images it holds yet (" + lacking + ")"
+		}
+
+		lines = append(lines, fmt.Sprintf("          %-24s %s", h.Node, why))
+	}
+
+	return lines
+}

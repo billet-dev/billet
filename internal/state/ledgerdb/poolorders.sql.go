@@ -350,7 +350,10 @@ const listPoolIdleHosts = `-- name: ListPoolIdleHosts :many
 SELECT p.order_id, p.node_name, p.arch,
        CAST(COALESCE((SELECT MAX(h.finished_at) FROM job_history h WHERE h.node = p.node_name), '') AS TEXT) AS last_finished,
        CAST(COALESCE((SELECT MAX(e.decided_at) FROM node_enrollments e
-                       WHERE e.name = p.node_name AND e.state = 'approved'), '') AS TEXT) AS joined
+                       WHERE e.name = p.node_name AND e.state = 'approved'), '') AS TEXT) AS joined,
+       CAST(COALESCE((SELECT n.guest_images FROM nodes n WHERE n.name = p.node_name), '') AS TEXT) AS guest_images,
+       CAST(COALESCE((SELECT n.guest_images_known FROM nodes n WHERE n.name = p.node_name), 0) AS BIGINT) AS guest_images_known,
+       CAST(COALESCE((SELECT n.wire_version FROM nodes n WHERE n.name = p.node_name), 0) AS BIGINT) AS wire_version
   FROM pool_orders p
  WHERE p.state = 'placed' AND p.release_requested_at = '' AND p.node_name != '' AND p.join_hold = ''
    AND NOT EXISTS (SELECT 1 FROM leases l
@@ -361,11 +364,14 @@ SELECT p.order_id, p.node_name, p.arch,
 `
 
 type ListPoolIdleHostsRow struct {
-	OrderID      string
-	NodeName     string
-	Arch         string
-	LastFinished string
-	Joined       string
+	OrderID          string
+	NodeName         string
+	Arch             string
+	LastFinished     string
+	Joined           string
+	GuestImages      string
+	GuestImagesKnown int64
+	WireVersion      int64
 }
 
 // The joined pool hosts that hold nothing, with when each last held something: the end of
@@ -373,7 +379,9 @@ type ListPoolIdleHostsRow struct {
 // start of its idleness (ADR-030). A host whose release was asked for, held for a person,
 // or not placed is none of them. COALESCE(node, target_node), as everywhere: an escrow
 // aimed at a host has committed its room; and a workspace compute still charged there holds
-// it as surely (migration 86).
+// it as surely (migration 86). With the guest images its node's newest registration said it
+// can boot, whether it said, and the wire it said it at (#1544): a node not registered yet
+// has none of the three.
 func (q *Queries) ListPoolIdleHosts(ctx context.Context) ([]ListPoolIdleHostsRow, error) {
 	rows, err := q.db.QueryContext(ctx, listPoolIdleHosts)
 	if err != nil {
@@ -389,6 +397,9 @@ func (q *Queries) ListPoolIdleHosts(ctx context.Context) ([]ListPoolIdleHostsRow
 			&i.Arch,
 			&i.LastFinished,
 			&i.Joined,
+			&i.GuestImages,
+			&i.GuestImagesKnown,
+			&i.WireVersion,
 		); err != nil {
 			return nil, err
 		}

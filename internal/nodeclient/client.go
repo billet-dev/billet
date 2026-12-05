@@ -134,6 +134,13 @@ type Client struct {
 	// at all (nodeapi.VersionImageAcceptance); both under regMu.
 	imagesAccept        []string
 	imagesAcceptCarried bool
+	// guestImages are the guest images the last accepted registration's answer asked
+	// this node about, guestImagesCarried whether its wire carries that question
+	// (nodeapi.VersionGuestImages), and imagesReported whether that registration said
+	// which of them it holds; all under regMu (#1544).
+	guestImages        []string
+	guestImagesCarried bool
+	imagesReported     bool
 	// logIndexID is the index the last accepted registration named, empty where the
 	// control plane holds none or its wire carries none.
 	logIndexID string
@@ -699,6 +706,11 @@ type Registration struct {
 	// only when non-nil, because an older plane's strict decoder refuses the field
 	// (nodeapi.VersionWorkspaces).
 	Workspaces *nodeapi.WorkspaceCapability
+	// Images and ImagesKnown are which guest images the plane asked about this node
+	// holds, and whether its store was read (nodeapi.VersionGuestImages, #1544): sent
+	// only once that wire was negotiated, by the registration after the one that was.
+	Images      []string
+	ImagesKnown bool
 	// MemoryGuard is what this node's memory guard holds its purchases to (#754), nil
 	// for a node that is not guarded.
 	MemoryGuard *nodeapi.MemoryGuard
@@ -780,6 +792,15 @@ func (c *Client) Register(ctx context.Context, reg Registration) error {
 func (c *Client) registerWith(ctx context.Context, at int, reg Registration) error {
 	var res nodeapi.RegisterResponse
 
+	// THE IMAGES ONLY ON A WIRE ALREADY NEGOTIATED AT THEIR VERSION: a first
+	// registration does not know its plane's, and an older plane's strict decoder would
+	// refuse the fields and so the node (#1544). The answer asks again until they are said.
+	sendsImages := c.wire.Load() >= nodeapi.VersionGuestImages
+	var images []string
+	if sendsImages && reg.ImagesKnown {
+		images = slices.Clone(reg.Images)
+	}
+
 	self := nodeapi.Self()
 	if c.ceiling > 0 {
 		self.Max = c.ceiling
@@ -818,6 +839,8 @@ func (c *Client) registerWith(ctx context.Context, at int, reg Registration) err
 		CodeBuildRegion:           reg.CodeBuildRegion,
 		Workspaces:                reg.Workspaces,
 		MemoryGuard:               reg.MemoryGuard,
+		Images:                    images,
+		ImagesKnown:               sendsImages && reg.ImagesKnown,
 	}, &res)
 	if err != nil {
 		// THE RANGE IS ADDED TO EVERY FAILURE, unconditionally, rather than
@@ -869,6 +892,12 @@ func (c *Client) registerWith(ctx context.Context, at int, reg Registration) err
 	c.wire.Store(int64(res.Version))
 	c.imagesAccept = slices.Clone(res.ImagesAccept)
 	c.imagesAcceptCarried = res.Version >= nodeapi.VersionImageAcceptance
+	c.guestImagesCarried = res.Version >= nodeapi.VersionGuestImages
+	c.guestImages = nil
+	if c.guestImagesCarried {
+		c.guestImages = slices.Clone(res.GuestImages)
+	}
+	c.imagesReported = sendsImages && reg.ImagesKnown
 	c.logIndexID = ""
 	if res.Version >= nodeapi.VersionJobLogs {
 		c.logIndexID = res.LogIndexID
@@ -897,6 +926,21 @@ func (c *Client) ImageAcceptance() ([]string, bool) {
 	}
 
 	return slices.Clone(c.imagesAccept), true
+}
+
+// GuestImagesAsked is which guest images the last accepted registration's answer asked
+// this node whether it holds, whether that registration said, and false when its wire
+// does not ask (#1544): an answer below nodeapi.VersionGuestImages is silent, and a
+// registration that did not say leaves the node held from the work they boot.
+func (c *Client) GuestImagesAsked() (names []string, reported, asked bool) {
+	c.regMu.Lock()
+	defer c.regMu.Unlock()
+
+	if !c.guestImagesCarried {
+		return nil, false, false
+	}
+
+	return slices.Clone(c.guestImages), c.imagesReported, true
 }
 
 // MacOSLimit is how many macOS guests the last accepted registration said this node

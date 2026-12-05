@@ -805,6 +805,7 @@ type WriteOps interface {
 	FenceWorkspaceComputeUnsent(ctx context.Context, id string) (int64, error)
 	RecordBrowserSessionActivity(ctx context.Context, arg ledgerdb.RecordBrowserSessionActivityParams) (int64, error)
 	RecordNodeBrowserCapability(ctx context.Context, arg ledgerdb.RecordNodeBrowserCapabilityParams) error
+	RecordNodeGuestImages(ctx context.Context, arg ledgerdb.RecordNodeGuestImagesParams) error
 	InsertBrowserContext(ctx context.Context, arg ledgerdb.InsertBrowserContextParams) error
 	SetBrowserContextReady(ctx context.Context, arg ledgerdb.SetBrowserContextReadyParams) (int64, error)
 	MarkBrowserContextDeleted(ctx context.Context, arg ledgerdb.MarkBrowserContextDeletedParams) (int64, error)

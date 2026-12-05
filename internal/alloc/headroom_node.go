@@ -25,6 +25,32 @@ type nodeRow struct {
 	wire int
 	// architectures are what the host reported it launches, or none.
 	architectures []config.Arch
+	// guestImages are the guest images the host said it can boot, and imagesKnown that it
+	// said (#1544).
+	guestImages []string
+	imagesKnown bool
+}
+
+// GuestImagesWireVersion is the oldest wire a Firecracker node says which guest images it
+// can boot on, mirrored from nodeapi.VersionGuestImages as CacheAuthorityWireVersion is
+// (#1544).
+const GuestImagesWireVersion = 91
+
+// bootsImageFor reports whether a host could boot the guest image a tier names by
+// `@verified`, or cannot be asked (#1544): a Firecracker host at GuestImagesWireVersion
+// that has said which images it holds must hold the tier's, one that has not said is
+// held until it does, which it does within one poll of its registration, and a host below
+// that wire, of another backend, or a tier pinning a generation is as before.
+func (n *nodeRow) bootsImageFor(t config.Tier) bool {
+	if n.provider != config.ProviderFirecracker || n.wire < GuestImagesWireVersion {
+		return true
+	}
+	name, verified := t.FirecrackerVerifiedName()
+	if !verified {
+		return true
+	}
+
+	return n.imagesKnown && slices.Contains(n.guestImages, name)
 }
 
 // CacheAuthorityWireVersion is the oldest wire a node can honour a tier's cache
@@ -186,6 +212,13 @@ func (a *Allocator) eligibleFrom(rows []nodeRow, t config.Tier, minWire int) []n
 			continue
 		}
 
+		// NOR ONE THAT HAS NOT SAID IT HOLDS THE IMAGE THE TIER NAMES (#1544): a pool host
+		// registers before its image is imported, and every launch on it would fail with no
+		// generation proved to boot, for as long as the import takes.
+		if !n.bootsImageFor(t) {
+			continue
+		}
+
 		if _, ok := n.cost(t); !ok {
 			continue
 		}
@@ -240,6 +273,10 @@ func nodeRowFrom(row *ledgerdb.ListPlaceableNodesRow) (nodeRow, error) {
 	}
 
 	n.architectures = archs
+	n.imagesKnown = row.GuestImagesKnown == 1
+	if row.GuestImages != "" {
+		n.guestImages = strings.Split(row.GuestImages, ",")
+	}
 
 	shapes, err := decodeRemoteShapes(n.provider, row.Ec2Shapes)
 	if err != nil {
@@ -486,6 +523,51 @@ func (c strandedCandidate) covers(overVCPU int, overMemory config.ByteSize) floa
 	}
 
 	return score
+}
+
+// ImagesWaited is a host the work of a tier's `@verified` image waits on (#1544): a
+// Firecracker host at GuestImagesWireVersion that has not said it holds an image a tier it
+// could run names, with the images it lacks; Unsaid when it has not said what it holds.
+type ImagesWaited struct {
+	Node    string
+	Lacking []string
+	Unsaid  bool
+}
+
+// NodesWaitingForImages is every live Firecracker host placement passes over for a tier's
+// `@verified` image it has not said it holds (#1544), by name: what `billet status` reports.
+func (a *Allocator) NodesWaitingForImages(ctx context.Context) ([]ImagesWaited, error) {
+	var out []ImagesWaited
+
+	err := a.db.View(ctx, func(q querier) error {
+		nodes, err := a.liveNodes(ctx, q)
+		if err != nil {
+			return err
+		}
+
+		out = out[:0]
+		for i := range nodes {
+			n := &nodes[i]
+			var lacking []string
+			for _, t := range a.tiers {
+				name, verified := t.FirecrackerVerifiedName()
+				if !verified || !t.AcceptsProvider(n.provider) ||
+					(t.Arch != "" && !slices.Contains(n.architectures, t.Arch)) || n.bootsImageFor(t) ||
+					slices.Contains(lacking, name) {
+					continue
+				}
+				lacking = append(lacking, name)
+			}
+			if len(lacking) > 0 {
+				slices.Sort(lacking)
+				out = append(out, ImagesWaited{Node: n.name, Lacking: lacking, Unsaid: !n.imagesKnown})
+			}
+		}
+
+		return nil
+	})
+
+	return out, err
 }
 
 // liveNodes lists every reachable host, whatever any tier can use.

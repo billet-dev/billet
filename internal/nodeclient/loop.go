@@ -180,6 +180,15 @@ type LoopOptions struct {
 	// workspaces is what every registration of this process says, made by Run from
 	// Workspaces and grown by WorkspacesNow.
 	workspaces *workspaceCapability
+	// ImagesNow reads which of the guest images named this node holds a generation of
+	// that passed verification for its guest contract (#1544), asked of the images its
+	// plane's last answer named while one of them is not yet said, every ImagesEvery
+	// (DefaultImagesEvery when zero); an error is could-not-tell, which says nothing. Nil
+	// is a node that says nothing of its images, as every node but a Firecracker one.
+	ImagesNow   func(ctx context.Context, names []string) ([]string, error)
+	ImagesEvery time.Duration
+	// images is what every registration of this process says of its guest images.
+	images *guestImages
 	// MemoryGuard is what this node's memory guard holds its purchases to (#754), and
 	// ReadMemory what reads its host's memory and the launches it has in progress,
 	// false when it cannot tell; both nil for a node that is not guarded.
@@ -302,7 +311,7 @@ func (o LoopOptions) ended(ending nodeending.Ending, drainRequested bool) {
 // came back claiming different capacity would move the fleet's arithmetic
 // underneath work it is still holding.
 func (o LoopOptions) registration() Registration {
-	return Registration{
+	reg := Registration{
 		Provider:   o.Provider,
 		GuestOS:    o.GuestOS,
 		Deployment: o.Deployment,
@@ -328,6 +337,11 @@ func (o LoopOptions) registration() Registration {
 		CodeBuildRegion:           o.CodeBuildRegion,
 		Workspaces:                o.workspaceCapability(),
 	}
+	// AND THE IMAGES IT HOLDS, which the client sends only on a wire negotiated at their
+	// version (#1544).
+	reg.Images, reg.ImagesKnown = o.images.get()
+
+	return reg
 }
 
 // workspaceCapability is what a registration says of workspaces: what this process has
@@ -410,6 +424,11 @@ func Run(ctx context.Context, c *Client, compute Compute, opts LoopOptions) erro
 
 	// ONE RECORD OF WHAT IS PUBLISHED, shared by every copy of opts below.
 	opts.workspaces = newWorkspaceCapability(opts.Workspaces)
+	opts.images = &guestImages{}
+
+	if opts.ImagesEvery <= 0 {
+		opts.ImagesEvery = DefaultImagesEvery
+	}
 
 	// STARTED ONCE, AFTER THE FIRST SUCCESSFUL REGISTRATION, and stopped with Run.
 	//
@@ -706,8 +725,9 @@ func register(
 }
 
 // errCapabilityGained ends serve when a sweep finds this node can do more with
-// workspaces than its registration said: the answer is to register again, which says it.
-var errCapabilityGained = errors.New("nodeclient: this node can do more with workspaces than it registered")
+// workspaces, or holds more guest images, than its registration said: the answer is to
+// register again, which says it.
+var errCapabilityGained = errors.New("nodeclient: this node can do more than it registered")
 
 // errControlPlaneLost ends serve when the controller a node is registered with
 // has stopped answering and the node knows another: the answer is to register
@@ -1637,8 +1657,11 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 	// unanswered counts the polls in a row the controller gave no answer to.
 	unanswered := 0
 
-	// gained says a sweep found this node can do more with workspaces than it registered.
-	var gained atomic.Bool
+	// gained says a sweep found this node can do more with workspaces than it registered,
+	// and imagesGained that it holds guest images it has not said, or has said none of what
+	// its plane asked; imagesAt is when it next reads its store for them (#1544), at once.
+	var gained, imagesGained atomic.Bool
+	var imagesAt time.Time
 
 	tend := func() error {
 		custody.Lock()
@@ -1713,6 +1736,25 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 			sweepAt = time.Now().Add(opts.SweepEvery)
 		}
 
+		// A GUEST IMAGE ASKED ABOUT IS READ FOR UNTIL IT IS SAID (#1544): a host that
+		// registered before its image was imported is placed none of the work that image
+		// boots until it registers again saying it holds it, and one whose registration did
+		// not say (a first one, which does not know its plane's wire) says now. Not while
+		// draining, which takes no work.
+		if !draining && opts.ImagesNow != nil && !time.Now().Before(imagesAt) {
+			imagesAt = time.Now().Add(opts.ImagesEvery)
+
+			if asked, reported, ok := c.GuestImagesAsked(); ok && (!reported || opts.images.missing(asked)) {
+				switch read, err := opts.ImagesNow(ctx, asked); {
+				case err != nil:
+					log.Warn("could not read which guest images this node holds; its control plane places it "+
+						"none of the work they boot until it can say", "error", err)
+				case opts.images.gain(read) || !reported:
+					imagesGained.Store(true)
+				}
+			}
+		}
+
 		cmd, ok, err := c.PollHolding(ctx, destroys.held())
 		if err != nil {
 			if errors.Is(err, ErrUnregistered) || errors.Is(err, ErrSuperseded) || ctx.Err() != nil {
@@ -1762,6 +1804,15 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 		if !ok && gained.Load() {
 			log.Info("this node can now do more with workspaces than it registered; registering again",
 				"workspaces", opts.workspaces.get())
+
+			return errCapabilityGained
+		}
+
+		// AND IMAGES IT HOLDS AND HAS NOT SAID, at the same moment and for the same reason
+		// (#1544): until it says, its plane places it none of the work they boot.
+		if !ok && imagesGained.Load() {
+			held, _ := opts.images.get()
+			log.Info("this node holds guest images it has not registered; registering again", "images", held)
 
 			return errCapabilityGained
 		}

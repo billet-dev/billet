@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/junioryono/billet/internal/alloc"
 	"github.com/junioryono/billet/internal/config"
 	"github.com/junioryono/billet/internal/workspace"
 )
@@ -79,5 +80,31 @@ func TestStatusSaysWhichWorkspaceHostsRefuseTheirOwnAddress(t *testing.T) {
 	if got := ownAddressLines(map[string]string{"c-host": "could-not-tell", "b-host": "no"}, false); len(got) != 2 ||
 		!strings.Contains(got[1], "c-host") || !strings.Contains(got[1], "placed no workspace or browser session") {
 		t.Fatalf("with a host still learning and nothing required status said %q, want it alone named", got)
+	}
+}
+
+// STATUS NAMES EVERY HOST PLACED NO WORK FOR AN IMAGE IT HAS NOT SAID IT HOLDS (#1544): nothing
+// while none is, and otherwise a count, and each host with the images it lacks and whether it
+// has said what it holds.
+func TestStatusNamesTheHostsWaitingForAGuestImage(t *testing.T) {
+	t.Parallel()
+
+	if got := imagesWaitedLines(nil); got != nil {
+		t.Fatalf("with no host waiting status said %q", got)
+	}
+
+	got := imagesWaitedLines([]alloc.ImagesWaited{
+		{Node: "pool-o-1", Lacking: []string{"ubuntu-2404-x64"}, Unsaid: true},
+		{Node: "pool-o-2", Lacking: []string{"browser-base", "ubuntu-2404-x64"}},
+	})
+	want := []string{
+		"images    2 host(s) placed no work for a tier's @verified image they have not said they hold",
+		"          pool-o-1                 has not said which images it holds yet (ubuntu-2404-x64)",
+		"          pool-o-2                 holds no generation of browser-base, ubuntu-2404-x64 verified for its " +
+			"guest contract (importing, or none passed)",
+	}
+
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("status said\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }

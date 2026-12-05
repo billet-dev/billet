@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/junioryono/billet/internal/config"
@@ -30,6 +31,12 @@ type PoolIdleHost struct {
 	Since time.Time
 	// Joined is its node's admission, zero when it cannot be read.
 	Joined time.Time
+	// Images are the guest images its node's newest registration said it can boot,
+	// ImagesKnown that it said, and Wire the wire it registered at, zero for a node not
+	// registered yet (#1544).
+	Images      []string
+	ImagesKnown bool
+	Wire        int
 }
 
 // PoolIdleHosts lists the joined pool hosts that hold nothing. A host whose idleness
@@ -53,9 +60,14 @@ func (a *Allocator) PoolIdleHosts(ctx context.Context) ([]PoolIdleHost, error) {
 			}
 
 			joined, _ := idleSince("", r.Joined)
-			out = append(out, PoolIdleHost{
+			h := PoolIdleHost{
 				Order: r.OrderID, Node: r.NodeName, Arch: config.Arch(r.Arch), Since: since, Joined: joined,
-			})
+				ImagesKnown: r.GuestImagesKnown == 1, Wire: int(r.WireVersion),
+			}
+			if r.GuestImages != "" {
+				h.Images = strings.Split(r.GuestImages, ",")
+			}
+			out = append(out, h)
 		}
 
 		return nil

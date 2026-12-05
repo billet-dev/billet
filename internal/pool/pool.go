@@ -903,7 +903,19 @@ func (p *Pool) settling(ctx context.Context, orders []alloc.PoolOrder) (map[conf
 	out := map[config.Arch][]shape{}
 	for _, h := range idle {
 		o := byID[h.Order]
-		if o == nil || h.Joined.IsZero() || !h.Since.Equal(h.Joined) || p.now().Sub(h.Joined) >= p.cfg.DemandFreshness {
+		if o == nil || h.Joined.IsZero() || !h.Since.Equal(h.Joined) {
+			continue
+		}
+		// STILL IMPORTING AN IMAGE ITS WORK BOOTS (#1544): a node that said it lacks one
+		// the architecture's tiers name, or has not said, is placed none of their work
+		// until it holds it, which on an m8id.xlarge took forty minutes after it joined;
+		// read as serving it would have the surge ordered again. Bounded by the life of
+		// the token it joined with, past which a host still without its image is no
+		// host the pool waits for. A node below the wire that says is as before.
+		age := p.now().Sub(h.Joined)
+		importing := h.Wire >= alloc.GuestImagesWireVersion && age < p.cfg.TokenLife &&
+			p.lacksImage(h)
+		if age >= p.cfg.DemandFreshness && !importing {
 			continue
 		}
 		out[h.Arch] = append(out[h.Arch], shapeOf(o))
@@ -946,6 +958,18 @@ func (p *Pool) order(ctx context.Context, arch config.Arch, choice Choice) (bool
 	p.log.Info("ordering a pool host", "order", id, "arch", arch, "source", choice.Source, "shape", choice.Shape)
 
 	return p.send(ctx, o, true)
+}
+
+// lacksImage reports whether a joined host has not said it holds a guest image a
+// Firecracker tier of its architecture names by `@verified` (#1544).
+func (p *Pool) lacksImage(h alloc.PoolIdleHost) bool {
+	for _, name := range config.CatalogueFirecrackerVerifiedImages(p.cfg.Tiers, h.Arch) {
+		if !h.ImagesKnown || !slices.Contains(h.Images, name) {
+			return true
+		}
+	}
+
+	return false
 }
 
 // firstChoice is the first choice its source has not refused inside the backoff.

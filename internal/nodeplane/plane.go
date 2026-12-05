@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -1636,6 +1637,7 @@ func (p *Plane) register(
 			negotiated >= nodeapi.VersionWorkspaceSuspends
 		reg.RunsBrowsers = capability.Browsers
 		reg.OwnAddress = ownAddressSaid(req, capability)
+		reg.GuestImages, reg.GuestImagesKnown = negotiatedGuestImages(req, negotiated)
 
 		// A WORKSPACE NEVER RUNS WITHOUT ITS OWNER'S HOME (#513): on a deployment whose
 		// workspaces have homes, a node that does not list its backend runs none, so
@@ -1722,7 +1724,7 @@ func (p *Plane) register(
 			"node; the newer process keeps its commands",
 			"node", req.Node, "arrived_at_epoch", epoch, "current", n.ledgerEpoch)
 
-		return p.wireResponse(negotiated, req.Node), nil
+		return p.wireResponse(negotiated, req), nil
 	}
 	if n.incarnation != "" && n.incarnation != req.Incarnation {
 		// SAID OUT LOUD, because the two causes need different fixes and look
@@ -1849,7 +1851,7 @@ func (p *Plane) register(
 		p.adoptOwnershipLocked(req.Node, req.Incarnation, req.Instances, true, nil)
 	}
 
-	return p.wireResponse(negotiated, req.Node), nil
+	return p.wireResponse(negotiated, req), nil
 }
 
 // wireResponse answers a registration with the version it settled on.
@@ -1859,7 +1861,8 @@ func (p *Plane) register(
 // preference there would tell a node it had agreed to a version it does not
 // implement — for the one registration that is least able to complain, since
 // nothing further in that path runs.
-func (p *Plane) wireResponse(negotiated int, node string) nodeapi.RegisterResponse {
+func (p *Plane) wireResponse(negotiated int, req nodeapi.RegisterRequest) nodeapi.RegisterResponse {
+	node := req.Node
 	res := nodeapi.RegisterResponse{
 		Version:         negotiated,
 		MinVersion:      nodeapi.MinVersion,
@@ -1885,6 +1888,12 @@ func (p *Plane) wireResponse(negotiated int, node string) nodeapi.RegisterRespon
 	if p.macOSLimit != nil && negotiated >= nodeapi.VersionTartVerified {
 		limit := p.macOSLimit(node)
 		res.MacOSVMLimit = &limit
+	}
+
+	// WHICH GUEST IMAGES IT IS ASKED WHETHER IT HOLDS (#1544): those a tier it could run
+	// names by `@verified`, to a Firecracker node alone, on the architectures it reported.
+	if negotiated >= nodeapi.VersionGuestImages && req.Provider == config.ProviderFirecracker {
+		res.GuestImages = guestImagesAsked(slices.Collect(maps.Values(p.tiers)), req.Architectures)
 	}
 
 	return res

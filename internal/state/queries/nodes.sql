@@ -119,10 +119,17 @@ UPDATE nodes
 -- for; a re-registration clears both. The two columns answer different questions:
 -- can this host be reached, and does it take new work.
 SELECT name, provider, site, total_vcpu, total_memory, ec2_shapes, wire_version, architectures,
-       incarnation, memory_guard_min_available, memory_guard_max_full_centi
+       incarnation, memory_guard_min_available, memory_guard_max_full_centi,
+       guest_images, guest_images_known
   FROM nodes
  WHERE live = 1 AND drained = 0
  ORDER BY name;
+
+-- name: RecordNodeGuestImages :exec
+-- Which guest images a registration said its node can boot, and whether it said (#1544),
+-- written in the registration's own transaction: a node that has not said, or is too old
+-- to, is recorded unknown, and its newest registration is the answer either way.
+UPDATE nodes SET guest_images = @guest_images, guest_images_known = @guest_images_known WHERE name = @name;
 
 -- name: ListContributingNodes :many
 -- What every host the fleet still expects to answer contributes, offline ones

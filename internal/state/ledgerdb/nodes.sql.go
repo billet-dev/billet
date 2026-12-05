@@ -557,7 +557,8 @@ func (q *Queries) ListOutstandingRemoteShapes(ctx context.Context) ([]ListOutsta
 
 const listPlaceableNodes = `-- name: ListPlaceableNodes :many
 SELECT name, provider, site, total_vcpu, total_memory, ec2_shapes, wire_version, architectures,
-       incarnation, memory_guard_min_available, memory_guard_max_full_centi
+       incarnation, memory_guard_min_available, memory_guard_max_full_centi,
+       guest_images, guest_images_known
   FROM nodes
  WHERE live = 1 AND drained = 0
  ORDER BY name
@@ -575,6 +576,8 @@ type ListPlaceableNodesRow struct {
 	Incarnation             string
 	MemoryGuardMinAvailable int64
 	MemoryGuardMaxFullCenti int64
+	GuestImages             string
+	GuestImagesKnown        int64
 }
 
 // The hosts a lease may be placed on at all.
@@ -615,6 +618,8 @@ func (q *Queries) ListPlaceableNodes(ctx context.Context) ([]ListPlaceableNodesR
 			&i.Incarnation,
 			&i.MemoryGuardMinAvailable,
 			&i.MemoryGuardMaxFullCenti,
+			&i.GuestImages,
+			&i.GuestImagesKnown,
 		); err != nil {
 			return nil, err
 		}
@@ -1042,6 +1047,24 @@ func (q *Queries) ReadNodeUpgradeClaim(ctx context.Context, name string) (ReadNo
 	var i ReadNodeUpgradeClaimRow
 	err := row.Scan(&i.Epoch, &i.UpgradeClaim, &i.UpgradeClaimEpoch)
 	return i, err
+}
+
+const recordNodeGuestImages = `-- name: RecordNodeGuestImages :exec
+UPDATE nodes SET guest_images = $1, guest_images_known = $2 WHERE name = $3
+`
+
+type RecordNodeGuestImagesParams struct {
+	GuestImages      string
+	GuestImagesKnown int64
+	Name             string
+}
+
+// Which guest images a registration said its node can boot, and whether it said (#1544),
+// written in the registration's own transaction: a node that has not said, or is too old
+// to, is recorded unknown, and its newest registration is the answer either way.
+func (q *Queries) RecordNodeGuestImages(ctx context.Context, arg RecordNodeGuestImagesParams) error {
+	_, err := q.db.ExecContext(ctx, recordNodeGuestImages, arg.GuestImages, arg.GuestImagesKnown, arg.Name)
+	return err
 }
 
 const recordNodeUpgradeClaim = `-- name: RecordNodeUpgradeClaim :execrows
