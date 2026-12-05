@@ -1566,3 +1566,33 @@ func TestAStartsEndKicksOnlyForAHostThatHeldOneBack(t *testing.T) {
 		t.Error("the controller was kicked twice within a second")
 	}
 }
+
+// A HOST THAT HELD A START BACK IN AN EARLIER PASS AND HOLDS NONE NOW sends no kick when a start
+// ends there (#1132): each pass finds again which hosts hold one back.
+func TestAHostThatHeldNoneBackThisPassIsNotKickedFor(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.c.startsPerHost = 1
+
+	h.c.mu.Lock()
+	h.c.heldBack[host] = true
+	h.c.mu.Unlock()
+
+	if _, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	select {
+	case <-h.c.kick: // the start's own kick
+	default:
+	}
+
+	h.pass(t)
+
+	select {
+	case <-h.c.kick:
+		t.Error("a start's end kicked the controller for a host that held nothing back in this pass")
+	default:
+	}
+}
