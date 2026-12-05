@@ -96,10 +96,11 @@ export function decodeScreen(payload) {
 // toPage is where a point on the screen, in client pixels, falls on the page the frame
 // shows, in the page's CSS pixels, given where the picture is drawn (rect, as
 // getBoundingClientRect answers it, after any zoom); null outside it. BY THE FRAME'S WIDTH
-// AND HEIGHT ALONE: the input's coordinates are the visual viewport's, as the picture is, so
-// the frame's scroll offsets are not added (measured on Chrome 158 under the engine's phone
-// emulation, 2026-12-05, internal/guestbrowser TestRealChromeMapsAPointOnThePictureOntoThePage,
-// where the page's scale stayed 1 however it was asked to change).
+// AND HEIGHT ALONE: an input's coordinates are the viewport's, not the document's, as the
+// picture is, so the frame's scroll offsets are not added (measured on Chrome 158 under the
+// engine's emulation, which is not a mobile one, so a page's scale is 1 and its visual
+// viewport its layout viewport: internal/guestbrowser's
+// TestRealChromeMapsAPointOnThePictureOntoThePage, 2026-12-05).
 // With clamp, a point outside the picture is taken to its nearest edge, as a press's
 // release dragged off the picture is.
 export function toPage(meta, rect, clientX, clientY, clamp = false) {
@@ -600,25 +601,44 @@ export function kindOf(want) {
   return want ? `${want.element}:${want.type}:${want.autocomplete}` : "";
 }
 
-// DISPLAY_WAIT is how long a view that connected may show no picture of the page before it
-// ends as unavailable, in milliseconds (#1332): a decode that fails on every frame, or an
-// engine that sends none, would otherwise leave its embedder told it connected and never that
-// it ended.
-export const DISPLAY_WAIT = 30000;
+// DISPLAY_WAIT is how long a view that connected may show no picture of a page there is
+// before it ends as no-picture, in milliseconds (#1332): a decode that fails on every frame,
+// or an engine that sends none, would otherwise leave its embedder told it connected and never
+// that it ended. Two of the engine's attempts to start its screencast, each bounded at ten
+// seconds, and the wait between them fit within it.
+export const DISPLAY_WAIT = 60000;
 
-// Display is whether a view has shown the page since it connected. connected starts its wait
-// at now, drawn ends it for good, and due says at now that the wait has passed with nothing
-// shown. Each method takes the time, so a test steers the clock.
+// Display is whether a view has shown the page since it connected: its wait runs only while
+// the browser has a page (a view whose pages were all closed waits for the next as it always
+// did), starting again when one comes, and drawn ends it for good. Each method takes the time,
+// so a test steers the clock.
 export class Display {
   constructor(wait = DISPLAY_WAIT) {
     this.wait = wait;
     this.since = null;
     this.shown = false;
+    this.open = false;
+    this.paged = true;
   }
 
   connected(now) {
-    if (!this.shown) {
+    this.open = true;
+    if (!this.shown && this.paged) {
       this.since = now;
+    }
+  }
+
+  // pages is the page list's count at now: none pauses the wait, and the first after none
+  // starts it again.
+  pages(count, now) {
+    if (count === 0) {
+      this.paged = false;
+      this.since = null;
+    } else if (!this.paged) {
+      this.paged = true;
+      if (this.open && !this.shown) {
+        this.since = now;
+      }
     }
   }
 
@@ -626,9 +646,57 @@ export class Display {
     this.shown = true;
   }
 
-  due(now) {
-    return !this.shown && this.since !== null && now - this.since >= this.wait;
+  // check says at now what the view does: "done" once a picture was shown, "end" once its wait
+  // has passed with none shown and none being decoded, and "wait" otherwise; and, waiting, in
+  // how many milliseconds to ask again.
+  check(now, decoding) {
+    if (this.shown) {
+      return { step: "done", after: 0 };
+    }
+    if (this.since === null) {
+      return { step: "wait", after: this.wait };
+    }
+    const left = this.wait - (now - this.since);
+    if (left > 0) {
+      return { step: "wait", after: left };
+    }
+    // A FRAME BEING DECODED as the wait ends is given its moment.
+    return decoding ? { step: "wait", after: 1000 } : { step: "end", after: 0 };
   }
+}
+
+// keepsField says the mirrored field of element (focused or not) is kept for a page's field of
+// want, rather than made anew: one of the same element, or an input the person's tap focused
+// taking a text area's role (#1332), since a field made outside the gesture does not raise a
+// phone's keyboard. Never the other way: a field the page names as an input (a password's, an
+// email's) is made as one, for what the platform offers to fill in it.
+export function keepsField(element, focused, want) {
+  return element === want || (focused && element === "input" && want === "textarea");
+}
+
+// fieldTypeFor is the type of a mirrored field of tag (its element, upper case as the DOM names
+// it) for want: an input taking a text area's role is a plain text field; anything but an
+// input has none.
+export function fieldTypeFor(tag, want) {
+  if (tag !== "INPUT") {
+    return "";
+  }
+  return want.element === "input" ? want.type : "text";
+}
+
+// autocompleteFor is the autocomplete a mirrored field of tag carries for want: the page's own,
+// but none on an input taking a text area's role, which a text area is not offered either.
+export function autocompleteFor(tag, want) {
+  if (tag === "INPUT" && want.element === "textarea") {
+    return "off";
+  }
+  return want.autocomplete || "off";
+}
+
+// enterTypesNewLine says Enter in a field of role types a new line into the page's, rather than
+// pressing Enter there: a text area's, whatever element mirrors it.
+export function enterTypesNewLine(role) {
+  return role === "textarea";
 }
 
 // OPEN is the one message a framed viewer takes its token from.

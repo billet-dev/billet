@@ -12,6 +12,10 @@ import {
   COMMIT_WAIT,
   DISPLAY_WAIT,
   Display,
+  autocompleteFor,
+  enterTypesNewLine,
+  fieldTypeFor,
+  keepsField,
   SENTINEL,
   decodeFrame,
   decodeScreen,
@@ -429,21 +433,67 @@ test("a discarded composition sends nothing of itself, to its commit", () => {
   assert.equal(chrome.input(SENTINEL + "a", false).send, "a", "typing after a settled discard was dropped");
 });
 
-test("a view that connected and shows no picture of the page within its wait is due to end, and one shown never is", () => {
+test("a view that connected and shows no picture of a page there is within its wait ends, and one shown never does", () => {
   const d = new Display(DISPLAY_WAIT);
-  assert.equal(d.due(DISPLAY_WAIT * 10), false, "a view not yet connected waits for nothing");
+  assert.deepEqual(d.check(DISPLAY_WAIT * 10, false).step, "wait", "a view not yet connected waits for nothing");
   d.connected(1000);
-  assert.equal(d.due(1000 + DISPLAY_WAIT - 1), false, "within the wait it is not due");
-  assert.equal(d.due(1000 + DISPLAY_WAIT), true, "at the wait it is due");
+  assert.deepEqual(d.check(1000 + DISPLAY_WAIT - 1, false), { step: "wait", after: 1 }, "within the wait it waits what is left");
+  assert.deepEqual(d.check(1000 + DISPLAY_WAIT, false), { step: "end", after: 0 }, "at the wait it ends");
+  assert.deepEqual(d.check(1000 + DISPLAY_WAIT, true), { step: "wait", after: 1000 }, "a frame being decoded is given its moment");
 
   const shown = new Display(DISPLAY_WAIT);
   shown.connected(1000);
   shown.drawn();
-  assert.equal(shown.due(1000 + DISPLAY_WAIT * 10), false, "a view that showed the page is never due");
+  assert.equal(shown.check(1000 + DISPLAY_WAIT * 10, false).step, "done", "a view that showed the page is done");
   shown.connected(5000);
-  assert.equal(shown.due(5000 + DISPLAY_WAIT), false, "connecting again after a picture starts no wait");
+  assert.equal(shown.check(5000 + DISPLAY_WAIT, false).step, "done", "connecting again after a picture starts no wait");
 
   const atZero = new Display(DISPLAY_WAIT);
   atZero.connected(0);
-  assert.equal(atZero.due(DISPLAY_WAIT), true, "a clock that starts at zero still counts");
+  assert.equal(atZero.check(DISPLAY_WAIT, false).step, "end", "a clock that starts at zero still counts");
+});
+
+test("a view's first-display wait pauses while the browser has no page and starts again with the next", () => {
+  const d = new Display(DISPLAY_WAIT);
+  d.connected(1000);
+  d.pages(0, 2000);
+  assert.equal(d.check(1000 + DISPLAY_WAIT * 10, false).step, "wait", "a view of no page never ends for it");
+  d.pages(1, 500000);
+  assert.deepEqual(d.check(500000 + DISPLAY_WAIT - 1, false), { step: "wait", after: 1 }, "the wait starts with the page");
+  assert.equal(d.check(500000 + DISPLAY_WAIT, false).step, "end", "and ends a whole wait after it");
+
+  const before = new Display(DISPLAY_WAIT);
+  before.pages(0, 0);
+  before.connected(1000);
+  assert.equal(before.check(1000 + DISPLAY_WAIT, false).step, "wait", "a view that connects to no page waits for one");
+  before.pages(2, 3000);
+  assert.equal(before.check(3000 + DISPLAY_WAIT, false).step, "end", "and ends a whole wait after it comes");
+
+  const listed = new Display(DISPLAY_WAIT);
+  listed.connected(1000);
+  listed.pages(3, 50000);
+  assert.equal(listed.check(1000 + DISPLAY_WAIT, false).step, "end", "a page list naming pages starts no new wait");
+});
+
+test("the field a tap focused is kept for a text area, and a field the page names as an input is made as one", () => {
+  assert.equal(keepsField("input", true, "textarea"), true, "the tap's input takes the text area's role");
+  assert.equal(keepsField("input", false, "textarea"), false, "an input nobody is typing into is made anew");
+  assert.equal(keepsField("textarea", true, "input"), false, "a text area never becomes an input");
+  assert.equal(keepsField("input", false, "input"), true, "the same element is kept");
+  assert.equal(keepsField("textarea", false, "textarea"), true, "the same element is kept");
+});
+
+test("an input in a text area's role is a plain text field whose Enter types a new line and that offers nothing to fill", () => {
+  const area = { element: "textarea", type: "", autocomplete: "username" };
+  const password = { element: "input", type: "password", autocomplete: "current-password" };
+  assert.equal(fieldTypeFor("INPUT", area), "text");
+  assert.equal(fieldTypeFor("INPUT", password), "password");
+  assert.equal(fieldTypeFor("TEXTAREA", area), "");
+  assert.equal(autocompleteFor("INPUT", area), "off");
+  assert.equal(autocompleteFor("TEXTAREA", area), "username");
+  assert.equal(autocompleteFor("INPUT", password), "current-password");
+  assert.equal(autocompleteFor("INPUT", { element: "input", type: "text", autocomplete: "" }), "off");
+  assert.equal(enterTypesNewLine("textarea"), true);
+  assert.equal(enterTypesNewLine("input"), false);
+  assert.equal(enterTypesNewLine(undefined), false);
 });

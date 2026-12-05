@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"image/jpeg"
+	"io"
 	"math"
 	"net"
 	"testing"
@@ -20,20 +21,20 @@ import (
 // alone (sdk/live-view/viewer/core.js toPage), and the engine sends Input.dispatchMouseEvent
 // and Input.dispatchTouchEvent at what it is given. Chrome's screencast also says the page's
 // scale, its top offset and its scroll offsets, which toPage leaves out. Measured on Chrome 158
-// on 2026-12-05: under the engine's phone emulation the page's scale stays 1, a page with no
-// viewport meta laid out at the device's width too, and a click and a touch at toPage's point
-// land on the target, scrolled or not, while adding the frame's scroll offsets lands them off it,
-// since the input's coordinates are the visual viewport's, as the picture is. This holds it, on a
-// real Chrome under the
-// engine, a page with a red square at a known place, on a phone: under each viewport (a page
-// that fits the phone, scrolled; a page with no viewport meta, which the phone lays out wide
-// and shows zoomed out, at its top and scrolled), it reads a frame of the page as it stands
-// (its meta's scale and scroll the page's own), finds the square in the frame's picture, and
-// sends a click and a touch through the engine's input port at the point toPage gives and at
-// the scroll-adding mapping, and asserts toPage's lands on the target and the other does not
-// wherever the page is scrolled.
-// (Emulation.setPageScaleFactor and Input.synthesizePinchGesture changed no frame's scale on
-// Chrome 158 here, measured 2026-12-05.)
+// on 2026-12-05: under the engine's emulation, which is not a mobile one, the page's scale
+// stays 1 and a page with no viewport meta is laid out at the device's width as one with it is;
+// a click and a touch at toPage's point land on the target, scrolled or not, and adding the
+// frame's scroll offsets lands them off it, since an input's coordinates are the viewport's,
+// not the document's, as the picture is. (Emulation.setPageScaleFactor and
+// Input.synthesizePinchGesture changed no frame's scale.)
+//
+// This holds it on a real Chrome under the engine with a phone's identity, on a page with a
+// red square at a known place: under each viewport (a page that fits, scrolled across and
+// down; one with no viewport meta, at its top and scrolled) it reads a frame of the page as it
+// stands, finds the square in its picture, and sends a click and a touch through the engine's
+// input port at toPage's point and, wherever the page is scrolled, at the point with the
+// frame's scroll added. toPage's must land on the target where the page saw it sent, and the
+// other must land, off it.
 func TestRealChromeMapsAPointOnThePictureOntoThePage(t *testing.T) {
 	r := newRealEngine(t)
 	addrs := serveReal(t, r)
@@ -52,12 +53,16 @@ func TestRealChromeMapsAPointOnThePictureOntoThePage(t *testing.T) {
 	session := r.page(t, "http://"+siteAddr+"/target")
 	input := dial(t, addrs["input"])
 
+	// THE INPUT'S VIEW IS READ AWAY, so its frames never fill the socket and hold the engine's
+	// write to it past its bound.
+	go func() { _, _ = io.Copy(io.Discard, input) }()
+
 	for _, setup := range []struct {
 		name  string
 		apply func()
 	}{
 		{"fitting, scrolled", func() {
-			r.eval(t, session, `(window.scrollTo(0, 300), true)`, new(bool))
+			r.eval(t, session, `(window.scrollTo(100, 300), true)`, new(bool))
 		}},
 		{"wide, at its top", func() {
 			r.navigate(t, session, "http://"+siteAddr+"/target-wide")
@@ -90,17 +95,36 @@ func TestRealChromeMapsAPointOnThePictureOntoThePage(t *testing.T) {
 			withScroll := [2]float64{meta.ScrollX + toPage[0], meta.ScrollY + toPage[1]}
 
 			for _, kind := range []string{"mouse", "touch"} {
-				if hit, seen := tapAt(t, r, session, input, meta, kind, toPage); hit != "t" {
+				hit, seen, ok := tapAt(t, r, session, input, meta, kind, toPage)
+
+				switch {
+				case !ok:
+					t.Errorf("a %s at toPage's (%.1f, %.1f) reached no page", kind, toPage[0], toPage[1])
+				case hit != "t":
 					t.Errorf("a %s at toPage's (%.1f, %.1f) landed on %q, the page seeing (%.1f, %.1f), want the target",
 						kind, toPage[0], toPage[1], hit, seen[0], seen[1])
+				case math.Abs(seen[0]-toPage[0]) > 1 || math.Abs(seen[1]-toPage[1]) > 1:
+					t.Errorf("a %s sent at (%.1f, %.1f) was seen by the page at (%.1f, %.1f)", kind, toPage[0], toPage[1],
+						seen[0], seen[1])
 				}
 
-				// THE CONTROL: adding the frame's scroll lands it off the target once the page is scrolled.
-				if meta.ScrollY > 0 {
-					if hit, _ := tapAt(t, r, session, input, meta, kind, withScroll); hit == "t" {
-						t.Errorf("a %s with the frame's scroll added also landed on the target: the scroll did not move it",
-							kind)
-					}
+				// THE CONTROL: with the frame's scroll added, a scrolled page is given the event and
+				// it lands off the target, where the page saw it sent.
+				if meta.ScrollX == 0 && meta.ScrollY == 0 {
+					continue
+				}
+
+				hit, seen, ok = tapAt(t, r, session, input, meta, kind, withScroll)
+
+				switch {
+				case !ok:
+					t.Errorf("a %s with the frame's scroll added, at (%.1f, %.1f), reached no page: the control proves nothing",
+						kind, withScroll[0], withScroll[1])
+				case hit == "t":
+					t.Errorf("a %s with the frame's scroll added also landed on the target: the scroll did not move it", kind)
+				case math.Abs(seen[0]-withScroll[0]) > 1 || math.Abs(seen[1]-withScroll[1]) > 1:
+					t.Errorf("a %s sent at (%.1f, %.1f) was seen by the page at (%.1f, %.1f)", kind, withScroll[0],
+						withScroll[1], seen[0], seen[1])
 				}
 			}
 		})
@@ -128,11 +152,14 @@ func squareInAFrame(t *testing.T, addr string, scale, left, top float64) (frameM
 			t.Fatalf("the view ended: %v", err)
 		}
 
-		if kind != kindFrame {
+		if kind != kindFrame || len(payload) < 4 {
 			continue
 		}
 
-		n := binary.BigEndian.Uint32(payload[:4])
+		n := uint64(binary.BigEndian.Uint32(payload[:4]))
+		if n > uint64(len(payload)-4) {
+			continue
+		}
 
 		var meta frameMeta
 		if err := json.Unmarshal(payload[4:4+n], &meta); err != nil || math.Abs(meta.PageScale-scale) > 0.01 ||
@@ -169,11 +196,15 @@ func squareInAFrame(t *testing.T, addr string, scale, left, top float64) (frameM
 }
 
 // tapAt sends a click or a touch through the engine's input port at at, on the page and
-// document meta names, and answers the id of what the page says it landed on and where the
-// page saw it.
+// document meta names, and answers the id of what the page says the first event of that kind
+// since landed on and where the page saw it, or false when none came within five seconds.
+// A touch's compatibility mouse events are let land before it answers, so none is taken for
+// the next tap's.
 func tapAt(t *testing.T, r *realEngine, session string, input net.Conn, meta frameMeta, kind string, at [2]float64,
-) (string, [2]float64) {
+) (string, [2]float64, bool) {
 	t.Helper()
+
+	defer time.Sleep(300 * time.Millisecond)
 
 	var before int
 
@@ -204,12 +235,12 @@ func tapAt(t *testing.T, r *realEngine, session string, input net.Conn, meta fra
 
 		r.eval(t, session, `window.__hits`, &hits)
 
-		if len(hits) > before {
-			h := hits[len(hits)-1]
-
-			return h.ID, [2]float64{h.X, h.Y}
+		for i := before; i < len(hits); i++ {
+			if hits[i].Kind == kind {
+				return hits[i].ID, [2]float64{hits[i].X, hits[i].Y}, true
+			}
 		}
 	}
 
-	return fmt.Sprintf("nothing (no %s event within 5s)", kind), [2]float64{math.NaN(), math.NaN()}
+	return fmt.Sprintf("nothing (no %s event within 5s)", kind), [2]float64{math.NaN(), math.NaN()}, false
 }

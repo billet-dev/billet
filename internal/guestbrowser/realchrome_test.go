@@ -308,9 +308,10 @@ func startSite(t *testing.T) *site {
 	mux.HandleFunc("/field", func(w http.ResponseWriter, _ *http.Request) {
 		writeBody(w, `<!doctype html><body><input id=f type=email inputmode=email autocomplete=username autofocus></body>`)
 	})
-	// A TARGET A TAP CAN LAND ON (#1332): a red square at a known place on a page taller than
-	// any window, with every click and touch it is given recorded where the page saw it; at
-	// /target-wide with no viewport meta, which a phone lays out wide and shows zoomed out.
+	// A TARGET A TAP CAN LAND ON (#1332): a red square at a known place on a page taller and
+	// wider than any window, with every click and touch it is given recorded where the page saw
+	// it; at /target-wide with no viewport meta (laid out at the device's width all the same
+	// under the engine's emulation, which is not a mobile one: measured 2026-12-05).
 	target := func(meta string) http.HandlerFunc {
 		return func(w http.ResponseWriter, _ *http.Request) {
 			writeBody(w, `<!doctype html>`+meta+`

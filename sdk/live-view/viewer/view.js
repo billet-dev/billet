@@ -18,6 +18,10 @@ import {
   DISPLAY_WAIT,
   Display,
   KIND,
+  autocompleteFor,
+  enterTypesNewLine,
+  fieldTypeFor,
+  keepsField,
   Mirror,
   SENTINEL,
   SUBPROTOCOL,
@@ -157,25 +161,26 @@ export class LiveView {
       this.say("Waiting for the page…");
       this.emit("connected", {});
       this.display.connected(clock());
-      this.displayTimer = setTimeout(() => this.checkDisplay(), DISPLAY_WAIT + 10);
+      this.checkDisplay();
     });
     ws.addEventListener("message", (ev) => this.onMessage(ev.data));
     ws.addEventListener("close", (ev) => this.end(ev.code));
     this.listen();
   }
 
-  // checkDisplay ends a view that has shown no picture of the page in DISPLAY_WAIT since it
-  // connected; a timer that runs early waits out what is left.
+  // checkDisplay ends a view that has shown no picture of a page there was for DISPLAY_WAIT
+  // since it connected, unless the engine has said the view ended, which its own close ends.
   checkDisplay() {
-    if (this.over || this.display.shown) {
+    clearTimeout(this.displayTimer);
+    if (this.over || this.engineEnded) {
       return;
     }
-    if (this.display.due(clock())) {
-      this.finish("unavailable", "No picture of the page could be shown.", 0);
-      return;
+    const { step, after } = this.display.check(clock(), this.drawing);
+    if (step === "end") {
+      this.finish("no-picture", "No picture of the page could be shown.", 0);
+    } else if (step === "wait") {
+      this.displayTimer = setTimeout(() => this.checkDisplay(), Math.max(1, after) + 10);
     }
-    this.displayTimer = setTimeout(() => this.checkDisplay(),
-      Math.max(1, DISPLAY_WAIT - (clock() - this.display.since)) + 10);
   }
 
   send(frame) {
@@ -308,6 +313,8 @@ export class LiveView {
     const select = this.pagesSelect;
     select.replaceChildren();
     const pages = v && Array.isArray(v.pages) ? v.pages.slice(0, MAX_PAGE_ENTRIES) : [];
+    // A VIEW OF NO PAGE waits for the next as it always did: its first-display wait pauses.
+    this.display.pages(pages.length, clock());
     for (const p of pages) {
       if (!p || typeof p.id !== "string") {
         continue;
@@ -366,14 +373,12 @@ export class LiveView {
   // in a person's own gesture (a tap, the keyboard button), which is what a phone shows
   // its keyboard for.
   showMirror(want) {
-    // THE FIELD THE PERSON'S TAP FOCUSED IS KEPT for a text area (#1332): the provisional input
-    // a tap raises the keyboard on takes the text area's role in place, since a field made
-    // anew outside the gesture does not raise it on a phone. Never the other way: a field
-    // the page names as an input (a password's, an email's) is made as one, for what the
-    // platform offers to fill in it.
-    const takesRole = !!this.field && document.activeElement === this.field &&
-      this.field.dataset.element === "input" && want.element === "textarea";
-    if (this.field && (this.field.dataset.element === want.element || takesRole)) {
+    // THE FIELD THE PERSON'S TAP FOCUSED IS KEPT for a text area (keepsField, #1332), taking its
+    // role in place. Unmeasured on a phone yet: whether Enter and a multi-line paste reach the
+    // page from an input in a text area's role on every keyboard is #1330's run to say.
+    const focused = !!this.field && document.activeElement === this.field;
+    const takesRole = focused && this.field.dataset.element !== want.element;
+    if (this.field && keepsField(this.field.dataset.element, focused, want.element)) {
       // CHANGED IN PLACE, so a field a person is typing into keeps the keyboard (a field
       // made anew outside the person's gesture would not raise it on a phone); a change
       // of kind starts it empty, so a composition begun for one field is never sent to
@@ -383,7 +388,9 @@ export class LiveView {
       // already being dropped stays as it is (clearField carries it), never begun again.
       // DROPPED BEFORE THE FIELD IS RESHAPED: a browser may end the composition as the
       // field's type changes, and its end must find it dropped.
-      if (changed) {
+      // THE TAP'S OWN FIELD TAKING ITS ROLE keeps what the person is composing in it: it is the
+      // field they began on, not another.
+      if (changed && !takesRole) {
         if (this.mirror.composing) {
           this.mirror.discard();
         }
@@ -402,19 +409,22 @@ export class LiveView {
   // taking a text area's role is a plain text field whose Enter types a new line.
   shape(field, want) {
     field.dataset.role = want.element;
-    field.setAttribute("enterkeyhint", want.element === "textarea" ? "enter" : "go");
-    if (field.tagName === "INPUT") {
-      const type = want.element === "input" ? want.type : "text";
-      if (field.type !== type) {
-        field.type = type;
-      }
+    field.setAttribute("enterkeyhint", enterTypesNewLine(want.element) ? "enter" : "go");
+    const type = fieldTypeFor(field.tagName, want);
+    if (type !== "" && field.type !== type) {
+      field.type = type;
+    }
+    if (field.tagName === "INPUT" && want.element === "textarea") {
+      field.setAttribute("aria-multiline", "true");
+    } else {
+      field.removeAttribute("aria-multiline");
     }
     if (want.inputmode) {
       field.setAttribute("inputmode", want.inputmode);
     } else {
       field.removeAttribute("inputmode");
     }
-    field.setAttribute("autocomplete", want.autocomplete || "off");
+    field.setAttribute("autocomplete", autocompleteFor(field.tagName, want));
   }
 
   makeField(want) {
@@ -566,7 +576,7 @@ export class LiveView {
       return;
     }
     const mods = modifiers(ev);
-    if ((ev.key === "Enter" && this.field.dataset.role === "input") || MIRROR_KEYS.includes(ev.key)) {
+    if ((ev.key === "Enter" && !enterTypesNewLine(this.field.dataset.role)) || MIRROR_KEYS.includes(ev.key)) {
       ev.preventDefault();
       this.sendAll(keyPress(this.meta, ev.key, mods));
     } else if (ev.key === "Enter") {
