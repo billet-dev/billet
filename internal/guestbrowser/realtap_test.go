@@ -54,8 +54,13 @@ func TestRealChromeMapsAPointOnThePictureOntoThePage(t *testing.T) {
 	input := dial(t, addrs["input"])
 
 	// THE INPUT'S VIEW IS READ AWAY, so its frames never fill the socket and hold the engine's
-	// write to it past its bound.
-	go func() { _, _ = io.Copy(io.Discard, input) }()
+	// write to it past its bound; the read ends when the test closes it.
+	drained := make(chan error, 1)
+
+	go func() {
+		_, err := io.Copy(io.Discard, input)
+		drained <- err
+	}()
 
 	for _, setup := range []struct {
 		name  string
