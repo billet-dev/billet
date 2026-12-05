@@ -167,7 +167,11 @@ export class LiveView {
     });
     // A VIEW IN THE BACKGROUND may have its script frozen or throttled, its frames not
     // coming or not decoded: its first-display wait pauses until it shows.
-    document.addEventListener("visibilitychange", () => this.display.visible(!document.hidden, clock()));
+    this.onVisibility = () => {
+      this.display.visible(!document.hidden, clock());
+      this.checkDisplay();
+    };
+    document.addEventListener("visibilitychange", this.onVisibility);
     ws.addEventListener("message", (ev) => this.onMessage(ev.data));
     ws.addEventListener("close", (ev) => this.end(ev.code));
     this.listen();
@@ -175,9 +179,11 @@ export class LiveView {
 
   // checkDisplay ends a view that has shown no picture of a page there was for DISPLAY_WAIT
   // since it connected, unless the engine has said the view ended, which its own close ends.
+  // It is asked again by its timer, and whenever its wait may start again (a page listed,
+  // the view shown); a paused wait keeps no timer.
   checkDisplay() {
     clearTimeout(this.displayTimer);
-    if (this.over || this.engineEnded) {
+    if (this.over || this.engineEnded || !this.opened) {
       return;
     }
     const { step, after } = this.display.check(clock(), this.drawing);
@@ -205,7 +211,8 @@ export class LiveView {
   }
 
   onMessage(data) {
-    if (!(data instanceof ArrayBuffer)) {
+    // A VIEW ENDED HERE reads nothing more its socket brings before it closes.
+    if (this.over || !(data instanceof ArrayBuffer)) {
       return;
     }
     const frame = decodeFrame(data);
@@ -265,6 +272,9 @@ export class LiveView {
   // draw shows the newest frame: one decode at a time, and a frame that arrives while
   // one is decoded replaces any waiting.
   draw(screen) {
+    if (this.over) {
+      return;
+    }
     if (this.drawing) {
       this.pending = screen;
       return;
@@ -280,6 +290,11 @@ export class LiveView {
     }
     decoded
       .then((bitmap) => {
+        // A DECODE THAT SETTLES AFTER THE VIEW ENDED shows nothing and says nothing.
+        if (this.over) {
+          bitmap.close();
+          return;
+        }
         if (this.canvas.width !== bitmap.width || this.canvas.height !== bitmap.height) {
           this.canvas.width = bitmap.width;
           this.canvas.height = bitmap.height;
@@ -297,13 +312,15 @@ export class LiveView {
         this.say(this.held ? "" : "Watching");
       })
       .catch(() => {
-        this.say("A frame of the page could not be shown.");
+        if (!this.over) {
+          this.say("A frame of the page could not be shown.");
+        }
       })
       .finally(() => {
         this.drawing = false;
         const next = this.pending;
         this.pending = null;
-        if (next) {
+        if (next && !this.over) {
           this.draw(next);
         }
       });
@@ -331,6 +348,7 @@ export class LiveView {
     const readable = pages.filter((p) => p && typeof p.id === "string").length;
     if (v && Array.isArray(v.pages) && (readable > 0 || pages.length === 0)) {
       this.display.pages(readable, clock());
+      this.checkDisplay();
     }
     for (const p of pages) {
       if (!p || typeof p.id !== "string") {
@@ -652,11 +670,21 @@ export class LiveView {
     const current = this.focus && sameDoc(this.focusDoc, this.meta) ? this.focus : null;
     this.arm.tap(this.meta, clock(), kindOf(current));
     const want = current || mirrorFor({ tag: "input", type: "text" });
-    const made = !this.field;
-    const field = this.field || this.makeField(want);
-    // THE TAP'S OWN FIELD, made for no field the page has named yet.
-    if (made && !current) {
-      field.dataset.provisional = "1";
+    // A FIELD SHAPED FOR ONE OF THE PAGE'S FIELDS (the last document's password's) is never
+    // focused again for a tap that names none: a plain field is made in its place, in this
+    // gesture, and nothing it held goes on.
+    const stale = !current && this.field && this.field.dataset.kind !== kindOf(want);
+    const made = !this.field || stale;
+    const field = made ? this.makeField(want) : this.field;
+    // THE TAP'S OWN FIELD, made for no field the page has named yet. A second tap before
+    // the page named one leaves it the tap's own no longer: what was composed for the
+    // first is never carried into a text area the second names.
+    if (!current) {
+      if (made) {
+        field.dataset.provisional = "1";
+      } else {
+        delete field.dataset.provisional;
+      }
     }
     // SHOWN BEFORE IT IS FOCUSED: a hidden field takes no focus, and the page's word on
     // which field it focused comes only after the tap that must raise the keyboard.
@@ -977,6 +1005,11 @@ export class LiveView {
     }
     this.over = true;
     this.held = false;
+    this.pending = null;
+    clearTimeout(this.displayTimer);
+    if (this.onVisibility) {
+      document.removeEventListener("visibilitychange", this.onVisibility);
+    }
     this.endMirror();
     this.dropGestures();
     this.root.classList.remove("held", "typing");

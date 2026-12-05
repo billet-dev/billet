@@ -437,11 +437,15 @@ test("a discarded composition sends nothing of itself, to its commit", () => {
 
 test("a view that connected and shows no picture of a page there is within its wait ends, and one shown never does", () => {
   const d = new Display(DISPLAY_WAIT);
-  assert.deepEqual(d.check(DISPLAY_WAIT * 10, false).step, "wait", "a view not yet connected waits for nothing");
+  assert.deepEqual(d.check(DISPLAY_WAIT * 10, false), { step: "paused", after: 0 }, "a view not yet connected waits for nothing");
   d.connected(1000);
   assert.deepEqual(d.check(1000 + DISPLAY_WAIT - 1, false), { step: "wait", after: 1 }, "within the wait it waits what is left");
   assert.deepEqual(d.check(1000 + DISPLAY_WAIT, false), { step: "end", after: 0 }, "at the wait it ends");
   assert.deepEqual(d.check(1000 + DISPLAY_WAIT, true), { step: "wait", after: DECODE_GRACE }, "a frame being decoded is given its moment");
+  assert.deepEqual(d.check(1000 + DISPLAY_WAIT + DECODE_GRACE - 1, true), { step: "wait", after: 1 },
+    "the grace runs from when it was given, however often the view asks");
+  assert.deepEqual(d.check(1000 + DISPLAY_WAIT + DECODE_GRACE - 1, false), { step: "wait", after: 1 },
+    "and holds when the decode has just settled");
   assert.deepEqual(d.check(1000 + DISPLAY_WAIT + DECODE_GRACE, true), { step: "end", after: 0 },
     "once: a decode that never settles ends the view all the same");
 
@@ -461,7 +465,7 @@ test("a view's first-display wait pauses while the browser has no page and start
   const d = new Display(DISPLAY_WAIT);
   d.connected(1000);
   d.pages(0, 2000);
-  assert.equal(d.check(1000 + DISPLAY_WAIT * 10, false).step, "wait", "a view of no page never ends for it");
+  assert.equal(d.check(1000 + DISPLAY_WAIT * 10, false).step, "paused", "a view of no page never ends for it");
   d.pages(1, 500000);
   assert.deepEqual(d.check(500000 + DISPLAY_WAIT - 1, false), { step: "wait", after: 1 }, "the wait starts with the page");
   assert.equal(d.check(500000 + DISPLAY_WAIT, false).step, "end", "and ends a whole wait after it");
@@ -469,7 +473,7 @@ test("a view's first-display wait pauses while the browser has no page and start
   const before = new Display(DISPLAY_WAIT);
   before.pages(0, 0);
   before.connected(1000);
-  assert.equal(before.check(1000 + DISPLAY_WAIT, false).step, "wait", "a view that connects to no page waits for one");
+  assert.equal(before.check(1000 + DISPLAY_WAIT, false).step, "paused", "a view that connects to no page waits for one");
   before.pages(2, 3000);
   assert.equal(before.check(3000 + DISPLAY_WAIT, false).step, "end", "and ends a whole wait after it comes");
 
@@ -483,7 +487,7 @@ test("a view's first-display wait pauses while its own page is hidden and starts
   const d = new Display(DISPLAY_WAIT);
   d.visible(false, 0);
   d.connected(1000);
-  assert.equal(d.check(1000 + DISPLAY_WAIT * 10, false).step, "wait", "a view connected in the background waits");
+  assert.equal(d.check(1000 + DISPLAY_WAIT * 10, false).step, "paused", "a view connected in the background waits");
   d.visible(true, 900000);
   assert.deepEqual(d.check(900000 + DISPLAY_WAIT - 1, false), { step: "wait", after: 1 }, "the wait starts when it shows");
   d.visible(false, 900000 + 10);
@@ -496,7 +500,7 @@ test("a view's first-display wait pauses while its own page is hidden and starts
   both.pages(0, 10);
   both.visible(false, 20);
   both.pages(1, 30);
-  assert.equal(both.check(30 + DISPLAY_WAIT, false).step, "wait", "a page listed while hidden starts no wait");
+  assert.equal(both.check(30 + DISPLAY_WAIT, false).step, "paused", "a page listed while hidden starts no wait");
   both.visible(true, 5000);
   assert.equal(both.check(5000 + DISPLAY_WAIT, false).step, "end", "it starts once both hold");
 

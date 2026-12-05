@@ -69,6 +69,15 @@ func TestRealChromeMapsAPointOnThePictureOntoThePage(t *testing.T) {
 		_, drainErr = io.Copy(io.Discard, input)
 	}()
 
+	// THE READ IS JOINED however the test ends: closed here, before dial's own close.
+	t.Cleanup(func() {
+		if err := input.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+			t.Logf("closing the input's view: %v", err)
+		}
+
+		<-drained
+	})
+
 	// open fails a case whose input's view has ended, the engine's clean close (nil) or
 	// anything else.
 	open := func(t *testing.T, when string) {
@@ -81,26 +90,25 @@ func TestRealChromeMapsAPointOnThePictureOntoThePage(t *testing.T) {
 		}
 	}
 
+	// EACH CASE NAVIGATES, so a frame of the last case's document is never taken for one of
+	// its own (squareInAFrame refuses the document before).
+	var lastDoc uint64
+
 	for _, setup := range []struct {
-		name  string
-		apply func()
+		name   string
+		path   string
+		scroll [2]float64
 	}{
-		{"fitting, scrolled", func() {
-			r.navigate(t, session, "http://"+siteAddr+"/target")
-			r.eval(t, session, `(window.scrollTo(100, 300), true)`, new(bool))
-		}},
-		{"wide, at its top", func() {
-			r.navigate(t, session, "http://"+siteAddr+"/target-wide")
-		}},
-		{"wide, scrolled", func() {
-			r.navigate(t, session, "http://"+siteAddr+"/target-wide")
-			r.eval(t, session, `(window.scrollTo(0, 300), true)`, new(bool))
-		}},
+		{"fitting, scrolled", "/target", [2]float64{100, 300}},
+		{"wide, at its top", "/target-wide", [2]float64{0, 0}},
+		{"wide, scrolled", "/target-wide", [2]float64{0, 300}},
 	} {
 		t.Run(setup.name, func(t *testing.T) {
 			open(t, "before this case's taps")
 
-			setup.apply()
+			r.navigate(t, session, "http://"+siteAddr+setup.path)
+			r.eval(t, session, fmt.Sprintf(`(window.scrollTo(%v, %v), true)`, setup.scroll[0], setup.scroll[1]),
+				new(bool))
 
 			var vv map[string]float64
 
@@ -109,14 +117,22 @@ func TestRealChromeMapsAPointOnThePictureOntoThePage(t *testing.T) {
 				width: v.width, height: v.height, scrollX: window.scrollX, scrollY: window.scrollY, innerWidth: window.innerWidth,
 				rectLeft: b.left, rectTop: b.top}; })()`, &vv)
 
-			meta, centre, size := squareInAFrame(t, addrs["view"], vv["scale"], vv["pageLeft"], vv["pageTop"])
+			// THE PAGE SCROLLED WHERE ASKED, or the control below would hold nothing.
+			if math.Abs(vv["pageLeft"]-setup.scroll[0]) > 1 || math.Abs(vv["pageTop"]-setup.scroll[1]) > 1 {
+				t.Fatalf("the page is scrolled to (%v, %v), want %v", vv["pageLeft"], vv["pageTop"], setup.scroll)
+			}
+
+			meta, centre, size := squareInAFrame(t, addrs["view"], vv["scale"], vv["pageLeft"], vv["pageTop"], lastDoc)
+			lastDoc = meta.Doc
 
 			t.Logf("viewport %v; frame meta %+v; picture %v, the square's centre in it %v", vv, meta, size, centre)
 
 			fx, fy := centre[0]/size[0], centre[1]/size[1]
 
+			// THE SCALE MEASURED: toPage's mapping is held here only at 1.
 			if meta.PageScale != 1 {
-				t.Logf("the page's scale is %v: toPage's mapping is held here only at scale 1", meta.PageScale)
+				t.Errorf("the page's scale is %v, want 1 as measured: toPage's mapping is held only at 1",
+					meta.PageScale)
 			}
 
 			toPage := [2]float64{fx * meta.Width, fy * meta.Height}
@@ -175,9 +191,10 @@ func TestRealChromeMapsAPointOnThePictureOntoThePage(t *testing.T) {
 }
 
 // squareInAFrame reads frames from a new view until one of the page as it stands (its
-// scale and its scroll), and answers its meta, the red square's centre in its picture
-// and the picture's size, in its pixels.
-func squareInAFrame(t *testing.T, addr string, scale, left, top float64) (frameMeta, [2]float64, [2]float64) {
+// scale and its scroll, and a document other than before), and answers its meta, the red
+// square's centre in its picture and the picture's size, in its pixels.
+func squareInAFrame(t *testing.T, addr string, scale, left, top float64, before uint64,
+) (frameMeta, [2]float64, [2]float64) {
 	t.Helper()
 
 	view := dial(t, addr)
@@ -205,7 +222,8 @@ func squareInAFrame(t *testing.T, addr string, scale, left, top float64) (frameM
 		}
 
 		var meta frameMeta
-		if err := json.Unmarshal(payload[4:4+n], &meta); err != nil || math.Abs(meta.PageScale-scale) > 0.01 ||
+		if err := json.Unmarshal(payload[4:4+n], &meta); err != nil || meta.Doc == before ||
+			math.Abs(meta.PageScale-scale) > 0.01 ||
 			math.Abs(meta.ScrollX-left) > 1 || math.Abs(meta.ScrollY-top) > 1 {
 			continue
 		}

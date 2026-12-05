@@ -610,7 +610,7 @@ export function kindOf(want) {
 // seconds, and the one-second wait between (internal/guestbrowser/live.go).
 export const DISPLAY_WAIT = 60000;
 
-// DECODE_GRACE is how long, once, a frame being decoded as the wait ends is given.
+// DECODE_GRACE is how long, once a wait, a frame being decoded as it ends is given.
 export const DECODE_GRACE = 1000;
 
 // Display is whether a view has shown the page since it connected. Its wait runs only
@@ -627,7 +627,7 @@ export class Display {
     this.open = false;
     this.paged = true;
     this.seen = true;
-    this.graced = false;
+    this.graceUntil = null;
   }
 
   connected(now) {
@@ -662,7 +662,7 @@ export class Display {
   restart(now) {
     if (this.open && !this.shown && this.paged && this.seen) {
       this.since = now;
-      this.graced = false;
+      this.graceUntil = null;
     }
   }
 
@@ -670,24 +670,27 @@ export class Display {
     this.shown = true;
   }
 
-  // check says at now what the view does: "done" once a picture was shown, "end" once
-  // its wait has passed with none shown, and "wait" otherwise, with in how many
-  // milliseconds to ask again. A frame being decoded as the wait ends is given
-  // DECODE_GRACE once, never again: a decode that never settles ends the view all the same.
+  // check says at now what the view does: "done" once a picture was shown, "paused" while
+  // its wait does not run (asked again when it does), "end" once its wait has passed with
+  // none shown, and "wait" otherwise, with in how many milliseconds to ask again. A frame
+  // being decoded as the wait ends is given DECODE_GRACE from then, once: a decode that
+  // never settles ends the view all the same.
   check(now, decoding) {
     if (this.shown) {
       return { step: "done", after: 0 };
     }
     if (this.since === null) {
-      return { step: "wait", after: this.wait };
+      return { step: "paused", after: 0 };
     }
     const left = this.wait - (now - this.since);
     if (left > 0) {
       return { step: "wait", after: left };
     }
-    if (decoding && !this.graced) {
-      this.graced = true;
-      return { step: "wait", after: DECODE_GRACE };
+    if (decoding && this.graceUntil === null) {
+      this.graceUntil = now + DECODE_GRACE;
+    }
+    if (this.graceUntil !== null && this.graceUntil > now) {
+      return { step: "wait", after: this.graceUntil - now };
     }
     return { step: "end", after: 0 };
   }
