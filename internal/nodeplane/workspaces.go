@@ -271,17 +271,19 @@ func (p *Plane) WorkspaceCommand(
 		pend.needsForks = true
 	}
 
-	// A WORKSPACE'S START ONLY TO A PROCESS THAT SAID IT REFUSES ITS OWN ADDRESS, where the
-	// deployment requires it (#1437): placement read the process registered then.
-	pend.needsOwnAddress = p.requireOwnAddress && nodeapi.LaunchesWorkspace(kind)
+	// A WORKSPACE'S START, A BROWSER SESSION'S AND A GOLDEN BUILD'S ONLY TO A PROCESS THAT SAID
+	// IT REFUSES ITS OWN ADDRESS, where the deployment requires it (#1437, #1511): placement
+	// read the process registered then.
+	pend.needsOwnAddress = p.requireOwnAddress && startsDrivenGuest(kind)
 
 	// A BROWSER SESSION'S START ONLY AT A SITE server.browsers.sites NAMES, as placement chose.
 	pend.needsBrowserSite = kind == nodeapi.CommandBrowserLaunch
 
-	// A BROWSER SESSION ONLY TO A PROCESS THAT KNOWS ONE (VersionBrowserSessions, #1022):
-	// an older one would ignore its Browser and start nothing it could answer for.
+	// A BROWSER SESSION ONLY TO A PROCESS THAT KNOWS ONE (VersionBrowserSessions, #1022), an
+	// older one ignoring its Browser and starting nothing it could answer for; AND THAT REFUSES
+	// IT WHAT A WORKSPACE IS (VersionBrowserPublic, #1469), an older one refusing its network.
 	if kind == nodeapi.CommandBrowserLaunch {
-		pend.minWire = max(pend.minWire, nodeapi.VersionBrowserSessions)
+		pend.minWire = max(pend.minWire, nodeapi.VersionBrowserSessions, nodeapi.VersionBrowserPublic)
 	}
 
 	// A CONTEXT'S SAVE, AND A START THAT RESTORES ONE, ONLY TO A PROCESS THAT CARRIES
@@ -357,8 +359,8 @@ func (p *Plane) WorkspaceCommand(
 }
 
 // checkBrowserStart refuses, before anything is queued, a browser session's launch that
-// names no session or no identity, or whose egress is not said open with no network, and
-// a browser start on any other command (#1022).
+// names no session or no identity, or whose network is not every public destination and
+// nothing else (#1469), and a browser start on any other command (#1022).
 func checkBrowserStart(kind nodeapi.CommandKind, body nodeapi.WorkspaceCommand) error {
 	// A SAVE NAMES ITS SESSION AND NOTHING A START SAYS: it stops the browser that runs,
 	// whatever it was started with.
@@ -368,7 +370,7 @@ func checkBrowserStart(kind nodeapi.CommandKind, body nodeapi.WorkspaceCommand) 
 			return fmt.Errorf("nodeplane: a %s names its session and its compute by their ids", kind)
 		case b.SaveWithin < 0:
 			return fmt.Errorf("nodeplane: a %s's bound is no time left", kind)
-		case b.Identity != "" || b.Learn || b.Open || b.Profile != nil:
+		case b.Identity != "" || b.Learn || b.Open || b.Profile != nil || body.Network != nil:
 			return fmt.Errorf("nodeplane: a %s names its session and its launch alone", kind)
 		}
 
@@ -391,12 +393,13 @@ func checkBrowserStart(kind nodeapi.CommandKind, body nodeapi.WorkspaceCommand) 
 		return fmt.Errorf("nodeplane: a %s names its session and its compute by their ids", kind)
 	case b.Identity == "":
 		return fmt.Errorf("nodeplane: a %s names the identity its browser starts with, and this one names none", kind)
-	case !b.Open || body.Network != nil:
-		// OPEN IS SAID, NEVER INFERRED, and a list is not offered: a list is compiled with
-		// GitHub's runner endpoints added, which a session's own list must not carry
-		// unseen. Its namespace refuses every internal range either way.
-		return fmt.Errorf("nodeplane: a %s says its egress is open and names no network, and this one does not",
-			kind)
+	case b.Open || body.Network == nil || !body.Network.Public || len(body.Network.Allow) > 0 ||
+		len(body.Network.PreviewPorts) > 0 || len(body.Network.Previews) > 0:
+		// A FULL WORKSPACE'S EGRESS, NAMED (#1469), never said open, and never a list: a list is
+		// compiled with GitHub's runner endpoints added, which a session's own list must not
+		// carry unseen. Its node refuses it what a workspace is refused, the deny list among it.
+		return fmt.Errorf("nodeplane: a %s names its network as every public destination and nothing else, and "+
+			"this one does not", kind)
 	case body.Volume != "" || body.Workspace != "":
 		return fmt.Errorf("nodeplane: a %s names a workspace or its checkout, which a browser session has none of",
 			kind)
@@ -603,9 +606,14 @@ func (h *handler) openWorkspaceComputes(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, out)
 }
 
-// negotiatedWorkspaces is the workspace capability a registration may carry at the
-// version it negotiated: none below VersionWorkspaces, so a pairing that negotiated
-// lower is placed no workspace, whatever it sent.
+// startsDrivenGuest says whether kind starts a guest a person or a repository drives: a
+// workspace's VMM, a browser session's or a golden build's, which require_own_address holds
+// to a host that refuses its own address (#1511).
+func startsDrivenGuest(kind nodeapi.CommandKind) bool {
+	return nodeapi.LaunchesWorkspace(kind) || kind == nodeapi.CommandBrowserLaunch ||
+		kind == nodeapi.CommandGoldenBuild
+}
+
 // ownAddressSaid is what req says of its node's own address, as negotiated: A REGISTRATION NAMING
 // NO PROCESS NEVER SAYS YES (#1437). It keeps the name's process, and can vouch for nothing that
 // process enforces, so its yes is recorded as could-not-tell, for placement and delivery alike.
@@ -617,6 +625,9 @@ func ownAddressSaid(req nodeapi.RegisterRequest, negotiated nodeapi.WorkspaceCap
 	return negotiated.OwnAddress
 }
 
+// negotiatedWorkspaces is the workspace capability a registration may carry at the
+// version it negotiated: none below VersionWorkspaces, so a pairing that negotiated
+// lower is placed no workspace, whatever it sent.
 func negotiatedWorkspaces(capability *nodeapi.WorkspaceCapability, negotiated int) nodeapi.WorkspaceCapability {
 	if capability == nil || negotiated < nodeapi.VersionWorkspaces {
 		return nodeapi.WorkspaceCapability{}
