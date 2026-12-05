@@ -30,6 +30,17 @@ func (p *previewCounter) PreviewStripped(reason string) {
 	}
 }
 
+// AuditUsesDropped counts keys' uses the edge could not record, where a counter is
+// attached.
+func (p *previewCounter) AuditUsesDropped(n int) {
+	if p == nil {
+		return
+	}
+	if o := p.to.Load(); o != nil {
+		o.AuditUsesDropped(n)
+	}
+}
+
 // EdgeMetrics is the edge's breaches of the preview contract (ADR-045) as metrics:
 // what a front end covering the preview domain adds, counted by reason as the edge
 // takes it out, through the plane's previewCounter, whichever of the endpoint and the

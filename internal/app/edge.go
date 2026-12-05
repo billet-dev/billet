@@ -151,6 +151,11 @@ func serveEdge(ctx context.Context, cfg *config.Config, a *alloc.Allocator, plan
 
 	cdp := edgeBrowserOptions(&opts, cfg, a, plane, log)
 
+	// THE USES IT COULD NOT RECORD, counted where a counter is attached.
+	if o, ok := observer.(edge.AuditObserver); ok && opts.Applications != nil {
+		opts.Applications.Observer = o
+	}
+
 	if e.Previews != nil {
 		if plane == nil {
 			return nil, errors.New("server.edge.previews: no node wire is served to reach a workspace through")
@@ -232,6 +237,7 @@ func serveEdge(ctx context.Context, cfg *config.Config, a *alloc.Allocator, plan
 		<-stopped
 	})
 	background("edge session watch", srv.Watch)
+	background("edge key uses", srv.RecordKeyUses)
 
 	if bindings != nil {
 		background("edge workspace bindings", bindings.Run)
@@ -340,7 +346,9 @@ func edgeOptions(cfg *config.Config, a *alloc.Allocator, steering Steering, gete
 	}
 
 	if e.Applications != nil {
-		opts.Applications = &edge.ApplicationOptions{Store: edgeApplications{a: a, now: time.Now}}
+		// EACH KEY'S USE AUDITED (#1029), counted by the edge and written a minute at a time.
+		opts.Applications = &edge.ApplicationOptions{Store: edgeApplications{a: a, now: time.Now},
+			Uses: edgeApplications{a: a, now: time.Now}}
 	}
 
 	if g := e.GitHub; g != nil {

@@ -200,6 +200,41 @@ INSERT INTO application_events (id, at, kind, application_id, key_id, actor, det
 VALUES (@id, @at, @kind, @application_id, @key_id, @actor, '', @subject, @source, @key_prefix, 1)
 ON CONFLICT (id) DO UPDATE SET uses = application_events.uses + 1;
 
+-- name: RecordApplicationKeyUses :exec
+-- Keys' uses of the API counted by the edge (#1029), each added to the record of its tuple
+-- and minute, whose id the tuple and minute name: a write of a minute already recorded
+-- adds to its count. Up to 256 rows in one statement, packed by internal/alloc
+-- packKeyUses as fixed-width records of 366 characters (the record's id, 32; its minute,
+-- 30; the application's id, 32; the key's id, 32; the subject, space-padded to 160; the
+-- method and status, to 16; the source, to 45; the count, 19 zero-padded digits), cut off
+-- the front one at a step, each step carrying the rest (RecordJobDestinations says why).
+-- The key's listed prefix is read beside it; never the key. THE SELECT'S WHERE IS
+-- SQLite's: an upsert from a SELECT is parsed only after one.
+WITH RECURSIVE slot (n, rec, rest) AS (
+    SELECT 0, substr(CAST(@packed AS TEXT), 1, 366),
+           substr(CAST(@packed AS TEXT), 367)
+     WHERE 0 < CAST(@row_count AS BIGINT)
+    UNION ALL
+    SELECT n + 1, substr(rest, 1, 366), substr(rest, 367)
+      FROM slot WHERE n + 1 < CAST(@row_count AS BIGINT)
+)
+INSERT INTO application_events (id, at, kind, application_id, key_id, actor, detail, subject, source, key_prefix,
+                                uses)
+SELECT substr(rec, 1, 32),
+       substr(rec, 33, 30),
+       'key_used',
+       substr(rec, 63, 32),
+       substr(rec, 95, 32),
+       'application ' || substr(rec, 63, 32) || ' key ' || substr(rec, 95, 32),
+       rtrim(substr(rec, 287, 16)),
+       rtrim(substr(rec, 127, 160)),
+       rtrim(substr(rec, 303, 45)),
+       COALESCE((SELECT k.display_prefix FROM application_keys k WHERE k.key_id = substr(rec, 95, 32)), ''),
+       CAST(substr(rec, 348, 19) AS BIGINT)
+  FROM slot
+ WHERE true
+ON CONFLICT (id) DO UPDATE SET uses = application_events.uses + excluded.uses;
+
 -- name: ReadApplicationKeyPrefix :one
 -- The listed prefix of one key, which a record of what it did keeps beside its id so the
 -- record outlives the key's own retention. Never the key.

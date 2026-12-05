@@ -767,6 +767,7 @@ type WriteOps interface {
 	DeleteApplicationKeysBefore(ctx context.Context, before string) (int64, error)
 	CreateApplicationEvent(ctx context.Context, arg ledgerdb.CreateApplicationEventParams) error
 	AddApplicationEventUse(ctx context.Context, arg ledgerdb.AddApplicationEventUseParams) error
+	RecordApplicationKeyUses(ctx context.Context, arg ledgerdb.RecordApplicationKeyUsesParams) error
 	ForgetApplicationAuditBefore(ctx context.Context, arg ledgerdb.ForgetApplicationAuditBeforeParams) (int64,
 		error)
 	// Applications' events and webhooks (migration 121, #1028).

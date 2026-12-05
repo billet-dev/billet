@@ -325,6 +325,7 @@ type Server struct {
 	// ends when a key is revoked; touched is when this process last recorded each
 	// key's use, and touching the slots of those writes.
 	keys     inflight
+	uses     keyUses
 	touchMu  sync.Mutex
 	touched  map[string]time.Time
 	touching chan struct{}
@@ -415,7 +416,7 @@ func (s *Server) Handler() http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		api.WriteBody(w, s.opts.Schema)
 	})
-	mux.Handle("/api/v1/", s.authenticated(s.opts.API, resourceAPI))
+	mux.Handle("/api/v1/", s.authenticated(s.countKeyUses(s.opts.API), resourceAPI))
 
 	// ATTACH, AHEAD OF THE API, behind its authentication: an upgrade the API's
 	// document cannot describe, decided by the API's own rule (ADR-040).
@@ -428,7 +429,7 @@ func (s *Server) Handler() http.Handler {
 	// whose bytes the edge carries and never reads (#1022).
 	if s.opts.Browsers != nil {
 		mux.Handle("/api/v1/browser/sessions/{id}/cdp",
-			s.cdpGate(s.authenticated(http.HandlerFunc(s.cdp), resourceAPI)))
+			s.cdpGate(s.authenticated(s.countKeyUses(http.HandlerFunc(s.cdp)), resourceAPI)))
 	}
 
 	// A BROWSER SESSION'S LIVE VIEW, AHEAD OF THE API and outside its authentication: its

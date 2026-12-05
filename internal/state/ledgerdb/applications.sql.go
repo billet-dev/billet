@@ -909,6 +909,52 @@ func (q *Queries) ReadStandingApplicationNamed(ctx context.Context, name string)
 	return i, err
 }
 
+const recordApplicationKeyUses = `-- name: RecordApplicationKeyUses :exec
+WITH RECURSIVE slot (n, rec, rest) AS (
+    SELECT 0, substr(CAST($1 AS TEXT), 1, 366),
+           substr(CAST($1 AS TEXT), 367)
+     WHERE 0 < CAST($2 AS BIGINT)
+    UNION ALL
+    SELECT n + 1, substr(rest, 1, 366), substr(rest, 367)
+      FROM slot WHERE n + 1 < CAST($2 AS BIGINT)
+)
+INSERT INTO application_events (id, at, kind, application_id, key_id, actor, detail, subject, source, key_prefix,
+                                uses)
+SELECT substr(rec, 1, 32),
+       substr(rec, 33, 30),
+       'key_used',
+       substr(rec, 63, 32),
+       substr(rec, 95, 32),
+       'application ' || substr(rec, 63, 32) || ' key ' || substr(rec, 95, 32),
+       rtrim(substr(rec, 287, 16)),
+       rtrim(substr(rec, 127, 160)),
+       rtrim(substr(rec, 303, 45)),
+       COALESCE((SELECT k.display_prefix FROM application_keys k WHERE k.key_id = substr(rec, 95, 32)), ''),
+       CAST(substr(rec, 348, 19) AS BIGINT)
+  FROM slot
+ WHERE true
+ON CONFLICT (id) DO UPDATE SET uses = application_events.uses + excluded.uses
+`
+
+type RecordApplicationKeyUsesParams struct {
+	Packed   string
+	RowCount int64
+}
+
+// Keys' uses of the API counted by the edge (#1029), each added to the record of its tuple
+// and minute, whose id the tuple and minute name: a write of a minute already recorded
+// adds to its count. Up to 256 rows in one statement, packed by internal/alloc
+// packKeyUses as fixed-width records of 366 characters (the record's id, 32; its minute,
+// 30; the application's id, 32; the key's id, 32; the subject, space-padded to 160; the
+// method and status, to 16; the source, to 45; the count, 19 zero-padded digits), cut off
+// the front one at a step, each step carrying the rest (RecordJobDestinations says why).
+// The key's listed prefix is read beside it; never the key. THE SELECT'S WHERE IS
+// SQLite's: an upsert from a SELECT is parsed only after one.
+func (q *Queries) RecordApplicationKeyUses(ctx context.Context, arg RecordApplicationKeyUsesParams) error {
+	_, err := q.db.ExecContext(ctx, recordApplicationKeyUses, arg.Packed, arg.RowCount)
+	return err
+}
+
 const removeApplication = `-- name: RemoveApplication :execrows
 UPDATE applications
    SET removed_at = CAST($1 AS TEXT), removed_by = CAST($2 AS TEXT)

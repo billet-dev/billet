@@ -7,6 +7,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/junioryono/billet/internal/application"
@@ -236,4 +238,96 @@ func (a *Allocator) ForgetAuditBefore(ctx context.Context, before time.Time) (in
 	}
 
 	return forgot, ctx.Err()
+}
+
+// KeyUse is how many times, in one minute, one key of an application asked one route of
+// the API by one method from one source, and was answered one status.
+type KeyUse struct {
+	ApplicationID, KeyID, Method, Route, Source string
+	Status                                      int
+	Minute                                      time.Time
+	Uses                                        int64
+}
+
+// The packed record of a key's use (RecordApplicationKeyUses): its widths, and how many
+// a statement carries.
+const (
+	keyUseIDWidth      = 32
+	keyUseAtWidth      = 30
+	keyUseSubjectWidth = 160
+	keyUseDetailWidth  = 16
+	keyUseSourceWidth  = 45
+	keyUseCountWidth   = 19
+	keyUseRowWidth     = keyUseIDWidth + keyUseAtWidth + 2*32 + keyUseSubjectWidth + keyUseDetailWidth +
+		keyUseSourceWidth + keyUseCountWidth
+	keyUsesAStatement = 256
+)
+
+// RecordKeyUses adds keys' uses to the audit, each to the record of its tuple and minute,
+// in transactions of at most keyUsesAStatement records each, so no write holds the
+// ledger's writer for a whole flush. A use that does not fit the record (an id that is
+// not billet's, a route or source past its width) is refused with the rest of its batch;
+// it answers the first error, the batches before it written.
+func (a *Allocator) RecordKeyUses(ctx context.Context, uses []KeyUse) error {
+	for start := 0; start < len(uses); start += keyUsesAStatement {
+		batch := uses[start:min(start+keyUsesAStatement, len(uses))]
+
+		packed, err := packKeyUses(batch)
+		if err != nil {
+			return err
+		}
+
+		if err := a.db.Tx(ctx, func(tx *sql.Tx) error {
+			if err := state.WriteQueries(tx).RecordApplicationKeyUses(ctx, ledgerdb.RecordApplicationKeyUsesParams{
+				Packed: packed, RowCount: int64(len(batch))}); err != nil {
+				return fmt.Errorf("alloc: record %d keys' uses: %w", len(batch), err)
+			}
+
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// packKeyUses is uses as RecordApplicationKeyUses reads them.
+func packKeyUses(uses []KeyUse) (string, error) {
+	var b strings.Builder
+
+	b.Grow(len(uses) * keyUseRowWidth)
+
+	for _, u := range uses {
+		subject := application.Subject(application.SubjectRoute, u.Route)
+		detail := u.Method + " " + strconv.Itoa(u.Status)
+
+		switch {
+		case !edgeSessionID.MatchString(u.ApplicationID) || !edgeSessionID.MatchString(u.KeyID):
+			return "", errors.New("alloc: a key's use names its application and key by their ids")
+		case len(subject) > keyUseSubjectWidth || strings.ContainsAny(subject, "\x00\r\n") ||
+			strings.TrimRight(subject, " ") != subject:
+			return "", errors.New("alloc: a key's use names a route the audit does not keep")
+		case len(detail) > keyUseDetailWidth || u.Status < 100 || u.Status > 999:
+			return "", errors.New("alloc: a key's use names a method or status the audit does not keep")
+		case len(u.Source) > keyUseSourceWidth || strings.ContainsAny(u.Source, " \x00"):
+			return "", errors.New("alloc: a key's use names a source the audit does not keep")
+		case u.Uses <= 0:
+			return "", errors.New("alloc: a key's use counts at least one")
+		}
+
+		minute := u.Minute.UTC().Truncate(time.Minute)
+		id := auditUseID(u.ApplicationID, application.EventKeyUsed, subject, u.KeyID, u.Source+" "+detail, minute)
+
+		fmt.Fprintf(&b, "%s%s%s%s%-*s%-*s%-*s%0*d", id, ts(minute), u.ApplicationID, u.KeyID,
+			keyUseSubjectWidth, subject, keyUseDetailWidth, detail, keyUseSourceWidth, u.Source,
+			keyUseCountWidth, u.Uses)
+	}
+
+	if b.Len() != len(uses)*keyUseRowWidth {
+		return "", fmt.Errorf("alloc: %d keys' uses packed to %d characters, not %d a record", len(uses), b.Len(),
+			keyUseRowWidth)
+	}
+
+	return b.String(), nil
 }

@@ -161,6 +161,17 @@ func (s edgeApplications) After(ctx context.Context, applicationID string, after
 	return out, nil
 }
 
+// RecordKeyUses adds keys' uses the edge counted to the audit (#1029).
+func (s edgeApplications) RecordKeyUses(ctx context.Context, uses []edge.KeyUse) error {
+	out := make([]alloc.KeyUse, 0, len(uses))
+	for _, u := range uses {
+		out = append(out, alloc.KeyUse{ApplicationID: u.ApplicationID, KeyID: u.KeyID, Method: u.Method,
+			Route: u.Route, Source: u.Source, Status: u.Status, Minute: u.Minute, Uses: u.Uses})
+	}
+
+	return s.a.RecordKeyUses(ctx, out)
+}
+
 // SetEmbedOrigins is the API's write of an application's own embed origins (#1026): an
 // application not found or removed is no application.
 // The key that asked must still stand in the write's transaction.

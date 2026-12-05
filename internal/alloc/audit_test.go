@@ -2,6 +2,7 @@ package alloc
 
 import (
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -221,5 +222,92 @@ func TestAKeysRecordsNameItAndItsPrefix(t *testing.T) {
 		created[0].KeyPrefix != key.Prefix || created[0].Source != "198.51.100.2" ||
 		strings.Contains(created[0].Detail, n.Hash) {
 		t.Fatalf("a key's making recorded %+v", created)
+	}
+}
+
+// A KEY'S USES ARE ONE RECORD A MINUTE FOR EACH ROUTE, METHOD, STATUS AND SOURCE, counted
+// across writes: a later write of the same minute adds to its count, another status or
+// minute is a record of its own, and each names the route by its pattern and the key by
+// its listed prefix. More uses than one statement carries are all written.
+func TestAKeysUsesAreOneRecordAMinuteForEachTuple(t *testing.T) {
+	a, _ := newBrowserAllocator(t, nil)
+	app := newApp(t, a)
+
+	key, err := a.CreateApplicationKey(t.Context(), keyFor(app, "user"))
+	if err != nil {
+		t.Fatalf("CreateApplicationKey: %v", err)
+	}
+
+	minute := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	use := KeyUse{ApplicationID: app.ID, KeyID: key.ID, Method: "GET", Route: "GET /api/v1/browser/sessions/{id}",
+		Source: "203.0.113.7", Status: 200, Minute: minute.Add(17 * time.Second), Uses: 3}
+
+	refused := use
+	refused.Status = 404
+	later := use
+	later.Minute = minute.Add(time.Minute)
+
+	for _, batch := range [][]KeyUse{{use, refused}, {use}, {later}} {
+		if err := a.RecordKeyUses(t.Context(), batch); err != nil {
+			t.Fatalf("RecordKeyUses: %v", err)
+		}
+	}
+
+	got := recordsOf(auditOf(t, a, app.ID), application.EventKeyUsed)
+	if len(got) != 3 {
+		t.Fatalf("recorded %d key uses: %+v", len(got), got)
+	}
+
+	byDetail := map[string]AuditRecord{}
+	for _, r := range got {
+		byDetail[r.Detail+" "+ts(r.At)] = r
+	}
+
+	ok := byDetail["GET 200 "+ts(minute)]
+	if ok.Uses != 6 || ok.Subject != "route:GET /api/v1/browser/sessions/{id}" || ok.KeyPrefix != key.Prefix ||
+		ok.Source != "203.0.113.7" || ok.KeyID != key.ID || !ok.At.Equal(minute) {
+		t.Errorf("the minute's answered uses read %+v; want six, by the route's pattern", ok)
+	}
+
+	if r := byDetail["GET 404 "+ts(minute)]; r.Uses != 3 {
+		t.Errorf("the minute's refused uses read %+v", r)
+	}
+
+	if r := byDetail["GET 200 "+ts(minute.Add(time.Minute))]; r.Uses != 3 {
+		t.Errorf("the next minute's uses read %+v", r)
+	}
+
+	// MORE THAN A STATEMENT CARRIES, each its own source.
+	many := make([]KeyUse, 0, keyUsesAStatement+44)
+	for i := range keyUsesAStatement + 44 {
+		u := use
+		u.Minute = minute.Add(2 * time.Hour)
+		u.Source = "10.0." + strconv.Itoa(i/256) + "." + strconv.Itoa(i%256)
+		many = append(many, u)
+	}
+
+	if err := a.RecordKeyUses(t.Context(), many); err != nil {
+		t.Fatalf("RecordKeyUses of %d: %v", len(many), err)
+	}
+
+	if got := recordsOf(auditOf(t, a, app.ID), application.EventKeyUsed); len(got) != 3+len(many) {
+		t.Fatalf("recorded %d key uses, want %d", len(got), 3+len(many))
+	}
+
+	// WHAT THE RECORD DOES NOT KEEP IS REFUSED, never cut short.
+	for name, edit := range map[string]func(*KeyUse){
+		"a route past its width": func(u *KeyUse) { u.Route = strings.Repeat("r", keyUseSubjectWidth) },
+		"a route with a newline": func(u *KeyUse) { u.Route = "GET /a\n" },
+		"a key that is no id":    func(u *KeyUse) { u.KeyID = "guest said this" },
+		"a source with a space":  func(u *KeyUse) { u.Source = "203.0.113.7 x" },
+		"no uses":                func(u *KeyUse) { u.Uses = 0 },
+		"a status past three":    func(u *KeyUse) { u.Status = 1000 },
+	} {
+		u := use
+		edit(&u)
+
+		if err := a.RecordKeyUses(t.Context(), []KeyUse{u}); err == nil {
+			t.Errorf("%s: recorded", name)
+		}
 	}
 }
