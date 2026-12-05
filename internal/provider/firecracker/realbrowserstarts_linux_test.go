@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -154,7 +155,12 @@ func measureRealStarts(t *testing.T, p *Provider, env realHost, snapshot string,
 			return "unread"
 		}
 
-		return strings.Join(strings.Fields(string(raw))[:3], " ")
+		fields := strings.Fields(string(raw))
+		if len(fields) < 3 {
+			return "unread"
+		}
+
+		return strings.Join(fields[:3], " ")
 	}
 
 	before := load()
@@ -212,11 +218,14 @@ func measureRealStarts(t *testing.T, p *Provider, env realHost, snapshot string,
 	var (
 		first, last time.Time
 		restores    time.Duration
+		failed      int
 	)
 
 	for i := range starts {
 		s := &starts[i]
 		if s.err != nil {
+			failed++
+
 			continue
 		}
 
@@ -233,7 +242,9 @@ func measureRealStarts(t *testing.T, p *Provider, env realHost, snapshot string,
 
 	span := last.Sub(first)
 
-	if together && n > 1 && inTurn > 0 {
+	// JUDGED ONLY OF A WHOLE BATCH: a span of the starts that did not fail is no measure of n
+	// at once, and each failure is already an error above.
+	if together && n > 1 && inTurn > 0 && failed == 0 {
 		t.Logf("%d restores at once spanned %s, %.2f of the %s they took in turn", n, span.Round(time.Millisecond),
 			span.Seconds()/inTurn.Seconds(), inTurn.Round(time.Millisecond))
 
@@ -386,9 +397,14 @@ func measureStartsBesideAView(t *testing.T, p *Provider, env realHost, snapshot 
 
 	frames := &viewFrames{}
 
-	var reading sync.WaitGroup
+	var (
+		reading sync.WaitGroup
+		closing atomic.Bool
+	)
+
 	reading.Go(func() { frames.read(view) })
 	t.Cleanup(func() {
+		closing.Store(true)
 		_ = view.Close()
 		reading.Wait()
 	})
@@ -407,12 +423,19 @@ func measureStartsBesideAView(t *testing.T, p *Provider, env realHost, snapshot 
 			t.Errorf("the view %s was sent %.1f frames a second, want at least %.0f: its page did not change", what,
 				rate, least)
 		}
+
+		// THE VIEW STILL STANDS: a stream the starts broke would count no frames and say nothing.
+		if err := frames.ended(); err != nil && !closing.Load() {
+			t.Errorf("the view ended %s: %v", what, err)
+		}
 	}
 
 	// AT LEAST THREE FRAMES A SECOND IDLE: a page that changes every frame is sent many more, and
 	// one that did not change would be sent none (no measured rate is held here before the run).
 	window("idle", 3, func() { time.Sleep(10 * time.Second) })
-	window(fmt.Sprintf("while %d sessions started at once beside it", n), 0, func() {
+	// AT LEAST ONE FRAME A SECOND WHILE THE BATCH STARTS: what it costs the view is what is
+	// measured (its rate and its longest wait between two), and a view sent nothing failed.
+	window(fmt.Sprintf("while %d sessions started at once beside it", n), 1, func() {
 		measureRealStarts(t, p, env, snapshot, evidence, n, true, 0, viewer.veth)
 	})
 }
@@ -425,6 +448,15 @@ type viewFrames struct {
 	bytes   int64
 	last    time.Time
 	longest time.Duration
+	err     error
+}
+
+// ended is why the view's read ended, nil while it reads.
+func (v *viewFrames) ended() error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+
+	return v.err
 }
 
 func (v *viewFrames) reset() {
@@ -441,17 +473,29 @@ func (v *viewFrames) since() (int, int64, time.Duration) {
 	return v.count, v.bytes, max(v.longest, time.Since(v.last))
 }
 
-// read reads frames, each a kind byte, a big-endian length and its payload, until r ends.
+// read reads frames, each a kind byte, a big-endian length and its payload, until r ends,
+// keeping why (io.EOF for a clean end).
 func (v *viewFrames) read(r io.Reader) {
 	var head [5]byte
 
+	end := func(err error) {
+		v.mu.Lock()
+		defer v.mu.Unlock()
+
+		v.err = err
+	}
+
 	for {
 		if _, err := io.ReadFull(r, head[:]); err != nil {
+			end(err)
+
 			return
 		}
 
 		n := binary.BigEndian.Uint32(head[1:])
 		if _, err := io.CopyN(io.Discard, r, int64(n)); err != nil {
+			end(err)
+
 			return
 		}
 

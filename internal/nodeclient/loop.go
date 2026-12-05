@@ -280,6 +280,11 @@ type LoopOptions struct {
 	// to wait for custody: a test's proof of where the node is. Set only by
 	// SetInLineHookForTest.
 	inLine func(nodeapi.CommandKind)
+	// turns is told when the node's own sweep is queued in the destroys' line ("node sweep
+	// queued"), and as a turn queued there begins to wait for the starts in flight ("node
+	// sweep waits" for the node's own, "plane's " and the command's kind and " waits" for
+	// the plane's). Set only by SetTurnsHookForTest.
+	turns func(string)
 	// waitsBehind is told of each launch, by request, as it begins to wait for a
 	// destroy of its request this node holds. Set only by SetWaitsBehindHookForTest.
 	waitsBehind func(request int64)
@@ -1734,7 +1739,17 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 			// NOR BESIDE A SESSION'S START (#1132), which turnGate holds it from: with a start in
 			// flight it takes a turn in the destroys' line too, so the loop never waits for one.
 			if destroys.busy() || starts.busy() {
-				destroys.turn(maintain)
+				destroys.turn(func() {
+					if opts.turns != nil {
+						opts.turns("node sweep waits")
+					}
+
+					maintain()
+				})
+
+				if opts.turns != nil {
+					opts.turns("node sweep queued")
+				}
 			} else {
 				maintain()
 			}
@@ -1895,27 +1910,29 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 		// waits for it, a start asked again in line and every other command there as always.
 		if cmd.Kind == nodeapi.CommandBrowserLaunch && opts.LaunchConcurrency > 1 && !draining &&
 			cmd.Workspace != nil && cmd.Workspace.Compute != "" {
-			compute := cmd.Workspace.Compute
+			slug := cmd.Workspace.Compute
 
 			startingMu.Lock()
-			again := starting[compute]
-			starting[compute] = true
+			again := starting[slug]
+			starting[slug] = true
 			startingMu.Unlock()
 
 			if !again {
 				start := func() error {
-					defer func() {
-						startingMu.Lock()
-						delete(starting, compute)
-						startingMu.Unlock()
-					}()
-
 					// NEVER BESIDE A MAINTENANCE TURN AS IT RUNS (turnGate): one queued in the
-					// destroys' line holds nothing up until its turn comes.
+					// destroys' line holds nothing up until its turn comes. HELD FOR THE START
+					// ALONE, and its compute no longer starting, before its report: a report
+					// slow to reach the plane holds no sweep and no later start of it back.
 					turnGate.RLock()
-					defer turnGate.RUnlock()
+					res := executePolled(ctx, launchCtx, &executing, compute, cmd, draining, c.reqTimeout,
+						c.WireVersion())
+					turnGate.RUnlock()
 
-					return run()
+					startingMu.Lock()
+					delete(starting, slug)
+					startingMu.Unlock()
+
+					return reportOutcome(ctx, launchCtx, c, compute, log, &custody, cmd, res)
 				}
 
 				if starts.start(ctx, start) {
@@ -1923,7 +1940,7 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 				}
 
 				startingMu.Lock()
-				delete(starting, compute)
+				delete(starting, slug)
 				startingMu.Unlock()
 			}
 		}
@@ -1954,6 +1971,10 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 			destroys.after(launches.inFlight(), func() error {
 				// NEVER BESIDE A SESSION'S START (turnGate), taken before custody, as the node's own
 				// turn takes them.
+				if opts.turns != nil {
+					opts.turns("plane's " + string(cmd.Kind) + " waits")
+				}
+
 				turnGate.Lock()
 
 				if opts.inLine != nil {

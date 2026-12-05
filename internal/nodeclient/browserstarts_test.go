@@ -34,6 +34,7 @@ type startingCompute struct {
 	sweptDuring     bool
 	sweeps          int
 	inLine          []string
+	turns           []string
 	destroyHeld     chan struct{}
 	destroying      bool
 	// launchHeld holds every job's launch while it is open, counting those held.
@@ -70,7 +71,11 @@ func (s *startingCompute) Destroy(ctx context.Context, requestID int64) error {
 	s.mu.Unlock()
 
 	if held != nil {
-		<-held
+		select {
+		case <-held:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
 
 	return s.fakeCompute.Destroy(ctx, requestID)
@@ -85,13 +90,17 @@ func (s *startingCompute) Launch(ctx context.Context, lease *alloc.Lease, tier *
 	s.mu.Unlock()
 
 	if held != nil {
-		<-held
+		select {
+		case <-held:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
 
 	return s.fakeCompute.Launch(ctx, lease, tier, job)
 }
 
-func (s *startingCompute) WorkspaceCommand(_ context.Context, kind nodeapi.CommandKind, cmd nodeapi.WorkspaceCommand,
+func (s *startingCompute) WorkspaceCommand(ctx context.Context, kind nodeapi.CommandKind, cmd nodeapi.WorkspaceCommand,
 	_ bool,
 ) nodeapi.CommandResult {
 	switch kind {
@@ -103,7 +112,10 @@ func (s *startingCompute) WorkspaceCommand(_ context.Context, kind nodeapi.Comma
 		s.mostOfOne = max(s.mostOfOne, s.inflight[cmd.Compute])
 		s.mu.Unlock()
 
-		<-s.release
+		select {
+		case <-s.release:
+		case <-ctx.Done():
+		}
 
 		s.mu.Lock()
 		s.inflight[cmd.Compute]--
@@ -130,6 +142,20 @@ func (s *startingCompute) opened() (int, int) {
 	defer s.mu.Unlock()
 
 	return s.open, s.most
+}
+
+// saw says the loop has told of turn (SetTurnsHookForTest).
+func (s *startingCompute) saw(turn string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for _, t := range s.turns {
+		if t == turn {
+			return true
+		}
+	}
+
+	return false
 }
 
 // ranInLine says the loop has taken kind and is running it in line.
@@ -166,6 +192,11 @@ func startingHarness(t *testing.T, compute *startingCompute, concurrency int, sw
 		nodeclient.SetInLineHookForTest(o, func(kind string) {
 			compute.mu.Lock()
 			compute.inLine = append(compute.inLine, kind)
+			compute.mu.Unlock()
+		})
+		nodeclient.SetTurnsHookForTest(o, func(turn string) {
+			compute.mu.Lock()
+			compute.turns = append(compute.turns, turn)
 			compute.mu.Unlock()
 		})
 	})
@@ -314,8 +345,8 @@ func TestTheNodesSweepWaitsForTheStartsInFlight(t *testing.T) {
 		return open == 1
 	})
 
-	// Long enough for several sweeps to have come due while the start is held.
-	time.Sleep(200 * time.Millisecond)
+	// A SWEEP COMES DUE AND WAITS for the start, having not run.
+	waitFor(t, func() bool { return compute.saw("node sweep waits") })
 
 	compute.letGo()
 
@@ -355,10 +386,12 @@ func TestAStartIsNotHeldByASweepQueuedBehindATeardown(t *testing.T) {
 	p, node := startingHarness(t, compute, 4, 20*time.Millisecond)
 
 	releaseDestroy := sync.OnceFunc(func() { close(compute.destroyHeld) })
-	t.Cleanup(releaseDestroy)
 
+	// RELEASED BEFORE THE COMMANDS ARE WAITED FOR (cleanups run last first), so a test that
+	// fails early never waits on a destroy it holds.
 	var commands sync.WaitGroup
 	t.Cleanup(commands.Wait)
+	t.Cleanup(releaseDestroy)
 	t.Cleanup(compute.letGo)
 
 	destroyed := make(chan error, 1)
@@ -371,9 +404,8 @@ func TestAStartIsNotHeldByASweepQueuedBehindATeardown(t *testing.T) {
 		return compute.destroying
 	})
 
-	// A SWEEP COMES DUE AND QUEUES BEHIND THE DESTROY: longer than a poll's window and a sweep's
-	// interval together.
-	time.Sleep(150 * time.Millisecond)
+	// A SWEEP COMES DUE AND QUEUES BEHIND THE DESTROY.
+	waitFor(t, func() bool { return compute.saw("node sweep queued") })
 
 	started := send(t, &commands, p, node, nodeapi.CommandBrowserLaunch, aStart(strings.Repeat("a", 32)))
 
@@ -390,8 +422,8 @@ func TestAStartIsNotHeldByASweepQueuedBehindATeardown(t *testing.T) {
 		t.Errorf("the destroy: %v", err)
 	}
 
-	// Long enough for a sweep queued behind the destroy to have run had it not waited.
-	time.Sleep(200 * time.Millisecond)
+	// THE QUEUED SWEEP'S TURN COMES, AND IT WAITS FOR THE START.
+	waitFor(t, func() bool { return compute.saw("node sweep waits") })
 
 	compute.letGo()
 
@@ -440,8 +472,8 @@ func TestTheLoopTakesCommandsWhileAStartRunsAndASweepIsDue(t *testing.T) {
 		return open == 1
 	})
 
-	// SEVERAL SWEEPS COME DUE while the start is held.
-	time.Sleep(100 * time.Millisecond)
+	// A SWEEP COMES DUE while the start is held, and waits for it in the destroys' line.
+	waitFor(t, func() bool { return compute.saw("node sweep waits") })
 
 	commands.Go(func() {
 		if err := p.NewRunner().Launch(t.Context(), testLease(1), dispatch.Job{RequestID: 401}); err != nil {
@@ -486,7 +518,8 @@ func TestBrowserStartsRunInLineWhereLaunchesDo(t *testing.T) {
 	found := send(t, &commands, p, node, nodeapi.CommandWorkspaceFind,
 		nodeapi.WorkspaceCommand{Compute: strings.Repeat("b", 32)})
 
-	// Long enough for the find to have been polled had the loop gone on beside the start.
+	// AN ABSENCE, held over a window: long enough for the find to have been polled and to
+	// have reached the compute had the loop gone on beside the start (foundDuring).
 	time.Sleep(200 * time.Millisecond)
 
 	compute.letGo()
@@ -582,10 +615,10 @@ func TestBrowserStartsAreBoundedInASetOfTheirOwn(t *testing.T) {
 		p, node := startingHarness(t, compute, 2, 0)
 
 		releaseLaunches := sync.OnceFunc(func() { close(compute.launchHeld) })
-		t.Cleanup(releaseLaunches)
 
 		var commands sync.WaitGroup
 		t.Cleanup(commands.Wait)
+		t.Cleanup(releaseLaunches)
 		t.Cleanup(compute.letGo)
 
 		for i := range 2 {
@@ -644,11 +677,9 @@ func TestThePlanesSweepWaitsForTheStartsInFlight(t *testing.T) {
 	swept := make(chan error, 1)
 	commands.Go(func() { swept <- p.NewRunner().Sweep(t.Context()) })
 
-	// TAKEN, beside the start, in the destroys' line.
+	// TAKEN, beside the start, and waiting for it in the destroys' line.
 	taken(t, p, node, 2)
-
-	// Long enough for the sweep to have run had it not waited for the start.
-	time.Sleep(200 * time.Millisecond)
+	waitFor(t, func() bool { return compute.saw("plane's " + string(nodeapi.CommandSweep) + " waits") })
 
 	if compute.ranInLine(nodeapi.CommandSweep) {
 		t.Error("the plane's sweep took its turn while a start was in flight")

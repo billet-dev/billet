@@ -394,9 +394,10 @@ type Controller struct {
 	startingOn    map[string]int
 	startsPerHost int
 	// heldBack is the hosts that turned a starting session away at startsPerHost since a slot
-	// of theirs was last freed, and kicked when the controller was last kicked for one; under mu.
+	// of theirs was last freed, and kicked when the controller was last kicked for each, so one
+	// host's starts ending at once never hold back another's kick; under mu.
 	heldBack map[string]bool
-	kicked   time.Time
+	kicked   map[string]time.Time
 }
 
 // StartsPerHost is how many sessions' starts the controller asks of one host at once (#1132):
@@ -430,7 +431,7 @@ func New(a *alloc.Allocator, wire workspacectl.Wire, cfg *config.BrowsersConfig,
 		Requests: &Requests{alloc: a, cfg: cfg, now: o.now, kick: o.kick, profiles: o.profiles},
 		computes: computes, wire: wire, log: log, every: o.every, deny: o.deny, busy: map[string]bool{},
 		busySessions: map[string]bool{}, startingOn: map[string]int{}, startsPerHost: StartsPerHost,
-		heldBack: map[string]bool{},
+		heldBack: map[string]bool{}, kicked: map[string]time.Time{},
 	}, nil
 }
 
@@ -502,8 +503,16 @@ func (c *Controller) Pass(ctx context.Context) error {
 		// STARTING (#1132): its start holds its step through the restore and the engine's start,
 		// and a node starts several beside each other, which one host worker asking them in turn
 		// would never ask of it.
-		if s.ContextID != "" || startsNow(s, cmp) {
-			c.startSessionWorker(ctx, cmp.Node, s.ID, cmp.ID, startsNow(s, cmp))
+		// A START DUE FOR RELEASE (its start_timeout passed, its site no longer offered) is no start:
+		// its host's worker asks its release and stops a compute never delivered without asking the
+		// host anything, however many starts that host holds out.
+		starting := startsNow(s, cmp)
+		if _, due := c.dueWithoutAsking(s, cmp); due {
+			starting = false
+		}
+
+		if s.ContextID != "" || starting {
+			c.startSessionWorker(ctx, cmp.Node, s.ID, cmp.ID, starting)
 
 			continue
 		}
@@ -658,9 +667,9 @@ func (c *Controller) startSessionWorker(ctx context.Context, node, session, comp
 			// A SLOT FREED ON A HOST THAT TURNED A SESSION AWAY is taken at once, not at the next
 			// tick; AT MOST ONCE A SECOND, since a start that ends at once (its host gone) would
 			// otherwise have the controller pass as fast as its ledger answers.
-			if c.heldBack[node] && c.now().Sub(c.kicked) >= time.Second {
+			if c.heldBack[node] && c.now().Sub(c.kicked[node]) >= time.Second {
 				delete(c.heldBack, node)
-				c.kicked = c.now()
+				c.kicked[node] = c.now()
 
 				select {
 				case c.kick <- struct{}{}:
@@ -678,11 +687,14 @@ func (c *Controller) startSessionWorker(ctx context.Context, node, session, comp
 	}()
 }
 
-// startsNow says whether s's step is its start, asked of its node or asked again: a session
-// starting on a compute not yet proved running.
+// startsNow says whether s's step asks its node for a start (CommandBrowserLaunch): a session
+// starting on a compute not yet proved running, or recorded running with the session not, whose
+// node is asked the same start again (answeredAgain). Each takes one of its node's start slots,
+// so each is counted against its host's bound.
 func startsNow(s browser.Session, cmp workspace.Compute) bool {
 	return s.State == browser.StateStarting && s.Request != browser.RequestRelease &&
-		(cmp.Phase == workspace.PhasePlaced || cmp.Phase == workspace.PhaseLaunching)
+		(cmp.Phase == workspace.PhasePlaced || cmp.Phase == workspace.PhaseLaunching ||
+			cmp.Phase == workspace.PhaseRunning)
 }
 
 // maxFailures bounds what workers met that Wait answers.
@@ -778,16 +790,7 @@ func (c *Controller) askForRelease(ctx context.Context, s browser.Session, cmp w
 		return s, nil
 	}
 
-	reason, due := s.Due(c.now())
-
-	// A SESSION NOT YET RECORDED RUNNING, AT A SITE THE CONFIGURATION NO LONGER OFFERS, is released
-	// at once, whatever its compute's phase: its start is never delivered there, nor asked again,
-	// so no profile is pushed to that host, and a start already taken ends on its VMM's proof
-	// rather than at its start_timeout. One recorded running runs on until something else
-	// releases it.
-	if !due && s.State == browser.StateStarting && !c.cfg.OffersSite(cmp.Site) {
-		reason, due = browser.ReleaseSiteNotOffered, true
-	}
+	reason, due := c.dueWithoutAsking(s, cmp)
 
 	if !due {
 		app, err := c.alloc.Application(ctx, s.ApplicationID)
@@ -813,6 +816,27 @@ func (c *Controller) askForRelease(ctx context.Context, s browser.Session, cmp w
 	}
 
 	return c.alloc.BrowserSession(ctx, s.ID)
+}
+
+// dueWithoutAsking is the release s is due by its own record and its compute's site, asking
+// the ledger nothing.
+func (c *Controller) dueWithoutAsking(s browser.Session, cmp workspace.Compute) (browser.ReleaseReason, bool) {
+	if s.Request == browser.RequestRelease {
+		return "", false
+	}
+
+	reason, due := s.Due(c.now())
+
+	// A SESSION NOT YET RECORDED RUNNING, AT A SITE THE CONFIGURATION NO LONGER OFFERS, is released
+	// at once, whatever its compute's phase: its start is never delivered there, nor asked again,
+	// so no profile is pushed to that host, and a start already taken ends on its VMM's proof
+	// rather than at its start_timeout. One recorded running runs on until something else
+	// releases it.
+	if !due && s.State == browser.StateStarting && !c.cfg.OffersSite(cmp.Site) {
+		reason, due = browser.ReleaseSiteNotOffered, true
+	}
+
+	return reason, due
 }
 
 // start asks the session's host to restore its golden and start its browser, and
