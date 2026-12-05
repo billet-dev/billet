@@ -31,7 +31,11 @@ func TestRealChromeMapsAPointOnThePictureOntoThePage(t *testing.T) {
 	addrs := serveReal(t, r)
 	_ = startSite(t)
 
-	id := r.learned(t, compactIdentity())
+	// A PHONE'S IDENTITY, so its touches are a phone's, in a zone every container holds.
+	phone := compactIdentity()
+	phone.Timezone, phone.Locale, phone.Languages = "UTC", "en-US", []string{"en-US", "en"}
+
+	id := r.learned(t, phone)
 
 	if _, err := Start(t.Context(), dial(t, addrs["control"]), id, nil, 0); err != nil {
 		t.Fatalf("Start: %v", err)
