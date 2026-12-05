@@ -387,6 +387,8 @@ type ReadOps interface {
 		arg ledgerdb.ListApplicationEventsParams) ([]ledgerdb.ApplicationEvent, error)
 	ListApplicationAudit(ctx context.Context,
 		arg ledgerdb.ListApplicationAuditParams) ([]ledgerdb.ApplicationEvent, error)
+	ListApplicationAuditOf(ctx context.Context,
+		arg ledgerdb.ListApplicationAuditOfParams) ([]ledgerdb.ApplicationEvent, error)
 	ReadApplicationKeyPrefix(ctx context.Context, keyID string) (string, error)
 	ApplicationKeyEventsSince(ctx context.Context, arg ledgerdb.ApplicationKeyEventsSinceParams) ([]string, error)
 	// Applications' events and webhooks (migration 121, #1028).

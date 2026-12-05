@@ -844,6 +844,14 @@ func indexNamesInMigrations(t *testing.T) []string {
 
 	for _, m := range loadedMigrations(t) {
 		for _, stmt := range m.Stmts {
+			// AN INDEX A LATER MIGRATION DROPPED is not one the ledger holds (migration 123
+			// replaced migration 98's application_events_application_idx).
+			if name, ok := strings.CutPrefix(stmt, "DROP INDEX "); ok {
+				delete(seen, strings.Fields(name)[0])
+
+				continue
+			}
+
 			const prefix = "CREATE INDEX "
 			if !strings.HasPrefix(stmt, prefix) {
 				continue
@@ -858,7 +866,7 @@ func indexNamesInMigrations(t *testing.T) []string {
 		}
 	}
 
-	return names
+	return slices.DeleteFunc(names, func(name string) bool { return !seen[name] })
 }
 
 // parseCreate reads a table name and its column names out of a CREATE TABLE.
