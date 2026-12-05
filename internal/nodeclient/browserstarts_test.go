@@ -475,11 +475,9 @@ func TestTheLoopTakesCommandsWhileAStartRunsAndASweepIsDue(t *testing.T) {
 	// A SWEEP COMES DUE while the start is held, and waits for it in the destroys' line.
 	waitFor(t, func() bool { return compute.saw("node sweep waits") })
 
-	commands.Go(func() {
-		if err := p.NewRunner().Launch(t.Context(), testLease(1), dispatch.Job{RequestID: 401}); err != nil {
-			t.Errorf("Launch: %v", err)
-		}
-	})
+	// WAITED FOR before the test returns, whose context ends as it does.
+	launched := make(chan error, 1)
+	commands.Go(func() { launched <- p.NewRunner().Launch(t.Context(), testLease(1), dispatch.Job{RequestID: 401}) })
 
 	waitFor(t, func() bool {
 		compute.mu.Lock()
@@ -492,6 +490,10 @@ func TestTheLoopTakesCommandsWhileAStartRunsAndASweepIsDue(t *testing.T) {
 
 	if res := <-started; !res.OK {
 		t.Errorf("the start answered %+v", res)
+	}
+
+	if err := <-launched; err != nil {
+		t.Errorf("Launch: %v", err)
 	}
 }
 
@@ -621,8 +623,12 @@ func TestBrowserStartsAreBoundedInASetOfTheirOwn(t *testing.T) {
 		t.Cleanup(releaseLaunches)
 		t.Cleanup(compute.letGo)
 
+		// THE LAUNCHES ARE WAITED FOR before the test returns: its context ends as it does, and a
+		// launch whose node had not yet reported would answer that instead.
+		var launches sync.WaitGroup
+
 		for i := range 2 {
-			commands.Go(func() {
+			launches.Go(func() {
 				if err := p.NewRunner().Launch(t.Context(), testLease(i), dispatch.Job{RequestID: int64(300 + i)}); err != nil {
 					t.Errorf("Launch %d: %v", i, err)
 				}
@@ -651,6 +657,8 @@ func TestBrowserStartsAreBoundedInASetOfTheirOwn(t *testing.T) {
 		if res := <-started; !res.OK {
 			t.Errorf("the start answered %+v", res)
 		}
+
+		launches.Wait()
 	})
 }
 
