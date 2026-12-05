@@ -21,7 +21,7 @@ func TestMigration113MarksTheStoppedHoldersOfAHomeTooOld(t *testing.T) {
 		t.Fatalf("Open: %v", err)
 	}
 
-	// AT 112, JUST BEFORE THE MIGRATION UNDER TEST: rewindNewest takes back the newest (120),
+	// AT 112, JUST BEFORE THE MIGRATION UNDER TEST: rewindNewest takes back the newest (122),
 	// and this takes back 118, 117, 116, 115, 114 and 113 itself, which the open below applies again.
 	rewindNewest(t, db)
 
