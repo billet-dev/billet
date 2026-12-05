@@ -308,6 +308,18 @@ func startSite(t *testing.T) *site {
 	mux.HandleFunc("/field", func(w http.ResponseWriter, _ *http.Request) {
 		writeBody(w, `<!doctype html><body><input id=f type=email inputmode=email autocomplete=username autofocus></body>`)
 	})
+	// A TARGET A TAP CAN LAND ON (#1332): a red square at a known place on a page taller than
+	// any window, with every click and touch it is given recorded where the page saw it.
+	mux.HandleFunc("/target", func(w http.ResponseWriter, _ *http.Request) {
+		writeBody(w, `<!doctype html><meta name=viewport content="width=device-width,initial-scale=1">
+<style>html,body{margin:0;background:#fff}#t{position:absolute;left:300px;top:600px;width:60px;height:60px;background:#f00}</style>
+<body style="height:3000px;width:2000px"><div id=t></div><script>
+window.__hits = [];
+const note = (kind, x, y, target) => window.__hits.push({kind, x, y, id: target && target.id || ""});
+document.addEventListener("mousedown", (e) => note("mouse", e.clientX, e.clientY, e.target));
+document.addEventListener("touchstart", (e) => note("touch", e.touches[0].clientX, e.touches[0].clientY, e.target), {passive: true});
+</script></body>`)
+	})
 	mux.HandleFunc("/state", func(w http.ResponseWriter, _ *http.Request) {
 		writeBody(w, "<!doctype html><title>state</title>")
 	})
