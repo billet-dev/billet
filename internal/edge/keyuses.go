@@ -96,6 +96,8 @@ type keyUses struct {
 	// finished says the last write was made: anything counted after it is reported
 	// dropped at once, and the first of them said in the log.
 	finished, saidLate bool
+	// latest is the latest minute a use was stamped in.
+	latest time.Time
 }
 
 // keyUsesOn says keys' uses are recorded.
@@ -218,9 +220,9 @@ func methodWord(m string) string {
 	return "OTHER"
 }
 
-// countKeyUse counts one use, under the tuple its key's minute admits it as; past
-// keyUsesHeld tuples held, a new one is dropped and reported at the next write; and after
-// the last write, reported dropped at once.
+// countKeyUse counts one use, under the tuple its key's minute places it as; past
+// keyUsesHeld tuples held, a new one is dropped and reported at the next write, its place
+// never taken; and after the last write, reported dropped at once.
 func (s *Server) countKeyUse(t keyUseTuple) {
 	s.uses.mu.Lock()
 
@@ -243,38 +245,72 @@ func (s *Server) countKeyUse(t keyUseTuple) {
 
 	defer s.uses.mu.Unlock()
 
-	// ITS MINUTE STAMPED UNDER THE LOCK, so no write between its stamp and its count forgets
-	// the minute's records it is counted against.
+	// ITS MINUTE STAMPED UNDER THE LOCK, and never before the latest stamped: a minute a
+	// write has forgotten is never counted in again, so its records stay within their bound
+	// even where the clock steps back.
 	if t.minute.IsZero() {
 		t.minute = s.opts.Now().UTC().Truncate(time.Minute)
+		if t.minute.Before(s.uses.latest) {
+			t.minute = s.uses.latest
+		}
+
+		s.uses.latest = t.minute
 	}
 
 	if s.uses.held == nil {
 		s.uses.held = map[keyUseTuple]int64{}
 	}
 
-	t = s.uses.admit(t)
+	p := s.uses.place(t)
 
-	if _, ok := s.uses.held[t]; !ok && len(s.uses.held) >= keyUsesHeld {
+	if _, ok := s.uses.held[p.tuple]; !ok && len(s.uses.held) >= keyUsesHeld {
 		s.uses.dropped++
 
 		return
 	}
 
-	s.uses.held[t]++
+	p.take()
+	s.uses.held[p.tuple]++
 }
 
-// admit is the tuple t is counted under, bounding the records its key's minute makes
-// however often they are written. An address keeps its place among the minute's first
-// keyUsesSourcesAKeyAMinute distinct sources, so another address using the key is
-// recorded with its address however busy the key's own client is: t itself while the
-// minute has fewer than keyUsesRoutedAKeyAMinute records by route with a source, then by
-// its source and status alone (route overflow) while fewer than keyUsesBySourceAKeyAMinute
-// of those. Past the sources it keeps, or those records, t is counted without its source:
+// keyPlace is where a use is counted in its key's minute, and what counting it there
+// takes of the minute's records.
+type keyPlace struct {
+	tuple  keyUseTuple
+	minute *keyAdmitted
+	// source is the address whose use this is recorded with, or empty; sort is the count
+	// of records of its sort it adds one to, or nil for a record the minute already has.
+	source string
+	sort   *int
+}
+
+// take counts the place's record among its minute's, and its address among those its
+// minute keeps.
+func (p keyPlace) take() {
+	if p.sort == nil {
+		return
+	}
+
+	*p.sort++
+	p.minute.tuples[p.tuple] = true
+
+	if p.source != "" {
+		p.minute.sources[p.source] = true
+	}
+}
+
+// place is where t is counted, bounding the records its key's minute makes however often
+// they are written; taking it is the caller's, once the use is held. The minute's first
+// keyUsesSourcesAKeyAMinute addresses keep theirs: a use from one is t itself while the
+// minute has fewer than keyUsesRoutedAKeyAMinute records by route with an address, then by
+// its address and status alone (route overflow) while fewer than
+// keyUsesBySourceAKeyAMinute of those, or whatever their number for an address with no
+// record yet, so another address using the key is recorded with it however busy the key's
+// own client is. Past those addresses, or those records, t is counted without its address:
 // by its route while fewer than keyUsesUnsourcedAKeyAMinute of those, then by its status
-// alone. A key keeps its count, and writes at most some hundred and thirty records a
-// minute. Called holding mu.
-func (u *keyUses) admit(t keyUseTuple) keyUseTuple {
+// alone. A key keeps its count, and makes at most some hundred and sixty records a minute
+// and one more a status. Called holding mu.
+func (u *keyUses) place(t keyUseTuple) keyPlace {
 	if u.admitted == nil {
 		u.admitted = map[keyMinute]*keyAdmitted{}
 	}
@@ -288,56 +324,51 @@ func (u *keyUses) admit(t keyUseTuple) keyUseTuple {
 	}
 
 	if a.tuples[t] {
-		return t
+		return keyPlace{tuple: t, minute: a}
 	}
 
 	if t.source != "" && (a.sources[t.source] || len(a.sources) < keyUsesSourcesAKeyAMinute) {
-		a.sources[t.source] = true
-
 		if a.routed < keyUsesRoutedAKeyAMinute {
-			a.routed++
-			a.tuples[t] = true
-
-			return t
+			return keyPlace{tuple: t, minute: a, source: t.source, sort: &a.routed}
 		}
 
 		bySource := t
 		bySource.method, bySource.route = "OTHER", RouteOverflow
 
 		if a.tuples[bySource] {
-			return bySource
+			return keyPlace{tuple: bySource, minute: a}
 		}
 
-		if a.bySource < keyUsesBySourceAKeyAMinute {
-			a.bySource++
-			a.tuples[bySource] = true
-
-			return bySource
+		if a.bySource < keyUsesBySourceAKeyAMinute || !a.sources[t.source] {
+			return keyPlace{tuple: bySource, minute: a, source: t.source, sort: &a.bySource}
 		}
 	}
 
 	t.source = ""
 
 	if a.tuples[t] {
-		return t
+		return keyPlace{tuple: t, minute: a}
 	}
 
 	if a.unsourced < keyUsesUnsourcedAKeyAMinute {
-		a.unsourced++
-		a.tuples[t] = true
-
-		return t
+		return keyPlace{tuple: t, minute: a, sort: &a.unsourced}
 	}
 
 	t.method, t.route = "OTHER", RouteOverflow
-	a.tuples[t] = true
 
-	return t
+	if a.tuples[t] {
+		return keyPlace{tuple: t, minute: a}
+	}
+
+	var byStatus int
+
+	return keyPlace{tuple: t, minute: a, sort: &byStatus}
 }
 
-// forgetMinutesBefore forgets what the key's minutes before minute admitted: no use is
-// counted in a minute once it is past. Called holding mu, with the minute before the
-// current one, which a use stamped as it began may still be counted in.
+// forgetMinutesBefore forgets what the key's minutes before minute admitted, called
+// holding mu with the minute before the current one: no use is counted in a minute once
+// the next has passed, since a use's minute is stamped under mu and never before the
+// latest stamped.
 func (u *keyUses) forgetMinutesBefore(minute time.Time) {
 	for km := range u.admitted {
 		if km.minute.Before(minute) {

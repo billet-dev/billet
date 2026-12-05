@@ -67,6 +67,27 @@ func TestTheEdgeWritesItsKeysUsesLastOnceItServesNothing(t *testing.T) {
 			return true
 		})
 
+		// AND THE DRAIN BEFORE THE EDGE'S LIFE ENDS: its requests and streams are drained,
+		// not cancelled, so what they count is counted.
+		var shutdown, stop token.Pos
+
+		ast.Inspect(lit, func(n ast.Node) bool {
+			if call, ok := n.(*ast.CallExpr); ok {
+				switch {
+				case shutdown == token.NoPos && render(call.Fun) == "httpServer.Shutdown":
+					shutdown = call.Pos()
+				case stop == token.NoPos && render(call) == "stop()":
+					stop = call.Pos()
+				}
+			}
+
+			return true
+		})
+
+		if shutdown == token.NoPos || stop == token.NoPos || stop < shutdown {
+			closed = false
+		}
+
 		body := lit.Body.List
 		if n := len(body); n >= 2 && render(body[n-2]) == "<-stopped" &&
 			render(body[n-1]) == "srv.FinishKeyUses(loop)" {
@@ -78,6 +99,7 @@ func TestTheEdgeWritesItsKeysUsesLastOnceItServesNothing(t *testing.T) {
 
 	if loops != 1 || !last || !closed {
 		t.Fatalf("edge.go has %d loops serving the edge; want one, ending <-stopped then srv.FinishKeyUses(loop) "+
-			"(found %v), closing what a failed drain still serves (found %v)", loops, last, closed)
+			"(found %v), draining before its life ends and closing what a failed drain still serves (found %v)",
+			loops, last, closed)
 	}
 }

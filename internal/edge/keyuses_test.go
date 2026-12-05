@@ -6,7 +6,9 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -687,5 +689,114 @@ func TestTheAuditSettlesAfterTheLastWriteOfAMinute(t *testing.T) {
 	if worst := time.Minute + keyUsesFlushEvery + keyUsesBudget; worst > application.AuditSettle {
 		t.Fatalf("a minute's counts may be written %s after it began, past the export's %s", worst,
 			application.AuditSettle)
+	}
+}
+
+// AN ADDRESS AMONG A MINUTE'S FIRST KEEPS ITS ADDRESS WHATEVER OTHERS SPENT: after the
+// key's records by route are spent, and its records by address too, by addresses answered
+// several statuses each, a new address is still recorded with its address; and a use
+// dropped past what is held takes no place in its minute.
+func TestANewAddressKeepsItsPlaceWhateverOthersSpent(t *testing.T) {
+	t.Parallel()
+
+	uses, dropped := &memUses{}, &droppedCount{}
+	minute := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	s := usesServer(uses, dropped, func() time.Time { return minute })
+
+	use := func(route, source string, status int) keyUseTuple {
+		return keyUseTuple{applicationID: "app1", keyID: "key1", method: "GET", route: route, status: status,
+			source: source, minute: minute}
+	}
+
+	// THE RECORDS BY ROUTE, spent by the client.
+	for i := range keyUsesRoutedAKeyAMinute {
+		s.countKeyUse(use("r"+strconv.Itoa(i), "198.51.100.1", 200))
+	}
+
+	// THE RECORDS BY ADDRESS, spent by sixteen workers answered two statuses each.
+	for i := range keyUsesBySourceAKeyAMinute / 2 {
+		for _, status := range []int{200, http.StatusNotFound} {
+			s.countKeyUse(use("w", "2001:db8::"+strconv.Itoa(i), status))
+		}
+	}
+
+	const late = "203.0.113.66"
+
+	s.countKeyUse(use("r0", late, 200))
+	s.flushKeyUses(t.Context())
+
+	got, _ := uses.recorded()
+
+	found := false
+
+	for _, u := range got {
+		if u.Source == late {
+			found = u.Route == RouteOverflow && u.Method == "OTHER" && u.Status == 200 && u.Uses == 1
+		}
+	}
+
+	if !found {
+		t.Fatalf("a new address after the others spent the records was not recorded with its address: %+v", got)
+	}
+
+	// A USE DROPPED PAST WHAT IS HELD TAKES NO PLACE IN ITS MINUTE.
+	s.uses.mu.Lock()
+	s.uses.held = map[keyUseTuple]int64{}
+
+	for i := range keyUsesHeld {
+		s.uses.held[keyUseTuple{applicationID: "filler", keyID: "k", route: strconv.Itoa(i), status: 200}] = 1
+	}
+	s.uses.mu.Unlock()
+
+	s.countKeyUse(use("never held", "198.51.100.200", 200))
+
+	s.uses.mu.Lock()
+	defer s.uses.mu.Unlock()
+
+	a := s.uses.admitted[keyMinute{applicationID: "app1", keyID: "key1", minute: minute}]
+	if a.sources["198.51.100.200"] || a.tuples[use("never held", "198.51.100.200", 200)] {
+		t.Fatalf("a use dropped past what is held took a place in its minute: %+v", a)
+	}
+}
+
+// A USE'S MINUTE IS NEVER BEFORE THE LATEST STAMPED: a clock stepped back counts it in the
+// latest minute, so a minute already forgotten never makes records again.
+func TestAUsesMinuteNeverStepsBack(t *testing.T) {
+	t.Parallel()
+
+	uses, dropped := &memUses{}, &droppedCount{}
+	minute := time.Date(2026, 12, 5, 12, 5, 0, 0, time.UTC)
+	now := minute.Add(10 * time.Second)
+	s := usesServer(uses, dropped, func() time.Time { return now })
+
+	s.countKeyUse(keyUseTuple{applicationID: "app1", keyID: "key1", method: "GET", route: "r", status: 200})
+
+	now = minute.Add(-3 * time.Minute)
+	s.countKeyUse(keyUseTuple{applicationID: "app1", keyID: "key1", method: "GET", route: "r", status: 200})
+	s.flushKeyUses(t.Context())
+
+	if got, _ := uses.recorded(); len(got) != 1 || !got[0].Minute.Equal(minute) || got[0].Uses != 2 {
+		t.Fatalf("a use stamped as the clock stepped back was counted %+v; want in the latest minute", got)
+	}
+}
+
+// WHAT IS IN FLIGHT IS WRAPPED OUTSIDE AUTHENTICATION, on the API and on a session's CDP
+// alike, and the counting inside it: a request being authenticated is one the last write
+// waits for. Read from the source, as the mounts are what nothing else can observe.
+func TestKeysUsesAreInFlightFromBeforeAuthentication(t *testing.T) {
+	t.Parallel()
+
+	src, err := os.ReadFile("edge.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, mount := range []string{
+		`mux.Handle("/api/v1/", s.keyUsesInFlight(s.authenticated(s.countKeyUses(s.opts.API), resourceAPI)))`,
+		`s.keyUsesInFlight(s.cdpGate(s.authenticated(s.countKeyUses(http.HandlerFunc(s.cdp)), resourceAPI))))`,
+	} {
+		if !strings.Contains(string(src), mount) {
+			t.Errorf("edge.go does not mount %s", mount)
+		}
 	}
 }
