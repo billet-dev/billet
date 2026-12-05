@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image/jpeg"
 	"io"
@@ -81,6 +82,12 @@ func TestRealChromeMapsAPointOnThePictureOntoThePage(t *testing.T) {
 		}},
 	} {
 		t.Run(setup.name, func(t *testing.T) {
+			select {
+			case err := <-drained:
+				t.Fatalf("the input's view ended before its taps: %v", err)
+			default:
+			}
+
 			setup.apply()
 
 			var vv map[string]float64
@@ -137,6 +144,15 @@ func TestRealChromeMapsAPointOnThePictureOntoThePage(t *testing.T) {
 				}
 			}
 		})
+	}
+
+	// THE INPUT'S VIEW ENDED ONLY BY ITS CLOSE here, never by the engine.
+	if err := input.Close(); err != nil {
+		t.Errorf("closing the input's view: %v", err)
+	}
+
+	if err := <-drained; err != nil && !errors.Is(err, net.ErrClosed) {
+		t.Errorf("the input's view ended other than by its close: %v", err)
 	}
 }
 

@@ -165,7 +165,8 @@ export class LiveView {
       this.display.connected(clock());
       this.checkDisplay();
     });
-    // A VIEW IN THE BACKGROUND is not drawn: its first-display wait pauses until it shows.
+    // A VIEW IN THE BACKGROUND may have its script frozen or throttled, its frames not
+    // coming or not decoded: its first-display wait pauses until it shows.
     document.addEventListener("visibilitychange", () => this.display.visible(!document.hidden, clock()));
     ws.addEventListener("message", (ev) => this.onMessage(ev.data));
     ws.addEventListener("close", (ev) => this.end(ev.code));
@@ -325,9 +326,11 @@ export class LiveView {
     select.replaceChildren();
     const pages = v && Array.isArray(v.pages) ? v.pages.slice(0, MAX_PAGE_ENTRIES) : [];
     // A VIEW OF NO PAGE waits for the next as it always did: its first-display wait
-    // pauses. A list that could not be read says nothing of whether there is a page.
-    if (v && Array.isArray(v.pages)) {
-      this.display.pages(pages.filter((p) => p && typeof p.id === "string").length, clock());
+    // pauses. A list counts the pages it names readably; one that could not be read, or
+    // names something only in entries it could not, says nothing either way.
+    const readable = pages.filter((p) => p && typeof p.id === "string").length;
+    if (v && Array.isArray(v.pages) && (readable > 0 || pages.length === 0)) {
+      this.display.pages(readable, clock());
     }
     for (const p of pages) {
       if (!p || typeof p.id !== "string") {

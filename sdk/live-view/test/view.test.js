@@ -4,7 +4,7 @@
 import { test, beforeEach, afterEach, mock } from "node:test";
 import assert from "node:assert/strict";
 
-import { DECODE_GRACE, DISPLAY_WAIT, mirrorFor } from "../viewer/core.js";
+import { DECODE_GRACE, DISPLAY_WAIT, SENTINEL, mirrorFor } from "../viewer/core.js";
 import { LiveView } from "../viewer/view.js";
 
 let now = 0;
@@ -138,8 +138,14 @@ class FakeSocket {
   send(frame) {
     this.sent.push(frame);
   }
-  close() {
+  close(code = 1000) {
+    if (this.readyState === 3) {
+      return;
+    }
     this.readyState = 3;
+    for (const fn of this.listeners.close || []) {
+      fn({ code });
+    }
   }
 }
 
@@ -200,7 +206,8 @@ test("a view that connected and shows no picture ends as no-picture at its wait,
   tick(DISPLAY_WAIT - 100);
   assert.deepEqual(ended(), [], "within the wait it waits");
   tick(200);
-  assert.deepEqual(ended(), [{ type: "ended", why: "no-picture", code: 0 }]);
+  assert.deepEqual(ended(), [{ type: "ended", why: "no-picture", code: 0 }], "said once, its socket's close after it saying nothing");
+  assert.equal(FakeSocket.last.readyState, 3, "its socket is closed");
 });
 
 test("a view that drew a frame never ends for want of one", async () => {
@@ -245,7 +252,7 @@ test("a view whose browser has no page waits for one, and ends a whole wait afte
   assert.deepEqual(ended().map((e) => e.why), ["no-picture"]);
 });
 
-test("a page list that could not be read, or names no page, does not pause the wait", () => {
+test("a page list that could not be read, whole or in any entry, does not pause the wait", () => {
   const { view, ended } = connected();
   tick(DISPLAY_WAIT / 2);
   view.onPages(null);
@@ -254,15 +261,24 @@ test("a page list that could not be read, or names no page, does not pause the w
 
   const second = connected();
   second.view.onPages({ pages: [{ title: "no id" }] });
+  tick(DISPLAY_WAIT + 100);
+  assert.deepEqual(second.ended().map((e) => e.why), ["no-picture"], "an entry it cannot read says nothing of pages");
+
+  const paused = connected();
+  paused.view.onPages({ pages: [] });
+  paused.view.onPages({ pages: [{ title: "no id" }] });
   tick(DISPLAY_WAIT * 2);
-  assert.deepEqual(second.ended(), [], "a list naming no page it can show pauses it");
+  assert.deepEqual(paused.ended(), [], "nor does it say a page came");
+  paused.view.onPages({ pages: [{ id: "a" }, { title: "no id" }] });
+  tick(DISPLAY_WAIT + 100);
+  assert.deepEqual(paused.ended().map((e) => e.why), ["no-picture"], "a page it can read among them does");
 });
 
 test("a view in the background waits until it shows", () => {
   doc.hidden = true;
   const { ended } = connected();
   tick(DISPLAY_WAIT * 3);
-  assert.deepEqual(ended(), [], "a hidden view is not drawn, and does not end for it");
+  assert.deepEqual(ended(), [], "a hidden view does not end for want of a picture");
   doc.hidden = false;
   doc.dispatch("visibilitychange");
   tick(DISPLAY_WAIT - 100);
@@ -302,9 +318,14 @@ test("the tap's own field takes a text area's role in place and keeps what is be
   assert.equal(field.dataset.provisional, "1");
   assert.equal(doc.activeElement, field);
   compose();
+  const mirror = view.mirror;
+  field.value = SENTINEL + "\u3042";
   view.showMirror(mirrorFor({ tag: "textarea" }));
   assert.equal(view.field, field, "the field the tap focused is kept");
-  assert.equal(dropped.count, 0, "the composition goes on");
+  assert.equal(dropped.count, 0, "the composition is not dropped");
+  assert.equal(view.mirror, mirror, "nor is the mirror carrying it");
+  assert.equal(view.mirror.composing, true, "it goes on");
+  assert.equal(field.value, SENTINEL + "\u3042", "with what was composed");
   assert.equal(field.dataset.role, "textarea");
   assert.equal(field.dataset.provisional, undefined, "named by the page, it is no longer the tap's own");
   assert.equal(field.type, "text");
@@ -317,6 +338,29 @@ test("the tap's own field takes a text area's role in place and keeps what is be
   view.showMirror(mirrorFor({ tag: "textarea", autocomplete: "street-address" }));
   assert.equal(view.field, field);
   assert.equal(dropped.count, 1, "the composition for the first text area is dropped");
+  assert.equal(field.value, SENTINEL, "and the field emptied");
+});
+
+test("a tap on a field the page has already named makes no field of the tap's own", () => {
+  const view = new LiveView(new El("main"), () => {});
+  view.held = true;
+  view.meta = { page: "p", doc: "d", width: 10, height: 10 };
+  view.focus = mirrorFor({ tag: "input", type: "email" });
+  view.focusDoc = { page: "p", doc: "d" };
+  view.focusMirror();
+  assert.equal(view.field.type, "email");
+  assert.equal(view.field.dataset.provisional, undefined);
+});
+
+test("a field nobody is typing into is made anew for a text area, in its place", () => {
+  const { view, field } = tapped();
+  const wrap = field.parentNode;
+  field.blur();
+  view.showMirror(mirrorFor({ tag: "textarea" }));
+  assert.notEqual(view.field, field, "an input not focused does not take a text area's role");
+  assert.equal(view.field.tagName, "TEXTAREA");
+  assert.equal(view.field.parentNode, wrap, "the new field is where the old one was");
+  assert.equal(field.parentNode, null);
 });
 
 test("a field shaped for one of the page's fields drops its composition when a text area takes it", () => {

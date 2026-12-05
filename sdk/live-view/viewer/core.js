@@ -604,9 +604,10 @@ export function kindOf(want) {
 // DISPLAY_WAIT is how long a view that connected may show no picture of a page there
 // is before it ends as no-picture, in milliseconds (#1332): a decode that fails on every
 // frame, or an engine that sends none, would otherwise leave its embedder told it
-// connected and never that it ended. It holds the engine's worst start of its screencast:
-// two attempts, each up to three calls bounded at ten seconds, and the second's
-// one-second wait.
+// connected and never that it ended. It holds the engine's worst start of its screencast,
+// 51 seconds: the first attempt's three calls (stopping the last page's cast, bringing
+// this page to the front, starting its cast), the retry's two, each bounded at ten
+// seconds, and the one-second wait between (internal/guestbrowser/live.go).
 export const DISPLAY_WAIT = 60000;
 
 // DECODE_GRACE is how long, once, a frame being decoded as the wait ends is given.
@@ -614,8 +615,9 @@ export const DECODE_GRACE = 1000;
 
 // Display is whether a view has shown the page since it connected. Its wait runs only
 // while the browser has a page and the view's own page is visible (a view whose pages
-// were all closed waits for the next as it always did, and one in the background is not
-// drawn), starting again when both hold; drawn ends it for good. Each method takes the
+// were all closed waits for the next as it always did, and a page in the background may
+// have its script frozen or throttled, so its frames may not come or be decoded),
+// starting again when both hold; drawn ends it for good. Each method takes the
 // time, so a test steers the clock.
 export class Display {
   constructor(wait = DISPLAY_WAIT) {
