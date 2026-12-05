@@ -20,12 +20,14 @@ import (
 // alone (sdk/live-view/viewer/core.js toPage), and the engine sends Input.dispatchMouseEvent
 // and Input.dispatchTouchEvent at what it is given. Chrome's screencast also says the page's
 // scale, its top offset and its scroll offsets. This measures, on a real Chrome under the
-// engine, a page with a red square at a known place: under each of three viewports (scale 1
-// with the page scrolled; scale 2 set by Emulation.setPageScaleFactor; and scale 2 by a
-// pinch that also pans the visual viewport), it reads a frame's meta, finds the square in
-// the frame's picture, and sends a click and a touch through the engine's input port at the
-// point toPage gives and at each candidate mapping. It logs what each landed on and where the
-// page saw it.
+// engine, a page with a red square at a known place, on a phone: under each viewport (a page
+// that fits the phone, scrolled; a page with no viewport meta, which the phone lays out wide
+// and shows zoomed out, at its top and scrolled), it reads a frame of the page as it stands
+// (its meta's scale and scroll the page's own), finds the square in the frame's picture, and
+// sends a click and a touch through the engine's input port at the point toPage gives and at
+// each candidate mapping. It logs what each landed on and where the page saw it.
+// (Emulation.setPageScaleFactor and Input.synthesizePinchGesture changed no frame's scale on
+// Chrome 158 here, measured 2026-12-05.)
 func TestRealChromeMapsAPointOnThePictureOntoThePage(t *testing.T) {
 	r := newRealEngine(t)
 	addrs := serveReal(t, r)
@@ -48,18 +50,14 @@ func TestRealChromeMapsAPointOnThePictureOntoThePage(t *testing.T) {
 		name  string
 		apply func()
 	}{
-		{"scale 1, scrolled", func() {
+		{"fitting, scrolled", func() {
 			r.eval(t, session, `(window.scrollTo(0, 300), true)`, new(bool))
 		}},
-		{"scale 2", func() {
-			r.eval(t, session, `(window.scrollTo(0, 0), true)`, new(bool))
-			r.call(t, session, "Emulation.setPageScaleFactor", map[string]any{"pageScaleFactor": 2})
+		{"wide, at its top", func() {
+			r.navigate(t, session, "http://"+siteAddr+"/target-wide")
 		}},
-		{"scale 2 by a pinch", func() {
-			r.call(t, session, "Emulation.setPageScaleFactor", map[string]any{"pageScaleFactor": 1})
-			r.eval(t, session, `(window.scrollTo(0, 400), true)`, new(bool))
-			r.call(t, session, "Input.synthesizePinchGesture", map[string]any{"x": 330, "y": 230, "scaleFactor": 2,
-				"relativeSpeed": 800, "gestureSourceType": "touch"})
+		{"wide, scrolled", func() {
+			r.eval(t, session, `(window.scrollTo(0, 300), true)`, new(bool))
 		}},
 	} {
 		t.Run(setup.name, func(t *testing.T) {
@@ -72,7 +70,7 @@ func TestRealChromeMapsAPointOnThePictureOntoThePage(t *testing.T) {
 				width: v.width, height: v.height, scrollX: window.scrollX, scrollY: window.scrollY, innerWidth: window.innerWidth,
 				rectLeft: b.left, rectTop: b.top}; })()`, &vv)
 
-			meta, centre, size := squareInAFrame(t, addrs["view"], vv["scale"])
+			meta, centre, size := squareInAFrame(t, addrs["view"], vv["scale"], vv["pageLeft"], vv["pageTop"])
 
 			t.Logf("viewport %v; frame meta %+v; picture %v, the square's centre in it %v", vv, meta, size, centre)
 
@@ -99,9 +97,10 @@ func TestRealChromeMapsAPointOnThePictureOntoThePage(t *testing.T) {
 	}
 }
 
-// squareInAFrame reads frames from a new view until one whose page scale is scale, and answers
-// its meta, the red square's centre in its picture and the picture's size, in its pixels.
-func squareInAFrame(t *testing.T, addr string, scale float64) (frameMeta, [2]float64, [2]float64) {
+// squareInAFrame reads frames from a new view until one of the page as it stands (its scale
+// and its scroll), and answers its meta, the red square's centre in its picture and the
+// picture's size, in its pixels.
+func squareInAFrame(t *testing.T, addr string, scale, left, top float64) (frameMeta, [2]float64, [2]float64) {
 	t.Helper()
 
 	view := dial(t, addr)
@@ -126,7 +125,8 @@ func squareInAFrame(t *testing.T, addr string, scale float64) (frameMeta, [2]flo
 		n := binary.BigEndian.Uint32(payload[:4])
 
 		var meta frameMeta
-		if err := json.Unmarshal(payload[4:4+n], &meta); err != nil || math.Abs(meta.PageScale-scale) > 0.01 {
+		if err := json.Unmarshal(payload[4:4+n], &meta); err != nil || math.Abs(meta.PageScale-scale) > 0.01 ||
+			math.Abs(meta.ScrollX-left) > 1 || math.Abs(meta.ScrollY-top) > 1 {
 			continue
 		}
 
@@ -153,7 +153,7 @@ func squareInAFrame(t *testing.T, addr string, scale float64) (frameMeta, [2]flo
 		}
 	}
 
-	t.Fatalf("no frame at page scale %v showed the square within 30s", scale)
+	t.Fatalf("no frame at page scale %v and scroll (%v, %v) showed the square within 30s", scale, left, top)
 
 	return frameMeta{}, [2]float64{}, [2]float64{}
 }

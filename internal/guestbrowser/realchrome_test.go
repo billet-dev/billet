@@ -309,9 +309,11 @@ func startSite(t *testing.T) *site {
 		writeBody(w, `<!doctype html><body><input id=f type=email inputmode=email autocomplete=username autofocus></body>`)
 	})
 	// A TARGET A TAP CAN LAND ON (#1332): a red square at a known place on a page taller than
-	// any window, with every click and touch it is given recorded where the page saw it.
-	mux.HandleFunc("/target", func(w http.ResponseWriter, _ *http.Request) {
-		writeBody(w, `<!doctype html><meta name=viewport content="width=device-width,initial-scale=1">
+	// any window, with every click and touch it is given recorded where the page saw it; at
+	// /target-wide with no viewport meta, which a phone lays out wide and shows zoomed out.
+	target := func(meta string) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			writeBody(w, `<!doctype html>`+meta+`
 <style>html,body{margin:0;background:#fff}#t{position:absolute;left:300px;top:600px;width:60px;height:60px;background:#f00}</style>
 <body style="height:3000px;width:2000px"><div id=t></div><script>
 window.__hits = [];
@@ -319,7 +321,10 @@ const note = (kind, x, y, target) => window.__hits.push({kind, x, y, id: target 
 document.addEventListener("mousedown", (e) => note("mouse", e.clientX, e.clientY, e.target));
 document.addEventListener("touchstart", (e) => note("touch", e.touches[0].clientX, e.touches[0].clientY, e.target), {passive: true});
 </script></body>`)
-	})
+		}
+	}
+	mux.HandleFunc("/target", target(`<meta name=viewport content="width=device-width,initial-scale=1">`))
+	mux.HandleFunc("/target-wide", target(""))
 	mux.HandleFunc("/state", func(w http.ResponseWriter, _ *http.Request) {
 		writeBody(w, "<!doctype html><title>state</title>")
 	})
