@@ -495,6 +495,25 @@
     - not billet_interrupted_upgrade | bool
     - not ansible_check_mode
 
+# THE CANDIDATE JUDGES ITS OWN CONFIGURATION, BEFORE THE FIRST STOP (#1560): the
+# file it will read, by the binary that will read it, so a refusal costs no stop
+# and no rollback. NOT ON A RETIRING NODE'S RETAINED CONVERGE, which refuses a
+# binary change before this and whose commands are admitted one by one.
+- name: Validate the transaction's candidate configuration before anything stops
+  ansible.builtin.include_tasks: config-validate.yml
+  vars:
+    billet_config_validate_binary: "{{ billet_upgrade_recovery_dir }}/billet.candidate"
+    billet_config_validate_path: "{{ billet_upgrade_recovery_dir }}/billet.yaml.candidate"
+    billet_config_validate_fallback: false
+    billet_config_validate_installed: true
+    billet_config_validate_unchanged: >-
+      Nothing was stopped, and the installed binary and configuration are unchanged.
+  when:
+    - billet_binary_upgrade | default(false)
+    - not billet_interrupted_upgrade | bool
+    - not ansible_check_mode
+    - not billet_retirement_node_ordinary | bool
+
 # A DRAIN THE NODE OWES (#127), from an earlier converge that recorded it and
 # never proved it, names the record that must prove it. A node configured under
 # any other state directory would leave that record, and whatever compute it
@@ -537,6 +556,19 @@
   when:
     - not billet_binary_upgrade | default(false)
     - not billet_node_prepare_only | default(false) | bool
+
+# A RENDERING THAT CHANGES THE FILE IS JUDGED BEFORE ANYTHING ACTS ON IT (#1560):
+# see config-validate-rendering.yml. Not in a dry run, which writes nothing, not
+# even the rendering it would judge; not on a retiring node's retained converge,
+# whose commands are admitted one by one (retirement-role-observe.py).
+- name: Validate the rendered billet configuration before it is installed
+  ansible.builtin.include_tasks: config-validate-rendering.yml
+  when:
+    - not billet_binary_upgrade | default(false)
+    - not billet_node_prepare_only | default(false) | bool
+    - not billet_retirement_node_ordinary | bool
+    - billet_config_preview.changed | default(false) | bool
+    - not ansible_check_mode
 
 # NOT ON A RETIRING NODE'S RETAINED CONVERGE, whose commands are admitted one
 # by one (retirement-role-observe.py) and whose node a retirement holds to the
@@ -592,6 +624,15 @@
     billet_node_drain_owed_dir: "{{ billet_previous_node_state_dir }}"
     billet_node_drain_proved: false
   when: billet_node_drain_owed_write is not skipped
+
+- name: Keep the billet configuration the render replaces
+  ansible.builtin.include_tasks: config-keep-previous.yml
+  when:
+    - not billet_binary_upgrade | default(false)
+    - not billet_node_prepare_only | default(false) | bool
+    - not billet_retirement_node_ordinary | bool
+    - billet_config_preview.changed | default(false) | bool
+    - not ansible_check_mode
 
 - name: Render billet configuration
   vars:

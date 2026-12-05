@@ -1,0 +1,63 @@
+---
+# THE ORDINARY CONVERGE'S RENDERING, judged before anything acts on it (#1560):
+# before the node's verdict, before the drain a change asks for, and before the
+# install, so a configuration billet refuses costs no drain and never reaches
+# the installed file. Written beside the installed file under a name allocated
+# for this run, as the installed file would be written, and removed whatever
+# billet answered, never by a name the role did not create: the rule
+# node-config-verdict.yml and macos_node keep for their candidates.
+#
+# THE JUDGE IS /usr/bin/billet, the binary that reads the file once it is
+# installed: on this path the converge does not change it, and the services and
+# the post-install check run it.
+- name: Inspect the installed billet configuration before its rendering is judged
+  ansible.builtin.stat:
+    path: "{{ billet_ordinary_config_path }}"
+  register: billet_config_installed_before
+  become: "{{ billet_config_validate_become | default(true) | bool }}"
+
+- name: Judge the rendered billet configuration before it is installed
+  block:
+    - name: Allocate the rendering beside the installed configuration
+      ansible.builtin.tempfile:
+        path: "{{ billet_ordinary_config_path | dirname }}"
+        prefix: .billet.yaml.rendering.
+        state: file
+      register: billet_config_rendering
+      changed_when: false
+      check_mode: false
+      become: "{{ billet_config_validate_become | default(true) | bool }}"
+
+    - name: Write the rendering beside the installed configuration
+      vars:
+        billet_config_document: "{{ billet_effective_config }}"
+      ansible.builtin.template:
+        src: billet.yaml.j2
+        dest: "{{ billet_config_rendering.path }}"
+        owner: "{{ 'root' if (billet_config_validate_become | default(true) | bool) else omit }}"
+        group: "{{ billet_service_group if (billet_config_validate_become | default(true) | bool) else omit }}"
+        mode: "0640"
+      changed_when: false
+      check_mode: false
+      become: "{{ billet_config_validate_become | default(true) | bool }}"
+
+    - name: Ask the installed billet whether it accepts the rendering
+      ansible.builtin.include_tasks: config-validate.yml
+      vars:
+        billet_config_validate_binary: "{{ billet_config_validate_ordinary_binary | default('/usr/bin/billet') }}"
+        billet_config_validate_path: "{{ billet_config_rendering.path }}"
+        billet_config_validate_fallback: true
+        billet_config_validate_installed: "{{ billet_config_installed_before.stat.exists }}"
+        billet_config_validate_unchanged: >-
+          {{ billet_ordinary_config_path }} is unchanged, and nothing was drained,
+          stopped or restarted.
+
+  always:
+    - name: Remove the rendering judged beside the installed configuration
+      ansible.builtin.file:
+        path: "{{ billet_config_rendering.path }}"
+        state: absent
+      changed_when: false
+      check_mode: false
+      become: "{{ billet_config_validate_become | default(true) | bool }}"
+      when: billet_config_rendering.path | default('') | length > 0

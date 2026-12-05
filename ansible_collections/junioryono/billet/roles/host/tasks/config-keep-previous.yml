@@ -1,0 +1,29 @@
+---
+# THE CONFIGURATION A CONVERGE REPLACES IS KEPT (#1560), at
+# <billet_ordinary_config_path>.previous, with the installed file's owner,
+# group and mode, overwritten by each converge that changes the file and never
+# removed: what an operator puts back by hand when a converge that installed a
+# configuration failed afterwards (`install -o root -g billet -m 0640
+# /etc/billet/billet.yaml.previous /etc/billet/billet.yaml`). Never put back by
+# the role: once billet has accepted the rendering (config-validate.yml), the
+# later `billet check` fails for what the host or GitHub answered, and silently
+# reverting an intended change is worse than a failed converge with the copy at
+# hand. A binary upgrade keeps its own in the transaction's recovery directory.
+- name: Inspect the installed billet configuration before it is replaced
+  ansible.builtin.stat:
+    path: "{{ billet_ordinary_config_path }}"
+  register: billet_config_replaced
+  become: "{{ billet_config_validate_become | default(true) | bool }}"
+
+- name: Keep the billet configuration this converge replaces
+  ansible.builtin.copy:
+    src: "{{ billet_ordinary_config_path }}"
+    dest: "{{ billet_ordinary_config_path }}.previous"
+    remote_src: true
+    owner: "{{ 'root' if (billet_config_validate_become | default(true) | bool) else omit }}"
+    group: "{{ billet_service_group if (billet_config_validate_become | default(true) | bool) else omit }}"
+    mode: "0640"
+  become: "{{ billet_config_validate_become | default(true) | bool }}"
+  when:
+    - billet_config_replaced.stat.exists
+    - billet_config_replaced.stat.isreg
