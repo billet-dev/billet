@@ -278,8 +278,13 @@ func holderRun(ctx context.Context, target string) error {
 	endCtx, cancel = context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
-	if err := h.End(endCtx, id.mntID, got[i:i+1]); err != nil {
-		return fmt.Errorf("End: %w", err)
+	// A NAMED HOLDER WHOSE PID NOW STARTED AT ANOTHER TIME IS ANOTHER PROCESS, kept or not: it
+	// refuses nothing, and the real holder is ended.
+	reused := kept
+	reused.start = 2
+
+	if err := ordered.End(endCtx, id.mntID, []Holder{got[i], reused}); err != nil {
+		return fmt.Errorf("End beside a holder whose pid was reused: %w", err)
 	}
 
 	select {

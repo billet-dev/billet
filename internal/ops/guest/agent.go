@@ -71,7 +71,8 @@ const homeMountBound = 30 * time.Second
 // AND KEPT FOR A SUSPENSION'S BARRIER (#514), which mounts it again from it after an
 // aborted suspend:
 //   - refused while the barrier holds the guest in any phase but suspended (the push before
-//     a wake), or its journal cannot be read, so no mount runs beside the barrier's own;
+//     a wake) and a wake's own release (the push again of a home lost after its proof), or
+//     while its journal cannot be read, so no mount runs beside the barrier's own;
 //   - under the home's lock, which the barrier's unmount and mount again also take, so one
 //     owner mutates the home at a time across both services;
 //   - its document kept as pending before it is mounted, and made the confirmed one only
@@ -138,8 +139,10 @@ func mountHome(ctx context.Context, owner agentguest.HomeOwner, held heldHome, b
 			}
 
 			if err := kernel.mountNew(home, agentauth.HomeMount, owner); err != nil {
-				// NOTHING MOUNTED IS NOTHING PENDING; anything else stays could-not-tell.
-				if errors.Is(kernel.at(agentauth.HomeMount), agentguest.ErrNoHome) {
+				// NOTHING MOUNTED IS NOTHING PENDING, AND NEITHER IS A HOME THAT WAS THERE BEFORE
+				// THIS MOUNT (refused as mounted): it is not this document's, and a settle would
+				// take it for one. Anything else stays could-not-tell.
+				if errors.Is(err, agentguest.ErrMounted) || errors.Is(kernel.at(agentauth.HomeMount), agentguest.ErrNoHome) {
 					err = errors.Join(err, held.dropPending())
 				}
 

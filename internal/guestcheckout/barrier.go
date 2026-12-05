@@ -341,9 +341,9 @@ type Home interface {
 	// Mounted proves, within ctx and under the lock every mutation of the home takes, that
 	// what is mounted is the home expected: with expected, the confirmed document's home
 	// mounted; without, either it or none. And then runs then, still under that lock and only
-	// for a proof whose caller has not given up on it, so the barrier leaves the phase in
-	// which the receiver takes a push before anything else can. An error then answered wraps
-	// ErrThen.
+	// for a proof whose caller has not given up on it, so the barrier records its release
+	// with nothing mounted or unmounted between the proof and that record. An error then
+	// answered wraps ErrThen.
 	Mounted(ctx context.Context, expected bool, then func() error) error
 }
 
@@ -384,8 +384,8 @@ const (
 	// SuspendBound is the most a suspend takes: its home's check, its agent's end and whether
 	// its start is owed, the freeze, the holders listed, ended and listed again and a freeze
 	// again, the sync, the unmount, and a refusal's way back.
-	SuspendBound = UnmountBound + AgentEndBound + markerLockBound + 2*FreezeAppsBound + 3*HoldersBound + SyncBound +
-		UnmountBound + releaseBound
+	SuspendBound = UnmountBound + AgentEndBound + 2*markerLockBound + 2*FreezeAppsBound + 3*HoldersBound +
+		SyncBound + UnmountBound + releaseBound
 	// WakeBound is the most a wake or an unsuspend takes: the home's mount again, and the
 	// way back.
 	WakeBound = UnmountBound + releaseBound
@@ -584,8 +584,19 @@ func (r *barrierRun) suspend(ctx context.Context, req barrierRequest) Report {
 	// never asked again of a guest the freeze may hold, whose frozen processes could hold the
 	// marker's lock or ignore the end; but asked again while nothing is frozen, since its
 	// supervisor may have started it again once its settle lapsed.
-	again := r.j.AgentOwedKnown && r.j.Phase == PhaseFreezing && len(r.j.Frozen) == 0
-	if !r.j.AgentOwedKnown || again {
+	//
+	// ITS START IS THEN READ AGAIN, NEVER KEPT FROM THE FIRST: forgotten before the second end
+	// is asked, so every path after it, its refusal's undo included, reads the marker that end
+	// leaves (owed whenever the first end left it owed).
+	if r.j.AgentOwedKnown && r.j.Phase == PhaseFreezing && len(r.j.Frozen) == 0 {
+		if err := r.set(func(j *Journal) { j.AgentOwedKnown, j.AgentOwed = false, false }); err != nil {
+			r.s.logf("a suspend could not record that its agent is ended again", err)
+
+			return r.refuse(ctx, unsettled(WhyBarrier))
+		}
+	}
+
+	if !r.j.AgentOwedKnown {
 		endCtx, cancel := context.WithTimeout(ctx, AgentEndBound)
 		ended := r.s.Agent.End(endCtx)
 
@@ -600,16 +611,14 @@ func (r *barrierRun) suspend(ctx context.Context, req barrierRequest) Report {
 
 	// WHETHER ITS START IS OWED, READ BEFORE ANYTHING IS FROZEN: a process the freeze holds
 	// may hold the settle marker's lock, and the way back reads nothing behind it. One that
-	// cannot be read is owed, never not, and one owed by an earlier end stays owed.
-	if !r.j.AgentOwedKnown || again {
+	// cannot be read is owed, never not.
+	if !r.j.AgentOwedKnown {
 		owed, err := r.s.Agent.StartOwed()
 		if err != nil {
 			r.s.logf("whether the suspend ended a running agent could not be read; its start is taken as owed", err)
 
 			owed = true
 		}
-
-		owed = owed || (r.j.AgentOwedKnown && r.j.AgentOwed)
 
 		if err := r.set(func(j *Journal) { j.AgentOwedKnown, j.AgentOwed = true, owed }); err != nil {
 			r.s.logf("a suspend could not record its agent's start", err)
@@ -980,9 +989,10 @@ func (r *barrierRun) back(ctx context.Context, req barrierRequest) Report {
 	}
 
 	// THE HOME FIRST, AND NOTHING THAWED BEFORE IT IS PROVED. A wake's was pushed by its node:
-	// proved, and the journal moved out of PhaseSuspended (the one phase in which the receiver
-	// takes a push), under the one lock every mutation of the home takes. An unsuspend's is
-	// mounted again from the confirmed document, where its suspend may have detached it.
+	// proved, and the journal moved to its release, under the one lock every mutation of the
+	// home takes; a push during that release (one that found the home gone) is proved again by
+	// the wake asked again. An unsuspend's is mounted again from the confirmed document, where
+	// its suspend may have detached it.
 	if why := r.home(ctx, wake); why != "" {
 		return unsettled(why)
 	}
@@ -1154,11 +1164,12 @@ func (r *barrierRun) release(ctx context.Context) Report {
 	}
 
 	if r.j.AgentEnded {
-		r.startAgent(ctx)
+		settled := r.startAgent(ctx)
 
-		// A START ITS ASKER GAVE UP ON MAY NEVER HAVE BEEN MADE: the agent stays owed, for the
-		// way back asked again.
-		if err := ctx.Err(); err != nil {
+		// A START ITS ASKER GAVE UP ON, NOT KNOWN MADE, MAY NEVER HAVE BEEN: the agent stays
+		// owed, for the way back asked again. One made, or owed nothing, is done whatever
+		// became of its asker.
+		if err := ctx.Err(); err != nil && !settled {
 			r.s.logf("the way back was given up before its agent's start was known made", err)
 
 			return unsettled(WhyBarrier)
@@ -1184,9 +1195,9 @@ func (r *barrierRun) release(ctx context.Context) Report {
 // and taken as owed where it was not), its start marked owed again first, so a start whose
 // service restarted after it took the settle's marker is still made. Whatever fails is logged
 // and left owed in the marker.
-func (r *barrierRun) startAgent(ctx context.Context) {
+func (r *barrierRun) startAgent(ctx context.Context) bool {
 	if r.j.AgentOwedKnown && !r.j.AgentOwed {
-		return
+		return true
 	}
 
 	// NEVER READ BEFORE ANYTHING WAS FROZEN (its end failed, or was never asked): the marker
@@ -1201,7 +1212,7 @@ func (r *barrierRun) startAgent(ctx context.Context) {
 		}
 
 		if !owed {
-			return
+			return true
 		}
 	}
 
@@ -1216,7 +1227,11 @@ func (r *barrierRun) startAgent(ctx context.Context) {
 
 	if started != nil && !errors.Is(started, ErrNotEnded) && !errors.Is(started, ErrHandedOver) {
 		r.s.logf("the coding agent could not be started on its way back; its start is owed", started)
+
+		return false
 	}
+
+	return true
 }
 
 // thaw lets go of every owned cgroup which, newest frozen first, all within one stage's bound,

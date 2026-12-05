@@ -527,3 +527,27 @@ func TestAThawGivenUpWritesNothing(t *testing.T) {
 		t.Errorf("a thaw given up wrote %s", got)
 	}
 }
+
+// A FREEZE GIVEN UP BEFORE IT BEGAN OWNS AND WRITES NOTHING.
+func TestAFreezeGivenUpOwnsNothing(t *testing.T) {
+	t.Parallel()
+
+	c := newFakeCgroups(t, append([]string{"user.slice"}, guestKept...)...)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	owned := 0
+
+	if err := c.freezer(guestKept).Freeze(ctx, nil, func(Cgroup) error {
+		owned++
+
+		return nil
+	}); !errors.Is(err, context.Canceled) {
+		t.Errorf("a freeze given up = %v", err)
+	}
+
+	if owned != 0 || c.freezeOf(t, "user.slice") != "0" {
+		t.Errorf("a freeze given up owned %d cgroups, user.slice's freeze reads %s", owned, c.freezeOf(t, "user.slice"))
+	}
+}

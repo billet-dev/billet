@@ -154,6 +154,8 @@ type kernelLog struct {
 	leftElsewhere bool
 	// mountedWait, when set, holds a proof of a mounted home until it is closed.
 	mountedWait chan struct{}
+	// onMountRefused runs as a fresh mount is refused for a home already there.
+	onMountRefused func()
 }
 
 func (k *kernelLog) note(act string) {
@@ -225,6 +227,10 @@ func (k *kernelLog) kernel() homeKernel {
 		mountNew: func(home agentauth.GuestHome, target string, owner agentguest.HomeOwner) error {
 			if k.mountedHome != nil {
 				k.note("mount-refused")
+
+				if k.onMountRefused != nil {
+					k.onMountRefused()
+				}
 
 				return agentguest.ErrMounted
 			}
@@ -856,6 +862,10 @@ func TestTheCheckoutServicesBarrierIsWiredAsItRuns(t *testing.T) {
 		t.Errorf("the barrier's journal is %+v", b.Journal)
 	}
 
+	if b.SetClock == nil || reflect.ValueOf(b.SetClock).Pointer() != reflect.ValueOf(setClock).Pointer() {
+		t.Error("the barrier does not set the guest's clock as the guest's own")
+	}
+
 	if b.AgentCgroup != "system.slice/billet-guest-coding-agent.service" ||
 		!slices.Equal(b.AgentHelpers, []string{"system.slice/billet-guest-agent-supervise.service"}) {
 		t.Errorf("the barrier thaws %q and %v first", b.AgentCgroup, b.AgentHelpers)
@@ -887,13 +897,14 @@ func TestTheCheckoutServicesBarrierIsWiredAsItRuns(t *testing.T) {
 		}
 	}
 
-	// THE RECEIVER TAKES THE SAME LOCK, as its handlers are built.
+	// THE RECEIVER READS THE SAME JOURNAL AND TAKES THE SAME LOCK, as its handlers are built.
 	src, err := os.ReadFile("secrets.go")
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if !strings.Contains(string(src), "guestHomeLock(), guestKernel, log)") {
+	if !strings.Contains(string(src),
+		"guestcheckout.FileJournal{Dir: guestcheckout.DefaultBarrierDir}, guestHomeLock(), guestKernel, log)") {
 		t.Error("the receiver's home handler is not built over the one lock of the home and the guest's own kernel")
 	}
 }
@@ -966,15 +977,28 @@ func TestTheReceiverPreparesNoHomeThatAppearedUnasked(t *testing.T) {
 	other, _ := nfsHome(t, "fs-fedcba9876543210f")
 	_, document := nfsHome(t, "fs-0123456789abcdef0")
 
+	// THE LOOK SAYS NONE, AND THE HOME APPEARS BEFORE THE MOUNT: from then on it is there.
 	f.k.atErr, f.k.mountedHome = agentguest.ErrNoHome, &other
+	f.k.onMountRefused = func() { f.k.atErr = nil }
 
 	if got := f.handle(document); got.Outcome != guestsecrets.HomeRefused {
 		t.Errorf("a push over a home that appeared unasked = %+v", got)
 	}
 
-	if acts := f.k.acts(); !strings.Contains(acts, "mount-refused") || strings.Contains(acts, "mount,") ||
-		strings.HasSuffix(acts, ",mount") {
+	if acts := f.k.acts(); acts != "at,mount-refused" {
 		t.Errorf("a push over a home that appeared unasked asked %s", acts)
+	}
+
+	// NOTHING PENDING IS LEFT FOR A SETTLE TO TAKE THE HOME FOR ITS OWN, so the push asked
+	// again is refused against the home there, and nothing is confirmed.
+	if pending, err := f.held.pending(); err != nil || pending {
+		t.Errorf("a push refused for a home already there left its document pending (%v, %v)", pending, err)
+	}
+
+	f.k.clear()
+
+	if got := f.handle(document); got.Outcome != guestsecrets.HomeRefused || f.k.acts() != "at" {
+		t.Errorf("the push asked again = %+v, asked %s", got, f.k.acts())
 	}
 
 	if _, kept, err := f.held.confirmed(); err != nil || kept {

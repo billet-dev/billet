@@ -255,10 +255,6 @@ func (f *CgroupFreezer) Freeze(ctx context.Context, owned []Cgroup, own func(Cgr
 	}
 
 	for pass := 0; ; pass++ {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-
 		if pass == maxFreezePasses {
 			return fmt.Errorf("guestcheckout: new cgroups kept appearing through %d passes of the freeze",
 				maxFreezePasses)

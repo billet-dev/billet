@@ -246,8 +246,12 @@ func (h *fakeHome) EndHolders(_ context.Context, mount uint64, holders []Holder)
 		h.onEnd()
 	}
 
-	if j := h.journal.get(h.t); len(j.Ended) == 0 || j.Ended[0] != holders[0] {
-		h.t.Errorf("holders were ended before the journal recorded them: %+v", j.Ended)
+	// EVERY ONE ENDED IS RECORDED FIRST, by name, or counted past the names.
+	j := h.journal.get(h.t)
+	for _, hd := range holders {
+		if !slices.ContainsFunc(j.Ended, func(e Holder) bool { return e.PID == hd.PID }) && j.EndedMore == 0 {
+			h.t.Errorf("holder %d was ended before the journal recorded it: %+v", hd.PID, j.Ended)
+		}
 	}
 
 	h.holders = h.afterEnd
@@ -1514,15 +1518,14 @@ func TestTheAgentsHelpersAreThawedBeforeItsStart(t *testing.T) {
 }
 
 // AN AGENT IS ENDED AGAIN WHILE NOTHING IS FROZEN, since its supervisor may have started it
-// once its settle lapsed, and its start, owed by the first end, stays owed; once anything is
-// frozen it is never asked again.
+// once its settle lapsed, and whether its start is owed is read again from the marker that
+// end leaves, never kept from the first; once anything is frozen it is never asked again.
 func TestAnAgentIsEndedAgainOnlyWhileNothingIsFrozen(t *testing.T) {
 	t.Parallel()
 
 	g := newBarrierGuest(t)
 	g.journal.set(t, Journal{Phase: PhaseFreezing, Attempt: attemptA, HomeKnown: true, HadHome: true,
-		HomeMount: homeMountID, AgentEnded: true, AgentOwedKnown: true, AgentOwed: true})
-	g.agent.notOwed = true
+		HomeMount: homeMountID, AgentEnded: true, AgentOwedKnown: true})
 
 	if got := g.ask(suspendReq(attemptA, false)); got.State != Suspended {
 		t.Fatal(got)
@@ -1532,21 +1535,43 @@ func TestAnAgentIsEndedAgainOnlyWhileNothingIsFrozen(t *testing.T) {
 		t.Errorf("a suspend asked again with nothing frozen did %s, want the agent ended again first", acts)
 	}
 
-	if j := g.journal.get(t); !j.AgentOwed {
-		t.Error("an agent's start owed by its first end was forgotten by its second")
+	if j := g.journal.get(t); !j.AgentOwedKnown || !j.AgentOwed {
+		t.Error("an agent's second end did not read its start owed from the marker it left")
 	}
 
+	// ITS SECOND END REFUSED: the undo reads the marker, never the first end's "not owed".
 	g2 := newBarrierGuest(t)
 	g2.journal.set(t, Journal{Phase: PhaseFreezing, Attempt: attemptA, HomeKnown: true, HadHome: true,
-		HomeMount: homeMountID, AgentEnded: true, AgentOwedKnown: true, AgentOwed: true,
-		Frozen: threeCgroups[:1]})
+		HomeMount: homeMountID, AgentEnded: true, AgentOwedKnown: true})
+	g2.agent.endErr = errors.New("it would not end")
 
-	if got := g2.ask(suspendReq(attemptA, false)); got.State != Suspended {
-		t.Fatal(got)
+	if got := g2.ask(suspendReq(attemptA, false)); !reflect.DeepEqual(got, unsettled(WhyAgent)) {
+		t.Fatalf("a suspend whose second end failed = %+v", got)
 	}
 
-	if acts := g2.agent.acts(); strings.Contains(acts, "end") {
-		t.Errorf("a suspend asked again with a cgroup frozen did %s, want no end", acts)
+	if acts := g2.agent.acts(); acts != "check,end,owed?,owe,start" {
+		t.Errorf("a suspend whose second end failed did %s, want its start read and made", acts)
+	}
+
+	// ONCE ANYTHING IS FROZEN, OR FROZEN WHOLE: never asked again.
+	for _, phase := range []Phase{PhaseFreezing, PhaseFrozen} {
+		g3 := newBarrierGuest(t)
+		held := Journal{Phase: phase, Attempt: attemptA, HomeKnown: true, HadHome: true, HomeMount: homeMountID,
+			AgentEnded: true, AgentOwedKnown: true, AgentOwed: true}
+
+		if phase == PhaseFreezing {
+			held.Frozen = threeCgroups[:1]
+		}
+
+		g3.journal.set(t, held)
+
+		if got := g3.ask(suspendReq(attemptA, false)); got.State != Suspended {
+			t.Fatal(got)
+		}
+
+		if acts := g3.agent.acts(); strings.Contains(acts, "end") {
+			t.Errorf("a suspend asked again %s did %s, want no end", phase, acts)
+		}
 	}
 }
 
@@ -1585,7 +1610,7 @@ func TestASuspendWithNoHomeIsCarriedAcrossARestart(t *testing.T) {
 		t.Fatalf("a restarted suspend with no home = %+v", got)
 	}
 
-	if acts := g2.agent.acts(); strings.Contains(acts, "holders") || strings.Contains(acts, "unmount,") {
+	if acts := strings.Split(g2.agent.acts(), ","); slices.Contains(acts, "holders") || slices.Contains(acts, "unmount") {
 		t.Errorf("a restarted suspend with no home did %s", acts)
 	}
 }
@@ -1602,7 +1627,8 @@ func TestHoldersEndedAcrossARestartAreAnsweredTogether(t *testing.T) {
 	g.journal.set(t, Journal{Phase: PhaseFrozen, Attempt: attemptA, HomeKnown: true, HadHome: true,
 		HomeMount: homeMountID, AgentEnded: true, AgentOwedKnown: true, AgentOwed: true,
 		Frozen: threeCgroups[:1], Ended: []Holder{first}})
-	g.home.holders = []Holder{first, second}
+	// THE FIRST WAS ENDED BY THE EARLIER RUN: the scan finds the second alone.
+	g.home.holders = []Holder{second}
 	g.restart()
 
 	got := g.ask(suspendReq(attemptA, true))
@@ -1818,8 +1844,10 @@ func TestAReleaseGivenUpKeepsItsAgentsStartOwed(t *testing.T) {
 
 	g.home.mounted = true
 
+	// ITS START CUT SHORT BY ITS ASKER'S END, never known made.
 	ctx, cancel := context.WithCancel(t.Context())
 	g.agent.onStart = func() { cancel() }
+	g.agent.startErr = errors.New("the unit's reload was cut short")
 
 	if got := g.srv.barrierAnswer(ctx, wakeReq(attemptA)); got.State == Woken {
 		t.Fatalf("a wake given up during its agent's start = %+v", got)
@@ -1829,9 +1857,50 @@ func TestAReleaseGivenUpKeepsItsAgentsStartOwed(t *testing.T) {
 		t.Error("a wake given up during its agent's start forgot the start it owes")
 	}
 
-	g.agent.onStart = nil
+	g.agent.onStart, g.agent.startErr = nil, nil
 
 	if got := g.ask(wakeReq(attemptA)); got.State != Woken || len(g.apps.frozen) != 0 {
 		t.Errorf("the wake asked again = %+v, left %v frozen", got, g.apps.frozen)
+	}
+
+	// A START MADE IS DONE, WHATEVER BECAME OF ITS ASKER: released, never started twice.
+	g2 := newBarrierGuest(t)
+	if got := g2.ask(suspendReq(attemptA, false)); got.State != Suspended {
+		t.Fatal(got)
+	}
+
+	g2.home.mounted = true
+
+	ctx2, cancel2 := context.WithCancel(t.Context())
+	g2.agent.onStart = func() { cancel2() }
+
+	g2.srv.barrierAnswer(ctx2, wakeReq(attemptA))
+
+	if j := g2.journal.get(t); j.AgentEnded {
+		t.Error("a start made and then given up on was left owed, to be made again")
+	}
+}
+
+// A FREEZE ASKED AGAIN BEFORE AN UNMOUNT ASKED AGAIN THAT CANNOT BE PROVED REFUSES IT, and asks
+// no unmount: the guest stays held for its unsuspend, nothing undone.
+func TestAnUnmountAskedAgainIsRefusedForAFreezeNotProved(t *testing.T) {
+	t.Parallel()
+
+	g := newBarrierGuest(t)
+	g.journal.set(t, Journal{Phase: PhaseUnmounting, Attempt: attemptA, HomeKnown: true, HadHome: true,
+		HomeMount: homeMountID, AgentEnded: true, AgentOwedKnown: true, AgentOwed: true,
+		Frozen: threeCgroups[:1], HomeOp: homeOpUnmount})
+	g.apps.freezeErr = errors.New("a cgroup would not read frozen")
+
+	if got := g.ask(suspendReq(attemptA, false)); !reflect.DeepEqual(got, unsettled(WhyApps)) {
+		t.Fatalf("an unmount asked again over a freeze not proved = %+v", got)
+	}
+
+	if acts := strings.Split(g.agent.acts(), ","); slices.Contains(acts, "unmount") || slices.Contains(acts, "thaw:"+agentCgroup) {
+		t.Errorf("an unmount asked again over a freeze not proved did %v", acts)
+	}
+
+	if j := g.journal.get(t); j.Phase != PhaseUnmounting {
+		t.Errorf("an unmount asked again over a freeze not proved left %s", j.Phase)
 	}
 }
