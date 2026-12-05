@@ -1,6 +1,7 @@
 package github
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
@@ -13,10 +14,10 @@ import (
 	"time"
 )
 
-// openedPull is GitHub's 201 for a pull request of acme/widgets from billet/fix into base.
-func openedPull(number int, base string) map[string]any {
-	return map[string]any{"number": number, "state": "open",
-		"html_url": "https://github.com/acme/widgets/pull/" + strconv.Itoa(number),
+// openedPull is GitHub's 201 for pull request 31 of acme/widgets from billet/fix into base.
+func openedPull(base string) map[string]any {
+	return map[string]any{"number": 31, "state": "open",
+		"html_url": "https://github.com/acme/widgets/pull/31",
 		"head":     map[string]any{"ref": "billet/fix", "repo": map[string]any{"id": fakeRepoID}},
 		"base":     map[string]any{"ref": base}}
 }
@@ -87,7 +88,7 @@ func TestAPullRequestsOpenIsHeldToWhatWasAsked(t *testing.T) {
 	tok := NewRepositoryToken("ghs_pulls", time.Now().Add(time.Hour), fakeRepoID, "acme/widgets")
 
 	wrong := func(change func(map[string]any)) func() []byte {
-		pr := openedPull(31, "main")
+		pr := openedPull("main")
 		change(pr)
 
 		return asJSON(t, pr)
@@ -100,7 +101,7 @@ func TestAPullRequestsOpenIsHeldToWhatWasAsked(t *testing.T) {
 		opened  bool
 		unknown bool
 	}{
-		{status: http.StatusCreated, answer: asJSON(t, openedPull(31, "main")), opened: true},
+		{status: http.StatusCreated, answer: asJSON(t, openedPull("main")), opened: true},
 		{status: http.StatusCreated, answer: wrong(func(p map[string]any) { p["state"] = "closed" }), unknown: true},
 		{status: http.StatusCreated, answer: wrong(func(p map[string]any) {
 			p["html_url"] = "https://evil.example/acme/widgets/pull/31"
@@ -171,7 +172,7 @@ func TestAPullRequestsOpenIsHeldToWhatWasAsked(t *testing.T) {
 			want := map[string]any{"title": fixAsk.Title, "head": "billet/fix", "base": "main", "body": fixAsk.Body,
 				"maintainer_can_modify": false}
 
-			if got, err := json.Marshal(s.sent); err != nil || string(got) != string(asJSON(t, want)()) {
+			if got, err := json.Marshal(s.sent); err != nil || !bytes.Equal(got, asJSON(t, want)()) {
 				t.Errorf("the open sent %s, want %s", got, asJSON(t, want)())
 			}
 		})
@@ -235,7 +236,7 @@ func TestBilletOpensARunsPullRequestWithATokenOfItsOwn(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			f, s, w := openFake(t, http.StatusCreated, asJSON(t, openedPull(31, tc.wantBase)))
+			f, s, w := openFake(t, http.StatusCreated, asJSON(t, openedPull(tc.wantBase)))
 
 			ask := fixAsk
 			ask.Base = tc.base
@@ -312,7 +313,7 @@ func TestNothingIsMintedForAPullRequestBilletMayNotOpen(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			f, s, w := openFake(t, http.StatusCreated, asJSON(t, openedPull(31, "main")))
+			f, s, w := openFake(t, http.StatusCreated, asJSON(t, openedPull("main")))
 
 			ask, req := fixAsk, adaOnWidgets
 			tc.change(f, &ask, &req)

@@ -1,7 +1,6 @@
 package github
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -251,9 +250,9 @@ func unprocessable(status int, header http.Header, body []byte) error {
 	if json.Unmarshal(body, &answer) == nil {
 		for _, e := range answer.Errors {
 			switch {
-			case bytes.HasPrefix([]byte(e.Message), []byte("A pull request already exists for")):
+			case strings.HasPrefix(e.Message, "A pull request already exists for"):
 				return ErrPullRequestExists
-			case bytes.HasPrefix([]byte(e.Message), []byte("No commits between")):
+			case strings.HasPrefix(e.Message, "No commits between"):
 				return ErrNoCommitsBetween
 			}
 		}
