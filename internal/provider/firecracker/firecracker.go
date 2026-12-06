@@ -395,6 +395,10 @@ type Provider struct {
 	hostNSMu   sync.Mutex
 	hostNS     netNamespace
 	openHostNS func() (netNamespace, error)
+	// hostRulesMu holds writeHostRules to one at a time: a browser session's starts run
+	// beside each other (#1132), and each reads the host's networks, writes the rules from
+	// them and proves them, which another's write must not fall between.
+	hostRulesMu sync.Mutex
 	// linkAlias reads the alias the kernel keeps on a device (sysLinkAlias), and
 	// bridgeAddress a device's IPv4 address; seams because they read the host.
 	linkAlias     func(name string) (string, bool, error)

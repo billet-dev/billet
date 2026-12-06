@@ -105,6 +105,10 @@ SystemCallFilter=@system-service
 CapabilityBoundingSet=
 ReadOnlyPaths=/etc/billet
 ReadWritePaths="{{ billet_candidate_server_state_dir }}"
+# The controller's claim record, which the sealing key commands read (#1530); the
+# server's alone, beside the node's billet/registration.
+RuntimeDirectory=billet/server
+RuntimeDirectoryMode=0700
 
 [Install]
 WantedBy=multi-user.target

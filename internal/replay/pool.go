@@ -301,7 +301,9 @@ func newPoolDriver(t *testing.T, fleet Fleet, trace Trace, tiers []config.Tier, 
 		Sources:   map[string]hostsource.Source{poolSourceName: src},
 		IdleAfter: pf.IdleAfter,
 		Tiers:     scaled,
-		Boot:      func(_, token string) ([]byte, error) { return []byte(token), nil },
+		Boot: func(_ context.Context, _ string, _ config.Arch, token string) ([]byte, error) {
+			return []byte(token), nil
+		},
 	}, pool.WithClock(clock.Now), pool.WithIDs(func() (string, error) {
 		next++
 

@@ -7,5 +7,8 @@
   "registrations": [],
   "retirement": null,
   "rollout": null,
-  "schema": 1
+  "schema": 1,
+  "sealing": {
+    "unknown": "the ledger is bound to no deployment, so no key file can be held to it"
+  }
 }

@@ -3,7 +3,8 @@
 // console of the exact host it placed can say which key is that host's (ADR-030). It is
 // the one spelling, in a package of its own because both sides use it: the host writes
 // it (`billet join --pool-order`) and the control plane's host source reads it, and
-// neither may import the other's layer.
+// neither may import the other's layer. It also spells the name the pool's boot exports
+// the plane's release under, which the plane writes and the host's join reads (#1558).
 //
 // A leaf: the standard library only.
 package joinconsole
@@ -17,6 +18,11 @@ import (
 
 // prefix begins the line.
 const prefix = "billet-pool-join "
+
+// ReleaseEnv names the release a pool host's control plane runs, which the pool's boot
+// exports to the prelude and the join it runs, and the join holds its own billet to
+// (#1558): spelled here because the plane writes it and the host reads it.
+const ReleaseEnv = "BILLET_POOL_RELEASE"
 
 // Line is the line a pool host writes for its order and its key's fingerprint.
 func Line(order, fingerprint string) string {
