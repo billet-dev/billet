@@ -96,7 +96,10 @@ func TestARealAbandonOfAPoolWhoseDriveIsGone(t *testing.T) {
 
 	run("label: gpt\nsize=64MiB, name="+thinpool.MetadataLabel+"\nname="+thinpool.DataLabel+"\n", "sfdisk", "--quiet",
 		drive)
-	run("", "partx", "--update", drive)
+	// THE KERNEL READS THE TABLE ITSELF, as at a drive's attach: partx adds partitions
+	// through BLKPG, which carries no GPT name, so their uevents would name none (measured
+	// 2026-12-06, kernel 7.0).
+	run("", "blockdev", "--rereadpt", drive)
 	run("", "udevadm", "settle")
 
 	metadata := "/dev/disk/by-partlabel/" + thinpool.MetadataLabel
@@ -170,6 +173,13 @@ func TestARealAbandonOfAPoolWhoseDriveIsGone(t *testing.T) {
 
 	run("", "dmsetup", "remove", "--retry", thinpool.PoolName)
 	refused("the pool removed, its drive still attached")
+
+	// A CONFIGURATION THAT NAMES OTHER PATHS STILL FINDS THE DRIVE, BY ITS LABELS.
+	elsewhere := filepath.Join(t.TempDir(), "absent")
+	if err := thinpool.ProveGone(ctx, execRun, elsewhere, elsewhere); !errors.Is(err, thinpool.ErrNotGone) ||
+		!strings.Contains(err.Error(), "is a partition named") {
+		t.Fatalf("the drive attached, a configuration naming other paths answered %v, want its labels found", err)
+	}
 
 	// THE DRIVE GOES: what the kernel's class lists of it, before and after, measured.
 	base := filepath.Base(drive)
