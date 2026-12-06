@@ -192,12 +192,6 @@ func (c *Computes) StartAt(ctx context.Context, cmp workspace.Compute, kind node
 			return nil, false, err
 		}
 
-		// A GOLDEN TOO OLD FOR ITS TASK IS SAID IN BILLET'S OWN WORDS (#1321): a fork refused while
-		// held had its checkout attached, so this is how its refusal comes back.
-		if tooOld := goldenTooOld(res.Workspace); tooOld != "" {
-			return nil, false, c.ledger.MarkComputeStoppedSaying(ctx, cmp.ID, epoch, tooOld)
-		}
-
 		return nil, false, c.ledger.MarkComputeGone(ctx, cmp.ID, epoch, workspace.ProofTeardownStopped, "")
 	case res.Workspace.NothingStarted:
 		// A HOST THAT NO LONGER HOLDS THE GOLDEN is recorded so, in the transaction that

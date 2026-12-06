@@ -1140,7 +1140,16 @@ func (r *Runner) workspaceLaunch(
 		if kind == nodeapi.CommandWorkspaceFork {
 			forkRefused(err, out)
 		}
-		r.answerFailedStart(ctx, host, name, cmd.Volume, learning, out)
+
+		// A CREATE REFUSED WHILE HELD FOR A GOLDEN TOO OLD (#1321) never released its fork, so its
+		// guest never mounted its checkout, which holds nothing of its owner's whatever was
+		// attached: nothing started, once its instance is proved gone, so its storage is discarded
+		// rather than kept for a recovery nobody needs.
+		if out.GoldenTooOld && kind == nodeapi.CommandWorkspaceLaunch {
+			out.NothingStarted = r.nothingStarted(ctx, name)
+		} else {
+			r.answerFailedStart(ctx, host, name, cmd.Volume, learning, out)
+		}
 
 		return fmt.Errorf("start workspace %s from golden snapshot %s: %w", cmd.Workspace, cmd.Snapshot, err)
 	}

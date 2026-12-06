@@ -998,8 +998,19 @@ func (c *Controller) compute(ctx context.Context, cmp workspace.Compute) error {
 		return err
 	}
 
+	// A SCHEDULED RUN'S START ON A HOST BELOW THE WIRE THAT CARRIES ONE (#1321), placed before
+	// this control plane: one never sent is ended in billet's own words, so its run says to
+	// upgrade the host; one an older control plane sent before may run with what it was sent, so
+	// it is asked again asking nothing, and its host answers what it holds.
 	if task.Prompt != "" && target.Wire < nodeapi.VersionScheduledRuns {
-		return nil
+		c.log.Warn("a scheduled run's start is on a host older than this control plane", "compute", cmp.ID,
+			"node", cmp.Node, "wire", target.Wire, "needs", nodeapi.VersionScheduledRuns, "phase", cmp.Phase)
+
+		if cmp.Phase == workspace.PhasePlaced {
+			return c.alloc.MarkComputeRefused(ctx, cmp.ID, cmp.Epoch, workspace.NodeTooOldDetail, false)
+		}
+
+		task = agentTask{}
 	}
 
 	// A DISPATCHED START NO LONGER REFUSED LEAVES ITS HOLD, which is said again if it is held
@@ -1718,9 +1729,9 @@ func (c *Controller) taskOf(ctx context.Context, ws workspace.Workspace, kind no
 		return agentTask{}, nil
 	}
 
-	// ALWAYS A MODE ITS AGENT IS TOLD (#1321): a task recorded in the default before runs in
-	// auto, which asks nobody.
-	task := agentTask{Prompt: prompt, Mode: string(mode.Runs())}
+	// ALWAYS THE MODE THE SCHEDULE WAS SAVED IN (#1321), never the default, whose run is refused
+	// before its workspace is made.
+	task := agentTask{Prompt: prompt, Mode: string(mode)}
 
 	return task, nil
 }

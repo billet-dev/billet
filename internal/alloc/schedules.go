@@ -57,6 +57,9 @@ type ScheduleRequest struct {
 	// Timezone is the IANA zone the rule's days and time are read in, the deployment's.
 	Timezone  string
 	CreatedBy string
+	// Paused records it paused in the transaction that records it, so it fires nothing until
+	// it is resumed: what a schedule awaiting its owner's confirmation is (#1321).
+	Paused bool
 }
 
 // CreateSchedule records a new schedule, admitted against its owner's quota in the
@@ -81,6 +84,10 @@ func (a *Allocator) CreateSchedule(ctx context.Context, req ScheduleRequest, quo
 
 	if err := nextSlotAfter(&s, now); err != nil {
 		return schedule.Schedule{}, err
+	}
+
+	if req.Paused {
+		s.PausedAt = now
 	}
 
 	id, err := newLeaseID()
@@ -492,7 +499,7 @@ func (a *Allocator) StartRun(ctx context.Context, id string, epoch int64, st Sch
 		}
 
 		if err := q.InsertWorkspaceTask(ctx, ledgerdb.InsertWorkspaceTaskParams{
-			WorkspaceID: ws.ID, Prompt: s.Prompt, PermissionMode: string(s.PermissionMode.Runs()),
+			WorkspaceID: ws.ID, Prompt: s.Prompt, PermissionMode: string(s.PermissionMode),
 			CreatedAt: ts(now),
 		}); err != nil {
 			return fmt.Errorf("alloc: record workspace %s's task: %w", ws.Name, err)

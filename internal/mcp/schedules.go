@@ -7,6 +7,7 @@ import (
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/junioryono/billet/internal/api"
+	"github.com/junioryono/billet/internal/schedule"
 	"github.com/junioryono/billet/internal/webauth"
 )
 
@@ -62,6 +63,58 @@ func bypassGuard(mode string, edit api.ScheduleEdit) *api.Refusal {
 	return refuseBypass(mode)
 }
 
+// awaitingConfirmation refuses, through MCP, what only a schedule's owner's own confirmation may
+// do to one in auto: resume it, or fire it while it is paused.
+func awaitingConfirmation(name string) *api.Refusal {
+	return &api.Refusal{Status: http.StatusForbidden, Code: api.CodeForbidden,
+		Message: api.AwaitingConfirmation(name)}
+}
+
+// consentGuard is what MCP may do to a schedule (#1321), judged on it as the act's own
+// transaction reads it. A tool call may be an agent's own, reading what someone else wrote, so:
+// bypassPermissions is set and fired only by its owner's own hand (bypassGuard); a schedule in
+// auto, which runs commands with nobody asked, may be made or changed here only paused, and
+// starts only when its owner resumes it outside MCP: a resume of one is refused, a firing of one
+// paused is refused, and a change to what one not paused runs (its prompt, mode, ref or golden)
+// pauses it again.
+func consentGuard(s schedule.Schedule, edit *api.ScheduleEdit) *api.Refusal {
+	if r := bypassGuard(string(s.PermissionMode), *edit); r != nil {
+		return r
+	}
+
+	mode := string(s.PermissionMode)
+	if edit.PermissionMode != nil {
+		mode = *edit.PermissionMode
+	}
+
+	if mode != api.PermissionAuto {
+		return nil
+	}
+
+	switch {
+	case edit.Paused != nil && !*edit.Paused:
+		return awaitingConfirmation(s.Name)
+	case *edit == (api.ScheduleEdit{}):
+		// A FIRING, or a change of nothing: an auto schedule paused awaits its owner.
+		if s.Paused() {
+			return awaitingConfirmation(s.Name)
+		}
+	case changesWhatRuns(s, *edit) && !s.Paused():
+		paused := true
+		edit.Paused = &paused
+	}
+
+	return nil
+}
+
+// changesWhatRuns says edit changes what a schedule's runs do: its prompt, its mode, the ref its
+// checkout is opened at, or its golden.
+func changesWhatRuns(s schedule.Schedule, edit api.ScheduleEdit) bool {
+	return edit.Prompt != nil && *edit.Prompt != s.Prompt ||
+		edit.PermissionMode != nil && *edit.PermissionMode != string(s.PermissionMode) ||
+		edit.Ref != nil && *edit.Ref != s.Ref || edit.Golden != nil && *edit.Golden != s.GoldenID
+}
+
 // scheduleTools is the table of the schedule tools, over ops: a person's own schedules, each
 // opening a workspace of a repository and starting its coding agent on a prompt at each slot
 // of its rule (#1321).
@@ -83,7 +136,9 @@ func scheduleTools(ops *api.ScheduleOps) []tool {
 		add(sdk.Tool{Name: "create_schedule", Description: "Create a schedule of a repository you may write to: " +
 			"at each slot of its rule (every 1 to 12 days, weeks or months, at a half hour in the deployment's " +
 			"timezone) a workspace of it is opened and its coding agent, Claude Code, asked the prompt in the " +
-			"permission mode named: auto, the default, runs what Claude Code judges safe and asks nobody. The " +
+			"permission mode named: auto, the default, runs what Claude Code judges safe and asks nobody, so a " +
+			"schedule in auto made here is saved paused, awaiting your confirmation, and runs nothing until you " +
+			"resume it yourself with billet ws schedule resume or the API; acceptEdits asks before commands. The " +
 			"run ends when its agent finishes or its time limit passes, and its workspace by the end policy. " +
 			"bypassPermissions is set only from billet ws schedule or the API, never here.",
 			Annotations: &sdk.ToolAnnotations{Title: "Create a schedule", DestructiveHint: boolPtr(true),
@@ -93,11 +148,17 @@ func scheduleTools(ops *api.ScheduleOps) []tool {
 					return api.ScheduleResponse{}, r
 				}
 
-				return answer(ops.Create(ctx, g, in))
+				// IN AUTO, SAVED PAUSED, awaiting its owner's confirmation outside MCP.
+				return answer(ops.CreateGuarded(ctx, g, in, func(c *api.ScheduleCreate) *api.Refusal {
+					c.Paused = c.PermissionMode == schedule.PermissionAuto
+
+					return nil
+				}))
 			}),
 		add(sdk.Tool{Name: "update_schedule", Description: "Change, pause or resume one of your schedules; a " +
-			"changed rule counts its intervals from now. bypassPermissions is set only from billet ws schedule or " +
-			"the API, never here.",
+			"changed rule counts its intervals from now. A schedule in auto is resumed only by you, outside MCP, " +
+			"and a change here to what one runs (its prompt, mode, ref or golden) pauses it until you do. " +
+			"bypassPermissions is set only from billet ws schedule or the API, never here.",
 			Annotations: &sdk.ToolAnnotations{Title: "Change a schedule", DestructiveHint: boolPtr(true),
 				OpenWorldHint: boolPtr(false)}},
 			func(ctx context.Context, g *webauth.Grant, in scheduleEditArgs) (api.ScheduleResponse, *api.Refusal) {
@@ -107,14 +168,15 @@ func scheduleTools(ops *api.ScheduleOps) []tool {
 					}
 				}
 
-				return answer(ops.EditGuarded(ctx, g, in.ID, in.Edit, bypassGuard))
+				return answer(ops.EditGuarded(ctx, g, in.ID, in.Edit, consentGuard))
 			}),
 		add(sdk.Tool{Name: "run_schedule_now", Description: "Fire one of your schedules now; the run is recorded " +
-			"whatever your quotas say, and list_schedule_runs says what became of it.",
+			"whatever your quotas say, and list_schedule_runs says what became of it. A schedule in auto awaiting " +
+			"your confirmation is fired only once you resume it, outside MCP.",
 			Annotations: &sdk.ToolAnnotations{Title: "Run a schedule now", DestructiveHint: boolPtr(false),
 				OpenWorldHint: boolPtr(false)}},
 			func(ctx context.Context, g *webauth.Grant, in scheduleIDArgs) (api.RunResponse, *api.Refusal) {
-				return answer(ops.RunNowGuarded(ctx, g, in.ID, bypassGuard))
+				return answer(ops.RunNowGuarded(ctx, g, in.ID, consentGuard))
 			}),
 		add(sdk.Tool{Name: "delete_schedule", Description: "Delete one of your schedules: it fires nothing " +
 			"again, and its runs' history is kept.",

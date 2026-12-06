@@ -3,6 +3,7 @@ package api_test
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/junioryono/billet/internal/api"
@@ -31,7 +32,8 @@ func TestAScheduleIsNeverSavedInTheDefaultModeAgain(t *testing.T) {
 		`"rule":{"interval":2,"unit":"week","days":["monday","friday"],"at":"09:30"}}`
 
 	if code, body := send(t, a, g, http.MethodPost, "/api/v1/schedules", "/api/v1/schedules", withDefault); code !=
-		http.StatusBadRequest || len(f.created) != 1 {
+		http.StatusBadRequest || len(f.created) != 1 ||
+		!strings.Contains(string(body), "auto, acceptEdits or bypassPermissions") {
 		t.Errorf("a schedule in the default mode answered %d %s, created %d, want 400 and nothing asked", code, body,
 			len(f.created))
 	}
@@ -39,7 +41,8 @@ func TestAScheduleIsNeverSavedInTheDefaultModeAgain(t *testing.T) {
 	mine := "/api/v1/schedules/" + scheduleID(1)
 
 	if code, body := send(t, a, g, http.MethodPatch, "/api/v1/schedules/{id}", mine,
-		`{"permission_mode":"default"}`); code != http.StatusBadRequest {
+		`{"permission_mode":"default"}`); code != http.StatusBadRequest ||
+		!strings.Contains(string(body), "auto, acceptEdits or bypassPermissions") {
 		t.Errorf("an edit to the default mode answered %d %s, want 400", code, body)
 	}
 

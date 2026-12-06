@@ -71,6 +71,7 @@ func TestARunWhoseGoldenIsTooOldEndsGoldenTooOld(t *testing.T) {
 
 	for detail, want := range map[string]schedule.Reason{
 		workspace.GoldenTooOldDetail:          schedule.ReasonGoldenTooOld,
+		workspace.NodeTooOldDetail:            schedule.ReasonNodeTooOld,
 		"the node proved nothing started: no": schedule.ReasonWorkspaceFailed,
 	} {
 		h := newHarness(t, schedule.EndDestroy, 0)
@@ -107,5 +108,32 @@ func TestARunWhoseGoldenIsTooOldEndsGoldenTooOld(t *testing.T) {
 			t.Errorf("a start refused %q ends the run %s/%s/%s, want failed %s", detail, got.State, got.Outcome,
 				got.Reason, want)
 		}
+	}
+}
+
+// A RUN OF A SCHEDULE SAVED IN THE DEFAULT MODE BEFORE IS REFUSED mode_unsaved (#1321), before
+// anything is proved or made: never started in a mode its owner did not choose.
+func TestARunOfAScheduleSavedInTheDefaultIsRefused(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t, schedule.EndDestroy, 0)
+
+	s, err := h.a.EditSchedule(t.Context(), h.s.ID, h.s.Epoch, func(s *schedule.Schedule) error {
+		s.PermissionMode = schedule.PermissionDefault
+
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("save the schedule in the default, as one saved before: %v", err)
+	}
+
+	h.s = s
+	h.clock.set(time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC))
+	h.pass(t)
+
+	if run := h.only(t); run.State != schedule.RunEnded || run.Outcome != schedule.OutcomeRefused ||
+		run.Reason != schedule.ReasonModeUnsaved || run.WorkspaceID != "" {
+		t.Errorf("a run of a schedule saved in the default is %s/%s/%s on %q, want refused mode_unsaved with no "+
+			"workspace", run.State, run.Outcome, run.Reason, run.WorkspaceID)
 	}
 }

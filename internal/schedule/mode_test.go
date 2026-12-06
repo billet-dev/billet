@@ -2,28 +2,18 @@ package schedule
 
 import "testing"
 
-// A SCHEDULE IS SAVED IN AUTO, acceptEdits OR bypassPermissions, NEVER THE DEFAULT AGAIN, AND A RUN
-// OF ONE SAVED IN THE DEFAULT BEFORE STARTS IN AUTO (#1321): every run's agent is told a mode,
-// and none waits for an approval nobody gives.
-func TestAScheduleIsSavedInAModeThatAsksNobodyAndItsRunsAreToldIt(t *testing.T) {
+// A SCHEDULE IS SAVED IN AUTO, acceptEdits OR bypassPermissions, NEVER THE DEFAULT AGAIN (#1321):
+// a schedule saved in the default before is still one the ledger holds, and its runs are refused
+// until its owner saves it in another, never run in a mode they did not choose.
+func TestAScheduleIsSavedInAModeItsOwnerChose(t *testing.T) {
 	t.Parallel()
 
-	for mode, want := range map[PermissionMode]struct {
-		settable bool
-		runs     PermissionMode
-	}{
-		PermissionAuto:        {true, PermissionAuto},
-		PermissionAcceptEdits: {true, PermissionAcceptEdits},
-		PermissionBypass:      {true, PermissionBypass},
-		PermissionDefault:     {false, PermissionAuto},
-		"plan":                {false, "plan"},
+	for mode, settable := range map[PermissionMode]bool{
+		PermissionAuto: true, PermissionAcceptEdits: true, PermissionBypass: true, PermissionDefault: false,
+		"plan": false, "": false,
 	} {
-		if got := mode.Settable(); got != want.settable {
-			t.Errorf("%q is settable: %t, want %t", mode, got, want.settable)
-		}
-
-		if got := mode.Runs(); got != want.runs {
-			t.Errorf("a run of a schedule saved in %q starts in %q, want %q", mode, got, want.runs)
+		if got := mode.Settable(); got != settable {
+			t.Errorf("%q is settable: %t, want %t", mode, got, settable)
 		}
 	}
 

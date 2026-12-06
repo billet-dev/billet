@@ -44,7 +44,7 @@ type scriptedWire struct {
 	// goldenAbsent answers every launch as a host that no longer holds the golden.
 	goldenAbsent bool
 	// goldenTooOld answers every launch as a host whose fork's guest is too old for the task it
-	// was asked, nothing started, or, with launchStopped, its checkout kept (#1321).
+	// was asked, nothing started (#1321).
 	goldenTooOld bool
 	// launchStopped answers every launch as one that left no VMM and a checkout that
 	// may hold a guest's writes.
@@ -246,7 +246,7 @@ func (w *scriptedWire) WorkspaceCommand(ctx context.Context, node string, kind n
 
 	if w.launchStopped && kind == nodeapi.CommandWorkspaceLaunch {
 		return nodeapi.CommandResult{Error: "the fork was not executing, and was torn down, its checkout kept",
-			Workspace: &nodeapi.WorkspaceResult{Stopped: true, GoldenTooOld: w.goldenTooOld}}, incarnation, nil
+			Workspace: &nodeapi.WorkspaceResult{Stopped: true}}, incarnation, nil
 	}
 
 	if w.goldenTooOld && kind == nodeapi.CommandWorkspaceLaunch {
@@ -824,12 +824,12 @@ func TestALaunchOnAHostWithoutTheGoldenRecordsItsCopyGone(t *testing.T) {
 }
 
 // A LAUNCH ITS NODE SAID WAS REFUSED FOR A GOLDEN TOO OLD FOR ITS TASK LEAVES BILLET'S OWN CLOSED
-// WORDS ON ITS COMPUTE (#1321), never the node's, whether nothing started or its fork was torn down
-// with its checkout kept: what a scheduled run reads to say to build the golden again.
+// WORDS ON ITS COMPUTE (#1321), never the node's, and its workspace removed with its storage, never
+// left for a recovery nobody needs: what a scheduled run reads to say to build the golden again.
 func TestALaunchRefusedForAGoldenTooOldIsRecordedInBilletsWords(t *testing.T) {
 	t.Parallel()
 
-	for name, stopped := range map[string]bool{"nothing started": false, "its checkout kept": true} {
+	for name, quoted := range map[string]bool{"the node's words": true} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
@@ -837,7 +837,7 @@ func TestALaunchRefusedForAGoldenTooOldIsRecordedInBilletsWords(t *testing.T) {
 			ctl, a, wire := controllerOver(t)
 			ws := runningWorkspace(t, ctl, a)
 
-			wire.goldenTooOld, wire.launchStopped = true, stopped
+			wire.goldenTooOld = quoted
 
 			again, err := ctl.Create(ctx, workspacectl.CreateRequest{
 				Owner: "octocat", Organisation: "acme", Repository: "acme/web", Name: "second", GoldenID: ws.GoldenID,
@@ -855,6 +855,11 @@ func TestALaunchRefusedForAGoldenTooOldIsRecordedInBilletsWords(t *testing.T) {
 			if err != nil || cmp.Detail != workspace.GoldenTooOldDetail {
 				t.Errorf("the refused launch's compute says %q (%v), want billet's own %q", cmp.Detail, err,
 					workspace.GoldenTooOldDetail)
+			}
+
+			if got, err := a.Workspace(ctx, again.ID); err != nil || (got.State != workspace.StateDestroying &&
+				got.State != workspace.StateDestroyed) {
+				t.Errorf("the refused launch's workspace is %s (%v), want it removed", got.State, err)
 			}
 		})
 	}

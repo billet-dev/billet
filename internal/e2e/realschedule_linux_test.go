@@ -243,9 +243,11 @@ func (a mintedAccess) ProveGranteeWriter(context.Context, string, alloc.ProvedOw
 	return github.ErrNoWriteAccess
 }
 
-// mintedPulls is the schedule controller's GitHub over the minted tokens: the branch read and
-// the open are production's own (github.BranchStateWith, github.OpenPullRequestWith), mapped as
-// internal/app's schedulePulls maps them, with the owner's proof and the mint the stand-ins.
+// mintedPulls is the schedule controller's GitHub over the minted tokens, standing in for
+// internal/app's schedulePulls and the WorkspaceAccess beneath it: the branch read and the open are
+// production's own (github.BranchStateWith, github.OpenPullRequestWith); the owner's proof, the
+// mint, the default branch's read, the base's choice and the mapping to the controller's words are
+// this stand-in's, which schedulePulls' own tests hold.
 type mintedPulls struct{ m mintedTokens }
 
 // tokenFor is the minted token a read or an open is made with: production's own grant where the
@@ -353,8 +355,7 @@ func (p mintedPulls) Open(ctx context.Context, ask schedulectl.OpenAsk) schedule
 }
 
 // confirmOpened asks GitHub, as the run's own record cannot say, that the pull request the run
-// recorded is open, from the run's branch of the repository into its default branch, at a commit
-// that holds the run's file.
+// recorded is open, from the run's branch of the repository into its default branch.
 func confirmOpened(t *testing.T, m mintedTokens, run schedule.Run, branch string) {
 	t.Helper()
 
@@ -373,10 +374,15 @@ func confirmOpened(t *testing.T, m mintedTokens, run schedule.Run, branch string
 			Ref string `json:"ref"`
 			SHA string `json:"sha"`
 		} `json:"head"`
+		Base struct {
+			Ref string `json:"ref"`
+		} `json:"base"`
 	}
 
+	defaultBranch := mintedPulls{m: m}.defaultBranch(t.Context())
+
 	if err := json.Unmarshal(body, &pr); err != nil || pr.State != "open" || pr.Head.Ref != branch ||
-		pr.HTMLURL != run.PRURL {
+		pr.HTMLURL != run.PRURL || defaultBranch == "" || pr.Base.Ref != defaultBranch {
 		t.Errorf("GitHub says pull request %d is %s from %q at %s (%v); want open from %s", run.PRNumber, pr.State,
 			pr.Head.Ref, pr.HTMLURL, err, branch)
 	}
@@ -900,6 +906,13 @@ func realScheduledRun(t *testing.T, rehearse bool) {
 		"\"$(grep -qx -- --session-id /tmp/argv && echo yes || echo no)\" "+
 		"\"$(grep -A1 -x -- --permission-mode /tmp/argv | tail -n 1)\"; rm -f /tmp/argv; }")
 	t.Logf("MEASURED: the scheduled agent's command line (%s): %s", status, argv)
+
+	// ITS MODE, NAMED (#1321), and its prompt last after "--": what the owner's agent works in.
+	// Rehearsed, with no sign-in, the agent may have exited already, so it is only said.
+	if !rehearse && (!strings.Contains(argv, "permission-mode=auto") ||
+		!strings.Contains(argv, "dashdash-before-last=yes") || !strings.Contains(argv, "prompt-last=yes")) {
+		t.Errorf("the scheduled agent's command line reads %q, want its prompt last after -- in auto", argv)
+	}
 
 	// WHAT ITS PANE SHOWS a moment in: a dialog its start stopped at says so at once.
 	time.Sleep(20 * time.Second)

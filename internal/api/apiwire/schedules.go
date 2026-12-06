@@ -74,8 +74,11 @@ type ScheduleResponse struct {
 	// PermissionNote is said beside a schedule saved in the default permission mode, which
 	// no schedule is saved in any more: its runs start in auto.
 	PermissionNote string `json:"permission_note,omitempty"`
-	CreatedAt      string `json:"created_at"`
-	UpdatedAt      string `json:"updated_at"`
+	// Confirmation is said beside a paused schedule in auto: it runs nothing until its owner
+	// resumes it, outside MCP (#1321).
+	Confirmation string `json:"confirmation,omitempty"`
+	CreatedAt    string `json:"created_at"`
+	UpdatedAt    string `json:"updated_at"`
 }
 
 // ScheduleList is the caller's schedules, by name.

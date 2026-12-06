@@ -30,6 +30,12 @@ type State string
 const GoldenTooOldDetail = "golden_too_old: its golden is too old for a scheduled run: build the golden " +
 	"again on a billet that has it"
 
+// NodeTooOldDetail is what the control plane records as a workspace compute's detail when a
+// scheduled run's start was placed on a host older than the wire that carries one (#1321), placed
+// before an upgrade of the control plane, and ended rather than sent: upgrade the host.
+const NodeTooOldDetail = "node_too_old: its host is older than the control plane, which carries no scheduled " +
+	"run there: upgrade the host"
+
 const (
 	// StateCreating means its compute is placed and charged, and the restore that
 	// starts it has not been proved.

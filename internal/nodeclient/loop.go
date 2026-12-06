@@ -2472,7 +2472,8 @@ func execute(
 			}
 
 			// A GOLDEN TOO OLD FOR ITS TASK, ONLY ON THE WIRE THAT CARRIES IT (#1321): a plane below
-			// it would refuse the whole answer, and sends no scheduled launch it is held to.
+			// it would refuse the whole answer. It may still send a scheduled launch from wire 80,
+			// which this node refuses on a golden below revision 13 as an ordinary failed start.
 			if out.Workspace != nil && negotiated < nodeapi.VersionScheduledRuns {
 				out.Workspace.GoldenTooOld = false
 			}

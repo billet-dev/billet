@@ -18,6 +18,10 @@ func TestRoomOnlyOnOlderHostsIsSaidApart(t *testing.T) {
 	a, epoch := newWorkspaceAllocator(t)
 	g := publishedGolden(t, a, epoch)
 
+	if g.VCPU != 2 || g.Memory != 4*config.GiB {
+		t.Fatalf("the golden is %d vCPU and %s, which the fill below counts on", g.VCPU, g.Memory)
+	}
+
 	n := 0
 
 	ask := func(minWire int) error {
@@ -52,9 +56,5 @@ func TestRoomOnlyOnOlderHostsIsSaidApart(t *testing.T) {
 
 	if err := ask(WorkspaceWireVersion + 1); !errors.Is(err, ErrNoCapacity) || errors.Is(err, ErrNodeTooOld) {
 		t.Errorf("a workspace with room on no host was refused %v, want ErrNoCapacity alone", err)
-	}
-
-	if g.VCPU != 2 || g.Memory != 4*config.GiB {
-		t.Fatalf("the golden is %d vCPU and %s, which the fill above counts on", g.VCPU, g.Memory)
 	}
 }

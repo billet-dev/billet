@@ -452,6 +452,10 @@ func (c *Controller) start(ctx context.Context, run schedule.Run) error {
 		return c.close(ctx, run, schedule.OutcomeRefused, schedule.ReasonScheduleDeleted)
 	case s.Paused():
 		return c.close(ctx, run, schedule.OutcomeRefused, schedule.ReasonSchedulePaused)
+	// A SCHEDULE SAVED IN THE DEFAULT MODE BEFORE IS NEVER RUN IN A MODE ITS OWNER DID NOT CHOOSE
+	// (#1321): refused, saying to save it in another, before anything is proved or made.
+	case s.PermissionMode == schedule.PermissionDefault:
+		return c.close(ctx, run, schedule.OutcomeRefused, schedule.ReasonModeUnsaved)
 	// A FIRING RUN PAST ITS GRACE NEVER STARTS LATE, a successor's included, and says so in the
 	// words of what this controller last saw hold it (#1321).
 	case c.now().After(deadline):
@@ -584,11 +588,16 @@ func (c *Controller) starting(ctx context.Context, run schedule.Run) error {
 
 	now := c.now()
 
-	// A GOLDEN TOO OLD FOR A SCHEDULED RUN (#1321), as its compute's node said and the plane
-	// recorded in its own words: nothing of the task ran, and the run says to build it again.
+	// A GOLDEN OR A HOST TOO OLD FOR A SCHEDULED RUN (#1321), as the plane recorded it on the
+	// run's compute in its own words: nothing of the task ran, and the run says what to do.
 	if run.ComputeID != "" && ws.CurrentCompute != run.ComputeID {
-		if cmp, err := c.alloc.WorkspaceCompute(ctx, run.ComputeID); err == nil && cmp.Detail == workspace.GoldenTooOldDetail {
-			return c.close(ctx, run, schedule.OutcomeFailed, schedule.ReasonGoldenTooOld)
+		if cmp, err := c.alloc.WorkspaceCompute(ctx, run.ComputeID); err == nil {
+			switch cmp.Detail {
+			case workspace.GoldenTooOldDetail:
+				return c.close(ctx, run, schedule.OutcomeFailed, schedule.ReasonGoldenTooOld)
+			case workspace.NodeTooOldDetail:
+				return c.close(ctx, run, schedule.OutcomeFailed, schedule.ReasonNodeTooOld)
+			}
 		}
 	}
 
