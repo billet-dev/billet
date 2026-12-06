@@ -1,0 +1,99 @@
+package schedulectl
+
+import (
+	"testing"
+	"time"
+
+	"github.com/junioryono/billet/internal/alloc"
+	"github.com/junioryono/billet/internal/config"
+	"github.com/junioryono/billet/internal/nodeapi"
+	"github.com/junioryono/billet/internal/schedule"
+	"github.com/junioryono/billet/internal/workspace"
+)
+
+// A RUN THAT FINDS ROOM ONLY ON HOSTS OLDER THAN THE CONTROL PLANE IS HELD WITHIN ITS WINDOW AND THEN
+// ENDS node_too_old (#1321), saying to upgrade them, never start_window_passed: a host below the
+// scheduled runs' wire carries none as this billet runs one.
+func TestARunWithRoomOnlyOnOlderHostsEndsNodeTooOld(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t, schedule.EndDestroy, 0)
+
+	epoch, err := h.a.RegisterNode(t.Context(), alloc.NodeRegistration{
+		Name: host, Provider: config.ProviderFirecracker, VCPU: 8, Memory: 16 * config.GiB, WireMin: 12,
+		WireMax: nodeapi.VersionScheduledRuns - 1, WireVersion: nodeapi.VersionScheduledRuns - 1, RunsWorkspaces: true,
+		BuildsGoldens: true, SuspendsWorkspaces: true, GoldenStore: store,
+	})
+	if err == nil {
+		// ITS FINGERPRINT AGAIN, under the registration that replaced the one it was recorded by.
+		err = h.a.RecordNodeFingerprint(t.Context(), host, epoch, image, fingerprint)
+	}
+
+	if err != nil {
+		t.Fatalf("register the host a wire behind: %v", err)
+	}
+
+	slot := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
+	h.clock.set(slot)
+	h.pass(t)
+
+	if run := h.only(t); run.State != schedule.RunFiring || run.WorkspaceID != "" {
+		t.Fatalf("within its window the run is %+v, want held firing with no workspace", run)
+	}
+
+	h.clock.set(slot.Add(20 * time.Minute))
+	h.pass(t)
+
+	if run := h.only(t); run.State != schedule.RunEnded || run.Outcome != schedule.OutcomeFailed ||
+		run.Reason != schedule.ReasonNodeTooOld {
+		t.Errorf("past its window the run is %s/%s/%s, want ended failed node_too_old", run.State, run.Outcome,
+			run.Reason)
+	}
+}
+
+// A RUN WHOSE GOLDEN ITS NODE SAID IS TOO OLD FOR IT ENDS golden_too_old (#1321), saying to build the
+// golden again: the plane recorded the refusal in its own words on the run's compute, and nothing
+// of the task ran. A start refused in other words is the workspace failing, as before.
+func TestARunWhoseGoldenIsTooOldEndsGoldenTooOld(t *testing.T) {
+	t.Parallel()
+
+	for detail, want := range map[string]schedule.Reason{
+		workspace.GoldenTooOldDetail:          schedule.ReasonGoldenTooOld,
+		"the node proved nothing started: no": schedule.ReasonWorkspaceFailed,
+	} {
+		h := newHarness(t, schedule.EndDestroy, 0)
+		ctx := t.Context()
+
+		slot := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
+		h.clock.set(slot)
+		h.pass(t)
+
+		run := h.only(t)
+		if run.State != schedule.RunStarting || run.ComputeID == "" {
+			t.Fatalf("the run is %+v, want starting on a compute", run)
+		}
+
+		cmp, err := h.a.WorkspaceCompute(ctx, run.ComputeID)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		epoch, err := h.a.MarkComputeLaunching(ctx, cmp.ID, cmp.Epoch, holder)
+		if err == nil {
+			err = h.a.MarkComputeRefused(ctx, cmp.ID, epoch, detail, false)
+		}
+
+		if err != nil {
+			t.Fatalf("refuse the run's compute: %v", err)
+		}
+
+		h.clock.set(slot.Add(time.Minute))
+		h.pass(t)
+
+		if got := h.only(t); got.State != schedule.RunEnded || got.Outcome != schedule.OutcomeFailed ||
+			got.Reason != want {
+			t.Errorf("a start refused %q ends the run %s/%s/%s, want failed %s", detail, got.State, got.Outcome,
+				got.Reason, want)
+		}
+	}
+}

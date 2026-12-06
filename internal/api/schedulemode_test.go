@@ -1,0 +1,63 @@
+package api_test
+
+import (
+	"encoding/json"
+	"net/http"
+	"testing"
+
+	"github.com/junioryono/billet/internal/api"
+	"github.com/junioryono/billet/internal/schedule"
+)
+
+// A SCHEDULE IS CREATED IN AUTO WHERE NO MODE IS NAMED, AND NEVER SAVED IN THE DEFAULT AGAIN (#1321):
+// a create or an edit naming the default is refused before the backend is asked; a schedule saved in
+// it before still pauses, and says its runs start in auto until it is saved in another mode.
+func TestAScheduleIsNeverSavedInTheDefaultModeAgain(t *testing.T) {
+	t.Parallel()
+
+	f := newFakeSchedules()
+	a := schedulesAPI(t, f)
+	g := person(t, "")
+
+	plain := `{"name":"nightly-2","repository":"acme/api","prompt":"Fix it.",` +
+		`"rule":{"interval":1,"unit":"day","days":"weekdays","at":"09:00"}}`
+
+	if code, body := send(t, a, g, http.MethodPost, "/api/v1/schedules", "/api/v1/schedules", plain); code !=
+		http.StatusCreated || len(f.created) != 1 || f.created[0].PermissionMode != schedule.PermissionAuto {
+		t.Fatalf("a schedule naming no mode answered %d %s, created %+v, want it in auto", code, body, f.created)
+	}
+
+	withDefault := `{"name":"nightly-3","repository":"acme/api","prompt":"Fix it.","permission_mode":"default",` +
+		`"rule":{"interval":1,"unit":"day","days":"weekdays","at":"09:00"}}`
+
+	if code, body := send(t, a, g, http.MethodPost, "/api/v1/schedules", "/api/v1/schedules", withDefault); code !=
+		http.StatusBadRequest || len(f.created) != 1 {
+		t.Errorf("a schedule in the default mode answered %d %s, created %d, want 400 and nothing asked", code, body,
+			len(f.created))
+	}
+
+	mine := "/api/v1/schedules/" + scheduleID(1)
+
+	if code, body := send(t, a, g, http.MethodPatch, "/api/v1/schedules/{id}", mine,
+		`{"permission_mode":"default"}`); code != http.StatusBadRequest {
+		t.Errorf("an edit to the default mode answered %d %s, want 400", code, body)
+	}
+
+	// SAVED IN THE DEFAULT BEFORE: it still pauses, and says its runs start in auto.
+	code, body := send(t, a, g, http.MethodPatch, "/api/v1/schedules/{id}", mine, `{"paused":true}`)
+
+	var paused api.ScheduleResponse
+	if err := json.Unmarshal(body, &paused); err != nil || code != http.StatusOK || !paused.Paused ||
+		paused.PermissionMode != string(schedule.PermissionDefault) || paused.PermissionNote != schedule.DefaultModeNote {
+		t.Errorf("pausing a schedule saved in the default answered %d %s, want paused, its note said", code, body)
+	}
+
+	// SAVED IN AUTO, its note is gone.
+	code, body = send(t, a, g, http.MethodPatch, "/api/v1/schedules/{id}", mine, `{"permission_mode":"auto"}`)
+
+	var saved api.ScheduleResponse
+	if err := json.Unmarshal(body, &saved); err != nil || code != http.StatusOK ||
+		saved.PermissionMode != string(schedule.PermissionAuto) || saved.PermissionNote != "" {
+		t.Errorf("saving it in auto answered %d %s, want auto and no note", code, body)
+	}
+}
