@@ -18,13 +18,14 @@ import (
 const retireReasonSealing = "sealing"
 
 // judgeSealingKeys refuses the retirement while a key the ledger registers as a file,
-// that values wait on (app.WaitedOn, as a backup judges them) and that this host holds
-// as the ledger recorded it, or cannot tell whether it does, is not proved held by the
-// survivor at the ledger's fingerprint. The survivor's word is the sealing member of
+// that values wait on (app.WaitedOn, as a backup judges them) and that this host is not
+// proved to lack (a file under its id, readable or not, under either identity backend,
+// is archived with the identity directory), is not proved held by the survivor at the
+// ledger's fingerprint. The survivor's word is the sealing member of
 // its own `rollout status --json` (statusSealing), evidence it gathered as the
 // ledger's owner; this host judges it against its own read of the registry. A key
-// this host proves it does not hold is not this retirement's to keep, and is said in
-// unheld rather than refused. It is the request's last judgement, so nothing is read
+// this host proves absent is not this retirement's to keep, and is said in unheld
+// rather than refused. It is the request's last judgement, so nothing is read
 // between it and the intent but what the request writes.
 func judgeSealingKeys(ctx context.Context, db *state.DB, in *retireInput, cfg *config.Config, identity string) (
 	[]string, *retireRefusal,
@@ -37,8 +38,19 @@ func judgeSealingKeys(ctx context.Context, db *state.DB, in *retireInput, cfg *c
 	waited := map[string]string{}
 
 	for _, k := range app.KeysOfRecords(records) {
-		if k.Provider == alloc.SealingLocal && app.WaitedOn(k) {
+		if !app.WaitedOn(k) {
+			continue
+		}
+
+		switch k.Provider {
+		case alloc.SealingLocal:
 			waited[k.ID] = k.Fingerprint
+		case alloc.SealingAWSKMS:
+		default:
+			// A PROVIDER THIS BILLET DOES NOT KNOW may be a file it cannot see.
+			return nil, retireUnknown(retireReasonSealing, fmt.Sprintf("values wait on key %s, held by %q, a "+
+				"provider this billet does not know, so whether the retirement loses it cannot be told", k.ID,
+				k.Provider), "retire with a billet that knows the provider")
 		}
 	}
 
@@ -46,28 +58,24 @@ func judgeSealingKeys(ctx context.Context, db *state.DB, in *retireInput, cfg *c
 		return nil, nil
 	}
 
-	// UNDER THE STORE IDENTITY BACKEND THIS HOST USES NO KEY FILE, so it holds none of
-	// them, whatever files were left behind.
+	// EVERY FILE IS READ, WHATEVER THE IDENTITY BACKEND: one under the store backend is
+	// unused here and is still archived with the identity directory, so it may be the
+	// last copy. Only a key proved absent from this host is not this retirement's to
+	// keep; a file holding another key could hide the right one among the retired.
 	var (
 		protect []string
 		unheld  []string
 	)
 
-	if app.SealingKeysHere(cfg) == nil {
-		for _, e := range app.SealingFilesHeld(records, cfg.Server.IdentityDir, identity) {
-			fp, ok := waited[e.ID]
-
-			switch {
-			case !ok:
-			case e.Unread != nil, e.Fingerprint == fp:
-				protect = append(protect, e.ID)
-			default:
-				unheld = append(unheld, e.ID)
-			}
+	for _, e := range app.SealingFilesHeld(records, cfg.Server.IdentityDir, identity) {
+		if _, ok := waited[e.ID]; !ok {
+			continue
 		}
-	} else {
-		for id := range waited {
-			unheld = append(unheld, id)
+
+		if e.Absent {
+			unheld = append(unheld, e.ID)
+		} else {
+			protect = append(protect, e.ID)
 		}
 	}
 
@@ -103,6 +111,12 @@ func judgeSealingKeys(ctx context.Context, db *state.DB, in *retireInput, cfg *c
 
 	next := "export the keys here (`billet sealing key export --to <dir>`), import them on " + in.Survivor.Host +
 		" (`billet sealing key import --from <dir>`), and request the retirement again"
+	if len(lacking) == 0 {
+		// THE SURVIVOR COULD NOT SAY: collected again, its report names every key, and a
+		// file it could not read is its own to mend.
+		next = "converge again so the survivor's report is collected after every key the ledger registers, mend " +
+			"what kept " + in.Survivor.Host + " from reading a key file, and, for a key it lacks, " + next
+	}
 
 	switch {
 	case len(lacking) > 0:
@@ -122,24 +136,30 @@ func judgeSealingKeys(ctx context.Context, db *state.DB, in *retireInput, cfg *c
 // billet older than #1531's, which could-not-tell refuses only where a key is at stake.
 func survivorSealing(in *retireInput) (map[string]any, *retireRefusal) {
 	who := in.Survivor.Host
-	unknown := func(why string) (map[string]any, *retireRefusal) {
+	unknown := func(why, next string) (map[string]any, *retireRefusal) {
 		return nil, retireUnknown(retireReasonSealing, "whether the survivor holds the keys values are sealed under "+
-			"could not be told: "+why, "upgrade billet on "+who+", whose `rollout status --json` then says which key "+
-			"files it holds, and request the retirement again")
+			"could not be told: "+why, next)
+	}
+	malformed := func(why string) (map[string]any, *retireRefusal) {
+		return unknown(why, "converge again, collecting the survivor's report with this billet")
 	}
 
 	v, st, why := in.Survivor.status.get("sealing", "keys")
 
 	switch st {
 	case fieldUnknown:
-		return unknown(who + " could not say: " + why)
+		// THE SURVIVOR'S OWN WHY DECIDES THE REMEDY: a billet that says unknown reads key
+		// files, and only it can say why it read none.
+		return unknown(who+" could not say: "+why, "mend what "+who+" says kept it from reading its key files "+
+			"(`billet rollout status --json` there), and request the retirement again")
 	case fieldAbsent, fieldNull:
-		return unknown("the report of " + who + " carries no sealing.keys")
+		return unknown("the report of "+who+" carries no sealing.keys", "upgrade billet on "+who+", whose "+
+			"`rollout status --json` then says which key files it holds, and request the retirement again")
 	}
 
 	list, ok := v.([]any)
 	if !ok {
-		return unknown("the report of " + who + " carries a sealing.keys that is not a list")
+		return malformed("the report of " + who + " carries a sealing.keys that is not a list")
 	}
 
 	out := map[string]any{}
@@ -149,16 +169,16 @@ func survivorSealing(in *retireInput) (map[string]any, *retireRefusal) {
 		id, isString := k["id"].(string)
 
 		if !ok || !isString || id == "" {
-			return unknown("the report of " + who + " carries a sealing key that names no id")
+			return malformed("the report of " + who + " carries a sealing key that names no id")
 		}
 
 		if _, seen := out[id]; seen {
-			return unknown("the report of " + who + " names key " + id + " twice")
+			return malformed("the report of " + who + " names key " + id + " twice")
 		}
 
 		fp, present := k["fingerprint"]
 		if !present {
-			return unknown("the report of " + who + " carries no fingerprint for key " + id)
+			return malformed("the report of " + who + " carries no fingerprint for key " + id)
 		}
 
 		out[id] = fp

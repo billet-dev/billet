@@ -2,6 +2,11 @@ package host
 
 import (
 	"bytes"
+	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -155,10 +160,33 @@ func TestARetirementIsRefusedWhileTheSurvivorLacksAKeyThisHostHolds(t *testing.T
 			}
 		}
 
+		// A KEY FILE UNDER THE STORE IDENTITY BACKEND IS NOT USED HERE AND IS STILL ARCHIVED
+		// WITH THE IDENTITY DIRECTORY, so it is still this retirement's to keep.
+		store := *cfg
+		server := *cfg.Server
+		server.Identity = &config.IdentityConfig{Backend: config.IdentitySSM}
+		store.Server = &server
+
+		if _, r := judgeSealingKeys(ctx, db, survivorSaying(with(second, nil)), &store, deployment); r == nil ||
+			r.Outcome != retireOutcomeRefused {
+			t.Errorf("a key file under the store backend, which the survivor lacks, answered %+v", r)
+		}
+
 		// A KEY THIS HOST CANNOT READ IS STILL ITS TO KEEP.
 		dir := sealing.Dir(cfg.Server.IdentityDir)
+		chmodded := 0
+
 		for _, d := range []string{dir, filepath.Join(dir, sealing.RetiredName)} {
-			_ = os.Chmod(filepath.Join(d, sealing.FileName(second)), 0o644)
+			err := os.Chmod(filepath.Join(d, sealing.FileName(second)), 0o644)
+			if err == nil {
+				chmodded++
+			} else if !errors.Is(err, fs.ErrNotExist) {
+				t.Fatal(err)
+			}
+		}
+
+		if chmodded != 1 {
+			t.Fatalf("made %d files of key %s readable by others, want its one", chmodded, second)
 		}
 
 		if _, r := judgeSealingKeys(ctx, db, survivorSaying(with(second, nil)), cfg, deployment); r == nil ||
@@ -268,5 +296,48 @@ func TestServerRetireRequestRefusesWhileTheSurvivorLacksAKey(t *testing.T) {
 	out, code := f.request(t, saying(keysSaying(map[string]any{keyID: keys[0].Fingerprint})), "--dry-run")
 	if m := retireAnswer(t, out); code != 0 || m["outcome"] != retireOutcomeReported {
 		t.Fatalf("a survivor holding the key: exit %d, %s", code, out)
+	}
+}
+
+// THE KEYS ARE THE REQUEST'S LAST JUDGEMENT, AND A REAL REQUEST SAYS WHAT IT DOES NOT
+// REFUSE BEFORE ITS INTENT: judgeRetireRequest calls judgeSealingKeys after every other
+// judge, and retireRequestUnder calls warnUnheldKeys before applyRetireIntent.
+func TestTheSealingJudgementIsTheRequestsLast(t *testing.T) {
+	t.Parallel()
+
+	f, err := parser.ParseFile(token.NewFileSet(), "serverretirerequest.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	calls := map[string][]string{}
+
+	for _, decl := range f.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || (fn.Name.Name != "judgeRetireRequest" && fn.Name.Name != "retireRequestUnder") {
+			continue
+		}
+
+		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			if call, ok := n.(*ast.CallExpr); ok {
+				if id, ok := call.Fun.(*ast.Ident); ok &&
+					(strings.HasPrefix(id.Name, "judge") || id.Name == "warnUnheldKeys" || id.Name == "applyRetireIntent") {
+					calls[fn.Name.Name] = append(calls[fn.Name.Name], id.Name)
+				}
+			}
+
+			return true
+		})
+	}
+
+	judged := calls["judgeRetireRequest"]
+	if len(judged) < 2 || judged[len(judged)-1] != "judgeSealingKeys" {
+		t.Errorf("judgeRetireRequest judges in the order %v, want judgeSealingKeys last", judged)
+	}
+
+	under := calls["retireRequestUnder"]
+	w, a := slices.Index(under, "warnUnheldKeys"), slices.Index(under, "applyRetireIntent")
+	if w < 0 || a < 0 || w > a {
+		t.Errorf("retireRequestUnder calls %v, want warnUnheldKeys before applyRetireIntent", under)
 	}
 }
