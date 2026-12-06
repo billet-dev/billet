@@ -1,0 +1,103 @@
+import { fireEvent, render, screen } from "@testing-library/react-native";
+
+import { Refusal } from "../src/api/client";
+import type { Run, Schedule } from "../src/schedules/form";
+import { runLine, ScheduleView } from "../src/screens/schedules";
+
+const s: Schedule = {
+  id: "s-1",
+  name: "nightly",
+  repository: "acme/web",
+  prompt: "Fix the flaky test.",
+  agent: "claude-code",
+  permission_mode: "default",
+  permission_note: "The default permission mode asks before most tools.",
+  time_limit: "1h",
+  end: "keep_hours",
+  keep_hours: 6,
+  rule: { interval: 1, unit: "day", days: ["monday"], at: "09:00" },
+  description: "Every Monday at 9:00 AM",
+  timezone: "UTC",
+  paused: false,
+  next_run_in: "in 14 hours",
+  created_at: "2026-12-06T10:00:00Z",
+  updated_at: "2026-12-06T10:00:00Z",
+};
+
+const run: Run = {
+  id: "r-1",
+  schedule_id: "s-1",
+  slot: "2026-12-07T09:00:00Z",
+  state: "ended",
+  outcome: "finished",
+  workspace_id: "0123456789abcdef0123456789abcdef",
+  workspace_name: "nightly-20261207-0900",
+  branch: "fix/flaky",
+  pr_number: 42,
+  pr_url: "https://github.com/acme/web/pull/42",
+  pr_by: "billet",
+  created_at: "2026-12-07T09:00:00Z",
+};
+
+function actions() {
+  return { onEdit: jest.fn(), onPause: jest.fn(), onRunNow: jest.fn(), onDelete: jest.fn() };
+}
+
+describe("a schedule's screen", () => {
+  it("says its rule, its next run, and the note beside the default mode", () => {
+    render(<ScheduleView schedule={s} runs={[]} busy="" refusal={null} actions={actions()} />);
+
+    expect(screen.getByText("Every Monday at 9:00 AM (UTC)")).toBeTruthy();
+    expect(screen.getByText(/in 14 hours/)).toBeTruthy();
+    expect(screen.getByText("The default permission mode asks before most tools.")).toBeTruthy();
+    expect(screen.getByText("keep 6 hours")).toBeTruthy();
+    expect(screen.getByText("It has not run yet.")).toBeTruthy();
+  });
+
+  it("lists a run's pull request, saying billet opened it, and its workspace", () => {
+    render(<ScheduleView schedule={s} runs={[run]} busy="" refusal={null} actions={actions()} />);
+
+    expect(screen.getByRole("link", { name: "Pull request #42, opened by billet" }).props.href).toBe(
+      "https://github.com/acme/web/pull/42",
+    );
+    expect(screen.getByText("nightly-20261207-0900")).toBeTruthy();
+    expect(screen.getByText("Branch fix/flaky (as its guest said)")).toBeTruthy();
+  });
+
+  it("says runs it could not read as could-not-tell, never as none", () => {
+    render(
+      <ScheduleView
+        schedule={s}
+        runs={new Refusal(503, "unavailable", "the ledger did not answer")}
+        busy=""
+        refusal={null}
+        actions={actions()}
+      />,
+    );
+
+    expect(screen.getByText("Could not tell")).toBeTruthy();
+    expect(screen.queryByText("It has not run yet.")).toBeNull();
+  });
+
+  it("pauses, runs now, and deletes only on a second press", () => {
+    const a = actions();
+    render(<ScheduleView schedule={s} runs={[]} busy="" refusal={null} actions={a} />);
+
+    fireEvent.press(screen.getByRole("button", { name: "Pause" }));
+    expect(a.onPause).toHaveBeenCalledWith(true);
+    fireEvent.press(screen.getByRole("button", { name: "Run now" }));
+    expect(a.onRunNow).toHaveBeenCalledTimes(1);
+
+    fireEvent.press(screen.getByRole("button", { name: "Delete" }));
+    expect(a.onDelete).not.toHaveBeenCalled();
+    fireEvent.press(screen.getByRole("button", { name: "Press again to delete" }));
+    expect(a.onDelete).toHaveBeenCalledTimes(1);
+  });
+
+  it("words a run's slot, state and how it ended", () => {
+    expect(runLine({ ...run, outcome: "refused", reason: "quota_runs_per_day" })).toContain(
+      "ended · refused (quota runs per day)",
+    );
+    expect(runLine({ ...run, manual: true, state: "running", outcome: undefined })).toBe("run now · running");
+  });
+});
