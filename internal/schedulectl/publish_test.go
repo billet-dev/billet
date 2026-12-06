@@ -456,6 +456,9 @@ func (p *heldPush) Push(ctx context.Context, ws workspace.Workspace, branch stri
 	select {
 	case <-p.release:
 	case <-ctx.Done():
+		// A MOMENT BEFORE IT SAYS SO, as a push's git takes to be killed: what a Run that did
+		// not join it would return within.
+		time.Sleep(200 * time.Millisecond)
 		p.ended.Store(true)
 
 		return PublishAnswer{}
@@ -508,6 +511,25 @@ func (h *harness) passReturns(t *testing.T) {
 		}
 	case <-time.After(30 * time.Second):
 		t.Fatal("a pass waited on a push")
+	}
+}
+
+// joined waits for every publish under way, failing the test if one goes on past a bound no
+// ended publish would reach.
+func (h *harness) joined(t *testing.T) {
+	t.Helper()
+
+	done := make(chan struct{})
+
+	go func() {
+		h.c.publishers.Wait()
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("a publish went on after its run no longer waited for it")
 	}
 }
 
@@ -574,6 +596,7 @@ func TestAPublishUnderWayWhenItsWorkspaceStopsIsEnded(t *testing.T) {
 	t.Parallel()
 
 	h, pubs, prs := heldHarness(t)
+	t.Cleanup(func() { close(pubs.release) })
 
 	h.passReturns(t)
 	pubs.begun(t)
@@ -584,7 +607,7 @@ func TestAPublishUnderWayWhenItsWorkspaceStopsIsEnded(t *testing.T) {
 		t.Errorf("a run whose workspace stopped mid-push is %+v, want ended, its publish unread", run)
 	}
 
-	h.c.publishers.Wait()
+	h.joined(t)
 
 	if !pubs.ended.Load() || len(prs.opens()) != 0 {
 		t.Errorf("a publish whose run was recorded went on: its push's context ended %t, %d opens",
@@ -684,9 +707,15 @@ func TestAPublishThatCannotBeToldIsHeldThenUnread(t *testing.T) {
 		t.Fatalf("within its bound the run is %+v, want held, its publish's start kept", run)
 	}
 
-	// PAST IT: unread, and ended, its removal asked by its policy.
+	// PAST IT: unread, and ended, its removal asked by its policy, with no attempt begun.
+	asked = finds()
+
 	h.clock.set(began.Add(publishFor))
 	h.pass(t)
+
+	if finds() != asked {
+		t.Errorf("a publish past its bound was asked again %d times", finds()-asked)
+	}
 
 	if run = h.only(t); run.State != schedule.RunEnded || run.Publish != schedule.PublishUnread ||
 		run.Removal != schedule.RemovalRequested {
