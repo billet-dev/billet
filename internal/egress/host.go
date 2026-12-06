@@ -1530,7 +1530,7 @@ func (h *Host) unrefusePort(ctx context.Context, a *attached, held heldRules) {
 		return
 	}
 
-	script := fmt.Sprintf("delete element %s bridge_ports { \"%s\" }\n", routedTable, a.Interface)
+	script := fmt.Sprintf("delete element %s bridge_ports { %q }\n", routedTable, a.Interface)
 	if _, err := h.nft(ctx, script, "-f", "-"); err != nil && !absent(err) {
 		h.log.Error("a served workspace is still refused as a bridge port, and is asked again at the next sweep",
 			"guest", a.Key, "error", err)
@@ -1549,7 +1549,7 @@ func (h *Host) reopenPort(ctx context.Context, a *attached, held heldRules) {
 		return
 	}
 
-	script := fmt.Sprintf("delete element %s closed_ports { \"%s\" }\n", bridgeTable, a.Interface)
+	script := fmt.Sprintf("delete element %s closed_ports { %q }\n", bridgeTable, a.Interface)
 	if _, err := h.nft(ctx, script, "-f", "-"); err != nil && !absent(err) {
 		h.log.Error("a served guest's port is still cut off from its bridge's other ports, and is asked again at "+
 			"the next sweep", "guest", a.Key, "error", err)
@@ -2997,7 +2997,7 @@ func (h *Host) reopenName(ctx context.Context, key, iface string) {
 		return
 	}
 
-	script := fmt.Sprintf("delete element %s closed_ports { \"%s\" }\n", bridgeTable, iface)
+	script := fmt.Sprintf("delete element %s closed_ports { %q }\n", bridgeTable, iface)
 	if _, err := h.nft(ctx, script, "-f", "-"); err != nil && !absent(err) {
 		h.log.Error("a guest's port is still cut off from its bridge's other ports", "guest", key, "error", err)
 	}

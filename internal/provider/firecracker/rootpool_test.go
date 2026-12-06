@@ -260,13 +260,13 @@ func TestAnOwedEndIsNotHeldBehindAList(t *testing.T) {
 	var once sync.Once
 
 	instances := []*Instance{{ID: "ia", Name: "billet-a"}, {ID: "ib", Name: "billet-b"}}
-	waiting := func(context.Context) ([]*Instance, error) {
+	waiting := func(context.Context) ([]*Instance, error) { //nolint:unparam // a List, whose signature this stands in for
 		once.Do(func() { close(entered) })
 		<-release
 
 		return instances, nil
 	}
-	found := func(context.Context) ([]*Instance, error) { return instances, nil }
+	found := func(context.Context) ([]*Instance, error) { return instances, nil } //nolint:unparam // a List
 
 	type answer struct {
 		n   *provider.InterruptionNotice

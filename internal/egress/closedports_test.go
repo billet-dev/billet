@@ -480,8 +480,8 @@ func TestALostJobNoLongerRefusedAtTheIPLayerIsOwedItsEnd(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			bridge := closedListing(t, bridgeTable, guestKey, guestTap)
-			routed := closedListing(t, routedTable, guestKey, guestTap)
+			bridge := closedListing(t, bridgeTable, guestTap)
+			routed := closedListing(t, routedTable, guestTap)
 
 			if c.unproved {
 				bridge = withoutClosedPorts(t, bridge)

@@ -38,7 +38,7 @@ func foundTables(t *testing.T, f *fakeNft, mark uint32, d foundDamage) *atomic.B
 		if closed.Load() {
 			for _, table := range []string{bridgeTable, routedTable} {
 				if strings.Contains(call, table) {
-					return closedListing(t, table, guestKey, guestTap)
+					return closedListing(t, table, guestTap)
 				}
 			}
 

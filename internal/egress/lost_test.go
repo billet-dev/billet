@@ -30,9 +30,9 @@ func closedFixture(t *testing.T) map[string]json.RawMessage {
 	return doc
 }
 
-// closedListing answers a listing of table as the fixture holds it, its guest renamed to key on
+// closedListing answers a listing of table as the fixture holds it, its guest renamed to guestKey on
 // iface: what a kernel holding that guest closed lists.
-func closedListing(t *testing.T, table, key, iface string) string {
+func closedListing(t *testing.T, table, iface string) string {
 	t.Helper()
 
 	listing := string(closedFixture(t)[table])
@@ -41,7 +41,7 @@ func closedListing(t *testing.T, table, key, iface string) string {
 	}
 
 	for _, r := range []struct{ from, to string }{
-		{"job_k1", "job_" + key}, {"fwd_k1", "fwd_" + key}, {"job_k2", "job_" + key}, {`"tap1"`, `"` + iface + `"`},
+		{"job_k1", "job_" + guestKey}, {"fwd_k1", "fwd_" + guestKey}, {"job_k2", "job_" + guestKey}, {`"tap1"`, `"` + iface + `"`},
 		{`"veth1"`, `"` + iface + `"`},
 	} {
 		listing = strings.ReplaceAll(listing, r.from, r.to)
@@ -309,8 +309,8 @@ func failInstalls(f *fakeNft) {
 func closedTables(t *testing.T, f *fakeNft, iface string) {
 	t.Helper()
 
-	bridge := closedListing(t, "bridge billet_egress", guestKey, iface)
-	routed := closedListing(t, "inet billet_egress_routed", guestKey, iface)
+	bridge := closedListing(t, "bridge billet_egress", iface)
+	routed := closedListing(t, "inet billet_egress_routed", iface)
 
 	f.mu.Lock()
 	defer f.mu.Unlock()
