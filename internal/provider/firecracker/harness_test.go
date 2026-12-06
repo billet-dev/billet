@@ -526,6 +526,8 @@ type fakeDisk struct {
 	suspended       map[string]string
 	suspensionCalls []string
 	suspensionErr   error
+	// suspensionFails fails each suspension call that begins with a key, and no other.
+	suspensionFails map[string]error
 }
 
 // fakeShare is one golden's files in the fake store.

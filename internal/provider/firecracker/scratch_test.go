@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -13,15 +15,26 @@ import (
 )
 
 // scratchHost is the commands a scratch is made with, answered and recorded: what each was
-// asked, with its input, as losetup, dmsetup and mkfs.ext4 would see it.
+// asked, with its input, as losetup, dmsetup and mkfs.ext4 would see it, and the mapping's
+// node under its device-mapper directory.
 type scratchHost struct {
 	mu     sync.Mutex
 	runs   [][]string
 	inputs []string
+	// sysBlock is the kernel's table of block devices, where dmsetup create makes a
+	// device-mapper device of the mapping's name and remove takes it away.
+	sysBlock string
 	// loop is what losetup --find answers, and backing the file it lists that loop device as
-	// backing; mkfsErr fails the filesystem.
+	// backing; other is a loop device of another file, always listed.
 	loop, backing string
-	mkfsErr       error
+	other         string
+	// mkfsErr fails the filesystem, removeErr dmsetup's remove (vanish takes the node away
+	// with the failure, as a mapping gone meanwhile), and listing replaces losetup's listing.
+	mkfsErr   error
+	removeErr error
+	vanish    bool
+	listing   *string
+	listErr   error
 }
 
 func (s *scratchHost) run(_ context.Context, bin string, args []string) ([]byte, error) {
@@ -31,18 +44,39 @@ func (s *scratchHost) run(_ context.Context, bin string, args []string) ([]byte,
 	s.runs = append(s.runs, append([]string{bin}, args...))
 
 	switch {
-	case bin == losetupBinary && slices.Contains(args, "--find"):
+	case bin == losetupBinary && slices.Equal(args[:2], []string{"--find", "--show"}):
 		s.backing = args[len(args)-1]
 
 		return []byte(s.loop + "\n"), nil
 	case bin == losetupBinary && slices.Contains(args, "--list"):
-		if s.backing == "" {
-			return nil, nil
+		if s.listErr != nil {
+			return nil, s.listErr
 		}
 
-		return fmt.Appendf(nil, `{"loopdevices":[{"name":%q,"back-file":%q}]}`, s.loop, s.backing), nil
+		if s.listing != nil {
+			return []byte(*s.listing), nil
+		}
+
+		devices := []string{fmt.Sprintf(`{"name":"/dev/loop3","back-file":%q}`, s.other)}
+		if s.backing != "" {
+			devices = append(devices, fmt.Sprintf(`{"name":%q,"back-file":"%s (deleted)"}`, s.loop, s.backing))
+		}
+
+		return []byte(`{"loopdevices":[` + strings.Join(devices, ",") + `]}`), nil
 	case bin == losetupBinary && slices.Contains(args, "--detach"):
-		s.backing = ""
+		if args[len(args)-1] == s.loop {
+			s.backing = ""
+		}
+	case bin == dmsetupBinary && args[0] == "remove":
+		if s.vanish {
+			_ = os.RemoveAll(filepath.Join(s.sysBlock, "dm-0"))
+		}
+
+		if s.removeErr != nil {
+			return nil, s.removeErr
+		}
+
+		_ = os.RemoveAll(filepath.Join(s.sysBlock, "dm-0"))
 	case bin == mkfsExt4Binary:
 		return nil, s.mkfsErr
 	}
@@ -57,6 +91,17 @@ func (s *scratchHost) runInput(_ context.Context, bin string, args []string, inp
 	s.runs = append(s.runs, append([]string{bin}, args...))
 	s.inputs = append(s.inputs, string(input))
 
+	if bin == dmsetupBinary && args[0] == "create" {
+		dir := filepath.Join(s.sysBlock, "dm-0", "dm")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return nil, err
+		}
+
+		if err := os.WriteFile(filepath.Join(dir, "name"), []byte(args[1]+"\n"), 0o600); err != nil {
+			return nil, err
+		}
+	}
+
 	return nil, nil
 }
 
@@ -67,19 +112,42 @@ func (s *scratchHost) asked() [][]string {
 	return slices.Clone(s.runs)
 }
 
-var scratchTable = regexp.MustCompile(`^0 [0-9]+ crypt aes-xts-plain64 ([0-9a-f]{128}) 0 /dev/loop7 0\n$`)
+// index is where a run equal to want is in what was asked, -1 for none.
+func (s *scratchHost) index(want ...string) int {
+	return slices.IndexFunc(s.asked(), func(run []string) bool { return slices.Equal(run, want) })
+}
 
-// A SCRATCH IS MADE UNDER ITS COMPUTE'S NAMES, ITS KEY ON dmsetup's STANDARD INPUT ALONE, DRAWN
-// AFRESH EACH TIME: the file is sparse at its size, the table maps the loop device losetup
-// answered, no argument of any command holds the key, and a failure removes what it made, the
-// loop device by its file and the file by its path.
-func TestAScratchIsMadeUnderItsNamesWithItsKeyOnStdinAlone(t *testing.T) {
-	t.Parallel()
+// lastIndex is index's last.
+func (s *scratchHost) lastIndex(want ...string) int {
+	runs := s.asked()
+
+	for i := len(runs) - 1; i >= 0; i-- {
+		if slices.Equal(runs[i], want) {
+			return i
+		}
+	}
+
+	return -1
+}
+
+// scratchHarness is a harness whose scratch is made under t's directories by host.
+func scratchHarness(t *testing.T) (*harness, *scratchHost, scratchRecord) {
+	t.Helper()
 
 	h := newHarness(t)
-	h.p.scratchDir = t.TempDir()
+	h.p.scratchDir, h.p.mapperDir, h.p.sysBlock = t.TempDir(), t.TempDir(), t.TempDir()
 
-	host := &scratchHost{loop: "/dev/loop7"}
+	// ANOTHER DEVICE-MAPPER DEVICE IS ALWAYS THERE, which no scratch's look takes for its own.
+	other := filepath.Join(h.p.sysBlock, "dm-9", "dm")
+	if err := os.MkdirAll(other, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(filepath.Join(other, "name"), []byte("billet-pool-thin\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	host := &scratchHost{loop: "/dev/loop7", sysBlock: h.p.sysBlock, other: "/var/lib/other/disk.img"}
 	h.p.run, h.p.runInput = host.run, host.runInput
 
 	s, err := h.p.scratchFor(theInstance)
@@ -87,11 +155,45 @@ func TestAScratchIsMadeUnderItsNamesWithItsKeyOnStdinAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if s.Mapper != scratchMapperPrefix+theLease || !strings.HasPrefix(s.File, h.p.scratchDir) {
+	return h, host, s
+}
+
+// scratchTable is the table a 64 MiB scratch on /dev/loop7 is mapped with: its 512-byte
+// sectors, the cipher, a 512-bit key, and the loop device.
+var scratchTable = regexp.MustCompile(`^0 131072 crypt aes-xts-plain64 ([0-9a-f]{128}) 0 /dev/loop7 0\n$`)
+
+// A SCRATCH IS MADE UNDER ITS COMPUTE'S NAMES, ITS KEY ON dmsetup's STANDARD INPUT ALONE, DRAWN
+// AFRESH EACH TIME: the file is sparse at its size, losetup gives it a loop device and shows it,
+// the table maps that device by its sectors under a 512-bit key, the filesystem goes on the
+// mapping and never the loop device, no argument of any command holds the key, and a failure
+// removes what it made.
+func TestAScratchIsMadeUnderItsNamesWithItsKeyOnStdinAlone(t *testing.T) {
+	t.Parallel()
+
+	h, host, s := scratchHarness(t)
+
+	dir, err := filepath.EvalSymlinks(h.p.scratchDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if s.Mapper != scratchMapperPrefix+theLease || s.File != filepath.Join(dir, theLease+".img") {
 		t.Fatalf("the scratch's names = %+v", s)
 	}
 
 	const size = 64 << 20
+
+	// A SIZE OF NO WHOLE SECTORS MAKES NOTHING, its table never asked for.
+	if err := h.p.makeScratch(t.Context(), s, size+100); err == nil {
+		t.Fatal("a scratch of a size in no whole sectors was made")
+	}
+
+	if _, err := os.Stat(s.File); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a refused size left the scratch file: %v", err)
+	}
+
+	mapper := filepath.Join(h.p.mapperDir, s.Mapper)
+	mapped := filepath.Join(h.p.sysBlock, "dm-0")
 
 	var keys []string
 
@@ -111,7 +213,7 @@ func TestAScratchIsMadeUnderItsNamesWithItsKeyOnStdinAlone(t *testing.T) {
 
 		m := scratchTable.FindStringSubmatch(input)
 		if m == nil {
-			t.Fatalf("dmsetup was given the table %q", strings.ReplaceAll(input, input[min(40, len(input)):], "…"))
+			t.Fatalf("dmsetup was given a table of %d bytes that is not the scratch's", len(input))
 		}
 
 		keys = append(keys, m[1])
@@ -119,6 +221,16 @@ func TestAScratchIsMadeUnderItsNamesWithItsKeyOnStdinAlone(t *testing.T) {
 
 	if keys[0] == keys[1] {
 		t.Error("two scratches were made under the same key")
+	}
+
+	for _, want := range [][]string{
+		{losetupBinary, "--find", "--show", s.File},
+		{dmsetupBinary, "create", s.Mapper},
+		{mkfsExt4Binary, "-q", "-F", "-m", "0", "-O", "^has_journal", "-E", "lazy_itable_init=1,nodiscard", mapper},
+	} {
+		if host.index(want...) < 0 {
+			t.Errorf("the scratch was never made with %v", want)
+		}
 	}
 
 	for _, run := range host.asked() {
@@ -139,14 +251,107 @@ func TestAScratchIsMadeUnderItsNamesWithItsKeyOnStdinAlone(t *testing.T) {
 		t.Fatal("a scratch whose filesystem failed was made")
 	}
 
+	// UNDONE BY THE FAILURE ITSELF: the find in the failing call set its backing again.
+	host.mu.Lock()
+	backing := host.backing
+	host.mu.Unlock()
+
+	if backing != "" {
+		t.Error("a failed scratch's loop device was not detached")
+	}
+
 	if _, err := os.Stat(s.File); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("a failed scratch left its file: %v", err)
 	}
 
-	if !slices.ContainsFunc(host.asked(), func(run []string) bool {
-		return slices.Equal(run, []string{losetupBinary, "--detach", "/dev/loop7"})
-	}) {
-		t.Error("a failed scratch's loop device was not detached by its file")
+	if _, err := os.Stat(mapped); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a failed scratch left its mapping: %v", err)
+	}
+}
+
+// A SCRATCH IS REMOVED BY ITS NAMES AND ONLY THEM, ITS MAPPING BEFORE ITS LOOP DEVICE: another
+// file's loop device is never detached, a mapping gone while its removal failed is gone, and a
+// listing of the loop devices that cannot be read, or a mapping that will not go, keeps the rest.
+func TestAScratchIsRemovedByItsNamesAlone(t *testing.T) {
+	t.Parallel()
+
+	h, host, s := scratchHarness(t)
+
+	if err := h.p.makeScratch(t.Context(), s, 64<<20); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := h.p.removeScratch(t.Context(), s); err != nil {
+		t.Fatalf("removeScratch: %v", err)
+	}
+
+	remove := host.lastIndex(dmsetupBinary, "remove", "--retry", s.Mapper)
+	detach := host.lastIndex(losetupBinary, "--detach", "/dev/loop7")
+
+	if remove < 0 || detach < 0 || remove > detach {
+		t.Errorf("the mapping's removal is at %d and the loop device's detach at %d, want the mapping first", remove,
+			detach)
+	}
+
+	if host.index(losetupBinary, "--detach", "/dev/loop3") >= 0 {
+		t.Error("another file's loop device was detached")
+	}
+
+	if host.index(losetupBinary, "--list", "--json", "--output", "NAME,BACK-FILE") < 0 {
+		t.Error("the loop devices were never listed with their backing files")
+	}
+
+	// A MAPPING THAT WOULD NOT GO KEEPS THE REST; ONE GONE WHILE ITS REMOVAL FAILED IS GONE.
+	if err := h.p.makeScratch(t.Context(), s, 64<<20); err != nil {
+		t.Fatal(err)
+	}
+
+	host.mu.Lock()
+	host.removeErr = errors.New("dmsetup: device is busy")
+	host.mu.Unlock()
+
+	if err := h.p.removeScratch(t.Context(), s); err == nil {
+		t.Error("a scratch whose mapping would not go was removed")
+	}
+
+	if _, err := os.Stat(s.File); err != nil {
+		t.Errorf("a scratch whose mapping would not go lost its file: %v", err)
+	}
+
+	host.mu.Lock()
+	host.vanish = true
+	host.mu.Unlock()
+
+	if err := h.p.removeScratch(t.Context(), s); err != nil {
+		t.Errorf("a mapping gone while its removal failed = %v, want it gone", err)
+	}
+
+	for name, set := range map[string]func(){
+		"a listing that failed": func() { host.listErr = errors.New("losetup: permission denied") },
+		"a listing that is not": func() { listing := "not json"; host.listing = &listing },
+		"a listing of nothing":  func() { listing := `{"loopdevices":null}`; host.listing = &listing },
+		"a device that is not":  func() { listing := `{"loopdevices":[{"name":"/dev/sda","back-file":"x"}]}`; host.listing = &listing },
+		"a device with a suffix": func() {
+			listing := `{"loopdevices":[{"name":"/dev/loop7p1","back-file":"x"}]}`
+			host.listing = &listing
+		},
+	} {
+		host.mu.Lock()
+		host.listErr, host.listing, host.removeErr, host.vanish = nil, nil, nil, false
+		set()
+		host.mu.Unlock()
+
+		if err := os.WriteFile(s.File, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := h.p.removeScratch(t.Context(), s); err == nil {
+			t.Errorf("%s: the scratch was removed", name)
+		}
+
+		if _, err := os.Stat(s.File); err != nil {
+			t.Errorf("%s: the scratch's file went: %v", name, err)
+		}
 	}
 }
 
@@ -168,18 +373,56 @@ func TestAScratchIsReadyOnlyWithEverythingItNeeds(t *testing.T) {
 		t.Errorf("a node with everything = %v", err)
 	}
 
-	h.p.lookPath = func(bin string) (string, error) {
-		if bin == dmsetupBinary {
-			return "", errors.New("not found")
+	for _, missing := range []string{dmsetupBinary, losetupBinary, mkfsExt4Binary} {
+		h.p.lookPath = func(bin string) (string, error) {
+			if bin == missing {
+				return "", &exec.Error{Name: bin, Err: exec.ErrNotFound}
+			}
+
+			return "/usr/sbin/" + bin, nil
 		}
 
-		return "/usr/sbin/" + bin, nil
-	}
-	h.p.dmCrypt = "/nonexistent/dm_crypt"
+		if err := h.p.ScratchReady(); err == nil || !strings.Contains(err.Error(), "without "+missing) {
+			t.Errorf("a node without %s = %v, want it named", missing, err)
+		}
 
-	err := h.p.ScratchReady()
-	if err == nil || !strings.Contains(err.Error(), dmsetupBinary) || !strings.Contains(err.Error(), "dm_crypt") {
-		t.Errorf("a node without dmsetup or dm-crypt = %v, want both named", err)
+		// A LOOK THAT FAILED OTHERWISE IS COULD-NOT-TELL, never "without".
+		h.p.lookPath = func(bin string) (string, error) {
+			if bin == missing {
+				return "", &exec.Error{Name: bin, Err: os.ErrPermission}
+			}
+
+			return "/usr/sbin/" + bin, nil
+		}
+
+		if err := h.p.ScratchReady(); err == nil || strings.Contains(err.Error(), "without") ||
+			!strings.Contains(err.Error(), "could not be told") {
+			t.Errorf("a node whose look for %s failed = %v, want could-not-tell", missing, err)
+		}
+	}
+
+	h.p.lookPath = func(bin string) (string, error) { return "/usr/sbin/" + bin, nil }
+	h.p.dmCrypt, h.p.modulesDir = "/nonexistent/dm_crypt", t.TempDir()
+
+	if err := h.p.ScratchReady(); err == nil || !strings.Contains(err.Error(), "dm_crypt") {
+		t.Errorf("a node without dm-crypt = %v, want it named", err)
+	}
+
+	// NOT LOADED, AND THERE ALL THE SAME: built in, or loadable, which device-mapper loads on the
+	// crypt target's first use.
+	for list, line := range map[string]string{
+		"modules.builtin": "kernel/drivers/md/dm-crypt.ko\n",
+		"modules.dep":     "kernel/drivers/md/dm-crypt.ko.zst: kernel/lib/crypto/libaes.ko.zst\n",
+	} {
+		h.p.modulesDir = t.TempDir()
+
+		if err := os.WriteFile(filepath.Join(h.p.modulesDir, list), []byte("kernel/fs/ext4.ko\n"+line), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := h.p.ScratchReady(); err != nil {
+			t.Errorf("a kernel whose %s lists dm-crypt = %v", list, err)
+		}
 	}
 }
 
@@ -189,8 +432,62 @@ func TestAScratchHoldsTheMemoryAndTheStateAtItsBound(t *testing.T) {
 
 	for _, memory := range []int64{1 << 30, 3<<30 + 1} {
 		size := scratchSize(memory)
-		if size < memory+maxCapturedState || size%(1<<20) != 0 {
+		if size < memory+maxCapturedState+192<<20 || size%(1<<20) != 0 {
 			t.Errorf("the scratch of a %d-byte guest is %d bytes", memory, size)
 		}
+	}
+}
+
+// A SECRET'S COMMAND IS GIVEN IT ON ITS STANDARD INPUT, WHOLE.
+func TestAnInputRunnerWritesItsInputOnStandardInput(t *testing.T) {
+	t.Parallel()
+
+	out, err := execRunnerInput(t.Context(), "/bin/cat", nil, []byte("0 131072 crypt\n"))
+	if err != nil || string(out) != "0 131072 crypt\n" {
+		t.Errorf("cat given the input = %q, %v", out, err)
+	}
+
+	// A CHILD THAT ECHOES WHAT IT WAS GIVEN AND FAILS HAS NOTHING IT WROTE QUOTED: its input is a
+	// secret, and its error says only how it exited.
+	const secret = "0 131072 crypt aes-xts-plain64 00112233445566778899aabbccddeeff 0 /dev/loop7 0\n"
+
+	_, err = execRunnerInput(t.Context(), "/bin/sh", []string{"-c", "cat >&2; exit 3"}, []byte(secret))
+	if err == nil || !strings.Contains(err.Error(), "exit status 3") {
+		t.Fatalf("a child that failed = %v, want its exit status", err)
+	}
+
+	if strings.Contains(err.Error(), "00112233") || strings.Contains(err.Error(), "crypt") {
+		t.Errorf("the child's error quotes its input: %v", err)
+	}
+}
+
+// A SCRATCH DIRECTORY REACHED THROUGH A LINK IS NAMED BY ITS RESOLVED PATH (#514): the kernel
+// names a loop device's backing file so, and a scratch's loop device is found again only by it.
+func TestAScratchIsNamedByItsDirectorysResolvedPath(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+
+	target := t.TempDir()
+	link := filepath.Join(t.TempDir(), "state")
+
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+
+	h.p.scratchDir = filepath.Join(link, "scratch")
+
+	s, err := h.p.scratchFor(theInstance)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	resolved, err := filepath.EvalSymlinks(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if want := filepath.Join(resolved, "scratch", theLease+".img"); s.File != want {
+		t.Errorf("the scratch through a link = %s, want %s", s.File, want)
 	}
 }

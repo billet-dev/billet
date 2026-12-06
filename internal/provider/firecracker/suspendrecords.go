@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+
+	"github.com/junioryono/billet/internal/provider"
 )
 
 // What a jail records of a suspension of its VMM, or of the resume that made it (#514), each
@@ -28,12 +30,15 @@ const (
 // suspendPhases is the closed set, in the order a suspension moves through it.
 var suspendPhases = []suspendPhase{suspendBegun, suspendCaptured, suspendComplete}
 
-// suspendRecord is a suspension of a jail's VMM: the workspace's generation it captures, and
-// how far it got.
+// suspendRecord is a suspension of a jail's VMM: the workspace's generation it captures, how far
+// it got, and the generations directory its record is written under (WithGenerations), so a
+// teardown by a node configured since with another state directory never reads the record's
+// absence there as a suspension never complete (#1285's reason).
 type suspendRecord struct {
-	Workspace  string       `json:"workspace"`
-	Generation string       `json:"generation"`
-	Phase      suspendPhase `json:"phase"`
+	Workspace   string       `json:"workspace"`
+	Generation  string       `json:"generation"`
+	Phase       suspendPhase `json:"phase"`
+	Generations string       `json:"generations"`
 }
 
 // check refuses a record a suspension would not write, or one of another workspace than res's.
@@ -86,6 +91,14 @@ func (p *Provider) releaseRoot(ctx context.Context, id string, res resources) er
 		return p.discardRootOf(ctx, id, res.RootStore)
 	}
 
+	// A RESUME'S RECORD IS LET GO OF ONCE ITS SUSPENSION'S SNAPSHOTS ARE PROVED GONE, after its
+	// guest woke (which Released then says), and a VMM is suspended only once it is: a jail
+	// recording both is one no suspension of billet's left, and its root is kept.
+	if res.ResumedFrom != nil && res.Suspend != nil {
+		return fmt.Errorf("firecracker: %s records both a resume and a suspension, so its root is kept for a person "+
+			"to decide", id)
+	}
+
 	suspensions, ok := p.disk.(WorkspaceSuspensions)
 	if !ok {
 		return fmt.Errorf("firecracker: %s records a suspension, and this node's root disk keeps none, so its "+
@@ -125,7 +138,20 @@ func (p *Provider) releaseRoot(ctx context.Context, id string, res resources) er
 			return err
 		}
 
-		complete, err := p.generationComplete(s.Workspace, s.Generation)
+		lease, _ := provider.LeaseOf(id)
+
+		complete, err := p.generationComplete(s.Workspace, s.Generation, lease)
+
+		switch {
+		case err == nil && s.Generations != p.generationsDir:
+			err = fmt.Errorf("its record was written under %s, and this node keeps generations under %s",
+				bounded(s.Generations), p.generationsDir)
+		case err == nil && !complete && s.Phase == suspendComplete:
+			// RECORDED COMPLETE ONLY ONCE ITS RECORD WAS DURABLE: an absent record is one gone, not
+			// one never written.
+			err = errors.New("its jail says it is complete, and its record is not there")
+		}
+
 		if err != nil {
 			return fmt.Errorf("firecracker: whether %s's suspension %s is complete could not be told, so its root is "+
 				"kept: %w", id, s.Generation, err)

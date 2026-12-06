@@ -317,8 +317,11 @@ type Provider struct {
 	// none (#514).
 	generationsDir string
 	scratchDir     string
-	// dmCrypt is where the kernel says dm-crypt is (dmCryptModule); a test points it elsewhere.
-	dmCrypt string
+	// dmCrypt is where the kernel says dm-crypt is loaded (dmCryptModule), modulesDir its
+	// release's module lists (empty for the running kernel's), mapperDir device-mapper's nodes
+	// (/dev/mapper) and sysBlock the kernel's block devices (/sys/block); a test points each
+	// elsewhere.
+	dmCrypt, modulesDir, mapperDir, sysBlock string
 	// flushDisk writes a mapped device's dirty host pages back (flushDevice): a root
 	// disk's before a capture publishes it, and a cache volume's before its drive is
 	// replaced. A seam because a test's disks are no devices.
@@ -615,6 +618,8 @@ func New(owner string, cfg config.FirecrackerConfig, disk RootDisk, opts ...Opti
 		run:          execRunner,
 		runInput:     execRunnerInput,
 		dmCrypt:      dmCryptModule,
+		mapperDir:    "/dev/mapper",
+		sysBlock:     "/sys/block",
 		runHolding:   execRunnerHolding,
 		lookPath:     exec.LookPath,
 		mknod:        mknodBlock,
@@ -3139,8 +3144,9 @@ func (p *Provider) unwind(
 	}
 
 	// A RESUME'S SCRATCH, AND ITS ROOT AS ITS RECORDS SAY (#514): one never proved running
-	// gives its disk back to its suspension, never to the trash. READ AGAIN, since a restore
-	// records them after the copy this unwind was given.
+	// gives its disk back to its suspension, never to the trash. THE RECORD READ AGAIN, WHOLE:
+	// a restore records its resume, its checkout and its view after the copy this unwind was
+	// given, and the record written below must not take back what it wrote.
 	current, err := claimedResources(j, res)
 	if err != nil {
 		failures = append(failures, err)
@@ -3148,7 +3154,7 @@ func (p *Provider) unwind(
 		return errors.Join(failures...)
 	}
 
-	res.Suspend, res.ResumedFrom, res.Scratch = current.Suspend, current.ResumedFrom, current.Scratch
+	res = current
 
 	if err := p.releaseScratch(ctx, spec.Name, res); err != nil {
 		failures = append(failures, err)

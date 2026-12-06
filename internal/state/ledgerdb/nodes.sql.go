@@ -954,7 +954,7 @@ func (q *Queries) ReadNodeProvider(ctx context.Context, name string) (string, er
 
 const readNodeRegistration = `-- name: ReadNodeRegistration :one
 SELECT provider, site, ec2_shapes, codebuild_fleet, architectures,
-       incarnation, guest_images, guest_images_known
+       incarnation, guest_images, guest_images_known, golden_store
   FROM nodes WHERE name = $1
 `
 
@@ -967,6 +967,7 @@ type ReadNodeRegistrationRow struct {
 	Incarnation      string
 	GuestImages      string
 	GuestImagesKnown int64
+	GoldenStore      string
 }
 
 // The facts a re-registration has to be checked against, and what the process it last
@@ -983,6 +984,7 @@ func (q *Queries) ReadNodeRegistration(ctx context.Context, name string) (ReadNo
 		&i.Incarnation,
 		&i.GuestImages,
 		&i.GuestImagesKnown,
+		&i.GoldenStore,
 	)
 	return i, err
 }

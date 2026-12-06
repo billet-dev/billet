@@ -22,6 +22,12 @@ func (d *fakeDisk) suspensionCall(call string) error {
 		d.suspended = map[string]string{}
 	}
 
+	for prefix, err := range d.suspensionFails {
+		if strings.HasPrefix(call, prefix) {
+			return err
+		}
+	}
+
 	return d.suspensionErr
 }
 
@@ -54,7 +60,7 @@ func (d *fakeDisk) SnapshotSuspension(_ context.Context, root, deployment, works
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	if err := d.suspensionCall("snapshot " + root + " " + generation); err != nil {
+	if err := d.suspensionCall("snapshot " + root + " " + deployment + " " + generation); err != nil {
 		return err
 	}
 
@@ -67,11 +73,15 @@ func (d *fakeDisk) UnsnapshotSuspension(_ context.Context, root, deployment, gen
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	if err := d.suspensionCall("unsnapshot " + root + " " + generation); err != nil {
+	if err := d.suspensionCall("unsnapshot " + root + " " + deployment + " " + generation); err != nil {
 		return err
 	}
 
-	if d.suspended[root] == generation {
+	// ANOTHER GENERATION'S STAMP IS REFUSED, as the store refuses it (ceph's noSuspensionBut).
+	switch held, ok := d.suspended[root]; {
+	case ok && held != generation:
+		return fmt.Errorf("the fake store's %s is stamped with suspension %s, not %s", root, held, generation)
+	case ok:
 		delete(d.suspended, root)
 	}
 
@@ -82,7 +92,7 @@ func (d *fakeDisk) RenameSuspension(_ context.Context, root, deployment, generat
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	if err := d.suspensionCall("rename " + root + " " + generation); err != nil {
+	if err := d.suspensionCall("rename " + root + " " + deployment + " " + generation); err != nil {
 		return err
 	}
 
@@ -101,7 +111,7 @@ func (d *fakeDisk) ResumeRoot(_ context.Context, generation, deployment, workspa
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	if err := d.suspensionCall("resume " + generation + " " + root); err != nil {
+	if err := d.suspensionCall("resume " + generation + " " + deployment + " " + root); err != nil {
 		return "", err
 	}
 
@@ -115,7 +125,7 @@ func (d *fakeDisk) ReturnSuspendedRoot(_ context.Context, root, deployment, gene
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	if err := d.suspensionCall("return " + root + " " + generation); err != nil {
+	if err := d.suspensionCall("return " + root + " " + deployment + " " + generation); err != nil {
 		return err
 	}
 
@@ -131,11 +141,15 @@ func (d *fakeDisk) RemoveResumedSnapshot(_ context.Context, root, deployment, ge
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	if err := d.suspensionCall("unresume " + root + " " + generation); err != nil {
+	if err := d.suspensionCall("unresume " + root + " " + deployment + " " + generation); err != nil {
 		return err
 	}
 
-	if d.suspended[root] == generation {
+	// ANOTHER GENERATION'S STAMP IS REFUSED, as the store refuses it (ceph's noSuspensionBut).
+	switch held, ok := d.suspended[root]; {
+	case ok && held != generation:
+		return fmt.Errorf("the fake store's %s is stamped with suspension %s, not %s", root, held, generation)
+	case ok:
 		delete(d.suspended, root)
 	}
 
@@ -146,7 +160,7 @@ func (d *fakeDisk) DiscardSuspended(_ context.Context, generation, deployment st
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	if err := d.suspensionCall("discard " + generation); err != nil {
+	if err := d.suspensionCall("discard " + generation + " " + deployment); err != nil {
 		return err
 	}
 
@@ -159,21 +173,21 @@ func (d *fakeDisk) SnapshotVolumeGeneration(_ context.Context, volume, deploymen
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	return d.suspensionCall("snapshot-volume " + volume + " " + generation)
+	return d.suspensionCall("snapshot-volume " + volume + " " + deployment + " " + generation)
 }
 
 func (d *fakeDisk) VolumeGenerationClean(_ context.Context, volume, deployment, generation string) (bool, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	return true, d.suspensionCall("clean " + volume + " " + generation)
+	return true, d.suspensionCall("clean " + volume + " " + deployment + " " + generation)
 }
 
 func (d *fakeDisk) RemoveVolumeGeneration(_ context.Context, volume, deployment, generation string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	return d.suspensionCall("unsnapshot-volume " + volume + " " + generation)
+	return d.suspensionCall("unsnapshot-volume " + volume + " " + deployment + " " + generation)
 }
 
 var _ WorkspaceSuspensions = (*fakeDisk)(nil)
@@ -185,7 +199,7 @@ func suspendedHarness(t *testing.T, mark func(res *resources)) *harness {
 	t.Helper()
 
 	h, _ := checkoutHarness(t)
-	h.p.generationsDir, h.p.scratchDir = t.TempDir(), t.TempDir()
+	h.p.generationsDir, h.p.scratchDir, h.p.sysBlock = t.TempDir(), t.TempDir(), t.TempDir()
 	want := publishWorkspaceGolden(t, h)
 
 	if _, err := launchWorkspace(t, h, aCheckoutSpec(t), want); err != nil {
@@ -202,6 +216,11 @@ func suspendedHarness(t *testing.T, mark func(res *resources)) *harness {
 	}
 
 	mark(&res)
+
+	// UNDER THE NODE'S GENERATIONS, as a suspension records them, unless a case says otherwise.
+	if res.Suspend != nil && res.Suspend.Generations == "" {
+		res.Suspend.Generations = h.p.generationsDir
+	}
 
 	if err := h.p.writeResources(j, res); err != nil {
 		t.Fatal(err)
@@ -220,15 +239,24 @@ func aGenerationRecord(t *testing.T, h *harness) generationRecord {
 		t.Fatal(err)
 	}
 
+	if res.Workspace == nil {
+		t.Fatal("the jail records no workspace network")
+	}
+
 	names := generationNames(theLease, theWorkspaceID, theSuspension)
+	host := compatibility{
+		Format: compatibilityFormat, CPU: "GenuineIntel 6/143/8 0x2b000603", CPUFeatures: "sha256:features",
+		HostKernel: "6.8.0-90-generic #91", VMM: "sha256:vmm", GuestKernel: "sha256:guest",
+		StateDigest: "sha256:state", MemoryDigest: "sha256:memory", Image: "ubuntu@g20261101000000", VCPUs: 2,
+		Memory: 1 << 30,
+	}
+	host.Fingerprint = host.fingerprint()
 
 	return generationRecord{
 		Format: generationRecordFormat, Deployment: h.p.owner, Workspace: theWorkspaceID, Generation: theSuspension,
-		Source: theLease,
-		Host: compatibility{Fingerprint: "sha256:fp", StateDigest: "sha256:state", MemoryDigest: "sha256:memory",
-			Image: "ubuntu@g20261101000000", VCPUs: 2, Memory: 1 << 30},
+		Source: theLease, Host: host,
 		RootSnap: names.rootSnap, Suspended: names.suspended, Volume: names.volume, VolumeSnap: names.volumeSnap,
-		Network: workspaceRecord{WorkspaceID: theWorkspaceID}, Unique: res.Unique,
+		Network: *res.Workspace, Unique: res.Unique,
 	}
 }
 
@@ -242,6 +270,7 @@ func TestATeardownGivesARootWhatItsSuspensionSays(t *testing.T) {
 	t.Parallel()
 
 	volume := workspaceVolumePrefix + theWorkspaceID
+	owner := newHarness(t).p.owner
 
 	for name, tc := range map[string]struct {
 		mark     func(res *resources)
@@ -255,14 +284,14 @@ func TestATeardownGivesARootWhatItsSuspensionSays(t *testing.T) {
 			mark: func(res *resources) {
 				res.Suspend = &suspendRecord{Workspace: theWorkspaceID, Generation: theSuspension, Phase: suspendCaptured}
 			},
-			complete: true, calls: []string{"rename " + theInstance + " " + theSuspension}, discarded: true, kept: true,
+			complete: true, calls: []string{"rename " + theInstance + " " + owner + " " + theSuspension}, discarded: true, kept: true,
 		},
 		"a suspension never complete": {
 			mark: func(res *resources) {
 				res.Suspend = &suspendRecord{Workspace: theWorkspaceID, Generation: theSuspension, Phase: suspendCaptured}
 			},
 			calls: []string{
-				"unsnapshot " + theInstance + " " + theSuspension, "unsnapshot-volume " + volume + " " + theSuspension,
+				"unsnapshot " + theInstance + " " + owner + " " + theSuspension, "unsnapshot-volume " + volume + " " + owner + " " + theSuspension,
 			},
 			discarded: true,
 		},
@@ -270,14 +299,14 @@ func TestATeardownGivesARootWhatItsSuspensionSays(t *testing.T) {
 			mark: func(res *resources) {
 				res.ResumedFrom = &resumedRecord{Workspace: theWorkspaceID, Generation: theSuspension}
 			},
-			calls: []string{"return " + theInstance + " " + theSuspension}, kept: true,
+			calls: []string{"return " + theInstance + " " + owner + " " + theSuspension}, kept: true,
 		},
 		"a resume woken": {
 			mark: func(res *resources) {
 				res.ResumedFrom = &resumedRecord{Workspace: theWorkspaceID, Generation: theSuspension, Woken: true}
 			},
 			calls: []string{
-				"unresume " + theInstance + " " + theSuspension, "unsnapshot-volume " + volume + " " + theSuspension,
+				"unresume " + theInstance + " " + owner + " " + theSuspension, "unsnapshot-volume " + volume + " " + owner + " " + theSuspension,
 			},
 			discarded: true,
 		},
@@ -431,5 +460,260 @@ func TestAScratchIsRemovedByItsOwnNames(t *testing.T) {
 	if _, err := other.p.Destroy(t.Context(), theInstance); err == nil ||
 		!strings.Contains(err.Error(), "not its own") {
 		t.Errorf("a record naming another scratch = %v, want it refused", err)
+	}
+}
+
+// A STEP THE STORE REFUSES KEEPS THE ROOT AND ITS JAIL, WHICHEVER STEP IT IS: a complete
+// suspension whose rename failed is never discarded under its old name, and a resume or an
+// unfinished suspension whose checkout snapshot would not go is never discarded either.
+func TestEveryRefusedStepKeepsTheRoot(t *testing.T) {
+	t.Parallel()
+
+	volume := workspaceVolumePrefix + theWorkspaceID
+
+	for name, tc := range map[string]struct {
+		mark     func(res *resources)
+		complete bool
+		fail     string
+	}{
+		"a complete suspension's rename": {
+			mark: func(res *resources) {
+				res.Suspend = &suspendRecord{Workspace: theWorkspaceID, Generation: theSuspension, Phase: suspendCaptured}
+			},
+			complete: true, fail: "rename ",
+		},
+		"an unfinished suspension's checkout snapshot": {
+			mark: func(res *resources) {
+				res.Suspend = &suspendRecord{Workspace: theWorkspaceID, Generation: theSuspension, Phase: suspendBegun}
+			},
+			fail: "unsnapshot-volume " + volume,
+		},
+		"a woken resume's snapshot": {
+			mark: func(res *resources) {
+				res.ResumedFrom = &resumedRecord{Workspace: theWorkspaceID, Generation: theSuspension, Woken: true}
+			},
+			fail: "unresume ",
+		},
+		"a woken resume's checkout snapshot": {
+			mark: func(res *resources) {
+				res.ResumedFrom = &resumedRecord{Workspace: theWorkspaceID, Generation: theSuspension, Woken: true}
+			},
+			fail: "unsnapshot-volume " + volume,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			h := suspendedHarness(t, tc.mark)
+
+			if tc.complete {
+				if _, err := h.p.prepareGenerationDir(theWorkspaceID, theSuspension); err != nil {
+					t.Fatal(err)
+				}
+
+				if _, err := h.p.writeGenerationRecord(aGenerationRecord(t, h)); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			h.disk.mu.Lock()
+			h.disk.suspensionFails = map[string]error{tc.fail: errors.New("ceph: timed out")}
+			h.disk.mu.Unlock()
+
+			if _, err := h.p.Destroy(t.Context(), theInstance); err == nil {
+				t.Fatal("a teardown whose store refused a step was answered stopped")
+			}
+
+			if slices.Contains(h.disk.discards(), theInstance) {
+				t.Error("the root was discarded past a step the store refused")
+			}
+
+			if _, err := os.Stat(h.p.jailFor(theInstance).dir()); err != nil {
+				t.Errorf("the jail of a root kept was removed: %v", err)
+			}
+		})
+	}
+}
+
+// A RECORD THAT IS NOT THIS JAIL'S OWN IS NEVER ACTED ON: a resume of another workspace, a
+// suspension in a phase billet never writes, and a scratch named for another mapping each keep
+// the jail, and nothing is asked of the store for them.
+func TestARecordNotTheJailsOwnIsNeverActedOn(t *testing.T) {
+	t.Parallel()
+
+	const other = "ffffffffffffffffffffffffffffffff"
+
+	for name, mark := range map[string]func(res *resources){
+		"a resume of another workspace": func(res *resources) {
+			res.ResumedFrom = &resumedRecord{Workspace: other, Generation: theSuspension}
+		},
+		"a resume of no generation": func(res *resources) {
+			res.ResumedFrom = &resumedRecord{Workspace: theWorkspaceID, Generation: "g1"}
+		},
+		"a suspension in no phase": func(res *resources) {
+			res.Suspend = &suspendRecord{Workspace: theWorkspaceID, Generation: theSuspension, Phase: "paused"}
+		},
+		"a scratch of another mapping": func(res *resources) {
+			res.Scratch = &scratchRecord{File: "", Mapper: scratchMapperPrefix + other}
+		},
+		"a scratch mounted where billet mounts none": func(res *resources) {
+			res.Scratch = &scratchRecord{File: "", Mapper: scratchMapperPrefix + theLease, Mount: "/srv/elsewhere"}
+		},
+		"both a resume and a suspension": func(res *resources) {
+			res.ResumedFrom = &resumedRecord{Workspace: theWorkspaceID, Generation: theSuspension, Woken: true}
+			res.Suspend = &suspendRecord{Workspace: theWorkspaceID, Generation: other, Phase: suspendBegun}
+		},
+		"a suspension under another generations directory": func(res *resources) {
+			res.Suspend = &suspendRecord{Workspace: theWorkspaceID, Generation: theSuspension, Phase: suspendBegun,
+				Generations: "/var/lib/billet/node-before/generations"}
+		},
+		"a suspension complete whose record is gone": func(res *resources) {
+			res.Suspend = &suspendRecord{Workspace: theWorkspaceID, Generation: theSuspension, Phase: suspendComplete}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			h := suspendedHarness(t, func(res *resources) {})
+			h.disk.stamp(theInstance, "")
+
+			scratch, err := h.p.scratchFor(theInstance)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			j := h.p.jailFor(theInstance)
+
+			res, err := resourcesOf(j)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			mark(&res)
+
+			if res.Scratch != nil && res.Scratch.File == "" {
+				res.Scratch.File = scratch.File
+			}
+
+			if res.Suspend != nil && res.Suspend.Generations == "" {
+				res.Suspend.Generations = h.p.generationsDir
+			}
+
+			if err := h.p.writeResources(j, res); err != nil {
+				t.Fatal(err)
+			}
+
+			if _, err := h.p.Destroy(t.Context(), theInstance); err == nil {
+				t.Fatal("a teardown of a jail whose record is not its own was answered stopped")
+			}
+
+			if calls := h.disk.calledSuspensions(); len(calls) != 0 {
+				t.Errorf("the store was asked %q for a record not the jail's own", calls)
+			}
+
+			if slices.Contains(h.disk.discards(), theInstance) {
+				t.Error("the root of a jail whose record is not its own was discarded")
+			}
+		})
+	}
+}
+
+// A LAUNCH'S UNWIND READS THE RECORDS A RESTORE WROTE SINCE IT WAS GIVEN ITS COPY, AND GIVES THE
+// ROOT WHAT THEY SAY: a resume never woken gives its disk back and discards nothing, and its
+// scratch goes by its names.
+func TestALaunchsUnwindReadsTheRecordsWrittenSince(t *testing.T) {
+	t.Parallel()
+
+	h, _ := checkoutHarness(t)
+	h.p.generationsDir, h.p.scratchDir, h.p.sysBlock = t.TempDir(), t.TempDir(), t.TempDir()
+	want := publishWorkspaceGolden(t, h)
+
+	scratch, err := h.p.scratchFor(theInstance)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// AS A RESUME WOULD, AT ITS JAILER: its records written and its root stamped, and then a VMM
+	// that is not this jail's answers, which fails the launch at once.
+	h.mu.Lock()
+	h.onJailer = func(id string) {
+		j := h.p.jailFor(id)
+
+		res, err := resourcesOf(j)
+		if err != nil {
+			t.Error(err)
+
+			return
+		}
+
+		res.ResumedFrom = &resumedRecord{Workspace: theWorkspaceID, Generation: theSuspension}
+		res.Scratch = &scratch
+
+		if err := h.p.writeResources(j, res); err != nil {
+			t.Error(err)
+		}
+
+		if err := os.WriteFile(scratch.File, []byte("ciphertext"), 0o600); err != nil {
+			t.Error(err)
+		}
+
+		h.disk.stamp(id, theSuspension)
+		startFakeVMM(t, j.socket(), "billet-ffffffffffffffffffffffffffffffff")
+	}
+	h.mu.Unlock()
+
+	if _, err := h.p.LaunchWorkspace(t.Context(), aCheckoutSpec(t), "gold-1", want); err == nil {
+		t.Fatal("a launch whose VMM was not its own succeeded")
+	}
+
+	owner := h.p.owner
+
+	if calls := h.disk.calledSuspensions(); !slices.Equal(calls, []string{"return " + theInstance + " " + owner + " " +
+		theSuspension}) {
+		t.Errorf("the unwind asked the store %q, want the root given back", calls)
+	}
+
+	if slices.Contains(h.disk.discards(), theInstance) {
+		t.Error("the unwind discarded a root its resume never woke")
+	}
+
+	if h.disk.stampOf(suspendedPrefix+theSuspension) != theSuspension {
+		t.Error("the unwind did not give the root back to its suspension")
+	}
+
+	if _, err := os.Stat(scratch.File); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the unwind left the resume's scratch: %v", err)
+	}
+}
+
+// A RECORD OF ANOTHER VMM'S SUSPENSION IS NEVER TAKEN FOR THIS ONE'S COMPLETE: a generation whose
+// record names another source keeps the root, its suspension's snapshot with it.
+func TestARecordOfAnotherSourceIsNeverThisOnesComplete(t *testing.T) {
+	t.Parallel()
+
+	h := suspendedHarness(t, func(res *resources) {
+		res.Suspend = &suspendRecord{Workspace: theWorkspaceID, Generation: theSuspension, Phase: suspendCaptured}
+	})
+
+	if _, err := h.p.prepareGenerationDir(theWorkspaceID, theSuspension); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := aGenerationRecord(t, h)
+	rec.Source = "ffffffffffffffffffffffffffffffff"
+	names := generationNames(rec.Source, rec.Workspace, rec.Generation)
+	rec.RootSnap, rec.Suspended, rec.Volume, rec.VolumeSnap = names.rootSnap, names.suspended, names.volume,
+		names.volumeSnap
+
+	if _, err := h.p.writeGenerationRecord(rec); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := h.p.Destroy(t.Context(), theInstance); err == nil {
+		t.Fatal("a teardown whose generation's record is another source's was answered stopped")
+	}
+
+	if calls := h.disk.calledSuspensions(); len(calls) != 0 || slices.Contains(h.disk.discards(), theInstance) {
+		t.Errorf("a record of another source was acted on: asked %q, discarded %v", calls, h.disk.discards())
 	}
 }

@@ -1389,3 +1389,13 @@ func TestARootThatVanishedOnceIsReadAgain(t *testing.T) {
 		t.Errorf("a root that vanished once: SuspendedGenerations = %v, %v, want [%s]", got, err, generation)
 	}
 }
+
+// THE PROVIDER SPELLS THESE NAMES TOO (firecracker's generationNames), which may not import the
+// store: each side pins the same literals, so a rename on one side fails its test.
+func TestSuspensionNamesAreTheProvidersSpelling(t *testing.T) {
+	t.Parallel()
+
+	if SuspendedPrefix != "suspended-" || volumeSuspendPrefix != "suspend-" {
+		t.Errorf("a suspension's names spelled %q and %q", SuspendedPrefix, volumeSuspendPrefix)
+	}
+}

@@ -1952,7 +1952,14 @@ linters:
       # with jail.go unchanged since #1068 (12:10Z) passed lint, once the package's
       # call graph grew again; the same instability the cache files show above, so
       # a nolint directive cannot hold it either. Excluded by file and rule.
-      - path: (^|/)internal/provider/firecracker/jail\.go$
+      #
+      # snapshotjail.go's checkPublished and stopcgroup.go's lstatErr stat paths of
+      # the same kind: a published file's link in a jail, and a cgroup directory
+      # under the hierarchy the provider proved the host's. Neither changed when
+      # #514's scratch added reads of the kernel's device-mapper table, and the
+      # reports are as unstable (measured 2026-12-06 on the shared host: none for
+      # the package as written, both once one of those reads was removed).
+      - path: (^|/)internal/provider/firecracker/(jail|snapshotjail|stopcgroup)\.go$
         linters:
           - gosec
         text: G703

@@ -138,13 +138,27 @@ func (r generationRecord) check(owner string) error {
 		return fmt.Errorf("firecracker: generation %s's record names disks that are not its own", r.Generation)
 	}
 
-	if r.Host.Fingerprint == "" || r.Host.StateDigest == "" || r.Host.MemoryDigest == "" || r.Host.Image == "" ||
-		r.Host.VCPUs <= 0 || r.Host.Memory <= 0 || !r.Unique.proved() {
+	host := r.Host
+	if host.Format != compatibilityFormat || host.CPU == "" || host.CPUFeatures == "" || host.HostKernel == "" ||
+		host.VMM == "" || host.GuestKernel == "" || host.StateDigest == "" || host.MemoryDigest == "" ||
+		host.Image == "" || host.VCPUs <= 0 || host.Memory <= 0 || !r.Unique.proved() {
 		return fmt.Errorf("firecracker: generation %s's record is not whole", r.Generation)
+	}
+
+	// ITS FINGERPRINT RECOMPUTED, as a golden's record's is: one its host fields do not give
+	// describes a host other than the one it claims.
+	if host.fingerprint() != host.Fingerprint {
+		return fmt.Errorf("firecracker: generation %s's record names a fingerprint its host fields do not give",
+			r.Generation)
 	}
 
 	if r.Network.WorkspaceID != r.Workspace {
 		return fmt.Errorf("firecracker: generation %s's record names another workspace's network", r.Generation)
+	}
+
+	if _, err := r.Network.parse(); err != nil {
+		return fmt.Errorf("firecracker: generation %s's record names a network billet cannot make: %w", r.Generation,
+			err)
 	}
 
 	return nil
@@ -243,6 +257,12 @@ func (p *Provider) writeGenerationRecord(rec generationRecord) (string, error) {
 				rec.Generation)
 		}
 
+		// ITS NAME MADE DURABLE TOO: a write that linked it and crashed before its directory's
+		// sync left one a power loss can take back.
+		if err := p.syncGenerationDirs(dir); err != nil {
+			return "", err
+		}
+
 		return recordDigestOf(raw), nil
 	}
 
@@ -277,7 +297,7 @@ func (p *Provider) readGenerationRecord(workspace, generation string) ([]byte, g
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 
-	if err := dec.Decode(&rec); err != nil || dec.More() {
+	if err := dec.Decode(&rec); err != nil || !atEnd(dec) {
 		return nil, generationRecord{}, false, fmt.Errorf("firecracker: generation %s's record is not one billet "+
 			"writes", generation)
 	}
@@ -294,12 +314,54 @@ func (p *Provider) readGenerationRecord(workspace, generation string) ([]byte, g
 	return raw, rec, true, nil
 }
 
-// generationComplete reports whether workspace's generation's record is durable: a suspension
-// past its point of no return. Anything unread is an error, never "not complete".
-func (p *Provider) generationComplete(workspace, generation string) (bool, error) {
-	_, _, found, err := p.readGenerationRecord(workspace, generation)
+// atEnd reports whether dec has nothing left but white space: one JSON value and nothing after
+// it, a stray closing bracket included.
+func atEnd(dec *json.Decoder) bool {
+	var rest json.RawMessage
 
-	return found, err
+	return errors.Is(dec.Decode(&rest), io.EOF)
+}
+
+// generationComplete reports whether workspace's generation's record is durable, and is the
+// suspension of source's VMM: a suspension past its point of no return. Anything unread, or a
+// record of another source, is an error, never "not complete".
+func (p *Provider) generationComplete(workspace, generation, source string) (bool, error) {
+	_, rec, found, err := p.readGenerationRecord(workspace, generation)
+
+	switch {
+	case err != nil:
+		return false, err
+	case found && rec.Source != source:
+		return false, fmt.Errorf("firecracker: generation %s's record is the suspension of %s, not %s", generation,
+			rec.Source, bounded(source))
+	case !found:
+		return false, nil
+	}
+
+	// COMPLETE ONLY ONCE DURABLE: a record a crashed write linked and never synced is made so
+	// before anything is done on its word.
+	dir, err := p.generationDir(workspace, generation)
+	if err != nil {
+		return false, err
+	}
+
+	if err := p.syncGenerationDirs(dir); err != nil {
+		return false, err
+	}
+
+	return true, nil
+}
+
+// syncGenerationDirs makes dir's entries durable, and its own name and its workspace's under
+// the generations directory.
+func (p *Provider) syncGenerationDirs(dir string) error {
+	for _, d := range []string{dir, filepath.Dir(dir), p.generationsDir} {
+		if err := (durablefile.Installer{}).SyncDirectory(d); err != nil {
+			return fmt.Errorf("firecracker: make %s durable: %w", d, err)
+		}
+	}
+
+	return nil
 }
 
 // claimPhase is how far a resume of a generation got, each phase durable before the step it
@@ -323,10 +385,18 @@ type generationClaim struct {
 	Phase    claimPhase `json:"phase"`
 }
 
+// wellFormed is whether c names a workspace's compute by billet's instance name and a phase of
+// the closed set.
+func (c generationClaim) wellFormed() bool {
+	lease, ours := provider.LeaseOf(c.Instance)
+
+	return ours && isWorkspaceID(lease) && slices.Contains(claimPhases, c.Phase)
+}
+
 // writeGenerationClaim installs claim for workspace's generation, durably, refusing to move it
 // back: a claim of another instance, or a phase before the one recorded, is never written.
 func (p *Provider) writeGenerationClaim(workspace, generation string, claim generationClaim) error {
-	if _, ours := provider.LeaseOf(claim.Instance); !ours || !slices.Contains(claimPhases, claim.Phase) {
+	if !claim.wellFormed() {
 		return fmt.Errorf("firecracker: %s in phase %s is not a resume's claim", bounded(claim.Instance),
 			bounded(string(claim.Phase)))
 	}
@@ -336,30 +406,52 @@ func (p *Provider) writeGenerationClaim(workspace, generation string, claim gene
 		return err
 	}
 
-	switch there, found, err := p.readGenerationClaim(workspace, generation); {
-	case err != nil:
-		return err
-	case found && there.Instance != claim.Instance:
-		return fmt.Errorf("firecracker: generation %s is claimed by %s, never by another", generation, there.Instance)
-	case found && slices.Index(claimPhases, there.Phase) > slices.Index(claimPhases, claim.Phase):
-		return fmt.Errorf("firecracker: generation %s's claim is %s already, never moved back to %s", generation,
-			there.Phase, claim.Phase)
-	}
-
 	raw, err := json.Marshal(claim)
 	if err != nil {
 		return fmt.Errorf("firecracker: encode generation %s's claim: %w", generation, err)
 	}
 
-	if _, err := (durablefile.Installer{}).Install(dir, generationClaimFile, 0o600, func(w io.Writer) error {
-		_, err := w.Write(append(raw, '\n'))
+	raw = append(raw, '\n')
 
-		return err
-	}); err != nil {
-		return fmt.Errorf("firecracker: claim generation %s: %w", generation, err)
+	// THE FIRST CLAIM IS EXCLUSIVE, by a hard link that refuses a name already there: two resumes
+	// of one generation under two instances, each holding only its own lease's lock, can both read
+	// none, and only one links. The other reads the claim that landed and is judged by it.
+	for range 2 {
+		there, found, err := p.readGenerationClaim(workspace, generation)
+
+		switch {
+		case err != nil:
+			return err
+		case found && there.Instance != claim.Instance:
+			return fmt.Errorf("firecracker: generation %s is claimed by %s, never by another", generation,
+				there.Instance)
+		case found && slices.Index(claimPhases, there.Phase) > slices.Index(claimPhases, claim.Phase):
+			return fmt.Errorf("firecracker: generation %s's claim is %s already, never moved back to %s", generation,
+				there.Phase, claim.Phase)
+		}
+
+		install := durablefile.Installer{}.Install
+		if !found {
+			install = durablefile.Installer{}.InstallNew
+		}
+
+		_, err = install(dir, generationClaimFile, 0o600, func(w io.Writer) error {
+			_, err := w.Write(raw)
+
+			return err
+		})
+
+		switch {
+		case err == nil:
+			return nil
+		case !found && errors.Is(err, fs.ErrExist):
+			continue
+		default:
+			return fmt.Errorf("firecracker: claim generation %s: %w", generation, err)
+		}
 	}
 
-	return nil
+	return fmt.Errorf("firecracker: generation %s's claim kept changing while it was made", generation)
 }
 
 // readGenerationClaim reads workspace's generation's claim, strictly: whether there is one,
@@ -385,12 +477,12 @@ func (p *Provider) readGenerationClaim(workspace, generation string) (generation
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 
-	if err := dec.Decode(&claim); err != nil || dec.More() {
+	if err := dec.Decode(&claim); err != nil || !atEnd(dec) {
 		return generationClaim{}, false, fmt.Errorf("firecracker: generation %s's claim is not one billet writes",
 			generation)
 	}
 
-	if _, ours := provider.LeaseOf(claim.Instance); !ours || !slices.Contains(claimPhases, claim.Phase) {
+	if !claim.wellFormed() {
 		return generationClaim{}, false, fmt.Errorf("firecracker: generation %s's claim is not one billet writes",
 			generation)
 	}

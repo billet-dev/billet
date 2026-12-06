@@ -740,11 +740,6 @@ func TestThisBackendForksAndIsNoWorkspaceSuspender(t *testing.T) {
 
 	h, _ := checkoutHarness(t)
 
-	// NOR ONE THAT KEEPS GENERATIONS AND MAKES SCRATCH, AS EVERY NODE NOW IS (#514): its node says
-	// it suspends only from the interface (app's workspace capability), so nothing is placed here
-	// until the backend suspends and resumes too.
-	h.p.generationsDir, h.p.scratchDir = t.TempDir(), t.TempDir()
-
 	if _, suspends := any(h.p).(provider.WorkspaceSuspender); suspends {
 		t.Error("the Firecracker provider is a WorkspaceSuspender before it suspends anything (#514)")
 	}

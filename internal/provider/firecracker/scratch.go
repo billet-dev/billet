@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/junioryono/billet/internal/provider"
 )
 
@@ -61,8 +63,21 @@ func (p *Provider) scratchFor(instance string) (scratchRecord, error) {
 		return scratchRecord{}, fmt.Errorf("firecracker: %s names no compute a scratch is made for", bounded(instance))
 	}
 
+	// THE DIRECTORY'S OWN PATH, EVERY LINK IN IT RESOLVED: the kernel names a loop device's backing
+	// file by its resolved path, and a scratch's loop device is found again only by that name, so
+	// a state directory reached through a link (one on a volume of its own) would leave every one
+	// attached to a deleted file.
+	if err := os.MkdirAll(p.scratchDir, 0o700); err != nil {
+		return scratchRecord{}, fmt.Errorf("firecracker: make the scratch directory: %w", err)
+	}
+
+	dir, err := filepath.EvalSymlinks(p.scratchDir)
+	if err != nil {
+		return scratchRecord{}, fmt.Errorf("firecracker: resolve the scratch directory: %w", err)
+	}
+
 	return scratchRecord{
-		File:   filepath.Join(p.scratchDir, lease+".img"),
+		File:   filepath.Join(dir, lease+".img"),
 		Mapper: scratchMapperPrefix + lease,
 	}, nil
 }
@@ -78,15 +93,16 @@ func (s scratchRecord) check(p *Provider, instance string) error {
 		return err
 	}
 
-	if s.File != want.File || s.Mapper != want.Mapper {
+	// NO MOUNT YET: nothing in this billet mounts a scratch, so a record naming one is not its own.
+	if s.File != want.File || s.Mapper != want.Mapper || s.Mount != "" {
 		return fmt.Errorf("firecracker: %s's record names a scratch that is not its own", instance)
 	}
 
 	return nil
 }
 
-// device is the scratch's mapped device.
-func (s scratchRecord) device() string { return "/dev/mapper/" + s.Mapper }
+// scratchDevice is s's mapped device, under device-mapper's nodes.
+func (p *Provider) scratchDevice(s scratchRecord) string { return filepath.Join(p.mapperDir, s.Mapper) }
 
 // The commands a scratch is made with, which the host role installs and billet check asks
 // for (ScratchReady).
@@ -96,35 +112,102 @@ const (
 	mkfsExt4Binary = "mkfs.ext4"
 )
 
-// dmCryptModule is the kernel's dm-crypt, as /sys/module names it once it is loaded or built in.
+// dmCryptModule is the kernel's dm-crypt, as /sys/module names it once it is loaded.
 const dmCryptModule = "/sys/module/dm_crypt"
+
+// dmCryptObject is dm-crypt's module as the kernel's module lists name it, built in
+// (modules.builtin) or loadable (modules.dep), either of which device-mapper loads on a
+// mapping's first use of the crypt target.
+const dmCryptObject = "/dm-crypt.ko"
+
+// kernelModules is where each kernel release's modules and their lists are.
+const kernelModules = "/lib/modules"
+
+// dmCryptAvailable reports whether this kernel has dm-crypt: loaded, or listed built in or
+// loadable for its release. A list that cannot be read, but for one that is not there, is
+// could-not-tell, never "not in the kernel".
+func (p *Provider) dmCryptAvailable() (bool, error) {
+	switch _, err := os.Stat(p.dmCrypt); {
+	case err == nil:
+		return true, nil
+	case !errors.Is(err, fs.ErrNotExist):
+		return false, fmt.Errorf("firecracker: whether dm-crypt is loaded could not be told: %w", err)
+	}
+
+	dir := p.modulesDir
+	if dir == "" {
+		var uts unix.Utsname
+		if err := unix.Uname(&uts); err != nil {
+			return false, fmt.Errorf("firecracker: which kernel this is could not be told: %w", err)
+		}
+
+		dir = filepath.Join(kernelModules, unix.ByteSliceToString(uts.Release[:]))
+	}
+
+	for _, list := range []string{"modules.builtin", "modules.dep"} {
+		raw, err := os.ReadFile(filepath.Join(dir, list))
+
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			continue
+		case err != nil:
+			return false, fmt.Errorf("firecracker: the kernel's %s could not be read: %w", list, err)
+		}
+
+		for line := range strings.Lines(string(raw)) {
+			object, _, _ := strings.Cut(strings.TrimSpace(line), ":")
+			if strings.HasSuffix(object, dmCryptObject) || strings.HasSuffix(object, dmCryptObject+".zst") ||
+				strings.HasSuffix(object, dmCryptObject+".xz") || strings.HasSuffix(object, dmCryptObject+".gz") {
+				return true, nil
+			}
+		}
+	}
+
+	return false, nil
+}
 
 // ScratchReady is nil when this host can make a suspension's encrypted scratch: a scratch
 // directory configured, the commands it is made with on the path, and dm-crypt in the kernel.
-// Anything missing names itself.
+// Anything missing names itself, and anything that could not be told says so apart.
 func (p *Provider) ScratchReady() error {
 	if p.scratchDir == "" {
 		return fmt.Errorf("firecracker: %w", errNoScratch)
 	}
 
-	var missing []string
+	var (
+		missing []string
+		untold  []error
+	)
 
 	for _, bin := range []string{dmsetupBinary, losetupBinary, mkfsExt4Binary} {
-		if _, err := p.lookPath(bin); err != nil {
+		switch _, err := p.lookPath(bin); {
+		case errors.Is(err, exec.ErrNotFound):
 			missing = append(missing, bin)
+		case err != nil:
+			untold = append(untold, fmt.Errorf("whether %s is on the path: %w", bin, err))
 		}
 	}
 
-	if _, err := os.Stat(p.dmCrypt); err != nil {
+	switch has, err := p.dmCryptAvailable(); {
+	case err != nil:
+		untold = append(untold, err)
+	case !has:
 		missing = append(missing, "the dm_crypt kernel module")
 	}
 
+	var errs []error
+
 	if len(missing) > 0 {
-		return fmt.Errorf("firecracker: this host cannot make a suspension's encrypted scratch without %s",
-			strings.Join(missing, ", "))
+		errs = append(errs, fmt.Errorf("firecracker: this host cannot make a suspension's encrypted scratch without %s",
+			strings.Join(missing, ", ")))
 	}
 
-	return nil
+	if len(untold) > 0 {
+		errs = append(errs, fmt.Errorf("firecracker: whether this host can make a suspension's encrypted scratch "+
+			"could not be told: %w", errors.Join(untold...)))
+	}
+
+	return errors.Join(errs...)
 }
 
 // scratchSlack is what a scratch holds beyond the guest's memory: its state file, bounded by
@@ -143,12 +226,23 @@ func scratchSize(memory int64) int64 {
 // dm-crypt mapping under a key drawn now, and the filesystem. A failure removes what it made,
 // and says so if it cannot. The caller records s before asking.
 func (p *Provider) makeScratch(ctx context.Context, s scratchRecord, size int64) error {
+	// WHOLE SECTORS, AND SOME: a mapping's table counts 512-byte sectors, and one that rounds a
+	// size down maps less than the file holds.
+	if size <= 0 || size%512 != 0 {
+		return fmt.Errorf("firecracker: a scratch of %d bytes is not one of whole sectors", size)
+	}
+
 	if err := p.removeScratch(ctx, s); err != nil {
 		return fmt.Errorf("firecracker: remove what an earlier attempt left of the scratch %s: %w", s.File, err)
 	}
 
+	// THE CLEANUP OF A FAILED SCRATCH IS BOUNDED, as an unwind's is: it runs under the caller's
+	// lease lock, which a hung command would otherwise hold for ever.
 	fail := func(err error) error {
-		if rmErr := p.removeScratch(context.WithoutCancel(ctx), s); rmErr != nil {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), p.bootWait)
+		defer cancel()
+
+		if rmErr := p.removeScratch(cleanup, s); rmErr != nil {
 			return errors.Join(err, fmt.Errorf("firecracker: and the scratch %s could not be removed: %w", s.File,
 				rmErr))
 		}
@@ -156,8 +250,13 @@ func (p *Provider) makeScratch(ctx context.Context, s scratchRecord, size int64)
 		return err
 	}
 
+	// ROOT'S ALONE, an existing directory's mode tightened, as the generations' is.
 	if err := os.MkdirAll(filepath.Dir(s.File), 0o700); err != nil {
 		return fmt.Errorf("firecracker: make the scratch directory: %w", err)
+	}
+
+	if err := os.Chmod(filepath.Dir(s.File), 0o700); err != nil {
+		return fmt.Errorf("firecracker: keep the scratch directory root's alone: %w", err)
 	}
 
 	f, err := os.OpenFile(s.File, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
@@ -191,7 +290,7 @@ func (p *Provider) makeScratch(ctx context.Context, s scratchRecord, size int64)
 	}
 
 	if _, err := p.run(ctx, mkfsExt4Binary, []string{"-q", "-F", "-m", "0", "-O", "^has_journal",
-		"-E", "lazy_itable_init=1,nodiscard", s.device()}); err != nil {
+		"-E", "lazy_itable_init=1,nodiscard", p.scratchDevice(s)}); err != nil {
 		return fail(fmt.Errorf("firecracker: make the scratch %s's filesystem: %w", s.Mapper, err))
 	}
 
@@ -206,9 +305,16 @@ func (p *Provider) mapScratch(ctx context.Context, s scratchRecord, loop string,
 		return fmt.Errorf("firecracker: draw the scratch %s's key: %w", s.Mapper, err)
 	}
 
-	table := fmt.Appendf(nil, "0 %d crypt aes-xts-plain64 %s 0 %s 0\n", size/512, hex.EncodeToString(key), loop)
+	// THE KEY IN NO STRING: encoded into bytes that are cleared, as the key and the table are.
+	encoded := make([]byte, hex.EncodedLen(len(key)))
+	hex.Encode(encoded, key)
+
+	table := fmt.Appendf(nil, "0 %d crypt aes-xts-plain64 ", size/512)
+	table = append(table, encoded...)
+	table = fmt.Appendf(table, " 0 %s 0\n", loop)
 
 	clear(key)
+	clear(encoded)
 
 	_, err := p.runInput(ctx, dmsetupBinary, []string{"create", s.Mapper}, table)
 
@@ -254,24 +360,57 @@ func (p *Provider) removeScratch(ctx context.Context, s scratchRecord) error {
 	return nil
 }
 
-// removeScratchMapping removes s's mapping, one already gone being success: absent by its
-// device node, which the kernel's device-mapper keeps while the mapping exists, never by an
-// error's words alone.
+// removeScratchMapping removes s's mapping, one already gone being success: absent by the
+// kernel's own table of device-mapper devices (mappingExists), never by a node under /dev or an
+// error's words alone, and proved gone after its removal the same way.
 func (p *Provider) removeScratchMapping(ctx context.Context, s scratchRecord) error {
-	if _, err := os.Lstat(s.device()); errors.Is(err, fs.ErrNotExist) {
+	switch exists, err := p.mappingExists(s.Mapper); {
+	case err != nil:
+		return err
+	case !exists:
 		return nil
 	}
 
-	if _, err := p.run(ctx, dmsetupBinary, []string{"remove", s.Mapper}); err != nil {
-		// GONE MEANWHILE, by the node the kernel's devices keep, is gone.
-		if _, statErr := os.Lstat(s.device()); errors.Is(statErr, fs.ErrNotExist) {
-			return nil
-		}
+	_, removeErr := p.run(ctx, dmsetupBinary, []string{"remove", "--retry", s.Mapper})
 
-		return fmt.Errorf("firecracker: remove the scratch mapping %s: %w", s.Mapper, err)
+	switch exists, err := p.mappingExists(s.Mapper); {
+	case err != nil:
+		return errors.Join(removeErr, err)
+	case exists:
+		return errors.Join(fmt.Errorf("firecracker: the scratch mapping %s is still there after its removal",
+			s.Mapper), removeErr)
 	}
 
 	return nil
+}
+
+// mappingExists reports whether the kernel holds a device-mapper device named name, by its own
+// table (/sys/block/dm-*/dm/name). A device whose name cannot be read is could-not-tell, but for
+// one that went while it was read.
+func (p *Provider) mappingExists(name string) (bool, error) {
+	entries, err := os.ReadDir(p.sysBlock)
+	if err != nil {
+		return false, fmt.Errorf("firecracker: read the kernel's block devices: %w", err)
+	}
+
+	for _, e := range entries {
+		if !strings.HasPrefix(e.Name(), "dm-") {
+			continue
+		}
+
+		raw, err := os.ReadFile(filepath.Join(p.sysBlock, e.Name(), "dm", "name"))
+
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			continue
+		case err != nil:
+			return false, fmt.Errorf("firecracker: read the name of device-mapper device %s: %w", e.Name(), err)
+		case strings.TrimSpace(string(raw)) == name:
+			return true, nil
+		}
+	}
+
+	return false, nil
 }
 
 // scratchLoops lists the loop devices the kernel says back file, by losetup's json listing,
@@ -327,21 +466,21 @@ func isLoopDevice(name string) bool {
 	return err == nil
 }
 
-// execRunnerInput is execRunner with input written on the child's standard input.
+// execRunnerInput is execRunner with input, a secret, written on the child's standard input.
+//
+// NOTHING THE CHILD WROTE IS QUOTED, unlike execRunner: a command given a secret may echo what
+// it could not parse of it, so its error says only how it exited.
 func execRunnerInput(ctx context.Context, bin string, args []string, input []byte) ([]byte, error) {
 	// #nosec G204 -- as execRunner's.
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.WaitDelay = waitDelay
 	cmd.Stdin = bytes.NewReader(input)
 
+	// AN EXIT ERROR SAYS ITS STATUS ALONE, its captured standard error never read.
 	out, err := cmd.Output()
-	if err == nil {
-		return out, nil
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", filepath.Base(bin), err)
 	}
 
-	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok && len(exitErr.Stderr) > 0 {
-		return nil, fmt.Errorf("%s: %w: %s", filepath.Base(bin), err, bounded(lastLine(string(exitErr.Stderr))))
-	}
-
-	return nil, fmt.Errorf("%s: %w", filepath.Base(bin), err)
+	return out, nil
 }

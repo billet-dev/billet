@@ -725,9 +725,9 @@ func (c *Controller) destroy(ctx context.Context, ws workspace.Workspace) error 
 
 	for node, ids := range byNode {
 		if _, ok := c.wire.WorkspaceTargetOf(node); !ok {
-			// A HOST AN OPERATOR DECOMMISSIONED TOOK ITS GENERATIONS WITH IT: they were
-			// files on it, and it is gone on the operator's word. The volume lives in the
-			// store, so another host of that store discards it.
+			// A HOST AN OPERATOR DECOMMISSIONED TOOK ITS GENERATIONS' FILES WITH IT, on the
+			// operator's word; their disks, and the volume, live in the store, so another host of
+			// that store discards them (#514).
 			gone, err := c.alloc.NodeDecommissioned(ctx, node)
 			if err != nil || !gone {
 				return err
@@ -738,12 +738,12 @@ func (c *Controller) destroy(ctx context.Context, ws workspace.Workspace) error 
 				return nil
 			}
 
-			node, ids = other, nil
+			node = other
 		}
 
 		res, _, err := c.Ask(ctx, node, nodeapi.CommandWorkspaceDiscard, nodeapi.WorkspaceCommand{
 			Workspace: ws.ID, Volume: ws.Volume, Generations: ids, Store: store,
-		}, nodeplane.WorkspaceDispatch{MinWire: nodeapi.VersionWorkspaceStore})
+		}, nodeplane.WorkspaceDispatch{MinWire: discardWire(ids)})
 		if err != nil {
 			return err
 		}
@@ -754,6 +754,17 @@ func (c *Controller) destroy(ctx context.Context, ws workspace.Workspace) error 
 	}
 
 	return c.alloc.FinishDestroy(ctx, ws.ID, ws.Epoch, workspace.DestroyDiscarded)
+}
+
+// discardWire is the oldest wire a discard naming generations is sent at (#514): one that names
+// any only at the wire that removes them, since a node below it would answer the volume
+// discarded and leave every generation's disks.
+func discardWire(generations []string) int {
+	if len(generations) > 0 {
+		return max(nodeapi.VersionWorkspaceStore, nodeapi.VersionSealedSuspends)
+	}
+
+	return nodeapi.VersionWorkspaceStore
 }
 
 // computes starts every compute lease placed for a workspace, asks again of one

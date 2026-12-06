@@ -9,10 +9,21 @@ import (
 	"github.com/junioryono/billet/internal/config"
 )
 
-// A NODE THAT STOPS SAYING IT SUSPENDS IS REFUSED WHILE IT HOLDS A GENERATION THAT MAY STILL BE
-// WRITTEN, RESUMED OR DISCARDED THERE, AND ONLY THEN (#514): one writing, complete, eligible or
-// claimed refuses it, naming its workspace; one consumed or invalid, one on another node, or one
-// of a workspace destroyed does not; and the node saying it suspends again is registered.
+// suspending is wsHost's registration as a node that suspends, which each case below changes.
+func suspending() NodeRegistration {
+	reg := testRegistration(wsHost, config.ProviderFirecracker)
+	reg.VCPU, reg.Memory = 8, 16*config.GiB
+	reg.WireMax, reg.WireVersion = WorkspaceWireVersion, WorkspaceWireVersion
+	reg.RunsWorkspaces, reg.BuildsGoldens, reg.GoldenStore = true, true, wsStore
+	reg.SuspendsWorkspaces = true
+
+	return reg
+}
+
+// A NODE THAT WITHDRAWS SUSPENDING IS REFUSED WHILE IT HOLDS A GENERATION THAT MAY STILL BE
+// WRITTEN OR RESUMED THERE, AND ONLY THEN (#514): one writing, complete, eligible or claimed
+// refuses it, naming its workspace; one consumed or invalid does not; and the node registering
+// as it did is registered.
 func TestANodeThatStopsSuspendingIsRefusedWhileItHoldsAGeneration(t *testing.T) {
 	t.Parallel()
 
@@ -29,10 +40,8 @@ func TestANodeThatStopsSuspendingIsRefusedWhileItHoldsAGeneration(t *testing.T) 
 
 			generation(t, a, ws.ID, wsHost, state)
 
-			quiet := testRegistration(wsHost, config.ProviderFirecracker)
-			quiet.VCPU, quiet.Memory = 8, 16*config.GiB
-			quiet.WireMax, quiet.WireVersion = WorkspaceWireVersion, WorkspaceWireVersion
-			quiet.RunsWorkspaces, quiet.BuildsGoldens, quiet.GoldenStore = true, true, wsStore
+			quiet := suspending()
+			quiet.SuspendsWorkspaces = false
 
 			_, err := a.RegisterNode(t.Context(), quiet)
 
@@ -44,40 +53,96 @@ func TestANodeThatStopsSuspendingIsRefusedWhileItHoldsAGeneration(t *testing.T) 
 				t.Fatalf("a node holding only a %s generation stopped suspending = %v, want it registered", state, err)
 			}
 
-			again := quiet
-			again.SuspendsWorkspaces = true
-
-			if _, err := a.RegisterNode(t.Context(), again); err != nil {
+			if _, err := a.RegisterNode(t.Context(), suspending()); err != nil {
 				t.Errorf("the node saying it suspends again = %v", err)
 			}
 		})
 	}
+}
 
-	// ANOTHER NODE'S GENERATION, AND A DESTROYED WORKSPACE'S, ARE NOT THIS ONE'S TO KEEP.
+// EVERY WITHDRAWAL IS ONE, AND A NODE NOT YET READY IS NOT (#514): a wire below the one that
+// seals a generation refuses even a node saying it suspends, and so does a new backend, site or
+// store; a node that runs no workspace yet, or whose store cannot say what it is now, registers,
+// and is recorded suspending nothing, so nothing is placed on it until it says it does.
+func TestEveryWithdrawalOfSuspendingIsRefusedAndReadinessIsNone(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		change  func(*NodeRegistration)
+		refused bool
+	}{
+		"below the wire that seals one": {func(r *NodeRegistration) {
+			r.WireMax, r.WireVersion = SuspendsWireVersion-1, SuspendsWireVersion-1
+		}, true},
+		"on another site":  {func(r *NodeRegistration) { r.Site = "elsewhere" }, true},
+		"on another store": {func(r *NodeRegistration) { r.GoldenStore = "another-store" }, true},
+		"another backend":  {func(r *NodeRegistration) { r.Provider = config.ProviderDocker }, true},
+		"not yet ready": {func(r *NodeRegistration) {
+			r.RunsWorkspaces, r.SuspendsWorkspaces = false, false
+		}, false},
+		"its store unsaid": {func(r *NodeRegistration) {
+			r.RunsWorkspaces, r.SuspendsWorkspaces, r.GoldenStore = false, false, ""
+		}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			a, epoch := newWorkspaceAllocator(t)
+			g := publishedGolden(t, a, epoch)
+			ws, _ := runningWorkspace(t, a, g, "held")
+
+			// NO LEASE AND NO COMPUTE HOLDS IT, so the backend's and the site's own guards, which
+			// count those, let a move through, and only the generation refuses it.
+			endComputesOf(t, a, ws.ID)
+			generation(t, a, ws.ID, wsHost, "eligible")
+
+			reg := suspending()
+			tc.change(&reg)
+
+			_, err := a.RegisterNode(t.Context(), reg)
+
+			switch {
+			case tc.refused && (!errors.Is(err, ErrSuspensionsHeld) || !strings.Contains(err.Error(), ws.ID)):
+				t.Fatalf("a node %s = %v, want ErrSuspensionsHeld naming %s", name, err, ws.ID)
+			case !tc.refused && err != nil:
+				t.Fatalf("a node %s = %v, want it registered", name, err)
+			case !tc.refused && suspendsRecorded(t, a, wsHost):
+				t.Fatalf("a node %s is recorded suspending", name)
+			}
+		})
+	}
+}
+
+// A DESTROYED, FAILED OR DESTROYING WORKSPACE'S GENERATIONS, AND ANOTHER NODE'S, ARE NOT THIS
+// ONE'S TO KEEP (#514): a destroying workspace's discard is sent only at the wire that removes
+// its generations, so it holds back no node.
+func TestOnlyALiveWorkspacesGenerationOnThisNodeHoldsIt(t *testing.T) {
+	t.Parallel()
+
 	a, epoch := newWorkspaceAllocator(t)
 	g := publishedGolden(t, a, epoch)
 	ws, _ := runningWorkspace(t, a, g, "elsewhere")
 
 	generation(t, a, ws.ID, "another-host", "eligible")
 
-	gone, _ := runningWorkspace(t, a, g, "gone")
-	generation(t, a, gone.ID, wsHost, "complete")
+	for _, state := range []string{"destroyed", "failed", "destroying"} {
+		gone, _ := runningWorkspace(t, a, g, state)
+		generation(t, a, gone.ID, wsHost, "claimed")
 
-	if err := a.db.Tx(t.Context(), func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(t.Context(), `UPDATE workspaces SET state = 'destroyed' WHERE id = ?`, gone.ID)
+		if err := a.db.Tx(t.Context(), func(tx *sql.Tx) error {
+			_, err := tx.ExecContext(t.Context(), `UPDATE workspaces SET state = $1 WHERE id = $2`, state, gone.ID)
 
-		return err
-	}); err != nil {
-		t.Fatal(err)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
 	}
 
-	quiet := testRegistration(wsHost, config.ProviderFirecracker)
-	quiet.VCPU, quiet.Memory = 8, 16*config.GiB
-	quiet.WireMax, quiet.WireVersion = WorkspaceWireVersion, WorkspaceWireVersion
-	quiet.RunsWorkspaces, quiet.BuildsGoldens, quiet.GoldenStore = true, true, wsStore
+	quiet := suspending()
+	quiet.SuspendsWorkspaces = false
 
 	if _, err := a.RegisterNode(t.Context(), quiet); err != nil {
-		t.Errorf("a node holding only another node's and a destroyed workspace's generations = %v", err)
+		t.Errorf("a node holding only another node's and ended workspaces' generations = %v", err)
 	}
 }
 
@@ -88,11 +153,41 @@ func generation(t *testing.T, a *Allocator, workspace, node, state string) {
 	if err := a.db.Tx(t.Context(), func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(t.Context(), `INSERT INTO workspace_generations
 			(id, workspace_id, source_compute, node, state, created_at)
-			VALUES (?, ?, ?, ?, ?, ?)`, "gen-"+workspace+"-"+state, workspace, "source", node, state,
+			VALUES ($1, $2, $3, $4, $5, $6)`, "gen-"+workspace+"-"+state, workspace, "source", node, state,
 			"2026-12-06T00:00:00Z")
 
 		return err
 	}); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// endComputesOf closes every compute of workspace, as a proof of each one's end does.
+func endComputesOf(t *testing.T, a *Allocator, workspace string) {
+	t.Helper()
+
+	if err := a.db.Tx(t.Context(), func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(t.Context(), `UPDATE workspace_computes SET phase = 'gone' WHERE workspace_id = $1`,
+			workspace)
+
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// suspendsRecorded is whether the ledger records node as one that suspends.
+func suspendsRecorded(t *testing.T, a *Allocator, node string) bool {
+	t.Helper()
+
+	var suspends int64
+
+	if err := a.db.Tx(t.Context(), func(tx *sql.Tx) error {
+		return tx.QueryRowContext(t.Context(), `SELECT suspends_workspaces FROM nodes WHERE name = $1`,
+			node).Scan(&suspends)
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	return suspends != 0
 }

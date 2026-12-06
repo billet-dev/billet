@@ -1078,13 +1078,14 @@ const listWorkspacesHoldingGenerationsOnNode = `-- name: ListWorkspacesHoldingGe
 SELECT DISTINCT g.workspace_id FROM workspace_generations g
   JOIN workspaces w ON w.id = g.workspace_id
  WHERE g.node = $1 AND g.state IN ('writing', 'complete', 'eligible', 'claimed')
-   AND w.state NOT IN ('destroyed', 'failed')
+   AND w.state NOT IN ('destroyed', 'failed', 'destroying')
  ORDER BY g.workspace_id
 `
 
-// The workspaces a node holds a generation of that may still be written, run or ended there
-// (#514): what a registration that stops saying it suspends is refused for, since only a node
-// that suspends resumes or discards one. A destroyed or failed workspace's are not counted.
+// The workspaces a node holds a generation of that may still be written or resumed there
+// (#514): what a registration that stops saying it suspends, or moves its store, is refused for.
+// A destroyed or failed workspace's are not counted, nor a destroying one's, whose discard is
+// sent only to a node at the wire that removes its generations, wherever it is.
 func (q *Queries) ListWorkspacesHoldingGenerationsOnNode(ctx context.Context, node string) ([]string, error) {
 	rows, err := q.db.QueryContext(ctx, listWorkspacesHoldingGenerationsOnNode, node)
 	if err != nil {

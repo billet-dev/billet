@@ -649,7 +649,8 @@ func TestAResumeChecksItsHostBeforeClaimingItsGeneration(t *testing.T) {
 	reg.RunsWorkspaces, reg.BuildsGoldens, reg.GoldenStore = true, true, wsStore
 	reg.SuspendsWorkspaces = true
 
-	if _, err := a.RegisterNode(ctx, reg); err != nil {
+	resumeEpoch, err := a.RegisterNode(ctx, reg)
+	if err != nil {
 		t.Fatalf("RegisterNode: %v", err)
 	}
 
@@ -677,6 +678,26 @@ func TestAResumeChecksItsHostBeforeClaimingItsGeneration(t *testing.T) {
 		!strings.Contains(err.Error(), ws.ID) {
 		t.Fatalf("RegisterNode without suspending, holding a generation = %v, want ErrSuspensionsHeld naming %s",
 			err, ws.ID)
+	}
+
+	// A HOST RECORDED AS ONE THAT DOES NOT SUSPEND, its fingerprint matching and its workspaces
+	// run, is placed no resume (#1070): the row alone, as no registration can now leave it.
+	if err := a.RecordNodeFingerprint(ctx, wsHost, resumeEpoch, wsImage, wsFingerprint); err != nil {
+		t.Fatalf("RecordNodeFingerprint: %v", err)
+	}
+
+	if err := a.db.Tx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE nodes SET suspends_workspaces = 0 WHERE name = $1`, wsHost)
+
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	ws = wsOf(t, a, ws.ID)
+
+	if _, _, err := a.BeginResume(ctx, ws.ID, ws.Epoch); !errors.Is(err, ErrNoCapacity) {
+		t.Fatalf("a resume on a host that does not suspend answered %v, want ErrNoCapacity", err)
 	}
 
 	// BELOW THE RESTORE BARRIER'S WIRE, its fingerprint matching: a node that would release

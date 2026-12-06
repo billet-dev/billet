@@ -1,6 +1,7 @@
 package firecracker
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -24,7 +25,7 @@ func TestAGenerationsRecordIsWrittenOnceAndReadStrictly(t *testing.T) {
 
 	rec := aGenerationRecord(t, h)
 
-	if complete, err := h.p.generationComplete(theWorkspaceID, theSuspension); err != nil || complete {
+	if complete, err := h.p.generationComplete(theWorkspaceID, theSuspension, theLease); err != nil || complete {
 		t.Fatalf("a generation with no record = %t, %v; want not complete", complete, err)
 	}
 
@@ -75,12 +76,109 @@ func TestAGenerationsRecordIsWrittenOnceAndReadStrictly(t *testing.T) {
 		}
 	}
 
+	// EVERY BAD RECORD IS REFUSED BY ITS WRITE TOO, never installed.
+	for name, change := range map[string]func(r *generationRecord){
+		"another deployment's":         func(r *generationRecord) { r.Deployment = "dep-b" },
+		"no proof":                     func(r *generationRecord) { r.Unique = nil },
+		"a fingerprint not its host's": func(r *generationRecord) { r.Host.VMM = "sha256:another-vmm" },
+		"no guest kernel":              func(r *generationRecord) { r.Host.GuestKernel = "" },
+		"a network billet cannot make": func(r *generationRecord) { r.Network.MAC = "not-a-mac" },
+	} {
+		bad := rec
+		bad.Generation = "aaaabbbbccccddddaaaabbbbccccdddd"
+		names := generationNames(bad.Source, bad.Workspace, bad.Generation)
+		bad.RootSnap, bad.Suspended, bad.Volume, bad.VolumeSnap = names.rootSnap, names.suspended, names.volume,
+			names.volumeSnap
+		change(&bad)
+
+		if _, err := h.p.prepareGenerationDir(theWorkspaceID, bad.Generation); err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := h.p.writeGenerationRecord(bad); err == nil {
+			t.Errorf("a record of %s was written", name)
+		}
+	}
+
+	// A RECORD OF ANOTHER SOURCE IS NO COMPLETION OF THIS ONE'S.
+	if _, err := h.p.generationComplete(theWorkspaceID, theSuspension, "ffffffffffffffffffffffffffffffff"); err == nil {
+		t.Error("a record of another source was answered this source's completion")
+	}
+
+	// A WHOLE RECORD OF ANOTHER DEPLOYMENT'S, WELL FORMED, IS COULD-NOT-TELL, as is one filed under
+	// another generation's name, one with anything after it, and one that is a link.
+	foreign := rec
+	foreign.Deployment = "dep-b"
+
+	for name, write := range map[string]func() error{
+		"another deployment's": func() error {
+			raw, err := json.Marshal(foreign)
+			if err != nil {
+				return err
+			}
+
+			return os.WriteFile(filepath.Join(dir, generationRecordFile), raw, 0o600)
+		},
+		"another generation's": func() error {
+			other := rec
+			other.Generation = "aaaabbbbccccddddaaaabbbbccccdddd"
+			names := generationNames(other.Source, other.Workspace, other.Generation)
+			other.RootSnap, other.Suspended, other.Volume, other.VolumeSnap = names.rootSnap, names.suspended,
+				names.volume, names.volumeSnap
+
+			raw, err := json.Marshal(other)
+			if err != nil {
+				return err
+			}
+
+			return os.WriteFile(filepath.Join(dir, generationRecordFile), raw, 0o600)
+		},
+		"one with a stray bracket after it": func() error {
+			raw, err := json.Marshal(rec)
+			if err != nil {
+				return err
+			}
+
+			return os.WriteFile(filepath.Join(dir, generationRecordFile), append(raw, '}'), 0o600)
+		},
+		"a link": func() error {
+			target := filepath.Join(t.TempDir(), "record.json")
+
+			raw, err := json.Marshal(rec)
+			if err != nil {
+				return err
+			}
+
+			if err := os.WriteFile(target, raw, 0o600); err != nil {
+				return err
+			}
+
+			return os.Symlink(target, filepath.Join(dir, generationRecordFile))
+		},
+	} {
+		if err := os.Remove(filepath.Join(dir, generationRecordFile)); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+
+		if err := write(); err != nil {
+			t.Fatal(err)
+		}
+
+		if complete, err := h.p.generationComplete(theWorkspaceID, theSuspension, theLease); err == nil {
+			t.Errorf("a record that is %s = %t, nil; want could-not-tell", name, complete)
+		}
+	}
+
+	if err := os.Remove(filepath.Join(dir, generationRecordFile)); err != nil {
+		t.Fatal(err)
+	}
+
 	// A RECORD THAT IS NOT BILLET'S IS COULD-NOT-TELL, never absent.
 	if err := os.WriteFile(filepath.Join(dir, generationRecordFile), []byte(`{"format":1,"extra":true}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
-	if complete, err := h.p.generationComplete(theWorkspaceID, theSuspension); err == nil {
+	if complete, err := h.p.generationComplete(theWorkspaceID, theSuspension, theLease); err == nil {
 		t.Errorf("a record that is not billet's = %t, nil; want could-not-tell", complete)
 	}
 
@@ -113,16 +211,51 @@ func TestAGenerationsClaimIsNeverTakenBack(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := claim("billet-ffffffffffffffffffffffffffffffff", claimClaimed); err == nil {
-		t.Error("another instance claimed a claimed generation")
+	// ANOTHER INSTANCE IS REFUSED EVEN AHEAD OF THE CLAIM'S PHASE, which no moving back explains.
+	if err := claim("billet-ffffffffffffffffffffffffffffffff", claimWoken); err == nil ||
+		!strings.Contains(err.Error(), "never by another") {
+		t.Errorf("another instance claiming a claimed generation = %v", err)
 	}
 
 	if err := claim(theInstance, claimClaimed); err == nil {
 		t.Error("a claim was moved back from loading to claimed")
 	}
 
-	if err := claim(theInstance, "woke"); err == nil {
+	// A PHASE THAT IS NOT ONE, ON A GENERATION NO CLAIM HOLDS, writes nothing.
+	if _, err := h.p.prepareGenerationDir(theWorkspaceID, "fedcba9876543210fedcba9876543210"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := h.p.writeGenerationClaim(theWorkspaceID, "fedcba9876543210fedcba9876543210",
+		generationClaim{Instance: theInstance, Phase: "woke"}); err == nil {
 		t.Error("a phase that is not one was written")
+	}
+
+	// ANOTHER WORKSPACE'S GENERATION OF THE SAME ID IS ITS OWN, its claim apart from this one's.
+	const otherWorkspace = "abcdefabcdefabcdefabcdefabcdefab"
+
+	if _, err := h.p.prepareGenerationDir(otherWorkspace, theSuspension); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := h.p.writeGenerationClaim(otherWorkspace, theSuspension,
+		generationClaim{Instance: "billet-ffffffffffffffffffffffffffffffff", Phase: claimClaimed}); err != nil {
+		t.Errorf("another workspace's generation of the same id could not be claimed: %v", err)
+	}
+
+	if got, found, err := h.p.readGenerationClaim(theWorkspaceID, theSuspension); err != nil || !found ||
+		got.Instance != theInstance {
+		t.Errorf("another workspace's claim moved this one's: %+v, %t, %v", got, found, err)
+	}
+
+	// NOR AN INSTANCE THAT NAMES NO WORKSPACE'S COMPUTE, though it is billet's name.
+	if err := h.p.writeGenerationClaim(theWorkspaceID, "fedcba9876543210fedcba9876543210",
+		generationClaim{Instance: "billet-../elsewhere", Phase: claimClaimed}); err == nil {
+		t.Error("a claim of an instance that names no compute was written")
+	}
+
+	if _, found, err := h.p.readGenerationClaim(theWorkspaceID, "fedcba9876543210fedcba9876543210"); found || err != nil {
+		t.Errorf("a refused claim left %t, %v", found, err)
 	}
 
 	if got, found, err := h.p.readGenerationClaim(theWorkspaceID, theSuspension); err != nil || !found ||
@@ -189,7 +322,7 @@ func TestADiscardRemovesEachGenerationBeforeItsVolume(t *testing.T) {
 	}
 
 	if got := h.disk.calledSuspensions(); !strings.Contains(strings.Join(got, ","),
-		"discard "+theSuspension+",unsnapshot-volume "+theCheckout+" "+theSuspension) {
+		"discard "+theSuspension+" "+h.p.owner+",unsnapshot-volume "+theCheckout+" "+h.p.owner+" "+theSuspension) {
 		t.Errorf("the store was asked %q", got)
 	}
 
@@ -199,6 +332,35 @@ func TestADiscardRemovesEachGenerationBeforeItsVolume(t *testing.T) {
 
 	if _, err := os.Stat(filepath.Dir(dir)); !os.IsNotExist(err) {
 		t.Errorf("the workspace's empty generations directory is still there: %v", err)
+	}
+
+	// ONE OF TWO GENERATIONS DISCARDED KEEPS THE OTHER'S FILES, and their workspace's directory.
+	kept, err := h.p.prepareGenerationDir(theWorkspaceID, "aaaabbbbccccddddaaaabbbbccccdddd")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	gone, err := h.p.prepareGenerationDir(theWorkspaceID, theSuspension)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, d := range []string{kept, gone} {
+		if err := os.WriteFile(filepath.Join(d, generationStateFile), []byte("sealed"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := h.p.DiscardWorkspace(t.Context(), theWorkspaceID, theCheckout, []string{theSuspension}); err != nil {
+		t.Fatalf("DiscardWorkspace of one of two generations: %v", err)
+	}
+
+	if _, err := os.Stat(filepath.Join(kept, generationStateFile)); err != nil {
+		t.Errorf("the generation not discarded lost its files: %v", err)
+	}
+
+	if _, err := os.Stat(gone); !os.IsNotExist(err) {
+		t.Errorf("the generation discarded kept its files: %v", err)
 	}
 
 	if got := h.disk.calledVolumes(); len(got) == 0 || got[len(got)-1] != "discard "+theCheckout+" "+h.p.owner {
@@ -257,5 +419,23 @@ func TestAWokenGenerationKeepsItsRecordAndClaimAlone(t *testing.T) {
 
 	if err := h.p.removeSealedFiles(theWorkspaceID, theSuspension); err != nil {
 		t.Errorf("removeSealedFiles asked again = %v", err)
+	}
+}
+
+// THE STORE'S NAMES ARE SPELLED HERE AS THE STORE SPELLS THEM (ceph.SuspendedPrefix and its
+// volume's suspend- snapshot), which a provider may not import: a test on each side pins the
+// same literals, so a rename on one side fails it.
+func TestGenerationNamesAreTheStoresSpelling(t *testing.T) {
+	t.Parallel()
+
+	if suspendedPrefix != "suspended-" || volumeSuspendPrefix != "suspend-" {
+		t.Errorf("the store's names spelled %q and %q", suspendedPrefix, volumeSuspendPrefix)
+	}
+
+	names := generationNames(theLease, theWorkspaceID, theSuspension)
+	if names.suspended != "suspended-"+theSuspension ||
+		names.volumeSnap != workspaceVolumePrefix+theWorkspaceID+"@suspend-"+theSuspension ||
+		names.rootSnap != "billet-"+theLease+"@"+theSuspension {
+		t.Errorf("a generation's names = %+v", names)
 	}
 }
