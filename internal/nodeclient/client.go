@@ -141,11 +141,6 @@ type Client struct {
 	guestImages        []string
 	guestImagesCarried bool
 	imagesReported     bool
-	// imagesSaid is the list this process last said at nodeapi.VersionGuestImages or
-	// above, and imagesSaidKnown that it said one and has not registered below that wire
-	// since; under regMu (#1544).
-	imagesSaid      []string
-	imagesSaidKnown bool
 	// logIndexID is the index the last accepted registration named, empty where the
 	// control plane holds none or its wire carries none.
 	logIndexID string
@@ -912,19 +907,12 @@ func (c *Client) registerWith(ctx context.Context, at int, reg Registration, sen
 	if c.guestImagesCarried {
 		c.guestImages = slices.Clone(res.GuestImages)
 	}
-	// A SILENT REGISTRATION AFTER ONE THAT SAID THE SAME LIST IS NO NEWS (#1544): a node its
-	// plane forgot registers before it knows the wire again, and the ledger keeps what this
-	// same process said (alloc.keepsGuestImages), so the node says it again only if it
-	// holds more, or registered below the wire meanwhile.
-	switch {
-	case res.Version < nodeapi.VersionGuestImages:
-		c.imagesSaid, c.imagesSaidKnown = nil, false
-	case sendsImages && reg.ImagesKnown:
-		c.imagesSaid, c.imagesSaidKnown = slices.Clone(reg.Images), true
-	}
-	c.imagesReported = sendsImages && reg.ImagesKnown ||
-		res.Version >= nodeapi.VersionGuestImages && c.imagesSaidKnown && reg.ImagesKnown &&
-			slices.Equal(c.imagesSaid, reg.Images)
+	// ONLY WHAT THIS REGISTRATION CARRIED, at the wire that records it: a silent one is
+	// never counted as said, whatever this process said before, since the ledger it lands
+	// in may hold less (a restored ledger, a promoted standby). A node its plane forgot so
+	// says its images once more, and the ledger keeps the same process's record meanwhile
+	// (alloc.keepsGuestImages), so it is placed throughout.
+	c.imagesReported = res.Version >= nodeapi.VersionGuestImages && sendsImages && reg.ImagesKnown
 	c.logIndexID = ""
 	if res.Version >= nodeapi.VersionJobLogs {
 		c.logIndexID = res.LogIndexID
@@ -959,8 +947,8 @@ func (c *Client) ImageAcceptance() ([]string, bool) {
 // guest images (#1544): only where that controller is the one this node last registered
 // with and their registration settled at nodeapi.VersionGuestImages. Another controller,
 // failed over to, may be older, and its strict decoder would refuse the node; a first
-// registration knows no wire at all. Either answer asks again, and the next registration
-// says them.
+// registration knows no wire at all. An answer at the wire asks again, and the next
+// registration says them.
 func (c *Client) carriesImagesTo(at int, reg Registration) bool {
 	return reg.ImagesKnown && int(c.current.Load()) == at && c.wire.Load() >= nodeapi.VersionGuestImages
 }

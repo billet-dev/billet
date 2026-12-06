@@ -175,7 +175,7 @@ func TestThePoolReadsWhatAJoinedHostSaidOfItsImages(t *testing.T) {
 
 	idle, err := a.PoolIdleHosts(ctx)
 	if err != nil || len(idle) != 1 || idle[0].Wire != 0 || idle[0].ImagesKnown || idle[0].Images != nil ||
-		idle[0].Serving {
+		idle[0].Live || idle[0].Drained {
 		t.Fatalf("a host whose node has not registered: %+v, %v; want no wire and nothing said", idle, err)
 	}
 
@@ -200,7 +200,7 @@ func TestThePoolReadsWhatAJoinedHostSaidOfItsImages(t *testing.T) {
 	}
 
 	idle, err = a.PoolIdleHosts(ctx)
-	if err != nil || len(idle) != 1 || idle[0].Wire != GuestImagesWireVersion || !idle[0].ImagesKnown || !idle[0].Serving ||
+	if err != nil || len(idle) != 1 || idle[0].Wire != GuestImagesWireVersion || !idle[0].ImagesKnown || !idle[0].Live || idle[0].Drained ||
 		!slices.Equal(idle[0].Images, []string{"browser-base", "ubuntu-2404-x64"}) {
 		t.Fatalf("a host whose node said what it holds: %+v, %v; want wire %d, known, both images sorted",
 			idle, err, GuestImagesWireVersion)

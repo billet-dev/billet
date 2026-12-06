@@ -196,7 +196,7 @@ func (r *imagesRig) afterPolls(t *testing.T, n int32) {
 // (#1544): its first registration, which does not know its plane's wire, says nothing; the
 // answer asks about the image its plane's tier names; the node says at once that it holds
 // none, then, once its import ends, that it holds it; asks its store no more after; and,
-// forgotten by its plane, says it again though it gained nothing.
+// forgotten by its plane, registers silently and then says it again though it gained nothing.
 func TestAFirecrackerNodeSaysWhichGuestImagesItCanBoot(t *testing.T) {
 	t.Parallel()
 
@@ -270,25 +270,25 @@ func TestAFirecrackerNodeSaysWhichGuestImagesItCanBoot(t *testing.T) {
 		t.Fatalf("the node read its store %d more times holding everything it was asked about", got-readsAfter)
 	}
 
-	// FORGOTTEN, IT REGISTERS AGAIN BEFORE IT KNOWS ITS PLANE'S WIRE, saying nothing, and that
-	// is all: the ledger keeps what this same process said (alloc.keepsGuestImages), so it
-	// neither reads its store nor registers again for what it gained nothing of.
+	// FORGOTTEN, IT REGISTERS AGAIN BEFORE IT KNOWS ITS PLANE'S WIRE, saying nothing, and then
+	// says what it holds once more, though it gained nothing: the ledger it lands in may hold
+	// less than it said (a restored ledger, a promoted standby), and keeps the same process's
+	// record meanwhile (alloc.keepsGuestImages).
 	r.plane.ForgetForTest("n1")
 
-	waitUntil(t, "a registration after the plane forgot the node", func() bool { return len(r.registered()) > after })
-	forgotten, readsForgotten := len(r.registered()), reads.Load()
+	waitUntil(t, "a registration after the plane forgot the node saying it holds the image", func() bool {
+		regs := r.registered()
+		if len(regs) <= after || regs[after].known {
+			return false
+		}
+		for _, s := range regs[after+1:] {
+			if s.known && slices.Equal(s.images, []string{"ubuntu-2404-x64"}) {
+				return true
+			}
+		}
 
-	r.afterPolls(t, 3)
-
-	if got := len(r.registered()); got != forgotten {
-		t.Fatalf("a node its plane forgot registered %d more times holding nothing more", got-forgotten)
-	}
-	if got := reads.Load(); got > readsForgotten+1 {
-		t.Fatalf("a node its plane forgot read its store %d more times holding nothing more", got-readsForgotten)
-	}
-	if last := r.registered()[forgotten-1]; last.known {
-		t.Fatalf("the registration after the plane forgot the node said %+v; it does not know the wire yet", last)
-	}
+		return false
+	})
 }
 
 // A NODE'S FIRST REGISTRATION NEVER CARRIES ITS IMAGES, WHATEVER IT HOLDS (#1544): an older
@@ -469,7 +469,7 @@ func TestANodeOfAnOlderPlaneNeverSendsItsImages(t *testing.T) {
 		t.Fatalf("an older plane was sent the images and refused them %d times", got)
 	}
 	for _, s := range r.registered() {
-		if strings.Contains(s.raw, `"images_known"`) {
+		if strings.Contains(s.raw, `"images_known"`) || strings.Contains(s.raw, `"images"`) {
 			t.Fatalf("a registration with an older plane carried the images: %s", s.raw)
 		}
 	}

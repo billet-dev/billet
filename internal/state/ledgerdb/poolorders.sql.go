@@ -354,8 +354,8 @@ SELECT p.order_id, p.node_name, p.arch,
        CAST(COALESCE((SELECT n.guest_images FROM nodes n WHERE n.name = p.node_name), '') AS TEXT) AS guest_images,
        CAST(COALESCE((SELECT n.guest_images_known FROM nodes n WHERE n.name = p.node_name), 0) AS BIGINT) AS guest_images_known,
        CAST(COALESCE((SELECT n.wire_version FROM nodes n WHERE n.name = p.node_name), 0) AS BIGINT) AS wire_version,
-       CAST(CASE WHEN EXISTS (SELECT 1 FROM nodes n WHERE n.name = p.node_name AND n.live = 1 AND n.drained = 0)
-                 THEN 1 ELSE 0 END AS BIGINT) AS serving
+       CAST(COALESCE((SELECT n.live FROM nodes n WHERE n.name = p.node_name), 0) AS BIGINT) AS live,
+       CAST(COALESCE((SELECT n.drained FROM nodes n WHERE n.name = p.node_name), 0) AS BIGINT) AS drained
   FROM pool_orders p
  WHERE p.state = 'placed' AND p.release_requested_at = '' AND p.node_name != '' AND p.join_hold = ''
    AND NOT EXISTS (SELECT 1 FROM leases l
@@ -374,7 +374,8 @@ type ListPoolIdleHostsRow struct {
 	GuestImages      string
 	GuestImagesKnown int64
 	WireVersion      int64
-	Serving          int64
+	Live             int64
+	Drained          int64
 }
 
 // The joined pool hosts that hold nothing, with when each last held something: the end of
@@ -384,7 +385,7 @@ type ListPoolIdleHostsRow struct {
 // aimed at a host has committed its room; and a workspace compute still charged there holds
 // it as surely (migration 86). With the guest images its node's newest registration said it
 // can boot, whether it said, and the wire it said it at (#1544): a node not registered yet
-// has none of the three; and whether its node serves, live and not drained.
+// has none of the three; and whether its node is live and whether drained.
 func (q *Queries) ListPoolIdleHosts(ctx context.Context) ([]ListPoolIdleHostsRow, error) {
 	rows, err := q.db.QueryContext(ctx, listPoolIdleHosts)
 	if err != nil {
@@ -403,7 +404,8 @@ func (q *Queries) ListPoolIdleHosts(ctx context.Context) ([]ListPoolIdleHostsRow
 			&i.GuestImages,
 			&i.GuestImagesKnown,
 			&i.WireVersion,
-			&i.Serving,
+			&i.Live,
+			&i.Drained,
 		); err != nil {
 			return nil, err
 		}

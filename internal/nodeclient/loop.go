@@ -1681,12 +1681,16 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 	var gained, imagesGained, imagesReading atomic.Bool
 	var imagesAt atomic.Int64
 	var imagesReads sync.WaitGroup
-	// gainAt is when a gain was found (UnixNano), zero while none waits, set where it is
-	// found, which may be the destroys' line; and answered whether this process's last
+	// gainAt is when a gain was found, nil while none waits, set where it is found, which
+	// may be the destroys' line (gainFound); and answered whether this process's last
 	// request to its plane was answered: its registration, then each poll. A gain is
 	// registered only while it is.
-	var gainAt atomic.Int64
+	var gainAt atomic.Pointer[time.Time]
 	answered := true
+	gainFound := func() {
+		now := time.Now()
+		gainAt.CompareAndSwap(nil, &now)
+	}
 	imagesCtx, endImages := context.WithCancel(ctx)
 	defer func() {
 		endImages()
@@ -1729,7 +1733,7 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 		// draining, which takes no work.
 		if !draining && opts.WorkspacesNow != nil && opts.workspaces.awaiting() &&
 			opts.workspaces.gain(opts.WorkspacesNow(ctx)) {
-			gainAt.CompareAndSwap(0, time.Now().UnixNano())
+			gainFound()
 			gained.Store(true)
 		}
 	}
@@ -1797,7 +1801,7 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 								"places it none of the work they boot until it can say", "error", err)
 						}
 					case opts.images.gain(read) || !reported:
-						gainAt.CompareAndSwap(0, time.Now().UnixNano())
+						gainFound()
 						imagesGained.Store(true)
 					}
 				}()
@@ -1811,30 +1815,28 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 		// at an empty poll: a running control plane tends and sweeps every node every thirty
 		// seconds, inside a poll's fifty, so a node may never see one. AND AFTER GainWait
 		// WHATEVER IS IN FLIGHT: a node kept busy may never be idle, so it polls for no more
-		// work, and registers once what it holds ends, which serve's return waits for.
+		// work, and registers once what it holds ends.
 		// IDLE IS NO LAUNCH IN FLIGHT AND NO DESTROY HELD: a tend or a sweep in the destroys'
 		// line is maintenance the plane sends every thirty seconds, which would keep a node
-		// from ever being idle, and serve's return waits for it in moments. A node not idle
-		// joins what it holds here, its relay channel still up, before it returns.
+		// from ever being idle, and is joined in moments. Whatever is in flight is joined here,
+		// the relay channel still up, and what it failed with is the answer, not the gain.
 		if gained.Load() || imagesGained.Load() {
-			gainAt.CompareAndSwap(0, time.Now().UnixNano())
+			gainFound()
 
 			idle := len(launches.inFlight()) == 0 && len(destroys.held()) == 0
-			if answered && (idle || time.Since(time.Unix(0, gainAt.Load())) >= opts.GainWait) {
+			if answered && (idle || time.Since(*gainAt.Load()) >= opts.GainWait) {
 				held, _ := opts.images.get()
 				log.Info("this node can do more than it registered; registering again once what it holds "+
 					"ends", "workspaces", opts.workspaces.get(), "images", held, "idle", idle)
 
-				if !idle {
-					launches.wait()
-					destroys.wait()
+				launches.wait()
+				destroys.wait()
 
-					if err := launches.failed(); err != nil {
-						return err
-					}
-					if err := destroys.failed(); err != nil {
-						return err
-					}
+				if err := launches.failed(); err != nil {
+					return err
+				}
+				if err := destroys.failed(); err != nil {
+					return err
 				}
 
 				return errCapabilityGained

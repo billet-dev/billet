@@ -3015,8 +3015,8 @@ func (a *Allocator) RegisterNode(ctx context.Context, reg NodeRegistration) (int
 		// that did not say is recorded unknown, which a node at the wire is placed none of
 		// the work they boot for, and one below it as before. But not a process that said
 		// before and registers again without saying: its plane forgot it, and it registers
-		// before it knows its plane's wire, so it says nothing until its next poll. What one
-		// process says only grows, so its silence is no news.
+		// before it knows its plane's wire, so it says nothing until its registration after
+		// that. What one process says only grows, so its silence is no news.
 		images, imagesKnown := recordedGuestImages(reg)
 		if keepsGuestImages(reg, existed, existing.Incarnation, existing.GuestImagesKnown == 1) {
 			images, imagesKnown = nil, true
