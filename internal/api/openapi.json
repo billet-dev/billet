@@ -1567,6 +1567,24 @@
         ],
         "type": "object"
       },
+      "apiwire.PreviewURL": {
+        "additionalProperties": false,
+        "description": "PreviewURL is one preview port's URL.",
+        "properties": {
+          "port": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "port",
+          "url"
+        ],
+        "type": "object"
+      },
       "apiwire.RunList": {
         "additionalProperties": false,
         "description": "RunList is one schedule's runs, newest first.",
@@ -2173,6 +2191,13 @@
             "description": "Owner is the owner's GitHub login when the workspace was created.",
             "type": "string"
           },
+          "previews": {
+            "description": "Previews is each of its preview ports' URL as a browser opens it (ADR-040): the ports its recorded network names that server.workspaces.network still allows, the ones the edge serves, on the edge's previews domain; none where the edge serves no previews or its network does not read. A URL is where its preview would be, not that it answers: a workspace that is not running serves none.",
+            "items": {
+              "$ref": "#/components/schemas/apiwire.PreviewURL"
+            },
+            "type": "array"
+          },
           "recovery": {
             "description": "Recovery says why a workspace needs recovery, which only an operator gives it.",
             "type": "string"
@@ -2256,6 +2281,7 @@
           "name",
           "organisation",
           "owner",
+          "previews",
           "recovery",
           "ref",
           "removal_guarded",

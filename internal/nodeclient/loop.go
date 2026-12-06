@@ -299,6 +299,11 @@ type LoopOptions struct {
 	// to wait for custody: a test's proof of where the node is. Set only by
 	// SetInLineHookForTest.
 	inLine func(nodeapi.CommandKind)
+	// turns is told when the node's own sweep is queued in the destroys' line ("node sweep
+	// queued"), and as a turn queued there begins to wait for the starts in flight ("node
+	// sweep waits" for the node's own, "plane's " and the command's kind and " waits" for
+	// the plane's). Set only by SetTurnsHookForTest.
+	turns func(string)
 	// waitsBehind is told of each launch, by request, as it begins to wait for a
 	// destroy of its request this node holds. Set only by SetWaitsBehindHookForTest.
 	waitsBehind func(request int64)
@@ -1610,6 +1615,25 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 	// re-registration never runs beside a launch begun under the last one. The
 	// wait comes before the cancel: the other order would cancel what it waits for.
 	launches := newLaunchSet(opts.LaunchConcurrency)
+	// A BROWSER SESSION'S START RUNS BESIDE THE LOOP TOO (#1132), in a set of its own bounded
+	// as launches are, so neither waits for a slot the other holds: a start holds its command
+	// through the restore, the uniqueness barrier and the engine's start, 7 to 26 seconds on the
+	// reference node, and on the loop one node started one session at a time. starting names the
+	// computes with a start in flight, so a start asked again of one still starting runs in line,
+	// behind it, never beside it.
+	starts := newLaunchSet(opts.LaunchConcurrency)
+	starting := map[string]bool{}
+
+	var startingMu sync.Mutex
+	// turnGate keeps a maintenance turn (the node's sweep and tend, the plane's CommandTend and
+	// CommandSweep) from ever running beside a session's start (#1132): no restore has ever run
+	// beside the sweep's keeping of workspaces, its sweep of profiles and its reconciliation of
+	// every guest's egress. A start holds it shared while it runs, and a turn takes it whole only
+	// as its own turn runs, so NEITHER WAITS ON THE LOOP OR ON A TEARDOWN in the destroys' line
+	// ahead: a turn waits for the starts running when it asks (one start's time, 7 to 26
+	// seconds, at most), and the destroys' line behind it with it; a start taken meanwhile holds
+	// its slot and waits for those and the turn's own run.
+	var turnGate sync.RWMutex
 	// DESTROYS RUN BESIDE THE LOOP where launches may overlap (destroyQueue), and on
 	// it where the provider runs one command at a time, as a node always did.
 	destroys := newDestroyQueue(opts.Hurry)
@@ -1633,6 +1657,7 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 
 	defer func() {
 		launches.wait()
+		starts.wait()
 		destroys.wait()
 		stopSaying()
 		endLaunches()
@@ -1705,6 +1730,9 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 	}
 
 	maintain := func() {
+		turnGate.Lock()
+		defer turnGate.Unlock()
+
 		custody.Lock()
 		err := compute.Sweep(ctx)
 		custody.Unlock()
@@ -1743,6 +1771,10 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 			return err
 		}
 
+		if err := starts.failed(); err != nil {
+			return err
+		}
+
 		if err := destroys.failed(); err != nil {
 			return err
 		}
@@ -1762,8 +1794,20 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 		// any that come after, so a node always tearing down still sweeps. Only this
 		// goroutine queues destroys, so none starts beside a sweep run here.
 		if opts.SweepEvery > 0 && time.Now().After(sweepAt) {
-			if destroys.busy() {
-				destroys.turn(maintain)
+			// NOR BESIDE A SESSION'S START (#1132), which turnGate holds it from: with a start in
+			// flight it takes a turn in the destroys' line too, so the loop never waits for one.
+			if destroys.busy() || starts.busy() {
+				destroys.turn(func() {
+					if opts.turns != nil {
+						opts.turns("node sweep waits")
+					}
+
+					maintain()
+				})
+
+				if opts.turns != nil {
+					opts.turns("node sweep queued")
+				}
 			} else {
 				maintain()
 			}
@@ -1900,7 +1944,7 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 			// already gone.
 			// AND NOT BESIDE A DESTROY, for the same reason as the sweep: the next idle
 			// poll after it tends.
-			if compute.Holding() && !destroys.busy() {
+			if compute.Holding() && !destroys.busy() && !starts.busy() {
 				if err := tend(); err != nil && ctx.Err() == nil {
 					log.Error("could not advance custody after the command poll; leases for "+
 						"compute that may already be gone will keep being renewed until this succeeds",
@@ -2000,6 +2044,46 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 			}
 		}
 
+		// A BROWSER SESSION'S START THE SAME (#1132), where launches may overlap and the node is
+		// not draining; ANY OTHER COMMAND OF ITS COMPUTE, a destroy, a save or a start asked again,
+		// waits for it, a start asked again in line and every other command there as always.
+		if cmd.Kind == nodeapi.CommandBrowserLaunch && opts.LaunchConcurrency > 1 && !draining &&
+			cmd.Workspace != nil && cmd.Workspace.Compute != "" {
+			slug := cmd.Workspace.Compute
+
+			startingMu.Lock()
+			again := starting[slug]
+			starting[slug] = true
+			startingMu.Unlock()
+
+			if !again {
+				start := func() error {
+					// NEVER BESIDE A MAINTENANCE TURN AS IT RUNS (turnGate): one queued in the
+					// destroys' line holds nothing up until its turn comes. HELD FOR THE START
+					// ALONE, and its compute no longer starting, before its report: a report
+					// slow to reach the plane holds no sweep and no later start of it back.
+					turnGate.RLock()
+					res := executePolled(ctx, launchCtx, &executing, compute, cmd, draining, c.reqTimeout,
+						c.WireVersion())
+					turnGate.RUnlock()
+
+					startingMu.Lock()
+					delete(starting, slug)
+					startingMu.Unlock()
+
+					return reportOutcome(ctx, launchCtx, c, compute, log, &custody, cmd, res)
+				}
+
+				if starts.start(ctx, start) {
+					continue
+				}
+
+				startingMu.Lock()
+				delete(starting, slug)
+				startingMu.Unlock()
+			}
+		}
+
 		// A DESTROY RUNS BESIDE THE LOOP where launches may overlap, behind the
 		// launches in flight now and every destroy before it (destroyQueue), so a
 		// teardown that waits on a guest never keeps the next launch from being
@@ -2024,6 +2108,14 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 		// overlap the other. Released before the report, which may take it.
 		if (cmd.Kind == nodeapi.CommandTend || cmd.Kind == nodeapi.CommandSweep) && destroysBeside && !draining {
 			destroys.after(launches.inFlight(), func() error {
+				// NEVER BESIDE A SESSION'S START (turnGate), taken before custody, as the node's own
+				// turn takes them.
+				if opts.turns != nil {
+					opts.turns("plane's " + string(cmd.Kind) + " waits")
+				}
+
+				turnGate.Lock()
+
 				if opts.inLine != nil {
 					opts.inLine(cmd.Kind)
 				}
@@ -2033,11 +2125,13 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 				// does not start, as nothing queued does.
 				if destroys.stopped() {
 					custody.Unlock()
+					turnGate.Unlock()
 
 					return nil
 				}
 				res := executePolled(ctx, launchCtx, &executing, compute, cmd, draining, c.reqTimeout, c.WireVersion())
 				custody.Unlock()
+				turnGate.Unlock()
 
 				return reportOutcome(ctx, launchCtx, c, compute, log, &custody, cmd, res)
 			})
@@ -2053,6 +2147,7 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 			opts.inLine(cmd.Kind)
 		}
 		launches.wait()
+		starts.wait()
 		destroys.wait()
 
 		// A SAVE'S BOUND RUNS FROM WHEN THIS PROCESS TOOK IT, not from when it runs: what it
@@ -2060,6 +2155,9 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 		// plane sends once the bound has passed is not held behind a save still running.
 		cmd = saveLeft(cmd, time.Since(taken))
 		if err := launches.failed(); err != nil {
+			return err
+		}
+		if err := starts.failed(); err != nil {
 			return err
 		}
 		if err := destroys.failed(); err != nil {
