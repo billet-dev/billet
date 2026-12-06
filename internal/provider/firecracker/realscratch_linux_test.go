@@ -5,6 +5,7 @@ package firecracker
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -209,6 +210,23 @@ func TestARealScratchIsMountedInsideAnotherNamespace(t *testing.T) {
 		}
 
 		time.Sleep(50 * time.Millisecond)
+	}
+
+	// A TARGET THAT IS A LINK IS REFUSED, and nothing is mounted where it points.
+	elsewhere := t.TempDir()
+	link := filepath.Join(t.TempDir(), "link")
+
+	if err := os.Symlink(elsewhere, link); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := mountInVMM(other.Process.Pid, p.scratchDevice(s), link, 65534, 65534); !errors.Is(err, unix.ELOOP) {
+		t.Errorf("mountInVMM at a link = %v, want ELOOP", err)
+	}
+
+	if theirs, err := os.ReadFile(fmt.Sprintf("/proc/%d/mountinfo", other.Process.Pid)); err != nil ||
+		strings.Contains(string(theirs), " "+elsewhere+" ") || strings.Contains(string(theirs), " "+link+" ") {
+		t.Errorf("a mount at a link reached its namespace (%v)", err)
 	}
 
 	target := t.TempDir()

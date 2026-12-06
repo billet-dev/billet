@@ -373,6 +373,11 @@ func (p *Provider) capture514(ctx context.Context, suspensions WorkspaceSuspensi
 	// UNCANCELLED, as pauseHeld asks it: a pause whose answer was lost may still land, after an
 	// undo that read the VMM running.
 	if err := api.patch(context.WithoutCancel(ctx), "/vm", map[string]string{"state": statePaused}); err != nil {
+		// ONLY A REFUSAL SAYS THE PAUSE WAS NOT DONE; any other failure may land after the undo.
+		if !errors.Is(err, errVMMRefused) {
+			err = fmt.Errorf("%w: %w", errPauseMayLand, err)
+		}
+
 		return abort(fmt.Errorf("pause the VMM: %w", err))
 	}
 
@@ -522,8 +527,14 @@ func (p *Provider) suspendedBefore(generation, lease string) (provider.Generatio
 	var holders []string
 
 	for _, e := range entries {
-		if _, err := os.Lstat(filepath.Join(p.generationsDir, e.Name(), generation)); err == nil {
+		_, err := os.Lstat(filepath.Join(p.generationsDir, e.Name(), generation))
+
+		switch {
+		case err == nil:
 			holders = append(holders, e.Name())
+		case !errors.Is(err, os.ErrNotExist):
+			return provider.GenerationEvidence{}, fmt.Errorf("firecracker: %s has no jail, and whether workspace %s "+
+				"holds generation %s could not be told: %w", provider.InstanceName(lease), e.Name(), generation, err)
 		}
 	}
 
@@ -645,8 +656,9 @@ func (p *Provider) sealFile(ctx context.Context, root int, dir, from, name, fiel
 		return "", fmt.Errorf("read the captured %s: %w", from, err)
 	}
 
-	if before.Mode&unix.S_IFMT != unix.S_IFREG || !p.jailWrote(before, res) || before.Size > limit {
-		return "", fmt.Errorf("the captured %s is not a file of at most %d bytes its VMM wrote", from, limit)
+	if before.Mode&unix.S_IFMT != unix.S_IFREG || !p.jailWrote(before, res) || before.Size > limit ||
+		before.Size == 0 {
+		return "", fmt.Errorf("the captured %s is not a file of 1 to %d bytes its VMM wrote", from, limit)
 	}
 
 	tmp := filepath.Join(dir, "."+name+".partial")
@@ -785,11 +797,14 @@ func (p *Provider) abortSuspend(ctx context.Context, suspensions WorkspaceSuspen
 
 	// THE GUEST RUNS AGAIN BEFORE IT IS ASKED TO LET GO: a paused one answers nothing. Resumed only
 	// once it answers paused, as this jail's, and proved running after.
-	if err := p.resumeProved(ctx, j, p.apiAs(j.socket(), res.UID)); err != nil {
-		undo = append(undo, err)
+	// LET GO OF ONCE ITS VMM RUNS, whatever its storage answered: a guest kept frozen for a store's
+	// trouble serves no undo. Nothing is answered aborted until everything is.
+	resumeErr := p.resumeProved(ctx, j, p.apiAs(j.socket(), res.UID))
+	if resumeErr != nil {
+		undo = append(undo, resumeErr)
 	}
 
-	if len(undo) == 0 {
+	if resumeErr == nil {
 		report, err := p.askBarrier(ctx, j, res, func(stream io.ReadWriter) (guestcheckout.Report, error) {
 			return guestcheckout.Unsuspend(stream, generation, time.Now())
 		}, guestcheckout.WakeBound)
@@ -810,6 +825,18 @@ func (p *Provider) abortSuspend(ctx context.Context, suspensions WorkspaceSuspen
 
 		return fmt.Errorf("firecracker: %s's suspension %s failed (%w), and its undo could not be proved: %w", j.id,
 			generation, cause, errors.Join(undo...))
+	}
+
+	// A PAUSE WHOSE ANSWER WAS LOST MAY LAND AFTER THIS UNDO: the suspension stays recorded, its
+	// intent, so the next ask undoes it again and resumes a pause that landed.
+	if errors.Is(cause, errPauseMayLand) {
+		if err := p.writeResources(j, res); err != nil {
+			return fmt.Errorf("firecracker: %s's suspension %s was undone, and what was undone is not recorded: %w",
+				j.id, generation, errors.Join(cause, err))
+		}
+
+		return fmt.Errorf("firecracker: %s's suspension %s was undone, and its pause may yet land, so it is undone "+
+			"again by the next ask: %w", j.id, generation, cause)
 	}
 
 	res.Suspend = nil
@@ -917,9 +944,14 @@ func (p *Provider) generationUnused(workspace, generation string) error {
 	case err != nil:
 		return fmt.Errorf("firecracker: whether generation %s was written before could not be told: %w", generation,
 			err)
-	case len(entries) > 0:
-		return fmt.Errorf("firecracker: %w: generation %s was written before, and a generation is written once",
-			provider.ErrSuspendAborted, generation)
+	}
+
+	// A SEAL'S TEMPORARY IS NO WRITE: a seal that died leaves one, which the next seal replaces.
+	for _, e := range entries {
+		if e.Name() != "."+generationStateFile+".partial" && e.Name() != "."+generationMemoryFile+".partial" {
+			return fmt.Errorf("firecracker: %w: generation %s was written before, and a generation is written once",
+				provider.ErrSuspendAborted, generation)
+		}
 	}
 
 	return nil
@@ -932,6 +964,9 @@ func recordedAt(j jail, name string) bool {
 
 	return !errors.Is(err, os.ErrNotExist)
 }
+
+// errPauseMayLand is a pause whose answer was lost, which may land after the undo that follows.
+var errPauseMayLand = errors.New("the pause's answer was lost, and it may yet land")
 
 // errRecordInPlace is a generation's record found in place, which no undo touches.
 func errRecordInPlace(complete bool) error {
