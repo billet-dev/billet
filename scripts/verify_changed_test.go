@@ -508,13 +508,19 @@ func TestVerifyChecksTheChangedPackagesAndNothingElse(t *testing.T) {
 
 		for name, change := range map[string]func(t *testing.T, dir string){
 			"an edit": func(t *testing.T, dir string) {
+				t.Helper()
 				hookWrite(t, dir, "internal/ops/fam/fam.go", "package fam\n\nfunc Fam() int { return 2 }\n")
 			},
-			"a removal": func(t *testing.T, dir string) { hookGit(t, dir, "rm", "-q", "internal/ops/fam/gone.go") },
+			"a removal": func(t *testing.T, dir string) {
+				t.Helper()
+				hookGit(t, dir, "rm", "-q", "internal/ops/fam/gone.go")
+			},
 			"a family removed": func(t *testing.T, dir string) {
+				t.Helper()
 				hookGit(t, dir, "rm", "-q", "-r", "internal/ops/fam")
 			},
 			"the command line": func(t *testing.T, dir string) {
+				t.Helper()
 				hookWrite(t, dir, "internal/cli/cli.go", "package cli\n\nfunc Run() int { return 2 }\n")
 			},
 		} {
