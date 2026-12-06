@@ -50,6 +50,17 @@ type HomeOwner struct {
 // pushes its home again, and the guest is one workspace's, of one owner. Its
 // directories are made again either way, which is idempotent.
 func MountHome(home agentauth.GuestHome, target string, owner HomeOwner) error {
+	return mountHome(home, target, owner, true)
+}
+
+// MountNewHome is MountHome where no home is mounted at target: a home found there already
+// is refused as ErrMounted, its directories never made, since nothing proved it this one.
+func MountNewHome(home agentauth.GuestHome, target string, owner HomeOwner) error {
+	return mountHome(home, target, owner, false)
+}
+
+// mountHome is MountHome, and with existing false MountNewHome.
+func mountHome(home agentauth.GuestHome, target string, owner HomeOwner, existing bool) error {
 	if err := home.Validate(); err != nil {
 		return err
 	}
@@ -63,13 +74,14 @@ func MountHome(home agentauth.GuestHome, target string, owner HomeOwner) error {
 	case agentauth.HomeKindCephFS:
 		// THE HOME'S ROOT IS THE AGENT ACCOUNT'S, as its subvolume was made 0700, so the
 		// account reaches its directories in it.
-		if err := Mount(*home.Ceph, target, owner.UID, owner.GID); err != nil && !errors.Is(err, ErrMounted) {
+		if err := Mount(*home.Ceph, target, owner.UID, owner.GID); err != nil &&
+			(!existing || !errors.Is(err, ErrMounted)) {
 			return err
 		}
 
 		// A CEPHFS HOME KEEPS THE OWNERSHIP ITS CLIENT GIVES, so each directory is the
 		// agent account's.
-		return makeAgentDirs(target, cephType, nil, owner, true)
+		return makeAgentDirs(target, cephType, nil, home.Ceph, owner, true)
 	case agentauth.HomeKindNFS:
 		// ITS SERVER IS ITS GATEWAY, which the node fills when it pushes the home: one
 		// without is a home no guest could reach.
@@ -77,13 +89,13 @@ func MountHome(home agentauth.GuestHome, target string, owner HomeOwner) error {
 			return errors.New("agentguest: an nfs home names no server")
 		}
 
-		if err := MountNFS(*home.NFS, target); err != nil && !errors.Is(err, ErrMounted) {
+		if err := MountNFS(*home.NFS, target); err != nil && (!existing || !errors.Is(err, ErrMounted)) {
 			return err
 		}
 
 		// AN NFS HOME'S STORE FORCES ITS ACCESS POINT'S UID on everything, so nothing is
 		// given away: each directory is held to 0700 alone.
-		return makeAgentDirs(target, nfsType, home.NFS, owner, false)
+		return makeAgentDirs(target, nfsType, home.NFS, nil, owner, false)
 	default:
 		return errors.New("agentguest: a home of a kind this guest does not mount")
 	}

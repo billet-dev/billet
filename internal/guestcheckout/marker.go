@@ -136,12 +136,13 @@ func SettleOf(path string, now time.Time) (bool, bool, error) {
 	return true, endedBefore(raw), nil
 }
 
-// endedBefore is whether a marker's bytes say its settle ended the agent: there, and not
-// idle.
+// endedBefore is whether the bytes of a marker that is there say its settle ended the agent:
+// anything but idle, A MARKER THAT SAYS NOTHING being one that could not be read whole, whose
+// start is owed.
 func endedBefore(raw []byte) bool {
 	fields := strings.Fields(string(raw))
 
-	return len(fields) > 0 && (len(fields) < 2 || fields[1] != settledIdle)
+	return len(fields) < 2 || fields[1] != settledIdle
 }
 
 // settledIdle follows the deadline in a marker whose settle found no agent running: the
@@ -160,9 +161,39 @@ func markOwedLocked(path string, until time.Time) error {
 		}
 	}
 
-	//nolint:gosec // G306: root's, read by root's start
-	if err := os.WriteFile(path, []byte(deadline+" "+settledOwed+"\n"), 0o644); err != nil {
+	if err := writeMarker(path, deadline+" "+settledOwed+"\n"); err != nil {
 		return fmt.Errorf("guestcheckout: mark the coding agent's start owed: %w", err)
+	}
+
+	return nil
+}
+
+// writeMarker replaces the settle's marker at path whole: written beside it, synced and
+// renamed over it, so a marker is never read half written, nor empty after a crash. Root's,
+// readable by root's start.
+func writeMarker(path, content string) error {
+	staged, err := os.CreateTemp(filepath.Dir(path), ".agent-settled-*")
+	if err != nil {
+		return err
+	}
+
+	name := staged.Name()
+
+	_, werr := staged.WriteString(content)
+	serr := staged.Sync()
+	merr := staged.Chmod(0o644)
+	cerr := staged.Close()
+
+	if err := errors.Join(werr, serr, merr, cerr); err != nil {
+		_ = os.Remove(name)
+
+		return err
+	}
+
+	if err := os.Rename(name, path); err != nil {
+		_ = os.Remove(name)
+
+		return err
 	}
 
 	return nil

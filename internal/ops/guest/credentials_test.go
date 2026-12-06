@@ -49,7 +49,9 @@ func TestTheHomeHandlerRefusesWhatTheRulesRefuse(t *testing.T) {
 
 	var logged bytes.Buffer
 
-	handle := mountHome(agentguest.HomeOwner{UID: 1001, GID: 1001}, slog.New(slog.NewTextHandler(&logged, nil)))
+	f := newReceiverFixture(t)
+	handle := mountHome(t.Context(), agentguest.HomeOwner{UID: 1001, GID: 1001}, f.held, f.journal, f.lock, f.k.kernel(),
+		slog.New(slog.NewTextHandler(&logged, nil)))
 
 	for name, doc := range map[string]string{
 		"not json":      "{",
@@ -66,6 +68,10 @@ func TestTheHomeHandlerRefusesWhatTheRulesRefuse(t *testing.T) {
 	if strings.Contains(logged.String(), "SECRET-NOT-A-KEY") {
 		t.Errorf("the refusal logged the document: %s", logged.String())
 	}
+
+	if acts := f.k.acts(); acts != "" {
+		t.Errorf("a document the rules refuse asked the kernel %s", acts)
+	}
 }
 
 // THE RECEIVER MOUNTS A HOME IT IS HANDED (#513): its handlers carry the home's as well
@@ -74,7 +80,7 @@ func TestTheHomeHandlerRefusesWhatTheRulesRefuse(t *testing.T) {
 func TestTheReceiverHandsAHomeToItsMount(t *testing.T) {
 	t.Parallel()
 
-	h := receiverHandlers(&guestsecrets.Store{UID: 1001, GID: 1001}, slog.New(slog.DiscardHandler))
+	h := receiverHandlers(t.Context(), &guestsecrets.Store{UID: 1001, GID: 1001}, slog.New(slog.DiscardHandler))
 	if h.Set == nil || h.Home == nil {
 		t.Fatalf("the receiver's handlers are %+v, want a set's and a home's", h)
 	}

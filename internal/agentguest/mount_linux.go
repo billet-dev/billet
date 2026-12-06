@@ -482,7 +482,45 @@ func unmountPinned(parent int, name string, want []uint64, fstype string) error 
 // A COOPERATIVE DRAIN, NOT A REVOCATION: guest root holds the home's key and can
 // mount it again, or make a namespace after the scan. It refuses what a guest's
 // own software leaves behind (a bind, a sandbox's copy) and what it cannot read.
-func Unmount(target string) error {
+func Unmount(target string) error { return unmountHeldTo(target, nil) }
+
+// UnmountMount is Unmount held to the mount the home was found to be (#514): a home at the
+// target whose mount is not want is never unmounted, and none at the target is done only
+// once no home of either kind is left anywhere. want of zero is a home that was not mounted,
+// so any home at the target refuses.
+func UnmountMount(target string, want uint64) error { return unmountHeldTo(target, &want) }
+
+// HomeMountID is the kernel's id of the home's mount at target, and ErrNoHome where no home
+// of either kind is mounted there.
+func HomeMountID(target string) (uint64, error) {
+	parent, name, err := pinParent(target)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = unix.Close(parent) }()
+
+	fd, err := unix.Openat(parent, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if errors.Is(err, unix.ENOENT) {
+		return 0, fmt.Errorf("%w: %s", ErrNoHome, target)
+	} else if err != nil {
+		return 0, fmt.Errorf("agentguest: open %s: %w", target, err)
+	}
+	defer func() { _ = unix.Close(fd) }()
+
+	kind, err := homeKindOf(fd)
+	if err != nil {
+		return 0, err
+	}
+
+	if kind == "" {
+		return 0, fmt.Errorf("%w: %s", ErrNoHome, target)
+	}
+
+	return mountID(fd)
+}
+
+// unmountHeldTo is Unmount, and with want UnmountMount.
+func unmountHeldTo(target string, want *uint64) error {
 	parent, name, err := pinParent(target)
 	if err != nil {
 		return err
@@ -490,7 +528,10 @@ func Unmount(target string) error {
 	defer func() { _ = unix.Close(parent) }()
 
 	fd, err := unix.Openat(parent, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-	if err != nil {
+	if errors.Is(err, unix.ENOENT) {
+		// NO TARGET IS NO HOME AT IT, and done only once none is left anywhere.
+		return noHomeLeft(procRoot, target)
+	} else if err != nil {
 		return fmt.Errorf("agentguest: open %s: %w", target, err)
 	}
 
@@ -526,6 +567,14 @@ func Unmount(target string) error {
 		_ = unix.Close(fd)
 
 		return err
+	}
+
+	// ONLY THE MOUNT THE HOME WAS FOUND TO BE: another exposed or mounted at the target since
+	// is not this unmount's to take away.
+	if want != nil && id != *want {
+		_ = unix.Close(fd)
+
+		return fmt.Errorf("agentguest: %s holds another mount than the home that was found there", target)
 	}
 
 	if err := unix.Syncfs(fd); err != nil {
@@ -573,6 +622,11 @@ func nothingAt(parent int, name string) error {
 
 	return nil
 }
+
+// NoHomeLeft is nil when the kernel lists no mount of a home's type in any mount namespace,
+// every one a thread or a handle holds read (#514): what a suspension's barrier proves before
+// it answers a guest suspended once more.
+func NoHomeLeft(target string) error { return noHomeLeft(procRoot, target) }
 
 // noHomeLeft answers whether the kernel lists no mount of a home's type in any mount
 // namespace.
@@ -639,6 +693,12 @@ func mountsEverywhere(proc, fstype string) (map[uint64]string, error) {
 
 			dir := filepath.Join(proc, pid.Name(), "task", task.Name())
 
+			// EVERY THREAD'S OWN TABLE OF FILES: one made with a private descriptor table can hold
+			// the last handle to a namespace its process's leader never opened.
+			if err := handledNamespaces(filepath.Join(dir, "fd"), held, gone); err != nil {
+				return nil, err
+			}
+
 			var st unix.Stat_t
 			if err := unix.Stat(filepath.Join(dir, "ns", "mnt"), &st); err != nil {
 				if gone(err) {
@@ -692,10 +752,6 @@ func mountsEverywhere(proc, fstype string) (map[uint64]string, error) {
 			for id, dev := range ids {
 				all[id] = dev
 			}
-		}
-
-		if err := handledNamespaces(filepath.Join(proc, pid.Name(), "fd"), held, gone); err != nil {
-			return nil, err
 		}
 	}
 
@@ -879,7 +935,9 @@ func parseMountIDs(raw []byte, fstype string) (map[uint64]string, error) {
 // anything of the owner's replaced with a link since is refused rather than followed,
 // so nothing billet does as root lands outside the home. One already there is kept,
 // held to 0700 and its owner.
-func makeAgentDirs(target, fstype string, nfs *agentauth.NFSHome, owner HomeOwner, chown bool) error {
+func makeAgentDirs(target, fstype string, nfs *agentauth.NFSHome, ceph *agentauth.Home, owner HomeOwner,
+	chown bool,
+) error {
 	parent, name, err := pinParent(target)
 	if err != nil {
 		return err
@@ -914,6 +972,13 @@ func makeAgentDirs(target, fstype string, nfs *agentauth.NFSHome, owner HomeOwne
 	// mount that was made a moment ago may have been replaced at the same path since.
 	if nfs != nil {
 		if err := nfsHomeMatches(m, *nfs, target); err != nil {
+			return err
+		}
+	}
+
+	// AND A CEPHFS HOME, by its whole mount line.
+	if ceph != nil {
+		if err := cephHomeMatches(m, *ceph, target); err != nil {
 			return err
 		}
 	}
