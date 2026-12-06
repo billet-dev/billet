@@ -1912,7 +1912,7 @@
             "type": "string"
           },
           "permission_note": {
-            "description": "PermissionNote is said beside a schedule saved in the default permission mode, which no schedule is saved in any more: its runs start in auto.",
+            "description": "PermissionNote is said beside a schedule saved in the default permission mode, which no schedule is saved in any more: its runs are refused (mode_unsaved) until its owner saves it in another.",
             "type": "string"
           },
           "prompt": {

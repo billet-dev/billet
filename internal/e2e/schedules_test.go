@@ -175,18 +175,18 @@ func TestAScheduledRunOpensAWorkspaceAskedItsPrompt(t *testing.T) {
 		t.Fatalf("firing the default-mode schedule: %v", err)
 	}
 
-	var refused schedule.Run
+	var unsaved schedule.Run
 
 	waitUntil(t, "the default-mode run to end", func() bool {
 		got, err := o.alloc.ScheduleRun(t.Context(), third.ID)
-		refused = got
+		unsaved = got
 
 		return err == nil && got.State == schedule.RunEnded
 	})
 
-	if refused.Reason != schedule.ReasonModeUnsaved || refused.WorkspaceID != "" {
+	if unsaved.Reason != schedule.ReasonModeUnsaved || unsaved.WorkspaceID != "" {
 		t.Errorf("the default-mode run ended %s/%s on %q, want refused mode_unsaved with no workspace",
-			refused.Outcome, refused.Reason, refused.WorkspaceID)
+			unsaved.Outcome, unsaved.Reason, unsaved.WorkspaceID)
 	}
 }
 
