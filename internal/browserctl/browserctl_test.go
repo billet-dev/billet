@@ -1864,3 +1864,47 @@ func TestAStepNotCountedAsksNoStart(t *testing.T) {
 		t.Errorf("a counted step asked %d starts, want one", n)
 	}
 }
+
+// A STEP NOT COUNTED ASKS NO START AGAIN EITHER (#1132): a session starting on a compute recorded
+// running is asked its start again only by a step counted against its host's bound.
+func TestAStepNotCountedAsksNoStartAgain(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+
+	s, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	// THE COMPUTE RECORDED RUNNING AND THE SESSION NOT.
+	cmp, err := h.a.WorkspaceCompute(t.Context(), s.ComputeID)
+	if err != nil {
+		t.Fatalf("WorkspaceCompute: %v", err)
+	}
+
+	next, err := h.a.MarkComputeLaunching(t.Context(), cmp.ID, cmp.Epoch, holder)
+	if err == nil {
+		_, err = h.a.MarkComputeRunning(t.Context(), cmp.ID, next)
+	}
+
+	if err != nil {
+		t.Fatalf("mark the compute running: %v", err)
+	}
+
+	if err := h.c.freshStep(t.Context(), s.ID, s.ComputeID, false); err != nil {
+		t.Fatalf("a step: %v", err)
+	}
+
+	if n := h.wire.count(nodeapi.CommandBrowserLaunch); n != 0 {
+		t.Errorf("a step not counted against its host asked its start again %d times, want none", n)
+	}
+
+	if err := h.c.freshStep(t.Context(), s.ID, s.ComputeID, true); err != nil {
+		t.Fatalf("a step: %v", err)
+	}
+
+	if n := h.wire.count(nodeapi.CommandBrowserLaunch); n != 1 {
+		t.Errorf("a counted step asked its start again %d times, want once", n)
+	}
+}

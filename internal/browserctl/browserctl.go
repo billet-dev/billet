@@ -675,9 +675,10 @@ func (c *Controller) startSessionWorker(ctx context.Context, node, session, comp
 				delete(c.startingOn, node)
 			}
 
-			// A SLOT FREED ON A HOST THAT TURNED A SESSION AWAY is taken at once, not at the next
-			// tick; AT MOST ONCE A SECOND, since a start that ends at once (its host gone) would
-			// otherwise have the controller pass as fast as its ledger answers.
+			// A SLOT FREED ON A HOST THAT TURNED A SESSION AWAY is taken at once, AT MOST ONCE A
+			// SECOND A HOST AND kickFloor APART ACROSS HOSTS, since starts that end at once (their
+			// hosts gone) would otherwise have the controller pass as fast as its ledger answers; a
+			// kick refused for either waits for the next tick, which passes every host.
 			if c.heldBack[node] && c.now().Sub(c.kicked[node]) >= time.Second &&
 				c.now().Sub(c.lastKick) >= kickFloor {
 				delete(c.heldBack, node)
