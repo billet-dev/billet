@@ -33,7 +33,14 @@
 //     from a production node's (BILLET_TEST_JAIL_UID_MIN, 960000 by default, 64 of them);
 //   - a teardown that ends every process in its namespace, or jailed under its chroot base
 //     (the jailer's --chroot-base-dir, or a VMM's --id naming a jail there), each through a
-//     pidfd judged again, before it removes what it made, by name, and only what it made.
+//     pidfd judged again, before it removes what it made, by name, and only what it made;
+//   - and, for what an inner run its binary's timeout ended left mapped (#1451), a record
+//     of every rbd call the sandbox made, written by its rbd before the call runs: the
+//     arguments NUL-separated, the rbd's own pid and start time, and its status. The
+//     teardown ends a recorded rbd still running through a pidfd, its start time judged
+//     again, and unmaps by its spec, never by a device number, each image a recorded call
+//     made and a recorded call mapped; a snapshot's map, an image the runs did not make
+//     and a call not read whole are reported and left.
 //
 // The host must forward the uplink's traffic (its forward hook accepts it), as a node's host
 // role makes it; Docker's default FORWARD policy of DROP leaves a sandbox with no internet, and
