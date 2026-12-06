@@ -47,6 +47,10 @@ type fakeWire struct {
 	wire int
 	// held is the hosts whose commands wait until their channel closes.
 	held map[string]chan struct{}
+	// launched, when set, is told each browser launch's compute as it arrives, which then waits
+	// for letGo to close: a node starting several beside each other.
+	launched chan string
+	letGo    chan struct{}
 }
 
 func (w *fakeWire) WorkspaceTargetOf(name string) (nodeplane.WorkspaceTarget, bool) {
@@ -70,8 +74,22 @@ func (w *fakeWire) WorkspaceCommand(ctx context.Context, node string, kind nodea
 	body nodeapi.WorkspaceCommand, fence nodeplane.WorkspaceDispatch,
 ) (nodeapi.CommandResult, string, error) {
 	w.mu.Lock()
-	held := w.held[node]
+	held, launched, letGo := w.held[node], w.launched, w.letGo
 	w.mu.Unlock()
+
+	if launched != nil && kind == nodeapi.CommandBrowserLaunch {
+		select {
+		case launched <- body.Compute:
+		case <-ctx.Done():
+			return nodeapi.CommandResult{}, "", ctx.Err()
+		}
+
+		select {
+		case <-letGo:
+		case <-ctx.Done():
+			return nodeapi.CommandResult{}, "", ctx.Err()
+		}
+	}
 
 	// A HELD HOST ANSWERS NOTHING until it is let go, as a host whose loop is busy.
 	if held != nil {
@@ -1307,6 +1325,590 @@ func TestASessionAtASiteNoLongerOfferedIsReleasedBeforeItsStart(t *testing.T) {
 	if got := h.session(t, running.ID); got.Request == browser.RequestRelease || got.State != browser.StateRunning {
 		t.Errorf("the session running at a site no longer offered reads %s, %s, want it running on", got.State,
 			got.Request)
+	}
+}
+
+// A HOST'S STARTING SESSIONS ARE ASKED OF IT AT ONCE (#1132): a node starts several beside each
+// other, and one worker asking them in turn would hold each start behind the last one's answer.
+// Each here is asked again, its compute already handed to its node.
+func TestAHostsStartingSessionsAreAskedAtOnce(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.wire.mu.Lock()
+	h.wire.launched, h.wire.letGo = make(chan string, 2), make(chan struct{})
+	h.wire.mu.Unlock()
+
+	letGo := sync.OnceFunc(func() { close(h.wire.letGo) })
+	t.Cleanup(letGo)
+
+	for range 2 {
+		s, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID})
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+
+		// ITS COMPUTE ALREADY HANDED TO ITS NODE, as a start asked again after a lost answer is.
+		cmp, err := h.a.WorkspaceCompute(t.Context(), s.ComputeID)
+		if err == nil {
+			_, err = h.a.MarkComputeLaunching(t.Context(), cmp.ID, cmp.Epoch, holder)
+		}
+
+		if err != nil {
+			t.Fatalf("mark the session's compute launching: %v", err)
+		}
+	}
+
+	if err := h.c.Pass(t.Context()); err != nil {
+		t.Fatalf("a pass: %v", err)
+	}
+
+	asked := map[string]bool{}
+
+	for len(asked) < 2 {
+		select {
+		case compute := <-h.wire.launched:
+			asked[compute] = true
+		case <-time.After(10 * time.Second):
+			t.Fatalf("one host was asked %d of its two starts before either was answered", len(asked))
+		}
+	}
+
+	letGo()
+
+	if err := h.c.Wait(); err != nil {
+		t.Fatalf("the workers met: %v", err)
+	}
+}
+
+// A HOST IS ASKED NO MORE STARTS AT ONCE THAN IT RUNS (#1132): past StartsPerHost the rest wait
+// for a later pass, so a burst never queues on a host's loop what it would run in turn, holding
+// up every command behind it.
+func TestAHostIsAskedNoMoreStartsAtOnceThanItRuns(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.c.startsPerHost = 1
+	h.wire.mu.Lock()
+	h.wire.launched, h.wire.letGo = make(chan string, 2), make(chan struct{})
+	h.wire.mu.Unlock()
+
+	letGo := sync.OnceFunc(func() { close(h.wire.letGo) })
+	t.Cleanup(letGo)
+
+	for range 2 {
+		if _, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID}); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+	}
+
+	if err := h.c.Pass(t.Context()); err != nil {
+		t.Fatalf("a pass: %v", err)
+	}
+
+	var first string
+
+	select {
+	case first = <-h.wire.launched:
+	case <-time.After(time.Minute):
+		t.Fatal("the first start was never asked")
+	}
+
+	// A SECOND PASS while the first start is out asks the host nothing more: Pass decides whom it
+	// gives a worker before it returns.
+	if err := h.c.Pass(t.Context()); err != nil {
+		t.Fatalf("a pass: %v", err)
+	}
+
+	h.c.mu.Lock()
+	onHost, carried := h.c.startingOn[host], len(h.c.busySessions)
+	h.c.mu.Unlock()
+
+	if onHost != 1 || carried != 1 {
+		t.Fatalf("with one start out on a host held to one, %d starts are counted on it and %d sessions carried, "+
+			"want one of each", onHost, carried)
+	}
+
+	letGo()
+
+	if err := h.c.Wait(); err != nil {
+		t.Fatalf("the workers met: %v", err)
+	}
+
+	h.pass(t)
+
+	select {
+	case second := <-h.wire.launched:
+		if second == first {
+			t.Fatalf("the later pass asked %s again, want the other session's start", second)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the session left for a later pass was never asked")
+	}
+}
+
+// A WORKER ENDING KICKS THE CONTROLLER ONLY FOR A HOST THAT TURNED A SESSION AWAY, AT MOST ONCE A
+// SECOND (#1132): a start that ends at once would otherwise have it pass without pause.
+func TestAStartsEndKicksOnlyForAHostThatHeldOneBack(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.c.startsPerHost = 1
+
+	// AN APPLICATION WITH ROOM for every session this test starts.
+	app, err := h.a.CreateApplication(t.Context(), alloc.NewApplication{Name: "roomy",
+		Owner:    alloc.ApplicationOwner{ID: 4243, Login: "acme", Type: "Organization"},
+		Quotas:   application.Quotas{Contexts: 1, ConcurrentSessions: 10, SessionsPerMinute: 60},
+		Ceilings: application.Quotas{Contexts: 10, ConcurrentSessions: 10, SessionsPerMinute: 60},
+		By:       "operator ops"})
+	if err != nil {
+		t.Fatalf("CreateApplication: %v", err)
+	}
+
+	kicked := func() bool {
+		select {
+		case <-h.c.kick:
+			return true
+		default:
+			return false
+		}
+	}
+
+	if _, err := h.c.Start(t.Context(), StartRequest{ApplicationID: app.ID}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	kicked() // the start's own kick
+
+	h.pass(t)
+
+	if kicked() {
+		t.Error("a start's end kicked the controller with nothing held back")
+	}
+
+	// TWO STARTING, ONE HELD BACK while the other's start is held at its node.
+	h.wire.mu.Lock()
+	h.wire.launched, h.wire.letGo = make(chan string, 2), make(chan struct{})
+	h.wire.mu.Unlock()
+
+	letGo := sync.OnceFunc(func() { close(h.wire.letGo) })
+	t.Cleanup(letGo)
+
+	for range 2 {
+		if _, err := h.c.Start(t.Context(), StartRequest{ApplicationID: app.ID}); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+	}
+
+	kicked()
+
+	if err := h.c.Pass(t.Context()); err != nil {
+		t.Fatalf("a pass: %v", err)
+	}
+
+	select {
+	case <-h.wire.launched:
+	case <-time.After(time.Minute):
+		t.Fatal("the first start was never asked")
+	}
+
+	h.c.mu.Lock()
+	held := h.c.heldBack[host]
+	h.c.mu.Unlock()
+
+	if !held {
+		t.Fatal("a host at its bound did not hold the second start back")
+	}
+
+	letGo()
+
+	if err := h.c.Wait(); err != nil {
+		t.Fatalf("the workers met: %v", err)
+	}
+
+	if !kicked() {
+		t.Error("a start's end did not kick the controller for the session its host held back")
+	}
+
+	// A SECOND WITHIN THE SAME SECOND (the harness's clock does not move) is left to the tick:
+	// another start held back behind the one let go, and its end sends nothing.
+	h.wire.mu.Lock()
+	h.wire.launched, h.wire.letGo = make(chan string, 2), make(chan struct{})
+	h.wire.mu.Unlock()
+
+	letGoAgain := sync.OnceFunc(func() { close(h.wire.letGo) })
+	t.Cleanup(letGoAgain)
+
+	if _, err := h.c.Start(t.Context(), StartRequest{ApplicationID: app.ID}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	kicked()
+
+	if err := h.c.Pass(t.Context()); err != nil {
+		t.Fatalf("a pass: %v", err)
+	}
+
+	select {
+	case <-h.wire.launched:
+	case <-time.After(time.Minute):
+		t.Fatal("the held session's start was never asked")
+	}
+
+	h.c.mu.Lock()
+	held = h.c.heldBack[host]
+	h.c.mu.Unlock()
+
+	if !held {
+		t.Fatal("a host at its bound did not hold the newest start back")
+	}
+
+	letGoAgain()
+
+	if err := h.c.Wait(); err != nil {
+		t.Fatalf("the workers met: %v", err)
+	}
+
+	if kicked() {
+		t.Error("the controller was kicked twice within a second")
+	}
+}
+
+// A HOST THAT HELD A START BACK IN AN EARLIER PASS AND HOLDS NONE NOW sends no kick when a start
+// ends there (#1132): each pass finds again which hosts hold one back.
+func TestAHostThatHeldNoneBackThisPassIsNotKickedFor(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.c.startsPerHost = 1
+
+	h.c.mu.Lock()
+	h.c.heldBack[host] = true
+	h.c.mu.Unlock()
+
+	if _, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	select {
+	case <-h.c.kick: // the start's own kick
+	default:
+	}
+
+	h.pass(t)
+
+	select {
+	case <-h.c.kick:
+		t.Error("a start's end kicked the controller for a host that held nothing back in this pass")
+	default:
+	}
+}
+
+// heldOnWire has the harness's wire hold every start until the function it answers is called,
+// telling launched of each as it is asked.
+func heldOnWire(t *testing.T, h *harness) (launched <-chan string, letGo func()) {
+	t.Helper()
+
+	ch := make(chan string, 4)
+
+	h.wire.mu.Lock()
+	h.wire.launched, h.wire.letGo = ch, make(chan struct{})
+	release := h.wire.letGo
+	h.wire.mu.Unlock()
+
+	letGo = sync.OnceFunc(func() { close(release) })
+	t.Cleanup(letGo)
+
+	return ch, letGo
+}
+
+// A START ASKED AGAIN OF A COMPUTE RECORDED RUNNING COUNTS AGAINST ITS HOST'S BOUND (#1132): it
+// takes one of its node's start slots as a first start does, and a node asked one more than
+// it runs holds its whole loop until a slot frees.
+func TestAStartAskedAgainCountsAgainstItsHostsBound(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.c.startsPerHost = 1
+
+	var sessions []browser.Session
+
+	for range 2 {
+		s, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID})
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+
+		sessions = append(sessions, s)
+	}
+
+	// THE SECOND'S COMPUTE RECORDED RUNNING AND ITS SESSION NOT: its step asks its start again.
+	cmp, err := h.a.WorkspaceCompute(t.Context(), sessions[1].ComputeID)
+	if err != nil {
+		t.Fatalf("WorkspaceCompute: %v", err)
+	}
+
+	next, err := h.a.MarkComputeLaunching(t.Context(), cmp.ID, cmp.Epoch, holder)
+	if err == nil {
+		_, err = h.a.MarkComputeRunning(t.Context(), cmp.ID, next)
+	}
+
+	if err != nil {
+		t.Fatalf("mark the compute running: %v", err)
+	}
+
+	launched, letGo := heldOnWire(t, h)
+
+	if err := h.c.Pass(t.Context()); err != nil {
+		t.Fatalf("a pass: %v", err)
+	}
+
+	select {
+	case <-launched:
+	case <-time.After(time.Minute):
+		t.Fatal("no start was asked")
+	}
+
+	h.c.mu.Lock()
+	onHost, held := h.c.startingOn[host], h.c.heldBack[host]
+	h.c.mu.Unlock()
+
+	if onHost != 1 || !held {
+		t.Errorf("with a first start and one asked again on a host held to one, %d are counted on it and one "+
+			"held back %t, want one counted and the other held back", onHost, held)
+	}
+
+	letGo()
+
+	if err := h.c.Wait(); err != nil {
+		t.Fatalf("the workers met: %v", err)
+	}
+}
+
+// A START DUE FOR RELEASE IS NOT HELD BACK BEHIND ITS HOST'S STARTS (#1132): its start_timeout
+// passed while its host held every slot, it is released by its host's worker, its compute never
+// delivered, without waiting for a slot.
+func TestAHeldBackStartPastItsTimeoutIsReleased(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.c.startsPerHost = 1
+
+	launched, letGo := heldOnWire(t, h)
+
+	var sessions []browser.Session
+
+	for range 2 {
+		s, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID})
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+
+		sessions = append(sessions, s)
+	}
+
+	if err := h.c.Pass(t.Context()); err != nil {
+		t.Fatalf("a pass: %v", err)
+	}
+
+	var first string
+
+	select {
+	case first = <-launched:
+	case <-time.After(time.Minute):
+		t.Fatal("no start was asked")
+	}
+
+	h.advance(config.DefaultBrowserStartTimeout + time.Second)
+
+	if err := h.c.Pass(t.Context()); err != nil {
+		t.Fatalf("a pass: %v", err)
+	}
+
+	// THE HELD-BACK SESSION'S RELEASE IS ASKED while its host's one slot is still taken.
+	held := sessions[0]
+	if held.ComputeID == first {
+		held = sessions[1]
+	}
+
+	deadline := time.Now().Add(time.Minute)
+
+	for h.session(t, held.ID).Request != browser.RequestRelease {
+		if time.Now().After(deadline) {
+			t.Fatalf("a held-back session past its start_timeout reads %+v, want its release asked while its "+
+				"host's slot is taken", h.session(t, held.ID))
+		}
+
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	if got := h.session(t, held.ID).Reason; got != browser.ReleaseFailedStart {
+		t.Errorf("its release is for %q, want %q", got, browser.ReleaseFailedStart)
+	}
+
+	letGo()
+
+	if err := h.c.Wait(); err != nil {
+		t.Fatalf("the workers met: %v", err)
+	}
+}
+
+// ONE HOST'S KICK NEVER SPACES ANOTHER'S (#1132): a host whose starts end at once (its node gone)
+// kicks at most once a second, and a healthy host's freed slot is taken at once all the same.
+func TestAnotherHostsKickDoesNotHoldBackThisHostsKick(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.c.startsPerHost = 1
+
+	_, letGo := heldOnWire(t, h)
+
+	for range 2 {
+		if _, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID}); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+	}
+
+	if err := h.c.Pass(t.Context()); err != nil {
+		t.Fatalf("a pass: %v", err)
+	}
+
+	// ANOTHER HOST KICKED THIS SECOND (the harness's clock does not move).
+	h.c.mu.Lock()
+	h.c.kicked["another-host"] = h.clock()
+	h.c.mu.Unlock()
+
+	select {
+	case <-h.c.kick:
+	default:
+	}
+
+	letGo()
+
+	if err := h.c.Wait(); err != nil {
+		t.Fatalf("the workers met: %v", err)
+	}
+
+	select {
+	case <-h.c.kick:
+	default:
+		t.Error("a freed slot on a host holding a start back sent no kick because another host had kicked")
+	}
+}
+
+// KICKS FOR FREED SLOTS ARE HELD APART ACROSS HOSTS (#1132): many hosts whose starts end at once
+// (an outage) never have the controller pass as fast as its ledger answers.
+func TestKicksAreHeldApartAcrossHosts(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.c.startsPerHost = 1
+
+	_, letGo := heldOnWire(t, h)
+
+	for range 2 {
+		if _, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID}); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+	}
+
+	if err := h.c.Pass(t.Context()); err != nil {
+		t.Fatalf("a pass: %v", err)
+	}
+
+	// ANOTHER HOST'S KICK THIS MOMENT (the harness's clock does not move).
+	h.c.mu.Lock()
+	h.c.lastKick = h.clock()
+	h.c.mu.Unlock()
+
+	select {
+	case <-h.c.kick:
+	default:
+	}
+
+	letGo()
+
+	if err := h.c.Wait(); err != nil {
+		t.Fatalf("the workers met: %v", err)
+	}
+
+	select {
+	case <-h.c.kick:
+		t.Error("a freed slot kicked the controller within the floor of another host's kick")
+	default:
+	}
+}
+
+// A STEP NOT COUNTED AGAINST ITS HOST'S BOUND ASKS NO START (#1132): a session a pass found due
+// whose release the ledger then did not record is left to a later pass, which counts its start.
+func TestAStepNotCountedAsksNoStart(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+
+	s, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	if err := h.c.freshStep(t.Context(), s.ID, s.ComputeID, false); err != nil {
+		t.Fatalf("a step: %v", err)
+	}
+
+	if n := h.wire.count(nodeapi.CommandBrowserLaunch); n != 0 {
+		t.Errorf("a step not counted against its host asked %d starts, want none", n)
+	}
+
+	if err := h.c.freshStep(t.Context(), s.ID, s.ComputeID, true); err != nil {
+		t.Fatalf("a step: %v", err)
+	}
+
+	if n := h.wire.count(nodeapi.CommandBrowserLaunch); n != 1 {
+		t.Errorf("a counted step asked %d starts, want one", n)
+	}
+}
+
+// A STEP NOT COUNTED ASKS NO START AGAIN EITHER (#1132): a session starting on a compute recorded
+// running is asked its start again only by a step counted against its host's bound.
+func TestAStepNotCountedAsksNoStartAgain(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+
+	s, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	// THE COMPUTE RECORDED RUNNING AND THE SESSION NOT.
+	cmp, err := h.a.WorkspaceCompute(t.Context(), s.ComputeID)
+	if err != nil {
+		t.Fatalf("WorkspaceCompute: %v", err)
+	}
+
+	next, err := h.a.MarkComputeLaunching(t.Context(), cmp.ID, cmp.Epoch, holder)
+	if err == nil {
+		_, err = h.a.MarkComputeRunning(t.Context(), cmp.ID, next)
+	}
+
+	if err != nil {
+		t.Fatalf("mark the compute running: %v", err)
+	}
+
+	if err := h.c.freshStep(t.Context(), s.ID, s.ComputeID, false); err != nil {
+		t.Fatalf("a step: %v", err)
+	}
+
+	if n := h.wire.count(nodeapi.CommandBrowserLaunch); n != 0 {
+		t.Errorf("a step not counted against its host asked its start again %d times, want none", n)
+	}
+
+	if err := h.c.freshStep(t.Context(), s.ID, s.ComputeID, true); err != nil {
+		t.Fatalf("a step: %v", err)
+	}
+
+	if n := h.wire.count(nodeapi.CommandBrowserLaunch); n != 1 {
+		t.Errorf("a counted step asked its start again %d times, want once", n)
 	}
 }
 

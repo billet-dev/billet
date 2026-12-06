@@ -12,6 +12,7 @@
 .goreleaser.yaml	scripts
 actions/stickydisk/cleanup.js	scripts
 ansible_collections/junioryono/billet/examples/pool-host-prelude/prelude.sh	scripts
+ansible_collections/junioryono/billet/examples/pool-host-prelude/prelude.sh	internal/app
 ansible_collections/junioryono/billet/playbooks/release_guard.yml	actions
 ansible_collections/junioryono/billet/roles/development_host/files/verify-repository-key.sh	scripts
 ansible_collections/junioryono/billet/roles/development_host/tasks/packages-linux.yml	scripts
@@ -42,6 +43,7 @@ ansible_collections/junioryono/billet/tests/fixtures/guard-prepare/dry-run-guard
 ansible_collections/junioryono/billet/tests/fixtures/guard-status/	internal/ops/host
 ansible_collections/junioryono/billet/tests/fixtures/guard-status/malformed-record.json	internal/ops/host
 ansible_collections/junioryono/billet/tests/gate-binaries.sh	scripts
+ansible_collections/junioryono/billet/tests/node-prepare-check.sh	scripts
 billet.example.yaml	internal/config
 deploy/	internal/ops/host
 deploy/billet.yaml	internal/config
@@ -54,10 +56,12 @@ docs/_static/examples/jobs-site/	internal/ops/fleetops
 docs/_templates/footer.html	scripts/mknotices
 docs/deploying/many-deployments.md	internal/e2e
 docs/operating/compatibility.md	scripts
+docs/operating/edge.md	internal/edge
 docs/operating/sealing.md	internal/sealing
 docs/reference/cli.md	cmd/billet
 docs/reference/records/bare-metal-hosts.md	internal/config
 docs/reference/usage-export.md	internal/ops/fleetops
+internal/api/openapi.json	internal/edge
 internal/guestagent/testdata/diag/	internal/node
 internal/guestagent/testdata/junit/	internal/node
 internal/guestagent/testdata/proc/	internal/node

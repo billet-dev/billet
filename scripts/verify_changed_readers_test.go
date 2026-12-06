@@ -157,10 +157,11 @@ func TestVerifyTestsWhatReadsAChangedFile(t *testing.T) {
 		}
 	})
 
-	// A PACKAGE THAT DOES NOT BUILD HERE IS CI'S, however it was selected: lxe and
-	// dxe each sit beside a changed file they embed, lxe with linux files alone and
-	// dxe with darwin files alone, so on either host one is checked and the other
-	// left to CI, and --select-for says which.
+	// A PACKAGE THAT DOES NOT BUILD HERE IS TESTED BY CI, however it was selected, and
+	// vetted here for the platform it builds on (#1456): lxe and dxe each sit beside a
+	// changed file they embed, lxe with linux files alone and dxe with darwin files
+	// alone, so on either host one is tested and the other vetted for its own
+	// platform, and --select-for says which is tested.
 	for _, pkg := range []struct{ name, goos string }{{"lxe", "linux"}, {"dxe", "darwin"}} {
 		t.Run("a package built only for "+pkg.goos, func(t *testing.T) {
 			t.Parallel()
@@ -182,10 +183,12 @@ func TestVerifyTestsWhatReadsAChangedFile(t *testing.T) {
 				return
 			}
 
-			wantVerify(t, out, code, 0, pkg.name+" does not build on this host", "CI tests it, not this check")
+			arch := map[string]string{"darwin": "arm64", "linux": "amd64"}[pkg.goos]
+			wantVerify(t, out, code, 0, pkg.name+" does not build on this host", "CI tests it",
+				"$ env GOOS="+pkg.goos+" GOARCH="+arch+" go vet ./"+pkg.name+"\n")
 			wantVerify(t, selectOut, 0, 0, "verify: ci: "+pkg.name+"/data.txt -> "+pkg.name)
 
-			if strings.Contains(out, "go vet ./"+pkg.name) || strings.Contains(out, "go test -p 2 ./"+pkg.name) ||
+			if strings.Contains(out, "$ go vet ./"+pkg.name) || strings.Contains(out, "$ go test -p 2 ./"+pkg.name) ||
 				strings.Contains(selectOut, "verify: select: "+pkg.name+"/data.txt -> "+pkg.name+" ") {
 				t.Errorf("a package that does not build here was checked or reported selected:\n%s\n%s", out, selectOut)
 			}

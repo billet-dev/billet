@@ -55,7 +55,7 @@ func TestThinPoolInitRunsNothingUntilTheDriveIsConfirmed(t *testing.T) {
 	}
 
 	if err := NodeThinPool(t.Context(), cli.Env{Stdout: &bytes.Buffer{}}, []string{"format"}); err == nil ||
-		!strings.Contains(err.Error(), "init, inspect or recorded") {
+		!strings.Contains(err.Error(), "init, inspect, recorded or abandon") {
 		t.Errorf("an unknown subcommand answered %v", err)
 	}
 }

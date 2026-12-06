@@ -29,5 +29,8 @@
   ],
   "retirement": null,
   "rollout": null,
-  "schema": 1
+  "schema": 1,
+  "sealing": {
+    "keys": []
+  }
 }
