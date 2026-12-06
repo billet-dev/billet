@@ -335,6 +335,65 @@ func (s S3) List(ctx context.Context, deployment string) ([]Archive, error) {
 	return out, nil
 }
 
+// HostPrefix is where one node host's archives live (#1574): beside its deployment's
+// own archives, under hosts/<node>/, a shape List never reads as a deployment
+// archive, so `billet local restore` is never offered one.
+func (s S3) HostPrefix(deployment, node string) string {
+	return s.Prefix(deployment) + "hosts/" + node + "/"
+}
+
+// HostArchive is one node host's uploaded archive as the bucket knows it.
+type HostArchive struct {
+	Deployment string
+	Node       string
+	Name       string
+	// Modified is when its manifest landed, which is when its upload finished.
+	Modified time.Time
+}
+
+// ListHostArchives reports the complete node host archives in the bucket: each a
+// prefix whose manifest is there. An empty deployment lists every deployment's and an
+// empty node every node's, because the host restoring is new and knows neither for
+// certain.
+func (s S3) ListHostArchives(ctx context.Context, deployment, node string) ([]HostArchive, error) {
+	prefix := s.cfg.Prefix + "/"
+
+	switch {
+	case deployment != "" && node != "":
+		prefix = s.HostPrefix(deployment, node)
+	case deployment != "":
+		prefix = s.Prefix(deployment) + "hosts/"
+	}
+
+	objects, err := s.list(ctx, prefix)
+	if err != nil {
+		return nil, err
+	}
+
+	var out []HostArchive
+
+	for _, o := range objects {
+		rest, ok := strings.CutPrefix(o.Key, s.cfg.Prefix+"/")
+		if !ok {
+			continue
+		}
+
+		parts := strings.Split(rest, "/")
+		if len(parts) != 5 || parts[0] == "" || parts[1] != "hosts" || parts[2] == "" || parts[3] == "" ||
+			parts[4] != ManifestEntry {
+			continue
+		}
+
+		if node != "" && parts[2] != node {
+			continue
+		}
+
+		out = append(out, HostArchive{Deployment: parts[0], Node: parts[2], Name: parts[3], Modified: o.Modified})
+	}
+
+	return out, nil
+}
+
 // ManifestEntry is the archive entry whose presence makes a prefix an archive.
 //
 // DECLARED HERE RATHER THAN IMPORTED so this package stays a transport that
