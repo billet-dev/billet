@@ -1500,7 +1500,10 @@ func (h *Host) verify(ctx context.Context) {
 				job = *a.recorded
 			}
 
-			if job.kind == BridgePort && !a.unknown && held.ingressOpen(a.Key, job.iface, job.kind) {
+			// AND ONE NO LONGER REFUSED AT THE IP LAYER (#1489), whose frames to the host's own addresses
+			// went through meanwhile.
+			if job.kind == BridgePort && !a.unknown &&
+				(held.ingressOpen(a.Key, job.iface, job.kind) || held.portL3Open(job.iface)) {
 				h.oweEnd(a)
 			}
 
@@ -1544,7 +1547,32 @@ func (h *Host) verify(ctx context.Context) {
 		if a.Kind == BridgePort && !a.lost && a.applied != "" {
 			h.reopenPort(ctx, a, held)
 		}
+
+		// A SERVED WORKSPACE IS NO BRIDGE PORT (#1489): its name in bridge_ports, left by a close on it as
+		// one whose removal at its adoption was refused, drops everything it sends, until this takes it out.
+		if a.Kind == Routed && !a.lost && a.applied != "" {
+			h.unrefusePort(ctx, a, held)
+		}
 	}
+}
+
+// unrefusePort takes a served workspace's name out of the routed table's bridge_ports, when that table,
+// read, holds it there. The caller holds the lifecycle lock.
+func (h *Host) unrefusePort(ctx context.Context, a *attached, held heldRules) {
+	t := held.of(routedTable)
+	if t.unread != nil || !slices.Contains(t.sets["bridge_ports"], fmt.Sprintf("%q", a.Interface)) {
+		return
+	}
+
+	script := fmt.Sprintf("delete element %s bridge_ports { \"%s\" }\n", routedTable, a.Interface)
+	if _, err := h.nft(ctx, script, "-f", "-"); err != nil && !absent(err) {
+		h.log.Error("a served workspace is still refused as a bridge port, and is asked again at the next sweep",
+			"guest", a.Key, "error", err)
+
+		return
+	}
+
+	h.log.Info("a served workspace is no longer refused as a bridge port", "guest", a.Key)
 }
 
 // reopenPort takes a served bridge port's name out of the bridge's closed_ports, when the bridge's
@@ -1912,8 +1940,10 @@ const endSuffix = ".ending"
 // oweEnd says a's job is owed its end, in memory and, durably, in the file beside its record; a
 // file that cannot be written is said, and the end is owed by this process all the same.
 func (h *Host) oweEnd(a *attached) {
+	// NOT KEPT UNTIL THIS INSTALL SAYS SO (#1489): a replacement renamed into place and not yet synced
+	// is no file kept.
 	h.mu.Lock()
-	a.ending = true
+	a.ending, a.endKept = true, false
 	h.mu.Unlock()
 
 	if _, err := h.files.Install(h.stateDir, a.Key+endSuffix, 0o600, func(io.Writer) error { return nil }); err != nil {
@@ -3322,22 +3352,33 @@ func (h *Host) removeRules(ctx context.Context, a *attached) error {
 	h.mu.Unlock()
 
 	// THE OTHER TABLE FIRST: its own table's removal frees the guest's mark, which a failure after
-	// it would free again on the next try, when another guest can hold it.
+	// it would free again on the next try, when another guest can hold it. ITS REPLY MARKS ARE THE
+	// LAST PASS'S TO FREE (#1489): the element that named one is gone once this pass is, so the last
+	// pass's read would never see it.
+	var carried []uint32
+
 	for _, t := range elsewhere {
 		other := &attached{Attachment: Attachment{Key: a.Key, Interface: t.iface, Kind: t.kind}, judged: true,
 			listed: true, rec: a.rec}
-		if err := h.removeRulesIn(ctx, other, false); err != nil {
+
+		marks, err := h.removeRulesIn(ctx, other, false, nil)
+		if err != nil {
 			return err
 		}
+
+		carried = append(carried, marks...)
 	}
 
-	return h.removeRulesIn(ctx, a, true)
+	_, err := h.removeRulesIn(ctx, a, true, carried)
+
+	return err
 }
 
 // removeRulesIn deletes a guest's rules in the table of its kind and, when shared, what the nat
-// table holds of it and its marks: the other table's pass (shared false) takes that table's objects
-// alone, so a mark is freed once, by the last pass, and only once everything else of it is gone.
-func (h *Host) removeRulesIn(ctx context.Context, a *attached, shared bool) error {
+// table holds of it and its marks, carried among them: the other table's pass (shared false) takes
+// that table's objects alone and answers the reply marks it took, so a mark is freed once, by the
+// last pass, and only once everything else of it is gone.
+func (h *Host) removeRulesIn(ctx context.Context, a *attached, shared bool, carried []uint32) ([]uint32, error) {
 	// RULES NO RECORD SAYS WERE OPEN TAKE A LIST'S OBJECTS WITH THEM, whatever their deny
 	// chain says: a flush that stopped partway can take the chain and leave the sets, which a
 	// later list under the key would add to. What is not there goes a statement at a time.
@@ -3352,7 +3393,7 @@ func (h *Host) removeRulesIn(ctx context.Context, a *attached, shared bool) erro
 	// the tables. A listing that cannot be read is could-not-tell, and removes nothing.
 	d, err := h.dispatchOf(ctx, a)
 	if err != nil {
-		return fmt.Errorf("egress: remove the rules of %s: %w", a.Key, err)
+		return nil, fmt.Errorf("egress: remove the rules of %s: %w", a.Key, err)
 	}
 
 	if !shared {
@@ -3373,22 +3414,22 @@ func (h *Host) removeRulesIn(ctx context.Context, a *attached, shared bool) erro
 		// would never come off, and every launch drawing their interface would be refused
 		// for them. What is there goes one at a time, and what is not is what was asked.
 		if !absent(err) {
-			return fmt.Errorf("egress: remove the rules of %s: %w", a.Key, err)
+			return nil, fmt.Errorf("egress: remove the rules of %s: %w", a.Key, err)
 		}
 
 		if err := h.removeEachOf(ctx, script); err != nil {
-			return fmt.Errorf("egress: remove the rules of %s: %w", a.Key, err)
+			return nil, fmt.Errorf("egress: remove the rules of %s: %w", a.Key, err)
 		}
 	}
 
 	if !shared {
-		return nil
+		return d.replies, nil
 	}
 
 	// ITS MARKS, the booked one and any the kernel dispatched to it under another number (one
 	// found with none, or a restore's), their connections and their slots with them, but for a
 	// mark another guest's element still keys, which is still that guest's (#1296).
-	for _, mark := range append([]uint32{a.mark, a.pendingMark}, d.marks()...) {
+	for _, mark := range slices.Concat([]uint32{a.mark, a.pendingMark}, d.marks(), carried) {
 		if !validMark(mark) || slices.Contains(d.othersMarks, mark) {
 			continue
 		}
@@ -3397,7 +3438,7 @@ func (h *Host) removeRulesIn(ctx context.Context, a *attached, shared bool) erro
 		h.freeMark(mark)
 	}
 
-	return nil
+	return nil, nil
 }
 
 // dispatchOf reads which elements of the namespace's keyed maps dispatch to a's chains now:
@@ -4228,6 +4269,13 @@ func (h *Host) tendLost(ctx context.Context, lost []*attached, running map[strin
 
 					continue
 				}
+
+				// ITS RECORD READ NOW NAMES WHAT IT IS (#1489): the target its end is judged on, and no
+				// longer unknown, whichever interface it was first closed on.
+				h.mu.Lock()
+				recorded := closeTarget{file.Interface, file.Kind}
+				a.recorded, a.unknown = &recorded, false
+				h.mu.Unlock()
 
 				// A CI JOB WHOSE DROP HAD GONE FROM ITS RECORDED INTERFACE is owed its end (verify writes
 				// the drop again).

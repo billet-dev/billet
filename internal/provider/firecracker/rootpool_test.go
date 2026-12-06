@@ -247,6 +247,59 @@ func TestAnOwedEndIsNotHeldBehindAPoolsRead(t *testing.T) {
 	}
 }
 
+// AN END OWED WHILE A LIST WAITS IS NAMED AT THE NEXT POLL (#1489): once a pool's read names a marked disk,
+// List takes the host's lifecycle lock, and an end owed while it waits would otherwise wait behind it.
+func TestAnOwedEndIsNotHeldBehindAList(t *testing.T) {
+	poll := poolFullPoll
+	poolFullPoll = 10 * time.Millisecond
+	t.Cleanup(func() { poolFullPoll = poll })
+
+	entered, release := make(chan struct{}), make(chan struct{})
+	t.Cleanup(func() { close(release) })
+
+	var once sync.Once
+
+	instances := []*Instance{{ID: "ia", Name: "billet-a"}, {ID: "ib", Name: "billet-b"}}
+	waiting := func(context.Context) ([]*Instance, error) {
+		once.Do(func() { close(entered) })
+		<-release
+
+		return instances, nil
+	}
+	found := func(context.Context) ([]*Instance, error) { return instances, nil }
+
+	type answer struct {
+		n   *provider.InterruptionNotice
+		err error
+	}
+
+	got := make(chan answer, 1)
+
+	go func() {
+		// OWED ONLY ONCE THE LIST HAS BEGUN, of another guest than the marked one.
+		n, err := (&Provider{disk: &markedDisk{lost: []string{"billet-b"}}, listForStops: waiting,
+			findForStops: finder(found), endingForStops: func() []string {
+				select {
+				case <-entered:
+					return []string{"billet-a"}
+				default:
+					return nil
+				}
+			}}).NextInterruption(t.Context())
+		got <- answer{n, err}
+	}()
+
+	// A FAILURE GUARD, never the condition: the list never returns until the test ends.
+	select {
+	case a := <-got:
+		if a.err != nil || a.n == nil || a.n.InstanceID != "ia" {
+			t.Fatalf("an owed end behind a waiting list was answered %+v, %v", a.n, a.err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("an owed end waited behind a list")
+	}
+}
+
 // finder is Find over what list answers, as the provider's own Find answers one name.
 func finder(list func(context.Context) ([]*Instance, error)) func(context.Context, string) (*Instance, bool, error) {
 	return func(ctx context.Context, name string) (*Instance, bool, error) {
