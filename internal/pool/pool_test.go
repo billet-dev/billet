@@ -87,6 +87,7 @@ type idleRelease struct {
 	cutoff time.Time
 	floor  int
 	reason string
+	ready  alloc.PoolReady
 }
 
 func (l *fakeLedger) PoolIdleHosts(context.Context) ([]alloc.PoolIdleHost, error) {
@@ -115,11 +116,12 @@ func (l *fakeLedger) PoolIdleHosts(context.Context) ([]alloc.PoolIdleHost, error
 // nothing itself: the allocator's own checks are its tests', and a refusal here is one a
 // test set (idleAnswer).
 func (l *fakeLedger) ReleaseIdlePoolHost(
-	_ context.Context, order string, cutoff time.Time, floor int, reason string, _ alloc.PoolReady,
+	_ context.Context, order string, cutoff time.Time, floor int, reason string, ready alloc.PoolReady,
 ) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.idleReleases = append(l.idleReleases, idleRelease{order: order, cutoff: cutoff, floor: floor, reason: reason})
+	l.idleReleases = append(l.idleReleases, idleRelease{order: order, cutoff: cutoff, floor: floor, reason: reason,
+		ready: ready})
 	if err := l.idleAnswer[order]; err != nil {
 		return err
 	}

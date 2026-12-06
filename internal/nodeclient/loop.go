@@ -1810,9 +1810,9 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 
 		// A GAIN IS REGISTERED ONCE NOTHING HANDED OUT IS IN FLIGHT (#1302, #1544): the plane
 		// answered this process's last request (its registration, then each poll), so no other
-		// has taken its name since, every
-		// command it was handed has run or runs beside the loop, and serve joins those before it
-		// returns; so a registration now is the same as one after the plane restarted. Not only
+		// has taken its name since, every command it was handed has run or runs beside the
+		// loop, and serve joins those before it returns; so a registration now is the same as
+		// one after the plane restarted. Not only
 		// at an empty poll: a running control plane tends and sweeps every node every thirty
 		// seconds, inside a poll's fifty, so a node may never see one. AND AFTER GainWait
 		// WHATEVER IS IN FLIGHT: a node kept busy may never be idle, so it polls for no more

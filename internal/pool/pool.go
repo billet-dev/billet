@@ -337,7 +337,8 @@ func (p *Pool) Step(ctx context.Context) error {
 }
 
 // shrink asks for the release of the joined host idle longest on each architecture whose
-// serving hosts (a node joined and registered, no release asked for) outnumber its floor,
+// ready serving hosts (a node joined and registered, no release asked for, and not still
+// importing an image its architecture's work boots, alloc.PoolReady) outnumber its floor,
 // with nothing unknown, nothing on its way and every tier's waiting work told, when it
 // has held nothing for IdleAfter and none of that work is a shape a host of its own choice
 // could place: work only another choice's host could place keeps it no more. A host a tier
@@ -999,7 +1000,7 @@ func (p *Pool) order(ctx context.Context, arch config.Arch, choice Choice) (bool
 // plane's start has cleared every node's liveness; after that its plane gave up on it, or it
 // withdrew, and it is importing nothing.
 func (p *Pool) importing(h *alloc.PoolIdleHost) bool {
-	if h.Drained || !h.Live && p.now().Sub(p.started) >= reconnectGrace {
+	if h.Drained || !h.Live && !p.started.IsZero() && p.now().Sub(p.started) >= reconnectGrace {
 		return false
 	}
 

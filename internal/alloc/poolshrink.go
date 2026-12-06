@@ -18,8 +18,8 @@ import (
 // was not idle long enough. Nothing was written.
 var ErrPoolHostNotIdle = errors.New("alloc: the pool host is not idle")
 
-// ErrPoolAtFloor is an automatic release that would leave its architecture fewer serving
-// hosts than its floor, counted in the release's own transaction: a person's release
+// ErrPoolAtFloor is an automatic release that would leave its architecture fewer ready
+// serving hosts than its floor, counted in the release's own transaction: a person's release
 // committed since the scaler read the pool counts. Nothing was written.
 var ErrPoolAtFloor = errors.New("alloc: the pool is at its floor")
 
@@ -100,11 +100,12 @@ type PoolReady struct {
 }
 
 // Importing reports whether a host of arch, whose node said images (known that it said) at
-// wire, admitted at joined, is still importing by r. An admission that cannot be read is
-// past the window, as before.
+// wire, admitted at joined, is still importing by r. An admission that cannot be read (zero)
+// is could-not-tell, and so within the window: a host lacking an image is no ready host on
+// it.
 func (r PoolReady) Importing(arch config.Arch, wire int, images []string, known bool, joined time.Time) bool {
 	need := r.Images[arch]
-	if len(need) == 0 || wire < GuestImagesWireVersion || joined.IsZero() || !joined.After(r.ImportedBy) {
+	if len(need) == 0 || wire < GuestImagesWireVersion || !joined.IsZero() && !joined.After(r.ImportedBy) {
 		return false
 	}
 
@@ -155,7 +156,7 @@ func (a *Allocator) ReleaseIdlePoolHost(
 			left--
 		}
 		if left < floor {
-			return fmt.Errorf("%w: releasing pool order %s would leave %s %d serving host(s), below its floor of %d",
+			return fmt.Errorf("%w: releasing pool order %s would leave %s %d ready host(s), below its floor of %d",
 				ErrPoolAtFloor, order, row.Arch, left, floor)
 		}
 

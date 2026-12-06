@@ -225,12 +225,9 @@ SELECT p.order_id, p.node_name, p.arch,
 
 -- name: ReadPoolIdleHost :one
 -- One order's row of ListPoolIdleHosts, read again in the transaction that asks for its
--- release, so a host that took work since is not proposed, with whether its node is
--- serving (ListPoolServingHosts' predicate), which decides whether its release takes a
--- host from the floor.
+-- release, so a host that took work since is not proposed. Whether its release takes a host
+-- from the floor is whether ListPoolServingHosts' rows, judged ready, name its node.
 SELECT p.order_id, p.node_name, p.arch,
-       CAST(CASE WHEN EXISTS (SELECT 1 FROM nodes n WHERE n.name = p.node_name AND n.live = 1 AND n.drained = 0)
-                 THEN 1 ELSE 0 END AS BIGINT) AS serving,
        CAST(COALESCE((SELECT MAX(h.finished_at) FROM job_history h WHERE h.node = p.node_name), '') AS TEXT) AS last_finished,
        CAST(COALESCE((SELECT MAX(e.decided_at) FROM node_enrollments e
                        WHERE e.name = p.node_name AND e.state = 'approved'), '') AS TEXT) AS joined

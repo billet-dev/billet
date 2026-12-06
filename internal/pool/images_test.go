@@ -129,9 +129,9 @@ func TestAJoinedHostIsAskedOnlyTheImagesItsArchitecturesVerifiedTiersName(t *tes
 	}
 }
 
-// A HOST IMPORTING ITS IMAGE HOLDS BACK ONLY THE FLOOR, AND IS NOT ITSELF RELEASED (#1544): it
-// counts toward the floor without serving the work its image boots, so above the floor the
-// pool still releases a ready host idle past idle_after, and never the one importing.
+// A HOST IMPORTING ITS IMAGE IS NO READY HOST, AND IS NOT ITSELF RELEASED (#1544): it holds no
+// floor, so above the floor the pool still releases a ready host idle past idle_after, and
+// never the one importing.
 func TestAnImportingHostHoldsBackOnlyTheFloor(t *testing.T) {
 	t.Parallel()
 
@@ -154,6 +154,13 @@ func TestAnImportingHostHoldsBackOnlyTheFloor(t *testing.T) {
 
 	if len(asked) != 1 || asked[0].order != "o-a" || asked[0].floor != 0 {
 		t.Fatalf("asked the release of %+v, want o-a's alone at the floor of 0, the importing o-b kept", asked)
+	}
+	// AND ITS TRANSACTION JUDGES READINESS AS THE POOL DOES: the images the architecture's work
+	// boots, and the window of a join token's life.
+	if got := asked[0].ready; !slices.Equal(got.Images[config.ArchX64], []string{"ubuntu-2404-x64"}) ||
+		!got.ImportedBy.Equal(r.now.Add(-DefaultTokenLife)) {
+		t.Fatalf("the release was asked judging readiness by %+v, want ubuntu-2404-x64 on x64 within %v of now",
+			got, DefaultTokenLife)
 	}
 }
 
