@@ -31,7 +31,7 @@ type saidImages struct {
 
 // imagesRig is a real plane whose one tier names a Firecracker image by `@verified`, served
 // through a handler that records every registration and counts every poll; older answers
-// every registration as a plane at wire 90 would, which asks nothing of images, and strict,
+// every registration as a plane one below the wire would, which asks nothing of images, and strict,
 // while set, refuses a registration carrying them as an older plane's decoder does.
 type imagesRig struct {
 	plane *nodeplane.Plane
@@ -91,7 +91,7 @@ func newImagesRigOf(t *testing.T, older bool, image string) *imagesRig {
 		r.mu.Unlock()
 		req.Body = io.NopCloser(bytes.NewReader(body))
 
-		if r.strict.Load() && bytes.Contains(body, []byte(`"images_known"`)) {
+		if r.strict.Load() && (bytes.Contains(body, []byte(`"images_known"`)) || bytes.Contains(body, []byte(`"images"`))) {
 			r.refused.Add(1)
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusBadRequest)
@@ -289,6 +289,15 @@ func TestAFirecrackerNodeSaysWhichGuestImagesItCanBoot(t *testing.T) {
 
 		return false
 	})
+
+	// AND THAT ONE IS THE LAST: having said it, it registers no more.
+	resaid := len(r.registered())
+
+	r.afterPolls(t, 3)
+
+	if got := len(r.registered()); got != resaid {
+		t.Fatalf("a node that said its images again registered %d more times holding nothing more", got-resaid)
+	}
 }
 
 // A NODE'S FIRST REGISTRATION NEVER CARRIES ITS IMAGES, WHATEVER IT HOLDS (#1544): an older

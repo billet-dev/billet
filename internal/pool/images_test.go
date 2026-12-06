@@ -48,6 +48,10 @@ func TestAJoinedHostImportingItsImageIsComingUntilItsTokenWouldHaveEnded(t *test
 			Wire: alloc.GuestImagesWireVersion}, DefaultDemandFreshness, 4, false},
 		{"not said yet, its node not live", alloc.PoolIdleHost{Wire: alloc.GuestImagesWireVersion},
 			DefaultDemandFreshness, 2, false},
+		// PAST THE RECONNECT GRACE of the pool's start, not live is its plane giving up on it, or
+		// its withdrawing: no host the pool waits for.
+		{"not said yet, its node not live past the reconnect grace", alloc.PoolIdleHost{
+			Wire: alloc.GuestImagesWireVersion}, reconnectGrace + time.Minute, 4, false},
 		{"not said yet, having run pinned work", alloc.PoolIdleHost{Live: true, Wire: alloc.GuestImagesWireVersion},
 			DefaultDemandFreshness, 2, true},
 		{"holding it, having run pinned work", alloc.PoolIdleHost{Live: true, Wire: alloc.GuestImagesWireVersion,
@@ -148,8 +152,8 @@ func TestAnImportingHostHoldsBackOnlyTheFloor(t *testing.T) {
 	asked := slices.Clone(r.ledger.idleReleases)
 	r.ledger.mu.Unlock()
 
-	if len(asked) != 1 || asked[0].order != "o-a" {
-		t.Fatalf("asked the release of %+v, want o-a's alone, the importing o-b kept", asked)
+	if len(asked) != 1 || asked[0].order != "o-a" || asked[0].floor != 0 {
+		t.Fatalf("asked the release of %+v, want o-a's alone at the floor of 0, the importing o-b kept", asked)
 	}
 }
 

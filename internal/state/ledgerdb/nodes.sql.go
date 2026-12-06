@@ -1070,7 +1070,9 @@ type RecordNodeGuestImagesParams struct {
 
 // Which guest images a registration said its node can boot, and whether it said (#1544),
 // written in the registration's own transaction: a node that has not said, or is too old
-// to, is recorded unknown, and its newest registration is the answer either way.
+// to, is recorded unknown, and its newest registration is the answer, but for one from the
+// same process that said before and is silent now, whose record the allocator keeps
+// (alloc.keepsGuestImages).
 func (q *Queries) RecordNodeGuestImages(ctx context.Context, arg RecordNodeGuestImagesParams) error {
 	_, err := q.db.ExecContext(ctx, recordNodeGuestImages, arg.GuestImages, arg.GuestImagesKnown, arg.Name)
 	return err

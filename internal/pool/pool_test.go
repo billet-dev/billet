@@ -46,7 +46,8 @@ type fakeLedger struct {
 	idleSince map[string]time.Time
 	joinedAt  map[string]time.Time
 	// imagesSaid is what each order's node said of its guest images (#1544): its Images,
-	// ImagesKnown and Wire; an order absent is a node not registered yet.
+	// ImagesKnown and Wire, and whether it is Live and Drained; an order absent is a node not
+	// registered yet, which the serving count reads as live.
 	imagesSaid   map[string]alloc.PoolIdleHost
 	idleReleases []idleRelease
 	idleAnswer   map[string]error
@@ -57,7 +58,9 @@ type fakeLedger struct {
 	servingErr   error
 }
 
-func (l *fakeLedger) PoolServingHosts(context.Context) (map[config.Arch]int, error) {
+// PoolServingHosts counts as the ledger does: a node said not live or drained serves
+// nothing, and one ready calls still importing is no ready host.
+func (l *fakeLedger) PoolServingHosts(_ context.Context, ready alloc.PoolReady) (map[config.Arch]int, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.servingErr != nil {
@@ -66,9 +69,14 @@ func (l *fakeLedger) PoolServingHosts(context.Context) (map[config.Arch]int, err
 	out := map[config.Arch]int{}
 	for i := range l.orders {
 		o := &l.orders[i]
-		if o.State == alloc.PoolPlaced && o.ReleaseRequested.IsZero() && o.NodeName != "" && !l.unregistered[o.ID] {
-			out[o.Arch]++
+		if o.State != alloc.PoolPlaced || !o.ReleaseRequested.IsZero() || o.NodeName == "" || l.unregistered[o.ID] {
+			continue
 		}
+		if said, ok := l.imagesSaid[o.ID]; ok && (!said.Live || said.Drained ||
+			ready.Importing(o.Arch, said.Wire, said.Images, said.ImagesKnown, l.joinedAt[o.ID])) {
+			continue
+		}
+		out[o.Arch]++
 	}
 
 	return out, nil
@@ -107,7 +115,7 @@ func (l *fakeLedger) PoolIdleHosts(context.Context) ([]alloc.PoolIdleHost, error
 // nothing itself: the allocator's own checks are its tests', and a refusal here is one a
 // test set (idleAnswer).
 func (l *fakeLedger) ReleaseIdlePoolHost(
-	_ context.Context, order string, cutoff time.Time, floor int, reason string,
+	_ context.Context, order string, cutoff time.Time, floor int, reason string, _ alloc.PoolReady,
 ) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()

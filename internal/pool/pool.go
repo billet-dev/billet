@@ -75,8 +75,9 @@ type Ledger interface {
 	PoolOrderGone(ctx context.Context, id string) error
 	CapacityReports(ctx context.Context) (map[string]alloc.TierCapacity, error)
 	PoolIdleHosts(ctx context.Context) ([]alloc.PoolIdleHost, error)
-	PoolServingHosts(ctx context.Context) (map[config.Arch]int, error)
-	ReleaseIdlePoolHost(ctx context.Context, order string, idleBefore time.Time, floor int, reason string) error
+	PoolServingHosts(ctx context.Context, ready alloc.PoolReady) (map[config.Arch]int, error)
+	ReleaseIdlePoolHost(ctx context.Context, order string, idleBefore time.Time, floor int, reason string,
+		ready alloc.PoolReady) error
 }
 
 // Choice is one place a host may be ordered from.
@@ -136,7 +137,16 @@ type Pool struct {
 	now    func() time.Time
 	newID  func() (string, error)
 	log    *slog.Logger
+	// started is when this pool first stepped: a control plane's start marks every node
+	// not live until it registers again, so only within reconnectGrace of it is a node not
+	// live could-not-tell (#1544).
+	started time.Time
 }
+
+// reconnectGrace is how long after the pool's start a node not live is read as one not yet
+// registered again, rather than one its plane gave up on or that withdrew: a node registers
+// again within a poll of a control plane's start, and this is ten of those.
+const reconnectGrace = 10 * time.Minute
 
 // Option configures a Pool.
 type Option func(*Pool)
@@ -196,6 +206,9 @@ func (p *Pool) Run(ctx context.Context, interval time.Duration) {
 // Step reads every order back, holds for a person every placed order nothing can join
 // from any more, then orders what the floor and the demand call for.
 func (p *Pool) Step(ctx context.Context) error {
+	if p.started.IsZero() {
+		p.started = p.now()
+	}
 	var errs []error
 	// A HOST WHOSE TOKENS ALL LAPSED CAN NEVER JOIN, and without a hold it would count
 	// on its way forever and stop growth for demand with nothing to say why.
@@ -337,7 +350,11 @@ func (p *Pool) shrink(ctx context.Context, orders []alloc.PoolOrder, quiet map[c
 	if err != nil {
 		return fmt.Errorf("pool: read the idle hosts: %w", err)
 	}
-	serving, err := p.ledger.PoolServingHosts(ctx)
+	// READY HOSTS ONLY, COUNTED IN THE LEDGER'S OWN READ: a host still importing serves none
+	// of the work its image boots, idle or busy, so it holds no floor (#1544); the release's
+	// transaction counts the same way, so nothing committed meanwhile breaks the floor.
+	ready := p.ready()
+	serving, err := p.ledger.PoolServingHosts(ctx, ready)
 	if err != nil {
 		return fmt.Errorf("pool: count the serving hosts: %w", err)
 	}
@@ -357,10 +374,8 @@ func (p *Pool) shrink(ctx context.Context, orders []alloc.PoolOrder, quiet map[c
 	for _, arch := range p.archs() {
 		a := p.cfg.Archs[arch]
 		c := count(orders, arch)
-		// AN IMPORTING HOST SERVES NONE OF THE WORK ITS IMAGE BOOTS, so the floor is counted
-		// without it, and it is no host to release while it imports (#1544).
 		if c.unknown > 0 || len(c.coming) > 0 || quiet[arch] == nil || quiet[arch].unknown ||
-			serving[arch]-p.importingOn(idle, arch) <= a.Floor {
+			serving[arch] <= a.Floor {
 			continue
 		}
 		var pick *alloc.PoolIdleHost
@@ -390,10 +405,7 @@ func (p *Pool) shrink(ctx context.Context, orders []alloc.PoolOrder, quiet map[c
 		}
 		reason := fmt.Sprintf("%s%s, past server.pool.idle_after %s", alloc.PoolShrinkReason,
 			pick.Since.UTC().Format(time.RFC3339), p.cfg.IdleAfter)
-		// THE FLOOR ITS TRANSACTION COUNTS IS RAISED BY THE HOSTS IMPORTING, which it counts as
-		// serving, so a release committed meanwhile cannot leave fewer ready hosts than the floor.
-		switch err := p.ledger.ReleaseIdlePoolHost(ctx, pick.Order, cutoff, a.Floor+p.importingOn(idle, arch),
-			reason); {
+		switch err := p.ledger.ReleaseIdlePoolHost(ctx, pick.Order, cutoff, a.Floor, reason, ready); {
 		case errors.Is(err, alloc.ErrPoolHostNotIdle):
 			p.log.Info("a pool host the pool would release took work first; it stays", "order", pick.Order)
 		case errors.Is(err, alloc.ErrPoolAtFloor):
@@ -977,33 +989,43 @@ func (p *Pool) order(ctx context.Context, arch config.Arch, choice Choice) (bool
 
 // importing reports whether a joined host is still importing an image its work boots
 // (#1544): its node, at the wire that says which images it holds, has not said it holds one
-// a tier of the pool's names by `@verified` on its architecture, so placement passes it over
-// for that work, which on an m8id.xlarge took forty minutes after it joined. Read as serving,
-// it would have the surge ordered again, and its idle neighbour released. Whatever it ran
-// and finished meanwhile (a pinned generation's work, which no image holds back); a host
-// running work now is not idle, and serves that. Bounded by the life of
-// the token it joined with, past which a host still without its image is no host the pool
-// waits for; a node below that wire, or drained, is as before. One not live is could-not-tell
-// (a control plane's start clears every node's liveness until it registers again), and
-// still importing. Only a tier a choice of its own architecture could place counts.
+// a tier of the pool's on its architecture names by `@verified` (ready), so placement passes
+// it over for that work, which on an m8id.xlarge took forty minutes after it joined. Read as
+// serving, it would have the surge ordered again, and its idle neighbour released. Whatever
+// it ran and finished meanwhile (a pinned generation's work, which no image holds back).
+// Bounded by the life of the token it joined with, past which a host still without its image
+// is no host the pool waits for; a node below that wire, or drained, is as before. One not
+// live is could-not-tell only within reconnectGrace of the pool's start, when a control
+// plane's start has cleared every node's liveness; after that its plane gave up on it, or it
+// withdrew, and it is importing nothing.
 func (p *Pool) importing(h *alloc.PoolIdleHost) bool {
-	if h.Joined.IsZero() || h.Drained || h.Wire < alloc.GuestImagesWireVersion ||
-		p.now().Sub(h.Joined) >= p.cfg.TokenLife {
+	if h.Drained || !h.Live && p.now().Sub(p.started) >= reconnectGrace {
 		return false
 	}
-	choices := p.cfg.Archs[h.Arch].Choices
-	for i := range p.cfg.Tiers {
-		t := &p.cfg.Tiers[i]
-		if !p.servesPool(t) || (t.Arch != "" && t.Arch != h.Arch) ||
-			!slices.ContainsFunc(choices, func(c Choice) bool { return fits(c, waiting{vcpu: t.VCPU, memory: t.Memory}) }) {
-			continue
-		}
-		if name, verified := t.FirecrackerVerifiedName(); verified && (!h.ImagesKnown || !slices.Contains(h.Images, name)) {
-			return true
+
+	return p.ready().Importing(h.Arch, h.Wire, h.Images, h.ImagesKnown, h.Joined)
+}
+
+// ready is what a pool host must have said to serve its architecture's `@verified` work
+// (#1544): the images the pool's tiers there name, each a choice of the architecture fits,
+// and the window, TokenLife from a host's admission, past which it is no host the pool waits
+// for.
+func (p *Pool) ready() alloc.PoolReady {
+	out := alloc.PoolReady{Images: map[config.Arch][]string{}, ImportedBy: p.now().Add(-p.cfg.TokenLife)}
+	for arch, a := range p.cfg.Archs {
+		for i := range p.cfg.Tiers {
+			t := &p.cfg.Tiers[i]
+			if !p.servesPool(t) || (t.Arch != "" && t.Arch != arch) ||
+				!slices.ContainsFunc(a.Choices, func(c Choice) bool { return fits(c, waiting{vcpu: t.VCPU, memory: t.Memory}) }) {
+				continue
+			}
+			if name, verified := t.FirecrackerVerifiedName(); verified && !slices.Contains(out.Images[arch], name) {
+				out.Images[arch] = append(out.Images[arch], name)
+			}
 		}
 	}
 
-	return false
+	return out
 }
 
 // lacksWaited reports whether a joined host has not said it holds an image some work waiting
@@ -1016,20 +1038,6 @@ func lacksWaited(h *alloc.PoolIdleHost, s *shortfall) bool {
 	return slices.ContainsFunc(s.work, func(w waiting) bool {
 		return (!w.counted || w.jobs > 0) && w.image != "" && (!h.ImagesKnown || !slices.Contains(h.Images, w.image))
 	})
-}
-
-// importingOn counts the live joined hosts of arch still importing their image (#1544): each
-// counts as serving toward the floor without serving the work its image boots. Live, as the
-// serving count is, so the one is taken from the other.
-func (p *Pool) importingOn(idle []alloc.PoolIdleHost, arch config.Arch) int {
-	n := 0
-	for i := range idle {
-		if idle[i].Arch == arch && idle[i].Live && p.importing(&idle[i]) {
-			n++
-		}
-	}
-
-	return n
 }
 
 // firstChoice is the first choice its source has not refused inside the backoff.

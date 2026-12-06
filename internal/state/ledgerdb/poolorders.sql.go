@@ -476,16 +476,25 @@ func (q *Queries) ListPoolOrders(ctx context.Context) ([]PoolOrder, error) {
 }
 
 const listPoolServingHosts = `-- name: ListPoolServingHosts :many
-SELECT p.arch, CAST(COUNT(*) AS BIGINT) AS hosts FROM pool_orders p
+SELECT p.arch, p.node_name,
+       CAST(COALESCE((SELECT n.guest_images FROM nodes n WHERE n.name = p.node_name), '') AS TEXT) AS guest_images,
+       CAST(COALESCE((SELECT n.guest_images_known FROM nodes n WHERE n.name = p.node_name), 0) AS BIGINT) AS guest_images_known,
+       CAST(COALESCE((SELECT n.wire_version FROM nodes n WHERE n.name = p.node_name), 0) AS BIGINT) AS wire_version,
+       CAST(COALESCE((SELECT MAX(e.decided_at) FROM node_enrollments e
+                       WHERE e.name = p.node_name AND e.state = 'approved'), '') AS TEXT) AS joined
+  FROM pool_orders p
  WHERE p.state = 'placed' AND p.release_requested_at = '' AND p.node_name != ''
    AND EXISTS (SELECT 1 FROM nodes n WHERE n.name = p.node_name AND n.live = 1 AND n.drained = 0)
- GROUP BY p.arch
- ORDER BY p.arch
+ ORDER BY p.order_id
 `
 
 type ListPoolServingHostsRow struct {
-	Arch  string
-	Hosts int64
+	Arch             string
+	NodeName         string
+	GuestImages      string
+	GuestImagesKnown int64
+	WireVersion      int64
+	Joined           string
 }
 
 // Each architecture's hosts still serving: placed, no release asked for, and a node joined
@@ -494,7 +503,10 @@ type ListPoolServingHostsRow struct {
 // keeps its row with drained set; and a control-plane start marks every node not live
 // until it reconnects. None of those serves. The floor an automatic release must leave is
 // counted from these, by the scaler and again in the release's own transaction, so a
-// release a person asked for meanwhile is counted too.
+// release a person asked for meanwhile is counted too. One row a host, with what its node
+// said of its guest images, the wire it said it at, and its admission (#1544): a host still
+// importing an image its architecture's work boots serves none of that work, which the
+// allocator judges (alloc.PoolReady), busy or idle.
 func (q *Queries) ListPoolServingHosts(ctx context.Context) ([]ListPoolServingHostsRow, error) {
 	rows, err := q.db.QueryContext(ctx, listPoolServingHosts)
 	if err != nil {
@@ -504,7 +516,14 @@ func (q *Queries) ListPoolServingHosts(ctx context.Context) ([]ListPoolServingHo
 	var items []ListPoolServingHostsRow
 	for rows.Next() {
 		var i ListPoolServingHostsRow
-		if err := rows.Scan(&i.Arch, &i.Hosts); err != nil {
+		if err := rows.Scan(
+			&i.Arch,
+			&i.NodeName,
+			&i.GuestImages,
+			&i.GuestImagesKnown,
+			&i.WireVersion,
+			&i.Joined,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
