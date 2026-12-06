@@ -1,5 +1,5 @@
 // The few pieces every screen is made of, in one place so they read alike.
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 
 import type { Refusal } from "../api/client";
@@ -75,6 +75,38 @@ export function Button({
   );
 }
 
+// ConfirmButton asks what cannot be undone only on a second press: the first arms it and says
+// so.
+export function ConfirmButton({
+  title,
+  confirm,
+  onPress,
+  disabled,
+}: {
+  title: string;
+  confirm: string;
+  onPress: () => void;
+  disabled?: boolean;
+}) {
+  const [armed, setArmed] = useState(false);
+
+  return (
+    <Button
+      title={armed ? confirm : title}
+      kind="danger"
+      disabled={disabled}
+      onPress={() => {
+        if (armed) {
+          setArmed(false);
+          onPress();
+        } else {
+          setArmed(true);
+        }
+      }}
+    />
+  );
+}
+
 // PageLink is a link to a page of the edge's own, outside the app, which the browser loads
 // whole.
 export function PageLink({ href, children }: { href: string; children: ReactNode }) {
@@ -126,6 +158,39 @@ export function Input({
         multiline={multiline}
         style={[styles.field, multiline ? styles.multiline : null]}
       />
+    </View>
+  );
+}
+
+// Choice is one labelled choice among a closed set, or several where many is set; each
+// option is a button pressed to choose it, its word the API's own.
+export function Choice({
+  label,
+  options,
+  chosen,
+  onChoose,
+}: {
+  label: string;
+  options: readonly string[];
+  chosen: readonly string[];
+  onChoose: (option: string) => void;
+}) {
+  return (
+    <View style={styles.input}>
+      <Text style={styles.label}>{label}</Text>
+      <View style={styles.row} role="group" aria-label={label}>
+        {options.map((o) => (
+          <Pressable
+            key={o}
+            role="button"
+            aria-pressed={chosen.includes(o)}
+            onPress={() => onChoose(o)}
+            style={[styles.option, chosen.includes(o) && styles.optionOn]}
+          >
+            <Text style={[styles.buttonText, chosen.includes(o) && styles.buttonTextOn]}>{o}</Text>
+          </Pressable>
+        ))}
+      </View>
     </View>
   );
 }
@@ -188,4 +253,6 @@ const styles = StyleSheet.create({
   field: { borderWidth: 1, borderColor: colors.line, borderRadius: 6, padding: 8, fontSize: 15, color: colors.text },
   multiline: { minHeight: 120, textAlignVertical: "top" },
   row: { flexDirection: "row", flexWrap: "wrap", gap: 8, alignItems: "center" },
+  option: { paddingVertical: 6, paddingHorizontal: 10, borderRadius: 6, borderWidth: 1, borderColor: colors.line },
+  optionOn: { backgroundColor: colors.accent, borderColor: colors.accent },
 });

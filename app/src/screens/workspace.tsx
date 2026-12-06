@@ -5,7 +5,7 @@
 import { useState } from "react";
 
 import type { Refusal } from "../api/client";
-import { Body, Button, Field, Heading, Input, OutLink, Refused, Row, Screen, Title } from "../ui/kit";
+import { Body, Button, ConfirmButton, Field, Heading, Input, OutLink, Refused, Row, Screen, Title } from "../ui/kit";
 import { agentSummary, branchOf, moving, pullRequestsOf, stateWord, type Workspace } from "../workspaces/words";
 
 export interface WorkspaceActions {
@@ -129,14 +129,19 @@ export function WorkspaceView({
         ) : null}
         {owner && !ended ? (
           offerDiscard ? (
-            <Button
+            <ConfirmButton
               title="Discard and remove"
-              kind="danger"
+              confirm="Press again to discard its work"
               disabled={busy !== ""}
               onPress={() => actions.onRemove(true)}
             />
           ) : (
-            <Button title="Remove" kind="danger" disabled={busy !== ""} onPress={() => actions.onRemove(false)} />
+            <ConfirmButton
+              title="Remove"
+              confirm="Press again to remove"
+              disabled={busy !== ""}
+              onPress={() => actions.onRemove(false)}
+            />
           )
         ) : null}
       </Row>

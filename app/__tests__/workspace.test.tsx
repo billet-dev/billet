@@ -36,6 +36,8 @@ describe("a workspace's screen", () => {
 
     fireEvent.press(button("Suspend")!);
     fireEvent.press(button("Remove")!);
+    expect(a.onRemove).not.toHaveBeenCalled();
+    fireEvent.press(button("Press again to remove")!);
     fireEvent.press(button("Restart the agent")!);
     expect(a.onSuspend).toHaveBeenCalledTimes(1);
     expect(a.onRemove).toHaveBeenCalledWith(false);
@@ -74,6 +76,8 @@ describe("a workspace's screen", () => {
     expect(screen.getByText(/nothing can bring it back/)).toBeTruthy();
     expect(button("Remove")).toBeNull();
     fireEvent.press(button("Discard and remove")!);
+    expect(a.onRemove).not.toHaveBeenCalled();
+    fireEvent.press(button("Press again to discard its work")!);
     expect(a.onRemove).toHaveBeenCalledWith(true);
   });
 
