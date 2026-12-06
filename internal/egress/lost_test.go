@@ -606,10 +606,14 @@ func TestAFailedAdoptionEndsAJobOnlyWhenItsRulesHadGone(t *testing.T) {
 					`"}}]]}}]}`
 			}
 
-			// ITS BRIDGE TABLE AS FOUND: its element, a job chain of its list's, and its deny chain if held.
+			// ITS BRIDGE TABLE AS FOUND: its element, a job chain of its list's, its port's cut-off on its
+			// recorded interface, which a list's own rules hold (ADR-028), and its deny chain if held.
 			bridge := `{"table":{"family":"bridge","name":"billet_egress"}},` +
 				`{"map":{"name":"guests","elem":[["` + c.dispatched + `",{"jump":{"target":"job_` + guestKey + `"}}]]}},` +
-				`{"rule":{"chain":"job_` + guestKey + `"}},{"rule":{"chain":"job_` + guestKey + `"}}`
+				`{"rule":{"chain":"job_` + guestKey + `"}},{"rule":{"chain":"job_` + guestKey + `"}},` +
+				`{"map":{"name":"ports","elem":[["` + guestTap + `",{"jump":{"target":"fwd_` + guestKey + `"}}]]}},` +
+				`{"rule":{"chain":"fwd_` + guestKey + `"}},{"rule":{"chain":"fwd_` + guestKey + `"}},` +
+				`{"rule":{"chain":"forward"}},{"rule":{"chain":"forward"}}`
 			if c.denyHeld {
 				bridge += `,{"rule":{"chain":"deny_` + guestKey + `"}}`
 			}

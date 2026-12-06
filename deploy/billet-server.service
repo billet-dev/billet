@@ -44,6 +44,17 @@ ExecStart=/usr/bin/billet server --config /etc/billet/billet.yaml
 StateDirectory=billet/server
 StateDirectoryMode=0700
 
+# billet/server under /run holds the controller's claim record (a standby's record
+# saying it stands by, until it claims): written once this
+# process holds the controller claim, and read by `billet sealing key init` and
+# `rotate`, which make a key file on this host only where its running controller
+# holds the claim (#1530). A RuntimeDirectory, so the record does not outlive the
+# invocation that wrote it: systemd removes the directory at the stop and creates it
+# empty at the start. It is the SERVER'S ALONE, beside the node's billet/registration:
+# a unit that declares a directory re-owns it at its start and removes it at its stop.
+RuntimeDirectory=billet/server
+RuntimeDirectoryMode=0700
+
 # TWENTY-FOUR AND A HALF HOURS, AND THE ARITHMETIC IS THE POINT.
 #
 #   drain_timeout  24h     — the largest value billet accepts

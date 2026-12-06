@@ -3,9 +3,14 @@ package scripts_test
 import (
 	"bytes"
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -54,6 +59,11 @@ func verifyFixtureNamed(t *testing.T, name string) (dir, bin string) {
 		"scripts/verify-readers.tsv":        "# What reads a file by a path.\n",
 		"tools/lint/go.mod":                 "module example.com/fixture/tools/lint\n\ngo 1.22\n",
 		"tools/lint/cmd/billetlint/main.go": fakeBilletlint,
+		"cmd/billet/main.go":                "package main\n\nfunc main() {}\n",
+		"cmd/billet/clireference_test.go":   fakeCLIReference,
+		"internal/ops/fam/fam.go":           "package fam\n\nfunc Fam() int { return 1 }\n",
+		"internal/ops/fam/gone.go":          "package fam\n\nfunc Gone() int { return 1 }\n",
+		"internal/cli/cli.go":               "package cli\n\nfunc Run() int { return 1 }\n",
 	} {
 		hookWrite(t, dir, rel, body)
 	}
@@ -70,12 +80,60 @@ func verifyFixtureNamed(t *testing.T, name string) (dir, bin string) {
 	hookGit(t, dir, "checkout", "-q", "-b", "junior-oct15-work")
 
 	bin = t.TempDir()
-	for _, name := range []string{"golangci-lint", "sphinx-build", "terraform"} {
+	for _, name := range []string{"sphinx-build", "terraform"} {
 		writeExecutable(t, filepath.Join(bin, name), "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \""+
 			filepath.Join(bin, name+".argv")+"\"\nexit \"${VERIFY_FAKE_STATUS:-0}\"\n")
 	}
 
+	// golangci-lint records the platform it was asked to lint for before its
+	// arguments, and fails for VERIFY_FAKE_STATUS=1 or when VERIFY_FAKE_LINT_FAILS
+	// names that GOOS.
+	writeExecutable(t, filepath.Join(bin, "golangci-lint"), "#!/bin/sh\n{ printf 'GOOS=%s GOARCH=%s\\n' \"${GOOS-}\" "+
+		"\"${GOARCH-}\"; printf '%s\\n' \"$@\"; } >> \""+filepath.Join(bin, "golangci-lint.argv")+"\"\n"+
+		"[ \"${VERIFY_FAKE_LINT_FAILS-}\" = \"${GOOS-}\" ] && [ -n \"${GOOS-}\" ] && exit 1\n"+
+		"exit \"${VERIFY_FAKE_STATUS:-0}\"\n")
+
 	return dir, bin
+}
+
+// otherPlatforms are the platforms verify-changed.sh vets and lints for besides
+// this one: darwin/arm64 and linux/amd64, less this host's.
+func otherPlatforms() []string {
+	var out []string
+
+	for _, p := range []string{"darwin/arm64", "linux/amd64"} {
+		if p != runtime.GOOS+"/"+runtime.GOARCH {
+			out = append(out, p)
+		}
+	}
+
+	return out
+}
+
+// otherOS is the one of otherPlatforms whose GOOS is not this host's: a file named for
+// its GOOS is compiled there and never here.
+func otherOS() string {
+	for _, p := range otherPlatforms() {
+		if goos, _, _ := strings.Cut(p, "/"); goos != runtime.GOOS {
+			return p
+		}
+	}
+
+	panic("no other platform has a GOOS of its own")
+}
+
+// lintCalls is what the fixture's golangci-lint records for one run over pkgs: this
+// platform's pass, its platform unset, then each other platform's.
+func lintCalls(pkgs ...string) string {
+	args := "run\n--allow-serial-runners\n--concurrency=4\n" + strings.Join(pkgs, "\n") + "\n"
+	out := "GOOS= GOARCH=\n" + args
+
+	for _, p := range otherPlatforms() {
+		goos, goarch, _ := strings.Cut(p, "/")
+		out += "GOOS=" + goos + " GOARCH=" + goarch + "\n" + args
+	}
+
+	return out
 }
 
 // fakeBilletlint is the fixture's cmd/billetlint: it appends its marker and
@@ -109,6 +167,38 @@ func main() {
 }
 `
 
+// fakeCLIReference is the fixture's cmd/billet tests: the two the CLI reference is
+// held by record their names in FAKE_CLI_LOG, and the first fails when
+// FAKE_CLI_REFERENCE is fail; any other test of the package fails, so a run that
+// tested cmd/billet whole rather than by name fails. The record is written by a
+// shell, whose writes Go's test cache never sees, so a result it may cache is
+// cached, and only -count=1 makes a second run test again.
+const fakeCLIReference = `package main
+
+import (
+	"os"
+	"os/exec"
+	"testing"
+)
+
+func record(t *testing.T) {
+	if err := exec.Command("sh", "-c", "printf '%s\\n' \"$1\" >>\"$FAKE_CLI_LOG\"", "sh", t.Name()).Run(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTheCLIReferenceMatchesTheCommands(t *testing.T) {
+	record(t)
+	if os.Getenv("FAKE_CLI_REFERENCE") == "fail" {
+		t.Fatal("fixture: a flag the reference does not document")
+	}
+}
+
+func TestEveryDocumentedCommandDispatchesToItsFlagSet(t *testing.T) { record(t) }
+
+func TestSomethingElse(t *testing.T) { t.Fatal("cmd/billet was tested whole") }
+`
+
 // runVerify runs the script in dir with the stand-ins first on PATH, and answers
 // its exit status and combined output.
 func runVerify(t *testing.T, dir, bin string, extraEnv ...string) (int, string) {
@@ -125,13 +215,14 @@ func runVerify(t *testing.T, dir, bin string, extraEnv ...string) (int, string) 
 	var env []string
 
 	for _, kv := range hookEnv() {
-		if !strings.HasPrefix(kv, "PATH=") && !strings.HasPrefix(kv, "VERIFY_") && !strings.HasPrefix(kv, "GOFLAGS=") {
+		if !strings.HasPrefix(kv, "PATH=") && !strings.HasPrefix(kv, "VERIFY_") && !strings.HasPrefix(kv, "GOFLAGS=") &&
+			!strings.HasPrefix(kv, "GOOS=") && !strings.HasPrefix(kv, "GOARCH=") {
 			env = append(env, kv)
 		}
 	}
 
 	env = append(env, "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
-		"FAKE_BILLETLINT_LOG="+filepath.Join(bin, "billetlint.argv"))
+		"FAKE_BILLETLINT_LOG="+filepath.Join(bin, "billetlint.argv"), "FAKE_CLI_LOG="+filepath.Join(bin, "cli.argv"))
 	env = append(env, extraEnv...)
 	cmd.Env = env
 
@@ -201,6 +292,74 @@ func wantVerify(t *testing.T, out string, code, wantCode int, says ...string) {
 	}
 }
 
+// EVERY TEST A GATE RUNS BY NAME IS DECLARED IN THE PACKAGE IT RUNS: `go test -run`
+// with a pattern that matches nothing says ok, so a renamed test would leave its step
+// green and checking nothing.
+func TestEveryTestAGateRunsByNameIsDeclared(t *testing.T) {
+	t.Parallel()
+
+	byName := regexp.MustCompile(`-run '\^\(([A-Za-z0-9_|]+)\)\$' (\./[A-Za-z0-9_/.-]+)`)
+	names := 0
+
+	for _, script := range []string{"verify-changed.sh", "gates/premerge.sh"} {
+		body := strings.ReplaceAll(readFile(t, script), "\\\n", " ")
+		matches := byName.FindAllStringSubmatch(body, -1)
+
+		// EVERY -run IS ONE THIS READS: another shape would be passed over unread.
+		if runs := strings.Count(body, "-run "); runs != len(matches) {
+			t.Errorf("%s gives -run %d times and %d are `-run '^(A|B)$' ./pkg`; write each in that shape", script,
+				runs, len(matches))
+		}
+
+		for _, m := range matches {
+			declared := testsDeclaredIn(t, filepath.Join("..", filepath.FromSlash(m[2])))
+
+			for _, name := range strings.Split(m[1], "|") {
+				names++
+
+				if !declared[name] {
+					t.Errorf("%s runs %s in %s by name, and no test of that name is declared there", script, name, m[2])
+				}
+			}
+		}
+	}
+
+	// THE READ FINDS WHAT IT IS FOR: the tree's indexes, this test among them, and the
+	// CLI reference.
+	if names < 15 {
+		t.Fatalf("read %d tests run by name, fewer than the seven verify-changed.sh runs and the eight premerge.sh does", names)
+	}
+}
+
+// testsDeclaredIn is every top-level function a test file in dir declares, as the
+// parser reads it: never a name in a string or a comment.
+func testsDeclaredIn(t *testing.T, dir string) map[string]bool {
+	t.Helper()
+
+	files, err := filepath.Glob(filepath.Join(dir, "*_test.go"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("%s holds no test file (%v)", dir, err)
+	}
+
+	declared := map[string]bool{}
+	fset := token.NewFileSet()
+
+	for _, f := range files {
+		file, err := parser.ParseFile(fset, f, nil, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatalf("parse %s: %v", f, err)
+		}
+
+		for _, d := range file.Decls {
+			if fn, ok := d.(*ast.FuncDecl); ok && fn.Recv == nil {
+				declared[fn.Name.Name] = true
+			}
+		}
+	}
+
+	return declared
+}
+
 // MAKE VERIFY CHECKS WHAT CHANGED, AND ONLY THAT. Package a's test fails in every
 // fixture, so a run that tested an unchanged package would fail; each case below
 // that passes proves the run stayed inside the change, and each that fails
@@ -241,7 +400,7 @@ func TestVerifyChecksTheChangedPackagesAndNothingElse(t *testing.T) {
 			t.Errorf("the unchanged package a was named:\n%s", out)
 		}
 
-		if got, want := recorded(t, bin, "golangci-lint"), "run\n--allow-serial-runners\n--concurrency=4\n./b\n"; got != want {
+		if got, want := recorded(t, bin, "golangci-lint"), lintCalls("./b"); got != want {
 			t.Errorf("golangci-lint was called with %q, want %q", got, want)
 		}
 
@@ -268,6 +427,61 @@ func TestVerifyChecksTheChangedPackagesAndNothingElse(t *testing.T) {
 
 		code, out := runVerify(t, dir, bin)
 		wantVerify(t, out, code, 1, "TestEveryFuzzTargetIsSearchedNightly", "fixture: a fuzz target is missing",
+			"FAILED: the tree's indexes")
+	})
+
+	// AND THE READER MAP, which a test reading a path outside its package makes wrong
+	// without touching scripts/ (#1567 did, and main failed until #1585), and which a
+	// removal alone can make wrong: a reader it names left holding no Go file.
+	t.Run("a removal runs the reader map's tests, and a stale map fails the run", func(t *testing.T) {
+		t.Parallel()
+
+		dir, bin := verifyFixture(t)
+		hookWrite(t, dir, "scripts/readers_test.go", "package scripts\n\nimport \"testing\"\n\n"+
+			"func TestTheRepositorysReadersAreSelected(t *testing.T) { t.Fatal(\"fixture: a read no line selects\") }\n\n"+
+			"func TestEveryDeclaredReaderExists(t *testing.T) { t.Fatal(\"fixture: a declared reader is gone\") }\n")
+		hookGit(t, dir, "add", ".")
+		hookGit(t, dir, "commit", "-q", "-m", "a stale reader map on the base")
+		hookGit(t, dir, "update-ref", "refs/remotes/origin/main", "HEAD")
+		hookGit(t, dir, "rm", "-q", "e/e_test.go")
+
+		code, out := runVerify(t, dir, bin)
+		wantVerify(t, out, code, 1, "fixture: a read no line selects", "fixture: a declared reader is gone",
+			"FAILED: the tree's indexes")
+	})
+
+	// A REMOVAL THAT IS NOT GO is due too: a line of the map may name the path gone.
+	t.Run("a removal of a path that is not Go runs the indexes", func(t *testing.T) {
+		t.Parallel()
+
+		dir, bin := verifyFixture(t)
+		hookWrite(t, dir, "scripts/readers_test.go", "package scripts\n\nimport \"testing\"\n\n"+
+			"func TestEveryDeclaredReaderExists(t *testing.T) { t.Fatal(\"fixture: a declared path is gone\") }\n")
+		hookGit(t, dir, "add", ".")
+		hookGit(t, dir, "commit", "-q", "-m", "a stale reader map on the base")
+		hookGit(t, dir, "update-ref", "refs/remotes/origin/main", "HEAD")
+		hookGit(t, dir, "rm", "-q", "docs/index.rst")
+
+		code, out := runVerify(t, dir, bin)
+		wantVerify(t, out, code, 1, "fixture: a declared path is gone", "FAILED: the tree's indexes")
+	})
+
+	// THE INDEXES RUN UNCACHED BESIDE scripts' OWN TESTS: scripts selected by a change to
+	// what its tests read is tested through the cache, which cannot see what git lists.
+	t.Run("the indexes run by name when scripts is tested too", func(t *testing.T) {
+		t.Parallel()
+
+		dir, bin := verifyFixture(t)
+		hookWrite(t, dir, "scripts/index_test.go", "package scripts\n\nimport \"testing\"\n\n"+
+			"func TestEveryFuzzTargetIsSearchedNightly(t *testing.T) { t.Fatal(\"fixture: a fuzz target is missing\") }\n")
+		hookGit(t, dir, "add", ".")
+		hookGit(t, dir, "commit", "-q", "-m", "a stale index on the base")
+		hookGit(t, dir, "update-ref", "refs/remotes/origin/main", "HEAD")
+		hookWrite(t, dir, ".claude/hooks/guard.py", "print('hook')\n")
+		hookWrite(t, dir, "b/b.go", "package b\n\nfunc B() int { return 2 }\n")
+
+		code, out := runVerify(t, dir, bin)
+		wantVerify(t, out, code, 1, "$ go test -count=1 -run ^(TestCIScopeReplayRuleCoversTheReplayClosure|",
 			"FAILED: the tree's indexes")
 	})
 
@@ -334,6 +548,323 @@ func TestVerifyChecksTheChangedPackagesAndNothingElse(t *testing.T) {
 		if got := recorded(t, bin, "billetlint"); got != "" {
 			t.Errorf("a billetlint that did not build ran: %q", got)
 		}
+	})
+
+	// A COMMAND'S FLAGS CHANGE IN ITS FAMILY OR THE COMMAND LINE, and the tests that hold
+	// them to docs/reference/cli.md are cmd/billet's (#1479): run by name, the rest of
+	// cmd/billet untested, for a change there that is not a test, a removal included.
+	t.Run("a command family's change runs the CLI reference by name", func(t *testing.T) {
+		t.Parallel()
+
+		for name, change := range map[string]func(t *testing.T, dir string){
+			"an edit": func(t *testing.T, dir string) {
+				t.Helper()
+				hookWrite(t, dir, "internal/ops/fam/fam.go", "package fam\n\nfunc Fam() int { return 2 }\n")
+			},
+			"a removal": func(t *testing.T, dir string) {
+				t.Helper()
+				hookGit(t, dir, "rm", "-q", "internal/ops/fam/gone.go")
+			},
+			"a family removed": func(t *testing.T, dir string) {
+				t.Helper()
+				hookGit(t, dir, "rm", "-q", "-r", "internal/ops/fam")
+			},
+			"the command line": func(t *testing.T, dir string) {
+				t.Helper()
+				hookWrite(t, dir, "internal/cli/cli.go", "package cli\n\nfunc Run() int { return 2 }\n")
+			},
+		} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+
+				dir, bin := verifyFixture(t)
+				change(t, dir)
+
+				code, out := runVerify(t, dir, bin)
+				wantVerify(t, out, code, 0, "the CLI reference: ", "./cmd/billet", "every check that ran passed")
+
+				want := "TestTheCLIReferenceMatchesTheCommands\nTestEveryDocumentedCommandDispatchesToItsFlagSet\n"
+				if got := recorded(t, bin, "cli"); got != want {
+					t.Errorf("cmd/billet's tests ran as %q, want %q\n%s", got, want, out)
+				}
+			})
+		}
+	})
+
+	// A cmd/billet TESTED WHOLE needs no run by name: its own change selects it, and the
+	// fixture's other test, which fails, shows it ran whole.
+	t.Run("a command family's change beside cmd/billet's own tests cmd/billet whole", func(t *testing.T) {
+		t.Parallel()
+
+		dir, bin := verifyFixture(t)
+		hookWrite(t, dir, "internal/ops/fam/fam.go", "package fam\n\nfunc Fam() int { return 2 }\n")
+		hookWrite(t, dir, "cmd/billet/main.go", "package main\n\nfunc main() { _ = 1 }\n")
+
+		code, out := runVerify(t, dir, bin)
+		wantVerify(t, out, code, 1, "cmd/billet was tested whole", "FAILED: the root module: go test")
+
+		if strings.Contains(out, "the CLI reference: ") {
+			t.Errorf("the CLI reference ran by name beside cmd/billet's whole suite:\n%s", out)
+		}
+	})
+
+	t.Run("a command family's test, or another package, runs no CLI reference", func(t *testing.T) {
+		t.Parallel()
+
+		dir, bin := verifyFixture(t)
+		hookWrite(t, dir, "internal/ops/fam/fam_test.go", "package fam\n\nimport \"testing\"\n\nfunc TestFam(t *testing.T) {}\n")
+		hookWrite(t, dir, "internal/ops/fam/testdata/x.go", "package x\n")
+		hookWrite(t, dir, "e/e.go", "package e\n\nfunc E() int { return 2 }\n")
+
+		code, out := runVerify(t, dir, bin)
+		wantVerify(t, out, code, 0, "./internal/ops/fam", "every check that ran passed")
+
+		if got := recorded(t, bin, "cli"); got != "" || strings.Contains(out, "the CLI reference") {
+			t.Errorf("the CLI reference ran for a test file and another package: %q\n%s", got, out)
+		}
+	})
+
+	t.Run("a CLI reference that fails fails the run", func(t *testing.T) {
+		t.Parallel()
+
+		dir, bin := verifyFixture(t)
+		hookWrite(t, dir, "internal/ops/fam/fam.go", "package fam\n\nfunc Fam() int { return 2 }\n")
+
+		code, out := runVerify(t, dir, bin, "FAKE_CLI_REFERENCE=fail")
+		wantVerify(t, out, code, 1, "fixture: a flag the reference does not document", "FAILED: the CLI reference",
+			"$ go test -p 2 ./internal/ops/fam")
+	})
+
+	// THE RUN BY NAME IS NEVER ANSWERED FROM THE TEST CACHE: a second run tests again.
+	t.Run("a second run tests the CLI reference again", func(t *testing.T) {
+		t.Parallel()
+
+		dir, bin := verifyFixture(t)
+		hookWrite(t, dir, "internal/ops/fam/fam.go", "package fam\n\nfunc Fam() int { return 2 }\n")
+
+		for range 2 {
+			if err := os.Remove(filepath.Join(bin, "cli.argv")); err != nil && !errors.Is(err, os.ErrNotExist) {
+				t.Fatal(err)
+			}
+
+			code, out := runVerify(t, dir, bin)
+			wantVerify(t, out, code, 0, "the CLI reference: ")
+
+			if got := recorded(t, bin, "cli"); !strings.Contains(got, "TestTheCLIReferenceMatchesTheCommands") {
+				t.Errorf("cmd/billet's tests were not run again, as %q:\n%s", got, out)
+			}
+		}
+	})
+
+	t.Run("a checkout without cmd/billet fails the CLI reference", func(t *testing.T) {
+		t.Parallel()
+
+		dir, bin := verifyFixture(t)
+		hookGit(t, dir, "rm", "-q", "-r", "cmd/billet")
+		hookWrite(t, dir, "internal/ops/fam/fam.go", "package fam\n\nfunc Fam() int { return 2 }\n")
+
+		code, out := runVerify(t, dir, bin)
+		wantVerify(t, out, code, 1, "FAILED: the CLI reference (no cmd/billet)")
+	})
+
+	// THE OTHER PLATFORM CI CHECKS IS VETTED AND LINTED TOO, on the changed packages
+	// alone (#1456): a Mac never compiles a _linux.go file, which CI's lint job does.
+	// Each platform's pass takes the packages with files for it, so a package whose
+	// only file is the other platform's is checked there and named here.
+	t.Run("a package with files only for the other platform is checked there", func(t *testing.T) {
+		t.Parallel()
+
+		other := otherOS()
+		goos, goarch, _ := strings.Cut(other, "/")
+
+		// BESIDE A PACKAGE THAT BUILDS EVERYWHERE, so each pass's own list is told from
+		// the selection whole.
+		dir, bin := verifyFixture(t)
+		hookWrite(t, dir, "e/e.go", "package e\n\nfunc E() int { return 2 }\n")
+		hookWrite(t, dir, "l/l_"+goos+"_test.go", "package l\n\nimport \"testing\"\n\nfunc TestL(t *testing.T) {}\n")
+		hookWrite(t, dir, "l/l_"+goos+".go", "package l\n\nfunc L() int { return 1 }\n")
+
+		code, out := runVerify(t, dir, bin)
+		wantVerify(t, out, code, 0, "./l has no Go file for "+runtime.GOOS+"/"+runtime.GOARCH,
+			"$ go vet ./e\n", "$ go test -p 2 ./e\n", "$ env GOOS="+goos+" GOARCH="+goarch+" go vet ./e ./l\n")
+
+		// pkgsFor is what a pass for platform p takes: ./e everywhere, ./l where its
+		// files build.
+		pkgsFor := func(p string) string {
+			if pGOOS, _, _ := strings.Cut(p, "/"); pGOOS == goos {
+				return "./e\n./l\n"
+			}
+
+			return "./e\n"
+		}
+
+		lint := "GOOS= GOARCH=\nrun\n--allow-serial-runners\n--concurrency=4\n./e\n"
+		for _, p := range otherPlatforms() {
+			pGOOS, pGOARCH, _ := strings.Cut(p, "/")
+			lint += "GOOS=" + pGOOS + " GOARCH=" + pGOARCH + "\nrun\n--allow-serial-runners\n--concurrency=4\n" + pkgsFor(p)
+		}
+
+		var forksafe string
+		for _, p := range []string{"darwin/arm64", "linux/amd64"} {
+			forksafe += "v1 " + p + "\n  \"-forksafe\"\n" +
+				strings.ReplaceAll(strings.ReplaceAll(pkgsFor(p), "./", "  \"./"), "\n", "\"\n")
+		}
+
+		if got := recorded(t, bin, "golangci-lint"); got != lint {
+			t.Errorf("golangci-lint was called with %q, want %q\n%s", got, lint, out)
+		}
+
+		if got := recorded(t, bin, "billetlint"); got != forksafe {
+			t.Errorf("billetlint was called with %q, want %q\n%s", got, forksafe, out)
+		}
+	})
+
+	t.Run("a vet finding only the other platform compiles fails the run", func(t *testing.T) {
+		t.Parallel()
+
+		other := otherOS()
+		goos, _, _ := strings.Cut(other, "/")
+
+		dir, bin := verifyFixture(t)
+		hookWrite(t, dir, "v/v.go", "package v\n\nfunc V() int { return 1 }\n")
+		hookWrite(t, dir, "v/v_"+goos+".go", "package v\n\nimport \"fmt\"\n\nfunc W() { fmt.Printf(\"%d\\n\", \"s\") }\n")
+
+		code, out := runVerify(t, dir, bin)
+		wantVerify(t, out, code, 1, "FAILED: the root module: go vet "+other)
+
+		// THIS PLATFORM'S VET PASSED: the FAILED line names no other vet.
+		at := strings.LastIndex(out, "FAILED: ")
+		if at < 0 {
+			t.Fatalf("the run named no failure:\n%s", out)
+		}
+
+		if strings.Contains(strings.ReplaceAll(out[at:], "the root module: go vet "+other, ""), "go vet") {
+			t.Errorf("this platform's vet failed, where the file is not compiled:\n%s", out)
+		}
+	})
+
+	// A PACKAGE THE HOST'S FILTER DROPPED is still checked for the platform it builds on:
+	// a non-Go change runs the embed listing, which says the package does not build here.
+	t.Run("a package that does not build here, selected by its embed, is checked where it builds", func(t *testing.T) {
+		t.Parallel()
+
+		other := otherOS()
+		goos, goarch, _ := strings.Cut(other, "/")
+
+		dir, bin := verifyFixture(t)
+		hookWrite(t, dir, "l/x.txt", "one\n")
+		hookWrite(t, dir, "l/l_"+goos+".go", "package l\n\nimport _ \"embed\"\n\n//go:embed x.txt\nvar X string\n")
+		hookGit(t, dir, "add", ".")
+		hookGit(t, dir, "commit", "-q", "-m", "a package for the other platform alone")
+		hookGit(t, dir, "update-ref", "refs/remotes/origin/main", "HEAD")
+		hookWrite(t, dir, "l/x.txt", "two\n")
+
+		code, out := runVerify(t, dir, bin)
+		wantVerify(t, out, code, 0, "l does not build on this host", "the root module: ./l (l/x.txt changed",
+			"$ env GOOS="+goos+" GOARCH="+goarch+" go vet ./l\n")
+
+		// NOTHING FOR THIS HOST, and each other platform's pass on ./l alone.
+		if strings.Contains(out, "$ go vet ./l") || strings.Contains(out, "$ go test -p 2 ./l") {
+			t.Errorf("./l was vetted or tested for this host, where it has no file:\n%s", out)
+		}
+
+		var lint, forksafe string
+
+		for _, p := range otherPlatforms() {
+			if pGOOS, pGOARCH, _ := strings.Cut(p, "/"); pGOOS == goos {
+				lint += "GOOS=" + pGOOS + " GOARCH=" + pGOARCH + "\nrun\n--allow-serial-runners\n--concurrency=4\n./l\n"
+			}
+		}
+
+		for _, p := range []string{"darwin/arm64", "linux/amd64"} {
+			if pGOOS, _, _ := strings.Cut(p, "/"); pGOOS == goos {
+				forksafe += "v1 " + p + "\n  \"-forksafe\"\n  \"./l\"\n"
+			}
+		}
+
+		if got := recorded(t, bin, "golangci-lint"); got != lint {
+			t.Errorf("golangci-lint was called with %q, want %q\n%s", got, lint, out)
+		}
+
+		if got := recorded(t, bin, "billetlint"); got != forksafe {
+			t.Errorf("billetlint was called with %q, want %q\n%s", got, forksafe, out)
+		}
+	})
+
+	// A PACKAGE go list DOES NOT NAME BACK is checked anyway, and the run fails: a go that
+	// leaves e's record out of every per-platform listing.
+	t.Run("a package the listing does not name is checked and fails the run", func(t *testing.T) {
+		t.Parallel()
+
+		realGo, err := exec.LookPath("go")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		dir, bin := verifyFixture(t)
+		writeExecutable(t, filepath.Join(bin, "go"), "#!/bin/sh\nif [ \"$1\" = list ] && [ \"$2\" = -e ]; then\n\t"+
+			realGo+" \"$@\" | awk -F '\\t' '$1 != \"example.com/fixture/e\"'\n\texit\nfi\nexec "+realGo+" \"$@\"\n")
+		hookWrite(t, dir, "e/e.go", "package e\n\nfunc E() int { return 2 }\n")
+
+		code, out := runVerify(t, dir, bin)
+		wantVerify(t, out, code, 1, "go list named no package ./e", "FAILED: the root module: which packages build for",
+			"$ go vet ./e\n")
+	})
+
+	// A READER THE MAP WRITES WITH ./ OR A TRAILING / is the package the go tool names.
+	t.Run("a reader written with ./ or a trailing / selects its package", func(t *testing.T) {
+		t.Parallel()
+
+		dir, bin := verifyFixture(t)
+		hookWrite(t, dir, "scripts/verify-readers.tsv", "# What reads a file by a path.\ndocs/index.rst\t./e/\n")
+		hookGit(t, dir, "add", ".")
+		hookGit(t, dir, "commit", "-q", "-m", "a reader written with ./ and a slash")
+		hookGit(t, dir, "update-ref", "refs/remotes/origin/main", "HEAD")
+		hookWrite(t, dir, "docs/index.rst", "Fixture\n=======\n\nMore.\n")
+
+		code, out := runVerify(t, dir, bin)
+		wantVerify(t, out, code, 0, "the root module: ./e (docs/index.rst is read by a path", "$ go vet ./e\n")
+	})
+
+	// A PACKAGE WITH FILES FOR NO PLATFORM HERE is checked nowhere, which fails the run.
+	t.Run("a package that builds for no platform listed fails the run", func(t *testing.T) {
+		t.Parallel()
+
+		dir, bin := verifyFixture(t)
+		hookWrite(t, dir, "n/n.go", "//go:build billetnever\n\npackage n\n")
+
+		code, out := runVerify(t, dir, bin)
+		wantVerify(t, out, code, 1, "./n has no Go file for any of", "FAILED: the root module: ./n builds for none of")
+	})
+
+	// A NESTED MODULE IS VETTED FOR THE OTHER PLATFORM TOO, though only the root module
+	// is linted: tools/lint's own change, beside a root package's.
+	t.Run("a nested module's vet finding for the other platform fails the run", func(t *testing.T) {
+		t.Parallel()
+
+		other := otherOS()
+		goos, _, _ := strings.Cut(other, "/")
+
+		dir, bin := verifyFixture(t)
+		hookWrite(t, dir, "tools/lint/cmd/billetlint/vet_"+goos+".go",
+			"package main\n\nimport \"fmt\"\n\nfunc vetMe() { fmt.Printf(\"%d\\n\", \"s\") }\n")
+		hookWrite(t, dir, "z/z.go", "package z\n\nfunc Z() int { return 1 }\n")
+
+		code, out := runVerify(t, dir, bin)
+		wantVerify(t, out, code, 1, "FAILED: ", "tools/lint: go vet "+other)
+	})
+
+	t.Run("a lint finding only for the other platform fails the run", func(t *testing.T) {
+		t.Parallel()
+
+		other := otherOS()
+		goos, _, _ := strings.Cut(other, "/")
+
+		dir, bin := verifyFixture(t)
+		hookWrite(t, dir, "e/e.go", "package e\n\nfunc E() int { return 2 }\n")
+
+		code, out := runVerify(t, dir, bin, "VERIFY_FAKE_LINT_FAILS="+goos)
+		wantVerify(t, out, code, 1, "FAILED: golangci-lint "+other)
 	})
 
 	t.Run("an unformatted file fails gofmt", func(t *testing.T) {

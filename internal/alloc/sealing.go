@@ -39,7 +39,72 @@ var (
 	// wrapping prepared outside the ledger and the transaction that would record it:
 	// the caller prepares it again from what the ledger holds now.
 	ErrSealingKeyMoved = errors.New("alloc: the sealing keys changed since this was prepared")
+	// ErrNotTheController means a key write held to a controller claim (AtControllerEpoch)
+	// found the ledger's claim at another epoch, or none: the host that made the key does
+	// not hold the claim, so the key would exist on a standby alone (#1530).
+	ErrNotTheController = errors.New("alloc: the controller claim is not the one this key's host holds")
 )
+
+// SealingWriteOption is how a key's registration or rotation is held to where it runs.
+type SealingWriteOption func(*sealingWrite)
+
+type sealingWrite struct {
+	// epoch is the controller claim the write is held to; zero holds it to none.
+	epoch  int64
+	fenced bool
+}
+
+// AtControllerEpoch holds a key's registration or rotation to the controller claim at
+// epoch, which the caller proved its own host's controller holds: the transaction
+// reads the ledger's claim and refuses with ErrNotTheController unless it is still at
+// epoch (#1530). An epoch of zero is no claim, and refuses.
+func AtControllerEpoch(epoch int64) SealingWriteOption {
+	return func(w *sealingWrite) { w.epoch, w.fenced = epoch, true }
+}
+
+// ControllerClaim is who the ledger says holds the controller claim now, and at what
+// epoch; an empty holder at epoch zero is none. A key command reads it to refuse before it
+// writes a key file, and its write reads it again (AtControllerEpoch).
+func (a *Allocator) ControllerClaim(ctx context.Context) (string, int64, error) {
+	claim, err := a.db.ControllerHolder(ctx)
+
+	return claim.Holder, claim.Epoch, err
+}
+
+// sealingWriteOf applies opts.
+func sealingWriteOf(opts []SealingWriteOption) sealingWrite {
+	var w sealingWrite
+	for _, o := range opts {
+		o(&w)
+	}
+
+	return w
+}
+
+// checkClaimTx refuses a write held to a claim the ledger does not hold now, read in the
+// write's own transaction so no claim can move between the read and the write.
+func (w sealingWrite) checkClaimTx(ctx context.Context, tx *sql.Tx) error {
+	if !w.fenced {
+		return nil
+	}
+	if w.epoch <= 0 {
+		return fmt.Errorf("%w: it is held to no claim", ErrNotTheController)
+	}
+
+	row, err := state.ReadQueries(tx).ReadControllerClaim(ctx)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return fmt.Errorf("%w: the ledger records no controller claim, and this host's controller held epoch %d",
+			ErrNotTheController, w.epoch)
+	case err != nil:
+		return fmt.Errorf("alloc: read the controller claim: %w", err)
+	case row.Epoch != w.epoch:
+		return fmt.Errorf("%w: %s holds it at epoch %d, and this host's controller held epoch %d",
+			ErrNotTheController, row.Holder, row.Epoch, w.epoch)
+	}
+
+	return nil
+}
 
 // SealingKeyState is where a key-encryption key is in its life.
 type SealingKeyState string
@@ -285,20 +350,24 @@ func (a *Allocator) CurrentSealingKey(ctx context.Context) (string, error) {
 // key, and its file is left, never removed, for an operator to see; any other key
 // with none current is a registry billet never writes, and a first key is never made
 // past it. fingerprint commits to the key (sealing.Fingerprint), so a key file is
-// held to it before anything reports the key held or seals under it.
-func (a *Allocator) RegisterSealingKey(ctx context.Context, id, fingerprint, by string) error {
+// held to it before anything reports the key held or seals under it. opts may hold
+// the registration to a controller claim (AtControllerEpoch), since the key's file is on
+// this host alone.
+func (a *Allocator) RegisterSealingKey(ctx context.Context, id, fingerprint, by string,
+	opts ...SealingWriteOption,
+) error {
 	return a.registerSealingKey(ctx, newSealingKey{id: id, provider: SealingLocal, ref: id, fingerprint: fingerprint},
-		by)
+		by, sealingWriteOf(opts))
 }
 
 // RegisterKMSSealingKey records the deployment's first key, one held in AWS KMS under
 // keyARN, which the caller has already proved it can use, as the current one, refused
 // as RegisterSealingKey's is.
 func (a *Allocator) RegisterKMSSealingKey(ctx context.Context, id, keyARN, by string) error {
-	return a.registerSealingKey(ctx, newSealingKey{id: id, provider: SealingAWSKMS, ref: keyARN}, by)
+	return a.registerSealingKey(ctx, newSealingKey{id: id, provider: SealingAWSKMS, ref: keyARN}, by, sealingWrite{})
 }
 
-func (a *Allocator) registerSealingKey(ctx context.Context, k newSealingKey, by string) error {
+func (a *Allocator) registerSealingKey(ctx context.Context, k newSealingKey, by string, w sealingWrite) error {
 	if err := k.check(); err != nil {
 		return err
 	}
@@ -310,6 +379,10 @@ func (a *Allocator) registerSealingKey(ctx context.Context, k newSealingKey, by 
 	}
 
 	return a.db.Tx(ctx, func(tx *sql.Tx) error {
+		if err := w.checkClaimTx(ctx, tx); err != nil {
+			return err
+		}
+
 		q := state.WriteQueries(tx)
 
 		keys, err := q.ListSealingKeys(ctx)
@@ -377,12 +450,13 @@ func (a *Allocator) SealingDataKeys(ctx context.Context) ([]DataKey, error) {
 //
 // fromID IS THE KEY THE CALLER PROVED IT HOLDS, and a rotation finding another key
 // current is refused: with no data key to unwrap, nothing else would notice that it
-// replaced a key the caller never saw.
+// replaced a key the caller never saw. opts may hold it to a controller claim, as
+// RegisterSealingKey's may.
 func (a *Allocator) RotateSealingKey(ctx context.Context, fromID, toID, fingerprint, by string, read []DataKey,
-	rewrapped map[string]string,
+	rewrapped map[string]string, opts ...SealingWriteOption,
 ) (int, error) {
 	return a.rotateSealingKey(ctx, fromID, newSealingKey{id: toID, provider: SealingLocal, ref: toID,
-		fingerprint: fingerprint}, by, read, rewrapped)
+		fingerprint: fingerprint}, by, read, rewrapped, sealingWriteOf(opts))
 }
 
 // RotateToKMSSealingKey is RotateSealingKey to a key held in AWS KMS under keyARN,
@@ -391,11 +465,11 @@ func (a *Allocator) RotateToKMSSealingKey(ctx context.Context, fromID, toID, key
 	rewrapped map[string]string,
 ) (int, error) {
 	return a.rotateSealingKey(ctx, fromID, newSealingKey{id: toID, provider: SealingAWSKMS, ref: keyARN}, by, read,
-		rewrapped)
+		rewrapped, sealingWrite{})
 }
 
 func (a *Allocator) rotateSealingKey(ctx context.Context, fromID string, to newSealingKey, by string,
-	read []DataKey, rewrapped map[string]string,
+	read []DataKey, rewrapped map[string]string, w sealingWrite,
 ) (int, error) {
 	if err := to.check(); err != nil {
 		return 0, err
@@ -415,6 +489,10 @@ func (a *Allocator) rotateSealingKey(ctx context.Context, fromID string, to newS
 	var count int
 
 	err := a.db.Tx(ctx, func(tx *sql.Tx) error {
+		if err := w.checkClaimTx(ctx, tx); err != nil {
+			return err
+		}
+
 		q := state.WriteQueries(tx)
 		now := ts(a.now())
 

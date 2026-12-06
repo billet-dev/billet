@@ -116,6 +116,18 @@ type WorkspaceResponse struct {
 	// one workspace is shown and it runs; absent from a list and for a workspace that does
 	// not run.
 	Agent *AgentState `json:"agent,omitempty"`
+	// Previews is each of its preview ports' URL as a browser opens it (ADR-040): the ports
+	// its recorded network names that server.workspaces.network still allows, the ones the
+	// edge serves, on the edge's previews domain; none where the edge serves no previews or
+	// its network does not read. A URL is where its preview would be, not that it answers:
+	// a workspace that is not running serves none.
+	Previews []PreviewURL `json:"previews" nullable:"false"`
+}
+
+// PreviewURL is one preview port's URL.
+type PreviewURL struct {
+	Port int    `json:"port"`
+	URL  string `json:"url"`
 }
 
 // The words an agent's state is read in (#1324): closed sets, so nothing a guest wrote
