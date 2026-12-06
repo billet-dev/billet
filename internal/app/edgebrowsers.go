@@ -93,17 +93,21 @@ func startRefusal(err error) error {
 		}
 
 		return &api.ContextNotReady{}
-	case errors.Is(err, browserctl.ErrNoGolden), errors.Is(err, alloc.ErrNoCapacity):
-		return fmt.Errorf("%w: %w", api.ErrNoBrowserRoom, err)
-	case errors.Is(err, alloc.ErrBrowserRefused):
-		// BILLET'S OWN WORDS, after its sentinel's: what the refusal says of the request.
-		return &api.BrowserRefusal{Reason: refusalWords(err)}
+	// A LIST'S ANSWER BEFORE ROOM'S (#1031): a start that tried a golden for room and then met a
+	// list no node enforces says the list, which no retry changes.
+	case errors.Is(err, alloc.ErrAllowedHostsRequired):
+		return api.ErrAllowedHostsRequired
 	case errors.Is(err, alloc.ErrAllowedHostsNotEnforced):
 		return api.ErrAllowedHostsNotEnforced
 	case errors.Is(err, alloc.ErrAllowedHostsConflict):
 		return api.ErrAllowedHostsConflict
 	case errors.Is(err, application.ErrStoredAllowedHosts):
 		return fmt.Errorf("%w: %w", api.ErrAllowedHostsUnreadable, err)
+	case errors.Is(err, browserctl.ErrNoGolden), errors.Is(err, alloc.ErrNoCapacity):
+		return fmt.Errorf("%w: %w", api.ErrNoBrowserRoom, err)
+	case errors.Is(err, alloc.ErrBrowserRefused):
+		// BILLET'S OWN WORDS, after its sentinel's: what the refusal says of the request.
+		return &api.BrowserRefusal{Reason: refusalWords(err)}
 	case errors.Is(err, alloc.ErrAllowedHosts):
 		return &api.BrowserRefusal{Reason: allowedHostsWords(err)}
 	}

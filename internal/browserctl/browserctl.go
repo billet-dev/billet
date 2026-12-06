@@ -708,18 +708,12 @@ func (c *Controller) session(ctx context.Context, s browser.Session, cmp workspa
 		return c.computes.Stop(ctx, cmp)
 	}
 
-	// A SESSION WITH A LIST OF ALLOWED HOSTS IS NEVER STARTED WITHOUT IT (#1031), neither its
-	// first start nor one asked again of a compute recorded running: this plane sends no list,
-	// so a session recorded with one, or with one that does not read, is asked nothing and is
-	// released at its start bound. One already running was started with its list, and is
-	// carried as any other.
-	if s.State == browser.StateStarting && (s.AllowedHosts != nil || s.AllowedHostsUnreadable) {
-		return fmt.Errorf("session %s has a list of allowed hosts, which no start this control plane sends "+
-			"carries", s.ID)
-	}
-
 	switch cmp.Phase {
 	case workspace.PhasePlaced, workspace.PhaseLaunching:
+		if err := startCarriesItsList(s); err != nil {
+			return err
+		}
+
 		return c.start(ctx, s, cmp)
 	case workspace.PhaseRunning:
 		if gone, err := c.computes.Presence(ctx, cmp); err != nil || gone {
@@ -729,6 +723,10 @@ func (c *Controller) session(ctx context.Context, s browser.Session, cmp workspa
 		// A START WHOSE COMPUTE WAS RECORDED RUNNING AND WHOSE SESSION WAS NOT: its node
 		// answers the same start again with what it answered first.
 		if s.State == browser.StateStarting {
+			if err := startCarriesItsList(s); err != nil {
+				return err
+			}
+
 			return c.answeredAgain(ctx, s, cmp)
 		}
 
@@ -738,6 +736,19 @@ func (c *Controller) session(ctx context.Context, s browser.Session, cmp workspa
 		}
 	case workspace.PhaseStopping:
 		return c.computes.Stop(ctx, cmp)
+	}
+
+	return nil
+}
+
+// startCarriesItsList refuses to ask for a session's start, first or again, when it has a list
+// of allowed hosts or one that does not read (#1031): this plane sends no list, so such a
+// session is asked nothing and released at its start bound. A compute being stopped or gone is
+// carried as any other's, and one already running was started with its list.
+func startCarriesItsList(s browser.Session) error {
+	if s.AllowedHosts != nil || s.AllowedHostsUnreadable {
+		return fmt.Errorf("session %s has a list of allowed hosts, which no start this control plane sends "+
+			"carries", s.ID)
 	}
 
 	return nil

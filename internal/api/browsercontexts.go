@@ -132,10 +132,11 @@ type BrowserContextResponse struct {
 	// Ready is its READY version, absent before one is saved.
 	Ready *BrowserContextVersionResponse `json:"ready,omitempty"`
 	// AllowedHosts is the context's own list of the hosts its sessions may reach (#1031),
-	// absent for none, unless AllowedHostsUnreadable says the ledger holds a list billet did
-	// not write, which admits none of its sessions.
-	AllowedHosts           []string `json:"allowed_hosts,omitempty" nullable:"false"`
-	AllowedHostsUnreadable bool     `json:"allowed_hosts_unreadable,omitempty"`
+	// absent for none, unless AllowedHostsUnreadable is set.
+	AllowedHosts []string `json:"allowed_hosts,omitempty" nullable:"false"`
+	// AllowedHostsUnreadable says the ledger holds a list of allowed hosts for the context
+	// that billet did not write: none of its sessions starts, and only deleting it mends that.
+	AllowedHostsUnreadable bool `json:"allowed_hosts_unreadable,omitempty"`
 }
 
 // BrowserContextVersionResponse is a context's READY version: when it was saved and how

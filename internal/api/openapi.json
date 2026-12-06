@@ -308,13 +308,14 @@
         "description": "BrowserContextResponse is one context, never its contents.",
         "properties": {
           "allowed_hosts": {
-            "description": "AllowedHosts is the context's own list of the hosts its sessions may reach (#1031), absent for none, unless AllowedHostsUnreadable says the ledger holds a list billet did not write, which admits none of its sessions.",
+            "description": "AllowedHosts is the context's own list of the hosts its sessions may reach (#1031), absent for none, unless AllowedHostsUnreadable is set.",
             "items": {
               "type": "string"
             },
             "type": "array"
           },
           "allowed_hosts_unreadable": {
+            "description": "AllowedHostsUnreadable says the ledger holds a list of allowed hosts for the context that billet did not write: none of its sessions starts, and only deleting it mends that.",
             "type": "boolean"
           },
           "chrome": {
@@ -427,13 +428,14 @@
         "description": "BrowserSessionResponse is one session.",
         "properties": {
           "allowed_hosts": {
-            "description": "AllowedHosts is the one list of hosts the session may reach (#1031), decided when it was made and never changed; absent, it reaches every public destination, unless AllowedHostsUnreadable says the ledger holds a list billet did not write, which no start carries: such a session is never started.",
+            "description": "AllowedHosts is the one list of hosts the session may reach (#1031), decided when it was made and never changed; absent, it reaches every public destination, unless AllowedHostsUnreadable is set.",
             "items": {
               "type": "string"
             },
             "type": "array"
           },
           "allowed_hosts_unreadable": {
+            "description": "AllowedHostsUnreadable says the ledger holds a list of allowed hosts for the session that billet did not write: what it may reach cannot be told, and it is never started.",
             "type": "boolean"
           },
           "cdp_url": {

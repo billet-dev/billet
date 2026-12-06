@@ -88,6 +88,9 @@ var (
 	// allowed hosts the ledger holds and billet did not write (#1031): what it would admit
 	// cannot be told, and no retry mends it.
 	ErrAllowedHostsUnreadable = errors.New("api: a list of allowed hosts is not one billet wrote")
+	// ErrAllowedHostsRequired is a session with no list of allowed hosts where the deployment
+	// requires one, while no node enforces a list (#1031): no session is offered.
+	ErrAllowedHostsRequired = errors.New("api: this deployment requires a list of allowed hosts")
 )
 
 // CodeAllowedHostsUnreadable is a refusal for ErrAllowedHostsUnreadable, answered 503.
@@ -183,10 +186,11 @@ type BrowserSessionResponse struct {
 	StartMillis   int64 `json:"start_ms,omitempty"`
 	// AllowedHosts is the one list of hosts the session may reach (#1031), decided when it
 	// was made and never changed; absent, it reaches every public destination, unless
-	// AllowedHostsUnreadable says the ledger holds a list billet did not write, which no start
-	// carries: such a session is never started.
-	AllowedHosts           []string `json:"allowed_hosts,omitempty" nullable:"false"`
-	AllowedHostsUnreadable bool     `json:"allowed_hosts_unreadable,omitempty"`
+	// AllowedHostsUnreadable is set.
+	AllowedHosts []string `json:"allowed_hosts,omitempty" nullable:"false"`
+	// AllowedHostsUnreadable says the ledger holds a list of allowed hosts for the session that
+	// billet did not write: what it may reach cannot be told, and it is never started.
+	AllowedHostsUnreadable bool `json:"allowed_hosts_unreadable,omitempty"`
 }
 
 // BrowserSessionList is an application's sessions, newest first.
@@ -232,6 +236,9 @@ var (
 		"a list of allowed hosts it would be held to is not one billet wrote, so what it admits cannot be told: an " +
 			"application's is mended by its operator setting it again, a context's only by deleting the context; " +
 			"asking again will not change that until then"}
+	refuseAllowedHostsRequired = &Refusal{http.StatusNotImplemented, CodeNotOffered,
+		"this deployment requires every session to name a list of allowed hosts, and no host enforces a list " +
+			"yet, so no session is offered; asking again will not change that until one does"}
 	refuseAllowedHostsNotEnforced = &Refusal{http.StatusNotImplemented, CodeNotOffered,
 		"a session with a list of allowed hosts is not offered yet: no host enforces one; asking again will not " +
 			"change that until one does"}
@@ -482,6 +489,8 @@ func browserRefusal(err error) *Refusal {
 		return refuseBrowserNotFound
 	case errors.Is(err, ErrNoBrowserRoom):
 		return refuseNoBrowserRoom
+	case errors.Is(err, ErrAllowedHostsRequired):
+		return refuseAllowedHostsRequired
 	case errors.Is(err, ErrAllowedHostsNotEnforced):
 		return refuseAllowedHostsNotEnforced
 	case errors.Is(err, ErrAllowedHostsUnreadable):

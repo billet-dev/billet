@@ -22,6 +22,11 @@ var ErrAllowedHosts = errors.New("alloc: the allowed hosts are not a list the re
 // reach every public destination, and never worth asking again until a node does.
 var ErrAllowedHostsNotEnforced = errors.New("alloc: no node enforces a list of allowed hosts yet")
 
+// ErrAllowedHostsRequired is a session with no list where server.browsers.require_allowed_hosts
+// asks for one, while no node enforces a list: it wraps ErrAllowedHostsNotEnforced, since
+// naming a list would only be refused as that too.
+var ErrAllowedHostsRequired = fmt.Errorf("%w, and this deployment requires a list", ErrAllowedHostsNotEnforced)
+
 // ErrAllowedHostsUnreadable is a stored list of allowed hosts billet did not write: what it
 // would admit cannot be told, so it admits nothing until its operator sets it again. It wraps
 // application.ErrStoredAllowedHosts, and is the ledger's could-not-tell, never the request's
@@ -181,8 +186,8 @@ func (a *Allocator) sessionHostsTx(ctx context.Context, q state.ReadOps, req Bro
 	// A DEPLOYMENT THAT REQUIRES A LIST, WHILE NO NODE ENFORCES ONE, OFFERS NO SESSION: naming a
 	// list would only be refused as not enforced, so the requirement's refusal is that one too.
 	if hosts == nil && a.requireAllowedHosts {
-		return nil, fmt.Errorf("%w: this deployment requires a list of allowed hosts, and neither the "+
-			"application, its context nor the request names one", ErrAllowedHostsNotEnforced)
+		return nil, fmt.Errorf("%w: neither the application, its context nor the request names one",
+			ErrAllowedHostsRequired)
 	}
 
 	return hosts, nil

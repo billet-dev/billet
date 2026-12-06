@@ -106,6 +106,17 @@ func TestAStartsRefusalIsTheAPIsWord(t *testing.T) {
 
 	// A LIST NO NODE ENFORCES YET IS NOT OFFERED, never no room to try again; and a list the
 	// ledger holds that billet did not write is its could-not-tell, never the request's fault.
+	// A LIST'S ANSWER WINS OVER ROOM'S, a start that tried a golden for room first included.
+	joined := errors.Join(fmt.Errorf("golden g1: %w", alloc.ErrNoCapacity), alloc.ErrAllowedHostsNotEnforced)
+	if err := startRefusal(joined); !errors.Is(err, api.ErrAllowedHostsNotEnforced) {
+		t.Errorf("a start that met no room and then a list = %v, want ErrAllowedHostsNotEnforced", err)
+	}
+
+	required := fmt.Errorf("%w: neither names one", alloc.ErrAllowedHostsRequired)
+	if err := startRefusal(required); !errors.Is(err, api.ErrAllowedHostsRequired) {
+		t.Errorf("a start under the requirement = %v, want ErrAllowedHostsRequired", err)
+	}
+
 	notEnforced := fmt.Errorf("browserctl: %w", alloc.ErrAllowedHostsNotEnforced)
 	if err := startRefusal(notEnforced); !errors.Is(err, api.ErrAllowedHostsNotEnforced) ||
 		errors.Is(err, api.ErrNoBrowserRoom) {
