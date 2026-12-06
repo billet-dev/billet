@@ -63,7 +63,7 @@ type InsertWorkspaceTaskRequestParams struct {
 }
 
 // A task an MCP client asked for a workspace's agent, waiting for its owner (#1623, migration
-// 129). Its words are recorded and decided here; nothing here asks an agent anything.
+// 130). Its words are recorded and decided here; nothing here asks an agent anything.
 func (q *Queries) InsertWorkspaceTaskRequest(ctx context.Context, arg InsertWorkspaceTaskRequestParams) error {
 	_, err := q.db.ExecContext(ctx, insertWorkspaceTaskRequest,
 		arg.ID,
