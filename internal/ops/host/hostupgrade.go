@@ -2337,7 +2337,7 @@ func (h *ledgerHost) RestoreLedger(_ context.Context, from string) error {
 		return fmt.Errorf("read who owns %s: %w", h.cfg.Server.IdentityDir, err)
 	}
 
-	ledger := filepath.Join(h.cfg.Server.IdentityDir, "billet.db")
+	ledger := state.LedgerPath(h.cfg.Server.IdentityDir)
 
 	// THE CANDIDATE'S WRITE-AHEAD LOG GOES FIRST, proved gone and its directory flushed
 	// before the snapshot is published (#1557). A candidate killed with the ledger open
@@ -2351,31 +2351,31 @@ func (h *ledgerHost) RestoreLedger(_ context.Context, from string) error {
 		return err
 	}
 
-	return copyFileOwnedBy(from, ledger, dir)
+	return restoreLedgerCopy(from, ledger, dir)
 }
 
-// removeLedgerSidecars removes the write-ahead log and shared-memory index beside a
-// ledger, by name and following nothing, and proves each absent; a name it cannot read
-// is could-not-tell, which stops the restore.
-func removeLedgerSidecars(ledger string) error {
-	removed := false
+// restoreLedgerCopy publishes the snapshot over the ledger, a variable so a test can
+// stop the publish and see what came before it.
+var restoreLedgerCopy = copyFileOwnedBy
 
+// removeLedgerSidecars removes the write-ahead log and shared-memory index beside a
+// ledger, by name and following nothing, proves each absent, and flushes the
+// directory, every time: an earlier attempt may have removed them and died before its
+// flush. A name still there, or one that cannot be read, stops the restore.
+func removeLedgerSidecars(ledger string) error {
 	for _, sidecar := range deployarchive.LedgerSidecarPaths(ledger) {
-		switch err := os.Remove(sidecar); {
-		case err == nil:
-			removed = true
-		case !errors.Is(err, fs.ErrNotExist):
+		if err := os.Remove(sidecar); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf("remove %s before restoring the ledger beside it: %w", sidecar, err)
 		}
 
-		if _, err := os.Lstat(sidecar); !errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("%s is still beside the ledger, or could not be read (%v), so the snapshot is not "+
-				"restored beside it", sidecar, err)
+		switch _, err := os.Lstat(sidecar); {
+		case err == nil:
+			return fmt.Errorf("%s is still beside the ledger after its removal, so the snapshot is not restored "+
+				"beside it", sidecar)
+		case !errors.Is(err, fs.ErrNotExist):
+			return fmt.Errorf("whether %s is gone could not be read, so the snapshot is not restored beside it: %w",
+				sidecar, err)
 		}
-	}
-
-	if !removed {
-		return nil
 	}
 
 	return syncUpgradeDir(filepath.Dir(ledger))

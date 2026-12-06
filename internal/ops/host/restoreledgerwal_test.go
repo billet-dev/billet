@@ -79,8 +79,48 @@ func TestARollbackRestoresTheLedgerWithoutTheCandidatesLog(t *testing.T) {
 	}
 }
 
+// THE LOG GOES BEFORE THE SNAPSHOT IS PUBLISHED: with the publish stopped, the log and
+// the index are already gone and the ledger is still the candidate's, so a crash between
+// the two leaves a file without its log, which the next attempt replaces, and never the
+// snapshot beside one.
+func TestTheLogIsGoneBeforeTheSnapshotIsPublished(t *testing.T) {
+	identity := t.TempDir()
+	ledger := filepath.Join(identity, "billet.db")
+	for name, body := range map[string]string{"billet.db": "the candidate's ledger", "billet.db-wal": "its log",
+		"billet.db-shm": "its index"} {
+		if err := os.WriteFile(filepath.Join(identity, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := restoreLedgerCopy
+	t.Cleanup(func() { restoreLedgerCopy = old })
+	var sawSidecars []string
+	restoreLedgerCopy = func(_, to string, _ os.FileInfo) error {
+		for _, name := range []string{"billet.db-wal", "billet.db-shm"} {
+			if _, err := os.Lstat(filepath.Join(filepath.Dir(to), name)); !errors.Is(err, fs.ErrNotExist) {
+				sawSidecars = append(sawSidecars, name)
+			}
+		}
+
+		return errors.New("the power went")
+	}
+
+	host := &ledgerHost{cfg: &config.Config{Server: &config.ServerConfig{IdentityDir: identity}}}
+	if err := host.RestoreLedger(t.Context(), filepath.Join(t.TempDir(), "snapshot.db")); err == nil {
+		t.Fatal("a restore whose publish failed succeeded")
+	}
+	if len(sawSidecars) != 0 {
+		t.Fatalf("the snapshot was published beside %v", sawSidecars)
+	}
+	if body, err := os.ReadFile(ledger); err != nil || string(body) != "the candidate's ledger" {
+		t.Fatalf("the ledger is %q, %v; want the candidate's, untouched", body, err)
+	}
+}
+
 // A LOG THAT CANNOT BE REMOVED STOPS THE RESTORE, and the snapshot is not published beside
-// it: what cannot be proved gone may be replayed onto it.
+// it: what cannot be proved gone may be replayed onto it. The removal's own failure and the
+// proof after it both refuse here, defence in depth, so this holds the pair, not either
+// alone.
 func TestALogThatCannotBeRemovedStopsTheRestore(t *testing.T) {
 	identity := t.TempDir()
 	ledger := filepath.Join(identity, "billet.db")
