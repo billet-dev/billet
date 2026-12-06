@@ -14,14 +14,14 @@ VALUES (@id, @scope, @image, @vcpu, @memory, @provider, @builder_compute, @node,
 SELECT id, scope, image, vcpu, memory, provider, builder_compute, node, store_id, snapshot,
        deployment, disk, fingerprint, record_digest, state_digest, memory_digest, state, shared,
        requested_by, created_at, published_at, retired_at, removed_at, detail, repository_id, kind,
-       network, application, application_commit, application_digest, components
+       network, application, application_commit, application_digest, components, barrier_revision
   FROM goldens WHERE id = @id;
 
 -- name: ListGoldens :many
 SELECT id, scope, image, vcpu, memory, provider, builder_compute, node, store_id, snapshot,
        deployment, disk, fingerprint, record_digest, state_digest, memory_digest, state, shared,
        requested_by, created_at, published_at, retired_at, removed_at, detail, repository_id, kind,
-       network, application, application_commit, application_digest, components
+       network, application, application_commit, application_digest, components, barrier_revision
   FROM goldens
  WHERE (CAST(@include_removed AS BIGINT) = 1 OR state NOT IN ('removed', 'failed'))
  ORDER BY created_at DESC, id
@@ -33,7 +33,7 @@ SELECT id, scope, image, vcpu, memory, provider, builder_compute, node, store_id
 SELECT id, scope, image, vcpu, memory, provider, builder_compute, node, store_id, snapshot,
        deployment, disk, fingerprint, record_digest, state_digest, memory_digest, state, shared,
        requested_by, created_at, published_at, retired_at, removed_at, detail, repository_id, kind,
-       network, application, application_commit, application_digest, components
+       network, application, application_commit, application_digest, components, barrier_revision
   FROM goldens
  WHERE state = 'published'
  ORDER BY created_at, id;
@@ -43,10 +43,17 @@ SELECT id, scope, image, vcpu, memory, provider, builder_compute, node, store_id
 SELECT id, scope, image, vcpu, memory, provider, builder_compute, node, store_id, snapshot,
        deployment, disk, fingerprint, record_digest, state_digest, memory_digest, state, shared,
        requested_by, created_at, published_at, retired_at, removed_at, detail, repository_id, kind,
-       network, application, application_commit, application_digest, components
+       network, application, application_commit, application_digest, components, barrier_revision
   FROM goldens
  WHERE state IN ('building', 'publishing', 'retired', 'removing')
  ORDER BY created_at, id;
+
+-- name: RecordGoldenRevision :execrows
+-- The barrier revision a golden's forks prove, as a node said it (migration 129, #1321): only
+-- over could-not-tell, so a revision once recorded is never changed by another answer.
+UPDATE goldens
+   SET barrier_revision = @barrier_revision
+ WHERE id = @id AND barrier_revision = 0 AND CAST(@barrier_revision AS BIGINT) > 0;
 
 -- name: RecordGoldenEvidence :execrows
 -- What the golden-build compute's node reported its capture published. Only while

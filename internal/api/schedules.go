@@ -59,6 +59,9 @@ type Schedules interface {
 	Run(ctx context.Context, id string) (schedule.Run, error)
 	// Timezone is the zone every schedule is read in, the deployment's.
 	Timezone() string
+	// GoldenTooOld reports whether the golden s's next run would start from is recorded too old
+	// for a scheduled run (#1321); false where it cannot tell, or s names no golden there is.
+	GoldenTooOld(ctx context.Context, s *schedule.Schedule) bool
 }
 
 // PermissionBypass is the permission mode that lets an unattended agent do anything, which
@@ -179,7 +182,7 @@ func (o *ScheduleOps) List(ctx context.Context, g *webauth.Grant, includeDeleted
 	for i := range list {
 		// THE ROW'S OWN ID DECIDES, whatever the backend was asked.
 		if list[i].OwnerID == owner.ID {
-			out.Schedules = append(out.Schedules, o.response(&list[i]))
+			out.Schedules = append(out.Schedules, o.response(ctx, &list[i]))
 		}
 	}
 
@@ -198,7 +201,7 @@ func (o *ScheduleOps) Get(ctx context.Context, g *webauth.Grant, id string) (Sch
 		return ScheduleResponse{}, err
 	}
 
-	return o.response(&s), nil
+	return o.response(ctx, &s), nil
 }
 
 // Create records a schedule of the caller's, its owner proved able to write to its
@@ -239,7 +242,7 @@ func (o *ScheduleOps) create(ctx context.Context, g *webauth.Grant, req Schedule
 		return ScheduleResponse{}, scheduleRefusal(err)
 	}
 
-	return o.response(&s), nil
+	return o.response(ctx, &s), nil
 }
 
 // Edit changes one of the caller's schedules: each member the edit gives replaces the
@@ -299,7 +302,7 @@ func (o *ScheduleOps) EditGuarded(ctx context.Context, g *webauth.Grant, id stri
 		return ScheduleResponse{}, scheduleRefusal(err)
 	}
 
-	return o.response(&after), nil
+	return o.response(ctx, &after), nil
 }
 
 // Delete deletes one of the caller's schedules: it fires nothing again, and keeps its runs'
@@ -326,7 +329,7 @@ func (o *ScheduleOps) Delete(ctx context.Context, g *webauth.Grant, id string) (
 		return ScheduleResponse{}, scheduleRefusal(err)
 	}
 
-	return o.response(&after), nil
+	return o.response(ctx, &after), nil
 }
 
 // RunNow fires one of the caller's schedules now, recorded whatever its owner's quotas say.
@@ -427,7 +430,7 @@ func (o *ScheduleOps) Run(ctx context.Context, g *webauth.Grant, id, runID strin
 }
 
 // response is s as its owner reads it.
-func (o *ScheduleOps) response(s *schedule.Schedule) ScheduleResponse {
+func (o *ScheduleOps) response(ctx context.Context, s *schedule.Schedule) ScheduleResponse {
 	out := ScheduleResponse{
 		ID: s.ID, Name: s.Name, Repository: s.Repository, Ref: s.Ref, Golden: s.GoldenID, Prompt: s.Prompt,
 		Agent: string(s.Agent), PermissionMode: string(s.PermissionMode), TimeLimit: s.TimeLimit.String(),
@@ -443,6 +446,14 @@ func (o *ScheduleOps) response(s *schedule.Schedule) ScheduleResponse {
 	// AN AUTO SCHEDULE PAUSED FIRES NOTHING UNTIL ITS OWNER RESUMES IT, outside MCP (#1321).
 	if s.PermissionMode == schedule.PermissionAuto && s.Paused() && !s.Deleted() {
 		out.Confirmation = AwaitingConfirmation(s.Name)
+	}
+
+	// A GOLDEN RECORDED TOO OLD FOR A SCHEDULED RUN, said before its next run ends so (#1321).
+	if !s.Deleted() && o.s.GoldenTooOld(ctx, s) {
+		out.GoldenNote = schedule.GoldenTooOldNote
+		if s.GoldenID != "" {
+			out.GoldenNote = schedule.OwnGoldenTooOldNote
+		}
 	}
 
 	if !s.Paused() && !s.Deleted() && !s.NextSlot.IsZero() {
