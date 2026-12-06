@@ -174,7 +174,8 @@ func bringUp(ctx context.Context, spec goldenspec.Spec, checkout, commit string,
 
 	// A DECLARATION OF COMMANDS ALONE (#1588) starts no dockerd and records no warm stack: its
 	// warm-up runs in the checkout, the checkout is emptied, and the declaration is recorded,
-	// so a fork's barrier, told of no stack, judges as it always has.
+	// which the hold reads to tell its barrier to carry no stack (`billet guest hold`'s
+	// carriesStack), so it judges a fork as it judges a plain golden's.
 	if spec.Stackless() {
 		return bringUpCommands(ctx, spec, checkout, s)
 	}

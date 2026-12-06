@@ -20,10 +20,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
+	"io/fs"
 	"path/filepath"
 	"regexp"
-	"syscall"
+
+	"github.com/junioryono/billet/internal/durablefile"
+	"github.com/junioryono/billet/internal/regularfile"
 )
 
 // StatusPath is where the guest records what became of its setup.
@@ -233,8 +235,9 @@ func ReadAnswer(r io.Reader) (Record, error) {
 	return rec, nil
 }
 
-// WriteStatus records r at path, whole or not at all: written beside it and renamed into
-// place, readable by everyone in the guest, as its stack's status is.
+// WriteStatus records r at path, whole or not at all, through billet's one durable install:
+// written beside it and renamed into place, readable by everyone in the guest, as its
+// stack's status is.
 func WriteStatus(path string, r Record) error {
 	line, err := r.Encode()
 	if err != nil {
@@ -242,66 +245,35 @@ func WriteStatus(path string, r Record) error {
 	}
 
 	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := (durablefile.Installer{}).MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("guestsetup: make %s: %w", dir, err)
 	}
 
-	tmp, err := os.CreateTemp(dir, ".setup-*.json")
+	_, err = durablefile.Installer{}.Install(dir, filepath.Base(path), 0o644, func(w io.Writer) error {
+		_, err := w.Write(line)
+
+		return err
+	})
 	if err != nil {
 		return fmt.Errorf("guestsetup: write the record: %w", err)
-	}
-
-	name := tmp.Name()
-	defer os.Remove(name) //nolint:errcheck // gone once renamed; a failure leaves nothing to keep
-
-	if _, err := tmp.Write(line); err != nil {
-		_ = tmp.Close()
-
-		return fmt.Errorf("guestsetup: write the record: %w", err)
-	}
-
-	if err := tmp.Chmod(0o644); err != nil {
-		_ = tmp.Close()
-
-		return fmt.Errorf("guestsetup: write the record: %w", err)
-	}
-
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("guestsetup: write the record: %w", err)
-	}
-
-	if err := os.Rename(name, path); err != nil {
-		return fmt.Errorf("guestsetup: install the record: %w", err)
 	}
 
 	return nil
 }
 
-// ReadStatus reads the record at path for the service's answer: a regular file, no link
-// followed, of at most maxLine bytes, that decode accepts. An absent record is StateNotAsked's
-// to say only to its caller: ErrNoRecord.
+// ReadStatus reads the record at path for the service's answer, through billet's one open
+// of a regular file (no link followed, no FIFO waited on), of at most one line that decode
+// accepts. An absent record is StateNotAsked's to say only to its caller: ErrNoRecord. A
+// record that is not a regular file is neither absent nor malformed: could-not-tell.
 func ReadStatus(path string) (Record, error) {
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
-	if errors.Is(err, os.ErrNotExist) {
+	raw, err := regularfile.ReadFile(path, maxLine+1, regularfile.Options{NoFollow: true})
+
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
 		return Record{}, ErrNoRecord
-	}
-
-	if err != nil {
-		return Record{}, fmt.Errorf("guestsetup: open the record: %w", err)
-	}
-	defer f.Close()
-
-	info, err := f.Stat()
-	if err != nil {
-		return Record{}, fmt.Errorf("guestsetup: read the record: %w", err)
-	}
-
-	if !info.Mode().IsRegular() {
-		return Record{}, fmt.Errorf("%w: the record is not a regular file", ErrMalformed)
-	}
-
-	raw, err := io.ReadAll(io.LimitReader(f, maxLine+2))
-	if err != nil {
+	case errors.Is(err, regularfile.ErrTooLarge):
+		return Record{}, fmt.Errorf("%w: the record is past its bound", ErrMalformed)
+	case err != nil:
 		return Record{}, fmt.Errorf("guestsetup: read the record: %w", err)
 	}
 

@@ -158,7 +158,9 @@ func hold(ctx context.Context, env cli.Env, args []string) error {
 		// in the golden's memory and so in every fork's, reads what its build recorded, and
 		// admits that and nothing else of Docker's, asking each warm service's declared check
 		// again through the probe its build asked.
-		if *application {
+		if *application && carriesStack(func() (goldenspec.Spec, error) {
+			return guestgolden.ReadSpec(guestgolden.SpecPath)
+		}) {
 			barrier.CarryStack(guestgolden.StackPath, func(ctx context.Context, p guestunique.Probe) bool {
 				return probeLoopback(ctx, goldenspec.Health{Kind: goldenspec.HealthKind(p.Kind), URL: p.URL, Port: p.Port})
 			})

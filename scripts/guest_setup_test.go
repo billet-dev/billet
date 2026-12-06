@@ -26,13 +26,18 @@ func TestTheWorkspaceAgentRunsItsRepositorysSetup(t *testing.T) {
 		noCheckout bool
 		asked      string
 		startFails bool
-		want       []string
+		// failOnce answers the first read as one that got no answer.
+		failOnce bool
+		want     []string
 	}{
 		{name: "asked", asked: "1", want: []string{"billet guest setup asked",
 			"systemd-run --unit=billet-setup.service --collect --quiet --no-block BILLET guest setup run", "after"}},
 		{name: "a unit that does not start", asked: "1", startFails: true, want: []string{"billet guest setup asked",
 			"systemd-run --unit=billet-setup.service --collect --quiet --no-block BILLET guest setup run",
 			"billet guest setup asked --not-started", "after"}},
+		{name: "a read that got no answer", asked: "1", failOnce: true, want: []string{"remint",
+			"billet guest setup asked",
+			"systemd-run --unit=billet-setup.service --collect --quiet --no-block BILLET guest setup run", "after"}},
 		{name: "not asked", asked: "", want: []string{"after"}},
 		{name: "withdrawn", asked: "withdrawn", want: []string{"after"}},
 		{name: "no billet in the guest", asked: "1", noBillet: true, want: []string{"after"}},
@@ -60,10 +65,16 @@ func TestTheWorkspaceAgentRunsItsRepositorysSetup(t *testing.T) {
 log() { echo "billet-agent: $*" >&2; }
 fetch() {
 	[ "$1" = workspace-setup ] || return 1
+	if [ -n "$FAIL_ONCE" ] && [ ! -e "$CALLS.failed" ]; then
+		: >"$CALLS.failed"
+		return 1
+	fi
 	[ -n "$ASKED" ] || return 3
 	if [ "$ASKED" = withdrawn ]; then printf ''; return 0; fi
 	printf '%s' "$ASKED"
 }
+remint() { echo remint >>"$CALLS"; }
+sleep() { :; }
 systemd-run() {
 	echo "systemd-run $*" >>"$CALLS"
 	return "$START"
@@ -75,7 +86,7 @@ echo after >>"$CALLS"
 
 			cmd := exec.CommandContext(t.Context(), "bash", "-c", script)
 			cmd.Env = append(os.Environ(), "CALLS="+calls, "GUEST_BILLET="+billet, "MOUNTED="+mounted,
-				"ASKED="+tc.asked, "START="+map[bool]string{false: "0", true: "1"}[tc.startFails])
+				"ASKED="+tc.asked, "FAIL_ONCE="+map[bool]string{false: "", true: "1"}[tc.failOnce], "START="+map[bool]string{false: "0", true: "1"}[tc.startFails])
 
 			if out, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("the block failed the workspace's branch: %v\n%s", err, out)

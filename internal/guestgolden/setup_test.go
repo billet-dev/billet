@@ -144,6 +144,12 @@ func TestWhatCannotBeSetUpIsSaid(t *testing.T) {
 			state:  guestsetup.StateFailed, reason: guestsetup.ReasonCheckoutUnread},
 		{name: "a refused declaration", decl: "version: 2\n",
 			state: guestsetup.StateFailed, reason: guestsetup.ReasonDeclarationRefused},
+		{name: "a dockerd that does not start", decl: stackDeclaration,
+			change: func(g *setupGuest) { g.docker.startErr = errors.New("no dockerd") },
+			state:  guestsetup.StateFailed, reason: guestsetup.ReasonStackFailed},
+		{name: "a stack that does not come up", decl: stackDeclaration,
+			change: func(g *setupGuest) { g.docker.upErr = errors.New("pull refused") },
+			state:  guestsetup.StateFailed, reason: guestsetup.ReasonStackFailed},
 		{name: "a one-shot that failed", decl: stackDeclaration, change: func(g *setupGuest) {
 			g.docker.made[2].ExitCode = 1
 		}, state: guestsetup.StateFailed, reason: guestsetup.ReasonStackUnhealthy, step: "migrate"},
@@ -195,6 +201,99 @@ func TestAWarmUpPastItsBoundTimesOut(t *testing.T) {
 	}
 }
 
+// EACH STEP IS BOUNDED BY WHAT THE DECLARATION SAYS: the warm-up by build.timeout and the start
+// by start.timeout, each its own, read from the deadline the step is handed; and a start past
+// its bound is timed out at its step.
+func TestEachStepIsBoundedByItsDeclaredTimeout(t *testing.T) {
+	t.Parallel()
+
+	spec, err := goldenspec.Parse([]byte(commandsDeclaration))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	g := aSetupGuest(commandsDeclaration)
+	steps := g.steps()
+
+	var warmLeft, startLeft time.Duration
+
+	steps.WarmUp = func(ctx context.Context, _ []string, _ string) error {
+		deadline, _ := ctx.Deadline()
+		warmLeft = time.Until(deadline)
+
+		return nil
+	}
+	steps.Start = func(ctx context.Context, _ []string, _ string) error {
+		deadline, _ := ctx.Deadline()
+		startLeft = time.Until(deadline)
+
+		return nil
+	}
+
+	if rec := Setup(t.Context(), theCheckout, steps); rec.State != guestsetup.StateRan {
+		t.Fatalf("the setup is %+v, want ran", rec)
+	}
+
+	within := func(left, bound time.Duration) bool { return left > bound-time.Minute && left <= bound }
+
+	if !within(warmLeft, spec.Build.Timeout) {
+		t.Errorf("the warm-up was handed %s, want build.timeout's %s", warmLeft, spec.Build.Timeout)
+	}
+
+	if !within(startLeft, spec.Start.Timeout) {
+		t.Errorf("the start was handed %s, want start.timeout's %s", startLeft, spec.Start.Timeout)
+	}
+
+	// THE START PAST ITS BOUND, timed out at its step.
+	steps.Start = func(ctx context.Context, _ []string, _ string) error { <-ctx.Done(); return ctx.Err() }
+
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+
+	if rec := Setup(ctx, theCheckout, steps); rec.State != guestsetup.StateFailed ||
+		rec.Reason != guestsetup.ReasonTimedOut || rec.Step != "start" {
+		t.Fatalf("a start past its bound is %+v, want timed out at start", rec)
+	}
+}
+
+// THE STACK IS BOUNDED BY build.timeout: compose's up is handed that deadline.
+func TestTheStackIsBoundedByTheBuildsTimeout(t *testing.T) {
+	t.Parallel()
+
+	spec, err := goldenspec.Parse([]byte(stackDeclaration))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	g := aSetupGuest(stackDeclaration)
+	steps := g.steps()
+
+	var upLeft time.Duration
+
+	steps.Docker = func(goldenspec.Compose, string) Docker { return &deadlineDocker{fakeDocker: g.docker, left: &upLeft} }
+
+	if rec := Setup(t.Context(), theCheckout, steps); rec.State != guestsetup.StateRan {
+		t.Fatalf("the setup is %+v, want ran", rec)
+	}
+
+	if upLeft <= spec.Build.Timeout-time.Minute || upLeft > spec.Build.Timeout {
+		t.Errorf("compose's up was handed %s, want build.timeout's %s", upLeft, spec.Build.Timeout)
+	}
+}
+
+// deadlineDocker is fakeDocker that records what is left of the deadline Up is handed.
+type deadlineDocker struct {
+	*fakeDocker
+	left *time.Duration
+}
+
+func (d *deadlineDocker) Up(ctx context.Context) error {
+	deadline, _ := ctx.Deadline()
+	*d.left = time.Until(deadline)
+
+	return d.fakeDocker.Up(ctx)
+}
+
 // A SERVICE NEVER HEALTHY WITHIN THE BOUND IS TIMED OUT, NAMED: its container's own check
 // says unhealthy, which may yet pass, so only the bound ends the wait.
 func TestAServiceNeverHealthyTimesOutNamed(t *testing.T) {
@@ -209,5 +308,23 @@ func TestAServiceNeverHealthyTimesOutNamed(t *testing.T) {
 	rec := Setup(ctx, theCheckout, g.steps())
 	if rec.State != guestsetup.StateFailed || rec.Reason != guestsetup.ReasonTimedOut || rec.Step != "db" {
 		t.Fatalf("the setup is %+v, want timed out at db", rec)
+	}
+}
+
+// A SETUP ITS GUEST STOPPED IS NOT ONE PAST ITS BOUND: a warm-up ended by its guest's
+// shutdown failed, and never ran out of time.
+func TestASetupStoppedIsNotTimedOut(t *testing.T) {
+	t.Parallel()
+
+	g := aSetupGuest(commandsDeclaration)
+	steps := g.steps()
+	steps.WarmUp = func(ctx context.Context, _ []string, _ string) error { <-ctx.Done(); return ctx.Err() }
+
+	ctx, cancel := context.WithCancel(t.Context())
+	time.AfterFunc(20*time.Millisecond, cancel)
+
+	if rec := Setup(ctx, theCheckout, steps); rec.State != guestsetup.StateFailed ||
+		rec.Reason != guestsetup.ReasonWarmUpFailed {
+		t.Fatalf("a setup stopped in its warm-up is %+v, want its warm-up failed", rec)
 	}
 }

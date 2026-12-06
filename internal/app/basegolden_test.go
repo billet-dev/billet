@@ -15,8 +15,8 @@ import (
 
 // baseController is a controller over a fresh ledger whose one host speaks this build's wire,
 // under a configuration naming "img" the deployment's base image (#1588), whose owners GitHub
-// grants a token, on a clock the test moves.
-func baseController(t *testing.T) (*workspacectl.Controller, *alloc.Allocator, *scriptedWire) {
+// grants a token, on a clock the test moves; and that grant, which counts what it minted.
+func baseController(t *testing.T) (*workspacectl.Controller, *alloc.Allocator, *scriptedWire, *tokenAccess) {
 	t.Helper()
 
 	db, err := state.Open(t.Context(), ledgertest.Dir(t))
@@ -43,17 +43,18 @@ func baseController(t *testing.T) (*workspacectl.Controller, *alloc.Allocator, *
 	wire := &scriptedWire{epoch: epoch, incarnation: "inc-1", found: true, running: true}
 
 	clock := &tokenClock{t: time.Date(2026, 12, 6, 9, 0, 0, 0, time.UTC)}
+	access := &tokenAccess{clock: clock}
 	cfg := &config.WorkspacesConfig{GoldenImages: []string{"img"}, BaseImage: "img",
 		Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{}}}}
 
 	ctl, err := workspacectl.New(a, wire, cfg, ctlDeployment, nil,
-		workspacectl.WithInterval(time.Hour, time.Nanosecond), workspacectl.WithWriteAccess(&tokenAccess{clock: clock}),
+		workspacectl.WithInterval(time.Hour, time.Nanosecond), workspacectl.WithWriteAccess(access),
 		workspacectl.WithGenerationKeys(fixedGenerationKeys{}), workspacectl.WithClock(clock.now))
 	if err != nil {
 		t.Fatalf("workspacectl.New: %v", err)
 	}
 
-	return ctl, a, wire
+	return ctl, a, wire, access
 }
 
 // publishedGolden records a golden of req through its capture and lets the controller publish
@@ -111,7 +112,7 @@ func (w *scriptedWire) launchOf(ws string) (*nodeapi.WorkspaceCommand, int) {
 func TestALaunchFromTheBaseAsksItsSetup(t *testing.T) {
 	t.Parallel()
 
-	ctl, a, wire := baseController(t)
+	ctl, a, wire, _ := baseController(t)
 	ctx := t.Context()
 
 	publishedGolden(t, ctl, a, alloc.GoldenBuildRequest{Kind: workspace.GoldenBase, Image: "img", VCPU: 2,
@@ -153,5 +154,52 @@ func TestALaunchFromTheBaseAsksItsSetup(t *testing.T) {
 
 	if launch, _ := wire.launchOf(fromOwn.ID); launch == nil || launch.Clone == nil || launch.Clone.Setup {
 		t.Fatalf("the create from the repository's own golden was launched %+v, want a clone and no setup", launch)
+	}
+}
+
+// A CREATE FROM THE BASE WAITS FOR ITS HOST'S PROCESS TO RUN ITS SETUP (#1588): placed at the
+// setup's wire, its host's process found below it at its start (a rollback since) is asked
+// nothing and minted nothing for, and the start goes ahead once a process at the wire is back.
+func TestACreateFromTheBaseWaitsForItsSetupsWire(t *testing.T) {
+	t.Parallel()
+
+	ctl, a, wire, access := baseController(t)
+
+	publishedGolden(t, ctl, a, alloc.GoldenBuildRequest{Kind: workspace.GoldenBase, Image: "img", VCPU: 2,
+		Memory: 4 * config.GiB, RequestedBy: "test"})
+
+	wire.mu.Lock()
+	wire.wires = map[string]int{ctlNode: nodeapi.VersionWorkspaceSetup - 1}
+	wire.mu.Unlock()
+
+	access.mu.Lock()
+	minted := access.minted
+	access.mu.Unlock()
+
+	ws, err := ctl.Create(t.Context(), workspacectl.CreateRequest{Owner: "octocat", Organisation: "acme",
+		Repository: "acme/web", Name: "from-base", By: "test"})
+	if err != nil {
+		t.Fatalf("a create on a repository with no golden of its own: %v", err)
+	}
+
+	passes(t, ctl, 3)
+
+	access.mu.Lock()
+	mintedBelow := access.minted - minted
+	access.mu.Unlock()
+
+	if launch, _ := wire.launchOf(ws.ID); launch != nil || mintedBelow != 0 {
+		t.Fatalf("below the setup's wire the create was launched %+v and %d tokens minted, want neither",
+			launch, mintedBelow)
+	}
+
+	wire.mu.Lock()
+	wire.wires = nil
+	wire.mu.Unlock()
+
+	passes(t, ctl, 3)
+
+	if launch, _ := wire.launchOf(ws.ID); launch == nil || launch.Clone == nil || !launch.Clone.Setup {
+		t.Fatalf("at the setup's wire the create was launched %+v, want one asking its setup", launch)
 	}
 }

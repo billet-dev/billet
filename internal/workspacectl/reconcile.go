@@ -974,6 +974,16 @@ func (c *Controller) compute(ctx context.Context, cmp workspace.Compute) error {
 		return nil
 	}
 
+	// A CREATE FROM THE BASE GOLDEN ONLY TO A PROCESS THAT RUNS ITS SETUP (#1588), held here
+	// before anything is minted for it: its placement chose a host at that wire, and one that
+	// registered older since waits for the next pass.
+	if fromBase && kind == nodeapi.CommandWorkspaceLaunch && target.Wire < nodeapi.VersionWorkspaceSetup {
+		c.log.Warn("a create from the base golden waits for its host's node to run its repository's setup",
+			"workspace", ws.ID, "node", cmp.Node, "wire", target.Wire)
+
+		return nil
+	}
+
 	// A RESUME ONLY TO A PROCESS THAT OPENS A SEALED GENERATION (#514): one registered lower
 	// since placement waits, its generation held, and nothing is unwrapped or minted for it.
 	if kind == nodeapi.CommandWorkspaceResume {

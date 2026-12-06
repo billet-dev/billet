@@ -67,28 +67,37 @@ var _ api.SetupStateReader = (*edgeWorkspaces)(nil)
 
 // SetupState says whether ws was restored from the deployment's base golden, and, for one
 // that runs, what became of its repository's setup, as its guest reports it (#1588). A golden
-// that cannot be read says neither, rather than a workspace from no base.
+// that cannot be read is never said to be no base's: its running guest is asked as a base's
+// is, and its answer, never asked or otherwise, is what is said.
 func (e *edgeWorkspaces) SetupState(ctx context.Context, ws workspace.Workspace) (bool, *api.SetupState) {
 	if ws.GoldenID == "" {
 		return false, nil
 	}
 
 	g, err := e.a.Golden(ctx, ws.GoldenID)
-	if err != nil || g.Kind != workspace.GoldenBase {
+	if err == nil && g.Kind != workspace.GoldenBase {
 		return false, nil
 	}
 
+	fromBase := err == nil
+
 	if ws.State != workspace.StateRunning || ws.CurrentCompute == "" {
+		if !fromBase {
+			state := unknownSetup(apiwire.AgentWhyUnreachable)
+
+			return false, &state
+		}
+
 		return true, nil
 	}
 
 	if e.setup == nil {
 		state := unknownSetup(apiwire.AgentWhyNotOffered)
 
-		return true, &state
+		return fromBase, &state
 	}
 
 	state := e.setup(ctx, ws)
 
-	return true, &state
+	return fromBase, &state
 }

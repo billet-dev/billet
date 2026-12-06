@@ -64,9 +64,8 @@ func TestWhatNoGuestWritesIsRefused(t *testing.T) {
 		"a negative time":           `{"state":"ran","seconds":-1}`,
 		"an unknown member":         `{"state":"ran","note":"hello"}`,
 		"two values":                `{"state":"ran"}{"state":"ran"}`,
-		"a member twice":            `{"state":"ran","state":"failed"}`,
+		"a member twice":            `{"state":"failed","state":"ran"}`,
 		"another spelling":          `{ "state":"ran"}`,
-		"a long line":               `{"state":"ran","step":"` + strings.Repeat("a", 600) + `"}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -88,6 +87,11 @@ func TestWhatNoGuestWritesIsRefused(t *testing.T) {
 
 	if _, err := ReadAnswer(strings.NewReader(`{"state":"ran"}`)); err == nil {
 		t.Fatal("an answer with no end of line was read")
+	}
+
+	// A LINE PAST ITS BOUND IS REFUSED AT THE BOUND, never read to its end: here it has none.
+	if _, err := ReadAnswer(strings.NewReader(strings.Repeat(" ", 4096))); !errors.Is(err, ErrMalformed) {
+		t.Fatalf("a line past its bound read as %v, want ErrMalformed", err)
 	}
 }
 
@@ -126,8 +130,12 @@ func TestTheGuestsRecordIsWrittenAndRead(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := ReadStatus(link); err == nil {
-		t.Fatal("a link where the record is was followed")
+	if _, err := ReadStatus(link); err == nil || errors.Is(err, ErrNoRecord) || errors.Is(err, ErrMalformed) {
+		t.Fatalf("a link where the record is read as %v, want an open that refused it", err)
+	}
+
+	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o644 {
+		t.Fatalf("the record is %v (%v), want readable by everyone in the guest, 0644", info.Mode(), err)
 	}
 
 	two := filepath.Join(dir, "two.json")

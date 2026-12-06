@@ -50,8 +50,9 @@ func (s SetupSteps) clock() time.Time {
 // cloned: the declaration read at the cloned commit as the commit stores it and held to every
 // rule, then its compose stack brought up and healthy within build.timeout where it declares
 // one, its warm-up run within what is left of that bound, and its start.argv started within
-// start.timeout. Every step runs as the workspace's account, in the workspace's own network
-// and with its own secrets, never a build's. It records running when it begins and what
+// start.timeout. The warm-up and the start run as the workspace's account, and dockerd and
+// compose as root as the workspace's own Docker does, every step in the workspace's own
+// network and with its own secrets, never a build's. It records running when it begins and what
 // became of it when it ends, and answers that record. Whatever failed, the workspace is left
 // as it is: a setup never stops it.
 func Setup(ctx context.Context, checkout string, s SetupSteps) guestsetup.Record {
@@ -114,7 +115,7 @@ func (s SetupSteps) setup(ctx context.Context, checkout string, began time.Time)
 
 	if len(spec.Build.WarmUp) > 0 {
 		if err := s.WarmUp(build, spec.Build.WarmUp, checkout); err != nil {
-			if build.Err() != nil {
+			if pastBound(build) {
 				return failed(guestsetup.ReasonTimedOut, "warm_up", commit)
 			}
 
@@ -127,7 +128,7 @@ func (s SetupSteps) setup(ctx context.Context, checkout string, began time.Time)
 		defer cancel()
 
 		if err := s.Start(start, spec.Start.Argv, checkout); err != nil {
-			if start.Err() != nil {
+			if pastBound(start) {
 				return failed(guestsetup.ReasonTimedOut, "start", commit)
 			}
 
@@ -138,13 +139,19 @@ func (s SetupSteps) setup(ctx context.Context, checkout string, began time.Time)
 	return guestsetup.Record{State: guestsetup.StateRan, Commit: commit}
 }
 
+// pastBound is whether ctx ended at its deadline: a setup stopped by its guest's shutdown is
+// not one that ran past its bound.
+func pastBound(ctx context.Context) bool {
+	return errors.Is(ctx.Err(), context.DeadlineExceeded)
+}
+
 // stack brings the declared compose stack up and waits for every declared service to be
 // healthy as the declaration judges it, within ctx: the reason and the step when it is not.
 // Unlike a golden's build it classes nothing and removes nothing: the stack is the
 // workspace's own, every service of it running on.
 func (s SetupSteps) stack(ctx context.Context, spec goldenspec.Spec, checkout string) (guestsetup.Reason, string) {
 	timedOut := func(why guestsetup.Reason) guestsetup.Reason {
-		if ctx.Err() != nil {
+		if pastBound(ctx) {
 			return guestsetup.ReasonTimedOut
 		}
 
@@ -174,7 +181,7 @@ func (s SetupSteps) stack(ctx context.Context, spec goldenspec.Spec, checkout st
 	// says it never will is unhealthy, each named.
 	for _, name := range spec.ServiceNames() {
 		if why := awaitHealthySince(ctx, spec, []string{name}, time.Time{}, d, steps); why != "" {
-			if why == guesthold.RefusedTimedOut || ctx.Err() != nil {
+			if pastBound(ctx) || (why == guesthold.RefusedTimedOut && ctx.Err() == nil) {
 				return guestsetup.ReasonTimedOut, name
 			}
 

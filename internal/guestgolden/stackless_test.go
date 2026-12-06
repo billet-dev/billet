@@ -33,7 +33,7 @@ func aCommandsSpec(t *testing.T) goldenspec.Spec {
 
 // A BUILD OF COMMANDS ALONE STARTS NO DOCKERD AND RECORDS NO WARM STACK (#1588): the commit
 // checked out, the warm-up run, the checkout emptied and the declaration recorded, in that
-// order, so a fork's barrier, told of no stack, judges as it always has.
+// order, the declaration recorded so the hold tells its barrier to carry no stack.
 func TestABuildOfCommandsAloneStartsNoStack(t *testing.T) {
 	t.Parallel()
 

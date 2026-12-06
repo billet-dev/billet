@@ -2853,8 +2853,21 @@ if [ "$workload_read" -eq 0 ] && [ "$workload" = workspace ]; then
 	# never says a setup it was asked for was not; one whose unit cannot start is recorded as
 	# that. What became of it is the guest's word in /run/billet/setup.json, which decides
 	# nothing, and one that failed leaves the workspace as it is.
-	if [ -x "${GUEST_BILLET:-/usr/libexec/billet/billet}" ] && [ -n "$workspace_checkout" ] &&
-		setup_asked=$(fetch workspace-setup 2>/dev/null) && [ "$setup_asked" = 1 ]; then
+	# A READ THAT GOT NO ANSWER IS ASKED AGAIN after a fresh token, as the terminal's is: a
+	# setup its host asked for and its guest could not read is never said to be not asked.
+	setup_asked_read=3
+	if [ -x "${GUEST_BILLET:-/usr/libexec/billet/billet}" ] && [ -n "$workspace_checkout" ]; then
+		while :; do
+			setup_asked_read=0
+			setup_asked=$(fetch workspace-setup 2>/dev/null) || setup_asked_read=$?
+			if [ "$setup_asked_read" -eq 0 ] || [ "$setup_asked_read" -eq 3 ]; then
+				break
+			fi
+			remint
+			sleep 5
+		done
+	fi
+	if [ "$setup_asked_read" -eq 0 ] && [ "$setup_asked" = 1 ]; then
 		if ! "${GUEST_BILLET:-/usr/libexec/billet/billet}" guest setup asked 2>/dev/null; then
 			log "the repository's setup could not be recorded as asked"
 		fi

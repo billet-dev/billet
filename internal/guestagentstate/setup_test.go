@@ -61,6 +61,25 @@ func TestTheServiceAnswersTheSetupsRequestWithItsOwnReader(t *testing.T) {
 		t.Fatalf("the setup's request was answered %q (%v), want %q", got, err, line)
 	}
 
+	// AND THE STATE'S WITH THE STATE'S, the setup's reader present beside it.
+	state := Answer{Session: SessionUp, State: StateWorking}
+	want, err := state.encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, err = exchange(t, Readers{
+		State: func(context.Context) Answer { return state },
+		Setup: func(context.Context) []byte {
+			t.Error("the state's request was answered with the setup's record")
+
+			return line
+		},
+	}, Ask)
+	if err != nil || string(got) != string(want) {
+		t.Fatalf("the state's request was answered %q (%v), want %q", got, err, want)
+	}
+
 	got, err = exchange(t, Readers{State: func(context.Context) Answer { return Answer{Session: SessionUp} }},
 		AskSetup)
 	if err == nil || len(got) != 0 {

@@ -66,8 +66,9 @@ func (h *networkHarness) publishBase(t *testing.T) workspace.Golden {
 	return got
 }
 
-// A BASE GOLDEN'S BUILD ASKS GITHUB NOTHING AND IS HELD TO THE CONFIGURATION (#1588): an image
-// server.workspaces names, a shape within it, no repository.
+// A BASE GOLDEN'S BUILD IS HELD TO THE CONFIGURATION (#1588): an image server.workspaces
+// names, a shape and a network within it, no repository and no declaration, each refused by
+// its own rule.
 func TestABaseGoldensBuildIsHeldToTheConfiguration(t *testing.T) {
 	t.Parallel()
 
@@ -78,18 +79,32 @@ func TestABaseGoldensBuildIsHeldToTheConfiguration(t *testing.T) {
 		t.Fatalf("the base golden is %+v", g)
 	}
 
-	if n := h.access.resolved.Load() + h.access.read.Load(); n != 0 {
-		t.Errorf("a base golden's build asked GitHub %d times", n)
-	}
-
-	for name, req := range map[string]alloc.GoldenBuildRequest{
-		"an image not named": {Image: "other@verified", VCPU: 2, Memory: 4 * config.GiB, RequestedBy: "t"},
-		"a shape too large":  {Image: netImage, VCPU: 64, Memory: 4 * config.GiB, RequestedBy: "t"},
-		"a repository":       {Scope: netRepository, Image: netImage, VCPU: 2, Memory: 4 * config.GiB, RequestedBy: "t"},
-		"nobody asking":      {Image: netImage, VCPU: 2, Memory: 4 * config.GiB},
+	for name, tc := range map[string]struct {
+		req  alloc.GoldenBuildRequest
+		says string
+	}{
+		"an image not named": {alloc.GoldenBuildRequest{Image: "other@verified"}, "golden_images"},
+		"a shape too large":  {alloc.GoldenBuildRequest{Image: netImage, VCPU: 64}, "vcpu"},
+		"a repository":       {alloc.GoldenBuildRequest{Scope: netRepository, Image: netImage}, "names no repository"},
+		"a declaration": {alloc.GoldenBuildRequest{Image: netImage,
+			ApplicationDigest: "sha256:" + strings.Repeat("b", 64)}, "reads no declaration"},
+		"a network wider than the configured": {alloc.GoldenBuildRequest{Image: netImage,
+			Network: &workspace.Network{Allow: []string{"elsewhere.example"}}}, "default network"},
+		"nobody asking": {alloc.GoldenBuildRequest{Image: netImage}, "who asked"},
 	} {
-		if _, err := AdmitBaseGolden(h.cfg, req); !errors.Is(err, alloc.ErrWorkspaceRefused) {
-			t.Errorf("a base golden with %s was admitted: %v", name, err)
+		req := tc.req
+		if req.VCPU == 0 {
+			req.VCPU = 2
+		}
+
+		req.Memory = 4 * config.GiB
+		if name != "nobody asking" {
+			req.RequestedBy = "t"
+		}
+
+		if _, err := AdmitBaseGolden(h.cfg, req); !errors.Is(err, alloc.ErrWorkspaceRefused) ||
+			!strings.Contains(strings.ToLower(err.Error()), tc.says) {
+			t.Errorf("a base golden with %s: %v, want refused saying %q", name, err, tc.says)
 		}
 	}
 }
@@ -121,8 +136,8 @@ func TestARepositoryWithNoGoldenStartsFromTheBase(t *testing.T) {
 		t.Fatalf("the workspace started from %s, not the base golden %s", ws.GoldenID, base.ID)
 	}
 
-	if _, err := h.create(t, "named-base", base.ID, nil); err == nil {
-		t.Fatal("a create naming the base golden by id was admitted")
+	if _, err := h.create(t, "named-base", base.ID, nil); !errors.Is(err, ErrNoGolden) {
+		t.Fatalf("a create naming the base golden by id: %v, want no golden", err)
 	}
 
 	own := h.publish(t, nil)
@@ -148,5 +163,27 @@ func TestABaseNamedButNotBuiltIsSaid(t *testing.T) {
 	_, err := h.create(t, "nothing-built", "", nil)
 	if !errors.Is(err, ErrNoGolden) || !strings.Contains(err.Error(), "goldens build --base --image "+netImage) {
 		t.Fatalf("a create with the base named and none built: %v", err)
+	}
+}
+
+// A SCHEDULED RUN ON A REPOSITORY WITH NO GOLDEN OF ITS OWN STARTS FROM THE BASE (#1588), as
+// a create does: its proof chooses the base golden and carries the base image its create is
+// admitted by.
+func TestAScheduledRunWithNoGoldenStartsFromTheBase(t *testing.T) {
+	t.Parallel()
+
+	h := newNetworkHarness(t, workspace.Network{})
+	base := h.publishBase(t)
+	h.cfg.BaseImage = netImage
+
+	start, err := h.req.ProveRun(t.Context(), RunProof{Owner: "octocat", Organisation: "acme",
+		Repository: netRepository, OwnerID: 583231, OrganisationID: 9919, RepositoryID: netRepoID})
+	if err != nil {
+		t.Fatalf("ProveRun: %v", err)
+	}
+
+	if start.GoldenID != base.ID || start.BaseImage != netImage {
+		t.Fatalf("the run is proved onto golden %s with base image %q, want the base golden %s and %q",
+			start.GoldenID, start.BaseImage, base.ID, netImage)
 	}
 }

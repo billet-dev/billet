@@ -113,7 +113,7 @@ func setupSteps(cloneDir, checkout string) guestgolden.SetupSteps {
 		},
 		Docker: func(compose goldenspec.Compose, checkout string) guestgolden.Docker {
 			return &dockerCLI{bin: "/usr/bin/docker", compose: compose, checkout: checkout,
-				daemonJSON: dockerDaemonJSON, startUnit: true}
+				startPlain: true}
 		},
 		Probe: probeLoopback,
 		WarmUp: func(ctx context.Context, argv []string, checkout string) error {

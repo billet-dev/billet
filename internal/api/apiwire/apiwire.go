@@ -121,7 +121,9 @@ type WorkspaceResponse struct {
 	// its own guest.
 	GoldenBase bool `json:"golden_base,omitempty"`
 	// Setup is what became of its repository's setup, AS ITS GUEST REPORTS IT (#1588), read
-	// when one workspace from the base golden is shown and it runs; absent otherwise.
+	// when one workspace from the base golden is shown and it runs; absent otherwise. Present
+	// beside no golden_base, the golden it started from could not be read: whether it is the
+	// base's is not told, and this says what its guest or the read did.
 	Setup *SetupState `json:"setup,omitempty"`
 }
 

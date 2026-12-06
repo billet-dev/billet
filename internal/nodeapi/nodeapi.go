@@ -1264,10 +1264,11 @@ const (
 	//
 	// REFUSED, both ways: a node below it would drop the request unread and start the
 	// workspace with no setup and nothing said, so the plane places a create from a base
-	// golden only on a process at it (alloc.BaseWorkspaceWireVersion) and refuses to send
-	// the request to one below it; and it opens the stream only on a process at it, a node
-	// below it refusing the kind as unknown, which the plane reads as could-not-tell, never
-	// as a setup that did not run. MinVersion does not move.
+	// golden only on a process at it (alloc.BaseWorkspaceWireVersion), holds its start until
+	// its host's process is at it, and dispatches a launch asking the setup only at it; a
+	// node below it refuses one by name; and the plane opens the stream only on a process
+	// at it, a node below it refusing the kind as unknown, which the plane reads as
+	// could-not-tell, never as a setup that did not run. MinVersion does not move.
 	VersionWorkspaceSetup = 94
 )
 

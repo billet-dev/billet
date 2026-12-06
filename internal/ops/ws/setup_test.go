@@ -28,7 +28,7 @@ func TestASetupIsSaidInBilletsWords(t *testing.T) {
 		{apiwire.SetupState{Read: apiwire.SetupRead, State: "failed", Reason: "stack_unhealthy", Step: "postgres"},
 			[]string{"a declared service never became healthy", `at "postgres"`}},
 		{apiwire.SetupState{Read: apiwire.SetupUnknown, Why: apiwire.AgentWhyNodeTooOld},
-			[]string{"unknown: "}},
+			[]string{"unknown: its node's billet does not ask"}},
 		{apiwire.SetupState{Read: apiwire.SetupRead, State: "exploded\x1b[2J"},
 			[]string{`said "exploded\x1b[2J"`}},
 		{apiwire.SetupState{Read: apiwire.SetupRead, State: "failed", Reason: "gremlins"},

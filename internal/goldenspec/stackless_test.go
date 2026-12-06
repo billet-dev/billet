@@ -113,6 +113,8 @@ func TestAHalfStackIsRefused(t *testing.T) {
 			"describe a stack, and compose.files names none"},
 		"an env file and no compose file": {theCommands + "compose:\n  env_file: .env\n",
 			"describe a stack, and compose.files names none"},
+		"a profile and no compose file": {theCommands + "compose:\n  profiles: [dev]\n",
+			"describe a stack, and compose.files names none"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

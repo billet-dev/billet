@@ -2374,6 +2374,15 @@ func execute(
 			// plane below it never sends either, and the answer would carry what it cannot read.
 			res.Error = fmt.Sprintf("command %q needs protocol %d, and this registration negotiated %d",
 				cmd.Kind, nodeapi.VersionWorkspaceClone, negotiated)
+		case cmd.Workspace.Clone != nil && cmd.Workspace.Clone.Setup && negotiated < nodeapi.VersionWorkspaceSetup:
+			// A CLONE ASKING ITS SETUP ONLY ON THE WIRE THAT CARRIES IT (#1588): a plane below it
+			// never asks one, and this node would start the workspace with no setup and say nothing.
+			res.Error = fmt.Sprintf("command %q asks a repository's setup, which needs protocol %d, and this "+
+				"registration negotiated %d", cmd.Kind, nodeapi.VersionWorkspaceSetup, negotiated)
+
+			if nodeapi.LaunchesWorkspace(cmd.Kind) {
+				res.Workspace = &nodeapi.WorkspaceResult{NotAttempted: true}
+			}
 		case (cmd.Kind == nodeapi.CommandHomesProbe || cmd.Workspace.HomeProbe != nil) &&
 			negotiated < nodeapi.VersionHomesProbe:
 			// A PROBE OF THE EFS HOMES ONLY ON THE WIRE THAT CARRIES IT (#1184): a plane below it

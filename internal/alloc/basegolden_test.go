@@ -68,15 +68,25 @@ func TestABaseGoldenIsNoRepositorys(t *testing.T) {
 		t.Fatalf("the base golden is recorded %+v", g)
 	}
 
-	for name, req := range map[string]GoldenBuildRequest{
-		"a scope":         {Scope: "acme/test"},
-		"a repository id": {RepositoryID: 7777},
-		"a declaration":   {Application: "{}", ApplicationCommit: strings.Repeat("a", 40)},
+	// EACH REFUSED BY ITS OWN RULE, named: a declaration's digest alone, which no other rule
+	// reads without the declaration beside it, is refused only by the base golden's.
+	for name, tc := range map[string]struct {
+		req  GoldenBuildRequest
+		says string
+	}{
+		"a scope":         {GoldenBuildRequest{Scope: "acme/test"}, "names no repository"},
+		"a repository id": {GoldenBuildRequest{RepositoryID: 7777}, "names no repository"},
+		"a declaration": {GoldenBuildRequest{Application: "{}", ApplicationCommit: strings.Repeat("a", 40)},
+			"no repository's declaration"},
+		"a digest": {GoldenBuildRequest{ApplicationDigest: "sha256:" + strings.Repeat("b", 64)},
+			"no repository's declaration"},
 	} {
+		req := tc.req
 		req.Kind, req.Image, req.VCPU, req.Memory, req.RequestedBy = workspace.GoldenBase, wsImage, 2, 4*config.GiB, "t"
 
-		if _, _, err := a.RequestGoldenBuild(t.Context(), req); !errors.Is(err, ErrWorkspaceRefused) {
-			t.Errorf("a base golden with %s was not refused: %v", name, err)
+		if _, _, err := a.RequestGoldenBuild(t.Context(), req); !errors.Is(err, ErrWorkspaceRefused) ||
+			!strings.Contains(err.Error(), tc.says) {
+			t.Errorf("a base golden with %s: %v, want refused saying %q", name, err, tc.says)
 		}
 	}
 }
@@ -147,5 +157,67 @@ func TestARepositorysGoldenStaysItsOwn(t *testing.T) {
 	})
 	if !errors.Is(err, ErrWorkspaceRefused) {
 		t.Fatalf("a repository's golden was admitted for another: %v", err)
+	}
+}
+
+// A FORK OF A WORKSPACE FROM THE BASE GOLDEN IS FROM ITS SOURCE'S GOLDEN (#1588): it names no
+// base image, as a fork never does, takes its source's view and asks no setup, so it is
+// admitted from the base golden its source started from.
+func TestAForkOfABaseWorkspaceIsAdmitted(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	a, _ := newWorkspaceAllocator(t)
+
+	reg := testRegistration(wsHost, config.ProviderFirecracker)
+	reg.VCPU, reg.Memory = 8, 16*config.GiB
+	reg.WireMax, reg.WireVersion = BaseWorkspaceWireVersion, BaseWorkspaceWireVersion
+	reg.RunsWorkspaces, reg.BuildsGoldens, reg.GoldenStore = true, true, wsStore
+	reg.SuspendsWorkspaces = true
+
+	epoch, err := a.RegisterNode(ctx, reg)
+	if err != nil {
+		t.Fatalf("RegisterNode: %v", err)
+	}
+
+	base := publishedBaseGolden(t, a, epoch)
+
+	if err := a.RecordNodeFingerprint(ctx, wsHost, epoch, wsImage, wsFingerprint); err != nil {
+		t.Fatalf("RecordNodeFingerprint: %v", err)
+	}
+
+	source, c, err := a.CreateWorkspace(ctx, CreateRequest{
+		Owner: "octocat", Organisation: "acme", OwnerID: 583231, OrganisationID: 9919, RepositoryID: 8888,
+		Repository: "acme/other", Name: "from-base", GoldenID: base.ID, CreatedBy: "test", BaseImage: wsImage,
+	})
+	if err != nil {
+		t.Fatalf("a create from the base golden: %v", err)
+	}
+
+	next, err := a.MarkComputeLaunching(ctx, c.ID, c.Epoch, wsHolder)
+	if err == nil {
+		_, err = a.MarkComputeRunning(ctx, c.ID, next)
+	}
+
+	if err == nil {
+		source, err = a.Workspace(ctx, source.ID)
+	}
+
+	if err == nil {
+		err = a.FinishStart(ctx, source.ID, source.Epoch, c.ID)
+	}
+
+	if err != nil {
+		t.Fatalf("run the source: %v", err)
+	}
+
+	fork, _, _, err := a.ForkWorkspace(ctx, source.ID, "forked", "", "test", 0,
+		ProvedOwner{User: 583231, Organisation: 9919, Repository: 8888})
+	if err != nil {
+		t.Fatalf("a fork of a workspace from the base golden: %v", err)
+	}
+
+	if fork.GoldenID != base.ID || fork.ForkedFrom != source.ID {
+		t.Fatalf("the fork is %+v, want one of %s from the base golden %s", fork, source.ID, base.ID)
 	}
 }
