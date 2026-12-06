@@ -2471,6 +2471,12 @@ func execute(
 				out.Workspace.HomePersistUnsupported = false
 			}
 
+			// A GOLDEN TOO OLD FOR ITS TASK, ONLY ON THE WIRE THAT CARRIES IT (#1321): a plane below
+			// it would refuse the whole answer, and sends no scheduled launch it is held to.
+			if out.Workspace != nil && negotiated < nodeapi.VersionScheduledRuns {
+				out.Workspace.GoldenTooOld = false
+			}
+
 			return out
 		}
 

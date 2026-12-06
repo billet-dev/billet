@@ -192,19 +192,35 @@ func (c *Computes) StartAt(ctx context.Context, cmp workspace.Compute, kind node
 			return nil, false, err
 		}
 
-		return nil, false, c.ledger.MarkComputeGone(ctx, cmp.ID, epoch, workspace.ProofTeardownStopped, "")
+		return nil, false, c.ledger.MarkComputeGone(ctx, cmp.ID, epoch, workspace.ProofTeardownStopped,
+			goldenTooOld(res.Workspace))
 	case res.Workspace.NothingStarted:
 		// A HOST THAT NO LONGER HOLDS THE GOLDEN is recorded so, in the transaction that
 		// refuses the start, so that no later create of an unshared golden is placed
 		// where its restore cannot start and no refusal waits on a fetch that cannot be.
 		goldenAbsent := res.Workspace.Absent && kind != nodeapi.CommandGoldenBuild
 
-		return nil, false, errors.Join(c.ledger.MarkComputeRefused(ctx, cmp.ID, epoch,
-			"the node proved nothing started: "+res.Error, goldenAbsent), forkRefusal(kind, res.Workspace))
+		detail := "the node proved nothing started: " + res.Error
+		if tooOld := goldenTooOld(res.Workspace); tooOld != "" {
+			detail = tooOld
+		}
+
+		return nil, false, errors.Join(c.ledger.MarkComputeRefused(ctx, cmp.ID, epoch, detail, goldenAbsent),
+			forkRefusal(kind, res.Workspace))
 	default:
 		return nil, false, errors.Join(fmt.Errorf("%s of %s on %s did not answer whether anything started: %s",
 			kind, cmp.ID, cmp.Node, res.Error), forkRefusal(kind, res.Workspace))
 	}
+}
+
+// goldenTooOld is the closed detail a failed start's compute records where its node said its
+// golden is too old for the scheduled task it was asked (#1321), and nothing otherwise.
+func goldenTooOld(res *nodeapi.WorkspaceResult) string {
+	if res != nil && res.GoldenTooOld {
+		return workspace.GoldenTooOldDetail
+	}
+
+	return ""
 }
 
 // ForkRefused is a fork's start, or its view, its host refused for good (#1150), for

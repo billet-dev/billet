@@ -1235,6 +1235,11 @@ type WorkspaceResult struct {
 	Aborted bool `json:"aborted,omitempty"`
 	// Absent says a golden is not published on the host (provider.ErrGoldenAbsent).
 	Absent bool `json:"absent,omitempty"`
+	// GoldenTooOld, from VersionScheduledRuns, says a failed launch's fork was refused while
+	// held because its golden's guest is too old for the scheduled task it was asked
+	// (provider.ErrGoldenTooOld): nothing of the task ran, and building the golden again on
+	// this billet is what changes it.
+	GoldenTooOld bool `json:"golden_too_old,omitempty"`
 	// Found says a find saw the compute's instance; false on an OK find is a
 	// positive observation that it is not there. Running says the instance found is
 	// executing.

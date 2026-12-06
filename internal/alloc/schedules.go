@@ -492,7 +492,7 @@ func (a *Allocator) StartRun(ctx context.Context, id string, epoch int64, st Sch
 		}
 
 		if err := q.InsertWorkspaceTask(ctx, ledgerdb.InsertWorkspaceTaskParams{
-			WorkspaceID: ws.ID, Prompt: s.Prompt, PermissionMode: string(s.PermissionMode),
+			WorkspaceID: ws.ID, Prompt: s.Prompt, PermissionMode: string(s.PermissionMode.Runs()),
 			CreatedAt: ts(now),
 		}); err != nil {
 			return fmt.Errorf("alloc: record workspace %s's task: %w", ws.Name, err)
@@ -808,7 +808,8 @@ func checkSchedule(s *schedule.Schedule) error {
 	case !s.Agent.Known():
 		return fmt.Errorf("a schedule starts claude-code, not %q", boundDetail(string(s.Agent)))
 	case !s.PermissionMode.Known():
-		return fmt.Errorf("a schedule's permission mode is default, acceptEdits, auto or bypassPermissions, not %q",
+		return fmt.Errorf("a schedule's permission mode is auto, acceptEdits, bypassPermissions or one saved "+
+			"before in default, not %q",
 			boundDetail(string(s.PermissionMode)))
 	case strings.TrimSpace(s.CreatedBy) == "":
 		return errors.New("a schedule names who made it")

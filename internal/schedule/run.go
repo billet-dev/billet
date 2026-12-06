@@ -83,6 +83,12 @@ const (
 	// ReasonGoldenNetwork is a golden whose default network the deployment's no longer
 	// allows.
 	ReasonGoldenNetwork Reason = "golden_network"
+	// ReasonGoldenTooOld is a golden whose guest is too old for a scheduled run as this billet
+	// runs one (#1321), refused before anything of the task ran: build the golden again.
+	ReasonGoldenTooOld Reason = "golden_too_old"
+	// ReasonNodeTooOld is a run whose workspace found room only on hosts older than the
+	// control plane, which carry no scheduled run as it does (#1321): upgrade them.
+	ReasonNodeTooOld Reason = "node_too_old"
 )
 
 // EndPolicy is what becomes of a run's workspace when the run ends.
@@ -151,10 +157,27 @@ const (
 	PermissionBypass PermissionMode = "bypassPermissions"
 )
 
-// DefaultModeNote is what the CLI and the editor say beside a schedule whose mode is the
-// default.
-const DefaultModeNote = "The default permission mode asks before most tools, so an unattended run waits for an " +
-	"approval nobody gives; choose acceptEdits or bypassPermissions for a run that works alone."
+// DefaultModeNote is what the CLI and the editor say beside a schedule saved in the default
+// mode, which no schedule is saved in any more: its runs start in auto.
+const DefaultModeNote = "This schedule was saved in the default permission mode, which asks before most tools and " +
+	"so waits for an approval nobody gives; its runs start in auto. Save it with auto, acceptEdits or " +
+	"bypassPermissions to say which."
+
+// Settable says m is a mode a schedule may be saved in: auto, acceptEdits or bypassPermissions.
+// The default is no longer one (#1321): a schedule saved in it before runs in auto.
+func (m PermissionMode) Settable() bool {
+	return m == PermissionAuto || m == PermissionAcceptEdits || m == PermissionBypass
+}
+
+// Runs is the mode a run of a schedule saved in m starts in, always one its agent is told: the
+// default, which asks before most tools with nobody there, runs as auto.
+func (m PermissionMode) Runs() PermissionMode {
+	if m == PermissionDefault {
+		return PermissionAuto
+	}
+
+	return m
+}
 
 // Agent is the coding agent a schedule's runs start.
 type Agent string
@@ -175,7 +198,7 @@ var closed = struct {
 	reasons: []Reason{ReasonOverlap, ReasonConcurrentRuns, ReasonRunsPerDay, ReasonNoHome, ReasonNoWriteAccess,
 		ReasonGitHubUnanswered, ReasonNoCapacity, ReasonNoGolden, ReasonWorkspaceCap, ReasonStartWindowPassed,
 		ReasonStartTimeout, ReasonWorkspaceFailed, ReasonAgentNotStarted, ReasonAgentExited, ReasonScheduleDeleted,
-		ReasonSchedulePaused, ReasonGoldenNetwork},
+		ReasonSchedulePaused, ReasonGoldenNetwork, ReasonGoldenTooOld, ReasonNodeTooOld},
 	policies: []EndPolicy{EndDestroy, EndKeepHours, EndKeep},
 	modes:    []PermissionMode{PermissionDefault, PermissionAcceptEdits, PermissionAuto, PermissionBypass},
 	agents:   []Agent{AgentClaudeCode},

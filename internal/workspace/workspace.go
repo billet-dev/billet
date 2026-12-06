@@ -24,6 +24,12 @@ import (
 // the reason migration 35 gives.
 type State string
 
+// GoldenTooOldDetail is what the control plane records as a workspace compute's detail when
+// its node said the start's golden is too old for the scheduled task it was asked (#1321),
+// billet's own words and never a node's, which a scheduled run reads to say why it failed.
+const GoldenTooOldDetail = "golden_too_old: its golden is too old for a scheduled run: build the golden " +
+	"again on a billet that has it"
+
 const (
 	// StateCreating means its compute is placed and charged, and the restore that
 	// starts it has not been proved.

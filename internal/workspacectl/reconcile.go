@@ -10,7 +10,6 @@ import (
 	"github.com/junioryono/billet/internal/config"
 	"github.com/junioryono/billet/internal/nodeapi"
 	"github.com/junioryono/billet/internal/nodeplane"
-	"github.com/junioryono/billet/internal/schedule"
 	"github.com/junioryono/billet/internal/workspace"
 )
 
@@ -999,7 +998,7 @@ func (c *Controller) compute(ctx context.Context, cmp workspace.Compute) error {
 		return err
 	}
 
-	if task.Prompt != "" && target.Wire < nodeapi.VersionAgentPrompt {
+	if task.Prompt != "" && target.Wire < nodeapi.VersionScheduledRuns {
 		return nil
 	}
 
@@ -1126,7 +1125,7 @@ func (c *Controller) compute(ctx context.Context, cmp workspace.Compute) error {
 	switch {
 	case task.Prompt != "" && body.AgentConversation != "" && !body.AgentResume:
 		body.AgentPrompt, body.AgentPermissionMode = task.Prompt, task.Mode
-		minWire = max(minWire, nodeapi.VersionAgentPrompt)
+		minWire = max(minWire, nodeapi.VersionScheduledRuns)
 	case task.Prompt != "" && cmp.Phase == workspace.PhasePlaced:
 		// A TASK NO CONVERSATION BEGINS BESIDE is never dropped silently: a launch never sent
 		// is ended, and one sent before goes again as it is, asking nothing.
@@ -1719,10 +1718,9 @@ func (c *Controller) taskOf(ctx context.Context, ws workspace.Workspace, kind no
 		return agentTask{}, nil
 	}
 
-	task := agentTask{Prompt: prompt}
-	if mode != schedule.PermissionDefault {
-		task.Mode = string(mode)
-	}
+	// ALWAYS A MODE ITS AGENT IS TOLD (#1321): a task recorded in the default before runs in
+	// auto, which asks nobody.
+	task := agentTask{Prompt: prompt, Mode: string(mode.Runs())}
 
 	return task, nil
 }

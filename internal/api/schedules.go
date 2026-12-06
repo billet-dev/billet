@@ -510,7 +510,7 @@ func parseCreate(req ScheduleRequest) (ScheduleCreate, error) {
 
 	mode := schedule.PermissionMode(req.PermissionMode)
 	if mode == "" {
-		mode = schedule.PermissionDefault
+		mode = schedule.PermissionAuto
 	}
 
 	end := schedule.EndPolicy(req.End)
@@ -541,8 +541,8 @@ func checkCreate(c *ScheduleCreate) error {
 	switch {
 	case !c.Agent.Known():
 		return fmt.Errorf("a schedule starts claude-code, not %q", boundedWord(string(c.Agent)))
-	case !c.PermissionMode.Known():
-		return fmt.Errorf("a permission mode is default, acceptEdits or bypassPermissions, not %q",
+	case !c.PermissionMode.Settable():
+		return fmt.Errorf("a permission mode is auto, acceptEdits or bypassPermissions, not %q",
 			boundedWord(string(c.PermissionMode)))
 	case c.GoldenID != "" && workspace.CheckID(c.GoldenID) != nil:
 		return errors.New("a golden is named by its id")
@@ -587,6 +587,13 @@ func applyEdit(s *schedule.Schedule, edit ScheduleEdit, now time.Time) error {
 	}
 
 	if edit.PermissionMode != nil {
+		// NEVER THE DEFAULT AGAIN (#1321): a schedule saved in it before keeps it until it is
+		// saved in another, and its runs start in auto meanwhile.
+		if mode := schedule.PermissionMode(*edit.PermissionMode); !mode.Settable() {
+			return fmt.Errorf("%w: a permission mode is auto, acceptEdits or bypassPermissions, not %q",
+				alloc.ErrScheduleRefused, boundedWord(*edit.PermissionMode))
+		}
+
 		s.PermissionMode = schedule.PermissionMode(*edit.PermissionMode)
 	}
 

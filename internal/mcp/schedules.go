@@ -83,7 +83,7 @@ func scheduleTools(ops *api.ScheduleOps) []tool {
 		add(sdk.Tool{Name: "create_schedule", Description: "Create a schedule of a repository you may write to: " +
 			"at each slot of its rule (every 1 to 12 days, weeks or months, at a half hour in the deployment's " +
 			"timezone) a workspace of it is opened and its coding agent, Claude Code, asked the prompt in the " +
-			"permission mode named; the default mode waits for an approval nobody gives an unattended run. The " +
+			"permission mode named: auto, the default, runs what Claude Code judges safe and asks nobody. The " +
 			"run ends when its agent finishes or its time limit passes, and its workspace by the end policy. " +
 			"bypassPermissions is set only from billet ws schedule or the API, never here.",
 			Annotations: &sdk.ToolAnnotations{Title: "Create a schedule", DestructiveHint: boolPtr(true),

@@ -1135,6 +1135,7 @@ func (r *Runner) workspaceLaunch(
 	launched, err := host.LaunchWorkspace(ctx, spec, cmd.Snapshot, providerSnapshotEvidence(*cmd.Golden))
 	if err != nil {
 		out.Absent = errors.Is(err, provider.ErrGoldenAbsent)
+		out.GoldenTooOld = errors.Is(err, provider.ErrGoldenTooOld)
 
 		if kind == nodeapi.CommandWorkspaceFork {
 			forkRefused(err, out)
