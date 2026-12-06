@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -56,8 +57,23 @@ func premergeTools() map[string]string {
 			"${FAKE_GOLANGCI_PIN:-${GOLANGCI_VERSION#v}} built with go\"; exit 0; }\n" + premergeStand("golangci-lint"),
 		"bin/sqlc": "#!/bin/sh\n[ \"$1\" = version ] && { echo \"${FAKE_SQLC_PIN:-$SQLC_VERSION}\"; exit 0; }\n" +
 			premergeStand("sqlc"),
+		"bin/df": premergeDF,
 	}
 }
+
+// premergeDF is df -Pk: FAKE_FREE_KIB available on its first read (plenty when unset),
+// FAKE_FREE_AFTER_KIB on every later one, and a failure where FAKE_DF_FAIL is set.
+const premergeDF = `#!/bin/sh
+[ -z "${FAKE_DF_FAIL-}" ] || exit 1
+n=0
+[ -f "$STEPS.df" ] && n=$(cat "$STEPS.df")
+n=$((n + 1))
+echo "$n" > "$STEPS.df"
+free=${FAKE_FREE_KIB:-999999999}
+[ "$n" -lt 2 ] || free=${FAKE_FREE_AFTER_KIB:-$free}
+echo "Filesystem 1024-blocks Used Available Capacity Mounted on"
+echo "fake 1000000000 1 $free 1% /"
+`
 
 // premergeFixture is a tree holding premerge.sh, env.sh, the lock script, the pins and a
 // stand-in for every step, committed as BASE in a repository of its own that the
@@ -122,7 +138,7 @@ func runPremerge(t *testing.T, root, remote string, args []string, extra ...stri
 
 	steps := filepath.Join(t.TempDir(), "steps")
 	env := append([]string{"STEPS=" + steps, "PREMERGE_REMOTE=" + remote, "PREMERGE_SLOTS=" + slots,
-		"PROBE_LOCK=" + probe, "XDG_CACHE_HOME=" + cache, "CI=true",
+		"PROBE_LOCK=" + probe, "XDG_CACHE_HOME=" + cache, "CI=true", "GOCACHE=" + filepath.Join(cache, "go-build"),
 		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1"}, extra...)
 
 	cmd := gateCommand(t, root, "scripts/gates/premerge.sh", env...)
@@ -539,6 +555,82 @@ func TestThePreMergeGateRefusesWhatItCannotRead(t *testing.T) {
 
 			if _, err := os.Stat(filepath.Join(root, ".git", "billet-premerge")); err == nil {
 				t.Errorf("%s: the gate marked a repository it did not make as its own", name)
+			}
+		}
+	}
+}
+
+// ROOM TO BUILD IN: under the trim threshold free where Go's build cache is, the
+// cache's entries unused for six hours go and nothing else of it does, and the run goes
+// on; still under the refusal threshold after that, or free space it cannot read,
+// nothing is checked (exit 2). With room, nothing is removed.
+func TestThePreMergeGateMakesRoomBeforeItBuilds(t *testing.T) {
+	t.Parallel()
+	requireLockTool(t)
+
+	const gib = 1 << 20 // in KiB, as df -Pk counts
+
+	kib := func(n int) string { return strconv.Itoa(n * gib) }
+
+	// EACH PATH, and whether a trim takes it: an entry of the cache's, unused for six
+	// hours, and nothing else.
+	entries := map[string]bool{
+		"0a/1111-a": true, "0a/2222-d": true, "ff/3333-a": true,
+		"0a/4444-a": false, // used an hour ago
+		"0a/stray":  false, "README": false, "trim.txt": false, "0a/5555-a.tmp": false, "xy/6666-a": false,
+		"0a/deeper/7777-a": false,
+	}
+
+	for name, tc := range map[string]struct {
+		env     []string
+		code    int
+		says    string
+		removes bool
+	}{
+		"room": {code: 0, says: "every step passed"},
+		"room after the trim": {
+			env:  []string{"FAKE_FREE_KIB=" + kib(10), "FAKE_FREE_AFTER_KIB=" + kib(50)},
+			code: 0, says: "removed 3 entries unused for six hours, freeing 40 GiB: 50 GiB free", removes: true,
+		},
+		"no room after the trim": {
+			env:  []string{"FAKE_FREE_KIB=" + kib(10), "FAKE_FREE_AFTER_KIB=" + kib(19)},
+			code: 2, says: "under 20 GiB even after removing its old entries", removes: true,
+		},
+		"the caller's thresholds": {
+			env:  []string{"FAKE_FREE_KIB=" + kib(10), "PREMERGE_TRIM_BELOW_GIB=5", "PREMERGE_REFUSE_BELOW_GIB=1"},
+			code: 0, says: "every step passed",
+		},
+		"free space unread": {env: []string{"FAKE_DF_FAIL=1"}, code: 2, says: "could not read how much is free"},
+	} {
+		root, remote, base := premergeFixture(t)
+		goCache := filepath.Join(t.TempDir(), "go-build")
+
+		for path := range entries {
+			hookWrite(t, goCache, path, "x")
+
+			at := time.Now().Add(-7 * time.Hour)
+			if path == "0a/4444-a" {
+				at = time.Now().Add(-time.Hour)
+			}
+
+			if err := os.Chtimes(filepath.Join(goCache, path), at, at); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		code, out, steps := runPremerge(t, root, remote, []string{base}, append(tc.env, "GOCACHE="+goCache)...)
+		if code != tc.code || !strings.Contains(out, tc.says) {
+			t.Errorf("%s: exit %d, want %d saying %q\n%s", name, code, tc.code, tc.says, out)
+		}
+
+		if ran := len(steps) > 0; ran != (tc.code == 0) {
+			t.Errorf("%s: exit %d ran %q", name, code, steps)
+		}
+
+		for path, goes := range entries {
+			_, err := os.Stat(filepath.Join(goCache, path))
+			if gone := errors.Is(err, os.ErrNotExist); gone != (goes && tc.removes) {
+				t.Errorf("%s: %s gone %v (%v), want %v", name, path, gone, err, goes && tc.removes)
 			}
 		}
 	}
