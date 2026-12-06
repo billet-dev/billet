@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/junioryono/billet/internal/app"
+	"github.com/junioryono/billet/internal/claimrecord"
 	"github.com/junioryono/billet/internal/cli"
 	"github.com/junioryono/billet/internal/config"
 	"github.com/junioryono/billet/internal/hostauthority"
@@ -226,5 +229,30 @@ func serverHost(env cli.Env) app.Host {
 		Status:        func(text string) error { return host.NotifyStatus(env, text) },
 		ExtendStart:   host.ExtendStartFor(env),
 		Out:           env.Stdout,
+		ClaimRecord: func(deployment string, epoch int64) error {
+			return recordClaim(env, deployment, epoch)
+		},
 	}
+}
+
+// recordClaim writes this controller's claim record in its unit's runtime directory,
+// the one the sealing key commands read (claimrecord.Dir, #1530). A server outside a
+// unit that gives it one writes none, and those commands then cannot tell.
+func recordClaim(env cli.Env, deployment string, epoch int64) error {
+	dirs := strings.Split(env.Getenv("RUNTIME_DIRECTORY"), ":")
+	if dirs[0] == "" {
+		return nil
+	}
+
+	dir := dirs[0]
+	if slices.Contains(dirs, claimrecord.Dir) {
+		dir = claimrecord.Dir
+	}
+
+	record, err := claimrecord.Self(deployment, epoch, env.Getenv("INVOCATION_ID"))
+	if err != nil {
+		return err
+	}
+
+	return claimrecord.Write(dir, record)
 }

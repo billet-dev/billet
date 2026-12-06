@@ -51,6 +51,9 @@ type Host struct {
 	ExtendStart func(time.Duration) error
 	// Out is where the lines an operator reads go.
 	Out io.Writer
+	// ClaimRecord records, once this process holds the controller claim at epoch,
+	// that it does, where the sealing key commands look (#1530). Nil records nothing.
+	ClaimRecord func(deployment string, epoch int64) error
 }
 
 // ControlPlaneOptions are how the control plane was invoked, as against what
@@ -978,6 +981,7 @@ func becomeController(
 
 		log.Info("claimed this deployment's controller",
 			"holder", claim.Holder, "epoch", claim.Epoch)
+		recordClaim(host, deployment, claim, log)
 
 		return claim, nil
 	}
@@ -1026,8 +1030,24 @@ func becomeController(
 
 	log.Info("promoted to this deployment's controller",
 		"holder", claim.Holder, "epoch", claim.Epoch)
+	recordClaim(host, deployment, claim, log)
 
 	return claim, nil
+}
+
+// recordClaim tells the host this process holds the controller claim, where the
+// sealing key commands look for it (#1530). A record that cannot be written stops
+// nothing: those commands then cannot tell, and refuse unless an operator says the key
+// is to be made here anyway.
+func recordClaim(host Host, deployment string, claim state.ControllerClaim, log *slog.Logger) {
+	if host.ClaimRecord == nil {
+		return
+	}
+
+	if err := host.ClaimRecord(deployment, claim.Epoch); err != nil {
+		log.Warn("could not record on this host that it holds the controller claim; the sealing key commands "+
+			"run here will not know it does", "epoch", claim.Epoch, "error", err)
+	}
 }
 
 // controllerName is what this process calls itself in the controller claim.
