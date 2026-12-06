@@ -297,6 +297,7 @@ add_pkg() {
 embed_paths=()
 
 count=0
+indexes_due=0
 while IFS= read -r -d '' path; do
 	count=$((count + 1))
 	dir=$(outside_testdata "$(dirname "$path")")
@@ -319,8 +320,16 @@ while IFS= read -r -d '' path; do
 	# A COMMAND'S FLAGS ARE DEFINED HERE, and held to docs/reference/cli.md by
 	# cmd/billet's tests, which no selection below reaches (#1479).
 	case "$path" in
-	*_test.go) ;;
+	*_test.go | */testdata/*) ;;
 	internal/ops/*.go | internal/cli/*.go) cli_paths+=("$path") ;;
+	esac
+
+	# THE TREE'S INDEXES ARE DUE for any Go file, a removed one included, and for any
+	# path that is gone: a removal is what leaves a reader the map names holding no Go
+	# file.
+	case "$path" in
+	*.go) indexes_due=1 ;;
+	*) [ -e "$path" ] || [ -L "$path" ] || indexes_due=1 ;;
 	esac
 
 	case "$path" in
@@ -700,7 +709,7 @@ fi
 # whole tree in about nine seconds (measured on billet-testenv, 2026-12-06); #1034,
 # #1087 and #1567 each broke main on one of them because only the changed package's
 # tests ran here.
-if [ "${#go_files[@]}" -gt 0 ] && ! contains scripts ${pkg_dirs[@]+"${pkg_dirs[@]}"}; then
+if [ "$indexes_due" -eq 1 ] && ! contains scripts ${pkg_dirs[@]+"${pkg_dirs[@]}"}; then
 	run "the tree's indexes" go test -count=1 \
 		-run '^(TestCIScopeReplayRuleCoversTheReplayClosure|TestEveryFuzzTargetIsSearchedNightly|TestTheRepositorysReadersAreSelected|TestEveryDeclaredReaderExists)$' ./scripts
 fi
