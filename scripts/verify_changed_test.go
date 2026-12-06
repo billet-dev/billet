@@ -677,30 +677,37 @@ func TestVerifyChecksTheChangedPackagesAndNothingElse(t *testing.T) {
 		other := otherOS()
 		goos, goarch, _ := strings.Cut(other, "/")
 
+		// BESIDE A PACKAGE THAT BUILDS EVERYWHERE, so each pass's own list is told from
+		// the selection whole.
 		dir, bin := verifyFixture(t)
+		hookWrite(t, dir, "e/e.go", "package e\n\nfunc E() int { return 2 }\n")
 		hookWrite(t, dir, "l/l_"+goos+"_test.go", "package l\n\nimport \"testing\"\n\nfunc TestL(t *testing.T) {}\n")
 		hookWrite(t, dir, "l/l_"+goos+".go", "package l\n\nfunc L() int { return 1 }\n")
 
 		code, out := runVerify(t, dir, bin)
 		wantVerify(t, out, code, 0, "./l has no Go file for "+runtime.GOOS+"/"+runtime.GOARCH,
-			"$ env GOOS="+goos+" GOARCH="+goarch+" go vet ./l\n")
+			"$ go vet ./e\n", "$ go test -p 2 ./e\n", "$ env GOOS="+goos+" GOARCH="+goarch+" go vet ./e ./l\n")
 
-		if strings.Contains(out, "$ go test -p 2 ./l") || strings.Contains(out, "$ go vet ./l") {
-			t.Errorf("./l was vetted or tested for this host, where it has no file:\n%s", out)
-		}
-
-		var lint, forksafe string
-
-		for _, p := range otherPlatforms() {
-			if pGOOS, pGOARCH, _ := strings.Cut(p, "/"); pGOOS == goos {
-				lint += "GOOS=" + pGOOS + " GOARCH=" + pGOARCH + "\nrun\n--allow-serial-runners\n--concurrency=4\n./l\n"
-			}
-		}
-
-		for _, p := range []string{"darwin/arm64", "linux/amd64"} {
+		// pkgsFor is what a pass for platform p takes: ./e everywhere, ./l where its
+		// files build.
+		pkgsFor := func(p string) string {
 			if pGOOS, _, _ := strings.Cut(p, "/"); pGOOS == goos {
-				forksafe += "v1 " + p + "\n  \"-forksafe\"\n  \"./l\"\n"
+				return "./e\n./l\n"
 			}
+
+			return "./e\n"
+		}
+
+		lint := "GOOS= GOARCH=\nrun\n--allow-serial-runners\n--concurrency=4\n./e\n"
+		for _, p := range otherPlatforms() {
+			pGOOS, pGOARCH, _ := strings.Cut(p, "/")
+			lint += "GOOS=" + pGOOS + " GOARCH=" + pGOARCH + "\nrun\n--allow-serial-runners\n--concurrency=4\n" + pkgsFor(p)
+		}
+
+		var forksafe string
+		for _, p := range []string{"darwin/arm64", "linux/amd64"} {
+			forksafe += "v1 " + p + "\n  \"-forksafe\"\n" +
+				strings.ReplaceAll(strings.ReplaceAll(pkgsFor(p), "./", "  \"./"), "\n", "\"\n")
 		}
 
 		if got := recorded(t, bin, "golangci-lint"); got != lint {
