@@ -41,6 +41,9 @@
 #     package error is could-not-tell. go test runs without -race, with the
 #     ordinary test cache, at -p 2 and GOMAXPROCS=4: -race made internal/alloc
 #     21 times slower (23 s against 491 s, measured 2026-10-15);
+#   - cmd/billet's two CLI-reference tests, by name, when a Go file that is not a
+#     test changed under internal/ops/ or internal/cli/, where a command's flags
+#     are defined, and cmd/billet is not tested whole (#1479);
 #   - golangci-lint on the changed packages of the root module, for this
 #     platform, with --allow-serial-runners because its lock is machine-wide and
 #     a second run without it fails rather than waits. Packages, never files: a
@@ -266,6 +269,7 @@ build_only=()
 docs_files=()
 tf_files=()
 notes=()
+cli_paths=()
 
 # add_pkg DIR WHY PATH selects the package in DIR for the changed PATH, and under
 # --select-for keeps the pair, which is reported once the selection is final.
@@ -310,6 +314,13 @@ while IFS= read -r -d '' path; do
 	case "$path" in
 	*.go) ;;
 	*) embed_paths+=("$path") ;;
+	esac
+
+	# A COMMAND'S FLAGS ARE DEFINED HERE, and held to docs/reference/cli.md by
+	# cmd/billet's tests, which no selection below reaches (#1479).
+	case "$path" in
+	*_test.go) ;;
+	internal/ops/*.go | internal/cli/*.go) cli_paths+=("$path") ;;
 	esac
 
 	case "$path" in
@@ -690,6 +701,22 @@ fi
 if [ "${#go_files[@]}" -gt 0 ] && ! contains scripts ${pkg_dirs[@]+"${pkg_dirs[@]}"}; then
 	run "the tree's indexes" go test -count=1 \
 		-run '^(TestCIScopeReplayRuleCoversTheReplayClosure|TestEveryFuzzTargetIsSearchedNightly)$' ./scripts
+fi
+
+# THE CLI REFERENCE, BY NAME, when a command family or the command line changed and
+# cmd/billet is not already tested whole: #1320 added two flags in internal/ops and
+# main failed cmd/billet's two tests that hold docs/reference/cli.md to the
+# commands (#1478, #1479). By name, because cmd/billet's whole suite is the
+# heaviest package billet has.
+if [ "${#cli_paths[@]}" -gt 0 ] && ! contains cmd/billet ${pkg_dirs[@]+"${pkg_dirs[@]}"}; then
+	say "the CLI reference: ${cli_paths[0]} changed, and cmd/billet's tests hold every command's flags to docs/reference/cli.md"
+	if has_go cmd/billet; then
+		run "the CLI reference" go test -count=1 \
+			-run '^(TestTheCLIReferenceMatchesTheCommands|TestEveryDocumentedCommandDispatchesToItsFlagSet)$' ./cmd/billet
+	else
+		say "cmd/billet holds no Go file, so the CLI reference could not be checked"
+		fail "the CLI reference (no cmd/billet)"
+	fi
 fi
 
 # The modules to check: every one a changed package or a changed go.mod is in.

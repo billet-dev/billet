@@ -54,6 +54,11 @@ func verifyFixtureNamed(t *testing.T, name string) (dir, bin string) {
 		"scripts/verify-readers.tsv":        "# What reads a file by a path.\n",
 		"tools/lint/go.mod":                 "module example.com/fixture/tools/lint\n\ngo 1.22\n",
 		"tools/lint/cmd/billetlint/main.go": fakeBilletlint,
+		"cmd/billet/main.go":                "package main\n\nfunc main() {}\n",
+		"cmd/billet/clireference_test.go":   fakeCLIReference,
+		"internal/ops/fam/fam.go":           "package fam\n\nfunc Fam() int { return 1 }\n",
+		"internal/ops/fam/gone.go":          "package fam\n\nfunc Gone() int { return 1 }\n",
+		"internal/cli/cli.go":               "package cli\n\nfunc Run() int { return 1 }\n",
 	} {
 		hookWrite(t, dir, rel, body)
 	}
@@ -109,6 +114,40 @@ func main() {
 }
 `
 
+// fakeCLIReference is the fixture's cmd/billet tests: the two the CLI reference is
+// held by record their names in FAKE_CLI_LOG, and the first fails when
+// FAKE_CLI_REFERENCE is fail; any other test of the package fails, so a run that
+// tested cmd/billet whole rather than by name fails.
+const fakeCLIReference = `package main
+
+import (
+	"os"
+	"testing"
+)
+
+func record(t *testing.T) {
+	log, err := os.OpenFile(os.Getenv("FAKE_CLI_LOG"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer log.Close()
+	if _, err := log.WriteString(t.Name() + "\n"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTheCLIReferenceMatchesTheCommands(t *testing.T) {
+	record(t)
+	if os.Getenv("FAKE_CLI_REFERENCE") == "fail" {
+		t.Fatal("fixture: a flag the reference does not document")
+	}
+}
+
+func TestEveryDocumentedCommandDispatchesToItsFlagSet(t *testing.T) { record(t) }
+
+func TestSomethingElse(t *testing.T) { t.Fatal("cmd/billet was tested whole") }
+`
+
 // runVerify runs the script in dir with the stand-ins first on PATH, and answers
 // its exit status and combined output.
 func runVerify(t *testing.T, dir, bin string, extraEnv ...string) (int, string) {
@@ -131,7 +170,7 @@ func runVerify(t *testing.T, dir, bin string, extraEnv ...string) (int, string) 
 	}
 
 	env = append(env, "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
-		"FAKE_BILLETLINT_LOG="+filepath.Join(bin, "billetlint.argv"))
+		"FAKE_BILLETLINT_LOG="+filepath.Join(bin, "billetlint.argv"), "FAKE_CLI_LOG="+filepath.Join(bin, "cli.argv"))
 	env = append(env, extraEnv...)
 	cmd.Env = env
 
@@ -334,6 +373,59 @@ func TestVerifyChecksTheChangedPackagesAndNothingElse(t *testing.T) {
 		if got := recorded(t, bin, "billetlint"); got != "" {
 			t.Errorf("a billetlint that did not build ran: %q", got)
 		}
+	})
+
+	// A COMMAND'S FLAGS CHANGE IN ITS FAMILY OR THE COMMAND LINE, and the tests that hold
+	// them to docs/reference/cli.md are cmd/billet's (#1479): run by name, the rest of
+	// cmd/billet untested, for a change there that is not a test, a removal included.
+	t.Run("a command family's change runs the CLI reference by name", func(t *testing.T) {
+		t.Parallel()
+
+		for name, change := range map[string]func(dir string){
+			"an edit": func(dir string) {
+				hookWrite(t, dir, "internal/ops/fam/fam.go", "package fam\n\nfunc Fam() int { return 2 }\n")
+			},
+			"a removal": func(dir string) { hookGit(t, dir, "rm", "-q", "internal/ops/fam/gone.go") },
+			"the command line": func(dir string) {
+				hookWrite(t, dir, "internal/cli/cli.go", "package cli\n\nfunc Run() int { return 2 }\n")
+			},
+		} {
+			dir, bin := verifyFixture(t)
+			change(dir)
+
+			code, out := runVerify(t, dir, bin)
+			wantVerify(t, out, code, 0, "the CLI reference: ", "./cmd/billet", "every check that ran passed")
+
+			want := "TestTheCLIReferenceMatchesTheCommands\nTestEveryDocumentedCommandDispatchesToItsFlagSet\n"
+			if got := recorded(t, bin, "cli"); got != want {
+				t.Errorf("%s: cmd/billet's tests ran as %q, want %q\n%s", name, got, want, out)
+			}
+		}
+	})
+
+	t.Run("a command family's test, or another package, runs no CLI reference", func(t *testing.T) {
+		t.Parallel()
+
+		dir, bin := verifyFixture(t)
+		hookWrite(t, dir, "internal/ops/fam/fam_test.go", "package fam\n\nimport \"testing\"\n\nfunc TestFam(t *testing.T) {}\n")
+		hookWrite(t, dir, "e/e.go", "package e\n\nfunc E() int { return 2 }\n")
+
+		code, out := runVerify(t, dir, bin)
+		wantVerify(t, out, code, 0, "./internal/ops/fam", "every check that ran passed")
+
+		if got := recorded(t, bin, "cli"); got != "" || strings.Contains(out, "the CLI reference") {
+			t.Errorf("the CLI reference ran for a test file and another package: %q\n%s", got, out)
+		}
+	})
+
+	t.Run("a CLI reference that fails fails the run", func(t *testing.T) {
+		t.Parallel()
+
+		dir, bin := verifyFixture(t)
+		hookWrite(t, dir, "internal/ops/fam/fam.go", "package fam\n\nfunc Fam() int { return 2 }\n")
+
+		code, out := runVerify(t, dir, bin, "FAKE_CLI_REFERENCE=fail")
+		wantVerify(t, out, code, 1, "fixture: a flag the reference does not document", "FAILED: the CLI reference")
 	})
 
 	t.Run("an unformatted file fails gofmt", func(t *testing.T) {
