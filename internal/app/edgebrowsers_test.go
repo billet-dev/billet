@@ -16,6 +16,7 @@ import (
 
 	"github.com/junioryono/billet/internal/alloc"
 	"github.com/junioryono/billet/internal/api"
+	"github.com/junioryono/billet/internal/application"
 	"github.com/junioryono/billet/internal/browser"
 	"github.com/junioryono/billet/internal/config"
 	"github.com/junioryono/billet/internal/edge"
@@ -86,6 +87,59 @@ func TestAStartsRefusalIsTheAPIsWord(t *testing.T) {
 	var r *api.BrowserRefusal
 	if err := startRefusal(refused); !errors.As(err, &r) || r.Reason != "a lifetime of 1s is outside 30s to 1h0m0s" {
 		t.Errorf("a refused start = %v, want its own words", err)
+	}
+
+	// A LIST OF ALLOWED HOSTS THE START MAY NOT NAME IS ITS OWN WORDS TOO (#1031), for a session
+	// and a context alike.
+	hosts := fmt.Errorf("browserctl: %w", fmt.Errorf("%w: %w: a session's list stays within its application's",
+		alloc.ErrAllowedHosts, application.ErrHostsWiden))
+	wantHosts := strings.TrimPrefix(application.ErrHostsWiden.Error(), "application: ") +
+		": a session's list stays within its application's"
+
+	if err := startRefusal(hosts); !errors.As(err, &r) || r.Reason != wantHosts {
+		t.Errorf("a start naming a wider list = %v, want its own words", err)
+	}
+
+	if err := contextRefusal(hosts); !errors.As(err, &r) || r.Reason != wantHosts {
+		t.Errorf("a context naming a wider list = %v, want its own words", err)
+	}
+
+	// A LIST NO NODE ENFORCES YET IS NOT OFFERED, never no room to try again; and a list the
+	// ledger holds that billet did not write is its could-not-tell, never the request's fault.
+	// A LIST'S ANSWER WINS OVER ROOM'S, a start that tried a golden for room first included.
+	joined := errors.Join(fmt.Errorf("golden g1: %w", alloc.ErrNoCapacity), alloc.ErrAllowedHostsNotEnforced)
+	if err := startRefusal(joined); !errors.Is(err, api.ErrAllowedHostsNotEnforced) {
+		t.Errorf("a start that met no room and then a list = %v, want ErrAllowedHostsNotEnforced", err)
+	}
+
+	widened := errors.Join(fmt.Errorf("golden g1: %w", alloc.ErrNoCapacity),
+		fmt.Errorf("%w: %w", alloc.ErrAllowedHosts, application.ErrHostsWiden))
+	if err := startRefusal(widened); !errors.As(err, &r) {
+		t.Errorf("a start that met no room and then a wider list = %v, want the list's own words", err)
+	}
+
+	required := fmt.Errorf("%w: neither names one", alloc.ErrAllowedHostsRequired)
+	if err := startRefusal(required); !errors.Is(err, api.ErrAllowedHostsRequired) {
+		t.Errorf("a start under the requirement = %v, want ErrAllowedHostsRequired", err)
+	}
+
+	notEnforced := fmt.Errorf("browserctl: %w", alloc.ErrAllowedHostsNotEnforced)
+	if err := startRefusal(notEnforced); !errors.Is(err, api.ErrAllowedHostsNotEnforced) ||
+		errors.Is(err, api.ErrNoBrowserRoom) {
+		t.Errorf("a start under a list no node enforces = %v, want ErrAllowedHostsNotEnforced", err)
+	}
+
+	if err := startRefusal(fmt.Errorf("browserctl: %w", alloc.ErrAllowedHostsConflict)); !errors.Is(err,
+		api.ErrAllowedHostsConflict) || errors.As(err, &r) {
+		t.Errorf("a start under two lists naming nothing in common = %v, want ErrAllowedHostsConflict", err)
+	}
+
+	unreadable := fmt.Errorf("%w: application a1's list", alloc.ErrAllowedHostsUnreadable)
+	for name, err := range map[string]error{"a start": startRefusal(unreadable), "a context": contextRefusal(unreadable)} {
+		if errors.As(err, &r) || !errors.Is(err, api.ErrAllowedHostsUnreadable) {
+			t.Errorf("%s under an unreadable list = %v, want ErrAllowedHostsUnreadable, never the request's fault",
+				name, err)
+		}
 	}
 }
 

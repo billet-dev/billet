@@ -294,8 +294,8 @@ func (d poolRootDisk) RemoveResumedSnapshot(ctx context.Context, root, deploymen
 }
 
 // DiscardSuspended removes a suspended root from the store.
-func (d poolRootDisk) DiscardSuspended(ctx context.Context, generation, deployment string) error {
-	return d.store.DiscardSuspended(ctx, generation, deployment)
+func (d poolRootDisk) DiscardSuspended(ctx context.Context, generation, deployment, workspace string) error {
+	return d.store.DiscardSuspended(ctx, generation, deployment, workspace)
 }
 
 // SnapshotVolumeGeneration takes a suspension of a workspace's volume in the store.

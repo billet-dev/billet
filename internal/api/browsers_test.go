@@ -250,6 +250,14 @@ func TestAStartIsRefusedAsItShouldBe(t *testing.T) {
 		"its application gone": {api.ErrNoApplication, `{}`, http.StatusUnauthorized,
 			api.CodeUnauthenticated},
 		"no room": {api.ErrNoBrowserRoom, `{}`, http.StatusServiceUnavailable, api.CodeUnavailable},
+		"a list no node enforces": {api.ErrAllowedHostsNotEnforced, `{"allowed_hosts": ["a.example"]}`,
+			http.StatusNotImplemented, api.CodeNotOffered},
+		"a required list": {api.ErrAllowedHostsRequired, `{}`, http.StatusNotImplemented, api.CodeNotOffered},
+		"two lists naming nothing in common": {api.ErrAllowedHostsConflict, `{"context_id": "c1"}`,
+			http.StatusConflict, api.CodeAllowedHostsConflict},
+		"a list billet did not write": {api.ErrAllowedHostsUnreadable, `{}`, http.StatusServiceUnavailable,
+			api.CodeAllowedHostsUnreadable},
+		"a null list": {nil, `{"allowed_hosts": null}`, http.StatusBadRequest, api.CodeBadRequest},
 	} {
 		b := twoApplications()
 		b.err = tc.err

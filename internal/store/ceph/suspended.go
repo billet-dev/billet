@@ -610,10 +610,12 @@ func (c *Client) RemoveResumedSnapshot(ctx context.Context, root, deployment, ge
 // snapshot that cannot be proved gone keeps the disk out of the trash, which would keep it for
 // ever (`trash rm` refuses an image with snapshots, exit 39, measured on Ceph 20.2.0). One
 // already gone, by the pool's listing and no root disk carrying its stamp, is success; one
-// carrying another deployment's suspension, or none, is refused, as is one anything has open.
-func (c *Client) DiscardSuspended(ctx context.Context, generation, deployment string) error {
-	if !isLeaseID(generation) {
-		return fmt.Errorf("ceph: %s does not name a suspension's generation", bounded(generation))
+// carrying another deployment's or another workspace's suspension, or none, is refused, as is
+// one anything has open.
+func (c *Client) DiscardSuspended(ctx context.Context, generation, deployment, workspace string) error {
+	if !isLeaseID(generation) || !isLeaseID(workspace) {
+		return fmt.Errorf("ceph: %s of %s does not name a workspace's suspension", bounded(generation),
+			bounded(workspace))
 	}
 
 	if strings.TrimSpace(deployment) == "" {
@@ -631,7 +633,7 @@ func (c *Client) DiscardSuspended(ctx context.Context, generation, deployment st
 		return c.noRootCarries(ctx, generation)
 	}
 
-	if err := c.requireSuspension(ctx, handle, deployment, "", generation); err != nil {
+	if err := c.requireSuspension(ctx, handle, deployment, workspace, generation); err != nil {
 		return err
 	}
 

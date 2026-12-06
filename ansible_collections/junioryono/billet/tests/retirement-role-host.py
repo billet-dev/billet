@@ -214,7 +214,8 @@ def action(handler, original, tmp, task_vars):
             path.write_text(body)
         result = dict(changed=changed)
     elif module == 'ansible.builtin.command' and (
-            str(args.get('_raw_params', '')).startswith(('networkctl reload', 'ip link show dev ', '/usr/sbin/nft -f '))):
+            str(args.get('_raw_params', '')).startswith(('networkctl reload', 'ip link show dev ', '/usr/sbin/nft -f ',
+                                                         'modprobe dm_crypt'))):
         result = dict(changed=False, rc=0, stdout='', stderr='', stdout_lines=[], stderr_lines=[])
     else:
         if phase:

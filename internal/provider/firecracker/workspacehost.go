@@ -982,16 +982,20 @@ func (p *Provider) CheckoutMayHoldData(ctx context.Context, volume string) (bool
 	return attached, nil
 }
 
-// DiscardWorkspace removes a destroyed workspace's checkout volume. Generations are
-// #514's, and a discard naming any is refused rather than half-done.
+// DiscardWorkspace removes a destroyed workspace's checkout volume, and each of its
+// generations named (#514): its suspended disk, its snapshot of the checkout and its files on
+// this node, before the volume. A generation already gone is success, and one whose disk is
+// still carried by a root (a resume of it not yet given back) refuses the discard, asked again.
 func (p *Provider) DiscardWorkspace(ctx context.Context, workspace, volume string, generations []string) error {
 	if !isWorkspaceID(workspace) || volume != workspaceVolumePrefix+workspace {
 		return fmt.Errorf("firecracker: workspace %s's volume is not %s", bounded(workspace), bounded(volume))
 	}
 
-	if len(generations) > 0 {
-		return fmt.Errorf("firecracker: workspace %s names %d generations, and this node keeps none until "+
-			"suspend lands (#514)", workspace, len(generations))
+	for _, generation := range generations {
+		if !isWorkspaceID(generation) {
+			return fmt.Errorf("firecracker: workspace %s names %s, which is not a generation", workspace,
+				bounded(generation))
+		}
 	}
 
 	volumes, err := p.workspaceVolumes()
@@ -1004,6 +1008,10 @@ func (p *Provider) DiscardWorkspace(ctx context.Context, workspace, volume strin
 		return err
 	}
 	defer unlock()
+
+	if err := p.discardGenerations(ctx, workspace, volume, generations); err != nil {
+		return err
+	}
 
 	// THIS HOST'S MAPPINGS GO FIRST, never forced: a discard is asked only once every VMM
 	// of the workspace is proved gone, and a map whose command timed out can be finished
@@ -1022,7 +1030,39 @@ func (p *Provider) DiscardWorkspace(ctx context.Context, workspace, volume strin
 	return nil
 }
 
-// NO SUSPEND, RESUME, VIEW OR FORK YET (#514, #515): this backend is no
-// provider.WorkspaceSuspender, so its node never says it suspends and none is ever
-// placed here. Suspending will mean answering RestoredReleased from the jail's record,
-// as a launch's restore is proved and released (#938).
+// discardGenerations removes each of workspace's generations on this node, its disks first and
+// then its files, under the checkout's lock its caller holds: a disk discard that fails leaves
+// the files, and is asked again.
+func (p *Provider) discardGenerations(ctx context.Context, workspace, volume string, generations []string) error {
+	if len(generations) == 0 {
+		return nil
+	}
+
+	suspensions, ok := p.disk.(WorkspaceSuspensions)
+	if !ok {
+		return fmt.Errorf("firecracker: workspace %s names %d generations, and this node's root disk keeps no "+
+			"suspension", workspace, len(generations))
+	}
+
+	for _, generation := range generations {
+		if err := suspensions.DiscardSuspended(ctx, generation, p.owner, workspace); err != nil {
+			return fmt.Errorf("firecracker: discard workspace %s's generation %s: %w", workspace, generation, err)
+		}
+
+		if err := suspensions.RemoveVolumeGeneration(ctx, volume, p.owner, generation); err != nil {
+			return fmt.Errorf("firecracker: remove workspace %s's generation %s from its checkout: %w", workspace,
+				generation, err)
+		}
+
+		if err := p.discardGenerationFiles(workspace, generation); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// NO SUSPEND OR RESUME YET (#514): this backend is no provider.WorkspaceSuspender, so its node
+// never says it suspends and none is ever placed here; its teardowns and its discard already
+// honour a suspension's records and disks. Resuming will mean answering RestoredReleased from
+// the jail's record, as a launch's restore is proved and released (#938).

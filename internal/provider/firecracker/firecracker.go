@@ -229,6 +229,8 @@ type Provider struct {
 	execName string
 
 	run runner
+	// runInput is run for a command whose input is a secret (execRunnerInput).
+	runInput inputRunner
 	// runHolding is run with a descriptor the child inherits and is closed once it has
 	// started: the egress exclusion, for an nft that changes the host's tables.
 	runHolding func(ctx context.Context, bin string, args []string, held *os.File) ([]byte, error)
@@ -303,6 +305,9 @@ type Provider struct {
 	// onJoin, for a test, is told under flushMu that a strict write-back joined one already
 	// running.
 	onJoin func()
+	// beforeFirstClaim, for a test, runs between a claim's read finding none and its exclusive
+	// install, where another instance's claim may land.
+	beforeFirstClaim func()
 	// holdBound, proveBound and releaseBound bound waiting for a guest at its hold
 	// (holdTimeout, proveTimeout, releaseTimeout); a test shortens them.
 	holdBound, proveBound, releaseBound time.Duration
@@ -310,6 +315,16 @@ type Provider struct {
 	// nodeName is the node this provider runs on, written on every golden it publishes
 	// (WithNodeName); empty writes none.
 	nodeName string
+	// generationsDir keeps suspended workspaces' generations (WithGenerations), and
+	// scratchDir the encrypted scratch their files pass through (WithScratch); empty keeps
+	// none (#514).
+	generationsDir string
+	scratchDir     string
+	// dmCrypt is where the kernel says dm-crypt is loaded (dmCryptModule), modulesDir its
+	// release's module lists (empty for the running kernel's), mapperDir device-mapper's nodes
+	// (/dev/mapper) and sysBlock the kernel's block devices (/sys/block); a test points each
+	// elsewhere.
+	dmCrypt, modulesDir, mapperDir, sysBlock string
 	// flushDisk writes a mapped device's dirty host pages back (flushDevice): a root
 	// disk's before a capture publishes it, and a cache volume's before its drive is
 	// replaced. A seam because a test's disks are no devices.
@@ -428,6 +443,10 @@ func openVMMHandle(pid int) (signaller, bool, error) {
 // runner executes one command. A seam, so a test can assert the ARGUMENTS billet
 // builds — which is where the mistakes are — without a hypervisor.
 type runner func(ctx context.Context, bin string, args []string) ([]byte, error)
+
+// inputRunner is runner with input written on the child's standard input: a dm-crypt table,
+// whose key may be in no argument.
+type inputRunner func(ctx context.Context, bin string, args []string, input []byte) ([]byte, error)
 
 // mknodFunc creates a block device node in the jail mirroring a host device.
 type mknodFunc func(path, hostDevice string, uid, gid int) error
@@ -607,6 +626,10 @@ func New(owner string, cfg config.FirecrackerConfig, disk RootDisk, opts ...Opti
 		cfg:          cfg,
 		disk:         disk,
 		run:          execRunner,
+		runInput:     execRunnerInput,
+		dmCrypt:      dmCryptModule,
+		mapperDir:    "/dev/mapper",
+		sysBlock:     "/sys/block",
 		runHolding:   execRunnerHolding,
 		lookPath:     exec.LookPath,
 		mknod:        mknodBlock,
@@ -2656,6 +2679,11 @@ func (p *Provider) releaseStorage(ctx context.Context, j jail, id string, res *r
 		return err
 	}
 
+	// A SUSPENSION'S OR A RESUME'S SCRATCH (#514), which only the VMM proved gone had open.
+	if err := p.releaseScratch(ctx, id, *res); err != nil {
+		return err
+	}
+
 	// A WORKSPACE'S CHECKOUT IS LET GO OF, never discarded: the VMM that had it open is
 	// proved gone, and the volume is the workspace's until DiscardWorkspace. A mapping
 	// that would not go keeps the jail, which names it, for a later Destroy to retry.
@@ -2680,8 +2708,8 @@ func (p *Provider) releaseStorage(ctx context.Context, j jail, id string, res *r
 	// that this lease still owns a root clone. If Ceph is unavailable and the
 	// discard fails, retaining it makes List report the lease and gives a later
 	// Destroy something to find and retry. Removing it first turns the clone into
-	// pool space no inventory can attribute.
-	if err := p.discardRootOf(ctx, id, res.RootStore); err != nil {
+	// pool space no inventory can attribute. AS ITS SUSPENSION'S RECORDS SAY (#514).
+	if err := p.releaseRoot(ctx, id, *res); err != nil {
 		return fmt.Errorf("firecracker: discard the root disk of %s: %w", id, err)
 	}
 
@@ -3120,6 +3148,19 @@ func (p *Provider) unwind(
 	// AND A WORKSPACE'S NAMESPACE IS LET GO, the VMM that may hold it proved gone.
 	p.workspaces.drop(spec.Name)
 
+	// THE RECORD READ AGAIN, WHOLE, BEFORE ANYTHING IS DECIDED FROM IT (#514): a restore records
+	// its resume, its checkout and its view after the copy this unwind was given, and the
+	// store a root is in and what a capture named are judged, and the record written below
+	// written, from what the jail holds.
+	current, err := claimedResources(j, res)
+	if err != nil {
+		failures = append(failures, err)
+
+		return errors.Join(failures...)
+	}
+
+	res = current
+
 	// THE JAIL STAYS UNTIL THE DISK IS GONE. A correlated Ceph failure can make
 	// both the launch and this cleanup fail; preserving the owner marker and claims
 	// is what turns that from an unattributable RBD orphan into retryable custody.
@@ -3138,7 +3179,15 @@ func (p *Provider) unwind(
 		return errors.Join(failures...)
 	}
 
-	if err := p.discardRootOf(ctx, spec.Name, res.RootStore); err != nil {
+	// A RESUME'S SCRATCH, AND ITS ROOT AS ITS RECORDS SAY (#514): one never proved running
+	// gives its disk back to its suspension, never to the trash.
+	if err := p.releaseScratch(ctx, spec.Name, res); err != nil {
+		failures = append(failures, err)
+
+		return errors.Join(failures...)
+	}
+
+	if err := p.releaseRoot(ctx, spec.Name, res); err != nil {
 		failures = append(failures, fmt.Errorf("firecracker: discard the root disk of %s after a "+
 			"failed launch: %w", spec.Name, err))
 

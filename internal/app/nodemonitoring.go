@@ -35,6 +35,14 @@ func FirecrackerOptions(cfg *config.Config) []firecracker.Option {
 		opts = append(opts, firecracker.WithJobAccounting())
 	}
 
+	// A SUSPENDED WORKSPACE'S GENERATIONS AND THE SCRATCH THEIR FILES PASS THROUGH (#514), under
+	// the node's state directory, root's alone.
+	if cfg.Node.StateDir != "" {
+		opts = append(opts,
+			firecracker.WithGenerations(filepath.Join(cfg.Node.StateDir, "generations")),
+			firecracker.WithScratch(filepath.Join(cfg.Node.StateDir, "scratch")))
+	}
+
 	return opts
 }
 

@@ -20,6 +20,13 @@
 # below). The scripts, helpers and tests here are GitHub's, unedited, except that the
 # tests are read from beside the helpers rather than from /imagegeneration.
 #
+# WHY A COMPONENT FAILED, from a closed set (#1577): beside each `failed=<name>` the
+# report says `why=<name> <reason>`, the reason one of unknown, unprepared,
+# prerequisites, installer, tests, version or unfinished, so the node can say which step
+# failed without quoting anything the completer printed. An older firecracker node's
+# guest script drops the line; an older docker node, which reads the report itself,
+# refuses a report carrying it, which only a failure does.
+#
 # Environment, for tests only:
 #   BILLET_COMPLETE_DIR          this directory (default: the script's own)
 #   BILLET_COMPLETE_ENVIRONMENT  /etc/environment
@@ -28,6 +35,8 @@
 #   BILLET_COMPLETE_ROOT         a prefix for every other path the run reads or
 #                                changes: the components' versions, /opt,
 #                                /usr/share, apt's lists, /tmp
+#   BILLET_COMPLETE_RETRY_SECONDS  the wait before a retried step's second attempt
+#                                (default 15), doubled before its third
 set -u
 
 here=${BILLET_COMPLETE_DIR:-$(cd "$(dirname "$0")" && pwd)}
@@ -131,6 +140,19 @@ version() {
 	printf '%s\n' "$v"
 }
 
+# retried runs ARGV, a step that reaches the network, up to three times, waiting
+# longer before each: apt's mirrors answer a transient failure as a failure, and one
+# reset connection failed a whole completion (#1577). What it ran last decides.
+retried() {
+	local attempt
+	for attempt in 1 2 3; do
+		"$@" && return 0
+		[ "$attempt" = 3 ] && return 1
+		log "$*: failed; asking again in $((attempt * ${BILLET_COMPLETE_RETRY_SECONDS:-15}))s"
+		sleep $((attempt * ${BILLET_COMPLETE_RETRY_SECONDS:-15}))
+	done
+}
+
 # THE TEMPLATE'S OWN PREPARATION OF A STEP: invoke_tests on the PATH, as
 # configure-environment.sh links it, for as long as the run lasts; the published
 # image carries no link, because GitHub's cleanup.sh removes it, and no apt lists.
@@ -141,7 +163,7 @@ version() {
 prepared=1
 if ! ln -sf "$helpers/invoke-tests.sh" "$bin/invoke_tests"; then
 	prepared=0
-elif ! step apt-get update; then
+elif ! retried step apt-get update; then
 	prepared=0
 fi
 
@@ -152,24 +174,33 @@ fi
 results=""
 for name in "$@"; do
 	result="failed=$name"
+	why=unknown
 	if ! script=$(installer "$name"); then
 		log "$name is not a component this image completes"
 	elif [ "$prepared" != 1 ]; then
 		log "$name: the run could not be prepared"
+		why=unprepared
 	elif needs=$(prerequisites "$name") && [ -n "$needs" ] &&
-		! step apt-get install -y --no-install-recommends $needs; then
+		! retried step apt-get install -y --no-install-recommends $needs; then
 		log "$name: its prerequisites ($needs) could not be installed"
+		why=prerequisites
 	elif ! log "installing $name with $script" || ! step "$here/scripts/build/$script"; then
 		log "$name: $script failed"
+		why=installer
 	# THE CODEQL BUNDLE'S INSTALLER RUNS NO TESTS of its own; GitHub's toolset
 	# test is what proves it, filtered to CodeQL's context.
 	elif [ "$name" = codeql ] && ! step invoke_tests Toolset Toolset.CodeQL; then
 		log "$name: GitHub's toolset test for it failed"
+		why=tests
 	elif ! installed=$(version "$name"); then
 		log "$name: installed, and what version could not be read"
+		why=version
 	else
 		result="installed=$name $installed"
 	fi
+	case $result in
+	failed=*) result+=$'\n'"why=$name $why" ;;
+	esac
 	results+="$result"$'\n'
 done
 
@@ -195,8 +226,8 @@ rm -rf "$root"/var/lib/apt/lists/* "$root"/tmp/* "$root/root/.cache" || finished
 "$here/write-image-env.sh" "$environment" "$image_env" || finished=0
 
 if [ "$finished" != 1 ]; then
-	log "the image could not be finished after its components; every one is reported failed"
-	results=$(sed 's/^installed=\([^ ]*\) .*/failed=\1/' <<<"$results")$'\n'
+	log "the image could not be finished after its components; every one is reported failed, what installed as unfinished"
+	results=$(sed -e 's/^installed=\([^ ]*\) .*/failed=\1\nwhy=\1 unfinished/' <<<"$results")$'\n'
 fi
 printf '%s' "$results" >"$report.tmp" && mv "$report.tmp" "$report"
 

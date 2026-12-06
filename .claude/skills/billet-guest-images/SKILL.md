@@ -56,6 +56,7 @@ Each invariant below is one line here and stated in full, with the incident or m
 - **A Firecracker node is placed a tier's `@verified` work only once it said it holds that image verified for its contract (#1544).**
 - **A generation records its machine, an image holds one, and nothing resolves to another's (ADR-022).**
 - **A node takes up a newer published image by itself, and the same image is never imported twice.**
+- **A pull bounds itself by its image's size, asks a failed transfer again, and sweeps what a killed pull left (#1577).**
 - **An image that leaves components out is completed in a microVM before it is imported, or not imported at all (#584).**
 - **`billet check` describes each tier's generation against `images.accept`, and an image that needs a newer billet says so (#584).**
 - **A license accepted in the control plane's `images.accept` reaches every node at registration, and either list accepts (#584).**

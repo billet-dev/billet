@@ -267,6 +267,12 @@ DELETE FROM application_events
                 SELECT 1 FROM application_events q
                  WHERE q.application_id = e.application_id AND q.kind = 'quotas_changed'
                    AND (q.at, q.id) > (e.at, e.id)))
+       AND NOT (e.kind = 'allowed_hosts' AND EXISTS (
+                SELECT 1 FROM applications a WHERE a.application_id = e.application_id AND a.removed_at = '')
+                AND NOT EXISTS (
+                SELECT 1 FROM application_events h
+                 WHERE h.application_id = e.application_id AND h.kind = 'allowed_hosts'
+                   AND (h.at, h.id) > (e.at, e.id)))
      ORDER BY e.at, e.id
      LIMIT CAST($3 AS BIGINT))
 `
@@ -279,8 +285,9 @@ type ForgetApplicationAuditBeforeParams struct {
 
 // Forgets at most @max_rows of the audit's records from before @before, oldest first, but
 // never the record of a standing application's registration, of a standing key's making,
-// or of a standing application's latest quotas: what the application and its keys are
-// stands on those, however old. Whether a quotas' record is the latest is a seek in
+// or of a standing application's latest quotas or latest allowed hosts (#1031): what the
+// application, its keys and the hosts its sessions may reach are stands on those, however
+// old. Whether a quotas' record is the latest is a seek in
 // application_events_kind_idx, never a walk of the application's rows in the writer's
 // transaction.
 func (q *Queries) ForgetApplicationAuditBefore(ctx context.Context, arg ForgetApplicationAuditBeforeParams) (int64, error) {
@@ -597,7 +604,8 @@ func (q *Queries) ListApplicationKeysEndedSince(ctx context.Context, arg ListApp
 
 const listApplications = `-- name: ListApplications :many
 SELECT application_id, name, owner_id, owner_login, owner_type, max_contexts, max_concurrent_sessions,
-       max_sessions_per_minute, created_at, created_by, removed_at, removed_by, embed_origins, event_seq
+       max_sessions_per_minute, created_at, created_by, removed_at, removed_by, embed_origins, event_seq,
+       allowed_hosts
   FROM applications
  WHERE CASE WHEN removed_at = '' THEN 0 ELSE 1 END > CAST($1 AS BIGINT)
     OR (CASE WHEN removed_at = '' THEN 0 ELSE 1 END = CAST($1 AS BIGINT)
@@ -648,6 +656,7 @@ func (q *Queries) ListApplications(ctx context.Context, arg ListApplicationsPara
 			&i.RemovedBy,
 			&i.EmbedOrigins,
 			&i.EventSeq,
+			&i.AllowedHosts,
 		); err != nil {
 			return nil, err
 		}
@@ -699,7 +708,8 @@ func (q *Queries) ListStandingApplicationKeysNamed(ctx context.Context, prefix s
 
 const readApplication = `-- name: ReadApplication :one
 SELECT application_id, name, owner_id, owner_login, owner_type, max_contexts, max_concurrent_sessions,
-       max_sessions_per_minute, created_at, created_by, removed_at, removed_by, embed_origins, event_seq
+       max_sessions_per_minute, created_at, created_by, removed_at, removed_by, embed_origins, event_seq,
+       allowed_hosts
   FROM applications
  WHERE application_id = $1
 `
@@ -723,6 +733,7 @@ func (q *Queries) ReadApplication(ctx context.Context, applicationID string) (Ap
 		&i.RemovedBy,
 		&i.EmbedOrigins,
 		&i.EventSeq,
+		&i.AllowedHosts,
 	)
 	return i, err
 }
@@ -948,7 +959,8 @@ func (q *Queries) ReadBrowserSessionEmbedOrigins(ctx context.Context, sessionID 
 
 const readStandingApplicationNamed = `-- name: ReadStandingApplicationNamed :one
 SELECT application_id, name, owner_id, owner_login, owner_type, max_contexts, max_concurrent_sessions,
-       max_sessions_per_minute, created_at, created_by, removed_at, removed_by, embed_origins, event_seq
+       max_sessions_per_minute, created_at, created_by, removed_at, removed_by, embed_origins, event_seq,
+       allowed_hosts
   FROM applications
  WHERE name = $1 AND removed_at = ''
 `
@@ -973,6 +985,7 @@ func (q *Queries) ReadStandingApplicationNamed(ctx context.Context, name string)
 		&i.RemovedBy,
 		&i.EmbedOrigins,
 		&i.EventSeq,
+		&i.AllowedHosts,
 	)
 	return i, err
 }
@@ -1095,6 +1108,27 @@ func (q *Queries) RevokeApplicationKeysOf(ctx context.Context, arg RevokeApplica
 		arg.RevokedBy,
 		arg.ApplicationID,
 	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const setApplicationAllowedHosts = `-- name: SetApplicationAllowedHosts :execrows
+UPDATE applications
+   SET allowed_hosts = CAST($1 AS TEXT)
+ WHERE application_id = $2 AND removed_at = ''
+`
+
+type SetApplicationAllowedHostsParams struct {
+	AllowedHosts  string
+	ApplicationID string
+}
+
+// Sets a standing application's allowed hosts (#1031), space-separated and sorted, or
+// none; a removed one keeps what it had.
+func (q *Queries) SetApplicationAllowedHosts(ctx context.Context, arg SetApplicationAllowedHostsParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, setApplicationAllowedHosts, arg.AllowedHosts, arg.ApplicationID)
 	if err != nil {
 		return 0, err
 	}

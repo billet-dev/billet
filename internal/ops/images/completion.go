@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/junioryono/billet/internal/app"
@@ -63,6 +64,18 @@ const (
 	// under a hundred bytes.
 	maxReportLineBytes = 256
 )
+
+// completionFailures is the completer's closed set of why a component failed (#1577), in
+// the words a pull says it in.
+var completionFailures = map[string]string{
+	"unknown":       "the completer did not know it",
+	"unprepared":    "the completion could not be prepared",
+	"prerequisites": "its prerequisites could not be installed",
+	"installer":     "its installer failed",
+	"tests":         "GitHub's tests for it failed",
+	"version":       "it installed, and its version could not be read",
+	"unfinished":    "the image could not be finished after it",
+}
 
 // completionVersionPattern is what a recorded version may be, the same shape the
 // store accepts.
@@ -141,6 +154,11 @@ type importAsPublished func(ctx context.Context) (string, error)
 // loop device and the file it backs are left in place, because releasing either
 // under a guest that may still be writing is the failure the proof exists for.
 var errCompletionLeftRunning = errors.New("the completion microVM was not proved gone")
+
+// errCompletionLeftAttached is a completion whose loop device could not be detached: the
+// file it backs is left in place, and its staging kept, since unlinking it frees nothing
+// and hides where the space went.
+var errCompletionLeftAttached = errors.New("the completion's loop device could not be detached")
 
 // completeImage installs plan.Install into the root filesystem at raw, through a
 // completion microVM, and returns the version installed of each. It fails unless
@@ -289,8 +307,20 @@ func completeOnRoot(
 		return nil, err
 	}
 
+	// MARKED KEPT BEFORE IT IS ATTACHED (#1577), so a pull killed while the loop device
+	// and the microVM outlive it leaves what they hold to a person, never to the next
+	// pull's sweep, which would unlink a file a guest may still be writing and free
+	// nothing; the mark goes only once the device is detached.
+	unmark, err := keepPullDir(filepath.Dir(raw))
+	if err != nil {
+		return nil, fmt.Errorf("billet images pull: cannot mark %s kept before attaching %s: %w",
+			filepath.Dir(raw), raw, err)
+	}
+
 	device, detach, err := attachLoop(ctx, raw)
 	if err != nil {
+		unmark()
+
 		return nil, err
 	}
 
@@ -307,12 +337,62 @@ func completeOnRoot(
 	detachCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 	defer cancel()
 
-	if err := errors.Join(runErr, detach(detachCtx)); err != nil {
-		return nil, err
+	if err := detach(detachCtx); err != nil {
+		return nil, errors.Join(runErr, fmt.Errorf("billet images pull: %w; %s and %s are left in place: %w",
+			errCompletionLeftAttached, device, raw, err))
+	}
+	// A DETACH THAT SUCCEEDED MAY ONLY HAVE ASKED FOR ONE: the kernel defers a busy
+	// device's to its last close, so what it backs now is asked (#1577).
+	if err := proveDetached(device, raw); err != nil {
+		return nil, errors.Join(runErr, fmt.Errorf("billet images pull: %w; %s and %s are left in place: %w",
+			errCompletionLeftAttached, device, raw, err))
+	}
+
+	unmark()
+
+	if runErr != nil {
+		return nil, runErr
 	}
 
 	return installed, nil
 }
+
+// proveDetached proves the loop device no longer backs raw, by the file's device and
+// inode; could-not-tell is not proof.
+//
+// ASKED AGAIN FOR detachSettle: udev probes a loop device when the VMM that wrote to it
+// closes it, and a detach under that probe is only deferred to its close, milliseconds
+// later; a device still backing the image after that is left attached.
+func proveDetached(device, raw string) error {
+	info, err := os.Stat(raw)
+	if err != nil {
+		return fmt.Errorf("cannot read %s to ask whether %s still backs it: %w", raw, device, err)
+	}
+	id, ok := fileIdentity(info)
+	if !ok {
+		return fmt.Errorf("cannot tell which file %s is", raw)
+	}
+	deadline := time.Now().Add(detachSettle)
+	for {
+		file, attached, err := askLoop(filepath.Base(device))
+		switch {
+		// A DEVICE RUNNING DOWN refuses to be opened (ENXIO) for the moment its deferred
+		// detach takes, so it is asked again; the ask after it is the proof.
+		case errors.Is(err, syscall.ENXIO) && !time.Now().After(deadline):
+		case err != nil:
+			return fmt.Errorf("cannot ask %s what it backs: %w", device, err)
+		case !attached || file != id:
+			return nil
+		case time.Now().After(deadline):
+			return fmt.Errorf("%s still backs it %s after its detach", device, detachSettle)
+		}
+		time.Sleep(detachSettle / 100)
+	}
+}
+
+// detachSettle is how long a loop device's detach may take to come about once asked; a
+// test's seam.
+var detachSettle = 30 * time.Second
 
 // growForCompletion extends raw by the space each component it installs declares.
 // Only the file grows: the guest grows the filesystem, so the node parses none.
@@ -508,7 +588,7 @@ fi
 	echo "prepared=$prepared"
 	echo "unmounted=$unmounted"
 	echo "fsck=$fsck"
-	sudo cat "$report" 2>/dev/null | grep -E '^(installed|failed)=' | head -n ` +
+	sudo cat "$report" 2>/dev/null | grep -E '^(installed|failed|why)=' | head -n ` +
 		fmt.Sprint(maxReportLines) + `
 } | curl -sf --max-time 30 --data-binary @- http://` + addr + `/report
 `
@@ -547,7 +627,7 @@ func checkCompletionReport(body, secret string, plan completionPlan) (map[string
 	}
 
 	return checkCompleterLines(fields, plan,
-		[]string{"jit", "prepared", "unmounted", "fsck", "installed", "failed"})
+		[]string{"jit", "prepared", "unmounted", "fsck", "installed", "failed", "why"})
 }
 
 // completionReportFields splits a completion's report into its key=value lines,
@@ -605,6 +685,16 @@ func checkCompleterLines(fields map[string][]string, plan completionPlan, known 
 		installed[name] = version
 	}
 
+	// WHY EACH FAILED, from the completer's closed set (#1577): named only once both the
+	// component and the reason are words this build knows, never quoted otherwise.
+	why := map[string]string{}
+	for _, value := range fields["why"] {
+		name, reason, _ := strings.Cut(value, " ")
+		if words, ok := completionFailures[reason]; ok && slices.Contains(asked, name) {
+			why[name] = words
+		}
+	}
+
 	var failed []string
 	for _, value := range fields["failed"] {
 		if !slices.Contains(asked, value) {
@@ -631,8 +721,16 @@ func checkCompleterLines(fields map[string][]string, plan completionPlan, known 
 		slices.Sort(failed)
 		failed = slices.Compact(failed)
 
+		said := make([]string, 0, len(failed))
+		for _, name := range failed {
+			if words, ok := why[name]; ok {
+				name += " (" + words + ")"
+			}
+			said = append(said, name)
+		}
+
 		return nil, fmt.Errorf("billet images pull: %s did not install, so the image has not been "+
-			"imported; the generation in use is unchanged", strings.Join(failed, ", "))
+			"imported; the generation in use is unchanged", strings.Join(said, ", "))
 	}
 
 	return installed, nil

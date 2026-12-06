@@ -9,6 +9,7 @@ import (
 
 	"github.com/junioryono/billet/internal/alloc"
 	"github.com/junioryono/billet/internal/api"
+	"github.com/junioryono/billet/internal/application"
 	"github.com/junioryono/billet/internal/browser"
 	"github.com/junioryono/billet/internal/browserctl"
 	"github.com/junioryono/billet/internal/guestbrowser"
@@ -45,7 +46,7 @@ func (e *edgeContexts) Create(ctx context.Context, req api.ContextCreate) (api.B
 
 	c, err := e.a.CreateBrowserContext(ctx, alloc.BrowserContextRequest{ApplicationID: req.ApplicationID,
 		KeyID: req.KeyID, ExternalID: req.ExternalID, Chosen: chosen, EgressPool: req.EgressPool,
-		Stealth: req.Stealth})
+		Stealth: req.Stealth, AllowedHosts: req.AllowedHosts})
 	if err != nil {
 		return api.BrowserContextView{}, contextRefusal(err)
 	}
@@ -104,6 +105,10 @@ func contextRefusal(err error) error {
 		return api.ErrContextLocked
 	case errors.Is(err, alloc.ErrBrowserContextRefused):
 		return &api.BrowserRefusal{Reason: contextRefusalWords(err)}
+	case errors.Is(err, alloc.ErrAllowedHosts):
+		return &api.BrowserRefusal{Reason: allowedHostsWords(err)}
+	case errors.Is(err, application.ErrStoredAllowedHosts):
+		return fmt.Errorf("%w: %w", api.ErrAllowedHostsUnreadable, err)
 	}
 
 	// A QUOTA'S REFUSAL is answered as it is, naming its quota.
