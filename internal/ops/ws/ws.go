@@ -215,9 +215,34 @@ func create(ctx context.Context, env cli.Env, args []string) error {
 		"resumes: one a removed workspace of yours held (billet ws show names it)")
 	acceptUnsettled := fs.Bool("accept-unsettled", false, "with --resume, go on from what your home holds of a "+
 		"conversation whose workspace was stopped before its home was written back (its latest turns may be missing)")
+	task := scheduleFlags{
+		prompt: fs.String("prompt", "", "the task its agent is asked when its conversation begins, at most 8 KiB; "+
+			"its agent is started again to go on with it after a crash"),
+		promptFile: fs.String("prompt-file", "", "a file holding the task, `-` for standard input"),
+	}
+	mode := fs.String("permission-mode", "", "with a task, auto, acceptEdits or bypassPermissions; absent, auto, "+
+		"which runs what Claude Code judges safe and asks nobody")
 
 	if err := cli.Parse(fs, args); err != nil {
 		return err
+	}
+
+	prompt, prompted, err := task.promptText(env.Stdin)
+	if err != nil {
+		return err
+	}
+
+	if prompted && prompt == "" {
+		return errors.New("--prompt or --prompt-file named an empty task")
+	}
+
+	if *mode != "" && !prompted {
+		return errors.New("--permission-mode goes with --prompt or --prompt-file")
+	}
+
+	if prompted && *resume != "" {
+		return errors.New("a task begins a conversation, and --resume resumes one that was asked before; " +
+			"give one or the other")
 	}
 
 	// A --resume GIVEN EMPTY, as an unset variable gives it, is a mistake, never a new
@@ -236,7 +261,7 @@ func create(ctx context.Context, env cli.Env, args []string) error {
 
 	if (*repository == "" && *resume == "") || *name == "" {
 		return errors.New("usage: billet ws new --repository OWNER/NAME --name NAME [--golden ID] [--ref REF] " +
-			"[--wait], or billet ws new --resume CONVERSATION --name NAME [--repository OWNER/NAME] [--ref REF] " +
+			"[--prompt TASK | --prompt-file FILE] [--permission-mode MODE] [--wait], or billet ws new --resume CONVERSATION --name NAME [--repository OWNER/NAME] [--ref REF] " +
 			"[--wait]")
 	}
 
@@ -252,7 +277,7 @@ func create(ctx context.Context, env cli.Env, args []string) error {
 	var ws apiwire.WorkspaceResponse
 	if err := cl.do(ctx, http.MethodPost, "/api/v1/workspaces",
 		apiwire.CreateWorkspaceRequest{Repository: *repository, Name: *name, Golden: *golden, Ref: *ref,
-			Resume: optional(*resume), AcceptUnsettled: *acceptUnsettled},
+			Resume: optional(*resume), AcceptUnsettled: *acceptUnsettled, Prompt: prompt, PermissionMode: *mode},
 		&ws); err != nil {
 		return err
 	}
