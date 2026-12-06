@@ -12,8 +12,10 @@
 # document the render and the upgrade's staging write, so these are its bytes.
 #
 # THE JUDGE IS THE BILLET THAT WILL READ THE FILE: on an ordinary converge the
-# managed binary (/usr/bin/billet), which the converge does not change and the
-# services and the post-install check run; in a binary upgrade the candidate the
+# managed binary (billet_exclusion_binary, /usr/bin/billet unless the inventory
+# names billet_managed_binary), which the converge does not change and the
+# services run, the post-install check of /usr/bin/billet staying the backstop
+# where an inventory names another; in a binary upgrade the candidate the
 # preparation staged, which judges even a rendering whose bytes are unchanged,
 # since a new release may refuse what the old one read. On an ordinary converge
 # a rendering equal to a regular installed file byte for byte changes nothing
@@ -64,9 +66,8 @@
       ansible.builtin.include_tasks: config-validate.yml
       vars:
         billet_config_validate_binary: >-
-          {{ billet_config_validate_judge | default(
-               (billet_upgrade_recovery_dir ~ '/billet.candidate') if billet_binary_upgrade | default(false) | bool
-               else (billet_exclusion_binary | default('/usr/bin/billet'))) }}
+          {{ (billet_upgrade_recovery_dir ~ '/billet.candidate') if billet_binary_upgrade | default(false) | bool
+             else (billet_exclusion_binary | default('/usr/bin/billet')) }}
         billet_config_validate_path: "{{ billet_config_rendering.path }}"
         billet_config_validate_unchanged: >-
           {{ billet_ordinary_config_path }} is unchanged, and nothing was drained,

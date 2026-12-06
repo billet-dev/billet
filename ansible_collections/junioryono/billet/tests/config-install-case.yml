@@ -24,13 +24,29 @@
     state: absent
   loop:
     - "{{ billet_gate_root.path }}/etc"
+    - "{{ billet_gate_root.path }}/recovery"
     - "{{ billet_gate_root.path }}/calls"
 
-- name: Make the case's directory
+- name: Make the case's directories
   ansible.builtin.file:
-    path: "{{ billet_gate_root.path }}/etc"
+    path: "{{ item }}"
     state: directory
     mode: "0750"
+  loop:
+    - "{{ billet_gate_root.path }}/etc"
+    - "{{ billet_gate_root.path }}/recovery"
+
+# THE JUDGE IS WHERE THE ROLE LOOKS FOR IT, and the binary it must not ask is
+# one that cannot be asked: a binary upgrade's candidate staged in the recovery
+# directory, the managed binary absent; an ordinary converge's managed binary,
+# the candidate's place absent. A role asking the wrong one refuses the case.
+- name: Stage the case's candidate where the preparation stages one
+  ansible.builtin.file:
+    src: "{{ billet_gate_judge_binary if billet_gate_case.mode == 'upgrade' else billet_gate_root.path ~ '/absent-billet' }}"
+    dest: "{{ billet_gate_root.path }}/recovery/billet.candidate"
+    state: link
+    force: true
+    follow: false
 
 # THE FILE THE HOST RUNS ON, or a link where it is to the file it names.
 - name: Install the configuration the host runs on
@@ -82,8 +98,10 @@
         tasks_from: config-validate-rendering
       vars:
         billet_config_validate_become: false
-        billet_config_validate_judge: "{{ billet_gate_judge_binary }}"
         billet_binary_upgrade: "{{ billet_gate_case.mode == 'upgrade' }}"
+        billet_upgrade_recovery_dir: "{{ billet_gate_root.path }}/recovery"
+        billet_exclusion_binary: >-
+          {{ billet_gate_judge_binary if billet_gate_case.mode == 'ordinary' else billet_gate_root.path ~ '/absent-billet' }}
         billet_ordinary_config_path: "{{ billet_gate_installed }}"
         billet_effective_config: "{{ billet_gate_configs[billet_gate_case.rendering] }}"
 
