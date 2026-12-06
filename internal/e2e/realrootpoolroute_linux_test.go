@@ -189,23 +189,31 @@ func (env *realRootPool) removeImage(t *testing.T, name string, trashed ...strin
 			full = append([]string{"--keyring", env.cephCfg.KeyringPath}, full...)
 		}
 
-		return exec.CommandContext(ctx, env.sandbox.RBD, full...).CombinedOutput()
+		var stderr strings.Builder
+
+		cmd := exec.CommandContext(ctx, env.sandbox.RBD, full...)
+		cmd.Stderr = &stderr
+
+		out, err := cmd.Output()
+		if err != nil {
+			return []byte(stderr.String()), err
+		}
+
+		return out, nil
 	}
 
-	out, err := rbd("trash", "ls", "--format", "json", env.cephCfg.CachePool)
-	if err != nil {
-		t.Errorf("cleanup: rbd trash ls: %v: %s", err, strings.TrimSpace(string(out)))
-	}
-
+	// THE LISTING ONLY FINDS WHAT TO DELETE: the disk's own purge usually has deleted the
+	// test's clones already, and the golden's removal below is what proves nothing is left,
+	// so a listing that cannot be read is said and not judged.
 	var entries []struct {
 		ID   string `json:"id"`
 		Name string `json:"name"`
 	}
 
-	if err == nil {
-		if err := json.Unmarshal(out, &entries); err != nil {
-			t.Errorf("cleanup: rbd trash ls answered %q: %v", out, err)
-		}
+	if out, err := rbd("trash", "ls", "--format", "json", env.cephCfg.CachePool); err != nil {
+		t.Logf("cleanup: rbd trash ls: %v: %s", err, strings.TrimSpace(string(out)))
+	} else if err := json.Unmarshal(out, &entries); err != nil {
+		t.Logf("cleanup: rbd trash ls answered %d bytes that are not its listing: %v", len(out), err)
 	}
 
 	for _, e := range entries {
