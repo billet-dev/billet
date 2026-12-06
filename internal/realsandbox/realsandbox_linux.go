@@ -845,10 +845,12 @@ func build(setup context.Context, t *testing.T) Sandbox {
 //
 // A MAP AN INNER RUN LEAVES (its binary's timeout runs no cleanup) is undone by the
 // teardown only for an image a recorded call made, by its spec, never by a device
-// number the kernel may since have given another; a snapshot's map, or any image the
-// runs did not make, is reported and left (#1451). The teardown removes the wrapper
-// before anything else, so no call can begin once it has; one already begun is the
-// sweep's, which its record waits on.
+// number the kernel may since have given another, and only where nothing recorded could
+// hide a map or a removal (undoRecordedMaps); a snapshot's map, or any image the runs
+// did not make, is reported and left (#1451). The teardown removes the wrapper before
+// anything else, so no call can begin once it has. A call already begun is in the
+// sandbox's namespace until it enters the host's, so the sweep ends it there; past that,
+// its record ends it.
 func rbdThroughTheHost(t *testing.T, records string) (string, string) {
 	t.Helper()
 
