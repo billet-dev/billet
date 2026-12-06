@@ -388,7 +388,9 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    timeout-minutes: 30
+    # ABOVE go test's -timeout 35m, so a hung test is named by go test's own dump
+    # rather than lost to a cancel.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-go@v6
