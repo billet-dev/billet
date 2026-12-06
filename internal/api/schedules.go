@@ -419,6 +419,7 @@ func runResponse(r *schedule.Run) RunResponse {
 		StartedAt: stampOrNone(r.StartedAt), EndedAt: stampOrNone(r.EndedAt), AgentState: r.AgentState,
 		AgentRestarts: r.AgentRestarts, AgentOwnerStarts: r.AgentOwnerStarts,
 		Branch: r.Branch, BranchPushed: r.BranchPushed, PRNumber: r.PRNumber, PRURL: r.PRURL,
+		PRBy: string(r.PRBy), Publish: string(r.Publish), PublishDetail: r.PublishDetail,
 		Removal: string(r.Removal), RemovalDetail: r.RemovalDetail, RemoveAfter: stampOrNone(r.RemoveAfter),
 		Suspension: string(r.Suspension), CreatedAt: stampAt(r.CreatedAt),
 	}

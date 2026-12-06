@@ -1124,6 +1124,7 @@ jobs:
             echo "BILLET_GATE_PREBUILT=$RUNNER_TEMP/gate-binaries"
             echo "BILLET_EMITTED_BLOCK_BINARY=$RUNNER_TEMP/gate-binaries/billet"
             echo "BILLET_HYBRID_CHECK_BINARY=$RUNNER_TEMP/gate-binaries/billet"
+            echo "BILLET_CONFIG_INSTALL_BINARY=$RUNNER_TEMP/gate-binaries/billet"
           } >>"$GITHUB_ENV"
 
       - name: Exercise alert ownership migration and teardown
@@ -1148,6 +1149,12 @@ jobs:
       - name: Prove the node restart is polled rather than awaited
         if: matrix.group == 'shape'
         run: scripts/gates/scenario.sh node-restart-check
+
+      # A rendering billet refuses never replaces the installed billet.yaml
+      # (#1560): the role's install task files judged by this run's billet.
+      - name: Prove a refused configuration never replaces the installed one
+        if: matrix.group == 'shape'
+        run: scripts/gates/scenario.sh config-install-check
 
       # The mirrors a Firecracker host runs by default, on real systemd with a real
       # Distribution: verified with the authority a guest is handed, a manifest
@@ -1190,6 +1197,13 @@ jobs:
       - name: Prove the host role keeps needrestart from restarting billet's services
         if: matrix.group == 'shape'
         run: scripts/gates/scenario.sh needrestart-check
+
+      # A root pool's drive is erased by init (#707). The role gives it to the pool only
+      # when billet calls it blank, by its by-id path, and never takes a pool away under
+      # its volumes. Escalated, as the role is.
+      - name: Prove the host role gives a root pool only a drive billet calls blank
+        if: matrix.group == 'shape'
+        run: scripts/gates/scenario.sh root-pool-check
 
       # cephadm's autotune sized each OSD from the whole host, and the kernel killed
       # one holding 70 GB beside the guests (#756). Escalated, as the role is.

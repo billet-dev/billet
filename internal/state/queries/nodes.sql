@@ -119,10 +119,19 @@ UPDATE nodes
 -- for; a re-registration clears both. The two columns answer different questions:
 -- can this host be reached, and does it take new work.
 SELECT name, provider, site, total_vcpu, total_memory, ec2_shapes, wire_version, architectures,
-       incarnation, memory_guard_min_available, memory_guard_max_full_centi
+       incarnation, memory_guard_min_available, memory_guard_max_full_centi,
+       guest_images, guest_images_known
   FROM nodes
  WHERE live = 1 AND drained = 0
  ORDER BY name;
+
+-- name: RecordNodeGuestImages :exec
+-- Which guest images a registration said its node can boot, and whether it said (#1544),
+-- written in the registration's own transaction: a node that has not said, or is too old
+-- to, is recorded unknown, and its newest registration is the answer, but for one from the
+-- same process that said before and is silent now, whose record the allocator keeps
+-- (alloc.keepsGuestImages).
+UPDATE nodes SET guest_images = @guest_images, guest_images_known = @guest_images_known WHERE name = @name;
 
 -- name: ListContributingNodes :many
 -- What every host the fleet still expects to answer contributes, offline ones
@@ -270,8 +279,11 @@ SELECT provider FROM nodes WHERE name = @name;
 SELECT total_vcpu, total_memory, ec2_shapes FROM nodes WHERE name = @name;
 
 -- name: ReadNodeRegistration :one
--- The facts a re-registration has to be checked against.
-SELECT provider, site, ec2_shapes, codebuild_fleet, architectures FROM nodes WHERE name = @name;
+-- The facts a re-registration has to be checked against, and what the process it last
+-- recorded said of its guest images (#1544).
+SELECT provider, site, ec2_shapes, codebuild_fleet, architectures,
+       incarnation, guest_images, guest_images_known
+  FROM nodes WHERE name = @name;
 
 -- name: ListCodeBuildRegistrationPaths :many
 -- Every codebuild host and the Parameter Store path it stages registrations under.

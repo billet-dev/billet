@@ -32,7 +32,7 @@ The edge authenticates people: a GitHub sign-in, an issuer's subject, and the to
 
 **Removing an application ends it for good.** Its row is kept with when and by whom, every key of it is revoked in the same transaction, and its name may be used again. What it owns elsewhere (its contexts' data keys, which #1023 crypto-shreds) is ended by those features on top of this one. A key revoked or expired is forgotten thirty days after it ended, as a session and a token are, by the controller's hourly retention, which runs whether or not an edge is served or `server.edge.applications` is set (#1122): a key revoked with `billet applications keys revoke` after the edge was taken away is still forgotten on schedule.
 
-**When a key was last used is kept, at most once a minute.** The edge writes `last_used_at` off the request's path, at most once a minute a key and at most eight writes at once (a use that finds the eight taken claims no minute, so the key's next request writes it), so a key's use is not a ledger write a request; an operator reads it in `keys list` to tell a dead key from one in use before revoking it. It decides nothing. Who used a key for what is #1029's audit.
+**When a key was last used is kept, at most once a minute.** The edge writes `last_used_at` off the request's path, at most once a minute a key and at most eight writes at once (a use that finds the eight taken claims no minute, so the key's next request writes it), so a key's use is not a ledger write a request; an operator reads it in `keys list` to tell a dead key from one in use before revoking it. It decides nothing. Who used a key for what is the audit ([ADR-055](adr-055-application-audit.md)).
 
 ### Quotas
 
@@ -42,7 +42,7 @@ The edge authenticates people: a GitHub sign-in, an issuer's subject, and the to
 
 ### What is recorded
 
-`application_events` records what was done to an application in the transaction that did it: registered, its quotas changed, a key made or revoked, removed, and by whom. Never a key and never a key's use, which is #1029's.
+`application_events` records what was done to an application in the transaction that did it: registered, its quotas changed, a key made or revoked, removed, and by whom. Never a key. A key's use, and what was done with the sessions, contexts and live views billet runs for the application, are recorded in the same record as its audit ([ADR-055](adr-055-application-audit.md)), which `billet applications show` leaves out.
 
 ## Measured
 
@@ -63,5 +63,5 @@ On 2026-12-02, from the development Mac against the same installation, `TestLive
 ## Follow-ups
 
 - The routes the scopes open: #1022 (sessions, which count against `concurrent_sessions` and `sessions_per_minute` and add 429 to their refusals), #1023 (contexts, against `contexts`), #1026 (the live view, whose view token records the key that minted it and is held under it), #1028 (events).
-- #1029: an audit record of every key's use.
+- #1029: an audit record of every key's use ([ADR-055](adr-055-application-audit.md)).
 - An organisation's admin registering an application, once a proof exists.

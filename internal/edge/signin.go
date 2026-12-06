@@ -612,7 +612,7 @@ func (s *Server) signOut(w http.ResponseWriter, r *http.Request) {
 	case !ok:
 		http.SetCookie(w, s.cookies.ClearSession())
 		http.SetCookie(w, s.cookies.ClearCSRF())
-		w.WriteHeader(http.StatusNoContent)
+		s.signedOutAnswer(w, r)
 
 		return
 	}
@@ -622,7 +622,7 @@ func (s *Server) signOut(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, ErrNoSession):
 		http.SetCookie(w, s.cookies.ClearSession())
 		http.SetCookie(w, s.cookies.ClearCSRF())
-		w.WriteHeader(http.StatusNoContent)
+		s.signedOutAnswer(w, r)
 
 		return
 	case err != nil:
@@ -631,7 +631,30 @@ func (s *Server) signOut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := webauth.CheckMutation(r, s.opts.Origin, row.CSRFHash); err != nil {
+	// A SESSION THAT NO LONGER STANDS has nothing left to end, and its CSRF token is checked
+	// against nothing: its cookies are cleared, and a page's form shown it signed out (#1580).
+	if !row.standsAt(s.opts.Now()) {
+		s.drop(row.ID)
+		http.SetCookie(w, s.cookies.ClearSession())
+		http.SetCookie(w, s.cookies.ClearCSRF())
+		s.signedOutAnswer(w, r)
+
+		return
+	}
+
+	// THE SESSION'S CSRF TOKEN IN ITS HEADER, or in the form its page gave its sign-out button
+	// (#1580), which a form posts since it cannot set a header.
+	byForm, err := s.checkSignOut(r, row.CSRFHash)
+	switch {
+	case err != nil && fromForm(r):
+		// A PAGE'S FORM REFUSED (a page drawn for an earlier session of this browser) is
+		// answered with a page, naming nothing of a header the form never sent.
+		s.page(w, http.StatusForbidden, "", errorPage{Title: "This page is out of date",
+			Words: "This page's sign-out no longer matches this browser's session; open this control plane's " +
+				"page again and sign out there"})
+
+		return
+	case err != nil:
 		api.WriteError(w, http.StatusForbidden, api.CodeForbidden, err.Error())
 
 		return
@@ -642,12 +665,10 @@ func (s *Server) signOut(w http.ResponseWriter, r *http.Request) {
 	// person's session is not theirs to end. A missing token, or an issuer that
 	// cannot be asked, does not keep a person from signing out, as could-not-tell
 	// never grants anything and ending grants nothing.
-	if row.standsAt(s.opts.Now()) {
-		if _, refused := s.holdsAssertion(r, &row); refused == refuseAnotherPerson {
-			refused.write(w, s.cookies)
+	if _, refused := s.holdsAssertion(r, &row); refused == refuseAnotherPerson {
+		refused.write(w, s.cookies)
 
-			return
-		}
+		return
 	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
@@ -669,5 +690,14 @@ func (s *Server) signOut(w http.ResponseWriter, r *http.Request) {
 
 	http.SetCookie(w, s.cookies.ClearSession())
 	http.SetCookie(w, s.cookies.ClearCSRF())
+
+	// A PAGE'S FORM IS ANSWERED WITH A PAGE, never sent back to the origin, which would send it
+	// straight to sign in again; the app's request is answered 204, as it always was.
+	if byForm {
+		s.page(w, http.StatusOK, "", signedOutPage{Ways: s.signInWays()})
+
+		return
+	}
+
 	w.WriteHeader(http.StatusNoContent)
 }

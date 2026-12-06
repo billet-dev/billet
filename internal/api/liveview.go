@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/junioryono/billet/internal/application"
 	"github.com/junioryono/billet/internal/browser"
 	"github.com/junioryono/billet/internal/webauth"
 )
@@ -194,7 +195,7 @@ func (a *API) mintLiveView(w http.ResponseWriter, r *http.Request, g *webauth.Gr
 
 func (a *API) revokeLiveView(w http.ResponseWriter, r *http.Request, g *webauth.Grant) {
 	v, err := a.browsers.RevokeLiveView(r.Context(), g.Principal.ApplicationID, g.Principal.KeyID, r.PathValue("id"),
-		"application "+g.Principal.ApplicationID+" key "+g.Principal.KeyID)
+		application.ActorKey(g.Principal.ApplicationID, g.Principal.KeyID))
 	if err != nil {
 		a.writeRefusal(w, liveViewRefusal(err))
 
@@ -219,6 +220,8 @@ func liveViewRefusal(err error) *Refusal {
 	case errors.Is(err, ErrLiveViewOfContext):
 		return &Refusal{http.StatusForbidden, CodeForbidden, "this key does not carry the scope " +
 			webauth.ScopeBrowserContexts + ", which a view of a session of a context needs"}
+	case errors.Is(err, ErrKeepAliveSession):
+		return RefuseKeepAliveSession
 	case errors.Is(err, ErrBrowserRefused):
 		reason := "the live view request is not one this control plane offers"
 		if refusal, ok := errors.AsType[*BrowserRefusal](err); ok && refusal.Reason != "" {

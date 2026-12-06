@@ -21,12 +21,14 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"sync"
 	"time"
 
 	"golang.org/x/sync/singleflight"
 
 	"github.com/junioryono/billet/internal/api"
+	"github.com/junioryono/billet/internal/application"
 	"github.com/junioryono/billet/internal/github"
 	"github.com/junioryono/billet/internal/oidc"
 	"github.com/junioryono/billet/internal/webauth"
@@ -323,6 +325,7 @@ type Server struct {
 	// ends when a key is revoked; touched is when this process last recorded each
 	// key's use, and touching the slots of those writes.
 	keys     inflight
+	uses     keyUses
 	touchMu  sync.Mutex
 	touched  map[string]time.Time
 	touching chan struct{}
@@ -401,95 +404,131 @@ func New(base context.Context, o Options) (*Server, error) {
 		viewerWait: viewerReadWait, viewerSDK: sdk}, nil
 }
 
+// route is one route the edge may serve: its pattern, whether this edge serves it, and its
+// handler. edgeRoutes is the one list of them, which Handler mounts and a test holds the
+// operator's route table to.
+type route struct {
+	pattern string
+	on      func(*Server) bool
+	handler func(*Server) http.Handler
+}
+
+func always(*Server) bool { return true }
+
+func (s *Server) attachOn() bool   { return s.opts.Attach != nil }
+func (s *Server) cdpOn() bool      { return s.opts.Browsers != nil }
+func (s *Server) viewsOn() bool    { return s.opts.Views != nil }
+func (s *Server) mcpOn() bool      { return s.tokensOn() && s.opts.Tokens.MCP != nil }
+func (s *Server) previewsOn() bool { return s.opts.Previews != nil }
+
+var edgeRoutes = []route{
+	// A BROWSER AT THE EDGE'S ORIGIN, and nothing below it: sent to sign in, or shown who it
+	// is (#1580). Any other path that is no route stays a 404.
+	{"GET /{$}", always, func(s *Server) http.Handler { return postsItself(s.home) }},
+	{"GET /healthz", always, func(*Server) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			api.WriteBody(w, []byte("ok\n"))
+		})
+	}},
+	{"GET /api/v1/openapi.json", always, func(s *Server) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			api.WriteBody(w, s.opts.Schema)
+		})
+	}},
+	{"/api/v1/", always, func(s *Server) http.Handler {
+		return s.keyUsesInFlight(s.authenticated(s.countKeyUses(s.opts.API), resourceAPI))
+	}},
+
+	// ATTACH, AHEAD OF THE API, behind its authentication: an upgrade the API's
+	// document cannot describe, decided by the API's own rule (ADR-040).
+	{"/api/v1/workspaces/{id}/attach", (*Server).attachOn, func(s *Server) http.Handler {
+		return s.attachGate(s.authenticated(http.HandlerFunc(s.attach), resourceAPI))
+	}},
+
+	// A BROWSER SESSION'S CDP, AHEAD OF THE API, behind its authentication: an upgrade
+	// whose bytes the edge carries and never reads (#1022).
+	{"/api/v1/browser/sessions/{id}/cdp", (*Server).cdpOn, func(s *Server) http.Handler {
+		return s.keyUsesInFlight(s.cdpGate(s.authenticated(s.countKeyUses(http.HandlerFunc(s.cdp)), resourceAPI)))
+	}},
+
+	// A BROWSER SESSION'S LIVE VIEW, AHEAD OF THE API and outside its authentication: its
+	// one credential is the token it offers, which the view reads itself (#1022).
+	{"/api/v1/browser/sessions/{id}/view", (*Server).viewsOn, func(s *Server) http.Handler {
+		return s.viewGate(http.HandlerFunc(s.view))
+	}},
+	// ITS PAGE, outside the API and anonymous: the token is handed to it afterwards
+	// (#1026, ADR-050).
+	{"GET /browser/sessions/{id}/live", (*Server).viewsOn, func(s *Server) http.Handler {
+		return http.HandlerFunc(s.viewerPage)
+	}},
+	{"GET /browser/live-view/{file}", (*Server).viewsOn, func(s *Server) http.Handler {
+		return http.HandlerFunc(s.viewerFile)
+	}},
+
+	{"GET /auth/github/start", always, func(s *Server) http.Handler { return approval(s.githubStart) }},
+	{"GET /auth/github/callback", always, func(s *Server) http.Handler { return approval(s.githubCallback) }},
+	{"GET /auth/oidc/{name}/start", always, func(s *Server) http.Handler { return approval(s.oidcStart) }},
+	{"GET /auth/oidc/{name}/callback", always, func(s *Server) http.Handler { return approval(s.oidcCallback) }},
+	{"POST /auth/sign-out", always, func(s *Server) http.Handler { return http.HandlerFunc(s.signOut) }},
+
+	// LINKING ONLY WHERE IT CAN HAPPEN: the sign-in App proves the account, and an
+	// issuer must allow it.
+	{"GET /auth/link/github", (*Server).linksOn, func(s *Server) http.Handler { return postsItself(s.linkPage) }},
+	{"POST /auth/link/github", (*Server).linksOn, func(s *Server) http.Handler { return postsItself(s.linkStart) }},
+	{"POST /auth/link/github/remove", (*Server).linksOn, func(s *Server) http.Handler {
+		return postsItself(s.unlink)
+	}},
+
+	// THE AUTHORISATION SERVER AND MCP ONLY WHEN ASKED FOR (server.edge.tokens): their
+	// anonymous routes never appear on an edge that did not configure them. THE ROUTES A
+	// CLIENT CALLS WITHOUT A COOKIE answer any origin, for a client that runs in a browser:
+	// none reads a cookie or acts on one.
+	{"/.well-known/oauth-authorization-server", (*Server).tokensOn, func(s *Server) http.Handler {
+		return anyOrigin(http.HandlerFunc(s.authServerMetadata))
+	}},
+	{"/.well-known/oauth-protected-resource/api/v1", (*Server).tokensOn, func(s *Server) http.Handler {
+		return anyOrigin(s.resourceMetadata(resourceAPI, "billet control plane API"))
+	}},
+	{"/oauth/register", (*Server).tokensOn, func(s *Server) http.Handler { return anyOrigin(http.HandlerFunc(s.register)) }},
+	{"/oauth/token", (*Server).tokensOn, func(s *Server) http.Handler { return anyOrigin(http.HandlerFunc(s.tokenEndpoint)) }},
+	{"/oauth/revoke", (*Server).tokensOn, func(s *Server) http.Handler { return anyOrigin(http.HandlerFunc(s.revokeToken)) }},
+	{"GET /oauth/authorize", (*Server).tokensOn, func(s *Server) http.Handler { return approval(s.authorizeGet) }},
+	{"POST /oauth/authorize", (*Server).tokensOn, func(s *Server) http.Handler { return approval(s.authorizePost) }},
+	{"POST /oauth/device_authorization", (*Server).tokensOn, func(s *Server) http.Handler {
+		return http.HandlerFunc(s.deviceAuthorization)
+	}},
+	{"GET /oauth/device", (*Server).tokensOn, func(s *Server) http.Handler { return approval(s.deviceGet) }},
+	{"POST /oauth/device", (*Server).tokensOn, func(s *Server) http.Handler { return approval(s.devicePost) }},
+	{"/.well-known/oauth-protected-resource/mcp", (*Server).mcpOn, func(s *Server) http.Handler {
+		return anyOrigin(s.resourceMetadata(resourceMCP, "billet workspaces (MCP)"))
+	}},
+	{"/mcp", (*Server).mcpOn, func(s *Server) http.Handler { return s.authenticated(s.opts.Tokens.MCP, resourceMCP) }},
+
+	// A PREVIEW'S HAND-OFF AND AN APPLICATION'S SIGN-IN BROKER, where previews are served.
+	{"GET /previews/authorize", (*Server).previewsOn, func(s *Server) http.Handler {
+		return http.HandlerFunc(s.previewAuthorize)
+	}},
+	{"GET " + BrokerCallbackPath, (*Server).previewsOn, func(s *Server) http.Handler {
+		return http.HandlerFunc(s.brokerCallback)
+	}},
+}
+
 // Handler is the edge's routes, each behind the edge's headers and limits.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		api.WriteBody(w, []byte("ok\n"))
-	})
-	mux.HandleFunc("GET /api/v1/openapi.json", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		api.WriteBody(w, s.opts.Schema)
-	})
-	mux.Handle("/api/v1/", s.authenticated(s.opts.API, resourceAPI))
-
-	// ATTACH, AHEAD OF THE API, behind its authentication: an upgrade the API's
-	// document cannot describe, decided by the API's own rule (ADR-040).
-	if s.opts.Attach != nil {
-		mux.Handle("/api/v1/workspaces/{id}/attach",
-			s.attachGate(s.authenticated(http.HandlerFunc(s.attach), resourceAPI)))
-	}
-
-	// A BROWSER SESSION'S CDP, AHEAD OF THE API, behind its authentication: an upgrade
-	// whose bytes the edge carries and never reads (#1022).
-	if s.opts.Browsers != nil {
-		mux.Handle("/api/v1/browser/sessions/{id}/cdp",
-			s.cdpGate(s.authenticated(http.HandlerFunc(s.cdp), resourceAPI)))
-	}
-
-	// A BROWSER SESSION'S LIVE VIEW, AHEAD OF THE API and outside its authentication: its
-	// one credential is the token it offers, which the view reads itself (#1022).
-	if s.opts.Views != nil {
-		mux.Handle("/api/v1/browser/sessions/{id}/view", s.viewGate(http.HandlerFunc(s.view)))
-
-		// ITS PAGE, outside the API and anonymous: the token is handed to it afterwards
-		// (#1026, ADR-050).
-		mux.HandleFunc("GET /browser/sessions/{id}/live", s.viewerPage)
-		mux.HandleFunc("GET /browser/live-view/{file}", s.viewerFile)
-	}
-
-	mux.Handle("GET /auth/github/start", approval(s.githubStart))
-	mux.Handle("GET /auth/github/callback", approval(s.githubCallback))
-	mux.Handle("GET /auth/oidc/{name}/start", approval(s.oidcStart))
-	mux.Handle("GET /auth/oidc/{name}/callback", approval(s.oidcCallback))
-	mux.HandleFunc("POST /auth/sign-out", s.signOut)
-
-	// LINKING ONLY WHERE IT CAN HAPPEN: the sign-in App proves the account, and an
-	// issuer must allow it.
-	if s.linksOn() {
-		mux.Handle("GET /auth/link/github", postsItself(s.linkPage))
-		mux.Handle("POST /auth/link/github", postsItself(s.linkStart))
-		mux.Handle("POST /auth/link/github/remove", postsItself(s.unlink))
-	}
-
-	// THE AUTHORISATION SERVER AND MCP ONLY WHEN ASKED FOR (server.edge.tokens):
-	// their anonymous routes never appear on an edge that did not configure them.
-	if s.tokensOn() {
-		// THE ROUTES A CLIENT CALLS WITHOUT A COOKIE answer any origin, for a client
-		// that runs in a browser: none reads a cookie or acts on one.
-		for pattern, h := range map[string]http.HandlerFunc{
-			"/.well-known/oauth-authorization-server": s.authServerMetadata,
-			"/.well-known/oauth-protected-resource/api/v1": s.resourceMetadata(resourceAPI,
-				"billet control plane API"),
-			"/oauth/register": s.register,
-			"/oauth/token":    s.tokenEndpoint,
-			"/oauth/revoke":   s.revokeToken,
-		} {
-			mux.Handle(pattern, anyOrigin(h))
-		}
-		mux.Handle("GET /oauth/authorize", approval(s.authorizeGet))
-		mux.Handle("POST /oauth/authorize", approval(s.authorizePost))
-		mux.HandleFunc("POST /oauth/device_authorization", s.deviceAuthorization)
-		mux.Handle("GET /oauth/device", approval(s.deviceGet))
-		mux.Handle("POST /oauth/device", approval(s.devicePost))
-
-		if s.opts.Tokens.MCP != nil {
-			mux.Handle("/.well-known/oauth-protected-resource/mcp",
-				anyOrigin(s.resourceMetadata(resourceMCP, "billet workspaces (MCP)")))
-			mux.Handle("/mcp", s.authenticated(s.opts.Tokens.MCP, resourceMCP))
+	for _, rt := range edgeRoutes {
+		if rt.on(s) {
+			mux.Handle(rt.pattern, rt.handler(s))
 		}
 	}
-
-	if s.opts.Previews == nil {
-		return s.guarded(mux)
-	}
-
-	mux.HandleFunc("GET /previews/authorize", s.previewAuthorize)
-	mux.HandleFunc("GET "+BrokerCallbackPath, s.brokerCallback)
 
 	guarded := s.guarded(mux)
+	if !s.previewsOn() {
+		return guarded
+	}
 
 	// A PREVIEW'S HOST IS THE ONE PLACE A HOST DECIDES ANYTHING: a request naming a
 	// preview goes to its guest and never to the control plane's routes, outside their
@@ -530,8 +569,21 @@ func (s *Server) guarded(next http.Handler) http.Handler {
 
 		r.Body = http.MaxBytesReader(w, r.Body, limit)
 
-		next.ServeHTTP(w, r)
+		// WHERE IT CAME FROM, as this edge saw it, carried for the audit (#1029): a proxy's
+		// address where one stands in front, since no forwarded header is trusted.
+		next.ServeHTTP(w, r.WithContext(application.WithSource(r.Context(), requestSource(r))))
 	})
+}
+
+// requestSource is the address a request came from, as an IP address billet writes one:
+// empty where the edge's peer is no IP address (a Unix socket's, in a test).
+func requestSource(r *http.Request) string {
+	addr, err := netip.ParseAddr(requestAddress(r))
+	if err != nil {
+		return ""
+	}
+
+	return addr.Unmap().WithZone("").String()
 }
 
 // approval is a page a person approves on, or the sign-in they pass through on

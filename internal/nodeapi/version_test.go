@@ -253,10 +253,22 @@ func TestBarrierVersionsAgree(t *testing.T) {
 			VersionBrowserPublic, alloc.BrowserPublicWireVersion)
 	}
 
+	if VersionGuestImages != alloc.GuestImagesWireVersion {
+		t.Errorf("nodeapi.VersionGuestImages = %d, alloc.GuestImagesWireVersion = %d: a host between the two "+
+			"would be held from work for images it is never asked about, or placed it unasked",
+			VersionGuestImages, alloc.GuestImagesWireVersion)
+	}
+
 	if VersionBrowserContexts != alloc.ContextWireVersion {
 		t.Errorf("nodeapi.VersionBrowserContexts = %d, alloc.ContextWireVersion = %d: a host between the two "+
 			"would be placed a context's session whose profile it is never sent", VersionBrowserContexts,
 			alloc.ContextWireVersion)
+	}
+
+	if VersionBrowserProbe != alloc.KeepAliveWireVersion {
+		t.Errorf("nodeapi.VersionBrowserProbe = %d, alloc.KeepAliveWireVersion = %d: a host between the two "+
+			"would be placed a keep-alive session whose probe it is never sent", VersionBrowserProbe,
+			alloc.KeepAliveWireVersion)
 	}
 	if MaxProfile != guestbrowser.MaxPack {
 		t.Errorf("nodeapi.MaxProfile = %d, guestbrowser.MaxPack = %d: a profile the engine packs would be "+

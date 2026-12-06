@@ -1,0 +1,89 @@
+---
+# THE CONVERGE'S RENDERING, judged before anything acts on it (#1560): before
+# the endpoint decision asks billet about it (and may repair the node's unit),
+# before the units and the App key are installed, before the node's verdict and
+# the drain a change asks for, and before the install or, in a binary upgrade,
+# the transaction's first stop. So a configuration billet refuses costs no
+# drain, no stop and no rollback, and never reaches the installed file. Written
+# beside the installed file under a name allocated for this run, as the
+# installed file would be written, and removed whatever billet answered, never
+# by a name the role did not create: the rule node-config-verdict.yml and
+# macos_node keep for their candidates. It is the same template and the same
+# document the render and the upgrade's staging write, so these are its bytes.
+#
+# THE JUDGE IS THE BILLET THAT WILL READ THE FILE: on an ordinary converge the
+# managed binary (billet_exclusion_binary: /usr/bin/billet, which the converge
+# does not change and the services and the post-install check run; only the
+# collection's gates name another through billet_managed_binary, which a
+# deployment leaves empty); in a binary upgrade the candidate the
+# preparation staged, which judges even a rendering whose bytes are unchanged,
+# since a new release may refuse what the old one read. On an ordinary converge
+# a rendering equal to a regular installed file byte for byte changes nothing
+# and is not judged again.
+- name: Inspect the installed billet configuration before its rendering is judged
+  ansible.builtin.stat:
+    path: "{{ billet_ordinary_config_path }}"
+    follow: false
+  register: billet_config_installed_before
+  check_mode: false
+  become: "{{ billet_config_validate_become | default(true) | bool }}"
+
+- name: Judge the rendered billet configuration before it is installed
+  block:
+    - name: Allocate the rendering beside the installed configuration
+      ansible.builtin.tempfile:
+        path: "{{ billet_ordinary_config_path | dirname }}"
+        prefix: .billet.yaml.rendering.
+        state: file
+      register: billet_config_rendering
+      changed_when: false
+      check_mode: false
+      become: "{{ billet_config_validate_become | default(true) | bool }}"
+
+    - name: Write the rendering beside the installed configuration
+      vars:
+        billet_config_document: "{{ billet_effective_config }}"
+      ansible.builtin.template:
+        src: billet.yaml.j2
+        dest: "{{ billet_config_rendering.path }}"
+        owner: "{{ 'root' if (billet_config_validate_become | default(true) | bool) else omit }}"
+        group: "{{ billet_service_group if (billet_config_validate_become | default(true) | bool) else omit }}"
+        mode: "0640"
+      register: billet_config_rendering_write
+      changed_when: false
+      check_mode: false
+      become: "{{ billet_config_validate_become | default(true) | bool }}"
+
+    # WHAT THE RENDER WILL WRITE, by the same template module, so the copy the
+    # render replaces is kept only when the file's bytes change: a mode or an
+    # owner the preview reports as a change must not overwrite the copy with the
+    # file it would keep.
+    - name: Publish the rendering's checksum for the copy the render replaces
+      ansible.builtin.set_fact:
+        billet_config_rendering_checksum: "{{ billet_config_rendering_write.checksum }}"
+
+    - name: Ask the billet that will read it whether it accepts the rendering
+      ansible.builtin.include_tasks: config-validate.yml
+      vars:
+        billet_config_validate_binary: >-
+          {{ (billet_upgrade_recovery_dir ~ '/billet.candidate') if billet_binary_upgrade | default(false) | bool
+             else (billet_exclusion_binary | default('/usr/bin/billet')) }}
+        billet_config_validate_path: "{{ billet_config_rendering.path }}"
+        billet_config_validate_unchanged: >-
+          {{ billet_ordinary_config_path }} is unchanged, and nothing was drained,
+          stopped or restarted{{ ' (the binary upgrade did not begin)' if billet_binary_upgrade | default(false) | bool else '' }}.
+      when: >-
+        billet_binary_upgrade | default(false) | bool or
+        not billet_config_installed_before.stat.exists or
+        not billet_config_installed_before.stat.isreg or
+        billet_config_rendering_write.checksum != billet_config_installed_before.stat.checksum
+
+  always:
+    - name: Remove the rendering judged beside the installed configuration
+      ansible.builtin.file:
+        path: "{{ billet_config_rendering.path }}"
+        state: absent
+      changed_when: false
+      check_mode: false
+      become: "{{ billet_config_validate_become | default(true) | bool }}"
+      when: billet_config_rendering.path | default('') | length > 0

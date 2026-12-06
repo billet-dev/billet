@@ -15,6 +15,12 @@ import (
 // were asked in.
 type fakeAgent struct {
 	endErr, syncErr, startErr error
+	// owed is what StartOwed answers, true unless a test says the end found no agent; owedErr
+	// fails it, and oweErr fails OweStart.
+	notOwed         bool
+	owedErr, oweErr error
+	// onStart runs as Start is asked, before it answers: a barrier's test checks its journal.
+	onStart func()
 	// endBlocks holds End until its context ends.
 	endBlocks bool
 
@@ -57,7 +63,23 @@ func (f *fakeAgent) Sync(context.Context) error {
 func (f *fakeAgent) Start(context.Context) error {
 	f.note("start")
 
+	if f.onStart != nil {
+		f.onStart()
+	}
+
 	return f.startErr
+}
+
+func (f *fakeAgent) StartOwed() (bool, error) {
+	f.note("owed?")
+
+	return !f.notOwed, f.owedErr
+}
+
+func (f *fakeAgent) OweStart() error {
+	f.note("owe")
+
+	return f.oweErr
 }
 
 // A SETTLE ENDS THE AGENT, THEN SYNCS, and is Settled only when both were done (#1316): an

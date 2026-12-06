@@ -56,6 +56,9 @@ var (
 	ErrStreamNotRunning  = errors.New("nodeplane: the workspace could not be proved running yet")
 	ErrStreamUnknownKind = errors.New("nodeplane: the node does not know that kind of stream")
 	ErrStreamBusy        = errors.New("nodeplane: the node holds as many relay streams as it may")
+	// ErrStreamGoldenTooOld is a workspace whose golden's guest cannot do what the stream asks
+	// (a publish, #1321): its golden must be built again.
+	ErrStreamGoldenTooOld = errors.New("nodeplane: the workspace's golden cannot do what the stream asks")
 	// ErrStreamUnavailable is could-not-tell: a node that could not reach the guest or
 	// could not tell, a refusal whose code this plane does not know, and a channel whose
 	// certificate could not be checked.
@@ -71,6 +74,7 @@ var refusalSentinels = map[string]error{
 	nodeapi.StreamNotRunning:   ErrStreamNotRunning,
 	nodeapi.StreamUnknownKind:  ErrStreamUnknownKind,
 	nodeapi.StreamUnavailable:  ErrStreamUnavailable,
+	nodeapi.StreamGoldenTooOld: ErrStreamGoldenTooOld,
 	mux.RefuseBusy:             ErrStreamBusy,
 }
 
@@ -738,7 +742,7 @@ func (p *Plane) OpenNodeStream(ctx context.Context, nodeName string, open nodeap
 func workspaceStream(kind nodeapi.StreamKind) bool {
 	return kind == nodeapi.StreamWorkspaceTerminal || kind == nodeapi.StreamWorkspacePort ||
 		kind == nodeapi.StreamWorkspaceCheckout || kind == nodeapi.StreamWorkspaceAgent || agentStartStream(kind) ||
-		nodeapi.BrowserStream(kind) || kind == nodeapi.StreamBrowserProfile
+		kind == nodeapi.StreamWorkspacePublish || nodeapi.BrowserStream(kind) || kind == nodeapi.StreamBrowserProfile
 }
 
 // agentStartStream says kind is an owner's start of a workspace's agent (#1462).
@@ -749,7 +753,8 @@ func agentStartStream(kind nodeapi.StreamKind) bool {
 // minStreamWire is the oldest wire a stream of kind is opened on: a workspace's checkout
 // only on one that reads it (VersionWorkspaceCheckout, #1039), its agent's state only on one
 // that asks it (VersionAgentState, #1324), its owner's start of its agent only on one that asks
-// it (VersionAgentStart, #1462), a browser context's profile
+// it (VersionAgentStart, #1462), a run's publish only on one that asks it (VersionPublish,
+// #1321), a browser context's profile
 // only on one that carries contexts (VersionBrowserContexts), a browser session's only on
 // one that knows them (VersionBrowserSessions, above the barrier's), a workspace's on one
 // that proves its forks (VersionRestoreBarrier).
@@ -761,6 +766,8 @@ func minStreamWire(kind nodeapi.StreamKind) int {
 		return nodeapi.VersionAgentState
 	case agentStartStream(kind):
 		return nodeapi.VersionAgentStart
+	case kind == nodeapi.StreamWorkspacePublish:
+		return nodeapi.VersionPublish
 	case kind == nodeapi.StreamBrowserProfile:
 		return nodeapi.VersionBrowserContexts
 	case nodeapi.BrowserStream(kind):

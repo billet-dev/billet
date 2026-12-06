@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/junioryono/billet/internal/alloc"
 	"github.com/junioryono/billet/internal/config"
+	"github.com/junioryono/billet/internal/guestbrowser"
 	"github.com/junioryono/billet/internal/nodeapi"
 	"github.com/junioryono/billet/internal/workspace"
 )
@@ -448,6 +450,9 @@ type pending struct {
 	// saveBy is a save's bound, which its delivery is held to and its SaveWithin is set from
 	// (WorkspaceDispatch.SaveBy). Zero is none.
 	saveBy time.Time
+	// probeBy is a probe's bound, which its delivery is held to and its probe's bound is cut
+	// to (WorkspaceDispatch.ProbeBy). Zero is none.
+	probeBy time.Time
 	// minWire is the oldest wire the taking process may speak, checked again
 	// at delivery: a process that re-registered under the same name after
 	// dispatch on an older wire must not take a command it cannot honour.
@@ -1636,6 +1641,8 @@ func (p *Plane) register(
 			negotiated >= nodeapi.VersionWorkspaceSuspends
 		reg.RunsBrowsers = capability.Browsers
 		reg.OwnAddress = ownAddressSaid(req, capability)
+		reg.GuestImages, reg.GuestImagesKnown = negotiatedGuestImages(req, negotiated,
+			guestImagesAsked(slices.Collect(maps.Values(p.tiers)), req))
 
 		// A WORKSPACE NEVER RUNS WITHOUT ITS OWNER'S HOME (#513): on a deployment whose
 		// workspaces have homes, a node that does not list its backend runs none, so
@@ -1722,7 +1729,7 @@ func (p *Plane) register(
 			"node; the newer process keeps its commands",
 			"node", req.Node, "arrived_at_epoch", epoch, "current", n.ledgerEpoch)
 
-		return p.wireResponse(negotiated, req.Node), nil
+		return p.wireResponse(negotiated, req), nil
 	}
 	if n.incarnation != "" && n.incarnation != req.Incarnation {
 		// SAID OUT LOUD, because the two causes need different fixes and look
@@ -1849,7 +1856,7 @@ func (p *Plane) register(
 		p.adoptOwnershipLocked(req.Node, req.Incarnation, req.Instances, true, nil)
 	}
 
-	return p.wireResponse(negotiated, req.Node), nil
+	return p.wireResponse(negotiated, req), nil
 }
 
 // wireResponse answers a registration with the version it settled on.
@@ -1859,7 +1866,8 @@ func (p *Plane) register(
 // preference there would tell a node it had agreed to a version it does not
 // implement — for the one registration that is least able to complain, since
 // nothing further in that path runs.
-func (p *Plane) wireResponse(negotiated int, node string) nodeapi.RegisterResponse {
+func (p *Plane) wireResponse(negotiated int, req nodeapi.RegisterRequest) nodeapi.RegisterResponse {
+	node := req.Node
 	res := nodeapi.RegisterResponse{
 		Version:         negotiated,
 		MinVersion:      nodeapi.MinVersion,
@@ -1885,6 +1893,12 @@ func (p *Plane) wireResponse(negotiated int, node string) nodeapi.RegisterRespon
 	if p.macOSLimit != nil && negotiated >= nodeapi.VersionTartVerified {
 		limit := p.macOSLimit(node)
 		res.MacOSVMLimit = &limit
+	}
+
+	// WHICH GUEST IMAGES IT IS ASKED WHETHER IT HOLDS (#1544): those a tier that could be
+	// placed on it names by `@verified`, to a Firecracker node alone.
+	if negotiated >= nodeapi.VersionGuestImages && req.Provider == config.ProviderFirecracker {
+		res.GuestImages = guestImagesAsked(slices.Collect(maps.Values(p.tiers)), req)
 	}
 
 	return res
@@ -3086,6 +3100,31 @@ func (p *Plane) takeLocked(n *node, incarnation string, holding []string) (nodea
 
 			browser := *pend.cmd.Workspace.Browser
 			browser.SaveWithin = max(left.Milliseconds(), 1)
+
+			ws := *pend.cmd.Workspace
+			ws.Browser = &browser
+			pend.cmd.Workspace = &ws
+		}
+
+		// A PROBE IS GIVEN NO MORE THAN THE TIME LEFT TO ITS BOUND AS IT IS TAKEN, and one with
+		// less than the shortest probe left is not taken at all: its keep-alive has moved on.
+		if !pend.probeBy.IsZero() {
+			left := pend.probeBy.Sub(p.now())
+			if left < guestbrowser.MinProbeWithin || pend.cmd.Workspace == nil || pend.cmd.Workspace.Browser == nil ||
+				pend.cmd.Workspace.Browser.Probe == nil {
+				p.answerLocked(pend, nodeapi.CommandResult{
+					ID:    pend.cmd.ID,
+					Error: "the probe's bound passed before a node process took it; it was not delivered",
+				})
+
+				continue
+			}
+
+			probe := *pend.cmd.Workspace.Browser.Probe
+			probe.Within = min(probe.Within, left.Milliseconds())
+
+			browser := *pend.cmd.Workspace.Browser
+			browser.Probe = &probe
 
 			ws := *pend.cmd.Workspace
 			ws.Browser = &browser

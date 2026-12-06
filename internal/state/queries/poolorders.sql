@@ -203,11 +203,18 @@ SELECT CAST((SELECT COUNT(*) FROM node_enrollments e
 -- start of its idleness (ADR-030). A host whose release was asked for, held for a person,
 -- or not placed is none of them. COALESCE(node, target_node), as everywhere: an escrow
 -- aimed at a host has committed its room; and a workspace compute still charged there holds
--- it as surely (migration 86).
+-- it as surely (migration 86). With the guest images its node's newest registration said it
+-- can boot, whether it said, and the wire it said it at (#1544): a node not registered yet
+-- has none of the three; and whether its node is live and whether drained.
 SELECT p.order_id, p.node_name, p.arch,
        CAST(COALESCE((SELECT MAX(h.finished_at) FROM job_history h WHERE h.node = p.node_name), '') AS TEXT) AS last_finished,
        CAST(COALESCE((SELECT MAX(e.decided_at) FROM node_enrollments e
-                       WHERE e.name = p.node_name AND e.state = 'approved'), '') AS TEXT) AS joined
+                       WHERE e.name = p.node_name AND e.state = 'approved'), '') AS TEXT) AS joined,
+       CAST(COALESCE((SELECT n.guest_images FROM nodes n WHERE n.name = p.node_name), '') AS TEXT) AS guest_images,
+       CAST(COALESCE((SELECT n.guest_images_known FROM nodes n WHERE n.name = p.node_name), 0) AS BIGINT) AS guest_images_known,
+       CAST(COALESCE((SELECT n.wire_version FROM nodes n WHERE n.name = p.node_name), 0) AS BIGINT) AS wire_version,
+       CAST(COALESCE((SELECT n.live FROM nodes n WHERE n.name = p.node_name), 0) AS BIGINT) AS live,
+       CAST(COALESCE((SELECT n.drained FROM nodes n WHERE n.name = p.node_name), 0) AS BIGINT) AS drained
   FROM pool_orders p
  WHERE p.state = 'placed' AND p.release_requested_at = '' AND p.node_name != '' AND p.join_hold = ''
    AND NOT EXISTS (SELECT 1 FROM leases l
@@ -218,12 +225,9 @@ SELECT p.order_id, p.node_name, p.arch,
 
 -- name: ReadPoolIdleHost :one
 -- One order's row of ListPoolIdleHosts, read again in the transaction that asks for its
--- release, so a host that took work since is not proposed, with whether its node is
--- serving (ListPoolServingHosts' predicate), which decides whether its release takes a
--- host from the floor.
+-- release, so a host that took work since is not proposed. Whether its release takes a host
+-- from the floor is whether ListPoolServingHosts' rows, judged ready, name its node.
 SELECT p.order_id, p.node_name, p.arch,
-       CAST(CASE WHEN EXISTS (SELECT 1 FROM nodes n WHERE n.name = p.node_name AND n.live = 1 AND n.drained = 0)
-                 THEN 1 ELSE 0 END AS BIGINT) AS serving,
        CAST(COALESCE((SELECT MAX(h.finished_at) FROM job_history h WHERE h.node = p.node_name), '') AS TEXT) AS last_finished,
        CAST(COALESCE((SELECT MAX(e.decided_at) FROM node_enrollments e
                        WHERE e.name = p.node_name AND e.state = 'approved'), '') AS TEXT) AS joined
@@ -242,9 +246,17 @@ SELECT p.order_id, p.node_name, p.arch,
 -- keeps its row with drained set; and a control-plane start marks every node not live
 -- until it reconnects. None of those serves. The floor an automatic release must leave is
 -- counted from these, by the scaler and again in the release's own transaction, so a
--- release a person asked for meanwhile is counted too.
-SELECT p.arch, CAST(COUNT(*) AS BIGINT) AS hosts FROM pool_orders p
+-- release a person asked for meanwhile is counted too. One row a host, with what its node
+-- said of its guest images, the wire it said it at, and its admission (#1544): a host still
+-- importing an image its architecture's work boots serves none of that work, which the
+-- allocator judges (alloc.PoolReady), busy or idle.
+SELECT p.arch, p.node_name,
+       CAST(COALESCE((SELECT n.guest_images FROM nodes n WHERE n.name = p.node_name), '') AS TEXT) AS guest_images,
+       CAST(COALESCE((SELECT n.guest_images_known FROM nodes n WHERE n.name = p.node_name), 0) AS BIGINT) AS guest_images_known,
+       CAST(COALESCE((SELECT n.wire_version FROM nodes n WHERE n.name = p.node_name), 0) AS BIGINT) AS wire_version,
+       CAST(COALESCE((SELECT MAX(e.decided_at) FROM node_enrollments e
+                       WHERE e.name = p.node_name AND e.state = 'approved'), '') AS TEXT) AS joined
+  FROM pool_orders p
  WHERE p.state = 'placed' AND p.release_requested_at = '' AND p.node_name != ''
    AND EXISTS (SELECT 1 FROM nodes n WHERE n.name = p.node_name AND n.live = 1 AND n.drained = 0)
- GROUP BY p.arch
- ORDER BY p.arch;
+ ORDER BY p.order_id;

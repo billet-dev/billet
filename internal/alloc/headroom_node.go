@@ -20,11 +20,64 @@ type nodeRow struct {
 	site     string
 	vcpu     int
 	memory   config.ByteSize
-	shapes   []config.EC2InstanceType
 	// wire is the protocol the host's registration settled on.
 	wire int
 	// architectures are what the host reported it launches, or none.
 	architectures []config.Arch
+	// backend is what the host's backend said it can launch, nil where it said nothing.
+	// Behind a pointer because placement ranges over rows by value, and a row past 128
+	// bytes is one gocritic's rangeValCopy refuses at every such loop.
+	backend *nodeBackend
+}
+
+// nodeBackend is what a host's backend said it can launch: an EC2 or CodeBuild host's
+// shapes, and a Firecracker host's guest images and whether it said them (#1544).
+type nodeBackend struct {
+	shapes      []config.EC2InstanceType
+	guestImages []string
+	imagesKnown bool
+}
+
+// remoteShapes is the shapes a host reported, none for a host that runs on itself.
+func (n nodeRow) remoteShapes() []config.EC2InstanceType {
+	if n.backend == nil {
+		return nil
+	}
+
+	return n.backend.shapes
+}
+
+// imagesSaid is the guest images a host said it can boot, and whether it said (#1544).
+func (n nodeRow) imagesSaid() ([]string, bool) {
+	if n.backend == nil {
+		return nil, false
+	}
+
+	return n.backend.guestImages, n.backend.imagesKnown
+}
+
+// GuestImagesWireVersion is the oldest wire a Firecracker node says which guest images it
+// can boot on, mirrored from nodeapi.VersionGuestImages as CacheAuthorityWireVersion is
+// (#1544).
+const GuestImagesWireVersion = 93
+
+// bootsImageFor reports whether a host could boot the guest image a tier names by
+// `@verified`, or cannot be asked (#1544): a Firecracker host at GuestImagesWireVersion
+// that has said which images it holds must hold the tier's, one that has not said is
+// held until it does, which it does once it has read its store, and a host below
+// that wire, of another backend, or a tier pinning a generation is as before.
+func (n nodeRow) bootsImageFor(t config.Tier) bool {
+	if n.provider != config.ProviderFirecracker || n.wire < GuestImagesWireVersion {
+		return true
+	}
+	name, verified := t.FirecrackerVerifiedName()
+	if !verified {
+		return true
+	}
+
+	images, known := n.imagesSaid()
+
+	return known && slices.Contains(images, name)
 }
 
 // CacheAuthorityWireVersion is the oldest wire a node can honour a tier's cache
@@ -186,6 +239,13 @@ func (a *Allocator) eligibleFrom(rows []nodeRow, t config.Tier, minWire int) []n
 			continue
 		}
 
+		// NOR ONE THAT HAS NOT SAID IT HOLDS THE IMAGE THE TIER NAMES (#1544): a pool host
+		// registers before its image is imported, and every launch on it would fail with no
+		// generation proved to boot, for as long as the import takes.
+		if !n.bootsImageFor(t) {
+			continue
+		}
+
 		if _, ok := n.cost(t); !ok {
 			continue
 		}
@@ -246,7 +306,14 @@ func nodeRowFrom(row *ledgerdb.ListPlaceableNodesRow) (nodeRow, error) {
 		return nodeRow{}, fmt.Errorf("alloc: read shapes for node %s: %w", n.name, err)
 	}
 
-	n.shapes = shapes
+	var images []string
+	if row.GuestImages != "" {
+		images = strings.Split(row.GuestImages, ",")
+	}
+
+	if known := row.GuestImagesKnown == 1; len(shapes) > 0 || len(images) > 0 || known {
+		n.backend = &nodeBackend{shapes: shapes, guestImages: images, imagesKnown: known}
+	}
 
 	return n, nil
 }
@@ -486,6 +553,54 @@ func (c strandedCandidate) covers(overVCPU int, overMemory config.ByteSize) floa
 	}
 
 	return score
+}
+
+// ImagesWaited is a host the work of a tier's `@verified` image waits on (#1544): a
+// Firecracker host at GuestImagesWireVersion that has not said it holds an image a tier it
+// could run names, with the images it lacks; Unsaid when it has not said what it holds.
+type ImagesWaited struct {
+	Node    string
+	Lacking []string
+	Unsaid  bool
+}
+
+// NodesWaitingForImages is every live Firecracker host placement passes over for a tier's
+// `@verified` image it has not said it holds (#1544), by name: what `billet status` reports.
+func (a *Allocator) NodesWaitingForImages(ctx context.Context) ([]ImagesWaited, error) {
+	var out []ImagesWaited
+
+	err := a.db.View(ctx, func(q querier) error {
+		nodes, err := a.liveNodes(ctx, q)
+		if err != nil {
+			return err
+		}
+
+		out = out[:0]
+		for i := range nodes {
+			n := &nodes[i]
+			var lacking []string
+			for label := range a.tiers {
+				t := a.tiers[label]
+				name, verified := t.FirecrackerVerifiedName()
+				if !verified || !t.AcceptsProvider(n.provider) || (t.Node != "" && t.Node != n.name) ||
+					(t.Site != "" && t.Site != n.site) ||
+					(t.Arch != "" && !slices.Contains(n.architectures, t.Arch)) || n.bootsImageFor(t) ||
+					slices.Contains(lacking, name) {
+					continue
+				}
+				lacking = append(lacking, name)
+			}
+			if len(lacking) > 0 {
+				slices.Sort(lacking)
+				_, known := n.imagesSaid()
+				out = append(out, ImagesWaited{Node: n.name, Lacking: lacking, Unsaid: !known})
+			}
+		}
+
+		return nil
+	})
+
+	return out, err
 }
 
 // liveNodes lists every reachable host, whatever any tier can use.

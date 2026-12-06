@@ -262,6 +262,20 @@ func (a *WorkspaceAccess) BranchState(ctx context.Context, repository string, re
 	return tokens.BranchState(ctx, repository, repositoryID, branch)
 }
 
+// OpenPullRequest opens a scheduled run's pull request (#1321) through the workspaces App
+// serving its repository, its owner proved again by req's ids, with a token of its own that
+// may only write pull requests and read its contents.
+func (a *WorkspaceAccess) OpenPullRequest(ctx context.Context, req github.WorkspaceRequest,
+	ask github.PullRequestAsk,
+) (github.OpenedPullRequest, error) {
+	tokens, err := a.tokensFor(ask.Repository)
+	if err != nil {
+		return github.OpenedPullRequest{}, err
+	}
+
+	return tokens.OpenPullRequest(ctx, req, ask)
+}
+
 // ProveWriter proves the user by GitHub's id may write to the repository ref names.
 func (a *WorkspaceAccess) ProveWriter(ctx context.Context, ref github.RepositoryRef, userID int64) error {
 	tokens, err := a.tokensFor(ref.FullName)

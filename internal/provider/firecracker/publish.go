@@ -184,6 +184,13 @@ func (p *Provider) capture(ctx context.Context, id, snapshot, scope string, app 
 			"and a fork here has %d; launch the golden build again", id, shape.DriveSlots, provider.MaxVolumes)
 	}
 
+	// ONLY A DISK MADE WHERE GOLDENS ARE KEPT (#707), before the guest is paused: a golden
+	// build a node put on its pool before its launches were routed holds a volume no store
+	// can publish.
+	if err := p.goldenStoreHolds(ctx, id, res); err != nil {
+		return provider.SnapshotEvidence{}, err
+	}
+
 	// STILL AT ITS HOLD, now that the lease is locked: asked once more, briefly, so a
 	// guest that left it since (it never does but on a release) is never paused. AN
 	// APPLICATION'S BUILD CLAIMING THE APPLICATION THE CAPTURE NAMES (#518), asked by this
@@ -482,6 +489,34 @@ func (p *Provider) removeCaptureGenerations(ctx context.Context, j jail, res res
 	}
 
 	return removeGenerations(ctx, disk, j.id, res.Captures)
+}
+
+// goldenStoreHolds answers nil when the jail id's root disk was made in the store a golden is
+// published to, the one a launch of RootForStore records (#707). A jail whose record names
+// none is judged as before stores were recorded; a store that cannot be named is
+// could-not-tell, which refuses the capture.
+func (p *Provider) goldenStoreHolds(ctx context.Context, id string, res resources) error {
+	if res.RootStore == "" {
+		return nil
+	}
+
+	stores, ok := p.launchDisk(RootForStore).(RootStores)
+	if !ok {
+		return fmt.Errorf("firecracker: capture %s: its root disk was made in %s, and this node's disk cannot say "+
+			"where goldens are kept", id, res.RootStore)
+	}
+
+	kept, err := stores.RootStoreID(ctx)
+	if err != nil {
+		return fmt.Errorf("firecracker: capture %s: name where goldens are kept: %w", id, err)
+	}
+
+	if kept != res.RootStore {
+		return fmt.Errorf("firecracker: capture %s: its root disk was made in %s, not in %s where goldens are kept, "+
+			"so it is never captured; launch the golden build again", id, res.RootStore, kept)
+	}
+
+	return nil
 }
 
 // rootStoreHolds answers nil when a teardown of the jail id's root disk acts where its

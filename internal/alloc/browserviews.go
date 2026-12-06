@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/junioryono/billet/internal/appevent"
+	"github.com/junioryono/billet/internal/application"
 	"github.com/junioryono/billet/internal/browser"
 	"github.com/junioryono/billet/internal/state"
 	"github.com/junioryono/billet/internal/state/ledgerdb"
@@ -33,6 +34,10 @@ var ErrBrowserLiveViewsHeld = errors.New("alloc: the browser session holds as ma
 // that does not carry browser:contexts: the view shows, and takes input into, the
 // context's sign-in.
 var ErrBrowserLiveViewOfContext = errors.New("alloc: a live view of a context's session needs browser:contexts")
+
+// ErrBrowserKeepAliveSession is a live view of a keep-alive's session (#1032), which is
+// billet's and is watched by nobody.
+var ErrBrowserKeepAliveSession = errors.New("alloc: a keep-alive's browser session is billet's")
 
 // liveViewsKept is how long a revoked token is kept, so the edge's watch reads its
 // revocation, before a mint for its session forgets it.
@@ -95,6 +100,8 @@ func (a *Allocator) MintBrowserLiveView(ctx context.Context, n NewBrowserLiveVie
 			return err
 		case s.ApplicationID != n.ApplicationID:
 			return ErrBrowserSessionNotFound
+		case s.KeepAliveRun != "":
+			return ErrBrowserKeepAliveSession
 		case s.ContextID != "" && !n.Contexts:
 			return ErrBrowserLiveViewOfContext
 		case s.State.Terminal() || s.State == browser.StateReleasing || s.Request != browser.RequestNone:
@@ -145,7 +152,10 @@ func (a *Allocator) MintBrowserLiveView(ctx context.Context, n NewBrowserLiveVie
 		out = browser.LiveView{ID: id, SessionID: n.SessionID, ApplicationID: n.ApplicationID, KeyID: n.KeyID,
 			Mode: n.Mode, CreatedAt: parseStamp(ts(now)), ExpiresAt: parseStamp(ts(expires))}
 
-		return nil
+		// AUDITED WHERE IT IS MINTED (#1029), by its id and mode: never its token.
+		return a.auditTx(ctx, q, audit{applicationID: n.ApplicationID, kind: application.EventLiveViewMinted,
+			keyID: n.KeyID, subject: application.Subject(application.SubjectLiveView, id),
+			detail: string(n.Mode) + " of session " + n.SessionID})
 	})
 
 	return out, err
@@ -172,8 +182,8 @@ func keyStandsTx(ctx context.Context, q state.ReadOps, keyID, applicationID stri
 	return nil
 }
 
-func liveViewFrom(id, session, application, key, mode, created, expires, revoked, by string) browser.LiveView {
-	return browser.LiveView{ID: id, SessionID: session, ApplicationID: application, KeyID: key,
+func liveViewFrom(id, session, app, key, mode, created, expires, revoked, by string) browser.LiveView {
+	return browser.LiveView{ID: id, SessionID: session, ApplicationID: app, KeyID: key,
 		Mode: browser.ViewMode(mode), CreatedAt: parseStamp(created), ExpiresAt: parseStamp(expires),
 		RevokedAt: endedStamp(revoked), RevokedBy: by}
 }
@@ -283,7 +293,10 @@ func (a *Allocator) RevokeBrowserLiveView(ctx context.Context, id, applicationID
 
 		out.RevokedAt, out.RevokedBy = parseStamp(ts(now)), by
 
-		return nil
+		// AUDITED WHERE IT IS REVOKED (#1029), once: a revoked token is revoked again as
+		// nothing.
+		return a.auditTx(ctx, q, audit{applicationID: r.ApplicationID, kind: application.EventLiveViewRevoked,
+			keyID: keyID, subject: application.Subject(application.SubjectLiveView, id), actor: by})
 	})
 
 	return out, err
@@ -515,6 +528,15 @@ func (a *Allocator) MarkBrowserViewOpened(ctx context.Context, applicationID, id
 			OpenedAt: ts(now), ViewID: v.ID})
 		if err != nil {
 			return fmt.Errorf("alloc: record live view %s's open: %w", v.ID, err)
+		}
+
+		// EVERY OPEN AUDITED (#1029), counted in one record a minute for its token and its
+		// source: anyone holding the token may reconnect in a loop, and the first of a
+		// minute always makes its record. Opened by the token's holder, minted by its key.
+		if err := a.auditUseTx(ctx, q, audit{applicationID: v.ApplicationID, kind: application.EventLiveViewOpened,
+			keyID: v.KeyID, subject: application.Subject(application.SubjectLiveView, v.ID),
+			actor: application.ActorLiveView(v.ID)}); err != nil {
+			return err
 		}
 
 		if first == 0 {

@@ -169,3 +169,65 @@ func TestAGuestLinksItsHomesPersistedDirectoriesFromTheRevisionThatDoes(t *testi
 		}
 	}
 }
+
+// A RUN'S BRANCH IS PUBLISHED FROM REVISION 12 (#1321): a golden captured by a billet before then
+// answers neither a head read nor a push, so its run is refused the publish; this billet's guest
+// answers both.
+func TestAGuestPublishesItsBranchFromTheRevisionThatDoes(t *testing.T) {
+	t.Parallel()
+
+	if BarrierRevision < PublishRevision {
+		t.Fatalf("this billet's barrier is revision %d, below the publish's %d, which its checkout service "+
+			"answers", BarrierRevision, PublishRevision)
+	}
+
+	// THE NUMBERS THEMSELVES, which goldens already captured carry in their proofs.
+	for revision, publishes := range map[int]bool{MinBarrierRevision: false, TaskRevision: false,
+		UnattendedRevision: false, SuspendRevision: false, 12: true, 13: true} {
+		if PublishesBranch(revision) != publishes {
+			t.Errorf("a guest of revision %d publishes its branch: %t, want %t", revision, PublishesBranch(revision),
+				publishes)
+		}
+	}
+}
+
+// A SCHEDULED RUN MAY START WITH NOBODY THERE FROM REVISION 10 (#1520, #1521): a golden
+// captured by a billet before then neither trusts its checkout nor gives git its owner's
+// identity, so its run would stop at a dialog or fail to commit; this billet's guest does
+// both.
+func TestAGuestRunsUnattendedFromTheRevisionThatTrustsAndIdentifies(t *testing.T) {
+	t.Parallel()
+
+	if BarrierRevision < UnattendedRevision {
+		t.Fatalf("this billet's barrier is revision %d, below the unattended run's %d, which its start makes",
+			BarrierRevision, UnattendedRevision)
+	}
+
+	// THE NUMBERS THEMSELVES, which goldens already captured carry in their proofs.
+	for revision, runs := range map[int]bool{MinBarrierRevision: false, TaskRevision: false, PersistRevision: false,
+		10: true, 11: true} {
+		if RunsUnattended(revision) != runs {
+			t.Errorf("a guest of revision %d runs unattended: %t, want %t", revision, RunsUnattended(revision), runs)
+		}
+	}
+}
+
+// A GUEST IS SUSPENDED ONLY WHEN ITS BARRIER SAYS ITS CHECKOUT SERVICE SUSPENDS, FROM REVISION
+// 11 (#514): a golden captured before is refused, its golden to be built again, and this
+// billet's is not.
+func TestOnlyAGuestWhoseBarrierSaysSoIsSuspended(t *testing.T) {
+	t.Parallel()
+
+	if BarrierRevision < SuspendRevision {
+		t.Fatalf("this billet's barrier is revision %d, below the suspension's %d, which its guest serves",
+			BarrierRevision, SuspendRevision)
+	}
+
+	// THE NUMBERS THEMSELVES, which goldens already captured carry in their proofs.
+	for revision, suspends := range map[int]bool{MinBarrierRevision: false, TokenRevision: false,
+		PersistRevision: false, UnattendedRevision: false, 11: true} {
+		if Suspends(revision) != suspends {
+			t.Errorf("a guest of revision %d is suspended: %t, want %t", revision, Suspends(revision), suspends)
+		}
+	}
+}

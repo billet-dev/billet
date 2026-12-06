@@ -1909,6 +1909,7 @@ type reapStore interface {
 	VerifiedGenerations(ctx context.Context, image string) (map[string]bool, error)
 	GenerationGuestContracts(ctx context.Context, image string) (map[string]string, error)
 	GoldenGenerations(ctx context.Context, image string, all []ceph.Generation) ([]string, error)
+	SuspendedGenerations(ctx context.Context, image string) ([]string, error)
 	Reap(
 		ctx context.Context,
 		image string,
@@ -1996,7 +1997,14 @@ func runImagesReap(
 		return err
 	}
 
-	retention := ceph.Retention{Keep: keep.Keep, Pinned: pinned, Goldens: goldens, ContractsBelow: keep.ContractsBelow}
+	suspended, err := store.SuspendedGenerations(ctx, image)
+	if err != nil {
+		return err
+	}
+
+	retention := ceph.Retention{
+		Keep: keep.Keep, Pinned: pinned, Goldens: goldens, Suspended: suspended, ContractsBelow: keep.ContractsBelow,
+	}
 	plan := ceph.PlanReap(all, verified, contracts, retention)
 
 	// WHAT A CONTRACT'S ROLLBACKS COST TO GIVE UP, said before anything goes (#1525).

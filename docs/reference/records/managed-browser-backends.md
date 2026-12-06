@@ -1,0 +1,168 @@
+# Managed browser backends
+
+What three ways of running an application's browser session without a KVM host of the operator's own did, measured for #1031 on 2026-12-05 in us-west-2: AWS Lambda MicroVMs, ECS on Fargate, and billet's own Firecracker on a nested-virtualisation EC2 host (#1030, cited rather than measured again). The decision it supports is [ADR-057](../decisions/adr-057-managed-browser-backend.md). Where a fact is AWS's documentation rather than something measured, it says so.
+
+## How it was measured
+
+In the development account, every resource named `woei282-*` and tagged `billet-session=woei282`, each recorded as it was made and deleted within the run, by 00:25 UTC on 2026-12-06 (the log is at the end).
+
+- **The session.** One container image for both managed services, built on billet's shared Linux test host: Ubuntu 24.04, Google Chrome 158.0.8127.107 (Google's stable package for amd64, the build #1030 measured), Xvfb, the `billet-browser` account, and a probe that serves billet's own browser engine (`guestbrowser.NewEngine` and `ServeOn`, as `TestRealLiveViewOnAPhone` does) on loopback behind a WebSocket bridge, one engine port to a connection. Nothing of it is committed; it is the measurement's harness, and it is not ADR-057's design: in a MicroVM the engine was already listening when its image was captured, and the probe wrote the fork's proofs (the marker and Chrome's hardened path) in the `/run` hook without proving the reseed first, as only a disposable measurement may; in a Fargate task it wrote them at its start.
+- **The node.** A `t4g.small` in the account's default VPC, standing where a node would, with no credential but its instance role's. For each session it called the backend's API through billet's own signer, reached the engine through the backend's own path (a MicroVM's HTTPS endpoint with a token it minted; a Fargate task's private address), started Chrome learning the guest's fields (`guestbrowser.StartLearning`), connected CDP through the engine's proxy, loaded `https://example.com/`, and asked for the session's end, timing each step from the API call.
+- **The gateway.** The same instance ran a throwaway CONNECT proxy admitting `example.com`, `checkip.amazonaws.com` and `google.com` by exact name, resolving names itself and refusing every address that is not public, with an Elastic IP: the egress a lock-down needs.
+
+## What each backend did
+
+| | Lambda MicroVMs | ECS on Fargate | Firecracker on nested EC2 (#1030) |
+|---|---|---|---|
+| Chrome's sandbox, with no `--no-sandbox` | **runs**: `chrome://sandbox` through billet's engine said *Namespace*, PID and network namespaces, Seccomp-BPF, "adequately sandboxed", with the default capabilities and with `ALL` | **does not run**: both layer-1 paths fail (*Failed to move to new namespace … Operation not permitted*); Chrome runs only with `--no-sandbox` | runs, as on metal |
+| Launch to a usable CDP endpoint, p50 / p95 | 4.65 s / 4.85 s (2 GB, n=30; the engine already running in the snapshot, no proof of a fork waited for) | never: Chrome cannot start; the task alone reached RUNNING at 33.3 s / 41.5 s (n=10) | 7.06 to 7.43 s (n=5, m8id.4xlarge; the restore, the barrier's proof and Chrome's start included) |
+| Proof the compute is gone | TERMINATED 1.21 s after the call (p50, n=30) | STOPPED 26.7 s after the call (p50, n=10) | the VMM's cgroup, as on metal |
+| Cost of a session-hour | from $0.037 at the 0.5 GB baseline, use above the baseline billed as used | $0.099 (2 vCPU, 4 GB) | the host's, shared |
+| Cost of an idle hour | none; a suspended spare pays storage | a running task's | the whole host's |
+
+## Lambda MicroVMs
+
+### A session's start
+
+Each size is the image's baseline; a MicroVM may burst to four times it (AWS's documentation), and the guest sees the burst (measured): a 2 GB baseline's guest has 4 CPUs and 8 GB, and Chrome reports those as `hardwareConcurrency` and `deviceMemory`.
+
+| Baseline | Sessions | RUNNING | Engine reachable | Chrome started | CDP usable, p50 / p95 | Page loaded, p50 / p95 | Identity learned |
+|---|---|---|---|---|---|---|---|
+| 0.5 GB, 0.25 vCPU, default capabilities | 10 | 1.38 s | 1.45 s | 5.16 s | 5.21 s / 5.43 s | 5.47 s / 5.72 s | 1 CPU, 2 GB |
+| 1 GB, 0.5 vCPU | 30 | 1.42 s | 1.52 s | 4.72 s | 4.77 s / 5.33 s | 4.96 s / 5.57 s | 2 CPUs, 4 GB |
+| 2 GB, 1 vCPU | 30 | 1.42 s | 1.51 s | 4.58 s | 4.65 s / 4.85 s | 4.81 s / 5.05 s | 4 CPUs, 8 GB |
+| 4 GB, 2 vCPU | 10 | 1.46 s | 1.53 s | 4.61 s | 4.66 s / 8.45 s | 4.81 s / 8.67 s | 8 CPUs, 16 GB |
+| 2 GB, default capabilities | 5 | 1.38 s | 1.45 s | 4.65 s | 4.70 s / 11.90 s | 4.86 s / 12.21 s | 4 CPUs, 8 GB |
+| 2 GB, a suspended spare resumed | 10 | 0.49 s | 0.57 s | 2.94 s | 2.96 s / 3.30 s | 3.09 s / 3.41 s | 4 CPUs, 8 GB |
+| 2 GB, five started at once | 5 | 1.42 s | 1.49 s | 4.65 s | 4.68 s / 4.89 s | 4.79 s / 4.99 s | 4 CPUs, 8 GB |
+
+Every figure runs from the node's `RunMicrovm` call, which answered in 0.13 s (p50), or, for a spare, from its `ResumeMicrovm` call (0.04 s). The 1, 2 and 4 GB images were built with `ALL`; the 0.5 GB image (named `woei282-all-05g` before its build left `ALL` out) and the row that says so were built with the default capabilities. Three images' first session after their build was slower than the rest, which makes the p95 above 6 s: CDP at 13.39 s (2 GB, default capabilities), 13.51 s (1 GB, its p95 unaffected) and 10.88 s (4 GB); the first sessions of the 2 GB `ALL` image's version 4.0 and of the 0.5 GB one, also each the first after its build, were not (4.58 s, and 5.47 s, the 0.5 GB image's slowest). The identity was the same in every session of an image: the fonts' digest, the renderer (`ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)`) and the burst's CPUs and memory. The one image version whose snapshots were listed had one for Ice Lake and one for Sapphire Rapids; which a session landed on was not recorded.
+
+**Chrome's first start in a restored MicroVM took about 30 s until the image prefetched it.** A MicroVM resumes from its image's snapshot, and the pages Chrome touches are fetched as they are first used: with an image whose build only waited for the engine to listen, billet's engine gave up waiting for the browser's first answer after its 30 s bound in the sessions whose start was kept. In one MicroVM, four launches of Chrome by hand took 30,954 ms, then 426 ms with the same profile, 285 ms with a fresh one on a tmpfs and 385 ms with a fresh one on the root disk: the cost was the first use, not the profile's writes (a synchronous 4 KiB write to the root disk took 3.2 ms). An image's `/validate` hook runs, as AWS documents it, after the build completes, on a new MicroVM started from the image just built, and Lambda prefetches what it touches for every later run (the same page also says the build's hooks run before the snapshot is taken); with the hook starting the engine's browser once and stopping it, the start fell to the figures above. The first session after an image had not run for more than an hour was slow again: 11.55 s to CDP, and the next session 5.77 s.
+
+**Without `ALL`, Chrome's sandbox runs.** The default capabilities ran the sandbox as `ALL` did; whether they let the guest read the kernel's records, one candidate for ADR-057's proof of a fork, was not measured. With `ALL` the guest has every capability and no seccomp filter; Chrome's setuid helper, forced by `--disable-namespace-sandbox` in Chrome run by hand, still failed there (*setuid sandbox: failed to move to new namespaces*), and the user-namespace path is what runs.
+
+### A heavy retail page at each size
+
+The smallest size that does an application's work, not only a live view: each session loaded a retailer's home page through Lambda's own egress, timed from `Page.navigate` to its load event, and the guest's memory was read afterwards.
+
+| Baseline | `www.amazon.com` | `www.target.com` | `MemAvailable` after Target's page, of `MemTotal` |
+|---|---|---|---|
+| 0.5 GB (bursts to 1 vCPU, 2 GB) | 2.78, 2.87, 3.64 s | 14.00, 15.39, 17.81 s | 1.10 of 1.94 GiB |
+| 1 GB (to 2 vCPU, 4 GB) | 1.69, 2.79, 4.04 s | 8.28, 8.40, 9.57 s | 2.84 of 3.91 GiB |
+| 2 GB (to 4 vCPU, 8 GB) | 2.23, 2.37 s | 6.98, 9.08 s | 6.68 of 7.84 GiB |
+
+Memory was never short; the heavy page is bound by the CPU a size bursts to. At 0.5 GB the page that runs the most script took 1.83 times as long as at 1 GB (by the medians), and 1 GB was within a second or two of 2 GB: 1 GB is the smallest size that loads it usably.
+
+### What a session can reach, and where its identity comes from
+
+- **No AWS credentials.** With no execution role, there is no task-credentials endpoint (169.254.170.2: no route), and the metadata service at 169.254.169.254 is the VMM's own (it asks for an `X-metadata-token`, as Firecracker's MMDS does), holding `placement/` and `tags/` and no credentials.
+- **The snapshot's identity.** Every MicroVM read (five) had the same `boot_id`, and one machine id per image version. The kernel has a VMGenID device and logged `random: crng reseeded due to virtual machine fork` twice in each of the four whose log was read (at 11.85 to 11.86 s and 34.37 to 34.58 s of its uptime), and 32 bytes of `getrandom` read in the `/run` hook differed in each. The identifiers userspace keeps are the snapshot's, and a session must make its own before anything uses them. A line's presence proves nothing by itself, since a session's MicroVM inherits the lines before its capture.
+- **Its network without a VPC connector.** In the two MicroVMs read with Lambda's managed `INTERNET_EGRESS` connector, outbound TCP reached the internet from an address that changed per MicroVM; UDP to 1.1.1.1:443 and DNS to 8.8.8.8 got no answer; names resolved through a resolver of Lambda's (169.254.53.53 is the address the MicroVM without DNS failed to reach; that it is this one is inferred). An address that is the deployment's own needs a VPC egress connector.
+
+### Locking a session's egress down
+
+With a VPC egress connector whose security group may reach only the gateway's port, two MicroVMs at once, each asked by the probe's own HTTP client:
+
+| What | Answer |
+|---|---|
+| TCP to 1.1.1.1:443, UDP to 1.1.1.1:443, DNS to 8.8.8.8 | no answer, each |
+| `checkip.amazonaws.com` through the gateway | the gateway's Elastic IP, from both |
+| `example.com` through the gateway | loaded |
+| `www.wikipedia.org` through the gateway | refused by the gateway (unlisted) |
+| The VPC's resolver (172.31.0.2: a UDP query answered, a TCP connect accepted), 169.254.169.253, and Lambda's own resolver | **answered**: a security group does not govern the VPC's resolver, so DNS stays a channel out |
+| The address the two reached the gateway from | the same, 172.31.39.153; later sessions on the same connector came from 172.31.24.125 as well. A connector's interfaces are shared, so the gateway cannot tell one session from another by its source |
+
+The DNS channel closes when the connector is in a VPC whose DNS support is off: there, with the same rules, no resolver answered (169.254.169.253 and Lambda's resolver, which forwards to the VPC's; the probe also asked 172.31.0.2, the default VPC's resolver, which is not routed there, and did not ask that VPC's own base address plus two, 10.231.0.2), direct egress still got nothing, and `checkip` through that VPC's gateway (a `t4g.nano` resolving through public DNS of its own) showed its address. `example.com` through it answered 403: the gateway's own lookup of the name timed out at 5 s (its log: `resolve=lookup example.com: i/o timeout`), and it refused rather than guess.
+
+**Chrome's own policies, behind the gateway** (in the default VPC, DNS on). A session given Chrome's managed policies through its run (a proxy of the gateway's address, `URLBlocklist` of everything with `URLAllowlist` of the three listed hosts and the engine's loopback page, `QuicAllowed` false, `WebRtcIPHandling` `disable_non_proxied_udp`, `EncryptedClientHelloEnabled` false, downloads and extensions refused) started its browser, answered CDP at 5.00 s and loaded `example.com` in Chrome through the gateway at 5.19 s. With `DeveloperToolsAvailability` set to 2 as well, the engine's start failed in both runs that had it: it could not read the identity from its own verification page, which it reads over the browser's DevTools pipe; one of the two had no URL lists, so it is that policy, not the lists. Meanwhile the gateway refused what Chrome asks of Google on its own (`accounts.google.com`, `clients2.google.com`, `optimizationguide-pa.googleapis.com`), none of it listed.
+
+A run's request must also be allowed `lambda:PassNetworkConnector` on the connectors it names: without it `RunMicrovm` was refused 403, the refusal naming the managed `INTERNET_EGRESS` connector; the run had named it, beside `HTTP_INGRESS`, as the driver named it in every run without a VPC connector. AWS's own least-privilege example omits the permission.
+
+### Reaching the engine through the endpoint
+
+- **Every request carries a port-scoped token** minted by `lambda:CreateMicrovmAuthToken`, which AWS documents Lambda as removing before it forwards. A WebSocket through the endpoint was carried as WebSockets are.
+- **An idle connection is closed at 60 s.** A WebSocket that carried nothing ended at exactly one minute (EOF, no close frame); one carrying a message every ten seconds was still open when the test let it go, 52 minutes later. A CDP connection whose client sent nothing during a minute-long live view was closed under it, while the view's own connection, carrying frames, was not.
+- **Connections are counted.** The account's service quotas list 8 concurrent connections to a 1-vCPU MicroVM and 16 to a 2-vCPU one; none was read for a smaller one, and the limit was not reached.
+- **Bandwidth.** Through one endpoint, from the node, a 16 MiB body went up in 0.80 s, a 256 MiB one in 29.6 s (9.1 MB/s), and 64 MiB came down at 8.0 MB/s, on a 2 GB baseline: faster than the 2 MB/s a vCPU AWS documents, with its burst allowance of 10 MB a vCPU, would allow; why was not found. No smaller size was measured.
+- **The live view.** A page animating at 30 frames a second streamed 31 frames a second, about 260 KB/s, for a minute, at every size from 1 GB up, and 28.5 to 28.9 at 0.5 GB (236 to 239 KB/s). Text typed through the view's input port was in the page's field, read back over CDP, at a p50 of 3.9 to 16.5 ms and a p95 of 16 to 24 ms in each of nine sessions, twenty characters each: three at 0.5 GB, three at 1 GB, one at 2 GB and two at 4 GB. So the smallest baseline Lambda offers runs a live view.
+
+### Warm spares, concurrency, and the session's end
+
+- **A suspended spare**, run, suspended once its engine listened, and resumed at the claim, ran its first session's browser 1.7 s sooner than a cold one (CDP at 2.96 s p50, n=10, in the table above).
+- **Five sessions started at once** took as long as one (4.68 s p50).
+- **The end.** `TerminateMicrovm` answered in 0.08 s, the MicroVM was TERMINATED 1.21 s after it was asked (p50, n=30), and its record was still returned, TERMINATED with its `terminatedAt` and `stateReason` `Success.`, more than two and a half hours later. `/dev/shm` in the container was 64 MiB in the one MicroVM it was read in.
+- **What is logged.** CloudTrail's event history held `GetMicrovm` and `GetNetworkConnector` calls, and none of `RunMicrovm`, `CreateMicrovmAuthToken`, `SuspendMicrovm` or `TerminateMicrovm` from the same hours (read in the session; the listing was not kept).
+- **Image builds.** Builds were not timed. The first four images were created at 19:58 UTC and every one was CREATED when next polled, at about 20:11; the large image's 8 GB version was created at 23:10:56 and SUCCESSFUL when next polled, at about 23:47.
+
+## ECS on Fargate
+
+A task at 2 vCPU and 4 GB, and at 0.5 vCPU and 1 GB, Linux on x86, platform 1.4, in the default VPC with a public address so it could pull its image:
+
+| | |
+|---|---|
+| The task's kernel | 6.1.190, 2 vCPUs, Docker's default capabilities (`CapEff 00000000a80425fb`), seccomp in filter mode |
+| Chrome's sandbox | refused: *Failed to move to new namespace: PID namespaces supported, Network namespace supported, but failed: errno = Operation not permitted*, through the user-namespace path and through the setuid helper alike; `--no-sandbox` runs, which billet never does |
+| RunTask to RUNNING, p50 / p95 | 33.3 s / 41.5 s at 2 vCPU (n=10, 26.9 to 43.0 s); 30.2 s / 33.1 s at 0.5 vCPU (n=5) |
+| StopTask to STOPPED, p50 | 26.7 s (n=10) |
+| What the task reaches | everything: 1.1.1.1:443, UDP, the VPC's resolver, and the task-credentials endpoint at 169.254.170.2 (asked without a credential's id, it answered `NoIdInRequest`; the task had no task role) |
+
+Since Chrome cannot start with its sandbox, the warm-task and SOCI variants were not measured: no start time changes that.
+
+## Cost
+
+us-west-2 on-demand prices from AWS's price list, read 2026-12-05:
+
+| | Price |
+|---|---|
+| Lambda MicroVM, x86 | $0.0000326557 a vCPU-second and $0.0000043235 a GB-second: $0.0372 an hour at 0.5 GB, $0.0743 at 1 GB, $0.1487 at 2 GB, $0.2974 at 4 GB, at baseline; use above the baseline billed while used, which was not measured |
+| Lambda MicroVM, arm64 | $0.0000276944 a vCPU-second and $0.0000036667 a GB-second (not measured) |
+| Lambda MicroVM snapshots | $0.0001111111 a GB-hour stored ($0.08 a GB-month), $0.0037977138 a GB written at a suspend, $0.0015467699 a GB read at a resume |
+| Fargate, x86 | $0.04048 a vCPU-hour and $0.004445 a GB-hour: $0.0987 an hour at 2 vCPU and 4 GB |
+| EC2 | t4g.nano $0.0042, t4g.small $0.0168, m8i.large $0.10584, m8id.xlarge $0.26104, m8id.4xlarge $1.04416 an hour |
+| A public IPv4 address | $0.005 an hour |
+| A NAT gateway | $0.045 an hour and $0.045 a GB (not used) |
+| Network Firewall | $0.395 an endpoint-hour and $0.065 a GB (not used) |
+
+## Lambda MicroVMs for billet's builds (#1031's question 9, now #1564)
+
+- **Docker runs in one**, with `additionalOsCapabilities: ALL`: dockerd started once `iptables` was there, `hello-world` ran in 1.7 s with its pull, and a `--privileged` container had every capability. dockerd could not enable the cgroup controllers for its containers (`cgroup.subtree_control` is absent), so a job's containers would have no CPU or memory limits of their own.
+- **An image the size of billet's guest image builds at an 8 GB baseline or more.** A build writing 56.6 GB of random data, chosen as about the size of billet's guest image, on a 4 GB baseline (64 GB of disk, as AWS documents the size) wrote it in 139 s and failed exporting it: *no space left on device*. A second version of the same image, at an 8 GB baseline (128 GB of disk, documented), built within 36 minutes (created at 23:10:56 UTC, SUCCESSFUL when polled at about 23:47), 18 of them exporting the layer. Two MicroVMs of it were RUNNING 2.25 and 2.36 s after the call and their engines reachable 0.07 s later; both then failed Chrome's start at the engine's 30 s bound, since that image had no prefetching `/validate` hook. An 8 GB baseline is $0.59 an hour.
+- A MicroVM lives at most eight hours, suspended time included, (AWS's documentation); a block device it could attach, which billet's Ceph caches would need, was not found in AWS's documentation.
+
+## Not measured
+
+- **Nested EC2**, measured for #1030 and cited from [the browser sessions record](browser-sessions.md); its cost and idle rows above are derived from its prices, not measured here.
+- **Fargate's warm task and SOCI**, since a backend whose Chrome cannot start with its sandbox is out whatever its start time.
+- **Chrome behind the gateway in a VPC with DNS off**, and a redirect, QUIC and WebRTC driven through Chrome behind it: the network refused UDP and every destination but the gateway, and the gateway refused unlisted names, but those pages were not loaded through Chrome. #1031's lock-down measures them.
+- **How a session's proxy credential reaches Chrome**: Chrome's policies cannot carry one, and ADR-057's forwarder in the guest was not built.
+- **ADR-057's hooks**: everything ADR-057 lists as owed before the build chooses the proof of a fork: whether Amazon's kernel gives userspace a fork signal without privilege (upstream's VMClock device, `/dev/vmclock0`, carries a counter the hypervisor changes at each load from a snapshot; upstream's VMGenID driver, in v6.1 and in the current tree, gives userspace nothing); whether `/dev/kmsg` is readable under the default capabilities (the MicroVMs whose image the evidence names ran one built with `ALL`); how many fork records a restore adds and whether they are there by the time Lambda calls `/run`; whether a version's two snapshots share one capture; whether a resume reseeds, and a resumed spare's clock; whether Lambda waits for `/suspend`'s answer before it takes the capture; whether anything of the `/validate` MicroVM reaches the snapshot sessions start from (AWS's images page says it runs on a new MicroVM started from the image, and also that the build's hooks run before the snapshot), whether Lambda calls `/run` there, and the kernel's records in an image built with it (every record read here was of an image without it); whether a request through the endpoint reaches a listener on the guest's loopback, and whether an unprivileged user namespace gives the engine a network namespace; the engine's start in `/run` and `/resume`; and whether the default capabilities' guest has a seccomp filter (the only reading was under `ALL`). Also: that the run's idle policy keeps Lambda from suspending a session; the processes a MicroVM's guest runs at its capture, the table `/ready` is to judge against; who can reach a MicroVM's hooks, which AWS documents as anyone holding a token for their port. The measurement's engine was running at the capture and listened on loopback, neither of which ADR-057 allows.
+- **arm64**: Google's apt repository listed `google-chrome-stable` 158.0.8127.107 for arm64 and amd64 on 2026-12-05; every MicroVM here was x86_64.
+- **At the default size**: a profile's transfer, the connection quota, and the burst a session is billed for, below a 2 GB baseline.
+- **A suspended spare after a long idle gap**, and a suspended spare's snapshot size as AWS bills it.
+- **A record's retention**, in `GetMicrovm` or `ListMicrovms`, past two and a half hours, and whether the endpoint and the gateway see nothing from a MicroVM once it is TERMINATED.
+- **The eight hours counting suspended time**, which is AWS's documentation.
+- **Two connections a session, multiplexed**: the measurement opened a WebSocket a port; the relay multiplexer over the endpoint is the backend's to build and measure.
+- **The gateway's TLS SNI check**: the measurement's gateway checked the CONNECT host alone.
+- **A plain HTTP request carried by the gateway**: its log shows Chrome's plain requests to unlisted hosts refused, and none to a listed one carried.
+
+## The resources, and their deletion
+
+Every resource was named `woei282-*` and tagged `billet-session=woei282`, recorded as it was made, and deleted within the run; afterwards no MicroVM, image, connector, instance, volume, address, security group, VPC, role, bucket, repository, cluster, log group or key pair of the run remained (each service's own listing, 2026-12-06 00:25 UTC). The development Mac rebooted at 20:17 UTC and took the first driver's key with it: that instance was terminated unreached at 20:36 and replaced.
+
+| Made (UTC, 2026-12-05) | What | Deleted (UTC) |
+|---|---|---|
+| 19:47 | ECR repository `woei282-probe` (probe images v1 to v5) | 00:24 |
+| 19:48 | S3 bucket `woei282-mvm-<account>` (the images' code artifacts) | 00:24 |
+| 19:49 | IAM roles `woei282-mvm-build`, `woei282-connector-op`, `woei282-ecs-exec`, `woei282-driver` and its instance profile | 23:33 (`ecs-exec`), 00:24 |
+| 19:58 to 23:31 | MicroVM images `woei282-def-2g`, `-all-05g`, `-all-1g`, `-all-2g`, `-all-4g` (versions 1.0 to 4.0) and `woei282-big-4g` (versions at 4 and 8 GB), and their log groups | 23:49 (`big-4g`), 00:23 |
+| 20:03 | Security groups `woei282-gateway`, `woei282-session`, `woei282-open` | 23:33 (`open`), 00:24 |
+| 20:03 | Key pair `woei282-key`, instance `i-078643232683eeb98` (`t4g.small`) and its volume | 20:36 |
+| 20:05 | Elastic IP `eipalloc-0c9475fab82f25d17` (35.161.33.188) | 00:24 |
+| 20:06 | ECS cluster `woei282`, six task definitions, 18 tasks (each stopped by the run) | 23:33 |
+| 20:37 | Key pair `woei282-key2`, instance `i-07058fb5b3aab7b74` (`t4g.small`) | 00:24 |
+| 20:48 | Network connector `nc-0145a34e…` (`woei282-lockdown`) | 00:23 |
+| 22:37 | VPC `vpc-02dc896538e1e0512` (`woei282-nodns`), its internet gateway, three subnets, a route table, two security groups, instance `i-0467386737a65ae4b` (`t4g.nano`), connector `nc-ea109d61…` | 00:23 to 00:24 |
+| 20:59 to 00:21 | 176 MicroVMs (AWS's own listing: 91 of `all-2g`, 42 of `all-1g`, 19 of `all-05g`, 15 of `all-4g`, 7 of `def-2g`, 2 of `big-4g`), each terminated by the run that made it, four by hand | each within its run |
+
+The images were built and the probe compiled on billet's shared Linux test host, under its own directory, removed at 00:25 with its images.

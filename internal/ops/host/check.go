@@ -3,6 +3,7 @@ package host
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"os"
 	"os/exec"
@@ -133,8 +134,23 @@ func Check(ctx context.Context, env cli.Env, args []string) error {
 	showAddress := fs.Bool("show-address", false,
 		"also print the public addresses this node refuses to every workspace as its own "+
 			"(node.egress.own_address), which the check otherwise only counts")
+	configOnly := fs.Bool("config-only", false,
+		"load and validate the config file and nothing else: no ledger, no network, no "+
+			"probe of this host; what a converge asks of a rendering before it installs one")
 	if err := cli.Parse(fs, args); err != nil {
 		return err
+	}
+
+	if *configOnly {
+		var others []string
+
+		fs.Visit(func(f *flag.Flag) {
+			if f.Name != "config" && f.Name != "config-only" {
+				others = append(others, "--"+f.Name)
+			}
+		})
+
+		return checkConfigOnly(env, *cfgPath, others)
 	}
 
 	_, err := runCheck(ctx, env, checkOptions{
@@ -143,6 +159,28 @@ func Check(ctx context.Context, env cli.Env, args []string) error {
 		maintenanceProbe: *maintenanceProbe,
 		showAddress:      *showAddress,
 	})
+
+	return err
+}
+
+// checkConfigOnly is `billet check --config-only`: the file loads and validates as
+// this billet reads it, or the refusal is the error (#1560). It reads that one file
+// and nothing it names, opens no ledger and asks no network, so its answer does
+// not depend on what the host has been prepared with (only a node with neither a
+// name nor a certificate bundle takes this host's name, as every load does), and
+// the host role asks it of a rendering before the rendering replaces the
+// installed file. Any other flag is refused beside it rather than ignored.
+func checkConfigOnly(env cli.Env, path string, others []string) error {
+	if len(others) > 0 {
+		return fmt.Errorf("billet check: --config-only checks the file alone, and refuses a full check's "+
+			"flags beside it: %s", strings.Join(others, ", "))
+	}
+
+	if _, err := config.Load(path); err != nil {
+		return err
+	}
+
+	_, err := fmt.Fprintf(env.Stdout, "config   %s: valid\n", path)
 
 	return err
 }
