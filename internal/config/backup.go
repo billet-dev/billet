@@ -97,12 +97,14 @@ func (c *Config) validateBackup() []error {
 			"one reads as a backup billet is looking after and uploads nothing")}
 	}
 
-	// A BACKUP IS OF A CONTROL PLANE, so a node-only host declaring one has
-	// written down somewhere nothing will ever put anything.
-	if c.Server == nil {
-		return []error{errors.New("backup: is set but this config declares no server, and a " +
-			"backup is of a control plane: the ledger, the deployment identity and the " +
-			"node-wire authority all live in server.state_dir")}
+	// A BACKUP IS OF A ROLE THIS HOST RUNS: a control plane's ledger, identity and
+	// authority (`billet local backup`), or a node host's monitor store, Ceph and
+	// billet configuration and node identity (`billet node backup`, #1574). A config
+	// declaring neither has written down somewhere nothing will ever put anything.
+	if c.Server == nil && c.Node == nil {
+		return []error{errors.New("backup: is set but this config declares neither a server nor a " +
+			"node, and a backup is of one: `billet local backup` of a control plane, `billet node " +
+			"backup` of a node's host")}
 	}
 
 	return CheckBackupS3(*c.Backup.S3)

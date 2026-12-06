@@ -1,0 +1,68 @@
+---
+# A RESTORED CLUSTER IS STARTED BEFORE ANYTHING ASKS IT (#1574). On a host reinstalled
+# after losing its system drive, `billet node restore` puts back /etc/ceph, the monitor's
+# store, the cephadm daemons' directories and their units, and starts none of them: the
+# daemons run in containers, and Docker and cephadm arrive with this block's packages.
+# ceph.conf being there skips the bootstrap, and every task after this one asks the
+# cluster, so here the cluster's target is enabled and started, ceph.target with it, and
+# the converge waits until the monitor is in quorum. A host whose cluster already runs is
+# left as it is; one whose ceph.conf names a cluster with no units here is a Ceph client,
+# and is left as it is too.
+- name: Read the cluster this host's ceph.conf names
+  ansible.builtin.slurp:
+    src: /etc/ceph/ceph.conf
+  register: billet_ceph_restored_conf
+  become: true
+
+- name: Name the cluster this host's ceph.conf names
+  ansible.builtin.set_fact:
+    billet_ceph_restored_fsid: >-
+      {{ (billet_ceph_restored_conf.content | b64decode
+          | regex_search('(?m)^[ \t]*fsid[ \t]*=[ \t]*[0-9a-f-]{36}[ \t]*$') or '')
+         | regex_replace('^[^=]*=', '') | trim }}
+
+- name: Find the cluster's cephadm target on this host
+  ansible.builtin.stat:
+    path: "/etc/systemd/system/ceph-{{ billet_ceph_restored_fsid }}.target"
+  register: billet_ceph_restored_target
+  become: true
+  when: billet_ceph_restored_fsid | length > 0
+
+# ASKED OF SYSTEMD, never inferred from the files: a target that is there and inactive
+# is a restored cluster, and an answer systemctl could not give fails the converge
+# rather than starting anything.
+- name: Ask systemd whether the cluster's target runs
+  ansible.builtin.command:
+    argv: [systemctl, is-active, "ceph-{{ billet_ceph_restored_fsid }}.target"]
+  register: billet_ceph_restored_active
+  changed_when: false
+  failed_when: billet_ceph_restored_active.stdout | trim not in ['active', 'inactive', 'failed']
+  check_mode: false
+  become: true
+  when:
+    - billet_ceph_restored_fsid | length > 0
+    - billet_ceph_restored_target.stat.exists | default(false)
+
+- name: Start a restored cluster's daemons
+  ansible.builtin.command:
+    argv: [systemctl, enable, --now, ceph.target, "ceph-{{ billet_ceph_restored_fsid }}.target"]
+  register: billet_ceph_restored_started
+  changed_when: true
+  become: true
+  when:
+    - not ansible_check_mode
+    - billet_ceph_restored_active.stdout | default('active') | trim != 'active'
+
+# BOUNDED: five minutes for the monitor's container to be pulled and started and for it
+# to elect itself. A monitor that never forms its quorum fails the converge here, before
+# anything else asks the cluster.
+- name: Wait for a restored cluster's monitor to be in quorum
+  ansible.builtin.command:
+    argv: [ceph, quorum_status, --connect-timeout, "10", --format, json]
+  register: billet_ceph_restored_quorum
+  until: billet_ceph_restored_quorum.rc == 0
+  retries: 30
+  delay: 10
+  changed_when: false
+  become: true
+  when: billet_ceph_restored_started is changed

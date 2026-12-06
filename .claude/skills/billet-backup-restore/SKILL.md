@@ -1,6 +1,6 @@
 ---
 name: billet-backup-restore
-description: "Load when touching `billet local backup`, `local restore`, `local recover` or the off-site S3 hop (internal/deployarchive, internal/archivestore, internal/ops/host/local{backup,restore,recover,offsite}.go), internal/durablefile, the kernel installer in images pull, the restore and recover rehearsals, or anything that writes a file a remote record will name."
+description: "Load when touching `billet local backup`, `local restore`, `local recover`, `billet node backup|restore` (internal/hostarchive) or the off-site S3 hop (internal/deployarchive, internal/archivestore, internal/ops/host/local{backup,restore,recover,offsite}.go), internal/durablefile, the kernel installer in images pull, the restore and recover rehearsals, or anything that writes a file a remote record will name."
 ---
 
 # Backup, restore, recover, and durable files
@@ -42,6 +42,15 @@ Each invariant below is one line here and stated in full, with the incident or m
 - **The packaged backup directory keeps seven archives, and an older one goes only when the bucket lists it complete.** Fewer when the disk is short: room for two of the newest is kept free (#802).
 - **A remote record may not name a local file that is not durable yet.**
 - **A durable file is not a file nothing else will delete.**
+
+### A node's host: [references/node-host.md](references/node-host.md)
+
+- **A node host's archive is its own kind, never a deployment archive (#1574).**
+- **`Open` is the one verifier, and nothing it does not declare is believed.**
+- **A restore overwrites nothing, and a refused plan writes nothing.**
+- **What a node held is restored beside its state, never live.**
+- **The monitor's store is copied from a stopped monitor, and a monitor not proved in quorum is never stopped.**
+- **The units are packaged and not enabled, and the role's timer is off unless the inventory turns it on.**
 
 Measured facts for this area, dated: [references/measured-facts.md](references/measured-facts.md).
 

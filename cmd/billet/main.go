@@ -216,6 +216,10 @@ func cmdNode(ctx context.Context, env cli.Env, lc *cli.Lifecycle, args []string)
 			return host.NodeConfigChange(ctx, env, args[1:])
 		case "thin-pool":
 			return host.NodeThinPool(ctx, env, args[1:])
+		case "backup":
+			return host.NodeBackup(ctx, env, args[1:])
+		case "restore":
+			return host.NodeRestore(ctx, env, args[1:])
 		}
 	}
 

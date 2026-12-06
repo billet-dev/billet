@@ -329,6 +329,56 @@ func TestPlistValueReadsExactlyTheKeysOwnValue(t *testing.T) {
 // read — the same failure a root-run restore had, one directory over. And it
 // must carry no [Install] section: a oneshot enabled at boot backs up once per
 // boot and then never again, which reads exactly like a working schedule.
+// A NODE HOST'S BACKUP (#1574) RUNS AS ROOT, IS NEVER ENABLED DIRECTLY, AND STOPS THE
+// MONITOR ONLY IN ITS WINDOW. Root, because the monitor's store is the ceph-daemon
+// account's and the monitor is stopped through systemd; no [Install], for the reason
+// the control plane's backup has none; the archive store's credential from an
+// environment file, never the unit's text; and a timer that fires between 02:00 and
+// 05:00 UTC and never catches a missed run up at boot, which would stop the monitor at
+// whatever hour the host came back.
+func TestTheNodeBackupUnitRunsAsRootInItsWindow(t *testing.T) {
+	for _, want := range []string{
+		"\nUser=root\n",
+		"\nType=oneshot\n",
+		"\nUMask=0077\n",
+		"\nStateDirectory=billet/node-backups\n",
+		"\nStateDirectoryMode=0700\n",
+		"\nEnvironmentFile=-/etc/billet/backup.env\n",
+		"/usr/bin/billet node backup --config /etc/billet/billet.yaml --out /var/lib/billet/node-backups/",
+	} {
+		if !strings.Contains(deploy.NodeBackupUnit, want) {
+			t.Errorf("%s does not carry %q", deploy.NodeBackupUnitName, strings.TrimSpace(want))
+		}
+	}
+
+	if strings.Contains(deploy.NodeBackupUnit, "[Install]") {
+		t.Errorf("%s has an [Install] section", deploy.NodeBackupUnitName)
+	}
+
+	for _, want := range []string{
+		"\nOnCalendar=*-*-* 02:00:00 UTC\n",
+		"\nRandomizedDelaySec=3h\n",
+		"\nPersistent=false\n",
+		"\nUnit=" + deploy.NodeBackupUnitName + "\n",
+		"\nWantedBy=timers.target\n",
+	} {
+		if !strings.Contains(deploy.NodeBackupTimer, want) {
+			t.Errorf("%s does not carry %q", deploy.NodeBackupTimerName, strings.TrimSpace(want))
+		}
+	}
+
+	release, err := os.ReadFile("../.goreleaser.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, unit := range []string{deploy.NodeBackupUnitName, deploy.NodeBackupTimerName} {
+		if !strings.Contains(string(release), "- src: deploy/"+unit+"\n        dst: /usr/lib/systemd/system/"+unit+"\n") {
+			t.Errorf(".goreleaser.yaml does not install deploy/%s", unit)
+		}
+	}
+}
+
 func TestTheBackupUnitRunsAsTheServiceAccountAndIsNotEnabledDirectly(t *testing.T) {
 	for _, want := range []string{
 		"User=billet",

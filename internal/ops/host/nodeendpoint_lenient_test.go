@@ -14,11 +14,10 @@ import (
 // configuration, keeps the loader's whole judgement; and a node section that
 // is itself invalid refuses in both.
 func TestADryRunParsesTheNodeSectionAloneAndTheActionTheWhole(t *testing.T) {
-	// A backup block on a node-only configuration is the loader's refusal
-	// ("backup: is set but this config declares no server") with a valid
-	// node section.
+	// A backup block naming no destination is the loader's refusal ("backup:
+	// is set but names no destination") with a valid node section.
 	invalid := func(f *endpointFixture, addr string) string {
-		return f.rendering(addr) + "backup:\n  s3:\n    bucket: b\n    region: us-west-2\n"
+		return f.rendering(addr) + "backup: {}\n"
 	}
 
 	t.Run("the dry run reports over an installed configuration the loader refuses", func(t *testing.T) {
