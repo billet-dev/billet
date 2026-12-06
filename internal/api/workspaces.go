@@ -145,8 +145,10 @@ func (r *Refusal) Error() string { return r.Message }
 // The codes the workspace routes answer with; a GitHub link the edge refuses as
 // held elsewhere answers CodeConflict too.
 const (
-	CodeConflict   = apiwire.CodeConflict
-	CodeNotOffered = apiwire.CodeNotOffered
+	CodeConflict       = apiwire.CodeConflict
+	CodeUnsavedWork    = apiwire.CodeUnsavedWork
+	CodeCheckoutUnread = apiwire.CodeCheckoutUnread
+	CodeNotOffered     = apiwire.CodeNotOffered
 )
 
 // workspacesListed bounds a list of one person's workspaces.
@@ -614,7 +616,7 @@ func (o *WorkspaceOps) unsaved(ctx context.Context, ws *workspace.Workspace) (*C
 			why = " (" + u.Why + ")"
 		}
 
-		return nil, &Refusal{Status: http.StatusServiceUnavailable, Code: CodeUnavailable, Message: "whether workspace " +
+		return nil, &Refusal{Status: http.StatusServiceUnavailable, Code: CodeCheckoutUnread, Message: "whether workspace " +
 			ws.ID + "'s checkout holds work that is nowhere else could not be read" + why + ", so it was not " +
 			"removed: remove it with discard to lose whatever it holds, or suspend it to keep everything"}
 	}
@@ -635,7 +637,7 @@ func (o *WorkspaceOps) unsaved(ctx context.Context, ws *workspace.Workspace) (*C
 		words += " commits not on the remote: " + named(c.Unpushed, c.UnpushedMore) + "."
 	}
 
-	return nil, &Refusal{Status: http.StatusConflict, Code: CodeConflict, Message: words + " Push or commit it, " +
+	return nil, &Refusal{Status: http.StatusConflict, Code: CodeUnsavedWork, Message: words + " Push or commit it, " +
 		"remove the workspace with discard to lose it, or suspend it to keep everything"}
 }
 
