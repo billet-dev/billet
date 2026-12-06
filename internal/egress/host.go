@@ -1020,9 +1020,26 @@ func (h *Host) judgeFilesWithoutRules(ctx context.Context, running map[string]bo
 		h.log.Warn("could not look for guest policy files with no rules", "dir", h.stateDir, "error", err)
 	}
 
+	recorded := map[string]bool{}
+
 	for _, e := range entries {
 		if key, ours := strings.CutSuffix(e.Name(), recordSuffix); ours && keyRe.MatchString(key) {
+			recorded[key] = true
 			h.judgeFile(ctx, key, running[key], named[key])
+		}
+	}
+
+	// A DETACH IS KEPT ONLY WHILE ITS RECORD IS: a directory read whole that holds none is the proof.
+	if err != nil {
+		return
+	}
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	for key := range h.detachedKeys {
+		if !recorded[key] {
+			delete(h.detachedKeys, key)
 		}
 	}
 }
@@ -1187,17 +1204,28 @@ func (h *Host) settleGone(ctx context.Context, key string) bool {
 		delete(h.orphanMarks, key)
 		h.mu.Unlock()
 
+		h.forgetDetached(key)
+
 		return true
 	}
 
 	h.freeMark(reserved)
 	h.removeFile(key)
-
-	h.mu.Lock()
-	delete(h.detachedKeys, key)
-	h.mu.Unlock()
+	h.forgetDetached(key)
 
 	return true
+}
+
+// forgetDetached forgets key's detach once no record of it is left: a removal that failed keeps it.
+func (h *Host) forgetDetached(key string) {
+	if own, err := h.recordOf(key); err != nil || own {
+		return
+	}
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	delete(h.detachedKeys, key)
 }
 
 // restoreRules puts a running listed guest's rules back from its file, or loses it, closed, which
@@ -2132,7 +2160,7 @@ func (h *Host) Ready() error {
 // IS A ROUTED ONE, whose DNS is its resolver and whose file is its claim on its veth. AN
 // OPEN BRIDGE GUEST IS NOT: it runs as it would have, its names unrecorded, and this says
 // so once.
-func (h *Host) Attach(ctx context.Context, a Attachment, p *Policy) error {
+func (h *Host) Attach(ctx context.Context, a Attachment, p *Policy) (err error) {
 	h.lifecycle.Lock()
 	defer h.lifecycle.Unlock()
 
@@ -2159,10 +2187,15 @@ func (h *Host) Attach(ctx context.Context, a Attachment, p *Policy) error {
 		return fmt.Errorf("egress: %q cannot name a guest's interface", a.Interface)
 	}
 
-	// ATTACHED AGAIN, IT IS NO GUEST THAT HAS GONE.
-	h.mu.Lock()
-	delete(h.detachedKeys, a.Key)
-	h.mu.Unlock()
+	// ATTACHED AGAIN, IT IS NO GUEST THAT HAS GONE, once the attach has succeeded: one refused leaves
+	// whatever record it had judged as a gone guest's.
+	defer func() {
+		if err == nil {
+			h.mu.Lock()
+			delete(h.detachedKeys, a.Key)
+			h.mu.Unlock()
+		}
+	}()
 
 	if err := h.clearName(ctx, a); err != nil {
 		return fmt.Errorf("egress: %s still carries a guest's rules, and they could not be cleared: %w",
@@ -2210,7 +2243,7 @@ func (h *Host) Attach(ctx context.Context, a Attachment, p *Policy) error {
 
 	// A ROUTED GUEST'S DNS IS ITS RESOLVER, and its file its claim on its veth (#1197): one
 	// that could not be watched is refused, never launched with neither.
-	err := h.attach(ctx, a, p, 0)
+	err = h.attach(ctx, a, p, 0)
 	if err != nil && !p.Listed() && !errors.Is(err, errRulesUncertain) && a.Kind != Routed {
 		h.log.Warn("could not watch a guest's DNS; its names will not be recorded", "guest", a.Key, "error", err)
 
@@ -2897,6 +2930,12 @@ func (h *Host) Detach(ctx context.Context, key string) {
 		return
 	}
 
+	// ITS GUEST HAS GONE, WHATEVER AN INVENTORY TAKEN BEFORE THIS SAYS (#1483), for as long as a record
+	// of it is left: a recovery reading such an inventory would otherwise judge that record as a running
+	// guest's, closing or restoring it on an interface a launch has since been given. Set as this
+	// returns, whichever path it took, while the lifecycle lock is held.
+	defer h.markDetached(key)
+
 	// RULES AN EARLIER PROCESS LEFT UNDER THIS KEY, and a live guest booked from them on an
 	// inventory's word alone, come off only on the proof an attach's clearing needs (#1296): a
 	// file of this node's under the key, readable or not, which only this node writes in its
@@ -2965,14 +3004,6 @@ func (h *Host) Detach(ctx context.Context, key string) {
 			h.removeFile(key)
 		}
 
-		// ITS GUEST HAS GONE, WHATEVER AN INVENTORY TAKEN BEFORE THIS SAYS (#1483): a recovery reading
-		// such an inventory would otherwise judge its record as a running guest's, closing it on an
-		// interface a launch has since been given. Its record stays for settleGone, which takes it
-		// away only once it can tell what the kernel holds of it.
-		h.mu.Lock()
-		h.detachedKeys[key] = struct{}{}
-		h.mu.Unlock()
-
 		// RULES THAT NEVER CAME BACK ARE STILL A JOB WITH A LIST, unless its file says it was an
 		// open one (a routed guest whose resolver could not be put back): its report says it
 		// does not have the whole story, rather than saying nothing was watching.
@@ -3030,7 +3061,8 @@ func (h *Host) Detach(ctx context.Context, key string) {
 		// TAKEN OFF ON A DEVICE'S ABSENCE, THEY ARE PROVED AGAIN, never removed later on this
 		// proof: the device can be back by then.
 		if proved {
-			a.removalOnly = false
+			// ITS DETACH WAS ASKED, so its guest has ended whatever an inventory taken before it says.
+			a.removalOnly, a.detached = false, true
 
 			h.mu.Lock()
 			h.bookFoundLocked(a)
@@ -3041,6 +3073,34 @@ func (h *Host) Detach(ctx context.Context, key string) {
 
 		h.keepForLater(a)
 	}
+}
+
+// markDetached marks key a guest this process detached while a record of it is there, or may be, and
+// forgets it once none is: the marker lives exactly as long as a record a stale inventory could have
+// judged as a running guest's. Its record removed whole, nothing is kept.
+func (h *Host) markDetached(key string) {
+	own, err := h.recordOf(key)
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	if err == nil && !own {
+		delete(h.detachedKeys, key)
+
+		return
+	}
+
+	h.detachedKeys[key] = struct{}{}
+}
+
+// isDetached says whether this process detached key while a record of it is left (markDetached).
+func (h *Host) isDetached(key string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	_, detached := h.detachedKeys[key]
+
+	return detached
 }
 
 // listedOf says whether a guest's rules are a list's: this process's to say when it
@@ -3628,7 +3688,7 @@ func (h *Host) reconcileOne(ctx context.Context, a *attached, running bool) {
 
 	// A GUEST WHOSE DETACH WAS ASKED HAS ENDED, whatever an inventory taken before it said:
 	// its rules are judged as an ended guest's, and come off only on the proof those need.
-	running = running && !a.detached
+	running = running && !a.detached && !h.isDetached(a.Key)
 
 	file, err := h.readFile(a.Key)
 
@@ -3932,7 +3992,7 @@ func (h *Host) tendLost(ctx context.Context, lost []*attached, running map[strin
 		// that does not show it proves it gone, and its rules come off when this node's record names
 		// it, read or there and unreadable, which only this node writes (#1489); with none they go back
 		// to what was found, for the proof rules found need.
-		if !running[a.Key] || a.detached {
+		if !running[a.Key] || a.detached || h.isDetached(a.Key) {
 			h.mu.Lock()
 			h.takeLocked(a.Key)
 			a.lost = false
