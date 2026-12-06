@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/junioryono/billet/internal/api"
+	"github.com/junioryono/billet/internal/guestcheckout"
 	"github.com/junioryono/billet/internal/nodeapi"
 	"github.com/junioryono/billet/internal/nodeplane"
 	"github.com/junioryono/billet/internal/relay/mux"
@@ -87,6 +88,24 @@ func TestAnOwnersLargestTaskFitsTheRelaysOpen(t *testing.T) {
 
 	if len(raw) > mux.MaxOpen {
 		t.Errorf("the largest task's open is %d bytes, past the relay's %d", len(raw), mux.MaxOpen)
+	}
+}
+
+// WHAT THE API TAKES IS WHAT A GUEST AT VersionAgentTask TAKES (#1623): the same modes and the same
+// bound, so no task the plane sends is refused by the guest for a rule only one of them holds,
+// which the plane would word as could-not-tell. Widening either is a later wire's.
+func TestTheAPIsTaskIsTheGuestsTask(t *testing.T) {
+	t.Parallel()
+
+	for _, mode := range []string{"auto", "acceptEdits", "bypassPermissions", "default", "plan", "dontAsk", ""} {
+		if schedule.PermissionMode(mode).Settable() != guestcheckout.TaskModes[mode] {
+			t.Errorf("mode %q: the API settable %t, the guest takes %t", mode,
+				schedule.PermissionMode(mode).Settable(), guestcheckout.TaskModes[mode])
+		}
+	}
+
+	if schedule.MaxPrompt != guestcheckout.MaxTaskPrompt {
+		t.Errorf("the API bounds a prompt at %d bytes, the guest at %d", schedule.MaxPrompt, guestcheckout.MaxTaskPrompt)
 	}
 }
 
