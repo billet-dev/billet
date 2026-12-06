@@ -108,6 +108,9 @@ type scriptedWire struct {
 	// of the golden's components (#1230); unset, a capture answers no evidence.
 	captures bool
 	captured *[]string
+	// revision is the barrier revision a capture and a launch refused for a golden too old
+	// say its forks prove (#1321); zero says none.
+	revision int
 
 	// others are hosts besides ctlNode the wire reaches, and wires what each speaks, the
 	// newest where it says none; a command whose floor is above it is not delivered.
@@ -251,7 +254,8 @@ func (w *scriptedWire) WorkspaceCommand(ctx context.Context, node string, kind n
 
 	if w.goldenTooOld && kind == nodeapi.CommandWorkspaceLaunch {
 		return nodeapi.CommandResult{Error: "the golden's guest is too old: node's own words",
-			Workspace: &nodeapi.WorkspaceResult{NothingStarted: true, GoldenTooOld: true}}, incarnation, nil
+			Workspace: &nodeapi.WorkspaceResult{NothingStarted: true, GoldenTooOld: true,
+				GoldenRevision: w.revision}}, incarnation, nil
 	}
 
 	if w.goldenAbsent && kind == nodeapi.CommandWorkspaceLaunch {
@@ -321,6 +325,7 @@ func (w *scriptedWire) WorkspaceCommand(ctx context.Context, node string, kind n
 				Fingerprint: "sha256:fp", Record: "sha256:r", State: "sha256:s", Memory: "sha256:m",
 			}
 			res.Workspace.GoldenComponents = w.captured
+			res.Workspace.GoldenRevision = w.revision
 		}
 	case nodeapi.CommandGoldenDisks:
 		res.Workspace.Disks = w.disks
