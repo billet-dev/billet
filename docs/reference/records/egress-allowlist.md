@@ -52,6 +52,7 @@ The tests in `internal/egress/realegress_linux_test.go` run under `BILLET_TEST_E
 | A forged frame to a neighbour's MAC, a frame of no protocol, a neighbour's source address | each dropped; the unfiltered control arrives |
 | A refused connect, on the final rules | about 100 µs (Go's dialer, in a namespace), with the TCP reset rule and without it |
 | One `nft` process start to add an address | 4 ms |
+| A billet table set `flags dormant`, then billet's base script written again (2026-12-05, `TestRealEgressWakesADormantTable`) | each table is awake again with its chains as they were: the base script's bare `add table` clears the flag, so a repair or a close wakes it. nft lists the flag differently by version: `"flags": "bridge"` (the table's family) under nft 1.0.9 on kernel 7.0.0-1018-aws (billet-testenv), `"flags": ["dormant"]` under nft 1.1.6 on kernel 7.0.0-38-generic (ubuntu-01); an awake table lists no `flags` member on either, which is why billet reads any flags member as not in force |
 
 **A number that did not hold.** An early probe, with an earlier shape of the rules and `bash`'s `/dev/tcp`, took 1013 ms to be refused by a bare `reject` and 3 ms by a TCP reset, which is why the reset rule was written. On the final rules the difference does not reproduce, and what caused it was not found. The rule stays, since a reset is TCP's own refusal and costs nothing, but nothing here shows it is needed: breaking it is the one mutant besides the last `drop` that no test notices.
 

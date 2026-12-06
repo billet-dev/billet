@@ -307,6 +307,9 @@ func (p *Provider) ensureHostRules(ctx context.Context) error {
 }
 
 func (p *Provider) writeHostRules(ctx context.Context) error {
+	p.hostRulesMu.Lock()
+	defer p.hostRulesMu.Unlock()
+
 	// THE NAMESPACE'S, so only while this node holds its exclusion (#1197): every caller,
 	// a launch's and a recovery's, is refused rather than rewrite another node's.
 	if err := p.ownedElsewhere(); err != nil {

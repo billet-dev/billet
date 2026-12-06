@@ -852,9 +852,14 @@ type ruleTable struct {
 	// sets is each set's elements, by their raw JSON.
 	sets map[string][]string
 	// flagged says the table carries flags: a dormant one lists its chains while no hook runs
-	// them, and nft 1.0.9 writes that flag in JSON as "ifname" (measured 2026-12-04), so any
-	// flag at all is could-not-tell.
+	// them, and nft 1.0.9 writes that flag in JSON under a word that is not "dormant" ("ifname"
+	// measured 2026-12-04, the table's family on kernel 7.0.0-1018-aws 2026-12-05), while an awake
+	// table lists no flags member at all, so any flag is could-not-tell. Writing baseScript again
+	// wakes a dormant table (TestRealEgressWakesADormantTable).
 	flagged bool
+	// unread says the table could not be listed (#1485): it proves nothing either way, and is
+	// never read as a table that is not there.
+	unread error
 }
 
 // parseRuleTable reads a listing of one table. A table that is not there holds nothing.
@@ -948,7 +953,7 @@ func parseRuleTable(out []byte) (ruleTable, error) {
 	return t, nil
 }
 
-// heldRules is what the three tables hold.
+// heldRules is what the three tables hold, each read on its own.
 type heldRules struct {
 	bridge, routed, nat ruleTable
 }
@@ -964,36 +969,113 @@ func (h heldRules) of(table string) ruleTable {
 	return h.nat
 }
 
-// enforces answers whether these tables hold what a listed guest's rules need, from the
-// base chains' dispatch to its last rule. EVERY CHAIN HOLDS AS MANY RULES AS ITS RENDERING
-// WOULD PUT THERE: a chain that exists and nothing jumps to, that a flush emptied, or that
-// has lost the one rule that refuses, refuses nothing. It does not read the rules' text, so
-// a rule rewritten in place by hand reads as whole.
+// err is every table's that could not be listed, nil when each was.
+func (h heldRules) err() error {
+	return errors.Join(h.bridge.unread, h.routed.unread, h.nat.unread)
+}
+
+// noneRead says no table could be listed, so nothing can be told of any guest.
+func (h heldRules) noneRead() bool {
+	return h.bridge.unread != nil && h.routed.unread != nil && h.nat.unread != nil
+}
+
+// tablesOf is the tables a served guest of kind's rules rest on: its own, the nat table's
+// redirect and, for a bridge port, the routed table's refusal of it at the IP layer. NEVER
+// ANOTHER KIND'S (#1473): damage to the bridge's base chains takes nothing from a workspace.
+func tablesOf(kind Kind) []string {
+	if kind == Routed {
+		return []string{routedTable, natTable}
+	}
+
+	return []string{bridgeTable, routedTable, natTable}
+}
+
+// proof is what the tables say of a guest's rules (#1485): could-not-tell, its zero value, held, or
+// gone.
+type proof int
+
+const (
+	proofUnknown proof = iota
+	proofHeld
+	proofGone
+)
+
+// judge is the proof of rules resting on tables, each table's part judged by holds. GONE ON ANY TABLE
+// READ THAT DOES NOT HOLD ITS PART, whatever another could not say: what one listing proves gone is
+// gone. Could-not-tell while a table it rests on is unread and none proves gone; held only when every
+// one was read and holds.
+func (h heldRules) judge(tables []string, holds func(table string) bool) proof {
+	unread := false
+
+	for _, table := range tables {
+		if h.of(table).unread != nil {
+			unread = true
+
+			continue
+		}
+
+		if !holds(table) {
+			return proofGone
+		}
+	}
+
+	if unread {
+		return proofUnknown
+	}
+
+	return proofHeld
+}
+
+// enforces answers whether these tables prove a listed guest's rules in force (enforcement).
 func (h heldRules) enforces(b binding) bool {
-	for chain, want := range workspacenet.ScriptRules(baseScript() + attachScript(b)) {
+	return h.enforcement(b) == proofHeld
+}
+
+// enforcement is whether these tables hold what a listed guest's rules need, from the base chains'
+// dispatch to its last rule, in the tables its kind rests on (tablesOf). EVERY CHAIN HOLDS AS MANY
+// RULES AS ITS RENDERING WOULD PUT THERE: a chain that exists and nothing jumps to, that a flush
+// emptied, or that has lost the one rule that refuses, refuses nothing. It does not read the rules'
+// text, so a rule rewritten in place by hand reads as whole.
+func (h heldRules) enforcement(b binding) proof {
+	want := workspacenet.ScriptRules(baseScript() + attachScript(b))
+
+	return h.judge(tablesOf(b.kind), func(table string) bool { return h.enforcesIn(b, want, table) })
+}
+
+// enforcesIn is enforcement's part in one table, want the rule counts b's rendering puts in each
+// chain.
+func (h heldRules) enforcesIn(b binding, want workspacenet.RuleCounts, table string) bool {
+	t := h.of(table)
+
+	for chain, n := range want {
 		fields := strings.Fields(chain)
-		if h.of(fields[0] + " " + fields[1]).rules[fields[2]] != want {
+		if fields[0]+" "+fields[1] == table && t.rules[fields[2]] != n {
 			return false
 		}
 	}
 
-	guests, nat := h.of(b.kind.table()), h.nat
-	name, number := fmt.Sprintf("%q", b.iface), strconv.FormatUint(uint64(b.mark), 10)
-
 	// A TABLE WITH FLAGS ENFORCES NOTHING THAT CAN BE TOLD: a dormant one runs no hook (#1450). NOR
 	// DOES A BASE CHAIN OFF ITS HOOK.
-	if guests.flagged || nat.flagged || (b.kind == BridgePort && h.routed.flagged) || !h.baseHooked(b.kind) {
+	if t.flagged || !h.baseHookedIn(b.kind, table) {
 		return false
 	}
 
-	own := guests.maps["guests"][name] == "job_"+b.key && guests.maps["replies"][number] == "reply_"+b.key &&
-		nat.maps["jobs"][number] == "dns_"+b.key && nat.maps["owners"][number] == "own_"+b.key
+	name, number := fmt.Sprintf("%q", b.iface), strconv.FormatUint(uint64(b.mark), 10)
 
-	if b.kind != BridgePort {
+	switch table {
+	case b.kind.table():
+		own := t.maps["guests"][name] == "job_"+b.key && t.maps["replies"][number] == "reply_"+b.key
+		if b.kind == BridgePort {
+			own = own && t.maps["ports"][name] == "fwd_"+b.key
+		}
+
 		return own
+	case natTable:
+		return t.maps["jobs"][number] == "dns_"+b.key && t.maps["owners"][number] == "own_"+b.key
+	default:
+		// THE ROUTED TABLE OF A BRIDGE PORT: its refusal at the IP layer.
+		return slices.Contains(t.sets["bridge_ports"], name)
 	}
-
-	return own && guests.maps["ports"][name] == "fwd_"+b.key && slices.Contains(h.routed.sets["bridge_ports"], name)
 }
 
 // The statements closedScript and baseScript write that a closed guest rests on, as nft 1.0.9
@@ -1047,23 +1129,45 @@ func (t ruleTable) chainIs(chain string, want ...any) bool {
 // layer. ANY OTHER SHAPE IS NOT PROVED, a rule rewritten by hand among them, and an open routed
 // guest's chain, which is one rule too.
 func (h heldRules) closes(key, iface string, kind Kind) bool {
-	guests := h.of(kind.table())
+	return h.closure(key, iface, kind) == proofHeld
+}
+
+// closeTables is the tables a closed guest of kind rests on: its own and, for a bridge port, the
+// routed table's refusal of it at the IP layer. Never the nat table: a closed guest has no redirect.
+func closeTables(kind Kind) []string {
+	if kind == Routed {
+		return []string{routedTable}
+	}
+
+	return []string{bridgeTable, routedTable}
+}
+
+// closure is whether these tables prove what closes asks, each table's part on its own (#1485).
+func (h heldRules) closure(key, iface string, kind Kind) proof {
+	return h.judge(closeTables(kind), func(table string) bool { return h.closesIn(key, iface, kind, table) })
+}
+
+// closesIn is closes' part in one table.
+func (h heldRules) closesIn(key, iface string, kind Kind, table string) bool {
+	t := h.of(table)
 	name := fmt.Sprintf("%q", iface)
 
-	held := guests.declared && !guests.flagged && guests.hookedAs("prerouting", "filter", "prerouting") &&
-		guests.chainIs("prerouting", exprDispatch) &&
-		guests.maps["guests"][name] == "job_"+key && guests.chainIs("job_"+key, exprDrop)
+	if table != kind.table() {
+		// THE ROUTED TABLE OF A BRIDGE PORT: its refusal at the IP layer.
+		return t.declared && !t.flagged && t.hookedAs("port_l3", "filter", "prerouting") &&
+			t.chainIs("port_l3", exprPortL3) && slices.Contains(t.sets["bridge_ports"], name)
+	}
+
+	held := t.declared && !t.flagged && t.hookedAs("prerouting", "filter", "prerouting") &&
+		t.chainIs("prerouting", exprDispatch) &&
+		t.maps["guests"][name] == "job_"+key && t.chainIs("job_"+key, exprDrop)
 
 	if kind != BridgePort {
 		return held
 	}
 
-	cutOff := guests.hookedAs("forward", "filter", "forward") && guests.chainIs("forward", exprPortsIn, exprPortsOut) &&
-		guests.maps["ports"][name] == "fwd_"+key && guests.chainIs("fwd_"+key, exprDrop)
-
-	return held && cutOff && h.routed.declared && !h.routed.flagged &&
-		h.routed.hookedAs("port_l3", "filter", "prerouting") && h.routed.chainIs("port_l3", exprPortL3) &&
-		slices.Contains(h.routed.sets["bridge_ports"], name)
+	return held && t.hookedAs("forward", "filter", "forward") && t.chainIs("forward", exprPortsIn, exprPortsOut) &&
+		t.maps["ports"][name] == "fwd_"+key && t.chainIs("fwd_"+key, exprDrop)
 }
 
 // closedShape says whether key's job chain in kind's table is a drop alone, closedScript's shape,
@@ -1072,31 +1176,45 @@ func (h heldRules) closedShape(key string, kind Kind) bool {
 	return h.of(kind.table()).chainIs("job_"+key, exprDrop)
 }
 
-// baseHooked says whether the base chains a guest of kind is dispatched by run where baseScript puts
-// them: an ordinary chain of the same name holding the same rules sees no traffic.
-func (h heldRules) baseHooked(kind Kind) bool {
-	routed := h.routed.hookedAs("prerouting", "filter", "prerouting") && h.routed.hookedAs("output", "filter", "output")
-	nat := h.nat.hookedAs("prerouting", "nat", "prerouting") && h.nat.hookedAs("own", "filter", "prerouting")
+// baseHookedIn says whether the base chains in table that a guest of kind is dispatched by run where
+// baseScript puts them: an ordinary chain of the same name holding the same rules sees no traffic.
+func (h heldRules) baseHookedIn(kind Kind, table string) bool {
+	t := h.of(table)
 
-	if kind != BridgePort {
-		return routed && nat
+	switch table {
+	case routedTable:
+		hooked := t.hookedAs("prerouting", "filter", "prerouting") && t.hookedAs("output", "filter", "output")
+		if kind == BridgePort {
+			hooked = hooked && t.hookedAs("port_l3", "filter", "prerouting")
+		}
+
+		return hooked
+	case natTable:
+		return t.hookedAs("prerouting", "nat", "prerouting") && t.hookedAs("own", "filter", "prerouting")
+	default:
+		return t.hookedAs("prerouting", "filter", "prerouting") && t.hookedAs("forward", "filter", "forward") &&
+			t.hookedAs("output", "filter", "output")
 	}
-
-	return routed && nat && h.routed.hookedAs("port_l3", "filter", "prerouting") &&
-		h.bridge.hookedAs("prerouting", "filter", "prerouting") && h.bridge.hookedAs("forward", "filter", "forward") &&
-		h.bridge.hookedAs("output", "filter", "output")
 }
 
-// ownPath answers whether these tables hold what one served guest's own enforcement rests on, as
-// enforces judges it, by rule counts: its table's dispatch and its element, and its own chains, a
-// bridge port's forwarding cut-off among them. Not the nat table's redirect, whose loss sends its DNS
-// elsewhere without opening what its sets refuse, and not another guest's chains: whether a guest's
-// rules had gone (#1450) is its own, whatever else of the tables was damaged.
-func (h heldRules) ownPath(b binding) bool {
-	guests := h.of(b.kind.table())
+// ownPathTables is the tables a served guest's own path rests on: its own and, for a bridge port, the
+// routed table's refusal of it at the IP layer. Not the nat table's redirect, whose loss sends its DNS
+// elsewhere without opening what its sets refuse.
+func ownPathTables(kind Kind) []string { return closeTables(kind) }
+
+// ownPathIn answers whether table holds its part of what one served guest's own enforcement rests on,
+// as enforcement judges it, by rule counts: its table's dispatch and its element, and its own chains,
+// a bridge port's forwarding cut-off among them; and a bridge port's refusal at the IP layer. Not
+// another guest's chains: whether a guest's rules had gone (#1450) is its own, whatever else of the
+// tables was damaged.
+func (h heldRules) ownPathIn(b binding, want workspacenet.RuleCounts, table string) bool {
+	t := h.of(table)
 	name := fmt.Sprintf("%q", b.iface)
-	want := workspacenet.ScriptRules(baseScript() + attachScript(b))
-	table := b.kind.table() + " "
+
+	if table != b.kind.table() {
+		return !t.flagged && t.hookedAs("port_l3", "filter", "prerouting") &&
+			t.rules["port_l3"] == want[routedTable+" port_l3"] && slices.Contains(t.sets["bridge_ports"], name)
+	}
 
 	chains := []string{"prerouting", "job_" + b.key}
 	if b.listed {
@@ -1108,42 +1226,52 @@ func (h heldRules) ownPath(b binding) bool {
 	}
 
 	for _, chain := range chains {
-		if guests.rules[chain] != want[table+chain] {
+		if t.rules[chain] != want[table+" "+chain] {
 			return false
 		}
 	}
 
-	path := !guests.flagged && guests.hookedAs("prerouting", "filter", "prerouting") &&
-		guests.maps["guests"][name] == "job_"+b.key
-	if b.kind == BridgePort {
-		path = path && !h.routed.flagged && h.routed.hookedAs("port_l3", "filter", "prerouting") &&
-			h.routed.rules["port_l3"] == want[routedTable+" port_l3"] &&
-			slices.Contains(h.routed.sets["bridge_ports"], name)
-	}
+	path := !t.flagged && t.hookedAs("prerouting", "filter", "prerouting") && t.maps["guests"][name] == "job_"+b.key
 
 	if b.kind == BridgePort && b.listed {
-		path = path && guests.hookedAs("forward", "filter", "forward") && guests.maps["ports"][name] == "fwd_"+b.key
+		path = path && t.hookedAs("forward", "filter", "forward") && t.maps["ports"][name] == "fwd_"+b.key
 	}
 
 	return path
 }
 
-// ownGone says whether a served guest's own rules had gone, as these tables hold them: the drop this
-// process wrote, when it closed the guest, or the path it last wrote otherwise.
+// ownGone says whether a served guest's own rules had gone, as these tables PROVE them (#1485): the
+// drop this process wrote, when it closed the guest, or the path it last wrote otherwise. A table it
+// rests on that could not be read proves nothing gone: what this decides is a job's end, which a
+// guess must not owe.
 func (h heldRules) ownGone(a *attached) bool {
 	if a.closedByUs {
-		return !h.ingressClosed(a.Key, a.Interface, a.Kind)
+		guests := h.of(a.Kind.table())
+
+		return guests.unread == nil && !h.ingressClosed(a.Key, a.Interface, a.Kind)
 	}
 
-	return !h.ownPath(a.installed)
+	want := workspacenet.ScriptRules(baseScript() + attachScript(a.installed))
+
+	return h.judge(ownPathTables(a.Kind), func(table string) bool {
+		return h.ownPathIn(a.installed, want, table)
+	}) == proofGone
 }
 
 // ingressOpen says whether what key's guest sends on iface falls through to the base chain's accept:
 // its table not there or flagged, its prerouting hook gone or not dispatching, iface's element not
 // jumping to its job chain, or that chain empty. A chain holding its list's rules, or this node's drop,
-// holds; so whether a closed guest ran open is this, never whether its drop was written yet.
+// holds; so whether a closed guest ran open is this, never whether its drop was written yet. A TABLE
+// THAT COULD NOT BE READ IS NOT OPEN (#1485): what this decides is a job's end. A TABLE WITH FLAGS IS:
+// the one flag a table of billet's can be given once it exists is dormant, under which no hook runs, so
+// what the guest sent fell through (measured on kernel 7.0 with nft 1.0.9, 2026-12-06: `flags owner` on
+// an existing table is refused, "Operation not supported", and `persist` is no option this nft knows);
+// writing the base chains again wakes it (TestRealEgressWakesADormantTable).
 func (h heldRules) ingressOpen(key, iface string, kind Kind) bool {
 	guests := h.of(kind.table())
+	if guests.unread != nil {
+		return false
+	}
 
 	return !guests.declared || guests.flagged || !guests.hookedAs("prerouting", "filter", "prerouting") ||
 		guests.rules["prerouting"] == 0 || guests.maps["guests"][fmt.Sprintf("%q", iface)] != "job_"+key ||
@@ -1153,12 +1281,13 @@ func (h heldRules) ingressOpen(key, iface string, kind Kind) bool {
 // ingressClosed says whether everything key's guest sends on iface reaches closedScript's drop: its
 // table declared, with no flags, its prerouting hook dispatching by interface, iface's element
 // jumping to its job chain, and that chain a drop alone. What it was cut off from is not asked: a
-// guest that sends nothing reaches nothing, so this is what says whether a closed guest ran open.
+// guest that sends nothing reaches nothing, so this is what says whether a closed guest ran open. A
+// table that could not be read proves nothing closed.
 func (h heldRules) ingressClosed(key, iface string, kind Kind) bool {
 	guests := h.of(kind.table())
 
-	return guests.declared && !guests.flagged && guests.hookedAs("prerouting", "filter", "prerouting") &&
-		guests.chainIs("prerouting", exprDispatch) &&
+	return guests.unread == nil && guests.declared && !guests.flagged &&
+		guests.hookedAs("prerouting", "filter", "prerouting") && guests.chainIs("prerouting", exprDispatch) &&
 		guests.maps["guests"][fmt.Sprintf("%q", iface)] == "job_"+key && guests.chainIs("job_"+key, exprDrop)
 }
 

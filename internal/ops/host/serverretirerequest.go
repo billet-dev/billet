@@ -55,6 +55,9 @@ type retirePlan struct {
 	cfg       *config.Config
 	installed string
 	archive   string
+	// unheldKeys are keys values wait on that this host proves it does not hold: no
+	// retirement of it loses them, and they open on no controller that lacks them.
+	unheldKeys []string
 }
 
 // retireIntentReport is the dry run's answer over a request's input: what a
@@ -313,6 +316,8 @@ func retireRequestUnder(ctx context.Context, env cli.Env, m retireMode) (any, *r
 
 			return nil, r
 		}
+
+		warnUnheldKeys(env, plan.unheldKeys)
 
 		return applyRetireIntent(ctx, m, root, dir, shape, db, plan)
 	}, admit)
@@ -819,6 +824,14 @@ func judgeRetireRequest(ctx context.Context, m retireMode, in *retireInput, obs 
 	if r := judgeHostPreconditions(ctx, m, cfg, plan, now); r != nil {
 		return nil, r
 	}
+
+	// LAST, so the registry it reads is the one closest to the intent (#1531).
+	unheld, r := judgeSealingKeys(ctx, db, in, cfg, identity)
+	if r != nil {
+		return nil, r
+	}
+
+	plan.unheldKeys = unheld
 
 	return plan, nil
 }
