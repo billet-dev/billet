@@ -161,6 +161,14 @@ func writeGroup(dest string, src Source, names *ownerNames) (Group, []string, er
 	var left []string
 
 	walkErr := filepath.WalkDir(from, func(p string, d fs.DirEntry, err error) error {
+		// AN ENTRY GONE SINCE ITS DIRECTORY WAS LISTED (a busy node's records come and go)
+		// is said, never a failure of the whole archive; the root itself is not.
+		if err != nil && errors.Is(err, fs.ErrNotExist) && p != from {
+			left = append(left, p+": gone while it was archived")
+
+			return nil
+		}
+
 		if err != nil {
 			return fmt.Errorf("hostarchive: read %s: %w", p, err)
 		}
@@ -191,6 +199,12 @@ func writeGroup(dest string, src Source, names *ownerNames) (Group, []string, er
 		}
 
 		info, err := d.Info()
+		if errors.Is(err, fs.ErrNotExist) {
+			left = append(left, filepath.Join(src.Root, rel)+": gone while it was archived")
+
+			return nil
+		}
+
 		if err != nil {
 			return fmt.Errorf("hostarchive: read %s: %w", p, err)
 		}
@@ -234,6 +248,12 @@ func writeGroup(dest string, src Source, names *ownerNames) (Group, []string, er
 			}
 		case info.Mode().IsRegular():
 			sum, size, err := writeFileMember(tw, hdr, p, info)
+			if errors.Is(err, errVanished) {
+				left = append(left, filepath.Join(src.Root, rel)+": gone while it was archived")
+
+				return nil
+			}
+
 			if err != nil {
 				return err
 			}
@@ -265,10 +285,18 @@ func writeGroup(dest string, src Source, names *ownerNames) (Group, []string, er
 	return g, left, nil
 }
 
+// errVanished is a file gone, or replaced, between the walk's listing and its open, before
+// anything of it was written to the stream.
+var errVanished = errors.New("hostarchive: the file is gone")
+
 // writeFileMember copies one regular file into the stream through a descriptor that
 // is the file the walk saw, and returns its digest and size.
 func writeFileMember(tw *tar.Writer, hdr *tar.Header, p string, seen fs.FileInfo) (string, int64, error) {
 	f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", 0, errVanished
+	}
+
 	if err != nil {
 		return "", 0, fmt.Errorf("hostarchive: open %s: %w", p, err)
 	}
@@ -280,9 +308,11 @@ func writeFileMember(tw *tar.Writer, hdr *tar.Header, p string, seen fs.FileInfo
 		return "", 0, fmt.Errorf("hostarchive: read %s: %w", p, err)
 	}
 
-	// THE FILE THE WALK SAW, or the walk's facts describe another one.
+	// THE FILE THE WALK SAW, or the walk's facts describe another one: a file replaced by a
+	// rename since (a record rewritten) is gone as the walk saw it, and nothing has been
+	// written of it yet.
 	if !info.Mode().IsRegular() || !os.SameFile(info, seen) {
-		return "", 0, fmt.Errorf("hostarchive: %s changed while it was archived; take the archive again", p)
+		return "", 0, errVanished
 	}
 
 	hdr.Typeflag, hdr.Size = tar.TypeReg, info.Size()

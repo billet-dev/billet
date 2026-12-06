@@ -31,8 +31,22 @@ type fakeCeph struct {
 	stopped   bool
 	inQuorum  bool
 	failStart bool
+	failStop  bool
 	active    string
 	onStart   func()
+	// mons is how many monitors the cluster's map names; zero is one.
+	mons int
+	// unitState is what `systemctl is-active` answers for the monitor; empty is active.
+	unitState string
+}
+
+func (f *fakeCeph) monmap() string {
+	mons := `{"name":"a","rank":0}`
+	for i := 1; i < f.mons; i++ {
+		mons += fmt.Sprintf(`,{"name":"m%d","rank":%d}`, i, i)
+	}
+
+	return `"monmap":{"mons":[` + mons + `]}`
 }
 
 func (f *fakeCeph) run(_ context.Context, name string, args ...string) ([]byte, error) {
@@ -46,16 +60,26 @@ func (f *fakeCeph) run(_ context.Context, name string, args ...string) ([]byte, 
 		}
 
 		if !f.inQuorum {
-			return []byte(`{"quorum_names":[],"monmap":{"mons":[{"name":"a","rank":0}]}}`), nil
+			return []byte(`{"quorum_names":[],` + f.monmap() + `}`), nil
 		}
 
-		return []byte(`{"quorum_names":["a"],"monmap":{"mons":[{"name":"a","rank":0}]}}`), nil
+		return []byte(`{"quorum_names":["a"],` + f.monmap() + `}`), nil
 	case strings.HasPrefix(call, "ceph versions"):
 		return []byte(`{"mon":{"ceph version 20.2.3 (06c2f9c) tentacle (stable)":1}}`), nil
 	case call == "systemctl stop ceph-"+testFSID+"@mon.a.service":
 		f.stopped = true
 
+		if f.failStop {
+			return nil, errors.New("Job for the unit failed")
+		}
+
 		return nil, nil
+	case call == "systemctl is-active ceph-"+testFSID+"@mon.a.service":
+		if f.unitState == "" {
+			return []byte("active\n"), nil
+		}
+
+		return []byte(f.unitState + "\n"), errors.New("exit status 3")
 	case call == "systemctl start ceph-"+testFSID+"@mon.a.service":
 		if f.onStart != nil {
 			f.onStart()
@@ -144,6 +168,7 @@ func newCephHostFixture(t *testing.T) cephHostFixture {
 	put(filepath.Join(store, "000013.log"), "WAL", 0o644)
 	put(filepath.Join(store, "CURRENT"), "MANIFEST-000011\n", 0o644)
 	put(filepath.Join(store, "MANIFEST-000011"), "MANIFEST", 0o644)
+	put(filepath.Join(store, "LOCK"), "", 0o644)
 	put(filepath.Join(daemons, "mon.a", "keyring"), "[mon.]\n\tkey = MON\n", 0o600)
 	put(filepath.Join(daemons, "mon.a", "unit.run"), "docker run …\n", 0o600)
 	put(filepath.Join(daemons, "osd.0", "keyring"), "[osd.0]\n", 0o600)
@@ -352,7 +377,9 @@ func TestANodeHostComesBackFromItsArchive(t *testing.T) {
 
 	// WHAT NEVER TRAVELS: the archive store's credential and an App key; and from the
 	// units, everything that is not cephadm's.
-	for _, gone := range []string{"backup.env", "app-private-key.pem"} {
+	// AND FROM /etc/billet, ALL BUT ITS ALLOWLIST: the fixture's node names no certificate,
+	// so its tls/ is not a node's either.
+	for _, gone := range []string{"backup.env", "app-private-key.pem", "tls", "tls/node.key"} {
 		delete(before["etc-billet"], gone)
 	}
 
@@ -486,6 +513,8 @@ func TestTheNodeStateIsSortedByWhatARestoreDoes(t *testing.T) {
 	}{
 		{"deployment-id", file, true, "live"},
 		{"actions-interception/ca.key", file, true, "live"},
+		{"own-addresses.json", file, true, "live"},
+		{"egress", dir, true, "side"},
 		{"endings.json", file, true, "side"},
 		{"thin-volumes.json", file, true, "side"},
 		{"jails", dir, true, "side"},
@@ -579,10 +608,12 @@ func TestANodeArchiveTravelsThroughTheBucket(t *testing.T) {
 
 	store := &fakeHostStore{objects: map[string][]byte{}, when: map[string]time.Time{}}
 
-	saved := openArchiveStore
-	openArchiveStore = func(cfg *config.Config) (archiveStore, bool, error) { return store, cfg.Backup != nil, nil }
+	saved := openNodeArchiveStore
+	openNodeArchiveStore = func(cfg *config.Config, _ nodeDirs) (archiveStore, bool, error) {
+		return store, cfg.Backup != nil, nil
+	}
 
-	t.Cleanup(func() { openArchiveStore = saved })
+	t.Cleanup(func() { openNodeArchiveStore = saved })
 
 	if err := runNodeBackup(t.Context(), cli.Env{Stdout: &bytes.Buffer{}}, nodeBackupOptions{configPath: withBucket,
 		out: filepath.Join(f.root, "backups", "one")}, f.paths, f.ceph, time.Now); err != nil {

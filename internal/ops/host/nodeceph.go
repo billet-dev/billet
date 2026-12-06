@@ -16,6 +16,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/junioryono/billet/internal/cli"
 )
 
 // nodeDirs are where a node host keeps what its archive holds. A test points them into
@@ -150,11 +152,75 @@ func monStore(paths nodeDirs, fsid, mon string) string {
 const monCheckpointPrefix = ".billet-mon-checkpoint-"
 
 // monQuorumWait bounds how long a backup waits for the monitor it restarted to be back
-// in quorum, and monStopWait each systemctl call.
+// in quorum, monStopWait each systemctl call, and monLockWait how long a stopped
+// monitor's store may stay locked by its process's last moments.
 const (
 	monQuorumWait = 2 * time.Minute
 	monStopWait   = 2 * time.Minute
+	monLockWait   = 10 * time.Second
 )
+
+// lockMonStore takes RocksDB's own POSIX lock on a store's LOCK file, trying until wait
+// passes, and returns its release. A test answers for it.
+var lockMonStore = func(lockFile string, wait time.Duration, now func() time.Time) (func(), error) {
+	f, err := os.OpenFile(lockFile, os.O_RDWR|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return nil, fmt.Errorf("open %s: %w", lockFile, err)
+	}
+
+	lock := syscall.Flock_t{Type: syscall.F_WRLCK, Whence: 0, Start: 0, Len: 0}
+	deadline := now().Add(wait)
+
+	for {
+		err := syscall.FcntlFlock(f.Fd(), syscall.F_SETLK, &lock)
+		if err == nil {
+			return func() { _ = f.Close() }, nil
+		}
+
+		if !now().Before(deadline) {
+			_ = f.Close()
+
+			return nil, fmt.Errorf("%s is still locked by the store's own process: %w", lockFile, err)
+		}
+
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+// startMonLeftStopped starts a monitor an earlier backup stopped and did not start
+// again: its copy of the store is still beside the cluster's directory and the monitor's
+// unit is not active. Run under the backup's lock, which rules out a run in progress.
+// Asking systemd and getting no answer refuses: could-not-tell is not "running".
+func startMonLeftStopped(ctx context.Context, env cli.Env, cmd hostCommands, paths nodeDirs, fsid, mon string,
+	now func() time.Time,
+) error {
+	left, err := filepath.Glob(filepath.Join(paths.varLibCeph, monCheckpointPrefix+"*"))
+	if err != nil || len(left) == 0 {
+		return nil //nolint:nilerr // a pattern of constants: no match is the only answer
+	}
+
+	unit := monUnit(fsid, mon)
+
+	out, err := cmd.run(ctx, systemctlProgram, "is-active", unit)
+	state := strings.TrimSpace(string(out))
+
+	switch {
+	case state == "active":
+		return nil
+	case state == "":
+		return fmt.Errorf("an earlier backup's copy of the store is at %s and systemd could not say whether %s "+
+			"runs: %w", left[0], unit, err)
+	}
+
+	fmt.Fprintf(env.Stdout, "monitor  %s is %s and an earlier backup's copy is at %s: starting it\n", unit, state,
+		left[0])
+
+	if err := startMon(ctx, cmd, unit); err != nil {
+		return err
+	}
+
+	return waitQuorum(ctx, cmd, mon, now)
+}
 
 // monFacts are what the cluster says about its monitors before one is stopped.
 type monFacts struct {
@@ -271,7 +337,24 @@ func checkpointMon(ctx context.Context, cmd hostCommands, paths nodeDirs, fsid, 
 		return staging, 0, errors.Join(fmt.Errorf("stop %s: %w", unit, err), startErr)
 	}
 
+	// A STOP THAT SUCCEEDED IS NOT PROOF THE STORE IS QUIET: cephadm's unit stops its
+	// container with a command whose failure the stop ignores. The store's own lock is:
+	// RocksDB holds a POSIX lock on store.db/LOCK while it has the store open, so taking it
+	// proves no monitor has the store, and holding it across the copy makes a monitor
+	// started meanwhile (a converge, a person) fail to open the store rather than write to
+	// what is being copied.
+	release, err := lockMonStore(filepath.Join(store, "LOCK"), monLockWait, now)
+	if err != nil {
+		startErr := startMon(ctx, cmd, unit)
+
+		return staging, now().Sub(stopped), errors.Join(fmt.Errorf("monitor %s's store is still held after its "+
+			"stop, so it was not copied: %w", mon, err), startErr)
+	}
+
 	copyErr := copyStore(store, staging, storeInfo)
+
+	release()
+
 	startErr := startMon(ctx, cmd, unit)
 	outage := now().Sub(stopped)
 

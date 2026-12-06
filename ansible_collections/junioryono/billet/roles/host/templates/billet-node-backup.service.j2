@@ -40,6 +40,11 @@ ExecStart=/usr/bin/sh -c '/usr/bin/billet node backup --config /etc/billet/bille
 
 TimeoutStartSec=1800
 
+# A STOP OF THIS UNIT WAITS FOR THE MONITOR TO BE STARTED AGAIN: a run stopped while the
+# monitor is down starts it and waits for its quorum, two minutes each at most, before
+# it exits, and a SIGKILL at systemd's default 90 s would leave the monitor down.
+TimeoutStopSec=300
+
 # NOT ProtectSystem=strict, unlike the control plane's backup: this one stops and
 # starts the monitor through systemd and asks the cluster through the ceph client,
 # which reach systemd's and Ceph's sockets and the client's own runtime and log

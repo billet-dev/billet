@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/junioryono/billet/internal/archivestore"
 	"github.com/junioryono/billet/internal/cli"
@@ -84,7 +85,7 @@ func runNodeRestore(ctx context.Context, env cli.Env, o nodeRestoreOptions, path
 
 		a, err = hostarchive.Open(dir)
 	} else {
-		a, err = fetchNodeArchive(ctx, env, o)
+		a, err = fetchNodeArchive(ctx, env, o, paths)
 	}
 
 	if err != nil {
@@ -111,6 +112,10 @@ func runNodeRestore(ctx context.Context, env cli.Env, o nodeRestoreOptions, path
 		if err := refuseRunningCeph(ctx, cmd, c.FSID); err != nil {
 			return err
 		}
+	}
+
+	if err := checkGroupRoots(a, paths); err != nil {
+		return err
 	}
 
 	sideDir, err := restoreSideDir(a)
@@ -149,21 +154,22 @@ func runNodeRestore(ctx context.Context, env cli.Env, o nodeRestoreOptions, path
 		return nil
 	}
 
+	// THE MONITOR'S STORE IS OLDER THAN ITS OSDs, which kept the maps made since the archive
+	// was taken: the converge catches it up from them before the monitor first starts, and
+	// this marker is what tells it to. WRITTEN BEFORE ANYTHING IS INSTALLED, so no restore
+	// cut short leaves the store and its units in place without it.
+	if hasGroup(a, "ceph-mon") {
+		if err := markMonRestored(paths, m.Ceph.FSID, a.Name()); err != nil {
+			return err
+		}
+	}
+
 	if err := plan.Execute(); err != nil {
 		return fmt.Errorf("the restore stopped part way: run the same command again, which keeps what it already "+
 			"installed and finishes the rest: %w", err)
 	}
 
 	if m.Ceph != nil {
-		// THE MONITOR'S STORE IS OLDER THAN ITS OSDs, which kept the maps made since the
-		// archive was taken: the converge catches it up from them before the monitor
-		// first starts, and this marker is what tells it to.
-		if m.Ceph.Mon != "" {
-			if err := markMonRestored(paths, m.Ceph.FSID, a.Name()); err != nil {
-				return err
-			}
-		}
-
 		if _, err := cmd.run(ctx, systemctlProgram, "daemon-reload"); err != nil {
 			return fmt.Errorf("the archive is restored, and systemd did not reload its units: %w", err)
 		}
@@ -189,18 +195,21 @@ func restoreSideDir(a *hostarchive.Archive) (string, error) {
 // refuseRunningCeph refuses a host where any unit of the cluster is active, or where
 // systemd cannot say.
 func refuseRunningCeph(ctx context.Context, cmd hostCommands, fsid string) error {
-	out, err := cmd.run(ctx, systemctlProgram, "list-units", "--all", "--plain", "--no-legend", "--state=active",
-		"ceph-"+fsid+"@*", "ceph-"+fsid+".target")
+	out, err := cmd.run(ctx, systemctlProgram, "list-units", "--all", "--plain", "--no-legend", "--type=service",
+		"ceph-"+fsid+"@*")
 	if err != nil {
 		return fmt.Errorf("systemd could not say whether any of cluster %s's daemons run here, and a restore is "+
 			"never laid over a running cluster: %w", fsid, err)
 	}
 
+	// ANYTHING BUT STOPPED IS RUNNING, about to, or on its way out: activating (a restart
+	// pending), reloading and deactivating among it.
 	var active []string
 
 	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-		if fields := strings.Fields(line); len(fields) > 0 {
-			active = append(active, fields[0])
+		fields := strings.Fields(line)
+		if len(fields) >= 3 && fields[2] != "inactive" && fields[2] != "failed" {
+			active = append(active, fields[0]+" "+fields[2])
 		}
 	}
 
@@ -213,13 +222,13 @@ func refuseRunningCeph(ctx context.Context, cmd hostCommands, fsid string) error
 }
 
 // fetchNodeArchive finds the archive --from-backup names in backup.s3 and fetches it.
-func fetchNodeArchive(ctx context.Context, env cli.Env, o nodeRestoreOptions) (*hostarchive.Archive, error) {
+func fetchNodeArchive(ctx context.Context, env cli.Env, o nodeRestoreOptions, paths nodeDirs) (*hostarchive.Archive, error) {
 	cfg, err := config.Load(o.configPath)
 	if err != nil {
 		return nil, err
 	}
 
-	store, configured, err := openArchiveStore(cfg)
+	store, configured, err := openNodeArchiveStore(cfg, paths)
 	if err != nil {
 		return nil, err
 	}
@@ -259,6 +268,17 @@ func fetchNodeArchive(ctx context.Context, env cli.Env, o nodeRestoreOptions) (*
 		fmt.Fprintf(env.Stdout, "have     %s is already this archive; it is not fetched again\n", dest)
 
 		return a, nil
+	}
+
+	// A FETCH CUT SHORT left a directory that is not this archive whole: it is set aside,
+	// never removed (it holds the cluster's keys), and the archive fetched again.
+	if _, err := os.Lstat(dest); err == nil {
+		aside := dest + ".partial-" + time.Now().UTC().Format("20060102T150405Z")
+		if err := os.Rename(dest, aside); err != nil {
+			return nil, fmt.Errorf("set aside the unfinished fetch at %s: %w", dest, err)
+		}
+
+		fmt.Fprintf(env.Stdout, "note     %s is not this archive whole: set aside as %s\n", dest, aside)
 	}
 
 	prefix := s3.HostPrefix(chosen.Deployment, chosen.Node) + chosen.Name
@@ -381,6 +401,69 @@ func markMonRestored(paths nodeDirs, fsid, archive string) error {
 		})
 	if err != nil && !errors.Is(err, fs.ErrExist) {
 		return fmt.Errorf("mark the monitor's store as restored, which the converge catches up from the OSDs: %w", err)
+	}
+
+	return nil
+}
+
+func hasGroup(a *hostarchive.Archive, name string) bool {
+	for i := range a.Manifest.Groups {
+		if a.Manifest.Groups[i].Name == name {
+			return true
+		}
+	}
+
+	return false
+}
+
+// checkGroupRoots holds every group with a fixed home to it: an archive says where its
+// files go, and one that named another root for a group billet always reads from one
+// place would write there as root.
+func checkGroupRoots(a *hostarchive.Archive, paths nodeDirs) error {
+	m := a.Manifest
+
+	want := map[string]string{"etc-billet": paths.etcBillet, "etc-ceph": paths.etcCeph, "ceph-units": paths.systemd}
+
+	if m.Ceph != nil {
+		if !fsidPattern.MatchString(m.Ceph.FSID) {
+			return fmt.Errorf("the archive names cluster %q, which is not an fsid", m.Ceph.FSID)
+		}
+
+		want["ceph-daemons"] = filepath.Join(paths.varLibCeph, m.Ceph.FSID)
+
+		if m.Ceph.Mon != "" {
+			want["ceph-mon"] = monStore(paths, m.Ceph.FSID, m.Ceph.Mon)
+		}
+	}
+
+	units := func(string, fs.DirEntry) (bool, hostarchive.Class, string) { return false, "", "" }
+	if m.Ceph != nil {
+		units = unitSelector(m.Ceph.FSID)
+	}
+
+	for i := range m.Groups {
+		g := &m.Groups[i]
+
+		root, fixed := want[g.Name]
+
+		switch {
+		case fixed && g.Root != root:
+			return fmt.Errorf("the archive restores group %s to %s, and it is restored only to %s", g.Name, g.Root, root)
+		case !fixed && g.Name != "node-state" && g.Name != "kernels":
+			return fmt.Errorf("the archive holds a group %s this billet does not restore", g.Name)
+		}
+
+		// CEPHADM'S UNITS ARE THE ONLY FILES OF /etc/systemd/system IT WRITES.
+		if g.Name == "ceph-units" {
+			for j := range g.Members {
+				if p := g.Members[j].Path; p != "." {
+					if take, _, _ := units(p, nil); !take {
+						return fmt.Errorf("the archive's units include %s, which is not one of cluster %s's", p,
+							m.Ceph.FSID)
+					}
+				}
+			}
+		}
 	}
 
 	return nil

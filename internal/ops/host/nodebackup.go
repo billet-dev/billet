@@ -25,8 +25,12 @@ import (
 // the only one whose older archives a backup prunes.
 const nodeBackupDir = "/var/lib/billet/node-backups"
 
-// nodeBackupsKept is how many archives the packaged directory keeps.
-const nodeBackupsKept = 7
+// nodeBackupsKept is how many archives the packaged directory keeps, and nodeBackupsCap
+// how many it keeps at most while the bucket holds none of the older ones.
+const (
+	nodeBackupsKept = 7
+	nodeBackupsCap  = 30
+)
 
 // nodeBackupLock is held by a backup while it may stop the monitor, so two never stop
 // it together whatever directories they write to.
@@ -51,7 +55,7 @@ var (
 		"endpoint-migration.json":      true,
 		"container-images.json":        true,
 		"actions-interception":         true,
-		"egress":                       true,
+		"own-addresses.json":           true,
 	}
 	// nodeStateLeftOut is rebuilt by the node and too large to carry: caches, their
 	// mount points and the jobs' step logs.
@@ -63,10 +67,6 @@ var (
 		"joblogs":               "jobs' step logs, kept for the node's own retention",
 		"runner-archives":       "runner archives, which are fetched again",
 	}
-	// etcBilletLeftOut never travels in a node's archive: the archive store's own
-	// credential, a control plane's ledger connection, and any App key, which a control
-	// plane's archive carries and a node never needs.
-	etcBilletLeftOut = []string{"backup.env", "server.env", "app-private-key*.pem", "*app-private-key*.pem"}
 )
 
 // nodeRunsAsRoot is whether this process is root, which a node backup and restore
@@ -145,7 +145,7 @@ func runNodeBackup(ctx context.Context, env cli.Env, o nodeBackupOptions, paths 
 
 	req.Sources = append(req.Sources,
 		hostarchive.Source{Name: "etc-billet", Root: paths.etcBillet, Owners: hostarchive.OwnersNamed,
-			Select: selectEtcBillet},
+			Select: etcBilletSelector(cfg, paths.etcBillet)},
 		hostarchive.Source{Name: "etc-ceph", Root: paths.etcCeph, Owners: hostarchive.OwnersNamed,
 			Select: selectAll})
 
@@ -155,6 +155,18 @@ func runNodeBackup(ctx context.Context, env cli.Env, o nodeBackupOptions, paths 
 		req.LeftOut = append(req.LeftOut, paths.etcCeph+"/ceph.conf: this host has no Ceph")
 		req.Sources = req.Sources[:1]
 	} else {
+		// THE ONE BACKUP THAT MAY STOP THE MONITOR, held from before it is touched until
+		// its copy is archived and gone: a second run's sweep of earlier copies must never
+		// meet this one's. Deferred first, so it is released last.
+		if len(ceph.mons) > 0 {
+			lock, err := lockNodeBackup(paths)
+			if err != nil {
+				return err
+			}
+
+			defer func() { _ = lock.Close() }()
+		}
+
 		staging, err = backupCeph(ctx, env, &req, paths, cmd, ceph, now)
 		if staging != "" {
 			defer func() {
@@ -185,13 +197,19 @@ func runNodeBackup(ctx context.Context, env cli.Env, o nodeBackupOptions, paths 
 		}
 	}
 
+	if beforeArchiveWrite != nil {
+		beforeArchiveWrite()
+	}
+
+	// A DIRECTORY THAT IS NO ARCHIVE IS REMOVED: it was empty or absent before this run,
+	// it holds the cluster's keys, and one that never verifies is one no prune removes.
 	if _, err := hostarchive.Write(req); err != nil {
-		return err
+		return errors.Join(err, removeFailedArchive(dest))
 	}
 
 	a, err := hostarchive.Open(dest)
 	if err != nil {
-		return fmt.Errorf("the archive at %s does not verify: %w", dest, err)
+		return errors.Join(fmt.Errorf("the archive at %s does not verify: %w", dest, err), removeFailedArchive(dest))
 	}
 
 	printNodeBackup(env, a)
@@ -204,7 +222,20 @@ func runNodeBackup(ctx context.Context, env cli.Env, o nodeBackupOptions, paths 
 		return nil
 	}
 
-	return uploadNodeArchive(ctx, env, cfg, a, dest)
+	return uploadNodeArchive(ctx, env, cfg, paths, a, dest)
+}
+
+// beforeArchiveWrite runs, when a test sets it, with everything a backup holds held,
+// right before the archive is written.
+var beforeArchiveWrite func()
+
+// removeFailedArchive removes what a failed write left in its directory.
+func removeFailedArchive(dest string) error {
+	if err := os.RemoveAll(dest); err != nil {
+		return fmt.Errorf("remove the unfinished archive at %s: %w", dest, err)
+	}
+
+	return nil
 }
 
 // nodeIdentity is the deployment and the name the node on this host answers to, read
@@ -267,33 +298,36 @@ func backupCeph(ctx context.Context, env cli.Env, req *hostarchive.Request, path
 
 	var staging string
 
+	// A RUNNING MONITOR'S STORE IS NEVER WALKED: it is archived only as the copy taken
+	// from it stopped, below, and otherwise not at all.
 	monStoreRel := ""
 
 	if len(ceph.mons) == 1 {
 		mon := ceph.mons[0]
 		monStoreRel = "mon." + mon + "/store.db"
 
-		lock, err := lockNodeBackup(paths)
-		if err != nil {
+		// A MONITOR AN EARLIER RUN STOPPED AND NEVER STARTED (a run killed between the two)
+		// is started before anything else, under the lock that rules out a live run.
+		if err := startMonLeftStopped(ctx, env, cmd, paths, ceph.fsid, mon, now); err != nil {
 			return "", err
 		}
-
-		defer func() { _ = lock.Close() }()
 
 		facts, err := readMonFacts(ctx, cmd, mon)
 		if err != nil {
 			return "", err
 		}
 
-		req.Ceph.Mon, req.Ceph.Monitors, req.Ceph.Release = mon, facts.monitors, facts.release
+		req.Ceph.Monitors, req.Ceph.Release = facts.monitors, facts.release
 
 		if facts.monitors > 1 {
 			// ANOTHER MONITOR HOLDS THE MAP, and a store restored here would be one
-			// monitor's view against the others'.
+			// monitor's view against the others'. Ceph.Mon stays empty, so a restore of
+			// this archive marks no store to catch up.
 			req.LeftOut = append(req.LeftOut, fmt.Sprintf("%s: the cluster has %d monitors, and a monitor is "+
 				"replaced from the others, never restored", monStore(paths, ceph.fsid, mon), facts.monitors))
-			monStoreRel = ""
 		} else {
+			req.Ceph.Mon = mon
+
 			fmt.Fprintf(env.Stdout, "monitor  stopping mon.%s to copy its store (the cluster's only monitor)\n", mon)
 
 			var outage time.Duration
@@ -379,16 +413,49 @@ func selectAll(string, fs.DirEntry) (bool, hostarchive.Class, string) {
 	return true, hostarchive.ClassLive, ""
 }
 
-func selectEtcBillet(rel string, _ fs.DirEntry) (bool, hostarchive.Class, string) {
-	for _, pattern := range etcBilletLeftOut {
-		// THE PATTERNS ARE CONSTANTS, so a malformed one is this file's bug, and
-		// never reads as a match that lets a credential travel.
-		if ok, err := path.Match(pattern, path.Base(rel)); ok || err != nil {
-			return false, "", "never in a node's archive (a credential, or a control plane's)"
+// etcBilletSelector takes from /etc/billet only what a node's host needs back, by an
+// allowlist: the configuration (billet.yaml and the copies beside it), the guest network
+// the role renders (network/ and network.nft), and the node's certificate, key and
+// authority where node.tls names them under the directory. Everything else is left out
+// and said: on a host that runs a control plane too, /etc/billet holds its App keys, its
+// broker key, its edge's keys and its ledger's connection, which a node's archive, under a
+// node's narrower credential, never carries; and backup.env is the archive store's own
+// credential.
+func etcBilletSelector(cfg *config.Config, root string) func(string, fs.DirEntry) (bool, hostarchive.Class, string) {
+	named := map[string]bool{}
+
+	if cfg.Node != nil && cfg.Node.TLS != nil {
+		for _, p := range []string{cfg.Node.TLS.CertPath, cfg.Node.TLS.KeyPath, cfg.Node.TLS.CAPath} {
+			rel, err := filepath.Rel(root, p)
+			if err != nil || rel == "." || strings.HasPrefix(rel, "..") || filepath.IsAbs(rel) {
+				continue
+			}
+
+			rel = filepath.ToSlash(rel)
+			named[rel] = true
+
+			for dir := path.Dir(rel); dir != "."; dir = path.Dir(dir) {
+				named[dir] = true
+			}
 		}
 	}
 
-	return true, hostarchive.ClassLive, ""
+	return func(rel string, _ fs.DirEntry) (bool, hostarchive.Class, string) {
+		top, _, nested := strings.Cut(rel, "/")
+
+		switch {
+		case named[rel]:
+			return true, hostarchive.ClassLive, ""
+		case top == "network" || (!nested && top == "network.nft"):
+			return true, hostarchive.ClassLive, ""
+		case !nested && (top == "billet.yaml" || strings.HasPrefix(top, "billet.yaml.")):
+			return true, hostarchive.ClassLive, ""
+		case nested:
+			return false, "", ""
+		default:
+			return false, "", "not a node's (its configuration, its certificate and its guest network are)"
+		}
+	}
 }
 
 func selectNodeState(rel string, d fs.DirEntry) (bool, hostarchive.Class, string) {
@@ -484,10 +551,10 @@ func orUnknown(s string) string {
 
 // uploadNodeArchive copies the verified archive to backup.s3 and prunes the packaged
 // directory's older archives the bucket holds.
-func uploadNodeArchive(ctx context.Context, env cli.Env, cfg *config.Config, a *hostarchive.Archive,
-	dest string,
+func uploadNodeArchive(ctx context.Context, env cli.Env, cfg *config.Config, paths nodeDirs,
+	a *hostarchive.Archive, dest string,
 ) error {
-	store, configured, err := openArchiveStore(cfg)
+	store, configured, err := openNodeArchiveStore(cfg, paths)
 	if err != nil {
 		return err
 	}
@@ -496,6 +563,7 @@ func uploadNodeArchive(ctx context.Context, env cli.Env, cfg *config.Config, a *
 		fmt.Fprintln(env.Stdout)
 		fmt.Fprintf(env.Stdout, "note     backup.s3 is not set, so this archive is on the drive whose loss it\n")
 		fmt.Fprintf(env.Stdout, "         exists for: set backup.s3, or copy it off this host yourself\n")
+		pruneNodeArchives(ctx, env, nil, dest)
 
 		return nil
 	}
@@ -517,6 +585,7 @@ func uploadNodeArchive(ctx context.Context, env cli.Env, cfg *config.Config, a *
 		fmt.Fprintf(env.Stdout, "warn     the upload did not finish: %v\n", err)
 		fmt.Fprintf(env.Stdout, "         the archive in %s is complete and verified; what reached the bucket has\n", dest)
 		fmt.Fprintf(env.Stdout, "         no manifest, so nothing offers it as an archive. Run this again.\n")
+		pruneNodeArchives(ctx, env, s3, dest)
 
 		return err
 	}
@@ -533,11 +602,13 @@ type hostStore interface {
 	ListHostArchives(ctx context.Context, deployment, node string) ([]archivestore.HostArchive, error)
 }
 
-// pruneNodeArchives keeps the packaged directory's newest nodeBackupsKept archives and
-// removes an older one only when the bucket holds its own manifest, by digest, under
-// the name its upload used. It prunes nothing in a directory named with --out
-// elsewhere, and a directory it cannot read or an archive that does not verify is kept
-// and said.
+// pruneNodeArchives keeps the packaged directory's newest nodeBackupsKept archives. With a
+// bucket, an older one goes only when the bucket holds its own manifest, by digest, under
+// the name its upload used, and past nodeBackupsCap the oldest go whatever the bucket
+// holds, so an outage of the bucket cannot fill the drive the monitor's store is on; with
+// none, the older ones go, since nothing else holds them and only the newest restores a
+// cluster. It prunes nothing in a directory named with --out elsewhere, and a directory
+// it cannot read or an archive that does not verify is kept and said.
 func pruneNodeArchives(ctx context.Context, env cli.Env, store hostStore, dest string) {
 	if filepath.Dir(dest) != nodeBackupDir {
 		return
@@ -586,13 +657,15 @@ func pruneNodeArchives(ctx context.Context, env cli.Env, store hostStore, dest s
 			continue
 		}
 
-		prefix := store.HostPrefix(h.a.Manifest.Deployment, h.a.Manifest.Node) + h.a.Name()
+		if store != nil && i < nodeBackupsCap-1 {
+			prefix := store.HostPrefix(h.a.Manifest.Deployment, h.a.Manifest.Node) + h.a.Name()
 
-		ok, err := h.a.HeldBy(ctx, store, prefix)
-		if err != nil || !ok {
-			fmt.Fprintf(env.Stdout, "note     %s is kept: the bucket does not hold it (%v)\n", h.a.Dir, err)
+			ok, err := h.a.HeldBy(ctx, store, prefix)
+			if err != nil || !ok {
+				fmt.Fprintf(env.Stdout, "note     %s is kept: the bucket does not hold it (%v)\n", h.a.Dir, err)
 
-			continue
+				continue
+			}
 		}
 
 		if err := h.a.Remove(); err != nil {
@@ -601,7 +674,7 @@ func pruneNodeArchives(ctx context.Context, env cli.Env, store hostStore, dest s
 			continue
 		}
 
-		fmt.Fprintf(env.Stdout, "pruned   %s, which the bucket holds\n", h.a.Dir)
+		fmt.Fprintf(env.Stdout, "pruned   %s\n", h.a.Dir)
 	}
 }
 

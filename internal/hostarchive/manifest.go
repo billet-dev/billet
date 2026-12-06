@@ -237,7 +237,7 @@ func (m Manifest) check() error {
 			files[p.File] = true
 		}
 
-		seen := map[string]bool{}
+		seen := map[string]Type{}
 
 		for mi := range g.Members {
 			mem := &g.Members[mi]
@@ -246,17 +246,18 @@ func (m Manifest) check() error {
 				return fmt.Errorf("hostarchive: group %s: %w", g.Name, err)
 			}
 
-			if seen[mem.Path] {
+			if _, ok := seen[mem.Path]; ok {
 				return fmt.Errorf("hostarchive: group %s names %s twice", g.Name, mem.Path)
 			}
 
-			seen[mem.Path] = true
+			seen[mem.Path] = mem.Type
 		}
 
-		// EVERY MEMBER'S DIRECTORY IS A MEMBER, so a restore makes each one with the
-		// mode and owner it had, and never one on its own.
+		// EVERY MEMBER'S DIRECTORY IS A MEMBER, AND A DIRECTORY, so a restore makes each one
+		// with the mode and owner it had and never one on its own, and never writes through
+		// a link the archive itself declared.
 		for p := range seen {
-			if p != "." && !seen[path.Dir(p)] {
+			if p != "." && seen[path.Dir(p)] != TypeDir {
 				return fmt.Errorf("hostarchive: group %s names %s and not its directory", g.Name, p)
 			}
 		}
