@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -228,7 +229,9 @@ func TestAnAddressReadsAsItsLocalAddressOrNotAtAll(t *testing.T) {
 			err: "shorter than its header"},
 		"wider than /32": {msg: anAddress(unix.AF_INET, 33, addrAttr(unix.IFA_LOCAL, "192.0.2.10")), err: "/33"},
 		"three bytes":    {msg: anAddress(unix.AF_INET, 24, routeAttr(unix.IFA_LOCAL, []byte{1, 2, 3})), err: "not four bytes"},
-		"no address":     {msg: anAddress(unix.AF_INET, 24, routeAttr(unix.IFA_LABEL, []byte("d0\x00"))), err: "names no address"},
+		"sixteen bytes": {msg: anAddress(unix.AF_INET, 24, routeAttr(unix.IFA_LOCAL, make([]byte, 16))),
+			err: "not four bytes"},
+		"no address": {msg: anAddress(unix.AF_INET, 24, routeAttr(unix.IFA_LABEL, []byte("d0\x00"))), err: "names no address"},
 		"an attribute that does not fit": {msg: anAddress(unix.AF_INET, 24, []byte{40, 0, 2, 0, 192, 0, 2, 10}),
 			err: "does not fit"},
 		// UNPADDED, so the two bytes are all that is left of it.
@@ -383,53 +386,82 @@ func FuzzADumpReadsWholeOrNotAtAll(f *testing.F) {
 }
 
 // THE KERNEL'S DUMPS OF A NAMESPACE READ AS ITS NETWORKS (#1472), through the socket, its deadline and the
-// checks of every receive: run as root in a network namespace of its own holding loopback alone
-// (BILLET_TEST_NETLINK_NETNS=1 under unshare -n), which this builds the recordings' namespace in.
-func TestRealNetlinkReadsANamespacesNetworks(t *testing.T) { //nolint:paralleltest // it owns the namespace's links.
+// checks of every receive. As root (BILLET_TEST_NETLINK_NETNS=1): it makes a network namespace of its own
+// on a thread of its own, builds the recordings' namespace there, and reads it from that thread, whose
+// sockets and children are the namespace's; the thread ends with its goroutine, never put back, so
+// nothing outside the namespace is touched and no egress table is.
+func TestTheKernelsDumpsReadAsANamespacesNetworks(t *testing.T) {
+	t.Parallel()
+
 	if os.Getenv("BILLET_TEST_NETLINK_NETNS") != "1" {
-		t.Skip("set BILLET_TEST_NETLINK_NETNS=1, as root in a network namespace of its own (unshare -n), to run this")
+		t.Skip("set BILLET_TEST_NETLINK_NETNS=1, as root, to run this in a network namespace it makes")
 	}
 
-	links, err := exec.Command("ip", "-o", "link", "show").Output()
-	if err != nil {
-		t.Fatal(err)
+	type read struct {
+		links         string
+		addrs, routes []netip.Prefix
+		err           error
 	}
 
-	if n := strings.Count(strings.TrimSpace(string(links)), "\n") + 1; n != 1 || !strings.Contains(string(links), " lo:") {
-		t.Fatalf("this namespace holds %d links, not loopback alone: run this in a namespace of its own", n)
-	}
+	got := make(chan read, 1)
 
-	for _, args := range [][]string{
-		{"link", "set", "lo", "up"},
-		{"link", "add", "d0", "type", "dummy"},
-		{"link", "set", "d0", "up"},
-		{"addr", "add", "192.0.2.10/24", "dev", "d0"},
-		{"addr", "add", "198.51.100.7/24", "dev", "d0", "noprefixroute"},
-		{"route", "add", "203.0.113.0/24", "dev", "d0", "table", "100"},
-		{"route", "add", "10.99.0.0/16", "via", "192.0.2.1"},
-	} {
-		if out, err := exec.Command("ip", args...).CombinedOutput(); err != nil {
-			t.Fatalf("ip %v: %v: %s", args, err, out)
+	go func() {
+		// NEVER UNLOCKED: the thread is the namespace's, and goes with this goroutine.
+		runtime.LockOSThread()
+
+		var r read
+
+		defer func() { got <- r }()
+
+		if r.err = unix.Unshare(unix.CLONE_NEWNET); r.err != nil {
+			return
 		}
+
+		for _, args := range [][]string{
+			{"link", "set", "lo", "up"},
+			{"link", "add", "d0", "type", "dummy"},
+			{"link", "set", "d0", "up"},
+			{"addr", "add", "192.0.2.10/24", "dev", "d0"},
+			{"addr", "add", "198.51.100.7/24", "dev", "d0", "noprefixroute"},
+			{"route", "add", "203.0.113.0/24", "dev", "d0", "table", "100"},
+			{"route", "add", "10.99.0.0/16", "via", "192.0.2.1"},
+		} {
+			if out, err := exec.Command("ip", args...).CombinedOutput(); err != nil {
+				r.err = errors.Join(err, errors.New(string(out)))
+
+				return
+			}
+		}
+
+		links, err := exec.Command("ip", "-o", "link", "show").Output()
+		if r.links, r.err = string(links), err; r.err != nil {
+			return
+		}
+
+		if r.addrs, r.err = localAddresses(); r.err != nil {
+			return
+		}
+
+		r.routes, r.err = linkRoutes()
+	}()
+
+	r := <-got
+	if r.err != nil {
+		t.Fatal(r.err)
 	}
 
-	addrs, err := localAddresses()
-	if err != nil {
-		t.Fatal(err)
+	// ITS OWN: loopback and the link this made, nothing of the host's.
+	if n := strings.Count(strings.TrimSpace(r.links), "\n") + 1; n != 2 || !strings.Contains(r.links, " d0:") {
+		t.Fatalf("the namespace read holds %d links, not loopback and d0 alone:\n%s", n, r.links)
 	}
 
-	if want := []netip.Prefix{netip.MustParsePrefix("192.0.2.10/24"), netip.MustParsePrefix("198.51.100.7/24")}; !slices.Equal(addrs, want) {
-		t.Errorf("the namespace's addresses read as %v, want %v", addrs, want)
+	if want := []netip.Prefix{netip.MustParsePrefix("192.0.2.10/24"), netip.MustParsePrefix("198.51.100.7/24")}; !slices.Equal(r.addrs, want) {
+		t.Errorf("the namespace's addresses read as %v, want %v", r.addrs, want)
 	}
 
-	routes, err := linkRoutes()
-	if err != nil {
-		t.Fatal(err)
-	}
+	slices.SortFunc(r.routes, netip.Prefix.Compare)
 
-	slices.SortFunc(routes, netip.Prefix.Compare)
-
-	if want := []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24"), netip.MustParsePrefix("203.0.113.0/24")}; !slices.Equal(routes, want) {
-		t.Errorf("the namespace's routes read as %v, want %v", routes, want)
+	if want := []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24"), netip.MustParsePrefix("203.0.113.0/24")}; !slices.Equal(r.routes, want) {
+		t.Errorf("the namespace's routes read as %v, want %v", r.routes, want)
 	}
 }
