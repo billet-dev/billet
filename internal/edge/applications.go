@@ -63,6 +63,10 @@ type ApplicationKeyStore interface {
 // ApplicationOptions turns on applications' keys at the edge (#1025).
 type ApplicationOptions struct {
 	Store ApplicationKeyStore
+	// Uses records each key's uses of the API for the audit (#1029), counted a minute at a
+	// time; nil records none. Observer is told how many it could not.
+	Uses     KeyUseStore
+	Observer AuditObserver
 }
 
 // applicationsOn says applications' keys are accepted.

@@ -1,4 +1,4 @@
--- migration 125: node_guest_images
+-- migration 126: node_guest_images
 --
 -- WHICH GUEST IMAGES A FIRECRACKER NODE SAID IT CAN BOOT (#1544). A pool host registers
 -- before its image unit has imported the guest image (that import waits for the node's

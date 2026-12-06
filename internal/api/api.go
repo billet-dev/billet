@@ -227,7 +227,8 @@ func baseRoutes() []Route {
 
 // Routes is every route of the API.
 func Routes() []Route {
-	return slices.Concat(baseRoutes(), browserRoutes(), contextRoutes(), keepAliveRoutes(), eventRoutes())
+	return slices.Concat(baseRoutes(), browserRoutes(), contextRoutes(), keepAliveRoutes(), eventRoutes(),
+		auditRoutes())
 }
 
 // API serves the routes.
@@ -248,9 +249,10 @@ type API struct {
 	// keepAlives their keep-alives (#1032), nil where none are configured.
 	contexts   Contexts
 	keepAlives KeepAlives
-	// events is an application's events (#1028), nil where the edge takes no
-	// application's key.
+	// events is an application's events (#1028), and audit its audit (#1029), each nil
+	// where the edge takes no application's key.
 	events Events
+	audit  Audit
 	now    func() time.Time
 	// cursors seals the list's cursors under a key this process drew.
 	cursors cipher.AEAD
@@ -412,6 +414,7 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	mux.HandleFunc("GET /api/v1/browser/contexts/{id}", on(a.contextRoute(a.getBrowserContext)))
 	mux.HandleFunc("DELETE /api/v1/browser/contexts/{id}", on(a.contextRoute(a.deleteBrowserContext)))
 	mux.HandleFunc("GET /api/v1/events", on(a.listEvents))
+	mux.HandleFunc("GET /api/v1/audit", on(a.listAudit))
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
 		WriteError(w, http.StatusNotFound, CodeNotFound, apiwire.NoSuchRoute)
 	})

@@ -1684,10 +1684,11 @@ func TestTheEdgeReadsAnApplicationsEventsAndWebhookFromTheLedger(t *testing.T) {
 	}
 }
 
-// THE EDGE OFFERS AN APPLICATION'S EVENTS WHEREVER IT TAKES APPLICATIONS' KEYS, browsers
-// or not: its API's options gain api.WithEvents(edgeApplications{...}) under exactly that
-// condition, and those options are the ones its API is built with. Read from the source,
-// since what an edge's API is built with is otherwise unobservable here.
+// THE EDGE OFFERS AN APPLICATION'S EVENTS AND ITS AUDIT WHEREVER IT TAKES APPLICATIONS'
+// KEYS, browsers or not: its API's options gain api.WithEvents(edgeApplications{...}) and
+// api.WithAudit(a) under exactly that condition, and those options are the ones its API
+// is built with. Read from the source, since what an edge's API is built with is
+// otherwise unobservable here.
 func TestTheEdgeOffersTheEventStream(t *testing.T) {
 	t.Parallel()
 
@@ -1707,7 +1708,7 @@ func TestTheEdgeOffersTheEventStream(t *testing.T) {
 		return b.String()
 	}
 
-	offered, built := false, false
+	offered, audited, built := false, false, false
 
 	ast.Inspect(file, func(n ast.Node) bool {
 		switch n := n.(type) {
@@ -1716,9 +1717,26 @@ func TestTheEdgeOffersTheEventStream(t *testing.T) {
 				return true
 			}
 
+			// EACH OPTION AN APPEND TO apiOpts UNDER THAT CONDITION, however the appends are
+			// grouped.
 			for _, st := range n.Body.List {
-				if render(st) == "apiOpts = append(apiOpts, api.WithEvents(edgeApplications{a: a, now: time.Now}))" {
-					offered = true
+				as, ok := st.(*ast.AssignStmt)
+				if !ok || len(as.Lhs) != 1 || len(as.Rhs) != 1 || render(as.Lhs[0]) != "apiOpts" {
+					continue
+				}
+
+				call, ok := as.Rhs[0].(*ast.CallExpr)
+				if !ok || render(call.Fun) != "append" || len(call.Args) < 2 || render(call.Args[0]) != "apiOpts" {
+					continue
+				}
+
+				for _, arg := range call.Args[1:] {
+					switch render(arg) {
+					case "api.WithEvents(edgeApplications{a: a, now: time.Now})":
+						offered = true
+					case "api.WithAudit(a)":
+						audited = true
+					}
 				}
 			}
 		case *ast.CallExpr:
@@ -1731,9 +1749,9 @@ func TestTheEdgeOffersTheEventStream(t *testing.T) {
 		return true
 	})
 
-	if !offered || !built {
-		t.Fatalf("edge.go offers the stream %v under `e.Applications != nil` alone, and builds its API with "+
-			"those options %v", offered, built)
+	if !offered || !audited || !built {
+		t.Fatalf("edge.go offers the stream %v and the audit %v under `e.Applications != nil` alone, and builds "+
+			"its API with those options %v", offered, audited, built)
 	}
 }
 

@@ -84,20 +84,32 @@ func TestAHomeIsNeverMountedWhereItShouldNotBe(t *testing.T) {
 	}
 }
 
-// A TARGET WITH NO HOME ON IT IS ALREADY UNMOUNTED: an answer, not an error.
+// A TARGET WITH NO HOME ON IT IS ALREADY UNMOUNTED, a plain directory or none at all: an
+// answer, not an error, once no home is left anywhere; a target that is no directory is
+// could-not-tell.
 func TestUnmountingWhereNoHomeIsMountedIsAnAnswer(t *testing.T) {
 	t.Parallel()
 
 	// ONLY ROOT READS EVERY NAMESPACE; off root the answer is could-not-tell, which
 	// TestEveryMountNamespaceIsReadOnce holds through noHomeLeft on a /proc of its own.
-	if os.Geteuid() == 0 {
-		if err := Unmount(t.TempDir()); err != nil {
-			t.Errorf("Unmount of a plain directory: %v", err)
+	for name, target := range map[string]string{
+		"a plain directory": t.TempDir(), "a path that is not there": filepath.Join(t.TempDir(), "absent"),
+	} {
+		err := Unmount(target)
+		if os.Geteuid() == 0 && err != nil {
+			t.Errorf("Unmount of %s: %v", name, err)
+		} else if os.Geteuid() != 0 && (err == nil || !strings.Contains(err.Error(), "could not be told")) {
+			t.Errorf("off root, Unmount of %s = %v, want could-not-tell from every namespace's proof", name, err)
 		}
 	}
 
-	if err := Unmount(filepath.Join(t.TempDir(), "absent")); err == nil {
-		t.Error("Unmount of a path that is not there read as unmounted")
+	file := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := Unmount(file); err == nil {
+		t.Error("Unmount of a file read as unmounted")
 	}
 }
 
@@ -248,9 +260,18 @@ func TestEveryMountNamespaceIsReadOnce(t *testing.T) {
 			}
 		}
 
-		for pidFd, nsName := range handles {
-			pid, fd, _ := strings.Cut(pidFd, "/")
-			if err := os.MkdirAll(filepath.Join(proc, pid, "fd"), 0o700); err != nil {
+		// A HANDLE IS KEYED "<tid>/<fd>", in that thread's own table of files: one made with a
+		// private table holds what its process's leader never opened.
+		for tidFd, nsName := range handles {
+			tid, fd, _ := strings.Cut(tidFd, "/")
+
+			i := slices.IndexFunc(threads, func(th thread) bool { return th.tid == tid })
+			if i < 0 {
+				t.Fatalf("a handle in thread %s, which the test does not make", tid)
+			}
+
+			fds := filepath.Join(proc, threads[i].pid, "task", tid, "fd")
+			if err := os.MkdirAll(fds, 0o700); err != nil {
 				t.Fatal(err)
 			}
 
@@ -259,7 +280,7 @@ func TestEveryMountNamespaceIsReadOnce(t *testing.T) {
 				to = "mnt:[" + strconv.FormatUint(n, 10) + "]"
 			}
 
-			if err := os.Symlink(to, filepath.Join(proc, pid, "fd", fd)); err != nil {
+			if err := os.Symlink(to, filepath.Join(fds, fd)); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -356,6 +377,13 @@ func TestEveryMountNamespaceIsReadOnce(t *testing.T) {
 		proc := build(t, []thread{{"1", "1", "a", "/", host}}, map[string]string{"1/5": "mnt:[4026532999]"})
 		if got, err := mountsEverywhere(proc, cephType); err == nil || !strings.Contains(err.Error(), "4026532999") {
 			t.Fatalf("a namespace held by a handle alone answered %v, %v", got, err)
+		}
+
+		// IN A THREAD'S OWN TABLE, which its leader's does not share.
+		proc = build(t, []thread{{"1", "1", "a", "/", host}, {"1", "2", "a", "/", host}},
+			map[string]string{"2/5": "mnt:[4026532997]"})
+		if got, err := mountsEverywhere(proc, cephType); err == nil || !strings.Contains(err.Error(), "4026532997") {
+			t.Fatalf("a namespace held by a thread's own handle alone answered %v, %v", got, err)
 		}
 
 		proc = build(t, []thread{{"1", "1", "a", "/",

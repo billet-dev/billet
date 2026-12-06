@@ -15,6 +15,7 @@ import (
 	"github.com/junioryono/billet/internal/agentauth"
 	"github.com/junioryono/billet/internal/agentguest"
 	"github.com/junioryono/billet/internal/cli"
+	"github.com/junioryono/billet/internal/guestcheckout"
 	"github.com/junioryono/billet/internal/guestsecrets"
 )
 
@@ -101,15 +102,16 @@ func secretsServe(ctx context.Context, env cli.Env, args []string) error {
 		return fmt.Errorf("billet guest secrets serve: %w", err)
 	}
 
-	return guestsecrets.Serve(ctx, listener, receiverHandlers(store, log), log)
+	return guestsecrets.Serve(ctx, listener, receiverHandlers(ctx, store, log), log)
 }
 
 // receiverHandlers are what the receiver does with each exchange: a set applied to
 // store, a home mounted for its account (#513), and a repository token held for it
 // (#1191).
-func receiverHandlers(store *guestsecrets.Store, log *slog.Logger) guestsecrets.Handlers {
+func receiverHandlers(ctx context.Context, store *guestsecrets.Store, log *slog.Logger) guestsecrets.Handlers {
 	return guestsecrets.Handlers{Set: store.Apply,
-		Home:  mountHome(agentguest.HomeOwner{UID: store.UID, GID: store.GID}, log),
+		Home: mountHome(ctx, agentguest.HomeOwner{UID: store.UID, GID: store.GID}, heldHome{dir: defaultHeldHome},
+			guestcheckout.FileJournal{Dir: guestcheckout.DefaultBarrierDir}, guestHomeLock(), guestKernel, log),
 		Token: holdToken(store.HoldToken)}
 }
 

@@ -185,17 +185,69 @@ DELETE FROM application_keys
     OR (expires_at <> '' AND expires_at < CAST(@before AS TEXT));
 
 -- name: CreateApplicationEvent :exec
--- One thing done to an application, in the transaction that did it.
-INSERT INTO application_events (id, at, kind, application_id, key_id, actor, detail)
-VALUES (@id, @at, @kind, @application_id, @key_id, @actor, @detail);
+-- One thing done to an application, or with what billet runs for it (#1029), in the
+-- transaction that did it: what it was done to, where it was asked from, and the listed
+-- prefix of the key that asked.
+INSERT INTO application_events (id, at, kind, application_id, key_id, actor, detail, subject, source, key_prefix)
+VALUES (@id, @at, @kind, @application_id, @key_id, @actor, @detail, @subject, @source, @key_prefix);
+
+-- name: AddApplicationEventUse :exec
+-- One more use counted in a record that stands for every use of its tuple in a minute,
+-- the record made by the first, in the transaction of the use: its id is the tuple's, so
+-- a second use of it adds to the first's count rather than writing a row.
+INSERT INTO application_events (id, at, kind, application_id, key_id, actor, detail, subject, source, key_prefix,
+                                uses)
+VALUES (@id, @at, @kind, @application_id, @key_id, @actor, '', @subject, @source, @key_prefix, 1)
+ON CONFLICT (id) DO UPDATE SET uses = application_events.uses + 1;
+
+-- name: RecordApplicationKeyUses :exec
+-- Keys' uses of the API counted by the edge (#1029), each added to the record of its tuple
+-- and minute, whose id the tuple and minute name: a write of a minute already recorded
+-- adds to its count. Up to 256 rows in one statement, packed by internal/alloc
+-- packKeyUses as fixed-width records of 366 characters (the record's id, 32; its minute,
+-- 30; the application's id, 32; the key's id, 32; the subject, space-padded to 160; the
+-- method and status, to 16; the source, to 45; the count, 19 zero-padded digits), cut off
+-- the front one at a step, each step carrying the rest (RecordJobDestinations says why).
+-- The key's listed prefix is read beside it; never the key. THE SELECT'S WHERE IS
+-- SQLite's: an upsert from a SELECT is parsed only after one.
+WITH RECURSIVE slot (n, rec, rest) AS (
+    SELECT 0, substr(CAST(@packed AS TEXT), 1, 366),
+           substr(CAST(@packed AS TEXT), 367)
+     WHERE 0 < CAST(@row_count AS BIGINT)
+    UNION ALL
+    SELECT n + 1, substr(rest, 1, 366), substr(rest, 367)
+      FROM slot WHERE n + 1 < CAST(@row_count AS BIGINT)
+)
+INSERT INTO application_events (id, at, kind, application_id, key_id, actor, detail, subject, source, key_prefix,
+                                uses)
+SELECT substr(rec, 1, 32),
+       substr(rec, 33, 30),
+       'key_used',
+       substr(rec, 63, 32),
+       substr(rec, 95, 32),
+       'application ' || substr(rec, 63, 32) || ' key ' || substr(rec, 95, 32),
+       rtrim(substr(rec, 287, 16)),
+       rtrim(substr(rec, 127, 160)),
+       rtrim(substr(rec, 303, 45)),
+       COALESCE((SELECT k.display_prefix FROM application_keys k WHERE k.key_id = substr(rec, 95, 32)), ''),
+       CAST(substr(rec, 348, 19) AS BIGINT)
+  FROM slot
+ WHERE true
+ON CONFLICT (id) DO UPDATE SET uses = application_events.uses + excluded.uses;
+
+-- name: ReadApplicationKeyPrefix :one
+-- The listed prefix of one key, which a record of what it did keeps beside its id so the
+-- record outlives the key's own retention. Never the key.
+SELECT display_prefix FROM application_keys WHERE key_id = @key_id;
 
 -- name: ApplicationKeyEventsSince :many
 -- When each of one application's events of one kind that a key of its own did after
 -- since and no later than until happened, newest first, bounded: a rate's window, read
 -- in the transaction that would add to it. An operator's events name no key and are not
 -- among them, and an event stamped after until (a clock since stepped back) counts
--- nothing. The window is the index's range (application_id, at), so a write reads the
--- minute's events and never the application's history.
+-- nothing. The window is a range of application_events_application_at_idx
+-- (application_id, at), so a write reads the application's records of the minute and
+-- never its history: the edge bounds the records each of its keys makes in a minute.
 SELECT at
   FROM application_events
  WHERE application_id = @application_id
@@ -207,9 +259,71 @@ SELECT at
  LIMIT CAST(@max_rows AS BIGINT);
 
 -- name: ListApplicationEvents :many
--- What was done to one application, newest first, bounded.
-SELECT id, at, kind, application_id, key_id, actor, detail
+-- What was done to one application, newest first, bounded: never the audit's own records
+-- of what was done with what billet runs for it, which the audit's export reads. THE KINDS
+-- LEFT OUT ARE application.AuditEvents, in the very words of migration 125's partial index
+-- application_events_shown_idx, which this read is served by (a test holds both to the Go
+-- set): a busy key's minutes are never walked past to find them.
+SELECT id, at, kind, application_id, key_id, actor, detail, subject, source, key_prefix, uses
   FROM application_events
  WHERE application_id = @application_id
+   AND kind NOT IN ('key_used', 'session_started', 'session_ended', 'session_release_asked', 'context_created',
+                    'context_read', 'context_written', 'context_deleted', 'live_view_minted', 'live_view_revoked',
+                    'live_view_opened')
  ORDER BY at DESC, id DESC
  LIMIT CAST(@max_rows AS BIGINT);
+
+-- name: ListApplicationAudit :many
+-- Every application's audit's records after the place (@after_at, @after_id) in their
+-- order of (at, id) and before @until, bounded: the operator's export's page. THE PLACE
+-- IS THE ONE LOWER BOUND, a seek in application_events_at_idx by both its columns: a
+-- range's first page is asked after (its start, ''), which every id follows, so a later
+-- page never walks from the range's start, nor through the records of its place's
+-- minute before it. @after_id is not cast: a cast id would give the comparison another
+-- affinity than its column's, and SQLite would seek by at alone.
+SELECT id, at, kind, application_id, key_id, actor, detail, subject, source, key_prefix, uses
+  FROM application_events
+ WHERE (at, id) > (CAST(@after_at AS TEXT), @after_id)
+   AND at < CAST(@until AS TEXT)
+ ORDER BY at, id
+ LIMIT CAST(@max_rows AS BIGINT);
+
+-- name: ListApplicationAuditOf :many
+-- One application's audit's records after the place (@after_at, @after_id) in their order
+-- of (at, id) and before @until, bounded: an export's page, a seek in
+-- application_events_application_at_idx from its place, never a read of another
+-- application's rows or a walk from the range's start.
+SELECT id, at, kind, application_id, key_id, actor, detail, subject, source, key_prefix, uses
+  FROM application_events
+ WHERE application_id = CAST(@application_id AS TEXT)
+   AND (at, id) > (CAST(@after_at AS TEXT), @after_id)
+   AND at < CAST(@until AS TEXT)
+ ORDER BY at, id
+ LIMIT CAST(@max_rows AS BIGINT);
+
+-- name: ForgetApplicationAuditBefore :execrows
+-- Forgets at most @max_rows of the audit's records from before @before, oldest first, but
+-- never the record of a standing application's registration, of a standing key's making,
+-- or of a standing application's latest quotas: what the application and its keys are
+-- stands on those, however old. Whether a quotas' record is the latest is a seek in
+-- application_events_kind_idx, never a walk of the application's rows in the writer's
+-- transaction.
+DELETE FROM application_events
+ WHERE id IN (
+    SELECT e.id
+      FROM application_events e
+     WHERE e.at < CAST(@before AS TEXT)
+       AND NOT (e.kind = 'application_created' AND EXISTS (
+                SELECT 1 FROM applications a WHERE a.application_id = e.application_id AND a.removed_at = ''))
+       AND NOT (e.kind = 'key_created' AND EXISTS (
+                SELECT 1 FROM application_keys k
+                 WHERE k.key_id = e.key_id AND k.revoked_at = ''
+                   AND (k.expires_at = '' OR k.expires_at > CAST(@now AS TEXT))))
+       AND NOT (e.kind = 'quotas_changed' AND EXISTS (
+                SELECT 1 FROM applications a WHERE a.application_id = e.application_id AND a.removed_at = '')
+                AND NOT EXISTS (
+                SELECT 1 FROM application_events q
+                 WHERE q.application_id = e.application_id AND q.kind = 'quotas_changed'
+                   AND (q.at, q.id) > (e.at, e.id)))
+     ORDER BY e.at, e.id
+     LIMIT CAST(@max_rows AS BIGINT));
