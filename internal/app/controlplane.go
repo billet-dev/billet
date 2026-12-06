@@ -51,6 +51,10 @@ type Host struct {
 	ExtendStart func(time.Duration) error
 	// Out is where the lines an operator reads go.
 	Out io.Writer
+	// ClaimRecord records, once this process holds the controller claim at epoch,
+	// that it does, where the sealing key commands look (#1530); at epoch zero, that it
+	// is a standby waiting for the claim. Nil records nothing.
+	ClaimRecord func(deployment string, epoch int64) error
 }
 
 // ControlPlaneOptions are how the control plane was invoked, as against what
@@ -743,7 +747,7 @@ func (c *Controller) Schedule(
 	// AND THE POOL, when the config names one (ADR-030). Only the controller runs it,
 	// because two would each order what the floor and the demand call for; a dry run
 	// orders nothing, as it accepts no job.
-	poolLoop, pooled, err := schedulePool(cp.cfg, cp.allocator, cp.deployment, opts.DryRun)
+	poolLoop, pooled, err := schedulePool(cp.cfg, cp.allocator, cp.deployment, opts.DryRun, version.Build())
 	if err != nil {
 		return nil, err
 	}
@@ -978,6 +982,7 @@ func becomeController(
 
 		log.Info("claimed this deployment's controller",
 			"holder", claim.Holder, "epoch", claim.Epoch)
+		recordClaim(host, deployment, claim, log)
 
 		return claim, nil
 	}
@@ -988,6 +993,10 @@ func becomeController(
 
 	fmt.Fprintln(host.Out, "billet server: standing by; this host takes over when the controller's "+
 		"database session ends")
+
+	// A STANDBY SAYS SO TOO, so a key command run here refuses as on a standby rather
+	// than as on a host it cannot tell about (#1530); the claim's record replaces it.
+	recordClaim(host, deployment, state.ControllerClaim{}, log)
 
 	// RATE-LIMITED IN THE LOG AND NOT IN THE STATUS. A standby may wait for days,
 	// so a line per poll is a journal nobody can read — but `systemctl status`
@@ -1026,8 +1035,24 @@ func becomeController(
 
 	log.Info("promoted to this deployment's controller",
 		"holder", claim.Holder, "epoch", claim.Epoch)
+	recordClaim(host, deployment, claim, log)
 
 	return claim, nil
+}
+
+// recordClaim tells the host this process holds the controller claim, where the
+// sealing key commands look for it (#1530). A record that cannot be written stops
+// nothing: those commands then cannot tell, and refuse unless an operator says the key
+// is to be made here anyway.
+func recordClaim(host Host, deployment string, claim state.ControllerClaim, log *slog.Logger) {
+	if host.ClaimRecord == nil {
+		return
+	}
+
+	if err := host.ClaimRecord(deployment, claim.Epoch); err != nil {
+		log.Warn("could not record on this host whether it holds the controller claim; the sealing key commands "+
+			"run here will not know", "epoch", claim.Epoch, "error", err)
+	}
 }
 
 // controllerName is what this process calls itself in the controller claim.
