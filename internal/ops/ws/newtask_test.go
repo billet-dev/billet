@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/junioryono/billet/internal/api/apiwire"
 )
 
 // `billet ws new` ASKS ITS TASK OF THE EDGE (#519), from --prompt or --prompt-file, in the mode
@@ -29,8 +31,14 @@ func TestANewWorkspacesTaskReachesTheEdge(t *testing.T) {
 		return e.creates
 	}
 
-	_ = Run(t.Context(), env, []string{"new", "--repository", "acme/api", "--name", "feature", "--prompt",
-		"Fix the flaky test.", "--permission-mode", "acceptEdits"})
+	e.mu.Lock()
+	e.createAnswer = &apiwire.WorkspaceResponse{ID: strings.Repeat("3", 32), Name: "feature", Repository: "acme/api"}
+	e.mu.Unlock()
+
+	if err := Run(t.Context(), env, []string{"new", "--repository", "acme/api", "--name", "feature", "--prompt",
+		"Fix the flaky test.", "--permission-mode", "acceptEdits"}); err != nil {
+		t.Fatalf("a new workspace with a task: %v", err)
+	}
 	e.mu.Lock()
 	if e.created.Prompt != "Fix the flaky test." || e.created.PermissionMode != "acceptEdits" {
 		t.Errorf("the edge was asked %+v, want the task in acceptEdits", e.created)
@@ -42,7 +50,10 @@ func TestANewWorkspacesTaskReachesTheEdge(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_ = Run(t.Context(), env, []string{"new", "--repository", "acme/api", "--name", "feature", "--prompt-file", file})
+	if err := Run(t.Context(), env, []string{"new", "--repository", "acme/api", "--name", "feature", "--prompt-file",
+		file}); err != nil {
+		t.Fatalf("a new workspace with a task from a file: %v", err)
+	}
 	e.mu.Lock()
 	if e.created.Prompt != "From a file.\n" || e.created.PermissionMode != "" {
 		t.Errorf("the edge was asked %+v, want the file's task in the API's default mode", e.created)

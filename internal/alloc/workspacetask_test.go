@@ -107,6 +107,8 @@ func TestATaskThePlaneMayNotRunIsRefused(t *testing.T) {
 		"no mode":          {func(r *CreateRequest) { r.Task.Mode = "" }, "permission mode"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
 			req := taskCreate(golden, "refused", &Task{Prompt: "Fix it.", Mode: schedule.PermissionAuto})
 			tc.edit(&req)
 

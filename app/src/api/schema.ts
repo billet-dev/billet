@@ -1082,6 +1082,10 @@ export interface components {
             golden?: string;
             /** @description Name is a lowercase DNS label, unique among the owner's open workspaces. */
             name: string;
+            /** @description PermissionMode is how the agent asks for a tool's permission while it runs the task: auto (the default), acceptEdits or bypassPermissions; only beside Prompt. */
+            permission_mode?: string;
+            /** @description Prompt is the task the workspace's agent is asked when its conversation begins (#519), as a scheduled run's agent is asked its schedule's prompt: at most 8 KiB of printable text, never beside Resume, whose conversation was asked before. Its guest runs it as a scheduled run's agent: an agent that crashes is started again to go on with it. */
+            prompt?: string;
             /** @description Ref is the branch, tag or whole commit its checkout is cloned at (#1150); empty is the repository's default branch. A branch is checked out as a local branch tracking origin's, and a tag or a commit leaves HEAD detached. */
             ref?: string;
             /** @description Repository is owner/name, a repository the deployment serves and its owner's workspaces App reaches; required but with Resume, where empty is the conversation's own workspace's repository. */
