@@ -301,7 +301,7 @@ func TestEveryTestAGateRunsByNameIsDeclared(t *testing.T) {
 	byName := regexp.MustCompile(`-run '\^\(([A-Za-z0-9_|]+)\)\$' (\./[A-Za-z0-9_/.-]+)`)
 	names := 0
 
-	for _, script := range []string{"verify-changed.sh"} {
+	for _, script := range []string{"verify-changed.sh", "gates/premerge.sh"} {
 		body := strings.ReplaceAll(readFile(t, script), "\\\n", " ")
 		matches := byName.FindAllStringSubmatch(body, -1)
 
@@ -326,8 +326,8 @@ func TestEveryTestAGateRunsByNameIsDeclared(t *testing.T) {
 
 	// THE READ FINDS WHAT IT IS FOR: the tree's indexes, this test among them, and the
 	// CLI reference.
-	if names < 7 {
-		t.Fatalf("read %d tests run by name, fewer than the seven verify-changed.sh runs", names)
+	if names < 15 {
+		t.Fatalf("read %d tests run by name, fewer than the seven verify-changed.sh runs and the eight premerge.sh does", names)
 	}
 }
 
