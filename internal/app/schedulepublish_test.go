@@ -27,12 +27,20 @@ type publishPlane struct {
 	refused error
 	opened  []nodeapi.StreamOpen
 	nodes   []string
+	// given is how long each open had left of its context.
+	given []time.Duration
 }
 
-func (p *publishPlane) OpenNodeStream(_ context.Context, node string, open nodeapi.StreamOpen) (io.ReadWriteCloser,
+func (p *publishPlane) OpenNodeStream(ctx context.Context, node string, open nodeapi.StreamOpen) (io.ReadWriteCloser,
 	error,
 ) {
 	p.opened, p.nodes = append(p.opened, open), append(p.nodes, node)
+
+	if deadline, ok := ctx.Deadline(); ok {
+		p.given = append(p.given, time.Until(deadline))
+	} else {
+		p.given = append(p.given, 0)
+	}
 
 	if p.refused != nil {
 		return nil, p.refused
@@ -182,7 +190,8 @@ func TestAPublishAGuestNeverAnswersEndsWithItsBound(t *testing.T) {
 	t.Cleanup(func() { _ = far.Close() })
 
 	ws := workspace.Workspace{ID: "ws-1", State: workspace.StateRunning, CurrentCompute: "cmp-1"}
-	s := schedulePublishes{computes: publishComputes{}, plane: &publishPlane{stream: near}}
+	plane := &publishPlane{stream: near}
+	s := schedulePublishes{computes: publishComputes{}, plane: plane}
 
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
@@ -193,11 +202,27 @@ func TestAPublishAGuestNeverAnswersEndsWithItsBound(t *testing.T) {
 
 	select {
 	case a := <-got:
-		if a != (schedulectl.PublishAnswer{}) {
-			t.Errorf("a guest that never answered was read as %+v", a)
+		if a != (schedulectl.PublishAnswer{}) || len(plane.opened) != 1 {
+			t.Errorf("a guest that never answered was read as %+v after %d opens", a, len(plane.opened))
 		}
 	case <-time.After(30 * time.Second):
 		t.Fatal("a publish waited on a guest that never answers past its bound")
+	}
+}
+
+// THE PLANE'S READ OF A PUBLISH IS BOUNDED BY ITSELF, past the guest's own bound, whatever its
+// caller's context: what holds a run's publish to its attempt.
+func TestThePlanesReadOfAPublishIsBounded(t *testing.T) {
+	t.Parallel()
+
+	ws := workspace.Workspace{ID: "ws-1", State: workspace.StateRunning, CurrentCompute: "cmp-1"}
+	plane := &publishPlane{answer: ""}
+
+	_ = (schedulePublishes{computes: publishComputes{}, plane: plane}).Push(t.Context(), ws, "billet/fix")
+
+	want := guestcheckout.PublishAnswerBound + 5*time.Second
+	if len(plane.given) != 1 || plane.given[0] > want || plane.given[0] < want-5*time.Second {
+		t.Errorf("the plane's read was given %v, want about %s", plane.given, want)
 	}
 }
 

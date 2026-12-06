@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -344,8 +345,17 @@ func TestAPublishThatCannotBeToldHoldsItsRun(t *testing.T) {
 
 			h := newHarness(t, schedule.EndDestroy, 0)
 			prs := &scriptedPulls{finds: tc.finds, open: tc.open}
-			h.rebuild(t, b, prs, &scriptedPublishes{head: tc.head, push: tc.push})
+			pubs := &scriptedPublishes{head: tc.head, push: tc.push}
+			h.rebuild(t, b, prs, pubs)
 			h.finish(t)
+
+			// A BRANCH NAMED AS NONE ASKS NOTHING OF THE GUEST OR GITHUB.
+			if tc.branch != nil {
+				heads, pushes := pubs.asked()
+				if read, _ := prs.reads(); len(heads) != 0 || len(pushes) != 0 || len(read) != 0 {
+					t.Errorf("a branch named as none asked the guest %q and %q, and GitHub of %q", heads, pushes, read)
+				}
+			}
 
 			if run := h.only(t); run.State != schedule.RunEnding || run.PublishSince.IsZero() || run.Publish != "" ||
 				run.Removal != "" {
@@ -373,7 +383,8 @@ func TestAScheduleRefInFullIsItsBranch(t *testing.T) {
 			&scriptedPublishes{head: PublishAnswer{Told: true, Head: fakeHead}})
 		h.finish(t)
 
-		if run := h.only(t); run.Publish != want {
+		if run := h.only(t); run.Publish != want || want == schedule.PublishRefused &&
+			run.PublishDetail != schedule.PublishBaseBranch {
 			t.Errorf("a run on %s under refs/heads/%s is %+v, want %s", branch, baseRef, run, want)
 		}
 
@@ -420,33 +431,71 @@ func TestAPublishWhoseWorkspaceStoppedIsUnread(t *testing.T) {
 	}
 }
 
-// heldPush is a guest whose push is held until it is released.
+// heldPush is a guest whose push is held until it is released or its context ends, and which
+// records whether its context ended.
 type heldPush struct {
 	scriptedPublishes
 	started, release chan struct{}
+	ended            atomic.Bool
+	// given is how long the push had left of its context when it began.
+	given atomic.Int64
+}
+
+func newHeldPush() *heldPush {
+	return &heldPush{scriptedPublishes: scriptedPublishes{push: PublishAnswer{Told: true, Head: fakeHead}},
+		started: make(chan struct{}), release: make(chan struct{})}
 }
 
 func (p *heldPush) Push(ctx context.Context, ws workspace.Workspace, branch string) PublishAnswer {
+	if deadline, ok := ctx.Deadline(); ok {
+		p.given.Store(int64(time.Until(deadline)))
+	}
+
 	close(p.started)
-	<-p.release
+
+	select {
+	case <-p.release:
+	case <-ctx.Done():
+		p.ended.Store(true)
+
+		return PublishAnswer{}
+	}
 
 	return p.scriptedPublishes.Push(ctx, ws, branch)
 }
 
-// A PUSH NEVER HOLDS A PASS: the pass that begins a publish returns while its push runs, and a
-// later one records what it came to.
-func TestAPushNeverHoldsAPass(t *testing.T) {
-	t.Parallel()
+// begun waits for p's push to begin.
+func (p *heldPush) begun(t *testing.T) {
+	t.Helper()
+
+	select {
+	case <-p.started:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the publish's push never began")
+	}
+}
+
+// heldHarness is a harness whose run's agent finished, its publish's push held, and GitHub
+// answering a pushed branch's open with pull request 50.
+func heldHarness(t *testing.T) (*harness, *heldPush, *scriptedPulls) {
+	t.Helper()
 
 	h := newHarness(t, schedule.EndDestroy, 0)
-	pubs := &heldPush{scriptedPublishes: scriptedPublishes{push: PublishAnswer{Told: true, Head: fakeHead}},
-		started: make(chan struct{}), release: make(chan struct{})}
-	h.rebuild(t, branches{}, &scriptedPulls{finds: []PullRequest{notPushed, pushedAt(fakeHead, 0, false)},
-		open: Opened{Told: true, Number: 50, URL: "https://github.com/acme/test/pull/50"}}, pubs)
+	pubs := newHeldPush()
+	prs := &scriptedPulls{finds: []PullRequest{notPushed, pushedAt(fakeHead, 0, false)},
+		open: Opened{Told: true, Number: 50, URL: "https://github.com/acme/test/pull/50"}}
+	h.rebuild(t, branches{}, prs, pubs)
 
 	slot := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
 	h.endRunning(t, slot, Agent{Read: true, State: "finished", Event: "Stop", At: slot.Add(20 * time.Minute)},
 		21*time.Minute)
+
+	return h, pubs, prs
+}
+
+// passReturns runs one pass, failing the test if it waits on anything.
+func (h *harness) passReturns(t *testing.T) {
+	t.Helper()
 
 	passed := make(chan error, 1)
 
@@ -458,22 +507,136 @@ func TestAPushNeverHoldsAPass(t *testing.T) {
 			t.Fatalf("Pass: %v", err)
 		}
 	case <-time.After(30 * time.Second):
-		close(pubs.release)
 		t.Fatal("a pass waited on a push")
 	}
+}
 
-	<-pubs.started
+// suspend stops the run's workspace, as its owner's suspend does.
+func (h *harness) suspend(t *testing.T, run schedule.Run) {
+	t.Helper()
+
+	ctx := t.Context()
+
+	if err := h.a.RequestWorkspace(ctx, run.WorkspaceID, workspace.RequestSuspend, "octocat"); err != nil {
+		t.Fatalf("RequestWorkspace suspend: %v", err)
+	}
+
+	ws, err := h.a.Workspace(ctx, run.WorkspaceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := h.a.BeginSuspend(ctx, ws.ID, ws.Epoch); err != nil {
+		t.Fatalf("BeginSuspend: %v", err)
+	}
+}
+
+// A PUSH NEVER HOLDS A PASS: neither the pass that begins a publish nor any after it waits while
+// its push runs, and a later one records what it came to.
+func TestAPushNeverHoldsAPass(t *testing.T) {
+	t.Parallel()
+
+	h, pubs, _ := heldHarness(t)
+	t.Cleanup(func() { close(pubs.release); h.c.publishers.Wait() })
+
+	h.passReturns(t)
+	pubs.begun(t)
 
 	if run := h.only(t); run.State != schedule.RunEnding || run.PublishSince.IsZero() {
 		t.Errorf("while its push runs the run is %+v, want held in ending, its publish begun", run)
 	}
 
-	close(pubs.release)
-	h.c.inflight.Wait()
+	// EACH ATTEMPT IS BOUNDED BY ITSELF, whatever its caller's context.
+	if given := time.Duration(pubs.given.Load()); publishAttempt != 4*time.Minute || given <= 0 ||
+		given > publishAttempt || given < publishAttempt-time.Minute {
+		t.Errorf("an attempt of %s was given %s", publishAttempt, given)
+	}
+
+	h.clock.set(h.clock.now().Add(publishEvery))
+	h.passReturns(t)
+
+	if run := h.only(t); run.State != schedule.RunEnding {
+		t.Errorf("a later pass while its push runs leaves the run %+v, want held in ending", run)
+	}
+
+	pubs.release <- struct{}{}
+	h.c.publishers.Wait()
 	h.pass(t)
 
 	if run := h.only(t); run.State != schedule.RunEnded || run.Publish != schedule.PublishOpened || run.PRNumber != 50 {
 		t.Errorf("once its push ended the run is %+v, want ended, opened", run)
+	}
+}
+
+// A PUBLISH UNDER WAY WHEN ITS WORKSPACE STOPS IS ENDED, and the run recorded unread, since its
+// push may have landed: nothing is opened for a run already recorded.
+func TestAPublishUnderWayWhenItsWorkspaceStopsIsEnded(t *testing.T) {
+	t.Parallel()
+
+	h, pubs, prs := heldHarness(t)
+
+	h.passReturns(t)
+	pubs.begun(t)
+	h.suspend(t, h.only(t))
+	h.passReturns(t)
+
+	if run := h.only(t); run.State != schedule.RunEnded || run.Publish != schedule.PublishUnread || run.PRNumber != 0 {
+		t.Errorf("a run whose workspace stopped mid-push is %+v, want ended, its publish unread", run)
+	}
+
+	h.c.publishers.Wait()
+
+	if !pubs.ended.Load() || len(prs.opens()) != 0 {
+		t.Errorf("a publish whose run was recorded went on: its push's context ended %t, %d opens",
+			pubs.ended.Load(), len(prs.opens()))
+	}
+}
+
+// AN ANSWER ALREADY IN IS RECORDED, ITS WORKSPACE STOPPED SINCE OR NOT: the pull request GitHub
+// opened for billet is billet's.
+func TestAPublishAnsweredBeforeItsWorkspaceStoppedIsRecorded(t *testing.T) {
+	t.Parallel()
+
+	h, pubs, _ := heldHarness(t)
+
+	h.passReturns(t)
+	pubs.begun(t)
+	close(pubs.release)
+	h.c.publishers.Wait()
+	h.suspend(t, h.only(t))
+	h.passReturns(t)
+
+	if run := h.only(t); run.State != schedule.RunEnded || run.Publish != schedule.PublishOpened ||
+		run.PRBy != schedule.PRByBillet || run.PRNumber != 50 {
+		t.Errorf("a publish answered before its workspace stopped is %+v, want opened by billet", run)
+	}
+}
+
+// RUN ENDS EVERY PUBLISH UNDER WAY WITH ITS CONTEXT, AND RETURNS ONLY ONCE EACH HAS.
+func TestRunEndsAndJoinsItsPublishes(t *testing.T) {
+	t.Parallel()
+
+	h, pubs, _ := heldHarness(t)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	returned := make(chan struct{})
+
+	go func() {
+		h.c.Run(ctx)
+		close(returned)
+	}()
+
+	pubs.begun(t)
+	cancel()
+
+	select {
+	case <-returned:
+	case <-time.After(30 * time.Second):
+		t.Fatal("Run did not return once its context ended")
+	}
+
+	if !pubs.ended.Load() {
+		t.Error("Run returned before its publish's push saw its context end")
 	}
 }
 

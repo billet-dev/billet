@@ -9,7 +9,7 @@ import (
 
 // A RUN'S PULL REQUEST SAYS WHO OPENED IT, OR WHY BILLET DID NOT (#1321), in the owner's words
 // with what they can do: billet's own only on its pr_by, a refusal by its reason, could-not-tell
-// as such, and an unknown reason as its guest's git.
+// as such, and a reason this billet does not know as one.
 func TestARunsPullRequestSaysWhoOpenedIt(t *testing.T) {
 	t.Parallel()
 

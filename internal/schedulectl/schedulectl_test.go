@@ -299,8 +299,10 @@ func (h *harness) pass(t *testing.T) {
 			return
 		}
 
-		h.c.inflight.Wait()
+		h.c.publishers.Wait()
 	}
+
+	t.Fatalf("a publish was still under way after four passes: %d", len(h.c.publishing))
 }
 
 // only is the schedule's one run.

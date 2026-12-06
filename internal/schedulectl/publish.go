@@ -57,6 +57,11 @@ const (
 	publishEvery = 30 * time.Second
 )
 
+// publishAttempt bounds one attempt at a publish: its branch read, its reads of GitHub, a push
+// (the guest's own bound and the plane's read of its answer) and the open, whatever any of them
+// does with its own bound.
+const publishAttempt = 4 * time.Minute
+
 // published is what a publish came to, which ending records: decided false holds the run in
 // ending, to be asked again next pass.
 type published struct {

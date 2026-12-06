@@ -124,10 +124,10 @@ type Controller struct {
 	// publishAsked is when each run held in ending last had its publish asked (#1321), and
 	// publishing each publish under way, carried out apart from the passes, since a push may
 	// take minutes no other run's firing waits for. In memory: a successor asks again at once,
-	// which costs one ask. inflight is every publish under way, which Run waits for.
+	// which costs one ask. publishers is every publish under way, which Run waits for.
 	publishAsked map[string]time.Time
 	publishing   map[string]*inflight
-	inflight     sync.WaitGroup
+	publishers   sync.WaitGroup
 	// restarted is each running run whose agent this controller saw its guest's supervisor start
 	// again (#1391): the empty record of an attempt after a restart says nothing of whether the
 	// agent began the run, so it is never failed as one that did not start. In memory, as reads
@@ -215,7 +215,7 @@ func (c *Controller) Run(ctx context.Context) {
 	defer ticker.Stop()
 
 	// EVERY PUBLISH UNDER WAY ENDS WITH ctx, and is joined before Run returns.
-	defer c.inflight.Wait()
+	defer c.publishers.Wait()
 
 	for {
 		if err := c.Pass(ctx); err != nil && ctx.Err() == nil {
@@ -292,7 +292,7 @@ func (c *Controller) Pass(ctx context.Context) error {
 
 		for id := range c.publishing {
 			if !open[id] {
-				delete(c.publishing, id)
+				c.dropPublish(id)
 			}
 		}
 	}
@@ -750,9 +750,11 @@ func (c *Controller) readDue(id string, now time.Time) bool {
 // carrySuspensions carry them out, so an error or a failover between the two loses neither.
 //
 // A FINISHED RUN'S BRANCH IS PUBLISHED FIRST (#1321): pushed and its pull request opened by
-// billet, its workspace still running for it. A publish GitHub or the guest cannot answer
-// holds the run in ending, asked again each pass, until publishFor has passed since it began,
-// when it is recorded unread and the run ends.
+// billet, its workspace still running for it, apart from the passes. A publish GitHub or the
+// guest cannot answer holds the run in ending, begun again at most each publishEvery, until
+// publishFor has passed since it began, when it is recorded unread and the run ends. An answer
+// already in is recorded whatever became of the workspace since; one still under way when its
+// workspace stopped is ended, and the run recorded unread, since a push may have landed.
 func (c *Controller) ending(ctx context.Context, run schedule.Run) error {
 	s, err := c.alloc.Schedule(ctx, run.ScheduleID)
 	if err != nil {
@@ -774,36 +776,38 @@ func (c *Controller) ending(ctx context.Context, run schedule.Run) error {
 		pub    published
 	)
 
+	f, under := c.publishing[run.ID]
+	answered := under && f.answered()
+
 	switch {
+	case answered && f.pub.decided:
+		// AN ANSWER ALREADY IN IS RECORDED, its workspace stopped since or not: a pull request
+		// GitHub opened for billet is billet's. It is let go only once it is written.
+		branch, read, pub = f.branch, f.read, f.pub
+		pr = PullRequest{Pushed: pub.pushed, Number: pub.number, URL: pub.url}
 	case finished:
-		f, ok := c.publishing[run.ID]
-		if !ok {
+		past := !run.PublishSince.IsZero() && c.now().Sub(run.PublishSince) >= publishFor
+
+		switch {
+		case under && !answered:
+			return nil
+		case under:
+			branch, read = f.branch, f.read
+			c.dropPublish(run.ID)
+
+			if !past {
+				return nil
+			}
+		case !past:
 			return c.startPublish(ctx, run, s, ws)
 		}
 
-		select {
-		case <-f.done:
-		default:
-			return nil
-		}
-
-		delete(c.publishing, run.ID)
-		branch, read, pub = f.branch, f.read, f.pub
-
-		if !pub.decided {
-			if now := c.now(); run.PublishSince.IsZero() || now.Sub(run.PublishSince) < publishFor {
-				return nil
-			}
-
-			pub = published{decided: true, publish: schedule.PublishUnread}
-		}
-
-		pr = PullRequest{Pushed: pub.pushed, Number: pub.number, URL: pub.url}
+		pub = published{decided: true, publish: schedule.PublishUnread}
 	case running:
 		if branch, read = c.branches.Branch(ctx, ws); read && branch != "" {
 			pr = c.find(ctx, s, branch)
 		}
-	case run.Outcome == schedule.OutcomeFinished && !run.PublishSince.IsZero():
+	case run.Outcome == schedule.OutcomeFinished && (under || !run.PublishSince.IsZero()):
 		// A PUBLISH BEGUN AND NEVER ANSWERED, its workspace gone or stopped meanwhile: a push
 		// may have landed, so it is unread, never one billet did not try.
 		pub = published{decided: true, publish: schedule.PublishUnread}
@@ -839,21 +843,44 @@ func (c *Controller) ending(ctx context.Context, run schedule.Run) error {
 
 		return nil
 	})
+	if err == nil {
+		c.dropPublish(run.ID)
+	}
 
 	return err
 }
 
 // inflight is one run's publish carried out apart from the passes: done is closed once branch,
-// read and pub say what it came to.
+// read and pub say what it came to, and cancel ends it.
 type inflight struct {
 	done   chan struct{}
+	cancel context.CancelFunc
 	branch string
 	read   bool
 	pub    published
 }
 
+// answered says the publish has said what it came to.
+func (f *inflight) answered() bool {
+	select {
+	case <-f.done:
+		return true
+	default:
+		return false
+	}
+}
+
+// dropPublish lets a run's publish go, ending it if it is still under way.
+func (c *Controller) dropPublish(id string) {
+	if f, ok := c.publishing[id]; ok {
+		f.cancel()
+		delete(c.publishing, id)
+	}
+}
+
 // startPublish begins a finished run's publish apart from the pass, at most each publishEvery
-// while it is held, and records when the first began, which bounds how long it is held.
+// while it is held, each attempt within publishAttempt. When the first began is recorded before
+// it begins, since that bounds how long the run is held and says a push may have landed.
 func (c *Controller) startPublish(ctx context.Context, run schedule.Run, s schedule.Schedule,
 	ws workspace.Workspace,
 ) error {
@@ -862,35 +889,37 @@ func (c *Controller) startPublish(ctx context.Context, run schedule.Run, s sched
 		return nil
 	}
 
+	if run.PublishSince.IsZero() {
+		if _, err := c.alloc.MoveRun(ctx, run.ID, run.Epoch, func(r *schedule.Run) error {
+			r.PublishSince = now
+
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
+
 	c.publishAsked[run.ID] = now
 
-	f := &inflight{done: make(chan struct{})}
+	attempt, cancel := context.WithTimeout(ctx, publishAttempt)
+	f := &inflight{done: make(chan struct{}), cancel: cancel}
 	c.publishing[run.ID] = f
-	c.inflight.Add(1)
+	c.publishers.Add(1)
 
 	go func() {
-		defer c.inflight.Done()
+		defer c.publishers.Done()
 		defer close(f.done)
+		defer cancel()
 
-		f.branch, f.read = c.branches.Branch(ctx, ws)
+		f.branch, f.read = c.branches.Branch(attempt, ws)
 		f.pub = undecided
 
 		if f.read {
-			f.pub = c.publish(ctx, run, s, ws, f.branch)
+			f.pub = c.publish(attempt, run, s, ws, f.branch)
 		}
 	}()
 
-	if !run.PublishSince.IsZero() {
-		return nil
-	}
-
-	_, err := c.alloc.MoveRun(ctx, run.ID, run.Epoch, func(r *schedule.Run) error {
-		r.PublishSince = now
-
-		return nil
-	})
-
-	return err
+	return nil
 }
 
 // carryRemovals asks the guarded removal of every run's workspace whose removal is due, and

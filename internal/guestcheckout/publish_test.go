@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -272,6 +273,94 @@ func TestARemoteBranchIsNeverOverwritten(t *testing.T) {
 	}
 }
 
+// A PUSH NEVER ASKS A PROGRAM THE REPOSITORY NAMES FOR A PASSWORD: with no credential from its
+// helper, a core.askPass of the repository's that would hand git one is never run, and the push
+// is refused as auth.
+func TestAPushAsksNoProgramOfTheRepositorys(t *testing.T) {
+	t.Parallel()
+
+	s, checkout := newPushServer(t)
+
+	dir := t.TempDir()
+	token := filepath.Join(dir, "token")
+	ran := filepath.Join(dir, "ran")
+
+	if err := os.WriteFile(token, []byte(pushToken), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	askpass := filepath.Join(dir, "askpass")
+	if err := forkSafeWriteFile(askpass, []byte("#!/bin/sh\n: > "+ran+"\ncase \"$1\" in Username*) echo x-access-token ;; "+
+		"*) cat "+token+" ;; esac\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	pushGit(t, checkout, "config", "core.askPass", askpass)
+
+	if got := s.git(t, checkout, `!f() { :; }; f`).Push(t.Context(), "billet/fix", "acme/api"); got !=
+		refusedPublish(PublishAuth) {
+		t.Errorf("Push with no credential from its helper = %+v, want auth", got)
+	}
+
+	if got := s.remoteHead(t, "billet/fix"); got != "" {
+		t.Errorf("the remote holds billet/fix at %s", got)
+	}
+
+	if _, err := os.Stat(ran); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the repository's askpass was run (%v)", err)
+	}
+}
+
+// THE PUSH NAMES THE COMMIT IT READ, NO TAG AND NO PASSWORD PROGRAM, as git is run: the
+// arguments billet's git was given, read from a wrapper that records them.
+func TestThePushNamesTheCommitItRead(t *testing.T) {
+	t.Parallel()
+
+	s, checkout := newPushServer(t)
+
+	gitPath, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dir := t.TempDir()
+	log := filepath.Join(dir, "calls")
+	wrapper := filepath.Join(dir, "git")
+
+	if err := forkSafeWriteFile(wrapper, []byte("#!/bin/sh\necho @@call@@ >> "+log+"\nfor a in \"$@\"; do printf '%s\\n' "+
+		"\"$a\" >> "+log+"; done\nexec "+gitPath+" \"$@\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	g := s.git(t, checkout, tokenHelperFor(t))
+	g.Binary = wrapper
+	want := pushGit(t, checkout, "rev-parse", "HEAD")
+
+	if got := g.Push(t.Context(), "billet/fix", "acme/api"); got != (Publish{State: PublishPushed, Head: want}) {
+		t.Fatalf("Push = %+v, want pushed at %s", got, want)
+	}
+
+	raw, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var push []string
+
+	for _, call := range strings.Split(string(raw), "@@call@@\n") {
+		args := strings.Split(strings.TrimSuffix(call, "\n"), "\n")
+		if slices.Contains(args, "push") {
+			push = args
+		}
+	}
+
+	if len(push) == 0 || push[len(push)-1] != want+":refs/heads/billet/fix" ||
+		!slices.Contains(push, "--no-follow-tags") || !slices.Contains(push, "push.followTags=false") ||
+		!slices.Contains(push, "core.askPass=") || slices.Contains(push, "--force") {
+		t.Errorf("git was asked to push with %q", push)
+	}
+}
+
 // A PUSH CARRIES THE ONE REF AND NO TAG, whatever the repository's own push.followTags says: an
 // annotated tag on the commit pushed stays the checkout's.
 func TestAPushCarriesNoTag(t *testing.T) {
@@ -472,7 +561,8 @@ func TestTheServiceAnswersAPublishRequest(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		if len(f.given) != 1 || f.given[0] > tc.want || f.given[0] < tc.want-5*time.Second {
+		if len(f.given) != 1 || f.given[0] <= 0 || f.given[0] > tc.want ||
+			f.given[0] < tc.want-min(5*time.Second, tc.want/2) {
 			t.Errorf("%q under a git bound of %s was given %v, want about %s", tc.line, tc.bound, f.given, tc.want)
 		}
 	}
