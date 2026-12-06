@@ -84,7 +84,14 @@ var (
 	// host in common (#1031): their state, which no change to the request mends.
 	ErrAllowedHostsConflict = errors.New("api: the application's and the context's allowed hosts name no host " +
 		"in common")
+	// ErrAllowedHostsUnreadable is a session or a context that would be held to a list of
+	// allowed hosts the ledger holds and billet did not write (#1031): what it would admit
+	// cannot be told, and no retry mends it.
+	ErrAllowedHostsUnreadable = errors.New("api: a list of allowed hosts is not one billet wrote")
 )
+
+// CodeAllowedHostsUnreadable is a refusal for ErrAllowedHostsUnreadable, answered 503.
+const CodeAllowedHostsUnreadable = "allowed_hosts_unreadable"
 
 // CodeAllowedHostsConflict is a session refused for ErrAllowedHostsConflict, answered 409.
 const CodeAllowedHostsConflict = "allowed_hosts_conflict"
@@ -221,6 +228,10 @@ var (
 		"the browser session could not be read just now; try again"}
 	refuseNoBrowserRoom = &Refusal{http.StatusServiceUnavailable, CodeUnavailable,
 		"no browser session can be started now: no host has room, or no browser golden is published; try again"}
+	refuseAllowedHostsUnreadable = &Refusal{http.StatusServiceUnavailable, CodeAllowedHostsUnreadable,
+		"a list of allowed hosts it would be held to is not one billet wrote, so what it admits cannot be told: an " +
+			"application's is mended by its operator setting it again, a context's only by deleting the context; " +
+			"asking again will not change that until then"}
 	refuseAllowedHostsNotEnforced = &Refusal{http.StatusNotImplemented, CodeNotOffered,
 		"a session with a list of allowed hosts is not offered yet: no host enforces one; asking again will not " +
 			"change that until one does"}
@@ -473,6 +484,8 @@ func browserRefusal(err error) *Refusal {
 		return refuseNoBrowserRoom
 	case errors.Is(err, ErrAllowedHostsNotEnforced):
 		return refuseAllowedHostsNotEnforced
+	case errors.Is(err, ErrAllowedHostsUnreadable):
+		return refuseAllowedHostsUnreadable
 	case errors.Is(err, ErrNoApplication):
 		return refuseApplicationGone
 	default:

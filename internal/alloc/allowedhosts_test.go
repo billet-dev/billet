@@ -193,8 +193,9 @@ func TestASessionsListNeverWidensItsApplications(t *testing.T) {
 }
 
 // A DEPLOYMENT THAT REQUIRES A LIST REFUSES A SESSION WITH NONE (server.browsers.require_allowed_hosts,
-// #1031): its application, its context and its request name none between them; a session with
-// a list is refused only because no node enforces one, never by the requirement.
+// #1031): its application, its context and its request name none between them. While no node
+// enforces a list, naming one would only be refused too, so the requirement's refusal is that
+// one, never the request's fault; a session with a list is refused as not enforced.
 func TestARequiredListRefusesASessionWithNone(t *testing.T) {
 	a, epoch := newBrowserAllocator(t, nil)
 	WithAllowedHostsRequired(true)(a)
@@ -203,8 +204,10 @@ func TestARequiredListRefusesASessionWithNone(t *testing.T) {
 	app := newApp(t, a)
 
 	_, _, err := a.CreateBrowserSession(t.Context(), aSessionRequest(app, g))
-	if !errors.Is(err, ErrAllowedHosts) || !strings.Contains(err.Error(), "requires a list") {
-		t.Fatalf("a session with no list under the requirement answered %v, want ErrAllowedHosts", err)
+	if !errors.Is(err, ErrAllowedHostsNotEnforced) || errors.Is(err, ErrAllowedHosts) ||
+		!strings.Contains(err.Error(), "requires a list") {
+		t.Fatalf("a session with no list under the requirement answered %v, want ErrAllowedHostsNotEnforced "+
+			"naming the requirement", err)
 	}
 
 	listed := aSessionRequest(app, g)
@@ -279,6 +282,49 @@ func TestAContextsListStaysWithinItsApplicationsAndHoldsItsSessions(t *testing.T
 	if _, _, err := a.CreateBrowserSession(ctx, hostsSessionRequest(app, c)); !errors.Is(err,
 		ErrAllowedHostsNotEnforced) {
 		t.Errorf("a session of a context with a list answered %v, want ErrAllowedHostsNotEnforced", err)
+	}
+}
+
+// A LISTED SESSION OF A CONTEXT WHOSE WRITER IS HELD IS TOLD ITS LIST IS NOT ENFORCED (#1031),
+// never told the context is locked: the list is judged before the context's writer, and no wait
+// for the writer changes it.
+func TestAListedSessionIsJudgedBeforeItsContextsWriter(t *testing.T) {
+	a, epoch := newContextAllocator(t, nil)
+	g := publishedBrowserGolden(t, a, epoch)
+	ctx := t.Context()
+	app := newApp(t, a)
+
+	c, err := a.CreateBrowserContext(ctx, BrowserContextRequest{ApplicationID: app.ID, ExternalID: "held",
+		Chosen: chosenIdentity})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	writer := hostsSessionRequest(app, c)
+	writer.GoldenID, writer.Persist, writer.SaveTimeout = g.ID, true, time.Minute
+
+	if _, _, err := a.CreateBrowserSession(ctx, writer); err != nil {
+		t.Fatalf("the context's writer answered %v", err)
+	}
+
+	again := writer
+	if _, _, err := a.CreateBrowserSession(ctx, again); !errors.Is(err, ErrContextLocked) {
+		t.Fatalf("a second persisting session answered %v; the writer does not hold here", err)
+	}
+
+	again.AllowedHosts = []string{"www.amazon.com"}
+
+	if _, _, err := a.CreateBrowserSession(ctx, again); !errors.Is(err, ErrAllowedHostsNotEnforced) ||
+		errors.Is(err, ErrContextLocked) {
+		t.Errorf("a listed session under a held writer answered %v, want ErrAllowedHostsNotEnforced", err)
+	}
+
+	if err := a.JudgeSessionAllowedHosts(ctx, again); !errors.Is(err, ErrAllowedHostsNotEnforced) {
+		t.Errorf("the read's judgement answered %v, want ErrAllowedHostsNotEnforced", err)
+	}
+
+	if err := a.JudgeSessionAllowedHosts(ctx, writer); err != nil {
+		t.Errorf("the read's judgement of a session with no list answered %v", err)
 	}
 }
 

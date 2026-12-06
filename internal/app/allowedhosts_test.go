@@ -49,7 +49,8 @@ func TestARequiredListReachesTheAllocator(t *testing.T) {
 			GoldenID: "0123456789abcdef0123456789abcdef", Asked: `{"locale":"en-US"}`, Learn: true,
 			IdleTimeout: 5 * time.Minute, Lifetime: time.Hour, StartWithin: 2 * time.Minute})
 
-		refusedForAList := errors.Is(err, alloc.ErrAllowedHosts) && strings.Contains(err.Error(), "requires a list")
+		refusedForAList := errors.Is(err, alloc.ErrAllowedHostsNotEnforced) &&
+			strings.Contains(err.Error(), "requires a list")
 
 		switch {
 		case required && !refusedForAList:

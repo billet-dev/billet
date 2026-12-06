@@ -9,6 +9,7 @@ import (
 
 	"github.com/junioryono/billet/internal/alloc"
 	"github.com/junioryono/billet/internal/api"
+	"github.com/junioryono/billet/internal/application"
 	"github.com/junioryono/billet/internal/browser"
 	"github.com/junioryono/billet/internal/browserctl"
 	"github.com/junioryono/billet/internal/guestbrowser"
@@ -106,6 +107,8 @@ func contextRefusal(err error) error {
 		return &api.BrowserRefusal{Reason: contextRefusalWords(err)}
 	case errors.Is(err, alloc.ErrAllowedHosts):
 		return &api.BrowserRefusal{Reason: allowedHostsWords(err)}
+	case errors.Is(err, application.ErrStoredAllowedHosts):
+		return fmt.Errorf("%w: %w", api.ErrAllowedHostsUnreadable, err)
 	}
 
 	// A QUOTA'S REFUSAL is answered as it is, naming its quota.

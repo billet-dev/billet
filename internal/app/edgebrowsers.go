@@ -14,6 +14,7 @@ import (
 
 	"github.com/junioryono/billet/internal/alloc"
 	"github.com/junioryono/billet/internal/api"
+	"github.com/junioryono/billet/internal/application"
 	"github.com/junioryono/billet/internal/browser"
 	"github.com/junioryono/billet/internal/browserctl"
 	"github.com/junioryono/billet/internal/config"
@@ -101,13 +102,13 @@ func startRefusal(err error) error {
 		return api.ErrAllowedHostsNotEnforced
 	case errors.Is(err, alloc.ErrAllowedHostsConflict):
 		return api.ErrAllowedHostsConflict
+	case errors.Is(err, application.ErrStoredAllowedHosts):
+		return fmt.Errorf("%w: %w", api.ErrAllowedHostsUnreadable, err)
 	case errors.Is(err, alloc.ErrAllowedHosts):
 		return &api.BrowserRefusal{Reason: allowedHostsWords(err)}
 	}
 
-	// A QUOTA'S REFUSAL is answered as it is, naming its quota; and a list the ledger holds that
-	// billet did not write (alloc.ErrAllowedHostsUnreadable) is its could-not-tell, never the
-	// request's fault.
+	// A QUOTA'S REFUSAL is answered as it is, naming its quota.
 	return err
 }
 

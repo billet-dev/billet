@@ -186,8 +186,10 @@ func TestAllowedHostsGoThroughTheEdge(t *testing.T) {
 
 	before := sessionsOf()
 
-	if code, body := call(http.MethodPost, "/api/v1/browser/sessions", `{}`); code != http.StatusServiceUnavailable {
-		t.Fatalf("a session under an unreadable list answered %d %s, want 503", code, body)
+	if code, body := call(http.MethodPost, "/api/v1/browser/sessions", `{}`); code != http.StatusServiceUnavailable ||
+		!strings.Contains(string(body), api.CodeAllowedHostsUnreadable) {
+		t.Fatalf("a session under an unreadable list answered %d %s, want 503 %s", code, body,
+			api.CodeAllowedHostsUnreadable)
 	}
 
 	if n := sessionsOf(); n != before {

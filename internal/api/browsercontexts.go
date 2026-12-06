@@ -341,6 +341,8 @@ func contextRefusal(err error) *Refusal {
 		return refuseContextLocked
 	case errors.Is(err, ErrNoApplication):
 		return refuseApplicationGone
+	case errors.Is(err, ErrAllowedHostsUnreadable):
+		return refuseAllowedHostsUnreadable
 	default:
 		return refuseContextUnread
 	}

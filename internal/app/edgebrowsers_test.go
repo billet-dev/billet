@@ -119,8 +119,9 @@ func TestAStartsRefusalIsTheAPIsWord(t *testing.T) {
 
 	unreadable := fmt.Errorf("%w: application a1's list", alloc.ErrAllowedHostsUnreadable)
 	for name, err := range map[string]error{"a start": startRefusal(unreadable), "a context": contextRefusal(unreadable)} {
-		if errors.As(err, &r) || !errors.Is(err, application.ErrStoredAllowedHosts) {
-			t.Errorf("%s under an unreadable list = %v, want the ledger's could-not-tell", name, err)
+		if errors.As(err, &r) || !errors.Is(err, api.ErrAllowedHostsUnreadable) {
+			t.Errorf("%s under an unreadable list = %v, want ErrAllowedHostsUnreadable, never the request's fault",
+				name, err)
 		}
 	}
 }

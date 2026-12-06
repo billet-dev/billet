@@ -219,6 +219,13 @@ func (r *Requests) Start(ctx context.Context, req StartRequest) (browser.Session
 		return browser.Session{}, err
 	}
 
+	// THE LIST IT WOULD RUN UNDER IS ITS ANSWER BEFORE A GOLDEN'S (#1031): no golden to come
+	// changes a list no node enforces, so a session it decides is never told to try again first.
+	if err := r.alloc.JudgeSessionAllowedHosts(ctx, alloc.BrowserSessionRequest{ApplicationID: req.ApplicationID,
+		AllowedHosts: req.AllowedHosts}); err != nil {
+		return browser.Session{}, err
+	}
+
 	goldens, err := r.browserGoldens(ctx)
 	if err != nil {
 		return browser.Session{}, err

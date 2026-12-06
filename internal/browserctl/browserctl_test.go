@@ -1398,6 +1398,23 @@ func TestAStartsListReachesTheLedger(t *testing.T) {
 		t.Errorf("a refused start was recorded: %d sessions, %v", len(got), err)
 	}
 
+	// THE LIST IS JUDGED BEFORE THE CONTEXT'S WRITER: a persisting start asking for a list while
+	// another holds the context is told its list is not enforced, never to wait for the writer.
+	if _, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID, ContextID: h.context.ID,
+		Persist: true}); err != nil {
+		t.Fatalf("the context's writer: %v", err)
+	}
+
+	if _, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID, ContextID: h.context.ID,
+		Persist: true}); !errors.Is(err, alloc.ErrContextLocked) {
+		t.Fatalf("a second persisting start = %v; the writer does not hold here", err)
+	}
+
+	if _, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID, ContextID: h.context.ID,
+		Persist: true, AllowedHosts: []string{"www.amazon.com"}}); !errors.Is(err, alloc.ErrAllowedHostsNotEnforced) {
+		t.Errorf("a listed persisting start under a held writer = %v, want ErrAllowedHostsNotEnforced", err)
+	}
+
 	// THE GRAMMAR IS JUDGED BEFORE A CONTEXT IS READ: a wildcard naming a context that does not
 	// exist is refused for its list, never answered as a missing context.
 	if _, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID,
