@@ -476,7 +476,7 @@ func (c *Controller) start(ctx context.Context, run schedule.Run) error {
 		}
 
 		outcome := schedule.OutcomeRefused
-		if refusal == schedule.ReasonNoGolden {
+		if refusal == schedule.ReasonNoGolden || refusal == schedule.ReasonGoldenTooOld {
 			outcome = schedule.OutcomeFailed
 		}
 
@@ -550,6 +550,8 @@ func proofRefusal(err error) schedule.Reason {
 		return schedule.ReasonNoWriteAccess
 	case errors.Is(err, workspacectl.ErrNoGolden):
 		return schedule.ReasonNoGolden
+	case errors.Is(err, workspacectl.ErrGoldenTooOld):
+		return schedule.ReasonGoldenTooOld
 	case errors.Is(err, workspacectl.ErrGoldenNetworkWider):
 		return schedule.ReasonGoldenNetwork
 	}

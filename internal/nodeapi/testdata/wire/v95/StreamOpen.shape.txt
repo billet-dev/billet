@@ -16,9 +16,3 @@ StreamOpen.branch tag omitempty
 StreamOpen.branch string
 StreamOpen.push tag omitempty
 StreamOpen.push bool
-StreamOpen.task tag omitempty
-StreamOpen.task pointer
-StreamOpen.task.prompt string
-StreamOpen.task.mode string
-StreamOpen.task.interrupt tag omitempty
-StreamOpen.task.interrupt bool

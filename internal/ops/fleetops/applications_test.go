@@ -566,7 +566,7 @@ func TestAnOperatorNamesTheHostsAnApplicationsSessionsMayReach(t *testing.T) {
 
 	out, _ := apps(t, cfg, "", "allowed-hosts", "backend", "--host", "WWW.amazon.com", "--host",
 		"m.media-amazon.com")
-	if !strings.Contains(out, "m.media-amazon.com www.amazon.com") || !strings.Contains(out, "No node enforces") {
+	if !strings.Contains(out, "m.media-amazon.com www.amazon.com") || !strings.Contains(out, "only on a node that enforces its list") {
 		t.Errorf("allowed-hosts printed %q", out)
 	}
 
@@ -613,7 +613,7 @@ func TestAnOperatorNamesTheHostsAnApplicationsSessionsMayReach(t *testing.T) {
 	}
 
 	out, _ = apps(t, cfg, "", "allowed-hosts", "backend", "--none")
-	if !strings.Contains(out, "every public destination") || strings.Contains(out, "No node enforces") {
+	if !strings.Contains(out, "every public destination") || strings.Contains(out, "only on a node that enforces its list") {
 		t.Errorf("--none printed %q", out)
 	}
 

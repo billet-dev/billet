@@ -188,7 +188,7 @@ const (
 	MinVersion = 12
 
 	// Version is the newest wire this build speaks, and the one it prefers.
-	Version = 95
+	Version = 97
 
 	// VersionNodeRelease is the version from which a registration names the
 	// node's release.
@@ -1269,13 +1269,30 @@ const (
 	// move.
 	VersionScheduledRuns = 94
 
+	// VersionBrowserHosts is the version from which a node enforces a browser session's list of
+	// allowed hosts (#1031): a start whose network names Hosts, not Public, runs reaching only
+	// those exact hosts, its own resolver answering only them and the names their answers pass
+	// through, its own chain refusing what a workspace's does and admitting TCP alone, and its
+	// browser's managed policy blocking every other URL, QUIC and WebRTC's non-proxied UDP. A session with a list is placed only on a host at it, and its start is never
+	// sent below it: a node below it decodes the start leniently and would not read Hosts, though
+	// it refuses a browser network that is not every public destination. MinVersion does not move.
+	VersionBrowserHosts = 95
+
+	// VersionGoldenRevision is the version from which a node says the barrier revision a
+	// golden's forks prove (WorkspaceResult.GoldenRevision, #1321): a capture's, as the
+	// builder's guest said it at its hold, and a launch refused for a golden too old, as its
+	// fork proved it. The plane records it on the golden, so a schedule says its golden is too
+	// old for a scheduled run, and refuses the run, before a compute is started. Only a node at
+	// it is read: an older one never says it. MinVersion does not move.
+	VersionGoldenRevision = 96
+
 	// VersionAgentTask is the version from which a node takes its owner's task for a running
 	// workspace's agent (#1623): StreamWorkspaceAgentTask, whose open carries the task
 	// (StreamOpen.Task), and which the node asks of the guest's checkout service as one request,
 	// a short line and the prompt after it, so a guest that predates it answers that it does not
 	// know the request. The plane opens the stream only on a node at it, and words an older one
 	// as a node to upgrade. MinVersion does not move.
-	VersionAgentTask = 95
+	VersionAgentTask = 97
 )
 
 // UpgradeClaimEvery is how often a node reports its host's upgrade claim: often

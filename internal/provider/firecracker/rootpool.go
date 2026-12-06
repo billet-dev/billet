@@ -34,6 +34,56 @@ type poolStops struct {
 	last map[string]time.Time
 }
 
+// listed is what a List beside the owed-end poll answered.
+type listed struct {
+	instances []*Instance
+	err       error
+}
+
+// listBeside runs list beside the owed-end poll (#1489): List waits on the host's lifecycle lock, and an
+// end owed meanwhile is named at the next poll, never after it. ONE AT A TIME, THE PROVIDER'S, as the
+// pool's read is: a List still going when this returns is taken up by the next call, never begun again
+// beside it, where it would queue ahead of the stop its notice asks for.
+func (p *Provider) listBeside(ctx context.Context, list func(context.Context) ([]*Instance, error),
+	endings func() []string,
+) ([]*Instance, *provider.InterruptionNotice, error) {
+	p.poolMu.Lock()
+	answer := p.listing
+	if answer == nil {
+		answer = make(chan listed, 1)
+		p.listing = answer
+
+		go func() {
+			instances, err := list(ctx)
+			answer <- listed{instances, err}
+		}()
+	}
+	p.poolMu.Unlock()
+
+	for {
+		timer := time.NewTimer(poolFullPoll)
+
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+
+			return nil, nil, ctx.Err()
+		case l := <-answer:
+			timer.Stop()
+
+			p.poolMu.Lock()
+			p.listing = nil
+			p.poolMu.Unlock()
+
+			return l.instances, nil, l.err
+		case <-timer.C:
+			if notice := p.owedEnd(ctx, endings); notice != nil {
+				return nil, notice, nil
+			}
+		}
+	}
+}
+
 // NextInterruption names each guest the node must stop for a cause of this host's: one whose
 // root disk the disk marks as having lost writes to a full pool, with lease.RootPoolFullReason
 // (ADR-033), and one whose network allowlist's rules had gone and could not be put back, with
@@ -102,9 +152,9 @@ func (p *Provider) NextInterruption(ctx context.Context) (*provider.Interruption
 		}
 
 		if len(lost) > 0 {
-			instances, err := list(ctx)
-			if err != nil {
-				return nil, err
+			instances, notice, err := p.listBeside(ctx, list, endings)
+			if notice != nil || err != nil {
+				return notice, err
 			}
 
 			if notice := p.poolStops.next(instances, lost, nil, time.Now()); notice != nil {

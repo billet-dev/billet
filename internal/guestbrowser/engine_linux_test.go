@@ -106,7 +106,7 @@ func TestAStartWithoutTheBarriersProofRunsNothing(t *testing.T) {
 	e, marker, ran := testEngine(t)
 	pack := &countingPack{}
 
-	if _, err := e.Start(t.Context(), validIdentity(), false, pack); !errors.Is(err, ErrNotUnique) {
+	if _, err := e.Start(t.Context(), validIdentity(), false, nil, pack); !errors.Is(err, ErrNotUnique) {
 		t.Fatalf("Start = %v, want ErrNotUnique", err)
 	}
 
@@ -125,7 +125,7 @@ func TestAStartWithoutTheBarriersProofRunsNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := e.Start(t.Context(), validIdentity(), false, pack); !errors.Is(err, ErrIdentityMismatch) {
+	if _, err := e.Start(t.Context(), validIdentity(), false, nil, pack); !errors.Is(err, ErrIdentityMismatch) {
 		t.Errorf("with the proof, Start = %v, want the fonts' mismatch", err)
 	}
 
@@ -163,7 +163,7 @@ func TestTheEngineRefusesAHookThatUndoesTheSandbox(t *testing.T) {
 	hook := &recordingHook{add: Addition{Args: []string{"--no-sandbox"}}}
 	e.cfg.Hook = hook
 
-	if _, err := e.Start(t.Context(), id, false, nil); !errors.Is(err, ErrStartFailed) {
+	if _, err := e.Start(t.Context(), id, false, nil, nil); !errors.Is(err, ErrStartFailed) {
 		t.Errorf("Start = %v, want ErrStartFailed", err)
 	}
 
@@ -1507,7 +1507,7 @@ func TestAStartWithoutTheHardeningsProofRunsNoChrome(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := e.Start(t.Context(), validIdentity(), false, nil); !errors.Is(err, ErrChromeAbsent) {
+	if _, err := e.Start(t.Context(), validIdentity(), false, nil, nil); !errors.Is(err, ErrChromeAbsent) {
 		t.Errorf("Start without the hardening's proof = %v, want ErrChromeAbsent", err)
 	}
 
@@ -1527,7 +1527,7 @@ func TestAProofOfAnotherChromeAdmitsNone(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := e.Start(t.Context(), validIdentity(), false, nil); !errors.Is(err, ErrChromeAbsent) {
+	if _, err := e.Start(t.Context(), validIdentity(), false, nil, nil); !errors.Is(err, ErrChromeAbsent) {
 		t.Errorf("Start with a proof of another Chrome = %v, want ErrChromeAbsent", err)
 	}
 
@@ -1588,7 +1588,7 @@ func TestAProofIsJudgedThreeWays(t *testing.T) {
 
 			tc.plant(t, e, e.cfg.Chrome)
 
-			if _, err := e.Start(t.Context(), validIdentity(), false, nil); !errors.Is(err, tc.want) {
+			if _, err := e.Start(t.Context(), validIdentity(), false, nil, nil); !errors.Is(err, tc.want) {
 				t.Errorf("Start with a proof %s = %v, want %v", tc.name, err, tc.want)
 			}
 
@@ -1607,7 +1607,7 @@ func TestABarrierProofThatCouldNotBeReadIsCouldNotTell(t *testing.T) {
 	// marker alone, so the hardening's proof, which stays valid, cannot answer for it.
 	e.marker = filepath.Join(t.TempDir(), strings.Repeat("d", 300), "unique")
 
-	if _, err := e.Start(t.Context(), validIdentity(), false, nil); !errors.Is(err, ErrInternal) {
+	if _, err := e.Start(t.Context(), validIdentity(), false, nil, nil); !errors.Is(err, ErrInternal) {
 		t.Errorf("Start with the proofs' directory unreadable = %v, want ErrInternal", err)
 	}
 

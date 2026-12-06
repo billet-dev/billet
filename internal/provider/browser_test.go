@@ -37,7 +37,20 @@ func TestABrowserSessionsEgressIsAFullWorkspacesAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for name, p := range map[string]*egress.Policy{"public": egress.Public(), "public with a deny list": denied} {
+	hosts, err := egress.CompileHosts([]string{"example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	hostsDenied, err := hosts.WithDeny([]netip.Prefix{netip.MustParsePrefix("198.51.100.0/24")})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for name, p := range map[string]*egress.Policy{
+		"public": egress.Public(), "public with a deny list": denied, "its list of allowed hosts": hosts,
+		"its list of allowed hosts with a deny list": hostsDenied,
+	} {
 		if err := CheckBrowser(spec(p)); err != nil {
 			t.Errorf("%s: CheckBrowser = %v, want it a session's", name, err)
 		}
@@ -46,7 +59,7 @@ func TestABrowserSessionsEgressIsAFullWorkspacesAlone(t *testing.T) {
 	for name, p := range map[string]*egress.Policy{
 		"no policy": nil, "open": egress.Observe(), "a list": list, "a storage network": storage,
 	} {
-		if err := CheckBrowser(spec(p)); err == nil || !strings.Contains(err.Error(), "not every public destination") {
+		if err := CheckBrowser(spec(p)); err == nil || !strings.Contains(err.Error(), "neither every public destination nor its own list") {
 			t.Errorf("%s: CheckBrowser = %v, want it refused for its egress", name, err)
 		}
 	}

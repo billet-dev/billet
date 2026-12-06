@@ -212,6 +212,9 @@
         ],
         "deny": [
           "Command.workspace.network.deny[0]"
+        ],
+        "hosts": [
+          "Command.workspace.network.hosts[0]"
         ]
       },
       "deliveries": [
@@ -573,6 +576,9 @@
         ],
         "deny": [
           "Command.workspace.network.deny[0]"
+        ],
+        "hosts": [
+          "Command.workspace.network.hosts[0]"
         ]
       },
       "deliveries": [
@@ -933,6 +939,9 @@
         ],
         "deny": [
           "Command.workspace.network.deny[0]"
+        ],
+        "hosts": [
+          "Command.workspace.network.hosts[0]"
         ]
       },
       "deliveries": [
@@ -1293,6 +1302,9 @@
         ],
         "deny": [
           "Command.workspace.network.deny[0]"
+        ],
+        "hosts": [
+          "Command.workspace.network.hosts[0]"
         ]
       },
       "deliveries": [
@@ -1653,6 +1665,9 @@
         ],
         "deny": [
           "Command.workspace.network.deny[0]"
+        ],
+        "hosts": [
+          "Command.workspace.network.hosts[0]"
         ]
       },
       "deliveries": [
@@ -2013,6 +2028,9 @@
         ],
         "deny": [
           "Command.workspace.network.deny[0]"
+        ],
+        "hosts": [
+          "Command.workspace.network.hosts[0]"
         ]
       },
       "deliveries": [
@@ -2374,6 +2392,9 @@
         ],
         "deny": [
           "Command.workspace.network.deny[0]"
+        ],
+        "hosts": [
+          "Command.workspace.network.hosts[0]"
         ]
       },
       "deliveries": [
@@ -2734,6 +2755,9 @@
         ],
         "deny": [
           "Command.workspace.network.deny[0]"
+        ],
+        "hosts": [
+          "Command.workspace.network.hosts[0]"
         ]
       },
       "deliveries": [
@@ -3094,6 +3118,9 @@
         ],
         "deny": [
           "Command.workspace.network.deny[0]"
+        ],
+        "hosts": [
+          "Command.workspace.network.hosts[0]"
         ]
       },
       "deliveries": [
@@ -3454,6 +3481,9 @@
         ],
         "deny": [
           "Command.workspace.network.deny[0]"
+        ],
+        "hosts": [
+          "Command.workspace.network.hosts[0]"
         ]
       },
       "deliveries": [
@@ -3814,6 +3844,9 @@
         ],
         "deny": [
           "Command.workspace.network.deny[0]"
+        ],
+        "hosts": [
+          "Command.workspace.network.hosts[0]"
         ]
       },
       "deliveries": [
@@ -4174,6 +4207,9 @@
         ],
         "deny": [
           "Command.workspace.network.deny[0]"
+        ],
+        "hosts": [
+          "Command.workspace.network.hosts[0]"
         ]
       },
       "deliveries": [
@@ -4535,6 +4571,9 @@
         ],
         "deny": [
           "Command.workspace.network.deny[0]"
+        ],
+        "hosts": [
+          "Command.workspace.network.hosts[0]"
         ]
       },
       "deliveries": [
@@ -4896,6 +4935,9 @@
         ],
         "deny": [
           "Command.workspace.network.deny[0]"
+        ],
+        "hosts": [
+          "Command.workspace.network.hosts[0]"
         ]
       },
       "deliveries": [
@@ -5257,6 +5299,9 @@
         ],
         "deny": [
           "Command.workspace.network.deny[0]"
+        ],
+        "hosts": [
+          "Command.workspace.network.hosts[0]"
         ]
       },
       "deliveries": [
@@ -5617,6 +5662,9 @@
         ],
         "deny": [
           "Command.workspace.network.deny[0]"
+        ],
+        "hosts": [
+          "Command.workspace.network.hosts[0]"
         ]
       },
       "deliveries": [
@@ -5978,6 +6026,9 @@
         ],
         "deny": [
           "Command.workspace.network.deny[0]"
+        ],
+        "hosts": [
+          "Command.workspace.network.hosts[0]"
         ]
       },
       "deliveries": [
@@ -6338,6 +6389,9 @@
         ],
         "deny": [
           "Command.workspace.network.deny[0]"
+        ],
+        "hosts": [
+          "Command.workspace.network.hosts[0]"
         ]
       },
       "deliveries": [
@@ -6699,6 +6753,9 @@
         ],
         "deny": [
           "Command.workspace.network.deny[0]"
+        ],
+        "hosts": [
+          "Command.workspace.network.hosts[0]"
         ]
       },
       "deliveries": [
@@ -7060,6 +7117,9 @@
         ],
         "deny": [
           "Command.workspace.network.deny[0]"
+        ],
+        "hosts": [
+          "Command.workspace.network.hosts[0]"
         ]
       },
       "deliveries": [
@@ -7421,6 +7481,9 @@
         ],
         "deny": [
           "Command.workspace.network.deny[0]"
+        ],
+        "hosts": [
+          "Command.workspace.network.hosts[0]"
         ]
       },
       "deliveries": [
@@ -7783,6 +7846,9 @@
         "public": true,
         "deny": [
           "Command.workspace.network.deny[0]"
+        ],
+        "hosts": [
+          "Command.workspace.network.hosts[0]"
         ]
       },
       "deliveries": [

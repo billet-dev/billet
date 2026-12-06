@@ -173,7 +173,7 @@ const listGoldens = `-- name: ListGoldens :many
 SELECT id, scope, image, vcpu, memory, provider, builder_compute, node, store_id, snapshot,
        deployment, disk, fingerprint, record_digest, state_digest, memory_digest, state, shared,
        requested_by, created_at, published_at, retired_at, removed_at, detail, repository_id, kind,
-       network, application, application_commit, application_digest, components
+       network, application, application_commit, application_digest, components, barrier_revision
   FROM goldens
  WHERE (CAST($1 AS BIGINT) = 1 OR state NOT IN ('removed', 'failed'))
  ORDER BY created_at DESC, id
@@ -226,6 +226,7 @@ func (q *Queries) ListGoldens(ctx context.Context, arg ListGoldensParams) ([]Gol
 			&i.ApplicationCommit,
 			&i.ApplicationDigest,
 			&i.Components,
+			&i.BarrierRevision,
 		); err != nil {
 			return nil, err
 		}
@@ -244,7 +245,7 @@ const listPublishedGoldens = `-- name: ListPublishedGoldens :many
 SELECT id, scope, image, vcpu, memory, provider, builder_compute, node, store_id, snapshot,
        deployment, disk, fingerprint, record_digest, state_digest, memory_digest, state, shared,
        requested_by, created_at, published_at, retired_at, removed_at, detail, repository_id, kind,
-       network, application, application_commit, application_digest, components
+       network, application, application_commit, application_digest, components, barrier_revision
   FROM goldens
  WHERE state = 'published'
  ORDER BY created_at, id
@@ -293,6 +294,7 @@ func (q *Queries) ListPublishedGoldens(ctx context.Context) ([]Golden, error) {
 			&i.ApplicationCommit,
 			&i.ApplicationDigest,
 			&i.Components,
+			&i.BarrierRevision,
 		); err != nil {
 			return nil, err
 		}
@@ -311,7 +313,7 @@ const listUnsettledGoldens = `-- name: ListUnsettledGoldens :many
 SELECT id, scope, image, vcpu, memory, provider, builder_compute, node, store_id, snapshot,
        deployment, disk, fingerprint, record_digest, state_digest, memory_digest, state, shared,
        requested_by, created_at, published_at, retired_at, removed_at, detail, repository_id, kind,
-       network, application, application_commit, application_digest, components
+       network, application, application_commit, application_digest, components, barrier_revision
   FROM goldens
  WHERE state IN ('building', 'publishing', 'retired', 'removing')
  ORDER BY created_at, id
@@ -359,6 +361,7 @@ func (q *Queries) ListUnsettledGoldens(ctx context.Context) ([]Golden, error) {
 			&i.ApplicationCommit,
 			&i.ApplicationDigest,
 			&i.Components,
+			&i.BarrierRevision,
 		); err != nil {
 			return nil, err
 		}
@@ -388,7 +391,7 @@ const readGolden = `-- name: ReadGolden :one
 SELECT id, scope, image, vcpu, memory, provider, builder_compute, node, store_id, snapshot,
        deployment, disk, fingerprint, record_digest, state_digest, memory_digest, state, shared,
        requested_by, created_at, published_at, retired_at, removed_at, detail, repository_id, kind,
-       network, application, application_commit, application_digest, components
+       network, application, application_commit, application_digest, components, barrier_revision
   FROM goldens WHERE id = $1
 `
 
@@ -427,6 +430,7 @@ func (q *Queries) ReadGolden(ctx context.Context, id string) (Golden, error) {
 		&i.ApplicationCommit,
 		&i.ApplicationDigest,
 		&i.Components,
+		&i.BarrierRevision,
 	)
 	return i, err
 }
@@ -466,6 +470,27 @@ func (q *Queries) RecordGoldenEvidence(ctx context.Context, arg RecordGoldenEvid
 		arg.Components,
 		arg.ID,
 	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const recordGoldenRevision = `-- name: RecordGoldenRevision :execrows
+UPDATE goldens
+   SET barrier_revision = $1
+ WHERE id = $2 AND barrier_revision = 0 AND CAST($1 AS BIGINT) > 0
+`
+
+type RecordGoldenRevisionParams struct {
+	BarrierRevision int64
+	ID              string
+}
+
+// The barrier revision a golden's forks prove, as a node said it (migration 129, #1321): only
+// over could-not-tell, so a revision once recorded is never changed by another answer.
+func (q *Queries) RecordGoldenRevision(ctx context.Context, arg RecordGoldenRevisionParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, recordGoldenRevision, arg.BarrierRevision, arg.ID)
 	if err != nil {
 		return 0, err
 	}

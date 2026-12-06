@@ -808,12 +808,12 @@ func cmdApplicationsAllowedHosts(ctx context.Context, env cli.Env, args []string
 		"is held to it; a session already made keeps the list it was made with until it ends.\n",
 		strconv.Quote(ap.Name), allowedHostsWords(kept))
 
-	// SAID LOUDLY WHILE IT IS SO (#1031): no node enforces a list yet, so every session the list
-	// holds is refused rather than run reaching every public destination.
+	// SAID WHERE IT BITES (#1031): a listed session runs only on a node that enforces its list.
 	if kept != nil {
-		fmt.Fprintln(env.Stdout, "No node enforces a list of allowed hosts yet, so until one does, every browser "+
-			"session of this application, and of its keep-alives, is refused; `--none` lets them start again. A "+
-			"session already made with no list keeps none until it ends.")
+		fmt.Fprintln(env.Stdout, "A listed session runs only on a node that enforces its list (node wire 95 or "+
+			"newer); where none does, every browser session of this application, and of its keep-alives, is "+
+			"refused, and `--none` lets them start again. A session already made with no list keeps none until it "+
+			"ends.")
 	}
 
 	return nil

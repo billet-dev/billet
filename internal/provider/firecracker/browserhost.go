@@ -141,22 +141,23 @@ func (p *Provider) launchBrowserOnce(
 		}
 	}
 
-	// A FORK WHOSE EGRESS IS NOT THE FULL WORKSPACE'S ITS START ASKS IS ENDED AND RESTORED AFRESH
-	// (#1469): one an older node process started open is refused nothing of its own, and one
-	// started with another deny list refuses another; a start asked again by a plane that holds
-	// sessions to wire 90 is answered by neither. This process serves its rules so or it does not;
-	// could-not-tell ends it too, and its session, never recorded running, loses nothing by a fresh
-	// fork.
-	if spec.Egress.IsPublic() && !p.servesPublic(spec) {
+	// A FORK WHOSE EGRESS IS NOT THE ONE ITS START ASKS IS ENDED AND RESTORED AFRESH (#1469, #1031):
+	// one an older node process started open is refused nothing of its own, one started with
+	// another deny list refuses another, and one started with another list of allowed hosts, or
+	// none, reaches what its start does not allow; a start asked again by a plane that holds
+	// sessions to wire 90 is answered by none of them. This process serves its rules so or it does
+	// not; could-not-tell ends it too, and its session, never recorded running, loses nothing by a
+	// fresh fork.
+	if !p.servesAsAsked(spec) {
 		err := p.destroyUnserved(context.WithoutCancel(ctx), spec, session)
 
 		switch {
 		case errors.Is(err, errServedSince):
 		case err != nil:
-			return nil, fmt.Errorf("firecracker: %s runs without a full workspace's egress, and could not be ended: %w",
-				spec.Name, err)
+			return nil, fmt.Errorf("firecracker: %s runs without the egress its start asks, and could not be "+
+				"ended: %w", spec.Name, err)
 		default:
-			return nil, fmt.Errorf("firecracker: %s ran without a full workspace's egress, and was ended: %w",
+			return nil, fmt.Errorf("firecracker: %s ran without the egress its start asks, and was ended: %w",
 				spec.Name, errEndedAfresh)
 		}
 	}
@@ -187,10 +188,11 @@ func (p *Provider) launchBrowserOnce(
 	return inst, nil
 }
 
-// servesPublic says whether this process serves spec's fork as the full workspace its start
-// asks: its rules public, refusing exactly the start's deny list (#1469).
-func (p *Provider) servesPublic(spec provider.Spec) bool {
-	return p.egress != nil && p.egress.ServesPublic(spec.Name, spec.Egress.Deny())
+// servesAsAsked says whether this process serves spec's fork under exactly the egress its start
+// asks: a full workspace's (#1469), or its list of allowed hosts (#1031), each refusing exactly
+// the start's deny list.
+func (p *Provider) servesAsAsked(spec provider.Spec) bool {
+	return p.egress != nil && p.egress.Serves(spec.Name, spec.Egress)
 }
 
 // destroyUnserved ends spec's fork of session, not served as its start's full workspace, only
@@ -208,7 +210,7 @@ func (p *Provider) destroyUnserved(ctx context.Context, spec provider.Spec, sess
 			return errNotThisSession
 		}
 
-		if p.servesPublic(spec) {
+		if p.servesAsAsked(spec) {
 			return errServedSince
 		}
 
