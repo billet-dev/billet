@@ -343,7 +343,8 @@ func TestASweepLeavesADirectoryALoopDeviceBacks(t *testing.T) {
 		case "loop0":
 			return attached, true, nil
 		case "loop1":
-			return loopFile{dev: attached.dev, ino: attached.ino + 1}, true, nil
+			// THE SAME INODE ON ANOTHER DEVICE is another file.
+			return loopFile{dev: attached.dev + 1, ino: attached.ino}, true, nil
 		default:
 			return loopFile{}, false, nil
 		}
@@ -382,6 +383,42 @@ func TestASweepLeavesADirectoryALoopDeviceBacks(t *testing.T) {
 		if backs, known := backsLoopDevice(dirs["unasked"]); backs || known {
 			t.Fatalf("an absent device list read as backs %v, known %v", backs, known)
 		}
+	}
+}
+
+// A LOOP DEVICE THAT DOES NOT ANSWER is could-not-tell, never one that backs nothing
+// (#1577): asking one stats its file, which a hung network filesystem holds for ever.
+func TestALoopDeviceThatDoesNotAnswerIsCouldNotTell(t *testing.T) {
+	savedBacking, savedBound := loopBacking, loopAskBound
+	release := make(chan struct{})
+	t.Cleanup(func() {
+		close(release)
+		loopBacking, loopAskBound = savedBacking, savedBound
+	})
+	loopAskBound = 50 * time.Millisecond
+	loopBacking = func(string) (loopFile, bool, error) {
+		<-release
+
+		return loopFile{}, false, nil
+	}
+
+	if _, _, err := askLoop("loop3"); !errors.Is(err, errLoopAskBound) {
+		t.Fatalf("got %v, want the device's silence named", err)
+	}
+
+	// AND THE SWEEP ASKS SO, leaving what it could not tell about.
+	savedBlock := sysBlock
+	t.Cleanup(func() { sysBlock = savedBlock })
+	sysBlock = t.TempDir()
+	if err := os.Mkdir(filepath.Join(sysBlock, "loop3"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "rootfs.img"), []byte("image"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if backs, known := backsLoopDevice(dir); backs || known {
+		t.Fatalf("a silent device read as backs %v, known %v", backs, known)
 	}
 }
 

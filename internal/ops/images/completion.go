@@ -358,6 +358,10 @@ func completeOnRoot(
 
 // proveDetached proves the loop device no longer backs raw, by the file's device and
 // inode; could-not-tell is not proof.
+//
+// ASKED AGAIN FOR detachSettle: udev probes a loop device when the VMM that wrote to it
+// closes it, and a detach under that probe is only deferred to its close, milliseconds
+// later; a device still backing the image after that is left attached.
 func proveDetached(device, raw string) error {
 	info, err := os.Stat(raw)
 	if err != nil {
@@ -367,16 +371,24 @@ func proveDetached(device, raw string) error {
 	if !ok {
 		return fmt.Errorf("cannot tell which file %s is", raw)
 	}
-	file, attached, err := loopBacking(filepath.Base(device))
-	if err != nil {
-		return fmt.Errorf("cannot ask %s what it backs: %w", device, err)
+	deadline := time.Now().Add(detachSettle)
+	for {
+		file, attached, err := askLoop(filepath.Base(device))
+		switch {
+		case err != nil:
+			return fmt.Errorf("cannot ask %s what it backs: %w", device, err)
+		case !attached || file != id:
+			return nil
+		case time.Now().After(deadline):
+			return fmt.Errorf("%s still backs it %s after its detach", device, detachSettle)
+		}
+		time.Sleep(detachSettle / 100)
 	}
-	if attached && file == id {
-		return fmt.Errorf("%s still backs it after its detach", device)
-	}
-
-	return nil
 }
+
+// detachSettle is how long a loop device's detach may take to come about once asked; a
+// test's seam.
+var detachSettle = 30 * time.Second
 
 // growForCompletion extends raw by the space each component it installs declares.
 // Only the file grows: the guest grows the filesystem, so the node parses none.

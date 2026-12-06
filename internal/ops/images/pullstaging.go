@@ -221,6 +221,38 @@ var (
 	loopBacking = readLoopBacking
 )
 
+// loopAskBound is how long one loop device may take to say what it backs: opening one
+// waits on its lock, and asking it stats its file, which a hung network filesystem holds
+// for ever. A test's seam.
+var loopAskBound = 5 * time.Second
+
+// errLoopAskBound is a loop device that did not say what it backs within loopAskBound.
+var errLoopAskBound = errors.New("the loop device did not answer within its bound")
+
+// askLoop is loopBacking, which an unanswered device's ask leaves running past
+// loopAskBound and answers as could-not-tell.
+func askLoop(name string) (loopFile, bool, error) {
+	type answer struct {
+		file     loopFile
+		attached bool
+		err      error
+	}
+	answered := make(chan answer, 1)
+	ask := loopBacking
+	go func() {
+		file, attached, err := ask(name)
+		answered <- answer{file, attached, err}
+	}()
+	wait := time.NewTimer(loopAskBound)
+	defer wait.Stop()
+	select {
+	case a := <-answered:
+		return a.file, a.attached, a.err
+	case <-wait.C:
+		return loopFile{}, false, fmt.Errorf("%s: %w", name, errLoopAskBound)
+	}
+}
+
 // loopFile is a file as a loop device holds it: its device and inode.
 type loopFile struct {
 	dev, ino uint64
@@ -228,7 +260,8 @@ type loopFile struct {
 
 // backsLoopDevice reports whether a loop device backs a file in dir (its first answer),
 // and whether that could be told (its second). It compares the files by device and
-// inode, never by path, which the attacher spelled through its own mounts. Off Linux,
+// inode, never by path, which the attacher spelled through its own mounts; a file already
+// unlinked is no longer in dir, and removing dir frees nothing of it either way. Off Linux,
 // with no block devices listed, no loop device backs anything; on Linux a list that
 // cannot be read, or a device that cannot be asked, is could-not-tell.
 func backsLoopDevice(dir string) (bool, bool) {
@@ -265,7 +298,7 @@ func backsLoopDevice(dir string) (bool, bool) {
 		if !strings.HasPrefix(device.Name(), "loop") {
 			continue
 		}
-		file, attached, err := loopBacking(device.Name())
+		file, attached, err := askLoop(device.Name())
 		if err != nil {
 			return false, false
 		}
@@ -358,7 +391,8 @@ const (
 var manifestBound = 15 * time.Minute
 
 // errNoManifest is a pull that read no usable manifest within its bound.
-var errNoManifest = errors.New("billet images pull: no usable manifest was read within its bound")
+var errNoManifest = errors.New("billet images pull: no usable manifest was read, or the cluster " +
+	"did not answer, within its bound")
 
 // errPullBudget is a pull that ran past its budget.
 var errPullBudget = errors.New("billet images pull: the pull ran past its budget for its image's size")
