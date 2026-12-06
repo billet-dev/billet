@@ -37,7 +37,8 @@ func toolVersions(t *testing.T) map[string]string {
 		versions[m[1]] = m[2]
 	}
 
-	for _, key := range []string{"GOLANGCI_VERSION", "GORELEASER_VERSION", "SQLC_VERSION", "TFLINT_VERSION", "TRIVY_VERSION"} {
+	for _, key := range []string{"GOLANGCI_VERSION", "GORELEASER_VERSION", "SQLC_VERSION", "TFLINT_VERSION", "TRIVY_VERSION",
+		"NODE_VERSION"} {
 		if versions[key] == "" {
 			t.Fatalf("tool-versions.env pins no %s", key)
 		}
@@ -112,6 +113,7 @@ func TestCIInstallsEveryPinnedToolFromThePinFile(t *testing.T) {
 		`goreleaser/v2@$GORELEASER_VERSION"`,
 		"tflint_version: ${{ env.TFLINT_VERSION }}",
 		"version: ${{ env.TRIVY_VERSION }}",
+		"node-version: ${{ env.NODE_VERSION }}",
 	} {
 		if !strings.Contains(ci, use) {
 			t.Errorf("ci.yml does not install a pinned tool as %q", use)
