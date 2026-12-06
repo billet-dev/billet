@@ -41,6 +41,8 @@
 #     package error is could-not-tell. go test runs without -race, with the
 #     ordinary test cache, at -p 2 and GOMAXPROCS=4: -race made internal/alloc
 #     21 times slower (23 s against 491 s, measured 2026-10-15);
+#   - the tree's indexes, scripts' tests that read the whole tree, by name and
+#     uncached, when any Go file changed or any path is gone;
 #   - cmd/billet's two CLI-reference tests, by name, when a Go file that is not a
 #     test changed under internal/ops/ or internal/cli/, where a command's flags
 #     are defined, and cmd/billet is not tested whole (#1479);
@@ -325,8 +327,8 @@ while IFS= read -r -d '' path; do
 	esac
 
 	# THE TREE'S INDEXES ARE DUE for any Go file, a removed one included, and for any
-	# path that is gone: a removal is what leaves a reader the map names holding no Go
-	# file.
+	# path that is gone: a removal is what leaves a line of the reader map naming a
+	# path that is gone, or a reader holding no Go file.
 	case "$path" in
 	*.go) indexes_due=1 ;;
 	*) [ -e "$path" ] || [ -L "$path" ] || indexes_due=1 ;;
@@ -713,7 +715,7 @@ fi
 # would be answered from a result cached before it.
 if [ "$indexes_due" -eq 1 ]; then
 	run "the tree's indexes" go test -count=1 \
-		-run '^(TestCIScopeReplayRuleCoversTheReplayClosure|TestEveryFuzzTargetIsSearchedNightly|TestTheRepositorysReadersAreSelected|TestEveryDeclaredReaderExists)$' ./scripts
+		-run '^(TestCIScopeReplayRuleCoversTheReplayClosure|TestEveryFuzzTargetIsSearchedNightly|TestTheRepositorysReadersAreSelected|TestEveryDeclaredReaderExists|TestEveryTestAGateRunsByNameIsDeclared)$' ./scripts
 fi
 
 # THE CLI REFERENCE, BY NAME, when a command family or the command line changed and

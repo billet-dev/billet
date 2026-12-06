@@ -3,6 +3,9 @@ package scripts_test
 import (
 	"bytes"
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -118,21 +121,19 @@ func main() {
 // fakeCLIReference is the fixture's cmd/billet tests: the two the CLI reference is
 // held by record their names in FAKE_CLI_LOG, and the first fails when
 // FAKE_CLI_REFERENCE is fail; any other test of the package fails, so a run that
-// tested cmd/billet whole rather than by name fails.
+// tested cmd/billet whole rather than by name fails. The record is written by a
+// shell, whose writes Go's test cache never sees, so a result it may cache is
+// cached, and only -count=1 makes a second run test again.
 const fakeCLIReference = `package main
 
 import (
 	"os"
+	"os/exec"
 	"testing"
 )
 
 func record(t *testing.T) {
-	log, err := os.OpenFile(os.Getenv("FAKE_CLI_LOG"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer log.Close()
-	if _, err := log.WriteString(t.Name() + "\n"); err != nil {
+	if err := exec.Command("sh", "-c", "printf '%s\\n' \"$1\" >>\"$FAKE_CLI_LOG\"", "sh", t.Name()).Run(); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -252,36 +253,61 @@ func TestEveryTestAGateRunsByNameIsDeclared(t *testing.T) {
 
 	for _, script := range []string{"verify-changed.sh"} {
 		body := strings.ReplaceAll(readFile(t, script), "\\\n", " ")
+		matches := byName.FindAllStringSubmatch(body, -1)
 
-		for _, m := range byName.FindAllStringSubmatch(body, -1) {
-			dir := filepath.Join("..", filepath.FromSlash(m[2]))
+		// EVERY -run IS ONE THIS READS: another shape would be passed over unread.
+		if runs := strings.Count(body, "-run "); runs != len(matches) {
+			t.Errorf("%s gives -run %d times and %d are `-run '^(A|B)$' ./pkg`; write each in that shape", script,
+				runs, len(matches))
+		}
 
-			files, err := filepath.Glob(filepath.Join(dir, "*_test.go"))
-			if err != nil || len(files) == 0 {
-				t.Errorf("%s runs tests in %s, which holds no test file (%v)", script, m[2], err)
-
-				continue
-			}
-
-			var source strings.Builder
-			for _, f := range files {
-				source.WriteString(readFile(t, f))
-			}
+		for _, m := range matches {
+			declared := testsDeclaredIn(t, filepath.Join("..", filepath.FromSlash(m[2])))
 
 			for _, name := range strings.Split(m[1], "|") {
 				names++
 
-				if !regexp.MustCompile(`(?m)^func ` + name + `\(t \*testing\.T\) \{`).MatchString(source.String()) {
+				if !declared[name] {
 					t.Errorf("%s runs %s in %s by name, and no test of that name is declared there", script, name, m[2])
 				}
 			}
 		}
 	}
 
-	// THE READ FINDS WHAT IT IS FOR: the tree's indexes and the CLI reference.
-	if names < 6 {
-		t.Fatalf("read %d tests run by name, fewer than the six verify-changed.sh runs", names)
+	// THE READ FINDS WHAT IT IS FOR: the tree's indexes, this test among them, and the
+	// CLI reference.
+	if names < 7 {
+		t.Fatalf("read %d tests run by name, fewer than the seven verify-changed.sh runs", names)
 	}
+}
+
+// testsDeclaredIn is every top-level function a test file in dir declares, as the
+// parser reads it: never a name in a string or a comment.
+func testsDeclaredIn(t *testing.T, dir string) map[string]bool {
+	t.Helper()
+
+	files, err := filepath.Glob(filepath.Join(dir, "*_test.go"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("%s holds no test file (%v)", dir, err)
+	}
+
+	declared := map[string]bool{}
+	fset := token.NewFileSet()
+
+	for _, f := range files {
+		file, err := parser.ParseFile(fset, f, nil, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatalf("parse %s: %v", f, err)
+		}
+
+		for _, d := range file.Decls {
+			if fn, ok := d.(*ast.FuncDecl); ok && fn.Recv == nil {
+				declared[fn.Name.Name] = true
+			}
+		}
+	}
+
+	return declared
 }
 
 // MAKE VERIFY CHECKS WHAT CHANGED, AND ONLY THAT. Package a's test fails in every
@@ -374,6 +400,41 @@ func TestVerifyChecksTheChangedPackagesAndNothingElse(t *testing.T) {
 			"FAILED: the tree's indexes")
 	})
 
+	// A REMOVAL THAT IS NOT GO is due too: a line of the map may name the path gone.
+	t.Run("a removal of a path that is not Go runs the indexes", func(t *testing.T) {
+		t.Parallel()
+
+		dir, bin := verifyFixture(t)
+		hookWrite(t, dir, "scripts/readers_test.go", "package scripts\n\nimport \"testing\"\n\n"+
+			"func TestEveryDeclaredReaderExists(t *testing.T) { t.Fatal(\"fixture: a declared path is gone\") }\n")
+		hookGit(t, dir, "add", ".")
+		hookGit(t, dir, "commit", "-q", "-m", "a stale reader map on the base")
+		hookGit(t, dir, "update-ref", "refs/remotes/origin/main", "HEAD")
+		hookGit(t, dir, "rm", "-q", "docs/index.rst")
+
+		code, out := runVerify(t, dir, bin)
+		wantVerify(t, out, code, 1, "fixture: a declared path is gone", "FAILED: the tree's indexes")
+	})
+
+	// THE INDEXES RUN UNCACHED BESIDE scripts' OWN TESTS: scripts selected by a change to
+	// what its tests read is tested through the cache, which cannot see what git lists.
+	t.Run("the indexes run by name when scripts is tested too", func(t *testing.T) {
+		t.Parallel()
+
+		dir, bin := verifyFixture(t)
+		hookWrite(t, dir, "scripts/index_test.go", "package scripts\n\nimport \"testing\"\n\n"+
+			"func TestEveryFuzzTargetIsSearchedNightly(t *testing.T) { t.Fatal(\"fixture: a fuzz target is missing\") }\n")
+		hookGit(t, dir, "add", ".")
+		hookGit(t, dir, "commit", "-q", "-m", "a stale index on the base")
+		hookGit(t, dir, "update-ref", "refs/remotes/origin/main", "HEAD")
+		hookWrite(t, dir, ".claude/hooks/guard.py", "print('hook')\n")
+		hookWrite(t, dir, "b/b.go", "package b\n\nfunc B() int { return 2 }\n")
+
+		code, out := runVerify(t, dir, bin)
+		wantVerify(t, out, code, 1, "$ go test -count=1 -run ^(TestCIScopeReplayRuleCoversTheReplayClosure|",
+			"FAILED: the tree's indexes")
+	})
+
 	t.Run("a forksafe finding fails the run", func(t *testing.T) {
 		t.Parallel()
 
@@ -445,13 +506,15 @@ func TestVerifyChecksTheChangedPackagesAndNothingElse(t *testing.T) {
 	t.Run("a command family's change runs the CLI reference by name", func(t *testing.T) {
 		t.Parallel()
 
-		for name, change := range map[string]func(dir string){
-			"an edit": func(dir string) {
+		for name, change := range map[string]func(t *testing.T, dir string){
+			"an edit": func(t *testing.T, dir string) {
 				hookWrite(t, dir, "internal/ops/fam/fam.go", "package fam\n\nfunc Fam() int { return 2 }\n")
 			},
-			"a removal":        func(dir string) { hookGit(t, dir, "rm", "-q", "internal/ops/fam/gone.go") },
-			"a family removed": func(dir string) { hookGit(t, dir, "rm", "-q", "-r", "internal/ops/fam") },
-			"the command line": func(dir string) {
+			"a removal": func(t *testing.T, dir string) { hookGit(t, dir, "rm", "-q", "internal/ops/fam/gone.go") },
+			"a family removed": func(t *testing.T, dir string) {
+				hookGit(t, dir, "rm", "-q", "-r", "internal/ops/fam")
+			},
+			"the command line": func(t *testing.T, dir string) {
 				hookWrite(t, dir, "internal/cli/cli.go", "package cli\n\nfunc Run() int { return 2 }\n")
 			},
 		} {
@@ -459,7 +522,7 @@ func TestVerifyChecksTheChangedPackagesAndNothingElse(t *testing.T) {
 				t.Parallel()
 
 				dir, bin := verifyFixture(t)
-				change(dir)
+				change(t, dir)
 
 				code, out := runVerify(t, dir, bin)
 				wantVerify(t, out, code, 0, "the CLI reference: ", "./cmd/billet", "every check that ran passed")
@@ -494,6 +557,7 @@ func TestVerifyChecksTheChangedPackagesAndNothingElse(t *testing.T) {
 
 		dir, bin := verifyFixture(t)
 		hookWrite(t, dir, "internal/ops/fam/fam_test.go", "package fam\n\nimport \"testing\"\n\nfunc TestFam(t *testing.T) {}\n")
+		hookWrite(t, dir, "internal/ops/fam/testdata/x.go", "package x\n")
 		hookWrite(t, dir, "e/e.go", "package e\n\nfunc E() int { return 2 }\n")
 
 		code, out := runVerify(t, dir, bin)
