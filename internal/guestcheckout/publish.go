@@ -333,8 +333,8 @@ func (g *Git) Push(ctx context.Context, branch, repository string) Publish {
 
 // pushTarget is the URL a push of repository goes to and the credential helper it is given:
 // GitHub's, and billet's own, unless a test names others.
-func (g *Git) pushTarget(repository string) (url, helper string) {
-	url, helper = guestclone.GitHubURL(repository), guestclone.DefaultHelper
+func (g *Git) pushTarget(repository string) (string, string) {
+	url, helper := guestclone.GitHubURL(repository), guestclone.DefaultHelper
 	if g.PushURL != nil {
 		url = g.PushURL(repository)
 	}

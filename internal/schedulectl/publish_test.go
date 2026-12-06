@@ -385,6 +385,41 @@ func TestAScheduleRefInFullIsItsBranch(t *testing.T) {
 	}
 }
 
+// A PUBLISH BEGUN AND NEVER ANSWERED, ITS WORKSPACE STOPPED MEANWHILE, IS UNREAD: a push may have
+// landed, so the run never reads as one billet did not try.
+func TestAPublishWhoseWorkspaceStoppedIsUnread(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	h := newHarness(t, schedule.EndDestroy, 0)
+	h.rebuild(t, branches{}, &scriptedPulls{finds: []PullRequest{{Pushed: schedule.Unknown}}}, &scriptedPublishes{})
+	h.finish(t)
+
+	run := h.only(t)
+	if run.State != schedule.RunEnding || run.PublishSince.IsZero() {
+		t.Fatalf("the run is %+v, want held in ending with its publish begun", run)
+	}
+
+	if err := h.a.RequestWorkspace(ctx, run.WorkspaceID, workspace.RequestSuspend, "octocat"); err != nil {
+		t.Fatalf("RequestWorkspace suspend: %v", err)
+	}
+
+	ws, err := h.a.Workspace(ctx, run.WorkspaceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := h.a.BeginSuspend(ctx, ws.ID, ws.Epoch); err != nil {
+		t.Fatalf("BeginSuspend: %v", err)
+	}
+
+	h.pass(t)
+
+	if run = h.only(t); run.State != schedule.RunEnded || run.Publish != schedule.PublishUnread {
+		t.Errorf("a run whose workspace stopped mid-publish is %+v, want ended, its publish unread", run)
+	}
+}
+
 // heldPush is a guest whose push is held until it is released.
 type heldPush struct {
 	scriptedPublishes
