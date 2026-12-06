@@ -34,7 +34,8 @@ func (s *Server) home(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case !ok && s.cookies.SessionPresented(r):
 		// TWO SESSION COOKIES, OR ONE THAT IS NO SESSION: what a cookie planted beside the
-		// real one looks like, which no sign-in would mend.
+		// real one looks like, which no sign-in would mend. THE COOKIES ARE KEPT, as a sign-out
+		// keeps them: clearing them would not reach a planted one's own path.
 		s.refuse(w, r, refuseNoSession, "Sign-in could not be read", "The browser sent more than one session "+
 			"cookie for this control plane, or one that is not a session; clear this site's cookies and sign in again")
 
@@ -71,6 +72,15 @@ func (s *Server) home(w http.ResponseWriter, r *http.Request) {
 			title = "Could not check your session"
 		}
 		s.refuse(w, r, refused, title, refused.message)
+
+		return
+	}
+
+	// THE PAGE AND ITS TOKEN ARE A BROWSER'S NAVIGATION'S ALONE: a program, a script's fetch or a
+	// frame holding a session is pointed at the API, as one with a bearer token is.
+	if !isNavigation(r) {
+		api.WriteError(w, http.StatusBadRequest, api.CodeBadRequest,
+			"this page is a browser's; a program reads who it is at GET /api/v1/session")
 
 		return
 	}

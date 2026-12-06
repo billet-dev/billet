@@ -2,7 +2,7 @@
 
 Accepted, 2026-12-01 (proposed 2026-11-29). Issue #969. The GitHub behaviour it rests on was measured on 2026-11-29 for a member of the served organisation and on 2026-12-01 for a person outside it and for an outside collaborator ([the sign-in record](../records/sign-in.md)).
 
-Amended 2026-12-06 (#1580): the edge's origin, `GET /`, sends a signed-out browser to sign in (the one way the edge signs people in, or a page offering each) and lands a sign-in with no return on a page of billet's own showing who the session is for, what it sees and when it ends, with a sign-out button whose form carries a form token; a program is never redirected, and every route the edge serves is named in [the edge's guide](../../operating/edge.md#what-it-serves), held there by a test.
+Amended 2026-12-06 (#1580): the edge's origin, `GET /`, sends a signed-out browser to sign in (the one way the edge signs people in, or a page offering each) and lands a sign-in with no return on a page of billet's own showing who the session is for, what it sees and when it ends, with a sign-out button whose form carries the session's own CSRF token; a program is never redirected, and every route the edge serves is named in [the edge's guide](../../operating/edge.md#what-it-serves), held there by a test.
 
 ## Context
 

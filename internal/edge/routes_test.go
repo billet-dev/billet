@@ -166,6 +166,16 @@ func TestTheRouteTableNamesEveryRouteTheEdgeServes(t *testing.T) {
 		}
 	}
 
+	// NO API PATH SHADOWED BY A ROUTE THE EDGE MOUNTS FOR EVERY METHOD, whatever the method the
+	// document names: such a route takes the path's every request ahead of the API.
+	for pattern := range methodless {
+		for _, api := range apiRoutes(t) {
+			if _, path, _ := strings.Cut(api, " "); path == pattern {
+				t.Errorf("the edge mounts %s for every method, which shadows the API's %s", pattern, api)
+			}
+		}
+	}
+
 	// NO STALE METHOD: every route methodless names is one the edge mounts for every method.
 	for pattern := range methodless {
 		if !slices.ContainsFunc(edgeRoutes, func(rt route) bool { return rt.pattern == pattern }) {

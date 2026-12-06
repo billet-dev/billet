@@ -645,7 +645,16 @@ func (s *Server) signOut(w http.ResponseWriter, r *http.Request) {
 	// THE SESSION'S CSRF TOKEN IN ITS HEADER, or in the form its page gave its sign-out button
 	// (#1580), which a form posts since it cannot set a header.
 	byForm, err := s.checkSignOut(r, row.CSRFHash)
-	if err != nil {
+	switch {
+	case err != nil && len(r.Header.Values(webauth.CSRFHeader)) == 0:
+		// A PAGE'S FORM REFUSED (a page drawn for an earlier session of this browser) is
+		// answered with a page, naming nothing of a header the form never sent.
+		s.page(w, http.StatusForbidden, "", errorPage{Title: "This page is out of date",
+			Words: "Its sign-out was for another session of this browser; open this control plane's page again " +
+				"and sign out there"})
+
+		return
+	case err != nil:
 		api.WriteError(w, http.StatusForbidden, api.CodeForbidden, err.Error())
 
 		return
