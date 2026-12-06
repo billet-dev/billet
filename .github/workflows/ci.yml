@@ -68,6 +68,7 @@ jobs:
       terraform_lint: ${{ steps.scope.outputs.terraform_lint }}
       replay: ${{ steps.scope.outputs.replay }}
       lint: ${{ steps.scope.outputs.lint }}
+      app: ${{ steps.scope.outputs.app }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -1718,6 +1719,29 @@ jobs:
       - name: trivy config scan (ignores are justified in .trivyignore)
         run: scripts/gates/terraform.sh scan
 
+  # THE APP (#519), built from its sources and held to what is committed. The binary embeds
+  # app/dist, the app's web export, and the release never runs npm, so this job is what proves
+  # the committed export, the API's types and the notices of what the export carries are what
+  # the sources, the lockfile and the pinned Node write, byte for byte.
+  app:
+    needs: changes
+    if: needs.changes.outputs.app == 'true'
+    runs-on: billet-2vcpu-ubuntu-2404
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+
+      # THE PINNED TOOL VERSIONS, from the one file every gate reads.
+      - name: Load the pinned tool versions
+        run: grep -E '^[A-Z_]+=' .github/tool-versions.env >> "$GITHUB_ENV"
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Build the app and hold it to what is committed
+        run: scripts/gates/app.sh
+
   # THE ACCEPTANCE-SIZE REPLAY, IN A JOB OF ITS OWN. internal/replay drives a
   # trace of job arrivals through the real listener, allocator, placer and node
   # wire over the simulated backend; the suite in the test job replays three
@@ -1818,6 +1842,7 @@ jobs:
         terraform-consumer-floor,
         terraform-lint,
         replay,
+        app,
         docs,
         dco,
       ]
@@ -1837,7 +1862,7 @@ jobs:
              "gate-binaries": "host_lifecycle", "host-lifecycle": "host_lifecycle",
              "retirement-selection": "host_lifecycle", "package-lifecycle": "package_lifecycle",
              "terraform": "terraform", "terraform-consumer-floor": "terraform_consumer_floor",
-             "terraform-lint": "terraform_lint", "replay": "replay"}
+             "terraform-lint": "terraform_lint", "replay": "replay", "app": "app"}
         run: |
           # Every needed job must have SUCCEEDED: a skipped or cancelled job is
           # not a passed one, and reading it as one is a green check over an
