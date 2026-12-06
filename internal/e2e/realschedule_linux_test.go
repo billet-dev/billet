@@ -556,6 +556,23 @@ func keepTranscripts(t *testing.T, sh *homeShell, instance string) {
 // It skips without BILLET_TEST_LOGIN_HOLD and the test organisation's workspaces App, as
 // well as wherever the homes test does.
 func TestRealFirecrackerAScheduledRunOpensAPullRequest(t *testing.T) {
+	realScheduledRun(t, false)
+}
+
+// A SCHEDULED RUN PUBLISHES WHAT ITS CHECKOUT HOLDS, REHEARSED WITH NOBODY SIGNED IN (#1321): the
+// owner-attended run above, with its agent's part played from the guest's terminal. Its home is
+// mounted, never signed in, so its agent cannot work: the test commits on the run's branch as
+// the workspace's account and records the agent's finish through the command its hooks run,
+// under the attempt that runs now, and billet then pushes the branch through the guest and opens
+// the pull request, through production's GitHub, which the run records as billet's. It needs
+// what the run above needs but the owner.
+func TestRealFirecrackerAScheduledRunPublishesWhatItsCheckoutHolds(t *testing.T) {
+	realScheduledRun(t, true)
+}
+
+// realScheduledRun is a scheduled run on a real host, its agent's part played by the owner's
+// signed-in Claude Code, or, rehearsed, from the guest's terminal.
+func realScheduledRun(t *testing.T, rehearse bool) {
 	env, ok := requireRealWorkspaceHost(t)
 	if !ok {
 		return
@@ -563,7 +580,7 @@ func TestRealFirecrackerAScheduledRunOpensAPullRequest(t *testing.T) {
 	homes := requireRealHomes(t)
 	live := requireMintedTokens(t)
 
-	if hold, err := time.ParseDuration(os.Getenv("BILLET_TEST_LOGIN_HOLD")); err != nil || hold <= 0 {
+	if hold, err := time.ParseDuration(os.Getenv("BILLET_TEST_LOGIN_HOLD")); !rehearse && (err != nil || hold <= 0) {
 		t.Skip("set BILLET_TEST_LOGIN_HOLD: a scheduled run's agent needs its owner's sign-in")
 	}
 
@@ -806,17 +823,20 @@ func TestRealFirecrackerAScheduledRunOpensAPullRequest(t *testing.T) {
 		return out == "active"
 	})
 
-	signedIn = true
-	t.Logf("SIGN IN with /login in the agent's session, wait for it to say you are signed in, then detach " +
-		"(ctrl-b d). Nothing else is needed: the scheduled run works alone.")
-	holdForLogin(t, s.provider, provider.InstanceName(signIn.CurrentCompute))
+	// REHEARSED, THE HOME IS MOUNTED AND NEVER SIGNED IN: what admission requires, and all.
+	if !rehearse {
+		signedIn = true
+		t.Logf("SIGN IN with /login in the agent's session, wait for it to say you are signed in, then detach " +
+			"(ctrl-b d). Nothing else is needed: the scheduled run works alone.")
+		holdForLogin(t, s.provider, provider.InstanceName(signIn.CurrentCompute))
 
-	signedInNow, _ := shSignIn.run(t, "sudo -u runner env CLAUDE_CONFIG_DIR=/var/lib/billet/home/claude "+
-		"timeout 30 /usr/local/bin/claude auth status </dev/null >/dev/null 2>&1 && echo yes || echo no")
-	t.Logf("MEASURED: after the hold the home is signed in: %s", signedInNow)
+		signedInNow, _ := shSignIn.run(t, "sudo -u runner env CLAUDE_CONFIG_DIR=/var/lib/billet/home/claude "+
+			"timeout 30 /usr/local/bin/claude auth status </dev/null >/dev/null 2>&1 && echo yes || echo no")
+		t.Logf("MEASURED: after the hold the home is signed in: %s", signedInNow)
 
-	if signedInNow != "yes" {
-		t.Fatalf("the owner's home is not signed in after the hold; a scheduled run's agent could not start")
+		if signedInNow != "yes" {
+			t.Fatalf("the owner's home is not signed in after the hold; a scheduled run's agent could not start")
+		}
 	}
 
 	// THE SCHEDULE, in auto so its agent works with nobody to approve it. It only commits on a
@@ -888,6 +908,33 @@ func TestRealFirecrackerAScheduledRunOpensAPullRequest(t *testing.T) {
 		t.Fatal("the scheduled agent stopped at Claude Code's bypassPermissions dialog")
 	}
 
+	// finish records the agent's finish, rehearsed; again, if the attempt it was recorded under
+	// was replaced before the plane read it.
+	finish := func() {}
+	finished := time.Now()
+
+	// REHEARSED, THE AGENT'S PART: a commit on the run's branch, as the workspace's account, and
+	// its finish, recorded as its Stop hook records it, under the attempt that runs now.
+	if rehearse {
+		checkout := "/work/" + live.Repository
+
+		out, status := shRun.run(t, "sudo -u runner git -C "+checkout+" switch -q -c "+branch+" && printf '%s\n' "+
+			nonce+" | sudo -u runner tee "+checkout+"/"+nonce+".md >/dev/null && sudo -u runner git -C "+checkout+
+			" add "+nonce+".md && sudo -u runner git -C "+checkout+" commit -q -m "+strconv.Quote("billet rehearsal "+
+			nonce)+" && sudo -u runner git -C "+checkout+" rev-parse HEAD")
+		t.Logf("REHEARSAL: committed on %s (%s): %.12s", branch, status, out)
+
+		finish = func() {
+			out, status := shRun.run(t, "attempt=$(sudo cat /run/billet/agent-attempt) && printf '{\"session_id\":\"%s\","+
+				"\"hook_event_name\":\"Stop\"}' "+started.Conversation+" | sudo -u runner env BILLET_AGENT_ATTEMPT=\"$attempt\" "+
+				"BILLET_AGENT_CONVERSATION="+started.Conversation+" /usr/libexec/billet/billet guest agent report finished "+
+				"&& echo recorded")
+			t.Logf("REHEARSAL: the agent's finish (%s): %s", status, out)
+		}
+
+		finish()
+	}
+
 	var ended schedule.Run
 
 	// ITS PANE KEPT EVERY HALF MINUTE WHILE IT RUNS, AND ONCE AS IT ENDS, so a stuck agent, or
@@ -905,6 +952,11 @@ func TestRealFirecrackerAScheduledRunOpensAPullRequest(t *testing.T) {
 		if got.State != schedule.RunRunning && !got.StartedAt.IsZero() && !last {
 			last = true
 			capturePane(t, shRun, "end", nonce)
+		}
+
+		if rehearse && got.State == schedule.RunRunning && time.Since(finished) >= 45*time.Second {
+			finished = time.Now()
+			finish()
 		}
 
 		if got.State == schedule.RunRunning && time.Since(captured) >= 30*time.Second {
