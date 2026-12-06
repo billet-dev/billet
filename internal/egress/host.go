@@ -1059,7 +1059,7 @@ func (h *Host) judgeFile(ctx context.Context, key string, running bool) {
 	}()
 
 	if !running {
-		h.settleGone(ctx, key)
+		settled = h.settleGone(ctx, key)
 
 		return
 	}
@@ -1106,8 +1106,15 @@ func (h *Host) restoreObserved(ctx context.Context, file attachmentFile) bool {
 
 // settleGone clears what a guest that has gone left behind with no interface dispatching to
 // it: what the kernel still holds under its mark, which would refuse the next guest drawing
-// its interface, and its mark and its file.
-func (h *Host) settleGone(ctx context.Context, key string) {
+// its interface, and its mark and its file, answering whether it judged it. NOT WHILE A MAP THAT
+// KEYS ON A MARK IS UNREAD (#1488): no orphan mark is then could-not-tell, and the file it would
+// remove is all that names what the kernel may hold of it, so it stays for a recovery that can read
+// them.
+func (h *Host) settleGone(ctx context.Context, key string) bool {
+	if !h.marksKnownNow() {
+		return false
+	}
+
 	h.mu.Lock()
 	reserved := h.unrestored[key]
 	orphan, leftover := h.orphanMarks[key]
@@ -1121,7 +1128,7 @@ func (h *Host) settleGone(ctx context.Context, key string) {
 			h.log.Warn("could not read the policy file of a guest that has gone, so what the kernel holds of it "+
 				"stays until it can be", "guest", key, "error", err)
 
-			return
+			return true
 		}
 
 		// ONLY THE NAMES A REMOVAL NEEDS, which a file whose gateway no longer parses still has.
@@ -1132,11 +1139,13 @@ func (h *Host) settleGone(ctx context.Context, key string) {
 		delete(h.orphanMarks, key)
 		h.mu.Unlock()
 
-		return
+		return true
 	}
 
 	h.freeMark(reserved)
 	h.removeFile(key)
+
+	return true
 }
 
 // restoreRules puts a running listed guest's rules back from its file, or loses it, closed, which
@@ -2905,11 +2914,13 @@ func (h *Host) Detach(ctx context.Context, key string) {
 		if unrestored {
 			listed := fileErr != nil || file.Listed
 			h.keep(key, newRecorder(listed, true).freeze(counts{unread: true}))
-			h.settleGone(ctx, key)
 
-			h.mu.Lock()
-			delete(h.unrestored, key)
-			h.mu.Unlock()
+			// ONE NOT SETTLED STAYS UNRESTORED, for the next recovery to settle once its marks read.
+			if h.settleGone(ctx, key) {
+				h.mu.Lock()
+				delete(h.unrestored, key)
+				h.mu.Unlock()
+			}
 		}
 
 		return
@@ -3551,14 +3562,20 @@ func (h *Host) reconcileOne(ctx context.Context, a *attached, running bool) {
 		// A LISTED GUEST, AND AN OPEN ROUTED ONE, whose only resolver is the one billet gives
 		// it (#1307). WHETHER A LIST'S RULES HAD GONE is read before they are put back: a CI
 		// job's are owed its end when they had and cannot come back (#1450).
-		// ITS OWN PATH, ON ITS RECORDED INTERFACE AND TABLE.
-		gone := file.Listed && file.Kind == BridgePort && h.recordedPathGone(ctx, a.Key, file.Interface)
+		// ITS OWN PATH, ON ITS RECORDED INTERFACE AND TABLE, READ ONCE: what decides its end and whether
+		// it may wait unserved see the same tables.
+		var held heldRules
+		if file.Listed {
+			held = h.readTables(ctx)
+		}
+
+		gone := file.Listed && file.Kind == BridgePort && h.recordedPathGone(held, a.Key, file.Interface)
 
 		// NOT SERVED WHILE THE MARKS ARE UNKNOWN (#1488), which a resolver needs: a list whose own path
 		// is proved in force waits as it is, and one not proved is closed, which needs no mark; an open
 		// routed guest waits as main left it.
 		if !h.marksKnownNow() {
-			if file.Listed && !h.foundPathHolds(ctx, a.Key, file) {
+			if file.Listed && !foundPathHolds(held, a.Key, file) {
 				if h.takeFound(a) {
 					h.lose(ctx, a, loss{file: &file, ending: gone, why: errMarksUnknown})
 				}
@@ -3639,7 +3656,8 @@ func (h *Host) reconcileOne(ctx context.Context, a *attached, running bool) {
 	}
 }
 
-// marksKnownNow says whether every map that keys on a mark was read at the last scan.
+// marksKnownNow says whether every map that keys on a mark was read at the last scan whose dispatch
+// read; one whose dispatch could not be read changes neither, as it leaves scanned.
 func (h *Host) marksKnownNow() bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -3647,29 +3665,29 @@ func (h *Host) marksKnownNow() bool {
 	return h.marksKnown
 }
 
-// foundPathHolds says whether the tables prove a found listed guest's own path in force on the
-// interface and in the table its record names: what it sends reaches its job chain from a hooked,
-// unflagged base chain, and its job and deny chains hold rules; and a bridge port is cut off from its
-// peers at the forward hook and refused at the IP layer. A table that cannot be read proves nothing,
-// so it does not hold (#1488): what waits unserved must be proved closed to what its list does not
-// admit. Its rule counts are not compared with a rendering: the host's networks and its mark, which
-// they depend on, are not read here.
-func (h *Host) foundPathHolds(ctx context.Context, key string, file attachmentFile) bool {
-	held := h.readTables(ctx)
+// foundPathHolds says whether held proves a found listed guest's own path in force on the interface
+// and in the table its record names: what it sends reaches its job chain from a hooked, unflagged base
+// chain dispatching as baseScript writes it, and its job and deny chains hold rules; and a bridge port
+// is cut off from its peers at the forward hook and refused at the IP layer, each base chain as
+// baseScript writes it. A table that cannot be read proves nothing, so it does not hold (#1488): what
+// waits unserved must be proved closed to what its list does not admit. Its own chains' rule counts are
+// not compared with a rendering: the host's networks and its mark, which they depend on, are not read
+// here.
+func foundPathHolds(held heldRules, key string, file attachmentFile) bool {
 	guests := held.of(file.Kind.table())
 
 	path := guests.unread == nil && !held.ingressOpen(key, file.Interface, file.Kind) &&
-		guests.rules["deny_"+key] > 0
+		guests.chainIs("prerouting", exprDispatch) && guests.rules["deny_"+key] > 0
 	if file.Kind != BridgePort {
 		return path
 	}
 
 	name, routed := fmt.Sprintf("%q", file.Interface), held.routed
 
-	return path && guests.hookedAs("forward", "filter", "forward") && guests.rules["forward"] > 0 &&
+	return path && guests.hookedAs("forward", "filter", "forward") && guests.chainIs("forward", exprPortsIn, exprPortsOut) &&
 		guests.maps["ports"][name] == "fwd_"+key && guests.rules["fwd_"+key] > 0 &&
 		routed.unread == nil && routed.declared && !routed.flagged &&
-		routed.hookedAs("port_l3", "filter", "prerouting") && routed.rules["port_l3"] > 0 &&
+		routed.hookedAs("port_l3", "filter", "prerouting") && routed.chainIs("port_l3", exprPortL3) &&
 		slices.Contains(routed.sets["bridge_ports"], name)
 }
 
@@ -3681,16 +3699,18 @@ func openBridge(file attachmentFile) bool {
 		file.Kind == BridgePort && ifaceRe.MatchString(file.Interface)
 }
 
-// recordedPathGone says whether a CI job's own rules on its recorded interface had gone: what it sends
-// there falls through to the base chain's accept (ingressOpen: its table not there or flagged, its
-// prerouting hook gone, off its hook or emptied, its element not jumping to its job chain, or that
-// chain empty), or its deny chain holds nothing. Its drop, which only this node writes, is a close,
-// never rules gone. A bridge table that cannot be read says they had not: what it decides is a job's
-// end, which a guess must not owe.
-func (h *Host) recordedPathGone(ctx context.Context, key, iface string) bool {
-	held := h.readTables(ctx)
+// recordedPathGone says whether held proves a CI job's own rules on its recorded interface had gone:
+// what it sends there falls through to the base chain's accept (ingressOpen: its table not there or
+// flagged, its prerouting hook gone, off its hook or emptied, its element not jumping to its job chain,
+// or that chain empty), its deny chain holds nothing, or its port's cut-off from its peers is gone (the
+// forward hook, its element there, or its chain), all of which ADR-028 counts as a job's own rules, as
+// a served job's own path does (ownPathIn). Its drop, which only this node writes, is a close, never
+// rules gone. A bridge table that cannot be read says they had not: what it decides is a job's end,
+// which a guess must not owe.
+func (h *Host) recordedPathGone(held heldRules, key, iface string) bool {
+	bridge := held.bridge
 
-	if err := held.bridge.unread; err != nil {
+	if err := bridge.unread; err != nil {
 		h.log.Warn("could not tell whether a guest's own rules had gone", "guest", key, "error", err)
 
 		return false
@@ -3700,7 +3720,10 @@ func (h *Host) recordedPathGone(ctx context.Context, key, iface string) bool {
 		return !held.ingressClosed(key, iface, BridgePort)
 	}
 
-	return held.ingressOpen(key, iface, BridgePort) || held.bridge.rules["deny_"+key] == 0
+	cutOff := bridge.hookedAs("forward", "filter", "forward") &&
+		bridge.maps["ports"][fmt.Sprintf("%q", iface)] == "fwd_"+key && bridge.rules["fwd_"+key] > 0
+
+	return held.ingressOpen(key, iface, BridgePort) || bridge.rules["deny_"+key] == 0 || !cutOff
 }
 
 // ingressOf says whether iface's element in kind's table jumps to key's job chain. A listing that

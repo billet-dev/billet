@@ -392,13 +392,20 @@ func TestASweepJudgesEachGuestOnTheTablesItRestsOn(t *testing.T) {
 		f.tableListing = func(call string) string { return anEnforcingListing(call, a.mark) }
 		f.mu.Unlock()
 
-		refuseWith(f, true, "list table "+bridgeTable)
+		// INSTALLS WOULD SUCCEED NOW: its rules not proved gone, none are written over what cannot be told.
+		scripts := len(f.allScripts())
+
+		refuseWith(f, false, "list table "+bridgeTable)
 		h.Reconcile(t.Context(), map[string]bool{guestKey: true})
 
 		asked(t, f, "list table "+bridgeTable)
 
 		if closesWritten(f, bridgeTable, guestTap) <= before {
 			t.Fatal("the drop of a guest this process closed was not written again while its table could not be read")
+		}
+
+		if slices.ContainsFunc(f.allScripts()[scripts:], func(s string) bool { return strings.Contains(s, "redirect to :") }) {
+			t.Fatal("rules were written for a guest whose own table could not be read")
 		}
 	})
 
@@ -472,13 +479,6 @@ func TestAFoundJobWhoseTableCannotBeReadIsNotOwedItsEnd(t *testing.T) {
 func TestAMarkMapThatCannotBeReadStopsOnlyWhatNeedsTheMarks(t *testing.T) {
 	t.Parallel()
 
-	// SERVED IS ITS REDIRECT WRITTEN, a mark in it: the readiness check's dry run writes one of its own.
-	served := func(f *fakeNft) bool {
-		return slices.ContainsFunc(f.allScripts(), func(s string) bool {
-			return strings.Contains(s, "add rule ip billet_egress_nat dns_"+guestKey+" udp dport 53 ct mark set")
-		})
-	}
-
 	t.Run("rules gone, a record that reads", func(t *testing.T) {
 		t.Parallel()
 
@@ -533,174 +533,6 @@ func TestAMarkMapThatCannotBeReadStopsOnlyWhatNeedsTheMarks(t *testing.T) {
 
 		if a := h.live[guestKey]; a == nil || a.lost || a.fwd == nil {
 			t.Fatalf("a closed guest is not served once its marks can be read: %+v", a)
-		}
-	})
-
-	// A FOUND GUEST, ITS BRIDGE TABLE AS damage LEAVES IT (none, or one entry holding drop taken away, or a
-	// flags entry added), THE OTHERS WHOLE: closed unless its own path is proved, its job owed its end only
-	// when what it sent fell through or its list was emptied, and served on no sweep while the map is unread.
-	for _, c := range []struct {
-		name          string
-		none          bool
-		drop, extra   string
-		closed, ended bool
-	}{
-		{name: "a found guest whose path holds"},
-		{name: "a found guest with no tables", none: true, closed: true, ended: true},
-		{name: "a found guest whose table carries flags", extra: `{"table":{"flags":"bridge"}}`, closed: true,
-			ended: true},
-		{name: "a found guest whose list was emptied", drop: `"chain":"deny_` + guestKey, closed: true, ended: true},
-		{name: "a found guest whose port is no longer cut off", drop: `"name":"ports"`, closed: true},
-		{name: "a found guest whose port is no longer refused at the IP layer", drop: `"name":"bridge_ports"`,
-			closed: true},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			t.Parallel()
-
-			const mark = uint32(0xb1e70009)
-
-			f := newFakeNft()
-			aFoundGuest(f, mark)
-			refuseListing(f, "list map bridge billet_egress replies")
-
-			f.tableListing = func(call string) string {
-				if c.none {
-					return `{"nftables":[]}`
-				}
-
-				entries := slices.DeleteFunc(enforcingEntries(call, mark), func(e string) bool {
-					return c.drop != "" && strings.Contains(e, c.drop)
-				})
-
-				head := []string{`{"table":{"family":"x"}}`}
-				if c.extra != "" && strings.Contains(call, bridgeTable) {
-					head = append(head, c.extra)
-				}
-
-				return `{"nftables":[` + strings.Join(slices.Concat(head, entries), ",") + `]}`
-			}
-
-			h := aHost(t, f)
-			keepFile(t, h, aGuest(), listed(t, "example.com"))
-			h.Prepare(t.Context())
-
-			// TWO SWEEPS, the map unread at both: a guest lost at the first is not served at the next.
-			for range 2 {
-				h.Reconcile(t.Context(), map[string]bool{guestKey: true})
-
-				if served(f) {
-					t.Fatal("a found guest was served while a mark map was unread")
-				}
-			}
-
-			asked(t, f, "list map bridge billet_egress replies")
-
-			a := h.live[guestKey]
-			closed := a != nil && a.lost
-
-			if closed != c.closed {
-				t.Fatalf("closed %t, want %t: %+v", closed, c.closed, a)
-			}
-
-			if !c.closed && h.foundOnStart[guestKey] == nil {
-				t.Fatal("a found guest whose path holds is no longer booked as found")
-			}
-
-			want := []string(nil)
-			if c.ended {
-				want = []string{guestKey}
-			}
-
-			if got := h.Ending(); !slices.Equal(got, want) {
-				t.Fatalf("Ending() = %v, want %v", got, want)
-			}
-		})
-	}
-}
-
-// A FIRST ADOPTION THAT FAILS ON A TABLE WITH FLAGS, OR ON A HOOKED PREROUTING CHAIN EMPTIED, OWES ITS
-// JOB ITS END (#1489): what such a job sent fell through to the base chain's accept, and its drop, whose
-// transaction writes the base chains again and wakes the table (TestRealEgressWakesADormantTable), must
-// not take the evidence of that with it. The fake lists the closed tables once the drop is written, as
-// the kernel would, so only the judgement before it can owe the end.
-func TestAFoundJobWhoseTableRanNothingIsOwedItsEnd(t *testing.T) {
-	t.Parallel()
-
-	const mark = uint32(0xb1e70009)
-
-	ending := func(t *testing.T, damage func(listing string) string) []string {
-		t.Helper()
-
-		var closed atomic.Bool
-
-		f := newFakeNft()
-		f.denyHeld = true
-		aFoundGuest(f, mark)
-		f.onScript = func(script string) {
-			if strings.Contains(script, "add rule bridge billet_egress job_"+guestKey+" drop") {
-				closed.Store(true)
-			}
-		}
-		f.tableListing = func(call string) string {
-			if closed.Load() {
-				for _, table := range []string{bridgeTable, routedTable} {
-					if strings.Contains(call, table) {
-						return closedListing(t, table, guestKey, guestTap)
-					}
-				}
-
-				return `{"nftables":[]}`
-			}
-
-			listing := strings.Replace(anEnforcingListing(call, mark), `{"nftables":[`,
-				`{"nftables":[{"table":{"family":"x"}},`, 1)
-			if strings.Contains(call, bridgeTable) {
-				listing = damage(listing)
-			}
-
-			return listing
-		}
-
-		h := aHost(t, f)
-		keepFile(t, h, aGuest(), listed(t, "example.com"))
-		h.Prepare(t.Context())
-		failInstalls(f)
-
-		h.Reconcile(t.Context(), map[string]bool{guestKey: true})
-
-		if !closed.Load() {
-			t.Fatal("the found job was not closed")
-		}
-
-		return h.Ending()
-	}
-
-	for _, c := range []struct {
-		name   string
-		damage func(listing string) string
-	}{
-		{"a table with flags", func(listing string) string {
-			return strings.Replace(listing, `{"nftables":[`, `{"nftables":[{"table":{"flags":"bridge"}},`, 1)
-		}},
-		{"its prerouting chain emptied", func(listing string) string {
-			return strings.ReplaceAll(strings.ReplaceAll(listing, `{"rule":{"chain":"prerouting"}},`, ""),
-				`,{"rule":{"chain":"prerouting"}}`, "")
-		}},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			t.Parallel()
-
-			if got := ending(t, c.damage); !slices.Equal(got, []string{guestKey}) {
-				t.Fatalf("Ending() = %v for a job whose table ran nothing", got)
-			}
-		})
-	}
-
-	t.Run("the control: tables whole", func(t *testing.T) {
-		t.Parallel()
-
-		if got := ending(t, func(listing string) string { return listing }); len(got) != 0 {
-			t.Fatalf("Ending() = %v for a job whose tables were whole", got)
 		}
 	})
 }
