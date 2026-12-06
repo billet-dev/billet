@@ -36,6 +36,11 @@ const (
 	// in. Embedded so a test can pin what the package installs.
 	BackupUnitName  = "billet-backup.service"
 	BackupTimerName = "billet-backup.timer"
+	// NodeBackupUnitName and NodeBackupTimerName are a node host's backup (#1574):
+	// the monitor's store, the cephadm daemons, /etc/ceph, /etc/billet and the
+	// node's identity, for the day the host's only system drive dies.
+	NodeBackupUnitName  = "billet-node-backup.service"
+	NodeBackupTimerName = "billet-node-backup.timer"
 	// UpgradeUnitName and UpgradeTimerName are the root executor of a recorded
 	// rollout on a control-plane host, and ImagesRefreshUnitName and
 	// ImagesRefreshTimerName the daily guest-image refresh on a node. Both
@@ -84,6 +89,14 @@ var BackupUnit string
 
 //go:embed billet-backup.timer
 var BackupTimer string
+
+// NodeBackupUnit and NodeBackupTimer are a node host's scheduled backup.
+//
+//go:embed billet-node-backup.service
+var NodeBackupUnit string
+
+//go:embed billet-node-backup.timer
+var NodeBackupTimer string
 
 // UpgradeUnit and UpgradeTimer are the scheduled host upgrade this build ships.
 //

@@ -31,6 +31,7 @@ var (
 	_ firecracker.GoldenFileStore  = cephRootDisk{}
 	_ firecracker.WorkspaceVolumes = cephRootDisk{}
 	_ firecracker.RootStores       = cephRootDisk{}
+	_ firecracker.HeldRootDisk     = cephRootDisk{}
 
 	// A SUSPENDED WORKSPACE'S DISKS (#514), which only the store keeps.
 	_ firecracker.WorkspaceSuspensions = cephRootDisk{}
