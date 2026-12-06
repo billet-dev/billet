@@ -74,7 +74,7 @@ func (s *Server) browserSession(w http.ResponseWriter, r *http.Request, signedOu
 		return false
 	}
 
-	_, _, _, refused := s.session(r, token)
+	_, _, _, refused := s.session(r, token) //nolint:dogsled // only the refusal decides whether the app is served; the grant, CSRF hash and assertion end are other routes'
 	switch refused {
 	case nil:
 		return true
