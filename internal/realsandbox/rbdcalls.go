@@ -16,9 +16,10 @@ type rbdCall struct {
 	// created is the image a clone, create, cp or import made: pool/image.
 	created string
 	// mapped is what a device map named: an image, or a snapshot (pool/image@snap);
-	// unmaps says the call is a device unmap, which nothing may interrupt.
-	mapped string
-	unmaps bool
+	// unmaps says the call is a device unmap, which nothing may interrupt, and unmapped
+	// what an unmap by spec named.
+	mapped, unmapped string
+	unmaps           bool
 	// removed is an image the call took away from its name (rm, trash mv, or the
 	// source of a rename); renamed is a rename's target.
 	removed, renamed string
@@ -33,8 +34,8 @@ type rbdCall struct {
 // only, as billet's store spells it (ceph.Client.identity); rbdValueOptions take a value
 // and say nothing of it or of what a call makes, maps or removes; rbdSelectorOptions
 // take a value that names an image in place of a spec, which billet gives only to a
-// call that makes, maps and removes nothing, so one is read with no other. Nothing
-// else that takes a value is read.
+// call that makes, maps and removes nothing, so one is read only beside such a verb.
+// Nothing else that takes a value is read.
 var (
 	rbdIdentityOptions = map[string]bool{"--id": true, "--conf": true, "--keyring": true}
 	rbdValueOptions    = map[string]bool{
@@ -169,7 +170,13 @@ func parseRBDCall(args []string) rbdCall {
 	case verb == "device" && len(words) == 3 && words[1] == "map", verb == "map" && len(words) == 2:
 		call.mapped, ok = spec(words[len(words)-1], true)
 	case verb == "device" && len(words) >= 2 && words[1] == "unmap":
+		// BY SPEC OR BY DEVICE: an unmap by spec names what it released; one by a device's
+		// path names nothing the records can attribute.
 		call.unmaps = true
+
+		if len(words) == 3 && !strings.HasPrefix(words[2], "/") {
+			call.unmapped, ok = spec(words[2], true)
+		}
 	case (verb == "rm" || verb == "remove") && len(words) == 2:
 		call.removed, ok = spec(words[1], false)
 	case verb == "trash" && len(words) == 3 && words[1] == "mv":

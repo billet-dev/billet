@@ -286,51 +286,94 @@ func TestARecordedRBDLeftRunningIsEndedByItsRecordAlone(t *testing.T) {
 	}
 }
 
-// A CALLER THAT KILLS THE WRAPPER OF AN UNMAP LEAVES THE UNMAP RUNNING: an unmap killed
-// in flight can blocklist the host's kernel client, so its rbd has no death signal.
+// sessionOf is a process's session, field 6 of its stat.
+func sessionOf(t *testing.T, pid int) int {
+	t.Helper()
+
+	raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	fields := strings.Fields(string(raw[bytes.LastIndexByte(raw, ')')+1:]))
+	if len(fields) < 4 {
+		t.Fatalf("the stat of %d is cut short: %q", pid, raw)
+	}
+
+	session, err := strconv.Atoi(fields[3])
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return session
+}
+
+// A CALLER THAT KILLS THE WRAPPER OF AN UNMAP, OR SIGNALS ITS WHOLE PROCESS GROUP, LEAVES
+// THE UNMAP RUNNING: an unmap killed in flight can blocklist the host's kernel client, so
+// its rbd has no death signal and is a session of its own, whatever way the call spells
+// its unmap.
 func TestKillingTheRBDWrapperLeavesItsUnmapRunning(t *testing.T) {
 	t.Parallel()
 
-	wrapper, records := writeWrapper(t, "#!/bin/sh\nexec sleep 600\n")
+	for _, args := range [][]string{
+		{"--id", "billet", "device", "unmap", "a/b"},
+		{"device", "--id", "billet", "unmap", "a/b"},
+		{"unmap", "a/b"},
+	} {
+		wrapper, records := writeWrapper(t, "#!/bin/sh\nexec sleep 600\n")
 
-	cmd := exec.CommandContext(t.Context(), wrapper, "--id", "billet", "device", "unmap", "a/b")
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
+		cmd := exec.CommandContext(t.Context(), wrapper, args...)
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
-	c := waitRecorded(t, records)
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
 
-	t.Cleanup(func() {
-		if start, gone, err := startTime(c.pid); err == nil && !gone && start == c.start {
-			if err := syscall.Kill(c.pid, syscall.SIGKILL); err != nil {
-				t.Logf("end the unmap %d the test left: %v", c.pid, err)
+		c := waitRecorded(t, records)
+
+		t.Cleanup(func() {
+			if start, gone, err := startTime(c.pid); err == nil && !gone && start == c.start {
+				if err := syscall.Kill(c.pid, syscall.SIGKILL); err != nil {
+					t.Logf("end the unmap %d the test left: %v", c.pid, err)
+				}
 			}
-		}
-	})
+		})
 
-	if err := cmd.Process.Kill(); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := cmd.Wait(); err == nil {
-		t.Fatal("the wrapper ended cleanly though it was killed")
-	}
-
-	// STILL RUNNING A WHILE AFTER, so a death signal would have landed.
-	for range 10 {
-		if start, gone, err := startTime(c.pid); err != nil || gone || start != c.start {
-			t.Fatalf("the unmap %d its killed wrapper ran was ended (%v)", c.pid, err)
+		// THE PID THE RECORD NAMES IS THE rbd'S OWN, a session's leader: setsid forked nothing.
+		if session := sessionOf(t, c.pid); session != c.pid {
+			t.Errorf("%q: the unmap %d is in session %d, not one of its own", args, c.pid, session)
 		}
 
-		time.Sleep(50 * time.Millisecond)
+		if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
+			t.Fatal(err)
+		}
+
+		if err := cmd.Wait(); err == nil {
+			t.Fatalf("%q: the wrapper ended cleanly though it was killed", args)
+		}
+
+		// STILL RUNNING A WHILE AFTER, so a signal or a death signal would have landed.
+		for range 10 {
+			if start, gone, err := startTime(c.pid); err != nil || gone || start != c.start {
+				t.Fatalf("%q: the unmap %d its killed wrapper ran was ended (%v)", args, c.pid, err)
+			}
+
+			time.Sleep(50 * time.Millisecond)
+		}
 	}
 }
 
 // fakeHostRBD is a host rbd whose kernel table holds held devices of spec and other
-// devices of another's: `--format json device list` lists them, an unmap of spec takes
-// one of them while any is left and fails as rbd does when none is, and when stuck is set
-// an unmap answers success and takes none. Every call is a line of the log it answers.
-func fakeHostRBD(t *testing.T, spec string, held, other int, stuck bool) (string, string) {
+// devices of another's: `device list` lists them as rbd's JSON, and an unmap of spec
+// takes one of them while any is left and fails as rbd does when none is. Its mode makes
+// an unmap answer success and take none ("stuck"), fail and take none ("refuses"), or
+// fail as another unmapper takes the device meanwhile ("raced"). Every call is a line of
+// the log it answers.
+func fakeHostRBD(t *testing.T, spec string, held, other int, mode string) (string, string) {
 	t.Helper()
 
 	dir := t.TempDir()
@@ -341,10 +384,12 @@ func fakeHostRBD(t *testing.T, spec string, held, other int, stuck bool) (string
 		t.Fatal(err)
 	}
 
-	take := "echo $((n - 1)) > '" + state + "'"
-	if stuck {
-		take = ":"
-	}
+	take := map[string]string{
+		"":        "echo $((n - 1)) > '" + state + "'",
+		"stuck":   ":",
+		"refuses": "echo 'rbd: sysfs write failed' >&2; exit 16",
+		"raced":   "echo $((n - 1)) > '" + state + "'; echo 'rbd: " + spec + ": not a mapped image or snapshot' >&2; exit 22",
+	}[mode]
 
 	fake := filepath.Join(dir, "rbd")
 	writeExecutable(t, fake, `#!/bin/sh
@@ -352,6 +397,7 @@ printf '%s\n' "$*" >> '`+log+`'
 n=$(cat '`+state+`')
 case " $* " in
 *" device list "*)
+	echo 'rbd: a warning only on standard error' >&2
 	printf '['
 	sep=
 	i=0
@@ -387,18 +433,18 @@ esac
 // AN IMAGE THE RUNS MADE AND MAPPED IS UNMAPPED BY ITS SPEC, with its last map's
 // identity, as often as the kernel's table maps it and never more than the runs mapped
 // it; one the table maps more often than the runs did may be another's, and is left;
-// and it is said unmapped only once the table holds none of it.
+// and it is said unmapped only once the table holds none of it, whatever an unmap said.
 func TestOnlyTheRunsOwnImagesAreUnmappedByTheirSpec(t *testing.T) {
 	t.Parallel()
 
 	const (
-		list = "--format json device list\n"
+		list = "--id billet --format json device list\n"
 		once = "--id billet device unmap cache/billet-a\n"
 	)
 
 	for name, tc := range map[string]struct {
 		mapped, held, other int
-		stuck               bool
+		mode                string
 		want                string
 		fails               string
 	}{
@@ -408,9 +454,11 @@ func TestOnlyTheRunsOwnImagesAreUnmappedByTheirSpec(t *testing.T) {
 		"mapped twice, held by none":   {mapped: 2, held: 0, want: list},
 		"beside others' devices":       {mapped: 1, held: 1, other: 2, want: list + once + list},
 		"held more often than mapped":  {mapped: 1, held: 2, want: list, fails: "the kernel maps it 2 times"},
-		"an unmap that unmaps nothing": {mapped: 1, held: 1, stuck: true, want: list + once + list, fails: "still mapped 1 times"},
+		"an unmap that unmaps nothing": {mapped: 1, held: 1, mode: "stuck", want: list + once + list, fails: "still mapped 1 times after"},
+		"an unmap refused":             {mapped: 2, held: 2, mode: "refuses", want: list + once + list, fails: "could not be unmapped"},
+		"an unmap raced to the device": {mapped: 1, held: 1, mode: "raced", want: list + once + list},
 	} {
-		fake, log := fakeHostRBD(t, "cache/billet-a", tc.held, tc.other, tc.stuck)
+		fake, log := fakeHostRBD(t, "cache/billet-a", tc.held, tc.other, tc.mode)
 
 		failures := unmapWhatTheRunsMade(t, fake, unmapPlan{
 			unmap: map[string]unmap{"cache/billet-a": {identity: []string{"--id", "billet"}, maps: tc.mapped}},
@@ -435,13 +483,14 @@ func TestOnlyTheRunsOwnImagesAreUnmappedByTheirSpec(t *testing.T) {
 }
 
 // A DEVICE LIST THAT CANNOT BE READ WHOLE leaves the spec: a row that does not say what
-// it maps, or an answer that is not JSON, is could-not-tell.
+// it maps, an answer that is not JSON, or one that is no list is could-not-tell.
 func TestADeviceListNotReadWholeLeavesTheSpec(t *testing.T) {
 	t.Parallel()
 
 	for name, answer := range map[string]string{
 		"a row with no snap": `[{"pool":"cache","name":"billet-a"}]`,
 		"not JSON":           `pool name snap`,
+		"null":               `null`,
 	} {
 		dir := t.TempDir()
 		fake := filepath.Join(dir, "rbd")
@@ -528,6 +577,11 @@ esac
 
 		time.Sleep(50 * time.Millisecond)
 	}
+
+	// OUT OF REACH OF A SIGNAL TO THIS RUN'S PROCESS GROUP.
+	if session := sessionOf(t, pid); session != pid {
+		t.Errorf("the unmap left running is in session %d, not one of its own", session)
+	}
 }
 
 // AN UNMAP, OR A CALL NOT READ, IS NEVER KILLED: it is waited for, and one still running
@@ -608,12 +662,41 @@ func TestTheTeardownRefusesWhatItCannotRead(t *testing.T) {
 	created := []string{"--id", "billet", "create", "cache/billet-a", "--size", "1"}
 	mapped := []string{"--id", "billet", "device", "map", "cache/billet-a"}
 
+	// leftRunning is the map the success case leaves running, which its record must end.
+	var leftRunning int
+
 	for name, tc := range map[string]struct {
 		swept bool
 		spoil func(t *testing.T, dir string)
 		says  string
+		maps  int
 	}{
-		"records read whole":          {swept: true},
+		"records read whole": {swept: true},
+		"a map left running, ended by its record": {swept: true, maps: 2, spoil: func(t *testing.T, dir string) {
+			t.Helper()
+
+			cmd := exec.CommandContext(t.Context(), "sleep", "600")
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+
+			t.Cleanup(func() {
+				if err := cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
+					t.Errorf("end %d: %v", cmd.Process.Pid, err)
+				}
+
+				_ = cmd.Wait() //nolint:errcheck // ended by its record or by the cleanup
+			})
+
+			start, _, err := startTime(cmd.Process.Pid)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			leftRunning = cmd.Process.Pid
+
+			writeRecord(t, dir, 3, mapped, cmd.Process.Pid, start, -1)
+		}},
 		"a sweep that proved nothing": {says: "not every process of the sandbox was proved ended"},
 		"a stray file": {swept: true, says: "recorded calls are not read", spoil: func(t *testing.T, dir string) {
 			t.Helper()
@@ -673,8 +756,19 @@ func TestTheTeardownRefusesWhatItCannotRead(t *testing.T) {
 			t.Errorf("%s: refused %q, want it saying %q", name, refused, tc.says)
 		}
 
-		if u, ok := plan.unmap["cache/billet-a"]; !ok || u.maps != 1 {
-			t.Errorf("%s: the plan names %+v, want cache/billet-a once, as what is left or unmapped", name, plan.unmap)
+		if tc.maps == 0 {
+			tc.maps = 1
+		}
+
+		if tc.maps == 2 {
+			if _, gone, err := startTime(leftRunning); err != nil || !gone {
+				t.Errorf("%s: the map %d left running was not ended by its record (%v)", name, leftRunning, err)
+			}
+		}
+
+		if u, ok := plan.unmap["cache/billet-a"]; !ok || u.maps != tc.maps {
+			t.Errorf("%s: the plan names %+v, want cache/billet-a %d times, as what is left or unmapped", name,
+				plan.unmap, tc.maps)
 		}
 	}
 }
@@ -704,11 +798,12 @@ func TestTheRecordsTheWrapperWritesAreWhatIsUnmapped(t *testing.T) {
 		}
 	}
 
-	fake, log := fakeHostRBD(t, "cache/billet-w", 1, 0, false)
+	fake, log := fakeHostRBD(t, "cache/billet-w", 1, 0, "")
 	undoRecordedMaps(t, &made{records: records, hostRBD: fake}, true)
 
 	body, err := os.ReadFile(log)
-	if want := "--format json device list\n--id billet device unmap cache/billet-w\n--format json device list\n"; err != nil ||
+	if want := "--id billet --format json device list\n--id billet device unmap cache/billet-w\n" +
+		"--id billet --format json device list\n"; err != nil ||
 		string(body) != want {
 		t.Errorf("the host's rbd was asked %q (%v), want the image the records name unmapped by its spec", body, err)
 	}

@@ -27,7 +27,8 @@ func failedCall(name string, call rbdCall) recordedCall {
 }
 
 // ONLY AN IMAGE THE RUNS MADE AND MAPPED IS UNMAPPED, by its spec, on the cluster it was
-// made on, as often as any call asked to map it after it was made, with its last map's
+// made on, as often as any call asked to map it after it was made less the unmaps of it
+// by spec that ended well (one by a device's path names nothing), with its last map's
 // identity. A snapshot's map, an image no call made before its map or made on another
 // cluster, an image made by a call that did not end well, an image any call asked to
 // remove or rename away (before or after its map, whatever that call answered), and a
@@ -67,6 +68,15 @@ func TestOnlyWhatTheRunsMadeAndMappedIsUnmapped(t *testing.T) {
 		endedCall("call.75", rbdCall{created: "cache/billet-k", conf: "/a.conf"}),
 		endedCall("call.76", rbdCall{mapped: "cache/billet-k", conf: "/a.conf"}),
 		endedCall("call.77", rbdCall{mapped: "cache/billet-k", conf: "/b.conf"}),
+		endedCall("call.85", rbdCall{created: "cache/billet-m"}),
+		endedCall("call.86", rbdCall{mapped: "cache/billet-m", identity: []string{"--id", "m"}}),
+		endedCall("call.87", rbdCall{mapped: "cache/billet-m", identity: []string{"--id", "m"}}),
+		endedCall("call.88", rbdCall{unmaps: true, unmapped: "cache/billet-m"}),
+		failedCall("call.89", rbdCall{unmaps: true, unmapped: "cache/billet-m"}),
+		endedCall("call.90", rbdCall{created: "cache/billet-n"}),
+		endedCall("call.91", rbdCall{mapped: "cache/billet-n"}),
+		endedCall("call.92", rbdCall{unmaps: true, unmapped: "cache/billet-n"}),
+		endedCall("call.93", rbdCall{unmaps: true}),
 		failedCall("call.80", rbdCall{created: "cache/billet-j"}),
 		failedCall("call.81", rbdCall{removed: "cache/billet-j", renamed: "cache/golden-j"}),
 		endedCall("call.82", rbdCall{mapped: "cache/golden-j"}),
@@ -79,6 +89,7 @@ func TestOnlyWhatTheRunsMadeAndMappedIsUnmapped(t *testing.T) {
 	want := map[string]unmap{
 		"cache/billet-a": {identity: []string{"--id", "last"}, maps: 3},
 		"cache/golden-g": {identity: []string{"--id", "g"}, maps: 1},
+		"cache/billet-m": {identity: []string{"--id", "m"}, maps: 1},
 	}
 
 	if len(plan.unmap) != len(want) {
@@ -96,7 +107,8 @@ func TestOnlyWhatTheRunsMadeAndMappedIsUnmapped(t *testing.T) {
 		"call.21: ", "cache/billet-e: mapped by a run, which also asked to remove it", "call.40: ",
 		"cache/billet-h: mapped by a run, which also asked to remove it",
 		"cache/billet-i: mapped by the runs on more than one cluster",
-		"cache/billet-k: mapped by the runs on more than one cluster", "call.82: "} {
+		"cache/billet-k: mapped by the runs on more than one cluster", "call.82: ",
+		"cache/billet-n: unmapped by the runs as often as they mapped it"} {
 		if !strings.Contains(report, says) {
 			t.Errorf("the report does not say %q:\n%s", says, report)
 		}

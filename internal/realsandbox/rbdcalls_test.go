@@ -42,7 +42,10 @@ func TestARecordedRBDCallIsReadOnlyInBilletsGrammar(t *testing.T) {
 			rbdCall{understood: true, removed: "cache/billet-l1", renamed: "cache/golden-l1"}},
 		{"a listing", with("--format", "json", "device", "list"), rbdCall{understood: true, conf: conf, identity: id}},
 		{"an unmap", with("device", "unmap", "cache/billet-l1"),
+			rbdCall{understood: true, unmaps: true, unmapped: "cache/billet-l1", conf: conf, identity: id}},
+		{"an unmap by a device", with("device", "unmap", "/dev/rbd3"),
 			rbdCall{understood: true, unmaps: true, conf: conf, identity: id}},
+		{"an unmap of a spec billet never gives", []string{"device", "unmap", "a/ns/b"}, rbdCall{}},
 		{"a restore makes nothing of the runs'", with("trash", "restore", "-p", "cache", "--image-id", "ab12", "--image", "x"),
 			rbdCall{understood: true, conf: conf, identity: id}},
 		{"an image named by option, beside a create", []string{"create", "--image", "foo", "cache/bar"}, rbdCall{}},
@@ -75,7 +78,7 @@ func TestARecordedRBDCallIsReadOnlyInBilletsGrammar(t *testing.T) {
 	} {
 		got := parseRBDCall(tc.args)
 		if got.understood != tc.want.understood || got.created != tc.want.created || got.mapped != tc.want.mapped ||
-			got.unmaps != tc.want.unmaps ||
+			got.unmaps != tc.want.unmaps || got.unmapped != tc.want.unmapped ||
 			got.removed != tc.want.removed || got.renamed != tc.want.renamed || got.conf != tc.want.conf ||
 			!slices.Equal(got.identity, tc.want.identity) {
 			t.Errorf("%s: %q read as %+v, want %+v", tc.name, tc.args, got, tc.want)

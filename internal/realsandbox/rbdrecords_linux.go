@@ -41,12 +41,15 @@ const (
 // under flock in records, so the records read in the order the calls began whatever
 // the clock does, and writes the call's arguments, NUL-separated, to a file named for
 // it, running no call it could not record. Its child is started under setpriv's death
-// signal, in the foreground with the caller's own input and signals, and proves its
+// signal, in the foreground with the caller's own input, and proves its
 // parent is still the wrapper after the signal is armed: a caller that kills the
 // wrapper then kills the rbd too, as it would kill the host's rbd run directly. AN
-// UNMAP'S CHILD HAS NO DEATH SIGNAL, and outlives a killed wrapper to end on its own:
-// an unmap killed in flight can leave the kernel client's lock behind, and a later break
-// of it blocklists every device of the host (2026-10-03, measured by the Ceph store). The
+// UNMAP'S CHILD HAS NO DEATH SIGNAL, and its rbd is a session of its own, so it outlives
+// a killed wrapper and a signal to the caller's process group to end on its own: an
+// unmap killed in flight can leave the kernel client's lock behind, and a later break of
+// it blocklists every device of the host (2026-10-03, measured by the Ceph store). Any
+// call with an argument that is exactly unmap is taken for one, whatever rbd makes of
+// it. setsid forks nothing here, since the child leads no process group. The
 // child records its pid and start time, read and checked, before it becomes command
 // (the host's rbd in the host's namespaces); the wrapper records the status it answers
 // with. Both records are written whole or not at all, by a rename.
@@ -73,12 +76,19 @@ fields=$(IFS=" "; set -f; set -- $rest; [ $# -ge 20 ] && printf "%s %s" "$2" "${
 start=${fields#* }
 case "$start" in "" | *[!0-9]*) exit 125 ;; esac
 { printf "%s %s\n" "$$" "$start" >"$2.pid.new" && mv -f "$2.pid.new" "$2.pid"; } || exit 125
-shift 2
+if [ "$3" = unmap ]; then
+	shift 3
+	exec ` + tools.setsid + ` ` + command + ` "$@"
+fi
+shift 3
 exec ` + command + ` "$@"'
-case " $* " in
-*" device unmap "*) /bin/sh -c "$inner" rbd-call "$$" "$r" "$@" ;;
-*) ` + tools.setpriv + ` --pdeathsig KILL -- /bin/sh -c "$inner" rbd-call "$$" "$r" "$@" ;;
-esac
+unmap=
+for a; do [ "$a" = unmap ] && unmap=unmap; done
+if [ -n "$unmap" ]; then
+	/bin/sh -c "$inner" rbd-call "$$" "$r" unmap "$@"
+else
+	` + tools.setpriv + ` --pdeathsig KILL -- /bin/sh -c "$inner" rbd-call "$$" "$r" call "$@"
+fi
 status=$?
 { printf '%s\n' "$status" >"$r.done.new" && mv -f "$r.done.new" "$r.done"; }
 exit "$status"
@@ -86,15 +96,17 @@ exit "$status"
 }
 
 // wrapperTools are what the sandbox's rbd runs besides the shell's own builtins and
-// coreutils: setpriv for its call's death signal, flock for its count, and nsenter for
-// the host's namespaces.
-type wrapperTools struct{ setpriv, flock, nsenter string }
+// coreutils: setpriv for its call's death signal, setsid for an unmap's session of its
+// own, flock for its count, and nsenter for the host's namespaces.
+type wrapperTools struct{ setpriv, setsid, flock, nsenter string }
 
 // lookWrapperTools finds each wrapper tool where a script can name it as it is.
 func lookWrapperTools() (wrapperTools, error) {
 	var tools wrapperTools
 
-	for name, at := range map[string]*string{"setpriv": &tools.setpriv, "flock": &tools.flock, "nsenter": &tools.nsenter} {
+	for name, at := range map[string]*string{
+		"setpriv": &tools.setpriv, "setsid": &tools.setsid, "flock": &tools.flock, "nsenter": &tools.nsenter,
+	} {
 		path, err := exec.LookPath(name)
 		if err != nil {
 			return wrapperTools{}, fmt.Errorf("no %s on this host: %w", name, err)
@@ -529,16 +541,17 @@ func undoRecordedMaps(t *testing.T, m *made, swept bool) {
 	}
 }
 
-// mappedDevices is how many of the kernel's mappings `rbd device list` says are of spec,
-// a pool's image in its default namespace and not a snapshot, read whole or not at all.
-func mappedDevices(ctx context.Context, rbd, spec string) (int, error) {
-	out, answered, err := runWithin(ctx, rbd, "--format", "json", "device", "list")
+// mappedDevices is how many of the kernel's mappings `rbd device list`, asked with the
+// identity the runs mapped spec with, says are of spec, a pool's image in its default
+// namespace and not a snapshot, read from its output alone, whole or not at all.
+func mappedDevices(ctx context.Context, rbd string, identity []string, spec string) (int, error) {
+	r, answered := runWithin(ctx, rbd, append(slices.Clone(identity), "--format", "json", "device", "list")...)
 
 	switch {
 	case !answered:
-		return 0, fmt.Errorf("the device list did not answer: %w", err)
-	case err != nil:
-		return 0, fmt.Errorf("the device list failed: %w (%s)", err, strings.TrimSpace(out))
+		return 0, fmt.Errorf("the device list did not answer: %w", r.err)
+	case r.err != nil:
+		return 0, fmt.Errorf("the device list failed: %w (%s)", r.err, strings.TrimSpace(r.stderr))
 	}
 
 	var rows []struct {
@@ -548,8 +561,13 @@ func mappedDevices(ctx context.Context, rbd, spec string) (int, error) {
 		Snap      *string `json:"snap"`
 	}
 
-	if err := json.Unmarshal([]byte(out), &rows); err != nil {
+	// A LIST, EVEN AN EMPTY ONE: null, or anything else, is could-not-tell, never none.
+	if err := json.Unmarshal([]byte(r.stdout), &rows); err != nil {
 		return 0, fmt.Errorf("the device list is not rbd's JSON: %w", err)
+	}
+
+	if rows == nil {
+		return 0, errors.New("the device list is not a list")
 	}
 
 	pool, image, _ := strings.Cut(spec, "/")
@@ -594,7 +612,7 @@ func unmapWhatTheRunsMade(t *testing.T, rbd string, plan unmapPlan, bound time.D
 	for i, spec := range specs {
 		u := plan.unmap[spec]
 
-		held, err := mappedDevices(ctx, rbd, spec)
+		held, err := mappedDevices(ctx, rbd, u.identity, spec)
 
 		switch {
 		case err != nil:
@@ -613,31 +631,37 @@ func unmapWhatTheRunsMade(t *testing.T, rbd string, plan unmapPlan, bound time.D
 			continue
 		}
 
+		var refused string
+
 		for range held {
 			args := append(slices.Clone(u.identity), "device", "unmap", spec)
 
 			// PAST THE BOUND, nothing more is asked, and an unmap still running is left to end
 			// on its own, never killed: nothing after it may hold the teardown.
-			out, answered, err := runWithin(ctx, rbd, args...)
+			r, answered := runWithin(ctx, rbd, args...)
 			if !answered {
 				return append(failures, fmt.Sprintf("the unmap of %s, which a run made and mapped, did not answer "+
 					"within %s and is left running; these are left as they are: %s", spec, bound,
 					strings.Join(specs[i:], ", ")))
 			}
 
-			if err != nil {
-				failures = append(failures, fmt.Sprintf("%s, which a run made and mapped, could not be unmapped "+
-					"(%v): %s", spec, err, strings.TrimSpace(out)))
+			// A REFUSAL IS THE TABLE'S TO JUDGE: another unmapper (the node's own sweep of
+			// orphaned maps) may have taken the device since it was listed.
+			if r.err != nil {
+				refused = fmt.Sprintf("%v: %s", r.err, strings.TrimSpace(r.stderr))
 
 				break
 			}
 		}
 
 		// UNMAPPED ONLY ON THE TABLE'S WORD.
-		switch left, err := mappedDevices(ctx, rbd, spec); {
+		switch left, err := mappedDevices(ctx, rbd, u.identity, spec); {
 		case err != nil:
-			failures = append(failures, fmt.Sprintf("%s, which a run made and mapped, was unmapped %d times, and "+
-				"whether any device of it is left could not be told: %v", spec, held, err))
+			failures = append(failures, fmt.Sprintf("%s, which a run made and mapped, was unmapped, and whether any "+
+				"device of it is left could not be told: %v", spec, err))
+		case left > 0 && refused != "":
+			failures = append(failures, fmt.Sprintf("%s, which a run made and mapped, could not be unmapped, and is "+
+				"still mapped %d times (%s)", spec, left, refused))
 		case left > 0:
 			failures = append(failures, fmt.Sprintf("%s, which a run made and mapped, is still mapped %d times after "+
 				"%d unmaps", spec, left, held))
@@ -649,29 +673,84 @@ func unmapWhatTheRunsMade(t *testing.T, rbd string, plan unmapPlan, bound time.D
 	return failures
 }
 
-// runWithin runs a command and answers its combined output, whether it ended within
-// ctx, and its error. It never kills the command: an unmap interrupted in flight can
-// leave the kernel client's lock behind, and a later break of that lock blocklists
-// every device of the host (2026-10-03, measured by the Ceph store). One that has not
-// ended when ctx ends is left to end on its own, and not waited for.
-func runWithin(ctx context.Context, name string, args ...string) (string, bool, error) {
-	type result struct {
-		out []byte
-		err error
+// commandResult is what one command a teardown ran answered: its output, and its error.
+type commandResult struct {
+	stdout, stderr string
+	err            error
+}
+
+// runWithin runs a command and answers what it said and whether it ended within ctx.
+// It never kills the command: an unmap interrupted in flight can leave the kernel
+// client's lock behind, and a later break of that lock blocklists every device of the
+// host (2026-10-03, measured by the Ceph store). So the command runs in a session of
+// its own, out of reach of a signal to this run's process group (a person's Ctrl-C, or
+// GNU timeout's), and writes into files of its own, never a pipe whose reader may be
+// gone; one that has not ended when ctx ends is left to end on its own, not waited for,
+// and none is started once ctx has ended.
+func runWithin(ctx context.Context, name string, args ...string) (commandResult, bool) {
+	if err := ctx.Err(); err != nil {
+		return commandResult{err: err}, false
 	}
 
-	done := make(chan result, 1)
-	cmd := command(context.WithoutCancel(ctx), name, args...)
+	// UNNAMED AT ONCE, so a command left running holds the only names of them.
+	output := func() (*os.File, error) {
+		f, err := os.CreateTemp("", "realsandbox-rbd-")
+		if err != nil {
+			return nil, err
+		}
 
-	go func() {
-		out, err := cmd.CombinedOutput()
-		done <- result{out, err}
-	}()
+		return f, os.Remove(f.Name())
+	}
+
+	stdout, err := output()
+	if err != nil {
+		return commandResult{err: err}, true
+	}
+
+	stderr, err := output()
+	if err != nil {
+		_ = stdout.Close()
+
+		return commandResult{err: err}, true
+	}
+
+	cmd := command(context.WithoutCancel(ctx), name, args...)
+	cmd.Stdout, cmd.Stderr = stdout, stderr
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+
+	done := make(chan error, 1)
+
+	if err := cmd.Start(); err != nil {
+		_ = stdout.Close()
+		_ = stderr.Close()
+
+		return commandResult{err: err}, true
+	}
+
+	go func() { done <- cmd.Wait() }()
+
+	read := func(f *os.File) string {
+		defer f.Close()
+
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			return ""
+		}
+
+		raw, err := io.ReadAll(io.LimitReader(f, 1<<20))
+		if err != nil {
+			return ""
+		}
+
+		return string(raw)
+	}
 
 	select {
-	case r := <-done:
-		return string(r.out), true, r.err
+	case err := <-done:
+		return commandResult{stdout: read(stdout), stderr: read(stderr), err: err}, true
 	case <-ctx.Done():
-		return "", false, ctx.Err()
+		_ = stdout.Close()
+		_ = stderr.Close()
+
+		return commandResult{err: ctx.Err()}, false
 	}
 }

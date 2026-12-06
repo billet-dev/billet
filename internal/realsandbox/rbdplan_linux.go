@@ -47,8 +47,9 @@ type unmapPlan struct {
 //   - an image is the runs' on a cluster (its --conf) once a create, clone, cp or
 //     import of it ended with status 0, or a rename of an image so made ended so;
 //   - every map of an image the runs made counts, on the cluster it was made on and
-//     after it was made, whatever became of the map, since an unmap of what nothing
-//     maps any more changes nothing;
+//     after it was made, whatever became of the map, less each unmap of it by spec that
+//     ended well: what is counted bounds how often the kernel's table may be asked to
+//     give it up (unmapWhatTheRunsMade);
 //   - a spec any call asked to remove or rename away, in any order, on any cluster and
 //     with any status, is never unmapped: what has its name may be another's by now;
 //   - nor is a spec any call mapped on two clusters, made there or not, a snapshot's map,
@@ -63,6 +64,9 @@ func planUnmaps(calls []recordedCall) unmapPlan {
 	var unread []string
 
 	taken := map[string]bool{}
+	// released counts each spec's unmaps by spec that ended well, on any cluster: each
+	// may have released a map of the runs', and a map not counted is never unmapped.
+	released := map[string]int{}
 	// clusters is every cluster any call mapped a spec on, whether the runs made it there
 	// or not: an unmap by spec takes whichever device the kernel lists first.
 	clusters := map[string]map[string]bool{}
@@ -75,6 +79,10 @@ func planUnmaps(calls []recordedCall) unmapPlan {
 			unread = append(unread, c.name)
 		case c.call.removed != "":
 			taken[c.call.removed] = true
+		case c.call.unmapped != "":
+			if c.done && c.status == 0 {
+				released[c.call.unmapped]++
+			}
 		case c.call.mapped != "":
 			if clusters[c.call.mapped] == nil {
 				clusters[c.call.mapped] = map[string]bool{}
@@ -124,7 +132,13 @@ func planUnmaps(calls []recordedCall) unmapPlan {
 				"away, so its name may be another's")
 		case len(clusters[spec]) > 1:
 			plan.report = append(plan.report, spec+": mapped by the runs on more than one cluster")
+		case plan.unmap[spec].maps <= released[spec]:
+			plan.report = append(plan.report, spec+": unmapped by the runs as often as they mapped it")
 		default:
+			u := plan.unmap[spec]
+			u.maps -= released[spec]
+			plan.unmap[spec] = u
+
 			continue
 		}
 

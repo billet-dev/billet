@@ -850,7 +850,7 @@ func build(setup context.Context, t *testing.T) Sandbox {
 // did not make, is reported and left (#1451). The teardown removes the wrapper before
 // anything else, so no call can begin once it has. A call already begun is in the
 // sandbox's namespace until it enters the host's, so the sweep ends it there; past that,
-// its record ends it.
+// its record ends it, unless it is an unmap or a call not read, which is only waited for.
 func rbdThroughTheHost(t *testing.T, records string) (string, string) {
 	t.Helper()
 
