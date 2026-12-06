@@ -1,0 +1,454 @@
+package firecracker
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/junioryono/billet/internal/guestcheckout"
+	"github.com/junioryono/billet/internal/provider"
+)
+
+// barrierGuest is a guest's checkout service that answers a suspension's barrier as a test
+// scripts it: suspend with suspendAnswer, unsuspend with woken, recording every request.
+type barrierGuest struct {
+	mu            sync.Mutex
+	suspendAnswer guestcheckout.Report
+	requests      []string
+}
+
+func (g *barrierGuest) dial(context.Context, string) (io.ReadWriteCloser, error) {
+	node, guest := net.Pipe()
+
+	go func() {
+		defer guest.Close()
+
+		line, err := bufio.NewReader(guest).ReadString('\n')
+		if err != nil {
+			return
+		}
+
+		request := strings.TrimSpace(line)
+
+		g.mu.Lock()
+		g.requests = append(g.requests, request)
+		answer := guestcheckout.Report{State: guestcheckout.Unread, Why: guestcheckout.WhyBarrier}
+
+		switch {
+		case strings.HasPrefix(request, guestcheckout.RequestSuspend+" "):
+			answer = g.suspendAnswer
+		case strings.HasPrefix(request, guestcheckout.RequestUnsuspend+" "):
+			answer = guestcheckout.Report{State: guestcheckout.Woken}
+		}
+		g.mu.Unlock()
+
+		encoded, err := guestcheckout.Encode(answer)
+		if err != nil {
+			panic(err)
+		}
+
+		if _, err := guest.Write(encoded); err != nil {
+			return
+		}
+	}()
+
+	return node, nil
+}
+
+func (g *barrierGuest) asked() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	return slices.Clone(g.requests)
+}
+
+// prefixSealer seals by framing what is written with the generation and the field, so a test
+// can tell a sealed file from the plaintext it was given.
+type prefixSealer struct{}
+
+func (prefixSealer) Seal(generation, field string, dst io.Writer) (io.WriteCloser, error) {
+	if _, err := fmt.Fprintf(dst, "sealed %s %s\n", generation, field); err != nil {
+		return nil, err
+	}
+
+	return &sealedStream{dst: dst}, nil
+}
+
+func (prefixSealer) Open(_, _ string, src io.Reader) (io.Reader, error) { return src, nil }
+
+type sealedStream struct{ dst io.Writer }
+
+func (s *sealedStream) Write(b []byte) (int, error) { return s.dst.Write(b) }
+
+func (s *sealedStream) Close() error {
+	_, err := io.WriteString(s.dst, "\nend\n")
+
+	return err
+}
+
+// mountsInVMM records each mount and unmount asked inside a VMM's namespace.
+type mountsInVMM struct {
+	mu    sync.Mutex
+	calls []string
+}
+
+func (m *mountsInVMM) mount(pid int, device, target string, uid, gid int) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.calls = append(m.calls, fmt.Sprintf("mount %s %s %d:%d", device, target, uid, gid))
+
+	return nil
+}
+
+func (m *mountsInVMM) unmount(pid int, target string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.calls = append(m.calls, "unmount "+target)
+
+	return nil
+}
+
+func (m *mountsInVMM) asked() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	return slices.Clone(m.calls)
+}
+
+// theNextGeneration is the generation a test's suspension captures.
+const theNextGeneration = "aa11bb22cc33dd44ee55ff6600778899"
+
+// suspendTestHarness is a workspace launched, released and holding its checkout, on a node
+// that keeps generations and makes scratch through scripted commands, whose guest answers its
+// barrier as guest does.
+func suspendTestHarness(t *testing.T) (*harness, *barrierGuest, *vmmStates, *scratchHost, *mountsInVMM) {
+	t.Helper()
+
+	h, _, vmm := checkoutGuestHarness(t, guestcheckout.Report{State: guestcheckout.Saved})
+
+	guest := &barrierGuest{suspendAnswer: guestcheckout.Report{State: guestcheckout.Suspended}}
+	h.p.checkoutDialer = guest.dial
+
+	h.p.generationsDir, h.p.scratchDir, h.p.mapperDir, h.p.sysBlock = t.TempDir(), t.TempDir(), t.TempDir(),
+		t.TempDir()
+	h.p.dmCrypt = t.TempDir()
+
+	host := &scratchHost{loop: "/dev/loop7", sysBlock: h.p.sysBlock, other: "/var/lib/other/disk.img"}
+
+	ran := h.p.run
+	h.p.run = func(ctx context.Context, bin string, args []string) ([]byte, error) {
+		if bin == losetupBinary || bin == dmsetupBinary || bin == mkfsExt4Binary {
+			return host.run(ctx, bin, args)
+		}
+
+		return ran(ctx, bin, args)
+	}
+	h.p.runInput = host.runInput
+
+	looked := h.p.lookPath
+	h.p.lookPath = func(bin string) (string, error) {
+		if bin == losetupBinary || bin == dmsetupBinary || bin == mkfsExt4Binary {
+			return "/usr/sbin/" + bin, nil
+		}
+
+		return looked(bin)
+	}
+
+	mounts := &mountsInVMM{}
+	h.p.mountInVMM, h.p.unmountInVMM = mounts.mount, mounts.unmount
+
+	// THE FAKE VMM IS NO PROCESS: its pid is the test's own, and its view of its chroot the jail's.
+	root := h.p.jailFor(theInstance).root()
+	h.p.vmmProcess = func(jail) (int, error) { return os.Getpid(), nil }
+	h.p.vmmRoot = func(int) string { return root }
+	h.p.freeBytes = func(string) (uint64, uint64, error) { return 1 << 50, 1, nil }
+
+	return h, guest, vmm, host, mounts
+}
+
+// A SUSPENSION ASKS ITS GUEST FIRST, PAUSES IT, SNAPSHOTS BOTH ITS DISKS, CAPTURES IT ONTO A
+// SCRATCH MOUNTED IN THE VMM'S OWN NAMESPACE, SEALS WHAT IT CAPTURED, RECORDS IT AND ONLY THEN
+// RENAMES ITS ROOT AND STOPS IT (#514): the answer is the record's evidence, the VMM was never
+// resumed, the sealed files hold no plaintext, the scratch is gone, and the root's stamp moved
+// to its suspended name.
+func TestASuspensionCapturesSealsAndRecordsBeforeItStops(t *testing.T) {
+	t.Parallel()
+
+	h, guest, vmm, host, mounts := suspendTestHarness(t)
+
+	ev, teardown, err := h.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
+		Instance: theInstance, Generation: theNextGeneration, Sealer: prefixSealer{},
+	})
+	if err != nil || teardown != provider.TeardownStopped {
+		t.Fatalf("suspendWorkspace = %v, %v", teardown, err)
+	}
+
+	if ev.Missing() != "" || ev.Generation != theNextGeneration || ev.Source != theLease ||
+		ev.Workspace != theWorkspaceID {
+		t.Errorf("the suspension's evidence = %+v", ev)
+	}
+
+	if asked := guest.asked(); !slices.Equal(asked, []string{guestcheckout.RequestSuspend + " " + theNextGeneration}) {
+		t.Errorf("the guest was asked %q, want its suspend alone", asked)
+	}
+
+	if states := vmm.since(); !slices.Equal(states, []string{"Paused"}) {
+		t.Errorf("the VMM was moved to %q, want paused and never resumed", states)
+	}
+
+	body, ok := vmm.v.bodyPut("/snapshot/create")
+	if !ok || body["snapshot_path"] != "/"+scratchMount+"/"+suspendStateFile ||
+		body["mem_file_path"] != "/"+scratchMount+"/"+suspendMemoryFile {
+		t.Errorf("the VMM was asked to capture into %v, want the scratch's mount", body)
+	}
+
+	if calls := mounts.asked(); len(calls) != 1 ||
+		!strings.HasPrefix(calls[0], "mount /"+scratchNode+" /"+scratchMount+" ") {
+		t.Errorf("inside the VMM's namespace billet asked %q, want the scratch mounted once", calls)
+	}
+
+	want := []string{
+		"snapshot " + theInstance + " " + h.p.owner + " " + theNextGeneration,
+		"snapshot-volume " + theCheckout + " " + h.p.owner + " " + theNextGeneration,
+		"rename " + theInstance + " " + h.p.owner + " " + theNextGeneration,
+	}
+	if got := h.disk.calledSuspensions(); len(got) < len(want) || !slices.Equal(got[:len(want)], want) {
+		t.Errorf("the store was asked %q, want %q first", got, want)
+	}
+
+	if h.disk.stampOf(suspendedPrefix+theNextGeneration) != theNextGeneration || h.disk.stampOf(theInstance) != "" {
+		t.Error("the root's suspension did not move to its suspended name")
+	}
+
+	_, rec, found, err := h.p.readGenerationRecord(theWorkspaceID, theNextGeneration)
+	if err != nil || !found || rec.evidence(ev.Record) != ev {
+		t.Fatalf("the generation's record = %t, %v, evidence %+v; want the answer's", found, err, rec.evidence(ev.Record))
+	}
+
+	dir, err := h.p.generationDir(theWorkspaceID, theNextGeneration)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, file := range []string{generationStateFile, generationMemoryFile} {
+		raw, err := os.ReadFile(filepath.Join(dir, file))
+		if err != nil || !bytes.HasPrefix(raw, []byte("sealed "+theNextGeneration+" ")) ||
+			!bytes.HasSuffix(raw, []byte("\nend\n")) {
+			t.Errorf("%s is not sealed whole: %q, %v", file, raw, err)
+		}
+	}
+
+	if _, found, err := h.p.Find(t.Context(), theInstance); err != nil || found {
+		t.Errorf("the suspended workspace's VMM is still there: %t, %v", found, err)
+	}
+
+	if host.index(dmsetupBinary, "remove", "--retry", scratchMapperPrefix+theLease) < 0 {
+		t.Error("the scratch's mapping was never removed")
+	}
+
+	// ASKED AGAIN, ITS JAIL GONE: answered from its record, never captured twice.
+	again, teardown, err := h.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
+		Instance: theInstance, Generation: theNextGeneration, Sealer: prefixSealer{},
+	})
+	if err != nil || teardown != provider.TeardownStopped || again != ev {
+		t.Errorf("the suspension asked again = %+v, %v, %v; want %+v", again, teardown, err, ev)
+	}
+
+	if asked := guest.asked(); len(asked) != 1 {
+		t.Errorf("the suspension asked again asked its guest again: %q", asked)
+	}
+}
+
+// A GUEST THAT DOES NOT SUSPEND IS LET GO OF, AND THE WORKSPACE RUNS ON (#514): nothing of its
+// disks is kept, its VMM is never left paused, it is asked to let go of its barrier, and its
+// jail records no suspension and its generation no directory.
+func TestASuspensionTheGuestRefusesIsUndone(t *testing.T) {
+	t.Parallel()
+
+	h, guest, vmm, _, _ := suspendTestHarness(t)
+	guest.suspendAnswer = guestcheckout.Report{State: guestcheckout.Unsettled, Why: guestcheckout.WhyHolders,
+		Holders: []guestcheckout.Holder{
+			{PID: 41, User: "runner", Command: "vim", Path: "/home/runner"},
+			{PID: 42, User: "runner", Command: "bash", Path: "/home/runner"},
+		}}
+
+	_, teardown, err := h.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
+		Instance: theInstance, Generation: theNextGeneration, Sealer: prefixSealer{},
+	})
+	if !errors.Is(err, provider.ErrSuspendAborted) || teardown != provider.TeardownRequested {
+		t.Fatalf("a refused suspension = %v, %v; want ErrSuspendAborted", teardown, err)
+	}
+
+	if !strings.Contains(err.Error(), "2 processes holding") {
+		t.Errorf("a refused suspension says %q, want how many hold the home", err)
+	}
+
+	if asked := guest.asked(); len(asked) != 2 || !strings.HasPrefix(asked[1], guestcheckout.RequestUnsuspend+" ") {
+		t.Errorf("the guest was asked %q, want its suspend then its release", asked)
+	}
+
+	if states := vmm.since(); slices.Contains(states, "Paused") && states[len(states)-1] != "Resumed" {
+		t.Errorf("the VMM was left %q", states)
+	}
+
+	assertUndone(t, h)
+}
+
+// A CAPTURE THAT FAILS IS UNDONE IN ITS ORDER (#514): the scratch unmounted inside the VMM and
+// removed, both disks' snapshots removed, the VMM resumed and only then its guest let go.
+func TestASuspensionWhoseCaptureFailsIsUndone(t *testing.T) {
+	t.Parallel()
+
+	h, guest, vmm, host, mounts := suspendTestHarness(t)
+
+	vmm.v.mu.Lock()
+	vmm.v.refuse = map[string]string{"/snapshot/create": "no room on the scratch"}
+	vmm.v.mu.Unlock()
+
+	_, _, err := h.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
+		Instance: theInstance, Generation: theNextGeneration, Sealer: prefixSealer{},
+	})
+	if !errors.Is(err, provider.ErrSuspendAborted) {
+		t.Fatalf("a suspension whose capture failed = %v, want ErrSuspendAborted", err)
+	}
+
+	if calls := mounts.asked(); len(calls) != 2 || calls[1] != "unmount /"+scratchMount {
+		t.Errorf("inside the VMM's namespace billet asked %q, want the scratch mounted then unmounted", calls)
+	}
+
+	if host.index(dmsetupBinary, "remove", "--retry", scratchMapperPrefix+theLease) < 0 {
+		t.Error("the scratch's mapping was never removed")
+	}
+
+	if states := vmm.since(); len(states) < 2 || states[len(states)-1] != "Resumed" {
+		t.Errorf("the VMM was moved to %q, want it resumed last", states)
+	}
+
+	if asked := guest.asked(); len(asked) != 2 || !strings.HasPrefix(asked[1], guestcheckout.RequestUnsuspend+" ") {
+		t.Errorf("the guest was asked %q, want its suspend then its release", asked)
+	}
+
+	calls := h.disk.calledSuspensions()
+	for _, want := range []string{
+		"unsnapshot " + theInstance + " " + h.p.owner + " " + theNextGeneration,
+		"unsnapshot-volume " + theCheckout + " " + h.p.owner + " " + theNextGeneration,
+	} {
+		if !slices.Contains(calls, want) {
+			t.Errorf("the store was asked %q, without %q", calls, want)
+		}
+	}
+
+	assertUndone(t, h)
+}
+
+// A GUEST WHOSE BARRIER CANNOT SUSPEND IS NEVER TOUCHED (#514): refused before it is asked
+// anything, its jail recording nothing.
+func TestASuspensionOfAGuestTooOldIsRefusedBeforeItIsTouched(t *testing.T) {
+	t.Parallel()
+
+	h, guest, vmm, _, _ := suspendTestHarness(t)
+
+	j := h.p.jailFor(theInstance)
+
+	res, err := resourcesOf(j)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	res.Unique.Barrier = 10
+
+	if err := h.p.writeResources(j, res); err != nil {
+		t.Fatal(err)
+	}
+
+	_, _, err = h.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
+		Instance: theInstance, Generation: theNextGeneration, Sealer: prefixSealer{},
+	})
+	if !errors.Is(err, provider.ErrSuspendAborted) || !strings.Contains(err.Error(), "barrier revision 10") {
+		t.Fatalf("a suspension of a guest at barrier 10 = %v, want refused for it", err)
+	}
+
+	if asked := guest.asked(); len(asked) != 0 || len(vmm.since()) != 0 {
+		t.Errorf("a refused suspension touched its guest: asked %q, moved %q", asked, vmm.since())
+	}
+
+	assertUndone(t, h)
+}
+
+// A SUSPENSION WHOSE RENAME WAS REFUSED IS FINISHED WHEN ASKED AGAIN, NEVER CAPTURED TWICE (#514):
+// its record is durable, so it is complete, and the same evidence is answered.
+func TestASuspensionAskedAgainAfterItsRecordIsFinished(t *testing.T) {
+	t.Parallel()
+
+	h, guest, _, _, _ := suspendTestHarness(t)
+
+	h.disk.mu.Lock()
+	h.disk.suspensionFails = map[string]error{"rename ": errors.New("ceph: timed out")}
+	h.disk.mu.Unlock()
+
+	if _, _, err := h.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
+		Instance: theInstance, Generation: theNextGeneration, Sealer: prefixSealer{},
+	}); err == nil || errors.Is(err, provider.ErrSuspendAborted) {
+		t.Fatalf("a suspension whose rename was refused = %v, want could-not-tell", err)
+	}
+
+	_, rec, found, err := h.p.readGenerationRecord(theWorkspaceID, theNextGeneration)
+	if err != nil || !found {
+		t.Fatalf("the record of a suspension past its point of no return = %t, %v", found, err)
+	}
+
+	h.disk.mu.Lock()
+	h.disk.suspensionFails = nil
+	h.disk.mu.Unlock()
+
+	ev, teardown, err := h.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
+		Instance: theInstance, Generation: theNextGeneration, Sealer: prefixSealer{},
+	})
+	if err != nil || teardown != provider.TeardownStopped || ev.State != rec.Host.StateDigest {
+		t.Fatalf("the suspension asked again = %+v, %v, %v", ev, teardown, err)
+	}
+
+	if asked := guest.asked(); len(asked) != 1 {
+		t.Errorf("the suspension asked again asked its guest again: %q", asked)
+	}
+}
+
+// assertUndone fails the test unless theInstance's jail is there, records no suspension and no
+// scratch, and its generation has no directory and its root no suspension's stamp.
+func assertUndone(t *testing.T, h *harness) {
+	t.Helper()
+
+	res, err := resourcesOf(h.p.jailFor(theInstance))
+	if err != nil {
+		t.Fatalf("the workspace's jail after an undone suspension: %v", err)
+	}
+
+	if res.Suspend != nil || res.Scratch != nil {
+		t.Errorf("an undone suspension left its records: %+v, %+v", res.Suspend, res.Scratch)
+	}
+
+	dir, err := h.p.generationDir(theWorkspaceID, theNextGeneration)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("an undone suspension left its generation's directory: %v", err)
+	}
+
+	if h.disk.stampOf(theInstance) != "" {
+		t.Error("an undone suspension left its root stamped")
+	}
+}

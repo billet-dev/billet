@@ -3,6 +3,7 @@
 package firecracker
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"os/exec"
@@ -52,7 +53,7 @@ func TestARealScratchIsMadeAndRemovedAsTheFakesSay(t *testing.T) {
 
 	// ON A CONTEXT OF ITS OWN: t.Context is canceled before a cleanup runs.
 	t.Cleanup(func() {
-		if err := p.removeScratch(context.Background(), s); err != nil {
+		if err := p.removeScratch(context.WithoutCancel(t.Context()), s); err != nil {
 			t.Errorf("the cleanup's removal of the scratch: %v", err)
 		}
 	})
@@ -84,7 +85,9 @@ func TestARealScratchIsMadeAndRemovedAsTheFakesSay(t *testing.T) {
 
 	t.Cleanup(func() {
 		if mounted {
-			_ = unix.Unmount(mnt, 0)
+			if err := unix.Unmount(mnt, 0); err != nil {
+				t.Errorf("the cleanup's unmount of the scratch: %v", err)
+			}
 		}
 	})
 
@@ -110,7 +113,7 @@ func TestARealScratchIsMadeAndRemovedAsTheFakesSay(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if strings.Contains(string(backing), string(marker)) {
+	if bytes.Contains(backing, marker) {
 		t.Error("THE SCRATCH'S FILE HOLDS PLAINTEXT: the marker written through the mapping is in it")
 	}
 
