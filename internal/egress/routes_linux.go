@@ -30,21 +30,6 @@ const (
 	rtaNHID = 30
 )
 
-// parseRouteDump reads one receive holding a whole RTM_GETROUTE dump, as dumpReader reads it, with
-// the sequence and port 0: what the tests write by hand.
-func parseRouteDump(dump []byte) ([]netip.Prefix, error) {
-	d := &dumpReader{what: routesWhat}
-	if err := d.read(dump); err != nil {
-		return nil, err
-	}
-
-	if !d.done {
-		return nil, errors.New("egress: this host's routes were not read to their end")
-	}
-
-	return routesOf(d.msgs)
-}
-
 // routesOf reads an RTM_GETROUTE dump's messages: every unicast IPv4 route with a destination and
 // no gateway, in any table, as the network it reaches. A default route is none of the host's
 // networks, through a gateway or a tunnel's link alike. A message that does not read is

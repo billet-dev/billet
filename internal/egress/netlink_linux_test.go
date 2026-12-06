@@ -286,16 +286,20 @@ func TestAReceiveIsBoundedAndReadWhole(t *testing.T) {
 		t.Parallel()
 
 		r, _ := pair(t)
-		start := time.Now()
+		errs := make(chan error, 1)
 
-		err := receiveDump(r, &dumpReader{what: addressesWhat, seq: 1, pid: 7}, time.Now().Add(100*time.Millisecond), 1024,
-			false)
-		if err == nil || !strings.Contains(err.Error(), "were not read within") {
-			t.Fatalf("a socket that never answered read as %v", err)
-		}
+		go func() {
+			errs <- receiveDump(r, &dumpReader{what: addressesWhat, seq: 1, pid: 7}, time.Now().Add(100*time.Millisecond),
+				1024, false)
+		}()
 
-		if waited := time.Since(start); waited > 5*time.Second {
-			t.Fatalf("a read bounded at 100ms waited %s", waited)
+		select {
+		case err := <-errs:
+			if err == nil || !strings.Contains(err.Error(), "were not read within") {
+				t.Fatalf("a socket that never answered read as %v", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("a read bounded at 100ms was still waiting after 5s")
 		}
 	})
 
@@ -353,6 +357,46 @@ func TestAReceiveIsBoundedAndReadWhole(t *testing.T) {
 	})
 }
 
+// A DUMP THE KERNEL'S TABLES CHANGED UNDER IS ASKED AGAIN, AND NOTHING ELSE IS (#1472): a host with many
+// guests' links reads its addresses in pieces, and a neighbour's launch between two of them is no reason
+// to refuse a start; a third change in a row, or any other refusal, is could-not-tell, and nothing is
+// asked once the bound has passed.
+func TestADumpTheTablesChangedUnderIsAskedAgain(t *testing.T) {
+	t.Parallel()
+
+	changed := errors.Join(errors.New("egress: this host's addresses"), errDumpChanged)
+	whole := []nlMessage{{kind: unix.RTM_NEWADDR}}
+
+	for name, c := range map[string]struct {
+		answers  []error
+		deadline time.Duration
+		asked    int
+		ok       bool
+	}{
+		"changed twice, then whole": {[]error{changed, changed, nil}, time.Minute, 3, true},
+		"changed every time":        {[]error{changed, changed, changed, nil}, time.Minute, 3, false},
+		"refused otherwise":         {[]error{errors.New("egress: the list of this host's addresses overran"), nil}, time.Minute, 1, false},
+		"no time left":              {[]error{nil}, -time.Second, 0, false},
+	} {
+		asked := 0
+
+		msgs, err := retryChanged(time.Now().Add(c.deadline), func(time.Time) ([]nlMessage, error) {
+			answer := c.answers[asked]
+			asked++
+
+			if answer != nil {
+				return nil, answer
+			}
+
+			return whole, nil
+		})
+
+		if asked != c.asked || (err == nil) != c.ok || (c.ok && len(msgs) != 1) {
+			t.Errorf("%s: asked %d times (want %d), read %v (%v), want whole %t", name, asked, c.asked, msgs, err, c.ok)
+		}
+	}
+}
+
 // A DUMP READS WHOLE OR NOT AT ALL, whatever it holds (#1472): the reader never panics, and what it reads is
 // IPv4 networks only.
 func FuzzADumpReadsWholeOrNotAtAll(f *testing.F) {
@@ -373,6 +417,27 @@ func FuzzADumpReadsWholeOrNotAtAll(f *testing.F) {
 		d := &dumpReader{what: routesWhat, seq: seq, pid: pid}
 		if err := d.read(b); err != nil || !d.done {
 			return
+		}
+
+		// READ WHOLE MEANS TILED: walked apart from the reader, its messages and its end cover every byte,
+		// each padded to four but a last one, and the end is the last.
+		walked, rest := 0, b
+		for len(rest) > 0 {
+			n := int(binary.NativeEndian.Uint32(rest[0:4]))
+			if binary.NativeEndian.Uint16(rest[4:6]) == unix.NLMSG_DONE {
+				if n != len(rest) && align4(n) != len(rest) {
+					t.Fatalf("a dump read whole holds %d bytes after its end", len(rest)-n)
+				}
+
+				break
+			}
+
+			walked++
+			rest = rest[min(align4(n), len(rest)):]
+		}
+
+		if walked != len(d.msgs) {
+			t.Fatalf("a dump read whole as %d messages walks as %d", len(d.msgs), walked)
 		}
 
 		for _, read := range []func([]nlMessage) ([]netip.Prefix, error){addressesOf, routesOf} {
@@ -405,6 +470,7 @@ func TestTheKernelsDumpsReadAsANamespacesNetworks(t *testing.T) {
 	type read struct {
 		links         string
 		addrs, routes []netip.Prefix
+		sender        error
 		err           error
 	}
 
@@ -447,7 +513,12 @@ func TestTheKernelsDumpsReadAsANamespacesNetworks(t *testing.T) {
 			return
 		}
 
-		r.routes, r.err = linkRoutes()
+		if r.routes, r.err = linkRoutes(); r.err != nil {
+			return
+		}
+
+		sent := fromAnotherSocket()
+		r.sender, r.err = sent.read, sent.setup
 	}()
 
 	r := <-got
@@ -469,4 +540,50 @@ func TestTheKernelsDumpsReadAsANamespacesNetworks(t *testing.T) {
 	if want := []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24"), netip.MustParsePrefix("203.0.113.0/24")}; !slices.Equal(r.routes, want) {
 		t.Errorf("the namespace's routes read as %v, want %v", r.routes, want)
 	}
+
+	if r.sender == nil || !strings.Contains(r.sender.Error(), "not from the kernel") {
+		t.Errorf("a dump's end sent by another netlink socket read as %v, want refused", r.sender)
+	}
+}
+
+// senderRead is what a read made of a message from another socket, and what setting it up failed of.
+type senderRead struct{ read, setup error }
+
+// fromAnotherSocket has a second netlink socket send a whole dump's end to a first, and answers what the
+// first's read makes of it, a kernel's sender required: on the calling thread's namespace.
+func fromAnotherSocket() senderRead {
+	var fds [2]int
+
+	for i := range fds {
+		fd, err := unix.Socket(unix.AF_NETLINK, unix.SOCK_RAW|unix.SOCK_CLOEXEC, unix.NETLINK_ROUTE)
+		if err != nil {
+			return senderRead{setup: err}
+		}
+
+		defer unix.Close(fd)
+
+		if err := unix.Bind(fd, &unix.SockaddrNetlink{Family: unix.AF_NETLINK}); err != nil {
+			return senderRead{setup: err}
+		}
+
+		fds[i] = fd
+	}
+
+	sa, err := unix.Getsockname(fds[0])
+	if err != nil {
+		return senderRead{setup: err}
+	}
+
+	local, ok := sa.(*unix.SockaddrNetlink)
+	if !ok {
+		return senderRead{setup: errors.New("a netlink socket named by another family")}
+	}
+
+	end := slices.Concat(nlHeader(unix.NLMSG_HDRLEN+4, unix.NLMSG_DONE, unix.NLM_F_MULTI, 1, local.Pid), make([]byte, 4))
+	if err := unix.Sendto(fds[1], end, 0, &unix.SockaddrNetlink{Family: unix.AF_NETLINK, Pid: local.Pid}); err != nil {
+		return senderRead{setup: err}
+	}
+
+	return senderRead{read: receiveDump(fds[0], &dumpReader{what: addressesWhat, seq: 1, pid: local.Pid},
+		time.Now().Add(5*time.Second), 1024, true)}
 }

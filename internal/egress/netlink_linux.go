@@ -28,6 +28,14 @@ const (
 	nlaTypeMask = 0x3fff
 )
 
+// errDumpChanged is a dump the kernel's tables changed under (NLM_F_DUMP_INTR), which nlDump asks again.
+var errDumpChanged = errors.New("changed while they were read")
+
+// nlDumpTries is how many times a dump the kernel's tables changed under is asked, within one bound: a
+// host with many guests' links reads its addresses in several pieces, and a neighbour's launch between
+// two of them would otherwise refuse a start.
+const nlDumpTries = 3
+
 // nlMessage is one message of a dump, its body its own.
 type nlMessage struct {
 	kind  uint16
@@ -75,7 +83,7 @@ func (d *dumpReader) read(b []byte) error {
 		}
 
 		if flags&nlmFDumpIntr != 0 {
-			return fmt.Errorf("egress: %s changed while they were read", d.what)
+			return fmt.Errorf("egress: %s %w", d.what, errDumpChanged)
 		}
 
 		body := b[syscall.NLMSG_HDRLEN:n]
@@ -143,9 +151,44 @@ func nlAttrs(b []byte) ([]nlAttr, error) {
 	return out, nil
 }
 
-// nlDump asks rtnetlink for one dump of kind in family over a socket of its own, and reads it whole
-// within nlDumpBound: what names it in its errors.
+// nlDump asks rtnetlink for one dump of kind in family and reads it whole, waiting at most nlDumpBound
+// for the kernel's answers; a dump the kernel's tables changed under is asked again, on a socket of its
+// own, up to nlDumpTries times within that bound. What names it in its errors.
+//
+// THE BOUND IS ON THE WAIT FOR AN ANSWER, never on the kernel's building of one: a kernel that builds
+// a dump under its routing lock (an IPv4 address or route dump before Linux 6.9, by its source; 7.0
+// measured without it, 2026-12-06) holds a dump for as long as that lock is held, as Go's own read did.
 func nlDump(kind uint16, family uint8, what string) ([]nlMessage, error) {
+	return retryChanged(time.Now().Add(nlDumpBound), func(deadline time.Time) ([]nlMessage, error) {
+		return nlDumpOnce(kind, family, what, deadline)
+	})
+}
+
+// retryChanged runs dump until it answers anything but a dump the kernel's tables changed under, at
+// most nlDumpTries times and never past deadline.
+func retryChanged(deadline time.Time, dump func(time.Time) ([]nlMessage, error)) ([]nlMessage, error) {
+	var err error
+
+	for range nlDumpTries {
+		if !time.Now().Before(deadline) {
+			break
+		}
+
+		var msgs []nlMessage
+		if msgs, err = dump(deadline); !errors.Is(err, errDumpChanged) {
+			return msgs, err
+		}
+	}
+
+	if err == nil {
+		err = errors.New("egress: no time was left to read a dump")
+	}
+
+	return nil, err
+}
+
+// nlDumpOnce asks for one dump over a socket of its own and reads it whole by deadline.
+func nlDumpOnce(kind uint16, family uint8, what string, deadline time.Time) ([]nlMessage, error) {
 	fd, err := syscall.Socket(syscall.AF_NETLINK, syscall.SOCK_RAW|syscall.SOCK_CLOEXEC, syscall.NETLINK_ROUTE)
 	if err != nil {
 		return nil, fmt.Errorf("egress: open a socket to read %s: %w", what, err)
@@ -179,7 +222,7 @@ func nlDump(kind uint16, family uint8, what string) ([]nlMessage, error) {
 	}
 
 	d := &dumpReader{what: what, seq: nlDumpSeq, pid: local.Pid}
-	if err := receiveDump(fd, d, time.Now().Add(nlDumpBound), nlReceiveSize, true); err != nil {
+	if err := receiveDump(fd, d, deadline, nlReceiveSize, true); err != nil {
 		return nil, err
 	}
 

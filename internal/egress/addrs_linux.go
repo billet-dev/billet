@@ -26,7 +26,9 @@ func localAddresses() ([]netip.Prefix, error) {
 
 // addressesOf reads an RTM_GETADDR dump's messages: each IPv4 address as its local address (the peer
 // of a point-to-point one is its IFA_ADDRESS, whose network a route says) with its prefix length,
-// loopback's left out. A message that does not read is could-not-tell, never an address left out.
+// loopback's left out, as Go's own read gave them. A message that does not read is could-not-tell,
+// never an address left out. A point-to-point address added with noprefixroute has no route to its
+// peer's network, which is then refused by neither read.
 func addressesOf(msgs []nlMessage) ([]netip.Prefix, error) {
 	var out []netip.Prefix
 
