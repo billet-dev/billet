@@ -426,6 +426,17 @@ func (c *Controller) deadline(run schedule.Run) time.Time {
 	return run.Slot.Add(c.settings.Grace)
 }
 
+// windowPassed is why a firing run's window passed: room only on hosts older than the control
+// plane, where that is what this controller last saw hold it (#1321), else the window alone. A
+// successor that did not see it says the window passed.
+func (c *Controller) windowPassed(run schedule.Run) schedule.Reason {
+	if c.tooOld[run.ID] {
+		return schedule.ReasonNodeTooOld
+	}
+
+	return schedule.ReasonStartWindowPassed
+}
+
 // start proves a firing run's owner again and creates its workspace. Could-not-tell, and
 // no room, hold it until its deadline has passed; a refusal ends it at once.
 func (c *Controller) start(ctx context.Context, run schedule.Run) error {
@@ -441,9 +452,10 @@ func (c *Controller) start(ctx context.Context, run schedule.Run) error {
 		return c.close(ctx, run, schedule.OutcomeRefused, schedule.ReasonScheduleDeleted)
 	case s.Paused():
 		return c.close(ctx, run, schedule.OutcomeRefused, schedule.ReasonSchedulePaused)
-	// A FIRING RUN PAST ITS GRACE NEVER STARTS LATE, a successor's included.
+	// A FIRING RUN PAST ITS GRACE NEVER STARTS LATE, a successor's included, and says so in the
+	// words of what this controller last saw hold it (#1321).
 	case c.now().After(deadline):
-		return c.close(ctx, run, schedule.OutcomeFailed, schedule.ReasonStartWindowPassed)
+		return c.close(ctx, run, schedule.OutcomeFailed, c.windowPassed(run))
 	}
 
 	proveCtx, cancel := context.WithTimeout(ctx, proveBound)
@@ -486,13 +498,7 @@ func (c *Controller) start(ctx context.Context, run schedule.Run) error {
 	case errors.Is(err, alloc.ErrOwnerCap):
 		return c.close(ctx, run, schedule.OutcomeRefused, schedule.ReasonWorkspaceCap)
 	case errors.Is(err, alloc.ErrStartWindowPassed):
-		// ITS WINDOW SPENT FINDING ROOM ONLY ON HOSTS TOO OLD FOR IT says so (#1321), as this
-		// controller last saw it: a successor that did not see it says the window passed.
-		if c.tooOld[run.ID] {
-			return c.close(ctx, run, schedule.OutcomeFailed, schedule.ReasonNodeTooOld)
-		}
-
-		return c.close(ctx, run, schedule.OutcomeFailed, schedule.ReasonStartWindowPassed)
+		return c.close(ctx, run, schedule.OutcomeFailed, c.windowPassed(run))
 	case errors.Is(err, alloc.ErrScheduleChanged):
 		c.log.Info("a scheduled run's schedule changed since it was proved; proved again next pass", "run", run.ID)
 
