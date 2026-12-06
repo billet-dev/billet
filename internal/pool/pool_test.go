@@ -584,6 +584,19 @@ func TestABootThePlaneCannotRenderOrdersNothingAndPassesNoChoiceOver(t *testing.
 	if o, ok := orders["o-1"]; len(orders) != 1 || !ok || o.Source != "first" || o.State != alloc.PoolPlaced {
 		t.Fatalf("orders = %+v, want one placed from the first choice", orders)
 	}
+
+	// AND FOR DEMAND, with no floor to keep.
+	d := newRig(t, Policy{Floor: 0, Max: 2}, firecrackerTier("fc-x64"))
+	d.report("fc-x64", true, 0, "")
+	asked = nil
+	d.ready = func(arch config.Arch) error {
+		asked = append(asked, arch)
+
+		return errors.New("the release manifest did not verify")
+	}
+	if err := d.pool.Step(t.Context()); err == nil || len(d.ledger.snapshot()) != 0 || len(asked) != 1 {
+		t.Fatalf("demand whose boot cannot be rendered: %v, orders %+v, ready asked %v", err, d.ledger.snapshot(), asked)
+	}
 }
 
 // THE FLOOR IS KEPT: an order is committed with its source's scope, sent with its own
@@ -866,6 +879,34 @@ func TestALostAnswerIsReadBackBeforeAnythingElse(t *testing.T) {
 	}
 	if got := r.ledger.states(); len(got) != 1 || got["o-1"] != alloc.PoolOrdering || len(r.first.requests()) != 1 {
 		t.Fatalf("a failed read back decided something: %v, asked %d times", got, len(r.first.requests()))
+	}
+}
+
+// A RESEND WHOSE BOOT THE PLANE CANNOT RENDER IS NOT SENT, AND NO TOKEN IS MINTED FOR IT
+// (#1558): the order stays being ordered, read back at the next step, and is sent again
+// once the plane can render its boot, inside the source's window.
+func TestAResendWhoseBootCannotBeRenderedWaits(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, Policy{Floor: 1, Max: 2})
+	r.first.answer = func(hostsource.Request) (hostsource.Host, error) {
+		return hostsource.Host{}, errors.New("connection reset")
+	}
+	step(t, r)
+	r.first.answer = nil
+	r.ready = func(config.Arch) error { return errors.New("the release manifest did not verify") }
+	r.now = r.now.Add(time.Minute)
+	if err := r.pool.Step(t.Context()); err == nil || !strings.Contains(err.Error(), "not sent again") {
+		t.Fatalf("a resend whose boot cannot be rendered answered %v", err)
+	}
+	if got := r.ledger.states(); len(got) != 1 || got["o-1"] != alloc.PoolOrdering || len(r.first.requests()) != 1 ||
+		len(r.boots["o-1"]) != 1 {
+		t.Fatalf("orders %v, asked %d times, %d tokens rendered, want it waiting", got, len(r.first.requests()),
+			len(r.boots["o-1"]))
+	}
+	r.ready = nil
+	step(t, r)
+	if got := r.ledger.states(); got["o-1"] != alloc.PoolPlaced || len(r.first.requests()) != 2 {
+		t.Fatalf("once the boot can be rendered: %v, asked %d times", got, len(r.first.requests()))
 	}
 }
 

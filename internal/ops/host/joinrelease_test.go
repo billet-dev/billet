@@ -38,7 +38,7 @@ func TestAPoolHostJoinsOnlyItsPlanesOwnRelease(t *testing.T) {
 		name, own, plane string
 		want             string
 	}{
-		{"no release exported", testJoinRelease, "", "exports no BILLET_POOL_RELEASE"},
+		{"no release exported", testJoinRelease, "", "has no BILLET_POOL_RELEASE"},
 		{"a newer billet", "v0.59.0", testJoinRelease, "this billet is v0.59.0 and its control plane runs v0.58.0"},
 		{"an older billet", "v0.57.0", testJoinRelease, "this billet is v0.57.0 and its control plane runs v0.58.0"},
 		{"a devel billet", "(devel)", testJoinRelease, `this billet says it is "(devel)"`},

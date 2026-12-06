@@ -365,9 +365,9 @@ func refusePoolRelease(req joinRequest, own string) error {
 	case req.poolOrder == "":
 		return nil
 	case req.planeRelease == "":
-		return fmt.Errorf("billet join: this pool host's boot exports no %s, which a control plane older than "+
-			"this billet (%s) renders; a pool host runs its plane's own release, so nothing was joined",
-			joinconsole.ReleaseEnv, own)
+		return fmt.Errorf("billet join: this pool host's join has no %s, which a control plane older than this "+
+			"billet (%s) renders, or a join run by hand without the boot's environment; a pool host runs its "+
+			"plane's own release, so nothing was joined", joinconsole.ReleaseEnv, own)
 	case !version.Identifies(own):
 		return fmt.Errorf("billet join: this billet says it is %q, which names no one build, so whether it is "+
 			"its control plane's release %q cannot be told; nothing was joined", own, req.planeRelease)

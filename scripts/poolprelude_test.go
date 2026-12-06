@@ -56,7 +56,10 @@ printf '%s' "$url" >"$out"
 
 // fakePreludeBillet answers `billet version --release` with $FAKE_RELEASE, or as a billet
 // without the flag does when it is unset.
-const fakePreludeBillet = `if [ "$*" = "version --release" ] && [ -n "${FAKE_RELEASE:-}" ]; then
+const fakePreludeBillet = `if [ "$*" = "version --release" ] && [ "${FAKE_RELEASE:-}" = - ]; then
+	exit 0
+fi
+if [ "$*" = "version --release" ] && [ -n "${FAKE_RELEASE:-}" ]; then
 	echo "$FAKE_RELEASE"
 	exit 0
 fi
@@ -150,9 +153,10 @@ func TestAPoolHostInstallsTheArchiveItsPlaneVerified(t *testing.T) {
 }
 
 // A POOL HOST WHOSE BILLET IS NOT ITS PLANE'S RELEASE STOPS AT ONCE (#1558), naming both,
-// before anything is fetched for the host's preparation: another release, a plane that
-// says none (an older one), a billet that cannot say (an older one, without --release);
-// the plane's own release goes on to the collection.
+// before anything is fetched for the host's preparation: another release, a billet that
+// cannot say (an older one, without --release), and a billet that can under a plane that
+// says none (an older one, whose join it would refuse); the plane's own release, and an
+// older billet under an older plane, go on to the collection.
 func TestAPoolHostWhoseBilletIsNotItsPlanesStops(t *testing.T) {
 	t.Parallel()
 	realSum, err := exec.LookPath("sha256sum")
@@ -167,14 +171,20 @@ func TestAPoolHostWhoseBilletIsNotItsPlanesStops(t *testing.T) {
 	}{
 		{"its plane's release", "v0.58.0", "v0.58.0", ""},
 		{"a newer billet", "v0.58.0", "v0.59.0", "prelude: this host's billet is v0.59.0 and its control plane runs v0.58.0"},
-		// A PLANE FROM BEFORE #1558 EXPORTS NO RELEASE, and the join decides.
-		{"an older plane", "", "v0.58.0", ""},
+		// A PLANE FROM BEFORE #1558 EXPORTS NO RELEASE: a billet that can say its own would
+		// refuse that join, and one from before --release joins as it did.
+		{"an older plane", "", "v0.58.0",
+			"prelude: this host's billet is v0.58.0 and its control plane names no release, so its join would refuse"},
+		{"an older plane and billet", "", "", ""},
 		{"an older billet", "v0.58.0", "",
+			"prelude: this host's billet is a billet that cannot say its release and its control plane runs v0.58.0"},
+		// A BILLET THAT ANSWERS NOTHING SAYS NO RELEASE.
+		{"a billet that says nothing", "v0.58.0", "-",
 			"prelude: this host's billet is a billet that cannot say its release and its control plane runs v0.58.0"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			f := newMatrixFakes(t, "sha256sum", "tar")
+			f := newMatrixFakes(t, "sha256sum", "tar", "timeout")
 			f.command(t, "uname", `echo x86_64`)
 			f.command(t, "apt-get", "exit 0")
 			f.command(t, "curl", fakePreludeCurl)
@@ -199,7 +209,9 @@ func TestAPoolHostWhoseBilletIsNotItsPlanesStops(t *testing.T) {
 
 				return
 			}
-			if code != 1 || !strings.Contains(out, c.want) || string(fetched) != binary+"\n" {
+			// REFUSED BY ITS OWN WORDS, never by the ERR trap's line for a command that failed.
+			if code != 1 || !strings.Contains(out, c.want) || strings.Contains(out, "stopped at line") ||
+				string(fetched) != binary+"\n" {
 				t.Fatalf("exit %d, fetched %q, want a stop saying %q before the collection:\n%s", code, fetched, c.want, out)
 			}
 		})

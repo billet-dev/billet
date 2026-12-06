@@ -103,11 +103,7 @@ func newPool(cfg *config.Config, ledger *alloc.Allocator, deployment string, log
 	terms.Sources, terms.Boot = sources, poolBootFor(cfg, string(prelude), plane)
 	// ASKED BEFORE AN ORDER IS COMMITTED, so a release this plane cannot verify orders
 	// nothing rather than recording a source's refusal.
-	terms.Ready = func(ctx context.Context, arch config.Arch) error {
-		_, _, err := plane.forArch(ctx, arch)
-
-		return err
-	}
+	terms.Ready = poolReadyFor(plane)
 	p, err := pool.New(ledger, terms, pool.WithLogger(log))
 	if err != nil {
 		return nil, 0, err
@@ -293,6 +289,16 @@ func poolBootFor(cfg *config.Config, prelude string, plane *planeRelease,
 	}
 }
 
+// poolReadyFor is the pool's Ready hook: whether this plane can say what an order's host
+// of arch is held to now, which for a release is its manifest fetched and verified.
+func poolReadyFor(plane *planeRelease) func(ctx context.Context, arch config.Arch) error {
+	return func(ctx context.Context, arch config.Arch) error {
+		_, _, err := plane.forArch(ctx, arch)
+
+		return err
+	}
+}
+
 // PoolHostRelease is the release an ordered host is held to: the plane's own version and,
 // where the plane runs a release, the archive for the host's architecture that the
 // release's verified manifest names, which the prelude installs in place of the
@@ -408,7 +414,11 @@ func (r *planeRelease) forArch(ctx context.Context, arch config.Arch) (PoolHostR
 			return PoolHostRelease{}, "", r.failed
 		}
 		if err := r.resolve(ctx); err != nil {
-			r.failed, r.failedAt = err, r.now()
+			// A STEP THAT WAS ITSELF CANCELLED SAYS NOTHING OF THE SOURCE, and is not
+			// remembered as its failure.
+			if ctx.Err() == nil {
+				r.failed, r.failedAt = err, r.now()
+			}
 
 			return PoolHostRelease{}, "", err
 		}
@@ -538,6 +548,9 @@ func renderPoolBoot(cfg *config.Config, prelude, fingerprint, order, token strin
 	b.WriteString("export " + joinconsole.ReleaseEnv + "=" + singleQuoted(host.Version) + "\n")
 	if host.URL != "" {
 		b.WriteString("export BILLET_POOL_URL=" + singleQuoted(host.URL) + " BILLET_POOL_SHA256=" + host.SHA256 + "\n")
+	} else {
+		// NO ARCHIVE BUT THE PLANE'S, whatever the boot's own environment held.
+		b.WriteString("unset BILLET_POOL_URL BILLET_POOL_SHA256\n")
 	}
 	// THE PRELUDE RUNS IN A BASH OF ITS OWN, under the same errexit, nounset and
 	// pipefail as the boot, so whatever it sets, traces or exits cannot reach the join,

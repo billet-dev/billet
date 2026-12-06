@@ -37,7 +37,7 @@ func Build() string {
 }
 
 func build(v string, dirty bool) string {
-	if dirty && !strings.Contains(v, "dirty") {
+	if dirty && !strings.HasSuffix(v, "+dirty") {
 		return v + "+dirty"
 	}
 

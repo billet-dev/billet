@@ -312,9 +312,8 @@ func (p *Pool) Step(ctx context.Context) error {
 		// committed, so its failure is no order refused and no choice passed over.
 		if wanted && budget > 0 && p.cfg.Ready != nil {
 			if err := p.cfg.Ready(ctx, arch); err != nil {
-				p.log.Warn("a pool host's boot cannot be rendered now; ordering nothing on this architecture this "+
-					"step", "arch", arch, "err", err)
-				errs = append(errs, fmt.Errorf("pool: %s: %w", arch, err))
+				errs = append(errs, fmt.Errorf("pool: a host's boot on %s cannot be rendered now, so nothing is "+
+					"ordered there this step: %w", arch, err))
 
 				continue
 			}
@@ -1173,6 +1172,14 @@ func (p *Pool) resume(ctx context.Context, o alloc.PoolOrder) error {
 			"%s lists no host for this order, and its shape %s cannot be sent again: %v", o.Source, o.Shape, err))
 	}
 	if terms.IdempotentFor > 0 && p.now().Sub(o.FirstAttempt) < terms.IdempotentFor {
+		// A BOOT THIS PLANE CANNOT RENDER IS NOT SENT AGAIN, nor a token minted for it; the
+		// order is read back at the next step, as one whose resend failed is.
+		if p.cfg.Ready != nil {
+			if err := p.cfg.Ready(ctx, o.Arch); err != nil {
+				return fmt.Errorf("pool: order %s is not sent again: its boot on %s cannot be rendered now: %w",
+					o.ID, o.Arch, err)
+			}
+		}
 		_, err := p.send(ctx, o, false)
 
 		return err

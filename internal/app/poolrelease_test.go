@@ -92,9 +92,17 @@ func joinedWith(t *testing.T, boot []byte) (string, string, error) {
 		t.Fatalf("write the boot: %v", err)
 	}
 	seen := filepath.Join(dir, "release")
-	cmd := exec.CommandContext(t.Context(), "bash", "-c",
-		`billet() { printf '%s' "${BILLET_POOL_RELEASE-unset}" >"$SEEN"; }; export -f billet; bash "$SCRIPT"`)
-	cmd.Env = append(os.Environ(), "SEEN="+seen, "SCRIPT="+script)
+	// A PROGRAM OF ITS OWN, as billet is, so it sees only what the boot exported.
+	bin := filepath.Join(dir, "bin")
+	if err := os.Mkdir(bin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := forkSafeWriteFile(filepath.Join(bin, "billet"),
+		[]byte("#!/bin/sh\nprintf '%s' \"${BILLET_POOL_RELEASE-unset}\" >\"$SEEN\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), "bash", script)
+	cmd.Env = append(os.Environ(), "SEEN="+seen, "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	out, err := cmd.CombinedOutput()
 	raw, rerr := os.ReadFile(seen)
 	if errors.Is(rerr, os.ErrNotExist) {
@@ -255,49 +263,79 @@ func TestAPlanesOwnManifestMustBeSigned(t *testing.T) {
 
 // THE POOL ASKS ITS RELEASE BEFORE IT ORDERS: newPool gives the pool a Ready hook that
 // resolves the plane's release, so a manifest it cannot verify orders nothing rather than
-// being recorded as a source's refusal (internal/pool's tests drive the hook itself).
+// being recorded as a source's refusal (internal/pool's tests drive what the pool does
+// with the hook's answer).
 func TestThePoolAsksItsReleaseBeforeItOrders(t *testing.T) {
 	t.Parallel()
 	f, err := parser.ParseFile(token.NewFileSet(), "pool.go", nil, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var wired bool
+	// THE HOOK, DRIVEN: it answers the plane's could-not-tell, and the boot of the same
+	// plane answers it from memory without asking again.
+	dir := t.TempDir()
+	if _, err := wirecert.LoadOrCreateCA(dir, "dep-1"); err != nil {
+		t.Fatal(err)
+	}
+	cfg := poolBootConfig()
+	cfg.Server.IdentityDir = dir
+	plane, asked := releasePlane(t, func(string) (*releasesource.Manifest, string, error) {
+		return nil, "", errors.New("releasesource: the signature does not verify")
+	})
+	if err := poolReadyFor(plane)(t.Context(), config.ArchX64); err == nil || !strings.Contains(err.Error(), "does not verify") {
+		t.Fatalf("the Ready hook answered %v over an unverified manifest", err)
+	}
+	if _, err := poolBootFor(cfg, "true", plane)(t.Context(), "p01", config.ArchX64, "tok"); err == nil || asked.Load() != 1 {
+		t.Fatalf("the boot after Ready refused: %v, the manifest asked %d times, want once", err, asked.Load())
+	}
+
+	// AND newPool WIRES IT: the pool it builds is handed that hook over the plane its boot
+	// renders with.
+	var ready, boot string
+	var handed bool
 	ast.Inspect(f, func(n ast.Node) bool {
 		fn, ok := n.(*ast.FuncDecl)
 		if !ok || fn.Name.Name != "newPool" {
 			return true
 		}
 		ast.Inspect(fn.Body, func(m ast.Node) bool {
-			as, ok := m.(*ast.AssignStmt)
-			if !ok || len(as.Lhs) != 1 {
-				return true
-			}
-			sel, ok := as.Lhs[0].(*ast.SelectorExpr)
-			if !ok || sel.Sel.Name != "Ready" {
-				return true
-			}
-			lit, ok := as.Rhs[0].(*ast.FuncLit)
-			if !ok {
-				return true
-			}
-			ast.Inspect(lit.Body, func(k ast.Node) bool {
-				if call, ok := k.(*ast.CallExpr); ok {
-					if s, ok := call.Fun.(*ast.SelectorExpr); ok && s.Sel.Name == "forArch" {
-						wired = true
+			switch x := m.(type) {
+			case *ast.AssignStmt:
+				for i, lhs := range x.Lhs {
+					sel, ok := lhs.(*ast.SelectorExpr)
+					if !ok || i >= len(x.Rhs) {
+						continue
+					}
+					call, ok := x.Rhs[i].(*ast.CallExpr)
+					if !ok || len(call.Args) == 0 {
+						continue
+					}
+					fun, ok := call.Fun.(*ast.Ident)
+					last, isIdent := call.Args[len(call.Args)-1].(*ast.Ident)
+					switch {
+					case !ok || !isIdent:
+					case sel.Sel.Name == "Ready" && fun.Name == "poolReadyFor":
+						ready = last.Name
+					case sel.Sel.Name == "Boot" && fun.Name == "poolBootFor":
+						boot = last.Name
 					}
 				}
-
-				return true
-			})
+			case *ast.CallExpr:
+				if s, ok := x.Fun.(*ast.SelectorExpr); ok && s.Sel.Name == "New" && len(x.Args) > 1 {
+					if id, ok := x.Args[1].(*ast.Ident); ok && id.Name == "terms" {
+						handed = true
+					}
+				}
+			}
 
 			return true
 		})
 
 		return false
 	})
-	if !wired {
-		t.Fatal("newPool gives the pool no Ready hook that resolves the plane's release")
+	if ready == "" || ready != boot || !handed {
+		t.Fatalf("newPool's Ready is poolReadyFor(%q) and its Boot poolBootFor(…, %q); handed to pool.New: %t",
+			ready, boot, handed)
 	}
 }
 
@@ -391,6 +429,9 @@ func TestAPreludeThatDoesNotDecodeStopsTheBoot(t *testing.T) {
 		"not base64": "!!!!not base64!!!!\n",
 		"not gzip":   "bm90IGd6aXAK\n",
 		"cut short":  text[start:start+(end-start)/2] + "\n",
+		// WHOLE GZIP, THEN BASE64 THAT IS NOT: gunzip succeeds and base64 fails, which only
+		// the boot's pipefail stops.
+		"garbage after": text[start:end] + "!!!!\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

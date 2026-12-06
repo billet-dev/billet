@@ -186,15 +186,17 @@ install -m 0755 -o root -g root billet /usr/bin/billet
 # AND HELD TO IT: a host whose billet, the one installed above, is not the release its plane
 # runs stops here, before anything is prepared for a join that would refuse it; a billet
 # that cannot say its release (one from before --release) is not it. A plane from before
-# #1558 exports no release, and the join decides.
-if [ -n "${BILLET_POOL_RELEASE:-}" ]; then
-	if ! v=$(/usr/bin/billet version --release 2>/dev/null) || [ -z "$v" ]; then
-		v="a billet that cannot say its release"
-	fi
-	[ "$v" = "$BILLET_POOL_RELEASE" ] || {
-		echo "prelude: this host's billet is $v and its control plane runs $BILLET_POOL_RELEASE" >&2
-		exit 1
-	}
+# #1558 exports no release: a billet that can say its own would refuse that join, so it
+# stops here too, and one that cannot joins as it did.
+if ! v=$(timeout 30 /usr/bin/billet version --release 2>/dev/null) || [ -z "$v" ]; then
+	v=""
+fi
+if [ -n "${BILLET_POOL_RELEASE:-}" ] && [ "$v" != "$BILLET_POOL_RELEASE" ]; then
+	echo "prelude: this host's billet is ${v:-a billet that cannot say its release} and its control plane runs $BILLET_POOL_RELEASE" >&2
+	exit 1
+elif [ -z "${BILLET_POOL_RELEASE:-}" ] && [ -n "$v" ]; then
+	echo "prelude: this host's billet is $v and its control plane names no release, so its join would refuse; run this release's control plane, or render the prelude with a billet as old as it" >&2
+	exit 1
 fi
 
 fetch "${COLLECTION_KEY:-${COLLECTION_URL:-}}" collection.tar.gz
