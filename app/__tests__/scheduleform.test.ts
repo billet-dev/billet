@@ -1,4 +1,14 @@
-import { editOf, emptyForm, formOf, halfHours, permissionModes, requestOf, ruleOf, type Schedule } from "../src/schedules/form";
+import {
+  editOf,
+  emptyForm,
+  formOf,
+  halfHours,
+  permissionModes,
+  requestOf,
+  ruleOf,
+  type Schedule,
+  withUnit,
+} from "../src/schedules/form";
 
 function aSchedule(over: Partial<Schedule> = {}): Schedule {
   return {
@@ -68,5 +78,51 @@ describe("a schedule's form", () => {
       rule: { interval: 1, unit: "day", at: "21:30", days: ["monday", "friday"] },
     });
     expect(editOf(s, { ...f, end: "keep_hours", keepHours: "4" })).toEqual({ end: "keep_hours", keep_hours: 4 });
+  });
+
+  it("never sends back a mode no schedule is saved in, nor a member left as it was", () => {
+    const old = aSchedule({ permission_mode: "default" });
+    expect(editOf(old, formOf(old))).toEqual({});
+    expect(editOf(old, { ...formOf(old), permissionMode: "auto" })).toEqual({ permission_mode: "auto" });
+
+    const monthly = aSchedule({ rule: { interval: 2, unit: "month", position: "last", day: "friday", at: "18:00" } });
+    expect(editOf(monthly, formOf(monthly))).toEqual({});
+    const every3 = aSchedule({ rule: { interval: 3, unit: "day", at: "07:30" } });
+    expect(editOf(every3, formOf(every3))).toEqual({});
+    const asAnswered = aSchedule({ time_limit: "1h0m0s" });
+    expect(editOf(asAnswered, formOf(asAnswered))).toEqual({});
+  });
+
+  it("clears a ref, leaves keep hours behind, and asks an hour for a cleared time limit", () => {
+    const s = aSchedule({ ref: "main", end: "keep_hours", keep_hours: 6 });
+    const f = formOf(s);
+    expect(editOf(s, { ...f, ref: "" })).toEqual({ ref: "" });
+    expect(editOf(s, { ...f, end: "destroy" })).toEqual({ end: "destroy" });
+    expect(editOf(s, { ...f, timeLimit: "" })).toEqual({ time_limit: "1h" });
+  });
+
+  it("sends keep hours that are no whole number as 0, which the API refuses, never as null", () => {
+    expect(requestOf({ ...emptyForm(), end: "keep_hours", keepHours: "6h" }).keep_hours).toBe(0);
+    expect(JSON.stringify(requestOf({ ...emptyForm(), end: "keep_hours", keepHours: "abc" }))).toContain(
+      '"keep_hours":0',
+    );
+  });
+
+  it("reads an interval as the number it is, and gives a changed unit the editor's days", () => {
+    expect(ruleOf({ ...emptyForm(), interval: "01" }).days).toEqual([
+      "monday",
+      "tuesday",
+      "wednesday",
+      "thursday",
+      "friday",
+    ]);
+
+    const f = emptyForm();
+    expect(withUnit(f, "week").days).toEqual(["monday"]);
+    const month = withUnit({ ...f, days: ["sunday"] }, "month");
+    expect(month.days).toEqual([]);
+    expect([month.position, month.day]).toEqual(["first", "monday"]);
+    expect(withUnit(month, "day").days).toEqual(["monday", "tuesday", "wednesday", "thursday", "friday"]);
+    expect(withUnit(f, "day")).toBe(f);
   });
 });

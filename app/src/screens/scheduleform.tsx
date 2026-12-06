@@ -13,6 +13,7 @@ import {
   type ScheduleForm,
   units,
   weekdays,
+  withUnit,
 } from "../schedules/form";
 
 export function ScheduleFormView({
@@ -37,7 +38,7 @@ export function ScheduleFormView({
   onSubmit: () => void;
 }) {
   const set = (patch: Partial<ScheduleForm>) => onChange({ ...form, ...patch });
-  const daysApply = form.unit === "week" || (form.unit === "day" && form.interval.trim() === "1");
+  const daysApply = form.unit === "week" || (form.unit === "day" && Number(form.interval) === 1);
 
   return (
     <>
@@ -68,7 +69,7 @@ export function ScheduleFormView({
         <Input label="Keep for hours" value={form.keepHours} onChange={(keepHours) => set({ keepHours })} />
       ) : null}
       <Input label="Every" value={form.interval} onChange={(interval) => set({ interval })} placeholder="1 to 12" />
-      <Choice label="Unit" options={units} chosen={[form.unit]} onChoose={(unit) => set({ unit })} />
+      <Choice label="Unit" options={units} chosen={[form.unit]} onChoose={(unit) => onChange(withUnit(form, unit))} />
       {daysApply ? (
         <Choice
           label="On"
@@ -83,7 +84,7 @@ export function ScheduleFormView({
           <Choice label="Day" options={monthDays} chosen={[form.day]} onChoose={(day) => set({ day })} />
         </>
       ) : null}
-      <Choice label={`At${timezone ? ` (${timezone})` : ""}`} options={halfHours} chosen={[form.at]} onChoose={(at) => set({ at })} />
+      <Choice label={`At (${timezone ?? "the deployment's timezone"})`} options={halfHours} chosen={[form.at]} onChoose={(at) => set({ at })} />
       {refusal ? <Refused refusal={refusal} /> : null}
       <Button title={busy ? "Saving…" : submit} kind="primary" disabled={busy} onPress={onSubmit} />
     </>

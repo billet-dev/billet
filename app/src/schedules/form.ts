@@ -82,7 +82,7 @@ export function formOf(s: Schedule): ScheduleForm {
 // day for a month rule, and nothing of the others, as the API's rule has them.
 export function ruleOf(f: ScheduleForm): ScheduleRule {
   const rule: ScheduleRule = { interval: Number(f.interval), unit: f.unit, at: f.at };
-  if (f.unit === "week" || (f.unit === "day" && f.interval.trim() === "1")) {
+  if (f.unit === "week" || (f.unit === "day" && Number(f.interval) === 1)) {
     rule.days = weekdays.filter((d) => f.days.includes(d));
   }
   if (f.unit === "month") {
@@ -107,7 +107,10 @@ export function requestOf(f: ScheduleForm): ScheduleRequest {
     req.ref = f.ref.trim();
   }
   if (f.end === "keep_hours") {
-    req.keep_hours = Number(f.keepHours);
+    // A WHOLE NUMBER OR NONE the API takes: anything else is sent as 0, which it refuses in its
+    // own words, never as JSON's null, which an edit would read as unchanged.
+    const hours = Number(f.keepHours);
+    req.keep_hours = Number.isInteger(hours) ? hours : 0;
   }
 
   return req;
@@ -140,8 +143,11 @@ export function editOf(s: Schedule, f: ScheduleForm): ScheduleEdit {
   if (want.permission_mode !== s.permission_mode) {
     edit.permission_mode = want.permission_mode;
   }
-  if (want.time_limit !== s.time_limit) {
-    edit.time_limit = want.time_limit;
+  // A CLEARED TIME LIMIT is the API's default on a create, which an edit does not take: it asks
+  // the default, an hour, by name.
+  const limit = want.time_limit === "" ? "1h" : want.time_limit;
+  if (limit !== s.time_limit) {
+    edit.time_limit = limit;
   }
   if (want.end !== s.end) {
     edit.end = want.end;
@@ -154,4 +160,23 @@ export function editOf(s: Schedule, f: ScheduleForm): ScheduleEdit {
   }
 
   return edit;
+}
+
+// withUnit is f counted in unit, with the days the API's editor gives a rule changed to it
+// (schedule.Rule.WithUnit): a day rule weekdays, a week rule Monday, a month rule the first
+// Monday. A unit chosen again changes nothing.
+export function withUnit(f: ScheduleForm, unit: string): ScheduleForm {
+  if (unit === f.unit) {
+    return f;
+  }
+  switch (unit) {
+    case "day":
+      return { ...f, unit, days: ["monday", "tuesday", "wednesday", "thursday", "friday"] };
+    case "week":
+      return { ...f, unit, days: ["monday"] };
+    case "month":
+      return { ...f, unit, days: [], position: "first", day: "monday" };
+  }
+
+  return { ...f, unit };
 }

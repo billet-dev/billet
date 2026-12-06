@@ -36,6 +36,8 @@ const run: Run = {
   pr_number: 42,
   pr_url: "https://github.com/acme/web/pull/42",
   pr_by: "billet",
+  session_url: "https://claude.ai/code",
+  session_title: "nightly-20261207-0900",
   created_at: "2026-12-07T09:00:00Z",
 };
 
@@ -62,10 +64,48 @@ describe("a schedule's screen", () => {
       paused: true,
       confirmation: "It runs nothing until you resume it yourself.",
     };
-    await render(<ScheduleView schedule={waiting} runs={[]} busy="" refusal={null} actions={actions()} />);
+    const a = actions();
+    await render(<ScheduleView schedule={waiting} runs={[]} busy="" refusal={null} actions={a} />);
 
     expect(screen.getByText("It runs nothing until you resume it yourself.")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Resume" })).toBeTruthy();
+    await fireEvent.press(screen.getByRole("button", { name: "Resume" }));
+    expect(a.onPause).toHaveBeenCalledWith(false);
+  });
+
+  it("says its runs are being read while they are, never that it has none", async () => {
+    await render(<ScheduleView schedule={s} runs={null} busy="" refusal={null} actions={actions()} />);
+
+    expect(screen.queryByText("It has not run yet.")).toBeNull();
+    expect(screen.getByLabelText("Loading")).toBeTruthy();
+  });
+
+  it("offers to read runs again that could not be read", async () => {
+    const retry = jest.fn();
+    await render(
+      <ScheduleView
+        schedule={s}
+        runs={new Refusal(503, "unavailable", "the ledger did not answer")}
+        retryRuns={retry}
+        busy=""
+        refusal={null}
+        actions={actions()}
+      />,
+    );
+
+    await fireEvent.press(screen.getByRole("button", { name: "Try again" }));
+    expect(retry).toHaveBeenCalledTimes(1);
+  });
+
+  it("says a deleted schedule is deleted, and offers nothing it would refuse", async () => {
+    await render(
+      <ScheduleView schedule={{ ...s, deleted: true }} runs={[run]} busy="" refusal={null} actions={actions()} />,
+    );
+
+    expect(screen.getByText(/^Deleted/)).toBeTruthy();
+    for (const name of ["Edit", "Pause", "Run now", "Delete"]) {
+      expect(screen.queryByRole("button", { name })).toBeNull();
+    }
+    expect(screen.getByText("nightly-20261207-0900")).toBeTruthy();
   });
 
   it("lists a run's pull request, saying billet opened it, and its workspace", async () => {
@@ -75,7 +115,19 @@ describe("a schedule's screen", () => {
       "https://github.com/acme/web/pull/42",
     );
     expect(screen.getByText("nightly-20261207-0900")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Its agent's session on claude.ai" }).props.href).toBe(
+      "https://claude.ai/code",
+    );
     expect(screen.getByText("Branch fix/flaky (as its guest said)")).toBeTruthy();
+  });
+
+  it("says a pull request GitHub already had open was found, not opened by billet", async () => {
+    await render(
+      <ScheduleView schedule={s} runs={[{ ...run, pr_by: "found" }]} busy="" refusal={null} actions={actions()} />,
+    );
+
+    expect(screen.getByRole("link", { name: "Pull request #42, found open on GitHub" })).toBeTruthy();
+    expect(screen.queryByText(/opened by billet/)).toBeNull();
   });
 
   it("says runs it could not read as could-not-tell, never as none", async () => {
