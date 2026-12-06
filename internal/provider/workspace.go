@@ -112,6 +112,9 @@ func (e *ForkRefused) Is(target error) bool { return target == ErrForkRefused }
 // workspace's own, as the host recorded it.
 type CheckoutClone struct {
 	Ref string
+	// Setup asks the guest to run its repository's setup once the clone is done (#1588), as
+	// a launch from the deployment's base golden does.
+	Setup bool
 }
 
 // CloneOutcome is what became of a workspace's clone, as its guest says: the guest's

@@ -188,7 +188,7 @@ const (
 	MinVersion = 12
 
 	// Version is the newest wire this build speaks, and the one it prefers.
-	Version = 93
+	Version = 94
 
 	// VersionNodeRelease is the version from which a registration names the
 	// node's release.
@@ -1256,6 +1256,19 @@ const (
 	// a minute after by taking no more work until what it holds ends; a host below it is
 	// placed as before. MinVersion does not move.
 	VersionGuestImages = 93
+
+	// VersionWorkspaceSetup is the version from which a workspace launched from the
+	// deployment's base golden asks its guest to run its repository's setup once its
+	// checkout is cloned (WorkspaceClone.Setup, #1588), and from which a node opens a relay
+	// stream to what the guest says became of it (StreamWorkspaceSetup).
+	//
+	// REFUSED, both ways: a node below it would drop the request unread and start the
+	// workspace with no setup and nothing said, so the plane places a create from a base
+	// golden only on a process at it (alloc.BaseWorkspaceWireVersion) and refuses to send
+	// the request to one below it; and it opens the stream only on a process at it, a node
+	// below it refusing the kind as unknown, which the plane reads as could-not-tell, never
+	// as a setup that did not run. MinVersion does not move.
+	VersionWorkspaceSetup = 94
 )
 
 // UpgradeClaimEvery is how often a node reports its host's upgrade claim: often

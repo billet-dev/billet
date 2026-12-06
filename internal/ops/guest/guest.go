@@ -108,11 +108,13 @@ func Run(ctx context.Context, env cli.Env, args []string) error {
 			return repositoryToken(ctx, env, args[1:])
 		case "secrets":
 			return secrets(ctx, env, args[1:])
+		case "setup":
+			return setup(ctx, env, args[1:])
 		}
 	}
 
 	return errors.New("usage: billet guest <monitor|flush|attach-serve|browser|checkout|clone|golden|hold|home|agent|" +
-		"repository-token|secrets> [flags] (run inside a job's or a workspace's VM)")
+		"repository-token|secrets|setup> [flags] (run inside a job's or a workspace's VM)")
 }
 
 // hold is `billet guest hold`, which a golden build's agent runs before it reads

@@ -143,6 +143,8 @@ func serveEdge(ctx context.Context, cfg *config.Config, a *alloc.Allocator, plan
 		agents := newAgentReader(a, plane)
 		workspaces.agent = agents.read
 		workspaces.agentStart = (&agentStarter{computes: a, plane: plane, forget: agents.forget}).start
+		// AND WHAT BECAME OF ITS REPOSITORY'S SETUP, for one from the base golden (#1588).
+		workspaces.setup = (&setupReader{computes: a, plane: plane}).read
 	}
 
 	// ATTACH IS SERVED WHETHER OR NOT A NODE WIRE IS: one that is not answers not offered,

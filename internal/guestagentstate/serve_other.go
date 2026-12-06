@@ -21,3 +21,8 @@ func Listen() (*os.File, error) { return nil, errNotLinux }
 func Serve(context.Context, *os.File, func(context.Context) Answer, *slog.Logger) error {
 	return errNotLinux
 }
+
+// ServeWith refuses outside a Linux guest.
+func ServeWith(context.Context, *os.File, Readers, *slog.Logger) error {
+	return errNotLinux
+}

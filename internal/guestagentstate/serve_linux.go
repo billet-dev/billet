@@ -48,6 +48,11 @@ func Listen() (*os.File, error) {
 // what read says, until ctx ends. A connection from anywhere else is closed unread. It
 // writes nothing but its answers.
 func Serve(ctx context.Context, listener *os.File, read func(context.Context) Answer, log *slog.Logger) error {
+	return ServeWith(ctx, listener, Readers{State: read}, log)
+}
+
+// ServeWith is Serve answering each request with its reader in readers (#1588).
+func ServeWith(ctx context.Context, listener *os.File, readers Readers, log *slog.Logger) error {
 	defer listener.Close()
 
 	// A DESCRIPTOR OF ITS OWN, duplicated inside Control and never through Fd(), which puts
@@ -111,7 +116,7 @@ func Serve(ctx context.Context, listener *os.File, read func(context.Context) An
 
 		stream := os.NewFile(uintptr(conn), "vsock-agent-state-connection")
 
-		if err := Reply(ctx, stream, read); err != nil {
+		if err := ReplyWith(ctx, stream, readers); err != nil {
 			log.Info("an exchange at the agent's state service ended early", "error", err)
 		}
 

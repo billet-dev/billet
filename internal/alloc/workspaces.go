@@ -138,6 +138,10 @@ type CreateRequest struct {
 	// and its checkout cloned only from VersionWorkspaceClone (#1037,
 	// workspacectl.ResumeWire). Zero adds nothing.
 	MinWire int
+	// BaseImage is the image whose base golden server.workspaces.base_image names (#1588):
+	// a create may start from a base golden of that image alone, and empty from none. A
+	// fork starts from its source's golden, base or not, whatever this names.
+	BaseImage string
 }
 
 // ErrConversationHeld is a create that resumes a conversation one of its owner's
@@ -235,25 +239,47 @@ func (a *Allocator) createWorkspaceTx(ctx context.Context, tx *sql.Tx, req Creat
 				ErrWorkspaceRefused, golden.ID, golden.State)
 		}
 
-		// A WORKSPACE ONLY FROM A REPOSITORY'S GOLDEN, by its kind: a browser golden is no
-		// repository's, whatever its scope says (#1022).
-		if golden.Kind != workspace.GoldenRepository {
-			return fmt.Errorf("%w: golden %s is a %s golden, and a workspace starts only from a repository's",
-				ErrWorkspaceRefused, golden.ID, golden.Kind)
-		}
+		minWire := max(WorkspaceWireVersion, req.MinWire)
 
-		// THE GOLDEN'S SCOPE IS ITS REPOSITORY, and a workspace of another repository
-		// would start from data it was never admitted for (ADR-017). BY ID AS WELL AS
-		// BY NAME: a repository renamed and its name given to another is the case the
-		// name alone would let through (#512).
-		if !strings.EqualFold(golden.Scope, req.Repository) {
-			return fmt.Errorf("%w: golden %s was built for %s, not %s",
-				ErrWorkspaceRefused, golden.ID, golden.Scope, req.Repository)
-		}
+		switch golden.Kind {
+		case workspace.GoldenRepository:
+			// THE GOLDEN'S SCOPE IS ITS REPOSITORY, and a workspace of another repository
+			// would start from data it was never admitted for (ADR-017). BY ID AS WELL AS
+			// BY NAME: a repository renamed and its name given to another is the case the
+			// name alone would let through (#512).
+			if !strings.EqualFold(golden.Scope, req.Repository) {
+				return fmt.Errorf("%w: golden %s was built for %s, not %s",
+					ErrWorkspaceRefused, golden.ID, golden.Scope, req.Repository)
+			}
 
-		if golden.RepositoryID <= 0 || golden.RepositoryID != req.RepositoryID {
-			return fmt.Errorf("%w: golden %s was built for repository %d, and %s is repository %d now",
-				ErrWorkspaceRefused, golden.ID, golden.RepositoryID, req.Repository, req.RepositoryID)
+			if golden.RepositoryID <= 0 || golden.RepositoryID != req.RepositoryID {
+				return fmt.Errorf("%w: golden %s was built for repository %d, and %s is repository %d now",
+					ErrWorkspaceRefused, golden.ID, golden.RepositoryID, req.Repository, req.RepositoryID)
+			}
+		case workspace.GoldenBase:
+			// A BASE GOLDEN HOLDS NO REPOSITORY'S DATA (#1588), so any repository's workspace
+			// may start from it: a create only from the base golden of the image the
+			// configuration names, which it scopes as its own, and a fork from its source's.
+			// A create's guest clones its repository and runs its setup, which only a host at
+			// the wire that carries the request runs; a fork carries its source's checkout.
+			if req.ForkedFrom == "" {
+				if req.BaseImage == "" || golden.Image != req.BaseImage {
+					return fmt.Errorf("%w: golden %s is the base golden of %s, and server.workspaces.base_image "+
+						"names %q", ErrWorkspaceRefused, golden.ID, golden.Image, req.BaseImage)
+				}
+
+				minWire = max(minWire, BaseWorkspaceWireVersion)
+			}
+
+			if golden.Scope != workspace.BaseScope(golden.Image) || golden.RepositoryID != 0 {
+				return fmt.Errorf("%w: golden %s is a base golden recorded with a repository's scope",
+					ErrWorkspaceRefused, golden.ID)
+			}
+		default:
+			// A WORKSPACE ONLY FROM A REPOSITORY'S GOLDEN OR THE BASE, by its kind: a browser
+			// golden is no repository's, whatever its scope says (#1022).
+			return fmt.Errorf("%w: golden %s is a %s golden, and a workspace starts only from a repository's "+
+				"or the deployment's base", ErrWorkspaceRefused, golden.ID, golden.Kind)
 		}
 
 		if req.MaxPerOwner > 0 {
@@ -306,7 +332,7 @@ func (a *Allocator) createWorkspaceTx(ctx context.Context, tx *sql.Tx, req Creat
 
 		node, site, cost, ok, err := a.placeWorkspaceCompute(ctx, tx, golden.VCPU, golden.Memory,
 			func(n nodeRow, c workspaceCaps) bool {
-				return c.runs && n.wire >= max(WorkspaceWireVersion, req.MinWire) &&
+				return c.runs && n.wire >= minWire &&
 					n.provider == golden.Provider &&
 					c.store == golden.StoreID && matching[n.name] && (golden.Shared || present[n.name]) &&
 					(req.ForkedFrom == "" || c.forks) && a.guestAdmits(c)
@@ -316,8 +342,13 @@ func (a *Allocator) createWorkspaceTx(ctx context.Context, tx *sql.Tx, req Creat
 		}
 
 		if !ok {
+			at := ""
+			if minWire > WorkspaceWireVersion {
+				at = fmt.Sprintf(" at wire %d or newer", minWire)
+			}
+
 			return fmt.Errorf("%w for a workspace of golden %s: no host that runs workspaces on its "+
-				"store, with its fingerprint%s, has %d vCPU and %s free", ErrNoCapacity, golden.ID,
+				"store%s, with its fingerprint%s, has %d vCPU and %s free", ErrNoCapacity, golden.ID, at,
 				a.guestWords(), golden.VCPU, golden.Memory)
 		}
 

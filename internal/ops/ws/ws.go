@@ -532,6 +532,13 @@ func printWorkspace(out io.Writer, ws apiwire.WorkspaceResponse, asJSON bool) er
 	if ws.Agent != nil {
 		fmt.Fprintf(out, "  agent:       %s\n", describeAgent(*ws.Agent))
 	}
+	if ws.GoldenBase {
+		fmt.Fprintf(out, "  golden:      the deployment's base golden, since %s has none of its own; it cloned its "+
+			"repository and runs its setup\n", ws.Repository)
+	}
+	if ws.Setup != nil {
+		fmt.Fprintf(out, "  setup:       %s\n", describeSetup(*ws.Setup))
+	}
 	if ws.CheckoutBranch != "" {
 		fmt.Fprintf(out, "  branch:      %q, as its guest last said\n", ws.CheckoutBranch)
 	}

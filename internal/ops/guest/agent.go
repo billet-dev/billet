@@ -31,6 +31,7 @@ import (
 	"github.com/junioryono/billet/internal/guestagentstate"
 	"github.com/junioryono/billet/internal/guestcheckout"
 	"github.com/junioryono/billet/internal/guestsecrets"
+	"github.com/junioryono/billet/internal/guestsetup"
 	"github.com/junioryono/billet/internal/regularfile"
 )
 
@@ -1736,7 +1737,33 @@ func agentServe(ctx context.Context, env cli.Env, args []string) error {
 		return fmt.Errorf("billet guest agent serve: %w", err)
 	}
 
-	return guestagentstate.Serve(ctx, listener, agentAnswer(c), slog.New(slog.NewTextHandler(env.Stderr, nil)))
+	return guestagentstate.ServeWith(ctx, listener, guestagentstate.Readers{
+		State: agentAnswer(c),
+		Setup: setupAnswer(guestsetup.StatusPath),
+	}, slog.New(slog.NewTextHandler(env.Stderr, nil)))
+}
+
+// setupAnswer answers the setup's request (#1588) with the record at path: one the guest
+// never wrote is a setup never asked for, and one it cannot read is answered with nothing,
+// which its asker reads as could-not-tell.
+func setupAnswer(path string) func(context.Context) []byte {
+	return func(context.Context) []byte {
+		rec, err := guestsetup.ReadStatus(path)
+		if errors.Is(err, guestsetup.ErrNoRecord) {
+			rec, err = guestsetup.Record{State: guestsetup.StateNotAsked}, nil
+		}
+
+		if err != nil {
+			return nil
+		}
+
+		line, err := rec.Encode()
+		if err != nil {
+			return nil
+		}
+
+		return line
+	}
 }
 
 // agentServeConfig is where the service reads what it answers, and how it judges a cgroup

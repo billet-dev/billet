@@ -2844,6 +2844,31 @@ if [ "$workload_read" -eq 0 ] && [ "$workload" = workspace ]; then
 		fi
 	fi
 	# BILLET_GUEST_WORKSPACE_STACK_START_END
+	# BILLET_GUEST_WORKSPACE_SETUP_BEGIN
+	# THE REPOSITORY'S SETUP (#1588): a workspace restored from the deployment's base golden,
+	# whose host asked for it with workspace-setup beside its clone, runs what its repository's
+	# .billet/golden.yaml declares at the cloned commit once its checkout, its secrets and its
+	# previews' URLs are in place, as a unit of its own and --no-block, so nothing here, the
+	# terminal and the agent included, waits on it. It is recorded as asked first, so the guest
+	# never says a setup it was asked for was not; one whose unit cannot start is recorded as
+	# that. What became of it is the guest's word in /run/billet/setup.json, which decides
+	# nothing, and one that failed leaves the workspace as it is.
+	if [ -x "${GUEST_BILLET:-/usr/libexec/billet/billet}" ] && [ -n "$workspace_checkout" ] &&
+		setup_asked=$(fetch workspace-setup 2>/dev/null) && [ "$setup_asked" = 1 ]; then
+		if ! "${GUEST_BILLET:-/usr/libexec/billet/billet}" guest setup asked 2>/dev/null; then
+			log "the repository's setup could not be recorded as asked"
+		fi
+		if systemd-run --unit=billet-setup.service --collect --quiet --no-block \
+			"${GUEST_BILLET:-/usr/libexec/billet/billet}" guest setup run 2>/dev/null; then
+			log "started the repository's setup"
+		else
+			log "the repository's setup was not started"
+			if ! "${GUEST_BILLET:-/usr/libexec/billet/billet}" guest setup asked --not-started 2>/dev/null; then
+				log "that the repository's setup was not started could not be recorded"
+			fi
+		fi
+	fi
+	# BILLET_GUEST_WORKSPACE_SETUP_END
 	# BILLET_GUEST_WORKSPACE_AGENT_STATE_START_BEGIN
 	# WHAT THE CODING AGENT IS DOING (#1324): the service that answers the host whether the
 	# agent's session is up and what its hooks last recorded, the guest's word. Root, read

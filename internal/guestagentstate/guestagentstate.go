@@ -34,8 +34,14 @@ import (
 // a process of the account acting alone, not the account become root.
 const Port = 1011
 
-// RequestState is the one request the service answers.
+// RequestState is the request for the agent's state.
 const RequestState = "state"
+
+// RequestSetup is the request for what became of the workspace's repository's setup
+// (#1588): answered with the setup's record as guestsetup encodes it, the same service's
+// second request, so a guest older than it answers nothing, which its asker reads as
+// could-not-tell.
+const RequestSetup = "setup"
 
 // ExchangeBound is how long one exchange may take on either side: a line each way and two
 // small files read.
@@ -416,15 +422,38 @@ func Ask(stream io.Writer) error {
 	return nil
 }
 
+// AskSetup writes the setup's request to stream (#1588), whose answer the asker reads with
+// guestsetup's reader.
+func AskSetup(stream io.Writer) error {
+	if _, err := io.WriteString(stream, RequestSetup+"\n"); err != nil {
+		return fmt.Errorf("guestagentstate: ask the setup: %w", err)
+	}
+
+	return nil
+}
+
 // deadliner is a stream whose reads and writes can be bounded.
 type deadliner interface{ SetDeadline(t time.Time) error }
 
+// Readers is what the service answers each request with: State its agent's state, and
+// Setup its setup's record as one encoded line (#1588), nil where the guest answers none.
+type Readers struct {
+	State func(context.Context) Answer
+	Setup func(context.Context) []byte
+}
+
 // Reply reads one request from stream and answers it with what read says: the service's
-// half of one exchange. ONE DEADLINE FOR ALL OF IT, ExchangeBound from its start, on the
-// stream where it can be bounded and on read's context, so a late request and a slow read
-// never hold the service past it. A request that is not "state" is answered with nothing,
-// which the asker reads as could-not-tell.
+// half of one exchange, as ReplyWith with no setup's reader.
 func Reply(ctx context.Context, stream io.ReadWriter, read func(context.Context) Answer) error {
+	return ReplyWith(ctx, stream, Readers{State: read})
+}
+
+// ReplyWith reads one request from stream and answers it with what its reader says. ONE
+// DEADLINE FOR ALL OF IT, ExchangeBound from its start, on the stream where it can be
+// bounded and on the reader's context, so a late request and a slow read never hold the
+// service past it. A request it has no reader for is answered with nothing, which the asker
+// reads as could-not-tell.
+func ReplyWith(ctx context.Context, stream io.ReadWriter, readers Readers) error {
 	deadline := time.Now().Add(ExchangeBound)
 
 	if d, ok := stream.(deadliner); ok {
@@ -441,13 +470,19 @@ func Reply(ctx context.Context, stream io.ReadWriter, read func(context.Context)
 		return err
 	}
 
-	if string(line) != RequestState {
-		return errors.New("guestagentstate: a request that is not one the service answers")
-	}
+	var out []byte
 
-	out, err := read(ctx).encode()
-	if err != nil {
-		return err
+	switch {
+	case string(line) == RequestState && readers.State != nil:
+		if out, err = readers.State(ctx).encode(); err != nil {
+			return err
+		}
+	case string(line) == RequestSetup && readers.Setup != nil:
+		if out = readers.Setup(ctx); len(out) == 0 {
+			return errors.New("guestagentstate: the setup's record could not be answered")
+		}
+	default:
+		return errors.New("guestagentstate: a request that is not one the service answers")
 	}
 
 	if _, err := stream.Write(out); err != nil {

@@ -200,15 +200,26 @@ const (
 	// GoldenBrowser is a browser golden (#1022), which an application's browser
 	// sessions are restored from and no workspace ever is. Its scope is BrowserScope's.
 	GoldenBrowser GoldenKind = "browser"
+	// GoldenBase is a deployment's base golden (#1588): its image alone, the toolchain and
+	// the coding agents, no repository's. A repository with no golden of its own has its
+	// workspaces restored from it, each cloning its repository and running its setup in its
+	// own guest. Its scope is BaseScope's.
+	GoldenBase GoldenKind = "base"
 )
 
 // Valid reports whether k is one of the closed vocabulary.
-func (k GoldenKind) Valid() bool { return k == GoldenRepository || k == GoldenBrowser }
+func (k GoldenKind) Valid() bool {
+	return k == GoldenRepository || k == GoldenBrowser || k == GoldenBase
+}
 
 // BrowserScope is the scope a browser golden of image is admitted for: what its
 // builder's capture records, compared exactly, and never a repository's, which always
 // names an owner and a repository.
 func BrowserScope(image string) string { return "browser:" + image }
+
+// BaseScope is the scope a base golden of image is admitted for (#1588), as BrowserScope is
+// a browser golden's: no repository's, and no browser golden's.
+func BaseScope(image string) string { return "base:" + image }
 
 // CopyState is where one node's published copy of a golden is.
 type CopyState string
