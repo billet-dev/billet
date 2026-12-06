@@ -86,6 +86,42 @@ func TestTheStartLockIsProbedWithNoForkUnderWay(t *testing.T) {
 	})
 }
 
+// TWO PROBES OF THE START LOCK NEVER ANSWER EACH OTHER A START UNDER WAY: a probe's own lock, held
+// as an owner's start and a settle in one checkout service may hold it at once, is no start; a
+// start's lock is one.
+func TestProbesOfTheStartLockNeverAnswerEachOtherAStart(t *testing.T) {
+	t.Parallel()
+
+	attempt := filepath.Join(t.TempDir(), "agent-attempt")
+
+	probe, err := os.OpenFile(attempt+".lock", os.O_CREATE|os.O_RDWR|syscall.O_CLOEXEC, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := syscall.Flock(int(probe.Fd()), syscall.LOCK_SH|syscall.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+
+	if starting, err := agentStarting(attempt); err != nil || starting {
+		t.Errorf("beside another probe's lock: starting %t (%v), want none", starting, err)
+	}
+
+	if err := probe.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	unlock, err := lockAgentStart(t.Context(), attempt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+
+	if starting, err := agentStarting(attempt); err != nil || !starting {
+		t.Errorf("beside a start's lock: starting %t (%v), want a start under way", starting, err)
+	}
+}
+
 // waitsForAFork holds the fork lock while call runs on a fresh marker, and fails t unless
 // call neither returned nor opened the marker's lock until it was let go, nor failed after.
 func waitsForAFork(t *testing.T, name string, call func(marker string) error) {

@@ -102,12 +102,17 @@ func (s agentSettle) recordedEnd() (string, *agentExit, error) {
 // agentStarting says whether a start of the agent holds its lock, beside the attempt's record at
 // attempt: asked without waiting, and let go of at once.
 //
-// WITH NO FORK OF THIS PROCESS UNDER WAY: a child keeps a copy of every descriptor open when it is
-// forked until it execs, so a fork while this probe held the lock would keep it held, and the next
-// probe would answer a start under way that is none. A settle that took one for an agent starting
-// would leave its marker owing a start, and a refused removal would start an agent its owner
-// exited (#1463). os/exec holds syscall.ForkLock for writing across each fork; the probe holds it
-// for reading from its open to its close, which the defers order.
+// A SHARED LOCK ASKS IT: refused only while a start holds the lock, as it does exclusively, so two
+// probes (an owner's start and a settle in the checkout service) never answer each other a start
+// under way, and a copy of a probe's descriptor a child kept would only hold a start back by one of
+// its polls, never make a probe answer a start that is none. A settle that took one for an agent
+// starting would leave its marker owing a start, and a refused removal would start an agent its
+// owner exited (#1463).
+//
+// AND WITH NO FORK OF THIS PROCESS UNDER WAY: a child keeps a copy of every descriptor open when
+// it is forked until it execs, so the probe holds syscall.ForkLock for reading from its open to
+// its close, which the defers order, and os/exec holds it for writing as it forks. A start's own
+// lock, held across the forks of its own process, is that process's to let go.
 func agentStarting(attempt string) (bool, error) {
 	syscall.ForkLock.RLock()
 	defer syscall.ForkLock.RUnlock()
@@ -118,7 +123,7 @@ func agentStarting(attempt string) (bool, error) {
 	}
 	defer f.Close()
 
-	switch err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); {
+	switch err := syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB); {
 	case err == nil:
 		return false, nil
 	case errors.Is(err, syscall.EWOULDBLOCK):
