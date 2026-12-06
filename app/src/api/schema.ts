@@ -475,6 +475,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/workspaces/{id}/agent/task": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Give the coding agent of one of the caller's own running workspaces a task, asked as its conversation's next turn in the permission mode named (auto by default); refused while the agent says it is working unless interrupt ends what it is doing. Its guest carries it out after this answer, the workspace's agent shows what became of it, and an agent that crashes on it is not told to go on */
+        post: operations["giveWorkspaceTask"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/workspaces/{id}/fork": {
         parameters: {
             query?: never;
@@ -1114,6 +1131,19 @@ export interface components {
             /** @description Branch is the fork's new branch; empty is billet/<name>. */
             branch?: string;
             name: string;
+        };
+        /** @description GiveTaskRequest is a workspace's owner's task for its running agent (#1623): Prompt is asked as its conversation's next turn, at most 8 KiB of printable text; PermissionMode is how the agent asks for a tool's permission on that start, auto (the default), acceptEdits or bypassPermissions; and Interrupt ends a session whose agent says it is working, which is otherwise refused. An agent that crashes while on the task is started again on its conversation as any is, and is not told to go on with it. */
+        "apiwire.GiveTaskRequest": {
+            interrupt?: boolean;
+            permission_mode?: string;
+            prompt: string;
+        };
+        /** @description GiveTaskResponse is a task its workspace's guest accepted: Request is the identity its start is carried out under, which the workspace's agent shows beside what became of it (agent.start_request and agent.start_outcome), and PermissionMode the mode it runs in. */
+        "apiwire.GiveTaskResponse": {
+            interrupt: boolean;
+            permission_mode: string;
+            request: string;
+            workspace: string;
         };
         /** @description PreviewURL is one preview port's URL. */
         "apiwire.PreviewURL": {
@@ -5132,6 +5162,103 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["apiwire.StartAgentResponse"];
+                };
+            };
+            /** @description the request is not one this route understands */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request carries no authentication the control plane accepts */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request is not allowed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description nothing the caller may see is there */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description what was asked conflicts with where the thing it names is, or with what the control plane holds */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description this control plane does not offer what was asked */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description who the caller is, what they may see, or what they asked for could not be read just now */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+        };
+    };
+    giveWorkspaceTask: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["apiwire.GiveTaskRequest"];
+            };
+        };
+        responses: {
+            /** @description Give the coding agent of one of the caller's own running workspaces a task, asked as its conversation's next turn in the permission mode named (auto by default); refused while the agent says it is working unless interrupt ends what it is doing. Its guest carries it out after this answer, the workspace's agent shows what became of it, and an agent that crashes on it is not told to go on */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["apiwire.GiveTaskResponse"];
                 };
             };
             /** @description the request is not one this route understands */

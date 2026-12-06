@@ -71,7 +71,10 @@ func TestAnOwnersTaskWaitsForItsAgentUnlessItInterrupts(t *testing.T) {
 			}
 
 			// CARRIED OUT: its prompt left, root's, and its ticket an owner's restart naming the task.
-			_ = a.Start(t.Context())
+			// WHAT BECAME OF ITS START IS THE FAKES' TO SAY; what it left before is asserted below.
+			if err := a.Start(t.Context()); err != nil {
+				t.Logf("the start: %v", err)
+			}
 
 			raw, err := os.ReadFile(ow.o.task)
 			if err != nil || string(raw) != c.task.Prompt {
@@ -185,7 +188,10 @@ func TestATaskOnAScheduledRunsWorkspaceLatchesItsFinish(t *testing.T) {
 				t.Fatalf("refused %s", a.Why)
 			}
 
-			_ = a.Start(t.Context())
+			// WHAT BECAME OF ITS START IS THE FAKES' TO SAY; what it left before is asserted below.
+			if err := a.Start(t.Context()); err != nil {
+				t.Logf("the start: %v", err)
+			}
 
 			latched, err := latchedFinish(ow.o.finished, ow.c.rootOnly)
 			if err != nil || (latched == attempt) != scheduled || !scheduled && latched != "" {

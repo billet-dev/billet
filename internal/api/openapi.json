@@ -1622,6 +1622,50 @@
         ],
         "type": "object"
       },
+      "apiwire.GiveTaskRequest": {
+        "additionalProperties": false,
+        "description": "GiveTaskRequest is a workspace's owner's task for its running agent (#1623): Prompt is asked as its conversation's next turn, at most 8 KiB of printable text; PermissionMode is how the agent asks for a tool's permission on that start, auto (the default), acceptEdits or bypassPermissions; and Interrupt ends a session whose agent says it is working, which is otherwise refused. An agent that crashes while on the task is started again on its conversation as any is, and is not told to go on with it.",
+        "properties": {
+          "interrupt": {
+            "type": "boolean"
+          },
+          "permission_mode": {
+            "type": "string"
+          },
+          "prompt": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "prompt"
+        ],
+        "type": "object"
+      },
+      "apiwire.GiveTaskResponse": {
+        "additionalProperties": false,
+        "description": "GiveTaskResponse is a task its workspace's guest accepted: Request is the identity its start is carried out under, which the workspace's agent shows beside what became of it (agent.start_request and agent.start_outcome), and PermissionMode the mode it runs in.",
+        "properties": {
+          "interrupt": {
+            "type": "boolean"
+          },
+          "permission_mode": {
+            "type": "string"
+          },
+          "request": {
+            "type": "string"
+          },
+          "workspace": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "interrupt",
+          "permission_mode",
+          "request",
+          "workspace"
+        ],
+        "type": "object"
+      },
       "apiwire.PreviewURL": {
         "additionalProperties": false,
         "description": "PreviewURL is one preview port's URL.",
@@ -8463,6 +8507,124 @@
           }
         },
         "summary": "Start the coding agent of one of the caller's running workspaces, or one shared with them as a collaborator, again on its conversation; with restart, end a running one's session first. Its guest carries it out after this answer, and the workspace's agent shows what became of it"
+      }
+    },
+    "/api/v1/workspaces/{id}/agent/task": {
+      "post": {
+        "operationId": "giveWorkspaceTask",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/apiwire.GiveTaskRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/apiwire.GiveTaskResponse"
+                }
+              }
+            },
+            "description": "Give the coding agent of one of the caller's own running workspaces a task, asked as its conversation's next turn in the permission mode named (auto by default); refused while the agent says it is working unless interrupt ends what it is doing. Its guest carries it out after this answer, the workspace's agent shows what became of it, and an agent that crashes on it is not told to go on"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request is not one this route understands"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request carries no authentication the control plane accepts"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request is not allowed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "nothing the caller may see is there"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "what was asked conflicts with where the thing it names is, or with what the control plane holds"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "this control plane does not offer what was asked"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "who the caller is, what they may see, or what they asked for could not be read just now"
+          }
+        },
+        "summary": "Give the coding agent of one of the caller's own running workspaces a task, asked as its conversation's next turn in the permission mode named (auto by default); refused while the agent says it is working unless interrupt ends what it is doing. Its guest carries it out after this answer, the workspace's agent shows what became of it, and an agent that crashes on it is not told to go on"
       }
     },
     "/api/v1/workspaces/{id}/fork": {

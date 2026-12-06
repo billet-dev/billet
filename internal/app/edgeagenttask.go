@@ -32,8 +32,8 @@ func (e *edgeWorkspaces) GiveTask(ctx context.Context, ws workspace.Workspace, t
 		return "", refuseTaskRunsUnread
 	}
 
-	for _, r := range runs {
-		if r.WorkspaceID == ws.ID {
+	for i := range runs {
+		if runs[i].WorkspaceID == ws.ID {
 			return "", refuseTaskScheduled
 		}
 	}

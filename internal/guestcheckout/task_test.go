@@ -15,7 +15,12 @@ func askTask(t *testing.T, srv *Server, request []byte) Report {
 	conn, done := serve(t, t.Context(), srv)
 	defer conn.Close()
 
-	go func() { _, _ = conn.Write(append(request, '\n')) }()
+	// A WRITE THE SERVER LEAVES UNREAD ENDS WITH THE CONNECTION, which the test closes.
+	go func() {
+		if _, err := conn.Write(append(request, '\n')); err != nil {
+			return
+		}
+	}()
 
 	rep, err := ReadReport(bufio.NewReader(conn))
 	if err != nil {
@@ -102,7 +107,9 @@ func TestATaskThatIsNotOneAsksNothing(t *testing.T) {
 			defer conn.Close()
 
 			go func() {
-				_, _ = io.WriteString(conn, tc.request)
+				if _, err := io.WriteString(conn, tc.request); err != nil {
+					return
+				}
 
 				if tc.cut {
 					_ = conn.Close()
