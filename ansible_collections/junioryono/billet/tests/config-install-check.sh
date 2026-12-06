@@ -8,6 +8,14 @@ here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 collections_root=${here%/ansible_collections/*}
 repo_root=$collections_root
 
+# The role bounds every question with coreutils' `timeout`, which a Linux host
+# has and a Mac does not: skipped there rather than faked, as emitted-block-check
+# is, because a case judged without the bound is not the task under test.
+if ! command -v timeout >/dev/null 2>&1; then
+    echo "config-install-check: skipped on $(uname -s): no timeout command, which the role's judge runs under"
+    exit 0
+fi
+
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT INT TERM
 

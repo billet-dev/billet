@@ -147,7 +147,9 @@ func TestCheckConfigOnlyRefusesAFullChecksFlags(t *testing.T) {
 
 		others++
 
-		_, err := runConfigOnly(t, "--config-only", "--"+m[1], "--config", path)
+		// WITH ITS VALUE ATTACHED, so a flag that takes one cannot swallow
+		// --config; every flag the check has today parses "true".
+		_, err := runConfigOnly(t, "--config-only", "--"+m[1]+"=true", "--config", path)
 		if err == nil || !strings.Contains(err.Error(), "checks the file alone") {
 			t.Fatalf("--%s beside --config-only: %v", m[1], err)
 		}

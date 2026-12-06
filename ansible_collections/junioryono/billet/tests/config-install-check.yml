@@ -117,12 +117,37 @@
         rendering: installed
         outcome: unchanged
         calls: []
+      # A SYMLINK WHERE THE FILE IS is judged like any rendering, and no copy
+      # is kept of it.
+      - name: ordinary-symlinked-installed
+        mode: ordinary
+        binary: real
+        installed_link: true
+        rendering: changed
+        outcome: installed-unkept
+      # AND A COPY'S PLACE HELD BY A LINK is left alone.
+      - name: ordinary-symlinked-copy
+        mode: ordinary
+        binary: real
+        previous: link
+        rendering: changed
+        outcome: installed-unkept
+      # A BINARY UPGRADE: the staged candidate judges, before anything stops.
       - name: upgrade-refused
         mode: upgrade
         binary: real
         rendering: refused
         outcome: refused
-        message: ["{{ billet_gate_refusal }}", "Nothing was stopped"]
+        message: ["{{ billet_gate_refusal }}", "the binary upgrade did not begin"]
+      # EVEN BYTES THAT DO NOT CHANGE: a new release may refuse what the old
+      # one read.
+      - name: upgrade-unchanged-refused
+        mode: upgrade
+        binary: real
+        installed_config: refused
+        rendering: refused
+        outcome: refused
+        message: ["{{ billet_gate_refusal }}"]
       - name: upgrade-accepted
         mode: upgrade
         binary: real
@@ -141,7 +166,7 @@
         binary: absent
         rendering: changed
         outcome: refused
-        message: ["Could not ask", "Nothing was stopped"]
+        message: ["Could not ask", "the binary upgrade did not begin"]
   tasks:
     - name: Read the order the role installs its configuration in
       ansible.builtin.set_fact:
@@ -151,24 +176,19 @@
       ansible.builtin.set_fact:
         billet_gate_steps: "{{ billet_gate_account | map(attribute='name') | list }}"
         billet_gate_render: "{{ billet_gate_account | selectattr('name', 'equalto', 'Render billet configuration') | first }}"
-        billet_gate_stage: >-
-          {{ billet_gate_account | selectattr('name', 'equalto', 'Stage candidate configuration for the upgrade transaction') | first }}
         billet_gate_judge: >-
           {{ billet_gate_account | selectattr('name', 'equalto', 'Validate the rendered billet configuration before it is installed') | first }}
         billet_gate_keep: >-
           {{ billet_gate_account | selectattr('name', 'equalto', 'Keep the billet configuration the render replaces') | first }}
-        billet_gate_candidate_judge: >-
-          {{ billet_gate_account | selectattr('name', 'equalto', "Validate the transaction's candidate configuration before anything stops") | first }}
-        billet_gate_candidate_keep: >-
-          {{ billet_gate_account | selectattr('name', 'equalto', 'Keep the billet configuration the transaction replaces') | first }}
 
-    # The rendering is judged before the endpoint decision asks billet about
-    # it, before the units are installed and before the drain a change asks
-    # for; the copy is kept after the drain's record and immediately before the
-    # render; the candidate is judged, and its copy kept, once it is staged, in
-    # account.yml, which main.yml imports before services.yml stops anything.
-    # Each runs under exactly its install's conditions and the ones named here,
-    # so a wider or a narrower gate fails this.
+    # The rendering is judged, on an ordinary converge and a binary upgrade
+    # alike, before the endpoint decision asks billet about it, before the units
+    # are installed, before the upgrade's candidate is staged and before the
+    # drain a change asks for; the copy is kept after the drain's record and
+    # immediately before the render, all in account.yml, which main.yml imports
+    # before services.yml stops anything. The judge runs under exactly the
+    # conditions named here, and the copy under its render's and these, so a
+    # wider or a narrower gate fails this.
     - name: Hold the install's order and conditions in account.yml
       ansible.builtin.assert:
         that:
@@ -176,6 +196,7 @@
             billet_gate_steps.index('Validate the rendered billet configuration before it is installed')
             < billet_gate_steps.index("Decide the node's endpoint migration before the render")
             < billet_gate_steps.index('Install the billet systemd units')
+            < billet_gate_steps.index('Stage candidate configuration for the upgrade transaction')
             < billet_gate_steps.index('Preview whether this converge changes the billet configuration')
             < billet_gate_steps.index("Make the node's next stop a drain before its configuration changes")
             < billet_gate_steps.index('Record the drain the billet node owes before its configuration changes')
@@ -183,35 +204,17 @@
           - >-
             billet_gate_steps.index('Keep the billet configuration the render replaces') + 1
             == billet_gate_steps.index('Render billet configuration')
-          - >-
-            billet_gate_steps.index('Stage candidate configuration for the upgrade transaction') + 1
-            == billet_gate_steps.index("Validate the transaction's candidate configuration before anything stops")
-          - >-
-            billet_gate_steps.index("Validate the transaction's candidate configuration before anything stops")
-            < billet_gate_steps.index('Keep the billet configuration the transaction replaces')
           - billet_gate_judge['ansible.builtin.include_tasks'] == 'config-validate-rendering.yml'
           - billet_gate_keep['ansible.builtin.include_tasks'] == 'config-keep-previous.yml'
-          - billet_gate_candidate_judge['ansible.builtin.include_tasks'] == 'config-validate.yml'
-          - billet_gate_candidate_keep['ansible.builtin.include_tasks'] == 'config-keep-previous.yml'
-          - "'billet_upgrade_recovery_dir' in billet_gate_candidate_judge.vars.billet_config_validate_binary"
-          - billet_gate_candidate_judge.vars.billet_config_validate_binary.endswith('/billet.candidate')
           - >-
-            billet_gate_candidate_judge.vars.billet_config_validate_path
-            == billet_gate_stage['ansible.builtin.template'].dest
-          - billet_gate_render.when | difference(billet_gate_judge.when) | length == 0
-          - >-
-            billet_gate_judge.when | difference(billet_gate_render.when) | sort
-            == ['not ansible_check_mode', 'not billet_retirement_node_ordinary | bool']
+            billet_gate_judge.when
+            == ['not billet_node_prepare_only | default(false) | bool', 'not billet_interrupted_upgrade | bool',
+                'not billet_retirement_node_ordinary | bool', 'not ansible_check_mode']
           - billet_gate_render.when | difference(billet_gate_keep.when) | length == 0
           - >-
             billet_gate_keep.when | difference(billet_gate_render.when) | sort
             == ['billet_config_preview.changed | default(false) | bool', 'not ansible_check_mode',
                 'not billet_retirement_node_ordinary | bool']
-          - billet_gate_stage.when | difference(billet_gate_candidate_judge.when) | length == 0
-          - >-
-            billet_gate_candidate_judge.when | difference(billet_gate_stage.when)
-            == ['not billet_retirement_node_ordinary | bool']
-          - billet_gate_candidate_keep.when == billet_gate_candidate_judge.when
         fail_msg: account.yml no longer judges and keeps the configuration before it installs it
 
     - name: Run the cases in a directory of their own
@@ -230,7 +233,10 @@
               #!/bin/sh
               printf '%s\n' "$*" >>'{{ billet_gate_root.path }}/calls'
               if [ "$1" = check ] && [ "$2" = -h ]; then
-                printf 'Usage of billet check:\n  -authorize\n    \tdry-run a launch\n  -config string\n    \tpath to billet.yaml\n'
+                # config-only NAMED IN PROSE, never as its own flag line: a
+                # judge that matched the word anywhere would read this billet
+                # as one that has it.
+                printf 'Usage of billet check:\n  -authorize\n    \tdry-run a launch\n  -config string\n    \tpath to billet.yaml (a later release adds -config-only)\n'
                 exit 0
               fi
               echo "older-billet: asked something it was not scripted for: $*" >&2

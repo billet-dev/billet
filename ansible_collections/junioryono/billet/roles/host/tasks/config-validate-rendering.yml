@@ -1,22 +1,29 @@
 ---
-# THE ORDINARY CONVERGE'S RENDERING, judged before anything acts on it (#1560):
-# before the endpoint decision asks billet about it, before the units and the
-# App key are installed, before the node's verdict and the drain a change asks
-# for, and before the install, so a configuration billet refuses costs no drain
-# and never reaches the installed file. A rendering equal to the installed file
-# byte for byte changes nothing and is not judged again. Written beside the
-# installed file under a name allocated for this run, as the installed file
-# would be written, and removed whatever billet answered, never by a name the
-# role did not create: the rule node-config-verdict.yml and macos_node keep for
-# their candidates.
+# THE CONVERGE'S RENDERING, judged before anything acts on it (#1560): before
+# the endpoint decision asks billet about it (and may repair the node's unit),
+# before the units and the App key are installed, before the node's verdict and
+# the drain a change asks for, and before the install or, in a binary upgrade,
+# the transaction's first stop. So a configuration billet refuses costs no
+# drain, no stop and no rollback, and never reaches the installed file. Written
+# beside the installed file under a name allocated for this run, as the
+# installed file would be written, and removed whatever billet answered, never
+# by a name the role did not create: the rule node-config-verdict.yml and
+# macos_node keep for their candidates. It is the same template and the same
+# document the render and the upgrade's staging write, so these are its bytes.
 #
-# THE JUDGE IS THE MANAGED BINARY (/usr/bin/billet), the binary that reads the
-# file once it is installed: on this path the converge does not change it, and
-# the services and the post-install check run it.
+# THE JUDGE IS THE BILLET THAT WILL READ THE FILE: on an ordinary converge the
+# managed binary (/usr/bin/billet), which the converge does not change and the
+# services and the post-install check run; in a binary upgrade the candidate the
+# preparation staged, which judges even a rendering whose bytes are unchanged,
+# since a new release may refuse what the old one read. On an ordinary converge
+# a rendering equal to a regular installed file byte for byte changes nothing
+# and is not judged again.
 - name: Inspect the installed billet configuration before its rendering is judged
   ansible.builtin.stat:
     path: "{{ billet_ordinary_config_path }}"
+    follow: false
   register: billet_config_installed_before
+  check_mode: false
   become: "{{ billet_config_validate_become | default(true) | bool }}"
 
 - name: Judge the rendered billet configuration before it is installed
@@ -53,17 +60,21 @@
       ansible.builtin.set_fact:
         billet_config_rendering_checksum: "{{ billet_config_rendering_write.checksum }}"
 
-    - name: Ask the installed billet whether it accepts the rendering
+    - name: Ask the billet that will read it whether it accepts the rendering
       ansible.builtin.include_tasks: config-validate.yml
       vars:
         billet_config_validate_binary: >-
-          {{ billet_config_validate_ordinary_binary | default(billet_exclusion_binary | default('/usr/bin/billet')) }}
+          {{ billet_config_validate_judge | default(
+               (billet_upgrade_recovery_dir ~ '/billet.candidate') if billet_binary_upgrade | default(false) | bool
+               else (billet_exclusion_binary | default('/usr/bin/billet'))) }}
         billet_config_validate_path: "{{ billet_config_rendering.path }}"
         billet_config_validate_unchanged: >-
           {{ billet_ordinary_config_path }} is unchanged, and nothing was drained,
-          stopped or restarted.
+          stopped or restarted{{ ' (the binary upgrade did not begin)' if billet_binary_upgrade | default(false) | bool else '' }}.
       when: >-
+        billet_binary_upgrade | default(false) | bool or
         not billet_config_installed_before.stat.exists or
+        not billet_config_installed_before.stat.isreg or
         billet_config_rendering_write.checksum != billet_config_installed_before.stat.checksum
 
   always:

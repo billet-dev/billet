@@ -52,8 +52,10 @@
     fail_msg: >-
       Could not ask {{ billet_config_validate_binary }} whether it accepts the configuration this
       converge renders for {{ inventory_hostname }}: `check -h` exited
-      {{ billet_config_validate_help.rc | default('without a status') }}
-      {{ (billet_config_validate_help.stderr | default(billet_config_validate_help.msg | default('')) | trim | truncate(1000)) }}.
+      {{ billet_config_validate_help.rc | default('without a status') }}{{ ', its time ran out'
+         if billet_config_validate_help.rc | default(0) in [124, 137] else '' }}:
+      {{ (billet_config_validate_help.stderr | default('') | trim | truncate(1000))
+         or (billet_config_validate_help.msg | default('nothing said')) }}.
       {{ billet_config_validate_unchanged }}
 
 # Matched as the flag's own help line, which Go's flag package prints with one
@@ -87,8 +89,10 @@
   ansible.builtin.debug:
     msg: >-
       {{ billet_config_validate_binary }} predates `billet check --config-only`, so the
-      rendering is not judged before it is installed: `billet check` judges it afterwards, as
-      it always did, and the replaced file is kept beside it.
+      rendering is not judged before it is installed: as before, `billet check` judges it
+      afterwards (in a binary upgrade, the transaction's own check, which rolls back), so a
+      configuration billet refuses can still be installed on this host until its billet is
+      upgraded, and the file it replaces is kept to put back.
   when: not billet_config_validate_alone | bool
 
 - name: Refuse a rendered configuration billet does not accept

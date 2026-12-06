@@ -10,7 +10,11 @@
 # later `billet check` fails for what the host or GitHub answered, and silently
 # reverting an intended change is worse than a failed converge with the copy at
 # hand. A file that is not a regular one, or a copy's place held by anything
-# but one, is reported and left alone.
+# but one, is reported and left alone. A binary upgrade does not write it: its
+# transaction keeps the file it replaces as billet.yaml.previous in its own
+# recovery directory under /var/lib/billet/upgrades, which finalization leaves in
+# place, and a copy written here before the transaction would outlive the
+# transaction's rollback as the file it rolled back to.
 - name: Inspect the installed billet configuration before it is replaced
   ansible.builtin.stat:
     path: "{{ billet_ordinary_config_path }}"
@@ -52,4 +56,7 @@
       configuration this converge replaces is kept at {{ billet_ordinary_config_path }}.previous.
   when:
     - billet_config_replaced.stat.exists
-    - not billet_config_replaced.stat.isreg or (billet_config_kept.stat.exists and not billet_config_kept.stat.isreg)
+    - >-
+      not billet_config_replaced.stat.isreg or
+      (billet_config_kept.stat.exists and not billet_config_kept.stat.isreg and
+       billet_config_replaced.stat.checksum != billet_config_rendering_checksum | default(''))
