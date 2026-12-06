@@ -24,7 +24,7 @@ Through the packaged `billet-node-backup.service`, as the timer starts it, on th
 | Monitor stopped | 611 ms (300 ms in the first run), then back in quorum |
 | Archive | 16 MB in 7 groups and 8 objects: the monitor's store 826 KB compressed, the cephadm daemons' directories 2.06 MB (cephadm's own copy among them), the units, `/etc/ceph`, `/etc/billet`, the node's state and the guest kernel (13.3 MB compressed) |
 
-On the reference node (read-only, 2026-12-06 04:16 UTC) the monitor's store is 87 MB and the kernels 225 MB, so its archive is a few hundred MB.
+On the reference node (read-only, 2026-12-06 04:16 UTC) the monitor's store is 87 MB and the kernels 225 MB, so its archive is a few hundred MB. Its first backup is below, under the reference node.
 
 After the backup, the cluster was changed the way a day of work changes it: a snapshot of an image the backup held, a new image and a snapshot of it, a new auth key, and ten flag changes, which took the osdmap from epoch 355 to 367.
 
@@ -65,3 +65,17 @@ Ceph's "Recovery using OSDs" was tried on the same host as the comparison: the s
 ## The reviewed build
 
 After the review's changes (the store copied only under RocksDB's own lock, `/etc/billet` taken by an allowlist), the same host's backup at 11:14 UTC: 3.24 s with the upload, the monitor stopped 401 ms, `/etc/billet` giving `billet.yaml`, `network/` and `network.nft` and nothing else. RocksDB's lock is visible across cephadm's container: with the monitor running, a POSIX lock on its `store.db/LOCK` taken from the host was refused with `EAGAIN` (11:10 UTC), so a monitor still holding its store refuses the copy rather than tearing it.
+
+## The reference node
+
+ubuntu-01's first backup, 2026-12-06 16:30 UTC, in a slot agreed for it and under the host's lock: the reviewed build placed beside production's (never replacing `/usr/bin/billet`), `billet node backup --no-upload` into a scratch directory, the host's units, `ceph -s`, the files of `/etc/billet`, `/etc/ceph` and the node's state, and the node's errors read before and after.
+
+| | |
+|---|---|
+| Whole run | 19.4 s (most of it compressing the kernels) |
+| Monitor stopped | 8.43 s: the monitor took 8.27 s to shut down after its SIGTERM (16:30:31.911 to 16:30:40.183, after three weeks of uptime); the copy under RocksDB's lock and the start took 13 ms, and it led its quorum 0.45 s later |
+| Archive | 68 MB: the monitor's store 4.6 MB compressed, the cephadm daemons' directories 1.0 MB, the kernels 65 MB, `/etc/billet` 20 entries (`billet.yaml` and ten dated copies, `network/`, `network.nft`, `tls/`), the node's state 44 entries |
+| Left out | `/etc/billet/pr120-firecracker.yaml` (not on the allowlist), the node's caches, their mount points and the step logs |
+| Before against after | identical: every unit's state, `ceph -s` (HEALTH_WARN before and after, 65 placement groups active+clean), every file listed and the node's error count |
+
+The archive was removed afterwards, with the binary beside production's. The monitor's stop on this host is its own shutdown, not the copy, so its daily outage is what a monitor's restart costs there.
