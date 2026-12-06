@@ -15,14 +15,16 @@
 #   - go vet ./... for darwin/arm64 and linux/amd64, and go mod tidy -diff;
 #   - scripts/verify-changed.sh against BASE: the changed packages' tests, vet and
 #     lint, and everything else the check while working selects;
-#   - lint.sh (golangci-lint over the module, for the host and the other of
-#     darwin/arm64 and linux/amd64) and lint-custom.sh (billetlint -forksafe
+#   - lint.sh (golangci-lint over the module, for the host and each of darwin/arm64
+#     and linux/amd64 it is not) and lint-custom.sh (billetlint -forksafe
 #     -parallelshared -rawsql ./... for darwin/arm64 and linux/amd64, and the
-#     analyzers' own tests), each at the pinned version, refused at any other;
-#   - sqlc diff at the pinned sqlc;
+#     analyzers' own tests);
+#   - sqlc diff;
 #   - the skills' tests, the reader map's tests and cmd/billet's CLI-reference
 #     tests, by name, whatever changed;
 #   - docs.sh when docs/ changed against BASE.
+# golangci-lint and sqlc are held to their pins: either one at another version fails
+# the run, and neither lint.sh nor sqlc diff is then asked for a verdict.
 # CI runs more (the race suite, PostgreSQL, the rehearsals, terraform); this is the
 # part of it a change most often breaks main on, run where it may run whole.
 #
@@ -42,8 +44,9 @@
 # space-separated) and runs under nice -n 10. Without slots or flock (a developer's own
 # machine), it takes the lock every repository's gate shares (scripts/with-check-lock.sh).
 #
-# Exit status: 0 when every step passed, 1 when one failed, 2 when the change could
-# not be read (no BASE, a .git this gate cannot use, a BASE it cannot fetch).
+# Exit status: 0 when every step passed, 1 when one failed, 2 when nothing could be
+# checked (no BASE, a .git this gate cannot use, a BASE it cannot fetch, a gate slot
+# that could not be taken, or every slot busy past PREMERGE_WAIT).
 set -uo pipefail
 
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
@@ -95,7 +98,7 @@ if [ -z "${PREMERGE_LOCKED-}" ]; then
 	trap 'rm -rf "$marks"' EXIT
 	# A BOUNDED WAIT: a slot held by something hung never holds a session's ssh forever.
 	wait_for=${PREMERGE_WAIT:-3600}
-	case "$wait_for" in '' | *[!0-9]*) cannot_tell "PREMERGE_WAIT is a number of seconds: $wait_for" ;; esac
+	case "$wait_for" in *[!0-9]* | ??????????*) cannot_tell "PREMERGE_WAIT is a number of seconds, at most nine digits: $wait_for" ;; esac
 	waited=0
 	said=0
 	while :; do
@@ -107,18 +110,22 @@ if [ -z "${PREMERGE_LOCKED-}" ]; then
 				exit "$status"
 			fi
 			if [ "$status" -ne 75 ]; then
-				cannot_tell "could not take the gate slot $slot (flock answered $status)"
+				printf 'premerge: the run in gate slot %s ended (%s) before it began; nothing was checked\n' "$slot" "$status" >&2
+				exit 2
 			fi
 		done
 		if [ "$waited" -ge "$wait_for" ]; then
-			cannot_tell "every gate slot (${slots[*]}) was busy for ${waited} s (PREMERGE_WAIT); nothing was checked"
+			printf 'premerge: every gate slot (%s) was busy for %s s (PREMERGE_WAIT); nothing was checked\n' "${slots[*]}" "$waited" >&2
+			exit 2
 		fi
 		if [ "$said" -eq 0 ]; then
 			say "every gate slot (${slots[*]}) is busy; asking again every 30 s, for at most ${wait_for} s"
 			said=1
 		fi
-		sleep 30
-		waited=$((waited + 30))
+		pause=$((wait_for - waited))
+		[ "$pause" -le 30 ] || pause=30
+		sleep "$pause"
+		waited=$((waited + pause))
 	done
 fi
 if [ -n "${PREMERGE_MARK-}" ] && ! : >"$PREMERGE_MARK"; then
@@ -145,8 +152,13 @@ owned=0
 if [ -L .git ] || { [ -e .git ] && [ ! -d .git ]; }; then
 	cannot_tell "$gates_root/.git is not a repository's directory (a worktree's .git file does not travel); rsync with --exclude=.git"
 elif [ -d .git ]; then
+	# THIS GATE'S OWN, LEFT HALF MADE by a run that ended between its mark and its
+	# repository: finished here, never refused for ever after.
+	if [ -f "$marker" ] && [ ! -e .git/HEAD ] && ! git init -q; then
+		cannot_tell "could not finish this gate's repository in $gates_root"
+	fi
 	if ! top=$(git rev-parse --show-toplevel 2>/dev/null) || [ "$(CDPATH='' cd -- "$top" && pwd -P)" != "$gates_root" ]; then
-		cannot_tell "$gates_root/.git is not a repository git can read here; rsync with --exclude=.git and this gate makes its own"
+		cannot_tell "$gates_root/.git is not a repository git can read here; remove it, and this gate makes its own"
 	fi
 	[ -f "$marker" ] && owned=1
 else
@@ -174,15 +186,25 @@ if [ "$owned" -eq 1 ]; then
 		! git read-tree "$base"; then
 		cannot_tell "could not set this gate's repository to $base"
 	fi
-	# THE MERGE, NOT THE BRANCH, is what main will hold: a base behind main's tip checks a
-	# branch that may not survive the merge (two changes each under a limit, over it
-	# together, as #1563's was). Said, never refused: main's tip cannot always be read.
-	if tip=$(git ls-remote "$remote" refs/heads/main 2>/dev/null) && [ -n "$tip" ] && [ "${tip%%[[:space:]]*}" != "$base" ]; then
-		say "$base is not main's tip (${tip%%[[:space:]]*}); merge origin/main into the branch and run this against the new base, so it checks what the merge will hold"
-	fi
 elif ! git cat-file -e "$base^{commit}" 2>/dev/null; then
 	cannot_tell "$base is not in this checkout's repository, which this gate does not change; fetch it"
 fi
+
+# THE MERGE, NOT THE BRANCH, is what main will hold: a base behind main's tip checks a
+# branch that may not survive the merge (two changes each under a limit, over it
+# together, as #1563's was). Said at the start and again at the end, never refused, and
+# read within a bound: a stalled remote never holds the slot.
+tip_note=
+if tip=$(GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=20 \
+	git ls-remote "${PREMERGE_REMOTE:-https://github.com/billet-dev/billet.git}" refs/heads/main 2>/dev/null) &&
+	tip=${tip%%[[:space:]]*} && [ -n "$tip" ]; then
+	if [ "$tip" != "$base" ]; then
+		tip_note="$base is not main's tip ($tip); merge origin/main into the branch and run this against the new base, so it checks what the merge will hold"
+	fi
+else
+	tip_note="could not read main's tip, so whether $base is behind it is not known"
+fi
+[ -z "$tip_note" ] || say "$tip_note"
 
 # WHETHER docs/ CHANGED, read with its status: a listing that fails is
 # could-not-tell, never "nothing changed".
@@ -242,6 +264,7 @@ else
 fi
 
 printf '\n'
+[ -z "$tip_note" ] || say "$tip_note"
 if [ "${#failed[@]}" -gt 0 ]; then
 	say "FAILED against $base:"
 	for f in "${failed[@]}"; do

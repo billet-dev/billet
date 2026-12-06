@@ -35,8 +35,11 @@ else
 	lockf -k -t 0 "$PROBE_LOCK" true; [ $? -eq 75 ] && held=yes
 fi
 b=$(git merge-base "$VERIFY_BASE" HEAD) || { echo "verify: no merge base with HEAD" >> "$STEPS"; exit 2; }
+cache=none
+[ -d "${GOLANGCI_LINT_CACHE-}" ] && cache=private && printf '%s\n' "$GOLANGCI_LINT_CACHE" > "$STEPS.cache"
 {
-	printf 'verify base=%s held=%s inherited=%s%s changed=' "$VERIFY_BASE" "$held" "${PREMERGE_LOCKED-}" "${PREMERGE_MARK-}"
+	printf 'verify base=%s held=%s inherited=%s%s cache=%s changed=' "$VERIFY_BASE" "$held" "${PREMERGE_LOCKED-}" \
+		"${PREMERGE_MARK-}" "$cache"
 	{ git diff --name-only --no-renames "$b"; git ls-files --others --exclude-standard; } | LC_ALL=C sort | tr '\n' ' '
 	echo
 } >> "$STEPS"
@@ -143,6 +146,13 @@ func runPremerge(t *testing.T, root, remote string, args []string, extra ...stri
 		t.Fatal(err)
 	}
 
+	// THE RUN'S OWN LINT CACHE GOES WITH IT.
+	if path, err := os.ReadFile(steps + ".cache"); err == nil {
+		if _, err := os.Stat(strings.TrimSpace(string(path))); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("the run's golangci-lint cache %s is still there after it (%v)", strings.TrimSpace(string(path)), err)
+		}
+	}
+
 	return code, string(out), recorded
 }
 
@@ -153,7 +163,7 @@ func premergeSteps(base, changed string, docs bool) []string {
 		"no-mutants", "fmt-check", "build", "cross",
 		"go" + argv("vet", "./..."), "go" + argv("vet", "./..."),
 		"go" + argv("mod", "tidy", "-diff"),
-		"verify base=" + base + " held=yes inherited= changed=" + changed,
+		"verify base=" + base + " held=yes inherited= cache=private changed=" + changed,
 		"lint", "sqlc" + argv("diff"), "lint-custom",
 		"go" + argv("test", "-count=1", "-run", "^(TestEverySkillSentenceIsKeptOrDroppedWithAReason|TestEverySkillFollowsTheRepositoryRules|"+
 			"TestTheSkillRulesRefuseWhatTheyDescribe|TestTheRepositorysReadersAreSelected|"+
@@ -225,10 +235,21 @@ func TestThePreMergeGateChecksATreeWithoutGitAgainstItsBase(t *testing.T) {
 		t.Errorf("premerge.sh against the next base ran\n%q\nwant\n%q\n%s", steps, want, out)
 	}
 
+	// MAIN'S TIP IS THE BASE HERE, so nothing is said of it; against the older base,
+	// main's tip is named, at the start and at the end.
+	if strings.Contains(out, "main's tip") {
+		t.Errorf("a run against main's tip said it was behind it:\n%s", out)
+	}
+
+	code, out, _ = runPremerge(t, root, remote, []string{base})
+	if code != 0 || strings.Count(out, base+" is not main's tip ("+next+")") != 2 {
+		t.Errorf("a run against a base behind main gave exit %d, saying\n%s\nwant main's tip %s named twice", code, out, next)
+	}
+
 	// ITS OWN BRANCH AT THE BASE, as the run left it.
 	if head, ref := strings.TrimSpace(gitOut(t, root, "rev-parse", "HEAD")),
-		strings.TrimSpace(gitOut(t, root, "symbolic-ref", "HEAD")); head != next || ref != "refs/heads/premerge" {
-		t.Errorf("the gate's repository is at %s on %s, want %s on refs/heads/premerge", head, ref, next)
+		strings.TrimSpace(gitOut(t, root, "symbolic-ref", "HEAD")); head != base || ref != "refs/heads/premerge" {
+		t.Errorf("the gate's repository is at %s on %s, want %s on refs/heads/premerge", head, ref, base)
 	}
 }
 
@@ -279,6 +300,64 @@ func TestThePreMergeGateTakesAFreeGateSlot(t *testing.T) {
 
 	if want := premergeSteps(base, "", false); !slices.Equal(steps, want) {
 		t.Errorf("premerge.sh with its first slot busy ran\n%q\nwant\n%q\n%s", steps, want, out)
+	}
+
+	// EVERY SLOT BUSY PAST PREMERGE_WAIT is exit 2, with nothing run; and a wait that is
+	// not a number of seconds is refused before any slot is asked.
+	second := exec.CommandContext(holderContext(t), "flock", filepath.Join(locks, "slot.2"), "sleep", "600")
+	inGroup(second)
+
+	if err := second.Start(); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		if err := syscall.Kill(-second.Process.Pid, syscall.SIGKILL); err != nil {
+			t.Errorf("end the second slot's holder: %v", err)
+		}
+
+		if err := second.Wait(); err == nil {
+			t.Error("the second slot's holder ended on its own before the test ended it")
+		}
+	})
+
+	for deadline := time.Now().Add(10 * time.Second); !lockHeld(t, filepath.Join(locks, "slot.2")); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the second slot's holder took no lock within 10s")
+		}
+	}
+
+	for wait, says := range map[string]string{"0": "was busy for 0 s", "x": "PREMERGE_WAIT is a number of seconds"} {
+		code, out, steps = runPremerge(t, root, remote, []string{base}, "PREMERGE_SLOTS="+first+" "+second.Args[1],
+			"PROBE_LOCK="+second.Args[1], "PREMERGE_WAIT="+wait)
+		if code != 2 || !strings.Contains(out, says) || len(steps) > 0 {
+			t.Errorf("PREMERGE_WAIT=%s with every slot busy gave exit %d, steps %q, want 2 saying %q and nothing run\n%s",
+				wait, code, steps, says, out)
+		}
+	}
+}
+
+// A REPOSITORY OF THE GATE'S OWN LEFT HALF MADE, its mark and no more, as a run ended
+// between the two leaves it, is finished by the next run, never refused.
+func TestThePreMergeGateFinishesItsOwnHalfMadeRepository(t *testing.T) {
+	t.Parallel()
+	requireLockTool(t)
+
+	root, remote, base := premergeFixture(t)
+
+	if err := os.Mkdir(filepath.Join(root, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	hookWrite(t, root, ".git/billet-premerge", "")
+
+	code, out, steps := runPremerge(t, root, remote, []string{base})
+	if code != 0 {
+		t.Fatalf("premerge.sh over its own half-made repository exited %d\n%s", code, out)
+	}
+
+	if want := premergeSteps(base, "", false); !slices.Equal(steps, want) {
+		t.Errorf("premerge.sh over its own half-made repository ran\n%q\nwant\n%q\n%s", steps, want, out)
 	}
 }
 

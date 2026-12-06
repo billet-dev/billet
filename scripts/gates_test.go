@@ -539,7 +539,8 @@ func TestTheLintGateLintsForTheHostAndTheOtherPlatform(t *testing.T) {
 		}
 	}
 
-	// A FAILED PASS, THE FIRST OR A LATER ONE, LEAVES THE OTHERS TO RUN, and fails the gate.
+	// A FAILED FIRST PASS LEAVES THE OTHERS TO RUN, and a failed last pass fails the gate
+	// as surely as a first.
 	passes := 1
 	for _, p := range []string{"darwin/arm64", "linux/amd64"} {
 		if p != runtime.GOOS+"/"+runtime.GOARCH {
