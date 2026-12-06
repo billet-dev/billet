@@ -5,6 +5,7 @@ package firecracker
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -136,5 +137,118 @@ func TestARealScratchIsMadeAndRemovedAsTheFakesSay(t *testing.T) {
 
 	if loops, err := p.scratchLoops(t.Context(), s.File); err != nil || len(loops) != 0 {
 		t.Errorf("losetup's listing after the removal = %v, %v; want none", loops, err)
+	}
+}
+
+// A SCRATCH IS MOUNTED INSIDE ANOTHER PROCESS'S OWN MOUNT NAMESPACE, AND NOWHERE ELSE (#514): the
+// production mountInVMM, from a thread that joined that namespace, mounts it there owned by the
+// account asked, the host's own mount table never naming it; unmountInVMM takes it away, and asked
+// again finds nothing to take; and statfsFree reads what statfs says.
+//
+// Opt-in as TestARealScratchIsMadeAndRemovedAsTheFakesSay is, its process of another namespace
+// `unshare --mount` running `sleep`.
+func TestARealScratchIsMountedInsideAnotherNamespace(t *testing.T) {
+	if os.Getenv("BILLET_REAL_SCRATCH") != "1" {
+		t.Skip("set BILLET_REAL_SCRATCH=1, as root with dm_crypt loaded, to make a real scratch")
+	}
+
+	p := &Provider{
+		scratchDir: t.TempDir(), sysBlock: "/sys/block", mapperDir: "/dev/mapper", dmCrypt: dmCryptModule,
+		run: execRunner, runInput: execRunnerInput, lookPath: exec.LookPath, bootWait: time.Minute,
+	}
+
+	instance := "billet-0e0e0e0e" + strings.Repeat("0", 20) + "514d"
+
+	s, err := p.scratchFor(instance)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		if err := p.removeScratch(context.WithoutCancel(t.Context()), s); err != nil {
+			t.Errorf("the cleanup's removal of the scratch: %v", err)
+		}
+	})
+
+	if err := p.makeScratch(t.Context(), s, 64<<20); err != nil {
+		t.Fatalf("makeScratch: %v", err)
+	}
+
+	other := exec.CommandContext(t.Context(), "unshare", "--mount", "--propagation", "private", "sleep", "120")
+	if err := other.Start(); err != nil {
+		t.Fatalf("start a process of another mount namespace: %v", err)
+	}
+
+	t.Cleanup(func() {
+		_ = other.Process.Kill()
+		_ = other.Wait()
+	})
+
+	// ITS OWN NAMESPACE, once unshare has made it and exec'd sleep.
+	self, err := os.Readlink("/proc/self/ns/mnt")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	deadline := time.Now().Add(10 * time.Second)
+
+	for {
+		ns, err := os.Readlink(fmt.Sprintf("/proc/%d/ns/mnt", other.Process.Pid))
+		if err == nil && ns != self {
+			break
+		}
+
+		if time.Now().After(deadline) {
+			t.Fatalf("the process never had a mount namespace of its own: %v", err)
+		}
+
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	target := t.TempDir()
+
+	if err := mountInVMM(other.Process.Pid, p.scratchDevice(s), target, 65534, 65534); err != nil {
+		t.Fatalf("mountInVMM: %v", err)
+	}
+
+	theirs, err := os.ReadFile(fmt.Sprintf("/proc/%d/mountinfo", other.Process.Pid))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ours, err := os.ReadFile("/proc/self/mountinfo")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !strings.Contains(string(theirs), " "+target+" ") || strings.Contains(string(ours), " "+target+" ") {
+		t.Errorf("the scratch is mounted in its namespace %t and in the host's %t, want only the first",
+			strings.Contains(string(theirs), " "+target+" "), strings.Contains(string(ours), " "+target+" "))
+	}
+
+	var st unix.Stat_t
+	if err := unix.Stat(fmt.Sprintf("/proc/%d/root%s", other.Process.Pid, target), &st); err != nil ||
+		st.Uid != 65534 || st.Gid != 65534 {
+		t.Errorf("the scratch's root, seen in its namespace, is owned %d:%d (%v), want 65534:65534", st.Uid, st.Gid,
+			err)
+	}
+
+	for i := range 2 {
+		if err := unmountInVMM(other.Process.Pid, target); err != nil {
+			t.Errorf("unmountInVMM, asked %d times: %v", i+1, err)
+		}
+	}
+
+	theirs, err = os.ReadFile(fmt.Sprintf("/proc/%d/mountinfo", other.Process.Pid))
+	if err != nil || strings.Contains(string(theirs), " "+target+" ") {
+		t.Errorf("the scratch is still mounted in its namespace after its unmount: %v", err)
+	}
+
+	free, dev, err := statfsFree(target)
+
+	var fs unix.Statfs_t
+	if statErr := unix.Statfs(target, &fs); err != nil || statErr != nil || free != fs.Bavail*uint64(fs.Bsize) {
+		t.Errorf("statfsFree = %d (device %d), %v; statfs says %d, %v", free, dev, err, fs.Bavail*uint64(fs.Bsize),
+			statErr)
 	}
 }

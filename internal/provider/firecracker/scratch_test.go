@@ -35,6 +35,9 @@ type scratchHost struct {
 	vanish    bool
 	listing   *string
 	listErr   error
+	// busy, when set, says the mapping is mounted somewhere, which refuses its removal as the
+	// kernel's EBUSY does.
+	busy func() bool
 	// deleted lists the backing file as the kernel does once it is removed; detachErr fails a
 	// detach, and detachKeeps answers one and keeps the device, as one something holds is.
 	deleted     bool
@@ -88,6 +91,10 @@ func (s *scratchHost) run(_ context.Context, bin string, args []string) ([]byte,
 
 		if s.removeErr != nil {
 			return nil, s.removeErr
+		}
+
+		if s.busy != nil && s.busy() {
+			return nil, errors.New("dmsetup: device or resource busy")
 		}
 
 		_ = os.RemoveAll(filepath.Join(s.sysBlock, "dm-0"))

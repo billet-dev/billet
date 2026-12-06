@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -21,17 +23,27 @@ import (
 )
 
 // barrierGuest is a guest's checkout service that answers a suspension's barrier as a test
-// scripts it: suspend with suspendAnswer, unsuspend with woken, recording every request.
+// scripts it: suspend with suspendAnswer, unsuspend with woken, recording every request. A
+// guest whose VMM is paused answers nothing, as a real one does.
 type barrierGuest struct {
 	mu            sync.Mutex
 	suspendAnswer guestcheckout.Report
 	requests      []string
+	paused        func() bool
+	wg            sync.WaitGroup
 }
 
 func (g *barrierGuest) dial(context.Context, string) (io.ReadWriteCloser, error) {
+	if g.paused != nil && g.paused() {
+		return nil, fmt.Errorf("a paused guest: %w", provider.ErrNoGuestListener)
+	}
+
 	node, guest := net.Pipe()
 
+	g.wg.Add(1)
+
 	go func() {
+		defer g.wg.Done()
 		defer guest.Close()
 
 		line, err := bufio.NewReader(guest).ReadString('\n')
@@ -73,41 +85,58 @@ func (g *barrierGuest) asked() []string {
 	return slices.Clone(g.requests)
 }
 
-// prefixSealer seals by framing what is written with the generation and the field, so a test
-// can tell a sealed file from the plaintext it was given.
-type prefixSealer struct{}
+// hexSealer seals by framing what is written with the generation and the field and hex-encoding
+// it, so a test can tell a sealed file from the plaintext it was given, and which went where.
+type hexSealer struct{}
 
-func (prefixSealer) Seal(generation, field string, dst io.Writer) (io.WriteCloser, error) {
+func (hexSealer) Seal(generation, field string, dst io.Writer) (io.WriteCloser, error) {
 	if _, err := fmt.Fprintf(dst, "sealed %s %s\n", generation, field); err != nil {
 		return nil, err
 	}
 
-	return &sealedStream{dst: dst}, nil
+	return &hexStream{dst: dst}, nil
 }
 
-func (prefixSealer) Open(_, _ string, src io.Reader) (io.Reader, error) { return src, nil }
+func (hexSealer) Open(_, _ string, src io.Reader) (io.Reader, error) { return src, nil }
 
-type sealedStream struct{ dst io.Writer }
+type hexStream struct{ dst io.Writer }
 
-func (s *sealedStream) Write(b []byte) (int, error) { return s.dst.Write(b) }
+func (s *hexStream) Write(b []byte) (int, error) {
+	if _, err := io.WriteString(s.dst, hex.EncodeToString(b)); err != nil {
+		return 0, err
+	}
 
-func (s *sealedStream) Close() error {
+	return len(b), nil
+}
+
+func (s *hexStream) Close() error {
 	_, err := io.WriteString(s.dst, "\nend\n")
 
 	return err
 }
 
-// mountsInVMM records each mount and unmount asked inside a VMM's namespace.
+// sealedAs is what hexSealer writes for plain sealed as generation's field.
+func sealedAs(generation, field, plain string) string {
+	return "sealed " + generation + " " + field + "\n" + hex.EncodeToString([]byte(plain)) + "\nend\n"
+}
+
+// theVMMPID is the fake VMM's process: no process, a number the fakes check they are given.
+const theVMMPID = 4242
+
+// mountsInVMM records each mount and unmount asked inside a VMM's namespace, and whether the
+// scratch is mounted there now.
 type mountsInVMM struct {
-	mu    sync.Mutex
-	calls []string
+	mu      sync.Mutex
+	calls   []string
+	mounted bool
 }
 
 func (m *mountsInVMM) mount(pid int, device, target string, uid, gid int) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	m.calls = append(m.calls, fmt.Sprintf("mount %s %s %d:%d", device, target, uid, gid))
+	m.calls = append(m.calls, fmt.Sprintf("mount %d %s %s %d:%d", pid, device, target, uid, gid))
+	m.mounted = pid == theVMMPID
 
 	return nil
 }
@@ -116,9 +145,28 @@ func (m *mountsInVMM) unmount(pid int, target string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	m.calls = append(m.calls, "unmount "+target)
+	m.calls = append(m.calls, fmt.Sprintf("unmount %d %s", pid, target))
+
+	if pid == theVMMPID {
+		m.mounted = false
+	}
 
 	return nil
+}
+
+// vmmEnded is the VMM's namespace gone with it, and the mount with that.
+func (m *mountsInVMM) vmmEnded() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.mounted = false
+}
+
+func (m *mountsInVMM) isMounted() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	return m.mounted
 }
 
 func (m *mountsInVMM) asked() []string {
@@ -131,22 +179,54 @@ func (m *mountsInVMM) asked() []string {
 // theNextGeneration is the generation a test's suspension captures.
 const theNextGeneration = "aa11bb22cc33dd44ee55ff6600778899"
 
+// room is the room each directory a test's suspension writes to has, and the filesystem it is
+// on; a directory not named has none.
+type room map[string][2]uint64
+
+func (r room) free(path string) (uint64, uint64, error) {
+	got, ok := r[path]
+	if !ok {
+		return 0, 0, fmt.Errorf("no room is known of %s", path)
+	}
+
+	return got[0], got[1], nil
+}
+
 // suspendTestHarness is a workspace launched, released and holding its checkout, on a node
 // that keeps generations and makes scratch through scripted commands, whose guest answers its
-// barrier as guest does.
+// barrier as guest does. The VMM is the process theVMMPID; its view of its chroot is the jail's
+// only while the scratch is mounted inside it, and what it captures with the scratch unmounted
+// lands on the host's directory and is never seen through that view.
 func suspendTestHarness(t *testing.T) (*harness, *barrierGuest, *vmmStates, *scratchHost, *mountsInVMM) {
 	t.Helper()
 
 	h, _, vmm := checkoutGuestHarness(t, guestcheckout.Report{State: guestcheckout.Saved})
 
 	guest := &barrierGuest{suspendAnswer: guestcheckout.Report{State: guestcheckout.Suspended}}
+	guest.paused = func() bool { return vmm.v.currentState() == "Paused" }
 	h.p.checkoutDialer = guest.dial
+	t.Cleanup(guest.wg.Wait)
 
 	h.p.generationsDir, h.p.scratchDir, h.p.mapperDir, h.p.sysBlock = t.TempDir(), t.TempDir(), t.TempDir(),
 		t.TempDir()
 	h.p.dmCrypt = t.TempDir()
 
-	host := &scratchHost{loop: "/dev/loop7", sysBlock: h.p.sysBlock, other: "/var/lib/other/disk.img"}
+	mounts := &mountsInVMM{}
+	h.p.mountInVMM, h.p.unmountInVMM = mounts.mount, mounts.unmount
+
+	// A VMM STOPPED TAKES ITS NAMESPACE'S MOUNTS WITH IT. The harness's VMM is no process, so its
+	// stop proves it gone from the first read of its cgroup's state, which a suspension never
+	// makes: that read is where it ends.
+	state := h.p.cgroupStateFn
+	h.p.cgroupStateFn = func(j jail) (cgroupState, error) {
+		mounts.vmmEnded()
+
+		return state(j)
+	}
+
+	// A MAPPING STILL MOUNTED IS BUSY, as the kernel's is.
+	host := &scratchHost{loop: "/dev/loop7", sysBlock: h.p.sysBlock, other: "/var/lib/other/disk.img",
+		busy: mounts.isMounted}
 
 	ran := h.p.run
 	h.p.run = func(ctx context.Context, bin string, args []string) ([]byte, error) {
@@ -167,16 +247,46 @@ func suspendTestHarness(t *testing.T) (*harness, *barrierGuest, *vmmStates, *scr
 		return looked(bin)
 	}
 
-	mounts := &mountsInVMM{}
-	h.p.mountInVMM, h.p.unmountInVMM = mounts.mount, mounts.unmount
-
-	// THE FAKE VMM IS NO PROCESS: its pid is the test's own, and its view of its chroot the jail's.
 	root := h.p.jailFor(theInstance).root()
-	h.p.vmmProcess = func(jail) (int, error) { return os.Getpid(), nil }
-	h.p.vmmRoot = func(int) string { return root }
-	h.p.freeBytes = func(string) (uint64, uint64, error) { return 1 << 50, 1, nil }
+	nowhere := filepath.Join(t.TempDir(), "not-the-vmm")
+	h.p.vmmProcess = func(jail) (int, error) { return theVMMPID, nil }
+	h.p.vmmRoot = func(pid int) string {
+		if pid == theVMMPID && mounts.isMounted() {
+			return root
+		}
+
+		return nowhere
+	}
+
+	// WHAT THE VMM WRITES WITH ITS SCRATCH UNMOUNTED IS NOT ON THE SCRATCH: it is taken away, as
+	// the host's directory under the mount point is never what a mount shows.
+	vmm.v.mu.Lock()
+	vmm.v.onCreate = func(root string) {
+		if !mounts.isMounted() {
+			for _, file := range []string{suspendStateFile, suspendMemoryFile} {
+				_ = os.Remove(filepath.Join(root, scratchMount, file))
+			}
+		}
+	}
+	vmm.v.mu.Unlock()
+
+	h.p.freeBytes = room{h.p.scratchDir: {1 << 50, 1}, h.p.generationsDir: {1 << 50, 1}}.free
 
 	return h, guest, vmm, host, mounts
+}
+
+// fileDigest is the sha256 of path's bytes, as evidence names one.
+func fileDigest(t *testing.T, path string) string {
+	t.Helper()
+
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sum := sha256.Sum256(raw)
+
+	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
 // A SUSPENSION ASKS ITS GUEST FIRST, PAUSES IT, SNAPSHOTS BOTH ITS DISKS, CAPTURES IT ONTO A
@@ -190,7 +300,7 @@ func TestASuspensionCapturesSealsAndRecordsBeforeItStops(t *testing.T) {
 	h, guest, vmm, host, mounts := suspendTestHarness(t)
 
 	ev, teardown, err := h.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
-		Instance: theInstance, Generation: theNextGeneration, Sealer: prefixSealer{},
+		Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
 	})
 	if err != nil || teardown != provider.TeardownStopped {
 		t.Fatalf("suspendWorkspace = %v, %v", teardown, err)
@@ -215,9 +325,10 @@ func TestASuspensionCapturesSealsAndRecordsBeforeItStops(t *testing.T) {
 		t.Errorf("the VMM was asked to capture into %v, want the scratch's mount", body)
 	}
 
-	if calls := mounts.asked(); len(calls) != 1 ||
-		!strings.HasPrefix(calls[0], "mount /"+scratchNode+" /"+scratchMount+" ") {
-		t.Errorf("inside the VMM's namespace billet asked %q, want the scratch mounted once", calls)
+	if calls := mounts.asked(); len(calls) != 1 || !strings.HasPrefix(calls[0],
+		fmt.Sprintf("mount %d /%s /%s ", theVMMPID, scratchNode, scratchMount)) || strings.HasSuffix(calls[0], " 0:0") {
+		t.Errorf("inside the VMM's namespace billet asked %q, want the scratch mounted once, as the VMM's account",
+			calls)
 	}
 
 	want := []string{
@@ -243,11 +354,27 @@ func TestASuspensionCapturesSealsAndRecordsBeforeItStops(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, file := range []string{generationStateFile, generationMemoryFile} {
-		raw, err := os.ReadFile(filepath.Join(dir, file))
-		if err != nil || !bytes.HasPrefix(raw, []byte("sealed "+theNextGeneration+" ")) ||
-			!bytes.HasSuffix(raw, []byte("\nend\n")) {
-			t.Errorf("%s is not sealed whole: %q, %v", file, raw, err)
+	// EACH FILE SEALED WHOLE, AS ITS OWN FIELD, AND NONE OF IT IN THE CLEAR.
+	for _, f := range []struct{ file, field, plain string }{
+		{generationStateFile, provider.GenerationState, "written by the VMM at /" + scratchMount + "/" + suspendStateFile},
+		{generationMemoryFile, provider.GenerationMemory, "written by the VMM at /" + scratchMount + "/" +
+			suspendMemoryFile},
+	} {
+		raw, err := os.ReadFile(filepath.Join(dir, f.file))
+		if err != nil || string(raw) != sealedAs(theNextGeneration, f.field, f.plain) ||
+			bytes.Contains(raw, []byte(f.plain)) {
+			t.Errorf("%s = %q, %v; want %s sealed as %s", f.file, raw, err, f.plain, f.field)
+		}
+	}
+
+	// THE EVIDENCE IS OF THE FILES AS WRITTEN.
+	for name, pair := range map[string][2]string{
+		"record": {ev.Record, fileDigest(t, filepath.Join(dir, generationRecordFile))},
+		"state":  {ev.State, fileDigest(t, filepath.Join(dir, generationStateFile))},
+		"memory": {ev.Memory, fileDigest(t, filepath.Join(dir, generationMemoryFile))},
+	} {
+		if pair[0] != pair[1] {
+			t.Errorf("the evidence's %s digest is %s, and the file's is %s", name, pair[0], pair[1])
 		}
 	}
 
@@ -261,7 +388,7 @@ func TestASuspensionCapturesSealsAndRecordsBeforeItStops(t *testing.T) {
 
 	// ASKED AGAIN, ITS JAIL GONE: answered from its record, never captured twice.
 	again, teardown, err := h.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
-		Instance: theInstance, Generation: theNextGeneration, Sealer: prefixSealer{},
+		Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
 	})
 	if err != nil || teardown != provider.TeardownStopped || again != ev {
 		t.Errorf("the suspension asked again = %+v, %v, %v; want %+v", again, teardown, err, ev)
@@ -286,22 +413,23 @@ func TestASuspensionTheGuestRefusesIsUndone(t *testing.T) {
 		}}
 
 	_, teardown, err := h.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
-		Instance: theInstance, Generation: theNextGeneration, Sealer: prefixSealer{},
+		Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
 	})
 	if !errors.Is(err, provider.ErrSuspendAborted) || teardown != provider.TeardownRequested {
 		t.Fatalf("a refused suspension = %v, %v; want ErrSuspendAborted", teardown, err)
 	}
 
-	if !strings.Contains(err.Error(), "2 processes holding") {
-		t.Errorf("a refused suspension says %q, want how many hold the home", err)
+	if !strings.Contains(err.Error(), "2 processes holding") || strings.Contains(err.Error(), "vim") ||
+		strings.Contains(err.Error(), "/home/runner") {
+		t.Errorf("a refused suspension says %q, want how many hold the home and nothing the guest named", err)
 	}
 
 	if asked := guest.asked(); len(asked) != 2 || !strings.HasPrefix(asked[1], guestcheckout.RequestUnsuspend+" ") {
 		t.Errorf("the guest was asked %q, want its suspend then its release", asked)
 	}
 
-	if states := vmm.since(); slices.Contains(states, "Paused") && states[len(states)-1] != "Resumed" {
-		t.Errorf("the VMM was left %q", states)
+	if states := vmm.since(); slices.Contains(states, "Paused") {
+		t.Errorf("a guest that refused was paused: %q", states)
 	}
 
 	assertUndone(t, h)
@@ -319,13 +447,13 @@ func TestASuspensionWhoseCaptureFailsIsUndone(t *testing.T) {
 	vmm.v.mu.Unlock()
 
 	_, _, err := h.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
-		Instance: theInstance, Generation: theNextGeneration, Sealer: prefixSealer{},
+		Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
 	})
 	if !errors.Is(err, provider.ErrSuspendAborted) {
 		t.Fatalf("a suspension whose capture failed = %v, want ErrSuspendAborted", err)
 	}
 
-	if calls := mounts.asked(); len(calls) != 2 || calls[1] != "unmount /"+scratchMount {
+	if calls := mounts.asked(); len(calls) != 2 || calls[1] != fmt.Sprintf("unmount %d /%s", theVMMPID, scratchMount) {
 		t.Errorf("inside the VMM's namespace billet asked %q, want the scratch mounted then unmounted", calls)
 	}
 
@@ -387,7 +515,7 @@ func TestASuspensionOfAWorkspaceNotReadyIsRefusedBeforeItIsTouched(t *testing.T)
 			}
 
 			_, _, err = h.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
-				Instance: theInstance, Generation: theNextGeneration, Sealer: prefixSealer{},
+				Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
 			})
 			if !errors.Is(err, provider.ErrSuspendAborted) || !strings.Contains(err.Error(), tc.says) {
 				t.Fatalf("a suspension of a workspace with %s = %v, want refused saying %q", name, err, tc.says)
@@ -414,9 +542,15 @@ func TestASuspensionAskedAgainAfterItsRecordIsFinished(t *testing.T) {
 	h.disk.mu.Unlock()
 
 	if _, _, err := h.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
-		Instance: theInstance, Generation: theNextGeneration, Sealer: prefixSealer{},
-	}); err == nil || errors.Is(err, provider.ErrSuspendAborted) {
-		t.Fatalf("a suspension whose rename was refused = %v, want could-not-tell", err)
+		Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
+	}); err == nil || errors.Is(err, provider.ErrSuspendAborted) || !strings.Contains(err.Error(), "finish") {
+		t.Fatalf("a suspension whose rename was refused = %v, want could-not-tell of its finish", err)
+	}
+
+	// ITS JAIL SAYS COMPLETE, written before the rename was asked.
+	if res, err := resourcesOf(h.p.jailFor(theInstance)); err != nil || res.Suspend == nil ||
+		res.Suspend.Phase != suspendComplete {
+		t.Fatalf("the jail of a suspension past its record = %+v, %v; want it complete", res.Suspend, err)
 	}
 
 	_, rec, found, err := h.p.readGenerationRecord(theWorkspaceID, theNextGeneration)
@@ -429,7 +563,7 @@ func TestASuspensionAskedAgainAfterItsRecordIsFinished(t *testing.T) {
 	h.disk.mu.Unlock()
 
 	ev, teardown, err := h.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
-		Instance: theInstance, Generation: theNextGeneration, Sealer: prefixSealer{},
+		Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
 	})
 	if err != nil || teardown != provider.TeardownStopped || ev.State != rec.Host.StateDigest {
 		t.Fatalf("the suspension asked again = %+v, %v, %v", ev, teardown, err)
@@ -475,6 +609,7 @@ type orderedDisk struct {
 	device  string
 	written *[]string
 	mu      *sync.Mutex
+	state   func() string
 }
 
 func (d orderedDisk) Sync() error {
@@ -485,7 +620,7 @@ func (d orderedDisk) Sync() error {
 		return strings.HasPrefix(c, "snapshot")
 	})
 
-	*d.written = append(*d.written, fmt.Sprintf("%s snapshotted=%t", d.device, snapshotted))
+	*d.written = append(*d.written, fmt.Sprintf("%s snapshotted=%t %s", d.device, snapshotted, d.state()))
 
 	return nil
 }
@@ -498,7 +633,7 @@ func (orderedDisk) Close() error { return nil }
 func TestASuspensionWritesBackBothDisksBeforeItsSnapshots(t *testing.T) {
 	t.Parallel()
 
-	h, _, _, _, _ := suspendTestHarness(t)
+	h, _, vmm, _, _ := suspendTestHarness(t)
 
 	var (
 		mu      sync.Mutex
@@ -506,7 +641,7 @@ func TestASuspensionWritesBackBothDisksBeforeItsSnapshots(t *testing.T) {
 	)
 
 	h.p.openDisk = func(device string) (diskHandle, error) {
-		return orderedDisk{h: h, device: device, written: &written, mu: &mu}, nil
+		return orderedDisk{h: h, device: device, written: &written, mu: &mu, state: vmm.v.currentState}, nil
 	}
 
 	res, err := resourcesOf(h.p.jailFor(theInstance))
@@ -520,7 +655,7 @@ func TestASuspensionWritesBackBothDisksBeforeItsSnapshots(t *testing.T) {
 	}
 
 	if _, _, err := h.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
-		Instance: theInstance, Generation: theNextGeneration, Sealer: prefixSealer{},
+		Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
 	}); err != nil {
 		t.Fatalf("suspendWorkspace: %v", err)
 	}
@@ -529,8 +664,9 @@ func TestASuspensionWritesBackBothDisksBeforeItsSnapshots(t *testing.T) {
 	defer mu.Unlock()
 
 	for _, device := range []string{shape.Device, res.CheckoutDevice} {
-		if !slices.Contains(written, device+" snapshotted=false") {
-			t.Errorf("%s was not written back before the snapshots: %q", device, written)
+		// PAUSED, so nothing the guest writes after is missing from what is written back.
+		if !slices.Contains(written, device+" snapshotted=false Paused") {
+			t.Errorf("%s was not written back, its VMM paused, before the snapshots: %q", device, written)
 		}
 	}
 }
@@ -540,11 +676,19 @@ func TestASuspensionWritesBackBothDisksBeforeItsSnapshots(t *testing.T) {
 func TestASuspensionAHostCannotHoldIsRefusedBeforeItsGuestIsTouched(t *testing.T) {
 	t.Parallel()
 
-	for name, set := range map[string]func(h *harness){
-		"too little room": func(h *harness) {
-			h.p.freeBytes = func(string) (uint64, uint64, error) { return 3 << 30, 1, nil }
-		},
-		"no dmsetup": func(h *harness) {
+	// THE HARNESS'S GUEST HAS 2 GiB: its scratch needs about 2.3 GiB and its sealed files about
+	// 2.3 GiB more, so 3 GiB on one filesystem holds the scratch alone and not both.
+	for name, tc := range map[string]struct {
+		set  func(h *harness)
+		says string
+	}{
+		"too little room for both on one filesystem": {func(h *harness) {
+			h.p.freeBytes = room{h.p.scratchDir: {3 << 30, 1}, h.p.generationsDir: {3 << 30, 1}}.free
+		}, "for its scratch and its sealed files"},
+		"too little room for the sealed files on their own": {func(h *harness) {
+			h.p.freeBytes = room{h.p.scratchDir: {1 << 50, 1}, h.p.generationsDir: {1 << 30, 2}}.free
+		}, "free in"},
+		"no dmsetup": {func(h *harness) {
 			looked := h.p.lookPath
 			h.p.lookPath = func(bin string) (string, error) {
 				if bin == dmsetupBinary {
@@ -553,19 +697,19 @@ func TestASuspensionAHostCannotHoldIsRefusedBeforeItsGuestIsTouched(t *testing.T
 
 				return looked(bin)
 			}
-		},
+		}, "without dmsetup"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
 			h, guest, vmm, _, _ := suspendTestHarness(t)
-			set(h)
+			tc.set(h)
 
 			_, _, err := h.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
-				Instance: theInstance, Generation: theNextGeneration, Sealer: prefixSealer{},
+				Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
 			})
-			if !errors.Is(err, provider.ErrSuspendAborted) {
-				t.Fatalf("a suspension on a host with %s = %v, want ErrSuspendAborted", name, err)
+			if !errors.Is(err, provider.ErrSuspendAborted) || !strings.Contains(err.Error(), tc.says) {
+				t.Fatalf("a suspension on a host with %s = %v, want refused saying %q", name, err, tc.says)
 			}
 
 			if asked := guest.asked(); len(asked) != 0 || len(vmm.since()) != 0 {
@@ -593,7 +737,7 @@ func TestASuspensionWhoseCaptureIsTooLargeIsUndone(t *testing.T) {
 	vmm.v.mu.Unlock()
 
 	_, _, err := h.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
-		Instance: theInstance, Generation: theNextGeneration, Sealer: prefixSealer{},
+		Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
 	})
 	if !errors.Is(err, provider.ErrSuspendAborted) || !strings.Contains(err.Error(), "of at most") {
 		t.Fatalf("a suspension whose capture is too large = %v, want undone for it", err)
@@ -621,9 +765,9 @@ func TestASuspensionWhoseUndoFailsIsCouldNotTell(t *testing.T) {
 	h.disk.mu.Unlock()
 
 	_, _, err := h.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
-		Instance: theInstance, Generation: theNextGeneration, Sealer: prefixSealer{},
+		Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
 	})
-	if err == nil || errors.Is(err, provider.ErrSuspendAborted) {
+	if err == nil || errors.Is(err, provider.ErrSuspendAborted) || !strings.Contains(err.Error(), "its undo could not be proved") {
 		t.Fatalf("a suspension whose undo failed = %v, want could-not-tell", err)
 	}
 
@@ -642,7 +786,7 @@ func TestASuspensionWhoseUndoFailsIsCouldNotTell(t *testing.T) {
 	h.disk.mu.Unlock()
 
 	if _, _, err := h.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
-		Instance: theInstance, Generation: theNextGeneration, Sealer: prefixSealer{},
+		Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
 	}); !errors.Is(err, provider.ErrSuspendAborted) {
 		t.Fatalf("the suspension asked again after its undo failed = %v, want ErrSuspendAborted", err)
 	}
@@ -676,7 +820,7 @@ func TestASuspensionIsAnsweredOnlyForItsOwnGenerationAndCompute(t *testing.T) {
 	}
 
 	if _, _, err := h.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
-		Instance: theInstance, Generation: theNextGeneration, Sealer: prefixSealer{},
+		Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
 	}); err == nil || errors.Is(err, provider.ErrSuspendAborted) || !strings.Contains(err.Error(), "not begun beside") {
 		t.Errorf("a suspension as another generation beside one recorded = %v", err)
 	}
@@ -687,7 +831,7 @@ func TestASuspensionIsAnsweredOnlyForItsOwnGenerationAndCompute(t *testing.T) {
 
 	// THE ONE RECORDED, ASKED AGAIN WITH NO RECORD OF ITS GENERATION, IS UNDONE.
 	if _, _, err := h.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
-		Instance: theInstance, Generation: theSuspension, Sealer: prefixSealer{},
+		Instance: theInstance, Generation: theSuspension, Sealer: hexSealer{},
 	}); !errors.Is(err, provider.ErrSuspendAborted) {
 		t.Fatalf("a suspension asked again before its record = %v, want undone", err)
 	}
@@ -718,8 +862,26 @@ func TestASuspensionIsAnsweredOnlyForItsOwnGenerationAndCompute(t *testing.T) {
 	}
 
 	if ev, _, err := h.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
-		Instance: theInstance, Generation: theNextGeneration, Sealer: prefixSealer{},
+		Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
 	}); err == nil {
 		t.Errorf("a suspension with no jail was answered from another compute's record: %+v", ev)
+	}
+}
+
+// A SUSPENSION PAST ITS RECORD WHOSE STOP FAILS IS COMPLETE ALL THE SAME (#514): it answers its
+// evidence and a stop asked again, never an error, since the generation is durable and resumable.
+func TestASuspensionWhoseStopFailsAnswersItsEvidence(t *testing.T) {
+	t.Parallel()
+
+	h, _, _, _, _ := suspendTestHarness(t)
+
+	h.p.removeJailFn = func(jail) error { return errors.New("the jail would not go") }
+
+	ev, teardown, err := h.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
+		Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
+	})
+	if err != nil || teardown != provider.TeardownRequested || ev.Missing() != "" {
+		t.Fatalf("a suspension whose stop failed = %+v, %v, %v; want its evidence and a stop asked again", ev,
+			teardown, err)
 	}
 }

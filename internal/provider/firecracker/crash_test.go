@@ -26,6 +26,9 @@ func TestEveryCrashHookIsAStepOfTheClosedList(t *testing.T) {
 
 	hooked := map[string]int{}
 
+	// IN suspend.go, THE ORDER A SUSPENSION PASSES THEM, which is crashSteps' order.
+	var inSuspend []string
+
 	for _, e := range entries {
 		name := e.Name()
 		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
@@ -64,6 +67,10 @@ func TestEveryCrashHookIsAStepOfTheClosedList(t *testing.T) {
 
 			hooked[step.Name]++
 
+			if name == "suspend.go" {
+				inSuspend = append(inSuspend, step.Name)
+			}
+
 			return true
 		})
 	}
@@ -94,6 +101,27 @@ func TestEveryCrashHookIsAStepOfTheClosedList(t *testing.T) {
 	for name := range hooked {
 		if _, ok := steps[name]; !ok {
 			t.Errorf("a crash hook names %s, which is not a step of the closed list", name)
+		}
+	}
+
+	var order []crashStep
+	for _, name := range inSuspend {
+		order = append(order, steps[name])
+	}
+
+	if !slices.Equal(order, crashSteps) {
+		t.Errorf("suspend.go passes its crash hooks in the order %v, and crashSteps is %v", order, crashSteps)
+	}
+
+	// EACH BUILD HAS ITS ONE crashAt: the shipped build the empty one, the matrix's the one that kills.
+	for file, want := range map[string]string{"crash_off.go": "//go:build !billetcrash", "crash_on.go": "//go:build billetcrash"} {
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if first, _, _ := strings.Cut(string(raw), "\n"); first != want {
+			t.Errorf("%s begins %q, want %q", file, first, want)
 		}
 	}
 }
