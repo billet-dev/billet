@@ -485,7 +485,7 @@ func readReport(r io.ByteReader) (Report, error) {
 		return Report{}, err
 	}
 
-	if !exactMembers(line) {
+	if !exactMembers(line, reportMembers) {
 		return Report{}, fmt.Errorf("%w: it names a member it does not have, or one twice", ErrMalformed)
 	}
 
@@ -508,9 +508,9 @@ func readReport(r io.ByteReader) (Report, error) {
 	return rep, nil
 }
 
-// exactMembers reports whether line is a JSON object whose members are each one of a
-// report's, spelled exactly, once, and none of them null.
-func exactMembers(line []byte) bool {
+// exactMembers reports whether line is a JSON object whose members are each one of members,
+// spelled exactly, once, and none of them null.
+func exactMembers(line []byte, members map[string]bool) bool {
 	dec := json.NewDecoder(bytes.NewReader(line))
 
 	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
@@ -523,7 +523,7 @@ func exactMembers(line []byte) bool {
 		tok, err := dec.Token()
 
 		key, ok := tok.(string)
-		if err != nil || !ok || seen[key] || !reportMembers[key] {
+		if err != nil || !ok || seen[key] || !members[key] {
 			return false
 		}
 
@@ -846,6 +846,8 @@ type Server struct {
 	Barrier *Barrier
 	// Starter is what an owner's start acts on (#1462); nil answers it Unsettled, no agent.
 	Starter Starter
+	// Publisher is what a head and a push act on (#1321); nil refuses each.
+	Publisher Publisher
 	// FreezeBound and GitBound default to the package's.
 	FreezeBound time.Duration
 	GitBound    time.Duration
@@ -855,6 +857,8 @@ type Server struct {
 	Log *slog.Logger
 
 	freezing sync.Mutex
+	// pushing holds the one push at a time.
+	pushing sync.Mutex
 	// barrier is held by one suspend, wake, unsuspend, settle, sync or resume-agent at a
 	// time, from its first step to its answer, and TRIED, never waited for: a request that
 	// finds it held is refused busy at once, never queued behind a step that may outlive its
@@ -866,6 +870,15 @@ type Server struct {
 	startsOnce sync.Once
 	starts     chan struct{}
 	started    sync.WaitGroup
+}
+
+// gitBound is how long one git read the service asks may take.
+func (s *Server) gitBound() time.Duration {
+	if s.GitBound > 0 {
+		return s.GitBound
+	}
+
+	return GitBound
 }
 
 // requestBound is how long a connection may take to say what it asks.
@@ -905,9 +918,18 @@ func (s *Server) Answer(ctx context.Context, stream io.ReadWriter) error {
 
 	r := bufio.NewReader(stream)
 
-	line, err := readLine(r, maxRequest)
+	// A PUBLISH'S LINE NAMES A BRANCH AND A REPOSITORY, past every other request's bound.
+	line, err := readLine(r, maxPublishRequest)
 	if err != nil {
 		return err
+	}
+
+	if publishLine(string(line)) {
+		return s.publish(ctx, stream, d, string(line))
+	}
+
+	if len(line) > maxRequest {
+		return s.write(stream, d, unread(WhyRequest))
 	}
 
 	switch string(line) {

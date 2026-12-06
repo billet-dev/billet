@@ -1296,7 +1296,9 @@ type repositoryRecord struct {
 	ID       int64  `json:"id"`
 	FullName string `json:"full_name"`
 	Archived *bool  `json:"archived"`
-	Owner    struct {
+	// DefaultBranch is read only where a pull request is opened (#1321).
+	DefaultBranch string `json:"default_branch"`
+	Owner         struct {
 		ID int64 `json:"id"`
 	} `json:"owner"`
 }
