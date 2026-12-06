@@ -560,13 +560,13 @@ func TestRequiredPathsUnderPrivateTmpReadsTheUnitAsSystemdDoes(t *testing.T) {
 }
 
 // THE NODE DECLARES ITS REGISTRATION DIRECTORY ONCE, IN [Service], AND THE
-// SERVER DECLARES NONE. The registration record lives under
+// SERVER DECLARES ITS OWN, NEVER THE NODE'S. The registration record lives under
 // billet/registration; a second assignment or a later empty one would reset
 // the list, a placement under [Unit] would be ignored, a RuntimeDirectoryPreserve
 // other than no would keep a record across a restart (the empty directory at a
 // start is what the inspector's currency rule rests on), and a server unit
 // declaring the same directory would re-own and remove the node's record.
-func TestTheNodeUnitDeclaresItsRegistrationDirectoryAndTheServerDeclaresNone(t *testing.T) {
+func TestTheNodeUnitDeclaresItsRegistrationDirectoryAndTheServerItsOwn(t *testing.T) {
 	const want = "RuntimeDirectory=billet/registration"
 
 	lines := strings.Split(deploy.NodeUnit, "\n")
@@ -594,8 +594,22 @@ func TestTheNodeUnitDeclaresItsRegistrationDirectoryAndTheServerDeclaresNone(t *
 		t.Errorf("%s sets RuntimeDirectoryPreserve=%v; only an absent or a `no` keeps the directory empty at a start", deploy.NodeUnitName, preserve)
 	}
 
-	if strings.Contains(deploy.ServerUnit, "RuntimeDirectory") {
-		t.Errorf("%s declares a RuntimeDirectory; a server declaring the node's would re-own and remove its record", deploy.ServerUnitName)
+	// THE SERVER'S OWN, AND NEVER THE NODE'S: the controller's claim record lives under
+	// billet/server (#1530), and a server declaring billet/registration would re-own and
+	// remove the node's record at its own start and stop.
+	var server []string
+	section = ""
+	for _, line := range strings.Split(deploy.ServerUnit, "\n") {
+		switch {
+		case strings.HasPrefix(line, "["):
+			section = line
+		case strings.HasPrefix(line, "RuntimeDirectory"):
+			server = append(server, section+" "+line)
+		}
+	}
+
+	if want := []string{"[Service] RuntimeDirectory=billet/server", "[Service] RuntimeDirectoryMode=0700"}; !slices.Equal(server, want) {
+		t.Errorf("%s declares %q, want exactly %q: its own claim record's directory, never the node's", deploy.ServerUnitName, server, want)
 	}
 }
 

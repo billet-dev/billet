@@ -62,6 +62,15 @@ func AtControllerEpoch(epoch int64) SealingWriteOption {
 	return func(w *sealingWrite) { w.epoch, w.fenced = epoch, true }
 }
 
+// ControllerClaim is who the ledger says holds the controller claim now, and at what
+// epoch; an empty holder at epoch zero is none. A key command reads it to refuse before it
+// writes a key file, and its write reads it again (AtControllerEpoch).
+func (a *Allocator) ControllerClaim(ctx context.Context) (string, int64, error) {
+	claim, err := a.db.ControllerHolder(ctx)
+
+	return claim.Holder, claim.Epoch, err
+}
+
 // sealingWriteOf applies opts.
 func sealingWriteOf(opts []SealingWriteOption) sealingWrite {
 	var w sealingWrite

@@ -12,6 +12,7 @@ import (
 
 	"github.com/junioryono/billet/internal/alloc"
 	"github.com/junioryono/billet/internal/app"
+	"github.com/junioryono/billet/internal/claimrecord"
 	"github.com/junioryono/billet/internal/cli"
 	"github.com/junioryono/billet/internal/config"
 	"github.com/junioryono/billet/internal/hostauthority"
@@ -304,6 +305,70 @@ func refuseKeyFile(ctx context.Context, cfg *config.Config, a *alloc.Allocator, 
 	return nil
 }
 
+// claimRecordDir is where the controller's claim record is read; a test points it at a
+// directory of its own.
+var claimRecordDir = claimrecord.Dir
+
+// notTheControllerUsage is the override's help.
+const notTheControllerUsage = "make the key file on this host though it is not proved to hold the controller " +
+	"claim (no running controller here recorded it); the key then exists on this host alone until it is exported " +
+	"and imported on every other controller"
+
+// claimFence holds a key file made on this host to the controller claim (#1530): a key
+// made on a standby of a PostgreSQL ledger exists there alone, and every other controller
+// opens nothing sealed under it. The proof is the record this host's running controller
+// wrote when it claimed (claimrecord), its process proved still running, at the epoch
+// the ledger holds now; the key's write reads the claim again in its own transaction.
+// A record that proves nothing is could-not-tell, which refuses unless the operator
+// passes --not-the-controller; a claim another host holds refuses whatever the flag
+// says. A SQLite ledger has one controller and is not asked.
+func claimFence(ctx context.Context, out io.Writer, cfg *config.Config, deployment string, a *alloc.Allocator,
+	notTheController bool, dir string,
+) ([]alloc.SealingWriteOption, error) {
+	if cfg.Server.LedgerBackend() != config.StatePostgres {
+		return nil, nil
+	}
+
+	record, err := claimrecord.Read(dir)
+	if err == nil && record.Deployment != deployment {
+		err = fmt.Errorf("%w: its record is deployment %s's, not %s's", claimrecord.ErrNotProved,
+			record.Deployment, deployment)
+	}
+
+	if err == nil {
+		err = claimrecord.Prove(record)
+	}
+
+	if err != nil {
+		if !notTheController {
+			return nil, fmt.Errorf("whether this host holds the controller claim could not be told: %w. A key file "+
+				"made on a standby exists there alone, and no other controller opens what is sealed under it: run "+
+				"this on the host whose billet server holds the claim, or pass --not-the-controller to make it "+
+				"here anyway", err)
+		}
+
+		fmt.Fprintf(out, "WARN     whether this host holds the controller claim could not be told (%v); the key is "+
+			"made here anyway (--not-the-controller)\n", err)
+
+		return nil, nil
+	}
+
+	// BEFORE ANY KEY FILE IS WRITTEN, a claim another host holds now refuses; the write
+	// itself is held to the record's epoch, read again in its own transaction.
+	holder, epoch, err := a.ControllerClaim(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	if epoch != record.Epoch {
+		return nil, fmt.Errorf("%w: %s holds it at epoch %d, and this host's controller (%s) recorded epoch %d; "+
+			"run this on the host whose billet server holds the claim", alloc.ErrNotTheController, holder, epoch,
+			claimrecord.Describe(record), record.Epoch)
+	}
+
+	return []alloc.SealingWriteOption{alloc.AtControllerEpoch(record.Epoch)}, nil
+}
+
 // onlyHere is said after a key is made: until it is exported, this host holds the
 // only copy, and every other controller of the deployment opens nothing sealed
 // under it.
@@ -319,6 +384,7 @@ func keyInit(ctx context.Context, env cli.Env, args []string) error {
 	by := fs.String("by", "", "who is asking, recorded in the audit record")
 	kms := fs.String("kms", "", "the ARN of a symmetric AWS KMS key to hold the first key in, in place of a file "+
 		"under the identity directory")
+	notTheController := fs.Bool("not-the-controller", false, notTheControllerUsage)
 
 	if err := cli.Parse(fs, args); err != nil {
 		return err
@@ -348,7 +414,13 @@ func keyInit(ctx context.Context, env cli.Env, args []string) error {
 			return nil, nil
 		}
 
-		id, minted, wrote, err := app.MintSealingKey(ctx, a, cfg.Server.IdentityDir, deployment, operatorName(*by))
+		fence, err := claimFence(ctx, env.Stdout, cfg, deployment, a, *notTheController, claimRecordDir)
+		if err != nil {
+			return nil, err
+		}
+
+		id, minted, wrote, err := app.MintSealingKey(ctx, a, cfg.Server.IdentityDir, deployment, operatorName(*by),
+			fence...)
 		if err != nil {
 			return wrote, err
 		}
@@ -373,6 +445,7 @@ func keyRotate(ctx context.Context, env cli.Env, args []string) error {
 	cfgPath := cli.AddConfigFlag(fs)
 	by := fs.String("by", "", "who is asking, recorded in the audit record")
 	kms := fs.String("kms", "", "the ARN of a symmetric AWS KMS key to rotate to, in place of a new key file")
+	notTheController := fs.Bool("not-the-controller", false, notTheControllerUsage)
 
 	if err := cli.Parse(fs, args); err != nil {
 		return err
@@ -394,8 +467,13 @@ func keyRotate(ctx context.Context, env cli.Env, args []string) error {
 			return nil, nil
 		}
 
+		fence, err := claimFence(ctx, env.Stdout, cfg, deployment, a, *notTheController, claimRecordDir)
+		if err != nil {
+			return nil, err
+		}
+
 		id, n, wrote, err := app.RotateSealingKey(ctx, a, app.SealingRing(ctx, cfg, deployment, a),
-			cfg.Server.IdentityDir, operatorName(*by))
+			cfg.Server.IdentityDir, operatorName(*by), fence...)
 		if err != nil {
 			return wrote, err
 		}
