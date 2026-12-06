@@ -189,8 +189,9 @@ func TestAPullRequestsOpenIsHeldToWhatWasAsked(t *testing.T) {
 	}
 }
 
-// openFake is the workspaces fake that also holds the repository's branches and takes a pull
-// request's open, its mint answering pull_requests write alone.
+// openFake is the workspaces fake that also holds the repository's branches, read only with the
+// token minted for the open, and takes a pull request's open, its mint answering pull_requests
+// write and contents read.
 func openFake(t *testing.T, status int, answer func() []byte) (*workspacesFake, *pullsServer, WorkspaceTokens) {
 	t.Helper()
 
@@ -199,8 +200,9 @@ func openFake(t *testing.T, status int, answer func() []byte) (*workspacesFake, 
 	f.minted = func(repoID int64) map[string]any {
 		return map[string]any{
 			"token": mintedTok, "expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
-			"permissions": map[string]any{"pull_requests": "write", "metadata": "read"}, "repository_selection": "selected",
-			"repositories": []any{map[string]any{"id": repoID, "full_name": "acme/widgets"}},
+			"permissions":          map[string]any{"pull_requests": "write", "contents": "read", "metadata": "read"},
+			"repository_selection": "selected",
+			"repositories":         []any{map[string]any{"id": repoID, "full_name": "acme/widgets"}},
 		}
 	}
 
@@ -209,6 +211,14 @@ func openFake(t *testing.T, status int, answer func() []byte) (*workspacesFake, 
 	mux := http.NewServeMux()
 	mux.Handle("/", f.handler())
 	mux.HandleFunc("GET /repositories/{id}/branches/{branch...}", func(w http.ResponseWriter, r *http.Request) {
+		// THE BASE, READ WITH THE OPEN'S TOKEN: the installation's own may not read a branch.
+		if got := r.Header.Get("Authorization"); got != "Bearer "+mintedTok {
+			t.Errorf("the base was read with %q, want the token minted for the open", got)
+			w.WriteHeader(http.StatusForbidden)
+
+			return
+		}
+
 		if r.PathValue("branch") != "release" {
 			w.WriteHeader(http.StatusNotFound)
 
@@ -269,8 +279,9 @@ func TestBilletOpensARunsPullRequestWithATokenOfItsOwn(t *testing.T) {
 			asked, revoked := f.asked, slicesClone(f.revokedBearers)
 			f.mu.Unlock()
 
-			if got, err := json.Marshal(asked["permissions"]); err != nil || string(got) != `{"pull_requests":"write"}` {
-				t.Errorf("the token was minted with %s (%v), want pull_requests write alone", got, err)
+			if got, err := json.Marshal(asked["permissions"]); err != nil ||
+				string(got) != `{"contents":"read","pull_requests":"write"}` {
+				t.Errorf("the token was minted with %s (%v), want pull_requests write and contents read", got, err)
 			}
 
 			if len(revoked) != 1 || revoked[0] != mintedTok {
@@ -366,12 +377,20 @@ func TestARefusedOpenStillRevokesItsToken(t *testing.T) {
 }
 
 // A BASE GITHUB COULD NOT SAY IS A BRANCH IS COULD-NOT-TELL, never the default branch: nothing is
-// minted or opened.
+// opened, and the token minted to read it is revoked.
 func TestABaseGitHubCouldNotReadOpensNothing(t *testing.T) {
 	t.Parallel()
 
 	f := newWorkspacesFake(t)
 	f.repo["default_branch"] = "main"
+	f.minted = func(repoID int64) map[string]any {
+		return map[string]any{
+			"token": mintedTok, "expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
+			"permissions":          map[string]any{"pull_requests": "write", "contents": "read", "metadata": "read"},
+			"repository_selection": "selected",
+			"repositories":         []any{map[string]any{"id": repoID, "full_name": "acme/widgets"}},
+		}
+	}
 
 	var s pullsServer
 
@@ -398,7 +417,11 @@ func TestABaseGitHubCouldNotReadOpensNothing(t *testing.T) {
 	opened := s.count
 	s.mu.Unlock()
 
-	if mints := f.workspaceMints.Load(); mints != 0 || opened != 0 {
-		t.Errorf("an open whose base GitHub could not read minted %d tokens and was sent %d times", mints, opened)
+	f.mu.Lock()
+	revoked := slicesClone(f.revokedBearers)
+	f.mu.Unlock()
+
+	if opened != 0 || len(revoked) != 1 || revoked[0] != mintedTok {
+		t.Errorf("an open whose base GitHub could not read was sent %d times, its token revoked %q", opened, revoked)
 	}
 }
