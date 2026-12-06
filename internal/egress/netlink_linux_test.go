@@ -317,7 +317,9 @@ func TestAReceiveIsBoundedAndReadWhole(t *testing.T) {
 		t.Parallel()
 
 		r, w := pair(t)
-		for _, p := range [][]byte{one, one, nlDone(0)} {
+		other := anAddress(unix.AF_INET, 24, addrAttr(unix.IFA_LOCAL, "192.0.2.11"))
+
+		for _, p := range [][]byte{one, other, nlDone(0)} {
 			if _, err := unix.Write(w, p); err != nil {
 				t.Fatal(err)
 			}
@@ -328,8 +330,11 @@ func TestAReceiveIsBoundedAndReadWhole(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		if !d.done || len(d.msgs) != 2 {
-			t.Fatalf("a dump in pieces read %d messages, done %t", len(d.msgs), d.done)
+		// EACH MESSAGE ITS OWN, whatever a later receive writes into the buffer.
+		got, err := addressesOf(d.msgs)
+		if want := []netip.Prefix{netip.MustParsePrefix("192.0.2.10/24"), netip.MustParsePrefix("192.0.2.11/24")}; err != nil ||
+			!d.done || !slices.Equal(got, want) {
+			t.Fatalf("a dump in pieces read as %v (%v, done %t), want %v", got, err, d.done, want)
 		}
 	})
 
