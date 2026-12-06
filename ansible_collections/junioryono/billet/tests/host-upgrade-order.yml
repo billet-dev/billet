@@ -545,6 +545,9 @@
           # previous binary's vintage — and therefore its bypass semantics —
           # is unknown to this role.
           - billet_recovery_names.index('Unfence the isolated ledger snapshot for validation') < billet_recovery_names.index('Prove the durable ledger snapshot is valid before replacing current state')
+          # AND JUDGED BEFORE THE EXECUTABLE IS HIDDEN (#1621): a validation that fails
+          # leaves an executable on disk, never a host with none.
+          - billet_recovery_names.index('Prove the durable ledger snapshot is valid before replacing current state') < billet_recovery_names.index('Hide the installed executable while recovery owns the ledger')
           - billet_recovery_names.index('Prove the durable ledger snapshot is valid before replacing current state') < billet_recovery_names.index('Remove current ledger entries before restoring a completed snapshot')
           - billet_recovery_names.index('Restore the previous control-plane ledger') < billet_recovery_names.index('Durably flush every restored host filesystem before rollback commit')
           - billet_recovery_names.index('Restore configuration and units that existed before the upgrade') < billet_recovery_names.index('Durably flush every restored host filesystem before rollback commit')
