@@ -680,9 +680,10 @@ func TestAFailedInstallSettlesAStatementAtATime(t *testing.T) {
 	}
 }
 
-// AN OWNER THAT COULD NOT READ ITS TABLES READS THE NAME IT IS GIVEN (#1296): with nothing found
-// to clear the name by, it judges it as any node does.
-func TestAnOwnerThatCouldNotReadItsTablesReadsTheName(t *testing.T) {
+// AN OWNER THAT COULD NOT READ ITS MARKS STILL JUDGES A NAME BY THE DISPATCH IT READ (#1296, #1488):
+// the dispatch is read and booked whatever the mark maps say, so an attach on a name another guest's
+// rules hold, on a device the caller did not make, is refused for them, though no mark is known.
+func TestAnOwnerThatCouldNotReadItsMarksJudgesANameByItsDispatch(t *testing.T) {
 	t.Parallel()
 
 	f := newFakeNft()
@@ -703,12 +704,17 @@ func TestAnOwnerThatCouldNotReadItsTablesReadsTheName(t *testing.T) {
 	h := aHost(t, f)
 	h.Prepare(t.Context())
 
-	if !h.Owns() || h.scanned {
-		t.Fatalf("the host owns %t and scanned %t, want an owner that could not read its tables", h.Owns(), h.scanned)
+	if !h.Owns() || !h.scanned || h.marksKnown {
+		t.Fatalf("the host owns %t, scanned %t and knows its marks %t, want an owner that read its dispatch "+
+			"and not its marks", h.Owns(), h.scanned, h.marksKnown)
 	}
 
-	if err := h.NameFree(t.Context(), guestTap, BridgePort); !errors.Is(err, ErrNameHeld) {
-		t.Fatalf("an owner with no scan judged a held name free: %v", err)
+	if h.foundOnStart["billet-fedcba9876543210"] == nil {
+		t.Fatal("the dispatch read was not booked")
+	}
+
+	if err := h.Attach(t.Context(), aGuest(), nil); !errors.Is(err, ErrForeignRules) {
+		t.Fatalf("an owner that could not read its marks took a name another guest's rules hold: %v", err)
 	}
 }
 

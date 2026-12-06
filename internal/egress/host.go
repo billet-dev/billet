@@ -217,10 +217,13 @@ type Host struct {
 	// lastReason is the last reason logged for not being ready: a host that stays so asks
 	// again at every recovery, and says so once.
 	lastReason string
-	// scanned says what earlier processes left has been read from the kernel.
-	scanned bool
-	warned  bool
-	live    map[string]*attached
+	// scanned says which interface dispatches to which guest has been read from the kernel, what a
+	// close needs; marksKnown says every map that keys on a mark was read too, what serving a guest
+	// needs (#1488). NO MARK IS HANDED OUT WITHOUT IT: one an unread map holds would mix two guests'
+	// DNS.
+	scanned, marksKnown bool
+	warned              bool
+	live                map[string]*attached
 	// foundOnStart are the guests earlier processes left rules for, until
 	// Reconcile has judged them.
 	foundOnStart map[string]*attached
@@ -851,12 +854,25 @@ func (h *Host) nft(ctx context.Context, script string, args ...string) ([]byte, 
 // findExisting reads who holds which interface and mark, from the kernel. A map that is
 // not there holds nothing, which is the flushed host Reconcile is there to find.
 //
+// THE DISPATCH FIRST, AND BOOKED WHATEVER THE MARK MAPS SAY (#1488): it is all a close needs, so
+// a mark map that cannot be read stops only what needs the marks, a guest served or a mark handed
+// out, never the judging of a guest whose rules are gone. Its error is the mark maps', and the
+// host is not ready while any is unread.
+//
 // A GUEST'S MARK IS LOOKED FOR IN EVERY MAP THAT KEYS ON ONE. A guest found in none has
 // none, and stays at zero, which nothing renders or deletes by (validMark).
 func (h *Host) findExisting(ctx context.Context) error {
+	dispatched, err := dispatchedNames(ctx, h.nft)
+	if err != nil {
+		return err
+	}
+
 	marks := map[string]uint32{}
 
-	var allMarks []uint32
+	var (
+		allMarks []uint32
+		marksErr error
+	)
 
 	for _, source := range []struct{ family, table, name, prefix string }{
 		{"ip", "billet_egress_nat", "jobs", "dns_"},
@@ -866,13 +882,17 @@ func (h *Host) findExisting(ctx context.Context) error {
 	} {
 		elements, err := h.listMap(ctx, source.family, source.table, source.name)
 		if err != nil {
-			return err
+			marksErr = errors.Join(marksErr, err)
+
+			continue
 		}
 
 		for _, e := range elements {
 			var mark uint32
 			if err := json.Unmarshal(e.key, &mark); err != nil {
-				return fmt.Errorf("egress: a mark in nft's map: %w", err)
+				marksErr = errors.Join(marksErr, fmt.Errorf("egress: a mark in nft's map: %w", err))
+
+				continue
 			}
 
 			key := strings.TrimPrefix(e.target, source.prefix)
@@ -887,11 +907,6 @@ func (h *Host) findExisting(ctx context.Context) error {
 	}
 
 	found := map[string]*attached{}
-
-	dispatched, err := dispatchedNames(ctx, h.nft)
-	if err != nil {
-		return err
-	}
 
 	for _, n := range dispatched {
 		a, seen := found[n.key]
@@ -917,7 +932,7 @@ func (h *Host) findExisting(ctx context.Context) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
-	h.scanned = true
+	h.scanned, h.marksKnown = true, marksErr == nil
 
 	// EVERY MARK ANY MAP HOLDS IS HELD, not only one per guest: one a guest's rules hold under
 	// a second number is still in use, and handed to another guest it would mix their DNS.
@@ -941,8 +956,17 @@ func (h *Host) findExisting(ctx context.Context) error {
 		h.bookFoundLocked(a)
 	}
 
+	if marksErr != nil {
+		return fmt.Errorf("could not read which marks this node's guests hold, so none is served or given one "+
+			"until they can be: %w", marksErr)
+	}
+
 	return nil
 }
+
+// errMarksUnknown refuses a mark while a map that keys on one could not be read (#1488).
+var errMarksUnknown = errors.New("egress: which marks this node's guests hold could not be read, so none is " +
+	"handed out")
 
 // interfaces is every interface a guest's rules dispatch by name, as far as this process
 // knows.
@@ -1193,6 +1217,12 @@ func (h *Host) reserveMark(key string, want uint32) (uint32, error) {
 
 	mark := h.orphanMarks[key]
 	if !validMark(mark) {
+		// ITS OWN MARK, READ FROM THE KERNEL, IS ITS OWN; ANY OTHER IS CHOSEN AGAINST EVERY MARK HELD,
+		// which a map that could not be read leaves untold (#1488).
+		if !h.marksKnown {
+			return 0, errMarksUnknown
+		}
+
 		mark = want
 
 		if _, taken := h.slots[mark]; taken || !validMark(mark) {
@@ -1232,22 +1262,24 @@ func (h *Host) verify(ctx context.Context) {
 	}
 
 	held, err := h.readRules(ctx)
-	if err != nil {
+	if held.noneRead() {
 		h.log.Warn("could not read this node's firewall rules, so whether its guests' lists are in force "+
 			"is not known; this is asked again at the next sweep", "error", err)
 
 		// A CLOSED GUEST'S DROP IS WRITTEN AGAIN, needing nothing read: what it has cannot be
 		// proved, and the drop is all it may have. One this process closed while serving it too.
 		for _, a := range guests {
-			switch {
-			case a.lost:
-				h.closeLost(ctx, a)
-			case (a.closedByUs || a.closing) && a.listed:
-				h.closeLive(ctx, a, err, false)
-			}
+			h.unproved(ctx, a, err)
 		}
 
 		return
+	}
+
+	// WHAT EACH TABLE READ PROVES IS ACTED ON (#1485): a guest whose own tables were read is judged on
+	// them, and only one resting on a table that could not be read waits on it.
+	if err != nil {
+		h.log.Warn("could not read some of this node's firewall tables, so only the guests whose rules rest on "+
+			"those read are judged; this is asked again at the next sweep", "error", err)
 	}
 
 	// THE HOST'S NETWORKS, which only a rewrite and a storage network given back need now: one
@@ -1312,12 +1344,23 @@ func (h *Host) verify(ctx context.Context) {
 			// AND A WORKSPACE WHOSE RULES DO NOT REFUSE AN OWN ADDRESS THIS NODE HOLDS (#1437), learned
 			// at a sweep that could not read the rest: its own address is known, and what it was
 			// written from is not enough.
-			if a.listed && (a.applied == "" || !held.enforces(a.installed) ||
-				(a.Kind == Routed && !refusesEach(a.installed.refuse, local.own))) {
+			//
+			// A TABLE ITS RULES REST ON THAT COULD NOT BE READ PROVES NOTHING EITHER WAY (#1485): it is
+			// left as it is, as when no table could be read.
+			proved := held.enforcement(a.installed)
+
+			switch {
+			case a.listed && (a.applied == "" || proved == proofGone ||
+				(a.Kind == Routed && !refusesEach(a.installed.refuse, local.own))):
 				h.closeLive(ctx, a, netsErr, held.ownGone(a))
+			case proved == proofUnknown:
+				h.unproved(ctx, a, err)
 			}
-		case !held.enforces(a.binding(local)):
+		case held.enforcement(a.binding(local)) == proofGone:
 			h.reinstall(ctx, a, local, held.ownGone(a))
+		case held.enforcement(a.binding(local)) == proofUnknown:
+			// WHAT ITS TABLES COULD NOT SAY IS NOT WRITTEN OVER, nor its networks rewritten from it.
+			h.unproved(ctx, a, err)
 		case a.listed && a.Kind == Routed && a.binding(local).derived() != a.applied:
 			// THE HOST'S NETWORKS CHANGED since a workspace's rules were written, or nft could not
 			// say they were: written again, so a network it joined is refused, and never inside a
@@ -1326,6 +1369,19 @@ func (h *Host) verify(ctx context.Context) {
 		case a.storageOff:
 			h.reopenStorage(ctx, a, local)
 		}
+	}
+}
+
+// unproved settles a guest whose rules the tables could not prove either way: a lost one's drop is
+// written again, and so is one this process closed while serving it, needing nothing read, since what
+// it has cannot be proved and the drop is all it may have; a served one stays as it is. The caller
+// holds the lifecycle lock.
+func (h *Host) unproved(ctx context.Context, a *attached, why error) {
+	switch {
+	case a.lost:
+		h.closeLost(ctx, a)
+	case (a.closedByUs || a.closing) && a.listed:
+		h.closeLive(ctx, a, why, false)
 	}
 }
 
@@ -1897,39 +1953,38 @@ func (h *Host) ensureMark(a *attached) bool {
 	return true
 }
 
-// readRules lists the three tables. One that is not there holds nothing.
+// readRules is readTables, and every unread table's error.
 func (h *Host) readRules(ctx context.Context) (heldRules, error) {
-	read := func(table string) (ruleTable, error) {
+	held := h.readTables(ctx)
+
+	return held, held.err()
+}
+
+// readTables lists the three tables, EACH ON ITS OWN (#1485): one that is not there holds nothing,
+// and one that could not be listed is unread, which proves nothing of it while the others are judged
+// on what they hold.
+func (h *Host) readTables(ctx context.Context) heldRules {
+	read := func(table string) ruleTable {
 		family, name, _ := strings.Cut(table, " ")
 
 		out, err := h.nft(ctx, "", "-j", "list", "table", family, name)
 		if absent(err) {
-			return parseRuleTable([]byte(`{"nftables":[]}`))
+			out, err = []byte(`{"nftables":[]}`), nil
+		}
+
+		var t ruleTable
+		if err == nil {
+			t, err = parseRuleTable(out)
 		}
 
 		if err != nil {
-			return ruleTable{}, err
+			return ruleTable{unread: fmt.Errorf("egress: list table %s: %w", table, err)}
 		}
 
-		return parseRuleTable(out)
+		return t
 	}
 
-	var (
-		held heldRules
-		err  error
-	)
-
-	if held.bridge, err = read(BridgePort.table()); err != nil {
-		return held, err
-	}
-
-	if held.routed, err = read(Routed.table()); err != nil {
-		return held, err
-	}
-
-	held.nat, err = read(natTable)
-
-	return held, err
+	return heldRules{bridge: read(bridgeTable), routed: read(routedTable), nat: read(natTable)}
 }
 
 // reinstall puts a live listed guest's rules back, atomically, over whatever is left of
@@ -2512,6 +2567,10 @@ func (h *Host) allocMark() (uint32, error) {
 }
 
 func (h *Host) allocMarkLocked() (uint32, error) {
+	if !h.marksKnown {
+		return 0, errMarksUnknown
+	}
+
 	for range maxSlot {
 		h.next = h.next%maxSlot + 1
 
@@ -3484,6 +3543,19 @@ func (h *Host) reconcileOne(ctx context.Context, a *attached, running bool) {
 		// ITS OWN PATH, ON ITS RECORDED INTERFACE AND TABLE.
 		gone := file.Listed && file.Kind == BridgePort && h.recordedPathGone(ctx, a.Key, file.Interface)
 
+		// NOT SERVED WHILE THE MARKS ARE UNKNOWN (#1488), which a resolver needs: a list whose own path
+		// is proved in force waits as it is, and one not proved is closed, which needs no mark; an open
+		// routed guest waits as main left it.
+		if !h.marksKnownNow() {
+			if file.Listed && !h.foundPathHolds(ctx, a.Key, file) {
+				if h.takeFound(a) {
+					h.lose(ctx, a, loss{file: &file, ending: gone, why: errMarksUnknown})
+				}
+			}
+
+			return
+		}
+
 		if adoptErr := h.adopt(ctx, a, file); adoptErr != nil {
 			h.unserved(ctx, a, file, gone, adoptErr)
 		}
@@ -3556,6 +3628,26 @@ func (h *Host) reconcileOne(ctx context.Context, a *attached, running bool) {
 	}
 }
 
+// marksKnownNow says whether every map that keys on a mark was read at the last scan.
+func (h *Host) marksKnownNow() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	return h.marksKnown
+}
+
+// foundPathHolds says whether the tables prove a found listed guest's own path in force on the
+// interface and in the table its record names: what it sends reaches its job chain from a hooked,
+// unflagged base chain, and its job and deny chains hold rules. A table that cannot be read proves
+// nothing, so it does not hold (#1488): what waits unserved must be proved closed to what its list
+// does not admit.
+func (h *Host) foundPathHolds(ctx context.Context, key string, file attachmentFile) bool {
+	held := h.readTables(ctx)
+	guests := held.of(file.Kind.table())
+
+	return guests.unread == nil && !held.ingressOpen(key, file.Interface, file.Kind) && guests.rules["deny_"+key] > 0
+}
+
 // openBridge says a record is a whole open bridge guest's: open, naming nothing only a list has, of
 // a bridge's kind, on an interface a rule can name. Only that hands a closed guest's rules back: a
 // record whose listed field is missing reads as open, and its list says otherwise.
@@ -3564,29 +3656,26 @@ func openBridge(file attachmentFile) bool {
 		file.Kind == BridgePort && ifaceRe.MatchString(file.Interface)
 }
 
-// recordedPathGone says whether a CI job's own rules on its recorded interface had gone: its element
-// there no longer jumps to its job chain, or that chain or its deny chain holds nothing. Its drop, which
-// only this node writes, is a close, never rules gone. A listing that cannot be read says they had not:
-// what it decides is a job's end, which a guess must not owe.
+// recordedPathGone says whether a CI job's own rules on its recorded interface had gone: what it sends
+// there falls through to the base chain's accept (ingressOpen: its table not there or flagged, its
+// prerouting hook gone, off its hook or emptied, its element not jumping to its job chain, or that
+// chain empty), or its deny chain holds nothing. Its drop, which only this node writes, is a close,
+// never rules gone. A bridge table that cannot be read says they had not: what it decides is a job's
+// end, which a guess must not owe.
 func (h *Host) recordedPathGone(ctx context.Context, key, iface string) bool {
-	held, err := h.readRules(ctx)
-	if err != nil {
+	held := h.readTables(ctx)
+
+	if err := held.bridge.unread; err != nil {
 		h.log.Warn("could not tell whether a guest's own rules had gone", "guest", key, "error", err)
 
 		return false
-	}
-
-	bridge := held.bridge
-	if bridge.maps["guests"][fmt.Sprintf("%q", iface)] != "job_"+key {
-		return true
 	}
 
 	if held.closedShape(key, BridgePort) {
 		return !held.ingressClosed(key, iface, BridgePort)
 	}
 
-	return bridge.rules["job_"+key] == 0 || bridge.rules["deny_"+key] == 0 ||
-		!bridge.hookedAs("prerouting", "filter", "prerouting")
+	return held.ingressOpen(key, iface, BridgePort) || held.bridge.rules["deny_"+key] == 0
 }
 
 // ingressOf says whether iface's element in kind's table jumps to key's job chain. A listing that
@@ -3613,10 +3702,8 @@ func (h *Host) ingressOf(ctx context.Context, key, iface string, kind Kind) bool
 // closedScript writes, whatever else of its dispatch stands: only this node closes a guest that way,
 // and verify proves or repairs the rest. A listing that cannot be read says nothing.
 func (h *Host) closedHere(ctx context.Context, a *attached) bool {
-	held, err := h.readRules(ctx)
-	if err != nil {
-		return false
-	}
+	// A TABLE THAT CANNOT BE READ HOLDS NO CHAIN closedShape matches, so it says nothing.
+	held := h.readTables(ctx)
 
 	kinds := make([]Kind, 0, len(a.dispatches)+1)
 	kinds = append(kinds, a.Kind)
