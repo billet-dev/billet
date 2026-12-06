@@ -340,6 +340,17 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	mux := http.NewServeMux()
+	a.routes(grant, mux.HandleFunc)
+	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
+		WriteError(w, http.StatusNotFound, CodeNotFound, apiwire.NoSuchRoute)
+	})
+
+	mux.ServeHTTP(w, r)
+}
+
+// routes mounts every route the API serves, for grant, through handle: the one list of them,
+// which a test holds the API's document to.
+func (a *API) routes(grant *webauth.Grant, handle func(string, func(http.ResponseWriter, *http.Request))) {
 	// A PERSON'S ROUTES REFUSE AN APPLICATION, which is nobody: it reads what it may
 	// do at GET /api/v1/application.
 	person := func(next func(http.ResponseWriter, *http.Request)) func(http.ResponseWriter, *http.Request) {
@@ -352,7 +363,7 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			next(w, r)
 		}
 	}
-	mux.HandleFunc("GET /api/v1/session", person(func(w http.ResponseWriter, _ *http.Request) {
+	handle("GET /api/v1/session", person(func(w http.ResponseWriter, _ *http.Request) {
 		a.session(w, grant)
 	}))
 	jobs := func(next func(http.ResponseWriter, *http.Request)) func(http.ResponseWriter, *http.Request) {
@@ -365,8 +376,8 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			next(w, r)
 		})
 	}
-	mux.HandleFunc("GET /api/v1/jobs", jobs(func(w http.ResponseWriter, r *http.Request) { a.listJobs(w, r, grant) }))
-	mux.HandleFunc("GET /api/v1/jobs/{lease}", jobs(func(w http.ResponseWriter, r *http.Request) {
+	handle("GET /api/v1/jobs", jobs(func(w http.ResponseWriter, r *http.Request) { a.listJobs(w, r, grant) }))
+	handle("GET /api/v1/jobs/{lease}", jobs(func(w http.ResponseWriter, r *http.Request) {
 		a.job(w, r, grant, r.PathValue("lease"))
 	}))
 
@@ -374,52 +385,47 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return func(w http.ResponseWriter, r *http.Request) { h(w, r, grant) }
 	}
 	ops := a.workspaces
-	mux.HandleFunc("GET /api/v1/workspaces", person(on(a.listWorkspaces)))
-	mux.HandleFunc("POST /api/v1/workspaces", person(on(a.createWorkspace)))
-	mux.HandleFunc("GET /api/v1/workspaces/{id}", person(on(a.getWorkspace)))
-	mux.HandleFunc("DELETE /api/v1/workspaces/{id}", person(on(a.removeWorkspace)))
-	mux.HandleFunc("POST /api/v1/workspaces/{id}/fork", person(on(a.forkWorkspace)))
-	mux.HandleFunc("POST /api/v1/workspaces/{id}/suspend", person(on(a.requestWorkspace(ops.Suspend))))
-	mux.HandleFunc("POST /api/v1/workspaces/{id}/resume", person(on(a.requestWorkspace(ops.Resume))))
-	mux.HandleFunc("POST /api/v1/workspaces/{id}/agent/start", person(on(a.startAgent)))
-	mux.HandleFunc("PUT /api/v1/workspaces/{id}/shares", person(on(a.shareWorkspace)))
-	mux.HandleFunc("DELETE /api/v1/workspaces/{id}/shares", person(on(a.unshareWorkspace)))
-	mux.HandleFunc("GET /api/v1/schedules", person(on(a.listSchedules)))
-	mux.HandleFunc("POST /api/v1/schedules", person(on(a.createSchedule)))
-	mux.HandleFunc("GET /api/v1/schedules/{id}", person(on(a.getSchedule)))
-	mux.HandleFunc("PATCH /api/v1/schedules/{id}", person(on(a.editSchedule)))
-	mux.HandleFunc("DELETE /api/v1/schedules/{id}", person(on(a.deleteSchedule)))
-	mux.HandleFunc("POST /api/v1/schedules/{id}/run", person(on(a.runScheduleNow)))
-	mux.HandleFunc("GET /api/v1/schedules/{id}/runs", person(on(a.listScheduleRuns)))
-	mux.HandleFunc("GET /api/v1/schedules/{id}/runs/{run}", person(on(a.getScheduleRun)))
-	mux.HandleFunc("GET /api/v1/secrets", person(on(a.secretRoute(a.listSecrets))))
-	mux.HandleFunc("POST /api/v1/secrets", person(on(a.secretRoute(a.declareSecret))))
-	mux.HandleFunc("GET /api/v1/secrets/{id}", person(on(a.secretRoute(a.getSecret))))
-	mux.HandleFunc("DELETE /api/v1/secrets/{id}", person(on(a.secretRoute(a.removeSecret))))
-	mux.HandleFunc("PUT /api/v1/secrets/{id}/value", person(on(a.secretRoute(a.setSecretValue))))
-	mux.HandleFunc("PUT /api/v1/secrets/{id}/repositories", person(on(a.secretRoute(a.setSecretRepositories))))
-	mux.HandleFunc("GET /api/v1/application", on(a.application))
-	mux.HandleFunc("PUT /api/v1/application/embed-origins", on(a.setEmbedOrigins))
-	mux.HandleFunc("POST /api/v1/browser/sessions", on(a.browserRoute(a.startBrowserSession)))
-	mux.HandleFunc("GET /api/v1/browser/sessions", on(a.browserRoute(a.listBrowserSessions)))
-	mux.HandleFunc("GET /api/v1/browser/sessions/{id}", on(a.browserRoute(a.getBrowserSession)))
-	mux.HandleFunc("POST /api/v1/browser/sessions/{id}/release", on(a.browserRoute(a.releaseBrowserSession)))
-	mux.HandleFunc("POST /api/v1/browser/sessions/{id}/live-view", on(a.liveViewRoute(a.mintLiveView)))
-	mux.HandleFunc("DELETE /api/v1/browser/live-views/{id}", on(a.liveViewRoute(a.revokeLiveView)))
-	mux.HandleFunc("POST /api/v1/browser/contexts", on(a.contextRoute(a.createBrowserContext)))
-	mux.HandleFunc("PUT /api/v1/browser/contexts/{id}/keep-alive", on(a.keepAliveRoute(a.setKeepAlive)))
-	mux.HandleFunc("GET /api/v1/browser/contexts/{id}/keep-alive", on(a.keepAliveRoute(a.getKeepAlive)))
-	mux.HandleFunc("DELETE /api/v1/browser/contexts/{id}/keep-alive", on(a.keepAliveRoute(a.clearKeepAlive)))
-	mux.HandleFunc("GET /api/v1/browser/contexts", on(a.contextRoute(a.findBrowserContext)))
-	mux.HandleFunc("GET /api/v1/browser/contexts/{id}", on(a.contextRoute(a.getBrowserContext)))
-	mux.HandleFunc("DELETE /api/v1/browser/contexts/{id}", on(a.contextRoute(a.deleteBrowserContext)))
-	mux.HandleFunc("GET /api/v1/events", on(a.listEvents))
-	mux.HandleFunc("GET /api/v1/audit", on(a.listAudit))
-	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
-		WriteError(w, http.StatusNotFound, CodeNotFound, apiwire.NoSuchRoute)
-	})
-
-	mux.ServeHTTP(w, r)
+	handle("GET /api/v1/workspaces", person(on(a.listWorkspaces)))
+	handle("POST /api/v1/workspaces", person(on(a.createWorkspace)))
+	handle("GET /api/v1/workspaces/{id}", person(on(a.getWorkspace)))
+	handle("DELETE /api/v1/workspaces/{id}", person(on(a.removeWorkspace)))
+	handle("POST /api/v1/workspaces/{id}/fork", person(on(a.forkWorkspace)))
+	handle("POST /api/v1/workspaces/{id}/suspend", person(on(a.requestWorkspace(ops.Suspend))))
+	handle("POST /api/v1/workspaces/{id}/resume", person(on(a.requestWorkspace(ops.Resume))))
+	handle("POST /api/v1/workspaces/{id}/agent/start", person(on(a.startAgent)))
+	handle("PUT /api/v1/workspaces/{id}/shares", person(on(a.shareWorkspace)))
+	handle("DELETE /api/v1/workspaces/{id}/shares", person(on(a.unshareWorkspace)))
+	handle("GET /api/v1/schedules", person(on(a.listSchedules)))
+	handle("POST /api/v1/schedules", person(on(a.createSchedule)))
+	handle("GET /api/v1/schedules/{id}", person(on(a.getSchedule)))
+	handle("PATCH /api/v1/schedules/{id}", person(on(a.editSchedule)))
+	handle("DELETE /api/v1/schedules/{id}", person(on(a.deleteSchedule)))
+	handle("POST /api/v1/schedules/{id}/run", person(on(a.runScheduleNow)))
+	handle("GET /api/v1/schedules/{id}/runs", person(on(a.listScheduleRuns)))
+	handle("GET /api/v1/schedules/{id}/runs/{run}", person(on(a.getScheduleRun)))
+	handle("GET /api/v1/secrets", person(on(a.secretRoute(a.listSecrets))))
+	handle("POST /api/v1/secrets", person(on(a.secretRoute(a.declareSecret))))
+	handle("GET /api/v1/secrets/{id}", person(on(a.secretRoute(a.getSecret))))
+	handle("DELETE /api/v1/secrets/{id}", person(on(a.secretRoute(a.removeSecret))))
+	handle("PUT /api/v1/secrets/{id}/value", person(on(a.secretRoute(a.setSecretValue))))
+	handle("PUT /api/v1/secrets/{id}/repositories", person(on(a.secretRoute(a.setSecretRepositories))))
+	handle("GET /api/v1/application", on(a.application))
+	handle("PUT /api/v1/application/embed-origins", on(a.setEmbedOrigins))
+	handle("POST /api/v1/browser/sessions", on(a.browserRoute(a.startBrowserSession)))
+	handle("GET /api/v1/browser/sessions", on(a.browserRoute(a.listBrowserSessions)))
+	handle("GET /api/v1/browser/sessions/{id}", on(a.browserRoute(a.getBrowserSession)))
+	handle("POST /api/v1/browser/sessions/{id}/release", on(a.browserRoute(a.releaseBrowserSession)))
+	handle("POST /api/v1/browser/sessions/{id}/live-view", on(a.liveViewRoute(a.mintLiveView)))
+	handle("DELETE /api/v1/browser/live-views/{id}", on(a.liveViewRoute(a.revokeLiveView)))
+	handle("POST /api/v1/browser/contexts", on(a.contextRoute(a.createBrowserContext)))
+	handle("PUT /api/v1/browser/contexts/{id}/keep-alive", on(a.keepAliveRoute(a.setKeepAlive)))
+	handle("GET /api/v1/browser/contexts/{id}/keep-alive", on(a.keepAliveRoute(a.getKeepAlive)))
+	handle("DELETE /api/v1/browser/contexts/{id}/keep-alive", on(a.keepAliveRoute(a.clearKeepAlive)))
+	handle("GET /api/v1/browser/contexts", on(a.contextRoute(a.findBrowserContext)))
+	handle("GET /api/v1/browser/contexts/{id}", on(a.contextRoute(a.getBrowserContext)))
+	handle("DELETE /api/v1/browser/contexts/{id}", on(a.contextRoute(a.deleteBrowserContext)))
+	handle("GET /api/v1/events", on(a.listEvents))
+	handle("GET /api/v1/audit", on(a.listAudit))
 }
 
 // SessionResponse is who a request is for and what they may see.
