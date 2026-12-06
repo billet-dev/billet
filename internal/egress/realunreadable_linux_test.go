@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"golang.org/x/net/dns/dnsmessage"
 )
 
 // A RUNNING GUEST WHOSE RULES A FLUSH TOOK AND WHOSE RECORD CANNOT BE READ IS CLOSED ON THE INTERFACE ITS
@@ -37,6 +39,8 @@ func TestRealEgressClosesAGuestItsInventoryNamesWithNoRulesAndNoRecord(t *testin
 				t.Fatal(err)
 			}
 
+			// ITS LIST IN FORCE: the name it allows answers and opens its address, and nothing else is reached.
+			n.mustResolve("udp4", "allowed.test.", dnsmessage.RCodeSuccess)
 			n.mustConnect(realAllowed, 443)
 			n.mustBeRefused(realHardcode, 443)
 
