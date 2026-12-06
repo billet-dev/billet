@@ -120,6 +120,39 @@ func TestTheProbesLoopTellsARecordThatBecameReadable(t *testing.T) {
 	})
 }
 
+// A RECORD THAT BECAME UNREADABLE IS ONE THAT CANNOT BE READ (#1512): read once, then damaged or replaced
+// by a newer billet's, it is never written over, and the node cannot vouch until it reads or is moved
+// aside, while everything it holds stays refused.
+func TestARecordThatBecameUnreadableIsUnread(t *testing.T) {
+	t.Parallel()
+
+	p := newProbeServer(t, says("203.0.113.7"))
+	path := filepath.Join(t.TempDir(), "own.json")
+	o := ownAt(t, path, p, slog.New(slog.DiscardHandler))
+
+	if !o.Learn(t.Context()) || o.Answer() != OwnAddressYes {
+		t.Fatalf("the probe's first answer left the node saying %v", o.Answer())
+	}
+
+	if err := os.WriteFile(path, []byte("not a record"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	o.Learn(t.Context())
+
+	if got := o.Answer(); got != OwnAddressUnreadable {
+		t.Fatalf("a record that became unreadable left the node saying %v, want unreadable", got)
+	}
+
+	if !slices.Contains(o.Held(), netip.MustParseAddr("203.0.113.7")) {
+		t.Fatal("what the node learned is no longer held")
+	}
+
+	if raw, err := os.ReadFile(path); err != nil || string(raw) != "not a record" {
+		t.Fatalf("a record that could not be read was written over: %q, %v", raw, err)
+	}
+}
+
 // A REFRESH ON A CANCELLED CONTEXT WRITES NOTHING (#1509): its tables would read as unreadable, and a
 // workspace whose rules lack an address just learned would be closed for a stop, not for its rules.
 func TestARefreshOnACancelledContextWritesNothing(t *testing.T) {

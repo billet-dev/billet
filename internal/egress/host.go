@@ -1457,9 +1457,13 @@ func (h *Host) verify(ctx context.Context) {
 		// RULES ARE JUDGED AGAINST WHAT THEY WERE WRITTEN FROM, once this process wrote them: what they
 		// would be written from now can hold another rule (the first own address learned, #1509), which
 		// is no rule gone; and against what they would be, while nothing is known written.
-		judged := a.binding(local)
-		if a.applied != "" {
-			judged = a.installed
+		// Asked only of a guest served, after a lost one's case, since a lost guest may hold no policy.
+		judged := func() binding {
+			if a.applied != "" {
+				return a.installed
+			}
+
+			return a.binding(local)
 		}
 
 		switch {
@@ -1512,13 +1516,13 @@ func (h *Host) verify(ctx context.Context) {
 				h.closeLive(ctx, a, netsErr, held.ownGone(a))
 			}
 		case a.listed && a.Kind == Routed && a.applied != "" && a.binding(local).derived() != a.applied &&
-			held.enforcement(judged) == proofHeld:
+			held.enforcement(judged()) == proofHeld:
 			// THE HOST'S NETWORKS OR ITS OWN ADDRESSES CHANGED, the rules written before still in force:
 			// written again, which is no rule gone.
 			h.rewrite(ctx, a, local)
-		case held.enforcement(judged) == proofGone:
+		case held.enforcement(judged()) == proofGone:
 			h.reinstall(ctx, a, local, held.ownGone(a))
-		case held.enforcement(judged) == proofUnknown:
+		case held.enforcement(judged()) == proofUnknown:
 			// WHAT ITS TABLES COULD NOT SAY IS NOT WRITTEN OVER, nor its networks rewritten from it.
 			h.unproved(ctx, a, err)
 		case a.listed && a.Kind == Routed && a.binding(local).derived() != a.applied:
