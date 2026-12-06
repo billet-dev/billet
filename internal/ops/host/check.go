@@ -1259,8 +1259,8 @@ func reportSealingKeys(ctx context.Context, env cli.Env, cfg *config.Config, a *
 	}
 
 	// EACH KEY FILE THIS HOST HOLDS, BY ITS FINGERPRINT (never the key), and whether values
-	// wait on it: what an operator compares between two controllers before retiring one,
-	// since a retirement does not yet check that the survivor holds them (#1531). A file is
+	// wait on it: what an operator compares between two controllers, and what a retirement's
+	// request now holds the survivor's own report to (#1531). A file is
 	// listed only once it was read and proved the key the ledger fingerprinted, and one owned
 	// by another account says the control plane may not read it.
 	for i := range report.Keys {

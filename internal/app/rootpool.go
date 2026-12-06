@@ -116,8 +116,9 @@ func refuseAbandonedPool(dir string) error {
 	return fmt.Errorf("billet: node.firecracker.root_pool is not configured, and this node's root pool registry "+
 		"(%s) still records %d root disk(s) and %d origin(s), which only the pool's purge and reclaim remove; name "+
 		"the pool in node.firecracker.root_pool again, drain the node, and take the pool away once `billet node "+
-		"thin-pool recorded --state-dir %s` records none (a failed drive keeps them until it is replaced, as the root "+
-		"pool's documentation says)", dir, volumes, origins, dir)
+		"thin-pool recorded --state-dir %s` records none (a failed drive keeps them until it is replaced, or until "+
+		"`billet node thin-pool abandon` ends a pool whose drive is gone for good, as the root pool's documentation "+
+		"says)", dir, volumes, origins, dir)
 }
 
 // openRootPool proves the pool's drive is its alone, activates the pool (never

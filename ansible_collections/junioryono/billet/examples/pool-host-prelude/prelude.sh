@@ -9,8 +9,12 @@
 # node's config and start to `billet join`, which the pool runs after it. A unit it
 # starts imports the guest image once the node has registered.
 #
+# The control plane exports BILLET_POOL_RELEASE, the release it runs, and on a release
+# BILLET_POOL_URL and BILLET_POOL_SHA256, this host's archive of it (#1558).
+#
 # Rendered per deployment, as exports above this file's body:
-#   BILLET_URL, BILLET_SHA256          billet's linux binary and its sha256 (or, for a
+#   BILLET_URL, BILLET_SHA256          billet's linux binary and its sha256, for a plane
+#                                      built from a commit (or, for a
 #                                      private bucket, ARTIFACT_BUCKET, ARTIFACT_REGION
 #   COLLECTION_URL, COLLECTION_SHA256  and BILLET_KEY / COLLECTION_KEY, read with the
 #                                      instance profile's own credentials)
@@ -157,13 +161,21 @@ header = "x-amz-security-token: $st"
 EOF
 } >>"$work/fetch.log" 2>&1
 
-# A release's archive (its sha256 is in the release's checksums.txt) or a bare binary, of
-# this host's architecture: an arm64 host given no binary of its own fetches the one
-# named for both, which then stops the boot at its first run unless it is arm64's.
-if [ $a = arm64 ] && [ -n "${BILLET_SHA256_ARM64:-}" ]; then
-	BILLET_KEY=${BILLET_KEY_ARM64:-} BILLET_URL=${BILLET_URL_ARM64:-} BILLET_SHA256=$BILLET_SHA256_ARM64
+# THE CONTROL PLANE'S OWN RELEASE (#1558). A plane running a release exports this host's
+# archive and its sha256 from the release manifest it verified, and they replace the
+# binary rendered above. Otherwise a release's archive (its sha256 is in the release's
+# checksums.txt) or a bare binary, of this host's architecture: an arm64 host given no
+# binary of its own fetches the one named for both, which then stops the boot at its
+# first run unless it is arm64's.
+if [ -n "${BILLET_POOL_SHA256:-}" ]; then
+	"${download[@]}" -o billet.download "$BILLET_POOL_URL" >>"$work/fetch.log" 2>&1
+	BILLET_SHA256=$BILLET_POOL_SHA256
+else
+	if [ $a = arm64 ] && [ -n "${BILLET_SHA256_ARM64:-}" ]; then
+		BILLET_KEY=${BILLET_KEY_ARM64:-} BILLET_URL=${BILLET_URL_ARM64:-} BILLET_SHA256=$BILLET_SHA256_ARM64
+	fi
+	fetch "${BILLET_KEY:-${BILLET_URL:-}}" billet.download
 fi
-fetch "${BILLET_KEY:-${BILLET_URL:-}}" billet.download
 echo "$BILLET_SHA256  billet.download" | sha256sum -c - >/dev/null 2>&1
 if tar -tzf billet.download billet >/dev/null 2>&1; then
 	tar -xzf billet.download billet
@@ -171,6 +183,19 @@ else
 	mv billet.download billet
 fi
 install -m 0755 -o root -g root billet /usr/bin/billet
+# AND HELD TO IT: a host whose billet, the one installed above, is not the release its plane
+# runs stops here, before anything is prepared for a join that would refuse it; a billet
+# that cannot say its release (one from before --release) is not it. A plane from before
+# #1558 exports no release: a billet that can say its own would refuse that join, so it
+# stops here too, and one that cannot joins as it did.
+v=$(timeout 30 /usr/bin/billet version --release 2>/dev/null) || v=""
+if [ -n "${BILLET_POOL_RELEASE:-}" ] && [ "$v" != "$BILLET_POOL_RELEASE" ]; then
+	echo "prelude: this host's billet is ${v:-a billet that cannot say its release} and its control plane runs $BILLET_POOL_RELEASE" >&2
+	exit 1
+elif [ -z "${BILLET_POOL_RELEASE:-}" ] && [ -n "$v" ]; then
+	echo "prelude: this host's billet is $v and its control plane names no release, so its join would refuse; run this release's control plane, or render the prelude with a billet as old as it" >&2
+	exit 1
+fi
 
 fetch "${COLLECTION_KEY:-${COLLECTION_URL:-}}" collection.tar.gz
 echo "$COLLECTION_SHA256  collection.tar.gz" | sha256sum -c - >/dev/null 2>&1

@@ -177,6 +177,9 @@
         - SystemCallFilter
         - CapabilityBoundingSet
         - ReadOnlyPaths
+        # The controller's claim record (#1530).
+        - RuntimeDirectory
+        - RuntimeDirectoryMode
         # Where it is wanted.
         - WantedBy
 
@@ -258,11 +261,20 @@
       loop_control:
         label: "{{ item.name }}"
 
-    - name: No server render declares a runtime directory
+    # THE SERVER'S RUNTIME DIRECTORY IS ITS CLAIM RECORD'S ALONE (#1530), on every
+    # variant, in [Service], and never the node's: a server declaring billet/registration
+    # would re-own and remove the node's record at its own start and stop.
+    - name: Every server render declares only its claim record's directory, in [Service]
       ansible.builtin.assert:
         that:
-          - item.text is not search('(?m)^RuntimeDirectory')
-        fail_msg: "{{ item.name }} declares a RuntimeDirectory; the node's registration directory is the node's alone."
+          - item.text | regex_findall('(?m)^RuntimeDirectory=(.*)$') | map('trim') | list == ['billet/server']
+          - (item.text.split('[Service]') | last).split('[Install]') | first
+            is search('(?m)^RuntimeDirectory=billet/server$')
+          - (item.text | regex_findall('(?m)^RuntimeDirectoryPreserve=(.*)$') | map('trim') | list) in [[], ['no']]
+        fail_msg: >-
+          {{ item.name }} declares RuntimeDirectory as
+          {{ item.text | regex_findall('(?m)^RuntimeDirectory=(.*)$') | map('trim') | list }}; want exactly one
+          billet/server in [Service], never the node's billet/registration, and no preservation.
       loop:
         - { name: packaged server, text: "{{ packaged_server }}" }
         - { name: role server steady, text: "{{ role_server_steady }}" }

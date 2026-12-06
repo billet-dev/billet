@@ -22,6 +22,7 @@ import (
 	"github.com/junioryono/billet/internal/app"
 	"github.com/junioryono/billet/internal/cli"
 	"github.com/junioryono/billet/internal/config"
+	"github.com/junioryono/billet/internal/deployarchive"
 	"github.com/junioryono/billet/internal/hostupgrade"
 	"github.com/junioryono/billet/internal/initconfig"
 	"github.com/junioryono/billet/internal/lifeops"
@@ -2335,7 +2336,48 @@ func (h *ledgerHost) RestoreLedger(_ context.Context, from string) error {
 		return fmt.Errorf("read who owns %s: %w", h.cfg.Server.IdentityDir, err)
 	}
 
-	return copyFileOwnedBy(from, filepath.Join(h.cfg.Server.IdentityDir, "billet.db"), dir)
+	ledger := state.LedgerPath(h.cfg.Server.IdentityDir)
+
+	// THE CANDIDATE'S WRITE-AHEAD LOG GOES FIRST, proved gone and its directory flushed
+	// before the snapshot is published (#1557). A candidate killed with the ledger open
+	// leaves billet.db-wal, and SQLite replays a log onto whatever file has its name:
+	// measured with v0.58.0 and a candidate at schema 127 (2026-12-05), the snapshot
+	// restored beside it read "database disk image is malformed", and the old release's
+	// first open wrote the candidate's pages into the restored file. Gone first, so a crash
+	// between leaves the candidate's file without its log, which the next attempt replaces,
+	// and never the snapshot beside it.
+	if err := removeLedgerSidecars(ledger); err != nil {
+		return err
+	}
+
+	return restoreLedgerCopy(from, ledger, dir)
+}
+
+// restoreLedgerCopy publishes the snapshot over the ledger, a variable so a test can
+// stop the publish and see what came before it.
+var restoreLedgerCopy = copyFileOwnedBy
+
+// removeLedgerSidecars removes the write-ahead log and shared-memory index beside a
+// ledger, by name and following nothing, proves each absent, and flushes the
+// directory, every time: an earlier attempt may have removed them and died before its
+// flush. A name still there, or one that cannot be read, stops the restore.
+func removeLedgerSidecars(ledger string) error {
+	for _, sidecar := range deployarchive.LedgerSidecarPaths(ledger) {
+		if err := os.Remove(sidecar); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("remove %s before restoring the ledger beside it: %w", sidecar, err)
+		}
+
+		switch _, err := os.Lstat(sidecar); {
+		case err == nil:
+			return fmt.Errorf("%s is still beside the ledger after its removal, so the snapshot is not restored "+
+				"beside it", sidecar)
+		case !errors.Is(err, os.ErrNotExist):
+			return fmt.Errorf("whether %s is gone could not be read, so the snapshot is not restored beside it: %w",
+				sidecar, err)
+		}
+	}
+
+	return syncUpgradeDir(filepath.Dir(ledger))
 }
 
 // chownFd is (*os.File).Chown, a variable so a test can see what would be given
