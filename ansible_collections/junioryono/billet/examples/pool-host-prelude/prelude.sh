@@ -183,14 +183,19 @@ else
 	mv billet.download billet
 fi
 install -m 0755 -o root -g root billet /usr/bin/billet
-# AND HELD TO IT: a host whose billet is not the release its plane runs stops here, before
-# anything is prepared for a join that would refuse it. An older billet without --release
-# says nothing, which is a refusal too.
-v=$(billet version --release 2>/dev/null) || v=unknown
-[ "$v" = "${BILLET_POOL_RELEASE:-}" ] || {
-	echo "prelude: this host's billet is $v and its control plane runs ${BILLET_POOL_RELEASE:-a release it did not say}" >&2
-	exit 1
-}
+# AND HELD TO IT: a host whose billet, the one installed above, is not the release its plane
+# runs stops here, before anything is prepared for a join that would refuse it; a billet
+# that cannot say its release (one from before --release) is not it. A plane from before
+# #1558 exports no release, and the join decides.
+if [ -n "${BILLET_POOL_RELEASE:-}" ]; then
+	if ! v=$(/usr/bin/billet version --release 2>/dev/null) || [ -z "$v" ]; then
+		v="a billet that cannot say its release"
+	fi
+	[ "$v" = "$BILLET_POOL_RELEASE" ] || {
+		echo "prelude: this host's billet is $v and its control plane runs $BILLET_POOL_RELEASE" >&2
+		exit 1
+	}
+fi
 
 fetch "${COLLECTION_KEY:-${COLLECTION_URL:-}}" collection.tar.gz
 echo "$COLLECTION_SHA256  collection.tar.gz" | sha256sum -c - >/dev/null 2>&1

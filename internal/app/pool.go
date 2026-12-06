@@ -25,6 +25,7 @@ import (
 	"github.com/junioryono/billet/internal/hostsource"
 	"github.com/junioryono/billet/internal/hostsource/awsmetal"
 	"github.com/junioryono/billet/internal/hostsource/phoenixnap"
+	"github.com/junioryono/billet/internal/joinconsole"
 	"github.com/junioryono/billet/internal/nodeplane"
 	"github.com/junioryono/billet/internal/pool"
 	"github.com/junioryono/billet/internal/provider/ec2"
@@ -64,7 +65,7 @@ const maxBootPayload = 16384
 // boot payload ends in the `billet join` this deployment's authority answers, each host
 // held to this binary's own release (#1558).
 func NewPool(cfg *config.Config, ledger *alloc.Allocator, deployment string, log *slog.Logger) (*pool.Pool, time.Duration, error) {
-	return newPool(cfg, ledger, deployment, log, version.Version())
+	return newPool(cfg, ledger, deployment, log, version.Build())
 }
 
 // newPool is NewPool for a plane that runs release.
@@ -100,6 +101,13 @@ func newPool(cfg *config.Config, ledger *alloc.Allocator, deployment string, log
 	}
 	terms := poolTerms(cfg)
 	terms.Sources, terms.Boot = sources, poolBootFor(cfg, string(prelude), plane)
+	// ASKED BEFORE AN ORDER IS COMMITTED, so a release this plane cannot verify orders
+	// nothing rather than recording a source's refusal.
+	terms.Ready = func(ctx context.Context, arch config.Arch) error {
+		_, _, err := plane.forArch(ctx, arch)
+
+		return err
+	}
 	p, err := pool.New(ledger, terms, pool.WithLogger(log))
 	if err != nil {
 		return nil, 0, err
@@ -294,8 +302,13 @@ type PoolHostRelease struct {
 	URL, SHA256 string
 }
 
-// manifestFetchTimeout bounds the fetch and verification of the plane's own manifest.
-const manifestFetchTimeout = 2 * time.Minute
+// manifestFetchTimeout bounds the fetch and verification of the plane's own manifest: two
+// small documents, and the pool's step waits for them.
+const manifestFetchTimeout = 30 * time.Second
+
+// manifestRetryAfter is how long a failed fetch is answered from memory before the
+// manifest is asked for again, so a source that stopped answering holds no step long.
+const manifestRetryAfter = time.Minute
 
 // planeRelease is the release this plane holds its pool hosts to and, for a release, its
 // manifest, fetched and verified once and kept for the process.
@@ -304,12 +317,20 @@ type planeRelease struct {
 	// release is a release tag, whose manifest names each host's archive; otherwise a
 	// build of one commit, whose hosts run the operator's binary held to its version.
 	release bool
-	fetch   func(ctx context.Context, tag string) (*releasesource.Manifest, string, error)
-	log     *slog.Logger
+	// cfg's release block names the signer the manifest is held to, as a rollout's is.
+	cfg    *config.Config
+	client *releasesource.Client
+	log    *slog.Logger
+	now    func() time.Time
+	// fetched stands in for fetch in a test that is not about the signature; nil in a
+	// deployment.
+	fetched func(context.Context) (*releasesource.Manifest, string, error)
 
 	mu       sync.Mutex
 	manifest *releasesource.Manifest
 	digest   string
+	failed   error
+	failedAt time.Time
 }
 
 // newPlaneRelease is what a plane at release holds its hosts to, refused when release
@@ -318,29 +339,57 @@ type planeRelease struct {
 func newPlaneRelease(cfg *config.Config, release string, log *slog.Logger) (*planeRelease, error) {
 	if !version.Identifies(release) {
 		return nil, fmt.Errorf("app: server.pool is configured, and this control plane's billet says it is %q, "+
-			"which names no one build, so no pool host could be held to it; run a billet release, or a build of "+
-			"one commit from a clean checkout", release)
+			"so no pool host could be held to its build; run a billet release, or a build of one commit from a "+
+			"clean checkout", release)
 	}
 
 	return &planeRelease{
-		version: release,
-		release: version.IsRelease(release),
-		log:     log,
-		fetch: func(ctx context.Context, tag string) (*releasesource.Manifest, string, error) {
-			// THE SIGNER A ROLLOUT TRUSTS, a deployment's own mirror's included.
-			policy, err := ReleasePolicyFor(cfg, false)
-			if err != nil {
-				return nil, "", err
-			}
-
-			return (&releasesource.Client{}).Manifest(ctx, tag, "", policy)
-		},
+		version: release, release: version.IsRelease(release), cfg: cfg, client: &releasesource.Client{},
+		log: log, now: time.Now,
 	}, nil
+}
+
+// fetch is the plane's own release's manifest, verified under the signer a rollout
+// trusts, a deployment's own mirror's included.
+func (r *planeRelease) fetch(ctx context.Context) (*releasesource.Manifest, string, error) {
+	policy, err := ReleasePolicyFor(r.cfg, false)
+	if err != nil {
+		return nil, "", err
+	}
+
+	return r.client.Manifest(ctx, r.version, "", policy)
+}
+
+// resolve fetches and verifies the manifest, and keeps it only when it is this release's.
+func (r *planeRelease) resolve(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, manifestFetchTimeout)
+	defer cancel()
+
+	fetch := r.fetch
+	if r.fetched != nil {
+		fetch = r.fetched
+	}
+	m, digest, err := fetch(ctx)
+	if err != nil {
+		return fmt.Errorf("app: verify this control plane's own release %s for a pool host: %w", r.version, err)
+	}
+	if m == nil || m.Version != r.version {
+		got := "no release"
+		if m != nil {
+			got = m.Version
+		}
+
+		return fmt.Errorf("app: the manifest fetched for this control plane's release %s is %s's", r.version, got)
+	}
+	r.manifest, r.digest = m, digest
+
+	return nil
 }
 
 // forArch is what a host of arch is held to, and the digest of the manifest that named
 // its archive. A manifest that cannot be fetched or verified is an error, never the
-// operator's binary in its place, and is asked for again by the next order.
+// operator's binary in its place, answered from memory for manifestRetryAfter and then
+// asked for again.
 func (r *planeRelease) forArch(ctx context.Context, arch config.Arch) (PoolHostRelease, string, error) {
 	if !r.release {
 		return PoolHostRelease{Version: r.version}, "", nil
@@ -355,24 +404,15 @@ func (r *planeRelease) forArch(ctx context.Context, arch config.Arch) (PoolHostR
 	defer r.mu.Unlock()
 
 	if r.manifest == nil {
-		ctx, cancel := context.WithTimeout(ctx, manifestFetchTimeout)
-		defer cancel()
-
-		m, digest, err := r.fetch(ctx, r.version)
-		if err != nil {
-			return PoolHostRelease{}, "", fmt.Errorf("app: verify this control plane's own release %s for a pool "+
-				"host: %w", r.version, err)
+		if r.failed != nil && r.now().Sub(r.failedAt) < manifestRetryAfter {
+			return PoolHostRelease{}, "", r.failed
 		}
-		if m == nil || m.Version != r.version {
-			got := "no release"
-			if m != nil {
-				got = m.Version
-			}
+		if err := r.resolve(ctx); err != nil {
+			r.failed, r.failedAt = err, r.now()
 
-			return PoolHostRelease{}, "", fmt.Errorf("app: the manifest fetched for this control plane's release %s "+
-				"is %s's", r.version, got)
+			return PoolHostRelease{}, "", err
 		}
-		r.manifest, r.digest = m, digest
+		r.failed = nil
 	}
 
 	a, err := r.manifest.Select("linux", goarch, releasesource.KindArchive)
@@ -431,9 +471,11 @@ func caFingerprint(cfg *config.Config) (string, error) {
 // so a `set -x` it carries for its own debugging never traces the join, and tracing is
 // switched off again before the token is ever in a command line.
 //
-// HELD TO THE PLANE'S RELEASE (#1558): the boot exports it, and the archive a release's
-// verified manifest names for the host, before the prelude runs, and the join is told it,
-// refusing any billet but that release.
+// HELD TO THE PLANE'S RELEASE (#1558): the boot exports it as BILLET_POOL_RELEASE, with the
+// archive a release's verified manifest names for the host, before the prelude runs, and
+// the join, which runs in the same shell, refuses any billet but that release. In the
+// environment and never a flag, so a billet from before #1558 that an operator's older
+// prelude installs (necessarily older than this plane) joins as it did.
 func PoolBoot(cfg *config.Config, prelude, fingerprint, order, token string, host PoolHostRelease) ([]byte, error) {
 	boot, err := renderPoolBoot(cfg, prelude, fingerprint, order, token, host)
 	if err != nil {
@@ -458,7 +500,7 @@ func renderPoolBoot(cfg *config.Config, prelude, fingerprint, order, token strin
 	join := []string{
 		"billet", "join", "--server", pc.JoinServer, "--ca-fingerprint", fingerprint,
 		"--token", token, "--node-name", alloc.PoolNodeName(order), "--pool-order", order,
-		"--plane-release", host.Version, "--provider", string(config.ProviderFirecracker),
+		"--provider", string(config.ProviderFirecracker),
 	}
 	if addr := cfg.Server.PoolEnrollAddr(); addr != "" {
 		join = append(join, "--bootstrap-addr", addr)
@@ -493,7 +535,7 @@ func renderPoolBoot(cfg *config.Config, prelude, fingerprint, order, token strin
 
 	var b strings.Builder
 	b.WriteString("#!/bin/bash\n# billet pool order " + order + "\nset -euo pipefail\n\n")
-	b.WriteString("export BILLET_POOL_RELEASE=" + singleQuoted(host.Version) + "\n")
+	b.WriteString("export " + joinconsole.ReleaseEnv + "=" + singleQuoted(host.Version) + "\n")
 	if host.URL != "" {
 		b.WriteString("export BILLET_POOL_URL=" + singleQuoted(host.URL) + " BILLET_POOL_SHA256=" + host.SHA256 + "\n")
 	}
@@ -524,6 +566,8 @@ func (h PoolHostRelease) check() error {
 	case (h.URL == "") != (h.SHA256 == ""):
 		return errors.New("app: a pool host's boot names its release's archive without its sha256, or the sha256 " +
 			"without the archive")
+	case strings.ContainsFunc(h.URL, func(r rune) bool { return r < 0x21 || r == 0x7f || r == '\'' }):
+		return fmt.Errorf("app: a pool host's release archive %q holds a space, a quote or a control character", h.URL)
 	case h.URL != "" && !strings.HasPrefix(h.URL, "https://"):
 		return fmt.Errorf("app: a pool host's release archive %q is not https", h.URL)
 	case h.URL != "" && !sha256Hex.MatchString(h.SHA256):

@@ -6,7 +6,7 @@ It is an example to copy and render, not a script the collection installs. Where
 
 ## What it does
 
-1. **Installs its control plane's own billet** at `/usr/bin/billet` (#1558). A plane running a release exports `BILLET_POOL_URL` and `BILLET_POOL_SHA256`, the archive of the host's architecture that the release's verified manifest names, and the prelude fetches that over plain https and checks it against that sha256, in place of the binary you render in. A plane built from one commit exports neither, and the prelude installs the binary you render in, checked against the sha256 you render with it. Either way the plane exports `BILLET_POOL_RELEASE`, and the prelude stops at once, naming both, unless `billet version --release` prints it (a billet too old to have `--release` stops it too), so a host is never prepared for a join that would refuse it. It never installs the package: the package's postinstall seeds `/etc/billet/billet.yaml` from its template, and the join leaves a config it did not write alone, so the host could not be joined. The role refuses that seed in this mode.
+1. **Installs its control plane's own billet** at `/usr/bin/billet` (#1558). A plane running a release exports `BILLET_POOL_URL` and `BILLET_POOL_SHA256`, the archive of the host's architecture that the release's verified manifest names, and the prelude fetches that over plain https and checks it against that sha256, in place of the binary you render in. A plane built from one commit exports neither, and the prelude installs the binary you render in, checked against the sha256 you render with it. Either way the plane exports `BILLET_POOL_RELEASE`, and the prelude stops at once, naming both, unless `/usr/bin/billet version --release` prints it (a billet too old to have `--release` stops it too), so a host is never prepared for a join that would refuse it. A plane from before #1558 exports none, and the prelude leaves the verdict to the join. It never installs the package: the package's postinstall seeds `/etc/billet/billet.yaml` from its template, and the join leaves a config it did not write alone, so the host could not be joined. The role refuses that seed in this mode.
 2. **Fetches the collection** at the commit you pin, and installs the pinned `ansible-core` and `ansible.posix` in a venv.
 3. **Chooses its disks once and records them** in `/var/lib/billet-pool-prelude/disks.env`:
    - the record names each disk by a `/dev/disk/by-id` name, resolved again on every run, since a kernel name like `/dev/nvme1n1` is only the order the disks were found in at that boot. A disk with no such name is refused rather than recorded by its kernel name, and the record is written only after the whole scan and every name succeeded. It is synced to disk and renamed into place before either disk is changed;
@@ -44,7 +44,8 @@ It may be run again on the same host:
 - the preview config is rendered afresh;
 - the role's converge is its own;
 - a kernel an earlier run installed is kept, and no pull is started;
-- an image unit that is running is left alone, and one that failed or finished is started again. The unit is transient, so a reboot before the node registers ends it, and running the prelude again starts it.
+- an image unit that is running is left alone, and one that failed or finished is started again. The unit is transient, so a reboot before the node registers ends it, and running the prelude again starts it;
+- run by hand, it has only the environment it is given: export `BILLET_POOL_RELEASE`, and from a plane running a release `BILLET_POOL_URL` and `BILLET_POOL_SHA256`, as the host's boot exports them (its user data says what they were), or it installs the binary rendered in and checks nothing, and the join that follows decides.
 
 ## Rendering it
 
@@ -61,7 +62,9 @@ The exports:
 
 ```bash
 # A release's archive (or a bare binary); its sha256 is the archive's line in the
-# release's checksums.txt. v0.36.0 is the first release whose role has this mode's fixes.
+# release's checksums.txt. A control plane running a release exports its own archive,
+# which replaces this; a plane built from a commit installs this, held to its version, so
+# name that build. v0.36.0 is the first release whose role has this mode's fixes.
 export BILLET_URL='https://github.com/billet-dev/billet/releases/download/v0.36.0/billet_0.36.0_linux_amd64.tar.gz'
 export BILLET_SHA256='…'
 export COLLECTION_URL='https://github.com/billet-dev/billet/archive/refs/tags/v0.36.0.tar.gz'

@@ -118,6 +118,11 @@ type Config struct {
 	// Boot renders an ordered host's first boot from its order, the architecture it is
 	// ordered for and its join token; an error sends nothing.
 	Boot func(ctx context.Context, order string, arch config.Arch, token string) ([]byte, error)
+	// Ready says whether a boot for an architecture can be rendered now, asked before an
+	// order there is committed; an error orders nothing on it this step and records
+	// nothing, since it is this plane's could-not-tell and no source's refusal (#1558).
+	// Nil is always ready.
+	Ready func(ctx context.Context, arch config.Arch) error
 	// Tiers are the deployment's tiers; a Firecracker tier short of hosts is
 	// demand for its architecture.
 	Tiers []config.Tier
@@ -297,9 +302,22 @@ func (p *Pool) Step(ctx context.Context) error {
 		// ONE HOST FOR EACH PART BEFORE MORE FOR ANY, so a part a later choice serves is not
 		// left behind a surge that fills the maximum.
 		rounds := [2][]planned{}
+		wanted := false
 		for _, o := range plan {
 			rounds[0] = append(rounds[0], planned{o.choice, min(o.n, 1)})
 			rounds[1] = append(rounds[1], planned{o.choice, o.n - min(o.n, 1)})
+			wanted = wanted || o.n > 0
+		}
+		// A BOOT THIS PLANE CANNOT RENDER ORDERS NOTHING, asked before any order is
+		// committed, so its failure is no order refused and no choice passed over.
+		if wanted && budget > 0 && p.cfg.Ready != nil {
+			if err := p.cfg.Ready(ctx, arch); err != nil {
+				p.log.Warn("a pool host's boot cannot be rendered now; ordering nothing on this architecture this "+
+					"step", "arch", arch, "err", err)
+				errs = append(errs, fmt.Errorf("pool: %s: %w", arch, err))
+
+				continue
+			}
 		}
 	ordering:
 		for _, round := range rounds {

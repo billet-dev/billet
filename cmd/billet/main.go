@@ -337,8 +337,12 @@ func cmdVersion(_ context.Context, env cli.Env, args []string) error {
 		return err
 	}
 
+	if *release && *showNotices {
+		return errors.New("billet version: --release and --notices each print instead of the version; give one")
+	}
+
 	if *release {
-		fmt.Fprintln(env.Stdout, version.Version())
+		fmt.Fprintln(env.Stdout, version.Build())
 
 		return nil
 	}

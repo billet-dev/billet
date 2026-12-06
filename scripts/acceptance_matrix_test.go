@@ -410,6 +410,17 @@ func TestTheMatrixHostRendersAPoolsPrelude(t *testing.T) {
 		"runs-bucket", "us-west-2", "42-1-pool", "240"); code == 0 || !strings.Contains(out, "past what fits") {
 		t.Errorf("a prelude past EC2's user data: exit %d\n%s", code, out)
 	}
+
+	// A PACKING THAT FAILS MEASURES NOTHING, and is refused rather than read as small.
+	if err := os.WriteFile(filepath.Join(dir, "prelude-template.sh"), []byte("#!/bin/bash\necho prepared\n"),
+		0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.command(t, "gzip", "exit 1")
+	if out, code := f.run(t, "acceptance/matrix-host.sh", nil, "prelude", dir, "/pool.yaml", "10.77.0.10:7717",
+		"runs-bucket", "us-west-2", "42-1-pool", "240"); code == 0 || !strings.Contains(out, "could not be packed") {
+		t.Errorf("a prelude gzip could not pack: exit %d\n%s", code, out)
+	}
 }
 
 // THE COLLECTION'S OWN PRELUDE FITS, rendered as the lane renders it with init_args and a

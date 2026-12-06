@@ -155,8 +155,7 @@ func TestAPoolHostsBootRunsThePreludeThenJoins(t *testing.T) {
 	}
 	args, stderr := runBoot(t, boot)
 	want := []string{"join", "--server", "10.77.0.10:7717", "--ca-fingerprint", "SHA256:ab",
-		"--token", joinToken, "--node-name", "pool-p01", "--pool-order", "p01", "--plane-release", "v0.58.0",
-		"--provider", "firecracker",
+		"--token", joinToken, "--node-name", "pool-p01", "--pool-order", "p01", "--provider", "firecracker",
 		"--bootstrap-addr", "10.77.0.10:7718", "--org", "acme"}
 	if strings.Join(args, "|") != strings.Join(want, "|") {
 		t.Fatalf("join ran as %q, want %q", args, want)
@@ -238,7 +237,7 @@ func TestAPoolBootIsRefusedPastTheUserDataLimitAsSent(t *testing.T) {
 func TestAPoolBootCarriesThePreludeByteForByte(t *testing.T) {
 	t.Parallel()
 	copied := filepath.Join(t.TempDir(), "copy")
-	prelude := "cp \"$0\" \"$COPY\"\n# " + preludeEnd + "\n" + preludeEnd + "\n\techo 'a \"quoted\" $HOME'\n" +
+	prelude := "cp \"$0\" \"$COPY\"\nexit 0\n# " + preludeEnd + "\n" + preludeEnd + "\n\techo 'a \"quoted\" $HOME'\n" +
 		incompressible(3000) + "# the end, with no newline"
 	boot, err := PoolBoot(poolBootConfig(), prelude, "fp", "p01", "tok", testPoolRelease)
 	if err != nil {

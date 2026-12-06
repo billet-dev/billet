@@ -5,13 +5,20 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io"
 	"log/slog"
+	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/junioryono/billet/internal/config"
 	"github.com/junioryono/billet/internal/releasesource"
@@ -29,7 +36,7 @@ func testPlane(t *testing.T) *planeRelease {
 	if err != nil {
 		t.Fatalf("a plane at %s: %v", testPoolRelease.Version, err)
 	}
-	plane.fetch = func(context.Context, string) (*releasesource.Manifest, string, error) {
+	plane.fetched = func(context.Context) (*releasesource.Manifest, string, error) {
 		t.Error("a plane built from a commit asked for a release manifest")
 
 		return nil, "", errors.New("no manifest")
@@ -44,8 +51,8 @@ const (
 	testDebSum   = "3333333333333333333333333333333333333333333333333333333333333333"
 )
 
-// releasePlane is a plane at v0.58.0 whose manifest fetch answers what answer says, and
-// counts how often it was asked.
+// releasePlane is a plane at v0.58.0 whose manifest is what answer says, standing in for
+// its fetch and verification, and counts how often it was asked.
 func releasePlane(t *testing.T, answer func(tag string) (*releasesource.Manifest, string, error)) (*planeRelease, *atomic.Int32) {
 	t.Helper()
 	plane, err := newPlaneRelease(poolBootConfig(), "v0.58.0", slog.Default())
@@ -53,10 +60,10 @@ func releasePlane(t *testing.T, answer func(tag string) (*releasesource.Manifest
 		t.Fatalf("a plane at v0.58.0: %v", err)
 	}
 	var asked atomic.Int32
-	plane.fetch = func(_ context.Context, tag string) (*releasesource.Manifest, string, error) {
+	plane.fetched = func(context.Context) (*releasesource.Manifest, string, error) {
 		asked.Add(1)
 
-		return answer(tag)
+		return answer(plane.version)
 	}
 
 	return plane, &asked
@@ -74,10 +81,36 @@ func manifestFor(tag string) *releasesource.Manifest {
 	}}
 }
 
+// joinedWith runs a boot as a host would, with billet a function that records the
+// release its environment exports, and answers it ("unset" for none), the boot's output
+// and its error.
+func joinedWith(t *testing.T, boot []byte) (string, string, error) {
+	t.Helper()
+	dir := t.TempDir()
+	script := filepath.Join(dir, "boot.sh")
+	if err := forkSafeWriteFile(script, []byte(strings.ReplaceAll(string(boot), "/run/", dir+"/")), 0o700); err != nil {
+		t.Fatalf("write the boot: %v", err)
+	}
+	seen := filepath.Join(dir, "release")
+	cmd := exec.CommandContext(t.Context(), "bash", "-c",
+		`billet() { printf '%s' "${BILLET_POOL_RELEASE-unset}" >"$SEEN"; }; export -f billet; bash "$SCRIPT"`)
+	cmd.Env = append(os.Environ(), "SEEN="+seen, "SCRIPT="+script)
+	out, err := cmd.CombinedOutput()
+	raw, rerr := os.ReadFile(seen)
+	if errors.Is(rerr, os.ErrNotExist) {
+		return "", string(out), err
+	}
+	if rerr != nil {
+		t.Fatal(rerr)
+	}
+
+	return string(raw), string(out), err
+}
+
 // A RELEASE PLANE'S HOST INSTALLS THE ARCHIVE ITS VERIFIED MANIFEST NAMES FOR THE HOST'S
 // ARCHITECTURE (#1558): each order's boot exports the plane's release, the archive's
-// address and its sha256 to the prelude, and its join is told the release; the manifest is
-// asked for once a process.
+// address and its sha256 to the prelude and its release to the join; the manifest is
+// asked for once a process, and each order's log line traces both.
 func TestAReleasePlanesHostInstallsTheArchiveItsManifestNames(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -103,30 +136,34 @@ func TestAReleasePlanesHostInstallsTheArchiveItsManifestNames(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", c.arch, err)
 		}
-		args, stderr := runBoot(t, boot)
+		release, out, err := joinedWith(t, boot)
+		if err != nil {
+			t.Fatalf("%s: the boot failed: %v\n%s", c.arch, err, out)
+		}
 		want := "release=v0.58.0 url=https://github.com/billet-dev/billet/releases/download/v0.58.0/" + c.name +
 			" sha=" + c.sum
-		if !strings.Contains(stderr, want) {
-			t.Errorf("%s: the prelude saw %q, want %q", c.arch, stderr, want)
+		if !strings.Contains(out, want) {
+			t.Errorf("%s: the prelude saw %q, want %q", c.arch, out, want)
 		}
-		if i := slices.Index(args, "--plane-release"); i < 0 || i+1 >= len(args) || args[i+1] != "v0.58.0" {
-			t.Errorf("%s: the join ran as %q, without --plane-release v0.58.0", c.arch, args)
+		if release != "v0.58.0" {
+			t.Errorf("%s: the join saw BILLET_POOL_RELEASE %q, want v0.58.0", c.arch, release)
 		}
 	}
 	if n := asked.Load(); n != 1 {
 		t.Errorf("the manifest was asked for %d times for two orders, want once", n)
 	}
-	// EACH ORDER'S BINARY AND PRELUDE ARE TRACEABLE from its log line.
 	for _, want := range []string{"order=p01 arch=x64 release=v0.58.0 manifest_sha256=feedface archive_sha256=" +
-		testAMD64Sum + " prelude_sha256=" + fmt.Sprintf("%x", sha256.Sum256([]byte(prelude))), "arch=arm64", "archive_sha256=" + testARM64Sum} {
+		testAMD64Sum + " prelude_sha256=" + fmt.Sprintf("%x", sha256.Sum256([]byte(prelude))), "arch=arm64",
+		"archive_sha256=" + testARM64Sum} {
 		if !strings.Contains(logged.String(), want) {
 			t.Errorf("the log does not say %q:\n%s", want, logged.String())
 		}
 	}
 }
 
-// A MANIFEST THAT CANNOT BE VERIFIED RENDERS NO BOOT, and the next order asks again: the
-// operator's binary is never sent in its place, and one failure is not kept for good.
+// A MANIFEST THAT CANNOT BE VERIFIED RENDERS NO BOOT; its failure is answered from memory
+// for a minute, so a source that stopped answering holds no step, and asked again after
+// it. Another release's manifest is not this plane's.
 func TestAReleasePlaneWhoseManifestIsNotVerifiedRendersNoBoot(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -144,19 +181,25 @@ func TestAReleasePlaneWhoseManifestIsNotVerifiedRendersNoBoot(t *testing.T) {
 
 		return manifestFor(tag), "feedface", nil
 	})
+	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	plane.now = func() time.Time { return now }
 	boot, err := poolBootFor(cfg, "true", plane)(t.Context(), "p01", config.ArchX64, "tok")
 	if err == nil || boot != nil || !strings.Contains(err.Error(), "does not verify") {
 		t.Fatalf("an unverified manifest rendered %q, %v", boot, err)
 	}
 	fail.Store(false)
+	now = now.Add(manifestRetryAfter - time.Second)
+	if _, _, err := plane.forArch(t.Context(), config.ArchX64); err == nil || asked.Load() != 1 {
+		t.Fatalf("within a minute of the failure: %v, asked %d times, want the failure from memory", err, asked.Load())
+	}
+	now = now.Add(time.Second)
 	if _, err := poolBootFor(cfg, "true", plane)(t.Context(), "p02", config.ArchX64, "tok"); err != nil {
-		t.Fatalf("the order after a failed fetch: %v", err)
+		t.Fatalf("the order a minute after a failed fetch: %v", err)
 	}
 	if n := asked.Load(); n != 2 {
-		t.Errorf("the manifest was asked for %d times, want again after its failure", n)
+		t.Errorf("the manifest was asked for %d times, want again a minute after its failure", n)
 	}
 
-	// ANOTHER RELEASE'S MANIFEST IS NOT THIS PLANE'S.
 	other, _ := releasePlane(t, func(string) (*releasesource.Manifest, string, error) {
 		return manifestFor("v0.57.0"), "feedface", nil
 	})
@@ -165,9 +208,102 @@ func TestAReleasePlaneWhoseManifestIsNotVerifiedRendersNoBoot(t *testing.T) {
 	}
 }
 
+// roundTrip serves the release source's requests from a map of URL to body, recording
+// each; a URL it does not hold is a 404.
+type roundTrip struct {
+	mu     sync.Mutex
+	bodies map[string]string
+	asked  []string
+}
+
+func (r *roundTrip) RoundTrip(req *http.Request) (*http.Response, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.asked = append(r.asked, req.URL.String())
+	body, ok := r.bodies[req.URL.String()]
+	status := http.StatusOK
+	if !ok {
+		status = http.StatusNotFound
+	}
+
+	return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{},
+		Request: req}, nil
+}
+
+// A PLANE'S OWN MANIFEST IS HELD TO THE SIGNER A ROLLOUT TRUSTS: through the real fetch, a
+// manifest published without its signature is refused, after the signature was asked for,
+// and so renders no host's boot.
+func TestAPlanesOwnManifestMustBeSigned(t *testing.T) {
+	t.Parallel()
+	plane, err := newPlaneRelease(poolBootConfig(), "v0.58.0", slog.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	served := &roundTrip{bodies: map[string]string{
+		releasesource.ManifestURL(releasesource.DefaultRepo, "v0.58.0"): `{"schema":1,"version":"v0.58.0"}`,
+	}}
+	plane.client.HTTP = &http.Client{Transport: served}
+	if _, _, err := plane.forArch(t.Context(), config.ArchX64); err == nil || !strings.Contains(err.Error(), "signature") {
+		t.Fatalf("an unsigned manifest answered %v", err)
+	}
+	served.mu.Lock()
+	defer served.mu.Unlock()
+	if !strings.Contains(strings.Join(served.asked, " "), releasesource.BundleURL(releasesource.DefaultRepo, "v0.58.0")) {
+		t.Fatalf("the signature was never asked for: %v", served.asked)
+	}
+}
+
+// THE POOL ASKS ITS RELEASE BEFORE IT ORDERS: newPool gives the pool a Ready hook that
+// resolves the plane's release, so a manifest it cannot verify orders nothing rather than
+// being recorded as a source's refusal (internal/pool's tests drive the hook itself).
+func TestThePoolAsksItsReleaseBeforeItOrders(t *testing.T) {
+	t.Parallel()
+	f, err := parser.ParseFile(token.NewFileSet(), "pool.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wired bool
+	ast.Inspect(f, func(n ast.Node) bool {
+		fn, ok := n.(*ast.FuncDecl)
+		if !ok || fn.Name.Name != "newPool" {
+			return true
+		}
+		ast.Inspect(fn.Body, func(m ast.Node) bool {
+			as, ok := m.(*ast.AssignStmt)
+			if !ok || len(as.Lhs) != 1 {
+				return true
+			}
+			sel, ok := as.Lhs[0].(*ast.SelectorExpr)
+			if !ok || sel.Sel.Name != "Ready" {
+				return true
+			}
+			lit, ok := as.Rhs[0].(*ast.FuncLit)
+			if !ok {
+				return true
+			}
+			ast.Inspect(lit.Body, func(k ast.Node) bool {
+				if call, ok := k.(*ast.CallExpr); ok {
+					if s, ok := call.Fun.(*ast.SelectorExpr); ok && s.Sel.Name == "forArch" {
+						wired = true
+					}
+				}
+
+				return true
+			})
+
+			return true
+		})
+
+		return false
+	})
+	if !wired {
+		t.Fatal("newPool gives the pool no Ready hook that resolves the plane's release")
+	}
+}
+
 // A PLANE BUILT FROM A COMMIT HOLDS ITS HOSTS TO ITS VERSION ALONE: it has no manifest, so
 // it asks for none, and its boot exports no archive, leaving the operator's binary to the
-// version check.
+// version checks.
 func TestAPlaneBuiltFromACommitHoldsItsHostsToItsVersionAlone(t *testing.T) {
 	t.Parallel()
 	host, digest, err := testPlane(t).forArch(t.Context(), config.ArchARM64)
@@ -185,7 +321,8 @@ func TestAPlaneBuiltFromACommitHoldsItsHostsToItsVersionAlone(t *testing.T) {
 }
 
 // A PLANE THAT NAMES NO ONE BUILD ORDERS NO HOST: two binaries reporting "(devel)" may be
-// any two builds, so no host could be held to it, and the pool is refused at its start.
+// any two builds, so no host could be held to it, and the pool is refused at its start,
+// by the plane's own check.
 func TestAPlaneThatNamesNoOneBuildOrdersNoHost(t *testing.T) {
 	t.Parallel()
 	prelude := filepath.Join(t.TempDir(), "prelude.sh")
@@ -195,7 +332,8 @@ func TestAPlaneThatNamesNoOneBuildOrdersNoHost(t *testing.T) {
 	cfg := poolBootConfig()
 	cfg.Server.Pool.BootPrelude = prelude
 	for _, v := range []string{"(devel)", "(unknown)", "", "v0.0.0-20261205123456-abcdef123456+dirty", "0.58.0"} {
-		if _, _, err := newPool(cfg, nil, "dep", nil, v); err == nil || !strings.Contains(err.Error(), "names no one build") {
+		if _, _, err := newPool(cfg, nil, "dep", nil, v); err == nil ||
+			!strings.Contains(err.Error(), "no pool host could be held to its build") {
 			t.Errorf("a plane at %q answered %v", v, err)
 		}
 	}
@@ -207,8 +345,8 @@ func TestAPlaneThatNamesNoOneBuildOrdersNoHost(t *testing.T) {
 }
 
 // A BOOT HOLDING A HOST TO NOTHING IS REFUSED: no release, one naming no one build, an
-// archive without its digest or the reverse, an archive not over https, a digest that is
-// not one.
+// archive without its digest or the reverse, an archive not over https or holding what
+// would end its quoted word or its line, a digest that is not one.
 func TestABootHoldingAHostToNothingIsRefused(t *testing.T) {
 	t.Parallel()
 	url := "https://github.com/billet-dev/billet/releases/download/v0.58.0/billet_0.58.0_linux_amd64.tar.gz"
@@ -218,6 +356,10 @@ func TestABootHoldingAHostToNothingIsRefused(t *testing.T) {
 		"no digest":          {Version: "v0.58.0", URL: url},
 		"no archive":         {Version: "v0.58.0", SHA256: testAMD64Sum},
 		"plain http":         {Version: "v0.58.0", URL: "http" + strings.TrimPrefix(url, "https"), SHA256: testAMD64Sum},
+		"a quote":            {Version: "v0.58.0", URL: url + "'x", SHA256: testAMD64Sum},
+		"a newline":          {Version: "v0.58.0", URL: url + "\nx", SHA256: testAMD64Sum},
+		"a NUL":              {Version: "v0.58.0", URL: url + "\x00", SHA256: testAMD64Sum},
+		"a space":            {Version: "v0.58.0", URL: url + " x", SHA256: testAMD64Sum},
 		"a digest too short": {Version: "v0.58.0", URL: url, SHA256: testAMD64Sum[1:]},
 		"a digest in capitals": {Version: "v0.58.0", URL: url,
 			SHA256: strings.ToUpper("abcdef") + testAMD64Sum[6:]},
@@ -229,6 +371,35 @@ func TestABootHoldingAHostToNothingIsRefused(t *testing.T) {
 	if _, err := PoolBoot(poolBootConfig(), "true\n", "fp", "p01", "tok",
 		PoolHostRelease{Version: "v0.58.0", URL: url, SHA256: testAMD64Sum}); err != nil {
 		t.Errorf("a release's archive: %v", err)
+	}
+}
+
+// A PRELUDE THAT DOES NOT DECODE STOPS THE BOOT BEFORE THE JOIN: base64 that is not, and
+// base64 of what is not gzip, each fail the decoding pipeline under the boot's pipefail,
+// so the join never runs and nothing of the prelude is run.
+func TestAPreludeThatDoesNotDecodeStopsTheBoot(t *testing.T) {
+	t.Parallel()
+	boot, err := PoolBoot(poolBootConfig(), "echo prelude-ran >&2\n", "fp", "p01", "tok", testPoolRelease)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(boot)
+	start := strings.Index(text, "'"+preludeEnd+"' | gunzip")
+	start += strings.IndexByte(text[start:], '\n') + 1
+	end := strings.Index(text[start:], preludeEnd+"\n") + start
+	for name, packed := range map[string]string{
+		"not base64": "!!!!not base64!!!!\n",
+		"not gzip":   "bm90IGd6aXAK\n",
+		"cut short":  text[start:start+(end-start)/2] + "\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			broken := []byte(text[:start] + packed + text[end:])
+			release, out, err := joinedWith(t, broken)
+			if err == nil || release != "" || strings.Contains(out, "prelude-ran") {
+				t.Fatalf("a boot whose prelude did not decode: %v, the join saw %q:\n%s", err, release, out)
+			}
+		})
 	}
 }
 

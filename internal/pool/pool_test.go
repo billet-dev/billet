@@ -467,6 +467,8 @@ type rig struct {
 	pool   *Pool
 	mu     sync.Mutex
 	boots  map[string][]string
+	// ready answers the pool's Ready hook; nil is ready.
+	ready func(config.Arch) error
 }
 
 func newRig(t *testing.T, policy Policy, tiers ...config.Tier) *rig {
@@ -493,6 +495,16 @@ func newRig(t *testing.T, policy Policy, tiers ...config.Tier) *rig {
 			r.boots[order] = append(r.boots[order], token)
 
 			return []byte("join " + string(arch) + " " + token), nil
+		},
+		Ready: func(_ context.Context, arch config.Arch) error {
+			r.mu.Lock()
+			ready := r.ready
+			r.mu.Unlock()
+			if ready == nil {
+				return nil
+			}
+
+			return ready(arch)
 		},
 	}, WithClock(clock), WithIDs(func() (string, error) {
 		r.mu.Lock()
@@ -540,6 +552,37 @@ func step(t *testing.T, r *rig) {
 	t.Helper()
 	if err := r.pool.Step(t.Context()); err != nil {
 		t.Fatalf("step: %v", err)
+	}
+}
+
+// A BOOT THIS PLANE CANNOT RENDER ORDERS NOTHING AND PASSES NO CHOICE OVER (#1558): the
+// plane's could-not-tell (its own release's manifest unverified) is asked before any
+// order is committed, so no order is recorded, refused or sent, and the next step orders
+// from the first choice as if nothing had happened.
+func TestABootThePlaneCannotRenderOrdersNothingAndPassesNoChoiceOver(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, Policy{Floor: 1, Max: 2})
+	var asked []config.Arch
+	r.ready = func(arch config.Arch) error {
+		asked = append(asked, arch)
+
+		return errors.New("the release manifest did not verify")
+	}
+	if err := r.pool.Step(t.Context()); err == nil || !strings.Contains(err.Error(), "did not verify") {
+		t.Fatalf("a step whose boot cannot be rendered answered %v", err)
+	}
+	if orders := r.ledger.snapshot(); len(orders) != 0 {
+		t.Fatalf("orders = %+v, want none recorded", orders)
+	}
+	if len(r.first.requests()) != 0 || len(r.second.requests()) != 0 || len(asked) != 1 || asked[0] != config.ArchX64 {
+		t.Fatalf("sources asked %d and %d times; ready asked for %v", len(r.first.requests()), len(r.second.requests()),
+			asked)
+	}
+	r.ready = nil
+	step(t, r)
+	orders := r.ledger.snapshot()
+	if o, ok := orders["o-1"]; len(orders) != 1 || !ok || o.Source != "first" || o.State != alloc.PoolPlaced {
+		t.Fatalf("orders = %+v, want one placed from the first choice", orders)
 	}
 }
 

@@ -76,9 +76,15 @@ func preludeUpToItsBinary(t *testing.T) string {
 	if strings.Count(string(template), work) != 1 {
 		t.Fatalf("the prelude no longer sets its work directory as %q once", work)
 	}
+	// THE INSTALLED BILLET IS THE ONE ASKED, by its path; here the fake on PATH stands in.
+	const check = "/usr/bin/billet version --release"
+	if strings.Count(string(template), check) != 1 {
+		t.Fatalf("the prelude no longer asks %q once", check)
+	}
+	body := strings.Replace(string(template), work, "work="+t.TempDir()+"\n", 1)
+	body = strings.Replace(body, check, "billet version --release", 1)
 	script := filepath.Join(t.TempDir(), "prelude.sh")
-	if err := forkSafeWriteFile(script, []byte(strings.Replace(string(template), work, "work="+t.TempDir()+"\n", 1)),
-		0o700); err != nil {
+	if err := forkSafeWriteFile(script, []byte(body), 0o700); err != nil {
 		t.Fatal(err)
 	}
 
@@ -100,23 +106,27 @@ func TestAPoolHostInstallsTheArchiveItsPlaneVerified(t *testing.T) {
 	const plane, own = "https://github.com/billet-dev/billet/releases/download/v0.58.0/billet_0.58.0_linux_amd64.tar.gz",
 		"runs/42/billet"
 	for _, c := range []struct {
-		name      string
-		sha       string
-		installed bool
+		name, machine string
+		sha           string
+		installed     bool
 	}{
-		{"the plane's archive", sum(plane), true},
-		{"an archive that is not the plane's sha256's", sum(own), false},
+		{"the plane's archive", "x86_64", sum(plane), true},
+		// AN ARM64 HOST NAMED ARM64'S BINARY STILL TAKES THE PLANE'S, which the plane chose
+		// for the order's architecture.
+		{"the plane's archive on an arm64 host", "aarch64", sum(plane), true},
+		{"an archive that is not the plane's sha256's", "x86_64", sum(own), false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			f := newMatrixFakes(t, "sha256sum", "tar")
-			f.command(t, "uname", `echo x86_64`)
+			f.command(t, "uname", `echo "`+c.machine+`"`)
 			f.command(t, "apt-get", "exit 0")
 			f.command(t, "curl", fakePreludeSignedCurl)
 			f.command(t, "install", fakePreludeInstall)
 			f.command(t, "sha256sum", fakePreludeChecksum)
 			out, code := f.run(t, preludeUpToItsBinary(t), []string{"REAL_SHA256SUM=" + realSum,
 				"ARTIFACT_BUCKET=runs", "ARTIFACT_REGION=us-west-2", "BILLET_KEY=" + own, "BILLET_SHA256=" + sum(own),
+				"BILLET_KEY_ARM64=" + own + "-arm64", "BILLET_SHA256_ARM64=" + sum(own+"-arm64"),
 				"BILLET_POOL_RELEASE=v0.58.0", "BILLET_POOL_URL=" + plane, "BILLET_POOL_SHA256=" + c.sha})
 			fetched, err := os.ReadFile(filepath.Join(f.dir, "curl.log"))
 			if err != nil || string(fetched) != plane+" signed=no\n" {
@@ -157,9 +167,10 @@ func TestAPoolHostWhoseBilletIsNotItsPlanesStops(t *testing.T) {
 	}{
 		{"its plane's release", "v0.58.0", "v0.58.0", ""},
 		{"a newer billet", "v0.58.0", "v0.59.0", "prelude: this host's billet is v0.59.0 and its control plane runs v0.58.0"},
-		{"an older plane", "", "v0.58.0",
-			"prelude: this host's billet is v0.58.0 and its control plane runs a release it did not say"},
-		{"an older billet", "v0.58.0", "", "prelude: this host's billet is unknown and its control plane runs v0.58.0"},
+		// A PLANE FROM BEFORE #1558 EXPORTS NO RELEASE, and the join decides.
+		{"an older plane", "", "v0.58.0", ""},
+		{"an older billet", "v0.58.0", "",
+			"prelude: this host's billet is a billet that cannot say its release and its control plane runs v0.58.0"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()

@@ -4,42 +4,53 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/junioryono/billet/internal/cli"
+	"github.com/junioryono/billet/internal/joinconsole"
 )
 
 // testJoinRelease is the release the join's fakes say this billet is.
 const testJoinRelease = "v0.58.0"
 
+// poolJoinEnv is the process's environment as a pool's boot leaves it for the join: the
+// plane's release exported, or none when release is empty.
+func poolJoinEnv(release string) cli.Env {
+	env := processEnv()
+	env.Getenv = func(key string) string {
+		if key == joinconsole.ReleaseEnv {
+			return release
+		}
+
+		return ""
+	}
+
+	return env
+}
+
 // A POOL HOST JOINS ONLY ITS PLANE'S OWN RELEASE (#1558), refused before the authority is
-// asked or the token used: a boot naming no release (an older plane's), another release, a
-// version on either side naming no one build; and the flag is a pool host's alone.
+// asked or the token used: a boot exporting no release (an older plane's), another
+// release, a version on either side naming no one build. A person's join is held to
+// nothing, whatever its environment holds.
 func TestAPoolHostJoinsOnlyItsPlanesOwnRelease(t *testing.T) {
 	onPlatform(t, "darwin", 501)
 	pool := append(slices.Clone(joinArgs), "--pool-order", "p01")
 	for _, c := range []struct {
-		name, own string
-		args      []string
-		want      string
+		name, own, plane string
+		want             string
 	}{
-		{"no release named", testJoinRelease, pool, "names no release for its control plane"},
-		{"a newer billet", "v0.59.0", append(slices.Clone(pool), "--plane-release", testJoinRelease),
-			"this billet is v0.59.0 and its control plane runs v0.58.0"},
-		{"an older billet", "v0.57.0", append(slices.Clone(pool), "--plane-release", testJoinRelease),
-			"this billet is v0.57.0 and its control plane runs v0.58.0"},
-		{"a devel billet", "(devel)", append(slices.Clone(pool), "--plane-release", testJoinRelease),
-			`this billet says it is "(devel)"`},
-		{"a dirty billet", "v0.0.0-20261205123456-abcdef123456+dirty",
-			append(slices.Clone(pool), "--plane-release", "v0.0.0-20261205123456-abcdef123456+dirty"),
+		{"no release exported", testJoinRelease, "", "exports no BILLET_POOL_RELEASE"},
+		{"a newer billet", "v0.59.0", testJoinRelease, "this billet is v0.59.0 and its control plane runs v0.58.0"},
+		{"an older billet", "v0.57.0", testJoinRelease, "this billet is v0.57.0 and its control plane runs v0.58.0"},
+		{"a devel billet", "(devel)", testJoinRelease, `this billet says it is "(devel)"`},
+		{"a dirty billet", "v0.0.0-20261205123456-abcdef123456+dirty", "v0.0.0-20261205123456-abcdef123456+dirty",
 			"this billet says it is"},
-		{"a devel plane", testJoinRelease, append(slices.Clone(pool), "--plane-release", "(devel)"),
-			`the control plane says it runs "(devel)"`},
-		{"a person's join", testJoinRelease, append(slices.Clone(joinArgs), "--plane-release", testJoinRelease),
-			"--plane-release belongs to a pool host's join"},
+		{"a devel plane", testJoinRelease, "(devel)", `the control plane says it runs "(devel)"`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := &joinFakes{generated: joinedNodeConfig}
 			stageJoin(t, f)
 			joinVersion = func() string { return c.own }
-			err := Join(t.Context(), processEnv(), c.args)
+			err := Join(t.Context(), poolJoinEnv(c.plane), pool)
 			if err == nil || !strings.Contains(err.Error(), c.want) {
 				t.Fatalf("answered %v, want a refusal saying %q", err, c.want)
 			}
@@ -54,10 +65,19 @@ func TestAPoolHostJoinsOnlyItsPlanesOwnRelease(t *testing.T) {
 	f := &joinFakes{generated: joinedNodeConfig}
 	stageJoin(t, f)
 	joinVersion = func() string { return commit }
-	if err := Join(t.Context(), processEnv(), append(slices.Clone(pool), "--plane-release", commit)); err != nil {
+	if err := Join(t.Context(), poolJoinEnv(commit), pool); err != nil {
 		t.Fatalf("the plane's own build: %v", err)
 	}
 	if !slices.Contains(f.trace, "enroll mac-1 https://cp.example:7717 SHA256:abc tok-1 pool-order=p01") {
 		t.Fatalf("the plane's own build did %v, want its enrollment", f.trace)
+	}
+
+	// A PERSON'S JOIN IS NOT A POOL HOST'S: another release in its environment holds it to
+	// nothing.
+	f = &joinFakes{generated: joinedNodeConfig}
+	stageJoin(t, f)
+	joinVersion = func() string { return "v0.59.0" }
+	if err := Join(t.Context(), poolJoinEnv(testJoinRelease), joinArgs); err != nil {
+		t.Fatalf("a person's join: %v", err)
 	}
 }

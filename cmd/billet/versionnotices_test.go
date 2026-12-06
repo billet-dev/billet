@@ -46,8 +46,22 @@ func TestVersionReleasePrintsTheReleaseAlone(t *testing.T) {
 	if err := cmdVersion(t.Context(), env, []string{"--release"}); err != nil {
 		t.Fatal(err)
 	}
-	if got := out.String(); got != version.Version()+"\n" {
-		t.Fatalf("billet version --release printed %q, want %q alone", got, version.Version())
+	if got := out.String(); got != version.Build()+"\n" {
+		t.Fatalf("billet version --release printed %q, want %q alone", got, version.Build())
+	}
+}
+
+// --release AND --notices TOGETHER ARE REFUSED: each prints instead of the version, and
+// one would be dropped without a word.
+func TestVersionReleaseAndNoticesAreRefusedTogether(t *testing.T) {
+	t.Parallel()
+
+	var out bytes.Buffer
+	env := cli.Env{Stdout: &out, Stderr: io.Discard, Getenv: func(string) string { return "" }}
+
+	err := cmdVersion(t.Context(), env, []string{"--release", "--notices"})
+	if err == nil || !strings.Contains(err.Error(), "give one") || out.Len() != 0 {
+		t.Fatalf("both flags answered %v and printed %q", err, out.String())
 	}
 }
 

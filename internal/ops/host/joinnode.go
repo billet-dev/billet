@@ -64,7 +64,7 @@ var (
 	joinGOARCH     = runtime.GOARCH
 	joinGeteuid    = os.Geteuid
 	// joinVersion is the release this binary was built as.
-	joinVersion = version.Version
+	joinVersion = version.Build
 )
 
 // joinAuthority is the control plane a join confirmed: its deployment, and
@@ -254,8 +254,6 @@ func parseJoin(env cli.Env, args []string) (joinRequest, error) {
 	flags.StringVar(&req.poolOrder, "pool-order", "", "the pool order this host was booted for, which a pool's "+
 		"boot passes: the host says its fingerprint on the console and sends what its platform signed, so the "+
 		"order's source may vouch for it (ADR-030)")
-	flags.StringVar(&req.planeRelease, "plane-release", "", "with --pool-order: the release the control plane runs, "+
-		"which a pool's boot passes; the join refuses unless this billet is that release (#1558)")
 	flags.StringVar(&req.bootstrapAddr, "bootstrap-addr", "", "the control plane's enrollment address, when it "+
 		"serves one apart from the node wire (`billet ca token` prints it)")
 	flags.StringVar(&req.provider, "provider", defaultJoinProvider(), "this machine's backend")
@@ -290,6 +288,11 @@ func parseJoin(env cli.Env, args []string) (joinRequest, error) {
 	}
 
 	req.workflows, req.guestOS = workflows, guestOS
+	// THE PLANE'S RELEASE IS IN THE ENVIRONMENT THE POOL'S BOOT EXPORTS, never a flag, so the
+	// boot's join line is one a billet from before #1558 still parses (#1558).
+	if req.poolOrder != "" {
+		req.planeRelease = env.Getenv(joinconsole.ReleaseEnv)
+	}
 	if req.cfgPath == "" {
 		req.cfgPath = serviceConfigPath()
 	}
@@ -355,20 +358,19 @@ func refuseJoin(req joinRequest) error {
 // newer than its plane can be refused at registration or behave as the plane does not
 // expect, and the pool would go on ordering hosts the plane cannot use. Only the same
 // build is proof, so a version that names no one build, on either side, is could-not-tell
-// and refuses, and so does a boot that names no release, which an older plane renders.
+// and refuses, and so does a boot that names no release, which an older plane renders. A
+// person's join is not a pool host's, and is held to nothing here.
 func refusePoolRelease(req joinRequest, own string) error {
 	switch {
-	case req.poolOrder == "" && req.planeRelease != "":
-		return errors.New("billet join: --plane-release belongs to a pool host's join, with --pool-order")
 	case req.poolOrder == "":
 		return nil
 	case req.planeRelease == "":
-		return fmt.Errorf("billet join: this pool host's boot names no release for its control plane, which a "+
-			"control plane older than this billet (%s) renders; a pool host runs its plane's own release, so "+
-			"nothing was joined", own)
+		return fmt.Errorf("billet join: this pool host's boot exports no %s, which a control plane older than "+
+			"this billet (%s) renders; a pool host runs its plane's own release, so nothing was joined",
+			joinconsole.ReleaseEnv, own)
 	case !version.Identifies(own):
 		return fmt.Errorf("billet join: this billet says it is %q, which names no one build, so whether it is "+
-			"its control plane's release %s cannot be told; nothing was joined", own, req.planeRelease)
+			"its control plane's release %q cannot be told; nothing was joined", own, req.planeRelease)
 	case !version.Identifies(req.planeRelease):
 		return fmt.Errorf("billet join: the control plane says it runs %q, which names no one build, so whether "+
 			"this billet (%s) is that release cannot be told; nothing was joined", req.planeRelease, own)
