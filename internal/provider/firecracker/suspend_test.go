@@ -354,38 +354,52 @@ func TestASuspensionWhoseCaptureFailsIsUndone(t *testing.T) {
 	assertUndone(t, h)
 }
 
-// A GUEST WHOSE BARRIER CANNOT SUSPEND IS NEVER TOUCHED (#514): refused before it is asked
-// anything, its jail recording nothing.
-func TestASuspensionOfAGuestTooOldIsRefusedBeforeItIsTouched(t *testing.T) {
+// A WORKSPACE NO SUSPENSION OF BILLET'S MAY CAPTURE IS NEVER TOUCHED (#514): one whose guest's
+// barrier cannot suspend, one not yet released, and one without its checkout are each refused
+// before their guest is asked anything, their jail recording nothing.
+func TestASuspensionOfAWorkspaceNotReadyIsRefusedBeforeItIsTouched(t *testing.T) {
 	t.Parallel()
 
-	h, guest, vmm, _, _ := suspendTestHarness(t)
+	for name, tc := range map[string]struct {
+		change func(res *resources)
+		says   string
+	}{
+		"a barrier too old":  {func(res *resources) { res.Unique.Barrier = 10 }, "barrier revision 10"},
+		"not yet released":   {func(res *resources) { res.Released = false }, "not yet released"},
+		"without a checkout": {func(res *resources) { res.CheckoutMarked = false }, "no checkout to keep"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-	j := h.p.jailFor(theInstance)
+			h, guest, vmm, _, _ := suspendTestHarness(t)
 
-	res, err := resourcesOf(j)
-	if err != nil {
-		t.Fatal(err)
+			j := h.p.jailFor(theInstance)
+
+			res, err := resourcesOf(j)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			tc.change(&res)
+
+			if err := h.p.writeResources(j, res); err != nil {
+				t.Fatal(err)
+			}
+
+			_, _, err = h.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
+				Instance: theInstance, Generation: theNextGeneration, Sealer: prefixSealer{},
+			})
+			if !errors.Is(err, provider.ErrSuspendAborted) || !strings.Contains(err.Error(), tc.says) {
+				t.Fatalf("a suspension of a workspace with %s = %v, want refused saying %q", name, err, tc.says)
+			}
+
+			if asked := guest.asked(); len(asked) != 0 || len(vmm.since()) != 0 {
+				t.Errorf("a refused suspension touched its guest: asked %q, moved %q", asked, vmm.since())
+			}
+
+			assertUndone(t, h)
+		})
 	}
-
-	res.Unique.Barrier = 10
-
-	if err := h.p.writeResources(j, res); err != nil {
-		t.Fatal(err)
-	}
-
-	_, _, err = h.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
-		Instance: theInstance, Generation: theNextGeneration, Sealer: prefixSealer{},
-	})
-	if !errors.Is(err, provider.ErrSuspendAborted) || !strings.Contains(err.Error(), "barrier revision 10") {
-		t.Fatalf("a suspension of a guest at barrier 10 = %v, want refused for it", err)
-	}
-
-	if asked := guest.asked(); len(asked) != 0 || len(vmm.since()) != 0 {
-		t.Errorf("a refused suspension touched its guest: asked %q, moved %q", asked, vmm.since())
-	}
-
-	assertUndone(t, h)
 }
 
 // A SUSPENSION WHOSE RENAME WAS REFUSED IS FINISHED WHEN ASKED AGAIN, NEVER CAPTURED TWICE (#514):
