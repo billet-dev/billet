@@ -107,6 +107,8 @@ The machine-readable catalog is `retained-drift.json`. Each row binds the comple
 | tasks/firecracker.yml / Unpack Firecracker | inventory:billet_firecracker_stage; inventory:billet_firecracker_version; inventory:ansible_facts.architecture |
 | tasks/firecracker.yml / Install the versioned Firecracker binaries | const:/usr/local/bin; inventory:billet_firecracker_version |
 | tasks/firecracker.yml / Link the selected Firecracker version onto PATH | const:/usr/local/bin/firecracker; const:/usr/local/bin/jailer; inventory:billet_firecracker_version |
+| tasks/firecracker.yml / Load dm-crypt after every boot | const:/etc/modules-load.d/billet-dm-crypt.conf |
+| tasks/firecracker.yml / Load dm-crypt now | parity:loads a kernel module and writes nothing |
 | tasks/network.yml / Predict the IP forwarding change | const:/etc/sysctl.d/99-billet-node.conf |
 | tasks/network.yml / Predict billet guest bridge device changes | loop:billet_networks |
 | tasks/network.yml / Predict billet guest bridge address changes | loop:billet_networks |
@@ -189,6 +191,7 @@ The machine-readable catalog is `retained-drift.json`. Each row binds the comple
 | tasks/ceph-homes.yml / Install the provisioning identity's keyring | E:server.workspaces.homes.cephfs.keyring_path (default /etc/ceph/ceph.client.<user>.keyring, an absolute path, CheckCephFSHomes); E:server.workspaces.homes.cephfs.user (default billet-homes-<fs>-<group>, CheckCephFSHomes); parity:keyring content is billet_homes_identity.stdout from the registered ceph auth get client.<billet_homes_user> observation, trimmed and followed by a newline |
 | tasks/ceph-homes.yml / Verify the provisioning identity reaches its group | parity:read-only Ceph/RBD observation; exact command and inventory operands are fingerprinted; E:server.workspaces.homes.cephfs.user (default billet-homes-<fs>-<group>, CheckCephFSHomes); E:server.workspaces.homes.cephfs.keyring_path (default /etc/ceph/ceph.client.<user>.keyring, an absolute path, CheckCephFSHomes); E:server.workspaces.homes.cephfs.fs; E:server.workspaces.homes.cephfs.group |
 | tasks/main.yml / Remove disabled Ceph kernel module policy | const:/etc/modules-load.d/billet-rbd.conf |
+| tasks/main.yml / Remove disabled Firecracker scratch kernel module policy | const:/etc/modules-load.d/billet-dm-crypt.conf |
 | tasks/alerts.yml / Record ownership of a legacy billet SMTP configuration | const:/etc/billet/msmtprc-managed; inventory:_billet_alert_root |
 | tasks/alerts.yml / Install the send-only mail path | parity:package installation and maintainer scripts are the ordinary node-host operation, outside path admission (R7.7) |
 | tasks/alerts.yml / Install the protected SMTP configuration | const:/etc/msmtprc; inventory:_billet_alert_root |

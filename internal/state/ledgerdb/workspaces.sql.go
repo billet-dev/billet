@@ -1074,6 +1074,40 @@ func (q *Queries) ListWorkspaces(ctx context.Context, arg ListWorkspacesParams) 
 	return items, nil
 }
 
+const listWorkspacesHoldingGenerationsOnNode = `-- name: ListWorkspacesHoldingGenerationsOnNode :many
+SELECT DISTINCT g.workspace_id FROM workspace_generations g
+  JOIN workspaces w ON w.id = g.workspace_id
+ WHERE g.node = $1 AND g.state IN ('writing', 'complete', 'eligible', 'claimed')
+   AND w.state NOT IN ('destroyed', 'failed')
+ ORDER BY g.workspace_id
+`
+
+// The workspaces a node holds a generation of that may still be written, run or ended there
+// (#514): what a registration that stops saying it suspends is refused for, since only a node
+// that suspends resumes or discards one. A destroyed or failed workspace's are not counted.
+func (q *Queries) ListWorkspacesHoldingGenerationsOnNode(ctx context.Context, node string) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listWorkspacesHoldingGenerationsOnNode, node)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var workspace_id string
+		if err := rows.Scan(&workspace_id); err != nil {
+			return nil, err
+		}
+		items = append(items, workspace_id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listWorkspacesOfConversation = `-- name: ListWorkspacesOfConversation :many
 SELECT id, owner, organisation, repository, name, golden_id, volume, volume_holder, state,
        epoch, current_compute, request, requested_by, requested_at, forked_from, fork_view,

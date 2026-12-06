@@ -1675,7 +1675,7 @@ func (p *Plane) register(
 		// down after the control plane recovered.
 		switch {
 		case errors.Is(err, alloc.ErrFleetHeld), errors.Is(err, alloc.ErrPoolHostReleased),
-			errors.Is(err, alloc.ErrWorkspacesHeld):
+			errors.Is(err, alloc.ErrWorkspacesHeld), errors.Is(err, alloc.ErrSuspensionsHeld):
 			return nodeapi.RegisterResponse{}, fmt.Errorf("%w: %w", ErrRefused, err)
 
 		case err != nil:

@@ -85,7 +85,11 @@ func TestARealSuspension(t *testing.T) {
 
 	// EVERYTHING BY ITS EXACT NAME, in whatever state a failure left it.
 	t.Cleanup(func() {
-		devices, _ := rbdOut("device", "list", "--format", "json")
+		devices, err := rbdOut("device", "list", "--format", "json")
+		if err != nil {
+			t.Logf("cleanup: list the mapped devices: %v: %s", err, devices)
+		}
+
 		for _, name := range []string{root, resumedRoot, otherRoot, SuspendedPrefix + generation, SuspendedPrefix + second,
 			volume, golden} {
 			for strings.Contains(devices, `"`+name+`"`) {
@@ -95,7 +99,11 @@ func TestARealSuspension(t *testing.T) {
 					break
 				}
 
-				devices, _ = rbdOut("device", "list", "--format", "json")
+				if devices, err = rbdOut("device", "list", "--format", "json"); err != nil {
+					t.Logf("cleanup: list the mapped devices: %v: %s", err, devices)
+
+					break
+				}
 			}
 
 			if out, err := rbdOut("snap", "purge", cfg.CachePool+"/"+name); err != nil && !strings.Contains(out, "No such") {
@@ -129,7 +137,9 @@ func TestARealSuspension(t *testing.T) {
 			}
 		}
 
-		if out, _ := rbdOut("trash", "ls", cfg.CachePool); strings.Contains(out, "billet-test") ||
+		if out, err := rbdOut("trash", "ls", cfg.CachePool); err != nil {
+			t.Errorf("cleanup: list the trash: %v: %s", err, out)
+		} else if strings.Contains(out, "billet-test") ||
 			strings.Contains(out, golden) || strings.Contains(out, SuspendedPrefix+generation) {
 			t.Errorf("the trash still holds this test's images: %s", out)
 		}

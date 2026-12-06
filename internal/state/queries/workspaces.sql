@@ -294,6 +294,16 @@ UPDATE workspace_generations
    SET state = 'claimed', claimed_by = @claimed_by, claimed_at = @claimed_at
  WHERE id = @id AND state = 'eligible';
 
+-- name: ListWorkspacesHoldingGenerationsOnNode :many
+-- The workspaces a node holds a generation of that may still be written, run or ended there
+-- (#514): what a registration that stops saying it suspends is refused for, since only a node
+-- that suspends resumes or discards one. A destroyed or failed workspace's are not counted.
+SELECT DISTINCT g.workspace_id FROM workspace_generations g
+  JOIN workspaces w ON w.id = g.workspace_id
+ WHERE g.node = @node AND g.state IN ('writing', 'complete', 'eligible', 'claimed')
+   AND w.state NOT IN ('destroyed', 'failed')
+ ORDER BY g.workspace_id;
+
 -- name: InvalidateWorkspaceGenerations :execrows
 -- Make every generation of a workspace that could still be loaded unloadable: the
 -- fence a fallback writes before it moves the volume.

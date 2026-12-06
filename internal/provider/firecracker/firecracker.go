@@ -229,6 +229,8 @@ type Provider struct {
 	execName string
 
 	run runner
+	// runInput is run for a command whose input is a secret (execRunnerInput).
+	runInput inputRunner
 	// runHolding is run with a descriptor the child inherits and is closed once it has
 	// started: the egress exclusion, for an nft that changes the host's tables.
 	runHolding func(ctx context.Context, bin string, args []string, held *os.File) ([]byte, error)
@@ -310,6 +312,13 @@ type Provider struct {
 	// nodeName is the node this provider runs on, written on every golden it publishes
 	// (WithNodeName); empty writes none.
 	nodeName string
+	// generationsDir keeps suspended workspaces' generations (WithGenerations), and
+	// scratchDir the encrypted scratch their files pass through (WithScratch); empty keeps
+	// none (#514).
+	generationsDir string
+	scratchDir     string
+	// dmCrypt is where the kernel says dm-crypt is (dmCryptModule); a test points it elsewhere.
+	dmCrypt string
 	// flushDisk writes a mapped device's dirty host pages back (flushDevice): a root
 	// disk's before a capture publishes it, and a cache volume's before its drive is
 	// replaced. A seam because a test's disks are no devices.
@@ -421,6 +430,10 @@ func openVMMHandle(pid int) (signaller, bool, error) {
 // runner executes one command. A seam, so a test can assert the ARGUMENTS billet
 // builds — which is where the mistakes are — without a hypervisor.
 type runner func(ctx context.Context, bin string, args []string) ([]byte, error)
+
+// inputRunner is runner with input written on the child's standard input: a dm-crypt table,
+// whose key may be in no argument.
+type inputRunner func(ctx context.Context, bin string, args []string, input []byte) ([]byte, error)
 
 // mknodFunc creates a block device node in the jail mirroring a host device.
 type mknodFunc func(path, hostDevice string, uid, gid int) error
@@ -600,6 +613,8 @@ func New(owner string, cfg config.FirecrackerConfig, disk RootDisk, opts ...Opti
 		cfg:          cfg,
 		disk:         disk,
 		run:          execRunner,
+		runInput:     execRunnerInput,
+		dmCrypt:      dmCryptModule,
 		runHolding:   execRunnerHolding,
 		lookPath:     exec.LookPath,
 		mknod:        mknodBlock,
@@ -2648,6 +2663,11 @@ func (p *Provider) releaseStorage(ctx context.Context, j jail, id string, res *r
 		return err
 	}
 
+	// A SUSPENSION'S OR A RESUME'S SCRATCH (#514), which only the VMM proved gone had open.
+	if err := p.releaseScratch(ctx, id, *res); err != nil {
+		return err
+	}
+
 	// A WORKSPACE'S CHECKOUT IS LET GO OF, never discarded: the VMM that had it open is
 	// proved gone, and the volume is the workspace's until DiscardWorkspace. A mapping
 	// that would not go keeps the jail, which names it, for a later Destroy to retry.
@@ -2672,8 +2692,8 @@ func (p *Provider) releaseStorage(ctx context.Context, j jail, id string, res *r
 	// that this lease still owns a root clone. If Ceph is unavailable and the
 	// discard fails, retaining it makes List report the lease and gives a later
 	// Destroy something to find and retry. Removing it first turns the clone into
-	// pool space no inventory can attribute.
-	if err := p.discardRootOf(ctx, id, res.RootStore); err != nil {
+	// pool space no inventory can attribute. AS ITS SUSPENSION'S RECORDS SAY (#514).
+	if err := p.releaseRoot(ctx, id, *res); err != nil {
 		return fmt.Errorf("firecracker: discard the root disk of %s: %w", id, err)
 	}
 
@@ -3118,7 +3138,25 @@ func (p *Provider) unwind(
 		return errors.Join(failures...)
 	}
 
-	if err := p.discardRootOf(ctx, spec.Name, res.RootStore); err != nil {
+	// A RESUME'S SCRATCH, AND ITS ROOT AS ITS RECORDS SAY (#514): one never proved running
+	// gives its disk back to its suspension, never to the trash. READ AGAIN, since a restore
+	// records them after the copy this unwind was given.
+	current, err := claimedResources(j, res)
+	if err != nil {
+		failures = append(failures, err)
+
+		return errors.Join(failures...)
+	}
+
+	res.Suspend, res.ResumedFrom, res.Scratch = current.Suspend, current.ResumedFrom, current.Scratch
+
+	if err := p.releaseScratch(ctx, spec.Name, res); err != nil {
+		failures = append(failures, err)
+
+		return errors.Join(failures...)
+	}
+
+	if err := p.releaseRoot(ctx, spec.Name, res); err != nil {
 		failures = append(failures, fmt.Errorf("firecracker: discard the root disk of %s after a "+
 			"failed launch: %w", spec.Name, err))
 

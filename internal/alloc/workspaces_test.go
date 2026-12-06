@@ -667,24 +667,16 @@ func TestAResumeChecksItsHostBeforeClaimingItsGeneration(t *testing.T) {
 		t.Fatalf("a refused resume left the generation %s, want eligible", got.State)
 	}
 
-	// A HOST THAT NO LONGER SAYS IT SUSPENDS, its fingerprint matching, is placed no
-	// resume (#1070).
+	// A HOST THAT NO LONGER SAYS IT SUSPENDS, HOLDING THE GENERATION, IS REFUSED ITS REGISTRATION
+	// (#514): only a node that suspends resumes or discards one, so it would be stranded. The
+	// registration it had stands.
 	quiet := reg
 	quiet.SuspendsWorkspaces = false
 
-	quietEpoch, err := a.RegisterNode(ctx, quiet)
-	if err != nil {
-		t.Fatalf("RegisterNode without suspending: %v", err)
-	}
-
-	if err := a.RecordNodeFingerprint(ctx, wsHost, quietEpoch, wsImage, wsFingerprint); err != nil {
-		t.Fatalf("RecordNodeFingerprint: %v", err)
-	}
-
-	ws = wsOf(t, a, ws.ID)
-
-	if _, _, err := a.BeginResume(ctx, ws.ID, ws.Epoch); !errors.Is(err, ErrNoCapacity) {
-		t.Fatalf("a resume on a host that does not suspend answered %v, want ErrNoCapacity", err)
+	if _, err := a.RegisterNode(ctx, quiet); !errors.Is(err, ErrSuspensionsHeld) ||
+		!strings.Contains(err.Error(), ws.ID) {
+		t.Fatalf("RegisterNode without suspending, holding a generation = %v, want ErrSuspensionsHeld naming %s",
+			err, ws.ID)
 	}
 
 	// BELOW THE RESTORE BARRIER'S WIRE, its fingerprint matching: a node that would release

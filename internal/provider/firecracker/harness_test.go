@@ -519,6 +519,13 @@ type fakeDisk struct {
 	attachedErr error
 	// mapAnswers are the devices successive maps answer, theCheckoutDevice once spent.
 	mapAnswers []string
+
+	// suspended are the disks carrying a suspension's stamp and snapshot, each to its
+	// generation (#514): a root stamped, or a suspended-<generation> disk. suspensionCalls is
+	// every suspension call, in order, and suspensionErr fails each.
+	suspended       map[string]string
+	suspensionCalls []string
+	suspensionErr   error
 }
 
 // fakeShare is one golden's files in the fake store.
@@ -981,6 +988,14 @@ func (d *fakeDisk) DiscardRoot(_ context.Context, name string) error {
 	defer d.mu.Unlock()
 
 	d.discarded = append(d.discarded, name)
+
+	// A ROOT STILL CARRYING A SUSPENSION GOES TO THE TRASH WITH IT, where the store's purge
+	// keeps it for a person (#514): refused here, so a teardown that reaches one fails.
+	if generation := d.suspended[name]; generation != "" {
+		d.discardedHolding = append(d.discardedHolding, name+"@"+generation)
+
+		return fmt.Errorf("the fake store's %s still carries the suspension %s", name, generation)
+	}
 
 	for s := range d.snapshots {
 		if strings.HasPrefix(s, name+"@") {

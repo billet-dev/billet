@@ -158,6 +158,13 @@ var (
 	// that node resolves it, so it is a refusal; upgrading it, or ending the workspaces
 	// there first, does.
 	ErrWorkspacesHeld = errors.New("alloc: the host holds workspaces, and this node's billet does not know them")
+	// ErrSuspensionsHeld means a node stopped saying it suspends workspaces while it holds a
+	// generation of one that may still be written, resumed or discarded there (#514): only a
+	// node that suspends does either, so the generation would be stranded. Nothing on that
+	// node resolves it but saying it again (its provider's suspensions, its wire), or ending
+	// those workspaces first, so it is a refusal.
+	ErrSuspensionsHeld = errors.New("alloc: the host holds suspended workspaces' generations, and this node no " +
+		"longer says it suspends")
 )
 
 // Limits is the global ceiling the allocator escrows against.
@@ -2992,15 +2999,34 @@ func (a *Allocator) RegisterNode(ctx context.Context, reg NodeRegistration) (int
 			return fmt.Errorf("alloc: register node %s: %w", name, err)
 		}
 
+		suspends := reg.SuspendsWorkspaces && reg.RunsWorkspaces && reg.WireVersion >= SuspendsWireVersion
+
+		// A NODE THAT STOPS SAYING IT SUSPENDS STRANDS NO GENERATION IT HOLDS (#514), refused in
+		// this transaction, before it says less: only a node that suspends resumes or discards
+		// one, so a generation written, complete, eligible or claimed there would be kept for
+		// ever, or its resume and its workspace's discard refused for ever.
+		if !suspends {
+			held, err := q.ListWorkspacesHoldingGenerationsOnNode(ctx, name)
+			if err != nil {
+				return fmt.Errorf("alloc: read which workspaces' generations node %s holds: %w", name, err)
+			}
+
+			if len(held) > 0 {
+				return fmt.Errorf("%w: node %s holds generations of workspaces %s, which only a node that suspends "+
+					"resumes or discards; register it saying it suspends again (its Firecracker provider at wire %d "+
+					"or later), or end those workspaces first", ErrSuspensionsHeld, name, strings.Join(held, ", "),
+					SuspendsWireVersion)
+			}
+		}
+
 		// IN THE REGISTRATION'S OWN TRANSACTION, so a re-registration that says less
 		// is held to it at once, and every one says it again.
 		if err := q.RecordNodeWorkspaceCapability(ctx, ledgerdb.RecordNodeWorkspaceCapabilityParams{
 			Name: name, RunsWorkspaces: boolInt(reg.RunsWorkspaces), BuildsGoldens: boolInt(reg.BuildsGoldens),
-			GoldenStore: strings.TrimSpace(reg.GoldenStore),
-			SuspendsWorkspaces: boolInt(reg.SuspendsWorkspaces && reg.RunsWorkspaces &&
-				reg.WireVersion >= SuspendsWireVersion),
-			ForksWorkspaces: boolInt(forksWorkspaces(reg)),
-			OwnAddress:      recordedOwnAddress(reg),
+			GoldenStore:        strings.TrimSpace(reg.GoldenStore),
+			SuspendsWorkspaces: boolInt(suspends),
+			ForksWorkspaces:    boolInt(forksWorkspaces(reg)),
+			OwnAddress:         recordedOwnAddress(reg),
 		}); err != nil {
 			return fmt.Errorf("alloc: record what node %s does with workspaces: %w", name, err)
 		}
