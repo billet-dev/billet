@@ -1,1 +1,1 @@
-{"drive":"nvme2n1","state":"refused","reason":"thinpool: nvme2n1 holds ceph_bluestore, so the drive is not billet's alone"}
+{"drive":"nvme2n1","state":"refused","reason":"it is not billet's pool (the pool's label billet-thin-metadata names no partition), and not blank (thinpool: nvme2n1p1 holds ceph_bluestore, so the drive is not blank)"}

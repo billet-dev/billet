@@ -14,14 +14,16 @@ import (
 // (ADR-033), and the two reads the host role asks before it does (#707). init erases a
 // whole drive, so it is the one place a pool is made; a node's start only activates one.
 // inspect answers whether a drive is blank, already the pool, or neither; recorded
-// answers how many volumes a node's pool registry records.
+// answers how many volumes and origins a node's pool registry records.
 func NodeThinPool(ctx context.Context, env cli.Env, args []string) error {
 	if len(args) > 0 {
 		switch args[0] {
 		case "init":
 			return nodeThinPoolInit(ctx, env, args[1:], thinpool.Exec)
 		case "inspect":
-			return nodeThinPoolInspect(ctx, env, args[1:], thinpool.Exec)
+			return nodeThinPoolInspect(ctx, env, args[1:], func(ctx context.Context, disk string) (thinpool.Inspection, error) {
+				return thinpool.Inspect(ctx, thinpool.Exec, disk)
+			})
 		case "recorded":
 			return nodeThinPoolRecorded(env, args[1:])
 		}
@@ -34,7 +36,9 @@ func NodeThinPool(ctx context.Context, env cli.Env, args []string) error {
 // with --json: blank, billet's pool, or refused with why. It reads only. A drive it could
 // not read is an error, never an answer, so a caller that gives a pool a drive only on
 // "blank" never erases one it could not judge.
-func nodeThinPoolInspect(ctx context.Context, env cli.Env, args []string, run thinpool.Runner) error {
+func nodeThinPoolInspect(ctx context.Context, env cli.Env, args []string,
+	inspect func(context.Context, string) (thinpool.Inspection, error),
+) error {
 	flags := cli.NewFlagSet("billet node thin-pool inspect", env.Stdout)
 	disk := flags.String("disk", "", "the whole drive to inspect (required)")
 	asJSON := flags.Bool("json", false, "print the answer as JSON")
@@ -47,7 +51,7 @@ func nodeThinPoolInspect(ctx context.Context, env cli.Env, args []string, run th
 		return errors.New("billet node thin-pool inspect: --disk is required")
 	}
 
-	got, err := thinpool.Inspect(ctx, run, *disk)
+	got, err := inspect(ctx, *disk)
 	if err != nil {
 		return fmt.Errorf("billet node thin-pool inspect: whether %s can be a root pool could not be told: %w",
 			*disk, err)
@@ -67,14 +71,17 @@ func nodeThinPoolInspect(ctx context.Context, env cli.Env, args []string, run th
 	return err
 }
 
-// recordedVolumes is what a node's pool registry records, as `thin-pool recorded` answers.
+// recordedVolumes is what a node's pool registry records, as `thin-pool recorded` answers:
+// its volumes, how many of them are discarded, and its origins, each a clone in the store
+// that only the pool's reclaim releases.
 type recordedVolumes struct {
 	Volumes   int `json:"volumes"`
 	Discarded int `json:"discarded"`
+	Origins   int `json:"origins"`
 }
 
 // nodeThinPoolRecorded prints how many volumes the pool registry under --state-dir
-// records, and how many of them are discarded, as JSON. A registry that is not there
+// records, how many of them are discarded, and how many origins it records, as JSON. A registry that is not there
 // records none; one that cannot be read is an error, never none, since a role removing a
 // node's pool asks this first (#707). It reads without the registry's lock, which the
 // registry's durable installs allow.
@@ -104,6 +111,8 @@ func nodeThinPoolRecorded(env cli.Env, args []string) error {
 			got.Discarded++
 		}
 	}
+
+	got.Origins = len(reg.Origins())
 
 	return writeJSONLine(env, got)
 }

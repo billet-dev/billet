@@ -56,8 +56,9 @@ if [ -d /sys/bus/rbd/devices ]; then
 		case "$name" in billet-*) kind=root ;; cache-v-*) kind=cache ;; *) kind=other ;; esac
 		d=$(printf '%s\n' "$stats" | awk '$1 == "BdiDirtied:" {print $2}')
 		w=$(printf '%s\n' "$stats" | awk '$1 == "BdiWritten:" {print $2}')
-		dirtied[$kind]=$((${dirtied[$kind]:-0} + ${d:-0}))
-		written[$kind]=$((${written[$kind]:-0} + ${w:-0}))
+		if [ -z "$d" ] || [ -z "$w" ]; then unreadable=$((unreadable + 1)); continue; fi
+		dirtied[$kind]=$((${dirtied[$kind]:-0} + d))
+		written[$kind]=$((${written[$kind]:-0} + w))
 		count[$kind]=$((${count[$kind]:-0} + 1))
 	done
 	for kind in root cache other; do
@@ -77,7 +78,11 @@ for ctrl in /sys/class/nvme/nvme*; do
 	serial=$(tr -d ' ' < "$ctrl/serial")
 	for ns in "$ctrl"/nvme*n*; do
 		[ -e "$ns/stat" ] || continue
-		say "drive_${serial}_written_gib_since_boot" "$(awk '{printf "%d", $7 * 512 / 1073741824}' "$ns/stat")"
+		if gib=$(awk '{printf "%d", $7 * 512 / 1073741824}' "$ns/stat" 2>/dev/null) && [ -n "$gib" ]; then
+			say "drive_${serial}_written_gib_since_boot" "$gib"
+		else
+			unread "drive_${serial}_written_gib_since_boot" "unreadable stat"
+		fi
 		break
 	done
 	if report=$(bounded smartctl --json=c -a "/dev/${ctrl##*/}" 2>/dev/null) || [ -n "${report:-}" ]; then
@@ -96,16 +101,19 @@ done
 if launches=$(bounded journalctl -u billet-node --since "$since" --no-pager -o cat 2>/dev/null | grep 'launched a microVM'); then
 	say launches "$(printf '%s\n' "$launches" | grep -c .)"
 	for stage in clone grow boot took; do
-		printf '%s\n' "$launches" | grep -o " $stage=[0-9.]*[mµn]*s" | sed "s/ $stage=//" | python3 -c '
+		printf '%s\n' "$launches" | grep -o " $stage=[0-9hmµnus.]*" | sed "s/ $stage=//" | python3 -c '
 import re, sys
-units = {"ns": 1e-9, "µs": 1e-6, "us": 1e-6, "ms": 1e-3, "s": 1}
-values = []
+units = {"h": 3600, "m": 60, "s": 1, "ms": 1e-3, "us": 1e-6, "µs": 1e-6, "ns": 1e-9}
+values, unparsed = [], 0
 for line in sys.stdin:
-    m = re.fullmatch(r"([0-9.]+)(ns|µs|us|ms|s)", line.strip())
-    if m:
-        values.append(float(m.group(1)) * units[m.group(2)])
+    parts = re.findall(r"([0-9.]+)(h|ms|us|µs|ns|m|s)", line.strip())
+    if parts and "".join(n + u for n, u in parts) == line.strip():
+        values.append(sum(float(n) * units[u] for n, u in parts))
+    elif line.strip():
+        unparsed += 1
 values.sort()
 stage = sys.argv[1]
+print(f"launch_{stage}_unparsed {unparsed}")
 if not values:
     print(f"launch_{stage} could-not-tell (no timing)")
 else:
@@ -121,14 +129,17 @@ fi
 # CEPH: each OSD's commit and apply latency, as Ceph reports it.
 if perf=$(bounded ceph --id "$ceph_id" --keyring "$keyring" osd perf --format json 2>/dev/null); then
 	printf '%s' "$perf" | python3 -c 'import json,sys
-d = json.load(sys.stdin)
-infos = d.get("osdstats", d).get("osd_perf_infos", [])
-for o in infos:
-    s = o["perf_stats"]
-    print(f"osd_{o[\"id\"]}_commit_latency_ms {s[\"commit_latency_ms\"]}")
-    print(f"osd_{o[\"id\"]}_apply_latency_ms {s[\"apply_latency_ms\"]}")
+try:
+    d = json.load(sys.stdin)
+    infos = d.get("osdstats", d).get("osd_perf_infos", [])
+except Exception:
+    infos = None
 if not infos:
-    print("osd_perf could-not-tell (no OSD in the answer)")'
+    print("osd_perf could-not-tell (no OSD in the answer)")
+else:
+    for o in infos:
+        print("osd_%s_commit_latency_ms %s" % (o["id"], o["perf_stats"]["commit_latency_ms"]))
+        print("osd_%s_apply_latency_ms %s" % (o["id"], o["perf_stats"]["apply_latency_ms"]))'
 else
 	unread osd_perf "ceph osd perf did not answer as client.$ceph_id"
 fi

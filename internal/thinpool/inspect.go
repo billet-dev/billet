@@ -2,7 +2,10 @@ package thinpool
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"path/filepath"
 )
 
@@ -44,55 +47,58 @@ func Inspect(ctx context.Context, run Runner, device string) (Inspection, error)
 		return Inspection{}, err
 	}
 
-	if disk, err := wholeDisk(name); err != nil {
-		return Inspection{}, err
-	} else if disk != name {
-		return Inspection{Drive: name, State: DriveRefused,
-			Reason: fmt.Sprintf("%s is a partition of %s; a pool is made on a whole drive", name, disk)}, nil
-	}
-
+	// A PARTITION HAS NONE, AND ProveBlank REFUSES IT AS ONE.
+	// A REFUSAL IS AN ANSWER, its reason the proofs': never an error, which is could-not-tell
+	// about the drive itself. A drive with no partitions is never the pool.
 	parts, err := partitions(name)
 	if err != nil {
 		return Inspection{}, err
 	}
 
-	if len(parts) == 0 {
-		if _, err := ProveBlank(ctx, run, device); err != nil {
-			return Inspection{Drive: name, State: DriveRefused, Reason: err.Error()}, nil
+	reason := "it has no partitions"
+	if len(parts) > 0 {
+		if reason, err = poolOn(ctx, run, name); err != nil {
+			return Inspection{}, err
 		}
-
-		return Inspection{Drive: name, State: DriveBlank}, nil
 	}
 
-	reason := poolOn(ctx, run, name)
 	if reason == "" {
 		return Inspection{Drive: name, State: DrivePool}, nil
 	}
 
-	// PARTITIONED AND NOT THE POOL: blank only if nothing is on any partition either.
-	_, err = ProveBlank(ctx, run, device)
-	if err == nil {
+	_, notBlank := ProveBlank(ctx, run, device)
+	if notBlank == nil {
 		return Inspection{Drive: name, State: DriveBlank}, nil
 	}
 
 	return Inspection{Drive: name, State: DriveRefused,
-		Reason: fmt.Sprintf("it is not billet's pool (%s), and not blank (%v)", reason, err)}, nil
+		Reason: fmt.Sprintf("it is not billet's pool (%s), and not blank (%v)", reason, notBlank)}, nil
 }
 
-// poolOn is why the drive name is not billet's pool, or empty when it is.
-func poolOn(ctx context.Context, run Runner, name string) string {
+// poolOn is why the drive name is not billet's pool, or empty when it is. A label with no
+// link is an answer; a link or a drive that cannot be read is could-not-tell, an error.
+func poolOn(ctx context.Context, run Runner, name string) (string, error) {
 	links := map[string]string{}
 
 	for _, label := range []string{MetadataLabel, DataLabel} {
 		link := filepath.Join(byPartLabel, label)
 
-		part, err := kernelName(link)
-		if err != nil {
-			return fmt.Sprintf("the pool's label %s names no partition (%v)", label, err)
+		if _, err := os.Lstat(link); errors.Is(err, fs.ErrNotExist) {
+			return fmt.Sprintf("the pool's label %s names no partition", label), nil
 		}
 
-		if disk, err := wholeDisk(part); err != nil || disk != name {
-			return fmt.Sprintf("the pool's label %s names %s, not a partition of %s", label, part, name)
+		part, err := kernelName(link)
+		if err != nil {
+			return "", err
+		}
+
+		disk, err := wholeDisk(part)
+		if err != nil {
+			return "", err
+		}
+
+		if disk != name {
+			return fmt.Sprintf("the pool's label %s names %s, not a partition of %s", label, part, name), nil
 		}
 
 		links[label] = link
@@ -102,9 +108,11 @@ func poolOn(ctx context.Context, run Runner, name string) string {
 	// check of a configuration's paths would hold them to.
 	pool := &Pool{Name: PoolName, Metadata: links[MetadataLabel], Data: links[DataLabel], run: run}
 
-	if _, err := ProveDedicated(ctx, run, pool); err != nil {
-		return err.Error()
+	// NOT DEDICATED IS AN ANSWER, its reason the proof's.
+	_, notDedicated := ProveDedicated(ctx, run, pool)
+	if notDedicated == nil {
+		return "", nil
 	}
 
-	return ""
+	return notDedicated.Error(), nil
 }
