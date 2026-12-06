@@ -2,14 +2,15 @@ package realsandbox
 
 import (
 	"slices"
+	"strings"
 	"testing"
 )
 
 // BILLET'S OWN rbd CALLS ARE READ, AND NOTHING ELSE IS: each shape ceph.Client gives
 // (identity first, a pool by -p, a snapshot's spec, the blocklist option's value)
 // says what it made, mapped or took away, and on which cluster; a shape it does not
-// give, or an argument that could hide a second field, is not read at all, so nothing
-// it names is undone.
+// give, or an argument that could hide a second field, is not read at all, so a plan
+// of its calls undoes nothing.
 func TestARecordedRBDCallIsReadOnlyInBilletsGrammar(t *testing.T) {
 	t.Parallel()
 
@@ -26,35 +27,37 @@ func TestARecordedRBDCallIsReadOnlyInBilletsGrammar(t *testing.T) {
 			rbdCall{understood: true, created: "cache/billet-l1", conf: conf, identity: id}},
 		{"create", with("create", "cache/cache-v-a", "--size", "64M", "--image-feature", "layering"),
 			rbdCall{understood: true, created: "cache/cache-v-a", conf: conf, identity: id}},
-		{"create by -p", with("-p", "images", "create", "g2", "--size", "1"),
+		{"create by -p", with("-p", "images", "create", "g2", "--size", "1", "--object-size", "4M"),
 			rbdCall{understood: true, created: "images/g2", conf: conf, identity: id}},
 		{"import", with("import", "--image-feature", "layering", "-", "cache/golden-x"),
 			rbdCall{understood: true, created: "cache/golden-x", conf: conf, identity: id}},
-		{"cp", []string{"cp", "a/b", "a/c"}, rbdCall{understood: true, created: "a/c"}},
 		{"map", with("device", "map", "-o", "osd_request_timeout=300", "cache/billet-l1"),
 			rbdCall{understood: true, mapped: "cache/billet-l1", conf: conf, identity: id}},
 		{"a read-only map of a snapshot", with("device", "map", "-o", "x=1", "--read-only", "images/g@1"),
 			rbdCall{understood: true, mapped: "images/g@1", conf: conf, identity: id}},
 		{"rm", with("rm", "cache/billet-l1"), rbdCall{understood: true, removed: "cache/billet-l1", conf: conf, identity: id}},
-		{"trash mv", with("trash", "mv", "cache/billet-l1"),
+		{"trash mv", with("--rbd_blocklist_on_break_lock", "false", "trash", "mv", "cache/billet-l1"),
 			rbdCall{understood: true, removed: "cache/billet-l1", conf: conf, identity: id}},
 		{"rename", []string{"rename", "cache/billet-l1", "cache/golden-l1"},
 			rbdCall{understood: true, removed: "cache/billet-l1", renamed: "cache/golden-l1"}},
-		{"the blocklist option", with("--rbd_blocklist_on_break_lock", "false", "snap", "create", "cache/x@g1"),
-			rbdCall{understood: true, conf: conf, identity: id}},
 		{"a listing", with("--format", "json", "device", "list"), rbdCall{understood: true, conf: conf, identity: id}},
 		{"no pool", []string{"create", "image", "--size", "1"}, rbdCall{}},
 		{"a namespace in the spec", []string{"create", "a/ns/c", "--size", "1"}, rbdCall{}},
 		{"a namespace option", []string{"--namespace", "ns", "create", "a/b"}, rbdCall{}},
 		{"a pool twice", []string{"-p", "a", "create", "a/b"}, rbdCall{}},
+		{"-p given twice", []string{"-p", "a", "-p", "b", "create", "c"}, rbdCall{}},
 		{"a pool for a clone", []string{"-p", "a", "clone", "b@1", "c"}, rbdCall{}},
+		{"a spelling billet never gives", []string{"-c", "/x.conf", "device", "map", "a/b"}, rbdCall{}},
+		{"--pool", []string{"--pool", "a", "create", "b"}, rbdCall{}},
 		{"an unknown option", []string{"--whatever", "create", "a/b"}, rbdCall{}},
 		{"an option with =", []string{"--id=x", "device", "map", "a/b"}, rbdCall{}},
 		{"an identity twice", []string{"--id", "x", "--id", "y", "device", "map", "a/b"}, rbdCall{}},
+		{"a conf twice", []string{"--conf", "/a", "--conf", "/b", "device", "map", "a/b"}, rbdCall{}},
 		{"an empty identity", []string{"--id", "", "device", "map", "a/b"}, rbdCall{}},
 		{"an option for a value", []string{"--id", "--conf", "device", "map", "a/b"}, rbdCall{}},
 		{"the blocklist option bare", []string{"--rbd_blocklist_on_break_lock", "map", "a/b"}, rbdCall{}},
 		{"an unknown verb that maps", []string{"nbd", "map", "a/b"}, rbdCall{}},
+		{"an alias billet never gives", []string{"mv", "a/b", "a/c"}, rbdCall{}},
 		{"a value hiding a tab", []string{"create", "a/b\tc"}, rbdCall{}},
 		{"a value hiding a newline", []string{"device", "map", "a/b\ncache/billet-x"}, rbdCall{}},
 		{"a clone with no target", []string{"clone", "a/b@1"}, rbdCall{}},
@@ -68,6 +71,82 @@ func TestARecordedRBDCallIsReadOnlyInBilletsGrammar(t *testing.T) {
 			got.removed != tc.want.removed || got.renamed != tc.want.renamed || got.conf != tc.want.conf ||
 			!slices.Equal(got.identity, tc.want.identity) {
 			t.Errorf("%s: %q read as %+v, want %+v", tc.name, tc.args, got, tc.want)
+		}
+	}
+}
+
+// EVERY SHAPE BILLET'S CEPH STORE GIVES rbd IS READ, as it gives it (internal/store/ceph's
+// rbdCmd, rbdCmdWithin, rbdMap and streamWithin, with ceph.Client.identity first and
+// --format json where it asks for JSON): one it is not would refuse every teardown's
+// plan of a run that gave it, and the teardown would unmap nothing.
+func TestEveryShapeTheStoreGivesIsRead(t *testing.T) {
+	t.Parallel()
+
+	const h = "0123456789abcdef"
+
+	for _, shape := range []string{
+		"-p images image-meta get g key",
+		"-p images image-meta list g",
+		"image-meta get cache/i key",
+		"--rbd_blocklist_on_break_lock false image-meta set cache/i key value",
+		"--rbd_blocklist_on_break_lock false image-meta remove cache/i key",
+		"image-meta remove cache/i key",
+		"create cache/i --size 64M --image-feature layering,exclusive-lock,object-map,fast-diff",
+		"create cache/lock --size 1",
+		"-p images create g --size 100M --object-size 4M",
+		"info cache/i",
+		"info cache/i@gen",
+		"-p images info g",
+		"-p cache --image-id " + h + " info",
+		"--rbd_blocklist_on_break_lock false snap create cache/i@gen",
+		"-p images snap create g@gen",
+		"--rbd_blocklist_on_break_lock false snap rm cache/i@gen",
+		"-p images snap rm g@gen",
+		"snap rm images/g@gen",
+		"--rbd_blocklist_on_break_lock false snap purge cache/i",
+		"snap ls cache/i",
+		"-p images snap ls g",
+		"snap ls --all cache/i",
+		"snap ls --all -p cache --image-id " + h,
+		"snap unprotect cache/i@s",
+		"clone cache/i@s cache/j --image-feature layering",
+		"clone images/g@1 cache/billet-l1",
+		"--rbd_blocklist_on_break_lock false flatten cache/i",
+		"--rbd_blocklist_on_break_lock false rm cache/i",
+		"rm cache/i",
+		"--rbd_blocklist_on_break_lock false trash mv cache/i",
+		"trash list cache",
+		"--rbd_blocklist_on_break_lock false trash rm cache/" + h,
+		"trash restore -p cache --image-id " + h + " --image claim",
+		"-p cache ls",
+		"resize --size 100M cache/billet-l1",
+		"-p images resize --size 100M g",
+		"device map -o osd_request_timeout=300 cache/i",
+		"device map -o osd_request_timeout=300 --read-only images/g@1",
+		"device unmap /dev/rbd3",
+		"device unmap cache/i",
+		"device list",
+		"--rbd_blocklist_on_break_lock false rename cache/a cache/b",
+		"children cache/i",
+		"children -p cache --image-id " + h,
+		"children --all cache/i --snap-id 4",
+		"children --all cache/i@s",
+		"status cache/i",
+		"diff --from-snap s cache/i",
+		"--rbd_blocklist_on_break_lock false lock rm cache/i client.4 locker",
+		"lock add cache/i cookie",
+		"lock ls cache/i",
+		"import --image-feature layering - cache/golden-x",
+		"export cache/golden-x -",
+	} {
+		for _, prefix := range [][]string{
+			{"--id", "billet"},
+			{"--id", "billet", "--conf", "/etc/ceph/ceph.conf", "--keyring", "/etc/ceph/k", "--format", "json"},
+		} {
+			args := append(slices.Clone(prefix), strings.Fields(shape)...)
+			if !parseRBDCall(args).understood {
+				t.Errorf("the store's %q is not read", args)
+			}
 		}
 	}
 }

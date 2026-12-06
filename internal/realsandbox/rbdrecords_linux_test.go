@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -34,9 +35,9 @@ func writeExecutable(t *testing.T, path, body string) {
 func writeWrapper(t *testing.T, fake string) (string, string) {
 	t.Helper()
 
-	setpriv, err := exec.LookPath("setpriv")
+	tools, err := lookWrapperTools()
 	if err != nil {
-		t.Skipf("no setpriv here, which the wrapper ends its call with: %v", err)
+		t.Skipf("the wrapper's tools are not all here: %v", err)
 	}
 
 	dir := t.TempDir()
@@ -50,7 +51,7 @@ func writeWrapper(t *testing.T, fake string) (string, string) {
 	writeExecutable(t, stub, fake)
 
 	wrapper := filepath.Join(dir, "rbd")
-	writeExecutable(t, wrapper, rbdWrapperScript(records, setpriv, stub))
+	writeExecutable(t, wrapper, rbdWrapperScript(records, tools, stub))
 
 	return wrapper, records
 }
@@ -118,6 +119,27 @@ func TestTheRBDWrapperRecordsEachCallAndRunsIt(t *testing.T) {
 	if err != nil || !bytes.Equal(raw, []byte(strings.Join(args, "\x00")+"\x00")) {
 		t.Errorf("the intent holds %q, %v; want every argument NUL-terminated", raw, err)
 	}
+
+	// THE NEXT CALL IS NAMED AFTER IT, whatever the clock says: the count, under its lock.
+	cmd = exec.CommandContext(t.Context(), wrapper, "device", "list")
+	cmd.Stdin = strings.NewReader("in\n")
+
+	if err := cmd.Run(); err == nil {
+		t.Fatal("the fake's status 3 was not answered")
+	}
+
+	calls, problems, err = readRecordedCalls(records)
+	if err != nil || len(problems) > 0 || len(calls) != 2 {
+		t.Fatalf("records: %+v, %v, %v", calls, problems, err)
+	}
+
+	names := []string{calls[0].name, calls[1].name}
+	slices.Sort(names)
+
+	if !strings.HasPrefix(names[0], "call.000000000001.") || !strings.HasPrefix(names[1], "call.000000000002.") ||
+		!recordName.MatchString(names[0]) || !recordName.MatchString(names[1]) {
+		t.Errorf("the calls were named %q, want the first and second of the count", names)
+	}
 }
 
 // A CALL THAT CANNOT BE RECORDED, OR WHOSE CLUSTER THE ENVIRONMENT COULD CHOOSE, IS NEVER
@@ -132,6 +154,8 @@ func TestTheRBDWrapperRunsNoCallItCannotRecordWhole(t *testing.T) {
 		"nowhere to record": {remove: true},
 		"CEPH_CONF":         {env: "CEPH_CONF=/tmp/other.conf"},
 		"CEPH_ARGS":         {env: "CEPH_ARGS=--id other"},
+		"CEPH_KEYRING":      {env: "CEPH_KEYRING=/tmp/other.keyring"},
+		"CEPH_CLUSTER":      {env: "CEPH_CLUSTER=other"},
 	} {
 		ran := filepath.Join(t.TempDir(), "ran")
 		wrapper, records := writeWrapper(t, "#!/bin/sh\n: > "+ran+"\n")
@@ -175,6 +199,20 @@ func TestKillingTheRBDWrapperEndsItsRBD(t *testing.T) {
 
 	c := waitRecorded(t, records)
 
+	t.Cleanup(func() {
+		if start, gone, err := startTime(c.pid); err == nil && !gone && start == c.start {
+			if err := syscall.Kill(c.pid, syscall.SIGKILL); err != nil {
+				t.Logf("end the rbd %d the test left: %v", c.pid, err)
+			}
+		}
+	})
+
+	// THE RECORD NAMES THE rbd ITSELF, by its start: one that named another field would
+	// never be ended by it.
+	if start, gone, err := startTime(c.pid); err != nil || gone || start != c.start {
+		t.Fatalf("the recorded start %d is not the running rbd %d's (%d, gone %v, %v)", c.start, c.pid, start, gone, err)
+	}
+
 	if err := cmd.Process.Kill(); err != nil {
 		t.Fatal(err)
 	}
@@ -184,8 +222,8 @@ func TestKillingTheRBDWrapperEndsItsRBD(t *testing.T) {
 	}
 
 	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
-		start, gone, err := startTime(c.pid)
-		if err == nil && (gone || start != c.start) {
+		_, gone, err := startTime(c.pid)
+		if err == nil && gone {
 			return
 		}
 
@@ -303,7 +341,18 @@ func TestAnUnmapThatHangsIsLeftAtItsBound(t *testing.T) {
 
 	dir := t.TempDir()
 	fake := filepath.Join(dir, "rbd")
-	writeExecutable(t, fake, "#!/bin/sh\nprintf '%s\\n' \"$*\" >> "+dir+"/calls\nexec sleep 600\n")
+	writeExecutable(t, fake, "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '"+dir+"/calls'\necho $$ > '"+dir+"/pid'\n"+
+		"exec sleep 600\n")
+
+	t.Cleanup(func() {
+		if raw, err := os.ReadFile(filepath.Join(dir, "pid")); err == nil {
+			if pid, err := strconv.Atoi(strings.TrimSpace(string(raw))); err == nil {
+				if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
+					t.Logf("end the unmap %d the test left: %v", pid, err)
+				}
+			}
+		}
+	})
 
 	began := time.Now()
 	failures := unmapWhatTheRunsMade(t, fake, unmapPlan{unmap: map[string]unmap{
@@ -321,6 +370,26 @@ func TestAnUnmapThatHangsIsLeftAtItsBound(t *testing.T) {
 	body, err := os.ReadFile(filepath.Join(dir, "calls"))
 	if err != nil || string(body) != "device unmap cache/billet-a\n" {
 		t.Errorf("rbd was asked %q (%v), want the first unmap alone", body, err)
+	}
+
+	// LEFT RUNNING, NEVER KILLED: an unmap interrupted in flight can blocklist the host.
+	raw, err := os.ReadFile(filepath.Join(dir, "pid"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// STILL RUNNING A WHILE AFTER, so a kill sent as the bound passed has landed.
+	for range 10 {
+		if _, gone, err := startTime(pid); err != nil || gone {
+			t.Fatalf("the unmap that did not answer was ended (%v), not left to end on its own", err)
+		}
+
+		time.Sleep(50 * time.Millisecond)
 	}
 }
 

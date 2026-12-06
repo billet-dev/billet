@@ -109,7 +109,7 @@ func gone(path string) bool {
 
 // recordName is an intent's name as the wrapper makes it: its count, twelve digits,
 // and mktemp's eight characters.
-var recordName = regexp.MustCompile(`^call\.[0-9]{12}\.[A-Za-z0-9]{8}$`)
+var recordName = regexp.MustCompile(`^call\.\d{12}\.[A-Za-z0-9]{8}$`)
 
 // readRecordedCalls is every call recorded in dir, by its intent, with every problem
 // found: an intent not NUL-terminated whole, a pid or status record that is not one
@@ -441,7 +441,12 @@ func undoRecordedMaps(t *testing.T, m *made, swept bool) {
 	}
 
 	if !swept {
-		calls, _, _ := readRecordedCalls(m.records)
+		// READ ONLY TO NAME WHAT IS LEFT: records that cannot be read name nothing.
+		calls, _, err := readRecordedCalls(m.records)
+		if err != nil {
+			calls = nil
+		}
+
 		refuse("not every process of the sandbox was proved ended, so its rbd may still begin calls", calls)
 
 		return
