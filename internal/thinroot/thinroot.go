@@ -1356,6 +1356,28 @@ func (d *Disk) RootStoreHolds(ctx context.Context, name, recorded string) error 
 	return nil
 }
 
+// HoldsVolume answers whether the registry names a volume name, read without the disk's
+// mutex or its lock, and its directory flushed when it does not, so a forget a crash left
+// unflushed is not undone by a power loss after a caller acted on the answer: what a node
+// routing a root disk's discard by its record asks before it discards in the store without
+// the pool (#707), never waiting on a purge that holds the lock across a stalled discard.
+// A name is recorded only by its own launch, which the provider's lock on the lease keeps
+// from any teardown of the name in its process; a teardown in another process (a handover)
+// that races one finds the volume held or not, and either answer discards safely, the
+// store's discard being idempotent. A registry that cannot be read is could-not-tell.
+func (d *Disk) HoldsVolume(name string) (bool, error) {
+	reg, err := thinpool.OpenRegistry(d.dir)
+	if err != nil {
+		return false, err
+	}
+
+	if _, ok := reg.Lookup(name); ok {
+		return true, nil
+	}
+
+	return false, reg.Sync()
+}
+
 // DiscardRoot discards the root disk name, its jail's record of where it was made
 // unknown: a thin volume the registry holds is marked, and anything else goes to the
 // store's discard, which is idempotent, as an RBD clone from before the node's root

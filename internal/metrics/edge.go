@@ -12,6 +12,7 @@ import (
 type EdgeObserver struct {
 	stripped *prometheus.CounterVec
 	known    map[string]bool
+	dropped  prometheus.Counter
 }
 
 // EdgeObserver registers and returns the edge's metrics. Every reason is reported
@@ -29,9 +30,20 @@ func (r *Registry) EdgeObserver(reasons []string) (*EdgeObserver, error) {
 				"preview contract is not kept (ADR-045), unless a client sent such a field itself.",
 		}, []string{"reason"}),
 		known: map[string]bool{otherCause: true},
+		dropped: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "billet_edge_audit_uses_dropped_total",
+			Help: "Uses of the API by applications' keys the edge counted and could not record in the audit " +
+				"(#1029): a minute's distinct uses past what it holds between writes, or a write that failed. A " +
+				"write whose commit went unanswered is counted here and may also have been recorded. Rising, the " +
+				"audit counts fewer uses than were made.",
+		}),
 	}
 
 	if err := r.reg.Register(o.stripped); err != nil {
+		return nil, fmt.Errorf("metrics: register the edge's: %w", err)
+	}
+
+	if err := r.reg.Register(o.dropped); err != nil {
 		return nil, fmt.Errorf("metrics: register the edge's: %w", err)
 	}
 
@@ -44,6 +56,9 @@ func (r *Registry) EdgeObserver(reasons []string) (*EdgeObserver, error) {
 
 	return o, nil
 }
+
+// AuditUsesDropped counts n keys' uses the edge could not record.
+func (o *EdgeObserver) AuditUsesDropped(n int) { o.dropped.Add(float64(n)) }
 
 // PreviewStripped counts one request's breach by its reason.
 func (o *EdgeObserver) PreviewStripped(reason string) {

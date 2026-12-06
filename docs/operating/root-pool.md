@@ -23,7 +23,7 @@ node:
       fill_limit_percent: 85
 ```
 
-A node's start activates the pool and never makes one. A node with a root pool does not yet serve workspaces, goldens or their views: those disks must stay in Ceph, and the routing that keeps them there is still to be built ([ADR-033](../reference/decisions/adr-033-root-disks-on-a-local-thin-pool.md)'s amendment of 2026-12-04). Until it is, give a pool only to a node that runs jobs alone.
+A node's start activates the pool and never makes one. Only a job's own root disk is made on the pool: a golden build, a restore from a golden, a workspace and its views, a browser session and a completion root keep their disks in Ceph, which alone can capture, publish or keep them, so a pool node serves everything a Ceph node does ([ADR-033](../reference/decisions/adr-033-root-disks-on-a-local-thin-pool.md)'s amendment of 2026-12-05).
 
 ## Reading its wear
 

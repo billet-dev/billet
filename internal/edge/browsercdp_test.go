@@ -96,11 +96,13 @@ func (f *fakeCDP) counts() (opened, ended, aborted int) {
 }
 
 // cdpRig is an edge taking the tests' application's key, with a CDP route over cdp,
-// served on a real listener: a CDP stream takes its connection whole.
+// served on a real listener: a CDP stream takes its connection whole. It counts the key's
+// uses, so every stream here is carried through what counts them.
 type cdpRig struct {
 	*keyRig
-	cdp *fakeCDP
-	url string
+	cdp  *fakeCDP
+	url  string
+	uses *memUses
 }
 
 func newCDPRig(t *testing.T) *cdpRig {
@@ -110,10 +112,12 @@ func newCDPRig(t *testing.T) *cdpRig {
 	cdp := newFakeCDP()
 	t.Cleanup(cdp.stop)
 
+	uses := &memUses{}
+
 	srv, err := New(t.Context(), Options{Origin: origin, Secure: true, Lifetime: 12 * time.Hour,
 		Recheck: 5 * time.Minute, Served: webauth.NewScope([]string{"acme"}, nil), Store: r.store, GitHub: r.gh,
 		API: r.api, Schema: []byte(`{}`), Now: r.clock.Now, Log: slog.New(slog.DiscardHandler),
-		Applications: &ApplicationOptions{Store: r.keys}, Browsers: cdp})
+		Applications: &ApplicationOptions{Store: r.keys, Uses: uses}, Browsers: cdp})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -125,7 +129,7 @@ func newCDPRig(t *testing.T) *cdpRig {
 	ts := httptest.NewServer(r.h)
 	t.Cleanup(ts.Close)
 
-	return &cdpRig{keyRig: r, cdp: cdp, url: ts.URL}
+	return &cdpRig{keyRig: r, cdp: cdp, url: ts.URL, uses: uses}
 }
 
 const cdpKey = "dGhlIHNhbXBsZSBub25jZQ=="
@@ -326,6 +330,32 @@ func TestACDPStreamEndsWithItsKeyAndItsSession(t *testing.T) {
 	}
 }
 
+// A KEY'S CDP STREAM IS ONE USE OF ITS ROUTE, counted once the stream ends, its status
+// the upgrade's: the stream is carried through what counts it, which the stream's
+// hijack reaches through.
+func TestAKeysCDPStreamIsCountedOnceItEnds(t *testing.T) {
+	t.Parallel()
+
+	cr := newCDPRig(t)
+	cr.upgraded(t)
+	cr.cdp.stop()
+
+	waitFor(t, func() bool {
+		cr.srv.uses.mu.Lock()
+		defer cr.srv.uses.mu.Unlock()
+
+		return len(cr.srv.uses.held) == 1
+	})
+
+	cr.srv.flushKeyUses(t.Context())
+
+	got, _ := cr.uses.recorded()
+	if len(got) != 1 || got[0].Route != "/api/v1/browser/sessions/{id}/cdp" || got[0].Method != http.MethodGet ||
+		got[0].Status != http.StatusSwitchingProtocols || got[0].KeyID != keyID || got[0].Uses != 1 {
+		t.Fatalf("a key's CDP stream was recorded %+v", got)
+	}
+}
+
 // WHAT A CDP REQUEST MAY BE IS DECIDED BEFORE ANYTHING IS OPENED: anything but a GET, a
 // request carrying an Origin, a handshake that is not a WebSocket's, no key, and another
 // application's session are refused, and no stream is opened for any of them.
@@ -461,6 +491,20 @@ func TestAnEngineThatDoesNotUpgradeIsRefused(t *testing.T) {
 
 				return ended == 1 && aborted >= 1 && held == 0 && len(cr.srv.cdps.slots) == 0
 			})
+
+			// AND THE KEY'S USE IS THE 502 IT WAS ANSWERED, never an upgrade it did not get.
+			waitFor(t, func() bool {
+				cr.srv.uses.mu.Lock()
+				defer cr.srv.uses.mu.Unlock()
+
+				return len(cr.srv.uses.held) == 1
+			})
+
+			cr.srv.flushKeyUses(t.Context())
+
+			if got, _ := cr.uses.recorded(); len(got) != 1 || got[0].Status != http.StatusBadGateway {
+				t.Errorf("a refused stream's use was recorded %+v; want a 502", got)
+			}
 		})
 	}
 }

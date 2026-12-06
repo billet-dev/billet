@@ -129,8 +129,9 @@ const ClockTolerance = time.Second
 // carrying an application's warm stack across a fork (CarriesWarmStack); 9, its start
 // linking the directories its owner's home persists (PersistsHomeDirs); 10, its start
 // recording Claude Code's trust of its checkout and giving git its owner's identity
-// (RunsUnattended); 12, its checkout service publishing a scheduled run's branch
-// (PublishesBranch).
+// (RunsUnattended); 11, its checkout service's suspend, wake and unsuspend, the journalled
+// barrier of a suspension (Suspends, #514); 12, its checkout service publishing a scheduled
+// run's branch (PublishesBranch).
 const BarrierRevision = 12
 
 // PublishRevision is the first revision whose checkout service answers a head read and a push
@@ -231,6 +232,15 @@ const TokenRevision = 6
 // token in its receiver: one that does not reads it from its metadata, which no token
 // reaches any more, so its node gives it none.
 func ReceivesToken(revision int) bool { return revision >= TokenRevision }
+
+// SuspendRevision is the first revision whose checkout service prepares its guest for a
+// suspension's capture and releases it once restored (`suspend`, `wake`; #514): its agent
+// ended and started again, its applications frozen and thawed, its home unmounted.
+const SuspendRevision = 11
+
+// Suspends reports whether a guest whose barrier ran revision can be suspended: one that
+// cannot is refused a suspend in words, its golden to be built again.
+func Suspends(revision int) bool { return revision >= SuspendRevision }
 
 // MinBarrierRevision is the least a node accepts: a fork whose barrier proves less is
 // refused for good (RefusedUnsupported), and its golden must be captured again.

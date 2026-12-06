@@ -187,6 +187,92 @@
         ],
         "type": "object"
       },
+      "api.AuditList": {
+        "additionalProperties": false,
+        "description": "AuditList is a page of the audit, in the order of its records' times.",
+        "properties": {
+          "next": {
+            "description": "Next is the cursor of the next page, absent when this one is the range's last. It carries the range's end, so a later page needs only the same since.",
+            "type": "string"
+          },
+          "records": {
+            "items": {
+              "$ref": "#/components/schemas/api.AuditRecordResponse"
+            },
+            "type": "array"
+          },
+          "since": {
+            "description": "Since and Until are the range the page is of, RFC 3339: Until the one asked, or the settled past the first page was read at, which every later page of it keeps.",
+            "type": "string"
+          },
+          "until": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "records",
+          "since",
+          "until"
+        ],
+        "type": "object"
+      },
+      "api.AuditRecordResponse": {
+        "additionalProperties": false,
+        "description": "AuditRecordResponse is one record of the audit.",
+        "properties": {
+          "actor": {
+            "description": "Actor is who acted: application (one of its keys), live_view (a live view's token's holder), operator, or controller (billet itself, a timeout or a proof).",
+            "type": "string"
+          },
+          "at": {
+            "description": "At is when it happened, RFC 3339 on billet's clock: for a key's use or a live view's opens, the minute they were counted in.",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "key_id": {
+            "description": "KeyID and KeyPrefix are the key the record is of, by its id and its listed prefix: the key that asked, or for key_created and key_revoked the key made or revoked, which an operator did.",
+            "type": "string"
+          },
+          "key_prefix": {
+            "type": "string"
+          },
+          "kind": {
+            "description": "Kind is what was done: key_used, session_started (a key's start of a session, recorded where it is asked, whether or not it then runs), session_release_asked, session_ended, context_created, context_read, context_written, context_deleted, live_view_minted, live_view_revoked, live_view_opened, or one done to the application itself (application_created, quotas_changed, key_created, key_revoked, embed_origins, webhook_set, and the rest).",
+            "type": "string"
+          },
+          "method": {
+            "description": "Method and Status are a key's use's, for key_used alone: the method it asked by, one HTTP defines or OTHER, and the status it was answered.",
+            "type": "string"
+          },
+          "source": {
+            "description": "Source is the network address the request came from, as the edge saw it: a proxy's where one stands in front. Absent for what no request asked.",
+            "type": "string"
+          },
+          "status": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "subject": {
+            "description": "Subject is what it was done to: a session, a context, a live view's token or a key by its id, or for a key's use the route by its pattern, never the path asked.",
+            "type": "string"
+          },
+          "uses": {
+            "description": "Uses is how many actions the record stands for: one, but for a key's use and a live view's opens, which are one record a minute for each route, method, status and source, or token and source.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "actor",
+          "at",
+          "id",
+          "kind",
+          "uses"
+        ],
+        "type": "object"
+      },
       "api.BrowserContextList": {
         "additionalProperties": false,
         "description": "BrowserContextList is the contexts a lookup found: none or one.",
@@ -4681,6 +4767,120 @@
           }
         ],
         "summary": "Replace the https origins that may frame the application's sessions' live view"
+      }
+    },
+    "/api/v1/audit": {
+      "get": {
+        "operationId": "listAudit",
+        "parameters": [
+          {
+            "description": "the range's start, inclusive",
+            "in": "query",
+            "name": "since",
+            "required": false,
+            "schema": {
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          {
+            "description": "the range's end, exclusive, at most 2m ago, while the last minutes' counts are still being written; absent, 2m ago, or with a cursor the end it carries",
+            "in": "query",
+            "name": "until",
+            "required": false,
+            "schema": {
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          {
+            "description": "the last page's next, with the same since",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "at most this many, 1 to 500; absent, 100",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.AuditList"
+                }
+              }
+            },
+            "description": "The application's audit over a range of time, in order: who did what with its keys, sessions, contexts and live views, and from where"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request is not one this route understands"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request carries no authentication the control plane accepts"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request is not allowed"
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "this control plane does not offer what was asked"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "who the caller is, what they may see, or what they asked for could not be read just now"
+          }
+        },
+        "security": [
+          {
+            "applicationKey": []
+          }
+        ],
+        "summary": "The application's audit over a range of time, in order: who did what with its keys, sessions, contexts and live views, and from where"
       }
     },
     "/api/v1/browser/contexts": {

@@ -1,0 +1,113 @@
+---
+# A RENDERED CONFIGURATION IS VALIDATED BEFORE IT IS INSTALLED (#1560), by the
+# billet that will read it: on an ordinary converge the installed binary, which
+# keeps running; in a binary upgrade the staged candidate, before the
+# transaction's first stop. A rendering billet refuses never reaches the
+# installed file. Measured on a reference deployment, 2026-12-05: a render
+# installed in place and refused only by the later `billet check` left the
+# running control plane on the file it had loaded and an invalid file on disk,
+# which any restart would have failed to start on.
+#
+# The caller names:
+#   billet_config_validate_binary     the billet that judges
+#   billet_config_validate_path       the rendering, beside where it goes
+#   billet_config_validate_unchanged  what the failure says was left alone
+#
+# THE QUESTION IS `billet check --config-only`, the configuration's own load and
+# validation and nothing of the host, so its answer does not depend on what this
+# converge has not prepared yet. Anything but exit 0, a timeout included,
+# refuses. A billet from before the flag cannot be asked it, and is NOT asked a
+# full `billet check` instead: that check opens the ledger (on SQLite, creating
+# one where the ledger's volume is not mounted yet), sources the server
+# environment and probes Firecracker and Ceph, none of which this converge has
+# prepared at this point. Its rendering is installed and judged by the
+# post-install check, as every rendering was before, with the replaced file kept
+# (config-keep-previous.yml); a candidate from before the flag is judged by the
+# transaction's own check of its candidate, which rolls back to the preserved
+# file.
+#
+# Every release answers `check -h` with its usage and exit 0, so any other answer
+# (no binary, a crash, a hang) is a judge that cannot be asked, and refuses.
+- name: Ask the validating billet whether it checks a configuration alone
+  ansible.builtin.command:
+    argv:
+      - timeout
+      - -k
+      - "10"
+      - "60"
+      - "{{ billet_config_validate_binary }}"
+      - check
+      - -h
+  register: billet_config_validate_help
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  become: "{{ billet_config_validate_become | default(true) | bool }}"
+
+- name: Refuse a judge that cannot be asked
+  ansible.builtin.assert:
+    that:
+      - billet_config_validate_help.rc is defined
+      - billet_config_validate_help.rc == 0
+    fail_msg: >-
+      Could not ask {{ billet_config_validate_binary }} whether it accepts the configuration this
+      converge renders for {{ inventory_hostname }}: `check -h` exited
+      {{ billet_config_validate_help.rc | default('without a status') }}{{ ', its time ran out'
+         if billet_config_validate_help.rc | default(0) in [124, 137] else '' }}:
+      {{ (billet_config_validate_help.stderr | default('') | trim | truncate(1000))
+         or (billet_config_validate_help.msg | default('nothing said')) }}.
+      {{ billet_config_validate_unchanged }}
+
+# Matched as the flag's own help line, which Go's flag package prints with one
+# dash and an indent: never a word elsewhere in the usage or an error.
+- name: Record whether the validating billet checks a configuration alone
+  ansible.builtin.set_fact:
+    billet_config_validate_alone: >-
+      {{ (billet_config_validate_help.stdout | default('')) is search('(?m)^[ \t]+--?config-only([ \t]|$)') or
+         (billet_config_validate_help.stderr | default('')) is search('(?m)^[ \t]+--?config-only([ \t]|$)') }}
+
+- name: Validate the rendered configuration before it is installed
+  ansible.builtin.command:
+    argv:
+      - timeout
+      - -k
+      - "10"
+      - "120"
+      - "{{ billet_config_validate_binary }}"
+      - check
+      - --config-only
+      - --config
+      - "{{ billet_config_validate_path }}"
+  register: billet_config_validate_result
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  become: "{{ billet_config_validate_become | default(true) | bool }}"
+  when: billet_config_validate_alone | bool
+
+- name: Report a rendering this billet cannot judge before its install
+  ansible.builtin.debug:
+    msg: >-
+      {{ billet_config_validate_binary }} predates `billet check --config-only`, so the
+      rendering is not judged before it is installed: as before, `billet check` judges it
+      afterwards (in a binary upgrade, the transaction's own check, which rolls back), so a
+      configuration billet refuses can still be installed on this host until its billet is
+      upgraded, and the file it replaces is kept to put back.
+  when: not billet_config_validate_alone | bool
+
+- name: Refuse a rendered configuration billet does not accept
+  ansible.builtin.assert:
+    that:
+      - billet_config_validate_result.rc is defined
+      - billet_config_validate_result.rc == 0
+    fail_msg: >-
+      billet refused the configuration this converge renders for
+      {{ inventory_hostname }}, so it was not installed:
+      {{ (billet_config_validate_result.stderr | default('') | trim | truncate(4000))
+         or (billet_config_validate_result.msg | default('no answer')) }}
+      ({{ billet_config_validate_binary }} check --config-only over the rendering, exit
+      {{ billet_config_validate_result.rc | default('none') }}{{ ', its time ran out'
+         if billet_config_validate_result.rc | default(0) in [124, 137] else '' }}).
+      {{ billet_config_validate_unchanged }}
+      Change the inventory and converge again.
+  when: billet_config_validate_alone | bool

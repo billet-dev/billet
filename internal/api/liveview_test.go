@@ -21,7 +21,9 @@ type liveViews struct {
 	mu      sync.Mutex
 	minted  []api.LiveViewMint
 	revoked []string // each as application/key/view
-	err     error
+	// revokedBy is who each revoke named as asking.
+	revokedBy []string
+	err       error
 }
 
 func (l *liveViews) MintLiveView(_ context.Context, req api.LiveViewMint) (api.LiveViewMinted, error) {
@@ -39,11 +41,13 @@ func (l *liveViews) MintLiveView(_ context.Context, req api.LiveViewMint) (api.L
 		ExpiresAt: now.Add(req.TTL + 250*time.Millisecond)}, Token: webauth.Secret(webauth.LiveViewTokenPrefix + "secret")}, nil
 }
 
-func (l *liveViews) RevokeLiveView(_ context.Context, applicationID, keyID, id, _ string) (browser.LiveView, error) {
+func (l *liveViews) RevokeLiveView(_ context.Context, applicationID, keyID, id, by string) (browser.LiveView,
+	error,
+) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	l.revoked = append(l.revoked, applicationID+"/"+keyID+"/"+id)
+	l.revoked, l.revokedBy = append(l.revoked, applicationID+"/"+keyID+"/"+id), append(l.revokedBy, by)
 	if l.err != nil {
 		return browser.LiveView{}, l.err
 	}

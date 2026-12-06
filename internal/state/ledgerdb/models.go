@@ -50,6 +50,10 @@ type ApplicationEvent struct {
 	KeyID         string
 	Actor         string
 	Detail        string
+	Subject       string
+	Source        string
+	KeyPrefix     string
+	Uses          int64
 }
 
 type ApplicationWebhook struct {

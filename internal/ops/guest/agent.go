@@ -61,10 +61,36 @@ var (
 	conversationRe = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 )
 
+// homeMountBound is how long the receiver waits for the home's lock, and gives its mount.
+const homeMountBound = 30 * time.Second
+
 // mountHome is the receiver's handler of a home (#513): the document parsed strictly,
 // the home mounted at agentauth.HomeMount with the agents' directories in it, given to
-// owner. Its answers are the guest's own word; nothing of the document is logged.
-func mountHome(owner agentguest.HomeOwner, log *slog.Logger) func([]byte) guestsecrets.HomeAnswer {
+// owner.
+//
+// AND KEPT FOR A SUSPENSION'S BARRIER (#514), which mounts it again from it after an
+// aborted suspend:
+//   - refused while the barrier holds the guest in any phase but suspended (the push before
+//     a wake), a wake's own release (the push again of a home lost after its proof) and an
+//     unsuspend's owed remount (a document gone stale replaced), or while its journal cannot
+//     be read, so no mount runs beside the barrier's own;
+//   - under the home's lock, which the barrier's unmount and mount again also take, so one
+//     owner mutates the home at a time across both services;
+//   - its document kept as pending before it is mounted, and made the confirmed one only
+//     once its mount is proved that home, so the last confirmed one stays until a
+//     replacement is verified;
+//   - A DOCUMENT IS CONFIRMED ONLY FOR A MOUNT IT MADE: a home already mounted is answered
+//     mounted only for the very document confirmed for it, and refused for any other, since
+//     an existing mount says nothing of a key or an access point it was never made with; a
+//     mount that failed leaving no home drops its pending document, and one that may have
+//     left one keeps it, which holds every suspend as could-not-tell until a push succeeds.
+//
+// Its answers are the guest's own word; nothing of the document is logged.
+func mountHome(ctx context.Context, owner agentguest.HomeOwner, held heldHome, barrier guestcheckout.JournalStore, lock homeLock,
+	kernel homeKernel, log *slog.Logger,
+) func([]byte) guestsecrets.HomeAnswer {
+	refused := guestsecrets.HomeAnswer{Outcome: guestsecrets.HomeRefused, Reason: guestsecrets.HomeReasonMount}
+
 	return func(document []byte) guestsecrets.HomeAnswer {
 		home, err := agentauth.ParseGuestHome(document)
 		if err != nil {
@@ -73,10 +99,72 @@ func mountHome(owner agentguest.HomeOwner, log *slog.Logger) func([]byte) guests
 			return guestsecrets.HomeAnswer{Outcome: guestsecrets.HomeRefused, Reason: guestsecrets.HomeReasonRules}
 		}
 
-		if err := agentguest.MountHome(home, agentauth.HomeMount, owner); err != nil {
-			log.Warn("the owner's home could not be mounted", "home", home, "error", err)
+		ctx, cancel := context.WithTimeout(ctx, homeMountBound)
+		defer cancel()
 
-			return guestsecrets.HomeAnswer{Outcome: guestsecrets.HomeRefused, Reason: guestsecrets.HomeReasonMount}
+		err = lock.homeOp(ctx, func() error {
+			j, err := barrier.Load()
+			if err != nil {
+				return fmt.Errorf("the barrier's journal could not be read: %w", err)
+			}
+
+			// A PUSH BEFORE A WAKE, OR AGAIN DURING ITS RELEASE: a wake proves the home mounted
+			// before anything is released, and one whose home went since asks for it again. AND
+			// ONE WHILE AN UNSUSPEND OWES THE HOME'S MOUNT AGAIN, which mounts it from the
+			// confirmed document: a push replaces one gone stale, and the unsuspend asked again
+			// proves the home pushed, never held for good on a document that cannot be mounted.
+			waking := j.Phase == guestcheckout.PhaseWaking &&
+				((j.Release == guestcheckout.EndedWoken && j.HomeOp == "") ||
+					(j.Release == guestcheckout.EndedUnsuspended && j.HomeOp == guestcheckout.HomeOpRemount))
+			if j.Phase != guestcheckout.PhaseIdle && j.Phase != guestcheckout.PhaseSuspended && !waking {
+				return fmt.Errorf("a suspension's barrier holds this guest (%s)", j.Phase)
+			}
+
+			// A DOCUMENT AN EARLIER RECEIVER KEPT AND NEVER CONFIRMED IS SETTLED FIRST: its home
+			// mounted is confirmed for it, none is dropped. Only then is this one judged.
+			if err := settlePending(held, kernel, agentauth.HomeMount, owner); err != nil {
+				return fmt.Errorf("a home's document was kept and never confirmed: %w", err)
+			}
+
+			switch err := kernel.at(agentauth.HomeMount); {
+			case err == nil:
+				// MOUNTED ALREADY: a push asked again of the very document confirmed for it is
+				// prepared again and proved; any other is refused.
+				confirmed, kept, cerr := held.confirmed()
+				if cerr != nil || !kept || !bytes.Equal(confirmed, document) {
+					return errors.Join(errors.New("a home is mounted that this document did not establish"), cerr)
+				}
+
+				return prepareMounted(kernel, home, agentauth.HomeMount, owner, func() error { return nil })
+			case !errors.Is(err, agentguest.ErrNoHome):
+				return err
+			}
+
+			if err := held.keep(document); err != nil {
+				return fmt.Errorf("its document could not be kept for a suspend: %w", err)
+			}
+
+			if err := kernel.mountNew(home, agentauth.HomeMount, owner); err != nil {
+				// NOTHING MOUNTED IS NOTHING PENDING, AND NEITHER IS A HOME THAT WAS THERE BEFORE
+				// THIS MOUNT (refused as mounted): it is not this document's, and a settle would
+				// take it for one. Anything else stays could-not-tell.
+				if errors.Is(err, agentguest.ErrMounted) || errors.Is(kernel.at(agentauth.HomeMount), agentguest.ErrNoHome) {
+					err = errors.Join(err, held.dropPending())
+				}
+
+				return err
+			}
+
+			if err := kernel.mounted(home, agentauth.HomeMount); err != nil {
+				return fmt.Errorf("what is mounted is not the home pushed: %w", err)
+			}
+
+			return held.confirm()
+		})
+		if err != nil {
+			log.Warn("the owner's home was not mounted", "home", home, "error", err)
+
+			return refused
 		}
 
 		log.Info("mounted the owner's home", "home", home, "at", agentauth.HomeMount)
@@ -650,7 +738,7 @@ func agentStart(ctx context.Context, env cli.Env, args []string) error {
 	// records is ever one a settle took for ended.
 	// ONLY A START QUEUED AT THE GUEST'S BOOT OWES WHAT IT IS HELD BACK FROM: an owner's start held
 	// back is answered not started, and an idle settle's marker is never made to owe it.
-	until, held, err := guestcheckout.HoldStart(settledMarker, time.Now, *restart == "" && !ticket.Owner)
+	until, held, err := holdStart(settledMarker, time.Now, *restart == "" && !ticket.Owner)
 	if err != nil {
 		return fmt.Errorf("billet guest agent start: whether the home was settled for a stop: %w", err)
 	}
@@ -1360,7 +1448,7 @@ func endedBySettle(ctx context.Context, marker string) bool {
 		return false
 	}
 
-	held, _, err := guestcheckout.SettleOf(marker, time.Now())
+	held, _, err := settleOf(marker, time.Now())
 
 	return err == nil && held
 }
