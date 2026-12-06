@@ -735,8 +735,6 @@ func scheduleRuns(ctx context.Context, env cli.Env, args []string) error {
 // words, with what they can do about it.
 func publishWords(detail string) string {
 	switch detail {
-	case "no_branch":
-		return "its checkout was on no branch"
 	case "base_branch":
 		return "its branch is the schedule's base or the repository's default branch, which billet never pushes"
 	case "branch_differs":
@@ -760,6 +758,6 @@ func publishWords(detail string) string {
 	case "no_write_access":
 		return "GitHub no longer lets you write the repository"
 	default:
-		return "its guest's git failed"
+		return "for a reason this billet does not name"
 	}
 }

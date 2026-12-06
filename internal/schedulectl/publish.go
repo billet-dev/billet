@@ -2,6 +2,7 @@ package schedulectl
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/junioryono/billet/internal/schedule"
@@ -96,12 +97,13 @@ var undecided = published{}
 //   - billet's open records the pull request as billet's only on GitHub's own 201; GitHub's 422
 //     for an open one already there is read again and recorded as found.
 //
-// Anything GitHub or the guest could not answer is undecided, never a refusal.
+// Anything GitHub or the guest could not answer is undecided, never a refusal: a branch the
+// guest names as none among it, since a detached checkout and a read that failed say the same.
 func (c *Controller) publish(ctx context.Context, run schedule.Run, s schedule.Schedule, ws workspace.Workspace,
 	branch string,
 ) published {
 	if branch == "" {
-		return refusedFor(schedule.PublishNoBranch)
+		return undecided
 	}
 
 	pr := c.find(ctx, s, branch)
@@ -109,7 +111,7 @@ func (c *Controller) publish(ctx context.Context, run schedule.Run, s schedule.S
 	switch {
 	case pr.Pushed == schedule.Unknown:
 		return undecided
-	case branch == s.Ref, branch == pr.DefaultBranch:
+	case branch == baseOf(s), branch == pr.DefaultBranch:
 		return refusedWith(schedule.PublishBaseBranch, pr)
 	case pr.Pushed == schedule.Pushed:
 		a := c.publishes.Head(ctx, ws, branch)
@@ -128,6 +130,8 @@ func (c *Controller) publish(ctx context.Context, run schedule.Run, s schedule.S
 			return published{decided: true, publish: schedule.PublishFound, by: schedule.PRByFound,
 				pushed: schedule.Pushed, number: pr.Number, url: pr.URL}
 		}
+
+		return c.open(ctx, run, s, branch, a.Head)
 	default:
 		a := c.publishes.Push(ctx, ws, branch)
 
@@ -142,20 +146,25 @@ func (c *Controller) publish(ctx context.Context, run schedule.Run, s schedule.S
 		if again := c.find(ctx, s, branch); again.Pushed != schedule.Pushed || again.Head != a.Head {
 			return undecided
 		}
-	}
 
-	return c.open(ctx, run, s, branch)
+		return c.open(ctx, run, s, branch, a.Head)
+	}
 }
 
-// open opens the run's pull request, from branch into the schedule's ref, or the default
-// branch where it is none.
-func (c *Controller) open(ctx context.Context, run schedule.Run, s schedule.Schedule, branch string) published {
+// baseOf is the branch the schedule's ref names, by its short name, which is how a checkout's
+// branch and GitHub's default are named.
+func baseOf(s schedule.Schedule) string { return strings.TrimPrefix(s.Ref, "refs/heads/") }
+
+// open opens the run's pull request, from branch at head into the schedule's ref, or the
+// default branch where it is none.
+func (c *Controller) open(ctx context.Context, run schedule.Run, s schedule.Schedule, branch, head string,
+) published {
 	openCtx, cancel := context.WithTimeout(ctx, githubBound)
 	defer cancel()
 
 	o := c.prs.Open(openCtx, OpenAsk{
 		Repository: s.Repository, RepositoryID: s.RepositoryID, OwnerID: s.OwnerID, OrganisationID: s.OrganisationID,
-		Head: branch, Base: s.Ref, Title: s.Name + ": " + branch, Body: pullRequestBody(run, s),
+		Head: branch, Base: baseOf(s), Title: s.Name + ": " + branch, Body: pullRequestBody(run, s),
 	})
 
 	switch {
@@ -171,8 +180,8 @@ func (c *Controller) open(ctx context.Context, run schedule.Run, s schedule.Sche
 		return p
 	case o.Exists:
 		// OPENED ALREADY, by billet before a failover or by another: read again, and recorded
-		// as found, never as billet's.
-		if pr := c.find(ctx, s, branch); pr.Pushed == schedule.Pushed && pr.Open {
+		// as found, never as billet's, only at the checkout's very commit.
+		if pr := c.find(ctx, s, branch); pr.Pushed == schedule.Pushed && pr.Open && pr.Head == head {
 			return published{decided: true, publish: schedule.PublishFound, by: schedule.PRByFound,
 				pushed: schedule.Pushed, number: pr.Number, url: pr.URL}
 		}

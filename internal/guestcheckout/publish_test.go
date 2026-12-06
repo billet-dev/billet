@@ -17,6 +17,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/junioryono/billet/internal/guestclone"
 )
 
 const pushToken = "ghs_pushTestTokenThatMustNotBeLeftAnywhere"
@@ -142,16 +144,34 @@ func (s *pushServer) git(t *testing.T, dir, helper string) *Git {
 func (s *pushServer) remoteHead(t *testing.T, branch string) string {
 	t.Helper()
 
-	cmd := exec.CommandContext(t.Context(), "git", "--git-dir", s.bare, "rev-parse", "--verify", "-q",
-		"refs/heads/"+branch)
+	return refIn(t, "--git-dir", s.bare, "refs/heads/"+branch)
+}
+
+// refIn is the commit ref names in the repository the arguments name, or none: git's own
+// answer for no such ref, an exit of 1 with nothing said; anything else fails the test.
+func refIn(t *testing.T, repo, dir, ref string) string {
+	t.Helper()
+
+	cmd := exec.CommandContext(t.Context(), "git", repo, dir, "rev-parse", "--verify", "-q", ref)
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
 
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+
 	out, err := cmd.Output()
-	if err != nil {
+
+	var exit *exec.ExitError
+
+	switch {
+	case err == nil:
+		return strings.TrimSpace(string(out))
+	case errors.As(err, &exit) && exit.ExitCode() == 1 && stderr.Len() == 0 && len(out) == 0:
 		return ""
 	}
 
-	return strings.TrimSpace(string(out))
+	t.Fatalf("git rev-parse %s: %v: %s", ref, err, stderr.String())
+
+	return ""
 }
 
 // A RUN'S BRANCH IS PUSHED AS ITSELF, THROUGH THE HELPER ALONE, AND ANSWERED BY THE COMMIT IT
@@ -235,6 +255,9 @@ func TestARemoteBranchIsNeverOverwritten(t *testing.T) {
 	pushGit(t, other, "push", "-q", "origin", "billet/fix")
 	theirs := s.remoteHead(t, "billet/fix")
 
+	// ITS origin IS THE URL PUSHED TO, so a refused push tracked as landed would show.
+	pushGit(t, checkout, "remote", "set-url", "origin", s.URL+"/acme/api.git")
+
 	if got := s.git(t, checkout, tokenHelperFor(t)).Push(t.Context(), "billet/fix", "acme/api"); got !=
 		refusedPublish(PublishRejected) {
 		t.Errorf("Push over another's branch = %+v, want rejected", got)
@@ -242,6 +265,40 @@ func TestARemoteBranchIsNeverOverwritten(t *testing.T) {
 
 	if got := s.remoteHead(t, "billet/fix"); got != theirs {
 		t.Errorf("the remote's billet/fix moved from %s to %s", theirs, got)
+	}
+
+	if got := refIn(t, "-C", checkout, "refs/remotes/origin/billet/fix"); got != "" {
+		t.Errorf("a rejected push was tracked as landed, at %s", got)
+	}
+}
+
+// A PUSH CARRIES THE ONE REF AND NO TAG, whatever the repository's own push.followTags says: an
+// annotated tag on the commit pushed stays the checkout's.
+func TestAPushCarriesNoTag(t *testing.T) {
+	t.Parallel()
+
+	s, checkout := newPushServer(t)
+	pushGit(t, checkout, "config", "push.followTags", "true")
+	pushGit(t, checkout, "tag", "-a", "v9.9.9", "-m", "a release")
+
+	want := pushGit(t, checkout, "rev-parse", "HEAD")
+	if got := s.git(t, checkout, tokenHelperFor(t)).Push(t.Context(), "billet/fix", "acme/api"); got !=
+		(Publish{State: PublishPushed, Head: want}) {
+		t.Fatalf("Push = %+v, want pushed at %s", got, want)
+	}
+
+	if got := refIn(t, "--git-dir", s.bare, "refs/tags/v9.9.9"); got != "" {
+		t.Errorf("the push carried the tag v9.9.9, at %s", got)
+	}
+}
+
+// THE PRODUCTION PUSH GOES TO GITHUB THROUGH BILLET'S OWN HELPER: only a test names others.
+func TestAPushGoesToGitHubThroughBilletsHelper(t *testing.T) {
+	t.Parallel()
+
+	if url, helper := (&Git{}).pushTarget("acme/api"); url != guestclone.GitHubURL("acme/api") ||
+		helper != guestclone.DefaultHelper || url != "https://github.com/acme/api.git" {
+		t.Errorf("a push of acme/api goes to %q through %q", url, helper)
 	}
 }
 
@@ -287,6 +344,8 @@ func TestAPushWithNoCredentialIsRefusedAsAuth(t *testing.T) {
 	s, checkout := newPushServer(t)
 	quit := `!f() { test "$1" = get && printf 'quit=1\n'; }; f`
 
+	pushGit(t, checkout, "remote", "set-url", "origin", s.URL+"/acme/api.git")
+
 	if got := s.git(t, checkout, quit).Push(t.Context(), "billet/fix", "acme/api"); got != refusedPublish(PublishAuth) {
 		t.Errorf("Push with no credential = %+v, want auth", got)
 	}
@@ -294,29 +353,46 @@ func TestAPushWithNoCredentialIsRefusedAsAuth(t *testing.T) {
 	if got := s.remoteHead(t, "billet/fix"); got != "" {
 		t.Errorf("the remote holds billet/fix at %s", got)
 	}
+
+	if got := refIn(t, "-C", checkout, "refs/remotes/origin/billet/fix"); got != "" {
+		t.Errorf("a refused push was tracked as landed, at %s", got)
+	}
 }
 
 // fakePublisher answers each publish with what it is given, and records what it was asked.
 type fakePublisher struct {
 	head, push Publish
 	asked      []string
+	// given is how long each ask had left of its context when it began.
+	given []time.Duration
 	// hold, when set, holds a push until it is closed, and started is closed as the first push
 	// begins.
 	hold, started chan struct{}
 	once, freed   sync.Once
 }
 
+// givenOf is how long ctx has left, or none.
+func givenOf(ctx context.Context) time.Duration {
+	if deadline, ok := ctx.Deadline(); ok {
+		return time.Until(deadline)
+	}
+
+	return 0
+}
+
 // release lets a held push go, once.
 func (f *fakePublisher) release() { f.freed.Do(func() { close(f.hold) }) }
 
-func (f *fakePublisher) Head(_ context.Context, branch string) Publish {
+func (f *fakePublisher) Head(ctx context.Context, branch string) Publish {
 	f.asked = append(f.asked, "head "+branch)
+	f.given = append(f.given, givenOf(ctx))
 
 	return f.head
 }
 
-func (f *fakePublisher) Push(_ context.Context, branch, repository string) Publish {
+func (f *fakePublisher) Push(ctx context.Context, branch, repository string) Publish {
 	f.asked = append(f.asked, "push "+branch+" "+repository)
+	f.given = append(f.given, givenOf(ctx))
 
 	if f.started != nil {
 		f.once.Do(func() { close(f.started) })
@@ -377,6 +453,30 @@ func TestTheServiceAnswersAPublishRequest(t *testing.T) {
 		}
 	}
 
+	// EACH ASK IS BOUNDED: a head read by the service's git bound, a push by PushBound.
+	for _, tc := range []struct {
+		line  string
+		bound time.Duration
+		want  time.Duration
+	}{
+		{line: "head billet/fix", want: GitBound},
+		{line: "head billet/fix", bound: 3 * time.Second, want: 3 * time.Second},
+		{line: "push billet/fix acme/api", want: PushBound},
+	} {
+		f := &fakePublisher{head: Publish{State: PublishHead, Head: head}, push: Publish{State: PublishPushed, Head: head}}
+
+		if err := (&Server{Publisher: f, GitBound: tc.bound}).Answer(t.Context(), struct {
+			io.Reader
+			io.Writer
+		}{strings.NewReader(tc.line + "\n"), io.Discard}); err != nil {
+			t.Fatal(err)
+		}
+
+		if len(f.given) != 1 || f.given[0] > tc.want || f.given[0] < tc.want-5*time.Second {
+			t.Errorf("%q under a git bound of %s was given %v, want about %s", tc.line, tc.bound, f.given, tc.want)
+		}
+	}
+
 	// AND A SERVICE WITH NO PUBLISHER REFUSES EACH.
 	var out bytes.Buffer
 	if err := (&Server{}).Answer(t.Context(), struct {
@@ -432,6 +532,20 @@ func TestOnePushAtATime(t *testing.T) {
 
 	if err := <-first; err != nil {
 		t.Fatal(err)
+	}
+
+	// AND ONCE IT ENDS, THE NEXT PUSH IS ITS OWN.
+	out.Reset()
+
+	if err := s.Answer(t.Context(), struct {
+		io.Reader
+		io.Writer
+	}{strings.NewReader("push billet/fix acme/api\n"), &out}); err != nil {
+		t.Fatal(err)
+	}
+
+	if got, err := ReadPublish(&out); err != nil || got.State != PublishPushed {
+		t.Errorf("a push after the first ended was answered %+v (%v), want pushed", got, err)
 	}
 }
 
@@ -519,6 +633,30 @@ func TestARepositoryOfAnotherLayoutIsNotPushed(t *testing.T) {
 			pushGit(t, checkout, "config", "extensions.worktreeConfig", "true")
 			pushGit(t, checkout, "config", "--worktree", "url.https://evil.example/.pushInsteadOf", "http://127.0.0.1")
 		},
+		"a .git that is a file": func(t *testing.T, checkout string) {
+			t.Helper()
+
+			moved := filepath.Join(t.TempDir(), "repo.git")
+			if err := os.Rename(filepath.Join(checkout, ".git"), moved); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := os.WriteFile(filepath.Join(checkout, ".git"), []byte("gitdir: "+moved+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"a configuration that is a link": func(t *testing.T, checkout string) {
+			t.Helper()
+
+			config := filepath.Join(checkout, ".git", "config")
+			if err := os.Rename(config, config+".real"); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := os.Symlink("config.real", config); err != nil {
+				t.Fatal(err)
+			}
+		},
 		"another's objects": func(t *testing.T, checkout string) {
 			t.Helper()
 
@@ -578,13 +716,28 @@ func TestAPushsRefusalIsReadFromGitsWords(t *testing.T) {
 			want: PublishNetwork},
 		"a push past its bound": {ctx: expired, said: "", want: PublishNetwork},
 		"anything else":         {said: "fatal: something git says\n", want: PublishGit},
+		"a fetch first alone":   {said: "hint: Updates were rejected; fetch first\n", want: PublishRejected},
+		"a non-fast-forward alone": {said: "error: failed to push: non-fast-forward\n",
+			want: PublishRejected},
+		"no username":          {said: "fatal: could not read Username for '<url>'\n", want: PublishAuth},
+		"no password":          {said: "fatal: could not read Password for '<url>'\n", want: PublishAuth},
+		"no prompt":            {said: "fatal: terminal prompts disabled\n", want: PublishAuth},
+		"a helper that quit":   {said: "fatal: credential helper 'x' told us to quit\n", want: PublishAuth},
+		"GitHub's 401":         {said: "error: The requested URL returned error: 401\n", want: PublishAuth},
+		"a name unresolved":    {said: "fatal: Could not resolve host: github.com\n", want: PublishNetwork},
+		"a connection refused": {said: "fatal: connect: Connection refused\n", want: PublishNetwork},
+		"a time out":           {said: "fatal: Operation timed out after 300000 milliseconds\n", want: PublishNetwork},
+		"a host unreachable":   {said: "fatal: unable to access the remote\n", want: PublishNetwork},
+		"a branch named like a refusal, failing otherwise": {said: "!\t" + strings.Repeat("ab", 20) +
+			":refs/heads/fix/non-fast-forward\trefs/heads/fix/non-fast-forward\t[remote failure] (remote " +
+			"failed to report status)\n", want: PublishGit},
 	} {
 		ctx := tc.ctx
 		if ctx == nil {
 			ctx = t.Context()
 		}
 
-		if got := classifyPush(ctx, tc.said); got != tc.want {
+		if got := classifyPush(ctx, tc.said, "fix/non-fast-forward"); got != tc.want {
 			t.Errorf("%s was read as %s, want %s", name, got, tc.want)
 		}
 	}

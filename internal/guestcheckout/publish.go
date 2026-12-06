@@ -57,7 +57,9 @@ const (
 	PublishAuth = "auth"
 	// PublishBusy is a push asked while another runs.
 	PublishBusy = "busy"
-	// PublishGit is git failing otherwise, or not ending within PushBound.
+	// PublishGit is git failing otherwise: a configuration it could not read, a branch's commit
+	// it could not name, or a push failing in words billet does not know, which may have landed,
+	// so its asker holds it could-not-tell.
 	PublishGit = "git"
 	// PublishNoCheckout is a guest with no checkout mounted where it is served, or one
 	// whose owner git cannot be run as.
@@ -236,7 +238,7 @@ func (s *Server) publish(ctx context.Context, stream io.Writer, d deadliner, lin
 	case !ok || s.Publisher == nil:
 		p = refusedPublish(PublishRequest)
 	case ask.op == RequestHead:
-		head, cancel := context.WithTimeout(ctx, GitBound)
+		head, cancel := context.WithTimeout(ctx, s.gitBound())
 		defer cancel()
 
 		p = s.Publisher.Head(head, ask.branch)
@@ -312,20 +314,13 @@ func (g *Git) Push(ctx context.Context, branch, repository string) Publish {
 		return refusedPublish(PublishGit)
 	}
 
-	url := guestclone.GitHubURL(repository)
-	if g.PushURL != nil {
-		url = g.PushURL(repository)
-	}
+	url, helper := g.pushTarget(repository)
 
-	helper := guestclone.DefaultHelper
-	if g.Helper != "" {
-		helper = g.Helper
-	}
+	// AS ITSELF: no "+", no --force, the one ref, under its own name, AT THE COMMIT READ, so
+	// what is answered pushed is exactly what was, whatever the branch did meanwhile.
+	refspec := head + ":refs/heads/" + branch
 
-	// AS ITSELF: no "+", no --force, the one ref, under its own name.
-	refspec := "refs/heads/" + branch + ":refs/heads/" + branch
-
-	if why := r.push(ctx, url, helper, refspec); why != "" {
+	if why := r.push(ctx, url, helper, refspec, branch); why != "" {
 		return refusedPublish(why)
 	}
 
@@ -334,6 +329,21 @@ func (g *Git) Push(ctx context.Context, branch, repository string) Publish {
 	r.track(ctx, url, branch, head)
 
 	return Publish{State: PublishPushed, Head: head}
+}
+
+// pushTarget is the URL a push of repository goes to and the credential helper it is given:
+// GitHub's, and billet's own, unless a test names others.
+func (g *Git) pushTarget(repository string) (url, helper string) {
+	url, helper = guestclone.GitHubURL(repository), guestclone.DefaultHelper
+	if g.PushURL != nil {
+		url = g.PushURL(repository)
+	}
+
+	if g.Helper != "" {
+		helper = g.Helper
+	}
+
+	return url, helper
 }
 
 // track points refs/remotes/<name>/<branch> at head for every remote of the repository whose
@@ -462,7 +472,8 @@ func (r *gitRun) pushable(ctx context.Context) string {
 			denied = true
 		}
 	}, "config", "--list", "--name-only", "-z"); err != nil {
-		return PublishLayout
+		// A CONFIGURATION GIT COULD NOT LIST NOW is could-not-tell, never a layout it refuses.
+		return PublishGit
 	}
 
 	if denied {
@@ -484,9 +495,9 @@ func (r *gitRun) pushable(ctx context.Context) string {
 	return ""
 }
 
-// push runs one push of refspec to url as the owner, through helper alone, and says why it
-// failed, or nothing.
-func (r *gitRun) push(ctx context.Context, url, helper, refspec string) string {
+// push runs one push of refspec, which pushes branch, to url as the owner, through helper
+// alone, and says why it failed, or nothing.
+func (r *gitRun) push(ctx context.Context, url, helper, refspec, branch string) string {
 	scheme, rest, _ := strings.Cut(url, "://")
 	host, _, _ := strings.Cut(rest, "/")
 	base := scheme + "://" + host
@@ -497,7 +508,10 @@ func (r *gitRun) push(ctx context.Context, url, helper, refspec string) string {
 		"-c", "protocol."+scheme+".allow=always", "-c", "credential.helper=",
 		"-c", "credential."+base+".helper="+helper, "-c", "credential."+base+".useHttpPath=true",
 		"-c", "push.recurseSubmodules=no", "-c", "push.gpgSign=false", "-c", "core.sshCommand=",
-		"push", "--porcelain", "--no-verify", "--", url, refspec)
+		// NO TAG BESIDE IT, whatever the repository's push.followTags says, and no program of
+		// its own asked for a password.
+		"-c", "push.followTags=false", "-c", "core.askPass=",
+		"push", "--porcelain", "--no-verify", "--no-follow-tags", "--", url, refspec)
 
 	said := &boundedSaid{limit: maxPushSaid}
 
@@ -524,15 +538,21 @@ func (r *gitRun) push(ctx context.Context, url, helper, refspec string) string {
 		return ""
 	}
 
-	return classifyPush(ctx, said.String())
+	return classifyPush(ctx, said.String(), branch)
 }
 
-// classifyPush is why a push failed, read from what git said (git 2.43's words, measured on
-// 2026-12-05 against git's own http-backend), which is never quoted. A push that did not end
-// within its bound may have landed, so it is could-not-tell. The URLs git names are taken out
-// first, so a repository's or an owner's name decides nothing.
-func classifyPush(ctx context.Context, said string) string {
-	lower := strings.ToLower(urlsIn.ReplaceAllString(said, "<url>"))
+// classifyPush is why a push of branch failed, read from what git said (git 2.43's words,
+// measured on 2026-12-05 against git's own http-backend), which is never quoted. A push that
+// did not end within its bound may have landed, so it is could-not-tell, and so is one that
+// failed in words this does not know. The URLs git names and the branch's ref are taken out
+// first, so a repository's, an owner's or a branch's name decides nothing.
+func classifyPush(ctx context.Context, said, branch string) string {
+	said = urlsIn.ReplaceAllString(said, "<url>")
+	if branch != "" {
+		said = strings.ReplaceAll(said, "refs/heads/"+branch, "<ref>")
+	}
+
+	lower := strings.ToLower(said)
 
 	switch {
 	case ctx.Err() != nil:

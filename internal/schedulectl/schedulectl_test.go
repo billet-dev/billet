@@ -285,12 +285,21 @@ func (h *harness) signIn(t *testing.T) {
 	}
 }
 
-// pass runs one pass, failing the test on its error.
+// pass runs one pass, failing the test on its error, and, where it began a publish, waits for
+// it and runs the pass that takes its answer, as the next tick would.
 func (h *harness) pass(t *testing.T) {
 	t.Helper()
 
-	if err := h.c.Pass(t.Context()); err != nil {
-		t.Fatalf("Pass: %v", err)
+	for range 4 {
+		if err := h.c.Pass(t.Context()); err != nil {
+			t.Fatalf("Pass: %v", err)
+		}
+
+		if len(h.c.publishing) == 0 {
+			return
+		}
+
+		h.c.inflight.Wait()
 	}
 }
 

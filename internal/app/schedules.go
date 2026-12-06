@@ -94,7 +94,14 @@ const schedulePullsBound = 15 * time.Second
 // schedulePulls asks GitHub, through the repository's workspaces App, about a run's branch:
 // anything but its definite answer is unknown.
 type schedulePulls struct {
-	access *WorkspaceAccess
+	access pullRequestAccess
+}
+
+// pullRequestAccess is what schedulePulls asks GitHub through: a *WorkspaceAccess.
+type pullRequestAccess interface {
+	BranchState(ctx context.Context, repository string, repositoryID int64, branch string) (github.BranchState, error)
+	OpenPullRequest(ctx context.Context, req github.WorkspaceRequest, ask github.PullRequestAsk,
+	) (github.OpenedPullRequest, error)
 }
 
 func (s schedulePulls) Find(ctx context.Context, repository string, repositoryID int64, branch string,
@@ -217,14 +224,14 @@ func publishOpenRefused(err error) schedulectl.PublishAnswer {
 
 // publishRefused is a guest's refusal in the run's words: those that say what the checkout is
 // are refusals for good; those that say only that it could not be done now (the network, a
-// push under way, a branch read that moved, a checkout not mounted) are could-not-tell.
+// push under way, a branch read that moved, a checkout not mounted, and git failing in words
+// the guest does not know, which may be a push that landed) are could-not-tell.
 func publishRefused(why string) schedulectl.PublishAnswer {
 	refused := map[string]string{
 		guestcheckout.PublishRejected:      schedule.PublishRejected,
 		guestcheckout.PublishRemoteRefused: schedule.PublishRemoteRefused,
 		guestcheckout.PublishLayout:        schedule.PublishLayout,
 		guestcheckout.PublishAuth:          schedule.PublishAuth,
-		guestcheckout.PublishGit:           schedule.PublishGit,
 		guestcheckout.PublishRequest:       schedule.PublishGoldenTooOld,
 	}[why]
 

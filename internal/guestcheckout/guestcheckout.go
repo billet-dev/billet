@@ -658,6 +658,15 @@ type Server struct {
 	started    sync.WaitGroup
 }
 
+// gitBound is how long one git read the service asks may take.
+func (s *Server) gitBound() time.Duration {
+	if s.GitBound > 0 {
+		return s.GitBound
+	}
+
+	return GitBound
+}
+
 // requestBound is how long a connection may take to say what it asks.
 const requestBound = 5 * time.Second
 

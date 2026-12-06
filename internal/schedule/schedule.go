@@ -133,8 +133,6 @@ const (
 // Why a publish was refused: a closed set, so the run names one without quoting a guest or
 // GitHub.
 const (
-	// PublishNoBranch is a checkout on no branch, or one its guest could not name.
-	PublishNoBranch = "no_branch"
 	// PublishBaseBranch is a branch that is the schedule's base or the repository's default,
 	// which billet never pushes.
 	PublishBaseBranch = "base_branch"
@@ -160,8 +158,6 @@ const (
 	PublishNodeTooOld = "node_too_old"
 	// PublishNoWriteAccess is an owner GitHub no longer lets write the repository.
 	PublishNoWriteAccess = "no_write_access"
-	// PublishGit is the guest's git failing otherwise.
-	PublishGit = "git"
 )
 
 // What GitHub said of a run's branch.

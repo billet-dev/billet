@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/junioryono/billet/internal/alloc"
@@ -120,9 +121,13 @@ type Controller struct {
 	// reads is when each running run's agent was last read, and asked when each refused
 	// suspend was last asked again.
 	reads, asked map[string]time.Time
-	// publishAsked is when each run held in ending last had its publish asked (#1321), in
-	// memory: a successor asks again at once, which costs one ask.
+	// publishAsked is when each run held in ending last had its publish asked (#1321), and
+	// publishing each publish under way, carried out apart from the passes, since a push may
+	// take minutes no other run's firing waits for. In memory: a successor asks again at once,
+	// which costs one ask. inflight is every publish under way, which Run waits for.
 	publishAsked map[string]time.Time
+	publishing   map[string]*inflight
+	inflight     sync.WaitGroup
 	// restarted is each running run whose agent this controller saw its guest's supervisor start
 	// again (#1391): the empty record of an attempt after a restart says nothing of whether the
 	// agent began the run, so it is never failed as one that did not start. In memory, as reads
@@ -195,7 +200,7 @@ func New(d Deps, opts ...Option) (*Controller, error) {
 	c := &Controller{alloc: d.Alloc, proofs: d.Proofs, removals: d.Removals, agents: d.Agents, branches: d.Branches,
 		prs: d.PullRequests, publishes: d.Publishes, settings: d.Settings, homes: d.Homes, log: log, now: time.Now, every: defaultInterval,
 		reads: map[string]time.Time{}, asked: map[string]time.Time{}, restarted: map[string]bool{},
-		publishAsked: map[string]time.Time{}}
+		publishAsked: map[string]time.Time{}, publishing: map[string]*inflight{}}
 
 	for _, opt := range opts {
 		opt(c)
@@ -208,6 +213,9 @@ func New(d Deps, opts ...Option) (*Controller, error) {
 func (c *Controller) Run(ctx context.Context) {
 	ticker := time.NewTicker(c.every)
 	defer ticker.Stop()
+
+	// EVERY PUBLISH UNDER WAY ENDS WITH ctx, and is joined before Run returns.
+	defer c.inflight.Wait()
 
 	for {
 		if err := c.Pass(ctx); err != nil && ctx.Err() == nil {
@@ -279,6 +287,12 @@ func (c *Controller) Pass(ctx context.Context) error {
 		for id := range c.publishAsked {
 			if !open[id] {
 				delete(c.publishAsked, id)
+			}
+		}
+
+		for id := range c.publishing {
+			if !open[id] {
+				delete(c.publishing, id)
 			}
 		}
 	}
@@ -751,6 +765,7 @@ func (c *Controller) ending(ctx context.Context, run schedule.Run) error {
 	}
 
 	running := err == nil && ws.State == workspace.StateRunning && !ownersAct(run, ws)
+	finished := running && run.Outcome == schedule.OutcomeFinished
 
 	var (
 		branch string
@@ -759,39 +774,24 @@ func (c *Controller) ending(ctx context.Context, run schedule.Run) error {
 		pub    published
 	)
 
-	if running {
-		branch, read = c.branches.Branch(ctx, ws)
-	}
-
-	finished := running && run.Outcome == schedule.OutcomeFinished
-
 	switch {
 	case finished:
-		// ASKED AT MOST EACH publishEvery while it is held, never every pass.
-		if last, ok := c.publishAsked[run.ID]; ok && c.now().Sub(last) < publishEvery {
+		f, ok := c.publishing[run.ID]
+		if !ok {
+			return c.startPublish(ctx, run, s, ws)
+		}
+
+		select {
+		case <-f.done:
+		default:
 			return nil
 		}
 
-		c.publishAsked[run.ID] = c.now()
-
-		pub = undecided
-		if read {
-			pub = c.publish(ctx, run, s, ws, branch)
-		}
+		delete(c.publishing, run.ID)
+		branch, read, pub = f.branch, f.read, f.pub
 
 		if !pub.decided {
-			now := c.now()
-
-			switch {
-			case run.PublishSince.IsZero():
-				_, err := c.alloc.MoveRun(ctx, run.ID, run.Epoch, func(r *schedule.Run) error {
-					r.PublishSince = now
-
-					return nil
-				})
-
-				return err
-			case now.Sub(run.PublishSince) < publishFor:
+			if now := c.now(); run.PublishSince.IsZero() || now.Sub(run.PublishSince) < publishFor {
 				return nil
 			}
 
@@ -799,8 +799,14 @@ func (c *Controller) ending(ctx context.Context, run schedule.Run) error {
 		}
 
 		pr = PullRequest{Pushed: pub.pushed, Number: pub.number, URL: pub.url}
-	case read && branch != "":
-		pr = c.find(ctx, s, branch)
+	case running:
+		if branch, read = c.branches.Branch(ctx, ws); read && branch != "" {
+			pr = c.find(ctx, s, branch)
+		}
+	case run.Outcome == schedule.OutcomeFinished && !run.PublishSince.IsZero():
+		// A PUBLISH BEGUN AND NEVER ANSWERED, its workspace gone or stopped meanwhile: a push
+		// may have landed, so it is unread, never one billet did not try.
+		pub = published{decided: true, publish: schedule.PublishUnread}
 	}
 
 	if !read {
@@ -830,6 +836,56 @@ func (c *Controller) ending(ctx context.Context, run schedule.Run) error {
 		if running && stopsItsAgent(r.Outcome) && r.End != schedule.EndDestroy {
 			r.Suspension = schedule.SuspensionDue
 		}
+
+		return nil
+	})
+
+	return err
+}
+
+// inflight is one run's publish carried out apart from the passes: done is closed once branch,
+// read and pub say what it came to.
+type inflight struct {
+	done   chan struct{}
+	branch string
+	read   bool
+	pub    published
+}
+
+// startPublish begins a finished run's publish apart from the pass, at most each publishEvery
+// while it is held, and records when the first began, which bounds how long it is held.
+func (c *Controller) startPublish(ctx context.Context, run schedule.Run, s schedule.Schedule,
+	ws workspace.Workspace,
+) error {
+	now := c.now()
+	if last, ok := c.publishAsked[run.ID]; ok && now.Sub(last) < publishEvery {
+		return nil
+	}
+
+	c.publishAsked[run.ID] = now
+
+	f := &inflight{done: make(chan struct{})}
+	c.publishing[run.ID] = f
+	c.inflight.Add(1)
+
+	go func() {
+		defer c.inflight.Done()
+		defer close(f.done)
+
+		f.branch, f.read = c.branches.Branch(ctx, ws)
+		f.pub = undecided
+
+		if f.read {
+			f.pub = c.publish(ctx, run, s, ws, f.branch)
+		}
+	}()
+
+	if !run.PublishSince.IsZero() {
+		return nil
+	}
+
+	_, err := c.alloc.MoveRun(ctx, run.ID, run.Epoch, func(r *schedule.Run) error {
+		r.PublishSince = now
 
 		return nil
 	})
