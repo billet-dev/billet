@@ -58,9 +58,10 @@ if [ "$mode" = write ]; then
 	exit 0
 fi
 
-# EVERYTHING WRITTEN IS COMMITTED AS IT WAS WRITTEN: a changed file, and a file written that
-# the repository does not hold, each fail the gate.
-changed=$(git status --porcelain --untracked-files=all -- app/dist app/src/api/schema.ts app/bundled.json)
+# EVERYTHING WRITTEN IS COMMITTED AS IT WAS WRITTEN: a changed file, a file written that the
+# repository does not hold, and one git ignores (a pattern ignored everywhere, *.lock or *.key,
+# would leave it out of the commit and so out of the binary), each fail the gate.
+changed=$(git status --porcelain --untracked-files=all --ignored=matching -- app/dist app/src/api/schema.ts app/bundled.json)
 if [ -n "$changed" ]; then
 	echo "app: what the app's build writes differs from what is committed; run scripts/gates/app.sh write and commit it:" >&2
 	echo "$changed" >&2

@@ -77,6 +77,50 @@ func TestTwoFilesAnsweringOnePathAreRefused(t *testing.T) {
 	}
 }
 
+// A ROUTE THAT BEGINS WITH A VARIABLE, OR NAMES ONE TWICE, OR ANSWERS WHAT ANOTHER DOES BY
+// ANOTHER VARIABLE'S NAME, IS REFUSED: the first would answer the edge's own paths of its depth,
+// and the mux panics on the others at the edge's start.
+func TestARouteTheMuxCouldNotTellApartIsRefused(t *testing.T) {
+	t.Parallel()
+
+	for name, files := range map[string][]string{
+		"a variable first":            {"[id].tsx"},
+		"a variable first in a group": {"(g)/[id].tsx"},
+		"two variables first":         {"[a]/[b].tsx"},
+		"one variable twice":          {"x/[id]/y/[id].tsx"},
+		"one route by two names":      {"workspaces/[id].tsx", "workspaces/[name].tsx"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			tree := fstest.MapFS{"index.tsx": &fstest.MapFile{Data: []byte("x")}}
+			for _, f := range files {
+				tree[f] = &fstest.MapFile{Data: []byte("x")}
+			}
+
+			if _, err := routesOf(tree); err == nil || !strings.Contains(err.Error(), "webapp:") {
+				t.Fatalf("%q: %v, want a refusal", files, err)
+			}
+		})
+	}
+}
+
+// A DOT-FILE IN THE ROUTER IS NO SCREEN: a Finder's .DS_Store, which git ignores and the embed
+// takes, leaves the app served.
+func TestADotFileInTheRouterIsNoRoute(t *testing.T) {
+	t.Parallel()
+
+	got, err := routesOf(fstest.MapFS{
+		"index.tsx":           &fstest.MapFile{Data: []byte("x")},
+		".DS_Store":           &fstest.MapFile{Data: []byte("x")},
+		"workspaces/.x.swp":   &fstest.MapFile{Data: []byte("x")},
+		".hidden/account.tsx": &fstest.MapFile{Data: []byte("x")},
+	})
+	if err != nil || !slices.Equal(got, []string{"/"}) {
+		t.Fatalf("routes %q, %v; want / alone", got, err)
+	}
+}
+
 func TestARouterWithNoRootIsRefused(t *testing.T) {
 	t.Parallel()
 

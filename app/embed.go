@@ -67,6 +67,16 @@ func routesOf(tree fs.FS) ([]string, error) {
 			return err
 		}
 
+		// A DOT-FILE IS NO SCREEN (a Finder's .DS_Store, an editor's swap file), which git
+		// ignores while the embed takes it: a tree git calls clean must still serve its app.
+		if strings.HasPrefix(path.Base(rel), ".") && rel != "." {
+			if d.IsDir() {
+				return fs.SkipDir
+			}
+
+			return nil
+		}
+
 		if d.IsDir() {
 			return nil
 		}
@@ -80,13 +90,18 @@ func routesOf(tree fs.FS) ([]string, error) {
 			return err
 		}
 
-		if ok {
-			if slices.Contains(routes, route) {
-				return fmt.Errorf("webapp: two of the router's files answer %s", route)
-			}
-
-			routes = append(routes, route)
+		if !ok {
+			return nil
 		}
+
+		// TWO ROUTES THE MUX WOULD TAKE FOR ONE are refused here, never left to panic the
+		// edge at its start: their variables are compared blank, whatever each names them.
+		if i := slices.IndexFunc(routes, func(r string) bool { return blank(r) == blank(route) }); i >= 0 {
+			return fmt.Errorf("webapp: two of the router's files answer %s (%s and %s)", blank(route), routes[i],
+				route)
+		}
+
+		routes = append(routes, route)
 
 		return nil
 	})
@@ -140,8 +155,29 @@ func routeOf(rel string) (string, bool, error) {
 		segments = append(segments, seg)
 	}
 
+	// A ROUTE'S FIRST SEGMENT IS A LITERAL: a variable there would answer every path of its
+	// depth, the edge's own among them (/mcp, /oauth/token), or conflict with them in the mux.
+	if len(segments) > 0 && strings.HasPrefix(segments[0], "{") {
+		return "", false, fmt.Errorf("webapp: the router's %s begins with a variable, which would answer the edge's own paths",
+			rel)
+	}
+
+	// EACH VARIABLE ONCE: the mux refuses a pattern naming one twice.
+	for i, seg := range segments {
+		if strings.HasPrefix(seg, "{") && slices.Contains(segments[:i], seg) {
+			return "", false, fmt.Errorf("webapp: the router's %s names the variable %s twice", rel, seg)
+		}
+	}
+
 	return "/" + strings.Join(segments, "/"), true, nil
 }
+
+// blank is route with each variable's name blanked, as the mux compares two patterns.
+func blank(route string) string {
+	return variableSegment.ReplaceAllString(route, "{}")
+}
+
+var variableSegment = regexp.MustCompile(`\{[a-zA-Z0-9]+\}`)
 
 func segmentOf(part, rel string) (string, error) {
 	if literal.MatchString(part) {

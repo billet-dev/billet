@@ -5,13 +5,16 @@ import (
 	"io/fs"
 	"net/http"
 	"net/url"
+	"os"
 	"path"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	webapp "github.com/junioryono/billet/app"
+	"github.com/junioryono/billet/internal/webauth"
 )
 
 // appFS is the export the binary carries.
@@ -112,11 +115,74 @@ func TestAPathTheRouterDoesNotNameIsNeverTheApp(t *testing.T) {
 	r := newRig(t, nil)
 	b := r.signIn()
 
-	for _, p := range []string{"/accountx", "/account/more", "/index.html", "/nowhere", "/_expo", "/assets"} {
-		if rec := r.do(http.MethodGet, p, func(req *http.Request) { navigate(req); b.send(req) }); rec.Code ==
-			http.StatusOK || isAppPage(rec) {
-			t.Errorf("%s signed in: %d, the app's page %t", p, rec.Code, isAppPage(rec))
+	// 404, and each file prefix without its slash is the mux's redirect to it, never the page.
+	for p, want := range map[string]int{"/accountx": http.StatusNotFound, "/account/more": http.StatusNotFound,
+		"/index.html": http.StatusNotFound, "/nowhere": http.StatusNotFound, "/mcp": http.StatusNotFound,
+		"/_expo": http.StatusMovedPermanently, "/assets": http.StatusMovedPermanently} {
+		rec := r.do(http.MethodGet, p, func(req *http.Request) { navigate(req); b.send(req) })
+		if rec.Code != want || isAppPage(rec) {
+			t.Errorf("%s signed in: %d, want %d; the app's page %t", p, rec.Code, want, isAppPage(rec))
 		}
+	}
+}
+
+// AN APP PATH IS A NAVIGATION'S PAGE ALONE, as the origin is (#1580): a frame is never sent to
+// sign in nor given the page, and a signed-in request that is no navigation is pointed at the API.
+func TestAnAppPathIsANavigationsAlone(t *testing.T) {
+	t.Parallel()
+
+	r := githubOnlyRig(t)
+	b := r.signIn()
+	frame := func(req *http.Request) { navigate(req); req.Header.Set("Sec-Fetch-Dest", "iframe") }
+
+	if rec := r.do(http.MethodGet, "/account", frame); rec.Code != http.StatusUnauthorized ||
+		rec.Header().Get("Location") != "" || !strings.Contains(rec.Header().Get("Content-Type"), "json") {
+		t.Errorf("a frame signed out: %d to %q", rec.Code, rec.Header().Get("Location"))
+	}
+
+	for name, edit := range map[string]func(*http.Request){
+		"a frame":          frame,
+		"a script's fetch": func(req *http.Request) { req.Header.Set("Sec-Fetch-Mode", "cors") },
+	} {
+		rec := r.do(http.MethodGet, "/account", func(req *http.Request) { edit(req); b.send(req) })
+		if rec.Code != http.StatusBadRequest || isAppPage(rec) {
+			t.Errorf("%s signed in: %d, the app's page %t", name, rec.Code, isAppPage(rec))
+		}
+	}
+}
+
+// THE APP SPEAKS THE EDGE'S OWN WORDS (#519): the header and the cookie its CSRF token travels in,
+// and the sign-out form's route and field, written in its TypeScript, are the edge's.
+func TestTheAppSpeaksTheEdgesWords(t *testing.T) {
+	t.Parallel()
+
+	read := func(p string) string {
+		body, err := os.ReadFile("../../app/src/api/" + p)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return string(body)
+	}
+
+	client, signout := read("client.ts"), read("signout.ts")
+	secure := webauth.Cookies{Secure: true}.CSRF(webauth.Secret("x"), time.Now(), time.Now().Add(time.Hour)).Name
+	plain := webauth.Cookies{}.CSRF(webauth.Secret("x"), time.Now(), time.Now().Add(time.Hour)).Name
+
+	for file, words := range map[string][]string{
+		"client.ts":  {`"` + webauth.CSRFHeader + `"`, `"` + secure + `"`, `"` + plain + `"`},
+		"signout.ts": {`"` + signOutFormField + `"`, `"/auth/sign-out"`},
+	} {
+		text := map[string]string{"client.ts": client, "signout.ts": signout}[file]
+		for _, w := range words {
+			if !strings.Contains(text, w) {
+				t.Errorf("app/src/api/%s does not say %s, the edge's", file, w)
+			}
+		}
+	}
+
+	if !slices.ContainsFunc(edgeRoutes, func(rt route) bool { return rt.pattern == "POST /auth/sign-out" }) {
+		t.Error("the edge mounts no POST /auth/sign-out for the app's form")
 	}
 }
 
@@ -196,7 +262,7 @@ func TestAnAppRouteUnderAnEdgeRouteIsRefused(t *testing.T) {
 
 	files := appFS(t)
 
-	for _, rt := range []string{"/api", "/api/v1/workspaces", "/auth/x", "/oauth", "/mcp", "/.well-known/x",
+	for _, rt := range []string{"/{id}", "/{a}/{b}", "/api", "/api/v1/workspaces", "/auth/x", "/oauth", "/mcp", "/.well-known/x",
 		"/previews/{id}", "/browser/x", "/healthz", "/_expo", "/assets/{id}"} {
 		if _, err := loadApp(files, []string{"/", rt}); err == nil || !strings.Contains(err.Error(), "is the edge's") {
 			t.Errorf("an app route %s: %v, want it refused", rt, err)

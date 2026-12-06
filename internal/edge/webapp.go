@@ -65,7 +65,10 @@ func loadApp(files fs.FS, routes []string) (webApp, error) {
 			continue
 		}
 
-		if first := firstSegment(rt); slices.Contains(taken, first) {
+		first := firstSegment(rt)
+
+		// A VARIABLE FIRST would answer every path of its depth, the edge's among them.
+		if slices.Contains(taken, first) || strings.HasPrefix(first, "{") {
 			return webApp{}, fmt.Errorf("edge: the app's route %s is under /%s, which is the edge's", rt, first)
 		}
 	}

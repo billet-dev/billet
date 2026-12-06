@@ -1,7 +1,7 @@
 {
   "name": "@billet/app",
   "private": true,
-  "description": "billet's app (#519): one Expo codebase, its web build served by the control plane's edge at /app/, a client of the control plane's API alone.",
+  "description": "billet's app (#519): one Expo codebase, its web build served by the control plane's edge at its origin, a client of the control plane's API alone.",
   "license": "Apache-2.0",
   "main": "expo-router/entry",
   "scripts": {
