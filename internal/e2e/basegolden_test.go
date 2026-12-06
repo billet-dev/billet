@@ -93,7 +93,7 @@ func (o *ownerStack) serveSetup(t *testing.T, id string, record func() guestsetu
 
 		// ITS ERROR IS THE ASKER'S CLOSE, or the agent's state asked of a service answering the
 		// setup alone: what the test asserts is what the show says.
-		_ = guestagentstate.ReplyWith(t.Context(), conn, guestagentstate.Readers{
+		if err := guestagentstate.ReplyWith(t.Context(), conn, guestagentstate.Readers{
 			Setup: func(context.Context) []byte {
 				line, err := record().Encode()
 				if err != nil {
@@ -102,7 +102,9 @@ func (o *ownerStack) serveSetup(t *testing.T, id string, record func() guestsetu
 
 				return line
 			},
-		})
+		}); err != nil {
+			return
+		}
 	})
 }
 
