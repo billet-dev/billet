@@ -1,0 +1,170 @@
+// One workspace's screen with its asks: what the route mounts, its API client and its
+// navigation handed to it, so a test drives it against a fake fetch. Mounted keyed by the
+// workspace's id, so nothing of one workspace's asks carries over to another's.
+import { useEffect, useRef, useState } from "react";
+
+import type { Api } from "../api/client";
+import { Refusal } from "../api/client";
+import { Loading, Refused, Screen } from "../ui/kit";
+import { useLoad } from "../ui/load";
+import { usePoll } from "../ui/poll";
+import { moving, startSettled } from "../workspaces/words";
+import { WorkspaceView } from "./workspace";
+
+// How long an agent start is followed, as `billet ws agent start` follows one: past it, its
+// guest has not said, and the workspace's agent shows whatever it says later.
+export const followFor = 210_000;
+
+// The two refusals of a removal a discard is the way past (internal/api's CodeUnsavedWork and
+// CodeCheckoutUnread): its checkout holds work that is nowhere else, or what it holds could not
+// be read. No other refusal offers it.
+const discardable = new Set(["unsaved_work", "checkout_unread"]);
+
+type Ask = <T>(call: Promise<{ data?: T; error?: unknown; response: Response }>) => Promise<T>;
+
+function asRefusal(err: unknown): Refusal {
+  return err instanceof Refusal ? err : new Refusal(0, "failed", "The request could not be made.");
+}
+
+export function WorkspaceScreen({
+  id,
+  api,
+  ask,
+  open,
+}: {
+  id: string;
+  api: Api;
+  ask: Ask;
+  open: (workspace: string) => void;
+}) {
+  const [ws, reload] = useLoad(() => ask(api.GET("/api/v1/workspaces/{id}", { params: { path: { id } } })), [id]);
+  const [busy, setBusy] = useState("");
+  const [refusal, setRefusal] = useState<Refusal | null>(null);
+  const [offerDiscard, setOfferDiscard] = useState(false);
+  const [start, setStart] = useState<{ request: string; before: string } | null>(null);
+  const [outcome, setOutcome] = useState("");
+  const mounted = useRef(true);
+
+  useEffect(
+    () => () => {
+      mounted.current = false;
+    },
+    [],
+  );
+
+  usePoll(ws.state === "ok" && (moving(ws.value) || start !== null), reload, start ? 3000 : 5000);
+
+  // A DISCARD IS OFFERED FOR THE WORKSPACE AS IT WAS REFUSED: one that moved on since asks again.
+  const state = ws.state === "ok" ? `${ws.value.state}/${ws.value.request}` : "";
+  useEffect(() => setOfferDiscard(false), [state]);
+
+  // AN AGENT START IS FOLLOWED UNTIL ITS GUEST SAYS WHAT BECAME OF IT, on every answer read...
+  useEffect(() => {
+    if (start === null || ws.state !== "ok") {
+      return;
+    }
+    const settled = startSettled(ws.value.agent, start.request, start.before);
+    if (settled !== "") {
+      setOutcome(settled);
+      setStart(null);
+    }
+  }, [ws, start]);
+
+  // ...and for followFor at most, by a clock of its own, whether or not an answer came.
+  useEffect(() => {
+    if (start === null) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      setOutcome("not said by its guest within three and a half minutes");
+      setStart(null);
+    }, followFor);
+
+    return () => clearTimeout(timer);
+  }, [start]);
+
+  if (ws.state === "loading") {
+    return <Loading />;
+  }
+  if (ws.state === "refused") {
+    return (
+      <Screen>
+        <Refused refusal={ws.refusal} retry={reload} />
+      </Screen>
+    );
+  }
+
+  const path = { params: { path: { id: ws.value.id } } };
+
+  // run asks one thing of the workspace, showing what it is doing meanwhile and its refusal
+  // after; an answer that comes once the screen is gone does nothing.
+  function run<T>(label: string, call: () => Promise<T>, after: (v: T) => void, refused?: (r: Refusal) => void) {
+    setBusy(label);
+    setRefusal(null);
+    setOfferDiscard(false);
+    call().then(
+      (v) => {
+        if (!mounted.current) {
+          return;
+        }
+        setBusy("");
+        after(v);
+      },
+      (err: unknown) => {
+        if (!mounted.current) {
+          return;
+        }
+        const r = asRefusal(err);
+        setBusy("");
+        setRefusal(r);
+        refused?.(r);
+      },
+    );
+  }
+
+  const before = ws.value.agent?.start_request ?? "";
+
+  return (
+    <WorkspaceView
+      ws={ws.value}
+      busy={busy}
+      refusal={refusal}
+      offerDiscard={offerDiscard}
+      startOutcome={start ? "starting" : outcome}
+      actions={{
+        onSuspend: () => run("Suspending…", () => ask(api.POST("/api/v1/workspaces/{id}/suspend", path)), reload),
+        onResume: () => run("Resuming…", () => ask(api.POST("/api/v1/workspaces/{id}/resume", path)), reload),
+        onFork: (name, branch) =>
+          run(
+            "Forking…",
+            () => ask(api.POST("/api/v1/workspaces/{id}/fork", { ...path, body: branch ? { name, branch } : { name } })),
+            (fork) => open(fork.id),
+          ),
+        onRemove: (discard) =>
+          run(
+            "Removing…",
+            () =>
+              ask(
+                api.DELETE("/api/v1/workspaces/{id}", {
+                  params: { path: { id: ws.value.id }, query: discard ? { discard: "true" } : {} },
+                }),
+              ),
+            () => void reload(),
+            // ITS CHECKOUT HOLDS WORK THAT IS NOWHERE ELSE, OR COULD NOT BE READ: discarding is
+            // the way past either, offered only on those refusals and asked for by the person.
+            (r) => setOfferDiscard(!discard && discardable.has(r.code)),
+          ),
+        onStartAgent: (restart) =>
+          run(
+            restart ? "Restarting the agent…" : "Starting the agent…",
+            () => ask(api.POST("/api/v1/workspaces/{id}/agent/start", { ...path, body: restart ? { restart } : {} })),
+            (started) => {
+              setOutcome("");
+              setStart({ request: started.request, before });
+              void reload();
+            },
+          ),
+      }}
+    />
+  );
+}

@@ -8,6 +8,12 @@ package apiwire
 const (
 	CodeConflict   = "conflict"
 	CodeNotOffered = "not_offered"
+	// CodeUnsavedWork is a removal refused because its checkout holds work that is nowhere
+	// else, and CodeCheckoutUnread one refused because what it holds could not be read: the
+	// two refusals a removal with discard is the way past, which a client tells apart from
+	// every other conflict or could-not-tell by these words.
+	CodeUnsavedWork    = "unsaved_work"
+	CodeCheckoutUnread = "checkout_unread"
 )
 
 // NoSuchRoute is the API's words for a path it serves nothing at: a client tells

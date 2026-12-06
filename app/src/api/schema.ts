@@ -1169,7 +1169,7 @@ export interface components {
         "apiwire.ScheduleList": {
             schedules: components["schemas"]["apiwire.ScheduleResponse"][];
         };
-        /** @description ScheduleRequest is a new schedule of the caller's: a workspace of Repository at Ref (empty for its default branch), from Golden (empty for its newest), whose agent is asked Prompt in PermissionMode (default, acceptEdits or bypassPermissions) and given TimeLimit (a Go duration, empty for an hour); the run's workspace is then ended by End (destroy, keep_hours or keep), KeepHours for keep_hours. */
+        /** @description ScheduleRequest is a new schedule of the caller's: a workspace of Repository at Ref (empty for its default branch), from Golden (empty for its newest), whose agent is asked Prompt in PermissionMode (auto, the default, acceptEdits or bypassPermissions) and given TimeLimit (a Go duration, empty for an hour); the run's workspace is then ended by End (destroy, keep_hours or keep), KeepHours for keep_hours. */
         "apiwire.ScheduleRequest": {
             agent?: string;
             end?: string;
@@ -1187,6 +1187,8 @@ export interface components {
         /** @description ScheduleResponse is one of the caller's schedules. */
         "apiwire.ScheduleResponse": {
             agent: string;
+            /** @description Confirmation is said beside a paused schedule in auto: it runs nothing until its owner resumes it, outside MCP (#1321). */
+            confirmation?: string;
             created_at: string;
             deleted?: boolean;
             /** @description Description is the rule as the editor's row reads. */
@@ -1202,7 +1204,7 @@ export interface components {
             next_run_in?: string;
             paused: boolean;
             permission_mode: string;
-            /** @description PermissionNote is said beside the default permission mode, which an unattended run waits in. */
+            /** @description PermissionNote is said beside a schedule saved in the default permission mode, which no schedule is saved in any more: its runs are refused (mode_unsaved) until its owner saves it in another. */
             permission_note?: string;
             prompt: string;
             ref?: string;
