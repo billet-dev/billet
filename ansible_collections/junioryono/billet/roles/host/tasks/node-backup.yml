@@ -41,6 +41,15 @@
 - name: Apply node host backup unit changes
   ansible.builtin.meta: flush_handlers
 
+# WHETHER THE TIMER WAS EVER ENABLED, so a host that never asked for it is never asked
+# about it: a converge that leaves it off calls no systemctl at all.
+- name: Inspect whether the node host backup timer is enabled
+  ansible.builtin.stat:
+    path: /etc/systemd/system/timers.target.wants/billet-node-backup.timer
+  register: billet_node_backup_timer_wanted
+  become: true
+  when: billet_enable_node | bool
+
 # THE TIMER, NOT THE SERVICE: a oneshot enabled directly runs at every boot and then
 # never again.
 - name: Enable or disable the node host backup timer
@@ -52,6 +61,7 @@
   when:
     - billet_enable_node | bool
     - not ansible_check_mode
+    - billet_node_backup_timer | bool or billet_node_backup_timer_wanted.stat.exists
   notify: billet unit files changed
 
 - name: Inspect the node host backup timer on a host whose node is not enabled
