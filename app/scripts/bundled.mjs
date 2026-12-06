@@ -1,9 +1,9 @@
-// notices.mjs collects the licenses of every npm package whose code is in the app's web
+// bundled.mjs collects the licenses of every npm package whose code is in the app's web
 // export, for scripts/mknotices to render into the release's notices (#519). Which packages
 // are in the export is read from its source maps, so a package the build only uses (the CLI,
 // the bundler, the tests' tools) is not named, and one the bundle carries is never missed.
 //
-// Usage: node scripts/notices.mjs <directory holding the export's .map files> <output.json>
+// Usage: node scripts/bundled.mjs <directory holding the export's .map files> <output.json>
 // It reads only this app's node_modules, writes one JSON document, and fails on anything it
 // cannot read rather than writing a shorter list.
 import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
@@ -11,7 +11,7 @@ import { join, relative, resolve, sep } from "node:path";
 
 const [mapsDir, out] = process.argv.slice(2);
 if (!mapsDir || !out) {
-  console.error("usage: node scripts/notices.mjs <maps directory> <output.json>");
+  console.error("usage: node scripts/bundled.mjs <maps directory> <output.json>");
   process.exit(2);
 }
 

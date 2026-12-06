@@ -3,7 +3,7 @@
 # with the pinned Node. It installs the app's locked dependencies with no package's install
 # script run, type-checks, runs the app's tests, writes again everything the repository
 # commits from the app (the API's types from internal/api/openapi.json, the web export
-# app/dist that the binary embeds, and app/notices.json, the licenses of what the export
+# app/dist that the binary embeds, and app/bundled.json, the licenses of what the export
 # carries), and then fails if any of that differs from what is committed.
 #
 #   scripts/gates/app.sh          check: write it all again and fail on any difference
@@ -51,7 +51,7 @@ npx expo export --platform web --output-dir dist --clear
 # THE LICENSES ARE READ FROM AN EXPORT WITH ITS SOURCE MAPS, written elsewhere: a map's
 # comment would change the committed bundle's bytes.
 npx expo export --platform web --output-dir "$maps/export" --clear --source-maps
-node scripts/notices.mjs "$maps/export" notices.json
+node scripts/bundled.mjs "$maps/export" bundled.json
 cd "$root"
 
 if [ "$mode" = write ]; then
@@ -60,11 +60,11 @@ fi
 
 # EVERYTHING WRITTEN IS COMMITTED AS IT WAS WRITTEN: a changed file, and a file written that
 # the repository does not hold, each fail the gate.
-changed=$(git status --porcelain --untracked-files=all -- app/dist app/src/api/schema.ts app/notices.json)
+changed=$(git status --porcelain --untracked-files=all -- app/dist app/src/api/schema.ts app/bundled.json)
 if [ -n "$changed" ]; then
 	echo "app: what the app's build writes differs from what is committed; run scripts/gates/app.sh write and commit it:" >&2
 	echo "$changed" >&2
-	git diff --stat -- app/dist app/src/api/schema.ts app/notices.json >&2
+	git diff --stat -- app/dist app/src/api/schema.ts app/bundled.json >&2
 	exit 1
 fi
 echo "app: the committed export, the API's types and the notices are what the build writes"

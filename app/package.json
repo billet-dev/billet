@@ -9,7 +9,7 @@
     "typecheck": "tsc --noEmit",
     "test": "jest --ci",
     "export": "expo export --platform web --output-dir dist --clear",
-    "notices": "node scripts/notices.mjs"
+    "bundled": "node scripts/bundled.mjs"
   },
   "dependencies": {
     "expo": "58.1.1",
