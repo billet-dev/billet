@@ -310,6 +310,24 @@ func TestVerifyChecksTheChangedPackagesAndNothingElse(t *testing.T) {
 			"FAILED: the tree's indexes")
 	})
 
+	// AND THE READER MAP, which a test reading a path outside its package makes wrong
+	// without touching scripts/: #1567 did, and main failed until #1585.
+	t.Run("a package change runs the reader map's tests, and a stale map fails the run", func(t *testing.T) {
+		t.Parallel()
+
+		dir, bin := verifyFixture(t)
+		hookWrite(t, dir, "scripts/readers_test.go", "package scripts\n\nimport \"testing\"\n\n"+
+			"func TestTheRepositorysReadersAreSelected(t *testing.T) { t.Fatal(\"fixture: a read no line selects\") }\n\n"+
+			"func TestEveryDeclaredReaderExists(t *testing.T) {}\n")
+		hookGit(t, dir, "add", ".")
+		hookGit(t, dir, "commit", "-q", "-m", "a stale reader map on the base")
+		hookGit(t, dir, "update-ref", "refs/remotes/origin/main", "HEAD")
+		hookWrite(t, dir, "b/b.go", "package b\n\nfunc B() int { return 2 }\n")
+
+		code, out := runVerify(t, dir, bin)
+		wantVerify(t, out, code, 1, "fixture: a read no line selects", "FAILED: the tree's indexes")
+	})
+
 	t.Run("a forksafe finding fails the run", func(t *testing.T) {
 		t.Parallel()
 

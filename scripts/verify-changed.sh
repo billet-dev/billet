@@ -695,12 +695,14 @@ fi
 
 # THE TREE'S OWN INDEXES, which a change to any package can make wrong without
 # touching scripts/: a package the replay harness now builds belongs in ci-scope.sh's
-# replay rule, and a new fuzz target belongs in the nightly matrix. The two tests read
-# the whole tree in about two seconds; #1034 and #1087 each broke main on one of them
-# because only the changed package's tests ran here.
+# replay rule, a new fuzz target belongs in the nightly matrix, and a path a test now
+# reads outside its package belongs in scripts/verify-readers.tsv. The tests read the
+# whole tree in about nine seconds (measured on billet-testenv, 2026-12-06); #1034,
+# #1087 and #1567 each broke main on one of them because only the changed package's
+# tests ran here.
 if [ "${#go_files[@]}" -gt 0 ] && ! contains scripts ${pkg_dirs[@]+"${pkg_dirs[@]}"}; then
 	run "the tree's indexes" go test -count=1 \
-		-run '^(TestCIScopeReplayRuleCoversTheReplayClosure|TestEveryFuzzTargetIsSearchedNightly)$' ./scripts
+		-run '^(TestCIScopeReplayRuleCoversTheReplayClosure|TestEveryFuzzTargetIsSearchedNightly|TestTheRepositorysReadersAreSelected|TestEveryDeclaredReaderExists)$' ./scripts
 fi
 
 # THE CLI REFERENCE, BY NAME, when a command family or the command line changed and
