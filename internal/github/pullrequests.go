@@ -44,14 +44,16 @@ type OpenedPullRequest struct {
 }
 
 // pullRequestToken is what a pull request is opened with: one repository, pull_requests
-// write, and nothing else.
-var pullRequestToken = map[string]string{"pull_requests": "write"}
+// write and contents read, and nothing else. GitHub refuses an open with pull_requests write
+// alone (422, measured on 2026-12-06 against a workspaces App on a private repository): the
+// open reads the head and the base.
+var pullRequestToken = map[string]string{"pull_requests": "write", "contents": "read"}
 
 // OpenPullRequest opens ask's pull request for req's owner (#1321): it proves again, by
-// their ids, that they may write the repository; reads the repository and the base, refusing
-// a head that is the base or the default branch; mints a token for that one repository that
-// may only write pull requests; opens it; and revokes the token. The owner never holds the
-// token, and neither does their guest.
+// their ids, that they may write the repository; reads the repository, refusing a head that is
+// its default branch; mints a token for that one repository that may only write pull requests
+// and read its contents; reads the base with it, refusing a head that is the base; opens it;
+// and revokes the token. The owner never holds the token, and neither does their guest.
 func (w WorkspaceTokens) OpenPullRequest(ctx context.Context, req WorkspaceRequest, ask PullRequestAsk,
 ) (OpenedPullRequest, error) {
 	if ask.Repository != req.Repository || ask.RepositoryID != req.RepositoryID {
@@ -73,20 +75,7 @@ func (w WorkspaceTokens) OpenPullRequest(ctx context.Context, req WorkspaceReque
 		return OpenedPullRequest{}, fmt.Errorf("%w: the repository's answer named no default branch", errNoAnswer)
 	}
 
-	base := repo.DefaultBranch
-
-	if ask.Base != "" && ask.Base != repo.DefaultBranch {
-		isBranch, err := w.isBranch(ctx, proof.RepositoryID, ask.Base)
-		if err != nil {
-			return OpenedPullRequest{}, err
-		}
-
-		if isBranch {
-			base = ask.Base
-		}
-	}
-
-	if ask.Head == "" || ask.Head == base || ask.Head == repo.DefaultBranch {
+	if ask.Head == "" || ask.Head == repo.DefaultBranch || ask.Head == ask.Base {
 		return OpenedPullRequest{}, ErrHeadIsBase
 	}
 
@@ -104,19 +93,33 @@ func (w WorkspaceTokens) OpenPullRequest(ctx context.Context, req WorkspaceReque
 		_ = w.Revoke(revoke, tok) //nolint:errcheck // an hour's token it could not revoke expires; logged by none.
 	}()
 
+	// THE BASE, READ WITH THE TOKEN, which may read a branch: the installation's own may not.
+	base := repo.DefaultBranch
+
+	if ask.Base != "" && ask.Base != repo.DefaultBranch {
+		isBranch, err := w.isBranch(ctx, tok, ask.Base)
+		if err != nil {
+			return OpenedPullRequest{}, err
+		}
+
+		if isBranch {
+			base = ask.Base
+		}
+	}
+
 	ask.Repository, ask.RepositoryID, ask.Base = proof.Repository, proof.RepositoryID, base
 
 	return OpenPullRequestWith(ctx, w.client, w.base, tok, ask)
 }
 
-// isBranch says repositoryID holds branch: GitHub's 200 or 404, anything else an error.
-func (w WorkspaceTokens) isBranch(ctx context.Context, repositoryID int64, branch string) (bool, error) {
+// isBranch says tok's repository holds branch: GitHub's 200 or 404, anything else an error.
+func (w WorkspaceTokens) isBranch(ctx context.Context, tok RepositoryToken, branch string) (bool, error) {
 	if strings.ContainsAny(branch, "\x00\n") {
 		return false, nil
 	}
 
-	status, body, err := w.get(ctx, fmt.Sprintf("%s/repositories/%d/branches/%s", w.base, repositoryID,
-		branchPath(branch)), "read the base branch")
+	status, body, err := getWith(ctx, w.client, tok, fmt.Sprintf("%s/repositories/%d/branches/%s", w.base,
+		tok.RepositoryID, branchPath(branch)), "read the base branch")
 	if err != nil {
 		return false, err
 	}
@@ -127,7 +130,7 @@ func (w WorkspaceTokens) isBranch(ctx context.Context, repositoryID int64, branc
 	case http.StatusNotFound:
 		return false, nil
 	default:
-		return false, notAnswered("read the base branch", status, body)
+		return false, unshownRead("read the base branch", status, body)
 	}
 }
 

@@ -798,8 +798,8 @@ func TestKeysUsesAreInFlightFromBeforeAuthentication(t *testing.T) {
 	}
 
 	for _, mount := range []string{
-		`mux.Handle("/api/v1/", s.keyUsesInFlight(s.authenticated(s.countKeyUses(s.opts.API), resourceAPI)))`,
-		`s.keyUsesInFlight(s.cdpGate(s.authenticated(s.countKeyUses(http.HandlerFunc(s.cdp)), resourceAPI))))`,
+		`return s.keyUsesInFlight(s.authenticated(s.countKeyUses(s.opts.API), resourceAPI))`,
+		`return s.keyUsesInFlight(s.cdpGate(s.authenticated(s.countKeyUses(http.HandlerFunc(s.cdp)), resourceAPI)))`,
 	} {
 		if !strings.Contains(string(src), mount) {
 			t.Errorf("edge.go does not mount %s", mount)
