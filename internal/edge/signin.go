@@ -631,9 +631,20 @@ func (s *Server) signOut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// THE SESSION'S CSRF TOKEN IN ITS HEADER, or the form token its page gave its sign-out
-	// button (#1580), which a form posts since it cannot set a header.
-	byForm, err := s.checkSignOut(r, row.ID, row.CSRFHash)
+	// A SESSION THAT NO LONGER STANDS has nothing left to end, and its CSRF token is checked
+	// against nothing: its cookies are cleared, and a page's form shown it signed out (#1580).
+	if !row.standsAt(s.opts.Now()) {
+		s.drop(row.ID)
+		http.SetCookie(w, s.cookies.ClearSession())
+		http.SetCookie(w, s.cookies.ClearCSRF())
+		s.signedOutAnswer(w, r)
+
+		return
+	}
+
+	// THE SESSION'S CSRF TOKEN IN ITS HEADER, or in the form its page gave its sign-out button
+	// (#1580), which a form posts since it cannot set a header.
+	byForm, err := s.checkSignOut(r, row.CSRFHash)
 	if err != nil {
 		api.WriteError(w, http.StatusForbidden, api.CodeForbidden, err.Error())
 
@@ -645,12 +656,10 @@ func (s *Server) signOut(w http.ResponseWriter, r *http.Request) {
 	// person's session is not theirs to end. A missing token, or an issuer that
 	// cannot be asked, does not keep a person from signing out, as could-not-tell
 	// never grants anything and ending grants nothing.
-	if row.standsAt(s.opts.Now()) {
-		if _, refused := s.holdsAssertion(r, &row); refused == refuseAnotherPerson {
-			refused.write(w, s.cookies)
+	if _, refused := s.holdsAssertion(r, &row); refused == refuseAnotherPerson {
+		refused.write(w, s.cookies)
 
-			return
-		}
+		return
 	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)

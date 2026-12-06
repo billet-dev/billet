@@ -135,7 +135,11 @@ func TestTheOriginShowsASignedInBrowserWhoItIs(t *testing.T) {
 	r := newRig(t, nil)
 	b := r.signIn()
 
-	rec := r.do(http.MethodGet, "/", func(req *http.Request) { navigate(req); b.send(req) })
+	rec := r.do(http.MethodGet, "/", func(req *http.Request) {
+		navigate(req)
+		b.send(req)
+		req.AddCookie(&http.Cookie{Name: "__Host-billet-csrf", Value: b.csrf})
+	})
 	body := rec.Body.String()
 
 	if rec.Code != http.StatusOK {
@@ -163,6 +167,23 @@ func TestTheOriginShowsASignedInBrowserWhoItIs(t *testing.T) {
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the page lacks %q:\n%s", want, body)
+		}
+	}
+
+	// WITHOUT THE SESSION'S OWN CSRF COOKIE the page offers no button, never one that would fail:
+	// none sent, or another session's.
+	other := r.signIn()
+
+	for name, csrf := range map[string]string{"none": "", "another session's": other.csrf} {
+		bare := r.do(http.MethodGet, "/", func(req *http.Request) {
+			navigate(req)
+			b.send(req)
+			if csrf != "" {
+				req.AddCookie(&http.Cookie{Name: "__Host-billet-csrf", Value: csrf})
+			}
+		})
+		if strings.Contains(bare.Body.String(), `action="/auth/sign-out"`) {
+			t.Errorf("a page drawn with %s CSRF cookie offers a sign-out button:\n%s", name, bare.Body)
 		}
 	}
 
@@ -194,7 +215,12 @@ func endedOf(t *testing.T, r *rig, b signedIn) bool {
 func formTokenOf(t *testing.T, r *rig, b signedIn) string {
 	t.Helper()
 
-	page := r.do(http.MethodGet, "/", func(req *http.Request) { navigate(req); b.send(req) })
+	// AS A BROWSER SENDS IT, with the session's CSRF cookie beside its session cookie.
+	page := r.do(http.MethodGet, "/", func(req *http.Request) {
+		navigate(req)
+		b.send(req)
+		req.AddCookie(&http.Cookie{Name: "__Host-billet-csrf", Value: b.csrf})
+	})
 
 	m := signOutTokenIn.FindStringSubmatch(page.Body.String())
 	if m == nil {
@@ -205,8 +231,8 @@ func formTokenOf(t *testing.T, r *rig, b signedIn) string {
 }
 
 // THE PAGE'S SIGN-OUT BUTTON SIGNS ITS SESSION OUT, AND ONLY FROM THIS ORIGIN (#1580): its form
-// token is good for its own session alone, on this very edge, and for nothing but signing out;
-// the browser is shown that it signed out rather than sent back to sign in again.
+// carries its own session's CSRF token, good for that session alone, and the browser is shown
+// that it signed out rather than sent back to sign in again.
 func TestThePagesSignOutButtonEndsItsSessionAndNoOther(t *testing.T) {
 	t.Parallel()
 
@@ -281,6 +307,27 @@ func TestThePagesSignOutButtonEndsItsSessionAndNoOther(t *testing.T) {
 		}
 	}
 
+	// NOTHING IS CHECKED OF A SESSION THAT NO LONGER STANDS, whatever token its form carries:
+	// there is nothing left to end.
+	for name, form := range map[string]url.Values{
+		"another session's token": {signOutFormField: {otherToken}},
+		"no token":                {signOutFormField: {""}},
+	} {
+		rec := r.doForm("/auth/sign-out", form, func(req *http.Request) { b.send(req); req.Header.Set("Origin", origin) })
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Signed out") {
+			t.Errorf("a stale page's sign-out with %s: %d %s", name, rec.Code, rec.Body)
+		}
+	}
+
+	// A COOKIE NAMING NO SESSION THE LEDGER EVER HELD, its page's button pressed.
+	rec = r.doForm("/auth/sign-out", url.Values{signOutFormField: {token}}, func(req *http.Request) {
+		req.AddCookie(&http.Cookie{Name: "__Host-billet-session", Value: "never-a-session"})
+		req.Header.Set("Origin", origin)
+	})
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Signed out") {
+		t.Errorf("a sign-out naming no session: %d %s", rec.Code, rec.Body)
+	}
+
 	// THE APP'S SIGN-OUT OF NOTHING is still 204.
 	if rec := r.do(http.MethodPost, "/auth/sign-out", func(req *http.Request) { req.Header.Set("Origin", origin) }); rec.Code != http.StatusNoContent {
 		t.Errorf("the app's sign-out with no session: %d, want 204", rec.Code)
@@ -323,8 +370,90 @@ func TestTheOriginSaysWhenASessionCannotBeRead(t *testing.T) {
 
 	rec := r.do(http.MethodGet, "/", func(req *http.Request) { navigate(req); b.send(req) })
 	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Location") != "" ||
-		cookiesOf(rec)["__Host-billet-session"] != nil {
-		t.Errorf("a session that cannot be read: %d to %q, cookies %v", rec.Code, rec.Header().Get("Location"),
-			cookiesOf(rec))
+		cookiesOf(rec)["__Host-billet-session"] != nil ||
+		!strings.Contains(rec.Body.String(), "Could not check your session") {
+		t.Errorf("a session that cannot be read: %d to %q, cookies %v: %s", rec.Code, rec.Header().Get("Location"),
+			cookiesOf(rec), rec.Body)
+	}
+
+	// A PROGRAM is answered the API's refusal, never the page.
+	rec = r.do(http.MethodGet, "/", func(req *http.Request) {
+		req.Header.Set("Accept", "application/json")
+		b.send(req)
+	})
+	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Header().Get("Content-Type"), "json") {
+		t.Errorf("a program whose session cannot be read: %d %s", rec.Code, rec.Header().Get("Content-Type"))
+	}
+}
+
+// A PAGE LEFT OPEN ACROSS A RESTART STILL SIGNS OUT (#1580): its button carries the session's own
+// CSRF token, whose hash the ledger keeps, never one this process drew.
+func TestAPageLeftOpenAcrossARestartStillSignsOut(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t, nil)
+	b := r.signIn()
+	token := formTokenOf(t, r, b)
+
+	r.restart(t.Context(), r.clock.Now)
+
+	rec := r.doForm("/auth/sign-out", url.Values{signOutFormField: {token}}, func(req *http.Request) {
+		b.send(req)
+		req.Header.Set("Origin", origin)
+	})
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Signed out") || !endedOf(t, r, b) {
+		t.Errorf("a page's sign-out after a restart: %d %s, ended %t", rec.Code, rec.Body, endedOf(t, r, b))
+	}
+}
+
+// A PROGRAM AT THE ORIGIN IS ANSWERED AS THE API ANSWERS IT (#1580): its refusal's JSON and its
+// challenge where the edge mints tokens, and an ended session's own refusal, never the page.
+func TestAProgramAtTheOriginIsAnsweredAsTheAPIAnswersIt(t *testing.T) {
+	t.Parallel()
+
+	r := newTokenRig(t, nil)
+
+	asProgram := func(req *http.Request) { req.Header.Set("Accept", "application/json") }
+
+	rec := r.do(http.MethodGet, "/", asProgram)
+	if rec.Code != http.StatusUnauthorized ||
+		!strings.Contains(rec.Header().Get("WWW-Authenticate"), "/.well-known/oauth-protected-resource/api/v1") {
+		t.Errorf("a program with no credential: %d, challenge %q", rec.Code, rec.Header().Get("WWW-Authenticate"))
+	}
+
+	b := r.signIn()
+	if rec := r.do(http.MethodPost, "/auth/sign-out", func(req *http.Request) {
+		b.send(req)
+		req.Header.Set("Origin", origin)
+		req.Header.Set(webauth.CSRFHeader, b.csrf)
+	}); rec.Code != http.StatusNoContent {
+		t.Fatalf("signing out: %d", rec.Code)
+	}
+
+	rec = r.do(http.MethodGet, "/", func(req *http.Request) { asProgram(req); b.send(req) })
+	if rec.Code != http.StatusUnauthorized || !strings.Contains(rec.Body.String(), "the session has ended") ||
+		!strings.Contains(rec.Header().Get("Content-Type"), "json") {
+		t.Errorf("a program with an ended session: %d %s %s", rec.Code, rec.Header().Get("Content-Type"), rec.Body)
+	}
+}
+
+// A SESSION GITHUB NOW GRANTS NOTHING SERVED IS SAID, NEVER SENT TO SIGN IN AGAIN (#1580): a new
+// sign-in would meet the same refusal.
+func TestTheOriginSaysASessionThatSeesNothing(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t, nil)
+	b := r.signIn()
+
+	r.gh.mu.Lock()
+	r.gh.repos = []string{"globex/x"}
+	r.gh.mu.Unlock()
+	r.clock.advance(6 * time.Minute)
+
+	rec := r.do(http.MethodGet, "/", func(req *http.Request) { navigate(req); b.send(req) })
+	if rec.Code != http.StatusForbidden || rec.Header().Get("Location") != "" ||
+		!strings.Contains(rec.Header().Get("Content-Type"), "text/html") {
+		t.Errorf("a session that sees nothing served: %d to %q (%s) %s", rec.Code, rec.Header().Get("Location"),
+			rec.Header().Get("Content-Type"), rec.Body)
 	}
 }

@@ -1,9 +1,6 @@
 package edge
 
 import (
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/base64"
 	"net/http"
 	"strings"
 	"time"
@@ -12,13 +9,15 @@ import (
 	"github.com/junioryono/billet/internal/webauth"
 )
 
-// signOutFormField is the form field a page's sign-out button posts its form token in.
+// signOutFormField is the form field a page's sign-out button posts the session's CSRF token
+// in, which a form posts since it cannot set the CSRF header.
 const signOutFormField = "form_token"
 
 // home is the edge's origin itself (#1580). A browser signed in is shown who it is, what it
 // sees and when its session ends, with a sign-out button; one signed out is sent to sign in,
-// or offered each way it may; a request that is no browser's navigation is answered as the
-// API answers one with no credential, since a program needs the status, never a redirect.
+// or offered each way it may. A request that is no browser's navigation is answered as the
+// API answers it, its refusal's JSON, code and challenge, since a program needs the status,
+// never a redirect or a page.
 func (s *Server) home(w http.ResponseWriter, r *http.Request) {
 	if headOnly(w, r) {
 		return
@@ -36,18 +35,17 @@ func (s *Server) home(w http.ResponseWriter, r *http.Request) {
 	case !ok && s.cookies.SessionPresented(r):
 		// TWO SESSION COOKIES, OR ONE THAT IS NO SESSION: what a cookie planted beside the
 		// real one looks like, which no sign-in would mend.
-		s.page(w, http.StatusBadRequest, "", errorPage{Title: "Sign-in could not be read",
-			Words: "The browser sent more than one session cookie for this control plane, or one that is not a " +
-				"session; clear this site's cookies and sign in again"})
+		s.refuse(w, r, refuseNoSession, "Sign-in could not be read", "The browser sent more than one session "+
+			"cookie for this control plane, or one that is not a session; clear this site's cookies and sign in again")
 
 		return
 	case !ok:
-		s.signedOut(w, r)
+		s.signedOut(w, r, refuseNoCredential)
 
 		return
 	}
 
-	g, _, until, refused := s.session(r, token)
+	g, csrfHash, until, refused := s.session(r, token)
 	switch refused {
 	case nil:
 	case refuseNoSession, refuseSignInAgain:
@@ -55,7 +53,7 @@ func (s *Server) home(w http.ResponseWriter, r *http.Request) {
 		// signed out, its cookies with it, and a new sign-in mends it.
 		http.SetCookie(w, s.cookies.ClearSession())
 		http.SetCookie(w, s.cookies.ClearCSRF())
-		s.signedOut(w, r)
+		s.signedOut(w, r, refused)
 
 		return
 	default:
@@ -67,7 +65,12 @@ func (s *Server) home(w http.ResponseWriter, r *http.Request) {
 			http.SetCookie(w, s.cookies.ClearSession())
 			http.SetCookie(w, s.cookies.ClearCSRF())
 		}
-		s.page(w, refused.status, "", errorPage{Title: "Not signed in", Words: refused.message})
+
+		title := "Not signed in"
+		if refused.status == http.StatusServiceUnavailable {
+			title = "Could not check your session"
+		}
+		s.refuse(w, r, refused, title, refused.message)
 
 		return
 	}
@@ -89,9 +92,17 @@ func (s *Server) home(w http.ResponseWriter, r *http.Request) {
 		Owners:       scope.Owners(),
 		Repositories: scope.Repositories(),
 		Ends:         ends.UTC().Format(time.RFC1123),
-		FormToken:    s.signOutFormToken(p.SessionID),
 		FormField:    signOutFormField,
 	}
+
+	// THE SIGN-OUT BUTTON CARRIES THE SESSION'S OWN CSRF TOKEN, the cookie the browser sent
+	// once it is the one the ledger keeps the hash of: a form cannot set the header, and a
+	// token the ledger holds outlives this process, so a page left open across a restart
+	// still signs out. Without it the page offers no button.
+	if csrf, ok := s.cookies.CSRFToken(r); ok && webauth.SameHash(csrf.Hash(), csrfHash) {
+		data.FormToken = csrf.Reveal()
+	}
+
 	if p.Kind == webauth.KindOIDC {
 		if issuer, ok := s.issuerNamed(p.Issuer); ok && issuer.LinkGitHub && s.linksOn() {
 			data.CanLink = true
@@ -101,13 +112,26 @@ func (s *Server) home(w http.ResponseWriter, r *http.Request) {
 	s.page(w, http.StatusOK, "", data)
 }
 
-// signedOut answers a request with no session: a browser's navigation is sent to its one way to
-// sign in, or offered each; anything else is the API's 401.
-func (s *Server) signedOut(w http.ResponseWriter, r *http.Request) {
+// refuse answers a refusal at the origin: a browser's navigation a page saying it, anything
+// else the API's JSON, with its challenge.
+func (s *Server) refuse(w http.ResponseWriter, r *http.Request, refused *refusal, title, words string) {
 	if !isNavigation(r) {
-		// AS THE API ANSWERS A REQUEST WITH NO CREDENTIAL, its challenge included.
-		s.challenge(w, authentication{refused: refuseNoCredential}, resourceAPI)
-		refuseNoCredential.write(w, s.cookies)
+		s.challenge(w, authentication{refused: refused}, resourceAPI)
+		api.WriteError(w, refused.status, refused.code, refused.message)
+
+		return
+	}
+
+	s.page(w, refused.status, "", errorPage{Title: title, Words: words})
+}
+
+// signedOut answers a request with no session that stands: a browser's navigation is sent to
+// its one way to sign in, or offered each; anything else is the API's refusal, why the
+// request holds no session (none presented, ended, or to sign in again), with its challenge.
+func (s *Server) signedOut(w http.ResponseWriter, r *http.Request, why *refusal) {
+	if !isNavigation(r) {
+		s.challenge(w, authentication{refused: why}, resourceAPI)
+		api.WriteError(w, why.status, why.code, why.message)
 
 		return
 	}
@@ -162,21 +186,11 @@ func isNavigation(r *http.Request) bool {
 	return strings.Contains(r.Header.Get("Accept"), "text/html")
 }
 
-// signOutFormToken is the token a session's page gives its sign-out form, which a form posts
-// since it cannot set the CSRF header: an HMAC of the session under this process's key, so it
-// is good for that session alone and for nothing but signing it out.
-func (s *Server) signOutFormToken(session string) string {
-	mac := hmac.New(sha256.New, s.sealKey)
-	mac.Write([]byte("billet sign-out form\x00" + session))
-
-	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
-}
-
 // checkSignOut is the rest of the browser rule a sign-out passes, its caller having checked the
-// exact public origin before anything else: either the session's CSRF token in its header (the
-// app) or the form token this process gave the session's page (a form). It answers whether the
-// form token was what passed.
-func (s *Server) checkSignOut(r *http.Request, session, csrfHash string) (bool, error) {
+// exact public origin before anything else: the session's CSRF token, in its header (the app)
+// or in the form the page at the origin gave its sign-out button. It answers whether the form
+// was what passed.
+func (s *Server) checkSignOut(r *http.Request, csrfHash string) (bool, error) {
 	if len(r.Header.Values(webauth.CSRFHeader)) > 0 {
 		return false, webauth.CheckMutation(r, s.opts.Origin, csrfHash)
 	}
@@ -187,9 +201,9 @@ func (s *Server) checkSignOut(r *http.Request, session, csrfHash string) (bool, 
 
 	got := r.PostForm[signOutFormField]
 	switch {
-	case len(got) == 0:
+	case len(got) == 0 || got[0] == "":
 		return false, webauth.ErrNoCSRF
-	case len(got) != 1 || !hmac.Equal([]byte(got[0]), []byte(s.signOutFormToken(session))):
+	case len(got) != 1 || !webauth.SameHash(webauth.HashOf(got[0]), csrfHash):
 		return false, webauth.ErrWrongCSRF
 	}
 

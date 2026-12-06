@@ -158,6 +158,21 @@ func TestTheRouteTableNamesEveryRouteTheEdgeServes(t *testing.T) {
 	slices.Sort(documented)
 	slices.Sort(served)
 
+	// ONE ROUTE, ONE MOUNT: an edge route that shadowed one the API's document names would be
+	// held twice here and pass the comparison below.
+	for i := 1; i < len(served); i++ {
+		if served[i] == served[i-1] {
+			t.Errorf("%s is served twice: by the edge and by the API's document", served[i])
+		}
+	}
+
+	// NO STALE METHOD: every route methodless names is one the edge mounts for every method.
+	for pattern := range methodless {
+		if !slices.ContainsFunc(edgeRoutes, func(rt route) bool { return rt.pattern == pattern }) {
+			t.Errorf("methodless names %s, which the edge does not mount", pattern)
+		}
+	}
+
 	for _, route := range served {
 		if !slices.Contains(documented, route) {
 			t.Errorf("the edge serves %s, which edge.md's route tables do not name", route)
@@ -171,9 +186,10 @@ func TestTheRouteTableNamesEveryRouteTheEdgeServes(t *testing.T) {
 	}
 }
 
-// EVERY ROUTE THE API'S DOCUMENT NAMES IS SERVED BEHIND THE EDGE'S AUTHENTICATION (#1580): asked
-// with no credential, each is the API's 401, never a 404, so the document the route tables are
-// held to is the one the edge mounts.
+// THE API'S DOCUMENT IS SERVED BEHIND THE EDGE'S AUTHENTICATION (#1580): asked with no
+// credential, every route it names meets the mount's authentication, never a 404. That proves
+// the mount; internal/api's TestTheDocumentNamesEveryRouteTheAPIServes holds the document to the
+// API's own routes, which that mount serves.
 func TestTheEdgeServesEveryRouteTheAPIsDocumentNames(t *testing.T) {
 	t.Parallel()
 

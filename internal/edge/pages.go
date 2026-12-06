@@ -121,10 +121,10 @@ var pages = template.Must(template.New("pages").Parse(`
 <h2>For programs</h2>
 <ul><li><a href="/api/v1/openapi.json">The API's document</a> (OpenAPI)</li><li><a href="/api/v1/session">Who this session is, as the API says it</a></li></ul>
 {{if .CanLink}}<p><a href="/auth/link/github">Link a GitHub account</a></p>{{end}}
-<form method="post" action="/auth/sign-out">
+{{if .FormToken}}<form method="post" action="/auth/sign-out">
 <input type="hidden" name="{{.FormField}}" value="{{.FormToken}}">
 <button type="submit">Sign out</button>
-</form>
+</form>{{else}}<p>This page offers no sign-out: the browser sent no sign-out token for this session. Clear this site's cookies to sign out here.</p>{{end}}
 {{template "foot"}}{{end}}
 
 {{define "choose"}}{{template "head" "Sign in"}}
