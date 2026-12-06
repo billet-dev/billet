@@ -57,10 +57,10 @@ type fakeNft struct {
 	// owners and replies answer listings of those maps, with none empty.
 	owners, replies string
 	jobs            string
-	// ports answers a listing of the bridge's ports map, and bridgePorts of the routed
-	// table's bridge_ports set, each empty when unset.
-	ports, bridgePorts string
-	denyHeld           bool
+	// ports answers a listing of the bridge's ports map, bridgePorts of the routed table's
+	// bridge_ports set and closedPorts of the bridge's closed_ports set, each empty when unset.
+	ports, bridgePorts, closedPorts string
+	denyHeld                        bool
 	// tableListing answers a listing of a whole table; with none, it cannot be read.
 	tableListing func(call string) string
 	// setListing replaces the denied set's listing.
@@ -207,6 +207,8 @@ func (f *fakeNft) run(_ context.Context, script string, args ...string) ([]byte,
 		return []byte(f.ports), nil
 	case strings.Contains(call, "list set inet billet_egress_routed bridge_ports"):
 		return []byte(cmp.Or(f.bridgePorts, `{"nftables":[{"set":{"elem":[]}}]}`)), nil
+	case strings.Contains(call, "list set bridge billet_egress closed_ports"):
+		return []byte(cmp.Or(f.closedPorts, `{"nftables":[{"set":{"elem":[]}}]}`)), nil
 	case strings.Contains(call, "list map"):
 		return []byte(anEmptyMap), nil
 	case strings.Contains(call, "list chain") && strings.Contains(call, "deny_"):

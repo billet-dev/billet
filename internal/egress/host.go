@@ -3456,16 +3456,27 @@ func (h *Host) dispatchOf(ctx context.Context, a *attached) (dispatch, error) {
 			return d, err
 		}
 
+		// AND CUT OFF FROM ITS PEERS FOR AS LONG (#1486), by the same rule.
+		closed, err := h.listSet(ctx, BridgePort.table(), "closed_ports")
+		if err != nil {
+			return d, err
+		}
+
 		for _, iface := range slices.Concat(a.interfaces(), d.guests, d.ports) {
 			job, inGuests := guests[iface]
 			fwd, inPorts := ports[iface]
 
-			if (inGuests && job != "job_"+a.Key) || (inPorts && fwd != "fwd_"+a.Key) ||
-				!slices.Contains(held, iface) || slices.Contains(d.bridgePorts, iface) {
+			if (inGuests && job != "job_"+a.Key) || (inPorts && fwd != "fwd_"+a.Key) {
 				continue
 			}
 
-			d.bridgePorts = append(d.bridgePorts, iface)
+			if slices.Contains(held, iface) && !slices.Contains(d.bridgePorts, iface) {
+				d.bridgePorts = append(d.bridgePorts, iface)
+			}
+
+			if slices.Contains(closed, iface) && !slices.Contains(d.closedPorts, iface) {
+				d.closedPorts = append(d.closedPorts, iface)
+			}
 		}
 	}
 

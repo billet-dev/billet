@@ -225,6 +225,10 @@ func baseScript() string {
 }
 
 // baseBridge is baseScript's bridge table: a bridge port's dispatch, its cut-off and its replies.
+//
+// A CLOSED PORT IS CUT OFF AHEAD OF EVERY PORT'S VERDICT (#1486): its name in closed_ports is dropped
+// both ways before either vmap, so no other port's chain, one rewritten by hand to accept among them,
+// decides a frame to or from it first. A list's own chain (fwd_<key>) is left as it is.
 func baseBridge() string {
 	return `add table bridge billet_egress
 add map bridge billet_egress guests { type ifname : verdict; }
@@ -232,8 +236,11 @@ add chain bridge billet_egress prerouting { type filter hook prerouting priority
 flush chain bridge billet_egress prerouting
 add rule bridge billet_egress prerouting iifname vmap @guests
 add map bridge billet_egress ports { type ifname : verdict; }
+add set bridge billet_egress closed_ports { type ifname; }
 add chain bridge billet_egress forward { type filter hook forward priority 0; policy accept; }
 flush chain bridge billet_egress forward
+add rule bridge billet_egress forward iifname @closed_ports drop
+add rule bridge billet_egress forward oifname @closed_ports drop
 add rule bridge billet_egress forward iifname vmap @ports
 add rule bridge billet_egress forward oifname vmap @ports
 add map bridge billet_egress replies { type mark : verdict; }
@@ -546,6 +553,11 @@ func attachScript(b binding) string {
 
 	if b.kind == BridgePort {
 		line(`add element %s bridge_ports { "%s" }`, Routed.table(), b.iface)
+
+		// NOT CUT OFF ONCE SERVED (#1486): its name leaves closed_ports, whether a close of its own
+		// or a stale one put it there; added first, so the delete has something to take either way.
+		line(`add element %s closed_ports { "%s" }`, table, b.iface)
+		line(`delete element %s closed_ports { "%s" }`, table, b.iface)
 	}
 
 	chainIn(natTable, "dns")
@@ -635,13 +647,13 @@ func closedParts(key, iface string, kind Kind) []string {
 
 	fmt.Fprintf(&drop, "add element %s bridge_ports { \"%s\" }\n", Routed.table(), iface)
 
+	// THE CUT-OFF IS THE PORT'S NAME IN closed_ports (#1486), matched ahead of every port's verdict; a
+	// list's own fwd_<key> is left as it is, so a cut-off that commits beside a refused drop leaves the
+	// job's own path whole.
 	var cut strings.Builder
 
 	cut.WriteString(baseBridge())
-	fmt.Fprintf(&cut, "add chain %s fwd_%s\n", table, key)
-	fmt.Fprintf(&cut, "flush chain %s fwd_%s\n", table, key)
-	fmt.Fprintf(&cut, "add rule %s fwd_%s drop\n", table, key)
-	fmt.Fprintf(&cut, "add element %s ports { \"%s\" : jump fwd_%s }\n", table, iface, key)
+	fmt.Fprintf(&cut, "add element %s closed_ports { \"%s\" }\n", table, iface)
 
 	return []string{drop.String(), cut.String()}
 }
@@ -652,7 +664,10 @@ func closedParts(key, iface string, kind Kind) []string {
 // bridge ports the routed table refuses at the IP layer that no other guest's rules hold.
 type dispatch struct {
 	guests, ports, bridgePorts []string
-	replies, jobs, owners      []uint32
+	// closedPorts is the names the bridge's closed_ports holds that are this guest's: its own
+	// interfaces and those it dispatched, which no other guest's rules hold.
+	closedPorts           []string
+	replies, jobs, owners []uint32
 	// othersMarks are the marks an element of a mark map keys for another guest's chain:
 	// still in use, so neither freed nor forgotten with this guest's.
 	othersMarks []uint32
@@ -694,6 +709,10 @@ func detachScript(key string, kind Kind, listed bool, d dispatch) string {
 
 	for _, iface := range d.bridgePorts {
 		fmt.Fprintf(&s, "delete element %s bridge_ports { \"%s\" }\n", Routed.table(), iface)
+	}
+
+	for _, iface := range d.closedPorts {
+		fmt.Fprintf(&s, "delete element %s closed_ports { \"%s\" }\n", table, iface)
 	}
 
 	for _, mark := range d.replies {
@@ -1101,8 +1120,20 @@ var (
 	exprDispatch = []any{vmapOf("iifname", "@guests")}
 	exprPortsIn  = []any{vmapOf("iifname", "@ports")}
 	exprPortsOut = []any{vmapOf("oifname", "@ports")}
-	exprDrop     = []any{map[string]any{"drop": nil}}
-	exprPortL3   = []any{
+	exprClosedIn = []any{
+		map[string]any{"match": map[string]any{
+			"op": "==", "left": map[string]any{"meta": map[string]any{"key": "iifname"}}, "right": "@closed_ports",
+		}},
+		map[string]any{"drop": nil},
+	}
+	exprClosedOut = []any{
+		map[string]any{"match": map[string]any{
+			"op": "==", "left": map[string]any{"meta": map[string]any{"key": "oifname"}}, "right": "@closed_ports",
+		}},
+		map[string]any{"drop": nil},
+	}
+	exprDrop   = []any{map[string]any{"drop": nil}}
+	exprPortL3 = []any{
 		map[string]any{"match": map[string]any{
 			"op": "==", "left": map[string]any{"meta": map[string]any{"key": "iifname"}}, "right": "@bridge_ports",
 		}},
@@ -1141,8 +1172,8 @@ func (t ruleTable) chainIs(chain string, want ...any) bool {
 // closedScript leaves it (#1450): its table carries no flags (a dormant table runs no hook), its
 // prerouting hook dispatches by interface as baseScript writes it, iface's element jumps to key's
 // job chain, and that chain is exactly closedScript's, ending in a drop with nothing beside it. A
-// bridge port is also cut off at the bridge's forward hook, both ways, and refused at the IP
-// layer. ANY OTHER SHAPE IS NOT PROVED, a rule rewritten by hand among them, and an open routed
+// bridge port is also cut off at the bridge's forward hook, both ways, ahead of every port's verdict
+// (#1486), and refused at the IP layer. ANY OTHER SHAPE IS NOT PROVED, a rule rewritten by hand among them, and an open routed
 // guest's chain, which is one rule too.
 func (h heldRules) closes(key, iface string, kind Kind) bool {
 	return h.closure(key, iface, kind) == proofHeld
@@ -1182,8 +1213,11 @@ func (h heldRules) closesIn(key, iface string, kind Kind, table string) bool {
 		return held
 	}
 
-	return held && t.hookedAs("forward", "filter", "forward") && t.chainIs("forward", exprPortsIn, exprPortsOut) &&
-		t.maps["ports"][name] == "fwd_"+key && t.chainIs("fwd_"+key, exprDrop)
+	// CUT OFF AHEAD OF EVERY PORT'S VERDICT (#1486): its name in closed_ports, matched both ways before
+	// either vmap, whatever any port's chain holds.
+	return held && t.hookedAs("forward", "filter", "forward") &&
+		t.chainIs("forward", exprClosedIn, exprClosedOut, exprPortsIn, exprPortsOut) &&
+		slices.Contains(t.sets["closed_ports"], name)
 }
 
 // closedShape says whether key's job chain in kind's table is a drop alone, closedScript's shape,
