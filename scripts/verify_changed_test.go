@@ -449,7 +449,8 @@ func TestVerifyChecksTheChangedPackagesAndNothingElse(t *testing.T) {
 			"an edit": func(dir string) {
 				hookWrite(t, dir, "internal/ops/fam/fam.go", "package fam\n\nfunc Fam() int { return 2 }\n")
 			},
-			"a removal": func(dir string) { hookGit(t, dir, "rm", "-q", "internal/ops/fam/gone.go") },
+			"a removal":        func(dir string) { hookGit(t, dir, "rm", "-q", "internal/ops/fam/gone.go") },
+			"a family removed": func(dir string) { hookGit(t, dir, "rm", "-q", "-r", "internal/ops/fam") },
 			"the command line": func(dir string) {
 				hookWrite(t, dir, "internal/cli/cli.go", "package cli\n\nfunc Run() int { return 2 }\n")
 			},
@@ -510,7 +511,40 @@ func TestVerifyChecksTheChangedPackagesAndNothingElse(t *testing.T) {
 		hookWrite(t, dir, "internal/ops/fam/fam.go", "package fam\n\nfunc Fam() int { return 2 }\n")
 
 		code, out := runVerify(t, dir, bin, "FAKE_CLI_REFERENCE=fail")
-		wantVerify(t, out, code, 1, "fixture: a flag the reference does not document", "FAILED: the CLI reference")
+		wantVerify(t, out, code, 1, "fixture: a flag the reference does not document", "FAILED: the CLI reference",
+			"$ go test -p 2 ./internal/ops/fam")
+	})
+
+	// THE RUN BY NAME IS NEVER ANSWERED FROM THE TEST CACHE: a second run tests again.
+	t.Run("a second run tests the CLI reference again", func(t *testing.T) {
+		t.Parallel()
+
+		dir, bin := verifyFixture(t)
+		hookWrite(t, dir, "internal/ops/fam/fam.go", "package fam\n\nfunc Fam() int { return 2 }\n")
+
+		for range 2 {
+			if err := os.Remove(filepath.Join(bin, "cli.argv")); err != nil && !errors.Is(err, os.ErrNotExist) {
+				t.Fatal(err)
+			}
+
+			code, out := runVerify(t, dir, bin)
+			wantVerify(t, out, code, 0, "the CLI reference: ")
+
+			if got := recorded(t, bin, "cli"); !strings.Contains(got, "TestTheCLIReferenceMatchesTheCommands") {
+				t.Errorf("cmd/billet's tests were not run again, as %q:\n%s", got, out)
+			}
+		}
+	})
+
+	t.Run("a checkout without cmd/billet fails the CLI reference", func(t *testing.T) {
+		t.Parallel()
+
+		dir, bin := verifyFixture(t)
+		hookGit(t, dir, "rm", "-q", "-r", "cmd/billet")
+		hookWrite(t, dir, "internal/ops/fam/fam.go", "package fam\n\nfunc Fam() int { return 2 }\n")
+
+		code, out := runVerify(t, dir, bin)
+		wantVerify(t, out, code, 1, "FAILED: the CLI reference (no cmd/billet)")
 	})
 
 	t.Run("an unformatted file fails gofmt", func(t *testing.T) {

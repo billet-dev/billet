@@ -708,8 +708,10 @@ fi
 # reads outside its package belongs in scripts/verify-readers.tsv. The tests read the
 # whole tree in about nine seconds (measured on billet-testenv, 2026-12-06); #1034,
 # #1087 and #1567 each broke main on one of them because only the changed package's
-# tests ran here.
-if [ "$indexes_due" -eq 1 ] && ! contains scripts ${pkg_dirs[@]+"${pkg_dirs[@]}"}; then
+# tests ran here. UNCACHED, even when scripts is tested below: they find the tree
+# through git and go list, whose reads the test cache never sees, so a new file
+# would be answered from a result cached before it.
+if [ "$indexes_due" -eq 1 ]; then
 	run "the tree's indexes" go test -count=1 \
 		-run '^(TestCIScopeReplayRuleCoversTheReplayClosure|TestEveryFuzzTargetIsSearchedNightly|TestTheRepositorysReadersAreSelected|TestEveryDeclaredReaderExists)$' ./scripts
 fi
