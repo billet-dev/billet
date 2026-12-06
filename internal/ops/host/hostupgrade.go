@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"os/exec"
 	"os/user"
@@ -2364,7 +2363,7 @@ var restoreLedgerCopy = copyFileOwnedBy
 // flush. A name still there, or one that cannot be read, stops the restore.
 func removeLedgerSidecars(ledger string) error {
 	for _, sidecar := range deployarchive.LedgerSidecarPaths(ledger) {
-		if err := os.Remove(sidecar); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if err := os.Remove(sidecar); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("remove %s before restoring the ledger beside it: %w", sidecar, err)
 		}
 
@@ -2372,7 +2371,7 @@ func removeLedgerSidecars(ledger string) error {
 		case err == nil:
 			return fmt.Errorf("%s is still beside the ledger after its removal, so the snapshot is not restored "+
 				"beside it", sidecar)
-		case !errors.Is(err, fs.ErrNotExist):
+		case !errors.Is(err, os.ErrNotExist):
 			return fmt.Errorf("whether %s is gone could not be read, so the snapshot is not restored beside it: %w",
 				sidecar, err)
 		}
