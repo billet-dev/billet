@@ -42,7 +42,7 @@ func nodeProvider(ctx context.Context, cfg *config.Config, deployment string) (p
 	// before anything is recorded: only the pool's purge removes a volume and only its
 	// reclaim releases an origin, a clone in the store, so a node started without the pool
 	// leaves both for ever.
-	if cfg.Node.Provider == config.ProviderFirecracker && cfg.Node.Firecracker != nil &&
+	if cfg.Node.Provider != config.ProviderFirecracker || cfg.Node.Firecracker == nil ||
 		cfg.Node.Firecracker.RootPool == nil {
 		if err := refuseAbandonedPool(cfg.Node.StateDir); err != nil {
 			return nil, err
@@ -91,12 +91,17 @@ func nodeProvider(ctx context.Context, cfg *config.Config, deployment string) (p
 }
 
 // refuseAbandonedPool answers nil when the root pool registry under dir records no root
-// disk and no origin, as on a node that never had a pool, and refuses otherwise: a node
-// configured without its pool would leave each for ever (#1573). A registry that cannot be
-// read is could-not-tell, which refuses too. Name the pool again, even on a drive that has
-// failed (the node then starts without it and makes its root disks in the store), and its
-// purge and reclaim remove them; only then take the pool away.
+// disk and no origin, as on a node that never had a pool, and refuses otherwise, whatever
+// the node's provider: a node configured without its pool would leave each for ever
+// (#1573). A registry that cannot be read is could-not-tell, which refuses too. Naming the
+// pool again lets its purge and reclaim remove them while the pool can be activated; a
+// failed drive keeps them until it is replaced and `thin-pool init` made again.
 func refuseAbandonedPool(dir string) error {
+	// NO STATE DIRECTORY, NO REGISTRY: never the process's working directory read in its place.
+	if dir == "" {
+		return nil
+	}
+
 	reg, err := thinpool.OpenRegistry(dir)
 	if err != nil {
 		return fmt.Errorf("billet: node.firecracker.root_pool is not configured, and whether this node's root pool "+
@@ -110,8 +115,9 @@ func refuseAbandonedPool(dir string) error {
 
 	return fmt.Errorf("billet: node.firecracker.root_pool is not configured, and this node's root pool registry "+
 		"(%s) still records %d root disk(s) and %d origin(s), which only the pool's purge and reclaim remove; name "+
-		"the pool in node.firecracker.root_pool again, drain the node, and take the pool away once `billet check` "+
-		"shows none recorded", dir, volumes, origins)
+		"the pool in node.firecracker.root_pool again, drain the node, and take the pool away once `billet node "+
+		"thin-pool recorded --state-dir %s` records none (a failed drive keeps them until it is replaced, as the root "+
+		"pool's documentation says)", dir, volumes, origins, dir)
 }
 
 // openRootPool proves the pool's drive is its alone, activates the pool (never

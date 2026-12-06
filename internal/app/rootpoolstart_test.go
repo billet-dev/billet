@@ -86,6 +86,15 @@ func TestANodeIsNotStartedWithoutAPoolItsRegistryRecordsOn(t *testing.T) {
 		t.Errorf("a node with no registry was refused for its pool: %v", err)
 	}
 
+	// AND WHATEVER THE NODE'S PROVIDER: one moved off Firecracker leaves the pool's records
+	// as surely.
+	docker := &config.Config{Node: &config.NodeConfig{Name: "epyc-1", Provider: config.ProviderDocker,
+		StateDir: recorded(t, true)}}
+	if _, err := nodeProvider(t.Context(), docker, jailRootDeployment); err == nil ||
+		!strings.Contains(err.Error(), "still records 1 root disk(s)") {
+		t.Errorf("a Docker node over a pool's records = %v, want the refusal", err)
+	}
+
 	if _, err := nodeProvider(t.Context(), nodeWithout(recorded(t, true), true), jailRootDeployment); err == nil ||
 		!strings.Contains(err.Error(), "node.ceph is missing") {
 		t.Errorf("a node configured with its pool = %v, want it to go on to its store", err)
