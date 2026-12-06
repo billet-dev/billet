@@ -1,4 +1,4 @@
-import { editOf, emptyForm, formOf, halfHours, requestOf, ruleOf, type Schedule } from "../src/schedules/form";
+import { editOf, emptyForm, formOf, halfHours, permissionModes, requestOf, ruleOf, type Schedule } from "../src/schedules/form";
 
 function aSchedule(over: Partial<Schedule> = {}): Schedule {
   return {
@@ -51,6 +51,8 @@ describe("a schedule's form", () => {
     expect(req.ref).toBeUndefined();
     expect(req.keep_hours).toBeUndefined();
     expect(req.name).toBe("nightly");
+    expect(req.permission_mode).toBe("auto");
+    expect(permissionModes).toEqual(["auto", "acceptEdits", "bypassPermissions"]);
     expect(requestOf({ ...emptyForm(), end: "keep_hours", keepHours: "6" }).keep_hours).toBe(6);
   });
 

@@ -2,6 +2,7 @@
 // asked and how, how its workspace ends, and its rule. A new schedule names its repository and
 // its name; an edit changes neither, as the API's edit does not.
 import type { Refusal } from "../api/client";
+import { modesSaid } from "../agent/modes";
 import { Body, Button, Choice, Input, Refused } from "../ui/kit";
 import {
   ends,
@@ -59,6 +60,7 @@ export function ScheduleFormView({
         chosen={[form.permissionMode]}
         onChoose={(permissionMode) => set({ permissionMode })}
       />
+      <Body muted>{modesSaid}</Body>
       {form.permissionMode === "default" && permissionNote ? <Body muted>{permissionNote}</Body> : null}
       <Input label="Time limit" value={form.timeLimit} onChange={(timeLimit) => set({ timeLimit })} placeholder="1h" />
       <Choice label="After a run" options={ends} chosen={[form.end]} onChoose={(end) => set({ end })} />

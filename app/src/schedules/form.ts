@@ -2,6 +2,7 @@
 // API's editor's (every 1 to 12 days, weeks or months, at a half hour in the deployment's
 // timezone), never cron, and every rule and bound is the API's to judge: what is here only
 // shapes what a person typed into the API's words.
+import { defaultMode } from "../agent/modes";
 import type { components } from "../api/schema";
 
 export type Schedule = components["schemas"]["apiwire.ScheduleResponse"];
@@ -14,7 +15,7 @@ export const units = ["day", "week", "month"] as const;
 export const weekdays = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"] as const;
 export const positions = ["first", "second", "third", "fourth", "last"] as const;
 export const monthDays = [...weekdays, "day", "weekday"] as const;
-export const permissionModes = ["default", "acceptEdits", "bypassPermissions"] as const;
+export { permissionModes } from "../agent/modes";
 export const ends = ["destroy", "keep_hours", "keep"] as const;
 
 // halfHours is every time a rule may name, HH:MM.
@@ -45,7 +46,7 @@ export function emptyForm(): ScheduleForm {
     repository: "",
     ref: "",
     prompt: "",
-    permissionMode: "acceptEdits",
+    permissionMode: defaultMode,
     timeLimit: "1h",
     end: "destroy",
     keepHours: "",

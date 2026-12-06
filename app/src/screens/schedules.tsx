@@ -100,6 +100,7 @@ export function ScheduleView({
       <Field label="Next">{s.paused ? "paused" : `${s.next_run_in ?? ""}${s.next_run_at ? `, ${when(s.next_run_at)}` : ""}`}</Field>
       <Field label="Permission mode">{s.permission_mode}</Field>
       {s.permission_note ? <Body muted>{s.permission_note}</Body> : null}
+      {s.confirmation ? <Body muted>{s.confirmation}</Body> : null}
       <Field label="Time limit">{s.time_limit}</Field>
       <Field label="After a run">{s.end === "keep_hours" ? `keep ${s.keep_hours} hours` : s.end}</Field>
       <Field label="Prompt">{s.prompt}</Field>

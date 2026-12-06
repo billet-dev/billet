@@ -54,6 +54,20 @@ describe("a schedule's screen", () => {
     expect(screen.getByText("It has not run yet.")).toBeTruthy();
   });
 
+  it("says why a paused schedule in auto waits for its owner", async () => {
+    const waiting: Schedule = {
+      ...s,
+      permission_mode: "auto",
+      permission_note: undefined,
+      paused: true,
+      confirmation: "It runs nothing until you resume it yourself.",
+    };
+    await render(<ScheduleView schedule={waiting} runs={[]} busy="" refusal={null} actions={actions()} />);
+
+    expect(screen.getByText("It runs nothing until you resume it yourself.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Resume" })).toBeTruthy();
+  });
+
   it("lists a run's pull request, saying billet opened it, and its workspace", async () => {
     await render(<ScheduleView schedule={s} runs={[run]} busy="" refusal={null} actions={actions()} />);
 
