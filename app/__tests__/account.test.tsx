@@ -19,8 +19,8 @@ function session(over: Partial<Session> = {}): Session {
 }
 
 describe("the account screen", () => {
-  it("names who the session is for and what it sees", () => {
-    render(<AccountView session={session()} onSignOut={() => {}} />);
+  it("names who the session is for and what it sees", async () => {
+    await render(<AccountView session={session()} onSignOut={() => {}} />);
 
     expect(screen.getByText("Octo Cat")).toBeTruthy();
     expect(screen.getByText("octocat")).toBeTruthy();
@@ -29,8 +29,8 @@ describe("the account screen", () => {
     expect(screen.queryByText(/act for a GitHub person/)).toBeNull();
   });
 
-  it("says an issuer's person without a GitHub link cannot act on workspaces, and where to link", () => {
-    render(
+  it("says an issuer's person without a GitHub link cannot act on workspaces, and where to link", async () => {
+    await render(
       <AccountView
         session={session({ kind: "oidc", issuer: "https://idp.example.com", subject: "u-1", github_login: undefined })}
         onSignOut={() => {}}
@@ -42,17 +42,17 @@ describe("the account screen", () => {
     expect(screen.getByRole("link", { name: "link it" }).props.href).toBe("/auth/link/github");
   });
 
-  it("says a session that sees nothing, never an empty list", () => {
-    render(<AccountView session={session({ scope: { owners: null, repositories: null } })} onSignOut={() => {}} />);
+  it("says a session that sees nothing, never an empty list", async () => {
+    await render(<AccountView session={session({ scope: { owners: null, repositories: null } })} onSignOut={() => {}} />);
 
     expect(screen.getByText("No repository this control plane serves.")).toBeTruthy();
   });
 
-  it("signs out when asked", () => {
+  it("signs out when asked", async () => {
     const signOut = jest.fn();
-    render(<AccountView session={session()} onSignOut={signOut} />);
+    await render(<AccountView session={session()} onSignOut={signOut} />);
 
-    fireEvent.press(screen.getByRole("button", { name: "Sign out" }));
+    await fireEvent.press(screen.getByRole("button", { name: "Sign out" }));
 
     expect(signOut).toHaveBeenCalledTimes(1);
   });

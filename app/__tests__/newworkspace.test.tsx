@@ -4,7 +4,7 @@ import { Refusal } from "../src/api/client";
 import { createRequestOf, NewWorkspaceView } from "../src/screens/newworkspace";
 
 describe("a new workspace", () => {
-  it("asks for what the form says, an empty optional field left to the API's default", () => {
+  it("asks for what the form says, an empty optional field left to the API's default", async () => {
     expect(createRequestOf({ repository: " acme/web ", name: "fix", ref: "", golden: " " })).toEqual({
       repository: "acme/web",
       name: "fix",
@@ -17,9 +17,9 @@ describe("a new workspace", () => {
     });
   });
 
-  it("is asked for only with a repository and a name, and says the API's refusal", () => {
+  it("is asked for only with a repository and a name, and says the API's refusal", async () => {
     const create = jest.fn();
-    render(
+    await render(
       <NewWorkspaceView
         onCreate={create}
         busy={false}
@@ -28,12 +28,12 @@ describe("a new workspace", () => {
     );
 
     const go = screen.getByRole("button", { name: "Create" });
-    fireEvent.press(go);
+    await fireEvent.press(go);
     expect(create).not.toHaveBeenCalled();
 
-    fireEvent.changeText(screen.getByLabelText("Repository"), "acme/web");
-    fireEvent.changeText(screen.getByLabelText("Name"), "fix-login");
-    fireEvent.press(screen.getByRole("button", { name: "Create" }));
+    await fireEvent.changeText(screen.getByLabelText("Repository"), "acme/web");
+    await fireEvent.changeText(screen.getByLabelText("Name"), "fix-login");
+    await fireEvent.press(screen.getByRole("button", { name: "Create" }));
     expect(create).toHaveBeenCalledWith({ repository: "acme/web", name: "fix-login" });
     expect(screen.getByText("GitHub says you may not write acme/web")).toBeTruthy();
   });

@@ -1,10 +1,7 @@
 // The client as this browser's page holds it: on the page's own origin, the session's
 // cookies its only credential, and a session the edge no longer takes sent to sign in again.
-import { answer, csrfToken, newApi, signInAgain, type Memory } from "./client";
-
-// The field the edge's sign-out reads a form's CSRF token from (internal/edge's
-// signOutFormField), since a form cannot set the header.
-export const signOutField = "form_token";
+import { answer, newApi, signInAgain, type Memory } from "./client";
+import { signOut as postSignOut, type SignOutDocument } from "./signout";
 
 const forgetful: Memory = { getItem: () => null, setItem: () => {} };
 
@@ -25,18 +22,7 @@ export function ask<T>(call: Promise<{ data?: T; error?: unknown; response: Resp
   });
 }
 
-// signOut posts the edge's own sign-out form, so the browser lands on the edge's page saying
-// it is signed out rather than being signed straight back in. The form carries the session's
-// CSRF token from its cookie; with none, the edge refuses it in its own words.
-export function signOut(doc: Document = document): void {
-  const form = doc.createElement("form");
-  form.method = "post";
-  form.action = "/auth/sign-out";
-  const field = doc.createElement("input");
-  field.type = "hidden";
-  field.name = signOutField;
-  field.value = csrfToken(doc.cookie) ?? "";
-  form.appendChild(field);
-  doc.body.appendChild(form);
-  form.submit();
+// signOut posts the edge's own sign-out form from this page.
+export function signOut(): void {
+  postSignOut(document as unknown as SignOutDocument);
 }
