@@ -45,7 +45,7 @@ func (e *edgeContexts) Create(ctx context.Context, req api.ContextCreate) (api.B
 
 	c, err := e.a.CreateBrowserContext(ctx, alloc.BrowserContextRequest{ApplicationID: req.ApplicationID,
 		KeyID: req.KeyID, ExternalID: req.ExternalID, Chosen: chosen, EgressPool: req.EgressPool,
-		Stealth: req.Stealth})
+		Stealth: req.Stealth, AllowedHosts: req.AllowedHosts})
 	if err != nil {
 		return api.BrowserContextView{}, contextRefusal(err)
 	}
@@ -104,6 +104,8 @@ func contextRefusal(err error) error {
 		return api.ErrContextLocked
 	case errors.Is(err, alloc.ErrBrowserContextRefused):
 		return &api.BrowserRefusal{Reason: contextRefusalWords(err)}
+	case errors.Is(err, alloc.ErrAllowedHosts):
+		return &api.BrowserRefusal{Reason: allowedHostsWords(err)}
 	}
 
 	// A QUOTA'S REFUSAL is answered as it is, naming its quota.

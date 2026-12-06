@@ -165,7 +165,7 @@ func (r *Requests) contextStartOnce(ctx context.Context, req StartRequest, c bro
 	base := alloc.BrowserSessionRequest{
 		ApplicationID: req.ApplicationID, KeyID: req.KeyID, ContextID: c.ID, ContextEpoch: c.Epoch,
 		Persist: req.Persist, SaveTimeout: r.cfg.Contexts.SaveTimeoutDuration(), Interactive: req.Interactive,
-		IdleTimeout: idle, Lifetime: lifetime, StartWithin: startWithin,
+		IdleTimeout: idle, Lifetime: lifetime, StartWithin: startWithin, AllowedHosts: req.AllowedHosts,
 	}
 
 	// ON ITS PIN WHILE ITS GOLDEN IS PUBLISHED, WHOLE AND LEARNING NOTHING.

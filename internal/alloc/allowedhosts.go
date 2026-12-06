@@ -1,0 +1,165 @@
+package alloc
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/junioryono/billet/internal/application"
+	"github.com/junioryono/billet/internal/state"
+	"github.com/junioryono/billet/internal/state/ledgerdb"
+)
+
+// ErrAllowedHosts is a list of allowed hosts application.ParseAllowedHosts refuses, or
+// one wider than a list it must stay within (application.ErrHostsWiden); the error wraps
+// which.
+var ErrAllowedHosts = errors.New("alloc: the allowed hosts are not a list the request may name")
+
+// SetApplicationAllowedHosts is an operator's replacement of a standing application's
+// allowed hosts (#1031, `billet applications allowed-hosts`): held to
+// application.ParseAllowedHosts, recorded in the same transaction, and answered as they
+// now are. Nil hosts is no list: its sessions reach every public destination. A list
+// equal to the one kept writes and records nothing.
+//
+// A narrower list holds every session created after it, its contexts' too (each session's
+// list is decided where it is recorded); a session already made keeps the list it was
+// made with until it ends.
+func (a *Allocator) SetApplicationAllowedHosts(ctx context.Context, id string, hosts []string, by string,
+) ([]string, error) {
+	switch {
+	case !edgeSessionID.MatchString(id):
+		return nil, ErrApplicationNotFound
+	case checkActor(by) != nil:
+		return nil, checkActor(by)
+	}
+
+	var parsed []string
+
+	if hosts != nil {
+		var err error
+		if parsed, err = application.ParseAllowedHosts(hosts); err != nil {
+			return nil, fmt.Errorf("%w: %w", ErrAllowedHosts, err)
+		}
+	}
+
+	stored := strings.Join(parsed, " ")
+
+	err := a.db.Tx(ctx, func(tx *sql.Tx) error {
+		q := state.WriteQueries(tx)
+
+		r, err := q.ReadApplication(ctx, id)
+
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			return ErrApplicationNotFound
+		case err != nil:
+			return fmt.Errorf("alloc: read application %s: %w", id, err)
+		case r.RemovedAt != "":
+			return fmt.Errorf("%w: %s", ErrApplicationRemoved, id)
+		case r.AllowedHosts == stored:
+			// NOTHING CHANGES, and nothing is recorded: a retry is not a change.
+			return nil
+		}
+
+		n, err := q.SetApplicationAllowedHosts(ctx, ledgerdb.SetApplicationAllowedHostsParams{
+			AllowedHosts: stored, ApplicationID: id,
+		})
+		if err != nil {
+			return fmt.Errorf("alloc: set application %s's allowed hosts: %w", id, err)
+		}
+		if n == 0 {
+			return standingOrWhy(ctx, q, id)
+		}
+
+		detail := stored
+		if detail == "" {
+			detail = "none"
+		}
+
+		return a.recordApplicationEventTx(ctx, q, id, application.EventAllowedHosts, "", by, detail)
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return parsed, nil
+}
+
+// parseAskedAllowedHosts reads a list a request named, nil for none.
+func parseAskedAllowedHosts(hosts []string) ([]string, error) {
+	if hosts == nil {
+		return nil, nil
+	}
+
+	parsed, err := application.ParseAllowedHosts(hosts)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrAllowedHosts, err)
+	}
+
+	return parsed, nil
+}
+
+// sessionHostsTx is the one list a session runs under (application.SessionAllowedHosts),
+// read in the transaction that records it: its application's list and its context's as
+// they are now, and what it asked. A list billet did not write refuses the session, and so
+// does no list at all where server.browsers.require_allowed_hosts asks for one.
+func (a *Allocator) sessionHostsTx(ctx context.Context, q state.WriteOps, req BrowserSessionRequest,
+) ([]string, error) {
+	asked, err := parseAskedAllowedHosts(req.AllowedHosts)
+	if err != nil {
+		return nil, err
+	}
+
+	row, err := q.ReadApplication(ctx, req.ApplicationID)
+
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil, ErrApplicationNotFound
+	case err != nil:
+		return nil, fmt.Errorf("alloc: read application %s: %w", req.ApplicationID, err)
+	}
+
+	appHosts, err := storedHostsOf("application "+req.ApplicationID, row.AllowedHosts)
+	if err != nil {
+		return nil, err
+	}
+
+	var contextHosts []string
+
+	if req.ContextID != "" {
+		c, err := q.ReadBrowserContext(ctx, req.ContextID)
+		if err != nil {
+			return nil, fmt.Errorf("alloc: read browser context %s: %w", req.ContextID, err)
+		}
+
+		if contextHosts, err = storedHostsOf("context "+req.ContextID, c.AllowedHosts); err != nil {
+			return nil, err
+		}
+	}
+
+	hosts, err := application.SessionAllowedHosts(appHosts, contextHosts, asked)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrAllowedHosts, err)
+	}
+
+	if hosts == nil && a.requireAllowedHosts {
+		return nil, fmt.Errorf("%w: this deployment requires a list of allowed hosts, and neither the "+
+			"application, its context nor the request names one", ErrAllowedHosts)
+	}
+
+	return hosts, nil
+}
+
+// storedHostsOf reads a list a row keeps as the list it names, nil for none; a row billet
+// did not write is an error, which refuses what would run under it.
+func storedHostsOf(what, stored string) ([]string, error) {
+	hosts, err := application.StoredAllowedHosts(stored)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %s's allowed hosts are not a list billet wrote; set them again", ErrAllowedHosts,
+			what)
+	}
+
+	return hosts, nil
+}

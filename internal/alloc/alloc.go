@@ -229,6 +229,9 @@ type Allocator struct {
 	// browserSites are the sites a browser session is placed at (WithBrowserSites), nil for every
 	// site.
 	browserSites []string
+	// requireAllowedHosts refuses a browser session that would run with no list of allowed
+	// hosts (server.browsers.require_allowed_hosts, #1031); see WithAllowedHostsRequired.
+	requireAllowedHosts bool
 
 	// now is injectable so expiry can be tested without sleeping.
 	now func() time.Time
@@ -271,6 +274,13 @@ func WithOwnAddressRequired(require bool) Option {
 // (server.browsers.sites); nil places one at any site.
 func WithBrowserSites(sites []string) Option {
 	return func(a *Allocator) { a.browserSites = slices.Clone(sites) }
+}
+
+// WithAllowedHostsRequired refuses a browser session whose application, context and request
+// name no list of allowed hosts (server.browsers.require_allowed_hosts, #1031), so none
+// reaches every public destination.
+func WithAllowedHostsRequired(require bool) Option {
+	return func(a *Allocator) { a.requireAllowedHosts = require }
 }
 
 // WithClock replaces the clock. Test-only in practice.

@@ -168,7 +168,14 @@ func NewAllocator(cfg *config.Config, db *state.DB) (*alloc.Allocator, error) {
 // browser golden by them as the plane would (server.browsers.sites). Not server.placement, which
 // orders the plane's own choices among the hosts these admit and is its alone.
 func placementPolicies(cfg *config.Config) []alloc.Option {
-	return []alloc.Option{alloc.WithOwnAddressRequired(ownAddressRequired(cfg)), alloc.WithBrowserSites(browserSites(cfg))}
+	return []alloc.Option{alloc.WithOwnAddressRequired(ownAddressRequired(cfg)), alloc.WithBrowserSites(browserSites(cfg)),
+		alloc.WithAllowedHostsRequired(allowedHostsRequired(cfg))}
+}
+
+// allowedHostsRequired says whether cfg refuses a browser session with no list of allowed
+// hosts (server.browsers.require_allowed_hosts, #1031).
+func allowedHostsRequired(cfg *config.Config) bool {
+	return cfg != nil && cfg.Server != nil && cfg.Server.Browsers != nil && cfg.Server.Browsers.RequireAllowedHosts
 }
 
 // ownAddressRequired says whether cfg places a workspace only on a node that refuses its own

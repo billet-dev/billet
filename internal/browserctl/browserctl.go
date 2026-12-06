@@ -140,6 +140,9 @@ type StartRequest struct {
 	// writer.
 	ContextID string
 	Persist   bool
+	// AllowedHosts is the list of hosts the session asks to be held to (#1031), within its
+	// application's and its context's; nil asks for none, and it is held to theirs.
+	AllowedHosts []string
 }
 
 // DefaultIdentity is the identity a session that names none starts with: a desktop
@@ -226,6 +229,7 @@ func (r *Requests) Start(ctx context.Context, req StartRequest) (browser.Session
 		s, _, err = r.alloc.CreateBrowserSession(ctx, alloc.BrowserSessionRequest{
 			ApplicationID: req.ApplicationID, KeyID: req.KeyID, Interactive: req.Interactive, GoldenID: golden,
 			Asked: asked, Learn: true, IdleTimeout: idle, Lifetime: lifetime, StartWithin: t.Start,
+			AllowedHosts: req.AllowedHosts,
 		})
 		if err == nil && i > 0 {
 			slog.Default().Info("a browser session starts from an older golden, since no host can restore a newer "+
@@ -761,6 +765,14 @@ func (c *Controller) askForRelease(ctx context.Context, s browser.Session, cmp w
 // start asks the session's host to restore its golden and start its browser, and
 // records what the answer proves.
 func (c *Controller) start(ctx context.Context, s browser.Session, cmp workspace.Compute) error {
+	// A SESSION WITH A LIST OF ALLOWED HOSTS IS NEVER STARTED WITHOUT IT (#1031): this plane sends
+	// no list, so a session recorded with one, or with one that does not read, is never asked to
+	// start; it is released at its start bound.
+	if s.AllowedHosts != nil || s.AllowedHostsUnreadable {
+		return fmt.Errorf("session %s has a list of allowed hosts, which no start this control plane sends "+
+			"carries", s.ID)
+	}
+
 	// A HOST WHOSE PROCESS COULD NOT TAKE THE START IS ASKED NOTHING FOR IT (launchWire): no golden
 	// fetched and no profile pushed to a node that would never be handed the start, which waits
 	// for its start_timeout (#1469). A host not reached now is the start's own to find out.

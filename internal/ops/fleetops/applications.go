@@ -43,6 +43,7 @@ const applicationsUsage = "usage: billet applications list [--json] | create --n
 	"[--contexts N] [--concurrent-sessions N] [--sessions-per-minute N] | show <application> [--json] | " +
 	"quota <application> [--contexts N] [--concurrent-sessions N] [--sessions-per-minute N] | " +
 	"embed <application> (--origin <https origin> ... | --none) | " +
+	"allowed-hosts <application> (--host <host> ... | --none) | " +
 	"remove <application> | keys create <application> --scopes <scopes> [--label <text>] [--expires-in <duration>] " +
 	"[--json] | keys list <application> [--json] | keys revoke <key id or prefix> | keys revoke --stdin | " +
 	"webhook set <application> (--url-file PATH | --url-stdin) | webhook show <application> [--json] | " +
@@ -85,6 +86,8 @@ func runApplications(ctx context.Context, env cli.Env, args []string, resolve ow
 		return cmdApplicationsQuota(ctx, env, args[1:])
 	case "embed":
 		return cmdApplicationsEmbed(ctx, env, args[1:])
+	case "allowed-hosts":
+		return cmdApplicationsAllowedHosts(ctx, env, args[1:])
 	case "remove":
 		return cmdApplicationsRemove(ctx, env, args[1:])
 	case "keys":
@@ -95,8 +98,8 @@ func runApplications(ctx context.Context, env cli.Env, args []string, resolve ow
 		return cmdApplicationsAudit(ctx, env, args[1:])
 	}
 
-	return fmt.Errorf("unknown applications command %q; try list, create, show, quota, embed, remove, keys, webhook "+
-		"or audit", args[0])
+	return fmt.Errorf("unknown applications command %q; try list, create, show, quota, embed, allowed-hosts, remove, "+
+		"keys, webhook or audit", args[0])
 }
 
 // operatorBy is who an operator's write names.
@@ -197,13 +200,18 @@ type applicationJSON struct {
 	// EmbedOriginsUnreadable says the ledger holds a list billet did not write.
 	EmbedOrigins           []string `json:"embed_origins"`
 	EmbedOriginsUnreadable bool     `json:"embed_origins_unreadable,omitempty"`
+	// AllowedHosts are the only hosts its sessions may reach (#1031), absent for none, and
+	// AllowedHostsUnreadable says the ledger holds a list billet did not write.
+	AllowedHosts           []string `json:"allowed_hosts,omitempty"`
+	AllowedHostsUnreadable bool     `json:"allowed_hosts_unreadable,omitempty"`
 }
 
 func applicationOut(a *alloc.Application) applicationJSON {
 	out := applicationJSON{ID: a.ID, Name: a.Name, OwnerLogin: a.Owner.Login, OwnerID: a.Owner.ID,
 		OwnerType: a.Owner.Type, Contexts: a.Quotas.Contexts, ConcurrentSessions: a.Quotas.ConcurrentSessions,
 		SessionsPerMinute: a.Quotas.SessionsPerMinute, CreatedAt: appStamp(a.CreatedAt), CreatedBy: a.CreatedBy,
-		EmbedOrigins: append([]string{}, a.EmbedOrigins...), EmbedOriginsUnreadable: a.EmbedOriginsUnreadable}
+		EmbedOrigins: append([]string{}, a.EmbedOrigins...), EmbedOriginsUnreadable: a.EmbedOriginsUnreadable,
+		AllowedHosts: a.AllowedHosts, AllowedHostsUnreadable: a.AllowedHostsUnreadable}
 	if !a.Stands() {
 		out.RemovedAt, out.RemovedBy = appStamp(a.RemovedAt), a.RemovedBy
 	}
@@ -559,6 +567,14 @@ func cmdApplicationsShow(ctx context.Context, env cli.Env, args []string) error 
 	}
 
 	fmt.Fprintf(env.Stdout, "  embeds: %s\n", embeds)
+
+	hosts := allowedHostsWords(ap.AllowedHosts)
+	if ap.AllowedHostsUnreadable {
+		hosts = "unreadable: the ledger holds a list billet did not write, so no session starts; set it again " +
+			"with `billet applications allowed-hosts`"
+	}
+
+	fmt.Fprintf(env.Stdout, "  hosts:  %s\n", hosts)
 	fmt.Fprintf(env.Stdout, "  made:   %s by %s\n\n", appStamp(ap.CreatedAt), strconv.Quote(ap.CreatedBy))
 	printKeys(env, keys, now)
 
@@ -659,7 +675,8 @@ func embedWords(origins []string) string {
 	return strings.Join(origins, " ")
 }
 
-// originFlags is the repeated --origin flag of `applications embed`.
+// originFlags is a repeated flag: `applications embed`'s --origin and
+// `applications allowed-hosts`' --host.
 type originFlags []string
 
 func (o *originFlags) String() string {
@@ -722,6 +739,74 @@ func cmdApplicationsEmbed(ctx context.Context, env cli.Env, args []string) error
 	fmt.Fprintf(env.Stdout, "Application %s's sessions' live view may now be framed by: %s. A new page load sees "+
 		"this within 30 seconds; a view already open stays open, and is ended by revoking its token.\n",
 		strconv.Quote(ap.Name), embedWords(kept))
+
+	return nil
+}
+
+// allowedHostsWords is an application's allowed hosts as an operator reads them.
+func allowedHostsWords(hosts []string) string {
+	if hosts == nil {
+		return "every public destination (no list of allowed hosts)"
+	}
+
+	return strings.Join(hosts, " ")
+}
+
+// cmdApplicationsAllowedHosts replaces an application's allowed hosts (#1031): the only
+// hosts its browser sessions may reach, exact names, named whole each time, or none. A
+// context or a session may name a narrower list, never a wider one.
+func cmdApplicationsAllowedHosts(ctx context.Context, env cli.Env, args []string) error {
+	fs := cli.NewFlagSet("billet applications allowed-hosts", env.Stdout)
+	cfgPath := cli.AddConfigFlag(fs)
+
+	var hosts originFlags
+
+	fs.Var(&hosts, "host", "a host the application's sessions may reach, its exact DNS name (no scheme, port, "+
+		"path or wildcard, and never an IP address); repeat it for each, the whole list every time")
+	none := fs.Bool("none", false, "remove the list: the application's sessions reach every public destination, "+
+		"unless a context or a session names a list")
+
+	named, err := cli.ParseWithName(fs, args)
+	if err != nil {
+		return err
+	}
+
+	var list []string
+
+	switch {
+	case *none && len(hosts) > 0:
+		return errors.New("billet applications allowed-hosts: give --host for each host, or --none, not both")
+	case !*none && len(hosts) == 0:
+		return errors.New("billet applications allowed-hosts: give --host for each host the application's sessions " +
+			"may reach (the whole list, which replaces what the application has), or --none for no list")
+	case !*none:
+		list = hosts
+
+		// REFUSED BEFORE THE LEDGER IS OPENED: the same parser the write holds them to.
+		if _, err := application.ParseAllowedHosts(list); err != nil {
+			return fmt.Errorf("billet applications allowed-hosts: %w", err)
+		}
+	}
+
+	_, a, closeDB, err := openApplications(ctx, env, *cfgPath, forWriting)
+	if err != nil {
+		return err
+	}
+	defer closeDB()
+
+	ap, err := applicationNamed(ctx, a, named)
+	if err != nil {
+		return err
+	}
+
+	kept, err := a.SetApplicationAllowedHosts(ctx, ap.ID, list, operatorBy())
+	if err != nil {
+		return err
+	}
+
+	fmt.Fprintf(env.Stdout, "Application %s's browser sessions may now reach: %s. Each session made from now on "+
+		"is held to it; a session already made keeps the list it was made with until it ends.\n",
+		strconv.Quote(ap.Name), allowedHostsWords(kept))
 
 	return nil
 }

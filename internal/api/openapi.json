@@ -92,6 +92,20 @@
         "additionalProperties": false,
         "description": "ApplicationResponse is the application a key belongs to, and that key: never the key itself, which nothing but its holder has.",
         "properties": {
+          "allowed_hosts": {
+            "description": "AllowedHosts are the only hosts the application's sessions may reach (#1031), set by its operator, sorted; absent, its sessions reach every public destination unless a context or a session names a list.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "allowed_hosts_unreadable": {
+            "description": "AllowedHostsUnreadable says the ledger holds a list of allowed hosts billet did not write: no session starts until its operator sets them again. Absent otherwise.",
+            "type": "boolean"
+          },
           "embed_origins": {
             "description": "EmbedOrigins are the https origins that may frame the application's sessions' live view (#1026), sorted; empty frames it nowhere.",
             "items": {
@@ -296,6 +310,16 @@
         "additionalProperties": false,
         "description": "BrowserContextResponse is one context, never its contents.",
         "properties": {
+          "allowed_hosts": {
+            "description": "AllowedHosts is the context's own list of the hosts its sessions may reach (#1031), absent for none.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "chrome": {
             "description": "Chrome is the Chrome build the browser that saved its READY version reported, the guest's word, which the control plane pins: no later save is on an older build.",
             "type": "string"
@@ -405,6 +429,16 @@
         "additionalProperties": false,
         "description": "BrowserSessionResponse is one session.",
         "properties": {
+          "allowed_hosts": {
+            "description": "AllowedHosts is the one list of hosts the session may reach (#1031), decided when it was made and never changed; absent, it reaches every public destination.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "cdp_url": {
             "description": "CDPURL is the session's CDP endpoint, a WebSocket reached with one of the application's keys as a bearer token, while it runs; for a session of a context, a key that carries browser:contexts.",
             "type": "string"
@@ -539,6 +573,13 @@
         "additionalProperties": false,
         "description": "CreateBrowserContextRequest asks for a context.",
         "properties": {
+          "allowed_hosts": {
+            "description": "AllowedHosts is the context's own list of the only hosts its sessions may reach (#1031), written once: exact DNS names, at most 64, within the application's list when it has one. Absent, its sessions are held to the application's list alone.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "egress_pool": {
             "description": "EgressPool is the egress the context prefers, recorded and not acted on yet.",
             "type": "string"
@@ -1369,6 +1410,13 @@
         "additionalProperties": false,
         "description": "StartBrowserSessionRequest asks for a session.",
         "properties": {
+          "allowed_hosts": {
+            "description": "AllowedHosts is the only hosts the session may reach (#1031): exact DNS names, lower case, with no wildcard, port or IP address, at most 64, within the application's list and its context's when they have one. Absent asks for none of its own: the session is held to the hosts its application's and its context's lists both name, and with neither reaches every public destination, unless the control plane requires a list.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "context_id": {
             "description": "ContextID starts the session from a context's READY version, with its identity, and Persist saves the session's profile to it at its release (#1023): one persisting session a context at a time, refused 409 context_locked while another holds it and 409 context_not_ready, with a Retry-After, while one's save is in flight. A session that does not persist starts from the READY version beside a writer. Persist names a context.",
             "type": "string"

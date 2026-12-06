@@ -46,6 +46,9 @@ type ContextCreate struct {
 	// controller's default.
 	Identity []byte
 	Stealth  bool
+	// AllowedHosts is the context's own list of the hosts its sessions may reach (#1031),
+	// nil for none.
+	AllowedHosts []string
 }
 
 // BrowserContextView is a context and what its status is read from.
@@ -100,6 +103,10 @@ type CreateBrowserContextRequest struct {
 	EgressPool string `json:"egress_pool,omitempty"`
 	// Stealth is refused: it is not offered.
 	Stealth bool `json:"stealth,omitempty"`
+	// AllowedHosts is the context's own list of the only hosts its sessions may reach
+	// (#1031), written once: exact DNS names, at most 64, within the application's list when
+	// it has one. Absent, its sessions are held to the application's list alone.
+	AllowedHosts []string `json:"allowed_hosts,omitempty" nullable:"false"`
 }
 
 // BrowserContextResponse is one context, never its contents.
@@ -124,6 +131,9 @@ type BrowserContextResponse struct {
 	DeletedAt string `json:"deleted_at,omitempty"`
 	// Ready is its READY version, absent before one is saved.
 	Ready *BrowserContextVersionResponse `json:"ready,omitempty"`
+	// AllowedHosts is the context's own list of the hosts its sessions may reach (#1031),
+	// absent for none.
+	AllowedHosts []string `json:"allowed_hosts,omitempty"`
 }
 
 // BrowserContextVersionResponse is a context's READY version: when it was saved and how
@@ -210,7 +220,7 @@ func (a *API) createBrowserContext(w http.ResponseWriter, r *http.Request, g *we
 	}
 
 	create := ContextCreate{ApplicationID: g.Principal.ApplicationID, KeyID: g.Principal.KeyID,
-		ExternalID: req.ExternalID, EgressPool: req.EgressPool, Stealth: req.Stealth}
+		ExternalID: req.ExternalID, EgressPool: req.EgressPool, Stealth: req.Stealth, AllowedHosts: req.AllowedHosts}
 
 	if req.Identity != nil {
 		raw, err := json.Marshal(req.Identity)
@@ -351,7 +361,7 @@ func contextResponse(v BrowserContextView) BrowserContextResponse {
 
 	out := BrowserContextResponse{ID: c.ID, ExternalID: c.ExternalID, Status: string(v.Status),
 		Identity: v.Identity, GuestReport: v.GuestReport, Chrome: c.PinnedChrome, EgressPool: c.EgressPool,
-		Stealth: c.Stealth, CreatedAt: timeStamp(c.CreatedAt)}
+		Stealth: c.Stealth, CreatedAt: timeStamp(c.CreatedAt), AllowedHosts: c.AllowedHosts}
 
 	if r := v.Ready; r != nil {
 		out.Ready = &BrowserContextVersionResponse{ID: r.ID, SavedAt: timeStamp(r.SettledAt), SizeBytes: r.PlainSize}

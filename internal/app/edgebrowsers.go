@@ -60,7 +60,7 @@ func (e *edgeBrowsers) Start(ctx context.Context, req api.BrowserStart) (api.Bro
 	s, err := e.requests.Start(ctx, browserctl.StartRequest{
 		ApplicationID: req.ApplicationID, KeyID: req.KeyID, ContextID: req.ContextID, Persist: req.Persist,
 		Interactive: req.Interactive, Identity: req.Identity,
-		IdleTimeout: req.IdleTimeout, Lifetime: req.Lifetime,
+		IdleTimeout: req.IdleTimeout, Lifetime: req.Lifetime, AllowedHosts: req.AllowedHosts,
 	})
 
 	if err != nil {
@@ -97,10 +97,23 @@ func startRefusal(err error) error {
 	case errors.Is(err, alloc.ErrBrowserRefused):
 		// BILLET'S OWN WORDS, after its sentinel's: what the refusal says of the request.
 		return &api.BrowserRefusal{Reason: refusalWords(err)}
+	case errors.Is(err, alloc.ErrAllowedHosts):
+		return &api.BrowserRefusal{Reason: allowedHostsWords(err)}
 	}
 
 	// A QUOTA'S REFUSAL is answered as it is, naming its quota.
 	return err
+}
+
+// allowedHostsWords is an allowed-hosts refusal in billet's own words, without the sentinel
+// before them (#1031).
+func allowedHostsWords(err error) string {
+	msg, prefix := err.Error(), alloc.ErrAllowedHosts.Error()+": "
+	if i := strings.LastIndex(msg, prefix); i >= 0 {
+		return msg[i+len(prefix):]
+	}
+
+	return "the allowed hosts are not a list the request may name"
 }
 
 // refusalWords is a browser refusal's own words, without the sentinels before them.

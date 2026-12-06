@@ -16,6 +16,7 @@ import (
 
 	"github.com/junioryono/billet/internal/alloc"
 	"github.com/junioryono/billet/internal/api"
+	"github.com/junioryono/billet/internal/application"
 	"github.com/junioryono/billet/internal/browser"
 	"github.com/junioryono/billet/internal/config"
 	"github.com/junioryono/billet/internal/edge"
@@ -86,6 +87,20 @@ func TestAStartsRefusalIsTheAPIsWord(t *testing.T) {
 	var r *api.BrowserRefusal
 	if err := startRefusal(refused); !errors.As(err, &r) || r.Reason != "a lifetime of 1s is outside 30s to 1h0m0s" {
 		t.Errorf("a refused start = %v, want its own words", err)
+	}
+
+	// A LIST OF ALLOWED HOSTS THE START MAY NOT NAME IS ITS OWN WORDS TOO (#1031), for a session
+	// and a context alike.
+	hosts := fmt.Errorf("browserctl: %w", fmt.Errorf("%w: %w: a session's list stays within its application's",
+		alloc.ErrAllowedHosts, application.ErrHostsWiden))
+	wantHosts := application.ErrHostsWiden.Error() + ": a session's list stays within its application's"
+
+	if err := startRefusal(hosts); !errors.As(err, &r) || r.Reason != wantHosts {
+		t.Errorf("a start naming a wider list = %v, want its own words", err)
+	}
+
+	if err := contextRefusal(hosts); !errors.As(err, &r) || r.Reason != wantHosts {
+		t.Errorf("a context naming a wider list = %v, want its own words", err)
 	}
 }
 

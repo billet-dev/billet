@@ -597,7 +597,8 @@ func (q *Queries) ListApplicationKeysEndedSince(ctx context.Context, arg ListApp
 
 const listApplications = `-- name: ListApplications :many
 SELECT application_id, name, owner_id, owner_login, owner_type, max_contexts, max_concurrent_sessions,
-       max_sessions_per_minute, created_at, created_by, removed_at, removed_by, embed_origins, event_seq
+       max_sessions_per_minute, created_at, created_by, removed_at, removed_by, embed_origins, event_seq,
+       allowed_hosts
   FROM applications
  WHERE CASE WHEN removed_at = '' THEN 0 ELSE 1 END > CAST($1 AS BIGINT)
     OR (CASE WHEN removed_at = '' THEN 0 ELSE 1 END = CAST($1 AS BIGINT)
@@ -648,6 +649,7 @@ func (q *Queries) ListApplications(ctx context.Context, arg ListApplicationsPara
 			&i.RemovedBy,
 			&i.EmbedOrigins,
 			&i.EventSeq,
+			&i.AllowedHosts,
 		); err != nil {
 			return nil, err
 		}
@@ -699,7 +701,8 @@ func (q *Queries) ListStandingApplicationKeysNamed(ctx context.Context, prefix s
 
 const readApplication = `-- name: ReadApplication :one
 SELECT application_id, name, owner_id, owner_login, owner_type, max_contexts, max_concurrent_sessions,
-       max_sessions_per_minute, created_at, created_by, removed_at, removed_by, embed_origins, event_seq
+       max_sessions_per_minute, created_at, created_by, removed_at, removed_by, embed_origins, event_seq,
+       allowed_hosts
   FROM applications
  WHERE application_id = $1
 `
@@ -723,6 +726,7 @@ func (q *Queries) ReadApplication(ctx context.Context, applicationID string) (Ap
 		&i.RemovedBy,
 		&i.EmbedOrigins,
 		&i.EventSeq,
+		&i.AllowedHosts,
 	)
 	return i, err
 }
@@ -948,7 +952,8 @@ func (q *Queries) ReadBrowserSessionEmbedOrigins(ctx context.Context, sessionID 
 
 const readStandingApplicationNamed = `-- name: ReadStandingApplicationNamed :one
 SELECT application_id, name, owner_id, owner_login, owner_type, max_contexts, max_concurrent_sessions,
-       max_sessions_per_minute, created_at, created_by, removed_at, removed_by, embed_origins, event_seq
+       max_sessions_per_minute, created_at, created_by, removed_at, removed_by, embed_origins, event_seq,
+       allowed_hosts
   FROM applications
  WHERE name = $1 AND removed_at = ''
 `
@@ -973,6 +978,7 @@ func (q *Queries) ReadStandingApplicationNamed(ctx context.Context, name string)
 		&i.RemovedBy,
 		&i.EmbedOrigins,
 		&i.EventSeq,
+		&i.AllowedHosts,
 	)
 	return i, err
 }
@@ -1095,6 +1101,27 @@ func (q *Queries) RevokeApplicationKeysOf(ctx context.Context, arg RevokeApplica
 		arg.RevokedBy,
 		arg.ApplicationID,
 	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const setApplicationAllowedHosts = `-- name: SetApplicationAllowedHosts :execrows
+UPDATE applications
+   SET allowed_hosts = CAST($1 AS TEXT)
+ WHERE application_id = $2 AND removed_at = ''
+`
+
+type SetApplicationAllowedHostsParams struct {
+	AllowedHosts  string
+	ApplicationID string
+}
+
+// Sets a standing application's allowed hosts (#1031), space-separated and sorted, or
+// none; a removed one keeps what it had.
+func (q *Queries) SetApplicationAllowedHosts(ctx context.Context, arg SetApplicationAllowedHostsParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, setApplicationAllowedHosts, arg.AllowedHosts, arg.ApplicationID)
 	if err != nil {
 		return 0, err
 	}

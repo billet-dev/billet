@@ -91,6 +91,9 @@ type BrowserContextRequest struct {
 	Chosen     string
 	EgressPool string
 	Stealth    bool
+	// AllowedHosts is the context's own list of the hosts its sessions may reach (#1031),
+	// within its application's when it has one; nil is none of its own.
+	AllowedHosts []string
 }
 
 // CreateBrowserContext admits a context against its application's contexts quota and
@@ -117,9 +120,14 @@ func (a *Allocator) CreateBrowserContext(ctx context.Context, req BrowserContext
 			ErrBrowserContextRefused, maxChosenIdentity)
 	}
 
+	asked, err := parseAskedAllowedHosts(req.AllowedHosts)
+	if err != nil {
+		return browser.Context{}, err
+	}
+
 	var out browser.Context
 
-	err := a.db.Tx(ctx, func(tx *sql.Tx) error {
+	err = a.db.Tx(ctx, func(tx *sql.Tx) error {
 		q := state.WriteQueries(tx)
 
 		row, err := q.ReadApplication(ctx, req.ApplicationID)
@@ -134,6 +142,18 @@ func (a *Allocator) CreateBrowserContext(ctx context.Context, req BrowserContext
 		app := applicationFrom(&row)
 		if !app.Stands() {
 			return fmt.Errorf("%w: %s", ErrApplicationRemoved, req.ApplicationID)
+		}
+
+		// A CONTEXT'S LIST STAYS WITHIN ITS APPLICATION'S AS IT IS NOW; an application's list
+		// billet did not write admits no context with a list of its own, and no session.
+		if app.AllowedHostsUnreadable {
+			return fmt.Errorf("%w: application %s's allowed hosts are not a list billet wrote; set them again",
+				ErrAllowedHosts, req.ApplicationID)
+		}
+
+		hosts, err := application.ContextAllowedHosts(app.AllowedHosts, asked)
+		if err != nil {
+			return fmt.Errorf("%w: %w", ErrAllowedHosts, err)
 		}
 
 		existing, err := q.ReadBrowserContextByExternalID(ctx, ledgerdb.ReadBrowserContextByExternalIDParams{
@@ -166,12 +186,14 @@ func (a *Allocator) CreateBrowserContext(ctx context.Context, req BrowserContext
 		if err := q.InsertBrowserContext(ctx, ledgerdb.InsertBrowserContextParams{
 			ID: id, ApplicationID: req.ApplicationID, ExternalID: req.ExternalID, Chosen: req.Chosen,
 			EgressPool: req.EgressPool, Stealth: 0, CreatedAt: at, CreatedBy: req.KeyID,
+			AllowedHosts: strings.Join(hosts, " "),
 		}); err != nil {
 			return fmt.Errorf("alloc: record browser context: %w", err)
 		}
 
 		out = browser.Context{ID: id, ApplicationID: req.ApplicationID, ExternalID: req.ExternalID,
-			Chosen: req.Chosen, EgressPool: req.EgressPool, CreatedAt: parseStamp(at), CreatedBy: req.KeyID}
+			Chosen: req.Chosen, EgressPool: req.EgressPool, CreatedAt: parseStamp(at), CreatedBy: req.KeyID,
+			AllowedHosts: hosts}
 
 		// AUDITED WHERE IT IS RECORDED (#1029), by its id: its external id is the
 		// application's own words for its user, which the audit does not keep.
@@ -1450,12 +1472,20 @@ func (a *Allocator) ForgetGoneContexts(ctx context.Context, limit int) (int, err
 }
 
 func contextFrom(r *ledgerdb.BrowserContext) browser.Context {
-	return browser.Context{
+	c := browser.Context{
 		ID: r.ID, ApplicationID: r.ApplicationID, ExternalID: r.ExternalID, Chosen: r.Chosen, Pinned: r.Pinned,
 		PinnedGoldenID: r.PinnedGoldenID, PinnedChrome: r.PinnedChrome, EgressPool: r.EgressPool,
 		Stealth: r.Stealth == 1, ReadyVersion: r.ReadyVersion, Epoch: r.Epoch, CreatedAt: parseStamp(r.CreatedAt),
 		CreatedBy: r.CreatedBy, DeletedAt: endedStamp(r.DeletedAt), DeletedBy: r.DeletedBy,
 	}
+
+	if hosts, err := application.StoredAllowedHosts(r.AllowedHosts); err != nil {
+		c.AllowedHostsUnreadable = true
+	} else {
+		c.AllowedHosts = hosts
+	}
+
+	return c
 }
 
 func versionFrom(r *ledgerdb.BrowserContextVersion) browser.Version {

@@ -57,6 +57,8 @@ type BrowserStart struct {
 	// is the controller's default.
 	Identity              []byte
 	IdleTimeout, Lifetime time.Duration
+	// AllowedHosts is the list the session asks to be held to (#1031), nil for none.
+	AllowedHosts []string
 }
 
 // BrowserSessionView is a session and its identity, split into what was chosen and
@@ -105,6 +107,12 @@ type StartBrowserSessionRequest struct {
 	// control plane's default. The guest's own fields are read from the guest, never
 	// given.
 	Identity map[string]any `json:"identity,omitempty" nullable:"false"`
+	// AllowedHosts is the only hosts the session may reach (#1031): exact DNS names, lower
+	// case, with no wildcard, port or IP address, at most 64, within the application's list
+	// and its context's when they have one. Absent asks for none of its own: the session is
+	// held to the hosts its application's and its context's lists both name, and with
+	// neither reaches every public destination, unless the control plane requires a list.
+	AllowedHosts []string `json:"allowed_hosts,omitempty" nullable:"false"`
 }
 
 // BrowserSessionResponse is one session.
@@ -156,6 +164,9 @@ type BrowserSessionResponse struct {
 	// RestoreMillis and StartMillis are its start's measured times.
 	RestoreMillis int64 `json:"restore_ms,omitempty"`
 	StartMillis   int64 `json:"start_ms,omitempty"`
+	// AllowedHosts is the one list of hosts the session may reach (#1031), decided when it
+	// was made and never changed; absent, it reaches every public destination.
+	AllowedHosts []string `json:"allowed_hosts,omitempty"`
 }
 
 // BrowserSessionList is an application's sessions, newest first.
@@ -270,8 +281,9 @@ func (a *API) startBrowserSession(w http.ResponseWriter, r *http.Request, g *web
 
 	start := BrowserStart{ApplicationID: g.Principal.ApplicationID, KeyID: g.Principal.KeyID,
 		ContextID: req.ContextID, Persist: req.Persist, Interactive: req.Interactive,
-		IdleTimeout: time.Duration(req.IdleTimeoutSeconds) * time.Second,
-		Lifetime:    time.Duration(req.LifetimeSeconds) * time.Second}
+		IdleTimeout:  time.Duration(req.IdleTimeoutSeconds) * time.Second,
+		Lifetime:     time.Duration(req.LifetimeSeconds) * time.Second,
+		AllowedHosts: req.AllowedHosts}
 
 	if req.Identity != nil {
 		raw, err := json.Marshal(req.Identity)
@@ -453,7 +465,8 @@ func (a *API) browserResponse(v BrowserSessionView) BrowserSessionResponse {
 		ExpiresAt: timeStamp(s.Deadline), IdleTimeoutSeconds: int64(s.IdleTimeout / time.Second),
 		ReleaseReason: string(s.Reason), Product: s.Product, Identity: v.Identity, GuestReport: v.GuestReport,
 		ContextID: s.ContextID, Persist: s.Persist, FromVersion: s.FromVersion, SaveLost: s.SaveLost(),
-		RestoreMillis: s.RestoreMillis, StartMillis: s.StartMillis, KeepAlive: s.KeepAliveRun != ""}
+		RestoreMillis: s.RestoreMillis, StartMillis: s.StartMillis, KeepAlive: s.KeepAliveRun != "",
+		AllowedHosts: s.AllowedHosts}
 
 	if s.State == browser.StateRunning && a.cdpOrigin != "" && s.KeepAliveRun == "" {
 		out.CDPURL = a.cdpOrigin + "/api/v1/browser/sessions/" + s.ID + "/cdp"

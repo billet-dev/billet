@@ -2,6 +2,7 @@ package browserctl
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -146,6 +147,8 @@ type harness struct {
 	app    alloc.Application
 	now    time.Time
 	mu     sync.Mutex
+	// db is the ledger, for a test that writes what billet would not.
+	db *state.DB
 }
 
 func (h *harness) clock() time.Time {
@@ -196,7 +199,7 @@ func newHarnessWith(t *testing.T, opts ...alloc.Option) *harness {
 		t.Fatalf("alloc.New: %v", err)
 	}
 
-	h.a = a
+	h.a, h.db = a, db
 
 	epoch, err := a.RegisterNode(t.Context(), alloc.NodeRegistration{
 		Name: host, Provider: config.ProviderFirecracker, VCPU: 8, Memory: 16 * config.GiB, WireMin: 12,
@@ -1304,5 +1307,42 @@ func TestASessionAtASiteNoLongerOfferedIsReleasedBeforeItsStart(t *testing.T) {
 	if got := h.session(t, running.ID); got.Request == browser.RequestRelease || got.State != browser.StateRunning {
 		t.Errorf("the session running at a site no longer offered reads %s, %s, want it running on", got.State,
 			got.Request)
+	}
+}
+
+// A SESSION RECORDED WITH A LIST OF ALLOWED HOSTS IS NEVER STARTED BY A PLANE THAT SENDS NONE
+// (#1031): its host is asked nothing, and it waits for its start bound; a list billet did not
+// write is the same.
+func TestASessionWithAListIsNeverStartedWithoutIt(t *testing.T) {
+	t.Parallel()
+
+	for _, stored := range []string{"www.amazon.com", "*.amazon.com"} {
+		h := newHarness(t)
+
+		s, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID})
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+
+		if err := h.db.Tx(t.Context(), func(tx *sql.Tx) error {
+			_, err := tx.ExecContext(t.Context(), `UPDATE browser_sessions SET allowed_hosts = $1 WHERE id = $2`,
+				stored, s.ID)
+
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := h.passed(t); err == nil || !strings.Contains(err.Error(), "list of allowed hosts") {
+			t.Errorf("%q: a pass over a session with a list = %v, want it said", stored, err)
+		}
+
+		if n := h.wire.count(nodeapi.CommandBrowserLaunch); n != 0 {
+			t.Errorf("%q: a session with a list was asked to start %d times", stored, n)
+		}
+
+		if got := h.session(t, s.ID); got.State != browser.StateStarting {
+			t.Errorf("%q: its session reads %s, want starting", stored, got.State)
+		}
 	}
 }
