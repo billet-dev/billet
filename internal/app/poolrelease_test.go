@@ -352,8 +352,9 @@ func TestAPlaneBuiltFromACommitHoldsItsHostsToItsVersionAlone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(boot), "BILLET_POOL_URL") || !strings.Contains(string(boot),
-		"export BILLET_POOL_RELEASE='"+testPoolRelease.Version+"'") {
+	if strings.Contains(string(boot), "export BILLET_POOL_URL") ||
+		!strings.Contains(string(boot), "\nunset BILLET_POOL_URL BILLET_POOL_SHA256\n") ||
+		!strings.Contains(string(boot), "export BILLET_POOL_RELEASE='"+testPoolRelease.Version+"'") {
 		t.Fatalf("a commit's plane rendered:\n%s", boot)
 	}
 }
