@@ -57,6 +57,10 @@ func premergeTools() map[string]string {
 		"bin/sqlc": "#!/bin/sh\n[ \"$1\" = version ] && { echo \"${FAKE_SQLC_PIN:-$SQLC_VERSION}\"; exit 0; }\n" +
 			premergeStand("sqlc"),
 		"bin/df": premergeDF,
+		// ansible-playbook says its version as the collection's pin says (FAKE_ANSIBLE_PIN
+		// in its place).
+		"bin/ansible-playbook": "#!/bin/sh\n[ \"$1\" = --version ] && " +
+			"{ echo \"ansible-playbook [core ${FAKE_ANSIBLE_PIN:-2.21.2}]\"; echo '  config file = None'; exit 0; }\nexit 1\n",
 		// find fails a removal where FAKE_FIND_FAIL is set, and is the host's otherwise.
 		"bin/find": "#!/bin/sh\ncase \" $* \" in *\" -delete \"*) [ -z \"${FAKE_FIND_FAIL-}\" ] || exit 1 ;; esac\n" +
 			"exec /usr/bin/find \"$@\"\n",
@@ -96,6 +100,8 @@ func premergeFixture(t *testing.T) (root, remote, base string) {
 	executables := premergeTools()
 	executables["scripts/verify-changed.sh"] = premergeVerify
 	executables["scripts/check-no-mutants.py"] = "import os\nopen(os.environ['STEPS'], 'a').write('no-mutants\\n')\n"
+	executables["scripts/check-retirement-shards.py"] = "import os\nopen(os.environ['STEPS'], 'a').write('shards\\n')\n"
+	executables["scripts/gates/scenario.sh"] = premergeStand("scenario")
 
 	for _, step := range []string{"fmt-check", "build", "cross", "lint", "lint-custom", "docs"} {
 		executables["scripts/gates/"+step+".sh"] = premergeStand(step)
@@ -105,6 +111,7 @@ func premergeFixture(t *testing.T) (root, remote, base string) {
 	hookWrite(t, root, "a.txt", "one\n")
 	hookWrite(t, root, "gone.txt", "going\n")
 	hookWrite(t, root, "docs/index.rst", "Fixture\n=======\n")
+	hookWrite(t, root, "ansible_collections/junioryono/billet/tests/ansible-core-version", "2.21.2\n")
 
 	hookGit(t, root, "init", "-q", "-b", "main")
 	hookGit(t, root, "config", "user.email", "test@example.com")
@@ -189,7 +196,7 @@ func runPremerge(t *testing.T, root, remote string, args []string, extra ...stri
 
 // premergeSteps is every step the gate runs, in its order, for a change verify sees
 // as changed: docs is the last, and only when docs/ changed.
-func premergeSteps(base, changed string, docs bool) []string {
+func premergeSteps(base, changed string, docs, collection bool) []string {
 	steps := []string{
 		"no-mutants", "fmt-check", "build", "cross",
 		"go" + argv("vet", "./..."), "go" + argv("vet", "./..."),
@@ -205,6 +212,11 @@ func premergeSteps(base, changed string, docs bool) []string {
 
 	if docs {
 		steps = append(steps, "docs")
+	}
+
+	if collection {
+		steps = append(steps, "shards", "scenario"+argv("retirement-node-shape"), "scenario"+argv("unit-parity"),
+			"scenario"+argv("fetch-retry-check"))
 	}
 
 	return steps
@@ -231,7 +243,7 @@ func TestThePreMergeGateChecksATreeWithoutGitAgainstItsBase(t *testing.T) {
 		t.Fatalf("premerge.sh exited %d\n%s", code, out)
 	}
 
-	if want := premergeSteps(base, "a.txt gone.txt new.txt", false); !slices.Equal(steps, want) {
+	if want := premergeSteps(base, "a.txt gone.txt new.txt", false, false); !slices.Equal(steps, want) {
 		t.Errorf("premerge.sh ran\n%q\nwant\n%q\n%s", steps, want, out)
 	}
 
@@ -281,7 +293,7 @@ func TestThePreMergeGateChecksATreeWithoutGitAgainstItsBase(t *testing.T) {
 		t.Errorf("the gate's repository holds v0 at %s, want it moved to %s as upstream moved it", moved, next)
 	}
 
-	if want := premergeSteps(next, "docs/index.rst gone.txt new.txt", true); !slices.Equal(steps, want) {
+	if want := premergeSteps(next, "docs/index.rst gone.txt new.txt", true, false); !slices.Equal(steps, want) {
 		t.Errorf("premerge.sh against the next base ran\n%q\nwant\n%q\n%s", steps, want, out)
 	}
 
@@ -348,7 +360,7 @@ func TestThePreMergeGateTakesAFreeGateSlot(t *testing.T) {
 		t.Fatalf("premerge.sh with its first slot busy exited %d\n%s", code, out)
 	}
 
-	if want := premergeSteps(base, "", false); !slices.Equal(steps, want) {
+	if want := premergeSteps(base, "", false, false); !slices.Equal(steps, want) {
 		t.Errorf("premerge.sh with its first slot busy ran\n%q\nwant\n%q\n%s", steps, want, out)
 	}
 
@@ -406,7 +418,7 @@ func TestThePreMergeGateFinishesItsOwnHalfMadeRepository(t *testing.T) {
 		t.Fatalf("premerge.sh over its own half-made repository exited %d\n%s", code, out)
 	}
 
-	if want := premergeSteps(base, "", false); !slices.Equal(steps, want) {
+	if want := premergeSteps(base, "", false, false); !slices.Equal(steps, want) {
 		t.Errorf("premerge.sh over its own half-made repository ran\n%q\nwant\n%q\n%s", steps, want, out)
 	}
 }
@@ -468,7 +480,7 @@ func TestThePreMergeGateRunsEveryStepAndFailsOnAnyOne(t *testing.T) {
 		t.Errorf("a failed build gave exit %d\n%s", code, out)
 	}
 
-	if want := premergeSteps(base, "", false); !slices.Equal(steps, want) {
+	if want := premergeSteps(base, "", false, false); !slices.Equal(steps, want) {
 		t.Errorf("after a failed build premerge.sh ran\n%q\nwant\n%q", steps, want)
 	}
 
@@ -769,6 +781,71 @@ func TestThePreMergeGateMakesRoomBeforeItBuilds(t *testing.T) {
 			case !want && err != nil:
 				t.Errorf("%s: %s should be there: %v", name, path, err)
 			}
+		}
+	}
+}
+
+// THE COLLECTION'S CHECKS THAT CONVERGE NOTHING run when what they read changed: the
+// collection, deploy/, ci.yml, or the scripts that run them; the retirement shards and
+// three scenarios, after the docs; never when nothing of theirs changed, and never with
+// an ansible-core other than the collection's pin, which fails the run.
+func TestThePreMergeGateRunsTheCollectionsStaticChecks(t *testing.T) {
+	t.Parallel()
+	requireLockTool(t)
+
+	for name, tc := range map[string]struct {
+		path, env string
+		code      int
+		runs      bool
+		says      string
+	}{
+		"a role's template":     {path: "ansible_collections/junioryono/billet/roles/host/templates/x.j2", runs: true},
+		"a packaged unit":       {path: "deploy/billet-node.service", runs: true},
+		"the workflow":          {path: ".github/workflows/ci.yml", runs: true},
+		"the shards' script":    {path: "scripts/check-retirement-shards.py", runs: true},
+		"the scenarios' runner": {path: "scripts/gates/scenario.sh", runs: true},
+		"nothing of theirs":     {path: "internal/x.go", says: "nothing the Ansible collection's checks read changed"},
+		"ansible-core off its pin": {path: "deploy/billet-node.service", env: "FAKE_ANSIBLE_PIN=2.20.0", code: 1,
+			says: "ansible-core is not the collection's pinned 2.21.2 (ansible-playbook [core 2.20.0])"},
+	} {
+		root, remote, base := premergeFixture(t)
+
+		// APPENDED TO, never replaced, so a stand-in keeps running.
+		f, err := os.OpenFile(filepath.Join(root, tc.path), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o755)
+		if err != nil && errors.Is(err, os.ErrNotExist) {
+			hookWrite(t, root, tc.path, "")
+
+			f, err = os.OpenFile(filepath.Join(root, tc.path), os.O_APPEND|os.O_WRONLY, 0o755)
+		}
+
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := f.WriteString("\n# changed\n"); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		var extra []string
+		if tc.env != "" {
+			extra = append(extra, tc.env)
+		}
+
+		code, out, steps := runPremerge(t, root, remote, []string{base}, extra...)
+		if code != tc.code || (tc.says != "" && !strings.Contains(out, tc.says)) {
+			t.Errorf("%s: exit %d, want %d saying %q\n%s", name, code, tc.code, tc.says, out)
+		}
+
+		if want := premergeSteps(base, tc.path, false, tc.runs); !slices.Equal(steps, want) {
+			t.Errorf("%s: premerge.sh ran\n%q\nwant\n%q\n%s", name, steps, want, out)
+		}
+
+		if tc.code == 1 && !strings.Contains(out, "premerge:   ansible-core at its pin") {
+			t.Errorf("%s: the run's failures do not name the pin:\n%s", name, out)
 		}
 	}
 }
