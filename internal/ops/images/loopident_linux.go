@@ -21,6 +21,9 @@ func fileIdentity(info os.FileInfo) (loopFile, bool) {
 	return loopFile{dev: st.Dev, ino: st.Ino}, true
 }
 
+// devDir is where the kernel's device nodes are.
+const devDir = "/dev"
+
 // readLoopBacking asks the loop device name, under devDir, which file it backs, by the
 // file's device and inode as the kernel holds them: a path would be the attacher's
 // spelling, through its own mounts, and a pool host's refresh unit sees its staging

@@ -213,11 +213,10 @@ func removeOrphanLock(held string) {
 	}
 }
 
-// sysBlock is where the kernel lists block devices, and devDir where their nodes are;
-// loopBacking asks a loop device which file it backs. Each is a test's seam.
+// sysBlock is where the kernel lists block devices; loopBacking asks a loop device which
+// file it backs. Each is a test's seam.
 var (
 	sysBlock    = "/sys/block"
-	devDir      = "/dev"
 	loopBacking = readLoopBacking
 )
 
