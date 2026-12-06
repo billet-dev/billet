@@ -24,6 +24,12 @@ var ErrAllowedHosts = errors.New("alloc: the allowed hosts are not a list the re
 var ErrAllowedHostsNotEnforced = errors.New("alloc: no host that runs browser sessions enforces a list of " +
 	"allowed hosts")
 
+// ErrNoEnforcingHost is a listed session's golden that no host enforcing a list could run (#1031):
+// no room for that golden, which it wraps with ErrNoCapacity so a caller trying goldens goes on to
+// the next, and never ErrAllowedHostsNotEnforced, which is the session's answer only once every
+// golden answered this (browserctl).
+var ErrNoEnforcingHost = errors.New("alloc: no host that could run the golden enforces a list of allowed hosts")
+
 // ErrAllowedHostsRequired is a session with no list where server.browsers.require_allowed_hosts
 // asks for one: neither its application, its context nor the request names one, and a request
 // that names one mends it.

@@ -216,27 +216,26 @@ func (a *Allocator) createSessionTx(ctx context.Context, tx *sql.Tx, req Browser
 			minWire = max(minWire, BrowserHostsWireVersion)
 		}
 
-		// enforcing says a host placement could ever give a listed session, room aside, enforces its
-		// list: one that could not, whatever its room, makes the session's refusal its list's, never no
-		// room, which a retry would not mend.
+		// enforcing says a host that could run this golden, room and its own address aside (which
+		// change), enforces a list: a listed session's golden that none could is no room for that
+		// golden alone (ErrNoEnforcingHost), so its caller tries an older golden before it answers.
 		enforcing := false
 
 		node, site, cost, ok, err := a.placeWorkspaceCompute(ctx, tx, golden.VCPU, golden.Memory,
 			func(n nodeRow, c workspaceCaps) bool {
-				could := c.browsers && a.browserSiteOffered(n.site) && a.guestAdmits(c) &&
-					n.provider == golden.Provider && c.store == golden.StoreID && matching[n.name] &&
-					(golden.Shared || present[n.name])
+				could := c.browsers && a.browserSiteOffered(n.site) && n.provider == golden.Provider &&
+					c.store == golden.StoreID && matching[n.name] && (golden.Shared || present[n.name])
 				enforcing = enforcing || (could && n.wire >= BrowserHostsWireVersion)
 
-				return could && n.wire >= minWire
+				return could && a.guestAdmits(c) && n.wire >= minWire
 			})
 		if err != nil {
 			return err
 		}
 
 		if !ok && hosts != nil && !enforcing {
-			return fmt.Errorf("%w: no host that could run a session of golden %s is at node wire %d",
-				ErrAllowedHostsNotEnforced, golden.ID, BrowserHostsWireVersion)
+			return fmt.Errorf("%w for a listed browser session of golden %s: %w: none is at node wire %d",
+				ErrNoCapacity, golden.ID, ErrNoEnforcingHost, BrowserHostsWireVersion)
 		}
 
 		if !ok {

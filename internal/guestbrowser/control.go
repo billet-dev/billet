@@ -633,6 +633,8 @@ type expect struct {
 	members   []string
 	optional  []string
 	resetEnds bool
+	// hosts says the request named a list of allowed hosts, whose refusal names it (#1031).
+	hosts bool
 }
 
 // carries says seen is members, and of optional what it holds, and nothing else.
@@ -662,8 +664,9 @@ func endsHere(br *bufio.Reader, resetEnds bool) bool {
 }
 
 // readReply reads the guest's one reply line and holds it to the vocabulary and to its
-// shape: a refusal carries a code and, for an identity, one of Fields, and nothing a
-// success carries; a success carries no refusal. A refusal is its code's sentinel;
+// shape: a refusal carries a code and, for an identity, one of Fields (for a start's list
+// of allowed hosts, that field), and nothing a success carries; a success carries no
+// refusal. A refusal is its code's sentinel;
 // anything else the node cannot read is ErrUnknown. Nothing of what the guest wrote is
 // quoted.
 func readReply(br *bufio.Reader, want expect) (controlReply, error) {
@@ -685,7 +688,7 @@ func readReply(br *bufio.Reader, want expect) (controlReply, error) {
 		// AN IDENTITY'S REFUSAL NAMES ONE OF ITS FIELDS, and a request's refusal of its list of allowed
 		// hosts names that list (#1031); no other refusal names a field.
 		identityField := slices.Contains(identityFields, r.Error) && slices.Contains(Fields, r.Field)
-		hostsField := r.Error == CodeRequestInvalid && r.Field == ErrHostsInvalid.Field
+		hostsField := want.hosts && r.Error == CodeRequestInvalid && r.Field == ErrHostsInvalid.Field
 
 		if !onlyOf(seen, refusalNames) || !slices.Contains(want.refusals, r.Error) ||
 			(r.Error == CodeIdentityMismatch && r.Field == "") ||
@@ -857,7 +860,7 @@ func start(ctx context.Context, conn net.Conn, id Identity, learn bool, hosts []
 		members = append(members, "identity")
 	}
 
-	r, err := readReply(br, expect{refusals: refusals, members: members, resetEnds: true})
+	r, err := readReply(br, expect{refusals: refusals, members: members, resetEnds: true, hosts: hosts != nil})
 	if err != nil {
 		_ = conn.Close()
 		<-written

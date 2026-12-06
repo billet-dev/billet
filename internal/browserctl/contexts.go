@@ -227,6 +227,10 @@ func (r *Requests) contextStartOnce(ctx context.Context, req StartRequest, c bro
 		return browser.Session{}, ErrNoGolden
 	}
 
+	if notEnforced := enforcedByNone(tried); notEnforced != nil {
+		return browser.Session{}, notEnforced
+	}
+
 	return browser.Session{}, errors.Join(tried...)
 }
 

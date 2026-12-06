@@ -106,7 +106,8 @@ func TestAListedSessionOnAFullEnforcingHostIsNoRoom(t *testing.T) {
 	listed.AllowedHosts = []string{"www.amazon.com"}
 
 	_, _, err := a.CreateBrowserSession(t.Context(), listed)
-	if !errors.Is(err, ErrNoCapacity) || errors.Is(err, ErrAllowedHostsNotEnforced) {
+	if !errors.Is(err, ErrNoCapacity) || errors.Is(err, ErrAllowedHostsNotEnforced) ||
+		errors.Is(err, ErrNoEnforcingHost) {
 		t.Fatalf("a listed session on an enforcing host with no room answered %v, want ErrNoCapacity alone", err)
 	}
 
@@ -123,9 +124,10 @@ func TestAListedSessionOnAFullEnforcingHostIsNoRoom(t *testing.T) {
 	}
 }
 
-// A LISTED SESSION WHOSE ONLY HOST AT THE WIRE COULD NEVER RUN IT IS NOT ENFORCED, never no room
-// (#1031): a host at the wire on another store is no host its golden is restored on, so a retry
-// would never place it.
+// A LISTED SESSION WHOSE ONLY HOST AT THE WIRE COULD NEVER RUN ITS GOLDEN SAYS SO FOR THAT GOLDEN
+// (#1031): a host at the wire on another store is no host the golden is restored on, which is no
+// room for that golden (so a caller tries an older one) and ErrNoEnforcingHost, never the session's
+// own refusal, which only every golden answering so makes.
 func TestAListedSessionWhoseOnlyEnforcingHostCannotRunItIsNotEnforced(t *testing.T) {
 	t.Parallel()
 
@@ -146,8 +148,9 @@ func TestAListedSessionWhoseOnlyEnforcingHostCannotRunItIsNotEnforced(t *testing
 	listed.AllowedHosts = []string{"www.amazon.com"}
 
 	_, _, err := a.CreateBrowserSession(t.Context(), listed)
-	if !errors.Is(err, ErrAllowedHostsNotEnforced) || errors.Is(err, ErrNoCapacity) {
-		t.Errorf("a listed session whose only host at the wire is on another store answered %v, want "+
-			"ErrAllowedHostsNotEnforced alone", err)
+	if !errors.Is(err, ErrNoCapacity) || !errors.Is(err, ErrNoEnforcingHost) ||
+		errors.Is(err, ErrAllowedHostsNotEnforced) {
+		t.Errorf("a listed session whose only host at the wire is on another store answered %v, want no room "+
+			"for its golden, with no host enforcing its list", err)
 	}
 }

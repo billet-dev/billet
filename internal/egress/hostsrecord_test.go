@@ -11,8 +11,9 @@ import (
 
 // A SESSION'S LIST IS ENFORCED AT THE HOST (#1031): the internal ranges are refused before what its
 // names answered is admitted, that is admitted for TCP alone (its browser has QUIC off, and UDP to
-// a listed host's address is no way past the list), its resolver's policy admits its hosts and nothing
-// else (the names their answers pass through aside, whose addresses are theirs), and its record is schema 4 and reads back as exactly its list, deny list and all.
+// a listed host's address is no way past the list), its resolver's policy admits its hosts and
+// nothing else (the names their answers pass through aside, whose addresses are theirs), and its
+// record is schema 4 and reads back as exactly its list, deny list and all.
 func TestASessionsListIsEnforcedAtTheHost(t *testing.T) {
 	t.Parallel()
 

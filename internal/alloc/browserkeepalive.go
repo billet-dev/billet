@@ -328,15 +328,21 @@ func (a *Allocator) FireKeepAlive(ctx context.Context, fire KeepAliveFire) (brow
 			return err
 		}
 
-		s, _, err = a.createSessionTx(ctx, tx, req, now)
+		// A PROBE ITS SESSION'S LIST WOULD NOT ALLOW (#1031) could only end unknown, its page blocked:
+		// its slot is not run, before room or a quota is asked, and no session is made for it, until
+		// the list or the probe changes. The list is the one createSessionTx decides below.
+		hosts, err := a.sessionHostsTx(ctx, q, req)
 		if err != nil {
 			return err
 		}
 
-		// A PROBE ITS SESSION'S LIST DOES NOT ALLOW (#1031) could only end unknown, its page blocked:
-		// not run, recorded nowhere, until the list or the probe changes.
-		if s.AllowedHosts != nil && !probeAllowed(k.Probe.URL, s.AllowedHosts) {
+		if hosts != nil && !probeAllowed(k.Probe.URL, hosts) {
 			return &KeepAliveSkip{Reason: browser.RunNotRun}
+		}
+
+		s, _, err = a.createSessionTx(ctx, tx, req, now)
+		if err != nil {
+			return err
 		}
 
 		run = browser.KeepAliveRun{ID: runID, ContextID: k.ContextID, ApplicationID: k.ApplicationID,

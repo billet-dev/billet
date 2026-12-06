@@ -411,8 +411,6 @@ func TestAKeepAliveSlotAQuotaRefusedIsTriedAgainSoon(t *testing.T) {
 	}
 }
 
-// A KEEP-ALIVE WHOSE SESSION WOULD RUN UNDER A LIST NO NODE ENFORCES SKIPS ITS SLOT AS NOT RUN
-// (#1031), records no session, and is tried again after its back-off, never as no capacity.
 // A KEEP-ALIVE WHOSE PROBE ITS LIST DOES NOT ALLOW IS NOT RUN (#1031), where a node enforces the list:
 // its page would be blocked and its run could only end unknown. One whose probe its list allows runs.
 func TestAKeepAliveWhoseProbeItsListBlocksIsNotRun(t *testing.T) {
@@ -461,6 +459,8 @@ func TestAKeepAliveWhoseProbeItsListBlocksIsNotRun(t *testing.T) {
 	}
 }
 
+// A KEEP-ALIVE WHOSE SESSION WOULD RUN UNDER A LIST NO NODE ENFORCES SKIPS ITS SLOT AS NOT RUN
+// (#1031), records no session, and is tried again after its back-off, never as no capacity.
 func TestAKeepAliveUnderAListNoNodeEnforcesIsNotRun(t *testing.T) {
 	t.Parallel()
 

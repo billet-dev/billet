@@ -244,6 +244,13 @@ func TestAnEngineRefusingAListIsNotSaidTooOld(t *testing.T) {
 		t.Errorf("StartHeld refused by the engine's server for its list = %v, want ErrHostsRefused alone", err)
 	}
 
+	// A START THAT NAMED NO LIST is refused for none.
+	if _, err := Start(t.Context(),
+		replyFrom(t, `{"ok":false,"error":"request_invalid","field":"hosts"}`+"\n"), validIdentity(), nil,
+		0); !errors.Is(err, ErrUnknown) {
+		t.Errorf("a start with no list refused for its list = %v, want unknown", err)
+	}
+
 	// A REQUEST'S REFUSAL NAMING ANY OTHER FIELD is no refusal the engine makes.
 	if _, err := StartHeld(t.Context(),
 		replyFrom(t, `{"ok":false,"error":"request_invalid","field":"locale"}`+"\n"), validIdentity(), false,

@@ -262,6 +262,10 @@ func (r *Requests) Start(ctx context.Context, req StartRequest) (browser.Session
 	// EVERY GOLDEN TRIED IS SAID: a refusal of an older one after a newer one found no
 	// room answers both.
 	if err != nil {
+		if notEnforced := enforcedByNone(tried); errors.Is(err, alloc.ErrNoCapacity) && notEnforced != nil {
+			return browser.Session{}, notEnforced
+		}
+
 		if !errors.Is(err, alloc.ErrNoCapacity) && len(tried) > 0 {
 			err = errors.Join(append(tried, err)...)
 		} else if len(tried) > 1 {
@@ -274,6 +278,23 @@ func (r *Requests) Start(ctx context.Context, req StartRequest) (browser.Session
 	r.wake()
 
 	return s, nil
+}
+
+// enforcedByNone is a listed session's answer when every golden it tried answered that no host that
+// could run it enforces its list (alloc.ErrNoEnforcingHost): its list is not enforced, which no retry
+// mends, rather than no room. nil when any golden was tried for room, or none was tried.
+func enforcedByNone(tried []error) error {
+	if len(tried) == 0 {
+		return nil
+	}
+
+	for _, err := range tried {
+		if !errors.Is(err, alloc.ErrNoEnforcingHost) {
+			return nil
+		}
+	}
+
+	return fmt.Errorf("%w: %w", alloc.ErrAllowedHostsNotEnforced, errors.Join(tried...))
 }
 
 // askedIdentity is the identity a session's start sends, as its engine reads a learning
