@@ -127,7 +127,10 @@ type Controller struct {
 	// which costs one ask. publishers is every publish under way, which Run waits for.
 	publishAsked map[string]time.Time
 	publishing   map[string]*inflight
-	publishers   sync.WaitGroup
+	// tooOld is each firing run whose last start found room only on hosts older than the
+	// control plane (#1321), in memory: what its window's end is said as.
+	tooOld     map[string]bool
+	publishers sync.WaitGroup
 	// restarted is each running run whose agent this controller saw its guest's supervisor start
 	// again (#1391): the empty record of an attempt after a restart says nothing of whether the
 	// agent began the run, so it is never failed as one that did not start. In memory, as reads
@@ -143,6 +146,10 @@ func WithClock(now func() time.Time) Option { return func(c *Controller) { c.now
 
 // WithInterval sets how often a pass runs.
 func WithInterval(d time.Duration) Option { return func(c *Controller) { c.every = d } }
+
+// WithPullRequests sets what asks GitHub about a run's branch, for a harness whose GitHub is
+// reached otherwise than through the deployment's workspaces App.
+func WithPullRequests(p PullRequests) Option { return func(c *Controller) { c.prs = p } }
 
 // Deps are what a controller acts through.
 type Deps struct {
@@ -200,7 +207,7 @@ func New(d Deps, opts ...Option) (*Controller, error) {
 	c := &Controller{alloc: d.Alloc, proofs: d.Proofs, removals: d.Removals, agents: d.Agents, branches: d.Branches,
 		prs: d.PullRequests, publishes: d.Publishes, settings: d.Settings, homes: d.Homes, log: log, now: time.Now, every: defaultInterval,
 		reads: map[string]time.Time{}, asked: map[string]time.Time{}, restarted: map[string]bool{},
-		publishAsked: map[string]time.Time{}, publishing: map[string]*inflight{}}
+		publishAsked: map[string]time.Time{}, publishing: map[string]*inflight{}, tooOld: map[string]bool{}}
 
 	for _, opt := range opts {
 		opt(c)
@@ -293,6 +300,12 @@ func (c *Controller) Pass(ctx context.Context) error {
 		for id := range c.publishing {
 			if !open[id] {
 				c.dropPublish(id)
+			}
+		}
+
+		for id := range c.tooOld {
+			if !open[id] {
+				delete(c.tooOld, id)
 			}
 		}
 	}
@@ -413,6 +426,17 @@ func (c *Controller) deadline(run schedule.Run) time.Time {
 	return run.Slot.Add(c.settings.Grace)
 }
 
+// windowPassed is why a firing run's window passed: room only on hosts older than the control
+// plane, where that is what this controller last saw hold it (#1321), else the window alone. A
+// successor that did not see it says the window passed.
+func (c *Controller) windowPassed(run schedule.Run) schedule.Reason {
+	if c.tooOld[run.ID] {
+		return schedule.ReasonNodeTooOld
+	}
+
+	return schedule.ReasonStartWindowPassed
+}
+
 // start proves a firing run's owner again and creates its workspace. Could-not-tell, and
 // no room, hold it until its deadline has passed; a refusal ends it at once.
 func (c *Controller) start(ctx context.Context, run schedule.Run) error {
@@ -428,9 +452,14 @@ func (c *Controller) start(ctx context.Context, run schedule.Run) error {
 		return c.close(ctx, run, schedule.OutcomeRefused, schedule.ReasonScheduleDeleted)
 	case s.Paused():
 		return c.close(ctx, run, schedule.OutcomeRefused, schedule.ReasonSchedulePaused)
-	// A FIRING RUN PAST ITS GRACE NEVER STARTS LATE, a successor's included.
+	// A SCHEDULE SAVED IN THE DEFAULT MODE BEFORE IS NEVER RUN IN A MODE ITS OWNER DID NOT CHOOSE
+	// (#1321): refused, saying to save it in another, before anything is proved or made.
+	case s.PermissionMode == schedule.PermissionDefault:
+		return c.close(ctx, run, schedule.OutcomeRefused, schedule.ReasonModeUnsaved)
+	// A FIRING RUN PAST ITS GRACE NEVER STARTS LATE, a successor's included, and says so in the
+	// words of what this controller last saw hold it (#1321).
 	case c.now().After(deadline):
-		return c.close(ctx, run, schedule.OutcomeFailed, schedule.ReasonStartWindowPassed)
+		return c.close(ctx, run, schedule.OutcomeFailed, c.windowPassed(run))
 	}
 
 	proveCtx, cancel := context.WithTimeout(ctx, proveBound)
@@ -473,7 +502,7 @@ func (c *Controller) start(ctx context.Context, run schedule.Run) error {
 	case errors.Is(err, alloc.ErrOwnerCap):
 		return c.close(ctx, run, schedule.OutcomeRefused, schedule.ReasonWorkspaceCap)
 	case errors.Is(err, alloc.ErrStartWindowPassed):
-		return c.close(ctx, run, schedule.OutcomeFailed, schedule.ReasonStartWindowPassed)
+		return c.close(ctx, run, schedule.OutcomeFailed, c.windowPassed(run))
 	case errors.Is(err, alloc.ErrScheduleChanged):
 		c.log.Info("a scheduled run's schedule changed since it was proved; proved again next pass", "run", run.ID)
 
@@ -486,7 +515,14 @@ func (c *Controller) start(ctx context.Context, run schedule.Run) error {
 		}
 
 		return c.close(ctx, run, schedule.OutcomeRefused, reason)
+	case errors.Is(err, alloc.ErrNodeTooOld):
+		c.tooOld[run.ID] = true
+		c.log.Warn("a scheduled run's workspace has room only on hosts older than the control plane; upgrade "+
+			"them; asked again next pass", "run", run.ID)
+
+		return nil
 	case errors.Is(err, alloc.ErrNoCapacity):
+		delete(c.tooOld, run.ID)
 		c.log.Info("no room for a scheduled run's workspace now; asked again next pass", "run", run.ID)
 
 		return nil
@@ -551,6 +587,21 @@ func (c *Controller) starting(ctx context.Context, run schedule.Run) error {
 	}
 
 	now := c.now()
+
+	// A GOLDEN OR A HOST TOO OLD FOR A SCHEDULED RUN (#1321), as the plane recorded it on the
+	// run's compute in its own words: nothing of the task ran, and the run says what to do.
+	if run.ComputeID != "" && ws.CurrentCompute != run.ComputeID {
+		if cmp, err := c.alloc.WorkspaceCompute(ctx, run.ComputeID); err == nil {
+			switch cmp.Detail {
+			case workspace.GoldenTooOldDetail:
+				return c.close(ctx, run, schedule.OutcomeFailed, schedule.ReasonGoldenTooOld)
+			case workspace.NodeTooOldDetail:
+				return c.close(ctx, run, schedule.OutcomeFailed, schedule.ReasonNodeTooOld)
+			case workspace.ModeUnsavedDetail:
+				return c.close(ctx, run, schedule.OutcomeRefused, schedule.ReasonModeUnsaved)
+			}
+		}
+	}
 
 	switch {
 	case ws.State == workspace.StateFailed, endedByBillet(ws):

@@ -79,7 +79,7 @@ func (e *edgeSchedules) Create(ctx context.Context, owner api.WorkspaceOwner, re
 		Repository: req.Repository, RepositoryID: proved.Repository, Name: req.Name, Ref: req.Ref,
 		GoldenID: req.GoldenID, Prompt: req.Prompt, Agent: req.Agent, PermissionMode: req.PermissionMode,
 		TimeLimit: req.TimeLimit, End: req.End, KeepHours: req.KeepHours, Rule: req.Rule,
-		Timezone: e.settings.Timezone, CreatedBy: strings.ToLower(owner.Login),
+		Timezone: e.settings.Timezone, CreatedBy: strings.ToLower(owner.Login), Paused: req.Paused,
 	}, e.quotas())
 }
 
