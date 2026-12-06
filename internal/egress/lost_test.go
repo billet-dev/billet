@@ -12,7 +12,8 @@ import (
 )
 
 // closedFixture is the two tables nft listed after baseScript and closedScript, for k1 on tap1
-// (bridge) and k2 on veth1 (routed), measured on kernel 7.0 with nft 1.0.9 on 2026-12-04.
+// (bridge) and k2 on veth1 (routed), measured on kernel 7.0 with nft 1.0.9 on 2026-12-06 with #1486's
+// closed_ports (first 2026-12-04).
 func closedFixture(t *testing.T) map[string]json.RawMessage {
 	t.Helper()
 

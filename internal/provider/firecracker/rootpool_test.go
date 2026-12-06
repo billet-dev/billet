@@ -184,7 +184,7 @@ func TestNextInterruptionNamesTheMarkedGuests(t *testing.T) {
 
 	failing := func(context.Context) ([]*Instance, error) { return nil, errors.New("jails unreadable") }
 	if n, err := (&Provider{disk: &markedDisk{lost: []string{"billet-a"}}, listForStops: failing}).
-		NextInterruption(t.Context()); n != nil || err == nil {
+		NextInterruption(t.Context()); n != nil || err == nil || !strings.Contains(err.Error(), "jails unreadable") {
 		t.Errorf("a listing that failed answered %+v, %v", n, err)
 	}
 }

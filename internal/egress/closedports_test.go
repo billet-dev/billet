@@ -64,28 +64,29 @@ func withSet(listing func(string) string, table, name string, elems ...string) f
 	}
 }
 
-// deleted says whether any script f was given deletes elem from set.
-func deleted(f *fakeNft, table, set, elem string) bool {
-	return slices.ContainsFunc(f.allScripts(), func(s string) bool {
+// deleted says whether any script f was given since its first before deletes elem from set.
+func deleted(f *fakeNft, before int, table, set, elem string) bool {
+	return slices.ContainsFunc(f.allScripts()[before:], func(s string) bool {
 		return strings.Contains(s, "delete element "+table+" "+set+` { "`+elem+`" }`)
 	})
 }
 
 // A SERVED BRIDGE PORT IS TAKEN OUT OF closed_ports AT THE SWEEP (#1486): a close of its own before it was
 // served again, or a removal that stopped partway, left its name there, which cuts it off more than its
-// rules do; a lost guest's name stays, and so does one the bridge's table could not say holds it.
+// rules do. ONE THIS PROCESS CLOSED KEEPS IT, its cut-off just written, and a name the set does not hold is
+// asked nothing.
 func TestAServedPortIsTakenOutOfClosedPorts(t *testing.T) {
 	t.Parallel()
 
 	for _, c := range []struct {
 		name   string
-		lost   bool
-		unread bool
+		closed bool
+		inSet  bool
 		taken  bool
 	}{
-		{"served", false, false, true},
-		{"lost", true, false, false},
-		{"its table unread", false, true, false},
+		{"served, its name in the set", false, true, true},
+		{"closed by this process", true, true, false},
+		{"served, its name not in the set", false, false, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -97,36 +98,44 @@ func TestAServedPortIsTakenOutOfClosedPorts(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			mark := h.live[guestKey].mark
-			listing := withSet(func(call string) string { return anEnforcingListing(call, mark) }, bridgeTable,
-				"closed_ports", guestTap)
+			a := h.live[guestKey]
+			if c.closed {
+				h.closeLive(t.Context(), a, errors.New("its networks cannot be read"), false)
+			}
 
-			if c.unread {
-				listing = func(call string) string {
-					if strings.Contains(call, bridgeTable) {
-						return "not a listing"
-					}
-
-					return anEnforcingListing(call, mark)
-				}
+			elems := []string{"bt-99"}
+			if c.inSet {
+				elems = append(elems, guestTap)
 			}
 
 			f.mu.Lock()
-			f.tableListing = listing
+			f.tableListing = withSet(func(call string) string { return anEnforcingListing(call, a.mark) }, bridgeTable,
+				"closed_ports", elems...)
 			f.mu.Unlock()
 
-			if c.lost {
-				h.mu.Lock()
-				h.live[guestKey].lost = true
-				h.mu.Unlock()
-			}
-
+			before := len(f.allScripts())
 			h.verify(t.Context())
 
-			if got := deleted(f, bridgeTable, "closed_ports", guestTap); got != c.taken {
+			if got := deleted(f, before, bridgeTable, "closed_ports", guestTap); got != c.taken {
 				t.Fatalf("its name was taken out of closed_ports: %t, want %t", got, c.taken)
 			}
 		})
+	}
+
+	// A BRIDGE TABLE THAT COULD NOT BE READ says nothing of the set, whatever it lists.
+	f := newFakeNft()
+	h := preparedHost(t, f)
+
+	if err := h.Attach(t.Context(), aGuest(), listed(t, "example.com")); err != nil {
+		t.Fatal(err)
+	}
+
+	before := len(f.allScripts())
+	h.reopenPort(t.Context(), h.live[guestKey], heldRules{bridge: ruleTable{unread: errors.New("nft: busy"),
+		sets: map[string][]string{"closed_ports": {`"` + guestTap + `"`}}}})
+
+	if deleted(f, before, bridgeTable, "closed_ports", guestTap) {
+		t.Fatal("a name was taken out of closed_ports on a table that could not be read")
 	}
 }
 
@@ -149,28 +158,55 @@ func TestAServedWorkspaceIsTakenOutOfBridgePorts(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	f.mu.Lock()
-	f.tableListing = withSet(workspaceListing(h.live[guestKey].binding(local)), routedTable, "bridge_ports", "bw-7")
-	f.mu.Unlock()
+	a := h.live[guestKey]
+	listing := workspaceListing(a.binding(local))
 
-	h.verify(t.Context())
+	for _, c := range []struct {
+		name  string
+		elems []string
+		close bool
+		taken bool
+	}{
+		{"its name in the set", []string{"bt-99", "bw-7"}, false, true},
+		{"its name not in the set", []string{"bt-99"}, false, false},
+		// CLOSED BY THIS PROCESS AND NOT WRITTEN AGAIN: a sweep that can write a workspace's rules puts them back
+		// over its drop and then serves it, so this one's rewrite is refused.
+		{"closed by this process, its rules refused", []string{"bw-7"}, true, false},
+	} {
+		if c.close {
+			h.closeLive(t.Context(), a, errors.New("its networks cannot be read"), false)
+			failInstalls(f)
+		}
 
-	if !deleted(f, routedTable, "bridge_ports", "bw-7") {
-		t.Fatal("a served workspace's name was left in bridge_ports")
+		f.mu.Lock()
+		f.tableListing = withSet(listing, routedTable, "bridge_ports", c.elems...)
+		f.mu.Unlock()
+
+		before := len(f.allScripts())
+		h.verify(t.Context())
+
+		if got := deleted(f, before, routedTable, "bridge_ports", "bw-7"); got != c.taken {
+			t.Fatalf("%s: its name was taken out of bridge_ports: %t, want %t", c.name, got, c.taken)
+		}
 	}
 }
 
-// A REMOVAL TAKES ITS PORT OUT OF closed_ports (#1486), and only one no other guest's rules hold.
+// A REMOVAL TAKES ITS PORT OUT OF closed_ports (#1486), and only one the set holds and no other guest's
+// rules hold; a set that cannot be listed removes nothing, could-not-tell.
 func TestARemovalTakesItsPortOutOfClosedPorts(t *testing.T) {
 	t.Parallel()
 
 	for _, c := range []struct {
 		name    string
+		set     string
 		other   bool
+		refused bool
 		deleted bool
 	}{
-		{"its own", false, true},
-		{"another guest's dispatch on its name", true, false},
+		{"its own", guestTap, false, false, true},
+		{"a set without its name", "bt-99", false, false, false},
+		{"another guest's dispatch on its name", guestTap, true, false, false},
+		{"a set that cannot be listed", guestTap, false, true, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -183,16 +219,29 @@ func TestARemovalTakesItsPortOutOfClosedPorts(t *testing.T) {
 			}
 
 			f.mu.Lock()
-			f.closedPorts = `{"nftables":[{"set":{"elem":["` + guestTap + `"]}}]}`
+			f.closedPorts = `{"nftables":[{"set":{"elem":["` + c.set + `"]}}]}`
 			if c.other {
 				f.guests = guestsMap(guestTap, "job_billet-fedcba9876543210")
 			}
 			f.mu.Unlock()
 
+			if c.refused {
+				refuseListing(f, "list set bridge billet_egress closed_ports")
+			}
+
+			before := len(f.allScripts())
 			h.Detach(t.Context(), guestKey)
 
-			if got := deleted(f, bridgeTable, "closed_ports", guestTap); got != c.deleted {
+			if got := deleted(f, before, bridgeTable, "closed_ports", guestTap); got != c.deleted {
 				t.Fatalf("its name was taken out of closed_ports: %t, want %t", got, c.deleted)
+			}
+
+			// THE REMOVAL RAN, or, its set unread, removed nothing at all.
+			ran := slices.ContainsFunc(f.allScripts()[before:], func(s string) bool {
+				return strings.Contains(s, "delete chain bridge billet_egress job_"+guestKey)
+			})
+			if ran == c.refused {
+				t.Fatalf("its rules were removed: %t, want %t", ran, !c.refused)
 			}
 		})
 	}
@@ -204,13 +253,62 @@ func TestARemovalTakesItsPortOutOfClosedPorts(t *testing.T) {
 func TestABridgePortNoLongerRefusedAtTheIPLayerIsProvedOpen(t *testing.T) {
 	t.Parallel()
 
-	dropSet := func(_ string, entries []map[string]any) []map[string]any {
-		return slices.DeleteFunc(slices.Clone(entries), func(e map[string]any) bool {
-			s, ok := e["set"].(map[string]any)
+	routedOnly := func(edit func([]map[string]any) []map[string]any) func(string, []map[string]any) []map[string]any {
+		return func(table string, entries []map[string]any) []map[string]any {
+			if table != routedTable {
+				return entries
+			}
 
-			return ok && s["name"] == "bridge_ports"
-		})
+			return edit(slices.Clone(entries))
+		}
 	}
+	dropSet := routedOnly(func(entries []map[string]any) []map[string]any {
+		for i, e := range entries {
+			if s, ok := e["set"].(map[string]any); ok && s["name"] == "bridge_ports" {
+				named := map[string]any{}
+				for k, v := range s {
+					named[k] = v
+				}
+
+				named["elem"] = []any{"bt-99"}
+				entries[i] = map[string]any{"set": named}
+			}
+		}
+
+		return entries
+	})
+	flagged := routedOnly(func(entries []map[string]any) []map[string]any {
+		for i, e := range entries {
+			if tbl, ok := e["table"].(map[string]any); ok {
+				with := map[string]any{"flags": "inet"}
+				for k, v := range tbl {
+					with[k] = v
+				}
+
+				entries[i] = map[string]any{"table": with}
+			}
+		}
+
+		return entries
+	})
+	undeclared := routedOnly(func(entries []map[string]any) []map[string]any {
+		return slices.DeleteFunc(entries, func(e map[string]any) bool { return e["table"] != nil })
+	})
+	unhooked := routedOnly(func(entries []map[string]any) []map[string]any {
+		return slices.DeleteFunc(entries, func(e map[string]any) bool {
+			c, ok := e["chain"].(map[string]any)
+
+			return ok && c["name"] == "port_l3"
+		})
+	})
+	besideTheDrop := routedOnly(func(entries []map[string]any) []map[string]any {
+		var extra map[string]any
+		if err := json.Unmarshal([]byte(`{"rule":{"chain":"port_l3","expr":[{"counter":null}]}}`), &extra); err != nil {
+			t.Fatal(err)
+		}
+
+		return append(entries, extra)
+	})
 	dropRule := func(_ string, entries []map[string]any) []map[string]any {
 		return slices.DeleteFunc(slices.Clone(entries), func(e map[string]any) bool { return ruleChain(e) == "port_l3" })
 	}
@@ -225,6 +323,11 @@ func TestABridgePortNoLongerRefusedAtTheIPLayerIsProvedOpen(t *testing.T) {
 		{"whole", nil, false},
 		{"its port out of bridge_ports", dropSet, true},
 		{"port_l3 emptied", dropRule, true},
+		{"the routed table flagged", flagged, true},
+		{"the routed table not there", undeclared, true},
+		{"port_l3 off its hook", unhooked, true},
+		// THE DROP STANDING BESIDE SOMETHING ELSE is no drop's absence.
+		{"a rule beside the drop", besideTheDrop, false},
 	} {
 		held := fixtureRules(t, c.edit)
 
@@ -254,9 +357,13 @@ func TestALostJobNoLongerRefusedAtTheIPLayerIsOwedItsEnd(t *testing.T) {
 		name  string
 		owed  bool
 		whole bool
+		// unproved has its bridge table prove the close no longer (its cut-off gone), its own path whole:
+		// the case that reaches the end decision with the IP layer's refusal standing.
+		unproved bool
 	}{
-		{"its refusal there gone", true, false},
-		{"its refusal there whole", false, true},
+		{"its refusal there gone", true, false, false},
+		{"its refusal there whole", false, true, false},
+		{"its close unproved, its refusal there whole", false, true, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -290,6 +397,10 @@ func TestALostJobNoLongerRefusedAtTheIPLayerIsOwedItsEnd(t *testing.T) {
 			bridge := closedListing(t, bridgeTable, guestKey, guestTap)
 			routed := closedListing(t, routedTable, guestKey, guestTap)
 
+			if c.unproved {
+				bridge = withoutClosedPorts(t, bridge)
+			}
+
 			if !c.whole {
 				routed = strings.ReplaceAll(routed, `"`+guestTap+`"`, `"bt-99"`)
 				if !strings.Contains(routed, `"bt-99"`) {
@@ -319,6 +430,34 @@ func TestALostJobNoLongerRefusedAtTheIPLayerIsOwedItsEnd(t *testing.T) {
 			}
 		})
 	}
+}
+
+// withoutClosedPorts is a bridge table's listing without its closed_ports set: a cut-off gone.
+func withoutClosedPorts(t *testing.T, listing string) string {
+	t.Helper()
+
+	var doc struct {
+		Nftables []map[string]any `json:"nftables"`
+	}
+	if err := json.Unmarshal([]byte(listing), &doc); err != nil {
+		t.Fatal(err)
+	}
+
+	kept := slices.DeleteFunc(doc.Nftables, func(e map[string]any) bool {
+		s, ok := e["set"].(map[string]any)
+
+		return ok && s["name"] == "closed_ports"
+	})
+	if len(kept) == len(doc.Nftables) {
+		t.Fatal("the bridge's listing holds no closed_ports set to take away")
+	}
+
+	out, err := json.Marshal(map[string]any{"nftables": kept})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return string(out)
 }
 
 // A LOST GUEST'S RECORD THAT READS NOW NAMES WHAT IT IS (#1489): one lost on a record that could not be read,
