@@ -133,6 +133,11 @@ var (
 	// ErrGoldenAbsent is a golden this node has not published, which a fetch can
 	// bring here, as opposed to one it holds in another shape.
 	ErrGoldenAbsent = errors.New("the golden is not published on this node")
+	// ErrGoldenTooOld is a golden whose guest is too old for what its start asks (#1321): a
+	// fork asked a scheduled run's task its guest would not carry out as this billet runs
+	// one, refused while held, so nothing of the task ran. Building the golden again on this
+	// billet changes it; asking again does not.
+	ErrGoldenTooOld = errors.New("the golden's guest is too old for what its start asks")
 	// ErrGoldenIncompatible is a golden captured on a host, a Firecracker build, a
 	// guest kernel or at a shape other than the one this restore would use.
 	ErrGoldenIncompatible = errors.New("the golden was captured where it cannot be restored")

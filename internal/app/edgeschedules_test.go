@@ -5,10 +5,12 @@ import (
 	"time"
 
 	"github.com/junioryono/billet/internal/alloc"
+	"github.com/junioryono/billet/internal/api"
 	"github.com/junioryono/billet/internal/config"
 	"github.com/junioryono/billet/internal/schedule"
 	"github.com/junioryono/billet/internal/state"
 	"github.com/junioryono/billet/internal/state/ledgertest"
+	"github.com/junioryono/billet/internal/workspacectl"
 )
 
 // A RULE WRITTEN AGAIN IS READ IN THE DEPLOYMENT'S TIMEZONE NOW (#1321): an edit of its rule
@@ -61,5 +63,51 @@ func TestAnEditedRuleIsReadInTheDeploymentsTimezoneNow(t *testing.T) {
 	})
 	if err != nil || moved.Timezone != "Europe/London" {
 		t.Errorf("an edit of the rule recorded the zone %q (%v), want the deployment's now", moved.Timezone, err)
+	}
+}
+
+// A SCHEDULE THE API ASKS PAUSED IS RECORDED PAUSED BY THE LEDGER (#1321): what a schedule in auto
+// that MCP makes is, awaiting its owner's confirmation, never one that fires its next slot.
+func TestAScheduleAskedPausedIsRecordedPaused(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+
+	db, err := state.Open(ctx, ledgertest.Dir(t))
+	if err != nil {
+		t.Fatalf("state.Open: %v", err)
+	}
+
+	t.Cleanup(func() { _ = db.Close() })
+
+	a, err := alloc.New(db, alloc.Limits{MaxVCPU: 16, MaxMemory: 32 * config.GiB}, nil)
+	if err != nil {
+		t.Fatalf("alloc.New: %v", err)
+	}
+
+	req, err := workspacectl.NewRequests(a, &config.WorkspacesConfig{GoldenImages: []string{"img"},
+		Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{}}}},
+		workspacectl.WithWriteAccess(grantedAccess{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	e := &edgeSchedules{a: a, req: req, settings: config.ScheduleSettings{Timezone: "UTC", MaxPerOwner: 10,
+		ConcurrentRuns: 2, RunsPerDay: 24}}
+
+	for name, paused := range map[string]bool{"asked-paused": true, "not-asked": false} {
+		s, err := e.Create(ctx, api.WorkspaceOwner{ID: provedOctocat.User, Login: "octocat"}, api.ScheduleCreate{
+			Name: name, Repository: "acme/test", Prompt: "Fix it.", Agent: schedule.AgentClaudeCode,
+			PermissionMode: schedule.PermissionAuto, TimeLimit: time.Hour, End: schedule.EndDestroy,
+			Rule:   schedule.Rule{Interval: 1, Unit: schedule.UnitDay, Days: schedule.AllDays, At: 9 * 60},
+			Paused: paused,
+		})
+		if err != nil {
+			t.Fatalf("%s: Create: %v", name, err)
+		}
+
+		if got, err := a.Schedule(ctx, s.ID); err != nil || got.Paused() != paused {
+			t.Errorf("%s: the ledger holds the schedule paused %t (%v), want %t", name, got.Paused(), err, paused)
+		}
 	}
 }

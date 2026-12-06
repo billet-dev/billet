@@ -511,6 +511,13 @@ func TestARemovalWaitsOnTheCheckoutUnlessDiscarded(t *testing.T) {
 			if code != tc.status {
 				t.Fatalf("a removal answered %d: %s", code, body)
 			}
+			// EACH REFUSAL A DISCARD IS THE WAY PAST CARRIES ITS OWN CODE, which a client offers
+			// the discard by, and no other conflict or could-not-tell does (#519).
+			if want := map[int]string{http.StatusConflict: api.CodeUnsavedWork,
+				http.StatusServiceUnavailable: api.CodeCheckoutUnread}[code]; want != "" &&
+				!strings.Contains(body, `"code":"`+want+`"`) {
+				t.Errorf("a removal refused %d without the code %s: %s", code, want, body)
+			}
 			for _, words := range tc.says {
 				if !strings.Contains(body, words) && !strings.Contains(body, strings.ReplaceAll(words, `"`, `\"`)) {
 					t.Errorf("the refusal does not say %q: %s", words, body)

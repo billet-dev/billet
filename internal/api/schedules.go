@@ -38,6 +38,8 @@ type ScheduleCreate struct {
 	End                                     schedule.EndPolicy
 	KeepHours                               int
 	Rule                                    schedule.Rule
+	// Paused records it paused, awaiting its owner's confirmation (CreatePaused, #1321).
+	Paused bool
 }
 
 // Schedules is where the API acts on schedules (#1321): the ledger and the proof of the
@@ -62,6 +64,10 @@ type Schedules interface {
 // PermissionBypass is the permission mode that lets an unattended agent do anything, which
 // MCP never sets (#1321).
 const PermissionBypass = string(schedule.PermissionBypass)
+
+// PermissionAuto is the mode MCP saves a schedule in only paused, awaiting its owner's
+// confirmation outside MCP (#1321).
+const PermissionAuto = string(schedule.PermissionAuto)
 
 // ScheduleOps decides who may act on which schedule, and acts through the backend: a schedule
 // is its owner's by GitHub's id, and another's is answered as one that does not exist.
@@ -198,6 +204,20 @@ func (o *ScheduleOps) Get(ctx context.Context, g *webauth.Grant, id string) (Sch
 // Create records a schedule of the caller's, its owner proved able to write to its
 // repository by GitHub's ids before anything is recorded.
 func (o *ScheduleOps) Create(ctx context.Context, g *webauth.Grant, req ScheduleRequest) (ScheduleResponse, error) {
+	return o.create(ctx, g, req, nil)
+}
+
+// CreateGuarded is Create, its parsed request given to decide first: refused, or recorded paused,
+// awaiting its owner's confirmation outside the caller (MCP's create in auto, #1321).
+func (o *ScheduleOps) CreateGuarded(ctx context.Context, g *webauth.Grant, req ScheduleRequest,
+	decide func(*ScheduleCreate) *Refusal,
+) (ScheduleResponse, error) {
+	return o.create(ctx, g, req, decide)
+}
+
+func (o *ScheduleOps) create(ctx context.Context, g *webauth.Grant, req ScheduleRequest,
+	decide func(*ScheduleCreate) *Refusal,
+) (ScheduleResponse, error) {
 	owner, refused := o.owner(g)
 	if refused != nil {
 		return ScheduleResponse{}, refused
@@ -206,6 +226,12 @@ func (o *ScheduleOps) Create(ctx context.Context, g *webauth.Grant, req Schedule
 	create, err := parseCreate(req)
 	if err != nil {
 		return ScheduleResponse{}, &Refusal{http.StatusBadRequest, CodeBadRequest, err.Error()}
+	}
+
+	if decide != nil {
+		if r := decide(&create); r != nil {
+			return ScheduleResponse{}, r
+		}
 	}
 
 	s, err := o.s.Create(ctx, owner, create)
@@ -224,10 +250,24 @@ func (o *ScheduleOps) Edit(ctx context.Context, g *webauth.Grant, id string, edi
 	return o.EditGuarded(ctx, g, id, edit, nil)
 }
 
-// ScheduleGuard refuses an act on a schedule, judged on the schedule as the act's own
-// transaction reads it: what a caller allows only of some schedules (MCP, of one in
-// bypassPermissions) is never judged on an earlier read.
-type ScheduleGuard func(mode string, edit ScheduleEdit) *Refusal
+// ScheduleGuard refuses an act on a schedule, or changes the edit it makes (pausing it), judged
+// on the schedule as the act's own transaction reads it: what a caller allows only of some
+// schedules (MCP, of one in bypassPermissions or awaiting its owner's confirmation, #1321) is
+// never judged on an earlier read. A firing is judged as an edit that changes nothing.
+type ScheduleGuard func(s ScheduleState, edit *ScheduleEdit) *Refusal
+
+// ScheduleState is what a guard judges a schedule by, as the act's own transaction reads it, in
+// the API's words.
+type ScheduleState struct {
+	Name, PermissionMode, Prompt, Ref, Golden string
+	Paused                                    bool
+}
+
+// stateOf is s as a guard judges it.
+func stateOf(s schedule.Schedule) ScheduleState {
+	return ScheduleState{Name: s.Name, PermissionMode: string(s.PermissionMode), Prompt: s.Prompt, Ref: s.Ref,
+		Golden: s.GoldenID, Paused: s.Paused()}
+}
 
 // EditGuarded is Edit, refused by guard as the schedule stands in the edit's transaction.
 func (o *ScheduleOps) EditGuarded(ctx context.Context, g *webauth.Grant, id string, edit ScheduleEdit,
@@ -246,8 +286,9 @@ func (o *ScheduleOps) EditGuarded(ctx context.Context, g *webauth.Grant, id stri
 	now := o.now()
 
 	after, err := o.s.Edit(ctx, s.ID, s.Epoch, func(s *schedule.Schedule) error {
+		edit := edit
 		if guard != nil {
-			if r := guard(string(s.PermissionMode), edit); r != nil {
+			if r := guard(stateOf(*s), &edit); r != nil {
 				return r
 			}
 		}
@@ -312,7 +353,7 @@ func (o *ScheduleOps) RunNowGuarded(ctx context.Context, g *webauth.Grant, id st
 	if guard != nil {
 		check = func(s schedule.Schedule) error {
 			// NEVER A TYPED NIL: a nil *Refusal as an error is not nil.
-			r := guard(string(s.PermissionMode), ScheduleEdit{})
+			r := guard(stateOf(s), &ScheduleEdit{})
 			if r == nil {
 				return nil
 			}
@@ -397,6 +438,11 @@ func (o *ScheduleOps) response(s *schedule.Schedule) ScheduleResponse {
 
 	if s.PermissionMode == schedule.PermissionDefault {
 		out.PermissionNote = schedule.DefaultModeNote
+	}
+
+	// AN AUTO SCHEDULE PAUSED FIRES NOTHING UNTIL ITS OWNER RESUMES IT, outside MCP (#1321).
+	if s.PermissionMode == schedule.PermissionAuto && s.Paused() && !s.Deleted() {
+		out.Confirmation = AwaitingConfirmation(s.Name)
 	}
 
 	if !s.Paused() && !s.Deleted() && !s.NextSlot.IsZero() {
@@ -510,7 +556,7 @@ func parseCreate(req ScheduleRequest) (ScheduleCreate, error) {
 
 	mode := schedule.PermissionMode(req.PermissionMode)
 	if mode == "" {
-		mode = schedule.PermissionDefault
+		mode = schedule.PermissionAuto
 	}
 
 	end := schedule.EndPolicy(req.End)
@@ -541,8 +587,8 @@ func checkCreate(c *ScheduleCreate) error {
 	switch {
 	case !c.Agent.Known():
 		return fmt.Errorf("a schedule starts claude-code, not %q", boundedWord(string(c.Agent)))
-	case !c.PermissionMode.Known():
-		return fmt.Errorf("a permission mode is default, acceptEdits or bypassPermissions, not %q",
+	case !c.PermissionMode.Settable():
+		return fmt.Errorf("a permission mode is auto, acceptEdits or bypassPermissions, not %q",
 			boundedWord(string(c.PermissionMode)))
 	case c.GoldenID != "" && workspace.CheckID(c.GoldenID) != nil:
 		return errors.New("a golden is named by its id")
@@ -587,6 +633,13 @@ func applyEdit(s *schedule.Schedule, edit ScheduleEdit, now time.Time) error {
 	}
 
 	if edit.PermissionMode != nil {
+		// NEVER THE DEFAULT AGAIN (#1321): a schedule saved in it before keeps it until it is
+		// saved in another, and its runs are refused (mode_unsaved) meanwhile.
+		if mode := schedule.PermissionMode(*edit.PermissionMode); !mode.Settable() {
+			return fmt.Errorf("%w: a permission mode is auto, acceptEdits or bypassPermissions, not %q",
+				alloc.ErrScheduleRefused, boundedWord(*edit.PermissionMode))
+		}
+
 		s.PermissionMode = schedule.PermissionMode(*edit.PermissionMode)
 	}
 
@@ -766,4 +819,11 @@ func (a *API) listScheduleRuns(w http.ResponseWriter, r *http.Request, g *webaut
 func (a *API) getScheduleRun(w http.ResponseWriter, r *http.Request, g *webauth.Grant) {
 	run, err := a.schedules.Run(r.Context(), g, r.PathValue("id"), r.PathValue("run"))
 	a.scheduleAnswer(w, http.StatusOK, run, err)
+}
+
+// AwaitingConfirmation is what a paused schedule in auto says: it runs nothing until its owner
+// resumes it, which only they do, outside MCP, since a tool call may be an agent's own (#1321).
+func AwaitingConfirmation(name string) string {
+	return "This schedule runs its agent in auto and is paused, awaiting your confirmation: nothing runs until " +
+		"you resume it yourself, with `billet ws schedule resume " + name + "` or the API, never through MCP."
 }

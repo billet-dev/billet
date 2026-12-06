@@ -83,6 +83,16 @@ const (
 	// ReasonGoldenNetwork is a golden whose default network the deployment's no longer
 	// allows.
 	ReasonGoldenNetwork Reason = "golden_network"
+	// ReasonGoldenTooOld is a golden whose guest is too old for a scheduled run as this billet
+	// runs one (#1321), refused before anything of the task ran: build the golden again.
+	ReasonGoldenTooOld Reason = "golden_too_old"
+	// ReasonNodeTooOld is a run whose workspace found room only on hosts older than the
+	// control plane, which carry no scheduled run as it does (#1321): upgrade them.
+	ReasonNodeTooOld Reason = "node_too_old"
+	// ReasonModeUnsaved is a run of a schedule saved in the default permission mode, which no
+	// schedule is saved in any more (#1321): its owner saves it in auto, acceptEdits or
+	// bypassPermissions, never billet in their stead.
+	ReasonModeUnsaved Reason = "mode_unsaved"
 )
 
 // EndPolicy is what becomes of a run's workspace when the run ends.
@@ -144,14 +154,25 @@ const (
 	PermissionDefault PermissionMode = "default"
 	// PermissionAcceptEdits accepts the agent's edits and asks for the rest.
 	PermissionAcceptEdits PermissionMode = "acceptEdits"
+	// PermissionAuto runs what Claude Code's own classifier judges safe and blocks the rest,
+	// asking nobody: the mode an unattended run works in.
+	PermissionAuto PermissionMode = "auto"
 	// PermissionBypass asks for nothing.
 	PermissionBypass PermissionMode = "bypassPermissions"
 )
 
-// DefaultModeNote is what the CLI and the editor say beside a schedule whose mode is the
-// default.
-const DefaultModeNote = "The default permission mode asks before most tools, so an unattended run waits for an " +
-	"approval nobody gives; choose acceptEdits or bypassPermissions for a run that works alone."
+// DefaultModeNote is what the CLI and the editor say beside a schedule saved in the default
+// mode, which no schedule is saved in any more: its runs are refused until it is saved in another.
+const DefaultModeNote = "This schedule was saved in the default permission mode, which asks before most tools and " +
+	"so waits for an approval nobody gives; its runs are refused (mode_unsaved) until you save it in auto, " +
+	"acceptEdits or bypassPermissions."
+
+// Settable says m is a mode a schedule may be saved in: auto, acceptEdits or bypassPermissions.
+// The default is no longer one (#1321): a schedule saved in it before keeps it, and its runs are
+// refused, never started in a mode its owner did not choose, until it is saved in another.
+func (m PermissionMode) Settable() bool {
+	return m == PermissionAuto || m == PermissionAcceptEdits || m == PermissionBypass
+}
 
 // Agent is the coding agent a schedule's runs start.
 type Agent string
@@ -172,9 +193,9 @@ var closed = struct {
 	reasons: []Reason{ReasonOverlap, ReasonConcurrentRuns, ReasonRunsPerDay, ReasonNoHome, ReasonNoWriteAccess,
 		ReasonGitHubUnanswered, ReasonNoCapacity, ReasonNoGolden, ReasonWorkspaceCap, ReasonStartWindowPassed,
 		ReasonStartTimeout, ReasonWorkspaceFailed, ReasonAgentNotStarted, ReasonAgentExited, ReasonScheduleDeleted,
-		ReasonSchedulePaused, ReasonGoldenNetwork},
+		ReasonSchedulePaused, ReasonGoldenNetwork, ReasonGoldenTooOld, ReasonNodeTooOld, ReasonModeUnsaved},
 	policies: []EndPolicy{EndDestroy, EndKeepHours, EndKeep},
-	modes:    []PermissionMode{PermissionDefault, PermissionAcceptEdits, PermissionBypass},
+	modes:    []PermissionMode{PermissionDefault, PermissionAcceptEdits, PermissionAuto, PermissionBypass},
 	agents:   []Agent{AgentClaudeCode},
 }
 

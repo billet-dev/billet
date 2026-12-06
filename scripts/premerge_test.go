@@ -56,8 +56,35 @@ func premergeTools() map[string]string {
 			"${FAKE_GOLANGCI_PIN:-${GOLANGCI_VERSION#v}} built with go\"; exit 0; }\n" + premergeStand("golangci-lint"),
 		"bin/sqlc": "#!/bin/sh\n[ \"$1\" = version ] && { echo \"${FAKE_SQLC_PIN:-$SQLC_VERSION}\"; exit 0; }\n" +
 			premergeStand("sqlc"),
+		"bin/df": premergeDF,
+		// find fails a removal where FAKE_FIND_FAIL is set, and is the host's otherwise.
+		"bin/find": "#!/bin/sh\ncase \" $* \" in *\" -delete \"*) [ -z \"${FAKE_FIND_FAIL-}\" ] || exit 1 ;; esac\n" +
+			"exec /usr/bin/find \"$@\"\n",
 	}
 }
+
+// premergeDF is df -Pk -- GOCACHE: the nth of FAKE_FREE_GIB's words on its nth read,
+// the last for every read after (plenty when unset), on a device whose name holds a
+// space; a failure where FAKE_DF_FAIL is set, on every read after the first where
+// FAKE_DF_FAIL_AFTER is, and when it is asked of anything but the cache. Each read it
+// answers, or fails after the first, is a line of FAKE_DF_LOG.
+const premergeDF = `#!/bin/sh
+[ -z "${FAKE_DF_FAIL-}" ] || exit 1
+if [ "$#" -ne 3 ] || [ "$1" != -Pk ] || [ "$2" != -- ] || [ ! "$3" -ef "$GOCACHE" ]; then
+	echo "df: asked $* of a cache at $GOCACHE" >&2
+	exit 1
+fi
+[ -z "${FAKE_DF_LOG-}" ] || echo read >> "$FAKE_DF_LOG"
+n=0
+[ -f "$STEPS.df" ] && n=$(cat "$STEPS.df")
+n=$((n + 1))
+echo "$n" > "$STEPS.df"
+[ "$n" -lt 2 ] || [ -z "${FAKE_DF_FAIL_AFTER-}" ] || exit 1
+set -- ${FAKE_FREE_GIB:-999999}
+if [ "$n" -le "$#" ]; then shift $((n - 1)); else shift $(($# - 1)); fi
+echo "Filesystem 1024-blocks Used Available Capacity Mounted on"
+echo "fake disk 1000000000 1 $(($1 * 1048576)) 1% /"
+`
 
 // premergeFixture is a tree holding premerge.sh, env.sh, the lock script, the pins and a
 // stand-in for every step, committed as BASE in a repository of its own that the
@@ -85,6 +112,10 @@ func premergeFixture(t *testing.T) (root, remote, base string) {
 	hookGit(t, root, "config", "commit.gpgsign", "false")
 	hookGit(t, root, "add", ".")
 	hookGit(t, root, "commit", "-q", "-m", "base")
+	// A RELEASE TAG ON THE BASE, as scripts/release-ref.sh reads them, and the major
+	// version's tag, which every release moves (cut-release.yml).
+	hookGit(t, root, "tag", "-a", "v0.1.0", "-m", "Release v0.1.0")
+	hookGit(t, root, "tag", "-a", "v0", "-m", "v0")
 
 	base = strings.TrimSpace(gitOut(t, root, "rev-parse", "HEAD"))
 
@@ -118,7 +149,7 @@ func runPremerge(t *testing.T, root, remote string, args []string, extra ...stri
 
 	steps := filepath.Join(t.TempDir(), "steps")
 	env := append([]string{"STEPS=" + steps, "PREMERGE_REMOTE=" + remote, "PREMERGE_SLOTS=" + slots,
-		"PROBE_LOCK=" + probe, "XDG_CACHE_HOME=" + cache, "CI=true",
+		"PROBE_LOCK=" + probe, "XDG_CACHE_HOME=" + cache, "CI=true", "GOCACHE=" + filepath.Join(cache, "go-build"),
 		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1"}, extra...)
 
 	cmd := gateCommand(t, root, "scripts/gates/premerge.sh", env...)
@@ -180,7 +211,7 @@ func premergeSteps(base, changed string, docs bool) []string {
 }
 
 // A TREE RSYNC'D WITHOUT .git GETS A REPOSITORY OF THE GATE'S OWN, its HEAD and index
-// the base fetched alone and its working tree untouched, so what verify sees changed
+// the base fetched with its history and its working tree untouched, so what verify sees changed
 // is exactly what the tree holds beyond the base; every step runs, in order, under
 // the lock; and a second run against another base moves that repository to it.
 func TestThePreMergeGateChecksATreeWithoutGitAgainstItsBase(t *testing.T) {
@@ -212,6 +243,16 @@ func TestThePreMergeGateChecksATreeWithoutGitAgainstItsBase(t *testing.T) {
 		t.Errorf("the gate's repository carries no mark of its own: %v", err)
 	}
 
+	// THE BASE'S WHOLE HISTORY AND ITS RELEASE TAGS, as CI's checkout has them, which
+	// scripts/release-ref.sh needs: never a shallow clone.
+	if shallow := strings.TrimSpace(gitOut(t, root, "rev-parse", "--is-shallow-repository")); shallow != "false" {
+		t.Errorf("the gate's repository is shallow (%s), which scripts/release-ref.sh refuses", shallow)
+	}
+
+	if tag := strings.TrimSpace(gitOut(t, root, "rev-parse", "v0.1.0^{commit}")); tag != base {
+		t.Errorf("the gate's repository holds the release tag v0.1.0 at %q, want the base %s", tag, base)
+	}
+
 	// A DOCS CHANGE BUILDS THE DOCS, and a new base moves the gate's own repository:
 	// against a base holding the tree's a.txt, a.txt is no change.
 	bare := strings.TrimPrefix(remote, "file://")
@@ -226,9 +267,18 @@ func TestThePreMergeGateChecksATreeWithoutGitAgainstItsBase(t *testing.T) {
 	next := strings.TrimSpace(gitOut(t, work, "rev-parse", "HEAD"))
 	hookWrite(t, root, "docs/index.rst", "Fixture\n=======\n\nMore.\n")
 
+	// v0 MOVED UPSTREAM, as every release moves it: a fetch that may not move a tag the
+	// gate's repository holds would fail every run after one.
+	hookGit(t, work, "tag", "-f", "-a", "v0", "-m", "v0", "HEAD")
+	hookGit(t, work, "push", "-q", "-f", "origin", "refs/tags/v0")
+
 	code, out, steps = runPremerge(t, root, remote, []string{next})
 	if code != 0 {
 		t.Fatalf("premerge.sh against the next base exited %d\n%s", code, out)
+	}
+
+	if moved := strings.TrimSpace(gitOut(t, root, "rev-parse", "v0^{commit}")); moved != next {
+		t.Errorf("the gate's repository holds v0 at %s, want it moved to %s as upstream moved it", moved, next)
 	}
 
 	if want := premergeSteps(next, "docs/index.rst gone.txt new.txt", true); !slices.Equal(steps, want) {
@@ -361,6 +411,50 @@ func TestThePreMergeGateFinishesItsOwnHalfMadeRepository(t *testing.T) {
 	}
 }
 
+// A SHALLOW REPOSITORY OF THE GATE'S OWN, as a run before the whole history was fetched
+// left one, is made whole, its base's parents readable, before anything is checked.
+func TestThePreMergeGateMakesItsOwnShallowRepositoryWhole(t *testing.T) {
+	t.Parallel()
+	requireLockTool(t)
+
+	root, remote, base := premergeFixture(t)
+
+	work := filepath.Join(t.TempDir(), "work")
+	hookGit(t, filepath.Dir(work), "clone", "-q", strings.TrimPrefix(remote, "file://"), work)
+	hookGit(t, work, "config", "user.email", "test@example.com")
+	hookGit(t, work, "config", "user.name", "test")
+	hookGit(t, work, "config", "commit.gpgsign", "false")
+	hookWrite(t, work, "a.txt", "two\n")
+	hookGit(t, work, "commit", "-q", "-am", "next")
+	hookGit(t, work, "push", "-q", "origin", "HEAD:main")
+	next := strings.TrimSpace(gitOut(t, work, "rev-parse", "HEAD"))
+
+	if err := os.Mkdir(filepath.Join(root, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	hookWrite(t, root, ".git/billet-premerge", "")
+	hookGit(t, root, "init", "-q")
+	hookGit(t, root, "fetch", "-q", "--depth=1", remote, next)
+
+	if shallow := strings.TrimSpace(gitOut(t, root, "rev-parse", "--is-shallow-repository")); shallow != "true" {
+		t.Fatalf("the setup left a repository that is not shallow (%s)", shallow)
+	}
+
+	code, out, _ := runPremerge(t, root, remote, []string{next})
+	if code != 0 {
+		t.Fatalf("premerge.sh over its own shallow repository exited %d\n%s", code, out)
+	}
+
+	if shallow := strings.TrimSpace(gitOut(t, root, "rev-parse", "--is-shallow-repository")); shallow != "false" {
+		t.Errorf("the gate's repository is still shallow (%s) after its run", shallow)
+	}
+
+	if parent := strings.TrimSpace(gitOut(t, root, "rev-parse", next+"^")); parent != base {
+		t.Errorf("the base's parent reads as %s, want %s", parent, base)
+	}
+}
+
 // EVERY STEP RUNS AFTER ONE FAILED, and the run fails naming it; a tool at another
 // version than its pin fails the run and its verdict is never asked.
 func TestThePreMergeGateRunsEveryStepAndFailsOnAnyOne(t *testing.T) {
@@ -407,21 +501,21 @@ func TestThePreMergeGateRefusesWhatItCannotRead(t *testing.T) {
 
 	for name, tc := range map[string]struct {
 		args  []string
-		setup func(t *testing.T, root string)
+		setup func(t *testing.T, root, remote, base string)
 		says  string
 	}{
 		"no base":         {args: nil, says: "usage"},
 		"a short base":    {args: []string{"abc123"}, says: "40 lowercase hex"},
 		"an unknown base": {args: []string{strings.Repeat("ab", 20)}, says: "could not fetch"},
 		"a worktree's .git file": {
-			setup: func(t *testing.T, root string) {
+			setup: func(t *testing.T, root, _, _ string) {
 				t.Helper()
 				hookWrite(t, root, ".git", "gitdir: /nowhere/worktrees/x\n")
 			},
 			says: "--exclude=.git",
 		},
 		"a foreign repository without the base": {
-			setup: func(t *testing.T, root string) {
+			setup: func(t *testing.T, root, _, _ string) {
 				t.Helper()
 				hookGit(t, root, "init", "-q", "-b", "main")
 				hookGit(t, root, "config", "user.email", "test@example.com")
@@ -430,6 +524,17 @@ func TestThePreMergeGateRefusesWhatItCannotRead(t *testing.T) {
 				hookGit(t, root, "commit", "-q", "--allow-empty", "-m", "theirs")
 			},
 			says: "which this gate does not change",
+		},
+		// A SHALLOW REPOSITORY OF SOMEONE ELSE'S holding the base: it cannot answer what
+		// CI's whole history does, and is not the gate's to deepen.
+		"a foreign shallow repository with the base": {
+			setup: func(t *testing.T, root, remote, base string) {
+				t.Helper()
+				hookGit(t, root, "init", "-q", "-b", "main")
+				hookGit(t, root, "fetch", "-q", "--depth=1", remote, base)
+				hookGit(t, root, "update-ref", "refs/heads/main", base)
+			},
+			says: "this checkout's repository is shallow",
 		},
 	} {
 		root, remote, base := premergeFixture(t)
@@ -442,7 +547,7 @@ func TestThePreMergeGateRefusesWhatItCannotRead(t *testing.T) {
 		var head string
 
 		if tc.setup != nil {
-			tc.setup(t, root)
+			tc.setup(t, root, remote, base)
 
 			if _, err := os.Stat(filepath.Join(root, ".git", "HEAD")); err == nil {
 				head = gitOut(t, root, "rev-parse", "HEAD")
@@ -461,6 +566,208 @@ func TestThePreMergeGateRefusesWhatItCannotRead(t *testing.T) {
 
 			if _, err := os.Stat(filepath.Join(root, ".git", "billet-premerge")); err == nil {
 				t.Errorf("%s: the gate marked a repository it did not make as its own", name)
+			}
+		}
+	}
+}
+
+// ROOM TO BUILD IN: under the trim threshold free where Go's build cache is, the
+// cache's entries go, a day unused, then twelve hours, then six, stopping once there is
+// room, and nothing else of it does, once within the hour; under the refusal
+// threshold, after a removal or without one, or with free space or a cache it cannot
+// read, nothing is checked (exit 2). With room, nothing is removed.
+func TestThePreMergeGateMakesRoomBeforeItBuilds(t *testing.T) {
+	t.Parallel()
+	requireLockTool(t)
+
+	hash := func(c string) string { return strings.Repeat(c, 64) }
+
+	// EACH PATH, its age, and which pass of the removal takes it (0: none does).
+	type entry struct {
+		age  time.Duration
+		pass int
+	}
+
+	entries := map[string]entry{
+		"0a/" + hash("1") + "-a":            {30 * time.Hour, 1},
+		"0a/" + hash("2") + "-d":            {14 * time.Hour, 2},
+		"ff/" + hash("3") + "-a":            {7*time.Hour + 15*time.Minute, 3},
+		"0a/" + hash("4") + "-d":            {6*time.Hour + 45*time.Minute, 0}, // used six hours ago, at most
+		"0a/" + hash("5") + "-a":            {time.Hour, 0},
+		"0a/notes-a":                        {30 * time.Hour, 0},
+		"0a/" + hash("A") + "-a":            {30 * time.Hour, 0},
+		"0a/" + hash("6") + "-a.tmp":        {30 * time.Hour, 0},
+		"xy/" + hash("7") + "-a":            {30 * time.Hour, 0},
+		"0a/deeper/" + hash("8") + "-a":     {30 * time.Hour, 0},
+		"README":                            {30 * time.Hour, 0},
+		"trim.txt":                          {30 * time.Hour, 0},
+		"0a/" + hash("9") + "-d/executable": {30 * time.Hour, 0},
+		"0a/" + hash("b") + "-d/":           {30 * time.Hour, 0}, // a directory, empty
+	}
+
+	for name, tc := range map[string]struct {
+		env      []string
+		cache    func(dir string) string
+		stamped  bool
+		noReadme bool
+		code     int
+		says     string
+		passes   int
+		reads    int
+	}{
+		"room": {code: 0, says: "every step passed", reads: 1},
+		"just over the default trim threshold": {
+			env: []string{"FAKE_FREE_GIB=61"}, code: 0, says: "every step passed",
+			reads: 1,
+		},
+		"just under the default trim threshold": {
+			env: []string{"FAKE_FREE_GIB=59"}, code: 0, says: "59 GiB free where Go's build cache is, 59 GiB before",
+			passes: 3,
+			reads:  5,
+		},
+		"room after a day's": {
+			env: []string{"FAKE_FREE_GIB=10 70"}, code: 0, says: "removed 1 of its entries unused for 24 hours", passes: 1,
+			reads: 3,
+		},
+		"room after twelve hours'": {
+			env: []string{"FAKE_FREE_GIB=10 10 70"}, code: 0, says: "removed 1 of its entries unused for 12 hours",
+			passes: 2,
+			reads:  4,
+		},
+		"no room after six hours'": {
+			env: []string{"FAKE_FREE_GIB=10 19"}, code: 2, says: "only 19 GiB is free where Go's build cache is", passes: 3,
+			reads: 5,
+		},
+		"the caller's refusal threshold": {
+			env: []string{"FAKE_FREE_GIB=10", "PREMERGE_REFUSE_BELOW_GIB=5"}, code: 0,
+			says: "removed 1 of its entries unused for 6 hours", passes: 3,
+			reads: 5,
+		},
+		"the caller's trim threshold, in base ten": {
+			env: []string{"FAKE_FREE_GIB=5", "PREMERGE_TRIM_BELOW_GIB=08", "PREMERGE_REFUSE_BELOW_GIB=1"}, code: 0,
+			says: "5 GiB free where Go's build cache is", passes: 3,
+			reads: 5,
+		},
+		"no room and no removal asked": {
+			env: []string{"FAKE_FREE_GIB=10", "PREMERGE_TRIM_BELOW_GIB=5"}, code: 2, says: "only 10 GiB is free",
+			reads: 1,
+		},
+		"none free, as a full disk says it to root": {
+			env: []string{"FAKE_FREE_GIB=-1 70"}, code: 0, says: "0 GiB free where Go's build cache is (", passes: 1,
+			reads: 3,
+		},
+		"a removal that could not walk the cache": {
+			env:  []string{"FAKE_FREE_GIB=10", "PREMERGE_REFUSE_BELOW_GIB=1", "FAKE_FIND_FAIL=1"},
+			code: 0, says: "the removal of its entries unused for 6 hours did not finish",
+			reads: 5,
+		},
+		"a removal within the hour": {
+			env: []string{"FAKE_FREE_GIB=10 50"}, stamped: true, code: 0, says: "were removed within the hour",
+			reads: 2,
+		},
+		"no README of Go's": {
+			env: []string{"FAKE_FREE_GIB=10", "PREMERGE_REFUSE_BELOW_GIB=1"}, noReadme: true, code: 0,
+			says:  "holds no README of Go's",
+			reads: 2,
+		},
+		"a trailing slash through a link": {
+			env: []string{"FAKE_FREE_GIB=10 70"},
+			cache: func(dir string) string {
+				link := filepath.Join(t.TempDir(), "link")
+				if err := os.Symlink(dir, link); err != nil {
+					t.Fatal(err)
+				}
+
+				return link + "/"
+			},
+			code: 0, says: "removed 1 of its entries unused for 24 hours", passes: 1,
+			reads: 3,
+		},
+		"free space unread": {env: []string{"FAKE_DF_FAIL=1"}, code: 2, says: "could not read how much is free", reads: 0},
+		"free space unread after the removal": {
+			env: []string{"FAKE_FREE_GIB=10", "FAKE_DF_FAIL_AFTER=1"}, code: 2, says: "after removing its old entries",
+			passes: 1,
+			reads:  3,
+		},
+		"a cache that is off": {
+			cache: func(string) string { return "off" }, code: 2, says: "GOCACHE is off",
+			reads: 0,
+		},
+		"a relative cache": {
+			cache: func(string) string { return "go-build" }, code: 2, says: "not an absolute path",
+			reads: 0,
+		},
+		"a threshold that is no number": {
+			env: []string{"PREMERGE_TRIM_BELOW_GIB=1e3"}, code: 2, says: "at most five digits",
+			reads: 0,
+		},
+	} {
+		root, remote, base := premergeFixture(t)
+		goCache := filepath.Join(t.TempDir(), "go-build")
+
+		for path, e := range entries {
+			if path == "README" && tc.noReadme {
+				continue
+			}
+
+			if strings.HasSuffix(path, "/") {
+				if err := os.MkdirAll(filepath.Join(goCache, path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				hookWrite(t, goCache, path, "x")
+			}
+
+			at := time.Now().Add(-e.age)
+			if err := os.Chtimes(filepath.Join(goCache, path), at, at); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		if tc.stamped {
+			hookWrite(t, goCache, "premerge-trim.stamp", "")
+		}
+
+		as := goCache
+		if tc.cache != nil {
+			as = tc.cache(goCache)
+		}
+
+		log := filepath.Join(t.TempDir(), "df.log")
+
+		code, out, steps := runPremerge(t, root, remote, []string{base},
+			append(tc.env, "GOCACHE="+as, "FAKE_DF_LOG="+log)...)
+		if code != tc.code || !strings.Contains(out, tc.says) {
+			t.Errorf("%s: exit %d, want %d saying %q\n%s", name, code, tc.code, tc.says, out)
+		}
+
+		if ran := len(steps) > 0; ran != (tc.code == 0) {
+			t.Errorf("%s: exit %d ran %q", name, code, steps)
+		}
+
+		// ONCE, BEFORE THE SLOT: the run inside it reads nothing again.
+		if body, err := os.ReadFile(log); strings.Count(string(body), "read") != tc.reads &&
+			(tc.reads != 0 || !errors.Is(err, os.ErrNotExist)) {
+			t.Errorf("%s: df was read %d times (%v), want %d", name, strings.Count(string(body), "read"), err, tc.reads)
+		}
+
+		// STAMPED AFTER A REMOVAL THAT WALKED THE CACHE, and only then.
+		if _, err := os.Stat(filepath.Join(goCache, "premerge-trim.stamp")); (err == nil) != (tc.passes > 0 || tc.stamped) {
+			t.Errorf("%s: the stamp is there: %v, want %v", name, err == nil, tc.passes > 0 || tc.stamped)
+		}
+
+		for path, e := range entries {
+			if path == "README" && tc.noReadme {
+				continue
+			}
+
+			want := e.pass > 0 && e.pass <= tc.passes
+
+			switch _, err := os.Stat(filepath.Join(goCache, path)); {
+			case want && !errors.Is(err, os.ErrNotExist):
+				t.Errorf("%s: %s, unused past pass %d's age, is still there (%v)", name, path, e.pass, err)
+			case !want && err != nil:
+				t.Errorf("%s: %s should be there: %v", name, path, err)
 			}
 		}
 	}

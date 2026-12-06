@@ -30,8 +30,9 @@
 #
 # A CHECKOUT GIT CAN READ, which verify-changed.sh and the reader map's tests ask.
 # A tree rsync'd without .git gets one here, made for this gate and marked as its
-# own (.git/billet-premerge): the base commit fetched alone (--depth=1) from
-# PREMERGE_REMOTE (billet's repository by default), HEAD and the index set to it,
+# own (.git/billet-premerge): the base commit fetched with its whole history and the
+# release tags (scripts/release-ref.sh refuses a shallow clone) from PREMERGE_REMOTE
+# (billet's repository by default), HEAD and the index set to it,
 # the working tree untouched, so what the tree holds beyond the base is the change.
 # A .git this gate made is moved to each run's BASE; any other repository is used
 # as it is and never moved, and must already hold BASE. A .git that is not a
@@ -46,7 +47,8 @@
 #
 # Exit status: 0 when every step passed, 1 when one failed, 2 when nothing could be
 # checked (no BASE, a .git this gate cannot use, a BASE it cannot fetch, a gate slot
-# that could not be taken, or every slot busy past PREMERGE_WAIT).
+# that could not be taken, every slot busy past PREMERGE_WAIT, a repository it did
+# not make that is shallow, or too little room to build in; see ROOM TO BUILD IN).
 set -uo pipefail
 
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
@@ -76,6 +78,129 @@ esac
 if [ "${#base}" -ne 40 ]; then
 	cannot_tell "BASE must be a full commit id, 40 lowercase hex digits: $base"
 fi
+
+# ROOM TO BUILD IN, read before the gate writes anything, slot and marks included, so a
+# disk too full for them is still made room on. billet-testenv's disk filled (484 of
+# 484 GB, 2026-12-06) once its shared Go build cache grew to 361 GB in under five days,
+# faster than Go's own five-day trim, and every session's gate stalled on it. Under
+# PREMERGE_TRIM_BELOW_GIB (60) free where the build cache is, the cache's entries go,
+# oldest first, a day unused, then twelve hours, then six, stopping once there is room
+# again, at the lowest CPU and IO priority. Go refreshes an entry's mtime (an action's
+# -a and an output's -d alike) when it uses one an hour old or more, so seven hours by
+# mtime is six unused; it rebuilds an entry gone before it looks; and a Put of an output
+# it already holds keeps the old one's mtime (copyFile, Go 1.26), which costs the next
+# build that output, never its result. What is left is the moment between a removal's
+# read of an entry's age and its unlink, which Go's own trim has too. That holds for a
+# cache one account writes, as the host's is. Only a directory that holds Go's README
+# is trimmed, and only its entries: a 64-hex name ending -a or -d, a file, in a
+# two-hex-digit directory; a cached executable (a -d directory) is left. One run
+# removes at a time, under a lock beside the cache, and none again within the hour, so
+# four runs never walk it together, or every run once all of it is hot. Under
+# PREMERGE_REFUSE_BELOW_GIB (20) free, after a removal or without one, nothing is
+# checked (exit 2). Free space that cannot be read is could-not-tell, never room.
+free_kib() {
+	local out kib
+	out=$(df -Pk -- "$1") || return 1
+	# AVAILABLE IS THE FIELD BEFORE THE CAPACITY, read from the end of the one line, since
+	# a device's name may hold spaces; a full ext4 says it negative to root.
+	kib=$(printf '%s\n' "$out" | awk 'NR == 2 { for (i = NF; i > 1; i--) if ($i ~ /^[0-9]+%$/) { print $(i - 1); found = 1; break } }
+		END { if (NR != 2 || !found) exit 1 }') || return 1
+	case "$kib" in -[0-9]*) kib=0 ;; esac
+	case "$kib" in '' | *[!0-9]*) return 1 ;; esac
+	printf '%s\n' "$kib"
+}
+gib() {
+	printf '%s' $(($1 / 1048576))
+}
+make_room() {
+	local trim_below=${PREMERGE_TRIM_BELOW_GIB:-60} refuse_below=${PREMERGE_REFUSE_BELOW_GIB:-20} limit go_cache free
+	for limit in "$trim_below" "$refuse_below"; do
+		case "$limit" in '' | *[!0-9]* | ??????*) cannot_tell "PREMERGE_TRIM_BELOW_GIB and PREMERGE_REFUSE_BELOW_GIB are whole GiB, at most five digits: $trim_below, $refuse_below" ;; esac
+	done
+	trim_below=$((10#$trim_below))
+	refuse_below=$((10#$refuse_below))
+	# OUTSIDE THE MODULE, with the toolchain at hand: a go.mod asking a newer one would
+	# have it downloaded first, onto the disk this is making room on.
+	if ! go_cache=${GOCACHE:-$(cd / && GOTOOLCHAIN=local go env GOCACHE)}; then
+		cannot_tell "could not read where Go's build cache is (go env GOCACHE)"
+	fi
+	case "$go_cache" in
+	/*) ;;
+	off) cannot_tell "GOCACHE is off, and Go builds nothing without its cache" ;;
+	*) cannot_tell "Go's build cache is not an absolute path: $go_cache" ;;
+	esac
+	if ! mkdir -p -- "$go_cache"; then
+		cannot_tell "could not make Go's build cache at $go_cache"
+	fi
+	if ! free=$(free_kib "$go_cache"); then
+		cannot_tell "could not read how much is free where Go's build cache is ($go_cache)"
+	fi
+	if [ "$free" -lt $((trim_below * 1048576)) ]; then
+		say "$(gib "$free") GiB free where Go's build cache is ($go_cache), under $trim_below GiB"
+		if [ ! -f "$go_cache/README" ]; then
+			say "$go_cache holds no README of Go's, so nothing in it is taken for the build cache's and removed"
+		elif command -v flock >/dev/null 2>&1; then
+			# ONE REMOVAL AT A TIME, waited for at most half an hour: a run that waited reads
+			# the stamp the other left, and one that waited longer goes on to what is free.
+			# Only the lock's own file failing to open fails the group.
+			{
+				if flock -n 8 || { say "waiting, at most 30 minutes, for another run's removal from $go_cache" &&
+					flock -w 1800 8; }; then
+					remove_old_entries "$go_cache" "$trim_below"
+				else
+					say "another run's removal from $go_cache held its lock (premerge-trim.lock) past 30 minutes, so this run removes nothing"
+				fi
+				:
+			} 8>>"$go_cache/premerge-trim.lock" ||
+				cannot_tell "could not open the lock on removals from Go's build cache ($go_cache/premerge-trim.lock)"
+		else
+			remove_old_entries "$go_cache" "$trim_below"
+		fi
+		local before=$free
+		if ! free=$(free_kib "$go_cache"); then
+			cannot_tell "could not read how much is free where Go's build cache is ($go_cache), after removing its old entries"
+		fi
+		say "$(gib "$free") GiB free where Go's build cache is, $(gib "$before") GiB before"
+	fi
+	if [ "$free" -lt $((refuse_below * 1048576)) ]; then
+		cannot_tell "only $(gib "$free") GiB is free where Go's build cache is ($go_cache), under $refuse_below GiB, after removing what of it may go, so a build here could fill the disk"
+	fi
+}
+remove_old_entries() {
+	local cache=$1 goal=$(($2 * 1048576)) stamp=$1/premerge-trim.stamp recent removed free minutes
+	local trimmer=(nice -n 19) h='[0-9a-f]' h64
+	if recent=$(find "$stamp" -maxdepth 0 -mmin -60 2>/dev/null) && [ -n "$recent" ]; then
+		say "its old entries were removed within the hour, so they are not looked for again"
+		return 0
+	fi
+	command -v ionice >/dev/null 2>&1 && ionice -c 3 true >/dev/null 2>&1 && trimmer=(ionice -c 3 nice -n 19)
+	h64=$h$h$h$h$h$h$h$h
+	h64=$h64$h64$h64$h64$h64$h64$h64$h64
+	local walked=0
+	for minutes in 1500 780 420; do
+		# FROM INSIDE THE CACHE, so its own path is no pattern; an entry is counted once
+		# it is gone.
+		if removed=$(cd -- "$cache" && LC_ALL=C "${trimmer[@]}" find . -mindepth 2 -maxdepth 2 -type f \
+			-path './[0-9a-f][0-9a-f]/*' \( -name "$h64-a" -o -name "$h64-d" \) -mmin "+$minutes" \
+			-delete -print 2>/dev/null | wc -l); then
+			removed=${removed//[[:space:]]/}
+			walked=1
+			say "removed ${removed:-0} of its entries unused for $(((minutes - 60) / 60)) hours"
+		else
+			say "the removal of its entries unused for $(((minutes - 60) / 60)) hours did not finish"
+		fi
+		# FREE SPACE IT CANNOT READ ends the removal: the read after it decides.
+		if ! free=$(free_kib "$cache") || [ "$free" -ge "$goal" ]; then
+			break
+		fi
+	done
+	# STAMPED ONLY AFTER A WALK THAT FINISHED, so one that could not is tried again.
+	if [ "$walked" -eq 1 ] && ! : >"$stamp"; then
+		say "could not stamp $stamp, so the next run removes again"
+	fi
+}
+# ONCE, BEFORE THE SLOT: the run in it is this script again, marked as in it.
+[ -n "${PREMERGE_LOCKED-}" ] || make_room
 
 # ONE GATE SLOT FOR THE WHOLE RUN, under nice: the first of PREMERGE_SLOTS that is free,
 # each asked without waiting, all asked again every 30 s while every one is busy. The
@@ -172,10 +297,28 @@ fi
 
 if [ "$owned" -eq 1 ]; then
 	remote=${PREMERGE_REMOTE:-https://github.com/billet-dev/billet.git}
-	if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
-		say "fetching $base from $remote"
-		if ! git fetch -q --depth=1 --no-tags "$remote" "$base"; then
-			cannot_tell "could not fetch $base from $remote"
+	# THE BASE'S WHOLE HISTORY AND THE RELEASE TAGS, as CI's checkout has them
+	# (fetch-depth: 0): scripts/release-ref.sh reads the first-parent chain back to the
+	# release a tree belongs to, and refuses a shallow clone, so a test that asks it
+	# (actions' sibling refs) failed every run that selected it on a --depth=1 base. The
+	# first fetch into a tree takes the whole history once; a later one, what is new.
+	# A repository a shallow fetch left is made whole.
+	if ! shallow=$(git rev-parse --is-shallow-repository); then
+		cannot_tell "git could not say whether this gate's repository is shallow"
+	fi
+	if [ "$shallow" != false ] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+		unshallow=()
+		[ "$shallow" = false ] || unshallow=(--unshallow)
+		say "fetching $base, its history and the release tags from $remote"
+		# THE RELEASE TAGS ALONE, FORCED AND PRUNED, as a fresh checkout has them: v0 is
+		# moved by every release (cut-release.yml), and a fetch that may not move a tag
+		# it holds fails every run after one. Within a bound, as ls-remote's below.
+		if ! GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=60 git fetch -q --prune --no-tags \
+			${unshallow[@]+"${unshallow[@]}"} "$remote" "$base" '+refs/tags/v*:refs/tags/v*'; then
+			cannot_tell "could not fetch $base, its history and the release tags from $remote"
+		fi
+		if ! shallow=$(git rev-parse --is-shallow-repository) || [ "$shallow" != false ]; then
+			cannot_tell "this gate's repository is still shallow after its fetch from $remote, so what CI's whole history answers cannot be told"
 		fi
 	fi
 	# HEAD AND THE INDEX TO BASE, the working tree as it is: what it holds beyond
@@ -188,6 +331,10 @@ if [ "$owned" -eq 1 ]; then
 	fi
 elif ! git cat-file -e "$base^{commit}" 2>/dev/null; then
 	cannot_tell "$base is not in this checkout's repository, which this gate does not change; fetch it"
+elif ! shallow=$(git rev-parse --is-shallow-repository) || [ "$shallow" != false ]; then
+	# A SHALLOW REPOSITORY OF SOMEONE ELSE'S cannot answer what CI's whole history does
+	# (scripts/release-ref.sh refuses one), and is not this gate's to deepen.
+	cannot_tell "this checkout's repository is shallow, or that could not be read, and this gate does not change it; fetch its whole history with tags (git fetch --unshallow --tags), or rsync the tree without .git"
 fi
 
 # THE MERGE, NOT THE BRANCH, is what main will hold: a base behind main's tip checks a
