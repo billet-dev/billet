@@ -87,8 +87,8 @@ var foundDamages = []foundDamage{
 	{name: "the IP layer's refusal emptied", in: routedTable, drop: `{"rule":{"chain":"port_l3"`, ended: true},
 	{name: "the routed table carrying flags", in: routedTable, extra: `{"table":{"flags":"inet"}}`, ended: true},
 	// A BASE CHAIN REWRITTEN IN PLACE, ITS COUNT KEPT: proved by its shape, so it closes a guest waiting
-	// unserved; what decides a job's end counts rules, and a rule rewritten in place is not noticed there
-	// (ADR-028).
+	// unserved; what decides a job's end counts the bridge's rules, and a rule rewritten in place is not
+	// noticed there (ADR-028), while its refusal at the IP layer is judged by the drop it holds (#1489).
 	{name: "its dispatch rewritten to accept", in: bridgeTable, drop: `{"rule":{"chain":"prerouting"`,
 		extra: `{"rule":{"chain":"prerouting","expr":[{"accept":null}]}}`},
 	{name: "the forward chain rewritten to accept", in: bridgeTable, drop: `{"rule":{"chain":"forward"`,

@@ -402,6 +402,18 @@ func TestABridgePortNoLongerRefusedAtTheIPLayerIsProvedOpen(t *testing.T) {
 		{"port_l3 off its hook", unhooked, true},
 		// THE DROP STANDING BESIDE SOMETHING ELSE is no drop's absence.
 		{"a rule beside the drop", besideTheDrop, false},
+		// THE SET NAMED, AND ACCEPTED: no drop.
+		{"the set accepted", routedOnly(func(entries []map[string]any) []map[string]any {
+			out := slices.DeleteFunc(entries, func(e map[string]any) bool { return ruleChain(e) == "port_l3" })
+
+			var accept map[string]any
+			if err := json.Unmarshal([]byte(`{"rule":{"chain":"port_l3","expr":[{"match":{"op":"==","left":`+
+				`{"meta":{"key":"iifname"}},"right":"@bridge_ports"}},{"accept":null}]}}`), &accept); err != nil {
+				t.Fatal(err)
+			}
+
+			return append(out, accept)
+		}), true},
 	} {
 		held := fixtureRules(t, c.edit)
 

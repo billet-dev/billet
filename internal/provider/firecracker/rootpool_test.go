@@ -353,10 +353,12 @@ func TestAListStillWaitingIsTakenUpByTheNextCall(t *testing.T) {
 		got <- n
 	}()
 
-	time.Sleep(100 * time.Millisecond)
-
-	if n := begun.Load(); n != 1 {
-		t.Fatalf("%d Lists were begun, want the one taken up", n)
+	// A SECOND LIST, BEGUN BESIDE THE FIRST, is seen within the bound: the second call reaches its List as soon
+	// as its pool read answers, at once.
+	for deadline := time.Now().Add(500 * time.Millisecond); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		if n := begun.Load(); n > 1 {
+			t.Fatalf("%d Lists were begun, want the one taken up", n)
+		}
 	}
 
 	close(release)

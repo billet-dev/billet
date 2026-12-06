@@ -3020,7 +3020,14 @@ func (h *Host) attach(ctx context.Context, a Attachment, p *Policy, reserved uin
 // listing that cannot be read leaves it, which cuts the guest off more than its rules do, never less.
 func (h *Host) reopenName(ctx context.Context, key, iface string) {
 	closed, err := h.listSet(ctx, bridgeTable, "closed_ports")
-	if err != nil || !slices.Contains(closed, iface) {
+	if err != nil {
+		h.log.Warn("could not tell whether a guest's port is still cut off from its bridge's other ports", "guest", key,
+			"error", err)
+
+		return
+	}
+
+	if !slices.Contains(closed, iface) {
 		return
 	}
 
