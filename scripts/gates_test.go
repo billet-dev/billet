@@ -87,14 +87,17 @@ func gateEnv(t *testing.T, bin string, extra ...string) []string {
 
 	for _, kv := range scriptEnv() {
 		name, value, _ := strings.Cut(kv, "=")
-		if strings.HasPrefix(name, "BASH_FUNC_") || setIn(env, name) {
+		// A RUN INSIDE A GATE (premerge.sh runs these tests) hands nothing of its own
+		// down: its slot, base and repository are its, never a fixture's.
+		if strings.HasPrefix(name, "BASH_FUNC_") || strings.HasPrefix(name, "PREMERGE_") ||
+			strings.HasPrefix(name, "GIT_") || setIn(env, name) {
 			continue
 		}
 
 		switch name {
 		case "NICE", "TEST_PARALLEL", "GOEXPERIMENT", "GOOS", "GOARCH", "CI", "CHECK_LOCK", "COVERPROFILE",
 			"BILLET_NICED", "BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS", "CDPATH",
-			"GLOBIGNORE", "PWD", "OLDPWD":
+			"GLOBIGNORE", "PWD", "OLDPWD", "VERIFY_BASE":
 			continue
 		case "PATH":
 			if bin != "" {
@@ -536,22 +539,34 @@ func TestTheLintGateLintsForTheHostAndTheOtherPlatform(t *testing.T) {
 		}
 	}
 
-	// A FAILED FIRST PASS STILL RUNS THE OTHERS, and fails the gate.
-	root := gateFixture(t, []string{"lint.sh"}, true, lint)
+	// A FAILED PASS, THE FIRST OR A LATER ONE, LEAVES THE OTHERS TO RUN, and fails the gate.
+	passes := 1
+	for _, p := range []string{"darwin/arm64", "linux/amd64"} {
+		if p != runtime.GOOS+"/"+runtime.GOARCH {
+			passes++
+		}
+	}
 
-	out, err := gateCommand(t, root, "scripts/gates/lint.sh", "CI=true", "FAIL_GOOS=host").CombinedOutput()
+	lastOS, _, _ := strings.Cut(map[bool]string{true: "linux/amd64", false: "darwin/arm64"}[runtime.GOOS == "darwin"], "/")
 
-	exit, ok := errors.AsType[*exec.ExitError](err)
-	if !ok || exit.ExitCode() != 1 || strings.Count(string(out), "niced=") < 2 {
-		t.Errorf("gates/lint.sh with its first pass failing = %v, %q; want exit 1 after every pass", err, out)
+	for _, failing := range []string{"host", lastOS} {
+		root := gateFixture(t, []string{"lint.sh"}, true, lint)
+
+		out, err := gateCommand(t, root, "scripts/gates/lint.sh", "CI=true", "FAIL_GOOS="+failing).CombinedOutput()
+
+		exit, ok := errors.AsType[*exec.ExitError](err)
+		if !ok || exit.ExitCode() != 1 || strings.Count(string(out), "niced=") != passes {
+			t.Errorf("gates/lint.sh with its %s pass failing = %v, %q; want exit 1 after all %d passes", failing, err,
+				out, passes)
+		}
 	}
 
 	globbed := filepath.Join(t.TempDir(), "billet[2]")
 	gateFixtureAt(t, globbed, []string{"lint.sh"}, true, lint)
 
-	out, err = gateCommand(t, globbed, "scripts/gates/lint.sh", "CI=true").CombinedOutput()
+	out, err := gateCommand(t, globbed, "scripts/gates/lint.sh", "CI=true").CombinedOutput()
 
-	exit, ok = errors.AsType[*exec.ExitError](err)
+	exit, ok := errors.AsType[*exec.ExitError](err)
 	if !ok || exit.ExitCode() != 1 || !strings.Contains(string(out), "glob syntax") || strings.Contains(string(out), "niced=") {
 		t.Errorf("gates/lint.sh under %s = %v, %q; want exit 1 naming the glob, and no lint run", globbed, err, out)
 	}

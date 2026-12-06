@@ -49,6 +49,10 @@ set -uo pipefail
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
 . "$here/env.sh"
 
+# THIS CHECKOUT'S GIT AND NO OTHER: an inherited repository, index or work tree would
+# point every git call below, and every test, somewhere else.
+unset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY
+
 say() {
 	printf 'premerge: %s\n' "$*"
 }
@@ -89,6 +93,10 @@ if [ -z "${PREMERGE_LOCKED-}" ]; then
 		cannot_tell "could not make a directory for the slot's mark"
 	fi
 	trap 'rm -rf "$marks"' EXIT
+	# A BOUNDED WAIT: a slot held by something hung never holds a session's ssh forever.
+	wait_for=${PREMERGE_WAIT:-3600}
+	case "$wait_for" in '' | *[!0-9]*) cannot_tell "PREMERGE_WAIT is a number of seconds: $wait_for" ;; esac
+	waited=0
 	said=0
 	while :; do
 		for slot in "${slots[@]}"; do
@@ -102,16 +110,23 @@ if [ -z "${PREMERGE_LOCKED-}" ]; then
 				cannot_tell "could not take the gate slot $slot (flock answered $status)"
 			fi
 		done
+		if [ "$waited" -ge "$wait_for" ]; then
+			cannot_tell "every gate slot (${slots[*]}) was busy for ${waited} s (PREMERGE_WAIT); nothing was checked"
+		fi
 		if [ "$said" -eq 0 ]; then
-			say "every gate slot (${slots[*]}) is busy; asking again every 30 s"
+			say "every gate slot (${slots[*]}) is busy; asking again every 30 s, for at most ${wait_for} s"
 			said=1
 		fi
 		sleep 30
+		waited=$((waited + 30))
 	done
 fi
 if [ -n "${PREMERGE_MARK-}" ] && ! : >"$PREMERGE_MARK"; then
 	cannot_tell "could not mark this run started"
 fi
+# READ ONCE, AND NO STEP INHERITS THEM: a step that runs this gate's own tests would
+# otherwise find itself already in a slot, and take none.
+unset PREMERGE_LOCKED PREMERGE_MARK
 
 # THE CHECKOUT, read before anything runs.
 marker=.git/billet-premerge
@@ -124,7 +139,9 @@ elif [ -d .git ]; then
 	fi
 	[ -f "$marker" ] && owned=1
 else
-	if ! git init -q || ! : >"$marker"; then
+	# THE MARK FIRST, then the repository: a run ended between the two leaves a .git
+	# the next run still knows as its own.
+	if ! mkdir .git || ! : >"$marker" || ! git init -q; then
 		cannot_tell "could not make a repository in $gates_root"
 	fi
 	owned=1
@@ -145,6 +162,12 @@ if [ "$owned" -eq 1 ]; then
 		! git update-ref refs/heads/premerge "$base" ||
 		! git read-tree "$base"; then
 		cannot_tell "could not set this gate's repository to $base"
+	fi
+	# THE MERGE, NOT THE BRANCH, is what main will hold: a base behind main's tip checks a
+	# branch that may not survive the merge (two changes each under a limit, over it
+	# together, as #1563's was). Said, never refused: main's tip cannot always be read.
+	if tip=$(git ls-remote "$remote" refs/heads/main 2>/dev/null) && [ -n "$tip" ] && [ "${tip%%[[:space:]]*}" != "$base" ]; then
+		say "$base is not main's tip (${tip%%[[:space:]]*}); merge origin/main into the branch and run this against the new base, so it checks what the merge will hold"
 	fi
 elif ! git cat-file -e "$base^{commit}" 2>/dev/null; then
 	cannot_tell "$base is not in this checkout's repository, which this gate does not change; fetch it"
@@ -172,7 +195,7 @@ step() {
 # THE PINNED TOOLS, or a verdict that is some other version's.
 pinned=1
 if ! version=$(golangci-lint version 2>&1) ||
-	case "$version" in *"version ${GOLANGCI_VERSION#v} "*) false ;; *) true ;; esac then
+	case "$version" in *"version ${GOLANGCI_VERSION#v} "* | *"version $GOLANGCI_VERSION "*) false ;; *) true ;; esac then
 	say "golangci-lint is not the pinned $GOLANGCI_VERSION ($version); scripts/gates/tools.sh installs it"
 	failed+=("golangci-lint at its pin")
 	pinned=0

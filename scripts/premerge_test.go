@@ -34,23 +34,24 @@ if command -v flock >/dev/null 2>&1; then
 else
 	lockf -k -t 0 "$PROBE_LOCK" true; [ $? -eq 75 ] && held=yes
 fi
+b=$(git merge-base "$VERIFY_BASE" HEAD) || { echo "verify: no merge base with HEAD" >> "$STEPS"; exit 2; }
 {
-	printf 'verify base=%s held=%s changed=' "$VERIFY_BASE" "$held"
-	{ git diff --name-only --no-renames "$VERIFY_BASE"; git ls-files --others --exclude-standard; } | LC_ALL=C sort | tr '\n' ' '
+	printf 'verify base=%s held=%s inherited=%s%s changed=' "$VERIFY_BASE" "$held" "${PREMERGE_LOCKED-}" "${PREMERGE_MARK-}"
+	{ git diff --name-only --no-renames "$b"; git ls-files --others --exclude-standard; } | LC_ALL=C sort | tr '\n' ' '
 	echo
 } >> "$STEPS"
 [ "${FAIL-}" != verify ]
 `
 
 // premergeTools are the stand-ins on PATH: go records its arguments; golangci-lint
-// and sqlc answer their version as the pins say unless FAKE_PIN is set, and sqlc
-// records a diff.
+// answers its version as the pin says (FAKE_GOLANGCI_PIN in its place), and sqlc
+// as its pin says (FAKE_SQLC_PIN in its place) and records a diff.
 func premergeTools() map[string]string {
 	return map[string]string{
 		"bin/go": premergeStand("go"),
-		"bin/golangci-lint": "#!/bin/sh\n[ \"$1\" = version ] && { echo \"golangci-lint has version ${FAKE_PIN:-${GOLANGCI_VERSION#v}} " +
-			"built with go\"; exit 0; }\n" + premergeStand("golangci-lint"),
-		"bin/sqlc": "#!/bin/sh\n[ \"$1\" = version ] && { echo \"${FAKE_PIN:-$SQLC_VERSION}\"; exit 0; }\n" +
+		"bin/golangci-lint": "#!/bin/sh\n[ \"$1\" = version ] && { echo \"golangci-lint has version " +
+			"${FAKE_GOLANGCI_PIN:-${GOLANGCI_VERSION#v}} built with go\"; exit 0; }\n" + premergeStand("golangci-lint"),
+		"bin/sqlc": "#!/bin/sh\n[ \"$1\" = version ] && { echo \"${FAKE_SQLC_PIN:-$SQLC_VERSION}\"; exit 0; }\n" +
 			premergeStand("sqlc"),
 	}
 }
@@ -152,7 +153,7 @@ func premergeSteps(base, changed string, docs bool) []string {
 		"no-mutants", "fmt-check", "build", "cross",
 		"go" + argv("vet", "./..."), "go" + argv("vet", "./..."),
 		"go" + argv("mod", "tidy", "-diff"),
-		"verify base=" + base + " held=yes changed=" + changed,
+		"verify base=" + base + " held=yes inherited= changed=" + changed,
 		"lint", "sqlc" + argv("diff"), "lint-custom",
 		"go" + argv("test", "-count=1", "-run", "^(TestEverySkillSentenceIsKeptOrDroppedWithAReason|TestEverySkillFollowsTheRepositoryRules|"+
 			"TestTheSkillRulesRefuseWhatTheyDescribe|TestTheRepositorysReadersAreSelected|"+
@@ -223,6 +224,12 @@ func TestThePreMergeGateChecksATreeWithoutGitAgainstItsBase(t *testing.T) {
 	if want := premergeSteps(next, "docs/index.rst gone.txt new.txt", true); !slices.Equal(steps, want) {
 		t.Errorf("premerge.sh against the next base ran\n%q\nwant\n%q\n%s", steps, want, out)
 	}
+
+	// ITS OWN BRANCH AT THE BASE, as the run left it.
+	if head, ref := strings.TrimSpace(gitOut(t, root, "rev-parse", "HEAD")),
+		strings.TrimSpace(gitOut(t, root, "symbolic-ref", "HEAD")); head != next || ref != "refs/heads/premerge" {
+		t.Errorf("the gate's repository is at %s on %s, want %s on refs/heads/premerge", head, ref, next)
+	}
 }
 
 // A BUSY GATE SLOT IS PASSED OVER, never waited for while another is free, and the run
@@ -292,13 +299,23 @@ func TestThePreMergeGateRunsEveryStepAndFailsOnAnyOne(t *testing.T) {
 		t.Errorf("after a failed build premerge.sh ran\n%q\nwant\n%q", steps, want)
 	}
 
-	code, out, steps = runPremerge(t, root, remote, []string{base}, "FAKE_PIN=0.0.1")
-	if code != 1 || !strings.Contains(out, "is not the pinned") {
-		t.Errorf("a tool off its pin gave exit %d\n%s", code, out)
+	// EACH TOOL OFF ITS PIN ALONE fails the run, and no verdict is asked of either.
+	for _, off := range []string{"FAKE_GOLANGCI_PIN=0.0.1", "FAKE_SQLC_PIN=v0.0.1"} {
+		code, out, steps = runPremerge(t, root, remote, []string{base}, off)
+		if code != 1 || !strings.Contains(out, "is not the pinned") {
+			t.Errorf("%s gave exit %d\n%s", off, code, out)
+		}
+
+		if slices.Contains(steps, "lint") || slices.Contains(steps, "sqlc"+argv("diff")) {
+			t.Errorf("%s: a tool off its pin was still asked for its verdict: %q", off, steps)
+		}
 	}
 
-	if slices.Contains(steps, "lint") || slices.Contains(steps, "sqlc"+argv("diff")) {
-		t.Errorf("a tool off its pin was still asked for its verdict: %q", steps)
+	// A go install BUILD SAYS ITS VERSION WITH THE v, and is the pin all the same.
+	code, out, steps = runPremerge(t, root, remote, []string{base},
+		"FAKE_GOLANGCI_PIN="+toolVersions(t)["GOLANGCI_VERSION"])
+	if code != 0 || !slices.Contains(steps, "lint") {
+		t.Errorf("golangci-lint at its pin, said with the v, gave exit %d and ran %q\n%s", code, steps, out)
 	}
 }
 
