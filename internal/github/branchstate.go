@@ -47,8 +47,9 @@ func (w WorkspaceTokens) BranchState(ctx context.Context, repository string, rep
 		return BranchState{}, fmt.Errorf("%w: a branch is read of a repository by its id", errNoAnswer)
 	}
 
-	// THE REPOSITORY BY ITS ID FIRST, which must still be the one named: a 404 below is then
-	// the branch's, never a repository the App no longer reaches.
+	// THE REPOSITORY BY ITS ID FIRST, which must still be the one named, and then a token GitHub
+	// says reaches it: a 404 below is then the branch's, never a repository the App no longer
+	// reaches (a branch that is not there read 404 with that token, measured on 2026-12-06).
 	repo, err := w.readRepository(ctx, fmt.Sprintf("%s/repositories/%d", w.base, repositoryID), repository)
 	if err != nil {
 		return BranchState{}, err
@@ -59,9 +60,10 @@ func (w WorkspaceTokens) BranchState(ctx context.Context, repository string, rep
 		return BranchState{}, err
 	}
 
-	// REVOKED WHATEVER THE READ ANSWERED, under a context of its own.
+	// REVOKED WHATEVER THE READ ANSWERED, under a context of its own, within revokeBound: the
+	// schedule controller's pass waits for it.
 	defer func() {
-		revoke, cancel := context.WithTimeout(context.WithoutCancel(ctx), w.request)
+		revoke, cancel := context.WithTimeout(context.WithoutCancel(ctx), revokeBound)
 		defer cancel()
 
 		_ = w.Revoke(revoke, tok) //nolint:errcheck // an hour's token it could not revoke expires; logged by none.
@@ -86,9 +88,14 @@ func BranchStateWith(ctx context.Context, client *http.Client, base string, tok 
 ) (BranchState, error) {
 	repository, repositoryID := tok.Repository, tok.RepositoryID
 
-	owner, _, ok := strings.Cut(repository, "/")
-	if !ok || owner == "" || repositoryID <= 0 || branch == "" || strings.ContainsAny(branch, "\x00\n") {
-		return BranchState{}, fmt.Errorf("%w: a branch is read of a repository by its id", errNoAnswer)
+	owner, name, ok := strings.Cut(repository, "/")
+	if !ok || owner == "" || name == "" || strings.Contains(name, "/") || repositoryID <= 0 || branch == "" ||
+		strings.ContainsAny(branch, "\x00\n") {
+		return BranchState{}, fmt.Errorf("%w: a branch is read of a repository, owner/name, by its id", errNoAnswer)
+	}
+
+	if base == "" {
+		base = apiBase
 	}
 
 	get := func(endpoint, operation string) (int, []byte, error) {
@@ -121,7 +128,7 @@ func BranchStateWith(ctx context.Context, client *http.Client, base string, tok 
 	case http.StatusNotFound:
 		return out, nil
 	default:
-		return BranchState{}, notAnswered("read the branch", status, body)
+		return BranchState{}, unshownRead("read the branch", status, body)
 	}
 
 	query := url.Values{"head": {owner + ":" + branch}, "state": {"all"}, "sort": {"created"},
@@ -134,7 +141,7 @@ func BranchStateWith(ctx context.Context, client *http.Client, base string, tok 
 	}
 
 	if status != http.StatusOK {
-		return BranchState{}, notAnswered("read the branch's pull requests", status, body)
+		return BranchState{}, unshownRead("read the branch's pull requests", status, body)
 	}
 
 	var pulls []struct {
@@ -203,4 +210,11 @@ func getWith(ctx context.Context, client *http.Client, tok RepositoryToken, endp
 	}
 
 	return status, body, nil
+}
+
+// unshownRead is GitHub's refusal of a read with a minted token, by its status alone: an answer
+// that came with a credential could quote one.
+func unshownRead(operation string, status int, body []byte) error {
+	return fmt.Errorf("github: %s: %w", operation,
+		unshownAPIError(status, nil, body, "GitHub's answer to a read with a minted token is not shown"))
 }

@@ -238,3 +238,33 @@ func TestABranchsAnswerNamesItsCommit(t *testing.T) {
 		t.Errorf("a branch at a SHA-256 commit reads %+v (%v)", got, err)
 	}
 }
+
+// A READ THAT FAILED STILL REVOKES ITS TOKEN, and an answer that carries the token is not read:
+// GitHub's 502 for the branch, and a branch answer echoing the minted token, are each an error,
+// the token ended either way.
+func TestABranchReadThatFailedStillRevokesItsToken(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		status int
+		raw    string
+	}{
+		"GitHub's 502":             {status: http.StatusBadGateway, raw: `{"message":"Server Error"}`},
+		"an answer with the token": {status: http.StatusOK, raw: `{"name":"billet/fix","commit":{"sha":"` + mintedTok + `"}}`},
+	} {
+		w, _, f := branchFakeFull(t, tc.status, tc.raw, nil)
+
+		if got, err := w.BranchState(t.Context(), "acme/widgets", fakeRepoID, "billet/fix"); err == nil ||
+			strings.Contains(err.Error(), mintedTok) || got != (BranchState{}) {
+			t.Errorf("%s: BranchState = %+v, %v; want an error that quotes nothing", name, got, err)
+		}
+
+		f.mu.Lock()
+		revoked := slicesClone(f.revokedBearers)
+		f.mu.Unlock()
+
+		if len(revoked) != 1 || revoked[0] != mintedTok {
+			t.Errorf("%s: the read's token was revoked %q, want once", name, revoked)
+		}
+	}
+}

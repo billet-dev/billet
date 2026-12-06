@@ -19,9 +19,9 @@ import (
 // ADR-056).
 //
 // billet opens a finished run's pull request through the workspaces App with a token it mints
-// for that one repository that may only write pull requests, and reads GitHub's 422s by their
-// words: one already open for the head, and a head with nothing its base lacks. Each is
-// GitHub's to answer, so each is asked of GitHub through the production path,
+// for that one repository that may only write pull requests and read its contents, and reads
+// GitHub's 422s by their words: one already open for the head, and a head with nothing its base
+// lacks. Each is GitHub's to answer, so each is asked of GitHub through the production path,
 // WorkspaceTokens.OpenPullRequest (the owner's proof by ids, the repository's read, the base's,
 // the mint, the open and the revoke), and BranchState read back as the controller reads it. It
 // needs what TestLiveWorkspacesApp needs, and `gh` signed in as the organisation's owner, which
@@ -139,10 +139,22 @@ func TestLiveScheduledRunPullRequest(t *testing.T) {
 	}
 
 	commit := strings.TrimSpace(string(out))
-	ask := github.PullRequestAsk{Repository: repo, RepositoryID: ref.ID, Head: ahead,
+
+	// A BRANCH THAT IS NOT THERE, read with a freshly minted token: GitHub's 404, read as not
+	// pushed, never an error.
+	state0, err := w.BranchState(ctx, repo, ref.ID, ahead+"-no-such-branch")
+	report.NoSuchBranch = outcome(err)
+
+	if err != nil || state0.Pushed || state0.DefaultBranch == "" {
+		t.Errorf("BranchState of a branch that is not there = %+v (%v), want not pushed, its default named", state0,
+			err)
+	}
+	ask := github.PullRequestAsk{Repository: repo, RepositoryID: ref.ID, Head: ahead, Base: ahead + "-no-such-base",
 		Title: "billet live: " + ahead, Body: "billet's live test of a scheduled run's open (#1321); closed at its end."}
 
-	// THE OPEN, through the production path: the minted token may only write pull requests.
+	// THE OPEN, through the production path, into a base that is no branch: the minted token,
+	// which may only write pull requests and read the contents, reads the base 404, and the open
+	// is made into the default branch.
 	got, err := w.OpenPullRequest(ctx, req, ask)
 	report.Open = outcome(err)
 
@@ -154,7 +166,7 @@ func TestLiveScheduledRunPullRequest(t *testing.T) {
 	report.Number, report.URL, report.Base = got.Number, got.URL, got.Base
 
 	if want := regexp.MustCompile(`^https://github\.com/` + regexp.QuoteMeta(repo) + `/pull/[1-9][0-9]*$`); !want.MatchString(got.URL) ||
-		got.Base == "" {
+		got.Base != state0.DefaultBranch {
 		t.Errorf("the open answered %+v", got)
 	}
 
@@ -226,6 +238,7 @@ type scheduledPRReport struct {
 	BranchState   string    `json:"branch_state"`
 	OpenAgain     string    `json:"open_again"`
 	NoCommits     string    `json:"no_commits"`
+	NoSuchBranch  string    `json:"no_such_branch"`
 	IntoOtherBase string    `json:"into_other_base"`
 	HeadIsBase    string    `json:"head_is_base"`
 }

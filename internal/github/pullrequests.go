@@ -130,7 +130,7 @@ func (w WorkspaceTokens) isBranch(ctx context.Context, tok RepositoryToken, bran
 	case http.StatusNotFound:
 		return false, nil
 	default:
-		return false, notAnswered("read the base branch", status, body)
+		return false, unshownRead("read the base branch", status, body)
 	}
 }
 
