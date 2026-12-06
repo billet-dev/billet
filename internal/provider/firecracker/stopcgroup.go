@@ -619,7 +619,9 @@ func (p *Provider) stopVMMByCgroup(ctx context.Context, j jail, observe bool, st
 		return errors.Join(markErr, err)
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, exitWait)
+	killed := time.Now()
+
+	ctx, cancel := context.WithTimeout(ctx, p.killWait)
 	defer cancel()
 
 	ticker := time.NewTicker(cgroupReleasePoll)
@@ -636,6 +638,13 @@ func (p *Provider) stopVMMByCgroup(ctx context.Context, j jail, observe bool, st
 		// something other than this teardown, which says nothing of what it held.
 		switch state {
 		case cgroupEmpty:
+			// HOW LONG ITS EXIT TOOK, the write-back of its root device's dirty pages among it
+			// (#1554), said where it held the teardown.
+			if waited := time.Since(killed); waited >= time.Second {
+				p.log.Info("a killed microVM took a while to leave its cgroup", "runner", j.id,
+					"waited", waited.Round(time.Millisecond))
+			}
+
 			return markErr
 		case cgroupAbsent:
 			return errors.Join(markErr, fmt.Errorf("firecracker: the cgroup of the microVM %s was killed and is "+
@@ -645,7 +654,7 @@ func (p *Provider) stopVMMByCgroup(ctx context.Context, j jail, observe bool, st
 		select {
 		case <-ctx.Done():
 			return errors.Join(markErr, fmt.Errorf("firecracker: the cgroup of the microVM %s was killed and "+
-				"still holds a process: %w", j.id, ctx.Err()))
+				"still holds a process after %s: %w", j.id, p.killWait, ctx.Err()))
 		case <-ticker.C:
 		}
 	}
