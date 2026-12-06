@@ -301,8 +301,20 @@ func completeOnRoot(
 		return nil, err
 	}
 
+	// MARKED KEPT BEFORE IT IS ATTACHED (#1577), so a pull killed while the loop device
+	// and the microVM outlive it leaves what they hold to a person, never to the next
+	// pull's sweep, which would unlink a file a guest may still be writing and free
+	// nothing; the mark goes only once the device is detached.
+	unmark, err := keepPullDir(filepath.Dir(raw))
+	if err != nil {
+		return nil, fmt.Errorf("billet images pull: cannot mark %s kept before attaching %s: %w",
+			filepath.Dir(raw), raw, err)
+	}
+
 	device, detach, err := attachLoop(ctx, raw)
 	if err != nil {
+		unmark()
+
 		return nil, err
 	}
 
@@ -319,8 +331,14 @@ func completeOnRoot(
 	detachCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 	defer cancel()
 
-	if err := errors.Join(runErr, detach(detachCtx)); err != nil {
-		return nil, err
+	if err := detach(detachCtx); err != nil {
+		return nil, errors.Join(runErr, err)
+	}
+
+	unmark()
+
+	if runErr != nil {
+		return nil, runErr
 	}
 
 	return installed, nil
@@ -520,7 +538,7 @@ fi
 	echo "prepared=$prepared"
 	echo "unmounted=$unmounted"
 	echo "fsck=$fsck"
-	sudo cat "$report" 2>/dev/null | grep -E '^(installed|failed)=' | head -n ` +
+	sudo cat "$report" 2>/dev/null | grep -E '^(installed|failed|why)=' | head -n ` +
 		fmt.Sprint(maxReportLines) + `
 } | curl -sf --max-time 30 --data-binary @- http://` + addr + `/report
 `

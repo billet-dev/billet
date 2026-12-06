@@ -558,6 +558,15 @@ func TestADownloadThatFailedInItsTransferSaysSo(t *testing.T) {
 			w.WriteHeader(http.StatusBadGateway)
 		case "forbidden":
 			w.WriteHeader(http.StatusForbidden)
+		case "stalled":
+			// HALF THE BODY, THEN NOTHING, the connection open.
+			w.Header().Set("Content-Length", "1000")
+			w.WriteHeader(http.StatusOK)
+			if _, err := w.Write(payload); err != nil {
+				t.Errorf("write: %v", err)
+			}
+			http.NewResponseController(w).Flush()
+			<-r.Context().Done()
 		case "reset":
 			// HALF THE BODY, THEN THE CONNECTION ENDS before the length it promised.
 			w.Header().Set("Content-Length", "1000")
@@ -579,7 +588,7 @@ func TestADownloadThatFailedInItsTransferSaysSo(t *testing.T) {
 		}
 	}))
 	t.Cleanup(srv.Close)
-	c := &Client{HTTP: srv.Client(), Source: Source{BaseURL: srv.URL}}
+	c := &Client{HTTP: srv.Client(), Source: Source{BaseURL: srv.URL}, Stall: 200 * time.Millisecond}
 
 	for name, tc := range map[string]struct {
 		asset    Asset
@@ -587,6 +596,7 @@ func TestADownloadThatFailedInItsTransferSaysSo(t *testing.T) {
 	}{
 		"a server's failure":     {Asset{Name: "failing", SHA256: digestOf(payload), Size: int64(len(payload))}, true},
 		"a reset connection":     {Asset{Name: "reset", SHA256: digestOf(payload), Size: 1000}, true},
+		"a stalled body":         {Asset{Name: "stalled", SHA256: digestOf(payload), Size: 1000}, true},
 		"a refusal":              {Asset{Name: "forbidden", SHA256: digestOf(payload), Size: int64(len(payload))}, false},
 		"bytes that do not hash": {Asset{Name: "whole", SHA256: digestOf([]byte("other")), Size: int64(len(payload))}, false},
 	} {
@@ -602,4 +612,17 @@ func TestADownloadThatFailedInItsTransferSaysSo(t *testing.T) {
 			}
 		})
 	}
+
+	// A PULL THAT ENDED mid-body is not a transfer to ask again.
+	t.Run("a pull that ended", func(t *testing.T) {
+		t.Parallel()
+
+		ctx, cancel := context.WithCancel(t.Context())
+		time.AfterFunc(50*time.Millisecond, cancel)
+		slow := &Client{HTTP: srv.Client(), Source: Source{BaseURL: srv.URL}, Stall: time.Minute}
+		_, err := slow.Download(ctx, Asset{Name: "stalled", SHA256: digestOf(payload), Size: 1000}, t.TempDir())
+		if err == nil || errors.Is(err, ErrTransfer) {
+			t.Fatalf("got %v, want the cancellation, not a transfer's failure", err)
+		}
+	})
 }

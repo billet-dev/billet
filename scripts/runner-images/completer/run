@@ -225,9 +225,8 @@ rm -rf "$root"/var/lib/apt/lists/* "$root"/tmp/* "$root/root/.cache" || finished
 "$here/write-image-env.sh" "$environment" "$image_env" || finished=0
 
 if [ "$finished" != 1 ]; then
-	log "the image could not be finished after its components; every one is reported failed"
-	results=$(sed -e '/^why=/d' -e 's/^installed=\([^ ]*\) .*/failed=\1/' \
-		-e 's/^failed=\(.*\)$/failed=\1\nwhy=\1 unfinished/' <<<"$results")$'\n'
+	log "the image could not be finished after its components; every one is reported failed, what installed as unfinished"
+	results=$(sed -e 's/^installed=\([^ ]*\) .*/failed=\1\nwhy=\1 unfinished/' <<<"$results")$'\n'
 fi
 printf '%s' "$results" >"$report.tmp" && mv "$report.tmp" "$report"
 

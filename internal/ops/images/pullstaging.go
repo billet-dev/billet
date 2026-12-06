@@ -22,7 +22,8 @@ import (
 // beside its directory for as long as it runs, and a pull starting removes every
 // directory no running pull holds.
 const (
-	pullDirPattern = "pull-*"
+	pullDirPrefix  = "pull-"
+	pullDirPattern = pullDirPrefix + "*"
 	pullHeldSuffix = ".held"
 	pullKeptSuffix = ".kept"
 
@@ -37,15 +38,9 @@ const (
 // first, so a sweep never sees the directory without it held. release gives the lock
 // back and removes it; the directory is the caller's to remove.
 func holdPullDir(staging string) (string, func(), error) {
-	held, err := os.CreateTemp(staging, pullDirPattern+pullHeldSuffix)
+	held, err := holdPullLock(staging)
 	if err != nil {
-		return "", nil, fmt.Errorf("billet images pull: cannot stage in %s: %w", staging, err)
-	}
-	if err := unix.Flock(int(held.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
-		_ = held.Close()
-		_ = os.Remove(held.Name())
-
-		return "", nil, fmt.Errorf("billet images pull: cannot hold %s: %w", held.Name(), err)
+		return "", nil, err
 	}
 	dir := strings.TrimSuffix(held.Name(), pullHeldSuffix)
 	if err := os.Mkdir(dir, 0o700); err != nil {
@@ -61,13 +56,64 @@ func holdPullDir(staging string) (string, func(), error) {
 	}, nil
 }
 
-// keepPullDir marks dir kept, so no sweep removes it: a pull keeps its staging for an
-// operator who asked to inspect it, or beside a completion microVM not proved gone, which
-// may still be writing the file it was given. Removing it is a person's.
-func keepPullDir(dir string) {
-	if f, err := os.OpenFile(dir+pullKeptSuffix, os.O_CREATE|os.O_WRONLY|unix.O_NOFOLLOW, 0o600); err == nil {
-		_ = f.Close()
+// pullLockAttempts is how many times a pull makes its lock before it gives up: a sweep
+// removing a lock it found with no directory may remove one a pull has made and not yet
+// taken.
+const pullLockAttempts = 3
+
+// holdPullLock makes a pull's lock in staging and holds it, proving the file it holds is
+// still the one named there.
+func holdPullLock(staging string) (*os.File, error) {
+	for range pullLockAttempts {
+		held, err := os.CreateTemp(staging, pullDirPattern+pullHeldSuffix)
+		if err != nil {
+			return nil, fmt.Errorf("billet images pull: cannot stage in %s: %w", staging, err)
+		}
+		// BLOCKING, since a sweep holds a lock it finds only for as long as it looks.
+		if err := unix.Flock(int(held.Fd()), unix.LOCK_EX); err != nil {
+			_ = os.Remove(held.Name())
+			_ = held.Close()
+
+			return nil, fmt.Errorf("billet images pull: cannot hold %s: %w", held.Name(), err)
+		}
+		if heldStill(held) {
+			return held, nil
+		}
+		// A SWEEP REMOVED IT before this held it: a lock on a file no longer named holds
+		// nothing another pull can see.
+		_ = held.Close()
 	}
+
+	return nil, fmt.Errorf("billet images pull: cannot hold a lock in %s: each one made was removed "+
+		"before it was held", staging)
+}
+
+// heldStill reports whether held is still the file its name names.
+func heldStill(held *os.File) bool {
+	open, err := held.Stat()
+	if err != nil {
+		return false
+	}
+	named, err := os.Lstat(held.Name())
+
+	return err == nil && os.SameFile(open, named)
+}
+
+// keepPullDir marks dir kept, so no sweep removes it, and returns what takes the mark
+// back: a pull keeps its staging for an operator who asked to inspect it, or beside a
+// completion microVM or a loop device not proved gone, which may still be writing the
+// file it was given. Removing a kept directory is a person's. A mark that could not be
+// made is said, never taken as made.
+func keepPullDir(dir string) (func(), error) {
+	f, err := os.OpenFile(dir+pullKeptSuffix, os.O_CREATE|os.O_WRONLY|unix.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := f.Close(); err != nil {
+		return nil, err
+	}
+
+	return func() { _ = os.Remove(dir + pullKeptSuffix) }, nil
 }
 
 // sweepPullDirs removes from staging every pull's directory no running pull holds: one
@@ -75,14 +121,22 @@ func keepPullDir(dir string) {
 // unheldStagingAge. It says what it removed, and what it could not tell it may remove it
 // leaves.
 func sweepPullDirs(env cli.Env, staging string) {
-	dirs, err := filepath.Glob(filepath.Join(staging, pullDirPattern))
+	entries, err := os.ReadDir(staging)
 	if err != nil {
 		return
 	}
-	for _, dir := range dirs {
-		if strings.HasSuffix(dir, pullHeldSuffix) || strings.HasSuffix(dir, pullKeptSuffix) {
+	var helds []string
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasPrefix(name, pullDirPrefix) || strings.HasSuffix(name, pullKeptSuffix) {
 			continue
 		}
+		if strings.HasSuffix(name, pullHeldSuffix) {
+			helds = append(helds, filepath.Join(staging, name))
+
+			continue
+		}
+		dir := filepath.Join(staging, name)
 		if _, err := os.Lstat(dir + pullKeptSuffix); !errors.Is(err, os.ErrNotExist) {
 			continue
 		}
@@ -103,10 +157,6 @@ func sweepPullDirs(env cli.Env, staging string) {
 	}
 	// A LOCK WHOSE DIRECTORY IS GONE is one a pull killed between the two left, or one
 	// whose directory was removed above.
-	helds, err := filepath.Glob(filepath.Join(staging, pullDirPattern+pullHeldSuffix))
-	if err != nil {
-		return
-	}
 	for _, held := range helds {
 		if _, err := os.Lstat(strings.TrimSuffix(held, pullHeldSuffix)); errors.Is(err, os.ErrNotExist) && free(held) {
 			_ = os.Remove(held)
@@ -144,7 +194,7 @@ const downloadAttempts = 3
 const downloadBackoff = 15 * time.Second
 
 // downloadAsset runs download, the download of the asset name, asking again a transfer
-// that failed (imagesource.ErrTransfer) up to downloadAttempts times, waiting backoff
+// that failed (imagesource.ErrTransfer), downloadAttempts times in all, waiting backoff
 // times the attempt's number before each; any other failure (a digest or a length that
 // does not match, a refusal) is the bytes or the source's answer, and is not asked again.
 func downloadAsset(ctx context.Context, env cli.Env, download func(context.Context) error, name string,
@@ -153,6 +203,10 @@ func downloadAsset(ctx context.Context, env cli.Env, download func(context.Conte
 	var err error
 	for attempt := 1; attempt <= downloadAttempts; attempt++ {
 		if err = download(ctx); err == nil || !errors.Is(err, imagesource.ErrTransfer) || attempt == downloadAttempts {
+			return err
+		}
+		// A PULL THAT ENDED (its budget, a signal) asks nothing again.
+		if ctx.Err() != nil {
 			return err
 		}
 		fmt.Fprintf(env.Stdout, "the download of %s failed in its transfer; asking again (%d of %d): %v\n",
@@ -175,7 +229,10 @@ func downloadAsset(ctx context.Context, env cli.Env, download func(context.Conte
 // published, completed with google-chrome, took about seventy minutes (2026-12-06): an
 // outer timer of an hour killed it in its import, every time. So a pull bounds itself,
 // from its manifest, at pullBudgetBase and pullBudgetPerGiB a gibibyte it publishes,
-// twice what was measured; a caller's own timer is only a backstop above that.
+// twice what was measured, and the completion's own bound when its image leaves
+// components out. A caller's timer may be shorter, as the refresh unit's two hours are
+// for an image that is completed, and then it is the caller's signal that ends the pull,
+// through the same cleanup; the pool prelude's six hours are only a backstop.
 const (
 	pullBudgetBase   = 30 * time.Minute
 	pullBudgetPerGiB = 10 * time.Minute
@@ -184,12 +241,18 @@ const (
 // errPullBudget is a pull that ran past its budget.
 var errPullBudget = errors.New("billet images pull: the pull ran past its budget for its image's size")
 
-// pullBudget is how long a pull of what m publishes may run.
-func pullBudget(m *imagesource.Manifest) time.Duration {
+// pullBudget is how long a pull of what m publishes may run, completion the bound a
+// completion microVM is given: an image that leaves components out may be completed, and
+// the budget is never what cuts a completion its own bound allows.
+func pullBudget(m *imagesource.Manifest, completion time.Duration) time.Duration {
 	var published int64
 	for _, a := range m.Downloads() {
 		published += a.Size
 	}
+	budget := pullBudgetBase + time.Duration(float64(pullBudgetPerGiB)*float64(published)/float64(1<<30))
+	if len(m.Components) > 0 {
+		budget += completion
+	}
 
-	return pullBudgetBase + time.Duration(float64(pullBudgetPerGiB)*float64(published)/float64(1<<30))
+	return budget
 }

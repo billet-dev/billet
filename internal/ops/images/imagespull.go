@@ -291,7 +291,7 @@ func pullImage(ctx context.Context, env cli.Env, args []string, end context.Canc
 		onManifest: func(m *imagesource.Manifest) {
 			b := *budget
 			if b == 0 {
-				b = pullBudget(m)
+				b = pullBudget(m, *completionWait)
 			}
 			if b > 0 {
 				fmt.Fprintf(env.Stdout, "this pull may run %s, for what the image publishes\n", b.Round(time.Minute))
@@ -315,7 +315,9 @@ func pullImage(ctx context.Context, env cli.Env, args []string, end context.Canc
 		}
 		// AND MARKED KEPT, so no later pull's sweep removes what a microVM may still be
 		// writing, or what an operator asked to inspect.
-		keepPullDir(dir)
+		if _, err := keepPullDir(dir); err != nil {
+			fmt.Fprintf(env.Stderr, "warning: could not mark %s kept, so a later pull may remove it: %v\n", dir, err)
+		}
 	}()
 
 	// REFUSED ONLY ON EVIDENCE THIS CAN ACTUALLY ESTABLISH. An image whose runner is
@@ -856,6 +858,10 @@ func stageImage(
 
 		if err := manifest.Usable(firecracker.GuestContract, hostArch()); err != nil {
 			return nil, "", nil, err
+		}
+
+		if opts.onManifest != nil {
+			opts.onManifest(manifest)
 		}
 
 		// COPIED INTO PRIVATE STAGING WHILE BEING HASHED, rather than verified where

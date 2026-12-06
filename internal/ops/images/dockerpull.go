@@ -262,7 +262,7 @@ func refuseFirecrackerFlags(set []string) error {
 	var named []string
 
 	for _, name := range set {
-		if slices.Contains([]string{"verify", "result-file", "kernel-dir"}, name) {
+		if slices.Contains([]string{"verify", "result-file", "kernel-dir", "budget"}, name) {
 			named = append(named, "--"+name)
 		}
 	}
@@ -600,6 +600,13 @@ func pullDockerImage(ctx context.Context, env cli.Env, cfg *config.Config, tools
 	unstage := func() {
 		if staged && !opts.keep {
 			cleanup()
+		}
+		// KEPT AND MARKED SO (#1577), or the next image's sweep removes what was asked
+		// for once this pull's lock is given back.
+		if staged && opts.keep {
+			if _, err := keepPullDir(dir); err != nil {
+				fmt.Fprintf(env.Stderr, "warning: could not mark %s kept, so a later pull may remove it: %v\n", dir, err)
+			}
 		}
 
 		staged = false

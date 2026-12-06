@@ -57,7 +57,9 @@ func TestAPullsStagingIsSweptOnlyOnceNoPullHoldsIt(t *testing.T) {
 		t.Fatalf("holdPullDir: %v", err)
 	}
 	releaseKept()
-	keepPullDir(kept)
+	if _, err := keepPullDir(kept); err != nil {
+		t.Fatal(err)
+	}
 	// OLD, so only its mark keeps it: it has no lock beside it, as a kept pull's has not.
 	keptOld := time.Now().Add(-unheldStagingAge - time.Hour)
 	if err := os.Chtimes(kept, keptOld, keptOld); err != nil {
@@ -153,6 +155,27 @@ func TestADownloadIsAskedAgainOnlyForATransferThatFailed(t *testing.T) {
 			}
 		})
 	}
+
+	// A PULL THAT ENDED, its budget or a signal, asks nothing again and waits for nothing.
+	t.Run("a pull that ended", func(t *testing.T) {
+		t.Parallel()
+
+		ctx, cancel := context.WithCancel(t.Context())
+		calls := 0
+		var out strings.Builder
+		err := downloadAsset(ctx, cli.Env{Stdout: &out, Stderr: &out}, func(context.Context) error {
+			calls++
+			cancel()
+
+			return transfer
+		}, "rootfs.img.zst.part006", time.Hour)
+		if calls != 1 || err == nil {
+			t.Fatalf("asked %d times, answered %v; want once, failing", calls, err)
+		}
+		if strings.Contains(out.String(), "asking again") {
+			t.Fatalf("a pull that ended said it would ask again: %q", out.String())
+		}
+	})
 }
 
 // A PULL'S BUDGET IS ITS IMAGE'S SIZE (#1577): the image measured on 2026-12-06, 13.7 GiB
@@ -163,11 +186,76 @@ func TestAPullsBudgetIsItsImagesSize(t *testing.T) {
 	m := &imagesource.Manifest{Schema: imagesource.SchemaV2, Rootfs: imagesource.Asset{
 		Name: "rootfs.img.zst", Size: 137 << 30 / 10, SHA256: strings.Repeat("a", 64),
 	}}
-	got := pullBudget(m)
+	got := pullBudget(m, 2*time.Hour)
 	if want := pullBudgetBase + 137*pullBudgetPerGiB/10; got < want-time.Minute || got > want+time.Minute {
 		t.Fatalf("the budget for 13.7 GiB is %v, want about %v", got, want)
 	}
 	if got < 140*time.Minute {
 		t.Fatalf("the budget for 13.7 GiB is %v, under twice the seventy minutes measured", got)
+	}
+
+	// AN IMAGE THAT LEAVES COMPONENTS OUT may be completed, and the budget holds the
+	// completion's own bound beside it.
+	m.Components = []imagesource.Component{{Name: "google-chrome", Space: 600 << 20}}
+	if withCompletion := pullBudget(m, 2*time.Hour); withCompletion != got+2*time.Hour {
+		t.Fatalf("the budget with a completion is %v, want %v and the completion's two hours", withCompletion, got)
+	}
+}
+
+// A LOCK A PULL KILLED BETWEEN ITS LOCK AND ITS DIRECTORY LEFT is removed, and one a
+// pull holds is not (#1577).
+func TestASweepRemovesALockWhoseDirectoryIsGone(t *testing.T) {
+	t.Parallel()
+
+	staging := t.TempDir()
+	orphan := filepath.Join(staging, "pull-killed"+pullHeldSuffix)
+	if err := os.WriteFile(orphan, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	held, err := holdPullLock(staging)
+	if err != nil {
+		t.Fatalf("holdPullLock: %v", err)
+	}
+	defer func() { _ = held.Close() }()
+
+	var out strings.Builder
+	sweepPullDirs(cli.Env{Stdout: &out, Stderr: &out}, staging)
+
+	if _, err := os.Lstat(orphan); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a lock nobody holds, with no directory, outlived the sweep: %v", err)
+	}
+	if _, err := os.Lstat(held.Name()); err != nil {
+		t.Errorf("a lock a pull holds was removed: %v", err)
+	}
+}
+
+// A LOCK REMOVED BEFORE IT WAS HELD holds nothing (#1577): a pull holds only a file still
+// named where a sweep looks.
+func TestAPullsLockIsTheFileStillNamed(t *testing.T) {
+	t.Parallel()
+
+	staging := t.TempDir()
+	held, err := holdPullLock(staging)
+	if err != nil {
+		t.Fatalf("holdPullLock: %v", err)
+	}
+	defer func() { _ = held.Close() }()
+	if !heldStill(held) {
+		t.Fatal("a lock just held reads as removed")
+	}
+	if err := os.Remove(held.Name()); err != nil {
+		t.Fatal(err)
+	}
+	if heldStill(held) {
+		t.Fatal("a lock whose file was removed reads as still named")
+	}
+}
+
+// A DOCKER NODE'S PULL REFUSES --budget rather than ignore it (#1577).
+func TestADockerPullRefusesABudget(t *testing.T) {
+	t.Parallel()
+
+	if err := refuseFirecrackerFlags([]string{"budget"}); err == nil || !strings.Contains(err.Error(), "--budget") {
+		t.Fatalf("got %v, want --budget refused", err)
 	}
 }

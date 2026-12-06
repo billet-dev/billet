@@ -369,6 +369,26 @@ func TestTheCompleterFailsEverythingWhenTheFinishFails(t *testing.T) {
 	}
 }
 
+// AN IMAGE THAT CANNOT BE FINISHED fails what installed as unfinished, and keeps the
+// reason of what had already failed (#1577).
+func TestTheCompleterKeepsAFailuresReasonWhenTheFinishFails(t *testing.T) {
+	t.Parallel()
+
+	fx := newCompleterFixture(t)
+	for _, marker := range []string{"fail-apt-clean", "fail-install-firefox.sh"} {
+		if err := forkSafeWriteFile(filepath.Join(fx.dir, marker), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if output, err := fx.run(t, true, "google-chrome", "firefox"); err != nil {
+		t.Fatalf("the completer exited %v:\n%s", err, output)
+	}
+	if got, want := fx.reportLines(t), []string{"failed=google-chrome", "why=google-chrome unfinished",
+		"failed=firefox", "why=firefox installer"}; !slices.Equal(got, want) {
+		t.Fatalf("the report is %q, want %q", got, want)
+	}
+}
+
 // AN APT THAT CANNOT UPDATE ITS LISTS PREPARES NOTHING: every component is
 // reported failed and no installer runs, because the published image keeps no
 // lists to install from.

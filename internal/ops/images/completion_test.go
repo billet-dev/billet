@@ -132,7 +132,7 @@ func TestTheCompletionCommandReportsEachStepAsItHappened(t *testing.T) {
 	}{
 		"everything succeeds": {
 			wantPosted: []string{"jit=" + reportSecret, "prepared=0", "unmounted=0", "fsck=0",
-				"installed=google-chrome 155.0.8059.84", "failed=codeql"},
+				"installed=google-chrome 155.0.8059.84", "failed=codeql", "why=codeql installer"},
 			wantRan: []string{"mount /dev/vdz", "resize2fs /dev/vdz", "mount --bind /proc",
 				"mount --bind /run", "chroot", "/opt/billet/complete/run google-chrome codeql",
 				"umount -R", "e2fsck -f -y /dev/vdz"},
@@ -163,7 +163,7 @@ func TestTheCompletionCommandReportsEachStepAsItHappened(t *testing.T) {
 			stub(t, bin, "resize2fs", `echo "resize2fs $*" >>"$LOG"`)
 			stub(t, bin, "e2fsck", `echo "e2fsck $*" >>"$LOG"; exit "${FSCK_STATUS:-0}"`)
 			stub(t, bin, "chroot", `echo "chroot $*" >>"$LOG"
-printf 'installed=google-chrome 155.0.8059.84\nfailed=codeql\nnoise\n' >"$BILLET_COMPLETION_REPORT"`)
+printf 'installed=google-chrome 155.0.8059.84\nfailed=codeql\nwhy=codeql installer\nnoise\n' >"$BILLET_COMPLETION_REPORT"`)
 			stub(t, bin, "curl", `cat >"$POSTED"`)
 
 			script := completionScript("127.0.0.1:7719", []string{"google-chrome", "codeql"},
@@ -299,6 +299,8 @@ type completionPull struct {
 	backend *completionBackend
 	store   *fakeCompletionStore
 	grownTo int64
+	// markedAtAttach is whether the staging was marked kept when its file was attached.
+	markedAtAttach bool
 }
 
 func newCompletionPull(t *testing.T, accept string, report string, store *fakeCompletionStore) *completionPull {
@@ -346,6 +348,8 @@ func newCompletionPull(t *testing.T, accept string, report string, store *fakeCo
 			return "", nil, err
 		}
 		run.grownTo = info.Size()
+		_, marked := os.Lstat(filepath.Dir(path) + pullKeptSuffix)
+		run.markedAtAttach = marked == nil
 		run.backend.events = append(run.backend.events, "attach")
 
 		return "/dev/loop7", func(context.Context) error {
@@ -404,6 +408,14 @@ func TestAPullCompletesAnImageBeforeImportingIt(t *testing.T) {
 	// microVM launched and destroyed, and only then is the image detached.
 	if want := []string{"attach", "destroy", "launch", "destroy", "detach"}; !slices.Equal(run.backend.events, want) {
 		t.Fatalf("the completion ran %v, want %v", run.backend.events, want)
+	}
+
+	// MARKED KEPT WHILE ATTACHED, and no longer once detached (#1577).
+	if !run.markedAtAttach {
+		t.Fatal("the staging was not marked kept before its file was attached")
+	}
+	if kept := keptMarks(t, run.fixture.staging); len(kept) != 0 {
+		t.Fatalf("a mark outlived its detach: %v", kept)
 	}
 
 	content := int64(len("a root filesystem, for the purposes of this test"))
@@ -478,8 +490,30 @@ func TestACompletionNotProvedGoneLeavesItsDiskInPlace(t *testing.T) {
 			if !stagingHolds(t, run.fixture.staging, "/rootfs.img") {
 				t.Fatal("the staging directory holding the attached file was removed")
 			}
+			// AND MARKED KEPT, so no later pull's sweep removes it (#1577).
+			if kept := keptMarks(t, run.fixture.staging); len(kept) != 1 {
+				t.Fatalf("the staging under a microVM not proved gone is marked kept %d times: %v", len(kept), kept)
+			}
 		})
 	}
+}
+
+// keptMarks are the marks of kept staging in staging.
+func keptMarks(t *testing.T, staging string) []string {
+	t.Helper()
+
+	entries, err := os.ReadDir(staging)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kept []string
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), pullKeptSuffix) {
+			kept = append(kept, e.Name())
+		}
+	}
+
+	return kept
 }
 
 // launchThenFail applies configure once the probe has launched, so the pre-launch
