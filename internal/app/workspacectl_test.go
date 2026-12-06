@@ -829,7 +829,7 @@ func TestALaunchOnAHostWithoutTheGoldenRecordsItsCopyGone(t *testing.T) {
 func TestALaunchRefusedForAGoldenTooOldIsRecordedInBilletsWords(t *testing.T) {
 	t.Parallel()
 
-	for name, quoted := range map[string]bool{"the node's words": true} {
+	for _, name := range []string{"the node's own words"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
@@ -837,7 +837,7 @@ func TestALaunchRefusedForAGoldenTooOldIsRecordedInBilletsWords(t *testing.T) {
 			ctl, a, wire := controllerOver(t)
 			ws := runningWorkspace(t, ctl, a)
 
-			wire.goldenTooOld = quoted
+			wire.goldenTooOld = true
 
 			again, err := ctl.Create(ctx, workspacectl.CreateRequest{
 				Owner: "octocat", Organisation: "acme", Repository: "acme/web", Name: "second", GoldenID: ws.GoldenID,

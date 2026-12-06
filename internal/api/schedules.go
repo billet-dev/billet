@@ -634,7 +634,7 @@ func applyEdit(s *schedule.Schedule, edit ScheduleEdit, now time.Time) error {
 
 	if edit.PermissionMode != nil {
 		// NEVER THE DEFAULT AGAIN (#1321): a schedule saved in it before keeps it until it is
-		// saved in another, and its runs start in auto meanwhile.
+		// saved in another, and its runs are refused (mode_unsaved) meanwhile.
 		if mode := schedule.PermissionMode(*edit.PermissionMode); !mode.Settable() {
 			return fmt.Errorf("%w: a permission mode is auto, acceptEdits or bypassPermissions, not %q",
 				alloc.ErrScheduleRefused, boundedWord(*edit.PermissionMode))

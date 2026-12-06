@@ -36,6 +36,12 @@ const GoldenTooOldDetail = "golden_too_old: its golden is too old for a schedule
 const NodeTooOldDetail = "node_too_old: its host is older than the control plane, which carries no scheduled " +
 	"run there: upgrade the host"
 
+// ModeUnsavedDetail is what the control plane records as a workspace compute's detail when a
+// scheduled run's start, made before #1321's PR 3, asks its agent in the default mode, which no
+// run is started in any more, and is ended rather than sent: its owner saves the schedule's mode.
+const ModeUnsavedDetail = "mode_unsaved: its schedule was saved in the default permission mode: save it in auto, " +
+	"acceptEdits or bypassPermissions"
+
 const (
 	// StateCreating means its compute is placed and charged, and the restore that
 	// starts it has not been proved.

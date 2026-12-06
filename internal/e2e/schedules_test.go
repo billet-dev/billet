@@ -184,7 +184,8 @@ func TestAScheduledRunOpensAWorkspaceAskedItsPrompt(t *testing.T) {
 		return err == nil && got.State == schedule.RunEnded
 	})
 
-	if unsaved.Reason != schedule.ReasonModeUnsaved || unsaved.WorkspaceID != "" {
+	if unsaved.Outcome != schedule.OutcomeRefused || unsaved.Reason != schedule.ReasonModeUnsaved ||
+		unsaved.WorkspaceID != "" {
 		t.Errorf("the default-mode run ended %s/%s on %q, want refused mode_unsaved with no workspace",
 			unsaved.Outcome, unsaved.Reason, unsaved.WorkspaceID)
 	}

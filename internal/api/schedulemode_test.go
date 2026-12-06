@@ -12,7 +12,8 @@ import (
 
 // A SCHEDULE IS CREATED IN AUTO WHERE NO MODE IS NAMED, AND NEVER SAVED IN THE DEFAULT AGAIN (#1321):
 // a create or an edit naming the default is refused before the backend is asked; a schedule saved in
-// it before still pauses, and says its runs start in auto until it is saved in another mode.
+// it before still pauses, and says its runs are refused until it is saved in another mode. One in
+// auto that is paused says it awaits its owner's confirmation; no other says so.
 func TestAScheduleIsNeverSavedInTheDefaultModeAgain(t *testing.T) {
 	t.Parallel()
 
@@ -46,21 +47,23 @@ func TestAScheduleIsNeverSavedInTheDefaultModeAgain(t *testing.T) {
 		t.Errorf("an edit to the default mode answered %d %s, want 400", code, body)
 	}
 
-	// SAVED IN THE DEFAULT BEFORE: it still pauses, and says its runs start in auto.
+	// SAVED IN THE DEFAULT BEFORE: it still pauses, and says its runs are refused until it is saved.
 	code, body := send(t, a, g, http.MethodPatch, "/api/v1/schedules/{id}", mine, `{"paused":true}`)
 
 	var paused api.ScheduleResponse
 	if err := json.Unmarshal(body, &paused); err != nil || code != http.StatusOK || !paused.Paused ||
-		paused.PermissionMode != string(schedule.PermissionDefault) || paused.PermissionNote != schedule.DefaultModeNote {
+		paused.PermissionMode != string(schedule.PermissionDefault) || paused.PermissionNote != schedule.DefaultModeNote ||
+		paused.Confirmation != "" {
 		t.Errorf("pausing a schedule saved in the default answered %d %s, want paused, its note said", code, body)
 	}
 
-	// SAVED IN AUTO, its note is gone.
+	// SAVED IN AUTO, still paused: its note is gone, and it says it awaits its owner's confirmation.
 	code, body = send(t, a, g, http.MethodPatch, "/api/v1/schedules/{id}", mine, `{"permission_mode":"auto"}`)
 
 	var saved api.ScheduleResponse
 	if err := json.Unmarshal(body, &saved); err != nil || code != http.StatusOK ||
-		saved.PermissionMode != string(schedule.PermissionAuto) || saved.PermissionNote != "" {
+		saved.PermissionMode != string(schedule.PermissionAuto) || saved.PermissionNote != "" ||
+		saved.Confirmation != api.AwaitingConfirmation(saved.Name) {
 		t.Errorf("saving it in auto answered %d %s, want auto and no note", code, body)
 	}
 }

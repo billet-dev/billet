@@ -6,6 +6,7 @@ import (
 
 	"github.com/junioryono/billet/internal/alloc"
 	"github.com/junioryono/billet/internal/config"
+	"github.com/junioryono/billet/internal/github"
 	"github.com/junioryono/billet/internal/nodeapi"
 	"github.com/junioryono/billet/internal/schedule"
 	"github.com/junioryono/billet/internal/workspace"
@@ -72,6 +73,7 @@ func TestARunWhoseGoldenIsTooOldEndsGoldenTooOld(t *testing.T) {
 	for detail, want := range map[string]schedule.Reason{
 		workspace.GoldenTooOldDetail:          schedule.ReasonGoldenTooOld,
 		workspace.NodeTooOldDetail:            schedule.ReasonNodeTooOld,
+		workspace.ModeUnsavedDetail:           schedule.ReasonModeUnsaved,
 		"the node proved nothing started: no": schedule.ReasonWorkspaceFailed,
 	} {
 		h := newHarness(t, schedule.EndDestroy, 0)
@@ -128,6 +130,9 @@ func TestARunOfAScheduleSavedInTheDefaultIsRefused(t *testing.T) {
 	}
 
 	h.s = s
+
+	// GITHUB WOULD REFUSE ITS OWNER, so a run judged after its proof would say so instead.
+	h.access.set(github.ErrNoWriteAccess)
 	h.clock.set(time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC))
 	h.pass(t)
 

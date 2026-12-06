@@ -73,6 +73,12 @@ func TestMCPNeverStartsAScheduleInAutoWithoutItsOwner(t *testing.T) {
 			"edit": map[string]any{"permission_mode": "auto"}}, false, true, accepted},
 		"an acceptEdits schedule's prompt changed": {"update_schedule", map[string]any{"id": accepted,
 			"edit": map[string]any{"prompt": "Do something else."}}, false, false, accepted},
+		"a confirmed auto schedule's ref changed": {"update_schedule", map[string]any{"id": confirmed,
+			"edit": map[string]any{"ref": "release"}}, false, true, confirmed},
+		"a confirmed auto schedule's golden changed": {"update_schedule", map[string]any{"id": confirmed,
+			"edit": map[string]any{"golden": strings.Repeat("9", 32)}}, false, true, confirmed},
+		"a confirmed auto schedule given the prompt it has": {"update_schedule", map[string]any{"id": confirmed,
+			"edit": map[string]any{"prompt": "Fix it."}}, false, false, confirmed},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -91,6 +97,10 @@ func TestMCPNeverStartsAScheduleInAutoWithoutItsOwner(t *testing.T) {
 				grants{"me": token(t, "1001")})
 			cs := session(t, srv, "me", "", nil)
 
+			b.mu.Lock()
+			before := b.edits + b.fired + len(b.created)
+			b.mu.Unlock()
+
 			res := call(t, cs, c.tool, c.args)
 
 			if refused := strings.Contains(textOf(res), "awaiting your confirmation") && res.IsError; refused !=
@@ -100,6 +110,12 @@ func TestMCPNeverStartsAScheduleInAutoWithoutItsOwner(t *testing.T) {
 
 			b.mu.Lock()
 			defer b.mu.Unlock()
+
+			// A REFUSAL ACTS ON NOTHING; ANYTHING ELSE SUCCEEDS AND ACTS.
+			if acted := b.edits+b.fired+len(b.created) != before; acted == c.refused || !c.refused && res.IsError {
+				t.Errorf("%s answered %q (error %t) and acted %t, want refused %t", c.tool, textOf(res), res.IsError,
+					acted, c.refused)
+			}
 
 			var paused bool
 

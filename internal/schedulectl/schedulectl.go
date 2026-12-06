@@ -597,6 +597,8 @@ func (c *Controller) starting(ctx context.Context, run schedule.Run) error {
 				return c.close(ctx, run, schedule.OutcomeFailed, schedule.ReasonGoldenTooOld)
 			case workspace.NodeTooOldDetail:
 				return c.close(ctx, run, schedule.OutcomeFailed, schedule.ReasonNodeTooOld)
+			case workspace.ModeUnsavedDetail:
+				return c.close(ctx, run, schedule.OutcomeRefused, schedule.ReasonModeUnsaved)
 			}
 		}
 	}

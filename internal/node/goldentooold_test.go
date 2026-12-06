@@ -10,31 +10,47 @@ import (
 )
 
 // A START ITS PROVIDER REFUSED FOR A GOLDEN TOO OLD FOR ITS TASK SAYS SO (#1321), so the plane says
-// to build the golden again, and answers that nothing started even where its checkout was attached:
-// the fork was refused while held, before its guest mounted it, so it holds nothing of its owner's
-// and is discarded rather than kept for a recovery. A start refused for anything else says neither,
-// its attached checkout kept as before.
+// to build the golden again. Its checkout is answered as one nothing started on only where it was
+// fresh before this attempt and its instance is proved gone: the fork was refused while held,
+// before its guest mounted it, but an earlier attempt of the same compute may have released a
+// guest that wrote to it, which is kept as any failed start's is. A start refused for anything
+// else says nothing of its golden.
 func TestAStartRefusedForAGoldenTooOldSaysSo(t *testing.T) {
 	t.Parallel()
 
-	for name, c := range map[string]struct {
-		err     error
-		tooOld  bool
-		nothing bool
-	}{
-		"its golden too old": {fmt.Errorf("firecracker: billet-x: %w: build it again", provider.ErrGoldenTooOld),
-			true, true},
-		"anything else": {errors.New("the restore was refused"), false, false},
-	} {
-		r, host := homesRunner(t, nil, nil)
-		host.launchErr = c.err
-		host.held = true
+	tooOld := fmt.Errorf("firecracker: billet-x: %w: build it again", provider.ErrGoldenTooOld)
 
-		res := r.WorkspaceCommand(t.Context(), nodeapi.CommandWorkspaceLaunch, aLaunch(), false)
-		if res.OK || res.Workspace == nil || res.Workspace.GoldenTooOld != c.tooOld ||
-			res.Workspace.NothingStarted != c.nothing || res.Workspace.Stopped == c.nothing {
-			t.Errorf("%s: a refused start whose checkout was attached answered %+v (%s), want golden too old %t "+
-				"and nothing started %t", name, res.Workspace, res.Error, c.tooOld, c.nothing)
+	for name, c := range map[string]struct {
+		err              error
+		writtenBefore    bool
+		instanceLeft     bool
+		said             bool
+		nothing, stopped bool
+	}{
+		"its golden too old, its checkout fresh":   {err: tooOld, said: true, nothing: true},
+		"its golden too old, its checkout written": {err: tooOld, writtenBefore: true, said: true, stopped: true},
+		"its golden too old, its instance left":    {err: tooOld, instanceLeft: true, said: true},
+		"anything else, its checkout written": {err: errors.New("the restore was refused"), writtenBefore: true,
+			stopped: true},
+	} {
+		cmd := aLaunch()
+		cmd.AgentConversation = "550e8400-e29b-41d4-a716-446655440000"
+		cmd.AgentPrompt, cmd.AgentPermissionMode = "Fix it.", nodeapi.AgentAuto
+
+		var live map[string]*provider.Instance
+		if c.instanceLeft {
+			instance := provider.InstanceName(cmd.Compute)
+			live = map[string]*provider.Instance{instance: {ID: instance, Name: instance}}
+		}
+
+		r, host := homesRunner(t, live, nil)
+		host.launchErr, host.held = c.err, c.writtenBefore
+
+		res := r.WorkspaceCommand(t.Context(), nodeapi.CommandWorkspaceLaunch, cmd, false)
+		if res.OK || res.Workspace == nil || res.Workspace.GoldenTooOld != c.said ||
+			res.Workspace.NothingStarted != c.nothing || res.Workspace.Stopped != c.stopped {
+			t.Errorf("%s: a refused start answered %+v (%s), want golden too old %t, nothing started %t, stopped %t",
+				name, res.Workspace, res.Error, c.said, c.nothing, c.stopped)
 		}
 	}
 }

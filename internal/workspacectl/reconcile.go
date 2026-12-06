@@ -10,6 +10,7 @@ import (
 	"github.com/junioryono/billet/internal/config"
 	"github.com/junioryono/billet/internal/nodeapi"
 	"github.com/junioryono/billet/internal/nodeplane"
+	"github.com/junioryono/billet/internal/schedule"
 	"github.com/junioryono/billet/internal/workspace"
 )
 
@@ -1008,6 +1009,17 @@ func (c *Controller) compute(ctx context.Context, cmp workspace.Compute) error {
 
 		if cmp.Phase == workspace.PhasePlaced {
 			return c.alloc.MarkComputeRefused(ctx, cmp.ID, cmp.Epoch, workspace.NodeTooOldDetail, false)
+		}
+
+		task = agentTask{}
+	}
+
+	// A TASK RECORDED IN THE DEFAULT MODE BEFORE THIS CONTROL PLANE (#1321), which no run is
+	// started in: one never sent is ended in billet's own words, so its run says to save the
+	// schedule's mode; one sent before goes again asking nothing.
+	if task.Prompt != "" && task.Mode == string(schedule.PermissionDefault) {
+		if cmp.Phase == workspace.PhasePlaced {
+			return c.alloc.MarkComputeRefused(ctx, cmp.ID, cmp.Epoch, workspace.ModeUnsavedDetail, false)
 		}
 
 		task = agentTask{}

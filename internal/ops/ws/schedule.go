@@ -339,6 +339,10 @@ func printSchedule(w io.Writer, s *apiwire.ScheduleResponse, runs []apiwire.RunR
 	lines = append(lines, "agent:       "+s.Agent+" in "+s.PermissionMode+" mode, for at most "+s.TimeLimit+
 		"; then "+end)
 
+	if s.Confirmation != "" {
+		lines = append(lines, "confirm:     "+s.Confirmation)
+	}
+
 	if s.PermissionNote != "" {
 		lines = append(lines, "note:        "+s.PermissionNote)
 	}
