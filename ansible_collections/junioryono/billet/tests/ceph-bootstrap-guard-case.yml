@@ -34,7 +34,7 @@
         name: junioryono.billet.host
         tasks_from: ceph-bootstrap-guard
       vars:
-        billet_ceph_guard_lsblk: "{{ billet_gate_tree.path }}/lsblk"
+        billet_ceph_guard_lsblk: "{{ billet_gate_tree.path }}/{{ 'absent-lsblk' if billet_case.lsblk_missing | default(false) else 'lsblk' }}"
         billet_ceph_guard_lvs: "{{ billet_gate_tree.path }}/{{ 'absent-lvs' if billet_case.lvs_missing | default(false) else 'lvs' }}"
   rescue:
     - name: Record how {{ billet_case.name }} failed
@@ -61,11 +61,13 @@
       - billet_case.names | default([]) | reject('in', billet_gate_failed_msg) | list | length == 0
       # Both readers are asked every time, as the role asks them, and lvs with the devices
       # file set aside, so a reinstalled host's new devices file cannot hide the volumes.
-      - (billet_gate_lsblk_argv.content | b64decode | trim) == '--noheadings --raw --output NAME,FSTYPE'
+      - >-
+        billet_case.lsblk_missing | default(false) or
+        (billet_gate_lsblk_argv.content | b64decode | trim) == '--noheadings --raw --output NAME,FSTYPE'
       - >-
         billet_case.lvs_missing | default(false) or
         (billet_gate_lvs_argv.content | b64decode | trim) ==
-        '--readonly --noheadings --separator | --config devices { use_devicesfile = 0 } --options vg_name,lv_name,lv_tags'
+        '--readonly --foreign --noheadings --separator | --config devices { use_devicesfile = 0 } --options vg_name,lv_name,lv_tags'
     fail_msg: >-
       {{ billet_case.name }}: failed {{ billet_gate_failed }} at {{ billet_gate_failed_task }}:
       {{ billet_gate_failed_msg }}; lsblk was asked {{ billet_gate_lsblk_argv.content | b64decode }},
