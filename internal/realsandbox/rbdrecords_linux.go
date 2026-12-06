@@ -735,8 +735,10 @@ func runWithin(ctx context.Context, name string, args ...string) (commandResult,
 	cmd := command(context.WithoutCancel(ctx), name, args...)
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 
-	// NO CLUSTER THE ENVIRONMENT CHOOSES, as the sandbox's rbd refuses one: the teardown
-	// asks of the cluster its identity names.
+	// NO CLUSTER THE ENVIRONMENT CHOOSES, as the sandbox's rbd refuses one; an empty
+	// environment is one, never the parent's.
+	cmd.Env = []string{}
+
 	for _, kv := range os.Environ() {
 		if !strings.HasPrefix(kv, "CEPH_CONF=") && !strings.HasPrefix(kv, "CEPH_ARGS=") &&
 			!strings.HasPrefix(kv, "CEPH_KEYRING=") && !strings.HasPrefix(kv, "CEPH_CLUSTER=") {

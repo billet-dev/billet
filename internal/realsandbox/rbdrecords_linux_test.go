@@ -588,7 +588,7 @@ esac
 
 	// STILL RUNNING A WHILE AFTER, so a kill sent as the bound passed has landed.
 	for range 10 {
-		if _, gone, err := startTime(pid); err != nil || gone {
+		if now, gone, err := startTime(pid); err != nil || gone || now != start {
 			t.Fatalf("the unmap that did not answer was ended (%v), not left to end on its own", err)
 		}
 
@@ -823,5 +823,50 @@ func TestTheRecordsTheWrapperWritesAreWhatIsUnmapped(t *testing.T) {
 		"--id billet --format json device list\n"; err != nil ||
 		string(body) != want {
 		t.Errorf("the host's rbd was asked %q (%v), want the image the records name unmapped by its spec", body, err)
+	}
+}
+
+// THE TEARDOWN'S rbd IS GIVEN NO CLUSTER BY THE ENVIRONMENT: CEPH_CONF and its kin are
+// dropped from what it runs, as the sandbox's rbd refuses them.
+func TestTheTeardownsRBDTakesNoClusterFromTheEnvironment(t *testing.T) {
+	t.Setenv("CEPH_CONF", "/tmp/other.conf")
+	t.Setenv("CEPH_ARGS", "--id other")
+	t.Setenv("CEPH_KEYRING", "/tmp/other.keyring")
+	t.Setenv("CEPH_CLUSTER", "other")
+
+	dir := t.TempDir()
+	fake := filepath.Join(dir, "rbd")
+	writeExecutable(t, fake, "#!/bin/sh\nenv | grep '^CEPH_' > '"+dir+"/env'\necho '[]'\n")
+
+	if failures := unmapWhatTheRunsMade(t, fake, unmapPlan{unmap: map[string]unmap{"cache/billet-a": {maps: 1}}},
+		10*time.Second); len(failures) > 0 {
+		t.Fatal(failures)
+	}
+
+	if body, err := os.ReadFile(filepath.Join(dir, "env")); err != nil || len(body) > 0 {
+		t.Errorf("the teardown's rbd saw %q (%v), want no CEPH_ variable", body, err)
+	}
+}
+
+// AN INTENT THE WRAPPER HAS NOT YET RENAMED INTO PLACE IS ITS WORKING FILE, never a call:
+// its rbd never ran. A file merely named like one is a problem.
+func TestAnIntentNotYetInPlaceIsNoCall(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	hookFile(t, dir, "intent.AbCdEfGh", "--id\x00bil")
+
+	calls, problems, err := readRecordedCalls(dir)
+	if err != nil || len(calls) > 0 || len(problems) > 0 {
+		t.Errorf("a working intent was read as %+v, %q, %v; want nothing", calls, problems, err)
+	}
+
+	for _, name := range []string{"intent.x", "intent.AbCdEfGh.pid"} {
+		dir := t.TempDir()
+		hookFile(t, dir, name, "")
+
+		if _, problems, err := readRecordedCalls(dir); err != nil || len(problems) != 1 {
+			t.Errorf("%s was read as %q, %v; want it a problem", name, problems, err)
+		}
 	}
 }

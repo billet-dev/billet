@@ -89,6 +89,14 @@ func TestOnlyWhatTheRunsMadeAndMappedIsUnmapped(t *testing.T) {
 		endedCall("call.B1", rbdCall{removed: "cache/billet-q", renamed: "cache/golden-q1"}),
 		endedCall("call.B2", rbdCall{removed: "cache/billet-q", renamed: "cache/golden-q2"}),
 		endedCall("call.B3", rbdCall{mapped: "cache/golden-q2"}),
+		endedCall("call.C0", rbdCall{created: "cache/billet-r"}),
+		failedCall("call.C1", rbdCall{removed: "cache/billet-r"}),
+		endedCall("call.C2", rbdCall{removed: "cache/billet-r", renamed: "cache/golden-r"}),
+		endedCall("call.C3", rbdCall{mapped: "cache/golden-r"}),
+		endedCall("call.D0", rbdCall{created: "cache/billet-s", conf: "/etc/ceph/ceph.conf"}),
+		endedCall("call.D1", rbdCall{removed: "cache/billet-s"}),
+		endedCall("call.D2", rbdCall{removed: "cache/billet-s", renamed: "cache/golden-s", conf: "/etc/ceph/ceph.conf"}),
+		endedCall("call.D3", rbdCall{mapped: "cache/golden-s", conf: "/etc/ceph/ceph.conf"}),
 		failedCall("call.80", rbdCall{created: "cache/billet-j"}),
 		failedCall("call.81", rbdCall{removed: "cache/billet-j", renamed: "cache/golden-j"}),
 		endedCall("call.82", rbdCall{mapped: "cache/golden-j"}),
@@ -121,7 +129,7 @@ func TestOnlyWhatTheRunsMadeAndMappedIsUnmapped(t *testing.T) {
 		"cache/billet-i: mapped by the runs on more than one cluster",
 		"cache/billet-k: mapped by the runs on more than one cluster", "call.82: ",
 		"cache/billet-n: unmapped by the runs as often as they mapped it",
-		"cache/billet-o: unmapped by a run whose end was not recorded", "call.A3: ", "call.B3: "} {
+		"cache/billet-o: unmapped by a run whose end was not recorded", "call.A3: ", "call.B3: ", "call.C3: ", "call.D3: "} {
 		if !strings.Contains(report, says) {
 			t.Errorf("the report does not say %q:\n%s", says, report)
 		}

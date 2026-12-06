@@ -45,7 +45,8 @@ type unmapPlan struct {
 //   - a call not read whole may have made, mapped or removed anything, so with one
 //     the plan is refused, though still made so what it names can be reported;
 //   - an image is the runs' on a cluster (its --conf) once a create, clone, cp or
-//     import of it ended with status 0, or a rename of an image so made ended so;
+//     import of it ended with status 0, or a rename of an image so made ended so with no
+//     call having taken the source's name away before it;
 //   - every map of an image the runs made counts, on the cluster it was made on and
 //     after it was made, whatever became of the map, less each unmap of it by spec that
 //     ended well: what is counted bounds how often the kernel's table may be asked to
@@ -126,7 +127,14 @@ func planUnmaps(calls []recordedCall) unmapPlan {
 			// A NAME TAKEN AWAY IS NO LONGER THE RUNS', whatever the call answered: what has it
 			// after may be another's, and a rename of it gives that away.
 			was := made[image{c.call.conf, c.call.removed}]
-			delete(made, image{c.call.conf, c.call.removed})
+
+			// ON EVERY CLUSTER, as taken is: two spellings of one cluster's --conf name
+			// one image.
+			for m := range made {
+				if m.spec == c.call.removed {
+					delete(made, m)
+				}
+			}
 
 			if c.call.renamed != "" && ended && was {
 				made[image{c.call.conf, c.call.renamed}] = true
