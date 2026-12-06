@@ -117,7 +117,7 @@ body {
   border: 1px solid #57606a;
 }
 
-#mirror textarea {
+#mirror textarea, #mirror [data-role=textarea] {
   height: 44px;
   resize: none;
 }
