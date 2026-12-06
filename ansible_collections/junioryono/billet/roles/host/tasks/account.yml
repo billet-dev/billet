@@ -313,6 +313,20 @@
     - not billet_interrupted_upgrade | bool
     - not ansible_check_mode
 
+# THE RENDERING IS JUDGED BEFORE ANYTHING ACTS ON IT (#1560), on an ordinary
+# converge and a binary upgrade alike: see config-validate-rendering.yml. Not in
+# a dry run, which writes nothing, not even the rendering it would judge; not
+# while an interrupted transaction is recovered, whose configuration is its
+# journal's; not on a retiring node's retained converge, whose commands are
+# admitted one by one (retirement-role-observe.py).
+- name: Validate the rendered billet configuration before it is installed
+  ansible.builtin.include_tasks: config-validate-rendering.yml
+  when:
+    - not billet_node_prepare_only | default(false) | bool
+    - not billet_interrupted_upgrade | bool
+    - not billet_retirement_node_ordinary | bool
+    - not ansible_check_mode
+
 # THE ENDPOINT DECISION, before the configuration is staged or rendered and
 # before the transaction's first stop: what the running node dials against what
 # the render would install, judged by the command over the rendering on stdin.
@@ -592,6 +606,15 @@
     billet_node_drain_owed_dir: "{{ billet_previous_node_state_dir }}"
     billet_node_drain_proved: false
   when: billet_node_drain_owed_write is not skipped
+
+- name: Keep the billet configuration the render replaces
+  ansible.builtin.include_tasks: config-keep-previous.yml
+  when:
+    - not billet_binary_upgrade | default(false)
+    - not billet_node_prepare_only | default(false) | bool
+    - not billet_retirement_node_ordinary | bool
+    - billet_config_preview.changed | default(false) | bool
+    - not ansible_check_mode
 
 - name: Render billet configuration
   vars:
