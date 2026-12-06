@@ -1,0 +1,148 @@
+---
+# THE NODE'S ROOT POOL, JUDGED BEFORE ANYTHING IS WRITTEN (#707, ADR-033): imported right
+# after the network's refusals and before account.yml renders the node's configuration, so
+# a refusal here leaves the installed file saying what it said, and a node restarted later
+# by anything else never starts on a configuration this converge refused. The drive is
+# given to the pool later, by root-pool.yml, before services.yml restarts the node.
+#
+# THE OPERATOR NAMES THE POOL IN billet_config, never this role: the role's rendering of
+# a node's file and a retirement's must agree, and a key only the role adds would refuse
+# every retirement of the node. This role checks that billet_config names the pool by the
+# labels `billet node thin-pool init` gives its partitions, and asks billet what the drive
+# is: blank, already the pool, or refused, which refuses the converge.
+#
+# THE DRIVE BY ITS /dev/disk/by-id PATH ALONE: a kernel name (nvme1n1) moves between boots
+# on a host whose drives are renumbered, and init erases what the name resolves to.
+#
+# A POOL IS NEVER TAKEN AWAY UNDER ITS VOLUMES OR ITS ORIGINS: a configuration that names no
+# pool on a node whose registry still records one refuses, since nothing but the pool's
+# purge removes a recorded volume, and nothing but the pool's reclaim releases an origin,
+# and a node started without the pool does neither. It is a reading at this converge, not
+# a lock (#1573): drain the node first, as the docs say, so nothing launches on the pool between it
+# and the node's stop.
+#
+# THE INSTALLED billet ANSWERS: the converge that first names billet_root_pool_drive needs
+# a billet that has `node thin-pool inspect` already installed, and one that does not
+# refuses here rather than guess; on a fresh host, converge once without the drive.
+- name: Read the root pool this configuration names
+  ansible.builtin.set_fact:
+    billet_root_pool_configured: >-
+      {{ ((billet_effective_config.get('node') or {}).get('firecracker') or {}).get('root_pool') or {} }}
+    billet_root_pool_state_dir: >-
+      {{ (billet_effective_config.get('node') or {}).get('state_dir') or '/var/lib/billet/node' }}
+
+- name: Refuse a root pool drive named by anything but its persistent identity
+  ansible.builtin.assert:
+    that:
+      - billet_root_pool_drive is string
+      - billet_root_pool_drive is match('^/dev/disk/by-id/[A-Za-z0-9._:+-]+$')
+    fail_msg: >-
+      billet_root_pool_drive must be the drive's /dev/disk/by-id/ path (its serial or EUI),
+      never a kernel name such as /dev/nvme1n1, which can name another drive after a reboot.
+  when: billet_root_pool_drive | length > 0
+
+- name: Refuse a root pool drive the configuration does not name as the pool
+  ansible.builtin.assert:
+    that:
+      - billet_root_pool_configured is mapping
+      - billet_root_pool_configured.get('metadata') == '/dev/disk/by-partlabel/billet-thin-metadata'
+      - billet_root_pool_configured.get('data') == '/dev/disk/by-partlabel/billet-thin-data'
+    fail_msg: >-
+      billet_root_pool_drive is set, so billet_config must name its pool:
+      node.firecracker.root_pool.metadata /dev/disk/by-partlabel/billet-thin-metadata and
+      data /dev/disk/by-partlabel/billet-thin-data, the labels `billet node thin-pool init` gives.
+  when: billet_root_pool_drive | length > 0
+
+- name: Ask billet what the root pool drive is
+  ansible.builtin.command:
+    argv:
+      - "{{ billet_root_pool_billet }}"
+      - node
+      - thin-pool
+      - inspect
+      - --disk
+      - "{{ billet_root_pool_drive }}"
+      - --json
+  register: billet_root_pool_inspect
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  become: true
+  when: billet_root_pool_drive | length > 0
+
+- name: Refuse a root pool drive billet could not judge
+  ansible.builtin.assert:
+    that:
+      - billet_root_pool_inspect.rc == 0
+      - billet_root_pool_inspect.stdout is match('^\{"drive":"[a-z0-9_-]+","state":"(blank|pool|refused)"(,"reason":".*")?\}$')
+    fail_msg: >-
+      billet could not say what {{ billet_root_pool_drive }} is (exit {{ billet_root_pool_inspect.rc }}):
+      {{ billet_root_pool_inspect.stderr | default('') }}. A billet without `node thin-pool inspect`
+      must be upgraded before a root pool drive is named.
+  when: billet_root_pool_drive | length > 0
+
+- name: Read billet's answer about the root pool drive
+  ansible.builtin.set_fact:
+    billet_root_pool_drive_state: "{{ billet_root_pool_inspect.stdout | from_json }}"
+  when: billet_root_pool_drive | length > 0
+
+- name: Refuse a root pool drive that is neither blank nor already the pool
+  ansible.builtin.assert:
+    that:
+      - billet_root_pool_drive_state.state in ['blank', 'pool']
+    fail_msg: >-
+      {{ billet_root_pool_drive }} ({{ billet_root_pool_drive_state.drive }}) is refused as a root
+      pool: {{ billet_root_pool_drive_state.reason | default('') }}. Nothing was erased.
+  when: billet_root_pool_drive | length > 0
+
+# ONLY WHERE A POOL'S REGISTRY IS: a node that never had a pool has none, and an older
+# billet, which has no `thin-pool recorded`, is never asked on it.
+- name: Find whether this node has a root pool registry
+  ansible.builtin.stat:
+    path: "{{ billet_root_pool_state_dir }}/{{ item }}"
+  loop:
+    - thin-volumes.json
+    - thin-discarded.json
+  register: billet_root_pool_registry_files
+  check_mode: false
+  become: true
+  when:
+    - billet_root_pool_configured | length == 0
+
+- name: Decide whether this node has a root pool registry
+  ansible.builtin.set_fact:
+    billet_root_pool_registry_exists: >-
+      {{ billet_root_pool_registry_files.results | default([]) | selectattr('stat', 'defined')
+         | selectattr('stat.exists') | list | length > 0 }}
+
+- name: Ask billet how many volumes this node's root pool records
+  ansible.builtin.command:
+    argv:
+      - "{{ billet_root_pool_billet }}"
+      - node
+      - thin-pool
+      - recorded
+      - --state-dir
+      - "{{ billet_root_pool_state_dir }}"
+  register: billet_root_pool_recorded
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  become: true
+  when:
+    - billet_root_pool_configured | length == 0
+    - billet_root_pool_registry_exists | bool
+
+- name: Refuse to take a root pool away while it records volumes
+  ansible.builtin.assert:
+    that:
+      - billet_root_pool_recorded.rc == 0
+      - billet_root_pool_recorded.stdout is match('^\{"volumes":0,"discarded":0,"origins":0\}$')
+    fail_msg: >-
+      This configuration names no root pool, and billet says this node's pool still records
+      volumes or origins, or could not tell ({{ billet_root_pool_recorded.stdout | default('') }}
+      {{ billet_root_pool_recorded.stderr | default('') }}). Drain the node, wait until
+      `billet check` shows no root pool volume recorded, and converge again.
+  when:
+    - billet_root_pool_configured | length == 0
+    - billet_root_pool_registry_exists | bool
