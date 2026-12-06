@@ -16,6 +16,7 @@ Each invariant below is one line here and stated in full, with the incident or m
 ### The gate and CI: [references/gate.md](references/gate.md)
 
 - **A session verifies what it changed with `scripts/gates/verify.sh`; the full gate is CI's.**
+- **Before an admin merge, every session runs the one pre-merge gate, `scripts/gates/premerge.sh <base>`, on billet-testenv, in a gate slot.**
 - **A green `scripts/gates/check.sh` is necessary, not sufficient.**
 - **Lint runs twice, and the second pass is the one that speaks for production.**
 - **Coverage instrumentation is part of the gate.**
@@ -48,7 +49,7 @@ Measured facts for this area, dated: [references/measured-facts.md](references/m
 
 ## Checklists
 
-**Before a commit.** `scripts/gates/verify.sh`; then push and read CI (`gh pr checks <n> --watch`, `gh run view <id> --log-failed`). Lint packages with `--allow-serial-runners`, never files; run tests without `-race`, and a concurrency test under `-race` on its own package only ([references/gate.md](references/gate.md)).
+**Before a commit.** `scripts/gates/verify.sh`; before the merge, `scripts/gates/premerge.sh <base>` on billet-testenv ([references/gate.md](references/gate.md)); then push and read CI (`gh pr checks <n> --watch`, `gh run view <id> --log-failed`). Lint packages with `--allow-serial-runners`, never files; run tests without `-race`, and a concurrency test under `-race` on its own package only ([references/gate.md](references/gate.md)).
 
 **A finding.** Fix the cause. A suppression is `//nolint:<linter> // <reason>` (or `//billet:ignore <analyzer> // <reason>`); a bare or unused directive is itself reported.
 

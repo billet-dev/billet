@@ -1217,6 +1217,12 @@ jobs:
       - name: Prove the host role keeps LVM's scans off mapped RBD images
         if: matrix.group == 'shape'
         run: scripts/gates/scenario.sh lvm-rbd-filter-check
+      # A converge on a host reinstalled after losing its system drive found no ceph.conf
+      # and would have bootstrapped a new cluster beside the old one's OSDs (#1574).
+      # Escalated, as the role is.
+      - name: Prove the host role never bootstraps a new Ceph cluster beside an existing one's OSDs
+        if: matrix.group == 'shape'
+        run: scripts/gates/scenario.sh ceph-bootstrap-guard-check
 
       # The PostgreSQL ledger shipped and the role read
       # server.state_dir, which such a config does not have — so every one of

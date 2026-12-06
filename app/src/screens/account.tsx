@@ -11,7 +11,15 @@ function when(rfc3339: string): string {
   return Number.isNaN(t.getTime()) ? rfc3339 : t.toLocaleString();
 }
 
-export function AccountView({ session, onSignOut }: { session: Session; onSignOut: () => void }) {
+export function AccountView({
+  session,
+  onSignOut,
+  notice = "",
+}: {
+  session: Session;
+  onSignOut: () => void;
+  notice?: string;
+}) {
   const owners = session.scope.owners ?? [];
   const repositories = session.scope.repositories ?? [];
   const github = session.github_login;
@@ -54,6 +62,7 @@ export function AccountView({ session, onSignOut }: { session: Session; onSignOu
         <PageLink href="/api/v1/openapi.json">Its OpenAPI document</PageLink>
       </Body>
       <Button title="Sign out" onPress={onSignOut} />
+      {notice ? <Body>{notice}</Body> : null}
     </Screen>
   );
 }

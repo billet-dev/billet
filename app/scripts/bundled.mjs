@@ -1,9 +1,9 @@
-// notices.mjs collects the licenses of every npm package whose code is in the app's web
+// bundled.mjs collects the licenses of every npm package whose code is in the app's web
 // export, for scripts/mknotices to render into the release's notices (#519). Which packages
 // are in the export is read from its source maps, so a package the build only uses (the CLI,
 // the bundler, the tests' tools) is not named, and one the bundle carries is never missed.
 //
-// Usage: node scripts/notices.mjs <directory holding the export's .map files> <output.json>
+// Usage: node scripts/bundled.mjs <directory holding the export's .map files> <output.json>
 // It reads only this app's node_modules, writes one JSON document, and fails on anything it
 // cannot read rather than writing a shorter list.
 import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
@@ -11,7 +11,7 @@ import { join, relative, resolve, sep } from "node:path";
 
 const [mapsDir, out] = process.argv.slice(2);
 if (!mapsDir || !out) {
-  console.error("usage: node scripts/notices.mjs <maps directory> <output.json>");
+  console.error("usage: node scripts/bundled.mjs <maps directory> <output.json>");
   process.exit(2);
 }
 
@@ -33,9 +33,11 @@ function maps(dir) {
 
 // packageDir is the directory of the package a bundled source belongs to, as a path under
 // the app: its last node_modules segment and the package's name after it (two segments for
-// a scoped package), or null for the app's own code.
+// a scoped package), or null for the app's own code. Metro names a source by its path from the
+// app's root with a leading slash ("/node_modules/react/index.js"), never the host's absolute
+// path, which is part of why the export is the same from any checkout.
 function packageDir(source) {
-  const parts = resolve(root, source).split(sep);
+  const parts = resolve(root, source.replace(/^\/+/, "")).split(sep);
   const at = parts.lastIndexOf("node_modules");
   if (at < 0) {
     return null;
@@ -59,12 +61,21 @@ const mapFiles = maps(mapsDir);
 if (mapFiles.length === 0) {
   throw new Error(`no source map under ${mapsDir}`);
 }
+// sourcesOf is every source a map names: its own, or, for an index map (one of sections, as
+// Metro writes a chunk shared by several bundles), each section's.
+function sourcesOf(map, file) {
+  if (Array.isArray(map.sources)) {
+    return map.sources;
+  }
+  if (Array.isArray(map.sections)) {
+    return map.sections.flatMap((s) => sourcesOf(s.map ?? {}, file));
+  }
+  throw new Error(`${file} holds no sources and no sections`);
+}
+
 for (const file of mapFiles) {
   const map = JSON.parse(readFileSync(file, "utf8"));
-  if (!Array.isArray(map.sources)) {
-    throw new Error(`${file} holds no sources`);
-  }
-  for (const source of map.sources) {
+  for (const source of sourcesOf(map, file)) {
     const dir = packageDir(source);
     if (dir !== null) {
       dirs.add(dir);

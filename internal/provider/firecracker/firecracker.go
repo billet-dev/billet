@@ -353,6 +353,9 @@ type Provider struct {
 	// (#1392); seams, so a test stands in for the kernel's cgroup v2.
 	cgroupStateFn func(jail) (cgroupState, error)
 	cgroupKillFn  func(jail) error
+	// killWait bounds how long a killed VMM's cgroup is given to empty (cgroupKillWait), a
+	// test's to shorten.
+	killWait time.Duration
 	// procMountInfoPath is this process's mountinfo, cgroupNS reads a cgroup namespace's link
 	// and mountIDFn a path's mount: together they prove the cgroup2 mount the host's whole
 	// hierarchy. bootIDPath is this boot's id.
@@ -395,6 +398,10 @@ type Provider struct {
 	hostNSMu   sync.Mutex
 	hostNS     netNamespace
 	openHostNS func() (netNamespace, error)
+	// hostRulesMu holds writeHostRules to one at a time: a browser session's starts run
+	// beside each other (#1132), and each reads the host's networks, writes the rules from
+	// them and proves them, which another's write must not fall between.
+	hostRulesMu sync.Mutex
 	// linkAlias reads the alias the kernel keeps on a device (sysLinkAlias), and
 	// bridgeAddress a device's IPv4 address; seams because they read the host.
 	linkAlias     func(name string) (string, bool, error)
@@ -625,6 +632,7 @@ func New(owner string, cfg config.FirecrackerConfig, disk RootDisk, opts ...Opti
 	p.removeJailFn = jail.remove
 	p.cgroupStateFn = p.cgroupStateOf
 	p.cgroupKillFn = p.killCgroup
+	p.killWait = cgroupKillWait
 	p.runningVMM = func(ctx context.Context, j jail, res resources) (*os.File, error) {
 		return apiPeerExecutable(ctx, j.socket(), res.UID)
 	}
@@ -3012,6 +3020,18 @@ func (p *Provider) awaitExit(ctx context.Context, j jail, pid int) error {
 // stop, and teardown goes no further.
 const exitWait = 5 * time.Second
 
+// cgroupKillWait bounds how long a killed VMM's cgroup is given to empty before its teardown
+// fails (#1554). A VMM killed while the host holds its root device's dirty pages writes them
+// back inside its exit before it leaves the cgroup: measured on the reference node on
+// 2026-12-06, 3.9-8.1 s for 2 GiB with nothing queued, 4.5 s for 2 GiB written through the
+// VMM's own descriptor, and about 4.7 s for a real VMM, longer under load. At exitWait's 5 s
+// the teardown failed and the job's capacity stayed held until the control plane asked
+// again, 30-55 s later (273 such failures in two days on that node); waiting here frees it
+// the moment the cgroup is proved empty. Bounded, since a VMM that never leaves still holds
+// this lease's lock and the node's lifecycle gate: a cgroup still populated after it is
+// could-not-tell, as before.
+const cgroupKillWait = 60 * time.Second
+
 // unwindBeforeClone releases bookkeeping established before any host device,
 // cgroup or root disk could exist.
 //
@@ -3198,7 +3218,27 @@ func (p *Provider) Find(ctx context.Context, name string) (*Instance, bool, erro
 		return nil, false, err
 	}
 
-	return &Instance{ID: name, Name: name, Running: running}, true, nil
+	inst := &Instance{ID: name, Name: name, Running: running}
+	inst.Interface, inst.InterfaceRouted = recordedInterface(j)
+
+	return inst, true, nil
+}
+
+// recordedInterface is the host's end of a jail's network as its record names it (#1483): a workspace's
+// veth, routed, or its tap otherwise. Read after runState has read the same record, so one that cannot be
+// read has failed the List or the Find already; one that stops reading between the two names none, which
+// is no answer short: whether the instance runs was told.
+func recordedInterface(j jail) (string, bool) {
+	res, err := resourcesOf(j)
+	if err != nil {
+		return "", false
+	}
+
+	if res.Workspace != nil {
+		return res.Workspace.Link, true
+	}
+
+	return res.Tap, false
 }
 
 // List reports every microVM this backend is running for billet.
@@ -3275,9 +3315,10 @@ func (p *Provider) List(ctx context.Context) ([]*Instance, error) {
 				return nil, err
 			}
 
-			instances = append(instances, &Instance{
-				ID: name, Name: name, Running: running, Ended: ended,
-			})
+			inst := &Instance{ID: name, Name: name, Running: running, Ended: ended}
+			inst.Interface, inst.InterfaceRouted = recordedInterface(j)
+
+			instances = append(instances, inst)
 		}
 	}
 

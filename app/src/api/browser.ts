@@ -3,15 +3,23 @@
 import { answer, newApi, signInAgain, type Memory } from "./client";
 import { signOut as postSignOut, type SignOutDocument } from "./signout";
 
-const forgetful: Memory = { getItem: () => null, setItem: () => {} };
+// A MEMORY OF THIS PAGE'S OWN where the tab's storage cannot be had, so the guard against
+// sending the browser round a sign-in again and again holds whatever the browser allows.
+const items = new Map<string, string>();
+const pageMemory: Memory = { getItem: (k) => items.get(k) ?? null, setItem: (k, v) => void items.set(k, v) };
 
 function memory(): Memory {
   try {
-    return window.sessionStorage;
+    const s = window.sessionStorage;
+    s.getItem("billet.probe");
+
+    return s;
   } catch {
-    return forgetful;
+    return pageMemory;
   }
 }
+
+const secure = window.location.protocol === "https:";
 
 export const api = newApi(window.location.origin, undefined, () => document.cookie);
 
@@ -22,7 +30,8 @@ export function ask<T>(call: Promise<{ data?: T; error?: unknown; response: Resp
   });
 }
 
-// signOut posts the edge's own sign-out form from this page.
-export function signOut(): void {
-  postSignOut(document as unknown as SignOutDocument);
+// signOut posts the edge's own sign-out form from this page, answering false where the
+// browser holds no sign-out token to post.
+export function signOut(): boolean {
+  return postSignOut(document as unknown as SignOutDocument, secure);
 }

@@ -37,21 +37,22 @@ function aDocument(cookie: string) {
 }
 
 describe("signOut", () => {
-  it("posts the edge's sign-out form with the session's CSRF token", () => {
-    const { doc, posted } = aDocument("a=1; billet-csrf=tok");
+  it("posts the edge's sign-out form with the session's CSRF token, by the scheme's cookie", () => {
+    const { doc, posted } = aDocument("a=1; billet-csrf=planted; __Host-billet-csrf=tok");
 
-    signOut(doc);
+    expect(signOut(doc, true)).toBe(true);
 
     expect(posted).toEqual([
       { method: "post", action: "/auth/sign-out", fields: [{ type: "hidden", name: signOutField, value: "tok" }] },
     ]);
   });
 
-  it("posts no token it cannot tell is the session's, and the edge refuses it", () => {
-    const { doc, posted } = aDocument("billet-csrf=one; billet-csrf=planted");
+  it("posts nothing where it cannot tell the session's token, which the edge would refuse as out of date", () => {
+    for (const cookies of ["", "billet-csrf=planted", "__Host-billet-csrf=one; __Host-billet-csrf=two"]) {
+      const { doc, posted } = aDocument(cookies);
 
-    signOut(doc);
-
-    expect(posted[0]!.fields[0]!.value).toBe("");
+      expect(signOut(doc, true)).toBe(false);
+      expect(posted).toEqual([]);
+    }
   });
 });
