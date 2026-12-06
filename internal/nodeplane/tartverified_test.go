@@ -26,19 +26,19 @@ func TestARegistrationCarriesItsNodesMacOSLimitFromItsVersion(t *testing.T) {
 
 	p := New(slog.New(slog.DiscardHandler), deployment, time.Minute, WithMacOSLimits(limit))
 
-	res := p.wireResponse(41, "n1")
+	res := p.wireResponse(41, nodeapi.RegisterRequest{Node: "n1"})
 	if res.MacOSVMLimit == nil || *res.MacOSVMLimit != 5 {
 		t.Fatalf("at wire 41 the answer carries %v, want 5", res.MacOSVMLimit)
 	}
 
 	// A ZERO IS AN ANSWER, which the pointer keeps from reading as silence.
-	res = p.wireResponse(41, "n2")
+	res = p.wireResponse(41, nodeapi.RegisterRequest{Node: "n2"})
 	if res.MacOSVMLimit == nil || *res.MacOSVMLimit != 0 {
 		t.Fatalf("for a node of no macOS guests the answer carries %v, want 0", res.MacOSVMLimit)
 	}
 
 	// LITERAL, so moving the constant cannot move the boundary a fleet already runs.
-	raw, err := json.Marshal(p.wireResponse(40, "n1"))
+	raw, err := json.Marshal(p.wireResponse(40, nodeapi.RegisterRequest{Node: "n1"}))
 	if err != nil {
 		t.Fatal(err)
 	}
