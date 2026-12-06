@@ -645,8 +645,8 @@ func unmapWhatTheRunsMade(t *testing.T, rbd string, plan unmapPlan, bound time.D
 					strings.Join(specs[i:], ", ")))
 			}
 
-			// A REFUSAL IS THE TABLE'S TO JUDGE: another unmapper (the node's own sweep of
-			// orphaned maps) may have taken the device since it was listed.
+			// A REFUSAL IS THE TABLE'S TO JUDGE: another unmapper of the same spec may have
+			// taken the device since it was listed.
 			if r.err != nil {
 				refused = fmt.Sprintf("%v: %s", r.err, strings.TrimSpace(r.stderr))
 
@@ -748,6 +748,13 @@ func runWithin(ctx context.Context, name string, args ...string) (commandResult,
 	case err := <-done:
 		return commandResult{stdout: read(stdout), stderr: read(stderr), err: err}, true
 	case <-ctx.Done():
+		// AN ANSWER THAT CAME AS THE BOUND PASSED is still an answer.
+		select {
+		case err := <-done:
+			return commandResult{stdout: read(stdout), stderr: read(stderr), err: err}, true
+		default:
+		}
+
 		_ = stdout.Close()
 		_ = stderr.Close()
 

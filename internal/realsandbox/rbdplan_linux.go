@@ -52,9 +52,16 @@ type unmapPlan struct {
 //     give it up (unmapWhatTheRunsMade);
 //   - a spec any call asked to remove or rename away, in any order, on any cluster and
 //     with any status, is never unmapped: what has its name may be another's by now;
-//   - nor is a spec any call mapped on two clusters, made there or not, a snapshot's map,
-//     or a map of an image the runs did not make, which a production party maps of its
-//     own.
+//   - nor is a spec any call mapped on two clusters, made there or not, a spec an unmap
+//     by spec with no status named, a snapshot's map, or a map of an image the runs did
+//     not make, which a production party maps of its own.
+//
+// What a spec is counted bounds its unmaps, but an unmap by a device's path (every one
+// the Ceph store makes) names no spec and is not subtracted, so after a clean run the
+// count is every map: the bound holds the teardown to the runs' own maps only because
+// the kernel's table names a device by pool and image, not cluster, and the images the
+// runs made have names no other party gives on any cluster (a lease's, or a time's and
+// a nonce's).
 func planUnmaps(calls []recordedCall) unmapPlan {
 	plan := unmapPlan{unmap: map[string]unmap{}}
 
@@ -67,6 +74,7 @@ func planUnmaps(calls []recordedCall) unmapPlan {
 	// released counts each spec's unmaps by spec that ended well, on any cluster: each
 	// may have released a map of the runs', and a map not counted is never unmapped.
 	released := map[string]int{}
+	unended := map[string]bool{}
 	// clusters is every cluster any call mapped a spec on, whether the runs made it there
 	// or not: an unmap by spec takes whichever device the kernel lists first.
 	clusters := map[string]map[string]bool{}
@@ -80,8 +88,13 @@ func planUnmaps(calls []recordedCall) unmapPlan {
 		case c.call.removed != "":
 			taken[c.call.removed] = true
 		case c.call.unmapped != "":
-			if c.done && c.status == 0 {
+			switch {
+			case c.done && c.status == 0:
 				released[c.call.unmapped]++
+			case !c.done:
+				// AN UNMAP WITH NO STATUS may have released a map or not, so how many of the
+				// spec's maps the runs left cannot be told.
+				unended[c.call.unmapped] = true
 			}
 		case c.call.mapped != "":
 			if clusters[c.call.mapped] == nil {
@@ -132,6 +145,8 @@ func planUnmaps(calls []recordedCall) unmapPlan {
 				"away, so its name may be another's")
 		case len(clusters[spec]) > 1:
 			plan.report = append(plan.report, spec+": mapped by the runs on more than one cluster")
+		case unended[spec]:
+			plan.report = append(plan.report, spec+": unmapped by a run whose end was not recorded")
 		case plan.unmap[spec].maps <= released[spec]:
 			plan.report = append(plan.report, spec+": unmapped by the runs as often as they mapped it")
 		default:

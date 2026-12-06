@@ -42,7 +42,8 @@
 //     time judged again (an unmap never killed, only waited for), and unmaps by its spec,
 //     never by a device number and never killing the unmap, each image a recorded call
 //     made and a recorded call mapped on the same cluster, as often as the kernel's table
-//     maps it and never more often than the runs did. It unmaps nothing at all where the
+//     maps it and never more often than the runs did, less their unmaps of it by spec
+//     that ended well. It unmaps nothing at all where the
 //     sweep proved nothing, a record or a call cannot be read, or a recorded rbd is not
 //     proved ended; and never a spec the runs asked to remove or rename away, a spec any
 //     call mapped on two clusters, a spec the table maps more often than the runs did, a

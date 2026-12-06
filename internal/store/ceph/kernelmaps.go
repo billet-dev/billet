@@ -213,8 +213,8 @@ func (c *Client) mappingState(d *mappedDevice, now time.Time, inSession func(str
 // BY IMAGE, NOT BY DEVICE: the kernel gives a released device's number to the
 // next map, and the proof is about the image. No other path of a node's unmaps an
 // image no session or jail names, so nothing else resolves the same spec
-// meanwhile; a real test's sandbox beside a node unmaps only images its own runs
-// made (internal/realsandbox, #1451), never the node's. ONE UNMAP PER IMAGE A PASS, because `rbd device unmap <spec>`
+// meanwhile. A real test's sandbox beside a node unmaps only images its own runs
+// made (internal/realsandbox, #1451), whose names no node gives. ONE UNMAP PER IMAGE A PASS, because `rbd device unmap <spec>`
 // releases whichever of its mappings comes first, and the next pass takes the
 // next. ONE ATTEMPT, where unmapDevice retries: busy here is a verdict, not a
 // teardown racing a VMM's exit. And never killed by the caller, for

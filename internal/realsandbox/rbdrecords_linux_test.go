@@ -339,9 +339,13 @@ func TestKillingTheRBDWrapperLeavesItsUnmapRunning(t *testing.T) {
 			}
 		})
 
-		// THE PID THE RECORD NAMES IS THE rbd'S OWN, a session's leader: setsid forked nothing.
-		if session := sessionOf(t, c.pid); session != c.pid {
-			t.Errorf("%q: the unmap %d is in session %d, not one of its own", args, c.pid, session)
+		// THE PID THE RECORD NAMES BECOMES A SESSION'S LEADER, setsid forking nothing: the
+		// record is written before the exec of setsid, so the test waits for its setsid().
+		for deadline := time.Now().Add(10 * time.Second); sessionOf(t, c.pid) != c.pid; time.Sleep(20 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("%q: the unmap %d never became a session of its own (it is in %d)", args, c.pid,
+					sessionOf(t, c.pid))
+			}
 		}
 
 		if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM); err != nil {

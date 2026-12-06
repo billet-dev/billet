@@ -46,6 +46,8 @@ func TestARecordedRBDCallIsReadOnlyInBilletsGrammar(t *testing.T) {
 		{"an unmap by a device", with("device", "unmap", "/dev/rbd3"),
 			rbdCall{understood: true, unmaps: true, conf: conf, identity: id}},
 		{"an unmap of a spec billet never gives", []string{"device", "unmap", "a/ns/b"}, rbdCall{}},
+		{"an unmap by its short verb", []string{"unmap", "cache/billet-l1"},
+			rbdCall{understood: true, unmaps: true, unmapped: "cache/billet-l1"}},
 		{"a restore makes nothing of the runs'", with("trash", "restore", "-p", "cache", "--image-id", "ab12", "--image", "x"),
 			rbdCall{understood: true, conf: conf, identity: id}},
 		{"an image named by option, beside a create", []string{"create", "--image", "foo", "cache/bar"}, rbdCall{}},

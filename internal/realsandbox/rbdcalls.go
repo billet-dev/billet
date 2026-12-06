@@ -151,7 +151,7 @@ func parseRBDCall(args []string) rbdCall {
 		verb = words[0]
 	}
 
-	quiet := verb == "device" && len(words) >= 2 && (words[1] == "list" || words[1] == "unmap") ||
+	quiet := verb == "device" && len(words) >= 2 && (words[1] == "list" || words[1] == "unmap") || verb == "unmap" ||
 		verb == "trash" && len(words) >= 2 && (words[1] == "list" || words[1] == "ls" || words[1] == "rm" ||
 			words[1] == "restore") ||
 		rbdQuietVerbs[verb]
@@ -169,13 +169,18 @@ func parseRBDCall(args []string) rbdCall {
 		call.created, ok = spec(words[2], false)
 	case verb == "device" && len(words) == 3 && words[1] == "map", verb == "map" && len(words) == 2:
 		call.mapped, ok = spec(words[len(words)-1], true)
-	case verb == "device" && len(words) >= 2 && words[1] == "unmap":
-		// BY SPEC OR BY DEVICE: an unmap by spec names what it released; one by a device's
-		// path names nothing the records can attribute.
+	case verb == "device" && len(words) >= 2 && words[1] == "unmap", verb == "unmap":
+		// BY SPEC OR BY DEVICE, in either spelling: an unmap by spec names what it released;
+		// one by a device's path names nothing the records can attribute.
 		call.unmaps = true
 
-		if len(words) == 3 && !strings.HasPrefix(words[2], "/") {
-			call.unmapped, ok = spec(words[2], true)
+		named := 3
+		if verb == "unmap" {
+			named = 2
+		}
+
+		if target := words[len(words)-1]; len(words) == named && !strings.HasPrefix(target, "/") {
+			call.unmapped, ok = spec(target, true)
 		}
 	case (verb == "rm" || verb == "remove") && len(words) == 2:
 		call.removed, ok = spec(words[1], false)
