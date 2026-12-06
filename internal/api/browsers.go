@@ -235,8 +235,8 @@ var (
 			"application's is mended by its operator setting it again, a context's only by deleting the context; " +
 			"asking again will not change that until then"}
 	refuseAllowedHostsNotEnforced = &Refusal{http.StatusNotImplemented, CodeNotOffered,
-		"a session with a list of allowed hosts is not offered: no host that runs browser sessions enforces one; " +
-			"asking again will not change that until one is upgraded"}
+		"a session with a list of allowed hosts is not offered: no host that could run its browser golden " +
+			"enforces one; asking again will not change that until such a host is upgraded or can run it"}
 )
 
 // browserRoute is a browser session route: offered only where sessions run, to an

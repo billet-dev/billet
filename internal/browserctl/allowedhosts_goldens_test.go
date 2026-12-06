@@ -2,6 +2,7 @@ package browserctl
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -119,6 +120,25 @@ func TestAListedStartIsNotEnforcedOnlyWhenEveryGoldenSaysSo(t *testing.T) {
 	}
 }
 
+// A LIST NO HOST ENFORCES IS A KEEP-ALIVE'S SLOT NOT RUN (#1031), even beside no room: that answer
+// is no room a moment brings back, so it is never tried again soon.
+func TestAListNoHostEnforcesIsNeverNoCapacityToAKeepAlive(t *testing.T) {
+	t.Parallel()
+
+	for _, err := range []error{
+		alloc.ErrAllowedHostsNotEnforced,
+		fmt.Errorf("%w: %w", alloc.ErrAllowedHostsNotEnforced, alloc.ErrNoCapacity),
+	} {
+		if got := skipReason(err); got != "" {
+			t.Errorf("skipReason(%v) = %q, want not run", err, got)
+		}
+	}
+
+	if got := skipReason(alloc.ErrNoCapacity); got != browser.RunNoCapacity {
+		t.Errorf("skipReason(no room) = %q, want %q", got, browser.RunNoCapacity)
+	}
+}
+
 // A CONTEXT'S START ON ITS PIN, AND ITS KEEP-ALIVE, ARE NOT ENFORCED WHEN THE PIN'S GOLDEN SAYS SO
 // (#1031): the one golden a pinned context starts from answers that no host that could run it
 // enforces its list, which is the start's refusal (never no room) and its keep-alive's slot not run
@@ -135,6 +155,11 @@ func TestAPinnedContextsListedStartIsNotEnforcedWhenItsGoldenSaysSo(t *testing.T
 
 	h.addHostOnAnotherStore(t, "elsewhere", nodeapi.VersionBrowserHosts)
 	h.registerAt(t, nodeapi.VersionBrowserHosts-1)
+
+	// ON ITS PIN, which the walk over every golden would answer the same: this is the pin's path.
+	if v := h.view(t); v.Context.PinnedGoldenID != h.golden {
+		t.Fatalf("the context is pinned to golden %q, want %s", v.Context.PinnedGoldenID, h.golden)
+	}
 
 	_, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID, ContextID: h.context.ID})
 	if !errors.Is(err, alloc.ErrAllowedHostsNotEnforced) || !errors.Is(err, alloc.ErrNoEnforcingHost) ||
