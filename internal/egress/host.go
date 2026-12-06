@@ -2160,10 +2160,25 @@ func (h *Host) Ready() error {
 // IS A ROUTED ONE, whose DNS is its resolver and whose file is its claim on its veth. AN
 // OPEN BRIDGE GUEST IS NOT: it runs as it would have, its names unrecorded, and this says
 // so once.
-func (h *Host) Attach(ctx context.Context, a Attachment, p *Policy) (err error) {
+func (h *Host) Attach(ctx context.Context, a Attachment, p *Policy) error {
 	h.lifecycle.Lock()
 	defer h.lifecycle.Unlock()
 
+	if err := h.attachLocked(ctx, a, p); err != nil {
+		return err
+	}
+
+	// ATTACHED AGAIN, IT IS NO GUEST THAT HAS GONE, once the attach has succeeded: one refused leaves
+	// whatever record it had judged as a gone guest's.
+	h.mu.Lock()
+	delete(h.detachedKeys, a.Key)
+	h.mu.Unlock()
+
+	return nil
+}
+
+// attachLocked is Attach for a caller holding the lifecycle lock.
+func (h *Host) attachLocked(ctx context.Context, a Attachment, p *Policy) error {
 	// A ROUTED GUEST IS WATCHED, so one with no policy at all is refused: it would run with
 	// no resolver and no claim on its veth.
 	if p == nil && a.Kind == Routed {
@@ -2186,16 +2201,6 @@ func (h *Host) Attach(ctx context.Context, a Attachment, p *Policy) (err error) 
 	if !ifaceRe.MatchString(a.Interface) {
 		return fmt.Errorf("egress: %q cannot name a guest's interface", a.Interface)
 	}
-
-	// ATTACHED AGAIN, IT IS NO GUEST THAT HAS GONE, once the attach has succeeded: one refused leaves
-	// whatever record it had judged as a gone guest's.
-	defer func() {
-		if err == nil {
-			h.mu.Lock()
-			delete(h.detachedKeys, a.Key)
-			h.mu.Unlock()
-		}
-	}()
 
 	if err := h.clearName(ctx, a); err != nil {
 		return fmt.Errorf("egress: %s still carries a guest's rules, and they could not be cleared: %w",
@@ -2243,7 +2248,7 @@ func (h *Host) Attach(ctx context.Context, a Attachment, p *Policy) (err error) 
 
 	// A ROUTED GUEST'S DNS IS ITS RESOLVER, and its file its claim on its veth (#1197): one
 	// that could not be watched is refused, never launched with neither.
-	err = h.attach(ctx, a, p, 0)
+	err := h.attach(ctx, a, p, 0)
 	if err != nil && !p.Listed() && !errors.Is(err, errRulesUncertain) && a.Kind != Routed {
 		h.log.Warn("could not watch a guest's DNS; its names will not be recorded", "guest", a.Key, "error", err)
 
