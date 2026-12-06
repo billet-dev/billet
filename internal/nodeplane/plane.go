@@ -1636,6 +1636,7 @@ func (p *Plane) register(
 		// node the plane will never send one.
 		capability := negotiatedWorkspaces(req.Workspaces, negotiated)
 		reg.RunsWorkspaces, reg.BuildsGoldens, reg.GoldenStore = capability.Runs, capability.Builds, capability.Store
+		reg.SaidRunsWorkspaces = capability.Runs
 		reg.SuspendsWorkspaces, reg.ForksWorkspaces = capability.Suspends, capability.Forks
 		reg.SaidSuspends = capability.Runs && req.Workspaces != nil && req.Workspaces.Suspends &&
 			negotiated >= nodeapi.VersionWorkspaceSuspends

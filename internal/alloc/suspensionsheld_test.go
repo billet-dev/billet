@@ -77,6 +77,11 @@ func TestEveryWithdrawalOfSuspendingIsRefusedAndReadinessIsNone(t *testing.T) {
 		"on another site":  {func(r *NodeRegistration) { r.Site = "elsewhere" }, true},
 		"on another store": {func(r *NodeRegistration) { r.GoldenStore = "another-store" }, true},
 		"another backend":  {func(r *NodeRegistration) { r.Provider = config.ProviderDocker }, true},
+		// SAYING IT RUNS WORKSPACES AND NOT THAT IT SUSPENDS, PLACED NONE FOR A HOME IT DOES NOT
+		// SERVE: a withdrawal all the same, judged by what it said.
+		"placed none, saying it runs and not that it suspends": {func(r *NodeRegistration) {
+			r.RunsWorkspaces, r.SaidRunsWorkspaces, r.SuspendsWorkspaces = false, true, false
+		}, true},
 		// SAYING IT SUSPENDS, WHICH IT DOES NOT YET: recorded suspending nothing all the same.
 		"not yet ready": {func(r *NodeRegistration) {
 			r.RunsWorkspaces, r.SuspendsWorkspaces = false, true

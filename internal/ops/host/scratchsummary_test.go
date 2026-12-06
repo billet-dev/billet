@@ -2,11 +2,14 @@ package host
 
 import (
 	"errors"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"strings"
 	"testing"
+
+	"github.com/junioryono/billet/internal/provider/firecracker"
 )
 
 // BILLET CHECK SAYS WHETHER A SUSPENDED WORKSPACE'S SCRATCH CAN BE MADE HERE, AND WHAT IS MISSING
@@ -26,15 +29,15 @@ func TestBilletCheckSaysWhatAScratchLacks(t *testing.T) {
 	}
 
 	// COULD-NOT-TELL IS NEVER "NONE", and every line the provider said is one clause of one line.
-	untold := scratchSummary(errors.New("firecracker: whether this host can make a suspension's encrypted scratch " +
-		"could not be told: the kernel's modules.dep could not be read"))
+	untold := scratchSummary(fmt.Errorf("firecracker: %w: the kernel's modules.dep could not be read",
+		firecracker.ErrScratchUntold))
 	if strings.Contains(untold, "none here") || !strings.Contains(untold, "could not tell") {
 		t.Errorf("a host that could not be told = %q", untold)
 	}
 
 	both := scratchSummary(errors.Join(
-		errors.New("firecracker: this host cannot make a suspension's encrypted scratch without dmsetup"),
-		errors.New("firecracker: whether this host can make a suspension's encrypted scratch could not be told: x")))
+		fmt.Errorf("firecracker: %w without dmsetup", firecracker.ErrScratchMissing),
+		fmt.Errorf("firecracker: %w: x", firecracker.ErrScratchUntold)))
 	if strings.Contains(both, "\n") || strings.Contains(both, "firecracker:") || !strings.Contains(both, "none here") ||
 		!strings.Contains(both, "without dmsetup") || !strings.Contains(both, "could not be told") {
 		t.Errorf("a host missing one thing and unsure of another = %q", both)

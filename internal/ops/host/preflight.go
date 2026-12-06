@@ -1322,7 +1322,7 @@ func scratchSummary(err error) string {
 	}
 
 	said := strings.Join(clauses, "; ")
-	if strings.Contains(said, "could not be told") && !strings.Contains(said, "without") {
+	if errors.Is(err, firecracker.ErrScratchUntold) && !errors.Is(err, firecracker.ErrScratchMissing) {
 		return "workspace suspensions: could not tell whether this host can make them, " + said
 	}
 

@@ -85,6 +85,13 @@ func (p *Provider) scratchFor(instance string) (scratchRecord, error) {
 // errNoScratch is a node configured to make no scratch.
 var errNoScratch = errors.New("this node makes no encrypted scratch")
 
+// ErrScratchMissing is a host without something a scratch is made with, and ErrScratchUntold
+// one where whether it has it could not be told; ScratchReady wraps each it found.
+var (
+	ErrScratchMissing = errors.New("this host cannot make a suspension's encrypted scratch")
+	ErrScratchUntold  = errors.New("whether this host can make a suspension's encrypted scratch could not be told")
+)
+
 // check refuses a record that is not instance's scratch: a recorded name this provider would
 // not make for it is never acted on.
 //
@@ -150,6 +157,8 @@ func (p *Provider) dmCryptAvailable() (bool, error) {
 		dir = filepath.Join(kernelModules, unix.ByteSliceToString(uts.Release[:]))
 	}
 
+	read := 0
+
 	for _, list := range []string{"modules.builtin", "modules.dep"} {
 		raw, err := os.ReadFile(filepath.Join(dir, list))
 
@@ -160,6 +169,8 @@ func (p *Provider) dmCryptAvailable() (bool, error) {
 			return false, fmt.Errorf("firecracker: the kernel's %s could not be read: %w", list, err)
 		}
 
+		read++
+
 		for line := range strings.Lines(string(raw)) {
 			object, _, _ := strings.Cut(strings.TrimSpace(line), ":")
 			if strings.HasSuffix(object, dmCryptObject) || strings.HasSuffix(object, dmCryptObject+".zst") ||
@@ -167,6 +178,13 @@ func (p *Provider) dmCryptAvailable() (bool, error) {
 				return true, nil
 			}
 		}
+	}
+
+	// NEITHER LIST THERE SAYS NOTHING OF THE KERNEL: a kernel installed without its tree, or a
+	// unit that hides it (ProtectKernelModules), and dm-crypt built in has no /sys/module entry.
+	if read == 0 {
+		return false, fmt.Errorf("firecracker: whether dm-crypt is in the kernel could not be told: neither "+
+			"modules.builtin nor modules.dep is under %s", dir)
 	}
 
 	return false, nil
@@ -204,13 +222,11 @@ func (p *Provider) ScratchReady() error {
 	var errs []error
 
 	if len(missing) > 0 {
-		errs = append(errs, fmt.Errorf("firecracker: this host cannot make a suspension's encrypted scratch without %s",
-			strings.Join(missing, ", ")))
+		errs = append(errs, fmt.Errorf("firecracker: %w without %s", ErrScratchMissing, strings.Join(missing, ", ")))
 	}
 
 	if len(untold) > 0 {
-		errs = append(errs, fmt.Errorf("firecracker: whether this host can make a suspension's encrypted scratch "+
-			"could not be told: %w", errors.Join(untold...)))
+		errs = append(errs, fmt.Errorf("firecracker: %w: %w", ErrScratchUntold, errors.Join(untold...)))
 	}
 
 	return errors.Join(errs...)
@@ -424,7 +440,8 @@ func (p *Provider) mappingExists(name string) (bool, error) {
 		raw, err := os.ReadFile(filepath.Join(p.sysBlock, e.Name(), "dm", "name"))
 
 		switch {
-		case errors.Is(err, fs.ErrNotExist):
+		case errors.Is(err, fs.ErrNotExist), errors.Is(err, unix.ENODEV):
+			// GONE WHILE IT WAS READ: sysfs answers either for a device removed meanwhile.
 			continue
 		case err != nil:
 			return false, fmt.Errorf("firecracker: read the name of device-mapper device %s: %w", e.Name(), err)

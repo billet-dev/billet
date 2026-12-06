@@ -418,7 +418,17 @@ func TestAScratchIsReadyOnlyWithEverythingItNeeds(t *testing.T) {
 	h.p.lookPath = func(bin string) (string, error) { return "/usr/sbin/" + bin, nil }
 	h.p.dmCrypt, h.p.modulesDir = "/nonexistent/dm_crypt", t.TempDir()
 
-	if err := h.p.ScratchReady(); err == nil || !strings.Contains(err.Error(), "dm_crypt") {
+	// NEITHER MODULE LIST THERE SAYS NOTHING OF THE KERNEL, as under a unit that hides them.
+	if err := h.p.ScratchReady(); !errors.Is(err, ErrScratchUntold) || errors.Is(err, ErrScratchMissing) {
+		t.Errorf("a node whose module lists are not there = %v, want could-not-tell", err)
+	}
+
+	if err := os.WriteFile(filepath.Join(h.p.modulesDir, "modules.dep"), []byte("kernel/fs/ext4.ko:\n"),
+		0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := h.p.ScratchReady(); !errors.Is(err, ErrScratchMissing) || !strings.Contains(err.Error(), "dm_crypt") {
 		t.Errorf("a node without dm-crypt = %v, want it named", err)
 	}
 

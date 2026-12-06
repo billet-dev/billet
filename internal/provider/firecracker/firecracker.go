@@ -3132,6 +3132,19 @@ func (p *Provider) unwind(
 	// AND A WORKSPACE'S NAMESPACE IS LET GO, the VMM that may hold it proved gone.
 	p.workspaces.drop(spec.Name)
 
+	// THE RECORD READ AGAIN, WHOLE, BEFORE ANYTHING IS DECIDED FROM IT (#514): a restore records
+	// its resume, its checkout and its view after the copy this unwind was given, and the
+	// store a root is in and what a capture named are judged, and the record written below
+	// written, from what the jail holds.
+	current, err := claimedResources(j, res)
+	if err != nil {
+		failures = append(failures, err)
+
+		return errors.Join(failures...)
+	}
+
+	res = current
+
 	// THE JAIL STAYS UNTIL THE DISK IS GONE. A correlated Ceph failure can make
 	// both the launch and this cleanup fail; preserving the owner marker and claims
 	// is what turns that from an unattributable RBD orphan into retryable custody.
@@ -3151,18 +3164,7 @@ func (p *Provider) unwind(
 	}
 
 	// A RESUME'S SCRATCH, AND ITS ROOT AS ITS RECORDS SAY (#514): one never proved running
-	// gives its disk back to its suspension, never to the trash. THE RECORD READ AGAIN, WHOLE:
-	// a restore records its resume, its checkout and its view after the copy this unwind was
-	// given, and the record written below must not take back what it wrote.
-	current, err := claimedResources(j, res)
-	if err != nil {
-		failures = append(failures, err)
-
-		return errors.Join(failures...)
-	}
-
-	res = current
-
+	// gives its disk back to its suspension, never to the trash.
 	if err := p.releaseScratch(ctx, spec.Name, res); err != nil {
 		failures = append(failures, err)
 

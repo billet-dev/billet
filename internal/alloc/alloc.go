@@ -2340,6 +2340,11 @@ type NodeRegistration struct {
 	// (SaidSuspendsWireVersion): kept apart, since below the sealed wire it suspends
 	// nothing and still forks. It is not recorded for itself.
 	SaidSuspends bool
+	// SaidRunsWorkspaces is the node saying it runs workspaces, before anything of the
+	// deployment's own (a home backend it does not serve) placed it none: what a withdrawal of
+	// suspending is judged by (#514), since a node placed none still holds its generations. It
+	// is not recorded for itself.
+	SaidRunsWorkspaces bool
 	// ForksWorkspaces is what the node said about taking a view of a workspace and forking
 	// one (nodeapi.VersionWorkspaceForks): a view or a fork is placed only on a host that
 	// said it, or that said it suspends, since a backend that suspends forks too.
@@ -3015,7 +3020,8 @@ func (a *Allocator) RegisterNode(ctx context.Context, reg NodeRegistration) (int
 		// so nothing of its store is asked of it until it says one again.
 		store := strings.TrimSpace(reg.GoldenStore)
 		moved := existed && (current != string(kind) || currentSite != reg.Site)
-		withdrawn := reg.WireVersion < SuspendsWireVersion || (reg.RunsWorkspaces && !reg.SuspendsWorkspaces)
+		withdrawn := reg.WireVersion < SuspendsWireVersion ||
+			((reg.RunsWorkspaces || reg.SaidRunsWorkspaces) && !reg.SuspendsWorkspaces)
 
 		if moved || withdrawn || store != "" {
 			held, err := q.ListWorkspacesHoldingGenerationsOnNode(ctx, ledgerdb.ListWorkspacesHoldingGenerationsOnNodeParams{
