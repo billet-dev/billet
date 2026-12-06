@@ -94,7 +94,7 @@ describe("a schedule's form", () => {
   });
 
   it("clears a ref, leaves keep hours behind, and asks an hour for a cleared time limit", () => {
-    const s = aSchedule({ ref: "main", end: "keep_hours", keep_hours: 6 });
+    const s = aSchedule({ ref: "main", end: "keep_hours", keep_hours: 6, time_limit: "2h0m0s" });
     const f = formOf(s);
     expect(editOf(s, { ...f, ref: "" })).toEqual({ ref: "" });
     expect(editOf(s, { ...f, end: "destroy" })).toEqual({ end: "destroy" });
