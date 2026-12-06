@@ -554,7 +554,7 @@ func TestAScratchsLoopDeviceIsFoundAndProvedDetached(t *testing.T) {
 }
 
 // LOSETUP'S ANSWER IS A LOOP DEVICE, OR NOTHING IS MAPPED ON IT (#514): an answer naming another
-// device makes no mapping and leaves no file.
+// device makes no mapping, and its removal keeps the file whose backing it cannot tell.
 func TestAScratchIsMappedOnlyOnALoopDevice(t *testing.T) {
 	t.Parallel()
 
@@ -571,8 +571,10 @@ func TestAScratchIsMappedOnlyOnALoopDevice(t *testing.T) {
 		}
 	}
 
-	if _, err := os.Stat(s.File); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("the refused scratch left its file: %v", err)
+	// AND ITS FILE IS KEPT: the kernel's listing then names a device that is no loop device,
+	// which says nothing of what backs the file, so its removal is could-not-tell.
+	if _, err := os.Stat(s.File); err != nil {
+		t.Errorf("the refused scratch's file went with its backing untold: %v", err)
 	}
 }
 

@@ -140,12 +140,21 @@ func (p *Provider) releaseRoot(ctx context.Context, id string, res resources) er
 
 		lease, _ := provider.LeaseOf(id)
 
-		complete, err := p.generationComplete(s.Workspace, s.Generation, lease)
+		// ITS RECORD IS READ ONLY WHERE IT WAS WRITTEN: under another generations directory, what
+		// this node's says of it is nothing.
+		var (
+			complete bool
+			err      error
+		)
 
-		switch {
-		case err == nil && s.Generations != p.generationsDir:
+		if s.Generations != p.generationsDir {
 			err = fmt.Errorf("its record was written under %s, and this node keeps generations under %s",
 				bounded(s.Generations), p.generationsDir)
+		} else {
+			complete, err = p.generationComplete(s.Workspace, s.Generation, lease)
+		}
+
+		switch {
 		case err == nil && !complete && s.Phase == suspendComplete:
 			// RECORDED COMPLETE ONLY ONCE ITS RECORD WAS DURABLE: an absent record is one gone, not
 			// one never written.
