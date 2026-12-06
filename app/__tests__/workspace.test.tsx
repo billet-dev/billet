@@ -42,6 +42,8 @@ describe("a workspace's screen", () => {
     expect(a.onSuspend).toHaveBeenCalledTimes(1);
     expect(a.onRemove).toHaveBeenCalledWith(false);
     expect(a.onStartAgent).toHaveBeenCalledWith(true);
+    await fireEvent.press(button("Start the agent")!);
+    expect(a.onStartAgent).toHaveBeenLastCalledWith(false);
   });
 
   it("offers a suspended workspace's owner its resume, and no ask of a running one", async () => {

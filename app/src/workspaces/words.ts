@@ -31,10 +31,16 @@ export function moving(ws: Pick<Workspace, "state" | "request">): boolean {
   return ["creating", "suspending", "resuming", "destroying"].includes(ws.state) || ws.request !== "";
 }
 
-// branchOf is the branch billet knows a workspace's checkout is on, and how it knows: a fork's
-// own branch, the branch its guest last said, or the ref it was created at; empty for none.
+// branchOf is the branch billet knows a workspace's checkout is on: a fork's own branch, the
+// branch its guest last said, or the ref it was created at; empty for none.
 export function branchOf(ws: Pick<Workspace, "branch" | "checkout_branch" | "ref">): string {
   return ws.branch || ws.checkout_branch || ws.ref || "";
+}
+
+// branchSaidByGuest says branchOf's answer is the guest's claim, which is shown as the
+// guest's, never as billet's word.
+export function branchSaidByGuest(ws: Pick<Workspace, "branch" | "checkout_branch">): boolean {
+  return ws.branch === "" && ws.checkout_branch !== "";
 }
 
 // pullRequestsOf is GitHub's search for a workspace's pull requests: those whose head is the
@@ -79,11 +85,20 @@ export function agentSummary(agent: AgentState | null | undefined): string {
   return hook === "" ? session : `${session}, ${hook}`;
 }
 
-// startSettled says what became of an agent start its owner asked, once it is no longer under
-// way: the outcome, or empty while it is starting or its guest has not said.
-export function startSettled(agent: AgentState | null | undefined, request: string): string {
-  if (!agent || agent.read !== "read" || agent.start_request !== request) {
+// startSettled says what became of an agent start its owner asked, request by its id and before
+// the start the workspace showed when it was asked, once it is no longer under way: the
+// outcome, that a later start replaced it, or empty while it is starting or its guest has not
+// said.
+export function startSettled(agent: AgentState | null | undefined, request: string, before = ""): string {
+  if (!agent || agent.read !== "read" || !agent.start_request) {
     return "";
+  }
+
+  // ANOTHER START ASKED SINCE (a collaborator's, or this person's elsewhere) is the one its
+  // guest now speaks of, so this one's outcome will never be said; the start shown before this
+  // one was asked is only a read the control plane shared from before it (two seconds).
+  if (agent.start_request !== request) {
+    return agent.start_request === before ? "" : "replaced by a later start";
   }
 
   return agent.start_outcome && agent.start_outcome !== "starting" ? agent.start_outcome : "";

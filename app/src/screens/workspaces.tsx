@@ -3,7 +3,7 @@ import { Link } from "expo-router";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 
 import { Body, Button, colors, Row, Screen, Title } from "../ui/kit";
-import { branchOf, stateWord, type Workspace } from "../workspaces/words";
+import { branchOf, branchSaidByGuest, stateWord, type Workspace } from "../workspaces/words";
 
 export function WorkspaceListView({
   workspaces,
@@ -20,8 +20,8 @@ export function WorkspaceListView({
     <Screen>
       <Title>Workspaces</Title>
       <Row>
-        <Button title="Yours" kind={shared ? "plain" : "primary"} onPress={() => onShared(false)} />
-        <Button title="Shared with you" kind={shared ? "primary" : "plain"} onPress={() => onShared(true)} />
+        <Button title="Yours" kind={shared ? "plain" : "primary"} pressed={!shared} onPress={() => onShared(false)} />
+        <Button title="Shared with you" kind={shared ? "primary" : "plain"} pressed={shared} onPress={() => onShared(true)} />
         {shared ? null : <Button title="New workspace" onPress={onNew} />}
       </Row>
       {workspaces.length === 0 ? (
@@ -36,7 +36,7 @@ export function WorkspaceListView({
             </View>
             <Text style={styles.detail}>
               {ws.repository}
-              {branchOf(ws) ? ` · ${branchOf(ws)}` : ""}
+              {branchOf(ws) ? ` · ${branchOf(ws)}${branchSaidByGuest(ws) ? " (as its guest said)" : ""}` : ""}
               {shared ? ` · ${ws.owner}'s, as ${ws.role}` : ""}
             </Text>
           </Pressable>

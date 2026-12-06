@@ -41,7 +41,9 @@ describe("a workspace's words", () => {
   it("settles an agent start only on its own request's outcome, never while it starts", () => {
     const agent = { read: "read", reported_by: "guest", start_request: "s-1", start_outcome: "started" };
     expect(startSettled(agent, "s-1")).toBe("started");
-    expect(startSettled(agent, "s-2")).toBe("");
+    expect(startSettled(agent, "s-2", "s-1")).toBe("");
+    expect(startSettled(agent, "s-2")).toBe("replaced by a later start");
+    expect(startSettled({ read: "read", reported_by: "guest" }, "s-2")).toBe("");
     expect(startSettled({ ...agent, start_outcome: "starting" }, "s-1")).toBe("");
     expect(startSettled({ ...agent, read: "unknown" }, "s-1")).toBe("");
   });
