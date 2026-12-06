@@ -95,7 +95,12 @@ export function decodeScreen(payload) {
 
 // toPage is where a point on the screen, in client pixels, falls on the page the frame
 // shows, in the page's CSS pixels, given where the picture is drawn (rect, as
-// getBoundingClientRect answers it, after any zoom); null outside it.
+// getBoundingClientRect answers it, after any zoom); null outside it. BY THE FRAME'S WIDTH
+// AND HEIGHT ALONE: an input's coordinates are the viewport's, not the document's, as the
+// picture is, so the frame's scroll offsets are not added (measured on Chrome 158 under the
+// engine's emulation, which is not a mobile one, so a page's scale is 1 and its visual
+// viewport its layout viewport: internal/guestbrowser's
+// TestRealChromeMapsAPointOnThePictureOntoThePage, 2026-12-05).
 // With clamp, a point outside the picture is taken to its nearest edge, as a press's
 // release dragged off the picture is.
 export function toPage(meta, rect, clientX, clientY, clamp = false) {
@@ -594,6 +599,150 @@ export class Arm {
 // kindOf is a mirrored field's kind: what the platform would offer to fill in it.
 export function kindOf(want) {
   return want ? `${want.element}:${want.type}:${want.autocomplete}` : "";
+}
+
+// DISPLAY_WAIT is how long a view that connected may show no picture of a page there
+// is before it ends as no-picture, in milliseconds (#1332): a decode that fails on every
+// frame, or an engine that sends none, would otherwise leave its embedder told it
+// connected and never that it ended. It holds the engine's start of its screencast on its
+// third attempt, about 73 seconds: the first attempt's three calls (stopping the last
+// page's cast, bringing this page to the front, starting its cast), each retry's two, each
+// call bounded at ten seconds, and the one and two seconds' waits between
+// (internal/guestbrowser/live.go). A cast that fails a third time is a browser unwell.
+export const DISPLAY_WAIT = 90000;
+
+// DECODE_GRACE is how long, once a wait, a frame being decoded as it ends is given.
+export const DECODE_GRACE = 1000;
+
+// Display is whether a view has shown the page since it connected. Its wait runs only
+// while the browser has a page and the view's own page is visible (a view whose pages
+// were all closed waits for the next as it always did, and a page in the background may
+// have its script frozen or throttled, so its frames may not come or be decoded),
+// starting again when both hold; drawn ends it for good. Each method takes the
+// time, so a test steers the clock.
+export class Display {
+  constructor(wait = DISPLAY_WAIT) {
+    this.wait = wait;
+    this.since = null;
+    this.shown = false;
+    this.open = false;
+    this.paged = true;
+    this.seen = true;
+    this.graceUntil = null;
+  }
+
+  connected(now) {
+    this.open = true;
+    this.restart(now);
+  }
+
+  // pages is the count of pages a list names, at now: none pauses the wait, and the
+  // first after none starts it again.
+  pages(count, now) {
+    const was = this.paged;
+    this.paged = count > 0;
+    if (!this.paged) {
+      this.since = null;
+    } else if (!was) {
+      this.restart(now);
+    }
+  }
+
+  // visible is whether the view's own page is shown, at now: hidden pauses the wait, and
+  // shown again starts it again.
+  visible(shown, now) {
+    const was = this.seen;
+    this.seen = shown;
+    if (!shown) {
+      this.since = null;
+    } else if (!was) {
+      this.restart(now);
+    }
+  }
+
+  restart(now) {
+    if (this.open && !this.shown && this.paged && this.seen) {
+      this.since = now;
+      this.graceUntil = null;
+    }
+  }
+
+  drawn() {
+    this.shown = true;
+  }
+
+  // check says at now what the view does: "done" once a picture was shown, "paused" while
+  // its wait does not run (asked again when it does), "end" once its wait has passed with
+  // none shown, and "wait" otherwise, with in how many milliseconds to ask again. A frame
+  // being decoded as the wait ends is given DECODE_GRACE from then, once: a decode that
+  // never settles ends the view all the same.
+  check(now, decoding) {
+    if (this.shown) {
+      return { step: "done", after: 0 };
+    }
+    if (this.since === null) {
+      return { step: "paused", after: 0 };
+    }
+    const left = this.wait - (now - this.since);
+    if (left > 0) {
+      return { step: "wait", after: left };
+    }
+    if (decoding && this.graceUntil === null) {
+      this.graceUntil = now + DECODE_GRACE;
+    }
+    if (this.graceUntil !== null && this.graceUntil > now) {
+      return { step: "wait", after: this.graceUntil - now };
+    }
+    return { step: "end", after: 0 };
+  }
+}
+
+// keepsField says the mirrored field of element, in role (focused or not), is kept for a
+// page's field want (as mirrorFor answers it), rather than made anew: one of the same
+// element, or an input the person's tap focused taking a text area's role (#1332), since a
+// field made outside the gesture does not raise a phone's keyboard. Never the other way: a
+// field the page names as an input (a password's, an email's) is made as one, for what the
+// platform offers to fill in it; AND AN INPUT IN A TEXT AREA'S ROLE becomes in place only a
+// plain text field, never one the platform fills, as a text area never did.
+export function keepsField(element, role, focused, want) {
+  if (element === "input" && role === "textarea" && want.element === "input") {
+    return want.type === "text" && !want.autocomplete;
+  }
+  return element === want.element || (focused && element === "input" && want.element === "textarea");
+}
+
+// fieldTypeFor is the type of a mirrored field of tag (its element, upper case as the DOM names
+// it) for want: an input taking a text area's role is a plain text field; anything but an
+// input has none.
+export function fieldTypeFor(tag, want) {
+  if (tag !== "INPUT") {
+    return "";
+  }
+  return want.element === "input" ? want.type : "text";
+}
+
+// autocompleteFor is the autocomplete a mirrored field of tag carries for want: the page's own,
+// but none on an input taking a text area's role, which a text area is not offered either.
+export function autocompleteFor(tag, want) {
+  if (tag === "INPUT" && want.element === "textarea") {
+    return "off";
+  }
+  return want.autocomplete || "off";
+}
+
+// keepsComposition says a composition under way in a kept field goes on into the page's
+// field of want: only in the field a tap made for no field yet named (provisional),
+// focused, taking a text area's role, since it is the field the person began on. A field
+// shaped for another of the page's fields drops it, so what was composed for one field
+// never reaches another.
+export function keepsComposition(provisional, focused, element, want) {
+  return provisional && focused && element === "input" && want === "textarea";
+}
+
+// enterTypesNewLine says Enter in a field of role types a new line into the page's, rather than
+// pressing Enter there: a text area's, whatever element mirrors it.
+export function enterTypesNewLine(role) {
+  return role === "textarea";
 }
 
 // OPEN is the one message a framed viewer takes its token from.

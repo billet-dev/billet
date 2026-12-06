@@ -10,6 +10,14 @@ import {
   Mirror,
   OPEN,
   COMMIT_WAIT,
+  DECODE_GRACE,
+  DISPLAY_WAIT,
+  Display,
+  autocompleteFor,
+  enterTypesNewLine,
+  fieldTypeFor,
+  keepsComposition,
+  keepsField,
   SENTINEL,
   decodeFrame,
   decodeScreen,
@@ -101,6 +109,17 @@ test("a point on the picture is the page's point in its CSS pixels, at any zoom"
   assert.deepEqual(toPage(meta, rect, 110, 9999, true), { x: 200, y: 800 });
   assert.equal(toPage(meta, rect, 10, 421), null, "below it");
   assert.equal(toPage(null, rect, 50, 50), null, "no frame yet");
+});
+
+test("a point on the picture is mapped by the frame's size alone, whatever its scroll says", () => {
+  // THE ENGINE'S META AS A SCROLLED PAGE'S FRAME CARRIES IT: its scroll offsets, scale and top
+  // offset are not added (measured on Chrome 158, internal/guestbrowser's
+  // TestRealChromeMapsAPointOnThePictureOntoThePage, 2026-12-05).
+  const scrolled = { ...meta, scroll_x: 100, scroll_y: 300, page_scale: 1, offset_top: 0 };
+  const rect = { left: 10, top: 20, width: 200, height: 400 };
+  assert.deepEqual(toPage(scrolled, rect, 10, 20), { x: 0, y: 0 });
+  assert.deepEqual(toPage(scrolled, rect, 110, 220), { x: 200, y: 400 });
+  assert.deepEqual(toPage(scrolled, rect, 210, 420), { x: 400, y: 800 });
 });
 
 test("pointer and touch frames name the page and document the frame showed, within the engine's bounds", () => {
@@ -425,4 +444,120 @@ test("a discarded composition sends nothing of itself, to its commit", () => {
   assert.equal(chrome.compositionEnd("日本").send, null);
   chrome.settle();
   assert.equal(chrome.input(SENTINEL + "a", false).send, "a", "typing after a settled discard was dropped");
+});
+
+test("a view that connected and shows no picture of a page there is within its wait ends, and one shown never does", () => {
+  const d = new Display(DISPLAY_WAIT);
+  assert.deepEqual(d.check(DISPLAY_WAIT * 10, false), { step: "paused", after: 0 }, "a view not yet connected waits for nothing");
+  d.connected(1000);
+  assert.deepEqual(d.check(1000 + DISPLAY_WAIT - 1, false), { step: "wait", after: 1 }, "within the wait it waits what is left");
+  assert.deepEqual(d.check(1000 + DISPLAY_WAIT, false), { step: "end", after: 0 }, "at the wait it ends");
+  assert.deepEqual(d.check(1000 + DISPLAY_WAIT, true), { step: "wait", after: DECODE_GRACE }, "a frame being decoded is given its moment");
+  assert.deepEqual(d.check(1000 + DISPLAY_WAIT + DECODE_GRACE - 1, true), { step: "wait", after: 1 },
+    "the grace runs from when it was given, however often the view asks");
+  assert.deepEqual(d.check(1000 + DISPLAY_WAIT + DECODE_GRACE - 1, false), { step: "wait", after: 1 },
+    "and holds when the decode has just settled");
+  assert.deepEqual(d.check(1000 + DISPLAY_WAIT + DECODE_GRACE, true), { step: "end", after: 0 },
+    "once: a decode that never settles ends the view all the same");
+
+  const shown = new Display(DISPLAY_WAIT);
+  shown.connected(1000);
+  shown.drawn();
+  assert.equal(shown.check(1000 + DISPLAY_WAIT * 10, false).step, "done", "a view that showed the page is done");
+  shown.connected(5000);
+  assert.equal(shown.check(5000 + DISPLAY_WAIT, false).step, "done", "connecting again after a picture starts no wait");
+
+  const atZero = new Display(DISPLAY_WAIT);
+  atZero.connected(0);
+  assert.equal(atZero.check(DISPLAY_WAIT, false).step, "end", "a clock that starts at zero still counts");
+});
+
+test("a view's first-display wait pauses while the browser has no page and starts again with the next", () => {
+  const d = new Display(DISPLAY_WAIT);
+  d.connected(1000);
+  d.pages(0, 2000);
+  assert.equal(d.check(1000 + DISPLAY_WAIT * 10, false).step, "paused", "a view of no page never ends for it");
+  d.pages(1, 500000);
+  assert.deepEqual(d.check(500000 + DISPLAY_WAIT - 1, false), { step: "wait", after: 1 }, "the wait starts with the page");
+  assert.equal(d.check(500000 + DISPLAY_WAIT, false).step, "end", "and ends a whole wait after it");
+
+  const before = new Display(DISPLAY_WAIT);
+  before.pages(0, 0);
+  before.connected(1000);
+  assert.equal(before.check(1000 + DISPLAY_WAIT, false).step, "paused", "a view that connects to no page waits for one");
+  before.pages(2, 3000);
+  assert.equal(before.check(3000 + DISPLAY_WAIT, false).step, "end", "and ends a whole wait after it comes");
+
+  const listed = new Display(DISPLAY_WAIT);
+  listed.connected(1000);
+  listed.pages(3, 50000);
+  assert.equal(listed.check(1000 + DISPLAY_WAIT, false).step, "end", "a page list naming pages starts no new wait");
+});
+
+test("a view's first-display wait pauses while its own page is hidden and starts again when it shows", () => {
+  const d = new Display(DISPLAY_WAIT);
+  d.visible(false, 0);
+  d.connected(1000);
+  assert.equal(d.check(1000 + DISPLAY_WAIT * 10, false).step, "paused", "a view connected in the background waits");
+  d.visible(true, 900000);
+  assert.deepEqual(d.check(900000 + DISPLAY_WAIT - 1, false), { step: "wait", after: 1 }, "the wait starts when it shows");
+  d.visible(false, 900000 + 10);
+  d.visible(true, 2000000);
+  assert.equal(d.check(2000000 + DISPLAY_WAIT - 1, false).step, "wait", "hidden again, it starts again when it shows");
+  assert.equal(d.check(2000000 + DISPLAY_WAIT, false).step, "end");
+
+  const both = new Display(DISPLAY_WAIT);
+  both.connected(0);
+  both.pages(0, 10);
+  both.visible(false, 20);
+  both.pages(1, 30);
+  assert.equal(both.check(30 + DISPLAY_WAIT, false).step, "paused", "a page listed while hidden starts no wait");
+  both.visible(true, 5000);
+  assert.equal(both.check(5000 + DISPLAY_WAIT, false).step, "end", "it starts once both hold");
+
+  const graced = new Display(DISPLAY_WAIT);
+  graced.connected(0);
+  assert.equal(graced.check(DISPLAY_WAIT, true).step, "wait");
+  graced.pages(0, DISPLAY_WAIT + 1);
+  graced.pages(1, DISPLAY_WAIT + 2);
+  assert.equal(graced.check(2 * DISPLAY_WAIT + 2, true).step, "wait", "a wait started again has its own grace");
+});
+
+test("a composition goes on only in the tap's own field taking a text area's role", () => {
+  assert.equal(keepsComposition(true, true, "input", "textarea"), true);
+  assert.equal(keepsComposition(false, true, "input", "textarea"), false, "a field shaped for another of the page's fields drops it");
+  assert.equal(keepsComposition(true, false, "input", "textarea"), false, "a field nobody is typing into");
+  assert.equal(keepsComposition(true, true, "input", "input"), false, "an input's change of kind drops it");
+  assert.equal(keepsComposition(true, true, "textarea", "textarea"), false);
+});
+
+test("the field a tap focused is kept for a text area, and a field the page names as an input is made as one", () => {
+  const area = mirrorFor({ tag: "textarea" });
+  const plain = mirrorFor({ tag: "input", type: "text" });
+  const password = mirrorFor({ tag: "input", type: "password", autocomplete: "current-password" });
+  const named = mirrorFor({ tag: "input", type: "text", autocomplete: "username" });
+  assert.equal(keepsField("input", "input", true, area), true, "the tap's input takes the text area's role");
+  assert.equal(keepsField("input", "input", false, area), false, "an input nobody is typing into is made anew");
+  assert.equal(keepsField("textarea", "textarea", true, plain), false, "a text area never becomes an input");
+  assert.equal(keepsField("input", "input", false, plain), true, "the same element is kept");
+  assert.equal(keepsField("input", "input", true, password), true, "an input's for another input's");
+  assert.equal(keepsField("textarea", "textarea", false, area), true, "the same element is kept");
+  assert.equal(keepsField("input", "textarea", true, plain), true, "an input in a text area's role becomes a plain field");
+  assert.equal(keepsField("input", "textarea", true, password), false, "never a password's in place");
+  assert.equal(keepsField("input", "textarea", true, named), false, "nor any the platform fills");
+});
+
+test("an input in a text area's role is a plain text field whose Enter types a new line and that offers nothing to fill", () => {
+  const area = { element: "textarea", type: "", autocomplete: "username" };
+  const password = { element: "input", type: "password", autocomplete: "current-password" };
+  assert.equal(fieldTypeFor("INPUT", area), "text");
+  assert.equal(fieldTypeFor("INPUT", password), "password");
+  assert.equal(fieldTypeFor("TEXTAREA", area), "");
+  assert.equal(autocompleteFor("INPUT", area), "off");
+  assert.equal(autocompleteFor("TEXTAREA", area), "username");
+  assert.equal(autocompleteFor("INPUT", password), "current-password");
+  assert.equal(autocompleteFor("INPUT", { element: "input", type: "text", autocomplete: "" }), "off");
+  assert.equal(enterTypesNewLine("textarea"), true);
+  assert.equal(enterTypesNewLine("input"), false);
+  assert.equal(enterTypesNewLine(undefined), false);
 });

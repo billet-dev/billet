@@ -33,6 +33,7 @@ Each invariant below is one line here and stated in full, with the incident or m
 - **The role holds each OSD's memory at a number the inventory states, never cephadm's autotune (#756).**
 - **The role keeps LVM's scans off the RBD and NBD devices the host maps (#922).**
 - **A converge restarts services, so never drive one from a runner billet manages.**
+- **The role installs a `billet.yaml` only after billet accepted it, and keeps the one it replaced (#1560).**
 - **The ordinary node restart is requested, never awaited.**
 - **A node is drained for a configuration change only when billet says the node reads it (`billet node config-change`, #183).**
 - **Every node stop the role performs is proved by the node's ending, and every node start is admitted.**

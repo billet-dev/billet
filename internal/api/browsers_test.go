@@ -26,7 +26,9 @@ type fakeBrowsers struct {
 	sessions map[string]browser.Session
 	started  []api.BrowserStart
 	released []string
-	err      error
+	// releasedBy is who each release named as asking.
+	releasedBy []string
+	err        error
 }
 
 func (f *fakeBrowsers) Start(_ context.Context, req api.BrowserStart) (api.BrowserSessionView, error) {
@@ -74,11 +76,11 @@ func (f *fakeBrowsers) Sessions(_ context.Context, applicationID string, include
 	return out, nil
 }
 
-func (f *fakeBrowsers) Release(_ context.Context, id, _ string) error {
+func (f *fakeBrowsers) Release(_ context.Context, id, by string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	f.released = append(f.released, id)
+	f.released, f.releasedBy = append(f.released, id), append(f.releasedBy, by)
 
 	s := f.sessions[id]
 	s.State, s.Reason = browser.StateReleasing, browser.ReleaseExplicit

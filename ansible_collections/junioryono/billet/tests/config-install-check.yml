@@ -1,0 +1,257 @@
+---
+# A CONFIGURATION BILLET REFUSES NEVER REPLACES THE INSTALLED ONE (#1560).
+# Measured on a reference deployment, 2026-12-05: `release.automatic: false`
+# beside a `release.maintenance_window` was rendered onto /etc/billet/billet.yaml
+# and only then refused by `billet check`, leaving the running control plane on
+# the file it had loaded and an invalid file any restart would fail on.
+#
+# Each case drives the production task files (config-validate-rendering.yml,
+# config-validate.yml, config-keep-previous.yml) through include_role, judged by
+# a REAL billet built from this checkout, a scripted billet from before
+# `check --config-only`, or none, and then the install the role makes after
+# them, so a refusal is seen to stop the converge before the file changes. The
+# order and the conditions of those steps in account.yml, which the cases
+# cannot see, are held first.
+- name: Prove a configuration billet refuses never replaces the installed one
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    billet_gate_tasks: "{{ playbook_dir }}/../roles/host/tasks"
+    billet_gate_template: "{{ playbook_dir }}/../roles/host/templates/billet.yaml.j2"
+    # Paths nothing creates: `check --config-only` reads neither.
+    billet_gate_server:
+      listen: 127.0.0.1:7717
+      state_dir: /nonexistent/billet-config-install-check/server
+      max_vcpu: 8
+      max_memory: 32GiB
+    billet_gate_rest:
+      github:
+        org: acme
+        app_id: 7
+        installation_id: 42
+        private_key_path: /nonexistent/billet-config-install-check/app.pem
+      tiers:
+        - label: billet-4vcpu
+          provider: docker
+          vcpu: 4
+          memory: 16GiB
+          image: ghcr.io/actions/actions-runner:latest
+          trust: trusted
+          runner_group: billet-trial
+          workflows:
+            - acme/repo/.github/workflows/ci.yml@refs/heads/main
+    billet_gate_installed_config: "{{ {'server': billet_gate_server} | combine(billet_gate_rest) }}"
+    billet_gate_changed_config: >-
+      {{ {'server': billet_gate_server | combine({'max_vcpu': 16})} | combine(billet_gate_rest) }}
+    # THE REFUSAL #1560 MET, and nothing else wrong with it.
+    billet_gate_refused_config: >-
+      {{ {'release': {'automatic': false, 'maintenance_window': {'start': '02:00', 'end': '04:00'}}}
+         | combine(billet_gate_changed_config) }}
+    billet_gate_refusal: release.automatic is false, so nothing here starts one
+    billet_gate_cases:
+      - name: ordinary-refused
+        mode: ordinary
+        binary: real
+        rendering: refused
+        outcome: refused
+        message:
+          - "{{ billet_gate_refusal }}"
+          - check --config-only over the rendering, exit 1
+          - is unchanged, and nothing was drained, stopped or restarted
+      # A REFUSED RENDERING ON A HOST WITH NO CONFIGURATION is refused too.
+      - name: ordinary-refused-first-install
+        mode: ordinary
+        binary: real
+        installed: false
+        rendering: refused
+        outcome: refused
+        message: ["{{ billet_gate_refusal }}"]
+      - name: ordinary-accepted
+        mode: ordinary
+        binary: real
+        rendering: changed
+        outcome: installed
+      # A SECOND CHANGE moves the copy forward to the file it replaces.
+      - name: ordinary-second-change
+        mode: ordinary
+        binary: real
+        previous: planted
+        rendering: changed
+        outcome: installed
+      - name: ordinary-first-install
+        mode: ordinary
+        binary: real
+        installed: false
+        rendering: changed
+        outcome: installed
+      # A BILLET FROM BEFORE --config-only is asked nothing more, and the
+      # rendering is installed for the post-install check, as before.
+      - name: ordinary-older-billet
+        mode: ordinary
+        binary: older
+        rendering: refused
+        outcome: installed
+        calls: ['^check -h$']
+      # A JUDGE THAT CANNOT BE ASKED refuses, whatever is installed.
+      - name: ordinary-no-billet
+        mode: ordinary
+        binary: absent
+        rendering: changed
+        outcome: refused
+        message: ["Could not ask", "check -h` exited 127", "is unchanged"]
+      - name: ordinary-no-billet-first-install
+        mode: ordinary
+        binary: absent
+        installed: false
+        rendering: changed
+        outcome: refused
+        message: ["Could not ask"]
+      # A RENDERING EQUAL TO THE INSTALLED FILE is not judged again, and its
+      # mode drifting is no reason to overwrite the copy kept before.
+      - name: ordinary-unchanged
+        mode: ordinary
+        binary: older
+        previous: planted
+        installed_mode: "0600"
+        rendering: installed
+        outcome: unchanged
+        calls: []
+      # A SYMLINK WHERE THE FILE IS is judged like any rendering, and no copy
+      # is kept of it.
+      - name: ordinary-symlinked-installed
+        mode: ordinary
+        binary: real
+        installed_link: true
+        rendering: changed
+        outcome: installed-unkept
+      # AND A COPY'S PLACE HELD BY A LINK is left alone.
+      - name: ordinary-symlinked-copy
+        mode: ordinary
+        binary: real
+        previous: link
+        rendering: changed
+        outcome: installed-unkept
+      # A BINARY UPGRADE: the staged candidate judges, before anything stops.
+      - name: upgrade-refused
+        mode: upgrade
+        binary: real
+        rendering: refused
+        outcome: refused
+        message: ["{{ billet_gate_refusal }}", "the binary upgrade did not begin"]
+      # EVEN BYTES THAT DO NOT CHANGE: a new release may refuse what the old
+      # one read.
+      - name: upgrade-unchanged-refused
+        mode: upgrade
+        binary: real
+        installed_config: refused
+        rendering: refused
+        outcome: refused
+        message: ["{{ billet_gate_refusal }}"]
+      - name: upgrade-accepted
+        mode: upgrade
+        binary: real
+        rendering: changed
+        outcome: accepted
+      # A CANDIDATE FROM BEFORE THE FLAG is left to the transaction's own check
+      # and rollback, and is never asked a full check before the stop.
+      - name: upgrade-older-candidate
+        mode: upgrade
+        binary: older
+        rendering: refused
+        outcome: accepted
+        calls: ['^check -h$']
+      - name: upgrade-no-candidate
+        mode: upgrade
+        binary: absent
+        rendering: changed
+        outcome: refused
+        message: ["Could not ask", "the binary upgrade did not begin"]
+  tasks:
+    - name: Read the order the role installs its configuration in
+      ansible.builtin.set_fact:
+        billet_gate_account: "{{ lookup('ansible.builtin.file', billet_gate_tasks ~ '/account.yml') | from_yaml }}"
+
+    - name: Name the steps whose order and conditions are the guarantee
+      ansible.builtin.set_fact:
+        billet_gate_steps: "{{ billet_gate_account | map(attribute='name') | list }}"
+        billet_gate_render: "{{ billet_gate_account | selectattr('name', 'equalto', 'Render billet configuration') | first }}"
+        billet_gate_judge: >-
+          {{ billet_gate_account | selectattr('name', 'equalto', 'Validate the rendered billet configuration before it is installed') | first }}
+        billet_gate_keep: >-
+          {{ billet_gate_account | selectattr('name', 'equalto', 'Keep the billet configuration the render replaces') | first }}
+
+    # The rendering is judged, on an ordinary converge and a binary upgrade
+    # alike, before the endpoint decision asks billet about it, before the units
+    # are installed, before the upgrade's candidate is staged and before the
+    # drain a change asks for; the copy is kept after the drain's record and
+    # immediately before the render, all in account.yml, which main.yml imports
+    # before services.yml stops anything. The judge runs under exactly the
+    # conditions named here, and the copy under its render's and these, so a
+    # wider or a narrower gate fails this.
+    - name: Hold the install's order and conditions in account.yml
+      ansible.builtin.assert:
+        that:
+          - >-
+            billet_gate_steps.index('Validate the rendered billet configuration before it is installed')
+            < billet_gate_steps.index("Decide the node's endpoint migration before the render")
+            < billet_gate_steps.index('Install the billet systemd units')
+            < billet_gate_steps.index('Stage candidate configuration for the upgrade transaction')
+            < billet_gate_steps.index('Preview whether this converge changes the billet configuration')
+            < billet_gate_steps.index("Make the node's next stop a drain before its configuration changes")
+            < billet_gate_steps.index('Record the drain the billet node owes before its configuration changes')
+            < billet_gate_steps.index('Keep the billet configuration the render replaces')
+          - >-
+            billet_gate_steps.index('Keep the billet configuration the render replaces') + 1
+            == billet_gate_steps.index('Render billet configuration')
+          - billet_gate_judge['ansible.builtin.include_tasks'] == 'config-validate-rendering.yml'
+          - billet_gate_keep['ansible.builtin.include_tasks'] == 'config-keep-previous.yml'
+          - >-
+            billet_gate_judge.when
+            == ['not billet_node_prepare_only | default(false) | bool', 'not billet_interrupted_upgrade | bool',
+                'not billet_retirement_node_ordinary | bool', 'not ansible_check_mode']
+          - billet_gate_render.when | difference(billet_gate_keep.when) | length == 0
+          - >-
+            billet_gate_keep.when | difference(billet_gate_render.when) | sort
+            == ['billet_config_preview.changed | default(false) | bool', 'not ansible_check_mode',
+                'not billet_retirement_node_ordinary | bool']
+        fail_msg: account.yml no longer judges and keeps the configuration before it installs it
+
+    - name: Run the cases in a directory of their own
+      block:
+        - name: Allocate the cases' directory
+          ansible.builtin.tempfile:
+            state: directory
+            prefix: billet-config-install-check.
+          register: billet_gate_root
+
+        - name: Install a billet from before check --config-only
+          ansible.builtin.copy:
+            dest: "{{ billet_gate_root.path }}/older-billet"
+            mode: "0755"
+            content: |
+              #!/bin/sh
+              printf '%s\n' "$*" >>'{{ billet_gate_root.path }}/calls'
+              if [ "$1" = check ] && [ "$2" = -h ]; then
+                # config-only NAMED IN PROSE, never as its own flag line: a
+                # judge that matched the word anywhere would read this billet
+                # as one that has it.
+                printf 'Usage of billet check:\n  -authorize\n    \tdry-run a launch\n  -config string\n    \tpath to billet.yaml (a later release adds -config-only)\n'
+                exit 0
+              fi
+              echo "older-billet: asked something it was not scripted for: $*" >&2
+              exit 9
+
+        - name: Run each case
+          ansible.builtin.include_tasks: config-install-case.yml
+          loop: "{{ billet_gate_cases }}"
+          loop_control:
+            loop_var: billet_gate_case
+            label: "{{ billet_gate_case.name }}"
+
+      always:
+        - name: Remove the cases' directory
+          ansible.builtin.file:
+            path: "{{ billet_gate_root.path }}"
+            state: absent
+          when: billet_gate_root.path is defined

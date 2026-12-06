@@ -29,6 +29,14 @@ func TestAReportThisPackageWritesReadsBack(t *testing.T) {
 		"unread":              {State: Unread, Why: WhyFreeze},
 		"full": {State: Unsaved, Uncommitted: repeat(strings.Repeat("\\", MaxName), MaxNamed),
 			Unpushed: repeat(strings.Repeat("\"", MaxName), MaxNamed), UncommittedMore: 1 << 20},
+		"suspended":               {State: Suspended},
+		"woken":                   {State: Woken},
+		"refused for the barrier": {State: Unsettled, Why: WhyBarrier},
+		"refused for its holders": {State: Unsettled, Why: WhyHolders,
+			Holders: []Holder{{PID: 42, User: "runner", Command: "vim", Path: "/var/lib/billet/home/x"}}},
+		"suspended, its holders ended at the bound": {State: Suspended, HoldersMore: 1 << 20,
+			Holders: slices.Repeat([]Holder{{PID: 1 << 22, User: strings.Repeat("\"", MaxName),
+				Command: strings.Repeat("\\", MaxName), Path: strings.Repeat("<", MaxName)}}, MaxHolders)},
 	} {
 		line, err := Encode(rep)
 		if err != nil {
@@ -94,6 +102,9 @@ func repeat(s string, n int) []string {
 	return out
 }
 
+// aHolder is one holder of the home as an answer names it.
+const aHolder = `{"pid":42,"user":"runner","command":"vim","path":"/var/lib/billet/home/.claude.json"}`
+
 // A GUEST'S ANSWER IS READ STRICTLY: anything this package would not write is
 // ErrMalformed, and its words quote nothing of what the guest wrote.
 func TestAnAnswerThisPackageWouldNotWriteIsRefused(t *testing.T) {
@@ -130,6 +141,21 @@ func TestAnAnswerThisPackageWouldNotWriteIsRefused(t *testing.T) {
 		"a branch like an option":   `{"state":"saved","branch":"-` + secret + `"}`,
 		"a branch that is a commit": `{"state":"saved","branch":"` + strings.Repeat("a", 40) + `"}`,
 		"an empty branch named":     `{"state":"saved","branch":null}`,
+		// HOLDERS ONLY IN A SUSPEND'S ANSWER, EACH WHOLE AND BOUNDED (#514).
+		"holders of a saved one": `{"state":"saved","holders":[` + aHolder + `]}`,
+		"holders of another unsettled": `{"state":"unsettled","why":"sync","holders":[` + aHolder +
+			`]}`,
+		"holders counted on a woken one": `{"state":"woken","holders_more":1}`,
+		"a holder with no pid": `{"state":"suspended","holders":[{"pid":0,"user":"u","command":"c",` +
+			`"path":"/p"}]}`,
+		"a holder with a control character": `{"state":"suspended","holders":[{"pid":1,"user":"u",` +
+			`"command":"c\u0007` + secret + `","path":"/p"}]}`,
+		"a holder with an unknown member": `{"state":"suspended","holders":[{"pid":1,"user":"u",` +
+			`"command":"c","path":"/p","` + secret + `":1}]}`,
+		"too many holders": `{"state":"suspended","holders":[` + strings.Repeat(aHolder+",", MaxHolders) +
+			aHolder + `]}`,
+		"holders counted past too few named": `{"state":"suspended","holders":[` + aHolder +
+			`],"holders_more":3}`,
 	} {
 		_, err := ReadReport(strings.NewReader(line + "\n"))
 		if !errors.Is(err, ErrMalformed) {

@@ -385,6 +385,11 @@ type ReadOps interface {
 		arg ledgerdb.ListApplicationKeysEndedSinceParams) ([]ledgerdb.ListApplicationKeysEndedSinceRow, error)
 	ListApplicationEvents(ctx context.Context,
 		arg ledgerdb.ListApplicationEventsParams) ([]ledgerdb.ApplicationEvent, error)
+	ListApplicationAudit(ctx context.Context,
+		arg ledgerdb.ListApplicationAuditParams) ([]ledgerdb.ApplicationEvent, error)
+	ListApplicationAuditOf(ctx context.Context,
+		arg ledgerdb.ListApplicationAuditOfParams) ([]ledgerdb.ApplicationEvent, error)
+	ReadApplicationKeyPrefix(ctx context.Context, keyID string) (string, error)
 	ApplicationKeyEventsSince(ctx context.Context, arg ledgerdb.ApplicationKeyEventsSinceParams) ([]string, error)
 	// Applications' events and webhooks (migration 121, #1028).
 	ListApplicationEventsAfter(ctx context.Context,
@@ -772,6 +777,10 @@ type WriteOps interface {
 	TouchApplicationKey(ctx context.Context, arg ledgerdb.TouchApplicationKeyParams) (int64, error)
 	DeleteApplicationKeysBefore(ctx context.Context, before string) (int64, error)
 	CreateApplicationEvent(ctx context.Context, arg ledgerdb.CreateApplicationEventParams) error
+	AddApplicationEventUse(ctx context.Context, arg ledgerdb.AddApplicationEventUseParams) error
+	RecordApplicationKeyUses(ctx context.Context, arg ledgerdb.RecordApplicationKeyUsesParams) error
+	ForgetApplicationAuditBefore(ctx context.Context, arg ledgerdb.ForgetApplicationAuditBeforeParams) (int64,
+		error)
 	// Applications' events and webhooks (migration 121, #1028).
 	NextApplicationEventSeq(ctx context.Context, applicationID string) (int64, error)
 	InsertApplicationEvent(ctx context.Context, arg ledgerdb.InsertApplicationEventParams) error

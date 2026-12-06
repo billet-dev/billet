@@ -301,7 +301,8 @@ SELECT id, schedule_id, owner_id, slot, manual, admitted, state, outcome, reason
        time_limit_s, end_policy, keep_hours, start_by, workspace_id, compute_id, workspace_name,
        renamed, conversation, launched_at, started_at, ended_at, agent_state, agent_event, agent_at, agent_seen_at,
        branch, branch_pushed, pr_number, pr_url, removal, remove_after, removal_detail, suspension,
-       created_at, agent_restarts, agent_owner_starts, agent_owner_start_request
+       created_at, agent_restarts, agent_owner_starts, agent_owner_start_request, pr_by, publish, publish_detail,
+       publish_since
   FROM workspace_schedule_runs
  WHERE removal = 'requested'
  ORDER BY created_at, id
@@ -356,6 +357,10 @@ func (q *Queries) ListAskedWorkspaceScheduleRemovals(ctx context.Context) ([]Wor
 			&i.AgentRestarts,
 			&i.AgentOwnerStarts,
 			&i.AgentOwnerStartRequest,
+			&i.PrBy,
+			&i.Publish,
+			&i.PublishDetail,
+			&i.PublishSince,
 		); err != nil {
 			return nil, err
 		}
@@ -375,7 +380,8 @@ SELECT id, schedule_id, owner_id, slot, manual, admitted, state, outcome, reason
        time_limit_s, end_policy, keep_hours, start_by, workspace_id, compute_id, workspace_name,
        renamed, conversation, launched_at, started_at, ended_at, agent_state, agent_event, agent_at, agent_seen_at,
        branch, branch_pushed, pr_number, pr_url, removal, remove_after, removal_detail, suspension,
-       created_at, agent_restarts, agent_owner_starts, agent_owner_start_request
+       created_at, agent_restarts, agent_owner_starts, agent_owner_start_request, pr_by, publish, publish_detail,
+       publish_since
   FROM workspace_schedule_runs
  WHERE remove_after <> '' AND remove_after <= $1 AND removal = ''
  ORDER BY remove_after, id
@@ -430,6 +436,10 @@ func (q *Queries) ListDueWorkspaceScheduleRemovals(ctx context.Context, now stri
 			&i.AgentRestarts,
 			&i.AgentOwnerStarts,
 			&i.AgentOwnerStartRequest,
+			&i.PrBy,
+			&i.Publish,
+			&i.PublishDetail,
+			&i.PublishSince,
 		); err != nil {
 			return nil, err
 		}
@@ -521,7 +531,8 @@ SELECT id, schedule_id, owner_id, slot, manual, admitted, state, outcome, reason
        time_limit_s, end_policy, keep_hours, start_by, workspace_id, compute_id, workspace_name,
        renamed, conversation, launched_at, started_at, ended_at, agent_state, agent_event, agent_at, agent_seen_at,
        branch, branch_pushed, pr_number, pr_url, removal, remove_after, removal_detail, suspension,
-       created_at, agent_restarts, agent_owner_starts, agent_owner_start_request
+       created_at, agent_restarts, agent_owner_starts, agent_owner_start_request, pr_by, publish, publish_detail,
+       publish_since
   FROM workspace_schedule_runs
  WHERE state <> 'ended'
  ORDER BY created_at, id
@@ -576,6 +587,10 @@ func (q *Queries) ListOpenWorkspaceScheduleRuns(ctx context.Context) ([]Workspac
 			&i.AgentRestarts,
 			&i.AgentOwnerStarts,
 			&i.AgentOwnerStartRequest,
+			&i.PrBy,
+			&i.Publish,
+			&i.PublishDetail,
+			&i.PublishSince,
 		); err != nil {
 			return nil, err
 		}
@@ -595,7 +610,8 @@ SELECT id, schedule_id, owner_id, slot, manual, admitted, state, outcome, reason
        time_limit_s, end_policy, keep_hours, start_by, workspace_id, compute_id, workspace_name,
        renamed, conversation, launched_at, started_at, ended_at, agent_state, agent_event, agent_at, agent_seen_at,
        branch, branch_pushed, pr_number, pr_url, removal, remove_after, removal_detail, suspension,
-       created_at, agent_restarts, agent_owner_starts, agent_owner_start_request
+       created_at, agent_restarts, agent_owner_starts, agent_owner_start_request, pr_by, publish, publish_detail,
+       publish_since
   FROM workspace_schedule_runs
  WHERE suspension IN ('due', 'requested', 'refused')
  ORDER BY created_at, id
@@ -651,6 +667,10 @@ func (q *Queries) ListOpenWorkspaceScheduleSuspensions(ctx context.Context) ([]W
 			&i.AgentRestarts,
 			&i.AgentOwnerStarts,
 			&i.AgentOwnerStartRequest,
+			&i.PrBy,
+			&i.Publish,
+			&i.PublishDetail,
+			&i.PublishSince,
 		); err != nil {
 			return nil, err
 		}
@@ -670,7 +690,8 @@ SELECT id, schedule_id, owner_id, slot, manual, admitted, state, outcome, reason
        time_limit_s, end_policy, keep_hours, start_by, workspace_id, compute_id, workspace_name,
        renamed, conversation, launched_at, started_at, ended_at, agent_state, agent_event, agent_at, agent_seen_at,
        branch, branch_pushed, pr_number, pr_url, removal, remove_after, removal_detail, suspension,
-       created_at, agent_restarts, agent_owner_starts, agent_owner_start_request
+       created_at, agent_restarts, agent_owner_starts, agent_owner_start_request, pr_by, publish, publish_detail,
+       publish_since
   FROM workspace_schedule_runs
  WHERE schedule_id = $1
  ORDER BY created_at DESC, id
@@ -731,6 +752,10 @@ func (q *Queries) ListWorkspaceScheduleRuns(ctx context.Context, arg ListWorkspa
 			&i.AgentRestarts,
 			&i.AgentOwnerStarts,
 			&i.AgentOwnerStartRequest,
+			&i.PrBy,
+			&i.Publish,
+			&i.PublishDetail,
+			&i.PublishSince,
 		); err != nil {
 			return nil, err
 		}
@@ -870,7 +895,8 @@ SELECT id, schedule_id, owner_id, slot, manual, admitted, state, outcome, reason
        time_limit_s, end_policy, keep_hours, start_by, workspace_id, compute_id, workspace_name,
        renamed, conversation, launched_at, started_at, ended_at, agent_state, agent_event, agent_at, agent_seen_at,
        branch, branch_pushed, pr_number, pr_url, removal, remove_after, removal_detail, suspension,
-       created_at, agent_restarts, agent_owner_starts, agent_owner_start_request
+       created_at, agent_restarts, agent_owner_starts, agent_owner_start_request, pr_by, publish, publish_detail,
+       publish_since
   FROM workspace_schedule_runs WHERE id = $1
 `
 
@@ -916,6 +942,10 @@ func (q *Queries) ReadWorkspaceScheduleRun(ctx context.Context, id string) (Work
 		&i.AgentRestarts,
 		&i.AgentOwnerStarts,
 		&i.AgentOwnerStartRequest,
+		&i.PrBy,
+		&i.Publish,
+		&i.PublishDetail,
+		&i.PublishSince,
 	)
 	return i, err
 }
@@ -1014,9 +1044,10 @@ UPDATE workspace_schedule_runs
        branch = $18, branch_pushed = $19, pr_number = $20, pr_url = $21,
        removal = $22, remove_after = $23, removal_detail = $24,
        suspension = $25, agent_restarts = $26, agent_owner_starts = $27,
-       agent_owner_start_request = $28,
+       agent_owner_start_request = $28, pr_by = $29, publish = $30,
+       publish_detail = $31, publish_since = $32,
        epoch = epoch + 1
- WHERE id = $29 AND epoch = $30
+ WHERE id = $33 AND epoch = $34
 `
 
 type SetWorkspaceScheduleRunParams struct {
@@ -1048,6 +1079,10 @@ type SetWorkspaceScheduleRunParams struct {
 	AgentRestarts          int64
 	AgentOwnerStarts       int64
 	AgentOwnerStartRequest string
+	PrBy                   string
+	Publish                string
+	PublishDetail          string
+	PublishSince           string
 	ID                     string
 	Epoch                  int64
 }
@@ -1083,6 +1118,10 @@ func (q *Queries) SetWorkspaceScheduleRun(ctx context.Context, arg SetWorkspaceS
 		arg.AgentRestarts,
 		arg.AgentOwnerStarts,
 		arg.AgentOwnerStartRequest,
+		arg.PrBy,
+		arg.Publish,
+		arg.PublishDetail,
+		arg.PublishSince,
 		arg.ID,
 		arg.Epoch,
 	)

@@ -74,7 +74,9 @@ func (a SystemdAgent) End(ctx context.Context) error {
 	// AN EARLIER MARKER THAT CANNOT BE READ may say its settle ended the agent: its start is
 	// taken as owed, could-not-tell never being taken as nothing.
 	prior, err := os.ReadFile(a.marker())
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	hadPrior := !errors.Is(err, os.ErrNotExist)
+
+	if err != nil && hadPrior {
 		prior = []byte("0\n")
 	}
 
@@ -97,11 +99,11 @@ func (a SystemdAgent) End(ctx context.Context) error {
 	until := strconv.FormatInt(time.Now().Add(SettledFor).Unix(), 10)
 	mine := until + "\n"
 
-	if none && !endedBefore(prior) {
+	if none && (!hadPrior || !endedBefore(prior)) {
 		mine = until + " " + settledIdle + "\n"
 	}
 
-	err = os.WriteFile(a.marker(), []byte(mine), 0o644) //nolint:gosec // G306: root's, read by root's start
+	err = writeMarker(a.marker(), mine)
 	unlock()
 
 	if err != nil {
@@ -309,6 +311,28 @@ func (a SystemdAgent) Start(ctx context.Context) error {
 
 	return fmt.Errorf("guestcheckout: start the coding agent: %w", err)
 }
+
+// StartOwed says the settle's marker, read under its lock, says its settle ended an agent:
+// absent, or one whose settle found none, owes nothing.
+func (a SystemdAgent) StartOwed() (bool, error) {
+	unlock, err := lockMarker(a.marker())
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+
+	raw, err := os.ReadFile(a.marker())
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	} else if err != nil {
+		return false, fmt.Errorf("guestcheckout: read the settle's marker: %w", err)
+	}
+
+	return endedBefore(raw), nil
+}
+
+// OweStart marks the agent's start owed in the settle's marker, keeping its deadline.
+func (a SystemdAgent) OweStart() error { return MarkStartOwed(a.marker(), time.Now()) }
 
 // takeMarker reads the settle's marker and removes it, under its lock.
 func (a SystemdAgent) takeMarker() ([]byte, error) {
