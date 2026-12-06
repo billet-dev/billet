@@ -43,6 +43,7 @@ var (
 	_ firecracker.GoldenFileStore       = poolRootDisk{}
 	_ firecracker.WorkspaceVolumes      = poolRootDisk{}
 	_ firecracker.WorkspaceViews        = poolRootDisk{}
+	_ firecracker.HeldRootDisk          = poolRootDisk{}
 	_ firecracker.WorkspaceSuspensions  = poolRootDisk{}
 
 	// A JOB'S DISK ON THE POOL MAKES ITS CLONE IN THE STORE WHEN THE POOL CANNOT TAKE IT,
@@ -311,4 +312,14 @@ func (d poolRootDisk) VolumeGenerationClean(ctx context.Context, volume, deploym
 // RemoveVolumeGeneration removes a suspension of a workspace's volume from the store.
 func (d poolRootDisk) RemoveVolumeGeneration(ctx context.Context, volume, deployment, generation string) error {
 	return d.store.RemoveVolumeGeneration(ctx, volume, deployment, generation)
+}
+
+// ProveRootDevice asks the store: only a root the store made is ever held (#1554).
+func (d poolRootDisk) ProveRootDevice(ctx context.Context, name string, rdev uint64) error {
+	return d.store.ProveRootDevice(ctx, name, rdev)
+}
+
+// DiscardRootHeld discards a held root in the store, where only a held root is made.
+func (d poolRootDisk) DiscardRootHeld(ctx context.Context, name string, rdev uint64) error {
+	return d.store.DiscardRootHeld(ctx, name, rdev)
 }
