@@ -100,11 +100,13 @@ type usesRig struct {
 	dropped *droppedCount
 }
 
-func newUsesRig(t *testing.T, now func() time.Time) *usesRig {
+func newUsesRig(t *testing.T) *usesRig {
 	t.Helper()
 
-	r := &keyRig{rig: newRig(t, now), keys: newMemKeys()}
+	// THE RIG'S OWN CLOCK, which its sign-in and its store keep time by too.
+	r := &keyRig{rig: newRig(t, nil), keys: newMemKeys()}
 	ur := &usesRig{keyRig: r, uses: &memUses{}, dropped: &droppedCount{}}
+	now := r.clock.Now
 
 	theAPI, err := api.New(nil, nil, nil, nil, now)
 	if err != nil {
@@ -134,8 +136,8 @@ func newUsesRig(t *testing.T, now func() time.Time) *usesRig {
 func TestAKeysUsesAreCountedByTheRoutesPattern(t *testing.T) {
 	t.Parallel()
 
-	minute := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
-	ur := newUsesRig(t, func() time.Time { return minute.Add(30 * time.Second) })
+	ur := newUsesRig(t)
+	minute := ur.clock.Now().UTC().Truncate(time.Minute)
 
 	for range 3 {
 		if rec := ur.do(http.MethodGet, "/api/v1/audit?since=2026-12-01T00:00:00Z", bearer(appKey)); rec.Code !=
