@@ -80,8 +80,8 @@ func agentTask(ctx context.Context, env cli.Env, args []string) error {
 
 	if answer.Workspace != id || answer.Interrupt != *interrupt || answer.PermissionMode != asked ||
 		!startRequestRe.MatchString(answer.Request) {
-		return fmt.Errorf("the control plane's answer to the task names %q, not this ask; whether it was given is "+
-			"not known", answer.Workspace)
+		return fmt.Errorf("the control plane's answer to the task (workspace %q, mode %q, interrupt %t) is not this ask; "+
+			"whether it was given is not known", answer.Workspace, answer.PermissionMode, answer.Interrupt)
 	}
 
 	if !*c.asJSON {

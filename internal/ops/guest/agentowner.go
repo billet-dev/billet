@@ -563,7 +563,7 @@ func (o agentOwner) carry(ctx context.Context, request, attempt, state string, s
 	// agent's own command to read: never in the ticket, the request, or tmux's command.
 	if task != nil {
 		// NOTHING ASKED YET: a task that fails here started nothing, and is said so.
-		if err := o.leaveTask(task, attempt); err != nil {
+		if err := o.leaveTask(task, attempt, request); err != nil {
 			outcome = guestagentstate.StartNotStarted
 
 			return err
@@ -643,17 +643,24 @@ func (o agentOwner) carry(ctx context.Context, request, attempt, state string, s
 }
 
 // leaveTask leaves task's prompt, root's, installed whole, for the agent's own command to read
-// (#1623); and, on a workspace whose request is a scheduled run's, latches the run finished as of
-// attempt first: the plane gives no task while a run holds the workspace, so its run is over, and
-// no later start of the agent is told to go on, with the run's prompt or with this task.
-func (o agentOwner) leaveTask(task *guestcheckout.Task, attempt string) error {
+// (#1623); and, on a workspace whose request carries a task of its own (a scheduled run's, or one
+// its create was given, #519), latches that task finished as of attempt first, or as of request
+// where no attempt is recorded: the owner's task supersedes it, the plane gives none while a run
+// holds the workspace, and no later start of the agent is told to go on with it. THE LATCH THEN
+// SAYS SUPERSEDED as well as finished: its attempt need not have recorded a finish.
+func (o agentOwner) leaveTask(task *guestcheckout.Task, attempt, request string) error {
 	req, err := readRequestFile(o.request, o.settle.rootOnly)
 	if err != nil {
 		return fmt.Errorf("read the agent's request before its owner's task: %w", err)
 	}
 
-	if (req.Prompt != "" || req.PermissionMode != "") && attempt != "" {
-		if err := latchFinish(o.finished, attempt, o.settle.rootOnly, o.now()); err != nil {
+	if req.Prompt != "" || req.PermissionMode != "" {
+		as := attempt
+		if as == "" {
+			as = request
+		}
+
+		if err := latchFinish(o.finished, as, o.settle.rootOnly, o.now()); err != nil {
 			return fmt.Errorf("latch the scheduled run finished before its owner's task: %w", err)
 		}
 	}

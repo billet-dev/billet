@@ -150,5 +150,24 @@ describe("a workspace's screen", () => {
 
     await view(aWorkspace({ agent: { read: "read", reported_by: "guest", session: "up", state: "none" } }));
     expect(screen.queryByText(/is not continued/)).toBeNull();
+    await screen.unmount();
+
+    // LEFT EXITED BY A CRASH, never said to be started again.
+    await view(
+      aWorkspace({ agent: { read: "read", reported_by: "guest", session: "exited", state: "none", exit: "crashed" } }),
+    );
+    expect(screen.getByText(/crashed and was not started again/)).toBeTruthy();
+    expect(screen.queryByText(/was started again/)).toBeNull();
+    await screen.unmount();
+
+    // A COLLABORATOR GIVES NO TASK, and is told nothing of one.
+    await view(
+      aWorkspace({
+        role: "collaborator",
+        agent: { read: "read", reported_by: "guest", session: "up", state: "none", restarts: 1 },
+      }),
+    );
+    expect(screen.getByText(/was started again after a crash/)).toBeTruthy();
+    expect(screen.queryByText(/is not continued/)).toBeNull();
   });
 });

@@ -175,7 +175,8 @@ func TestATaskOnAScheduledRunsWorkspaceLatchesItsFinish(t *testing.T) {
 				}
 			}
 
-			working(t, ow, "Stop")
+			// WAITING, NEVER FINISHED: only the task's own latch can write it.
+			working(t, ow, "Notification")
 
 			attempt, err := readAttempt(ow.c.attempt, ow.c.rootOnly)
 			if err != nil {

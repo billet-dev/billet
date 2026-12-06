@@ -85,10 +85,18 @@ export function agentSummary(agent: AgentState | null | undefined): string {
   return hook === "" ? session : `${session}, ${hook}`;
 }
 
-// agentCrashed says the guest reports its agent started again after a crash, or ended by one: a
-// task it was on is not continued (#1623), which its owner is told.
-export function agentCrashed(agent: AgentState | null | undefined): boolean {
-  return !!agent && agent.read === "read" && (agent.exit === "crashed" || (agent.restarts ?? 0) > 0);
+// agentCrash is what its guest reports of its agent and a crash: "restarted" where its supervisor
+// started it again after one (or is starting it), "ended" where it crashed and was left exited,
+// and "" otherwise. A task its owner gave it is not continued over either (#1623).
+export function agentCrash(agent: AgentState | null | undefined): "restarted" | "ended" | "" {
+  if (!agent || agent.read !== "read") {
+    return "";
+  }
+  if (agent.session === "exited" && agent.exit === "crashed") {
+    return "ended";
+  }
+
+  return agent.session === "restarting" || (agent.restarts ?? 0) > 0 ? "restarted" : "";
 }
 
 // startSettled says what became of an agent start its owner asked, request by its id and before

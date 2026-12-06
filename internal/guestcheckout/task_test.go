@@ -94,7 +94,7 @@ func TestATaskThatIsNotOneAsksNothing(t *testing.T) {
 		"a length of nothing":          {request: "task auto start 0\n"},
 		"a length with a sign":         {request: "task auto start +7\nFix it.\n"},
 		"a blank prompt":               {request: "task auto start 3\n   \n"},
-		"a control character":          {request: "task auto start 7\nFix\x1bit\n"},
+		"a control character":          {request: "task auto start 6\nFix\x1bit\n"},
 		"a prompt past its bound":      {request: "task auto start 8193\n" + strings.Repeat("x", 8193) + "\n"},
 		"a prompt cut short":           {request: "task auto start 70\nFix it.", cut: true},
 	} {

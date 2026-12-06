@@ -172,7 +172,8 @@ const (
 // not_started or unknown. Replaced says the attempt that runs replaced an earlier one of the
 // same start, which ended as it began, and FinishedAttempt and FinishedAt a scheduled run's
 // attempt whose agent recorded it finished before it ended and was started again, and when
-// (#1464). Only a read the guest answered says any of them.
+// (#1464), or, once its owner gave the agent a task (#1623), the attempt that task replaced: the
+// workspace's own task superseded. Only a read the guest answered says any of them.
 type AgentState struct {
 	Read         string `json:"read"`
 	Why          string `json:"why,omitempty"`
