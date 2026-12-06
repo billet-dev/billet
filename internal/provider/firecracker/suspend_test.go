@@ -31,11 +31,16 @@ type barrierGuest struct {
 	suspendAnswer guestcheckout.Report
 	onSuspend     func()
 	requests      []string
+	dials         int
 	paused        func() bool
 	wg            sync.WaitGroup
 }
 
 func (g *barrierGuest) dial(context.Context, string) (io.ReadWriteCloser, error) {
+	g.mu.Lock()
+	g.dials++
+	g.mu.Unlock()
+
 	if g.paused != nil && g.paused() {
 		return nil, fmt.Errorf("a paused guest: %w", provider.ErrNoGuestListener)
 	}
@@ -1393,8 +1398,12 @@ func TestAnUndoWhoseVMMStaysPausedIsCouldNotTell(t *testing.T) {
 		t.Fatalf("an undo whose VMM stayed paused = %v, want could-not-tell for it", err)
 	}
 
-	if asked := guest.asked(); len(asked) != 1 {
-		t.Errorf("the guest of a VMM still paused was asked %q, want its suspend alone", asked)
+	guest.mu.Lock()
+	dials := guest.dials
+	guest.mu.Unlock()
+
+	if asked := guest.asked(); len(asked) != 1 || dials != 1 {
+		t.Errorf("the guest of a VMM still paused was asked %q in %d dials, want its suspend alone", asked, dials)
 	}
 }
 
