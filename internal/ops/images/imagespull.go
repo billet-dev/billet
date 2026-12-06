@@ -264,7 +264,7 @@ func pullImage(ctx context.Context, env cli.Env, args []string, end context.Canc
 	var budgetTimer *time.Timer
 	if *budget >= 0 {
 		bound, cause := manifestBound, errNoManifest
-		if *budget > 0 && *budget < bound {
+		if *budget > 0 && *budget <= bound {
 			bound, cause = *budget, errPullBudget
 		}
 		budgetTimer = time.AfterFunc(bound, func() { end(cause) })

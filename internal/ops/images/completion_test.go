@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -305,10 +306,12 @@ type completionPull struct {
 	// attachErr and detachErr are what the fake attach and detach answer.
 	attachErr, detachErr error
 	// stillAttached is whether the loop device says it backs the image after its detach,
-	// for ever or (attachedFor) for that many asks; backsOther that it backs another file,
-	// and askErr what asking it answers.
+	// for ever or (attachedFor) for that many asks; runningDown how many asks its open
+	// refuses with ENXIO first; backsOther that it backs another file, and askErr what
+	// asking it answers.
 	stillAttached bool
 	attachedFor   int
+	runningDown   int
 	backsOther    bool
 	askErr        error
 	attachedPath  string
@@ -354,6 +357,11 @@ func newCompletionPull(t *testing.T, accept string, report string, store *fakeCo
 		}
 		if run.askErr != nil {
 			return loopFile{}, false, run.askErr
+		}
+		if run.runningDown > 0 {
+			run.runningDown--
+
+			return loopFile{}, false, &os.PathError{Op: "open", Path: "/dev/" + name, Err: syscall.ENXIO}
 		}
 		if run.backsOther {
 			return loopFile{dev: 1, ino: 1}, true, nil
@@ -609,7 +617,14 @@ func TestACompletionsDetachIsAskedAgainUntilItTakes(t *testing.T) {
 		configure func(*completionPull)
 		attached  bool
 	}{
-		"deferred, then detached":  {func(r *completionPull) { r.attachedFor = 3 }, false},
+		"deferred, then detached": {func(r *completionPull) {
+			r.attachedFor = 3
+			detachSettle = 10 * time.Second
+		}, false},
+		"running down, then detached": {func(r *completionPull) {
+			r.runningDown = 2
+			detachSettle = 10 * time.Second
+		}, false},
 		"attached to another file": {func(r *completionPull) { r.backsOther = true }, false},
 		"cannot be asked":          {func(r *completionPull) { r.askErr = errors.New("permission denied") }, true},
 	} {

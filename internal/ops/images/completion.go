@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/junioryono/billet/internal/app"
@@ -375,6 +376,9 @@ func proveDetached(device, raw string) error {
 	for {
 		file, attached, err := askLoop(filepath.Base(device))
 		switch {
+		// A DEVICE RUNNING DOWN refuses to be opened (ENXIO) for the moment its deferred
+		// detach takes, so it is asked again; the ask after it is the proof.
+		case errors.Is(err, syscall.ENXIO) && !time.Now().After(deadline):
 		case err != nil:
 			return fmt.Errorf("cannot ask %s what it backs: %w", device, err)
 		case !attached || file != id:
