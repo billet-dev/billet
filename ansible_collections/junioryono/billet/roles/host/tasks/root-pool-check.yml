@@ -17,9 +17,10 @@
 # A POOL IS NEVER TAKEN AWAY UNDER ITS VOLUMES OR ITS ORIGINS: a configuration that names no
 # pool on a node whose registry still records one refuses, since nothing but the pool's
 # purge removes a recorded volume, and nothing but the pool's reclaim releases an origin,
-# and a node started without the pool does neither. It is a reading at this converge, not
-# a lock (#1573): drain the node first, as the docs say, so nothing launches on the pool between it
-# and the node's stop.
+# and a node started without the pool does neither. It is a reading at this converge, so
+# the node is drained first, as the docs say; a job launched between it and the node's stop
+# is caught by the node's own start, which refuses a configuration naming no pool while its
+# registry records anything (#1573).
 #
 # THE INSTALLED billet ANSWERS: the converge that first names billet_root_pool_drive needs
 # a billet that has `node thin-pool inspect` already installed, and one that does not
