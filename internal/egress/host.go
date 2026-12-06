@@ -1113,7 +1113,13 @@ func (h *Host) loseNamed(ctx context.Context, key string, named Running, why err
 		return false
 	}
 
-	h.lose(ctx, &attached{Attachment: Attachment{Key: key, Interface: named.Interface, Kind: named.Kind}},
+	// THE MARK HELD FOR IT, IF ANY, IS ITS OWN: a restore that failed may have reserved one, which goes with
+	// it at its removal and names the connections forgotten now, never leaked.
+	h.mu.Lock()
+	mark := h.unrestored[key]
+	h.mu.Unlock()
+
+	h.lose(ctx, &attached{Attachment: Attachment{Key: key, Interface: named.Interface, Kind: named.Kind}, mark: mark},
 		loss{unknown: true, why: why})
 
 	return true
@@ -2937,6 +2943,20 @@ func (h *Host) Detach(ctx context.Context, key string) {
 		file, fileErr := h.readFile(key)
 		if fileErr == nil && !file.Listed && !unrestored {
 			h.removeFile(key)
+		}
+
+		// AND ONE THERE THAT CANNOT BE READ, which is this node's too and of a guest that has gone (#1483):
+		// left, it would name its key to the next recovery, whose inventory, taken before this detach,
+		// may still show it running, on an interface a launch has since been given. Not while a mark the
+		// kernel holds for it is known, which only its record can name the rules of.
+		h.mu.Lock()
+		_, orphaned := h.orphanMarks[key]
+		h.mu.Unlock()
+
+		if fileErr != nil && !errors.Is(fileErr, fs.ErrNotExist) && !unrestored && !orphaned {
+			if own, err := h.recordOf(key); err == nil && own {
+				h.removeFile(key)
+			}
 		}
 
 		// RULES THAT NEVER CAME BACK ARE STILL A JOB WITH A LIST, unless its file says it was an

@@ -3209,8 +3209,9 @@ func (p *Provider) Find(ctx context.Context, name string) (*Instance, bool, erro
 }
 
 // recordedInterface is the host's end of a jail's network as its record names it (#1483): a workspace's
-// veth, routed, or its tap otherwise. A record that cannot be read names none, and stops nothing: the
-// instance is listed whatever it says.
+// veth, routed, or its tap otherwise. Read after runState has read the same record, so one that cannot be
+// read has failed the List or the Find already; one that stops reading between the two names none, which
+// is no answer short: whether the instance runs was told.
 func recordedInterface(j jail) (string, bool) {
 	res, err := resourcesOf(j)
 	if err != nil {

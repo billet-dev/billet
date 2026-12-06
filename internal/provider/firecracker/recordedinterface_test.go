@@ -8,7 +8,7 @@ import (
 
 // LIST AND FIND NAME THE INTERFACE A JAIL RECORDED (#1483): a guest's tap as a bridge port, a workspace's
 // veth as routed, which the node's egress host closes a guest on when nothing of its own names it; and a
-// record that cannot be read names none and keeps nothing out of the list, which must never answer short.
+// record that cannot be read fails the list, which must never answer short.
 func TestListAndFindNameTheInterfaceAJailRecorded(t *testing.T) {
 	h := newHarness(t)
 	h.launch(t)
@@ -53,9 +53,13 @@ func TestListAndFindNameTheInterfaceAJailRecorded(t *testing.T) {
 
 	check("bw-9", true)
 
+	// A RECORD THAT CANNOT BE READ FAILS THE LIST, never an instance listed without it: whether it runs is
+	// read from it too (runState), and a list missing it would answer short.
 	if err := os.WriteFile(j.resourceFile(), []byte("not a record"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
-	check("", false)
+	if instances, err := h.p.List(t.Context()); err == nil {
+		t.Fatalf("List over a jail whose record cannot be read answered %+v, want an error", instances)
+	}
 }

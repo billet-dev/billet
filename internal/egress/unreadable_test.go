@@ -51,10 +51,12 @@ func TestEverySchemaIsReadStrictly(t *testing.T) {
 		}
 	}
 
-	// THE LAST OF TWO WOULD HAVE READ AS OPEN: refused, it is no permission to hand the guest's rules back.
-	twice := strings.Replace(written["schema 1"], `"listed":true`, `"listed":true,"listed":false`, 1)
-	if _, err := parseRecord([]byte(twice), guestKey); err == nil {
-		t.Fatal("a schema 1 record naming listed true then false read as one")
+	// THE LAST OF TWO WOULD HAVE READ AS OPEN: refused for naming it twice, it is no permission to hand the
+	// guest's rules back. A record naming no list, so nothing else refuses it.
+	open := `{"schema":1,"key":"` + guestKey + `","interface":"` + guestTap + `","kind":"bridge-port",` +
+		`"network":"billet0","listed":true,"listed":false}`
+	if _, err := parseRecord([]byte(open), guestKey); err == nil || !strings.Contains(err.Error(), `names "listed" twice`) {
+		t.Fatalf("a schema 1 record naming listed true then false answered %v, want refused for naming it twice", err)
 	}
 }
 
@@ -106,7 +108,7 @@ func TestAGoneGuestWhoseRecordCannotBeReadHasItsRulesTakenOff(t *testing.T) {
 
 			before := len(f.allScripts())
 
-			h.Reconcile(t.Context(), map[string]bool{})
+			h.ReconcileNamed(t.Context(), map[string]bool{}, nil)
 
 			removed := slices.ContainsFunc(f.allScripts()[before:], func(s string) bool {
 				return strings.Contains(s, "delete chain bridge billet_egress job_"+guestKey)
@@ -206,30 +208,43 @@ func TestARunningGuestWithNoRulesAndAnUnreadableRecordIsClosedWhereItsInventoryN
 		})
 	}
 
-	t.Run("nothing names its interface", func(t *testing.T) {
-		t.Parallel()
+	// NOTHING NAMES IT, OR NOTHING A RULE CAN NAME: it stays as it is, read again at the next recovery.
+	for name, named := range map[string]map[string]Running{
+		"nothing names its interface":          {},
+		"a name no rule can render":            {guestKey: {Interface: "bad iface!", Kind: BridgePort}},
+		"a kind billet has none of":            {guestKey: {Interface: guestTap, Kind: Kind("other")}},
+		"a name with no kind":                  {guestKey: {Interface: guestTap}},
+		"an interface named for another guest": {"billet-else": {Interface: guestTap, Kind: BridgePort}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		f := newFakeNft()
-		h := preparedHost(t, f)
+			f := newFakeNft()
+			h := preparedHost(t, f)
 
-		if err := os.MkdirAll(h.stateDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
+			if err := os.MkdirAll(h.stateDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
 
-		unreadable(t, h)
+			unreadable(t, h)
 
-		before := len(f.allScripts())
+			before := len(f.allScripts())
 
-		h.ReconcileNamed(t.Context(), map[string]bool{guestKey: true}, map[string]Running{})
+			h.ReconcileNamed(t.Context(), map[string]bool{guestKey: true}, named)
 
-		if got := f.allScripts()[before:]; len(got) != 0 {
-			t.Fatalf("something was written for a guest nothing names an interface of: %q", got)
-		}
+			if got := f.allScripts()[before:]; len(got) != 0 {
+				t.Fatalf("something was written for a guest nothing names a usable interface of: %q", got)
+			}
 
-		if _, held := h.live[guestKey]; held {
-			t.Fatal("a guest nothing names an interface of was booked")
-		}
-	})
+			if _, held := h.live[guestKey]; held {
+				t.Fatal("a guest nothing names a usable interface of was booked")
+			}
+
+			if _, kept := h.unrestored[guestKey]; !kept {
+				t.Fatal("a running guest whose record cannot be read is not kept to be read again")
+			}
+		})
+	}
 
 	t.Run("another guest holds the interface named", func(t *testing.T) {
 		t.Parallel()
@@ -258,5 +273,87 @@ func TestARunningGuestWithNoRulesAndAnUnreadableRecordIsClosedWhereItsInventoryN
 		if h.byIface[guestTap] != "billet-other" {
 			t.Fatalf("the interface is booked to %q, want the guest that holds it", h.byIface[guestTap])
 		}
+
+		if _, held := h.live[guestKey]; held {
+			t.Fatal("a guest was booked lost on an interface another guest holds")
+		}
+
+		if _, kept := h.unrestored[guestKey]; !kept {
+			t.Fatal("a running guest whose record cannot be read is not kept to be read again")
+		}
 	})
+
+	// A MARK A FAILED RESTORE RESERVED FOR IT IS ITS OWN, carried into its close, never leaked.
+	t.Run("a mark reserved for it", func(t *testing.T) {
+		t.Parallel()
+
+		const reserved = uint32(0xb1e70007)
+
+		f := newFakeNft()
+		h := preparedHost(t, f)
+
+		if err := os.MkdirAll(h.stateDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+
+		unreadable(t, h)
+		closedTables(t, f, guestTap)
+
+		h.mu.Lock()
+		h.unrestored[guestKey], h.slots[reserved] = reserved, struct{}{}
+		h.mu.Unlock()
+
+		h.ReconcileNamed(t.Context(), map[string]bool{guestKey: true},
+			map[string]Running{guestKey: {Interface: guestTap, Kind: BridgePort}})
+
+		if a := h.live[guestKey]; a == nil || !a.lost || a.mark != reserved {
+			t.Fatalf("the guest is not lost on the mark reserved for it, %#x: %+v", reserved, a)
+		}
+	})
+}
+
+// A DETACH TAKES AWAY A RECORD THAT CANNOT BE READ OF A GUEST NOTHING BOOKS (#1483): it is this node's, its
+// guest has gone, and left it would name its key to a recovery whose inventory, taken before the detach,
+// still shows it running, on an interface a launch may since have been given. Not while a mark the kernel
+// holds for it is known, which only its record can name the rules of.
+func TestADetachTakesAwayAnUnreadableRecord(t *testing.T) {
+	t.Parallel()
+
+	for _, c := range []struct {
+		name    string
+		orphan  bool
+		removed bool
+	}{
+		{"nothing held for it", false, true},
+		{"a mark the kernel holds for it", true, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFakeNft()
+			h := preparedHost(t, f)
+
+			if err := os.MkdirAll(h.stateDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+
+			path := filepath.Join(h.stateDir, guestKey+recordSuffix)
+			if err := os.WriteFile(path, []byte("not a record"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			if c.orphan {
+				h.mu.Lock()
+				h.orphanMarks[guestKey] = 0xb1e70007
+				h.mu.Unlock()
+			}
+
+			h.Detach(t.Context(), guestKey)
+
+			_, err := os.Stat(path)
+			if removed := errors.Is(err, os.ErrNotExist); removed != c.removed {
+				t.Fatalf("the record removed %t, want %t (%v)", removed, c.removed, err)
+			}
+		})
+	}
 }
