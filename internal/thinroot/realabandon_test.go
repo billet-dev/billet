@@ -1,0 +1,193 @@
+package thinroot
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/junioryono/billet/internal/thinpool"
+)
+
+// A REAL POOL WHOSE DRIVE GOES IS ABANDONED ONLY ONCE THE KERNEL SAYS IT IS GONE (#1579):
+// a pool named as a node names its own, over the two partitions of a loop-backed drive.
+// While the pool is loaded, and while its partitions are still listed once it is not,
+// the abandon is refused and forgets nothing; once the drive is detached its partitions
+// leave the kernel's class, and the abandon releases the origins and forgets the
+// registry. Opt-in, as root, on a host with no pool of that name: BILLET_REAL_ABANDON=1.
+// The store is the fake one: ReleaseOrigin and Origins are what Reclaim already asks of
+// a real store.
+func TestARealAbandonOfAPoolWhoseDriveIsGone(t *testing.T) {
+	if os.Getenv("BILLET_REAL_ABANDON") != "1" {
+		t.Skip("BILLET_REAL_ABANDON is unset; this test makes a device-mapper pool named billet-roots")
+	}
+
+	ctx := t.Context()
+
+	execRun := func(ctx context.Context, bin string, args ...string) ([]byte, error) {
+		var stderr bytes.Buffer
+
+		cmd := exec.CommandContext(ctx, bin, args...)
+		cmd.Stderr = &stderr
+
+		out, err := cmd.Output()
+		if err != nil {
+			return out, fmt.Errorf("%s %s: %w: %s", bin, strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+		}
+
+		return out, nil
+	}
+	run := func(stdin string, bin string, args ...string) string {
+		t.Helper()
+
+		cmd := exec.CommandContext(ctx, bin, args...)
+		cmd.Stdin = strings.NewReader(stdin)
+
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%s %v: %v: %s", bin, args, err, out)
+		}
+
+		return strings.TrimSpace(string(out))
+	}
+
+	if _, err := execRun(ctx, "dmsetup", "table", thinpool.PoolName); err == nil {
+		t.Fatalf("this host already has %s loaded; the test makes one of that name", thinpool.PoolName)
+	}
+
+	// THE DRIVE: a loop device with two GPT partitions, the pool's metadata and data.
+	image := filepath.Join(t.TempDir(), "drive")
+	if err := os.WriteFile(image, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Truncate(image, 1100<<20); err != nil {
+		t.Fatal(err)
+	}
+
+	drive := run("", "losetup", "--find", "--show", "--partscan", image)
+	detached := false
+
+	t.Cleanup(func() {
+		_, _ = execRun(context.WithoutCancel(ctx), "dmsetup", "remove", "--retry", thinpool.PoolName)
+		if !detached {
+			_, _ = execRun(context.WithoutCancel(ctx), "losetup", "-d", drive)
+		}
+	})
+
+	run("label: gpt\n,64MiB\n,\n", "sfdisk", "--quiet", drive)
+	run("", "partx", "--update", drive)
+
+	metadata, data := drive+"p1", drive+"p2"
+	for _, p := range []string{metadata, data} {
+		waitFor(t, func() bool { _, err := os.Stat(p); return err == nil }, p+" to appear")
+	}
+
+	pool, err := thinpool.New(thinpool.PoolName, metadata, data, execRun)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := pool.Format(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// THE NODE'S RECORDS: two origins in the store, a root disk reading one, and a third
+	// origin under its prefix the registry never recorded.
+	dir := t.TempDir()
+	store := newFakeStore()
+
+	reg, err := thinpool.OpenRegistry(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	origins := []string{testPrefix + "000000000000000000000001", testPrefix + "000000000000000000000002"}
+	for i, o := range origins {
+		store.origins[o] = generation
+		if err := reg.RecordOrigin(o, generation+string(rune('a'+i))); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if _, err := reg.Reserve(nameA, origins[0]); err != nil {
+		t.Fatal(err)
+	}
+
+	store.origins[testPrefix+"000000000000000000000009"] = generation
+
+	gone := func(ctx context.Context) error { return thinpool.ProveGone(ctx, execRun, metadata, data) }
+	refused := func(when string) {
+		t.Helper()
+
+		_, err := Abandon(ctx, quietLog(), store, dir, testPrefix, gone)
+		if !errors.Is(err, thinpool.ErrNotGone) {
+			t.Fatalf("%s: the abandon answered %v, want ErrNotGone", when, err)
+		}
+
+		if len(store.released) != 0 {
+			t.Fatalf("%s: released %v", when, store.released)
+		}
+
+		if reg, err := thinpool.OpenRegistry(dir); err != nil || len(reg.Volumes()) != 1 || len(reg.Origins()) != 2 {
+			t.Fatalf("%s: the registry is %v, %v", when, reg, err)
+		}
+
+		t.Logf("%s: refused: %v", when, err)
+	}
+
+	refused("the pool loaded on its drive")
+
+	run("", "dmsetup", "remove", "--retry", thinpool.PoolName)
+	refused("the pool removed, its drive still attached")
+
+	// THE DRIVE GOES: what the kernel's class lists of it, before and after, measured.
+	base := filepath.Base(drive)
+	listed := func(name string) bool {
+		_, err := os.Stat(filepath.Join("/sys/class/block", name, "dev"))
+		return err == nil
+	}
+
+	t.Logf("attached: %s listed %v, %sp1 listed %v", base, listed(base), base, listed(base+"p1"))
+
+	run("", "losetup", "-d", drive)
+	detached = true
+
+	waitFor(t, func() bool { return !listed(base+"p1") && !listed(base+"p2") }, "the partitions to leave the kernel's class")
+	_, nodeErr := os.Stat(metadata)
+	t.Logf("detached: %s listed %v, %sp1 listed %v, its /dev node: %v", base, listed(base), base, listed(base+"p1"),
+		nodeErr)
+
+	done, err := Abandon(ctx, quietLog(), store, dir, testPrefix, gone)
+	if err != nil {
+		t.Fatalf("the drive gone, the abandon answered %v", err)
+	}
+
+	if len(done.Origins) != 2 || len(done.Unrecorded) != 1 || len(done.Volumes) != 1 || len(store.origins) != 0 {
+		t.Fatalf("abandoned %+v, the store still holds %v", done, store.origins)
+	}
+
+	if reg, err := thinpool.OpenRegistry(dir); err != nil || len(reg.Volumes()) != 0 || len(reg.Origins()) != 0 {
+		t.Fatalf("the registry is %v, %v after the abandon", reg, err)
+	}
+}
+
+// waitFor waits up to ten seconds for ok, or fails the test naming what it waited for.
+func waitFor(t *testing.T, ok func() bool, what string) {
+	t.Helper()
+
+	deadline := time.Now().Add(10 * time.Second)
+	for !ok() {
+		if time.Now().After(deadline) {
+			t.Fatalf("waited ten seconds for %s", what)
+		}
+
+		time.Sleep(50 * time.Millisecond)
+	}
+}
