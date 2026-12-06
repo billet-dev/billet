@@ -80,7 +80,7 @@ func Upload(ctx context.Context, a *Archive, store ObjectStore, prefix string) (
 
 		key := path.Join(prefix, rec.Path)
 
-		if err := putOrProveIdentical(ctx, store, key, body); err != nil {
+		if err := PutOrProveIdentical(ctx, store, key, body); err != nil {
 			return uploaded, err
 		}
 
@@ -100,7 +100,7 @@ func Upload(ctx context.Context, a *Archive, store ObjectStore, prefix string) (
 
 	key := path.Join(prefix, EntryManifest)
 
-	if err := putOrProveIdentical(ctx, store, key, manifest); err != nil {
+	if err := PutOrProveIdentical(ctx, store, key, manifest); err != nil {
 		return uploaded, err
 	}
 
@@ -229,7 +229,7 @@ func (id Identity) HeldBy(ctx context.Context, store ObjectStore, prefix string)
 	return digest(remote) == id.digest, nil
 }
 
-// putOrProveIdentical writes one object, or proves the one already there is the
+// PutOrProveIdentical writes one object, or proves the one already there is the
 // same bytes.
 //
 // THIS IS WHAT MAKES "RUN IT AGAIN" TRUE. A store refuses to replace an occupied
@@ -243,7 +243,7 @@ func (id Identity) HeldBy(ctx context.Context, store ObjectStore, prefix string)
 // not evidence that it holds these bytes — and continuing past one that holds
 // somebody else's would publish a manifest describing entries that are not
 // there. A mismatch is a refusal naming the key.
-func putOrProveIdentical(ctx context.Context, store ObjectStore, key string, body []byte) error {
+func PutOrProveIdentical(ctx context.Context, store ObjectStore, key string, body []byte) error {
 	err := store.Put(ctx, key, body)
 
 	switch {

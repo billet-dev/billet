@@ -100,7 +100,7 @@ func (e *edgeWorkspaces) Get(ctx context.Context, id string) (workspace.Workspac
 }
 
 func (e *edgeWorkspaces) Create(ctx context.Context, owner api.WorkspaceOwner, repository, name, golden, ref,
-	resume string, acceptUnsettled bool,
+	resume string, acceptUnsettled bool, task *alloc.Task,
 ) (workspace.Workspace, error) {
 	if !e.req.Configured() {
 		return workspace.Workspace{}, workspaceRefusal(workspacectl.ErrNotConfigured, repository)
@@ -116,7 +116,7 @@ func (e *edgeWorkspaces) Create(ctx context.Context, owner api.WorkspaceOwner, r
 
 	ws, err := e.req.Create(ctx, workspacectl.CreateRequest{Owner: owner.Login, Organisation: organisation,
 		Repository: repository, Name: name, GoldenID: golden, By: owner.Login, OwnerID: owner.ID, Ref: ref,
-		Resume: resume, AcceptUnsettled: acceptUnsettled})
+		Resume: resume, AcceptUnsettled: acceptUnsettled, Task: task})
 
 	named := repository
 	if named == "" {
@@ -208,6 +208,12 @@ func workspaceRefusal(err error, repository string) error {
 		return api.ErrNoWorkspace
 	case errors.Is(err, alloc.ErrGoldenNotFound):
 		return refuse(http.StatusConflict, api.CodeConflict, "no such golden")
+	case errors.Is(err, alloc.ErrNodeTooOld):
+		// ROOM ONLY ON HOSTS TOO OLD for what this workspace asks (a task) is said apart:
+		// waiting makes no room, an upgrade does (#519, #1321).
+		return refuse(http.StatusConflict, api.CodeConflict,
+			"the hosts with room for this workspace run a billet too old for what it asks; an operator upgrades "+
+				"them (a task needs node wire 94), or create it without a task")
 	case errors.Is(err, alloc.ErrNoCapacity):
 		return refuse(http.StatusConflict, api.CodeConflict,
 			"no host that runs workspaces has room for this one now; try again later")

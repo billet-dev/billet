@@ -16,7 +16,7 @@ type ScheduleRule struct {
 
 // ScheduleRequest is a new schedule of the caller's: a workspace of Repository at Ref (empty
 // for its default branch), from Golden (empty for its newest), whose agent is asked Prompt in
-// PermissionMode (default, acceptEdits or bypassPermissions) and given TimeLimit (a Go
+// PermissionMode (auto, the default, acceptEdits or bypassPermissions) and given TimeLimit (a Go
 // duration, empty for an hour); the run's workspace is then ended by End (destroy,
 // keep_hours or keep), KeepHours for keep_hours.
 type ScheduleRequest struct {
@@ -71,11 +71,15 @@ type ScheduleResponse struct {
 	// it is in the editor's words, "in 14 hours".
 	NextRunAt string `json:"next_run_at,omitempty"`
 	NextRunIn string `json:"next_run_in,omitempty"`
-	// PermissionNote is said beside the default permission mode, which an unattended run
-	// waits in.
+	// PermissionNote is said beside a schedule saved in the default permission mode, which
+	// no schedule is saved in any more: its runs are refused (mode_unsaved) until its owner
+	// saves it in another.
 	PermissionNote string `json:"permission_note,omitempty"`
-	CreatedAt      string `json:"created_at"`
-	UpdatedAt      string `json:"updated_at"`
+	// Confirmation is said beside a paused schedule in auto: it runs nothing until its owner
+	// resumes it, outside MCP (#1321).
+	Confirmation string `json:"confirmation,omitempty"`
+	CreatedAt    string `json:"created_at"`
+	UpdatedAt    string `json:"updated_at"`
 }
 
 // ScheduleList is the caller's schedules, by name.

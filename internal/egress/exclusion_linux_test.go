@@ -47,6 +47,12 @@ func TestALookAtTheExclusionTellsHeldFromFreeWithoutTakingIt(t *testing.T) {
 
 	e.release()
 
+	// FREE ONCE NO COPY HOLDS IT: a child another parallel test forked just before the release
+	// holds this process's descriptor until its exec, and the kernel's table names the lock held
+	// until then (#1603: 1065 looks in 2000 saw it held at once with four goroutines forking, none
+	// after waitReleased, measured 2026-12-06).
+	waitReleased(t, path)
+
 	if state, err := lookAt(path, aLook); err != nil || state.Held || state.Last.StateDir != "/var/lib/billet/node/egress" {
 		t.Fatalf("a look once the holder let go = %+v, %v, want free, its record naming it as the last", state, err)
 	}

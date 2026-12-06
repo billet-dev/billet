@@ -241,7 +241,14 @@ const maxAgentPrompt = 8 << 10
 
 // The permission modes a scheduled run may name, Claude Code's own words; none is its
 // default, and is never passed.
-var agentPermissionModes = []string{"acceptEdits", "bypassPermissions"}
+var agentPermissionModes = []string{"acceptEdits", "auto", agentBypassMode}
+
+// agentBypassMode is the mode that asks for nothing, and skipBypassDialog the setting its
+// start is given so its one-time dialog never waits for a person (#1321).
+const (
+	agentBypassMode  = "bypassPermissions"
+	skipBypassDialog = `{"skipDangerousModePermissionPrompt":true}`
+)
 
 // defaultAgentAttempt is where the agent's start records the attempt that runs now, root's
 // alone, which the state service answers for.
@@ -270,7 +277,8 @@ func (c agentStartConfig) check() error {
 		!slices.Contains(agentPermissionModes, c.permissionMode)):
 		// BESIDE A RESUME TOO: a scheduled run's agent its supervisor starts again keeps its mode,
 		// and is never asked its prompt again (#1391).
-		return errors.New("a permission mode is acceptEdits or bypassPermissions, beside a prompt or a resume")
+		return errors.New("a permission mode is acceptEdits, auto or bypassPermissions, beside a prompt or a " +
+			"resume")
 	}
 
 	if st, err := os.Stat(c.checkout); err != nil || !st.IsDir() {
@@ -457,10 +465,17 @@ func (c agentStartConfig) argv() []string {
 	}
 
 	// A SCHEDULED RUN'S MODE ON EVERY ATTEMPT, a resume of its begin among them, so an
-	// unattended run never waits for an approval nobody gives (#1321). Its default is
-	// passed as nothing: Claude Code names no mode "default" (2.1.335's --help, 2026-12-03).
+	// unattended run never waits for an approval nobody gives (#1321); its control plane
+	// always names one. bypassPermissions shows a one-time dialog at its start that nobody
+	// would answer, which this one start's own setting skips, never the home's, so a person's
+	// own start in a workspace with that home still shows it (Claude Code 2.1.331, measured
+	// 2026-12-06).
 	if c.permissionMode != "" {
 		argv = append(argv, "--permission-mode", c.permissionMode)
+
+		if c.permissionMode == agentBypassMode {
+			argv = append(argv, "--settings", skipBypassDialog)
+		}
 	}
 
 	return argv

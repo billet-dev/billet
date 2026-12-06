@@ -1,0 +1,48 @@
+{
+  "name": "@billet/app",
+  "private": true,
+  "description": "billet's app (#519): one Expo codebase, its web build served by the control plane's edge at its origin, a client of the control plane's API alone.",
+  "license": "Apache-2.0",
+  "main": "expo-router/entry",
+  "scripts": {
+    "api": "openapi-typescript ../internal/api/openapi.json --output src/api/schema.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "jest --ci",
+    "export": "expo export --platform web --output-dir dist --clear",
+    "bundled": "node scripts/bundled.mjs"
+  },
+  "dependencies": {
+    "expo": "58.1.1",
+    "expo-constants": "58.0.16",
+    "expo-linking": "58.0.17",
+    "expo-router": "58.0.34",
+    "expo-status-bar": "58.0.5",
+    "openapi-fetch": "0.17.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "react-native": "0.88.1",
+    "react-native-safe-area-context": "5.11.1",
+    "react-native-screens": "4.31.0",
+    "react-native-web": "0.21.4"
+  },
+  "devDependencies": {
+    "@testing-library/react-native": "14.1.1",
+    "@types/jest": "30.0.0",
+    "@types/react": "19.3.3",
+    "jest": "30.5.2",
+    "jest-expo": "58.0.16",
+    "openapi-typescript": "7.13.0",
+    "test-renderer": "1.3.2",
+    "typescript": "5.9.3"
+  },
+  "expo": {
+    "install": {
+      "exclude": ["typescript"]
+    }
+  },
+  "jest": {
+    "preset": "jest-expo/ios",
+    "testTimeout": 30000,
+    "testMatch": ["<rootDir>/__tests__/**/*.test.ts?(x)"]
+  }
+}

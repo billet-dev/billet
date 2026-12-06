@@ -373,6 +373,23 @@ func TestAKeepAliveSlotAQuotaRefusedIsTriedAgainSoon(t *testing.T) {
 
 	h := newKeepAliveHarness(t)
 
+	// THE SESSIONS THAT TAKE THE QUOTA ARE STILL OPEN AT THE SLOT, its whole interval away: with the
+	// default start bound and lifetime they would be due for release by then, and the pass hands
+	// their release to its host workers beside the keep-alive's firing (#1597), so whether the
+	// quota is still taken when the slot fires would be a race the test does not mean to stage.
+	// In a deployment either answer is right; the test is of the quota's.
+	cfg := &config.BrowsersConfig{GoldenImages: []string{image}, StartTimeout: "24h", Lifetime: "24h",
+		Contexts: &config.BrowserContextsConfig{Store: config.BrowserContextStore{Directory: "/unused"},
+			SaveTimeout: "2m", KeepAlive: &config.BrowserKeepAliveConfig{}}}
+
+	c, err := New(h.a, h.wire, cfg, nil, WithClock(h.clock), WithAbsence(time.Minute, 2*time.Minute),
+		WithProfiles(h.profiles))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	h.c = c
+
 	for range 3 {
 		if _, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID}); err != nil {
 			t.Fatalf("Start: %v", err)
@@ -390,5 +407,37 @@ func TestAKeepAliveSlotAQuotaRefusedIsTriedAgainSoon(t *testing.T) {
 		after.NextAt.Before(h.clock().Add(retry)) || after.NextAt.After(h.clock().Add(retry+retry/4)) {
 		t.Errorf("a slot the quota refused ran %+v; the keep-alive is %+v, want its next slot %s on", run, after,
 			retry)
+	}
+}
+
+// A KEEP-ALIVE WHOSE SESSION WOULD RUN UNDER A LIST NO NODE ENFORCES SKIPS ITS SLOT AS NOT RUN
+// (#1031), records no session, and is tried again after its back-off, never as no capacity.
+func TestAKeepAliveUnderAListNoNodeEnforcesIsNotRun(t *testing.T) {
+	t.Parallel()
+
+	h := newKeepAliveHarness(t)
+
+	if _, err := h.a.SetApplicationAllowedHosts(t.Context(), h.app.ID, []string{"www.amazon.com"},
+		"operator test"); err != nil {
+		t.Fatal(err)
+	}
+
+	before, err := h.a.BrowserSessionsOf(t.Context(), h.app.ID, true, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	k, _ := h.keepAlive(t)
+	h.advance(k.NextAt.Sub(h.clock()))
+	h.pass(t)
+
+	after, run := h.keepAlive(t)
+	if run == nil || run.SessionID != "" || run.Reason != browser.RunNotRun || !after.NextAt.After(k.NextAt) {
+		t.Errorf("a slot under a list no node enforces ran %+v, the keep-alive %+v", run, after)
+	}
+
+	if got, err := h.a.BrowserSessionsOf(t.Context(), h.app.ID, true, 100); err != nil || len(got) != len(before) {
+		t.Errorf("a keep-alive under a list left %d sessions, %v; want the %d before its slot", len(got), err,
+			len(before))
 	}
 }

@@ -1,0 +1,57 @@
+# One backup of this node's host (#1574): the Ceph monitor's store, the cephadm daemons'
+# directories and units, /etc/ceph, /etc/billet and the node's identity, for the day the
+# host's only system drive dies.
+#
+# NOT ENABLED BY THE PACKAGE, and neither is its timer: it stops the cluster's monitor
+# for a moment each run, and sends a copy of the cluster's keys somewhere, and both are
+# the administrator's decision. The Ansible host role renders and enables both on a
+# node that bootstraps its own Ceph (billet_node_backup_timer).
+#
+#   systemctl enable --now billet-node-backup.timer
+#
+# `billet check` on the node names the newest archive in the packaged directory and its
+# age, because a timer that stopped firing looks exactly like one that works.
+[Unit]
+Description=billet node host backup
+Documentation=https://billet.readthedocs.io/en/latest/operating/losing-a-node-system-drive.html
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+
+# ROOT, because the monitor's store is the ceph-daemon account's 0700 directory, the
+# node's state is root's, and the monitor is stopped and started through systemd for
+# its store to be copied whole.
+User=root
+UMask=0077
+
+# THE ARCHIVE STORE'S CREDENTIAL on a host with no instance role: AWS_ACCESS_KEY_ID and
+# AWS_SECRET_ACCESS_KEY, root's and 0600, and never in an archive. With the leading `-`,
+# so a host whose credential is its instance role runs without it.
+EnvironmentFile=-/etc/billet/backup.env
+
+# Each run writes a new directory, named for the UTC second it began (the doubled percent
+# signs are systemd's escape for date's own). The command keeps the newest seven here
+# and removes an older one only once the bucket holds it.
+StateDirectory=billet/node-backups
+StateDirectoryMode=0700
+ExecStart=/usr/bin/sh -c '/usr/bin/billet node backup --config /etc/billet/billet.yaml --out /var/lib/billet/node-backups/$(date -u +%%Y-%%m-%%dT%%H-%%M-%%SZ)'
+
+TimeoutStartSec=1800
+
+# A STOP OF THIS UNIT WAITS FOR THE MONITOR TO BE STARTED AGAIN: a run stopped while the
+# monitor is down starts it and waits for its quorum, two minutes each at most, before
+# it exits, and a SIGKILL at systemd's default 90 s would leave the monitor down.
+TimeoutStopSec=300
+
+# NOT ProtectSystem=strict, unlike the control plane's backup: this one stops and
+# starts the monitor through systemd and asks the cluster through the ceph client,
+# which reach systemd's and Ceph's sockets and the client's own runtime and log
+# paths, and a root command whose every path no sandbox gate has proved (#174) would
+# fail on a real host first. What it writes is beside the cluster's directories (the
+# monitor's staging copy and the lock that keeps two runs from stopping it together)
+# and in its own StateDirectory.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true

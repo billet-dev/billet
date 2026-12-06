@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/junioryono/billet/internal/alloc"
+	"github.com/junioryono/billet/internal/application"
 	"github.com/junioryono/billet/internal/browser"
 	"github.com/junioryono/billet/internal/config"
 	"github.com/junioryono/billet/internal/guestbrowser"
@@ -140,6 +141,9 @@ type StartRequest struct {
 	// writer.
 	ContextID string
 	Persist   bool
+	// AllowedHosts is the list of hosts the session asks to be held to (#1031), within its
+	// application's and its context's; nil asks for none, and it is held to theirs.
+	AllowedHosts []string
 }
 
 // DefaultIdentity is the identity a session that names none starts with: a desktop
@@ -160,6 +164,14 @@ func DefaultIdentity() guestbrowser.Identity {
 func (r *Requests) Start(ctx context.Context, req StartRequest) (browser.Session, error) {
 	if r.cfg == nil {
 		return browser.Session{}, ErrNotConfigured
+	}
+
+	// A LIST THE REQUEST MAY NOT NAME IS ITS OWN ANSWER (#1031), before a golden, a context or a
+	// quota is read; whether it stays within the lists above it is the ledger's to judge.
+	if req.AllowedHosts != nil {
+		if _, err := application.ParseAllowedHosts(req.AllowedHosts); err != nil {
+			return browser.Session{}, fmt.Errorf("%w: %w", alloc.ErrAllowedHosts, err)
+		}
 	}
 
 	t := r.cfg.Timeouts()
@@ -207,6 +219,13 @@ func (r *Requests) Start(ctx context.Context, req StartRequest) (browser.Session
 		return browser.Session{}, err
 	}
 
+	// THE LIST IT WOULD RUN UNDER IS ITS ANSWER BEFORE A GOLDEN'S (#1031): no golden to come
+	// changes a list no node enforces, so a session it decides is never told to try again first.
+	if err := r.alloc.JudgeSessionAllowedHosts(ctx, alloc.BrowserSessionRequest{ApplicationID: req.ApplicationID,
+		AllowedHosts: req.AllowedHosts}); err != nil {
+		return browser.Session{}, err
+	}
+
 	goldens, err := r.browserGoldens(ctx)
 	if err != nil {
 		return browser.Session{}, err
@@ -226,6 +245,7 @@ func (r *Requests) Start(ctx context.Context, req StartRequest) (browser.Session
 		s, _, err = r.alloc.CreateBrowserSession(ctx, alloc.BrowserSessionRequest{
 			ApplicationID: req.ApplicationID, KeyID: req.KeyID, Interactive: req.Interactive, GoldenID: golden,
 			Asked: asked, Learn: true, IdleTimeout: idle, Lifetime: lifetime, StartWithin: t.Start,
+			AllowedHosts: req.AllowedHosts,
 		})
 		if err == nil && i > 0 {
 			slog.Default().Info("a browser session starts from an older golden, since no host can restore a newer "+
@@ -794,6 +814,10 @@ func (c *Controller) session(ctx context.Context, s browser.Session, cmp workspa
 			return nil
 		}
 
+		if err := startCarriesItsList(s); err != nil {
+			return err
+		}
+
 		return c.start(ctx, s, cmp)
 	case workspace.PhaseRunning:
 		if gone, err := c.computes.Presence(ctx, cmp); err != nil || gone {
@@ -807,6 +831,10 @@ func (c *Controller) session(ctx context.Context, s browser.Session, cmp workspa
 				return nil
 			}
 
+			if err := startCarriesItsList(s); err != nil {
+				return err
+			}
+
 			return c.answeredAgain(ctx, s, cmp)
 		}
 
@@ -816,6 +844,19 @@ func (c *Controller) session(ctx context.Context, s browser.Session, cmp workspa
 		}
 	case workspace.PhaseStopping:
 		return c.computes.Stop(ctx, cmp)
+	}
+
+	return nil
+}
+
+// startCarriesItsList refuses to ask for a session's start, first or again, when it has a list
+// of allowed hosts or one that does not read (#1031): this plane sends no list, so such a
+// session is asked nothing and released at its start bound. A compute being stopped or gone is
+// carried as any other's, and one already running was started with its list.
+func startCarriesItsList(s browser.Session) error {
+	if s.AllowedHosts != nil || s.AllowedHostsUnreadable {
+		return fmt.Errorf("session %s has a list of allowed hosts, which no start this control plane sends "+
+			"carries", s.ID)
 	}
 
 	return nil

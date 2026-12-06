@@ -237,7 +237,8 @@ func TestRetirementNodeConfigAdmitsPackagedServiceDirectories(t *testing.T) {
 	mustOK(t, err)
 	node, err := retireOperationInspector().UnitProperties(t.Context(), nodeUnit, "StateDirectory", "RuntimeDirectory", "ReadWritePaths")
 	mustOK(t, err)
-	if firstProp(server, "StateDirectory") != "billet/server" || firstProp(server, "RuntimeDirectory") != "" ||
+	// THE SERVER'S RUNTIME DIRECTORY holds its controller-claim record (#1530).
+	if firstProp(server, "StateDirectory") != "billet/server" || firstProp(server, "RuntimeDirectory") != "billet/server" ||
 		firstProp(node, "StateDirectory") != "billet/node" || firstProp(node, "RuntimeDirectory") != "billet/registration" ||
 		!slices.Contains(strings.Fields(firstProp(node, "ReadWritePaths")), deploy.NodeLockDir) {
 		t.Fatal("control lost the shipped directory declarations")

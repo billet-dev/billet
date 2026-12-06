@@ -14,6 +14,7 @@ import (
 
 	"github.com/junioryono/billet/internal/alloc"
 	"github.com/junioryono/billet/internal/api"
+	"github.com/junioryono/billet/internal/application"
 	"github.com/junioryono/billet/internal/browser"
 	"github.com/junioryono/billet/internal/browserctl"
 	"github.com/junioryono/billet/internal/config"
@@ -60,7 +61,7 @@ func (e *edgeBrowsers) Start(ctx context.Context, req api.BrowserStart) (api.Bro
 	s, err := e.requests.Start(ctx, browserctl.StartRequest{
 		ApplicationID: req.ApplicationID, KeyID: req.KeyID, ContextID: req.ContextID, Persist: req.Persist,
 		Interactive: req.Interactive, Identity: req.Identity,
-		IdleTimeout: req.IdleTimeout, Lifetime: req.Lifetime,
+		IdleTimeout: req.IdleTimeout, Lifetime: req.Lifetime, AllowedHosts: req.AllowedHosts,
 	})
 
 	if err != nil {
@@ -92,6 +93,18 @@ func startRefusal(err error) error {
 		}
 
 		return &api.ContextNotReady{}
+	// A LIST'S ANSWER BEFORE ROOM'S (#1031): a start that tried a golden for room and then met a
+	// list no node enforces says the list, which no retry changes.
+	case errors.Is(err, alloc.ErrAllowedHostsRequired):
+		return api.ErrAllowedHostsRequired
+	case errors.Is(err, alloc.ErrAllowedHostsNotEnforced):
+		return api.ErrAllowedHostsNotEnforced
+	case errors.Is(err, alloc.ErrAllowedHostsConflict):
+		return api.ErrAllowedHostsConflict
+	case errors.Is(err, application.ErrStoredAllowedHosts):
+		return fmt.Errorf("%w: %w", api.ErrAllowedHostsUnreadable, err)
+	case errors.Is(err, alloc.ErrAllowedHosts):
+		return &api.BrowserRefusal{Reason: allowedHostsWords(err)}
 	case errors.Is(err, browserctl.ErrNoGolden), errors.Is(err, alloc.ErrNoCapacity):
 		return fmt.Errorf("%w: %w", api.ErrNoBrowserRoom, err)
 	case errors.Is(err, alloc.ErrBrowserRefused):
@@ -101,6 +114,19 @@ func startRefusal(err error) error {
 
 	// A QUOTA'S REFUSAL is answered as it is, naming its quota.
 	return err
+}
+
+// allowedHostsWords is an allowed-hosts refusal in billet's own words, without the sentinels
+// and package names before them (#1031).
+func allowedHostsWords(err error) string {
+	msg, prefix := err.Error(), alloc.ErrAllowedHosts.Error()+": "
+
+	i := strings.LastIndex(msg, prefix)
+	if i < 0 {
+		return "the allowed hosts are not a list the request may name"
+	}
+
+	return strings.ReplaceAll(msg[i+len(prefix):], "application: ", "")
 }
 
 // refusalWords is a browser refusal's own words, without the sentinels before them.

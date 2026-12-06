@@ -1074,6 +1074,61 @@ func (q *Queries) ListWorkspaces(ctx context.Context, arg ListWorkspacesParams) 
 	return items, nil
 }
 
+const listWorkspacesHoldingGenerationsOnNode = `-- name: ListWorkspacesHoldingGenerationsOnNode :many
+SELECT DISTINCT g.workspace_id FROM workspace_generations g
+  JOIN workspaces w ON w.id = g.workspace_id
+ WHERE g.node = $1 AND w.state NOT IN ('destroyed', 'failed')
+   AND (CAST($2 AS BIGINT) = 1
+        OR (CAST($3 AS TEXT) <> '' AND g.store_id <> '' AND g.store_id <> CAST($3 AS TEXT))
+        OR (CAST($4 AS BIGINT) = 1
+            AND g.state IN ('writing', 'complete', 'eligible', 'claimed') AND w.state <> 'destroying'))
+ ORDER BY g.workspace_id
+`
+
+type ListWorkspacesHoldingGenerationsOnNodeParams struct {
+	Node      string
+	Moved     int64
+	Store     string
+	Withdrawn int64
+}
+
+// The workspaces a node holds a generation of that a registration would strand (#514). One that
+// withdraws suspending (withdrawn: it stops saying it suspends, or registers below the wire that
+// seals one) strands a generation that may still be written or resumed there; a destroying
+// workspace's is discarded only at that wire, wherever it is, so it waits rather than strands.
+// One that moves its backend or site (moved), or says a store other than the one a generation
+// is in (store, empty when it said none), strands every generation of a workspace not ended,
+// whatever its state, since its destroy sends each to that node with its store, which a moved
+// node refuses. A generation's store is its own, recorded when it was written, never the
+// node's, which a registration that could not say one leaves empty.
+func (q *Queries) ListWorkspacesHoldingGenerationsOnNode(ctx context.Context, arg ListWorkspacesHoldingGenerationsOnNodeParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listWorkspacesHoldingGenerationsOnNode,
+		arg.Node,
+		arg.Moved,
+		arg.Store,
+		arg.Withdrawn,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var workspace_id string
+		if err := rows.Scan(&workspace_id); err != nil {
+			return nil, err
+		}
+		items = append(items, workspace_id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listWorkspacesOfConversation = `-- name: ListWorkspacesOfConversation :many
 SELECT id, owner, organisation, repository, name, golden_id, volume, volume_holder, state,
        epoch, current_compute, request, requested_by, requested_at, forked_from, fork_view,

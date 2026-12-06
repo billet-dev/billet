@@ -229,6 +229,8 @@ type Provider struct {
 	execName string
 
 	run runner
+	// runInput is run for a command whose input is a secret (execRunnerInput).
+	runInput inputRunner
 	// runHolding is run with a descriptor the child inherits and is closed once it has
 	// started: the egress exclusion, for an nft that changes the host's tables.
 	runHolding func(ctx context.Context, bin string, args []string, held *os.File) ([]byte, error)
@@ -303,6 +305,9 @@ type Provider struct {
 	// onJoin, for a test, is told under flushMu that a strict write-back joined one already
 	// running.
 	onJoin func()
+	// beforeFirstClaim, for a test, runs between a claim's read finding none and its exclusive
+	// install, where another instance's claim may land.
+	beforeFirstClaim func()
 	// holdBound, proveBound and releaseBound bound waiting for a guest at its hold
 	// (holdTimeout, proveTimeout, releaseTimeout); a test shortens them.
 	holdBound, proveBound, releaseBound time.Duration
@@ -310,6 +315,16 @@ type Provider struct {
 	// nodeName is the node this provider runs on, written on every golden it publishes
 	// (WithNodeName); empty writes none.
 	nodeName string
+	// generationsDir keeps suspended workspaces' generations (WithGenerations), and
+	// scratchDir the encrypted scratch their files pass through (WithScratch); empty keeps
+	// none (#514).
+	generationsDir string
+	scratchDir     string
+	// dmCrypt is where the kernel says dm-crypt is loaded (dmCryptModule), modulesDir its
+	// release's module lists (empty for the running kernel's), mapperDir device-mapper's nodes
+	// (/dev/mapper) and sysBlock the kernel's block devices (/sys/block); a test points each
+	// elsewhere.
+	dmCrypt, modulesDir, mapperDir, sysBlock string
 	// flushDisk writes a mapped device's dirty host pages back (flushDevice): a root
 	// disk's before a capture publishes it, and a cache volume's before its drive is
 	// replaced. A seam because a test's disks are no devices.
@@ -353,6 +368,9 @@ type Provider struct {
 	// (#1392); seams, so a test stands in for the kernel's cgroup v2.
 	cgroupStateFn func(jail) (cgroupState, error)
 	cgroupKillFn  func(jail) error
+	// killWait bounds how long a killed VMM's cgroup is given to empty (cgroupKillWait), a
+	// test's to shorten.
+	killWait time.Duration
 	// procMountInfoPath is this process's mountinfo, cgroupNS reads a cgroup namespace's link
 	// and mountIDFn a path's mount: together they prove the cgroup2 mount the host's whole
 	// hierarchy. bootIDPath is this boot's id.
@@ -425,6 +443,10 @@ func openVMMHandle(pid int) (signaller, bool, error) {
 // runner executes one command. A seam, so a test can assert the ARGUMENTS billet
 // builds — which is where the mistakes are — without a hypervisor.
 type runner func(ctx context.Context, bin string, args []string) ([]byte, error)
+
+// inputRunner is runner with input written on the child's standard input: a dm-crypt table,
+// whose key may be in no argument.
+type inputRunner func(ctx context.Context, bin string, args []string, input []byte) ([]byte, error)
 
 // mknodFunc creates a block device node in the jail mirroring a host device.
 type mknodFunc func(path, hostDevice string, uid, gid int) error
@@ -604,6 +626,10 @@ func New(owner string, cfg config.FirecrackerConfig, disk RootDisk, opts ...Opti
 		cfg:          cfg,
 		disk:         disk,
 		run:          execRunner,
+		runInput:     execRunnerInput,
+		dmCrypt:      dmCryptModule,
+		mapperDir:    "/dev/mapper",
+		sysBlock:     "/sys/block",
 		runHolding:   execRunnerHolding,
 		lookPath:     exec.LookPath,
 		mknod:        mknodBlock,
@@ -629,6 +655,7 @@ func New(owner string, cfg config.FirecrackerConfig, disk RootDisk, opts ...Opti
 	p.removeJailFn = jail.remove
 	p.cgroupStateFn = p.cgroupStateOf
 	p.cgroupKillFn = p.killCgroup
+	p.killWait = cgroupKillWait
 	p.runningVMM = func(ctx context.Context, j jail, res resources) (*os.File, error) {
 		return apiPeerExecutable(ctx, j.socket(), res.UID)
 	}
@@ -2652,6 +2679,11 @@ func (p *Provider) releaseStorage(ctx context.Context, j jail, id string, res *r
 		return err
 	}
 
+	// A SUSPENSION'S OR A RESUME'S SCRATCH (#514), which only the VMM proved gone had open.
+	if err := p.releaseScratch(ctx, id, *res); err != nil {
+		return err
+	}
+
 	// A WORKSPACE'S CHECKOUT IS LET GO OF, never discarded: the VMM that had it open is
 	// proved gone, and the volume is the workspace's until DiscardWorkspace. A mapping
 	// that would not go keeps the jail, which names it, for a later Destroy to retry.
@@ -2676,8 +2708,8 @@ func (p *Provider) releaseStorage(ctx context.Context, j jail, id string, res *r
 	// that this lease still owns a root clone. If Ceph is unavailable and the
 	// discard fails, retaining it makes List report the lease and gives a later
 	// Destroy something to find and retry. Removing it first turns the clone into
-	// pool space no inventory can attribute.
-	if err := p.discardRootOf(ctx, id, res.RootStore); err != nil {
+	// pool space no inventory can attribute. AS ITS SUSPENSION'S RECORDS SAY (#514).
+	if err := p.releaseRoot(ctx, id, *res); err != nil {
 		return fmt.Errorf("firecracker: discard the root disk of %s: %w", id, err)
 	}
 
@@ -3016,6 +3048,18 @@ func (p *Provider) awaitExit(ctx context.Context, j jail, pid int) error {
 // stop, and teardown goes no further.
 const exitWait = 5 * time.Second
 
+// cgroupKillWait bounds how long a killed VMM's cgroup is given to empty before its teardown
+// fails (#1554). A VMM killed while the host holds its root device's dirty pages writes them
+// back inside its exit before it leaves the cgroup: measured on the reference node on
+// 2026-12-06, 3.9-8.1 s for 2 GiB with nothing queued, 4.5 s for 2 GiB written through the
+// VMM's own descriptor, and about 4.7 s for a real VMM, longer under load. At exitWait's 5 s
+// the teardown failed and the job's capacity stayed held until the control plane asked
+// again, 30-55 s later (273 such failures in two days on that node); waiting here frees it
+// the moment the cgroup is proved empty. Bounded, since a VMM that never leaves still holds
+// this lease's lock and the node's lifecycle gate: a cgroup still populated after it is
+// could-not-tell, as before.
+const cgroupKillWait = 60 * time.Second
+
 // unwindBeforeClone releases bookkeeping established before any host device,
 // cgroup or root disk could exist.
 //
@@ -3104,6 +3148,19 @@ func (p *Provider) unwind(
 	// AND A WORKSPACE'S NAMESPACE IS LET GO, the VMM that may hold it proved gone.
 	p.workspaces.drop(spec.Name)
 
+	// THE RECORD READ AGAIN, WHOLE, BEFORE ANYTHING IS DECIDED FROM IT (#514): a restore records
+	// its resume, its checkout and its view after the copy this unwind was given, and the
+	// store a root is in and what a capture named are judged, and the record written below
+	// written, from what the jail holds.
+	current, err := claimedResources(j, res)
+	if err != nil {
+		failures = append(failures, err)
+
+		return errors.Join(failures...)
+	}
+
+	res = current
+
 	// THE JAIL STAYS UNTIL THE DISK IS GONE. A correlated Ceph failure can make
 	// both the launch and this cleanup fail; preserving the owner marker and claims
 	// is what turns that from an unattributable RBD orphan into retryable custody.
@@ -3122,7 +3179,15 @@ func (p *Provider) unwind(
 		return errors.Join(failures...)
 	}
 
-	if err := p.discardRootOf(ctx, spec.Name, res.RootStore); err != nil {
+	// A RESUME'S SCRATCH, AND ITS ROOT AS ITS RECORDS SAY (#514): one never proved running
+	// gives its disk back to its suspension, never to the trash.
+	if err := p.releaseScratch(ctx, spec.Name, res); err != nil {
+		failures = append(failures, err)
+
+		return errors.Join(failures...)
+	}
+
+	if err := p.releaseRoot(ctx, spec.Name, res); err != nil {
 		failures = append(failures, fmt.Errorf("firecracker: discard the root disk of %s after a "+
 			"failed launch: %w", spec.Name, err))
 
@@ -3202,7 +3267,27 @@ func (p *Provider) Find(ctx context.Context, name string) (*Instance, bool, erro
 		return nil, false, err
 	}
 
-	return &Instance{ID: name, Name: name, Running: running}, true, nil
+	inst := &Instance{ID: name, Name: name, Running: running}
+	inst.Interface, inst.InterfaceRouted = recordedInterface(j)
+
+	return inst, true, nil
+}
+
+// recordedInterface is the host's end of a jail's network as its record names it (#1483): a workspace's
+// veth, routed, or its tap otherwise. Read after runState has read the same record, so one that cannot be
+// read has failed the List or the Find already; one that stops reading between the two names none, which
+// is no answer short: whether the instance runs was told.
+func recordedInterface(j jail) (string, bool) {
+	res, err := resourcesOf(j)
+	if err != nil {
+		return "", false
+	}
+
+	if res.Workspace != nil {
+		return res.Workspace.Link, true
+	}
+
+	return res.Tap, false
 }
 
 // List reports every microVM this backend is running for billet.
@@ -3279,9 +3364,10 @@ func (p *Provider) List(ctx context.Context) ([]*Instance, error) {
 				return nil, err
 			}
 
-			instances = append(instances, &Instance{
-				ID: name, Name: name, Running: running, Ended: ended,
-			})
+			inst := &Instance{ID: name, Name: name, Running: running, Ended: ended}
+			inst.Interface, inst.InterfaceRouted = recordedInterface(j)
+
+			instances = append(instances, inst)
 		}
 	}
 

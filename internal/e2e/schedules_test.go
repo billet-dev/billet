@@ -121,25 +121,26 @@ func TestAScheduledRunOpensAWorkspaceAskedItsPrompt(t *testing.T) {
 		}
 	}
 
-	// A SCHEDULE IN THE AGENT'S DEFAULT MODE SENDS NO MODE AT ALL: the agent names none.
+	// A SCHEDULE IN AUTO ASKS ITS AGENT IN AUTO (#1321): the mode its owner saved it in, named at
+	// its host.
 	printed, err = wsRun(t, env, "schedule", "new", "--name", "plain", "--repository", "acme/test", "--unit",
-		"day", "--on", "all", "--at", "3:00AM", "--prompt", "Say hello.", "--permission-mode", "default", "--json")
+		"day", "--on", "all", "--at", "3:00AM", "--prompt", "Say hello.", "--permission-mode", "auto", "--json")
 	if err != nil {
 		t.Fatalf("ws schedule new: %v\n%s", err, printed)
 	}
 
 	var plain apiwire.ScheduleResponse
-	if err := json.Unmarshal([]byte(printed), &plain); err != nil || plain.PermissionMode != "default" {
+	if err := json.Unmarshal([]byte(printed), &plain); err != nil || plain.PermissionMode != "auto" {
 		t.Fatalf("ws schedule new printed %s (%v)", printed, err)
 	}
 
 	second, err := o.alloc.RunNow(t.Context(), plain.ID, alloc.Firing{Grace: 15 * time.Minute, Homes: true,
 		Quotas: schedule.Quotas{Schedules: 10, ConcurrentRuns: 2, RunsPerDay: 24}})
 	if err != nil || second.State != schedule.RunFiring {
-		t.Fatalf("firing the default-mode schedule: %+v, %v", second, err)
+		t.Fatalf("firing the auto schedule: %+v, %v", second, err)
 	}
 
-	waitUntil(t, "the default-mode run's agent to be asked its prompt in no mode", func() bool {
+	waitUntil(t, "the auto run's agent to be asked its prompt in auto", func() bool {
 		got, err := o.alloc.ScheduleRun(t.Context(), second.ID)
 		if err != nil || got.WorkspaceID == "" {
 			return false
@@ -147,8 +148,47 @@ func TestAScheduledRunOpensAWorkspaceAskedItsPrompt(t *testing.T) {
 
 		prompt, mode, found := o.host.AgentTask(got.WorkspaceID)
 
-		return found && prompt == "Say hello." && mode == ""
+		return found && prompt == "Say hello." && mode == "auto"
 	})
+
+	// A SCHEDULE SAVED IN THE DEFAULT MODE BEFORE, as a ledger from before holds one, is refused
+	// its runs (mode_unsaved), never run in a mode its owner did not choose.
+	sched, err := o.alloc.Schedule(t.Context(), plain.ID)
+	if err != nil {
+		t.Fatalf("read the auto schedule: %v", err)
+	}
+
+	old, err := o.alloc.CreateSchedule(t.Context(), alloc.ScheduleRequest{
+		Owner: sched.Owner, Organisation: sched.Organisation, OwnerID: sched.OwnerID,
+		OrganisationID: sched.OrganisationID, Repository: sched.Repository, RepositoryID: sched.RepositoryID,
+		Name: "old", Prompt: "Say hello.", Agent: schedule.AgentClaudeCode, PermissionMode: schedule.PermissionDefault,
+		TimeLimit: time.Hour, End: schedule.EndDestroy, Rule: sched.Rule, Timezone: "UTC", CreatedBy: sched.Owner,
+	}, schedule.Quotas{Schedules: 10, ConcurrentRuns: 2, RunsPerDay: 24})
+	if err != nil {
+		t.Fatalf("record a schedule saved in the default before: %v", err)
+	}
+
+	// ROOM FOR IT BESIDE THE TWO RUNS STILL OPEN, so it is its mode that refuses it.
+	third, err := o.alloc.RunNow(t.Context(), old.ID, alloc.Firing{Grace: 15 * time.Minute, Homes: true,
+		Quotas: schedule.Quotas{Schedules: 10, ConcurrentRuns: 10, RunsPerDay: 24}})
+	if err != nil {
+		t.Fatalf("firing the default-mode schedule: %v", err)
+	}
+
+	var unsaved schedule.Run
+
+	waitUntil(t, "the default-mode run to end", func() bool {
+		got, err := o.alloc.ScheduleRun(t.Context(), third.ID)
+		unsaved = got
+
+		return err == nil && got.State == schedule.RunEnded
+	})
+
+	if unsaved.Outcome != schedule.OutcomeRefused || unsaved.Reason != schedule.ReasonModeUnsaved ||
+		unsaved.WorkspaceID != "" {
+		t.Errorf("the default-mode run ended %s/%s on %q, want refused mode_unsaved with no workspace",
+			unsaved.Outcome, unsaved.Reason, unsaved.WorkspaceID)
+	}
 }
 
 // refusedTokens proves an owner as grantedWriteAccess does, and GitHub then refuses every

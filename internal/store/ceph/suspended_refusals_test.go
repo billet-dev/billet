@@ -49,7 +49,7 @@ func TestNothingOpenElsewhereIsResumedDiscardedOrReturned(t *testing.T) {
 	f.mapAs(testSuspendRoot, "root1")
 	f.suspended(t, c)
 
-	if err := c.DiscardSuspended(t.Context(), testSuspension, testDeployment); err == nil || len(f.trash) != 0 ||
+	if err := c.DiscardSuspended(t.Context(), testSuspension, testDeployment, testWorkspaceID); err == nil || len(f.trash) != 0 ||
 		!slices.Equal(f.images[testSuspendedDisk].snaps, []string{testSuspension}) {
 		t.Errorf("a discard while the old root's mapping is held = %v, trash %v", err, f.trash)
 	}
@@ -62,7 +62,7 @@ func TestNothingOpenElsewhereIsResumedDiscardedOrReturned(t *testing.T) {
 		t.Errorf("a resume of a suspension another client watches = %v, the pool %v", err, f.images)
 	}
 
-	if err := c.DiscardSuspended(t.Context(), testSuspension, testDeployment); err == nil || len(f.trash) != 0 {
+	if err := c.DiscardSuspended(t.Context(), testSuspension, testDeployment, testWorkspaceID); err == nil || len(f.trash) != 0 {
 		t.Errorf("a discard of a suspension another client watches = %v, trash %v", err, f.trash)
 	}
 

@@ -173,7 +173,12 @@ func TestAStartsTaskIsOneAScheduledRunMayGive(t *testing.T) {
 	restart := base()
 	restart.prompt, restart.resume, restart.beganHere = "", true, true
 
-	for name, c := range map[string]agentStartConfig{"a begin": base(), "a restart's resume": restart} {
+	// AUTO, THE MODE A SCHEDULE IS SAVED IN BY DEFAULT (#1321), as a begin and a restart's resume.
+	auto, autoRestart := base(), restart
+	auto.permissionMode, autoRestart.permissionMode = "auto", "auto"
+
+	for name, c := range map[string]agentStartConfig{"a begin": base(), "a restart's resume": restart,
+		"a begin in auto": auto, "a restart's resume in auto": autoRestart} {
 		if err := c.check(); err == nil || !strings.Contains(err.Error(), "not installed") {
 			t.Errorf("%s: a good task's check answered %v, want only the agent's absence", name, err)
 		}

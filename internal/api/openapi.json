@@ -92,6 +92,17 @@
         "additionalProperties": false,
         "description": "ApplicationResponse is the application a key belongs to, and that key: never the key itself, which nothing but its holder has.",
         "properties": {
+          "allowed_hosts": {
+            "description": "AllowedHosts are the only hosts the application's sessions may reach (#1031), set by its operator, sorted; absent, its sessions reach every public destination unless a context or a session names a list.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "allowed_hosts_unreadable": {
+            "description": "AllowedHostsUnreadable says the ledger holds a list of allowed hosts billet did not write: no session starts until its operator sets them again. Absent otherwise.",
+            "type": "boolean"
+          },
           "embed_origins": {
             "description": "EmbedOrigins are the https origins that may frame the application's sessions' live view (#1026), sorted; empty frames it nowhere.",
             "items": {
@@ -296,6 +307,17 @@
         "additionalProperties": false,
         "description": "BrowserContextResponse is one context, never its contents.",
         "properties": {
+          "allowed_hosts": {
+            "description": "AllowedHosts is the context's own list of the hosts its sessions may reach (#1031), absent for none, unless AllowedHostsUnreadable is set.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "allowed_hosts_unreadable": {
+            "description": "AllowedHostsUnreadable says the ledger holds a list of allowed hosts for the context that billet did not write: none of its sessions starts, and only deleting it mends that.",
+            "type": "boolean"
+          },
           "chrome": {
             "description": "Chrome is the Chrome build the browser that saved its READY version reported, the guest's word, which the control plane pins: no later save is on an older build.",
             "type": "string"
@@ -405,6 +427,17 @@
         "additionalProperties": false,
         "description": "BrowserSessionResponse is one session.",
         "properties": {
+          "allowed_hosts": {
+            "description": "AllowedHosts is the one list of hosts the session may reach (#1031), decided when it was made and never changed; absent, it reaches every public destination, unless AllowedHostsUnreadable is set.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "allowed_hosts_unreadable": {
+            "description": "AllowedHostsUnreadable says the ledger holds a list of allowed hosts for the session that billet did not write: what it may reach cannot be told, and it is never started.",
+            "type": "boolean"
+          },
           "cdp_url": {
             "description": "CDPURL is the session's CDP endpoint, a WebSocket reached with one of the application's keys as a bearer token, while it runs; for a session of a context, a key that carries browser:contexts.",
             "type": "string"
@@ -539,6 +572,13 @@
         "additionalProperties": false,
         "description": "CreateBrowserContextRequest asks for a context.",
         "properties": {
+          "allowed_hosts": {
+            "description": "AllowedHosts is the context's own list of the only hosts its sessions may reach (#1031), written once: exact DNS names, at most 64, within the application's list when it has one. Absent, its sessions are held to the application's list alone.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "egress_pool": {
             "description": "EgressPool is the egress the context prefers, recorded and not acted on yet.",
             "type": "string"
@@ -1369,6 +1409,13 @@
         "additionalProperties": false,
         "description": "StartBrowserSessionRequest asks for a session.",
         "properties": {
+          "allowed_hosts": {
+            "description": "AllowedHosts is the only hosts the session may reach (#1031): exact DNS names, lower case, with no wildcard, port or IP address, at most 64, within the application's list and its context's when they have one. Absent asks for none of its own: the session is held to the hosts its application's and its context's lists both name, and with neither reaches every public destination, unless the control plane requires a list.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "context_id": {
             "description": "ContextID starts the session from a context's READY version, with its identity, and Persist saves the session's profile to it at its release (#1023): one persisting session a context at a time, refused 409 context_locked while another holds it and 409 context_not_ready, with a Retry-After, while one's save is in flight. A session that does not persist starts from the READY version beside a writer. Persist names a context.",
             "type": "string"
@@ -1525,6 +1572,14 @@
             "description": "Name is a lowercase DNS label, unique among the owner's open workspaces.",
             "type": "string"
           },
+          "permission_mode": {
+            "description": "PermissionMode is how the agent asks for a tool's permission while it runs the task: auto (the default), acceptEdits or bypassPermissions; only beside Prompt.",
+            "type": "string"
+          },
+          "prompt": {
+            "description": "Prompt is the task the workspace's agent is asked when its conversation begins (#519), as a scheduled run's agent is asked its schedule's prompt: at most 8 KiB of printable text, never beside Resume, whose conversation was asked before. Its guest runs it as a scheduled run's agent: an agent that crashes is started again to go on with it.",
+            "type": "string"
+          },
           "ref": {
             "description": "Ref is the branch, tag or whole commit its checkout is cloned at (#1150); empty is the repository's default branch. A branch is checked out as a local branch tracking origin's, and a tag or a commit leaves HEAD detached.",
             "type": "string"
@@ -1564,6 +1619,24 @@
         },
         "required": [
           "name"
+        ],
+        "type": "object"
+      },
+      "apiwire.PreviewURL": {
+        "additionalProperties": false,
+        "description": "PreviewURL is one preview port's URL.",
+        "properties": {
+          "port": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "port",
+          "url"
         ],
         "type": "object"
       },
@@ -1816,7 +1889,7 @@
       },
       "apiwire.ScheduleRequest": {
         "additionalProperties": false,
-        "description": "ScheduleRequest is a new schedule of the caller's: a workspace of Repository at Ref (empty for its default branch), from Golden (empty for its newest), whose agent is asked Prompt in PermissionMode (default, acceptEdits or bypassPermissions) and given TimeLimit (a Go duration, empty for an hour); the run's workspace is then ended by End (destroy, keep_hours or keep), KeepHours for keep_hours.",
+        "description": "ScheduleRequest is a new schedule of the caller's: a workspace of Repository at Ref (empty for its default branch), from Golden (empty for its newest), whose agent is asked Prompt in PermissionMode (auto, the default, acceptEdits or bypassPermissions) and given TimeLimit (a Go duration, empty for an hour); the run's workspace is then ended by End (destroy, keep_hours or keep), KeepHours for keep_hours.",
         "properties": {
           "agent": {
             "type": "string"
@@ -1868,6 +1941,10 @@
           "agent": {
             "type": "string"
           },
+          "confirmation": {
+            "description": "Confirmation is said beside a paused schedule in auto: it runs nothing until its owner resumes it, outside MCP (#1321).",
+            "type": "string"
+          },
           "created_at": {
             "type": "string"
           },
@@ -1908,7 +1985,7 @@
             "type": "string"
           },
           "permission_note": {
-            "description": "PermissionNote is said beside the default permission mode, which an unattended run waits in.",
+            "description": "PermissionNote is said beside a schedule saved in the default permission mode, which no schedule is saved in any more: its runs are refused (mode_unsaved) until its owner saves it in another.",
             "type": "string"
           },
           "prompt": {
@@ -2169,6 +2246,13 @@
             "description": "Owner is the owner's GitHub login when the workspace was created.",
             "type": "string"
           },
+          "previews": {
+            "description": "Previews is each of its preview ports' URL as a browser opens it (ADR-040): the ports its recorded network names that server.workspaces.network still allows, the ones the edge serves, on the edge's previews domain; none where the edge serves no previews or its network does not read. A URL is where its preview would be, not that it answers: a workspace that is not running serves none.",
+            "items": {
+              "$ref": "#/components/schemas/apiwire.PreviewURL"
+            },
+            "type": "array"
+          },
           "recovery": {
             "description": "Recovery says why a workspace needs recovery, which only an operator gives it.",
             "type": "string"
@@ -2252,6 +2336,7 @@
           "name",
           "organisation",
           "owner",
+          "previews",
           "recovery",
           "ref",
           "removal_guarded",
