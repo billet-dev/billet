@@ -60,6 +60,8 @@ type suspendFake struct {
 	dropMetaSet    string
 	keepMetaRemove bool
 	mapLeaves      bool
+	// beforeTrashMv runs once as a trash move begins, as another client's call racing it.
+	beforeTrashMv func()
 }
 
 func newSuspendFake(t *testing.T) *suspendFake {
@@ -403,6 +405,12 @@ func (f *suspendFake) run(_ context.Context, _ string, args []string) ([]byte, e
 
 		return nil, nil
 	case verb == "trash mv":
+		if f.beforeTrashMv != nil {
+			f.beforeTrashMv()
+			f.beforeTrashMv = nil
+			img = f.images[name]
+		}
+
 		if img == nil {
 			return nil, enoent
 		}
@@ -914,15 +922,21 @@ func TestTheOrphanReportNamesASuspensionsWorkspace(t *testing.T) {
 	const (
 		stamped, unread = "billet-00000000000000000000000000000003", "billet-00000000000000000000000000000004"
 		partial         = "billet-00000000000000000000000000000005"
+		unopenableRoot  = "billet-00000000000000000000000000000008"
 	)
 
 	f.stampAs(stamped, "cccccccccccccccccccccccccccccccc", "billet-cache/"+testGoldenDisk+"@g20261201000000")
 	f.images[testResumeRoot] = &suspendImage{name: testResumeRoot, id: "r2", meta: map[string]string{}}
 	f.images[unread] = &suspendImage{name: unread, id: "r4", meta: map[string]string{}}
+	f.images[unopenableRoot] = &suspendImage{name: unopenableRoot, id: "r8", meta: map[string]string{}}
 	f.images[partial] = &suspendImage{name: partial, id: "r5", meta: map[string]string{
 		suspendedDeploymentKey: testDeployment,
 	}}
-	f.failAlways = map[string]error{"image-meta list billet-cache/" + unread: errors.New("rbd: timed out")}
+	f.failAlways = map[string]error{
+		"image-meta list billet-cache/" + unread: errors.New("rbd: timed out"),
+		"image-meta list billet-cache/" + unopenableRoot: errors.New(
+			"rbd: error opening image: (2) No such file or directory"),
+	}
 
 	opts := OrphanOptions{OlderThan: OrphanMinimumAge, Limit: 10, InSession: func(string) bool { return false }}
 
@@ -937,6 +951,7 @@ func TestTheOrphanReportNamesASuspensionsWorkspace(t *testing.T) {
 		testResumeRoot:    {Verdict: OrphanForeign},
 		unread:            {Verdict: OrphanUnknown},
 		partial:           {Verdict: OrphanSuspended},
+		unopenableRoot:    {Verdict: OrphanForeign},
 		testGoldenDisk:    {Verdict: OrphanForeign},
 	}
 
@@ -1245,5 +1260,130 @@ func TestARemovalReadsItsStampBackAndAFailedMapIsLetGoOf(t *testing.T) {
 
 	if f.images[testSuspendedDisk] == nil || len(f.kernel(testResumeRoot)) != 0 {
 		t.Errorf("a map that failed after it mapped left the pool %v, mapped %v", f.images, f.kernel(testResumeRoot))
+	}
+}
+
+// A STAMPED ROOT WHOSE PARENTS CANNOT BE READ IS COULD-NOT-TELL, NEVER PASSED OVER: it opened, so
+// it may hold a suspension, and only a root whose own metadata will not open holds nothing.
+func TestAStampedRootsUnreadableChainRefusesTheReap(t *testing.T) {
+	t.Parallel()
+
+	f := newSuspendFake(t)
+	c := suspendClient(t, f)
+
+	const stampedRoot = "billet-00000000000000000000000000000009"
+
+	f.stampAs(stampedRoot, "cccccccccccccccccccccccccccccccc", "billet-cache/"+testGoldenDisk+"@g20261201000000")
+	f.failAlways = map[string]error{"info billet-cache/" + stampedRoot: errors.New(
+		"rbd: error opening image: (2) No such file or directory")}
+
+	if got, err := c.SuspendedGenerations(t.Context(), "ubuntu-2404-x64"); err == nil {
+		t.Errorf("a stamped root whose parents cannot be read: SuspendedGenerations = %v, want could-not-tell", got)
+	}
+}
+
+// A SUSPENSION IS CARRIED BY ITS DISK BACK UNDER ITS OWN NAME, AND BY A ROOT STAMPED PARTWAY THAT STILL
+// HOLDS ITS SNAPSHOT; A ROOT THAT WILL NOT OPEN CARRIES NOTHING, AND ONE THAT CANNOT BE READ IS
+// COULD-NOT-TELL.
+func TestWhatCarriesASuspensionIsReadWhole(t *testing.T) {
+	t.Parallel()
+
+	f := newSuspendFake(t)
+	c := suspendClient(t, f)
+	f.suspended(t, c)
+
+	if err := c.noRootCarries(t.Context(), testSuspension); err == nil {
+		t.Error("a suspension back under its own name was answered carried by nothing")
+	}
+
+	f = newSuspendFake(t)
+	c = suspendClient(t, f)
+
+	const partial = "billet-0000000000000000000000000000000a"
+
+	f.images[partial] = &suspendImage{name: partial, id: "pa", snaps: []string{testSuspension},
+		meta: map[string]string{suspendedDeploymentKey: testDeployment}}
+
+	if err := c.noRootCarries(t.Context(), testSuspension); err == nil {
+		t.Error("a root stamped partway holding the snapshot was answered carrying nothing")
+	}
+
+	f.images[partial].snaps = nil
+
+	if err := c.noRootCarries(t.Context(), testSuspension); err != nil {
+		t.Errorf("a root stamped partway holding no snapshot = %v, want nothing carried", err)
+	}
+
+	f.failAlways = map[string]error{"image-meta list billet-cache/" + partial: errors.New(
+		"rbd: error opening image: (2) No such file or directory")}
+
+	if err := c.noRootCarries(t.Context(), testSuspension); err != nil {
+		t.Errorf("a root that will not open = %v, want nothing carried", err)
+	}
+
+	f.failAlways = map[string]error{"image-meta list billet-cache/" + partial: errors.New("rbd: timed out")}
+
+	if err := c.noRootCarries(t.Context(), testSuspension); err == nil {
+		t.Error("a root that could not be read was answered carrying nothing")
+	}
+}
+
+// A CHECKOUT'S SNAPSHOT ALREADY THERE IS ADOPTED ONLY AS THIS PAUSE'S: one written to since is refused
+// and removed.
+func TestACheckoutsSnapshotIsAdoptedOnlyAsThisPauses(t *testing.T) {
+	t.Parallel()
+
+	f := newSuspendFake(t)
+	c := suspendClient(t, f)
+	volume := f.images[testWorkspaceVolume]
+	volume.snaps = []string{volumeSuspendPrefix + testSuspension}
+	f.written[testWorkspaceVolume] = true
+
+	if err := c.SnapshotVolumeGeneration(t.Context(), testWorkspaceVolume, testDeployment,
+		testSuspension); err == nil || len(volume.snaps) != 0 {
+		t.Errorf("a checkout's snapshot written to since = %v, snapshots %v", err, volume.snaps)
+	}
+}
+
+// A DISCARD WHOSE MOVE FINDS ITS DISK GONE IS NOT ANSWERED DONE WHILE A RESUME CARRIES IT: one that
+// renamed the disk between the discard's proof and its move holds the suspension under its
+// compute's name.
+func TestADiscardRacingAResumeIsNotAnsweredDone(t *testing.T) {
+	t.Parallel()
+
+	f := newSuspendFake(t)
+	c := suspendClient(t, f)
+	f.suspended(t, c)
+
+	f.beforeTrashMv = func() {
+		disk := f.images[testSuspendedDisk]
+		delete(f.images, testSuspendedDisk)
+		disk.name = testResumeRoot
+		disk.snaps = []string{testSuspension}
+		f.images[testResumeRoot] = disk
+	}
+
+	if err := c.DiscardSuspended(t.Context(), testSuspension, testDeployment); err == nil {
+		t.Error("a discard whose disk a resume renamed meanwhile was answered done")
+	}
+}
+
+// A ROOT THAT VANISHED ONCE IS READ AGAIN, NOT PASSED OVER: a stamped root rbd answered ENOENT for
+// at one listing keeps its generation when the next reads it.
+func TestARootThatVanishedOnceIsReadAgain(t *testing.T) {
+	t.Parallel()
+
+	const image, generation = "ubuntu-2404-x64", "g20261001000000"
+
+	f := newSuspendFake(t)
+	c := suspendClient(t, f)
+
+	const root = "billet-0000000000000000000000000000000b"
+
+	f.stampAs(root, "cccccccccccccccccccccccccccccccc", "billet-images/"+image+"@"+generation)
+	f.failOn["image-meta list billet-cache/"+root] = errors.New("rbd: error opening image: (2) No such file or directory")
+
+	if got, err := c.SuspendedGenerations(t.Context(), image); err != nil || !slices.Equal(got, []string{generation}) {
+		t.Errorf("a root that vanished once: SuspendedGenerations = %v, %v, want [%s]", got, err, generation)
 	}
 }

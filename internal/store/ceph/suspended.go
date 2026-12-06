@@ -659,6 +659,9 @@ func (c *Client) DiscardSuspended(ctx context.Context, generation, deployment st
 		if gone, goneErr := c.goldenGone(ctx, handle); !gone {
 			return goneErr
 		}
+
+		// GONE FROM ITS NAME IS NOT GONE: a resume may have renamed it meanwhile.
+		return c.noRootCarries(ctx, generation)
 	}
 
 	return nil
@@ -680,7 +683,8 @@ func checkVolumeGenerationCall(volume, deployment, generation string) error {
 
 // SnapshotVolumeGeneration takes the suspension's snapshot of deployment's checkout volume,
 // suspend-<generation>, in the same hold as its root's. One of the name already there is this
-// suspension's own, as SnapshotSuspension's is; a failure removes what it may have made.
+// suspension's own while nothing was written since it, as SnapshotSuspension's is; a failure, or
+// one written to since, removes what it may have made.
 func (c *Client) SnapshotVolumeGeneration(ctx context.Context, volume, deployment, generation string) error {
 	if err := checkVolumeGenerationCall(volume, deployment, generation); err != nil {
 		return err
@@ -694,7 +698,22 @@ func (c *Client) SnapshotVolumeGeneration(ctx context.Context, volume, deploymen
 
 	spec := handle + "@" + volumeSuspendPrefix + generation
 
-	if _, err := c.rbdCmd(ctx, false, noBlocklist("snap", "create", spec)...); err != nil && !isFileExists(err) {
+	_, err := c.rbdCmd(ctx, false, noBlocklist("snap", "create", spec)...)
+
+	// ONE ALREADY THERE IS THIS PAUSE'S ONLY WHILE NOTHING WAS WRITTEN SINCE IT, as a root's is.
+	if isFileExists(err) {
+		switch clean, cleanErr := c.diffClean(ctx, handle, volumeSuspendPrefix+generation); {
+		case cleanErr != nil:
+			err = cleanErr
+		case !clean:
+			err = fmt.Errorf("ceph: %s already holds the suspension %s with writes since it, so it is not this "+
+				"pause's", handle, generation)
+		default:
+			err = nil
+		}
+	}
+
+	if err != nil {
 		err = fmt.Errorf("ceph: snapshot %s as the suspension %s: %w", handle, generation, err)
 
 		if undoErr := c.undo(ctx, func(ctx context.Context) error { return c.removeSnapshot(ctx, spec) }); undoErr != nil {
@@ -767,9 +786,14 @@ const suspendedScanRounds = 4
 // golden's disk, then the image's generation.
 const suspendedChainDepth = 4
 
-// errDiskVanished is a disk the pool listed that rbd then answered ENOENT for, which a fresh
-// listing judges.
-var errDiskVanished = errors.New("vanished after it was listed")
+// errDiskVanished is a root disk the pool listed whose own metadata rbd then answered ENOENT
+// for, which a fresh listing judges; errHolderVanished is a disk known to hold a suspension (a
+// suspended disk, or a stamped root) rbd answered ENOENT for at any read, which a fresh listing
+// judges too and which is never passed over.
+var (
+	errDiskVanished   = errors.New("vanished after it was listed")
+	errHolderVanished = errors.New("a suspension's disk vanished after it was listed")
+)
 
 // SuspendedGenerations lists the generations of image that a suspended workspace's root disk in
 // the cache pool is cloned from, through its golden: every suspended-<generation> disk, and every
@@ -817,15 +841,18 @@ func (c *Client) SuspendedGenerations(ctx context.Context, image string) ([]stri
 
 // scanSuspensions asks read of every disk the cache pool lists that may hold a suspension (a
 // suspended disk, or a root disk), each once, until a listing names none unread. A disk read
-// answers errDiskVanished for is read again from a fresh listing, suspendedScanRounds at most.
+// answers errDiskVanished or errHolderVanished for is read again from a fresh listing,
+// suspendedScanRounds at most.
 //
-// A ROOT DISK RBD STILL CANNOT OPEN BY THEN HOLDS NOTHING A RESUME COULD USE: its header, or its
-// parent, is gone (a removal cut short, a clone not yet written). A suspended disk is never
-// taken for that: one that stays unreadable is could-not-tell, named.
+// A ROOT DISK WHOSE OWN METADATA RBD STILL CANNOT OPEN BY THEN (errDiskVanished) HOLDS NOTHING A
+// RESUME COULD USE: opening it opens its parents, so its header or a parent is gone (a removal
+// cut short, a clone not yet written), and with them whatever a resume would boot. A disk known
+// to hold a suspension (errHolderVanished) is never taken for that: one that stays unreadable is
+// could-not-tell, named.
 func (c *Client) scanSuspensions(ctx context.Context, read func(disk string) error) error {
 	done := map[string]bool{}
 
-	var unread []string
+	var unread, holders []string
 
 	for range suspendedScanRounds {
 		images, err := c.cacheImages(ctx)
@@ -833,7 +860,7 @@ func (c *Client) scanSuspensions(ctx context.Context, read func(disk string) err
 			return fmt.Errorf("ceph: list the cache pool for its suspended disks: %w", err)
 		}
 
-		unread = unread[:0]
+		unread, holders = unread[:0], holders[:0]
 
 		for _, disk := range images {
 			if done[disk] || (!isSuspendedName(disk) && checkBuilderClone(disk) != nil) {
@@ -841,6 +868,8 @@ func (c *Client) scanSuspensions(ctx context.Context, read func(disk string) err
 			}
 
 			switch err := read(disk); {
+			case errors.Is(err, errHolderVanished):
+				holders = append(holders, disk)
 			case errors.Is(err, errDiskVanished):
 				unread = append(unread, disk)
 			case err != nil:
@@ -850,39 +879,61 @@ func (c *Client) scanSuspensions(ctx context.Context, read func(disk string) err
 			}
 		}
 
-		if len(unread) == 0 {
+		if len(unread) == 0 && len(holders) == 0 {
 			return nil
 		}
 	}
 
-	if slices.ContainsFunc(unread, isSuspendedName) {
-		return fmt.Errorf("ceph: %s stayed listed and unreadable through %d listings, so which generation it holds "+
-			"could not be told", strings.Join(unread, ", "), suspendedScanRounds)
+	if len(holders) > 0 {
+		return fmt.Errorf("ceph: %s stayed listed and unreadable through %d listings, so what it holds could not "+
+			"be told", strings.Join(holders, ", "), suspendedScanRounds)
 	}
 
 	return nil
 }
 
-// noRootCarries answers nil only when no root disk in the cache pool carries a stamp of
-// generation, read as scanSuspensions reads them.
+// noRootCarries answers nil only when no disk in the cache pool carries the suspension
+// generation, read as scanSuspensions reads them: suspended-<generation> back in the pool (a
+// resume's unwind renaming it back meanwhile), a root stamped with it, or a root stamped partway
+// whose snapshot of it is still listed. A root whose own metadata rbd cannot open holds nothing a
+// resume could use, as scanSuspensions passes it over.
 func (c *Client) noRootCarries(ctx context.Context, generation string) error {
 	var carriers []string
 
 	err := c.scanSuspensions(ctx, func(disk string) error {
 		if isSuspendedName(disk) {
+			if disk == SuspendedPrefix+generation {
+				carriers = append(carriers, disk)
+			}
+
 			return nil
 		}
 
-		meta, err := c.rawMeta(ctx, c.cfg.CachePool+"/"+disk)
-		if errors.Is(err, ErrNoSuchGolden) {
+		handle := c.cfg.CachePool + "/" + disk
+
+		meta, err := c.rawMeta(ctx, handle)
+
+		switch {
+		case errors.Is(err, ErrNoSuchGolden):
 			return errDiskVanished
-		}
-
-		if err == nil && meta[suspendedGenerationKey] == generation {
+		case err != nil:
+			return err
+		case meta[suspendedGenerationKey] == generation:
 			carriers = append(carriers, disk)
+		case stamped(meta) && meta[suspendedGenerationKey] == "":
+			held, err := c.holdsSnapshot(ctx, handle, generation)
+			if err != nil && isNoSuchFile(err) {
+				return errHolderVanished
+			}
+
+			if held {
+				carriers = append(carriers, disk)
+			}
+
+			return err
 		}
 
-		return err
+		return nil
 	})
 	if err != nil {
 		return err
@@ -910,7 +961,8 @@ func stamped(meta map[string]string) bool {
 
 // suspendedGeneration answers the generation of image that disk is cloned from when disk holds a
 // suspension (suspended-<generation>, or a root carrying a suspension's metadata), "" when it is
-// not one or not cloned from image, and errDiskVanished when rbd answers ENOENT for it.
+// not one or not cloned from image, errDiskVanished when rbd answers ENOENT for a root's own
+// metadata, and errHolderVanished for an ENOENT at any read once disk is known to hold one.
 func (c *Client) suspendedGeneration(ctx context.Context, disk, image string) (string, error) {
 	handle := c.cfg.CachePool + "/" + disk
 
@@ -937,7 +989,7 @@ func (c *Client) suspendedGeneration(ctx context.Context, disk, image string) (s
 		out, err := c.rbdCmd(ctx, true, append([]string{"info"}, selector...)...)
 		if err != nil {
 			if isNoSuchFile(err) {
-				return "", errDiskVanished
+				return "", errHolderVanished
 			}
 
 			return "", fmt.Errorf("ceph: read the parent of %s: %w", strings.Join(selector, " "), err)
