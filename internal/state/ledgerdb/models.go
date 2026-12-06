@@ -748,6 +748,21 @@ type WorkspaceTask struct {
 	CreatedAt      string
 }
 
+type WorkspaceTaskRequest struct {
+	ID             string
+	WorkspaceID    string
+	Prompt         string
+	PermissionMode string
+	AskedByClient  string
+	AskedByToken   string
+	AskedAt        string
+	State          string
+	StartRequest   string
+	DecidedAt      string
+	DecidedBy      string
+	Detail         string
+}
+
 type WorkspaceView struct {
 	ID           string
 	WorkspaceID  string
