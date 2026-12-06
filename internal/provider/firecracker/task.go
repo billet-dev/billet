@@ -30,19 +30,25 @@ var errScheduledUnsupported = fmt.Errorf("%w: this golden is below revision %d: 
 	"billet that has it", provider.ErrGoldenTooOld, guesthold.ScheduledRevision)
 
 // refuseUntakenTask refuses a restore whose spec asks its agent a prompt when its fork's
-// proof, u, says the guest would not ask it, or could not run it with nobody there.
+// proof, u, says the guest would not ask it, or could not run it with nobody there, saying the
+// revision the fork proved (provider.GoldenTooOld).
 func refuseUntakenTask(spec provider.Spec, u *uniqueRecord) error {
 	if spec.Workspace == nil || spec.Workspace.AgentPrompt == "" {
 		return nil
 	}
 
+	var proved int
+	if u != nil {
+		proved = u.Barrier
+	}
+
 	switch {
 	case u == nil || !guesthold.TakesAgentTask(u.Barrier):
-		return errTaskUnsupported
+		return provider.GoldenTooOld(proved, errTaskUnsupported)
 	case !guesthold.RunsUnattended(u.Barrier):
-		return errUnattendedUnsupported
+		return provider.GoldenTooOld(proved, errUnattendedUnsupported)
 	case !guesthold.RunsScheduled(u.Barrier):
-		return errScheduledUnsupported
+		return provider.GoldenTooOld(proved, errScheduledUnsupported)
 	}
 
 	return nil

@@ -61,6 +61,11 @@ func TestAForkThatTakesNoTaskIsRefusedItsPrompt(t *testing.T) {
 				t.Errorf("the start answered %v, want it started", err)
 			}
 
+			// A REFUSAL SAYS THE REVISION THE FORK PROVED, which the plane records on its golden.
+			if got, said := provider.TooOldRevision(err); refused && (!said || got != c.revision) {
+				t.Errorf("the refusal says revision %d (%t), want the fork's %d", got, said, c.revision)
+			}
+
 			if _, found, ferr := h.p.Find(t.Context(), theInstance); ferr != nil || found == refused {
 				t.Errorf("the fork is found %t (%v), want %t", found, ferr, !refused)
 			}

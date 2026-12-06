@@ -211,7 +211,7 @@ func (r *realEngine) learned(t *testing.T, id Identity) Identity {
 		<-r.observed
 	}
 
-	_, err = r.Start(t.Context(), id, false, nil)
+	_, err = r.Start(t.Context(), id, false, nil, nil)
 	if e, ok := errors.AsType[*Error](err); !ok || e.Code != CodeIdentityMismatch || e.Field != "cpus" {
 		select {
 		case o := <-r.observed:
@@ -526,7 +526,7 @@ func TestRealChromeAppliesTheIdentityAPageReads(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			id := r.learned(t, base)
 
-			started, err := r.Start(t.Context(), id, false, nil)
+			started, err := r.Start(t.Context(), id, false, nil, nil)
 			if err != nil {
 				r.logMu.Lock()
 				header := r.lastHeader
@@ -1003,7 +1003,7 @@ func TestRealChromePacksASignInAndRestoresIt(t *testing.T) {
 
 	id := r.learned(t, desktopIdentity())
 
-	started, err := r.Start(t.Context(), id, false, nil)
+	started, err := r.Start(t.Context(), id, false, nil, nil)
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -1097,7 +1097,7 @@ func restoreAndCheck(t *testing.T, r *realEngine, base Identity, pack []byte) {
 
 	id := r.learned(t, base)
 
-	if _, err := r.Start(t.Context(), id, false, bytes.NewReader(pack)); err != nil {
+	if _, err := r.Start(t.Context(), id, false, nil, bytes.NewReader(pack)); err != nil {
 		t.Fatalf("Start from the pack: %v", err)
 	}
 
@@ -1136,7 +1136,7 @@ func TestRealChromeAStaleStopTouchesNoNewerLaunch(t *testing.T) {
 
 	id := r.learned(t, desktopIdentity())
 
-	first, err := r.Start(t.Context(), id, false, nil)
+	first, err := r.Start(t.Context(), id, false, nil, nil)
 	if err != nil {
 		t.Fatalf("the first Start: %v", err)
 	}
@@ -1149,7 +1149,7 @@ func TestRealChromeAStaleStopTouchesNoNewerLaunch(t *testing.T) {
 
 	_ = saved.Body.Close()
 
-	second, err := r.Start(t.Context(), id, false, nil)
+	second, err := r.Start(t.Context(), id, false, nil, nil)
 	if err != nil {
 		t.Fatalf("the second Start: %v", err)
 	}
@@ -1364,7 +1364,7 @@ func TestRealChromeProbesASignIn(t *testing.T) {
 	r := newRealEngine(t)
 	startSite(t)
 
-	started, err := r.Start(t.Context(), r.learned(t, desktopIdentity()), false, nil)
+	started, err := r.Start(t.Context(), r.learned(t, desktopIdentity()), false, nil, nil)
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}

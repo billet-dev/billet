@@ -78,8 +78,12 @@ type ScheduleResponse struct {
 	// Confirmation is said beside a paused schedule in auto: it runs nothing until its owner
 	// resumes it, outside MCP (#1321).
 	Confirmation string `json:"confirmation,omitempty"`
-	CreatedAt    string `json:"created_at"`
-	UpdatedAt    string `json:"updated_at"`
+	// GoldenNote is said beside a schedule whose next run's golden is recorded too old for a
+	// scheduled run (#1321): its runs end golden_too_old until the golden is built again. Said
+	// only on a recorded revision, never on could-not-tell.
+	GoldenNote string `json:"golden_note,omitempty"`
+	CreatedAt  string `json:"created_at"`
+	UpdatedAt  string `json:"updated_at"`
 }
 
 // ScheduleList is the caller's schedules, by name.

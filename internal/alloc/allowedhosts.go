@@ -17,15 +17,23 @@ import (
 // which.
 var ErrAllowedHosts = errors.New("alloc: the allowed hosts are not a list the request may name")
 
-// ErrAllowedHostsNotEnforced is a session that would run under a list of allowed hosts,
-// which no node enforces yet (#1031's second part): refused, never placed where it would
-// reach every public destination, and never worth asking again until a node does.
-var ErrAllowedHostsNotEnforced = errors.New("alloc: no node enforces a list of allowed hosts yet")
+// ErrAllowedHostsNotEnforced is a session that would run under a list of allowed hosts where no
+// host that runs browser sessions enforces one (BrowserHostsWireVersion, #1031): refused, never
+// placed where it would reach every public destination, and never worth asking again until a host
+// is upgraded. A host that enforces one and has no room is ErrNoCapacity, as any session's.
+var ErrAllowedHostsNotEnforced = errors.New("alloc: no host that runs browser sessions enforces a list of " +
+	"allowed hosts")
+
+// ErrNoEnforcingHost is a listed session's golden that no host enforcing a list could run (#1031):
+// no room for that golden, which it wraps with ErrNoCapacity so a caller trying goldens goes on to
+// the next, and never ErrAllowedHostsNotEnforced, which is the session's answer only once every
+// golden answered this (browserctl).
+var ErrNoEnforcingHost = errors.New("alloc: no host that could run the golden enforces a list of allowed hosts")
 
 // ErrAllowedHostsRequired is a session with no list where server.browsers.require_allowed_hosts
-// asks for one, while no node enforces a list: it wraps ErrAllowedHostsNotEnforced, since
-// naming a list would only be refused as that too.
-var ErrAllowedHostsRequired = fmt.Errorf("%w, and this deployment requires a list", ErrAllowedHostsNotEnforced)
+// asks for one: neither its application, its context nor the request names one, and a request
+// that names one mends it.
+var ErrAllowedHostsRequired = errors.New("alloc: this deployment requires a list of allowed hosts")
 
 // ErrAllowedHostsUnreadable is a stored list of allowed hosts billet did not write: what it
 // would admit cannot be told, so it admits nothing until its operator sets it again. It wraps
@@ -183,8 +191,7 @@ func (a *Allocator) sessionHostsTx(ctx context.Context, q state.ReadOps, req Bro
 		return nil, fmt.Errorf("%w: %w", ErrAllowedHosts, err)
 	}
 
-	// A DEPLOYMENT THAT REQUIRES A LIST, WHILE NO NODE ENFORCES ONE, OFFERS NO SESSION: naming a
-	// list would only be refused as not enforced, so the requirement's refusal is that one too.
+	// A DEPLOYMENT THAT REQUIRES A LIST OFFERS NO SESSION WITHOUT ONE.
 	if hosts == nil && a.requireAllowedHosts {
 		return nil, fmt.Errorf("%w: neither the application, its context nor the request names one",
 			ErrAllowedHostsRequired)
@@ -206,10 +213,10 @@ func storedHostsOf(what, stored string) ([]string, error) {
 }
 
 // JudgeSessionAllowedHosts answers, from a read, what the transaction that would record req
-// answers of its list (#1031): its refusal, or ErrAllowedHostsNotEnforced for a list, or
-// nil for a session with none. A caller asks it before anything that would tell a request to
-// wait (a context's writer, a golden to come), so a session whose list decides it is told
-// that first; the transaction judges again, and its answer is the one that holds.
+// answers of its list (#1031): its refusal, or ErrAllowedHostsNotEnforced for a list no host
+// that runs browser sessions enforces, or nil. A caller asks it before anything that would tell
+// a request to wait (a context's writer, a golden to come), so a session whose list decides it
+// is told that first; the transaction judges again, and its answer is the one that holds.
 func (a *Allocator) JudgeSessionAllowedHosts(ctx context.Context, req BrowserSessionRequest) error {
 	if _, err := parseAskedAllowedHosts(req.AllowedHosts); err != nil {
 		return err
@@ -217,14 +224,38 @@ func (a *Allocator) JudgeSessionAllowedHosts(ctx context.Context, req BrowserSes
 
 	return a.db.View(ctx, func(db querier) error {
 		hosts, err := a.sessionHostsTx(ctx, state.ReadQueries(db), req)
-		if err != nil {
+		if err != nil || hosts == nil {
 			return err
 		}
 
-		if hosts != nil {
-			return ErrAllowedHostsNotEnforced
+		enforced, err := a.allowedHostsEnforcedTx(ctx, db)
+		if err == nil && !enforced {
+			err = ErrAllowedHostsNotEnforced
 		}
 
-		return nil
+		return err
 	})
+}
+
+// allowedHostsEnforcedTx says whether any live host that runs browser sessions, at a site that
+// offers them, enforces a list of allowed hosts (BrowserHostsWireVersion), whatever room it has.
+func (a *Allocator) allowedHostsEnforcedTx(ctx context.Context, tx querier) (bool, error) {
+	nodes, _, err := a.liveNodesGuarded(ctx, tx)
+	if err != nil {
+		return false, err
+	}
+
+	caps, err := readWorkspaceCaps(ctx, tx)
+	if err != nil {
+		return false, err
+	}
+
+	for _, n := range nodes {
+		if c, ok := caps[n.name]; ok && c.browsers && n.wire >= BrowserHostsWireVersion && n.provider.RunsOnHost() &&
+			a.browserSiteOffered(n.site) {
+			return true, nil
+		}
+	}
+
+	return false, nil
 }

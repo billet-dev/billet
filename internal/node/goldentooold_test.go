@@ -18,7 +18,8 @@ import (
 func TestAStartRefusedForAGoldenTooOldSaysSo(t *testing.T) {
 	t.Parallel()
 
-	tooOld := fmt.Errorf("firecracker: billet-x: %w: build it again", provider.ErrGoldenTooOld)
+	tooOld := provider.GoldenTooOld(12, fmt.Errorf("firecracker: billet-x: %w: build it again",
+		provider.ErrGoldenTooOld))
 
 	for name, c := range map[string]struct {
 		err              error
@@ -51,6 +52,11 @@ func TestAStartRefusedForAGoldenTooOldSaysSo(t *testing.T) {
 			res.Workspace.NothingStarted != c.nothing || res.Workspace.Stopped != c.stopped {
 			t.Errorf("%s: a refused start answered %+v (%s), want golden too old %t, nothing started %t, stopped %t",
 				name, res.Workspace, res.Error, c.said, c.nothing, c.stopped)
+		}
+
+		// AND THE REVISION ITS FORK PROVED, which the plane records on the golden (#1321).
+		if want := map[bool]int{true: 12, false: 0}[c.said]; res.Workspace != nil && res.Workspace.GoldenRevision != want {
+			t.Errorf("%s: the refused start says revision %d, want %d", name, res.Workspace.GoldenRevision, want)
 		}
 	}
 }

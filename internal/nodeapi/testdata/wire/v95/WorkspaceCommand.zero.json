@@ -42,6 +42,9 @@
     ],
     "deny": [
       ""
+    ],
+    "hosts": [
+      ""
     ]
   },
   "deliveries": [

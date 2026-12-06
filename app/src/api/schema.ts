@@ -1245,6 +1245,8 @@ export interface components {
             description: string;
             end: string;
             golden?: string;
+            /** @description GoldenNote is said beside a schedule whose next run's golden is recorded too old for a scheduled run (#1321): its runs end golden_too_old until the golden is built again. Said only on a recorded revision, never on could-not-tell. */
+            golden_note?: string;
             id: string;
             /** Format: int64 */
             keep_hours?: number;

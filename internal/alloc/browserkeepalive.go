@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -324,6 +326,18 @@ func (a *Allocator) FireKeepAlive(ctx context.Context, fire KeepAliveFire) (brow
 
 		if err := checkBrowserRequest(req); err != nil {
 			return err
+		}
+
+		// A PROBE ITS SESSION'S LIST WOULD NOT ALLOW (#1031) could only end unknown, its page blocked:
+		// its slot is not run, before room or a quota is asked, and no session is made for it, until
+		// the list or the probe changes. The list is the one createSessionTx decides below.
+		hosts, err := a.sessionHostsTx(ctx, q, req)
+		if err != nil {
+			return err
+		}
+
+		if hosts != nil && !probeAllowed(k.Probe.URL, hosts) {
+			return &KeepAliveSkip{Reason: browser.RunNotRun}
 		}
 
 		s, _, err = a.createSessionTx(ctx, tx, req, now)
@@ -662,4 +676,11 @@ func keepAliveRunFrom(r *ledgerdb.BrowserKeepaliveRun) browser.KeepAliveRun {
 		SessionID: r.SessionID, Answer: browser.SignIn(r.Answer), Reason: browser.RunReason(r.Reason),
 		CreatedAt: parseStamp(r.CreatedAt), EndedAt: endedStamp(r.EndedAt), Settings: r.Settings,
 	}
+}
+
+// probeAllowed says whether a probe of raw is a page of one of hosts, a list of allowed hosts.
+func probeAllowed(raw string, hosts []string) bool {
+	u, err := url.Parse(raw)
+
+	return err == nil && slices.Contains(hosts, strings.ToLower(u.Hostname()))
 }

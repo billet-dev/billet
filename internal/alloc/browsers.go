@@ -127,17 +127,24 @@ func (a *Allocator) createSessionTx(ctx context.Context, tx *sql.Tx, req Browser
 		q := state.WriteQueries(tx)
 
 		// THE LIST IT WOULD RUN UNDER IS JUDGED FIRST (#1031), before a quota or a context's writer
-		// answers with a wait: a list no node enforces, or lists that name nothing in common, are
+		// answers with a wait: a list no host enforces, or lists that name nothing in common, are
 		// answers no waiting changes, so none is told to try again before it.
 		hosts, err := a.sessionHostsTx(ctx, q, req)
 		if err != nil {
 			return err
 		}
 
-		// NO NODE ENFORCES A LIST YET (#1031): a session with one is refused here, never
-		// placed where it would run reaching every public destination.
+		// A LIST NO HOST ENFORCES IS REFUSED HERE, never placed where it would run reaching every
+		// public destination; one a host enforces is placed only on such a host, below.
 		if hosts != nil {
-			return ErrAllowedHostsNotEnforced
+			var enforced bool
+			if enforced, err = a.allowedHostsEnforcedTx(ctx, tx); err != nil {
+				return err
+			}
+
+			if !enforced {
+				return ErrAllowedHostsNotEnforced
+			}
 		}
 
 		// A CONTEXT'S WRITER AND ITS PIN ARE DECIDED WHERE THE SESSION IS RECORDED, as its
@@ -204,14 +211,31 @@ func (a *Allocator) createSessionTx(ctx context.Context, tx *sql.Tx, req Browser
 			minWire = max(minWire, KeepAliveWireVersion)
 		}
 
+		// A LISTED SESSION ONLY WHERE ITS LIST IS ENFORCED (BrowserHostsWireVersion, #1031).
+		if hosts != nil {
+			minWire = max(minWire, BrowserHostsWireVersion)
+		}
+
+		// enforcing says a host that could run this golden, room and its own address aside (which
+		// change), enforces a list: a listed session's golden that none could is no room for that
+		// golden alone (ErrNoEnforcingHost), so its caller tries an older golden before it answers.
+		enforcing := false
+
 		node, site, cost, ok, err := a.placeWorkspaceCompute(ctx, tx, golden.VCPU, golden.Memory,
 			func(n nodeRow, c workspaceCaps) bool {
-				return c.browsers && n.wire >= minWire && a.browserSiteOffered(n.site) && a.guestAdmits(c) &&
-					n.provider == golden.Provider && c.store == golden.StoreID && matching[n.name] &&
-					(golden.Shared || present[n.name])
+				could := c.browsers && a.browserSiteOffered(n.site) && n.provider == golden.Provider &&
+					c.store == golden.StoreID && matching[n.name] && (golden.Shared || present[n.name])
+				enforcing = enforcing || (could && n.wire >= BrowserHostsWireVersion)
+
+				return could && a.guestAdmits(c) && n.wire >= minWire
 			})
 		if err != nil {
 			return err
+		}
+
+		if !ok && hosts != nil && !enforcing {
+			return fmt.Errorf("%w for a listed browser session of golden %s: %w: none is at node wire %d",
+				ErrNoCapacity, golden.ID, ErrNoEnforcingHost, BrowserHostsWireVersion)
 		}
 
 		if !ok {

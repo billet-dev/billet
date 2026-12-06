@@ -77,9 +77,10 @@ var (
 	ErrBrowserRefused     = errors.New("api: the browser session request is refused")
 	ErrNoBrowserRoom      = errors.New("api: no browser session can be started now")
 	ErrNoBrowserSession   = errors.New("api: no such browser session")
-	// ErrAllowedHostsNotEnforced is a session that would run under a list of allowed hosts,
-	// which no node enforces yet (#1031): not offered, and no use asking again until one does.
-	ErrAllowedHostsNotEnforced = errors.New("api: no host enforces a list of allowed hosts yet")
+	// ErrAllowedHostsNotEnforced is a session that would run under a list of allowed hosts, which
+	// no host that runs browser sessions enforces (#1031): not offered, and no use asking again
+	// until one is upgraded.
+	ErrAllowedHostsNotEnforced = errors.New("api: no host enforces a list of allowed hosts")
 	// ErrAllowedHostsConflict is a session whose application's and context's lists name no
 	// host in common (#1031): their state, which no change to the request mends.
 	ErrAllowedHostsConflict = errors.New("api: the application's and the context's allowed hosts name no host " +
@@ -88,9 +89,6 @@ var (
 	// allowed hosts the ledger holds and billet did not write (#1031): what it would admit
 	// cannot be told, and no retry mends it.
 	ErrAllowedHostsUnreadable = errors.New("api: a list of allowed hosts is not one billet wrote")
-	// ErrAllowedHostsRequired is a session with no list of allowed hosts where the deployment
-	// requires one, while no node enforces a list (#1031): no session is offered.
-	ErrAllowedHostsRequired = errors.New("api: this deployment requires a list of allowed hosts")
 )
 
 // CodeAllowedHostsUnreadable is a refusal for ErrAllowedHostsUnreadable, answered 503.
@@ -236,12 +234,9 @@ var (
 		"a list of allowed hosts it would be held to is not one billet wrote, so what it admits cannot be told: an " +
 			"application's is mended by its operator setting it again, a context's only by deleting the context; " +
 			"asking again will not change that until then"}
-	refuseAllowedHostsRequired = &Refusal{http.StatusNotImplemented, CodeNotOffered,
-		"this deployment requires every session to name a list of allowed hosts, and no host enforces a list " +
-			"yet, so no session is offered; asking again will not change that until one does"}
 	refuseAllowedHostsNotEnforced = &Refusal{http.StatusNotImplemented, CodeNotOffered,
-		"a session with a list of allowed hosts is not offered yet: no host enforces one; asking again will not " +
-			"change that until one does"}
+		"a session with a list of allowed hosts is not offered: no host that could run its browser golden " +
+			"enforces one; asking again will not change that until such a host is upgraded or can run it"}
 )
 
 // browserRoute is a browser session route: offered only where sessions run, to an
@@ -489,8 +484,6 @@ func browserRefusal(err error) *Refusal {
 		return refuseBrowserNotFound
 	case errors.Is(err, ErrNoBrowserRoom):
 		return refuseNoBrowserRoom
-	case errors.Is(err, ErrAllowedHostsRequired):
-		return refuseAllowedHostsRequired
 	case errors.Is(err, ErrAllowedHostsNotEnforced):
 		return refuseAllowedHostsNotEnforced
 	case errors.Is(err, ErrAllowedHostsUnreadable):

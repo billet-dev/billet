@@ -10,10 +10,5 @@
     "digest": "StreamOpen.profile.digest"
   },
   "branch": "StreamOpen.branch",
-  "push": true,
-  "task": {
-    "prompt": "StreamOpen.task.prompt",
-    "mode": "StreamOpen.task.mode",
-    "interrupt": true
-  }
+  "push": true
 }

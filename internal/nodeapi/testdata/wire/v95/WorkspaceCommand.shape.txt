@@ -83,6 +83,9 @@ WorkspaceCommand.network.public bool
 WorkspaceCommand.network.deny tag omitempty
 WorkspaceCommand.network.deny slice
 WorkspaceCommand.network.deny[] string
+WorkspaceCommand.network.hosts tag omitempty
+WorkspaceCommand.network.hosts slice
+WorkspaceCommand.network.hosts[] string
 WorkspaceCommand.deliveries tag omitempty
 WorkspaceCommand.deliveries slice
 WorkspaceCommand.deliveries[].kind string

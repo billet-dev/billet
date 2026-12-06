@@ -12,7 +12,7 @@ import (
 	"github.com/junioryono/billet/internal/workspace"
 )
 
-// A TASK AN MCP CLIENT ASKED, WAITING FOR ITS WORKSPACE'S OWNER (#1623, migration 129). It is
+// A TASK AN MCP CLIENT ASKED, WAITING FOR ITS WORKSPACE'S OWNER (#1623, migration 130). It is
 // recorded with its words and who asked, and moves only from the state it was read in: one open
 // a workspace, so its owner confirms the words they read and no other. Nothing here asks an agent
 // anything; a confirm either rides the workspace's first launch, written into workspace_tasks in

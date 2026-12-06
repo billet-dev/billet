@@ -21,8 +21,10 @@ const testLaunch = "0123456789abcdef0123456789abcdef"
 
 // fakeBrowsers is the engine as a control test drives it.
 type fakeBrowsers struct {
-	mu       sync.Mutex
-	started  []Identity
+	mu      sync.Mutex
+	started []Identity
+	// hosts is the list of allowed hosts the last start asked Chrome be held to (#1031).
+	hosts    []string
 	pack     []byte
 	packErr  error
 	readPack bool
@@ -60,9 +62,12 @@ func (f *fakeBrowsers) Probe(_ context.Context, launch string, p Probe) (ProbeAn
 	return f.probed, nil
 }
 
-func (f *fakeBrowsers) Start(_ context.Context, id Identity, learn bool, pack io.Reader) (Started, error) {
+func (f *fakeBrowsers) Start(_ context.Context, id Identity, learn bool, hosts []string, pack io.Reader,
+) (Started, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+
+	f.hosts = hosts
 
 	if f.startErr != nil {
 		return Started{}, f.startErr

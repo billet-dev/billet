@@ -236,6 +236,104 @@ var policyBytes = []byte(`{"AutofillAddressEnabled":false,"AutofillCreditCardEna
 var policyKeys = map[string]string{"AutofillAddressEnabled": "false", "AutofillCreditCardEnabled": "false",
 	"PasswordManagerEnabled": "false", "RestoreOnStartup": "1"}
 
+// MaxHosts bounds a launch's list of allowed hosts (the node's egress.MaxHosts holds the same).
+const MaxHosts = 64
+
+// VerifyPageOrigin is the origin of the page the engine verifies a launch's identity on, on the
+// guest's loopback at a port of its own each launch: a launch held to a list of allowed hosts
+// allows it too, or its verification is refused (measured 2026-12-05).
+const VerifyPageOrigin = "http://127.0.0.1"
+
+// ErrHostsInvalid is a launch's list of allowed hosts that is not one: an entry that is not an
+// exact lower-case DNS name, one named twice, or more than MaxHosts. It is ErrRequestInvalid for
+// its field.
+var ErrHostsInvalid = &Error{Code: CodeRequestInvalid, Field: "hosts"}
+
+// ErrHostsRefused is an engine's refusal of a launch's list of allowed hosts (ErrHostsInvalid on its
+// side): an engine that reads lists and refuses this one, never one too old to read it.
+var ErrHostsRefused = errors.New("guestbrowser: the engine refused the launch's list of allowed hosts")
+
+// CheckHosts is the engine's grammar of a launch's list of allowed hosts (checkHosts), which a node
+// asks before it restores anything for a session the engine would refuse.
+func CheckHosts(hosts []string) error { return checkHosts(hosts) }
+
+// checkHosts refuses a list of allowed hosts that is not exact lower-case DNS names, each once:
+// written into Chrome's URL filters, anything else (a `*`, a scheme, a path, a port) would widen
+// them. nil is no list; an empty one is a list of nothing, and refused.
+func checkHosts(hosts []string) error {
+	if hosts == nil {
+		return nil
+	}
+
+	if len(hosts) == 0 || len(hosts) > MaxHosts {
+		return ErrHostsInvalid
+	}
+
+	for i, h := range hosts {
+		if h == "" || len(h) > 253 || !strings.Contains(h, ".") || slices.Contains(hosts[:i], h) {
+			return ErrHostsInvalid
+		}
+
+		for _, label := range strings.Split(h, ".") {
+			if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+				return ErrHostsInvalid
+			}
+
+			for _, c := range []byte(label) {
+				if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' {
+					return ErrHostsInvalid
+				}
+			}
+		}
+	}
+
+	return nil
+}
+
+// policyFor is the policy a launch is started under, exactly as it is written and read back, and
+// the value each of its policies must have: the engine's own (policyBytes), and for a launch held
+// to a list of allowed hosts (#1031) Chrome's URL filters blocking every URL but those hosts'
+// (each exactly, by its leading dot, never a name below it) and the verification page's, QUIC
+// off, and WebRTC sending no UDP but through a proxy, which a session has none of. Never
+// DeveloperToolsAvailability: CDP is how the engine verifies a launch (measured 2026-12-05).
+func policyFor(hosts []string) ([]byte, map[string]string, error) {
+	if hosts == nil {
+		return policyBytes, policyKeys, nil
+	}
+
+	if err := checkHosts(hosts); err != nil {
+		return nil, nil, err
+	}
+
+	allow := []string{VerifyPageOrigin}
+	for _, h := range hosts {
+		allow = append(allow, "."+h)
+	}
+
+	values := map[string]any{"AutofillAddressEnabled": false, "AutofillCreditCardEnabled": false,
+		"PasswordManagerEnabled": false, "RestoreOnStartup": 1, "URLBlocklist": []string{"*"}, "URLAllowlist": allow,
+		"QuicAllowed": false, "WebRtcIPHandling": "disable_non_proxied_udp"}
+
+	keys := make(map[string]string, len(values))
+
+	for key, v := range values {
+		raw, err := json.Marshal(v)
+		if err != nil {
+			return nil, nil, err
+		}
+
+		keys[key] = string(raw)
+	}
+
+	// encoding/json writes a map's keys sorted, so the same list is the same bytes.
+	data, err := json.Marshal(values)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	return append(data, '\n'), keys, nil
+}
+
 // The bounds of reading the other files in the policy directory.
 const (
 	maxPolicyFiles = 64
@@ -255,12 +353,23 @@ const (
 // it, cannot apply, as an install of the engine's own that did not finish is not, and is
 // left where it is.
 func installPolicy(dir string, owner, uid, gid uint32) error {
+	return installPolicyFor(dir, owner, uid, gid, nil)
+}
+
+// installPolicyFor is installPolicy for a launch held to hosts, a list of allowed hosts
+// (policyFor), nil for none.
+func installPolicyFor(dir string, owner, uid, gid uint32, hosts []string) error {
+	want, keys, err := policyFor(hosts)
+	if err != nil {
+		return err
+	}
+
 	if err := provedDir(dir, owner, 0o755); err != nil {
 		return fmt.Errorf("guestbrowser: the policy directory: %w", err)
 	}
 
 	if _, err := (durablefile.Installer{}).Install(dir, policyFile, 0o644, func(w io.Writer) error {
-		_, err := w.Write(policyBytes)
+		_, err := w.Write(want)
 
 		return err
 	}); err != nil {
@@ -272,11 +381,11 @@ func installPolicy(dir string, owner, uid, gid uint32) error {
 		return fmt.Errorf("guestbrowser: read the policy back: %w", err)
 	}
 
-	if !bytes.Equal(got, policyBytes) {
+	if !bytes.Equal(got, want) {
 		return errors.New("guestbrowser: the policy read back is not the one written")
 	}
 
-	return noConflictingPolicy(dir, owner, uid, gid)
+	return noConflictingPolicy(dir, owner, uid, gid, keys)
 }
 
 // permits says the account uid:gid may do bit (0o4 read, 0o1 search) to info, judged by
@@ -301,7 +410,7 @@ func permits(info fs.FileInfo, uid, gid uint32, bit fs.FileMode) bool {
 // regular file, one it could not read, or one it cannot read as a JSON object. Chrome
 // reads every file there, whatever its name, and is laxer than Go's JSON (a trailing
 // comma, a byte-order mark), so what Go cannot read may be a policy Chrome applies.
-func noConflictingPolicy(dir string, owner, uid, gid uint32) error {
+func noConflictingPolicy(dir string, owner, uid, gid uint32, keys map[string]string) error {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return fmt.Errorf("guestbrowser: list the policy directory: %w", err)
@@ -359,7 +468,7 @@ func noConflictingPolicy(dir string, owner, uid, gid uint32) error {
 			return errors.New("guestbrowser: another file in the policy directory could not be read as a policy")
 		}
 
-		for key, want := range policyKeys {
+		for key, want := range keys {
 			if v, ok := other[key]; ok && string(bytes.TrimSpace(v)) != want {
 				return errors.New("guestbrowser: another policy file sets " + key + " otherwise")
 			}

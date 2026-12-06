@@ -1,5 +1,5 @@
 -- A task an MCP client asked for a workspace's agent, waiting for its owner (#1623, migration
--- 129). Its words are recorded and decided here; nothing here asks an agent anything.
+-- 130). Its words are recorded and decided here; nothing here asks an agent anything.
 
 -- name: InsertWorkspaceTaskRequest :exec
 INSERT INTO workspace_task_requests (id, workspace_id, prompt, permission_mode, asked_by_client,
