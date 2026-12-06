@@ -557,7 +557,8 @@ func (q *Queries) ListOutstandingRemoteShapes(ctx context.Context) ([]ListOutsta
 
 const listPlaceableNodes = `-- name: ListPlaceableNodes :many
 SELECT name, provider, site, total_vcpu, total_memory, ec2_shapes, wire_version, architectures,
-       incarnation, memory_guard_min_available, memory_guard_max_full_centi
+       incarnation, memory_guard_min_available, memory_guard_max_full_centi,
+       guest_images, guest_images_known
   FROM nodes
  WHERE live = 1 AND drained = 0
  ORDER BY name
@@ -575,6 +576,8 @@ type ListPlaceableNodesRow struct {
 	Incarnation             string
 	MemoryGuardMinAvailable int64
 	MemoryGuardMaxFullCenti int64
+	GuestImages             string
+	GuestImagesKnown        int64
 }
 
 // The hosts a lease may be placed on at all.
@@ -615,6 +618,8 @@ func (q *Queries) ListPlaceableNodes(ctx context.Context) ([]ListPlaceableNodesR
 			&i.Incarnation,
 			&i.MemoryGuardMinAvailable,
 			&i.MemoryGuardMaxFullCenti,
+			&i.GuestImages,
+			&i.GuestImagesKnown,
 		); err != nil {
 			return nil, err
 		}
@@ -948,18 +953,24 @@ func (q *Queries) ReadNodeProvider(ctx context.Context, name string) (string, er
 }
 
 const readNodeRegistration = `-- name: ReadNodeRegistration :one
-SELECT provider, site, ec2_shapes, codebuild_fleet, architectures FROM nodes WHERE name = $1
+SELECT provider, site, ec2_shapes, codebuild_fleet, architectures,
+       incarnation, guest_images, guest_images_known
+  FROM nodes WHERE name = $1
 `
 
 type ReadNodeRegistrationRow struct {
-	Provider       string
-	Site           string
-	Ec2Shapes      string
-	CodebuildFleet string
-	Architectures  string
+	Provider         string
+	Site             string
+	Ec2Shapes        string
+	CodebuildFleet   string
+	Architectures    string
+	Incarnation      string
+	GuestImages      string
+	GuestImagesKnown int64
 }
 
-// The facts a re-registration has to be checked against.
+// The facts a re-registration has to be checked against, and what the process it last
+// recorded said of its guest images (#1544).
 func (q *Queries) ReadNodeRegistration(ctx context.Context, name string) (ReadNodeRegistrationRow, error) {
 	row := q.db.QueryRowContext(ctx, readNodeRegistration, name)
 	var i ReadNodeRegistrationRow
@@ -969,6 +980,9 @@ func (q *Queries) ReadNodeRegistration(ctx context.Context, name string) (ReadNo
 		&i.Ec2Shapes,
 		&i.CodebuildFleet,
 		&i.Architectures,
+		&i.Incarnation,
+		&i.GuestImages,
+		&i.GuestImagesKnown,
 	)
 	return i, err
 }
@@ -1042,6 +1056,26 @@ func (q *Queries) ReadNodeUpgradeClaim(ctx context.Context, name string) (ReadNo
 	var i ReadNodeUpgradeClaimRow
 	err := row.Scan(&i.Epoch, &i.UpgradeClaim, &i.UpgradeClaimEpoch)
 	return i, err
+}
+
+const recordNodeGuestImages = `-- name: RecordNodeGuestImages :exec
+UPDATE nodes SET guest_images = $1, guest_images_known = $2 WHERE name = $3
+`
+
+type RecordNodeGuestImagesParams struct {
+	GuestImages      string
+	GuestImagesKnown int64
+	Name             string
+}
+
+// Which guest images a registration said its node can boot, and whether it said (#1544),
+// written in the registration's own transaction: a node that has not said, or is too old
+// to, is recorded unknown, and its newest registration is the answer, but for one from the
+// same process that said before and is silent now, whose record the allocator keeps
+// (alloc.keepsGuestImages).
+func (q *Queries) RecordNodeGuestImages(ctx context.Context, arg RecordNodeGuestImagesParams) error {
+	_, err := q.db.ExecContext(ctx, recordNodeGuestImages, arg.GuestImages, arg.GuestImagesKnown, arg.Name)
+	return err
 }
 
 const recordNodeUpgradeClaim = `-- name: RecordNodeUpgradeClaim :execrows

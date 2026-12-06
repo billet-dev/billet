@@ -3479,6 +3479,14 @@ func (p *Provider) resolveRoot(ctx context.Context, disk RootDisk, spec provider
 	return resolver.ResolveCompletionRoot(ctx, spec.Image, GuestContract)
 }
 
+// BootKernel is the kernel file a launch of image, a resolved generation, boots, resolved as
+// the launch resolves it (#1544): a node says it holds a guest image only where this answers.
+// An error wrapping fs.ErrNotExist is a generation verified against a kernel that is not on
+// this host.
+func (p *Provider) BootKernel(ctx context.Context, image string) (string, error) {
+	return p.kernelFor(ctx, image)
+}
+
 // kernelFor resolves which kernel file a generation must boot.
 //
 // THE GENERATION'S OWN KERNEL WINS OVER THE NODE'S CONFIGURATION, because the two
