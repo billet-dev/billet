@@ -1,0 +1,101 @@
+---
+# Runs the host role's root pool tasks (tasks_from: root-pool, #707) against a fake billet
+# that answers from the fixtures `billet node thin-pool inspect` and `recorded` write
+# (tests/fixtures/node-thin-pool-*), and records every argv it was given:
+#   - a drive named by a kernel name, or a configuration naming no pool, refuses and asks
+#     billet nothing;
+#   - a drive billet calls the pool is left alone, and a blank one is given to the pool by
+#     init, confirmed by the kernel name billet answered;
+#   - a refused drive, and a billet that cannot answer (an older one without the verb),
+#     refuse and erase nothing;
+#   - a configuration naming no pool asks nothing on a node with no registry, passes where
+#     the registry records none, and refuses where it records volumes.
+- name: The host role gives a root pool its drive only when billet says it is blank
+  hosts: localhost
+  gather_facts: false
+  connection: local
+
+  vars:
+    billet_fixtures: "{{ playbook_dir }}/fixtures"
+    billet_pool_config:
+      node:
+        firecracker:
+          root_pool:
+            metadata: /dev/disk/by-partlabel/billet-thin-metadata
+            data: /dev/disk/by-partlabel/billet-thin-data
+    billet_no_pool_config:
+      node:
+        state_dir: "{{ billet_gate_tree.path }}/state"
+
+  tasks:
+    - name: Make the tree the cases run in
+      ansible.builtin.tempfile:
+        state: directory
+        suffix: -root-pool
+      register: billet_gate_tree
+
+    - name: Run the cases and remove the tree
+      block:
+        - name: Write the fake billet
+          ansible.builtin.copy:
+            dest: "{{ billet_gate_tree.path }}/billet"
+            mode: "0755"
+            content: |
+              #!/bin/sh
+              # Answers `node thin-pool inspect|recorded` with the fixture the case names,
+              # exits as it names, and records its argv; anything else is a failure.
+              dir=$(dirname "$0")
+              printf '%s\n' "$*" >> "$dir/argv"
+              case "$3" in
+              inspect) answer=$(cat "$dir/inspect") ;;
+              recorded) answer=$(cat "$dir/recorded") ;;
+              init) exit 0 ;;
+              *) echo "fake billet: $*" >&2; exit 64 ;;
+              esac
+              [ "$answer" = exit2 ] && { echo "billet: unknown subcommand" >&2; exit 2; }
+              case "$answer" in exit1:*) cat "${answer#exit1:}"; exit 1 ;; esac
+              cat "$answer"
+
+        - name: Run one case
+          ansible.builtin.include_tasks: root-pool-case.yml
+          loop:
+            - {name: a kernel name, drive: /dev/nvme1n1, config: "{{ billet_pool_config }}", fails: true, argv: []}
+            - {name: no pool configured, drive: /dev/disk/by-id/nvme-TEST_DRIVE_934450T,
+               config: {node: {firecracker: {}}}, fails: true, argv: []}
+            - {name: the pool already, drive: /dev/disk/by-id/nvme-TEST_DRIVE_934450T,
+               config: "{{ billet_pool_config }}", inspect: node-thin-pool-inspect/pool.json, fails: false,
+               argv: ["node thin-pool inspect --disk /dev/disk/by-id/nvme-TEST_DRIVE_934450T --json"]}
+            - {name: a blank drive, drive: /dev/disk/by-id/nvme-TEST_DRIVE_934450T,
+               config: "{{ billet_pool_config }}", inspect: node-thin-pool-inspect/blank.json, fails: false,
+               argv: ["node thin-pool inspect --disk /dev/disk/by-id/nvme-TEST_DRIVE_934450T --json",
+                      "node thin-pool init --disk /dev/disk/by-id/nvme-TEST_DRIVE_934450T --erase nvme2n1"]}
+            - {name: a refused drive, drive: /dev/disk/by-id/nvme-TEST_DRIVE_934450T,
+               config: "{{ billet_pool_config }}", inspect: node-thin-pool-inspect/refused.json, fails: true,
+               argv: ["node thin-pool inspect --disk /dev/disk/by-id/nvme-TEST_DRIVE_934450T --json"]}
+            - {name: a pool on other labels, drive: /dev/disk/by-id/nvme-TEST_DRIVE_934450T,
+               config: {node: {firecracker: {root_pool: {metadata: /dev/disk/by-partlabel/spare,
+                                                         data: /dev/disk/by-partlabel/billet-thin-data}}}},
+               fails: true, argv: []}
+            - {name: an answer billet failed, drive: /dev/disk/by-id/nvme-TEST_DRIVE_934450T,
+               config: "{{ billet_pool_config }}", inspect: exit1, inspect_file: node-thin-pool-inspect/pool.json,
+               fails: true, argv: ["node thin-pool inspect --disk /dev/disk/by-id/nvme-TEST_DRIVE_934450T --json"]}
+            - {name: a billet without the verb, drive: /dev/disk/by-id/nvme-TEST_DRIVE_934450T,
+               config: "{{ billet_pool_config }}", inspect: exit2, fails: true,
+               argv: ["node thin-pool inspect --disk /dev/disk/by-id/nvme-TEST_DRIVE_934450T --json"]}
+            - {name: no pool and no registry, drive: "", config: "{{ billet_no_pool_config }}", fails: false,
+               argv: []}
+            - {name: no pool and a registry recording none, drive: "", config: "{{ billet_no_pool_config }}",
+               registry: true, recorded: node-thin-pool-recorded/none.json, fails: false,
+               argv: ["node thin-pool recorded --state-dir {{ billet_gate_tree.path }}/state"]}
+            - {name: no pool and a registry recording volumes, drive: "", config: "{{ billet_no_pool_config }}",
+               registry: true, recorded: node-thin-pool-recorded/some.json, fails: true,
+               argv: ["node thin-pool recorded --state-dir {{ billet_gate_tree.path }}/state"]}
+          loop_control:
+            loop_var: billet_case
+            label: "{{ billet_case.name }}"
+
+      always:
+        - name: Remove the tree
+          ansible.builtin.file:
+            path: "{{ billet_gate_tree.path }}"
+            state: absent

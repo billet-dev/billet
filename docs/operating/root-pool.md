@@ -25,7 +25,30 @@ node:
 
 A node's start activates the pool and never makes one. Only a job's own root disk is made on the pool: a golden build, a restore from a golden, a workspace and its views, a browser session and a completion root keep their disks in Ceph, which alone can capture, publish or keep them, so a pool node serves everything a Ceph node does ([ADR-033](../reference/decisions/adr-033-root-disks-on-a-local-thin-pool.md)'s amendment of 2026-12-05).
 
+## Rolling it out with the host role
+
+The host role gives a node its pool when the inventory names the drive, and never otherwise:
+
+1. **Name the drive by its persistent identity**, `billet_root_pool_drive: /dev/disk/by-id/nvme-<model>_<serial>` (`ls -l /dev/disk/by-id/` lists them). The role refuses a kernel name such as `/dev/nvme1n1`, which can name another drive after a reboot, and init erases whatever the name resolves to.
+2. **Name the pool in `billet_config`** as above, with the two partition labels. The role refuses a drive whose configuration does not name them, and never adds the key itself, so its rendering of the node's file and a retirement's agree.
+3. **Converge.** Before the role installs the configuration and restarts the node, it asks the installed billet `billet node thin-pool inspect --disk <drive> --json`. A drive billet calls `blank` is given to the pool (`thin-pool init --erase <the kernel name billet answered>`); a drive that is already the pool is left alone; anything else, a drive billet could not read among it, refuses the converge and erases nothing. The installed billet must already have `thin-pool inspect`, so upgrade the host first. The configuration change drains and restarts the node as any change it reads does (`billet node config-change`).
+4. **Check** on the node: `billet check` says the pool is active over its devices, its fill, the fallback record, the root disks by store, and the drive marked as the pool's.
+
+## Rolling it back
+
+Remove `node.firecracker.root_pool` from `billet_config`, and `billet_root_pool_drive` from the inventory, only once the node holds nothing on the pool:
+
+1. Drain the node (`billet drain --wait`), and wait until `billet check` on it reports no root disk recorded on the pool, discarded or not; the purge removes the discarded ones while the node still runs with its pool.
+2. Converge. The role asks the installed billet `billet node thin-pool recorded --state-dir <node.state_dir>` wherever the node has a pool registry, and refuses a configuration naming no pool while the registry records any volume, or while billet cannot say: nothing but the pool's purge removes a recorded volume, and a node started without its pool never purges.
+3. The drive keeps the pool. To give the drive to anything else, wipe it (`wipefs --all`) once the node no longer names it.
+
+## Measuring what it changed
+
+`scripts/rootpool-measure.sh [SINCE]`, run as root on the node, prints a read-only snapshot of its storage load: the page cache and its writeback thresholds, IO pressure, what the root clones and the cache volumes have written through their RBD devices, each NVMe drive's writes and wear by serial, and the node's own launch timings over the window (`SINCE`, journalctl's `--since`, an hour by default). Take one before the pool carries the node's jobs and one after, with the same window; [the record](../reference/records/root-pool-load.md) holds the reference node's.
+
 ## Reading its wear
+
+A pool drive wears out on a schedule you can plan: at the reference node's 15 TB a day, a consumer drive goes from 15% to 100% of its rated endurance in ten to fifteen weeks. Watch its percentage used, and plan its replacement, with a higher-endurance drive in a free M.2 slot where there is one, well before it reaches 100%.
 
 The host role installs smartmontools and leaves smartd off. The role's hourly health alert reads every NVMe drive on the host, whether or not Ceph answers, and mails once for each drive past `billet_ceph_wear_alert_percent` (80 by default) or reporting a critical warning. The node reports the same drives as `billet_node_drive_wear_ratio{drive}`, `billet_node_drive_written_bytes{drive}` and `billet_node_drive_critical_warning{drive}` ([metrics](metrics.md)). `billet check` prints one line per drive, marks the pool's own, and fails when the pool's drive is failing.
 

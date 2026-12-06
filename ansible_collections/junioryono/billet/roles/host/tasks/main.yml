@@ -668,6 +668,14 @@
       ansible.builtin.import_tasks: backup.yml
       when: not billet_retirement_node_ordinary | bool
 
+    # BEFORE services.yml, which installs the configuration naming the pool and restarts
+    # the node on it; never on the retained route, which takes up nothing new.
+    - name: Give the root pool its drive, or refuse to take the pool away
+      ansible.builtin.import_tasks: root-pool.yml
+      when:
+        - billet_firecracker_enabled
+        - not billet_retirement_node_ordinary | bool
+
     - name: Configure billet services
       ansible.builtin.import_tasks: services.yml
 

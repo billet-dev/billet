@@ -1,0 +1,1 @@
+{"drive":"nvme2n1","state":"refused","reason":"thinpool: nvme2n1 holds ceph_bluestore, so the drive is not billet's alone"}

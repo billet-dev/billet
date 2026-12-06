@@ -1191,6 +1191,13 @@ jobs:
         if: matrix.group == 'shape'
         run: scripts/gates/scenario.sh needrestart-check
 
+      # A root pool's drive is erased by init (#707). The role gives it to the pool only
+      # when billet calls it blank, by its by-id path, and never takes a pool away under
+      # its volumes. Escalated, as the role is.
+      - name: Prove the host role gives a root pool only a drive billet calls blank
+        if: matrix.group == 'shape'
+        run: scripts/gates/scenario.sh root-pool-check
+
       # cephadm's autotune sized each OSD from the whole host, and the kernel killed
       # one holding 70 GB beside the guests (#756). Escalated, as the role is.
       - name: Prove the host role holds each OSD's memory at the inventory's target
