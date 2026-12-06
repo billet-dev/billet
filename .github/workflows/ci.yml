@@ -48,7 +48,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # WHICH JOB FAMILIES A CHANGE NEEDS. test, release-config, docs and dco always run
+  # WHICH JOB FAMILIES A CHANGE NEEDS. test, test-replay, release-config, docs and dco always run
   # (test reads scripts, actions, workflows, docs, Ansible, Terraform and source
   # text). Every other job belongs to exactly one family in verify-all-checks'
   # FAMILY map, and runs only when scripts/ci-scope.sh selects that family: a
@@ -299,11 +299,12 @@ jobs:
           set -o pipefail
           replay=github.com/junioryono/billet/internal/replay
           all=$(go list ./...)
-          if ! printf '%s\n' "$all" | grep -qx "$replay"; then
+          # NOT grep -q, which can leave printf a SIGPIPE that pipefail would read as a miss.
+          if ! printf '%s\n' "$all" | grep -Fx "$replay" >/dev/null; then
             echo "::error::go list ./... does not name $replay, which test-replay runs and this job leaves out"
             exit 1
           fi
-          pkgs=$(printf '%s\n' "$all" | grep -vx "$replay")
+          pkgs=$(printf '%s\n' "$all" | grep -Fvx "$replay")
           # shellcheck disable=SC2086 # one package an argument
           go test -race -count=1 -timeout 35m -vet=off -coverprofile=coverage.out -covermode=atomic -json $pkgs \
             | tee test-output.json \
@@ -374,20 +375,30 @@ jobs:
           use_oidc: true
           fail_ci_if_error: false
 
-  # THE REPLAY SUITE UNDER -race AND COVERAGE, ON A RUNNER OF ITS OWN. internal/replay
-  # drives workloads through the real listener, allocator, placer and node wire at
-  # compressed time, and its tests are CPU-bound simulations: on main's run for
-  # ee78d3a53 (2026-12-06) they added up to 3,474 s of test time, the five longest
-  # 300 to 440 s each, and the package ran into the test job's 35-minute per-package
-  # limit while every other package shared the same 16 vCPU. As the test job's
-  # slowest package it set that job's floor. Here it shares nothing, and the test job
-  # leaves it out (its Test step says how a rename is caught). Coverage is uploaded
-  # from both jobs, and Codecov merges the uploads of a commit.
+  # THE REPLAY SUITE UNDER -race AND COVERAGE, IN TWO SHARDS ON RUNNERS OF THEIR OWN.
+  # internal/replay drives workloads through the real listener, allocator, placer and
+  # node wire at a virtual clock, and its tests are CPU-bound simulations: on main's
+  # run for ee78d3a53 (2026-12-06) they added up to 3,474 s of test time and the
+  # package ran into the test job's 35-minute per-package limit. Twenty-one of them are
+  # not parallel and run one after another, about 25 minutes of it, so a runner of its
+  # own barely shortens the package: alone on billet-testenv's 16 vCPU it took 1,706 s
+  # (2026-12-06), seven minutes from the limit. So the package runs twice, once with
+  # -run and once with -skip of the same four of its longest serial tests (about
+  # 1,000 s against the rest's 1,050), every test in exactly one shard; the -run shard
+  # fails unless each of the four passed, so a rename never leaves one in neither. The
+  # test job leaves the package out (its Test step says how a rename is caught there).
+  # Coverage is uploaded from every shard and job, and Codecov merges a commit's uploads.
   test-replay:
     runs-on: billet-16vcpu-ubuntu-2404
     permissions:
       contents: read
       id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        select: ["-run", "-skip"]
+    env:
+      REPLAY_SHARD: '^(TestTheSameTraceReplaysToTheSamePlacements|TestAFewThousandJobsReplayInMinutes|TestFairHoldsTheLineWhereFillDoesNot|TestTheAdversarialWorkloadsKeepEveryProof)$'
     # ABOVE go test's -timeout 35m, so a hung test is named by go test's own dump
     # rather than lost to a cancel.
     timeout-minutes: 45
@@ -413,12 +424,30 @@ jobs:
           restore-keys: |
             go-race-cover-${{ hashFiles('go.sum') }}-${{ github.job }}--
             go-race-cover-${{ hashFiles('go.sum') }}-
+      # /tmp IS MEMORY, as the test job's step says why: every replay ledger is a
+      # t.TempDir SQLite file that fsyncs each commit.
+      - name: Give /tmp to memory
+        run: |
+          sudo mount -t tmpfs -o mode=1777,nosuid,nodev,size=8g billet-test-tmp /tmp
+          findmnt /tmp
       - name: Test
         run: |
           set -o pipefail
-          go test -race -count=1 -timeout 35m -vet=off -coverprofile=coverage.out -covermode=atomic -json ./internal/replay \
+          go test -race -count=1 -timeout 35m -vet=off -coverprofile=coverage.out -covermode=atomic -json ${{ matrix.select }} "$REPLAY_SHARD" ./internal/replay \
             | tee test-output.json \
             | jq -R -j 'fromjson? | select(.Output != null) | .Output'
+      - name: Require every test the shard names to have run
+        if: matrix.select == '-run'
+        run: |
+          names=${REPLAY_SHARD#^(}
+          names=${names%)$}
+          IFS='|' read -r -a tests <<<"$names"
+          for t in "${tests[@]}"; do
+            if ! jq -e --arg t "$t" 'select(.Action == "pass" and .Test == $t)' test-output.json >/dev/null; then
+              echo "::error::$t did not pass in this shard: renamed, or gone, it runs in neither"
+              exit 1
+            fi
+          done
       - name: Report the slowest tests
         if: always()
         run: |
@@ -427,7 +456,7 @@ jobs:
             exit 0
           fi
           {
-            echo "### 10 slowest replay tests"
+            echo "### 10 slowest replay tests (${{ matrix.select }} the shard)"
             echo
             echo '```'
             jq -r 'select(.Action == "pass" or .Action == "fail")
@@ -1844,12 +1873,12 @@ jobs:
 
   # THE ACCEPTANCE-SIZE REPLAY, IN A JOB OF ITS OWN. internal/replay drives a
   # trace of job arrivals through the real listener, allocator, placer and node
-  # wire over the simulated backend; the suite in the test job replays three
+  # wire over the simulated backend; the suite in test-replay replays three
   # hundred jobs so every gate carries the determinism and overcommit proofs,
   # and this job replays the two thousand the issue asks for. Without -race,
   # because the race-instrumented run of two thousand did not finish inside the
   # test job's cap on a runner (measured 2026-09-05), and the race detector's
-  # value is already spent on the same code by the three-hundred-job run there.
+  # value is already spent on the same code by the three-hundred-job run in test-replay.
   replay:
     needs: changes
     if: needs.changes.outputs.replay == 'true'
