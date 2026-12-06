@@ -5,9 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"syscall"
 	"time"
-
-	"golang.org/x/sys/unix"
 )
 
 // Reading a dump from rtnetlink (#1472): one reader for the host's addresses and its routes, a
@@ -59,7 +58,7 @@ func (d *dumpReader) read(b []byte) error {
 			return fmt.Errorf("egress: the list of %s goes on past its end", d.what)
 		}
 
-		if len(b) < unix.NLMSG_HDRLEN {
+		if len(b) < syscall.NLMSG_HDRLEN {
 			return fmt.Errorf("egress: the list of %s holds a message shorter than its header", d.what)
 		}
 
@@ -67,7 +66,7 @@ func (d *dumpReader) read(b []byte) error {
 		kind := binary.NativeEndian.Uint16(b[4:6])
 		flags := binary.NativeEndian.Uint16(b[6:8])
 
-		if n < unix.NLMSG_HDRLEN || n > len(b) {
+		if n < syscall.NLMSG_HDRLEN || n > len(b) {
 			return fmt.Errorf("egress: the list of %s holds a message that does not fit it", d.what)
 		}
 
@@ -79,19 +78,19 @@ func (d *dumpReader) read(b []byte) error {
 			return fmt.Errorf("egress: %s changed while they were read", d.what)
 		}
 
-		body := b[unix.NLMSG_HDRLEN:n]
+		body := b[syscall.NLMSG_HDRLEN:n]
 
 		switch kind {
-		case unix.NLMSG_DONE:
+		case syscall.NLMSG_DONE:
 			// ITS STATUS IS THE DUMP'S: the kernel ends a failed dump with a negative errno here.
 			if len(body) < 4 || int32(binary.NativeEndian.Uint32(body[:4])) != 0 {
 				return fmt.Errorf("egress: the kernel ended its list of %s with an error", d.what)
 			}
 
 			d.done = true
-		case unix.NLMSG_ERROR:
+		case syscall.NLMSG_ERROR:
 			return fmt.Errorf("egress: the kernel refused to list %s", d.what)
-		case unix.NLMSG_OVERRUN:
+		case syscall.NLMSG_OVERRUN:
 			return fmt.Errorf("egress: the list of %s overran", d.what)
 		default:
 			d.msgs = append(d.msgs, nlMessage{kind: kind, flags: flags, data: slices.Clone(body)})
@@ -118,16 +117,16 @@ func nlAttrs(b []byte) ([]nlAttr, error) {
 	var out []nlAttr
 
 	for len(b) > 0 {
-		if len(b) < unix.SizeofRtAttr {
+		if len(b) < syscall.SizeofRtAttr {
 			return nil, errors.New("egress: an attribute shorter than its header")
 		}
 
 		n := int(binary.NativeEndian.Uint16(b[0:2]))
-		if n < unix.SizeofRtAttr || n > len(b) {
+		if n < syscall.SizeofRtAttr || n > len(b) {
 			return nil, errors.New("egress: an attribute that does not fit its message")
 		}
 
-		out = append(out, nlAttr{kind: binary.NativeEndian.Uint16(b[2:4]) & nlaTypeMask, value: b[unix.SizeofRtAttr:n]})
+		out = append(out, nlAttr{kind: binary.NativeEndian.Uint16(b[2:4]) & nlaTypeMask, value: b[syscall.SizeofRtAttr:n]})
 
 		next := align4(n)
 		if next > len(b) {
@@ -147,35 +146,35 @@ func nlAttrs(b []byte) ([]nlAttr, error) {
 // nlDump asks rtnetlink for one dump of kind in family over a socket of its own, and reads it whole
 // within nlDumpBound: what names it in its errors.
 func nlDump(kind uint16, family uint8, what string) ([]nlMessage, error) {
-	fd, err := unix.Socket(unix.AF_NETLINK, unix.SOCK_RAW|unix.SOCK_CLOEXEC, unix.NETLINK_ROUTE)
+	fd, err := syscall.Socket(syscall.AF_NETLINK, syscall.SOCK_RAW|syscall.SOCK_CLOEXEC, syscall.NETLINK_ROUTE)
 	if err != nil {
 		return nil, fmt.Errorf("egress: open a socket to read %s: %w", what, err)
 	}
 
-	defer unix.Close(fd)
+	defer syscall.Close(fd)
 
-	if err := unix.Bind(fd, &unix.SockaddrNetlink{Family: unix.AF_NETLINK}); err != nil {
+	if err := syscall.Bind(fd, &syscall.SockaddrNetlink{Family: syscall.AF_NETLINK}); err != nil {
 		return nil, fmt.Errorf("egress: bind a socket to read %s: %w", what, err)
 	}
 
-	sa, err := unix.Getsockname(fd)
+	sa, err := syscall.Getsockname(fd)
 	if err != nil {
 		return nil, fmt.Errorf("egress: read the socket that reads %s: %w", what, err)
 	}
 
-	local, ok := sa.(*unix.SockaddrNetlink)
+	local, ok := sa.(*syscall.SockaddrNetlink)
 	if !ok {
 		return nil, fmt.Errorf("egress: the socket that reads %s is not a netlink socket", what)
 	}
 
-	req := make([]byte, unix.NLMSG_HDRLEN+unix.SizeofRtGenmsg)
+	req := make([]byte, syscall.NLMSG_HDRLEN+syscall.SizeofRtGenmsg)
 	binary.NativeEndian.PutUint32(req[0:4], uint32(len(req)))
 	binary.NativeEndian.PutUint16(req[4:6], kind)
-	binary.NativeEndian.PutUint16(req[6:8], unix.NLM_F_REQUEST|unix.NLM_F_DUMP)
+	binary.NativeEndian.PutUint16(req[6:8], syscall.NLM_F_REQUEST|syscall.NLM_F_DUMP)
 	binary.NativeEndian.PutUint32(req[8:12], nlDumpSeq)
-	req[unix.NLMSG_HDRLEN] = family
+	req[syscall.NLMSG_HDRLEN] = family
 
-	if err := unix.Sendto(fd, req, 0, &unix.SockaddrNetlink{Family: unix.AF_NETLINK}); err != nil {
+	if err := syscall.Sendto(fd, req, 0, &syscall.SockaddrNetlink{Family: syscall.AF_NETLINK}); err != nil {
 		return nil, fmt.Errorf("egress: ask for %s: %w", what, err)
 	}
 
@@ -199,17 +198,17 @@ func receiveDump(fd int, d *dumpReader, deadline time.Time, size int, kernel boo
 			return fmt.Errorf("egress: %s were not read within %s", d.what, nlDumpBound)
 		}
 
-		tv := unix.NsecToTimeval(left.Nanoseconds())
-		if err := unix.SetsockoptTimeval(fd, unix.SOL_SOCKET, unix.SO_RCVTIMEO, &tv); err != nil {
+		tv := syscall.NsecToTimeval(left.Nanoseconds())
+		if err := syscall.SetsockoptTimeval(fd, syscall.SOL_SOCKET, syscall.SO_RCVTIMEO, &tv); err != nil {
 			return fmt.Errorf("egress: bound the read of %s: %w", d.what, err)
 		}
 
-		n, from, err := unix.Recvfrom(fd, buf, unix.MSG_TRUNC)
+		n, from, err := syscall.Recvfrom(fd, buf, syscall.MSG_TRUNC)
 
 		switch {
-		case errors.Is(err, unix.EINTR):
+		case errors.Is(err, syscall.EINTR):
 			continue
-		case errors.Is(err, unix.EAGAIN), errors.Is(err, unix.EWOULDBLOCK):
+		case errors.Is(err, syscall.EAGAIN), errors.Is(err, syscall.EWOULDBLOCK):
 			return fmt.Errorf("egress: %s were not read within %s", d.what, nlDumpBound)
 		case err != nil:
 			return fmt.Errorf("egress: read %s: %w", d.what, err)
@@ -219,7 +218,7 @@ func receiveDump(fd int, d *dumpReader, deadline time.Time, size int, kernel boo
 		}
 
 		if kernel {
-			if src, ok := from.(*unix.SockaddrNetlink); !ok || src.Pid != 0 {
+			if src, ok := from.(*syscall.SockaddrNetlink); !ok || src.Pid != 0 {
 				return fmt.Errorf("egress: a piece of the list of %s not from the kernel", d.what)
 			}
 		}

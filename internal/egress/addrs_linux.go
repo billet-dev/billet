@@ -4,8 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
-
-	"golang.org/x/sys/unix"
+	"syscall"
 )
 
 // addressesWhat names the address dump in its errors.
@@ -17,7 +16,7 @@ const addressesWhat = "this host's addresses"
 // rules: a dump that cannot be read whole is could-not-tell. An address added with noprefixroute has
 // no route beside it, so this is the only read that sees its network.
 func localAddresses() ([]netip.Prefix, error) {
-	msgs, err := nlDump(unix.RTM_GETADDR, unix.AF_INET, addressesWhat)
+	msgs, err := nlDump(syscall.RTM_GETADDR, syscall.AF_INET, addressesWhat)
 	if err != nil {
 		return nil, err
 	}
@@ -32,7 +31,7 @@ func addressesOf(msgs []nlMessage) ([]netip.Prefix, error) {
 	var out []netip.Prefix
 
 	for _, m := range msgs {
-		if m.kind != unix.RTM_NEWADDR {
+		if m.kind != syscall.RTM_NEWADDR {
 			continue
 		}
 
@@ -51,12 +50,12 @@ func addressesOf(msgs []nlMessage) ([]netip.Prefix, error) {
 
 // localAddress is one address message's IPv4 address and its network, when it is an IPv4 one.
 func localAddress(data []byte) (netip.Prefix, bool, error) {
-	if len(data) < unix.SizeofIfAddrmsg {
+	if len(data) < syscall.SizeofIfAddrmsg {
 		return netip.Prefix{}, false, errors.New("egress: an address that is shorter than its header")
 	}
 
 	family, prefixLen := data[0], int(data[1])
-	if family != unix.AF_INET {
+	if family != syscall.AF_INET {
 		return netip.Prefix{}, false, nil
 	}
 
@@ -64,7 +63,7 @@ func localAddress(data []byte) (netip.Prefix, bool, error) {
 		return netip.Prefix{}, false, fmt.Errorf("egress: an IPv4 address of /%d", prefixLen)
 	}
 
-	attrs, err := nlAttrs(data[unix.SizeofIfAddrmsg:])
+	attrs, err := nlAttrs(data[syscall.SizeofIfAddrmsg:])
 	if err != nil {
 		return netip.Prefix{}, false, fmt.Errorf("egress: read an address's attributes: %w", err)
 	}
@@ -73,13 +72,13 @@ func localAddress(data []byte) (netip.Prefix, bool, error) {
 
 	for _, a := range attrs {
 		switch a.kind {
-		case unix.IFA_LOCAL, unix.IFA_ADDRESS:
+		case syscall.IFA_LOCAL, syscall.IFA_ADDRESS:
 			addr, ok := netip.AddrFromSlice(a.value)
 			if !ok || !addr.Is4() {
 				return netip.Prefix{}, false, errors.New("egress: an IPv4 address that is not four bytes")
 			}
 
-			if a.kind == unix.IFA_LOCAL {
+			if a.kind == syscall.IFA_LOCAL {
 				local = addr
 			} else {
 				address = addr
