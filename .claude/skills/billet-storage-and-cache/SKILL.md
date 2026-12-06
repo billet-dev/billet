@@ -41,6 +41,7 @@ Each invariant below is one line here and stated in full, with the incident or m
 - **An intact orphan volume is reclaimed by an operator, on proof, through the trash (#301).**
 - **A kernel mapping no job accounts for is unmapped on proof, never forced, and counted (#494).**
 - **A golden's system disk is the builder's clone, renamed in place and labelled, its files shared beside it, and only a reclaim its own deployment asks for removes it (#508).**
+- **A suspended workspace's root disk is its clone, snapshotted, stamped and renamed `suspended-<generation>`; a resume proves its stamp and an empty diff, a failed one renames it back, and the reap keeps its generation through a trashed golden (#514).**
 - **A node's origin clone is one read-only map of one generation, proved that generation's before it is booted from, and the kernel refuses its release while a volume reads it (ADR-033).**
 - **A breaker per node and store stops jobs asking a store that has stopped answering, and decides nothing else (#531).**
 - **A workspace's checkout is `workspace-<id>` in the cache pool, mapped on one host at a time and never swept (#976).**

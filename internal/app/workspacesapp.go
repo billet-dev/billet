@@ -264,7 +264,7 @@ func (a *WorkspaceAccess) BranchState(ctx context.Context, repository string, re
 
 // OpenPullRequest opens a scheduled run's pull request (#1321) through the workspaces App
 // serving its repository, its owner proved again by req's ids, with a token of its own that
-// may only write pull requests.
+// may only write pull requests and read its contents.
 func (a *WorkspaceAccess) OpenPullRequest(ctx context.Context, req github.WorkspaceRequest,
 	ask github.PullRequestAsk,
 ) (github.OpenedPullRequest, error) {

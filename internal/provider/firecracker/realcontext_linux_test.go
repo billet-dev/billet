@@ -8,9 +8,11 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -228,41 +230,72 @@ func (s *realSession) destroy(t *testing.T, p *Provider) {
 // by its name, and a detach that failed keeps them for later, which a test that ends would
 // leave to whatever takes the name next, so its detach is asked again while they stand.
 func settleRealSession(ctx context.Context, p *Provider, instance string) error {
-	teardown, err := p.Destroy(ctx, instance)
-	if err != nil || teardown != provider.TeardownStopped {
-		return fmt.Errorf("destroy %s = %v, %w, want it stopped", instance, teardown, err)
-	}
+	return settleRealSessions(ctx, p, []string{instance})
+}
 
-	if _, found, err := p.Find(ctx, instance); err != nil || found {
-		return fmt.Errorf("the destroyed session %s is found %t (%w)", instance, found, err)
-	}
+// settleRealSessions is settleRealSession for sessions started together: each destroyed and
+// found gone first, and only then the host held to none of their links and rules, since a
+// workspace link left on the host while another of the batch still runs is that one's.
+//
+// running names the links of sessions that are meant to run on past these, which the check that
+// no link is left does not count.
+func settleRealSessions(ctx context.Context, p *Provider, instances []string, running ...string) error {
+	var (
+		errs      []error
+		destroyed []string
+	)
 
-	// NO WORKSPACE LINK STAYS: the host was empty of them before the test, so one now is
-	// the session's, which its destroy kept for an owner it could not prove.
-	link, left, err := leftWorkspaceLink()
+	for _, instance := range instances {
+		teardown, err := p.Destroy(ctx, instance)
+		if err != nil || teardown != provider.TeardownStopped {
+			errs = append(errs, fmt.Errorf("destroy %s = %v, %w, want it stopped", instance, teardown, err))
 
-	switch {
-	case err != nil:
-		return err
-	case left:
-		return fmt.Errorf("the destroyed session %s left a workspace link %q on the host", instance, link)
-	}
-
-	for detaches := 0; ; detaches++ {
-		named, err := rulesName(ctx, instance)
-
-		switch {
-		case err != nil:
-			return err
-		case !named:
-			return nil
-		case detaches == 3 || p.egress == nil:
-			return fmt.Errorf("the host's rules still name %s once it was destroyed, after %d detaches", instance,
-				detaches)
+			continue
 		}
 
-		p.egress.Detach(ctx, instance)
+		destroyed = append(destroyed, instance)
+
+		if _, found, err := p.Find(ctx, instance); err != nil || found {
+			errs = append(errs, fmt.Errorf("the destroyed session %s is found %t (%w)", instance, found, err))
+		}
 	}
+
+	// NO WORKSPACE LINK STAYS once every one is destroyed: the host was empty of them before the
+	// test, so one now is a session's, which its destroy kept for an owner it could not prove.
+	if len(destroyed) == len(instances) {
+		if link, left, err := leftWorkspaceLink(running...); err != nil {
+			errs = append(errs, err)
+		} else if left {
+			errs = append(errs, fmt.Errorf("the destroyed sessions %v left a workspace link %q on the host", instances,
+				link))
+		}
+	}
+
+	// EVERY DESTROYED ONE'S RULES GO, whatever else failed, or they stay for what takes its name next.
+	for _, instance := range destroyed {
+	detach:
+		for detaches := 0; ; detaches++ {
+			named, err := rulesName(ctx, instance)
+
+			switch {
+			case err != nil:
+				errs = append(errs, err)
+
+				break detach
+			case !named:
+				break detach
+			case detaches == 3 || p.egress == nil:
+				errs = append(errs, fmt.Errorf("the host's rules still name %s once it was destroyed, after %d "+
+					"detaches", instance, detaches))
+
+				break detach
+			}
+
+			p.egress.Detach(ctx, instance)
+		}
+	}
+
+	return errors.Join(errs...)
 }
 
 // realPage is a page of https://example.com/ in a session's browser, over its CDP.
@@ -348,14 +381,15 @@ func rulesName(ctx context.Context, instance string) (bool, error) {
 }
 
 // leftWorkspaceLink is a workspace veth, or one pending, in this network namespace.
-func leftWorkspaceLink() (string, bool, error) {
+func leftWorkspaceLink(running ...string) (string, bool, error) {
 	links, err := net.Interfaces()
 	if err != nil {
 		return "", false, fmt.Errorf("list this namespace's links: %w", err)
 	}
 
 	for _, l := range links {
-		if strings.HasPrefix(l.Name, workspacenet.LinkPrefix) || strings.HasPrefix(l.Name, workspacenet.PendingPrefix) {
+		if (strings.HasPrefix(l.Name, workspacenet.LinkPrefix) || strings.HasPrefix(l.Name, workspacenet.PendingPrefix)) &&
+			!slices.Contains(running, l.Name) {
 			return l.Name, true, nil
 		}
 	}

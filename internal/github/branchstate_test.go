@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 // fakeHead is the commit the fake's branch points at.
@@ -23,15 +24,52 @@ func branchFakeAnswering(t *testing.T, branchStatus int, raw string, pulls []map
 ) (WorkspaceTokens, *[]string) {
 	t.Helper()
 
+	w, asked, _ := branchFakeFull(t, branchStatus, raw, pulls)
+
+	return w, asked
+}
+
+// branchFakeFull is branchFakeAnswering with its workspaces fake, whose mint answers a token
+// that may read the repository's contents and pull requests, and whose branch and pull
+// requests answer only that token.
+func branchFakeFull(t *testing.T, branchStatus int, raw string, pulls []map[string]any,
+) (WorkspaceTokens, *[]string, *workspacesFake) {
+	t.Helper()
+
 	f := newWorkspacesFake(t)
 	f.repo["default_branch"] = "main"
+	f.minted = func(repoID int64) map[string]any {
+		return map[string]any{
+			"token": mintedTok, "expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
+			"permissions":          map[string]any{"contents": "read", "pull_requests": "read", "metadata": "read"},
+			"repository_selection": "selected",
+			"repositories":         []any{map[string]any{"id": repoID, "full_name": "acme/widgets"}},
+		}
+	}
 
 	var asked []string
+
+	// ONLY THE TOKEN MINTED FOR THE READ: the installation's own may not read a branch.
+	minted := func(r *http.Request) bool {
+		if got := r.Header.Get("Authorization"); got != "Bearer "+mintedTok {
+			t.Errorf("%s was read with %q, want the token minted for the read", r.URL.Path, got)
+
+			return false
+		}
+
+		return true
+	}
 
 	mux := http.NewServeMux()
 	mux.Handle("/", f.handler())
 	mux.HandleFunc("GET /repositories/{id}/branches/{branch...}", func(w http.ResponseWriter, r *http.Request) {
 		asked = append(asked, "branch "+r.PathValue("branch"))
+
+		if !minted(r) {
+			w.WriteHeader(http.StatusForbidden)
+
+			return
+		}
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(branchStatus)
@@ -48,6 +86,12 @@ func branchFakeAnswering(t *testing.T, branchStatus int, raw string, pulls []map
 	mux.HandleFunc("GET /repositories/{id}/pulls", func(w http.ResponseWriter, r *http.Request) {
 		asked = append(asked, "pulls "+r.URL.Query().Get("head")+" "+r.URL.Query().Get("state"))
 
+		if !minted(r) {
+			w.WriteHeader(http.StatusForbidden)
+
+			return
+		}
+
 		w.Header().Set("Content-Type", "application/json")
 
 		if err := json.NewEncoder(w).Encode(pulls); err != nil {
@@ -58,7 +102,7 @@ func branchFakeAnswering(t *testing.T, branchStatus int, raw string, pulls []map
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 
-	return NewWorkspaceTokensAt(srv.URL, OrganizationTarget("acme"), 7, 42, testAppKey()), &asked
+	return NewWorkspaceTokensAt(srv.URL, OrganizationTarget("acme"), 7, 42, testAppKey()), &asked, f
 }
 
 func pull(number int, repoID int64, url string) map[string]any {
@@ -82,7 +126,7 @@ func TestABranchsStateIsGitHubsWord(t *testing.T) {
 	other := pull(11, fakeRepoID, own+"11")
 	other["head"] = map[string]any{"ref": "billet/other", "repo": map[string]any{"id": fakeRepoID}}
 
-	w, asked := branchFake(t, http.StatusOK, []map[string]any{
+	w, asked, f := branchFakeFull(t, http.StatusOK, "", []map[string]any{
 		deleted,
 		other,
 		pull(0, fakeRepoID, own+"0"),
@@ -95,6 +139,18 @@ func TestABranchsStateIsGitHubsWord(t *testing.T) {
 	got, err := w.BranchState(t.Context(), "acme/widgets", fakeRepoID, "billet/fix")
 	if err != nil {
 		t.Fatalf("BranchState: %v", err)
+	}
+
+	// READ WITH A TOKEN OF ITS OWN, for that one repository, that may only read its contents and
+	// its pull requests, revoked after (measured 2026-12-06: the installation's is refused).
+	f.mu.Lock()
+	mintAsked, revoked := f.asked, slicesClone(f.revokedBearers)
+	f.mu.Unlock()
+
+	if perms, err := json.Marshal(mintAsked["permissions"]); err != nil ||
+		string(perms) != `{"contents":"read","pull_requests":"read"}` || len(revoked) != 1 || revoked[0] != mintedTok {
+		t.Errorf("the read minted %s (%v) and revoked %q, want contents and pull requests read, revoked once", perms,
+			err, revoked)
 	}
 
 	if !got.Pushed || got.Head != fakeHead || got.PRNumber != 7 || got.PRURL != own+"7" || !got.PROpen ||
@@ -180,5 +236,37 @@ func TestABranchsAnswerNamesItsCommit(t *testing.T) {
 	if got, err := w.BranchState(t.Context(), "acme/widgets", fakeRepoID, "billet/fix"); err != nil ||
 		got.Head != long {
 		t.Errorf("a branch at a SHA-256 commit reads %+v (%v)", got, err)
+	}
+}
+
+// A READ THAT FAILED STILL REVOKES ITS TOKEN, and an answer that carries the token is not read:
+// GitHub's 502 for the branch, and a branch answer echoing the minted token, are each an error,
+// the token ended either way.
+func TestABranchReadThatFailedStillRevokesItsToken(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		status int
+		raw    string
+	}{
+		"GitHub's 502": {status: http.StatusBadGateway, raw: `{"message":"Server Error"}`},
+		// THE TOKEN BESIDE AN ANSWER THAT OTHERWISE READS: only the check for it refuses it.
+		"an answer with the token": {status: http.StatusOK, raw: `{"name":"billet/fix","commit":{"sha":"` + fakeHead +
+			`"},"_links":{"self":"` + mintedTok + `"}}`},
+	} {
+		w, _, f := branchFakeFull(t, tc.status, tc.raw, nil)
+
+		if got, err := w.BranchState(t.Context(), "acme/widgets", fakeRepoID, "billet/fix"); err == nil ||
+			strings.Contains(err.Error(), mintedTok) || got != (BranchState{}) {
+			t.Errorf("%s: BranchState = %+v, %v; want an error that quotes nothing", name, got, err)
+		}
+
+		f.mu.Lock()
+		revoked := slicesClone(f.revokedBearers)
+		f.mu.Unlock()
+
+		if len(revoked) != 1 || revoked[0] != mintedTok {
+			t.Errorf("%s: the read's token was revoked %q, want once", name, revoked)
+		}
 	}
 }

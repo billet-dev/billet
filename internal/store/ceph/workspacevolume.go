@@ -472,7 +472,8 @@ func (c *Client) DiscardWorkspaceVolume(ctx context.Context, name, deployment st
 		return err
 	}
 
-	// ITS VIEWS FIRST, since the trash keeps no image that still has a snapshot (#1150).
+	// ITS VIEWS AND SUSPENSIONS FIRST, since the trash keeps no image that still has a snapshot
+	// (#1150, #514).
 	if err := c.removeViews(ctx, handle); err != nil {
 		return err
 	}

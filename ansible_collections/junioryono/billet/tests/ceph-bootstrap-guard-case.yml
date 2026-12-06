@@ -1,0 +1,74 @@
+---
+# One case of ceph-bootstrap-guard-check.yml: plant what the fake readers answer, run the
+# guard, and hold its outcome, the task that refused, and the names its refusal gives, to
+# the case.
+# EACH CASE FROM NOTHING: a fact an earlier case set would otherwise answer for this one.
+- name: Forget what earlier cases decided, for {{ billet_case.name }}
+  ansible.builtin.set_fact:
+    billet_ceph_guard_blocks: {}
+    billet_ceph_guard_volumes: {}
+    billet_ceph_guard_labelled: []
+    billet_ceph_guard_tagged: []
+    billet_ceph_guard_fsids: []
+    billet_gate_failed: false
+    billet_gate_failed_task: ""
+    billet_gate_failed_msg: ""
+
+- name: Plant the readers' answers for {{ billet_case.name }}
+  ansible.builtin.copy:
+    dest: "{{ billet_gate_tree.path }}/{{ item.file }}"
+    content: "{{ item.value }}"
+    mode: "0644"
+  loop:
+    - {file: lsblk.out, value: "{{ billet_case.blocks }}"}
+    - {file: lsblk.rc, value: "{{ billet_case.blocks_rc | default(0) }}"}
+    - {file: lvs.out, value: "{{ billet_case.volumes }}"}
+    - {file: lvs.rc, value: "{{ billet_case.volumes_rc | default(0) }}"}
+    - {file: lsblk.argv, value: ""}
+    - {file: lvs.argv, value: ""}
+
+- name: Run the guard for {{ billet_case.name }}
+  block:
+    - name: Converge the guard for {{ billet_case.name }}
+      ansible.builtin.include_role:
+        name: junioryono.billet.host
+        tasks_from: ceph-bootstrap-guard
+      vars:
+        billet_ceph_guard_lsblk: "{{ billet_gate_tree.path }}/{{ 'absent-lsblk' if billet_case.lsblk_missing | default(false) else 'lsblk' }}"
+        billet_ceph_guard_lvs: "{{ billet_gate_tree.path }}/{{ 'absent-lvs' if billet_case.lvs_missing | default(false) else 'lvs' }}"
+  rescue:
+    - name: Record how {{ billet_case.name }} failed
+      ansible.builtin.set_fact:
+        billet_gate_failed: true
+        billet_gate_failed_task: "{{ ansible_failed_task.name }}"
+        billet_gate_failed_msg: "{{ ansible_failed_result.msg | default('') }}"
+
+- name: Read what lsblk was asked for {{ billet_case.name }}
+  ansible.builtin.slurp:
+    src: "{{ billet_gate_tree.path }}/lsblk.argv"
+  register: billet_gate_lsblk_argv
+
+- name: Read what lvs was asked for {{ billet_case.name }}
+  ansible.builtin.slurp:
+    src: "{{ billet_gate_tree.path }}/lvs.argv"
+  register: billet_gate_lvs_argv
+
+- name: Hold {{ billet_case.name }} to its outcome
+  ansible.builtin.assert:
+    that:
+      - billet_gate_failed == billet_case.fails
+      - not billet_case.fails or billet_gate_failed_task == billet_case.refused_by
+      - billet_case.names | default([]) | reject('in', billet_gate_failed_msg) | list | length == 0
+      # Both readers are asked every time, as the role asks them, and lvs with the devices
+      # file set aside, so a reinstalled host's new devices file cannot hide the volumes.
+      - >-
+        billet_case.lsblk_missing | default(false) or
+        (billet_gate_lsblk_argv.content | b64decode | trim) == '--noheadings --raw --output NAME,FSTYPE'
+      - >-
+        billet_case.lvs_missing | default(false) or
+        (billet_gate_lvs_argv.content | b64decode | trim) ==
+        '--readonly --foreign --noheadings --separator | --config devices { use_devicesfile = 0 } --options vg_name,lv_name,lv_tags'
+    fail_msg: >-
+      {{ billet_case.name }}: failed {{ billet_gate_failed }} at {{ billet_gate_failed_task }}:
+      {{ billet_gate_failed_msg }}; lsblk was asked {{ billet_gate_lsblk_argv.content | b64decode }},
+      lvs {{ billet_gate_lvs_argv.content | b64decode }}
