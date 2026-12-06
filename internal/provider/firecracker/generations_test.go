@@ -87,7 +87,11 @@ func TestAGenerationsRecordIsWrittenOnceAndReadStrictly(t *testing.T) {
 		"another deployment's":         func(r *generationRecord) { r.Deployment = "dep-b" },
 		"no proof":                     func(r *generationRecord) { r.Unique = nil },
 		"a fingerprint not its host's": func(r *generationRecord) { r.Host.VMM = "sha256:another-vmm" },
-		"no guest kernel":              func(r *generationRecord) { r.Host.GuestKernel = "" },
+		// ITS FINGERPRINT GIVEN AGAIN, so only the record's completeness refuses it.
+		"no guest kernel": func(r *generationRecord) {
+			r.Host.GuestKernel = ""
+			r.Host.Fingerprint = r.Host.fingerprint()
+		},
 		"a network billet cannot make": func(r *generationRecord) { r.Network.MAC = "not-a-mac" },
 		"no state digest":              func(r *generationRecord) { r.Host.StateDigest = "" },
 		"no memory digest":             func(r *generationRecord) { r.Host.MemoryDigest = "" },
@@ -213,6 +217,15 @@ func TestAGenerationsRecordIsWrittenOnceAndReadStrictly(t *testing.T) {
 
 	if _, _, found, err := h.p.readGenerationRecord(theWorkspaceID, theSuspension); err == nil || found {
 		t.Errorf("a whole record with a field billet does not write was read: %t, %v", found, err)
+	}
+
+	// NOR ONE WITH ANYTHING AFTER IT.
+	if err := os.WriteFile(filepath.Join(dir, generationRecordFile), append(whole, '}'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, _, found, err := h.p.readGenerationRecord(theWorkspaceID, theSuspension); err == nil || found {
+		t.Errorf("a whole record with a stray bracket after it was read: %t, %v", found, err)
 	}
 
 	if err := os.Remove(filepath.Join(dir, generationRecordFile)); err != nil {
