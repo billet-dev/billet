@@ -110,6 +110,18 @@ func otherPlatforms() []string {
 	return out
 }
 
+// otherOS is the one of otherPlatforms whose GOOS is not this host's: a file named for
+// its GOOS is compiled there and never here.
+func otherOS() string {
+	for _, p := range otherPlatforms() {
+		if goos, _, _ := strings.Cut(p, "/"); goos != runtime.GOOS {
+			return p
+		}
+	}
+
+	panic("no other platform has a GOOS of its own")
+}
+
 // lintCalls is what the fixture's golangci-lint records for one run over pkgs: this
 // platform's pass, its platform unset, then each other platform's.
 func lintCalls(pkgs ...string) string {
@@ -203,7 +215,8 @@ func runVerify(t *testing.T, dir, bin string, extraEnv ...string) (int, string) 
 	var env []string
 
 	for _, kv := range hookEnv() {
-		if !strings.HasPrefix(kv, "PATH=") && !strings.HasPrefix(kv, "VERIFY_") && !strings.HasPrefix(kv, "GOFLAGS=") {
+		if !strings.HasPrefix(kv, "PATH=") && !strings.HasPrefix(kv, "VERIFY_") && !strings.HasPrefix(kv, "GOFLAGS=") &&
+			!strings.HasPrefix(kv, "GOOS=") && !strings.HasPrefix(kv, "GOARCH=") {
 			env = append(env, kv)
 		}
 	}
@@ -655,15 +668,16 @@ func TestVerifyChecksTheChangedPackagesAndNothingElse(t *testing.T) {
 	t.Run("a package with files only for the other platform is checked there", func(t *testing.T) {
 		t.Parallel()
 
-		other := otherPlatforms()[0]
-		goos, _, _ := strings.Cut(other, "/")
+		other := otherOS()
+		goos, goarch, _ := strings.Cut(other, "/")
 
 		dir, bin := verifyFixture(t)
+		hookWrite(t, dir, "l/l_"+goos+"_test.go", "package l\n\nimport \"testing\"\n\nfunc TestL(t *testing.T) {}\n")
 		hookWrite(t, dir, "l/l_"+goos+".go", "package l\n\nfunc L() int { return 1 }\n")
 
 		code, out := runVerify(t, dir, bin)
 		wantVerify(t, out, code, 0, "./l has no Go file for "+runtime.GOOS+"/"+runtime.GOARCH,
-			"$ env GOOS="+goos)
+			"$ env GOOS="+goos+" GOARCH="+goarch+" go vet ./l\n")
 
 		if strings.Contains(out, "$ go test -p 2 ./l") || strings.Contains(out, "$ go vet ./l") {
 			t.Errorf("./l was vetted or tested for this host, where it has no file:\n%s", out)
@@ -695,7 +709,7 @@ func TestVerifyChecksTheChangedPackagesAndNothingElse(t *testing.T) {
 	t.Run("a vet finding only the other platform compiles fails the run", func(t *testing.T) {
 		t.Parallel()
 
-		other := otherPlatforms()[0]
+		other := otherOS()
 		goos, _, _ := strings.Cut(other, "/")
 
 		dir, bin := verifyFixture(t)
@@ -703,17 +717,57 @@ func TestVerifyChecksTheChangedPackagesAndNothingElse(t *testing.T) {
 		hookWrite(t, dir, "v/v_"+goos+".go", "package v\n\nimport \"fmt\"\n\nfunc W() { fmt.Printf(\"%d\\n\", \"s\") }\n")
 
 		code, out := runVerify(t, dir, bin)
-		wantVerify(t, out, code, 1, "FAILED: go vet "+other)
+		wantVerify(t, out, code, 1, "FAILED: the root module: go vet "+other)
 
-		if strings.Contains(out, "FAILED: the root module: go vet") {
+		// THIS PLATFORM'S VET PASSED: the FAILED line names no other vet.
+		failed := out[strings.LastIndex(out, "FAILED: "):]
+		if strings.Contains(strings.ReplaceAll(failed, "the root module: go vet "+other, ""), "go vet") {
 			t.Errorf("this platform's vet failed, where the file is not compiled:\n%s", out)
 		}
+	})
+
+	// A PACKAGE THE HOST'S FILTER DROPPED is still checked for the platform it builds on:
+	// a non-Go change runs the embed listing, which says the package does not build here.
+	t.Run("a package that does not build here, selected by its embed, is checked where it builds", func(t *testing.T) {
+		t.Parallel()
+
+		other := otherOS()
+		goos, goarch, _ := strings.Cut(other, "/")
+
+		dir, bin := verifyFixture(t)
+		hookWrite(t, dir, "l/x.txt", "one\n")
+		hookWrite(t, dir, "l/l_"+goos+".go", "package l\n\nimport _ \"embed\"\n\n//go:embed x.txt\nvar X string\n")
+		hookGit(t, dir, "add", ".")
+		hookGit(t, dir, "commit", "-q", "-m", "a package for the other platform alone")
+		hookGit(t, dir, "update-ref", "refs/remotes/origin/main", "HEAD")
+		hookWrite(t, dir, "l/x.txt", "two\n")
+
+		code, out := runVerify(t, dir, bin)
+		wantVerify(t, out, code, 0, "l does not build on this host", "the root module: ./l (l/x.txt changed",
+			"$ env GOOS="+goos+" GOARCH="+goarch+" go vet ./l\n")
+	})
+
+	// A PACKAGE go list DOES NOT NAME BACK is checked anyway, and the run fails: a reader
+	// declared as a directory with a trailing slash, which the listing names without it.
+	t.Run("a package the listing does not name is checked and fails the run", func(t *testing.T) {
+		t.Parallel()
+
+		dir, bin := verifyFixture(t)
+		hookWrite(t, dir, "scripts/verify-readers.tsv", "# What reads a file by a path.\ndocs/index.rst\te/\n")
+		hookGit(t, dir, "add", ".")
+		hookGit(t, dir, "commit", "-q", "-m", "a reader written with a slash")
+		hookGit(t, dir, "update-ref", "refs/remotes/origin/main", "HEAD")
+		hookWrite(t, dir, "docs/index.rst", "Fixture\n=======\n\nMore.\n")
+
+		code, out := runVerify(t, dir, bin)
+		wantVerify(t, out, code, 1, "go list named no package ./e/", "FAILED: the root module: which packages build for",
+			"$ go vet ./e/")
 	})
 
 	t.Run("a lint finding only for the other platform fails the run", func(t *testing.T) {
 		t.Parallel()
 
-		other := otherPlatforms()[0]
+		other := otherOS()
 		goos, _, _ := strings.Cut(other, "/")
 
 		dir, bin := verifyFixture(t)
