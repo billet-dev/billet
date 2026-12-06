@@ -304,6 +304,9 @@ type Server struct {
 	settleEvery time.Duration
 	sf          singleflight.Group
 
+	// app is the app the binary carries (#519), which the edge serves at its origin.
+	app webApp
+
 	previews previews
 	attaches attaches
 	cdps     cdps
@@ -372,6 +375,11 @@ func New(base context.Context, o Options) (*Server, error) {
 		return nil, errors.New("edge: live views need a bandwidth")
 	}
 
+	app, err := appRoutesOf()
+	if err != nil {
+		return nil, err
+	}
+
 	key := make([]byte, 32)
 	if _, err := rand.Read(key); err != nil {
 		return nil, fmt.Errorf("edge: draw the sign-in key: %w", err)
@@ -389,7 +397,7 @@ func New(base context.Context, o Options) (*Server, error) {
 		}
 	}
 
-	return &Server{opts: o, cookies: webauth.Cookies{Secure: o.Secure}, base: base, sealKey: key,
+	return &Server{opts: o, cookies: webauth.Cookies{Secure: o.Secure}, base: base, sealKey: key, app: app,
 		heldBatch: heldBatch, settleEvery: 2 * time.Second, touched: map[string]time.Time{}, touching: make(chan struct{}, touchesAtOnce),
 		live: map[string]*live{}, previews: previews{codes: map[string]*previewCode{},
 			sessions: map[string]*previewSession{}, slots: make(chan struct{}, previewStreamsAll),
@@ -422,9 +430,13 @@ func (s *Server) mcpOn() bool      { return s.tokensOn() && s.opts.Tokens.MCP !=
 func (s *Server) previewsOn() bool { return s.opts.Previews != nil }
 
 var edgeRoutes = []route{
-	// A BROWSER AT THE EDGE'S ORIGIN, and nothing below it: sent to sign in, or shown who it
-	// is (#1580). Any other path that is no route stays a 404.
-	{"GET /{$}", always, func(s *Server) http.Handler { return postsItself(s.home) }},
+	// A BROWSER AT THE EDGE'S ORIGIN, and nothing below it: sent to sign in, or given the app
+	// (#1580, #519). Any other path that is no route stays a 404; the app's other client routes
+	// are its router's, mounted beside these (Handler).
+	{"GET /{$}", always, func(s *Server) http.Handler { return postsItself(s.appPage) }},
+	// THE APP'S FILES, where Expo's export writes them: its bundles and its images.
+	{"GET " + appBundles + "{path...}", always, func(s *Server) http.Handler { return http.HandlerFunc(s.appFile) }},
+	{"GET " + appAssets + "{path...}", always, func(s *Server) http.Handler { return http.HandlerFunc(s.appFile) }},
 	{"GET /healthz", always, func(*Server) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -523,6 +535,12 @@ func (s *Server) Handler() http.Handler {
 		if rt.on(s) {
 			mux.Handle(rt.pattern, rt.handler(s))
 		}
+	}
+
+	// THE APP'S CLIENT ROUTES, its router's (#519), each held apart from the edge's own when
+	// the edge was built (loadApp).
+	for _, p := range s.appPageRoutes() {
+		mux.Handle("GET "+p, postsItself(s.appPage))
 	}
 
 	guarded := s.guarded(mux)
