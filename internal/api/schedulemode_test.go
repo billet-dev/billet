@@ -20,7 +20,7 @@ func TestAScheduleIsNeverSavedInTheDefaultModeAgain(t *testing.T) {
 	g := person(t, "")
 
 	plain := `{"name":"nightly-2","repository":"acme/api","prompt":"Fix it.",` +
-		`"rule":{"interval":1,"unit":"day","days":"weekdays","at":"09:00"}}`
+		`"rule":{"interval":2,"unit":"week","days":["monday","friday"],"at":"09:30"}}`
 
 	if code, body := send(t, a, g, http.MethodPost, "/api/v1/schedules", "/api/v1/schedules", plain); code !=
 		http.StatusCreated || len(f.created) != 1 || f.created[0].PermissionMode != schedule.PermissionAuto {
@@ -28,7 +28,7 @@ func TestAScheduleIsNeverSavedInTheDefaultModeAgain(t *testing.T) {
 	}
 
 	withDefault := `{"name":"nightly-3","repository":"acme/api","prompt":"Fix it.","permission_mode":"default",` +
-		`"rule":{"interval":1,"unit":"day","days":"weekdays","at":"09:00"}}`
+		`"rule":{"interval":2,"unit":"week","days":["monday","friday"],"at":"09:30"}}`
 
 	if code, body := send(t, a, g, http.MethodPost, "/api/v1/schedules", "/api/v1/schedules", withDefault); code !=
 		http.StatusBadRequest || len(f.created) != 1 {

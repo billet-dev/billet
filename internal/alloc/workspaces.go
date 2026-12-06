@@ -949,6 +949,32 @@ func (a *Allocator) MarkComputeGone(ctx context.Context, id string, epoch int64,
 	})
 }
 
+// MarkComputeStoppedSaying is MarkComputeGone on its node's proof its VMM stopped, recording
+// detail as why its start failed: billet's own closed words, never a node's (#1321), which a
+// scheduled run reads to say why it ended.
+func (a *Allocator) MarkComputeStoppedSaying(ctx context.Context, id string, epoch int64, detail string) error {
+	return a.db.Tx(ctx, func(tx *sql.Tx) error {
+		q := state.WriteQueries(tx)
+
+		c, err := readComputeTx(ctx, q, id)
+		if err != nil {
+			return err
+		}
+
+		if c.Phase == workspace.PhaseGone {
+			return nil
+		}
+
+		if c.Epoch != epoch {
+			return fmt.Errorf("%w: compute %s is at epoch %d, not %d", ErrFenced, id, c.Epoch, epoch)
+		}
+
+		c.Detail = boundDetail(detail)
+
+		return a.markComputeGoneTx(ctx, q, c, workspace.ProofTeardownStopped, "")
+	})
+}
+
 // markComputeGoneTx records c gone on proof, read at its epoch in this transaction, and
 // carries what its end decides.
 func (a *Allocator) markComputeGoneTx(ctx context.Context, q state.WriteOps, c workspace.Compute,

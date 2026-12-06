@@ -33,6 +33,18 @@ func TestARunWithRoomOnlyOnOlderHostsEndsNodeTooOld(t *testing.T) {
 		t.Fatalf("register the host a wire behind: %v", err)
 	}
 
+	// THERE IS ROOM ON THE OLDER HOST, for a workspace that needs no newer wire.
+	goldens, err := h.a.PublishedGoldens(t.Context())
+	if err != nil || len(goldens) != 1 {
+		t.Fatalf("the harness's published goldens are %+v (%v), want one", goldens, err)
+	}
+
+	if _, _, err := h.a.CreateWorkspace(t.Context(), alloc.CreateRequest{Owner: "octocat", Organisation: "acme",
+		OwnerID: ownerID, OrganisationID: orgID, RepositoryID: repoID, Repository: repository, Name: "plain",
+		GoldenID: goldens[0].ID, CreatedBy: "test"}); err != nil {
+		t.Fatalf("a plain workspace on the older host was refused: %v", err)
+	}
+
 	slot := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
 	h.clock.set(slot)
 	h.pass(t)
