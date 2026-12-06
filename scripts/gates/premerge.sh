@@ -128,6 +128,17 @@ fi
 # otherwise find itself already in a slot, and take none.
 unset PREMERGE_LOCKED PREMERGE_MARK
 
+# A GOLANGCI-LINT CACHE OF THIS RUN'S OWN, empty, as CI's lint job runs with none: the
+# host's shared one answered this gate's first run with findings in another session's
+# checkout (/srv/billet/<other>/billet/internal/webauth, 2026-12-06), since its entries
+# are keyed by content and carry the path they were made under. Every lint pass in the
+# run, verify-changed.sh's included, uses it.
+if ! lint_cache=$(mktemp -d "${TMPDIR:-/tmp}/premerge-golangci.XXXXXX"); then
+	cannot_tell "could not make a golangci-lint cache for this run"
+fi
+trap 'rm -rf "$lint_cache"' EXIT
+export GOLANGCI_LINT_CACHE=$lint_cache
+
 # THE CHECKOUT, read before anything runs.
 marker=.git/billet-premerge
 owned=0
