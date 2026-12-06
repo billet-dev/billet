@@ -724,6 +724,21 @@ func withConfigure(fn func(*config.Config)) stackOpt {
 	return func(c *stackConfig) { c.configure = fn }
 }
 
+// withAlsoConfigure runs fn after whatever configure an earlier option set, rather than in its
+// place: a test's change on top of a harness's own configuration.
+func withAlsoConfigure(fn func(*config.Config)) stackOpt {
+	return func(c *stackConfig) {
+		before := c.configure
+		c.configure = func(cfg *config.Config) {
+			if before != nil {
+				before(cfg)
+			}
+
+			fn(cfg)
+		}
+	}
+}
+
 // withEdgeGitHub points the edge's sign-in App at a stand-in for GitHub.
 func withEdgeGitHub(url string) stackOpt {
 	return func(c *stackConfig) { c.edgeGitHub = url }
