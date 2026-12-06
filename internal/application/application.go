@@ -224,7 +224,7 @@ const (
 
 // AuditEvents are the audit's own kinds, which an application's show leaves out: what was
 // done with what billet runs for it, not what was done to it.
-// THE LEDGER NAMES THEM TOO, in ListApplicationEvents and migration 124's partial index,
+// THE LEDGER NAMES THEM TOO, in ListApplicationEvents and migration 125's partial index,
 // which a test holds to this list.
 var AuditEvents = []string{EventKeyUsed, EventSessionStarted, EventSessionEnded, EventSessionReleaseAsked,
 	EventContextCreated, EventContextRead, EventContextWritten, EventContextDeleted, EventLiveViewMinted,

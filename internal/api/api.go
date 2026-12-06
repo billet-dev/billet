@@ -227,7 +227,8 @@ func baseRoutes() []Route {
 
 // Routes is every route of the API.
 func Routes() []Route {
-	return slices.Concat(baseRoutes(), browserRoutes(), contextRoutes(), eventRoutes(), auditRoutes())
+	return slices.Concat(baseRoutes(), browserRoutes(), contextRoutes(), keepAliveRoutes(), eventRoutes(),
+		auditRoutes())
 }
 
 // API serves the routes.
@@ -244,8 +245,10 @@ type API struct {
 	// edgeOrigin is the edge's public origin, where a live view's viewer page is served
 	// (#1026).
 	edgeOrigin string
-	// contexts is an application's browser contexts, nil where none are kept.
-	contexts Contexts
+	// contexts is an application's browser contexts, nil where none are kept, and
+	// keepAlives their keep-alives (#1032), nil where none are configured.
+	contexts   Contexts
+	keepAlives KeepAlives
 	// events is an application's events (#1028), and audit its audit (#1029), each nil
 	// where the edge takes no application's key.
 	events Events
@@ -271,6 +274,11 @@ func WithBrowsers(b Browsers, origin string) Option {
 // WithSchedules serves a person's own schedules from s (#1321).
 func WithSchedules(s Schedules) Option {
 	return func(a *API) { a.schedules = NewScheduleOps(s, a.now) }
+}
+
+// WithKeepAlives serves a context's keep-alive from k (#1032).
+func WithKeepAlives(k KeepAlives) Option {
+	return func(a *API) { a.keepAlives = k }
 }
 
 // WithContexts serves an application's browser contexts from c.
@@ -399,6 +407,9 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	mux.HandleFunc("POST /api/v1/browser/sessions/{id}/live-view", on(a.liveViewRoute(a.mintLiveView)))
 	mux.HandleFunc("DELETE /api/v1/browser/live-views/{id}", on(a.liveViewRoute(a.revokeLiveView)))
 	mux.HandleFunc("POST /api/v1/browser/contexts", on(a.contextRoute(a.createBrowserContext)))
+	mux.HandleFunc("PUT /api/v1/browser/contexts/{id}/keep-alive", on(a.keepAliveRoute(a.setKeepAlive)))
+	mux.HandleFunc("GET /api/v1/browser/contexts/{id}/keep-alive", on(a.keepAliveRoute(a.getKeepAlive)))
+	mux.HandleFunc("DELETE /api/v1/browser/contexts/{id}/keep-alive", on(a.keepAliveRoute(a.clearKeepAlive)))
 	mux.HandleFunc("GET /api/v1/browser/contexts", on(a.contextRoute(a.findBrowserContext)))
 	mux.HandleFunc("GET /api/v1/browser/contexts/{id}", on(a.contextRoute(a.getBrowserContext)))
 	mux.HandleFunc("DELETE /api/v1/browser/contexts/{id}", on(a.contextRoute(a.deleteBrowserContext)))
