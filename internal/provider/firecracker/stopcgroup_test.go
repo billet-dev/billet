@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -1669,5 +1670,46 @@ func TestARelaunchRemovesItsOwnCgroupBeforeTheClaimsCheck(t *testing.T) {
 
 	if _, err := h.p.Launch(t.Context(), aSpec()); err != nil {
 		t.Fatalf("a relaunch of the id whose cgroup would not go: %v", err)
+	}
+}
+
+// A KILLED VMM IS WAITED FOR UNTIL ITS CGROUP EMPTIES, WITHIN ITS BOUND (#1554): one whose
+// exit writes back its root device for a while is torn down once the cgroup is proved
+// empty, in the same teardown, rather than failed and its capacity held for the control
+// plane's next ask; one that outlasts the bound still fails it, its claims kept.
+func TestAKilledVMMIsWaitedForUntilItsCgroupEmpties(t *testing.T) {
+	t.Parallel()
+
+	for _, c := range []struct {
+		name     string
+		after    int
+		killWait time.Duration
+		ok       bool
+	}{
+		{"leaving within the bound", 10, 5 * time.Second, true},
+		{"outlasting the bound", 50, 100 * time.Millisecond, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+
+			h := newHarness(t)
+			h.p.killWait = c.killWait
+			h.launch(t)
+
+			h.putCgroup(theInstance, &fakeCgroup{populated: true, emptiesAfter: c.after})
+
+			_, err := h.p.Destroy(t.Context(), theInstance)
+			if c.ok != (err == nil) {
+				t.Fatalf("Destroy = %v, want success %v", err, c.ok)
+			}
+
+			h.disk.mu.Lock()
+			discarded := len(h.disk.discarded)
+			h.disk.mu.Unlock()
+
+			if c.ok != (discarded == 1) {
+				t.Fatalf("discarded %d root disks, want the one only once its cgroup was proved empty", discarded)
+			}
+		})
 	}
 }
