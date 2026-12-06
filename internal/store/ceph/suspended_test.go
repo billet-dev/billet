@@ -826,8 +826,10 @@ func TestADiffIsCleanOnlyAsAnEmptyList(t *testing.T) {
 	}
 }
 
-// stampAs makes name a root disk carrying a suspension of generation, cloned from parent.
-func (f *suspendFake) stampAs(name, generation, parent string) {
+// stampAs makes name a root disk carrying a suspension of its own, cloned from parent.
+func (f *suspendFake) stampAs(name, parent string) {
+	const generation = "cccccccccccccccccccccccccccccccc"
+
 	f.images[name] = &suspendImage{name: name, id: "s-" + name, snaps: []string{generation},
 		parent: parent, meta: map[string]string{
 			suspendedDeploymentKey: testDeployment, suspendedWorkspaceKey: testWorkspaceID,
@@ -854,7 +856,7 @@ func TestASuspensionKeepsItsGenerationThroughATrashedGolden(t *testing.T) {
 	// stamp alone.
 	const stampedGeneration = "g20261001000000"
 
-	f.stampAs("billet-00000000000000000000000000000003", "cccccccccccccccccccccccccccccccc",
+	f.stampAs("billet-00000000000000000000000000000003",
 		"billet-images/"+image+"@"+stampedGeneration)
 
 	// THE GOLDEN IS RECLAIMED: its disk goes to the trash while its clones still read it.
@@ -925,7 +927,7 @@ func TestTheOrphanReportNamesASuspensionsWorkspace(t *testing.T) {
 		unopenableRoot  = "billet-00000000000000000000000000000008"
 	)
 
-	f.stampAs(stamped, "cccccccccccccccccccccccccccccccc", "billet-cache/"+testGoldenDisk+"@g20261201000000")
+	f.stampAs(stamped, "billet-cache/"+testGoldenDisk+"@g20261201000000")
 	f.images[testResumeRoot] = &suspendImage{name: testResumeRoot, id: "r2", meta: map[string]string{}}
 	f.images[unread] = &suspendImage{name: unread, id: "r4", meta: map[string]string{}}
 	f.images[unopenableRoot] = &suspendImage{name: unopenableRoot, id: "r8", meta: map[string]string{}}
@@ -1273,7 +1275,7 @@ func TestAStampedRootsUnreadableChainRefusesTheReap(t *testing.T) {
 
 	const stampedRoot = "billet-00000000000000000000000000000009"
 
-	f.stampAs(stampedRoot, "cccccccccccccccccccccccccccccccc", "billet-cache/"+testGoldenDisk+"@g20261201000000")
+	f.stampAs(stampedRoot, "billet-cache/"+testGoldenDisk+"@g20261201000000")
 	f.failAlways = map[string]error{"info billet-cache/" + stampedRoot: errors.New(
 		"rbd: error opening image: (2) No such file or directory")}
 
@@ -1380,7 +1382,7 @@ func TestARootThatVanishedOnceIsReadAgain(t *testing.T) {
 
 	const root = "billet-0000000000000000000000000000000b"
 
-	f.stampAs(root, "cccccccccccccccccccccccccccccccc", "billet-images/"+image+"@"+generation)
+	f.stampAs(root, "billet-images/"+image+"@"+generation)
 	f.failOn["image-meta list billet-cache/"+root] = errors.New("rbd: error opening image: (2) No such file or directory")
 
 	if got, err := c.SuspendedGenerations(t.Context(), image); err != nil || !slices.Equal(got, []string{generation}) {
