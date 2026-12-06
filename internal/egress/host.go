@@ -1046,7 +1046,8 @@ func (h *Host) judgeFile(ctx context.Context, key string, running bool) {
 		// dnsmasq, and its file stays as its claim on its interface until it has ended, when
 		// its recovery takes the file (#1197).
 	case !file.Listed:
-		// AN OPEN ROUTED GUEST (a browser session) HAS NO RESOLVER BUT ITS OWN: its namespace
+		// AN OPEN ROUTED GUEST (a browser session an older node started, before #1469 made a
+		// session's egress a full workspace's) HAS NO RESOLVER BUT ITS OWN: its namespace
 		// sends DNS to its veth, where nothing else listens, so its observation is put back
 		// from its file's gateway and upstream, or it resolves nothing until it ends (#1307).
 		settled = h.restoreObserved(ctx, file)
@@ -1263,8 +1264,8 @@ func (h *Host) verify(ctx context.Context) {
 	}
 
 	for _, a := range guests {
-		// ONLY A WORKSPACE'S LIST NEEDS THE ROUTES: an open routed guest's rules, a browser
-		// session's, are its DNS alone.
+		// ONLY A LISTED ROUTED GUEST NEEDS THE ROUTES: an open routed guest's rules (a browser
+		// session an older node started) are its DNS alone.
 		netsErr := addrsErr
 		if a.listed && a.Kind == Routed && netsErr == nil {
 			netsErr = routesErr
@@ -1972,6 +1973,22 @@ func (h *Host) reinstall(ctx context.Context, a *attached, local hostNets, gone 
 	a.admitted = map[netip.Addr]struct{}{}
 }
 
+// ServesPublic says whether this process serves the guest of key under a public policy refusing
+// exactly deny, a full workspace's egress (#1320, #1469): its rules written from it and not lost
+// since. A guest it serves open or with another deny list, one it does not serve at all (an
+// earlier process's, not yet restored) and one whose rules it lost are not, so could-not-tell is
+// never public; one owed only its removal or whose detach was refused is no live entry at all.
+// One this process closed, its rules not proved in force, is: it is still served under that
+// policy, and closed is stricter.
+func (h *Host) ServesPublic(key string, deny []netip.Prefix) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	a := h.live[key]
+
+	return a != nil && !a.lost && a.policy.IsPublic() && slices.Equal(a.policy.Deny(), deny)
+}
+
 // Ready says whether a listed guest can be attached here: nil, or why not.
 func (h *Host) Ready() error {
 	h.mu.Lock()
@@ -2547,12 +2564,12 @@ func (h *Host) attach(ctx context.Context, a Attachment, p *Policy, reserved uin
 		return fmt.Errorf("egress: %s is a %s guest, and a deny list is a workspace's", a.Key, a.Kind)
 	}
 
-	// A NODE THAT LEARNS ITS OWN ADDRESS AND HAS LEARNED NONE starts no routed guest that reaches
-	// every public address (#1437), a full workspace or a browser session's open egress: the
-	// router's own address would be among them. A guest already running is restored, and
-	// refused the address once one is learned; a listed guest that is not public starts.
-	if reserved == 0 && a.Kind == Routed && (p.IsPublic() || !p.Listed()) && h.own.Configured() &&
-		!h.own.Refuses() {
+	// A NODE THAT LEARNS ITS OWN ADDRESS AND HAS LEARNED NONE starts no routed guest (#1437,
+	// #1511): a full workspace's or a browser session's egress reaches every public address,
+	// the router's among them, and a limited list may name a server that sees the node's
+	// address and then that address. A guest already running is restored, and refused the
+	// address once one is learned.
+	if reserved == 0 && a.Kind == Routed && h.own.Configured() && !h.own.Refuses() {
 		return ErrOwnAddressUnlearned
 	}
 
@@ -3305,6 +3322,43 @@ func (h *Host) Take(key string) (Record, bool) {
 	return rec, ok
 }
 
+// Refused is what a guest's resolver has refused it so far (#1513), most asked first, and
+// whether that is a lower bound, read without detaching it: a running guest's from its
+// recorder, or a detached one's from the record kept for it, which stays to be taken. A guest
+// whose rules this process found or lost has a recorder that says it did not watch from the
+// start, so its names are a lower bound. False is could-not-tell, never nothing refused: a
+// guest not attached here, one whose rules were found with nothing to record them, or one
+// between its detach and its record's keeping.
+func (h *Host) Refused(key string) ([]Refused, bool, bool) {
+	// ITS RECORDER READ UNDER mu, where every write of a live guest's is: a detach writes one
+	// only once it has taken the guest out of live. A KEPT RECORD IS CLONED UNDER IT TOO, so a
+	// Take after it hands its caller an array nothing here still reads.
+	h.mu.Lock()
+	a := h.live[key]
+
+	var rec *recorder
+	if a != nil {
+		rec = a.rec
+	}
+
+	kept, held := h.done[key]
+	if held {
+		kept.Refused = slices.Clone(kept.Refused)
+	}
+	h.mu.Unlock()
+
+	switch {
+	case rec != nil:
+		names, incomplete := rec.refusedNow()
+
+		return names, incomplete, true
+	case a == nil && held:
+		return kept.Refused, kept.Incomplete, true
+	default:
+		return nil, false, false
+	}
+}
+
 // Forget drops what a guest's rules saw, for a guest no report is owed for.
 func (h *Host) Forget(key string) {
 	h.mu.Lock()
@@ -3615,9 +3669,9 @@ func (h *Host) hasPorts(ctx context.Context, a *attached) bool {
 }
 
 // unserved settles a guest found with a record whose adoption failed: a list's is lost, closed
-// whole, and an open routed one (a browser session) has its DNS sent nowhere, as it always has,
-// staying found to be adopted at the next recovery. gone says a CI job's rules had gone before
-// this, so its job is owed its end.
+// whole, and an open routed one (a browser session an older node started) has its DNS sent
+// nowhere, as it always has, staying found to be adopted at the next recovery. gone says a CI
+// job's rules had gone before this, so its job is owed its end.
 func (h *Host) unserved(ctx context.Context, a *attached, file attachmentFile, gone bool, why error) {
 	if file.Listed {
 		h.lose(ctx, a, loss{file: &file, ending: gone, why: why})

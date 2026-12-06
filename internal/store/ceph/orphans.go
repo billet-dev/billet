@@ -53,6 +53,10 @@ const (
 	OrphanUnknown         OrphanVerdict = "could not tell"
 	// OrphanMoveUnknown is a move rbd did not confirm, which may have happened.
 	OrphanMoveUnknown OrphanVerdict = "move not confirmed"
+	// OrphanSuspended is a suspended workspace's root disk (#514), suspended-<generation> or a
+	// root disk still carrying a suspension's metadata, named with its workspace: its state, kept
+	// until its workspace is resumed or removed, and never a candidate.
+	OrphanSuspended OrphanVerdict = "a workspace's suspension"
 )
 
 // OrphanOptions shapes one ReclaimOrphans pass. Its zero value is refused.
@@ -68,6 +72,10 @@ type OrphanOptions struct {
 	Reclaim bool
 	// InSession reports whether a cache session this node keeps names an image.
 	InSession func(name string) bool
+
+	// suspensions reads every root disk's metadata to name a suspension's (OrphanSuspended):
+	// ReclaimOrphans' report, never Evict's pass, which keeps any name not a volume's without it.
+	suspensions bool
 }
 
 // OrphanImage is one listed cache image and the verdict on it.
@@ -75,6 +83,8 @@ type OrphanImage struct {
 	Name    string
 	Named   time.Time
 	Verdict OrphanVerdict
+	// Workspace is the workspace a suspension is of, as its metadata says, for OrphanSuspended.
+	Workspace string
 	// Err is why rbd could not tell, for OrphanUnknown.
 	Err error
 }
@@ -140,6 +150,8 @@ func (c *Client) ReclaimOrphans(ctx context.Context, opts OrphanOptions) (Orphan
 		return OrphanReport{}, errors.New("ceph: an orphan pass needs this node's cache sessions")
 	}
 
+	opts.suspensions = true
+
 	return c.judgeVolumes(ctx, opts)
 }
 
@@ -181,6 +193,14 @@ func (c *Client) judgeVolumes(ctx context.Context, opts OrphanOptions) (OrphanRe
 		switch {
 		case !ok:
 			image.Verdict = OrphanForeign
+
+			// A SUSPENSION IS NAMED, NOT FOREIGN, with its workspace: one whose resume could not
+			// be renamed back is still a root disk's name, and only its metadata says whose it is.
+			if opts.suspensions {
+				if verdict, workspace, err := c.suspensionVerdict(ctx, image.Name); verdict != "" {
+					image.Verdict, image.Workspace, image.Err = verdict, workspace, err
+				}
+			}
 		case kind != "v":
 			image.Verdict = OrphanGeneration
 		case now.Sub(image.Named) < opts.OlderThan:
@@ -226,9 +246,20 @@ func (c *Client) judgeVolumes(ctx context.Context, opts OrphanOptions) (OrphanRe
 // search. It asks for json, which rbd prints as one object, or nothing at all
 // for an index with no metadata; a cold site with no index image holds no record.
 func (c *Client) cacheIndexText(ctx context.Context) (string, error) {
+	return c.cacheIndexTextOf(ctx, false)
+}
+
+// wholeCacheIndex is cacheIndexText for a reader to whom an absence is a permission: an
+// index that is not there is could-not-tell, never one recording nothing, since the lock
+// such a reader holds lives on that very image (#1523).
+func (c *Client) wholeCacheIndex(ctx context.Context) (string, error) {
+	return c.cacheIndexTextOf(ctx, true)
+}
+
+func (c *Client) cacheIndexTextOf(ctx context.Context, strict bool) (string, error) {
 	out, err := c.rbdCmd(ctx, true, "image-meta", "list", c.cacheIndex())
 	if err != nil {
-		if isNoSuchFile(err) {
+		if isNoSuchFile(err) && !strict {
 			return "", nil
 		}
 

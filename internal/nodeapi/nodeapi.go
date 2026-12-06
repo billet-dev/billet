@@ -188,7 +188,7 @@ const (
 	MinVersion = 12
 
 	// Version is the newest wire this build speaks, and the one it prefers.
-	Version = 86
+	Version = 93
 
 	// VersionNodeRelease is the version from which a registration names the
 	// node's release.
@@ -1153,6 +1153,109 @@ const (
 	// REFUSED: the plane places, launches, polls and captures an application's build only on
 	// a node at it, as it did at VersionApplicationGolden. MinVersion does not move.
 	VersionApplicationStarts = 86
+
+	// VersionAgentStart is the version from which a node opens a relay stream on which a
+	// workspace's guest is asked its owner's start of its coding agent (#1462): the node writes
+	// the one request the open's kind names (start-agent or restart-agent) to the guest's checkout
+	// service, and the stream carries the guest's one answer alone, which the node never reads.
+	// It is the first stream that changes a guest, so the plane opens it once and never again
+	// for the same ask.
+	//
+	// REFUSED: the plane opens either kind only on a process at it (ErrChannelTooOld), and an
+	// older node refuses a kind it does not know (StreamUnknownKind), each answered as a node too
+	// old to start an agent. No wire body changed. MinVersion does not move.
+	VersionAgentStart = 87
+
+	// VersionBuildRegistries is the version from which an application's build reaches the
+	// container registries its declaration names in build.registries (#1513), each by the
+	// hosts config.RegistryHosts lists, and from which golden_held's answer for a build unfit
+	// at its hold names what its build's resolver refused (GoldenHold.Refused), read from the
+	// node's own record of the build's guest.
+	//
+	// REFUSED, A DECLARATION NAMING REGISTRIES: an older node's strict decoder refuses the
+	// declaration's new field unread, so the plane fails such a build in words rather than
+	// launch it there; and a node at it refuses an application naming registries on a
+	// registration that negotiated below it, answering a golden_build not attempted.
+	// REPORTED, THE REFUSED NAMES: a node stops sending them to an older plane, whose strict
+	// decoder would refuse the whole answer, and its golden fails without them. MinVersion
+	// does not move.
+	//
+	// THE REGISTRIES' NAMES ARE THIS WIRE'S (config.Registries): a node holds a declaration to
+	// them strictly, so a billet that names another registry takes a wire step of its own for
+	// it, as this one did, and Wire answers it for a declaration naming it.
+	VersionBuildRegistries = 88
+
+	// VersionHomePersist is the version from which a workspace's start carries the
+	// directories its owner's home persists (HomeDelivery.Persist, #1339), which the node
+	// names to its guest beside the home's kind, and from which a node answers a start
+	// whose guest's golden predates their links (WorkspaceResult.HomePersistUnsupported).
+	//
+	// REPORTED, NEVER REFUSED: the plane sends the list only to a node at it, and records a
+	// workspace started below it, or answered so, as one whose home persists nothing, which
+	// starts all the same; an older node would drop the list it decodes leniently. A node
+	// zeroes the answer below it, which an older plane's strict decoder would refuse.
+	// MinVersion does not move.
+	VersionHomePersist = 89
+
+	// VersionBrowserPublic is the version from which a browser session's egress is a full
+	// workspace's (#1469): its start names its network (WorkspaceCommand.Network, Public,
+	// with the operator's deny list, server.workspaces.network.egress.deny) where it said
+	// Open, and the node runs it as a listed policy admitting every public destination, so
+	// its own chain refuses the internal ranges, the networks its host's interfaces and
+	// link routes are on, the node's own public addresses and the deny list, resetting and
+	// recording each, rewritten at every sweep and closed when they cannot be read, as a
+	// workspace's is. A node at it starts every session so, an older plane's Open start
+	// among them (with no deny list, which that plane never sent), and restores afresh a
+	// fork it finds running otherwise; one an older node process started and the plane
+	// recorded running stays as it was until it is released.
+	//
+	// REFUSED, NEVER REPORTED: an older node refuses a session's start that names a
+	// network, and would run one said Open refused only what the host's rules around
+	// every workspace refuse, never the deny list; so every new session is placed only on
+	// a host registered at it (alloc.BrowserPublicWireVersion, held equal) and started
+	// only by a process at it. A session already running stays where it runs.
+	// MinVersion does not move.
+	VersionBrowserPublic = 90
+
+	// VersionBrowserProbe is the version from which a node runs a browser session's
+	// signed-in probe (#1032): CommandBrowserProbe asks the session's engine to open an
+	// application's URL in a page of its own and read which of its two selectors matches,
+	// and WorkspaceResult.Probed carries the engine's answer, from a closed set.
+	//
+	// REFUSED: the plane places a context's keep-alive session only on a node at it
+	// (alloc.KeepAliveWireVersion), and sends a probe to no node below it, so no older node
+	// is asked what it cannot answer. MinVersion does not move.
+	VersionBrowserProbe = 91
+
+	// VersionPublish is the version from which a node opens a relay stream on which billet
+	// publishes a scheduled run's branch (#1321, StreamWorkspacePublish): the node writes a head
+	// read or a push of the open's branch to the guest's checkout service, the push naming the
+	// repository the node recorded for the workspace, and the stream carries the guest's one
+	// answer alone. A node at it refuses a fork whose golden's guest cannot publish
+	// (StreamGoldenTooOld).
+	//
+	// REFUSED: the plane opens the kind only on a process at it (ErrChannelTooOld), and an older
+	// node refuses a kind it does not know (StreamUnknownKind); a run whose node is too old is
+	// recorded as not published. The open's new fields are read only at it, and an older node
+	// decodes an open leniently. MinVersion does not move.
+	VersionPublish = 92
+
+	// VersionGuestImages is the version from which a Firecracker node says which guest
+	// images it can boot (#1544): its registration names, of those its control plane's
+	// answer asked about (RegisterResponse.GuestImages), each it holds a generation of that
+	// passed verification for its guest contract (RegisterRequest.Images), and whether it
+	// could read its store at all (ImagesKnown). A tier's `<name>@verified` is placed only
+	// on a host at this wire that said it holds name, so a host that registered before its
+	// image was imported takes none of that work until it registers again saying so.
+	//
+	// SENT ONLY TO THE CONTROLLER THAT NEGOTIATED IT, never on a first registration, whose
+	// plane's version the node does not know yet, nor to a controller failed over to: an
+	// older plane's strict decoder would refuse the fields and so the node; a refusal of
+	// them is asked again without. A plane at it holds a host at it that has not yet said,
+	// which it does once it has read its store and nothing it was handed is in flight, or
+	// a minute after by taking no more work until what it holds ends; a host below it is
+	// placed as before. MinVersion does not move.
+	VersionGuestImages = 93
 )
 
 // UpgradeClaimEvery is how often a node reports its host's upgrade claim: often
@@ -1432,6 +1535,13 @@ type RegisterRequest struct {
 	// the OLD incarnation keeps talking afterwards, and that is a question only a
 	// per-process value can answer.
 	Incarnation string `json:"incarnation"`
+	// Images are the guest images, of those the last accepted answer asked about
+	// (RegisterResponse.GuestImages), this node holds a generation of that passed
+	// verification for its guest contract, and ImagesKnown says the list was read
+	// rather than not (VersionGuestImages, #1544). Sent only once the wire carrying
+	// them was negotiated: absent is a node that has not said, never one holding none.
+	Images      []string `json:"images,omitempty"`
+	ImagesKnown bool     `json:"images_known,omitempty"`
 }
 
 // RegisterResponse tells a node what it needs to behave correctly.
@@ -1471,6 +1581,11 @@ type RegisterResponse struct {
 	// MacOSVMLimit is how many macOS guests the control plane places on this node, from
 	// VersionTartVerified. A pointer so zero, which runs none, is told from silence.
 	MacOSVMLimit *int `json:"macos_vm_limit,omitempty"`
+	// GuestImages are the guest images a tier this node could launch names by
+	// `@verified`, sorted, from VersionGuestImages and only to a Firecracker node: what
+	// the node says, at its next registration, whether it holds (RegisterRequest.Images,
+	// #1544). Absent at that version is a catalogue naming none.
+	GuestImages []string `json:"guest_images,omitempty"`
 }
 
 // HeaderIncarnation carries the node process's identity on every request.

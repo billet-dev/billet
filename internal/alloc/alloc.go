@@ -26,6 +26,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/junioryono/billet/internal/config"
@@ -220,10 +221,14 @@ type Allocator struct {
 	// aimed at. Empty is treated as pack; see WithPlacement.
 	placement config.PlacementPolicy
 
-	// requireOwnAddress places a workspace only on a host whose registration said it refuses
-	// its own public address (server.workspaces.network.egress.require_own_address, #1437);
-	// see WithOwnAddressRequired.
+	// requireOwnAddress places a workspace, a browser session and a golden build only on a host
+	// whose registration said it refuses its own public address
+	// (server.workspaces.network.egress.require_own_address, #1437, #1511); see
+	// WithOwnAddressRequired.
 	requireOwnAddress bool
+	// browserSites are the sites a browser session is placed at (WithBrowserSites), nil for every
+	// site.
+	browserSites []string
 
 	// now is injectable so expiry can be tested without sleeping.
 	now func() time.Time
@@ -252,12 +257,20 @@ func WithPlacement(p config.PlacementPolicy) Option {
 	return func(a *Allocator) { a.placement = p.Or() }
 }
 
-// WithOwnAddressRequired places a workspace, created or resumed, only on a host whose newest
-// registration said it learned its own public address and refuses it to every workspace
-// (#1437): a host that said it learns none, that has learned none yet, or that is too old to
-// say is placed none. A golden build and a browser session are placed as before.
+// WithOwnAddressRequired places everything a person or a repository drives on a node (a
+// workspace, created or resumed, a browser session and a golden build, #1511) only on a host
+// whose newest registration said it learned its own public address and refuses it to every
+// workspace (#1437): a host that said it learns none, that has learned none yet, or that is
+// too old to say is placed none. A build's guest is not refused the address even so (#1454):
+// the requirement is about which hosts may run it.
 func WithOwnAddressRequired(require bool) Option {
 	return func(a *Allocator) { a.requireOwnAddress = require }
+}
+
+// WithBrowserSites places a browser session only on a host registered at one of sites
+// (server.browsers.sites); nil places one at any site.
+func WithBrowserSites(sites []string) Option {
+	return func(a *Allocator) { a.browserSites = slices.Clone(sites) }
 }
 
 // WithClock replaces the clock. Test-only in practice.
@@ -2331,8 +2344,15 @@ type NodeRegistration struct {
 	// OwnAddress is what the node said about refusing its own public address to every
 	// workspace (nodeapi.VersionOwnAddress, #1437): OwnAddressYes, OwnAddressNo or
 	// OwnAddressCouldNotTell, recorded only at OwnAddressWireVersion and from a node that runs
-	// workspaces. Anything else, or a node below that wire, is recorded unknown.
+	// workspaces or browser sessions or builds goldens. Anything else, or a node below that
+	// wire, is recorded unknown.
 	OwnAddress string
+	// GuestImages are the guest images the node said it holds a generation of that passed
+	// verification for its guest contract, and GuestImagesKnown that it said, at the wire
+	// that carries them (GuestImagesWireVersion, #1544); recorded only for a Firecracker
+	// node, and unknown for any other or one below that wire.
+	GuestImages      []string
+	GuestImagesKnown bool
 }
 
 // What a registration said about refusing its node's own public address (#1437), as the
@@ -2344,9 +2364,15 @@ const (
 )
 
 // recordedOwnAddress is what of reg's own-address answer is recorded: one of the three only
-// from a node at OwnAddressWireVersion that runs workspaces, and unknown otherwise.
+// from a node at OwnAddressWireVersion that runs workspaces or browser sessions or builds
+// goldens, and unknown otherwise.
+//
+// NOT ONLY ONE THAT RUNS WORKSPACES: the plane registers a node that attaches no home of the
+// deployment's backend as running none, and it still runs sessions, which the requirement
+// places only on a host that said yes (#1511).
 func recordedOwnAddress(reg NodeRegistration) string {
-	if !reg.RunsWorkspaces || reg.WireVersion < OwnAddressWireVersion {
+	runsDriven := reg.RunsWorkspaces || reg.RunsBrowsers || reg.BuildsGoldens
+	if !runsDriven || reg.WireVersion < OwnAddressWireVersion {
 		return ""
 	}
 
@@ -2356,6 +2382,37 @@ func recordedOwnAddress(reg NodeRegistration) string {
 	default:
 		return ""
 	}
+}
+
+// keepsGuestImages reports whether a registration that did not say its guest images keeps
+// what its node said before (#1544): a Firecracker registration at GuestImagesWireVersion
+// from the very process the row last recorded, which had said. A new process, or one
+// below the wire, is unknown until it says.
+func keepsGuestImages(reg NodeRegistration, existed bool, incarnation string, saidBefore bool) bool {
+	return existed && saidBefore && !reg.GuestImagesKnown && reg.Provider == config.ProviderFirecracker &&
+		reg.WireVersion >= GuestImagesWireVersion && strings.TrimSpace(reg.Incarnation) != "" &&
+		strings.TrimSpace(reg.Incarnation) == incarnation
+}
+
+// recordedGuestImages is what of reg's guest images is recorded (#1544): what it said, once
+// each and sorted, and that it said, only from a Firecracker node at GuestImagesWireVersion
+// that vouched for the list; nothing, unknown, otherwise. A name that could not be stored
+// in the comma-joined column is never one a tier names, and is dropped.
+func recordedGuestImages(reg NodeRegistration) ([]string, bool) {
+	if reg.Provider != config.ProviderFirecracker || reg.WireVersion < GuestImagesWireVersion || !reg.GuestImagesKnown {
+		return nil, false
+	}
+	var out []string
+	for _, name := range reg.GuestImages {
+		name = strings.TrimSpace(name)
+		if name != "" && !strings.ContainsAny(name, ",@") && !strings.ContainsFunc(name, unicode.IsSpace) &&
+			!slices.Contains(out, name) {
+			out = append(out, name)
+		}
+	}
+	slices.Sort(out)
+
+	return out, true
 }
 
 // droppedArchitectures is what a non-empty report leaves out of the recorded list,
@@ -2952,6 +3009,25 @@ func (a *Allocator) RegisterNode(ctx context.Context, reg NodeRegistration) (int
 			Name: name, RunsBrowsers: boolInt(reg.RunsBrowsers && reg.WireVersion >= BrowserWireVersion),
 		}); err != nil {
 			return fmt.Errorf("alloc: record whether node %s runs browser sessions: %w", name, err)
+		}
+
+		// WHICH GUEST IMAGES IT CAN BOOT, as its newest registration said (#1544): a node
+		// that did not say is recorded unknown, which a node at the wire is placed none of
+		// the work they boot for, and one below it as before. But not a process that said
+		// before and registers again without saying: its plane forgot it, and it registers
+		// before it knows its plane's wire, so it says nothing until its registration after
+		// that. What one process says only grows, so its silence is no news.
+		images, imagesKnown := recordedGuestImages(reg)
+		if keepsGuestImages(reg, existed, existing.Incarnation, existing.GuestImagesKnown == 1) {
+			images, imagesKnown = nil, true
+			if existing.GuestImages != "" {
+				images = strings.Split(existing.GuestImages, ",")
+			}
+		}
+		if err := q.RecordNodeGuestImages(ctx, ledgerdb.RecordNodeGuestImagesParams{
+			Name: name, GuestImages: strings.Join(images, ","), GuestImagesKnown: boolInt(imagesKnown),
+		}); err != nil {
+			return fmt.Errorf("alloc: record which guest images node %s holds: %w", name, err)
 		}
 
 		// A STORE A HOST REGISTERS IS NOT LOST, whatever was acknowledged of it before

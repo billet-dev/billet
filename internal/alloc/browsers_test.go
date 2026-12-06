@@ -31,7 +31,7 @@ func newBrowserAllocator(t *testing.T, now func() time.Time) (*Allocator, int64)
 
 	reg := testRegistration(wsHost, config.ProviderFirecracker)
 	reg.VCPU, reg.Memory = 8, 16*config.GiB
-	reg.WireMax, reg.WireVersion = BrowserWireVersion, BrowserWireVersion
+	reg.WireMax, reg.WireVersion = BrowserPublicWireVersion, BrowserPublicWireVersion
 	reg.RunsWorkspaces, reg.BuildsGoldens, reg.GoldenStore = true, true, wsStore
 	reg.SuspendsWorkspaces, reg.RunsBrowsers = true, true
 
@@ -365,7 +365,7 @@ func TestASessionIsPlacedOnlyWhereItCanRun(t *testing.T) {
 
 		reg := testRegistration(wsHost, config.ProviderFirecracker)
 		reg.VCPU, reg.Memory = 8, 16*config.GiB
-		reg.WireMax, reg.WireVersion = BrowserWireVersion, BrowserWireVersion
+		reg.WireMax, reg.WireVersion = BrowserPublicWireVersion, BrowserPublicWireVersion
 		reg.RunsWorkspaces, reg.BuildsGoldens, reg.GoldenStore = true, true, wsStore
 
 		next, err := a.RegisterNode(t.Context(), reg)
@@ -390,7 +390,7 @@ func TestASessionIsPlacedOnlyWhereItCanRun(t *testing.T) {
 
 		reg := testRegistration(wsHost, config.ProviderFirecracker)
 		reg.VCPU, reg.Memory = 8, 16*config.GiB
-		reg.WireMax, reg.WireVersion = BrowserWireVersion, BrowserWireVersion
+		reg.WireMax, reg.WireVersion = BrowserPublicWireVersion, BrowserPublicWireVersion
 		reg.BuildsGoldens, reg.GoldenStore, reg.RunsBrowsers = true, wsStore, true
 
 		next, err := a.RegisterNode(t.Context(), reg)
@@ -405,6 +405,33 @@ func TestASessionIsPlacedOnlyWhereItCanRun(t *testing.T) {
 		// A SESSION TAKES NO CHECKOUT, so a host that runs no workspace may run one.
 		if _, _, err := a.CreateBrowserSession(t.Context(), aSessionRequest(app, g)); err != nil {
 			t.Errorf("a session on a host that runs sessions and no workspace = %v, want it placed", err)
+		}
+	})
+
+	// A HOST THAT RUNS SESSIONS BUT WOULD NOT REFUSE ONE WHAT A WORKSPACE IS (#1469) is placed
+	// none: below its wire a node refuses the start's network, or runs one said open.
+	t.Run("a host below the wire that refuses a session what a workspace is", func(t *testing.T) {
+		a, epoch := newBrowserAllocator(t, nil)
+		g := publishedBrowserGolden(t, a, epoch)
+		app := newApp(t, a)
+
+		reg := testRegistration(wsHost, config.ProviderFirecracker)
+		reg.VCPU, reg.Memory = 8, 16*config.GiB
+		reg.WireMax, reg.WireVersion = BrowserPublicWireVersion-1, BrowserPublicWireVersion-1
+		reg.RunsWorkspaces, reg.BuildsGoldens, reg.GoldenStore, reg.RunsBrowsers = true, true, wsStore, true
+
+		next, err := a.RegisterNode(t.Context(), reg)
+		if err != nil {
+			t.Fatalf("RegisterNode: %v", err)
+		}
+
+		if err := a.RecordNodeFingerprint(t.Context(), wsHost, next, browserImage, wsFingerprint); err != nil {
+			t.Fatalf("RecordNodeFingerprint: %v", err)
+		}
+
+		if _, _, err := a.CreateBrowserSession(t.Context(), aSessionRequest(app, g)); !errors.Is(err,
+			ErrNoCapacity) {
+			t.Errorf("a session on a host at wire %d = %v, want ErrNoCapacity", BrowserPublicWireVersion-1, err)
 		}
 	})
 
@@ -658,5 +685,115 @@ func TestARetiredGoldenHasNoRoomForASession(t *testing.T) {
 	_, _, err := a.CreateBrowserSession(t.Context(), aSessionRequest(app, g))
 	if !errors.Is(err, ErrNoCapacity) || errors.Is(err, ErrBrowserRefused) {
 		t.Errorf("a session of a retired golden = %v, want ErrNoCapacity", err)
+	}
+}
+
+// A BROWSER GOLDEN IS BUILT ONLY AT A SITE ITS SESSIONS RUN AT (server.browsers.sites): one built
+// elsewhere would be kept in a store no session there restores from. A repository's golden is
+// built anywhere, as before.
+func TestABrowserGoldenIsBuiltOnlyAtASiteSessionsRunAt(t *testing.T) {
+	t.Parallel()
+
+	for name, c := range map[string]struct {
+		site   string
+		kind   workspace.GoldenKind
+		placed bool
+	}{
+		"a browser golden at a site sessions run at":    {"aws", workspace.GoldenBrowser, true},
+		"a browser golden at another site":              {"home", workspace.GoldenBrowser, false},
+		"a repository's golden at a site sessions skip": {"home", workspace.GoldenRepository, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			a := newBareAllocator(t, Limits{MaxVCPU: 8, MaxMemory: 16 * config.GiB},
+				[]config.Tier{tier("small", 2, 4*config.GiB)}, WithBrowserSites([]string{"aws"}))
+
+			reg := testRegistration(wsHost, config.ProviderFirecracker)
+			reg.VCPU, reg.Memory, reg.Site = 8, 16*config.GiB, c.site
+			reg.WireMax, reg.WireVersion = BrowserWireVersion, BrowserWireVersion
+			reg.RunsWorkspaces, reg.BuildsGoldens, reg.GoldenStore, reg.RunsBrowsers = true, true, wsStore, true
+
+			if _, err := a.RegisterNode(t.Context(), reg); err != nil {
+				t.Fatalf("RegisterNode: %v", err)
+			}
+
+			req := GoldenBuildRequest{Kind: c.kind, Image: browserImage, VCPU: 2, Memory: 4 * config.GiB,
+				RequestedBy: "operator"}
+			if c.kind == workspace.GoldenRepository {
+				req.Scope, req.RepositoryID = "acme/test", 1
+			}
+
+			_, _, err := a.RequestGoldenBuild(t.Context(), req)
+
+			switch {
+			case c.placed && err != nil:
+				t.Errorf("a %s golden's build on a host at %q = %v, want it placed", c.kind, c.site, err)
+			case !c.placed && (!errors.Is(err, ErrNoCapacity) || !strings.Contains(err.Error(), "server.browsers.sites")):
+				t.Errorf("a %s golden's build on a host at %q = %v, want no capacity naming server.browsers.sites",
+					c.kind, c.site, err)
+			}
+		})
+	}
+}
+
+// A SESSION IS PLACED ONLY AT A SITE server.browsers.sites NAMES: every site when it names none,
+// and otherwise its host's registered site must be one of them, a host that names no site
+// among the refused; a refusal says which key refused it.
+func TestASessionIsPlacedOnlyAtTheSitesItRunsAt(t *testing.T) {
+	t.Parallel()
+
+	for name, c := range map[string]struct {
+		sites  []string
+		site   string
+		placed bool
+	}{
+		"every site":              {nil, "home", true},
+		"a site it names":         {[]string{"aws"}, "aws", true},
+		"a site it does not name": {[]string{"aws"}, "home", false},
+		"a host naming no site":   {[]string{"aws"}, "", false},
+		// A LIST NAMING NO SITE, which validation refuses, still offers no unsited host.
+		"no site, a list naming none": {[]string{"aws", ""}, "", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			a := newBareAllocator(t, Limits{MaxVCPU: 8, MaxMemory: 16 * config.GiB},
+				[]config.Tier{tier("small", 2, 4*config.GiB)}, WithBrowserSites(c.sites))
+
+			// ITS GOLDEN IS BUILT WHERE SESSIONS RUN, as a browser golden is held to; the host then
+			// registers at the site under test, nothing charged to it by then.
+			reg := testRegistration(wsHost, config.ProviderFirecracker)
+			reg.VCPU, reg.Memory, reg.Site = 8, 16*config.GiB, "aws"
+			reg.WireMax, reg.WireVersion = BrowserPublicWireVersion, BrowserPublicWireVersion
+			reg.RunsWorkspaces, reg.BuildsGoldens, reg.GoldenStore = true, true, wsStore
+			reg.SuspendsWorkspaces, reg.RunsBrowsers = true, true
+
+			epoch, err := a.RegisterNode(t.Context(), reg)
+			if err != nil {
+				t.Fatalf("RegisterNode: %v", err)
+			}
+
+			g := publishedBrowserGolden(t, a, epoch)
+			app := newApp(t, a)
+
+			reg.Site = c.site
+			if epoch, err = a.RegisterNode(t.Context(), reg); err == nil {
+				err = a.RecordNodeFingerprint(t.Context(), wsHost, epoch, browserImage, wsFingerprint)
+			}
+
+			if err != nil {
+				t.Fatalf("register at %q: %v", c.site, err)
+			}
+
+			_, _, err = a.CreateBrowserSession(t.Context(), aSessionRequest(app, g))
+
+			switch {
+			case c.placed && err != nil:
+				t.Errorf("a session on a host at %q = %v, want it placed", c.site, err)
+			case !c.placed && (!errors.Is(err, ErrNoCapacity) || !strings.Contains(err.Error(), "server.browsers.sites")):
+				t.Errorf("a session on a host at %q = %v, want no capacity naming server.browsers.sites", c.site, err)
+			}
+		})
 	}
 }

@@ -11,18 +11,70 @@ import (
 
 	"github.com/junioryono/billet/internal/durablefile"
 	"github.com/junioryono/billet/internal/guestcheckout"
+	"github.com/junioryono/billet/internal/guesthold"
 	"github.com/junioryono/billet/internal/provider"
 )
 
 // A workspace's checkout, as its guest reports it (#1039). The guest's checkout service
 // listens on vsock guestcheckout.Port; no stream a node relays reaches it but through
-// OpenCheckoutReport, which asks only for a report, so the freeze is the provider's own.
+// OpenCheckoutReport, which asks only for a report, so the freeze is the provider's own, and
+// OpenAgentStart, which asks only its owner's start of its agent (#1462).
 
-var _ provider.CheckoutKeeper = (*Provider)(nil)
+var (
+	_ provider.CheckoutKeeper    = (*Provider)(nil)
+	_ provider.AgentStarter      = (*Provider)(nil)
+	_ provider.CheckoutPublisher = (*Provider)(nil)
+)
 
 // OpenCheckoutReport asks instance's guest what its checkout holds, and answers the
 // connection its answer comes on, unread.
 func (p *Provider) OpenCheckoutReport(ctx context.Context, instance string) (io.ReadWriteCloser, error) {
+	return p.askCheckoutService(ctx, instance, guestcheckout.RequestReport)
+}
+
+// OpenAgentStart asks instance's guest for its owner's start of its agent, a restart when
+// restart, and answers the connection its answer comes on, unread.
+func (p *Provider) OpenAgentStart(ctx context.Context, instance string, restart bool) (io.ReadWriteCloser, error) {
+	request := guestcheckout.RequestStartAgent
+	if restart {
+		request = guestcheckout.RequestRestartAgent
+	}
+
+	return p.askCheckoutService(ctx, instance, request)
+}
+
+// OpenPublish asks instance's guest to read branch's commit, or to push branch to the repository
+// this jail recorded for the workspace when push, and answers the connection its answer comes on,
+// unread. A fork whose golden's guest cannot publish is refused before anything is asked.
+func (p *Provider) OpenPublish(ctx context.Context, instance, branch string, push bool) (io.ReadWriteCloser,
+	error,
+) {
+	return p.askCheckoutServiceFor(ctx, instance, func(res *resources) (string, error) {
+		if res.Unique == nil || !guesthold.PublishesBranch(res.Unique.Barrier) {
+			return "", fmt.Errorf("firecracker: %w: %s", provider.ErrGuestCannotPublish, instance)
+		}
+
+		if !push {
+			return guestcheckout.HeadRequest(branch)
+		}
+
+		// THE REPOSITORY THIS HOST RECORDED for the workspace, never one the plane or the guest
+		// names.
+		return guestcheckout.PushRequest(branch, res.Workspace.Repository)
+	})
+}
+
+// askCheckoutService reaches the checkout service of instance, a workspace's VMM proved unique
+// and released, writes request once, and answers the connection unread.
+func (p *Provider) askCheckoutService(ctx context.Context, instance, request string) (io.ReadWriteCloser, error) {
+	return p.askCheckoutServiceFor(ctx, instance, func(*resources) (string, error) { return request, nil })
+}
+
+// askCheckoutServiceFor is askCheckoutService of the request requestOf makes of the jail's
+// record, which refuses before anything is dialled.
+func (p *Provider) askCheckoutServiceFor(ctx context.Context, instance string,
+	requestOf func(res *resources) (string, error),
+) (io.ReadWriteCloser, error) {
 	j, err := p.jailOf(instance)
 	if err != nil {
 		return nil, err
@@ -37,13 +89,43 @@ func (p *Provider) OpenCheckoutReport(ctx context.Context, instance string) (io.
 		return nil, fmt.Errorf("firecracker: %w: %s", provider.ErrNotWorkspace, instance)
 	}
 
+	request, err := requestOf(&res)
+	if err != nil {
+		return nil, err
+	}
+
 	stream, err := p.dialCheckout(ctx, j, res)
 	if err != nil {
 		return nil, err
 	}
 
-	if _, err := io.WriteString(stream, guestcheckout.RequestReport+"\n"); err != nil {
-		return nil, errors.Join(fmt.Errorf("firecracker: ask %s for its checkout: %w", instance, err), stream.Close())
+	return writeRequest(ctx, stream, instance, request)
+}
+
+// writeRequest writes request on stream within ctx, and answers the stream once it is written: A
+// WRITE THAT BLOCKS IS ENDED WITH ITS ASKER'S CONTEXT, the stream closed under it, never left holding
+// the asker.
+func writeRequest(ctx context.Context, stream io.ReadWriteCloser, instance, request string) (io.ReadWriteCloser,
+	error,
+) {
+	// AN ASKER GONE ALREADY SENDS NOTHING: the request changes the guest.
+	if err := ctx.Err(); err != nil {
+		return nil, errors.Join(fmt.Errorf("firecracker: ask %s's checkout service: %w", instance, context.Cause(ctx)),
+			stream.Close())
+	}
+
+	stop := context.AfterFunc(ctx, func() { _ = stream.Close() })
+
+	_, err := io.WriteString(stream, request+"\n")
+
+	if !stop() {
+		return nil, errors.Join(fmt.Errorf("firecracker: ask %s's checkout service: %w", instance, context.Cause(ctx)),
+			stream.Close())
+	}
+
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("firecracker: ask %s's checkout service: %w", instance, err),
+			stream.Close())
 	}
 
 	return stream, nil

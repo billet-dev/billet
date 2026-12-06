@@ -1,9 +1,11 @@
 package nodeapi
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/junioryono/billet/internal/alloc"
+	"github.com/junioryono/billet/internal/config"
 	"github.com/junioryono/billet/internal/guestbrowser"
 )
 
@@ -226,15 +228,47 @@ func TestBarrierVersionsAgree(t *testing.T) {
 			"the two would be placed an application's build whose guest's claim it takes without the stack's start",
 			VersionApplicationStarts, alloc.ApplicationGoldenWireVersion)
 	}
+	// THE REGISTRIES' NAMES ARE VersionBuildRegistries' (#1513): a node holds a declaration to
+	// them strictly, so a billet naming another takes a wire step for it, and Wire answers that
+	// step for it.
+	if got := config.Registries(); !slices.Equal(got, []config.Registry{config.RegistryDockerHub,
+		config.RegistryGHCR, config.RegistryQuay, config.RegistryECRPublic}) {
+		t.Errorf("config.Registries() = %v, wire %d's are docker-hub, ghcr, quay and ecr-public: a registry "+
+			"added or removed takes a wire step of its own, which GoldenApplication.Wire answers for it", got,
+			VersionBuildRegistries)
+	}
+	if VersionBuildRegistries != alloc.RegistriesGoldenWireVersion {
+		t.Errorf("nodeapi.VersionBuildRegistries = %d, alloc.RegistriesGoldenWireVersion = %d: a host between the "+
+			"two would be placed a build naming registries it refuses unread", VersionBuildRegistries,
+			alloc.RegistriesGoldenWireVersion)
+	}
 	if VersionBrowserSessions != alloc.BrowserWireVersion {
 		t.Errorf("nodeapi.VersionBrowserSessions = %d, alloc.BrowserWireVersion = %d: a host between the two "+
 			"would be placed a browser session it is never sent", VersionBrowserSessions, alloc.BrowserWireVersion)
+	}
+
+	if VersionBrowserPublic != alloc.BrowserPublicWireVersion {
+		t.Errorf("nodeapi.VersionBrowserPublic = %d, alloc.BrowserPublicWireVersion = %d: a host between the two "+
+			"would be placed a browser session it would refuse, or run one refused less than a workspace is",
+			VersionBrowserPublic, alloc.BrowserPublicWireVersion)
+	}
+
+	if VersionGuestImages != alloc.GuestImagesWireVersion {
+		t.Errorf("nodeapi.VersionGuestImages = %d, alloc.GuestImagesWireVersion = %d: a host between the two "+
+			"would be held from work for images it is never asked about, or placed it unasked",
+			VersionGuestImages, alloc.GuestImagesWireVersion)
 	}
 
 	if VersionBrowserContexts != alloc.ContextWireVersion {
 		t.Errorf("nodeapi.VersionBrowserContexts = %d, alloc.ContextWireVersion = %d: a host between the two "+
 			"would be placed a context's session whose profile it is never sent", VersionBrowserContexts,
 			alloc.ContextWireVersion)
+	}
+
+	if VersionBrowserProbe != alloc.KeepAliveWireVersion {
+		t.Errorf("nodeapi.VersionBrowserProbe = %d, alloc.KeepAliveWireVersion = %d: a host between the two "+
+			"would be placed a keep-alive session whose probe it is never sent", VersionBrowserProbe,
+			alloc.KeepAliveWireVersion)
 	}
 	if MaxProfile != guestbrowser.MaxPack {
 		t.Errorf("nodeapi.MaxProfile = %d, guestbrowser.MaxPack = %d: a profile the engine packs would be "+

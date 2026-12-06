@@ -51,6 +51,10 @@ type Git struct {
 	// the repository's own, read as data and never run with: nil is the system's and the
 	// owner's own, by the owner's home.
 	OwnerConfigs []string
+	// PushURL and Helper are a push's address and git's credential helper for its host:
+	// nil and empty are GitHub's and the guest's billet. ONLY A TEST SETS THEM.
+	PushURL func(repository string) string
+	Helper  string
 }
 
 // ownerConfigFiles are the configuration files git reads for an account besides a

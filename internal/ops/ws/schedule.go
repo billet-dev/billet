@@ -361,6 +361,29 @@ func printSchedule(w io.Writer, s *apiwire.ScheduleResponse, runs []apiwire.RunR
 	return printRuns(w, runs)
 }
 
+// restartedWords says how its agent was started again, its guest's word: "" where it was not.
+func restartedWords(restarts, ownerStarts int) string {
+	var said []string
+
+	switch restarts {
+	case 0:
+	case 1:
+		said = append(said, "its agent restarted once after a crash")
+	default:
+		said = append(said, fmt.Sprintf("its agent restarted %d times after crashes", restarts))
+	}
+
+	switch ownerStarts {
+	case 0:
+	case 1:
+		said = append(said, "started again once by its owner")
+	default:
+		said = append(said, fmt.Sprintf("started again %d times by its owner", ownerStarts))
+	}
+
+	return strings.Join(said, "; ")
+}
+
 // printRuns writes a schedule's runs as a table.
 func printRuns(w io.Writer, runs []apiwire.RunResponse) error {
 	if len(runs) == 0 {
@@ -380,10 +403,22 @@ func printRuns(w io.Writer, runs []apiwire.RunResponse) error {
 			outcome += " (" + r.Reason + ")"
 		}
 
+		// ITS AGENT STARTED AGAIN, AS ITS GUEST SAID (#1464, #1462): a run that finished after a
+		// restart reads that way, never as one that ran straight through.
+		if again := restartedWords(r.AgentRestarts, r.AgentOwnerStarts); again != "" {
+			outcome = strings.TrimSpace(outcome + " [" + again + "]")
+		}
+
 		pr := "-"
 		switch {
+		case r.PRURL != "" && r.PRBy == "billet":
+			pr = r.PRURL + " (opened by billet)"
 		case r.PRURL != "":
 			pr = r.PRURL
+		case r.Publish == "refused":
+			pr = "not opened: " + publishWords(r.PublishDetail)
+		case r.Publish == "unread":
+			pr = "not opened: GitHub or its guest could not answer in time"
 		case r.Branch != "":
 			pr = "none; branch " + r.Branch + " " + r.BranchPushed
 		}
@@ -694,4 +729,35 @@ func scheduleRuns(ctx context.Context, env cli.Env, args []string) error {
 	}
 
 	return printRuns(env.Stdout, runs.Runs)
+}
+
+// publishWords is why billet did not publish a finished run's branch (#1321), in the owner's
+// words, with what they can do about it.
+func publishWords(detail string) string {
+	switch detail {
+	case "base_branch":
+		return "its branch is the schedule's base or the repository's default branch, which billet never pushes"
+	case "branch_differs":
+		return "GitHub holds a branch of that name at another commit; have its runs use another branch, or delete " +
+			"the stale one"
+	case "no_commits":
+		return "its branch has nothing its base lacks"
+	case "rejected":
+		return "GitHub's branch moved meanwhile, and billet never overwrites it"
+	case "remote_refused":
+		return "GitHub refused the push by a rule of its own: a ruleset, push protection, or a change to the " +
+			"repository's workflows, which the workspace's token may not make"
+	case "layout":
+		return "its repository's own configuration could send the push elsewhere, or hand its credential to another"
+	case "auth":
+		return "GitHub refused the workspace's credential"
+	case "golden_too_old":
+		return "its golden cannot publish; build the golden again"
+	case "node_too_old":
+		return "its node is too old to publish; an operator upgrades it"
+	case "no_write_access":
+		return "GitHub no longer lets you write the repository"
+	default:
+		return "for a reason this billet does not name"
+	}
 }

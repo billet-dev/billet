@@ -496,6 +496,26 @@ linters:
             - pkg: "os/exec"
               desc: "internal/browser is words a ledger writer imports, and runs no program (#1022)."
 
+        # AN APPLICATION'S EVENTS' WORDS ARE A LEAF (#1028). The ledger writer renders
+        # an event in the transaction that records it and the controller's delivery signs
+        # it (the API answers it in a mirror of its own, which the schema generator
+        # reads), so whatever this imported each would; the standard library only, and
+        # no network, since a ledger writer imports it.
+        appevent:
+          list-mode: strict
+          files:
+            - "${config-path}/internal/appevent/**"
+          allow:
+            - $gostd
+            - github.com/junioryono/billet/internal/appevent$
+          deny:
+            - pkg: "net"
+              desc: "internal/appevent is words a ledger writer imports, and reaches no network (#1028)."
+            - pkg: "net/http"
+              desc: "internal/appevent is words a ledger writer imports, and reaches no network (#1028)."
+            - pkg: "os/exec"
+              desc: "internal/appevent is words a ledger writer imports, and runs no program (#1028)."
+
         # A WORKSPACE SECRET'S WORDS AND RULES ARE A LEAF (#1008). The ledger writer
         # checks a declaration by them, and the guest checks a delivery by the same
         # ones, so whatever this imported both would; the standard library only.
@@ -743,6 +763,21 @@ linters:
             - "${config-path}/internal/drivewear/**"
           allow:
             - $gostd
+
+        # What this host says it is (#1030): its EC2 type from its own DMI, read by the
+        # node's contribution, `billet init` and `billet check`; a leaf, the standard
+        # library only, and no network and no program, as its doc promises.
+        hosttype:
+          list-mode: strict
+          files:
+            - "${config-path}/internal/hosttype/**"
+          allow:
+            - $gostd
+          deny:
+            - pkg: "net"
+              desc: "internal/hosttype reads the host's own DMI, and reaches no network (#1030)."
+            - pkg: "os/exec"
+              desc: "internal/hosttype reads the host's own DMI, and runs no program (#1030)."
 
         thinpool:
           list-mode: strict
@@ -1412,8 +1447,9 @@ linters:
         # WHAT A WORKSPACE'S CHECKOUT HOLDS IS SPOKEN BY THE GUEST'S SERVICE, BY THE NODE'S
         # PROVIDER AND BY THE CONTROL PLANE (#1039), so the exchange carries nothing of any
         # of them: the standard library, and x/sys/unix for the guest's vsock and its
-        # freeze; and the guest's grammar of a ref (guestclone, #1150), which the branch a
-        # report names is held to (#1037).
+        # freeze; and the guest's grammar of a ref, a repository and a commit (guestclone,
+        # #1150), which the branch a report names (#1037) and a publish's request and answer
+        # (#1321) are held to.
         guestcheckout:
           list-mode: strict
           files:

@@ -43,6 +43,7 @@ import (
 	"github.com/junioryono/billet/internal/browserctl"
 	"github.com/junioryono/billet/internal/config"
 	"github.com/junioryono/billet/internal/dispatch"
+	"github.com/junioryono/billet/internal/egress"
 	"github.com/junioryono/billet/internal/fakeactions"
 	billetgithub "github.com/junioryono/billet/internal/github"
 	"github.com/junioryono/billet/internal/node"
@@ -1242,6 +1243,13 @@ func startNodeLoop(t *testing.T, log *slog.Logger, addr string, np nodeProcess) 
 
 	// A GENERATION SEALED UNDER ITS WORKSPACE'S KEY, as `billet node` seals one (#514).
 	runnerOpts = append(runnerOpts, node.WithGenerationSealers(app.NodeGenerationSealers(np.deployment)))
+
+	// ITS PROVIDER'S RECORD OF ITS GUESTS' NETWORKS, as `billet node` hands its runner the
+	// Firecracker provider's (app's nodeEgressOptions), so what a guest's resolver refused is
+	// read where production reads it (#1513).
+	if fc, ok := np.provider.(interface{ EgressHost() *egress.Host }); ok && fc.EgressHost() != nil {
+		runnerOpts = append(runnerOpts, node.WithEgress(fc.EgressHost(), false))
+	}
 
 	runner := app.NewNodeRunner(nc, np.host, np.provider, log, runnerOpts...)
 

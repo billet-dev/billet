@@ -103,26 +103,48 @@ func askedOf(b *nodeapi.BrowserStart, id guestbrowser.Identity) (string, error) 
 }
 
 // browserSpec is the spec a browser session's VMM is started from: its namespace, with no
-// volume and no preview port, and its egress watched.
+// volume and no preview port, and its egress a full workspace's.
 //
-// A LIST IS REFUSED, not compiled: egress.Compile adds GitHub's runner endpoints to every
-// list, which a browser session's own list must not carry unseen, so until a list of its
-// own exactly is offered a session's egress is said open, and only that. Its namespace
-// refuses every internal range either way.
+// REFUSED WHAT A WORKSPACE IS (#1469): every public destination as a listed policy, whose
+// own chain refuses the internal ranges, the host's networks, this node's own public
+// addresses and the operator's deny list, rewritten at every sweep and closed when they
+// cannot be read. A start names its network so (VersionBrowserPublic); one an older plane
+// said Open runs the same, with no deny list, which that plane never sent. A LIST IS
+// REFUSED, not compiled: egress.Compile adds GitHub's runner endpoints to every list,
+// which a browser session's own list must not carry unseen.
 func browserSpec(name string, cmd nodeapi.WorkspaceCommand) (provider.Spec, error) {
 	b := cmd.Browser
 
-	if !b.Open || cmd.Network != nil {
-		return provider.Spec{}, errors.New("a browser session's command says its egress is open and names no " +
-			"list, and this one does not")
+	policy, err := browserPolicy(b, cmd.Network)
+	if err != nil {
+		return provider.Spec{}, err
 	}
 
 	return provider.Spec{
 		Name: name, Image: cmd.Image, VCPU: cmd.VCPU, Memory: cmd.Memory, Trust: provider.TrustTrusted,
-		Workload: provider.WorkloadBrowser, Egress: egress.Observe(),
+		Workload: provider.WorkloadBrowser, Egress: policy,
 		Workspace: &provider.WorkspaceSpec{WorkspaceID: b.Session},
 		Browser:   &provider.BrowserSpec{SessionID: b.Session},
 	}, nil
+}
+
+// browserPolicy is a session's egress from what its start says: a network that is every
+// public destination, with its deny list, or Open from an older plane; nothing else.
+func browserPolicy(b *nodeapi.BrowserStart, network *nodeapi.WorkspaceNetwork) (*egress.Policy, error) {
+	switch {
+	case network == nil && b.Open:
+		return egress.Public(), nil
+	case network == nil || b.Open:
+		return nil, errors.New("a browser session's command names its network or says its egress open, and this " +
+			"one says both or neither")
+	case !network.Public || len(network.Allow) > 0:
+		return nil, errors.New("a browser session's network is every public destination, and this one names a " +
+			"list")
+	case len(network.PreviewPorts) > 0 || len(network.Previews) > 0:
+		return nil, errors.New("a browser session's network names preview ports, which only a workspace has")
+	}
+
+	return withDeny(egress.Public(), network.Deny, "browser session")
 }
 
 // browserIdentity is the identity a session's engine starts from, read as the engine
@@ -215,10 +237,14 @@ func (r *Runner) browserLaunch(ctx context.Context, cmd nodeapi.WorkspaceCommand
 		}
 	}
 
-	_, found, err := r.provider.Find(ctx, name)
+	inst, found, err := r.provider.Find(ctx, name)
 	if err != nil {
 		return fmt.Errorf("find %s: %w", name, err)
 	}
+
+	// READ ONCE, BEFORE THE BACKEND IS ASKED (#1511): a node may learn its address while a refused
+	// restore unwinds, and only what it said before decides what a failure proves.
+	learning := ownAddressLearned(r.provider) != nil
 
 	if !found {
 		if err := host.BrowserReady(ctx); err != nil {
@@ -226,6 +252,17 @@ func (r *Runner) browserLaunch(ctx context.Context, cmd nodeapi.WorkspaceCommand
 
 			return err
 		}
+
+		if err := ownAddressLearned(r.provider); err != nil {
+			out.NothingStarted, out.NotAttempted = true, true
+
+			return err
+		}
+	} else if learning && (inst == nil || !inst.Running) {
+		// A FORK THERE AND NOT RUNNING IS ENDED AND RESTORED AFRESH BY THE BACKEND, which its egress
+		// would refuse: could-not-tell, and asked again. THE ERROR OF THE READ ALREADY MADE, never a
+		// second read, which a node that learned meanwhile would answer nil, a start answered as done.
+		return egress.ErrOwnAddressUnlearned
 	}
 
 	if r.power != nil {
@@ -236,7 +273,10 @@ func (r *Runner) browserLaunch(ctx context.Context, cmd nodeapi.WorkspaceCommand
 
 	if _, err := host.LaunchBrowser(ctx, spec, cmd.Snapshot, providerSnapshotEvidence(*cmd.Golden)); err != nil {
 		out.Absent = errors.Is(err, provider.ErrGoldenAbsent)
-		out.NothingStarted = r.nothingStarted(ctx, name)
+		// A NODE STILL LEARNING ITS OWN ADDRESS SAYS NOTHING OF IT (#1511): the backend may have
+		// ended a session's fork an earlier process left and restored it afresh, which its egress
+		// refused, and the start is asked again, its profile kept.
+		out.NothingStarted = !learning && r.nothingStarted(ctx, name)
 
 		// A START THAT PROVED NOTHING STARTED IS ENDED, and no destroy follows it: its
 		// profile goes now, never left on the node.

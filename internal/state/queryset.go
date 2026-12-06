@@ -385,7 +385,29 @@ type ReadOps interface {
 		arg ledgerdb.ListApplicationKeysEndedSinceParams) ([]ledgerdb.ListApplicationKeysEndedSinceRow, error)
 	ListApplicationEvents(ctx context.Context,
 		arg ledgerdb.ListApplicationEventsParams) ([]ledgerdb.ApplicationEvent, error)
+	ListApplicationAudit(ctx context.Context,
+		arg ledgerdb.ListApplicationAuditParams) ([]ledgerdb.ApplicationEvent, error)
+	ListApplicationAuditOf(ctx context.Context,
+		arg ledgerdb.ListApplicationAuditOfParams) ([]ledgerdb.ApplicationEvent, error)
+	ReadApplicationKeyPrefix(ctx context.Context, keyID string) (string, error)
 	ApplicationKeyEventsSince(ctx context.Context, arg ledgerdb.ApplicationKeyEventsSinceParams) ([]string, error)
+	// Applications' events and webhooks (migration 121, #1028).
+	ListApplicationEventsAfter(ctx context.Context,
+		arg ledgerdb.ListApplicationEventsAfterParams) ([]ledgerdb.ListApplicationEventsAfterRow, error)
+	ReadApplicationWebhook(ctx context.Context, applicationID string) (ledgerdb.ApplicationWebhook, error)
+	CountApplicationWebhooks(ctx context.Context, applicationID string) (int64, error)
+	ListApplicationsWithDueDeliveries(ctx context.Context,
+		arg ledgerdb.ListApplicationsWithDueDeliveriesParams) ([]string, error)
+	ListDueApplicationWebhookDeliveries(ctx context.Context,
+		arg ledgerdb.ListDueApplicationWebhookDeliveriesParams) ([]ledgerdb.ListDueApplicationWebhookDeliveriesRow, error)
+	ReadApplicationWebhookDelivery(ctx context.Context, eventID string) (ledgerdb.ApplicationWebhookDelivery, error)
+	WebhookDeliveryStillOwed(ctx context.Context, arg ledgerdb.WebhookDeliveryStillOwedParams) (int64, error)
+	CountApplicationWebhookDeliveriesOf(ctx context.Context,
+		applicationID string) ([]ledgerdb.CountApplicationWebhookDeliveriesOfRow, error)
+	CountApplicationWebhookDeliveries(ctx context.Context) ([]ledgerdb.CountApplicationWebhookDeliveriesRow, error)
+	ListFailedApplicationWebhookDeliveries(ctx context.Context,
+		arg ledgerdb.ListFailedApplicationWebhookDeliveriesParams) ([]ledgerdb.ListFailedApplicationWebhookDeliveriesRow,
+		error)
 	// Browser sessions (migration 101, #1022).
 	ReadBrowserSession(ctx context.Context, id string) (ledgerdb.BrowserSession, error)
 	ReadBrowserSessionOfCompute(ctx context.Context, computeID string) (ledgerdb.BrowserSession, error)
@@ -430,6 +452,14 @@ type ReadOps interface {
 	ReadNewestBrowserContextVersion(ctx context.Context, contextID string) (ledgerdb.BrowserContextVersion, error)
 	ListBrowserContextBlobsToRemove(ctx context.Context,
 		arg ledgerdb.ListBrowserContextBlobsToRemoveParams) ([]ledgerdb.ListBrowserContextBlobsToRemoveRow, error)
+	// Browser context keep-alive (migration 124, #1032).
+	ReadBrowserKeepAlive(ctx context.Context, contextID string) (ledgerdb.BrowserKeepaliveSchedule, error)
+	ListDueBrowserKeepAlives(ctx context.Context,
+		arg ledgerdb.ListDueBrowserKeepAlivesParams) ([]ledgerdb.BrowserKeepaliveSchedule, error)
+	ReadBrowserKeepAliveRun(ctx context.Context, id string) (ledgerdb.BrowserKeepaliveRun, error)
+	LatestBrowserKeepAliveRun(ctx context.Context, contextID string) (ledgerdb.BrowserKeepaliveRun, error)
+	LatestBrowserKeepAliveSessionRun(ctx context.Context, contextID string) (string, error)
+	CountBrowserKeepAliveStartsSince(ctx context.Context, since string) (int64, error)
 	// Browser sessions' live views (migration 105, #1022).
 	CountStandingBrowserLiveViews(ctx context.Context, arg ledgerdb.CountStandingBrowserLiveViewsParams) (int64, error)
 	CountBrowserLiveViewsOfSession(ctx context.Context, sessionID string) (int64, error)
@@ -685,6 +715,7 @@ type WriteOps interface {
 	RecordWorkspaceActivity(ctx context.Context, arg ledgerdb.RecordWorkspaceActivityParams) (int64, error)
 	SetWorkspaceTokenRefusal(ctx context.Context, arg ledgerdb.SetWorkspaceTokenRefusalParams) (int64, error)
 	SetWorkspaceSecretsRefusal(ctx context.Context, arg ledgerdb.SetWorkspaceSecretsRefusalParams) (int64, error)
+	SetWorkspaceHomePersistRefusal(ctx context.Context, arg ledgerdb.SetWorkspaceHomePersistRefusalParams) (int64, error)
 	SetWorkspaceRemovalRefusal(ctx context.Context, arg ledgerdb.SetWorkspaceRemovalRefusalParams) (int64, error)
 	SetWorkspaceClone(ctx context.Context, arg ledgerdb.SetWorkspaceCloneParams) (int64, error)
 	SetWorkspaceCheckoutBranch(ctx context.Context, arg ledgerdb.SetWorkspaceCheckoutBranchParams) (int64, error)
@@ -746,8 +777,50 @@ type WriteOps interface {
 	TouchApplicationKey(ctx context.Context, arg ledgerdb.TouchApplicationKeyParams) (int64, error)
 	DeleteApplicationKeysBefore(ctx context.Context, before string) (int64, error)
 	CreateApplicationEvent(ctx context.Context, arg ledgerdb.CreateApplicationEventParams) error
+	AddApplicationEventUse(ctx context.Context, arg ledgerdb.AddApplicationEventUseParams) error
+	RecordApplicationKeyUses(ctx context.Context, arg ledgerdb.RecordApplicationKeyUsesParams) error
+	ForgetApplicationAuditBefore(ctx context.Context, arg ledgerdb.ForgetApplicationAuditBeforeParams) (int64,
+		error)
+	// Applications' events and webhooks (migration 121, #1028).
+	NextApplicationEventSeq(ctx context.Context, applicationID string) (int64, error)
+	InsertApplicationEvent(ctx context.Context, arg ledgerdb.InsertApplicationEventParams) error
+	DeleteApplicationEventsBefore(ctx context.Context, before string) (int64, error)
+	InsertApplicationWebhook(ctx context.Context, arg ledgerdb.InsertApplicationWebhookParams) error
+	UpdateApplicationWebhook(ctx context.Context, arg ledgerdb.UpdateApplicationWebhookParams) (int64, error)
+	DeleteApplicationWebhook(ctx context.Context, applicationID string) (int64, error)
+	InsertApplicationWebhookDelivery(ctx context.Context, arg ledgerdb.InsertApplicationWebhookDeliveryParams) error
+	RetryApplicationWebhookDeliveries(ctx context.Context,
+		arg ledgerdb.RetryApplicationWebhookDeliveriesParams) (int64, error)
+	GiveUpSpentApplicationWebhookDeliveries(ctx context.Context,
+		arg ledgerdb.GiveUpSpentApplicationWebhookDeliveriesParams) (int64, error)
+	SettleApplicationWebhookDelivery(ctx context.Context, arg ledgerdb.SettleApplicationWebhookDeliveryParams) (int64,
+		error)
+	GiveUpApplicationWebhookDelivery(ctx context.Context, arg ledgerdb.GiveUpApplicationWebhookDeliveryParams) (int64,
+		error)
+	GiveUpApplicationWebhookDeliveriesBefore(ctx context.Context,
+		arg ledgerdb.GiveUpApplicationWebhookDeliveriesBeforeParams) (int64, error)
+	RestartApplicationWebhookDeliveries(ctx context.Context,
+		arg ledgerdb.RestartApplicationWebhookDeliveriesParams) (int64, error)
+	PostponeApplicationWebhookDeliveries(ctx context.Context,
+		arg ledgerdb.PostponeApplicationWebhookDeliveriesParams) (int64, error)
+	WakeApplicationWebhookDeliveries(ctx context.Context,
+		arg ledgerdb.WakeApplicationWebhookDeliveriesParams) (int64, error)
+	WakeApplicationWebhookDelivery(ctx context.Context,
+		arg ledgerdb.WakeApplicationWebhookDeliveryParams) (int64, error)
+	FailApplicationWebhookDeliveriesOf(ctx context.Context,
+		arg ledgerdb.FailApplicationWebhookDeliveriesOfParams) (int64, error)
+	DeleteSettledApplicationWebhookDeliveriesBefore(ctx context.Context, before string) (int64, error)
+	MarkBrowserLiveViewOpened(ctx context.Context, arg ledgerdb.MarkBrowserLiveViewOpenedParams) (int64, error)
 	InsertBrowserSession(ctx context.Context, arg ledgerdb.InsertBrowserSessionParams) error
 	SetBrowserSession(ctx context.Context, arg ledgerdb.SetBrowserSessionParams) (int64, error)
+	UpsertBrowserKeepAlive(ctx context.Context, arg ledgerdb.UpsertBrowserKeepAliveParams) error
+	SetBrowserKeepAliveState(ctx context.Context, arg ledgerdb.SetBrowserKeepAliveStateParams) (int64, error)
+	DeleteBrowserKeepAlive(ctx context.Context, contextID string) (int64, error)
+	DeleteBrowserKeepAlivesOfApplication(ctx context.Context, applicationID string) error
+	InsertBrowserKeepAliveRun(ctx context.Context, arg ledgerdb.InsertBrowserKeepAliveRunParams) error
+	SetBrowserKeepAliveRunAnswer(ctx context.Context, arg ledgerdb.SetBrowserKeepAliveRunAnswerParams) (int64, error)
+	EndBrowserKeepAliveRun(ctx context.Context, arg ledgerdb.EndBrowserKeepAliveRunParams) (int64, error)
+	PruneBrowserKeepAliveRuns(ctx context.Context, before string) error
 	InsertWorkspaceSchedule(ctx context.Context, arg ledgerdb.InsertWorkspaceScheduleParams) error
 	SetWorkspaceSchedule(ctx context.Context, arg ledgerdb.SetWorkspaceScheduleParams) (int64, error)
 	InsertWorkspaceScheduleRun(ctx context.Context, arg ledgerdb.InsertWorkspaceScheduleRunParams) error
@@ -757,6 +830,7 @@ type WriteOps interface {
 	FenceWorkspaceComputeUnsent(ctx context.Context, id string) (int64, error)
 	RecordBrowserSessionActivity(ctx context.Context, arg ledgerdb.RecordBrowserSessionActivityParams) (int64, error)
 	RecordNodeBrowserCapability(ctx context.Context, arg ledgerdb.RecordNodeBrowserCapabilityParams) error
+	RecordNodeGuestImages(ctx context.Context, arg ledgerdb.RecordNodeGuestImagesParams) error
 	InsertBrowserContext(ctx context.Context, arg ledgerdb.InsertBrowserContextParams) error
 	SetBrowserContextReady(ctx context.Context, arg ledgerdb.SetBrowserContextReadyParams) (int64, error)
 	MarkBrowserContextDeleted(ctx context.Context, arg ledgerdb.MarkBrowserContextDeletedParams) (int64, error)

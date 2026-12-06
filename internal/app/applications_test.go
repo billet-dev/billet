@@ -346,3 +346,56 @@ tiers:
 		}
 	}
 }
+
+// THE EDGE'S COUNTS OF A KEY'S USES REACH THE AUDIT FIELD FOR FIELD (#1029): its
+// application, key, method, route, source, status, minute and count, each where the
+// record keeps it, and the count of what was recorded answered.
+func TestTheApplicationsStoreRecordsAKeysUsesWhole(t *testing.T) {
+	t.Parallel()
+
+	a := bareAllocator(t)
+	store := edgeApplications{a: a, now: time.Now}
+	ctx := t.Context()
+
+	app, err := a.CreateApplication(ctx, alloc.NewApplication{Name: "counted",
+		Owner:    alloc.ApplicationOwner{ID: 1, Login: "acme", Type: "Organization"},
+		Quotas:   application.Quotas{Contexts: 1, ConcurrentSessions: 1, SessionsPerMinute: 1},
+		Ceilings: application.Quotas{Contexts: 1, ConcurrentSessions: 1, SessionsPerMinute: 1},
+		By:       "operator test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sum := sha256.Sum256([]byte("bak_countedkey"))
+
+	k, err := a.CreateApplicationKey(ctx, alloc.NewApplicationKey{ApplicationID: app.ID,
+		Hash: hex.EncodeToString(sum[:]), Prefix: "bak_countedk", Scopes: []string{"browser:sessions"},
+		By: "operator test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// LONG BEFORE ANY RUN, so the registration the real clock stamps is in no range read.
+	minute := time.Date(2020, 3, 1, 12, 3, 0, 0, time.UTC)
+
+	n, err := store.RecordKeyUses(ctx, []edge.KeyUse{{ApplicationID: app.ID, KeyID: k.ID, Method: "PATCH",
+		Route: "PATCH /api/v1/thing", Source: "198.51.100.9", Status: 418, Minute: minute, Uses: 7}})
+	if err != nil || n != 7 {
+		t.Fatalf("RecordKeyUses recorded %d, %v", n, err)
+	}
+
+	records, err := a.AuditRange(ctx, app.ID, minute, minute.Add(time.Minute), alloc.AuditPlace{}, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(records) != 1 {
+		t.Fatalf("recorded %+v", records)
+	}
+
+	if r := records[0]; r.Kind != application.EventKeyUsed || r.KeyID != k.ID || r.KeyPrefix != "bak_countedk" ||
+		r.Subject != "route:PATCH /api/v1/thing" || r.Detail != "PATCH 418" || r.Source != "198.51.100.9" ||
+		!r.At.Equal(minute) || r.Uses != 7 || r.Actor != application.ActorKey(app.ID, k.ID) {
+		t.Errorf("recorded %+v", r)
+	}
+}

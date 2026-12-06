@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"syscall"
 
+	"github.com/junioryono/billet/internal/agentauth"
+	"github.com/junioryono/billet/internal/agentguest"
 	"github.com/junioryono/billet/internal/cli"
 	"github.com/junioryono/billet/internal/guestcheckout"
 )
@@ -26,7 +28,7 @@ const defaultCheckoutDevice = "/dev/vdb"
 // defaultHomeDir is where a workspace's guest mounts its owner's home, and
 // defaultAgentUnit the unit its coding agent runs in (#1151).
 const (
-	defaultHomeDir   = "/var/lib/billet/home"
+	defaultHomeDir   = agentauth.HomeMount
 	defaultAgentUnit = "billet-guest-coding-agent.service"
 )
 
@@ -55,6 +57,7 @@ func checkoutServe(ctx context.Context, env cli.Env, args []string) error {
 	home := fs.String("home", defaultHomeDir, "where the owner's home is mounted, synced before the VM is stopped")
 	agentUnit := fs.String("agent-unit", defaultAgentUnit, "the coding agent's unit, ended before the VM is stopped")
 	systemctl := fs.String("systemctl", "/usr/bin/systemctl", "systemctl, by an absolute path")
+	account := fs.String("user", defaultSecretsUser, "the workspace's account, whose home an aborted suspend mounts again")
 
 	if err := cli.Parse(fs, args); err != nil {
 		return err
@@ -64,6 +67,15 @@ func checkoutServe(ctx context.Context, env cli.Env, args []string) error {
 		if !filepath.IsAbs(flag.path) {
 			return fmt.Errorf("billet guest checkout serve: %s names an absolute path, not %q", flag.name, flag.path)
 		}
+	}
+
+	// THE HOME BY ITS ONE SPELLING, whose parent is the directory above it, never itself; and
+	// THE RECEIVER'S, which mounts it at agentauth.HomeMount alone: a barrier acting on another
+	// path would find no home where the receiver's is, and never detach it.
+	*home = filepath.Clean(*home)
+	if *home != agentauth.HomeMount {
+		return fmt.Errorf("billet guest checkout serve: --home names %q, and the receiver mounts the owner's home "+
+			"at %s", *home, agentauth.HomeMount)
 	}
 
 	ctx, stop := signal.NotifyContext(ctx, syscall.SIGTERM, syscall.SIGINT)
@@ -103,8 +115,39 @@ func checkoutServe(ctx context.Context, env cli.Env, args []string) error {
 	agent := guestcheckout.SystemdAgent{Systemctl: *systemctl, Unit: *agentUnit, Home: *home, Checkout: *dir,
 		AttemptEnded: settle.attemptEnded, Restart: settle.startAgain, Ending: settle.ending}
 
-	if err := guestcheckout.Serve(ctx, listener, &guestcheckout.Server{Checkout: m, Agent: agent, Log: log},
-		log); err != nil {
+	// A SUSPENSION'S BARRIER (#514): its journal under /run, read again at every request, so a
+	// service that restarted mid-barrier continues where it was and thaws nothing it did not
+	// freeze; this guest's applications frozen through cgroup v2 but what it keeps running;
+	// the same home unmounted, and mounted again for the workspace's account from the
+	// document its receiver confirmed; and the clock set on the way back.
+	owner, err := agentAccount(*account)
+	if err != nil {
+		_ = listener.Close()
+
+		return fmt.Errorf("billet guest checkout serve: %w", err)
+	}
+
+	barrier := newCheckoutBarrier(*home, agentguest.HomeOwner{UID: owner.uid, GID: owner.gid}, *agentUnit)
+
+	// RECOVERED HERE, NEVER UNDONE: a journal holding the guest stays held, its frozen cgroups
+	// frozen, until its node's wake or unsuspend releases it; one that cannot be read refuses
+	// every barrier request and every settle until it can.
+	if j, err := barrier.Journal.Load(); err != nil {
+		log.Warn("the barrier's journal could not be read; suspends, wakes and settles are refused until it can",
+			"error", err)
+	} else if j.Phase != guestcheckout.PhaseIdle {
+		log.Info("a suspension's barrier holds this guest", "phase", j.Phase, "attempt", j.Attempt,
+			"frozen", len(j.Frozen))
+	}
+
+	// AND ITS OWNER STARTS IT AGAIN (#1462), judged at once and carried out the way its other
+	// restarts are, one start of it at a time, never while the barrier holds the guest.
+	starter := newAgentOwner(*systemctl, *agentUnit, env.Stderr)
+
+	// AND BILLET PUBLISHES A SCHEDULED RUN'S BRANCH THROUGH IT (#1321): its head read, and its
+	// push, as the checkout's owner, through the guest's credential helper alone.
+	if err := guestcheckout.Serve(ctx, listener, &guestcheckout.Server{Checkout: m, Agent: agent, Starter: starter,
+		Publisher: &m.Git, Barrier: barrier, Log: log}, log); err != nil {
 		return fmt.Errorf("billet guest checkout serve: %w", err)
 	}
 
@@ -113,4 +156,19 @@ func checkoutServe(ctx context.Context, env cli.Env, args []string) error {
 	}
 
 	return nil
+}
+
+// newCheckoutBarrier is the guest's suspension barrier as the checkout service holds it: its
+// journal beside the home's one lock, the freezer of the guest's cgroups, the home at home
+// for owner, and the agent's unit with its supervisor, which reads the settle's marker under
+// its lock outside the agent's unit.
+func newCheckoutBarrier(home string, owner agentguest.HomeOwner, agentUnit string) *guestcheckout.Barrier {
+	return &guestcheckout.Barrier{
+		Journal:      guestcheckout.FileJournal{Dir: guestcheckout.DefaultBarrierDir},
+		Apps:         &guestcheckout.CgroupFreezer{},
+		Home:         newBarrierHome(home, owner),
+		AgentCgroup:  "system.slice/" + agentUnit,
+		AgentHelpers: []string{"system.slice/" + agentSupervisorUnit},
+		SetClock:     setClock,
+	}
 }

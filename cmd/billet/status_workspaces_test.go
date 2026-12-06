@@ -1,10 +1,15 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/junioryono/billet/internal/alloc"
 	"github.com/junioryono/billet/internal/config"
+	"github.com/junioryono/billet/internal/state"
+	"github.com/junioryono/billet/internal/state/ledgertest"
 	"github.com/junioryono/billet/internal/workspace"
 )
 
@@ -58,10 +63,11 @@ func TestStatusSaysWhichWorkspaceHostsRefuseTheirOwnAddress(t *testing.T) {
 
 	got := ownAddressLines(hosts, true)
 	want := []string{
-		"own addr  1 of 4 workspace host(s) refuse their own public address to every workspace; " +
-			"require_own_address places a workspace on no other",
+		"own addr  1 of 4 host(s) of workspaces, browser sessions or golden builds refuse their own public " +
+			"address; require_own_address places none of them on any other",
 		"          b-host                   learns none (no node.egress.own_address)",
-		"          c-host                   learns one and has learned none yet",
+		"          c-host                   learns one and has learned none yet; placed no workspace or browser " +
+			"session until it does",
 		"          d-host                   too old to say",
 	}
 
@@ -72,5 +78,99 @@ func TestStatusSaysWhichWorkspaceHostsRefuseTheirOwnAddress(t *testing.T) {
 	if got := ownAddressLines(map[string]string{"a-host": "yes"}, false); len(got) != 1 ||
 		strings.Contains(got[0], "require_own_address") {
 		t.Fatalf("with one refusing and nothing required status said %q", got)
+	}
+
+	// A HOST STILL LEARNING ONE IS NAMED WITH NOTHING REQUIRED (#1511): it is placed nothing.
+	if got := ownAddressLines(map[string]string{"c-host": "could-not-tell", "b-host": "no"}, false); len(got) != 2 ||
+		!strings.Contains(got[1], "c-host") || !strings.Contains(got[1], "placed no workspace or browser session") {
+		t.Fatalf("with a host still learning and nothing required status said %q, want it alone named", got)
+	}
+}
+
+// STATUS NAMES EVERY HOST PLACED NO WORK FOR AN IMAGE IT HAS NOT SAID IT HOLDS (#1544): nothing
+// while none is, and otherwise a count, and each host with the images it lacks and whether it
+// has said what it holds.
+func TestStatusNamesTheHostsWaitingForAGuestImage(t *testing.T) {
+	t.Parallel()
+
+	if got := imagesWaitedLines(nil); got != nil {
+		t.Fatalf("with no host waiting status said %q", got)
+	}
+
+	got := imagesWaitedLines([]alloc.ImagesWaited{
+		{Node: "pool-o-1", Lacking: []string{"ubuntu-2404-x64"}, Unsaid: true},
+		{Node: "pool-o-2", Lacking: []string{"browser-base", "ubuntu-2404-x64"}},
+	})
+	want := []string{
+		"images    2 host(s) placed no work for a tier's @verified image they have not said they hold",
+		"          pool-o-1                 has not said which images it holds yet (ubuntu-2404-x64)",
+		"          pool-o-2                 holds no generation of browser-base, ubuntu-2404-x64 verified for its " +
+			"guest contract with its kernel on the host (importing, or none passed)",
+	}
+
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("status said\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// `billet status` NAMES A HOST WAITING FOR ITS GUEST IMAGE (#1544), driven through cmdStatus
+// against a ledger a Firecracker node registered in, so the line is proved printed by the
+// command and not only rendered.
+func TestStatusCommandNamesAHostWaitingForItsImage(t *testing.T) {
+	stateDir := ledgertest.Dir(t)
+	ctx := t.Context()
+
+	path := filepath.Join(t.TempDir(), "billet.yaml")
+	body := `
+server:
+  listen: 127.0.0.1:7717
+  state_dir: ` + stateDir + `
+  max_vcpu: 8
+  max_memory: 32GiB
+github:
+  org: acme
+  app_id: 1
+  installation_id: 2
+  private_key_path: /tmp/key.pem
+tiers:
+  - label: billet-fc-2
+    provider: firecracker
+    arch: x64
+    vcpu: 2
+    memory: 8GiB
+    image: ubuntu-2404-x64@verified
+`
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	db, err := state.Open(ctx, stateDir)
+	if err != nil {
+		t.Fatalf("open the ledger: %v", err)
+	}
+	tier := config.Tier{Label: "billet-fc-2", Provider: config.ProviderFirecracker, Arch: config.ArchX64,
+		GuestOS: config.GuestLinux, VCPU: 2, Memory: 8 * config.GiB, Image: "ubuntu-2404-x64@verified"}
+	a, err := alloc.New(db, alloc.Limits{MaxVCPU: 8, MaxMemory: 32 * config.GiB}, []config.Tier{tier})
+	if err != nil {
+		t.Fatalf("alloc.New: %v", err)
+	}
+	if _, err := a.RegisterNode(ctx, alloc.NodeRegistration{Name: "pool-o-1", Provider: config.ProviderFirecracker,
+		VCPU: 8, Memory: 32 * config.GiB, Architectures: []config.Arch{config.ArchX64},
+		WireMin: 12, WireMax: alloc.GuestImagesWireVersion, WireVersion: alloc.GuestImagesWireVersion}); err != nil {
+		t.Fatalf("RegisterNode: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	out := capture(t, func() {
+		if err := cmdStatus(ctx, processEnv(), []string{"--config", path}); err != nil {
+			t.Errorf("status: %v", err)
+		}
+	})
+
+	if !strings.Contains(out, "images    1 host(s) placed no work") ||
+		!strings.Contains(out, "pool-o-1                 has not said which images it holds yet (ubuntu-2404-x64)") {
+		t.Fatalf("status does not name the host waiting for its image:\n%s", out)
 	}
 }

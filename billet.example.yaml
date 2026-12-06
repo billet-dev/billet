@@ -318,10 +318,14 @@ server:
   #   # Applications' keys (ADR-044): a program an operator registers with
   #   # `billet applications create` calls the API with a key of its own. Absent,
   #   # such a key is refused. Each application's quotas start at defaults, and
-  #   # `billet applications quota` may raise them up to ceilings.
+  #   # `billet applications quota` may raise them up to ceilings. audit_retention
+  #   # is how long their audit (each key's use, each session, context and live
+  #   # view's token) is kept, from 24h to 87600h; 2160h (90 days) when absent.
+  #   # With no applications block at all, nothing of the audit is forgotten.
   #   applications:
   #     defaults: {contexts: 1000, concurrent_sessions: 5, sessions_per_minute: 30}
   #     ceilings: {contexts: 100000, concurrent_sessions: 1000, sessions_per_minute: 600}
+  #     audit_retention: 2160h
 
   # WORKSPACES (ADR-017): long-lived VMs restored from a golden snapshot, one per
   # task, which only an explicit request suspends or destroys. Absent, this control
@@ -391,6 +395,11 @@ server:
   #         client_role_arn: arn:aws:iam::123456789012:role/billet-homes-client
   #         # owners' uids, and billet's check's, each never shared or freed
   #         uid_range: {first: 1000000000, last: 1999999999}
+  #       # TOOLS' SIGN-INS KEPT IN THE HOME (#1339): each a directory under the
+  #       # workspace account's ~, kept in the home and linked from ~ at each launch or fork, so
+  #       # a sign-in in one workspace is there in the owner's next. Each reaches every
+  #       # workspace of its owner, scheduled runs and shared terminals among them.
+  #       persist: [.aws/sso]
   #     # SCHEDULED RUNS (#1321): the timezone every schedule's rule is read in (UTC
   #     # unless set), what one owner's schedules may hold, and how late a slot may
   #     # still fire (a minute to an hour) before it is recorded missed.
@@ -425,6 +434,11 @@ server:
   #   max_lifetime: 24h
   #   start_timeout: 3m
   #   view_bandwidth: 4MiB
+  #   # The sites a session runs at, each one of `sites:`: placed and started, and its
+  #   # browser golden built, only on a node registered at one of them, and one not yet
+  #   # recorded running elsewhere when the list changes released (site_not_offered).
+  #   # Absent, every site.
+  #   sites: [aws]
   #
   #   # An application's saved browser state (#1023): a context is kept between its
   #   # sessions, each save sealed on this control plane under the context's own data
@@ -440,6 +454,20 @@ server:
   #         region: us-west-2
   #       # or: directory: /var/lib/billet/server/browser-contexts
   #     save_timeout: 10m
+  #     # An application may keep a context signed in (#1032): on its schedule billet
+  #     # starts a short session of it, asks the application's probe whether it is
+  #     # signed in, and saves it only when it is. Absent, a keep-alive is refused.
+  #     # min_every and max_every bound what an application asks (min_every at least
+  #     # 1h); no more than max_per_window keep-alive sessions start in any window,
+  #     # deployment-wide; a keep-alive's session lives at most lifetime and its probe
+  #     # takes at most probe_timeout (10s to 2m); a window is at most 24h.
+  #     keep_alive:
+  #       min_every: 6h
+  #       max_every: 720h
+  #       window: 1h
+  #       max_per_window: 60
+  #       lifetime: 10m
+  #       probe_timeout: 60s
 
   # A workspace agent's Bedrock credential, for an owner who brings no
   # subscription login (#513): the control plane assumes the role the owner names,
@@ -1166,6 +1194,11 @@ node:
   cache:
     listen: 172.20.0.1:7718
     guest_endpoint: http://172.20.0.1:7718
+    # How full the site's Ceph cache pool may get (Ceph's percent_used, 1 to 85)
+    # before the node evicts the archives unused longest ahead of their retention;
+    # 75 when absent. A lower fill at which Ceph's nearfull would come first binds
+    # instead, and `billet check` says both.
+    # pool_fill_percent: 75
 
   # THREE SITE-LOCAL PULL-THROUGH CACHES, one Distribution instance per
   # upstream because proxy mode accepts one remote URL. Every endpoint is an

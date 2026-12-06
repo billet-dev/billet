@@ -2016,6 +2016,104 @@ check_home() {
 }
 # BILLET_GUEST_WORKSPACE_HOME_END
 
+# BILLET_GUEST_WORKSPACE_PERSIST_BEGIN
+# THE DIRECTORIES THE OWNER'S HOME PERSISTS (#1339), linked from the runner account's ~ into
+# the home once it is mounted and before anything of the owner's starts (the terminal, the
+# coding agent), so a tool's sign-in, such as the AWS CLI's SSO cache at ~/.aws/sso, reaches
+# every workspace of the owner. The host names them (home-persist, a JSON array) beside the
+# home's kind; billet links them AS THE ACCOUNT, NEVER ROOT, so nothing in the account's own
+# ~ becomes root's, keeping anything the account already has at a path. No such key asks
+# nothing; a home that is not mounted links nothing (billet holds the home to its mount, so
+# nothing here touches it); and a link that cannot be made is said and the workspace goes
+# on. BOUNDED, since what runs before the checkout service and the terminal must end: a
+# hard-mounted home whose node's tunnel stalls would otherwise hold them for as long. billet
+# runs under timeout, which alone signals it and its own process group (never a pid this
+# shell polls, which bash may reap and the kernel reuse), and ends by the bound and its kill's
+# grace whatever billet does, in the background writing to a file of root's on the guest's
+# own /run, never a pipe this shell waits to close. This shell signals nothing, and stops its
+# wait ten seconds past that, a backstop for a timeout that never ends. Only a whole line
+# billet wrote is an outcome: an entry with none by then, or with a line cut short, is
+# unknown. A read that got no answer is asked again after a fresh token, as the home's is.
+persist_home() {
+	local billet=${GUEST_BILLET:-/usr/libexec/billet/billet} persist persist_read persist_line persist_status
+	local persist_out=${BILLET_PERSIST_OUT:-/run/billet/persist.out} persist_pid persist_waited=0
+	# THE BOUND, one decimal number of seconds both timeout and this shell read alike: anything
+	# else (1m, 060, 0) is the default.
+	local persist_bound=${BILLET_PERSIST_BOUND:-60}
+	if ! [[ "$persist_bound" =~ ^[1-9][0-9]{0,3}$ ]]; then
+		persist_bound=60
+	fi
+	if [ ! -x "$billet" ]; then
+		return 0
+	fi
+	while :; do
+		persist_read=0
+		persist=$(fetch home-persist 2>/dev/null) || persist_read=$?
+		if [ "$persist_read" -eq 0 ] || [ "$persist_read" -eq 3 ]; then
+			break
+		fi
+		remint
+		sleep 5
+	done
+	if [ "$persist_read" -ne 0 ] || [ -z "$persist" ]; then
+		return 0
+	fi
+	# A FILE OF ITS OWN, made new, 0600, in root's /run: nothing an earlier start left is read as
+	# this one's.
+	if ! mkdir -p "${persist_out%/*}" || ! rm -f "$persist_out" ||
+		! (umask 077 && set -o noclobber && : >"$persist_out"); then
+		log "the directories the owner's home persists were not linked: their outcome could not be written"
+		return 0
+	fi
+	timeout -k 5 "$persist_bound" setpriv --reuid=runner --regid=runner --init-groups \
+		--inh-caps=-all -- env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+		"$billet" guest home persist --entries "$persist" >"$persist_out" 2>&1 &
+	persist_pid=$!
+	persist_status=
+	# PAST timeout'S OWN BOUND AND ITS KILL'S GRACE, so a run that ends is waited for; a pid
+	# reused meanwhile only keeps this waiting to the limit, never signalled.
+	while :; do
+		if ! kill -0 "$persist_pid" 2>/dev/null; then
+			persist_status=0
+			wait "$persist_pid" || persist_status=$?
+			break
+		fi
+		if [ "$persist_waited" -ge "$((persist_bound + 15))" ]; then
+			break
+		fi
+		sleep 1
+		persist_waited=$((persist_waited + 1))
+	done
+	# ONLY A WHOLE LINE OF AN OUTCOME'S SHAPE IS ONE: anything else billet wrote (its error, or
+	# what a full /run joined to a line cut short) is said as of no entry. A last line with no
+	# newline is one cut short (billet writes each whole): said as that, never as the outcome
+	# it begins like, which may name another entry.
+	local LC_ALL=C persist_outcome='^(persisted [A-Za-z0-9._/-]+|not persisted [A-Za-z0-9._/-]+: (exists|link_in_path|failed))$'
+	while IFS= read -r persist_line; do
+		if [ -z "$persist_line" ]; then
+			continue
+		elif [[ "$persist_line" =~ $persist_outcome ]]; then
+			log "$persist_line" || true
+		else
+			log "billet said, of no entry: $persist_line" || true
+		fi
+	done <"$persist_out" || log "what billet said of the directories the owner's home persists could not be read"
+	if [ -n "${persist_line:-}" ]; then
+		log "billet's last line was cut short, so it says nothing of its entry: $persist_line"
+	fi
+	if ! rm -f "$persist_out"; then
+		log "what billet said of the directories the owner's home persists could not be removed"
+	fi
+	if [ -z "$persist_status" ]; then
+		log "billet was not seen to end, so an entry of the owner's home's persisted directories with no whole line above is unknown"
+	elif [ "$persist_status" -eq 124 ] || [ "$persist_status" -eq 137 ]; then
+		log "billet was ended before it finished (status $persist_status), so an entry of the owner's home's persisted directories with no whole line above is unknown"
+	elif [ "$persist_status" -ne 0 ]; then
+		log "billet ended with status $persist_status, so an entry of the owner's home's persisted directories with no whole line above is unknown"
+	fi
+}
+# BILLET_GUEST_WORKSPACE_PERSIST_END
+
 # BILLET_GUEST_WORKSPACE_AGENT_BEGIN
 # THE CODING AGENT (#1151, ADR-017), last of what a workspace starts, so one that fails
 # costs its owner nothing else: in tmux, as the runner account, in the checkout, under
@@ -2422,6 +2520,37 @@ configure_git() {
 	fi
 }
 
+# BILLET_GUEST_GIT_IDENTITY_BEGIN
+# GIT COMMITS AS THE WORKSPACE'S OWNER (#1521): their GitHub login, and GitHub's noreply
+# address for their account, <id>+<login>@users.noreply.github.com, so a commit is theirs
+# on GitHub without billet knowing their email, and an unattended run's agent commits
+# without asking. The system's level, the lowest: an identity in the workspace account's
+# ~/.gitconfig or in the repository's own config wins. The id is held to GitHub's, and
+# the login to what billet takes for one (CheckLogin's, and the underscore a managed
+# user's carries), in the C locale so the match is bytes; one absent, unread or
+# malformed sets none, says so, and clears any identity left on this disk, so it is
+# never another's. A failure is said and passed over: the checkout must still mount.
+configure_git_identity() {
+	local login="" id="" read_login=0 read_id=0 LC_ALL=C
+	login=$(fetch owner) || read_login=$?
+	id=$(fetch owner-id) || read_id=$?
+	if [ "$read_login" -ne 0 ] || [ "$read_id" -ne 0 ] ||
+		[ "${#login}" -gt 39 ] || ! [[ "$login" =~ ^[A-Za-z0-9_][A-Za-z0-9_-]*$ ]] ||
+		! [[ "$id" =~ ^[1-9][0-9]{0,18}$ ]]; then
+		log "git is given no identity: the owner's login or id was absent, unread or not GitHub's"
+		git config --system --unset-all user.name >/dev/null 2>&1 || true
+		git config --system --unset-all user.email >/dev/null 2>&1 || true
+		return 0
+	fi
+	if git config --system --replace-all user.name "$login" &&
+		git config --system --replace-all user.email "$id+$login@users.noreply.github.com"; then
+		log "git commits as $login"
+	else
+		log "git could not be given the owner's identity; set it by hand"
+	fi
+}
+# BILLET_GUEST_GIT_IDENTITY_END
+
 # NO PREVIEW URLS BUT THIS WORKSPACE'S, before it reads what it runs, which may wait: a
 # fork restored from another workspace's snapshot holds that workspace's in /run, which
 # its application must never read as its own, and a guest that turns out to be no
@@ -2475,6 +2604,7 @@ if [ "$workload_read" -eq 0 ] && [ "$workload" = workspace ]; then
 		exit 1
 	fi
 	configure_git
+	configure_git_identity
 	if ! mount_checkout; then
 		exit 1
 	fi
@@ -2579,6 +2709,7 @@ if [ "$workload_read" -eq 0 ] && [ "$workload" = workspace ]; then
 	clone_checkout
 	fork_checkout
 	place_secrets
+	persist_home
 	# BILLET_GUEST_WORKSPACE_CHECKOUT_START_BEGIN
 	# WHAT THE CHECKOUT HOLDS (#1039): the service that answers the host what the checkout
 	# holds that is nowhere else, which a removal its owner asks without discard is refused or
@@ -2730,6 +2861,12 @@ if [ "$workload_read" -eq 0 ] && [ "$workload" = workspace ]; then
 	agent_attempt=${BILLET_AGENT_ATTEMPT_FILE:-/run/billet/agent-attempt}
 	agent_supervision=${BILLET_AGENT_SUPERVISION_FILE:-/run/billet/agent-supervision}
 	agent_restart=${BILLET_AGENT_RESTART_FILE:-/run/billet/agent-restart}
+	# AND THE ATTEMPT AN OWNER'S START BEGAN, AND THAT START (#1462): a snapshot's, mid-start or
+	# not, is never this workspace's.
+	agent_lineage=${BILLET_AGENT_LINEAGE_FILE:-/run/billet/agent-lineage}
+	agent_owner_start=${BILLET_AGENT_OWNER_START_FILE:-/run/billet/agent-owner-start}
+	# AND A SCHEDULED RUN'S FINISH ITS GUEST LATCHED (#1464): a snapshot's is another run's.
+	agent_finished=${BILLET_AGENT_FINISHED_FILE:-/run/billet/agent-finished}
 	# EACH RECORD BY ITS OWN rm, AND ONLY A RECORD'S NAME (state.json, state.<32 hex>.json or
 	# exit.<32 hex>.json, as the agent's start judges one): no argument list a full directory
 	# could overflow, and no file of the account's that is not a record. Each rm's own status
@@ -2748,7 +2885,8 @@ if [ "$workload_read" -eq 0 ] && [ "$workload" = workspace ]; then
 		done
 	}
 	if [ -x "${GUEST_BILLET:-/usr/libexec/billet/billet}" ]; then
-		if ! rm -f -- "$agent_attempt" || ! rm -f -- "$agent_supervision" "$agent_restart" || ! clear_agent_records; then
+		if ! rm -f -- "$agent_attempt" || ! rm -f -- "$agent_supervision" "$agent_restart" "$agent_lineage" \
+			"$agent_owner_start" "$agent_finished" || ! clear_agent_records; then
 			log "an earlier attempt or record of the coding agent's state could not be removed, so its state service and its supervisor do not start"
 		else
 			if systemctl start --no-block billet-guest-agent-state.service 2>/dev/null; then

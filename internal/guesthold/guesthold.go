@@ -126,8 +126,44 @@ const ClockTolerance = time.Second
 // its agent's copy of a fork's view (ForksCheckout); 6, that receiver holding the
 // workspace's repository token, and git's helper reading it there (ReceivesToken); 7, its
 // start asking its coding agent a scheduled run's prompt (TakesAgentTask); 8, its barrier
-// carrying an application's warm stack across a fork (CarriesWarmStack).
-const BarrierRevision = 8
+// carrying an application's warm stack across a fork (CarriesWarmStack); 9, its start
+// linking the directories its owner's home persists (PersistsHomeDirs); 10, its start
+// recording Claude Code's trust of its checkout and giving git its owner's identity
+// (RunsUnattended); 11, its checkout service's suspend, wake and unsuspend, the journalled
+// barrier of a suspension (Suspends, #514); 12, its checkout service publishing a scheduled
+// run's branch (PublishesBranch).
+const BarrierRevision = 12
+
+// PublishRevision is the first revision whose checkout service answers a head read and a push
+// of a scheduled run's branch (#1321), which billet asks to open the run's pull request. A
+// golden captured before answers neither, so its run is recorded as not published, and its
+// golden named to build again.
+const PublishRevision = 12
+
+// PublishesBranch reports whether a fork whose barrier ran revision publishes its branch.
+func PublishesBranch(revision int) bool { return revision >= PublishRevision }
+
+// UnattendedRevision is the first revision whose start records Claude Code's trust of its
+// checkout (#1520) and gives git its owner's GitHub identity (#1521), so a scheduled run's
+// agent neither stops at the folder-trust dialog with nobody there nor fails its first
+// commit. A golden captured before gives git no identity, and may not trust its checkout,
+// so a scheduled run is refused on it before its fork is released.
+const UnattendedRevision = 10
+
+// RunsUnattended reports whether a fork whose barrier ran revision may start a scheduled
+// run's agent with nobody at its terminal.
+func RunsUnattended(revision int) bool { return revision >= UnattendedRevision }
+
+// PersistRevision is the first revision whose start links each directory its owner's home
+// persists from the workspace account's ~ into the home (`billet guest home persist`,
+// #1339), reading the list from its metadata (home-persist). A golden captured before reads
+// no such key, so its workspace keeps every such directory on its own disk: started all the
+// same, and said.
+const PersistRevision = 9
+
+// PersistsHomeDirs reports whether a fork whose barrier ran revision links its home's
+// persisted directories.
+func PersistsHomeDirs(revision int) bool { return revision >= PersistRevision }
 
 // WarmStackRevision is the first revision whose barrier carries an application's golden's
 // warm stack across a fork (#518): its containers kept, each restarted through dockerd
@@ -196,6 +232,15 @@ const TokenRevision = 6
 // token in its receiver: one that does not reads it from its metadata, which no token
 // reaches any more, so its node gives it none.
 func ReceivesToken(revision int) bool { return revision >= TokenRevision }
+
+// SuspendRevision is the first revision whose checkout service prepares its guest for a
+// suspension's capture and releases it once restored (`suspend`, `wake`; #514): its agent
+// ended and started again, its applications frozen and thawed, its home unmounted.
+const SuspendRevision = 11
+
+// Suspends reports whether a guest whose barrier ran revision can be suspended: one that
+// cannot is refused a suspend in words, its golden to be built again.
+func Suspends(revision int) bool { return revision >= SuspendRevision }
 
 // MinBarrierRevision is the least a node accepts: a fork whose barrier proves less is
 // refused for good (RefusedUnsupported), and its golden must be captured again.

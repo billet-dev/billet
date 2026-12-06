@@ -3,10 +3,13 @@ package host
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -131,8 +134,23 @@ func Check(ctx context.Context, env cli.Env, args []string) error {
 	showAddress := fs.Bool("show-address", false,
 		"also print the public addresses this node refuses to every workspace as its own "+
 			"(node.egress.own_address), which the check otherwise only counts")
+	configOnly := fs.Bool("config-only", false,
+		"load and validate the config file and nothing else: no ledger, no network, no "+
+			"probe of this host; what a converge asks of a rendering before it installs one")
 	if err := cli.Parse(fs, args); err != nil {
 		return err
+	}
+
+	if *configOnly {
+		var others []string
+
+		fs.Visit(func(f *flag.Flag) {
+			if f.Name != "config" && f.Name != "config-only" {
+				others = append(others, "--"+f.Name)
+			}
+		})
+
+		return checkConfigOnly(env, *cfgPath, others)
 	}
 
 	_, err := runCheck(ctx, env, checkOptions{
@@ -141,6 +159,28 @@ func Check(ctx context.Context, env cli.Env, args []string) error {
 		maintenanceProbe: *maintenanceProbe,
 		showAddress:      *showAddress,
 	})
+
+	return err
+}
+
+// checkConfigOnly is `billet check --config-only`: the file loads and validates as
+// this billet reads it, or the refusal is the error (#1560). It reads that one file
+// and nothing it names, opens no ledger and asks no network, so its answer does
+// not depend on what the host has been prepared with (only a node with neither a
+// name nor a certificate bundle takes this host's name, as every load does), and
+// the host role asks it of a rendering before the rendering replaces the
+// installed file. Any other flag is refused beside it rather than ignored.
+func checkConfigOnly(env cli.Env, path string, others []string) error {
+	if len(others) > 0 {
+		return fmt.Errorf("billet check: --config-only checks the file alone, and refuses a full check's "+
+			"flags beside it: %s", strings.Join(others, ", "))
+	}
+
+	if _, err := config.Load(path); err != nil {
+		return err
+	}
+
+	_, err := fmt.Fprintf(env.Stdout, "config   %s: valid\n", path)
 
 	return err
 }
@@ -564,6 +604,16 @@ func runCheck(ctx context.Context, env cli.Env, opts checkOptions) (checkReport,
 				return report, errors.Join(cacheFailure, fmt.Errorf("node memory: %w", err))
 			}
 			printNodeMemory(env, cfg, contribution)
+			// WHAT THIS EC2 TYPE WAS MEASURED TO HOLD FOR ITSELF, or that it never was
+			// (#1030): a warning, never a refusal, since Firecracker runs wherever
+			// /dev/kvm does.
+			if line, warning := app.NodeHostTypeLine(cfg); line != "" {
+				prefix := "host     "
+				if warning {
+					prefix += "warning: "
+				}
+				fmt.Fprintln(env.Stdout, prefix+line)
+			}
 
 			// AND WHAT ITS MEMORY GUARD READS NOW (#754), refused here as the node's
 			// start refuses a host that cannot read it.
@@ -619,7 +669,7 @@ func runCheck(ctx context.Context, env cli.Env, opts checkOptions) (checkReport,
 			// cluster that is not answering (#922).
 			reportLVMFilter(ctx, env)
 
-			if err := checkCephCluster(ctx, env, cfg.Node.Ceph); err != nil {
+			if err := checkCephCluster(ctx, env, cfg.Node.Ceph, cfg.Node.CachePoolFillPercent()); err != nil {
 				return report, errors.Join(cacheFailure, err)
 			}
 
@@ -1130,11 +1180,26 @@ func reportSealingKeys(ctx context.Context, env cli.Env, cfg *config.Config, a *
 		fmt.Fprintf(env.Stdout, "secrets  could not list this host's key files beside the ledger's: %v\n", err)
 	}
 
-	unasked := 0
+	// WHAT THE SUMMARY SPEAKS FOR is the keys values wait on (app.WaitedOn): a key retired
+	// that wraps nothing is reported, and never keeps the summary from being said.
+	unasked, waited := 0, 0
+
+	for i := range report.Keys {
+		if app.WaitedOn(report.Keys[i].Key) {
+			waited++
+		}
+	}
 
 	if skipProbes {
 		for i := range report.Keys {
 			if k := &report.Keys[i]; k.Remote {
+				if !app.WaitedOn(k.Key) {
+					fmt.Fprintf(env.Stdout, "secrets  key %s (%s), held in AWS KMS as %s, wraps nothing and is not "+
+						"asked: no value waits on it\n", k.Key.ID, k.Key.State, k.Key.Ref)
+
+					continue
+				}
+
 				unasked++
 
 				fmt.Fprintf(env.Stdout, "secrets  key %s (%s), held in AWS KMS as %s, not asked: network probes are "+
@@ -1143,15 +1208,76 @@ func reportSealingKeys(ctx context.Context, env cli.Env, cfg *config.Config, a *
 		}
 	} else {
 		app.ProbeRemoteSealingKeys(ctx, deployment, &report)
+
+		// EACH KEY IN KMS IS SAID: one that answered, by its answer, and one retired that wraps
+		// nothing as not asked, since no value waits on it and its retirement told you it may
+		// be destroyed. One refused or unasked is said with the keys missing, below.
+		for i := range report.Keys {
+			switch k := &report.Keys[i]; {
+			case k.Remote && k.Probed && k.Held == nil:
+				fmt.Fprintf(env.Stdout, "secrets  key %s (%s), held in AWS KMS as %s, answers from this host\n",
+					k.Key.ID, k.Key.State, k.Key.Ref)
+			case k.Remote && !k.Probed && !app.WaitedOn(k.Key):
+				fmt.Fprintf(env.Stdout, "secrets  key %s (%s), held in AWS KMS as %s, wraps nothing and is not asked: "+
+					"no value waits on it\n", k.Key.ID, k.Key.State, k.Key.Ref)
+			}
+		}
 	}
 
 	missing := report.Missing()
 	foreign := app.ForeignOwnedKeys(cfg.Server.IdentityDir, report.Keys)
 
-	// EVERY ONE, never counting a key that was not asked.
-	if len(missing) == 0 && len(foreign) == 0 && unasked == 0 {
+	blocking, foreignWaited := 0, 0
+
+	for i := range missing {
+		if app.WaitedOn(missing[i].Key) {
+			blocking++
+		}
+	}
+
+	for i := range report.Keys {
+		if k := &report.Keys[i]; slices.Contains(foreign, k.Key.ID) && app.WaitedOn(k.Key) {
+			foreignWaited++
+		}
+	}
+
+	// EVERY ONE, never counting a key that was not asked, nor while a data key names a key the
+	// ledger does not register.
+	switch {
+	case blocking != 0 || foreignWaited != 0 || unasked != 0 || len(dangling) != 0:
+	case waited == len(report.Keys):
 		fmt.Fprintf(env.Stdout, "secrets  this host holds every one of the ledger's %d sealing keys\n",
 			len(report.Keys))
+	case waited == 0:
+		fmt.Fprintf(env.Stdout, "secrets  no value waits on any of the ledger's %d sealing keys\n", len(report.Keys))
+	default:
+		fmt.Fprintf(env.Stdout, "secrets  this host holds every one of the %d sealing keys values wait on, of the "+
+			"ledger's %d\n", waited, len(report.Keys))
+	}
+
+	// EACH KEY FILE THIS HOST HOLDS, BY ITS FINGERPRINT (never the key), and whether values
+	// wait on it: what an operator compares between two controllers before retiring one,
+	// since a retirement does not yet check that the survivor holds them (#1531). A file is
+	// listed only once it was read and proved the key the ledger fingerprinted, and one owned
+	// by another account says the control plane may not read it.
+	for i := range report.Keys {
+		if k := &report.Keys[i]; !k.Remote && k.Held == nil {
+			use := "values wait on it"
+
+			switch {
+			case !app.WaitedOn(k.Key):
+				use = "it wraps nothing"
+			case k.Key.State == alloc.SealingKeyPrevious && k.Key.UseKnown && k.Key.Wraps == 0:
+				use = "it wraps nothing now, and a ledger restored from before its rotation needs it"
+			}
+
+			if slices.Contains(foreign, k.Key.ID) {
+				use += "; owned by another account, so the control plane may not read it"
+			}
+
+			fmt.Fprintf(env.Stdout, "secrets  holds key %s (%s), fingerprint %s; %s\n", k.Key.ID, k.Key.State,
+				k.Key.Fingerprint, use)
+		}
 	}
 
 	for _, id := range foreign {
@@ -1192,11 +1318,26 @@ func reportSealingKeys(ctx context.Context, env cli.Env, cfg *config.Config, a *
 
 		why := "unreadable: " + k.Held.Error()
 
+		// THE WAY BACK IS NAMED BY WHAT WAS FOUND: an import puts an absent file back, never
+		// replaces one, so a file holding another key is moved aside first; a provider this
+		// billet does not know is no file at all.
+		remedy := "`billet sealing key import --from <archive>` puts it back"
+
 		switch {
 		case errors.Is(k.Held, sealing.ErrKeyAbsent):
 			why = "absent"
-		case errors.Is(k.Held, sealing.ErrKeyMismatch):
+		case errors.Is(k.Held, sealing.ErrKeyMismatch), errors.Is(k.Held, sealing.ErrNotThisDeployment):
 			why = "not the key the ledger recorded (its file holds another)"
+			if errors.Is(k.Held, sealing.ErrNotThisDeployment) {
+				why = "another deployment's (its file holds another's key)"
+			}
+
+			remedy = fmt.Sprintf("move %s aside, since an import never replaces a file, and then "+
+				"`billet sealing key import --from <archive>` puts it back",
+				strings.Join(keyFilesOf(cfg.Server.IdentityDir, k.Key.ID), " and "))
+		case errors.Is(k.Held, app.ErrUnknownProvider):
+			why = "held by a provider this billet does not know"
+			remedy = "a billet that knows its provider opens it, and no import does"
 		}
 
 		if !app.WaitedOn(k.Key) {
@@ -1206,9 +1347,42 @@ func reportSealingKeys(ctx context.Context, env cli.Env, cfg *config.Config, a *
 			continue
 		}
 
+		// A KEY ROTATED AWAY FROM THAT WRAPS NOTHING NOW opens nothing this ledger holds, and is
+		// still a key a ledger restored from before its rotation needs.
+		if k.Key.State == alloc.SealingKeyPrevious && k.Key.UseKnown && k.Key.Wraps == 0 {
+			fmt.Fprintf(env.Stdout, "secrets  WARN key %s (previous) is %s here: it wraps nothing now, and a ledger "+
+				"restored from before its rotation needs it until it is retired; %s\n", k.Key.ID, why, remedy)
+
+			continue
+		}
+
 		fmt.Fprintf(env.Stdout, "secrets  WARN key %s (%s) is %s here: no value sealed under it opens on this "+
-			"host until `billet sealing key import --from <archive>`\n", k.Key.ID, k.Key.State, why)
+			"host; %s\n", k.Key.ID, k.Key.State, why, remedy)
 	}
+}
+
+// keyFilesOf is where key id's file is, of the two places a key file is read from (beside
+// the others, and among the retired): each that holds something or could not be told not
+// to, or the first when both are proved empty.
+func keyFilesOf(identityDir, id string) []string {
+	places := []string{
+		filepath.Join(sealing.Dir(identityDir), sealing.FileName(id)),
+		filepath.Join(sealing.Dir(identityDir), sealing.RetiredName, sealing.FileName(id)),
+	}
+
+	var there []string
+
+	for _, p := range places {
+		if _, err := os.Lstat(p); !errors.Is(err, os.ErrNotExist) {
+			there = append(there, p)
+		}
+	}
+
+	if len(there) == 0 {
+		return places[:1]
+	}
+
+	return there
 }
 
 // localBackupDir is where the packaged backup unit writes, one directory per
@@ -1309,6 +1483,9 @@ func printNodeMemory(env cli.Env, cfg *config.Config, c config.Contribution) {
 	reserved := "nothing reserved"
 	if c.Reserved > 0 {
 		reserved = c.Reserved.String() + " reserved for the host"
+	}
+	if c.HostMemory > 0 {
+		reserved += ", " + c.HostMemory.String() + " held back for this " + c.HostType
 	}
 
 	fmt.Fprintf(env.Stdout, "memory   offers %s to guests: %s detected, node.max_memory %s, %s\n",

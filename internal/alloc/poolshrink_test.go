@@ -34,8 +34,8 @@ func TestAPoolHostsIdlenessDecidesItsReleaseInOneTransaction(t *testing.T) {
 
 	idle, err := a.PoolIdleHosts(ctx)
 	if err != nil || len(idle) != 1 || idle[0].Order != "pa" || idle[0].Node != node ||
-		idle[0].Arch != config.ArchX64 || !idle[0].Since.Equal(start) {
-		t.Fatalf("a host just admitted: %+v, %v; want it idle since its admission", idle, err)
+		idle[0].Arch != config.ArchX64 || !idle[0].Since.Equal(start) || !idle[0].Joined.Equal(start) {
+		t.Fatalf("a host just admitted: %+v, %v; want it idle since its admission, and joined then", idle, err)
 	}
 
 	now = start.Add(10 * time.Minute)
@@ -46,7 +46,7 @@ func TestAPoolHostsIdlenessDecidesItsReleaseInOneTransaction(t *testing.T) {
 	if idle, err := a.PoolIdleHosts(ctx); err != nil || len(idle) != 0 {
 		t.Fatalf("a host holding a lease is idle: %+v, %v", idle, err)
 	}
-	if err := a.ReleaseIdlePoolHost(ctx, "pa", now, 0, "idle"); !errors.Is(err, ErrPoolHostNotIdle) {
+	if err := a.ReleaseIdlePoolHost(ctx, "pa", now, 0, "idle", PoolReady{}); !errors.Is(err, ErrPoolHostNotIdle) {
 		t.Fatalf("releasing a host that holds a lease answered %v", err)
 	}
 	if o := readOrder(t, a, "pa"); !o.ReleaseRequested.IsZero() {
@@ -60,18 +60,18 @@ func TestAPoolHostsIdlenessDecidesItsReleaseInOneTransaction(t *testing.T) {
 		t.Fatal(err)
 	}
 	idle, err = a.PoolIdleHosts(ctx)
-	if err != nil || len(idle) != 1 || !idle[0].Since.Equal(ended) {
-		t.Fatalf("after its job: %+v, %v; want it idle since the job ended", idle, err)
+	if err != nil || len(idle) != 1 || !idle[0].Since.Equal(ended) || !idle[0].Joined.Equal(start) {
+		t.Fatalf("after its job: %+v, %v; want it idle since the job ended, still joined at its admission", idle, err)
 	}
-	if err := a.ReleaseIdlePoolHost(ctx, "pa", ended.Add(-time.Second), 0, "idle"); !errors.Is(err, ErrPoolHostNotIdle) {
+	if err := a.ReleaseIdlePoolHost(ctx, "pa", ended.Add(-time.Second), 0, "idle", PoolReady{}); !errors.Is(err, ErrPoolHostNotIdle) {
 		t.Fatalf("a host idle for less than the cutoff answered %v", err)
 	}
-	if err := a.ReleaseIdlePoolHost(ctx, "pa", ended, 0, ""); err == nil {
+	if err := a.ReleaseIdlePoolHost(ctx, "pa", ended, 0, "", PoolReady{}); err == nil {
 		t.Fatal("an idle release with no reason was asked for")
 	}
 
 	now = ended.Add(30 * time.Minute)
-	if err := a.ReleaseIdlePoolHost(ctx, "pa", now.Add(-20*time.Minute), 0, "idle past idle_after"); err != nil {
+	if err := a.ReleaseIdlePoolHost(ctx, "pa", now.Add(-20*time.Minute), 0, "idle past idle_after", PoolReady{}); err != nil {
 		t.Fatalf("a host idle past the cutoff: %v", err)
 	}
 	o := readOrder(t, a, "pa")
@@ -84,7 +84,7 @@ func TestAPoolHostsIdlenessDecidesItsReleaseInOneTransaction(t *testing.T) {
 	if idle, err := a.PoolIdleHosts(ctx); err != nil || len(idle) != 0 {
 		t.Fatalf("a host whose release was asked for is still offered: %+v, %v", idle, err)
 	}
-	if err := a.ReleaseIdlePoolHost(ctx, "pa", now, 0, "again"); !errors.Is(err, ErrPoolHostNotIdle) {
+	if err := a.ReleaseIdlePoolHost(ctx, "pa", now, 0, "again", PoolReady{}); !errors.Is(err, ErrPoolHostNotIdle) {
 		t.Fatalf("a second idle release answered %v", err)
 	}
 }
@@ -108,13 +108,13 @@ func TestAnIdleReleaseCountsTheFloorInItsOwnTransaction(t *testing.T) {
 	if _, err := a.RequestPoolRelease(ctx, "pb", "a person's word"); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.ReleaseIdlePoolHost(ctx, "pa", cutoff, 1, "idle"); !errors.Is(err, ErrPoolAtFloor) {
+	if err := a.ReleaseIdlePoolHost(ctx, "pa", cutoff, 1, "idle", PoolReady{}); !errors.Is(err, ErrPoolAtFloor) {
 		t.Fatalf("releasing the floor's last host answered %v", err)
 	}
 	if o := readOrder(t, a, "pa"); !o.ReleaseRequested.IsZero() {
 		t.Fatal("a release refused at the floor was recorded")
 	}
-	if err := a.ReleaseIdlePoolHost(ctx, "pa", cutoff, 0, "idle"); err != nil {
+	if err := a.ReleaseIdlePoolHost(ctx, "pa", cutoff, 0, "idle", PoolReady{}); err != nil {
 		t.Fatalf("with no floor: %v", err)
 	}
 }
@@ -135,15 +135,15 @@ func TestAnUnregisteredHostHoldsNoFloor(t *testing.T) {
 	if o := readOrder(t, a, "pb"); o.NodeName != PoolNodeName("pb") {
 		t.Fatalf("pb's order names %q; the approval links its node before it registers", o.NodeName)
 	}
-	if serving, err := a.PoolServingHosts(ctx); err != nil || serving[config.ArchX64] != 1 {
+	if serving, err := a.PoolServingHosts(ctx, PoolReady{}); err != nil || serving[config.ArchX64] != 1 {
 		t.Fatalf("serving = %v, %v; want only the registered host", serving, err)
 	}
 	now = now.Add(time.Hour)
 	cutoff := now.Add(-20 * time.Minute)
-	if err := a.ReleaseIdlePoolHost(ctx, "pa", cutoff, 1, "idle"); !errors.Is(err, ErrPoolAtFloor) {
+	if err := a.ReleaseIdlePoolHost(ctx, "pa", cutoff, 1, "idle", PoolReady{}); !errors.Is(err, ErrPoolAtFloor) {
 		t.Fatalf("releasing the floor's only registered host answered %v", err)
 	}
-	if err := a.ReleaseIdlePoolHost(ctx, "pb", cutoff, 1, "idle"); err != nil {
+	if err := a.ReleaseIdlePoolHost(ctx, "pb", cutoff, 1, "idle", PoolReady{}); err != nil {
 		t.Fatalf("releasing a host that never registered, at the floor: %v", err)
 	}
 }
@@ -177,19 +177,19 @@ func TestAHostPlacementWouldNotUseHoldsNoFloor(t *testing.T) {
 				}
 			}
 			exec(set)
-			if serving, err := a.PoolServingHosts(ctx); err != nil || serving[config.ArchX64] != 1 {
+			if serving, err := a.PoolServingHosts(ctx, PoolReady{}); err != nil || serving[config.ArchX64] != 1 {
 				t.Fatalf("serving = %v, %v; want only the host placement would use", serving, err)
 			}
 			now = now.Add(time.Hour)
 			cutoff := now.Add(-20 * time.Minute)
-			if err := a.ReleaseIdlePoolHost(ctx, "pa", cutoff, 1, "idle"); !errors.Is(err, ErrPoolAtFloor) {
+			if err := a.ReleaseIdlePoolHost(ctx, "pa", cutoff, 1, "idle", PoolReady{}); !errors.Is(err, ErrPoolAtFloor) {
 				t.Fatalf("releasing the floor's only serving host answered %v", err)
 			}
 			if o := readOrder(t, a, "pa"); !o.ReleaseRequested.IsZero() {
 				t.Fatal("a release refused at the floor was recorded")
 			}
 			// AND ITS OWN RELEASE TAKES NOTHING FROM THE FLOOR.
-			if err := a.ReleaseIdlePoolHost(ctx, "pb", cutoff, 1, "idle"); err != nil {
+			if err := a.ReleaseIdlePoolHost(ctx, "pb", cutoff, 1, "idle", PoolReady{}); err != nil {
 				t.Fatalf("releasing the host that serves nothing, at the floor: %v", err)
 			}
 		})
@@ -223,7 +223,7 @@ func TestAnUnreadableIdleTimeInTheLedgerIsNeverIdle(t *testing.T) {
 	if idle, err := a.PoolIdleHosts(ctx); err != nil || len(idle) != 0 {
 		t.Fatalf("a host with an unreadable job end is listed idle: %+v, %v", idle, err)
 	}
-	if err := a.ReleaseIdlePoolHost(ctx, "pa", now, 0, "idle"); !errors.Is(err, ErrPoolHostNotIdle) {
+	if err := a.ReleaseIdlePoolHost(ctx, "pa", now, 0, "idle", PoolReady{}); !errors.Is(err, ErrPoolHostNotIdle) {
 		t.Fatalf("releasing it answered %v", err)
 	}
 	if o := readOrder(t, a, "pa"); !o.ReleaseRequested.IsZero() {

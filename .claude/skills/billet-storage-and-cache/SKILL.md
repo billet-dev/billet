@@ -24,7 +24,7 @@ Each invariant below is one line here and stated in full, with the incident or m
 - **A real build on RBD costs 2%, and the fio number that said otherwise measured a machine doing nothing but IO.**
 - **The ebs-s3 store's first real publication was refused twice by things every fake accepted.**
 - **A candidate is verified as it is published, not only as it was written.**
-- **A Firecracker node on AWS metal attaches its site's volumes to its own instance, and detaches one only on proof nothing holds it (ADR-030, #827).**
+- **A Firecracker node on EC2 attaches its site's volumes to its own instance, and detaches one only on proof nothing holds it (ADR-030, #827).**
 - **EC2 carries one instance's attachments out in order, so a self-attaching store detaches one at a time, after its waiting attaches (#861).**
 - **Every device billet maps fails an OSD request after five minutes, rather than waiting for ever.**
 - **A volume whose writes never reached its storage is discarded, never published, and the kernel says so once.**
@@ -32,13 +32,16 @@ Each invariant below is one line here and stated in full, with the incident or m
 - **A discard is storage, not compute, and never runs on the node's command path (#223).**
 - **On Ceph, a discard moves to the trash and the node's sweep deletes (#280, #292).**
 - **A superseded generation outlives its last use by an hour, not its key's retention (#799).**
+- **A candidate is named in its session's record before it is made, and one its publication gave up goes (#1523).**
 - **Past a fill of the pool, the generations unused longest go ahead of their retention.**
+- **An eviction to a goal goes in short steps, reading the pool between them (#1524).**
 - **A compaction is a clone and a flatten, never `rbd cp`.**
 - **Every cache image carries object-map, and every command that changes one keeps the kernel client (#394).**
 - **Storage background work yields to jobs (#394).**
 - **An intact orphan volume is reclaimed by an operator, on proof, through the trash (#301).**
 - **A kernel mapping no job accounts for is unmapped on proof, never forced, and counted (#494).**
 - **A golden's system disk is the builder's clone, renamed in place and labelled, its files shared beside it, and only a reclaim its own deployment asks for removes it (#508).**
+- **A suspended workspace's root disk is its clone, snapshotted, stamped and renamed `suspended-<generation>`; a resume proves its stamp and an empty diff, a failed one renames it back, and the reap keeps its generation through a trashed golden (#514).**
 - **A node's origin clone is one read-only map of one generation, proved that generation's before it is booted from, and the kernel refuses its release while a volume reads it (ADR-033).**
 - **A breaker per node and store stops jobs asking a store that has stopped answering, and decides nothing else (#531).**
 - **A workspace's checkout is `workspace-<id>` in the cache pool, mapped on one host at a time and never swept (#976).**

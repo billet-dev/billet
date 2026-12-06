@@ -61,10 +61,36 @@ var (
 	conversationRe = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 )
 
+// homeMountBound is how long the receiver waits for the home's lock, and gives its mount.
+const homeMountBound = 30 * time.Second
+
 // mountHome is the receiver's handler of a home (#513): the document parsed strictly,
 // the home mounted at agentauth.HomeMount with the agents' directories in it, given to
-// owner. Its answers are the guest's own word; nothing of the document is logged.
-func mountHome(owner agentguest.HomeOwner, log *slog.Logger) func([]byte) guestsecrets.HomeAnswer {
+// owner.
+//
+// AND KEPT FOR A SUSPENSION'S BARRIER (#514), which mounts it again from it after an
+// aborted suspend:
+//   - refused while the barrier holds the guest in any phase but suspended (the push before
+//     a wake), a wake's own release (the push again of a home lost after its proof) and an
+//     unsuspend's owed remount (a document gone stale replaced), or while its journal cannot
+//     be read, so no mount runs beside the barrier's own;
+//   - under the home's lock, which the barrier's unmount and mount again also take, so one
+//     owner mutates the home at a time across both services;
+//   - its document kept as pending before it is mounted, and made the confirmed one only
+//     once its mount is proved that home, so the last confirmed one stays until a
+//     replacement is verified;
+//   - A DOCUMENT IS CONFIRMED ONLY FOR A MOUNT IT MADE: a home already mounted is answered
+//     mounted only for the very document confirmed for it, and refused for any other, since
+//     an existing mount says nothing of a key or an access point it was never made with; a
+//     mount that failed leaving no home drops its pending document, and one that may have
+//     left one keeps it, which holds every suspend as could-not-tell until a push succeeds.
+//
+// Its answers are the guest's own word; nothing of the document is logged.
+func mountHome(ctx context.Context, owner agentguest.HomeOwner, held heldHome, barrier guestcheckout.JournalStore, lock homeLock,
+	kernel homeKernel, log *slog.Logger,
+) func([]byte) guestsecrets.HomeAnswer {
+	refused := guestsecrets.HomeAnswer{Outcome: guestsecrets.HomeRefused, Reason: guestsecrets.HomeReasonMount}
+
 	return func(document []byte) guestsecrets.HomeAnswer {
 		home, err := agentauth.ParseGuestHome(document)
 		if err != nil {
@@ -73,10 +99,72 @@ func mountHome(owner agentguest.HomeOwner, log *slog.Logger) func([]byte) guests
 			return guestsecrets.HomeAnswer{Outcome: guestsecrets.HomeRefused, Reason: guestsecrets.HomeReasonRules}
 		}
 
-		if err := agentguest.MountHome(home, agentauth.HomeMount, owner); err != nil {
-			log.Warn("the owner's home could not be mounted", "home", home, "error", err)
+		ctx, cancel := context.WithTimeout(ctx, homeMountBound)
+		defer cancel()
 
-			return guestsecrets.HomeAnswer{Outcome: guestsecrets.HomeRefused, Reason: guestsecrets.HomeReasonMount}
+		err = lock.homeOp(ctx, func() error {
+			j, err := barrier.Load()
+			if err != nil {
+				return fmt.Errorf("the barrier's journal could not be read: %w", err)
+			}
+
+			// A PUSH BEFORE A WAKE, OR AGAIN DURING ITS RELEASE: a wake proves the home mounted
+			// before anything is released, and one whose home went since asks for it again. AND
+			// ONE WHILE AN UNSUSPEND OWES THE HOME'S MOUNT AGAIN, which mounts it from the
+			// confirmed document: a push replaces one gone stale, and the unsuspend asked again
+			// proves the home pushed, never held for good on a document that cannot be mounted.
+			waking := j.Phase == guestcheckout.PhaseWaking &&
+				((j.Release == guestcheckout.EndedWoken && j.HomeOp == "") ||
+					(j.Release == guestcheckout.EndedUnsuspended && j.HomeOp == guestcheckout.HomeOpRemount))
+			if j.Phase != guestcheckout.PhaseIdle && j.Phase != guestcheckout.PhaseSuspended && !waking {
+				return fmt.Errorf("a suspension's barrier holds this guest (%s)", j.Phase)
+			}
+
+			// A DOCUMENT AN EARLIER RECEIVER KEPT AND NEVER CONFIRMED IS SETTLED FIRST: its home
+			// mounted is confirmed for it, none is dropped. Only then is this one judged.
+			if err := settlePending(held, kernel, agentauth.HomeMount, owner); err != nil {
+				return fmt.Errorf("a home's document was kept and never confirmed: %w", err)
+			}
+
+			switch err := kernel.at(agentauth.HomeMount); {
+			case err == nil:
+				// MOUNTED ALREADY: a push asked again of the very document confirmed for it is
+				// prepared again and proved; any other is refused.
+				confirmed, kept, cerr := held.confirmed()
+				if cerr != nil || !kept || !bytes.Equal(confirmed, document) {
+					return errors.Join(errors.New("a home is mounted that this document did not establish"), cerr)
+				}
+
+				return prepareMounted(kernel, home, agentauth.HomeMount, owner, func() error { return nil })
+			case !errors.Is(err, agentguest.ErrNoHome):
+				return err
+			}
+
+			if err := held.keep(document); err != nil {
+				return fmt.Errorf("its document could not be kept for a suspend: %w", err)
+			}
+
+			if err := kernel.mountNew(home, agentauth.HomeMount, owner); err != nil {
+				// NOTHING MOUNTED IS NOTHING PENDING, AND NEITHER IS A HOME THAT WAS THERE BEFORE
+				// THIS MOUNT (refused as mounted): it is not this document's, and a settle would
+				// take it for one. Anything else stays could-not-tell.
+				if errors.Is(err, agentguest.ErrMounted) || errors.Is(kernel.at(agentauth.HomeMount), agentguest.ErrNoHome) {
+					err = errors.Join(err, held.dropPending())
+				}
+
+				return err
+			}
+
+			if err := kernel.mounted(home, agentauth.HomeMount); err != nil {
+				return fmt.Errorf("what is mounted is not the home pushed: %w", err)
+			}
+
+			return held.confirm()
+		})
+		if err != nil {
+			log.Warn("the owner's home was not mounted", "home", home, "error", err)
+
+			return refused
 		}
 
 		log.Info("mounted the owner's home", "home", home, "at", agentauth.HomeMount)
@@ -85,7 +173,7 @@ func mountHome(owner agentguest.HomeOwner, log *slog.Logger) func([]byte) guests
 	}
 }
 
-// agent is `billet guest agent start|report|serve|exec|supervise`.
+// agent is `billet guest agent start|report|serve|exec|supervise|trust`.
 func agent(ctx context.Context, env cli.Env, args []string) error {
 	if len(args) > 0 {
 		switch args[0] {
@@ -99,10 +187,12 @@ func agent(ctx context.Context, env cli.Env, args []string) error {
 			return agentExec(ctx, env, args[1:], runAgent(env), rootOnly)
 		case "supervise":
 			return agentSupervise(ctx, env, args[1:])
+		case "trust":
+			return agentTrust(env, args[1:])
 		}
 	}
 
-	return errors.New("usage: billet guest agent <start|report|serve|exec|supervise> [flags] (run inside a " +
+	return errors.New("usage: billet guest agent <start|report|serve|exec|supervise|trust> [flags] (run inside a " +
 		"workspace's VM)")
 }
 
@@ -118,6 +208,28 @@ type agentStartConfig struct {
 	// start leaves the prompt, root's, for the agent's own command to read; billet is this
 	// binary, which reads it.
 	prompt, permissionMode, promptFile, billet string
+	// scheduled is a start whose request is a scheduled run's (#1321), taken from the request
+	// before a restart drops its prompt: nobody is at its terminal (unattended).
+	scheduled bool
+	// owner is a start its workspace's owner asked (#1462), each of whose attempts is named in
+	// lineage, root's, before it is recorded, so the supervisor takes it up as a new lineage.
+	owner                 bool
+	lineage, ownerRequest string
+	// task is a scheduled run's prompt as its request carries it, whatever this start asks of
+	// the agent (#1464): a run whose request carries one is a scheduled run's. continued is a
+	// resume that restarts a scheduled run's agent, which its command passes billet's own
+	// continuation; replaced is an attempt that replaces an earlier one of this start, which
+	// ended as it began.
+	task                string
+	continued, replaced bool
+	// finished is where a scheduled run's finish is latched (#1464), and finishedRun says it is,
+	// or may be, as the start read it under its lock: no run is told to go on over it.
+	finished    string
+	finishedRun bool
+	// promptAsked is a scheduled run's prompt asked of an agent before, or that may have been, as
+	// the record or the lineage of the attempt this one replaces says (#1464, agentLineage's
+	// PromptAsked): no begin asks it again.
+	promptAsked bool
 }
 
 // defaultAgentPrompt is where a start leaves its scheduled run's prompt, root's, for the
@@ -363,8 +475,13 @@ func (c agentStartConfig) argv() []string {
 func (c agentStartConfig) command() []string {
 	cmd := []string{c.billet, "guest", "agent", "exec", "--state", c.state}
 
-	if c.prompt != "" && !c.resume {
+	switch {
+	case c.prompt != "" && !c.resume:
 		cmd = append(cmd, "--prompt", c.promptFile)
+	case c.continued && c.resume:
+		// A SCHEDULED RUN'S AGENT STARTED AGAIN IS TOLD TO GO ON, in billet's own words, never its
+		// owner's prompt again (#1464): a resume with nothing to answer waits at its prompt.
+		cmd = append(cmd, "--continuation")
 	}
 
 	return append(append(cmd, "--"), c.argv()...)
@@ -398,10 +515,17 @@ func readAgentRequest(path string, c *agentStartConfig) error {
 		return err
 	}
 
-	c.checkout, c.name, c.conversation, c.resume, c.home = req.Checkout, req.Name, req.Conversation, req.Resume, req.Home
-	c.prompt, c.permissionMode = req.Prompt, req.PermissionMode
+	takeRequest(c, req)
 
 	return nil
+}
+
+// takeRequest puts req's start in c, and whether req is a scheduled run's, which a restart that
+// drops its prompt keeps.
+func takeRequest(c *agentStartConfig, req agentRequest) {
+	c.checkout, c.name, c.conversation, c.resume, c.home = req.Checkout, req.Name, req.Conversation, req.Resume, req.Home
+	c.prompt, c.permissionMode, c.task = req.Prompt, req.PermissionMode, req.Prompt
+	c.scheduled = req.Prompt != "" || req.PermissionMode != ""
 }
 
 // readRequestFile is the request at path, refusing a file roots does not judge root's alone,
@@ -460,6 +584,10 @@ var (
 	startRoots    = rootOnly
 )
 
+// latchRoots judges what an attempt's begin reads as root's when it latches a finish (#1464); a
+// variable so a test that is not root, and runs alone, names its own.
+var latchRoots = rootOnly
+
 func agentStart(ctx context.Context, env cli.Env, args []string) error {
 	fs := cli.NewFlagSet("billet guest agent start", env.Stdout)
 
@@ -481,13 +609,18 @@ func agentStart(ctx context.Context, env cli.Env, args []string) error {
 		"where a scheduled run's prompt is left for the agent's command, root's")
 	restart := fs.String("restart", "", "the restart the agent's supervisor asks, root's: a resume of its "+
 		"conversation, only while the attempt it names is the one recorded")
+	fs.StringVar(&c.lineage, "lineage", defaultAgentLineage,
+		"where an owner's start names each attempt it begins, root's, for the supervisor")
+	fs.StringVar(&c.finished, "finished", defaultAgentFinished,
+		"where a scheduled run's finish is latched before its agent is started again, root's")
 
 	if err := cli.Parse(fs, args); err != nil {
 		return err
 	}
 
-	if !filepath.IsAbs(c.attempt) || !filepath.IsAbs(c.promptFile) {
-		return errors.New("--attempt and --prompt-file are absolute paths")
+	if !filepath.IsAbs(c.attempt) || !filepath.IsAbs(c.promptFile) || !filepath.IsAbs(c.lineage) ||
+		!filepath.IsAbs(c.finished) {
+		return errors.New("--attempt, --prompt-file, --lineage and --finished are absolute paths")
 	}
 
 	// THIS BINARY, which reads a scheduled run's prompt for the agent's command (#1321).
@@ -542,6 +675,13 @@ func agentStart(ctx context.Context, env cli.Env, args []string) error {
 		bound += agentEndWait
 	}
 
+	// AN OWNER'S RESTART WAITS FOR THE SESSION IT ENDS (#1462), the agent's own escalation and all,
+	// beside its start's bound: given to any owner's ticket, which the one read under the lock may
+	// turn out to be.
+	if early.Owner {
+		bound += agentStopWait
+	}
+
 	ctx, cancel := context.WithTimeout(ctx, bound)
 	defer cancel()
 
@@ -554,6 +694,10 @@ func agentStart(ctx context.Context, env cli.Env, args []string) error {
 	}
 	defer unlock()
 
+	// A SCHEDULED RUN WHOSE FINISH IS LATCHED, OR MAY BE, IS NEVER TOLD TO GO ON (#1464), read once
+	// under the lock: neither by a restart nor by a fallback of this start.
+	c.finishedRun = c.task != "" && runFinished(c.finished, startRoots)
+
 	// A SUPERVISOR'S RESTART (#1391), its unit's reload: only of the attempt it judged ended,
 	// still the one recorded under this lock, so a start that replaced it meanwhile is never
 	// undone; and a resume of its conversation, never asked its prompt again.
@@ -562,6 +706,27 @@ func agentStart(ctx context.Context, env cli.Env, args []string) error {
 	if *restart != "" {
 		if c, ticket, err = restartOf(c, *restart, startRoots); err != nil {
 			return err
+		}
+
+		// AN OWNER'S TICKET ON A RELOAD IS ITS OWNER'S START'S ONLY WHILE THAT START IS UNDER WAY: one
+		// whose start was refused or carried out is no later reload's, a person's by hand among them.
+		if ticket.Owner {
+			if err := ownerTicketHolds(ownerStartRecord, ticket, startRoots, time.Now()); err != nil {
+				return fmt.Errorf("billet guest agent start: %w", err)
+			}
+		}
+	} else {
+		// THE UNIT'S START AN OWNER ASKED (#1462), of a unit that was not running: taken up as the
+		// owner's ticket says, a resume of its conversation, only while the attempt it names is the
+		// one recorded. Any other ticket is a reload's alone, a spent one names an attempt no longer
+		// recorded, and one that cannot be read starts nothing.
+		owned, taken, ok, err := ownersStart(c, ownerTicket, ownerStartRecord, startRoots)
+		if err != nil {
+			return fmt.Errorf("billet guest agent start: %w", err)
+		}
+
+		if ok {
+			c, ticket = owned, taken
 		}
 	}
 
@@ -572,18 +737,25 @@ func agentStart(ctx context.Context, env cli.Env, args []string) error {
 	// marker's lock, AND UNDER THE START'S OWN (#1463): a settle that reads the agent's attempt
 	// while this start holds its lock takes the agent as starting, so no attempt this start
 	// records is ever one a settle took for ended.
-	until, held, err := guestcheckout.HoldStart(settledMarker, time.Now, *restart == "")
+	// ONLY A START QUEUED AT THE GUEST'S BOOT OWES WHAT IT IS HELD BACK FROM: an owner's start held
+	// back is answered not started, and an idle settle's marker is never made to owe it.
+	until, held, err := holdStart(settledMarker, time.Now, *restart == "" && !ticket.Owner)
 	if err != nil {
 		return fmt.Errorf("billet guest agent start: whether the home was settled for a stop: %w", err)
 	}
 
 	switch {
-	case held && *restart != "":
+	case held && (*restart != "" || ticket.Owner):
 		// A RESTART IS HELD BACK WITHOUT A WORD TO THE MARKER, and answers its asker's request
-		// beside it, so its asker asks again once the settle lets go.
+		// beside it, so its asker asks again once the settle lets go. An owner's asks nothing again,
+		// and its answer would only take the place of another asker's; AN OWNER'S START OF A UNIT
+		// THAT WAS NOT RUNNING FAILS, so the unit is never left active on an agent that ended, for a
+		// refused removal's reload to start once its owner was told it was not started.
 		ticket.Held = true
-		if err := writeRootRecord(heldPath(*restart), ticket); err != nil {
-			return fmt.Errorf("billet guest agent start: answer that a settle held the restart back: %w", err)
+		if !ticket.Owner {
+			if err := writeRootRecord(heldPath(*restart), ticket); err != nil {
+				return fmt.Errorf("billet guest agent start: answer that a settle held the restart back: %w", err)
+			}
 		}
 
 		return fmt.Errorf("billet guest agent start: this workspace's home was settled for its VM's stop, so its "+
@@ -642,6 +814,14 @@ func startAdmitted(ctx context.Context, env cli.Env, c agentStartConfig, ticket 
 		return fmt.Errorf("hold %s to 0700: %w", c.state, err)
 	}
 
+	// AN OWNER'S RESTART ENDS THE SESSION THAT RUNS FIRST (#1462), and starts nothing until its
+	// agent is proved ended: two agents are never on one conversation.
+	if ticket.Owner && ticket.Stop {
+		if err := endSession(ctx, c, account, environment, ticket.Attempt); err != nil {
+			return err
+		}
+	}
+
 	// A SETTLE'S RESTART WAITS OUT THE AGENT ITS SETTLE ENDED (#1463), whose end its own bound may
 	// not have seen: a session still ending is no agent that runs, and a restart that gave up on it
 	// would leave it ended with nothing to start it again. Bounded, past the agent's command's own
@@ -690,11 +870,12 @@ func startAdmitted(ctx context.Context, env cli.Env, c agentStartConfig, ticket 
 	}
 
 	// A SCHEDULED RUN'S PROMPT, LEFT ROOT'S FOR THE AGENT'S OWN COMMAND TO READ (#1321): in
-	// /run/billet, which only root writes, installed whole, read by the begin's command alone.
-	if c.prompt != "" && !c.resume {
+	// /run/billet, which only root writes, installed whole, read by a begin's command alone; at
+	// every start of a scheduled run, so a fallback that begins it after all may ask it (#1464).
+	if c.task != "" {
 		if _, err := (durablefile.Installer{}).Install(filepath.Dir(c.promptFile), filepath.Base(c.promptFile),
 			0o644, func(w io.Writer) error {
-				_, err := io.WriteString(w, c.prompt)
+				_, err := io.WriteString(w, c.task)
 
 				return err
 			}); err != nil {
@@ -702,16 +883,24 @@ func startAdmitted(ctx context.Context, env cli.Env, c agentStartConfig, ticket 
 		}
 	}
 
+	// THE CHECKOUT'S FOLDER TRUST (#1520), recorded as the account once, before the start's
+	// attempts, in the owner's home or, with none, the account's own, so the agent never asks its
+	// owner to trust the checkout billet chose; an unattended start that could not record it begins
+	// nothing, and an attended one says why and starts its agent.
+	if err := trustBefore(ctx, c, account, env.Stderr, trustAsAccount); err != nil {
+		return err
+	}
+
 	// EVERY ATTEMPT AN IDENTITY OF ITS OWN, the resume startAndWatch makes of a begin that
 	// ended as well as the first: its hooks record only under it, and the state service
 	// answers only a record of the attempt that runs now.
-	if err := startAndWatch(c, func(c agentStartConfig) (string, error) {
-		attempt, err := beginAttempt(ctx, c, env.Stderr)
+	if err := startAndWatch(c, func(c agentStartConfig) (agentStartConfig, string, error) {
+		c, attempt, err := beginAttemptAs(ctx, c, env.Stderr)
 		if err != nil {
-			return "", err
+			return c, "", err
 		}
 
-		return attempt.id, startAgentSession(ctx, c, account, environment, attempt)
+		return c, attempt.id, startAgentSession(ctx, c, account, environment, attempt)
 	}, func(c agentStartConfig) (bool, error) {
 		return agentStaysUp(ctx, c, account, environment)
 	}, func(attempt string) (agentExit, error) {
@@ -819,18 +1008,105 @@ var attemptRe = regexp.MustCompile(`^[0-9a-f]{32}$`)
 // the owner runs in the terminal, and one the agent runs itself under another session each
 // record under another identity, or none, and are never answered as this one.
 func beginAttempt(ctx context.Context, c agentStartConfig, warn io.Writer) (agentAttempt, error) {
+	_, a, err := beginAttemptAs(ctx, c, warn)
+
+	return a, err
+}
+
+// beginAttemptAs is beginAttempt, answering c as this attempt asks the agent: a scheduled run's
+// continuation and prompt judged again once the attempt it replaces is read and its finish latched
+// (#1464), so a finish recorded since its start decided (a settle's wait, a fallback) is never
+// followed by either.
+func beginAttemptAs(ctx context.Context, c agentStartConfig, warn io.Writer) (agentStartConfig, agentAttempt,
+	error,
+) {
 	// NOTHING OF A START PAST ITS BOUND: an expired start neither clears the records nor
 	// replaces the identity that runs now.
 	if err := ctx.Err(); err != nil {
-		return agentAttempt{}, fmt.Errorf("begin the agent's attempt: %w", err)
+		return c, agentAttempt{}, fmt.Errorf("begin the agent's attempt: %w", err)
 	}
 
 	raw := make([]byte, 16)
 	if _, err := rand.Read(raw); err != nil {
-		return agentAttempt{}, fmt.Errorf("draw the agent's attempt: %w", err)
+		return c, agentAttempt{}, fmt.Errorf("draw the agent's attempt: %w", err)
 	}
 
 	a := agentAttempt{id: fmt.Sprintf("%x", raw), conversation: c.conversation}
+
+	// A SCHEDULED RUN'S FINISH IS LATCHED BEFORE ANOTHER ATTEMPT REPLACES THE ONE THAT RECORDED IT
+	// (#1464), whatever began this one (its supervisor's restart, a settle's, its owner's, a
+	// fallback): that attempt's record goes with it. A finish that cannot be latched, or an attempt
+	// that cannot be read, starts nothing; a record that cannot be read latches nothing, and tells
+	// the run nothing.
+	if c.task != "" && c.finished != "" {
+		wanted := c.prompt
+
+		prev, err := readAttempt(c.attempt, latchRoots)
+
+		switch {
+		case errors.Is(err, iofs.ErrNotExist):
+			prev = ""
+		case err != nil:
+			return c, agentAttempt{}, fmt.Errorf("read the attempt this one replaces, whose finish is latched "+
+				"first: %w", err)
+		}
+
+		// THE REPLACED ATTEMPT'S RECORD READ ONCE, for all that is decided of it: none where there is no
+		// attempt, and a record that cannot be read, or of another attempt, may say anything.
+		rec := guestagentstate.Record{State: guestagentstate.StateNone}
+		if prev != "" {
+			rec = guestagentstate.ReadRecord(filepath.Join(c.state, recordName(prev)))
+		}
+
+		if rec.State == guestagentstate.StateFinished && rec.Attempt == prev {
+			if err := latchFinish(c.finished, prev, latchRoots, time.Now()); err != nil {
+				return c, agentAttempt{}, fmt.Errorf("latch the scheduled run's finish before its agent is "+
+					"started again: %w", err)
+			}
+		}
+
+		// JUDGED AGAIN NOW, after whatever waited since the start decided: a run whose finish is latched,
+		// or may be, is told neither to go on nor its prompt; and a begin whose agent its prompt was to be
+		// asked again, never asked as its start judged, is never asked it once a hook of that agent's
+		// recorded anything. A resume of a conversation Claude Code never kept fires no hook at all, so
+		// its record is never there (2.1.331, measured 2026-12-05).
+		mayHave := rec.State == guestagentstate.StateUnknown || rec.State == guestagentstate.StateFinished
+		if c.finishedRun = c.finishedRun || mayHave || runFinished(c.finished, latchRoots); c.finishedRun {
+			c.continued = false
+			if !c.resume {
+				c.prompt = ""
+			}
+		}
+
+		// ASKED ONCE OVER THE WHOLE RUN: a hook of the replaced agent recorded, or its lineage says an
+		// agent before it was asked, or may.
+		c.promptAsked = c.promptAsked || rec.State != guestagentstate.StateNone ||
+			promptAskedBefore(c.lineage, prev, latchRoots)
+		if c.promptAsked && !c.resume {
+			c.prompt = ""
+		}
+
+		if wanted != "" && c.prompt == "" {
+			_, _ = fmt.Fprintf(warn, "the scheduled run's prompt is not asked of this attempt: its agent was "+
+				"asked it before, or its run finished, or either may have (finished %t, asked %t)\n",
+				c.finishedRun, c.promptAsked)
+		}
+	}
+
+	// WHAT BEGAN THE ATTEMPT IS NAMED BEFORE IT IS RECORDED (#1462): an owner's start, by its
+	// request, so the supervisor never sees its attempt without knowing it began a new lineage and
+	// its start knows the attempt its own; and whether it begins its conversation with a scheduled
+	// run's prompt, the one attempt that may have been asked it, and whether an agent before it was
+	// asked it (#1464). A name that cannot be written costs the agent nothing but those: its
+	// supervisor counts on, its owner's start is told nothing, no later start takes its prompt as
+	// never asked, and the next begin reads the lineage it does not find as one that may say its
+	// prompt was asked.
+	if c.lineage != "" {
+		if err := writeRootRecord(c.lineage, agentLineage{Attempt: a.id, Owner: c.owner, Request: c.ownerRequest,
+			Prompt: c.prompt != "" && !c.resume, Replaced: c.replaced, PromptAsked: c.promptAsked}); err != nil {
+			_, _ = fmt.Fprintf(warn, "what began the agent's attempt was not named: %v\n", err)
+		}
+	}
 
 	// ROOT'S ALONE, in /run/billet, which only root may write: the account the agent runs as
 	// cannot name the attempt the service answers for.
@@ -840,7 +1116,7 @@ func beginAttempt(ctx context.Context, c agentStartConfig, warn io.Writer) (agen
 
 			return err
 		}); err != nil {
-		return agentAttempt{}, fmt.Errorf("record the agent's attempt: %w", err)
+		return c, agentAttempt{}, fmt.Errorf("record the agent's attempt: %w", err)
 	}
 
 	// AFTER THE IDENTITY IS THE NEW ONE, never before: a read between the two would find the
@@ -851,7 +1127,7 @@ func beginAttempt(ctx context.Context, c agentStartConfig, warn io.Writer) (agen
 			"never answers: %v\n", err)
 	}
 
-	return a, nil
+	return c, a, nil
 }
 
 // command is the agent's command line under the attempt: its identity and conversation set
@@ -972,17 +1248,29 @@ func awaitAgentExit(ctx context.Context, dir, attempt string, wait time.Duration
 	}
 }
 
+// errRestartSpent is a restart whose attempt is no longer the one recorded: spent, or replaced
+// meanwhile by another start, never undone.
+var errRestartSpent = errors.New("the attempt the restart would start again is no longer the one recorded, so " +
+	"nothing is started")
+
 // restartOf is c as the restart asked at path (#1391): refused unless the attempt it names is
-// the one recorded now, which the caller's start lock holds; a resume of c's conversation, its
-// prompt dropped and its permission mode kept, said to be begun here where c began it. A
-// settle's restart of a start that names no conversation (#1463) starts as its request says, a
-// conversation of its own as before; the supervisor's starts nothing then.
+// the one recorded now, which the caller's start lock holds (errRestartSpent where it is not); a
+// resume of c's conversation, its prompt dropped and its permission mode kept, said to be begun
+// here where c began it. A settle's restart of a start that names no conversation (#1463) starts
+// as its request says, a conversation of its own as before; the supervisor's and an owner's
+// (#1462) start nothing then.
 func restartOf(c agentStartConfig, path string, roots func(iofs.FileInfo) bool) (agentStartConfig, agentRestart,
 	error,
 ) {
 	r, err := readRestart(path, roots)
 	if err != nil {
 		return c, r, fmt.Errorf("read the agent's restart: %w", err)
+	}
+
+	// AN OWNER'S START IS THE OWNER'S, its attempts a lineage of their own (#1462), under its request.
+	c.owner = r.Owner
+	if r.Owner {
+		c.ownerRequest = r.Request
 	}
 
 	// THE ATTEMPT IT NAMES, or none where it names none and none is recorded: a settle's restart of
@@ -992,11 +1280,17 @@ func restartOf(c agentStartConfig, path string, roots func(iofs.FileInfo) bool) 
 	switch {
 	case r.Attempt == "" && errors.Is(err, os.ErrNotExist):
 		// A START A SETTLE HELD BACK BEFORE IT RECORDED ANY: started as its request says, a
-		// scheduled run's prompt and all, which it was never asked.
+		// scheduled run's prompt and all, which it was never asked; but an owner's start never asks
+		// the prompt (#1462).
+		if r.Owner {
+			c.prompt = ""
+		}
+
 		return c, r, nil
+	case err != nil && !errors.Is(err, os.ErrNotExist):
+		return c, r, fmt.Errorf("read the attempt the restart would start again: %w", err)
 	case err != nil || now != r.Attempt:
-		return c, r, errors.New("the attempt the restart would start again is no longer the one recorded, so " +
-			"nothing is started")
+		return c, r, errRestartSpent
 	}
 
 	// AN EXIT ITS OWNER CHOSE STANDS (#1463): a settle's restart of an agent its owner exited as the
@@ -1009,12 +1303,16 @@ func restartOf(c agentStartConfig, path string, roots func(iofs.FileInfo) bool) 
 		}
 	}
 
-	// A SETTLE'S RESTART OF A BEGIN WHOSE AGENT NEVER RAN (#1463), the settle having ended its start
-	// before any hook of the agent's recorded anything, begins as its request says, a scheduled
-	// run's prompt and all: the agent was never asked it. A record that cannot be looked up may be
-	// one, and a prompt is never asked twice.
+	// A SETTLE'S RESTART OF A BEGIN WHOSE AGENT NEVER RAN (#1463), the start having ended before
+	// any hook of the agent's recorded anything, begins as its request says, a scheduled run's prompt
+	// and all: the agent was never asked it. A record that cannot be looked up may be one, and a
+	// prompt is never asked twice. AN OWNER'S START NEVER ASKS THE PROMPT AGAIN (#1462): its exec may
+	// have handed the prompt over before any hook wrote.
+	// ONLY OF THE ATTEMPT THAT BEGAN IT WITH ITS PROMPT, as its lineage says: a resume that sat idle
+	// records no hook either, and was never the one asked.
 	if r.Settle && r.Attempt != "" && c.conversation != "" && c.prompt != "" && !c.resume {
-		if _, err := os.Lstat(filepath.Join(c.state, recordName(r.Attempt))); errors.Is(err, os.ErrNotExist) {
+		_, err := os.Lstat(filepath.Join(c.state, recordName(r.Attempt)))
+		if l, ok := lineageOf(c.lineage, r.Attempt, roots); ok && l.Prompt && errors.Is(err, os.ErrNotExist) {
 			return c, r, nil
 		}
 	}
@@ -1028,6 +1326,12 @@ func restartOf(c agentStartConfig, path string, roots func(iofs.FileInfo) bool) 
 		return c, r, errors.New("the agent's start names no conversation to resume, so it is not started again")
 	}
 
+	// A RESTART OF A SCHEDULED RUN'S AGENT GOES ON WITH ITS TASK (#1464): the supervisor's and a
+	// settle's, never an owner's, who may want to talk to it; and never where the agent that ended
+	// recorded it finished, which no run is told to undo, nor where its record cannot be read or the
+	// run's finish is latched, or may be. Judged again as its attempt begins.
+	c.continued = c.task != "" && !r.Owner && !c.finishedRun && !mayHaveFinished(c.state, r.Attempt) &&
+		!runFinished(c.finished, roots)
 	c.beganHere, c.resume, c.prompt = !c.resume, true, ""
 
 	return c, r, nil
@@ -1047,10 +1351,14 @@ func restartOf(c agentStartConfig, path string, roots func(iofs.FileInfo) bool) 
 // not started again. A resume its owner asked for that ends is said, never turned into a new,
 // empty conversation under the id they asked to go on with; and a session that ends again is
 // said, not reported started.
-func startAndWatch(c agentStartConfig, start func(agentStartConfig) (string, error),
+func startAndWatch(c agentStartConfig, start func(agentStartConfig) (agentStartConfig, string, error),
 	staysUp func(agentStartConfig) (bool, error), endOf func(attempt string) (agentExit, error), stderr io.Writer,
 ) error {
-	attempt, err := start(c)
+	// WHAT THE FIRST ATTEMPT BEGAN AS IS KEPT (#1464): a run its begin found finished, or may be, is
+	// told neither to go on nor its prompt by the fallback after it.
+	began, attempt, err := start(c)
+	c.finishedRun, c.promptAsked = c.finishedRun || began.finishedRun, c.promptAsked || began.promptAsked
+
 	if err != nil {
 		return err
 	}
@@ -1073,8 +1381,9 @@ func startAndWatch(c agentStartConfig, start func(agentStartConfig) (string, err
 	// sign in) ends it every time, and is said, never answered started.
 	signalled := func() bool { return crashed && e.Signal != 0 }
 
+	// THE ONE ATTEMPT AFTER A FALLBACK, which no fallback follows.
 	again := func() {
-		if attempt, err = start(c); err == nil {
+		if _, attempt, err = start(c); err == nil {
 			alive, err = staysUp(c)
 		}
 
@@ -1089,14 +1398,27 @@ func startAndWatch(c agentStartConfig, start func(agentStartConfig) (string, err
 	switch {
 	case err != nil || alive || c.conversation == "" || untold || !crashed:
 	case !c.resume && e.Code == 1 && e.Signal == 0:
-		c.resume = true
+		// A BEGIN REFUSED, ITS CONVERSATION KEPT ALREADY, IS RESUMED, and a scheduled run's resumed
+		// so goes on with its task: a guest's reboot begins its run again this way (#1464), but an
+		// owner's start never does.
+		c.resume, c.replaced, c.prompt = true, true, ""
+		c.continued = c.task != "" && !c.owner && !c.finishedRun
 		_, _ = fmt.Fprintf(stderr, "the agent ended as it began conversation %s; resuming it instead\n", c.conversation)
 
 		again()
 	case c.beganHere && recorded && e.Code == 1 && e.Signal == 0:
-		// NEVER WITH ITS PROMPT: a scheduled run's prompt is asked once, where its conversation
-		// began, and a supervisor's restart carries none.
-		c.resume, c.beganHere, c.prompt = false, false, ""
+		// A CONVERSATION CLAUDE CODE NEVER KEPT WAS NEVER ASKED ITS PROMPT, which it keeps as soon
+		// as one is sent: a scheduled run's is begun with it now, its first asking (#1464), but never
+		// an owner's start's, whose words promise it never asks the prompt again (#1462).
+		c.resume, c.beganHere, c.continued, c.replaced, c.prompt = false, false, false, true, ""
+		if c.task != "" && !c.owner && !c.finishedRun && !c.promptAsked {
+			c.prompt = c.task
+		}
+
+		if c.task != "" && !c.owner && c.prompt == "" {
+			_, _ = fmt.Fprintf(stderr, "the scheduled run's prompt is not asked again (finished %t, asked %t)\n",
+				c.finishedRun, c.promptAsked)
+		}
 		_, _ = fmt.Fprintf(stderr, "the agent ended as it resumed conversation %s, which this guest began and "+
 			"Claude Code did not keep; beginning it under its id instead\n", c.conversation)
 
@@ -1127,7 +1449,7 @@ func endedBySettle(ctx context.Context, marker string) bool {
 		return false
 	}
 
-	held, _, err := guestcheckout.SettleOf(marker, time.Now())
+	held, _, err := settleOf(marker, time.Now())
 
 	return err == nil && held
 }
@@ -1390,14 +1712,21 @@ func agentServe(ctx context.Context, env cli.Env, args []string) error {
 	fs.StringVar(&c.attempt, "attempt", defaultAgentAttempt, "where the agent's start records its attempt, root's")
 	fs.StringVar(&c.supervision, "supervision", defaultAgentSupervision,
 		"where the agent's supervisor records what it decided, root's")
+	fs.StringVar(&c.ownerStart, "owner-start", defaultAgentOwnerStart,
+		"where the last start its owner asked, and what became of it, is recorded, root's")
+	fs.StringVar(&c.lineage, "lineage", defaultAgentLineage, "where what began each attempt is named, root's")
+	fs.StringVar(&c.finished, "finished", defaultAgentFinished,
+		"where a scheduled run's finish is latched before its agent is started again, root's")
 
 	if err := cli.Parse(fs, args); err != nil {
 		return err
 	}
 
 	if !filepath.IsAbs(c.state) || !filepath.IsAbs(c.cgroup) || !filepath.IsAbs(c.attempt) ||
-		!filepath.IsAbs(c.supervision) {
-		return errors.New("billet guest agent serve: --state, --cgroup, --attempt and --supervision are absolute paths")
+		!filepath.IsAbs(c.supervision) || !filepath.IsAbs(c.ownerStart) || !filepath.IsAbs(c.lineage) ||
+		!filepath.IsAbs(c.finished) {
+		return errors.New("billet guest agent serve: --state, --cgroup, --attempt, --supervision, --owner-start, " +
+			"--lineage and --finished are absolute paths")
 	}
 
 	ctx, stop := signal.NotifyContext(ctx, syscall.SIGTERM, syscall.SIGINT)
@@ -1416,8 +1745,12 @@ func agentServe(ctx context.Context, env cli.Env, args []string) error {
 type agentServeConfig struct {
 	state, cgroup, attempt string
 	// supervision is the supervisor's record (#1391), root's: what it decided of an attempt
-	// whose agent ended.
-	supervision string
+	// whose agent ended; ownerStart the last start its owner asked (#1462), root's, and what
+	// became of it, none when empty.
+	supervision, ownerStart string
+	// lineage is what began each attempt (#1462), finished a scheduled run's finish its supervisor
+	// latched before a restart (#1464), both root's.
+	lineage, finished string
 	// isCgroup2 judges the slice of an absent unit, and readEvents reads a present unit's
 	// events once its descriptor is held to cgroup2 (readCgroupEvents).
 	isCgroup2  func(dir string) (bool, error)
@@ -1443,15 +1776,36 @@ const defaultAgentCgroup = "/sys/fs/cgroup/system.slice/billet-guest-coding-agen
 // while that attempt ran.
 func agentAnswer(c agentServeConfig) func(context.Context) guestagentstate.Answer {
 	return func(context.Context) guestagentstate.Answer {
+		// THE LAST START ITS OWNER ASKED, beside whatever else is answered (#1462), READ BEFORE THE
+		// SESSION: an outcome is never answered beside a session read before it was recorded.
+		request, outcome := ownerStartOf(c.ownerStart, c.rootOnly, time.Now())
+
 		// ONCE AGAIN AT MOST: a new attempt recorded while its predecessor was read leaves
 		// that read nobody's, and it is made again of the new one.
-		for range 2 {
-			if a, held := c.answerOnce(); held {
-				return a
+		a, held := c.answerOnce()
+		if !held {
+			if a, held = c.answerOnce(); !held {
+				a = guestagentstate.Answer{Session: guestagentstate.SessionUnknown,
+					State: guestagentstate.StateUnknown}
 			}
 		}
 
-		return guestagentstate.Answer{Session: guestagentstate.SessionUnknown, State: guestagentstate.StateUnknown}
+		a.StartRequest, a.StartOutcome = request, outcome
+
+		// A FINISH LATCHED BEFORE ITS AGENT WAS STARTED AGAIN (#1464), whatever attempt runs now. ONE THAT
+		// CANNOT BE READ MAY SAY THE RUN FINISHED: nothing is told of the session or the record then, but a
+		// finished the attempt that runs recorded itself; its restarts and its owner's start are kept.
+		if c.finished != "" {
+			switch attempt, at, err := latchedFinishAt(c.finished, c.rootOnly); {
+			case err != nil && a.State != guestagentstate.StateFinished:
+				a.Session, a.State, a.Event, a.At, a.Exit, a.Replaced = guestagentstate.SessionUnknown,
+					guestagentstate.StateUnknown, "", "", "", false
+			case err == nil:
+				a.FinishedAttempt, a.FinishedAt = attempt, at
+			}
+		}
+
+		return a
 	}
 }
 
@@ -1495,6 +1849,10 @@ func (c agentServeConfig) answerOnce() (guestagentstate.Answer, bool) {
 	// WHAT THE SUPERVISOR DECIDED OF THIS ATTEMPT (#1391), read while it is still the one
 	// recorded, and answered only of it.
 	sup, supErr := readSupervision(c.supervision, c.rootOnly)
+
+	// WHETHER IT REPLACED AN EARLIER ATTEMPT OF ITS START (#1464), read while it is still the one
+	// recorded: a new attempt names its lineage before it is recorded.
+	lineage, lineaged := lineageOf(c.lineage, attempt, c.rootOnly)
 
 	if now, err := readAttempt(c.attempt, c.rootOnly); err != nil || now != attempt {
 		return guestagentstate.Answer{}, false
@@ -1543,6 +1901,13 @@ func (c agentServeConfig) answerOnce() (guestagentstate.Answer, bool) {
 	case sup.Phase == phaseExited:
 		// ITS LAST WORD KEPT, the record of the attempt that exited.
 		answer.Session, answer.Exit, answer.Restarts = guestagentstate.SessionExited, sup.Exit, sup.Restarts
+	}
+
+	// AN ATTEMPT THAT REPLACED AN EARLIER ONE OF ITS START IS SAID TO (#1464), as its lineage says,
+	// beside anything but an answer that could tell nothing: one that cannot be read says nothing.
+	if lineaged && lineage.Replaced && (answer.Session != guestagentstate.SessionUnknown ||
+		answer.State != guestagentstate.StateUnknown) {
+		answer.Replaced = true
 	}
 
 	return answer, true

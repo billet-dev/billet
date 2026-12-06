@@ -1,14 +1,30 @@
 # A Linux Firecracker host
 
-One job, one microVM, on bare metal. Every guest boots its own kernel under the jailer (chrooted, dropped to its own unprivileged uid, in a cgroup, under seccomp), from a copy-on-write clone of a golden image that lives in a Ceph pool on the host's own disks, and is destroyed with the job. A guest boots, takes its registration and runs a container in about ten seconds.
+One job, one microVM, on a host with `/dev/kvm`: bare metal, or a virtual machine given nested virtualisation, such as an EC2 type launched with it. Every guest boots its own kernel under the jailer (chrooted, dropped to its own unprivileged uid, in a cgroup, under seccomp), from a copy-on-write clone of a golden image that lives in a Ceph pool on the host's own disks, and is destroyed with the job. A guest boots, takes its registration and runs a container in about ten seconds.
 
 ## What the host needs
 
-- Linux with `/dev/kvm`, on hardware you control. The [reference host](../reference/reference-hardware.md) is what every number in these docs is measured against.
+- Linux with `/dev/kvm`: hardware you control, an EC2 `.metal` instance, or an EC2 nested-virtualisation type (C, M or R 7i or 8i and their variants, Intel only) launched with `--cpu-options NestedVirtualization=enabled`, without which it has no `/dev/kvm`. [Bare metal or a nested type](#bare-metal-or-a-nested-type) below says how to choose. The [reference host](../reference/reference-hardware.md) is what every other number in these docs is measured against.
 - Firecracker and the jailer, installed as a versioned binary behind a stable symlink.
 - A Ceph cluster the node can map RBD images from, with two pools (images and caches) and clone v2 enabled: `ceph osd set-require-min-compat-client mimic`. `billet check` refuses a cluster still cloning the old way, because a cache generation any running job holds would be undeletable there ([ADR-003](../reference/decisions/adr-003-ceph-rbd.md)).
 - Two bridges: one for trusted guests, and a separate `untrusted_bridge` for fork pull requests that cannot reach the host, private networks, link-local addresses or the Ceph cluster. A microVM isolates the kernel, not the network.
 - A guest kernel and a pulled guest image ([Guest images](../operating/guest-images.md)).
+
+## Bare metal or a nested type
+
+A nested-virtualisation EC2 type runs Firecracker as a metal host does: the jailer, the restore, the uniqueness barrier and every guest port behave the same. Launch it with `--cpu-options NestedVirtualization=enabled`, or it has no `/dev/kvm`.
+
+- **The node reads its type from its own firmware tables.** For a type a dated probe measured, it holds back what that type's host was measured to hold for itself (its single-OSD Ceph, the node, the kernel's own). `billet init` writes the same numbers into the node's config.
+- **An unprobed nested type is not refused:** `billet check` warns that its overhead is not known.
+
+Measured on 2026-12-05 on one CPU, nested against metal ([the record](../reference/records/bare-metal-hosts.md), and [ADR-030](../reference/decisions/adr-030-rented-bare-metal-pool.md#choosing-metal-or-a-probed-nested-type) for the choice):
+- **A CI job:** a Docker build and a Go test run in a 2 vCPU guest took about 14% longer on a nested `m8id.4xlarge` than on an `m8id.metal-48xl`, and a fifth to a third longer on a nested `xlarge`, where the host's own Ceph shares its 4 vCPU.
+- **A browser session:** it reached a usable CDP endpoint in 7.1 to 7.4 s on a quiet nested `m8id.4xlarge`.
+- **The smallest size** is an `xlarge`: it offers 3 vCPU and 10 GiB once its host's share is held back, one 2 vCPU, 8 GiB job.
+
+Choose a nested type for a small host, or one rented and released with demand; choose `.metal` for many steady jobs, the fastest job, or arm64.
+
+**Give a nested host fast disks** for its OSD and the image staging. Its `d` variant's instance store is best. At gp3's default 125 MB/s the guest image's first pull ran past an hour.
 
 ## Use the Ansible role
 
@@ -26,6 +42,8 @@ You supply what it cannot safely guess:
 | `billet_ceph_*` | client credentials, or the explicit bootstrap facts |
 | `billet_ledger_volume_id` | on AWS, the module's ledger volume, mounted fail-closed |
 | `billet_firecracker_version` and checksums | the Firecracker release to install |
+
+A configuration the inventory changes is judged before it is installed ([#1560](https://github.com/billet-dev/billet/issues/1560)): the role renders it beside `/etc/billet/billet.yaml` and asks `billet check --config-only` of it, by the binary that will read it (the installed one, or a binary upgrade's candidate, which judges even an unchanged file), before anything acts on it, and a rendering billet refuses fails the converge with billet's own words before anything is drained, stopped or replaced. **A host whose installed billet predates `--config-only` keeps the old behaviour until its billet is upgraded:** the rendering is installed first and judged by the `billet check` after it, so a configuration billet refuses can still reach its `/etc/billet/billet.yaml` and fail that converge, with `/etc/billet/billet.yaml.previous` as the way back (put it back before the next converge that changes the file, which would keep the refused one there instead). The role does not ask such a billet a full `billet check` of the rendering instead, because that check, run before the converge prepares the host, would open the ledger where its volume is not mounted yet. A binary that cannot be asked at all refuses. The file an ordinary converge replaces is kept at `/etc/billet/billet.yaml.previous`, overwritten only when a converge changes the file's bytes; a binary upgrade keeps the file it replaces as `billet.yaml.previous` in its transaction's recovery directory under `/var/lib/billet/upgrades/`, and leaves `/etc/billet/billet.yaml.previous` as it was. The role never puts it back itself; when a converge installed a configuration and failed afterwards, `sudo install -o root -g billet -m 0640 /etc/billet/billet.yaml.previous /etc/billet/billet.yaml` restores it.
 
 `billet join` ([One command on each machine](../operating/nodes.md#one-command-on-each-machine)) does not prepare a Firecracker host: on Linux it verifies `/dev/kvm`, `firecracker`, `jailer` and the `billet` account and refuses with this role as the fix, because the Ceph client, the bridges and the jailer's setup are the role's. The role also renders the host's `billet.yaml` from the inventory, so on a host it converges the converge is the join: `billet join` stops at the generation there, because `billet init` leaves a file it did not write alone. When the control plane's config is the role's too, `billet join accept` prints the node's half as inventory changes rather than editing the rendered file.
 

@@ -39,6 +39,7 @@ type Application struct {
 	RemovedAt             string
 	RemovedBy             string
 	EmbedOrigins          string
+	EventSeq              int64
 }
 
 type ApplicationEvent struct {
@@ -49,6 +50,36 @@ type ApplicationEvent struct {
 	KeyID         string
 	Actor         string
 	Detail        string
+	Subject       string
+	Source        string
+	KeyPrefix     string
+	Uses          int64
+}
+
+type ApplicationWebhook struct {
+	ApplicationID     string
+	Version           int64
+	DataKeyID         string
+	SealedUrl         string
+	SealedSecret      string
+	SealedPriorSecret string
+	PriorUntil        string
+	CreatedAt         string
+	CreatedBy         string
+	ChangedAt         string
+	ChangedBy         string
+}
+
+type ApplicationWebhookDelivery struct {
+	EventID       string
+	ApplicationID string
+	EventType     string
+	State         string
+	Attempts      int64
+	NextAt        string
+	LastError     string
+	CreatedAt     string
+	SettledAt     string
 }
 
 type BrowserContext struct {
@@ -90,6 +121,40 @@ type BrowserContextVersion struct {
 	BlobGoneAt  string
 }
 
+type BrowserKeepaliveRun struct {
+	ID            string
+	ContextID     string
+	ApplicationID string
+	Slot          string
+	Settings      string
+	SessionID     string
+	Answer        string
+	Reason        string
+	CreatedAt     string
+	EndedAt       string
+}
+
+type BrowserKeepaliveSchedule struct {
+	ContextID      string
+	ApplicationID  string
+	EveryS         int64
+	ProbeUrl       string
+	ProbeSignedIn  string
+	ProbeSignedOut string
+	NextAt         string
+	Attempts       int64
+	PausedReason   string
+	SignIn         string
+	ProbedAt       string
+	SignOutVersion string
+	NeedsSignInAt  string
+	Epoch          int64
+	Settings       string
+	CreatedAt      string
+	CreatedBy      string
+	UpdatedAt      string
+}
+
 type BrowserSession struct {
 	ID             string
 	ApplicationID  string
@@ -121,6 +186,7 @@ type BrowserSession struct {
 	Detail         string
 	Persist        int64
 	FromVersion    string
+	KeepAliveRun   string
 }
 
 type CacheBlock struct {
@@ -473,6 +539,7 @@ type Workspace struct {
 	ConversationHome    string
 	ResumeHome          string
 	HomeUnsettled       string
+	HomePersistRefusal  string
 }
 
 type WorkspaceCompute struct {
@@ -567,41 +634,48 @@ type WorkspaceSchedule struct {
 }
 
 type WorkspaceScheduleRun struct {
-	ID            string
-	ScheduleID    string
-	OwnerID       int64
-	Slot          string
-	Manual        int64
-	Admitted      int64
-	State         string
-	Outcome       string
-	Reason        string
-	Epoch         int64
-	TimeLimitS    int64
-	EndPolicy     string
-	KeepHours     int64
-	StartBy       string
-	WorkspaceID   string
-	ComputeID     string
-	WorkspaceName string
-	Renamed       int64
-	Conversation  string
-	LaunchedAt    string
-	StartedAt     string
-	EndedAt       string
-	AgentState    string
-	AgentEvent    string
-	AgentAt       string
-	AgentSeenAt   string
-	Branch        string
-	BranchPushed  string
-	PrNumber      int64
-	PrUrl         string
-	Removal       string
-	RemoveAfter   string
-	RemovalDetail string
-	Suspension    string
-	CreatedAt     string
+	ID                     string
+	ScheduleID             string
+	OwnerID                int64
+	Slot                   string
+	Manual                 int64
+	Admitted               int64
+	State                  string
+	Outcome                string
+	Reason                 string
+	Epoch                  int64
+	TimeLimitS             int64
+	EndPolicy              string
+	KeepHours              int64
+	StartBy                string
+	WorkspaceID            string
+	ComputeID              string
+	WorkspaceName          string
+	Renamed                int64
+	Conversation           string
+	LaunchedAt             string
+	StartedAt              string
+	EndedAt                string
+	AgentState             string
+	AgentEvent             string
+	AgentAt                string
+	AgentSeenAt            string
+	Branch                 string
+	BranchPushed           string
+	PrNumber               int64
+	PrUrl                  string
+	Removal                string
+	RemoveAfter            string
+	RemovalDetail          string
+	Suspension             string
+	CreatedAt              string
+	AgentRestarts          int64
+	AgentOwnerStarts       int64
+	AgentOwnerStartRequest string
+	PrBy                   string
+	Publish                string
+	PublishDetail          string
+	PublishSince           string
 }
 
 type WorkspaceSecretEvent struct {

@@ -20,8 +20,14 @@ import (
 	"github.com/junioryono/billet/internal/wirecert"
 )
 
-// logReadsAtOnce bounds the log reads a node serves beside its loop.
-const logReadsAtOnce = 4
+// logReadsAtOnce bounds the log reads a node serves beside its loop, and probesAtOnce the
+// browser sessions' signed-in probes (#1032), which take slots of their own: one holds its
+// slot for its whole bound on a page that never decides, and should leave a terminal or a
+// log read its own.
+const (
+	logReadsAtOnce = 4
+	probesAtOnce   = 4
+)
 
 // LogReader is a Compute that keeps its jobs' logs.
 type LogReader interface {
@@ -180,6 +186,19 @@ type LoopOptions struct {
 	// workspaces is what every registration of this process says, made by Run from
 	// Workspaces and grown by WorkspacesNow.
 	workspaces *workspaceCapability
+	// ImagesNow reads which of the guest images named this node holds a generation of
+	// that passed verification for its guest contract (#1544), asked of the images its
+	// plane's last answer named while one of them is not yet said, every ImagesEvery
+	// (DefaultImagesEvery when zero); an error is could-not-tell, which says nothing. Nil
+	// is a node that says nothing of its images, as every node but a Firecracker one.
+	ImagesNow   func(ctx context.Context, names []string) ([]string, error)
+	ImagesEvery time.Duration
+	// GainWait is how long a gain waits for nothing handed out to be in flight before the
+	// node takes no more work and registers it once what is in flight ends (#1302, #1544);
+	// DefaultGainWait when zero.
+	GainWait time.Duration
+	// images is what every registration of this process says of its guest images.
+	images *guestImages
 	// MemoryGuard is what this node's memory guard holds its purchases to (#754), and
 	// ReadMemory what reads its host's memory and the launches it has in progress,
 	// false when it cannot tell; both nil for a node that is not guarded.
@@ -302,7 +321,7 @@ func (o LoopOptions) ended(ending nodeending.Ending, drainRequested bool) {
 // came back claiming different capacity would move the fleet's arithmetic
 // underneath work it is still holding.
 func (o LoopOptions) registration() Registration {
-	return Registration{
+	reg := Registration{
 		Provider:   o.Provider,
 		GuestOS:    o.GuestOS,
 		Deployment: o.Deployment,
@@ -328,6 +347,11 @@ func (o LoopOptions) registration() Registration {
 		CodeBuildRegion:           o.CodeBuildRegion,
 		Workspaces:                o.workspaceCapability(),
 	}
+	// AND THE IMAGES IT HOLDS, which the client sends only on a wire negotiated at their
+	// version (#1544).
+	reg.Images, reg.ImagesKnown = o.images.get()
+
+	return reg
 }
 
 // workspaceCapability is what a registration says of workspaces: what this process has
@@ -410,6 +434,15 @@ func Run(ctx context.Context, c *Client, compute Compute, opts LoopOptions) erro
 
 	// ONE RECORD OF WHAT IS PUBLISHED, shared by every copy of opts below.
 	opts.workspaces = newWorkspaceCapability(opts.Workspaces)
+	opts.images = &guestImages{}
+
+	if opts.ImagesEvery <= 0 {
+		opts.ImagesEvery = DefaultImagesEvery
+	}
+
+	if opts.GainWait <= 0 {
+		opts.GainWait = DefaultGainWait
+	}
 
 	// STARTED ONCE, AFTER THE FIRST SUCCESSFUL REGISTRATION, and stopped with Run.
 	//
@@ -706,8 +739,9 @@ func register(
 }
 
 // errCapabilityGained ends serve when a sweep finds this node can do more with
-// workspaces than its registration said: the answer is to register again, which says it.
-var errCapabilityGained = errors.New("nodeclient: this node can do more with workspaces than it registered")
+// workspaces, or holds more guest images, than its registration said: the answer is to
+// register again, which says it.
+var errCapabilityGained = errors.New("nodeclient: this node can do more than it registered")
 
 // errControlPlaneLost ends serve when the controller a node is registered with
 // has stopped answering and the node knows another: the answer is to register
@@ -1594,6 +1628,9 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 	reads := newLaunchSet(logReadsAtOnce)
 	defer reads.wait()
 
+	probes := newLaunchSet(probesAtOnce)
+	defer probes.wait()
+
 	defer func() {
 		launches.wait()
 		destroys.wait()
@@ -1637,8 +1674,28 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 	// unanswered counts the polls in a row the controller gave no answer to.
 	unanswered := 0
 
-	// gained says a sweep found this node can do more with workspaces than it registered.
-	var gained atomic.Bool
+	// gained says a sweep found this node can do more with workspaces than it registered,
+	// and imagesGained that it holds guest images it has not said, or has said nothing of
+	// what its plane asked (#1544). The store is read beside the loop, one read at a time
+	// (imagesReading), next at imagesAt, and every read is joined before serve returns.
+	var gained, imagesGained, imagesReading atomic.Bool
+	var imagesAt atomic.Int64
+	var imagesReads sync.WaitGroup
+	// gainAt is when a gain was found, nil while none waits, set where it is found, which
+	// may be the destroys' line (gainFound); and answered whether this process's last
+	// request to its plane was answered: its registration, then each poll. A gain is
+	// registered only while it is.
+	var gainAt atomic.Pointer[time.Time]
+	answered := true
+	gainFound := func() {
+		now := time.Now()
+		gainAt.CompareAndSwap(nil, &now)
+	}
+	imagesCtx, endImages := context.WithCancel(ctx)
+	defer func() {
+		endImages()
+		imagesReads.Wait()
+	}()
 
 	tend := func() error {
 		custody.Lock()
@@ -1672,10 +1729,11 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 
 		// ONCE THE SWEEP HAS RUN, which is what readies an egress host whose namespace's
 		// tables another node held (#1302), whether it ran here or in the destroys' line:
-		// what it adds is registered again, after the next poll this process is still
-		// answered by. Not while draining, which takes no work.
+		// what it adds is registered again, at the top of the loop below. Not while
+		// draining, which takes no work.
 		if !draining && opts.WorkspacesNow != nil && opts.workspaces.awaiting() &&
 			opts.workspaces.gain(opts.WorkspacesNow(ctx)) {
+			gainFound()
 			gained.Store(true)
 		}
 	}
@@ -1713,7 +1771,84 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 			sweepAt = time.Now().Add(opts.SweepEvery)
 		}
 
+		// A GUEST IMAGE ASKED ABOUT IS READ FOR UNTIL IT IS SAID (#1544): a host that
+		// registered before its image was imported is placed none of the work that image
+		// boots until it registers again saying it holds it, and one whose registration did
+		// not say (a first one, which does not know its plane's wire) says now. BESIDE THE
+		// LOOP, bounded, so a store slow to answer holds up no command; the next read is
+		// counted from the end of this one. Not while draining, which takes no work, and not
+		// where nothing is asked.
+		if !draining && opts.ImagesNow != nil && !imagesReading.Load() && time.Now().UnixNano() >= imagesAt.Load() {
+			if asked, reported, ok := c.GuestImagesAsked(); ok && len(asked) > 0 &&
+				(!reported || opts.images.missing(asked)) {
+				imagesReading.Store(true)
+				imagesReads.Add(1)
+
+				go func() {
+					defer imagesReads.Done()
+					defer imagesReading.Store(false)
+
+					readCtx, cancel := context.WithTimeout(imagesCtx, imagesReadBound)
+					read, err := opts.ImagesNow(readCtx, asked)
+					cancel()
+					imagesAt.Store(time.Now().Add(opts.ImagesEvery).UnixNano())
+
+					switch {
+					case err != nil:
+						// QUIET WHEN serve CANCELLED IT: that is no store failing to answer.
+						if imagesCtx.Err() == nil {
+							log.Warn("could not read which guest images this node holds; its control plane "+
+								"places it none of the work they boot until it can say", "error", err)
+						}
+					case opts.images.gain(read) || !reported:
+						gainFound()
+						imagesGained.Store(true)
+					}
+				}()
+			}
+		}
+
+		// A GAIN IS REGISTERED ONCE NOTHING HANDED OUT IS IN FLIGHT (#1302, #1544): the plane
+		// answered this process's last request (its registration, then each poll), so no other
+		// has taken its name since, every command it was handed has run or runs beside the
+		// loop, and serve joins those before it returns; so a registration now is the same as
+		// one after the plane restarted. Not only
+		// at an empty poll: a running control plane tends and sweeps every node every thirty
+		// seconds, inside a poll's fifty, so a node may never see one. AND AFTER GainWait
+		// WHATEVER IS IN FLIGHT: a node kept busy may never be idle, so it polls for no more
+		// work, and registers once what it holds ends.
+		// IDLE IS NO LAUNCH IN FLIGHT AND NO DESTROY HELD: a tend or a sweep in the destroys'
+		// line is maintenance the plane sends every thirty seconds, which would keep a node
+		// from ever being idle, and is joined in moments. Whatever is in flight is joined here,
+		// the relay channel still up, and what it failed with is the answer, not the gain.
+		if gained.Load() || imagesGained.Load() {
+			gainFound()
+
+			idle := len(launches.inFlight()) == 0 && len(destroys.held()) == 0
+			if answered && (idle || time.Since(*gainAt.Load()) >= opts.GainWait) {
+				held, _ := opts.images.get()
+				log.Info("this node can do more than it registered; registering again once what it holds "+
+					"ends", "workspaces", opts.workspaces.get(), "images", held, "idle", idle)
+
+				launches.wait()
+				destroys.wait()
+
+				if err := launches.failed(); err != nil {
+					return err
+				}
+				if err := destroys.failed(); err != nil {
+					return err
+				}
+
+				return errCapabilityGained
+			}
+		}
+
 		cmd, ok, err := c.PollHolding(ctx, destroys.held())
+		// A POLL NOT ANSWERED IS NO PROOF the plane still knows this process: a gain waits
+		// for one that is, so a process superseded meanwhile learns it, not takes its name
+		// back by registering.
+		answered = err == nil
 		if err != nil {
 			if errors.Is(err, ErrUnregistered) || errors.Is(err, ErrSuperseded) || ctx.Err() != nil {
 				return err
@@ -1756,16 +1891,6 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 
 		unanswered = 0
 
-		// A GAIN IS REGISTERED AT A POLL THAT CAME BACK EMPTY (#1302): the plane answered this
-		// process, so no other has taken its name since the last, and nothing it handed out is
-		// left unrun; a registration after that is the same as one after the plane restarted.
-		if !ok && gained.Load() {
-			log.Info("this node can now do more with workspaces than it registered; registering again",
-				"workspaces", opts.workspaces.get())
-
-			return errCapabilityGained
-		}
-
 		if !ok {
 			// A LONG POLL IS ALSO THE CUSTODY CLOCK. Whole-host orphan inventory is
 			// intentionally sparse, but known held entries are cheap to check and may
@@ -1801,12 +1926,26 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 		// FOR A READ: with every slot taken it is answered busy at once, since a destroy
 		// behind it matters more, and a reader can ask again.
 		// A PROBE OF THE EFS HOMES THE SAME (#1184): it makes a tunnel of its own and
-		// touches no compute, and the plane's answer is bounded by its own wait.
-		if cmd.Kind == nodeapi.CommandReadLog || cmd.Kind == nodeapi.CommandHomesProbe {
-			if !reads.tryStart(run) {
+		// touches no compute, and the plane's answer is bounded by its own wait. AND A
+		// BROWSER SESSION'S SIGNED-IN PROBE (#1032): it reads a page in a browser already
+		// running, changes no compute or custody (the engine orders it against a stop
+		// itself), and runs to its whole bound on a page that never decides, which no launch,
+		// stop or save on this node should wait out.
+		if cmd.Kind == nodeapi.CommandReadLog || cmd.Kind == nodeapi.CommandHomesProbe ||
+			cmd.Kind == nodeapi.CommandBrowserProbe {
+			slots := reads
+			if cmd.Kind == nodeapi.CommandBrowserProbe {
+				slots = probes
+			}
+
+			if !slots.tryStart(run) {
 				busy := "this node is reading as many logs as it may; ask again"
-				if cmd.Kind == nodeapi.CommandHomesProbe {
+
+				switch cmd.Kind {
+				case nodeapi.CommandHomesProbe:
 					busy = "this node is reading as many logs and probes as it may; ask again"
+				case nodeapi.CommandBrowserProbe:
+					busy = "this node is running as many browser probes as it may; ask again"
 				}
 
 				err := reportOutcome(ctx, launchCtx, c, compute, log, &custody, cmd, nodeapi.CommandResult{
@@ -2219,6 +2358,16 @@ func execute(
 			if nodeapi.LaunchesWorkspace(cmd.Kind) {
 				res.Workspace = &nodeapi.WorkspaceResult{NotAttempted: true}
 			}
+		case homePersistOf(cmd.Workspace) && negotiated < nodeapi.VersionHomePersist:
+			// WHAT A HOME PERSISTS ONLY ON THE WIRE THAT CARRIES IT (#1339): a plane below it never
+			// sends a list, and could not read the answer that says its guest predates them.
+			res.Error = fmt.Sprintf("command %q carries a home's persisted directories, which need protocol %d, "+
+				"and this registration negotiated %d", cmd.Kind, nodeapi.VersionHomePersist, negotiated)
+
+			// NOTHING WAS ASKED OF THE RUNTIME, and said so, as a cephfs home's refusal says it.
+			if nodeapi.LaunchesWorkspace(cmd.Kind) {
+				res.Workspace = &nodeapi.WorkspaceResult{NotAttempted: true}
+			}
 		case (cmd.Kind == nodeapi.CommandWorkspaceClone || cmd.Workspace.Clone != nil) &&
 			negotiated < nodeapi.VersionWorkspaceClone:
 			// A CLONE, AND WHAT BECAME OF ONE, ONLY ON THE WIRE THAT CARRIES THEM (#1150): a
@@ -2243,6 +2392,17 @@ func execute(
 			if cmd.Kind == nodeapi.CommandGoldenBuild {
 				res.Workspace = &nodeapi.WorkspaceResult{NotAttempted: true}
 			}
+		case cmd.Workspace.Application != nil && negotiated < nodeapi.VersionBuildRegistries &&
+			cmd.Workspace.Application.NamesRegistries():
+			// AN APPLICATION NAMING REGISTRIES ONLY ON THE WIRE THAT CARRIES THEM (#1513): a plane
+			// below it never sends one, and one that does is not to be trusted with its reach.
+			res.Error = fmt.Sprintf("command %q carries an application naming build.registries, which needs "+
+				"protocol %d, and this registration negotiated %d", cmd.Kind, nodeapi.VersionBuildRegistries,
+				negotiated)
+
+			if cmd.Kind == nodeapi.CommandGoldenBuild {
+				res.Workspace = &nodeapi.WorkspaceResult{NotAttempted: true}
+			}
 		case cmd.Kind == nodeapi.CommandBrowserLaunch && negotiated < nodeapi.VersionBrowserSessions:
 			// A BROWSER SESSION ONLY ON THE WIRE THAT CARRIES IT (#1022): a plane below it
 			// never sends one, and its answer would carry what that plane cannot read.
@@ -2254,6 +2414,11 @@ func execute(
 			// a save or a profile, and the answer would carry what that plane cannot read.
 			res.Error = fmt.Sprintf("command %q carries a browser context, which needs protocol %d, and this "+
 				"registration negotiated %d", cmd.Kind, nodeapi.VersionBrowserContexts, negotiated)
+		case cmd.Kind == nodeapi.CommandBrowserProbe && negotiated < nodeapi.VersionBrowserProbe:
+			// A PROBE ONLY ON THE WIRE THAT CARRIES IT (#1032): a plane below it never sends one,
+			// and its answer would carry what that plane cannot read.
+			res.Error = fmt.Sprintf("command %q needs protocol %d, and this registration negotiated %d",
+				cmd.Kind, nodeapi.VersionBrowserProbe, negotiated)
 		default:
 			out := runner.WorkspaceCommand(ctx, cmd.Kind, *cmd.Workspace, draining)
 			out.ID = cmd.ID
@@ -2262,6 +2427,12 @@ func execute(
 			// the whole answer, so it reads the refusal as the error it also is, and asks again.
 			if out.Workspace != nil && negotiated < nodeapi.VersionForkRefusals {
 				out.Workspace.ForkRefused = ""
+			}
+
+			// WHAT A BUILD'S RESOLVER REFUSED, ONLY ON THE WIRE THAT CARRIES IT (#1513): a plane
+			// below it would refuse the whole answer, and fails the build without the names.
+			if out.Workspace != nil && out.Workspace.Hold != nil && negotiated < nodeapi.VersionBuildRegistries {
+				out.Workspace.Hold.Refused, out.Workspace.Hold.RefusedIncomplete = nil, false
 			}
 
 			// WHAT BECAME OF A HOME'S SETTLEMENT ONLY ON THE WIRE THAT CARRIES IT (#1316): a plane
@@ -2292,6 +2463,12 @@ func execute(
 			// it was told.
 			if out.Workspace != nil && negotiated < nodeapi.VersionGoldenComponents {
 				out.Workspace.GoldenComponents = nil
+			}
+
+			// A HOME THAT PERSISTS NOTHING, ONLY ON THE WIRE THAT CARRIES IT (#1339): a plane below
+			// it would refuse the whole answer, and sent no list to persist.
+			if out.Workspace != nil && negotiated < nodeapi.VersionHomePersist {
+				out.Workspace.HomePersistUnsupported = false
 			}
 
 			return out
@@ -2623,6 +2800,17 @@ func reportMemory(ctx context.Context, c memoryReporter, log *slog.Logger, opts 
 
 // cephHomeOf reports whether cmd delivers a cephfs home or names one with its key: what
 // only a plane at VersionPlaneHomes sends.
+// homePersistOf reports whether cmd carries a home naming persisted directories (#1339).
+func homePersistOf(cmd *nodeapi.WorkspaceCommand) bool {
+	for _, d := range cmd.Deliveries {
+		if d.Kind == nodeapi.DeliveryHome && d.Home != nil && len(d.Home.Persist) > 0 {
+			return true
+		}
+	}
+
+	return false
+}
+
 func cephHomeOf(cmd *nodeapi.WorkspaceCommand) bool {
 	if cmd.Home != nil && cmd.Home.Ceph != nil {
 		return true

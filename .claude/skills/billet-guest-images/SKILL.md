@@ -53,6 +53,7 @@ Each invariant below is one line here and stated in full, with the incident or m
 - **The channel lists what the release carries, read from what the release carries.**
 - **A verification acts as the probe's holder only while its lock's name still leads to the file it locked.**
 - **A tier says `@verified` or an exact generation, never a bare name.**
+- **A Firecracker node is placed a tier's `@verified` work only once it said it holds that image verified for its contract (#1544).**
 - **A generation records its machine, an image holds one, and nothing resolves to another's (ADR-022).**
 - **A node takes up a newer published image by itself, and the same image is never imported twice.**
 - **An image that leaves components out is completed in a microVM before it is imported, or not imported at all (#584).**
@@ -62,6 +63,7 @@ Each invariant below is one line here and stated in full, with the incident or m
 - **A Docker tier runs the published image as a container its node makes and proves, never one billet publishes (ADR-037).**
 - **The AMI is the same build on the other backend (ADR-022).**
 - **A Windows AMI runs the steps of GitHub's windows-2025 template that `differences-windows.tsv` leaves in, and answers to its own contract (ADR-026).**
+- **What keeps an image's old generations is each guest contract's rollbacks, and giving them up is an operator's choice (#1525).**
 
 ### The runner-release deadline: [references/runner-deadline.md](references/runner-deadline.md)
 

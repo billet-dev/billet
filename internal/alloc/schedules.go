@@ -943,7 +943,10 @@ func setRunTx(ctx context.Context, q state.WriteOps, r *schedule.Run) error {
 		AgentSeenAt: stampOrEmpty(r.AgentSeenAt), Branch: r.Branch, BranchPushed: r.BranchPushed,
 		PrNumber: int64(r.PRNumber), PrUrl: r.PRURL, Removal: string(r.Removal),
 		RemoveAfter: stampOrEmpty(r.RemoveAfter), RemovalDetail: boundDetail(r.RemovalDetail),
-		Suspension: string(r.Suspension),
+		Suspension: string(r.Suspension), AgentRestarts: int64(r.AgentRestarts),
+		AgentOwnerStarts: int64(r.AgentOwnerStarts), AgentOwnerStartRequest: r.AgentOwnerStartRequest,
+		PrBy: string(r.PRBy), Publish: string(r.Publish), PublishDetail: boundDetail(r.PublishDetail),
+		PublishSince: stampOrEmpty(r.PublishSince),
 	})
 	if err != nil {
 		return fmt.Errorf("alloc: write run %s: %w", r.ID, err)
@@ -1055,7 +1058,10 @@ func runFrom(r *ledgerdb.WorkspaceScheduleRun) (schedule.Run, error) {
 		PRNumber: int(r.PrNumber), PRURL: r.PrUrl, Removal: schedule.Removal(r.Removal),
 		RemoveAfter: p.at("removal", r.RemoveAfter), RemovalDetail: r.RemovalDetail,
 		Suspension: schedule.Suspension(r.Suspension),
-		CreatedAt:  p.at("creation", r.CreatedAt),
+		CreatedAt:  p.at("creation", r.CreatedAt), AgentRestarts: int(r.AgentRestarts),
+		AgentOwnerStarts: int(r.AgentOwnerStarts), AgentOwnerStartRequest: r.AgentOwnerStartRequest,
+		PRBy: schedule.PRBy(r.PrBy), Publish: schedule.Publish(r.Publish), PublishDetail: r.PublishDetail,
+		PublishSince: p.at("publish", r.PublishSince),
 	}
 
 	return run, p.err

@@ -209,8 +209,8 @@ func (c *Client) RemoveWorkspaceView(ctx context.Context, volume, deployment, vi
 	return nil
 }
 
-// removeViews removes every view's snapshot of handle, before its volume is discarded:
-// the trash keeps no image that still has a snapshot.
+// removeViews removes every view's snapshot of handle, and every suspension's (#514), before
+// its volume is discarded: the trash keeps no image that still has a snapshot.
 func (c *Client) removeViews(ctx context.Context, handle string) error {
 	out, err := c.rbdCmd(ctx, true, "snap", "ls", handle)
 	if err != nil {
@@ -227,7 +227,10 @@ func (c *Client) removeViews(ctx context.Context, handle string) error {
 	}
 
 	for _, s := range snaps {
-		if view, ok := strings.CutPrefix(s.Name, viewSnapPrefix); ok && isLeaseID(view) {
+		view, isView := strings.CutPrefix(s.Name, viewSnapPrefix)
+		generation, isSuspension := strings.CutPrefix(s.Name, volumeSuspendPrefix)
+
+		if (isView && isLeaseID(view)) || (isSuspension && isLeaseID(generation)) {
 			if err := c.removeSnapshot(ctx, handle+"@"+s.Name); err != nil {
 				return err
 			}

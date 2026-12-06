@@ -241,6 +241,12 @@ func (a mintedAccess) ProveGranteeWriter(context.Context, string, alloc.ProvedOw
 // repository by id.
 type mintedPulls struct{ m mintedTokens }
 
+// Open opens nothing yet: a run's open over the minted token is PR 3's (#1321), and until then
+// it is could-not-tell.
+func (mintedPulls) Open(context.Context, schedulectl.OpenAsk) schedulectl.Opened {
+	return schedulectl.Opened{}
+}
+
 func (p mintedPulls) Find(ctx context.Context, repository string, repositoryID int64, branch string,
 ) schedulectl.PullRequest {
 	unknown := schedulectl.PullRequest{Pushed: schedule.Unknown}

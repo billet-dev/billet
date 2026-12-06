@@ -27,9 +27,12 @@ import (
 // is held DURING the read and the delete is the whole property, and nothing about it
 // survives to the end of the command.
 type fakeReapStore struct {
-	// goldens are the generations GoldenGenerations answers a golden still clones.
-	goldens []string
-	mu      sync.Mutex
+	// goldens are the generations GoldenGenerations answers a golden still clones, and
+	// suspended and suspendedErr what SuspendedGenerations answers.
+	goldens      []string
+	suspended    []string
+	suspendedErr error
+	mu           sync.Mutex
 
 	generations []ceph.Generation
 	verified    map[string]bool
@@ -40,6 +43,41 @@ type fakeReapStore struct {
 
 	calls  []string
 	onCall func(method string)
+
+	// sizes are what SnapshotSizes answers; untracked is what PlanUntracked answers,
+	// reapedUntracked the plan ReapUntracked was given, and removedUntracked and
+	// untrackedErr what it answers; pinned the pins the last of them was given.
+	sizes            map[string]uint64
+	untracked        []ceph.UntrackedSnapshot
+	reapedUntracked  []ceph.UntrackedSnapshot
+	removedUntracked []string
+	untrackedErr     error
+	pinned           [][]string
+	// retention is what Reap was given.
+	retention ceph.Retention
+}
+
+func (f *fakeReapStore) SnapshotSizes(context.Context, string) (map[string]uint64, error) {
+	f.record("SnapshotSizes")
+
+	return f.sizes, nil
+}
+
+func (f *fakeReapStore) PlanUntracked(_ context.Context, _ string, pinned []string) ([]ceph.UntrackedSnapshot, error) {
+	f.record("PlanUntracked")
+	f.pinned = append(f.pinned, pinned)
+
+	return f.untracked, nil
+}
+
+func (f *fakeReapStore) ReapUntracked(
+	_ context.Context, _ string, plan []ceph.UntrackedSnapshot, pinned []string,
+) ([]string, error) {
+	f.record("ReapUntracked")
+	f.reapedUntracked = plan
+	f.pinned = append(f.pinned, pinned)
+
+	return f.removedUntracked, f.untrackedErr
 }
 
 func (f *fakeReapStore) record(method string) {
@@ -87,13 +125,20 @@ func (f *fakeReapStore) GoldenGenerations(context.Context, string, []ceph.Genera
 	return f.goldens, nil
 }
 
+func (f *fakeReapStore) SuspendedGenerations(context.Context, string) ([]string, error) {
+	f.record("SuspendedGenerations")
+
+	return f.suspended, f.suspendedErr
+}
+
 func (f *fakeReapStore) Reap(
 	_ context.Context,
 	_ string,
 	plan []ceph.Reapable,
-	_ ceph.Retention,
+	retention ceph.Retention,
 ) ([]string, error) {
 	f.record("Reap")
+	f.retention = retention
 
 	removed := make([]string, 0, len(plan))
 
@@ -183,7 +228,7 @@ func newReapFixture(t *testing.T, onDisk ...string) *reapFixture {
 func (f *reapFixture) run(t *testing.T, dryRun bool) error {
 	t.Helper()
 
-	return runImagesReap(t.Context(), processEnv(), f.store, f.cfg, "ubuntu-2404-x64", f.kernelDir, 3, dryRun)
+	return runImagesReap(t.Context(), processEnv(), f.store, f.cfg, "ubuntu-2404-x64", f.kernelDir, ceph.Retention{Keep: 3}, dryRun)
 }
 
 // A REAP HOLDS THE KERNEL DIRECTORY WHILE IT DECIDES AND WHILE IT DELETES.
@@ -345,7 +390,7 @@ func TestAReapWaitsForAPullRatherThanDeletingTheKernelItIsAboutToPublish(t *test
 	go func() {
 		defer running.Done()
 
-		done <- runImagesReap(ctx, processEnv(), store, cfg, "ubuntu-2404-x64", kernelDir, 3, false)
+		done <- runImagesReap(ctx, processEnv(), store, cfg, "ubuntu-2404-x64", kernelDir, ceph.Retention{Keep: 3}, false)
 	}()
 
 	// AND THE GOROUTINE IS STOPPED BEFORE THE CLEANUPS THAT WOULD RACE IT. Every
