@@ -132,8 +132,10 @@ type BrowserContextResponse struct {
 	// Ready is its READY version, absent before one is saved.
 	Ready *BrowserContextVersionResponse `json:"ready,omitempty"`
 	// AllowedHosts is the context's own list of the hosts its sessions may reach (#1031),
-	// absent for none.
-	AllowedHosts []string `json:"allowed_hosts,omitempty"`
+	// absent for none, unless AllowedHostsUnreadable says the ledger holds a list billet did
+	// not write, which admits none of its sessions.
+	AllowedHosts           []string `json:"allowed_hosts,omitempty" nullable:"false"`
+	AllowedHostsUnreadable bool     `json:"allowed_hosts_unreadable,omitempty"`
 }
 
 // BrowserContextVersionResponse is a context's READY version: when it was saved and how
@@ -361,7 +363,8 @@ func contextResponse(v BrowserContextView) BrowserContextResponse {
 
 	out := BrowserContextResponse{ID: c.ID, ExternalID: c.ExternalID, Status: string(v.Status),
 		Identity: v.Identity, GuestReport: v.GuestReport, Chrome: c.PinnedChrome, EgressPool: c.EgressPool,
-		Stealth: c.Stealth, CreatedAt: timeStamp(c.CreatedAt), AllowedHosts: c.AllowedHosts}
+		Stealth: c.Stealth, CreatedAt: timeStamp(c.CreatedAt), AllowedHosts: c.AllowedHosts,
+		AllowedHostsUnreadable: c.AllowedHostsUnreadable}
 
 	if r := v.Ready; r != nil {
 		out.Ready = &BrowserContextVersionResponse{ID: r.ID, SavedAt: timeStamp(r.SettledAt), SizeBytes: r.PlainSize}

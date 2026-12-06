@@ -144,18 +144,6 @@ func (a *Allocator) CreateBrowserContext(ctx context.Context, req BrowserContext
 			return fmt.Errorf("%w: %s", ErrApplicationRemoved, req.ApplicationID)
 		}
 
-		// A CONTEXT'S LIST STAYS WITHIN ITS APPLICATION'S AS IT IS NOW; an application's list
-		// billet did not write admits no context with a list of its own, and no session.
-		if app.AllowedHostsUnreadable {
-			return fmt.Errorf("%w: application %s's allowed hosts are not a list billet wrote; set them again",
-				ErrAllowedHosts, req.ApplicationID)
-		}
-
-		hosts, err := application.ContextAllowedHosts(app.AllowedHosts, asked)
-		if err != nil {
-			return fmt.Errorf("%w: %w", ErrAllowedHosts, err)
-		}
-
 		existing, err := q.ReadBrowserContextByExternalID(ctx, ledgerdb.ReadBrowserContextByExternalIDParams{
 			ApplicationID: req.ApplicationID, ExternalID: req.ExternalID,
 		})
@@ -165,6 +153,20 @@ func (a *Allocator) CreateBrowserContext(ctx context.Context, req BrowserContext
 			return &ContextExists{ID: existing.ID}
 		case !errors.Is(err, sql.ErrNoRows):
 			return fmt.Errorf("alloc: read application %s's context: %w", req.ApplicationID, err)
+		}
+
+		// A CONTEXT'S LIST STAYS WITHIN ITS APPLICATION'S AS IT IS NOW. An application's list
+		// billet did not write admits no context with a list of its own, since nothing says
+		// what it may stay within; one with none is made, and its sessions are refused until
+		// the application's list is set again.
+		if app.AllowedHostsUnreadable && asked != nil {
+			return fmt.Errorf("%w: application %s's list, which its operator sets again", ErrAllowedHostsUnreadable,
+				req.ApplicationID)
+		}
+
+		hosts, err := application.ContextAllowedHosts(app.AllowedHosts, asked)
+		if err != nil {
+			return fmt.Errorf("%w: %w", ErrAllowedHosts, err)
 		}
 
 		held, err := q.CountStandingBrowserContextsOfApplication(ctx, req.ApplicationID)

@@ -314,8 +314,9 @@ SELECT id, at, kind, application_id, key_id, actor, detail, subject, source, key
 -- name: ForgetApplicationAuditBefore :execrows
 -- Forgets at most @max_rows of the audit's records from before @before, oldest first, but
 -- never the record of a standing application's registration, of a standing key's making,
--- or of a standing application's latest quotas: what the application and its keys are
--- stands on those, however old. Whether a quotas' record is the latest is a seek in
+-- or of a standing application's latest quotas or latest allowed hosts (#1031): what the
+-- application, its keys and the hosts its sessions may reach are stands on those, however
+-- old. Whether a quotas' record is the latest is a seek in
 -- application_events_kind_idx, never a walk of the application's rows in the writer's
 -- transaction.
 DELETE FROM application_events
@@ -335,5 +336,11 @@ DELETE FROM application_events
                 SELECT 1 FROM application_events q
                  WHERE q.application_id = e.application_id AND q.kind = 'quotas_changed'
                    AND (q.at, q.id) > (e.at, e.id)))
+       AND NOT (e.kind = 'allowed_hosts' AND EXISTS (
+                SELECT 1 FROM applications a WHERE a.application_id = e.application_id AND a.removed_at = '')
+                AND NOT EXISTS (
+                SELECT 1 FROM application_events h
+                 WHERE h.application_id = e.application_id AND h.kind = 'allowed_hosts'
+                   AND (h.at, h.id) > (e.at, e.id)))
      ORDER BY e.at, e.id
      LIMIT CAST(@max_rows AS BIGINT));

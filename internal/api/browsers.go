@@ -77,6 +77,9 @@ var (
 	ErrBrowserRefused     = errors.New("api: the browser session request is refused")
 	ErrNoBrowserRoom      = errors.New("api: no browser session can be started now")
 	ErrNoBrowserSession   = errors.New("api: no such browser session")
+	// ErrAllowedHostsNotEnforced is a session that would run under a list of allowed hosts,
+	// which no node enforces yet (#1031): not offered, and no use asking again until one does.
+	ErrAllowedHostsNotEnforced = errors.New("api: no host enforces a list of allowed hosts yet")
 )
 
 // CodeContextNotReady is a session asked of a context whose save is in flight (#1023),
@@ -165,8 +168,11 @@ type BrowserSessionResponse struct {
 	RestoreMillis int64 `json:"restore_ms,omitempty"`
 	StartMillis   int64 `json:"start_ms,omitempty"`
 	// AllowedHosts is the one list of hosts the session may reach (#1031), decided when it
-	// was made and never changed; absent, it reaches every public destination.
-	AllowedHosts []string `json:"allowed_hosts,omitempty"`
+	// was made and never changed; absent, it reaches every public destination, unless
+	// AllowedHostsUnreadable says the ledger holds a list billet did not write, which no start
+	// carries: such a session is never started.
+	AllowedHosts           []string `json:"allowed_hosts,omitempty" nullable:"false"`
+	AllowedHostsUnreadable bool     `json:"allowed_hosts_unreadable,omitempty"`
 }
 
 // BrowserSessionList is an application's sessions, newest first.
@@ -208,6 +214,9 @@ var (
 		"the browser session could not be read just now; try again"}
 	refuseNoBrowserRoom = &Refusal{http.StatusServiceUnavailable, CodeUnavailable,
 		"no browser session can be started now: no host has room, or no browser golden is published; try again"}
+	refuseAllowedHostsNotEnforced = &Refusal{http.StatusNotImplemented, CodeNotOffered,
+		"a session with a list of allowed hosts is not offered yet: no host enforces one; asking again will not " +
+			"change that until one does"}
 )
 
 // browserRoute is a browser session route: offered only where sessions run, to an
@@ -449,6 +458,8 @@ func browserRefusal(err error) *Refusal {
 		return refuseBrowserNotFound
 	case errors.Is(err, ErrNoBrowserRoom):
 		return refuseNoBrowserRoom
+	case errors.Is(err, ErrAllowedHostsNotEnforced):
+		return refuseAllowedHostsNotEnforced
 	case errors.Is(err, ErrNoApplication):
 		return refuseApplicationGone
 	default:
@@ -466,7 +477,7 @@ func (a *API) browserResponse(v BrowserSessionView) BrowserSessionResponse {
 		ReleaseReason: string(s.Reason), Product: s.Product, Identity: v.Identity, GuestReport: v.GuestReport,
 		ContextID: s.ContextID, Persist: s.Persist, FromVersion: s.FromVersion, SaveLost: s.SaveLost(),
 		RestoreMillis: s.RestoreMillis, StartMillis: s.StartMillis, KeepAlive: s.KeepAliveRun != "",
-		AllowedHosts: s.AllowedHosts}
+		AllowedHosts: s.AllowedHosts, AllowedHostsUnreadable: s.AllowedHostsUnreadable}
 
 	if s.State == browser.StateRunning && a.cdpOrigin != "" && s.KeepAliveRun == "" {
 		out.CDPURL = a.cdpOrigin + "/api/v1/browser/sessions/" + s.ID + "/cdp"

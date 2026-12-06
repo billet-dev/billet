@@ -93,7 +93,8 @@ func TestAStartsRefusalIsTheAPIsWord(t *testing.T) {
 	// and a context alike.
 	hosts := fmt.Errorf("browserctl: %w", fmt.Errorf("%w: %w: a session's list stays within its application's",
 		alloc.ErrAllowedHosts, application.ErrHostsWiden))
-	wantHosts := application.ErrHostsWiden.Error() + ": a session's list stays within its application's"
+	wantHosts := strings.TrimPrefix(application.ErrHostsWiden.Error(), "application: ") +
+		": a session's list stays within its application's"
 
 	if err := startRefusal(hosts); !errors.As(err, &r) || r.Reason != wantHosts {
 		t.Errorf("a start naming a wider list = %v, want its own words", err)
@@ -101,6 +102,21 @@ func TestAStartsRefusalIsTheAPIsWord(t *testing.T) {
 
 	if err := contextRefusal(hosts); !errors.As(err, &r) || r.Reason != wantHosts {
 		t.Errorf("a context naming a wider list = %v, want its own words", err)
+	}
+
+	// A LIST NO NODE ENFORCES YET IS NOT OFFERED, never no room to try again; and a list the
+	// ledger holds that billet did not write is its could-not-tell, never the request's fault.
+	notEnforced := fmt.Errorf("browserctl: %w", alloc.ErrAllowedHostsNotEnforced)
+	if err := startRefusal(notEnforced); !errors.Is(err, api.ErrAllowedHostsNotEnforced) ||
+		errors.Is(err, api.ErrNoBrowserRoom) {
+		t.Errorf("a start under a list no node enforces = %v, want ErrAllowedHostsNotEnforced", err)
+	}
+
+	unreadable := fmt.Errorf("%w: application a1's list", alloc.ErrAllowedHostsUnreadable)
+	for name, err := range map[string]error{"a start": startRefusal(unreadable), "a context": contextRefusal(unreadable)} {
+		if errors.As(err, &r) || !errors.Is(err, application.ErrStoredAllowedHosts) {
+			t.Errorf("%s under an unreadable list = %v, want the ledger's could-not-tell", name, err)
+		}
 	}
 }
 

@@ -29,8 +29,7 @@ var ErrStoredAllowedHosts = errors.New("application: the stored allowed hosts ar
 func ParseAllowedHosts(hosts []string) ([]string, error) {
 	switch {
 	case len(hosts) == 0:
-		return nil, errors.New("application: an allowed-hosts list names no host; to admit every public " +
-			"destination, name no list")
+		return nil, ErrNoHostListed
 	case len(hosts) > MaxAllowedHosts:
 		return nil, fmt.Errorf("application: %d allowed hosts named; a list names at most %d", len(hosts),
 			MaxAllowedHosts)
@@ -82,8 +81,10 @@ func (e errHost) Error() string {
 
 // ParseAllowedHost reads one host: a DNS name of ASCII letters, digits, hyphens and dots,
 // as an embed origin's host is read, with no scheme, port, path, wildcard or trailing dot,
-// and never an IP address. ASCII letters are lower-cased; anything else is refused, never
-// mended, and the refusal says why without repeating what it was given.
+// and never an IP address, a single label, a name a browser resolves without DNS
+// (localhost and its kin), or a punycode label that is not one a browser writes. ASCII
+// letters are lower-cased; anything else is refused, never mended, and the refusal says why
+// without repeating what it was given.
 func ParseAllowedHost(raw string) (string, error) {
 	if len(raw) > 253 {
 		return "", errHost("it is longer than 253 bytes")
@@ -97,30 +98,50 @@ func ParseAllowedHost(raw string) (string, error) {
 	}
 
 	host := asciiLower(raw)
+	labels := strings.Split(host, ".")
+
+	// A NAME, NEVER AN ADDRESS, judged before the shape every origin's host is held to,
+	// which would tell an address to write itself as four numbers: a host ending in a number
+	// is an IPv4 address to a browser, in any spelling, and a list of names is resolved by
+	// billet's own resolver, which an address would pass by.
+	if endsInANumber(labels[len(labels)-1]) {
+		return "", errHost("it is an IP address; a list names hosts by name")
+	}
 
 	if why := checkHost(host); why != "" {
 		return "", errHost(why)
 	}
 
-	labels := strings.Split(host, ".")
-
-	// A NAME, NEVER AN ADDRESS: a host ending in a number is an IPv4 address to a browser,
-	// in any spelling, and a list of names is resolved by billet's own resolver, which an
-	// address would pass by.
-	if endsInANumber(labels[len(labels)-1]) {
-		return "", errHost("it is an IP address; a list names hosts by name")
+	switch {
+	case len(labels) < 2:
+		return "", errHost("it is a single label; a list names a host by its full name")
+	case slices.Contains(localSuffixes, labels[len(labels)-1]) || strings.HasSuffix(host, ".home.arpa"):
+		// A NAME NO RESOLVER IS ASKED: a browser answers localhost's names itself, and the
+		// others are a local network's, never a site's.
+		return "", errHost("it is a name of the local machine or network, which no site has")
 	}
 
-	if len(labels) < 2 {
-		return "", errHost("it is a single label; a list names a host by its full name")
+	for _, label := range labels {
+		if strings.HasPrefix(label, "xn--") && !punycodeLabel(label) {
+			return "", errHost("it holds a punycode label that is not the one a browser writes for its name")
+		}
 	}
 
 	return host, nil
 }
 
+// localSuffixes are the last labels of names a browser or a local network answers, never a
+// site: localhost's (RFC 6761), mDNS's (RFC 6762) and the private-use internal.
+var localSuffixes = []string{"localhost", "local", "internal"}
+
 // HostsWithin says every host of narrow is one of wide's. Both are as ParseAllowedHosts
 // answers them.
 func HostsWithin(narrow, wide []string) bool {
+	if len(narrow) == 0 {
+		// A LIST OF NOTHING IS WITHIN NOTHING: it is never a list.
+		return false
+	}
+
 	for _, h := range narrow {
 		if !slices.Contains(wide, h) {
 			return false
@@ -137,6 +158,10 @@ var ErrHostsWiden = errors.New("application: the allowed hosts name a host outsi
 // the application's when it has one. Nil asked is no list of the context's own, and the
 // context's sessions are held to the application's alone.
 func ContextAllowedHosts(applicationHosts, asked []string) ([]string, error) {
+	if err := listsOfSomething(applicationHosts, asked); err != nil {
+		return nil, err
+	}
+
 	if asked != nil && applicationHosts != nil && !HostsWithin(asked, applicationHosts) {
 		return nil, fmt.Errorf("%w: a context's list stays within its application's", ErrHostsWiden)
 	}
@@ -151,6 +176,10 @@ func ContextAllowedHosts(applicationHosts, asked []string) ([]string, error) {
 // the context's sessions too). Nil is no list: every public destination. A list of nothing
 // is refused, never run as no list.
 func SessionAllowedHosts(applicationHosts, contextHosts, asked []string) ([]string, error) {
+	if err := listsOfSomething(applicationHosts, contextHosts, asked); err != nil {
+		return nil, err
+	}
+
 	if asked != nil {
 		switch {
 		case applicationHosts != nil && !HostsWithin(asked, applicationHosts):
@@ -183,4 +212,20 @@ func SessionAllowedHosts(applicationHosts, contextHosts, asked []string) ([]stri
 	}
 
 	return both, nil
+}
+
+// ErrNoHostListed is a list of nothing, which is never read as no list.
+var ErrNoHostListed = errors.New("application: an allowed-hosts list names no host; to admit every public " +
+	"destination, name no list")
+
+// listsOfSomething refuses a list of nothing among lists: nil is no list, and an empty one
+// is never read as one.
+func listsOfSomething(lists ...[]string) error {
+	for _, l := range lists {
+		if l != nil && len(l) == 0 {
+			return ErrNoHostListed
+		}
+	}
+
+	return nil
 }

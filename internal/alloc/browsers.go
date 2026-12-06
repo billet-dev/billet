@@ -151,8 +151,7 @@ func (a *Allocator) createSessionTx(ctx context.Context, tx *sql.Tx, req Browser
 		// NO NODE ENFORCES A LIST YET (#1031): a session with one is refused here, never
 		// placed where it would run reaching every public destination.
 		if hosts != nil {
-			return fmt.Errorf("%w for a browser session with allowed hosts: no host enforces a list of allowed "+
-				"hosts yet", ErrNoCapacity)
+			return ErrAllowedHostsNotEnforced
 		}
 
 		golden, err := readGoldenTx(ctx, q, req.GoldenID)
@@ -323,7 +322,12 @@ func checkBrowserRequest(req BrowserSessionRequest) error {
 			ErrBrowserRefused)
 	}
 
-	return nil
+	// A LIST THE REQUEST MAY NOT NAME IS REFUSED BEFORE ANYTHING IS READ (#1031), so its
+	// answer is never a quota's or a context's; whether it stays within the lists above it is
+	// judged where the session is recorded.
+	_, err := parseAskedAllowedHosts(req.AllowedHosts)
+
+	return err
 }
 
 // admitSessionTx refuses a session its application may not start now: one not

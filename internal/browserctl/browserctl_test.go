@@ -1311,38 +1311,90 @@ func TestASessionAtASiteNoLongerOfferedIsReleasedBeforeItsStart(t *testing.T) {
 }
 
 // A SESSION RECORDED WITH A LIST OF ALLOWED HOSTS IS NEVER STARTED BY A PLANE THAT SENDS NONE
-// (#1031): its host is asked nothing, and it waits for its start bound; a list billet did not
-// write is the same.
+// (#1031), neither its first start nor a start asked again of a compute recorded running: its
+// host is asked nothing at all, and it waits for its start bound; a list billet did not write
+// is the same.
 func TestASessionWithAListIsNeverStartedWithoutIt(t *testing.T) {
 	t.Parallel()
 
-	for _, stored := range []string{"www.amazon.com", "*.amazon.com"} {
-		h := newHarness(t)
+	for _, running := range []bool{false, true} {
+		for _, stored := range []string{"www.amazon.com", "*.amazon.com"} {
+			h := newHarness(t)
 
-		s, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID})
-		if err != nil {
-			t.Fatalf("Start: %v", err)
+			s, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID})
+			if err != nil {
+				t.Fatalf("Start: %v", err)
+			}
+
+			if running {
+				cmp, err := h.a.WorkspaceCompute(t.Context(), s.ComputeID)
+				if err != nil {
+					t.Fatalf("WorkspaceCompute: %v", err)
+				}
+
+				next, err := h.a.MarkComputeLaunching(t.Context(), cmp.ID, cmp.Epoch, holder)
+				if err == nil {
+					_, err = h.a.MarkComputeRunning(t.Context(), cmp.ID, next)
+				}
+
+				if err != nil {
+					t.Fatalf("mark the compute running: %v", err)
+				}
+			}
+
+			if err := h.db.Tx(t.Context(), func(tx *sql.Tx) error {
+				_, err := tx.ExecContext(t.Context(), `UPDATE browser_sessions SET allowed_hosts = $1 WHERE id = $2`,
+					stored, s.ID)
+
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := h.passed(t); err == nil || !strings.Contains(err.Error(), "list of allowed hosts") {
+				t.Errorf("running %v, %q: a pass over a session with a list = %v, want it said", running, stored, err)
+			}
+
+			h.wire.mu.Lock()
+			asked := len(h.wire.bodies)
+			h.wire.mu.Unlock()
+
+			if asked != 0 {
+				t.Errorf("running %v, %q: the host of a session with a list was asked %d commands", running, stored,
+					asked)
+			}
+
+			if got := h.session(t, s.ID); got.State != browser.StateStarting {
+				t.Errorf("running %v, %q: its session reads %s, want starting", running, stored, got.State)
+			}
+		}
+	}
+}
+
+// A START ASKING FOR A LIST CARRIES IT TO THE LEDGER (#1031), with a context and without: a
+// list no node enforces is refused as not enforced and records nothing, and a list the grammar
+// refuses is refused as one the request may not name.
+func TestAStartsListReachesTheLedger(t *testing.T) {
+	t.Parallel()
+
+	h := newContextHarness(t)
+
+	for name, req := range map[string]StartRequest{
+		"fresh":       {ApplicationID: h.app.ID, AllowedHosts: []string{"www.amazon.com"}},
+		"its context": {ApplicationID: h.app.ID, ContextID: h.context.ID, AllowedHosts: []string{"www.amazon.com"}},
+	} {
+		if _, err := h.c.Start(t.Context(), req); !errors.Is(err, alloc.ErrAllowedHostsNotEnforced) {
+			t.Errorf("%s: a start asking for a list = %v, want ErrAllowedHostsNotEnforced", name, err)
 		}
 
-		if err := h.db.Tx(t.Context(), func(tx *sql.Tx) error {
-			_, err := tx.ExecContext(t.Context(), `UPDATE browser_sessions SET allowed_hosts = $1 WHERE id = $2`,
-				stored, s.ID)
+		req.AllowedHosts = []string{"*.amazon.com"}
 
-			return err
-		}); err != nil {
-			t.Fatal(err)
+		if _, err := h.c.Start(t.Context(), req); !errors.Is(err, alloc.ErrAllowedHosts) {
+			t.Errorf("%s: a start asking for a wildcard = %v, want ErrAllowedHosts", name, err)
 		}
+	}
 
-		if err := h.passed(t); err == nil || !strings.Contains(err.Error(), "list of allowed hosts") {
-			t.Errorf("%q: a pass over a session with a list = %v, want it said", stored, err)
-		}
-
-		if n := h.wire.count(nodeapi.CommandBrowserLaunch); n != 0 {
-			t.Errorf("%q: a session with a list was asked to start %d times", stored, n)
-		}
-
-		if got := h.session(t, s.ID); got.State != browser.StateStarting {
-			t.Errorf("%q: its session reads %s, want starting", stored, got.State)
-		}
+	if got, err := h.a.BrowserSessionsOf(t.Context(), h.app.ID, true, 10); err != nil || len(got) != 0 {
+		t.Errorf("a refused start was recorded: %d sessions, %v", len(got), err)
 	}
 }

@@ -97,23 +97,29 @@ func startRefusal(err error) error {
 	case errors.Is(err, alloc.ErrBrowserRefused):
 		// BILLET'S OWN WORDS, after its sentinel's: what the refusal says of the request.
 		return &api.BrowserRefusal{Reason: refusalWords(err)}
+	case errors.Is(err, alloc.ErrAllowedHostsNotEnforced):
+		return api.ErrAllowedHostsNotEnforced
 	case errors.Is(err, alloc.ErrAllowedHosts):
 		return &api.BrowserRefusal{Reason: allowedHostsWords(err)}
 	}
 
-	// A QUOTA'S REFUSAL is answered as it is, naming its quota.
+	// A QUOTA'S REFUSAL is answered as it is, naming its quota; and a list the ledger holds that
+	// billet did not write (alloc.ErrAllowedHostsUnreadable) is its could-not-tell, never the
+	// request's fault.
 	return err
 }
 
-// allowedHostsWords is an allowed-hosts refusal in billet's own words, without the sentinel
-// before them (#1031).
+// allowedHostsWords is an allowed-hosts refusal in billet's own words, without the sentinels
+// and package names before them (#1031).
 func allowedHostsWords(err error) string {
 	msg, prefix := err.Error(), alloc.ErrAllowedHosts.Error()+": "
-	if i := strings.LastIndex(msg, prefix); i >= 0 {
-		return msg[i+len(prefix):]
+
+	i := strings.LastIndex(msg, prefix)
+	if i < 0 {
+		return "the allowed hosts are not a list the request may name"
 	}
 
-	return "the allowed hosts are not a list the request may name"
+	return strings.ReplaceAll(msg[i+len(prefix):], "application: ", "")
 }
 
 // refusalWords is a browser refusal's own words, without the sentinels before them.

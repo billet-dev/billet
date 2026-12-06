@@ -94,7 +94,7 @@ type ApplicationResponse struct {
 	// AllowedHosts are the only hosts the application's sessions may reach (#1031), set by
 	// its operator, sorted; absent, its sessions reach every public destination unless a
 	// context or a session names a list.
-	AllowedHosts []string `json:"allowed_hosts,omitempty"`
+	AllowedHosts []string `json:"allowed_hosts,omitempty" nullable:"false"`
 	// AllowedHostsUnreadable says the ledger holds a list of allowed hosts billet did not
 	// write: no session starts until its operator sets them again. Absent otherwise.
 	AllowedHostsUnreadable bool `json:"allowed_hosts_unreadable,omitempty"`

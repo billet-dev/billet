@@ -31,6 +31,7 @@ func TestParseAllowedHostRefusesWhatIsNotAnExactName(t *testing.T) {
 		"www.amazon.com/path", "user@www.amazon.com", "localhost", "10.0.0.1", "127.1", "0x7f000001",
 		"[::1]", "::1", "bücher.example", "a_b.example", "-a.example", "a-.example", "a..example",
 		strings.Repeat("a", 64) + ".example", strings.Repeat("a.", 127) + "aa",
+		"foo.localhost", "printer.local", "db.internal", "nas.home.arpa", "xn--7ba.example", "xn--abc-.example",
 	} {
 		if h, err := ParseAllowedHost(raw); err == nil {
 			t.Errorf("%q was read as %q, want a refusal", raw, h)
@@ -40,9 +41,25 @@ func TestParseAllowedHostRefusesWhatIsNotAnExactName(t *testing.T) {
 	}
 }
 
+// AN ADDRESS IS REFUSED AS AN ADDRESS, in any spelling, never told to write itself as four
+// numbers, which a list refuses too.
+func TestAnAddressIsRefusedAsOne(t *testing.T) {
+	for _, raw := range []string{"10.0.0.1", "127.1", "0x7f000001", "010.0.0.1", "127.0.0.0x1", "a.123"} {
+		if _, err := ParseAllowedHost(raw); err == nil || !strings.Contains(err.Error(), "an IP address") {
+			t.Errorf("%q answered %v, want it refused as an IP address", raw, err)
+		}
+	}
+
+	if h, err := ParseAllowedHost("xn--bcher-kva.example"); err != nil || h != "xn--bcher-kva.example" {
+		t.Errorf("a punycode host a browser writes answered %q, %v", h, err)
+	}
+}
+
 func TestParseAllowedHostsBoundsTheList(t *testing.T) {
-	if _, err := ParseAllowedHosts(nil); err == nil {
-		t.Fatal("an empty list was read; no list is written as none")
+	for _, empty := range [][]string{nil, {}} {
+		if _, err := ParseAllowedHosts(empty); !errors.Is(err, ErrNoHostListed) {
+			t.Fatalf("%#v answered %v, want ErrNoHostListed: no list is written as none", empty, err)
+		}
 	}
 
 	if _, err := ParseAllowedHosts([]string{"a.example", "A.example"}); err == nil {
@@ -93,6 +110,27 @@ func TestAContextsListStaysWithinItsApplications(t *testing.T) {
 
 	if got, err := ContextAllowedHosts(app, nil); err != nil || got != nil {
 		t.Fatalf("no list of its own: %v, %v; want none", got, err)
+	}
+}
+
+// A LIST OF NOTHING IS NEVER READ AS NO LIST, whichever list it is.
+func TestAListOfNothingIsRefusedEverywhere(t *testing.T) {
+	some := []string{"a.example"}
+
+	for name, err := range map[string]error{
+		"a context asking for nothing":        func() error { _, err := ContextAllowedHosts(some, []string{}); return err }(),
+		"a context under an empty list":       func() error { _, err := ContextAllowedHosts([]string{}, some); return err }(),
+		"a session asking for nothing":        func() error { _, err := SessionAllowedHosts(some, nil, []string{}); return err }(),
+		"a session under an empty list":       func() error { _, err := SessionAllowedHosts([]string{}, nil, nil); return err }(),
+		"a session of a context with nothing": func() error { _, err := SessionAllowedHosts(nil, []string{}, nil); return err }(),
+	} {
+		if !errors.Is(err, ErrNoHostListed) {
+			t.Errorf("%s answered %v, want ErrNoHostListed", name, err)
+		}
+	}
+
+	if HostsWithin([]string{}, some) {
+		t.Error("a list of nothing was read as within a list")
 	}
 }
 

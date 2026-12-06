@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/junioryono/billet/internal/alloc"
+	"github.com/junioryono/billet/internal/application"
 	"github.com/junioryono/billet/internal/browser"
 	"github.com/junioryono/billet/internal/config"
 	"github.com/junioryono/billet/internal/guestbrowser"
@@ -163,6 +164,14 @@ func DefaultIdentity() guestbrowser.Identity {
 func (r *Requests) Start(ctx context.Context, req StartRequest) (browser.Session, error) {
 	if r.cfg == nil {
 		return browser.Session{}, ErrNotConfigured
+	}
+
+	// A LIST THE REQUEST MAY NOT NAME IS ITS OWN ANSWER (#1031), before a golden, a context or a
+	// quota is read; whether it stays within the lists above it is the ledger's to judge.
+	if req.AllowedHosts != nil {
+		if _, err := application.ParseAllowedHosts(req.AllowedHosts); err != nil {
+			return browser.Session{}, fmt.Errorf("%w: %w", alloc.ErrAllowedHosts, err)
+		}
 	}
 
 	t := r.cfg.Timeouts()
@@ -692,6 +701,16 @@ func (c *Controller) session(ctx context.Context, s browser.Session, cmp workspa
 		return c.computes.Stop(ctx, cmp)
 	}
 
+	// A SESSION WITH A LIST OF ALLOWED HOSTS IS NEVER STARTED WITHOUT IT (#1031), neither its
+	// first start nor one asked again of a compute recorded running: this plane sends no list,
+	// so a session recorded with one, or with one that does not read, is asked nothing and is
+	// released at its start bound. One already running was started with its list, and is
+	// carried as any other.
+	if s.State == browser.StateStarting && (s.AllowedHosts != nil || s.AllowedHostsUnreadable) {
+		return fmt.Errorf("session %s has a list of allowed hosts, which no start this control plane sends "+
+			"carries", s.ID)
+	}
+
 	switch cmp.Phase {
 	case workspace.PhasePlaced, workspace.PhaseLaunching:
 		return c.start(ctx, s, cmp)
@@ -765,14 +784,6 @@ func (c *Controller) askForRelease(ctx context.Context, s browser.Session, cmp w
 // start asks the session's host to restore its golden and start its browser, and
 // records what the answer proves.
 func (c *Controller) start(ctx context.Context, s browser.Session, cmp workspace.Compute) error {
-	// A SESSION WITH A LIST OF ALLOWED HOSTS IS NEVER STARTED WITHOUT IT (#1031): this plane sends
-	// no list, so a session recorded with one, or with one that does not read, is never asked to
-	// start; it is released at its start bound.
-	if s.AllowedHosts != nil || s.AllowedHostsUnreadable {
-		return fmt.Errorf("session %s has a list of allowed hosts, which no start this control plane sends "+
-			"carries", s.ID)
-	}
-
 	// A HOST WHOSE PROCESS COULD NOT TAKE THE START IS ASKED NOTHING FOR IT (launchWire): no golden
 	// fetched and no profile pushed to a node that would never be handed the start, which waits
 	// for its start_timeout (#1469). A host not reached now is the start's own to find out.

@@ -97,10 +97,7 @@
             "items": {
               "type": "string"
             },
-            "type": [
-              "array",
-              "null"
-            ]
+            "type": "array"
           },
           "allowed_hosts_unreadable": {
             "description": "AllowedHostsUnreadable says the ledger holds a list of allowed hosts billet did not write: no session starts until its operator sets them again. Absent otherwise.",
@@ -311,14 +308,14 @@
         "description": "BrowserContextResponse is one context, never its contents.",
         "properties": {
           "allowed_hosts": {
-            "description": "AllowedHosts is the context's own list of the hosts its sessions may reach (#1031), absent for none.",
+            "description": "AllowedHosts is the context's own list of the hosts its sessions may reach (#1031), absent for none, unless AllowedHostsUnreadable says the ledger holds a list billet did not write, which admits none of its sessions.",
             "items": {
               "type": "string"
             },
-            "type": [
-              "array",
-              "null"
-            ]
+            "type": "array"
+          },
+          "allowed_hosts_unreadable": {
+            "type": "boolean"
           },
           "chrome": {
             "description": "Chrome is the Chrome build the browser that saved its READY version reported, the guest's word, which the control plane pins: no later save is on an older build.",
@@ -430,14 +427,14 @@
         "description": "BrowserSessionResponse is one session.",
         "properties": {
           "allowed_hosts": {
-            "description": "AllowedHosts is the one list of hosts the session may reach (#1031), decided when it was made and never changed; absent, it reaches every public destination.",
+            "description": "AllowedHosts is the one list of hosts the session may reach (#1031), decided when it was made and never changed; absent, it reaches every public destination, unless AllowedHostsUnreadable says the ledger holds a list billet did not write, which no start carries: such a session is never started.",
             "items": {
               "type": "string"
             },
-            "type": [
-              "array",
-              "null"
-            ]
+            "type": "array"
+          },
+          "allowed_hosts_unreadable": {
+            "type": "boolean"
           },
           "cdp_url": {
             "description": "CDPURL is the session's CDP endpoint, a WebSocket reached with one of the application's keys as a bearer token, while it runs; for a session of a context, a key that carries browser:contexts.",

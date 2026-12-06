@@ -17,6 +17,17 @@ import (
 // which.
 var ErrAllowedHosts = errors.New("alloc: the allowed hosts are not a list the request may name")
 
+// ErrAllowedHostsNotEnforced is a session that would run under a list of allowed hosts,
+// which no node enforces yet (#1031's second part): refused, never placed where it would
+// reach every public destination, and never worth asking again until a node does.
+var ErrAllowedHostsNotEnforced = errors.New("alloc: no node enforces a list of allowed hosts yet")
+
+// ErrAllowedHostsUnreadable is a stored list of allowed hosts billet did not write: what it
+// would admit cannot be told, so it admits nothing until its operator sets it again. It wraps
+// application.ErrStoredAllowedHosts, and is the ledger's could-not-tell, never the request's
+// fault.
+var ErrAllowedHostsUnreadable = fmt.Errorf("alloc: %w", application.ErrStoredAllowedHosts)
+
 // SetApplicationAllowedHosts is an operator's replacement of a standing application's
 // allowed hosts (#1031, `billet applications allowed-hosts`): held to
 // application.ParseAllowedHosts, recorded in the same transaction, and answered as they
@@ -153,12 +164,11 @@ func (a *Allocator) sessionHostsTx(ctx context.Context, q state.WriteOps, req Br
 }
 
 // storedHostsOf reads a list a row keeps as the list it names, nil for none; a row billet
-// did not write is an error, which refuses what would run under it.
+// did not write is ErrAllowedHostsUnreadable, which refuses what would run under it.
 func storedHostsOf(what, stored string) ([]string, error) {
 	hosts, err := application.StoredAllowedHosts(stored)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %s's allowed hosts are not a list billet wrote; set them again", ErrAllowedHosts,
-			what)
+		return nil, fmt.Errorf("%w: %s's list, which its operator sets again", ErrAllowedHostsUnreadable, what)
 	}
 
 	return hosts, nil
