@@ -1,0 +1,178 @@
+// One workspace: what it is, where it is, its agent as its guest reports it, its previews and
+// pull requests, and what its person may ask of it. Which asks are offered follows the role
+// the API answered (an owner's, a collaborator's, a viewer's); whether one is allowed is still
+// the API's to decide, and a refusal is shown in its words.
+import { useState } from "react";
+
+import type { Refusal } from "../api/client";
+import { Body, Button, ConfirmButton, Field, Heading, Input, OutLink, Refused, Row, Screen, Title } from "../ui/kit";
+import {
+  agentSummary,
+  branchOf,
+  branchSaidByGuest,
+  moving,
+  pullRequestsOf,
+  stateWord,
+  type Workspace,
+} from "../workspaces/words";
+
+export interface WorkspaceActions {
+  onSuspend: () => void;
+  onResume: () => void;
+  onFork: (name: string, branch: string) => void;
+  onRemove: (discard: boolean) => void;
+  onStartAgent: (restart: boolean) => void;
+}
+
+function when(rfc3339: string): string {
+  const t = new Date(rfc3339);
+
+  return rfc3339 === "" || Number.isNaN(t.getTime()) ? rfc3339 : t.toLocaleString();
+}
+
+// Notes are what the API says went wrong for a workspace, each in its own words.
+function notes(ws: Workspace): [string, string][] {
+  const all: [string, string | undefined][] = [
+    ["Repository token", ws.token_refusal],
+    ["Secrets", ws.secrets_refusal],
+    ["Checkout", ws.clone_refusal],
+    ["Last removal", ws.removal_refusal],
+    ["Needs recovery", ws.recovery],
+    ["Home", ws.home_unsettled],
+    ["Home directories", ws.home_persist_refusal],
+  ];
+
+  return all.filter((n): n is [string, string] => typeof n[1] === "string" && n[1] !== "");
+}
+
+export function WorkspaceView({
+  ws,
+  busy,
+  refusal,
+  offerDiscard,
+  startOutcome,
+  actions,
+}: {
+  ws: Workspace;
+  busy: string;
+  refusal: Refusal | null;
+  offerDiscard: boolean;
+  startOutcome: string;
+  actions: WorkspaceActions;
+}) {
+  const [forking, setForking] = useState(false);
+  const [forkName, setForkName] = useState("");
+  const [forkBranch, setForkBranch] = useState("");
+
+  const owner = ws.role === "owner";
+  const drives = owner || ws.role === "collaborator";
+  const running = ws.state === "running";
+  const ended = ["destroying", "destroyed", "failed", "store_lost"].includes(ws.state);
+  const previews = ws.previews ?? [];
+
+  return (
+    <Screen>
+      <Title>{ws.name}</Title>
+      <Field label="State">
+        {stateWord(ws.state)}
+        {ws.request ? ` (${ws.request} asked)` : ""}
+        {moving(ws) ? "…" : ""}
+      </Field>
+      <Field label="Repository">{ws.repository}</Field>
+      {branchOf(ws) ? (
+        <Field label={branchSaidByGuest(ws) ? "Branch (as its guest said)" : "Branch"}>{branchOf(ws)}</Field>
+      ) : null}
+      {owner ? null : <Field label="Owner">{`${ws.owner} (you are a ${ws.role})`}</Field>}
+      {ws.clone ? <Field label="Checkout">{ws.clone}</Field> : null}
+      <Field label="Golden">{ws.golden}</Field>
+      <Field label="Created">{when(ws.created_at)}</Field>
+      {ws.agent ? <Field label="Agent (as its guest reports it)">{agentSummary(ws.agent)}</Field> : null}
+      {startOutcome ? <Field label="Agent start">{startOutcome.replaceAll("_", " ")}</Field> : null}
+      {notes(ws).map(([label, words]) => (
+        <Field key={label} label={label}>
+          {words}
+        </Field>
+      ))}
+
+      <Heading>Previews</Heading>
+      {previews.length === 0 ? (
+        <Body muted>This workspace serves no preview here.</Body>
+      ) : running ? (
+        previews.map((p) => (
+          <Body key={p.port}>
+            <OutLink href={p.url}>{`Port ${p.port}`}</OutLink>
+          </Body>
+        ))
+      ) : (
+        <Body muted>Its previews are served while it runs.</Body>
+      )}
+
+      <Heading>Pull requests</Heading>
+      <Body>
+        <OutLink href={pullRequestsOf(ws)}>
+          {branchOf(ws) ? `Search GitHub for ${branchOf(ws)}'s pull requests` : "The repository's pull requests"}
+        </OutLink>
+      </Body>
+
+      {refusal ? <Refused refusal={refusal} /> : null}
+      {offerDiscard && owner ? (
+        <Body>
+          Removing it anyway deletes what its checkout holds that is nowhere else; nothing can bring it back.
+        </Body>
+      ) : null}
+
+      <Row>
+        {drives && running ? (
+          <>
+            <Button title="Start the agent" disabled={busy !== ""} onPress={() => actions.onStartAgent(false)} />
+            <Button title="Restart the agent" disabled={busy !== ""} onPress={() => actions.onStartAgent(true)} />
+          </>
+        ) : null}
+        {owner && running ? (
+          <>
+            <Button title="Suspend" disabled={busy !== ""} onPress={actions.onSuspend} />
+            <Button title="Fork" disabled={busy !== ""} onPress={() => setForking(!forking)} />
+          </>
+        ) : null}
+        {owner && ws.state === "suspended" ? (
+          <Button title="Resume" disabled={busy !== ""} onPress={actions.onResume} />
+        ) : null}
+        {owner && !ended ? (
+          offerDiscard ? (
+            <ConfirmButton
+              key={offerDiscard ? "discard" : "remove"}
+              title="Discard and remove"
+              confirm="Press again to discard its work"
+              disabled={busy !== ""}
+              onPress={() => actions.onRemove(true)}
+            />
+          ) : (
+            <ConfirmButton
+              key={offerDiscard ? "discard" : "remove"}
+              title="Remove"
+              confirm="Press again to remove"
+              disabled={busy !== ""}
+              onPress={() => actions.onRemove(false)}
+            />
+          )
+        ) : null}
+      </Row>
+      {busy ? <Body muted>{busy}</Body> : null}
+
+      {forking && owner && running ? (
+        <>
+          <Heading>Fork</Heading>
+          <Body muted>A new workspace of yours, with a copy of this one's checkout on a branch of its own.</Body>
+          <Input label="Name" value={forkName} onChange={setForkName} />
+          <Input label="Branch (optional)" value={forkBranch} onChange={setForkBranch} placeholder="billet/<name>" />
+          <Button
+            title="Fork it"
+            kind="primary"
+            disabled={busy !== "" || forkName.trim() === ""}
+            onPress={() => actions.onFork(forkName.trim(), forkBranch.trim())}
+          />
+        </>
+      ) : null}
+    </Screen>
+  );
+}

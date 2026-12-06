@@ -649,7 +649,8 @@ func TestAResumeChecksItsHostBeforeClaimingItsGeneration(t *testing.T) {
 	reg.RunsWorkspaces, reg.BuildsGoldens, reg.GoldenStore = true, true, wsStore
 	reg.SuspendsWorkspaces = true
 
-	if _, err := a.RegisterNode(ctx, reg); err != nil {
+	resumeEpoch, err := a.RegisterNode(ctx, reg)
+	if err != nil {
 		t.Fatalf("RegisterNode: %v", err)
 	}
 
@@ -667,18 +668,30 @@ func TestAResumeChecksItsHostBeforeClaimingItsGeneration(t *testing.T) {
 		t.Fatalf("a refused resume left the generation %s, want eligible", got.State)
 	}
 
-	// A HOST THAT NO LONGER SAYS IT SUSPENDS, its fingerprint matching, is placed no
-	// resume (#1070).
+	// A HOST THAT NO LONGER SAYS IT SUSPENDS, HOLDING THE GENERATION, IS REFUSED ITS REGISTRATION
+	// (#514): only a node that suspends resumes or discards one, so it would be stranded. The
+	// registration it had stands.
 	quiet := reg
 	quiet.SuspendsWorkspaces = false
 
-	quietEpoch, err := a.RegisterNode(ctx, quiet)
-	if err != nil {
-		t.Fatalf("RegisterNode without suspending: %v", err)
+	if _, err := a.RegisterNode(ctx, quiet); !errors.Is(err, ErrSuspensionsHeld) ||
+		!strings.Contains(err.Error(), ws.ID) {
+		t.Fatalf("RegisterNode without suspending, holding a generation = %v, want ErrSuspensionsHeld naming %s",
+			err, ws.ID)
 	}
 
-	if err := a.RecordNodeFingerprint(ctx, wsHost, quietEpoch, wsImage, wsFingerprint); err != nil {
+	// A HOST RECORDED AS ONE THAT DOES NOT SUSPEND, its fingerprint matching and its workspaces
+	// run, is placed no resume (#1070): the row alone, as no registration can now leave it.
+	if err := a.RecordNodeFingerprint(ctx, wsHost, resumeEpoch, wsImage, wsFingerprint); err != nil {
 		t.Fatalf("RecordNodeFingerprint: %v", err)
+	}
+
+	if err := a.db.Tx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE nodes SET suspends_workspaces = 0 WHERE name = $1`, wsHost)
+
+		return err
+	}); err != nil {
+		t.Fatal(err)
 	}
 
 	ws = wsOf(t, a, ws.ID)

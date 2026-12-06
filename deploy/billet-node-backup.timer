@@ -1,0 +1,24 @@
+# When billet-node-backup.service runs.
+#
+#   systemctl enable --now billet-node-backup.timer
+#
+# DAILY, BETWEEN 02:00 AND 05:00 UTC: each run stops the cluster's only monitor for a
+# second or two while its store is copied, and new RBD maps and clones wait for it, so
+# it runs in the hours the reference deployment launches least.
+[Unit]
+Description=billet node host backup, daily
+Documentation=https://billet.readthedocs.io/en/latest/operating/losing-a-node-system-drive.html
+
+[Timer]
+OnCalendar=*-*-* 02:00:00 UTC
+RandomizedDelaySec=3h
+
+# A MISSED RUN IS NOT CAUGHT UP AT BOOT, deliberately unlike the control plane's backup:
+# a catch-up would stop the monitor at whatever hour the host came back. `billet check`
+# warns once the newest archive is two days old.
+Persistent=false
+
+Unit=billet-node-backup.service
+
+[Install]
+WantedBy=timers.target

@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/junioryono/billet/internal/alloc"
 	"github.com/junioryono/billet/internal/api"
 	"github.com/junioryono/billet/internal/openapi"
 	"github.com/junioryono/billet/internal/webauth"
@@ -119,7 +120,7 @@ func (f *fakeWorkspaces) Get(_ context.Context, id string) (workspace.Workspace,
 }
 
 func (f *fakeWorkspaces) Create(_ context.Context, o api.WorkspaceOwner, repo, name, golden, ref, resume string,
-	acceptUnsettled bool,
+	acceptUnsettled bool, task *alloc.Task,
 ) (workspace.Workspace, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -135,6 +136,9 @@ func (f *fakeWorkspaces) Create(_ context.Context, o api.WorkspaceOwner, repo, n
 	}
 	if acceptUnsettled {
 		created += " accept-unsettled"
+	}
+	if task != nil {
+		created += " task=" + string(task.Mode) + ":" + task.Prompt
 	}
 	f.created = append(f.created, created)
 	ws := workspace.Workspace{ID: wsID(9), OwnerID: o.ID, Owner: o.Login, Repository: repo, Name: name, Ref: ref,
@@ -510,6 +514,13 @@ func TestARemovalWaitsOnTheCheckoutUnlessDiscarded(t *testing.T) {
 			body := string(raw)
 			if code != tc.status {
 				t.Fatalf("a removal answered %d: %s", code, body)
+			}
+			// EACH REFUSAL A DISCARD IS THE WAY PAST CARRIES ITS OWN CODE, which a client offers
+			// the discard by, and no other conflict or could-not-tell does (#519).
+			if want := map[int]string{http.StatusConflict: api.CodeUnsavedWork,
+				http.StatusServiceUnavailable: api.CodeCheckoutUnread}[code]; want != "" &&
+				!strings.Contains(body, `"code":"`+want+`"`) {
+				t.Errorf("a removal refused %d without the code %s: %s", code, want, body)
 			}
 			for _, words := range tc.says {
 				if !strings.Contains(body, words) && !strings.Contains(body, strings.ReplaceAll(words, `"`, `\"`)) {

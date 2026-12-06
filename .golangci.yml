@@ -713,6 +713,19 @@ linters:
             - github.com/junioryono/billet/internal/durablefile$
             - github.com/junioryono/billet/internal/regularfile$
 
+        # THE CONTROLLER'S CLAIM RECORD IS A LEAF. The server writes it once it has
+        # claimed and the sealing key commands read it (#1530), so it imports what it
+        # writes and reads through and the one reader of a process's start time.
+        claimrecord:
+          list-mode: strict
+          files:
+            - "${config-path}/internal/claimrecord/**"
+          allow:
+            - $gostd
+            - github.com/junioryono/billet/internal/durablefile$
+            - github.com/junioryono/billet/internal/regularfile$
+            - github.com/junioryono/billet/internal/usage$
+
         # THE WALL METER IS A LEAF. The node reads it and nothing else does, and
         # it talks to a plug on the network, so it imports nothing of billet's:
         # the standard library only.
@@ -1312,7 +1325,8 @@ linters:
         # relay's frames over the one WebSocket package, both leaves: the stream under
         # them is the assembly's to open. The live view's page and scripts it serves
         # (#1026) are sdk/live-view's embedded files, and the origins it lets frame them
-        # are held to application's parser, a leaf, before they reach a header.
+        # are held to application's parser, a leaf, before they reach a header. The app it
+        # serves at its origin (#519) is app's embedded export and router, files alone.
         # THE LIVE VIEW'S BROWSER SIDE IS FILES (#1026). The edge links the package
         # for its embedded page and scripts alone, so it imports embed and nothing
         # else: no ledger, no network, no program the control plane would then link.
@@ -1323,6 +1337,17 @@ linters:
             - "!$test"
           allow:
             - embed$
+
+        # THE APP IS FILES (#519): its committed web export and its router's file tree, which
+        # the edge serves and reads its routes from. The package embeds them and parses file
+        # names with the standard library alone: no ledger, no network, nothing of billet's.
+        webapp:
+          list-mode: strict
+          files:
+            - "${config-path}/app/**"
+            - "!$test"
+          allow:
+            - $gostd
 
         edge:
           list-mode: strict
@@ -1335,6 +1360,7 @@ linters:
             - github.com/junioryono/billet/internal/api$
             - github.com/junioryono/billet/internal/application$
             - github.com/junioryono/billet/sdk/live-view$
+            - github.com/junioryono/billet/app$
             - github.com/junioryono/billet/internal/github$
             - github.com/junioryono/billet/internal/oidc$
             - github.com/junioryono/billet/internal/relay$
@@ -1725,6 +1751,8 @@ linters:
           msg: "Build the browser session controller through internal/app (ADR-015)."
         - pattern: '^schedulectl\.New$'
           msg: "Build the schedule controller through internal/app (ADR-015)."
+        - pattern: '^schedulectl\.WithPullRequests$'
+          msg: "schedulectl.WithPullRequests is a harness's steering (app.Steering); a deployment reads pull requests through its workspaces App (#1321)."
         - pattern: '^sshattach\.New$'
           msg: "Build the SSH gateway through internal/app, which gives it the authority that decides who may attach (ADR-015, ADR-038)."
         - pattern: '^alloc\.New$'
@@ -1952,7 +1980,14 @@ linters:
       # with jail.go unchanged since #1068 (12:10Z) passed lint, once the package's
       # call graph grew again; the same instability the cache files show above, so
       # a nolint directive cannot hold it either. Excluded by file and rule.
-      - path: (^|/)internal/provider/firecracker/jail\.go$
+      #
+      # snapshotjail.go's checkPublished and stopcgroup.go's lstatErr stat paths of
+      # the same kind: a published file's link in a jail, and a cgroup directory
+      # under the hierarchy the provider proved the host's. Neither changed when
+      # #514's scratch added reads of the kernel's device-mapper table, and the
+      # reports are as unstable (measured 2026-12-06 on the shared host: none for
+      # the package as written, both once one of those reads was removed).
+      - path: (^|/)internal/provider/firecracker/(jail|snapshotjail|stopcgroup)\.go$
         linters:
           - gosec
         text: G703

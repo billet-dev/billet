@@ -175,8 +175,9 @@ def require_observable_command(module, args, phase):
                                  ['node', 'receipt'], ['node', 'ending'], ['rollout', 'registration']],
                 'unmodeled billet command cannot prove protected-path inactivity')
         return  # Unknown subcommands are refused by the recording answerer.
+    # Loading dm-crypt writes no file: the kernel takes the module (#514).
     require(argv in [['ip', '-json', 'link', 'show'], ['networkctl', 'reload'],
-                     ['/usr/sbin/nft', '-f', '/etc/billet/network.nft']]
+                     ['/usr/sbin/nft', '-f', '/etc/billet/network.nft'], ['modprobe', 'dm_crypt']]
             or argv[:4] == ['ip', 'link', 'show', 'dev']
             or argv == ['pgrep', '-u', 'billetgate']
             # A flush writes no file: it makes durable what a recorded write

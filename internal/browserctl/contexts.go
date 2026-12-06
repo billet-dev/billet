@@ -115,6 +115,14 @@ func (r *Requests) contextStart(ctx context.Context, req StartRequest, idle, lif
 			return browser.Session{}, err
 		}
 
+		// THE LIST IT WOULD RUN UNDER IS ITS ANSWER BEFORE ITS WRITER'S OR A GOLDEN'S (#1031): no
+		// wait for either changes a list no node enforces, or two lists naming nothing in common.
+		if err := r.alloc.JudgeSessionAllowedHosts(ctx, alloc.BrowserSessionRequest{
+			ApplicationID: req.ApplicationID, ContextID: req.ContextID, AllowedHosts: req.AllowedHosts,
+		}); err != nil {
+			return browser.Session{}, err
+		}
+
 		// A WRITER REFUSES A SECOND BEFORE ANY GOLDEN IS CHOSEN, locked while it runs and
 		// naming its save's wait while that is in flight, so a golden gone meanwhile does not
 		// hide why; the transaction that records a session decides again.
@@ -165,7 +173,7 @@ func (r *Requests) contextStartOnce(ctx context.Context, req StartRequest, c bro
 	base := alloc.BrowserSessionRequest{
 		ApplicationID: req.ApplicationID, KeyID: req.KeyID, ContextID: c.ID, ContextEpoch: c.Epoch,
 		Persist: req.Persist, SaveTimeout: r.cfg.Contexts.SaveTimeoutDuration(), Interactive: req.Interactive,
-		IdleTimeout: idle, Lifetime: lifetime, StartWithin: startWithin,
+		IdleTimeout: idle, Lifetime: lifetime, StartWithin: startWithin, AllowedHosts: req.AllowedHosts,
 	}
 
 	// ON ITS PIN WHILE ITS GOLDEN IS PUBLISHED, WHOLE AND LEARNING NOTHING.

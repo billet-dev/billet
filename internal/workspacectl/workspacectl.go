@@ -353,6 +353,11 @@ type CreateRequest struct {
 	// accepts what the home holds.
 	AcceptUnsettled bool
 
+	// Task, when set, is what the new workspace's agent is asked when its conversation
+	// begins (#519), the person's own words: its first launch carries it as a scheduled
+	// run's does, so the allocator places it only where that launch can be made.
+	Task *alloc.Task
+
 	// resumeHome is the home the resumed conversation is kept in, which the create needs.
 	resumeHome string
 
@@ -916,6 +921,7 @@ func (c *Requests) Create(ctx context.Context, req CreateRequest) (workspace.Wor
 		Conversation: req.Resume, ConversationResumed: req.Resume != "",
 		MinWire:    resumeWire(req.Resume),
 		ResumeHome: req.resumeHome,
+		Task:       req.Task,
 	})
 
 	return ws, err

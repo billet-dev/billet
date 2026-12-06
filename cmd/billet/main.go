@@ -216,6 +216,10 @@ func cmdNode(ctx context.Context, env cli.Env, lc *cli.Lifecycle, args []string)
 			return host.NodeConfigChange(ctx, env, args[1:])
 		case "thin-pool":
 			return host.NodeThinPool(ctx, env, args[1:])
+		case "backup":
+			return host.NodeBackup(ctx, env, args[1:])
+		case "restore":
+			return host.NodeRestore(ctx, env, args[1:])
 		}
 	}
 
@@ -331,8 +335,20 @@ func cmdVersion(_ context.Context, env cli.Env, args []string) error {
 	fs := cli.NewFlagSet("billet version", env.Stdout)
 	showNotices := fs.Bool("notices", false,
 		"print the licenses of the third-party software this binary contains")
+	release := fs.Bool("release", false,
+		"print only the release this binary was built as, which a pool host's prelude compares with its plane's")
 	if err := cli.Parse(fs, args); err != nil {
 		return err
+	}
+
+	if *release && *showNotices {
+		return errors.New("billet version: --release and --notices each print instead of the version; give one")
+	}
+
+	if *release {
+		fmt.Fprintln(env.Stdout, version.Build())
+
+		return nil
 	}
 
 	if *showNotices {

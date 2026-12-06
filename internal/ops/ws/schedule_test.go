@@ -77,7 +77,7 @@ func TestAScheduleIsShownAsTheEditorReadsIt(t *testing.T) {
 		Description: "Every 1 day on weekdays at 9:00 AM", NextRunAt: "2026-12-04T09:00:00Z",
 		NextRunIn: "in 14 hours", Timezone: "UTC", Agent: "claude-code", PermissionMode: "default",
 		TimeLimit: "1h0m0s", End: "keep_hours", KeepHours: 4, PermissionNote: "waits for approval",
-		Prompt: "Fix it.\nThen open a PR."}
+		Confirmation: "awaiting your confirmation", Prompt: "Fix it.\nThen open a PR."}
 
 	runs := []apiwire.RunResponse{{Slot: "2026-12-03T09:00:00Z", State: "ended", Outcome: "finished",
 		WorkspaceName: "nightly-20261203-0900", PRURL: "https://github.com/acme/test/pull/42",
@@ -95,6 +95,7 @@ func TestAScheduleIsShownAsTheEditorReadsIt(t *testing.T) {
 
 	for _, want := range []string{"Every 1 day on weekdays at 9:00 AM", "Approximately in 14 hours",
 		"deployment's timezone (UTC)", "keep 4h, then remove", "note:        waits for approval",
+		"confirm:     awaiting your confirmation",
 		"Then open a PR.", "https://github.com/acme/test/pull/42",
 		`"nightly-20261203-0900" at https://claude.ai/code`,
 		// THE WORKSPACES ITS RUNS SUSPENDED ARE LISTED, each counted against the cap.

@@ -4,6 +4,8 @@ Accepted, 2026-12-01 (proposed 2026-11-29). Issue #969. The GitHub behaviour it 
 
 Amended 2026-12-06 (#1580): the edge's origin, `GET /`, sends a signed-out browser to sign in (the one way the edge signs people in, or a page offering each) and lands a sign-in with no return on a page of billet's own showing who the session is for, what it sees and when it ends, with a sign-out button whose form carries the session's own CSRF token; a program is never redirected, and every route the edge serves is named in [the edge's guide](../../operating/edge.md#what-it-serves), held there by a test.
 
+Amended 2026-12-06 (#519): a signed-in browser at the origin is given the app instead of that page, and so is a browser at any path the app's router names, each sending a signed-out browser to sign in and back to the path it asked for; the app's account screen shows what the page did, and signs out through the same form. The app's page and files are served behind the session, never anonymously ([The app](../../operating/app.md)).
+
 ## Context
 
 A person must sign in to a control plane before the app (#519), the API ([ADR-035](adr-035-control-plane-api.md)) or the MCP server (#517) can act for them. Until now nobody signed in: an operator was whoever held a shell on the controller's host. billet must never handle a password, must decide what a person may see from what GitHub says of them, and must refuse whenever GitHub could not be asked.

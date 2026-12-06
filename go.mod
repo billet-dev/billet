@@ -2,6 +2,10 @@ module github.com/junioryono/billet
 
 go 1.26.11
 
+// THE APP'S INSTALLED PACKAGES ARE NO GO (#519): npm writes them under app/, beside the one Go
+// package there, and nothing of them is billet's to build, vet or lint.
+ignore ./app/node_modules
+
 require (
 	github.com/actions/scaleset v0.4.0
 	github.com/bazelbuild/remote-apis v0.0.0-20260922155111-adbf4a27c86f

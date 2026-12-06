@@ -44,7 +44,19 @@ Chrome reported `157.0.8103.78`, as through the direct dial above. The view's fr
 
 ## What a node can start in a minute
 
-A node takes a session's start on its serial command loop: only a job's launch and a destroy run beside it, and a session's start holds the loop through the restore, the uniqueness barrier and the engine's start, 6.9 s to 10.2 s in the runs above. So one node starts at most about one session every 7 to 10 seconds, whatever its capacity, and any other workspace command queued behind a start waits too (#1132, the next browser item after #1022).
+Measured for #1132 on 2026-12-06 at 05:02 to 05:05 UTC on the same node, `ubuntu-01` (128 CPUs, 499 GiB), beside its production guests at a load average of 26 to 41, with production's queue at six jobs waiting for room. A node now starts sessions beside its command loop, as many at once as it runs job launches (four on Firecracker), and the control plane asks a host's starting sessions together. `TestRealFirecrackerStartsBrowserSessionsBesideEachOther` (`internal/provider/firecracker/realbrowserstarts_linux_test.go`), run from commit 5d33da712 in a sandbox of its own (`internal/realsandbox`), built one browser golden from a session clone of `ubuntu-2404-x64@g20261203023255` (in 24.0 s), then started 1, 2 and 4 sessions from it through the provider, first one after another, as the loop ran them, then all at once, as the node now does. A start is its restore (the VM restored from the golden and released past its uniqueness barrier) and its engine's start (Chrome's, over the engine's control port, to a usable engine).
+
+| Sessions | One after another | At once | Starts a minute, in turn and at once |
+|---|---|---|---|
+| 1 | 13.1 s | 6.6 s | 4.6 and 9.1 |
+| 2 | 28.8 s | 8.9 s | 4.2 and 13.5 |
+| 4 | 30.0 s | 7.8 s | 8.0 and 30.6 |
+
+Each restore took 3.6 s to 4.7 s whether it ran alone or beside three others, and the restores of a batch at once spanned 0.44 (two) and 0.28 (four) of the time the same restores took in turn: the provider runs them beside each other, not one after another inside. An engine's start took 2.9 s to 12.5 s, longest on the first starts of a fresh golden, and 3.0 s to 3.7 s once warm, beside or alone. So one node starts four sessions in about the time it starts one, about 30 a minute against 4 to 8 one after another; the bound is its launch concurrency, and a fifth waits for a slot. Every session of a batch was given a tap and a namespace link of its own, and each batch was destroyed, found gone and left none of its links or rules before the next.
+
+**A live view beside the starts.** One more session's page changed every frame while its live view was read from the guest's view port as the node's relay reads it: idle, 232 frames in 10 s (23.2 a second, 0.3 MiB a second), the longest wait between two 368 ms; while four sessions started at once beside it, 189 frames in 7.7 s (24.4 a second), the longest wait 61 ms. Starts beside it did not slow the view (#1332's fifth follow-up).
+
+**What it does not measure:** the node process's loop and the plane's workers around the provider (their overlap is held by `internal/nodeclient` and `internal/browserctl`'s tests), a job's launch beside a batch of starts, and a node whose launch concurrency is one, which still starts one session at a time.
 
 ## What it found first
 

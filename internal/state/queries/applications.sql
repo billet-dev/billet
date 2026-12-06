@@ -11,7 +11,8 @@ VALUES (@application_id, @name, @owner_id, @owner_login, @owner_type, @max_conte
 -- name: ReadApplication :one
 -- One application by its id, standing or removed.
 SELECT application_id, name, owner_id, owner_login, owner_type, max_contexts, max_concurrent_sessions,
-       max_sessions_per_minute, created_at, created_by, removed_at, removed_by, embed_origins, event_seq
+       max_sessions_per_minute, created_at, created_by, removed_at, removed_by, embed_origins, event_seq,
+       allowed_hosts
   FROM applications
  WHERE application_id = @application_id;
 
@@ -19,7 +20,8 @@ SELECT application_id, name, owner_id, owner_login, owner_type, max_contexts, ma
 -- The standing application a name names: at most one, which the partial unique
 -- index holds.
 SELECT application_id, name, owner_id, owner_login, owner_type, max_contexts, max_concurrent_sessions,
-       max_sessions_per_minute, created_at, created_by, removed_at, removed_by, embed_origins, event_seq
+       max_sessions_per_minute, created_at, created_by, removed_at, removed_by, embed_origins, event_seq,
+       allowed_hosts
   FROM applications
  WHERE name = @name AND removed_at = '';
 
@@ -30,7 +32,8 @@ SELECT application_id, name, owner_id, owner_login, owner_type, max_contexts, ma
 -- it stands (0) or was removed (1), when it was made and its id. A first page
 -- passes a standing of -1, before every row.
 SELECT application_id, name, owner_id, owner_login, owner_type, max_contexts, max_concurrent_sessions,
-       max_sessions_per_minute, created_at, created_by, removed_at, removed_by, embed_origins, event_seq
+       max_sessions_per_minute, created_at, created_by, removed_at, removed_by, embed_origins, event_seq,
+       allowed_hosts
   FROM applications
  WHERE CASE WHEN removed_at = '' THEN 0 ELSE 1 END > CAST(@after_standing AS BIGINT)
     OR (CASE WHEN removed_at = '' THEN 0 ELSE 1 END = CAST(@after_standing AS BIGINT)
@@ -52,6 +55,13 @@ UPDATE applications
 -- removed one keeps what it had, and frames nothing.
 UPDATE applications
    SET embed_origins = CAST(@embed_origins AS TEXT)
+ WHERE application_id = @application_id AND removed_at = '';
+
+-- name: SetApplicationAllowedHosts :execrows
+-- Sets a standing application's allowed hosts (#1031), space-separated and sorted, or
+-- none; a removed one keeps what it had.
+UPDATE applications
+   SET allowed_hosts = CAST(@allowed_hosts AS TEXT)
  WHERE application_id = @application_id AND removed_at = '';
 
 -- name: ReadBrowserSessionEmbedOrigins :many
@@ -304,8 +314,9 @@ SELECT id, at, kind, application_id, key_id, actor, detail, subject, source, key
 -- name: ForgetApplicationAuditBefore :execrows
 -- Forgets at most @max_rows of the audit's records from before @before, oldest first, but
 -- never the record of a standing application's registration, of a standing key's making,
--- or of a standing application's latest quotas: what the application and its keys are
--- stands on those, however old. Whether a quotas' record is the latest is a seek in
+-- or of a standing application's latest quotas or latest allowed hosts (#1031): what the
+-- application, its keys and the hosts its sessions may reach are stands on those, however
+-- old. Whether a quotas' record is the latest is a seek in
 -- application_events_kind_idx, never a walk of the application's rows in the writer's
 -- transaction.
 DELETE FROM application_events
@@ -325,5 +336,11 @@ DELETE FROM application_events
                 SELECT 1 FROM application_events q
                  WHERE q.application_id = e.application_id AND q.kind = 'quotas_changed'
                    AND (q.at, q.id) > (e.at, e.id)))
+       AND NOT (e.kind = 'allowed_hosts' AND EXISTS (
+                SELECT 1 FROM applications a WHERE a.application_id = e.application_id AND a.removed_at = '')
+                AND NOT EXISTS (
+                SELECT 1 FROM application_events h
+                 WHERE h.application_id = e.application_id AND h.kind = 'allowed_hosts'
+                   AND (h.at, h.id) > (e.at, e.id)))
      ORDER BY e.at, e.id
      LIMIT CAST(@max_rows AS BIGINT));

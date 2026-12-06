@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -86,14 +87,17 @@ func gateEnv(t *testing.T, bin string, extra ...string) []string {
 
 	for _, kv := range scriptEnv() {
 		name, value, _ := strings.Cut(kv, "=")
-		if strings.HasPrefix(name, "BASH_FUNC_") || setIn(env, name) {
+		// A RUN INSIDE A GATE (premerge.sh runs these tests) hands nothing of its own
+		// down: its slot, base and repository are its, never a fixture's.
+		if strings.HasPrefix(name, "BASH_FUNC_") || strings.HasPrefix(name, "PREMERGE_") ||
+			strings.HasPrefix(name, "GIT_") || setIn(env, name) {
 			continue
 		}
 
 		switch name {
 		case "NICE", "TEST_PARALLEL", "GOEXPERIMENT", "GOOS", "GOARCH", "CI", "CHECK_LOCK", "COVERPROFILE",
 			"BILLET_NICED", "BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS", "CDPATH",
-			"GLOBIGNORE", "PWD", "OLDPWD":
+			"GLOBIGNORE", "PWD", "OLDPWD", "VERIFY_BASE":
 			continue
 		case "PATH":
 			if bin != "" {
@@ -493,17 +497,18 @@ func TestTheFullGateRunsItsStepsInOrderAndStopsAtAFailure(t *testing.T) {
 	}
 }
 
-// THE LINTER RUNS FOR LINUX AS WELL AS THE HOST, because a linter sees only the
-// files it would compile; CI's lint job runs the action rather than lint.sh, so
-// this is what holds the second pass. Both run under `nice -n 10` locally and
-// under none in CI. A checkout path holding glob syntax is refused before either
-// runs.
-func TestTheLintGateLintsForTheHostAndLinux(t *testing.T) {
+// THE LINTER RUNS FOR THE OTHER PLATFORM AS WELL AS THE HOST, because a linter sees
+// only the files it would compile: linux/amd64 after a Mac's own pass, darwin/arm64
+// after the shared Linux host's, as premerge.sh runs it there. CI's lint job runs the
+// action rather than lint.sh, so this is what holds the second pass. Every pass runs
+// and the gate fails if any did; all run under `nice -n 10` locally and under none in
+// CI. A checkout path holding glob syntax is refused before any runs.
+func TestTheLintGateLintsForTheHostAndTheOtherPlatform(t *testing.T) {
 	t.Parallel()
 
 	lint := map[string]string{
 		"bin/golangci-lint": "#!/bin/sh\nprintf 'niced=%s GOOS=%s GOARCH=%s' \"${BILLET_NICED-}\" \"${GOOS-}\" \"${GOARCH-}\"\n" +
-			recordArgv + "\n",
+			recordArgv + "\n[ \"${FAIL_GOOS-}\" != \"${GOOS-host}\" ]\n",
 		"bin/nice": niceStandIn,
 	}
 	pass := argv("run", "--timeout=15m", "--allow-serial-runners")
@@ -521,9 +526,39 @@ func TestTheLintGateLintsForTheHostAndLinux(t *testing.T) {
 			t.Fatalf("%s: gates/lint.sh: %v (%s)", tc.env, err, out)
 		}
 
-		want := "niced=" + tc.niced + " GOOS= GOARCH=" + pass + "\nniced=" + tc.niced + " GOOS=linux GOARCH=amd64" + pass + "\n"
+		want := "niced=" + tc.niced + " GOOS= GOARCH=" + pass + "\n"
+		for _, p := range []string{"darwin/arm64", "linux/amd64"} {
+			if p != runtime.GOOS+"/"+runtime.GOARCH {
+				goos, goarch, _ := strings.Cut(p, "/")
+				want += "niced=" + tc.niced + " GOOS=" + goos + " GOARCH=" + goarch + pass + "\n"
+			}
+		}
+
 		if string(out) != want {
 			t.Errorf("%s: gates/lint.sh ran\n%s\nwant\n%s", tc.env, out, want)
+		}
+	}
+
+	// A FAILED FIRST PASS LEAVES THE OTHERS TO RUN, and a failed last pass fails the gate
+	// as surely as a first.
+	passes := 1
+	for _, p := range []string{"darwin/arm64", "linux/amd64"} {
+		if p != runtime.GOOS+"/"+runtime.GOARCH {
+			passes++
+		}
+	}
+
+	lastOS, _, _ := strings.Cut(map[bool]string{true: "linux/amd64", false: "darwin/arm64"}[runtime.GOOS == "darwin"], "/")
+
+	for _, failing := range []string{"host", lastOS} {
+		root := gateFixture(t, []string{"lint.sh"}, true, lint)
+
+		out, err := gateCommand(t, root, "scripts/gates/lint.sh", "CI=true", "FAIL_GOOS="+failing).CombinedOutput()
+
+		exit, ok := errors.AsType[*exec.ExitError](err)
+		if !ok || exit.ExitCode() != 1 || strings.Count(string(out), "niced=") != passes {
+			t.Errorf("gates/lint.sh with its %s pass failing = %v, %q; want exit 1 after all %d passes", failing, err,
+				out, passes)
 		}
 	}
 

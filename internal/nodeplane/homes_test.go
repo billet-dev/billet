@@ -292,6 +292,12 @@ func TestANodeThatAttachesNoHomeOfTheBackendRunsNoWorkspace(t *testing.T) {
 				t.Errorf("RunsWorkspaces = %v, want %v", got.RunsWorkspaces, tc.wantRuns)
 			}
 
+			// WHAT THE NODE SAID IS KEPT APART (#514): a node placed none still holds its
+			// generations, and the ledger judges a withdrawal of suspending by what it said.
+			if !got.SaidRunsWorkspaces {
+				t.Errorf("SaidRunsWorkspaces = false for a node that said it runs workspaces")
+			}
+
 			if !got.RunsBrowsers || !got.BuildsGoldens {
 				t.Errorf("a node's homes changed what else it does: %+v", got)
 			}

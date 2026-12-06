@@ -10,6 +10,7 @@
         name:
           - cephadm
           - docker.io
+          - lvm2
         state: present
       become: true
 
@@ -37,6 +38,18 @@
       ansible.builtin.stat:
         path: /etc/ceph/ceph.conf
       register: billet_ceph_conf
+
+    # BEFORE ANYTHING DECIDES TO BOOTSTRAP: an absent ceph.conf on a host whose drives
+    # already hold a cluster's OSDs is a reinstalled host, never a new one (#1574).
+    - name: Refuse to bootstrap a new Ceph cluster over an existing one's OSDs
+      ansible.builtin.import_tasks: ceph-bootstrap-guard.yml
+      when: not billet_ceph_conf.stat.exists
+
+    # A HOST WHOSE ceph.conf AND DAEMONS WERE RESTORED (#1574), with Docker and cephadm
+    # installed above, has its cluster started before anything below asks it.
+    - name: Start a restored cluster before anything asks it
+      ansible.builtin.import_tasks: ceph-restored-start.yml
+      when: billet_ceph_conf.stat.exists
 
     # THE DAEMONS RUN THE HOST CLIENT'S OWN RELEASE. cephadm's default image is a
     # floating tag (quay.io/ceph/ceph:v19), and on 2026-11-08 it was 19.2.7 against

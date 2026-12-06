@@ -14,8 +14,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/junioryono/billet/internal/alloc"
 	"github.com/junioryono/billet/internal/api/apiwire"
 	"github.com/junioryono/billet/internal/guestclone"
+	"github.com/junioryono/billet/internal/schedule"
 	"github.com/junioryono/billet/internal/webauth"
 	"github.com/junioryono/billet/internal/workspace"
 )
@@ -59,7 +61,7 @@ type Workspaces interface {
 	// resume, its agent resumes that conversation of the owner's (#1037), and an empty
 	// repository or ref is the one the conversation's workspace held.
 	Create(ctx context.Context, owner WorkspaceOwner, repository, name, golden, ref, resume string,
-		acceptUnsettled bool) (
+		acceptUnsettled bool, task *alloc.Task) (
 		workspace.Workspace, error)
 	// Fork records a fork of the source for its owner, once proved.
 	Fork(ctx context.Context, owner WorkspaceOwner, sourceID, name, branch string) (workspace.Workspace, error)
@@ -145,8 +147,10 @@ func (r *Refusal) Error() string { return r.Message }
 // The codes the workspace routes answer with; a GitHub link the edge refuses as
 // held elsewhere answers CodeConflict too.
 const (
-	CodeConflict   = apiwire.CodeConflict
-	CodeNotOffered = apiwire.CodeNotOffered
+	CodeConflict       = apiwire.CodeConflict
+	CodeUnsavedWork    = apiwire.CodeUnsavedWork
+	CodeCheckoutUnread = apiwire.CodeCheckoutUnread
+	CodeNotOffered     = apiwire.CodeNotOffered
 )
 
 // workspacesListed bounds a list of one person's workspaces.
@@ -162,6 +166,7 @@ type (
 	ShareRequest           = apiwire.ShareRequest
 	ShareResponse          = apiwire.ShareResponse
 	WorkspaceShare         = apiwire.WorkspaceShare
+	PreviewURL             = apiwire.PreviewURL
 )
 
 // WorkspaceOps decides who may act on which workspace, and acts through the
@@ -169,11 +174,32 @@ type (
 // that decides.
 type WorkspaceOps struct {
 	ws Workspaces
+	// previews is each workspace's preview URLs (WithPreviews), nil for none.
+	previews func(workspace.Workspace) []PreviewURL
 }
 
 // NewWorkspaceOps is the operations over ws; nil ws is a control plane whose edge
 // serves no workspaces, and every operation answers not_offered.
 func NewWorkspaceOps(ws Workspaces) *WorkspaceOps { return &WorkspaceOps{ws: ws} }
+
+// answer is ws as the API answers it, its previews' URLs included.
+func (o *WorkspaceOps) answer(ws *workspace.Workspace) WorkspaceResponse {
+	r := workspaceResponse(ws)
+	r.Previews = o.PreviewsOf(*ws)
+
+	return r
+}
+
+// PreviewsOf is each of ws's preview ports' URL as the edge serves it (WithPreviews), an
+// empty list where the edge serves none.
+func (o *WorkspaceOps) PreviewsOf(ws workspace.Workspace) []PreviewURL {
+	out := []PreviewURL{}
+	if o != nil && o.previews != nil {
+		out = append(out, o.previews(ws)...)
+	}
+
+	return out
+}
 
 var (
 	refuseNotOffered = &Refusal{http.StatusNotImplemented, CodeNotOffered,
@@ -270,7 +296,7 @@ func (o *WorkspaceOps) List(ctx context.Context, g *webauth.Grant, ended bool) (
 		// THE ROW'S OWN ID DECIDES, whatever the backend was asked: a list is only
 		// ever the person's own.
 		if list[i].OwnerID == owner.ID {
-			out.Workspaces = append(out.Workspaces, workspaceResponse(&list[i]))
+			out.Workspaces = append(out.Workspaces, o.answer(&list[i]))
 		}
 	}
 
@@ -473,12 +499,57 @@ func (o *WorkspaceOps) Create(ctx context.Context, g *webauth.Grant, req CreateW
 			"ref is a branch, a tag or a whole commit, as git names one, of at most 255 printable characters"}
 	}
 
-	ws, err := o.ws.Create(ctx, owner, req.Repository, req.Name, req.Golden, req.Ref, resume, req.AcceptUnsettled)
+	task, refused := taskOf(req, resume)
+	if refused != nil {
+		return WorkspaceResponse{}, refused
+	}
+
+	ws, err := o.ws.Create(ctx, owner, req.Repository, req.Name, req.Golden, req.Ref, resume, req.AcceptUnsettled,
+		task)
 	if err != nil {
 		return WorkspaceResponse{}, asRefusal(err)
 	}
 
-	return workspaceResponse(&ws), nil
+	return o.answer(&ws), nil
+}
+
+// promptWords is schedule.CheckPrompt's refusal as a create's task is told it: its own words,
+// which name a bound or a code point and never quote the prompt, without its package's prefix.
+func promptWords(err error) string {
+	return strings.Replace(strings.TrimPrefix(err.Error(), "schedule: "), "a schedule's prompt", "a prompt", 1)
+}
+
+// taskOf is the task a create asks its agent, nil for none, or why it is refused: a prompt
+// held to a schedule's bounds, never beside a resumed conversation, which was asked before,
+// and a permission mode a schedule may be saved in, auto when none is named, only beside a
+// prompt (#519, #1321).
+func taskOf(req CreateWorkspaceRequest, resume string) (*alloc.Task, *Refusal) {
+	switch {
+	case req.Prompt == "" && req.PermissionMode != "":
+		return nil, &Refusal{http.StatusBadRequest, CodeBadRequest, "permission_mode is given only beside a prompt"}
+	case req.Prompt == "":
+		return nil, nil
+	case resume != "":
+		return nil, &Refusal{http.StatusBadRequest, CodeBadRequest,
+			"a prompt begins a conversation, and resume resumes one that was asked before; give one or the other"}
+	}
+
+	// THE CHECK'S OWN WORDS, which name a bound or a code point and never quote the prompt.
+	if err := schedule.CheckPrompt(req.Prompt); err != nil {
+		return nil, &Refusal{http.StatusBadRequest, CodeBadRequest, promptWords(err)}
+	}
+
+	mode := schedule.PermissionMode(req.PermissionMode)
+	if mode == "" {
+		mode = schedule.PermissionAuto
+	}
+
+	if !mode.Settable() {
+		return nil, &Refusal{http.StatusBadRequest, CodeBadRequest,
+			"permission_mode is auto, acceptEdits or bypassPermissions"}
+	}
+
+	return &alloc.Task{Prompt: req.Prompt, Mode: mode}, nil
 }
 
 // Fork records a fork of one of the grant's person's workspaces.
@@ -502,7 +573,7 @@ func (o *WorkspaceOps) Fork(ctx context.Context, g *webauth.Grant, id string, re
 		return WorkspaceResponse{}, asRefusal(err)
 	}
 
-	return workspaceResponse(&ws), nil
+	return o.answer(&ws), nil
 }
 
 // Suspend records a suspend of one of the grant's person's workspaces.
@@ -538,7 +609,7 @@ func (o *WorkspaceOps) Remove(ctx context.Context, g *webauth.Grant, id string, 
 	lifts := discard && ws.GuardedRemoval() && !underWay
 
 	if !ws.State.Terminal() && (ws.Request == workspace.RequestDestroy || underWay) && !lifts {
-		return workspaceResponse(&ws), nil
+		return o.answer(&ws), nil
 	}
 
 	var read *Checkout
@@ -573,7 +644,7 @@ func (o *WorkspaceOps) Remove(ctx context.Context, g *webauth.Grant, id string, 
 		return WorkspaceResponse{}, refused
 	}
 
-	return workspaceResponse(&ws), nil
+	return o.answer(&ws), nil
 }
 
 // unsaved refuses the removal of a workspace whose checkout holds work that is
@@ -592,7 +663,7 @@ func (o *WorkspaceOps) unsaved(ctx context.Context, ws *workspace.Workspace) (*C
 			why = " (" + u.Why + ")"
 		}
 
-		return nil, &Refusal{Status: http.StatusServiceUnavailable, Code: CodeUnavailable, Message: "whether workspace " +
+		return nil, &Refusal{Status: http.StatusServiceUnavailable, Code: CodeCheckoutUnread, Message: "whether workspace " +
 			ws.ID + "'s checkout holds work that is nowhere else could not be read" + why + ", so it was not " +
 			"removed: remove it with discard to lose whatever it holds, or suspend it to keep everything"}
 	}
@@ -613,7 +684,7 @@ func (o *WorkspaceOps) unsaved(ctx context.Context, ws *workspace.Workspace) (*C
 		words += " commits not on the remote: " + named(c.Unpushed, c.UnpushedMore) + "."
 	}
 
-	return nil, &Refusal{Status: http.StatusConflict, Code: CodeConflict, Message: words + " Push or commit it, " +
+	return nil, &Refusal{Status: http.StatusConflict, Code: CodeUnsavedWork, Message: words + " Push or commit it, " +
 		"remove the workspace with discard to lose it, or suspend it to keep everything"}
 }
 
@@ -706,7 +777,7 @@ func (o *WorkspaceOps) request(ctx context.Context, g *webauth.Grant, id string,
 		return WorkspaceResponse{}, refused
 	}
 
-	return workspaceResponse(&ws), nil
+	return o.answer(&ws), nil
 }
 
 // workspaceResponse is ws as its owner is shown it, but for its shares.
@@ -724,7 +795,8 @@ func workspaceResponse(ws *workspace.Workspace) WorkspaceResponse {
 		Conversation: ws.Conversation, ConversationResumed: ws.ConversationResumed,
 		ConversationInHome: ws.ConversationHome != "", CheckoutBranch: ws.CheckoutBranch,
 		HomeUnsettled: workspace.DescribeHomeUnsettled(ws.HomeUnsettled),
-		CreatedAt:     stamp(ws.CreatedAt), UpdatedAt: stamp(ws.UpdatedAt), DestroyedAt: stamp(ws.DestroyedAt)}
+		CreatedAt:     stamp(ws.CreatedAt), UpdatedAt: stamp(ws.UpdatedAt), DestroyedAt: stamp(ws.DestroyedAt),
+		Previews: []PreviewURL{}}
 }
 
 // stamp is a ledger time as RFC 3339 in UTC, or as the ledger wrote it when it does

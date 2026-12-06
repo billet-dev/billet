@@ -329,6 +329,56 @@ func TestPlistValueReadsExactlyTheKeysOwnValue(t *testing.T) {
 // read — the same failure a root-run restore had, one directory over. And it
 // must carry no [Install] section: a oneshot enabled at boot backs up once per
 // boot and then never again, which reads exactly like a working schedule.
+// A NODE HOST'S BACKUP (#1574) RUNS AS ROOT, IS NEVER ENABLED DIRECTLY, AND STOPS THE
+// MONITOR ONLY IN ITS WINDOW. Root, because the monitor's store is the ceph-daemon
+// account's and the monitor is stopped through systemd; no [Install], for the reason
+// the control plane's backup has none; the archive store's credential from an
+// environment file, never the unit's text; and a timer that fires between 02:00 and
+// 05:00 UTC and never catches a missed run up at boot, which would stop the monitor at
+// whatever hour the host came back.
+func TestTheNodeBackupUnitRunsAsRootInItsWindow(t *testing.T) {
+	for _, want := range []string{
+		"\nUser=root\n",
+		"\nType=oneshot\n",
+		"\nUMask=0077\n",
+		"\nStateDirectory=billet/node-backups\n",
+		"\nStateDirectoryMode=0700\n",
+		"\nEnvironmentFile=-/etc/billet/backup.env\n",
+		"/usr/bin/billet node backup --config /etc/billet/billet.yaml --out /var/lib/billet/node-backups/",
+	} {
+		if !strings.Contains(deploy.NodeBackupUnit, want) {
+			t.Errorf("%s does not carry %q", deploy.NodeBackupUnitName, strings.TrimSpace(want))
+		}
+	}
+
+	if strings.Contains(deploy.NodeBackupUnit, "[Install]") {
+		t.Errorf("%s has an [Install] section", deploy.NodeBackupUnitName)
+	}
+
+	for _, want := range []string{
+		"\nOnCalendar=*-*-* 02:00:00 UTC\n",
+		"\nRandomizedDelaySec=3h\n",
+		"\nPersistent=false\n",
+		"\nUnit=" + deploy.NodeBackupUnitName + "\n",
+		"\nWantedBy=timers.target\n",
+	} {
+		if !strings.Contains(deploy.NodeBackupTimer, want) {
+			t.Errorf("%s does not carry %q", deploy.NodeBackupTimerName, strings.TrimSpace(want))
+		}
+	}
+
+	release, err := os.ReadFile("../.goreleaser.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, unit := range []string{deploy.NodeBackupUnitName, deploy.NodeBackupTimerName} {
+		if !strings.Contains(string(release), "- src: deploy/"+unit+"\n        dst: /usr/lib/systemd/system/"+unit+"\n") {
+			t.Errorf(".goreleaser.yaml does not install deploy/%s", unit)
+		}
+	}
+}
+
 func TestTheBackupUnitRunsAsTheServiceAccountAndIsNotEnabledDirectly(t *testing.T) {
 	for _, want := range []string{
 		"User=billet",
@@ -560,13 +610,13 @@ func TestRequiredPathsUnderPrivateTmpReadsTheUnitAsSystemdDoes(t *testing.T) {
 }
 
 // THE NODE DECLARES ITS REGISTRATION DIRECTORY ONCE, IN [Service], AND THE
-// SERVER DECLARES NONE. The registration record lives under
+// SERVER DECLARES ITS OWN, NEVER THE NODE'S. The registration record lives under
 // billet/registration; a second assignment or a later empty one would reset
 // the list, a placement under [Unit] would be ignored, a RuntimeDirectoryPreserve
 // other than no would keep a record across a restart (the empty directory at a
 // start is what the inspector's currency rule rests on), and a server unit
 // declaring the same directory would re-own and remove the node's record.
-func TestTheNodeUnitDeclaresItsRegistrationDirectoryAndTheServerDeclaresNone(t *testing.T) {
+func TestTheNodeUnitDeclaresItsRegistrationDirectoryAndTheServerItsOwn(t *testing.T) {
 	const want = "RuntimeDirectory=billet/registration"
 
 	lines := strings.Split(deploy.NodeUnit, "\n")
@@ -594,8 +644,22 @@ func TestTheNodeUnitDeclaresItsRegistrationDirectoryAndTheServerDeclaresNone(t *
 		t.Errorf("%s sets RuntimeDirectoryPreserve=%v; only an absent or a `no` keeps the directory empty at a start", deploy.NodeUnitName, preserve)
 	}
 
-	if strings.Contains(deploy.ServerUnit, "RuntimeDirectory") {
-		t.Errorf("%s declares a RuntimeDirectory; a server declaring the node's would re-own and remove its record", deploy.ServerUnitName)
+	// THE SERVER'S OWN, AND NEVER THE NODE'S: the controller's claim record lives under
+	// billet/server (#1530), and a server declaring billet/registration would re-own and
+	// remove the node's record at its own start and stop.
+	var server []string
+	section = ""
+	for _, line := range strings.Split(deploy.ServerUnit, "\n") {
+		switch {
+		case strings.HasPrefix(line, "["):
+			section = line
+		case strings.HasPrefix(line, "RuntimeDirectory"):
+			server = append(server, section+" "+line)
+		}
+	}
+
+	if want := []string{"[Service] RuntimeDirectory=billet/server", "[Service] RuntimeDirectoryMode=0700"}; !slices.Equal(server, want) {
+		t.Errorf("%s declares %q, want exactly %q: its own claim record's directory, never the node's", deploy.ServerUnitName, server, want)
 	}
 }
 

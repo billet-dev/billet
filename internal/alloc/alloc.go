@@ -99,6 +99,10 @@ var (
 	// ErrNoCapacity means the request would exceed a limit. It is an ordinary
 	// outcome — the listener advertises less — not a failure.
 	ErrNoCapacity = errors.New("alloc: no capacity available")
+	// ErrNodeTooOld is no capacity on a host at the wire a workspace needs where there is room
+	// on hosts below it (#1321): upgrading them is what changes it. Always beside
+	// ErrNoCapacity, so a caller that reads only that reads it as before.
+	ErrNodeTooOld = errors.New("alloc: room only on hosts older than the control plane")
 	// ErrFenced means the caller's epoch is stale: this lease was reclaimed and
 	// handed to someone else. The caller must stop writing entirely.
 	ErrFenced = errors.New("alloc: lease was reclaimed by another holder")
@@ -158,6 +162,13 @@ var (
 	// that node resolves it, so it is a refusal; upgrading it, or ending the workspaces
 	// there first, does.
 	ErrWorkspacesHeld = errors.New("alloc: the host holds workspaces, and this node's billet does not know them")
+	// ErrSuspensionsHeld means a node's registration would strand a generation it holds (#514):
+	// it withdrew suspending (a wire below the one that seals a generation, or running
+	// workspaces without saying it suspends), or moved to another backend, site or store than a
+	// generation was written on. Only that node resumes or discards one, so nothing on it
+	// resolves the refusal but registering as it did; destroying the workspaces lifts it.
+	ErrSuspensionsHeld = errors.New("alloc: the host holds suspended workspaces' generations, and this node no " +
+		"longer says it suspends")
 )
 
 // Limits is the global ceiling the allocator escrows against.
@@ -229,6 +240,9 @@ type Allocator struct {
 	// browserSites are the sites a browser session is placed at (WithBrowserSites), nil for every
 	// site.
 	browserSites []string
+	// requireAllowedHosts refuses a browser session that would run with no list of allowed
+	// hosts (server.browsers.require_allowed_hosts, #1031); see WithAllowedHostsRequired.
+	requireAllowedHosts bool
 
 	// now is injectable so expiry can be tested without sleeping.
 	now func() time.Time
@@ -271,6 +285,13 @@ func WithOwnAddressRequired(require bool) Option {
 // (server.browsers.sites); nil places one at any site.
 func WithBrowserSites(sites []string) Option {
 	return func(a *Allocator) { a.browserSites = slices.Clone(sites) }
+}
+
+// WithAllowedHostsRequired refuses a browser session whose application, context and request
+// name no list of allowed hosts (server.browsers.require_allowed_hosts, #1031), so none
+// reaches every public destination.
+func WithAllowedHostsRequired(require bool) Option {
+	return func(a *Allocator) { a.requireAllowedHosts = require }
 }
 
 // WithClock replaces the clock. Test-only in practice.
@@ -2333,6 +2354,11 @@ type NodeRegistration struct {
 	// (SaidSuspendsWireVersion): kept apart, since below the sealed wire it suspends
 	// nothing and still forks. It is not recorded for itself.
 	SaidSuspends bool
+	// SaidRunsWorkspaces is the node saying it runs workspaces, before anything of the
+	// deployment's own (a home backend it does not serve) placed it none: what a withdrawal of
+	// suspending is judged by (#514), since a node placed none still holds its generations. It
+	// is not recorded for itself.
+	SaidRunsWorkspaces bool
 	// ForksWorkspaces is what the node said about taking a view of a workspace and forking
 	// one (nodeapi.VersionWorkspaceForks): a view or a fork is placed only on a host that
 	// said it, or that said it suspends, since a backend that suspends forks too.
@@ -2992,15 +3018,49 @@ func (a *Allocator) RegisterNode(ctx context.Context, reg NodeRegistration) (int
 			return fmt.Errorf("alloc: register node %s: %w", name, err)
 		}
 
+		suspends := reg.SuspendsWorkspaces && reg.RunsWorkspaces && reg.WireVersion >= SuspendsWireVersion
+
+		// A NODE STRANDS NO GENERATION IT HOLDS (#514), refused in this transaction before it says
+		// less: a generation there is resumed or discarded only by that node, of the backend and
+		// site it was written on and the store it is in. A registration withdraws suspending
+		// below the wire that seals a generation, or running workspaces without saying it
+		// suspends; it moves with another backend or site; and a store other than a generation's
+		// own is judged generation by generation (ListWorkspacesHoldingGenerationsOnNode).
+		//
+		// A NODE NOT YET READY IS NOT ONE THAT WITHDREW: it registers before its sweep readies
+		// its workspaces, runs none until then, and says it suspends once it does, so refusing
+		// it would refuse the only registration that could get it there. Nor is a store that
+		// could not say what it is now: it is no other store, and the node is recorded with none,
+		// so nothing of its store is asked of it until it says one again.
+		store := strings.TrimSpace(reg.GoldenStore)
+		moved := existed && (current != string(kind) || currentSite != reg.Site)
+		withdrawn := reg.WireVersion < SuspendsWireVersion ||
+			((reg.RunsWorkspaces || reg.SaidRunsWorkspaces) && !reg.SuspendsWorkspaces)
+
+		if moved || withdrawn || store != "" {
+			held, err := q.ListWorkspacesHoldingGenerationsOnNode(ctx, ledgerdb.ListWorkspacesHoldingGenerationsOnNodeParams{
+				Node: name, Moved: boolInt(moved), Store: store, Withdrawn: boolInt(withdrawn),
+			})
+			if err != nil {
+				return fmt.Errorf("alloc: read which workspaces' generations node %s holds: %w", name, err)
+			}
+
+			if len(held) > 0 {
+				return fmt.Errorf("%w: node %s holds generations of workspaces %s, which only it resumes or "+
+					"discards, suspending at wire %d or later on the backend, site and store they were written "+
+					"on; register it so again, or destroy those workspaces first", ErrSuspensionsHeld, name,
+					strings.Join(held, ", "), SuspendsWireVersion)
+			}
+		}
+
 		// IN THE REGISTRATION'S OWN TRANSACTION, so a re-registration that says less
 		// is held to it at once, and every one says it again.
 		if err := q.RecordNodeWorkspaceCapability(ctx, ledgerdb.RecordNodeWorkspaceCapabilityParams{
 			Name: name, RunsWorkspaces: boolInt(reg.RunsWorkspaces), BuildsGoldens: boolInt(reg.BuildsGoldens),
-			GoldenStore: strings.TrimSpace(reg.GoldenStore),
-			SuspendsWorkspaces: boolInt(reg.SuspendsWorkspaces && reg.RunsWorkspaces &&
-				reg.WireVersion >= SuspendsWireVersion),
-			ForksWorkspaces: boolInt(forksWorkspaces(reg)),
-			OwnAddress:      recordedOwnAddress(reg),
+			GoldenStore:        store,
+			SuspendsWorkspaces: boolInt(suspends),
+			ForksWorkspaces:    boolInt(forksWorkspaces(reg)),
+			OwnAddress:         recordedOwnAddress(reg),
 		}); err != nil {
 			return fmt.Errorf("alloc: record what node %s does with workspaces: %w", name, err)
 		}

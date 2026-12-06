@@ -57,6 +57,8 @@ type BrowserStart struct {
 	// is the controller's default.
 	Identity              []byte
 	IdleTimeout, Lifetime time.Duration
+	// AllowedHosts is the list the session asks to be held to (#1031), nil for none.
+	AllowedHosts []string
 }
 
 // BrowserSessionView is a session and its identity, split into what was chosen and
@@ -75,7 +77,27 @@ var (
 	ErrBrowserRefused     = errors.New("api: the browser session request is refused")
 	ErrNoBrowserRoom      = errors.New("api: no browser session can be started now")
 	ErrNoBrowserSession   = errors.New("api: no such browser session")
+	// ErrAllowedHostsNotEnforced is a session that would run under a list of allowed hosts,
+	// which no node enforces yet (#1031): not offered, and no use asking again until one does.
+	ErrAllowedHostsNotEnforced = errors.New("api: no host enforces a list of allowed hosts yet")
+	// ErrAllowedHostsConflict is a session whose application's and context's lists name no
+	// host in common (#1031): their state, which no change to the request mends.
+	ErrAllowedHostsConflict = errors.New("api: the application's and the context's allowed hosts name no host " +
+		"in common")
+	// ErrAllowedHostsUnreadable is a session or a context that would be held to a list of
+	// allowed hosts the ledger holds and billet did not write (#1031): what it would admit
+	// cannot be told, and no retry mends it.
+	ErrAllowedHostsUnreadable = errors.New("api: a list of allowed hosts is not one billet wrote")
+	// ErrAllowedHostsRequired is a session with no list of allowed hosts where the deployment
+	// requires one, while no node enforces a list (#1031): no session is offered.
+	ErrAllowedHostsRequired = errors.New("api: this deployment requires a list of allowed hosts")
 )
+
+// CodeAllowedHostsUnreadable is a refusal for ErrAllowedHostsUnreadable, answered 503.
+const CodeAllowedHostsUnreadable = "allowed_hosts_unreadable"
+
+// CodeAllowedHostsConflict is a session refused for ErrAllowedHostsConflict, answered 409.
+const CodeAllowedHostsConflict = "allowed_hosts_conflict"
 
 // CodeContextNotReady is a session asked of a context whose save is in flight (#1023),
 // answered 409 with a Retry-After.
@@ -105,6 +127,12 @@ type StartBrowserSessionRequest struct {
 	// control plane's default. The guest's own fields are read from the guest, never
 	// given.
 	Identity map[string]any `json:"identity,omitempty" nullable:"false"`
+	// AllowedHosts is the only hosts the session may reach (#1031): exact DNS names, lower
+	// case, with no wildcard, port or IP address, at most 64, within the application's list
+	// and its context's when they have one. Absent asks for none of its own: the session is
+	// held to the hosts its application's and its context's lists both name, and with
+	// neither reaches every public destination, unless the control plane requires a list.
+	AllowedHosts []string `json:"allowed_hosts,omitempty" nullable:"false"`
 }
 
 // BrowserSessionResponse is one session.
@@ -156,6 +184,13 @@ type BrowserSessionResponse struct {
 	// RestoreMillis and StartMillis are its start's measured times.
 	RestoreMillis int64 `json:"restore_ms,omitempty"`
 	StartMillis   int64 `json:"start_ms,omitempty"`
+	// AllowedHosts is the one list of hosts the session may reach (#1031), decided when it
+	// was made and never changed; absent, it reaches every public destination, unless
+	// AllowedHostsUnreadable is set.
+	AllowedHosts []string `json:"allowed_hosts,omitempty" nullable:"false"`
+	// AllowedHostsUnreadable says the ledger holds a list of allowed hosts for the session that
+	// billet did not write: what it may reach cannot be told, and it is never started.
+	AllowedHostsUnreadable bool `json:"allowed_hosts_unreadable,omitempty"`
 }
 
 // BrowserSessionList is an application's sessions, newest first.
@@ -197,6 +232,16 @@ var (
 		"the browser session could not be read just now; try again"}
 	refuseNoBrowserRoom = &Refusal{http.StatusServiceUnavailable, CodeUnavailable,
 		"no browser session can be started now: no host has room, or no browser golden is published; try again"}
+	refuseAllowedHostsUnreadable = &Refusal{http.StatusServiceUnavailable, CodeAllowedHostsUnreadable,
+		"a list of allowed hosts it would be held to is not one billet wrote, so what it admits cannot be told: an " +
+			"application's is mended by its operator setting it again, a context's only by deleting the context; " +
+			"asking again will not change that until then"}
+	refuseAllowedHostsRequired = &Refusal{http.StatusNotImplemented, CodeNotOffered,
+		"this deployment requires every session to name a list of allowed hosts, and no host enforces a list " +
+			"yet, so no session is offered; asking again will not change that until one does"}
+	refuseAllowedHostsNotEnforced = &Refusal{http.StatusNotImplemented, CodeNotOffered,
+		"a session with a list of allowed hosts is not offered yet: no host enforces one; asking again will not " +
+			"change that until one does"}
 )
 
 // browserRoute is a browser session route: offered only where sessions run, to an
@@ -270,8 +315,9 @@ func (a *API) startBrowserSession(w http.ResponseWriter, r *http.Request, g *web
 
 	start := BrowserStart{ApplicationID: g.Principal.ApplicationID, KeyID: g.Principal.KeyID,
 		ContextID: req.ContextID, Persist: req.Persist, Interactive: req.Interactive,
-		IdleTimeout: time.Duration(req.IdleTimeoutSeconds) * time.Second,
-		Lifetime:    time.Duration(req.LifetimeSeconds) * time.Second}
+		IdleTimeout:  time.Duration(req.IdleTimeoutSeconds) * time.Second,
+		Lifetime:     time.Duration(req.LifetimeSeconds) * time.Second,
+		AllowedHosts: req.AllowedHosts}
 
 	if req.Identity != nil {
 		raw, err := json.Marshal(req.Identity)
@@ -310,6 +356,12 @@ func (a *API) startBrowserSession(w http.ResponseWriter, r *http.Request, g *web
 		return
 	case errors.Is(err, ErrContextLocked), errors.Is(err, ErrNoContext), errors.Is(err, ErrContextsNotOffered):
 		a.writeRefusal(w, contextRefusal(err))
+
+		return
+	case errors.Is(err, ErrAllowedHostsConflict):
+		a.writeRefusal(w, &Refusal{http.StatusConflict, CodeAllowedHostsConflict,
+			"the application's list of allowed hosts and its context's name no host in common, so the session has " +
+				"none to run under; its operator changes the application's list, or the session names another context"})
 
 		return
 	case err != nil:
@@ -437,6 +489,12 @@ func browserRefusal(err error) *Refusal {
 		return refuseBrowserNotFound
 	case errors.Is(err, ErrNoBrowserRoom):
 		return refuseNoBrowserRoom
+	case errors.Is(err, ErrAllowedHostsRequired):
+		return refuseAllowedHostsRequired
+	case errors.Is(err, ErrAllowedHostsNotEnforced):
+		return refuseAllowedHostsNotEnforced
+	case errors.Is(err, ErrAllowedHostsUnreadable):
+		return refuseAllowedHostsUnreadable
 	case errors.Is(err, ErrNoApplication):
 		return refuseApplicationGone
 	default:
@@ -453,7 +511,8 @@ func (a *API) browserResponse(v BrowserSessionView) BrowserSessionResponse {
 		ExpiresAt: timeStamp(s.Deadline), IdleTimeoutSeconds: int64(s.IdleTimeout / time.Second),
 		ReleaseReason: string(s.Reason), Product: s.Product, Identity: v.Identity, GuestReport: v.GuestReport,
 		ContextID: s.ContextID, Persist: s.Persist, FromVersion: s.FromVersion, SaveLost: s.SaveLost(),
-		RestoreMillis: s.RestoreMillis, StartMillis: s.StartMillis, KeepAlive: s.KeepAliveRun != ""}
+		RestoreMillis: s.RestoreMillis, StartMillis: s.StartMillis, KeepAlive: s.KeepAliveRun != "",
+		AllowedHosts: s.AllowedHosts, AllowedHostsUnreadable: s.AllowedHostsUnreadable}
 
 	if s.State == browser.StateRunning && a.cdpOrigin != "" && s.KeepAliveRun == "" {
 		out.CDPURL = a.cdpOrigin + "/api/v1/browser/sessions/" + s.ID + "/cdp"

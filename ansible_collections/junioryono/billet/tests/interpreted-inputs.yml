@@ -99,6 +99,30 @@
                  | replace('state_dir=/var/lib/billet/health', 'state_dir=' ~ (billet_gate_health_root.path | quote))
                  | replace('nvme_class=/sys/class/nvme', 'nvme_class=' ~ ((billet_gate_health_root.path ~ '/no-nvme') | quote)) }}
 
+        # THE WITNESS REACHES ONLY ITS OWN DIRECTORY, or it is not run: it runs as whoever
+        # runs the gate, on a gate's shared host as well as a throwaway runner, so a template
+        # whose state or drive paths no longer match the replacements above, or one that
+        # mails other than through its stubbed mail, is refused before anything of the host
+        # is touched.
+        - name: Read the witness script as written
+          ansible.builtin.slurp:
+            src: "{{ billet_gate_health_root.path }}/health.sh"
+          register: billet_gate_health_script
+
+        - name: Refuse a witness that would reach beyond its directory
+          ansible.builtin.assert:
+            that:
+              - "'/var/lib/billet/health' not in billet_gate_health_written"
+              - "'/sys/class/nvme' not in billet_gate_health_written"
+              - "('state_dir=' ~ (billet_gate_health_root.path | quote)) in billet_gate_health_written"
+              - "('nvme_class=' ~ ((billet_gate_health_root.path ~ '/no-nvme') | quote)) in billet_gate_health_written"
+              - "'sendmail' not in billet_gate_health_written"
+              - "'/usr/bin/mail' not in billet_gate_health_written"
+              - "'command mail' not in billet_gate_health_written"
+            fail_msg: the health witness would reach the host beyond its own directory; the template no longer matches the replacements that confine it
+          vars:
+            billet_gate_health_written: "{{ billet_gate_health_script.content | b64decode }}"
+
         - name: Execute the non-following publication witness
           ansible.builtin.command:
             argv: [/bin/sh, "{{ billet_gate_health_root.path }}/health.sh"]
@@ -186,6 +210,30 @@
               {{ lookup('ansible.builtin.template', playbook_dir + '/../roles/host/templates/ceph-health.sh.j2')
                  | replace('state_dir=/var/lib/billet/health', 'state_dir=' ~ (billet_gate_health_root.path | quote))
                  | replace('nvme_class=/sys/class/nvme', 'nvme_class=' ~ ((billet_gate_health_root.path ~ '/no-nvme') | quote)) }}
+
+        # THE WITNESS REACHES ONLY ITS OWN DIRECTORY, or it is not run: it runs as whoever
+        # runs the gate, on a gate's shared host as well as a throwaway runner, so a template
+        # whose state or drive paths no longer match the replacements above, or one that
+        # mails other than through its stubbed mail, is refused before anything of the host
+        # is touched.
+        - name: Read the witness script as written
+          ansible.builtin.slurp:
+            src: "{{ billet_gate_health_root.path }}/health.sh"
+          register: billet_gate_health_script
+
+        - name: Refuse a witness that would reach beyond its directory
+          ansible.builtin.assert:
+            that:
+              - "'/var/lib/billet/health' not in billet_gate_health_written"
+              - "'/sys/class/nvme' not in billet_gate_health_written"
+              - "('state_dir=' ~ (billet_gate_health_root.path | quote)) in billet_gate_health_written"
+              - "('nvme_class=' ~ ((billet_gate_health_root.path ~ '/no-nvme') | quote)) in billet_gate_health_written"
+              - "'sendmail' not in billet_gate_health_written"
+              - "'/usr/bin/mail' not in billet_gate_health_written"
+              - "'command mail' not in billet_gate_health_written"
+            fail_msg: the health witness would reach the host beyond its own directory; the template no longer matches the replacements that confine it
+          vars:
+            billet_gate_health_written: "{{ billet_gate_health_script.content | b64decode }}"
 
         - name: Execute the non-following publication witness
           ansible.builtin.command:

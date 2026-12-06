@@ -67,6 +67,21 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# THE HOST'S OWN BILLET PATHS AS THEY WERE BEFORE ANY CASE, which M8 holds them to after:
+# a runner's image may carry an empty /var/lib/billet/home of its own (every guest image
+# since #1253, scripts/build-guest-image.sh), and a test host a billet of its own, so M8
+# proves the gate added or changed nothing there, never that nothing is there.
+host_billet_state() {
+  for path in /usr/bin/billet /var/lib/billet; do
+    if [ -e "$path" ] || [ -L "$path" ]; then
+      rd find "$path" -printf '%p %y %m %U:%G %s %T@\n' | LC_ALL=C sort
+    else
+      echo "$path absent"
+    fi
+  done
+}
+host_billet_before=$(host_billet_state)
+
 python=$(ansible --version 2>/dev/null | sed -n 's/.*python version.*(\(.*\)).*/\1/p' | head -n1)
 if [ -z "$python" ] || [ ! -x "$python" ]; then
   python=$(command -v python3) || { echo "converge-guard-check: no python3" >&2; exit 1; }
@@ -1757,8 +1772,8 @@ grep -q 'argv0=/usr/bin/billet' "$work/cases/launch/log" || fail "M8: the manage
 grep -q 'billet v0.10.0' "$work/cases/launch/private" || fail "M8: the backing binary did not answer version v0.10.0" "$work/cases/launch/private"
 grep -qF "GATE holder=from-the-environment" "$work/cases/launch/out" || fail "M8: the role default did not resolve the holder from the environment" "$work/cases/launch/out"
 expect_state launch managed file
-[ ! -e /usr/bin/billet ] || fail "M8: /usr/bin/billet leaked outside the namespace"
-[ ! -e /var/lib/billet ] || fail "M8: /var/lib/billet leaked outside the namespace"
+[ "$(host_billet_state)" = "$host_billet_before" ] ||
+  fail "M8: /usr/bin/billet or /var/lib/billet on the host changed outside the namespace"
 echo "ok   M8: the namespace launch runs the managed wrapper as root at its real path, resolves the holder from the environment, and leaks nothing"
 sections_ran="$sections_ran, namespace launch probe (M8)"
 

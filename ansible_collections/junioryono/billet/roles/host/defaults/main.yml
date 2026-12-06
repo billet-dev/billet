@@ -228,6 +228,15 @@ billet_automatic_updates: true
 # unit is refused, as on the two services: the mount fence is rendered into it.
 billet_backup_timer: true
 
+# A NODE HOST'S BACKUP (#1574, `billet node backup`): the units are installed on every
+# host whose node is enabled, and the timer runs them daily between 02:00 and 05:00 UTC
+# only when this is true, since each run stops the cluster's only monitor for a moment and
+# sends the cluster's keys to the config's backup.s3. billet_node_backup_env_src names a
+# local file holding AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY for a host with no
+# instance role, installed root's and 0600 at /etc/billet/backup.env; empty installs none.
+billet_node_backup_timer: false
+billet_node_backup_env_src: ""
+
 # Where needrestart is looked for. The role installs <dir>/conf.d/90-billet.conf
 # wherever either exists, so an unattended library upgrade never restarts a
 # billet service, and <dir>/conf.d/91-billet-ceph.conf where it gives Ceph, so
@@ -396,6 +405,10 @@ billet_lvm_system_dir: /etc/lvm
 # tag whose newer point release wrote a key Ubuntu's client could not read
 # (2026-11-08). Read only when this host bootstraps a cluster.
 billet_ceph_container_image: ""
+# The readers the bootstrap's guard asks whether this host's drives already hold a
+# cluster's OSDs (tasks/ceph-bootstrap-guard.yml, #1574). Absolute, so PATH decides nothing.
+billet_ceph_guard_lsblk: /usr/bin/lsblk
+billet_ceph_guard_lvs: /usr/sbin/lvs
 billet_ceph_user: billet
 billet_ceph_keyring_path: /etc/ceph/ceph.client.billet.keyring
 # The most every workspace owner's credential home together may hold, in GiB, which
