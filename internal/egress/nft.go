@@ -1146,6 +1146,18 @@ func (t ruleTable) hookedAs(chain, kind, hook string) bool {
 	return t.hooks[chain] == hook && t.types[chain] == kind
 }
 
+// chainHas answers whether one of a chain's rules is exactly want, statement by statement.
+func (t ruleTable) chainHas(chain string, want any) bool {
+	for _, raw := range t.exprs[chain] {
+		var got any
+		if err := json.Unmarshal(raw, &got); err == nil && reflect.DeepEqual(got, want) {
+			return true
+		}
+	}
+
+	return false
+}
+
 // chainIs answers whether a chain's rules are exactly want, in order, statement by statement.
 func (t ruleTable) chainIs(chain string, want ...any) bool {
 	rules := t.exprs[chain]
@@ -1340,8 +1352,9 @@ func (h heldRules) ingressClosed(key, iface string, kind Kind) bool {
 }
 
 // portL3Open says whether a bridge port on iface is no longer refused at the IP layer, as the routed
-// table PROVES it (#1489): the table read, and not there, flagged, its port_l3 hook gone or not
-// dropping @bridge_ports, or iface not in that set. A table that could not be read is not open.
+// table PROVES it (#1489): the table read, and not there, flagged, its port_l3 hook gone or holding no
+// rule that drops @bridge_ports, or iface not in that set. A table that could not be read is not open,
+// nor is a chain that holds that drop beside something else: what is proved is the drop's absence.
 func (h heldRules) portL3Open(iface string) bool {
 	routed := h.of(routedTable)
 	if routed.unread != nil {
@@ -1349,7 +1362,7 @@ func (h heldRules) portL3Open(iface string) bool {
 	}
 
 	return !routed.declared || routed.flagged || !routed.hookedAs("port_l3", "filter", "prerouting") ||
-		!routed.chainIs("port_l3", exprPortL3) || !slices.Contains(routed.sets["bridge_ports"], fmt.Sprintf("%q", iface))
+		!routed.chainHas("port_l3", exprPortL3) || !slices.Contains(routed.sets["bridge_ports"], fmt.Sprintf("%q", iface))
 }
 
 // mapElement is one element of a verdict map: a key and the chain it jumps to.

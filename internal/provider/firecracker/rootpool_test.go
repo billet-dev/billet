@@ -300,6 +300,75 @@ func TestAnOwedEndIsNotHeldBehindAList(t *testing.T) {
 	}
 }
 
+// ONE LIST AT A TIME (#1489): a List still waiting when a call returns is taken up by the next, never begun
+// again beside it, where it would queue ahead of the stop its notice asks for.
+func TestAListStillWaitingIsTakenUpByTheNextCall(t *testing.T) {
+	poll := poolFullPoll
+	poolFullPoll = 10 * time.Millisecond
+	t.Cleanup(func() { poolFullPoll = poll })
+
+	release := make(chan struct{})
+
+	var begun atomic.Int32
+
+	instances := []*Instance{{ID: "ib", Name: "billet-b"}}
+	waiting := func(context.Context) ([]*Instance, error) {
+		begun.Add(1)
+		<-release
+
+		return instances, nil
+	}
+
+	var owed atomic.Bool
+
+	owed.Store(true)
+
+	p := &Provider{disk: &markedDisk{lost: []string{"billet-b"}}, listForStops: waiting,
+		findForStops: finder(func(context.Context) ([]*Instance, error) {
+			return []*Instance{{ID: "ia", Name: "billet-a"}}, nil
+		}),
+		endingForStops: func() []string {
+			if owed.Load() {
+				return []string{"billet-a"}
+			}
+
+			return nil
+		}}
+
+	// THE FIRST CALL NAMES THE OWED END, its List still waiting.
+	if n, err := p.NextInterruption(t.Context()); err != nil || n == nil || n.InstanceID != "ia" {
+		t.Fatalf("the first call answered %+v, %v", n, err)
+	}
+
+	// THE NEXT TAKES THAT LIST UP once it answers, and begins none beside it.
+	owed.Store(false)
+
+	got := make(chan *provider.InterruptionNotice, 1)
+
+	go func() {
+		n, _ := p.NextInterruption(t.Context()) //nolint:errcheck // the notice is what this asserts
+
+		got <- n
+	}()
+
+	time.Sleep(100 * time.Millisecond)
+
+	if n := begun.Load(); n != 1 {
+		t.Fatalf("%d Lists were begun, want the one taken up", n)
+	}
+
+	close(release)
+
+	select {
+	case n := <-got:
+		if n == nil || n.InstanceID != "ib" {
+			t.Fatalf("the next call answered %+v, want the marked guest", n)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the next call never took the List up")
+	}
+}
+
 // finder is Find over what list answers, as the provider's own Find answers one name.
 func finder(list func(context.Context) ([]*Instance, error)) func(context.Context, string) (*Instance, bool, error) {
 	return func(ctx context.Context, name string) (*Instance, bool, error) {

@@ -197,6 +197,8 @@ type Provider struct {
 	findForStops func(ctx context.Context, name string) (*Instance, bool, error)
 	poolMu       sync.Mutex
 	poolReading  chan poolAnswer
+	// listing is the one List beside the owed-end poll in flight (#1489), under poolMu.
+	listing chan listed
 
 	// lifecycleGate stands in front of the host-wide flock inside this process: a
 	// launch or teardown takes one unit and List takes all of them. Its waiters are

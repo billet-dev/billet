@@ -2997,6 +2997,13 @@ func (h *Host) attach(ctx context.Context, a Attachment, p *Policy, reserved uin
 		return err
 	}
 
+	// A NAME closed_ports STILL HOLDS IS NO LONGER CUT OFF ONCE A GUEST IS SERVED ON IT (#1486): a removal
+	// that stopped partway, or one whose name another guest's element held, can leave it there, and an
+	// open guest no sweep reopens would be cut off from its peers for as long as it runs.
+	if a.Kind == BridgePort {
+		h.reopenName(ctx, a.Key, a.Interface)
+	}
+
 	guest.fwd.serve(ctx)
 
 	h.mu.Lock()
@@ -3007,6 +3014,20 @@ func (h *Host) attach(ctx context.Context, a Attachment, p *Policy, reserved uin
 	done = true
 
 	return nil
+}
+
+// reopenName takes iface out of the bridge's closed_ports when its listing says the set holds it; a
+// listing that cannot be read leaves it, which cuts the guest off more than its rules do, never less.
+func (h *Host) reopenName(ctx context.Context, key, iface string) {
+	closed, err := h.listSet(ctx, bridgeTable, "closed_ports")
+	if err != nil || !slices.Contains(closed, iface) {
+		return
+	}
+
+	script := fmt.Sprintf("delete element %s closed_ports { \"%s\" }\n", bridgeTable, iface)
+	if _, err := h.nft(ctx, script, "-f", "-"); err != nil && !absent(err) {
+		h.log.Error("a guest's port is still cut off from its bridge's other ports", "guest", key, "error", err)
+	}
 }
 
 // ownGate refuses what a node that learns its own address may not do with a routed guest now.
@@ -4091,14 +4112,17 @@ func (h *Host) recordedPathGone(held heldRules, key, iface string) bool {
 		return false
 	}
 
+	// ITS REFUSAL AT THE IP LAYER IS ITS OWN TOO (#1489): one gone let what it sent to the host's own
+	// addresses through, closed or served.
 	if held.closedShape(key, BridgePort) {
-		return !held.ingressClosed(key, iface, BridgePort)
+		return !held.ingressClosed(key, iface, BridgePort) || held.portL3Open(iface)
 	}
 
 	cutOff := bridge.hookedAs("forward", "filter", "forward") && bridge.rules["forward"] > 0 &&
 		bridge.maps["ports"][fmt.Sprintf("%q", iface)] == "fwd_"+key && bridge.rules["fwd_"+key] > 0
 
-	return held.ingressOpen(key, iface, BridgePort) || bridge.rules["deny_"+key] == 0 || !cutOff
+	return held.ingressOpen(key, iface, BridgePort) || bridge.rules["deny_"+key] == 0 || !cutOff ||
+		held.portL3Open(iface)
 }
 
 // ingressOf says whether iface's element in kind's table jumps to key's job chain. A listing that

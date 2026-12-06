@@ -80,10 +80,12 @@ var foundDamages = []foundDamage{
 	{name: "its cut-off chain emptied", in: bridgeTable, drop: `"chain":"fwd_` + guestKey, ended: true},
 	{name: "the forward hook gone", in: bridgeTable, drop: `"hook":"forward"`, ended: true},
 	{name: "the forward chain emptied", in: bridgeTable, drop: `{"rule":{"chain":"forward"`, ended: true},
-	{name: "its port no longer refused at the IP layer", in: routedTable, drop: `"name":"bridge_ports"`},
-	{name: "the IP layer's hook gone", in: routedTable, drop: `"name":"port_l3"`},
-	{name: "the IP layer's refusal emptied", in: routedTable, drop: `{"rule":{"chain":"port_l3"`},
-	{name: "the routed table carrying flags", in: routedTable, extra: `{"table":{"flags":"inet"}}`},
+	// ITS REFUSAL AT THE IP LAYER IS ITS OWN TOO (#1489): one gone let what it sent to the host's own
+	// addresses through.
+	{name: "its port no longer refused at the IP layer", in: routedTable, drop: `"name":"bridge_ports"`, ended: true},
+	{name: "the IP layer's hook gone", in: routedTable, drop: `"name":"port_l3"`, ended: true},
+	{name: "the IP layer's refusal emptied", in: routedTable, drop: `{"rule":{"chain":"port_l3"`, ended: true},
+	{name: "the routed table carrying flags", in: routedTable, extra: `{"table":{"flags":"inet"}}`, ended: true},
 	// A BASE CHAIN REWRITTEN IN PLACE, ITS COUNT KEPT: proved by its shape, so it closes a guest waiting
 	// unserved; what decides a job's end counts rules, and a rule rewritten in place is not noticed there
 	// (ADR-028).
@@ -93,7 +95,7 @@ var foundDamages = []foundDamage{
 		extra: strings.Repeat(`{"rule":{"chain":"forward","expr":[{"accept":null}]}},`, 3) +
 			`{"rule":{"chain":"forward","expr":[{"accept":null}]}}`},
 	{name: "the IP layer's refusal rewritten to accept", in: routedTable, drop: `{"rule":{"chain":"port_l3"`,
-		extra: `{"rule":{"chain":"port_l3","expr":[{"accept":null}]}}`},
+		extra: `{"rule":{"chain":"port_l3","expr":[{"accept":null}]}}`, ended: true},
 	// THE FORWARD CHAIN AN EARLIER RELEASE WROTE (#1486), its two verdicts and no closed ports: what a node
 	// upgraded finds before it writes its base again, which holds as it held.
 	{name: "the forward chain an earlier release wrote", in: bridgeTable, drop: `{"rule":{"chain":"forward"`,
@@ -103,9 +105,8 @@ var foundDamages = []foundDamage{
 
 // A FIRST ADOPTION THAT FAILS OWES ITS JOB ITS END JUST WHEN ITS OWN RULES HAD GONE (#1489, #1450): what it
 // sent fell through to the base chain's accept (its table flagged, its prerouting chain emptied, its
-// dispatch gone), its list was emptied, or its port's cut-off went, each judged before its drop wakes the
-// table and takes that evidence; the IP layer's refusal is not its own path's, and whole tables owe
-// nothing.
+// dispatch gone), its list was emptied, its port's cut-off went, or its refusal at the IP layer did
+// (#1489), each judged before its drop wakes the table and takes that evidence; whole tables owe nothing.
 func TestAFoundJobWhoseOwnRulesHadGoneIsOwedItsEnd(t *testing.T) {
 	t.Parallel()
 

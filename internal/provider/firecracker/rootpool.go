@@ -41,17 +41,24 @@ type listed struct {
 }
 
 // listBeside runs list beside the owed-end poll (#1489): List waits on the host's lifecycle lock, and an
-// end owed meanwhile is named at the next poll, never after it. A List still going when this returns
-// ends on its own, its answer left in a buffer nothing reads.
+// end owed meanwhile is named at the next poll, never after it. ONE AT A TIME, THE PROVIDER'S, as the
+// pool's read is: a List still going when this returns is taken up by the next call, never begun again
+// beside it, where it would queue ahead of the stop its notice asks for.
 func (p *Provider) listBeside(ctx context.Context, list func(context.Context) ([]*Instance, error),
 	endings func() []string,
 ) ([]*Instance, *provider.InterruptionNotice, error) {
-	answer := make(chan listed, 1)
+	p.poolMu.Lock()
+	answer := p.listing
+	if answer == nil {
+		answer = make(chan listed, 1)
+		p.listing = answer
 
-	go func() {
-		instances, err := list(ctx)
-		answer <- listed{instances, err}
-	}()
+		go func() {
+			instances, err := list(ctx)
+			answer <- listed{instances, err}
+		}()
+	}
+	p.poolMu.Unlock()
 
 	for {
 		timer := time.NewTimer(poolFullPoll)
@@ -63,6 +70,10 @@ func (p *Provider) listBeside(ctx context.Context, list func(context.Context) ([
 			return nil, nil, ctx.Err()
 		case l := <-answer:
 			timer.Stop()
+
+			p.poolMu.Lock()
+			p.listing = nil
+			p.poolMu.Unlock()
 
 			return l.instances, nil, l.err
 		case <-timer.C:
