@@ -33,9 +33,11 @@ function maps(dir) {
 
 // packageDir is the directory of the package a bundled source belongs to, as a path under
 // the app: its last node_modules segment and the package's name after it (two segments for
-// a scoped package), or null for the app's own code.
+// a scoped package), or null for the app's own code. Metro names a source by its path from the
+// app's root with a leading slash ("/node_modules/react/index.js"), never the host's absolute
+// path, which is part of why the export is the same from any checkout.
 function packageDir(source) {
-  const parts = resolve(root, source).split(sep);
+  const parts = resolve(root, source.replace(/^\/+/, "")).split(sep);
   const at = parts.lastIndexOf("node_modules");
   if (at < 0) {
     return null;
