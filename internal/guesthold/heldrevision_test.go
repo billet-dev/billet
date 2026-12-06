@@ -74,7 +74,9 @@ func TestARevisionIsReadWholeOrNotAtAll(t *testing.T) {
 				return
 			}
 
-			_, _ = io.WriteString(guest, c.answer+"\n")
+			if _, err := io.WriteString(guest, c.answer+"\n"); err != nil {
+				return
+			}
 		}()
 
 		if n, err := AskRevision(node); !errors.Is(err, c.want) || n != 0 {
@@ -90,9 +92,17 @@ func TestARevisionIsReadWholeOrNotAtAll(t *testing.T) {
 	go func() {
 		defer guest.Close()
 
-		_, _ = io.WriteString(guest, Held+"\n")
-		_, _ = bufio.NewReader(guest).ReadString('\n')
-		_, _ = io.WriteString(guest, Revision+" "+strconv.Itoa(maxRevision)+"\n")
+		if _, err := io.WriteString(guest, Held+"\n"); err != nil {
+			return
+		}
+
+		if _, err := bufio.NewReader(guest).ReadString('\n'); err != nil {
+			return
+		}
+
+		if _, err := io.WriteString(guest, Revision+" "+strconv.Itoa(maxRevision)+"\n"); err != nil {
+			return
+		}
 	}()
 
 	if n, err := AskRevision(node); err != nil || n != maxRevision {

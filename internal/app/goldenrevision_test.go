@@ -1,7 +1,6 @@
 package app
 
 import (
-	"context"
 	"testing"
 	"time"
 
@@ -134,7 +133,7 @@ func TestAScheduleSaysItsGoldenIsTooOldOnlyOnARecordedRevision(t *testing.T) {
 func scheduleOf(t *testing.T, a *alloc.Allocator, repositoryID int64, golden string) schedule.Schedule {
 	t.Helper()
 
-	s, err := a.CreateSchedule(context.Background(), alloc.ScheduleRequest{
+	s, err := a.CreateSchedule(t.Context(), alloc.ScheduleRequest{
 		Owner: "octocat", Organisation: "acme", OwnerID: provedOctocat.User, OrganisationID: provedOctocat.Organisation,
 		Repository: "acme/web", RepositoryID: repositoryID, Name: "nightly", GoldenID: golden, Prompt: "Fix it.",
 		Agent: schedule.AgentClaudeCode, PermissionMode: schedule.PermissionAuto, TimeLimit: time.Hour,

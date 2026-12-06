@@ -63,8 +63,8 @@ func (e *GoldenTooOldError) Unwrap() error { return e.err }
 
 // TooOldRevision is the revision the fork err refused proved, and whether err says one.
 func TooOldRevision(err error) (int, bool) {
-	var tooOld *GoldenTooOldError
-	if !errors.As(err, &tooOld) || tooOld.Revision <= 0 {
+	tooOld, ok := errors.AsType[*GoldenTooOldError](err)
+	if !ok || tooOld.Revision <= 0 {
 		return 0, false
 	}
 

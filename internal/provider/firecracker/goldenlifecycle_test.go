@@ -224,9 +224,11 @@ func TestACaptureAsksTheHoldAndLabelsItsGolden(t *testing.T) {
 		t.Errorf("the node's lifecycle was held while the capture waited for the hold: %v", lockedAt)
 	}
 
-	// ASKED BEFORE THE LEASE IS LOCKED, AND ONCE MORE UNDER IT; NEVER RELEASED.
-	if events := h.hold.events(); !slices.Equal(events, []string{"held " + theInstance, "held " + theInstance}) {
-		t.Errorf("the capture asked the hold %v, want it asked twice and not released", events)
+	// ASKED BEFORE THE LEASE IS LOCKED, AND ONCE MORE UNDER IT, THEN ITS REVISION ONCE (#1321);
+	// NEVER RELEASED.
+	if events := h.hold.events(); !slices.Equal(events, []string{"held " + theInstance, "held " + theInstance,
+		"held " + theInstance, "revision " + theInstance}) {
+		t.Errorf("the capture asked the hold %v, want it asked twice, then its revision, and not released", events)
 	}
 
 	// THE HOLD CAME FIRST: the guest was running when it answered, and is paused now.

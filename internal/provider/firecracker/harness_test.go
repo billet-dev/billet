@@ -1310,7 +1310,9 @@ func (f *fakeHold) dial(ctx context.Context, instance string) (io.ReadWriteClose
 			f.record("revision " + instance)
 
 			if says > 0 {
-				_, _ = io.WriteString(guest, guesthold.Revision+" "+strconv.Itoa(says)+"\n")
+				if _, err := io.WriteString(guest, guesthold.Revision+" "+strconv.Itoa(says)+"\n"); err != nil {
+					f.record("unanswered " + instance)
+				}
 			}
 
 			return
