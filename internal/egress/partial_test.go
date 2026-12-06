@@ -302,8 +302,13 @@ func TestAMarkMapThatCannotBeReadStopsOnlyWhatNeedsTheMarks(t *testing.T) {
 		refuseListing(f, "list map ip billet_egress_nat owners")
 		closedTables(t, f, guestTap)
 
+		// ITS RECORD NAMES A MARK, which no read map says is free: a restore must not take it on the
+		// record's word.
 		h := aHost(t, f)
-		keepFile(t, h, aGuest(), listed(t, "example.com"))
+		if err := h.writeFile(aGuest(), listed(t, "example.com"), 0xb1e70005); err != nil {
+			t.Fatal(err)
+		}
+
 		h.Prepare(t.Context())
 
 		if err := h.Ready(); err == nil || !strings.Contains(err.Error(), "which marks") {
