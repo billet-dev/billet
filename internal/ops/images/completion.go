@@ -340,6 +340,12 @@ func completeOnRoot(
 		return nil, errors.Join(runErr, fmt.Errorf("billet images pull: %w; %s and %s are left in place: %w",
 			errCompletionLeftAttached, device, raw, err))
 	}
+	// A DETACH THAT SUCCEEDED MAY ONLY HAVE ASKED FOR ONE: the kernel defers a busy
+	// device's to its last close, so what it backs now is asked (#1577).
+	if err := proveDetached(device, raw); err != nil {
+		return nil, errors.Join(runErr, fmt.Errorf("billet images pull: %w; %s and %s are left in place: %w",
+			errCompletionLeftAttached, device, raw, err))
+	}
 
 	unmark()
 
@@ -348,6 +354,28 @@ func completeOnRoot(
 	}
 
 	return installed, nil
+}
+
+// proveDetached proves the loop device no longer backs raw, by the file's device and
+// inode; could-not-tell is not proof.
+func proveDetached(device, raw string) error {
+	info, err := os.Stat(raw)
+	if err != nil {
+		return fmt.Errorf("cannot read %s to ask whether %s still backs it: %w", raw, device, err)
+	}
+	id, ok := fileIdentity(info)
+	if !ok {
+		return fmt.Errorf("cannot tell which file %s is", raw)
+	}
+	file, attached, err := loopBacking(filepath.Base(device))
+	if err != nil {
+		return fmt.Errorf("cannot ask %s what it backs: %w", device, err)
+	}
+	if attached && file == id {
+		return fmt.Errorf("%s still backs it after its detach", device)
+	}
+
+	return nil
 }
 
 // growForCompletion extends raw by the space each component it installs declares.

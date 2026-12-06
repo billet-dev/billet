@@ -304,6 +304,9 @@ type completionPull struct {
 	markedAtAttach, markedAtDetach bool
 	// attachErr and detachErr are what the fake attach and detach answer.
 	attachErr, detachErr error
+	// stillAttached is whether the loop device says it backs the image after its detach.
+	stillAttached bool
+	attachedPath  string
 }
 
 func newCompletionPull(t *testing.T, accept string, report string, store *fakeCompletionStore) *completionPull {
@@ -333,10 +336,27 @@ func newCompletionPull(t *testing.T, accept string, report string, store *fakeCo
 
 	listen := listenGuestReport
 	prov, attach, open := newCompletionProvider, attachLoop, openCompletionStore
+	backing := loopBacking
 	t.Cleanup(func() {
 		listenGuestReport = listen
 		newCompletionProvider, attachLoop, openCompletionStore = prov, attach, open
+		loopBacking = backing
 	})
+	loopBacking = func(name string) (loopFile, bool, error) {
+		if name != "loop7" {
+			t.Errorf("asked %s, not the device attached", name)
+		}
+		if !run.stillAttached {
+			return loopFile{}, false, nil
+		}
+		info, err := os.Stat(run.attachedPath)
+		if err != nil {
+			return loopFile{}, false, err
+		}
+		id, _ := fileIdentity(info)
+
+		return id, true, nil
+	}
 	listenGuestReport = func(_ context.Context, _ string, _ int, _ string, report chan<- string,
 	) (*http.Server, string, <-chan error, error) {
 		run.backend.reports = report
@@ -353,6 +373,7 @@ func newCompletionPull(t *testing.T, accept string, report string, store *fakeCo
 		run.grownTo = info.Size()
 		_, marked := os.Lstat(filepath.Dir(path) + pullKeptSuffix)
 		run.markedAtAttach = marked == nil
+		run.attachedPath = path
 		run.backend.events = append(run.backend.events, "attach")
 		if run.attachErr != nil {
 			return "", nil, run.attachErr
@@ -547,6 +568,25 @@ func TestACompletionWhoseLoopDeviceStaysAttachedKeepsItsStaging(t *testing.T) {
 	}
 }
 
+// A DETACH THAT ONLY ASKED FOR ONE KEEPS WHAT IT BACKS (#1577): the kernel defers a busy
+// loop device's detach to its last close, and its losetup says it succeeded.
+func TestACompletionWhoseDetachDidNotTakeKeepsItsStaging(t *testing.T) {
+	store := &fakeCompletionStore{verified: ceph.Generation{Name: "g20260901000000"}, found: true}
+	run := newCompletionPull(t, "google-chrome", completionReportFor("installed=google-chrome 155.0.8059.84"), store)
+	run.stillAttached = true
+
+	err := run.pull(t)
+	if !errors.Is(err, errCompletionLeftAttached) {
+		t.Fatalf("got %v, want the loop device reported attached", err)
+	}
+	if !stagingHolds(t, run.fixture.staging, "/rootfs.img") {
+		t.Fatal("the staging holding the file a loop device still backs was removed")
+	}
+	if kept := keptMarks(t, run.fixture.staging); len(kept) != 1 {
+		t.Fatalf("the staging is marked kept %d times: %v", len(kept), kept)
+	}
+}
+
 // AN ATTACH THAT FAILED TAKES ITS MARK BACK (#1577), so the staging is removed as any
 // failed pull's is.
 func TestACompletionWhoseAttachFailedLeavesNoMark(t *testing.T) {
@@ -581,11 +621,36 @@ func TestAPullPastItsBudgetSaysSo(t *testing.T) {
 		"--budget", "1ns",
 		"ubuntu-2404-x64",
 	})
-	if !errors.Is(err, errPullBudget) {
-		t.Fatalf("got %v, want the pull's budget named", err)
+	// THE BUDGET'S CANCELLATION, named, and not some other failure merely labelled.
+	if !errors.Is(err, errPullBudget) || !errors.Is(err, context.Canceled) {
+		t.Fatalf("got %v, want the pull's budget named over its cancellation", err)
 	}
 	if got := run.fixture.publisher.calls(); got != 0 {
 		t.Fatalf("ImportGeneration was reached %d times past the budget", got)
+	}
+}
+
+// A PULL THAT READS NO USABLE MANIFEST WITHIN ITS BOUND SAYS SO (#1577).
+func TestAPullWithNoManifestWithinItsBoundSaysSo(t *testing.T) {
+	store := &fakeCompletionStore{verified: ceph.Generation{Name: "g20260901000000"}, found: true}
+	run := newCompletionPull(t, "google-chrome", completionReportFor("installed=google-chrome 155.0.8059.84"), store)
+	bound, open := manifestBound, openGenerationPublisher
+	t.Cleanup(func() { manifestBound, openGenerationPublisher = bound, open })
+	manifestBound = time.Nanosecond
+	// THE CLUSTER ANSWERS ONLY ONCE THE BOUND HAS RUN OUT, which counts from before it is
+	// asked.
+	openGenerationPublisher = func(cfg *config.Config) (generationPublisher, error) {
+		time.Sleep(50 * time.Millisecond)
+
+		return open(cfg)
+	}
+
+	err := run.pull(t)
+	if !errors.Is(err, errNoManifest) || !errors.Is(err, context.Canceled) {
+		t.Fatalf("got %v, want the manifest's bound named over its cancellation", err)
+	}
+	if got := run.fixture.publisher.calls(); got != 0 {
+		t.Fatalf("ImportGeneration was reached %d times", got)
 	}
 }
 

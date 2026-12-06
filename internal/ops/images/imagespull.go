@@ -258,6 +258,23 @@ func pullImage(ctx context.Context, env cli.Env, args []string, end context.Canc
 		return err
 	}
 
+	// BOUNDED FROM HERE, before the cluster is asked anything, by manifestBound (or a
+	// smaller --budget) until the manifest sizes it; an explicit --budget counts from here.
+	start := time.Now()
+	var budgetTimer *time.Timer
+	if *budget >= 0 {
+		bound := manifestBound
+		if *budget > 0 && *budget < bound {
+			bound = *budget
+		}
+		budgetTimer = time.AfterFunc(bound, func() { end(errNoManifest) })
+	}
+	defer func() {
+		if budgetTimer != nil {
+			budgetTimer.Stop()
+		}
+	}()
+
 	store, err := openGenerationPublisher(cfg)
 	if err != nil {
 		return err
@@ -282,17 +299,6 @@ func pullImage(ctx context.Context, env cli.Env, args []string, end context.Canc
 			"install the kernel it needs to start, and any import judges again\n", err)
 	}
 
-	// BOUNDED BEFORE ITS MANIFEST TOO, by manifestBound, until the manifest sizes it.
-	var budgetTimer *time.Timer
-	if *budget >= 0 {
-		budgetTimer = time.AfterFunc(manifestBound, func() { end(errNoManifest) })
-	}
-	defer func() {
-		if budgetTimer != nil {
-			budgetTimer.Stop()
-		}
-	}()
-
 	manifest, dir, cleanup, err := stageImage(ctx, env, cfg, stageOptions{
 		from:     *from,
 		source:   *source,
@@ -305,13 +311,15 @@ func pullImage(ctx context.Context, env cli.Env, args []string, end context.Canc
 				budgetTimer.Stop()
 				budgetTimer = nil
 			}
-			b := *budget
-			if b == 0 {
-				b = pullBudget(m, *completionWait)
-			}
-			if b > 0 {
+			switch {
+			case *budget < 0:
+			case *budget == 0:
+				b := pullBudget(m, *completionWait)
 				fmt.Fprintf(env.Stdout, "this pull may run %s, for what the image publishes\n", b.Round(time.Minute))
 				budgetTimer = time.AfterFunc(b, func() { end(errPullBudget) })
+			default:
+				// WHAT IS LEFT OF IT, which may be nothing.
+				budgetTimer = time.AfterFunc(max(*budget-time.Since(start), 0), func() { end(errPullBudget) })
 			}
 		},
 	})

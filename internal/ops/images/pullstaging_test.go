@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -21,7 +22,7 @@ import (
 // its directory; one a pull kept, for an operator or beside a microVM, is left alone; and
 // one an older billet made, with no lock beside it, only once it is old.
 func TestAPullsStagingIsSweptOnlyOnceNoPullHoldsIt(t *testing.T) {
-	t.Parallel()
+	noLoopDevices(t)
 
 	staging := t.TempDir()
 	var out strings.Builder
@@ -93,6 +94,21 @@ func TestAPullsStagingIsSweptOnlyOnceNoPullHoldsIt(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), filepath.Base(killed)) {
 		t.Errorf("the sweep did not say what it removed: %q", out.String())
+	}
+}
+
+// noLoopDevices makes this host one with no loop device for the rest of the test, which
+// so may not run in parallel with another that asks.
+func noLoopDevices(t *testing.T) {
+	t.Helper()
+
+	savedBlock, savedBacking := sysBlock, loopBacking
+	t.Cleanup(func() { sysBlock, loopBacking = savedBlock, savedBacking })
+	sysBlock = t.TempDir()
+	loopBacking = func(name string) (loopFile, bool, error) {
+		t.Errorf("asked %s, on a host with no loop device", name)
+
+		return loopFile{}, false, nil
 	}
 }
 
@@ -205,7 +221,7 @@ func TestAPullsBudgetIsItsImagesSize(t *testing.T) {
 // A LOCK A PULL KILLED BETWEEN ITS LOCK AND ITS DIRECTORY LEFT is removed, and one a
 // pull holds is not (#1577).
 func TestASweepRemovesALockWhoseDirectoryIsGone(t *testing.T) {
-	t.Parallel()
+	noLoopDevices(t)
 
 	staging := t.TempDir()
 	orphan := filepath.Join(staging, "pull-killed"+pullHeldSuffix)
@@ -276,67 +292,102 @@ func TestAPullMakesItsLockAgainWhenASweepRemovedIt(t *testing.T) {
 	}
 }
 
-// A DIRECTORY WHOSE FILE BACKS A LOOP DEVICE IS LEFT (#1577), however old and unheld,
-// and one the kernel's list could not be read for is too.
+// A DIRECTORY WHOSE FILE BACKS A LOOP DEVICE IS LEFT (#1577), however old and unheld, by
+// the file's device and inode whatever path the attacher knew it by, and one a device
+// could not be asked about is left too.
 func TestASweepLeavesADirectoryALoopDeviceBacks(t *testing.T) {
-	saved := sysBlock
-	t.Cleanup(func() { sysBlock = saved })
+	savedBlock, savedBacking := sysBlock, loopBacking
+	t.Cleanup(func() { sysBlock, loopBacking = savedBlock, savedBacking })
 
 	staging := t.TempDir()
-	attached := filepath.Join(staging, "pull-attached")
-	free := filepath.Join(staging, "pull-free")
 	old := time.Now().Add(-unheldStagingAge - time.Hour)
-	for _, dir := range []string{attached, free} {
+	dirs := map[string]string{}
+	makeOld := func(name string) {
+		dir := filepath.Join(staging, "pull-"+name)
 		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "rootfs.img"), []byte(name), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.Chtimes(dir, old, old); err != nil {
 			t.Fatal(err)
 		}
+		dirs[name] = dir
 	}
+	makeOld("attached")
+	makeOld("free")
+	identity := func(path string) loopFile {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id, ok := fileIdentity(info)
+		if !ok {
+			t.Fatal("no identity")
+		}
+
+		return id
+	}
+	attached := identity(filepath.Join(dirs["attached"], "rootfs.img"))
 	sysBlock = t.TempDir()
-	for name, backing := range map[string]string{
-		"loop0": filepath.Join(attached, "rootfs.img") + " (deleted)\n",
-		"loop1": "/var/lib/snapd/snaps/core.snap\n",
-	} {
-		dir := filepath.Join(sysBlock, name, "loop")
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, "backing_file"), []byte(backing), 0o600); err != nil {
+	for _, name := range []string{"loop0", "loop1", "loop2", "nvme0n1"} {
+		if err := os.Mkdir(filepath.Join(sysBlock, name), 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := os.MkdirAll(filepath.Join(sysBlock, "loop2"), 0o700); err != nil { // detached
-		t.Fatal(err)
+	asked := map[string]bool{}
+	loopBacking = func(name string) (loopFile, bool, error) {
+		asked[name] = true
+		switch name {
+		case "loop0":
+			return attached, true, nil
+		case "loop1":
+			return loopFile{dev: attached.dev, ino: attached.ino + 1}, true, nil
+		default:
+			return loopFile{}, false, nil
+		}
 	}
 
 	var out strings.Builder
 	sweepPullDirs(cli.Env{Stdout: &out, Stderr: &out}, staging)
-	if _, err := os.Lstat(attached); err != nil {
+	if _, err := os.Lstat(dirs["attached"]); err != nil {
 		t.Fatalf("a directory a loop device backs was removed: %v", err)
 	}
-	if _, err := os.Lstat(free); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Lstat(dirs["free"]); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("an old unheld directory no loop device backs was left: %v", err)
 	}
 	if !strings.Contains(out.String(), "a loop device is attached") {
 		t.Fatalf("the sweep did not say why it left it: %q", out.String())
 	}
-
-	// COULD NOT TELL: a backing file that cannot be read leaves the directory.
-	if err := os.Chmod(filepath.Join(sysBlock, "loop1", "loop", "backing_file"), 0); err != nil {
-		t.Fatal(err)
+	if asked["nvme0n1"] {
+		t.Fatal("a device that is no loop device was asked what it backs")
 	}
-	if os.Geteuid() != 0 {
-		if backs, known := backsLoopDevice(free); backs || known {
-			t.Fatalf("an unreadable backing file read as backs %v, known %v", backs, known)
+
+	// COULD NOT TELL: a device that cannot be asked leaves the directory.
+	makeOld("unasked")
+	loopBacking = func(string) (loopFile, bool, error) { return loopFile{}, false, errors.New("permission denied") }
+	out.Reset()
+	sweepPullDirs(cli.Env{Stdout: &out, Stderr: &out}, staging)
+	if _, err := os.Lstat(dirs["unasked"]); err != nil {
+		t.Fatalf("a directory no device could be asked about was removed: %v", err)
+	}
+	if !strings.Contains(out.String(), "could not tell") {
+		t.Fatalf("the sweep did not say it could not tell: %q", out.String())
+	}
+
+	// ON LINUX, NO LIST OF BLOCK DEVICES is sysfs not mounted, never no loop device.
+	if runtime.GOOS == "linux" {
+		sysBlock = filepath.Join(t.TempDir(), "absent")
+		if backs, known := backsLoopDevice(dirs["unasked"]); backs || known {
+			t.Fatalf("an absent device list read as backs %v, known %v", backs, known)
 		}
 	}
 }
 
 // A KEPT DIRECTORY IS SAID, and a mark whose directory is gone is removed (#1577).
 func TestASweepSaysWhatItKeeps(t *testing.T) {
-	t.Parallel()
+	noLoopDevices(t)
 
 	staging := t.TempDir()
 	kept := filepath.Join(staging, "pull-kept")

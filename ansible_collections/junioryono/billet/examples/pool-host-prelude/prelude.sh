@@ -554,8 +554,9 @@ fi
 # THE IMAGE, ONCE THE NODE HAS REGISTERED: a transient unit waits for its acceptance
 # record and pulls, retrying, then stops. An attempt bounds itself by its image's size
 # (#1577: one completed with google-chrome took seventy minutes, and an hour's cut killed
-# it in its import every time), so six hours here is a backstop for a hang before its
-# manifest is read, and the five minutes after the first signal are its cleanup's. A run again
+# it in its import every time), and one that reads no manifest in fifteen minutes ends, so
+# six hours here is only a backstop, and the five minutes after the first signal are its
+# cleanup's. A run again
 # leaves one that is running alone, and starts another in place of one that failed or
 # finished, once the staging has room for it.
 printf '%q ' "${pull[@]}" >"$work/image-pull.cmd"

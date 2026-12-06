@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -212,44 +213,64 @@ func removeOrphanLock(held string) {
 	}
 }
 
-// sysBlock is where the kernel lists block devices; a test's seam.
-var sysBlock = "/sys/block"
+// sysBlock is where the kernel lists block devices, and devDir where their nodes are;
+// loopBacking asks a loop device which file it backs. Each is a test's seam.
+var (
+	sysBlock    = "/sys/block"
+	devDir      = "/dev"
+	loopBacking = readLoopBacking
+)
 
-// backsLoopDevice reports whether a loop device is attached to a file in dir (its first
-// answer), and whether that could be told (its second). A host with no block devices
-// listed (not Linux) has no loop device.
+// loopFile is a file as a loop device holds it: its device and inode.
+type loopFile struct {
+	dev, ino uint64
+}
+
+// backsLoopDevice reports whether a loop device backs a file in dir (its first answer),
+// and whether that could be told (its second). It compares the files by device and
+// inode, never by path, which the attacher spelled through its own mounts. Off Linux,
+// with no block devices listed, no loop device backs anything; on Linux a list that
+// cannot be read, or a device that cannot be asked, is could-not-tell.
 func backsLoopDevice(dir string) (bool, bool) {
-	entries, err := os.ReadDir(sysBlock)
-	if errors.Is(err, os.ErrNotExist) {
+	devices, err := os.ReadDir(sysBlock)
+	if errors.Is(err, os.ErrNotExist) && runtime.GOOS != "linux" {
 		return false, true
 	}
 	if err != nil {
 		return false, false
 	}
-	prefixes := []string{dir + string(filepath.Separator)}
-	if abs, err := filepath.Abs(dir); err == nil {
-		prefixes = append(prefixes, abs+string(filepath.Separator))
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false, false
 	}
-	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
-		prefixes = append(prefixes, resolved+string(filepath.Separator))
-	}
+	files := map[loopFile]bool{}
 	for _, entry := range entries {
-		if !strings.HasPrefix(entry.Name(), "loop") {
-			continue
-		}
-		body, err := os.ReadFile(filepath.Join(sysBlock, entry.Name(), "loop", "backing_file"))
-		if errors.Is(err, os.ErrNotExist) {
-			continue // detached
-		}
+		info, err := os.Lstat(filepath.Join(dir, entry.Name()))
 		if err != nil {
 			return false, false
 		}
-		// A FILE UNLINKED SINCE reads "<path> (deleted)", which its prefix still names.
-		file := string(body)
-		for _, prefix := range prefixes {
-			if strings.HasPrefix(file, prefix) {
-				return true, true
-			}
+		if !info.Mode().IsRegular() {
+			continue
+		}
+		id, ok := fileIdentity(info)
+		if !ok {
+			return false, false
+		}
+		files[id] = true
+	}
+	if len(files) == 0 {
+		return false, true
+	}
+	for _, device := range devices {
+		if !strings.HasPrefix(device.Name(), "loop") {
+			continue
+		}
+		file, attached, err := loopBacking(device.Name())
+		if err != nil {
+			return false, false
+		}
+		if attached && files[file] {
+			return true, true
 		}
 	}
 
@@ -331,12 +352,13 @@ const (
 )
 
 // manifestBound is how long a pull may take to read a usable manifest, before its budget
-// is sized: the channel, the manifest and its signature are small, and a fetch that stops
-// after its headers would otherwise hold a pull for the caller's whole backstop.
-const manifestBound = 15 * time.Minute
+// is sized: the cluster's answers, the channel, the manifest and its signature are small,
+// and a fetch that stops after its headers would otherwise hold a pull for the caller's
+// whole backstop. A test's seam.
+var manifestBound = 15 * time.Minute
 
-// errNoManifest is a pull that read no usable manifest within manifestBound.
-var errNoManifest = errors.New("billet images pull: no usable manifest was read within " + manifestBound.String())
+// errNoManifest is a pull that read no usable manifest within its bound.
+var errNoManifest = errors.New("billet images pull: no usable manifest was read within its bound")
 
 // errPullBudget is a pull that ran past its budget.
 var errPullBudget = errors.New("billet images pull: the pull ran past its budget for its image's size")

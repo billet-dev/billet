@@ -651,6 +651,34 @@ func TestADownloadThatFailedInItsTransferSaysSo(t *testing.T) {
 	})
 }
 
+// A WRITE IS NOT THE BODY'S (#1577): a staging disk slower than the stall stops nothing,
+// since the watch waits while the bytes are written and starts again after.
+func TestAStagingWriteIsNotCountedAsAStall(t *testing.T) {
+	t.Parallel()
+
+	fired := make(chan struct{}, 1)
+	watch := time.AfterFunc(50*time.Millisecond, func() { fired <- struct{}{} })
+	defer watch.Stop()
+	slow := writerFunc(func(p []byte) (int, error) {
+		time.Sleep(200 * time.Millisecond)
+
+		return len(p), nil
+	})
+	w := &pausing{w: slow, pause: func() { watch.Stop() }, resume: func() { watch.Reset(time.Hour) }}
+	if _, err := w.Write([]byte("a part")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-fired:
+		t.Fatal("the watch fired while the staging disk was writing")
+	default:
+	}
+}
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
+
 // cancelAfterFirstRead is a transport whose responses' bodies call cancel once a read
 // gave bytes.
 type cancelAfterFirstRead struct {
