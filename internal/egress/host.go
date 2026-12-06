@@ -235,6 +235,10 @@ type Host struct {
 	// restore of that guest takes back: its chains are referenced under them, and could not
 	// be deleted otherwise.
 	orphanMarks map[string]uint32
+	// detachedKeys are guests this process detached while nothing of theirs was booked, which no
+	// inventory taken before their detach may show running again (#1483): their record, if it stays,
+	// is a gone guest's. Cleared when an attach books the key or settleGone settles its record.
+	detachedKeys map[string]struct{}
 	// byIface is who the rules matching an interface name belong to, which a
 	// launch reusing the name must clear.
 	byIface map[string]string
@@ -330,6 +334,7 @@ func NewHost(stateDir string, log *slog.Logger, opts ...Option) *Host {
 		notReady:    fmt.Errorf("%w: it has not been prepared", ErrNotReady),
 		live:        map[string]*attached{}, foundOnStart: map[string]*attached{}, byIface: map[string]string{},
 		slots: map[uint32]struct{}{}, done: map[string]Record{}, unrestored: map[string]uint32{}, orphanMarks: map[string]uint32{},
+		detachedKeys: map[string]struct{}{},
 	}
 
 	// EVERY MUTATING nft HOLDS THE EXCLUSION TOO, as long as it runs (#1297): a child a
@@ -1035,7 +1040,13 @@ func (h *Host) judgeFile(ctx context.Context, key string, running bool, named Ru
 	h.mu.Lock()
 	_, live := h.live[key]
 	_, found := h.foundOnStart[key]
+	_, detached := h.detachedKeys[key]
 	h.mu.Unlock()
+
+	// A GUEST THIS PROCESS DETACHED HAS ENDED, whatever an inventory taken before its detach says
+	// (#1483): its record is a gone guest's, never one to close or restore on an interface a launch
+	// may since have been given.
+	running = running && !detached
 
 	if live || found {
 		h.mu.Lock()
@@ -1181,6 +1192,10 @@ func (h *Host) settleGone(ctx context.Context, key string) bool {
 
 	h.freeMark(reserved)
 	h.removeFile(key)
+
+	h.mu.Lock()
+	delete(h.detachedKeys, key)
+	h.mu.Unlock()
 
 	return true
 }
@@ -2144,6 +2159,11 @@ func (h *Host) Attach(ctx context.Context, a Attachment, p *Policy) error {
 		return fmt.Errorf("egress: %q cannot name a guest's interface", a.Interface)
 	}
 
+	// ATTACHED AGAIN, IT IS NO GUEST THAT HAS GONE.
+	h.mu.Lock()
+	delete(h.detachedKeys, a.Key)
+	h.mu.Unlock()
+
 	if err := h.clearName(ctx, a); err != nil {
 		return fmt.Errorf("egress: %s still carries a guest's rules, and they could not be cleared: %w",
 			a.Interface, err)
@@ -2945,19 +2965,13 @@ func (h *Host) Detach(ctx context.Context, key string) {
 			h.removeFile(key)
 		}
 
-		// AND ONE THERE THAT CANNOT BE READ, which is this node's too and of a guest that has gone (#1483):
-		// left, it would name its key to the next recovery, whose inventory, taken before this detach,
-		// may still show it running, on an interface a launch has since been given. Not while a mark the
-		// kernel holds for it is known, which only its record can name the rules of.
+		// ITS GUEST HAS GONE, WHATEVER AN INVENTORY TAKEN BEFORE THIS SAYS (#1483): a recovery reading
+		// such an inventory would otherwise judge its record as a running guest's, closing it on an
+		// interface a launch has since been given. Its record stays for settleGone, which takes it
+		// away only once it can tell what the kernel holds of it.
 		h.mu.Lock()
-		_, orphaned := h.orphanMarks[key]
+		h.detachedKeys[key] = struct{}{}
 		h.mu.Unlock()
-
-		if fileErr != nil && !errors.Is(fileErr, fs.ErrNotExist) && !unrestored && !orphaned {
-			if own, err := h.recordOf(key); err == nil && own {
-				h.removeFile(key)
-			}
-		}
 
 		// RULES THAT NEVER CAME BACK ARE STILL A JOB WITH A LIST, unless its file says it was an
 		// open one (a routed guest whose resolver could not be put back): its report says it

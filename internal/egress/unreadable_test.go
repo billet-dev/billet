@@ -210,11 +210,11 @@ func TestARunningGuestWithNoRulesAndAnUnreadableRecordIsClosedWhereItsInventoryN
 
 	// NOTHING NAMES IT, OR NOTHING A RULE CAN NAME: it stays as it is, read again at the next recovery.
 	for name, named := range map[string]map[string]Running{
-		"nothing names its interface":          {},
-		"a name no rule can render":            {guestKey: {Interface: "bad iface!", Kind: BridgePort}},
-		"a kind billet has none of":            {guestKey: {Interface: guestTap, Kind: Kind("other")}},
-		"a name with no kind":                  {guestKey: {Interface: guestTap}},
-		"an interface named for another guest": {"billet-else": {Interface: guestTap, Kind: BridgePort}},
+		"nothing names its interface": {},
+		"a name no rule can render":   {guestKey: {Interface: "bad iface!", Kind: BridgePort}},
+		"a kind billet has none of":   {guestKey: {Interface: guestTap, Kind: Kind("other")}},
+		"a name with no kind":         {guestKey: {Interface: guestTap}},
+		"only another key named":      {"billet-else": {Interface: guestTap, Kind: BridgePort}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -309,51 +309,16 @@ func TestARunningGuestWithNoRulesAndAnUnreadableRecordIsClosedWhereItsInventoryN
 		if a := h.live[guestKey]; a == nil || !a.lost || a.mark != reserved {
 			t.Fatalf("the guest is not lost on the mark reserved for it, %#x: %+v", reserved, a)
 		}
+
+		if _, kept := h.unrestored[guestKey]; kept {
+			t.Fatal("the reservation stayed beside the lost guest that holds its mark")
+		}
+
+		// GONE, ITS MARK IS FREE AGAIN.
+		h.ReconcileNamed(t.Context(), map[string]bool{}, nil)
+
+		if _, held := h.slots[reserved]; held {
+			t.Fatalf("the mark %#x reserved for a guest that has gone is still held", reserved)
+		}
 	})
-}
-
-// A DETACH TAKES AWAY A RECORD THAT CANNOT BE READ OF A GUEST NOTHING BOOKS (#1483): it is this node's, its
-// guest has gone, and left it would name its key to a recovery whose inventory, taken before the detach,
-// still shows it running, on an interface a launch may since have been given. Not while a mark the kernel
-// holds for it is known, which only its record can name the rules of.
-func TestADetachTakesAwayAnUnreadableRecord(t *testing.T) {
-	t.Parallel()
-
-	for _, c := range []struct {
-		name    string
-		orphan  bool
-		removed bool
-	}{
-		{"nothing held for it", false, true},
-		{"a mark the kernel holds for it", true, false},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			t.Parallel()
-
-			f := newFakeNft()
-			h := preparedHost(t, f)
-
-			if err := os.MkdirAll(h.stateDir, 0o700); err != nil {
-				t.Fatal(err)
-			}
-
-			path := filepath.Join(h.stateDir, guestKey+recordSuffix)
-			if err := os.WriteFile(path, []byte("not a record"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-
-			if c.orphan {
-				h.mu.Lock()
-				h.orphanMarks[guestKey] = 0xb1e70007
-				h.mu.Unlock()
-			}
-
-			h.Detach(t.Context(), guestKey)
-
-			_, err := os.Stat(path)
-			if removed := errors.Is(err, os.ErrNotExist); removed != c.removed {
-				t.Fatalf("the record removed %t, want %t (%v)", removed, c.removed, err)
-			}
-		})
-	}
 }

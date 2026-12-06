@@ -284,8 +284,9 @@ type Instance struct {
 	// Interface is the host's end of the instance's network as its backend recorded it before the
 	// guest ran, and InterfaceRouted says it is a routed interface (a workspace's veth) rather than a
 	// bridge port (#1483): what the node's egress host closes a guest on when nothing of its own names
-	// it. Empty when the backend has none or could not read its record, which is no answer short: it
-	// says nothing of whether the instance runs.
+	// it. Empty when the backend records none (every backend but Firecracker), and for Firecracker only
+	// when its record stopped reading between the read that told whether the instance runs, which fails
+	// the List or the Find, and this one: no answer short.
 	Interface       string
 	InterfaceRouted bool
 
