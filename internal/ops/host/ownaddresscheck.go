@@ -76,7 +76,9 @@ func reportOwnAddressFrom(ctx context.Context, env cli.Env, own ownAddressSource
 		case age < -time.Minute:
 			line = fmt.Sprintf("COULD NOT TELL how fresh it is: %s, after now; the clock ran ahead when it was "+
 				"recorded, or runs behind now. A node whose probe has not answered since starts no workspace or "+
-				"browser session, and still refuses every address it holds", line)
+				"browser session, and still refuses every address it holds. If the clock is right now, move the "+
+				"record aside (mv %q %q), or every later answer is dated after it", line, own.Path(),
+				own.Path()+".unread")
 		case age > egress.OwnAddressFreshFor:
 			line = fmt.Sprintf("STALE: %s; the newest is %s old, more than %s, so the node cannot say it refuses "+
 				"the address in use, starts no workspace or browser session until its probe answers again, and "+

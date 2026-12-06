@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/junioryono/billet/internal/config"
 	"github.com/junioryono/billet/internal/deploymentid"
+	"github.com/junioryono/billet/internal/egress"
 	"github.com/junioryono/billet/internal/nodeapi"
 	"github.com/junioryono/billet/internal/provider"
 	"github.com/junioryono/billet/internal/provider/firecracker"
@@ -138,6 +140,62 @@ func TestTheNodeAsksItsProbeOnALoopOfItsOwn(t *testing.T) {
 		}
 
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// THE PROBE'S STOP RETURNS ONLY ONCE ITS LOOP HAS (#1509), so the node stops it before its egress host
+// closes; and a provider that is not Firecracker's runs nothing.
+func TestTheProbesStopWaitsForItsLoop(t *testing.T) {
+	t.Parallel()
+
+	cfg := &config.Config{Node: &config.NodeConfig{Provider: config.ProviderFirecracker, StateDir: t.TempDir(),
+		Egress: &config.NodeEgress{OwnAddress: &config.NodeOwnAddress{Probe: "https://probe.invalid/"}}}}
+
+	p, err := firecracker.New(deploymentid.Preflight, stagedFirecracker(t), unusedDisk{}, FirecrackerOptions(cfg)...)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	var ran atomic.Int32
+
+	release := make(chan struct{})
+	run := func(_ *egress.Host, ctx context.Context) {
+		ran.Add(1)
+		<-ctx.Done()
+		<-release
+	}
+
+	runOwnAddressProbeWith(t.Context(), saysOwn{learns: true}, run)()
+
+	if ran.Load() != 0 {
+		t.Fatal("a provider that is not Firecracker's ran the probe's loop")
+	}
+
+	stop := runOwnAddressProbeWith(t.Context(), p, run)
+	stopped := make(chan struct{})
+
+	go func() {
+		defer close(stopped)
+
+		stop()
+	}()
+
+	select {
+	case <-stopped:
+		t.Fatal("the stop returned before the loop had")
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	close(release)
+
+	select {
+	case <-stopped:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the stop did not return once the loop had")
+	}
+
+	if ran.Load() != 1 {
+		t.Fatalf("the loop ran %d times, want once", ran.Load())
 	}
 }
 

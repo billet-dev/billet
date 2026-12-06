@@ -356,6 +356,11 @@ func nodeEgressOptions(ctx context.Context, cfg *config.Config, p provider.Provi
 // (#1509), and answers what stops it and waits for it to have returned; a provider with no egress host,
 // or a node that learns no address, starts nothing.
 func runOwnAddressProbe(ctx context.Context, p provider.Provider) func() {
+	return runOwnAddressProbeWith(ctx, p, (*egress.Host).RunOwnAddressProbe)
+}
+
+// runOwnAddressProbeWith is runOwnAddressProbe running run, which a test holds past its stop.
+func runOwnAddressProbeWith(ctx context.Context, p provider.Provider, run func(*egress.Host, context.Context)) func() {
 	fc, ok := p.(*firecracker.Provider)
 	if !ok || fc.EgressHost() == nil {
 		return func() {}
@@ -372,7 +377,7 @@ func runOwnAddressProbe(ctx context.Context, p provider.Provider) func() {
 	go func() {
 		defer close(done)
 
-		host.RunOwnAddressProbe(probeCtx)
+		run(host, probeCtx)
 	}()
 
 	return func() {

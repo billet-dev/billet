@@ -40,7 +40,7 @@ func (w *workspaceCapability) get() *nodeapi.WorkspaceCapability {
 // awaiting says whether something a node's host readiness gates, running workspaces or
 // browser sessions, is not yet published: once both are, asking again gains nothing, and
 // each asking can change the host's rules. NOT ITS OWN ADDRESS (#1509), which ownAddress reads
-// on its own at every sweep, cheaply and changing nothing.
+// on its own at every pass of the loop and every registration, cheaply and changing nothing.
 func (w *workspaceCapability) awaiting() bool {
 	if w == nil {
 		return false

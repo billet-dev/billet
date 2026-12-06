@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/junioryono/billet/internal/durablefile"
 	"github.com/junioryono/billet/internal/regularfile"
@@ -343,8 +344,16 @@ func (h *Host) RefreshOwn(ctx context.Context) {
 		return
 	}
 
+	// ONE BEGUN FINISHES, bounded, whatever stops meanwhile: a rewrite cut off by the stop would close
+	// the workspace across the node's restart.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), refreshBound)
+	defer cancel()
+
 	h.verify(ctx)
 }
+
+// refreshBound bounds one refresh of the rules the node's own addresses decide.
+const refreshBound = time.Minute
 
 // ScrubOwnAddress is err with every own address this host holds written as words that name
 // none (#1437), for an error from rules that refuse them which another package ran.
@@ -1515,20 +1524,15 @@ func (h *Host) verify(ctx context.Context) {
 				(a.Kind == Routed && !refusesEach(a.installed.own, local.own))) {
 				h.closeLive(ctx, a, netsErr, held.ownGone(a))
 			}
-		case a.listed && a.Kind == Routed && a.applied != "" && a.binding(local).derived() != a.applied &&
-			held.enforcement(judged()) == proofHeld:
-			// THE HOST'S NETWORKS OR ITS OWN ADDRESSES CHANGED, the rules written before still in force:
-			// written again, which is no rule gone.
-			h.rewrite(ctx, a, local)
 		case held.enforcement(judged()) == proofGone:
 			h.reinstall(ctx, a, local, held.ownGone(a))
 		case held.enforcement(judged()) == proofUnknown:
 			// WHAT ITS TABLES COULD NOT SAY IS NOT WRITTEN OVER, nor its networks rewritten from it.
 			h.unproved(ctx, a, err)
 		case a.listed && a.Kind == Routed && a.binding(local).derived() != a.applied:
-			// THE HOST'S NETWORKS CHANGED since a workspace's rules were written, or nft could not
-			// say they were: written again, so a network it joined is refused, and never inside a
-			// public range.
+			// THE HOST'S NETWORKS OR ITS OWN ADDRESSES CHANGED since a workspace's rules were written,
+			// those rules proved in force as written, or nft could not say they were: written again, so
+			// a network it joined or an address it learned is refused, and never inside a public range.
 			h.rewrite(ctx, a, local)
 		case a.storageOff:
 			h.reopenStorage(ctx, a, local)

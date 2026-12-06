@@ -135,7 +135,8 @@ func TestTheCheckSaysWhenTheOwnAddressIsStaleOrUnreadable(t *testing.T) {
 			[]string{"2 in the node's record"}, []string{"STALE", "COULD NOT TELL"}},
 		{"recorded ahead of the clock", stagedOwn{recorded: []egress.OwnAddressSeen{{Address: netip.MustParseAddr(
 			"203.0.113.7"), LastSeen: time.Now().Add(10 * time.Minute)}}},
-			[]string{"COULD NOT TELL how fresh it is", "starts no workspace or browser session"}, []string{"STALE"}},
+			[]string{"COULD NOT TELL how fresh it is", "starts no workspace or browser session",
+				"If the clock is right now, move the record aside"}, []string{"STALE"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

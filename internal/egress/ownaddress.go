@@ -174,13 +174,16 @@ func (o *OwnAddresses) Answer() OwnAddressAnswer {
 }
 
 // freshLocked says whether the node's newest answer is within OwnAddressFreshFor: this process's
-// own, on the clock's monotonic reading, once its probe has answered; before that the record's, only
+// own, on the clock's monotonic reading and its wall reading both, once its probe has answered; before that the record's, only
 // when its newest is not after now, since one written while the clock ran ahead would vouch until
 // the clock caught up, and answeredAt keeps every later answer after it (#1509). The caller holds mu.
 func (o *OwnAddresses) freshLocked() bool {
 	now := o.now()
 	if !o.answered.IsZero() {
-		return now.Sub(o.answered) <= OwnAddressFreshFor
+		// AND ON THE WALL CLOCK, which counts a suspension or a hibernation the monotonic reading does
+		// not, across which the provider may have changed the address.
+		return now.Sub(o.answered) <= OwnAddressFreshFor &&
+			now.Round(0).Sub(o.answered.Round(0)) <= OwnAddressFreshFor+ownAddressSkew
 	}
 
 	newest := newestOf(o.seen)
