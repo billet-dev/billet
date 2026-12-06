@@ -52,7 +52,8 @@ type Host struct {
 	// Out is where the lines an operator reads go.
 	Out io.Writer
 	// ClaimRecord records, once this process holds the controller claim at epoch,
-	// that it does, where the sealing key commands look (#1530). Nil records nothing.
+	// that it does, where the sealing key commands look (#1530); at epoch zero, that it
+	// is a standby waiting for the claim. Nil records nothing.
 	ClaimRecord func(deployment string, epoch int64) error
 }
 
@@ -993,6 +994,10 @@ func becomeController(
 	fmt.Fprintln(host.Out, "billet server: standing by; this host takes over when the controller's "+
 		"database session ends")
 
+	// A STANDBY SAYS SO TOO, so a key command run here refuses as on a standby rather
+	// than as on a host it cannot tell about (#1530); the claim's record replaces it.
+	recordClaim(host, deployment, state.ControllerClaim{}, log)
+
 	// RATE-LIMITED IN THE LOG AND NOT IN THE STATUS. A standby may wait for days,
 	// so a line per poll is a journal nobody can read — but `systemctl status`
 	// shows only the latest STATUS, so refreshing that costs nothing and is the
@@ -1045,8 +1050,8 @@ func recordClaim(host Host, deployment string, claim state.ControllerClaim, log 
 	}
 
 	if err := host.ClaimRecord(deployment, claim.Epoch); err != nil {
-		log.Warn("could not record on this host that it holds the controller claim; the sealing key commands "+
-			"run here will not know it does", "epoch", claim.Epoch, "error", err)
+		log.Warn("could not record on this host whether it holds the controller claim; the sealing key commands "+
+			"run here will not know", "epoch", claim.Epoch, "error", err)
 	}
 }
 

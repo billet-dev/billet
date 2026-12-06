@@ -235,19 +235,20 @@ func serverHost(env cli.Env) app.Host {
 	}
 }
 
-// recordClaim writes this controller's claim record in its unit's runtime directory,
-// the one the sealing key commands read (claimrecord.Dir, #1530). A server outside a
-// unit that gives it one writes none, and those commands then cannot tell.
+// serverClaimDir is the runtime directory the sealing key commands read the record
+// from; a test points it at a directory of its own.
+var serverClaimDir = claimrecord.Dir
+
+// recordClaim writes this controller's claim record, or at epoch zero that it stands by,
+// in its unit's runtime directory, the one the sealing key commands read
+// (claimrecord.Dir, #1530). A server whose unit does not give it that directory writes
+// none, and those commands then cannot tell.
 func recordClaim(env cli.Env, deployment string, epoch int64) error {
-	dirs := strings.Split(env.Getenv("RUNTIME_DIRECTORY"), ":")
-	if dirs[0] == "" {
+	if !slices.Contains(strings.Split(env.Getenv("RUNTIME_DIRECTORY"), ":"), serverClaimDir) {
 		return nil
 	}
 
-	dir := dirs[0]
-	if slices.Contains(dirs, claimrecord.Dir) {
-		dir = claimrecord.Dir
-	}
+	dir := serverClaimDir
 
 	record, err := claimrecord.Self(deployment, epoch, env.Getenv("INVOCATION_ID"))
 	if err != nil {

@@ -2,12 +2,58 @@ package app
 
 import (
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io"
+	"slices"
 	"testing"
 
 	"github.com/junioryono/billet/internal/config"
 	"github.com/junioryono/billet/internal/state/ledgertest"
 )
+
+// A STANDBY RECORDS ITSELF BEFORE IT WAITS, AND ITS CLAIM ONCE PROMOTED: becomeController's
+// standby branch, which needs a PostgreSQL ledger to drive, calls recordClaim before
+// AwaitController and again after it, and its claiming branch once, after ClaimController.
+func TestAStandbyRecordsItselfBeforeItWaits(t *testing.T) {
+	t.Parallel()
+	f, err := parser.ParseFile(token.NewFileSet(), "controlplane.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var order []string
+	ast.Inspect(f, func(n ast.Node) bool {
+		fn, ok := n.(*ast.FuncDecl)
+		if !ok || fn.Name.Name != "becomeController" {
+			return true
+		}
+		ast.Inspect(fn.Body, func(m ast.Node) bool {
+			call, ok := m.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			switch fun := call.Fun.(type) {
+			case *ast.Ident:
+				if fun.Name == "recordClaim" {
+					order = append(order, "record")
+				}
+			case *ast.SelectorExpr:
+				if fun.Sel.Name == "ClaimController" || fun.Sel.Name == "AwaitController" {
+					order = append(order, fun.Sel.Name)
+				}
+			}
+
+			return true
+		})
+
+		return false
+	})
+	want := []string{"ClaimController", "record", "record", "AwaitController", "record"}
+	if !slices.Equal(order, want) {
+		t.Fatalf("becomeController calls %v, want %v", order, want)
+	}
+}
 
 // A CONTROLLER RECORDS ITS CLAIM ONCE IT HOLDS IT, with its deployment and the claim's
 // epoch, where the sealing key commands look (#1530); a record it cannot write stops

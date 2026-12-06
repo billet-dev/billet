@@ -340,17 +340,24 @@ func claimFence(ctx context.Context, out io.Writer, cfg *config.Config, deployme
 	}
 
 	if err != nil {
+		held := heldBy(ctx, a)
 		if !notTheController {
-			return nil, fmt.Errorf("whether this host holds the controller claim could not be told: %w. A key file "+
-				"made on a standby exists there alone, and no other controller opens what is sealed under it: run "+
-				"this on the host whose billet server holds the claim, or pass --not-the-controller to make it "+
-				"here anyway", err)
+			return nil, fmt.Errorf("whether this host holds the controller claim could not be told (%w)%s. A key "+
+				"file made on a standby exists there alone, and no other controller opens what is sealed under it: "+
+				"run this on the host whose billet server holds the claim, or, only if this host is that one, pass "+
+				"--not-the-controller to make it here anyway", err, held)
 		}
 
-		fmt.Fprintf(out, "WARN     whether this host holds the controller claim could not be told (%v); the key is "+
-			"made here anyway (--not-the-controller)\n", err)
+		fmt.Fprintf(out, "WARN     whether this host holds the controller claim could not be told (%v)%s; the key is "+
+			"made here anyway (--not-the-controller)\n", err, held)
 
 		return nil, nil
+	}
+
+	// A PROVED STANDBY IS NO CONTROLLER, whatever the flag says.
+	if record.Standby {
+		return nil, fmt.Errorf("%w: this host's billet server (%s) is a standby%s; run this on the host whose billet "+
+			"server holds the claim", alloc.ErrNotTheController, claimrecord.Describe(record), heldBy(ctx, a))
 	}
 
 	// BEFORE ANY KEY FILE IS WRITTEN, a claim another host holds now refuses; the write
@@ -360,13 +367,29 @@ func claimFence(ctx context.Context, out io.Writer, cfg *config.Config, deployme
 		return nil, err
 	}
 
-	if epoch != record.Epoch {
+	switch {
+	case holder == "" && epoch == 0:
+		return nil, fmt.Errorf("%w: the ledger records no controller claim now, and this host's controller (%s) "+
+			"recorded epoch %d", alloc.ErrNotTheController, claimrecord.Describe(record), record.Epoch)
+	case epoch != record.Epoch:
 		return nil, fmt.Errorf("%w: %s holds it at epoch %d, and this host's controller (%s) recorded epoch %d; "+
 			"run this on the host whose billet server holds the claim", alloc.ErrNotTheController, holder, epoch,
 			claimrecord.Describe(record), record.Epoch)
 	}
 
 	return []alloc.SealingWriteOption{alloc.AtControllerEpoch(record.Epoch)}, nil
+}
+
+// heldBy is who the ledger says holds the controller claim, as a clause, or nothing
+// when it cannot be read or names none: said to help an operator find the host, never
+// decided on.
+func heldBy(ctx context.Context, a *alloc.Allocator) string {
+	holder, epoch, err := a.ControllerClaim(ctx)
+	if err != nil || holder == "" {
+		return ""
+	}
+
+	return fmt.Sprintf("; the ledger says %s holds the claim, at epoch %d", holder, epoch)
 }
 
 // onlyHere is said after a key is made: until it is exported, this host holds the
@@ -414,30 +437,75 @@ func keyInit(ctx context.Context, env cli.Env, args []string) error {
 			return nil, nil
 		}
 
-		fence, err := claimFence(ctx, env.Stdout, cfg, deployment, a, *notTheController, claimRecordDir)
-		if err != nil {
+		return initKeyFile(ctx, env.Stdout, cfg, deployment, a, operatorName(*by), *notTheController)
+	})
+}
+
+// mintSealingKey and rotateSealingKey are internal/app's, variables so a test can see
+// what the key's write was held to.
+var (
+	mintSealingKey   = app.MintSealingKey
+	rotateSealingKey = app.RotateSealingKey
+)
+
+// initKeyFile makes the ledger's first key as a file on this host, held to the
+// controller claim (claimFence); a key already current is answered and nothing is made,
+// wherever this runs, so only a key about to be made is held to the claim.
+func initKeyFile(ctx context.Context, out io.Writer, cfg *config.Config, deployment string, a *alloc.Allocator,
+	by string, notTheController bool,
+) ([]string, error) {
+	var fence []alloc.SealingWriteOption
+
+	switch _, err := a.CurrentSealingKey(ctx); {
+	case errors.Is(err, alloc.ErrNoSealingKey):
+		if fence, err = claimFence(ctx, out, cfg, deployment, a, notTheController, claimRecordDir); err != nil {
 			return nil, err
 		}
+	case err != nil:
+		return nil, err
+	}
 
-		id, minted, wrote, err := app.MintSealingKey(ctx, a, cfg.Server.IdentityDir, deployment, operatorName(*by),
-			fence...)
-		if err != nil {
-			return wrote, err
-		}
+	id, minted, wrote, err := mintSealingKey(ctx, a, cfg.Server.IdentityDir, deployment, by, fence...)
+	if err != nil {
+		return wrote, err
+	}
 
-		if !minted {
-			fmt.Fprintf(env.Stdout, "The ledger's current sealing key is already %s, and this host holds it; nothing "+
-				"was made.\n", id)
-
-			return wrote, nil
-		}
-
-		fmt.Fprintf(env.Stdout, "Made sealing key %s under %s and named it current in the ledger.\n", id,
-			sealing.Dir(cfg.Server.IdentityDir))
-		onlyHere(env.Stdout, id)
+	if !minted {
+		fmt.Fprintf(out, "The ledger's current sealing key is already %s, and this host holds it; nothing was made.\n",
+			id)
 
 		return wrote, nil
-	})
+	}
+
+	fmt.Fprintf(out, "Made sealing key %s under %s and named it current in the ledger.\n", id,
+		sealing.Dir(cfg.Server.IdentityDir))
+	onlyHere(out, id)
+
+	return wrote, nil
+}
+
+// rotateKeyFile makes a new key file on this host current, held to the controller claim
+// (claimFence), and re-wraps every data key under it.
+func rotateKeyFile(ctx context.Context, out io.Writer, cfg *config.Config, deployment string, a *alloc.Allocator,
+	by string, notTheController bool,
+) ([]string, error) {
+	fence, err := claimFence(ctx, out, cfg, deployment, a, notTheController, claimRecordDir)
+	if err != nil {
+		return nil, err
+	}
+
+	id, n, wrote, err := rotateSealingKey(ctx, a, app.SealingRing(ctx, cfg, deployment, a), cfg.Server.IdentityDir, by,
+		fence...)
+	if err != nil {
+		return wrote, err
+	}
+
+	fmt.Fprintf(out, "Sealing key %s is current; %d data keys were re-wrapped under it, and nothing sealed was "+
+		"touched. A rotation does not replace the data keys: it is no remedy for a key that leaked with a copy of the "+
+		"ledger.\n", id, n)
+	onlyHere(out, id)
+
+	return wrote, nil
 }
 
 func keyRotate(ctx context.Context, env cli.Env, args []string) error {
@@ -467,23 +535,7 @@ func keyRotate(ctx context.Context, env cli.Env, args []string) error {
 			return nil, nil
 		}
 
-		fence, err := claimFence(ctx, env.Stdout, cfg, deployment, a, *notTheController, claimRecordDir)
-		if err != nil {
-			return nil, err
-		}
-
-		id, n, wrote, err := app.RotateSealingKey(ctx, a, app.SealingRing(ctx, cfg, deployment, a),
-			cfg.Server.IdentityDir, operatorName(*by), fence...)
-		if err != nil {
-			return wrote, err
-		}
-
-		fmt.Fprintf(env.Stdout, "Sealing key %s is current; %d data keys were re-wrapped under it, and nothing sealed "+
-			"was touched. A rotation does not replace the data keys: it is no remedy for a key that leaked with a "+
-			"copy of the ledger.\n", id, n)
-		onlyHere(env.Stdout, id)
-
-		return wrote, nil
+		return rotateKeyFile(ctx, env.Stdout, cfg, deployment, a, operatorName(*by), *notTheController)
 	})
 }
 

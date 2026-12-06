@@ -2,14 +2,17 @@ package sealingops
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/junioryono/billet/internal/alloc"
+	"github.com/junioryono/billet/internal/app"
 	"github.com/junioryono/billet/internal/claimrecord"
 	"github.com/junioryono/billet/internal/config"
+	"github.com/junioryono/billet/internal/sealing"
 	"github.com/junioryono/billet/internal/state"
 	"github.com/junioryono/billet/internal/state/ledgertest"
 )
@@ -56,7 +59,8 @@ func TestAKeyFileIsMadeOnlyWhereTheClaimIsProvedHeld(t *testing.T) {
 
 	var out bytes.Buffer
 	_, err := claimFence(t.Context(), &out, postgresConfig(), fenceDeployment, a, false, empty)
-	if !errors.Is(err, claimrecord.ErrNotProved) || !strings.Contains(err.Error(), "--not-the-controller") {
+	if !errors.Is(err, claimrecord.ErrNotProved) || !strings.Contains(err.Error(), "--not-the-controller") ||
+		!strings.Contains(err.Error(), "the ledger says this host holds the claim, at epoch 1") {
 		t.Fatalf("no record answered %v", err)
 	}
 
@@ -107,11 +111,102 @@ func TestAProvedRecordHoldsTheKeyToItsEpoch(t *testing.T) {
 		t.Fatalf("another deployment's record answered %v", err)
 	}
 
+	// A PROVED STANDBY IS NO CONTROLLER, whatever the flag says.
+	standby, err := claimrecord.Self(fenceDeployment, 0, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	standing := t.TempDir()
+	if err := claimrecord.Write(standing, standby); err != nil {
+		t.Fatal(err)
+	}
+	for _, override := range []bool{false, true} {
+		_, err := claimFence(t.Context(), &out, postgresConfig(), fenceDeployment, a, override, standing)
+		if !errors.Is(err, alloc.ErrNotTheController) || !strings.Contains(err.Error(), "is a standby") {
+			t.Fatalf("a standby, --not-the-controller %v, answered %v", override, err)
+		}
+	}
+
 	ledgertest.StageSuccessor(t, admin, "another host")
 	for _, override := range []bool{false, true} {
 		_, err := claimFence(t.Context(), &out, postgresConfig(), fenceDeployment, a, override, dir)
 		if !errors.Is(err, alloc.ErrNotTheController) || !strings.Contains(err.Error(), "another host holds it at epoch 2") {
 			t.Fatalf("a claim another host took since, --not-the-controller %v, answered %v", override, err)
 		}
+	}
+}
+
+// THE KEY'S WRITE IS HANDED THE FENCE (#1530): with this host's controller proved at the
+// ledger's epoch, init and rotate pass the claim to the write, whose transaction reads it
+// again; under --not-the-controller they pass none.
+func TestAKeyFilesWriteIsHandedTheFence(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("a record is proved from /proc, which only Linux has")
+	}
+	_, a := claimedLedger(t)
+	dir := t.TempDir()
+	record, err := claimrecord.Self(fenceDeployment, 1, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := claimrecord.Write(dir, record); err != nil {
+		t.Fatal(err)
+	}
+	oldDir, oldMint, oldRotate := claimRecordDir, mintSealingKey, rotateSealingKey
+	t.Cleanup(func() { claimRecordDir, mintSealingKey, rotateSealingKey = oldDir, oldMint, oldRotate })
+	var handed []int
+	mintSealingKey = func(_ context.Context, _ *alloc.Allocator, _, _, _ string, opts ...alloc.SealingWriteOption) (
+		string, bool, []string, error,
+	) {
+		handed = append(handed, len(opts))
+
+		return "k", true, nil, nil
+	}
+	rotateSealingKey = func(_ context.Context, _ *alloc.Allocator, _ sealing.Ring, _, _ string,
+		opts ...alloc.SealingWriteOption,
+	) (string, int, []string, error) {
+		handed = append(handed, len(opts))
+
+		return "k", 0, nil, nil
+	}
+	cfg := postgresConfig()
+	cfg.Server.IdentityDir = t.TempDir()
+	var out bytes.Buffer
+	for _, dir := range []string{dir, t.TempDir()} {
+		claimRecordDir = dir
+		if _, err := initKeyFile(t.Context(), &out, cfg, fenceDeployment, a, "operator", true); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := rotateKeyFile(t.Context(), &out, cfg, fenceDeployment, a, "operator", true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(handed) != 4 || handed[0] != 1 || handed[1] != 1 || handed[2] != 0 || handed[3] != 0 {
+		t.Fatalf("the writes were handed %v options; want the fence for the proved controller and none past it", handed)
+	}
+}
+
+// A KEY ALREADY CURRENT IS ANSWERED, NOT MADE, WHEREVER INIT RUNS: only a key about to be
+// made is held to the claim, so init on a host it cannot tell about still says which key
+// is current.
+func TestInitAnswersACurrentKeyWithoutAProof(t *testing.T) {
+	_, a := claimedLedger(t)
+	cfg := postgresConfig()
+	cfg.Server.IdentityDir = t.TempDir()
+	old := claimRecordDir
+	claimRecordDir = t.TempDir()
+	t.Cleanup(func() { claimRecordDir = old })
+	var out bytes.Buffer
+	if _, err := initKeyFile(t.Context(), &out, cfg, fenceDeployment, a, "operator", false); err == nil ||
+		!errors.Is(err, claimrecord.ErrNotProved) {
+		t.Fatalf("a first key with no proof answered %v", err)
+	}
+	if _, _, _, err := app.MintSealingKey(t.Context(), a, cfg.Server.IdentityDir, fenceDeployment, "operator"); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if _, err := initKeyFile(t.Context(), &out, cfg, fenceDeployment, a, "operator", false); err != nil ||
+		!strings.Contains(out.String(), "is already") {
+		t.Fatalf("a current key with no proof answered %v and said %q", err, out.String())
 	}
 }

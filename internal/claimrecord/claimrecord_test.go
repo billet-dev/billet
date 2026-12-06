@@ -60,6 +60,17 @@ func TestARecordProvesOnlyAControllerStillRunning(t *testing.T) {
 	if err := Prove(got); err != nil {
 		t.Fatalf("a record of a process still running: %v", err)
 	}
+	// A STANDBY'S RECORD SAYS SO, with no epoch.
+	standby, err := Self("dep-1", 0, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Write(dir, standby); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := Read(dir); err != nil || !r.Standby || r.Epoch != 0 {
+		t.Fatalf("a standby's record read back as %+v, %v", r, err)
+	}
 
 	for name, c := range map[string]struct {
 		boot  string
@@ -130,6 +141,12 @@ func TestARecordThatCannotBeTrustedIsNone(t *testing.T) {
 		},
 		"no epoch": func(p string) {
 			if err := os.WriteFile(p, []byte(strings.Replace(string(body), `"epoch":7`, `"epoch":0`, 1)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"a standby with an epoch": func(p string) {
+			if err := os.WriteFile(p, []byte(strings.Replace(string(body), `"epoch":7`, `"standby":true,"epoch":7`, 1)),
+				0o600); err != nil {
 				t.Fatal(err)
 			}
 		},

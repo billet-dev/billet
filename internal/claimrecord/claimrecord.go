@@ -43,12 +43,15 @@ const schema = 1
 // recordLimit bounds what is read: a record is a few hundred bytes.
 const recordLimit = 64 << 10
 
-// Record ties a controller claim's epoch to the process that holds it.
+// Record ties a controller claim's epoch to the process that holds it, or says the
+// process is a standby, waiting for the claim, with no epoch.
 type Record struct {
 	Schema     int    `json:"schema"`
 	Deployment string `json:"deployment"`
-	Epoch      int64  `json:"epoch"`
-	PID        int    `json:"pid"`
+	// Standby is a process waiting for the claim; its Epoch is zero.
+	Standby bool  `json:"standby,omitempty"`
+	Epoch   int64 `json:"epoch"`
+	PID     int   `json:"pid"`
 	// StartTicks is the process's start time in clock ticks since boot, which with its
 	// pid and the boot names one process.
 	StartTicks   uint64 `json:"start_ticks"`
@@ -64,7 +67,8 @@ var ErrNotProved = errors.New("claimrecord: no running controller on this host i
 // procRoot is where /proc is read; a test points it at a directory of its own.
 var procRoot = ""
 
-// Self is the record this process writes for deployment's claim at epoch.
+// Self is the record this process writes for deployment's claim at epoch, or, at epoch
+// zero, as a standby waiting for it.
 func Self(deployment string, epoch int64, invocation string) (Record, error) {
 	pid := os.Getpid()
 
@@ -78,8 +82,8 @@ func Self(deployment string, epoch int64, invocation string) (Record, error) {
 		return Record{}, err
 	}
 
-	return Record{Schema: schema, Deployment: deployment, Epoch: epoch, PID: pid, StartTicks: start, BootID: boot,
-		InvocationID: invocation}, nil
+	return Record{Schema: schema, Deployment: deployment, Standby: epoch == 0, Epoch: epoch, PID: pid,
+		StartTicks: start, BootID: boot, InvocationID: invocation}, nil
 }
 
 // Write installs r in dir durably, readable by its owner and root alone.
@@ -175,8 +179,10 @@ func (r Record) check() error {
 	switch {
 	case r.Schema != schema:
 		return fmt.Errorf("claimrecord: a record of schema %d, not %d", r.Schema, schema)
-	case r.Deployment == "" || r.Epoch <= 0 || r.PID <= 0 || r.StartTicks == 0 || r.BootID == "":
-		return errors.New("claimrecord: a record that names no deployment, epoch, process or boot")
+	case r.Deployment == "" || r.PID <= 0 || r.StartTicks == 0 || r.BootID == "":
+		return errors.New("claimrecord: a record that names no deployment, process or boot")
+	case r.Standby != (r.Epoch == 0) || r.Epoch < 0:
+		return errors.New("claimrecord: a record that is neither a claim at an epoch nor a standby without one")
 	}
 
 	return nil
@@ -199,5 +205,9 @@ func bootID() (string, error) {
 
 // Describe is a record as a refusal names it.
 func Describe(r Record) string {
+	if r.Standby {
+		return "pid " + strconv.Itoa(r.PID) + ", standing by"
+	}
+
 	return "pid " + strconv.Itoa(r.PID) + " at epoch " + strconv.FormatInt(r.Epoch, 10)
 }

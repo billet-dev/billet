@@ -40,6 +40,12 @@ func TestAKeyWriteHeldToAClaimIsRefusedUnlessTheLedgerHoldsIt(t *testing.T) {
 		t.Fatalf("the claim reads %q at %d, %v; want host-b at 2", holder, epoch, err)
 	}
 
+	// HELD TO NO CLAIM WHERE ONE EXISTS: epoch zero is none, whatever the ledger holds.
+	if err := a.RegisterSealingKey(ctx, first, firstFP, "operator test", AtControllerEpoch(0)); !errors.Is(err,
+		ErrNotTheController) {
+		t.Fatalf("a registration held to epoch zero answered %v", err)
+	}
+
 	err = a.RegisterSealingKey(ctx, first, firstFP, "operator test", AtControllerEpoch(1))
 	if !errors.Is(err, ErrNotTheController) || !strings.Contains(err.Error(), "host-b holds it at epoch 2") {
 		t.Fatalf("a registration held to a claim moved on answered %v", err)
