@@ -55,6 +55,23 @@ type rolloutStatusReport struct {
 	// ledger holds none: which controller is retiring or has retired, on whose
 	// reservation, and how far the row has got.
 	Retirement *rolloutStatusRetirement `json:"retirement"`
+	// Sealing is what this host's key directory holds of every key the ledger
+	// registers as a file (#1531): a *rolloutStatusSealing, or {"unknown": why} when
+	// the registry or the host's key files could not be read. Evidence for a
+	// retirement on another host to judge, never a verdict, and never a key.
+	Sealing any `json:"sealing"`
+}
+
+// rolloutStatusSealing is the keys the ledger registers as files, each with the
+// fingerprint of the file this host holds under its id: a string, null when no file
+// is there, or {"unknown": why} when it could not be read as this deployment's key.
+type rolloutStatusSealing struct {
+	Keys []rolloutStatusSealingKey `json:"keys"`
+}
+
+type rolloutStatusSealingKey struct {
+	ID          string `json:"id"`
+	Fingerprint any    `json:"fingerprint"`
 }
 
 // rolloutStatusRetirement is the ledger's retirement row as the report carries
@@ -244,6 +261,45 @@ func buildRolloutStatusReport(ctx context.Context, store *rollout.Store, identit
 	}
 
 	return report, nil
+}
+
+// statusSealing is the report's sealing member for the ledger bound to deployment.
+// NOTHING HERE FAILS THE REPORT, which every converge's check runs: what could not be
+// read is said as unknown, for the reader to judge could-not-tell.
+func statusSealing(ctx context.Context, db *state.DB, cfg *config.Config, deployment string) any {
+	unknown := func(why string) any { return map[string]string{"unknown": why} }
+
+	if deployment == "" {
+		return unknown("the ledger is bound to no deployment, so no key file can be held to it")
+	}
+
+	if err := app.SealingKeysHere(cfg); err != nil {
+		return unknown("this host keeps no key files: " + err.Error())
+	}
+
+	records, _, err := db.SealingKeys(ctx)
+	if err != nil {
+		return unknown("the ledger's registry of sealing keys could not be read: " + err.Error())
+	}
+
+	out := &rolloutStatusSealing{Keys: []rolloutStatusSealingKey{}}
+
+	for _, e := range app.SealingFilesHeld(records, cfg.Server.IdentityDir, deployment) {
+		k := rolloutStatusSealingKey{ID: e.ID}
+
+		switch {
+		case e.Unread != nil:
+			k.Fingerprint = unknown(e.Unread.Error())
+		case e.Absent:
+			k.Fingerprint = nil
+		default:
+			k.Fingerprint = e.Fingerprint
+		}
+
+		out.Keys = append(out.Keys, k)
+	}
+
+	return out
 }
 
 func printRolloutStatusJSON(env cli.Env, report *rolloutStatusReport) error {

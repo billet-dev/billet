@@ -23,6 +23,7 @@ import (
 	"github.com/junioryono/billet/internal/ops/fleetops"
 	opsimages "github.com/junioryono/billet/internal/ops/images"
 	"github.com/junioryono/billet/internal/ops/setup"
+	"github.com/junioryono/billet/internal/version"
 	"github.com/junioryono/billet/internal/wirecert"
 )
 
@@ -62,6 +63,8 @@ var (
 	joinRetryEvery = 5 * time.Second
 	joinGOARCH     = runtime.GOARCH
 	joinGeteuid    = os.Geteuid
+	// joinVersion is the release this binary was built as.
+	joinVersion = version.Build
 )
 
 // joinAuthority is the control plane a join confirmed: its deployment, and
@@ -74,10 +77,12 @@ type joinAuthority struct {
 // joinRequest is what `billet join` was asked for.
 type joinRequest struct {
 	server, fingerprint, token, nodeName, bootstrapAddr, poolOrder string
-	provider, org, repository, runnerGroup, image                  string
-	workflows, guestOS                                             []string
-	cfgPath                                                        string
-	force, skipPrerequisites, hardenSSH, dryRun                    bool
+	// planeRelease is the release a pool host's control plane runs, which its boot names.
+	planeRelease                                  string
+	provider, org, repository, runnerGroup, image string
+	workflows, guestOS                            []string
+	cfgPath                                       string
+	force, skipPrerequisites, hardenSSH, dryRun   bool
 	// initArgs are the flags after `--`, handed to `billet init` as they are:
 	// a backend's own (firecracker's kernel and Ceph identity) are init's.
 	initArgs []string
@@ -283,6 +288,11 @@ func parseJoin(env cli.Env, args []string) (joinRequest, error) {
 	}
 
 	req.workflows, req.guestOS = workflows, guestOS
+	// THE PLANE'S RELEASE IS IN THE ENVIRONMENT THE POOL'S BOOT EXPORTS, never a flag, so the
+	// boot's join line is one a billet from before #1558 still parses (#1558).
+	if req.poolOrder != "" {
+		req.planeRelease = env.Getenv(joinconsole.ReleaseEnv)
+	}
 	if req.cfgPath == "" {
 		req.cfgPath = serviceConfigPath()
 	}
@@ -312,6 +322,10 @@ func refuseJoin(req joinRequest) error {
 			"another --node-name", req.nodeName)
 	}
 
+	if err := refusePoolRelease(req, joinVersion()); err != nil {
+		return err
+	}
+
 	switch cli.HostOS {
 	case "darwin":
 		if joinGeteuid() == 0 {
@@ -335,6 +349,34 @@ func refuseJoin(req joinRequest) error {
 		return fmt.Errorf("billet join: --config %s is not the config the services read (%s), and the "+
 			"join ends by starting them; generate elsewhere with `billet init --join`", req.cfgPath,
 			serviceConfigPath())
+	}
+
+	return nil
+}
+
+// refusePoolRelease holds a pool host to its control plane's own release (#1558): a node
+// newer than its plane can be refused at registration or behave as the plane does not
+// expect, and the pool would go on ordering hosts the plane cannot use. Only the same
+// build is proof, so a version that names no one build, on either side, is could-not-tell
+// and refuses, and so does a boot that names no release, which an older plane renders. A
+// person's join is not a pool host's, and is held to nothing here.
+func refusePoolRelease(req joinRequest, own string) error {
+	switch {
+	case req.poolOrder == "":
+		return nil
+	case req.planeRelease == "":
+		return fmt.Errorf("billet join: this pool host's join has no %s, which a control plane older than this "+
+			"billet (%s) renders, or a join run by hand without the boot's environment; a pool host runs its "+
+			"plane's own release, so nothing was joined", joinconsole.ReleaseEnv, own)
+	case !version.Identifies(own):
+		return fmt.Errorf("billet join: this billet says it is %q, which names no one build, so whether it is "+
+			"its control plane's release %q cannot be told; nothing was joined", own, req.planeRelease)
+	case !version.Identifies(req.planeRelease):
+		return fmt.Errorf("billet join: the control plane says it runs %q, which names no one build, so whether "+
+			"this billet (%s) is that release cannot be told; nothing was joined", req.planeRelease, own)
+	case own != req.planeRelease:
+		return fmt.Errorf("billet join: this billet is %s and its control plane runs %s; a pool host runs its "+
+			"plane's own release, so nothing was joined", own, req.planeRelease)
 	}
 
 	return nil

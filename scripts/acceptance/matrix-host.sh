@@ -296,16 +296,22 @@ prelude)
 		# the template's here-documents and quoted lines (its test checks the result parses).
 		tail -n +2 "$run_dir/prelude-template.sh" | sed -e '/^[[:space:]]*#/d' -e $'s/^\t*//'
 	} >"$run_dir/prelude.sh" || exit 1
-	size=$(wc -c <"$run_dir/prelude.sh")
-	# THE CONTROL PLANE ADDS ITS WRAPPER AND THE JOIN'S LINE to EC2's 16384: about 310
-	# bytes of its own, then the token, the order and every init_arg quoted again, about
-	# 1,120 bytes in all with this lane's init_args, and it refuses the order past 16384
-	# itself (app.PoolBoot).
-	if [ "$size" -gt 15200 ]; then
-		echo "matrix: the rendered prelude is $size bytes, past what fits beside the join in EC2's user data" >&2
+	# THE CONTROL PLANE SENDS THE PRELUDE GZIP'D AND IN BASE64 (app.PoolBoot, #1558), so
+	# what fits is measured packed as it packs it: gzip at its best compression, in lines
+	# of 76. It adds its wrapper and the join's line to EC2's 16384: the release it
+	# exports, then the token, the order and every init_arg quoted again, about 1,400 bytes
+	# in all with this lane's init_args, and it refuses the order past 16384 itself. The
+	# limit leaves room beside them for gzip's own build packing a few bytes larger.
+	if ! packed=$(gzip -9n <"$run_dir/prelude.sh" | base64); then
+		echo "matrix: the rendered prelude could not be packed to measure" >&2
 		exit 1
 	fi
-	echo "matrix: the prelude is $size bytes"
+	size=$((${#packed} + 1))
+	if [ "$size" -gt 14700 ]; then
+		echo "matrix: the rendered prelude packs to $size bytes, past what fits beside the join in EC2's user data" >&2
+		exit 1
+	fi
+	echo "matrix: the prelude is $(wc -c <"$run_dir/prelude.sh") bytes, $size packed"
 	;;
 prepare-pool)
 	[ "$#" -eq 7 ] || usage
