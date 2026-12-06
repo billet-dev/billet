@@ -38,6 +38,17 @@ const rootPoolOpenTimeout = 5 * time.Minute
 // probes keep RBD clones, so nothing but the node makes or reclaims volumes in the
 // node's pool.
 func nodeProvider(ctx context.Context, cfg *config.Config, deployment string) (provider.Provider, error) {
+	// NEVER WITHOUT A POOL ITS REGISTRY STILL RECORDS ROOT DISKS OR ORIGINS ON (#1573), asked
+	// before anything is recorded: only the pool's purge removes a volume and only its
+	// reclaim releases an origin, a clone in the store, so a node started without the pool
+	// leaves both for ever.
+	if cfg.Node.Provider != config.ProviderFirecracker || cfg.Node.Firecracker == nil ||
+		cfg.Node.Firecracker.RootPool == nil {
+		if err := refuseAbandonedPool(cfg.Node.StateDir); err != nil {
+			return nil, err
+		}
+	}
+
 	// EVERY JAIL UNDER THE BASE IT NAMES, whichever disk it boots from (#1085).
 	if cfg.Node.Provider == config.ProviderFirecracker && cfg.Node.Firecracker != nil {
 		// AND THE NAME THEY RUN AS, which the ledger charges them to (#1081): asked first,
@@ -77,6 +88,36 @@ func nodeProvider(ctx context.Context, cfg *config.Config, deployment string) (p
 
 	// A JOB'S ROOT ON THE POOL AND EVERY OTHER DISK IN THE STORE (#707), through the one client.
 	return firecracker.New(deployment, *cfg.Node.Firecracker, PoolRootDisk(disk, store), FirecrackerOptions(cfg)...)
+}
+
+// refuseAbandonedPool answers nil when the root pool registry under dir records no root
+// disk and no origin, as on a node that never had a pool, and refuses otherwise, whatever
+// the node's provider: a node configured without its pool would leave each for ever
+// (#1573). A registry that cannot be read is could-not-tell, which refuses too. Naming the
+// pool again lets its purge and reclaim remove them while the pool can be activated; a
+// failed drive keeps them until it is replaced and `thin-pool init` made again.
+func refuseAbandonedPool(dir string) error {
+	// NO STATE DIRECTORY, NO REGISTRY: never the process's working directory read in its place.
+	if dir == "" {
+		return nil
+	}
+
+	reg, err := thinpool.OpenRegistry(dir)
+	if err != nil {
+		return fmt.Errorf("billet: node.firecracker.root_pool is not configured, and whether this node's root pool "+
+			"still records root disks could not be told: %w", err)
+	}
+
+	volumes, origins := len(reg.Volumes()), len(reg.Origins())
+	if volumes == 0 && origins == 0 {
+		return nil
+	}
+
+	return fmt.Errorf("billet: node.firecracker.root_pool is not configured, and this node's root pool registry "+
+		"(%s) still records %d root disk(s) and %d origin(s), which only the pool's purge and reclaim remove; name "+
+		"the pool in node.firecracker.root_pool again, drain the node, and take the pool away once `billet node "+
+		"thin-pool recorded --state-dir %s` records none (a failed drive keeps them until it is replaced, as the root "+
+		"pool's documentation says)", dir, volumes, origins, dir)
 }
 
 // openRootPool proves the pool's drive is its alone, activates the pool (never
