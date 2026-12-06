@@ -188,7 +188,7 @@ const (
 	MinVersion = 12
 
 	// Version is the newest wire this build speaks, and the one it prefers.
-	Version = 92
+	Version = 93
 
 	// VersionNodeRelease is the version from which a registration names the
 	// node's release.
@@ -1227,6 +1227,19 @@ const (
 	// is asked what it cannot answer. MinVersion does not move.
 	VersionBrowserProbe = 91
 
+	// VersionPublish is the version from which a node opens a relay stream on which billet
+	// publishes a scheduled run's branch (#1321, StreamWorkspacePublish): the node writes a head
+	// read or a push of the open's branch to the guest's checkout service, the push naming the
+	// repository the node recorded for the workspace, and the stream carries the guest's one
+	// answer alone. A node at it refuses a fork whose golden's guest cannot publish
+	// (StreamGoldenTooOld).
+	//
+	// REFUSED: the plane opens the kind only on a process at it (ErrChannelTooOld), and an older
+	// node refuses a kind it does not know (StreamUnknownKind); a run whose node is too old is
+	// recorded as not published. The open's new fields are read only at it, and an older node
+	// decodes an open leniently. MinVersion does not move.
+	VersionPublish = 92
+
 	// VersionGuestImages is the version from which a Firecracker node says which guest
 	// images it can boot (#1544): its registration names, of those its control plane's
 	// answer asked about (RegisterResponse.GuestImages), each it holds a generation of that
@@ -1242,7 +1255,7 @@ const (
 	// which it does once it has read its store and nothing it was handed is in flight, or
 	// a minute after by taking no more work until what it holds ends; a host below it is
 	// placed as before. MinVersion does not move.
-	VersionGuestImages = 92
+	VersionGuestImages = 93
 )
 
 // UpgradeClaimEvery is how often a node reports its host's upgrade claim: often

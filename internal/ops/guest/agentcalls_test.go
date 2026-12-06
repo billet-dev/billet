@@ -227,6 +227,13 @@ func TestAnOwnersStartUsesItsCheckedPieces(t *testing.T) {
 		t.Errorf("checkoutServe does not give its service the guest's starter:\n%s", serve)
 	}
 
+	// AND THE CHECKOUT'S OWN GIT AS ITS PUBLISHER (#1321): a service without one refuses every
+	// publish.
+	if !strings.Contains(serve, "Publisher: &m.Git,") ||
+		!strings.Contains(serve, "m := &guestcheckout.Mount{Git: guestcheckout.Git{Dir: *dir, Binary: *git}") {
+		t.Errorf("checkoutServe does not give its service the checkout's git as its publisher:\n%s", serve)
+	}
+
 	owner := bodyOf(t, "agentowner.go", "func newAgentOwner(")
 	for _, piece := range []string{"settle: newAgentSettle(systemctl, unit)", "isCgroup2: isCgroup2",
 		"readEvents: readCgroupEvents", "rootOnly: rootOnly}", "startUnit: u.start", "unitJob: u.job", "now: time.Now",

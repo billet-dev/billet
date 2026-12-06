@@ -15,6 +15,3 @@ RegisterResponse.images_accept[] string
 RegisterResponse.macos_vm_limit tag omitempty
 RegisterResponse.macos_vm_limit pointer
 RegisterResponse.macos_vm_limit int
-RegisterResponse.guest_images tag omitempty
-RegisterResponse.guest_images slice
-RegisterResponse.guest_images[] string

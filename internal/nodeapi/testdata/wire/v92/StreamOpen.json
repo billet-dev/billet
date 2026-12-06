@@ -8,5 +8,7 @@
     "direction": "StreamOpen.profile.direction",
     "size": 1700367891,
     "digest": "StreamOpen.profile.digest"
-  }
+  },
+  "branch": "StreamOpen.branch",
+  "push": true
 }

@@ -1,6 +1,6 @@
--- migration 126: node_guest_images
+-- migration 127: node_guest_images
 --
--- The twin of internal/state/migrations/0126_node_guest_images.sql; the reasoning is there.
+-- The twin of internal/state/migrations/0127_node_guest_images.sql; the reasoning is there.
 -- +billet:statement
 ALTER TABLE nodes ADD COLUMN guest_images text NOT NULL DEFAULT '';
 -- +billet:end

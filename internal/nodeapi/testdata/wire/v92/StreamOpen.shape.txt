@@ -12,3 +12,7 @@ StreamOpen.profile pointer
 StreamOpen.profile.direction string
 StreamOpen.profile.size int64
 StreamOpen.profile.digest string
+StreamOpen.branch tag omitempty
+StreamOpen.branch string
+StreamOpen.push tag omitempty
+StreamOpen.push bool

@@ -9,8 +9,5 @@
   "images_accept": [
     "RegisterResponse.images_accept[0]"
   ],
-  "macos_vm_limit": 951190810,
-  "guest_images": [
-    "RegisterResponse.guest_images[0]"
-  ]
+  "macos_vm_limit": 951190810
 }

@@ -61,8 +61,3 @@ RegisterRequest.workspaces.own_address tag omitempty
 RegisterRequest.workspaces.own_address string
 RegisterRequest.deployment string
 RegisterRequest.incarnation string
-RegisterRequest.images tag omitempty
-RegisterRequest.images slice
-RegisterRequest.images[] string
-RegisterRequest.images_known tag omitempty
-RegisterRequest.images_known bool

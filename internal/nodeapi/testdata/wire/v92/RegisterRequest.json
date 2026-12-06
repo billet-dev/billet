@@ -50,9 +50,5 @@
     "own_address": "RegisterRequest.workspaces.own_address"
   },
   "deployment": "RegisterRequest.deployment",
-  "incarnation": "RegisterRequest.incarnation",
-  "images": [
-    "RegisterRequest.images[0]"
-  ],
-  "images_known": true
+  "incarnation": "RegisterRequest.incarnation"
 }
