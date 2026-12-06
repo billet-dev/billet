@@ -2198,7 +2198,7 @@
             "type": "string"
           },
           "golden_base": {
-            "description": "GoldenBase says it was restored from the deployment's base golden (#1588), its repository having no golden of its own: it cloned its repository and runs its setup in its own guest.",
+            "description": "GoldenBase says it was restored from the deployment's base golden (#1588), its repository having no golden of its own: it cloned its repository and runs its setup in its own guest. Never a fork's, which is its source's copy and runs no setup.",
             "type": "boolean"
           },
           "home_persist_refusal": {
