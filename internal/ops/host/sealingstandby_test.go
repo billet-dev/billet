@@ -187,7 +187,11 @@ func TestAPromotedStandbyOpensWhatItsPredecessorSealedOnceItHoldsTheKeys(t *test
 	// A ROTATION ON THE NEW CONTROLLER re-wraps every data key under a key only it holds:
 	// the old controller, now its standby, opens nothing until it imports again, and the
 	// rotated key still opens the old value.
-	out, err = runSealingKeys(t, "key", "rotate", "--config", standbyCfg, "--by", "bob")
+	//
+	// NO SERVER RUNS HERE, so whether host B holds the controller claim cannot be told from
+	// a claim record (#1530), and the operator who knows says so; what a rotation on a host
+	// not proved the holder does is claimfence_test.go's.
+	out, err = runSealingKeys(t, "key", "rotate", "--config", standbyCfg, "--by", "bob", "--not-the-controller")
 	if err != nil || !strings.Contains(out, "data keys were re-wrapped") {
 		t.Fatalf("key rotate on host B: %v\n%s", err, out)
 	}
