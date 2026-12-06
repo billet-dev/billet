@@ -192,6 +192,15 @@ func ProveBlank(ctx context.Context, run Runner, device string) (string, error) 
 			return "", fmt.Errorf("thinpool: %s holds %s%s, so the drive is not blank", part, fields["TYPE"],
 				fields["PTTYPE"])
 		}
+
+		// A POOL'S OWN PARTITION IS NEVER BLANK (#707): neither dm-thin's metadata nor a
+		// guest's data carries a signature blkid knows, so a pool that is not active reads as
+		// two empty partitions, and only their labels say a pool and its volumes are there.
+		// Wipe the drive (wipefs --all) to give it to a pool again.
+		if label := fields["PART_ENTRY_NAME"]; label == MetadataLabel || label == DataLabel {
+			return "", fmt.Errorf("thinpool: %s is labelled %s, a root pool's, so the drive is not blank; wipe it "+
+				"first if its pool is to be made again", part, label)
+		}
 	}
 
 	return name, nil

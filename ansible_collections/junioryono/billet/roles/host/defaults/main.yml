@@ -139,6 +139,18 @@ billet_firecracker_stage: /var/cache/billet-provision
 # the configuration, and either change drains the node. An inventory that names
 # node.registry_mirrors keeps its own, and the role runs none.
 billet_registry_mirrors: true
+
+# The drive a Firecracker node's root pool is made on (#707, ADR-033), by its
+# /dev/disk/by-id/ path alone, never a kernel name such as /dev/nvme1n1. Empty (the
+# default) manages no drive. Set, billet_config must name the pool as
+# node.firecracker.root_pool with the labels `billet node thin-pool init` gives
+# (/dev/disk/by-partlabel/billet-thin-metadata and billet-thin-data); the role gives the
+# drive to the pool only when billet answers that it is blank, leaves a drive that is
+# already the pool alone, and refuses anything else. A configuration naming no pool on a
+# node whose pool still records volumes refuses: drain, and wait for none recorded.
+billet_root_pool_drive: ""
+# The billet the root pool's tasks ask; a scenario test points it at a fake.
+billet_root_pool_billet: /usr/bin/billet
 # Whether turning them off removes what they pulled too.
 billet_registry_mirrors_purge: false
 # How long a mirror keeps what it pulled after it pulled it. Distribution has no

@@ -571,6 +571,15 @@
       ansible.builtin.import_tasks: network-disable.yml
       when: not billet_firecracker_enabled
 
+    # BEFORE ANY WRITE OF THIS CONVERGE, account.yml's render of the node's configuration
+    # among them: a root pool this converge refuses to give or to take away leaves the
+    # installed file as it was.
+    - name: Refuse a root pool this converge cannot give or take away
+      ansible.builtin.import_tasks: root-pool-check.yml
+      when:
+        - billet_firecracker_enabled
+        - not billet_retirement_node_ordinary | bool
+
     - name: Admit concrete retained node operations before ordinary mutation
       ansible.builtin.import_tasks: retirement-node-preflight.yml
       when: billet_retirement_node_ordinary | bool
@@ -667,6 +676,14 @@
     - name: Configure or remove the deployment backup timer
       ansible.builtin.import_tasks: backup.yml
       when: not billet_retirement_node_ordinary | bool
+
+    # BEFORE services.yml, which restarts the node on the configuration naming the pool;
+    # never on the retained route, which takes up nothing new.
+    - name: Give the root pool its drive
+      ansible.builtin.import_tasks: root-pool.yml
+      when:
+        - billet_firecracker_enabled
+        - not billet_retirement_node_ordinary | bool
 
     - name: Configure billet services
       ansible.builtin.import_tasks: services.yml
