@@ -552,7 +552,12 @@ func undoRecordedMaps(t *testing.T, m *made, swept bool) {
 
 // mappedDevices is how many of the kernel's mappings `rbd device list`, asked with the
 // identity the runs mapped spec with, says are of spec, a pool's image in its default
-// namespace and not a snapshot, read from its output alone, whole or not at all.
+// namespace and not a snapshot, read from its output alone, whole or not at all. Each
+// row says its pool, namespace ("" for the default), name and snap ("-" for the head,
+// the snapshot's name otherwise), and `rbd device unmap <spec>` releases one of the
+// head's devices at a time, the first listed ("mapped more than once, unmapping
+// /dev/rbdN only"), and exits 22 once none is left (Ceph 20.2.0, kernel 7.0, ubuntu-01,
+// 2026-12-06).
 func mappedDevices(ctx context.Context, rbd string, identity []string, spec string) (int, error) {
 	r, answered := runWithin(ctx, rbd, append(slices.Clone(identity), "--format", "json", "device", "list")...)
 
