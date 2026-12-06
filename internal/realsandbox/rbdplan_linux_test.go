@@ -8,57 +8,73 @@ import (
 	"testing"
 )
 
-// ONLY AN IMAGE THE RUNS MADE AND MAPPED IS UNMAPPED, in the order the calls were made:
-// by its spec, on the cluster it was made on, as often as it was mapped, with its last
-// map's identity. A snapshot's map, an image no call made or made on another cluster,
-// an image made by a call that did not end well, an image taken from its name after
-// its map, a map that failed, and a call not read are never undone.
+func endedCall(name string, call rbdCall) recordedCall {
+	call.understood = true
+
+	return recordedCall{name: name, done: true, call: call}
+}
+
+func runningCall(name string, call rbdCall) recordedCall {
+	call.understood = true
+
+	return recordedCall{name: name, ran: true, call: call}
+}
+
+func failedCall(name string, call rbdCall) recordedCall {
+	call.understood = true
+
+	return recordedCall{name: name, done: true, status: 1, call: call}
+}
+
+// ONLY AN IMAGE THE RUNS MADE AND MAPPED IS UNMAPPED, by its spec, on the cluster it was
+// made on, as often as any call asked to map it after it was made, with its last map's
+// identity. A snapshot's map, an image no call made before its map or made on another
+// cluster, an image made by a call that did not end well, an image any call asked to
+// remove or rename away (before or after its map, whatever that call answered), and a
+// spec mapped on two clusters are never undone.
 func TestOnlyWhatTheRunsMadeAndMappedIsUnmapped(t *testing.T) {
 	t.Parallel()
 
-	ended := func(name string, call rbdCall) recordedCall {
-		call.understood = true
-
-		return recordedCall{name: name, done: true, call: call}
-	}
-	running := func(name string, call rbdCall) recordedCall {
-		call.understood = true
-
-		return recordedCall{name: name, ran: true, call: call}
-	}
-	failed := func(name string, call rbdCall) recordedCall {
-		call.understood = true
-
-		return recordedCall{name: name, done: true, status: 1, call: call}
-	}
-
 	// THE NAMES ARE THE ORDER: the plan reads them sorted, whatever order they come in.
 	plan := planUnmaps([]recordedCall{
-		ended("call.09", rbdCall{mapped: "cache/billet-a", identity: []string{"--id", "last"}}),
-		ended("call.01", rbdCall{created: "cache/billet-a"}),
-		running("call.02", rbdCall{mapped: "cache/billet-a", identity: []string{"--id", "first"}}),
-		failed("call.03", rbdCall{mapped: "cache/billet-a", identity: []string{"--id", "failed"}}),
-		failed("call.10", rbdCall{created: "cache/billet-b"}),
-		ended("call.11", rbdCall{mapped: "cache/billet-b"}),
-		running("call.12", rbdCall{created: "cache/billet-c"}),
-		ended("call.13", rbdCall{mapped: "cache/billet-c"}),
-		ended("call.14", rbdCall{mapped: "cache/prod-volume"}),
-		ended("call.15", rbdCall{mapped: "images/g@1"}),
-		{name: "call.16"},
-		ended("call.20", rbdCall{created: "cache/billet-d", conf: "/tmp/a.conf"}),
-		ended("call.21", rbdCall{mapped: "cache/billet-d", conf: "/etc/ceph/ceph.conf"}),
-		ended("call.30", rbdCall{created: "cache/billet-e"}),
-		ended("call.31", rbdCall{mapped: "cache/billet-e"}),
-		ended("call.32", rbdCall{removed: "cache/billet-e"}),
-		ended("call.40", rbdCall{mapped: "cache/billet-f"}),
-		ended("call.41", rbdCall{created: "cache/billet-f"}),
-		ended("call.50", rbdCall{created: "cache/billet-g"}),
-		ended("call.51", rbdCall{removed: "cache/billet-g", renamed: "cache/golden-g"}),
-		ended("call.52", rbdCall{mapped: "cache/golden-g", identity: []string{"--id", "g"}}),
+		endedCall("call.09", rbdCall{mapped: "cache/billet-a", identity: []string{"--id", "last"}}),
+		endedCall("call.01", rbdCall{created: "cache/billet-a"}),
+		runningCall("call.02", rbdCall{mapped: "cache/billet-a", identity: []string{"--id", "first"}}),
+		failedCall("call.03", rbdCall{mapped: "cache/billet-a", identity: []string{"--id", "failed"}}),
+		failedCall("call.10", rbdCall{created: "cache/billet-b"}),
+		endedCall("call.11", rbdCall{mapped: "cache/billet-b"}),
+		runningCall("call.12", rbdCall{created: "cache/billet-c"}),
+		endedCall("call.13", rbdCall{mapped: "cache/billet-c"}),
+		endedCall("call.14", rbdCall{mapped: "cache/prod-volume"}),
+		endedCall("call.15", rbdCall{mapped: "images/g@1"}),
+		endedCall("call.20", rbdCall{created: "cache/billet-d", conf: "/tmp/a.conf"}),
+		endedCall("call.21", rbdCall{mapped: "cache/billet-d", conf: "/etc/ceph/ceph.conf"}),
+		endedCall("call.30", rbdCall{created: "cache/billet-e"}),
+		endedCall("call.31", rbdCall{mapped: "cache/billet-e"}),
+		failedCall("call.32", rbdCall{removed: "cache/billet-e", conf: "/elsewhere.conf"}),
+		endedCall("call.40", rbdCall{mapped: "cache/billet-f"}),
+		endedCall("call.41", rbdCall{created: "cache/billet-f"}),
+		endedCall("call.50", rbdCall{created: "cache/billet-g"}),
+		endedCall("call.51", rbdCall{removed: "cache/billet-g", renamed: "cache/golden-g"}),
+		endedCall("call.52", rbdCall{mapped: "cache/golden-g", identity: []string{"--id", "g"}}),
+		endedCall("call.60", rbdCall{removed: "cache/billet-h"}),
+		endedCall("call.61", rbdCall{created: "cache/billet-h"}),
+		endedCall("call.62", rbdCall{mapped: "cache/billet-h"}),
+		endedCall("call.70", rbdCall{created: "cache/billet-i", conf: "/a.conf"}),
+		endedCall("call.71", rbdCall{created: "cache/billet-i", conf: "/b.conf"}),
+		endedCall("call.72", rbdCall{mapped: "cache/billet-i", conf: "/a.conf"}),
+		endedCall("call.73", rbdCall{mapped: "cache/billet-i", conf: "/b.conf"}),
+		failedCall("call.80", rbdCall{created: "cache/billet-j"}),
+		failedCall("call.81", rbdCall{removed: "cache/billet-j", renamed: "cache/golden-j"}),
+		endedCall("call.82", rbdCall{mapped: "cache/golden-j"}),
 	})
 
+	if plan.refused != "" {
+		t.Fatalf("a plan of calls all read was refused: %s", plan.refused)
+	}
+
 	want := map[string]unmap{
-		"cache/billet-a": {identity: []string{"--id", "last"}, maps: 2},
+		"cache/billet-a": {identity: []string{"--id", "last"}, maps: 3},
 		"cache/golden-g": {identity: []string{"--id", "g"}, maps: 1},
 	}
 
@@ -74,10 +90,34 @@ func TestOnlyWhatTheRunsMadeAndMappedIsUnmapped(t *testing.T) {
 
 	report := strings.Join(plan.report, "\n")
 	for _, says := range []string{"call.11: ", "call.13: ", "call.14: ", "call.15: a map of the snapshot",
-		"call.16: a call this teardown does not read", "call.21: ", "cache/billet-e: mapped by a run and then taken",
-		"call.40: "} {
+		"call.21: ", "cache/billet-e: mapped by a run, which also asked to remove it", "call.40: ",
+		"cache/billet-h: mapped by a run, which also asked to remove it",
+		"cache/billet-i: mapped by the runs on more than one cluster", "call.82: "} {
 		if !strings.Contains(report, says) {
 			t.Errorf("the report does not say %q:\n%s", says, report)
+		}
+	}
+}
+
+// A CALL NOT READ REFUSES THE WHOLE PLAN, wherever it sorts: it may have removed any
+// image the others made, or made and mapped any. The plan is still made, so what it
+// would have unmapped can be named as left.
+func TestACallNotReadRefusesEveryUnmap(t *testing.T) {
+	t.Parallel()
+
+	for _, unread := range []string{"call.00", "call.05", "call.99", "zz-stray"} {
+		plan := planUnmaps([]recordedCall{
+			endedCall("call.01", rbdCall{created: "cache/billet-a"}),
+			endedCall("call.02", rbdCall{mapped: "cache/billet-a"}),
+			{name: unread},
+		})
+
+		if !strings.Contains(plan.refused, "1 recorded calls are not read ("+unread+")") {
+			t.Errorf("an unread %s, refused %q", unread, plan.refused)
+		}
+
+		if _, ok := plan.unmap["cache/billet-a"]; !ok {
+			t.Errorf("an unread %s: the refused plan does not name what it leaves: %+v", unread, plan.unmap)
 		}
 	}
 }

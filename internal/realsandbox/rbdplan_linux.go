@@ -3,6 +3,8 @@
 package realsandbox
 
 import (
+	"fmt"
+	"maps"
 	"slices"
 	"strings"
 )
@@ -24,92 +26,105 @@ type recordedCall struct {
 // unmap is one image a teardown unmaps by its spec: as many times as the runs mapped
 // it at most, with the identity of its last map.
 type unmap struct {
+	conf     string
 	identity []string
 	maps     int
 }
 
-// unmapPlan is what a teardown undoes and what it only reports.
+// unmapPlan is what a teardown undoes and what it only reports; refused says it undoes
+// nothing, and why.
 type unmapPlan struct {
-	unmap  map[string]unmap
-	report []string
+	unmap   map[string]unmap
+	report  []string
+	refused string
 }
 
-// planUnmaps reads calls in the order they were made, which their names keep, and
-// answers the images the runs made and mapped, each to be unmapped by its spec. An
-// image is made by a call that ended with status 0 and unmade by a later rm, trash mv
-// or rename of it; a map counts if it may have mapped (still running when it was
-// recorded, or ended with status 0) on the cluster its image was made on, while its
-// image was made. An image unmade after its map, a snapshot's map, a map of an image
-// the runs did not make, and a call not read whole are reported and never undone: a
-// production party maps snapshots and images of its own (#1451).
+// planUnmaps answers the images the runs made and mapped, each to be unmapped by its
+// spec, reading calls in the order they began, which their names keep. It refuses
+// wholesale rather than judge a case it cannot prove (#1451):
+//
+//   - a call not read whole may have made, mapped or removed anything, so with one
+//     the plan is refused, though still made so what it names can be reported;
+//   - an image is the runs' on a cluster (its --conf) once a create, clone, cp or
+//     import of it ended with status 0, or a rename of an image so made ended so;
+//   - every map of an image the runs made counts, on the cluster it was made on and
+//     after it was made, whatever became of the map, since an unmap of what nothing
+//     maps any more changes nothing;
+//   - a spec any call asked to remove or rename away, in any order, on any cluster and
+//     with any status, is never unmapped: what has its name may be another's by now;
+//   - nor is a spec mapped on two clusters, a snapshot's map, or a map of an image the
+//     runs did not make, which a production party maps of its own.
 func planUnmaps(calls []recordedCall) unmapPlan {
 	plan := unmapPlan{unmap: map[string]unmap{}}
 
-	type made struct {
-		conf   string
-		mapped bool
+	ordered := slices.Clone(calls)
+	slices.SortStableFunc(ordered, func(a, b recordedCall) int { return strings.Compare(a.name, b.name) })
+
+	var unread []string
+
+	taken := map[string]bool{}
+
+	for i := range ordered {
+		c := &ordered[i]
+
+		switch {
+		case !c.call.understood:
+			unread = append(unread, c.name)
+		case c.call.removed != "":
+			taken[c.call.removed] = true
+		}
 	}
 
-	images := map[string]made{}
-	gone := map[string]bool{}
+	// REFUSED, IT STILL PLANS, so what it would have unmapped can be named as left.
+	if len(unread) > 0 {
+		plan.refused = fmt.Sprintf("%d recorded calls are not read (%s), and any of them may have made, mapped "+
+			"or removed any image", len(unread), strings.Join(unread, ", "))
+	}
 
-	ordered := slices.Clone(calls)
-	slices.SortFunc(ordered, func(a, b recordedCall) int { return strings.Compare(a.name, b.name) })
+	type image struct{ conf, spec string }
+
+	made := map[image]bool{}
+	conflicted := map[string]bool{}
 
 	for i := range ordered {
 		c := &ordered[i]
 		ended := c.done && c.status == 0
 
 		switch {
-		case !c.call.understood:
-			plan.report = append(plan.report, c.name+": a call this teardown does not read, so whatever it mapped is left")
-
-			continue
 		case c.call.created != "" && ended:
-			images[c.call.created] = made{conf: c.call.conf}
-			delete(gone, c.call.created)
-		case c.call.removed != "" && (ended || !c.done):
-			// A REMOVAL THAT MAY HAVE HAPPENED takes the image from the runs: whatever has
-			// its name after it is not theirs to unmap.
-			if m, ok := images[c.call.removed]; ok {
-				delete(images, c.call.removed)
-
-				if m.mapped {
-					gone[c.call.removed] = true
-				}
-
-				if c.call.renamed != "" && ended {
-					images[c.call.renamed] = made{conf: m.conf}
-				}
-			}
-		case c.call.mapped == "" || (c.done && c.status != 0):
+			made[image{c.call.conf, c.call.created}] = true
+		case c.call.renamed != "" && ended && made[image{c.call.conf, c.call.removed}]:
+			made[image{c.call.conf, c.call.renamed}] = true
+		case c.call.mapped == "":
 		case strings.Contains(c.call.mapped, "@"):
-			plan.report = append(plan.report, c.name+": a map of the snapshot "+c.call.mapped+", left as it is")
+			plan.report = append(plan.report, c.name+": a map of the snapshot "+c.call.mapped)
+		case !made[image{c.call.conf, c.call.mapped}]:
+			plan.report = append(plan.report, c.name+": a map of "+c.call.mapped+", which no call recorded before it "+
+				"made on its cluster")
 		default:
-			m, ok := images[c.call.mapped]
-			if !ok || m.conf != c.call.conf {
-				plan.report = append(plan.report, c.name+": a map of "+c.call.mapped+", which no call recorded here made on "+
-					"its cluster, left as it is")
-
-				continue
+			u, ok := plan.unmap[c.call.mapped]
+			if ok && u.conf != c.call.conf {
+				conflicted[c.call.mapped] = true
 			}
 
-			m.mapped = true
-			images[c.call.mapped] = m
-			u := plan.unmap[c.call.mapped]
+			u.conf, u.identity = c.call.conf, c.call.identity
 			u.maps++
-			u.identity = c.call.identity
 			plan.unmap[c.call.mapped] = u
 		}
 	}
 
-	for spec := range plan.unmap {
-		if gone[spec] && images[spec] == (made{}) {
-			plan.report = append(plan.report, spec+": mapped by a run and then taken from its name, so a map of it is "+
-				"left as it is")
-
-			delete(plan.unmap, spec)
+	for _, spec := range slices.Sorted(maps.Keys(plan.unmap)) {
+		switch {
+		case taken[spec]:
+			plan.report = append(plan.report, spec+": mapped by a run, which also asked to remove it or rename it "+
+				"away, so its name may be another's")
+		case conflicted[spec]:
+			plan.report = append(plan.report, spec+": mapped by the runs on more than one cluster")
+		default:
+			continue
 		}
+
+		delete(plan.unmap, spec)
 	}
 
 	return plan

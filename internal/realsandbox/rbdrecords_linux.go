@@ -8,8 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -30,37 +33,90 @@ const (
 
 // rbdWrapperScript is the sandbox's rbd. It refuses a call whose cluster the
 // environment could choose (CEPH_CONF, CEPH_ARGS, CEPH_KEYRING, CEPH_CLUSTER), which a
-// record of its arguments would not show. It writes each call's arguments,
-// NUL-separated, to a file of its own in records, named for the nanosecond it began so
-// the records read in order, and runs no call it could not record. A child of its own,
-// in the foreground with the caller's own input and signals, records its pid and start
-// time, read and checked before anything runs, then becomes command (the host's rbd in
-// the host's namespaces) under setpriv's death signal, so a caller that kills the
-// wrapper kills the rbd too, as it would kill the host's rbd run directly. The wrapper
-// records the status it answers with.
-func rbdWrapperScript(records, setpriv, command string) string {
+// record of its arguments would not show. It takes the next number of a count kept
+// under flock in records, so the records read in the order the calls began whatever
+// the clock does, and writes the call's arguments, NUL-separated, to a file named for
+// it, running no call it could not record. Its child is started under setpriv's death
+// signal, in the foreground with the caller's own input and signals, and proves its
+// parent is still the wrapper after the signal is armed: a caller that kills the
+// wrapper then kills the rbd too, as it would kill the host's rbd run directly. The
+// child records its pid and start time, read and checked, before it becomes command
+// (the host's rbd in the host's namespaces); the wrapper records the status it answers
+// with. Both records are written whole or not at all, by a rename.
+func rbdWrapperScript(records string, tools wrapperTools, command string) string {
 	return `#!/bin/sh
 case "${CEPH_CONF-}${CEPH_ARGS-}${CEPH_KEYRING-}${CEPH_CLUSTER-}" in ?*) exit 125 ;; esac
-umask 077
-r=$(mktemp ` + records + `/call.$(date +%s%N).XXXXXXXX) || exit 125
+records=` + records + `
+{
+	` + tools.flock + ` 9 || exit 125
+	n=0
+	if [ -e "$records/seq" ]; then
+		n=$(cat "$records/seq") || exit 125
+	fi
+	case "$n" in "" | *[!0-9]*) exit 125 ;; esac
+	n=$((n + 1))
+	{ printf '%s\n' "$n" >"$records/seq.new" && mv -f "$records/seq.new" "$records/seq"; } || exit 125
+} 9>>"$records/seq.lock" || exit 125
+r=$(mktemp "$records/call.$(printf '%012d' "$n").XXXXXXXX") || exit 125
 printf '%s\0' "$@" >"$r" || { rm -f "$r"; exit 125; }
-sh -c 'stat=$(cat /proc/$$/stat) || exit 125
+` + tools.setpriv + ` --pdeathsig KILL -- /bin/sh -c 'stat=$(cat /proc/$$/stat) || exit 125
 rest=${stat##*) }
-start=$(set -f; set -- $rest; [ $# -ge 20 ] && printf %s "${20}") || exit 125
+fields=$(IFS=" "; set -f; set -- $rest; [ $# -ge 20 ] && printf "%s %s" "$2" "${20}") || exit 125
+[ "${fields%% *}" = "$1" ] || exit 125
+start=${fields#* }
 case "$start" in "" | *[!0-9]*) exit 125 ;; esac
-printf "%s %s\n" "$$" "$start" >"$1.pid" || exit 125
-shift
-exec ` + setpriv + ` --pdeathsig KILL ` + command + ` "$@"' rbd-call "$r" "$@"
+{ printf "%s %s\n" "$$" "$start" >"$2.pid.new" && mv -f "$2.pid.new" "$2.pid"; } || exit 125
+shift 2
+exec ` + command + ` "$@"' rbd-call "$$" "$r" "$@"
 status=$?
-printf '%s\n' "$status" >"$r.done"
+{ printf '%s\n' "$status" >"$r.done.new" && mv -f "$r.done.new" "$r.done"; }
 exit "$status"
 `
 }
 
-// readRecordedCalls is every call recorded in dir, in the order the calls began, by its
-// intent: a status or a pid with no intent is not a call, and is a problem. An intent
-// not NUL-terminated whole, or a pid or status record that is not one line of what the
-// wrapper writes, is a problem, and its call is not read, so nothing it named is undone.
+// wrapperTools are what the sandbox's rbd runs besides the shell's own builtins and
+// coreutils: setpriv for its call's death signal, flock for its count, and nsenter for
+// the host's namespaces.
+type wrapperTools struct{ setpriv, flock, nsenter string }
+
+// lookWrapperTools finds each wrapper tool where a script can name it as it is.
+func lookWrapperTools() (wrapperTools, error) {
+	var tools wrapperTools
+
+	for name, at := range map[string]*string{"setpriv": &tools.setpriv, "flock": &tools.flock, "nsenter": &tools.nsenter} {
+		path, err := exec.LookPath(name)
+		if err != nil {
+			return wrapperTools{}, fmt.Errorf("no %s on this host: %w", name, err)
+		}
+
+		if !plainPath.MatchString(path) {
+			return wrapperTools{}, fmt.Errorf("%s at %q cannot be written into a script as it is", name, path)
+		}
+
+		*at = path
+	}
+
+	return tools, nil
+}
+
+// gone says nothing is at path any more, proved by its absence; a path that cannot be
+// read is not.
+func gone(path string) bool {
+	_, err := os.Lstat(path)
+
+	return errors.Is(err, os.ErrNotExist)
+}
+
+// recordName is an intent's name as the wrapper makes it: its count, twelve digits,
+// and mktemp's eight characters.
+var recordName = regexp.MustCompile(`^call\.[0-9]{12}\.[A-Za-z0-9]{8}$`)
+
+// readRecordedCalls is every call recorded in dir, by its intent, with every problem
+// found: an intent not NUL-terminated whole, a pid or status record that is not one
+// line of what the wrapper writes, a record beside no intent, or a file the wrapper
+// never names so. A call with a problem, or a file that is one, is answered as a call
+// not read, so a plan of these calls undoes nothing. The count, its lock and a record
+// not yet renamed into place are the wrapper's working files, and not read.
 func readRecordedCalls(dir string) ([]recordedCall, []string, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -70,39 +126,32 @@ func readRecordedCalls(dir string) ([]recordedCall, []string, error) {
 	var (
 		calls    []recordedCall
 		problems []string
-		intents  = map[string]bool{}
 	)
-
-	for _, e := range entries {
-		if name := e.Name(); strings.HasPrefix(name, "call.") && !strings.HasSuffix(name, ".pid") &&
-			!strings.HasSuffix(name, ".done") {
-			intents[name] = true
-		}
-	}
 
 	for _, e := range entries {
 		name := e.Name()
 
-		base, isRecord := strings.CutSuffix(name, ".pid")
-		if !isRecord {
-			base, isRecord = strings.CutSuffix(name, ".done")
-		}
-
-		if !intents[name] {
-			if !isRecord || !intents[base] {
-				problems = append(problems, name+": recorded beside no intent")
+		switch {
+		case name == "seq" || name == "seq.lock" || strings.HasSuffix(name, ".new"):
+		case recordName.MatchString(name):
+			c, problem := readRecordedCall(dir, name)
+			if problem != "" {
+				problems = append(problems, problem)
+				c.call = rbdCall{}
 			}
 
-			continue
+			calls = append(calls, c)
+		case strings.HasSuffix(name, ".pid") && recordName.MatchString(strings.TrimSuffix(name, ".pid")),
+			strings.HasSuffix(name, ".done") && recordName.MatchString(strings.TrimSuffix(name, ".done")):
+			if _, err := os.Lstat(filepath.Join(dir, strings.TrimSuffix(strings.TrimSuffix(name, ".pid"),
+				".done"))); err != nil {
+				problems = append(problems, name+": recorded beside no intent")
+				calls = append(calls, recordedCall{name: name})
+			}
+		default:
+			problems = append(problems, name+": not a record the sandbox's rbd writes")
+			calls = append(calls, recordedCall{name: name})
 		}
-
-		c, problem := readRecordedCall(dir, name)
-		if problem != "" {
-			problems = append(problems, problem)
-			c.call = rbdCall{}
-		}
-
-		calls = append(calls, c)
 	}
 
 	return calls, problems, nil
@@ -369,58 +418,61 @@ func endRecordedCalls(ctx context.Context, t *testing.T, calls []recordedCall) [
 	return unended
 }
 
-// undoRecordedMaps is the teardown's part for what the sandbox's rbd left: the recorded
-// calls read, each still running ended by its record, read again (an ended call may
-// have finished its record, or another begun) and ended again, and each image they made
-// and mapped unmapped by its spec. A map whose rbd is not proved ended may map after any
-// unmap, so its image is reported and left; so is what a record that cannot be read
-// named, and, when the sweep could not end every process of the sandbox, the records
-// are said to be possibly incomplete.
+// undoRecordedMaps is the teardown's part for what the sandbox's rbd left: once the
+// sweep has proved every process of the sandbox ended, so no call can begin or record
+// anything more, the recorded calls are read once, each rbd still running is ended by
+// its record, and each image the runs made and mapped is unmapped by its spec. It
+// unmaps nothing, and says why, when the sweep proved nothing, a record cannot be read,
+// or an rbd is not proved ended, since any of those may hide a map or a removal; an
+// image the runs made and mapped is then left mapped, and that fails the test.
 func undoRecordedMaps(t *testing.T, m *made, swept bool) {
 	t.Helper()
 
+	refuse := func(why string, calls []recordedCall) {
+		left := slices.Sorted(maps.Keys(planUnmaps(calls).unmap))
+		if len(left) > 0 {
+			t.Errorf("realsandbox: %s, so nothing the runs mapped is unmapped, and %s may be left mapped", why,
+				strings.Join(left, ", "))
+
+			return
+		}
+
+		t.Logf("realsandbox: %s, so nothing the runs mapped is unmapped", why)
+	}
+
 	if !swept {
-		t.Logf("realsandbox: not every process of the sandbox was ended, so the sandbox's rbd may have begun calls " +
-			"after its records were read; what they map is left")
+		calls, _, _ := readRecordedCalls(m.records)
+		refuse("not every process of the sandbox was proved ended, so its rbd may still begin calls", calls)
+
+		return
+	}
+
+	calls, problems, err := readRecordedCalls(m.records)
+	if err != nil {
+		t.Errorf("realsandbox: read what the sandbox's rbd recorded in %s: %v", m.records, err)
+
+		return
+	}
+
+	for _, p := range problems {
+		t.Logf("realsandbox: a record of the sandbox's rbd that is not read: %s", p)
 	}
 
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), recordedCallBound)
 	defer cancel()
 
-	var (
-		calls    []recordedCall
-		problems []string
-		unended  []string
-	)
+	if unended := endRecordedCalls(ctx, t, calls); len(unended) > 0 {
+		refuse(fmt.Sprintf("the recorded rbds %s were not proved ended, and may map or remove after any unmap",
+			strings.Join(unended, ", ")), calls)
 
-	for range 2 {
-		var err error
-
-		calls, problems, err = readRecordedCalls(m.records)
-		if err != nil {
-			t.Errorf("realsandbox: read what the sandbox's rbd recorded in %s: %v", m.records, err)
-
-			return
-		}
-
-		unended = endRecordedCalls(ctx, t, calls)
-	}
-
-	for _, p := range problems {
-		t.Logf("realsandbox: a record of the sandbox's rbd that is not read, so what its call mapped is left: %s", p)
+		return
 	}
 
 	plan := planUnmaps(calls)
+	if plan.refused != "" {
+		refuse(plan.refused, calls)
 
-	for i := range calls {
-		c := &calls[i]
-		if slices.Contains(unended, c.name) && c.call.mapped != "" {
-			if _, due := plan.unmap[c.call.mapped]; due {
-				plan.report = append(plan.report, c.call.mapped+": its map's rbd "+c.name+" was not proved ended, so it "+
-					"may map after any unmap; left as it is")
-				delete(plan.unmap, c.call.mapped)
-			}
-		}
+		return
 	}
 
 	if m.hostRBD == "" {
@@ -483,18 +535,19 @@ func unmapWhatTheRunsMade(t *testing.T, rbd string, plan unmapPlan, bound time.D
 
 	slices.Sort(specs)
 
-	for _, spec := range specs {
+	for i, spec := range specs {
 		u := plan.unmap[spec]
 
 		for attempt := 1; ; attempt++ {
 			args := append(slices.Clone(u.identity), "device", "unmap", spec)
 
-			// PAST THE BOUND, an answer or none, nothing more is asked: an unmap ended by the
-			// bound proves nothing of its image, and nothing after it may hold the teardown.
+			// PAST THE BOUND, nothing more is asked, and an unmap still running is left to end
+			// on its own, never killed: nothing after it may hold the teardown.
 			out, answered, err := runWithin(ctx, rbd, args...)
-			if !answered || ctx.Err() != nil {
+			if !answered {
 				return append(failures, fmt.Sprintf("the unmap of %s, which a run made and mapped, did not answer "+
-					"within %s; it and every image after it are left: %v", spec, bound, specs))
+					"within %s and is left running; these are left as they are: %s", spec, bound,
+					strings.Join(specs[i:], ", ")))
 			}
 
 			answer := judgeUnmap(err, out)
@@ -520,9 +573,11 @@ func unmapWhatTheRunsMade(t *testing.T, rbd string, plan unmapPlan, bound time.D
 	return failures
 }
 
-// runWithin runs a command and answers its combined output, whether it ended, and its
-// error. One that has not ended when ctx ends is killed and left to end, never waited
-// for, since a process in uninterruptible sleep would hold the teardown past its bound.
+// runWithin runs a command and answers its combined output, whether it ended within
+// ctx, and its error. It never kills the command: an unmap interrupted in flight can
+// leave the kernel client's lock behind, and a later break of that lock blocklists
+// every device of the host (2026-10-03, measured by the Ceph store). One that has not
+// ended when ctx ends is left to end on its own, and not waited for.
 func runWithin(ctx context.Context, name string, args ...string) (string, bool, error) {
 	type result struct {
 		out []byte
@@ -530,7 +585,7 @@ func runWithin(ctx context.Context, name string, args ...string) (string, bool, 
 	}
 
 	done := make(chan result, 1)
-	cmd := command(ctx, name, args...)
+	cmd := command(context.WithoutCancel(ctx), name, args...)
 
 	go func() {
 		out, err := cmd.CombinedOutput()
@@ -541,14 +596,6 @@ func runWithin(ctx context.Context, name string, args ...string) (string, bool, 
 	case r := <-done:
 		return string(r.out), true, r.err
 	case <-ctx.Done():
-		grace := time.NewTimer(2 * time.Second)
-		defer grace.Stop()
-
-		select {
-		case r := <-done:
-			return string(r.out), true, r.err
-		case <-grace.C:
-			return "", false, ctx.Err()
-		}
+		return "", false, ctx.Err()
 	}
 }
