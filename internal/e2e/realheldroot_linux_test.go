@@ -1,11 +1,13 @@
 package e2e
 
 import (
-	"crypto/rand"
 	"encoding/json"
+	"io"
 	"log/slog"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -44,26 +46,39 @@ func TestRealHeldRootIsDiscardedWithoutWritingItBack(t *testing.T) {
 	name := env.launch(t, p)
 	device := env.mappedDevice(t, name)
 
-	// THE GUEST'S WRITES, AS THE HOST HOLDS THEM: 2 GiB through the page cache, the
-	// writer's own descriptor closed after, which is not the device's last close.
-	f, err := os.OpenFile(device, os.O_WRONLY, 0)
+	// THE GUEST'S WRITES, AS THE HOST HOLDS THEM: 2 GiB through the page cache, by a writer
+	// that then joins the VMM's cgroup, so billet's kill ends it with the VMM and its close
+	// is at the kill, as a VMM's own writes' is. A writer that closed before the kill would
+	// have udev rescan the device it wrote, which writes it back holding the disk's lock and
+	// holds up the VMM's close behind it (measured 2026-12-06: 6.9-9.4 s), and no VMM's
+	// writes ever close before its kill.
+	writer := exec.Command("python3", "-c", `import os, sys, time
+fd = os.open(sys.argv[1], os.O_RDWR)
+buf = os.urandom(1 << 20)
+for _ in range(2048):
+    os.write(fd, buf)
+print("written", flush=True)
+time.sleep(100000)`, device)
+
+	written, err := writer.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	chunk := make([]byte, 1<<20)
-	if _, err := rand.Read(chunk); err != nil {
+	if err := writer.Start(); err != nil {
 		t.Fatal(err)
 	}
 
-	for range 2048 {
-		if _, err := f.Write(chunk); err != nil {
-			t.Fatalf("write the root device: %v", err)
-		}
+	t.Cleanup(func() { _ = writer.Process.Kill(); _ = writer.Wait() })
+
+	line := make([]byte, 8)
+	if _, err := io.ReadFull(written, line); err != nil || !strings.HasPrefix(string(line), "written") {
+		t.Fatalf("the writer did not write: %q, %v", line, err)
 	}
 
-	if err := f.Close(); err != nil {
-		t.Fatal(err)
+	procs := filepath.Join("/sys/fs/cgroup/firecracker-v1.16.1", name, "cgroup.procs")
+	if err := os.WriteFile(procs, []byte(strconv.Itoa(writer.Process.Pid)), 0o600); err != nil {
+		t.Fatalf("move the writer into the VMM's cgroup: %v", err)
 	}
 
 	if !strings.Contains(logs.String(), "holding a job's root device") {

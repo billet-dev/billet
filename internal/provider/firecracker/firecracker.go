@@ -1171,14 +1171,6 @@ func (p *Provider) start(
 			p.unwind(ctx, j, spec, res, err))
 	}
 
-	// A JOB'S OWN ROOT IS HELD OPEN BY THE NODE (#1554), before its VMM opens it: the VMM's
-	// close is then never the device's last, so its kill is not held up by writing back a
-	// disk that is about to be discarded. A restore, a workspace's, a golden build's and a
-	// completion root's are never held: their disks are kept.
-	if snapshot == "" && rootUseOf(spec, false) == RootForJob {
-		p.holdRoot(ctx, disk, spec.Name, device)
-	}
-
 	// THE FILESYSTEM, NOT ONLY ITS DEVICE. RBD resize makes blocks addressable by
 	// the kernel; ext4 keeps the size recorded in its superblock until resize2fs
 	// changes it. Doing that here, while the clone is mapped and unmounted, makes
@@ -1191,6 +1183,15 @@ func (p *Provider) start(
 		if err := p.growRootFilesystem(ctx, spec.Name, device); err != nil {
 			return nil, errors.Join(err, p.unwind(ctx, j, spec, res, err))
 		}
+	}
+
+	// A JOB'S OWN ROOT IS HELD OPEN BY THE NODE (#1554), after its filesystem is grown (resize2fs
+	// opens the device exclusively, as the hold does) and before its VMM opens it: the VMM's
+	// close is then never the device's last, so its kill is not held up by writing back a
+	// disk that is about to be discarded. A restore, a workspace's, a golden build's and a
+	// completion root's are never held: their disks are kept.
+	if snapshot == "" && rootUseOf(spec, false) == RootForJob {
+		p.holdRoot(ctx, disk, spec.Name, device)
 	}
 
 	bootStarted := time.Now()
