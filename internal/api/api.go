@@ -25,6 +25,7 @@ import (
 	"github.com/junioryono/billet/internal/api/apiwire"
 	"github.com/junioryono/billet/internal/jobrecord"
 	"github.com/junioryono/billet/internal/webauth"
+	"github.com/junioryono/billet/internal/workspace"
 )
 
 // Schema is the API's OpenAPI document, as scripts/openapigen writes it.
@@ -284,6 +285,13 @@ func WithKeepAlives(k KeepAlives) Option {
 // WithContexts serves an application's browser contexts from c.
 func WithContexts(c Contexts) Option {
 	return func(a *API) { a.contexts = c }
+}
+
+// WithPreviews says each workspace's preview URLs in its answers (ADR-040): previews is the
+// edge's own rule for which of its ports a browser may open, and where. Without it a
+// workspace names none, as an edge that serves no previews offers none.
+func WithPreviews(previews func(workspace.Workspace) []PreviewURL) Option {
+	return func(a *API) { a.workspaces.previews = previews }
 }
 
 // New is the API over jobs, a person's own workspaces when ws is not nil,

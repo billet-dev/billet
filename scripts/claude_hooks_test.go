@@ -595,6 +595,10 @@ func TestTheBashHookRefusesTheFullGatesAndLetsTargetedChecksThrough(t *testing.T
 		{"scripts/gates/lint-custom.sh", gate},
 		{"scripts/gates/cross.sh", gate},
 		{"scripts/gates/check-steps.sh", gate},
+		// The pre-merge gate is billet-testenv's: refused here, and passed through ssh.
+		{"scripts/gates/premerge.sh 0123456789abcdef0123456789abcdef01234567", gate},
+		{"ssh -F ~/.config/billet-testenv/ssh_config billet-testenv 'cd /srv/billet/s/billet && " +
+			"scripts/gates/premerge.sh 0123456789abcdef0123456789abcdef01234567'", ""},
 		{"scripts/gates/test.sh --report", gate},
 		{"scripts/gates/build.sh && scripts/gates/lint.sh", gate},
 		{"CLAUDE_FULL_CHECKS=1 scripts/gates/check.sh", gate},
