@@ -99,25 +99,38 @@ func TestARefusedLaunchRecordsTheRevisionItsForkProved(t *testing.T) {
 func TestAScheduleSaysItsGoldenIsTooOldOnlyOnARecordedRevision(t *testing.T) {
 	t.Parallel()
 
+	below, at := guesthold.ScheduledRevision-1, guesthold.ScheduledRevision
+
 	for name, c := range map[string]struct {
-		revision int
-		own      bool
-		want     bool
+		// older and newer are the revisions recorded on the repository's two goldens, zero none;
+		// own names the older as the schedule's own, the newest chosen where it names none.
+		older, newer int
+		own          bool
+		want         bool
 	}{
-		"recorded below, the newest": {revision: guesthold.ScheduledRevision - 1, want: true},
-		"recorded below, its own":    {revision: guesthold.ScheduledRevision - 1, own: true, want: true},
-		"recorded at it":             {revision: guesthold.ScheduledRevision},
-		"not recorded":               {revision: 0},
+		"the newest recorded below":                 {older: at, newer: below, want: true},
+		"the newest recorded at it":                 {older: below, newer: at},
+		"the newest not recorded":                   {older: below},
+		"its own recorded below, the newest at it":  {older: below, newer: at, own: true, want: true},
+		"its own recorded at it, the newest below":  {older: at, newer: below, own: true},
+		"its own not recorded, the newest below it": {newer: below, own: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
 			ctx := t.Context()
 			ctl, a, wire := controllerOver(t)
-			g := capturedGolden(t, ctl, a, wire, nil, nodeapi.VersionGoldenRevision-1)
+			older := capturedGolden(t, ctl, a, wire, nil, nodeapi.VersionGoldenRevision-1)
+			newer := capturedGolden(t, ctl, a, wire, nil, nodeapi.VersionGoldenRevision-1)
 
-			if _, err := a.RecordGoldenRevision(ctx, g.ID, c.revision); err != nil {
-				t.Fatal(err)
+			for _, r := range []struct {
+				id       string
+				revision int
+			}{{older.ID, c.older}, {newer.ID, c.newer}} {
+				if recorded, err := a.RecordGoldenRevision(ctx, r.id, r.revision); err != nil ||
+					recorded != (r.revision > 0) {
+					t.Fatalf("record %s's revision %d: %t (%v)", r.id, r.revision, recorded, err)
+				}
 			}
 
 			req, err := workspacectl.NewRequests(a, &config.WorkspacesConfig{GoldenImages: []string{"img"},
@@ -127,10 +140,15 @@ func TestAScheduleSaysItsGoldenIsTooOldOnlyOnARecordedRevision(t *testing.T) {
 				t.Fatal(err)
 			}
 
+			// THE NEWEST IS THE ONE CAPTURED SECOND, as the schedule controller chooses it.
+			if g, err := req.RunGolden(ctx, "", "acme/web", older.RepositoryID); err != nil || g.ID != newer.ID {
+				t.Fatalf("the repository's newest golden is %s (%v), want %s", g.ID, err, newer.ID)
+			}
+
 			e := &edgeSchedules{a: a, req: req, settings: config.ScheduleSettings{Timezone: "UTC", MaxPerOwner: 10,
 				ConcurrentRuns: 2, RunsPerDay: 24}}
 
-			s := scheduleOf(t, a, g.RepositoryID, map[bool]string{true: g.ID}[c.own])
+			s := scheduleOf(t, a, older.RepositoryID, map[bool]string{true: older.ID}[c.own])
 
 			if got := e.GoldenTooOld(ctx, &s); got != c.want {
 				t.Errorf("GoldenTooOld = %t, want %t", got, c.want)

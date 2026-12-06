@@ -188,14 +188,20 @@ func TestACaptureAsksTheHoldAndLabelsItsGolden(t *testing.T) {
 	_, vmm := h.launchGolden(t)
 
 	var (
-		stateAtHeld string
-		asked       int
-		lockedAt    error
+		stateAtHeld, stateAtRevision string
+		asked                        int
+		lockedAt                     error
 	)
 
 	h.hold.mu.Lock()
 	h.hold.beforeHeld = func(string) {
 		asked++
+
+		// THE THIRD CONNECTION IS THE REVISION'S (#1321), asked of a guest still running.
+		if asked == 3 {
+			stateAtRevision = vmm.currentState()
+		}
+
 		if asked > 1 {
 			return
 		}
@@ -229,6 +235,11 @@ func TestACaptureAsksTheHoldAndLabelsItsGolden(t *testing.T) {
 	if events := h.hold.events(); !slices.Equal(events, []string{"held " + theInstance, "held " + theInstance,
 		"held " + theInstance, "revision " + theInstance}) {
 		t.Errorf("the capture asked the hold %v, want it asked twice, then its revision, and not released", events)
+	}
+
+	// ITS REVISION ASKED BEFORE THE PAUSE: a paused guest answers nothing.
+	if stateAtRevision != stateRunning {
+		t.Errorf("the guest was %q when its revision was asked, want running", stateAtRevision)
 	}
 
 	// THE HOLD CAME FIRST: the guest was running when it answered, and is paused now.

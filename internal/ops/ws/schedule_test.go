@@ -79,6 +79,8 @@ func TestAScheduleIsShownAsTheEditorReadsIt(t *testing.T) {
 		TimeLimit: "1h0m0s", End: "keep_hours", KeepHours: 4, PermissionNote: "waits for approval",
 		Confirmation: "awaiting your confirmation", GoldenNote: "the golden is too old",
 		Prompt: "Fix it.\nThen open a PR."}
+	plain := s
+	plain.GoldenNote = ""
 
 	runs := []apiwire.RunResponse{{Slot: "2026-12-03T09:00:00Z", State: "ended", Outcome: "finished",
 		WorkspaceName: "nightly-20261203-0900", PRURL: "https://github.com/acme/test/pull/42",
@@ -112,6 +114,16 @@ func TestAScheduleIsShownAsTheEditorReadsIt(t *testing.T) {
 	if strings.Contains(out.String(), "stopped:     nightly-20261203") ||
 		strings.Contains(out.String(), "stopped:     nightly-20261202-0900, nightly-") {
 		t.Errorf("a workspace its run did not suspend is listed as suspended:\n%s", out.String())
+	}
+
+	// A SCHEDULE WHOSE GOLDEN IS NOT SAID TOO OLD SHOWS NO GOLDEN LINE.
+	var bare bytes.Buffer
+	if err := printSchedule(&bare, &plain, runs); err != nil {
+		t.Fatal(err)
+	}
+
+	if strings.Contains(bare.String(), "golden:") {
+		t.Errorf("a schedule with no golden note is shown with one:\n%s", bare.String())
 	}
 }
 

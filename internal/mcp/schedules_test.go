@@ -26,8 +26,6 @@ type schedulesBackend struct {
 	rows  map[string]schedule.Schedule
 	edits int
 	fired int
-	// goldenTooOld is what GoldenTooOld answers of every schedule.
-	goldenTooOld bool
 }
 
 func newSchedulesBackend() *schedulesBackend {
@@ -109,8 +107,8 @@ func (b *schedulesBackend) Run(context.Context, string) (schedule.Run, error) {
 
 func (b *schedulesBackend) Timezone() string { return "UTC" }
 
-func (b *schedulesBackend) GoldenTooOld(context.Context, *schedule.Schedule) bool {
-	return b.goldenTooOld
+func (*schedulesBackend) GoldenTooOld(context.Context, *schedule.Schedule) bool {
+	return false
 }
 
 // WHAT A bypassPermissions SCHEDULE ASKS IS SET ONLY BY ITS OWNER'S OWN HAND (#1321): through

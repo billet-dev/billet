@@ -37,5 +37,19 @@ func TestAScheduleSaysItsGoldenIsTooOld(t *testing.T) {
 		if err := json.Unmarshal(body, &one); err != nil || code != http.StatusOK || one.GoldenNote != want {
 			t.Errorf("too old %t: the view answered %d %s, want the note %q", tooOld, code, body, want)
 		}
+
+		// A DELETED SCHEDULE RUNS NOTHING, so says nothing of its golden.
+		target := "/api/v1/schedules/" + list.Schedules[0].ID
+		if code, body := send(t, a, g, http.MethodDelete, "/api/v1/schedules/{id}", target, ""); code != http.StatusOK {
+			t.Fatalf("too old %t: the delete answered %d %s", tooOld, code, body)
+		}
+
+		code, body = send(t, a, g, http.MethodGet, "/api/v1/schedules", "/api/v1/schedules?all=true", "")
+
+		var all api.ScheduleList
+		if err := json.Unmarshal(body, &all); err != nil || code != http.StatusOK || len(all.Schedules) != 1 ||
+			!all.Schedules[0].Deleted || all.Schedules[0].GoldenNote != "" {
+			t.Errorf("too old %t: the deleted schedule answered %d %s, want no golden note", tooOld, code, body)
+		}
 	}
 }

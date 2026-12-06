@@ -32,8 +32,9 @@ func TestARunOnAGoldenRecordedTooOldStartsNothing(t *testing.T) {
 			t.Fatalf("%s: the harness's goldens: %v (%v)", name, goldens, err)
 		}
 
-		if _, err := h.a.RecordGoldenRevision(ctx, goldens[0].ID, c.revision); err != nil {
-			t.Fatal(err)
+		if recorded, err := h.a.RecordGoldenRevision(ctx, goldens[0].ID, c.revision); err != nil ||
+			recorded != (c.revision > 0) {
+			t.Fatalf("%s: recorded %t (%v)", name, recorded, err)
 		}
 
 		h.clock.set(time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC))

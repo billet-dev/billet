@@ -33,6 +33,7 @@ func TestAGuestAtItsHoldSaysItsRevision(t *testing.T) {
 
 	// STILL HELD: the next connection is answered held, and a proof still runs.
 	node, _ = answer(t, fork)
+	t.Cleanup(func() { _ = node.Close() })
 
 	if err := AwaitHeld(node); err != nil {
 		t.Errorf("after the revision was asked, the guest is not held: %v", err)
@@ -88,6 +89,7 @@ func TestARevisionIsReadWholeOrNotAtAll(t *testing.T) {
 
 	// THE LARGEST REVISION IT READS IS READ.
 	node, guest := net.Pipe()
+	t.Cleanup(func() { _ = node.Close() })
 
 	go func() {
 		defer guest.Close()
