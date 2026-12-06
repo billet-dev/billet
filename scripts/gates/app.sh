@@ -36,7 +36,7 @@ if [ "$have" != "$NODE_VERSION" ]; then
 	exit 1
 fi
 
-export EXPO_NO_TELEMETRY=1 CI=1 NO_COLOR=1
+export EXPO_NO_TELEMETRY=1 CI=1
 
 maps=$(mktemp -d)
 trap 'rm -rf "$maps"' EXIT

@@ -59,12 +59,21 @@ const mapFiles = maps(mapsDir);
 if (mapFiles.length === 0) {
   throw new Error(`no source map under ${mapsDir}`);
 }
+// sourcesOf is every source a map names: its own, or, for an index map (one of sections, as
+// Metro writes a chunk shared by several bundles), each section's.
+function sourcesOf(map, file) {
+  if (Array.isArray(map.sources)) {
+    return map.sources;
+  }
+  if (Array.isArray(map.sections)) {
+    return map.sections.flatMap((s) => sourcesOf(s.map ?? {}, file));
+  }
+  throw new Error(`${file} holds no sources and no sections`);
+}
+
 for (const file of mapFiles) {
   const map = JSON.parse(readFileSync(file, "utf8"));
-  if (!Array.isArray(map.sources)) {
-    throw new Error(`${file} holds no sources`);
-  }
-  for (const source of map.sources) {
+  for (const source of sourcesOf(map, file)) {
     const dir = packageDir(source);
     if (dir !== null) {
       dirs.add(dir);
