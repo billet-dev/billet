@@ -635,8 +635,8 @@ func TestAnOlderPlanesOpenStartIsRefusedWhatAWorkspaceIs(t *testing.T) {
 		t.Fatalf("the launch answered %+v (%s) after %d launches", res.Workspace, res.Error, len(host.launched))
 	}
 
-	if egress := host.launched[0].Egress; !egress.IsPublic() || len(egress.Deny()) != 0 {
-		t.Errorf("an open start's egress is %+v, want a full workspace's with no deny list", egress)
+	if policy := host.launched[0].Egress; !policy.IsPublic() || len(policy.Deny()) != 0 {
+		t.Errorf("an open start's egress is %+v, want a full workspace's with no deny list", policy)
 	}
 }
 
@@ -656,8 +656,8 @@ func TestAStartNamingNoDenyListIsAFullWorkspaceRefusingNone(t *testing.T) {
 		t.Fatalf("the launch answered %+v (%s) after %d launches", res.Workspace, res.Error, len(host.launched))
 	}
 
-	if egress := host.launched[0].Egress; !egress.IsPublic() || len(egress.Deny()) != 0 {
-		t.Errorf("the start's egress is %+v, want a full workspace's with no deny list", egress)
+	if policy := host.launched[0].Egress; !policy.IsPublic() || len(policy.Deny()) != 0 {
+		t.Errorf("the start's egress is %+v, want a full workspace's with no deny list", policy)
 	}
 }
 

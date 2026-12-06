@@ -216,7 +216,11 @@ func TestAPublicGuestIsNotRestoredWhileTheOwnRecordCannotBeRead(t *testing.T) {
 		{"a full workspace", func(*testing.T) *Policy { return Public() }, false, false, nil},
 		{"an open routed guest", func(*testing.T) *Policy { return Observe() }, false, false, nil},
 		{"an open routed guest with no rules", func(*testing.T) *Policy { return Observe() }, false, true, nil},
-		{"a limited workspace", func(t *testing.T) *Policy { return listed(t, "example.com") }, true, false, nil},
+		{"a limited workspace", func(t *testing.T) *Policy {
+			t.Helper()
+
+			return listed(t, "example.com")
+		}, true, false, nil},
 		// SOMETHING HELD: refused whatever the record held, so the guest runs refusing it.
 		{"a full workspace, an address held", func(*testing.T) *Policy { return Public() }, true, false,
 			[]string{"203.0.113.7"}},
