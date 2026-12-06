@@ -94,21 +94,6 @@ func premergeFixture(t *testing.T) (root, remote, base string) {
 	return root, "file://" + bare, base
 }
 
-// gitOut is git's output in dir, in the hooks' sealed environment.
-func gitOut(t *testing.T, dir string, args ...string) string {
-	t.Helper()
-
-	cmd := exec.CommandContext(t.Context(), "git", append([]string{"-C", dir}, args...)...)
-	cmd.Env = hookEnv()
-
-	out, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("git %v: %v", args, err)
-	}
-
-	return string(out)
-}
-
 // runPremerge runs the gate in root against base, and answers its exit status, its
 // output and the steps it recorded, one a line.
 func runPremerge(t *testing.T, root, remote string, args []string, extra ...string) (int, string, []string) {
