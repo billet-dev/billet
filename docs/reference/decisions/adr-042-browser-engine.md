@@ -1,6 +1,6 @@
 # ADR-042: A browser engine in the guest
 
-Accepted, 2026-12-01. Issue #1021. Amended for a guest that is a Lambda MicroVM by [ADR-057](adr-057-managed-browser-backend.md) (2026-12-05): its build and run hooks take the hold's and the barrier's place, held to the requirements ADR-057 states for the proof of a fork, the engine's control, view and input ports and its CDP proxy listen on Unix sockets in a directory only root may enter rather than vsock, Chrome's sandbox there is its user-namespace one, since the setuid helper failed, and a profile a start restores is pushed to the guest's agent first and named by the start, and a save's pack comes back the same way, neither carried on the control call.
+Accepted, 2026-12-01. Issue #1021. Amended for a guest that is a Lambda MicroVM by [ADR-057](adr-057-managed-browser-backend.md) (2026-12-05): its build and run hooks take the hold's and the barrier's place, and no session starts until they pass the checklist its build holds them to (#1583); the engine's control, view and input ports and its CDP proxy listen on Unix sockets in a directory only root may enter rather than vsock, Chrome's sandbox there is its user-namespace one, since the setuid helper failed, and a profile a start restores is pushed to the guest's agent first and named by the start, and a save's pack comes back the same way, neither carried on the control call.
 
 ## Context
 
