@@ -3,15 +3,12 @@
 // words.
 import { useState } from "react";
 
+import { defaultMode, modesSaid, permissionModes } from "../agent/modes";
 import type { components } from "../api/schema";
 import type { Refusal } from "../api/client";
 import { Body, Button, Choice, Input, Refused, Screen, Title } from "../ui/kit";
 
 export type CreateRequest = components["schemas"]["apiwire.CreateWorkspaceRequest"];
-
-// The modes a task may run in, the API's own words (schedule.PermissionMode.Settable), auto its
-// default.
-export const taskModes = ["auto", "acceptEdits", "bypassPermissions"] as const;
 
 export interface CreateFields {
   repository: string;
@@ -56,7 +53,7 @@ export function NewWorkspaceView({
   const [ref, setRef] = useState("");
   const [golden, setGolden] = useState("");
   const [prompt, setPrompt] = useState("");
-  const [mode, setMode] = useState<string>("auto");
+  const [mode, setMode] = useState<string>(defaultMode);
 
   return (
     <Screen>
@@ -72,10 +69,9 @@ export function NewWorkspaceView({
       <Input label="Task (optional)" value={prompt} onChange={setPrompt} multiline />
       {prompt.trim() !== "" ? (
         <>
-          <Choice label="Permission mode" options={taskModes} chosen={[mode]} onChoose={setMode} />
+          <Choice label="Permission mode" options={permissionModes} chosen={[mode]} onChoose={setMode} />
           <Body muted>
-            auto runs what Claude Code judges safe and asks nobody; acceptEdits edits without asking;
-            bypassPermissions asks nothing at all. An agent that crashes is started again to go on with the task.
+            {modesSaid} An agent that crashes is started again to go on with the task.
           </Body>
         </>
       ) : null}
