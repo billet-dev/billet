@@ -70,6 +70,63 @@ func readRecordBytes(t *testing.T, data string) (attachmentFile, error) {
 	return readRecord(dir, guestKey)
 }
 
+// A GONE GUEST WHOSE RULES AN EARLIER PROCESS LEFT, AND WHOSE RECORD IS THERE AND CANNOT BE READ, HAS BOTH
+// TAKEN OFF (#1489): the record is this node's, which only it writes in its own state directory, so it is
+// the proof found rules need; one that is not there waits for its name's reuse or its owner.
+func TestAGoneGuestWhoseRecordCannotBeReadHasItsRulesTakenOff(t *testing.T) {
+	t.Parallel()
+
+	for _, c := range []struct {
+		name    string
+		record  bool
+		removed bool
+	}{
+		{"its record there and unreadable", true, true},
+		{"no record at all", false, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFakeNft()
+			aFoundGuest(f, 0xb1e70009)
+
+			h := aHost(t, f)
+			if c.record {
+				if err := os.MkdirAll(h.stateDir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+
+				if err := os.WriteFile(filepath.Join(h.stateDir, guestKey+recordSuffix), []byte("not a record"),
+					0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			h.Prepare(t.Context())
+
+			before := len(f.allScripts())
+
+			h.Reconcile(t.Context(), map[string]bool{})
+
+			removed := slices.ContainsFunc(f.allScripts()[before:], func(s string) bool {
+				return strings.Contains(s, "delete chain bridge billet_egress job_"+guestKey)
+			})
+			if removed != c.removed {
+				t.Fatalf("its rules taken off %t, want %t", removed, c.removed)
+			}
+
+			_, statErr := os.Stat(filepath.Join(h.stateDir, guestKey+recordSuffix))
+			if c.record && !errors.Is(statErr, os.ErrNotExist) {
+				t.Fatalf("the unreadable record of a guest that has gone stayed: %v", statErr)
+			}
+
+			if _, found := h.foundOnStart[guestKey]; found == c.removed {
+				t.Fatalf("still booked as found: %t, want %t", found, !c.removed)
+			}
+		})
+	}
+}
+
 // A RUNNING GUEST WITH NO RULES AND A RECORD THAT CANNOT BE READ IS CLOSED ON THE INTERFACE ITS INVENTORY
 // NAMES (#1483): nothing can say it was not a list, a full workspace's among them. Booked first, its drop
 // proved by its verdicts at the next sweep, its job owed no end since nothing says its rules were a
