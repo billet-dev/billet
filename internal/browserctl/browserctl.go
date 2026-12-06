@@ -387,9 +387,28 @@ type Controller struct {
 	// runs, under mu.
 	swept    time.Time
 	sweeping bool
-	// busySessions is the context sessions whose own worker is still carrying a step.
+	// busySessions is the sessions whose own worker is still carrying a step.
 	busySessions map[string]bool
+	// startingOn counts, by host, the sessions whose own worker is carrying a start, held to
+	// startsPerHost; under mu.
+	startingOn    map[string]int
+	startsPerHost int
+	// heldBack is the hosts that turned a starting session away at startsPerHost since a slot
+	// of theirs was last freed, and kicked when the controller was last kicked for each, so one
+	// host's starts ending at once never hold back another's kick; under mu.
+	heldBack map[string]bool
+	kicked   map[string]time.Time
+	// lastKick is when the controller was last kicked for any host: kicks from many hosts
+	// whose starts end at once (an outage) are held kickFloor apart, so the controller never
+	// passes as fast as its ledger answers.
+	lastKick time.Time
 }
+
+// StartsPerHost is how many sessions' starts the controller asks of one host at once (#1132):
+// as many as a Firecracker node starts beside its loop (its launch concurrency, held equal by
+// internal/app's test), so a burst of sessions never queues more starts on a host than it
+// runs, holding up every command behind them and outliving their command's window there.
+const StartsPerHost = 4
 
 // New builds the controller. cfg nil is a control plane that starts no session: every
 // start is refused with ErrNotConfigured, and the controller still settles what an
@@ -415,7 +434,8 @@ func New(a *alloc.Allocator, wire workspacectl.Wire, cfg *config.BrowsersConfig,
 	return &Controller{
 		Requests: &Requests{alloc: a, cfg: cfg, now: o.now, kick: o.kick, profiles: o.profiles},
 		computes: computes, wire: wire, log: log, every: o.every, deny: o.deny, busy: map[string]bool{},
-		busySessions: map[string]bool{},
+		busySessions: map[string]bool{}, startingOn: map[string]int{}, startsPerHost: StartsPerHost,
+		heldBack: map[string]bool{}, kicked: map[string]time.Time{},
 	}, nil
 }
 
@@ -458,6 +478,19 @@ func (c *Controller) Pass(ctx context.Context) error {
 		return err
 	}
 
+	// THE HOSTS HOLDING A START BACK NOW, as this pass finds them: a slot an earlier pass's
+	// worker frees kicks only for one this pass turned away.
+	c.mu.Lock()
+	clear(c.heldBack)
+
+	// A HOST'S KICK SPACING PASSED is forgotten: hosts come and go by name.
+	for node, at := range c.kicked {
+		if c.now().Sub(at) >= time.Second {
+			delete(c.kicked, node)
+		}
+	}
+	c.mu.Unlock()
+
 	byNode := map[string][]sessionAndCompute{}
 	open := make(map[string]bool, len(sessions))
 
@@ -477,10 +510,31 @@ func (c *Controller) Pass(ctx context.Context) error {
 
 		// A CONTEXT'S SESSION ON A WORKER OF ITS OWN, started here and never behind its host's:
 		// its push and its save each move up to a whole profile and are held to its save's
-		// bound, which no other session's step, and no busy host, may spend.
-		if s.ContextID != "" {
-			c.startSessionWorker(ctx, cmp.Node, s.ID, cmp.ID)
+		// bound, which no other session's step, and no busy host, may spend. AND A SESSION STILL
+		// STARTING (#1132): its start holds its step through the restore and the engine's start,
+		// and a node starts several beside each other, which one host worker asking them in turn
+		// would never ask of it.
+		// A START DUE FOR RELEASE (its start_timeout passed, its site no longer offered) is no start:
+		// its host's worker asks its release and stops a compute never delivered without asking the
+		// host anything, however many starts that host holds out.
+		starting := startsNow(s, cmp)
+		if _, due := c.dueWithoutAsking(s, cmp); due {
+			starting = false
+		}
 
+		if s.ContextID != "" || starting {
+			c.startSessionWorker(ctx, cmp.Node, s.ID, cmp.ID, starting)
+
+			continue
+		}
+
+		// A SESSION ITS OWN WORKER STILL CARRIES is left to it: its start recorded, its session
+		// not yet, it is stepped there and nowhere else.
+		c.mu.Lock()
+		carried := c.busySessions[s.ID]
+		c.mu.Unlock()
+
+		if carried {
 			continue
 		}
 
@@ -564,7 +618,7 @@ func (c *Controller) work(ctx context.Context, node string, work []sessionAndCom
 	for i := range work {
 		w := &work[i]
 
-		if err := c.freshStep(ctx, w.s.ID, w.cmp.ID); err != nil && ctx.Err() == nil {
+		if err := c.freshStep(ctx, w.s.ID, w.cmp.ID, false); err != nil && ctx.Err() == nil {
 			c.log.Warn("a browser session's step did not finish; a later pass asks again", "session", w.s.ID,
 				"node", node, "error", err)
 
@@ -586,16 +640,23 @@ func (c *Controller) work(ctx context.Context, node string, work []sessionAndCom
 }
 
 // startSessionWorker carries one session a step on a worker of its own, unless one still
-// carries it, which a later pass leaves to it.
-func (c *Controller) startSessionWorker(ctx context.Context, node, session, compute string) {
+// carries it, which a later pass leaves to it. A step that starts it is held to startsPerHost
+// on its host: past them it waits for a later pass.
+func (c *Controller) startSessionWorker(ctx context.Context, node, session, compute string, starting bool) {
 	c.mu.Lock()
-	if c.busySessions[session] {
+	if c.busySessions[session] || (starting && c.startingOn[node] >= c.startsPerHost) {
+		if !c.busySessions[session] {
+			c.heldBack[node] = true
+		}
 		c.mu.Unlock()
 
 		return
 	}
 
 	c.busySessions[session] = true
+	if starting {
+		c.startingOn[node]++
+	}
 	c.mu.Unlock()
 
 	c.workers.Add(1)
@@ -603,7 +664,7 @@ func (c *Controller) startSessionWorker(ctx context.Context, node, session, comp
 	go func() {
 		defer c.workers.Done()
 
-		err := c.freshStep(ctx, session, compute)
+		err := c.freshStep(ctx, session, compute, starting)
 		if err != nil && ctx.Err() == nil {
 			c.log.Warn("a browser session's step did not finish; a later pass asks again", "session", session,
 				"node", node, "error", err)
@@ -614,6 +675,29 @@ func (c *Controller) startSessionWorker(ctx context.Context, node, session, comp
 
 		delete(c.busySessions, session)
 
+		if starting {
+			c.startingOn[node]--
+			if c.startingOn[node] <= 0 {
+				delete(c.startingOn, node)
+			}
+
+			// A SLOT FREED ON A HOST THAT TURNED A SESSION AWAY is taken at once, AT MOST ONCE A
+			// SECOND A HOST AND kickFloor APART ACROSS HOSTS, since starts that end at once (their
+			// hosts gone) would otherwise have the controller pass as fast as its ledger answers; a
+			// kick refused for either waits for the next tick, which passes every host.
+			if c.heldBack[node] && c.now().Sub(c.kicked[node]) >= time.Second &&
+				c.now().Sub(c.lastKick) >= kickFloor {
+				delete(c.heldBack, node)
+				c.kicked[node] = c.now()
+				c.lastKick = c.now()
+
+				select {
+				case c.kick <- struct{}{}:
+				default:
+				}
+			}
+		}
+
 		if err != nil && ctx.Err() == nil {
 			c.failures = append(c.failures, fmt.Errorf("session %s: %w", session, err))
 			if over := len(c.failures) - maxFailures; over > 0 {
@@ -623,6 +707,19 @@ func (c *Controller) startSessionWorker(ctx context.Context, node, session, comp
 	}()
 }
 
+// kickFloor is the least time between two kicks for freed slots, whichever hosts they are on.
+const kickFloor = 200 * time.Millisecond
+
+// startsNow says whether s's step asks its node for a start (CommandBrowserLaunch): a session
+// starting on a compute not yet proved running, or recorded running with the session not, whose
+// node is asked the same start again (answeredAgain). Each takes one of its node's start slots,
+// so each is counted against its host's bound.
+func startsNow(s browser.Session, cmp workspace.Compute) bool {
+	return s.State == browser.StateStarting && s.Request != browser.RequestRelease &&
+		(cmp.Phase == workspace.PhasePlaced || cmp.Phase == workspace.PhaseLaunching ||
+			cmp.Phase == workspace.PhaseRunning)
+}
+
 // maxFailures bounds what workers met that Wait answers.
 const maxFailures = 64
 
@@ -630,7 +727,7 @@ const maxFailures = 64
 // pass's reading of it: a worker behind a slow host reaches a session minutes after it
 // was read, and activity recorded meanwhile must keep an active session from being
 // judged idle.
-func (c *Controller) freshStep(ctx context.Context, session, compute string) error {
+func (c *Controller) freshStep(ctx context.Context, session, compute string, starting bool) error {
 	s, err := c.alloc.BrowserSession(ctx, session)
 	if err != nil {
 		return err
@@ -641,7 +738,7 @@ func (c *Controller) freshStep(ctx context.Context, session, compute string) err
 		return err
 	}
 
-	return c.session(ctx, s, cmp)
+	return c.session(ctx, s, cmp, starting)
 }
 
 // Wait waits for every worker a pass started, and answers what they met since the last
@@ -666,7 +763,7 @@ type sessionAndCompute struct {
 // session carries one session one step: a due timeout or its application's removal
 // asks for its release, a release asked stops its compute, a placed compute is started,
 // and a running one is asked after.
-func (c *Controller) session(ctx context.Context, s browser.Session, cmp workspace.Compute) error {
+func (c *Controller) session(ctx context.Context, s browser.Session, cmp workspace.Compute, starting bool) error {
 	// ITS COMPUTE'S PROOF ENDED IT, in the transaction that recorded the proof.
 	if !cmp.Phase.Charged() {
 		return nil
@@ -688,8 +785,15 @@ func (c *Controller) session(ctx context.Context, s browser.Session, cmp workspa
 		return c.computes.Stop(ctx, cmp)
 	}
 
+	// A START IS ASKED ONLY BY A STEP COUNTED AGAINST ITS HOST'S BOUND (starting): a session a pass
+	// found due whose release the ledger then did not record waits for a later pass, which counts
+	// its start.
 	switch cmp.Phase {
 	case workspace.PhasePlaced, workspace.PhaseLaunching:
+		if !starting {
+			return nil
+		}
+
 		return c.start(ctx, s, cmp)
 	case workspace.PhaseRunning:
 		if gone, err := c.computes.Presence(ctx, cmp); err != nil || gone {
@@ -699,6 +803,10 @@ func (c *Controller) session(ctx context.Context, s browser.Session, cmp workspa
 		// A START WHOSE COMPUTE WAS RECORDED RUNNING AND WHOSE SESSION WAS NOT: its node
 		// answers the same start again with what it answered first.
 		if s.State == browser.StateStarting {
+			if !starting {
+				return nil
+			}
+
 			return c.answeredAgain(ctx, s, cmp)
 		}
 
@@ -721,16 +829,7 @@ func (c *Controller) askForRelease(ctx context.Context, s browser.Session, cmp w
 		return s, nil
 	}
 
-	reason, due := s.Due(c.now())
-
-	// A SESSION NOT YET RECORDED RUNNING, AT A SITE THE CONFIGURATION NO LONGER OFFERS, is released
-	// at once, whatever its compute's phase: its start is never delivered there, nor asked again,
-	// so no profile is pushed to that host, and a start already taken ends on its VMM's proof
-	// rather than at its start_timeout. One recorded running runs on until something else
-	// releases it.
-	if !due && s.State == browser.StateStarting && !c.cfg.OffersSite(cmp.Site) {
-		reason, due = browser.ReleaseSiteNotOffered, true
-	}
+	reason, due := c.dueWithoutAsking(s, cmp)
 
 	if !due {
 		app, err := c.alloc.Application(ctx, s.ApplicationID)
@@ -756,6 +855,27 @@ func (c *Controller) askForRelease(ctx context.Context, s browser.Session, cmp w
 	}
 
 	return c.alloc.BrowserSession(ctx, s.ID)
+}
+
+// dueWithoutAsking is the release s is due by its own record and its compute's site, asking
+// the ledger nothing.
+func (c *Controller) dueWithoutAsking(s browser.Session, cmp workspace.Compute) (browser.ReleaseReason, bool) {
+	if s.Request == browser.RequestRelease {
+		return "", false
+	}
+
+	reason, due := s.Due(c.now())
+
+	// A SESSION NOT YET RECORDED RUNNING, AT A SITE THE CONFIGURATION NO LONGER OFFERS, is released
+	// at once, whatever its compute's phase: its start is never delivered there, nor asked again,
+	// so no profile is pushed to that host, and a start already taken ends on its VMM's proof
+	// rather than at its start_timeout. One recorded running runs on until something else
+	// releases it.
+	if !due && s.State == browser.StateStarting && !c.cfg.OffersSite(cmp.Site) {
+		reason, due = browser.ReleaseSiteNotOffered, true
+	}
+
+	return reason, due
 }
 
 // start asks the session's host to restore its golden and start its browser, and

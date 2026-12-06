@@ -87,6 +87,10 @@ func SetInLineHookForTest(opts *LoopOptions, f func(kind string)) {
 	opts.inLine = func(kind nodeapi.CommandKind) { f(string(kind)) }
 }
 
+// SetTurnsHookForTest has the loop tell f when its own sweep is queued in the destroys'
+// line, and as a maintenance turn begins to wait for the starts in flight.
+func SetTurnsHookForTest(opts *LoopOptions, f func(string)) { opts.turns = f }
+
 // SetWaitsBehindHookForTest has the loop tell f of each launch, by request, as it
 // begins to wait for a destroy of its request the node holds.
 func SetWaitsBehindHookForTest(opts *LoopOptions, f func(request int64)) { opts.waitsBehind = f }

@@ -1,0 +1,100 @@
+---
+# NEVER A NEW CLUSTER BESIDE AN OLD ONE'S OSDs (#1574). The bootstrap runs wherever
+# /etc/ceph/ceph.conf is absent, and that is also what a reinstalled host looks like whose
+# only system drive died with the cluster's only monitor store on it while its OSD drives
+# survived. cephadm would make a new cluster under a new fsid there, the role would create
+# billet's pools in it, and the node would come up on empty pools beside OSDs that hold
+# every image and cache, which only the old monitor's store (restored from its backup, or
+# rebuilt from those OSDs) can bring back, and which a later converge naming those drives
+# could be asked to overwrite. So the bootstrap is refused on a host where any device
+# carries a BlueStore label or any logical volume carries ceph-volume's tags, and on one
+# where either could not be read: could-not-tell never reads as "no OSDs here".
+#
+# TWO READINGS, because either can miss what the other sees. ceph-volume puts an OSD on an
+# LVM volume and tags it, and the tags are LVM's metadata, read without activating the
+# volume group; a raw-mode OSD has no volume and only a label, which lsblk reports from
+# udev's probe. Measured on the reference node (Ceph 20.2.3, 2026-12-06): each OSD's LV
+# carries ceph.cluster_fsid=<fsid> and ceph.osd_id=<n> among its tags, and lsblk names the
+# LV's FSTYPE ceph_bluestore. What neither reading sees is a raw-mode OSD encrypted with
+# dm-crypt (labelled crypto_LUKS, untagged), which this role never makes: it adds OSDs
+# through `ceph orch daemon add osd`, which puts each on an LVM volume.
+#
+# LVM'S DEVICES FILE IS SET ASIDE for this one reading: on a reinstalled host a devices
+# file made since lists none of the surviving drives, and lvs would then answer that there
+# are no volumes at all. The role's own global_filter still keeps the scan off mapped RBD
+# and NBD devices (lvm-rbd-filter.yml), --readonly takes no lock, and --foreign lists a
+# volume group an earlier install stamped with a system id this one does not have.
+- name: Read every block device's filesystem label before bootstrapping Ceph
+  ansible.builtin.command:
+    argv: ["{{ billet_ceph_guard_lsblk }}", --noheadings, --raw, --output, "NAME,FSTYPE"]
+  register: billet_ceph_guard_blocks
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  become: true
+
+- name: Read every logical volume's tags before bootstrapping Ceph
+  ansible.builtin.command:
+    argv:
+      - "{{ billet_ceph_guard_lvs }}"
+      - --readonly
+      - --foreign
+      - --noheadings
+      - --separator
+      - "|"
+      - --config
+      - "devices { use_devicesfile = 0 }"
+      - --options
+      - vg_name,lv_name,lv_tags
+  register: billet_ceph_guard_volumes
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  become: true
+
+- name: Refuse to bootstrap Ceph on a host whose devices could not be read
+  ansible.builtin.assert:
+    that:
+      - billet_ceph_guard_blocks.rc | default(1) == 0
+      - billet_ceph_guard_volumes.rc | default(1) == 0
+    fail_msg: >-
+      Before bootstrapping a new Ceph cluster the role reads every device's label
+      ({{ billet_ceph_guard_lsblk }}, exit {{ billet_ceph_guard_blocks.rc | default('none') }}) and every
+      logical volume's tags ({{ billet_ceph_guard_lvs }}, exit {{ billet_ceph_guard_volumes.rc | default('none') }}),
+      and one of them did not answer ({{ ((billet_ceph_guard_blocks.stderr | default('', true) or billet_ceph_guard_blocks.msg | default('', true))
+      ~ ' ' ~ (billet_ceph_guard_volumes.stderr | default('', true) or billet_ceph_guard_volumes.msg | default('', true))) | trim | truncate(400) }}),
+      so it cannot tell whether this host's drives already hold a cluster's OSDs, and a bootstrap
+      over them would make a new cluster beside them. Make both readings answer (lsblk is
+      util-linux's, lvs is lvm2's) and converge again.
+
+- name: Find the OSDs this host's devices already hold
+  ansible.builtin.set_fact:
+    billet_ceph_guard_labelled: >-
+      {{ billet_ceph_guard_blocks.stdout_lines
+         | map('trim') | select('match', '^[^ ]+ ceph_bluestore$')
+         | map('regex_replace', ' ceph_bluestore$', '') | list }}
+    billet_ceph_guard_tagged: >-
+      {{ billet_ceph_guard_volumes.stdout_lines
+         | map('trim') | select('search', '(^|[|,])ceph[.](cluster_fsid|osd_id)=')
+         | map('regex_search', '^[^|]*[|][^|]*') | map('replace', '|', '/') | list }}
+    billet_ceph_guard_fsids: >-
+      {{ billet_ceph_guard_volumes.stdout_lines
+         | map('regex_search', 'ceph[.]cluster_fsid=[0-9a-fA-F-]+')
+         | select('string') | map('regex_replace', '^ceph[.]cluster_fsid=', '') | unique | list }}
+
+- name: Refuse to bootstrap a new Ceph cluster beside an existing cluster's OSDs
+  ansible.builtin.assert:
+    that:
+      - billet_ceph_guard_labelled | length == 0
+      - billet_ceph_guard_tagged | length == 0
+    fail_msg: >-
+      /etc/ceph/ceph.conf is absent, so this converge would bootstrap a NEW Ceph cluster, and this
+      host's devices already hold a cluster's OSDs: labelled BlueStore {{ billet_ceph_guard_labelled }},
+      ceph-volume's volumes {{ billet_ceph_guard_tagged }}, of cluster
+      {{ billet_ceph_guard_fsids | join(', ') if billet_ceph_guard_fsids else 'fsid unknown' }}. A new
+      cluster beside them would leave every image and cache on them unreachable. If this host was
+      reinstalled after losing its system drive, put its monitor store, its cephadm daemons and
+      /etc/ceph back before converging: from its node backup where it has one (#1574), or by
+      rebuilding the store from these OSDs (Ceph's "Recovery using OSDs"). If the OSDs are to be
+      discarded, deactivate and remove each volume group they are in (vgchange -an VG, then
+      vgremove VG), wipe each device (wipefs --all DEVICE), and converge again.

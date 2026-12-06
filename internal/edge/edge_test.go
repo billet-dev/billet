@@ -1773,8 +1773,9 @@ func TestSigningOutNeedsTheOriginAndTheSessionsCSRF(t *testing.T) {
 		},
 	} {
 		rec := r.do(http.MethodPost, "/auth/sign-out", func(req *http.Request) { b.send(req); edit(req) })
-		if rec.Code != http.StatusForbidden || !r.store.only().EndedAt.IsZero() {
-			t.Errorf("%s: %d, ended %v", name, rec.Code, r.store.only().EndedAt)
+		if rec.Code != http.StatusForbidden || !r.store.only().EndedAt.IsZero() ||
+			!strings.Contains(rec.Header().Get("Content-Type"), "json") {
+			t.Errorf("%s: %d %s, ended %v", name, rec.Code, rec.Header().Get("Content-Type"), r.store.only().EndedAt)
 		}
 	}
 
