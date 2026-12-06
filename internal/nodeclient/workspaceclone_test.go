@@ -115,6 +115,34 @@ func TestACloneIsTakenOnlyOnTheWireThatCarriesIt(t *testing.T) {
 	}
 }
 
+// A CLONE ASKING ITS REPOSITORY'S SETUP IS TAKEN ONLY ON THE WIRE THAT CARRIES THE ASK
+// (#1588): below VersionWorkspaceSetup it is refused by name, said not attempted, and never
+// reaches the runtime, which would start the workspace with no setup and say nothing; at it,
+// it does.
+func TestASetupIsTakenOnlyOnTheWireThatCarriesIt(t *testing.T) {
+	t.Parallel()
+
+	cmd := nodeapi.Command{ID: "l1", Kind: nodeapi.CommandWorkspaceLaunch,
+		Workspace: &nodeapi.WorkspaceCommand{Compute: strings.Repeat("a", 32),
+			Clone: &nodeapi.WorkspaceClone{Ref: "main", Setup: true}}}
+
+	older := &workspaceCompute{}
+
+	res := execute(t.Context(), older, cmd, false, nodeapi.VersionWorkspaceSetup-1)
+	if res.OK || !strings.Contains(res.Error, fmt.Sprintf("which needs protocol %d", nodeapi.VersionWorkspaceSetup)) ||
+		res.Workspace == nil || !res.Workspace.NotAttempted || len(older.asked) != 0 {
+		t.Errorf("a setup on wire %d answered %+v (%+v) after asking the runtime %v",
+			nodeapi.VersionWorkspaceSetup-1, res, res.Workspace, older.asked)
+	}
+
+	current := &workspaceCompute{}
+	if res := execute(t.Context(), current, cmd, false, nodeapi.VersionWorkspaceSetup); !res.OK ||
+		len(current.asked) != 1 {
+		t.Errorf("a setup on wire %d answered %+v after asking the runtime %v", nodeapi.VersionWorkspaceSetup,
+			res, current.asked)
+	}
+}
+
 // componentsCompute answers every workspace command done, naming a generation's components.
 type componentsCompute struct{ workspaceCompute }
 

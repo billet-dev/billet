@@ -137,3 +137,17 @@ func TestAGoldenOfCommandsAloneCarriesNoStack(t *testing.T) {
 		}
 	}
 }
+
+// A SETUP'S DOCKERD IS THE WORKSPACE'S OWN (#1588): started as the image configures it,
+// never configured for a fork nor restarted, as a golden's build's is.
+func TestASetupsDockerdIsStartedPlain(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	compose := goldenspec.Compose{Files: []string{"compose.yaml"}, Project: "app"}
+
+	d, ok := setupSteps(dir, dir).Docker(compose, dir).(*dockerCLI)
+	if !ok || !d.startPlain || d.startUnit || d.daemonJSON != "" {
+		t.Fatalf("a setup's dockerd is %+v, want started plain and never configured", d)
+	}
+}
