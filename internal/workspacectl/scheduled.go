@@ -38,8 +38,8 @@ var ErrGoldenTooOld = errors.New("workspacectl: the run's golden is too old for 
 // ProveRun proves a scheduled run's owner may still write to its repository, by GitHub's ids,
 // as a create does, before anything is recorded, and chooses its golden and network among the
 // proved repository's alone: what alloc.StartRun creates its workspace from. A refusal is
-// ErrRefusedByGitHub, ErrOwnerChanged or ErrNoGolden; anything else is could-not-tell,
-// ErrNotProved wrapping what GitHub or the ledger said.
+// ErrRefusedByGitHub, ErrOwnerChanged, ErrNoGolden, ErrGoldenNetworkWider or ErrGoldenTooOld;
+// anything else is could-not-tell, ErrNotProved wrapping what GitHub or the ledger said.
 func (c *Requests) ProveRun(ctx context.Context, p RunProof) (alloc.ScheduledStart, error) {
 	proved, err := c.ProveNewOwner(ctx, p.Owner, p.Organisation, p.Repository)
 

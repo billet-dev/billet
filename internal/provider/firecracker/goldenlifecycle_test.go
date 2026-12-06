@@ -197,8 +197,8 @@ func TestACaptureAsksTheHoldAndLabelsItsGolden(t *testing.T) {
 	h.hold.beforeHeld = func(string) {
 		asked++
 
-		// THE THIRD CONNECTION IS THE REVISION'S (#1321), asked of a guest still running.
-		if asked == 3 {
+		// THE SECOND CONNECTION IS THE REVISION'S (#1321), asked of a guest still running.
+		if asked == 2 {
 			stateAtRevision = vmm.currentState()
 		}
 
@@ -230,11 +230,12 @@ func TestACaptureAsksTheHoldAndLabelsItsGolden(t *testing.T) {
 		t.Errorf("the node's lifecycle was held while the capture waited for the hold: %v", lockedAt)
 	}
 
-	// ASKED BEFORE THE LEASE IS LOCKED, AND ONCE MORE UNDER IT, THEN ITS REVISION ONCE (#1321);
+	// ASKED BEFORE THE LEASE IS LOCKED, ITS REVISION ONCE (#1321), AND ONCE MORE UNDER THE LOCK;
 	// NEVER RELEASED.
 	if events := h.hold.events(); !slices.Equal(events, []string{"held " + theInstance, "held " + theInstance,
-		"held " + theInstance, "revision " + theInstance}) {
-		t.Errorf("the capture asked the hold %v, want it asked twice, then its revision, and not released", events)
+		"revision " + theInstance, "held " + theInstance}) {
+		t.Errorf("the capture asked the hold %v, want it asked, then its revision, then again, and not released",
+			events)
 	}
 
 	// ITS REVISION ASKED BEFORE THE PAUSE: a paused guest answers nothing.

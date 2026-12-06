@@ -451,6 +451,9 @@ func (o *ScheduleOps) response(ctx context.Context, s *schedule.Schedule) Schedu
 	// A GOLDEN RECORDED TOO OLD FOR A SCHEDULED RUN, said before its next run ends so (#1321).
 	if !s.Deleted() && o.s.GoldenTooOld(ctx, s) {
 		out.GoldenNote = schedule.GoldenTooOldNote
+		if s.GoldenID != "" {
+			out.GoldenNote = schedule.OwnGoldenTooOldNote
+		}
 	}
 
 	if !s.Paused() && !s.Deleted() && !s.NextSlot.IsZero() {

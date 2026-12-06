@@ -173,6 +173,12 @@ const DefaultModeNote = "This schedule was saved in the default permission mode,
 const GoldenTooOldNote = "The golden this schedule's runs start from was built by an older billet than a " +
 	"scheduled run needs: its runs end golden_too_old, starting nothing, until you build the golden again."
 
+// OwnGoldenTooOldNote is GoldenTooOldNote for a schedule that names its own golden, which a golden
+// built again does not replace: the schedule must be pointed at the new one.
+const OwnGoldenTooOldNote = "The golden this schedule names was built by an older billet than a scheduled run " +
+	"needs: its runs end golden_too_old, starting nothing. Build the golden again and point the schedule at the " +
+	"new one, or clear its golden to start from the repository's newest."
+
 // Settable says m is a mode a schedule may be saved in: auto, acceptEdits or bypassPermissions.
 // The default is no longer one (#1321): a schedule saved in it before keeps it, and its runs are
 // refused, never started in a mode its owner did not choose, until it is saved in another.

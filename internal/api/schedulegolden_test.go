@@ -3,6 +3,7 @@ package api_test
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/junioryono/billet/internal/api"
@@ -36,6 +37,25 @@ func TestAScheduleSaysItsGoldenIsTooOld(t *testing.T) {
 		var one api.ScheduleResponse
 		if err := json.Unmarshal(body, &one); err != nil || code != http.StatusOK || one.GoldenNote != want {
 			t.Errorf("too old %t: the view answered %d %s, want the note %q", tooOld, code, body, want)
+		}
+
+		// A SCHEDULE NAMING ITS OWN GOLDEN IS TOLD TO POINT ITSELF AT THE ONE BUILT AGAIN.
+		if tooOld {
+			f.mu.Lock()
+			row := f.rows[list.Schedules[0].ID]
+			row.GoldenID = strings.Repeat("9", 32)
+			f.rows[row.ID] = row
+			f.mu.Unlock()
+
+			code, body = send(t, a, g, http.MethodGet, "/api/v1/schedules/{id}",
+				"/api/v1/schedules/"+list.Schedules[0].ID, "")
+
+			var own api.ScheduleResponse
+			if err := json.Unmarshal(body, &own); err != nil || code != http.StatusOK ||
+				own.GoldenNote != schedule.OwnGoldenTooOldNote {
+				t.Errorf("a schedule naming its own golden answered %d %s, want the note %q", code, body,
+					schedule.OwnGoldenTooOldNote)
+			}
 		}
 
 		// A DELETED SCHEDULE RUNS NOTHING, so says nothing of its golden.

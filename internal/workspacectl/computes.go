@@ -224,7 +224,8 @@ func (c *Computes) StartAt(ctx context.Context, cmp workspace.Compute, kind node
 
 // recordRevision records the barrier revision a node said golden's forks prove (#1321), on a
 // context of its own so a cancelled pass still records what the node said. A failure is logged
-// and fails nothing: the revision is could-not-tell until a later answer says it.
+// and fails nothing: the revision stays could-not-tell, which a later launch refused for the
+// golden may still record, and which decides nothing meanwhile.
 func recordRevision(ctx context.Context, ledger *alloc.Allocator, log *slog.Logger, golden string, revision int) {
 	if golden == "" || revision <= 0 {
 		return
@@ -234,7 +235,7 @@ func recordRevision(ctx context.Context, ledger *alloc.Allocator, log *slog.Logg
 	defer cancel()
 
 	if recorded, err := ledger.RecordGoldenRevision(recordCtx, golden, revision); err != nil {
-		log.Warn("could not record a golden's barrier revision; a later answer records it", "golden", golden,
+		log.Warn("could not record a golden's barrier revision; it stays could-not-tell", "golden", golden,
 			"revision", revision, "error", err)
 	} else if recorded {
 		log.Info("recorded the barrier revision a golden's forks prove", "golden", golden, "revision", revision)

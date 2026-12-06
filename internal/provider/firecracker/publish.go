@@ -114,6 +114,11 @@ func (p *Provider) capture(ctx context.Context, id, snapshot, scope string, app 
 		return provider.SnapshotEvidence{}, err
 	}
 
+	// ITS REVISION, A CONSTANT OF ITS BILLET, ASKED BEFORE THE LOCK TOO (#1321): a guest that
+	// stalls on it holds nothing of the node's, and whatever it answers, the recheck under the
+	// lock decides whether it is captured.
+	revision := p.heldRevision(ctx, id)
+
 	unlock, err := p.lockLease(ctx, id)
 	if err != nil {
 		return provider.SnapshotEvidence{}, err
@@ -204,8 +209,6 @@ func (p *Provider) capture(ctx context.Context, id, snapshot, scope string, app 
 		return provider.SnapshotEvidence{}, fmt.Errorf("firecracker: %w: %s no longer answers at its hold: %w",
 			errNeverHeld, id, err)
 	}
-
-	revision := p.heldRevision(ctx, id)
 
 	guest, err := p.jailKernelDigest(j)
 	if err != nil {
