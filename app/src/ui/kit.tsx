@@ -1,0 +1,137 @@
+// The few pieces every screen is made of, in one place so they read alike.
+import type { ReactNode } from "react";
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+
+import type { Refusal } from "../api/client";
+
+export const colors = {
+  text: "#1f2328",
+  muted: "#59636e",
+  line: "#d1d9e0",
+  accent: "#0969da",
+  danger: "#d1242f",
+  page: "#ffffff",
+  panel: "#f6f8fa",
+};
+
+export function Screen({ children }: { children: ReactNode }) {
+  return (
+    <ScrollView style={styles.page} contentContainerStyle={styles.content}>
+      <View style={styles.column}>{children}</View>
+    </ScrollView>
+  );
+}
+
+export function Title({ children }: { children: ReactNode }) {
+  return (
+    <Text role="heading" aria-level={1} style={styles.title}>
+      {children}
+    </Text>
+  );
+}
+
+export function Heading({ children }: { children: ReactNode }) {
+  return (
+    <Text role="heading" aria-level={2} style={styles.heading}>
+      {children}
+    </Text>
+  );
+}
+
+export function Body({ children, muted }: { children: ReactNode; muted?: boolean }) {
+  return <Text style={[styles.body, muted ? styles.muted : null]}>{children}</Text>;
+}
+
+// Field is one labelled value of a record.
+export function Field({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <View style={styles.field}>
+      <Text style={styles.label}>{label}</Text>
+      <Text style={styles.value}>{children}</Text>
+    </View>
+  );
+}
+
+export function Button({
+  title,
+  onPress,
+  kind = "plain",
+  disabled,
+}: {
+  title: string;
+  onPress: () => void;
+  kind?: "plain" | "primary" | "danger";
+  disabled?: boolean;
+}) {
+  return (
+    <Pressable
+      role="button"
+      onPress={onPress}
+      disabled={disabled}
+      style={[styles.button, kind === "primary" && styles.primary, kind === "danger" && styles.danger, disabled && styles.disabled]}
+    >
+      <Text style={[styles.buttonText, kind !== "plain" && styles.buttonTextOn]}>{title}</Text>
+    </Pressable>
+  );
+}
+
+// PageLink is a link to a page of the edge's own, outside the app, which the browser loads
+// whole.
+export function PageLink({ href, children }: { href: string; children: ReactNode }) {
+  return (
+    <Text role="link" style={styles.link} {...({ href } as object)}>
+      {children}
+    </Text>
+  );
+}
+
+export function Loading() {
+  return (
+    <View style={styles.loading}>
+      <ActivityIndicator accessibilityLabel="Loading" />
+    </View>
+  );
+}
+
+// Refused says a refusal in billet's own words: could-not-tell as could-not-tell, with a way
+// to ask again, never as an empty list.
+export function Refused({ refusal, retry }: { refusal: Refusal; retry?: () => void }) {
+  return (
+    <View role="alert" style={styles.refused}>
+      <Text style={styles.refusedTitle}>{refusal.couldNotTell ? "Could not tell" : "Refused"}</Text>
+      <Text style={styles.body}>{refusal.message}</Text>
+      {refusal.couldNotTell && retry ? <Button title="Try again" onPress={retry} /> : null}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  page: { flex: 1, backgroundColor: colors.page },
+  content: { padding: 16, alignItems: "center" },
+  column: { width: "100%", maxWidth: 880, gap: 12 },
+  title: { fontSize: 24, fontWeight: "600", color: colors.text },
+  heading: { fontSize: 18, fontWeight: "600", color: colors.text, marginTop: 8 },
+  body: { fontSize: 15, lineHeight: 22, color: colors.text },
+  muted: { color: colors.muted },
+  field: { flexDirection: "row", flexWrap: "wrap", gap: 8, paddingVertical: 4 },
+  label: { width: 160, fontSize: 14, color: colors.muted },
+  value: { flex: 1, minWidth: 200, fontSize: 14, color: colors.text },
+  button: {
+    alignSelf: "flex-start",
+    paddingVertical: 8,
+    paddingHorizontal: 14,
+    borderRadius: 6,
+    borderWidth: 1,
+    borderColor: colors.line,
+    backgroundColor: colors.panel,
+  },
+  primary: { backgroundColor: colors.accent, borderColor: colors.accent },
+  danger: { backgroundColor: colors.danger, borderColor: colors.danger },
+  disabled: { opacity: 0.5 },
+  buttonText: { fontSize: 14, fontWeight: "500", color: colors.text },
+  buttonTextOn: { color: "#ffffff" },
+  link: { fontSize: 15, color: colors.accent, textDecorationLine: "underline" },
+  loading: { padding: 24, alignItems: "center" },
+  refused: { padding: 12, borderRadius: 6, borderWidth: 1, borderColor: colors.danger, gap: 8 },
+  refusedTitle: { fontSize: 15, fontWeight: "600", color: colors.danger },
+});

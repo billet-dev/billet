@@ -1,16 +1,18 @@
 package edge
 
 import (
+	"bytes"
 	"errors"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"regexp"
 	"strings"
 	"testing"
 	"time"
 
+	webapp "github.com/junioryono/billet/app"
 	"github.com/junioryono/billet/internal/webauth"
 )
 
@@ -98,7 +100,7 @@ func TestTheOriginSendsASignedOutBrowserToSignIn(t *testing.T) {
 	}
 }
 
-// A SIGN-IN WITH NO RETURN LANDS ON THE ORIGIN (#1580), which now shows who signed in.
+// A SIGN-IN WITH NO RETURN LANDS ON THE ORIGIN (#1580), which now gives the browser the app.
 func TestASignInWithNoReturnLandsOnTheOrigin(t *testing.T) {
 	t.Parallel()
 
@@ -120,38 +122,42 @@ func TestASignInWithNoReturnLandsOnTheOrigin(t *testing.T) {
 	}
 
 	page := r.do(http.MethodGet, "/", func(req *http.Request) { navigate(req); req.AddCookie(session) })
-	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), "You are signed in") {
+	if page.Code != http.StatusOK || !isAppPage(page) {
 		t.Errorf("the origin after a sign-in: %d %s", page.Code, page.Body)
 	}
 }
 
-var signOutTokenIn = regexp.MustCompile(`name="form_token" value="([^"]+)"`)
+// isAppPage says rec is the app's page (#519), byte for byte as the binary carries it.
+func isAppPage(rec *httptest.ResponseRecorder) bool {
+	files, err := webapp.Files()
+	if err != nil {
+		return false
+	}
 
-// A SIGNED-IN BROWSER AT THE ORIGIN IS SHOWN WHO IT IS (#1580): a page of billet's own, kept by
-// no cache, under a policy that loads nothing and posts only to itself, naming the person, what
-// they see and when the session ends, with a sign-out button.
-func TestTheOriginShowsASignedInBrowserWhoItIs(t *testing.T) {
+	index, err := fs.ReadFile(files, "index.html")
+
+	return err == nil && len(index) > 0 && bytes.Equal(rec.Body.Bytes(), index)
+}
+
+// A SIGNED-IN BROWSER AT THE ORIGIN IS GIVEN THE APP (#1580, #519): its page, kept by no cache,
+// framed by nobody, under the app's own policy, and a referrer policy under which its sign-out
+// form sends its origin.
+func TestTheOriginGivesASignedInBrowserTheApp(t *testing.T) {
 	t.Parallel()
 
 	r := newRig(t, nil)
 	b := r.signIn()
 
-	rec := r.do(http.MethodGet, "/", func(req *http.Request) {
-		navigate(req)
-		b.send(req)
-		req.AddCookie(&http.Cookie{Name: "__Host-billet-csrf", Value: b.csrf})
-	})
-	body := rec.Body.String()
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("the page: %d %s", rec.Code, body)
+	rec := r.do(http.MethodGet, "/", func(req *http.Request) { navigate(req); b.send(req) })
+	if rec.Code != http.StatusOK || !isAppPage(rec) {
+		t.Fatalf("the origin: %d %s", rec.Code, rec.Body)
 	}
 
 	h := rec.Header()
 	for name, want := range map[string]string{
 		"Content-Type":                 "text/html; charset=utf-8",
 		"Cache-Control":                "no-store",
-		"Content-Security-Policy":      "default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+		"Content-Security-Policy":      appPolicy,
 		"X-Frame-Options":              "DENY",
 		"Referrer-Policy":              "same-origin",
 		"X-Content-Type-Options":       "nosniff",
@@ -160,42 +166,6 @@ func TestTheOriginShowsASignedInBrowserWhoItIs(t *testing.T) {
 		if got := h.Get(name); got != want {
 			t.Errorf("%s is %q, want %q", name, got, want)
 		}
-	}
-
-	row := r.store.only()
-
-	for _, want := range []string{
-		"You are signed in", "<strong>" + row.Subject + "</strong>", "<strong>acme/api</strong>",
-		row.ExpiresAt.UTC().Format(time.RFC1123), `action="/auth/sign-out"`, `href="/api/v1/openapi.json"`,
-	} {
-		if !strings.Contains(body, want) {
-			t.Errorf("the page lacks %q:\n%s", want, body)
-		}
-	}
-
-	// WITHOUT THE SESSION'S OWN CSRF COOKIE the page offers no button, never one that would fail:
-	// none sent, or another session's.
-	other := r.signIn()
-
-	for name, csrf := range map[string]string{"none": "", "another session's": other.csrf} {
-		bare := r.do(http.MethodGet, "/", func(req *http.Request) {
-			navigate(req)
-			b.send(req)
-			if csrf != "" {
-				req.AddCookie(&http.Cookie{Name: "__Host-billet-csrf", Value: csrf})
-			}
-		})
-		if strings.Contains(bare.Body.String(), `action="/auth/sign-out"`) {
-			t.Errorf("a page drawn with %s CSRF cookie offers a sign-out button:\n%s", name, bare.Body)
-		}
-	}
-
-	if strings.Contains(body, "globex/x") {
-		t.Errorf("the page names a repository this deployment does not serve:\n%s", body)
-	}
-
-	if strings.Contains(body, "<script") || strings.Contains(body, "<link") || strings.Contains(body, "<img") {
-		t.Errorf("the page loads something:\n%s", body)
 	}
 }
 
@@ -214,26 +184,13 @@ func endedOf(t *testing.T, r *rig, b signedIn) bool {
 	return !row.EndedAt.IsZero()
 }
 
-// formTokenOf is the sign-out form token the page at the origin gives browser b.
-func formTokenOf(t *testing.T, r *rig, b signedIn) string {
-	t.Helper()
-
-	// AS A BROWSER SENDS IT, with the session's CSRF cookie beside its session cookie.
-	page := r.do(http.MethodGet, "/", func(req *http.Request) {
-		navigate(req)
-		b.send(req)
-		req.AddCookie(&http.Cookie{Name: "__Host-billet-csrf", Value: b.csrf})
-	})
-
-	m := signOutTokenIn.FindStringSubmatch(page.Body.String())
-	if m == nil {
-		t.Fatalf("no sign-out form token on the page: %s", page.Body)
-	}
-
-	return m[1]
+// formTokenOf is the sign-out form token the app posts for browser b: its session's CSRF token,
+// read from the one cookie the app's script may read (#519).
+func formTokenOf(_ *testing.T, _ *rig, b signedIn) string {
+	return b.csrf
 }
 
-// THE PAGE'S SIGN-OUT BUTTON SIGNS ITS SESSION OUT, AND ONLY FROM THIS ORIGIN (#1580): its form
+// THE APP'S SIGN-OUT FORM SIGNS ITS SESSION OUT, AND ONLY FROM THIS ORIGIN (#1580, #519): it
 // carries its own session's CSRF token, good for that session alone, and the browser is shown
 // that it signed out rather than sent back to sign in again.
 func TestThePagesSignOutButtonEndsItsSessionAndNoOther(t *testing.T) {
@@ -358,7 +315,7 @@ func TestTheOriginSaysARefusalASignInWouldNotMend(t *testing.T) {
 	b := r.proxySignIn("tok-ursula")
 
 	rec := r.do(http.MethodGet, "/", func(req *http.Request) { navigate(req); both(b, "tok-ursula")(req) })
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "ursula@example.com") {
+	if rec.Code != http.StatusOK || !isAppPage(rec) {
 		t.Errorf("a proxy's session at the origin: %d %s", rec.Code, rec.Body)
 	}
 

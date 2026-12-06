@@ -1,6 +1,7 @@
 // Command mknotices writes internal/notices/THIRD_PARTY_NOTICES: the license of
-// every module the release builds link, Go's own, and every third-party copy that
-// scripts/mknotices/copies.json lists.
+// every module the release builds link, Go's own, every third-party copy that
+// scripts/mknotices/copies.json lists, and every npm package the app's embedded web
+// export carries (app/bundled.json).
 //
 // THE LICENSES REQUIRE IT. MIT, BSD and Apache-2.0 each let billet redistribute
 // what they cover on the condition that the copyright and license notice travel
@@ -156,7 +157,71 @@ func Generate(ctx context.Context, root string) ([]byte, error) {
 		return nil, err
 	}
 
+	if err := w.appPackages(root); err != nil {
+		return nil, err
+	}
+
 	return b.Bytes(), nil
+}
+
+// AppNotices is where the app's build records the licenses of the npm packages its web export
+// carries (#519), relative to the repository root: scripts/gates/app.sh writes it from the
+// export's source maps and CI holds it to what the build writes, so this file reproduces it
+// without npm.
+const AppNotices = "app/bundled.json"
+
+// appPackage is one npm package the app's web export carries, as AppNotices records it.
+type appPackage struct {
+	Name    string `json:"name"`
+	License string `json:"license"`
+	Files   []struct {
+		Name string `json:"name"`
+		Text string `json:"text"`
+	} `json:"files"`
+}
+
+// appPackages writes one section per npm package the app's export carries, which the binary
+// embeds: each with its license files, or, for one that ships none, the license its
+// package.json states.
+func (w *writer) appPackages(root string) error {
+	raw, err := os.ReadFile(filepath.Join(root, AppNotices))
+	if err != nil {
+		return fmt.Errorf("the app's notices: %w", err)
+	}
+
+	var doc struct {
+		Packages []appPackage `json:"packages"`
+	}
+
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+
+	if err := dec.Decode(&doc); err != nil {
+		return fmt.Errorf("%s: %w", AppNotices, err)
+	}
+
+	if len(doc.Packages) == 0 {
+		return fmt.Errorf("%s names no package, and the app's export carries some", AppNotices)
+	}
+
+	for _, p := range doc.Packages {
+		if p.Name == "" || (p.License == "" && len(p.Files) == 0) {
+			return fmt.Errorf("%s: an entry names no package, or neither a license nor a license file", AppNotices)
+		}
+
+		lines := []string{"npm package", "License: " + p.License, "Ships in: the billet binary (the app's web build)"}
+		if len(p.Files) == 0 {
+			lines = append(lines, "The package ships no license file; its package.json states the license above.")
+		}
+
+		w.section(p.Name, lines)
+
+		for _, f := range p.Files {
+			w.file(f.Name, []byte(f.Text))
+		}
+	}
+
+	return nil
 }
 
 func (w *writer) section(name string, lines []string) {
