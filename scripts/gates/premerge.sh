@@ -119,7 +119,9 @@ make_room() {
 	done
 	trim_below=$((10#$trim_below))
 	refuse_below=$((10#$refuse_below))
-	if ! go_cache=${GOCACHE:-$(go env GOCACHE)}; then
+	# OUTSIDE THE MODULE, with the toolchain at hand: a go.mod asking a newer one would
+	# have it downloaded first, onto the disk this is making room on.
+	if ! go_cache=${GOCACHE:-$(cd / && GOTOOLCHAIN=local go env GOCACHE)}; then
 		cannot_tell "could not read where Go's build cache is (go env GOCACHE)"
 	fi
 	case "$go_cache" in
@@ -138,9 +140,19 @@ make_room() {
 		if [ ! -f "$go_cache/README" ]; then
 			say "$go_cache holds no README of Go's, so nothing in it is taken for the build cache's and removed"
 		elif command -v flock >/dev/null 2>&1; then
-			# ONE REMOVAL AT A TIME: a run that waited reads the stamp the other left.
-			{ flock 8 && remove_old_entries "$go_cache" "$trim_below"; } 8>>"$go_cache/premerge-trim.lock" ||
-				cannot_tell "could not take the lock on removals from Go's build cache ($go_cache/premerge-trim.lock)"
+			# ONE REMOVAL AT A TIME, waited for at most half an hour: a run that waited reads
+			# the stamp the other left, and one that waited longer goes on to what is free.
+			# Only the lock's own file failing to open fails the group.
+			{
+				if flock -n 8 || { say "waiting, at most 30 minutes, for another run's removal from $go_cache" &&
+					flock -w 1800 8; }; then
+					remove_old_entries "$go_cache" "$trim_below"
+				else
+					say "another run's removal from $go_cache held its lock (premerge-trim.lock) past 30 minutes, so this run removes nothing"
+				fi
+				:
+			} 8>>"$go_cache/premerge-trim.lock" ||
+				cannot_tell "could not open the lock on removals from Go's build cache ($go_cache/premerge-trim.lock)"
 		else
 			remove_old_entries "$go_cache" "$trim_below"
 		fi
@@ -164,6 +176,7 @@ remove_old_entries() {
 	command -v ionice >/dev/null 2>&1 && ionice -c 3 true >/dev/null 2>&1 && trimmer=(ionice -c 3 nice -n 19)
 	h64=$h$h$h$h$h$h$h$h
 	h64=$h64$h64$h64$h64$h64$h64$h64$h64
+	local walked=0
 	for minutes in 1500 780 420; do
 		# FROM INSIDE THE CACHE, so its own path is no pattern; an entry is counted once
 		# it is gone.
@@ -171,15 +184,20 @@ remove_old_entries() {
 			-path './[0-9a-f][0-9a-f]/*' \( -name "$h64-a" -o -name "$h64-d" \) -mmin "+$minutes" \
 			-delete -print 2>/dev/null | wc -l); then
 			removed=${removed//[[:space:]]/}
+			walked=1
 			say "removed ${removed:-0} of its entries unused for $(((minutes - 60) / 60)) hours"
 		else
 			say "the removal of its entries unused for $(((minutes - 60) / 60)) hours did not finish"
 		fi
-		if free=$(free_kib "$cache") && [ "$free" -ge "$goal" ]; then
+		# FREE SPACE IT CANNOT READ ends the removal: the read after it decides.
+		if ! free=$(free_kib "$cache") || [ "$free" -ge "$goal" ]; then
 			break
 		fi
 	done
-	: >"$stamp" || say "could not stamp $stamp, so the next run removes again"
+	# STAMPED ONLY AFTER A WALK THAT FINISHED, so one that could not is tried again.
+	if [ "$walked" -eq 1 ] && ! : >"$stamp"; then
+		say "could not stamp $stamp, so the next run removes again"
+	fi
 }
 # ONCE, BEFORE THE SLOT: the run in it is this script again, marked as in it.
 [ -n "${PREMERGE_LOCKED-}" ] || make_room

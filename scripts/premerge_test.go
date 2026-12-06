@@ -57,19 +57,24 @@ func premergeTools() map[string]string {
 		"bin/sqlc": "#!/bin/sh\n[ \"$1\" = version ] && { echo \"${FAKE_SQLC_PIN:-$SQLC_VERSION}\"; exit 0; }\n" +
 			premergeStand("sqlc"),
 		"bin/df": premergeDF,
+		// find fails a removal where FAKE_FIND_FAIL is set, and is the host's otherwise.
+		"bin/find": "#!/bin/sh\ncase \" $* \" in *\" -delete \"*) [ -z \"${FAKE_FIND_FAIL-}\" ] || exit 1 ;; esac\n" +
+			"exec /usr/bin/find \"$@\"\n",
 	}
 }
 
 // premergeDF is df -Pk -- GOCACHE: the nth of FAKE_FREE_GIB's words on its nth read,
 // the last for every read after (plenty when unset), on a device whose name holds a
 // space; a failure where FAKE_DF_FAIL is set, on every read after the first where
-// FAKE_DF_FAIL_AFTER is, and when it is asked of anything but the cache.
+// FAKE_DF_FAIL_AFTER is, and when it is asked of anything but the cache. Each read it
+// answers, or fails after the first, is a line of FAKE_DF_LOG.
 const premergeDF = `#!/bin/sh
 [ -z "${FAKE_DF_FAIL-}" ] || exit 1
 if [ "$#" -ne 3 ] || [ "$1" != -Pk ] || [ "$2" != -- ] || [ ! "$3" -ef "$GOCACHE" ]; then
 	echo "df: asked $* of a cache at $GOCACHE" >&2
 	exit 1
 fi
+[ -z "${FAKE_DF_LOG-}" ] || echo read >> "$FAKE_DF_LOG"
 n=0
 [ -f "$STEPS.df" ] && n=$(cat "$STEPS.df")
 n=$((n + 1))
@@ -597,6 +602,7 @@ func TestThePreMergeGateMakesRoomBeforeItBuilds(t *testing.T) {
 		"README":                            {30 * time.Hour, 0},
 		"trim.txt":                          {30 * time.Hour, 0},
 		"0a/" + hash("9") + "-d/executable": {30 * time.Hour, 0},
+		"0a/" + hash("b") + "-d/":           {30 * time.Hour, 0}, // a directory, empty
 	}
 
 	for name, tc := range map[string]struct {
@@ -607,42 +613,62 @@ func TestThePreMergeGateMakesRoomBeforeItBuilds(t *testing.T) {
 		code     int
 		says     string
 		passes   int
+		reads    int
 	}{
-		"room": {code: 0, says: "every step passed"},
+		"room": {code: 0, says: "every step passed", reads: 1},
 		"just over the default trim threshold": {
 			env: []string{"FAKE_FREE_GIB=61"}, code: 0, says: "every step passed",
+			reads: 1,
 		},
 		"just under the default trim threshold": {
 			env: []string{"FAKE_FREE_GIB=59"}, code: 0, says: "59 GiB free where Go's build cache is, 59 GiB before",
 			passes: 3,
+			reads:  5,
 		},
 		"room after a day's": {
 			env: []string{"FAKE_FREE_GIB=10 70"}, code: 0, says: "removed 1 of its entries unused for 24 hours", passes: 1,
+			reads: 3,
 		},
 		"room after twelve hours'": {
 			env: []string{"FAKE_FREE_GIB=10 10 70"}, code: 0, says: "removed 1 of its entries unused for 12 hours",
 			passes: 2,
+			reads:  4,
 		},
 		"no room after six hours'": {
 			env: []string{"FAKE_FREE_GIB=10 19"}, code: 2, says: "only 19 GiB is free where Go's build cache is", passes: 3,
+			reads: 5,
 		},
 		"the caller's refusal threshold": {
 			env: []string{"FAKE_FREE_GIB=10", "PREMERGE_REFUSE_BELOW_GIB=5"}, code: 0,
 			says: "removed 1 of its entries unused for 6 hours", passes: 3,
+			reads: 5,
 		},
 		"the caller's trim threshold, in base ten": {
 			env: []string{"FAKE_FREE_GIB=5", "PREMERGE_TRIM_BELOW_GIB=08", "PREMERGE_REFUSE_BELOW_GIB=1"}, code: 0,
 			says: "5 GiB free where Go's build cache is", passes: 3,
+			reads: 5,
 		},
 		"no room and no removal asked": {
 			env: []string{"FAKE_FREE_GIB=10", "PREMERGE_TRIM_BELOW_GIB=5"}, code: 2, says: "only 10 GiB is free",
+			reads: 1,
+		},
+		"none free, as a full disk says it to root": {
+			env: []string{"FAKE_FREE_GIB=-1 70"}, code: 0, says: "0 GiB free where Go's build cache is (", passes: 1,
+			reads: 3,
+		},
+		"a removal that could not walk the cache": {
+			env:  []string{"FAKE_FREE_GIB=10", "PREMERGE_REFUSE_BELOW_GIB=1", "FAKE_FIND_FAIL=1"},
+			code: 0, says: "the removal of its entries unused for 6 hours did not finish",
+			reads: 5,
 		},
 		"a removal within the hour": {
 			env: []string{"FAKE_FREE_GIB=10 50"}, stamped: true, code: 0, says: "were removed within the hour",
+			reads: 2,
 		},
 		"no README of Go's": {
 			env: []string{"FAKE_FREE_GIB=10", "PREMERGE_REFUSE_BELOW_GIB=1"}, noReadme: true, code: 0,
-			says: "holds no README of Go's",
+			says:  "holds no README of Go's",
+			reads: 2,
 		},
 		"a trailing slash through a link": {
 			env: []string{"FAKE_FREE_GIB=10 70"},
@@ -655,20 +681,25 @@ func TestThePreMergeGateMakesRoomBeforeItBuilds(t *testing.T) {
 				return link + "/"
 			},
 			code: 0, says: "removed 1 of its entries unused for 24 hours", passes: 1,
+			reads: 3,
 		},
-		"free space unread": {env: []string{"FAKE_DF_FAIL=1"}, code: 2, says: "could not read how much is free"},
+		"free space unread": {env: []string{"FAKE_DF_FAIL=1"}, code: 2, says: "could not read how much is free", reads: 0},
 		"free space unread after the removal": {
 			env: []string{"FAKE_FREE_GIB=10", "FAKE_DF_FAIL_AFTER=1"}, code: 2, says: "after removing its old entries",
-			passes: 3,
+			passes: 1,
+			reads:  3,
 		},
 		"a cache that is off": {
 			cache: func(string) string { return "off" }, code: 2, says: "GOCACHE is off",
+			reads: 0,
 		},
 		"a relative cache": {
 			cache: func(string) string { return "go-build" }, code: 2, says: "not an absolute path",
+			reads: 0,
 		},
 		"a threshold that is no number": {
 			env: []string{"PREMERGE_TRIM_BELOW_GIB=1e3"}, code: 2, says: "at most five digits",
+			reads: 0,
 		},
 	} {
 		root, remote, base := premergeFixture(t)
@@ -679,7 +710,13 @@ func TestThePreMergeGateMakesRoomBeforeItBuilds(t *testing.T) {
 				continue
 			}
 
-			hookWrite(t, goCache, path, "x")
+			if strings.HasSuffix(path, "/") {
+				if err := os.MkdirAll(filepath.Join(goCache, path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				hookWrite(t, goCache, path, "x")
+			}
 
 			at := time.Now().Add(-e.age)
 			if err := os.Chtimes(filepath.Join(goCache, path), at, at); err != nil {
@@ -696,13 +733,27 @@ func TestThePreMergeGateMakesRoomBeforeItBuilds(t *testing.T) {
 			as = tc.cache(goCache)
 		}
 
-		code, out, steps := runPremerge(t, root, remote, []string{base}, append(tc.env, "GOCACHE="+as)...)
+		log := filepath.Join(t.TempDir(), "df.log")
+
+		code, out, steps := runPremerge(t, root, remote, []string{base},
+			append(tc.env, "GOCACHE="+as, "FAKE_DF_LOG="+log)...)
 		if code != tc.code || !strings.Contains(out, tc.says) {
 			t.Errorf("%s: exit %d, want %d saying %q\n%s", name, code, tc.code, tc.says, out)
 		}
 
 		if ran := len(steps) > 0; ran != (tc.code == 0) {
 			t.Errorf("%s: exit %d ran %q", name, code, steps)
+		}
+
+		// ONCE, BEFORE THE SLOT: the run inside it reads nothing again.
+		if body, err := os.ReadFile(log); strings.Count(string(body), "read") != tc.reads &&
+			(tc.reads != 0 || !errors.Is(err, os.ErrNotExist)) {
+			t.Errorf("%s: df was read %d times (%v), want %d", name, strings.Count(string(body), "read"), err, tc.reads)
+		}
+
+		// STAMPED AFTER A REMOVAL THAT WALKED THE CACHE, and only then.
+		if _, err := os.Stat(filepath.Join(goCache, "premerge-trim.stamp")); (err == nil) != (tc.passes > 0 || tc.stamped) {
+			t.Errorf("%s: the stamp is there: %v, want %v", name, err == nil, tc.passes > 0 || tc.stamped)
 		}
 
 		for path, e := range entries {
