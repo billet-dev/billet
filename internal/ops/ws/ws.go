@@ -227,13 +227,21 @@ func create(ctx context.Context, env cli.Env, args []string) error {
 		return err
 	}
 
+	// A TASK GIVEN EMPTY, as an unset variable gives it, is a mistake, never a workspace
+	// whose agent is asked nothing.
+	for _, name := range []string{"prompt", "prompt-file"} {
+		if given(fs)[name] && fs.Lookup(name).Value.String() == "" {
+			return fmt.Errorf("--%s names a task, and it was given empty", name)
+		}
+	}
+
 	prompt, prompted, err := task.promptText(env.Stdin)
 	if err != nil {
 		return err
 	}
 
 	if prompted && prompt == "" {
-		return errors.New("--prompt or --prompt-file named an empty task")
+		return errors.New("--prompt-file named an empty task")
 	}
 
 	if *mode != "" && !prompted {
@@ -261,7 +269,8 @@ func create(ctx context.Context, env cli.Env, args []string) error {
 
 	if (*repository == "" && *resume == "") || *name == "" {
 		return errors.New("usage: billet ws new --repository OWNER/NAME --name NAME [--golden ID] [--ref REF] " +
-			"[--prompt TASK | --prompt-file FILE] [--permission-mode MODE] [--wait], or billet ws new --resume CONVERSATION --name NAME [--repository OWNER/NAME] [--ref REF] " +
+			"[--prompt TASK | --prompt-file FILE] [--permission-mode MODE] [--wait], " +
+			"or billet ws new --resume CONVERSATION --name NAME [--repository OWNER/NAME] [--ref REF] " +
 			"[--wait]")
 	}
 

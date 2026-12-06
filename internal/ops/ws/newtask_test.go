@@ -63,6 +63,15 @@ func TestANewWorkspacesTaskReachesTheEdge(t *testing.T) {
 		}
 	}
 
+	// A TASK FLAG GIVEN EMPTY, as an unset variable gives it, is refused, never a workspace
+	// whose agent is asked nothing.
+	for _, flag := range []string{"--prompt", "--prompt-file"} {
+		err := Run(t.Context(), env, []string{"new", "--repository", "acme/api", "--name", "feature", flag, ""})
+		if err == nil || !strings.Contains(err.Error(), "given empty") {
+			t.Errorf("%s given empty: %v", flag, err)
+		}
+	}
+
 	if got := creates(); got != before {
 		t.Errorf("a refused new asked the edge %d more times", got-before)
 	}

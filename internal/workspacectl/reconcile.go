@@ -1059,8 +1059,8 @@ func (c *Controller) compute(ctx context.Context, cmp workspace.Compute) error {
 	// which its run fails.
 	task, end := taskBesideToken(task, proved, cmp.Phase)
 	if end {
-		return c.endStart(ctx, cmp, fmt.Errorf("workspace %s is a scheduled run's, and GitHub gave its owner "+
-			"no token for its repository, so its agent would be asked its prompt beside no checkout", ws.ID))
+		return c.endStart(ctx, cmp, fmt.Errorf("workspace %s's agent is to be asked a task, and GitHub gave its "+
+			"owner no token for its repository, so it would be asked its task beside no checkout", ws.ID))
 	}
 
 	secrets, ready := c.secretsDelivery(ctx, ws, target, c.tokensOf(cmp.ID), proved)

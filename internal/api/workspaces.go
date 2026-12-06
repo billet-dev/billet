@@ -513,6 +513,12 @@ func (o *WorkspaceOps) Create(ctx context.Context, g *webauth.Grant, req CreateW
 	return o.answer(&ws), nil
 }
 
+// promptWords is schedule.CheckPrompt's refusal as a create's task is told it: its own words,
+// which name a bound or a code point and never quote the prompt, without its package's prefix.
+func promptWords(err error) string {
+	return strings.Replace(strings.TrimPrefix(err.Error(), "schedule: "), "a schedule's prompt", "a prompt", 1)
+}
+
 // taskOf is the task a create asks its agent, nil for none, or why it is refused: a prompt
 // held to a schedule's bounds, never beside a resumed conversation, which was asked before,
 // and a permission mode a schedule may be saved in, auto when none is named, only beside a
@@ -528,9 +534,9 @@ func taskOf(req CreateWorkspaceRequest, resume string) (*alloc.Task, *Refusal) {
 			"a prompt begins a conversation, and resume resumes one that was asked before; give one or the other"}
 	}
 
+	// THE CHECK'S OWN WORDS, which name a bound or a code point and never quote the prompt.
 	if err := schedule.CheckPrompt(req.Prompt); err != nil {
-		return nil, &Refusal{http.StatusBadRequest, CodeBadRequest,
-			"prompt is printable text of at most 8 KiB, with newlines and tabs, and not empty"}
+		return nil, &Refusal{http.StatusBadRequest, CodeBadRequest, promptWords(err)}
 	}
 
 	mode := schedule.PermissionMode(req.PermissionMode)

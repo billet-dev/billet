@@ -325,17 +325,6 @@ func New(a *alloc.Allocator, wire Wire, cfg *config.WorkspacesConfig, deployment
 	return c, nil
 }
 
-// taskWire is the oldest node wire a workspace with task may be placed on: a launch carrying
-// a prompt is made only at nodeapi.VersionScheduledRuns, as a scheduled run's is, so one placed
-// on an older node would be held and never launched. Zero for none.
-func taskWire(task *alloc.Task) int {
-	if task == nil {
-		return 0
-	}
-
-	return nodeapi.VersionScheduledRuns
-}
-
 // CreateRequest asks for a workspace.
 type CreateRequest struct {
 	Owner, Organisation, Repository, Name, GoldenID, By string
@@ -366,7 +355,7 @@ type CreateRequest struct {
 
 	// Task, when set, is what the new workspace's agent is asked when its conversation
 	// begins (#519), the person's own words: its first launch carries it as a scheduled
-	// run's does, so it is placed only where that launch can be made (taskWire).
+	// run's does, so the allocator places it only where that launch can be made.
 	Task *alloc.Task
 
 	// resumeHome is the home the resumed conversation is kept in, which the create needs.
@@ -930,7 +919,7 @@ func (c *Requests) Create(ctx context.Context, req CreateRequest) (workspace.Wor
 		Repository: req.Repository, RepositoryID: proved.Repository, Name: req.Name, GoldenID: req.GoldenID,
 		CreatedBy: req.By, MaxPerOwner: c.cfg.MaxPerOwner, Network: network, Ref: req.Ref,
 		Conversation: req.Resume, ConversationResumed: req.Resume != "",
-		MinWire:    max(resumeWire(req.Resume), taskWire(req.Task)),
+		MinWire:    resumeWire(req.Resume),
 		ResumeHome: req.resumeHome,
 		Task:       req.Task,
 	})

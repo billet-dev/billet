@@ -208,6 +208,12 @@ func workspaceRefusal(err error, repository string) error {
 		return api.ErrNoWorkspace
 	case errors.Is(err, alloc.ErrGoldenNotFound):
 		return refuse(http.StatusConflict, api.CodeConflict, "no such golden")
+	case errors.Is(err, alloc.ErrNodeTooOld):
+		// ROOM ONLY ON HOSTS TOO OLD for what this workspace asks (a task) is said apart:
+		// waiting makes no room, an upgrade does (#519, #1321).
+		return refuse(http.StatusConflict, api.CodeConflict,
+			"the hosts with room for this workspace run a billet too old for what it asks; an operator upgrades "+
+				"them (a task needs node wire 94), or create it without a task")
 	case errors.Is(err, alloc.ErrNoCapacity):
 		return refuse(http.StatusConflict, api.CodeConflict,
 			"no host that runs workspaces has room for this one now; try again later")

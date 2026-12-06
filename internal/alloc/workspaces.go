@@ -206,20 +206,25 @@ func (a *Allocator) CreateWorkspace(ctx context.Context, req CreateRequest) (wor
 
 	var compute workspace.Compute
 
-	// A TASK BEGINS A CONVERSATION, never a resumed one, which was asked before (#519), and is
-	// held to a schedule's bounds and its settable modes, always one of them (#1321).
+	// A TASK BEGINS A CONVERSATION, never a resumed one, which was asked before (#519), is held
+	// to a schedule's bounds and its settable modes, always one of them (#1321), and is placed
+	// only where its launch can carry it, whatever floor the caller set.
 	if req.Task != nil {
+		bad := schedule.CheckPrompt(req.Task.Prompt)
+
 		switch {
 		case req.ConversationResumed:
-			return workspace.Workspace{}, workspace.Compute{}, fmt.Errorf("%w: a task begins a conversation, "+
-				"never one resumed", ErrWorkspaceRefused)
-		case schedule.CheckPrompt(req.Task.Prompt) != nil:
-			return workspace.Workspace{}, workspace.Compute{}, fmt.Errorf("%w: %w", ErrWorkspaceRefused,
-				schedule.CheckPrompt(req.Task.Prompt))
-		case !req.Task.Mode.Settable():
-			return workspace.Workspace{}, workspace.Compute{}, fmt.Errorf("%w: a task's permission mode is "+
-				"auto, acceptEdits or bypassPermissions", ErrWorkspaceRefused)
+			bad = errors.New("a task begins a conversation, never one resumed")
+		case bad == nil && !req.Task.Mode.Settable():
+			bad = errors.New("a task's permission mode is auto, acceptEdits or bypassPermissions")
 		}
+
+		if bad != nil {
+			return workspace.Workspace{}, workspace.Compute{}, fmt.Errorf("%w: %s", ErrWorkspaceRefused,
+				strings.TrimPrefix(bad.Error(), "schedule: "))
+		}
+
+		req.MinWire = max(req.MinWire, TaskWireVersion)
 	}
 
 	err := a.db.Tx(ctx, func(tx *sql.Tx) error {

@@ -223,6 +223,11 @@ func TestBarrierVersionsAgree(t *testing.T) {
 			"third one it could never give its secrets", VersionWorkspacePublic, VersionTokenReceiver,
 			VersionWorkspaceSecrets, alloc.WorkspaceWireVersion)
 	}
+	if VersionScheduledRuns != alloc.TaskWireVersion {
+		t.Errorf("nodeapi.VersionScheduledRuns = %d, alloc.TaskWireVersion = %d: a host between the two would be "+
+			"placed a workspace with a task whose launch can never carry it", VersionScheduledRuns,
+			alloc.TaskWireVersion)
+	}
 	if VersionApplicationStarts != alloc.ApplicationGoldenWireVersion {
 		t.Errorf("nodeapi.VersionApplicationStarts = %d, alloc.ApplicationGoldenWireVersion = %d: a host between "+
 			"the two would be placed an application's build whose guest's claim it takes without the stack's start",
