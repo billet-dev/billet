@@ -323,8 +323,8 @@ func (r *Runner) resumeStarted(ctx context.Context, host provider.WorkspaceSuspe
 // recovery. Asked before anything is asked of the backend: a start with no instance is answered
 // not attempted, and one with an instance not running could-not-tell; one running is asked of the
 // backend, which may end it and restore it afresh, and if that fails the start says nothing of
-// what started (answerFailedStart, from what this said before the backend was asked). Within one
-// process the node only learns, so a start this lets through is not refused for it after.
+// what started (answerFailedStart, from what this said before the backend was asked and after it
+// failed: an answer goes stale with the clock, #1509, so a start this lets through can be refused).
 func ownAddressLearned(p provider.Provider) error {
 	refuser, ok := p.(provider.OwnAddressRefuser)
 	if !ok {
@@ -349,14 +349,15 @@ func ownAddressLearned(p provider.Provider) error {
 //
 // learning is whether the node was still learning its own address before the backend was asked
 // (#1511): such a start says nothing of what started, since its egress refused whatever the
-// backend restored afresh, and it is asked again. READ BEFORE, NEVER AFTER: the node may learn
-// one while a refused restore unwinds, and a node that had learned one before cannot have had it
-// refused for that. A failure that has nothing to do with the address (a VMM that died between
-// two reads, its checkout kept) is deferred with it, never lost.
+// backend restored afresh, and it is asked again. READ BEFORE, since the node may learn one while a
+// refused restore unwinds; AND AFTER (#1509), since an answer goes stale with the clock, so a start
+// begun while the node vouched for its address can be refused once it no longer does. A failure
+// that has nothing to do with the address (a VMM that died between two reads, its checkout kept)
+// is deferred with it, never lost.
 func (r *Runner) answerFailedStart(ctx context.Context, host provider.WorkspaceHost, name, volume string,
 	learning bool, out *nodeapi.WorkspaceResult,
 ) {
-	if learning {
+	if learning || ownAddressLearned(r.provider) != nil {
 		r.log.Info("a start failed on a node still learning its own address, and is asked again",
 			"instance", name)
 

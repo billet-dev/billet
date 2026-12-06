@@ -352,6 +352,35 @@ func nodeEgressOptions(ctx context.Context, cfg *config.Config, p provider.Provi
 	return []node.Option{node.WithEgress(host, observe)}, host.Close
 }
 
+// runOwnAddressProbe starts p's egress host asking its node's own-address probe on a loop of its own
+// (#1509), and answers what stops it and waits for it to have returned; a provider with no egress host,
+// or a node that learns no address, starts nothing.
+func runOwnAddressProbe(ctx context.Context, p provider.Provider) func() {
+	fc, ok := p.(*firecracker.Provider)
+	if !ok || fc.EgressHost() == nil {
+		return func() {}
+	}
+
+	host := fc.EgressHost()
+	if learns, _ := host.OwnAddress(); !learns {
+		return func() {}
+	}
+
+	probeCtx, stop := context.WithCancel(ctx)
+	done := make(chan struct{})
+
+	go func() {
+		defer close(done)
+
+		host.RunOwnAddressProbe(probeCtx)
+	}()
+
+	return func() {
+		stop()
+		<-done
+	}
+}
+
 // counterSource is the hardware counter reader node.monitoring.perf asks for.
 //
 // REFUSED HERE RATHER THAN IN CONFIG, on a platform that has no

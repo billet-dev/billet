@@ -234,8 +234,10 @@ func TestEveryRoutedGuestWaitsForItsNodesOwnAddress(t *testing.T) {
 	}
 }
 
-// A RECONCILE ASKS THE PROBE, and what it answers is refused at that sweep (#1437).
-func TestAReconcileAsksTheProbe(t *testing.T) {
+// A RECONCILE NEVER ASKS THE PROBE; ITS OWN LOOP DOES (#1509), and what it answers is refused at once:
+// a running workspace's rules are written again when the probe's loop learns an address, not at the next
+// sweep, and a workspace attached after it is refused it.
+func TestTheProbeIsAskedOnALoopOfItsOwn(t *testing.T) {
 	t.Parallel()
 
 	p := newProbeServer(t, says("203.0.113.7"))
@@ -248,20 +250,66 @@ func TestAReconcileAsksTheProbe(t *testing.T) {
 
 	h.Reconcile(t.Context(), map[string]bool{})
 
-	if p.count() != 1 {
-		t.Fatalf("a reconcile asked the probe %d times, want once", p.count())
+	if p.count() != 0 {
+		t.Fatalf("a reconcile asked the probe %d times, want never", p.count())
 	}
 
-	if learns, refuses := h.OwnAddress(); !learns || !refuses {
-		t.Fatalf("after a reconcile the node says learns %v, refuses %v", learns, refuses)
-	}
+	// A WORKSPACE RUNNING ALREADY, an earlier process's, restored before the address is learned.
+	h.mu.Lock()
+	h.marksKnown = true
+	h.mu.Unlock()
 
-	if err := h.Attach(t.Context(), aWorkspace(), Public()); err != nil {
+	if err := h.attach(t.Context(), aWorkspace(), Public(), 0xb1e70005); err != nil {
 		t.Fatal(err)
 	}
 
-	if refused := refusedNets(t, scriptWith(t, f, "add chain inet billet_egress_routed job_"+guestKey), guestKey); !slices.Contains(refused, "203.0.113.7/32") {
-		t.Errorf("a workspace attached after the reconcile is refused %v, want the address it learned", refused)
+	// ITS RULES IN FORCE AS WRITTEN, so what the loop writes is a rewrite, never a repair.
+	local, err := h.networks()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	f.mu.Lock()
+	f.tableListing = workspaceListing(h.live[guestKey].binding(local))
+	f.mu.Unlock()
+
+	ctx, stop := context.WithCancel(t.Context())
+	done := make(chan struct{})
+
+	go func() {
+		defer close(done)
+
+		h.RunOwnAddressProbe(ctx)
+	}()
+
+	deadline := time.Now().Add(10 * time.Second)
+
+	for {
+		if _, refuses := h.OwnAddress(); refuses && slices.ContainsFunc(f.allScripts(), func(s string) bool {
+			return strings.Contains(s, "203.0.113.7/32") && strings.Contains(s, "job_"+guestKey)
+		}) {
+			break
+		}
+
+		if time.Now().After(deadline) {
+			stop()
+			<-done
+			t.Fatal("the probe's loop never learned the address, or never wrote it into the running workspace's rules")
+		}
+
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	stop()
+	<-done
+
+	if p.count() != 1 {
+		t.Fatalf("the probe was asked %d times, want once before its next interval", p.count())
+	}
+
+	// A REWRITE, NOT A REPAIR: the rules were in force, so the job's report is whole.
+	if _, incomplete := h.live[guestKey].rec.refusedNow(); incomplete {
+		t.Fatal("learning an own address read as the workspace's rules having gone")
 	}
 }
 

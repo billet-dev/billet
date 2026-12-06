@@ -1140,7 +1140,7 @@ func TestANodeStillLearningItsOwnAddressAttemptsNoWorkspace(t *testing.T) {
 
 		switch {
 		case !learned && (res.OK || res.Workspace == nil || !res.Workspace.NotAttempted ||
-			!res.Workspace.NothingStarted || !strings.Contains(res.Error, "has learned none yet") ||
+			!res.Workspace.NothingStarted || !strings.Contains(res.Error, "cannot vouch for refusing it") ||
 			len(host.specs()) != 0):
 			t.Errorf("a node still learning its address answered %+v (%s) after %d launches", res.Workspace,
 				res.Error, len(host.specs()))
@@ -1166,7 +1166,7 @@ func TestANodeStillLearningItsOwnAddressRestoresNoStoppedInstance(t *testing.T) 
 
 	res := r.WorkspaceCommand(t.Context(), nodeapi.CommandWorkspaceLaunch, cmd, false)
 	if res.OK || res.Workspace == nil || res.Workspace.NotAttempted || res.Workspace.NothingStarted ||
-		res.Workspace.Stopped || !strings.Contains(res.Error, "has learned none yet") || len(host.specs()) != 0 {
+		res.Workspace.Stopped || !strings.Contains(res.Error, "cannot vouch for refusing it") || len(host.specs()) != 0 {
 		t.Errorf("a stopped instance on a node still learning its address answered %+v (%s) after %d launches",
 			res.Workspace, res.Error, len(host.specs()))
 	}

@@ -44,6 +44,10 @@ type HostRules struct {
 	// beside the internal ranges (#1320): a workspace's own chain refuses them too, but these
 	// hold while that chain does not, a recovery that left it open among them.
 	OnLink []netip.Prefix
+	// Own is the node's own public addresses, each a /32 (#1437), refused in a chain of their own
+	// with no storage mark's exception (#1510), which OwnScript writes alone when the host's other
+	// networks cannot be read.
+	Own []netip.Prefix
 }
 
 // ifaceRe keeps what is rendered into a script to what is safe there: a device name
@@ -268,6 +272,43 @@ func HostScript(r HostRules) (string, error) {
 	line("add table %s", hostNATTable)
 	chain(hostNATTable, "postrouting", "type nat hook postrouting priority srcnat; policy accept;")
 	line("add rule %s postrouting ip saddr %s oifname != %s masquerade", hostNATTable, pool, links)
+
+	own, err := OwnScript(r.Own)
+	if err != nil {
+		return "", err
+	}
+
+	return s.String() + own, nil
+}
+
+// OwnScript is the host's refusal of the node's own public addresses to every workspace (#1510), in a
+// chain of its own on the forward hook, so it is written alone, needing nothing of the host's networks,
+// when those cannot be read, and proved by its count. NO STORAGE MARK PASSES IT: a storage network that
+// holds the node's own address is refused before it reaches the mark's exception in the forward
+// chain, as a workspace's own chain refuses it before its storage network. With no address it holds
+// no rule. A drop in one base chain cannot be overruled by another's accept, so the two chains' order
+// on the hook decides nothing.
+func OwnScript(own []netip.Prefix) (string, error) {
+	nets := make([]string, 0, len(own))
+
+	for _, p := range own {
+		if !p.IsValid() || !p.Addr().Is4() || p.Bits() != 32 {
+			return "", fmt.Errorf("workspacenet: an own address must be an IPv4 /32, not %s", p)
+		}
+
+		nets = append(nets, p.String())
+	}
+
+	var s strings.Builder
+
+	fmt.Fprintf(&s, "add table %s\n", hostTable)
+	fmt.Fprintf(&s, "add chain %s own { type filter hook forward priority filter; policy accept; }\n", hostTable)
+	fmt.Fprintf(&s, "flush chain %s own\n", hostTable)
+
+	if len(nets) > 0 {
+		fmt.Fprintf(&s, "add rule %s own iifname %s ip daddr { %s } counter drop\n", hostTable,
+			strconv.Quote(LinkPrefix+"*"), strings.Join(nets, ", "))
+	}
 
 	return s.String(), nil
 }

@@ -434,6 +434,12 @@ func (n *Node) Run(ctx context.Context, host NodeHost) error {
 	defer stopEgress()
 	runnerOpts = append(runnerOpts, egressOpts...)
 
+	// THE NODE'S OWN-ADDRESS PROBE ON A LOOP OF ITS OWN (#1509), from before the runner takes any work,
+	// so a start waits on no sweep to learn it, and a probe that tarpits delays no repair. Stopped, and
+	// joined, before the egress host closes.
+	stopOwnAddress := runOwnAddressProbe(ctx, p)
+	defer stopOwnAddress()
+
 	// EACH WORKSPACE OWNER'S HOME (#513), where node.ceph.homes or node.efs_homes says this node
 	// reaches it: the control plane provisions every one (#1157).
 	homes, err := NodeHomes(cfg)
@@ -527,6 +533,9 @@ func (n *Node) Run(ctx context.Context, host NodeHost) error {
 			return WorkspaceCapabilityWithHomes(NodeWorkspaceCapability(ctx, n.provider,
 				slog.New(slog.DiscardHandler)), homes)
 		},
+		// AND WHAT IT SAYS OF ITS OWN ADDRESS (#1509), read on its own after each sweep, since it goes
+		// stale with the clock: a fall to could-not-tell is registered as a gain is.
+		OwnAddressNow: func() string { return NodeOwnAddress(n.provider) },
 
 		// AND WHICH GUEST IMAGES IT CAN BOOT (#1544), read of those its plane asks about
 		// until it holds each: a host that registered before its image was imported is

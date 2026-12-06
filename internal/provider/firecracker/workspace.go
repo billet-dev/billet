@@ -331,11 +331,14 @@ func (p *Provider) writeHostRules(ctx context.Context) error {
 	// beside the internal ranges, so a workspace whose own chain is gone still reaches none of
 	// its host's neighbours. Ones that cannot be read refuse the host's rules, as the guard does.
 	var (
-		onLink    []netip.Prefix
-		onLinkErr error
+		onLink, own []netip.Prefix
+		onLinkErr   error
 	)
 
 	if p.egress != nil {
+		// THE NODE'S OWN ADDRESSES, known whatever else of the host can be read (#1510).
+		own = p.egress.OwnPrefixes()
+
 		if err := p.egress.CheckWorkspaceStorage(ctx); err != nil {
 			return fmt.Errorf("firecracker: could not tell that the host's guard keeps workspaces off its "+
 				"storage network: %w", err)
@@ -348,7 +351,7 @@ func (p *Provider) writeHostRules(ctx context.Context) error {
 	}
 
 	script, err := workspacenet.HostScript(workspacenet.HostRules{
-		Pool: p.pool, StorageMark: egress.StorageMark, GuestNets: guests, OnLink: onLink,
+		Pool: p.pool, StorageMark: egress.StorageMark, GuestNets: guests, OnLink: onLink, Own: own,
 	})
 	if err != nil {
 		return err
@@ -358,7 +361,24 @@ func (p *Provider) writeHostRules(ctx context.Context) error {
 	// proved in force stay as they are, and rules that are gone come back without the host's
 	// networks, which refuse every other guest, the internal ranges and the host itself, and
 	// are written whole again once the networks read. Either way the caller is refused.
+	//
+	// BUT THE NODE'S OWN ADDRESSES ARE WRITTEN AND PROVED WHATEVER (#1510): they need nothing read,
+	// and rules kept by their count would hold an address learned since only in the workspace's own
+	// chain, which a recovery can leave open.
 	if onLinkErr != nil {
+		ownScript, err := workspacenet.OwnScript(own)
+		if err != nil {
+			return errors.Join(onLinkErr, err)
+		}
+
+		if err := p.applyRules(ctx, filepath.Join(p.cfg.ChrootBase, ".billet-workspace-"), ownScript, nil); err != nil {
+			return errors.Join(onLinkErr, err)
+		}
+
+		if err := p.hostRulesHold(ctx, ownScript); err != nil {
+			return errors.Join(onLinkErr, err)
+		}
+
 		if p.hostRulesHold(ctx, script) == nil {
 			return onLinkErr
 		}

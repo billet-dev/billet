@@ -183,6 +183,11 @@ type LoopOptions struct {
 	// sweep: what it adds to what was published is registered again (#1302). Nil asks
 	// nothing, and Workspaces is all a registration says.
 	WorkspacesNow func(ctx context.Context) *nodeapi.WorkspaceCapability
+	// OwnAddressNow reads what the node says of refusing its own public address now (#1509), asked
+	// after each sweep, cheaply and changing nothing: nodeapi.OwnAddressRefused,
+	// nodeapi.OwnAddressUnlearned, or "" for a node that learns none. A change from what is
+	// published, down as well as up, is registered again. Nil asks nothing.
+	OwnAddressNow func() string
 	// workspaces is what every registration of this process says, made by Run from
 	// Workspaces and grown by WorkspacesNow.
 	workspaces *workspaceCapability
@@ -1761,6 +1766,13 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 		// draining, which takes no work.
 		if !draining && opts.WorkspacesNow != nil && opts.workspaces.awaiting() &&
 			opts.workspaces.gain(opts.WorkspacesNow(ctx)) {
+			gainFound()
+			gained.Store(true)
+		}
+
+		// AND WHAT IT SAYS OF ITS OWN ADDRESS (#1509), which goes stale with the clock: a fall to
+		// could-not-tell is registered again as a gain is, so the plane stops placing what needs a yes.
+		if !draining && opts.OwnAddressNow != nil && opts.workspaces.ownAddress(opts.OwnAddressNow()) {
 			gainFound()
 			gained.Store(true)
 		}

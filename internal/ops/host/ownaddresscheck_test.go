@@ -23,6 +23,8 @@ type stagedOwn struct {
 
 func (s *stagedOwn) Recorded() ([]egress.OwnAddressSeen, error) { return s.recorded, s.readErr }
 
+func (s *stagedOwn) Path() string { return "/var/lib/billet/node/own-addresses.json" }
+
 func (s *stagedOwn) Ask(context.Context) (netip.Addr, error) {
 	s.asked++
 

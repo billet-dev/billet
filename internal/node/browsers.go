@@ -276,6 +276,9 @@ func (r *Runner) browserLaunch(ctx context.Context, cmd nodeapi.WorkspaceCommand
 		// A NODE STILL LEARNING ITS OWN ADDRESS SAYS NOTHING OF IT (#1511): the backend may have
 		// ended a session's fork an earlier process left and restored it afresh, which its egress
 		// refused, and the start is asked again, its profile kept.
+		// AND ONE THAT CAN NO LONGER VOUCH FOR IT (#1509): its answer goes stale with the clock, so a start
+		// begun fresh can be refused for it.
+		learning = learning || ownAddressLearned(r.provider) != nil
 		out.NothingStarted = !learning && r.nothingStarted(ctx, name)
 
 		// A START THAT PROVED NOTHING STARTED IS ENDED, and no destroy follows it: its

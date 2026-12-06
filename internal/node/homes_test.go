@@ -1624,7 +1624,7 @@ func TestAResumeOnANodeStillLearningItsOwnAddressIsAskedAgain(t *testing.T) {
 
 		switch {
 		case !held && (res.OK || res.Workspace == nil || !res.Workspace.NotAttempted ||
-			!res.Workspace.NothingStarted || !strings.Contains(res.Error, "has learned none yet") || host.resumed != 0):
+			!res.Workspace.NothingStarted || !strings.Contains(res.Error, "cannot vouch for refusing it") || host.resumed != 0):
 			t.Errorf("a resume on a node still learning its address answered %+v (%s) after %d resumes",
 				res.Workspace, res.Error, host.resumed)
 		case held && host.resumed != 1:

@@ -48,6 +48,9 @@ type workspaceHost struct {
 	// hostScript is the last ruleset the host's rules were put in force with.
 	hostScript  string
 	hostApplied int
+	// ownScript is the last own addresses' chain written alone (#1510), and ownApplied how many.
+	ownScript  string
+	ownApplied int
 	// events is what happened, in order.
 	events []string
 	// netns is the --netns the jailer was given.
@@ -254,16 +257,33 @@ func (w *workspaceHost) observe(t *testing.T) func(bin string, args []string) er
 					}
 				}
 			} else {
+				raw, _ := os.ReadFile(path) //nolint:errcheck // applied reads it again and reports a failure
+
+				// THE OWN ADDRESSES' CHAIN ALONE (#1510) changes that chain and no other, as the kernel's
+				// tables do, and is counted apart from the host's rules written whole.
+				if !strings.Contains(string(raw), "postrouting") {
+					if w.host == nil {
+						w.host = workspacenet.RuleCounts{}
+					}
+
+					for chain, n := range applied(t, path, "") {
+						w.host[chain] = n
+					}
+
+					w.ownScript = string(raw)
+					w.ownApplied++
+					w.events = append(w.events, "own rules")
+
+					return nil
+				}
+
 				short := w.shortHost
 				if w.hostApplied > 0 && w.shortHostLater != "" {
 					short = w.shortHostLater
 				}
 
 				w.host = applied(t, path, short)
-
-				if raw, err := os.ReadFile(path); err == nil {
-					w.hostScript = string(raw)
-				}
+				w.hostScript = string(raw)
 				w.hostApplied++
 				w.events = append(w.events, "host rules")
 			}
@@ -3047,5 +3067,78 @@ func TestTheHostRulesWithTheHostsNetworksUnread(t *testing.T) {
 	if strings.Contains(script, "203.0.114.0/24") || !strings.Contains(script, "ip daddr { 10.0.0.0/8, 100.64.0.0/10, "+
 		"169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16 } counter drop") {
 		t.Errorf("host rules put back with the networks unread hold:\n%s", script)
+	}
+}
+
+// THE NODE'S OWN ADDRESSES ARE WRITTEN WHATEVER OF THE HOST CAN BE READ (#1510): with its routes unread, the
+// host's rules in force are kept by their count, but the own addresses' chain, which needs nothing read, is
+// written and proved at every pass, so an address learned since is refused by the host's rules too, and no
+// storage mark passes it.
+func TestTheOwnAddressesAreWrittenWithTheHostsNetworksUnread(t *testing.T) {
+	t.Parallel()
+
+	var (
+		mu     sync.Mutex
+		failed bool
+	)
+
+	own := egress.NewOwnAddresses(filepath.Join(t.TempDir(), "own.json"), "https://probe.invalid/",
+		slog.New(slog.DiscardHandler))
+
+	h, w, _ := workspaceHarness(t, egress.WithOwnAddresses(own), egress.WithLinkRoutes(func() ([]netip.Prefix, error) {
+		mu.Lock()
+		defer mu.Unlock()
+
+		if failed {
+			return nil, errors.New("netlink is busy")
+		}
+
+		return nil, nil
+	}))
+
+	// AN ADDRESS HELD BEFORE ANY WORKSPACE, so its restore is not refused for the node still learning.
+	if err := os.WriteFile(own.Path(), []byte(fmt.Sprintf(`{"schema":1,"addresses":[{"address":"1.1.1.7",`+
+		`"last_seen":%q}]}`, time.Now().UTC().Format(time.RFC3339Nano))), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	want := publishWorkspaceGolden(t, h)
+
+	if _, err := restoreWorkspace(t, h, aWorkspaceSpec(t), want); err != nil {
+		t.Fatalf("Restore: %v", err)
+	}
+
+	w.mu.Lock()
+	full := w.hostScript
+	w.mu.Unlock()
+
+	if !strings.Contains(full, `own iifname "bw-*" ip daddr { 1.1.1.7/32 } counter drop`) {
+		t.Fatalf("the host's rules do not refuse the own address in a chain of their own:\n%s", full)
+	}
+
+	mu.Lock()
+	failed = true
+	mu.Unlock()
+
+	w.mu.Lock()
+	before, ownBefore := w.hostApplied, w.ownApplied
+	w.mu.Unlock()
+
+	if err := h.p.ensureHostRules(t.Context()); err == nil {
+		t.Error("the host's rules with its networks unread were taken for written")
+	}
+
+	w.mu.Lock()
+	after, ownAfter, ownScript := w.hostApplied, w.ownApplied, w.ownScript
+	w.mu.Unlock()
+
+	if after != before {
+		t.Errorf("host rules in force were written again from networks that could not be read")
+	}
+
+	if ownAfter != ownBefore+1 || !strings.Contains(ownScript, "ip daddr { 1.1.1.7/32 } counter drop") ||
+		strings.Contains(ownScript, "mark") {
+		t.Fatalf("the own addresses' chain was not written alone, with no mark's exception (%d, then %d):\n%s",
+			ownBefore, ownAfter, ownScript)
 	}
 }

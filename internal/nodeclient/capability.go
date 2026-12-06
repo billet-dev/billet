@@ -39,7 +39,8 @@ func (w *workspaceCapability) get() *nodeapi.WorkspaceCapability {
 
 // awaiting says whether something a node's host readiness gates, running workspaces or
 // browser sessions, is not yet published: once both are, asking again gains nothing, and
-// each asking can change the host's rules.
+// each asking can change the host's rules. NOT ITS OWN ADDRESS (#1509), which ownAddress reads
+// on its own at every sweep, cheaply and changing nothing.
 func (w *workspaceCapability) awaiting() bool {
 	if w == nil {
 		return false
@@ -48,8 +49,28 @@ func (w *workspaceCapability) awaiting() bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
-	return w.published == nil || !w.published.Runs || !w.published.Browsers ||
-		w.published.OwnAddress == nodeapi.OwnAddressUnlearned
+	return w.published == nil || !w.published.Runs || !w.published.Browsers
+}
+
+// ownAddress takes what the node says of its own address now (#1509) into what is published,
+// answering whether that changed it: from yes to could-not-tell as well as back, since an answer
+// goes stale with the clock and the plane places by each registration's word. Nothing is published
+// for a node that runs nothing a person drives, and a word of none is no news.
+func (w *workspaceCapability) ownAddress(said string) bool {
+	if w == nil || said == "" {
+		return false
+	}
+
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	if w.published == nil || w.published.OwnAddress == said {
+		return false
+	}
+
+	w.published.OwnAddress = said
+
+	return true
 }
 
 // gain takes into what is published whatever now adds to it, answering whether it added
@@ -79,10 +100,9 @@ func (w *workspaceCapability) gain(now *nodeapi.WorkspaceCapability) bool {
 	merged.Forks = merged.Forks || now.Forks
 	merged.Browsers = merged.Browsers || now.Browsers
 
-	// THE OWN ADDRESS ONLY GROWS (#1437), none said < unlearned < refused: one learned is
-	// kept and refused, so a later reading that has learned none says less than is true; and a
-	// node that said nothing because it ran no workspace yet says what it can now.
-	if ownAddressRank(now.OwnAddress) > ownAddressRank(merged.OwnAddress) {
+	// THE OWN ADDRESS IS WHAT THE NODE SAYS NOW (#1509), yes or could-not-tell either way, since its
+	// answer goes stale with the clock; a reading that says nothing of it leaves what was published.
+	if now.OwnAddress != "" {
 		merged.OwnAddress = now.OwnAddress
 	}
 
@@ -106,18 +126,6 @@ func (w *workspaceCapability) gain(now *nodeapi.WorkspaceCapability) bool {
 	w.published = &merged
 
 	return gained
-}
-
-// ownAddressRank orders what a capability says of its own address: nothing, unlearned, refused.
-func ownAddressRank(said string) int {
-	switch said {
-	case nodeapi.OwnAddressRefused:
-		return 2
-	case nodeapi.OwnAddressUnlearned:
-		return 1
-	default:
-		return 0
-	}
 }
 
 func cloneCapability(c *nodeapi.WorkspaceCapability) *nodeapi.WorkspaceCapability {

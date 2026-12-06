@@ -767,7 +767,7 @@ func TestABrowserLaunchThatCannotStartSaysWhy(t *testing.T) {
 
 		res := r.WorkspaceCommand(t.Context(), nodeapi.CommandBrowserLaunch, aBrowserLaunch(t), false)
 		if res.OK || len(host.launched) != 0 || !res.Workspace.NothingStarted || !res.Workspace.NotAttempted ||
-			!strings.Contains(res.Error, "has learned none yet") {
+			!strings.Contains(res.Error, "cannot vouch for refusing it") {
 			t.Errorf("a host still learning its address answered %+v (%s) after %d launches", res.Workspace,
 				res.Error, len(host.launched))
 		}
@@ -819,7 +819,7 @@ func TestABrowserLaunchThatCannotStartSaysWhy(t *testing.T) {
 
 		res := r.WorkspaceCommand(t.Context(), nodeapi.CommandBrowserLaunch, cmd, false)
 		if res.OK || res.Workspace == nil || res.Workspace.NothingStarted || res.Workspace.NotAttempted ||
-			len(host.launched) != 0 || !strings.Contains(res.Error, "has learned none yet") {
+			len(host.launched) != 0 || !strings.Contains(res.Error, "cannot vouch for refusing it") {
 			t.Errorf("a stopped fork on a host still learning answered %+v (%s) after %d launches", res.Workspace,
 				res.Error, len(host.launched))
 		}
@@ -1007,7 +1007,7 @@ func TestAStoppedSessionForkIsAnsweredByTheReadAlreadyMade(t *testing.T) {
 
 	res := r.WorkspaceCommand(t.Context(), nodeapi.CommandBrowserLaunch, launch, false)
 	if res.OK || res.Workspace == nil || res.Workspace.NothingStarted || res.Workspace.NotAttempted ||
-		len(host.launched) != 0 || !strings.Contains(res.Error, "has learned none yet") {
+		len(host.launched) != 0 || !strings.Contains(res.Error, "cannot vouch for refusing it") {
 		t.Errorf("a stopped fork on a node that learned meanwhile answered OK %v, %+v (%s) after %d launches", res.OK,
 			res.Workspace, res.Error, len(host.launched))
 	}
