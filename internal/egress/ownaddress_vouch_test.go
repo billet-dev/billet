@@ -128,7 +128,8 @@ func TestANodeThatCannotVouchStartsNoRoutedGuest(t *testing.T) {
 
 // THE PROBE'S LOOP ASKS AT ONCE, AGAIN SOONER AFTER A FAILURE, AND AT ITS INTERVAL ONCE ANSWERED (#1509): a
 // failure is asked again after 30 s, doubling up to the interval, an answer resets that, and what is held
-// changing is told once, so the rules that refuse it are written at once.
+// changing is told once, so the rules that refuse it are written at once; a failure that changes nothing
+// the node says, its answer still fresh, tells nothing.
 func TestTheProbesLoopBacksOffAndTellsWhatChanged(t *testing.T) {
 	t.Parallel()
 
@@ -149,7 +150,7 @@ func TestTheProbesLoopBacksOffAndTellsWhatChanged(t *testing.T) {
 			n := len(asked)
 			mu.Unlock()
 
-			if n <= 3 {
+			if n <= 3 || n == 5 {
 				return nil, errors.New("the probe is unreachable")
 			}
 
@@ -170,12 +171,14 @@ func TestTheProbesLoopBacksOffAndTellsWhatChanged(t *testing.T) {
 			})
 		}()
 
-		time.Sleep(12 * time.Minute)
+		time.Sleep(13 * time.Minute)
 		synctest.Wait()
 		stop()
 		<-done
 
-		want := []time.Duration{0, 30 * time.Second, 90 * time.Second, 210 * time.Second, 510 * time.Second}
+		// A FAILURE AFTER AN ANSWER IS ASKED AGAIN AFTER 30 S, the backoff begun anew.
+		want := []time.Duration{0, 30 * time.Second, 90 * time.Second, 210 * time.Second, 510 * time.Second,
+			540 * time.Second}
 		if !slices.Equal(asked, want) {
 			t.Fatalf("asked at %v, want %v", asked, want)
 		}
