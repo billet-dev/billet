@@ -112,6 +112,8 @@ func (p *Provider) holdRoot(ctx context.Context, disk RootDisk, name, device str
 	}
 
 	p.held.roots[name] = heldRoot{closer: closer, rdev: rdev, disk: held}
+
+	p.log.Debug("holding a job's root device", "runner", name, "device", device, "rdev", rdev)
 }
 
 // discardHeldRoot discards the root disk of id through the device this process holds for
@@ -145,6 +147,8 @@ func (p *Provider) discardHeldRoot(ctx context.Context, id string) (bool, error)
 		return false, fmt.Errorf("firecracker: discard %s's root disk without writing it back: %w; its device is let "+
 			"go of meanwhile, and the teardown asked again discards it as before", id, err)
 	}
+
+	p.log.Debug("discarded a job's root disk through its held device", "runner", id)
 
 	// A DEVICE UNMAPPED FORCED IS GONE, so this close writes nothing back (0.13 s measured).
 	if err := h.closer.Close(); err != nil {

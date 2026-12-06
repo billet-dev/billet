@@ -66,9 +66,21 @@ func TestRealHeldRootIsDiscardedWithoutWritingItBack(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	if !strings.Contains(logs.String(), "holding a job's root device") {
+		t.Errorf("the launch held no root device:\n%s", logs.String())
+	}
+
+	// WHERE THE VMM'S THREADS WAIT WHILE IT IS TORN DOWN, for a teardown that is slow.
+	stop := make(chan struct{})
+	stacks := sampleStacks(name, stop)
+
 	started := time.Now()
 
-	if _, err := p.Destroy(t.Context(), name); err != nil {
+	_, err = p.Destroy(t.Context(), name)
+	close(stop)
+	t.Logf("the VMM's threads while it was torn down:\n%s", <-stacks)
+
+	if err != nil {
 		t.Fatalf("Destroy: %v\n%s", err, logs.String())
 	}
 
@@ -127,4 +139,76 @@ func (env *realRootPool) mappedDeviceOrEmpty(t *testing.T, name string) string {
 	}
 
 	return ""
+}
+
+// sampleStacks records, every 200 ms until stop, the kernel stack of each thread of the
+// process whose command line names `--id name`, distinct stacks once, and answers them.
+func sampleStacks(name string, stop <-chan struct{}) <-chan string {
+	out := make(chan string, 1)
+
+	go func() {
+		seen := map[string]bool{}
+
+		var b strings.Builder
+
+		for {
+			select {
+			case <-stop:
+				out <- b.String()
+
+				return
+			case <-time.After(200 * time.Millisecond):
+			}
+
+			for _, pid := range processesNaming(name) {
+				tasks, _ := os.ReadDir("/proc/" + pid + "/task")
+				for _, task := range tasks {
+					dir := "/proc/" + pid + "/task/" + task.Name()
+					stat, _ := os.ReadFile(dir + "/stat")
+					stack, _ := os.ReadFile(dir + "/stack")
+					comm, _ := os.ReadFile(dir + "/comm")
+
+					key := string(comm) + string(stack)
+					if seen[key] {
+						continue
+					}
+
+					seen[key] = true
+					state := ""
+					if f := strings.Fields(string(stat)); len(f) > 2 {
+						state = f[2]
+					}
+
+					b.WriteString(time.Now().Format("15:04:05.000") + " " + pid + "/" + task.Name() + " " +
+						strings.TrimSpace(string(comm)) + " " + state + "\n" + string(stack))
+				}
+			}
+		}
+	}()
+
+	return out
+}
+
+// processesNaming are the pids whose command line holds the argument name, read from /proc.
+func processesNaming(name string) []string {
+	entries, _ := os.ReadDir("/proc")
+
+	var pids []string
+
+	for _, e := range entries {
+		cmdline, err := os.ReadFile("/proc/" + e.Name() + "/cmdline")
+		if err != nil {
+			continue
+		}
+
+		for _, arg := range strings.Split(string(cmdline), "\x00") {
+			if arg == name {
+				pids = append(pids, e.Name())
+
+				break
+			}
+		}
+	}
+
+	return pids
 }
