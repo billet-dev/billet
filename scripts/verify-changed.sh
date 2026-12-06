@@ -49,6 +49,11 @@
 #     a second run without it fails rather than waits. Packages, never files: a
 #     single file is type-checked without the rest of its package (22 bogus
 #     `undefined` errors on one file, measured 2026-10-15);
+#   - go vet and golangci-lint on the same packages for each of darwin/arm64 and
+#     linux/amd64 that is not this run's platform, one pass after the other, so a
+#     Mac lints a _linux.go file as CI's lint job does (#1456). Each platform's
+#     pass, this run's included, takes the packages with files for it (go list):
+#     one with none is named and checked where it builds;
 #   - billetlint's forksafe on the same packages, for darwin/arm64 and
 #     linux/amd64 as lint-custom.sh does, built from this checkout's tools/lint
 #     through Go's build cache: every session admin-merges, and a bare executable
@@ -259,6 +264,46 @@ billetlint_binary() {
 	fi
 
 	printf '%s' "$work/billetlint"
+}
+
+# buildable OS ARCH PKG... prints, one a line and in the order given, each PKG (./dir,
+# run from its module's directory) that has Go files to build for OS/ARCH, and says on
+# stderr which has none. A listing that fails prints every PKG and returns 1, so what
+# could not be told is checked rather than passed over.
+buildable() {
+	local goos=$1 goarch=$2 modpath listed line ip err rel pkg kept=()
+	shift 2
+	if ! modpath=$(go list -m -f '{{.Path}}') || [ -z "$modpath" ] ||
+		! listed=$(GOOS=$goos GOARCH=$goarch go list -e -f '{{.ImportPath}}{{"\t"}}{{with .Error}}{{.Err}}{{end}}' "$@"); then
+		say "could not list $* for $goos/$goarch, so every one is checked for it" >&2
+		printf '%s\n' "$@"
+		return 1
+	fi
+	# SPLIT IN THE SHELL, never read from a here-document, whose temporary file can
+	# fail to be written and leave the loop silently empty.
+	while [ -n "$listed" ]; do
+		line=${listed%%$'\n'*}
+		case "$listed" in
+		*$'\n'*) listed=${listed#*$'\n'} ;;
+		*) listed= ;;
+		esac
+		ip=${line%%$'\t'*}
+		err=${line#*$'\t'}
+		[ -n "$ip" ] || continue
+		rel=./${ip#"$modpath"/}
+		[ "$ip" = "$modpath" ] && rel=.
+		case "$err" in
+		"build constraints exclude all Go files in "*)
+			say "$rel has no Go file for $goos/$goarch, so it is not checked for it here" >&2
+			;;
+		*) kept+=("$rel") ;;
+		esac
+	done
+	for pkg in "$@"; do
+		if contains "$pkg" ${kept[@]+"${kept[@]}"}; then
+			printf '%s\n' "$pkg"
+		fi
+	done
 }
 
 go_files=()
@@ -644,7 +689,9 @@ done
 
 # WHAT DOES NOT BUILD ON THIS HOST IS CI'S, however it was selected: a vet or a
 # test of a package whose every file is for another platform fails here for
-# nothing. Known only where a listing ran.
+# nothing. Known only where a listing ran. The other platform's pass below reads the
+# selection from before this filter.
+selected_dirs=(${pkg_dirs[@]+"${pkg_dirs[@]}"})
 if [ "${#not_here[@]}" -gt 0 ] && [ "${#pkg_dirs[@]}" -gt 0 ]; then
 	kept_dirs=()
 	kept_why=()
@@ -721,13 +768,41 @@ fi
 
 # The modules to check: every one a changed package or a changed go.mod is in.
 modules=()
-for i in ${pkg_dirs[@]+"${!pkg_dirs[@]}"}; do
-	if ! m=$(module_of "${pkg_dirs[$i]}"); then
-		say "${pkg_dirs[$i]} is in no Go module; not checked"
+for d in ${selected_dirs[@]+"${selected_dirs[@]}"}; do
+	if ! m=$(module_of "$d"); then
+		say "$d is in no Go module; not checked"
 		continue
 	fi
 	contains "$m" ${modules[@]+"${modules[@]}"} || modules+=("$m")
 done
+
+# THIS RUN'S OWN PLATFORM, and the others CI lints, darwin/arm64 and linux/amd64: a
+# linter and vet see only the files they would compile, so a change checked for one
+# platform alone passes a _linux.go file unread (#1452 merged one with 11 findings,
+# #1456).
+if ! run_platform=$(go env GOOS GOARCH) || [ -z "$run_platform" ]; then
+	cannot_tell "go env could not name this run's platform"
+fi
+run_platform=${run_platform%%$'\n'*}/${run_platform#*$'\n'}
+other_platforms=()
+for platform in darwin/arm64 linux/amd64; do
+	[ "$platform" = "$run_platform" ] || other_platforms+=("$platform")
+done
+
+# pkgs_for TEXT sets got to TEXT's lines, buildable's answer.
+got=()
+pkgs_for() {
+	local text=$1 line
+	got=()
+	while [ -n "$text" ]; do
+		line=${text%%$'\n'*}
+		case "$text" in
+		*$'\n'*) text=${text#*$'\n'} ;;
+		*) text= ;;
+		esac
+		[ -n "$line" ] && got+=("$line")
+	done
+}
 for m in ${mod_changed[@]+"${mod_changed[@]}"} ${build_only[@]+"${build_only[@]}"}; do
 	contains "$m" ${modules[@]+"${modules[@]}"} || modules+=("$m")
 done
@@ -736,9 +811,8 @@ for m in ${modules[@]+"${modules[@]}"}; do
 	label=$m
 	[ "$m" = . ] && label="the root module"
 
-	pkgs=()
-	for i in ${pkg_dirs[@]+"${!pkg_dirs[@]}"}; do
-		d=${pkg_dirs[$i]}
+	all_pkgs=()
+	for d in ${selected_dirs[@]+"${selected_dirs[@]}"}; do
 		[ "$(module_of "$d")" = "$m" ] || continue
 		if [ "$d" = "$m" ]; then
 			rel=.
@@ -747,9 +821,21 @@ for m in ${modules[@]+"${modules[@]}"}; do
 		else
 			rel=./${d#"$m"/}
 		fi
-		pkgs+=("$rel")
-		say "$label: $rel (${pkg_why[$i]})"
+		all_pkgs+=("$rel")
+		for i in ${pkg_dirs[@]+"${!pkg_dirs[@]}"}; do
+			[ "${pkg_dirs[$i]}" = "$d" ] && say "$label: $rel (${pkg_why[$i]})"
+		done
 	done
+
+	# FOR THIS RUN'S PLATFORM, the packages with files for it.
+	pkgs=()
+	if [ "${#all_pkgs[@]}" -gt 0 ]; then
+		if ! listed=$(cd "$m" && buildable "${run_platform%/*}" "${run_platform#*/}" "${all_pkgs[@]}"); then
+			fail "$label: which packages build for $run_platform"
+		fi
+		pkgs_for "$listed"
+		pkgs=(${got[@]+"${got[@]}"})
+	fi
 
 	if ! (
 		cd "$m" || exit 1
@@ -765,43 +851,71 @@ for m in ${modules[@]+"${modules[@]}"}; do
 		fail "$label: build or tidy"
 	fi
 
-	[ "${#pkgs[@]}" -gt 0 ] || continue
+	[ "${#all_pkgs[@]}" -gt 0 ] || continue
 
-	if ! (cd "$m" && printf 'verify: $ go vet %s\n' "${pkgs[*]}" && go vet "${pkgs[@]}"); then
-		fail "$label: go vet"
-	fi
-	if ! (cd "$m" && printf 'verify: $ go test -p 2 %s\n' "${pkgs[*]}" && go test -p 2 "${pkgs[@]}"); then
-		fail "$label: go test"
+	if [ "${#pkgs[@]}" -gt 0 ]; then
+		if ! (cd "$m" && printf 'verify: $ go vet %s\n' "${pkgs[*]}" && go vet "${pkgs[@]}"); then
+			fail "$label: go vet"
+		fi
+		if ! (cd "$m" && printf 'verify: $ go test -p 2 %s\n' "${pkgs[*]}" && go test -p 2 "${pkgs[@]}"); then
+			fail "$label: go test"
+		fi
 	fi
 
 	# golangci-lint runs for the root module, as scripts/gates/lint.sh does; tools/lint is
 	# checked by its own tests and by billetlint in CI.
+	[ "$m" = . ] || continue
+
 	# As lint.sh does: from the physical path, and never from a path holding glob
 	# syntax, which depguard reads as a pattern so a rule could check no file.
-	if [ "$m" = . ]; then
-		if ! here=$(pwd -P); then
-			fail "golangci-lint (could not read this directory)"
-		elif case "$here" in *[][*?{}]*) true ;; *) false ;; esac then
-			say "$here contains glob syntax ([ ] * ? { }), which depguard would read as a pattern; lint from a checkout whose path has none"
-			fail "golangci-lint (checkout path)"
-		elif command -v golangci-lint >/dev/null 2>&1; then
-			run "golangci-lint" env PWD="$here" golangci-lint run --allow-serial-runners --concurrency=4 "${pkgs[@]}"
-		else
-			say "golangci-lint is not installed; scripts/gates/tools.sh installs the pinned version"
-			fail "golangci-lint (not installed)"
-		fi
+	lint_from=
+	if ! here=$(pwd -P); then
+		fail "golangci-lint (could not read this directory)"
+	elif case "$here" in *[][*?{}]*) true ;; *) false ;; esac then
+		say "$here contains glob syntax ([ ] * ? { }), which depguard would read as a pattern; lint from a checkout whose path has none"
+		fail "golangci-lint (checkout path)"
+	elif command -v golangci-lint >/dev/null 2>&1; then
+		lint_from=$here
+	else
+		say "golangci-lint is not installed; scripts/gates/tools.sh installs the pinned version"
+		fail "golangci-lint (not installed)"
+	fi
 
-		# billetlint's forksafe, for both platforms CI lints, because a test that
-		# writes an executable bare is a flake on a later push and nothing here
-		# would say so; the whole tree is lint-custom's, in CI.
-		if billetlint=$(billetlint_binary); then
-			for target in darwin/arm64 linux/amd64; do
-				run "billetlint forksafe $target" env GOOS="${target%/*}" GOARCH="${target#*/}" \
-					"$billetlint" -forksafe "${pkgs[@]}"
-			done
-		else
-			fail "billetlint (could not build tools/lint)"
+	if [ -n "$lint_from" ] && [ "${#pkgs[@]}" -gt 0 ]; then
+		run "golangci-lint" env PWD="$lint_from" golangci-lint run --allow-serial-runners --concurrency=4 "${pkgs[@]}"
+	fi
+
+	# AND FOR THE OTHER PLATFORM CI CHECKS, vet and golangci-lint on the same changed
+	# packages, one after the other: the second pass costs what the first does, and
+	# never the whole module, which is CI's.
+	for platform in ${other_platforms[@]+"${other_platforms[@]}"}; do
+		if ! listed=$(buildable "${platform%/*}" "${platform#*/}" "${all_pkgs[@]}"); then
+			fail "which packages build for $platform"
 		fi
+		pkgs_for "$listed"
+		[ "${#got[@]}" -gt 0 ] || continue
+		run "go vet $platform" env GOOS="${platform%/*}" GOARCH="${platform#*/}" go vet "${got[@]}"
+		if [ -n "$lint_from" ]; then
+			run "golangci-lint $platform" env PWD="$lint_from" GOOS="${platform%/*}" GOARCH="${platform#*/}" \
+				golangci-lint run --allow-serial-runners --concurrency=4 "${got[@]}"
+		fi
+	done
+
+	# billetlint's forksafe, for both platforms CI lints, each on the packages with
+	# files for it, because a test that writes an executable bare is a flake on a
+	# later push and nothing here would say so; the whole tree is lint-custom's, in CI.
+	if billetlint=$(billetlint_binary); then
+		for target in darwin/arm64 linux/amd64; do
+			if ! listed=$(buildable "${target%/*}" "${target#*/}" "${all_pkgs[@]}"); then
+				fail "which packages build for $target"
+			fi
+			pkgs_for "$listed"
+			[ "${#got[@]}" -gt 0 ] || continue
+			run "billetlint forksafe $target" env GOOS="${target%/*}" GOARCH="${target#*/}" \
+				"$billetlint" -forksafe "${got[@]}"
+		done
+	else
+		fail "billetlint (could not build tools/lint)"
 	fi
 done
 
@@ -831,7 +945,7 @@ if [ "${#tf_files[@]}" -gt 0 ]; then
 	fi
 fi
 
-say "not run here, run by CI on every push: the race suite with coverage, the linux lint pass, billetlint over the whole tree, the cross builds, PostgreSQL and the rehearsals"
+say "not run here, run by CI on every push: the race suite with coverage, golangci-lint and billetlint over the whole tree, the cross builds, PostgreSQL and the rehearsals"
 
 if [ "${#failed[@]}" -gt 0 ]; then
 	say "FAILED: ${failed[*]}"

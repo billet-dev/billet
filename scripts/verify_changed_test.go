@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -75,12 +76,48 @@ func verifyFixtureNamed(t *testing.T, name string) (dir, bin string) {
 	hookGit(t, dir, "checkout", "-q", "-b", "junior-oct15-work")
 
 	bin = t.TempDir()
-	for _, name := range []string{"golangci-lint", "sphinx-build", "terraform"} {
+	for _, name := range []string{"sphinx-build", "terraform"} {
 		writeExecutable(t, filepath.Join(bin, name), "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \""+
 			filepath.Join(bin, name+".argv")+"\"\nexit \"${VERIFY_FAKE_STATUS:-0}\"\n")
 	}
 
+	// golangci-lint records the platform it was asked to lint for before its
+	// arguments, and fails for VERIFY_FAKE_STATUS=1 or when VERIFY_FAKE_LINT_FAILS
+	// names that GOOS.
+	writeExecutable(t, filepath.Join(bin, "golangci-lint"), "#!/bin/sh\n{ printf 'GOOS=%s GOARCH=%s\\n' \"${GOOS-}\" "+
+		"\"${GOARCH-}\"; printf '%s\\n' \"$@\"; } >> \""+filepath.Join(bin, "golangci-lint.argv")+"\"\n"+
+		"[ \"${VERIFY_FAKE_LINT_FAILS-}\" = \"${GOOS-}\" ] && [ -n \"${GOOS-}\" ] && exit 1\n"+
+		"exit \"${VERIFY_FAKE_STATUS:-0}\"\n")
+
 	return dir, bin
+}
+
+// otherPlatforms are the platforms verify-changed.sh vets and lints for besides
+// this one: darwin/arm64 and linux/amd64, less this host's.
+func otherPlatforms() []string {
+	var out []string
+
+	for _, p := range []string{"darwin/arm64", "linux/amd64"} {
+		if p != runtime.GOOS+"/"+runtime.GOARCH {
+			out = append(out, p)
+		}
+	}
+
+	return out
+}
+
+// lintCalls is what the fixture's golangci-lint records for one run over pkgs: this
+// platform's pass, its platform unset, then each other platform's.
+func lintCalls(pkgs ...string) string {
+	args := "run\n--allow-serial-runners\n--concurrency=4\n" + strings.Join(pkgs, "\n") + "\n"
+	out := "GOOS= GOARCH=\n" + args
+
+	for _, p := range otherPlatforms() {
+		goos, goarch, _ := strings.Cut(p, "/")
+		out += "GOOS=" + goos + " GOARCH=" + goarch + "\n" + args
+	}
+
+	return out
 }
 
 // fakeBilletlint is the fixture's cmd/billetlint: it appends its marker and
@@ -280,7 +317,7 @@ func TestVerifyChecksTheChangedPackagesAndNothingElse(t *testing.T) {
 			t.Errorf("the unchanged package a was named:\n%s", out)
 		}
 
-		if got, want := recorded(t, bin, "golangci-lint"), "run\n--allow-serial-runners\n--concurrency=4\n./b\n"; got != want {
+		if got, want := recorded(t, bin, "golangci-lint"), lintCalls("./b"); got != want {
 			t.Errorf("golangci-lint was called with %q, want %q", got, want)
 		}
 
@@ -426,6 +463,81 @@ func TestVerifyChecksTheChangedPackagesAndNothingElse(t *testing.T) {
 
 		code, out := runVerify(t, dir, bin, "FAKE_CLI_REFERENCE=fail")
 		wantVerify(t, out, code, 1, "fixture: a flag the reference does not document", "FAILED: the CLI reference")
+	})
+
+	// THE OTHER PLATFORM CI CHECKS IS VETTED AND LINTED TOO, on the changed packages
+	// alone (#1456): a Mac never compiles a _linux.go file, which CI's lint job does.
+	// Each platform's pass takes the packages with files for it, so a package whose
+	// only file is the other platform's is checked there and named here.
+	t.Run("a package with files only for the other platform is checked there", func(t *testing.T) {
+		t.Parallel()
+
+		other := otherPlatforms()[0]
+		goos, _, _ := strings.Cut(other, "/")
+
+		dir, bin := verifyFixture(t)
+		hookWrite(t, dir, "l/l_"+goos+".go", "package l\n\nfunc L() int { return 1 }\n")
+
+		code, out := runVerify(t, dir, bin)
+		wantVerify(t, out, code, 0, "./l has no Go file for "+runtime.GOOS+"/"+runtime.GOARCH,
+			"$ env GOOS="+goos)
+
+		if strings.Contains(out, "$ go test -p 2 ./l") || strings.Contains(out, "$ go vet ./l") {
+			t.Errorf("./l was vetted or tested for this host, where it has no file:\n%s", out)
+		}
+
+		var lint, forksafe string
+
+		for _, p := range otherPlatforms() {
+			if pGOOS, pGOARCH, _ := strings.Cut(p, "/"); pGOOS == goos {
+				lint += "GOOS=" + pGOOS + " GOARCH=" + pGOARCH + "\nrun\n--allow-serial-runners\n--concurrency=4\n./l\n"
+			}
+		}
+
+		for _, p := range []string{"darwin/arm64", "linux/amd64"} {
+			if pGOOS, _, _ := strings.Cut(p, "/"); pGOOS == goos {
+				forksafe += "v1 " + p + "\n  \"-forksafe\"\n  \"./l\"\n"
+			}
+		}
+
+		if got := recorded(t, bin, "golangci-lint"); got != lint {
+			t.Errorf("golangci-lint was called with %q, want %q\n%s", got, lint, out)
+		}
+
+		if got := recorded(t, bin, "billetlint"); got != forksafe {
+			t.Errorf("billetlint was called with %q, want %q\n%s", got, forksafe, out)
+		}
+	})
+
+	t.Run("a vet finding only the other platform compiles fails the run", func(t *testing.T) {
+		t.Parallel()
+
+		other := otherPlatforms()[0]
+		goos, _, _ := strings.Cut(other, "/")
+
+		dir, bin := verifyFixture(t)
+		hookWrite(t, dir, "v/v.go", "package v\n\nfunc V() int { return 1 }\n")
+		hookWrite(t, dir, "v/v_"+goos+".go", "package v\n\nimport \"fmt\"\n\nfunc W() { fmt.Printf(\"%d\\n\", \"s\") }\n")
+
+		code, out := runVerify(t, dir, bin)
+		wantVerify(t, out, code, 1, "FAILED: go vet "+other)
+
+		if strings.Contains(out, "FAILED: the root module: go vet") {
+			t.Errorf("this platform's vet failed, where the file is not compiled:\n%s", out)
+		}
+	})
+
+	t.Run("a lint finding only for the other platform fails the run", func(t *testing.T) {
+		t.Parallel()
+
+		other := otherPlatforms()[0]
+		goos, _, _ := strings.Cut(other, "/")
+
+		dir, bin := verifyFixture(t)
+		hookWrite(t, dir, "e/e.go", "package e\n\nfunc E() int { return 2 }\n")
+
+		code, out := runVerify(t, dir, bin, "VERIFY_FAKE_LINT_FAILS="+goos)
+		wantVerify(t, out, code, 1, "FAILED: golangci-lint "+other)
 	})
 
 	t.Run("an unformatted file fails gofmt", func(t *testing.T) {
