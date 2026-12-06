@@ -14,8 +14,9 @@ import (
 // cannot read whole is could-not-tell, never a dump with something left out.
 
 const (
-	// nlDumpBound is how long a whole dump may take, every receive's deadline counted from one start:
-	// a socket that never answers holds a sweep no longer than this.
+	// nlDumpBound bounds the wait for the kernel's answers to a dump, its tries included, every receive's
+	// deadline counted from one start: a socket that never answers holds a sweep no longer than this. It
+	// does not bound the kernel's building of a dump under its routing lock (see nlDump).
 	nlDumpBound = 5 * time.Second
 	// nlReceiveSize is one receive's buffer: the kernel writes a dump in pieces of at most 32 KiB, and a
 	// receive larger than this is refused as truncated, never read in part.
@@ -31,7 +32,7 @@ const (
 // errDumpChanged is a dump the kernel's tables changed under (NLM_F_DUMP_INTR), which nlDump asks again.
 var errDumpChanged = errors.New("changed while they were read")
 
-// nlDumpTries is how many times a dump the kernel's tables changed under is asked, within one bound: a
+// nlDumpTries is how many times in all a dump is asked when the kernel's tables change under it, within one bound: a
 // host with many guests' links reads its addresses in several pieces, and a neighbour's launch between
 // two of them would otherwise refuse a start.
 const nlDumpTries = 3
@@ -59,7 +60,8 @@ type dumpReader struct {
 
 // read takes one receive. Every message in it is the request's (its sequence and port), fits what is
 // left, and is followed only by its padding; a dump the kernel's tables changed under, one it refused,
-// overran or ended with an error, and anything after its end, are refused.
+// overran or ended with an error, and anything after its end within its receive, are refused. A later
+// receive is never read once the end is: receiveDump stops there.
 func (d *dumpReader) read(b []byte) error {
 	for len(b) > 0 {
 		if d.done {

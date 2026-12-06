@@ -312,12 +312,13 @@ func TestAReceiveIsBoundedAndReadWhole(t *testing.T) {
 		r, _ := pair(t)
 		errs := make(chan error, 1)
 
-		go func() {
-			errs <- receiveDump(r, &dumpReader{what: addressesWhat, seq: 1, pid: 7}, time.Now().Add(100*time.Millisecond),
-				1024, false)
-		}()
-
+		// THE CLOCK STARTS BEFORE THE DEADLINE IS SET, so the wait measured is never longer than it was.
 		start := time.Now()
+		deadline := start.Add(100 * time.Millisecond)
+
+		go func() {
+			errs <- receiveDump(r, &dumpReader{what: addressesWhat, seq: 1, pid: 7}, deadline, 1024, false)
+		}()
 
 		select {
 		case err := <-errs:
@@ -460,6 +461,10 @@ func TestTheHostsAddressDumpReadsThroughItsSocket(t *testing.T) {
 	if !strings.Contains(string(src), "receiveDump(fd, d, deadline, nlReceiveSize, true)") {
 		t.Fatal("the production read does not require the kernel as its sender")
 	}
+
+	if !strings.Contains(string(src), "return retryChanged(time.Now().Add(nlDumpBound), func(deadline time.Time)") {
+		t.Fatal("the production read does not ask again a dump the kernel's tables changed under")
+	}
 }
 
 // A DUMP THE KERNEL'S TABLES CHANGED UNDER IS ASKED AGAIN, AND NOTHING ELSE IS (#1472): a host with many
@@ -480,14 +485,20 @@ func TestADumpTheTablesChangedUnderIsAskedAgain(t *testing.T) {
 	}{
 		"changed twice, then whole": {[]error{changed, changed, nil}, time.Minute, 3, true},
 		"changed every time":        {[]error{changed, changed, changed, nil}, time.Minute, 3, false},
-		"refused otherwise":         {[]error{errors.New("egress: the list of this host's addresses overran"), nil}, time.Minute, 1, false},
-		"no time left":              {[]error{nil}, -time.Second, 0, false},
+		// A TRY THAT OUTLIVES THE BOUND IS THE LAST, and its change is what is said.
+		"changed past the bound": {[]error{changed, nil}, 50 * time.Millisecond, 1, false},
+		"refused otherwise":      {[]error{errors.New("egress: the list of this host's addresses overran"), nil}, time.Minute, 1, false},
+		"no time left":           {[]error{nil}, -time.Second, 0, false},
 	} {
 		asked := 0
 
-		msgs, err := retryChanged(time.Now().Add(c.deadline), func(time.Time) ([]nlMessage, error) {
+		msgs, err := retryChanged(time.Now().Add(c.deadline), func(deadline time.Time) ([]nlMessage, error) {
 			answer := c.answers[asked]
 			asked++
+
+			if name == "changed past the bound" {
+				time.Sleep(time.Until(deadline) + 10*time.Millisecond)
+			}
 
 			if answer != nil {
 				return nil, answer
@@ -495,6 +506,10 @@ func TestADumpTheTablesChangedUnderIsAskedAgain(t *testing.T) {
 
 			return whole, nil
 		})
+
+		if !c.ok && c.asked > 0 && errors.Is(c.answers[0], errDumpChanged) && !errors.Is(err, errDumpChanged) {
+			t.Errorf("%s: read as %v, want the change said", name, err)
+		}
 
 		if asked != c.asked || (err == nil) != c.ok || (c.ok && len(msgs) != 1) {
 			t.Errorf("%s: asked %d times (want %d), read %v (%v), want whole %t", name, asked, c.asked, msgs, err, c.ok)
@@ -529,6 +544,10 @@ func FuzzADumpReadsWholeOrNotAtAll(f *testing.F) {
 		walked, rest := 0, b
 		for len(rest) > 0 {
 			n := int(binary.NativeEndian.Uint32(rest[0:4]))
+			if len(rest) < unix.NLMSG_HDRLEN || n < unix.NLMSG_HDRLEN || n > len(rest) {
+				t.Fatalf("a dump read whole holds a message of %d bytes in %d", n, len(rest))
+			}
+
 			if binary.NativeEndian.Uint16(rest[4:6]) == unix.NLMSG_DONE {
 				if n != len(rest) && align4(n) != len(rest) {
 					t.Fatalf("a dump read whole holds %d bytes after its end", len(rest)-n)
