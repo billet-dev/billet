@@ -336,3 +336,41 @@ func TestASetupStoppedIsNotTimedOut(t *testing.T) {
 		t.Fatalf("a setup stopped in its warm-up is %+v, want stopped at warm_up", rec)
 	}
 }
+
+// A DECLARED START STANDS IN FOR THE CHECKOUT SERVICES (#1588): with a stack and a start both
+// declared, the checkout services compose brought up for the warm-up are stopped and removed
+// after it and before the start, as a workspace restored from a golden of the same
+// declaration starts it; the warm services run on.
+func TestADeclaredStartReplacesTheCheckoutServices(t *testing.T) {
+	t.Parallel()
+
+	g := aSetupGuest(stackDeclaration + "start:\n  argv: [npm, run, dev]\n")
+
+	if rec := Setup(t.Context(), theCheckout, g.steps()); rec.State != guestsetup.StateRan {
+		t.Fatalf("the setup is %+v, want ran", rec)
+	}
+
+	warmed, removed, started := -1, slices.Index(g.events, "remove api,migrate"), -1
+
+	for i, e := range g.events {
+		switch {
+		case strings.HasPrefix(e, "warm-up "):
+			warmed = i
+		case strings.HasPrefix(e, "start "):
+			started = i
+		}
+	}
+
+	if warmed < 0 || removed < warmed || started < removed {
+		t.Fatalf("the setup did %q, want the warm-up, then the checkout services removed, then the start",
+			g.events)
+	}
+
+	g.docker.mu.Lock()
+	held := slices.Clone(g.docker.held)
+	g.docker.mu.Unlock()
+
+	if len(held) != 1 || held[0].Service != "db" {
+		t.Fatalf("after the start dockerd holds %+v, want the warm service db alone", held)
+	}
+}

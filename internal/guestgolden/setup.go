@@ -51,7 +51,8 @@ func (s SetupSteps) clock() time.Time {
 // one, its warm-up run within what is left of that bound, and its start.argv started within
 // start.timeout. The warm-up and the start run as the workspace's account, and dockerd and
 // compose as root as the workspace's own Docker does, every step in the workspace's own
-// network and with its own secrets, never a build's. It records running when it begins and what
+// network, never a build's, with its file secrets in place and no environment secret in its
+// environment, as a golden's start has none. It records running when it begins and what
 // became of it when it ends, and answers that record. Whatever failed, the workspace is left
 // as it is: a setup never stops it.
 func Setup(ctx context.Context, checkout string, s SetupSteps) guestsetup.Record {
@@ -87,7 +88,7 @@ func (s SetupSteps) setup(ctx context.Context, checkout string, began time.Time)
 	case errors.Is(err, guestclone.ErrNoFile):
 		return guestsetup.Record{State: guestsetup.StateNoneDeclared, Commit: commit}
 	case err != nil:
-		return failed(guestsetup.ReasonCheckoutUnread, "", commit)
+		return failed(ended(ctx, guestsetup.ReasonCheckoutUnread), "", commit)
 	}
 
 	spec, err := goldenspec.Parse(raw)
@@ -106,8 +107,13 @@ func (s SetupSteps) setup(ctx context.Context, checkout string, began time.Time)
 	build, cancel := context.WithTimeout(ctx, spec.Build.Timeout)
 	defer cancel()
 
+	var d Docker
+
 	if !spec.Stackless() {
-		if reason, step := s.stack(build, spec, checkout); reason != "" {
+		var reason guestsetup.Reason
+
+		var step string
+		if d, reason, step = s.stack(build, spec, checkout); reason != "" {
 			return failed(reason, step, commit)
 		}
 	}
@@ -119,6 +125,16 @@ func (s SetupSteps) setup(ctx context.Context, checkout string, began time.Time)
 	}
 
 	if len(spec.Start.Argv) > 0 {
+		// THE START STARTS WHAT THE CHECKOUT SERVICES WOULD BE, as a workspace restored from a
+		// golden of the same declaration starts it: compose's checkout services, up for the
+		// warm-up, are stopped and removed first, so the start never runs on top of them.
+		if d != nil {
+			steps := StackSteps{Probe: s.Probe, Poll: s.Poll, Now: s.Now}
+			if why := removeCheckoutServices(build, spec, d, steps); why != "" {
+				return failed(ended(build, guestsetup.ReasonStackFailed), "start", commit)
+			}
+		}
+
 		start, cancel := context.WithTimeout(ctx, spec.Start.Timeout)
 		defer cancel()
 
@@ -145,25 +161,28 @@ func ended(ctx context.Context, why guestsetup.Reason) guestsetup.Reason {
 }
 
 // stack brings the declared compose stack up and waits for every declared service to be
-// healthy as the declaration judges it, within ctx: the reason and the step when it is not.
-// Unlike a golden's build it classes nothing and removes nothing: the stack is the
+// healthy as the declaration judges it, within ctx: its dockerd, or the reason and the step
+// when it is not. Unlike a golden's build it classes nothing, and removes nothing but, before
+// a declared start, the checkout services the start stands in for: the stack is the
 // workspace's own, every service of it running on.
-func (s SetupSteps) stack(ctx context.Context, spec goldenspec.Spec, checkout string) (guestsetup.Reason, string) {
+func (s SetupSteps) stack(ctx context.Context, spec goldenspec.Spec, checkout string) (Docker, guestsetup.Reason,
+	string,
+) {
 	if s.Docker == nil || s.Probe == nil {
-		return guestsetup.ReasonStackFailed, ""
+		return nil, guestsetup.ReasonStackFailed, ""
 	}
 
 	d := s.Docker(spec.Compose, checkout)
 	if d == nil {
-		return guestsetup.ReasonStackFailed, ""
+		return nil, guestsetup.ReasonStackFailed, ""
 	}
 
 	if err := d.Start(ctx); err != nil {
-		return ended(ctx, guestsetup.ReasonStackFailed), ""
+		return nil, ended(ctx, guestsetup.ReasonStackFailed), ""
 	}
 
 	if err := d.Up(ctx); err != nil {
-		return ended(ctx, guestsetup.ReasonStackFailed), ""
+		return nil, ended(ctx, guestsetup.ReasonStackFailed), ""
 	}
 
 	steps := StackSteps{Probe: s.Probe, Poll: s.Poll, Now: s.Now}
@@ -172,9 +191,9 @@ func (s SetupSteps) stack(ctx context.Context, spec goldenspec.Spec, checkout st
 	// says it never will is unhealthy, each named.
 	for _, name := range spec.ServiceNames() {
 		if why := awaitHealthySince(ctx, spec, []string{name}, time.Time{}, d, steps); why != "" {
-			return ended(ctx, guestsetup.ReasonStackUnhealthy), name
+			return nil, ended(ctx, guestsetup.ReasonStackUnhealthy), name
 		}
 	}
 
-	return "", ""
+	return d, "", ""
 }

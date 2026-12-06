@@ -11,6 +11,7 @@ import (
 	"github.com/junioryono/billet/internal/alloc"
 	"github.com/junioryono/billet/internal/config"
 	"github.com/junioryono/billet/internal/guestsetup"
+	"github.com/junioryono/billet/internal/nodeapi"
 	"github.com/junioryono/billet/internal/provider"
 	"github.com/junioryono/billet/internal/workspace"
 	"github.com/junioryono/billet/internal/workspacectl"
@@ -174,7 +175,8 @@ func TestRealFirecrackerBaseGoldenSetsUpEachRepository(t *testing.T) {
 		})
 
 		running := time.Since(requested)
-		sh := openGuestShell(t, s, workspaceIn(t, s, ws.ID).CurrentCompute)
+		compute := workspaceIn(t, s, ws.ID).CurrentCompute
+		sh := openGuestShell(t, s, compute)
 
 		// WHAT ITS GUEST RECORDS, read where the guest keeps it, until it has ended.
 		var rec guestsetup.Record
@@ -192,6 +194,22 @@ func TestRealFirecrackerBaseGoldenSetsUpEachRepository(t *testing.T) {
 
 			return rec.State != guestsetup.StateRunning
 		})
+
+		// AND AS THE PLANE READS IT: the guest's own agent-state service, over the node's relay,
+		// answers the record the guest wrote, whole.
+		stream, err := s.wire.OpenNodeStream(t.Context(), s.node, nodeapi.StreamOpen{
+			Kind: nodeapi.StreamWorkspaceSetup, Compute: compute,
+		})
+		if err != nil {
+			t.Fatalf("%s: open the setup's stream: %v", tc.ref, err)
+		}
+
+		answered, err := guestsetup.ReadAnswer(stream)
+		_ = stream.Close()
+
+		if err != nil || answered != rec {
+			t.Fatalf("%s: the guest's service answered %+v (%v), want its record %+v", tc.ref, answered, err, rec)
+		}
 
 		t.Logf("MEASURED: workspace %s (%s, %s) ran %s after its create and its setup ended %s %s %s in %.0fs, at %s",
 			ws.Name, ws.ID, tc.ref, running.Round(time.Second), rec.State, rec.Reason, rec.Step, rec.Seconds,

@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"io"
 	"sync"
 	"time"
 
@@ -14,20 +15,28 @@ import (
 	"github.com/junioryono/billet/internal/workspace"
 )
 
-// agentReader asks a running workspace's guest, over its node's relay channel, what its
-// coding agent is doing (#1324): the node writes the one request the guest's service
-// answers, and what comes back is the guest's word, read here strictly and bounded, and
-// shown only as its. It decides nothing here; a scheduled run may end on it (#1321).
+// guestReader asks a running workspace's guest one question over its node's relay channel,
+// a stream of kind whose answer parse reads: what its coding agent is doing (#1324, the
+// agentReader), or what became of its repository's setup (#1588, the setupReader). The
+// node writes the one request the guest's service answers, and what comes back is the
+// guest's word, read here strictly and bounded, and shown only as its. It decides nothing
+// here; a scheduled run may end on the agent's (#1321).
 //
 // A READ NEVER FAILS OR HOLDS A WORKSPACE'S SHOW: anything it cannot read is an unknown
-// read with a reason from a closed set, never an error and never an agent that is not
-// running, and every reader is answered by its read's deadline whatever the read itself
-// is still waiting on. Reads of one compute within agentReadFresh share one answer, and
+// read with a reason from a closed set (unknown), never an error and never an agent that is
+// not running nor a setup that did not run, and every reader is answered by its read's
+// deadline whatever the read itself is still waiting on. Reads of one compute within agentReadFresh share one answer, and
 // reads made while one is asked wait on it, so viewers that poll a workspace ask its guest
 // once; at most agentAsksAtOnce computes are asked at once.
-type agentReader struct {
+type guestReader[T any] struct {
 	computes checkoutComputes
 	plane    previewStreams
+	// kind is the stream asked, parse what reads its answer, unknown an unknown read for a
+	// reason, and why the reason an answer is unknown for, "" for one read.
+	kind    nodeapi.StreamKind
+	parse   func(io.Reader) T
+	unknown func(why string) T
+	why     func(T) string
 	// wait bounds one read, agentReadWait when zero; fresh is how long an answer is shared,
 	// agentReadFresh when zero; a test sets both, and the clock.
 	wait  time.Duration
@@ -35,21 +44,27 @@ type agentReader struct {
 	now   func() time.Time
 
 	mu       sync.Mutex
-	answered map[string]agentAnswer
-	asking   map[string]*agentAsk
+	answered map[string]guestAnswer[T]
+	asking   map[string]*guestAsk[T]
 }
 
-// agentAnswer is one compute's last read, and when it was made.
-type agentAnswer struct {
-	state api.AgentState
+// agentReader is the reader of a workspace's coding agent's state (#1324).
+type agentReader = guestReader[api.AgentState]
+
+// agentAnswer is one compute's last read of its agent.
+type agentAnswer = guestAnswer[api.AgentState]
+
+// guestAnswer is one compute's last read, and when it was made.
+type guestAnswer[T any] struct {
+	state T
 	at    time.Time
 }
 
-// agentAsk is a read under way, which every reader of its compute waits on until its
+// guestAsk is a read under way, which every reader of its compute waits on until its
 // deadline.
-type agentAsk struct {
+type guestAsk[T any] struct {
 	done     chan struct{}
-	state    api.AgentState
+	state    T
 	deadline time.Time
 	// stale is a read begun before its compute was forgotten (#1462): what it finds is what the agent
 	// did before a start its guest accepted, which is nobody's to keep, and no reader joins it.
@@ -72,14 +87,15 @@ const (
 	agentAsksAtOnce = 64
 )
 
-// newAgentReader is the reader over the ledger's computes and the plane's relay.
+// newAgentReader is the agent's reader over the ledger's computes and the plane's relay.
 func newAgentReader(computes checkoutComputes, plane previewStreams) *agentReader {
-	return &agentReader{computes: computes, plane: plane, now: time.Now, answered: map[string]agentAnswer{},
-		asking: map[string]*agentAsk{}}
+	return &agentReader{computes: computes, plane: plane, kind: nodeapi.StreamWorkspaceAgent, parse: parseAgent,
+		unknown: unknownAgent, why: func(s api.AgentState) string { return s.Why }, now: time.Now,
+		answered: map[string]agentAnswer{}, asking: map[string]*guestAsk[api.AgentState]{}}
 }
 
 // freshness is how long one read answers every reader of its compute.
-func (r *agentReader) freshness() time.Duration {
+func (r *guestReader[T]) freshness() time.Duration {
 	if r.fresh > 0 {
 		return r.fresh
 	}
@@ -88,8 +104,8 @@ func (r *agentReader) freshness() time.Duration {
 }
 
 // lifetime is how long state answers every reader of its compute: unreachable backs off.
-func (r *agentReader) lifetime(state api.AgentState) time.Duration {
-	if state.Why == apiwire.AgentWhyUnreachable {
+func (r *guestReader[T]) lifetime(state T) time.Duration {
+	if r.why(state) == apiwire.AgentWhyUnreachable {
 		return agentBackOff * r.freshness()
 	}
 
@@ -97,7 +113,7 @@ func (r *agentReader) lifetime(state api.AgentState) time.Duration {
 }
 
 // bound is how long one read may take.
-func (r *agentReader) bound() time.Duration {
+func (r *guestReader[T]) bound() time.Duration {
 	if r.wait > 0 {
 		return r.wait
 	}
@@ -110,10 +126,10 @@ func unknownAgent(why string) api.AgentState {
 	return api.AgentState{Read: apiwire.AgentUnknown, Why: why, ReportedBy: apiwire.AgentReportedByGuest}
 }
 
-// read is what ws's agent is doing, as its guest reports it, or why that is unknown.
-func (r *agentReader) read(ctx context.Context, ws workspace.Workspace) api.AgentState {
+// read is what ws's guest answers, or why that is unknown.
+func (r *guestReader[T]) read(ctx context.Context, ws workspace.Workspace) T {
 	if ws.State != workspace.StateRunning || ws.CurrentCompute == "" {
-		return unknownAgent(apiwire.AgentWhyStarting)
+		return r.unknown(apiwire.AgentWhyStarting)
 	}
 
 	compute := ws.CurrentCompute
@@ -131,7 +147,7 @@ func (r *agentReader) read(ctx context.Context, ws workspace.Workspace) api.Agen
 		// A READ FROM BEFORE A START ITS GUEST ACCEPTED answers nobody: asked again once it ends.
 		r.mu.Unlock()
 
-		return unknownAgent(apiwire.AgentWhyBusy)
+		return r.unknown(apiwire.AgentWhyBusy)
 	}
 
 	if !under {
@@ -140,12 +156,12 @@ func (r *agentReader) read(ctx context.Context, ws workspace.Workspace) api.Agen
 		if len(r.asking) >= agentAsksAtOnce {
 			r.mu.Unlock()
 
-			return unknownAgent(apiwire.AgentWhyBusy)
+			return r.unknown(apiwire.AgentWhyBusy)
 		}
 
 		// ONE DEADLINE, the read's and every reader's: what the read finds after it is
 		// nobody's answer.
-		ask = &agentAsk{done: make(chan struct{}), deadline: time.Now().Add(r.bound())}
+		ask = &guestAsk[T]{done: make(chan struct{}), deadline: time.Now().Add(r.bound())}
 		r.asking[compute] = ask
 
 		// ITS OWN BOUND, NOT ITS CALLER'S: a reader that went away never ends the read the
@@ -164,16 +180,16 @@ func (r *agentReader) read(ctx context.Context, ws workspace.Workspace) api.Agen
 	case <-ask.done:
 		return ask.state
 	case <-timer.C:
-		return unknownAgent(apiwire.AgentWhyUnreachable)
+		return r.unknown(apiwire.AgentWhyUnreachable)
 	case <-ctx.Done():
-		return unknownAgent(apiwire.AgentWhyUnreachable)
+		return r.unknown(apiwire.AgentWhyUnreachable)
 	}
 }
 
 // forget drops compute's answer kept, so its next read asks its guest (#1462): a start its guest
 // has just accepted is never shown as what the agent did before it. A read under way answers its
 // own readers, and keeps nothing for anyone after.
-func (r *agentReader) forget(compute string) {
+func (r *guestReader[T]) forget(compute string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -188,7 +204,7 @@ func (r *agentReader) forget(compute string) {
 // lets them go. AN ANSWER FOUND AFTER THE DEADLINE IS NOBODY'S: every reader was answered
 // unknown at it, and it is not given; unreachable is kept in its place, so a guest that
 // holds its stream past every deadline is asked again only once the answer is stale.
-func (r *agentReader) ask(ctx context.Context, compute string, ask *agentAsk) {
+func (r *guestReader[T]) ask(ctx context.Context, compute string, ask *guestAsk[T]) {
 	ctx, cancel := context.WithDeadline(ctx, ask.deadline)
 	defer cancel()
 
@@ -207,7 +223,7 @@ func (r *agentReader) ask(ctx context.Context, compute string, ask *agentAsk) {
 	delete(r.asking, compute)
 
 	if !found.Before(ask.deadline) {
-		state = unknownAgent(apiwire.AgentWhyUnreachable)
+		state = r.unknown(apiwire.AgentWhyUnreachable)
 	}
 
 	ask.state = state
@@ -223,13 +239,13 @@ func (r *agentReader) ask(ctx context.Context, compute string, ask *agentAsk) {
 // HERE: the read runs on a goroutine of its own that several readers wait on, which nothing
 // else recovers, so one would end the control plane, scheduling included. What it panicked
 // with is never quoted.
-func (r *agentReader) safely(ctx context.Context, compute string) api.AgentState {
-	var state api.AgentState
+func (r *guestReader[T]) safely(ctx context.Context, compute string) T {
+	var state T
 
 	func() {
 		defer func() {
 			if recover() != nil {
-				state = unknownAgent(apiwire.AgentWhyUnreachable)
+				state = r.unknown(apiwire.AgentWhyUnreachable)
 			}
 		}()
 
@@ -242,7 +258,7 @@ func (r *agentReader) safely(ctx context.Context, compute string) api.AgentState
 // keep records compute's answer as observed then, its age counted from the observation,
 // first letting go of every stale one and, while the answers kept are still at their
 // bound, of the oldest. The caller holds mu.
-func (r *agentReader) keep(compute string, state api.AgentState, observed time.Time) {
+func (r *guestReader[T]) keep(compute string, state T, observed time.Time) {
 	now := r.now()
 
 	if len(r.answered) >= agentAnswersKept {
@@ -264,21 +280,20 @@ func (r *agentReader) keep(compute string, state api.AgentState, observed time.T
 		delete(r.answered, oldest)
 	}
 
-	r.answered[compute] = agentAnswer{state: state, at: observed}
+	r.answered[compute] = guestAnswer[T]{state: state, at: observed}
 }
 
 // readOnce asks compute's guest over its node's relay, within ctx, which carries the read's
 // deadline.
-func (r *agentReader) readOnce(ctx context.Context, compute string) api.AgentState {
+func (r *guestReader[T]) readOnce(ctx context.Context, compute string) T {
 	cmp, err := r.computes.WorkspaceCompute(ctx, compute)
 	if err != nil {
-		return unknownAgent(apiwire.AgentWhyUnreachable)
+		return r.unknown(apiwire.AgentWhyUnreachable)
 	}
 
-	stream, err := r.plane.OpenNodeStream(ctx, cmp.Node, nodeapi.StreamOpen{Kind: nodeapi.StreamWorkspaceAgent,
-		Compute: cmp.ID})
+	stream, err := r.plane.OpenNodeStream(ctx, cmp.Node, nodeapi.StreamOpen{Kind: r.kind, Compute: cmp.ID})
 	if err != nil {
-		return unknownAgent(agentStreamWhy(err))
+		return r.unknown(agentStreamWhy(err))
 	}
 	defer stream.Close()
 
@@ -286,6 +301,11 @@ func (r *agentReader) readOnce(ctx context.Context, compute string) api.AgentSta
 	stop := context.AfterFunc(ctx, func() { _ = stream.Close() })
 	defer stop()
 
+	return r.parse(stream)
+}
+
+// parseAgent reads a guest's answer of what its agent is doing.
+func parseAgent(stream io.Reader) api.AgentState {
 	answer, err := guestagentstate.ReadAnswer(stream)
 
 	switch {

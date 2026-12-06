@@ -118,7 +118,7 @@ type WorkspaceResponse struct {
 	Agent *AgentState `json:"agent,omitempty"`
 	// GoldenBase says it was restored from the deployment's base golden (#1588), its
 	// repository having no golden of its own: it cloned its repository and runs its setup in
-	// its own guest.
+	// its own guest. Never a fork's, which is its source's copy and runs no setup.
 	GoldenBase bool `json:"golden_base,omitempty"`
 	// Setup is what became of its repository's setup, AS ITS GUEST REPORTS IT (#1588), read
 	// when one workspace from the base golden is shown and it runs; absent otherwise. Present

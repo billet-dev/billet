@@ -29,6 +29,8 @@ func TestARecordReadsBackAsWritten(t *testing.T) {
 		{State: StateFailed, Reason: ReasonStartFailed, Step: "start", Commit: aCommit},
 		{State: StateFailed, Reason: ReasonTimedOut, Step: "warm_up", Commit: aCommit},
 		{State: StateFailed, Reason: ReasonNotStarted},
+		{State: StateFailed, Reason: ReasonStopped, Step: "warm_up", Commit: aCommit},
+		{State: StateRan, Commit: strings.Repeat("e", 64), Seconds: 2},
 	} {
 		line, err := rec.Encode()
 		if err != nil {
@@ -54,18 +56,19 @@ func TestWhatNoGuestWritesIsRefused(t *testing.T) {
 	t.Parallel()
 
 	for name, line := range map[string]string{
-		"an unknown state":          `{"state":"done"}`,
-		"a failure with no reason":  `{"state":"failed"}`,
-		"an unknown reason":         `{"state":"failed","reason":"exploded"}`,
-		"a reason beside a success": `{"state":"ran","reason":"timed_out"}`,
-		"a step beside a success":   `{"state":"ran","step":"warm_up"}`,
-		"a step out of grammar":     `{"state":"failed","reason":"stack_unhealthy","step":"Post Gres"}`,
-		"a commit cut short":        `{"state":"ran","commit":"0123"}`,
-		"a negative time":           `{"state":"ran","seconds":-1}`,
-		"an unknown member":         `{"state":"ran","note":"hello"}`,
-		"two values":                `{"state":"ran"}{"state":"ran"}`,
-		"a member twice":            `{"state":"failed","state":"ran"}`,
-		"another spelling":          `{ "state":"ran"}`,
+		"an unknown state":           `{"state":"done"}`,
+		"a failure with no reason":   `{"state":"failed"}`,
+		"an unknown reason":          `{"state":"failed","reason":"exploded"}`,
+		"a reason beside a success":  `{"state":"ran","reason":"timed_out"}`,
+		"a step beside a success":    `{"state":"ran","step":"warm_up"}`,
+		"a step out of grammar":      `{"state":"failed","reason":"stack_unhealthy","step":"Post Gres"}`,
+		"a commit cut short":         `{"state":"ran","commit":"0123"}`,
+		"a commit of neither length": `{"state":"ran","commit":"` + strings.Repeat("e", 52) + `"}`,
+		"a negative time":            `{"state":"ran","seconds":-1}`,
+		"an unknown member":          `{"state":"ran","note":"hello"}`,
+		"two values":                 `{"state":"ran"}{"state":"ran"}`,
+		"a member twice":             `{"state":"failed","state":"ran"}`,
+		"another spelling":           `{ "state":"ran"}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

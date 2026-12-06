@@ -119,8 +119,9 @@ type Record struct {
 // ErrMalformed is a record or an answer that is not a setup's.
 var ErrMalformed = errors.New("guestsetup: the guest's answer is not a setup's record")
 
-// commitRule is a whole commit as git names one.
-var commitRule = regexp.MustCompile(`^[0-9a-f]{40}$`)
+// commitRule is a whole commit as git names one: 40 lower-case hexadecimal digits, or 64 in a
+// repository of SHA-256 objects, as guestclone holds the clone's commit.
+var commitRule = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
 
 // maxSeconds bounds a setup's time: a build's longest bound and a start's, with room.
 const maxSeconds = 4 * 60 * 60

@@ -25,6 +25,8 @@ func TestASetupIsSaidInBilletsWords(t *testing.T) {
 		{apiwire.SetupState{Read: apiwire.SetupRead, State: "failed", Reason: "warm_up_failed", Step: "warm_up"},
 			[]string{"failed, its warm-up exited other than 0", `at "warm_up"`, "the workspace runs on",
 				"guest's journal"}},
+		{apiwire.SetupState{Read: apiwire.SetupRead, State: "failed", Reason: "stopped", Step: "warm_up"},
+			[]string{"its guest stopped it before it ended", `at "warm_up"`}},
 		{apiwire.SetupState{Read: apiwire.SetupRead, State: "failed", Reason: "stack_unhealthy", Step: "postgres"},
 			[]string{"a declared service never became healthy", `at "postgres"`}},
 		{apiwire.SetupState{Read: apiwire.SetupUnknown, Why: apiwire.AgentWhyNodeTooOld},

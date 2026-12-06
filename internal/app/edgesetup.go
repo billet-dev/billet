@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"io"
 	"time"
 
 	"github.com/junioryono/billet/internal/api"
@@ -13,42 +14,30 @@ import (
 )
 
 // setupBound bounds one read of a workspace's setup: the relay's open, the node's ask and the
-// guest's one line, as an agent's state's read is bounded.
+// guest's one line, shorter than an agent's, since a show waits on both.
 const setupBound = 2 * time.Second
 
 // setupReader asks a running workspace's guest, over its node's relay channel, what became
-// of its repository's setup (#1588). It is read only when one workspace is shown, so it keeps
-// no answers and limits nothing beyond its bound.
-type setupReader struct {
-	computes checkoutComputes
-	plane    previewStreams
+// of its repository's setup (#1588), on the agent's reader's machinery: reads of one compute
+// share an answer and those under way are joined, an unreachable answer is kept longer, and
+// at most as many computes are asked at once as an agent's reader asks, so a show polled
+// asks its guest rarely, whatever its guest does with its stream.
+type setupReader = guestReader[api.SetupState]
+
+// newSetupReader is the setup's reader over the ledger's computes and the plane's relay.
+func newSetupReader(computes checkoutComputes, plane previewStreams) *setupReader {
+	return &setupReader{computes: computes, plane: plane, kind: nodeapi.StreamWorkspaceSetup, parse: parseSetup,
+		unknown: unknownSetup, why: func(s api.SetupState) string { return s.Why }, wait: setupBound,
+		now: time.Now, answered: map[string]guestAnswer[api.SetupState]{},
+		asking: map[string]*guestAsk[api.SetupState]{}}
 }
 
 func unknownSetup(why string) api.SetupState {
 	return api.SetupState{Read: apiwire.SetupUnknown, Why: why, ReportedBy: apiwire.AgentReportedByGuest}
 }
 
-// read is ws's setup's state, or why it is unknown: never an error.
-func (r *setupReader) read(ctx context.Context, ws workspace.Workspace) api.SetupState {
-	ctx, cancel := context.WithTimeout(ctx, setupBound)
-	defer cancel()
-
-	cmp, err := r.computes.WorkspaceCompute(ctx, ws.CurrentCompute)
-	if err != nil {
-		return unknownSetup(apiwire.AgentWhyUnreachable)
-	}
-
-	stream, err := r.plane.OpenNodeStream(ctx, cmp.Node, nodeapi.StreamOpen{Kind: nodeapi.StreamWorkspaceSetup,
-		Compute: cmp.ID})
-	if err != nil {
-		return unknownSetup(agentStreamWhy(err))
-	}
-	defer stream.Close()
-
-	// THE READ ENDS WITH ITS BOUND, whatever the guest does: the stream is closed under it.
-	stop := context.AfterFunc(ctx, func() { _ = stream.Close() })
-	defer stop()
-
+// parseSetup reads a guest's answer of what became of its setup.
+func parseSetup(stream io.Reader) api.SetupState {
 	rec, err := guestsetup.ReadAnswer(stream)
 
 	switch {
@@ -71,7 +60,9 @@ var _ api.SetupStateReader = (*edgeWorkspaces)(nil)
 // asked as a base's is, so its answer, never asked or otherwise, says what the golden could
 // not; one that does not run has no setup to say.
 func (e *edgeWorkspaces) SetupState(ctx context.Context, ws workspace.Workspace) (bool, *api.SetupState) {
-	if ws.GoldenID == "" {
+	// A FORK IS ITS SOURCE'S COPY, never a clone of its repository with a setup of its own,
+	// whatever golden its source started from: its guest is asked nothing.
+	if ws.GoldenID == "" || ws.ForkedFrom != "" {
 		return false, nil
 	}
 

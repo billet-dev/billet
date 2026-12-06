@@ -70,7 +70,16 @@ func setupRun(ctx context.Context, env cli.Env, args []string) error {
 	defer stop()
 
 	log := slog.New(slog.NewTextHandler(env.Stderr, nil))
-	write := func(r guestsetup.Record) error { return guestsetup.WriteStatus(*status, r) }
+	// A RECORD THAT COULD NOT BE WRITTEN IS SAID IN THE JOURNAL: the setup goes on, and its
+	// service answers whatever was last written, which is never this.
+	write := func(r guestsetup.Record) error {
+		err := guestsetup.WriteStatus(*status, r)
+		if err != nil {
+			log.Warn("what became of the repository's setup could not be recorded", "state", r.State, "error", err)
+		}
+
+		return err
+	}
 
 	checkout, err := resolveCheckout(*link)
 	if err != nil {
