@@ -129,12 +129,11 @@ func (s *Server) appPageRoutes() []string {
 	return out
 }
 
-// appHeaders are the app's own over the edge's: its policy, and the referrer its sign-out
-// form needs, since a form posted under no-referrer writes Origin: null, which the sign-out's
-// origin check refuses.
+// appHeaders are the app's own over the edge's: its policy. The referrer its sign-out form
+// needs (a form posted under no-referrer writes Origin: null, which the sign-out's origin
+// check refuses) is postsItself's, which every one of the app's pages is mounted behind.
 func appHeaders(w http.ResponseWriter) {
 	w.Header().Set("Content-Security-Policy", appPolicy)
-	w.Header().Set("Referrer-Policy", "same-origin")
 }
 
 // servePage writes the app's page to a signed-in browser's navigation.

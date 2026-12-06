@@ -80,7 +80,8 @@ func TestEveryAppRouteIsItsPageOrASignIn(t *testing.T) {
 		p := appPathOf(rt)
 
 		if rec := one.do(http.MethodGet, p, func(req *http.Request) { navigate(req); b.send(req) }); rec.Code !=
-			http.StatusOK || !isAppPage(rec) || rec.Header().Get("Content-Security-Policy") != appPolicy {
+			http.StatusOK || !isAppPage(rec) || rec.Header().Get("Content-Security-Policy") != appPolicy ||
+			rec.Header().Get("Referrer-Policy") != "same-origin" {
 			t.Errorf("%s signed in: %d %s", p, rec.Code, rec.Header().Get("Content-Security-Policy"))
 		}
 
