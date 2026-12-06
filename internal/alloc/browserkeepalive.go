@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -329,6 +331,12 @@ func (a *Allocator) FireKeepAlive(ctx context.Context, fire KeepAliveFire) (brow
 		s, _, err = a.createSessionTx(ctx, tx, req, now)
 		if err != nil {
 			return err
+		}
+
+		// A PROBE ITS SESSION'S LIST DOES NOT ALLOW (#1031) could only end unknown, its page blocked:
+		// not run, recorded nowhere, until the list or the probe changes.
+		if s.AllowedHosts != nil && !probeAllowed(k.Probe.URL, s.AllowedHosts) {
+			return &KeepAliveSkip{Reason: browser.RunNotRun}
 		}
 
 		run = browser.KeepAliveRun{ID: runID, ContextID: k.ContextID, ApplicationID: k.ApplicationID,
@@ -662,4 +670,11 @@ func keepAliveRunFrom(r *ledgerdb.BrowserKeepaliveRun) browser.KeepAliveRun {
 		SessionID: r.SessionID, Answer: browser.SignIn(r.Answer), Reason: browser.RunReason(r.Reason),
 		CreatedAt: parseStamp(r.CreatedAt), EndedAt: endedStamp(r.EndedAt), Settings: r.Settings,
 	}
+}
+
+// probeAllowed says whether a probe of raw is a page of one of hosts, a list of allowed hosts.
+func probeAllowed(raw string, hosts []string) bool {
+	u, err := url.Parse(raw)
+
+	return err == nil && slices.Contains(hosts, strings.ToLower(u.Hostname()))
 }

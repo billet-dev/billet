@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/junioryono/billet/internal/application"
+	"github.com/junioryono/billet/internal/guestbrowser"
 )
 
 func mustHosts(t *testing.T, hosts ...string) *Policy {
@@ -148,8 +149,18 @@ func TestASessionsListThatDoesNotReadIsRefused(t *testing.T) {
 func TestEveryAllowedHostTheAPIAdmitsCompilesOnTheNode(t *testing.T) {
 	t.Parallel()
 
-	if MaxHosts != application.MaxAllowedHosts {
-		t.Fatalf("the node takes %d allowed hosts and the API %d", MaxHosts, application.MaxAllowedHosts)
+	if MaxHosts != application.MaxAllowedHosts || guestbrowser.MaxHosts != application.MaxAllowedHosts {
+		t.Fatalf("the node takes %d allowed hosts, its engine %d and the API %d", MaxHosts, guestbrowser.MaxHosts,
+			application.MaxAllowedHosts)
+	}
+
+	// THE ENGINE'S GRAMMAR TOO, which the node asks before it restores anything.
+	compiles := func(host string) error {
+		if _, err := CompileHosts([]string{host}); err != nil {
+			return err
+		}
+
+		return guestbrowser.CheckHosts([]string{host})
 	}
 
 	seeds := []string{
@@ -167,8 +178,8 @@ func TestEveryAllowedHostTheAPIAdmitsCompilesOnTheNode(t *testing.T) {
 			continue
 		}
 
-		if _, err := CompileHosts([]string{got}); err != nil {
-			t.Errorf("the API admits %q and the node refuses it: %v", got, err)
+		if err := compiles(got); err != nil {
+			t.Errorf("the API admits %q and the node or its engine refuses it: %v", got, err)
 		}
 	}
 
@@ -194,8 +205,8 @@ func TestEveryAllowedHostTheAPIAdmitsCompilesOnTheNode(t *testing.T) {
 
 		admitted++
 
-		if _, err := CompileHosts([]string{got}); err != nil {
-			t.Fatalf("the API admits %q and the node refuses it: %v", got, err)
+		if err := compiles(got); err != nil {
+			t.Fatalf("the API admits %q and the node or its engine refuses it: %v", got, err)
 		}
 	}
 

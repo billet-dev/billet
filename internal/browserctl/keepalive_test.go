@@ -2,6 +2,7 @@ package browserctl
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -412,6 +413,54 @@ func TestAKeepAliveSlotAQuotaRefusedIsTriedAgainSoon(t *testing.T) {
 
 // A KEEP-ALIVE WHOSE SESSION WOULD RUN UNDER A LIST NO NODE ENFORCES SKIPS ITS SLOT AS NOT RUN
 // (#1031), records no session, and is tried again after its back-off, never as no capacity.
+// A KEEP-ALIVE WHOSE PROBE ITS LIST DOES NOT ALLOW IS NOT RUN (#1031), where a node enforces the list:
+// its page would be blocked and its run could only end unknown. One whose probe its list allows runs.
+func TestAKeepAliveWhoseProbeItsListBlocksIsNotRun(t *testing.T) {
+	t.Parallel()
+
+	h := newKeepAliveHarness(t)
+
+	if _, err := h.a.SetApplicationAllowedHosts(t.Context(), h.app.ID, []string{"www.amazon.com"},
+		"operator test"); err != nil {
+		t.Fatal(err)
+	}
+
+	before, err := h.a.BrowserSessionsOf(t.Context(), h.app.ID, true, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	k, _ := h.keepAlive(t)
+	h.advance(k.NextAt.Sub(h.clock()))
+	h.pass(t)
+
+	after, run := h.keepAlive(t)
+	if run == nil || run.SessionID != "" || run.Reason != browser.RunNotRun || !after.NextAt.After(k.NextAt) {
+		t.Errorf("a slot whose probe its list blocks ran %+v, the keep-alive %+v", run, after)
+	}
+
+	if got, err := h.a.BrowserSessionsOf(t.Context(), h.app.ID, true, 100); err != nil || len(got) != len(before) {
+		t.Errorf("a keep-alive whose probe its list blocks left %d sessions, %v; want the %d before", len(got), err,
+			len(before))
+	}
+
+	// ITS PROBE'S HOST LISTED, the next slot runs, held to the list.
+	if _, err := h.a.SetApplicationAllowedHosts(t.Context(), h.app.ID, []string{"app.example", "www.amazon.com"},
+		"operator test"); err != nil {
+		t.Fatal(err)
+	}
+
+	h.advance(after.NextAt.Sub(h.clock()))
+	h.pass(t)
+
+	if _, run := h.keepAlive(t); run == nil || run.SessionID == "" {
+		t.Fatalf("a slot whose probe its list allows ran %+v, want a session", run)
+	} else if got := h.session(t, run.SessionID); !slices.Equal(got.AllowedHosts, []string{"app.example",
+		"www.amazon.com"}) {
+		t.Errorf("the keep-alive's session was held to %v, want the application's list", got.AllowedHosts)
+	}
+}
+
 func TestAKeepAliveUnderAListNoNodeEnforcesIsNotRun(t *testing.T) {
 	t.Parallel()
 

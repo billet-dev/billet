@@ -392,6 +392,10 @@ func checkBrowserStart(kind nodeapi.CommandKind, body nodeapi.WorkspaceCommand) 
 			return fmt.Errorf("nodeplane: a %s names the probe it runs, and this one names none", kind)
 		case b.Identity != "" || b.Learn || b.Open || b.Profile != nil || b.SaveWithin != 0:
 			return fmt.Errorf("nodeplane: a %s names its session, its launch and its probe alone", kind)
+		case body.Network != nil && len(body.Network.Hosts) > 0:
+			// A LIST OF ALLOWED HOSTS IS A BROWSER LAUNCH'S (#1031), which a probe never carries.
+			return fmt.Errorf("nodeplane: a %s names a browser session's list of allowed hosts, which only a %s "+
+				"does", kind, nodeapi.CommandBrowserLaunch)
 		}
 
 		p := body.Browser.Probe

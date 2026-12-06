@@ -157,6 +157,11 @@ func browserPolicy(b *nodeapi.BrowserStart, network *nodeapi.WorkspaceNetwork) (
 		return nil, fmt.Errorf("the browser session's allowed hosts: %w", err)
 	}
 
+	// AND ONE ITS ENGINE HOLDS CHROME TO, asked before anything is restored for a list it would refuse.
+	if err := guestbrowser.CheckHosts(policy.Hosts()); err != nil {
+		return nil, fmt.Errorf("the browser session's allowed hosts are not ones its engine takes: %w", err)
+	}
+
 	return withDeny(policy, network.Deny, "browser session")
 }
 
@@ -412,7 +417,8 @@ func (r *Runner) answeredAgain(ctx context.Context, host provider.BrowserHost, n
 // apply, or a fork the engine does not find unique.
 func engineWillNeverStart(err error) bool {
 	for _, never := range []error{guestbrowser.ErrEngineTooOld, guestbrowser.ErrChromeAbsent,
-		guestbrowser.ErrIdentityInvalid, guestbrowser.ErrIdentityMismatch, guestbrowser.ErrNotUnique} {
+		guestbrowser.ErrIdentityInvalid, guestbrowser.ErrIdentityMismatch, guestbrowser.ErrNotUnique,
+		guestbrowser.ErrHostsRefused, guestbrowser.ErrHostsInvalid} {
 		if errors.Is(err, never) {
 			return true
 		}

@@ -752,6 +752,13 @@ func StartHeld(ctx context.Context, conn net.Conn, id Identity, learn bool, host
 	}
 
 	started, err := start(ctx, conn, id, learn, hosts, pack, size)
+
+	// A REFUSAL NAMING THE LIST IS AN ENGINE THAT READ IT; any other refusal of a request it could not
+	// read is one too old to.
+	if e, ok := errors.AsType[*Error](err); ok && e.Code == CodeRequestInvalid && e.Field == ErrHostsInvalid.Field {
+		return Started{}, fmt.Errorf("%w: %w", ErrHostsRefused, err)
+	}
+
 	if errors.Is(err, ErrRequestInvalid) {
 		return Started{}, fmt.Errorf("%w: %w", ErrEngineTooOld, err)
 	}

@@ -12,17 +12,25 @@ import (
 func registerBrowserHostAt(t *testing.T, a *Allocator, wire, vcpu int) {
 	t.Helper()
 
-	reg := testRegistration(wsHost, config.ProviderFirecracker)
+	registerBrowserHost(t, a, wsHost, wire, vcpu, true)
+}
+
+// registerBrowserHost registers name on wsStore at wire with vcpu, running browser sessions or
+// not, its fingerprint recorded.
+func registerBrowserHost(t *testing.T, a *Allocator, name string, wire, vcpu int, browsers bool) {
+	t.Helper()
+
+	reg := testRegistration(name, config.ProviderFirecracker)
 	reg.VCPU, reg.Memory = vcpu, 16*config.GiB
 	reg.WireMax, reg.WireVersion = wire, wire
-	reg.RunsWorkspaces, reg.BuildsGoldens, reg.GoldenStore, reg.RunsBrowsers = true, true, wsStore, true
+	reg.RunsWorkspaces, reg.BuildsGoldens, reg.GoldenStore, reg.RunsBrowsers = true, true, wsStore, browsers
 
 	next, err := a.RegisterNode(t.Context(), reg)
 	if err != nil {
 		t.Fatalf("RegisterNode: %v", err)
 	}
 
-	if err := a.RecordNodeFingerprint(t.Context(), wsHost, next, browserImage, wsFingerprint); err != nil {
+	if err := a.RecordNodeFingerprint(t.Context(), name, next, browserImage, wsFingerprint); err != nil {
 		t.Fatalf("RecordNodeFingerprint: %v", err)
 	}
 }
@@ -42,9 +50,16 @@ func TestAListedSessionIsPlacedOnlyWhereItsListIsEnforced(t *testing.T) {
 	listed := aSessionRequest(app, g)
 	listed.AllowedHosts = []string{"www.amazon.com", "amazon.com"}
 
+	// A HOST AT THE WIRE THAT RUNS NO BROWSER SESSION enforces nothing for one.
+	registerBrowserHost(t, a, "notbrowsing", BrowserHostsWireVersion, 8, false)
+
 	if _, _, err := a.CreateBrowserSession(ctx, listed); !errors.Is(err, ErrAllowedHostsNotEnforced) {
-		t.Fatalf("a listed session with no host at wire %d answered %v, want ErrAllowedHostsNotEnforced",
+		t.Fatalf("a listed session with no browser host at wire %d answered %v, want ErrAllowedHostsNotEnforced",
 			BrowserHostsWireVersion, err)
+	}
+
+	if got, err := a.BrowserSessionsOf(ctx, app.ID, true, 10); err != nil || len(got) != 0 {
+		t.Fatalf("a refused listed session was recorded: %d sessions, %v", len(got), err)
 	}
 
 	if err := a.JudgeSessionAllowedHosts(ctx, listed); !errors.Is(err, ErrAllowedHostsNotEnforced) {
@@ -80,11 +95,59 @@ func TestAListedSessionOnAFullEnforcingHostIsNoRoom(t *testing.T) {
 
 	registerBrowserHostAt(t, a, BrowserHostsWireVersion, 1)
 
+	// AND A HOST BELOW THE WIRE WITH ROOM, which a listed session is never placed on.
+	registerBrowserHost(t, a, "older", BrowserHostsWireVersion-1, 8, true)
+
+	if err := a.MarkGoldenShared(t.Context(), g.ID); err != nil {
+		t.Fatal(err)
+	}
+
 	listed := aSessionRequest(app, g)
 	listed.AllowedHosts = []string{"www.amazon.com"}
 
 	_, _, err := a.CreateBrowserSession(t.Context(), listed)
 	if !errors.Is(err, ErrNoCapacity) || errors.Is(err, ErrAllowedHostsNotEnforced) {
-		t.Errorf("a listed session on an enforcing host with no room answered %v, want ErrNoCapacity alone", err)
+		t.Fatalf("a listed session on an enforcing host with no room answered %v, want ErrNoCapacity alone", err)
+	}
+
+	// THE OLDER HOST TAKES A SESSION WITH NO LIST, so its room was there to be refused.
+	if _, cmp, err := a.CreateBrowserSession(t.Context(), aSessionRequest(app, g)); err != nil || cmp.Node != "older" {
+		t.Fatalf("a session with no list answered %v on %q, want it placed on the older host", err, cmp.Node)
+	}
+
+	// ONCE THE ENFORCING HOST HAS ROOM, the listed session is placed there.
+	registerBrowserHostAt(t, a, BrowserHostsWireVersion, 8)
+
+	if _, cmp, err := a.CreateBrowserSession(t.Context(), listed); err != nil || cmp.Node != wsHost {
+		t.Errorf("a listed session once its host has room answered %v on %q, want %s", err, cmp.Node, wsHost)
+	}
+}
+
+// A LISTED SESSION WHOSE ONLY HOST AT THE WIRE COULD NEVER RUN IT IS NOT ENFORCED, never no room
+// (#1031): a host at the wire on another store is no host its golden is restored on, so a retry
+// would never place it.
+func TestAListedSessionWhoseOnlyEnforcingHostCannotRunItIsNotEnforced(t *testing.T) {
+	t.Parallel()
+
+	a, epoch := newBrowserAllocator(t, nil)
+	g := publishedBrowserGolden(t, a, epoch)
+	app := newApp(t, a)
+
+	reg := testRegistration("elsewhere", config.ProviderFirecracker)
+	reg.VCPU, reg.Memory = 8, 16*config.GiB
+	reg.WireMax, reg.WireVersion = BrowserHostsWireVersion, BrowserHostsWireVersion
+	reg.RunsWorkspaces, reg.GoldenStore, reg.RunsBrowsers = true, "ceph:another/pool", true
+
+	if _, err := a.RegisterNode(t.Context(), reg); err != nil {
+		t.Fatalf("RegisterNode: %v", err)
+	}
+
+	listed := aSessionRequest(app, g)
+	listed.AllowedHosts = []string{"www.amazon.com"}
+
+	_, _, err := a.CreateBrowserSession(t.Context(), listed)
+	if !errors.Is(err, ErrAllowedHostsNotEnforced) || errors.Is(err, ErrNoCapacity) {
+		t.Errorf("a listed session whose only host at the wire is on another store answered %v, want "+
+			"ErrAllowedHostsNotEnforced alone", err)
 	}
 }

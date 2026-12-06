@@ -63,7 +63,7 @@ func CheckBrowser(spec Spec) error {
 			spec.Name)
 	case spec.JITConfig != "":
 		return fmt.Errorf("provider: %s is a browser session and carries a runner registration", spec.Name)
-	case !(spec.Egress.IsPublic() || spec.Egress.IsHosts()) || len(spec.Egress.Storage()) > 0:
+	case !spec.Egress.IsPublic() && !spec.Egress.IsHosts() || len(spec.Egress.Storage()) > 0:
 		// A FULL WORKSPACE'S EGRESS OR ITS OWN LIST OF ALLOWED HOSTS, NEVER OPEN AND NEVER ANY
 		// OTHER LIST (#1469, #1031): every public destination, or the exact hosts its list names
 		// (egress.CompileHosts), its own chain refusing what a workspace's does either way. Any

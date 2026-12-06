@@ -2,6 +2,7 @@ package guestbrowser
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"os"
@@ -44,10 +45,15 @@ func TestALaunchsListIsItsBrowsersPolicy(t *testing.T) {
 	list := func(key string) []string {
 		var out []string
 
-		raw, _ := policy[key].([]any)
+		raw, ok := policy[key].([]any)
+		if !ok {
+			return nil
+		}
+
 		for _, v := range raw {
-			s, _ := v.(string)
-			out = append(out, s)
+			if s, ok := v.(string); ok {
+				out = append(out, s)
+			}
 		}
 
 		return out
@@ -76,7 +82,7 @@ func TestALaunchsListIsItsBrowsersPolicy(t *testing.T) {
 
 	// THE SAME LIST IS THE SAME BYTES, and a launch with none goes back to the engine's own.
 	again, _, err := policyFor([]string{"www.amazon.com", "amazon.com"})
-	if err != nil || string(again) != string(data) {
+	if err != nil || !bytes.Equal(again, data) {
 		t.Errorf("the same list wrote other bytes: %v", err)
 	}
 
@@ -84,7 +90,7 @@ func TestALaunchsListIsItsBrowsersPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if data, err := os.ReadFile(filepath.Join(dir, policyFile)); err != nil || string(data) != string(policyBytes) {
+	if data, err := os.ReadFile(filepath.Join(dir, policyFile)); err != nil || !bytes.Equal(data, policyBytes) {
 		t.Errorf("a launch with no list after one with a list wrote %q, %v", data, err)
 	}
 }
@@ -148,14 +154,18 @@ func TestAnotherPolicyFileWideningAListIsRefused(t *testing.T) {
 
 	for name, c := range map[string]struct {
 		body string
+		key  string
 		ok   bool
 	}{
-		"a wider allowlist": {`{"URLAllowlist": ["*"]}`, false},
-		"no blocklist":      {`{"URLBlocklist": []}`, false},
-		"QUIC on":           {`{"QuicAllowed": true}`, false},
-		"WebRTC's default":  {`{"WebRtcIPHandling": "default"}`, false},
-		"agrees":            {`{"QuicAllowed": false}`, true},
-		"another policy":    {`{"HomepageLocation": "https://amazon.com"}`, true},
+		"a wider allowlist": {`{"URLAllowlist": ["*"]}`, "URLAllowlist", false},
+		"no blocklist":      {`{"URLBlocklist": []}`, "URLBlocklist", false},
+		"QUIC on":           {`{"QuicAllowed": true}`, "QuicAllowed", false},
+		"WebRTC's default":  {`{"WebRtcIPHandling": "default"}`, "WebRtcIPHandling", false},
+		// THE SAME LIST WRITTEN WITH OTHER SPACING is refused too: the check compares bytes, which
+		// refuses more than it must, never less.
+		"the same list spaced otherwise": {`{"URLBlocklist": [ "*" ]}`, "URLBlocklist", false},
+		"agrees":                         {`{"QuicAllowed": false}`, "", true},
+		"another policy":                 {`{"HomepageLocation": "https://amazon.com"}`, "", true},
 	} {
 		dir, err := filepath.EvalSymlinks(t.TempDir())
 		if err != nil {
@@ -166,7 +176,8 @@ func TestAnotherPolicyFileWideningAListIsRefused(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		if err := installPolicyFor(dir, uint32(os.Getuid()), browserAccountID, browserAccountID, hosts); (err == nil) != c.ok {
+		err = installPolicyFor(dir, uint32(os.Getuid()), browserAccountID, browserAccountID, hosts)
+		if (err == nil) != c.ok || (!c.ok && !strings.Contains(err.Error(), "sets "+c.key+" otherwise")) {
 			t.Errorf("%s: installPolicyFor = %v, want accepted %v", name, err, c.ok)
 		}
 	}
@@ -212,6 +223,18 @@ func TestAStartsListReachesTheEngineAndOnlyAStartCarriesOne(t *testing.T) {
 	if _, err := StartHeld(t.Context(), answering(t, &fakeBrowsers{}), validIdentity(), false, []string{"*"}, nil,
 		0); !errors.Is(err, ErrRequestInvalid) {
 		t.Errorf("StartHeld of a star = %v, want refused before it was sent", err)
+	}
+}
+
+// AN ENGINE THAT READS A LIST AND REFUSES IT is said so, never too old (#1031).
+func TestAnEngineRefusingAListIsNotSaidTooOld(t *testing.T) {
+	t.Parallel()
+
+	_, err := StartHeld(t.Context(),
+		replyFrom(t, `{"ok":false,"error":"request_invalid","field":"hosts"}`+"\n"), validIdentity(), false,
+		[]string{"amazon.com"}, nil, 0)
+	if !errors.Is(err, ErrHostsRefused) || errors.Is(err, ErrEngineTooOld) {
+		t.Errorf("StartHeld refused for its list = %v, want ErrHostsRefused alone", err)
 	}
 }
 

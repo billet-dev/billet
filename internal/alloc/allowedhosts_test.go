@@ -205,6 +205,7 @@ func TestARequiredListRefusesASessionWithNone(t *testing.T) {
 
 	_, _, err := a.CreateBrowserSession(t.Context(), aSessionRequest(app, g))
 	if !errors.Is(err, ErrAllowedHostsRequired) || errors.Is(err, ErrAllowedHosts) ||
+		errors.Is(err, ErrAllowedHostsNotEnforced) ||
 		!strings.Contains(err.Error(), "requires a list") {
 		t.Fatalf("a session with no list under the requirement answered %v, want ErrAllowedHostsRequired", err)
 	}

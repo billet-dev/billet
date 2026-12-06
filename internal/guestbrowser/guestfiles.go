@@ -249,6 +249,14 @@ const VerifyPageOrigin = "http://127.0.0.1"
 // its field.
 var ErrHostsInvalid = &Error{Code: CodeRequestInvalid, Field: "hosts"}
 
+// ErrHostsRefused is an engine's refusal of a launch's list of allowed hosts (ErrHostsInvalid on its
+// side): an engine that reads lists and refuses this one, never one too old to read it.
+var ErrHostsRefused = errors.New("guestbrowser: the engine refused the launch's list of allowed hosts")
+
+// CheckHosts is the engine's grammar of a launch's list of allowed hosts (checkHosts), which a node
+// asks before it restores anything for a session the engine would refuse.
+func CheckHosts(hosts []string) error { return checkHosts(hosts) }
+
 // checkHosts refuses a list of allowed hosts that is not exact lower-case DNS names, each once:
 // written into Chrome's URL filters, anything else (a `*`, a scheme, a path, a port) would widen
 // them. nil is no list; an empty one is a list of nothing, and refused.
@@ -262,7 +270,7 @@ func checkHosts(hosts []string) error {
 	}
 
 	for i, h := range hosts {
-		if len(h) == 0 || len(h) > 253 || !strings.Contains(h, ".") || slices.Contains(hosts[:i], h) {
+		if h == "" || len(h) > 253 || !strings.Contains(h, ".") || slices.Contains(hosts[:i], h) {
 			return ErrHostsInvalid
 		}
 

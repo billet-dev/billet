@@ -11,8 +11,8 @@ import (
 
 // A SESSION'S LIST IS ENFORCED AT THE HOST (#1031): the internal ranges are refused before what its
 // names answered is admitted, that is admitted for TCP alone (its browser has QUIC off, and UDP to
-// a listed host's address is no way past the list), its resolver answers its hosts and nothing
-// else, and its record is schema 4 and reads back as exactly its list, deny list and all.
+// a listed host's address is no way past the list), its resolver's policy admits its hosts and nothing
+// else (the names their answers pass through aside, whose addresses are theirs), and its record is schema 4 and reads back as exactly its list, deny list and all.
 func TestASessionsListIsEnforcedAtTheHost(t *testing.T) {
 	t.Parallel()
 
@@ -52,7 +52,10 @@ func TestASessionsListIsEnforcedAtTheHost(t *testing.T) {
 		t.Errorf("a session's list admits every protocol to its addresses:\n%s", script)
 	}
 
+	h.mu.Lock()
 	resolver := h.live[guestKey].fwd.policy
+	h.mu.Unlock()
+
 	if !resolver.AllowsName("www.example.com") || resolver.AllowsName("api.example.com") ||
 		resolver.AllowsName("api.github.com") {
 		t.Error("a session's resolver does not answer exactly its hosts")
@@ -97,6 +100,11 @@ func TestASessionsListIsARoutedGuestsAlone(t *testing.T) {
 			t.Fatalf("a refused bridge guest had rules written:\n%s", s)
 		}
 	}
+
+	// NOR A RECORD: refused before its file is written, which install's own refusal would not be.
+	if _, err := h.readFile(guestKey); err == nil {
+		t.Error("a refused bridge guest's list was recorded")
+	}
 }
 
 // A SESSION'S RECORD IS SCHEMA 4 AND ONLY ITS, read as strictly as every record: hosts on another
@@ -137,7 +145,7 @@ func TestASessionsRecordIsReadStrictly(t *testing.T) {
 		"hosts on schema 3":   {func(f *attachmentFile) { f.Schema = publicSchema }, "is schema 3, hosts true"},
 		"hosts on schema 2":   {func(f *attachmentFile) { f.Schema, f.Deny = recordSchema, nil }, "is schema 2, hosts true"},
 		"schema 4, not hosts": {func(f *attachmentFile) { f.Hosts = false }, "is schema 4, hosts false"},
-		"hosts and public":    {func(f *attachmentFile) { f.Public, f.Allow = true, nil }, notOne},
+		"hosts and public":    {func(f *attachmentFile) { f.Public = true }, notOne},
 		"hosts, no host":      {func(f *attachmentFile) { f.Allow = nil }, notOne},
 		"hosts, too many":     {func(f *attachmentFile) { f.Allow = many }, notOne},
 		"hosts, unlisted":     {func(f *attachmentFile) { f.Listed = false }, notOne},
@@ -161,7 +169,8 @@ func TestASessionsRecordIsReadStrictly(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if p, err := policyOf(file); err == nil {
-		t.Errorf("a session's record listing a wildcard reads back as %+v", p)
+	if p, err := policyOf(file); err == nil || !strings.Contains(err.Error(), "not an exact lower-case DNS name") {
+		t.Errorf("a session's record listing a wildcard reads back as %+v (%v), want it refused as no exact name",
+			p, err)
 	}
 }

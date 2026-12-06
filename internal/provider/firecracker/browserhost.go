@@ -154,10 +154,10 @@ func (p *Provider) launchBrowserOnce(
 		switch {
 		case errors.Is(err, errServedSince):
 		case err != nil:
-			return nil, fmt.Errorf("firecracker: %s runs without a full workspace's egress, and could not be ended: %w",
-				spec.Name, err)
+			return nil, fmt.Errorf("firecracker: %s runs without the egress its start asks, and could not be "+
+				"ended: %w", spec.Name, err)
 		default:
-			return nil, fmt.Errorf("firecracker: %s ran without a full workspace's egress, and was ended: %w",
+			return nil, fmt.Errorf("firecracker: %s ran without the egress its start asks, and was ended: %w",
 				spec.Name, errEndedAfresh)
 		}
 	}

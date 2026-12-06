@@ -1269,9 +1269,9 @@ const (
 
 	// VersionBrowserHosts is the version from which a node enforces a browser session's list of
 	// allowed hosts (#1031): a start whose network names Hosts, not Public, runs reaching only
-	// those exact hosts, its own resolver answering no other name and its own chain refusing what a
-	// workspace's does, and its browser's managed policy blocking every other URL, QUIC and WebRTC's
-	// non-proxied UDP. A session with a list is placed only on a host at it, and its start is never
+	// those exact hosts, its own resolver answering only them and the names their answers pass
+	// through, its own chain refusing what a workspace's does and admitting TCP alone, and its
+	// browser's managed policy blocking every other URL, QUIC and WebRTC's non-proxied UDP. A session with a list is placed only on a host at it, and its start is never
 	// sent below it: a node below it decodes the start leniently and would not read Hosts, though
 	// it refuses a browser network that is not every public destination. MinVersion does not move.
 	VersionBrowserHosts = 95

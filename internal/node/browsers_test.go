@@ -786,6 +786,10 @@ func TestABrowserLaunchThatIsNotOneStartsNothing(t *testing.T) {
 		"a host named twice": func(c *nodeapi.WorkspaceCommand) {
 			c.Network = &nodeapi.WorkspaceNetwork{Hosts: []string{"amazon.com", "amazon.com"}}
 		},
+		// A NAME THE NODE COMPILES AND ITS ENGINE WOULD REFUSE: refused before anything is restored.
+		"a single label": func(c *nodeapi.WorkspaceCommand) {
+			c.Network = &nodeapi.WorkspaceNetwork{Hosts: []string{"intranet"}}
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

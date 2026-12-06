@@ -311,6 +311,66 @@ func TestABrowserForkNeverProvedIsRestoredAfresh(t *testing.T) {
 	}
 }
 
+// A BROWSER SESSION'S FORK IS SERVED UNDER EXACTLY THE LIST OF ALLOWED HOSTS ITS START ASKS (#1031):
+// one restored under a list is served under it; one served as a full workspace, or under another
+// list, is ended and restored afresh when its start asks a list, and one served as a list when it
+// asks a full workspace; one served under the same list is only finished.
+func TestABrowserForkIsServedUnderExactlyItsStartsList(t *testing.T) {
+	t.Parallel()
+
+	hostsSpec := func(hosts ...string) provider.Spec {
+		t.Helper()
+
+		spec := aBrowserSpec()
+
+		policy, err := egress.CompileHosts(hosts)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		spec.Egress = policy
+
+		return spec
+	}
+
+	h, _ := checkoutHarness(t)
+	want := publishWorkspaceGolden(t, h)
+
+	amazon := hostsSpec("www.amazon.com", "amazon.com")
+
+	// A FIRST START UNDER A LIST RESTORES, and is served under it.
+	if vmm, err := launchBrowser(t, h, amazon, want); err != nil || vmm == nil {
+		t.Fatalf("a first start under a list = %v, restored %t; want it restored", err, vmm != nil)
+	}
+
+	if !h.p.egress.Serves(theInstance, amazon.Egress) {
+		t.Fatal("the fork restored under a list is not served under it")
+	}
+
+	// THE SAME LIST, written in another order, is the same start: finished, never restored.
+	if vmm, err := launchBrowser(t, h, hostsSpec("amazon.com", "www.amazon.com"), want); err != nil || vmm != nil {
+		t.Fatalf("the same list asked again = %v, restored %t; want it finished", err, vmm != nil)
+	}
+
+	for _, step := range []struct {
+		name string
+		spec provider.Spec
+	}{
+		{"another list", hostsSpec("example.com")},
+		{"every public destination", aBrowserSpec()},
+		{"a list again", amazon},
+	} {
+		if vmm, err := launchBrowser(t, h, step.spec, want); err != nil || vmm == nil {
+			t.Fatalf("%s asked of a fork served otherwise = %v, restored %t; want it restored afresh", step.name,
+				err, vmm != nil)
+		}
+
+		if !h.p.egress.Serves(theInstance, step.spec.Egress) {
+			t.Errorf("after %s, the fresh fork is not served as asked", step.name)
+		}
+	}
+}
+
 // A BROWSER SESSION'S FORK THIS PROCESS DOES NOT SERVE AS THE FULL WORKSPACE ITS START ASKS IS
 // RESTORED AFRESH (#1469): one started with another deny list, or whose rules this process does
 // not hold (an older node process's, started open), is never answered as the start a plane at

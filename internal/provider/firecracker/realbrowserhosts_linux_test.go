@@ -33,10 +33,13 @@ var realHostsIdentity = guestbrowser.Identity{
 // the connect and records it), and its UDP to 443 on example.com's own address (a STUN request,
 // QUIC's port) is refused too and recorded, since a session's list admits TCP alone.
 //
-// Chrome's: a second session, its engine started held to the same list, verifies its identity on its
-// own loopback page (the allowlist names it), loads example.com, and is blocked by policy from an
-// unlisted host, from a listed host's subdomain (www.example.com: each host exactly, never a name
-// below it) and from google.com's redirect to www.google.com, a host the list does not name.
+// Chrome's: a second session, restored under a full workspace's egress so that nothing but its
+// browser can refuse it, its engine started held to the same list, verifies its identity on its own
+// loopback page (the allowlist names it), loads example.com, and is blocked by policy (Chrome's own
+// ERR_BLOCKED_BY_ADMINISTRATOR, never a failed load) from an unlisted host, from a listed host's
+// subdomain (www.example.com: each host exactly, never a name below it), from google.com's redirect
+// to www.google.com, a host the list does not name, and from example.com's own address by its IP.
+// What its policy does to a page's own requests (a fetch of an unlisted host) is logged as measured.
 //
 // It skips wherever requireRealBrowserHost does, and runs in its sandbox, never beside a
 // production node in the host's network namespace (#1257). Its golden image's engine is this
@@ -67,6 +70,11 @@ func TestRealFirecrackerHoldsABrowserSessionToItsAllowedHosts(t *testing.T) {
 
 		pg := s.page(t, p)
 		defer pg.close()
+
+		// THE POSITIVE CONTROL: a listed host is reached, so the refusals below are the list's.
+		if outcome, took := pg.fetch(t, "https://example.com/"); outcome != "reached" {
+			t.Fatalf("the session fetched its listed host: %s after %s, want reached", outcome, took)
+		}
 
 		admitted := admittedSet(t, s.name)
 		if len(admitted) == 0 {
@@ -109,7 +117,7 @@ func TestRealFirecrackerHoldsABrowserSessionToItsAllowedHosts(t *testing.T) {
 	})
 
 	t.Run("its browser's policy", func(t *testing.T) {
-		s := restoreRealSessionUnder(t.Context(), t, p, env, snapshot, evidence, policy)
+		s := restoreRealSessionUnder(t.Context(), t, p, env, snapshot, evidence, egress.Public())
 
 		realEngineCall(t.Context(), t, p, s.name, s.session, func(conn net.Conn) error {
 			_, err := guestbrowser.StartHeld(t.Context(), conn, realHostsIdentity, true, hosts, nil, 0)
@@ -120,15 +128,25 @@ func TestRealFirecrackerHoldsABrowserSessionToItsAllowedHosts(t *testing.T) {
 		pg := s.page(t, p)
 		defer pg.close()
 
-		for _, url := range []string{"https://www.iana.org/", "https://www.example.com/", "https://google.com/"} {
-			if outcome := pg.navigate(t, url); !strings.Contains(outcome, "ERR_BLOCKED_BY_ADMINISTRATOR") &&
-				!strings.HasPrefix(outcome, "chrome-error://") {
-				t.Errorf("the held session navigated to %s and reached %q, want it blocked by policy", url, outcome)
+		addrs, err := net.DefaultResolver.LookupNetIP(t.Context(), "ip4", "example.com")
+		if err != nil || len(addrs) == 0 {
+			t.Fatalf("resolve example.com on the host: %v", err)
+		}
+
+		// A PAGE'S OWN REQUEST to an unlisted host, measured: whatever Chrome's URL filters do to
+		// it is logged, since the node's rules, not these, are what refuse it in a listed session.
+		outcome, took := pg.fetch(t, "https://www.iana.org/")
+		t.Logf("a held page's fetch of an unlisted host: %s after %s", outcome, took)
+
+		for _, url := range []string{"https://www.iana.org/", "https://www.example.com/", "https://google.com/",
+			"https://" + addrs[0].String() + "/"} {
+			if outcome := pg.navigate(t, url); !strings.Contains(outcome, "ERR_BLOCKED_BY_ADMINISTRATOR") {
+				t.Errorf("the held session navigated to %s and came to %q, want it blocked by policy", url, outcome)
 			}
 		}
 
 		if outcome := pg.navigate(t, "https://example.com/"); !strings.HasPrefix(outcome, "https://example.com/") {
-			t.Errorf("the held session navigated to example.com and reached %q", outcome)
+			t.Errorf("the held session navigated to example.com and came to %q", outcome)
 		}
 
 		s.destroy(t, p)

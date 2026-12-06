@@ -166,11 +166,12 @@ func (p *Provider) checkWorkspace(ctx context.Context, spec provider.Spec, snaps
 	case spec.Workload != provider.WorkloadBrowser && !spec.Egress.Listed():
 		return goldenNetwork{}, fmt.Errorf("firecracker: %s is a workspace with no network allowlist, and a "+
 			"workspace's egress is always a list", spec.Name)
-	case spec.Workload == provider.WorkloadBrowser && !spec.Egress.IsPublic():
-		// A BROWSER SESSION'S EGRESS IS A FULL WORKSPACE'S (#1469), listed, so its own chain
-		// refuses what a workspace's does (provider.CheckBrowser refuses anything else).
-		return goldenNetwork{}, fmt.Errorf("firecracker: %s is a browser session whose egress is not every public "+
-			"destination", spec.Name)
+	case spec.Workload == provider.WorkloadBrowser && !spec.Egress.IsPublic() && !spec.Egress.IsHosts():
+		// A BROWSER SESSION'S EGRESS IS A FULL WORKSPACE'S (#1469) OR ITS OWN LIST OF ALLOWED HOSTS
+		// (#1031), listed either way, so its own chain refuses what a workspace's does
+		// (provider.CheckBrowser refuses anything else).
+		return goldenNetwork{}, fmt.Errorf("firecracker: %s is a browser session whose egress is neither every "+
+			"public destination nor its own list of allowed hosts", spec.Name)
 	case !p.pool.IsValid():
 		return goldenNetwork{}, fmt.Errorf("firecracker: %s is a workspace, and this node has no "+
 			"node.firecracker.workspace_network to give its veth an address in", spec.Name)

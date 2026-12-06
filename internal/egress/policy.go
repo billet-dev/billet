@@ -155,10 +155,12 @@ func CompileHosts(hosts []string) (*Policy, error) {
 	for i, raw := range hosts {
 		entry, err := config.ParseEgressEntry(raw)
 
+		// AN EXACT NAME IS ITS OWN NAME, AS WRITTEN: an address reads with none, a wildcard with the
+		// name below its star, and upper case lower-cased, so each differs from what was written.
 		switch {
 		case err != nil:
 			return nil, fmt.Errorf("egress: allowed host %d: %w", i+1, err)
-		case entry.Prefix.IsValid() || entry.Wildcard || entry.Name != raw:
+		case entry.Name != raw:
 			return nil, fmt.Errorf("egress: allowed host %d is not an exact lower-case DNS name", i+1)
 		}
 
