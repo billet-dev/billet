@@ -97,6 +97,23 @@ var kernelInstaller = durablefile.Installer{}
 // deleting a file. Staging costs one disk write and makes every failure before
 // the import a no-op.
 func cmdImagesPull(ctx context.Context, env cli.Env, args []string) error {
+	// THE PULL'S BUDGET ENDS IT WITH A CAUSE (#1577), armed once its manifest says how much
+	// it publishes, so what it was doing when the budget ran out is said beside why.
+	ctx, end := context.WithCancelCause(ctx)
+	defer end(nil)
+
+	err := pullImage(ctx, env, args, end)
+	for _, bound := range []error{errPullBudget, errNoManifest} {
+		if err != nil && errors.Is(context.Cause(ctx), bound) && !errors.Is(err, bound) {
+			return fmt.Errorf("%w: %w", bound, err)
+		}
+	}
+
+	return err
+}
+
+// pullImage is cmdImagesPull, ended by end with errPullBudget once its budget runs out.
+func pullImage(ctx context.Context, env cli.Env, args []string, end context.CancelCauseFunc) error {
 	fs := cli.NewFlagSet("billet images pull", env.Stdout)
 	cfgPath := cli.AddConfigFlag(fs)
 
@@ -124,6 +141,8 @@ func cmdImagesPull(ctx context.Context, env cli.Env, args []string) error {
 		"import without proving who published the manifest; for a source trusted by other means")
 	completionWait := fs.Duration("completion-wait", defaultCompletionWait,
 		"how long to give the microVM that installs the image's accepted components")
+	budget := fs.Duration("budget", 0,
+		"how long the whole pull may run; 0 sizes it from what the image publishes, a negative value sets none")
 
 	rest, err := cli.ParseWithName(fs, args)
 	if err != nil {
@@ -146,6 +165,12 @@ func cmdImagesPull(ctx context.Context, env cli.Env, args []string) error {
 	// before the Ceph requirement below — a tart node has no cluster, so without
 	// this it was told to configure storage it must not have.
 	if cfg.Node != nil && cfg.Node.Provider == config.ProviderTart {
+		budgetSet := false
+		fs.Visit(func(f *flag.Flag) { budgetSet = budgetSet || f.Name == "budget" })
+		if budgetSet {
+			return errors.New("billet images pull: --budget bounds a firecracker node's pull; a tart node's is tart's own")
+		}
+
 		return PullTartImages(ctx, env, cfg, rest)
 	}
 
@@ -233,6 +258,23 @@ func cmdImagesPull(ctx context.Context, env cli.Env, args []string) error {
 		return err
 	}
 
+	// BOUNDED FROM HERE, before the cluster is asked anything, by manifestBound (or a
+	// smaller --budget) until the manifest sizes it; an explicit --budget counts from here.
+	start := time.Now()
+	var budgetTimer *time.Timer
+	if *budget >= 0 {
+		bound, cause := manifestBound, errNoManifest
+		if *budget > 0 && *budget <= bound {
+			bound, cause = *budget, errPullBudget
+		}
+		budgetTimer = time.AfterFunc(bound, func() { end(cause) })
+	}
+	defer func() {
+		if budgetTimer != nil {
+			budgetTimer.Stop()
+		}
+	}()
+
 	store, err := openGenerationPublisher(cfg)
 	if err != nil {
 		return err
@@ -264,6 +306,22 @@ func cmdImagesPull(ctx context.Context, env cli.Env, args []string) error {
 		identity: *signingIdentity,
 		issuer:   *signingIssuer,
 		skipSig:  *skipSignature,
+		onManifest: func(m *imagesource.Manifest) {
+			if budgetTimer != nil {
+				budgetTimer.Stop()
+				budgetTimer = nil
+			}
+			switch {
+			case *budget < 0:
+			case *budget == 0:
+				b := pullBudget(m, *completionWait)
+				fmt.Fprintf(env.Stdout, "this pull may run %s, for what the image publishes\n", b.Round(time.Minute))
+				budgetTimer = time.AfterFunc(b, func() { end(errPullBudget) })
+			default:
+				// WHAT IS LEFT OF IT, which may be nothing.
+				budgetTimer = time.AfterFunc(max(*budget-time.Since(start), 0), func() { end(errPullBudget) })
+			}
+		},
 	})
 	if err != nil {
 		return err
@@ -276,6 +334,13 @@ func cmdImagesPull(ctx context.Context, env cli.Env, args []string) error {
 	defer func() {
 		if !keepStaging {
 			cleanup()
+
+			return
+		}
+		// AND MARKED KEPT, so no later pull's sweep removes what a microVM may still be
+		// writing, or what an operator asked to inspect.
+		if _, err := keepPullDir(dir); err != nil {
+			fmt.Fprintf(env.Stderr, "warning: could not mark %s kept, so a later pull may remove it: %v\n", dir, err)
 		}
 	}()
 
@@ -391,7 +456,7 @@ func cmdImagesPull(ctx context.Context, env cli.Env, args []string) error {
 
 		installed, err := completeImage(ctx, env, cfg, image, raw, *kernelDir, plan, *completionWait,
 			asPublished)
-		if errors.Is(err, errCompletionLeftRunning) {
+		if errors.Is(err, errCompletionLeftRunning) || errors.Is(err, errCompletionLeftAttached) {
 			keepStaging = true
 		}
 		if err != nil {
@@ -744,6 +809,9 @@ type stageOptions struct {
 	identity string
 	issuer   string
 	skipSig  bool
+	// onManifest is told the manifest, of a network pull or a sideload, as soon as it is
+	// read and judged usable, before anything is downloaded or copied.
+	onManifest func(*imagesource.Manifest)
 }
 
 func stageImage(
@@ -816,6 +884,10 @@ func stageImage(
 			return nil, "", nil, err
 		}
 
+		if opts.onManifest != nil {
+			opts.onManifest(manifest)
+		}
+
 		// COPIED INTO PRIVATE STAGING WHILE BEING HASHED, rather than verified where
 		// they sit and read again later.
 		//
@@ -848,12 +920,23 @@ func stageImage(
 		return nil, "", nil, err
 	}
 
-	dir, err := os.MkdirTemp(staging, "pull-*")
-	if err != nil {
-		return nil, "", nil, fmt.Errorf("billet images pull: cannot stage in %s: %w", staging, err)
+	if opts.onManifest != nil {
+		opts.onManifest(manifest)
 	}
 
-	cleanup := func() { _ = os.RemoveAll(dir) }
+	// WHAT A KILLED PULL LEFT BEHIND IS REMOVED FIRST, or its gigabytes leave this one no
+	// room to stage (#1577).
+	sweepPullDirs(env, staging)
+
+	dir, release, err := holdPullDir(staging)
+	if err != nil {
+		return nil, "", nil, err
+	}
+
+	cleanup := func() {
+		_ = os.RemoveAll(dir)
+		release()
+	}
 
 	// EVERY ASSET THE MANIFEST NAMES, whichever schema published it. A schema 2
 	// image arrives as several parts and is joined by unpackRootfs, which is the
@@ -862,7 +945,11 @@ func stageImage(
 	for _, asset := range manifest.Downloads() {
 		fmt.Fprintf(env.Stdout, "downloading %s (%s)\n", asset.Name, cli.HumanBytes(asset.Size))
 
-		if _, err := client.Download(ctx, asset, dir); err != nil {
+		if err := downloadAsset(ctx, env, func(ctx context.Context) error {
+			_, err := client.Download(ctx, asset, dir)
+
+			return err
+		}, asset.Name, downloadBackoff); err != nil {
 			cleanup()
 
 			return nil, "", nil, err
