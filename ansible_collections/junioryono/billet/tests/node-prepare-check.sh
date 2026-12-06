@@ -20,9 +20,19 @@ fi
 
 # A MACHINE WITH BILLET ON IT IS NOT THROWAWAY. The plays converge it for real and
 # leave billet installed, so a run anywhere but a fresh machine is refused before
-# anything is changed.
+# anything is changed. EXCEPT THE IMAGE'S OWN EMPTY MOUNT POINT: every guest image since
+# #1253 carries /var/lib/billet/home, empty, root's and 0755 under a /var/lib/billet of
+# the same, and a runner on one is as fresh as one without it; anything else there refuses.
+image_home_only() {
+    [ -d /var/lib/billet ] && [ ! -L /var/lib/billet ] &&
+        [ "$(stat -c '%a %u:%g' /var/lib/billet)" = "755 0:0" ] &&
+        [ "$(find /var/lib/billet -mindepth 1 -printf '%P %y %m %U:%G\n')" = "home d 755 0:0" ]
+}
 for path in /usr/bin/billet /etc/billet /var/lib/billet; do
-    if [ -e "$path" ]; then
+    if [ "$path" = /var/lib/billet ] && image_home_only; then
+        continue
+    fi
+    if [ -e "$path" ] || [ -L "$path" ]; then
         echo "node-prepare-check: $path exists; this converges the machine for real, so it runs only on one with no billet" >&2
         exit 1
     fi

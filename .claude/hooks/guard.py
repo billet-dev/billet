@@ -687,7 +687,7 @@ GATE_ADVICE = (
 # The gate scripts that run the full gate or a whole-tree part of it; the others
 # under scripts/gates/ (verify, docs, build, fmt-check, terraform, ...) are
 # targeted and pass.
-FULL_GATE_SCRIPTS = {"check.sh", "check-steps.sh", "test.sh", "lint.sh", "lint-custom.sh", "cross.sh"}
+FULL_GATE_SCRIPTS = {"check.sh", "check-steps.sh", "test.sh", "lint.sh", "lint-custom.sh", "cross.sh", "premerge.sh"}
 GO_TEST_VALUE_FLAGS = {
     "run", "skip", "bench", "benchtime", "count", "cpu", "parallel", "timeout", "coverprofile", "covermode",
     "coverpkg", "blockprofile", "blockprofilerate", "cpuprofile", "memprofile", "memprofilerate", "mutexprofile",

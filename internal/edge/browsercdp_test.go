@@ -356,6 +356,36 @@ func TestAKeysCDPStreamIsCountedOnceItEnds(t *testing.T) {
 	}
 }
 
+// A STREAM WHOSE SESSION ENDS AS ITS 101 IS WRITTEN IS COUNTED AS ITS 101 (#1590): the client
+// was told the stream opened, so its use is no gateway's failure. The session's browser is
+// stopped just after the edge's 101 is written whole, and its authority has ended before the
+// edge asks.
+func TestAStreamWhoseSessionEndsAsItsAnswerIsWrittenIsCountedAsItsAnswer(t *testing.T) {
+	t.Parallel()
+
+	cr := newCDPRig(t)
+	cr.srv.cdps.answered = func(authority context.Context) {
+		cr.cdp.stop()
+		<-authority.Done()
+	}
+
+	cr.upgraded(t)
+
+	waitFor(t, func() bool {
+		cr.srv.uses.mu.Lock()
+		defer cr.srv.uses.mu.Unlock()
+
+		return len(cr.srv.uses.held) == 1
+	})
+
+	cr.srv.flushKeyUses(t.Context())
+
+	got, _ := cr.uses.recorded()
+	if len(got) != 1 || got[0].Status != http.StatusSwitchingProtocols {
+		t.Fatalf("a stream whose session ended as its 101 was written was recorded %+v, want its 101", got)
+	}
+}
+
 // WHAT A CDP REQUEST MAY BE IS DECIDED BEFORE ANYTHING IS OPENED: anything but a GET, a
 // request carrying an Origin, a handshake that is not a WebSocket's, no key, and another
 // application's session are refused, and no stream is opened for any of them.

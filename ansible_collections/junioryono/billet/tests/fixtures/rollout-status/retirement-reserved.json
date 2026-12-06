@@ -39,5 +39,8 @@
     "updated_at": "2026-09-10T12:00:00Z"
   },
   "rollout": null,
-  "schema": 1
+  "schema": 1,
+  "sealing": {
+    "keys": []
+  }
 }

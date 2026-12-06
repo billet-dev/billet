@@ -115,8 +115,14 @@ type Config struct {
 	TokenLife time.Duration
 	// DemandFreshness is the oldest a capacity report may be and still count.
 	DemandFreshness time.Duration
-	// Boot renders an ordered host's first boot from its order and join token.
-	Boot func(order, token string) ([]byte, error)
+	// Boot renders an ordered host's first boot from its order, the architecture it is
+	// ordered for and its join token; an error sends nothing.
+	Boot func(ctx context.Context, order string, arch config.Arch, token string) ([]byte, error)
+	// Ready says whether a boot for an architecture can be rendered now, asked before an
+	// order there is committed; an error orders nothing on it this step and records
+	// nothing, since it is this plane's could-not-tell and no source's refusal (#1558).
+	// Nil is always ready.
+	Ready func(ctx context.Context, arch config.Arch) error
 	// Tiers are the deployment's tiers; a Firecracker tier short of hosts is
 	// demand for its architecture.
 	Tiers []config.Tier
@@ -296,9 +302,21 @@ func (p *Pool) Step(ctx context.Context) error {
 		// ONE HOST FOR EACH PART BEFORE MORE FOR ANY, so a part a later choice serves is not
 		// left behind a surge that fills the maximum.
 		rounds := [2][]planned{}
+		wanted := false
 		for _, o := range plan {
 			rounds[0] = append(rounds[0], planned{o.choice, min(o.n, 1)})
 			rounds[1] = append(rounds[1], planned{o.choice, o.n - min(o.n, 1)})
+			wanted = wanted || o.n > 0
+		}
+		// A BOOT THIS PLANE CANNOT RENDER ORDERS NOTHING, asked before any order is
+		// committed, so its failure is no order refused and no choice passed over.
+		if wanted && budget > 0 && p.cfg.Ready != nil {
+			if err := p.cfg.Ready(ctx, arch); err != nil {
+				errs = append(errs, fmt.Errorf("pool: a host's boot on %s cannot be rendered now, so nothing is "+
+					"ordered there this step: %w", arch, err))
+
+				continue
+			}
 		}
 	ordering:
 		for _, round := range rounds {
@@ -1086,7 +1104,7 @@ func (p *Pool) send(ctx context.Context, o alloc.PoolOrder, first bool) (bool, e
 	if err != nil {
 		return false, notSent(fmt.Errorf("pool: mint the join token of order %s: %w", o.ID, err))
 	}
-	boot, err := p.cfg.Boot(o.ID, token)
+	boot, err := p.cfg.Boot(ctx, o.ID, o.Arch, token)
 	if err != nil {
 		return false, notSent(fmt.Errorf("pool: render the boot of order %s: %w", o.ID, err))
 	}
@@ -1154,6 +1172,14 @@ func (p *Pool) resume(ctx context.Context, o alloc.PoolOrder) error {
 			"%s lists no host for this order, and its shape %s cannot be sent again: %v", o.Source, o.Shape, err))
 	}
 	if terms.IdempotentFor > 0 && p.now().Sub(o.FirstAttempt) < terms.IdempotentFor {
+		// A BOOT THIS PLANE CANNOT RENDER IS NOT SENT AGAIN, nor a token minted for it; the
+		// order is read back at the next step, as one whose resend failed is.
+		if p.cfg.Ready != nil {
+			if err := p.cfg.Ready(ctx, o.Arch); err != nil {
+				return fmt.Errorf("pool: order %s is not sent again: its boot on %s cannot be rendered now: %w",
+					o.ID, o.Arch, err)
+			}
+		}
 		_, err := p.send(ctx, o, false)
 
 		return err

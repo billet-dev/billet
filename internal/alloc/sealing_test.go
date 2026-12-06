@@ -686,12 +686,12 @@ func TestAKeyHeldInKMSIsRecordedByItsARN(t *testing.T) {
 	}
 
 	if err := a.registerSealingKey(t.Context(), newSealingKey{id: id, provider: SealingAWSKMS, ref: kmsKeyARN,
-		fingerprint: strings.Repeat("a", 64)}, "test"); !errors.Is(err, ErrSealingKeyRefused) {
+		fingerprint: strings.Repeat("a", 64)}, "test", sealingWrite{}); !errors.Is(err, ErrSealingKeyRefused) {
 		t.Errorf("a KMS key with a fingerprint: %v, want ErrSealingKeyRefused", err)
 	}
 
 	if err := a.registerSealingKey(t.Context(), newSealingKey{id: id, provider: SealingLocal, ref: kmsKeyARN,
-		fingerprint: strings.Repeat("a", 64)}, "test"); !errors.Is(err, ErrSealingKeyRefused) {
+		fingerprint: strings.Repeat("a", 64)}, "test", sealingWrite{}); !errors.Is(err, ErrSealingKeyRefused) {
 		t.Errorf("a local key whose reference is not its id: %v, want ErrSealingKeyRefused", err)
 	}
 

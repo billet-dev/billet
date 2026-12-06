@@ -467,6 +467,8 @@ type rig struct {
 	pool   *Pool
 	mu     sync.Mutex
 	boots  map[string][]string
+	// ready answers the pool's Ready hook; nil is ready.
+	ready func(config.Arch) error
 }
 
 func newRig(t *testing.T, policy Policy, tiers ...config.Tier) *rig {
@@ -487,12 +489,22 @@ func newRig(t *testing.T, policy Policy, tiers ...config.Tier) *rig {
 		Sources:        map[string]hostsource.Source{"first": r.first, "second": r.second},
 		RefusalBackoff: 10 * time.Minute,
 		Tiers:          tiers,
-		Boot: func(order, token string) ([]byte, error) {
+		Boot: func(_ context.Context, order string, arch config.Arch, token string) ([]byte, error) {
 			r.mu.Lock()
 			defer r.mu.Unlock()
 			r.boots[order] = append(r.boots[order], token)
 
-			return []byte("join " + token), nil
+			return []byte("join " + string(arch) + " " + token), nil
+		},
+		Ready: func(_ context.Context, arch config.Arch) error {
+			r.mu.Lock()
+			ready := r.ready
+			r.mu.Unlock()
+			if ready == nil {
+				return nil
+			}
+
+			return ready(arch)
 		},
 	}, WithClock(clock), WithIDs(func() (string, error) {
 		r.mu.Lock()
@@ -543,6 +555,50 @@ func step(t *testing.T, r *rig) {
 	}
 }
 
+// A BOOT THIS PLANE CANNOT RENDER ORDERS NOTHING AND PASSES NO CHOICE OVER (#1558): the
+// plane's could-not-tell (its own release's manifest unverified) is asked before any
+// order is committed, so no order is recorded, refused or sent, and the next step orders
+// from the first choice as if nothing had happened.
+func TestABootThePlaneCannotRenderOrdersNothingAndPassesNoChoiceOver(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, Policy{Floor: 1, Max: 2})
+	var asked []config.Arch
+	r.ready = func(arch config.Arch) error {
+		asked = append(asked, arch)
+
+		return errors.New("the release manifest did not verify")
+	}
+	if err := r.pool.Step(t.Context()); err == nil || !strings.Contains(err.Error(), "did not verify") {
+		t.Fatalf("a step whose boot cannot be rendered answered %v", err)
+	}
+	if orders := r.ledger.snapshot(); len(orders) != 0 {
+		t.Fatalf("orders = %+v, want none recorded", orders)
+	}
+	if len(r.first.requests()) != 0 || len(r.second.requests()) != 0 || len(asked) != 1 || asked[0] != config.ArchX64 {
+		t.Fatalf("sources asked %d and %d times; ready asked for %v", len(r.first.requests()), len(r.second.requests()),
+			asked)
+	}
+	r.ready = nil
+	step(t, r)
+	orders := r.ledger.snapshot()
+	if o, ok := orders["o-1"]; len(orders) != 1 || !ok || o.Source != "first" || o.State != alloc.PoolPlaced {
+		t.Fatalf("orders = %+v, want one placed from the first choice", orders)
+	}
+
+	// AND FOR DEMAND, with no floor to keep.
+	d := newRig(t, Policy{Floor: 0, Max: 2}, firecrackerTier("fc-x64"))
+	d.report("fc-x64", true, 0, "")
+	asked = nil
+	d.ready = func(arch config.Arch) error {
+		asked = append(asked, arch)
+
+		return errors.New("the release manifest did not verify")
+	}
+	if err := d.pool.Step(t.Context()); err == nil || len(d.ledger.snapshot()) != 0 || len(asked) != 1 {
+		t.Fatalf("demand whose boot cannot be rendered: %v, orders %+v, ready asked %v", err, d.ledger.snapshot(), asked)
+	}
+}
+
 // THE FLOOR IS KEPT: an order is committed with its source's scope, sent with its own
 // single-use join token in its boot, and placed under the host the source named; a kept
 // floor orders nothing more.
@@ -566,7 +622,8 @@ func TestTheFloorIsKept(t *testing.T) {
 	if len(asked) != 2 || asked[0].Shape != "z1d.metal" || asked[0].Arch != config.ArchX64 {
 		t.Fatalf("asked %+v", asked)
 	}
-	if string(asked[0].Boot.Reveal()) != "join "+r.boots["o-1"][0] || r.boots["o-1"][0] == r.boots["o-2"][0] {
+	// THE BOOT IS RENDERED FOR THE ORDER'S OWN ARCHITECTURE, whose release a host installs (#1558).
+	if string(asked[0].Boot.Reveal()) != "join x64 "+r.boots["o-1"][0] || r.boots["o-1"][0] == r.boots["o-2"][0] {
 		t.Fatalf("boots = %v, payload %q", r.boots, asked[0].Boot.Reveal())
 	}
 	if len(r.second.requests()) != 0 {
@@ -825,6 +882,37 @@ func TestALostAnswerIsReadBackBeforeAnythingElse(t *testing.T) {
 	}
 }
 
+// A RESEND WHOSE BOOT THE PLANE CANNOT RENDER IS NOT SENT, AND NO TOKEN IS MINTED FOR IT
+// (#1558): the order stays being ordered, read back at the next step, and is sent again
+// once the plane can render its boot, inside the source's window.
+func TestAResendWhoseBootCannotBeRenderedWaits(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, Policy{Floor: 1, Max: 2})
+	r.first.answer = func(hostsource.Request) (hostsource.Host, error) {
+		return hostsource.Host{}, errors.New("connection reset")
+	}
+	step(t, r)
+	r.first.answer = nil
+	r.ready = func(config.Arch) error { return errors.New("the release manifest did not verify") }
+	r.now = r.now.Add(time.Minute)
+	if err := r.pool.Step(t.Context()); err == nil || !strings.Contains(err.Error(), "not sent again") {
+		t.Fatalf("a resend whose boot cannot be rendered answered %v", err)
+	}
+	r.ledger.mu.Lock()
+	minted := len(r.ledger.tokens)
+	r.ledger.mu.Unlock()
+	if got := r.ledger.states(); len(got) != 1 || got["o-1"] != alloc.PoolOrdering || len(r.first.requests()) != 1 ||
+		len(r.boots["o-1"]) != 1 || minted != 1 {
+		t.Fatalf("orders %v, asked %d times, %d boots rendered and %d tokens minted, want it waiting on the first",
+			got, len(r.first.requests()), len(r.boots["o-1"]), minted)
+	}
+	r.ready = nil
+	step(t, r)
+	if got := r.ledger.states(); got["o-1"] != alloc.PoolPlaced || len(r.first.requests()) != 2 {
+		t.Fatalf("once the boot can be rendered: %v, asked %d times", got, len(r.first.requests()))
+	}
+}
+
 // A RESEND THE SOURCE REFUSES SAYS NOTHING ABOUT THE FIRST ATTEMPT, which may have
 // placed a host: the order is uncertain, not refused, and still counts.
 func TestARefusedResendIsUncertainNotRefused(t *testing.T) {
@@ -1011,7 +1099,7 @@ func TestAnOrderWhoseSourceIsGoneIsUncertain(t *testing.T) {
 	p, err := New(r.ledger, Config{
 		Archs:   map[config.Arch]Policy{config.ArchX64: {Floor: 1, Max: 2, Choices: []Choice{{Source: "second", Shape: "s2.c2.small"}}}},
 		Sources: map[string]hostsource.Source{"second": r.second},
-		Boot:    func(string, string) ([]byte, error) { return []byte("join"), nil },
+		Boot:    func(context.Context, string, config.Arch, string) ([]byte, error) { return []byte("join"), nil },
 	}, WithClock(func() time.Time { return r.now }))
 	if err != nil {
 		t.Fatalf("new: %v", err)
@@ -1051,7 +1139,7 @@ func TestAChoiceNamingNoSourceIsRefused(t *testing.T) {
 	_, err := New(&fakeLedger{}, Config{
 		Archs:   map[config.Arch]Policy{config.ArchX64: {Max: 1, Choices: []Choice{{Source: "missing", Shape: "x"}}}},
 		Sources: map[string]hostsource.Source{},
-		Boot:    func(string, string) ([]byte, error) { return nil, nil },
+		Boot:    func(context.Context, string, config.Arch, string) ([]byte, error) { return nil, nil },
 	})
 	if err == nil || !strings.Contains(err.Error(), "missing") {
 		t.Fatalf("a choice naming no configured source answered %v", err)
