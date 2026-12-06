@@ -304,32 +304,32 @@ func TestThePreMergeGateTakesAFreeGateSlot(t *testing.T) {
 
 	// EVERY SLOT BUSY PAST PREMERGE_WAIT is exit 2, with nothing run; and a wait that is
 	// not a number of seconds is refused before any slot is asked.
-	second := exec.CommandContext(holderContext(t), "flock", filepath.Join(locks, "slot.2"), "sleep", "600")
-	inGroup(second)
+	busy := exec.CommandContext(holderContext(t), "flock", second, "sleep", "600")
+	inGroup(busy)
 
-	if err := second.Start(); err != nil {
+	if err := busy.Start(); err != nil {
 		t.Fatal(err)
 	}
 
 	t.Cleanup(func() {
-		if err := syscall.Kill(-second.Process.Pid, syscall.SIGKILL); err != nil {
+		if err := syscall.Kill(-busy.Process.Pid, syscall.SIGKILL); err != nil {
 			t.Errorf("end the second slot's holder: %v", err)
 		}
 
-		if err := second.Wait(); err == nil {
+		if err := busy.Wait(); err == nil {
 			t.Error("the second slot's holder ended on its own before the test ended it")
 		}
 	})
 
-	for deadline := time.Now().Add(10 * time.Second); !lockHeld(t, filepath.Join(locks, "slot.2")); time.Sleep(20 * time.Millisecond) {
+	for deadline := time.Now().Add(10 * time.Second); !lockHeld(t, second); time.Sleep(20 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("the second slot's holder took no lock within 10s")
 		}
 	}
 
 	for wait, says := range map[string]string{"0": "was busy for 0 s", "x": "PREMERGE_WAIT is a number of seconds"} {
-		code, out, steps = runPremerge(t, root, remote, []string{base}, "PREMERGE_SLOTS="+first+" "+second.Args[1],
-			"PROBE_LOCK="+second.Args[1], "PREMERGE_WAIT="+wait)
+		code, out, steps = runPremerge(t, root, remote, []string{base}, "PREMERGE_SLOTS="+first+" "+second,
+			"PROBE_LOCK="+second, "PREMERGE_WAIT="+wait)
 		if code != 2 || !strings.Contains(out, says) || len(steps) > 0 {
 			t.Errorf("PREMERGE_WAIT=%s with every slot busy gave exit %d, steps %q, want 2 saying %q and nothing run\n%s",
 				wait, code, steps, says, out)
