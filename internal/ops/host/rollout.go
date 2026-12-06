@@ -351,6 +351,8 @@ func cmdRolloutStatus(ctx context.Context, env cli.Env, args []string) error {
 			return err
 		}
 
+		report.Sealing = statusSealing(ctx, db, cfg, report.Deployment.ID)
+
 		return printRolloutStatusJSON(env, report)
 	}
 

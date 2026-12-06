@@ -635,3 +635,26 @@ func TestTheEgressHostIsToldTheNodesGuestBridges(t *testing.T) {
 		t.Fatal("FirecrackerOptions does not give its egress host the node's guest bridges")
 	}
 }
+
+// A NODE'S PROVIDER KEEPS A SUSPENSION'S SCRATCH UNDER ITS STATE DIRECTORY (#514): built through
+// FirecrackerOptions, a node with node.state_dir has a scratch directory, so billet check says
+// what its host lacks rather than that it makes none; one without makes none.
+func TestANodesProviderKeepsItsScratchUnderItsStateDirectory(t *testing.T) {
+	t.Parallel()
+
+	for _, stateDir := range []string{t.TempDir(), ""} {
+		cfg := &config.Config{Node: &config.NodeConfig{Provider: config.ProviderFirecracker, StateDir: stateDir}}
+
+		p, err := firecracker.New(deploymentid.Preflight, stagedFirecracker(t), unusedDisk{}, FirecrackerOptions(cfg)...)
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+
+		ready := p.ScratchReady()
+
+		makesNone := ready != nil && strings.Contains(ready.Error(), "makes no encrypted scratch")
+		if makesNone != (stateDir == "") {
+			t.Errorf("a node with state directory %q makes no scratch: %t (%v)", stateDir, makesNone, ready)
+		}
+	}
+}

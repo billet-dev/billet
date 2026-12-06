@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # verify.sh: THE CHECK WHILE WORKING. It checks what this checkout changed against
 # its merge base with origin/main (VERIFY_BASE overrides): gofmt, the build, vet,
-# tests without -race and golangci-lint for this platform, on the changed
+# tests without -race and golangci-lint for this platform, vet and golangci-lint for
+# each of darwin/arm64 and linux/amd64 it is not, all on the changed
 # packages only, and it says what it ran and why (scripts/verify-changed.sh). CI
 # runs the full gate on every push, so a session verifies narrowly here and reads
 # CI; scripts/gates/check.sh stays for a person who wants the whole gate on their

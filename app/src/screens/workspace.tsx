@@ -6,7 +6,15 @@ import { useState } from "react";
 
 import type { Refusal } from "../api/client";
 import { Body, Button, ConfirmButton, Field, Heading, Input, OutLink, Refused, Row, Screen, Title } from "../ui/kit";
-import { agentSummary, branchOf, moving, pullRequestsOf, stateWord, type Workspace } from "../workspaces/words";
+import {
+  agentSummary,
+  branchOf,
+  branchSaidByGuest,
+  moving,
+  pullRequestsOf,
+  stateWord,
+  type Workspace,
+} from "../workspaces/words";
 
 export interface WorkspaceActions {
   onSuspend: () => void;
@@ -71,7 +79,9 @@ export function WorkspaceView({
         {moving(ws) ? "…" : ""}
       </Field>
       <Field label="Repository">{ws.repository}</Field>
-      {branchOf(ws) ? <Field label="Branch">{branchOf(ws)}</Field> : null}
+      {branchOf(ws) ? (
+        <Field label={branchSaidByGuest(ws) ? "Branch (as its guest said)" : "Branch"}>{branchOf(ws)}</Field>
+      ) : null}
       {owner ? null : <Field label="Owner">{`${ws.owner} (you are a ${ws.role})`}</Field>}
       {ws.clone ? <Field label="Checkout">{ws.clone}</Field> : null}
       <Field label="Golden">{ws.golden}</Field>
@@ -130,6 +140,7 @@ export function WorkspaceView({
         {owner && !ended ? (
           offerDiscard ? (
             <ConfirmButton
+              key={offerDiscard ? "discard" : "remove"}
               title="Discard and remove"
               confirm="Press again to discard its work"
               disabled={busy !== ""}
@@ -137,6 +148,7 @@ export function WorkspaceView({
             />
           ) : (
             <ConfirmButton
+              key={offerDiscard ? "discard" : "remove"}
               title="Remove"
               confirm="Press again to remove"
               disabled={busy !== ""}

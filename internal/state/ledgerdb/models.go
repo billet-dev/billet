@@ -40,6 +40,7 @@ type Application struct {
 	RemovedBy             string
 	EmbedOrigins          string
 	EventSeq              int64
+	AllowedHosts          string
 }
 
 type ApplicationEvent struct {
@@ -98,6 +99,7 @@ type BrowserContext struct {
 	CreatedBy      string
 	DeletedAt      string
 	DeletedBy      string
+	AllowedHosts   string
 }
 
 type BrowserContextVersion struct {
@@ -187,6 +189,7 @@ type BrowserSession struct {
 	Persist        int64
 	FromVersion    string
 	KeepAliveRun   string
+	AllowedHosts   string
 }
 
 type CacheBlock struct {

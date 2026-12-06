@@ -9,24 +9,36 @@ import type { components, paths } from "./schema";
 
 export type ErrorBody = components["schemas"]["api.ErrorBody"];
 
-// The header a cookie-authenticated mutation carries its session's CSRF token in, and the
-// cookie the edge hands the token to the app in: `__Host-billet-csrf` on an https origin,
-// `billet-csrf` on a loopback http one (webauth.Cookies).
+// The header a cookie-authenticated mutation carries its session's CSRF token in.
 export const csrfHeader = "X-Billet-CSRF";
-const csrfCookieNames = ["__Host-billet-csrf", "billet-csrf"];
+
+// csrfCookieName is the one cookie the edge hands a session's CSRF token to the app in, by the
+// origin's scheme as webauth.Cookies names it: `__Host-billet-csrf` on an https origin, which no
+// other host can set, and `billet-csrf` on a loopback http one. The other name is never read:
+// on https a bare `billet-csrf` is what a sibling host could plant.
+export function csrfCookieName(secure: boolean): string {
+  return secure ? "__Host-billet-csrf" : "billet-csrf";
+}
+
+// trimmed is s without the spaces and tabs a cookie header separates its pairs with, and
+// nothing else: the edge reads a cookie's name as written, so this does too.
+function trimmed(s: string): string {
+  return s.replace(/^[ \t]+|[ \t]+$/g, "");
+}
 
 // csrfToken is the session's CSRF token from a document's cookies, or undefined where the
 // browser holds none, or more than one: two are what a cookie planted beside the real one
 // looks like, and sending either could be sending the planter's.
-export function csrfToken(cookies: string): string | undefined {
+export function csrfToken(cookies: string, secure: boolean): string | undefined {
+  const name = csrfCookieName(secure);
   const found: string[] = [];
   for (const part of cookies.split(";")) {
     const eq = part.indexOf("=");
     if (eq < 0) {
       continue;
     }
-    if (csrfCookieNames.includes(part.slice(0, eq).trim())) {
-      found.push(part.slice(eq + 1).trim());
+    if (trimmed(part.slice(0, eq)) === name) {
+      found.push(trimmed(part.slice(eq + 1)));
     }
   }
 
@@ -38,11 +50,11 @@ const reads = new Set(["GET", "HEAD", "OPTIONS"]);
 // csrf puts the session's CSRF token on every request that is not a read. The browser
 // writes Origin itself on such a fetch to this origin; a request it cannot carry a token on
 // goes without one, and the edge refuses it in its own words.
-export function csrf(cookies: () => string): Middleware {
+export function csrf(cookies: () => string, secure: boolean): Middleware {
   return {
     onRequest({ request }) {
       if (!reads.has(request.method)) {
-        const token = csrfToken(cookies());
+        const token = csrfToken(cookies(), secure);
         if (token !== undefined) {
           request.headers.set(csrfHeader, token);
         }
@@ -141,7 +153,7 @@ export function newApi(origin: string, fetchImpl?: typeof fetch, cookies: () => 
     credentials: "same-origin",
     ...(fetchImpl ? { fetch: fetchImpl } : {}),
   });
-  api.use(csrf(cookies));
+  api.use(csrf(cookies, origin.startsWith("https:")));
 
   return api;
 }

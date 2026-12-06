@@ -1,8 +1,11 @@
 // The few pieces every screen is made of, in one place so they read alike.
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 
 import type { Refusal } from "../api/client";
+
+// armedFor is how long a ConfirmButton waits for its second press.
+export const armedFor = 5000;
 
 export const colors = {
   text: "#1f2328",
@@ -57,15 +60,18 @@ export function Button({
   onPress,
   kind = "plain",
   disabled,
+  pressed,
 }: {
   title: string;
   onPress: () => void;
   kind?: "plain" | "primary" | "danger";
   disabled?: boolean;
+  pressed?: boolean;
 }) {
   return (
     <Pressable
       role="button"
+      aria-pressed={pressed}
       onPress={onPress}
       disabled={disabled}
       style={[styles.button, kind === "primary" && styles.primary, kind === "danger" && styles.danger, disabled && styles.disabled]}
@@ -75,8 +81,8 @@ export function Button({
   );
 }
 
-// ConfirmButton asks what cannot be undone only on a second press: the first arms it and says
-// so.
+// ConfirmButton asks what cannot be undone only on a second press within a few seconds: the
+// first arms it and says so, and it disarms itself after armedFor.
 export function ConfirmButton({
   title,
   confirm,
@@ -89,6 +95,15 @@ export function ConfirmButton({
   disabled?: boolean;
 }) {
   const [armed, setArmed] = useState(false);
+
+  useEffect(() => {
+    if (!armed) {
+      return;
+    }
+    const timer = setTimeout(() => setArmed(false), armedFor);
+
+    return () => clearTimeout(timer);
+  }, [armed]);
 
   return (
     <Button

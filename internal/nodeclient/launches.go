@@ -146,6 +146,14 @@ func (s *launchSet) tryStart(work func() error) bool {
 // wait returns once every launch started has finished.
 func (s *launchSet) wait() { s.wg.Wait() }
 
+// busy says whether a launch started with start or startBehind is running or waiting now.
+func (s *launchSet) busy() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return len(s.running) > 0
+}
+
 // failed is the first error a launch's report ended the loop with, if any.
 func (s *launchSet) failed() error {
 	s.mu.Lock()

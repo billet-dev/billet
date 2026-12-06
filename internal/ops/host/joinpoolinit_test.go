@@ -31,7 +31,7 @@ func TestAPoolHostsBootGeneratesAFirecrackerNodeWithItsKernelAndCeph(t *testing.
 			},
 		}},
 	}
-	boot, err := app.PoolBoot(pool, "true\n", "SHA256:"+strings.Repeat("a", 64), "p01", "tok")
+	boot, err := app.PoolBoot(pool, "true\n", "SHA256:"+strings.Repeat("a", 64), "p01", "tok", app.PoolHostRelease{Version: "v0.58.0"})
 	if err != nil {
 		t.Fatalf("PoolBoot: %v", err)
 	}
@@ -97,7 +97,7 @@ func TestAMetalPoolHostsBootGeneratesANodeAtItsEBSSite(t *testing.T) {
 			t.Fatalf("--%s is not a flag server.pool.init_args may name", name)
 		}
 	}
-	boot, err := app.PoolBoot(pool, "true\n", "SHA256:"+strings.Repeat("a", 64), "p01", "tok")
+	boot, err := app.PoolBoot(pool, "true\n", "SHA256:"+strings.Repeat("a", 64), "p01", "tok", app.PoolHostRelease{Version: "v0.58.0"})
 	if err != nil {
 		t.Fatalf("PoolBoot: %v", err)
 	}
@@ -144,7 +144,7 @@ func TestAPoolHostsInitNormalizesAsTheConfigDid(t *testing.T) {
 			InitArgs: []string{"--kernel-image", " /var/lib/billet/vmlinux ", "--ceph-keyring", " /etc/ceph/k "},
 		}},
 	}
-	boot, err := app.PoolBoot(pool, "true\n", "SHA256:"+strings.Repeat("a", 64), "p01", "tok")
+	boot, err := app.PoolBoot(pool, "true\n", "SHA256:"+strings.Repeat("a", 64), "p01", "tok", app.PoolHostRelease{Version: "v0.58.0"})
 	if err != nil {
 		t.Fatalf("PoolBoot: %v", err)
 	}

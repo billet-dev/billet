@@ -56,4 +56,10 @@ describe("the account screen", () => {
 
     expect(signOut).toHaveBeenCalledTimes(1);
   });
+
+  it("says why it could not sign out, where it was told", async () => {
+    await render(<AccountView session={session()} onSignOut={() => {}} notice="clear this site's cookies" />);
+
+    expect(screen.getByText("clear this site's cookies")).toBeTruthy();
+  });
 });

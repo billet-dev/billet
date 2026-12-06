@@ -14,20 +14,26 @@ function json(status: number, body: unknown): Response {
 }
 
 describe("csrfToken", () => {
-  it("reads the edge's cookie by either of its names", () => {
-    expect(csrfToken("a=1; billet-csrf=tok; b=2")).toBe("tok");
-    expect(csrfToken("__Host-billet-csrf=tok2")).toBe("tok2");
+  it("reads the one cookie the origin's scheme names", () => {
+    expect(csrfToken("a=1; __Host-billet-csrf=tok; b=2", true)).toBe("tok");
+    expect(csrfToken("a=1; billet-csrf=tok; b=2", false)).toBe("tok");
   });
 
-  it("sends nothing for no cookie, an empty one, or two (one planted beside the real one)", () => {
-    expect(csrfToken("a=1")).toBeUndefined();
-    expect(csrfToken("billet-csrf=")).toBeUndefined();
-    expect(csrfToken("billet-csrf=one; billet-csrf=two")).toBeUndefined();
-    expect(csrfToken("billet-csrf=one; __Host-billet-csrf=two")).toBeUndefined();
+  it("never reads the other name: on https a bare one is what a sibling host could plant", () => {
+    expect(csrfToken("billet-csrf=planted", true)).toBeUndefined();
+    expect(csrfToken("billet-csrf=planted; __Host-billet-csrf=tok", true)).toBe("tok");
+    expect(csrfToken("__Host-billet-csrf=tok", false)).toBeUndefined();
   });
 
-  it("does not take a cookie whose name only ends like the edge's", () => {
-    expect(csrfToken("xbillet-csrf=tok")).toBeUndefined();
+  it("sends nothing for no cookie, an empty one, or two of its name (one planted beside the real one)", () => {
+    expect(csrfToken("a=1", true)).toBeUndefined();
+    expect(csrfToken("__Host-billet-csrf=", true)).toBeUndefined();
+    expect(csrfToken("__Host-billet-csrf=one; __Host-billet-csrf=two", true)).toBeUndefined();
+  });
+
+  it("does not take a cookie whose name only looks like the edge's", () => {
+    expect(csrfToken("xbillet-csrf=tok", false)).toBeUndefined();
+    expect(csrfToken(" billet-csrf=tok", false)).toBeUndefined();
   });
 });
 
@@ -40,7 +46,7 @@ describe("the client", () => {
       return json(200, { ok: true });
     }) as unknown as typeof fetch;
 
-    return { seen, api: newApi("https://billet.example.com", fetchImpl, () => "billet-csrf=tok") };
+    return { seen, api: newApi("https://billet.example.com", fetchImpl, () => "billet-csrf=planted; __Host-billet-csrf=tok") };
   }
 
   it("carries the session's CSRF token on a mutation", async () => {

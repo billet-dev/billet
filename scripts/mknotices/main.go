@@ -1,7 +1,7 @@
 // Command mknotices writes internal/notices/THIRD_PARTY_NOTICES: the license of
 // every module the release builds link, Go's own, every third-party copy that
 // scripts/mknotices/copies.json lists, and every npm package the app's embedded web
-// export carries (app/notices.json).
+// export carries (app/bundled.json).
 //
 // THE LICENSES REQUIRE IT. MIT, BSD and Apache-2.0 each let billet redistribute
 // what they cover on the condition that the copyright and license notice travel
@@ -168,7 +168,7 @@ func Generate(ctx context.Context, root string) ([]byte, error) {
 // carries (#519), relative to the repository root: scripts/gates/app.sh writes it from the
 // export's source maps and CI holds it to what the build writes, so this file reproduces it
 // without npm.
-const AppNotices = "app/notices.json"
+const AppNotices = "app/bundled.json"
 
 // appPackage is one npm package the app's web export carries, as AppNotices records it.
 type appPackage struct {

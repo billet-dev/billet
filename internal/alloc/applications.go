@@ -73,6 +73,12 @@ type Application struct {
 	// write, which frames nowhere and is read as none until it is set again.
 	EmbedOrigins           []string
 	EmbedOriginsUnreadable bool
+	// AllowedHosts are the only hosts its browser sessions may reach (#1031), sorted; nil
+	// is no list, and its sessions reach every public destination. AllowedHostsUnreadable
+	// says the row holds a list billet did not write, which admits no session until it is
+	// set again: never read as no list.
+	AllowedHosts           []string
+	AllowedHostsUnreadable bool
 }
 
 // Stands says the application was not removed. A removal is for good, so it
@@ -273,13 +279,20 @@ func applicationFrom(r *ledgerdb.Application) Application {
 		Quotas: application.Quotas{Contexts: int(r.MaxContexts), ConcurrentSessions: int(r.MaxConcurrentSessions),
 			SessionsPerMinute: int(r.MaxSessionsPerMinute)},
 		CreatedAt: parseStamp(r.CreatedAt), CreatedBy: r.CreatedBy, RemovedAt: endedStamp(r.RemovedAt),
-		RemovedBy: r.RemovedBy}, r.EmbedOrigins)
+		RemovedBy: r.RemovedBy}, r.EmbedOrigins, r.AllowedHosts)
 }
 
-// withEmbedOrigins is a with the embed origins its row keeps, space-separated: never nil,
-// so an application with none answers an empty list, and a row billet did not write is
-// none and says it is unreadable.
-func withEmbedOrigins(a Application, stored string) Application {
+// withEmbedOrigins is a with the embed origins and the allowed hosts its row keeps, each
+// space-separated. Its embed origins are never nil, so an application with none answers an
+// empty list, and a row billet did not write is none and says it is unreadable; its allowed
+// hosts are nil for no list, and a row billet did not write says it is unreadable.
+func withEmbedOrigins(a Application, stored, storedHosts string) Application {
+	if hosts, err := application.StoredAllowedHosts(storedHosts); err != nil {
+		a.AllowedHostsUnreadable = true
+	} else {
+		a.AllowedHosts = hosts
+	}
+
 	origins, err := application.StoredEmbedOrigins(stored)
 	if err != nil {
 		a.EmbedOrigins, a.EmbedOriginsUnreadable = []string{}, true

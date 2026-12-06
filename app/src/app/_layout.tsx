@@ -9,9 +9,6 @@ function Nav() {
       <Link href="/workspaces" style={styles.link}>
         Workspaces
       </Link>
-      <Link href="/schedules" style={styles.link}>
-        Schedules
-      </Link>
       <Link href="/account" style={styles.link}>
         Account
       </Link>

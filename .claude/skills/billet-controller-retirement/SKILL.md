@@ -25,6 +25,7 @@ Each invariant below is one line here and stated in full, with the incident or m
 - **A locator is not a validation, and discarding one converges over a live reservation.**
 - **The transition after intent is one loop over the phase table, and every action is written behind the act it certifies.**
 - **The tail is the local work first and the ledger last, and its order is what makes its crash windows recoverable.**
+- **A request is refused while the survivor lacks a key file this host holds that values wait on, judged last, from the survivor's own status.**
 
 ### The Ansible collection: [references/ansible.md](references/ansible.md)
 

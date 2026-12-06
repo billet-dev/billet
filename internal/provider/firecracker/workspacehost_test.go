@@ -649,9 +649,9 @@ func TestDestroyingAWorkspaceLetsGoOfItsCheckoutAfterItsVMM(t *testing.T) {
 	assertNothingClaimed(t, h)
 }
 
-// A DISCARD REMOVES ONLY THE WORKSPACE'S OWN VOLUME, FOR THIS DEPLOYMENT, AND REFUSES
-// GENERATIONS IT CANNOT YET KEEP rather than leave them. It lets go of this host's
-// mappings of the volume first, which a map the kernel finished after the teardown's
+// A DISCARD REMOVES ONLY THE WORKSPACE'S OWN VOLUME, FOR THIS DEPLOYMENT, AND REFUSES A
+// GENERATION NOT NAMED BY AN ID before it asks the store anything (#514). It lets go of this
+// host's mappings of the volume first, which a map the kernel finished after the teardown's
 // unmap leaves, and one that will not let go stops it.
 func TestDiscardingAWorkspaceRemovesOnlyItsOwnVolume(t *testing.T) {
 	t.Parallel()
@@ -691,13 +691,26 @@ func TestDiscardingAWorkspaceRemovesOnlyItsOwnVolume(t *testing.T) {
 		"an id that is not one": func() error {
 			return h.p.DiscardWorkspace(t.Context(), "ws-1", workspaceVolumePrefix+"ws-1", nil)
 		},
-		"a generation": func() error {
-			return h.p.DiscardWorkspace(t.Context(), theWorkspaceID, theCheckout, []string{"g1"})
-		},
 	} {
 		if err := call(); err == nil {
 			t.Errorf("%s: DiscardWorkspace succeeded", name)
 		}
+	}
+
+	named, _ := checkoutHarness(t)
+	named.p.generationsDir = t.TempDir()
+
+	if err := named.p.DiscardWorkspace(t.Context(), theWorkspaceID, theCheckout, []string{"g1"}); err == nil ||
+		!strings.Contains(err.Error(), "which is not a generation") {
+		t.Errorf("a discard naming a generation that is no id = %v, want it refused by its name", err)
+	}
+
+	if calls := named.disk.calledSuspensions(); len(calls) != 0 {
+		t.Errorf("a discard naming a generation that is no id asked the store %q", calls)
+	}
+
+	if calls := named.disk.calledVolumes(); len(calls) != 0 {
+		t.Errorf("a discard naming a generation that is no id asked the store %q", calls)
 	}
 
 	if got := h.disk.calledVolumes(); len(got) != 2 {

@@ -129,9 +129,14 @@ func TestASignInWithNoReturnLandsOnTheOrigin(t *testing.T) {
 
 // isAppPage says rec is the app's page (#519), byte for byte as the binary carries it.
 func isAppPage(rec *httptest.ResponseRecorder) bool {
-	index, err := fs.ReadFile(webapp.Files(), "index.html")
+	files, err := webapp.Files()
+	if err != nil {
+		return false
+	}
 
-	return err == nil && bytes.Equal(rec.Body.Bytes(), index)
+	index, err := fs.ReadFile(files, "index.html")
+
+	return err == nil && len(index) > 0 && bytes.Equal(rec.Body.Bytes(), index)
 }
 
 // A SIGNED-IN BROWSER AT THE ORIGIN IS GIVEN THE APP (#1580, #519): its page, kept by no cache,

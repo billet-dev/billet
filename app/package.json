@@ -1,7 +1,7 @@
 {
   "name": "@billet/app",
   "private": true,
-  "description": "billet's app (#519): one Expo codebase, its web build served by the control plane's edge at /app/, a client of the control plane's API alone.",
+  "description": "billet's app (#519): one Expo codebase, its web build served by the control plane's edge at its origin, a client of the control plane's API alone.",
   "license": "Apache-2.0",
   "main": "expo-router/entry",
   "scripts": {
@@ -9,7 +9,7 @@
     "typecheck": "tsc --noEmit",
     "test": "jest --ci",
     "export": "expo export --platform web --output-dir dist --clear",
-    "notices": "node scripts/notices.mjs"
+    "bundled": "node scripts/bundled.mjs"
   },
   "dependencies": {
     "expo": "58.1.1",
@@ -42,6 +42,7 @@
   },
   "jest": {
     "preset": "jest-expo/ios",
+    "testTimeout": 30000,
     "testMatch": ["<rootDir>/__tests__/**/*.test.ts?(x)"]
   }
 }

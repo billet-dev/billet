@@ -96,8 +96,8 @@
     billet_retire_sha: '^[0-9a-f]{64}\Z'
     billet_retire_phases: [intent, stopped, archived, config-rewritten, node-restarted, done]
     billet_retire_variants: [server-only, retained-node]
-    # retireReason* in internal/ops/host/serverretire.go and serverretireinput.go.
-    billet_retire_reasons: [combination, platform, config, backend, controllers, identity, lock, guard, journal, reserved, retired, ledger, input, self, deployment, mismatch, conflict, stage-stale, status, marker, reservation, report-host, report-stale, survivor, survivor-binding, survivor-flagged, survivor-retiring, authority, variant, desired, state-dir, unbound, trust, node-missing, node-duplicate, node-unknown, node, receipt, endpoint, node-changed, policy, unit, mount, nested, node-path, backup, phase, lifecycle, stop, archive, rewrite, restart, postcondition]
+    # retireReason* in internal/ops/host/serverretire.go, serverretireinput.go and serverretiresealing.go.
+    billet_retire_reasons: [combination, platform, config, backend, controllers, identity, lock, guard, journal, reserved, retired, ledger, input, self, deployment, mismatch, conflict, stage-stale, status, marker, reservation, report-host, report-stale, survivor, survivor-binding, survivor-flagged, survivor-retiring, sealing, authority, variant, desired, state-dir, unbound, trust, node-missing, node-duplicate, node-unknown, node, receipt, endpoint, node-changed, policy, unit, mount, nested, node-path, backup, phase, lifecycle, stop, archive, rewrite, restart, postcondition]
     # Required and permitted are separate: omitempty never means nullable.
     # Each member's type and vocabulary are judged below, without coercion.
     # Host names, timestamps and diagnostics are strings, not route words;

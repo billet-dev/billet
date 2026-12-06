@@ -6,7 +6,7 @@ It is an example to copy and render, not a script the collection installs. Where
 
 ## What it does
 
-1. **Installs billet's binary** at `/usr/bin/billet`, checked against the sha256 you render in. It never installs the package: the package's postinstall seeds `/etc/billet/billet.yaml` from its template, and the join leaves a config it did not write alone, so the host could not be joined. The role refuses that seed in this mode.
+1. **Installs its control plane's own billet** at `/usr/bin/billet` (#1558). A plane running a release exports `BILLET_POOL_URL` and `BILLET_POOL_SHA256`, the archive of the host's architecture that the release's verified manifest names, and the prelude fetches that over plain https and checks it against that sha256, in place of the binary you render in. A plane built from one commit exports neither, and the prelude installs the binary you render in, checked against the sha256 you render with it. Either way the plane exports `BILLET_POOL_RELEASE`, and the prelude stops at once, naming both, unless `/usr/bin/billet version --release` prints it (a billet too old to have `--release` stops it too), so a host is never prepared for a join that would refuse it. A plane from before #1558 exports none: the prelude then stops if the billet it installed can say its release, since that billet's join would refuse, and otherwise leaves the verdict to the join. It never installs the package: the package's postinstall seeds `/etc/billet/billet.yaml` from its template, and the join leaves a config it did not write alone, so the host could not be joined. The role refuses that seed in this mode.
 2. **Fetches the collection** at the commit you pin, and installs the pinned `ansible-core` and `ansible.posix` in a venv.
 3. **Chooses its disks once and records them** in `/var/lib/billet-pool-prelude/disks.env`:
    - the record names each disk by a `/dev/disk/by-id` name, resolved again on every run, since a kernel name like `/dev/nvme1n1` is only the order the disks were found in at that boot. A disk with no such name is refused rather than recorded by its kernel name, and the record is written only after the whole scan and every name succeeded. It is synced to disk and renamed into place before either disk is changed;
@@ -23,14 +23,14 @@ It is an example to copy and render, not a script the collection installs. Where
    - the guests' bridges on 10.240.0.0/23. The role's default 172.31.0.0/24 would put an AWS default VPC's resolver, 172.31.0.2, behind the first guest bridge.
 6. **Acknowledges the single OSD** (`mon_warn_on_pool_no_redundancy false`, `osd_pool_default_size 1`), and restarts Ceph's managers. One of the two that cephadm starts kept the default size it started with and reported `TOO_FEW_OSDS` until it was restarted. Until a pool site has a store, a pool host keeps only golden images, which are pulled again from the signed source, and per-job clones.
 7. **Installs the guest kernel** the node's config names, from a pull that is retried. A pull installs an image's paired kernel and then refuses to import until the node has registered and recorded what its control plane accepts (#584). This pull fetches and decompresses the whole image first, so it takes as long, and as much staging, as the import itself. The kernel is renamed into place, and a run again that finds it pulls nothing, so the image unit is the one pull on the host after the first run.
-8. **Leaves a transient unit,** `billet-pool-image-pull`, that waits for that record and then pulls and verifies the image. Each of its attempts is cut off at an hour, so a stalled download reaches the next.
+8. **Leaves a transient unit,** `billet-pool-image-pull`, that waits for that record and then pulls and verifies the image. Each attempt bounds itself by the size of the image it pulls (`billet images pull --budget`: thirty minutes and ten a published gibibyte, and the completion's own bound for an image that leaves components out), a download whose transfer failed is tried up to three times in all, and a pull starting removes what a killed one left in staging; a pull that reads no manifest within fifteen minutes ends, and the unit's own six-hour cut is only a backstop (#1577).
 
 Its output reaches the console the host source reads for the join's line, so no command that talks to a network writes there. What curl, apt, pip, Galaxy, the role, Ceph and the pulls say goes to logs in `/var/lib/billet-pool-prelude`. The script's own lines start `prelude:`, and a failure is reported by the line it stopped on; a local command that fails (a mount, say) may add its own error first.
 
 Retries:
 - each of these is retried, so one refused answer does not skip the join: the instance metadata requests, apt (update and install, whole, since its lock timeout does not cover the package lists' lock), pip (whole), Galaxy, the downloads, the disk scan, the role's converge (three times, whole), Ceph's settings and the kernel pull;
 - a download attempt that falls under 1 KB/s for a minute, or runs fifteen minutes, is abandoned and asked again, and none begins after twenty;
-- the kernel pull has no deadline of its own, so its attempts share a budget: `PRELUDE_BUDGET_SECONDS` from the prelude's start (default 5400, ninety minutes). Each attempt is cut off at forty minutes or what is left, whichever is sooner, so a stalled one leaves time for another (a whole pull took seventeen), and none begins with under a minute left. The join's token lives two hours from the order, and the host still has to enroll;
+- the kernel pull's own budget is sized for a whole image, longer than this needs, so its attempts share one of the prelude's: `PRELUDE_BUDGET_SECONDS` from the prelude's start (default 5400, ninety minutes). Each attempt is cut off at forty minutes or what is left, whichever is sooner, so a stalled one leaves time for another (a whole pull took seventeen), and none begins with under a minute left. The join's token lives two hours from the order, and the host still has to enroll;
 - the node's own warnings and errors are copied to the serial console by a transient unit (`billet-pool-console`) that follows its unit's journal, since EC2 keeps a console for a while after the host is terminated, so why the node found a cache unavailable outlives the host; the acceptance lane keeps every ordered host's console with the run's logs (`billet acceptance matrix pool-consoles`, #861). Lines are chosen by the level word the node writes, because it logs text on stderr, which the journal files as info rather than at its level (so journald's own `ForwardToConsole` by priority would carry none of them), and a line holding the join's marker is never copied, because the source reads the host's key from the same console. The unit is a diagnostic: one that does not start costs the boot nothing;
 - with `PRELUDE_MAX_LIFETIME_MINUTES` set, the first thing the script does is schedule the host's halt that many minutes on, as a forced poweroff (`systemctl poweroff --force`), which waits on no unit's stop, because the node's own stop may wait a day for a drain. The deadline is absolute, recorded once in `/etc/billet-pool-lifetime` by the first run, and checked by `billet-pool-lifetime.timer`, installed on disk, a minute after every boot as well as at the deadline itself, so neither a reboot nor a run again moves it (`systemd-analyze verify` accepted both units, and the check powered off only past the deadline, on systemd 255, 2026-11-10). An instance that halts itself is stopped, and a stopped instance bills no compute, so a host nothing watches stops costing anything even if every other step fails. The acceptance lane sets it for every pool host it rents (#829); a pool's own release still takes the host back first.
 - before either pull starts (the kernel's, or a new image unit), the staging directory's free room is checked against `PRELUDE_STAGING_GB` (default 100, in units of 10⁹ bytes, for the 97 GB the x86_64 image of 2026-11-08 needed). Too little is refused at once rather than retried until the budget is spent. Set it for another image or architecture. A pull keeps its `pull-*` directory while a guest it booted is not proved gone, and no guest outlives a reboot. So on every run, a directory last changed before this boot is reclaimed, and anything newer is left alone.
@@ -44,7 +44,8 @@ It may be run again on the same host:
 - the preview config is rendered afresh;
 - the role's converge is its own;
 - a kernel an earlier run installed is kept, and no pull is started;
-- an image unit that is running is left alone, and one that failed or finished is started again. The unit is transient, so a reboot before the node registers ends it, and running the prelude again starts it.
+- an image unit that is running is left alone, and one that failed or finished is started again. The unit is transient, so a reboot before the node registers ends it, and running the prelude again starts it;
+- run by hand, it has only the environment it is given: export `BILLET_POOL_RELEASE`, and from a plane running a release `BILLET_POOL_URL` and `BILLET_POOL_SHA256`, as the host's boot exports them (its user data says what they were); without them it stops once the billet it installs can say its release.
 
 ## Rendering it
 
@@ -55,13 +56,15 @@ Write the exports below to a file, append the script's body without its comment 
 bash -n /etc/billet/pool-prelude.sh
 ```
 
-The comments are why each step is there, and they cost room the payload does not have. The script with them is about 28.1 KB, past the 16384 bytes the control plane carries (it refuses a longer boot, naming `boot_prelude`). Without them and its indentation it is about 14.2 KB (2026-11-11). No line the script needs starts with `#`: the full-line comments inside its two YAML heredocs are YAML's own. No line inside a here-document or a quoted string starts with a tab that means anything, which is what lets the indentation go.
+The comments are why each step is there, and they cost room the payload does not have. The control plane carries the prelude gzip'd and in base64 (#1558), and the bound of 16384 bytes is on the boot as sent. The script with its comments is about 29.1 KB, 15.2 KB packed, past what fits beside the control plane's lines (it refuses a longer boot, naming `boot_prelude`). Without them and its indentation it is about 14.6 KB, 7.2 KB packed (2026-12-05). No line the script needs starts with `#`: the full-line comments inside its two YAML heredocs are YAML's own. No line inside a here-document or a quoted string starts with a tab that means anything, which is what lets the indentation go.
 
 The exports:
 
 ```bash
 # A release's archive (or a bare binary); its sha256 is the archive's line in the
-# release's checksums.txt. v0.36.0 is the first release whose role has this mode's fixes.
+# release's checksums.txt. A control plane running a release exports its own archive,
+# which replaces this; a plane built from a commit installs this, held to its version, so
+# name that build. v0.36.0 is the first release whose role has this mode's fixes.
 export BILLET_URL='https://github.com/billet-dev/billet/releases/download/v0.36.0/billet_0.36.0_linux_amd64.tar.gz'
 export BILLET_SHA256='…'
 export COLLECTION_URL='https://github.com/billet-dev/billet/archive/refs/tags/v0.36.0.tar.gz'
@@ -97,12 +100,12 @@ export PRELUDE_INIT_ARGS='--site=aws-us-west-2a --ebs-s3-region=us-west-2 --ebs-
 
 The listener is on the guests' first bridge, the address the role gives the host there (the script moves them to 10.240.0.0/23, above), so only the guests reach it. The words are split on whitespace, so none may contain a space. The control plane checks them against its own `sites` and the pool's zone before it orders anything. The instance profile needs the node's cache policy, which `billet init iam --config <a node config with these flags> --deployment <id>` prints for a Firecracker node with `node.ebs_s3`: the bucket, the key, and attaching and detaching the store's volumes to and from an instance carrying this deployment's pool owner tag.
 
-The whole payload carries a join token, so keep it to the source's API, and within EC2's 16384 bytes of user data. The control plane adds a few lines around the prelude and the join's line, which quotes the join token and every `init_args` word again: about 1.1 KB with the acceptance lane's `init_args`, and it refuses an order whose boot is past 16384 bytes. The sizes:
-- **The body without comments or indentation** is about 14.2 KB (2026-11-11).
-- **Exports naming release URLs or S3 keys** add about 950 bytes with `PRELUDE_INIT_ARGS` and both architectures' binaries. The acceptance lane renders it at about 15.1 KB and refuses past 15.2 KB (`scripts/acceptance/matrix-host.sh`), and a test renders this file the same way.
-- **A presigned link** adds about 1.9 KB. Two of them do not fit beside the control plane's lines, so use release URLs or S3 keys.
+The whole payload carries a join token, so keep it to the source's API, and within EC2's 16384 bytes of user data. The control plane adds a few lines around the packed prelude: its release and, on a release, the archive it verified, the decoding of the prelude, and the join's line, which quotes the join token and every `init_args` word again: about 1.4 KB with the acceptance lane's `init_args`, and it refuses an order whose boot is past 16384 bytes. The sizes:
+- **The body without comments or indentation** is about 14.6 KB, 7.2 KB packed (2026-12-05).
+- **Exports naming release URLs or S3 keys** add about 950 bytes with `PRELUDE_INIT_ARGS` and both architectures' binaries, about 350 packed. The acceptance lane measures the rendered file packed and refuses past 14,700 bytes (`scripts/acceptance/matrix-host.sh`), and a test renders this file the same way.
+- **A presigned link** adds about 1.9 KB.
 
-Check the rendered file's size (`wc -c`) before pointing the pool at it.
+Check the rendered file's packed size (`gzip -9n <file | base64 | wc -c`) before pointing the pool at it; the control plane refuses one that does not fit at its start. How to read what a host ran from its user data is on [the operating page](../../../../../docs/operating/bare-metal-pool.md#reading-what-a-host-ran).
 
 ## What has been proven, and what has not
 

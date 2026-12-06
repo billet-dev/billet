@@ -109,7 +109,8 @@ func (s edgeApplications) Application(ctx context.Context, id, keyID string) (ap
 	return api.ApplicationView{ID: app.ID, Name: app.Name, OwnerLogin: app.Owner.Login, OwnerID: app.Owner.ID,
 		OwnerType: app.Owner.Type, Quotas: app.Quotas, KeyID: k.ID, KeyPrefix: k.Prefix, KeyLabel: k.Label,
 		KeyScopes: k.Scopes, KeyCreated: k.CreatedAt, KeyExpires: k.ExpiresAt, EmbedOrigins: app.EmbedOrigins,
-		EmbedOriginsUnreadable: app.EmbedOriginsUnreadable, Webhook: webhook}, nil
+		EmbedOriginsUnreadable: app.EmbedOriginsUnreadable, AllowedHosts: app.AllowedHosts,
+		AllowedHostsUnreadable: app.AllowedHostsUnreadable, Webhook: webhook}, nil
 }
 
 // webhookView is how application id's webhook's deliveries stand: whether one is set, its
