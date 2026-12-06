@@ -56,8 +56,39 @@ func premergeTools() map[string]string {
 			"${FAKE_GOLANGCI_PIN:-${GOLANGCI_VERSION#v}} built with go\"; exit 0; }\n" + premergeStand("golangci-lint"),
 		"bin/sqlc": "#!/bin/sh\n[ \"$1\" = version ] && { echo \"${FAKE_SQLC_PIN:-$SQLC_VERSION}\"; exit 0; }\n" +
 			premergeStand("sqlc"),
+		"bin/df": premergeDF,
+		// ansible-playbook says its version as the collection's pin says (FAKE_ANSIBLE_PIN
+		// in its place), and fails where FAKE_ANSIBLE_FAIL is set.
+		"bin/ansible-playbook": "#!/bin/sh\n[ -z \"${FAKE_ANSIBLE_FAIL-}\" ] || exit 1\n[ \"$1\" = --version ] && " +
+			"{ echo \"ansible-playbook [core ${FAKE_ANSIBLE_PIN:-2.21.2}]\"; echo '  config file = None'; exit 0; }\nexit 1\n",
+		// find fails a removal where FAKE_FIND_FAIL is set, and is the host's otherwise.
+		"bin/find": "#!/bin/sh\ncase \" $* \" in *\" -delete \"*) [ -z \"${FAKE_FIND_FAIL-}\" ] || exit 1 ;; esac\n" +
+			"exec /usr/bin/find \"$@\"\n",
 	}
 }
+
+// premergeDF is df -Pk -- GOCACHE: the nth of FAKE_FREE_GIB's words on its nth read,
+// the last for every read after (plenty when unset), on a device whose name holds a
+// space; a failure where FAKE_DF_FAIL is set, on every read after the first where
+// FAKE_DF_FAIL_AFTER is, and when it is asked of anything but the cache. Each read it
+// answers, or fails after the first, is a line of FAKE_DF_LOG.
+const premergeDF = `#!/bin/sh
+[ -z "${FAKE_DF_FAIL-}" ] || exit 1
+if [ "$#" -ne 3 ] || [ "$1" != -Pk ] || [ "$2" != -- ] || [ ! "$3" -ef "$GOCACHE" ]; then
+	echo "df: asked $* of a cache at $GOCACHE" >&2
+	exit 1
+fi
+[ -z "${FAKE_DF_LOG-}" ] || echo read >> "$FAKE_DF_LOG"
+n=0
+[ -f "$STEPS.df" ] && n=$(cat "$STEPS.df")
+n=$((n + 1))
+echo "$n" > "$STEPS.df"
+[ "$n" -lt 2 ] || [ -z "${FAKE_DF_FAIL_AFTER-}" ] || exit 1
+set -- ${FAKE_FREE_GIB:-999999}
+if [ "$n" -le "$#" ]; then shift $((n - 1)); else shift $(($# - 1)); fi
+echo "Filesystem 1024-blocks Used Available Capacity Mounted on"
+echo "fake disk 1000000000 1 $(($1 * 1048576)) 1% /"
+`
 
 // premergeFixture is a tree holding premerge.sh, env.sh, the lock script, the pins and a
 // stand-in for every step, committed as BASE in a repository of its own that the
@@ -69,6 +100,8 @@ func premergeFixture(t *testing.T) (root, remote, base string) {
 	executables := premergeTools()
 	executables["scripts/verify-changed.sh"] = premergeVerify
 	executables["scripts/check-no-mutants.py"] = "import os\nopen(os.environ['STEPS'], 'a').write('no-mutants\\n')\n"
+	executables["scripts/check-retirement-shards.py"] = "import os\nopen(os.environ['STEPS'], 'a').write('shards\\n')\n"
+	executables["scripts/gates/scenario.sh"] = premergeStand("scenario")
 
 	for _, step := range []string{"fmt-check", "build", "cross", "lint", "lint-custom", "docs"} {
 		executables["scripts/gates/"+step+".sh"] = premergeStand(step)
@@ -78,6 +111,7 @@ func premergeFixture(t *testing.T) (root, remote, base string) {
 	hookWrite(t, root, "a.txt", "one\n")
 	hookWrite(t, root, "gone.txt", "going\n")
 	hookWrite(t, root, "docs/index.rst", "Fixture\n=======\n")
+	hookWrite(t, root, "ansible_collections/junioryono/billet/tests/ansible-core-version", "2.21.2\n")
 
 	hookGit(t, root, "init", "-q", "-b", "main")
 	hookGit(t, root, "config", "user.email", "test@example.com")
@@ -122,7 +156,7 @@ func runPremerge(t *testing.T, root, remote string, args []string, extra ...stri
 
 	steps := filepath.Join(t.TempDir(), "steps")
 	env := append([]string{"STEPS=" + steps, "PREMERGE_REMOTE=" + remote, "PREMERGE_SLOTS=" + slots,
-		"PROBE_LOCK=" + probe, "XDG_CACHE_HOME=" + cache, "CI=true",
+		"PROBE_LOCK=" + probe, "XDG_CACHE_HOME=" + cache, "CI=true", "GOCACHE=" + filepath.Join(cache, "go-build"),
 		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1"}, extra...)
 
 	cmd := gateCommand(t, root, "scripts/gates/premerge.sh", env...)
@@ -162,7 +196,7 @@ func runPremerge(t *testing.T, root, remote string, args []string, extra ...stri
 
 // premergeSteps is every step the gate runs, in its order, for a change verify sees
 // as changed: docs is the last, and only when docs/ changed.
-func premergeSteps(base, changed string, docs bool) []string {
+func premergeSteps(base, changed string, docs bool, collection collectionChecks) []string {
 	steps := []string{
 		"no-mutants", "fmt-check", "build", "cross",
 		"go" + argv("vet", "./..."), "go" + argv("vet", "./..."),
@@ -180,8 +214,29 @@ func premergeSteps(base, changed string, docs bool) []string {
 		steps = append(steps, "docs")
 	}
 
+	if collection >= shardsOnly {
+		steps = append(steps, "shards")
+	}
+
+	if collection == everyCheck {
+		for _, scenario := range []string{"retirement-node-shape", "unit-parity", "fetch-retry-check",
+			"ledger-mount-render", "postgres-profile"} {
+			steps = append(steps, "scenario"+argv(scenario))
+		}
+	}
+
 	return steps
 }
+
+// collectionChecks is which of the Ansible collection's checks a run makes: none, the
+// retirement shards alone (ansible-core off its pin), or every one.
+type collectionChecks int
+
+const (
+	noCheck collectionChecks = iota
+	shardsOnly
+	everyCheck
+)
 
 // A TREE RSYNC'D WITHOUT .git GETS A REPOSITORY OF THE GATE'S OWN, its HEAD and index
 // the base fetched with its history and its working tree untouched, so what verify sees changed
@@ -204,7 +259,7 @@ func TestThePreMergeGateChecksATreeWithoutGitAgainstItsBase(t *testing.T) {
 		t.Fatalf("premerge.sh exited %d\n%s", code, out)
 	}
 
-	if want := premergeSteps(base, "a.txt gone.txt new.txt", false); !slices.Equal(steps, want) {
+	if want := premergeSteps(base, "a.txt gone.txt new.txt", false, noCheck); !slices.Equal(steps, want) {
 		t.Errorf("premerge.sh ran\n%q\nwant\n%q\n%s", steps, want, out)
 	}
 
@@ -254,7 +309,7 @@ func TestThePreMergeGateChecksATreeWithoutGitAgainstItsBase(t *testing.T) {
 		t.Errorf("the gate's repository holds v0 at %s, want it moved to %s as upstream moved it", moved, next)
 	}
 
-	if want := premergeSteps(next, "docs/index.rst gone.txt new.txt", true); !slices.Equal(steps, want) {
+	if want := premergeSteps(next, "docs/index.rst gone.txt new.txt", true, noCheck); !slices.Equal(steps, want) {
 		t.Errorf("premerge.sh against the next base ran\n%q\nwant\n%q\n%s", steps, want, out)
 	}
 
@@ -321,7 +376,7 @@ func TestThePreMergeGateTakesAFreeGateSlot(t *testing.T) {
 		t.Fatalf("premerge.sh with its first slot busy exited %d\n%s", code, out)
 	}
 
-	if want := premergeSteps(base, "", false); !slices.Equal(steps, want) {
+	if want := premergeSteps(base, "", false, noCheck); !slices.Equal(steps, want) {
 		t.Errorf("premerge.sh with its first slot busy ran\n%q\nwant\n%q\n%s", steps, want, out)
 	}
 
@@ -379,7 +434,7 @@ func TestThePreMergeGateFinishesItsOwnHalfMadeRepository(t *testing.T) {
 		t.Fatalf("premerge.sh over its own half-made repository exited %d\n%s", code, out)
 	}
 
-	if want := premergeSteps(base, "", false); !slices.Equal(steps, want) {
+	if want := premergeSteps(base, "", false, noCheck); !slices.Equal(steps, want) {
 		t.Errorf("premerge.sh over its own half-made repository ran\n%q\nwant\n%q\n%s", steps, want, out)
 	}
 }
@@ -441,7 +496,7 @@ func TestThePreMergeGateRunsEveryStepAndFailsOnAnyOne(t *testing.T) {
 		t.Errorf("a failed build gave exit %d\n%s", code, out)
 	}
 
-	if want := premergeSteps(base, "", false); !slices.Equal(steps, want) {
+	if want := premergeSteps(base, "", false, noCheck); !slices.Equal(steps, want) {
 		t.Errorf("after a failed build premerge.sh ran\n%q\nwant\n%q", steps, want)
 	}
 
@@ -541,5 +596,294 @@ func TestThePreMergeGateRefusesWhatItCannotRead(t *testing.T) {
 				t.Errorf("%s: the gate marked a repository it did not make as its own", name)
 			}
 		}
+	}
+}
+
+// ROOM TO BUILD IN: under the trim threshold free where Go's build cache is, the
+// cache's entries go, a day unused, then twelve hours, then six, stopping once there is
+// room, and nothing else of it does, once within the hour; under the refusal
+// threshold, after a removal or without one, or with free space or a cache it cannot
+// read, nothing is checked (exit 2). With room, nothing is removed.
+func TestThePreMergeGateMakesRoomBeforeItBuilds(t *testing.T) {
+	t.Parallel()
+	requireLockTool(t)
+
+	hash := func(c string) string { return strings.Repeat(c, 64) }
+
+	// EACH PATH, its age, and which pass of the removal takes it (0: none does).
+	type entry struct {
+		age  time.Duration
+		pass int
+	}
+
+	entries := map[string]entry{
+		"0a/" + hash("1") + "-a":            {30 * time.Hour, 1},
+		"0a/" + hash("2") + "-d":            {14 * time.Hour, 2},
+		"ff/" + hash("3") + "-a":            {7*time.Hour + 15*time.Minute, 3},
+		"0a/" + hash("4") + "-d":            {6*time.Hour + 45*time.Minute, 0}, // used six hours ago, at most
+		"0a/" + hash("5") + "-a":            {time.Hour, 0},
+		"0a/notes-a":                        {30 * time.Hour, 0},
+		"0a/" + hash("A") + "-a":            {30 * time.Hour, 0},
+		"0a/" + hash("6") + "-a.tmp":        {30 * time.Hour, 0},
+		"xy/" + hash("7") + "-a":            {30 * time.Hour, 0},
+		"0a/deeper/" + hash("8") + "-a":     {30 * time.Hour, 0},
+		"README":                            {30 * time.Hour, 0},
+		"trim.txt":                          {30 * time.Hour, 0},
+		"0a/" + hash("9") + "-d/executable": {30 * time.Hour, 0},
+		"0a/" + hash("b") + "-d/":           {30 * time.Hour, 0}, // a directory, empty
+	}
+
+	for name, tc := range map[string]struct {
+		env      []string
+		cache    func(dir string) string
+		stamped  bool
+		noReadme bool
+		code     int
+		says     string
+		passes   int
+		reads    int
+	}{
+		"room": {code: 0, says: "every step passed", reads: 1},
+		"just over the default trim threshold": {
+			env: []string{"FAKE_FREE_GIB=61"}, code: 0, says: "every step passed",
+			reads: 1,
+		},
+		"just under the default trim threshold": {
+			env: []string{"FAKE_FREE_GIB=59"}, code: 0, says: "59 GiB free where Go's build cache is, 59 GiB before",
+			passes: 3,
+			reads:  5,
+		},
+		"room after a day's": {
+			env: []string{"FAKE_FREE_GIB=10 70"}, code: 0, says: "removed 1 of its entries unused for 24 hours", passes: 1,
+			reads: 3,
+		},
+		"room after twelve hours'": {
+			env: []string{"FAKE_FREE_GIB=10 10 70"}, code: 0, says: "removed 1 of its entries unused for 12 hours",
+			passes: 2,
+			reads:  4,
+		},
+		"no room after six hours'": {
+			env: []string{"FAKE_FREE_GIB=10 19"}, code: 2, says: "only 19 GiB is free where Go's build cache is", passes: 3,
+			reads: 5,
+		},
+		"the caller's refusal threshold": {
+			env: []string{"FAKE_FREE_GIB=10", "PREMERGE_REFUSE_BELOW_GIB=5"}, code: 0,
+			says: "removed 1 of its entries unused for 6 hours", passes: 3,
+			reads: 5,
+		},
+		"the caller's trim threshold, in base ten": {
+			env: []string{"FAKE_FREE_GIB=5", "PREMERGE_TRIM_BELOW_GIB=08", "PREMERGE_REFUSE_BELOW_GIB=1"}, code: 0,
+			says: "5 GiB free where Go's build cache is", passes: 3,
+			reads: 5,
+		},
+		"no room and no removal asked": {
+			env: []string{"FAKE_FREE_GIB=10", "PREMERGE_TRIM_BELOW_GIB=5"}, code: 2, says: "only 10 GiB is free",
+			reads: 1,
+		},
+		"none free, as a full disk says it to root": {
+			env: []string{"FAKE_FREE_GIB=-1 70"}, code: 0, says: "0 GiB free where Go's build cache is (", passes: 1,
+			reads: 3,
+		},
+		"a removal that could not walk the cache": {
+			env:  []string{"FAKE_FREE_GIB=10", "PREMERGE_REFUSE_BELOW_GIB=1", "FAKE_FIND_FAIL=1"},
+			code: 0, says: "the removal of its entries unused for 6 hours did not finish",
+			reads: 5,
+		},
+		"a removal within the hour": {
+			env: []string{"FAKE_FREE_GIB=10 50"}, stamped: true, code: 0, says: "were removed within the hour",
+			reads: 2,
+		},
+		"no README of Go's": {
+			env: []string{"FAKE_FREE_GIB=10", "PREMERGE_REFUSE_BELOW_GIB=1"}, noReadme: true, code: 0,
+			says:  "holds no README of Go's",
+			reads: 2,
+		},
+		"a trailing slash through a link": {
+			env: []string{"FAKE_FREE_GIB=10 70"},
+			cache: func(dir string) string {
+				link := filepath.Join(t.TempDir(), "link")
+				if err := os.Symlink(dir, link); err != nil {
+					t.Fatal(err)
+				}
+
+				return link + "/"
+			},
+			code: 0, says: "removed 1 of its entries unused for 24 hours", passes: 1,
+			reads: 3,
+		},
+		"free space unread": {env: []string{"FAKE_DF_FAIL=1"}, code: 2, says: "could not read how much is free", reads: 0},
+		"free space unread after the removal": {
+			env: []string{"FAKE_FREE_GIB=10", "FAKE_DF_FAIL_AFTER=1"}, code: 2, says: "after removing its old entries",
+			passes: 1,
+			reads:  3,
+		},
+		"a cache that is off": {
+			cache: func(string) string { return "off" }, code: 2, says: "GOCACHE is off",
+			reads: 0,
+		},
+		"a relative cache": {
+			cache: func(string) string { return "go-build" }, code: 2, says: "not an absolute path",
+			reads: 0,
+		},
+		"a threshold that is no number": {
+			env: []string{"PREMERGE_TRIM_BELOW_GIB=1e3"}, code: 2, says: "at most five digits",
+			reads: 0,
+		},
+	} {
+		root, remote, base := premergeFixture(t)
+		goCache := filepath.Join(t.TempDir(), "go-build")
+
+		for path, e := range entries {
+			if path == "README" && tc.noReadme {
+				continue
+			}
+
+			if strings.HasSuffix(path, "/") {
+				if err := os.MkdirAll(filepath.Join(goCache, path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				hookWrite(t, goCache, path, "x")
+			}
+
+			at := time.Now().Add(-e.age)
+			if err := os.Chtimes(filepath.Join(goCache, path), at, at); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		if tc.stamped {
+			hookWrite(t, goCache, "premerge-trim.stamp", "")
+		}
+
+		as := goCache
+		if tc.cache != nil {
+			as = tc.cache(goCache)
+		}
+
+		log := filepath.Join(t.TempDir(), "df.log")
+
+		code, out, steps := runPremerge(t, root, remote, []string{base},
+			append(tc.env, "GOCACHE="+as, "FAKE_DF_LOG="+log)...)
+		if code != tc.code || !strings.Contains(out, tc.says) {
+			t.Errorf("%s: exit %d, want %d saying %q\n%s", name, code, tc.code, tc.says, out)
+		}
+
+		if ran := len(steps) > 0; ran != (tc.code == 0) {
+			t.Errorf("%s: exit %d ran %q", name, code, steps)
+		}
+
+		// ONCE, BEFORE THE SLOT: the run inside it reads nothing again.
+		if body, err := os.ReadFile(log); strings.Count(string(body), "read") != tc.reads &&
+			(tc.reads != 0 || !errors.Is(err, os.ErrNotExist)) {
+			t.Errorf("%s: df was read %d times (%v), want %d", name, strings.Count(string(body), "read"), err, tc.reads)
+		}
+
+		// STAMPED AFTER A REMOVAL THAT WALKED THE CACHE, and only then.
+		if _, err := os.Stat(filepath.Join(goCache, "premerge-trim.stamp")); (err == nil) != (tc.passes > 0 || tc.stamped) {
+			t.Errorf("%s: the stamp is there: %v, want %v", name, err == nil, tc.passes > 0 || tc.stamped)
+		}
+
+		for path, e := range entries {
+			if path == "README" && tc.noReadme {
+				continue
+			}
+
+			want := e.pass > 0 && e.pass <= tc.passes
+
+			switch _, err := os.Stat(filepath.Join(goCache, path)); {
+			case want && !errors.Is(err, os.ErrNotExist):
+				t.Errorf("%s: %s, unused past pass %d's age, is still there (%v)", name, path, e.pass, err)
+			case !want && err != nil:
+				t.Errorf("%s: %s should be there: %v", name, path, err)
+			}
+		}
+	}
+}
+
+// THE COLLECTION'S CHECKS THAT CONVERGE NOTHING run when what they read changed: the
+// collection, deploy/, ci.yml, or the scripts that run them; the retirement shards and
+// three scenarios, after the docs; never when nothing of theirs changed, and never with
+// an ansible-core other than the collection's pin, which fails the run.
+func TestThePreMergeGateRunsTheCollectionsStaticChecks(t *testing.T) {
+	t.Parallel()
+	requireLockTool(t)
+
+	for name, tc := range map[string]struct {
+		path, env string
+		pin       *string
+		code      int
+		runs      collectionChecks
+		says      string
+	}{
+		"a role's template":     {path: "ansible_collections/junioryono/billet/roles/host/templates/x.j2", runs: everyCheck},
+		"a packaged unit":       {path: "deploy/billet-node.service", runs: everyCheck},
+		"the workflow":          {path: ".github/workflows/ci.yml", runs: everyCheck},
+		"the shards' script":    {path: "scripts/check-retirement-shards.py", runs: everyCheck},
+		"the scenarios' runner": {path: "scripts/gates/scenario.sh", runs: everyCheck},
+		"a retirement test":     {path: "internal/ops/host/serverretire_test.go", runs: everyCheck},
+		"nothing of theirs":     {path: "internal/x.go", says: "nothing the Ansible collection's checks read changed"},
+		"ansible-core off its pin": {path: "deploy/billet-node.service", env: "FAKE_ANSIBLE_PIN=2.20.0", code: 1,
+			runs: shardsOnly, says: "ansible-core is not the collection's pinned 2.21.2 (ansible-playbook [core 2.20.0])"},
+		"no ansible-core": {path: "deploy/billet-node.service", env: "FAKE_ANSIBLE_FAIL=1", code: 1, runs: shardsOnly,
+			says: "ansible-core is not the collection's pinned 2.21.2 ()"},
+		"a pin that cannot be read": {path: "ansible_collections/junioryono/billet/tests/ansible-core-version", pin: new(""),
+			code: 1, runs: shardsOnly,
+			says: "ansible-core is not the collection's pinned (unread) ()"},
+	} {
+		root, remote, base := premergeFixture(t)
+
+		// THE PIN ITSELF IS THE CHANGE where the case gives one, written as it says.
+		if tc.pin != nil {
+			hookWrite(t, root, tc.path, *tc.pin)
+		} else {
+			appendChange(t, root, tc.path)
+		}
+
+		var extra []string
+		if tc.env != "" {
+			extra = append(extra, tc.env)
+		}
+
+		code, out, steps := runPremerge(t, root, remote, []string{base}, extra...)
+		if code != tc.code || (tc.says != "" && !strings.Contains(out, tc.says)) {
+			t.Errorf("%s: exit %d, want %d saying %q\n%s", name, code, tc.code, tc.says, out)
+		}
+
+		if want := premergeSteps(base, tc.path, false, tc.runs); !slices.Equal(steps, want) {
+			t.Errorf("%s: premerge.sh ran\n%q\nwant\n%q\n%s", name, steps, want, out)
+		}
+
+		if tc.code == 1 && !strings.Contains(out, "premerge:   ansible-core at its pin") {
+			t.Errorf("%s: the run's failures do not name the pin:\n%s", name, out)
+		}
+	}
+}
+
+// appendChange changes path in root by appending to it, never replacing it, so a
+// stand-in there keeps running; a path not there is made.
+func appendChange(t *testing.T, root, path string) {
+	t.Helper()
+
+	full := filepath.Join(root, path)
+	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// UNDER ForkLock, as every executable a test writes: a stand-in here is one.
+	syscall.ForkLock.Lock()
+	defer syscall.ForkLock.Unlock()
+
+	f, err := os.OpenFile(full, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o755)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := f.WriteString("\n# changed\n"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
 	}
 }

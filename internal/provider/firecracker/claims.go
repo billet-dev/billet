@@ -626,6 +626,14 @@ type resources struct {
 	// written to the build's guest: what a capture must be told is cleared. This file is
 	// root's alone and outside the jail's root, and neither value is ever logged.
 	BuildTokens []pushedToken `json:"build_tokens,omitempty"`
+	// Suspend is a suspension of this VMM (#514), and ResumedFrom the suspension its root disk
+	// was renamed from, each recorded before what it covers is done: what every teardown
+	// gives the root disk (releaseRoot).
+	Suspend     *suspendRecord `json:"suspend,omitempty"`
+	ResumedFrom *resumedRecord `json:"resumed_from,omitempty"`
+	// Scratch is the encrypted scratch a suspension's or a resume's files pass through, by its
+	// names, recorded before any part of it is made and removed by them once the VMM is gone.
+	Scratch *scratchRecord `json:"scratch,omitempty"`
 }
 
 // pushedToken is a build token as its jail records it before it is pushed (#518).

@@ -152,6 +152,13 @@ type Session struct {
 	StartedAt     time.Time
 	EndedAt       time.Time
 	Detail        string
+
+	// AllowedHosts is the one list of hosts the session may reach (#1031), decided where it
+	// was recorded and never changed; nil is none, every public destination.
+	// AllowedHostsUnreadable says its row holds a list billet did not write: such a
+	// session is never started, since nothing says what it may reach.
+	AllowedHosts           []string
+	AllowedHostsUnreadable bool
 }
 
 // SaveLostDetail begins the detail of a persisting session released without its save, which

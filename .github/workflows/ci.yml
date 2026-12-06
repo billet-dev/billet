@@ -1144,6 +1144,12 @@ jobs:
         if: matrix.group == 'shape'
         run: scripts/gates/scenario.sh host-upgrade-order
 
+      # The rollback's ledger tasks, run for real: a node-only host's previous
+      # configuration is never validated as a ledger (#1621).
+      - name: Prove a node-only host's rollback recovers no ledger
+        if: matrix.group == 'shape'
+        run: scripts/gates/scenario.sh node-only-rollback
+
       # The node drains before it restarts and the drain has no bound, so the
       # role hands the restart to systemd and polls for a new main process.
       # This drives that task file against a scripted systemctl.

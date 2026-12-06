@@ -8,6 +8,12 @@ package apiwire
 const (
 	CodeConflict   = "conflict"
 	CodeNotOffered = "not_offered"
+	// CodeUnsavedWork is a removal refused because its checkout holds work that is nowhere
+	// else, and CodeCheckoutUnread one refused because what it holds could not be read: the
+	// two refusals a removal with discard is the way past, which a client tells apart from
+	// every other conflict or could-not-tell by these words.
+	CodeUnsavedWork    = "unsaved_work"
+	CodeCheckoutUnread = "checkout_unread"
 )
 
 // NoSuchRoute is the API's words for a path it serves nothing at: a client tells
@@ -331,6 +337,14 @@ type CreateWorkspaceRequest struct {
 	// written back, whose latest turns may be missing from the home (#1316): without it, such
 	// a resume is refused, saying why.
 	AcceptUnsettled bool `json:"accept_unsettled,omitempty"`
+	// Prompt is the task the workspace's agent is asked when its conversation begins (#519),
+	// as a scheduled run's agent is asked its schedule's prompt: at most 8 KiB of printable
+	// text, never beside Resume, whose conversation was asked before. Its guest runs it as a
+	// scheduled run's agent: an agent that crashes is started again to go on with it.
+	Prompt string `json:"prompt,omitempty"`
+	// PermissionMode is how the agent asks for a tool's permission while it runs the task:
+	// auto (the default), acceptEdits or bypassPermissions; only beside Prompt.
+	PermissionMode string `json:"permission_mode,omitempty"`
 }
 
 // ForkWorkspaceRequest asks for a fork of a running workspace.

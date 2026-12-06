@@ -175,7 +175,16 @@ func (f scheduleFlags) promptText(stdin io.Reader) (string, bool, error) {
 
 		return string(raw), true, err
 	case *f.promptFile != "":
-		raw, err := os.ReadFile(*f.promptFile)
+		// BOUNDED as standard input is: a prompt is at most 8 KiB, and a file named by mistake
+		// (a device, a log) is never read whole.
+		file, err := os.Open(*f.promptFile)
+		if err != nil {
+			return "", true, err
+		}
+
+		defer func() { _ = file.Close() }()
+
+		raw, err := io.ReadAll(io.LimitReader(file, 64<<10))
 
 		return string(raw), true, err
 	}

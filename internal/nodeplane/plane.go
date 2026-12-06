@@ -1636,6 +1636,7 @@ func (p *Plane) register(
 		// node the plane will never send one.
 		capability := negotiatedWorkspaces(req.Workspaces, negotiated)
 		reg.RunsWorkspaces, reg.BuildsGoldens, reg.GoldenStore = capability.Runs, capability.Builds, capability.Store
+		reg.SaidRunsWorkspaces = capability.Runs
 		reg.SuspendsWorkspaces, reg.ForksWorkspaces = capability.Suspends, capability.Forks
 		reg.SaidSuspends = capability.Runs && req.Workspaces != nil && req.Workspaces.Suspends &&
 			negotiated >= nodeapi.VersionWorkspaceSuspends
@@ -1675,7 +1676,7 @@ func (p *Plane) register(
 		// down after the control plane recovered.
 		switch {
 		case errors.Is(err, alloc.ErrFleetHeld), errors.Is(err, alloc.ErrPoolHostReleased),
-			errors.Is(err, alloc.ErrWorkspacesHeld):
+			errors.Is(err, alloc.ErrWorkspacesHeld), errors.Is(err, alloc.ErrSuspensionsHeld):
 			return nodeapi.RegisterResponse{}, fmt.Errorf("%w: %w", ErrRefused, err)
 
 		case err != nil:

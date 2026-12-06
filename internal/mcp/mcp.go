@@ -170,7 +170,9 @@ func tools(ops *api.WorkspaceOps) []tool {
 			"deployment's base golden, which then runs the repository's setup in its guest; its checkout a clone " +
 			"of the repository at the ref named or its default branch. With resume, its agent resumes that conversation of yours, one a removed " +
 			"workspace held, never --continue. The control plane starts it; get_workspace says when it runs, what " +
-			"became of its clone, and which conversation its agent was asked to start on.",
+			"became of its clone, and which conversation its agent was asked to start on. A task for its agent " +
+			"cannot be given from here yet, since an agent is asked nothing on a connector's word alone: its " +
+			"owner gives one in billet's app, through the API's create (prompt), or with `billet ws new --prompt`.",
 			Annotations: &sdk.ToolAnnotations{Title: "Create a workspace", DestructiveHint: boolPtr(false),
 				OpenWorldHint: boolPtr(false)}},
 			func(ctx context.Context, g *webauth.Grant, in createArgs) (api.WorkspaceResponse, *api.Refusal) {

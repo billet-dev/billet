@@ -98,3 +98,21 @@
     - jailer
   register: billet_firecracker_links
   become: true
+
+# A SUSPENDED WORKSPACE'S SCRATCH IS MAPPED THROUGH dm-crypt (junioryono/billet#514): the
+# one place its memory exists unsealed is a mapping under a key only the node holds, so
+# the module is there after every boot, and now.
+- name: Load dm-crypt after every boot
+  ansible.builtin.copy:
+    content: "dm_crypt\n"
+    dest: /etc/modules-load.d/billet-dm-crypt.conf
+    owner: root
+    group: root
+    mode: "0644"
+  become: true
+
+- name: Load dm-crypt now
+  ansible.builtin.command: modprobe dm_crypt
+  changed_when: false
+  when: not ansible_check_mode
+  become: true

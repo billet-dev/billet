@@ -624,6 +624,9 @@ func runCheck(ctx context.Context, env cli.Env, opts checkOptions) (checkReport,
 			if guard != "" {
 				fmt.Fprintln(env.Stdout, guard)
 			}
+
+			// THE HOST'S OWN BACKUP (#1574), where the packaged unit writes one.
+			reportNodeBackupAge(env, nodeBackupDir, time.Now())
 		}
 
 		// Config validation proves the ec2 block is COHERENT. It cannot prove this

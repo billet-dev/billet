@@ -92,6 +92,8 @@
           billet-images-refresh.timer: "{{ lookup('ansible.builtin.file', billet_repo_root + '/deploy/billet-images-refresh.timer') }}"
           billet-backup.service: "{{ lookup('ansible.builtin.file', billet_repo_root + '/deploy/billet-backup.service') }}"
           billet-backup.timer: "{{ lookup('ansible.builtin.file', billet_repo_root + '/deploy/billet-backup.timer') }}"
+          billet-node-backup.service: "{{ lookup('ansible.builtin.file', billet_repo_root + '/deploy/billet-node-backup.service') }}"
+          billet-node-backup.timer: "{{ lookup('ansible.builtin.file', billet_repo_root + '/deploy/billet-node-backup.timer') }}"
         role_scheduled:
           billet-upgrade.service: "{{ lookup('ansible.builtin.template', billet_role_templates + '/billet-upgrade.service.j2',
             template_vars={'billet_server_environment_path': '/etc/billet/server.env'}) }}"
@@ -103,6 +105,8 @@
           billet-backup.service: "{{ lookup('ansible.builtin.template', billet_role_templates + '/billet-backup.service.j2',
             template_vars={'billet_ledger_volume_id': '', 'billet_server_environment_path': '/etc/billet/server.env'}) }}"
           billet-backup.timer: "{{ lookup('ansible.builtin.template', billet_role_templates + '/billet-backup.timer.j2') }}"
+          billet-node-backup.service: "{{ lookup('ansible.builtin.template', billet_role_templates + '/billet-node-backup.service.j2') }}"
+          billet-node-backup.timer: "{{ lookup('ansible.builtin.template', billet_role_templates + '/billet-node-backup.timer.j2') }}"
 
     # THE NODE IMPORTS THE SERVER'S ENVIRONMENT EXACTLY WHEN ONE IS SET. A
     # dispatched updater inherits the node's environment, and on a PostgreSQL
@@ -355,6 +359,26 @@
         - { unit: billet-backup.service, directive: SystemCallFilter }
         - { unit: billet-backup.service, directive: CapabilityBoundingSet }
         - { unit: billet-backup.service, directive: ReadOnlyPaths }
+        - { unit: billet-node-backup.service, directive: Description }
+        - { unit: billet-node-backup.service, directive: Documentation }
+        - { unit: billet-node-backup.service, directive: After }
+        - { unit: billet-node-backup.service, directive: Wants }
+        - { unit: billet-node-backup.service, directive: Type }
+        - { unit: billet-node-backup.service, directive: User }
+        - { unit: billet-node-backup.service, directive: UMask }
+        - { unit: billet-node-backup.service, directive: EnvironmentFile }
+        - { unit: billet-node-backup.service, directive: StateDirectory }
+        - { unit: billet-node-backup.service, directive: StateDirectoryMode }
+        - { unit: billet-node-backup.service, directive: ExecStart }
+        - { unit: billet-node-backup.service, directive: TimeoutStartSec }
+        - { unit: billet-node-backup.service, directive: NoNewPrivileges }
+        - { unit: billet-node-backup.service, directive: PrivateTmp }
+        - { unit: billet-node-backup.service, directive: ProtectHome }
+        - { unit: billet-node-backup.timer, directive: OnCalendar }
+        - { unit: billet-node-backup.timer, directive: RandomizedDelaySec }
+        - { unit: billet-node-backup.timer, directive: Persistent }
+        - { unit: billet-node-backup.timer, directive: Unit }
+        - { unit: billet-node-backup.timer, directive: WantedBy }
         - { unit: billet-backup.timer, directive: Description }
         - { unit: billet-backup.timer, directive: OnCalendar }
         - { unit: billet-backup.timer, directive: RandomizedDelaySec }

@@ -1,0 +1,197 @@
+---
+# A RESTORED CLUSTER IS STARTED BEFORE ANYTHING ASKS IT (#1574). On a host reinstalled
+# after losing its system drive, `billet node restore` puts back /etc/ceph, the monitor's
+# store, the cephadm daemons' directories and their units, and starts none of them: the
+# daemons run in containers, and Docker and cephadm arrive with this block's packages.
+# ceph.conf being there skips the bootstrap, and every task after this one asks the
+# cluster, so here the cluster's daemons are started and the converge waits until the
+# monitor is in quorum.
+#
+# THE DAEMONS ARE ASKED, NEVER THE TARGET. Measured on the throwaway host (2026-12-06):
+# installing the Ceph packages started ceph.target before Docker was there, every daemon's
+# unit failed, and ceph-<fsid>.target still read `active`, since a target is active once
+# reached whatever its wants did. So a restored host is one where the cluster's monitor
+# unit is not active, and then every daemon unit of the cluster that is not active has
+# its failure reset and is started. Where the monitor runs, nothing is touched: a daemon
+# an operator stopped stays stopped. A host whose ceph.conf names a cluster with no units
+# here is a Ceph client, and is left as it is.
+- name: Read the cluster this host's ceph.conf names
+  ansible.builtin.slurp:
+    src: /etc/ceph/ceph.conf
+  register: billet_ceph_restored_conf
+  become: true
+
+- name: Name the cluster this host's ceph.conf names
+  ansible.builtin.set_fact:
+    billet_ceph_restored_fsid: >-
+      {{ (billet_ceph_restored_conf.content | b64decode
+          | regex_search('(?m)^[ \t]*fsid[ \t]*=[ \t]*[0-9a-f-]{36}[ \t]*$') or '')
+         | regex_replace('^[^=]*=', '') | trim }}
+
+# A MONITOR STORE RESTORED FROM AN ARCHIVE IS OLDER THAN ITS OSDs. Measured on the
+# throwaway host (Ceph 20.2.3, 2026-12-06): the OSDs held osdmap epoch 327, made after the
+# archive was taken, and the restored monitor 317; started as it was, the OSDs waited on
+# "checking mon for new map" and a placement group stayed peering. So where `billet node
+# restore` left its marker, every daemon of the cluster is stopped and each OSD's maps are
+# written into the monitor's store by Ceph's own `ceph-objectstore-tool --op
+# update-mon-db` before the monitor first starts (10 maps in 7.7 s there, and the monitor
+# in quorum 1 s after its start); the marker goes once that is done, and only then, so an
+# interrupted catch-up is run again.
+- name: Find whether a restore left the monitor's store to be caught up
+  ansible.builtin.stat:
+    path: "/var/lib/ceph/.billet-mon-restored-{{ billet_ceph_restored_fsid }}"
+  register: billet_ceph_restored_marker
+  become: true
+  when: billet_ceph_restored_fsid | length > 0
+
+- name: Catch a restored monitor's store up from its OSDs
+  when:
+    - not ansible_check_mode
+    - billet_ceph_restored_marker.stat.exists | default(false)
+  block:
+    - name: Stop every daemon of a restored cluster before its store is caught up
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - stop
+          - "ceph-{{ billet_ceph_restored_fsid }}.target"
+          - "ceph-{{ billet_ceph_restored_fsid }}@*.service"
+      changed_when: true
+      become: true
+
+    - name: Find a restored cluster's OSDs and its monitor
+      ansible.builtin.find:
+        paths: "/var/lib/ceph/{{ billet_ceph_restored_fsid }}"
+        file_type: directory
+        patterns: ["osd.*", "mon.*"]
+      register: billet_ceph_restored_dirs
+      become: true
+
+    - name: Name a restored cluster's OSDs and its monitor
+      ansible.builtin.set_fact:
+        billet_ceph_restored_osd_ids: >-
+          {{ billet_ceph_restored_dirs.files | map(attribute='path') | map('basename')
+             | select('match', '^osd[.][0-9]+$') | map('regex_replace', '^osd[.]', '') | list }}
+        billet_ceph_restored_mon_dirs: >-
+          {{ billet_ceph_restored_dirs.files | map(attribute='path')
+             | select('search', '/mon[.][^/]+$') | list }}
+
+    - name: Refuse a restored store with no one monitor of its own
+      ansible.builtin.assert:
+        that:
+          - billet_ceph_restored_mon_dirs | length == 1
+          - billet_ceph_restored_osd_ids | length > 0
+        fail_msg: >-
+          The restored cluster {{ billet_ceph_restored_fsid }} has monitors {{ billet_ceph_restored_mon_dirs }}
+          and OSDs {{ billet_ceph_restored_osd_ids }} on this host, and its store is caught up only for
+          one monitor from at least one OSD.
+
+    - name: Write each OSD's maps into the restored monitor's store
+      ansible.builtin.command:
+        argv:
+          - cephadm
+          - shell
+          - --name
+          - "osd.{{ item }}"
+          - --mount
+          - "{{ billet_ceph_restored_mon_dirs | first }}:/mnt/mon"
+          - --
+          - ceph-objectstore-tool
+          - --data-path
+          - "/var/lib/ceph/osd/ceph-{{ item }}"
+          - --no-mon-config
+          - --op
+          - update-mon-db
+          - --mon-store-path
+          - /mnt/mon
+      loop: "{{ billet_ceph_restored_osd_ids }}"
+      changed_when: true
+      become: true
+
+    - name: Give the caught-up store back to the monitor's account
+      ansible.builtin.command:
+        argv: [chown, -R, "167:167", "{{ billet_ceph_restored_mon_dirs | first }}/store.db"]
+      changed_when: true
+      become: true
+
+    - name: Forget the restore's marker once its store is caught up
+      ansible.builtin.file:
+        path: "/var/lib/ceph/.billet-mon-restored-{{ billet_ceph_restored_fsid }}"
+        state: absent
+      become: true
+
+# ASKED OF SYSTEMD, never inferred from the files; an answer systemctl could not give
+# fails the converge rather than starting anything.
+- name: Ask systemd what the cluster's daemons are doing
+  ansible.builtin.command:
+    argv:
+      - systemctl
+      - list-units
+      - --all
+      - --plain
+      - --no-legend
+      - --type=service
+      - "ceph-{{ billet_ceph_restored_fsid }}@*"
+  register: billet_ceph_restored_units
+  changed_when: false
+  check_mode: false
+  become: true
+  when: billet_ceph_restored_fsid | length > 0
+
+- name: Find the cluster's monitors and the daemons that are not running
+  ansible.builtin.set_fact:
+    billet_ceph_restored_mons: >-
+      {%- set out = [] -%}
+      {%- for line in billet_ceph_restored_units.stdout_lines | default([]) -%}
+      {%- set f = line.split() -%}
+      {%- if f | length >= 3 and f[0].startswith('ceph-' ~ billet_ceph_restored_fsid ~ '@mon.') -%}
+      {%- set _ = out.append(f[2]) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ out }}
+    billet_ceph_restored_down: >-
+      {%- set out = [] -%}
+      {%- for line in billet_ceph_restored_units.stdout_lines | default([]) -%}
+      {%- set f = line.split() -%}
+      {%- if f | length >= 3 and f[2] != 'active' -%}
+      {%- set _ = out.append(f[0]) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ out }}
+
+- name: Clear the failures of a restored cluster's daemons
+  ansible.builtin.command:
+    argv: "{{ ['systemctl', 'reset-failed'] + billet_ceph_restored_down }}"
+  changed_when: true
+  become: true
+  when:
+    - not ansible_check_mode
+    - billet_ceph_restored_mons | length > 0
+    - "'active' not in billet_ceph_restored_mons"
+    - billet_ceph_restored_down | length > 0
+
+- name: Start a restored cluster's daemons
+  ansible.builtin.command:
+    argv: "{{ ['systemctl', 'start', 'ceph.target', 'ceph-' ~ billet_ceph_restored_fsid ~ '.target'] + billet_ceph_restored_down }}"
+  register: billet_ceph_restored_started
+  changed_when: true
+  become: true
+  when:
+    - not ansible_check_mode
+    - billet_ceph_restored_mons | length > 0
+    - "'active' not in billet_ceph_restored_mons"
+    - billet_ceph_restored_down | length > 0
+
+# BOUNDED: five minutes for the monitor's container to be pulled and started and for it
+# to elect itself. A monitor that never forms its quorum fails the converge here, before
+# anything else asks the cluster.
+- name: Wait for a restored cluster's monitor to be in quorum
+  ansible.builtin.command:
+    argv: [ceph, quorum_status, --connect-timeout, "10", --format, json]
+  register: billet_ceph_restored_quorum
+  until: billet_ceph_restored_quorum.rc == 0
+  retries: 30
+  delay: 10
+  changed_when: false
+  become: true
+  when: billet_ceph_restored_started is changed
