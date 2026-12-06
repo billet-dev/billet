@@ -93,6 +93,13 @@ type networkHarness struct {
 func newNetworkHarness(t *testing.T, ceiling workspace.Network) *networkHarness {
 	t.Helper()
 
+	return newNetworkHarnessAt(t, ceiling, nodeapi.Version)
+}
+
+// newNetworkHarnessAt is newNetworkHarness with its node registered at wire.
+func newNetworkHarnessAt(t *testing.T, ceiling workspace.Network, wire int) *networkHarness {
+	t.Helper()
+
 	db, err := state.Open(t.Context(), ledgertest.Dir(t))
 	if err != nil {
 		t.Fatalf("state.Open: %v", err)
@@ -107,7 +114,7 @@ func newNetworkHarness(t *testing.T, ceiling workspace.Network) *networkHarness 
 
 	epoch, err := a.RegisterNode(t.Context(), alloc.NodeRegistration{
 		Name: netHost, Provider: config.ProviderFirecracker, VCPU: 8, Memory: 16 * config.GiB, WireMin: 12,
-		WireMax: nodeapi.Version, WireVersion: nodeapi.Version, RunsWorkspaces: true, BuildsGoldens: true,
+		WireMax: wire, WireVersion: wire, RunsWorkspaces: true, BuildsGoldens: true,
 		GoldenStore: netStore,
 	})
 	if err != nil {

@@ -196,7 +196,12 @@ type Provider struct {
 	// is the pool's one read in flight, under poolMu.
 	findForStops func(ctx context.Context, name string) (*Instance, bool, error)
 	poolMu       sync.Mutex
-	poolReading  chan poolAnswer
+
+	// held are the job roots' devices this process holds open (#1554), and
+	// openRootDeviceFn how it opens one, which a test stands in.
+	held             heldRoots
+	openRootDeviceFn func(path string) (io.Closer, uint64, error)
+	poolReading      chan poolAnswer
 
 	// lifecycleGate stands in front of the host-wide flock inside this process: a
 	// launch or teardown takes one unit and List takes all of them. Its waiters are
@@ -655,6 +660,7 @@ func New(owner string, cfg config.FirecrackerConfig, disk RootDisk, opts ...Opti
 	p.removeJailFn = jail.remove
 	p.cgroupStateFn = p.cgroupStateOf
 	p.cgroupKillFn = p.killCgroup
+	p.openRootDeviceFn = openRootDevice
 	p.killWait = cgroupKillWait
 	p.runningVMM = func(ctx context.Context, j jail, res resources) (*os.File, error) {
 		return apiPeerExecutable(ctx, j.socket(), res.UID)
@@ -1208,6 +1214,15 @@ func (p *Provider) start(
 		if err := p.growRootFilesystem(ctx, spec.Name, device); err != nil {
 			return nil, errors.Join(err, p.unwind(ctx, j, spec, res, err))
 		}
+	}
+
+	// A JOB'S OWN ROOT IS HELD OPEN BY THE NODE (#1554), after its filesystem is grown (resize2fs
+	// opens the device exclusively, as the hold does) and before its VMM opens it: the VMM's
+	// close is then never the device's last, so its kill is not held up by writing back a
+	// disk that is about to be discarded. A restore, a workspace's, a golden build's and a
+	// completion root's are never held: their disks are kept.
+	if snapshot == "" && rootUseOf(spec, false) == RootForJob {
+		p.holdRoot(ctx, disk, spec.Name, device)
 	}
 
 	bootStarted := time.Now()
@@ -2721,6 +2736,11 @@ func (p *Provider) releaseStorage(ctx context.Context, j jail, id string, res *r
 // discardRootOf discards the root disk id where its jail recorded it made, through a
 // disk that acts on that record, and otherwise as the disk discards any.
 func (p *Provider) discardRootOf(ctx context.Context, id, recorded string) error {
+	// THROUGH THE DEVICE HELD FOR IT, without writing it back (#1554), or as before.
+	if done, err := p.discardHeldRoot(ctx, id); done || err != nil {
+		return err
+	}
+
 	if discarder, ok := p.disk.(RecordedRootDiscarder); ok && recorded != "" {
 		return discarder.DiscardRootRecorded(ctx, id, recorded)
 	}
@@ -2730,9 +2750,22 @@ func (p *Provider) discardRootOf(ctx context.Context, id, recorded string) error
 
 // discardWith releases the root disk and reports it alongside whatever else failed.
 //
-// LAST, BECAUSE THE VMM HOLDS IT OPEN. Unmapping a device a running VMM has open
-// fails, so the root disk goes only once the process that was reading it is gone.
+// LAST, ONCE THE VMM IS PROVED GONE. A plain unmap of a device a running VMM has open
+// fails, and a held root's is unmapped forced (#1554), which nothing but the proof the
+// VMM is gone stands in front of.
 func (p *Provider) discardWith(ctx context.Context, id string, failures []error) error {
+	if done, err := p.discardHeldRoot(ctx, id); err != nil {
+		return errors.Join(append(failures, err)...)
+	} else if done {
+		if len(failures) > 0 {
+			return errors.Join(failures...)
+		}
+
+		p.log.Info("destroyed a microVM", "runner", id)
+
+		return nil
+	}
+
 	if err := p.disk.DiscardRoot(ctx, id); err != nil {
 		failures = append(failures,
 			fmt.Errorf("firecracker: discard the root disk of %s: %w", id, err))

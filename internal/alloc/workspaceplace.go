@@ -77,6 +77,11 @@ const KeepAliveWireVersion = 91
 // never be either.
 const ApplicationGoldenWireVersion = 86
 
+// TaskWireVersion is the oldest wire a workspace whose create records a task is placed on
+// (nodeapi.VersionScheduledRuns, #519, #1321, mirrored and held equal by the same test): only
+// a launch from it carries a prompt, so one on an older node would be held and never asked.
+const TaskWireVersion = 94
+
 // RegistriesGoldenWireVersion is the oldest wire a golden build whose declaration names
 // build.registries is placed on (nodeapi.VersionBuildRegistries, #1513, mirrored and held
 // equal by the same test): an older node refuses the declaration unread, so its build would

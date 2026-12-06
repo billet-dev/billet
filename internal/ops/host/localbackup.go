@@ -83,7 +83,8 @@ func runLocalBackup(ctx context.Context, env cli.Env, o backupOptions) error {
 	if cfg.Server == nil {
 		return fmt.Errorf("%s declares no control plane, and a backup is of one: the ledger, the "+
 			"deployment identity and the node-wire authority all live in server.state_dir. Run "+
-			"this on the host that runs `billet server`", o.configPath)
+			"this on the host that runs `billet server`; a node's host is backed up by `billet node backup`",
+			o.configPath)
 	}
 
 	targets := cfg.GitHubTargets()

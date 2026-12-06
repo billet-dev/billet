@@ -61,9 +61,9 @@ func TestAnEmptyBackupBlockIsRefused(t *testing.T) {
 	}
 }
 
-// A backup is OF a control plane, so a node-only host declaring one has written
-// down somewhere nothing will ever put anything.
-func TestANodeOnlyHostCannotDeclareABackup(t *testing.T) {
+// A node's host is backed up too (`billet node backup`, #1574), so a node-only
+// config may name where its archives go, validated as a control plane's is.
+func TestANodeOnlyHostMayDeclareABackup(t *testing.T) {
 	nodeOnly := `
 node:
   name: epyc-1
@@ -76,13 +76,20 @@ backup:
     region: us-west-2
 `
 
-	_, err := Load(writeConfig(t, nodeOnly))
-	if err == nil {
-		t.Fatal("a node-only config declared a backup destination")
+	cfg, err := Load(writeConfig(t, nodeOnly))
+	if err != nil {
+		t.Fatalf("a node-only config naming a backup destination was refused: %v", err)
 	}
 
-	if !strings.Contains(err.Error(), "no server") {
-		t.Errorf("the refusal does not name the reason: %v", err)
+	if cfg.Backup == nil || cfg.Backup.S3 == nil || cfg.Backup.S3.Bucket != "billet-backups" ||
+		cfg.Backup.S3.Prefix != "billet-backups" {
+		t.Errorf("the node-only config's backup block is %+v", cfg.Backup)
+	}
+
+	// AND HELD TO THE SAME RULES: a node's archive carries its Ceph keys.
+	_, err = Load(writeConfig(t, strings.Replace(nodeOnly, "billet-backups", "billet.backups", 1)))
+	if err == nil || !strings.Contains(err.Error(), "TLS-compatible") {
+		t.Errorf("a node-only config's bucket was not validated: %v", err)
 	}
 }
 
