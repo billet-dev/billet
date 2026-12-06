@@ -68,6 +68,24 @@ func TestTheMarkerIsReadWithNoForkUnderWay(t *testing.T) {
 	})
 }
 
+// THE PROBE OF THE AGENT'S START LOCK WAITS FOR A FORK UNDER WAY, in production as in tests:
+// with the fork lock held, as a start holds it across its fork, a probe begun meanwhile opens
+// nothing of the lock's and answers only once it is let go, so no child keeps the probe's lock
+// held and a settle never takes a start under way that is none (main's CI failed
+// TestASettleReadsTheEndOfTheAttemptThatRuns so, 2026-12-06).
+//
+// NOT PARALLEL: the fork lock it holds holds back every start of the binary.
+func TestTheStartLockIsProbedWithNoForkUnderWay(t *testing.T) {
+	waitsForAFork(t, "agentStarting", func(attempt string) error {
+		starting, err := agentStarting(attempt)
+		if err == nil && starting {
+			return errors.New("a probe with nobody holding the lock answered a start under way")
+		}
+
+		return err
+	})
+}
+
 // waitsForAFork holds the fork lock while call runs on a fresh marker, and fails t unless
 // call neither returned nor opened the marker's lock until it was let go, nor failed after.
 func waitsForAFork(t *testing.T, name string, call func(marker string) error) {

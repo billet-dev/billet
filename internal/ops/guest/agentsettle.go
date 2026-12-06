@@ -101,7 +101,17 @@ func (s agentSettle) recordedEnd() (string, *agentExit, error) {
 
 // agentStarting says whether a start of the agent holds its lock, beside the attempt's record at
 // attempt: asked without waiting, and let go of at once.
+//
+// WITH NO FORK OF THIS PROCESS UNDER WAY: a child keeps a copy of every descriptor open when it is
+// forked until it execs, so a fork while this probe held the lock would keep it held, and the next
+// probe would answer a start under way that is none. A settle that took one for an agent starting
+// would leave its marker owing a start, and a refused removal would start an agent its owner
+// exited (#1463). os/exec holds syscall.ForkLock for writing across each fork; the probe holds it
+// for reading from its open to its close, which the defers order.
 func agentStarting(attempt string) (bool, error) {
+	syscall.ForkLock.RLock()
+	defer syscall.ForkLock.RUnlock()
+
 	f, err := os.OpenFile(attempt+".lock", os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0o600)
 	if err != nil {
 		return false, fmt.Errorf("open the agent's start lock: %w", err)
