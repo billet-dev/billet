@@ -351,7 +351,8 @@ func TestASuspensionCapturesSealsAndRecordsBeforeItStops(t *testing.T) {
 	}
 
 	if calls := mounts.asked(); len(calls) != 1 || !strings.HasPrefix(calls[0],
-		fmt.Sprintf("mount %d /%s /%s ", theVMMPID, scratchNode, scratchMount)) || strings.HasSuffix(calls[0], " 0:0") {
+		fmt.Sprintf("mount %d %s /%s ", theVMMPID, filepath.Join(h.p.mapperDir, scratchMapperPrefix+theLease),
+			scratchMount)) || strings.HasSuffix(calls[0], " 0:0") {
 		t.Errorf("inside the VMM's namespace billet asked %q, want the scratch mounted once, as the VMM's account",
 			calls)
 	}
@@ -531,6 +532,7 @@ func TestASuspensionOfAWorkspaceNotReadyIsRefusedBeforeItIsTouched(t *testing.T)
 		"still recording its resume": {func(res *resources) {
 			res.ResumedFrom = &resumedRecord{Workspace: theWorkspaceID, Generation: theSuspension, Woken: true}
 		}, "records the resume"},
+		"being removed": {func(*resources) {}, "is being removed"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -548,6 +550,13 @@ func TestASuspensionOfAWorkspaceNotReadyIsRefusedBeforeItIsTouched(t *testing.T)
 
 			if err := h.p.writeResources(j, res); err != nil {
 				t.Fatal(err)
+			}
+
+			// A REMOVAL'S MARK, as a removal without discard writes it before its pause.
+			if name == "being removed" {
+				if err := os.WriteFile(filepath.Join(j.dir(), savedPauseFile), nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
 			}
 
 			_, _, err = h.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
@@ -1046,5 +1055,38 @@ func TestASuspensionAskedAgainThatCannotBeJudgedIsLeftAlone(t *testing.T) {
 				t.Errorf("a suspension %s asked again asked the store %q and the guest %q", name, calls, guest.asked())
 			}
 		})
+	}
+}
+
+// A GENERATION WRITTEN BEFORE IS NEVER WRITTEN AGAIN, AND ITS GUEST NEVER TOUCHED FOR IT (#514): a
+// spent generation keeps its record, which no capture of this suspension could replace, so its
+// suspension is refused before the barrier, the generation's files left as they were.
+func TestASuspensionOfAGenerationWrittenBeforeIsRefused(t *testing.T) {
+	t.Parallel()
+
+	h, guest, vmm, _, _ := suspendTestHarness(t)
+
+	dir, err := h.p.prepareGenerationDir(theWorkspaceID, theNextGeneration)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(filepath.Join(dir, generationClaimFile), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	_, _, err = h.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
+		Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
+	})
+	if !errors.Is(err, provider.ErrSuspendAborted) || !strings.Contains(err.Error(), "written before") {
+		t.Fatalf("a suspension as a generation written before = %v, want refused for it", err)
+	}
+
+	if asked := guest.asked(); len(asked) != 0 || len(vmm.since()) != 0 {
+		t.Errorf("a refused suspension touched its guest: asked %q, moved %q", asked, vmm.since())
+	}
+
+	if _, err := os.Stat(filepath.Join(dir, generationClaimFile)); err != nil {
+		t.Errorf("a refused suspension took the generation's files: %v", err)
 	}
 }

@@ -449,9 +449,9 @@ var (
 	// ErrGenerationNotExpected is a generation that is not the one the evidence
 	// names, or a resume given no evidence.
 	ErrGenerationNotExpected = errors.New("the generation is not the one the evidence names")
-	// ErrSuspendAborted is a suspend that failed and was undone: the generation is
-	// unusable and the original VMM is proved running again, behind nothing. Any
-	// other suspend error is could-not-tell.
+	// ErrSuspendAborted is a suspend that failed and left nothing of itself: refused before
+	// it touched the workspace, or undone, its VMM proved running again behind nothing. The
+	// generation is unusable. Any other suspend error is could-not-tell.
 	ErrSuspendAborted = errors.New("the suspend failed and the workspace runs on")
 )
 

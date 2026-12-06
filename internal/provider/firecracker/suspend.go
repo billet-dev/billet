@@ -19,12 +19,9 @@ import (
 	"github.com/junioryono/billet/internal/provider"
 )
 
-// The paths a suspension's scratch has inside its VMM's chroot (#514): the device node it is
-// mounted from and the directory it is mounted on, both made by billet before the mount.
-const (
-	scratchNode  = "billet-scratch-device"
-	scratchMount = "billet-scratch"
-)
+// scratchMount is where a suspension's scratch is mounted inside its VMM's chroot (#514), a
+// directory billet makes before the mount.
+const scratchMount = "billet-scratch"
 
 // The files a suspension's capture asks its VMM to write onto the scratch, as the VMM sees
 // them.
@@ -117,8 +114,8 @@ func (p *Provider) suspendLocked(ctx context.Context, req provider.SuspendReques
 	}
 
 	if owner != p.owner {
-		return provider.GenerationEvidence{}, fmt.Errorf("firecracker: %s belongs to deployment %s, not this one",
-			req.Instance, bounded(owner))
+		return provider.GenerationEvidence{}, fmt.Errorf("firecracker: %w: %s belongs to deployment %s, not this one",
+			provider.ErrSuspendAborted, req.Instance, bounded(owner))
 	}
 
 	res, err := resourcesOf(j)
@@ -191,6 +188,16 @@ func (p *Provider) suspendLocked(ctx context.Context, req provider.SuspendReques
 	}
 
 	if err := p.checkRunningVMM(ctx, j, res, host.VMM); err != nil {
+		if errors.Is(err, errSnapshotIncompatible) {
+			err = fmt.Errorf("%w: %w", provider.ErrSuspendAborted, err)
+		}
+
+		return provider.GenerationEvidence{}, err
+	}
+
+	// A GENERATION NEVER WRITTEN BEFORE: its directory holds nothing, since one spent, or reused,
+	// would keep a record no capture of this suspension could replace, and freeze its guest for it.
+	if err := p.generationUnused(workspace, req.Generation); err != nil {
 		return provider.GenerationEvidence{}, err
 	}
 
@@ -206,8 +213,9 @@ func (p *Provider) suspendLocked(ctx context.Context, req provider.SuspendReques
 		err = fmt.Errorf("firecracker: record %s's suspension: %w", req.Instance, err)
 
 		// ITS DIRECTORY GOES ONLY ON PROOF THE JAIL RECORDS NO SUSPENSION: a write that failed after
-		// its rename recorded one, which a teardown reads beside the directory.
-		if again, readErr := resourcesOf(j); readErr != nil || again.Suspend != nil {
+		// its rename recorded one, which a teardown reads beside the directory. Read as the claim's
+		// own record, never an absent one taken for empty.
+		if again, readErr := claimedResources(j, res); readErr != nil || again.Suspend != nil {
 			return provider.GenerationEvidence{}, errors.Join(err, readErr)
 		}
 
@@ -237,6 +245,9 @@ func (p *Provider) admitSuspend(ctx context.Context, j jail, res resources, inst
 		res.Checkout != workspaceVolumePrefix+res.Workspace.WorkspaceID:
 		return guestShape{}, fmt.Errorf("firecracker: %w: %s has no checkout to keep", provider.ErrSuspendAborted,
 			instance)
+	case recordedAt(j, savedPauseFile) || recordedAt(j, savedStopFile):
+		// A REMOVAL IS UNDER WAY, whose VMM no suspension's undo may resume.
+		return guestShape{}, fmt.Errorf("firecracker: %w: %s is being removed", provider.ErrSuspendAborted, instance)
 	case res.ResumedFrom != nil:
 		// A RESUME'S RECORD IS LET GO OF BEFORE ITS VMM IS SUSPENDED AGAIN (releaseRoot keeps a root
 		// recording both).
@@ -538,16 +549,11 @@ func (p *Provider) mountScratchForCapture(ctx context.Context, j jail, res *reso
 		return err
 	}
 
-	node := filepath.Join(j.root(), scratchNode)
-	if err := p.mknod(node, p.scratchDevice(s), 0, 0); err != nil {
-		return fmt.Errorf("place the scratch's device in the jail: %w", err)
-	}
-
 	if err := os.Mkdir(filepath.Join(j.root(), scratchMount), 0o700); err != nil && !errors.Is(err, os.ErrExist) {
 		return fmt.Errorf("make the scratch's mount point in the jail: %w", err)
 	}
 
-	if err := p.mountInVMM(pid, "/"+scratchNode, "/"+scratchMount, res.UID, res.GID); err != nil {
+	if err := p.mountInVMM(pid, p.scratchDevice(s), "/"+scratchMount, res.UID, res.GID); err != nil {
 		return fmt.Errorf("mount the scratch inside the VMM's namespace: %w", err)
 	}
 
@@ -729,8 +735,11 @@ func (p *Provider) abortSuspend(ctx context.Context, suspensions WorkspaceSuspen
 		}
 	}
 
-	_ = os.Remove(filepath.Join(j.root(), scratchNode))
-	_ = os.Remove(filepath.Join(j.root(), scratchMount))
+	// THE MOUNT POINT ONLY ONCE NOTHING IS MOUNTED THERE: a directory that is a mount's root in the
+	// VMM's namespace is detached by its removal here, lazily, which no undo of billet's does.
+	if res.Scratch == nil {
+		_ = os.Remove(filepath.Join(j.root(), scratchMount))
+	}
 
 	if err := p.removeSealedFiles(workspace, generation); err != nil {
 		undo = append(undo, err)
@@ -744,10 +753,10 @@ func (p *Provider) abortSuspend(ctx context.Context, suspensions WorkspaceSuspen
 		undo = append(undo, fmt.Errorf("remove the checkout's snapshot: %w", err))
 	}
 
-	// THE GUEST RUNS AGAIN BEFORE IT IS ASKED TO LET GO: a paused one answers nothing. A VMM
-	// already running answers the resume too.
-	if err := p.apiAs(j.socket(), res.UID).patch(ctx, "/vm", map[string]string{"state": stateResumed}); err != nil {
-		undo = append(undo, fmt.Errorf("resume the VMM: %w", err))
+	// THE GUEST RUNS AGAIN BEFORE IT IS ASKED TO LET GO: a paused one answers nothing. Resumed only
+	// once it answers paused, as this jail's, and proved running after.
+	if err := p.resumeProved(ctx, j, p.apiAs(j.socket(), res.UID)); err != nil {
+		undo = append(undo, err)
 	}
 
 	if len(undo) == 0 {
@@ -825,6 +834,69 @@ func guestStateWord(s guestcheckout.State) string {
 	default:
 		return "an answer billet does not read"
 	}
+}
+
+// resumeProved leaves j's VMM running: one that answers running is left so, one that answers
+// paused is resumed and proved running after, and any other answer, or one from another VMM, is
+// an error.
+func (p *Provider) resumeProved(ctx context.Context, j jail, api *vmmAPI) error {
+	before, err := api.info(ctx)
+
+	switch {
+	case err != nil:
+		return fmt.Errorf("the VMM did not say its state: %w", err)
+	case before.ID != j.id:
+		return fmt.Errorf("the vmm answering for %s calls itself %s", j.id, bounded(before.ID))
+	case before.State == stateRunning:
+		return nil
+	case before.State != statePaused:
+		return fmt.Errorf("the VMM answers the state %s, and only a paused one is resumed", bounded(before.State))
+	}
+
+	if err := api.patch(ctx, "/vm", map[string]string{"state": stateResumed}); err != nil {
+		return fmt.Errorf("resume the VMM: %w", err)
+	}
+
+	switch after, err := api.info(ctx); {
+	case err != nil:
+		return fmt.Errorf("the VMM did not say whether it runs again: %w", err)
+	case after.ID != j.id || after.State != stateRunning:
+		return fmt.Errorf("the VMM reports %s in state %s, not running again", bounded(after.ID), bounded(after.State))
+	}
+
+	return nil
+}
+
+// generationUnused refuses a generation whose directory holds anything, or cannot be read: a
+// suspension writes a generation once.
+func (p *Provider) generationUnused(workspace, generation string) error {
+	dir, err := p.generationDir(workspace, generation)
+	if err != nil {
+		return err
+	}
+
+	entries, err := os.ReadDir(dir)
+
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return nil
+	case err != nil:
+		return fmt.Errorf("firecracker: whether generation %s was written before could not be told: %w", generation,
+			err)
+	case len(entries) > 0:
+		return fmt.Errorf("firecracker: %w: generation %s was written before, and a generation is written once",
+			provider.ErrSuspendAborted, generation)
+	}
+
+	return nil
+}
+
+// recordedAt reports whether j's directory holds name, an error being taken as one there: a
+// suspension refuses rather than resume a VMM a removal may be holding.
+func recordedAt(j jail, name string) bool {
+	_, err := os.Lstat(filepath.Join(j.dir(), name))
+
+	return !errors.Is(err, os.ErrNotExist)
 }
 
 // errRecordInPlace is a generation's record found in place, which no undo touches.
