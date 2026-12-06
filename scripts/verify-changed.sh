@@ -41,6 +41,11 @@
 #     package error is could-not-tell. go test runs without -race, with the
 #     ordinary test cache, at -p 2 and GOMAXPROCS=4: -race made internal/alloc
 #     21 times slower (23 s against 491 s, measured 2026-10-15);
+#   - the tree's indexes, scripts' tests that read the whole tree, by name and
+#     uncached, when any Go file changed or any path is gone;
+#   - cmd/billet's two CLI-reference tests, by name, when a Go file that is not a
+#     test changed under internal/ops/ or internal/cli/, where a command's flags
+#     are defined, and cmd/billet is not tested whole (#1479);
 #   - golangci-lint on the changed packages of the root module, for this
 #     platform, with --allow-serial-runners because its lock is machine-wide and
 #     a second run without it fails rather than waits. Packages, never files: a
@@ -266,6 +271,7 @@ build_only=()
 docs_files=()
 tf_files=()
 notes=()
+cli_paths=()
 
 # add_pkg DIR WHY PATH selects the package in DIR for the changed PATH, and under
 # --select-for keeps the pair, which is reported once the selection is final.
@@ -293,6 +299,7 @@ add_pkg() {
 embed_paths=()
 
 count=0
+indexes_due=0
 while IFS= read -r -d '' path; do
 	count=$((count + 1))
 	dir=$(outside_testdata "$(dirname "$path")")
@@ -310,6 +317,21 @@ while IFS= read -r -d '' path; do
 	case "$path" in
 	*.go) ;;
 	*) embed_paths+=("$path") ;;
+	esac
+
+	# A COMMAND'S FLAGS ARE DEFINED HERE, and held to docs/reference/cli.md by
+	# cmd/billet's tests, which no selection below reaches (#1479).
+	case "$path" in
+	*_test.go | */testdata/*) ;;
+	internal/ops/*.go | internal/cli/*.go) cli_paths+=("$path") ;;
+	esac
+
+	# THE TREE'S INDEXES ARE DUE for any Go file, a removed one included, and for any
+	# path that is gone: a removal is what leaves a line of the reader map naming a
+	# path that is gone, or a reader holding no Go file.
+	case "$path" in
+	*.go) indexes_due=1 ;;
+	*) [ -e "$path" ] || [ -L "$path" ] || indexes_due=1 ;;
 	esac
 
 	case "$path" in
@@ -684,12 +706,32 @@ fi
 
 # THE TREE'S OWN INDEXES, which a change to any package can make wrong without
 # touching scripts/: a package the replay harness now builds belongs in ci-scope.sh's
-# replay rule, and a new fuzz target belongs in the nightly matrix. The two tests read
-# the whole tree in about two seconds; #1034 and #1087 each broke main on one of them
-# because only the changed package's tests ran here.
-if [ "${#go_files[@]}" -gt 0 ] && ! contains scripts ${pkg_dirs[@]+"${pkg_dirs[@]}"}; then
+# replay rule, a new fuzz target belongs in the nightly matrix, and a path a test now
+# reads outside its package belongs in scripts/verify-readers.tsv. The tests read the
+# whole tree in about nine seconds (measured on billet-testenv, 2026-12-06); #1034,
+# #1087 and #1567 each broke main on one of them because only the changed package's
+# tests ran here. UNCACHED, even when scripts is tested below: they find the tree
+# through git and go list, whose reads the test cache never sees, so a new file
+# would be answered from a result cached before it.
+if [ "$indexes_due" -eq 1 ]; then
 	run "the tree's indexes" go test -count=1 \
-		-run '^(TestCIScopeReplayRuleCoversTheReplayClosure|TestEveryFuzzTargetIsSearchedNightly)$' ./scripts
+		-run '^(TestCIScopeReplayRuleCoversTheReplayClosure|TestEveryFuzzTargetIsSearchedNightly|TestTheRepositorysReadersAreSelected|TestEveryDeclaredReaderExists|TestEveryTestAGateRunsByNameIsDeclared)$' ./scripts
+fi
+
+# THE CLI REFERENCE, BY NAME, when a command family or the command line changed and
+# cmd/billet is not already tested whole: #1320 added two flags in internal/ops and
+# main failed cmd/billet's two tests that hold docs/reference/cli.md to the
+# commands (#1478, #1479). By name, because cmd/billet's whole suite is the
+# heaviest package billet has.
+if [ "${#cli_paths[@]}" -gt 0 ] && ! contains cmd/billet ${pkg_dirs[@]+"${pkg_dirs[@]}"}; then
+	say "the CLI reference: ${cli_paths[0]} changed, and cmd/billet's tests hold every command's flags to docs/reference/cli.md"
+	if has_go cmd/billet; then
+		run "the CLI reference" go test -count=1 \
+			-run '^(TestTheCLIReferenceMatchesTheCommands|TestEveryDocumentedCommandDispatchesToItsFlagSet)$' ./cmd/billet
+	else
+		say "cmd/billet holds no Go file, so the CLI reference could not be checked"
+		fail "the CLI reference (no cmd/billet)"
+	fi
 fi
 
 # The modules to check: every one a changed package or a changed go.mod is in.
