@@ -1,6 +1,6 @@
 import { Redirect } from "expo-router";
 
-// The app's first screen is the account until the workspaces land (#519).
+// The app's first screen is a person's workspaces.
 export default function Index() {
-  return <Redirect href="/account" />;
+  return <Redirect href="/workspaces" />;
 }

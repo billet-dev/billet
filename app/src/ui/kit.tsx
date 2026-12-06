@@ -1,6 +1,6 @@
 // The few pieces every screen is made of, in one place so they read alike.
 import type { ReactNode } from "react";
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 
 import type { Refusal } from "../api/client";
 
@@ -85,6 +85,56 @@ export function PageLink({ href, children }: { href: string; children: ReactNode
   );
 }
 
+// OutLink is a link to another site (GitHub, a workspace's preview), opened beside the app
+// and handed no handle on it.
+export function OutLink({ href, children }: { href: string; children: ReactNode }) {
+  return (
+    <Text
+      role="link"
+      style={styles.link}
+      {...({ href, hrefAttrs: { target: "_blank", rel: "noopener noreferrer" } } as object)}
+    >
+      {children}
+    </Text>
+  );
+}
+
+// Input is one labelled text field of a form.
+export function Input({
+  label,
+  value,
+  onChange,
+  placeholder,
+  multiline,
+}: {
+  label: string;
+  value: string;
+  onChange: (v: string) => void;
+  placeholder?: string;
+  multiline?: boolean;
+}) {
+  return (
+    <View style={styles.input}>
+      <Text style={styles.label}>{label}</Text>
+      <TextInput
+        accessibilityLabel={label}
+        value={value}
+        onChangeText={onChange}
+        placeholder={placeholder}
+        autoCapitalize="none"
+        autoCorrect={false}
+        multiline={multiline}
+        style={[styles.field, multiline ? styles.multiline : null]}
+      />
+    </View>
+  );
+}
+
+// Row lays its children out side by side, wrapping on a narrow screen.
+export function Row({ children }: { children: ReactNode }) {
+  return <View style={styles.row}>{children}</View>;
+}
+
 export function Loading() {
   return (
     <View style={styles.loading}>
@@ -134,4 +184,8 @@ const styles = StyleSheet.create({
   loading: { padding: 24, alignItems: "center" },
   refused: { padding: 12, borderRadius: 6, borderWidth: 1, borderColor: colors.danger, gap: 8 },
   refusedTitle: { fontSize: 15, fontWeight: "600", color: colors.danger },
+  input: { gap: 4 },
+  field: { borderWidth: 1, borderColor: colors.line, borderRadius: 6, padding: 8, fontSize: 15, color: colors.text },
+  multiline: { minHeight: 120, textAlignVertical: "top" },
+  row: { flexDirection: "row", flexWrap: "wrap", gap: 8, alignItems: "center" },
 });

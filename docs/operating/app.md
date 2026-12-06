@@ -6,11 +6,17 @@ Every control plane whose edge is on serves billet's app at its origin: a person
 
 The app is a client of the control plane's own API and nothing else. Every screen calls the routes the [API's document](edge.md#what-it-serves) names, through a client generated from that document, so everything the app shows or does is decided by the API, with its authorisation, its refusals and its rules ([ADR-035](../reference/decisions/adr-035-control-plane-api.md), [ADR-036](../reference/decisions/adr-036-sign-in.md), [ADR-041](../reference/decisions/adr-041-workspaces-for-their-owners.md)): the app adds no route that decides anything. A refusal is shown in the control plane's own words, and an answer the control plane could not give (503, or a control plane the browser could not reach) is shown as could-not-tell, with a way to ask again, never as an empty list.
 
-This release carries the app's skeleton: who you are signed in as, what you see, when your session ends, and signing out (`/account`). Workspaces and schedules follow.
+## What it does
+
+- **Your workspaces** (`/workspaces`, the app's home): yours, or those shared with you, each with its state, followed while it moves. Create one from a repository, a name and the ref its checkout is cloned at (`/workspaces/new`).
+- **One workspace** (`/workspaces/<id>`): its state, branch, checkout and golden, its coding agent as its guest reports it, what the API recorded went wrong, its previews' links while it runs, and a search of GitHub for its branch's pull requests (billet records no pull request of a workspace's, so this is a search, not a record). Its owner suspends, resumes, forks and removes it, and its owner or a collaborator starts its agent again, or restarts it, which the screen follows until its guest says what became of it. A removal refused because its checkout holds work that is nowhere else, or because what it holds could not be read, says so in the API's words, and only then offers to discard that work and remove it.
+- **Your account** (`/account`): who you are signed in as, what you see, when your session ends, and signing out.
+
+Schedules follow.
 
 ## Where it is served
 
-The app answers only the paths its router names, which the edge reads from the app's own files when it starts: today `/` and `/account`. Every other path is the edge's and stays as it is (`/api/`, `/auth/`, `/oauth/`, `/mcp`, `/.well-known/`, `/previews/`, `/browser/`, `/healthz`), and a path neither names is 404, never the app. The app's files are under two prefixes of Expo's own, `/_expo/` (its bundles) and `/assets/` (its images); an app whose router named a path under any of the edge's would not be served at all, which a test holds.
+The app answers only the paths its router names, which the edge reads from the app's own files when it starts: `/`, `/workspaces`, `/workspaces/new`, `/workspaces/<id>` and `/account`. Every other path is the edge's and stays as it is (`/api/`, `/auth/`, `/oauth/`, `/mcp`, `/.well-known/`, `/previews/`, `/browser/`, `/healthz`), and a path neither names is 404, never the app. The app's files are under two prefixes of Expo's own, `/_expo/` (its bundles) and `/assets/` (its images); an app whose router named a path under any of the edge's would not be served at all, which a test holds.
 
 - **Signed out**, a browser opening any of the app's paths is sent to sign in, to the one way this edge signs people in or a page offering each, and brought back to the path it opened.
 - **Signed in**, every one of the app's paths is the app's page. Its files are served only to a signed-in browser; a request for one without a session is answered 401, as the API answers.
