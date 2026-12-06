@@ -184,7 +184,7 @@ func TestNextInterruptionNamesTheMarkedGuests(t *testing.T) {
 
 	failing := func(context.Context) ([]*Instance, error) { return nil, errors.New("jails unreadable") }
 	if n, err := (&Provider{disk: &markedDisk{lost: []string{"billet-a"}}, listForStops: failing}).
-		NextInterruption(t.Context()); n != nil || err == nil {
+		NextInterruption(t.Context()); n != nil || err == nil || !strings.Contains(err.Error(), "jails unreadable") {
 		t.Errorf("a listing that failed answered %+v, %v", n, err)
 	}
 }
@@ -244,6 +244,132 @@ func TestAnOwedEndIsNotHeldBehindAPoolsRead(t *testing.T) {
 		}
 	case <-time.After(30 * time.Second):
 		t.Fatal("an owed end waited behind a pool's read")
+	}
+}
+
+// AN END OWED WHILE A LIST WAITS IS NAMED AT THE NEXT POLL (#1489): once a pool's read names a marked disk,
+// List takes the host's lifecycle lock, and an end owed while it waits would otherwise wait behind it.
+func TestAnOwedEndIsNotHeldBehindAList(t *testing.T) {
+	poll := poolFullPoll
+	poolFullPoll = 10 * time.Millisecond
+	t.Cleanup(func() { poolFullPoll = poll })
+
+	entered, release := make(chan struct{}), make(chan struct{})
+	t.Cleanup(func() { close(release) })
+
+	var once sync.Once
+
+	instances := []*Instance{{ID: "ia", Name: "billet-a"}, {ID: "ib", Name: "billet-b"}}
+	waiting := func(context.Context) ([]*Instance, error) { //nolint:unparam // a List, whose signature this stands in for
+		once.Do(func() { close(entered) })
+		<-release
+
+		return instances, nil
+	}
+	found := func(context.Context) ([]*Instance, error) { return instances, nil } //nolint:unparam // a List
+
+	type answer struct {
+		n   *provider.InterruptionNotice
+		err error
+	}
+
+	got := make(chan answer, 1)
+
+	go func() {
+		// OWED ONLY ONCE THE LIST HAS BEGUN, of another guest than the marked one.
+		n, err := (&Provider{disk: &markedDisk{lost: []string{"billet-b"}}, listForStops: waiting,
+			findForStops: finder(found), endingForStops: func() []string {
+				select {
+				case <-entered:
+					return []string{"billet-a"}
+				default:
+					return nil
+				}
+			}}).NextInterruption(t.Context())
+		got <- answer{n, err}
+	}()
+
+	// A FAILURE GUARD, never the condition: the list never returns until the test ends.
+	select {
+	case a := <-got:
+		if a.err != nil || a.n == nil || a.n.InstanceID != "ia" {
+			t.Fatalf("an owed end behind a waiting list was answered %+v, %v", a.n, a.err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("an owed end waited behind a list")
+	}
+}
+
+// ONE LIST AT A TIME (#1489): a List still waiting when a call returns is taken up by the next, never begun
+// again beside it, where it would queue ahead of the stop its notice asks for.
+func TestAListStillWaitingIsTakenUpByTheNextCall(t *testing.T) {
+	poll := poolFullPoll
+	poolFullPoll = 10 * time.Millisecond
+	t.Cleanup(func() { poolFullPoll = poll })
+
+	release := make(chan struct{})
+
+	var begun atomic.Int32
+
+	instances := []*Instance{{ID: "ib", Name: "billet-b"}}
+	waiting := func(context.Context) ([]*Instance, error) {
+		begun.Add(1)
+		<-release
+
+		return instances, nil
+	}
+
+	// OWED ONCE THE FIRST LIST HAS BEGUN, AND ONLY UNTIL THE FIRST CALL HAS ANSWERED: so the first call
+	// returns with its List waiting, and the next finds nothing owed.
+	var owed atomic.Bool
+
+	owed.Store(true)
+
+	p := &Provider{disk: &markedDisk{lost: []string{"billet-b"}}, listForStops: waiting,
+		findForStops: finder(func(context.Context) ([]*Instance, error) {
+			return []*Instance{{ID: "ia", Name: "billet-a"}}, nil
+		}),
+		endingForStops: func() []string {
+			if owed.Load() && begun.Load() > 0 {
+				return []string{"billet-a"}
+			}
+
+			return nil
+		}}
+
+	// THE FIRST CALL NAMES THE OWED END, its List still waiting.
+	if n, err := p.NextInterruption(t.Context()); err != nil || n == nil || n.InstanceID != "ia" {
+		t.Fatalf("the first call answered %+v, %v", n, err)
+	}
+
+	// THE NEXT TAKES THAT LIST UP once it answers, and begins none beside it.
+	owed.Store(false)
+
+	got := make(chan *provider.InterruptionNotice, 1)
+
+	go func() {
+		n, _ := p.NextInterruption(t.Context()) //nolint:errcheck // the notice is what this asserts
+
+		got <- n
+	}()
+
+	// A SECOND LIST, BEGUN BESIDE THE FIRST, is seen within the bound: the second call reaches its List as soon
+	// as its pool read answers, at once.
+	for deadline := time.Now().Add(500 * time.Millisecond); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		if n := begun.Load(); n > 1 {
+			t.Fatalf("%d Lists were begun, want the one taken up", n)
+		}
+	}
+
+	close(release)
+
+	select {
+	case n := <-got:
+		if n == nil || n.InstanceID != "ib" {
+			t.Fatalf("the next call answered %+v, want the marked guest", n)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the next call never took the List up")
 	}
 }
 
