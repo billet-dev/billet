@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -450,5 +451,261 @@ func assertUndone(t *testing.T, h *harness) {
 
 	if h.disk.stampOf(theInstance) != "" {
 		t.Error("an undone suspension left its root stamped")
+	}
+}
+
+// orderedDisk is a device written back, which records whether the store had been asked to
+// snapshot anything when it was.
+type orderedDisk struct {
+	h       *harness
+	device  string
+	written *[]string
+	mu      *sync.Mutex
+}
+
+func (d orderedDisk) Sync() error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	snapshotted := slices.ContainsFunc(d.h.disk.calledSuspensions(), func(c string) bool {
+		return strings.HasPrefix(c, "snapshot")
+	})
+
+	*d.written = append(*d.written, fmt.Sprintf("%s snapshotted=%t", d.device, snapshotted))
+
+	return nil
+}
+
+func (orderedDisk) Close() error { return nil }
+
+// BOTH DISKS ARE WRITTEN BACK BEFORE EITHER IS SNAPSHOTTED (#514): an unflushed write leaves a
+// snapshot's diff clean (measured on Ceph 20.2.0), so a snapshot asked first would keep a root and
+// a checkout without what the guest's memory remembers writing.
+func TestASuspensionWritesBackBothDisksBeforeItsSnapshots(t *testing.T) {
+	t.Parallel()
+
+	h, _, _, _, _ := suspendTestHarness(t)
+
+	var (
+		mu      sync.Mutex
+		written []string
+	)
+
+	h.p.openDisk = func(device string) (diskHandle, error) {
+		return orderedDisk{h: h, device: device, written: &written, mu: &mu}, nil
+	}
+
+	res, err := resourcesOf(h.p.jailFor(theInstance))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	shape, err := shapeOf(h.p.jailFor(theInstance))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, _, err := h.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
+		Instance: theInstance, Generation: theNextGeneration, Sealer: prefixSealer{},
+	}); err != nil {
+		t.Fatalf("suspendWorkspace: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+
+	for _, device := range []string{shape.Device, res.CheckoutDevice} {
+		if !slices.Contains(written, device+" snapshotted=false") {
+			t.Errorf("%s was not written back before the snapshots: %q", device, written)
+		}
+	}
+}
+
+// A HOST THAT CANNOT HOLD THE SUSPENSION, OR MAKE ITS SCRATCH, REFUSES IT BEFORE ITS GUEST IS
+// TOUCHED (#514): too little room for the scratch and the sealed files together, or no dmsetup.
+func TestASuspensionAHostCannotHoldIsRefusedBeforeItsGuestIsTouched(t *testing.T) {
+	t.Parallel()
+
+	for name, set := range map[string]func(h *harness){
+		"too little room": func(h *harness) {
+			h.p.freeBytes = func(string) (uint64, uint64, error) { return 3 << 30, 1, nil }
+		},
+		"no dmsetup": func(h *harness) {
+			looked := h.p.lookPath
+			h.p.lookPath = func(bin string) (string, error) {
+				if bin == dmsetupBinary {
+					return "", &exec.Error{Name: bin, Err: exec.ErrNotFound}
+				}
+
+				return looked(bin)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			h, guest, vmm, _, _ := suspendTestHarness(t)
+			set(h)
+
+			_, _, err := h.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
+				Instance: theInstance, Generation: theNextGeneration, Sealer: prefixSealer{},
+			})
+			if !errors.Is(err, provider.ErrSuspendAborted) {
+				t.Fatalf("a suspension on a host with %s = %v, want ErrSuspendAborted", name, err)
+			}
+
+			if asked := guest.asked(); len(asked) != 0 || len(vmm.since()) != 0 {
+				t.Errorf("a refused suspension touched its guest: asked %q, moved %q", asked, vmm.since())
+			}
+
+			assertUndone(t, h)
+		})
+	}
+}
+
+// A CAPTURED FILE LARGER THAN ITS GUEST COULD WRITE IS NEVER SEALED (#514): the suspension is
+// undone, its guest let go.
+func TestASuspensionWhoseCaptureIsTooLargeIsUndone(t *testing.T) {
+	t.Parallel()
+
+	h, guest, vmm, _, _ := suspendTestHarness(t)
+
+	vmm.v.mu.Lock()
+	vmm.v.onCreate = func(root string) {
+		if err := os.Truncate(filepath.Join(root, scratchMount, suspendStateFile), maxCapturedState+1); err != nil {
+			panic(err)
+		}
+	}
+	vmm.v.mu.Unlock()
+
+	_, _, err := h.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
+		Instance: theInstance, Generation: theNextGeneration, Sealer: prefixSealer{},
+	})
+	if !errors.Is(err, provider.ErrSuspendAborted) || !strings.Contains(err.Error(), "of at most") {
+		t.Fatalf("a suspension whose capture is too large = %v, want undone for it", err)
+	}
+
+	if asked := guest.asked(); len(asked) != 2 {
+		t.Errorf("the guest was asked %q, want its suspend then its release", asked)
+	}
+
+	assertUndone(t, h)
+}
+
+// AN UNDO THAT CANNOT BE PROVED IS COULD-NOT-TELL, NEVER ErrSuspendAborted (#514): the jail keeps
+// its record of the suspension, so the undo asked again begins where this one stopped, and the
+// guest is not let go of while a snapshot of its disk may remain.
+func TestASuspensionWhoseUndoFailsIsCouldNotTell(t *testing.T) {
+	t.Parallel()
+
+	h, guest, _, _, _ := suspendTestHarness(t)
+	guest.suspendAnswer = guestcheckout.Report{State: guestcheckout.Unsettled, Why: guestcheckout.WhyHolders,
+		Holders: []guestcheckout.Holder{{PID: 41, User: "runner", Command: "vim", Path: "/home/runner"}}}
+
+	h.disk.mu.Lock()
+	h.disk.suspensionFails = map[string]error{"unsnapshot ": errors.New("ceph: timed out")}
+	h.disk.mu.Unlock()
+
+	_, _, err := h.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
+		Instance: theInstance, Generation: theNextGeneration, Sealer: prefixSealer{},
+	})
+	if err == nil || errors.Is(err, provider.ErrSuspendAborted) {
+		t.Fatalf("a suspension whose undo failed = %v, want could-not-tell", err)
+	}
+
+	if asked := guest.asked(); len(asked) != 1 {
+		t.Errorf("the guest was asked %q, want its suspend alone while its undo is not proved", asked)
+	}
+
+	res, err := resourcesOf(h.p.jailFor(theInstance))
+	if err != nil || res.Suspend == nil {
+		t.Fatalf("an undo not proved left the jail recording %+v, %v; want the suspension kept", res.Suspend, err)
+	}
+
+	// ASKED AGAIN, THE UNDO IS FINISHED.
+	h.disk.mu.Lock()
+	h.disk.suspensionFails = nil
+	h.disk.mu.Unlock()
+
+	if _, _, err := h.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
+		Instance: theInstance, Generation: theNextGeneration, Sealer: prefixSealer{},
+	}); !errors.Is(err, provider.ErrSuspendAborted) {
+		t.Fatalf("the suspension asked again after its undo failed = %v, want ErrSuspendAborted", err)
+	}
+
+	assertUndone(t, h)
+}
+
+// A SUSPENSION ASKED AGAIN WITH ANOTHER GENERATION IS NEVER BEGUN BESIDE THE ONE ITS JAIL RECORDS
+// (#514), and one asked with no jail is answered only from a record whose source is its compute.
+func TestASuspensionIsAnsweredOnlyForItsOwnGenerationAndCompute(t *testing.T) {
+	t.Parallel()
+
+	h, guest, _, _, _ := suspendTestHarness(t)
+
+	j := h.p.jailFor(theInstance)
+
+	res, err := resourcesOf(j)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := h.p.prepareGenerationDir(theWorkspaceID, theSuspension); err != nil {
+		t.Fatal(err)
+	}
+
+	res.Suspend = &suspendRecord{Workspace: theWorkspaceID, Generation: theSuspension, Phase: suspendBegun,
+		Generations: h.p.generationsDir}
+
+	if err := h.p.writeResources(j, res); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, _, err := h.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
+		Instance: theInstance, Generation: theNextGeneration, Sealer: prefixSealer{},
+	}); err == nil || errors.Is(err, provider.ErrSuspendAborted) || !strings.Contains(err.Error(), "not begun beside") {
+		t.Errorf("a suspension as another generation beside one recorded = %v", err)
+	}
+
+	if asked := guest.asked(); len(asked) != 0 {
+		t.Errorf("a suspension as another generation asked its guest %q", asked)
+	}
+
+	// THE ONE RECORDED, ASKED AGAIN WITH NO RECORD OF ITS GENERATION, IS UNDONE.
+	if _, _, err := h.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
+		Instance: theInstance, Generation: theSuspension, Sealer: prefixSealer{},
+	}); !errors.Is(err, provider.ErrSuspendAborted) {
+		t.Fatalf("a suspension asked again before its record = %v, want undone", err)
+	}
+
+	if asked := guest.asked(); len(asked) != 1 || !strings.HasPrefix(asked[0], guestcheckout.RequestUnsuspend+" ") {
+		t.Errorf("the undone suspension asked its guest %q, want its release alone", asked)
+	}
+
+	// NO JAIL, AND A RECORD OF ANOTHER COMPUTE: never answered as this one's. The record is made
+	// from the jail before it goes.
+	rec := aGenerationRecord(t, h)
+
+	if _, err := h.p.Destroy(t.Context(), theInstance); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := h.p.prepareGenerationDir(theWorkspaceID, theNextGeneration); err != nil {
+		t.Fatal(err)
+	}
+
+	rec.Generation, rec.Source = theNextGeneration, "ffffffffffffffffffffffffffffffff"
+	names := generationNames(rec.Source, rec.Workspace, rec.Generation)
+	rec.RootSnap, rec.Suspended, rec.Volume, rec.VolumeSnap = names.rootSnap, names.suspended, names.volume,
+		names.volumeSnap
+
+	if _, err := h.p.writeGenerationRecord(rec); err != nil {
+		t.Fatal(err)
+	}
+
+	if ev, _, err := h.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
+		Instance: theInstance, Generation: theNextGeneration, Sealer: prefixSealer{},
+	}); err == nil {
+		t.Errorf("a suspension with no jail was answered from another compute's record: %+v", ev)
 	}
 }
