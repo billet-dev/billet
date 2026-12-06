@@ -16,7 +16,7 @@ export default function Workspaces() {
     [shared],
   );
 
-  usePoll(list.state === "ok" && list.value.workspaces.some(moving), reload);
+  usePoll(list.state === "ok" && (list.value.workspaces ?? []).some(moving), reload);
 
   switch (list.state) {
     case "loading":
@@ -30,7 +30,7 @@ export default function Workspaces() {
     case "ok":
       return (
         <WorkspaceListView
-          workspaces={list.value.workspaces}
+          workspaces={list.value.workspaces ?? []}
           shared={shared}
           onShared={setShared}
           onNew={() => router.push("/workspaces/new")}

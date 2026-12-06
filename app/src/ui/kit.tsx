@@ -156,7 +156,7 @@ export function Input({
         autoCapitalize="none"
         autoCorrect={false}
         multiline={multiline}
-        style={[styles.field, multiline ? styles.multiline : null]}
+        style={[styles.textField, multiline ? styles.multiline : null]}
       />
     </View>
   );
@@ -250,7 +250,7 @@ const styles = StyleSheet.create({
   refused: { padding: 12, borderRadius: 6, borderWidth: 1, borderColor: colors.danger, gap: 8 },
   refusedTitle: { fontSize: 15, fontWeight: "600", color: colors.danger },
   input: { gap: 4 },
-  field: { borderWidth: 1, borderColor: colors.line, borderRadius: 6, padding: 8, fontSize: 15, color: colors.text },
+  textField: { borderWidth: 1, borderColor: colors.line, borderRadius: 6, padding: 8, fontSize: 15, color: colors.text },
   multiline: { minHeight: 120, textAlignVertical: "top" },
   row: { flexDirection: "row", flexWrap: "wrap", gap: 8, alignItems: "center" },
   option: { paddingVertical: 6, paddingHorizontal: 10, borderRadius: 6, borderWidth: 1, borderColor: colors.line },

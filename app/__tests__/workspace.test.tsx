@@ -59,7 +59,7 @@ describe("a workspace's screen", () => {
     for (const name of ["Suspend", "Fork", "Remove"]) {
       expect(button(name)).toBeNull();
     }
-    screen.unmount();
+    await screen.unmount();
 
     await view(aWorkspace({ role: "viewer" }));
     for (const name of ["Start the agent", "Suspend", "Fork", "Remove"]) {
@@ -86,7 +86,7 @@ describe("a workspace's screen", () => {
     expect(screen.getByRole("link", { name: "Port 3000" }).props.href).toBe(
       "https://p3000-0123456789abcdef0123456789abcdef.previews.example.net",
     );
-    screen.unmount();
+    await screen.unmount();
 
     await view(aWorkspace({ state: "suspended" }));
     expect(screen.queryByRole("link", { name: "Port 3000" })).toBeNull();
