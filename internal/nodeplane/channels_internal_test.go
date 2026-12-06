@@ -702,9 +702,9 @@ func TestAnAgentTaskStreamGoesOnlyToAProcessThatTakesIt(t *testing.T) {
 		t.Errorf("one task sent %d opens, want one", n)
 	}
 
-	big := nodeapi.StreamOpen{Kind: nodeapi.StreamWorkspacePublish, Compute: "compute-1",
+	oversized := nodeapi.StreamOpen{Kind: nodeapi.StreamWorkspacePublish, Compute: "compute-1",
 		Branch: strings.Repeat("b", olderOpenBound)}
-	if _, err := p.OpenNodeStream(t.Context(), "n1", big); err == nil || errors.Is(err, ErrChannelTooOld) {
+	if _, err := p.OpenNodeStream(t.Context(), "n1", oversized); err == nil || errors.Is(err, ErrChannelTooOld) {
 		t.Errorf("another kind's open past the older bound answered %v, want refused for its size", err)
 	}
 
