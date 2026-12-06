@@ -2043,13 +2043,35 @@ func enforcingEntries(call string, mark uint32) []string {
 
 	for chain, n := range workspacenet.ScriptRules(baseScript() + attachScript(guestRules(mark))) {
 		if name, ours := strings.CutPrefix(chain, table); ours {
-			for range n {
-				entries = append(entries, `{"rule":{"chain":"`+name+`"}}`)
+			for i := range n {
+				entries = append(entries, ruleEntry(chain, name, i))
 			}
 		}
 	}
 
 	return entries
+}
+
+// baseExprs is the statements nft lists for the base chains a closed or found guest's proof reads
+// by shape, each rule's in order.
+var baseExprs = map[string][]any{
+	bridgeTable + " prerouting": {exprDispatch}, routedTable + " prerouting": {exprDispatch},
+	bridgeTable + " forward": {exprPortsIn, exprPortsOut}, routedTable + " port_l3": {exprPortL3},
+}
+
+// ruleEntry is the i'th rule of chain (spelled "family table chain"), named name in its table, as nft
+// lists it: with its statements where baseExprs has them.
+func ruleEntry(chain, name string, i int) string {
+	if want := baseExprs[chain]; i < len(want) {
+		expr, err := json.Marshal(want[i])
+		if err != nil {
+			panic(err)
+		}
+
+		return `{"rule":{"chain":"` + name + `","expr":` + string(expr) + `}}`
+	}
+
+	return `{"rule":{"chain":"` + name + `"}}`
 }
 
 func anEnforcingListing(call string, mark uint32) string {
