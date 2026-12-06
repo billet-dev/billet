@@ -39,7 +39,7 @@ You supply what it cannot safely guess:
 | `billet_github_private_key_src` | the App key created by `billet github-app create` |
 | `billet_networks`, `billet_guest_dns_servers`, `billet_guest_dns_cache_size`, `billet_guest_dns_forward_max` | the bridges, what guests may reach, and how much the bridge's resolver holds and forwards; the defaults suit a compute host behind one shared uplink (see [the shared-uplink record](../reference/records/shared-uplink.md)) |
 | `billet_uplink_shaping`, `billet_uplink_max_up_mbit`, `billet_uplink_max_down_mbit` | on by default: keeps the host's traffic from filling its site's internet line, finding the line itself with no rate to configure; `false` turns it off; the two maximums (Mbit/s, 0 for none, the default) are an optional ceiling that nothing needs (see below) |
-| `billet_ceph_*` | client credentials, or the explicit bootstrap facts |
+| `billet_ceph_*` | client credentials, or the explicit bootstrap facts; a bootstrap is refused on a host whose drives already hold a Ceph cluster's OSDs, or whose drives the role could not read ([#1574](https://github.com/billet-dev/billet/issues/1574)) |
 | `billet_ledger_volume_id` | on AWS, the module's ledger volume, mounted fail-closed |
 | `billet_firecracker_version` and checksums | the Firecracker release to install |
 
