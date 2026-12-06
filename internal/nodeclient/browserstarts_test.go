@@ -147,12 +147,25 @@ func (s *startingCompute) opened() (int, int) {
 // saw says the loop has told of turn (SetTurnsHookForTest).
 func (s *startingCompute) saw(turn string) bool { return s.sawSince(0, turn) }
 
-// told is how many turns the loop has told of so far, for sawSince.
-func (s *startingCompute) told() int {
+// sweepWaiting says one of the node's own queued sweeps has begun its turn and not yet ended it:
+// while a start holds the gate, it waits there behind the start, however long before the start
+// it began.
+func (s *startingCompute) sweepWaiting() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	return len(s.turns)
+	waits, ran := 0, 0
+
+	for _, t := range s.turns {
+		switch t {
+		case "node sweep waits":
+			waits++
+		case "node sweep ran":
+			ran++
+		}
+	}
+
+	return waits > ran
 }
 
 // sawSince says the loop has told of turn since it had told of mark turns.
@@ -356,10 +369,10 @@ func TestTheNodesSweepWaitsForTheStartsInFlight(t *testing.T) {
 		return open == 1
 	})
 
-	// A SWEEP COMES DUE AND WAITS for the start: one whose turn began since the start held the
-	// gate, never one begun before it.
-	mark := compute.told()
-	waitFor(t, func() bool { return compute.sawSince(mark, "node sweep waits") })
+	// A SWEEP COMES DUE AND WAITS for the start: a queued turn begun and not ended while the start
+	// holds the gate, which it cannot pass. One begun just before the start took the gate counts:
+	// it waits behind the start all the same, and no other is queued while it does.
+	waitFor(t, compute.sweepWaiting)
 
 	compute.letGo()
 
@@ -485,10 +498,9 @@ func TestTheLoopTakesCommandsWhileAStartRunsAndASweepIsDue(t *testing.T) {
 		return open == 1
 	})
 
-	// A SWEEP COMES DUE while the start is held, and waits for it in the destroys' line: one
-	// whose turn began since the start held the gate.
-	mark := compute.told()
-	waitFor(t, func() bool { return compute.sawSince(mark, "node sweep waits") })
+	// A SWEEP COMES DUE while the start is held, and waits for it in the destroys' line: a queued
+	// turn begun and not ended while the start holds the gate.
+	waitFor(t, compute.sweepWaiting)
 
 	// WAITED FOR before the test returns, whose context ends as it does.
 	launched := make(chan error, 1)
