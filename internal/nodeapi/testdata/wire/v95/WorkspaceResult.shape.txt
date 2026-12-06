@@ -30,8 +30,6 @@ WorkspaceResult.absent tag omitempty
 WorkspaceResult.absent bool
 WorkspaceResult.golden_too_old tag omitempty
 WorkspaceResult.golden_too_old bool
-WorkspaceResult.golden_revision tag omitempty
-WorkspaceResult.golden_revision int
 WorkspaceResult.found tag omitempty
 WorkspaceResult.found bool
 WorkspaceResult.running tag omitempty

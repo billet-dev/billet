@@ -16,7 +16,6 @@
       ]
     },
     "aborted": true,
-    "golden_revision": 1940221660,
     "evidence": {
       "deployment": "WorkspaceResult.evidence.deployment",
       "builder": "WorkspaceResult.evidence.builder",
@@ -106,7 +105,6 @@
       ]
     },
     "absent": true,
-    "golden_revision": 1940221660,
     "evidence": {
       "deployment": "WorkspaceResult.evidence.deployment",
       "builder": "WorkspaceResult.evidence.builder",
@@ -195,7 +193,6 @@
         "WorkspaceResult.hold.refused[0]"
       ]
     },
-    "golden_revision": 1940221660,
     "evidence": {
       "deployment": "WorkspaceResult.evidence.deployment",
       "builder": "WorkspaceResult.evidence.builder",
@@ -285,7 +282,6 @@
         "WorkspaceResult.hold.refused[0]"
       ]
     },
-    "golden_revision": 1940221660,
     "evidence": {
       "deployment": "WorkspaceResult.evidence.deployment",
       "builder": "WorkspaceResult.evidence.builder",
@@ -375,7 +371,6 @@
         "WorkspaceResult.hold.refused[0]"
       ]
     },
-    "golden_revision": 1940221660,
     "evidence": {
       "deployment": "WorkspaceResult.evidence.deployment",
       "builder": "WorkspaceResult.evidence.builder",
@@ -465,7 +460,6 @@
         "WorkspaceResult.hold.refused[0]"
       ]
     },
-    "golden_revision": 1940221660,
     "evidence": {
       "deployment": "WorkspaceResult.evidence.deployment",
       "builder": "WorkspaceResult.evidence.builder",
@@ -555,7 +549,6 @@
         "WorkspaceResult.hold.refused[0]"
       ]
     },
-    "golden_revision": 1940221660,
     "evidence": {
       "deployment": "WorkspaceResult.evidence.deployment",
       "builder": "WorkspaceResult.evidence.builder",
@@ -645,7 +638,6 @@
         "WorkspaceResult.hold.refused[0]"
       ]
     },
-    "golden_revision": 1940221660,
     "evidence": {
       "deployment": "WorkspaceResult.evidence.deployment",
       "builder": "WorkspaceResult.evidence.builder",
@@ -735,7 +727,6 @@
         "WorkspaceResult.hold.refused[0]"
       ]
     },
-    "golden_revision": 1940221660,
     "evidence": {
       "deployment": "WorkspaceResult.evidence.deployment",
       "builder": "WorkspaceResult.evidence.builder",
@@ -825,7 +816,6 @@
         "WorkspaceResult.hold.refused[0]"
       ]
     },
-    "golden_revision": 1940221660,
     "found": true,
     "evidence": {
       "deployment": "WorkspaceResult.evidence.deployment",
@@ -916,7 +906,6 @@
       ]
     },
     "golden_too_old": true,
-    "golden_revision": 1940221660,
     "evidence": {
       "deployment": "WorkspaceResult.evidence.deployment",
       "builder": "WorkspaceResult.evidence.builder",
@@ -1006,7 +995,6 @@
       ],
       "refused_incomplete": true
     },
-    "golden_revision": 1940221660,
     "evidence": {
       "deployment": "WorkspaceResult.evidence.deployment",
       "builder": "WorkspaceResult.evidence.builder",
@@ -1096,7 +1084,6 @@
         "WorkspaceResult.hold.refused[0]"
       ]
     },
-    "golden_revision": 1940221660,
     "evidence": {
       "deployment": "WorkspaceResult.evidence.deployment",
       "builder": "WorkspaceResult.evidence.builder",
@@ -1185,7 +1172,6 @@
         "WorkspaceResult.hold.refused[0]"
       ]
     },
-    "golden_revision": 1940221660,
     "evidence": {
       "deployment": "WorkspaceResult.evidence.deployment",
       "builder": "WorkspaceResult.evidence.builder",
@@ -1275,7 +1261,6 @@
         "WorkspaceResult.hold.refused[0]"
       ]
     },
-    "golden_revision": 1940221660,
     "evidence": {
       "deployment": "WorkspaceResult.evidence.deployment",
       "builder": "WorkspaceResult.evidence.builder",
@@ -1366,7 +1351,6 @@
       ]
     },
     "not_attempted": true,
-    "golden_revision": 1940221660,
     "evidence": {
       "deployment": "WorkspaceResult.evidence.deployment",
       "builder": "WorkspaceResult.evidence.builder",
@@ -1456,7 +1440,6 @@
       ]
     },
     "nothing_started": true,
-    "golden_revision": 1940221660,
     "evidence": {
       "deployment": "WorkspaceResult.evidence.deployment",
       "builder": "WorkspaceResult.evidence.builder",
@@ -1545,7 +1528,6 @@
         "WorkspaceResult.hold.refused[0]"
       ]
     },
-    "golden_revision": 1940221660,
     "evidence": {
       "deployment": "WorkspaceResult.evidence.deployment",
       "builder": "WorkspaceResult.evidence.builder",
@@ -1635,7 +1617,6 @@
         "WorkspaceResult.hold.refused[0]"
       ]
     },
-    "golden_revision": 1940221660,
     "running": true,
     "evidence": {
       "deployment": "WorkspaceResult.evidence.deployment",
@@ -1725,7 +1706,6 @@
         "WorkspaceResult.hold.refused[0]"
       ]
     },
-    "golden_revision": 1940221660,
     "evidence": {
       "deployment": "WorkspaceResult.evidence.deployment",
       "builder": "WorkspaceResult.evidence.builder",
@@ -1815,7 +1795,6 @@
         "WorkspaceResult.hold.refused[0]"
       ]
     },
-    "golden_revision": 1940221660,
     "evidence": {
       "deployment": "WorkspaceResult.evidence.deployment",
       "builder": "WorkspaceResult.evidence.builder",
@@ -1906,7 +1885,6 @@
       ]
     },
     "stopped": true,
-    "golden_revision": 1940221660,
     "evidence": {
       "deployment": "WorkspaceResult.evidence.deployment",
       "builder": "WorkspaceResult.evidence.builder",
@@ -1995,7 +1973,6 @@
         "WorkspaceResult.hold.refused[0]"
       ]
     },
-    "golden_revision": 1940221660,
     "evidence": {
       "deployment": "WorkspaceResult.evidence.deployment",
       "builder": "WorkspaceResult.evidence.builder",

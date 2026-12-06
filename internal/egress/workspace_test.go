@@ -222,8 +222,9 @@ func TestReadinessDryRunsAWorkspacesRulesToo(t *testing.T) {
 // A GUEST IS PUBLIC ONLY WHILE THIS PROCESS SERVES IT SO (#1469): a full workspace's egress,
 // attached here refusing the deny list asked about, is; one refusing another list, an open one,
 // one detached, and one never attached here are not, so a browser session's fork an older
-// process started open is never taken for one refused what a workspace is.
-func TestAGuestIsPublicOnlyWhileServedSo(t *testing.T) {
+// process started open is never taken for one refused what a workspace is; and a session's list of
+// allowed hosts (#1031) only under exactly those hosts and that deny list.
+func TestAGuestIsServedAsAskedOnlyWhileServedSo(t *testing.T) {
 	t.Parallel()
 
 	deny := []netip.Prefix{netip.MustParsePrefix("198.51.100.0/24")}
@@ -233,16 +234,32 @@ func TestAGuestIsPublicOnlyWhileServedSo(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	hosts := mustHosts(t, "www.example.com", "example.com")
+
+	hostsDenied, err := hosts.WithDeny(deny)
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	for name, c := range map[string]struct {
 		policy *Policy
-		asked  []netip.Prefix
+		asked  *Policy
 		want   bool
 	}{
-		"public":                 {Public(), nil, true},
-		"public, its deny list":  {denied, deny, true},
-		"public, another list":   {denied, nil, false},
-		"public, none asked one": {Public(), deny, false},
-		"open":                   {Observe(), nil, false},
+		"public":                          {Public(), Public(), true},
+		"public, its deny list":           {denied, denied, true},
+		"public, another list":            {denied, Public(), false},
+		"public, none asked one":          {Public(), denied, false},
+		"open":                            {Observe(), Public(), false},
+		"open, asked open":                {Observe(), Observe(), true},
+		"hosts":                           {hosts, mustHosts(t, "example.com", "www.example.com"), true},
+		"hosts, its deny list":            {hostsDenied, hostsDenied, true},
+		"hosts, asked without its deny":   {hostsDenied, hosts, false},
+		"hosts, asked another":            {hosts, mustHosts(t, "example.com"), false},
+		"hosts, asked public":             {hosts, Public(), false},
+		"public, asked hosts":             {Public(), hosts, false},
+		"a workspace's list, asked hosts": {mustCompile(t, "example.com", "www.example.com"), hosts, false},
+		"nothing asked":                   {Public(), nil, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -250,7 +267,7 @@ func TestAGuestIsPublicOnlyWhileServedSo(t *testing.T) {
 			h := aHost(t, newFakeNft())
 			h.Prepare(t.Context())
 
-			if h.ServesPublic(guestKey, c.asked) {
+			if h.Serves(guestKey, c.asked) {
 				t.Fatal("a guest never attached here is public")
 			}
 
@@ -258,7 +275,7 @@ func TestAGuestIsPublicOnlyWhileServedSo(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			if got := h.ServesPublic(guestKey, c.asked); got != c.want {
+			if got := h.Serves(guestKey, c.asked); got != c.want {
 				t.Errorf("a guest attached %s is public %t, want %t", name, got, c.want)
 			}
 
@@ -267,7 +284,7 @@ func TestAGuestIsPublicOnlyWhileServedSo(t *testing.T) {
 			h.live[guestKey].lost = true
 			h.mu.Unlock()
 
-			if h.ServesPublic(guestKey, c.asked) {
+			if h.Serves(guestKey, c.asked) {
 				t.Error("a guest whose rules were lost is public")
 			}
 
@@ -277,7 +294,7 @@ func TestAGuestIsPublicOnlyWhileServedSo(t *testing.T) {
 
 			h.Detach(t.Context(), guestKey)
 
-			if h.ServesPublic(guestKey, c.asked) {
+			if h.Serves(guestKey, c.asked) {
 				t.Error("a guest detached is public")
 			}
 		})

@@ -262,6 +262,10 @@ func (r *Requests) Start(ctx context.Context, req StartRequest) (browser.Session
 	// EVERY GOLDEN TRIED IS SAID: a refusal of an older one after a newer one found no
 	// room answers both.
 	if err != nil {
+		if notEnforced := enforcedByNone(tried); errors.Is(err, alloc.ErrNoCapacity) && notEnforced != nil {
+			return browser.Session{}, notEnforced
+		}
+
 		if !errors.Is(err, alloc.ErrNoCapacity) && len(tried) > 0 {
 			err = errors.Join(append(tried, err)...)
 		} else if len(tried) > 1 {
@@ -274,6 +278,26 @@ func (r *Requests) Start(ctx context.Context, req StartRequest) (browser.Session
 	r.wake()
 
 	return s, nil
+}
+
+// enforcedByNone is a listed session's answer when every golden it tried answered that no host that
+// could run it enforces its list (alloc.ErrNoEnforcingHost): its list is not enforced, until a host
+// is upgraded or one that could run a golden comes, rather than no room. Each golden's answer is kept
+// as words, never as the no room it wrapped, which a keep-alive would read as a reason to try again
+// soon. nil when any golden was tried for room, or none was tried.
+func enforcedByNone(tried []error) error {
+	if len(tried) == 0 {
+		return nil
+	}
+
+	for _, err := range tried {
+		if !errors.Is(err, alloc.ErrNoEnforcingHost) {
+			return nil
+		}
+	}
+
+	return fmt.Errorf("%w: %w: %s", alloc.ErrAllowedHostsNotEnforced, alloc.ErrNoEnforcingHost,
+		errors.Join(tried...).Error())
 }
 
 // askedIdentity is the identity a session's start sends, as its engine reads a learning
@@ -849,14 +873,15 @@ func (c *Controller) session(ctx context.Context, s browser.Session, cmp workspa
 	return nil
 }
 
-// startCarriesItsList refuses to ask for a session's start, first or again, when it has a list
-// of allowed hosts or one that does not read (#1031): this plane sends no list, so such a
-// session is asked nothing and released at its start bound. A compute being stopped or gone is
-// carried as any other's, and one already running was started with its list.
+// startCarriesItsList refuses to ask for a session's start, first or again, when its list of
+// allowed hosts does not read (#1031): what it would reach cannot be told, so it is asked nothing
+// and released at its start bound. A readable list is carried on its start (launchBody), and
+// only to a process that enforces it (launchWireOf). A compute being stopped or gone is carried
+// as any other's, and one already running was started with its list.
 func startCarriesItsList(s browser.Session) error {
-	if s.AllowedHosts != nil || s.AllowedHostsUnreadable {
-		return fmt.Errorf("session %s has a list of allowed hosts, which no start this control plane sends "+
-			"carries", s.ID)
+	if s.AllowedHostsUnreadable {
+		return fmt.Errorf("session %s's list of allowed hosts is not one billet wrote, so no start carries it",
+			s.ID)
 	}
 
 	return nil
@@ -971,10 +996,20 @@ func (c *Controller) launchBody(s browser.Session, g workspace.Golden, profile *
 	return nodeapi.WorkspaceCommand{
 		Image: g.Image, VCPU: g.VCPU, Memory: g.Memory, Snapshot: g.Snapshot, Golden: workspacectl.GoldenEvidence(g),
 		Browser: &nodeapi.BrowserStart{Session: s.ID, Identity: s.Asked, Learn: s.Learn, Profile: profile},
-		// A FULL WORKSPACE'S EGRESS AND THE OPERATOR'S DENY LIST (#1469), which only a process at
-		// VersionBrowserPublic applies, so none is sent below it (launchWire).
-		Network: &nodeapi.WorkspaceNetwork{Public: true, Deny: slices.Clone(c.deny)},
+		Network: sessionNetwork(s, c.deny),
 	}
+}
+
+// sessionNetwork is s's egress as its start names it: its list of allowed hosts (#1031), which
+// only a process at VersionBrowserHosts applies, or a full workspace's (#1469), which only one
+// at VersionBrowserPublic does, so neither is sent below its wire (launchWireOf); with the
+// operator's deny list either way.
+func sessionNetwork(s browser.Session, deny []string) *nodeapi.WorkspaceNetwork {
+	if s.AllowedHosts != nil {
+		return &nodeapi.WorkspaceNetwork{Hosts: slices.Clone(s.AllowedHosts), Deny: slices.Clone(deny)}
+	}
+
+	return &nodeapi.WorkspaceNetwork{Public: true, Deny: slices.Clone(deny)}
 }
 
 // answeredAgain asks a running compute's node for the start it already took, which it

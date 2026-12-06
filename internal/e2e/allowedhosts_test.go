@@ -16,14 +16,16 @@ import (
 
 	"github.com/junioryono/billet/internal/alloc"
 	"github.com/junioryono/billet/internal/api"
+	sessions "github.com/junioryono/billet/internal/browser"
 	"github.com/junioryono/billet/internal/config"
 	"github.com/junioryono/billet/internal/provider/simulated"
 	"github.com/junioryono/billet/internal/webauth"
 )
 
 // AN APPLICATION'S ALLOWED HOSTS GO THROUGH THE ASSEMBLED EDGE AS THEY ARE MEANT TO (#1031): a
-// session asking for a list is not offered while no node enforces one (501), and nothing is
-// recorded for it; a list of nothing is the request's fault (400); a context made with a list
+// session asking for a list is recorded with it, shown with it, and started on its node with its
+// engine held to it (the list carried from the API through the ledger, the controller and the node
+// wire to the guest); a list of nothing is the request's fault (400); a context made with a list
 // keeps it and shows it; and a list the ledger holds that billet did not write is the control
 // plane's could-not-tell when a session would run under it (503), and shown as unreadable on a
 // session that has it, never as no list.
@@ -126,14 +128,29 @@ func TestAllowedHostsGoThroughTheEdge(t *testing.T) {
 		return len(got)
 	}
 
-	// A LIST NO NODE ENFORCES IS NOT OFFERED, and records nothing.
-	code, body := call(http.MethodPost, "/api/v1/browser/sessions", `{"allowed_hosts": ["www.amazon.com"]}`)
-	if code != http.StatusNotImplemented || !strings.Contains(string(body), "not_offered") {
-		t.Fatalf("a session asking for a list answered %d %s, want 501 not_offered", code, body)
+	// A LIST A HOST ENFORCES IS RECORDED, SHOWN, AND CARRIED TO THE SESSION'S ENGINE.
+	code, body := call(http.MethodPost, "/api/v1/browser/sessions",
+		`{"allowed_hosts": ["WWW.amazon.com", "amazon.com"]}`)
+
+	var listed api.BrowserSessionResponse
+	if code != http.StatusCreated || json.Unmarshal(body, &listed) != nil ||
+		!slices.Equal(listed.AllowedHosts, []string{"amazon.com", "www.amazon.com"}) {
+		t.Fatalf("a session asking for a list answered %d %s, want 201 with its list", code, body)
 	}
 
-	if n := sessionsOf(); n != 0 {
-		t.Fatalf("a session refused its list was recorded: %d sessions", n)
+	awaitSession(t, s, listed.ID, sessions.StateRunning)
+
+	engine := engines.of(listed.ID)
+	if engine == nil {
+		t.Fatal("the listed session's engine was never asked")
+	}
+
+	engine.mu.Lock()
+	held := slices.Clone(engine.hosts)
+	engine.mu.Unlock()
+
+	if len(held) != 1 || !slices.Equal(held[0], []string{"amazon.com", "www.amazon.com"}) {
+		t.Fatalf("the listed session's engine was started held to %q, want its list", held)
 	}
 
 	// A LIST OF NOTHING IS THE REQUEST'S FAULT, never read as no list.

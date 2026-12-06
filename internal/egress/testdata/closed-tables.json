@@ -1,5 +1,5 @@
 {
- "measured": "2026-12-04, nftables v1.0.9 on kernel 7.0.0-1018-aws: baseScript, then closedScript for k1 on tap1 (bridge, its forwarding cut off) and k2 on veth1 (routed), listed with nft -j list table",
+ "measured": "2026-12-06, nftables v1.0.9 on kernel 7.0.0-1018-aws: baseScript, then closedScript for k1 on tap1 (bridge, its forwarding cut off in closed_ports, #1486) and k2 on veth1 (routed), listed with nft -j list table",
  "bridge billet_egress": {
   "nftables": [
    {
@@ -43,16 +43,18 @@
      "table": "billet_egress",
      "type": "ifname",
      "handle": 4,
-     "map": "verdict",
+     "map": "verdict"
+    }
+   },
+   {
+    "set": {
+     "family": "bridge",
+     "name": "closed_ports",
+     "table": "billet_egress",
+     "type": "ifname",
+     "handle": 5,
      "elem": [
-      [
-       "tap1",
-       {
-        "jump": {
-         "target": "fwd_k1"
-        }
-       }
-      ]
+      "tap1"
      ]
     }
    },
@@ -62,7 +64,7 @@
      "name": "replies",
      "table": "billet_egress",
      "type": "mark",
-     "handle": 8,
+     "handle": 11,
      "map": "verdict"
     }
    },
@@ -83,7 +85,7 @@
      "family": "bridge",
      "table": "billet_egress",
      "name": "forward",
-     "handle": 5,
+     "handle": 6,
      "type": "filter",
      "hook": "forward",
      "prio": 0,
@@ -95,7 +97,7 @@
      "family": "bridge",
      "table": "billet_egress",
      "name": "output",
-     "handle": 9,
+     "handle": 12,
      "type": "filter",
      "hook": "output",
      "prio": 0,
@@ -107,15 +109,7 @@
      "family": "bridge",
      "table": "billet_egress",
      "name": "job_k1",
-     "handle": 11
-    }
-   },
-   {
-    "chain": {
-     "family": "bridge",
-     "table": "billet_egress",
-     "name": "fwd_k1",
-     "handle": 13
+     "handle": 20
     }
    },
    {
@@ -123,7 +117,7 @@
      "family": "bridge",
      "table": "billet_egress",
      "chain": "prerouting",
-     "handle": 3,
+     "handle": 22,
      "expr": [
       {
        "vmap": {
@@ -143,7 +137,55 @@
      "family": "bridge",
      "table": "billet_egress",
      "chain": "forward",
-     "handle": 6,
+     "handle": 23,
+     "expr": [
+      {
+       "match": {
+        "op": "==",
+        "left": {
+         "meta": {
+          "key": "iifname"
+         }
+        },
+        "right": "@closed_ports"
+       }
+      },
+      {
+       "drop": null
+      }
+     ]
+    }
+   },
+   {
+    "rule": {
+     "family": "bridge",
+     "table": "billet_egress",
+     "chain": "forward",
+     "handle": 24,
+     "expr": [
+      {
+       "match": {
+        "op": "==",
+        "left": {
+         "meta": {
+          "key": "oifname"
+         }
+        },
+        "right": "@closed_ports"
+       }
+      },
+      {
+       "drop": null
+      }
+     ]
+    }
+   },
+   {
+    "rule": {
+     "family": "bridge",
+     "table": "billet_egress",
+     "chain": "forward",
+     "handle": 25,
      "expr": [
       {
        "vmap": {
@@ -163,7 +205,7 @@
      "family": "bridge",
      "table": "billet_egress",
      "chain": "forward",
-     "handle": 7,
+     "handle": 26,
      "expr": [
       {
        "vmap": {
@@ -183,7 +225,7 @@
      "family": "bridge",
      "table": "billet_egress",
      "chain": "output",
-     "handle": 10,
+     "handle": 27,
      "expr": [
       {
        "vmap": {
@@ -203,20 +245,7 @@
      "family": "bridge",
      "table": "billet_egress",
      "chain": "job_k1",
-     "handle": 12,
-     "expr": [
-      {
-       "drop": null
-      }
-     ]
-    }
-   },
-   {
-    "rule": {
-     "family": "bridge",
-     "table": "billet_egress",
-     "chain": "fwd_k1",
-     "handle": 14,
+     "handle": 21,
      "expr": [
       {
        "drop": null
@@ -325,7 +354,7 @@
      "family": "inet",
      "table": "billet_egress_routed",
      "name": "job_k2",
-     "handle": 10
+     "handle": 16
     }
    },
    {
@@ -333,7 +362,7 @@
      "family": "inet",
      "table": "billet_egress_routed",
      "chain": "prerouting",
-     "handle": 3,
+     "handle": 13,
      "expr": [
       {
        "vmap": {
@@ -353,7 +382,7 @@
      "family": "inet",
      "table": "billet_egress_routed",
      "chain": "output",
-     "handle": 6,
+     "handle": 14,
      "expr": [
       {
        "vmap": {
@@ -373,7 +402,7 @@
      "family": "inet",
      "table": "billet_egress_routed",
      "chain": "port_l3",
-     "handle": 9,
+     "handle": 15,
      "expr": [
       {
        "match": {
@@ -397,7 +426,7 @@
      "family": "inet",
      "table": "billet_egress_routed",
      "chain": "job_k2",
-     "handle": 11,
+     "handle": 17,
      "expr": [
       {
        "drop": null
