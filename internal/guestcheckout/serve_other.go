@@ -60,3 +60,9 @@ func (SystemdAgent) Sync(context.Context) error { return errNotLinux }
 
 // Start refuses outside a Linux guest.
 func (SystemdAgent) Start(context.Context) error { return errNotLinux }
+
+// StartOwed refuses outside a Linux guest.
+func (SystemdAgent) StartOwed() (bool, error) { return false, errNotLinux }
+
+// OweStart refuses outside a Linux guest.
+func (SystemdAgent) OweStart() error { return errNotLinux }

@@ -1,0 +1,233 @@
+---
+# One case of config-install-check.yml: the production task files, then the
+# install the role makes after them, against a fresh directory.
+- name: Name the case's paths and judge
+  ansible.builtin.set_fact:
+    billet_gate_etc: "{{ billet_gate_root.path }}/etc"
+    billet_gate_installed: "{{ billet_gate_root.path }}/etc/billet.yaml"
+    billet_gate_judge_binary: >-
+      {{ {'real': billet_gate_billet,
+          'older': billet_gate_root.path ~ '/older-billet',
+          'absent': billet_gate_root.path ~ '/absent-billet'}[billet_gate_case.binary] }}
+    billet_gate_configs:
+      refused: "{{ billet_gate_refused_config }}"
+      changed: "{{ billet_gate_changed_config }}"
+      installed: "{{ billet_gate_installed_config }}"
+    billet_gate_reached: false
+    billet_gate_failure: ""
+    # What the role publishes before the copy is kept: no case inherits it.
+    billet_config_rendering_checksum: ""
+
+- name: Start the case with nothing from the last
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "{{ billet_gate_root.path }}/etc"
+    - "{{ billet_gate_root.path }}/recovery"
+    - "{{ billet_gate_root.path }}/calls"
+
+- name: Make the case's directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: "0750"
+  loop:
+    - "{{ billet_gate_root.path }}/etc"
+    - "{{ billet_gate_root.path }}/recovery"
+
+# THE JUDGE IS WHERE THE ROLE LOOKS FOR IT, and the binary it must not ask is
+# one that cannot be asked: a binary upgrade's candidate staged in the recovery
+# directory, the managed binary absent; an ordinary converge's managed binary,
+# the candidate's place absent. A role asking the wrong one refuses the case.
+- name: Stage the case's candidate where the preparation stages one
+  ansible.builtin.file:
+    src: "{{ billet_gate_judge_binary if billet_gate_case.mode == 'upgrade' else billet_gate_root.path ~ '/absent-billet' }}"
+    dest: "{{ billet_gate_root.path }}/recovery/billet.candidate"
+    state: link
+    force: true
+    follow: false
+
+# THE FILE THE HOST RUNS ON, or a link where it is to the file it names.
+- name: Install the configuration the host runs on
+  vars:
+    billet_config_document: "{{ billet_gate_configs[billet_gate_case.installed_config | default('installed')] }}"
+  ansible.builtin.template:
+    src: "{{ billet_gate_template }}"
+    dest: "{{ billet_gate_etc ~ ('/linked.yaml' if billet_gate_case.installed_link | default(false) else '/billet.yaml') }}"
+    mode: "{{ billet_gate_case.installed_mode | default('0640') }}"
+  when: billet_gate_case.installed | default(true)
+
+- name: Link the configuration's place to the file the host runs on
+  ansible.builtin.file:
+    src: linked.yaml
+    dest: "{{ billet_gate_installed }}"
+    state: link
+  when: billet_gate_case.installed_link | default(false)
+
+- name: Plant a copy an earlier converge kept
+  ansible.builtin.copy:
+    dest: "{{ billet_gate_installed }}.previous"
+    content: "# kept by an earlier converge\n"
+    mode: "0640"
+  when: billet_gate_case.previous | default('') == 'planted'
+
+- name: Hold the copy's place with a link
+  ansible.builtin.file:
+    src: elsewhere.yaml
+    dest: "{{ billet_gate_installed }}.previous"
+    state: link
+    force: true
+  when: billet_gate_case.previous | default('') == 'link'
+
+- name: Read the installed configuration before the converge
+  ansible.builtin.stat:
+    path: "{{ billet_gate_installed }}"
+  register: billet_gate_before
+
+- name: Read the kept copy before the converge
+  ansible.builtin.stat:
+    path: "{{ billet_gate_installed }}.previous"
+  register: billet_gate_previous_before
+
+- name: Converge the configuration as the role does
+  block:
+    - name: Judge the rendering through the production task file
+      ansible.builtin.include_role:
+        name: junioryono.billet.host
+        tasks_from: config-validate-rendering
+      vars:
+        billet_config_validate_become: false
+        billet_binary_upgrade: "{{ billet_gate_case.mode == 'upgrade' }}"
+        billet_upgrade_recovery_dir: "{{ billet_gate_root.path }}/recovery"
+        billet_exclusion_binary: >-
+          {{ billet_gate_judge_binary if billet_gate_case.mode == 'ordinary' else billet_gate_root.path ~ '/absent-billet' }}
+        billet_ordinary_config_path: "{{ billet_gate_installed }}"
+        billet_effective_config: "{{ billet_gate_configs[billet_gate_case.rendering] }}"
+
+    # account.yml keeps a copy, on an ordinary converge, when its preview says
+    # the file changes, and a mode is a change to the preview: every ordinary
+    # case asks, and only the bytes decide.
+    - name: Keep the replaced configuration through the production task file
+      ansible.builtin.include_role:
+        name: junioryono.billet.host
+        tasks_from: config-keep-previous
+      vars:
+        billet_config_validate_become: false
+        billet_ordinary_config_path: "{{ billet_gate_installed }}"
+      when: billet_gate_case.mode == 'ordinary'
+
+    # THE ROLE'S RENDER, as account.yml's `Render billet configuration` makes it.
+    - name: Install the rendering as the role's render does
+      vars:
+        billet_config_document: "{{ billet_gate_configs[billet_gate_case.rendering] }}"
+      ansible.builtin.template:
+        src: "{{ billet_gate_template }}"
+        dest: "{{ billet_gate_installed }}"
+        mode: "0640"
+      when: billet_gate_case.mode == 'ordinary'
+
+    - name: Note that the converge went on past the judgement
+      ansible.builtin.set_fact:
+        billet_gate_reached: true
+
+  rescue:
+    - name: Keep what the converge failed with
+      ansible.builtin.set_fact:
+        billet_gate_failure: "{{ ansible_failed_result.msg | default('') }}"
+
+- name: Read the installed configuration after the converge
+  ansible.builtin.stat:
+    path: "{{ billet_gate_installed }}"
+  register: billet_gate_after
+
+- name: Read the copy kept beside it
+  ansible.builtin.stat:
+    path: "{{ billet_gate_installed }}.previous"
+  register: billet_gate_previous
+
+- name: Read the installed configuration's text
+  ansible.builtin.slurp:
+    src: "{{ billet_gate_installed }}"
+  register: billet_gate_installed_text
+  when: billet_gate_after.stat.exists
+
+- name: Find any rendering left beside it
+  ansible.builtin.find:
+    paths: "{{ billet_gate_etc }}"
+    patterns: ".billet.yaml.rendering.*"
+    hidden: true
+  register: billet_gate_left
+
+- name: Read what the older billet was asked
+  ansible.builtin.slurp:
+    src: "{{ billet_gate_root.path }}/calls"
+  register: billet_gate_calls
+  failed_when: false
+
+- name: Hold the case to what it says
+  vars:
+    billet_gate_asked: "{{ (billet_gate_calls.content | default('') | b64decode).splitlines() }}"
+    billet_gate_message: "{{ billet_gate_failure | replace('\n', ' ') }}"
+    billet_gate_text: "{{ billet_gate_installed_text.content | default('') | b64decode }}"
+    # A stat's identity of a file or of the link where it is.
+    billet_gate_previous_kept: >-
+      {{ billet_gate_previous.stat.exists == billet_gate_previous_before.stat.exists and
+         billet_gate_previous.stat.islnk | default(false) == billet_gate_previous_before.stat.islnk | default(false) and
+         billet_gate_previous.stat.checksum | default('') == billet_gate_previous_before.stat.checksum | default('') }}
+    billet_gate_previous_moved: >-
+      {{ billet_gate_previous.stat.exists == billet_gate_before.stat.exists and
+         billet_gate_previous.stat.isreg | default(true) and
+         billet_gate_previous.stat.checksum | default('') == billet_gate_before.stat.checksum | default('') and
+         billet_gate_previous.stat.mode | default('0640') == '0640' }}
+    billet_gate_installed_kept: >-
+      {{ billet_gate_after.stat.exists == billet_gate_before.stat.exists and
+         billet_gate_after.stat.checksum | default('') == billet_gate_before.stat.checksum | default('') and
+         billet_gate_after.stat.mtime | default(0) == billet_gate_before.stat.mtime | default(0) }}
+  ansible.builtin.assert:
+    that:
+      - billet_gate_reached == (billet_gate_case.outcome != 'refused')
+      - billet_gate_left.matched == 0
+      - >-
+        billet_gate_case.message | default([]) | select('in', billet_gate_message) | list | length
+        == billet_gate_case.message | default([]) | length
+      # REFUSED: the installed file the same bytes at the same time, and the
+      # copy as it was, because nothing was replaced.
+      - billet_gate_case.outcome != 'refused' or (billet_gate_installed_kept and billet_gate_previous_kept)
+      # INSTALLED: the rendering, with the file it replaced kept beside it
+      # (none where nothing was installed, the earlier copy then left alone).
+      - >-
+        billet_gate_case.outcome != 'installed' or
+        ('max_vcpu: 16' in billet_gate_text and
+         billet_gate_after.stat.checksum != billet_gate_before.stat.checksum | default('') and
+         (billet_gate_previous_moved if billet_gate_before.stat.exists else billet_gate_previous_kept))
+      # INSTALLED, NO COPY: a link where the file or its copy is, left alone.
+      - >-
+        billet_gate_case.outcome != 'installed-unkept' or
+        ('max_vcpu: 16' in billet_gate_text and billet_gate_previous_kept)
+      # UNCHANGED: the same bytes, judged by nobody, the earlier copy kept.
+      - >-
+        billet_gate_case.outcome != 'unchanged' or
+        (billet_gate_after.stat.checksum == billet_gate_before.stat.checksum and billet_gate_previous_kept and
+         billet_gate_previous.stat.exists == (billet_gate_case.previous | default('') == 'planted'))
+      # ACCEPTED, a binary upgrade: nothing installed here, the transaction
+      # does, and keeps the file it replaces in its own recovery directory.
+      - >-
+        billet_gate_case.outcome != 'accepted' or
+        (billet_gate_installed_kept and billet_gate_previous_kept)
+      - billet_gate_case.calls is not defined or billet_gate_asked | length == billet_gate_case.calls | length
+    fail_msg: >-
+      case {{ billet_gate_case.name }}: reached={{ billet_gate_reached }}
+      failure={{ billet_gate_failure }} asked={{ billet_gate_asked }}
+      before={{ billet_gate_before.stat.checksum | default('none') }}
+      after={{ billet_gate_after.stat.checksum | default('none') }}
+      previous={{ billet_gate_previous_before.stat.checksum | default('none') }}->{{ billet_gate_previous.stat.checksum | default('none') }}
+
+- name: Hold each asking to the pattern it was expected to match
+  ansible.builtin.assert:
+    that:
+      - item.0 is match(item.1)
+    fail_msg: "case {{ billet_gate_case.name }}: asked {{ item.0 }}, expected {{ item.1 }}"
+  loop: "{{ (billet_gate_calls.content | default('') | b64decode).splitlines() | zip(billet_gate_case.calls | default([])) | list }}"
+  loop_control:
+    label: "{{ billet_gate_case.name }}: {{ item.0 }}"

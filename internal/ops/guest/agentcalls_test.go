@@ -93,7 +93,7 @@ func TestAnOwnersStartUsesItsCheckedPieces(t *testing.T) {
 	start := agentStartBody(t)
 
 	lock, owners, marker := strings.Index(start, "lockAgentStart(ctx, c.attempt)"),
-		strings.Index(start, "ownersStart(c, ownerTicket, ownerStartRecord, startRoots)"), strings.Index(start, "guestcheckout.HoldStart(")
+		strings.Index(start, "ownersStart(c, ownerTicket, ownerStartRecord, startRoots)"), strings.Index(start, "holdStart(")
 	if lock < 0 || owners < 0 || marker < 0 || lock > owners || owners > marker {
 		t.Errorf("agentStart does not take up an owner's ticket under its lock and before the settle's marker "+
 			"(lock %d, owner's %d, marker %d)", lock, owners, marker)
@@ -225,6 +225,13 @@ func TestAnOwnersStartUsesItsCheckedPieces(t *testing.T) {
 	if !strings.Contains(serve, "starter := newAgentOwner(*systemctl, *agentUnit, env.Stderr)") ||
 		!strings.Contains(serve, "Starter: starter,") {
 		t.Errorf("checkoutServe does not give its service the guest's starter:\n%s", serve)
+	}
+
+	// AND THE CHECKOUT'S OWN GIT AS ITS PUBLISHER (#1321): a service without one refuses every
+	// publish.
+	if !strings.Contains(serve, "Publisher: &m.Git,") ||
+		!strings.Contains(serve, "m := &guestcheckout.Mount{Git: guestcheckout.Git{Dir: *dir, Binary: *git}") {
+		t.Errorf("checkoutServe does not give its service the checkout's git as its publisher:\n%s", serve)
 	}
 
 	owner := bodyOf(t, "agentowner.go", "func newAgentOwner(")

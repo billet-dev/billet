@@ -33,10 +33,12 @@ Each invariant below is one line here and stated in full, with the incident or m
 - **The role holds each OSD's memory at a number the inventory states, never cephadm's autotune (#756).**
 - **The role keeps LVM's scans off the RBD and NBD devices the host maps (#922).**
 - **A converge restarts services, so never drive one from a runner billet manages.**
+- **The role installs a `billet.yaml` only after billet accepted it, and keeps the one it replaced (#1560).**
 - **The ordinary node restart is requested, never awaited.**
 - **A node is drained for a configuration change only when billet says the node reads it (`billet node config-change`, #183).**
 - **Every node stop the role performs is proved by the node's ending, and every node start is admitted.**
 - **The role's variables that must be supplied, never guessed.**
+- **The role gives a node's root pool only a drive billet calls blank, by its by-id path, and never takes a pool away under its volumes (#707).**
 - **The role runs the site's registry mirrors on every Firecracker host, and names them in the node's configuration (#543).**
 - **The host role migrates a node's endpoint through billet's own commands, and infers nothing from the configurations.**
 - **The scenario tests are scripts/gates/scenario.sh NAME, each one converging the role in a specific state.**

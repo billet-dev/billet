@@ -24,6 +24,8 @@ type fakeContexts struct {
 	contexts map[string]api.BrowserContextView
 	created  []api.ContextCreate
 	deleted  []string
+	// deletedBy is who each deletion named as asking.
+	deletedBy []string
 	// asked is the application each read named.
 	asked []string
 	err   error
@@ -92,7 +94,7 @@ func (f *fakeContexts) ByExternalID(_ context.Context, applicationID, externalID
 	return api.BrowserContextView{}, api.ErrNoContext
 }
 
-func (f *fakeContexts) Delete(_ context.Context, applicationID, id, _ string) (api.BrowserContextView, error) {
+func (f *fakeContexts) Delete(_ context.Context, applicationID, id, by string) (api.BrowserContextView, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
@@ -107,7 +109,7 @@ func (f *fakeContexts) Delete(_ context.Context, applicationID, id, _ string) (a
 		return api.BrowserContextView{}, api.ErrNoContext
 	}
 
-	f.deleted = append(f.deleted, id)
+	f.deleted, f.deletedBy = append(f.deleted, id), append(f.deletedBy, by)
 	v.Context.DeletedAt = now
 
 	return v, nil

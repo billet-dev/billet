@@ -437,3 +437,98 @@ func TestAnEndRecordedIsNoAgentWhateverItLeftRunning(t *testing.T) {
 		}
 	}
 }
+
+// WHETHER THE AGENT'S START IS OWED IS THE MARKER'S WORD: none, or a settle that found no
+// agent, owes nothing; a settle that ended one owes its start, and so does a marker that says
+// nothing, which is one that could not be read. A start owed is written whole, never beside
+// a file left behind.
+func TestTheStartOwedIsTheMarkersWord(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "agent-settled")
+	a := SystemdAgent{Unit: agentUnit, Marker: marker}
+	until := strconv.FormatInt(time.Now().Add(time.Minute).Unix(), 10)
+
+	for _, tc := range []struct {
+		name    string
+		content *string
+		owed    bool
+	}{
+		{"no marker", nil, false},
+		{"a settle that found no agent", new(until + " " + settledIdle + "\n"), false},
+		{"a settle that ended the agent", new(until + "\n"), true},
+		{"a marker that says nothing", new(""), true},
+		{"a marker of blanks", new(" \n"), true},
+	} {
+		_ = os.Remove(marker)
+
+		if tc.content != nil {
+			if err := os.WriteFile(marker, []byte(*tc.content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		if owed, err := a.StartOwed(); err != nil || owed != tc.owed {
+			t.Errorf("%s: StartOwed = %t, %v; want %t", tc.name, owed, err, tc.owed)
+		}
+	}
+
+	// FROM A SETTLE THAT FOUND NO AGENT, OweStart makes the start owed.
+	if err := os.WriteFile(marker, []byte(until+" "+settledIdle+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.OweStart(); err != nil {
+		t.Fatal(err)
+	}
+
+	if owed, err := a.StartOwed(); err != nil || !owed {
+		t.Errorf("after OweStart, StartOwed = %t, %v", owed, err)
+	}
+
+	// WRITTEN WHOLE OR NOT AT ALL: a rename that fails leaves nothing staged beside it.
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Mkdir(marker, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.OweStart(); err == nil {
+		t.Error("a start owed over a directory at the marker's path was answered written")
+	}
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".agent-settled-") {
+			t.Errorf("a start owed left %s beside its marker", e.Name())
+		}
+	}
+}
+
+// WHETHER THE START IS OWED IS READ UNDER THE MARKER'S LOCK: a reader that cannot take it
+// answers could-not-tell, never what the marker said a moment ago.
+func TestTheStartOwedIsReadUnderTheMarkersLock(t *testing.T) {
+	t.Parallel()
+
+	marker := filepath.Join(t.TempDir(), "agent-settled")
+	if err := os.WriteFile(marker, []byte("4102444800 "+settledIdle+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	unlock, err := lockMarker(marker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+
+	if owed, err := (SystemdAgent{Unit: agentUnit, Marker: marker}).StartOwed(); err == nil {
+		t.Errorf("StartOwed under another's lock = %t, want could-not-tell", owed)
+	}
+}

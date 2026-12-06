@@ -62,7 +62,7 @@ func cmdCacheOrphans(ctx context.Context, env cli.Env, args []string) error {
 var orphanListed = []ceph.OrphanVerdict{
 	ceph.OrphanReclaimable, ceph.OrphanMoved, ceph.OrphanMoveUnknown, ceph.OrphanUnknown,
 	ceph.OrphanWatched, ceph.OrphanSnapshotted, ceph.OrphanUsed, ceph.OrphanCreatedRecently, ceph.OrphanInSession,
-	ceph.OrphanInIndex, ceph.OrphanHalfRemoved, ceph.OrphanGone,
+	ceph.OrphanInIndex, ceph.OrphanHalfRemoved, ceph.OrphanGone, ceph.OrphanSuspended,
 }
 
 var orphanCounted = slices.Concat(orphanListed, []ceph.OrphanVerdict{
@@ -91,8 +91,18 @@ func reclaimCacheOrphans(
 			if image.Err != nil {
 				detail = image.Err.Error()
 			}
-			fmt.Fprintf(tw, "%s\t%s\tnamed %s\t%s\n", verdict, image.Name,
-				image.Named.UTC().Format(time.RFC3339), detail)
+
+			// A SUSPENSION'S NAME CARRIES NO TIME, and its workspace is what an operator asks after.
+			named := "named " + image.Named.UTC().Format(time.RFC3339)
+			if image.Named.IsZero() {
+				named = "-"
+			}
+
+			if image.Workspace != "" {
+				detail = strings.TrimSpace("workspace " + image.Workspace + " " + detail)
+			}
+
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", verdict, image.Name, named, detail)
 		}
 	}
 	if err := tw.Flush(); err != nil {

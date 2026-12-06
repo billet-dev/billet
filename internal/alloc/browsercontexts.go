@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/junioryono/billet/internal/appevent"
+	"github.com/junioryono/billet/internal/application"
 	"github.com/junioryono/billet/internal/browser"
 	"github.com/junioryono/billet/internal/state"
 	"github.com/junioryono/billet/internal/state/ledgerdb"
@@ -172,7 +173,10 @@ func (a *Allocator) CreateBrowserContext(ctx context.Context, req BrowserContext
 		out = browser.Context{ID: id, ApplicationID: req.ApplicationID, ExternalID: req.ExternalID,
 			Chosen: req.Chosen, EgressPool: req.EgressPool, CreatedAt: parseStamp(at), CreatedBy: req.KeyID}
 
-		return nil
+		// AUDITED WHERE IT IS RECORDED (#1029), by its id: its external id is the
+		// application's own words for its user, which the audit does not keep.
+		return a.auditTx(ctx, q, audit{applicationID: req.ApplicationID, kind: application.EventContextCreated,
+			keyID: req.KeyID, subject: application.Subject(application.SubjectContext, id)})
 	})
 
 	return out, err
@@ -567,9 +571,14 @@ func (a *Allocator) deleteBrowserContext(ctx context.Context, applicationID, id,
 		}
 
 		// ITS DELETION IS TOLD WHERE IT IS RECORDED (#1028), once: a context standing is
-		// deleted once.
-		return a.appendEventTx(ctx, q, appevent.Event{ApplicationID: row.ApplicationID, Type: appevent.ContextDeleted,
-			Data: appevent.Data{ContextID: id, ExternalID: row.ExternalID}})
+		// deleted once; and audited there (#1029), by whoever asked.
+		if err := a.appendEventTx(ctx, q, appevent.Event{ApplicationID: row.ApplicationID,
+			Type: appevent.ContextDeleted, Data: appevent.Data{ContextID: id, ExternalID: row.ExternalID}}); err != nil {
+			return err
+		}
+
+		return a.auditTx(ctx, q, audit{applicationID: row.ApplicationID, kind: application.EventContextDeleted,
+			subject: application.Subject(application.SubjectContext, id), actor: by})
 	})
 
 	return out, err
@@ -965,10 +974,17 @@ func (a *Allocator) MarkContextVersionReady(ctx context.Context, versionID strin
 			return fmt.Errorf("alloc: settle version %s: %w", v.ID, err)
 		}
 
-		// ITS SAVE IS TOLD WHERE IT IS MADE READY (#1028), once: a version leaves saving once.
-		return a.appendEventTx(ctx, q, appevent.Event{ApplicationID: c.ApplicationID, Type: appevent.ContextSaved,
+		// ITS SAVE IS TOLD WHERE IT IS MADE READY (#1028), once: a version leaves saving once;
+		// and audited there (#1029), the controller's write of the context.
+		if err := a.appendEventTx(ctx, q, appevent.Event{ApplicationID: c.ApplicationID, Type: appevent.ContextSaved,
 			Data: appevent.Data{SessionID: v.SessionID, ContextID: c.ID, ExternalID: c.ExternalID,
-				VersionID: v.ID}})
+				VersionID: v.ID}}); err != nil {
+			return err
+		}
+
+		return a.auditTx(ctx, q, audit{applicationID: c.ApplicationID, kind: application.EventContextWritten,
+			subject: application.Subject(application.SubjectContext, c.ID),
+			detail:  "version " + v.ID + " from session " + v.SessionID})
 	})
 	if err != nil {
 		return err

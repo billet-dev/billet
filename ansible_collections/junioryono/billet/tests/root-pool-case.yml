@@ -1,0 +1,86 @@
+---
+# One case of root-pool-check.yml: plant the fake billet's answers and the node's
+# registry, converge the root pool's tasks, and hold the outcome and every argv billet
+# was given to the case.
+# EACH CASE FROM NOTHING: a fact an earlier case set would otherwise answer for this one.
+- name: Forget what earlier cases decided, for {{ billet_case.name }}
+  ansible.builtin.set_fact:
+    billet_root_pool_drive_state: {}
+    billet_root_pool_inspect: {}
+    billet_root_pool_recorded: {}
+    billet_root_pool_registry_files: {}
+    billet_root_pool_registry_exists: false
+
+- name: Plant the fake billet's answers for {{ billet_case.name }}
+  ansible.builtin.copy:
+    dest: "{{ billet_gate_tree.path }}/{{ item.file }}"
+    content: "{{ item.value }}"
+    mode: "0644"
+  loop:
+    - {file: inspect, value: "{{ {'exit2': 'exit2', 'garbage': 'garbage', 'exit1': 'exit1:' ~ billet_fixtures ~ '/' ~ (billet_case.inspect_file | default('none'))}.get(billet_case.inspect | default(''), billet_fixtures ~ '/' ~ (billet_case.inspect | default('none'))) }}"}
+    - {file: recorded, value: "{{ {'exit1': 'exit1:' ~ billet_fixtures ~ '/' ~ (billet_case.recorded_file | default('none'))}.get(billet_case.recorded | default(''), billet_fixtures ~ '/' ~ (billet_case.recorded | default('none'))) }}"}
+    - {file: argv, value: ""}
+
+- name: Remove the node's registry for {{ billet_case.name }}
+  ansible.builtin.file:
+    path: "{{ billet_gate_tree.path }}/state/thin-volumes.json"
+    state: absent
+
+- name: Make the state directory for {{ billet_case.name }}
+  ansible.builtin.file:
+    path: "{{ billet_gate_tree.path }}/state"
+    state: directory
+    mode: "0700"
+  when: billet_case.registry | default(false)
+
+- name: Remove the node's discarded marks for {{ billet_case.name }}
+  ansible.builtin.file:
+    path: "{{ billet_gate_tree.path }}/state/thin-discarded.json"
+    state: absent
+
+- name: Plant the node's registry for {{ billet_case.name }}
+  ansible.builtin.copy:
+    dest: "{{ billet_gate_tree.path }}/state/{{ billet_case.registry_file | default('thin-volumes.json') }}"
+    content: "{}"
+    mode: "0600"
+  when: billet_case.registry | default(false)
+
+- name: Converge the root pool's tasks for {{ billet_case.name }}
+  block:
+    - name: Converge {{ billet_case.name }}
+      ansible.builtin.include_role:
+        name: junioryono.billet.host
+        tasks_from: "{{ billet_part }}"
+      vars:
+        billet_effective_config: "{{ billet_case.config }}"
+        billet_root_pool_drive: "{{ billet_case.drive }}"
+        billet_root_pool_billet: "{{ billet_gate_tree.path }}/billet"
+      loop: [root-pool-check, root-pool]
+      loop_control:
+        loop_var: billet_part
+
+    - name: Note that {{ billet_case.name }} converged
+      ansible.builtin.set_fact:
+        billet_case_failed: false
+        billet_case_refused_by: ""
+  rescue:
+    - name: Note that {{ billet_case.name }} refused, and where
+      ansible.builtin.set_fact:
+        billet_case_failed: true
+        billet_case_refused_by: "{{ ansible_failed_task.name }}"
+
+- name: Read what billet was asked in {{ billet_case.name }}
+  ansible.builtin.slurp:
+    src: "{{ billet_gate_tree.path }}/argv"
+  register: billet_case_argv
+
+- name: Hold {{ billet_case.name }} to its outcome and its argv
+  ansible.builtin.assert:
+    that:
+      - billet_case_failed == billet_case.fails
+      - billet_case_refused_by == (billet_case.refused_by | default(''))
+      - (billet_case_argv.content | b64decode).splitlines() == billet_case.argv
+    fail_msg: >-
+      {{ billet_case.name }}: refused {{ billet_case_failed }} by "{{ billet_case_refused_by }}" (want
+      {{ billet_case.fails }} by "{{ billet_case.refused_by | default('') }}"), and billet
+      was asked {{ (billet_case_argv.content | b64decode).splitlines() }} (want {{ billet_case.argv }}).

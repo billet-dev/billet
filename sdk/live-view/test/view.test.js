@@ -1,0 +1,637 @@
+// The viewer's LiveView, driven without a browser (#1332): a document, a WebSocket, a
+// decoder and a clock of the test's own, so what view.js does with core's decisions is
+// held, not only the decisions.
+import { test, beforeEach, afterEach, mock } from "node:test";
+import assert from "node:assert/strict";
+
+import { DECODE_GRACE, DISPLAY_WAIT, KIND, SENTINEL, decodeFrame, encodeFrame, mirrorFor, readJSON } from "../viewer/core.js";
+import { LiveView } from "../viewer/view.js";
+
+let now = 0;
+let doc;
+let decode;
+let realPerformance;
+let realWebSocket;
+let decodes;
+
+class Classes {
+  constructor() {
+    this.set = new Set();
+  }
+  add(...c) {
+    c.forEach((x) => this.set.add(x));
+  }
+  remove(...c) {
+    c.forEach((x) => this.set.delete(x));
+  }
+  toggle(c, on) {
+    if (on === undefined ? !this.set.has(c) : on) {
+      this.set.add(c);
+    } else {
+      this.set.delete(c);
+    }
+  }
+  contains(c) {
+    return this.set.has(c);
+  }
+}
+
+class El {
+  constructor(tag) {
+    this.tagName = tag.toUpperCase();
+    this.dataset = {};
+    this.attrs = {};
+    this.style = {};
+    this.children = [];
+    this.listeners = {};
+    this.parentNode = null;
+    this.textContent = "";
+    this.value = "";
+    this.type = tag === "input" ? "text" : undefined;
+    this.classList = new Classes();
+    this.width = 0;
+    this.height = 0;
+    this.found = new Map();
+  }
+  querySelector(sel) {
+    if (!this.found.has(sel)) {
+      this.found.set(sel, new El(sel.startsWith("#") ? "div" : sel));
+    }
+    return this.found.get(sel);
+  }
+  addEventListener(type, fn) {
+    (this.listeners[type] ||= []).push(fn);
+  }
+  removeEventListener(type, fn) {
+    this.listeners[type] = (this.listeners[type] || []).filter((f) => f !== fn);
+  }
+  dispatch(type, ev = {}) {
+    for (const fn of this.listeners[type] || []) {
+      fn(ev);
+    }
+  }
+  setAttribute(k, v) {
+    this.attrs[k] = String(v);
+  }
+  getAttribute(k) {
+    return k in this.attrs ? this.attrs[k] : null;
+  }
+  removeAttribute(k) {
+    delete this.attrs[k];
+  }
+  append(...children) {
+    for (const c of children) {
+      c.parentNode = this;
+      this.children.push(c);
+    }
+  }
+  replaceChildren() {
+    this.children = [];
+  }
+  replaceWith(next) {
+    const p = this.parentNode;
+    p.children[p.children.indexOf(this)] = next;
+    next.parentNode = p;
+    this.parentNode = null;
+    // A FOCUSED ELEMENT TAKEN FROM THE DOCUMENT is focused no more, as in a browser.
+    if (doc.activeElement === this) {
+      doc.activeElement = null;
+    }
+  }
+  remove() {
+    if (this.parentNode) {
+      this.parentNode.children = this.parentNode.children.filter((c) => c !== this);
+      this.parentNode = null;
+    }
+    if (doc.activeElement === this) {
+      doc.activeElement = null;
+    }
+  }
+  focus() {
+    doc.activeElement = this;
+  }
+  blur() {
+    if (doc.activeElement === this) {
+      doc.activeElement = null;
+    }
+  }
+  getContext() {
+    return { drawImage() {} };
+  }
+  getBoundingClientRect() {
+    return { left: 0, top: 0, width: 400, height: 800 };
+  }
+  setSelectionRange() {}
+}
+
+class FakeSocket {
+  static OPEN = 1;
+  static last = null;
+  constructor(url, protocols) {
+    this.url = url;
+    this.protocols = protocols;
+    this.readyState = 0;
+    this.listeners = {};
+    this.sent = [];
+    FakeSocket.last = this;
+  }
+  addEventListener(type, fn) {
+    (this.listeners[type] ||= []).push(fn);
+  }
+  open() {
+    this.readyState = 1;
+    for (const fn of this.listeners.open || []) {
+      fn({});
+    }
+  }
+  send(frame) {
+    this.sent.push(frame);
+  }
+  close(code = 1000) {
+    if (this.readyState === 3) {
+      return;
+    }
+    this.readyState = 3;
+    for (const fn of this.listeners.close || []) {
+      fn({ code });
+    }
+  }
+}
+
+beforeEach(() => {
+  now = 1000;
+  doc = new El("document");
+  doc.hidden = false;
+  doc.activeElement = null;
+  doc.body = new El("body");
+  doc.createElement = (tag) => new El(tag);
+  globalThis.document = doc;
+  globalThis.window = { addEventListener() {} };
+  realWebSocket = Object.getOwnPropertyDescriptor(globalThis, "WebSocket");
+  Object.defineProperty(globalThis, "WebSocket", { value: FakeSocket, configurable: true, writable: true });
+  decode = () => Promise.resolve({ width: 10, height: 10, close() {} });
+  decodes = 0;
+  globalThis.createImageBitmap = (blob) => {
+    decodes++;
+    return decode(blob);
+  };
+  realPerformance = Object.getOwnPropertyDescriptor(globalThis, "performance");
+  Object.defineProperty(globalThis, "performance", { value: { now: () => now }, configurable: true, writable: true });
+  mock.timers.enable({ apis: ["setTimeout"] });
+});
+
+afterEach(() => {
+  mock.timers.reset();
+  Object.defineProperty(globalThis, "performance", realPerformance);
+  delete globalThis.document;
+  delete globalThis.window;
+  if (realWebSocket) {
+    Object.defineProperty(globalThis, "WebSocket", realWebSocket);
+  } else {
+    delete globalThis.WebSocket;
+  }
+  delete globalThis.createImageBitmap;
+});
+
+// STEP is the test clock's grain: a timer runs within STEP of when it was due, reading
+// the time it ran at.
+const STEP = 5;
+
+// tick moves the test's clock and its timers together, a step at a time.
+function tick(ms) {
+  for (let left = ms; left > 0; left -= STEP) {
+    const d = Math.min(STEP, left);
+    now += d;
+    mock.timers.tick(d);
+  }
+}
+
+// settle lets the promises a draw began run out.
+async function settle() {
+  for (let i = 0; i < 5; i++) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+}
+
+// connected opens a view and its socket, and answers the view and what it told its
+// embedder.
+function connected() {
+  const events = [];
+  const view = new LiveView(new El("main"), (type, v) => events.push({ type, ...v }));
+  view.open("wss://plane.example/view", "token");
+  FakeSocket.last.open();
+  const ended = () => events.filter((e) => e.type === "ended");
+  return { view, events, ended };
+}
+
+const META = { page: "p", doc: 1, width: 10, height: 10 };
+
+const screen = () => ({ jpeg: new Uint8Array([0xff, 0xd8]), meta: { ...META } });
+
+// message is a frame of kind carrying value, as the socket delivers it.
+const message = (kind, value) => {
+  const f = encodeFrame(kind, value);
+  return f.buffer.slice(f.byteOffset, f.byteOffset + f.byteLength);
+};
+
+// sent is what the view sent on its socket, decoded.
+const sent = () => FakeSocket.last.sent.map((f) => {
+  const frame = decodeFrame(f);
+  return { kind: frame.kind, value: readJSON(frame.payload) };
+});
+
+test("a view that connected and shows no picture ends as no-picture at its wait, and not before", () => {
+  const { ended } = connected();
+  tick(DISPLAY_WAIT - 100);
+  assert.deepEqual(ended(), [], "within the wait it waits");
+  tick(200);
+  assert.deepEqual(ended(), [{ type: "ended", why: "no-picture", code: 0 }], "said once, its socket's close after it saying nothing");
+  assert.equal(FakeSocket.last.readyState, 3, "its socket is closed");
+});
+
+test("a view that drew a frame never ends for want of one", async () => {
+  const { view, ended } = connected();
+  view.draw(screen());
+  await settle();
+  tick(DISPLAY_WAIT * 3);
+  assert.deepEqual(ended(), []);
+});
+
+test("a decoder that throws at once fails its frame as a decode does, and the view still ends", async () => {
+  decode = () => {
+    throw new TypeError("createImageBitmap is not a function");
+  };
+  const { view, ended } = connected();
+  view.draw(screen());
+  await settle();
+  assert.equal(view.drawing, false, "drawing ends with the failed frame");
+  tick(DISPLAY_WAIT + 100);
+  assert.deepEqual(ended().map((e) => e.why), ["no-picture"], "at its wait, given no grace: nothing is being decoded");
+});
+
+test("a decode that never settles is given its grace once, and the view ends", () => {
+  decode = () => new Promise(() => {});
+  const { view, ended } = connected();
+  view.draw(screen());
+  tick(DISPLAY_WAIT + 50);
+  assert.deepEqual(ended(), [], "the frame being decoded is given its moment");
+  tick(DECODE_GRACE + 50);
+  assert.deepEqual(ended().map((e) => e.why), ["no-picture"]);
+});
+
+test("a view whose browser has no page waits for one, and ends a whole wait after it comes", () => {
+  const { view, ended } = connected();
+  view.onPages({ pages: [] });
+  tick(DISPLAY_WAIT * 2);
+  assert.deepEqual(ended(), [], "a view of no page never ends for it");
+  view.onPages({ pages: [{ id: "a", title: "A" }] });
+  tick(DISPLAY_WAIT - 100);
+  assert.deepEqual(ended(), [], "the wait starts with the page");
+  tick(200);
+  assert.deepEqual(ended().map((e) => e.why), ["no-picture"], "and ends a whole wait after it");
+});
+
+test("a page list that could not be read, whole or in any entry, does not pause the wait", () => {
+  const { view, ended } = connected();
+  tick(DISPLAY_WAIT / 2);
+  view.onPages(null);
+  tick(DISPLAY_WAIT / 2 + 100);
+  assert.deepEqual(ended().map((e) => e.why), ["no-picture"], "an unreadable list says nothing of pages");
+
+  const second = connected();
+  second.view.onPages({ pages: [{ title: "no id" }] });
+  tick(DISPLAY_WAIT + 100);
+  assert.deepEqual(second.ended().map((e) => e.why), ["no-picture"], "an entry it cannot read says nothing of pages");
+
+  const paused = connected();
+  paused.view.onPages({ pages: [] });
+  paused.view.onPages({ pages: [{ title: "no id" }] });
+  tick(DISPLAY_WAIT * 2);
+  assert.deepEqual(paused.ended(), [], "nor does it say a page came");
+  paused.view.onPages({ pages: [{ id: "a" }, { title: "no id" }] });
+  tick(DISPLAY_WAIT - 100);
+  assert.deepEqual(paused.ended(), []);
+  tick(200);
+  assert.deepEqual(paused.ended().map((e) => e.why), ["no-picture"], "a page it can read among them does");
+});
+
+test("a view that goes to the background as it waits waits again until it shows", () => {
+  const { ended } = connected();
+  tick(DISPLAY_WAIT / 2);
+  doc.hidden = true;
+  doc.dispatch("visibilitychange");
+  tick(DISPLAY_WAIT * 2);
+  assert.deepEqual(ended(), [], "hidden, it does not end for want of a picture");
+  doc.hidden = false;
+  doc.dispatch("visibilitychange");
+  tick(DISPLAY_WAIT - 100);
+  assert.deepEqual(ended(), [], "shown again, a whole wait starts");
+  tick(200);
+  assert.deepEqual(ended().map((e) => e.why), ["no-picture"]);
+});
+
+test("a view in the background waits until it shows", () => {
+  doc.hidden = true;
+  const { ended } = connected();
+  tick(DISPLAY_WAIT * 3);
+  assert.deepEqual(ended(), [], "a hidden view does not end for want of a picture");
+  doc.hidden = false;
+  doc.dispatch("visibilitychange");
+  tick(DISPLAY_WAIT - 100);
+  assert.deepEqual(ended(), []);
+  tick(200);
+  assert.deepEqual(ended().map((e) => e.why), ["no-picture"], "a whole wait after it shows");
+});
+
+test("a view the engine said ended is left to that end, not ended for want of a picture", () => {
+  const { view, ended } = connected();
+  tick(DISPLAY_WAIT - 1000);
+  view.onMessage(message(KIND.ended, {}));
+  tick(1500);
+  assert.deepEqual(ended(), [], "the wait passing says nothing once the engine has");
+  tick(5000);
+  assert.deepEqual(ended().map((e) => e.why), ["ended"], "the engine's end is the one said");
+});
+
+test("a view that ended reads nothing more, and a decode settling after shows and says nothing", async () => {
+  let resolve;
+  decode = () => new Promise((r) => {
+    resolve = r;
+  });
+  const { view, events } = connected();
+  view.draw(screen());
+  view.draw(screen());
+  view.draw(screen());
+  tick(DISPLAY_WAIT + DECODE_GRACE + 100);
+  assert.deepEqual(events.filter((e) => e.type === "ended").map((e) => e.why), ["no-picture"]);
+  const status = view.status.textContent;
+  view.onMessage(message(KIND.input, { held: true }));
+  assert.equal(view.held, false, "a message after the end is not read");
+  let closed = 0;
+  resolve({ width: 10, height: 10, close: () => closed++ });
+  await settle();
+  assert.equal(closed, 1, "the late picture is let go");
+  assert.equal(decodes, 1, "the frame waiting behind it is never decoded");
+  assert.equal(view.status.textContent, status, "the late picture says nothing");
+  assert.equal(view.root.classList.contains("showing"), false, "and shows nothing");
+  assert.deepEqual(events.filter((e) => e.type === "input"), [], "nor tells the embedder anything");
+  assert.deepEqual(doc.listeners.visibilitychange || [], [], "its visibility is heard no more");
+});
+
+test("a decode failing after the view ended says nothing", async () => {
+  let reject;
+  decode = () => new Promise((_, r) => {
+    reject = r;
+  });
+  const { view } = connected();
+  view.draw(screen());
+  tick(DISPLAY_WAIT + DECODE_GRACE + 100);
+  assert.equal(view.over, true);
+  const status = view.status.textContent;
+  reject(new Error("not a picture"));
+  await settle();
+  assert.equal(view.status.textContent, status);
+});
+
+test("a page list read as the view ends writes nothing more", () => {
+  const { view, ended } = connected();
+  view.onPages({ pages: [] });
+  // THE WAIT STARTS WITH A PAGE AND PASSES before any timer asks: the list that ends it is read.
+  view.display.pages(1, now);
+  now += DISPLAY_WAIT + 1;
+  view.onPages({ pages: [{ id: "a" }, { id: "b" }] });
+  assert.deepEqual(ended().map((e) => e.why), ["no-picture"]);
+  assert.deepEqual(view.pagesSelect.children, [], "no page is listed on an ended view");
+  assert.equal(view.root.classList.contains("tabs"), false);
+});
+
+test("a view shows its page menu for two pages it can read, never for one", () => {
+  const { view } = connected();
+  view.onPages({ pages: [{ id: "a" }, { title: "no id" }] });
+  assert.equal(view.root.classList.contains("tabs"), false, "one page it can read");
+  view.onPages({ pages: [{ id: "a" }, { id: "b" }] });
+  assert.equal(view.root.classList.contains("tabs"), true, "two");
+  assert.equal(view.pagesSelect.children.length, 2);
+});
+
+test("a view's end keeps no timer for its first display", () => {
+  const { view, ended } = connected();
+  view.onMessage(message(KIND.refused, {}));
+  assert.deepEqual(ended().map((e) => e.why), ["refused"]);
+  let checked = 0;
+  const check = view.checkDisplay.bind(view);
+  view.checkDisplay = () => {
+    checked++;
+    check();
+  };
+  tick(DISPLAY_WAIT * 2);
+  assert.equal(checked, 0, "no first-display check runs after the end");
+});
+
+// tapped is a view connected and holding input, showing a document, whose person has
+// tapped the picture before the page names any field: the tap's own field focused.
+// compose begins a composition in the field, as the field's own event does.
+function tapped() {
+  const { view } = connected();
+  view.onMessage(message(KIND.input, { held: true }));
+  view.meta = { ...META };
+  view.focusMirror();
+  const field = view.field;
+  const compose = () => {
+    view.field.dispatch("compositionstart");
+  };
+  // focus is the page's report of the field it has in focus, on the document shown.
+  const focus = (v) => view.onFocus({ ...v, page: META.page, doc: META.doc });
+  return { view, field, compose, focus };
+}
+
+test("the tap's own field takes a text area's role in place and keeps what is being composed in it", () => {
+  const { view, field, compose, focus } = tapped();
+  assert.equal(field.dataset.provisional, "1");
+  assert.equal(doc.activeElement, field);
+  compose();
+  const mirror = view.mirror;
+  field.value = SENTINEL + "\u3042";
+  focus({ tag: "textarea" });
+  assert.equal(view.field, field, "the field the tap focused is kept");
+  assert.equal(view.mirror, mirror, "and the mirror carrying the composition");
+  assert.equal(view.mirror.composing, true, "it goes on");
+  assert.equal(view.mirror.discarding, "", "undropped");
+  assert.equal(field.value, SENTINEL + "\u3042", "with what was composed");
+  assert.equal(field.dataset.role, "textarea");
+  assert.equal(field.dataset.provisional, undefined, "named by the page, it is no longer the tap's own");
+  assert.equal(field.type, "text");
+  assert.equal(field.getAttribute("autocomplete"), "off");
+  assert.equal(field.getAttribute("aria-multiline"), "true");
+  assert.equal(field.getAttribute("enterkeyhint"), "enter");
+});
+
+test("an input in a text area's role types a new line on Enter, and an input's Enter is a key", () => {
+  const { view, field, focus } = tapped();
+  focus({ tag: "textarea" });
+  let prevented = 0;
+  field.dispatch("keydown", { key: "Enter", isComposing: false, preventDefault: () => prevented++ });
+  assert.equal(prevented, 1);
+  const typed = sent().filter((f) => f.kind === KIND.text || f.kind === KIND.key);
+  assert.deepEqual(typed.map((f) => f.kind), [KIND.text], "a new line, typed");
+  assert.equal(typed[0].value.text, "\n");
+
+  const other = tapped();
+  other.focus({ tag: "input", type: "text" });
+  other.field.dispatch("keydown", { key: "Enter", isComposing: false, preventDefault() {} });
+  const keys = sent().filter((f) => f.kind === KIND.text || f.kind === KIND.key);
+  assert.deepEqual(keys.map((f) => f.kind).filter((k) => k === KIND.text), [], "no new line typed into an input");
+  assert.ok(keys.some((f) => f.kind === KIND.key), "Enter pressed");
+});
+
+test("a field shaped for one of the page's fields drops its composition when a text area takes it", () => {
+  const { view, field, compose, focus } = tapped();
+  focus({ tag: "input", type: "email" });
+  assert.equal(field.type, "email");
+  assert.equal(field.dataset.provisional, undefined);
+  compose();
+  field.value = SENTINEL + "\u3042";
+  focus({ tag: "textarea" });
+  assert.equal(view.field, field, "the focused input is kept, for the keyboard");
+  assert.equal(view.mirror.discarding, "composing", "what was composed for the email field is dropped");
+  assert.equal(field.value, SENTINEL, "and the field emptied");
+  assert.equal(field.type, "text");
+  assert.equal(field.getAttribute("aria-multiline"), "true");
+});
+
+test("a second text area of another kind drops what was composed for the first", () => {
+  const { view, field, compose, focus } = tapped();
+  focus({ tag: "textarea" });
+  compose();
+  field.value = SENTINEL + "\u3042";
+  focus({ tag: "textarea", autocomplete: "street-address" });
+  assert.equal(view.field, field);
+  assert.equal(view.mirror.discarding, "composing");
+  assert.equal(field.value, SENTINEL);
+  assert.equal(field.getAttribute("autocomplete"), "off", "an input in a text area's role offers nothing to fill");
+});
+
+test("an input that was a text area's is an input's again: Enter is a key, one line, its own role", () => {
+  const { view, field, focus } = tapped();
+  focus({ tag: "textarea" });
+  focus({ tag: "input", type: "text" });
+  assert.equal(view.field, field);
+  assert.equal(field.dataset.role, "input");
+  assert.equal(field.getAttribute("enterkeyhint"), "go");
+  assert.equal(field.getAttribute("aria-multiline"), null);
+  field.dispatch("keydown", { key: "Enter", isComposing: false, preventDefault() {} });
+  const typed = sent().filter((f) => f.kind === KIND.text || f.kind === KIND.key);
+  assert.deepEqual(typed.filter((f) => f.kind === KIND.text), [], "no new line typed");
+  assert.ok(typed.some((f) => f.kind === KIND.key), "Enter pressed");
+});
+
+test("an input in a text area's role is never made a password field in place", () => {
+  const { view, field, focus } = tapped();
+  focus({ tag: "textarea" });
+  focus({ tag: "input", type: "password", autocomplete: "current-password" });
+  assert.notEqual(view.field, field, "a password field is made anew, as one");
+  assert.equal(view.field.type, "password");
+  assert.equal(field.parentNode, null, "in the old one's place");
+});
+
+test("a second tap before the page names a field drops what the first's was composing", () => {
+  const { view, field, compose, focus } = tapped();
+  compose();
+  field.value = SENTINEL + "\u3042";
+  view.focusMirror();
+  assert.equal(view.field, field, "the same plain field, for the same keyboard");
+  assert.equal(view.mirror.discarding, "composing", "what was composed for the first tap is dropped");
+  assert.equal(view.mirror.composing, false);
+  assert.equal(field.value, SENTINEL, "and the field emptied");
+  assert.equal(field.dataset.provisional, "1", "and the field is the second tap's own");
+  focus({ tag: "textarea" });
+  assert.equal(view.field, field);
+  assert.equal(view.mirror.discarding, "composing", "never carried into the text area the second names");
+});
+
+test("a second tap with nothing being composed drops nothing, and what is typed next is sent", () => {
+  const { view, field } = tapped();
+  view.focusMirror();
+  assert.equal(view.mirror.discarding, "", "nothing waits to be dropped");
+  let prevented = 0;
+  field.dispatch("beforeinput", { inputType: "insertText", data: "a", isComposing: false, cancelable: true,
+    preventDefault: () => prevented++ });
+  const typed = sent().filter((f) => f.kind === KIND.text);
+  assert.equal(typed.length, 1, "the person's typing is sent");
+  assert.equal(typed[0].value.text, "a");
+});
+
+test("what is composed after a second tap goes on into the text area it names", () => {
+  const { view, field, compose, focus } = tapped();
+  view.focusMirror();
+  compose();
+  const mirror = view.mirror;
+  field.value = SENTINEL + "\u3042";
+  focus({ tag: "textarea" });
+  assert.equal(view.field, field);
+  assert.equal(view.mirror, mirror, "the mirror carrying it is kept");
+  assert.equal(view.mirror.composing, true);
+  assert.equal(view.mirror.discarding, "");
+  assert.equal(field.value, SENTINEL + "\u3042");
+});
+
+test("a tap that names no field makes the kept field plain again", () => {
+  const { view, field, focus } = tapped();
+  focus({ tag: "input", type: "number" });
+  assert.equal(field.getAttribute("inputmode"), "decimal");
+  // THE PAGE'S FOCUS NAMES ANOTHER DOCUMENT before its frame: the tap names no field.
+  view.onFocus({ tag: "input", type: "number", page: META.page, doc: META.doc + 1 });
+  view.focusMirror();
+  assert.equal(view.field, field, "a field of the same kind is kept");
+  assert.equal(field.getAttribute("inputmode"), null, "with no number keyboard");
+  assert.equal(view.mirrorWrap.querySelector("label").textContent, mirrorFor({ tag: "input", type: "text" }).label);
+});
+
+test("a field shaped for one of the page's fields is never focused again for a tap that names none", () => {
+  const { view, field, focus } = tapped();
+  focus({ tag: "input", type: "password", autocomplete: "current-password" });
+  assert.equal(view.field.type, "password");
+  // THE PAGE'S FOCUS NAMES ANOTHER DOCUMENT before its frame: the tap names no field.
+  view.onFocus({ tag: "input", type: "password", page: META.page, doc: META.doc + 1 });
+  view.focusMirror();
+  assert.notEqual(view.field, field, "a plain field is made in its place");
+  assert.equal(view.field.type, "text");
+  assert.equal(view.field.getAttribute("autocomplete"), "off");
+  assert.equal(view.field.dataset.provisional, "1");
+  assert.equal(doc.activeElement, view.field);
+  assert.equal(view.arm.state.phase, "waiting", "the tap waits for the page to name its field");
+  assert.equal(view.mirrorWrap.querySelector("label").textContent, mirrorFor({ tag: "input", type: "text" }).label,
+    "under a plain field's words");
+});
+
+test("a tap on a field the page named is labelled for it", () => {
+  const { view } = connected();
+  view.onMessage(message(KIND.input, { held: true }));
+  view.meta = { ...META };
+  view.onFocus({ tag: "textarea", page: META.page, doc: META.doc });
+  view.focusMirror();
+  assert.equal(view.mirrorWrap.querySelector("label").textContent, mirrorFor({ tag: "textarea" }).label);
+});
+
+test("a tap on a field the page has already named makes no field of the tap's own", () => {
+  const { view } = connected();
+  view.onMessage(message(KIND.input, { held: true }));
+  view.meta = { ...META };
+  view.onFocus({ tag: "input", type: "email", page: META.page, doc: META.doc });
+  view.focusMirror();
+  assert.equal(view.field.type, "email");
+  assert.equal(view.field.dataset.provisional, undefined);
+});
+
+test("a field nobody is typing into is made anew for a text area, in its place", () => {
+  const { view, field, focus } = tapped();
+  const wrap = field.parentNode;
+  wrap.append(new El("span"));
+  field.blur();
+  focus({ tag: "textarea" });
+  assert.notEqual(view.field, field, "an input not focused does not take a text area's role");
+  assert.equal(view.field.tagName, "TEXTAREA");
+  assert.equal(wrap.children.length, 2, "the old field goes as the new one comes");
+  assert.equal(wrap.children[0], view.field, "the new field is where the old one was, before what follows it");
+  assert.equal(field.parentNode, null);
+});

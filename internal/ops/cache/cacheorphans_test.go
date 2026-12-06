@@ -41,6 +41,9 @@ func TestCacheOrphansPrintsEachVerdictAndFailsOnCouldNotTell(t *testing.T) {
 		{Name: "cache-g-1790000003-dddddddddddddddddddddddd", Named: named, Verdict: ceph.OrphanGeneration},
 		{Name: "cache-v-1790000004-eeeeeeeeeeeeeeeeeeeeeeee", Named: named, Verdict: ceph.OrphanMoveUnknown,
 			Err: errors.New("ceph: move to the trash, which may have happened: deadline exceeded")},
+		// A SUSPENSION (#514) CARRIES NO TIME IN ITS NAME, and is listed with its workspace.
+		{Name: "suspended-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Verdict: ceph.OrphanSuspended,
+			Workspace: "0123456789abcdef0123456789abcdef"},
 	}}}
 
 	var out bytes.Buffer
@@ -67,6 +70,7 @@ func TestCacheOrphansPrintsEachVerdictAndFailsOnCouldNotTell(t *testing.T) {
 		"read the watchers: timed out",
 		"held open by a client",
 		"a generation",
+		"a workspace's suspension  suspended-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  -  workspace 0123456789abcdef0123456789abcdef",
 		"nothing was changed; run again with --reclaim to move the 1 reclaimable volume(s)",
 	} {
 		if !strings.Contains(squeeze(text), want) {

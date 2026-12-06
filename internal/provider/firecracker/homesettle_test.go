@@ -40,6 +40,10 @@ func (a *settleAgent) End(context.Context) error   { a.note("end"); return a.end
 func (a *settleAgent) Sync(context.Context) error  { a.note("sync"); return a.syncErr }
 func (a *settleAgent) Start(context.Context) error { a.note("start"); return a.startErr }
 
+// StartOwed and OweStart are the barrier's (#514), which a settle never asks.
+func (a *settleAgent) StartOwed() (bool, error) { a.note("owed?"); return false, nil }
+func (a *settleAgent) OweStart() error          { a.note("owe"); return nil }
+
 // settleGuest serves the real checkout service, with agent, on every connection the
 // provider dials; old answers as a guest whose image predates the words.
 func settleGuest(agent guestcheckout.Agent, old bool) func(context.Context, string) (io.ReadWriteCloser, error) {

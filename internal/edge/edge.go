@@ -21,12 +21,14 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"sync"
 	"time"
 
 	"golang.org/x/sync/singleflight"
 
 	"github.com/junioryono/billet/internal/api"
+	"github.com/junioryono/billet/internal/application"
 	"github.com/junioryono/billet/internal/github"
 	"github.com/junioryono/billet/internal/oidc"
 	"github.com/junioryono/billet/internal/webauth"
@@ -323,6 +325,7 @@ type Server struct {
 	// ends when a key is revoked; touched is when this process last recorded each
 	// key's use, and touching the slots of those writes.
 	keys     inflight
+	uses     keyUses
 	touchMu  sync.Mutex
 	touched  map[string]time.Time
 	touching chan struct{}
@@ -413,7 +416,7 @@ func (s *Server) Handler() http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		api.WriteBody(w, s.opts.Schema)
 	})
-	mux.Handle("/api/v1/", s.authenticated(s.opts.API, resourceAPI))
+	mux.Handle("/api/v1/", s.keyUsesInFlight(s.authenticated(s.countKeyUses(s.opts.API), resourceAPI)))
 
 	// ATTACH, AHEAD OF THE API, behind its authentication: an upgrade the API's
 	// document cannot describe, decided by the API's own rule (ADR-040).
@@ -426,7 +429,7 @@ func (s *Server) Handler() http.Handler {
 	// whose bytes the edge carries and never reads (#1022).
 	if s.opts.Browsers != nil {
 		mux.Handle("/api/v1/browser/sessions/{id}/cdp",
-			s.cdpGate(s.authenticated(http.HandlerFunc(s.cdp), resourceAPI)))
+			s.keyUsesInFlight(s.cdpGate(s.authenticated(s.countKeyUses(http.HandlerFunc(s.cdp)), resourceAPI))))
 	}
 
 	// A BROWSER SESSION'S LIVE VIEW, AHEAD OF THE API and outside its authentication: its
@@ -530,8 +533,21 @@ func (s *Server) guarded(next http.Handler) http.Handler {
 
 		r.Body = http.MaxBytesReader(w, r.Body, limit)
 
-		next.ServeHTTP(w, r)
+		// WHERE IT CAME FROM, as this edge saw it, carried for the audit (#1029): a proxy's
+		// address where one stands in front, since no forwarded header is trusted.
+		next.ServeHTTP(w, r.WithContext(application.WithSource(r.Context(), requestSource(r))))
 	})
+}
+
+// requestSource is the address a request came from, as an IP address billet writes one:
+// empty where the edge's peer is no IP address (a Unix socket's, in a test).
+func requestSource(r *http.Request) string {
+	addr, err := netip.ParseAddr(requestAddress(r))
+	if err != nil {
+		return ""
+	}
+
+	return addr.Unmap().WithZone("").String()
 }
 
 // approval is a page a person approves on, or the sign-in they pass through on
