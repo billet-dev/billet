@@ -164,7 +164,9 @@ func TestABrowserStreamBeforeItsForkIsProvedIsNotRunningYet(t *testing.T) {
 // fakeEngine is a session's guest engine as a node reaches it: the real control protocol's
 // guest half (guestbrowser.ServeControl) over a pipe, driving these Browsers.
 type fakeEngine struct {
-	mu      sync.Mutex
+	mu sync.Mutex
+	// hosts is each start's list of allowed hosts (#1031), nil for none.
+	hosts   [][]string
 	report  guestbrowser.Report
 	started []guestbrowser.Identity
 	learns  []bool
@@ -202,7 +204,9 @@ func (e *fakeEngine) Probe(_ context.Context, launch string, p guestbrowser.Prob
 	return e.probed, nil
 }
 
-func (e *fakeEngine) Start(_ context.Context, id guestbrowser.Identity, learn bool, pack io.Reader) (
+func (e *fakeEngine) Start(_ context.Context, id guestbrowser.Identity, learn bool, hosts []string,
+	pack io.Reader,
+) (
 	guestbrowser.Started, error,
 ) {
 	var restored []byte
@@ -215,6 +219,7 @@ func (e *fakeEngine) Start(_ context.Context, id guestbrowser.Identity, learn bo
 	}
 
 	e.mu.Lock()
+	e.hosts = append(e.hosts, hosts)
 	defer e.mu.Unlock()
 
 	e.restored = append(e.restored, restored)
@@ -661,6 +666,81 @@ func TestAStartNamingNoDenyListIsAFullWorkspaceRefusingNone(t *testing.T) {
 	}
 }
 
+// A SESSION'S LIST OF ALLOWED HOSTS HOLDS ITS NETWORK AND ITS BROWSER ALIKE (#1031): the backend is
+// asked for its exact hosts, compiled without GitHub's endpoints, refusing the operator's deny list,
+// and its engine is started held to the same hosts; a session with none starts its engine held to
+// none.
+func TestASessionsListHoldsItsNetworkAndItsBrowser(t *testing.T) {
+	t.Parallel()
+
+	engine := &fakeEngine{}
+	host := newBrowsingHost(t, engine)
+	r := browsingRunner(t, host)
+
+	cmd := aBrowserLaunch(t)
+	cmd.Network = &nodeapi.WorkspaceNetwork{Hosts: []string{"www.amazon.com", "amazon.com"},
+		Deny: []string{"198.51.100.0/24"}}
+
+	res := r.WorkspaceCommand(t.Context(), nodeapi.CommandBrowserLaunch, cmd, false)
+	if !res.OK || res.Workspace.Browser == nil {
+		t.Fatalf("the launch answered %+v (%s)", res.Workspace, res.Error)
+	}
+
+	want := []string{"amazon.com", "www.amazon.com"}
+
+	spec := host.launched[0]
+	if !spec.Egress.IsHosts() || spec.Egress.IsPublic() || !slices.Equal(spec.Egress.Hosts(), want) ||
+		!slices.Equal(spec.Egress.Deny(), []netip.Prefix{netip.MustParsePrefix("198.51.100.0/24")}) ||
+		spec.Egress.AllowsName("api.github.com") {
+		t.Errorf("the session's egress is %+v, want its hosts alone refusing its deny list", spec.Egress)
+	}
+
+	if err := provider.CheckBrowser(spec); err != nil {
+		t.Errorf("the spec is not a browser session's: %v", err)
+	}
+
+	engine.mu.Lock()
+	got := slices.Clone(engine.hosts)
+	engine.mu.Unlock()
+
+	if len(got) != 1 || !slices.Equal(got[0], want) {
+		t.Errorf("the engine was started held to %v, want %v", got, want)
+	}
+
+	// A SESSION WITH NO LIST IS STARTED HELD TO NONE.
+	plain := &fakeEngine{}
+	host = newBrowsingHost(t, plain)
+	r = browsingRunner(t, host)
+
+	if res := r.WorkspaceCommand(t.Context(), nodeapi.CommandBrowserLaunch, aBrowserLaunch(t), false); !res.OK {
+		t.Fatalf("the launch answered %+v (%s)", res.Workspace, res.Error)
+	}
+
+	plain.mu.Lock()
+	defer plain.mu.Unlock()
+
+	if len(plain.hosts) != 1 || plain.hosts[0] != nil {
+		t.Errorf("a session with no list started its engine held to %v, want none", plain.hosts)
+	}
+}
+
+// A WORKSPACE NAMING A SESSION'S LIST OF ALLOWED HOSTS STARTS NOTHING (#1031): it says something the
+// plane did not mean, never run without it.
+func TestAWorkspaceNamingASessionsListStartsNothing(t *testing.T) {
+	t.Parallel()
+
+	for _, network := range []*nodeapi.WorkspaceNetwork{
+		{Allow: []string{"example.com"}, Hosts: []string{"www.amazon.com"}},
+		{Public: true, Hosts: []string{"www.amazon.com"}},
+	} {
+		_, err := workspaceSpec("billet-x", nodeapi.WorkspaceCommand{Network: network}, provider.WorkspaceDeliveries{},
+			HomeAttachment{}, nil)
+		if err == nil || !strings.Contains(err.Error(), "list of allowed hosts") {
+			t.Errorf("a workspace's network %+v = %v, want it refused for its list of allowed hosts", network, err)
+		}
+	}
+}
+
 // A BROWSER LAUNCH THAT CANNOT BE WHAT IT SAYS STARTS NOTHING: no session, an identity the
 // engine would refuse, egress said open beside a network or neither, a network that is a
 // list or names a preview port, a deny list that does not read, or no golden; each refused
@@ -691,6 +771,26 @@ func TestABrowserLaunchThatIsNotOneStartsNothing(t *testing.T) {
 			c.Network.Deny = []string{"198.51.100.7/24"}
 		},
 		"no golden": func(c *nodeapi.WorkspaceCommand) { c.Golden = nil },
+		// A SESSION'S LIST OF ALLOWED HOSTS (#1031) IS ITS EGRESS ALONE, and only one that reads.
+		"hosts beside every public destination": func(c *nodeapi.WorkspaceCommand) {
+			c.Network.Hosts = []string{"www.amazon.com"}
+		},
+		"hosts beside a workspace's list": func(c *nodeapi.WorkspaceCommand) {
+			c.Network = &nodeapi.WorkspaceNetwork{Allow: []string{"example.com"}, Hosts: []string{"www.amazon.com"}}
+		},
+		"a host that is a wildcard": func(c *nodeapi.WorkspaceCommand) {
+			c.Network = &nodeapi.WorkspaceNetwork{Hosts: []string{"*.amazon.com"}}
+		},
+		"a host that is an address": func(c *nodeapi.WorkspaceCommand) {
+			c.Network = &nodeapi.WorkspaceNetwork{Hosts: []string{"203.0.113.7"}}
+		},
+		"a host named twice": func(c *nodeapi.WorkspaceCommand) {
+			c.Network = &nodeapi.WorkspaceNetwork{Hosts: []string{"amazon.com", "amazon.com"}}
+		},
+		// A NAME THE NODE COMPILES AND ITS ENGINE WOULD REFUSE: refused before anything is restored.
+		"a single label": func(c *nodeapi.WorkspaceCommand) {
+			c.Network = &nodeapi.WorkspaceNetwork{Hosts: []string{"intranet"}}
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

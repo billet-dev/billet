@@ -118,7 +118,9 @@ func (c *heldConn) Close() error {
 // (guestbrowser.ServeControl) in front of an engine that starts nothing and answers as
 // Chrome would, reading the guest's own fields when a start learns them.
 type sessionEngine struct {
-	mu      sync.Mutex
+	mu sync.Mutex
+	// hosts is each start's list of allowed hosts (#1031), nil for none.
+	hosts   [][]string
 	report  guestbrowser.Report
 	started int
 	learned bool
@@ -145,7 +147,9 @@ func (e *sessionEngine) holdSave() (entered <-chan struct{}, release func()) {
 	return in, sync.OnceFunc(func() { close(hold) })
 }
 
-func (e *sessionEngine) Start(_ context.Context, id guestbrowser.Identity, learn bool, pack io.Reader) (
+func (e *sessionEngine) Start(_ context.Context, id guestbrowser.Identity, learn bool, hosts []string,
+	pack io.Reader,
+) (
 	guestbrowser.Started, error,
 ) {
 	var restored []byte
@@ -158,6 +162,7 @@ func (e *sessionEngine) Start(_ context.Context, id guestbrowser.Identity, learn
 	}
 
 	e.mu.Lock()
+	e.hosts = append(e.hosts, hosts)
 	defer e.mu.Unlock()
 
 	e.started++

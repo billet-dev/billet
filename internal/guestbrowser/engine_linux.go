@@ -422,7 +422,7 @@ func (e *Engine) Status() Report {
 
 // Start launches from id, restoring pack first when it is not nil; with learn, the
 // guest fields are read from the verification page rather than held to id's.
-func (e *Engine) Start(ctx context.Context, id Identity, learn bool, pack io.Reader) (Started, error) {
+func (e *Engine) Start(ctx context.Context, id Identity, learn bool, hosts []string, pack io.Reader) (Started, error) {
 	if !e.op.TryLock() {
 		return Started{}, ErrBusy
 	}
@@ -448,7 +448,7 @@ func (e *Engine) Start(ctx context.Context, id Identity, learn bool, pack io.Rea
 		return Started{}, err
 	}
 
-	b, add, err := e.admit(id, learn)
+	b, add, err := e.admit(id, learn, hosts)
 	if err != nil {
 		return Started{}, err
 	}
@@ -489,7 +489,13 @@ func (e *Engine) Start(ctx context.Context, id Identity, learn bool, pack io.Rea
 // admit checks everything a launch needs before anything is made for it, and answers
 // the launch to make. A launch that learns names no guest field, and takes the guest's
 // fonts as the engine reads them.
-func (e *Engine) admit(id Identity, learn bool) (*browser, Addition, error) {
+func (e *Engine) admit(id Identity, learn bool, hosts []string) (*browser, Addition, error) {
+	// A LIST THAT IS NOT ONE IS REFUSED before anything is made, never written as a filter wider
+	// than it says.
+	if err := checkHosts(hosts); err != nil {
+		return nil, Addition{}, err
+	}
+
 	validate := id.Validate
 	if learn {
 		validate = id.ValidateChosen
@@ -574,7 +580,7 @@ func (e *Engine) admit(id Identity, learn bool) (*browser, Addition, error) {
 		}
 	}
 
-	if err := installPolicy(e.cfg.PolicyDir, e.stateOwner, uid, gid); err != nil {
+	if err := installPolicyFor(e.cfg.PolicyDir, e.stateOwner, uid, gid, hosts); err != nil {
 		e.cfg.Log.Warn("could not install the browser policy", "error", err)
 
 		return nil, Addition{}, ErrInternal
