@@ -562,7 +562,12 @@ func keepTranscripts(t *testing.T, sh *homeShell, instance string) {
 // It skips without BILLET_TEST_LOGIN_HOLD and the test organisation's workspaces App, as
 // well as wherever the homes test does.
 func TestRealFirecrackerAScheduledRunOpensAPullRequest(t *testing.T) {
-	realScheduledRun(t, false)
+	env, ok := requireRealWorkspaceHost(t)
+	if !ok {
+		return
+	}
+
+	realScheduledRun(t, env, false)
 }
 
 // A SCHEDULED RUN PUBLISHES WHAT ITS CHECKOUT HOLDS, REHEARSED WITH NOBODY SIGNED IN (#1321): the
@@ -573,16 +578,20 @@ func TestRealFirecrackerAScheduledRunOpensAPullRequest(t *testing.T) {
 // the pull request, through production's GitHub, which the run records as billet's. It needs
 // what the run above needs but the owner.
 func TestRealFirecrackerAScheduledRunPublishesWhatItsCheckoutHolds(t *testing.T) {
-	realScheduledRun(t, true)
-}
-
-// realScheduledRun is a scheduled run on a real host, its agent's part played by the owner's
-// signed-in Claude Code, or, rehearsed, from the guest's terminal.
-func realScheduledRun(t *testing.T, rehearse bool) {
 	env, ok := requireRealWorkspaceHost(t)
 	if !ok {
 		return
 	}
+
+	realScheduledRun(t, env, true)
+}
+
+// realScheduledRun is a scheduled run on a real host, its agent's part played by the owner's
+// signed-in Claude Code, or, rehearsed, from the guest's terminal, inside the sandbox its test
+// entered.
+func realScheduledRun(t *testing.T, env realWorkspaceHost, rehearse bool) {
+	t.Helper()
+
 	homes := requireRealHomes(t)
 	live := requireMintedTokens(t)
 
