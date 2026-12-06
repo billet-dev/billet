@@ -6,15 +6,14 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
-	"sync"
 	"syscall"
 	"testing"
 	"time"
 )
 
 // THIS PACKAGE'S TESTS READ AND HOLD THE SETTLE'S MARKER WITH NO CHILD PROCESS STARTED
-// MEANWHILE: settleOf and holdStart are wrapped for the test binary in syscall.ForkLock's read
-// lock, which every os/exec start holds for writing across its fork.
+// MEANWHILE: settleOf and holdStart are wrapped for the test binary in syscall.ForkLock,
+// held for writing as every os/exec start holds it across its fork.
 //
 // A child copies every descriptor open when it is forked and keeps it until it execs, so a
 // fork by a parallel test while the marker's lock is open would keep that flock held. The
@@ -29,86 +28,88 @@ import (
 // TestACommandTheStackRunsEndsAtItsBound past its 300 ms in race runs of the package on the
 // shared Linux host, where main's did not.
 //
-// ONE WRAPPED CALL AT A TIME (markerCalls, taken before the read lock): two at once on one
-// marker would leave one polling the other's flock with the read lock held, and in a bubble
-// whose clock waits on a goroutine blocked behind a fork's pending write lock, never waking.
+// UNDER THE FORK LOCK ITSELF, held for writing in billetlint forksafe's plain shape (a top-level
+// Lock and its deferred Unlock): no fork starts while it is held, and no other wrapped call
+// either, so none ever polls a flock another wrapped call holds.
 func init() {
 	settle, hold := settleOf, holdStart
 
 	settleOf = func(path string, now time.Time) (bool, bool, error) {
-		markerCalls.Lock()
-		defer markerCalls.Unlock()
-
-		syscall.ForkLock.RLock()
-		defer syscall.ForkLock.RUnlock()
+		syscall.ForkLock.Lock()
+		defer syscall.ForkLock.Unlock()
 
 		return settle(path, now)
 	}
 
 	holdStart = func(path string, now func() time.Time, owe bool) (time.Time, bool, error) {
-		markerCalls.Lock()
-		defer markerCalls.Unlock()
-
-		syscall.ForkLock.RLock()
-		defer syscall.ForkLock.RUnlock()
+		syscall.ForkLock.Lock()
+		defer syscall.ForkLock.Unlock()
 
 		return hold(path, now, owe)
 	}
 }
 
-// markerCalls is held by one wrapped call of the marker's at a time.
-var markerCalls sync.Mutex
-
 // THE TEST BINARY'S READS AND HOLDS OF THE MARKER WAIT FOR A FORK UNDER WAY: with the fork lock
-// held for writing, as a start holds it across its fork, a call begun meanwhile opens nothing of
-// the marker's (its lock file is not even made) and returns only once it is let go.
+// held, as a start holds it across its fork, a call begun meanwhile opens nothing of the
+// marker's (its lock file is not even made) and returns only once it is let go.
 //
-// NOT PARALLEL: the fork lock it holds for writing holds back every start of the binary.
+// NOT PARALLEL: the fork lock it holds holds back every start of the binary.
 func TestTheMarkerIsReadWithNoForkUnderWay(t *testing.T) {
-	for name, call := range map[string]func(marker string) error{
-		"settleOf": func(marker string) error {
-			_, _, err := settleOf(marker, time.Now())
+	waitsForAFork(t, "settleOf", func(marker string) error {
+		_, _, err := settleOf(marker, time.Now())
 
-			return err
-		},
-		"holdStart": func(marker string) error {
-			_, _, err := holdStart(marker, time.Now, false)
+		return err
+	})
 
-			return err
-		},
-	} {
-		marker := filepath.Join(t.TempDir(), "agent-settled")
+	waitsForAFork(t, "holdStart", func(marker string) error {
+		_, _, err := holdStart(marker, time.Now, false)
 
-		syscall.ForkLock.Lock()
+		return err
+	})
+}
 
-		done := make(chan error, 1)
+// waitsForAFork holds the fork lock while call runs on a fresh marker, and fails t unless
+// call neither returned nor opened the marker's lock until it was let go, nor failed after.
+func waitsForAFork(t *testing.T, name string, call func(marker string) error) {
+	t.Helper()
 
-		go func() { done <- call(marker) }()
+	marker := filepath.Join(t.TempDir(), "agent-settled")
+	done := make(chan error, 1)
 
-		select {
-		case err := <-done:
-			syscall.ForkLock.Unlock()
-			t.Fatalf("%s returned while a fork was under way (%v)", name, err)
-		case <-time.After(200 * time.Millisecond):
+	var early error
+
+	returned := false
+
+	syscall.ForkLock.Lock()
+
+	go func() { done <- call(marker) }()
+
+	select {
+	case early = <-done:
+		returned = true
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	// NOTHING OPENED MEANWHILE: the marker's lock is made by its first open.
+	_, statErr := os.Stat(marker + ".lock")
+
+	syscall.ForkLock.Unlock()
+
+	if returned {
+		t.Fatalf("%s returned while a fork was under way (%v)", name, early)
+	}
+
+	if !errors.Is(statErr, os.ErrNotExist) {
+		t.Errorf("%s opened the marker's lock while a fork was under way (%v)", name, statErr)
+	}
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("%s failed once no fork was under way: %v", name, err)
 		}
-
-		// NOTHING OPENED MEANWHILE: the marker's lock is made by its first open.
-		_, statErr := os.Stat(marker + ".lock")
-
-		syscall.ForkLock.Unlock()
-
-		if !errors.Is(statErr, os.ErrNotExist) {
-			t.Errorf("%s opened the marker's lock while a fork was under way (%v)", name, statErr)
-		}
-
-		select {
-		case err := <-done:
-			if err != nil {
-				t.Fatalf("%s failed once no fork was under way: %v", name, err)
-			}
-		case <-time.After(time.Minute):
-			t.Fatalf("%s never returned once no fork was under way", name)
-		}
+	case <-time.After(time.Minute):
+		t.Fatalf("%s never returned once no fork was under way", name)
 	}
 }
 
