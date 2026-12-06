@@ -103,8 +103,10 @@ func cmdImagesPull(ctx context.Context, env cli.Env, args []string) error {
 	defer end(nil)
 
 	err := pullImage(ctx, env, args, end)
-	if err != nil && errors.Is(context.Cause(ctx), errPullBudget) && !errors.Is(err, errPullBudget) {
-		return fmt.Errorf("%w: %w", errPullBudget, err)
+	for _, bound := range []error{errPullBudget, errNoManifest} {
+		if err != nil && errors.Is(context.Cause(ctx), bound) && !errors.Is(err, bound) {
+			return fmt.Errorf("%w: %w", bound, err)
+		}
 	}
 
 	return err
@@ -163,6 +165,12 @@ func pullImage(ctx context.Context, env cli.Env, args []string, end context.Canc
 	// before the Ceph requirement below — a tart node has no cluster, so without
 	// this it was told to configure storage it must not have.
 	if cfg.Node != nil && cfg.Node.Provider == config.ProviderTart {
+		budgetSet := false
+		fs.Visit(func(f *flag.Flag) { budgetSet = budgetSet || f.Name == "budget" })
+		if budgetSet {
+			return errors.New("billet images pull: --budget bounds a firecracker node's pull; a tart node's is tart's own")
+		}
+
 		return PullTartImages(ctx, env, cfg, rest)
 	}
 
@@ -274,7 +282,11 @@ func pullImage(ctx context.Context, env cli.Env, args []string, end context.Canc
 			"install the kernel it needs to start, and any import judges again\n", err)
 	}
 
+	// BOUNDED BEFORE ITS MANIFEST TOO, by manifestBound, until the manifest sizes it.
 	var budgetTimer *time.Timer
+	if *budget >= 0 {
+		budgetTimer = time.AfterFunc(manifestBound, func() { end(errNoManifest) })
+	}
 	defer func() {
 		if budgetTimer != nil {
 			budgetTimer.Stop()
@@ -289,6 +301,10 @@ func pullImage(ctx context.Context, env cli.Env, args []string, end context.Canc
 		issuer:   *signingIssuer,
 		skipSig:  *skipSignature,
 		onManifest: func(m *imagesource.Manifest) {
+			if budgetTimer != nil {
+				budgetTimer.Stop()
+				budgetTimer = nil
+			}
 			b := *budget
 			if b == 0 {
 				b = pullBudget(m, *completionWait)
@@ -432,7 +448,7 @@ func pullImage(ctx context.Context, env cli.Env, args []string, end context.Canc
 
 		installed, err := completeImage(ctx, env, cfg, image, raw, *kernelDir, plan, *completionWait,
 			asPublished)
-		if errors.Is(err, errCompletionLeftRunning) {
+		if errors.Is(err, errCompletionLeftRunning) || errors.Is(err, errCompletionLeftAttached) {
 			keepStaging = true
 		}
 		if err != nil {
@@ -785,8 +801,8 @@ type stageOptions struct {
 	identity string
 	issuer   string
 	skipSig  bool
-	// onManifest is told the manifest of a network pull as soon as it is read and judged
-	// usable, before anything is downloaded.
+	// onManifest is told the manifest, of a network pull or a sideload, as soon as it is
+	// read and judged usable, before anything is downloaded or copied.
 	onManifest func(*imagesource.Manifest)
 }
 

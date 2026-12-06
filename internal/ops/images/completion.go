@@ -154,6 +154,11 @@ type importAsPublished func(ctx context.Context) (string, error)
 // under a guest that may still be writing is the failure the proof exists for.
 var errCompletionLeftRunning = errors.New("the completion microVM was not proved gone")
 
+// errCompletionLeftAttached is a completion whose loop device could not be detached: the
+// file it backs is left in place, and its staging kept, since unlinking it frees nothing
+// and hides where the space went.
+var errCompletionLeftAttached = errors.New("the completion's loop device could not be detached")
+
 // completeImage installs plan.Install into the root filesystem at raw, through a
 // completion microVM, and returns the version installed of each. It fails unless
 // every one was installed and the filesystem checked clean afterwards, and on
@@ -332,7 +337,8 @@ func completeOnRoot(
 	defer cancel()
 
 	if err := detach(detachCtx); err != nil {
-		return nil, errors.Join(runErr, err)
+		return nil, errors.Join(runErr, fmt.Errorf("billet images pull: %w; %s and %s are left in place: %w",
+			errCompletionLeftAttached, device, raw, err))
 	}
 
 	unmark()

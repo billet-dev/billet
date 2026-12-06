@@ -572,8 +572,11 @@ func (c *Client) Download(ctx context.Context, asset Asset, dir string) (string,
 	watch := time.AfterFunc(stall, func() { cancel(errStalled) })
 	defer watch.Stop()
 
-	body := &readFailure{r: io.LimitReader(resp.Body, asset.Size+1), progress: func() { watch.Reset(stall) }}
-	written, err := io.Copy(io.MultiWriter(tmp, sum), body)
+	body := &readFailure{r: io.LimitReader(resp.Body, asset.Size+1)}
+	// A WRITE IS NOT THE BODY'S: the watch waits while the staging disk takes the bytes,
+	// and starts again from each write, so only a body that gives nothing for stall ends.
+	staging := &pausing{w: io.MultiWriter(tmp, sum), pause: func() { watch.Stop() }, resume: func() { watch.Reset(stall) }}
+	written, err := io.Copy(staging, body)
 	if err != nil {
 		switch {
 		case body.err == nil:
@@ -623,19 +626,29 @@ func (c *Client) Download(ctx context.Context, asset Asset, dir string) (string,
 	return final, nil
 }
 
+// pausing is a writer that calls pause before each write and resume after it.
+type pausing struct {
+	w      io.Writer
+	pause  func()
+	resume func()
+}
+
+func (p *pausing) Write(b []byte) (int, error) {
+	p.pause()
+	defer p.resume()
+
+	return p.w.Write(b)
+}
+
 // readFailure is a reader that keeps the first error its reader answered, other than the
-// end of it, and calls progress for each read that gave bytes.
+// end of it.
 type readFailure struct {
-	r        io.Reader
-	err      error
-	progress func()
+	r   io.Reader
+	err error
 }
 
 func (f *readFailure) Read(p []byte) (int, error) {
 	n, err := f.r.Read(p)
-	if n > 0 && f.progress != nil {
-		f.progress()
-	}
 	if err != nil && !errors.Is(err, io.EOF) && f.err == nil {
 		f.err = err
 	}

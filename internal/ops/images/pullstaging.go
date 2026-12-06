@@ -61,6 +61,9 @@ func holdPullDir(staging string) (string, func(), error) {
 // taken.
 const pullLockAttempts = 3
 
+// pullLockMade is told each lock a pull makes, before it is held; a test's seam.
+var pullLockMade = func(string) {}
+
 // holdPullLock makes a pull's lock in staging and holds it, proving the file it holds is
 // still the one named there.
 func holdPullLock(staging string) (*os.File, error) {
@@ -69,6 +72,7 @@ func holdPullLock(staging string) (*os.File, error) {
 		if err != nil {
 			return nil, fmt.Errorf("billet images pull: cannot stage in %s: %w", staging, err)
 		}
+		pullLockMade(held.Name())
 		// BLOCKING, since a sweep holds a lock it finds only for as long as it looks.
 		if err := unix.Flock(int(held.Fd()), unix.LOCK_EX); err != nil {
 			_ = os.Remove(held.Name())
@@ -118,8 +122,8 @@ func keepPullDir(dir string) (func(), error) {
 
 // sweepPullDirs removes from staging every pull's directory no running pull holds: one
 // whose lock beside it this takes, or one with none beside it older than
-// unheldStagingAge. It says what it removed, and what it could not tell it may remove it
-// leaves.
+// unheldStagingAge, and never one marked kept or whose files back a loop device. It says
+// what it removed and what it keeps, and what it could not tell it may remove it leaves.
 func sweepPullDirs(env cli.Env, staging string) {
 	entries, err := os.ReadDir(staging)
 	if err != nil {
@@ -128,7 +132,12 @@ func sweepPullDirs(env cli.Env, staging string) {
 	var helds []string
 	for _, entry := range entries {
 		name := entry.Name()
-		if !strings.HasPrefix(name, pullDirPrefix) || strings.HasSuffix(name, pullKeptSuffix) {
+		if !strings.HasPrefix(name, pullDirPrefix) {
+			continue
+		}
+		if strings.HasSuffix(name, pullKeptSuffix) {
+			sayKept(env, filepath.Join(staging, name))
+
 			continue
 		}
 		if strings.HasSuffix(name, pullHeldSuffix) {
@@ -147,6 +156,18 @@ func sweepPullDirs(env cli.Env, staging string) {
 		if !unheld(dir, info) {
 			continue
 		}
+		// A FILE A LOOP DEVICE BACKS may be written by a guest still running, and unlinking
+		// it frees nothing: an older billet's pull, killed under its completion, marked
+		// nothing (#1577).
+		if backs, known := backsLoopDevice(dir); backs || !known {
+			why := "a loop device is attached to a file in it"
+			if !backs {
+				why = "could not tell whether a loop device is attached to a file in it"
+			}
+			fmt.Fprintf(env.Stdout, "warning: leaving %s, which no pull holds: %s\n", dir, why)
+
+			continue
+		}
 		if err := os.RemoveAll(dir); err != nil {
 			fmt.Fprintf(env.Stdout, "warning: could not remove %s, which no pull holds: %v\n", dir, err)
 
@@ -158,10 +179,81 @@ func sweepPullDirs(env cli.Env, staging string) {
 	// A LOCK WHOSE DIRECTORY IS GONE is one a pull killed between the two left, or one
 	// whose directory was removed above.
 	for _, held := range helds {
-		if _, err := os.Lstat(strings.TrimSuffix(held, pullHeldSuffix)); errors.Is(err, os.ErrNotExist) && free(held) {
-			_ = os.Remove(held)
+		removeOrphanLock(held)
+	}
+}
+
+// sayKept says a kept directory is left, and what releases it, or removes a mark whose
+// directory is gone.
+func sayKept(env cli.Env, mark string) {
+	dir := strings.TrimSuffix(mark, pullKeptSuffix)
+	if _, err := os.Lstat(dir); errors.Is(err, os.ErrNotExist) {
+		_ = os.Remove(mark)
+
+		return
+	}
+	fmt.Fprintf(env.Stdout, "leaving %s, marked kept: once no loop device or microVM holds it and nobody "+
+		"needs it, remove it and %s\n", dir, mark)
+}
+
+// removeOrphanLock removes held, a pull's lock whose directory is gone, while holding it,
+// so a pull waiting to take it wakes only once it is gone and makes another.
+func removeOrphanLock(held string) {
+	f, err := os.OpenFile(held, os.O_RDWR|unix.O_NOFOLLOW, 0)
+	if err != nil {
+		return
+	}
+	defer func() { _ = f.Close() }()
+	if unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB) != nil {
+		return
+	}
+	if _, err := os.Lstat(strings.TrimSuffix(held, pullHeldSuffix)); errors.Is(err, os.ErrNotExist) {
+		_ = os.Remove(held)
+	}
+}
+
+// sysBlock is where the kernel lists block devices; a test's seam.
+var sysBlock = "/sys/block"
+
+// backsLoopDevice reports whether a loop device is attached to a file in dir (its first
+// answer), and whether that could be told (its second). A host with no block devices
+// listed (not Linux) has no loop device.
+func backsLoopDevice(dir string) (bool, bool) {
+	entries, err := os.ReadDir(sysBlock)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, true
+	}
+	if err != nil {
+		return false, false
+	}
+	prefixes := []string{dir + string(filepath.Separator)}
+	if abs, err := filepath.Abs(dir); err == nil {
+		prefixes = append(prefixes, abs+string(filepath.Separator))
+	}
+	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+		prefixes = append(prefixes, resolved+string(filepath.Separator))
+	}
+	for _, entry := range entries {
+		if !strings.HasPrefix(entry.Name(), "loop") {
+			continue
+		}
+		body, err := os.ReadFile(filepath.Join(sysBlock, entry.Name(), "loop", "backing_file"))
+		if errors.Is(err, os.ErrNotExist) {
+			continue // detached
+		}
+		if err != nil {
+			return false, false
+		}
+		// A FILE UNLINKED SINCE reads "<path> (deleted)", which its prefix still names.
+		file := string(body)
+		for _, prefix := range prefixes {
+			if strings.HasPrefix(file, prefix) {
+				return true, true
+			}
 		}
 	}
+
+	return false, true
 }
 
 // unheld reports whether no running pull holds dir.
@@ -237,6 +329,14 @@ const (
 	pullBudgetBase   = 30 * time.Minute
 	pullBudgetPerGiB = 10 * time.Minute
 )
+
+// manifestBound is how long a pull may take to read a usable manifest, before its budget
+// is sized: the channel, the manifest and its signature are small, and a fetch that stops
+// after its headers would otherwise hold a pull for the caller's whole backstop.
+const manifestBound = 15 * time.Minute
+
+// errNoManifest is a pull that read no usable manifest within manifestBound.
+var errNoManifest = errors.New("billet images pull: no usable manifest was read within " + manifestBound.String())
 
 // errPullBudget is a pull that ran past its budget.
 var errPullBudget = errors.New("billet images pull: the pull ran past its budget for its image's size")

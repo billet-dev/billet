@@ -23,8 +23,9 @@
 # WHY A COMPONENT FAILED, from a closed set (#1577): beside each `failed=<name>` the
 # report says `why=<name> <reason>`, the reason one of unknown, unprepared,
 # prerequisites, installer, tests, version or unfinished, so the node can say which step
-# failed without quoting anything the completer printed. A node too old to read it
-# refuses the report, which it does only when a component failed.
+# failed without quoting anything the completer printed. An older firecracker node's
+# guest script drops the line; an older docker node, which reads the report itself,
+# refuses a report carrying it, which only a failure does.
 #
 # Environment, for tests only:
 #   BILLET_COMPLETE_DIR          this directory (default: the script's own)

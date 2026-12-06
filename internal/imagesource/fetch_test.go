@@ -558,6 +558,17 @@ func TestADownloadThatFailedInItsTransferSaysSo(t *testing.T) {
 			w.WriteHeader(http.StatusBadGateway)
 		case "forbidden":
 			w.WriteHeader(http.StatusForbidden)
+		case "steady":
+			// THE WHOLE BODY, A BYTE AT A TIME, slower in all than the stall and never
+			// silent for it.
+			w.WriteHeader(http.StatusOK)
+			for _, b := range payload {
+				if _, err := w.Write([]byte{b}); err != nil {
+					return
+				}
+				http.NewResponseController(w).Flush()
+				time.Sleep(20 * time.Millisecond)
+			}
 		case "stalled":
 			// HALF THE BODY, THEN NOTHING, the connection open.
 			w.Header().Set("Content-Length", "1000")
@@ -613,16 +624,60 @@ func TestADownloadThatFailedInItsTransferSaysSo(t *testing.T) {
 		})
 	}
 
-	// A PULL THAT ENDED mid-body is not a transfer to ask again.
+	// A BODY SLOWER IN ALL THAN ITS STALL, never silent for it, arrives: each byte resets
+	// the watch.
+	t.Run("a slow but steady body", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := c.Download(t.Context(), Asset{Name: "steady", SHA256: digestOf(payload), Size: int64(len(payload))},
+			t.TempDir())
+		if err != nil {
+			t.Fatalf("a body that never stalled was refused: %v", err)
+		}
+	})
+
+	// A PULL THAT ENDED mid-body, once the body began, is not a transfer to ask again.
 	t.Run("a pull that ended", func(t *testing.T) {
 		t.Parallel()
 
 		ctx, cancel := context.WithCancel(t.Context())
-		time.AfterFunc(50*time.Millisecond, cancel)
-		slow := &Client{HTTP: srv.Client(), Source: Source{BaseURL: srv.URL}, Stall: time.Minute}
+		// CANCELLED ONCE THE BODY'S FIRST BYTES ARE READ, so the pull ends mid-body.
+		client := &http.Client{Transport: cancelAfterFirstRead{rt: srv.Client().Transport, cancel: cancel}}
+		slow := &Client{HTTP: client, Source: Source{BaseURL: srv.URL}, Stall: time.Minute}
 		_, err := slow.Download(ctx, Asset{Name: "stalled", SHA256: digestOf(payload), Size: 1000}, t.TempDir())
 		if err == nil || errors.Is(err, ErrTransfer) {
 			t.Fatalf("got %v, want the cancellation, not a transfer's failure", err)
 		}
 	})
+}
+
+// cancelAfterFirstRead is a transport whose responses' bodies call cancel once a read
+// gave bytes.
+type cancelAfterFirstRead struct {
+	rt     http.RoundTripper
+	cancel context.CancelFunc
+}
+
+func (c cancelAfterFirstRead) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := c.rt.RoundTrip(req)
+	if err != nil {
+		return nil, err
+	}
+	resp.Body = &cancellingBody{ReadCloser: resp.Body, cancel: c.cancel}
+
+	return resp, nil
+}
+
+type cancellingBody struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (b *cancellingBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if n > 0 {
+		b.cancel()
+	}
+
+	return n, err
 }

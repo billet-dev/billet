@@ -251,6 +251,119 @@ func TestAPullsLockIsTheFileStillNamed(t *testing.T) {
 	}
 }
 
+// A LOCK A SWEEP REMOVED BEFORE IT WAS HELD IS MADE AGAIN (#1577), so a pull never holds
+// a file no sweep can see.
+func TestAPullMakesItsLockAgainWhenASweepRemovedIt(t *testing.T) {
+	made := pullLockMade
+	t.Cleanup(func() { pullLockMade = made })
+	removed := 0
+	pullLockMade = func(path string) {
+		if removed == 0 {
+			removed++
+			if err := os.Remove(path); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+
+	held, err := holdPullLock(t.TempDir())
+	if err != nil {
+		t.Fatalf("holdPullLock: %v", err)
+	}
+	defer func() { _ = held.Close() }()
+	if removed != 1 || !heldStill(held) {
+		t.Fatalf("removed %d, held still %v: the pull holds a lock no sweep can see", removed, heldStill(held))
+	}
+}
+
+// A DIRECTORY WHOSE FILE BACKS A LOOP DEVICE IS LEFT (#1577), however old and unheld,
+// and one the kernel's list could not be read for is too.
+func TestASweepLeavesADirectoryALoopDeviceBacks(t *testing.T) {
+	saved := sysBlock
+	t.Cleanup(func() { sysBlock = saved })
+
+	staging := t.TempDir()
+	attached := filepath.Join(staging, "pull-attached")
+	free := filepath.Join(staging, "pull-free")
+	old := time.Now().Add(-unheldStagingAge - time.Hour)
+	for _, dir := range []string{attached, free} {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(dir, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sysBlock = t.TempDir()
+	for name, backing := range map[string]string{
+		"loop0": filepath.Join(attached, "rootfs.img") + " (deleted)\n",
+		"loop1": "/var/lib/snapd/snaps/core.snap\n",
+	} {
+		dir := filepath.Join(sysBlock, name, "loop")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "backing_file"), []byte(backing), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(sysBlock, "loop2"), 0o700); err != nil { // detached
+		t.Fatal(err)
+	}
+
+	var out strings.Builder
+	sweepPullDirs(cli.Env{Stdout: &out, Stderr: &out}, staging)
+	if _, err := os.Lstat(attached); err != nil {
+		t.Fatalf("a directory a loop device backs was removed: %v", err)
+	}
+	if _, err := os.Lstat(free); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("an old unheld directory no loop device backs was left: %v", err)
+	}
+	if !strings.Contains(out.String(), "a loop device is attached") {
+		t.Fatalf("the sweep did not say why it left it: %q", out.String())
+	}
+
+	// COULD NOT TELL: a backing file that cannot be read leaves the directory.
+	if err := os.Chmod(filepath.Join(sysBlock, "loop1", "loop", "backing_file"), 0); err != nil {
+		t.Fatal(err)
+	}
+	if os.Geteuid() != 0 {
+		if backs, known := backsLoopDevice(free); backs || known {
+			t.Fatalf("an unreadable backing file read as backs %v, known %v", backs, known)
+		}
+	}
+}
+
+// A KEPT DIRECTORY IS SAID, and a mark whose directory is gone is removed (#1577).
+func TestASweepSaysWhatItKeeps(t *testing.T) {
+	t.Parallel()
+
+	staging := t.TempDir()
+	kept := filepath.Join(staging, "pull-kept")
+	if err := os.Mkdir(kept, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := keepPullDir(kept); err != nil {
+		t.Fatal(err)
+	}
+	stray := filepath.Join(staging, "pull-gone"+pullKeptSuffix)
+	if err := os.WriteFile(stray, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var out strings.Builder
+	sweepPullDirs(cli.Env{Stdout: &out, Stderr: &out}, staging)
+	if !strings.Contains(out.String(), "leaving "+kept+", marked kept") {
+		t.Fatalf("the sweep did not say what it keeps: %q", out.String())
+	}
+	if _, err := os.Lstat(kept); err != nil {
+		t.Fatalf("a kept directory was removed: %v", err)
+	}
+	if _, err := os.Lstat(stray); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a mark whose directory is gone was left: %v", err)
+	}
+}
+
 // A DOCKER NODE'S PULL REFUSES --budget rather than ignore it (#1577).
 func TestADockerPullRefusesABudget(t *testing.T) {
 	t.Parallel()

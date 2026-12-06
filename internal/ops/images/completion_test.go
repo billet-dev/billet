@@ -299,8 +299,11 @@ type completionPull struct {
 	backend *completionBackend
 	store   *fakeCompletionStore
 	grownTo int64
-	// markedAtAttach is whether the staging was marked kept when its file was attached.
-	markedAtAttach bool
+	// markedAtAttach and markedAtDetach are whether the staging was marked kept when its
+	// file was attached and when it was detached.
+	markedAtAttach, markedAtDetach bool
+	// attachErr and detachErr are what the fake attach and detach answer.
+	attachErr, detachErr error
 }
 
 func newCompletionPull(t *testing.T, accept string, report string, store *fakeCompletionStore) *completionPull {
@@ -351,14 +354,19 @@ func newCompletionPull(t *testing.T, accept string, report string, store *fakeCo
 		_, marked := os.Lstat(filepath.Dir(path) + pullKeptSuffix)
 		run.markedAtAttach = marked == nil
 		run.backend.events = append(run.backend.events, "attach")
+		if run.attachErr != nil {
+			return "", nil, run.attachErr
+		}
 
 		return "/dev/loop7", func(context.Context) error {
 			run.backend.events = append(run.backend.events, "detach")
 			if run.backend.live {
 				t.Error("the loop device was detached while the completion microVM was live")
 			}
+			_, marked := os.Lstat(filepath.Dir(path) + pullKeptSuffix)
+			run.markedAtDetach = marked == nil
 
-			return nil
+			return run.detachErr
 		}, nil
 	}
 
@@ -411,8 +419,9 @@ func TestAPullCompletesAnImageBeforeImportingIt(t *testing.T) {
 	}
 
 	// MARKED KEPT WHILE ATTACHED, and no longer once detached (#1577).
-	if !run.markedAtAttach {
-		t.Fatal("the staging was not marked kept before its file was attached")
+	if !run.markedAtAttach || !run.markedAtDetach {
+		t.Fatalf("the staging was marked kept at its attach %v and at its detach %v, want both",
+			run.markedAtAttach, run.markedAtDetach)
 	}
 	if kept := keptMarks(t, run.fixture.staging); len(kept) != 0 {
 		t.Fatalf("a mark outlived its detach: %v", kept)
@@ -514,6 +523,70 @@ func keptMarks(t *testing.T, staging string) []string {
 	}
 
 	return kept
+}
+
+// A LOOP DEVICE THAT COULD NOT BE DETACHED KEEPS WHAT IT BACKS (#1577): the file is left
+// in place and its staging marked kept, since unlinking it frees nothing.
+func TestACompletionWhoseLoopDeviceStaysAttachedKeepsItsStaging(t *testing.T) {
+	store := &fakeCompletionStore{verified: ceph.Generation{Name: "g20260901000000"}, found: true}
+	run := newCompletionPull(t, "google-chrome", completionReportFor("installed=google-chrome 155.0.8059.84"), store)
+	run.detachErr = errors.New("losetup: device busy")
+
+	err := run.pull(t)
+	if !errors.Is(err, errCompletionLeftAttached) {
+		t.Fatalf("got %v, want the loop device reported attached", err)
+	}
+	if got := run.fixture.publisher.calls(); got != 0 {
+		t.Fatalf("ImportGeneration was reached %d times", got)
+	}
+	if !stagingHolds(t, run.fixture.staging, "/rootfs.img") {
+		t.Fatal("the staging holding the file a loop device backs was removed")
+	}
+	if kept := keptMarks(t, run.fixture.staging); len(kept) != 1 {
+		t.Fatalf("the staging is marked kept %d times: %v", len(kept), kept)
+	}
+}
+
+// AN ATTACH THAT FAILED TAKES ITS MARK BACK (#1577), so the staging is removed as any
+// failed pull's is.
+func TestACompletionWhoseAttachFailedLeavesNoMark(t *testing.T) {
+	store := &fakeCompletionStore{verified: ceph.Generation{Name: "g20260901000000"}, found: true}
+	run := newCompletionPull(t, "google-chrome", completionReportFor("installed=google-chrome 155.0.8059.84"), store)
+	run.attachErr = errors.New("losetup: no free loop device")
+
+	if err := run.pull(t); err == nil || !strings.Contains(err.Error(), "no free loop device") {
+		t.Fatalf("got %v, want the attach's failure", err)
+	}
+	if !run.markedAtAttach {
+		t.Fatal("the staging was not marked kept before the attach")
+	}
+	if kept := keptMarks(t, run.fixture.staging); len(kept) != 0 {
+		t.Fatalf("a failed attach left its mark: %v", kept)
+	}
+}
+
+// A PULL PAST ITS BUDGET SAYS SO (#1577), a sideload's too.
+func TestAPullPastItsBudgetSaysSo(t *testing.T) {
+	store := &fakeCompletionStore{verified: ceph.Generation{Name: "g20260901000000"}, found: true}
+	run := newCompletionPull(t, "google-chrome", completionReportFor("installed=google-chrome 155.0.8059.84"), store)
+	run.backend.onLaunch = func() { time.Sleep(50 * time.Millisecond) }
+
+	err := cmdImagesPull(t.Context(), processEnv(), []string{
+		"--config", run.fixture.cfgPath,
+		"--from", run.fixture.from,
+		"--staging-dir", run.fixture.staging,
+		"--kernel-dir", run.fixture.kernelDir,
+		"--skip-signature-verification",
+		"--completion-wait", "1m",
+		"--budget", "1ns",
+		"ubuntu-2404-x64",
+	})
+	if !errors.Is(err, errPullBudget) {
+		t.Fatalf("got %v, want the pull's budget named", err)
+	}
+	if got := run.fixture.publisher.calls(); got != 0 {
+		t.Fatalf("ImportGeneration was reached %d times past the budget", got)
+	}
 }
 
 // launchThenFail applies configure once the probe has launched, so the pre-launch
