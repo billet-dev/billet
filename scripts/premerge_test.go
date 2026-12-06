@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -245,7 +246,17 @@ func TestThePreMergeGateTakesAFreeGateSlot(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	t.Cleanup(func() { _ = holder.Process.Kill(); _ = holder.Wait() })
+	// ENDED BY THE TEST, never on its own: a holder that let go early would leave the
+	// first slot free, and the case would prove nothing.
+	t.Cleanup(func() {
+		if err := syscall.Kill(-holder.Process.Pid, syscall.SIGKILL); err != nil {
+			t.Errorf("end the first slot's holder: %v", err)
+		}
+
+		if err := holder.Wait(); err == nil {
+			t.Error("the first slot's holder ended on its own before the test ended it")
+		}
+	})
 
 	for deadline := time.Now().Add(10 * time.Second); !lockHeld(t, first); time.Sleep(20 * time.Millisecond) {
 		if time.Now().After(deadline) {
@@ -307,11 +318,15 @@ func TestThePreMergeGateRefusesWhatItCannotRead(t *testing.T) {
 		"a short base":    {args: []string{"abc123"}, says: "40 lowercase hex"},
 		"an unknown base": {args: []string{strings.Repeat("ab", 20)}, says: "could not fetch"},
 		"a worktree's .git file": {
-			setup: func(t *testing.T, root string) { hookWrite(t, root, ".git", "gitdir: /nowhere/worktrees/x\n") },
-			says:  "--exclude=.git",
+			setup: func(t *testing.T, root string) {
+				t.Helper()
+				hookWrite(t, root, ".git", "gitdir: /nowhere/worktrees/x\n")
+			},
+			says: "--exclude=.git",
 		},
 		"a foreign repository without the base": {
 			setup: func(t *testing.T, root string) {
+				t.Helper()
 				hookGit(t, root, "init", "-q", "-b", "main")
 				hookGit(t, root, "config", "user.email", "test@example.com")
 				hookGit(t, root, "config", "user.name", "test")
