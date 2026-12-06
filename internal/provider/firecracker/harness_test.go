@@ -397,6 +397,10 @@ type fakeDisk struct {
 	// rootStoreAsked is each name a teardown asked about.
 	rootStoreLocal bool
 	rootStoreAsked []string
+	// heldProveErr and heldDiscardErr fail ProveRootDevice and DiscardRootHeld (#1554), and
+	// heldProved and heldDiscarded record each, as "name rdev".
+	heldProveErr, heldDiscardErr error
+	heldProved, heldDiscarded    []string
 	// jobDisk and storeDisk are the disks a job's own root and every other launch's are made
 	// on (LaunchRootDisks), this disk itself when nil.
 	jobDisk, storeDisk *fakeDisk
@@ -915,6 +919,33 @@ func (d *fakeDisk) RootDiskFor(use RootUse) RootDisk {
 	}
 
 	return nil
+}
+
+func (d *fakeDisk) ProveRootDevice(_ context.Context, name string, rdev uint64) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	d.heldProved = append(d.heldProved, fmt.Sprintf("%s %d", name, rdev))
+
+	return d.heldProveErr
+}
+
+func (d *fakeDisk) DiscardRootHeld(_ context.Context, name string, rdev uint64) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	d.heldDiscarded = append(d.heldDiscarded, fmt.Sprintf("%s %d", name, rdev))
+
+	return d.heldDiscardErr
+}
+
+// heldCalls are what the disk was asked to prove and to discard held, and what it was asked
+// to discard plainly.
+func (d *fakeDisk) heldCalls() (proved, discardedHeld, discarded []string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	return slices.Clone(d.heldProved), slices.Clone(d.heldDiscarded), slices.Clone(d.discarded)
 }
 
 // rootClones is each root clone the disk was asked for, as "image -> name".
@@ -1735,6 +1766,11 @@ func tryHarness(t *testing.T, opts ...Option) (*harness, error) {
 	}
 
 	h.p = p
+	// NO HOST DEVICE IS EVER OPENED BY A HARNESS LAUNCH (#1554): a test that holds a root
+	// stands its own opener in.
+	p.openRootDeviceFn = func(string) (io.Closer, uint64, error) {
+		return nil, 0, errors.New("the harness holds no device")
+	}
 	// A KILLED CGROUP THAT STAYS POPULATED FAILS ITS TEARDOWN IN A TEST'S TIME, not the
 	// minute a real VMM is given.
 	p.killWait = 500 * time.Millisecond
