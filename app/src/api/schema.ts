@@ -1095,6 +1095,12 @@ export interface components {
             branch?: string;
             name: string;
         };
+        /** @description PreviewURL is one preview port's URL. */
+        "apiwire.PreviewURL": {
+            /** Format: int64 */
+            port: number;
+            url: string;
+        };
         /** @description RunList is one schedule's runs, newest first. */
         "apiwire.RunList": {
             runs: components["schemas"]["apiwire.RunResponse"][];
@@ -1282,6 +1288,8 @@ export interface components {
             organisation: string;
             /** @description Owner is the owner's GitHub login when the workspace was created. */
             owner: string;
+            /** @description Previews is each of its preview ports' URL as a browser opens it (ADR-040): the ports its recorded network names that server.workspaces.network still allows, the ones the edge serves, on the edge's previews domain; none where the edge serves no previews or its network does not read. A URL is where its preview would be, not that it answers: a workspace that is not running serves none. */
+            previews: components["schemas"]["apiwire.PreviewURL"][];
             /** @description Recovery says why a workspace needs recovery, which only an operator gives it. */
             recovery: string;
             /** @description Ref is the ref its checkout was asked to be cloned at, empty for the repository's default branch; Clone is what became of that clone (pending, cloned or refused, empty when none was asked, as for a fork), and CloneRefusal why a refused one was, labelled where it is the guest's word (#1150). */
