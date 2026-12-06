@@ -3997,7 +3997,7 @@ func (h *Host) tendLost(ctx context.Context, lost []*attached, running map[strin
 		// that does not show it proves it gone, and its rules come off when this node's record names
 		// it, read or there and unreadable, which only this node writes (#1489); with none they go back
 		// to what was found, for the proof rules found need.
-		if !running[a.Key] || a.detached || h.isDetached(a.Key) {
+		if !running[a.Key] || a.detached {
 			h.mu.Lock()
 			h.takeLocked(a.Key)
 			a.lost = false
