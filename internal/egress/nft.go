@@ -290,6 +290,10 @@ type binding struct {
 	// public says prefixes are every public destination (#1320), derived from the host's own
 	// networks, so its set is written whole at every install, never added to.
 	public bool
+	// tcpOnly admits only TCP to what the guest's names answered: a browser session's list of
+	// allowed hosts (#1031), whose browser has QUIC off, so UDP to a listed host's address (QUIC,
+	// or a datagram aimed past the list's name) is refused at the host as well as in Chrome.
+	tcpOnly bool
 	// refuse is what a workspace (Routed) is refused whatever its list or level (#1320): the
 	// internal ranges, the host's own networks and the operator's deny list
 	// (workspacenet.RefusedRanges).
@@ -509,7 +513,11 @@ func attachScript(b binding) string {
 			rule("job", "ip daddr { %s } goto deny_%s", strings.Join(nets, ", "), b.key)
 		}
 
-		rule("job", "ip daddr @allow_%s accept", b.key)
+		if b.tcpOnly {
+			rule("job", "ip daddr @allow_%s meta l4proto tcp accept", b.key)
+		} else {
+			rule("job", "ip daddr @allow_%s accept", b.key)
+		}
 		rule("job", "ip daddr @cidr_%s accept", b.key)
 		rule("job", "goto deny_%s", b.key)
 

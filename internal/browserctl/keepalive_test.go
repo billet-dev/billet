@@ -416,6 +416,7 @@ func TestAKeepAliveUnderAListNoNodeEnforcesIsNotRun(t *testing.T) {
 	t.Parallel()
 
 	h := newKeepAliveHarness(t)
+	h.registerAt(t, nodeapi.VersionBrowserHosts-1)
 
 	if _, err := h.a.SetApplicationAllowedHosts(t.Context(), h.app.ID, []string{"www.amazon.com"},
 		"operator test"); err != nil {

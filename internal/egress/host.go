@@ -41,6 +41,11 @@ const (
 	// still reaching every public address, which is why such a workspace is removed before a
 	// rollback (docs/operating/workspaces.md).
 	publicSchema = 3
+	// hostsSchema is a browser session's list of allowed hosts (#1031): listed, its allow list
+	// exact names compiled without GitHub's runner endpoints (CompileHosts), written only for such
+	// a guest. A billet rolled back below it cannot read the file, so the guest is lost and closed,
+	// never read as a list that adds GitHub's endpoints, nor as open.
+	hostsSchema = 4
 	// maxRecordBytes bounds reading a file this package writes.
 	maxRecordBytes = 1 << 20
 	recordSuffix   = ".json"
@@ -1515,7 +1520,7 @@ func (a *attached) binding(local hostNets) binding {
 	b := binding{
 		key: a.Key, iface: a.Interface, kind: a.Kind, gateway: a.gateway, mark: a.mark, port: a.fwd.port,
 		listed: a.listed, prefixes: a.policy.prefixes, storage: a.policy.Storage(), storageClosed: a.storageOff,
-		local: local.addrs, public: a.policy.IsPublic(),
+		local: local.addrs, public: a.policy.IsPublic(), tcpOnly: a.policy.IsHosts(),
 	}
 
 	if a.Kind == Routed && b.listed {
@@ -1557,6 +1562,11 @@ func (h *Host) install(ctx context.Context, a *attached, b binding) error {
 	if b.public && b.kind != Routed {
 		return fmt.Errorf("egress: %s is a %s guest, and only a workspace's egress is every public destination",
 			b.key, b.kind)
+	}
+
+	if b.tcpOnly && b.kind != Routed {
+		return fmt.Errorf("egress: %s is a %s guest, and a list of allowed hosts is a browser session's", b.key,
+			b.kind)
 	}
 
 	if len(a.policy.Deny()) > 0 && b.kind != Routed {
@@ -1986,9 +1996,18 @@ func policyOf(file attachmentFile) (*Policy, error) {
 		return Observe(), nil
 	}
 
-	p, err := Compile(file.Allow)
-	if file.Public {
-		p, err = Public(), nil
+	var (
+		p   *Policy
+		err error
+	)
+
+	switch {
+	case file.Public:
+		p = Public()
+	case file.Hosts:
+		p, err = CompileHosts(file.Allow)
+	default:
+		p, err = Compile(file.Allow)
 	}
 
 	if err == nil && len(file.Deny) > 0 {
@@ -2126,20 +2145,21 @@ func (h *Host) reinstall(ctx context.Context, a *attached, local hostNets, gone 
 	a.admitted = map[netip.Addr]struct{}{}
 }
 
-// ServesPublic says whether this process serves the guest of key under a public policy refusing
-// exactly deny, a full workspace's egress (#1320, #1469): its rules written from it and not lost
-// since. A guest it serves open or with another deny list, one it does not serve at all (an
-// earlier process's, not yet restored) and one whose rules it lost are not, so could-not-tell is
-// never public; one owed only its removal or whose detach was refused is no live entry at all.
-// One this process closed, its rules not proved in force, is: it is still served under that
-// policy, and closed is stricter.
-func (h *Host) ServesPublic(key string, deny []netip.Prefix) bool {
+// Serves says whether this process serves the guest of key under exactly want (Policy.Same): a
+// browser session's start's full workspace egress (#1320, #1469) or its list of allowed hosts
+// (#1031), refusing exactly its deny list, its rules written from it and not lost since. A guest
+// served under any other policy, one it does not serve at all (an earlier process's, not yet
+// restored) and one whose rules it lost are not, so could-not-tell is never served as asked; one
+// owed only its removal or whose detach was refused is no live entry at all. One this process
+// closed, its rules not proved in force, is: it is still served under that policy, and closed is
+// stricter. Nil is never served.
+func (h *Host) Serves(key string, want *Policy) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
 	a := h.live[key]
 
-	return a != nil && !a.lost && a.policy.IsPublic() && slices.Equal(a.policy.Deny(), deny)
+	return a != nil && !a.lost && a.policy.Same(want)
 }
 
 // Ready says whether a listed guest can be attached here: nil, or why not.
@@ -2732,6 +2752,11 @@ func (h *Host) attach(ctx context.Context, a Attachment, p *Policy, reserved uin
 	if p.IsPublic() && a.Kind != Routed {
 		return fmt.Errorf("egress: %s is a %s guest, and only a workspace's egress is every public destination",
 			a.Key, a.Kind)
+	}
+
+	if p.IsHosts() && a.Kind != Routed {
+		return fmt.Errorf("egress: %s is a %s guest, and a list of allowed hosts is a browser session's", a.Key,
+			a.Kind)
 	}
 
 	if len(p.Deny()) > 0 && a.Kind != Routed {
@@ -4325,6 +4350,9 @@ type attachmentFile struct {
 	// 3 alone, written for a guest with either.
 	Public bool     `json:"public,omitempty"`
 	Deny   []string `json:"deny,omitempty"`
+	// Hosts is a browser session's list of allowed hosts (#1031): Allow is exact names, compiled
+	// without GitHub's runner endpoints. Schema 4 alone, written for such a guest only.
+	Hosts bool `json:"hosts,omitempty"`
 }
 
 // attachment is what the file says the guest was attached as. A gateway or an
@@ -4360,7 +4388,7 @@ func (h *Host) writeFile(a Attachment, p *Policy, mark uint32) error {
 	file := attachmentFile{
 		Schema: recordSchema, Key: a.Key, Interface: a.Interface, Kind: a.Kind, Network: a.Network,
 		Listed: p.Listed(), Allow: p.allow, Storage: prefixStrings(p.Storage()), Mark: mark, Public: p.IsPublic(),
-		Deny: prefixStrings(p.Deny()),
+		Deny: prefixStrings(p.Deny()), Hosts: p.IsHosts(),
 	}
 
 	if len(file.Deny) == 0 {
@@ -4377,8 +4405,11 @@ func (h *Host) writeFile(a Attachment, p *Policy, mark uint32) error {
 
 	// A GUEST THAT NEEDS NEITHER IS WRITTEN AS SCHEMA 1, which is all it is: a node rolled
 	// back to a billet that reads only schema 1 then still serves every bridge guest this
-	// one attached, rather than sending their DNS nowhere. A PUBLIC GUEST IS SCHEMA 3.
+	// one attached, rather than sending their DNS nowhere. A PUBLIC GUEST IS SCHEMA 3, AND
+	// A SESSION'S LIST OF ALLOWED HOSTS SCHEMA 4 (#1031), its deny list with it.
 	switch {
+	case file.Hosts:
+		file.Schema = hostsSchema
 	case file.Public || len(file.Deny) > 0:
 		file.Schema = publicSchema
 	case file.Gateway == "" && file.Upstream == "":
@@ -4445,7 +4476,8 @@ func parseRecord(data []byte, key string) (attachmentFile, error) {
 	// which is every guest an earlier billet attached. SCHEMA 3 IS A PUBLIC GUEST'S, and
 	// only its: public on another schema, or schema 3 without it, is a file this cannot read
 	// as it says.
-	if (file.Schema != recordSchema && file.Schema != 1 && file.Schema != publicSchema) || file.Key != key {
+	if (file.Schema != recordSchema && file.Schema != 1 && file.Schema != publicSchema &&
+		file.Schema != hostsSchema) || file.Key != key {
 		return attachmentFile{}, fmt.Errorf("egress: the policy file of %s is schema %d for %q", key, file.Schema,
 			file.Key)
 	}
@@ -4466,9 +4498,22 @@ func parseRecord(data []byte, key string) (attachmentFile, error) {
 		return attachmentFile{}, fmt.Errorf("egress: read the policy of %s: %w", key, err)
 	}
 
-	if (file.Schema == publicSchema) != (file.Public || len(file.Deny) > 0) {
+	// SCHEMA 4 IS A SESSION'S LIST OF ALLOWED HOSTS, and only its (#1031): hosts on another schema, or
+	// schema 4 without it, is a file this cannot read as it says; a deny list goes with it there.
+	if (file.Schema == hostsSchema) != file.Hosts {
+		return attachmentFile{}, fmt.Errorf("egress: the policy file of %s is schema %d, hosts %t", key, file.Schema,
+			file.Hosts)
+	}
+
+	if !file.Hosts && (file.Schema == publicSchema) != (file.Public || len(file.Deny) > 0) {
 		return attachmentFile{}, fmt.Errorf("egress: the policy file of %s is schema %d, public %t, with %d "+
 			"denied networks", key, file.Schema, file.Public, len(file.Deny))
+	}
+
+	if file.Hosts && (!file.Listed || file.Public || len(file.Allow) == 0 || len(file.Allow) > MaxHosts ||
+		file.Kind != Routed || len(file.Storage) > 0) {
+		return attachmentFile{}, fmt.Errorf("egress: the policy file of %s is a session's allowed hosts and is not "+
+			"a listed routed guest's list of 1 to %d hosts with no storage network", key, MaxHosts)
 	}
 
 	if len(file.Deny) > 0 && (!file.Listed || file.Kind != Routed || len(file.Deny) > MaxDeny) {

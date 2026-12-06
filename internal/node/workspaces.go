@@ -918,6 +918,12 @@ func workspaceSpec(name string, cmd nodeapi.WorkspaceCommand, deliveries provide
 		return provider.Spec{}, errors.New("a workspace's command names its network, and this one names none")
 	}
 
+	// A LIST OF ALLOWED HOSTS IS A BROWSER SESSION'S (#1031): a workspace naming one says something
+	// the plane did not mean, and starts nothing rather than running without it.
+	if len(cmd.Network.Hosts) > 0 {
+		return provider.Spec{}, errors.New("the workspace's network names a browser session's list of allowed hosts")
+	}
+
 	policy, err := egress.Compile(cmd.Network.Allow)
 	if err != nil {
 		return provider.Spec{}, fmt.Errorf("the workspace's egress list: %w", err)

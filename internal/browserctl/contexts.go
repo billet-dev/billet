@@ -298,14 +298,20 @@ func (r *Requests) notBefore(ctx context.Context, goldens []string, pinned strin
 // only where it can be saved.
 const launchWire = max(nodeapi.VersionBrowserPublic, nodeapi.VersionBrowserContexts)
 
-// launchWireOf is the oldest wire session s's launch goes to: launchWire, and for a
-// keep-alive's session (#1032) only a process that probes.
+// launchWireOf is the oldest wire session s's launch goes to: launchWire, for a keep-alive's
+// session (#1032) only a process that probes, and for a session held to a list of allowed hosts
+// (#1031) only one that enforces it.
 func launchWireOf(s browser.Session) int {
+	wire := launchWire
 	if s.KeepAliveRun != "" {
-		return max(launchWire, nodeapi.VersionBrowserProbe)
+		wire = max(wire, nodeapi.VersionBrowserProbe)
 	}
 
-	return launchWire
+	if s.AllowedHosts != nil || s.AllowedHostsUnreadable {
+		wire = max(wire, nodeapi.VersionBrowserHosts)
+	}
+
+	return wire
 }
 
 // profileOf is the profile a session's start restores, pushed to its node first: none for

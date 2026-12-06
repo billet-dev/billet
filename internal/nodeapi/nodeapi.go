@@ -188,7 +188,7 @@ const (
 	MinVersion = 12
 
 	// Version is the newest wire this build speaks, and the one it prefers.
-	Version = 94
+	Version = 95
 
 	// VersionNodeRelease is the version from which a registration names the
 	// node's release.
@@ -1266,6 +1266,15 @@ const (
 	// ends node_too_old once its window passes, saying to upgrade them. MinVersion does not
 	// move.
 	VersionScheduledRuns = 94
+
+	// VersionBrowserHosts is the version from which a node enforces a browser session's list of
+	// allowed hosts (#1031): a start whose network names Hosts, not Public, runs reaching only
+	// those exact hosts, its own resolver answering no other name and its own chain refusing what a
+	// workspace's does, and its browser's managed policy blocking every other URL, QUIC and WebRTC's
+	// non-proxied UDP. A session with a list is placed only on a host at it, and its start is never
+	// sent below it: a node below it decodes the start leniently and would not read Hosts, though
+	// it refuses a browser network that is not every public destination. MinVersion does not move.
+	VersionBrowserHosts = 95
 )
 
 // UpgradeClaimEvery is how often a node reports its host's upgrade claim: often

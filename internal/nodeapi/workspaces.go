@@ -1181,6 +1181,10 @@ type WorkspaceNetwork struct {
 	// Public, with no list and no preview port.
 	Public bool     `json:"public,omitempty"`
 	Deny   []string `json:"deny,omitempty"`
+	// Hosts, from VersionBrowserHosts, is a browser session's list of allowed hosts (#1031): exact
+	// DNS names, its only destinations, with Public false, Allow empty and its deny list still
+	// refused. Never sent below it, nor for a workspace.
+	Hosts []string `json:"hosts,omitempty"`
 }
 
 // PreviewURL is one preview port's URL.

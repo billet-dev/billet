@@ -73,7 +73,8 @@ type Browsers interface {
 	// Start launches from id, restoring pack first when it is not nil, and answers once
 	// the identity is verified on a page. With learn, id names no guest field and the
 	// engine reads each from its page (GuestFields) before it verifies the rest.
-	Start(ctx context.Context, id Identity, learn bool, pack io.Reader) (Started, error)
+	// With hosts, Chrome is held to that list of allowed hosts by its policy (#1031); nil is none.
+	Start(ctx context.Context, id Identity, learn bool, hosts []string, pack io.Reader) (Started, error)
 	// Stop ends launch's browser and, if save, packs its profile. A save asked of a
 	// launch that already stopped with one answers that pack again, so a node that lost
 	// the answer asks again and hears it; a launch that is not the engine's is
@@ -127,6 +128,10 @@ type controlRequest struct {
 	SignedIn  string `json:"signed_in,omitempty"`
 	SignedOut string `json:"signed_out,omitempty"`
 	Within    int64  `json:"within,omitempty"`
+	// Hosts is a start's list of allowed hosts (#1031), which Chrome's policy holds the launch
+	// to: an engine older than it refuses the request (strict decoding), so a guest that could
+	// not hold Chrome to it never starts one without it.
+	Hosts []string `json:"hosts,omitempty"`
 }
 
 // probing says req carries any of a probe's fields, which only a probe may.
@@ -360,7 +365,8 @@ func extend(conn net.Conn, d time.Duration, log *slog.Logger) {
 }
 
 func answerStatus(req controlRequest, b Browsers) controlReply {
-	if len(req.Identity) != 0 || req.Profile != 0 || req.Save || req.Launch != "" || req.Learn || req.probing() {
+	if len(req.Identity) != 0 || req.Profile != 0 || req.Save || req.Launch != "" || req.Learn || req.probing() ||
+		req.Hosts != nil {
 		return refused(ErrRequestInvalid)
 	}
 
@@ -401,7 +407,7 @@ func answerStart(ctx context.Context, conn net.Conn, br *bufio.Reader, req contr
 		source = pack
 	}
 
-	started, err := b.Start(ctx, id, req.Learn, source)
+	started, err := b.Start(ctx, id, req.Learn, req.Hosts, source)
 	if err != nil {
 		log.Info("a start was refused", "code", string(firstCode(err)))
 
@@ -444,7 +450,8 @@ func lingerOver(conn net.Conn, rest *exactReader) {
 func answerStop(ctx context.Context, conn net.Conn, req controlRequest, b Browsers,
 	log *slog.Logger,
 ) (controlReply, *Saved) {
-	if len(req.Identity) != 0 || req.Profile != 0 || req.Learn || req.probing() || !launchShape.MatchString(req.Launch) {
+	if len(req.Identity) != 0 || req.Profile != 0 || req.Learn || req.probing() || req.Hosts != nil ||
+		!launchShape.MatchString(req.Launch) {
 		return refused(ErrRequestInvalid), nil
 	}
 
@@ -473,7 +480,8 @@ func answerProbe(ctx context.Context, conn net.Conn, req controlRequest, b Brows
 	p := Probe{URL: req.URL, SignedIn: req.SignedIn, SignedOut: req.SignedOut,
 		Within: time.Duration(req.Within) * time.Millisecond}
 
-	if len(req.Identity) != 0 || req.Profile != 0 || req.Save || req.Learn || !launchShape.MatchString(req.Launch) ||
+	if len(req.Identity) != 0 || req.Profile != 0 || req.Save || req.Learn || req.Hosts != nil ||
+		!launchShape.MatchString(req.Launch) ||
 		CheckProbe(p) != nil {
 		return refused(ErrRequestInvalid)
 	}
@@ -718,7 +726,37 @@ func sendRequest(conn net.Conn, req controlRequest) error {
 // THE PACK'S SOURCE IS THE NODE'S OWN, and must not stall: a refusal or the deadline
 // closes the connection, which ends a write, but a read of the source is the source's.
 func Start(ctx context.Context, conn net.Conn, id Identity, pack io.Reader, size int64) (Started, error) {
-	return start(ctx, conn, id, false, pack, size)
+	return start(ctx, conn, id, false, nil, pack, size)
+}
+
+// StartHeld is Start, or StartLearning with learn, for a launch whose Chrome is held to hosts,
+// a list of allowed hosts (#1031): an engine that cannot hold it to one refuses the request,
+// which is ErrEngineTooOld, never a start without it.
+func StartHeld(ctx context.Context, conn net.Conn, id Identity, learn bool, hosts []string, pack io.Reader,
+	size int64,
+) (Started, error) {
+	if hosts == nil {
+		if learn {
+			return StartLearning(ctx, conn, id, pack, size)
+		}
+
+		return Start(ctx, conn, id, pack, size)
+	}
+
+	if err := checkHosts(hosts); err != nil {
+		return Started{}, err
+	}
+
+	if learn {
+		id = id.Chosen()
+	}
+
+	started, err := start(ctx, conn, id, learn, hosts, pack, size)
+	if errors.Is(err, ErrRequestInvalid) {
+		return Started{}, fmt.Errorf("%w: %w", ErrEngineTooOld, err)
+	}
+
+	return started, err
 }
 
 // StartLearning is Start for a launch whose guest fields the engine reads from its page
@@ -727,7 +765,7 @@ func Start(ctx context.Context, conn net.Conn, id Identity, pack io.Reader, size
 // as the guest's, and pinned by a context, #1023) and every other field exactly id's. An
 // engine that cannot learn is ErrEngineTooOld.
 func StartLearning(ctx context.Context, conn net.Conn, id Identity, pack io.Reader, size int64) (Started, error) {
-	started, err := start(ctx, conn, id.Chosen(), true, pack, size)
+	started, err := start(ctx, conn, id.Chosen(), true, nil, pack, size)
 	if errors.Is(err, ErrRequestInvalid) {
 		return Started{}, fmt.Errorf("%w: %w", ErrEngineTooOld, err)
 	}
@@ -736,7 +774,8 @@ func StartLearning(ctx context.Context, conn net.Conn, id Identity, pack io.Read
 }
 
 // start is Start and StartLearning.
-func start(ctx context.Context, conn net.Conn, id Identity, learn bool, pack io.Reader, size int64,
+func start(ctx context.Context, conn net.Conn, id Identity, learn bool, hosts []string, pack io.Reader,
+	size int64,
 ) (Started, error) {
 	unbind, err := bound(ctx, conn, requestBound+transferBound+startBound)
 	if err != nil {
@@ -763,7 +802,8 @@ func start(ctx context.Context, conn net.Conn, id Identity, learn bool, pack io.
 		return Started{}, err
 	}
 
-	if err := sendRequest(conn, controlRequest{Op: opStart, Identity: ident, Profile: size, Learn: learn}); err != nil {
+	if err := sendRequest(conn, controlRequest{Op: opStart, Identity: ident, Profile: size, Learn: learn,
+		Hosts: hosts}); err != nil {
 		return Started{}, err
 	}
 

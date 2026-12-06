@@ -17,6 +17,10 @@ type Policy struct {
 	// public is a workspace's full egress (#1320): listed, and admitting every public
 	// destination (workspacenet.PublicRanges) rather than a list.
 	public bool
+	// hosts is a browser session's list of allowed hosts (#1031): listed, its entries exact
+	// names alone, compiled without GitHub's runner endpoints, which a session's own list must
+	// not carry unseen.
+	hosts bool
 	// allow is the operator's entries as written, without the built-in ones, so a
 	// restart compiles what the launch compiled under this binary's built-ins.
 	allow    []string
@@ -129,6 +133,45 @@ func Compile(allow []string) (*Policy, error) {
 	return p, nil
 }
 
+// MaxHosts bounds a session's list of allowed hosts (application.MaxAllowedHosts holds the
+// same bound).
+const MaxHosts = 64
+
+// CompileHosts is the policy of a browser session restricted to hosts (#1031): listed, each
+// entry an exact DNS name, and nothing else (no GitHub endpoint, no wildcard, no address). An
+// entry that is not one, an empty list, a host named twice or more than MaxHosts is an error,
+// so a start whose list arrived unreadable is refused and never runs open.
+func CompileHosts(hosts []string) (*Policy, error) {
+	switch {
+	case len(hosts) == 0:
+		return nil, errors.New("egress: a session's list of allowed hosts names no host")
+	case len(hosts) > MaxHosts:
+		return nil, fmt.Errorf("egress: a session's list of %d allowed hosts, over the %d one may have", len(hosts),
+			MaxHosts)
+	}
+
+	p := &Policy{listed: true, hosts: true, allow: slices.Clone(hosts), exact: map[string]struct{}{}}
+
+	for i, raw := range hosts {
+		entry, err := config.ParseEgressEntry(raw)
+
+		switch {
+		case err != nil:
+			return nil, fmt.Errorf("egress: allowed host %d: %w", i+1, err)
+		case entry.Prefix.IsValid() || entry.Wildcard || entry.Name != raw:
+			return nil, fmt.Errorf("egress: allowed host %d is not an exact lower-case DNS name", i+1)
+		}
+
+		if _, twice := p.exact[entry.Name]; twice {
+			return nil, fmt.Errorf("egress: allowed host %d names a host named before it", i+1)
+		}
+
+		p.exact[entry.Name] = struct{}{}
+	}
+
+	return p, nil
+}
+
 // Public is the policy of a workspace whose egress is full (#1320): LISTED, so its rules are
 // put back after a restart or a flush, it reaches its credential home's storage as a list
 // does, and every internal range, the host and its other guests stay refused by the rules
@@ -142,6 +185,41 @@ func (p *Policy) Listed() bool { return p != nil && p.listed }
 
 // IsPublic reports whether the guest's list is every public destination.
 func (p *Policy) IsPublic() bool { return p != nil && p.public }
+
+// IsHosts reports whether the guest's list is a browser session's allowed hosts (#1031).
+func (p *Policy) IsHosts() bool { return p != nil && p.hosts }
+
+// Hosts is a browser session's allowed hosts, sorted, nil for any other policy.
+func (p *Policy) Hosts() []string {
+	if !p.IsHosts() {
+		return nil
+	}
+
+	out := slices.Clone(p.allow)
+	slices.Sort(out)
+
+	return out
+}
+
+// Same says p and q admit the same: both open, or both listed alike (public, a session's hosts
+// or a list) with the same entries, deny list and storage networks. Nil is never the same as
+// anything.
+func (p *Policy) Same(q *Policy) bool {
+	if p == nil || q == nil {
+		return false
+	}
+
+	sorted := func(s []string) []string {
+		out := slices.Clone(s)
+		slices.Sort(out)
+
+		return out
+	}
+
+	return p.listed == q.listed && p.public == q.public && p.hosts == q.hosts &&
+		slices.Equal(sorted(p.allow), sorted(q.allow)) && slices.Equal(p.Deny(), q.Deny()) &&
+		slices.Equal(p.Storage(), q.Storage())
+}
 
 // AllowsName reports whether a listed guest may resolve name, which is lower
 // case with no terminal dot (see readQuestion). An open guest may resolve any, and so

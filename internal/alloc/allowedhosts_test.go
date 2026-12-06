@@ -91,7 +91,7 @@ func TestAnApplicationsAllowedHostsAreReplacedWholeAndRecorded(t *testing.T) {
 	}
 }
 
-// NO SESSION WITH A LIST IS RECORDED WHILE NO NODE ENFORCES ONE (#1031): a session its
+// NO SESSION WITH A LIST IS RECORDED WHERE NO HOST ENFORCES ONE (#1031): a session its
 // application's list holds, or one that asks for a list, is refused as not enforced before
 // anything is charged, never placed where it would reach every public destination, and never
 // answered as no room; one with no list is placed as before.
@@ -193,9 +193,9 @@ func TestASessionsListNeverWidensItsApplications(t *testing.T) {
 }
 
 // A DEPLOYMENT THAT REQUIRES A LIST REFUSES A SESSION WITH NONE (server.browsers.require_allowed_hosts,
-// #1031): its application, its context and its request name none between them. While no node
-// enforces a list, naming one would only be refused too, so the requirement's refusal is that
-// one, never the request's fault; a session with a list is refused as not enforced.
+// #1031): its application, its context and its request name none between them, which a request
+// naming one mends; and a session with a list where no host enforces one is refused as not
+// enforced, never as the requirement's.
 func TestARequiredListRefusesASessionWithNone(t *testing.T) {
 	a, epoch := newBrowserAllocator(t, nil)
 	WithAllowedHostsRequired(true)(a)
@@ -206,8 +206,7 @@ func TestARequiredListRefusesASessionWithNone(t *testing.T) {
 	_, _, err := a.CreateBrowserSession(t.Context(), aSessionRequest(app, g))
 	if !errors.Is(err, ErrAllowedHostsRequired) || errors.Is(err, ErrAllowedHosts) ||
 		!strings.Contains(err.Error(), "requires a list") {
-		t.Fatalf("a session with no list under the requirement answered %v, want ErrAllowedHostsNotEnforced "+
-			"naming the requirement", err)
+		t.Fatalf("a session with no list under the requirement answered %v, want ErrAllowedHostsRequired", err)
 	}
 
 	listed := aSessionRequest(app, g)

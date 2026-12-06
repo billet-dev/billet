@@ -127,17 +127,24 @@ func (a *Allocator) createSessionTx(ctx context.Context, tx *sql.Tx, req Browser
 		q := state.WriteQueries(tx)
 
 		// THE LIST IT WOULD RUN UNDER IS JUDGED FIRST (#1031), before a quota or a context's writer
-		// answers with a wait: a list no node enforces, or lists that name nothing in common, are
+		// answers with a wait: a list no host enforces, or lists that name nothing in common, are
 		// answers no waiting changes, so none is told to try again before it.
 		hosts, err := a.sessionHostsTx(ctx, q, req)
 		if err != nil {
 			return err
 		}
 
-		// NO NODE ENFORCES A LIST YET (#1031): a session with one is refused here, never
-		// placed where it would run reaching every public destination.
+		// A LIST NO HOST ENFORCES IS REFUSED HERE, never placed where it would run reaching every
+		// public destination; one a host enforces is placed only on such a host, below.
 		if hosts != nil {
-			return ErrAllowedHostsNotEnforced
+			var enforced bool
+			if enforced, err = a.allowedHostsEnforcedTx(ctx, tx); err != nil {
+				return err
+			}
+
+			if !enforced {
+				return ErrAllowedHostsNotEnforced
+			}
 		}
 
 		// A CONTEXT'S WRITER AND ITS PIN ARE DECIDED WHERE THE SESSION IS RECORDED, as its
@@ -202,6 +209,11 @@ func (a *Allocator) createSessionTx(ctx context.Context, tx *sql.Tx, req Browser
 		// A KEEP-ALIVE'S SESSION ONLY WHERE ITS PROBE CAN BE ASKED (KeepAliveWireVersion).
 		if req.KeepAliveRun != "" {
 			minWire = max(minWire, KeepAliveWireVersion)
+		}
+
+		// A LISTED SESSION ONLY WHERE ITS LIST IS ENFORCED (BrowserHostsWireVersion, #1031).
+		if hosts != nil {
+			minWire = max(minWire, BrowserHostsWireVersion)
 		}
 
 		node, site, cost, ok, err := a.placeWorkspaceCompute(ctx, tx, golden.VCPU, golden.Memory,

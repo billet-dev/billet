@@ -70,6 +70,11 @@ const BrowserPublicWireVersion = 90
 // is never sent the probe the session is for, so its run could only end unknown (#1032).
 const KeepAliveWireVersion = 91
 
+// BrowserHostsWireVersion is the oldest wire a browser session held to a list of allowed hosts is
+// placed on (nodeapi.VersionBrowserHosts, #1031, mirrored and held equal by the same test): an
+// older node is never sent the list, and a session with one never runs reaching more.
+const BrowserHostsWireVersion = 95
+
 // ApplicationGoldenWireVersion is the oldest wire a golden build that declares an
 // application is placed on (nodeapi.VersionApplicationStarts, #518, mirrored and held equal
 // by the same test): an older node would build the image alone, or take the claim of a

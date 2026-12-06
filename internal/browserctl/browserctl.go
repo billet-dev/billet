@@ -849,14 +849,15 @@ func (c *Controller) session(ctx context.Context, s browser.Session, cmp workspa
 	return nil
 }
 
-// startCarriesItsList refuses to ask for a session's start, first or again, when it has a list
-// of allowed hosts or one that does not read (#1031): this plane sends no list, so such a
-// session is asked nothing and released at its start bound. A compute being stopped or gone is
-// carried as any other's, and one already running was started with its list.
+// startCarriesItsList refuses to ask for a session's start, first or again, when its list of
+// allowed hosts does not read (#1031): what it would reach cannot be told, so it is asked nothing
+// and released at its start bound. A readable list is carried on its start (launchBody), and
+// only to a process that enforces it (launchWireOf). A compute being stopped or gone is carried
+// as any other's, and one already running was started with its list.
 func startCarriesItsList(s browser.Session) error {
-	if s.AllowedHosts != nil || s.AllowedHostsUnreadable {
-		return fmt.Errorf("session %s has a list of allowed hosts, which no start this control plane sends "+
-			"carries", s.ID)
+	if s.AllowedHostsUnreadable {
+		return fmt.Errorf("session %s's list of allowed hosts is not one billet wrote, so no start carries it",
+			s.ID)
 	}
 
 	return nil
@@ -971,10 +972,20 @@ func (c *Controller) launchBody(s browser.Session, g workspace.Golden, profile *
 	return nodeapi.WorkspaceCommand{
 		Image: g.Image, VCPU: g.VCPU, Memory: g.Memory, Snapshot: g.Snapshot, Golden: workspacectl.GoldenEvidence(g),
 		Browser: &nodeapi.BrowserStart{Session: s.ID, Identity: s.Asked, Learn: s.Learn, Profile: profile},
-		// A FULL WORKSPACE'S EGRESS AND THE OPERATOR'S DENY LIST (#1469), which only a process at
-		// VersionBrowserPublic applies, so none is sent below it (launchWire).
-		Network: &nodeapi.WorkspaceNetwork{Public: true, Deny: slices.Clone(c.deny)},
+		Network: sessionNetwork(s, c.deny),
 	}
+}
+
+// sessionNetwork is s's egress as its start names it: its list of allowed hosts (#1031), which
+// only a process at VersionBrowserHosts applies, or a full workspace's (#1469), which only one
+// at VersionBrowserPublic does, so neither is sent below its wire (launchWireOf); with the
+// operator's deny list either way.
+func sessionNetwork(s browser.Session, deny []string) *nodeapi.WorkspaceNetwork {
+	if s.AllowedHosts != nil {
+		return &nodeapi.WorkspaceNetwork{Hosts: slices.Clone(s.AllowedHosts), Deny: slices.Clone(deny)}
+	}
+
+	return &nodeapi.WorkspaceNetwork{Public: true, Deny: slices.Clone(deny)}
 }
 
 // answeredAgain asks a running compute's node for the start it already took, which it

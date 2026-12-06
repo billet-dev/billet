@@ -346,7 +346,7 @@ func TestABrowserForkNotServedAsAFullWorkspaceIsRestoredAfresh(t *testing.T) {
 			vmm != nil)
 	}
 
-	if !h.p.egress.ServesPublic(theInstance, denied.Egress.Deny()) {
+	if !h.p.egress.Serves(theInstance, denied.Egress) {
 		t.Error("the fork restored with the deny list does not refuse it")
 	}
 
@@ -361,7 +361,7 @@ func TestABrowserForkNotServedAsAFullWorkspaceIsRestoredAfresh(t *testing.T) {
 		t.Errorf("the launches asked %d proofs, want the two fresh forks' one each", got-proofs)
 	}
 
-	if !h.p.egress.ServesPublic(theInstance, nil) {
+	if !h.p.egress.Serves(theInstance, egress.Public()) {
 		t.Error("the fresh fork is not served as a full workspace")
 	}
 

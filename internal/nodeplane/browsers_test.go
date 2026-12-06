@@ -60,14 +60,20 @@ func TestABrowserLaunchThatIsNotOneIsRefusedBeforeAnythingIsQueued(t *testing.T)
 	p := New(nil, "test-deployment", time.Minute)
 
 	for name, change := range map[string]func(*nodeapi.WorkspaceCommand){
-		"no browser":     func(c *nodeapi.WorkspaceCommand) { c.Browser = nil },
-		"no session":     func(c *nodeapi.WorkspaceCommand) { c.Browser.Session = "" },
-		"no compute":     func(c *nodeapi.WorkspaceCommand) { c.Compute = "c1" },
-		"no identity":    func(c *nodeapi.WorkspaceCommand) { c.Browser.Identity = "" },
-		"no network":     func(c *nodeapi.WorkspaceCommand) { c.Network = nil },
-		"said open":      func(c *nodeapi.WorkspaceCommand) { c.Network, c.Browser.Open = nil, true },
-		"open beside":    func(c *nodeapi.WorkspaceCommand) { c.Browser.Open = true },
-		"not public":     func(c *nodeapi.WorkspaceCommand) { c.Network.Public = false },
+		"no browser":  func(c *nodeapi.WorkspaceCommand) { c.Browser = nil },
+		"no session":  func(c *nodeapi.WorkspaceCommand) { c.Browser.Session = "" },
+		"no compute":  func(c *nodeapi.WorkspaceCommand) { c.Compute = "c1" },
+		"no identity": func(c *nodeapi.WorkspaceCommand) { c.Browser.Identity = "" },
+		"no network":  func(c *nodeapi.WorkspaceCommand) { c.Network = nil },
+		"said open":   func(c *nodeapi.WorkspaceCommand) { c.Network, c.Browser.Open = nil, true },
+		"open beside": func(c *nodeapi.WorkspaceCommand) { c.Browser.Open = true },
+		"not public":  func(c *nodeapi.WorkspaceCommand) { c.Network.Public = false },
+		"public and hosts": func(c *nodeapi.WorkspaceCommand) {
+			c.Network.Hosts = []string{"www.amazon.com"}
+		},
+		"hosts beside a list": func(c *nodeapi.WorkspaceCommand) {
+			c.Network = &nodeapi.WorkspaceNetwork{Hosts: []string{"www.amazon.com"}, Allow: []string{"example.com"}}
+		},
 		"a preview port": func(c *nodeapi.WorkspaceCommand) { c.Network.PreviewPorts = []uint16{3000} },
 		"a preview": func(c *nodeapi.WorkspaceCommand) {
 			c.Network.Previews = []nodeapi.PreviewURL{{Port: 3000, URL: "https://p.example"}}
@@ -88,8 +94,19 @@ func TestABrowserLaunchThatIsNotOneIsRefusedBeforeAnythingIsQueued(t *testing.T)
 	listed.Network.Allow = []string{"example.com"}
 
 	if _, _, err := p.WorkspaceCommand(t.Context(), "nowhere", nodeapi.CommandBrowserLaunch, listed,
-		WorkspaceDispatch{}); err == nil || !strings.Contains(err.Error(), "every public destination and nothing else") {
+		WorkspaceDispatch{}); err == nil || !strings.Contains(err.Error(), "every public destination or its list of "+
+		"allowed hosts, and nothing else") {
 		t.Errorf("a browser launch naming a list = %v, want it refused", err)
+	}
+
+	// A SESSION'S LIST OF ALLOWED HOSTS (#1031) IS A BROWSER LAUNCH'S ALONE.
+	hosted := aBrowserStart()
+	hosted.Browser = nil
+	hosted.Network = &nodeapi.WorkspaceNetwork{Allow: []string{"example.com"}, Hosts: []string{"www.amazon.com"}}
+
+	if _, _, err := p.WorkspaceCommand(t.Context(), "nowhere", nodeapi.CommandWorkspaceLaunch, hosted,
+		WorkspaceDispatch{}); err == nil || !strings.Contains(err.Error(), "list of allowed hosts") {
+		t.Errorf("a workspace launch naming a session's list = %v, want it refused", err)
 	}
 
 	// A BROWSER START ON A WORKSPACE'S FIND IS NOT WHAT IT SAYS.
@@ -170,6 +187,80 @@ func TestABrowserLaunchGoesOnlyToANodeThatKnowsOne(t *testing.T) {
 		!slices.Equal(cmd.Workspace.Network.Deny, aBrowserStart().Network.Deny) {
 		t.Fatalf("a process at the browser sessions' wire polled %+v, %t, %v, want the launch with its start", cmd,
 			took, err)
+	}
+
+	if err := p.Result("n1", "current", nodeapi.CommandResult{ID: cmd.ID, OK: true}); err != nil {
+		t.Fatalf("result: %v", err)
+	}
+
+	if res := <-answered; !res.OK {
+		t.Fatalf("the delivered launch answered %+v", res)
+	}
+}
+
+// A LISTED BROWSER LAUNCH GOES ONLY TO A PROCESS AT VersionBrowserHosts (#1031), whatever its
+// caller's fence named: one below it, which decodes the start leniently and would never read the
+// list, is never handed it, and the launch says it was not delivered; one at it takes it with its
+// hosts.
+func TestAListedBrowserLaunchGoesOnlyToANodeThatEnforcesIt(t *testing.T) {
+	t.Parallel()
+
+	p := New(slog.New(slog.DiscardHandler), deployment, time.Minute, WithRegistrar(&recordingRegistrar{}),
+		WithCommandTimeout(5*time.Second))
+	p.SetPollWindowForTest(50 * time.Millisecond)
+
+	register := func(version int, incarnation string) {
+		t.Helper()
+
+		node := releasedNode()
+		node.Provider = config.ProviderFirecracker
+		node.Version, node.MinVersion, node.Incarnation = version, nodeapi.MinVersion, incarnation
+
+		if _, err := p.Register(t.Context(), node); err != nil {
+			t.Fatalf("register at %d: %v", version, err)
+		}
+	}
+
+	listed := aBrowserStart()
+	listed.Network = &nodeapi.WorkspaceNetwork{Hosts: []string{"www.amazon.com"}, Deny: []string{"198.51.100.0/24"}}
+
+	send := func() chan nodeapi.CommandResult {
+		answered := make(chan nodeapi.CommandResult, 1)
+
+		go func() {
+			res, _, err := p.WorkspaceCommand(t.Context(), "n1", nodeapi.CommandBrowserLaunch, listed,
+				WorkspaceDispatch{MinWire: nodeapi.VersionBrowserPublic})
+			if err != nil {
+				res.Error = err.Error()
+			}
+
+			answered <- res
+		}()
+
+		waitForQueued(t, p, "n1")
+
+		return answered
+	}
+
+	register(nodeapi.VersionBrowserHosts-1, "older")
+	answered := send()
+
+	if cmd, took, err := p.Poll(t.Context(), "n1", "older"); err != nil || took {
+		t.Fatalf("a process below the list's wire was handed %s, %t, %v", cmd.Kind, took, err)
+	}
+
+	if res := <-answered; res.OK || !strings.Contains(res.Error, "was not delivered") || res.Workspace == nil ||
+		!res.Workspace.NotAttempted {
+		t.Fatalf("the listed launch an older process was not handed answered %+v, want not delivered", res)
+	}
+
+	register(nodeapi.VersionBrowserHosts, "current")
+	answered = send()
+
+	cmd, took, err := p.Poll(t.Context(), "n1", "current")
+	if err != nil || !took || cmd.Workspace == nil || cmd.Workspace.Network == nil ||
+		cmd.Workspace.Network.Public || !slices.Equal(cmd.Workspace.Network.Hosts, []string{"www.amazon.com"}) {
+		t.Fatalf("a process at the list's wire polled %+v, %t, %v, want the launch with its hosts", cmd, took, err)
 	}
 
 	if err := p.Result("n1", "current", nodeapi.CommandResult{ID: cmd.ID, OK: true}); err != nil {
