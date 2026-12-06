@@ -24,8 +24,9 @@
 #     tests, by name, whatever changed;
 #   - docs.sh when docs/ changed against BASE;
 #   - the Ansible collection's checks that converge nothing (the retirement shards,
-#     retirement-node-shape, unit-parity, fetch-retry-check) when the collection,
-#     deploy/, ci.yml or the scripts that run them changed against BASE.
+#     retirement-node-shape, unit-parity, fetch-retry-check, ledger-mount-render,
+#     postgres-profile) when the collection, deploy/, ci.yml, internal/ops/host or the
+#     scripts that run them changed against BASE.
 # golangci-lint and sqlc are held to their pins: either one at another version fails
 # the run, and neither lint.sh nor sqlc diff is then asked for a verdict.
 # CI runs more (the race suite, PostgreSQL, the rehearsals, terraform); this is the
@@ -364,10 +365,12 @@ if ! docs_diff=$(git diff --name-only --no-renames "$base" -- docs) ||
 fi
 
 # WHETHER WHAT THE COLLECTION'S STATIC CHECKS READ CHANGED: the collection, the units
-# unit-parity compares its templates with, and the workflow and scripts that place and
-# run its retirement shard. Read with its status, as docs/ is.
+# unit-parity compares its templates with, the workflow and scripts that place and run
+# its retirement shards, and the Go tests those shards partition
+# (check-retirement-shards.py reads internal/ops/host's TestRetirement* names). Read
+# with its status, as docs/ is.
 collection_inputs=(ansible_collections deploy .github/workflows/ci.yml scripts/check-retirement-shards.py
-	scripts/gates/scenario.sh)
+	scripts/gates/scenario.sh internal/ops/host)
 if ! collection_diff=$(git diff --name-only --no-renames "$base" -- "${collection_inputs[@]}") ||
 	! collection_new=$(git ls-files --others --exclude-standard -- "${collection_inputs[@]}"); then
 	cannot_tell "could not read what changed of the Ansible collection's checks' inputs against $base"
@@ -424,21 +427,26 @@ else
 fi
 # THE COLLECTION'S CHECKS THAT CONVERGE NOTHING, as CI's host-lifecycle groups run them
 # (#1607's role template went in without its retained-drift row, and main's
-# retained_drift.py failed): the retirement shards' coverage; retirement-node-shape,
-# which binds every retained operation and template to retained-drift.json and runs the
-# role's refusals, validations and operand producers on localhost, writing only into
-# temporary directories of its own; unit-parity; and fetch-retry-check. Every other
-# scenario converges the role, a binary or a service, which this host must not have
-# done to it, and stays CI's. ansible-core is held to the collection's pin.
+# retained_drift.py failed): the retirement shards' coverage, which needs no Ansible;
+# retirement-node-shape, which binds every retained operation and template to
+# retained-drift.json and runs the role's refusals, validations and operand producers
+# on localhost, writing only into temporary directories of its own and refusing a
+# witness that would reach beyond one; unit-parity; fetch-retry-check; and the two
+# scenarios that only render (ledger-mount-render, postgres-profile). The scenarios
+# left to CI converge the role, a binary or a service, which this host must not have
+# done to it. ansible-core is held to the collection's pin, which a PR that moves the
+# pin meets only once billet-testenv's ansible-core is moved to it (its README's owner
+# installs it as CI does, by pip at the pin).
 if [ -n "$collection_diff$collection_new" ]; then
+	step "the retirement shards" python3 scripts/check-retirement-shards.py
 	ansible_pin=$(cat ansible_collections/junioryono/billet/tests/ansible-core-version 2>/dev/null)
-	if [ -z "$ansible_pin" ] || ! version=$(ansible-playbook --version 2>&1) ||
-		case "$version" in *"[core $ansible_pin]"*) false ;; *) true ;; esac then
-		say "ansible-core is not the collection's pinned ${ansible_pin:-(unread)} (${version%%$'\n'*}); its checks are not run"
+	ansible_version=
+	if [ -z "$ansible_pin" ] || ! ansible_version=$(ansible-playbook --version 2>&1) ||
+		case "$ansible_version" in *"[core $ansible_pin]"*) false ;; *) true ;; esac then
+		say "ansible-core is not the collection's pinned ${ansible_pin:-(unread)} (${ansible_version%%$'\n'*}); its scenarios are not run"
 		failed+=("ansible-core at its pin")
 	else
-		step "the retirement shards" python3 scripts/check-retirement-shards.py
-		for scenario in retirement-node-shape unit-parity fetch-retry-check; do
+		for scenario in retirement-node-shape unit-parity fetch-retry-check ledger-mount-render postgres-profile; do
 			step "the collection's $scenario" "$here/scenario.sh" "$scenario"
 		done
 	fi
