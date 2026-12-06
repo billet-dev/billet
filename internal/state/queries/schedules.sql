@@ -11,7 +11,7 @@ INSERT INTO workspace_schedules
 VALUES (@id, @owner, @organisation, @owner_id, @organisation_id, @repository, @repository_id,
         @name, @ref, @golden_id, @prompt, @agent, @permission_mode, @time_limit_s, @end_policy,
         @keep_hours, @rule_interval, @rule_unit, @rule_days, @rule_position, @rule_kind, @rule_at,
-        @anchor, @timezone, @next_slot, '', '', @created_by, @created_at, @created_at, 0);
+        @anchor, @timezone, @next_slot, @paused_at, '', @created_by, @created_at, @created_at, 0);
 
 -- name: ReadWorkspaceSchedule :one
 SELECT id, owner, organisation, owner_id, organisation_id, repository, repository_id, name, ref,

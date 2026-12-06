@@ -59,18 +59,18 @@ func TestAPromptIsHandedOnlyToAProcessAtItsWire(t *testing.T) {
 		return answered
 	}
 
-	register("behind", nodeapi.VersionAgentPrompt-1)
+	register("behind", nodeapi.VersionScheduledRuns-1)
 	answered := send()
 
 	if cmd, took, err := p.Poll(t.Context(), "n1", "behind"); err != nil || took {
 		t.Fatalf("a process a version behind was handed %s, %t, %v", cmd.Kind, took, err)
 	}
 
-	if res := <-answered; res.OK || !strings.Contains(res.Error, "this command needs "+strconv.Itoa(nodeapi.VersionAgentPrompt)) {
+	if res := <-answered; res.OK || !strings.Contains(res.Error, "this command needs "+strconv.Itoa(nodeapi.VersionScheduledRuns)) {
 		t.Fatalf("a prompt a process a version behind was not handed answered %+v, want its wire named", res)
 	}
 
-	register("at", nodeapi.VersionAgentPrompt)
+	register("at", nodeapi.VersionScheduledRuns)
 	answered = send()
 
 	cmd, took, err := p.Poll(t.Context(), "n1", "at")

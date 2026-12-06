@@ -99,6 +99,10 @@ var (
 	// ErrNoCapacity means the request would exceed a limit. It is an ordinary
 	// outcome — the listener advertises less — not a failure.
 	ErrNoCapacity = errors.New("alloc: no capacity available")
+	// ErrNodeTooOld is no capacity on a host at the wire a workspace needs where there is room
+	// on hosts below it (#1321): upgrading them is what changes it. Always beside
+	// ErrNoCapacity, so a caller that reads only that reads it as before.
+	ErrNodeTooOld = errors.New("alloc: room only on hosts older than the control plane")
 	// ErrFenced means the caller's epoch is stale: this lease was reclaimed and
 	// handed to someone else. The caller must stop writing entirely.
 	ErrFenced = errors.New("alloc: lease was reclaimed by another holder")

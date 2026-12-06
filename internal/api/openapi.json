@@ -1881,7 +1881,7 @@
       },
       "apiwire.ScheduleRequest": {
         "additionalProperties": false,
-        "description": "ScheduleRequest is a new schedule of the caller's: a workspace of Repository at Ref (empty for its default branch), from Golden (empty for its newest), whose agent is asked Prompt in PermissionMode (default, acceptEdits or bypassPermissions) and given TimeLimit (a Go duration, empty for an hour); the run's workspace is then ended by End (destroy, keep_hours or keep), KeepHours for keep_hours.",
+        "description": "ScheduleRequest is a new schedule of the caller's: a workspace of Repository at Ref (empty for its default branch), from Golden (empty for its newest), whose agent is asked Prompt in PermissionMode (auto, the default, acceptEdits or bypassPermissions) and given TimeLimit (a Go duration, empty for an hour); the run's workspace is then ended by End (destroy, keep_hours or keep), KeepHours for keep_hours.",
         "properties": {
           "agent": {
             "type": "string"
@@ -1933,6 +1933,10 @@
           "agent": {
             "type": "string"
           },
+          "confirmation": {
+            "description": "Confirmation is said beside a paused schedule in auto: it runs nothing until its owner resumes it, outside MCP (#1321).",
+            "type": "string"
+          },
           "created_at": {
             "type": "string"
           },
@@ -1973,7 +1977,7 @@
             "type": "string"
           },
           "permission_note": {
-            "description": "PermissionNote is said beside the default permission mode, which an unattended run waits in.",
+            "description": "PermissionNote is said beside a schedule saved in the default permission mode, which no schedule is saved in any more: its runs are refused (mode_unsaved) until its owner saves it in another.",
             "type": "string"
           },
           "prompt": {
