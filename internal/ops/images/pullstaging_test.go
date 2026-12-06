@@ -1,0 +1,173 @@
+package images
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/junioryono/billet/internal/cli"
+	"github.com/junioryono/billet/internal/imagesource"
+)
+
+// A PULL'S STAGING IS SWEPT ONLY ONCE NO PULL HOLDS IT (#1577): a pull running holds its
+// own; one killed before it cleaned up leaves its lock free, and the next pull removes
+// its directory; one a pull kept, for an operator or beside a microVM, is left alone; and
+// one an older billet made, with no lock beside it, only once it is old.
+func TestAPullsStagingIsSweptOnlyOnceNoPullHoldsIt(t *testing.T) {
+	t.Parallel()
+
+	staging := t.TempDir()
+	var out strings.Builder
+	env := cli.Env{Stdout: &out, Stderr: &out}
+
+	running, releaseRunning, err := holdPullDir(staging)
+	if err != nil {
+		t.Fatalf("holdPullDir: %v", err)
+	}
+	defer releaseRunning()
+
+	// KILLED: its lock's file stays, and nobody holds it.
+	killed, releaseKilled, err := holdPullDir(staging)
+	if err != nil {
+		t.Fatalf("holdPullDir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(killed, "rootfs.img"), []byte("eighty gigabytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	held, err := os.OpenFile(killed+pullHeldSuffix, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	releaseKilled() // gives back the hold and removes its file ...
+	// ... which a kill would not have: put the file back, held by nobody.
+	if err := os.WriteFile(killed+pullHeldSuffix, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = held.Close()
+
+	kept, releaseKept, err := holdPullDir(staging)
+	if err != nil {
+		t.Fatalf("holdPullDir: %v", err)
+	}
+	releaseKept()
+	keepPullDir(kept)
+	// OLD, so only its mark keeps it: it has no lock beside it, as a kept pull's has not.
+	keptOld := time.Now().Add(-unheldStagingAge - time.Hour)
+	if err := os.Chtimes(kept, keptOld, keptOld); err != nil {
+		t.Fatal(err)
+	}
+
+	olderFresh := filepath.Join(staging, "pull-older-fresh")
+	olderStale := filepath.Join(staging, "pull-older-stale")
+	for _, dir := range []string{olderFresh, olderStale} {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := time.Now().Add(-unheldStagingAge - time.Hour)
+	if err := os.Chtimes(olderStale, old, old); err != nil {
+		t.Fatal(err)
+	}
+
+	sweepPullDirs(env, staging)
+
+	for dir, want := range map[string]bool{
+		running: true, killed: false, kept: true, olderFresh: true, olderStale: false,
+	} {
+		_, err := os.Lstat(dir)
+		if got := err == nil; got != want {
+			t.Errorf("%s present %v after the sweep, want %v (%v)", filepath.Base(dir), got, want, err)
+		}
+	}
+	if _, err := os.Lstat(killed + pullHeldSuffix); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the killed pull's lock file outlived its directory: %v", err)
+	}
+	if !strings.Contains(out.String(), filepath.Base(killed)) {
+		t.Errorf("the sweep did not say what it removed: %q", out.String())
+	}
+}
+
+// A PULL HOLDS ITS STAGING BEFORE IT MAKES IT (#1577), so no sweep can see a pull's
+// directory unheld, and the hold is one flock refuses to a second taker.
+func TestAPullHoldsItsStagingBeforeItIsMade(t *testing.T) {
+	t.Parallel()
+
+	staging := t.TempDir()
+	dir, release, err := holdPullDir(staging)
+	if err != nil {
+		t.Fatalf("holdPullDir: %v", err)
+	}
+	if free(dir + pullHeldSuffix) {
+		t.Fatal("a running pull's staging reads free")
+	}
+	f, err := os.OpenFile(dir+pullHeldSuffix, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); err == nil {
+		t.Fatal("a second taker took a running pull's hold")
+	}
+	release()
+	if _, err := os.Lstat(dir + pullHeldSuffix); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a released hold left its file: %v", err)
+	}
+}
+
+// A TRANSFER THAT FAILED IS ASKED AGAIN, AND NOTHING ELSE IS (#1577).
+func TestADownloadIsAskedAgainOnlyForATransferThatFailed(t *testing.T) {
+	t.Parallel()
+
+	transfer := fmt.Errorf("%w: connection reset by peer", imagesource.ErrTransfer)
+	digest := errors.New("imagesource: part006 hashes to something else")
+
+	for name, tc := range map[string]struct {
+		answers []error
+		calls   int
+		fails   bool
+	}{
+		"a reset, then the bytes": {[]error{transfer, nil}, 2, false},
+		"three resets":            {[]error{transfer, transfer, transfer, nil}, 3, true},
+		"a digest that differs":   {[]error{digest, nil}, 1, true},
+		"the bytes at once":       {[]error{nil}, 1, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			calls := 0
+			var out strings.Builder
+			err := downloadAsset(t.Context(), cli.Env{Stdout: &out, Stderr: &out}, func(context.Context) error {
+				calls++
+
+				return tc.answers[calls-1]
+			}, "rootfs.img.zst.part006", 0)
+			if calls != tc.calls || (err != nil) != tc.fails {
+				t.Fatalf("asked %d times, answered %v; want %d times, failing %v", calls, err, tc.calls, tc.fails)
+			}
+		})
+	}
+}
+
+// A PULL'S BUDGET IS ITS IMAGE'S SIZE (#1577): the image measured on 2026-12-06, 13.7 GiB
+// as published, gets thirty minutes and ten a gibibyte, past twice its seventy.
+func TestAPullsBudgetIsItsImagesSize(t *testing.T) {
+	t.Parallel()
+
+	m := &imagesource.Manifest{Schema: imagesource.SchemaV2, Rootfs: imagesource.Asset{
+		Name: "rootfs.img.zst", Size: 137 << 30 / 10, SHA256: strings.Repeat("a", 64),
+	}}
+	got := pullBudget(m)
+	if want := pullBudgetBase + 137*pullBudgetPerGiB/10; got < want-time.Minute || got > want+time.Minute {
+		t.Fatalf("the budget for 13.7 GiB is %v, want about %v", got, want)
+	}
+	if got < 140*time.Minute {
+		t.Fatalf("the budget for 13.7 GiB is %v, under twice the seventy minutes measured", got)
+	}
+}

@@ -43,6 +43,12 @@ const (
 // with an instruction attached, while a network failure is a retry.
 var ErrNotFound = errors.New("imagesource: no such artifact at this source")
 
+// ErrTransfer is a download that failed in its transfer: the source could not be reached,
+// answered with a server's failure, or the connection ended before the last byte (#1577).
+// The one failure a download is asked again for: a digest or a length that does not match
+// is the bytes being wrong, and asking again fetches the same wrong bytes.
+var ErrTransfer = errors.New("imagesource: the transfer failed")
+
 // errForbidden is a source answering 403, which an S3 bucket the reader may not
 // list, or CloudFront in front of one, answers for a key that is not there: on
 // an operator's own source it is as good as a 404 for falling back, and on
@@ -486,13 +492,19 @@ func (c *Client) Download(ctx context.Context, asset Asset, dir string) (string,
 
 	resp, err := c.httpClient().Do(req)
 	if err != nil {
-		return "", fmt.Errorf("imagesource: could not reach %s: %w", url, WithoutSignedQuery(err))
+		return "", fmt.Errorf("%w: could not reach %s: %w", ErrTransfer, url, WithoutSignedQuery(err))
 	}
 
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode == http.StatusNotFound {
 		return "", fmt.Errorf("%w: %s", ErrNotFound, url)
+	}
+
+	// A SERVER'S FAILURE IS A TRANSFER'S, asked again; anything else it answered is its
+	// verdict.
+	if resp.StatusCode >= http.StatusInternalServerError {
+		return "", fmt.Errorf("%w: %s answered %s", ErrTransfer, url, resp.Status)
 	}
 
 	if resp.StatusCode != http.StatusOK {
@@ -524,9 +536,16 @@ func (c *Client) Download(ctx context.Context, asset Asset, dir string) (string,
 	// SIZE+1 AGAIN, so a body longer than promised is an error rather than a
 	// silent truncation to the promised length -- which would otherwise let a
 	// publisher's digest match a prefix of something larger.
-	written, err := io.Copy(io.MultiWriter(tmp, sum), io.LimitReader(resp.Body, asset.Size+1))
+	// A READ'S FAILURE IS THE TRANSFER'S, a write's the disk's: a full staging disk is no
+	// transfer to ask again.
+	body := &readFailure{r: io.LimitReader(resp.Body, asset.Size+1)}
+	written, err := io.Copy(io.MultiWriter(tmp, sum), body)
 	if err != nil {
-		return "", fmt.Errorf("imagesource: could not download %s: %w", asset.Name, err)
+		if body.err != nil {
+			return "", fmt.Errorf("%w: could not download %s: %w", ErrTransfer, asset.Name, err)
+		}
+
+		return "", fmt.Errorf("imagesource: could not stage %s: %w", asset.Name, err)
 	}
 
 	if written != asset.Size {
@@ -562,6 +581,22 @@ func (c *Client) Download(ctx context.Context, asset Asset, dir string) (string,
 	committed = true
 
 	return final, nil
+}
+
+// readFailure is a reader that keeps the first error its reader answered, other than the
+// end of it.
+type readFailure struct {
+	r   io.Reader
+	err error
+}
+
+func (f *readFailure) Read(p []byte) (int, error) {
+	n, err := f.r.Read(p)
+	if err != nil && !errors.Is(err, io.EOF) && f.err == nil {
+		f.err = err
+	}
+
+	return n, err
 }
 
 // VerifyFile checks a file on disk against a published digest.

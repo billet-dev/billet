@@ -544,3 +544,62 @@ func TestManifestRefusesAManifestWhoseSignatureDoesNotVerify(t *testing.T) {
 			"first: %v", err)
 	}
 }
+
+// A DOWNLOAD THAT FAILED IN ITS TRANSFER SAYS SO, AND NOTHING ELSE DOES (#1577): a pull asks
+// again a server's failure or a connection that ended before the last byte, and never
+// bytes that arrived whole and wrong, or a refusal.
+func TestADownloadThatFailedInItsTransferSaysSo(t *testing.T) {
+	t.Parallel()
+
+	payload := []byte("a part of a root filesystem")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch strings.TrimPrefix(r.URL.Path, "/") {
+		case "failing":
+			w.WriteHeader(http.StatusBadGateway)
+		case "forbidden":
+			w.WriteHeader(http.StatusForbidden)
+		case "reset":
+			// HALF THE BODY, THEN THE CONNECTION ENDS before the length it promised.
+			w.Header().Set("Content-Length", "1000")
+			w.WriteHeader(http.StatusOK)
+			if _, err := w.Write(payload); err != nil {
+				t.Errorf("write: %v", err)
+			}
+			conn, _, err := http.NewResponseController(w).Hijack()
+			if err != nil {
+				t.Errorf("hijack: %v", err)
+
+				return
+			}
+			_ = conn.Close()
+		default:
+			if _, err := w.Write(payload); err != nil {
+				t.Errorf("write: %v", err)
+			}
+		}
+	}))
+	t.Cleanup(srv.Close)
+	c := &Client{HTTP: srv.Client(), Source: Source{BaseURL: srv.URL}}
+
+	for name, tc := range map[string]struct {
+		asset    Asset
+		transfer bool
+	}{
+		"a server's failure":     {Asset{Name: "failing", SHA256: digestOf(payload), Size: int64(len(payload))}, true},
+		"a reset connection":     {Asset{Name: "reset", SHA256: digestOf(payload), Size: 1000}, true},
+		"a refusal":              {Asset{Name: "forbidden", SHA256: digestOf(payload), Size: int64(len(payload))}, false},
+		"bytes that do not hash": {Asset{Name: "whole", SHA256: digestOf([]byte("other")), Size: int64(len(payload))}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			_, err := c.Download(t.Context(), tc.asset, t.TempDir())
+			if err == nil {
+				t.Fatal("the download succeeded")
+			}
+			if got := errors.Is(err, ErrTransfer); got != tc.transfer {
+				t.Fatalf("a transfer's failure %v, want %v: %v", got, tc.transfer, err)
+			}
+		})
+	}
+}

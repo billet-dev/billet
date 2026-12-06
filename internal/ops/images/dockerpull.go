@@ -1340,7 +1340,7 @@ func checkContainerCompletionReport(body string, plan completionPlan) (map[strin
 		return nil, err
 	}
 
-	return checkCompleterLines(fields, plan, []string{"installed", "failed"})
+	return checkCompleterLines(fields, plan, []string{"installed", "failed", "why"})
 }
 
 // singleFileFromTar reads the one regular file named name out of the tar stream

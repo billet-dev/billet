@@ -97,6 +97,21 @@ var kernelInstaller = durablefile.Installer{}
 // deleting a file. Staging costs one disk write and makes every failure before
 // the import a no-op.
 func cmdImagesPull(ctx context.Context, env cli.Env, args []string) error {
+	// THE PULL'S BUDGET ENDS IT WITH A CAUSE (#1577), armed once its manifest says how much
+	// it publishes, so what it was doing when the budget ran out is said beside why.
+	ctx, end := context.WithCancelCause(ctx)
+	defer end(nil)
+
+	err := pullImage(ctx, env, args, end)
+	if err != nil && errors.Is(context.Cause(ctx), errPullBudget) && !errors.Is(err, errPullBudget) {
+		return fmt.Errorf("%w: %w", errPullBudget, err)
+	}
+
+	return err
+}
+
+// pullImage is cmdImagesPull, ended by end with errPullBudget once its budget runs out.
+func pullImage(ctx context.Context, env cli.Env, args []string, end context.CancelCauseFunc) error {
 	fs := cli.NewFlagSet("billet images pull", env.Stdout)
 	cfgPath := cli.AddConfigFlag(fs)
 
@@ -124,6 +139,8 @@ func cmdImagesPull(ctx context.Context, env cli.Env, args []string) error {
 		"import without proving who published the manifest; for a source trusted by other means")
 	completionWait := fs.Duration("completion-wait", defaultCompletionWait,
 		"how long to give the microVM that installs the image's accepted components")
+	budget := fs.Duration("budget", 0,
+		"how long the whole pull may run; 0 sizes it from what the image publishes, a negative value sets none")
 
 	rest, err := cli.ParseWithName(fs, args)
 	if err != nil {
@@ -257,6 +274,13 @@ func cmdImagesPull(ctx context.Context, env cli.Env, args []string) error {
 			"install the kernel it needs to start, and any import judges again\n", err)
 	}
 
+	var budgetTimer *time.Timer
+	defer func() {
+		if budgetTimer != nil {
+			budgetTimer.Stop()
+		}
+	}()
+
 	manifest, dir, cleanup, err := stageImage(ctx, env, cfg, stageOptions{
 		from:     *from,
 		source:   *source,
@@ -264,6 +288,16 @@ func cmdImagesPull(ctx context.Context, env cli.Env, args []string) error {
 		identity: *signingIdentity,
 		issuer:   *signingIssuer,
 		skipSig:  *skipSignature,
+		onManifest: func(m *imagesource.Manifest) {
+			b := *budget
+			if b == 0 {
+				b = pullBudget(m)
+			}
+			if b > 0 {
+				fmt.Fprintf(env.Stdout, "this pull may run %s, for what the image publishes\n", b.Round(time.Minute))
+				budgetTimer = time.AfterFunc(b, func() { end(errPullBudget) })
+			}
+		},
 	})
 	if err != nil {
 		return err
@@ -276,7 +310,12 @@ func cmdImagesPull(ctx context.Context, env cli.Env, args []string) error {
 	defer func() {
 		if !keepStaging {
 			cleanup()
+
+			return
 		}
+		// AND MARKED KEPT, so no later pull's sweep removes what a microVM may still be
+		// writing, or what an operator asked to inspect.
+		keepPullDir(dir)
 	}()
 
 	// REFUSED ONLY ON EVIDENCE THIS CAN ACTUALLY ESTABLISH. An image whose runner is
@@ -744,6 +783,9 @@ type stageOptions struct {
 	identity string
 	issuer   string
 	skipSig  bool
+	// onManifest is told the manifest of a network pull as soon as it is read and judged
+	// usable, before anything is downloaded.
+	onManifest func(*imagesource.Manifest)
 }
 
 func stageImage(
@@ -848,12 +890,23 @@ func stageImage(
 		return nil, "", nil, err
 	}
 
-	dir, err := os.MkdirTemp(staging, "pull-*")
-	if err != nil {
-		return nil, "", nil, fmt.Errorf("billet images pull: cannot stage in %s: %w", staging, err)
+	if opts.onManifest != nil {
+		opts.onManifest(manifest)
 	}
 
-	cleanup := func() { _ = os.RemoveAll(dir) }
+	// WHAT A KILLED PULL LEFT BEHIND IS REMOVED FIRST, or its gigabytes leave this one no
+	// room to stage (#1577).
+	sweepPullDirs(env, staging)
+
+	dir, release, err := holdPullDir(staging)
+	if err != nil {
+		return nil, "", nil, err
+	}
+
+	cleanup := func() {
+		_ = os.RemoveAll(dir)
+		release()
+	}
 
 	// EVERY ASSET THE MANIFEST NAMES, whichever schema published it. A schema 2
 	// image arrives as several parts and is joined by unpackRootfs, which is the
@@ -862,7 +915,11 @@ func stageImage(
 	for _, asset := range manifest.Downloads() {
 		fmt.Fprintf(env.Stdout, "downloading %s (%s)\n", asset.Name, cli.HumanBytes(asset.Size))
 
-		if _, err := client.Download(ctx, asset, dir); err != nil {
+		if err := downloadAsset(ctx, env, func(ctx context.Context) error {
+			_, err := client.Download(ctx, asset, dir)
+
+			return err
+		}, asset.Name, downloadBackoff); err != nil {
 			cleanup()
 
 			return nil, "", nil, err

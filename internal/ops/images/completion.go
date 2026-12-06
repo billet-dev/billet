@@ -64,6 +64,18 @@ const (
 	maxReportLineBytes = 256
 )
 
+// completionFailures is the completer's closed set of why a component failed (#1577), in
+// the words a pull says it in.
+var completionFailures = map[string]string{
+	"unknown":       "the completer did not know it",
+	"unprepared":    "the completion could not be prepared",
+	"prerequisites": "its prerequisites could not be installed",
+	"installer":     "its installer failed",
+	"tests":         "GitHub's tests for it failed",
+	"version":       "it installed, and its version could not be read",
+	"unfinished":    "the image could not be finished after it",
+}
+
 // completionVersionPattern is what a recorded version may be, the same shape the
 // store accepts.
 var completionVersionPattern = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z.+:~_-]{0,63}$`)
@@ -547,7 +559,7 @@ func checkCompletionReport(body, secret string, plan completionPlan) (map[string
 	}
 
 	return checkCompleterLines(fields, plan,
-		[]string{"jit", "prepared", "unmounted", "fsck", "installed", "failed"})
+		[]string{"jit", "prepared", "unmounted", "fsck", "installed", "failed", "why"})
 }
 
 // completionReportFields splits a completion's report into its key=value lines,
@@ -605,6 +617,16 @@ func checkCompleterLines(fields map[string][]string, plan completionPlan, known 
 		installed[name] = version
 	}
 
+	// WHY EACH FAILED, from the completer's closed set (#1577): named only once both the
+	// component and the reason are words this build knows, never quoted otherwise.
+	why := map[string]string{}
+	for _, value := range fields["why"] {
+		name, reason, _ := strings.Cut(value, " ")
+		if words, ok := completionFailures[reason]; ok && slices.Contains(asked, name) {
+			why[name] = words
+		}
+	}
+
 	var failed []string
 	for _, value := range fields["failed"] {
 		if !slices.Contains(asked, value) {
@@ -631,8 +653,16 @@ func checkCompleterLines(fields map[string][]string, plan completionPlan, known 
 		slices.Sort(failed)
 		failed = slices.Compact(failed)
 
+		said := make([]string, 0, len(failed))
+		for _, name := range failed {
+			if words, ok := why[name]; ok {
+				name += " (" + words + ")"
+			}
+			said = append(said, name)
+		}
+
 		return nil, fmt.Errorf("billet images pull: %s did not install, so the image has not been "+
-			"imported; the generation in use is unchanged", strings.Join(failed, ", "))
+			"imported; the generation in use is unchanged", strings.Join(said, ", "))
 	}
 
 	return installed, nil

@@ -99,7 +99,8 @@ func newCompleterFixture(t *testing.T) completerFixture {
 		t.Fatal(err)
 	}
 
-	apt := "#!/bin/sh\necho \"apt-get $*\" >>" + fx.calls + "\n[ -e \"" + dir + "/fail-apt-$1\" ] && exit 100\nexit 0\n"
+	apt := "#!/bin/sh\necho \"apt-get $*\" >>" + fx.calls + "\n[ -e \"" + dir + "/fail-apt-$1\" ] && exit 100\n" +
+		"[ -e \"" + dir + "/fail-once-apt-$1\" ] && rm -f \"" + dir + "/fail-once-apt-$1\" && exit 100\nexit 0\n"
 	if err := forkSafeWriteFile(filepath.Join(dir, "browsers", "apt-get"), []byte(apt), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -143,6 +144,7 @@ func (fx completerFixture) run(t *testing.T, report bool, components ...string) 
 		"BILLET_COMPLETE_IMAGE_ENV=" + fx.imageEnv,
 		"BILLET_COMPLETE_BIN=" + fx.bin,
 		"BILLET_COMPLETE_ROOT=" + fx.root,
+		"BILLET_COMPLETE_RETRY_SECONDS=0",
 	}
 	if report {
 		cmd.Env = append(cmd.Env, "BILLET_COMPLETION_REPORT="+fx.report)
@@ -233,11 +235,12 @@ func TestTheCompleterReportsEachFailureByComponent(t *testing.T) {
 	for name, tc := range map[string]struct {
 		marker string
 		failed string
+		why    string
 	}{
-		"an installer fails":            {"fail-install-firefox.sh", "firefox"},
-		"codeql's toolset test fails":   {"fail-tests-Toolset", "codeql"},
-		"a version cannot be read":      {"garble-microsoft-edge", "microsoft-edge"},
-		"a name the image does not use": {"", "a-component"},
+		"an installer fails":            {"fail-install-firefox.sh", "firefox", "installer"},
+		"codeql's toolset test fails":   {"fail-tests-Toolset", "codeql", "tests"},
+		"a version cannot be read":      {"garble-microsoft-edge", "microsoft-edge", "version"},
+		"a name the image does not use": {"", "a-component", "unknown"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -259,6 +262,10 @@ func TestTheCompleterReportsEachFailureByComponent(t *testing.T) {
 			lines := fx.reportLines(t)
 			if !slices.Contains(lines, "failed="+tc.failed) {
 				t.Errorf("the report does not say %s failed: %q", tc.failed, lines)
+			}
+			// AND WHY, from the closed set (#1577).
+			if !slices.Contains(lines, "why="+tc.failed+" "+tc.why) {
+				t.Errorf("the report does not say %s failed for %s: %q", tc.failed, tc.why, lines)
 			}
 			for _, line := range lines {
 				if strings.HasPrefix(line, "installed="+tc.failed+" ") {
@@ -284,7 +291,8 @@ func TestTheCompleterFailsEverythingWhenTheJobEnvironmentCannotBeWritten(t *test
 	if output, err := fx.run(t, true, "google-chrome", "firefox"); err != nil {
 		t.Fatalf("the completer exited %v:\n%s", err, output)
 	}
-	if got, want := fx.reportLines(t), []string{"failed=google-chrome", "failed=firefox"}; !slices.Equal(got, want) {
+	if got, want := fx.reportLines(t), []string{"failed=google-chrome", "why=google-chrome unfinished",
+		"failed=firefox", "why=firefox unfinished"}; !slices.Equal(got, want) {
 		t.Fatalf("the report is %q, want %q", got, want)
 	}
 }
@@ -328,7 +336,8 @@ func TestTheCompleterInstallsWhatGitHubsOrderGivesTheBrowsers(t *testing.T) {
 			if output, err := fx.run(t, true, browser, "codeql"); err != nil {
 				t.Fatalf("the completer exited %v:\n%s", err, output)
 			}
-			if got, want := fx.reportLines(t), []string{"failed=" + browser, "installed=codeql 2.23.3"}; !slices.Equal(got, want) {
+			if got, want := fx.reportLines(t), []string{"failed=" + browser, "why=" + browser + " prerequisites",
+				"installed=codeql 2.23.3"}; !slices.Equal(got, want) {
 				t.Fatalf("the report is %q, want %q", got, want)
 			}
 			calls, err = os.ReadFile(fx.calls)
@@ -354,7 +363,8 @@ func TestTheCompleterFailsEverythingWhenTheFinishFails(t *testing.T) {
 	if output, err := fx.run(t, true, "google-chrome", "firefox"); err != nil {
 		t.Fatalf("the completer exited %v:\n%s", err, output)
 	}
-	if got, want := fx.reportLines(t), []string{"failed=google-chrome", "failed=firefox"}; !slices.Equal(got, want) {
+	if got, want := fx.reportLines(t), []string{"failed=google-chrome", "why=google-chrome unfinished",
+		"failed=firefox", "why=firefox unfinished"}; !slices.Equal(got, want) {
 		t.Fatalf("the report is %q, want %q", got, want)
 	}
 }
@@ -372,7 +382,8 @@ func TestTheCompleterFailsEverythingWhenAptCannotUpdate(t *testing.T) {
 	if output, err := fx.run(t, true, "google-chrome", "codeql"); err != nil {
 		t.Fatalf("the completer exited %v:\n%s", err, output)
 	}
-	if got, want := fx.reportLines(t), []string{"failed=google-chrome", "failed=codeql"}; !slices.Equal(got, want) {
+	if got, want := fx.reportLines(t), []string{"failed=google-chrome", "why=google-chrome unprepared",
+		"failed=codeql", "why=codeql unprepared"}; !slices.Equal(got, want) {
 		t.Fatalf("the report is %q, want %q", got, want)
 	}
 	calls, err := os.ReadFile(fx.calls)
@@ -381,6 +392,33 @@ func TestTheCompleterFailsEverythingWhenAptCannotUpdate(t *testing.T) {
 	}
 	if strings.Contains(string(calls), "install-") {
 		t.Fatalf("an installer ran with no apt lists:\n%s", calls)
+	}
+	// ASKED THREE TIMES before it gave up (#1577).
+	if got := strings.Count(string(calls), "apt-get update"); got != 3 {
+		t.Fatalf("apt-get update was asked %d times, want 3:\n%s", got, calls)
+	}
+}
+
+// AN APT THAT FAILS ONCE IS ASKED AGAIN (#1577): a reset connection to a mirror fails no
+// completion, its update or a browser's prerequisite.
+func TestTheCompleterAsksAptAgainAfterOneFailure(t *testing.T) {
+	t.Parallel()
+
+	for _, step := range []string{"update", "install"} {
+		t.Run(step, func(t *testing.T) {
+			t.Parallel()
+
+			fx := newCompleterFixture(t)
+			if err := forkSafeWriteFile(filepath.Join(fx.dir, "fail-once-apt-"+step), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if output, err := fx.run(t, true, "google-chrome"); err != nil {
+				t.Fatalf("the completer exited %v:\n%s", err, output)
+			}
+			if got, want := fx.reportLines(t), []string{"installed=google-chrome 155.0.8059.84"}; !slices.Equal(got, want) {
+				t.Fatalf("the report is %q, want %q", got, want)
+			}
+		})
 	}
 }
 
