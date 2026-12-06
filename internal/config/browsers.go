@@ -55,6 +55,11 @@ type BrowsersConfig struct {
 	// holds back. Absent, DefaultViewBandwidth; from MinViewBandwidth to MaxViewBandwidth,
 	// so a zero written is refused rather than taken for absent.
 	ViewBandwidth *ByteSize `yaml:"view_bandwidth,omitempty"`
+	// RequireAllowedHosts refuses a session that would run with no list of allowed hosts
+	// (#1031): its application, its context and its request must between them name one, so
+	// no session of this deployment reaches every public destination. Absent, false: a
+	// session with no list reaches every public destination, as one always has.
+	RequireAllowedHosts bool `yaml:"require_allowed_hosts,omitempty"`
 }
 
 // A live view's bandwidth (#1026): the default, and the least and most it may be. Less

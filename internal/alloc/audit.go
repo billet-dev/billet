@@ -214,7 +214,8 @@ const auditForgetBatch = 1000
 
 // ForgetAuditBefore forgets the audit's records from before before, in bounded batches,
 // but never the record of a standing application's registration, of a standing key's
-// making, or of a standing application's latest quotas, and answers how many it forgot.
+// making, or of a standing application's latest quotas or allowed hosts (#1031), and answers
+// how many it forgot.
 // A cutoff later than config.MinAuditRetention ago is refused, never read as "forget
 // everything".
 func (a *Allocator) ForgetAuditBefore(ctx context.Context, before time.Time) (int64, error) {

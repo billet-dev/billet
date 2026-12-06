@@ -553,6 +553,78 @@ func ledgerOfName(t *testing.T, cfg, name string) string {
 	return ap.ID
 }
 
+// AN OPERATOR NAMES THE ONLY HOSTS AN APPLICATION'S SESSIONS MAY REACH (#1031): the whole list
+// each time, held to the parser before the ledger is opened, or --none; the command says no
+// node enforces a list yet; `show` reads the list and the change it recorded, in text and JSON.
+func TestAnOperatorNamesTheHostsAnApplicationsSessionsMayReach(t *testing.T) {
+	cfg := writeJobsConfig(t, t.TempDir())
+	apps(t, cfg, "", "create", "--name", "backend", "--owner", "acme")
+
+	if text, _ := apps(t, cfg, "", "show", "backend"); !strings.Contains(text, "hosts:  every public destination") {
+		t.Errorf("a new application's show printed %q", text)
+	}
+
+	out, _ := apps(t, cfg, "", "allowed-hosts", "backend", "--host", "WWW.amazon.com", "--host",
+		"m.media-amazon.com")
+	if !strings.Contains(out, "m.media-amazon.com www.amazon.com") || !strings.Contains(out, "No node enforces") {
+		t.Errorf("allowed-hosts printed %q", out)
+	}
+
+	shown, _ := apps(t, cfg, "", "show", "backend", "--json")
+
+	var got struct {
+		applicationJSON
+		Events []struct{ Kind, Actor, Detail string } `json:"events"`
+	}
+	if err := json.Unmarshal([]byte(shown), &got); err != nil {
+		t.Fatalf("show --json: %v\n%s", err, shown)
+	}
+
+	if strings.Join(got.AllowedHosts, " ") != "m.media-amazon.com www.amazon.com" || len(got.Events) == 0 ||
+		got.Events[0].Kind != "allowed_hosts" || got.Events[0].Detail != "m.media-amazon.com www.amazon.com" {
+		t.Errorf("show reads %+v", got)
+	}
+
+	if text, _ := apps(t, cfg, "", "show", "backend"); !strings.Contains(text,
+		"hosts:  m.media-amazon.com www.amazon.com") {
+		t.Errorf("show printed %q", text)
+	}
+
+	for _, c := range []struct {
+		args []string
+		why  string
+	}{
+		{[]string{"allowed-hosts", "backend", "--host", "*.amazon.com"}, "character other than"},
+		{[]string{"allowed-hosts", "backend", "--host", "10.0.0.1"}, "IP address"},
+		{[]string{"allowed-hosts", "backend"}, "--none for no list"},
+		{[]string{"allowed-hosts", "backend", "--none", "--host", "a.example"}, "not both"},
+		{[]string{"allowed-hosts", "nobody", "--none"}, "nobody"},
+	} {
+		if err := appsErr(t, cfg, "", c.args...); err == nil || !strings.Contains(err.Error(), c.why) {
+			t.Errorf("%q answered %v; want a refusal saying %q", c.args, err, c.why)
+		}
+	}
+
+	// A HOST IS REFUSED BEFORE ANY CONFIGURATION OR LEDGER IS READ.
+	absent := filepath.Join(t.TempDir(), "absent.yaml")
+	if err := appsErr(t, absent, "", "allowed-hosts", "backend", "--host", "*.amazon.com"); err == nil ||
+		!strings.Contains(err.Error(), "character other than") {
+		t.Errorf("a wildcard with no configuration answered %v; want the host's refusal", err)
+	}
+
+	out, _ = apps(t, cfg, "", "allowed-hosts", "backend", "--none")
+	if !strings.Contains(out, "every public destination") || strings.Contains(out, "No node enforces") {
+		t.Errorf("--none printed %q", out)
+	}
+
+	shown, _ = apps(t, cfg, "", "show", "backend", "--json")
+
+	var cleared applicationJSON
+	if err := json.Unmarshal([]byte(shown), &cleared); err != nil || cleared.AllowedHosts != nil {
+		t.Errorf("an application with no list shows %q, %v", cleared.AllowedHosts, err)
+	}
+}
+
 // AN OPERATOR NAMES THE SITES THAT MAY FRAME AN APPLICATION'S LIVE VIEW (#1026): the
 // whole list each time, held to the parser before the ledger is opened, or --none;
 // `show` reads them and the change it recorded.

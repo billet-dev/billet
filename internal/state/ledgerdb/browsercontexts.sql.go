@@ -63,9 +63,10 @@ func (q *Queries) FailSavingVersionOfSession(ctx context.Context, arg FailSaving
 const insertBrowserContext = `-- name: InsertBrowserContext :exec
 
 INSERT INTO browser_contexts
-   (id, application_id, external_id, chosen, egress_pool, stealth, epoch, created_at, created_by)
+   (id, application_id, external_id, chosen, egress_pool, stealth, epoch, created_at, created_by,
+    allowed_hosts)
 VALUES ($1, $2, $3, $4, $5, $6, 0, $7,
-        $8)
+        $8, $9)
 `
 
 type InsertBrowserContextParams struct {
@@ -77,6 +78,7 @@ type InsertBrowserContextParams struct {
 	Stealth       int64
 	CreatedAt     string
 	CreatedBy     string
+	AllowedHosts  string
 }
 
 // Browser contexts: an application's saved browser state and its sealed versions
@@ -91,6 +93,7 @@ func (q *Queries) InsertBrowserContext(ctx context.Context, arg InsertBrowserCon
 		arg.Stealth,
 		arg.CreatedAt,
 		arg.CreatedBy,
+		arg.AllowedHosts,
 	)
 	return err
 }
@@ -322,7 +325,7 @@ func (q *Queries) MarkBrowserContextDeleted(ctx context.Context, arg MarkBrowser
 const readBrowserContext = `-- name: ReadBrowserContext :one
 SELECT id, application_id, external_id, chosen, pinned, pinned_golden_id, pinned_chrome,
        egress_pool, stealth, ready_version, epoch, created_at, created_by, deleted_at,
-       deleted_by
+       deleted_by, allowed_hosts
   FROM browser_contexts WHERE id = $1
 `
 
@@ -345,6 +348,7 @@ func (q *Queries) ReadBrowserContext(ctx context.Context, id string) (BrowserCon
 		&i.CreatedBy,
 		&i.DeletedAt,
 		&i.DeletedBy,
+		&i.AllowedHosts,
 	)
 	return i, err
 }
@@ -352,7 +356,7 @@ func (q *Queries) ReadBrowserContext(ctx context.Context, id string) (BrowserCon
 const readBrowserContextByExternalID = `-- name: ReadBrowserContextByExternalID :one
 SELECT id, application_id, external_id, chosen, pinned, pinned_golden_id, pinned_chrome,
        egress_pool, stealth, ready_version, epoch, created_at, created_by, deleted_at,
-       deleted_by
+       deleted_by, allowed_hosts
   FROM browser_contexts
  WHERE application_id = $1 AND external_id = $2 AND deleted_at = ''
 `
@@ -383,6 +387,7 @@ func (q *Queries) ReadBrowserContextByExternalID(ctx context.Context, arg ReadBr
 		&i.CreatedBy,
 		&i.DeletedAt,
 		&i.DeletedBy,
+		&i.AllowedHosts,
 	)
 	return i, err
 }
