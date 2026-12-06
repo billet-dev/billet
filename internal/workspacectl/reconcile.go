@@ -1013,8 +1013,30 @@ func (c *Controller) compute(ctx context.Context, cmp workspace.Compute) error {
 		return err
 	}
 
-	if task.Prompt != "" && target.Wire < nodeapi.VersionAgentPrompt {
-		return nil
+	// A SCHEDULED RUN'S START ON A HOST BELOW THE WIRE THAT CARRIES ONE (#1321), placed before
+	// this control plane: one never sent is ended in billet's own words, so its run says to
+	// upgrade the host; one an older control plane sent before may run with what it was sent, so
+	// it is asked again asking nothing, and its host answers what it holds.
+	if task.Prompt != "" && target.Wire < nodeapi.VersionScheduledRuns {
+		c.log.Warn("a scheduled run's start is on a host older than this control plane", "compute", cmp.ID,
+			"node", cmp.Node, "wire", target.Wire, "needs", nodeapi.VersionScheduledRuns, "phase", cmp.Phase)
+
+		if cmp.Phase == workspace.PhasePlaced {
+			return c.alloc.MarkComputeRefused(ctx, cmp.ID, cmp.Epoch, workspace.NodeTooOldDetail, false)
+		}
+
+		task = agentTask{}
+	}
+
+	// A TASK RECORDED IN THE DEFAULT MODE BEFORE THIS CONTROL PLANE (#1321), which no run is
+	// started in: one never sent is ended in billet's own words, so its run says to save the
+	// schedule's mode; one sent before goes again asking nothing.
+	if task.Prompt != "" && task.Mode == string(schedule.PermissionDefault) {
+		if cmp.Phase == workspace.PhasePlaced {
+			return c.alloc.MarkComputeRefused(ctx, cmp.ID, cmp.Epoch, workspace.ModeUnsavedDetail, false)
+		}
+
+		task = agentTask{}
 	}
 
 	// A DISPATCHED START NO LONGER REFUSED LEAVES ITS HOLD, which is said again if it is held
@@ -1149,7 +1171,7 @@ func (c *Controller) compute(ctx context.Context, cmp workspace.Compute) error {
 	switch {
 	case task.Prompt != "" && body.AgentConversation != "" && !body.AgentResume:
 		body.AgentPrompt, body.AgentPermissionMode = task.Prompt, task.Mode
-		minWire = max(minWire, nodeapi.VersionAgentPrompt)
+		minWire = max(minWire, nodeapi.VersionScheduledRuns)
 	case task.Prompt != "" && cmp.Phase == workspace.PhasePlaced:
 		// A TASK NO CONVERSATION BEGINS BESIDE is never dropped silently: a launch never sent
 		// is ended, and one sent before goes again as it is, asking nothing.
@@ -1746,10 +1768,9 @@ func (c *Controller) taskOf(ctx context.Context, ws workspace.Workspace, kind no
 		return agentTask{}, nil
 	}
 
-	task := agentTask{Prompt: prompt}
-	if mode != schedule.PermissionDefault {
-		task.Mode = string(mode)
-	}
+	// ALWAYS THE MODE THE SCHEDULE WAS SAVED IN (#1321), never the default, whose run is refused
+	// before its workspace is made.
+	task := agentTask{Prompt: prompt, Mode: string(mode)}
 
 	return task, nil
 }

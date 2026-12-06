@@ -630,6 +630,8 @@ type stackConfig struct {
 	// workspaceOpts are the workspace controller's options after every other, so one of
 	// them replaces what the configuration built (a backend's homes among them).
 	workspaceOpts []workspacectl.Option
+	// schedules, when set, steer the schedule controller beyond the stack's pace (#1321).
+	schedules []schedulectl.Option
 }
 
 // nodeHomesOf is the node's home backends the stack's configuration builds, none
@@ -998,6 +1000,7 @@ func newStackIn(t *testing.T, dir string, p *plane, opts ...stackOpt) *stack {
 	}
 	// AND FOR THE SCHEDULE CONTROLLER (#1321), at a pace a test can wait out.
 	steering.Schedules = append(steering.Schedules, schedulectl.WithInterval(100*time.Millisecond))
+	steering.Schedules = append(steering.Schedules, sc.schedules...)
 	if sc.now != nil {
 		steering.Schedules = append(steering.Schedules, schedulectl.WithClock(sc.now))
 	}

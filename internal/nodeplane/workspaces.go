@@ -250,11 +250,12 @@ func (p *Plane) WorkspaceCommand(
 		pend.minWire = max(pend.minWire, nodeapi.VersionHomes)
 	}
 
-	// A PROMPT ONLY TO A PROCESS THAT CARRIES IT TO ITS GUEST (VersionAgentPrompt, #1321): an
-	// older one decodes the command leniently and would drop it, starting an agent that waits
-	// for a person nobody scheduled.
+	// A PROMPT ONLY TO A PROCESS THAT RUNS IT AS THIS BILLET DOES (VersionScheduledRuns,
+	// #1321): one below VersionAgentPrompt decodes the command leniently and would drop it,
+	// starting an agent that waits for a person nobody scheduled, and one below
+	// VersionScheduledRuns takes no auto mode nor says a golden too old for the task.
 	if body.AgentPrompt != "" {
-		pend.minWire = max(pend.minWire, nodeapi.VersionAgentPrompt)
+		pend.minWire = max(pend.minWire, nodeapi.VersionScheduledRuns)
 	}
 
 	// WHAT ONLY A NODE THAT SUSPENDS DOES, only to a process at the wire that says it

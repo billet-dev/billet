@@ -57,6 +57,9 @@ type ScheduleRequest struct {
 	// Timezone is the IANA zone the rule's days and time are read in, the deployment's.
 	Timezone  string
 	CreatedBy string
+	// Paused records it paused in the transaction that records it, so it fires nothing until
+	// it is resumed: what a schedule awaiting its owner's confirmation is (#1321).
+	Paused bool
 }
 
 // CreateSchedule records a new schedule, admitted against its owner's quota in the
@@ -81,6 +84,10 @@ func (a *Allocator) CreateSchedule(ctx context.Context, req ScheduleRequest, quo
 
 	if err := nextSlotAfter(&s, now); err != nil {
 		return schedule.Schedule{}, err
+	}
+
+	if req.Paused {
+		s.PausedAt = now
 	}
 
 	id, err := newLeaseID()
@@ -811,7 +818,8 @@ func checkSchedule(s *schedule.Schedule) error {
 	case !s.Agent.Known():
 		return fmt.Errorf("a schedule starts claude-code, not %q", boundDetail(string(s.Agent)))
 	case !s.PermissionMode.Known():
-		return fmt.Errorf("a schedule's permission mode is default, acceptEdits or bypassPermissions, not %q",
+		return fmt.Errorf("a schedule's permission mode is auto, acceptEdits, bypassPermissions or one saved "+
+			"before in default, not %q",
 			boundDetail(string(s.PermissionMode)))
 	case strings.TrimSpace(s.CreatedBy) == "":
 		return errors.New("a schedule names who made it")
@@ -880,7 +888,8 @@ func insertScheduleTx(ctx context.Context, q state.WriteOps, s *schedule.Schedul
 		EndPolicy: string(s.End), KeepHours: int64(s.KeepHours), RuleInterval: int64(s.Rule.Interval),
 		RuleUnit: string(s.Rule.Unit), RuleDays: int64(s.Rule.Days), RulePosition: string(s.Rule.Position),
 		RuleKind: string(s.Rule.Kind), RuleAt: int64(s.Rule.At), Anchor: ts(s.Anchor), Timezone: s.Timezone,
-		NextSlot: stampOrEmpty(s.NextSlot), CreatedBy: s.CreatedBy, CreatedAt: ts(s.CreatedAt),
+		NextSlot: stampOrEmpty(s.NextSlot), PausedAt: stampOrEmpty(s.PausedAt), CreatedBy: s.CreatedBy,
+		CreatedAt: ts(s.CreatedAt),
 	}); err != nil {
 		return fmt.Errorf("alloc: record schedule %s: %w", s.Name, err)
 	}

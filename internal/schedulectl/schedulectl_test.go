@@ -1564,6 +1564,42 @@ func TestASuspendWithNoSealingKeyIsRefusedNotAskedEveryPass(t *testing.T) {
 	}
 }
 
+// otherPulls is a pull request reader a harness steers in, which names its own, open at the
+// checkout's commit.
+type otherPulls struct{}
+
+func (otherPulls) Find(context.Context, string, int64, string) PullRequest {
+	return PullRequest{Pushed: schedule.Pushed, Head: fakeHead, Number: 7, URL: "https://github.com/acme/test/pull/7",
+		Open: true, DefaultBranch: "main"}
+}
+
+func (otherPulls) Open(context.Context, OpenAsk) Opened { return Opened{} }
+
+// A HARNESS'S PULL REQUEST READER REPLACES THE DEPLOYMENT'S: a controller built with
+// WithPullRequests records the pull request that reader names, never its Deps' own.
+func TestAHarnessesPullRequestReaderReplacesTheDeployments(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t, schedule.EndKeep, 0)
+
+	steered, err := New(Deps{Alloc: h.a, Proofs: h.req, Removals: h.req, Agents: h.agents, Branches: branches{},
+		PullRequests: pulls{}, Publishes: publishes{}, Homes: true, Settings: h.c.settings}, WithClock(h.clock.now),
+		WithPullRequests(otherPulls{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	h.c = steered
+
+	slot := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
+	h.endRunning(t, slot, Agent{Read: true, State: "finished", At: slot.Add(3 * time.Minute)}, 5*time.Minute)
+	h.pass(t)
+
+	if run := h.only(t); run.PRNumber != 7 {
+		t.Errorf("a steered controller recorded pull request %d, want its steered reader's 7", run.PRNumber)
+	}
+}
+
 // AN ATTEMPT THAT REPLACED ONE THAT ENDED AS IT BEGAN IS AN AGENT STARTED AGAIN (#1464): its start's
 // own fallback counted no restart, but the run is never failed as one whose agent did not start.
 func TestAReplacedAttemptIsNeverFailedAsNotStarted(t *testing.T) {

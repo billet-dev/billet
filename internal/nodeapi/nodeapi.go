@@ -188,7 +188,7 @@ const (
 	MinVersion = 12
 
 	// Version is the newest wire this build speaks, and the one it prefers.
-	Version = 94
+	Version = 95
 
 	// VersionNodeRelease is the version from which a registration names the
 	// node's release.
@@ -1257,6 +1257,16 @@ const (
 	// placed as before. MinVersion does not move.
 	VersionGuestImages = 93
 
+	// VersionScheduledRuns is the version from which a node carries every scheduled run's
+	// launch as this billet runs one (#1321): a task's mode is always named, auto among the
+	// modes it takes, its owner's GitHub id reaches the guest for git's identity (#1521), and
+	// a fork whose guest is too old for the task is refused while held, its result saying so
+	// (WorkspaceResult.GoldenTooOld) so the run says to build the golden again. A scheduled run's
+	// workspace is placed only on a host at it, and a run that finds room only on older hosts
+	// ends node_too_old once its window passes, saying to upgrade them. MinVersion does not
+	// move.
+	VersionScheduledRuns = 94
+
 	// VersionWorkspaceSetup is the version from which a workspace launched from the
 	// deployment's base golden asks its guest to run its repository's setup once its
 	// checkout is cloned (WorkspaceClone.Setup, #1588), and from which a node opens a relay
@@ -1270,7 +1280,7 @@ const (
 	// the stream only on a process at it, a node below it refusing the kind as unknown,
 	// which the plane reads as could-not-tell, never as a setup that did not run.
 	// MinVersion does not move.
-	VersionWorkspaceSetup = 94
+	VersionWorkspaceSetup = 95
 )
 
 // UpgradeClaimEvery is how often a node reports its host's upgrade claim: often

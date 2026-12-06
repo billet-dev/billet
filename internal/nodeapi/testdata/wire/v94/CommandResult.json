@@ -43,6 +43,7 @@
     "not_attempted": true,
     "aborted": true,
     "absent": true,
+    "golden_too_old": true,
     "found": true,
     "running": true,
     "evidence": {

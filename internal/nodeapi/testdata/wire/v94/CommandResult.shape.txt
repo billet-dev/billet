@@ -56,6 +56,8 @@ CommandResult.workspace.aborted tag omitempty
 CommandResult.workspace.aborted bool
 CommandResult.workspace.absent tag omitempty
 CommandResult.workspace.absent bool
+CommandResult.workspace.golden_too_old tag omitempty
+CommandResult.workspace.golden_too_old bool
 CommandResult.workspace.found tag omitempty
 CommandResult.workspace.found bool
 CommandResult.workspace.running tag omitempty

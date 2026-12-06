@@ -2,6 +2,7 @@ package alloc
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -119,7 +120,8 @@ func TestACreateStartsFromTheBaseGoldenTheConfigurationNames(t *testing.T) {
 	}
 
 	err := create(wsImage)
-	if !errors.Is(err, ErrNoCapacity) || !strings.Contains(err.Error(), "at wire 94 or newer") {
+	if !errors.Is(err, ErrNoCapacity) || !errors.Is(err, ErrNodeTooOld) ||
+		!strings.Contains(err.Error(), fmt.Sprintf("below wire %d; upgrade them", BaseWorkspaceWireVersion)) {
 		t.Fatalf("a create from the base golden on a host below the setup's wire: %v", err)
 	}
 

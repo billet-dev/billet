@@ -62,7 +62,7 @@ func (c *Requests) ProveRun(ctx context.Context, p RunProof) (alloc.ScheduledSta
 	}
 
 	return alloc.ScheduledStart{Owner: proved, GoldenID: g.ID, Network: network, MaxPerOwner: c.cfg.MaxPerOwner,
-		MinWire: nodeapi.VersionAgentPrompt, BaseImage: c.cfg.BaseImage}, nil
+		MinWire: nodeapi.VersionScheduledRuns, BaseImage: c.cfg.BaseImage}, nil
 }
 
 // ProveNewOwner proves, as a create does, that owner may write to repository, by GitHub's

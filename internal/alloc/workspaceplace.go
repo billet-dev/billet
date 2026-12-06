@@ -87,7 +87,7 @@ const RegistriesGoldenWireVersion = 88
 // base golden is placed on (#1588): its launch asks its guest to run its repository's setup,
 // which an older host would drop unread. It is nodeapi.VersionWorkspaceSetup, which this
 // package cannot import.
-const BaseWorkspaceWireVersion = 94
+const BaseWorkspaceWireVersion = 95
 
 // SuspendsWireVersion is the oldest wire a registration says it suspends at
 // (nodeapi.VersionSealedSuspends, mirrored for the same reason and held equal by the same

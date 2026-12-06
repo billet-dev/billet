@@ -24,6 +24,24 @@ import (
 // the reason migration 35 gives.
 type State string
 
+// GoldenTooOldDetail is what the control plane records as a workspace compute's detail when
+// its node said the start's golden is too old for the scheduled task it was asked (#1321),
+// billet's own words and never a node's, which a scheduled run reads to say why it failed.
+const GoldenTooOldDetail = "golden_too_old: its golden is too old for a scheduled run: build the golden " +
+	"again on a billet that has it"
+
+// NodeTooOldDetail is what the control plane records as a workspace compute's detail when a
+// scheduled run's start was placed on a host older than the wire that carries one (#1321), placed
+// before an upgrade of the control plane, and ended rather than sent: upgrade the host.
+const NodeTooOldDetail = "node_too_old: its host is older than the control plane, which carries no scheduled " +
+	"run there: upgrade the host"
+
+// ModeUnsavedDetail is what the control plane records as a workspace compute's detail when a
+// scheduled run's start, made before #1321's PR 3, asks its agent in the default mode, which no
+// run is started in any more, and is ended rather than sent: its owner saves the schedule's mode.
+const ModeUnsavedDetail = "mode_unsaved: its schedule was saved in the default permission mode: save it in auto, " +
+	"acceptEdits or bypassPermissions"
+
 const (
 	// StateCreating means its compute is placed and charged, and the restore that
 	// starts it has not been proved.

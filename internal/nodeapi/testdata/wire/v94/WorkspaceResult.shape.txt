@@ -28,6 +28,8 @@ WorkspaceResult.aborted tag omitempty
 WorkspaceResult.aborted bool
 WorkspaceResult.absent tag omitempty
 WorkspaceResult.absent bool
+WorkspaceResult.golden_too_old tag omitempty
+WorkspaceResult.golden_too_old bool
 WorkspaceResult.found tag omitempty
 WorkspaceResult.found bool
 WorkspaceResult.running tag omitempty

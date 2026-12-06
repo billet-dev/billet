@@ -367,8 +367,6 @@ Command.workspace.cleared_tokens[].revoked bool
 Command.workspace.clone tag omitempty
 Command.workspace.clone pointer
 Command.workspace.clone.ref string
-Command.workspace.clone.setup tag omitempty
-Command.workspace.clone.setup bool
 Command.workspace.browser tag omitempty
 Command.workspace.browser pointer
 Command.workspace.browser.session string
