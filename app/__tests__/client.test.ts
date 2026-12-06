@@ -1,3 +1,6 @@
+/**
+ * @jest-environment node
+ */
 import { answer, csrfHeader, csrfToken, newApi, Refusal, refusalOf, signInAgain, type Memory } from "../src/api/client";
 
 function memory(): Memory & { items: Map<string, string> } {
