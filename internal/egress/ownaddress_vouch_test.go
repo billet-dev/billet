@@ -50,7 +50,14 @@ func TestTheNodeVouchesOnlyWhileItsAnswerIsFreshAndItsRecordReads(t *testing.T) 
 			}
 
 			o.now = func() time.Time { return now }
-			o.loaded = !c.unread
+
+			// AN UNREADABLE RECORD is a file that is there and is not one, read again at every answer.
+			if c.unread {
+				o.loaded = false
+				if err := os.WriteFile(o.path, []byte("not a record"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
 
 			if !c.none {
 				o.seen = []seenAddress{{addr: netip.MustParseAddr("203.0.113.7"), last: now.Add(-c.seen)}}

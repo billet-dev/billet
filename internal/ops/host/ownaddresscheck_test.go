@@ -107,3 +107,52 @@ func TestTheCheckCountsAndNeverNamesANodesOwnAddress(t *testing.T) {
 		})
 	}
 }
+
+// THE CHECK SAYS WHEN A NODE CANNOT VOUCH FOR ITS OWN ADDRESS, AND WHAT TO DO (#1509, #1512): a newest answer more
+// than an hour old is STALE, one within it is not, and a record it cannot read is to be moved aside, which the
+// node never does itself; the address is named by none of it.
+func TestTheCheckSaysWhenTheOwnAddressIsStaleOrUnreadable(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name          string
+		own           stagedOwn
+		says, notSays []string
+	}{
+		{"fresh", stagedOwn{recorded: []egress.OwnAddressSeen{{Address: netip.MustParseAddr("203.0.113.7"),
+			LastSeen: time.Now().Add(-5 * time.Minute)}}}, []string{"1 in the node's record"}, []string{"STALE"}},
+		{"stale", stagedOwn{recorded: []egress.OwnAddressSeen{{Address: netip.MustParseAddr("203.0.113.7"),
+			LastSeen: time.Now().Add(-2 * time.Hour)}}},
+			[]string{"STALE", "more than 1h0m0s", "starts no workspace or browser session", "still refuses every address"},
+			nil},
+		{"unreadable", stagedOwn{readErr: errors.New("the record is not one this billet writes")},
+			[]string{"COULD NOT TELL", "move it aside (mv /var/lib/billet/node/own-addresses.json " +
+				"/var/lib/billet/node/own-addresses.json.unread)", "never writes over the record"}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var out strings.Builder
+
+			own := tc.own
+			reportOwnAddressFrom(t.Context(), cli.Env{Stdout: &out}, &own, false, true)
+
+			said := out.String()
+			for _, want := range tc.says {
+				if !strings.Contains(said, want) {
+					t.Errorf("the check does not say %q:\n%s", want, said)
+				}
+			}
+
+			for _, not := range tc.notSays {
+				if strings.Contains(said, not) {
+					t.Errorf("the check says %q:\n%s", not, said)
+				}
+			}
+
+			if strings.Contains(said, "203.0.113") {
+				t.Errorf("the check names an address unasked:\n%s", said)
+			}
+		})
+	}
+}
