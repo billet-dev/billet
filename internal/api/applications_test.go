@@ -25,6 +25,9 @@ type fakeApplications struct {
 	asked   []string
 	origins []string
 	setBy   []string
+	// hosts and hostsUnreadable are the application's allowed hosts as its ledger reads them.
+	hosts           []string
+	hostsUnreadable bool
 }
 
 func (f *fakeApplications) SetEmbedOrigins(_ context.Context, id, keyID string, origins []string, by string,
@@ -61,6 +64,7 @@ func (f *fakeApplications) Application(_ context.Context, id, keyID string) (api
 		OwnerType: "Organization", Quotas: application.Quotas{Contexts: 1000, ConcurrentSessions: 5,
 			SessionsPerMinute: 30}, KeyID: keyID, KeyPrefix: "bak_abcdefgh", KeyLabel: "production",
 		KeyScopes: []string{webauth.ScopeBrowserSessions}, KeyCreated: now, EmbedOrigins: f.origins,
+		AllowedHosts: f.hosts, AllowedHostsUnreadable: f.hostsUnreadable,
 		Webhook: api.WebhookView{Configured: true, Pending: 2, Failed: 1, LastFailureAt: now,
 			LastFailure: "alerts: the destination answered 500"}}, nil
 }
@@ -145,6 +149,37 @@ func TestAKeyReadsItsOwnApplication(t *testing.T) {
 	if code, _ := get(t, off, person(t, ""), "/api/v1/application", "/api/v1/application"); code !=
 		http.StatusNotImplemented {
 		t.Errorf("a person at an API reading no applications: %d; want the same not offered", code)
+	}
+}
+
+// AN APPLICATION SHOWS ITS ALLOWED HOSTS (#1031): its list as its ledger reads it, absent for
+// none, and a list billet did not write as unreadable, never as none.
+func TestAnApplicationShowsItsAllowedHosts(t *testing.T) {
+	t.Parallel()
+
+	for _, c := range []struct {
+		hosts      []string
+		unreadable bool
+	}{{nil, false}, {[]string{"a.example", "b.example"}, false}, {nil, true}} {
+		apps := &fakeApplications{hosts: c.hosts, hostsUnreadable: c.unreadable}
+		a := applicationsAPI(t, apps)
+
+		code, body := get(t, a, keyGrant(t, wsID(7), wsID(8), webauth.ScopeBrowserSessions), "/api/v1/application",
+			"/api/v1/application")
+
+		var got api.ApplicationResponse
+		if code != http.StatusOK || json.Unmarshal(body, &got) != nil {
+			t.Fatalf("its own application: %d %s", code, body)
+		}
+
+		if strings.Join(got.AllowedHosts, " ") != strings.Join(c.hosts, " ") || (got.AllowedHosts == nil) !=
+			(c.hosts == nil) || got.AllowedHostsUnreadable != c.unreadable {
+			t.Errorf("hosts %q, unreadable %v: answered %s", c.hosts, c.unreadable, body)
+		}
+
+		if c.hosts == nil && strings.Contains(string(body), `"allowed_hosts":`) {
+			t.Errorf("an application with no list answered one: %s", body)
+		}
 	}
 }
 

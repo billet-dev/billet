@@ -434,6 +434,11 @@ server:
   #   max_lifetime: 24h
   #   start_timeout: 3m
   #   view_bandwidth: 4MiB
+  #   # Refuse a session whose application, context and request name no list of
+  #   # allowed hosts (#1031); an application's operator sets its list with
+  #   # `billet applications allowed-hosts`. No node enforces a list yet, so true
+  #   # refuses every session until one does.
+  #   require_allowed_hosts: false
   #   # The sites a session runs at, each one of `sites:`: placed and started, and its
   #   # browser golden built, only on a node registered at one of them, and one not yet
   #   # recorded running elsewhere when the list changes released (site_not_offered).

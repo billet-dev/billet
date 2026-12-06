@@ -714,19 +714,25 @@ func TestASuspendedDiskIsDiscardedOnlyWithoutItsSnapshot(t *testing.T) {
 
 	f.suspended(t, c)
 
-	if err := c.DiscardSuspended(t.Context(), testSuspension, "dep-b"); err == nil || len(f.trash) != 0 {
+	if err := c.DiscardSuspended(t.Context(), testSuspension, "dep-b", testWorkspaceID); err == nil || len(f.trash) != 0 {
 		t.Errorf("another deployment's discard = %v, trash %v", err, f.trash)
+	}
+
+	// NOR ANOTHER WORKSPACE'S, by the stamp the suspension wrote.
+	if err := c.DiscardSuspended(t.Context(), testSuspension, testDeployment, "ffffffffffffffffffffffffffffffff"); err == nil ||
+		!strings.Contains(err.Error(), "a suspension of workspace") || len(f.trash) != 0 {
+		t.Errorf("another workspace's discard = %v, trash %v", err, f.trash)
 	}
 
 	f.stickySnap = true
 
-	if err := c.DiscardSuspended(t.Context(), testSuspension, testDeployment); err == nil || len(f.trash) != 0 {
+	if err := c.DiscardSuspended(t.Context(), testSuspension, testDeployment, testWorkspaceID); err == nil || len(f.trash) != 0 {
 		t.Errorf("a discard whose snapshot stays = %v, trash %v; want it kept out", err, f.trash)
 	}
 
 	f.stickySnap = false
 
-	if err := c.DiscardSuspended(t.Context(), testSuspension, testDeployment); err != nil {
+	if err := c.DiscardSuspended(t.Context(), testSuspension, testDeployment, testWorkspaceID); err != nil {
 		t.Fatal(err)
 	}
 
@@ -740,7 +746,7 @@ func TestASuspendedDiskIsDiscardedOnlyWithoutItsSnapshot(t *testing.T) {
 		t.Errorf("after the discard the pool holds %v and the trash %v", f.images, f.trash)
 	}
 
-	if err := c.DiscardSuspended(t.Context(), testSuspension, testDeployment); err != nil {
+	if err := c.DiscardSuspended(t.Context(), testSuspension, testDeployment, testWorkspaceID); err != nil {
 		t.Errorf("a discard asked again = %v", err)
 	}
 }
@@ -1191,7 +1197,7 @@ func TestASuspensionCarriedByARootIsNotDiscarded(t *testing.T) {
 
 	f, c := resumed(t)
 
-	if err := c.DiscardSuspended(t.Context(), testSuspension, testDeployment); err == nil {
+	if err := c.DiscardSuspended(t.Context(), testSuspension, testDeployment, testWorkspaceID); err == nil {
 		t.Error("a suspension a resumed root still carries was answered discarded")
 	}
 
@@ -1199,7 +1205,7 @@ func TestASuspensionCarriedByARootIsNotDiscarded(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := c.DiscardSuspended(t.Context(), testSuspension, testDeployment); err != nil {
+	if err := c.DiscardSuspended(t.Context(), testSuspension, testDeployment, testWorkspaceID); err != nil {
 		t.Errorf("a suspension no root carries = %v, want it gone", err)
 	}
 
@@ -1365,7 +1371,7 @@ func TestADiscardRacingAResumeIsNotAnsweredDone(t *testing.T) {
 		f.images[testResumeRoot] = disk
 	}
 
-	if err := c.DiscardSuspended(t.Context(), testSuspension, testDeployment); err == nil {
+	if err := c.DiscardSuspended(t.Context(), testSuspension, testDeployment, testWorkspaceID); err == nil {
 		t.Error("a discard whose disk a resume renamed meanwhile was answered done")
 	}
 }
@@ -1387,5 +1393,15 @@ func TestARootThatVanishedOnceIsReadAgain(t *testing.T) {
 
 	if got, err := c.SuspendedGenerations(t.Context(), image); err != nil || !slices.Equal(got, []string{generation}) {
 		t.Errorf("a root that vanished once: SuspendedGenerations = %v, %v, want [%s]", got, err, generation)
+	}
+}
+
+// THE PROVIDER SPELLS THESE NAMES TOO (firecracker's generationNames), which may not import the
+// store: each side pins the same literals, so a rename on one side fails its test.
+func TestSuspensionNamesAreTheProvidersSpelling(t *testing.T) {
+	t.Parallel()
+
+	if SuspendedPrefix != "suspended-" || volumeSuspendPrefix != "suspend-" {
+		t.Errorf("a suspension's names spelled %q and %q", SuspendedPrefix, volumeSuspendPrefix)
 	}
 }

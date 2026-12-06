@@ -97,6 +97,12 @@ type Context struct {
 	CreatedBy    string
 	DeletedAt    time.Time
 	DeletedBy    string
+	// AllowedHosts are the context's own list of the hosts its sessions may reach (#1031),
+	// written when it is created and never changed; nil is none of its own.
+	// AllowedHostsUnreadable says its row holds a list billet did not write, which admits
+	// none of its sessions.
+	AllowedHosts           []string
+	AllowedHostsUnreadable bool
 }
 
 // Stands reports whether the context is not deleted.
