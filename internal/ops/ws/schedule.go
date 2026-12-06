@@ -73,8 +73,8 @@ func addScheduleFlags(fs *flag.FlagSet) scheduleFlags {
 			"input"),
 		ref:    fs.String("ref", "", "the branch, tag or commit the run's checkout is cloned at; empty, the default"),
 		golden: fs.String("golden", "", "the golden its workspace starts from; empty, the repository's newest"),
-		mode: fs.String("permission-mode", "", "default, acceptEdits or bypassPermissions; default waits for "+
-			"approvals nobody gives an unattended run"),
+		mode: fs.String("permission-mode", "", "auto, acceptEdits or bypassPermissions; absent, auto, which runs "+
+			"what Claude Code judges safe and asks nobody"),
 		timeLimit: fs.String("time-limit", "", "how long a run may run, a Go duration of 5m to 24h; absent, 1h"),
 		after: fs.String("after", "", "what becomes of a run's workspace: destroy (guarded), keep, or keep:<N>h "+
 			"(then guarded); absent, destroy"),
@@ -338,6 +338,10 @@ func printSchedule(w io.Writer, s *apiwire.ScheduleResponse, runs []apiwire.RunR
 
 	lines = append(lines, "agent:       "+s.Agent+" in "+s.PermissionMode+" mode, for at most "+s.TimeLimit+
 		"; then "+end)
+
+	if s.Confirmation != "" {
+		lines = append(lines, "confirm:     "+s.Confirmation)
+	}
 
 	if s.PermissionNote != "" {
 		lines = append(lines, "note:        "+s.PermissionNote)

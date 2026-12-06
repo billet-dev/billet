@@ -46,6 +46,8 @@ func TestALaunchsTaskIsOneAScheduledRunMayGive(t *testing.T) {
 		"none":                      {ok: true},
 		"a prompt":                  {conversation: conv, prompt: "do it", ok: true},
 		"a prompt in a mode":        {conversation: conv, prompt: "do it", mode: AgentBypass, ok: true},
+		"a prompt in auto":          {conversation: conv, prompt: "do it", mode: AgentAuto, ok: true},
+		"a prompt in acceptEdits":   {conversation: conv, prompt: "do it", mode: AgentAcceptEdits, ok: true},
 		"at its bound":              {conversation: conv, prompt: strings.Repeat("a", MaxAgentPrompt), ok: true},
 		"past its bound":            {conversation: conv, prompt: strings.Repeat("a", MaxAgentPrompt+1)},
 		"with no conversation":      {prompt: "do it"},
