@@ -62,5 +62,8 @@
     "target_version": "v0.9.4",
     "terminal_reason": "every host converged"
   },
-  "schema": 1
+  "schema": 1,
+  "sealing": {
+    "keys": []
+  }
 }
