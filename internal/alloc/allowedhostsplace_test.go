@@ -128,7 +128,7 @@ func TestAListedSessionOnAFullEnforcingHostIsNoRoom(t *testing.T) {
 // (#1031): a host at the wire on another store is no host the golden is restored on, which is no
 // room for that golden (so a caller tries an older one) and ErrNoEnforcingHost, never the session's
 // own refusal, which only every golden answering so makes.
-func TestAListedSessionWhoseOnlyEnforcingHostCannotRunItIsNotEnforced(t *testing.T) {
+func TestAListedSessionWhoseOnlyEnforcingHostCannotRunItIsNoRoomForItsGolden(t *testing.T) {
 	t.Parallel()
 
 	a, epoch := newBrowserAllocator(t, nil)

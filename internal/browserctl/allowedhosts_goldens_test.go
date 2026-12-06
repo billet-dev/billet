@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/junioryono/billet/internal/alloc"
+	"github.com/junioryono/billet/internal/browser"
 	"github.com/junioryono/billet/internal/config"
 	"github.com/junioryono/billet/internal/nodeapi"
 	"github.com/junioryono/billet/internal/workspace"
@@ -111,7 +112,42 @@ func TestAListedStartIsNotEnforcedOnlyWhenEveryGoldenSaysSo(t *testing.T) {
 	h.registerAt(t, nodeapi.VersionBrowserHosts-1)
 
 	_, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID, AllowedHosts: []string{"www.amazon.com"}})
-	if !errors.Is(err, alloc.ErrAllowedHostsNotEnforced) {
-		t.Errorf("a listed start no golden's host enforces = %v, want ErrAllowedHostsNotEnforced", err)
+	if !errors.Is(err, alloc.ErrAllowedHostsNotEnforced) || !errors.Is(err, alloc.ErrNoEnforcingHost) ||
+		errors.Is(err, alloc.ErrNoCapacity) {
+		t.Errorf("a listed start no golden's host enforces = %v, want every golden's ErrNoEnforcingHost as "+
+			"ErrAllowedHostsNotEnforced, never no room", err)
+	}
+}
+
+// A CONTEXT'S START ON ITS PIN, AND ITS KEEP-ALIVE, ARE NOT ENFORCED WHEN THE PIN'S GOLDEN SAYS SO
+// (#1031): the one golden a pinned context starts from answers that no host that could run it
+// enforces its list, which is the start's refusal (never no room) and its keep-alive's slot not run
+// (never no capacity, which would try again soon).
+func TestAPinnedContextsListedStartIsNotEnforcedWhenItsGoldenSaysSo(t *testing.T) {
+	t.Parallel()
+
+	h := newKeepAliveHarness(t)
+
+	if _, err := h.a.SetApplicationAllowedHosts(t.Context(), h.app.ID, []string{"app.example", "www.amazon.com"},
+		"operator test"); err != nil {
+		t.Fatal(err)
+	}
+
+	h.addHostOnAnotherStore(t, "elsewhere", nodeapi.VersionBrowserHosts)
+	h.registerAt(t, nodeapi.VersionBrowserHosts-1)
+
+	_, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID, ContextID: h.context.ID})
+	if !errors.Is(err, alloc.ErrAllowedHostsNotEnforced) || !errors.Is(err, alloc.ErrNoEnforcingHost) ||
+		errors.Is(err, alloc.ErrNoCapacity) {
+		t.Errorf("a pinned context's listed start no host enforces = %v, want ErrAllowedHostsNotEnforced, never "+
+			"no room", err)
+	}
+
+	k, _ := h.keepAlive(t)
+	h.advance(k.NextAt.Sub(h.clock()))
+	h.pass(t)
+
+	if _, run := h.keepAlive(t); run == nil || run.SessionID != "" || run.Reason != browser.RunNotRun {
+		t.Errorf("a pinned keep-alive no host enforces ran %+v, want not run", run)
 	}
 }

@@ -281,8 +281,10 @@ func (r *Requests) Start(ctx context.Context, req StartRequest) (browser.Session
 }
 
 // enforcedByNone is a listed session's answer when every golden it tried answered that no host that
-// could run it enforces its list (alloc.ErrNoEnforcingHost): its list is not enforced, which no retry
-// mends, rather than no room. nil when any golden was tried for room, or none was tried.
+// could run it enforces its list (alloc.ErrNoEnforcingHost): its list is not enforced, until a host
+// is upgraded or one that could run a golden comes, rather than no room. Each golden's answer is kept
+// as words, never as the no room it wrapped, which a keep-alive would read as a reason to try again
+// soon. nil when any golden was tried for room, or none was tried.
 func enforcedByNone(tried []error) error {
 	if len(tried) == 0 {
 		return nil
@@ -294,7 +296,8 @@ func enforcedByNone(tried []error) error {
 		}
 	}
 
-	return fmt.Errorf("%w: %w", alloc.ErrAllowedHostsNotEnforced, errors.Join(tried...))
+	return fmt.Errorf("%w: %w: %s", alloc.ErrAllowedHostsNotEnforced, alloc.ErrNoEnforcingHost,
+		errors.Join(tried...).Error())
 }
 
 // askedIdentity is the identity a session's start sends, as its engine reads a learning

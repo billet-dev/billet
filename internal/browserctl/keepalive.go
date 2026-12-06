@@ -233,6 +233,9 @@ func skipReason(err error) browser.RunReason {
 	switch {
 	case errors.Is(err, alloc.ErrContextLocked), errors.Is(err, alloc.ErrContextNotReady):
 		return browser.RunLocked
+	case errors.Is(err, alloc.ErrAllowedHostsNotEnforced):
+		// A LIST NO HOST ENFORCES (#1031) is no room a moment brings back: not run.
+		return ""
 	case errors.Is(err, alloc.ErrNoCapacity), errors.Is(err, ErrNoGolden):
 		return browser.RunNoCapacity
 	}

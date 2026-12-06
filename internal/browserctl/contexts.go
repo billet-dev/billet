@@ -185,6 +185,11 @@ func (r *Requests) contextStartOnce(ctx context.Context, req StartRequest, c bro
 			r.wake()
 		}
 
+		// ITS ONE GOLDEN NO ENFORCING HOST COULD RUN is every golden it could start from (#1031).
+		if notEnforced := enforcedByNone([]error{err}); err != nil && notEnforced != nil {
+			return browser.Session{}, notEnforced
+		}
+
 		return s, err
 	}
 
