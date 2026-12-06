@@ -143,6 +143,14 @@ func TestATableThatCannotBeReadProvesNothingOfItself(t *testing.T) {
 		t.Errorf("rules whose bridge table is gone and nat table unread read %v, want gone", got)
 	}
 
+	// THE ORDER THE TABLES ARE JUDGED IN DECIDES NOTHING: one read and gone after one unread is gone.
+	unreadThenGone := heldFrom(t, map[string][]string{routedTable: whole[routedTable]})
+	unreadThenGone.bridge = ruleTable{unread: unread}
+
+	if got := unreadThenGone.enforcement(b); got != proofGone {
+		t.Errorf("rules whose bridge table is unread and nat table gone read %v, want gone", got)
+	}
+
 	// A WORKSPACE NEVER WAITS ON THE BRIDGE'S TABLE.
 	w := aServedWorkspace()
 	workspace := heldFrom(t, map[string][]string{
@@ -203,7 +211,11 @@ func TestATableThatCannotBeReadProvesNothingOfItself(t *testing.T) {
 
 // refuseListing has f refuse every listing whose call holds one of what, as an nft that could not read a
 // table or a map does, and nothing else.
-func refuseListing(f *fakeNft, what ...string) {
+func refuseListing(f *fakeNft, what ...string) { refuseWith(f, false, what...) }
+
+// refuseWith has f refuse every listing whose call holds one of what and, with installs, every script that
+// would install a guest's served rules (failInstalls), which closedScript never writes.
+func refuseWith(f *fakeNft, installs bool, what ...string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
@@ -213,7 +225,20 @@ func refuseListing(f *fakeNft, what ...string) {
 			return fmt.Errorf("nft %s: exit status 1: Error: Operation not permitted", call)
 		}
 
+		if installs && strings.Contains(script, "redirect to :") {
+			return errors.New("Error: Could not process rule: Operation not permitted")
+		}
+
 		return nil
+	}
+}
+
+// asked says whether f was asked a call holding what, so a refusal the test stages is known to have been met.
+func asked(t *testing.T, f *fakeNft, what string) {
+	t.Helper()
+
+	if !slices.ContainsFunc(f.allCalls(), func(c string) bool { return strings.Contains(c, what) }) {
+		t.Fatalf("nothing asked nft for %q, so its refusal proved nothing", what)
 	}
 }
 
@@ -279,6 +304,165 @@ func TestASweepRepairsWhatOneTableProvesGoneWhileAnotherCannotBeRead(t *testing.
 	}
 }
 
+// A SWEEP JUDGES EACH GUEST ON THE TABLES IT RESTS ON, AND OWES AN END ONLY ON WHAT A TABLE READ PROVES
+// (#1485, #1473). Its rules unwritable, a guest one table proves gone is closed whichever other could not
+// be read, its job owed its end only when its own table was read and is gone; one this process closed,
+// its own table unread, has its drop written again; a workspace is repaired whatever the bridge's table
+// says.
+func TestASweepJudgesEachGuestOnTheTablesItRestsOn(t *testing.T) {
+	t.Parallel()
+
+	for _, c := range []struct {
+		name, gone, unread string
+		ended              bool
+	}{
+		{"its bridge table unread, its nat table gone", natTable, bridgeTable, false},
+		{"its bridge table gone, its nat table unread", bridgeTable, natTable, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFakeNft()
+			h := preparedHost(t, f)
+
+			if err := h.Attach(t.Context(), aGuest(), listed(t, "example.com")); err != nil {
+				t.Fatal(err)
+			}
+
+			mark := h.live[guestKey].mark
+
+			f.mu.Lock()
+			f.tableListing = func(call string) string {
+				if strings.Contains(call, c.gone) {
+					return `{"nftables":[]}`
+				}
+
+				return strings.Replace(anEnforcingListing(call, mark), `{"nftables":[`,
+					`{"nftables":[{"table":{"family":"x"}},`, 1)
+			}
+			f.mu.Unlock()
+
+			refuseWith(f, true, "list table "+c.unread)
+
+			h.Reconcile(t.Context(), map[string]bool{guestKey: true})
+
+			asked(t, f, "list table "+c.unread)
+
+			if n := closesWritten(f, bridgeTable, guestTap); n == 0 {
+				t.Fatal("a guest one table proves gone, whose rules cannot be written, was not closed")
+			}
+
+			want := []string(nil)
+			if c.ended {
+				want = []string{guestKey}
+			}
+
+			if got := h.Ending(); !slices.Equal(got, want) {
+				t.Fatalf("Ending() = %v, want %v", got, want)
+			}
+		})
+	}
+
+	t.Run("a guest this process closed, its own table unread", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFakeNft()
+		h := preparedHost(t, f)
+
+		if err := h.Attach(t.Context(), aGuest(), listed(t, "example.com")); err != nil {
+			t.Fatal(err)
+		}
+
+		f.mu.Lock()
+		f.tableListing = func(string) string { return `{"nftables":[]}` }
+		f.mu.Unlock()
+
+		failInstalls(f)
+		h.Reconcile(t.Context(), map[string]bool{guestKey: true})
+
+		a := h.live[guestKey]
+		if a == nil || !a.closedByUs {
+			t.Fatalf("the guest was not closed by this process: %+v", a)
+		}
+
+		before := closesWritten(f, bridgeTable, guestTap)
+
+		// ITS OTHER TABLES HOLD THEIR PARTS, so its own table alone is what cannot be told.
+		f.mu.Lock()
+		f.tableListing = func(call string) string { return anEnforcingListing(call, a.mark) }
+		f.mu.Unlock()
+
+		refuseWith(f, true, "list table "+bridgeTable)
+		h.Reconcile(t.Context(), map[string]bool{guestKey: true})
+
+		asked(t, f, "list table "+bridgeTable)
+
+		if closesWritten(f, bridgeTable, guestTap) <= before {
+			t.Fatal("the drop of a guest this process closed was not written again while its table could not be read")
+		}
+	})
+
+	t.Run("a workspace whose table is gone, the bridge's unread", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFakeNft()
+		h := preparedHost(t, f)
+
+		if err := h.Attach(t.Context(), aWorkspace(), listed(t, "example.com")); err != nil {
+			t.Fatal(err)
+		}
+
+		f.mu.Lock()
+		f.tableListing = func(string) string { return `{"nftables":[]}` }
+		f.mu.Unlock()
+
+		refuseListing(f, "list table "+bridgeTable)
+
+		before := len(f.allScripts())
+
+		h.Reconcile(t.Context(), map[string]bool{guestKey: true})
+
+		asked(t, f, "list table "+bridgeTable)
+
+		if !slices.ContainsFunc(f.allScripts()[before:], func(s string) bool {
+			return strings.Contains(s, "add rule inet billet_egress_routed deny_"+guestKey)
+		}) {
+			t.Fatal("a workspace whose own table is gone was not repaired while the bridge's could not be read")
+		}
+	})
+}
+
+// A FOUND JOB WHOSE OWN TABLE CANNOT BE READ IS NOT OWED ITS END (#1485): its adoption failing, it is
+// closed, but whether its rules had gone is not known, and a guess owes no end.
+func TestAFoundJobWhoseTableCannotBeReadIsNotOwedItsEnd(t *testing.T) {
+	t.Parallel()
+
+	const mark = uint32(0xb1e70009)
+
+	f := newFakeNft()
+	f.denyHeld = true
+	aFoundGuest(f, mark)
+	f.tableListing = func(call string) string { return anEnforcingListing(call, mark) }
+
+	h := aHost(t, f)
+	keepFile(t, h, aGuest(), listed(t, "example.com"))
+	h.Prepare(t.Context())
+
+	refuseWith(f, true, "list table "+bridgeTable)
+
+	h.Reconcile(t.Context(), map[string]bool{guestKey: true})
+
+	asked(t, f, "list table "+bridgeTable)
+
+	if a := h.live[guestKey]; a == nil || !a.lost {
+		t.Fatalf("a found job whose adoption failed is not closed: %+v", a)
+	}
+
+	if got := h.Ending(); len(got) != 0 {
+		t.Fatalf("Ending() = %v for a job whose own table could not be read", got)
+	}
+}
+
 // A MARK MAP THAT CANNOT BE READ STOPS ONLY WHAT NEEDS THE MARKS (#1488): the dispatch is read and booked
 // whatever the mark maps say, so a running listed guest whose rules something removed is closed, which
 // needs no mark, rather than left open until every map reads; no mark is handed out while one is
@@ -298,6 +482,8 @@ func TestAMarkMapThatCannotBeReadStopsOnlyWhatNeedsTheMarks(t *testing.T) {
 	t.Run("rules gone, a record that reads", func(t *testing.T) {
 		t.Parallel()
 
+		// NO MAP DISPATCHES TO IT (f.guests is empty), and the tables list it closed: what the kernel
+		// lists once its drop is written, which the sweep after the close reads; nothing reads them before.
 		f := newFakeNft()
 		refuseListing(f, "list map ip billet_egress_nat owners")
 		closedTables(t, f, guestTap)
@@ -333,6 +519,11 @@ func TestAMarkMapThatCannotBeReadStopsOnlyWhatNeedsTheMarks(t *testing.T) {
 			t.Fatal("a guest was served on a mark chosen while a mark map was unread")
 		}
 
+		// ITS RULES HAD GONE AND COULD NOT COME BACK, so its job is owed its end, as #1450's always is.
+		if got := h.Ending(); !slices.Equal(got, []string{guestKey}) {
+			t.Fatalf("Ending() = %v for a job whose rules had gone and could not be put back", got)
+		}
+
 		// THE MAPS READ AGAIN: it is served.
 		f.mu.Lock()
 		f.refuse = nil
@@ -345,13 +536,23 @@ func TestAMarkMapThatCannotBeReadStopsOnlyWhatNeedsTheMarks(t *testing.T) {
 		}
 	})
 
+	// A FOUND GUEST, ITS BRIDGE TABLE AS damage LEAVES IT (none, or one entry holding drop taken away, or a
+	// flags entry added), THE OTHERS WHOLE: closed unless its own path is proved, its job owed its end only
+	// when what it sent fell through or its list was emptied, and served on no sweep while the map is unread.
 	for _, c := range []struct {
-		name   string
-		holds  bool
-		closed bool
+		name          string
+		none          bool
+		drop, extra   string
+		closed, ended bool
 	}{
-		{"a found guest whose path holds", true, false},
-		{"a found guest whose path is not proved", false, true},
+		{name: "a found guest whose path holds"},
+		{name: "a found guest with no tables", none: true, closed: true, ended: true},
+		{name: "a found guest whose table carries flags", extra: `{"table":{"flags":"bridge"}}`, closed: true,
+			ended: true},
+		{name: "a found guest whose list was emptied", drop: `"chain":"deny_` + guestKey, closed: true, ended: true},
+		{name: "a found guest whose port is no longer cut off", drop: `"name":"ports"`, closed: true},
+		{name: "a found guest whose port is no longer refused at the IP layer", drop: `"name":"bridge_ports"`,
+			closed: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -363,23 +564,36 @@ func TestAMarkMapThatCannotBeReadStopsOnlyWhatNeedsTheMarks(t *testing.T) {
 			refuseListing(f, "list map bridge billet_egress replies")
 
 			f.tableListing = func(call string) string {
-				if c.holds {
-					return strings.Replace(anEnforcingListing(call, mark), `{"nftables":[`,
-						`{"nftables":[{"table":{"family":"x"}},`, 1)
+				if c.none {
+					return `{"nftables":[]}`
 				}
 
-				return `{"nftables":[]}`
+				entries := slices.DeleteFunc(enforcingEntries(call, mark), func(e string) bool {
+					return c.drop != "" && strings.Contains(e, c.drop)
+				})
+
+				head := []string{`{"table":{"family":"x"}}`}
+				if c.extra != "" && strings.Contains(call, bridgeTable) {
+					head = append(head, c.extra)
+				}
+
+				return `{"nftables":[` + strings.Join(slices.Concat(head, entries), ",") + `]}`
 			}
 
 			h := aHost(t, f)
 			keepFile(t, h, aGuest(), listed(t, "example.com"))
 			h.Prepare(t.Context())
 
-			h.Reconcile(t.Context(), map[string]bool{guestKey: true})
+			// TWO SWEEPS, the map unread at both: a guest lost at the first is not served at the next.
+			for range 2 {
+				h.Reconcile(t.Context(), map[string]bool{guestKey: true})
 
-			if served(f) {
-				t.Fatal("a found guest was served while a mark map was unread")
+				if served(f) {
+					t.Fatal("a found guest was served while a mark map was unread")
+				}
 			}
+
+			asked(t, f, "list map bridge billet_egress replies")
 
 			a := h.live[guestKey]
 			closed := a != nil && a.lost
@@ -390,6 +604,15 @@ func TestAMarkMapThatCannotBeReadStopsOnlyWhatNeedsTheMarks(t *testing.T) {
 
 			if !c.closed && h.foundOnStart[guestKey] == nil {
 				t.Fatal("a found guest whose path holds is no longer booked as found")
+			}
+
+			want := []string(nil)
+			if c.ended {
+				want = []string{guestKey}
+			}
+
+			if got := h.Ending(); !slices.Equal(got, want) {
+				t.Fatalf("Ending() = %v, want %v", got, want)
 			}
 		})
 	}

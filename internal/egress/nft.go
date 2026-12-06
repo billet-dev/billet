@@ -1262,7 +1262,9 @@ func (h heldRules) ownGone(a *attached) bool {
 // its table not there or flagged, its prerouting hook gone or not dispatching, iface's element not
 // jumping to its job chain, or that chain empty. A chain holding its list's rules, or this node's drop,
 // holds; so whether a closed guest ran open is this, never whether its drop was written yet. A TABLE
-// THAT COULD NOT BE READ IS NOT OPEN (#1485): what this decides is a job's end.
+// THAT COULD NOT BE READ IS NOT OPEN (#1485): what this decides is a job's end. A TABLE WITH FLAGS IS:
+// the flag a table of billet's can carry is dormant, under which no hook runs (flagged), so what the
+// guest sent fell through, and writing the base chains again wakes it (TestRealEgressWakesADormantTable).
 func (h heldRules) ingressOpen(key, iface string, kind Kind) bool {
 	guests := h.of(kind.table())
 	if guests.unread != nil {

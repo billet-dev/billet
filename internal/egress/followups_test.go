@@ -688,18 +688,7 @@ func TestAnOwnerThatCouldNotReadItsMarksJudgesANameByItsDispatch(t *testing.T) {
 
 	f := newFakeNft()
 	f.guests = guestsMap(guestTap, "job_billet-fedcba9876543210")
-
-	var failing atomic.Bool
-
-	failing.Store(true)
-
-	f.refuse = func(script string, args []string) error {
-		if failing.Load() && script == "" && strings.Contains(strings.Join(args, " "), "list map ip billet_egress_nat jobs") {
-			return errors.New("Error: Operation not permitted")
-		}
-
-		return nil
-	}
+	refuseListing(f, "list map ip billet_egress_nat jobs")
 
 	h := aHost(t, f)
 	h.Prepare(t.Context())
@@ -715,6 +704,31 @@ func TestAnOwnerThatCouldNotReadItsMarksJudgesANameByItsDispatch(t *testing.T) {
 
 	if err := h.Attach(t.Context(), aGuest(), nil); !errors.Is(err, ErrForeignRules) {
 		t.Fatalf("an owner that could not read its marks took a name another guest's rules hold: %v", err)
+	}
+}
+
+// AN OWNER THAT COULD NOT READ ITS DISPATCH READS THE NAME IT IS GIVEN (#1296): with nothing found to
+// clear the name by, it judges it as any node does.
+func TestAnOwnerThatCouldNotReadItsDispatchReadsTheName(t *testing.T) {
+	t.Parallel()
+
+	f := newFakeNft()
+	f.guests = guestsMap(guestTap, "job_billet-fedcba9876543210")
+
+	// THE ROUTED TABLE'S DISPATCH, which the scan reads and NameFree's own read of a bridge port's name
+	// does not.
+	refuseListing(f, "list map inet billet_egress_routed guests")
+
+	h := aHost(t, f)
+	h.Prepare(t.Context())
+
+	if !h.Owns() || h.scanned {
+		t.Fatalf("the host owns %t and scanned %t, want an owner that could not read its dispatch", h.Owns(),
+			h.scanned)
+	}
+
+	if err := h.NameFree(t.Context(), guestTap, BridgePort); !errors.Is(err, ErrNameHeld) {
+		t.Fatalf("an owner with no scan judged a held name free: %v", err)
 	}
 }
 

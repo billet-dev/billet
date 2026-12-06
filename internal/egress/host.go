@@ -942,8 +942,16 @@ func (h *Host) findExisting(ctx context.Context) error {
 
 	for key, mark := range marks {
 		_, isFound := found[key]
-		if _, live := h.live[key]; !isFound && !live {
+
+		live := h.live[key]
+		if !isFound && live == nil {
 			h.orphanMarks[key] = mark
+		}
+
+		// A GUEST LOST WHILE ITS MARK WAS UNREAD KEEPS THE MARK ITS RULES HOLD, now read, rather than be
+		// served on another beside it.
+		if live != nil && live.lost && !validMark(live.mark) {
+			live.mark = mark
 		}
 	}
 
@@ -1162,8 +1170,13 @@ func (h *Host) restoreRules(ctx context.Context, file attachmentFile) {
 	}, loss{file: &file, ending: file.Kind == BridgePort, why: err})
 }
 
-// restoreFrom attaches a running guest again from its file, on the mark held for it.
+// restoreFrom attaches a running guest again from its file, on the mark held for it. NOTHING IS
+// SERVED WHILE A MAP THAT KEYS ON A MARK IS UNREAD (#1488), on whichever mark.
 func (h *Host) restoreFrom(ctx context.Context, file attachmentFile) error {
+	if !h.marksKnownNow() {
+		return errMarksUnknown
+	}
+
 	if err := h.heldByAnother(file.Key, file.Interface); err != nil {
 		return err
 	}
@@ -1345,16 +1358,12 @@ func (h *Host) verify(ctx context.Context) {
 			// at a sweep that could not read the rest: its own address is known, and what it was
 			// written from is not enough.
 			//
-			// A TABLE ITS RULES REST ON THAT COULD NOT BE READ PROVES NOTHING EITHER WAY (#1485): it is
-			// left as it is, as when no table could be read.
-			proved := held.enforcement(a.installed)
-
-			switch {
-			case a.listed && (a.applied == "" || proved == proofGone ||
-				(a.Kind == Routed && !refusesEach(a.installed.refuse, local.own))):
+			// A TABLE ITS RULES REST ON THAT COULD NOT BE READ PROVES NOTHING EITHER WAY (#1485): rules
+			// written and not proved gone are left as they are, as when no table could be read, and one
+			// this process closed has its drop written again here, since its rules were never written.
+			if a.listed && (a.applied == "" || held.enforcement(a.installed) == proofGone ||
+				(a.Kind == Routed && !refusesEach(a.installed.refuse, local.own))) {
 				h.closeLive(ctx, a, netsErr, held.ownGone(a))
-			case proved == proofUnknown:
-				h.unproved(ctx, a, err)
 			}
 		case held.enforcement(a.binding(local)) == proofGone:
 			h.reinstall(ctx, a, local, held.ownGone(a))
@@ -2567,6 +2576,8 @@ func (h *Host) allocMark() (uint32, error) {
 }
 
 func (h *Host) allocMarkLocked() (uint32, error) {
+	// DEFENCE IN DEPTH: a host whose marks are unknown is not ready, so Attach refuses before it, and
+	// reserveMark asks first; this keeps any later caller from choosing blind.
 	if !h.marksKnown {
 		return 0, errMarksUnknown
 	}
@@ -3638,14 +3649,28 @@ func (h *Host) marksKnownNow() bool {
 
 // foundPathHolds says whether the tables prove a found listed guest's own path in force on the
 // interface and in the table its record names: what it sends reaches its job chain from a hooked,
-// unflagged base chain, and its job and deny chains hold rules. A table that cannot be read proves
-// nothing, so it does not hold (#1488): what waits unserved must be proved closed to what its list
-// does not admit.
+// unflagged base chain, and its job and deny chains hold rules; and a bridge port is cut off from its
+// peers at the forward hook and refused at the IP layer. A table that cannot be read proves nothing,
+// so it does not hold (#1488): what waits unserved must be proved closed to what its list does not
+// admit. Its rule counts are not compared with a rendering: the host's networks and its mark, which
+// they depend on, are not read here.
 func (h *Host) foundPathHolds(ctx context.Context, key string, file attachmentFile) bool {
 	held := h.readTables(ctx)
 	guests := held.of(file.Kind.table())
 
-	return guests.unread == nil && !held.ingressOpen(key, file.Interface, file.Kind) && guests.rules["deny_"+key] > 0
+	path := guests.unread == nil && !held.ingressOpen(key, file.Interface, file.Kind) &&
+		guests.rules["deny_"+key] > 0
+	if file.Kind != BridgePort {
+		return path
+	}
+
+	name, routed := fmt.Sprintf("%q", file.Interface), held.routed
+
+	return path && guests.hookedAs("forward", "filter", "forward") && guests.rules["forward"] > 0 &&
+		guests.maps["ports"][name] == "fwd_"+key && guests.rules["fwd_"+key] > 0 &&
+		routed.unread == nil && routed.declared && !routed.flagged &&
+		routed.hookedAs("port_l3", "filter", "prerouting") && routed.rules["port_l3"] > 0 &&
+		slices.Contains(routed.sets["bridge_ports"], name)
 }
 
 // openBridge says a record is a whole open bridge guest's: open, naming nothing only a list has, of
@@ -3872,6 +3897,12 @@ func (h *Host) removeOrKeep(ctx context.Context, a *attached) {
 // as lost (#1450), whose drop the rules replace. One it cannot serve is an error, and changes
 // nothing of a's books: its caller closes it.
 func (h *Host) adopt(ctx context.Context, a *attached, file attachmentFile) error {
+	// NOTHING IS SERVED WHILE A MAP THAT KEYS ON A MARK IS UNREAD (#1488), a lost guest's own mark
+	// included: it stays closed, as it is, until every map reads.
+	if !h.marksKnownNow() {
+		return fmt.Errorf("egress: serve %s: %w", a.Key, errMarksUnknown)
+	}
+
 	// A NEW MARK IS NOT THE GUEST'S UNTIL ITS RULES COMMIT: what is left of them marks DNS with
 	// another, which a quarantine under this one would not stop, so until then a stays without.
 	mark, reserved, submitted := a.mark, false, false
