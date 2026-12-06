@@ -1,17 +1,20 @@
 #!/usr/bin/env bash
-# lint.sh: golangci-lint at the pinned version, for this platform AND for
-# linux/amd64. With --fix it fixes what it can, for this platform only.
+# lint.sh: golangci-lint at the pinned version, for this platform AND for whichever of
+# darwin/arm64 and linux/amd64 this platform is not. With --fix it fixes what it can,
+# for this platform only. Every pass runs, and the gate fails if any did.
 #
-# AND AGAIN FOR LINUX, because a linter only analyses the files it would compile.
-# billet is developed on darwin and RUNS on linux, so every linux-only file, and
-# every branch of a platform-dependent type, is unexamined by the first pass. Not
-# theoretical: `uint64(stat.Rdev)` in the firecracker backend is a redundant
-# conversion on linux and a required one on darwin, so it passed one pass and
-# failed CI; three defects on one branch had exactly this shape. ON CI'S
-# ARCHITECTURE: a stat field's width differs between linux/amd64 (Nlink is
-# uint64) and linux/arm64 (uint32), so a linux pass at a Mac's arm64 missed a
-# conversion CI refused as unnecessary (2026-09-09); a conversion that must exist
-# on one architecture and not another is spelled through a generic widening.
+# AND AGAIN FOR THE OTHER PLATFORM, because a linter only analyses the files it would
+# compile. billet is developed on darwin and RUNS on linux, so every linux-only file,
+# and every branch of a platform-dependent type, is unexamined by the first pass on a
+# Mac, and every darwin-only one by the first pass on the shared Linux test host
+# (scripts/gates/premerge.sh runs this there). Not theoretical: `uint64(stat.Rdev)`
+# in the firecracker backend is a redundant conversion on linux and a required one on
+# darwin, so it passed one pass and failed CI; three defects on one branch had
+# exactly this shape. ON CI'S ARCHITECTURE: a stat field's width differs between
+# linux/amd64 (Nlink is uint64) and linux/arm64 (uint32), so a linux pass at a Mac's
+# arm64 missed a conversion CI refused as unnecessary (2026-09-09); a conversion
+# that must exist on one architecture and not another is spelled through a generic
+# widening.
 #
 # --allow-serial-runners WAITS for another golangci-lint on this machine rather
 # than failing: its lock is machine-wide, and a lint another project ran outside
@@ -44,5 +47,16 @@ if [ "${1-}" = --fix ]; then
 	exec golangci-lint run --fix --timeout=15m --allow-serial-runners
 fi
 
-${nice_cmd[@]+"${nice_cmd[@]}"} golangci-lint run --timeout=15m --allow-serial-runners
-GOOS=linux GOARCH=amd64 ${nice_cmd[@]+"${nice_cmd[@]}"} golangci-lint run --timeout=15m --allow-serial-runners
+if ! platform=$(go env GOOS GOARCH) || [ -z "$platform" ]; then
+	printf 'lint: go env could not name this platform\n' >&2
+	exit 2
+fi
+platform=${platform%%$'\n'*}/${platform#*$'\n'}
+
+status=0
+${nice_cmd[@]+"${nice_cmd[@]}"} golangci-lint run --timeout=15m --allow-serial-runners || status=1
+for other in darwin/arm64 linux/amd64; do
+	[ "$other" != "$platform" ] || continue
+	GOOS=${other%/*} GOARCH=${other#*/} ${nice_cmd[@]+"${nice_cmd[@]}"} golangci-lint run --timeout=15m --allow-serial-runners || status=1
+done
+exit "$status"

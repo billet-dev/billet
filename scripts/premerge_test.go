@@ -1,0 +1,371 @@
+package scripts_test
+
+import (
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+// THE PRE-MERGE GATE IS EXECUTED IN A TREE OF ITS OWN, as the other gates are: its
+// steps are stand-ins that record their names in STEPS, the verify stand-in records
+// the base it was given and what git says changed against it, and the tree's base
+// commit is fetched from a repository of the test's own (PREMERGE_REMOTE), never
+// from GitHub. Only git and the lock script are real.
+
+// premergeStand is a stand-in step: it records its name and its arguments, and
+// fails when FAIL names it.
+func premergeStand(name string) string {
+	return "#!/bin/sh\n{ printf %s " + name + "; " + recordArgv + "; } >> \"$STEPS\"\n[ \"${FAIL-}\" != " + name + " ]\n"
+}
+
+// premergeVerify is the verify-changed.sh stand-in: it records the base it was handed,
+// whether the gate's lock was held while it ran, and the paths git says differ from
+// the base, tracked and untracked, as the real one reads them.
+const premergeVerify = `#!/bin/sh
+held=no
+if command -v flock >/dev/null 2>&1; then
+	flock -n -E 75 "$PROBE_LOCK" true; [ $? -eq 75 ] && held=yes
+else
+	lockf -k -t 0 "$PROBE_LOCK" true; [ $? -eq 75 ] && held=yes
+fi
+{
+	printf 'verify base=%s held=%s changed=' "$VERIFY_BASE" "$held"
+	{ git diff --name-only --no-renames "$VERIFY_BASE"; git ls-files --others --exclude-standard; } | LC_ALL=C sort | tr '\n' ' '
+	echo
+} >> "$STEPS"
+[ "${FAIL-}" != verify ]
+`
+
+// premergeTools are the stand-ins on PATH: go records its arguments; golangci-lint
+// and sqlc answer their version as the pins say unless FAKE_PIN is set, and sqlc
+// records a diff.
+func premergeTools() map[string]string {
+	return map[string]string{
+		"bin/go": premergeStand("go"),
+		"bin/golangci-lint": "#!/bin/sh\n[ \"$1\" = version ] && { echo \"golangci-lint has version ${FAKE_PIN:-${GOLANGCI_VERSION#v}} " +
+			"built with go\"; exit 0; }\n" + premergeStand("golangci-lint"),
+		"bin/sqlc": "#!/bin/sh\n[ \"$1\" = version ] && { echo \"${FAKE_PIN:-$SQLC_VERSION}\"; exit 0; }\n" +
+			premergeStand("sqlc"),
+	}
+}
+
+// premergeFixture is a tree holding premerge.sh, env.sh, the lock script, the pins and a
+// stand-in for every step, committed as BASE in a repository of its own that the
+// tree can fetch from by file://, and then left without .git, as an rsync leaves it.
+// It answers the tree, the remote's URL and BASE.
+func premergeFixture(t *testing.T) (root, remote, base string) {
+	t.Helper()
+
+	executables := premergeTools()
+	executables["scripts/verify-changed.sh"] = premergeVerify
+	executables["scripts/check-no-mutants.py"] = "import os\nopen(os.environ['STEPS'], 'a').write('no-mutants\\n')\n"
+
+	for _, step := range []string{"fmt-check", "build", "cross", "lint", "lint-custom", "docs"} {
+		executables["scripts/gates/"+step+".sh"] = premergeStand(step)
+	}
+
+	root = gateFixture(t, []string{"premerge.sh"}, true, executables)
+	hookWrite(t, root, "a.txt", "one\n")
+	hookWrite(t, root, "gone.txt", "going\n")
+	hookWrite(t, root, "docs/index.rst", "Fixture\n=======\n")
+
+	hookGit(t, root, "init", "-q", "-b", "main")
+	hookGit(t, root, "config", "user.email", "test@example.com")
+	hookGit(t, root, "config", "user.name", "test")
+	hookGit(t, root, "config", "commit.gpgsign", "false")
+	hookGit(t, root, "add", ".")
+	hookGit(t, root, "commit", "-q", "-m", "base")
+
+	base = strings.TrimSpace(gitOut(t, root, "rev-parse", "HEAD"))
+
+	bare := filepath.Join(t.TempDir(), "remote.git")
+	hookGit(t, root, "clone", "-q", "--bare", root, bare)
+	hookGit(t, bare, "config", "uploadpack.allowAnySHA1InWant", "true")
+
+	if err := os.RemoveAll(filepath.Join(root, ".git")); err != nil {
+		t.Fatal(err)
+	}
+
+	return root, "file://" + bare, base
+}
+
+// gitOut is git's output in dir, in the hooks' sealed environment.
+func gitOut(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+
+	cmd := exec.CommandContext(t.Context(), "git", append([]string{"-C", dir}, args...)...)
+	cmd.Env = hookEnv()
+
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("git %v: %v", args, err)
+	}
+
+	return string(out)
+}
+
+// runPremerge runs the gate in root against base, and answers its exit status, its
+// output and the steps it recorded, one a line.
+func runPremerge(t *testing.T, root, remote string, args []string, extra ...string) (int, string, []string) {
+	t.Helper()
+
+	// THE LOCK THE RUN MUST HOLD, which the verify stand-in probes: the first of two gate
+	// slots of the test's own where flock is, and the machine's shared gate lock, under
+	// the case's own cache, where it is not.
+	locks := t.TempDir()
+	slots := filepath.Join(locks, "slot.1") + " " + filepath.Join(locks, "slot.2")
+	probe := filepath.Join(locks, "slot.1")
+	cache := filepath.Join(t.TempDir(), "cache")
+
+	if !lookPath("flock") {
+		probe = filepath.Join(cache, "dev-gate.lock")
+	}
+
+	steps := filepath.Join(t.TempDir(), "steps")
+	env := append([]string{"STEPS=" + steps, "PREMERGE_REMOTE=" + remote, "PREMERGE_SLOTS=" + slots,
+		"PROBE_LOCK=" + probe, "XDG_CACHE_HOME=" + cache, "CI=true",
+		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1"}, extra...)
+
+	cmd := gateCommand(t, root, "scripts/gates/premerge.sh", env...)
+	cmd.Args = append(cmd.Args, args...)
+
+	out, err := cmd.CombinedOutput()
+
+	code := 0
+	if err != nil {
+		exit, ok := errors.AsType[*exec.ExitError](err)
+		if !ok {
+			t.Fatalf("premerge.sh: %v (%s)", err, out)
+		}
+
+		code = exit.ExitCode()
+	}
+
+	var recorded []string
+
+	if body, err := os.ReadFile(steps); err == nil {
+		for line := range strings.SplitSeq(strings.TrimSpace(string(body)), "\n") {
+			recorded = append(recorded, strings.TrimSpace(line))
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+
+	return code, string(out), recorded
+}
+
+// premergeSteps is every step the gate runs, in its order, for a change verify sees
+// as changed: docs is the last, and only when docs/ changed.
+func premergeSteps(base, changed string, docs bool) []string {
+	steps := []string{
+		"no-mutants", "fmt-check", "build", "cross",
+		"go" + argv("vet", "./..."), "go" + argv("vet", "./..."),
+		"go" + argv("mod", "tidy", "-diff"),
+		"verify base=" + base + " held=yes changed=" + changed,
+		"lint", "sqlc" + argv("diff"), "lint-custom",
+		"go" + argv("test", "-count=1", "-run", "^(TestEverySkillSentenceIsKeptOrDroppedWithAReason|TestEverySkillFollowsTheRepositoryRules|"+
+			"TestTheSkillRulesRefuseWhatTheyDescribe|TestTheRepositorysReadersAreSelected|"+
+			"TestADirectoryReadCrossingANestedPackageIsARead|TestEveryDeclaredReaderExists)$", "./scripts"),
+		"go" + argv("test", "-count=1", "-run", "^(TestTheCLIReferenceMatchesTheCommands|TestEveryDocumentedCommandDispatchesToItsFlagSet)$",
+			"./cmd/billet"),
+	}
+
+	if docs {
+		steps = append(steps, "docs")
+	}
+
+	return steps
+}
+
+// A TREE RSYNC'D WITHOUT .git GETS A REPOSITORY OF THE GATE'S OWN, its HEAD and index
+// the base fetched alone and its working tree untouched, so what verify sees changed
+// is exactly what the tree holds beyond the base; every step runs, in order, under
+// the lock; and a second run against another base moves that repository to it.
+func TestThePreMergeGateChecksATreeWithoutGitAgainstItsBase(t *testing.T) {
+	t.Parallel()
+	requireLockTool(t)
+
+	root, remote, base := premergeFixture(t)
+	hookWrite(t, root, "a.txt", "two\n")
+	hookWrite(t, root, "new.txt", "new\n")
+
+	if err := os.Remove(filepath.Join(root, "gone.txt")); err != nil {
+		t.Fatal(err)
+	}
+
+	code, out, steps := runPremerge(t, root, remote, []string{base})
+	if code != 0 {
+		t.Fatalf("premerge.sh exited %d\n%s", code, out)
+	}
+
+	if want := premergeSteps(base, "a.txt gone.txt new.txt", false); !slices.Equal(steps, want) {
+		t.Errorf("premerge.sh ran\n%q\nwant\n%q\n%s", steps, want, out)
+	}
+
+	if body := readFile(t, filepath.Join(root, "a.txt")); body != "two\n" {
+		t.Errorf("the working tree was changed: a.txt holds %q", body)
+	}
+
+	if _, err := os.Stat(filepath.Join(root, ".git", "billet-premerge")); err != nil {
+		t.Errorf("the gate's repository carries no mark of its own: %v", err)
+	}
+
+	// A DOCS CHANGE BUILDS THE DOCS, and a new base moves the gate's own repository:
+	// against a base holding the tree's a.txt, a.txt is no change.
+	bare := strings.TrimPrefix(remote, "file://")
+	work := filepath.Join(t.TempDir(), "work")
+	hookGit(t, filepath.Dir(work), "clone", "-q", bare, work)
+	hookGit(t, work, "config", "user.email", "test@example.com")
+	hookGit(t, work, "config", "user.name", "test")
+	hookGit(t, work, "config", "commit.gpgsign", "false")
+	hookWrite(t, work, "a.txt", "two\n")
+	hookGit(t, work, "commit", "-q", "-am", "next")
+	hookGit(t, work, "push", "-q", "origin", "HEAD:main")
+	next := strings.TrimSpace(gitOut(t, work, "rev-parse", "HEAD"))
+	hookWrite(t, root, "docs/index.rst", "Fixture\n=======\n\nMore.\n")
+
+	code, out, steps = runPremerge(t, root, remote, []string{next})
+	if code != 0 {
+		t.Fatalf("premerge.sh against the next base exited %d\n%s", code, out)
+	}
+
+	if want := premergeSteps(next, "docs/index.rst gone.txt new.txt", true); !slices.Equal(steps, want) {
+		t.Errorf("premerge.sh against the next base ran\n%q\nwant\n%q\n%s", steps, want, out)
+	}
+}
+
+// A BUSY GATE SLOT IS PASSED OVER, never waited for while another is free, and the run
+// holds the slot it took for as long as it runs. Linux alone: the slots are flock's.
+func TestThePreMergeGateTakesAFreeGateSlot(t *testing.T) {
+	t.Parallel()
+
+	if !lookPath("flock") {
+		t.Skip("gate slots are taken with flock, which this host does not have")
+	}
+
+	root, remote, base := premergeFixture(t)
+	locks := t.TempDir()
+	first, second := filepath.Join(locks, "slot.1"), filepath.Join(locks, "slot.2")
+
+	// THE FIRST SLOT HELD BY ANOTHER RUN for the length of this one.
+	holder := exec.CommandContext(holderContext(t), "flock", first, "sleep", "600")
+	inGroup(holder)
+
+	if err := holder.Start(); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = holder.Process.Kill(); _ = holder.Wait() })
+
+	for deadline := time.Now().Add(10 * time.Second); !lockHeld(t, first); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the first slot's holder took no lock within 10s")
+		}
+	}
+
+	code, out, steps := runPremerge(t, root, remote, []string{base}, "PREMERGE_SLOTS="+first+" "+second,
+		"PROBE_LOCK="+second)
+	if code != 0 {
+		t.Fatalf("premerge.sh with its first slot busy exited %d\n%s", code, out)
+	}
+
+	if want := premergeSteps(base, "", false); !slices.Equal(steps, want) {
+		t.Errorf("premerge.sh with its first slot busy ran\n%q\nwant\n%q\n%s", steps, want, out)
+	}
+}
+
+// EVERY STEP RUNS AFTER ONE FAILED, and the run fails naming it; a tool at another
+// version than its pin fails the run and its verdict is never asked.
+func TestThePreMergeGateRunsEveryStepAndFailsOnAnyOne(t *testing.T) {
+	t.Parallel()
+	requireLockTool(t)
+
+	root, remote, base := premergeFixture(t)
+
+	code, out, steps := runPremerge(t, root, remote, []string{base}, "FAIL=build")
+	if code != 1 || !strings.Contains(out, "FAILED against "+base) || !strings.Contains(out, "premerge:   build") {
+		t.Errorf("a failed build gave exit %d\n%s", code, out)
+	}
+
+	if want := premergeSteps(base, "", false); !slices.Equal(steps, want) {
+		t.Errorf("after a failed build premerge.sh ran\n%q\nwant\n%q", steps, want)
+	}
+
+	code, out, steps = runPremerge(t, root, remote, []string{base}, "FAKE_PIN=0.0.1")
+	if code != 1 || !strings.Contains(out, "is not the pinned") {
+		t.Errorf("a tool off its pin gave exit %d\n%s", code, out)
+	}
+
+	if slices.Contains(steps, "lint") || slices.Contains(steps, "sqlc"+argv("diff")) {
+		t.Errorf("a tool off its pin was still asked for its verdict: %q", steps)
+	}
+}
+
+// WHAT THE GATE CANNOT READ IS COULD-NOT-TELL, exit 2 with nothing run: no base, a
+// base that is not a commit id, one it cannot fetch, a .git that is a worktree's file,
+// and a repository it did not make that lacks the base, which it never changes.
+func TestThePreMergeGateRefusesWhatItCannotRead(t *testing.T) {
+	t.Parallel()
+	requireLockTool(t)
+
+	for name, tc := range map[string]struct {
+		args  []string
+		setup func(t *testing.T, root string)
+		says  string
+	}{
+		"no base":         {args: nil, says: "usage"},
+		"a short base":    {args: []string{"abc123"}, says: "40 lowercase hex"},
+		"an unknown base": {args: []string{strings.Repeat("ab", 20)}, says: "could not fetch"},
+		"a worktree's .git file": {
+			setup: func(t *testing.T, root string) { hookWrite(t, root, ".git", "gitdir: /nowhere/worktrees/x\n") },
+			says:  "--exclude=.git",
+		},
+		"a foreign repository without the base": {
+			setup: func(t *testing.T, root string) {
+				hookGit(t, root, "init", "-q", "-b", "main")
+				hookGit(t, root, "config", "user.email", "test@example.com")
+				hookGit(t, root, "config", "user.name", "test")
+				hookGit(t, root, "config", "commit.gpgsign", "false")
+				hookGit(t, root, "commit", "-q", "--allow-empty", "-m", "theirs")
+			},
+			says: "which this gate does not change",
+		},
+	} {
+		root, remote, base := premergeFixture(t)
+
+		args := tc.args
+		if args == nil && name != "no base" {
+			args = []string{base}
+		}
+
+		var head string
+
+		if tc.setup != nil {
+			tc.setup(t, root)
+
+			if _, err := os.Stat(filepath.Join(root, ".git", "HEAD")); err == nil {
+				head = gitOut(t, root, "rev-parse", "HEAD")
+			}
+		}
+
+		code, out, steps := runPremerge(t, root, remote, args)
+		if code != 2 || !strings.Contains(out, tc.says) || len(steps) > 0 {
+			t.Errorf("%s: exit %d, steps %q, want exit 2 saying %q and nothing run\n%s", name, code, steps, tc.says, out)
+		}
+
+		if head != "" {
+			if now := gitOut(t, root, "rev-parse", "HEAD"); now != head {
+				t.Errorf("%s: the gate moved a repository it did not make, from %s to %s", name, head, now)
+			}
+
+			if _, err := os.Stat(filepath.Join(root, ".git", "billet-premerge")); err == nil {
+				t.Errorf("%s: the gate marked a repository it did not make as its own", name)
+			}
+		}
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -493,17 +494,18 @@ func TestTheFullGateRunsItsStepsInOrderAndStopsAtAFailure(t *testing.T) {
 	}
 }
 
-// THE LINTER RUNS FOR LINUX AS WELL AS THE HOST, because a linter sees only the
-// files it would compile; CI's lint job runs the action rather than lint.sh, so
-// this is what holds the second pass. Both run under `nice -n 10` locally and
-// under none in CI. A checkout path holding glob syntax is refused before either
-// runs.
-func TestTheLintGateLintsForTheHostAndLinux(t *testing.T) {
+// THE LINTER RUNS FOR THE OTHER PLATFORM AS WELL AS THE HOST, because a linter sees
+// only the files it would compile: linux/amd64 after a Mac's own pass, darwin/arm64
+// after the shared Linux host's, as premerge.sh runs it there. CI's lint job runs the
+// action rather than lint.sh, so this is what holds the second pass. Every pass runs
+// and the gate fails if any did; all run under `nice -n 10` locally and under none in
+// CI. A checkout path holding glob syntax is refused before any runs.
+func TestTheLintGateLintsForTheHostAndTheOtherPlatform(t *testing.T) {
 	t.Parallel()
 
 	lint := map[string]string{
 		"bin/golangci-lint": "#!/bin/sh\nprintf 'niced=%s GOOS=%s GOARCH=%s' \"${BILLET_NICED-}\" \"${GOOS-}\" \"${GOARCH-}\"\n" +
-			recordArgv + "\n",
+			recordArgv + "\n[ \"${FAIL_GOOS-}\" != \"${GOOS-host}\" ]\n",
 		"bin/nice": niceStandIn,
 	}
 	pass := argv("run", "--timeout=15m", "--allow-serial-runners")
@@ -521,18 +523,35 @@ func TestTheLintGateLintsForTheHostAndLinux(t *testing.T) {
 			t.Fatalf("%s: gates/lint.sh: %v (%s)", tc.env, err, out)
 		}
 
-		want := "niced=" + tc.niced + " GOOS= GOARCH=" + pass + "\nniced=" + tc.niced + " GOOS=linux GOARCH=amd64" + pass + "\n"
+		want := "niced=" + tc.niced + " GOOS= GOARCH=" + pass + "\n"
+		for _, p := range []string{"darwin/arm64", "linux/amd64"} {
+			if p != runtime.GOOS+"/"+runtime.GOARCH {
+				goos, goarch, _ := strings.Cut(p, "/")
+				want += "niced=" + tc.niced + " GOOS=" + goos + " GOARCH=" + goarch + pass + "\n"
+			}
+		}
+
 		if string(out) != want {
 			t.Errorf("%s: gates/lint.sh ran\n%s\nwant\n%s", tc.env, out, want)
 		}
 	}
 
+	// A FAILED FIRST PASS STILL RUNS THE OTHERS, and fails the gate.
+	root := gateFixture(t, []string{"lint.sh"}, true, lint)
+
+	out, err := gateCommand(t, root, "scripts/gates/lint.sh", "CI=true", "FAIL_GOOS=host").CombinedOutput()
+
+	exit, ok := errors.AsType[*exec.ExitError](err)
+	if !ok || exit.ExitCode() != 1 || strings.Count(string(out), "niced=") < 2 {
+		t.Errorf("gates/lint.sh with its first pass failing = %v, %q; want exit 1 after every pass", err, out)
+	}
+
 	globbed := filepath.Join(t.TempDir(), "billet[2]")
 	gateFixtureAt(t, globbed, []string{"lint.sh"}, true, lint)
 
-	out, err := gateCommand(t, globbed, "scripts/gates/lint.sh", "CI=true").CombinedOutput()
+	out, err = gateCommand(t, globbed, "scripts/gates/lint.sh", "CI=true").CombinedOutput()
 
-	exit, ok := errors.AsType[*exec.ExitError](err)
+	exit, ok = errors.AsType[*exec.ExitError](err)
 	if !ok || exit.ExitCode() != 1 || !strings.Contains(string(out), "glob syntax") || strings.Contains(string(out), "niced=") {
 		t.Errorf("gates/lint.sh under %s = %v, %q; want exit 1 naming the glob, and no lint run", globbed, err, out)
 	}
