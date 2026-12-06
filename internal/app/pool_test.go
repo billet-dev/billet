@@ -1,7 +1,9 @@
 package app
 
 import (
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -64,7 +66,7 @@ func TestAPoolHostsJoinHandsInitItsArguments(t *testing.T) {
 	cfg.Server.Pool.InitArgs = []string{
 		"--kernel-image", "/var/lib/billet/kernel/vmlinux", "--ceph-user=billet", "--ceph-keyring", "/etc/ceph/it's a keyring",
 	}
-	boot, err := PoolBoot(cfg, "true\n", "SHA256:ab", "p01", "tok")
+	boot, err := PoolBoot(cfg, "true\n", "SHA256:ab", "p01", "tok", testPoolRelease)
 	if err != nil {
 		t.Fatalf("PoolBoot: %v", err)
 	}
@@ -74,7 +76,7 @@ func TestAPoolHostsJoinHandsInitItsArguments(t *testing.T) {
 		t.Fatalf("the join was run with %q; want the init arguments, each one word, after its --", args)
 	}
 
-	boot, err = PoolBoot(poolBootConfig(), "true\n", "SHA256:ab", "p01", "tok")
+	boot, err = PoolBoot(poolBootConfig(), "true\n", "SHA256:ab", "p01", "tok", testPoolRelease)
 	if err != nil {
 		t.Fatalf("PoolBoot: %v", err)
 	}
@@ -96,7 +98,7 @@ func TestAPreludeThatFailsStopsTheBootBeforeTheJoin(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			boot, err := PoolBoot(poolBootConfig(), prelude, "SHA256:ab", "p01", "tok")
+			boot, err := PoolBoot(poolBootConfig(), prelude, "SHA256:ab", "p01", "tok", testPoolRelease)
 			if err != nil {
 				t.Fatalf("boot: %v", err)
 			}
@@ -130,11 +132,11 @@ func TestAPreludeThatFailsStopsTheBootBeforeTheJoin(t *testing.T) {
 // refused rather than run as something else.
 func TestABootHoldingANULIsRefused(t *testing.T) {
 	t.Parallel()
-	if _, err := PoolBoot(poolBootConfig(), "echo a\x00b\n", "SHA256:ab", "p01", "tok"); err == nil ||
+	if _, err := PoolBoot(poolBootConfig(), "echo a\x00b\n", "SHA256:ab", "p01", "tok", testPoolRelease); err == nil ||
 		!strings.Contains(err.Error(), "boot_prelude holds a NUL") {
 		t.Fatalf("a prelude holding a NUL answered %v", err)
 	}
-	if _, err := PoolBoot(poolBootConfig(), "true\n", "SHA256:ab", "p01", "to\x00k"); err == nil ||
+	if _, err := PoolBoot(poolBootConfig(), "true\n", "SHA256:ab", "p01", "to\x00k", testPoolRelease); err == nil ||
 		!strings.Contains(err.Error(), "join argument 7 holds a NUL") {
 		t.Fatalf("a token holding a NUL answered %v", err)
 	}
@@ -147,13 +149,14 @@ func TestAPoolHostsBootRunsThePreludeThenJoins(t *testing.T) {
 	t.Parallel()
 	const joinToken = "tok'en $(x)"
 	// A prelude that ends with exit is a script of its own: it ends itself, not the boot.
-	boot, err := PoolBoot(poolBootConfig(), "set -x\necho prelude-ran >&2\nexit 0\n", "SHA256:ab", "p01", joinToken)
+	boot, err := PoolBoot(poolBootConfig(), "set -x\necho prelude-ran >&2\nexit 0\n", "SHA256:ab", "p01", joinToken, testPoolRelease)
 	if err != nil {
 		t.Fatalf("boot: %v", err)
 	}
 	args, stderr := runBoot(t, boot)
 	want := []string{"join", "--server", "10.77.0.10:7717", "--ca-fingerprint", "SHA256:ab",
-		"--token", joinToken, "--node-name", "pool-p01", "--pool-order", "p01", "--provider", "firecracker",
+		"--token", joinToken, "--node-name", "pool-p01", "--pool-order", "p01", "--plane-release", "v0.58.0",
+		"--provider", "firecracker",
 		"--bootstrap-addr", "10.77.0.10:7718", "--org", "acme"}
 	if strings.Join(args, "|") != strings.Join(want, "|") {
 		t.Fatalf("join ran as %q, want %q", args, want)
@@ -172,23 +175,85 @@ func TestAPoolHostsBootRunsThePreludeThenJoins(t *testing.T) {
 	}
 }
 
-func TestAPoolBootIsRefusedPastTheUserDataLimitOrWithTheHeredocsEnd(t *testing.T) {
+// incompressible is n bytes of text gzip cannot shrink much: hex digits of a chain of
+// digests, in lines, so a prelude of it is as large packed as the bound needs.
+func incompressible(n int) string {
+	var b strings.Builder
+	sum := sha256.Sum256([]byte("billet"))
+	for b.Len() < n {
+		sum = sha256.Sum256(sum[:])
+		fmt.Fprintf(&b, "%x\n", sum)
+	}
+
+	return b.String()[:n]
+}
+
+// A POOL BOOT IS REFUSED PAST EC2'S USER DATA AS IT IS SENT, the prelude packed (#1558):
+// across a window of prelude sizes on either side of the bound, PoolBoot answers exactly
+// when the boot it would send fits.
+func TestAPoolBootIsRefusedPastTheUserDataLimitAsSent(t *testing.T) {
 	t.Parallel()
-	ok, err := PoolBoot(poolBootConfig(), "", "fp", "p01", "tok")
+	sent := func(n int) int {
+		boot, err := renderPoolBoot(poolBootConfig(), incompressible(n), "fp", "p01", "tok", testPoolRelease)
+		if err != nil {
+			t.Fatalf("render %d: %v", n, err)
+		}
+
+		return len(boot)
+	}
+	// THE LARGEST PRELUDE THAT FITS, found by bisection over its length.
+	lo, hi := 0, 4*maxBootPayload
+	if sent(hi) <= maxBootPayload {
+		t.Fatalf("a %d-byte incompressible prelude fits; the test cannot reach the bound", hi)
+	}
+	for hi-lo > 1 {
+		if mid := (lo + hi) / 2; sent(mid) <= maxBootPayload {
+			lo = mid
+		} else {
+			hi = mid
+		}
+	}
+	var fits, refused int
+	for n := lo - 200; n <= lo+200; n++ {
+		_, err := PoolBoot(poolBootConfig(), incompressible(n), "fp", "p01", "tok", testPoolRelease)
+		switch over := sent(n) > maxBootPayload; {
+		case over && (err == nil || !strings.Contains(err.Error(), "boot_prelude")):
+			t.Fatalf("a %d-byte boot was not refused: %v", sent(n), err)
+		case !over && err != nil:
+			t.Fatalf("a %d-byte boot was refused: %v", sent(n), err)
+		case over:
+			refused++
+		default:
+			fits++
+		}
+	}
+	if fits == 0 || refused == 0 {
+		t.Fatalf("the window held %d boots that fit and %d refused; it does not straddle the bound", fits, refused)
+	}
+}
+
+// THE PRELUDE ARRIVES BYTE FOR BYTE (#1558): run as a host runs its boot, the file the
+// boot decodes is the prelude exactly, whatever it holds: the heredoc's own end on a line,
+// quotes, tabs, a dollar, no final newline.
+func TestAPoolBootCarriesThePreludeByteForByte(t *testing.T) {
+	t.Parallel()
+	copied := filepath.Join(t.TempDir(), "copy")
+	prelude := "cp \"$0\" \"$COPY\"\n# " + preludeEnd + "\n" + preludeEnd + "\n\techo 'a \"quoted\" $HOME'\n" +
+		incompressible(3000) + "# the end, with no newline"
+	boot, err := PoolBoot(poolBootConfig(), prelude, "fp", "p01", "tok", testPoolRelease)
 	if err != nil {
-		t.Fatalf("an empty prelude: %v", err)
+		t.Fatal(err)
 	}
-	room := maxBootPayload - len(ok)
-	if _, err := PoolBoot(poolBootConfig(), strings.Repeat("x", room), "fp", "p01", "tok"); err != nil {
-		t.Fatalf("a boot of exactly the limit was refused: %v", err)
+	if strings.Contains(string(boot), "the end, with no newline") {
+		t.Fatal("the boot carries the prelude as text")
 	}
-	if _, err := PoolBoot(poolBootConfig(), strings.Repeat("x", room+1), "fp", "p01", "tok"); err == nil ||
-		!strings.Contains(err.Error(), "boot_prelude") {
-		t.Fatalf("a boot one byte past the limit answered %v", err)
+	runBoot(t, boot, "COPY="+copied)
+	got, err := os.ReadFile(copied)
+	if err != nil {
+		t.Fatalf("the prelude did not run: %v", err)
 	}
-	if _, err := PoolBoot(poolBootConfig(), "echo a\n"+preludeEnd+"\necho b\n", "fp", "p01", "tok"); err == nil ||
-		!strings.Contains(err.Error(), preludeEnd) {
-		t.Fatalf("a prelude carrying the heredoc's end answered %v", err)
+	if string(got) != prelude {
+		t.Fatalf("the prelude that ran is %d bytes, not the %d configured", len(got), len(prelude))
 	}
 }
 
@@ -203,7 +268,7 @@ func TestEachOrdersBootCarriesTheDeploymentsAuthority(t *testing.T) {
 	}
 	cfg := poolBootConfig()
 	cfg.Server.IdentityDir = dir
-	boot, err := poolBootFor(cfg, "true")("p02", "tok-2")
+	boot, err := poolBootFor(cfg, "true", testPlane(t))(t.Context(), "p02", config.ArchX64, "tok-2")
 	if err != nil {
 		t.Fatalf("boot: %v", err)
 	}
@@ -214,7 +279,7 @@ func TestEachOrdersBootCarriesTheDeploymentsAuthority(t *testing.T) {
 		t.Fatalf("join ran as %q", args)
 	}
 	cfg.Server.IdentityDir = t.TempDir()
-	if _, err := poolBootFor(cfg, "true")("p03", "tok-3"); err == nil {
+	if _, err := poolBootFor(cfg, "true", testPlane(t))(t.Context(), "p03", config.ArchX64, "tok-3"); err == nil {
 		t.Fatal("a boot was rendered with no authority to name")
 	}
 }
@@ -229,20 +294,20 @@ func TestThePoolIsScheduledOnlyWhenConfiguredAndNotDry(t *testing.T) {
 		t.Fatalf("write: %v", err)
 	}
 	cfg := poolBootConfig()
-	if loop, ok, err := schedulePool(&config.Config{Server: &config.ServerConfig{}}, nil, "dep", false); loop != nil || ok || err != nil {
+	if loop, ok, err := schedulePool(&config.Config{Server: &config.ServerConfig{}}, nil, "dep", false, testPoolRelease.Version); loop != nil || ok || err != nil {
 		t.Fatalf("no pool: %v, %v", loop != nil, err)
 	}
 	cfg.Server.Pool.BootPrelude = prelude
-	if loop, ok, err := schedulePool(cfg, nil, "dep", true); loop != nil || ok || err != nil {
+	if loop, ok, err := schedulePool(cfg, nil, "dep", true, testPoolRelease.Version); loop != nil || ok || err != nil {
 		t.Fatalf("a dry run: %v, %v", loop != nil, err)
 	}
-	if loop, ok, err := schedulePool(cfg, nil, "dep", false); loop == nil || !ok || err != nil {
+	if loop, ok, err := schedulePool(cfg, nil, "dep", false, testPoolRelease.Version); loop == nil || !ok || err != nil {
 		t.Fatalf("a configured pool: %v, %v", loop != nil, err)
 	}
-	if err := os.WriteFile(prelude, []byte(strings.Repeat("x", maxBootPayload)), 0o600); err != nil {
+	if err := os.WriteFile(prelude, []byte(incompressible(4*maxBootPayload)), 0o600); err != nil {
 		t.Fatalf("write: %v", err)
 	}
-	if _, _, err := schedulePool(cfg, nil, "dep", false); err == nil || !strings.Contains(err.Error(), "boot_prelude") {
+	if _, _, err := schedulePool(cfg, nil, "dep", false, testPoolRelease.Version); err == nil || !strings.Contains(err.Error(), "boot_prelude") {
 		t.Fatalf("an oversized prelude answered %v", err)
 	}
 }
@@ -259,7 +324,7 @@ func TestThePoolShrinksAsItsConfigSays(t *testing.T) {
 		cfg := poolBootConfig()
 		cfg.Server.Pool.BootPrelude = prelude
 		cfg.Server.Pool.IdleAfter = idleAfter
-		p, _, err := NewPool(cfg, nil, "dep", slog.Default())
+		p, _, err := newPool(cfg, nil, "dep", slog.Default(), testPoolRelease.Version)
 		if err != nil {
 			t.Fatalf("idle_after %q: %v", idleAfter, err)
 		}
@@ -325,7 +390,7 @@ func TestAPoolWithAnEmptyCredentialVariableIsRefused(t *testing.T) {
 	}
 	t.Setenv("BILLET_TEST_POOL_ID", "client")
 	t.Setenv("BILLET_TEST_POOL_SECRET", "")
-	if _, _, err := NewPool(cfg, nil, "dep", nil); err == nil || !strings.Contains(err.Error(), "BILLET_TEST_POOL_SECRET") {
+	if _, _, err := newPool(cfg, nil, "dep", nil, testPoolRelease.Version); err == nil || !strings.Contains(err.Error(), "BILLET_TEST_POOL_SECRET") {
 		t.Fatalf("an empty secret variable answered %v", err)
 	}
 }
@@ -388,7 +453,7 @@ func TestAPoolHostsBootDialsTheEnrollmentListener(t *testing.T) {
 	t.Parallel()
 	cfg := poolBootConfig()
 	cfg.Server.Pool.BootstrapAddr, cfg.Server.BootstrapListen = "", "10.77.0.10:7719"
-	boot, err := PoolBoot(cfg, "true\n", "SHA256:ab", "p01", "tok")
+	boot, err := PoolBoot(cfg, "true\n", "SHA256:ab", "p01", "tok", testPoolRelease)
 	if err != nil {
 		t.Fatalf("boot: %v", err)
 	}

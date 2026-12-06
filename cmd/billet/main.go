@@ -331,8 +331,16 @@ func cmdVersion(_ context.Context, env cli.Env, args []string) error {
 	fs := cli.NewFlagSet("billet version", env.Stdout)
 	showNotices := fs.Bool("notices", false,
 		"print the licenses of the third-party software this binary contains")
+	release := fs.Bool("release", false,
+		"print only the release this binary was built as, which a pool host's prelude compares with its plane's")
 	if err := cli.Parse(fs, args); err != nil {
 		return err
+	}
+
+	if *release {
+		fmt.Fprintln(env.Stdout, version.Version())
+
+		return nil
 	}
 
 	if *showNotices {

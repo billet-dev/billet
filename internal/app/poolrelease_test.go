@@ -1,0 +1,273 @@
+package app
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/junioryono/billet/internal/config"
+	"github.com/junioryono/billet/internal/releasesource"
+	"github.com/junioryono/billet/internal/wirecert"
+)
+
+// testPoolRelease is a plane built from a commit: its hosts are held to its version
+// alone, and no manifest is asked for.
+var testPoolRelease = PoolHostRelease{Version: "v0.0.0-20261205123456-abcdef123456"}
+
+// testPlane is a plane at testPoolRelease.
+func testPlane(t *testing.T) *planeRelease {
+	t.Helper()
+	plane, err := newPlaneRelease(poolBootConfig(), testPoolRelease.Version, slog.Default())
+	if err != nil {
+		t.Fatalf("a plane at %s: %v", testPoolRelease.Version, err)
+	}
+	plane.fetch = func(context.Context, string) (*releasesource.Manifest, string, error) {
+		t.Error("a plane built from a commit asked for a release manifest")
+
+		return nil, "", errors.New("no manifest")
+	}
+
+	return plane
+}
+
+const (
+	testAMD64Sum = "1111111111111111111111111111111111111111111111111111111111111111"
+	testARM64Sum = "2222222222222222222222222222222222222222222222222222222222222222"
+	testDebSum   = "3333333333333333333333333333333333333333333333333333333333333333"
+)
+
+// releasePlane is a plane at v0.58.0 whose manifest fetch answers what answer says, and
+// counts how often it was asked.
+func releasePlane(t *testing.T, answer func(tag string) (*releasesource.Manifest, string, error)) (*planeRelease, *atomic.Int32) {
+	t.Helper()
+	plane, err := newPlaneRelease(poolBootConfig(), "v0.58.0", slog.Default())
+	if err != nil {
+		t.Fatalf("a plane at v0.58.0: %v", err)
+	}
+	var asked atomic.Int32
+	plane.fetch = func(_ context.Context, tag string) (*releasesource.Manifest, string, error) {
+		asked.Add(1)
+
+		return answer(tag)
+	}
+
+	return plane, &asked
+}
+
+func manifestFor(tag string) *releasesource.Manifest {
+	v := strings.TrimPrefix(tag, "v")
+
+	return &releasesource.Manifest{Version: tag, Artifacts: []releasesource.Artifact{
+		{Name: "billet_" + v + "_linux_amd64.deb", OS: "linux", Arch: "amd64", Kind: releasesource.KindDeb, SHA256: testDebSum},
+		{Name: "billet_" + v + "_linux_amd64.tar.gz", OS: "linux", Arch: "amd64", Kind: releasesource.KindArchive,
+			SHA256: testAMD64Sum},
+		{Name: "billet_" + v + "_linux_arm64.tar.gz", OS: "linux", Arch: "arm64", Kind: releasesource.KindArchive,
+			SHA256: testARM64Sum},
+	}}
+}
+
+// A RELEASE PLANE'S HOST INSTALLS THE ARCHIVE ITS VERIFIED MANIFEST NAMES FOR THE HOST'S
+// ARCHITECTURE (#1558): each order's boot exports the plane's release, the archive's
+// address and its sha256 to the prelude, and its join is told the release; the manifest is
+// asked for once a process.
+func TestAReleasePlanesHostInstallsTheArchiveItsManifestNames(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	if _, err := wirecert.LoadOrCreateCA(dir, "dep-1"); err != nil {
+		t.Fatal(err)
+	}
+	cfg := poolBootConfig()
+	cfg.Server.IdentityDir = dir
+	plane, asked := releasePlane(t, func(tag string) (*releasesource.Manifest, string, error) {
+		return manifestFor(tag), "feedface", nil
+	})
+	var logged strings.Builder
+	plane.log = slog.New(slog.NewTextHandler(&logged, nil))
+	prelude := `echo "release=$BILLET_POOL_RELEASE url=$BILLET_POOL_URL sha=$BILLET_POOL_SHA256" >&2` + "\n"
+	for _, c := range []struct {
+		arch      config.Arch
+		name, sum string
+	}{
+		{config.ArchX64, "billet_0.58.0_linux_amd64.tar.gz", testAMD64Sum},
+		{config.ArchARM64, "billet_0.58.0_linux_arm64.tar.gz", testARM64Sum},
+	} {
+		boot, err := poolBootFor(cfg, prelude, plane)(t.Context(), "p01", c.arch, "tok")
+		if err != nil {
+			t.Fatalf("%s: %v", c.arch, err)
+		}
+		args, stderr := runBoot(t, boot)
+		want := "release=v0.58.0 url=https://github.com/billet-dev/billet/releases/download/v0.58.0/" + c.name +
+			" sha=" + c.sum
+		if !strings.Contains(stderr, want) {
+			t.Errorf("%s: the prelude saw %q, want %q", c.arch, stderr, want)
+		}
+		if i := slices.Index(args, "--plane-release"); i < 0 || i+1 >= len(args) || args[i+1] != "v0.58.0" {
+			t.Errorf("%s: the join ran as %q, without --plane-release v0.58.0", c.arch, args)
+		}
+	}
+	if n := asked.Load(); n != 1 {
+		t.Errorf("the manifest was asked for %d times for two orders, want once", n)
+	}
+	// EACH ORDER'S BINARY AND PRELUDE ARE TRACEABLE from its log line.
+	for _, want := range []string{"order=p01 arch=x64 release=v0.58.0 manifest_sha256=feedface archive_sha256=" +
+		testAMD64Sum + " prelude_sha256=" + fmt.Sprintf("%x", sha256.Sum256([]byte(prelude))), "arch=arm64", "archive_sha256=" + testARM64Sum} {
+		if !strings.Contains(logged.String(), want) {
+			t.Errorf("the log does not say %q:\n%s", want, logged.String())
+		}
+	}
+}
+
+// A MANIFEST THAT CANNOT BE VERIFIED RENDERS NO BOOT, and the next order asks again: the
+// operator's binary is never sent in its place, and one failure is not kept for good.
+func TestAReleasePlaneWhoseManifestIsNotVerifiedRendersNoBoot(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	if _, err := wirecert.LoadOrCreateCA(dir, "dep-1"); err != nil {
+		t.Fatal(err)
+	}
+	cfg := poolBootConfig()
+	cfg.Server.IdentityDir = dir
+	var fail atomic.Bool
+	fail.Store(true)
+	plane, asked := releasePlane(t, func(tag string) (*releasesource.Manifest, string, error) {
+		if fail.Load() {
+			return nil, "", errors.New("releasesource: the signature does not verify")
+		}
+
+		return manifestFor(tag), "feedface", nil
+	})
+	boot, err := poolBootFor(cfg, "true", plane)(t.Context(), "p01", config.ArchX64, "tok")
+	if err == nil || boot != nil || !strings.Contains(err.Error(), "does not verify") {
+		t.Fatalf("an unverified manifest rendered %q, %v", boot, err)
+	}
+	fail.Store(false)
+	if _, err := poolBootFor(cfg, "true", plane)(t.Context(), "p02", config.ArchX64, "tok"); err != nil {
+		t.Fatalf("the order after a failed fetch: %v", err)
+	}
+	if n := asked.Load(); n != 2 {
+		t.Errorf("the manifest was asked for %d times, want again after its failure", n)
+	}
+
+	// ANOTHER RELEASE'S MANIFEST IS NOT THIS PLANE'S.
+	other, _ := releasePlane(t, func(string) (*releasesource.Manifest, string, error) {
+		return manifestFor("v0.57.0"), "feedface", nil
+	})
+	if _, _, err := other.forArch(t.Context(), config.ArchX64); err == nil || !strings.Contains(err.Error(), "v0.57.0") {
+		t.Fatalf("another release's manifest answered %v", err)
+	}
+}
+
+// A PLANE BUILT FROM A COMMIT HOLDS ITS HOSTS TO ITS VERSION ALONE: it has no manifest, so
+// it asks for none, and its boot exports no archive, leaving the operator's binary to the
+// version check.
+func TestAPlaneBuiltFromACommitHoldsItsHostsToItsVersionAlone(t *testing.T) {
+	t.Parallel()
+	host, digest, err := testPlane(t).forArch(t.Context(), config.ArchARM64)
+	if err != nil || host != testPoolRelease || digest != "" {
+		t.Fatalf("a commit's plane answered %+v, %q, %v", host, digest, err)
+	}
+	boot, err := PoolBoot(poolBootConfig(), "true\n", "SHA256:ab", "p01", "tok", host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(boot), "BILLET_POOL_URL") || !strings.Contains(string(boot),
+		"export BILLET_POOL_RELEASE='"+testPoolRelease.Version+"'") {
+		t.Fatalf("a commit's plane rendered:\n%s", boot)
+	}
+}
+
+// A PLANE THAT NAMES NO ONE BUILD ORDERS NO HOST: two binaries reporting "(devel)" may be
+// any two builds, so no host could be held to it, and the pool is refused at its start.
+func TestAPlaneThatNamesNoOneBuildOrdersNoHost(t *testing.T) {
+	t.Parallel()
+	prelude := filepath.Join(t.TempDir(), "prelude.sh")
+	if err := os.WriteFile(prelude, []byte("true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := poolBootConfig()
+	cfg.Server.Pool.BootPrelude = prelude
+	for _, v := range []string{"(devel)", "(unknown)", "", "v0.0.0-20261205123456-abcdef123456+dirty", "0.58.0"} {
+		if _, _, err := newPool(cfg, nil, "dep", nil, v); err == nil || !strings.Contains(err.Error(), "names no one build") {
+			t.Errorf("a plane at %q answered %v", v, err)
+		}
+	}
+	for _, v := range []string{"v0.58.0", testPoolRelease.Version} {
+		if _, _, err := newPool(cfg, nil, "dep", nil, v); err != nil {
+			t.Errorf("a plane at %q: %v", v, err)
+		}
+	}
+}
+
+// A BOOT HOLDING A HOST TO NOTHING IS REFUSED: no release, one naming no one build, an
+// archive without its digest or the reverse, an archive not over https, a digest that is
+// not one.
+func TestABootHoldingAHostToNothingIsRefused(t *testing.T) {
+	t.Parallel()
+	url := "https://github.com/billet-dev/billet/releases/download/v0.58.0/billet_0.58.0_linux_amd64.tar.gz"
+	for name, h := range map[string]PoolHostRelease{
+		"no release":         {},
+		"a devel release":    {Version: "(devel)"},
+		"no digest":          {Version: "v0.58.0", URL: url},
+		"no archive":         {Version: "v0.58.0", SHA256: testAMD64Sum},
+		"plain http":         {Version: "v0.58.0", URL: "http" + strings.TrimPrefix(url, "https"), SHA256: testAMD64Sum},
+		"a digest too short": {Version: "v0.58.0", URL: url, SHA256: testAMD64Sum[1:]},
+		"a digest in capitals": {Version: "v0.58.0", URL: url,
+			SHA256: strings.ToUpper("abcdef") + testAMD64Sum[6:]},
+	} {
+		if _, err := PoolBoot(poolBootConfig(), "true\n", "fp", "p01", "tok", h); err == nil {
+			t.Errorf("%s: a boot was rendered", name)
+		}
+	}
+	if _, err := PoolBoot(poolBootConfig(), "true\n", "fp", "p01", "tok",
+		PoolHostRelease{Version: "v0.58.0", URL: url, SHA256: testAMD64Sum}); err != nil {
+		t.Errorf("a release's archive: %v", err)
+	}
+}
+
+// A RELEASE PLANE'S BOOT IS MEASURED AT ITS START WITH AN ARCHIVE'S ADDRESS AND DIGEST: a
+// prelude that fits only without them is refused before any order, not once per order.
+func TestAReleasePlanesBootIsMeasuredWithItsArchive(t *testing.T) {
+	t.Parallel()
+	plane, _ := releasePlane(t, func(string) (*releasesource.Manifest, string, error) {
+		return nil, "", errors.New("not asked")
+	})
+	sent := func(n int, host PoolHostRelease) int {
+		boot, err := renderPoolBoot(poolBootConfig(), incompressible(n), "SHA256:"+strings.Repeat("a", 64),
+			"p000000000000", tokenStandIn, host)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return len(boot)
+	}
+	// THE LARGEST PRELUDE THAT FITS WITHOUT THE ARCHIVE, by bisection over its length.
+	bare := PoolHostRelease{Version: "v0.58.0"}
+	lo, hi := 0, 4*maxBootPayload
+	for hi-lo > 1 {
+		if mid := (lo + hi) / 2; sent(mid, bare) <= maxBootPayload {
+			lo = mid
+		} else {
+			hi = mid
+		}
+	}
+	if sent(lo, plane.standIn()) <= maxBootPayload {
+		t.Fatalf("a prelude that fits without the archive fits with it too: the stand-in adds nothing")
+	}
+	prelude := filepath.Join(t.TempDir(), "prelude.sh")
+	if err := os.WriteFile(prelude, []byte(incompressible(lo)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := poolBootConfig()
+	cfg.Server.Pool.BootPrelude = prelude
+	if _, _, err := newPool(cfg, nil, "dep", nil, "v0.58.0"); err == nil || !strings.Contains(err.Error(), "boot_prelude") {
+		t.Fatalf("a prelude with no room for the archive answered %v", err)
+	}
+}

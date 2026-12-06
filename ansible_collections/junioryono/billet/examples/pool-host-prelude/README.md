@@ -6,7 +6,7 @@ It is an example to copy and render, not a script the collection installs. Where
 
 ## What it does
 
-1. **Installs billet's binary** at `/usr/bin/billet`, checked against the sha256 you render in. It never installs the package: the package's postinstall seeds `/etc/billet/billet.yaml` from its template, and the join leaves a config it did not write alone, so the host could not be joined. The role refuses that seed in this mode.
+1. **Installs its control plane's own billet** at `/usr/bin/billet` (#1558). A plane running a release exports `BILLET_POOL_URL` and `BILLET_POOL_SHA256`, the archive of the host's architecture that the release's verified manifest names, and the prelude fetches that over plain https and checks it against that sha256, in place of the binary you render in. A plane built from one commit exports neither, and the prelude installs the binary you render in, checked against the sha256 you render with it. Either way the plane exports `BILLET_POOL_RELEASE`, and the prelude stops at once, naming both, unless `billet version --release` prints it (a billet too old to have `--release` stops it too), so a host is never prepared for a join that would refuse it. It never installs the package: the package's postinstall seeds `/etc/billet/billet.yaml` from its template, and the join leaves a config it did not write alone, so the host could not be joined. The role refuses that seed in this mode.
 2. **Fetches the collection** at the commit you pin, and installs the pinned `ansible-core` and `ansible.posix` in a venv.
 3. **Chooses its disks once and records them** in `/var/lib/billet-pool-prelude/disks.env`:
    - the record names each disk by a `/dev/disk/by-id` name, resolved again on every run, since a kernel name like `/dev/nvme1n1` is only the order the disks were found in at that boot. A disk with no such name is refused rather than recorded by its kernel name, and the record is written only after the whole scan and every name succeeded. It is synced to disk and renamed into place before either disk is changed;
@@ -55,7 +55,7 @@ Write the exports below to a file, append the script's body without its comment 
 bash -n /etc/billet/pool-prelude.sh
 ```
 
-The comments are why each step is there, and they cost room the payload does not have. The script with them is about 28.1 KB, past the 16384 bytes the control plane carries (it refuses a longer boot, naming `boot_prelude`). Without them and its indentation it is about 14.2 KB (2026-11-11). No line the script needs starts with `#`: the full-line comments inside its two YAML heredocs are YAML's own. No line inside a here-document or a quoted string starts with a tab that means anything, which is what lets the indentation go.
+The comments are why each step is there, and they cost room the payload does not have. The control plane carries the prelude gzip'd and in base64 (#1558), and the bound of 16384 bytes is on the boot as sent. The script with its comments is about 29.1 KB, 15.2 KB packed, past what fits beside the control plane's lines (it refuses a longer boot, naming `boot_prelude`). Without them and its indentation it is about 14.6 KB, 7.2 KB packed (2026-12-05). No line the script needs starts with `#`: the full-line comments inside its two YAML heredocs are YAML's own. No line inside a here-document or a quoted string starts with a tab that means anything, which is what lets the indentation go.
 
 The exports:
 
@@ -97,12 +97,12 @@ export PRELUDE_INIT_ARGS='--site=aws-us-west-2a --ebs-s3-region=us-west-2 --ebs-
 
 The listener is on the guests' first bridge, the address the role gives the host there (the script moves them to 10.240.0.0/23, above), so only the guests reach it. The words are split on whitespace, so none may contain a space. The control plane checks them against its own `sites` and the pool's zone before it orders anything. The instance profile needs the node's cache policy, which `billet init iam --config <a node config with these flags> --deployment <id>` prints for a Firecracker node with `node.ebs_s3`: the bucket, the key, and attaching and detaching the store's volumes to and from an instance carrying this deployment's pool owner tag.
 
-The whole payload carries a join token, so keep it to the source's API, and within EC2's 16384 bytes of user data. The control plane adds a few lines around the prelude and the join's line, which quotes the join token and every `init_args` word again: about 1.1 KB with the acceptance lane's `init_args`, and it refuses an order whose boot is past 16384 bytes. The sizes:
-- **The body without comments or indentation** is about 14.2 KB (2026-11-11).
-- **Exports naming release URLs or S3 keys** add about 950 bytes with `PRELUDE_INIT_ARGS` and both architectures' binaries. The acceptance lane renders it at about 15.1 KB and refuses past 15.2 KB (`scripts/acceptance/matrix-host.sh`), and a test renders this file the same way.
-- **A presigned link** adds about 1.9 KB. Two of them do not fit beside the control plane's lines, so use release URLs or S3 keys.
+The whole payload carries a join token, so keep it to the source's API, and within EC2's 16384 bytes of user data. The control plane adds a few lines around the packed prelude: its release and, on a release, the archive it verified, the decoding of the prelude, and the join's line, which quotes the join token and every `init_args` word again: about 1.4 KB with the acceptance lane's `init_args`, and it refuses an order whose boot is past 16384 bytes. The sizes:
+- **The body without comments or indentation** is about 14.6 KB, 7.2 KB packed (2026-12-05).
+- **Exports naming release URLs or S3 keys** add about 950 bytes with `PRELUDE_INIT_ARGS` and both architectures' binaries, about 350 packed. The acceptance lane measures the rendered file packed and refuses past 14,700 bytes (`scripts/acceptance/matrix-host.sh`), and a test renders this file the same way.
+- **A presigned link** adds about 1.9 KB.
 
-Check the rendered file's size (`wc -c`) before pointing the pool at it.
+Check the rendered file's packed size (`gzip -9n <file | base64 | wc -c`) before pointing the pool at it; the control plane refuses one that does not fit at its start. How to read what a host ran from its user data is on [the operating page](../../../../../docs/operating/bare-metal-pool.md#reading-what-a-host-ran).
 
 ## What has been proven, and what has not
 

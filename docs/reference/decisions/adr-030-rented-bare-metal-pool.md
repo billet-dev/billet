@@ -148,3 +148,13 @@ Measured on one CPU, the Xeon 6975P-C, on 2026-12-05 ([the record](../records/ba
   - an `m8id.metal-48xl` is $12.53 an hour for 192 vCPU and 768 GiB, 96 by memory before its own share, which was not measured.
 - **Choose a nested type** for a small or elastic pool: it comes in sizes down to one job and bills by the second, and it costs a job about 15% more time.
 - **Choose `.metal`** where jobs are many and steady enough to fill one, where a job's time matters more than a host's size, or for arm64, which has no nested virtualisation on EC2.
+
+## Amended 2026-12-05: a pool host runs its control plane's own release
+
+A host ran whatever billet the operator's prelude named, which after an upgrade of either side could be newer than its control plane (#1558): a node newer than its plane can be refused at registration, or behave in ways the plane does not expect, and the pool would go on ordering hosts the plane could not use. Only the same build proves the two agree, so a host is held to its plane's own version by equality.
+
+- **A plane running a release** fetches its release's manifest once a process, verified under the signer a rollout trusts, and renders into each order's boot the archive the manifest names for the order's architecture and its sha256. The prelude installs that in place of the binary it was rendered with, so a controller upgrade, automatic or not, changes what the next order installs with nothing re-rendered. A manifest that cannot be fetched or verified sends no order; the operator's binary is never sent in its place. Each order's log line names the release, the manifest's and the archive's sha256 and the prelude's.
+- **A plane built from one commit** has no manifest; its hosts run the operator's binary, held to the plane's Go pseudo-version. A version that names no one build (`(devel)`, `(unknown)`, a modified tree's) orders nothing.
+- **Held twice.** The prelude stops as soon as billet is installed unless `billet version --release` is the plane's release, and `billet join --pool-order` refuses unless its own version equals `--plane-release` before it uses the token. A boot without the flag, an older plane's, is refused.
+- **The prelude is carried gzip'd and in base64**, its bound of 16384 bytes measured as sent: the release's lines would not have fitted beside the acceptance lane's prelude as text (15,524 bytes against room for about 15,140), and packed it takes about half (7.2 KB from 14.6 KB). The operating page says how to read what a host ran from its user data.
+- **Rejected: installing by version through `install.sh`**, which checks an archive against the checksums published beside it and verifies no signature; the plane, which has billet to verify with, does that for its hosts.

@@ -337,7 +337,7 @@ func TestTheMatrixHostPreparesADeploymentWithItsTiersAndPolicy(t *testing.T) {
 // what fits beside the join in EC2's user data is refused.
 func TestTheMatrixHostRendersAPoolsPrelude(t *testing.T) {
 	t.Parallel()
-	f := newMatrixFakes(t, "sha256sum")
+	f := newMatrixFakes(t, "sha256sum", "gzip", "base64")
 	f.command(t, "billet", fakeBillet)
 	f.fixture(t, "init-args", "--site=aws-us-west-2a\n--cache-listen=10.240.0.1:7718\n")
 	dir := hostRunDir(t, f)
@@ -398,8 +398,12 @@ func TestTheMatrixHostRendersAPoolsPrelude(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	big := strings.Repeat("echo 0123456789012345678901234567890123456789\n", 400)
-	if err := os.WriteFile(filepath.Join(dir, "prelude-template.sh"), []byte("#!/bin/bash\n"+big), 0o600); err != nil {
+	// PAST WHAT FITS PACKED, which repeated text never is: digests gzip cannot shrink much.
+	var big strings.Builder
+	for i := range 400 {
+		fmt.Fprintf(&big, "echo %x\n", sha256.Sum256([]byte(strconv.Itoa(i))))
+	}
+	if err := os.WriteFile(filepath.Join(dir, "prelude-template.sh"), []byte("#!/bin/bash\n"+big.String()), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if out, code := f.run(t, "acceptance/matrix-host.sh", nil, "prelude", dir, "/pool.yaml", "10.77.0.10:7717",
@@ -413,7 +417,7 @@ func TestTheMatrixHostRendersAPoolsPrelude(t *testing.T) {
 // pool lane's preparation, which only a dispatch from main runs.
 func TestTheCollectionsPreludeFitsTheLane(t *testing.T) {
 	t.Parallel()
-	f := newMatrixFakes(t, "sha256sum")
+	f := newMatrixFakes(t, "sha256sum", "gzip", "base64")
 	f.command(t, "billet", fakeBillet)
 	f.fixture(t, "init-args", "--site=aws-us-west-2a\n--ebs-s3-region=us-west-2\n"+
 		"--ebs-s3-availability-zone=us-west-2a\n--ebs-s3-bucket=acceptance-cache-123456789012\n"+

@@ -8,6 +8,7 @@ import (
 
 	"github.com/junioryono/billet/internal/cli"
 	"github.com/junioryono/billet/internal/notices"
+	"github.com/junioryono/billet/internal/version"
 )
 
 // THE BINARY CARRIES ITS NOTICES, which is how a copy of billet that left the
@@ -31,6 +32,22 @@ func TestVersionNoticesPrintsTheEmbeddedNotices(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Errorf("the notices do not name %q", want)
 		}
+	}
+}
+
+// --release PRINTS THE RELEASE ALONE, the one line a pool host's prelude compares with the
+// release its control plane exports (#1558).
+func TestVersionReleasePrintsTheReleaseAlone(t *testing.T) {
+	t.Parallel()
+
+	var out bytes.Buffer
+	env := cli.Env{Stdout: &out, Stderr: io.Discard, Getenv: func(string) string { return "" }}
+
+	if err := cmdVersion(t.Context(), env, []string{"--release"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := out.String(); got != version.Version()+"\n" {
+		t.Fatalf("billet version --release printed %q, want %q alone", got, version.Version())
 	}
 }
 

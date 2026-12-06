@@ -115,8 +115,9 @@ type Config struct {
 	TokenLife time.Duration
 	// DemandFreshness is the oldest a capacity report may be and still count.
 	DemandFreshness time.Duration
-	// Boot renders an ordered host's first boot from its order and join token.
-	Boot func(order, token string) ([]byte, error)
+	// Boot renders an ordered host's first boot from its order, the architecture it is
+	// ordered for and its join token; an error sends nothing.
+	Boot func(ctx context.Context, order string, arch config.Arch, token string) ([]byte, error)
 	// Tiers are the deployment's tiers; a Firecracker tier short of hosts is
 	// demand for its architecture.
 	Tiers []config.Tier
@@ -1086,7 +1087,7 @@ func (p *Pool) send(ctx context.Context, o alloc.PoolOrder, first bool) (bool, e
 	if err != nil {
 		return false, notSent(fmt.Errorf("pool: mint the join token of order %s: %w", o.ID, err))
 	}
-	boot, err := p.cfg.Boot(o.ID, token)
+	boot, err := p.cfg.Boot(ctx, o.ID, o.Arch, token)
 	if err != nil {
 		return false, notSent(fmt.Errorf("pool: render the boot of order %s: %w", o.ID, err))
 	}

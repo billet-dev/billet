@@ -80,9 +80,10 @@ func stageJoin(t *testing.T, f *joinFakes) string {
 
 	fetch, generate, enroll, pull, up, svc := joinFetchAuthority, joinGenerate, joinEnroll, joinPullImages, joinUp,
 		serviceConfigPath
-	every := joinRetryEvery
-	t.Cleanup(func() { joinRetryEvery = every })
+	every, ver := joinRetryEvery, joinVersion
+	t.Cleanup(func() { joinRetryEvery, joinVersion = every, ver })
 	joinRetryEvery = 0
+	joinVersion = func() string { return testJoinRelease }
 	run, sudo, look, lookup := prereqRun, prereqSudo, prereqLookPath, prereqLookupUser
 	dirs, cellars, rootUID, trust, dropIn := macServiceDirs, softnetCellars, prereqRootUID, prereqTrustRoot, sshdDropIn
 	t.Cleanup(func() {
@@ -517,7 +518,7 @@ func TestAPoolHostsJoinCarriesItsOrderToEnrollment(t *testing.T) {
 	f := &joinFakes{generated: joinedNodeConfig}
 	stageJoin(t, f)
 
-	if err := Join(t.Context(), processEnv(), append(slices.Clone(joinArgs), "--pool-order", "p01")); err != nil {
+	if err := Join(t.Context(), processEnv(), append(slices.Clone(joinArgs), "--pool-order", "p01", "--plane-release", testJoinRelease)); err != nil {
 		t.Fatalf("join: %v", err)
 	}
 	if !slices.Contains(f.trace, "enroll mac-1 https://cp.example:7717 SHA256:abc tok-1 pool-order=p01") {
@@ -531,7 +532,7 @@ func TestAPoolHostsJoinCarriesItsOrderToEnrollment(t *testing.T) {
 func TestAPoolHostsJoinAsksAgainForAnAuthorityItLost(t *testing.T) {
 	onPlatform(t, "darwin", 501)
 	lost := fmt.Errorf("%w: connection reset", nodeclient.ErrUnreachable)
-	poolArgs := append(slices.Clone(joinArgs), "--pool-order", "p01")
+	poolArgs := append(slices.Clone(joinArgs), "--pool-order", "p01", "--plane-release", testJoinRelease)
 
 	f := &joinFakes{generated: joinedNodeConfig, fetchErrs: []error{lost, lost}}
 	stageJoin(t, f)
@@ -579,7 +580,7 @@ func TestAPoolHostsJoinPrintsNoKeyLine(t *testing.T) {
 	stageJoin(t, f)
 	var out strings.Builder
 	env := cli.Env{Stdout: &out, Stderr: &out, Stdin: strings.NewReader(""), Getenv: func(string) string { return "" }}
-	err := Join(t.Context(), env, append(slices.Clone(joinArgs), "--pool-order", "p01"))
+	err := Join(t.Context(), env, append(slices.Clone(joinArgs), "--pool-order", "p01", "--plane-release", testJoinRelease))
 	if err == nil || !errors.Is(err, f.lastFetchErr) {
 		t.Fatalf("join answered %v", err)
 	}

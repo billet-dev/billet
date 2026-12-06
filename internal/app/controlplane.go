@@ -743,7 +743,7 @@ func (c *Controller) Schedule(
 	// AND THE POOL, when the config names one (ADR-030). Only the controller runs it,
 	// because two would each order what the floor and the demand call for; a dry run
 	// orders nothing, as it accepts no job.
-	poolLoop, pooled, err := schedulePool(cp.cfg, cp.allocator, cp.deployment, opts.DryRun)
+	poolLoop, pooled, err := schedulePool(cp.cfg, cp.allocator, cp.deployment, opts.DryRun, version.Version())
 	if err != nil {
 		return nil, err
 	}

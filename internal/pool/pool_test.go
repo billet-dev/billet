@@ -487,12 +487,12 @@ func newRig(t *testing.T, policy Policy, tiers ...config.Tier) *rig {
 		Sources:        map[string]hostsource.Source{"first": r.first, "second": r.second},
 		RefusalBackoff: 10 * time.Minute,
 		Tiers:          tiers,
-		Boot: func(order, token string) ([]byte, error) {
+		Boot: func(_ context.Context, order string, arch config.Arch, token string) ([]byte, error) {
 			r.mu.Lock()
 			defer r.mu.Unlock()
 			r.boots[order] = append(r.boots[order], token)
 
-			return []byte("join " + token), nil
+			return []byte("join " + string(arch) + " " + token), nil
 		},
 	}, WithClock(clock), WithIDs(func() (string, error) {
 		r.mu.Lock()
@@ -566,7 +566,8 @@ func TestTheFloorIsKept(t *testing.T) {
 	if len(asked) != 2 || asked[0].Shape != "z1d.metal" || asked[0].Arch != config.ArchX64 {
 		t.Fatalf("asked %+v", asked)
 	}
-	if string(asked[0].Boot.Reveal()) != "join "+r.boots["o-1"][0] || r.boots["o-1"][0] == r.boots["o-2"][0] {
+	// THE BOOT IS RENDERED FOR THE ORDER'S OWN ARCHITECTURE, whose release a host installs (#1558).
+	if string(asked[0].Boot.Reveal()) != "join x64 "+r.boots["o-1"][0] || r.boots["o-1"][0] == r.boots["o-2"][0] {
 		t.Fatalf("boots = %v, payload %q", r.boots, asked[0].Boot.Reveal())
 	}
 	if len(r.second.requests()) != 0 {
@@ -1011,7 +1012,7 @@ func TestAnOrderWhoseSourceIsGoneIsUncertain(t *testing.T) {
 	p, err := New(r.ledger, Config{
 		Archs:   map[config.Arch]Policy{config.ArchX64: {Floor: 1, Max: 2, Choices: []Choice{{Source: "second", Shape: "s2.c2.small"}}}},
 		Sources: map[string]hostsource.Source{"second": r.second},
-		Boot:    func(string, string) ([]byte, error) { return []byte("join"), nil },
+		Boot:    func(context.Context, string, config.Arch, string) ([]byte, error) { return []byte("join"), nil },
 	}, WithClock(func() time.Time { return r.now }))
 	if err != nil {
 		t.Fatalf("new: %v", err)
@@ -1051,7 +1052,7 @@ func TestAChoiceNamingNoSourceIsRefused(t *testing.T) {
 	_, err := New(&fakeLedger{}, Config{
 		Archs:   map[config.Arch]Policy{config.ArchX64: {Max: 1, Choices: []Choice{{Source: "missing", Shape: "x"}}}},
 		Sources: map[string]hostsource.Source{},
-		Boot:    func(string, string) ([]byte, error) { return nil, nil },
+		Boot:    func(context.Context, string, config.Arch, string) ([]byte, error) { return nil, nil },
 	})
 	if err == nil || !strings.Contains(err.Error(), "missing") {
 		t.Fatalf("a choice naming no configured source answered %v", err)
