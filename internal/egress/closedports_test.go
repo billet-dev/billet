@@ -3,9 +3,11 @@ package egress
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -360,6 +362,53 @@ func TestALostGuestsRecordThatReadsNowNamesWhatItIs(t *testing.T) {
 	a := h.live[guestKey]
 	if a == nil || !a.lost || a.unknown || a.recorded == nil || *a.recorded != (closeTarget{guestTap, BridgePort}) {
 		t.Fatalf("a lost guest whose record reads now = %+v, want lost on its record's target, policy known", a)
+	}
+}
+
+// A REPLY MARK THE OTHER TABLE'S PASS TOOK IS FREED BY THE LAST (#1489): that pass deletes the element that
+// named it, so the last pass's read never sees it, and it would stay reserved for good.
+func TestAReplyMarkTheOtherTablesPassTookIsFreed(t *testing.T) {
+	t.Parallel()
+
+	const second = uint32(0xb1e70077)
+
+	f := newFakeNft()
+	h := preparedHost(t, f)
+
+	if err := h.Attach(t.Context(), aGuest(), listed(t, "example.com")); err != nil {
+		t.Fatal(err)
+	}
+
+	h.mu.Lock()
+	h.live[guestKey].dispatches = []closeTarget{{guestTap, Routed}}
+	h.slots[second] = struct{}{}
+	h.mu.Unlock()
+
+	f.mu.Lock()
+	f.routedReplies = `{"nftables":[{"map":{"elem":[[` + strconv.FormatUint(uint64(second), 10) +
+		`,{"jump":{"target":"reply_` + guestKey + `"}}]]}}]}`
+	// THE KERNEL'S ELEMENT GOES WITH ITS DELETE, as the other table's pass takes it (the fake's lock is held).
+	f.onScript = func(script string) {
+		if strings.Contains(script, "delete element inet billet_egress_routed replies") {
+			f.routedReplies = anEmptyMap
+		}
+	}
+	f.mu.Unlock()
+
+	h.Detach(t.Context(), guestKey)
+
+	if !slices.ContainsFunc(f.allScripts(), func(s string) bool {
+		return strings.Contains(s, fmt.Sprintf("delete element inet billet_egress_routed replies { %#x }", second))
+	}) {
+		t.Fatal("the other table's pass did not take the reply element")
+	}
+
+	h.mu.Lock()
+	_, reserved := h.slots[second]
+	h.mu.Unlock()
+
+	if reserved {
+		t.Fatal("a reply mark the other table's pass took stayed reserved")
 	}
 }
 

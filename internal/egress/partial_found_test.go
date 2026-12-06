@@ -94,6 +94,11 @@ var foundDamages = []foundDamage{
 			`{"rule":{"chain":"forward","expr":[{"accept":null}]}}`},
 	{name: "the IP layer's refusal rewritten to accept", in: routedTable, drop: `{"rule":{"chain":"port_l3"`,
 		extra: `{"rule":{"chain":"port_l3","expr":[{"accept":null}]}}`},
+	// THE FORWARD CHAIN AN EARLIER RELEASE WROTE (#1486), its two verdicts and no closed ports: what a node
+	// upgraded finds before it writes its base again, which holds as it held.
+	{name: "the forward chain an earlier release wrote", in: bridgeTable, drop: `{"rule":{"chain":"forward"`,
+		extra:             `{"rule":{"chain":"forward","expr":[{"vmap":{"key":{"meta":{"key":"iifname"}},"data":"@ports"}}]}},{"rule":{"chain":"forward","expr":[{"vmap":{"key":{"meta":{"key":"oifname"}},"data":"@ports"}}]}}`,
+		holdsWithoutMarks: true},
 }
 
 // A FIRST ADOPTION THAT FAILS OWES ITS JOB ITS END JUST WHEN ITS OWN RULES HAD GONE (#1489, #1450): what it
