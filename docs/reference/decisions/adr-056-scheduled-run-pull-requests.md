@@ -48,6 +48,13 @@ Anything GitHub or the guest cannot answer is undecided: a branch its guest coul
 
 A new relay stream, `StreamWorkspacePublish` (wire 92), opened by the plane only on a node at it, on which the node writes the one request to the guest's checkout service and the stream carries the guest's one answer, which the node never reads. The answer is a publish answer of its own, never the checkout's report, so no reader of a report meets it. A guest whose golden predates the publish (barrier revision 12) is refused it by the node, and the run says to build the golden again.
 
+### Consent: an unattended mode runs only on its owner's own word
+
+Publishing makes a scheduled run act in its owner's name with nobody watching, so the mode it runs in is its owner's choice and never billet's, and never an agent's that reached MCP (#1321's PR 3, decided 2026-12-06):
+- A schedule is saved in `auto` (the default), `acceptEdits` or `bypassPermissions`, never `default` again. One saved in `default` before is kept as it is, and its runs are refused (`mode_unsaved`) until its owner saves it in another mode: never started in `auto` in their stead.
+- Every run's mode is named on its agent's command line. `bypassPermissions` is set and fired only from `billet ws schedule` or the API (ADR-052).
+- **A schedule in `auto` that MCP makes, or moves to `auto`, is saved paused**, awaiting its owner's confirmation, in the transaction that records it, and MCP's answer says how to give it. Only a resume outside MCP confirms it (`billet ws schedule resume`, the API with a session or a key). Through MCP a resume of one in `auto` is refused, a firing of one paused is refused, and a change to what one not paused runs (its prompt, mode, ref or golden) pauses it again. A tool call may be an agent's own, reading what someone else wrote: such an agent can make a schedule, never start one that runs commands with nobody asked. A schedule in `acceptEdits` is made, changed and fired through MCP as asked, its runs published like any other: its agent asks before every command, so with nobody there it edits files and stops at the first command, which is accepted. On a confirmed schedule in `auto`, MCP may change what decides when and how long it runs (its rule, time limit and end policy) without pausing it, since those change no command its agent may run.
+
 ## Consequences
 
 - A scheduled run that finishes ends in a pull request billet opened, without the agent ever holding a credential, or in a recorded reason why not.
