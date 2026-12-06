@@ -145,11 +145,22 @@ func (s *startingCompute) opened() (int, int) {
 }
 
 // saw says the loop has told of turn (SetTurnsHookForTest).
-func (s *startingCompute) saw(turn string) bool {
+func (s *startingCompute) saw(turn string) bool { return s.sawSince(0, turn) }
+
+// told is how many turns the loop has told of so far, for sawSince.
+func (s *startingCompute) told() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	for _, t := range s.turns {
+	return len(s.turns)
+}
+
+// sawSince says the loop has told of turn since it had told of mark turns.
+func (s *startingCompute) sawSince(mark int, turn string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for _, t := range s.turns[mark:] {
 		if t == turn {
 			return true
 		}
@@ -345,8 +356,10 @@ func TestTheNodesSweepWaitsForTheStartsInFlight(t *testing.T) {
 		return open == 1
 	})
 
-	// A SWEEP COMES DUE AND WAITS for the start, having not run.
-	waitFor(t, func() bool { return compute.saw("node sweep waits") })
+	// A SWEEP COMES DUE AND WAITS for the start: one whose turn began since the start held the
+	// gate, never one begun before it.
+	mark := compute.told()
+	waitFor(t, func() bool { return compute.sawSince(mark, "node sweep waits") })
 
 	compute.letGo()
 
@@ -472,8 +485,10 @@ func TestTheLoopTakesCommandsWhileAStartRunsAndASweepIsDue(t *testing.T) {
 		return open == 1
 	})
 
-	// A SWEEP COMES DUE while the start is held, and waits for it in the destroys' line.
-	waitFor(t, func() bool { return compute.saw("node sweep waits") })
+	// A SWEEP COMES DUE while the start is held, and waits for it in the destroys' line: one
+	// whose turn began since the start held the gate.
+	mark := compute.told()
+	waitFor(t, func() bool { return compute.sawSince(mark, "node sweep waits") })
 
 	// WAITED FOR before the test returns, whose context ends as it does.
 	launched := make(chan error, 1)
@@ -618,15 +633,20 @@ func TestBrowserStartsAreBoundedInASetOfTheirOwn(t *testing.T) {
 
 		releaseLaunches := sync.OnceFunc(func() { close(compute.launchHeld) })
 
-		var commands sync.WaitGroup
+		var (
+			commands sync.WaitGroup
+			launches sync.WaitGroup
+		)
+
+		// JOINED HOWEVER THE TEST ENDS, after what they wait on is let go (cleanups run last
+		// first).
 		t.Cleanup(commands.Wait)
+		t.Cleanup(launches.Wait)
 		t.Cleanup(releaseLaunches)
 		t.Cleanup(compute.letGo)
 
 		// THE LAUNCHES ARE WAITED FOR before the test returns: its context ends as it does, and a
 		// launch whose node had not yet reported would answer that instead.
-		var launches sync.WaitGroup
-
 		for i := range 2 {
 			launches.Go(func() {
 				if err := p.NewRunner().Launch(t.Context(), testLease(i), dispatch.Job{RequestID: int64(300 + i)}); err != nil {

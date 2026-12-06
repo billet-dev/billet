@@ -14,7 +14,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -397,14 +396,10 @@ func measureStartsBesideAView(t *testing.T, p *Provider, env realHost, snapshot 
 
 	frames := &viewFrames{}
 
-	var (
-		reading sync.WaitGroup
-		closing atomic.Bool
-	)
+	var reading sync.WaitGroup
 
 	reading.Go(func() { frames.read(view) })
 	t.Cleanup(func() {
-		closing.Store(true)
 		_ = view.Close()
 		reading.Wait()
 	})
@@ -420,12 +415,12 @@ func measureStartsBesideAView(t *testing.T, p *Provider, env realHost, snapshot 
 			float64(bytes)/elapsed.Seconds()/(1<<20), longest.Round(time.Millisecond))
 
 		if rate := float64(count) / elapsed.Seconds(); rate < least {
-			t.Errorf("the view %s was sent %.1f frames a second, want at least %.0f: its page did not change", what,
-				rate, least)
+			t.Errorf("the view %s was sent %.1f frames a second, want at least %.0f", what, rate, least)
 		}
 
-		// THE VIEW STILL STANDS: a stream the starts broke would count no frames and say nothing.
-		if err := frames.ended(); err != nil && !closing.Load() {
+		// THE VIEW STILL STANDS (it is closed only at the test's end): a stream the starts broke
+		// would count no frames and say nothing.
+		if err := frames.ended(); err != nil {
 			t.Errorf("the view ended %s: %v", what, err)
 		}
 	}

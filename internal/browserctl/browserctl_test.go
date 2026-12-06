@@ -1792,3 +1792,75 @@ func TestAnotherHostsKickDoesNotHoldBackThisHostsKick(t *testing.T) {
 		t.Error("a freed slot on a host holding a start back sent no kick because another host had kicked")
 	}
 }
+
+// KICKS FOR FREED SLOTS ARE HELD APART ACROSS HOSTS (#1132): many hosts whose starts end at once
+// (an outage) never have the controller pass as fast as its ledger answers.
+func TestKicksAreHeldApartAcrossHosts(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.c.startsPerHost = 1
+
+	_, letGo := heldOnWire(t, h)
+
+	for range 2 {
+		if _, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID}); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+	}
+
+	if err := h.c.Pass(t.Context()); err != nil {
+		t.Fatalf("a pass: %v", err)
+	}
+
+	// ANOTHER HOST'S KICK THIS MOMENT (the harness's clock does not move).
+	h.c.mu.Lock()
+	h.c.lastKick = h.clock()
+	h.c.mu.Unlock()
+
+	select {
+	case <-h.c.kick:
+	default:
+	}
+
+	letGo()
+
+	if err := h.c.Wait(); err != nil {
+		t.Fatalf("the workers met: %v", err)
+	}
+
+	select {
+	case <-h.c.kick:
+		t.Error("a freed slot kicked the controller within the floor of another host's kick")
+	default:
+	}
+}
+
+// A STEP NOT COUNTED AGAINST ITS HOST'S BOUND ASKS NO START (#1132): a session a pass found due
+// whose release the ledger then did not record is left to a later pass, which counts its start.
+func TestAStepNotCountedAsksNoStart(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+
+	s, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	if err := h.c.freshStep(t.Context(), s.ID, s.ComputeID, false); err != nil {
+		t.Fatalf("a step: %v", err)
+	}
+
+	if n := h.wire.count(nodeapi.CommandBrowserLaunch); n != 0 {
+		t.Errorf("a step not counted against its host asked %d starts, want none", n)
+	}
+
+	if err := h.c.freshStep(t.Context(), s.ID, s.ComputeID, true); err != nil {
+		t.Fatalf("a step: %v", err)
+	}
+
+	if n := h.wire.count(nodeapi.CommandBrowserLaunch); n != 1 {
+		t.Errorf("a counted step asked %d starts, want one", n)
+	}
+}

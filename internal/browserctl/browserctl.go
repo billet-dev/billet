@@ -398,6 +398,10 @@ type Controller struct {
 	// host's starts ending at once never hold back another's kick; under mu.
 	heldBack map[string]bool
 	kicked   map[string]time.Time
+	// lastKick is when the controller was last kicked for any host: kicks from many hosts
+	// whose starts end at once (an outage) are held kickFloor apart, so the controller never
+	// passes as fast as its ledger answers.
+	lastKick time.Time
 }
 
 // StartsPerHost is how many sessions' starts the controller asks of one host at once (#1132):
@@ -478,6 +482,13 @@ func (c *Controller) Pass(ctx context.Context) error {
 	// worker frees kicks only for one this pass turned away.
 	c.mu.Lock()
 	clear(c.heldBack)
+
+	// A HOST'S KICK SPACING PASSED is forgotten: hosts come and go by name.
+	for node, at := range c.kicked {
+		if c.now().Sub(at) >= time.Second {
+			delete(c.kicked, node)
+		}
+	}
 	c.mu.Unlock()
 
 	byNode := map[string][]sessionAndCompute{}
@@ -601,7 +612,7 @@ func (c *Controller) work(ctx context.Context, node string, work []sessionAndCom
 	for i := range work {
 		w := &work[i]
 
-		if err := c.freshStep(ctx, w.s.ID, w.cmp.ID); err != nil && ctx.Err() == nil {
+		if err := c.freshStep(ctx, w.s.ID, w.cmp.ID, false); err != nil && ctx.Err() == nil {
 			c.log.Warn("a browser session's step did not finish; a later pass asks again", "session", w.s.ID,
 				"node", node, "error", err)
 
@@ -647,7 +658,7 @@ func (c *Controller) startSessionWorker(ctx context.Context, node, session, comp
 	go func() {
 		defer c.workers.Done()
 
-		err := c.freshStep(ctx, session, compute)
+		err := c.freshStep(ctx, session, compute, starting)
 		if err != nil && ctx.Err() == nil {
 			c.log.Warn("a browser session's step did not finish; a later pass asks again", "session", session,
 				"node", node, "error", err)
@@ -667,9 +678,11 @@ func (c *Controller) startSessionWorker(ctx context.Context, node, session, comp
 			// A SLOT FREED ON A HOST THAT TURNED A SESSION AWAY is taken at once, not at the next
 			// tick; AT MOST ONCE A SECOND, since a start that ends at once (its host gone) would
 			// otherwise have the controller pass as fast as its ledger answers.
-			if c.heldBack[node] && c.now().Sub(c.kicked[node]) >= time.Second {
+			if c.heldBack[node] && c.now().Sub(c.kicked[node]) >= time.Second &&
+				c.now().Sub(c.lastKick) >= kickFloor {
 				delete(c.heldBack, node)
 				c.kicked[node] = c.now()
+				c.lastKick = c.now()
 
 				select {
 				case c.kick <- struct{}{}:
@@ -686,6 +699,9 @@ func (c *Controller) startSessionWorker(ctx context.Context, node, session, comp
 		}
 	}()
 }
+
+// kickFloor is the least time between two kicks for freed slots, whichever hosts they are on.
+const kickFloor = 200 * time.Millisecond
 
 // startsNow says whether s's step asks its node for a start (CommandBrowserLaunch): a session
 // starting on a compute not yet proved running, or recorded running with the session not, whose
@@ -704,7 +720,7 @@ const maxFailures = 64
 // pass's reading of it: a worker behind a slow host reaches a session minutes after it
 // was read, and activity recorded meanwhile must keep an active session from being
 // judged idle.
-func (c *Controller) freshStep(ctx context.Context, session, compute string) error {
+func (c *Controller) freshStep(ctx context.Context, session, compute string, starting bool) error {
 	s, err := c.alloc.BrowserSession(ctx, session)
 	if err != nil {
 		return err
@@ -715,7 +731,7 @@ func (c *Controller) freshStep(ctx context.Context, session, compute string) err
 		return err
 	}
 
-	return c.session(ctx, s, cmp)
+	return c.session(ctx, s, cmp, starting)
 }
 
 // Wait waits for every worker a pass started, and answers what they met since the last
@@ -740,7 +756,7 @@ type sessionAndCompute struct {
 // session carries one session one step: a due timeout or its application's removal
 // asks for its release, a release asked stops its compute, a placed compute is started,
 // and a running one is asked after.
-func (c *Controller) session(ctx context.Context, s browser.Session, cmp workspace.Compute) error {
+func (c *Controller) session(ctx context.Context, s browser.Session, cmp workspace.Compute, starting bool) error {
 	// ITS COMPUTE'S PROOF ENDED IT, in the transaction that recorded the proof.
 	if !cmp.Phase.Charged() {
 		return nil
@@ -762,8 +778,15 @@ func (c *Controller) session(ctx context.Context, s browser.Session, cmp workspa
 		return c.computes.Stop(ctx, cmp)
 	}
 
+	// A START IS ASKED ONLY BY A STEP COUNTED AGAINST ITS HOST'S BOUND (starting): a session a pass
+	// found due whose release the ledger then did not record waits for a later pass, which counts
+	// its start.
 	switch cmp.Phase {
 	case workspace.PhasePlaced, workspace.PhaseLaunching:
+		if !starting {
+			return nil
+		}
+
 		return c.start(ctx, s, cmp)
 	case workspace.PhaseRunning:
 		if gone, err := c.computes.Presence(ctx, cmp); err != nil || gone {
@@ -773,6 +796,10 @@ func (c *Controller) session(ctx context.Context, s browser.Session, cmp workspa
 		// A START WHOSE COMPUTE WAS RECORDED RUNNING AND WHOSE SESSION WAS NOT: its node
 		// answers the same start again with what it answered first.
 		if s.State == browser.StateStarting {
+			if !starting {
+				return nil
+			}
+
 			return c.answeredAgain(ctx, s, cmp)
 		}
 	case workspace.PhaseStopping:
