@@ -70,11 +70,14 @@ func TestARunWithRoomOnlyOnOlderHostsEndsNodeTooOld(t *testing.T) {
 func TestARunWhoseGoldenIsTooOldEndsGoldenTooOld(t *testing.T) {
 	t.Parallel()
 
-	for detail, want := range map[string]schedule.Reason{
-		workspace.GoldenTooOldDetail:          schedule.ReasonGoldenTooOld,
-		workspace.NodeTooOldDetail:            schedule.ReasonNodeTooOld,
-		workspace.ModeUnsavedDetail:           schedule.ReasonModeUnsaved,
-		"the node proved nothing started: no": schedule.ReasonWorkspaceFailed,
+	for detail, want := range map[string]struct {
+		outcome schedule.Outcome
+		reason  schedule.Reason
+	}{
+		workspace.GoldenTooOldDetail:          {schedule.OutcomeFailed, schedule.ReasonGoldenTooOld},
+		workspace.NodeTooOldDetail:            {schedule.OutcomeFailed, schedule.ReasonNodeTooOld},
+		workspace.ModeUnsavedDetail:           {schedule.OutcomeRefused, schedule.ReasonModeUnsaved},
+		"the node proved nothing started: no": {schedule.OutcomeFailed, schedule.ReasonWorkspaceFailed},
 	} {
 		h := newHarness(t, schedule.EndDestroy, 0)
 		ctx := t.Context()
@@ -105,10 +108,10 @@ func TestARunWhoseGoldenIsTooOldEndsGoldenTooOld(t *testing.T) {
 		h.clock.set(slot.Add(time.Minute))
 		h.pass(t)
 
-		if got := h.only(t); got.State != schedule.RunEnded || got.Outcome != schedule.OutcomeFailed ||
-			got.Reason != want {
-			t.Errorf("a start refused %q ends the run %s/%s/%s, want failed %s", detail, got.State, got.Outcome,
-				got.Reason, want)
+		if got := h.only(t); got.State != schedule.RunEnded || got.Outcome != want.outcome ||
+			got.Reason != want.reason {
+			t.Errorf("a start refused %q ends the run %s/%s/%s, want %s %s", detail, got.State, got.Outcome,
+				got.Reason, want.outcome, want.reason)
 		}
 	}
 }

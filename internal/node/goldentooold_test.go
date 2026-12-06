@@ -34,7 +34,7 @@ func TestAStartRefusedForAGoldenTooOldSaysSo(t *testing.T) {
 			stopped: true},
 	} {
 		cmd := aLaunch()
-		cmd.AgentConversation = "550e8400-e29b-41d4-a716-446655440000"
+		cmd.Name, cmd.AgentConversation = "nightly-20261207-0900", taskConversation
 		cmd.AgentPrompt, cmd.AgentPermissionMode = "Fix it.", nodeapi.AgentAuto
 
 		var live map[string]*provider.Instance

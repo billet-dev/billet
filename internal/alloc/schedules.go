@@ -885,7 +885,8 @@ func insertScheduleTx(ctx context.Context, q state.WriteOps, s *schedule.Schedul
 		EndPolicy: string(s.End), KeepHours: int64(s.KeepHours), RuleInterval: int64(s.Rule.Interval),
 		RuleUnit: string(s.Rule.Unit), RuleDays: int64(s.Rule.Days), RulePosition: string(s.Rule.Position),
 		RuleKind: string(s.Rule.Kind), RuleAt: int64(s.Rule.At), Anchor: ts(s.Anchor), Timezone: s.Timezone,
-		NextSlot: stampOrEmpty(s.NextSlot), CreatedBy: s.CreatedBy, CreatedAt: ts(s.CreatedAt),
+		NextSlot: stampOrEmpty(s.NextSlot), PausedAt: stampOrEmpty(s.PausedAt), CreatedBy: s.CreatedBy,
+		CreatedAt: ts(s.CreatedAt),
 	}); err != nil {
 		return fmt.Errorf("alloc: record schedule %s: %w", s.Name, err)
 	}

@@ -156,8 +156,8 @@ func TestAScheduledStartOnAnOlderHostIsEndedOrAskedNothing(t *testing.T) {
 // kindsOf is each command's kind, for a failure's message.
 func kindsOf(cmds []nodeapi.Command) []string {
 	out := make([]string, 0, len(cmds))
-	for _, c := range cmds {
-		out = append(out, string(c.Kind))
+	for i := range cmds {
+		out = append(out, string(cmds[i].Kind))
 	}
 
 	return out
