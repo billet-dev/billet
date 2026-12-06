@@ -253,6 +253,18 @@
     - billet_upgrade_manifest.inputs[0].existed | bool
   become: true
 
+# A HOST WHOSE PREVIOUS CONFIGURATION RUNS NO SERVER HAS NO LEDGER (#1621), as the Go
+# transaction's ledgerHost says (every step a no-op without a server section): the
+# snapshot of its server directory is not a ledger, and validating it would ask
+# `billet.previous check` for a server the configuration never had, failing with the
+# executable hidden. Only a configuration read and proved to name no server skips the
+# ledger; one not read leaves every ledger step as it was.
+- name: Judge whether the previous configuration runs the server whose ledger is recovered
+  ansible.builtin.set_fact:
+    billet_recovery_previous_runs_server: >-
+      {{ ((billet_recovery_previous_config_file.content | b64decode | from_yaml) or {}).get('server') is mapping }}
+  when: billet_recovery_previous_config_file.content is defined
+
 - name: Point recovery validation at the durable ledger snapshot
   ansible.builtin.set_fact:
     billet_recovery_validation_config: >-
@@ -269,6 +281,7 @@
       }}
   when:
     - billet_recovery_previous_config_file.content is defined
+    - billet_recovery_previous_runs_server | bool
 
 - name: Write the isolated recovery validation configuration
   ansible.builtin.copy:
@@ -318,7 +331,9 @@
     excludes:
       - billet.maintenance
   register: billet_migrated_ledger_entries
-  when: billet_recovery_ledger_state.results[0].stat.exists
+  when:
+    - billet_recovery_ledger_state.results[0].stat.exists
+    - billet_recovery_previous_runs_server | default(true) | bool
   become: true
 
 - name: Remove current ledger entries before restoring a completed snapshot
@@ -328,7 +343,9 @@
   loop: "{{ billet_migrated_ledger_entries.files | default([]) }}"
   loop_control:
     label: "{{ item.path }}"
-  when: billet_recovery_ledger_state.results[0].stat.exists
+  when:
+    - billet_recovery_ledger_state.results[0].stat.exists
+    - billet_recovery_previous_runs_server | default(true) | bool
   become: true
 
 - name: Restore the previous control-plane ledger
@@ -341,6 +358,7 @@
   when:
     - billet_recovery_ledger_state.results[0].stat.exists
     - billet_recovery_ledger_state.results[1].stat.exists
+    - billet_recovery_previous_runs_server | default(true) | bool
   become: true
 
 - name: Disable candidate services before restoring previous units

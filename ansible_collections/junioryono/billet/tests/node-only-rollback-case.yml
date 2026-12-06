@@ -1,0 +1,59 @@
+---
+# One case of node-only-rollback.yml: a recovery directory holding a completed ledger
+# snapshot, as the transaction takes one on every host, a previous configuration, and a
+# billet.previous that records it was asked to check; a live server directory holding
+# what a migration left. Then the role's own ledger tasks, and what they did.
+- name: Lay out the {{ billet_scenario_case.name }} case's recovery directory and live server directory
+  ansible.builtin.file:
+    path: "{{ billet_scenario_work.path }}/{{ billet_scenario_case.name }}/{{ item }}"
+    state: directory
+    mode: "0700"
+  loop: [recovery, recovery/server, live]
+
+- name: Write the {{ billet_scenario_case.name }} case's snapshot, markers and previous configuration
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ billet_scenario_work.path }}/{{ billet_scenario_case.name }}/{{ item.path }}"
+    mode: "{{ item.mode | default('0600') }}"
+  loop:
+    - {path: recovery/ledger.complete, content: "ledger snapshot complete\n"}
+    - {path: recovery/ledger.existed, content: "ledger existed before upgrade\n"}
+    - {path: recovery/server/snapshot-marker, content: "the snapshot\n"}
+    - {path: recovery/billet.yaml.previous, content: "{{ billet_scenario_case.config }}"}
+    - {path: live/migrated-marker, content: "what the candidate's migration left\n"}
+    - path: recovery/billet.previous
+      mode: "0700"
+      content: "#!/bin/sh\nprintf '%s\\n' \"$*\" >\"$(dirname \"$0\")/checked\"\n"
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Run the role's own ledger tasks for the {{ billet_scenario_case.name }} case
+  ansible.builtin.include_tasks: "{{ billet_scenario_work.path }}/ledger-tasks.yml"
+  vars:
+    billet_upgrade_recovery_dir: "{{ billet_scenario_work.path }}/{{ billet_scenario_case.name }}/recovery"
+    billet_candidate_server_state_dir: "{{ billet_scenario_work.path }}/{{ billet_scenario_case.name }}/live"
+    billet_upgrade_manifest:
+      binary_existed: true
+      inputs:
+        - backup: billet.yaml.previous
+          existed: true
+
+- name: Observe what the {{ billet_scenario_case.name }} case's rollback did
+  ansible.builtin.stat:
+    path: "{{ billet_scenario_work.path }}/{{ billet_scenario_case.name }}/{{ item }}"
+  loop: [recovery/checked, live/migrated-marker, live/snapshot-marker]
+  register: billet_scenario_observed
+  become: true
+
+- name: Require the {{ billet_scenario_case.name }} case's ledger to be recovered only where a server ran
+  ansible.builtin.assert:
+    that:
+      - billet_recovery_previous_runs_server | bool == billet_scenario_case.runs_server
+      - billet_scenario_observed.results[0].stat.exists == billet_scenario_case.runs_server
+      - billet_scenario_observed.results[1].stat.exists != billet_scenario_case.runs_server
+      - billet_scenario_observed.results[2].stat.exists == billet_scenario_case.runs_server
+    fail_msg: >-
+      {{ billet_scenario_case.name }}: runs_server is {{ billet_recovery_previous_runs_server | default('undefined') }};
+      checked {{ billet_scenario_observed.results[0].stat.exists }}, migrated left
+      {{ billet_scenario_observed.results[1].stat.exists }}, snapshot restored
+      {{ billet_scenario_observed.results[2].stat.exists }}.

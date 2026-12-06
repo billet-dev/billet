@@ -1,0 +1,48 @@
+---
+# A NODE-ONLY HOST'S ROLLBACK RECOVERS NO LEDGER (#1621). The host role's rollback, from
+# its reading of the ledger snapshot through its restore, run for real against a
+# recovery directory of the test's own: a previous configuration naming no server is
+# never validated as a ledger (validation asks `billet.previous check` for a server the
+# host never had, and failed with the executable hidden), and its server directory is
+# left as it is, as the Go transaction leaves it; a previous configuration naming a
+# server still has its snapshot validated and restored.
+- name: Hold a node-only host's rollback to no ledger
+  hosts: localhost
+  gather_facts: false
+  vars:
+    billet_rollback_tasks: "{{ lookup('ansible.builtin.file', playbook_dir + '/../roles/host/tasks/upgrade-rollback.yml') | from_yaml }}"
+    billet_rollback_names: "{{ billet_rollback_tasks | map(attribute='name') | list }}"
+    billet_rollback_ledger_slice: >-
+      {{ billet_rollback_tasks[billet_rollback_names.index('Inspect the durable ledger snapshot state'):
+         billet_rollback_names.index('Restore the previous control-plane ledger') + 1] }}
+  tasks:
+    - name: Make the scenario's own workspace
+      ansible.builtin.tempfile:
+        state: directory
+        suffix: node-only-rollback
+      register: billet_scenario_work
+
+    - name: Write the rollback's ledger tasks as they are in the role
+      ansible.builtin.copy:
+        content: "{{ billet_rollback_ledger_slice | to_nice_yaml(indent=2, sort_keys=false) }}"
+        dest: "{{ billet_scenario_work.path }}/ledger-tasks.yml"
+        mode: "0600"
+
+    # NODE-ONLY FIRST: a fact the server case sets would otherwise reach it.
+    - name: Run the rollback's ledger tasks for each previous configuration
+      ansible.builtin.include_tasks: node-only-rollback-case.yml
+      loop:
+        - name: node-only
+          config: "node:\n  name: node-1\n  provider: firecracker\n"
+          runs_server: false
+        - name: server
+          config: "server:\n  state_dir: /var/lib/billet/server\nnode:\n  name: node-1\n"
+          runs_server: true
+      loop_control:
+        loop_var: billet_scenario_case
+
+    - name: Remove the scenario's workspace
+      ansible.builtin.file:
+        path: "{{ billet_scenario_work.path }}"
+        state: absent
+      become: true
