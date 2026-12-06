@@ -1537,7 +1537,33 @@ func (h *Host) verify(ctx context.Context) {
 		case a.storageOff:
 			h.reopenStorage(ctx, a, local)
 		}
+
+		// A SERVED BRIDGE PORT IS NOT CUT OFF FROM ITS PEERS (#1486): a close of its own before it was
+		// served again, or one a removal that stopped partway left, keeps its name in closed_ports, which
+		// cuts it off more than its rules do and never less, until this takes it out.
+		if a.Kind == BridgePort && !a.lost && a.applied != "" {
+			h.reopenPort(ctx, a, held)
+		}
 	}
+}
+
+// reopenPort takes a served bridge port's name out of the bridge's closed_ports, when the bridge's
+// table, read, holds it there. The caller holds the lifecycle lock.
+func (h *Host) reopenPort(ctx context.Context, a *attached, held heldRules) {
+	t := held.of(bridgeTable)
+	if t.unread != nil || !slices.Contains(t.sets["closed_ports"], fmt.Sprintf("%q", a.Interface)) {
+		return
+	}
+
+	script := fmt.Sprintf("delete element %s closed_ports { \"%s\" }\n", bridgeTable, a.Interface)
+	if _, err := h.nft(ctx, script, "-f", "-"); err != nil && !absent(err) {
+		h.log.Error("a served guest's port is still cut off from its bridge's other ports, and is asked again at "+
+			"the next sweep", "guest", a.Key, "error", err)
+
+		return
+	}
+
+	h.log.Info("a served guest's port is no longer cut off from its bridge's other ports", "guest", a.Key)
 }
 
 // unproved settles a guest whose rules the tables could not prove either way: a lost one's drop is
@@ -3987,7 +4013,12 @@ func foundPathHolds(held heldRules, key string, file attachmentFile) bool {
 
 	name, routed := fmt.Sprintf("%q", file.Interface), held.routed
 
-	return path && guests.hookedAs("forward", "filter", "forward") && guests.chainIs("forward", exprPortsIn, exprPortsOut) &&
+	// THE FORWARD CHAIN AS THIS RELEASE WRITES IT, OR AS THE ONE BEFORE #1486 DID: a found guest is judged on
+	// what an earlier process wrote, before this one writes its base again.
+	forward := guests.chainIs("forward", exprClosedIn, exprClosedOut, exprPortsIn, exprPortsOut) ||
+		guests.chainIs("forward", exprPortsIn, exprPortsOut)
+
+	return path && guests.hookedAs("forward", "filter", "forward") && forward &&
 		guests.maps["ports"][name] == "fwd_"+key && guests.rules["fwd_"+key] > 0 &&
 		routed.unread == nil && routed.declared && !routed.flagged &&
 		routed.hookedAs("port_l3", "filter", "prerouting") && routed.chainIs("port_l3", exprPortL3) &&

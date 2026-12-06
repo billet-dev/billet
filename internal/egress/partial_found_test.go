@@ -90,7 +90,8 @@ var foundDamages = []foundDamage{
 	{name: "its dispatch rewritten to accept", in: bridgeTable, drop: `{"rule":{"chain":"prerouting"`,
 		extra: `{"rule":{"chain":"prerouting","expr":[{"accept":null}]}}`},
 	{name: "the forward chain rewritten to accept", in: bridgeTable, drop: `{"rule":{"chain":"forward"`,
-		extra: `{"rule":{"chain":"forward","expr":[{"accept":null}]}},{"rule":{"chain":"forward","expr":[{"accept":null}]}}`},
+		extra: strings.Repeat(`{"rule":{"chain":"forward","expr":[{"accept":null}]}},`, 3) +
+			`{"rule":{"chain":"forward","expr":[{"accept":null}]}}`},
 	{name: "the IP layer's refusal rewritten to accept", in: routedTable, drop: `{"rule":{"chain":"port_l3"`,
 		extra: `{"rule":{"chain":"port_l3","expr":[{"accept":null}]}}`},
 }

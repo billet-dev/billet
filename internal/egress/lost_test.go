@@ -221,12 +221,16 @@ func TestAClosedGuestIsProvedByItsVerdicts(t *testing.T) {
 
 			return ok && s["name"] == "bridge_ports"
 		}), true, false},
-		{"its port's cut-off", drop(mapNamed("ports")), true, false},
+		{"its port's cut-off", drop(func(_ string, e map[string]any) bool {
+			s, ok := e["set"].(map[string]any)
+
+			return ok && s["name"] == "closed_ports"
+		}), true, false},
 		{"the table's declaration", drop(func(_ string, e map[string]any) bool { return e["table"] != nil }), true, true},
 		{"the forward hook's dispatch", drop(func(_ string, e map[string]any) bool { return ruleChain(e) == "forward" }),
 			true, false},
 		{"the forward hook", drop(chainNamed("forward")), true, false},
-		{"an accept beside its cut-off", appendRule("fwd_k1", `[{"accept": null}]`), true, false},
+		{"an accept beside its cut-off", appendRule("forward", `[{"accept": null}]`), true, false},
 		{"its element on another chain", func(_ string, entries []map[string]any) []map[string]any {
 			out := slices.Clone(entries)
 			for i, e := range out {

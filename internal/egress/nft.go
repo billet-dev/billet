@@ -553,11 +553,6 @@ func attachScript(b binding) string {
 
 	if b.kind == BridgePort {
 		line(`add element %s bridge_ports { "%s" }`, Routed.table(), b.iface)
-
-		// NOT CUT OFF ONCE SERVED (#1486): its name leaves closed_ports, whether a close of its own
-		// or a stale one put it there; added first, so the delete has something to take either way.
-		line(`add element %s closed_ports { "%s" }`, table, b.iface)
-		line(`delete element %s closed_ports { "%s" }`, table, b.iface)
 	}
 
 	chainIn(natTable, "dns")
