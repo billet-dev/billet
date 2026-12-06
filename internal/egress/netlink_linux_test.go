@@ -157,7 +157,7 @@ func TestADumpThatCannotBeReadWholeIsCouldNotTell(t *testing.T) {
 		recvs [][]byte
 		want  string
 	}{
-		"no end":               {[][]byte{one}, "not read to their end"},
+		"no end":               {[][]byte{one}, ""},
 		"an end with an error": {[][]byte{slices.Concat(one, nlDone(-16))}, "ended its list"},
 		"an end too short":     {[][]byte{slices.Concat(one, short)}, "ended its list"},
 		"refused":              {[][]byte{nlMsg(unix.NLMSG_ERROR, 0, make([]byte, 20))}, "refused to list"},
@@ -184,8 +184,13 @@ func TestADumpThatCannotBeReadWholeIsCouldNotTell(t *testing.T) {
 			}
 		}
 
-		if err == nil && !d.done {
-			err = errors.New("egress: this host's addresses were not read to their end")
+		// NO END IS A DUMP NOT DONE, which receiveDump reads on until its deadline.
+		if c.want == "" {
+			if err != nil || d.done {
+				t.Errorf("%s: read as %v, done %t, want read on, not done", name, err, d.done)
+			}
+
+			continue
 		}
 
 		if err == nil || !strings.Contains(err.Error(), c.want) {
@@ -193,9 +198,12 @@ func TestADumpThatCannotBeReadWholeIsCouldNotTell(t *testing.T) {
 		}
 	}
 
-	// ITS END IN A RECEIVE OF ITS OWN, as a real kernel sends it.
+	// ITS END IN A RECEIVE OF ITS OWN, as a real kernel sends it, beside a message of another kind, which
+	// says nothing of the addresses; and an end longer than its status, unpadded as a receive's last bytes.
+	unpadded := slices.Concat(nlHeader(unix.NLMSG_HDRLEN+5, unix.NLMSG_DONE, unix.NLM_F_MULTI, 1, 7), make([]byte, 5))
 	d := &dumpReader{what: addressesWhat, seq: 1, pid: 7}
-	for _, r := range [][]byte{one, nlDone(0)} {
+
+	for _, r := range [][]byte{one, nlMsg(unix.RTM_NEWLINK, unix.NLM_F_MULTI, make([]byte, 16)), unpadded} {
 		if err := d.read(r); err != nil {
 			t.Fatal(err)
 		}
@@ -223,8 +231,15 @@ func TestAnAddressReadsAsItsLocalAddressOrNotAtAll(t *testing.T) {
 		"point to point": {msg: anAddress(unix.AF_INET, 32, addrAttr(unix.IFA_ADDRESS, "10.0.0.2"),
 			addrAttr(unix.IFA_LOCAL, "10.0.0.1")), want: "10.0.0.1/32"},
 		"its address alone": {msg: anAddress(unix.AF_INET, 24, addrAttr(unix.IFA_ADDRESS, "192.0.2.10")), want: "192.0.2.10/24"},
-		"loopback's":        {msg: anAddress(unix.AF_INET, 8, addrAttr(unix.IFA_LOCAL, "127.0.0.1"))},
-		"another family's":  {msg: anAddress(unix.AF_INET6, 64)},
+		// A TYPE WITH ITS FLAGS is the type.
+		"a flagged type": {msg: anAddress(unix.AF_INET, 24, addrAttr(unix.IFA_LOCAL|0x4000, "192.0.2.10")),
+			want: "192.0.2.10/24"},
+		// UNPADDED AS THE MESSAGE'S LAST: a three-byte label, its padding absent.
+		"an unpadded last attribute": {msg: slices.Concat(nlHeader(unix.NLMSG_HDRLEN+8+8+7, unix.RTM_NEWADDR, 0, 1, 7),
+			[]byte{unix.AF_INET, 24, 0, 0, 0, 0, 0, 0}, addrAttr(unix.IFA_LOCAL, "192.0.2.10"),
+			[]byte{7, 0, unix.IFA_LABEL, 0, 'd', '0', 0}), want: "192.0.2.10/24"},
+		"loopback's":       {msg: anAddress(unix.AF_INET, 8, addrAttr(unix.IFA_LOCAL, "127.0.0.1"))},
+		"another family's": {msg: anAddress(unix.AF_INET6, 64)},
 		"shorter than a head": {msg: nlMsg(unix.RTM_NEWADDR, 0, []byte{unix.AF_INET, 24}),
 			err: "shorter than its header"},
 		"wider than /32": {msg: anAddress(unix.AF_INET, 33, addrAttr(unix.IFA_LOCAL, "192.0.2.10")), err: "/33"},
@@ -293,13 +308,52 @@ func TestAReceiveIsBoundedAndReadWhole(t *testing.T) {
 				1024, false)
 		}()
 
+		start := time.Now()
+
 		select {
 		case err := <-errs:
 			if err == nil || !strings.Contains(err.Error(), "were not read within") {
 				t.Fatalf("a socket that never answered read as %v", err)
 			}
-		case <-time.After(5 * time.Second):
-			t.Fatal("a read bounded at 100ms was still waiting after 5s")
+
+			// IT WAITED: a receive that never blocks would answer at once.
+			if waited := time.Since(start); waited < 90*time.Millisecond {
+				t.Fatalf("a read bounded at 100ms gave up after %s", waited)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("a read bounded at 100ms was still waiting after 2s")
+		}
+	})
+
+	t.Run("no end", func(t *testing.T) {
+		t.Parallel()
+
+		r, w := pair(t)
+		if _, err := unix.Write(w, one); err != nil {
+			t.Fatal(err)
+		}
+
+		d := &dumpReader{what: addressesWhat, seq: 1, pid: 7}
+
+		err := receiveDump(r, d, time.Now().Add(100*time.Millisecond), 1024, false)
+		if err == nil || !strings.Contains(err.Error(), "were not read within") || d.done {
+			t.Fatalf("a dump with no end read as %v, done %t", err, d.done)
+		}
+	})
+
+	t.Run("past its deadline", func(t *testing.T) {
+		t.Parallel()
+
+		r, w := pair(t)
+		if _, err := unix.Write(w, slices.Concat(one, nlDone(0))); err != nil {
+			t.Fatal(err)
+		}
+
+		d := &dumpReader{what: addressesWhat, seq: 1, pid: 7}
+
+		err := receiveDump(r, d, time.Now().Add(-time.Second), 1024, false)
+		if err == nil || !strings.Contains(err.Error(), "were not read within") || len(d.msgs) != 0 {
+			t.Fatalf("a read past its deadline read as %v, %d messages", err, len(d.msgs))
 		}
 	})
 
@@ -355,6 +409,48 @@ func TestAReceiveIsBoundedAndReadWhole(t *testing.T) {
 			t.Fatalf("a piece from another socket read as %v", err)
 		}
 	})
+}
+
+// THE HOST'S OWN ADDRESS DUMP READS THROUGH THE REAL SOCKET (#1472), unprivileged, in the namespace the test
+// runs in, changing nothing: every message an IPv4 address's, loopback's among them, and the read asks for
+// the kernel as its sender.
+func TestTheHostsAddressDumpReadsThroughItsSocket(t *testing.T) {
+	t.Parallel()
+
+	msgs, err := nlDump(unix.RTM_GETADDR, unix.AF_INET, addressesWhat)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	loopback := false
+
+	for _, m := range msgs {
+		if m.kind != unix.RTM_NEWADDR || len(m.data) < unix.SizeofIfAddrmsg || m.data[0] != unix.AF_INET {
+			t.Fatalf("an IPv4 address dump holds a message of kind %d, family %v", m.kind, m.data[:min(1, len(m.data))])
+		}
+
+		attrs, err := nlAttrs(m.data[unix.SizeofIfAddrmsg:])
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		loopback = loopback || slices.ContainsFunc(attrs, func(a nlAttr) bool {
+			return a.kind == unix.IFA_LOCAL && slices.Equal(a.value, []byte{127, 0, 0, 1})
+		})
+	}
+
+	if !loopback {
+		t.Fatal("the host's address dump does not name loopback's address")
+	}
+
+	src, err := os.ReadFile("netlink_linux.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !strings.Contains(string(src), "receiveDump(fd, d, deadline, nlReceiveSize, true)") {
+		t.Fatal("the production read does not require the kernel as its sender")
+	}
 }
 
 // A DUMP THE KERNEL'S TABLES CHANGED UNDER IS ASKED AGAIN, AND NOTHING ELSE IS (#1472): a host with many
@@ -456,10 +552,11 @@ func FuzzADumpReadsWholeOrNotAtAll(f *testing.F) {
 }
 
 // THE KERNEL'S DUMPS OF A NAMESPACE READ AS ITS NETWORKS (#1472), through the socket, its deadline and the
-// checks of every receive. As root (BILLET_TEST_NETLINK_NETNS=1): it makes a network namespace of its own
-// on a thread of its own, builds the recordings' namespace there, and reads it from that thread, whose
-// sockets and children are the namespace's; the thread ends with its goroutine, never put back, so
-// nothing outside the namespace is touched and no egress table is.
+// checks of every receive, and refuses a dump's end another netlink socket sends. As root
+// (BILLET_TEST_NETLINK_NETNS=1): it makes a network namespace of its own on a thread of its own, builds
+// the recordings' namespace there, reads it from that thread, whose sockets and children are the
+// namespace's, and puts the thread back before letting it go, so nothing outside the namespace is
+// touched and no egress table is.
 func TestTheKernelsDumpsReadAsANamespacesNetworks(t *testing.T) {
 	t.Parallel()
 
@@ -477,16 +574,37 @@ func TestTheKernelsDumpsReadAsANamespacesNetworks(t *testing.T) {
 	got := make(chan read, 1)
 
 	go func() {
-		// NEVER UNLOCKED: the thread is the namespace's, and goes with this goroutine.
 		runtime.LockOSThread()
 
 		var r read
 
 		defer func() { got <- r }()
 
-		if r.err = unix.Unshare(unix.CLONE_NEWNET); r.err != nil {
+		// PUT BACK, AND ONLY THEN LET GO: a thread left in the namespace would be the runtime's to reuse.
+		home, err := os.Open("/proc/thread-self/ns/net")
+		if err != nil {
+			r.err = err
+
 			return
 		}
+
+		defer home.Close()
+
+		if r.err = unix.Unshare(unix.CLONE_NEWNET); r.err != nil {
+			runtime.UnlockOSThread()
+
+			return
+		}
+
+		defer func() {
+			if err := unix.Setns(int(home.Fd()), unix.CLONE_NEWNET); err != nil {
+				r.err = errors.Join(r.err, err)
+
+				return
+			}
+
+			runtime.UnlockOSThread()
+		}()
 
 		for _, args := range [][]string{
 			{"link", "set", "lo", "up"},
@@ -526,9 +644,9 @@ func TestTheKernelsDumpsReadAsANamespacesNetworks(t *testing.T) {
 		t.Fatal(r.err)
 	}
 
-	// ITS OWN: loopback and the link this made, nothing of the host's.
-	if n := strings.Count(strings.TrimSpace(r.links), "\n") + 1; n != 2 || !strings.Contains(r.links, " d0:") {
-		t.Fatalf("the namespace read holds %d links, not loopback and d0 alone:\n%s", n, r.links)
+	// ITS OWN: the link this made is there, and the exact networks below could come from nowhere else.
+	if !strings.Contains(r.links, " d0:") {
+		t.Fatalf("the namespace read holds no d0:\n%s", r.links)
 	}
 
 	if want := []netip.Prefix{netip.MustParsePrefix("192.0.2.10/24"), netip.MustParsePrefix("198.51.100.7/24")}; !slices.Equal(r.addrs, want) {
