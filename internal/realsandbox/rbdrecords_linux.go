@@ -267,7 +267,7 @@ func endRecordedCalls(ctx context.Context, t *testing.T, calls []recordedCall) [
 	t.Helper()
 
 	type held struct {
-		c  recordedCall
+		c  *recordedCall
 		fd int
 	}
 
@@ -282,7 +282,8 @@ func endRecordedCalls(ctx context.Context, t *testing.T, calls []recordedCall) [
 		}
 	}()
 
-	for _, c := range calls {
+	for i := range calls {
+		c := &calls[i]
 		if !c.ran || c.done {
 			continue
 		}
@@ -411,7 +412,8 @@ func undoRecordedMaps(t *testing.T, m *made, swept bool) {
 
 	plan := planUnmaps(calls)
 
-	for _, c := range calls {
+	for i := range calls {
+		c := &calls[i]
 		if slices.Contains(unended, c.name) && c.call.mapped != "" {
 			if _, due := plan.unmap[c.call.mapped]; due {
 				plan.report = append(plan.report, c.call.mapped+": its map's rbd "+c.name+" was not proved ended, so it "+
@@ -487,8 +489,10 @@ func unmapWhatTheRunsMade(t *testing.T, rbd string, plan unmapPlan, bound time.D
 		for attempt := 1; ; attempt++ {
 			args := append(slices.Clone(u.identity), "device", "unmap", spec)
 
+			// PAST THE BOUND, an answer or none, nothing more is asked: an unmap ended by the
+			// bound proves nothing of its image, and nothing after it may hold the teardown.
 			out, answered, err := runWithin(ctx, rbd, args...)
-			if !answered {
+			if !answered || ctx.Err() != nil {
 				return append(failures, fmt.Sprintf("the unmap of %s, which a run made and mapped, did not answer "+
 					"within %s; it and every image after it are left: %v", spec, bound, specs))
 			}
@@ -537,10 +541,13 @@ func runWithin(ctx context.Context, name string, args ...string) (string, bool, 
 	case r := <-done:
 		return string(r.out), true, r.err
 	case <-ctx.Done():
+		grace := time.NewTimer(2 * time.Second)
+		defer grace.Stop()
+
 		select {
 		case r := <-done:
 			return string(r.out), true, r.err
-		case <-time.After(2 * time.Second):
+		case <-grace.C:
 			return "", false, ctx.Err()
 		}
 	}

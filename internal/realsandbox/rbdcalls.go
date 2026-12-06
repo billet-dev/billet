@@ -248,7 +248,8 @@ func planUnmaps(calls []recordedCall) unmapPlan {
 	ordered := slices.Clone(calls)
 	slices.SortFunc(ordered, func(a, b recordedCall) int { return strings.Compare(a.name, b.name) })
 
-	for _, c := range ordered {
+	for i := range ordered {
+		c := &ordered[i]
 		ended := c.done && c.status == 0
 
 		switch {
