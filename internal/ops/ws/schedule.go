@@ -411,8 +411,14 @@ func printRuns(w io.Writer, runs []apiwire.RunResponse) error {
 
 		pr := "-"
 		switch {
+		case r.PRURL != "" && r.PRBy == "billet":
+			pr = r.PRURL + " (opened by billet)"
 		case r.PRURL != "":
 			pr = r.PRURL
+		case r.Publish == "refused":
+			pr = "not opened: " + publishWords(r.PublishDetail)
+		case r.Publish == "unread":
+			pr = "not opened: GitHub or its guest could not answer in time"
 		case r.Branch != "":
 			pr = "none; branch " + r.Branch + " " + r.BranchPushed
 		}
@@ -723,4 +729,35 @@ func scheduleRuns(ctx context.Context, env cli.Env, args []string) error {
 	}
 
 	return printRuns(env.Stdout, runs.Runs)
+}
+
+// publishWords is why billet did not publish a finished run's branch (#1321), in the owner's
+// words, with what they can do about it.
+func publishWords(detail string) string {
+	switch detail {
+	case "base_branch":
+		return "its branch is the schedule's base or the repository's default branch, which billet never pushes"
+	case "branch_differs":
+		return "GitHub holds a branch of that name at another commit; have its runs use another branch, or delete " +
+			"the stale one"
+	case "no_commits":
+		return "its branch has nothing its base lacks"
+	case "rejected":
+		return "GitHub's branch moved meanwhile, and billet never overwrites it"
+	case "remote_refused":
+		return "GitHub refused the push by a rule of its own: a ruleset, push protection, or a change to the " +
+			"repository's workflows, which the workspace's token may not make"
+	case "layout":
+		return "its repository's own configuration could send the push elsewhere, or hand its credential to another"
+	case "auth":
+		return "GitHub refused the workspace's credential"
+	case "golden_too_old":
+		return "its golden cannot publish; build the golden again"
+	case "node_too_old":
+		return "its node is too old to publish; an operator upgrades it"
+	case "no_write_access":
+		return "GitHub no longer lets you write the repository"
+	default:
+		return "for a reason this billet does not name"
+	}
 }

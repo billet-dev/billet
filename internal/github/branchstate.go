@@ -8,15 +8,21 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+
+	"github.com/junioryono/billet/internal/guestclone"
 )
 
 // BranchState is what GitHub says of a branch of a repository (#1321): whether the
-// repository holds it, and the newest pull request whose head it is in that same
-// repository, PRNumber zero for none.
+// repository holds it and the commit it points at, and the newest pull request whose head it
+// is in that same repository, PRNumber zero for none, and whether that one is open; and the
+// repository's default branch, as its read says.
 type BranchState struct {
-	Pushed   bool
-	PRNumber int
-	PRURL    string
+	Pushed        bool
+	Head          string
+	PRNumber      int
+	PRURL         string
+	PROpen        bool
+	DefaultBranch string
 }
 
 // BranchState reads, through the workspaces App's installation, whether repository (by its
@@ -37,26 +43,34 @@ func (w WorkspaceTokens) BranchState(ctx context.Context, repository string, rep
 
 	// THE REPOSITORY BY ITS ID FIRST, which must still be the one named: a 404 below is then
 	// the branch's, never a repository the App no longer reaches.
-	if _, err := w.readRepository(ctx, fmt.Sprintf("%s/repositories/%d", w.base, repositoryID), repository); err != nil {
-		return BranchState{}, err
-	}
-
-	segments := strings.Split(branch, "/")
-	for i := range segments {
-		segments[i] = url.PathEscape(segments[i])
-	}
-
-	status, body, err := w.get(ctx, fmt.Sprintf("%s/repositories/%d/branches/%s", w.base, repositoryID,
-		strings.Join(segments, "/")), "read the branch")
+	repo, err := w.readRepository(ctx, fmt.Sprintf("%s/repositories/%d", w.base, repositoryID), repository)
 	if err != nil {
 		return BranchState{}, err
 	}
 
-	var out BranchState
+	status, body, err := w.get(ctx, fmt.Sprintf("%s/repositories/%d/branches/%s", w.base, repositoryID,
+		branchPath(branch)), "read the branch")
+	if err != nil {
+		return BranchState{}, err
+	}
+
+	out := BranchState{DefaultBranch: repo.DefaultBranch}
 
 	switch status {
 	case http.StatusOK:
-		out.Pushed = true
+		var got struct {
+			Name   string `json:"name"`
+			Commit struct {
+				SHA string `json:"sha"`
+			} `json:"commit"`
+		}
+
+		// THE COMMIT IT POINTS AT, an object name and nothing else, of the branch asked.
+		if json.Unmarshal(body, &got) != nil || got.Name != branch || !guestclone.IsCanonicalCommit(got.Commit.SHA) {
+			return BranchState{}, fmt.Errorf("%w: the branch's answer was not one billet can read", errNoAnswer)
+		}
+
+		out.Pushed, out.Head = true, got.Commit.SHA
 	case http.StatusNotFound:
 		return out, nil
 	default:
@@ -79,6 +93,7 @@ func (w WorkspaceTokens) BranchState(ctx context.Context, repository string, rep
 	var pulls []struct {
 		Number  int    `json:"number"`
 		HTMLURL string `json:"html_url"`
+		State   string `json:"state"`
 		Head    struct {
 			Ref  string `json:"ref"`
 			Repo *struct {
@@ -91,9 +106,11 @@ func (w WorkspaceTokens) BranchState(ctx context.Context, repository string, rep
 		return BranchState{}, fmt.Errorf("%w: the pull requests' answer was not one billet can read", errNoAnswer)
 	}
 
-	// THE NEWEST WHOSE HEAD IS THIS BRANCH OF THIS REPOSITORY, by its id, never a fork's of
-	// the same name, its link held to the repository's own pull path.
+	// THE NEWEST OPEN ONE WHOSE HEAD IS THIS BRANCH OF THIS REPOSITORY, else the newest of
+	// any state: by the repository's id, never a fork's of the same name, its link held to the
+	// repository's own pull path. A newer closed one never hides an open one.
 	prefix := "https://github.com/" + repository + "/pull/"
+	found := false
 
 	for _, p := range pulls {
 		if p.Number <= 0 || p.Head.Ref != branch || p.Head.Repo == nil || p.Head.Repo.ID != repositoryID {
@@ -104,9 +121,15 @@ func (w WorkspaceTokens) BranchState(ctx context.Context, repository string, rep
 			continue
 		}
 
-		out.PRNumber, out.PRURL = p.Number, p.HTMLURL
+		open := p.State == "open"
+		if !found || open && !out.PROpen {
+			out.PRNumber, out.PRURL, out.PROpen = p.Number, p.HTMLURL, open
+			found = true
+		}
 
-		break
+		if open {
+			break
+		}
 	}
 
 	return out, nil

@@ -11,6 +11,7 @@ import (
 
 	"github.com/junioryono/billet/internal/durablefile"
 	"github.com/junioryono/billet/internal/guestcheckout"
+	"github.com/junioryono/billet/internal/guesthold"
 	"github.com/junioryono/billet/internal/provider"
 )
 
@@ -20,8 +21,9 @@ import (
 // OpenAgentStart, which asks only its owner's start of its agent (#1462).
 
 var (
-	_ provider.CheckoutKeeper = (*Provider)(nil)
-	_ provider.AgentStarter   = (*Provider)(nil)
+	_ provider.CheckoutKeeper    = (*Provider)(nil)
+	_ provider.AgentStarter      = (*Provider)(nil)
+	_ provider.CheckoutPublisher = (*Provider)(nil)
 )
 
 // OpenCheckoutReport asks instance's guest what its checkout holds, and answers the
@@ -41,9 +43,38 @@ func (p *Provider) OpenAgentStart(ctx context.Context, instance string, restart 
 	return p.askCheckoutService(ctx, instance, request)
 }
 
+// OpenPublish asks instance's guest to read branch's commit, or to push branch to the repository
+// this jail recorded for the workspace when push, and answers the connection its answer comes on,
+// unread. A fork whose golden's guest cannot publish is refused before anything is asked.
+func (p *Provider) OpenPublish(ctx context.Context, instance, branch string, push bool) (io.ReadWriteCloser,
+	error,
+) {
+	return p.askCheckoutServiceFor(ctx, instance, func(res *resources) (string, error) {
+		if res.Unique == nil || !guesthold.PublishesBranch(res.Unique.Barrier) {
+			return "", fmt.Errorf("firecracker: %w: %s", provider.ErrGuestCannotPublish, instance)
+		}
+
+		if !push {
+			return guestcheckout.HeadRequest(branch)
+		}
+
+		// THE REPOSITORY THIS HOST RECORDED for the workspace, never one the plane or the guest
+		// names.
+		return guestcheckout.PushRequest(branch, res.Workspace.Repository)
+	})
+}
+
 // askCheckoutService reaches the checkout service of instance, a workspace's VMM proved unique
 // and released, writes request once, and answers the connection unread.
 func (p *Provider) askCheckoutService(ctx context.Context, instance, request string) (io.ReadWriteCloser, error) {
+	return p.askCheckoutServiceFor(ctx, instance, func(*resources) (string, error) { return request, nil })
+}
+
+// askCheckoutServiceFor is askCheckoutService of the request requestOf makes of the jail's
+// record, which refuses before anything is dialled.
+func (p *Provider) askCheckoutServiceFor(ctx context.Context, instance string,
+	requestOf func(res *resources) (string, error),
+) (io.ReadWriteCloser, error) {
 	j, err := p.jailOf(instance)
 	if err != nil {
 		return nil, err
@@ -56,6 +87,11 @@ func (p *Provider) askCheckoutService(ctx context.Context, instance, request str
 
 	if res.Workspace == nil || res.Browser != "" {
 		return nil, fmt.Errorf("firecracker: %w: %s", provider.ErrNotWorkspace, instance)
+	}
+
+	request, err := requestOf(&res)
+	if err != nil {
+		return nil, err
 	}
 
 	stream, err := p.dialCheckout(ctx, j, res)

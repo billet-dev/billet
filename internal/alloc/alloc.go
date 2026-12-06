@@ -26,6 +26,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/junioryono/billet/internal/config"
@@ -2346,6 +2347,12 @@ type NodeRegistration struct {
 	// workspaces or browser sessions or builds goldens. Anything else, or a node below that
 	// wire, is recorded unknown.
 	OwnAddress string
+	// GuestImages are the guest images the node said it holds a generation of that passed
+	// verification for its guest contract, and GuestImagesKnown that it said, at the wire
+	// that carries them (GuestImagesWireVersion, #1544); recorded only for a Firecracker
+	// node, and unknown for any other or one below that wire.
+	GuestImages      []string
+	GuestImagesKnown bool
 }
 
 // What a registration said about refusing its node's own public address (#1437), as the
@@ -2375,6 +2382,37 @@ func recordedOwnAddress(reg NodeRegistration) string {
 	default:
 		return ""
 	}
+}
+
+// keepsGuestImages reports whether a registration that did not say its guest images keeps
+// what its node said before (#1544): a Firecracker registration at GuestImagesWireVersion
+// from the very process the row last recorded, which had said. A new process, or one
+// below the wire, is unknown until it says.
+func keepsGuestImages(reg NodeRegistration, existed bool, incarnation string, saidBefore bool) bool {
+	return existed && saidBefore && !reg.GuestImagesKnown && reg.Provider == config.ProviderFirecracker &&
+		reg.WireVersion >= GuestImagesWireVersion && strings.TrimSpace(reg.Incarnation) != "" &&
+		strings.TrimSpace(reg.Incarnation) == incarnation
+}
+
+// recordedGuestImages is what of reg's guest images is recorded (#1544): what it said, once
+// each and sorted, and that it said, only from a Firecracker node at GuestImagesWireVersion
+// that vouched for the list; nothing, unknown, otherwise. A name that could not be stored
+// in the comma-joined column is never one a tier names, and is dropped.
+func recordedGuestImages(reg NodeRegistration) ([]string, bool) {
+	if reg.Provider != config.ProviderFirecracker || reg.WireVersion < GuestImagesWireVersion || !reg.GuestImagesKnown {
+		return nil, false
+	}
+	var out []string
+	for _, name := range reg.GuestImages {
+		name = strings.TrimSpace(name)
+		if name != "" && !strings.ContainsAny(name, ",@") && !strings.ContainsFunc(name, unicode.IsSpace) &&
+			!slices.Contains(out, name) {
+			out = append(out, name)
+		}
+	}
+	slices.Sort(out)
+
+	return out, true
 }
 
 // droppedArchitectures is what a non-empty report leaves out of the recorded list,
@@ -2971,6 +3009,25 @@ func (a *Allocator) RegisterNode(ctx context.Context, reg NodeRegistration) (int
 			Name: name, RunsBrowsers: boolInt(reg.RunsBrowsers && reg.WireVersion >= BrowserWireVersion),
 		}); err != nil {
 			return fmt.Errorf("alloc: record whether node %s runs browser sessions: %w", name, err)
+		}
+
+		// WHICH GUEST IMAGES IT CAN BOOT, as its newest registration said (#1544): a node
+		// that did not say is recorded unknown, which a node at the wire is placed none of
+		// the work they boot for, and one below it as before. But not a process that said
+		// before and registers again without saying: its plane forgot it, and it registers
+		// before it knows its plane's wire, so it says nothing until its registration after
+		// that. What one process says only grows, so its silence is no news.
+		images, imagesKnown := recordedGuestImages(reg)
+		if keepsGuestImages(reg, existed, existing.Incarnation, existing.GuestImagesKnown == 1) {
+			images, imagesKnown = nil, true
+			if existing.GuestImages != "" {
+				images = strings.Split(existing.GuestImages, ",")
+			}
+		}
+		if err := q.RecordNodeGuestImages(ctx, ledgerdb.RecordNodeGuestImagesParams{
+			Name: name, GuestImages: strings.Join(images, ","), GuestImagesKnown: boolInt(imagesKnown),
+		}); err != nil {
+			return fmt.Errorf("alloc: record which guest images node %s holds: %w", name, err)
 		}
 
 		// A STORE A HOST REGISTERS IS NOT LOST, whatever was acknowledged of it before

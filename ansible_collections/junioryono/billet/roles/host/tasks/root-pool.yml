@@ -1,0 +1,20 @@
+---
+# THE ROOT POOL'S DRIVE, GIVEN TO THE POOL (#707, ADR-033) before services.yml restarts the
+# node on the configuration that names it, and only when root-pool-check.yml, before any
+# write of this converge, found billet calls the drive blank. init proves the drive blank
+# again, by the kernel name billet answered, and refuses a drive attached again since.
+- name: Give the blank drive to the root pool
+  ansible.builtin.command:
+    argv:
+      - "{{ billet_root_pool_billet }}"
+      - node
+      - thin-pool
+      - init
+      - --disk
+      - "{{ billet_root_pool_drive }}"
+      - --erase
+      - "{{ billet_root_pool_drive_state.drive }}"
+  become: true
+  when:
+    - billet_root_pool_drive | length > 0
+    - billet_root_pool_drive_state.state == 'blank'

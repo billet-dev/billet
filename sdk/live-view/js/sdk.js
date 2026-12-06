@@ -13,7 +13,10 @@
 //
 // onEvent is called with {type, ...}: "connected"; "input" with held (whether this
 // viewer holds input); "ended" with why (revoked, session-ended, engine-lost,
-// restarting, closed, ended, lost, unavailable, refused) and code, the close code or 0.
+// restarting, closed, ended, lost, unavailable, refused, no-picture) and code, the close
+// code or 0. no-picture is a view that connected and showed no picture of a page there was
+// within ninety seconds while it was showing: the session may be well, and a new token may show
+// it.
 // A frame that has not said it is ready within readyTimeout milliseconds (default
 // 20000: the page refused to be framed here, or did not load) ends as unavailable, and
 // its token is dropped. Nothing the page shows or a person types is told to it.

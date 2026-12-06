@@ -117,7 +117,7 @@ func (n nodeRow) cost(t config.Tier) (placementCost, bool) {
 		return placementCost{vcpu: t.VCPU, memory: t.Memory}, true
 	}
 
-	for _, shape := range n.shapes {
+	for _, shape := range n.remoteShapes() {
 		// A SHAPE OF ANOTHER ARCHITECTURE BOOTS NONE OF THIS TIER'S IMAGE, and one
 		// declared with none is not known to: a tier naming an architecture is
 		// bought only a shape declared with it (ADR-022). AN EC2 SHAPE'S ALONE: a

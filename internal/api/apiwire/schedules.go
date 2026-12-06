@@ -121,6 +121,13 @@ type RunResponse struct {
 	BranchPushed string `json:"branch_pushed,omitempty"`
 	PRNumber     int    `json:"pr_number,omitempty"`
 	PRURL        string `json:"pr_url,omitempty"`
+	// PRBy is who opened that pull request (billet, only from GitHub's own answer to billet's
+	// open, or found, one GitHub already had open); Publish what billet's publish of a finished
+	// run's branch came to (opened, found, refused or unread, #1321), and PublishDetail why it
+	// refused, from a closed set.
+	PRBy          string `json:"pr_by,omitempty"`
+	Publish       string `json:"publish,omitempty"`
+	PublishDetail string `json:"publish_detail,omitempty"`
 	// Removal is what became of its workspace's removal (requested, removed, refused or
 	// unread), RemovalDetail why one was refused, and RemoveAfter when a kept one is due.
 	Removal       string `json:"removal,omitempty"`
