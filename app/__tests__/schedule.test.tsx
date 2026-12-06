@@ -44,8 +44,8 @@ function actions() {
 }
 
 describe("a schedule's screen", () => {
-  it("says its rule, its next run, and the note beside the default mode", () => {
-    render(<ScheduleView schedule={s} runs={[]} busy="" refusal={null} actions={actions()} />);
+  it("says its rule, its next run, and the note beside the default mode", async () => {
+    await render(<ScheduleView schedule={s} runs={[]} busy="" refusal={null} actions={actions()} />);
 
     expect(screen.getByText("Every Monday at 9:00 AM (UTC)")).toBeTruthy();
     expect(screen.getByText(/in 14 hours/)).toBeTruthy();
@@ -54,8 +54,8 @@ describe("a schedule's screen", () => {
     expect(screen.getByText("It has not run yet.")).toBeTruthy();
   });
 
-  it("lists a run's pull request, saying billet opened it, and its workspace", () => {
-    render(<ScheduleView schedule={s} runs={[run]} busy="" refusal={null} actions={actions()} />);
+  it("lists a run's pull request, saying billet opened it, and its workspace", async () => {
+    await render(<ScheduleView schedule={s} runs={[run]} busy="" refusal={null} actions={actions()} />);
 
     expect(screen.getByRole("link", { name: "Pull request #42, opened by billet" }).props.href).toBe(
       "https://github.com/acme/web/pull/42",
@@ -64,8 +64,8 @@ describe("a schedule's screen", () => {
     expect(screen.getByText("Branch fix/flaky (as its guest said)")).toBeTruthy();
   });
 
-  it("says runs it could not read as could-not-tell, never as none", () => {
-    render(
+  it("says runs it could not read as could-not-tell, never as none", async () => {
+    await render(
       <ScheduleView
         schedule={s}
         runs={new Refusal(503, "unavailable", "the ledger did not answer")}
@@ -79,22 +79,22 @@ describe("a schedule's screen", () => {
     expect(screen.queryByText("It has not run yet.")).toBeNull();
   });
 
-  it("pauses, runs now, and deletes only on a second press", () => {
+  it("pauses, runs now, and deletes only on a second press", async () => {
     const a = actions();
-    render(<ScheduleView schedule={s} runs={[]} busy="" refusal={null} actions={a} />);
+    await render(<ScheduleView schedule={s} runs={[]} busy="" refusal={null} actions={a} />);
 
-    fireEvent.press(screen.getByRole("button", { name: "Pause" }));
+    await fireEvent.press(screen.getByRole("button", { name: "Pause" }));
     expect(a.onPause).toHaveBeenCalledWith(true);
-    fireEvent.press(screen.getByRole("button", { name: "Run now" }));
+    await fireEvent.press(screen.getByRole("button", { name: "Run now" }));
     expect(a.onRunNow).toHaveBeenCalledTimes(1);
 
-    fireEvent.press(screen.getByRole("button", { name: "Delete" }));
+    await fireEvent.press(screen.getByRole("button", { name: "Delete" }));
     expect(a.onDelete).not.toHaveBeenCalled();
-    fireEvent.press(screen.getByRole("button", { name: "Press again to delete" }));
+    await fireEvent.press(screen.getByRole("button", { name: "Press again to delete" }));
     expect(a.onDelete).toHaveBeenCalledTimes(1);
   });
 
-  it("words a run's slot, state and how it ended", () => {
+  it("words a run's slot, state and how it ended", async () => {
     expect(runLine({ ...run, outcome: "refused", reason: "quota_runs_per_day" })).toContain(
       "ended · refused (quota runs per day)",
     );
