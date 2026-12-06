@@ -50,16 +50,19 @@ func (s *Server) home(w http.ResponseWriter, r *http.Request) {
 	g, _, until, refused := s.session(r, token)
 	switch {
 	case refused == nil:
-	case refused.clear && refused != refuseNoAccess:
-		// THE SESSION ENDED, EXPIRED, OR CANNOT BE HELD: signed out, its cookies with it.
+	case refused == refuseNoSession || refused == refuseSignInAgain:
+		// THE SESSION ENDED, EXPIRED, OR WAS SIGNED IN WITH WHAT THIS PROCESS NO LONGER HOLDS:
+		// signed out, its cookies with it, and a new sign-in mends it.
 		http.SetCookie(w, s.cookies.ClearSession())
 		http.SetCookie(w, s.cookies.ClearCSRF())
 		s.signedOut(w, r)
 
 		return
 	default:
-		// COULD NOT TELL, OR A REFUSAL A NEW SIGN-IN WOULD MEET AGAIN: said, never a redirect,
-		// so a browser is not sent round a sign-in that cannot end here.
+		// EVERY OTHER REFUSAL IS SAID, never a redirect: could-not-tell, a refusal a new sign-in
+		// would meet again (no repository, too many), and a proxy's naming another person, so a
+		// browser is not sent round a sign-in that cannot end here, nor a refusal added later
+		// made a redirect by default.
 		if refused.clear {
 			http.SetCookie(w, s.cookies.ClearSession())
 			http.SetCookie(w, s.cookies.ClearCSRF())
@@ -102,6 +105,8 @@ func (s *Server) home(w http.ResponseWriter, r *http.Request) {
 // sign in, or offered each; anything else is the API's 401.
 func (s *Server) signedOut(w http.ResponseWriter, r *http.Request) {
 	if !isNavigation(r) {
+		// AS THE API ANSWERS A REQUEST WITH NO CREDENTIAL, its challenge included.
+		s.challenge(w, authentication{refused: refuseNoCredential}, resourceAPI)
 		refuseNoCredential.write(w, s.cookies)
 
 		return
@@ -144,11 +149,14 @@ func (s *Server) signInWays() []signInWay {
 	return ways
 }
 
-// isNavigation says r is a browser's top-level navigation: what its fetch metadata says, or,
-// from a browser that sends none, a request that asks for a page.
+// isNavigation says r is a browser's top-level navigation: what its fetch metadata says (a
+// navigation to a document, never a frame's, an embed's or an object's), or, from a browser that
+// sends none, a request that asks for a page.
 func isNavigation(r *http.Request) bool {
 	if mode := r.Header.Get("Sec-Fetch-Mode"); mode != "" {
-		return mode == "navigate" && r.Header.Get("Sec-Fetch-Dest") != "iframe"
+		dest := r.Header.Get("Sec-Fetch-Dest")
+
+		return mode == "navigate" && (dest == "" || dest == "document")
 	}
 
 	return strings.Contains(r.Header.Get("Accept"), "text/html")
@@ -186,6 +194,19 @@ func (s *Server) checkSignOut(r *http.Request, session, csrfHash string) (bool, 
 	}
 
 	return true, nil
+}
+
+// signedOutAnswer answers a sign-out of a browser holding no session that stands: a page's
+// form (a page left open past its session's end) is shown that it is signed out, and the app's
+// request answered 204, as it always was. Nothing here grants or ends anything.
+func (s *Server) signedOutAnswer(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err == nil && len(r.PostForm[signOutFormField]) > 0 {
+		s.page(w, http.StatusOK, "", signedOutPage{Ways: s.signInWays()})
+
+		return
+	}
+
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func firstOf(values ...string) string {

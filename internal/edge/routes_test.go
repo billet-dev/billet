@@ -3,6 +3,7 @@ package edge
 import (
 	"bufio"
 	"encoding/json"
+	"net/http"
 	"os"
 	"regexp"
 	"slices"
@@ -64,24 +65,24 @@ func documentedRoutes(t *testing.T) []string {
 	return out
 }
 
-// servedRoutes is every route the edge may mount, from edgeRoutes whatever its options, and
-// every route its API's document names: method and path, or a path alone for a route the edge
-// mounts for every method. The API's mount itself is no route.
-func servedRoutes(t *testing.T) []string {
+// methodless is the method a client uses on each route the edge mounts for every method, which
+// the route tables name it by.
+var methodless = map[string][]string{
+	"/api/v1/workspaces/{id}/attach":               {"GET"},
+	"/api/v1/browser/sessions/{id}/cdp":            {"GET"},
+	"/api/v1/browser/sessions/{id}/view":           {"GET"},
+	"/.well-known/oauth-authorization-server":      {"GET"},
+	"/.well-known/oauth-protected-resource/api/v1": {"GET"},
+	"/.well-known/oauth-protected-resource/mcp":    {"GET"},
+	"/oauth/register":                              {"POST"},
+	"/oauth/token":                                 {"POST"},
+	"/oauth/revoke":                                {"POST"},
+	"/mcp":                                         {"POST"},
+}
+
+// apiRoutes is every route the API's committed document names, method and path.
+func apiRoutes(t *testing.T) []string {
 	t.Helper()
-
-	var out []string
-
-	for _, rt := range edgeRoutes {
-		switch rt.pattern {
-		case "/api/v1/":
-			continue
-		case "GET /{$}":
-			out = append(out, "GET /")
-		default:
-			out = append(out, rt.pattern)
-		}
-	}
 
 	raw, err := os.ReadFile("../api/openapi.json")
 	if err != nil {
@@ -95,6 +96,8 @@ func servedRoutes(t *testing.T) []string {
 		t.Fatal(err)
 	}
 
+	var out []string
+
 	for path, ops := range doc.Paths {
 		for method := range ops {
 			switch method {
@@ -105,6 +108,38 @@ func servedRoutes(t *testing.T) []string {
 	}
 
 	return out
+}
+
+// servedRoutes is every route the edge may mount, from edgeRoutes whatever its options (a
+// route mounted for every method named with its client's), and every route the API's document
+// names. The API's mount itself is no route; the test proves it serves the document's.
+func servedRoutes(t *testing.T) []string {
+	t.Helper()
+
+	var out []string
+
+	for _, rt := range edgeRoutes {
+		switch {
+		case rt.pattern == "/api/v1/":
+			continue
+		case rt.pattern == "GET /{$}":
+			out = append(out, "GET /")
+		case !strings.Contains(rt.pattern, " "):
+			methods, ok := methodless[rt.pattern]
+			if !ok {
+				t.Errorf("%s is mounted for every method and names none its client uses: add it to methodless",
+					rt.pattern)
+			}
+
+			for _, m := range methods {
+				out = append(out, m+" "+rt.pattern)
+			}
+		default:
+			out = append(out, rt.pattern)
+		}
+	}
+
+	return append(out, apiRoutes(t)...)
 }
 
 // THE OPERATOR'S ROUTE TABLE NAMES EVERY ROUTE THE EDGE SERVES, AND NOTHING IT DOES NOT (#1580):
@@ -120,29 +155,39 @@ func TestTheRouteTableNamesEveryRouteTheEdgeServes(t *testing.T) {
 		t.Fatalf("%d routes documented and %d served: the test reads nothing", len(documented), len(served))
 	}
 
-	pathOf := func(route string) string {
-		if _, path, ok := strings.Cut(route, " "); ok {
-			return path
-		}
-
-		return route
-	}
+	slices.Sort(documented)
+	slices.Sort(served)
 
 	for _, route := range served {
-		found := slices.Contains(documented, route)
-		if !strings.Contains(route, " ") {
-			found = slices.ContainsFunc(documented, func(d string) bool { return pathOf(d) == route })
-		}
-
-		if !found {
+		if !slices.Contains(documented, route) {
 			t.Errorf("the edge serves %s, which edge.md's route tables do not name", route)
 		}
 	}
 
 	for _, route := range documented {
-		found := slices.Contains(served, route) || slices.Contains(served, pathOf(route))
-		if !found {
+		if !slices.Contains(served, route) {
 			t.Errorf("edge.md names %s, which the edge does not serve", route)
+		}
+	}
+}
+
+// EVERY ROUTE THE API'S DOCUMENT NAMES IS SERVED BEHIND THE EDGE'S AUTHENTICATION (#1580): asked
+// with no credential, each is the API's 401, never a 404, so the document the route tables are
+// held to is the one the edge mounts.
+func TestTheEdgeServesEveryRouteTheAPIsDocumentNames(t *testing.T) {
+	t.Parallel()
+
+	r := newRig(t, nil)
+	variable := regexp.MustCompile(`\{[a-z_]+\}`)
+
+	for _, route := range apiRoutes(t) {
+		method, path, _ := strings.Cut(route, " ")
+
+		rec := r.do(method, variable.ReplaceAllString(path, "x"), func(req *http.Request) {
+			req.Header.Set("Origin", origin)
+		})
+		if rec.Code != http.StatusUnauthorized {
+			t.Errorf("%s with no credential: %d, want the API's 401", route, rec.Code)
 		}
 	}
 }

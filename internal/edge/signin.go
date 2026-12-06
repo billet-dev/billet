@@ -612,7 +612,7 @@ func (s *Server) signOut(w http.ResponseWriter, r *http.Request) {
 	case !ok:
 		http.SetCookie(w, s.cookies.ClearSession())
 		http.SetCookie(w, s.cookies.ClearCSRF())
-		w.WriteHeader(http.StatusNoContent)
+		s.signedOutAnswer(w, r)
 
 		return
 	}
@@ -622,7 +622,7 @@ func (s *Server) signOut(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, ErrNoSession):
 		http.SetCookie(w, s.cookies.ClearSession())
 		http.SetCookie(w, s.cookies.ClearCSRF())
-		w.WriteHeader(http.StatusNoContent)
+		s.signedOutAnswer(w, r)
 
 		return
 	case err != nil:

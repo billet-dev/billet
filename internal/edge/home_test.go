@@ -71,6 +71,8 @@ func TestTheOriginSendsASignedOutBrowserToSignIn(t *testing.T) {
 		"a program":            func(req *http.Request) { req.Header.Set("Accept", "application/json") },
 		"a script's fetch":     func(req *http.Request) { req.Header.Set("Sec-Fetch-Mode", "cors") },
 		"a frame's navigation": func(req *http.Request) { navigate(req); req.Header.Set("Sec-Fetch-Dest", "iframe") },
+		"an object's":          func(req *http.Request) { navigate(req); req.Header.Set("Sec-Fetch-Dest", "object") },
+		"an embed's":           func(req *http.Request) { navigate(req); req.Header.Set("Sec-Fetch-Dest", "embed") },
 	} {
 		rec := one.do(http.MethodGet, "/", edit)
 		if rec.Code != http.StatusUnauthorized || !strings.Contains(rec.Header().Get("Content-Type"), "json") {
@@ -173,33 +175,51 @@ func TestTheOriginShowsASignedInBrowserWhoItIs(t *testing.T) {
 	}
 }
 
+// endedOf says the session browser b holds has ended, as r's store says.
+func endedOf(t *testing.T, r *rig, b signedIn) bool {
+	t.Helper()
+
+	r.store.mu.Lock()
+	defer r.store.mu.Unlock()
+
+	row, ok := r.store.byHash[webauth.Secret(b.session).Hash()]
+	if !ok {
+		t.Fatal("no session for the browser")
+	}
+
+	return !row.EndedAt.IsZero()
+}
+
+// formTokenOf is the sign-out form token the page at the origin gives browser b.
+func formTokenOf(t *testing.T, r *rig, b signedIn) string {
+	t.Helper()
+
+	page := r.do(http.MethodGet, "/", func(req *http.Request) { navigate(req); b.send(req) })
+
+	m := signOutTokenIn.FindStringSubmatch(page.Body.String())
+	if m == nil {
+		t.Fatalf("no sign-out form token on the page: %s", page.Body)
+	}
+
+	return m[1]
+}
+
 // THE PAGE'S SIGN-OUT BUTTON SIGNS ITS SESSION OUT, AND ONLY FROM THIS ORIGIN (#1580): its form
-// token is good for its own session alone, and the browser is shown that it signed out rather
-// than sent back to sign in again.
+// token is good for its own session alone, on this very edge, and for nothing but signing out;
+// the browser is shown that it signed out rather than sent back to sign in again.
 func TestThePagesSignOutButtonEndsItsSessionAndNoOther(t *testing.T) {
 	t.Parallel()
 
 	r := newRig(t, nil)
 	b := r.signIn()
+	other := r.signIn()
 
-	other := newRig(t, nil)
-	ob := other.signIn()
+	token := formTokenOf(t, r, b)
+	otherToken := formTokenOf(t, r, other)
 
-	tokenOf := func(r *rig, b signedIn) string {
-		t.Helper()
-
-		page := r.do(http.MethodGet, "/", func(req *http.Request) { navigate(req); b.send(req) })
-
-		m := signOutTokenIn.FindStringSubmatch(page.Body.String())
-		if m == nil {
-			t.Fatalf("no sign-out form token on the page: %s", page.Body)
-		}
-
-		return m[1]
-	}
-
-	token := tokenOf(r, b)
-	foreign := tokenOf(other, ob)
+	r.store.mu.Lock()
+	sessionID := r.store.byHash[webauth.Secret(b.session).Hash()].ID
+	r.store.mu.Unlock()
 
 	for name, edit := range map[string]struct {
 		token string
@@ -208,7 +228,12 @@ func TestThePagesSignOutButtonEndsItsSessionAndNoOther(t *testing.T) {
 		"no origin":         {token, func(req *http.Request) { b.send(req) }},
 		"another origin":    {token, func(req *http.Request) { b.send(req); req.Header.Set("Origin", "https://evil.example") }},
 		"no token":          {"", func(req *http.Request) { b.send(req); req.Header.Set("Origin", origin) }},
-		"another session's": {foreign, func(req *http.Request) { b.send(req); req.Header.Set("Origin", origin) }},
+		"another session's": {otherToken, func(req *http.Request) { b.send(req); req.Header.Set("Origin", origin) }},
+		// A TOKEN OF ANOTHER PURPOSE under the same key: the link form's, for this very session.
+		"the link form's": {r.srv.linkFormToken(sessionID), func(req *http.Request) {
+			b.send(req)
+			req.Header.Set("Origin", origin)
+		}},
 	} {
 		form := url.Values{}
 		if edit.token != "" {
@@ -216,8 +241,8 @@ func TestThePagesSignOutButtonEndsItsSessionAndNoOther(t *testing.T) {
 		}
 
 		if rec := r.doForm("/auth/sign-out", form, edit.edit); rec.Code != http.StatusForbidden ||
-			!r.store.only().EndedAt.IsZero() {
-			t.Errorf("%s: %d, ended %v", name, rec.Code, r.store.only().EndedAt)
+			endedOf(t, r, b) || endedOf(t, r, other) {
+			t.Errorf("%s: %d, ended %t and %t", name, rec.Code, endedOf(t, r, b), endedOf(t, r, other))
 		}
 	}
 
@@ -225,8 +250,7 @@ func TestThePagesSignOutButtonEndsItsSessionAndNoOther(t *testing.T) {
 		b.send(req)
 		req.Header.Set("Origin", origin)
 	})
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Signed out") ||
-		r.store.only().EndedAt.IsZero() {
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Signed out") || !endedOf(t, r, b) {
 		t.Fatalf("signing out by the page's form: %d %s", rec.Code, rec.Body)
 	}
 
@@ -234,7 +258,7 @@ func TestThePagesSignOutButtonEndsItsSessionAndNoOther(t *testing.T) {
 		t.Errorf("the session cookie is not cleared: %+v", c)
 	}
 
-	if !other.store.only().EndedAt.IsZero() {
+	if endedOf(t, r, other) {
 		t.Error("another session ended")
 	}
 
@@ -243,6 +267,45 @@ func TestThePagesSignOutButtonEndsItsSessionAndNoOther(t *testing.T) {
 	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), "Sign in") ||
 		cookiesOf(page)["__Host-billet-session"] == nil {
 		t.Errorf("the origin to an ended session: %d %s", page.Code, page.Body)
+	}
+
+	// A PAGE LEFT OPEN PAST ITS SESSION'S END, its button pressed: shown it is signed out, with
+	// its session's cookie or with none.
+	for name, edit := range map[string]func(*http.Request){
+		"its ended session's cookie": func(req *http.Request) { b.send(req); req.Header.Set("Origin", origin) },
+		"no cookie":                  func(req *http.Request) { req.Header.Set("Origin", origin) },
+	} {
+		rec := r.doForm("/auth/sign-out", url.Values{signOutFormField: {token}}, edit)
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Signed out") {
+			t.Errorf("a stale page's sign-out with %s: %d %s", name, rec.Code, rec.Body)
+		}
+	}
+
+	// THE APP'S SIGN-OUT OF NOTHING is still 204.
+	if rec := r.do(http.MethodPost, "/auth/sign-out", func(req *http.Request) { req.Header.Set("Origin", origin) }); rec.Code != http.StatusNoContent {
+		t.Errorf("the app's sign-out with no session: %d, want 204", rec.Code)
+	}
+}
+
+// A REFUSAL A NEW SIGN-IN WOULD NOT MEND IS SAID, NEVER A REDIRECT (#1580): a proxy that names
+// another person than the session's, at the origin, is answered on a page; the session's own
+// person, through the proxy, is shown who they are.
+func TestTheOriginSaysARefusalASignInWouldNotMend(t *testing.T) {
+	t.Parallel()
+
+	r := newProxyRig(t)
+	b := r.proxySignIn("tok-ursula")
+
+	rec := r.do(http.MethodGet, "/", func(req *http.Request) { navigate(req); both(b, "tok-ursula")(req) })
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "ursula@example.com") {
+		t.Errorf("a proxy's session at the origin: %d %s", rec.Code, rec.Body)
+	}
+
+	rec = r.do(http.MethodGet, "/", func(req *http.Request) { navigate(req); both(b, "tok-victor")(req) })
+	if rec.Code != http.StatusUnauthorized || rec.Header().Get("Location") != "" ||
+		!strings.Contains(rec.Header().Get("Content-Type"), "text/html") {
+		t.Errorf("a proxy naming another person: %d to %q (%s), want a page, never a redirect", rec.Code,
+			rec.Header().Get("Location"), rec.Header().Get("Content-Type"))
 	}
 }
 
