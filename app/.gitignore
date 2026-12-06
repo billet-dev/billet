@@ -1,2 +1,5 @@
-node_modules/
-.expo/
+# THE APP'S OWN INSTALL ALONE, anchored: the committed export holds images under
+# dist/assets/node_modules/, which an unanchored pattern would leave out of git and out of
+# the binary.
+/node_modules/
+/.expo/
