@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/junioryono/billet/internal/alloc"
+	"github.com/junioryono/billet/internal/guesthold"
 	"github.com/junioryono/billet/internal/nodeapi"
 	"github.com/junioryono/billet/internal/nodeplane"
 	"github.com/junioryono/billet/internal/workspace"
@@ -147,8 +148,11 @@ func (c *Computes) StartAt(ctx context.Context, cmp workspace.Compute, kind node
 	res.Error = scrubbedCommand(res.Error, body)
 
 	// THE REVISION ITS GOLDEN'S FORKS PROVE, as this fork proved it (#1321), from a process at
-	// the wire that says it, recorded whatever the start ends in.
-	if res.Workspace != nil && target.Wire >= nodeapi.VersionGoldenRevision {
+	// the wire that says it, and only beside its own word that the golden is too old for the start,
+	// which no revision a scheduled run takes can be: a revision the answer does not stand behind
+	// pins nothing on a golden every node restores.
+	if res.Workspace != nil && res.Workspace.GoldenTooOld && target.Wire >= nodeapi.VersionGoldenRevision &&
+		!guesthold.RunsScheduled(res.Workspace.GoldenRevision) {
 		recordRevision(ctx, c.ledger, c.log, cmp.GoldenID, res.Workspace.GoldenRevision)
 	}
 

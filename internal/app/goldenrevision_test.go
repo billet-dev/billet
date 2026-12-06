@@ -47,10 +47,16 @@ func TestARefusedLaunchRecordsTheRevisionItsForkProved(t *testing.T) {
 	t.Parallel()
 
 	for name, c := range map[string]struct {
-		speaks, want int
+		speaks, revision int
+		tooOld           bool
+		want             int
 	}{
-		"at the wire that says it": {nodeapi.VersionGoldenRevision, 12},
-		"below it":                 {nodeapi.VersionGoldenRevision - 1, 0},
+		"at the wire that says it": {speaks: nodeapi.VersionGoldenRevision, revision: 12, tooOld: true, want: 12},
+		"below it":                 {speaks: nodeapi.VersionGoldenRevision - 1, revision: 12, tooOld: true},
+		// A REVISION NO REFUSAL STANDS BEHIND pins nothing: said beside a launch that started, or
+		// beside a refusal for a golden too old that names one a scheduled run takes.
+		"beside a start": {speaks: nodeapi.VersionGoldenRevision, revision: 12},
+		"too old, at a revision a run would take": {speaks: nodeapi.VersionGoldenRevision, revision: guesthold.ScheduledRevision, tooOld: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -60,7 +66,11 @@ func TestARefusedLaunchRecordsTheRevisionItsForkProved(t *testing.T) {
 			g := capturedGolden(t, ctl, a, wire, nil, nodeapi.VersionGoldenRevision)
 
 			wire.mu.Lock()
-			wire.goldenTooOld, wire.revision = true, 12
+			if c.tooOld {
+				wire.goldenTooOld, wire.revision = true, c.revision
+			} else {
+				wire.launchRevision = c.revision
+			}
 			wire.wires = map[string]int{ctlNode: c.speaks}
 			wire.mu.Unlock()
 

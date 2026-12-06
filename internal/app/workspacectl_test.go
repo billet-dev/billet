@@ -109,8 +109,10 @@ type scriptedWire struct {
 	captures bool
 	captured *[]string
 	// revision is the barrier revision a capture and a launch refused for a golden too old
-	// say its forks prove (#1321); zero says none.
-	revision int
+	// say its forks prove (#1321); zero says none. launchRevision is what every other launch's
+	// answer says beside it, which no answer but a refusal for a golden too old stands behind.
+	revision       int
+	launchRevision int
 
 	// others are hosts besides ctlNode the wire reaches, and wires what each speaks, the
 	// newest where it says none; a command whose floor is above it is not delivered.
@@ -209,6 +211,10 @@ func (w *scriptedWire) WorkspaceCommand(ctx context.Context, node string, kind n
 	}
 
 	res := nodeapi.CommandResult{OK: true, Workspace: &nodeapi.WorkspaceResult{}}
+
+	if kind == nodeapi.CommandWorkspaceLaunch {
+		res.Workspace.GoldenRevision = w.launchRevision
+	}
 
 	if w.echoHome && kind == nodeapi.CommandWorkspaceDeliver {
 		for _, d := range body.Deliveries {
