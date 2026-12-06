@@ -68,9 +68,9 @@ func TestAGoldensRevisionIsRecordedOnceAndRead(t *testing.T) {
 
 // revisionOf is golden id's revision among list, -1 when it is not there.
 func revisionOf(list []workspace.Golden, id string) int {
-	for _, g := range list {
-		if g.ID == id {
-			return g.BarrierRevision
+	for i := range list {
+		if list[i].ID == id {
+			return list[i].BarrierRevision
 		}
 	}
 
