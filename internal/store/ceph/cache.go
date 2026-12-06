@@ -1729,7 +1729,7 @@ func (c *Client) purgeTrashEntries(ctx context.Context, budget *yieldBudget) (in
 	now := c.now()
 
 	for _, image := range images {
-		if kind, _, ok := cacheImageName(image.Name); !strings.HasPrefix(image.Name, "billet-") &&
+		if kind, _, ok := cacheImageName(image.Name); !rootTrashName(image.Name) &&
 			!goldenTrashName(image.Name) && !workspaceTrashName(image.Name) && (!ok || kind != "v") {
 			continue
 		}
@@ -1849,7 +1849,7 @@ func (c *Client) purgeTrashEntries(ctx context.Context, budget *yieldBudget) (in
 				case err == nil:
 					purged++
 
-					if strings.HasPrefix(d.name, "billet-") {
+					if rootTrashName(d.name) {
 						c.rootPurges.Add(1)
 					}
 				case isImageNotEmpty(err):
@@ -1939,7 +1939,7 @@ func (c *Client) goneFromTrash(
 
 		gone++
 
-		if strings.HasPrefix(d.name, "billet-") {
+		if rootTrashName(d.name) {
 			c.rootPurges.Add(1)
 		}
 	}

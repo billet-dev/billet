@@ -43,6 +43,7 @@ var (
 	_ firecracker.GoldenFileStore       = poolRootDisk{}
 	_ firecracker.WorkspaceVolumes      = poolRootDisk{}
 	_ firecracker.WorkspaceViews        = poolRootDisk{}
+	_ firecracker.WorkspaceSuspensions  = poolRootDisk{}
 
 	// A JOB'S DISK ON THE POOL MAKES ITS CLONE IN THE STORE WHEN THE POOL CANNOT TAKE IT,
 	// recording the store first.
@@ -260,4 +261,54 @@ func (d poolRootDisk) MapForkView(ctx context.Context, clone, deployment string)
 // ReleaseForkView releases a fork's view in the store.
 func (d poolRootDisk) ReleaseForkView(ctx context.Context, clone, deployment, imageID, volume, view string) error {
 	return d.store.ReleaseForkView(ctx, clone, deployment, imageID, volume, view)
+}
+
+// SnapshotSuspension takes a workspace's suspension in the store, where its root is.
+func (d poolRootDisk) SnapshotSuspension(ctx context.Context, root, deployment, workspace, generation string) error {
+	return d.store.SnapshotSuspension(ctx, root, deployment, workspace, generation)
+}
+
+// UnsnapshotSuspension removes an aborted suspension from the store.
+func (d poolRootDisk) UnsnapshotSuspension(ctx context.Context, root, deployment, generation string) error {
+	return d.store.UnsnapshotSuspension(ctx, root, deployment, generation)
+}
+
+// RenameSuspension renames a complete suspension's root in the store.
+func (d poolRootDisk) RenameSuspension(ctx context.Context, root, deployment, generation string) error {
+	return d.store.RenameSuspension(ctx, root, deployment, generation)
+}
+
+// ResumeRoot gives a suspended root in the store to its resume.
+func (d poolRootDisk) ResumeRoot(ctx context.Context, generation, deployment, workspace, root string) (string, error) {
+	return d.store.ResumeRoot(ctx, generation, deployment, workspace, root)
+}
+
+// ReturnSuspendedRoot renames a resume's root back in the store.
+func (d poolRootDisk) ReturnSuspendedRoot(ctx context.Context, root, deployment, generation string) error {
+	return d.store.ReturnSuspendedRoot(ctx, root, deployment, generation)
+}
+
+// RemoveResumedSnapshot removes a woken resume's suspension from the store.
+func (d poolRootDisk) RemoveResumedSnapshot(ctx context.Context, root, deployment, generation string) error {
+	return d.store.RemoveResumedSnapshot(ctx, root, deployment, generation)
+}
+
+// DiscardSuspended removes a suspended root from the store.
+func (d poolRootDisk) DiscardSuspended(ctx context.Context, generation, deployment string) error {
+	return d.store.DiscardSuspended(ctx, generation, deployment)
+}
+
+// SnapshotVolumeGeneration takes a suspension of a workspace's volume in the store.
+func (d poolRootDisk) SnapshotVolumeGeneration(ctx context.Context, volume, deployment, generation string) error {
+	return d.store.SnapshotVolumeGeneration(ctx, volume, deployment, generation)
+}
+
+// VolumeGenerationClean asks the store.
+func (d poolRootDisk) VolumeGenerationClean(ctx context.Context, volume, deployment, generation string) (bool, error) {
+	return d.store.VolumeGenerationClean(ctx, volume, deployment, generation)
+}
+
+// RemoveVolumeGeneration removes a suspension of a workspace's volume from the store.
+func (d poolRootDisk) RemoveVolumeGeneration(ctx context.Context, volume, deployment, generation string) error {
+	return d.store.RemoveVolumeGeneration(ctx, volume, deployment, generation)
 }
