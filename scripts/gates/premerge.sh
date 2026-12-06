@@ -79,6 +79,111 @@ if [ "${#base}" -ne 40 ]; then
 	cannot_tell "BASE must be a full commit id, 40 lowercase hex digits: $base"
 fi
 
+# ROOM TO BUILD IN, read before the gate writes anything, slot and marks included, so a
+# disk too full for them is still made room on. billet-testenv's disk filled (484 of
+# 484 GB, 2026-12-06) once its shared Go build cache grew to 361 GB in under five days,
+# faster than Go's own five-day trim, and every session's gate stalled on it. Under
+# PREMERGE_TRIM_BELOW_GIB (60) free where the build cache is, the cache's entries go,
+# oldest first, a day unused, then twelve hours, then six, stopping once there is room
+# again, at the lowest CPU and IO priority. Go refreshes an entry's mtime (an action's
+# -a and an output's -d alike) when it uses one an hour old or more, so seven hours by
+# mtime is six unused; it rebuilds an entry gone before it looks; and a Put of an output
+# it already holds keeps the old one's mtime (copyFile, Go 1.26), which costs the next
+# build that output, never its result. What is left is the moment between a removal's
+# read of an entry's age and its unlink, which Go's own trim has too. That holds for a
+# cache one account writes, as the host's is. Only a directory that holds Go's README
+# is trimmed, and only its entries: a 64-hex name ending -a or -d, a file, in a
+# two-hex-digit directory; a cached executable (a -d directory) is left. One run
+# removes at a time, under a lock beside the cache, and none again within the hour, so
+# four runs never walk it together, or every run once all of it is hot. Under
+# PREMERGE_REFUSE_BELOW_GIB (20) free, after a removal or without one, nothing is
+# checked (exit 2). Free space that cannot be read is could-not-tell, never room.
+free_kib() {
+	local out kib
+	out=$(df -Pk -- "$1") || return 1
+	# AVAILABLE IS THE FIELD BEFORE THE CAPACITY, read from the end of the one line, since
+	# a device's name may hold spaces; a full ext4 says it negative to root.
+	kib=$(printf '%s\n' "$out" | awk 'NR == 2 { for (i = NF; i > 1; i--) if ($i ~ /^[0-9]+%$/) { print $(i - 1); found = 1; break } }
+		END { if (NR != 2 || !found) exit 1 }') || return 1
+	case "$kib" in -[0-9]*) kib=0 ;; esac
+	case "$kib" in '' | *[!0-9]*) return 1 ;; esac
+	printf '%s\n' "$kib"
+}
+gib() {
+	printf '%s' $(($1 / 1048576))
+}
+make_room() {
+	local trim_below=${PREMERGE_TRIM_BELOW_GIB:-60} refuse_below=${PREMERGE_REFUSE_BELOW_GIB:-20} limit go_cache free
+	for limit in "$trim_below" "$refuse_below"; do
+		case "$limit" in '' | *[!0-9]* | ??????*) cannot_tell "PREMERGE_TRIM_BELOW_GIB and PREMERGE_REFUSE_BELOW_GIB are whole GiB, at most five digits: $trim_below, $refuse_below" ;; esac
+	done
+	trim_below=$((10#$trim_below))
+	refuse_below=$((10#$refuse_below))
+	if ! go_cache=${GOCACHE:-$(go env GOCACHE)}; then
+		cannot_tell "could not read where Go's build cache is (go env GOCACHE)"
+	fi
+	case "$go_cache" in
+	/*) ;;
+	off) cannot_tell "GOCACHE is off, and Go builds nothing without its cache" ;;
+	*) cannot_tell "Go's build cache is not an absolute path: $go_cache" ;;
+	esac
+	if ! mkdir -p -- "$go_cache"; then
+		cannot_tell "could not make Go's build cache at $go_cache"
+	fi
+	if ! free=$(free_kib "$go_cache"); then
+		cannot_tell "could not read how much is free where Go's build cache is ($go_cache)"
+	fi
+	if [ "$free" -lt $((trim_below * 1048576)) ]; then
+		say "$(gib "$free") GiB free where Go's build cache is ($go_cache), under $trim_below GiB"
+		if [ ! -f "$go_cache/README" ]; then
+			say "$go_cache holds no README of Go's, so nothing in it is taken for the build cache's and removed"
+		elif command -v flock >/dev/null 2>&1; then
+			# ONE REMOVAL AT A TIME: a run that waited reads the stamp the other left.
+			{ flock 8 && remove_old_entries "$go_cache" "$trim_below"; } 8>>"$go_cache/premerge-trim.lock" ||
+				cannot_tell "could not take the lock on removals from Go's build cache ($go_cache/premerge-trim.lock)"
+		else
+			remove_old_entries "$go_cache" "$trim_below"
+		fi
+		local before=$free
+		if ! free=$(free_kib "$go_cache"); then
+			cannot_tell "could not read how much is free where Go's build cache is ($go_cache), after removing its old entries"
+		fi
+		say "$(gib "$free") GiB free where Go's build cache is, $(gib "$before") GiB before"
+	fi
+	if [ "$free" -lt $((refuse_below * 1048576)) ]; then
+		cannot_tell "only $(gib "$free") GiB is free where Go's build cache is ($go_cache), under $refuse_below GiB, after removing what of it may go, so a build here could fill the disk"
+	fi
+}
+remove_old_entries() {
+	local cache=$1 goal=$(($2 * 1048576)) stamp=$1/premerge-trim.stamp recent removed free minutes
+	local trimmer=(nice -n 19) h='[0-9a-f]' h64
+	if recent=$(find "$stamp" -maxdepth 0 -mmin -60 2>/dev/null) && [ -n "$recent" ]; then
+		say "its old entries were removed within the hour, so they are not looked for again"
+		return 0
+	fi
+	command -v ionice >/dev/null 2>&1 && ionice -c 3 true >/dev/null 2>&1 && trimmer=(ionice -c 3 nice -n 19)
+	h64=$h$h$h$h$h$h$h$h
+	h64=$h64$h64$h64$h64$h64$h64$h64$h64
+	for minutes in 1500 780 420; do
+		# FROM INSIDE THE CACHE, so its own path is no pattern; an entry is counted once
+		# it is gone.
+		if removed=$(cd -- "$cache" && LC_ALL=C "${trimmer[@]}" find . -mindepth 2 -maxdepth 2 -type f \
+			-path './[0-9a-f][0-9a-f]/*' \( -name "$h64-a" -o -name "$h64-d" \) -mmin "+$minutes" \
+			-delete -print 2>/dev/null | wc -l); then
+			removed=${removed//[[:space:]]/}
+			say "removed ${removed:-0} of its entries unused for $(((minutes - 60) / 60)) hours"
+		else
+			say "the removal of its entries unused for $(((minutes - 60) / 60)) hours did not finish"
+		fi
+		if free=$(free_kib "$cache") && [ "$free" -ge "$goal" ]; then
+			break
+		fi
+	done
+	: >"$stamp" || say "could not stamp $stamp, so the next run removes again"
+}
+# ONCE, BEFORE THE SLOT: the run in it is this script again, marked as in it.
+[ -n "${PREMERGE_LOCKED-}" ] || make_room
+
 # ONE GATE SLOT FOR THE WHOLE RUN, under nice: the first of PREMERGE_SLOTS that is free,
 # each asked without waiting, all asked again every 30 s while every one is busy. The
 # slot is held by flock -o, which keeps its descriptor from the run (#1129). The run
@@ -136,50 +241,6 @@ fi
 # READ ONCE, AND NO STEP INHERITS THEM: a step that runs this gate's own tests would
 # otherwise find itself already in a slot, and take none.
 unset PREMERGE_LOCKED PREMERGE_MARK
-
-# ROOM TO BUILD IN, read before anything builds. billet-testenv's disk filled (484 of
-# 484 GB, 2026-12-06) once its shared Go build cache grew to 361 GB in under five days,
-# faster than Go's own five-day trim, and every session's gate stalled on it. Under
-# PREMERGE_TRIM_BELOW_GIB (60) free where the build cache is, the cache's entries unused
-# for six hours go, at the lowest CPU and IO priority: Go refreshes an entry's mtime
-# whenever it uses one more than an hour old, so a hot entry is never one. Under
-# PREMERGE_REFUSE_BELOW_GIB (20) after that, nothing is checked (exit 2). Free space
-# that cannot be read is could-not-tell, never room.
-free_kib() {
-	local out kib
-	out=$(df -Pk -- "$1") || return 1
-	kib=$(printf '%s\n' "$out" | awk 'NR == 2 { print $4 }') || return 1
-	case "$kib" in '' | *[!0-9]*) return 1 ;; esac
-	printf '%s\n' "$kib"
-}
-trim_below=${PREMERGE_TRIM_BELOW_GIB:-60}
-refuse_below=${PREMERGE_REFUSE_BELOW_GIB:-20}
-case "$trim_below$refuse_below" in '' | *[!0-9]*) cannot_tell "PREMERGE_TRIM_BELOW_GIB and PREMERGE_REFUSE_BELOW_GIB are whole GiB: $trim_below, $refuse_below" ;; esac
-if ! go_cache=${GOCACHE:-$(go env GOCACHE)} || [ -z "$go_cache" ] || [ "$go_cache" = off ] ||
-	! mkdir -p -- "$go_cache"; then
-	cannot_tell "could not read where Go's build cache is (go env GOCACHE)"
-fi
-if ! free=$(free_kib "$go_cache"); then
-	cannot_tell "could not read how much is free where Go's build cache is ($go_cache)"
-fi
-if [ "$free" -lt $((trim_below * 1048576)) ]; then
-	say "$((free / 1048576)) GiB free where Go's build cache is ($go_cache), under $trim_below GiB: removing its entries unused for six hours"
-	trimmer=(nice -n 19)
-	command -v ionice >/dev/null 2>&1 && trimmer=(ionice -c 3 nice -n 19)
-	# ONLY THE CACHE'S ENTRIES, <hash>-a and <hash>-d in its two-hex-digit directories:
-	# never its README, its trim stamp or anything else that lives there.
-	if ! removed=$("${trimmer[@]}" find "$go_cache" -mindepth 2 -maxdepth 2 -type f -path "$go_cache/[0-9a-f][0-9a-f]/*" \
-		\( -name '*-a' -o -name '*-d' \) -mmin +360 -print -delete | wc -l); then
-		say "the removal in $go_cache did not finish; what is free after it decides"
-	fi
-	if ! after=$(free_kib "$go_cache"); then
-		cannot_tell "could not read how much is free where Go's build cache is ($go_cache), after removing its old entries"
-	fi
-	say "removed ${removed// /} entries unused for six hours, freeing $(((after - free) / 1048576)) GiB: $((after / 1048576)) GiB free"
-	if [ "$after" -lt $((refuse_below * 1048576)) ]; then
-		cannot_tell "only $((after / 1048576)) GiB is free where Go's build cache is ($go_cache), under $refuse_below GiB even after removing its old entries, so a build here could fill the disk"
-	fi
-fi
 
 # A GOLANGCI-LINT CACHE OF THIS RUN'S OWN, empty, as CI's lint job runs with none: the
 # host's shared one answered this gate's first run with findings in another session's
