@@ -684,7 +684,9 @@ type EgressHost interface {
 	// whether that is a lower bound; false is could-not-tell (#1513).
 	Refused(key string) ([]egress.Refused, bool, bool)
 	Forget(key string)
-	Reconcile(ctx context.Context, running map[string]bool)
+	// ReconcileNamed judges the rules an earlier process left, given what a List that succeeded showed
+	// running and, of each instance its backend named one for, the interface its compute was given.
+	ReconcileNamed(ctx context.Context, running map[string]bool, named map[string]egress.Running)
 	HandOver(ctx context.Context)
 }
 
@@ -729,18 +731,31 @@ func (r *Runner) egressPolicy(tier *nodeapi.TierSpec) (*egress.Policy, error) {
 }
 
 // reconcileEgress judges the network rules an earlier process left, given a List
-// that succeeded.
+// that succeeded, and the interface the backend recorded for each instance (#1483).
 func (r *Runner) reconcileEgress(ctx context.Context, instances []*provider.Instance) {
 	if r.egress == nil {
 		return
 	}
 
 	running := make(map[string]bool, len(instances))
+	named := make(map[string]egress.Running, len(instances))
+
 	for _, inst := range instances {
 		running[inst.Name] = true
+
+		if inst.Interface == "" {
+			continue
+		}
+
+		kind := egress.BridgePort
+		if inst.InterfaceRouted {
+			kind = egress.Routed
+		}
+
+		named[inst.Name] = egress.Running{Interface: inst.Interface, Kind: kind}
 	}
 
-	r.egress.Reconcile(ctx, running)
+	r.egress.ReconcileNamed(ctx, running, named)
 }
 
 // keepWorkspaces has the provider serve again what a running workspace's namespace
