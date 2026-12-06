@@ -23,6 +23,7 @@ import (
 type forgotRows struct {
 	mu       sync.Mutex
 	asked    map[string][]time.Time
+	order    []string
 	sessions error
 }
 
@@ -33,6 +34,7 @@ func (f *forgotRows) note(kind string, before time.Time) {
 		f.asked = map[string][]time.Time{}
 	}
 	f.asked[kind] = append(f.asked[kind], before)
+	f.order = append(f.order, kind)
 }
 
 func (f *forgotRows) ForgetEdgeSessionsBefore(_ context.Context, before time.Time) (int64, error) {
@@ -65,6 +67,12 @@ func (f *forgotRows) ForgetWebhookDeliveriesBefore(_ context.Context, before tim
 	return 4, nil
 }
 
+func (f *forgotRows) ForgetAuditBefore(_ context.Context, before time.Time) (int64, error) {
+	f.note("audit", before)
+
+	return 5, nil
+}
+
 // THE RETENTION FORGETS EVERY KIND THE EDGE KEEPS, WHEN IT STARTS AND EVERY HOUR,
 // thirty days back (#1122): sessions, tokens and applications' keys; and an
 // application's events and settled webhook deliveries a week back (#1028); a failure of
@@ -78,7 +86,7 @@ func TestTheEdgesRowsAreForgottenEveryHour(t *testing.T) {
 		ctx, stop := context.WithCancel(t.Context())
 		defer stop()
 		start := time.Now()
-		go retainEdgeRows(ctx, rows, time.Now, slog.New(slog.DiscardHandler))
+		go retainEdgeRows(ctx, rows, time.Now, 45*24*time.Hour, slog.New(slog.DiscardHandler))
 
 		time.Sleep(2*time.Hour + time.Second)
 		synctest.Wait()
@@ -87,7 +95,7 @@ func TestTheEdgesRowsAreForgottenEveryHour(t *testing.T) {
 		defer rows.mu.Unlock()
 		for kind, kept := range map[string]time.Duration{"sessions": 30 * 24 * time.Hour,
 			"tokens": 30 * 24 * time.Hour, "keys": 30 * 24 * time.Hour, "events": 7 * 24 * time.Hour,
-			"deliveries": 7 * 24 * time.Hour} {
+			"deliveries": 7 * 24 * time.Hour, "audit": 45 * 24 * time.Hour} {
 			want := []time.Time{start.Add(-kept), start.Add(time.Hour - kept), start.Add(2*time.Hour - kept)}
 			got := rows.asked[kind]
 			if len(got) != 3 || !got[0].Equal(want[0]) || !got[1].Equal(want[1]) || !got[2].Equal(want[2]) {
@@ -95,6 +103,31 @@ func TestTheEdgesRowsAreForgottenEveryHour(t *testing.T) {
 			}
 		}
 	})
+}
+
+// APPLICATIONS' AUDIT KEPT FOR NO TIME IS NEVER FORGOTTEN (#1029): with no applications
+// block the retention asks nothing of it, and still forgets every other kind.
+func TestTheAuditIsNotForgottenWithNoApplicationsBlock(t *testing.T) {
+	t.Parallel()
+
+	rows := &forgotRows{}
+	forgetEdgeRows(t.Context(), rows, time.Now(), 0, slog.New(slog.DiscardHandler))
+
+	// AND KEPT FOR A TIME, IT IS FORGOTTEN FIRST, so a key's absence proves its turn ran.
+	kept := &forgotRows{}
+	forgetEdgeRows(t.Context(), kept, time.Now(), 90*24*time.Hour, slog.New(slog.DiscardHandler))
+
+	if len(kept.order) != 6 || kept.order[0] != "audit" {
+		t.Errorf("a pass forgot in the order %v; want the audit first", kept.order)
+	}
+
+	if got := rows.asked["audit"]; len(got) != 0 {
+		t.Errorf("an audit kept for no time was forgotten before %v", got)
+	}
+
+	if got := rows.asked["sessions"]; len(got) != 1 {
+		t.Errorf("the sessions were forgotten %d times; want once", len(got))
+	}
 }
 
 // THE RETENTION RUNS WHETHER OR NOT AN EDGE IS SERVED (#1122): a controller with
@@ -149,10 +182,18 @@ func TestTheEdgesRetentionRunsWithoutAnEdge(t *testing.T) {
 				"operator test"); err != nil {
 				t.Fatal(err)
 			}
+			// AND AN AUDIT RECORD OF 2020, which no applications block forgets: the controller
+			// reads the configuration's retention, which with no block is none.
 			if err := cp.db.Tx(ctx, func(tx *sql.Tx) error {
-				_, err := tx.ExecContext(ctx, `UPDATE application_keys SET created_at = $1, revoked_at = $2,
+				if _, err := tx.ExecContext(ctx, `UPDATE application_keys SET created_at = $1, revoked_at = $2,
 					revoked_reason = 'revoked', revoked_by = 'operator test' WHERE key_id = $3`,
-					"2020-01-01T00:00:00.000000000Z", "2020-01-02T00:00:00.000000000Z", k.ID)
+					"2020-01-01T00:00:00.000000000Z", "2020-01-02T00:00:00.000000000Z", k.ID); err != nil {
+					return err
+				}
+
+				_, err := tx.ExecContext(ctx, `UPDATE application_events SET at = $1 WHERE kind = $2
+					AND subject = $3`, "2020-01-01T00:00:00.000000000Z", application.EventKeyCreated,
+					application.Subject(application.SubjectKey, k.ID))
 
 				return err
 			}); err != nil {
@@ -184,6 +225,12 @@ func TestTheEdgesRetentionRunsWithoutAnEdge(t *testing.T) {
 						if _, err := cp.allocator.ApplicationKey(ctx, kept); err != nil {
 							t.Errorf("the retention took key %s, within its thirty days: %v", kept, err)
 						}
+					}
+
+					old, err := cp.allocator.AuditRange(ctx, app.ID, time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC),
+						time.Date(2020, 1, 2, 0, 0, 0, 0, time.UTC), alloc.AuditPlace{}, 10)
+					if err != nil || len(old) != 1 || old[0].Kind != application.EventKeyCreated {
+						t.Errorf("with no applications block, the 2020 audit reads %+v, %v; want kept", old, err)
 					}
 
 					return

@@ -284,7 +284,7 @@ func (a *API) deleteBrowserContext(w http.ResponseWriter, r *http.Request, g *we
 	// THE CONTEXT AS IT STOOD WHERE IT WAS DELETED, and when: what a caller that lost its
 	// answer reads of what it removed. Another application's is none, told by the deletion.
 	v, err := a.contexts.Delete(r.Context(), g.Principal.ApplicationID, r.PathValue("id"),
-		"application "+g.Principal.ApplicationID+" key "+g.Principal.KeyID)
+		application.ActorKey(g.Principal.ApplicationID, g.Principal.KeyID))
 	if err != nil {
 		a.writeRefusal(w, contextRefusal(err))
 

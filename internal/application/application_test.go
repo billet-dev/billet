@@ -120,3 +120,68 @@ func TestANameIsOneBilletKeeps(t *testing.T) {
 		}
 	}
 }
+
+// WHO ACTED IS ANSWERED AS A CLASS, never in its own words (#1029): an application's key
+// as ActorKey writes it, and its ids read back from it; a live view's holder; an operator
+// with or without their account; the controller; and anything else, or anything nearly
+// one of those, other.
+func TestAnActorIsAnsweredAsItsClass(t *testing.T) {
+	t.Parallel()
+
+	app, key := strings.Repeat("a", 32), strings.Repeat("b", 32)
+
+	for actor, want := range map[string]string{
+		ActorKey(app, key):                         ActorClassApplication,
+		ActorLiveView(strings.Repeat("c", 32)):     ActorClassLiveView,
+		ActorOperator("alice"):                     ActorClassOperator,
+		ActorOperator(""):                          ActorClassOperator,
+		ActorController:                            ActorClassController,
+		"application " + app + " key short":        ActorClassOther,
+		"application " + app + " key " + key + "x": ActorClassOther,
+		"live view ":                               ActorClassOther,
+		"operatorish":                              ActorClassOther,
+		"billet browser session controller":        ActorClassOther,
+		"":                                         ActorClassOther,
+	} {
+		if got := ActorClass(actor); got != want {
+			t.Errorf("%q is of the class %q; want %q", actor, got, want)
+		}
+	}
+
+	if a, k, ok := KeyOfActor(ActorKey(app, key)); !ok || a != app || k != key {
+		t.Errorf("ActorKey's words read back as %q %q %v", a, k, ok)
+	}
+
+	if _, _, ok := KeyOfActor(ActorOperator("alice")); ok {
+		t.Error("an operator read as a key")
+	}
+}
+
+// A SOURCE IS AN ADDRESS'S SHAPE OR NOTHING: what is not is never carried, so no request
+// writes its own words into a record.
+func TestASourceIsAnAddressOrNothing(t *testing.T) {
+	t.Parallel()
+
+	for source, want := range map[string]string{
+		"203.0.113.7":                      "203.0.113.7",
+		"2001:db8::1":                      "2001:db8::1",
+		strings.Repeat("f", SourceWidth):   strings.Repeat("f", SourceWidth),
+		strings.Repeat("f", SourceWidth+1): "",
+		"203.0.113.7, 10.0.0.1":            "",
+		"guest said this":                  "",
+		"1":                                "",
+	} {
+		if got := SourceFrom(WithSource(t.Context(), source)); got != want {
+			t.Errorf("%q is carried as %q; want %q", source, got, want)
+		}
+	}
+}
+
+// THE SETTLE WINDOW IS SAID AS IT IS: the API and the CLI name it from AuditSettle.
+func TestTheAuditSettleIsSaidAsItIs(t *testing.T) {
+	t.Parallel()
+
+	if d, err := time.ParseDuration(AuditSettleWords); err != nil || d != AuditSettle {
+		t.Fatalf("%q says %v, %v; want %s", AuditSettleWords, d, err, AuditSettle)
+	}
+}
