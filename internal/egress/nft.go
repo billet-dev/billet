@@ -298,6 +298,9 @@ type binding struct {
 	// internal ranges, the host's own networks and the operator's deny list
 	// (workspacenet.RefusedRanges).
 	refuse []netip.Prefix
+	// own is the node's own public addresses, each a /32 (#1437), which a workspace's chain refuses
+	// before its storage network as well as within refuse (#1510).
+	own []netip.Prefix
 	// storage is the storage network the guest reaches on Ceph's ports, marked for
 	// the role's guard; nil for none.
 	storage []netip.Prefix
@@ -440,6 +443,19 @@ func attachScript(b binding) string {
 
 		rule("job", "ip saddr != %s goto deny_%s", b.gateway.Masked(), b.key)
 		rule("job", "%s accept", markDNS)
+
+		// THE NODE'S OWN PUBLIC ADDRESSES BEFORE ITS STORAGE NETWORK (#1510): a storage network that
+		// holds one, or comes to once the node learns it, would otherwise reach it on Ceph's ports,
+		// and a router's hairpin answers there as anywhere. A start whose storage network holds one is
+		// refused (Attach); this holds while it runs.
+		if b.kind == Routed && len(b.own) > 0 {
+			own := make([]string, 0, len(b.own))
+			for _, p := range b.own {
+				own = append(own, p.String())
+			}
+
+			rule("job", "ip daddr { %s } goto deny_%s", strings.Join(own, ", "), b.key)
+		}
 
 		// BEFORE THE HOST'S OWN ADDRESSES ARE JUDGED, so a monitor or an OSD on this
 		// host is reached the way one on another is: by the mark, which the role's
