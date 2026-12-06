@@ -7,11 +7,15 @@ import (
 	"github.com/junioryono/billet/internal/metrics"
 )
 
-// The edge tells its breaches of the preview contract through edge.PreviewObserver,
-// which internal/metrics satisfies without importing the edge.
+// The edge tells its breaches of the preview contract through edge.PreviewObserver, and
+// the keys' uses it could not record through edge.AuditObserver (#1029), which
+// internal/metrics satisfies without importing the edge. The edge finds the second by an
+// assertion, so a method lost here would make it silent rather than refused.
 var (
 	_ edge.PreviewObserver = (*metrics.EdgeObserver)(nil)
 	_ edge.PreviewObserver = (*previewCounter)(nil)
+	_ edge.AuditObserver   = (*metrics.EdgeObserver)(nil)
+	_ edge.AuditObserver   = (*previewCounter)(nil)
 )
 
 // previewCounter is what the edge is handed to count its breaches through: the
@@ -27,6 +31,17 @@ func (p *previewCounter) PreviewStripped(reason string) {
 	}
 	if o := p.to.Load(); o != nil {
 		o.PreviewStripped(reason)
+	}
+}
+
+// AuditUsesDropped counts keys' uses the edge could not record, where a counter is
+// attached.
+func (p *previewCounter) AuditUsesDropped(n int) {
+	if p == nil {
+		return
+	}
+	if o := p.to.Load(); o != nil {
+		o.AuditUsesDropped(n)
 	}
 }
 

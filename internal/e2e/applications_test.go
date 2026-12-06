@@ -141,6 +141,39 @@ func TestAnApplicationsKeyReachesTheAssembledEdgeUntilItIsRevoked(t *testing.T) 
 		t.Errorf("the key at a person's route: %d %s", code, body)
 	}
 
+	// THE AUDIT IS SERVED (#1029), refusing a key without its scope rather than answering
+	// not offered; AND THE KEY'S USES ARE COUNTED INTO IT by the route's pattern, written
+	// off the request's path by the edge's own loop.
+	since := time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
+	if code, body := call("/api/v1/audit?since="+since, key); code != http.StatusForbidden ||
+		!strings.Contains(string(body), "does not carry the scope audit:read") {
+		t.Errorf("the audit to a key without audit:read: %d %s", code, body)
+	}
+
+	counted := func() int64 {
+		records, err := s.alloc.AuditRange(t.Context(), app.ID, time.Time{}, time.Now().Add(time.Hour),
+			alloc.AuditPlace{}, 1000)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var n int64
+
+		for i := range records {
+			if r := &records[i]; r.Kind == application.EventKeyUsed && r.Subject == "route:GET /api/v1/application" {
+				n += r.Uses
+			}
+		}
+
+		return n
+	}
+
+	for wait := time.Now().Add(30 * time.Second); counted() != 1; time.Sleep(200 * time.Millisecond) {
+		if time.Now().After(wait) {
+			t.Fatalf("the key's use of its application's route was counted %d times; want once", counted())
+		}
+	}
+
 	run(key+"\n", "keys", "revoke", "--stdin")
 	if code, body := call("/api/v1/application", key); code != http.StatusUnauthorized {
 		t.Errorf("a revoked key's next request: %d %s", code, body)

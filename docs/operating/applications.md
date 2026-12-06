@@ -48,6 +48,7 @@ A key that also reaches sessions of [browser contexts](#browser-contexts) (start
 | `browser:embed` | set the sites that may frame its sessions' live view, its [embed origins](#embedding-the-live-view) (#1026) |
 | `browser:sessions` | start, read and release its browser sessions (#1022) |
 | `browser:live-view` | mint the short-lived live view a session's end user is shown (#1026) |
+| `audit:read` | read its audit, `GET /api/v1/audit` ([Audit](#audit), #1029) |
 | `events:read` | read its events from the stream, `GET /api/v1/events` ([Events and webhooks](#events-and-webhooks), #1028) |
 
 The application presents it as `Authorization: Bearer bak_…` on `/api/v1` and nowhere else; never in a URL, and never to MCP, which refuses it. A key may expire (`--expires-in 2160h`) and by default does not. An application holds at most twenty standing keys, so rotating a key means making the new one, moving the application to it, and revoking the old one.
@@ -285,6 +286,39 @@ def verified(secret, headers, body):
 A 2xx is delivered. A 4xx other than 429, or a redirect, which is never followed, is given up on at once. Anything else (a 429, a 5xx, a timeout, a connection refused) is tried again after 30 seconds, then a minute, doubling up to an hour, ten tries in all, about three hours, and then given up on. Each try is bounded at ten seconds and sent one at a time to an application's webhook. The control plane looks for what is owed every five seconds, the application owed longest first, and starts a turn for each that has none under way, at most sixteen at once and each at most thirty seconds long, without waiting for any: a webhook that is slow or hangs holds its own turn, never another application's events, and no session or context waits on it. A failed try counts against everything the webhook is owed then, and moves all of it to the same wait: a webhook that does not answer is asked once a try, never once for each event, and what it is owed is given up on together after its tries. Before each send the control plane checks that the delivery is still owed to the webhook it opened, so a webhook removed or replaced in the middle of a turn is sent nothing more; the one send already under way may still reach it, and its answer counts for nothing the webhook that stands is owed. An event told while its webhook waits out a failed try waits with it. Setting a webhook over another sends what the other was owed to the new address, signed with the new secret, afresh: due at once, with tries of its own. Removing it gives up on what it was owed. A webhook whose sealed address or secret does not open counts a failed try; one whose host's keys are not there (a key file missing on a controller restored or promoted before its keys arrived, a key-management key disabled) counts none and waits a minute at a time for them, and anything still owed when its event's week is up is given up on, so nothing is kept for ever. A ledger restored from an archive numbers the events it tells from where the archive left off: a reader of the stream asking after a later place reads nothing new until the numbers pass it, so after a restore read from `after=0` and skip the event ids already seen. Events are delivered in the order they were recorded, but a retry can land after a later event: order them by `seq`.
 
 What was given up on is reported: `billet applications webhook show backend` lists the recent ones with billet's own words for why (never anything the destination answered), `GET /api/v1/application` carries it under `webhook` for a key carrying `events:read`, the control plane logs it, and `billet_application_webhook_deliveries{state}` counts it ([Metrics](metrics.md)). Anything missed can be read again from the stream while it is kept.
+
+## Audit
+
+Billet keeps an audit of what was done with what it runs for an application ([ADR-055](../reference/decisions/adr-055-application-audit.md)), recorded in the transaction of each action:
+
+| Kind | Recorded |
+|---|---|
+| `key_used` | a key's use of the API, one record a minute for each route, method, status and source, its `uses` counting them |
+| `session_started`, `session_release_asked`, `session_ended` | a session a key started, recorded where it is asked whether or not it then runs; its release asked by a key or an operator; and its end on its compute's proof, with the reason it was released |
+| `context_created`, `context_read`, `context_written`, `context_deleted` | a context made, read by a session that starts from its saved version, written when a session's save is made its current version, and deleted |
+| `live_view_minted`, `live_view_opened`, `live_view_revoked` | a live view's token minted, its views opened (one record a minute for each source, `uses` counting the opens, so per-open detail is aggregated by the minute and the first open of a minute always recorded), and revoked |
+
+Beside them it keeps what was done to the application itself: its registration, its quotas, its keys made and revoked, its embed origins and its webhook. Each record names what it was done to (a session, a context, a token or a key by its id, or for a key's use the route by its pattern, never the path asked: a path the API has no route for is recorded as `/`), who acted (a key of the application, a token's holder, an operator, or the controller), the network address the request came from as the edge saw it, and the key the record is of by its id and listed prefix (the key that asked, or for `key_created` and `key_revoked` the key an operator made or revoked). Never a key, a token, a page's content, an input, or a context's external id. Behind a proxy the address is the proxy's: billet trusts no forwarded header.
+
+A key's uses are counted by the edge and written every ten seconds, and once more after the edge stops serving, at most once: what a write did not record is dropped and counted on `billet_edge_audit_uses_dropped_total` ([Metrics](metrics.md)), so the audit may count fewer uses than were made, never more. A key makes a bounded number of records a minute however its uses are spread. A minute's first 32 addresses keep theirs, by route for the key's first 32 records and then by address and status alone (route `overflow`, method `OTHER`), and an address with no record yet always gets one, so a new address using a key is recorded with it however busy the key's own client is; past them, uses are counted without their address (`source` absent), by route and then by status alone. It keeps its count, and a key asking from many addresses fills no disk. An attempt by a revoked or expired key is refused before it is a use, and is not in the audit.
+
+The audit is kept for `server.edge.applications.audit_retention` (90 days when the applications block writes none, from `24h` to `87600h`), and the controller forgets older records every hour, but never the record a standing application's registration, a standing key's making or a standing application's latest quotas stands on. With no applications block nothing of it is forgotten, so removing the block never shortens what it kept. What was done to an application was kept for ever before this; on the upgrade, records older than the retention are forgotten within the hour, but for those three.
+
+The operator exports it by a range of time, one JSON object a line:
+
+```console
+$ billet applications audit backend --since 7d
+{"id":"9c1e…","at":"2026-12-05T10:02:00Z","kind":"key_used","application_id":"5d0c…","subject":"route:POST /api/v1/browser/sessions","key_id":"a3f2…","key_prefix":"bak_k9Xq2mPa","actor":"application 5d0c… key a3f2…","source":"203.0.113.7","detail":"POST 201","uses":14}
+```
+
+Without an application it exports every application's. An application reads its own with a key carrying `audit:read`:
+
+```console
+$ curl -s -H "Authorization: Bearer $BILLET_KEY" "https://billet.example.com/api/v1/audit?since=2026-12-04T00:00:00Z"
+{"records":[{"id":"9c1e…","at":"2026-12-05T10:02:00Z","kind":"key_used","subject":"route:POST /api/v1/browser/sessions","key_id":"a3f2…","key_prefix":"bak_k9Xq2mPa","method":"POST","status":201,"actor":"application","source":"203.0.113.7","uses":14}],"since":"2026-12-04T00:00:00Z","until":"2026-12-05T10:58:12.418Z","next":"…"}
+```
+
+The API answers who acted as a class (`application`, `live_view`, `operator`, `controller`, `other`), never an operator's account on the host or a record's detail, and a key's use's method and status. Either reads up to two minutes ago and no later, the default end of a range: the last minutes' counts are still being written, and a range that ends earlier is whole. A page holds 100 records, or `limit` up to 500, and says the range it read; `next` is the cursor of the next page of the same range, asked with the same `since` (it carries the end), and is refused after the control plane restarts, when the range is begun again. The CLI prints every record of the range; with `--limit` it prints at most that many and fails if the range holds more.
 
 ## Removing an application
 

@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/junioryono/billet/internal/application"
 	"github.com/junioryono/billet/internal/browser"
 	"github.com/junioryono/billet/internal/webauth"
 )
@@ -194,7 +195,7 @@ func (a *API) mintLiveView(w http.ResponseWriter, r *http.Request, g *webauth.Gr
 
 func (a *API) revokeLiveView(w http.ResponseWriter, r *http.Request, g *webauth.Grant) {
 	v, err := a.browsers.RevokeLiveView(r.Context(), g.Principal.ApplicationID, g.Principal.KeyID, r.PathValue("id"),
-		"application "+g.Principal.ApplicationID+" key "+g.Principal.KeyID)
+		application.ActorKey(g.Principal.ApplicationID, g.Principal.KeyID))
 	if err != nil {
 		a.writeRefusal(w, liveViewRefusal(err))
 
