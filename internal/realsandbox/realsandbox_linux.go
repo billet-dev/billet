@@ -844,7 +844,9 @@ func build(setup context.Context, t *testing.T) Sandbox {
 // A MAP AN INNER RUN LEAVES (its binary's timeout runs no cleanup) is undone by the
 // teardown only for an image a recorded call made, by its spec, never by a device
 // number the kernel may since have given another; a snapshot's map, or any image the
-// runs did not make, is reported and left (#1451).
+// runs did not make, is reported and left (#1451). The wrapper is in a temporary
+// directory made after the teardown was registered, so it is gone before the teardown
+// begins, and no call can begin while it reads the records.
 func rbdThroughTheHost(t *testing.T, records string) (string, string) {
 	t.Helper()
 
@@ -855,13 +857,20 @@ func rbdThroughTheHost(t *testing.T, records string) (string, string) {
 		return "", ""
 	}
 
-	if !plainPath.MatchString(hostRBD) || !plainPath.MatchString(records) {
-		t.Fatalf("realsandbox: the host's rbd at %q, or the records at %q, cannot be written into a script as it is",
-			hostRBD, records)
+	// SETPRIV'S DEATH SIGNAL, so a caller that kills the sandbox's rbd kills the host's rbd
+	// it runs, as it would kill one it ran itself.
+	setpriv, err := exec.LookPath("setpriv")
+	if err != nil {
+		t.Fatalf("realsandbox: no setpriv on this host, which the sandbox's rbd ends its call with: %v", err)
+	}
+
+	if !plainPath.MatchString(hostRBD) || !plainPath.MatchString(records) || !plainPath.MatchString(setpriv) {
+		t.Fatalf("realsandbox: the host's rbd at %q, setpriv at %q, or the records at %q cannot be written into a "+
+			"script as they are", hostRBD, setpriv, records)
 	}
 
 	path := filepath.Join(t.TempDir(), "rbd")
-	script := rbdWrapperScript(records, "nsenter --net=/proc/1/ns/net --mount=/proc/1/ns/mnt -- "+hostRBD)
+	script := rbdWrapperScript(records, setpriv, "nsenter --net=/proc/1/ns/net --mount=/proc/1/ns/mnt -- "+hostRBD)
 
 	syscall.ForkLock.Lock()
 	err = os.WriteFile(path, []byte(script), 0o755) //nolint:gosec // G306: an executable the inner run execs
@@ -1085,7 +1094,7 @@ func teardown(t *testing.T, s Sandbox, n sandboxNet, m *made) {
 	// mapped unmapped by its spec. An rbd runs in the host's namespaces, so the sweep above
 	// never sees it.
 	if m.records != "" {
-		undoRecordedMaps(t, m)
+		undoRecordedMaps(t, m, ended)
 	}
 
 	// THE NAME STILL PINS WHAT WAS MADE, or nothing under it is this sandbox's to remove.

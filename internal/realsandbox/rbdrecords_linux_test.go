@@ -8,18 +8,36 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 )
 
+// writeExecutable writes an executable for a test under ForkLock.
+func writeExecutable(t *testing.T, path, body string) {
+	t.Helper()
+
+	syscall.ForkLock.Lock()
+	err := os.WriteFile(path, []byte(body), 0o755)
+	syscall.ForkLock.Unlock()
+
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 // writeWrapper writes the sandbox's rbd wrapper into a directory of its own, records
 // beside it, running fake in place of the host's rbd; it answers the wrapper's path
 // and the records' directory.
 func writeWrapper(t *testing.T, fake string) (string, string) {
 	t.Helper()
+
+	setpriv, err := exec.LookPath("setpriv")
+	if err != nil {
+		t.Skipf("no setpriv here, which the wrapper ends its call with: %v", err)
+	}
 
 	dir := t.TempDir()
 	records := filepath.Join(dir, "records")
@@ -28,29 +46,41 @@ func writeWrapper(t *testing.T, fake string) (string, string) {
 		t.Fatal(err)
 	}
 
-	wrapper := filepath.Join(dir, "rbd")
 	stub := filepath.Join(dir, "fake-rbd")
+	writeExecutable(t, stub, fake)
 
-	syscall.ForkLock.Lock()
-	err := errors.Join(os.WriteFile(stub, []byte(fake), 0o755),
-		os.WriteFile(wrapper, []byte(rbdWrapperScript(records, stub)), 0o755))
-	syscall.ForkLock.Unlock()
-
-	if err != nil {
-		t.Fatal(err)
-	}
+	wrapper := filepath.Join(dir, "rbd")
+	writeExecutable(t, wrapper, rbdWrapperScript(records, setpriv, stub))
 
 	return wrapper, records
 }
 
-// THE WRAPPER RECORDS EACH CALL BEFORE IT RUNS IT, and is otherwise the rbd it runs:
-// its arguments whole, NUL-separated, even one holding a newline; the rbd's own pid
-// and start time; its status, which the wrapper answers with; its standard input and
-// output carried through.
+// waitRecorded waits, within ten seconds, until records holds one call that ran.
+func waitRecorded(t *testing.T, records string) recordedCall {
+	t.Helper()
+
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		calls, _, err := readRecordedCalls(records)
+		if err == nil && len(calls) == 1 && calls[0].ran {
+			return calls[0]
+		}
+
+		if time.Now().After(deadline) {
+			t.Fatalf("no call was recorded as running within 10s: %+v, %v", calls, err)
+		}
+	}
+}
+
+// THE WRAPPER RECORDS EACH CALL BEFORE IT RUNS IT, and is otherwise the rbd it runs: its
+// arguments whole, NUL-separated, even one holding a newline, handed on unchanged; the
+// pid of the rbd itself and its start time; its status, which the wrapper answers with;
+// its standard input and output carried through.
 func TestTheRBDWrapperRecordsEachCallAndRunsIt(t *testing.T) {
 	t.Parallel()
 
-	wrapper, records := writeWrapper(t, "#!/bin/sh\nread line\necho \"$line /dev/rbd7\"\nexit 3\n")
+	seen := filepath.Join(t.TempDir(), "seen")
+	wrapper, records := writeWrapper(t, "#!/bin/sh\nread line\n{ echo \"$$\"; printf '%s\\n' \"$@\"; } > "+seen+
+		"\necho \"$line /dev/rbd7\"\nexit 3\n")
 	args := []string{"--id", "billet", "device", "map", "-o", "a=1", "cache/billet-x", "a\nb"}
 
 	cmd := exec.CommandContext(t.Context(), wrapper, args...)
@@ -68,9 +98,20 @@ func TestTheRBDWrapperRecordsEachCallAndRunsIt(t *testing.T) {
 		t.Fatalf("records: %+v, %v, %v", calls, problems, err)
 	}
 
+	got, err := os.ReadFile(seen)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	pid, handed, _ := strings.Cut(string(got), "\n")
+
+	if want := strings.Join(args, "\n") + "\n"; handed != want {
+		t.Errorf("the rbd was handed %q, want %q", handed, want)
+	}
+
 	c := calls[0]
-	if !c.ran || c.pid <= 1 || c.start == 0 || !c.done || c.status != 3 {
-		t.Errorf("the call was recorded as %+v, want it run, with a pid and start, done with status 3", c)
+	if !c.ran || strconv.Itoa(c.pid) != pid || c.start == 0 || !c.done || c.status != 3 {
+		t.Errorf("the call was recorded as %+v, want run as the rbd's own pid %s, with a start, done with status 3", c, pid)
 	}
 
 	raw, err := os.ReadFile(filepath.Join(records, c.name))
@@ -79,74 +120,50 @@ func TestTheRBDWrapperRecordsEachCallAndRunsIt(t *testing.T) {
 	}
 }
 
-// AN IMAGE THE RUNS MADE AND MAPPED IS UNMAPPED BY ITS SPEC, with its map's identity,
-// until rbd says nothing maps it; nothing else is asked of rbd at all.
-func TestOnlyTheRunsOwnImagesAreUnmappedByTheirSpec(t *testing.T) {
+// A CALL THAT CANNOT BE RECORDED, OR WHOSE CLUSTER THE ENVIRONMENT COULD CHOOSE, IS NEVER
+// RUN: the wrapper refuses it with 125.
+func TestTheRBDWrapperRunsNoCallItCannotRecordWhole(t *testing.T) {
 	t.Parallel()
 
-	dir := t.TempDir()
-	log := filepath.Join(dir, "calls")
-	fake := filepath.Join(dir, "rbd")
+	for name, tc := range map[string]struct {
+		env    string
+		remove bool
+	}{
+		"nowhere to record": {remove: true},
+		"CEPH_CONF":         {env: "CEPH_CONF=/tmp/other.conf"},
+		"CEPH_ARGS":         {env: "CEPH_ARGS=--id other"},
+	} {
+		ran := filepath.Join(t.TempDir(), "ran")
+		wrapper, records := writeWrapper(t, "#!/bin/sh\n: > "+ran+"\n")
 
-	// ONE MAP LEFT OF cache/billet-a: its first unmap succeeds, its next finds none.
-	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> " + log + "\n" +
-		"if [ -e " + dir + "/unmapped ]; then echo \"rbd: $4: not a mapped image or snapshot\" >&2; exit 22; fi\n" +
-		": > " + dir + "/unmapped\n"
+		if tc.remove {
+			if err := os.Remove(records); err != nil {
+				t.Fatal(err)
+			}
+		}
 
-	syscall.ForkLock.Lock()
-	err := os.WriteFile(fake, []byte(script), 0o755)
-	syscall.ForkLock.Unlock()
+		cmd := exec.CommandContext(t.Context(), wrapper, "create", "a/b")
+		if tc.env != "" {
+			cmd.Env = append(os.Environ(), tc.env)
+		}
 
-	if err != nil {
-		t.Fatal(err)
-	}
+		err := cmd.Run()
 
-	plan := planUnmaps([]recordedCall{
-		{name: "call.1", done: true, call: rbdCall{understood: true, created: "cache/billet-a"}},
-		{name: "call.2", call: rbdCall{understood: true, mapped: "cache/billet-a", identity: []string{"--id", "billet"}}},
-		{name: "call.3", call: rbdCall{understood: true, mapped: "cache/prod-volume"}},
-		{name: "call.4", call: rbdCall{understood: true, mapped: "images/g@1"}},
-	})
+		exit, ok := errors.AsType[*exec.ExitError](err)
+		if !ok || exit.ExitCode() != 125 {
+			t.Errorf("%s: the wrapper answered %v, want 125", name, err)
+		}
 
-	unmapWhatTheRunsMade(t, fake, plan)
-
-	body, err := os.ReadFile(log)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if want := "--id billet device unmap cache/billet-a\n--id billet device unmap cache/billet-a\n"; string(body) != want {
-		t.Errorf("rbd was asked\n%s\nwant\n%s", body, want)
+		if _, err := os.Stat(ran); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s: the rbd ran though its call was refused: %v", name, err)
+		}
 	}
 }
 
-// A CALL THAT CANNOT BE RECORDED IS NEVER RUN: the wrapper refuses it with 125.
-func TestTheRBDWrapperRunsNoCallItCouldNotRecord(t *testing.T) {
-	t.Parallel()
-
-	ran := filepath.Join(t.TempDir(), "ran")
-	wrapper, records := writeWrapper(t, "#!/bin/sh\n: > "+ran+"\n")
-
-	if err := os.Remove(records); err != nil {
-		t.Fatal(err)
-	}
-
-	err := exec.CommandContext(t.Context(), wrapper, "create", "a/b").Run()
-
-	exit, ok := errors.AsType[*exec.ExitError](err)
-	if !ok || exit.ExitCode() != 125 {
-		t.Errorf("the wrapper with nowhere to record answered %v, want 125", err)
-	}
-
-	if _, err := os.Stat(ran); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("the rbd ran though its call was never recorded: %v", err)
-	}
-}
-
-// AN rbd LEFT RUNNING BY A WRAPPER THAT WAS KILLED is ended by its record, and only
-// the process the record names: a pid the record names with another start time is
-// another process's by now, and is never signalled.
-func TestARecordedRBDLeftRunningIsEndedByItsRecordAlone(t *testing.T) {
+// A CALLER THAT KILLS THE WRAPPER KILLS THE rbd IT RUNS, as it would kill the host's rbd
+// run itself: a timed-out map must not go on mapping beside the node after billet gave
+// up on it.
+func TestKillingTheRBDWrapperEndsItsRBD(t *testing.T) {
 	t.Parallel()
 
 	wrapper, records := writeWrapper(t, "#!/bin/sh\nexec sleep 600\n")
@@ -156,21 +173,7 @@ func TestARecordedRBDLeftRunningIsEndedByItsRecordAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// THE CHILD'S RECORD, waited for from a baseline taken before the wrapper started.
-	var calls []recordedCall
-
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
-		got, _, err := readRecordedCalls(records)
-		if err == nil && len(got) == 1 && got[0].ran {
-			calls = got
-
-			break
-		}
-
-		if time.Now().After(deadline) {
-			t.Fatalf("the wrapper's child recorded no pid within 10s: %+v, %v", got, err)
-		}
-	}
+	c := waitRecorded(t, records)
 
 	if err := cmd.Process.Kill(); err != nil {
 		t.Fatal(err)
@@ -180,35 +183,168 @@ func TestARecordedRBDLeftRunningIsEndedByItsRecordAlone(t *testing.T) {
 		t.Fatal("the wrapper ended cleanly though it was killed")
 	}
 
-	// ANOTHER PROCESS AT A RECORDED PID, its start not the record's.
-	other := exec.CommandContext(t.Context(), "sleep", "600")
-	if err := other.Start(); err != nil {
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		start, gone, err := startTime(c.pid)
+		if err == nil && (gone || start != c.start) {
+			return
+		}
+
+		if time.Now().After(deadline) {
+			t.Fatalf("the rbd %d its killed wrapper ran was still running 10s later (%v)", c.pid, err)
+		}
+	}
+}
+
+// AN rbd LEFT RUNNING is ended by its record, and only the process the record names: a
+// pid the record names with another start time is another process's by now, and is
+// never signalled.
+func TestARecordedRBDLeftRunningIsEndedByItsRecordAlone(t *testing.T) {
+	t.Parallel()
+
+	left := exec.CommandContext(t.Context(), "sleep", "600")
+	stranger := exec.CommandContext(t.Context(), "sleep", "600")
+
+	for _, cmd := range []*exec.Cmd{left, stranger} {
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+
+		t.Cleanup(func() {
+			if err := cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
+				t.Errorf("end %d: %v", cmd.Process.Pid, err)
+			}
+
+			if err := cmd.Wait(); err == nil {
+				t.Errorf("%d ended on its own before the test ended it", cmd.Process.Pid)
+			}
+		})
+	}
+
+	start, _, err := startTime(left.Process.Pid)
+	if err != nil {
 		t.Fatal(err)
 	}
 
-	t.Cleanup(func() {
-		if err := other.Process.Kill(); err != nil {
-			t.Errorf("end the stranger: %v", err)
-		}
-
-		if err := other.Wait(); err == nil {
-			t.Error("the stranger ended on its own before the test ended it")
-		}
+	unended := endRecordedCalls(t.Context(), t, []recordedCall{
+		{name: "call.left", pid: left.Process.Pid, start: start, ran: true},
+		{name: "call.stranger", pid: stranger.Process.Pid, start: 1, ran: true},
 	})
-
-	stranger := recordedCall{name: "call.stranger", pid: other.Process.Pid, start: 1, ran: true,
-		call: rbdCall{understood: true}}
-
-	if !endRecordedCalls(t.Context(), t, append(slices.Clone(calls), stranger)) {
-		t.Fatal("the recorded rbd was not proved ended")
+	if len(unended) > 0 {
+		t.Fatalf("recorded rbds not proved ended: %v", unended)
 	}
 
-	// ENDED: gone, a zombie its new parent has yet to reap, or its pid another's by now.
-	if start, gone, err := startTime(calls[0].pid); err != nil || (!gone && start == calls[0].start) {
-		t.Errorf("the recorded rbd %d is still running, or that could not be read (%v)", calls[0].pid, err)
+	if _, gone, err := startTime(left.Process.Pid); err != nil || !gone {
+		t.Errorf("the recorded rbd %d is still running, or that could not be read (%v)", left.Process.Pid, err)
 	}
 
-	if err := other.Process.Signal(syscall.Signal(0)); err != nil {
-		t.Errorf("a process whose start the record does not name was signalled: %v", err)
+	// RUNNING, NEVER A ZOMBIE: a killed stranger would still answer a signal 0.
+	if _, gone, err := startTime(stranger.Process.Pid); err != nil || gone {
+		t.Errorf("a process whose start the record does not name was ended (%v)", err)
+	}
+}
+
+// fakeHostRBD is a host rbd that records each call's arguments in calls and answers
+// unmaps with success until it has answered maps of them, then that nothing maps the
+// spec.
+func fakeHostRBD(t *testing.T, maps int) (string, string) {
+	t.Helper()
+
+	dir := t.TempDir()
+	calls := filepath.Join(dir, "calls")
+	fake := filepath.Join(dir, "rbd")
+	writeExecutable(t, fake, "#!/bin/sh\nprintf '%s\\n' \"$*\" >> "+calls+"\n"+
+		"if [ \"$(wc -l < "+calls+")\" -gt "+strconv.Itoa(maps)+" ]; then\n"+
+		"\tfor a; do spec=$a; done\n\techo \"rbd: $spec: not a mapped image or snapshot\" >&2\n\texit 22\nfi\n")
+
+	return fake, calls
+}
+
+// AN IMAGE THE RUNS MADE AND MAPPED IS UNMAPPED BY ITS SPEC, with its last map's
+// identity, at most as often as the runs mapped it; nothing else is asked of rbd.
+func TestOnlyTheRunsOwnImagesAreUnmappedByTheirSpec(t *testing.T) {
+	t.Parallel()
+
+	once := "--id billet device unmap cache/billet-a\n"
+
+	for name, tc := range map[string]struct {
+		mapped, answered int
+		want             string
+	}{
+		"mapped once, unmapped once":   {mapped: 1, answered: 1, want: once},
+		"mapped twice, unmapped twice": {mapped: 2, answered: 5, want: once + once},
+		"mapped twice, found unmapped": {mapped: 2, answered: 0, want: once},
+		"mapped once, mapped by more":  {mapped: 1, answered: 5, want: once},
+	} {
+		fake, log := fakeHostRBD(t, tc.answered)
+
+		failures := unmapWhatTheRunsMade(t, fake, unmapPlan{
+			unmap:  map[string]unmap{"cache/billet-a": {identity: []string{"--id", "billet"}, maps: tc.mapped}},
+			report: []string{"call.3: a map of cache/prod-volume, which no call recorded here made, left as it is"},
+		}, 10*time.Second)
+		if len(failures) > 0 {
+			t.Errorf("%s: %v", name, failures)
+		}
+
+		body, err := os.ReadFile(log)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if string(body) != tc.want {
+			t.Errorf("%s: rbd was asked\n%s\nwant\n%s", name, body, tc.want)
+		}
+	}
+}
+
+// AN UNMAP THAT DOES NOT ANSWER IS LEFT AT THE BOUND, and nothing after it is asked: the
+// teardown's other steps are never held up by a device the kernel will not release.
+func TestAnUnmapThatHangsIsLeftAtItsBound(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	fake := filepath.Join(dir, "rbd")
+	writeExecutable(t, fake, "#!/bin/sh\nprintf '%s\\n' \"$*\" >> "+dir+"/calls\nexec sleep 600\n")
+
+	began := time.Now()
+	failures := unmapWhatTheRunsMade(t, fake, unmapPlan{unmap: map[string]unmap{
+		"cache/billet-a": {maps: 1}, "cache/billet-b": {maps: 1},
+	}}, time.Second)
+
+	if took := time.Since(began); took > 8*time.Second {
+		t.Errorf("the unmaps took %s past a bound of 1s", took)
+	}
+
+	if len(failures) != 1 || !strings.Contains(failures[0], "did not answer") {
+		t.Errorf("the hang was reported as %q", failures)
+	}
+
+	body, err := os.ReadFile(filepath.Join(dir, "calls"))
+	if err != nil || string(body) != "device unmap cache/billet-a\n" {
+		t.Errorf("rbd was asked %q (%v), want the first unmap alone", body, err)
+	}
+}
+
+// THE TEARDOWN'S PART READS WHAT THE WRAPPER RECORDED AND UNMAPS WHAT IT SAYS: a create and
+// a map through the wrapper, then the host's rbd asked to unmap that image by its spec.
+func TestTheRecordsTheWrapperWritesAreWhatIsUnmapped(t *testing.T) {
+	t.Parallel()
+
+	wrapper, records := writeWrapper(t, "#!/bin/sh\nexit 0\n")
+
+	for _, args := range [][]string{
+		{"--id", "billet", "create", "cache/billet-w", "--size", "1"},
+		{"--id", "billet", "device", "map", "-o", "x=1", "cache/billet-w"},
+	} {
+		if err := exec.CommandContext(t.Context(), wrapper, args...).Run(); err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+	}
+
+	fake, log := fakeHostRBD(t, 1)
+	undoRecordedMaps(t, &made{records: records, hostRBD: fake}, true)
+
+	body, err := os.ReadFile(log)
+	if err != nil || string(body) != "--id billet device unmap cache/billet-w\n" {
+		t.Errorf("the host's rbd was asked %q (%v), want the image the records name unmapped by its spec", body, err)
 	}
 }
