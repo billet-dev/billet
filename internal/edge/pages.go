@@ -42,16 +42,6 @@ type donePage struct{ Title, Words string }
 
 func (donePage) name() string { return "done" }
 
-// homePage is the edge's origin to a signed-in browser (#1580).
-type homePage struct {
-	Name, Login, Issuer, Linked, Ends string
-	GitHub, CanLink                   bool
-	Owners, Repositories              []string
-	FormToken, FormField              string
-}
-
-func (homePage) name() string { return "home" }
-
 // choosePage offers a signed-out browser each way it may sign in.
 type choosePage struct{ Ways []signInWay }
 
@@ -108,24 +98,6 @@ var pages = template.Must(template.New("pages").Parse(`
 {{define "error"}}{{template "head" .Title}}<h1>{{.Title}}</h1><p>{{.Words}}.</p>{{template "foot"}}{{end}}
 
 {{define "done"}}{{template "head" .Title}}<h1>{{.Title}}</h1><p>{{.Words}}</p>{{template "foot"}}{{end}}
-
-{{define "home"}}{{template "head" "Signed in"}}
-<h1>billet</h1>
-<p>You are signed in to this control plane as <strong>{{.Name}}</strong>{{if .GitHub}} (GitHub <strong>{{.Login}}</strong>){{else}} by <strong>{{.Issuer}}</strong>{{if .Linked}}, linked to GitHub <strong>{{.Linked}}</strong>{{end}}{{end}}.</p>
-<h2>What you see</h2>
-{{if or .Owners .Repositories}}<ul>
-{{range .Owners}}<li>every repository of <strong>{{.}}</strong> this deployment serves</li>
-{{end}}{{range .Repositories}}<li><strong>{{.}}</strong></li>
-{{end}}</ul>{{else}}<p>No repository this deployment serves.</p>{{end}}
-<p>This session ends <strong>{{.Ends}}</strong>.</p>
-<h2>For programs</h2>
-<ul><li><a href="/api/v1/openapi.json">The API's document</a> (OpenAPI)</li><li><a href="/api/v1/session">Who this session is, as the API says it</a></li></ul>
-{{if .CanLink}}<p><a href="/auth/link/github">Link a GitHub account</a></p>{{end}}
-{{if .FormToken}}<form method="post" action="/auth/sign-out">
-<input type="hidden" name="{{.FormField}}" value="{{.FormToken}}">
-<button type="submit">Sign out</button>
-</form>{{else}}<p>This page offers no sign-out: the browser sent no sign-out token for this session. Clear this site's cookies to sign out here.</p>{{end}}
-{{template "foot"}}{{end}}
 
 {{define "choose"}}{{template "head" "Sign in"}}
 <h1>Sign in to billet</h1>
