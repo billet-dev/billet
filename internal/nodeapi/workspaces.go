@@ -150,8 +150,10 @@ type WorkspaceCapability struct {
 	// deployment whose workspaces have homes places none on it.
 	Homes []HomeBackend `json:"homes,omitempty"`
 	// OwnAddress says whether its node refuses its own public address to every workspace,
-	// from VersionOwnAddress (#1437): OwnAddressRefused once it learned one, or
-	// OwnAddressUnlearned while it learns one and has learned none. Absent, it learns none.
+	// from VersionOwnAddress (#1437): OwnAddressRefused while it vouches for refusing the
+	// one in use, or OwnAddressUnlearned while it learns one and cannot (none learned yet,
+	// its probe silent past an hour, or its record unreadable: #1509). Absent, it learns
+	// none.
 	OwnAddress string `json:"own_address,omitempty"`
 }
 

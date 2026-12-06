@@ -236,7 +236,7 @@ func TestEveryRoutedGuestWaitsForItsNodesOwnAddress(t *testing.T) {
 
 // A RECONCILE NEVER ASKS THE PROBE; ITS OWN LOOP DOES (#1509), and what it answers is refused at once:
 // a running workspace's rules are written again when the probe's loop learns an address, not at the next
-// sweep, and a workspace attached after it is refused it.
+// sweep, as a rewrite, never a repair.
 func TestTheProbeIsAskedOnALoopOfItsOwn(t *testing.T) {
 	t.Parallel()
 

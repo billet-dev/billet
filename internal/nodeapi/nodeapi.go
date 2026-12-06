@@ -1132,8 +1132,10 @@ const (
 	// VersionOwnAddress is the version from which a registration says whether its node
 	// refuses its own public address to every workspace (WorkspaceCapability.OwnAddress,
 	// #1437): it learned one through node.egress.own_address and refuses it, it learns
-	// none, or it learns one and has learned none yet. The answer alone: no address and no
-	// probe URL crosses the wire.
+	// none, or it learns one and cannot vouch for refusing it now (none learned yet, its
+	// probe silent past an hour, or its record unreadable: #1509), which it says again,
+	// both ways, whenever it changes. The answer alone: no address and no probe URL
+	// crosses the wire.
 	//
 	// REPORTED, NEVER REFUSED: below it the plane records the answer unknown, which a
 	// deployment with server.workspaces.network.egress.require_own_address places no

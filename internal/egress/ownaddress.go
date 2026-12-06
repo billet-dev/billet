@@ -40,6 +40,9 @@ const (
 	// ownAddressRetry doubling up to this.
 	OwnAddressEvery = 5 * time.Minute
 	ownAddressRetry = 30 * time.Second
+	// ownAddressSkew is how far after now a record's newest answer may be and still be believed,
+	// before this process's probe has answered: a clock adjusted by less moves nothing.
+	ownAddressSkew = time.Minute
 	// ownAddressTimeout bounds one probe whole, its connection, its TLS and its body.
 	ownAddressTimeout = 5 * time.Second
 	// maxOwnAddressBody is the most a probe's answer may be: an address and its newline,
@@ -102,6 +105,9 @@ type OwnAddresses struct {
 	// unsaved says what is held has not been written since it changed: written again at every
 	// Learn, whatever the probe answers, until it is.
 	unsaved bool
+	// answered is when this process's probe last answered, on the clock's monotonic reading, which
+	// is what its freshness is judged by once there is one (#1509).
+	answered time.Time
 }
 
 // Refuses says whether this node vouches for refusing its own address (#1509, #1512): it learns one,
@@ -160,11 +166,26 @@ func (o *OwnAddresses) Answer() OwnAddressAnswer {
 		return OwnAddressUnreadable
 	case len(o.seen) == 0:
 		return OwnAddressLearning
-	case o.now().Sub(newestOf(o.seen)) > OwnAddressFreshFor:
+	case !o.freshLocked():
 		return OwnAddressStale
 	}
 
 	return OwnAddressYes
+}
+
+// freshLocked says whether the node's newest answer is within OwnAddressFreshFor: this process's
+// own, on the clock's monotonic reading, once its probe has answered; before that the record's, only
+// when its newest is not after now, since one written while the clock ran ahead would vouch until
+// the clock caught up, and answeredAt keeps every later answer after it (#1509). The caller holds mu.
+func (o *OwnAddresses) freshLocked() bool {
+	now := o.now()
+	if !o.answered.IsZero() {
+		return now.Sub(o.answered) <= OwnAddressFreshFor
+	}
+
+	newest := newestOf(o.seen)
+
+	return !newest.After(now.Add(ownAddressSkew)) && now.Sub(newest) <= OwnAddressFreshFor
 }
 
 type seenAddress struct {
@@ -260,7 +281,8 @@ func (o *OwnAddresses) loadLocked() {
 		if err.Error() != o.unread {
 			o.unread = err.Error()
 			o.log.Error("could not read the own addresses this node learned before, so only those it learns now "+
-				"are refused to workspaces, and the record is not written over; it is read again at every sweep",
+				"are refused to workspaces, and the record is not written over; it is read again whenever what is "+
+				"held is asked",
 				"path", o.path, "error", err)
 		}
 
@@ -478,15 +500,16 @@ func (o *OwnAddresses) Learn(ctx context.Context) bool {
 	if err != nil {
 		// NEVER THE ADDRESS, never the URL: a URL may carry a token, and an answer is the owner's.
 		o.log.Warn("this node's own-address probe answered nothing certain, so the addresses it learned before "+
-			"stay refused to workspaces; it is asked again at the next sweep", "error", err)
+			"stay refused to workspaces; it is asked again soon", "error", err)
 	}
 
 	o.mu.Lock()
 	o.loadLocked()
 
 	if err == nil {
-		o.seen = mergeSeen(o.seen, []seenAddress{{addr: addr, last: answeredAt(o.seen, o.now().UTC())}})
-		o.unsaved = true
+		now := o.now()
+		o.seen = mergeSeen(o.seen, []seenAddress{{addr: addr, last: answeredAt(o.seen, now.UTC())}})
+		o.unsaved, o.answered = true, now
 	}
 
 	loaded, unsaved, held := o.loaded, o.unsaved, len(o.seen)
@@ -504,8 +527,15 @@ func (o *OwnAddresses) Learn(ctx context.Context) bool {
 
 	recorded, err := o.read()
 	if err != nil {
+		// A RECORD THAT BECAME UNREADABLE IS ONE THAT CANNOT BE READ (#1512): what it holds now is not
+		// known, so the node cannot vouch until it reads, or is moved aside.
+		o.mu.Lock()
+		o.loaded, o.unread = false, err.Error()
+		o.mu.Unlock()
+
 		o.log.Error("could not read the own addresses this node keeps before writing them, so it does not write "+
-			"over them; it refuses what it learned all the same, and tries again at the next sweep", "error", err)
+			"over them and cannot vouch for refusing its address until it reads or is moved aside; it refuses "+
+			"what it learned all the same", "path", o.path, "error", err)
 
 		return answered
 	}
@@ -518,7 +548,7 @@ func (o *OwnAddresses) Learn(ctx context.Context) bool {
 
 	if err := o.write(keep); err != nil {
 		o.log.Error("could not keep this node's own addresses for its next process, which refuses only what it "+
-			"learns itself until this is written; it is written again at the next sweep", "error", err)
+			"learns itself until this is written; it is written again at the probe's next answer", "error", err)
 
 		return answered
 	}
@@ -542,11 +572,19 @@ func (o *OwnAddresses) Run(ctx context.Context, every time.Duration, changed fun
 
 	retry := min(ownAddressRetry, every)
 
+	// WHAT WAS HELD AT THE LAST TURN, carried, never read again before an ask: a record that became
+	// readable meanwhile is loaded by that read, and would otherwise be told to nobody. A SET, so
+	// two uplinks answering in turn change nothing.
+	held := heldSet(o.Held())
+
 	for {
-		before, beforeAnswer := o.Held(), o.Answer()
 		answered := o.Learn(ctx)
 
-		if after, afterAnswer := o.Held(), o.Answer(); !slices.Equal(before, after) || beforeAnswer != afterAnswer {
+		// NOTHING TOLD ONCE STOPPING: a rewrite on a cancelled context would read every table as
+		// unreadable, and close what it could not judge.
+		if now := heldSet(o.Held()); !slices.Equal(held, now) && ctx.Err() == nil {
+			held = now
+
 			changed(ctx)
 		}
 
@@ -567,6 +605,13 @@ func (o *OwnAddresses) Run(ctx context.Context, every time.Duration, changed fun
 		case <-timer.C:
 		}
 	}
+}
+
+// heldSet is held in one order, whatever order it was answered in.
+func heldSet(held []netip.Addr) []netip.Addr {
+	slices.SortFunc(held, func(a, b netip.Addr) int { return a.Compare(b) })
+
+	return held
 }
 
 // answeredAt is when an answer is seen: now, or just after the newest time held when the clock is

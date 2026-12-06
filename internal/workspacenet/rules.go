@@ -316,6 +316,9 @@ func OwnScript(own []netip.Prefix) (string, error) {
 // HostTables are the tables HostScript makes, written family name, for listing them.
 func HostTables() []string { return []string{hostTable, hostNATTable} }
 
+// OwnTables is the table OwnScript writes into, for proving it alone (#1510).
+func OwnTables() []string { return []string{hostTable} }
+
 // NamespaceTables is the table NamespaceScript makes, for listing it.
 func NamespaceTables() []string { return []string{namespaceTable} }
 

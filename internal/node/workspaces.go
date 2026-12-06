@@ -1140,7 +1140,10 @@ func (r *Runner) workspaceLaunch(
 		if kind == nodeapi.CommandWorkspaceFork {
 			forkRefused(err, out)
 		}
-		r.answerFailedStart(ctx, host, name, cmd.Volume, learning, out)
+		// A START ITS EGRESS REFUSED FOR THE OWN ADDRESS (#1509) is one on a node that could not vouch for
+		// it, whatever is read after: a probe that answers between the refusal and that read would
+		// otherwise make a refused restore read as nothing started.
+		r.answerFailedStart(ctx, host, name, cmd.Volume, learning || errors.Is(err, egress.ErrOwnAddressUnlearned), out)
 
 		return fmt.Errorf("start workspace %s from golden snapshot %s: %w", cmd.Workspace, cmd.Snapshot, err)
 	}
@@ -1277,7 +1280,12 @@ func (r *Runner) workspaceResume(ctx context.Context, cmd nodeapi.WorkspaceComma
 
 	resumed, err := host.ResumeWorkspace(ctx, spec, providerGenerationEvidence(*cmd.GenerationEvidence), sealer)
 	if err != nil {
-		out.NothingStarted = r.nothingStarted(ctx, name)
+		// A RESUME REFUSED FOR THE OWN ADDRESS, OR ON A NODE THAT CAN NO LONGER VOUCH FOR IT (#1509), says
+		// neither: the answer goes stale with the clock between the read above and its egress, and a
+		// resume answered nothing started is sent to recovery, where this one is asked again.
+		if !errors.Is(err, egress.ErrOwnAddressUnlearned) && ownAddressLearned(r.provider) == nil {
+			out.NothingStarted = r.nothingStarted(ctx, name)
+		}
 
 		return fmt.Errorf("resume workspace %s: %w", cmd.Workspace, err)
 	}

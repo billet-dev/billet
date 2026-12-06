@@ -126,8 +126,16 @@ func TestTheCheckSaysWhenTheOwnAddressIsStaleOrUnreadable(t *testing.T) {
 			[]string{"STALE", "more than 1h0m0s", "starts no workspace or browser session", "still refuses every address"},
 			nil},
 		{"unreadable", stagedOwn{readErr: errors.New("the record is not one this billet writes")},
-			[]string{"COULD NOT TELL", "move it aside (mv /var/lib/billet/node/own-addresses.json " +
-				"/var/lib/billet/node/own-addresses.json.unread)", "never writes over the record"}, nil},
+			[]string{"COULD NOT TELL", `move it aside (mv "/var/lib/billet/node/own-addresses.json" ` +
+				`"/var/lib/billet/node/own-addresses.json.unread")`, "never writes over the record"}, nil},
+		// THE NEWEST, WHEREVER IT IS IN THE RECORD.
+		{"fresh, recorded after an older one", stagedOwn{recorded: []egress.OwnAddressSeen{
+			{Address: netip.MustParseAddr("198.51.100.20"), LastSeen: time.Now().Add(-2 * time.Hour)},
+			{Address: netip.MustParseAddr("203.0.113.7"), LastSeen: time.Now().Add(-5 * time.Minute)}}},
+			[]string{"2 in the node's record"}, []string{"STALE", "COULD NOT TELL"}},
+		{"recorded ahead of the clock", stagedOwn{recorded: []egress.OwnAddressSeen{{Address: netip.MustParseAddr(
+			"203.0.113.7"), LastSeen: time.Now().Add(10 * time.Minute)}}},
+			[]string{"COULD NOT TELL how fresh it is", "starts no workspace or browser session"}, []string{"STALE"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -150,7 +158,7 @@ func TestTheCheckSaysWhenTheOwnAddressIsStaleOrUnreadable(t *testing.T) {
 				}
 			}
 
-			if strings.Contains(said, "203.0.113") {
+			if strings.Contains(said, "203.0.113") || strings.Contains(said, "198.51.100") {
 				t.Errorf("the check names an address unasked:\n%s", said)
 			}
 		})

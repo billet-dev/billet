@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -150,7 +151,7 @@ func TestTheProbesLoopBacksOffAndTellsWhatChanged(t *testing.T) {
 			n := len(asked)
 			mu.Unlock()
 
-			if n <= 3 || n == 5 {
+			if n <= 6 || n == 8 {
 				return nil, errors.New("the probe is unreachable")
 			}
 
@@ -171,20 +172,21 @@ func TestTheProbesLoopBacksOffAndTellsWhatChanged(t *testing.T) {
 			})
 		}()
 
-		time.Sleep(13 * time.Minute)
+		time.Sleep(25 * time.Minute)
 		synctest.Wait()
 		stop()
 		<-done
 
-		// A FAILURE AFTER AN ANSWER IS ASKED AGAIN AFTER 30 S, the backoff begun anew.
-		want := []time.Duration{0, 30 * time.Second, 90 * time.Second, 210 * time.Second, 510 * time.Second,
-			540 * time.Second}
+		// UP TO THE INTERVAL, NEVER PAST IT, and a failure after an answer is asked again after 30 s, the
+		// backoff begun anew.
+		want := []time.Duration{0, 30 * time.Second, 90 * time.Second, 210 * time.Second, 450 * time.Second,
+			750 * time.Second, 1050 * time.Second, 1350 * time.Second, 1380 * time.Second}
 		if !slices.Equal(asked, want) {
 			t.Fatalf("asked at %v, want %v", asked, want)
 		}
 
 		// THE ANSWER'S LEARNING, AND THE NODE NOW VOUCHING, ARE ONE CHANGE, told when it is learned.
-		if !slices.Equal(changed, []time.Duration{210 * time.Second}) {
+		if !slices.Equal(changed, []time.Duration{1050 * time.Second}) {
 			t.Fatalf("told of a change at %v, want once, when the address was learned", changed)
 		}
 	})
@@ -206,10 +208,18 @@ func TestAPublicGuestIsNotRestoredWhileTheOwnRecordCannotBeRead(t *testing.T) {
 		name     string
 		policy   func(t *testing.T) *Policy
 		restored bool
+		// noRules has the tables hold nothing of it, so it is restored from its record alone; held is
+		// what this process learned before the restore.
+		noRules bool
+		held    []string
 	}{
-		{"a full workspace", func(*testing.T) *Policy { return Public() }, false},
-		{"an open routed guest", func(*testing.T) *Policy { return Observe() }, false},
-		{"a limited workspace", func(t *testing.T) *Policy { return listed(t, "example.com") }, true},
+		{"a full workspace", func(*testing.T) *Policy { return Public() }, false, false, nil},
+		{"an open routed guest", func(*testing.T) *Policy { return Observe() }, false, false, nil},
+		{"an open routed guest with no rules", func(*testing.T) *Policy { return Observe() }, false, true, nil},
+		{"a limited workspace", func(t *testing.T) *Policy { return listed(t, "example.com") }, true, false, nil},
+		// SOMETHING HELD: refused whatever the record held, so the guest runs refusing it.
+		{"a full workspace, an address held", func(*testing.T) *Policy { return Public() }, true, false,
+			[]string{"203.0.113.7"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -224,13 +234,20 @@ func TestAPublicGuestIsNotRestoredWhileTheOwnRecordCannotBeRead(t *testing.T) {
 			}
 
 			h.own = own
+			own.hold(c.held...)
 			h.Prepare(t.Context())
 
 			if err := h.writeFile(aWorkspace(), c.policy(t), 0xb1e70005); err != nil {
 				t.Fatal(err)
 			}
 
-			closedTables(t, f, "bw-7")
+			if c.noRules {
+				f.mu.Lock()
+				f.tableListing = func(string) string { return `{"nftables":[]}` }
+				f.mu.Unlock()
+			} else {
+				closedTables(t, f, "bw-7")
+			}
 
 			h.Reconcile(t.Context(), map[string]bool{guestKey: true})
 
@@ -240,6 +257,13 @@ func TestAPublicGuestIsNotRestoredWhileTheOwnRecordCannotBeRead(t *testing.T) {
 			}
 
 			if c.restored {
+				if len(c.held) > 0 {
+					if refused := refusedNets(t, scriptWith(t, f, "add chain inet billet_egress_routed job_"+guestKey),
+						guestKey); !slices.Contains(refused, "203.0.113.7/32") {
+						t.Errorf("a guest restored while an address is held is refused %v, want it", refused)
+					}
+				}
+
 				return
 			}
 
@@ -305,8 +329,20 @@ func TestAWorkspaceThatDoesNotRefuseAHeldOwnAddressIsClosedWhenItCannotBeFixed(t
 				f.mu.Unlock()
 			}
 
+			var refused atomic.Int32
+
 			if !c.installs {
-				failInstalls(f)
+				f.mu.Lock()
+				f.refuse = func(script string, _ []string) error {
+					if strings.Contains(script, "redirect to :") {
+						refused.Add(1)
+
+						return errors.New("Error: Could not process rule: Operation not permitted")
+					}
+
+					return nil
+				}
+				f.mu.Unlock()
 			}
 
 			if c.learnsOne {
@@ -320,6 +356,10 @@ func TestAWorkspaceThatDoesNotRefuseAHeldOwnAddressIsClosedWhenItCannotBeFixed(t
 
 			before := len(f.allScripts())
 			h.verify(t.Context())
+
+			if !c.installs && refused.Load() == 0 {
+				t.Fatal("no rewrite was asked, so its refusal proves nothing")
+			}
 
 			closed := slices.ContainsFunc(f.allScripts()[before:], func(s string) bool { return strings.Contains(s, drop) })
 			if closed != c.closed {
@@ -351,6 +391,25 @@ func TestTheOwnAddressIsRefusedBeforeTheStorageNetwork(t *testing.T) {
 	h := aHost(t, f)
 	h.own = heldOwn(t, "203.0.113.7")
 	h.Prepare(t.Context())
+
+	// THROUGH THE HOST, the binding it writes from holds the addresses it holds.
+	elsewhere, err := listed(t, "example.com").WithStorage([]netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := h.Attach(t.Context(), aWorkspace(), elsewhere); err != nil {
+		t.Fatal(err)
+	}
+
+	written := scriptWith(t, f, "add chain inet billet_egress_routed job_"+guestKey)
+	if ownAt, storageAt := strings.Index(written, "ip daddr { 203.0.113.7/32 } goto deny_"+guestKey),
+		strings.Index(written, "meta mark set"); ownAt < 0 || storageAt < 0 || ownAt > storageAt {
+		t.Fatalf("the host wrote no refusal of its own address ahead of the storage network (%d, %d):\n%s", ownAt,
+			storageAt, written)
+	}
+
+	h.Detach(t.Context(), guestKey)
 
 	p, err := listed(t, "example.com").WithStorage([]netip.Prefix{netip.MustParsePrefix("203.0.113.0/24")})
 	if err != nil {

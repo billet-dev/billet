@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"log/slog"
+	"maps"
 	"net"
 	"net/netip"
 	"os"
@@ -48,9 +49,11 @@ type workspaceHost struct {
 	// hostScript is the last ruleset the host's rules were put in force with.
 	hostScript  string
 	hostApplied int
-	// ownScript is the last own addresses' chain written alone (#1510), and ownApplied how many.
+	// ownScript is the last own addresses' chain written alone (#1510), and ownApplied how many;
+	// shortOwn names a chain such a write leaves empty, as a flush someone else ran would.
 	ownScript  string
 	ownApplied int
+	shortOwn   string
 	// events is what happened, in order.
 	events []string
 	// netns is the --netns the jailer was given.
@@ -186,6 +189,18 @@ func (w *workspaceHost) observe(t *testing.T) func(bin string, args []string) er
 		defer w.mu.Unlock()
 
 		switch {
+		case bin == nftBinary && len(args) == 5 && args[1] == "list" && args[2] == "table":
+			// A TABLE THAT IS NOT THERE IS NOT LISTED, as nft answers one flushed away.
+			counts := w.host
+			if inside {
+				counts = w.inside
+			}
+
+			if !slices.ContainsFunc(slices.Collect(maps.Keys(counts)), func(chain string) bool {
+				return strings.HasPrefix(chain, args[3]+" "+args[4]+" ")
+			}) {
+				return errors.New("Error: No such file or directory")
+			}
 		case strings.HasSuffix(bin, "jailer"):
 			w.events = append(w.events, "jailer")
 
@@ -266,7 +281,7 @@ func (w *workspaceHost) observe(t *testing.T) func(bin string, args []string) er
 						w.host = workspacenet.RuleCounts{}
 					}
 
-					for chain, n := range applied(t, path, "") {
+					for chain, n := range applied(t, path, w.shortOwn) {
 						w.host[chain] = n
 					}
 
@@ -3124,8 +3139,8 @@ func TestTheOwnAddressesAreWrittenWithTheHostsNetworksUnread(t *testing.T) {
 	before, ownBefore := w.hostApplied, w.ownApplied
 	w.mu.Unlock()
 
-	if err := h.p.ensureHostRules(t.Context()); err == nil {
-		t.Error("the host's rules with its networks unread were taken for written")
+	if err := h.p.ensureHostRules(t.Context()); err == nil || !strings.Contains(err.Error(), "which networks this host is on") {
+		t.Errorf("the host's rules with its networks unread answered %v, want refused for them", err)
 	}
 
 	w.mu.Lock()
@@ -3140,5 +3155,41 @@ func TestTheOwnAddressesAreWrittenWithTheHostsNetworksUnread(t *testing.T) {
 		strings.Contains(ownScript, "mark") {
 		t.Fatalf("the own addresses' chain was not written alone, with no mark's exception (%d, then %d):\n%s",
 			ownBefore, ownAfter, ownScript)
+	}
+
+	// FLUSHED AWAY, THE ROUTES STILL UNREAD: the own chain first, then the rest back without the host's
+	// networks, as before the own chain was written alone; a table not there proves nothing held.
+	w.mu.Lock()
+	w.host = nil
+	w.mu.Unlock()
+
+	if err := h.p.ensureHostRules(t.Context()); err == nil || !strings.Contains(err.Error(), "which networks this host is on") {
+		t.Errorf("the host's rules flushed with its networks unread answered %v, want refused for them", err)
+	}
+
+	w.mu.Lock()
+	flushed, ownFlushed, held := w.hostApplied, w.ownApplied, w.host
+	w.mu.Unlock()
+
+	if flushed != after+1 || ownFlushed != ownAfter+1 || held[workspacenet.HostTables()[1]+" postrouting"] != 1 {
+		t.Fatalf("after a flush the host's rules were written %d times and the own chain %d (want once each), "+
+			"holding %v", flushed-after, ownFlushed-ownAfter, held)
+	}
+
+	// AN OWN CHAIN THAT DOES NOT HOLD AS WRITTEN REFUSES THE CALLER, before anything else is written.
+	w.mu.Lock()
+	w.shortOwn = "inet billet_workspace own"
+	w.mu.Unlock()
+
+	if err := h.p.ensureHostRules(t.Context()); err == nil || strings.Contains(err.Error(), "which networks this host is on") {
+		t.Errorf("an own chain left empty answered %v, want refused for it", err)
+	}
+
+	w.mu.Lock()
+	short := w.hostApplied
+	w.mu.Unlock()
+
+	if short != flushed {
+		t.Errorf("the host's rules were written %d more times past an own chain that did not hold", short-flushed)
 	}
 }

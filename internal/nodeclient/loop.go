@@ -184,7 +184,7 @@ type LoopOptions struct {
 	// nothing, and Workspaces is all a registration says.
 	WorkspacesNow func(ctx context.Context) *nodeapi.WorkspaceCapability
 	// OwnAddressNow reads what the node says of refusing its own public address now (#1509), asked
-	// after each sweep, cheaply and changing nothing: nodeapi.OwnAddressRefused,
+	// at every pass of the loop and every registration, cheaply and changing nothing: nodeapi.OwnAddressRefused,
 	// nodeapi.OwnAddressUnlearned, or "" for a node that learns none. A change from what is
 	// published, down as well as up, is registered again. Nil asks nothing.
 	OwnAddressNow func() string
@@ -331,6 +331,12 @@ func (o LoopOptions) ended(ending nodeending.Ending, drainRequested bool) {
 // came back claiming different capacity would move the fleet's arithmetic
 // underneath work it is still holding.
 func (o LoopOptions) registration() Registration {
+	// WHAT IT SAYS OF ITS OWN ADDRESS NOW (#1509), on every registration, a retry's and a reconnect's
+	// among them: a word published before it went stale is never sent again as yes.
+	if o.OwnAddressNow != nil {
+		o.workspaces.ownAddress(o.OwnAddressNow())
+	}
+
 	reg := Registration{
 		Provider:   o.Provider,
 		GuestOS:    o.GuestOS,
@@ -749,9 +755,9 @@ func register(
 }
 
 // errCapabilityGained ends serve when a sweep finds this node can do more with
-// workspaces, or holds more guest images, than its registration said: the answer is to
-// register again, which says it.
-var errCapabilityGained = errors.New("nodeclient: this node can do more than it registered")
+// workspaces, or holds more guest images, than its registration said, or says another
+// word of its own address (#1509): the answer is to register again, which says it.
+var errCapabilityGained = errors.New("nodeclient: this node can say more than it registered")
 
 // errControlPlaneLost ends serve when the controller a node is registered with
 // has stopped answering and the node knows another: the answer is to register
@@ -1769,13 +1775,6 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 			gainFound()
 			gained.Store(true)
 		}
-
-		// AND WHAT IT SAYS OF ITS OWN ADDRESS (#1509), which goes stale with the clock: a fall to
-		// could-not-tell is registered again as a gain is, so the plane stops placing what needs a yes.
-		if !draining && opts.OwnAddressNow != nil && opts.workspaces.ownAddress(opts.OwnAddressNow()) {
-			gainFound()
-			gained.Store(true)
-		}
 	}
 
 	for {
@@ -1799,6 +1798,15 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 		// window is a third of the certificate's life, so a node that polls at all
 		// in that time renews; one that does not is not running anyway.
 		renewIfDue(ctx, c, log, opts)
+
+		// WHAT IT SAYS OF ITS OWN ADDRESS (#1509), read on every pass, since it goes stale with the clock
+		// and its probe, on a loop of its own, answers at any time: cheap and changing nothing, and a
+		// change either way is registered again as a gain is, so the plane stops placing what needs a
+		// yes, or places it again. Not while draining, which takes no work.
+		if !draining && opts.OwnAddressNow != nil && opts.workspaces.ownAddress(opts.OwnAddressNow()) {
+			gainFound()
+			gained.Store(true)
+		}
 
 		// NOT BESIDE A DESTROY: a sweep reads the host's compute against the leases,
 		// and one mid-teardown is neither. While destroys run beside the loop the
@@ -1883,7 +1891,7 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 			idle := len(launches.inFlight()) == 0 && len(destroys.held()) == 0
 			if answered && (idle || time.Since(*gainAt.Load()) >= opts.GainWait) {
 				held, _ := opts.images.get()
-				log.Info("this node can do more than it registered; registering again once what it holds "+
+				log.Info("this node says more than it registered; registering again once what it holds "+
 					"ends", "workspaces", opts.workspaces.get(), "images", held, "idle", idle)
 
 				launches.wait()

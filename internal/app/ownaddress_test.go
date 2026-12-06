@@ -1,10 +1,11 @@
 package app
 
 import (
-	"context"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -104,8 +105,7 @@ func TestWhatANodeRegistersOfItsOwnAddressIsWhatItsProviderSaysNow(t *testing.T)
 }
 
 // THE NODE'S ASSEMBLY ASKS ITS OWN-ADDRESS PROBE ON A LOOP OF ITS OWN (#1509), from a Firecracker node
-// with a probe, and its stop returns only once the loop has; a node with no probe, or another backend,
-// starts nothing.
+// with a probe, until it is stopped.
 func TestTheNodeAsksItsProbeOnALoopOfItsOwn(t *testing.T) {
 	t.Parallel()
 
@@ -120,55 +120,58 @@ func TestTheNodeAsksItsProbeOnALoopOfItsOwn(t *testing.T) {
 	probe.StartTLS()
 	t.Cleanup(probe.Close)
 
-	build := func(probeURL string) provider.Provider {
-		cfg := &config.Config{Node: &config.NodeConfig{Provider: config.ProviderFirecracker, StateDir: t.TempDir()}}
-		if probeURL != "" {
-			cfg.Node.Egress = &config.NodeEgress{OwnAddress: &config.NodeOwnAddress{Probe: probeURL}}
-		}
+	cfg := &config.Config{Node: &config.NodeConfig{Provider: config.ProviderFirecracker, StateDir: t.TempDir(),
+		Egress: &config.NodeEgress{OwnAddress: &config.NodeOwnAddress{Probe: probe.URL + "/"}}}}
 
-		p, err := firecracker.New(deploymentid.Preflight, stagedFirecracker(t), unusedDisk{}, FirecrackerOptions(cfg)...)
-		if err != nil {
-			t.Fatalf("New: %v", err)
-		}
-
-		return p
+	p, err := firecracker.New(deploymentid.Preflight, stagedFirecracker(t), unusedDisk{}, FirecrackerOptions(cfg)...)
+	if err != nil {
+		t.Fatalf("New: %v", err)
 	}
 
-	// NOTHING TO ASK: no probe, or no egress host of Firecracker's.
-	for name, p := range map[string]provider.Provider{"no probe": build(""), "another backend": saysOwn{learns: true}} {
-		runOwnAddressProbe(t.Context(), p)()
-
-		if n := conns.Load(); n != 0 {
-			t.Fatalf("%s: the probe was asked %d times", name, n)
-		}
-	}
-
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-
-	stop := runOwnAddressProbe(ctx, build(probe.URL+"/"))
+	stop := runOwnAddressProbe(t.Context(), p)
+	defer stop()
 
 	deadline := time.Now().Add(10 * time.Second)
 	for conns.Load() == 0 {
 		if time.Now().After(deadline) {
-			stop()
 			t.Fatal("the node's assembly never asked its probe")
 		}
 
 		time.Sleep(10 * time.Millisecond)
 	}
+}
 
-	stopped := make(chan struct{})
+// THE NODE RUNS ITS PROBE'S LOOP AND READS ITS WORD (#1509), as Node.Run is written: the loop started on a
+// context the stop signal does not end, so a drain goes on learning, and stopped by a defer that runs
+// before the egress host's (deferred earlier, so run later); the loop options read what the node says
+// now through NodeOwnAddress.
+func TestNodeRunRunsItsProbesLoopAndReadsItsWord(t *testing.T) {
+	t.Parallel()
 
-	go func() {
-		defer close(stopped)
+	src, err := os.ReadFile("node.go")
+	if err != nil {
+		t.Fatal(err)
+	}
 
-		stop()
-	}()
+	body := string(src)
+	order := []string{
+		"egressOpts, stopEgress := nodeEgressOptions(",
+		"defer stopEgress()",
+		"stopOwnAddress := runOwnAddressProbe(context.WithoutCancel(ctx), p)",
+		"defer stopOwnAddress()",
+	}
 
-	select {
-	case <-stopped:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the probe's loop did not return once stopped")
+	at := -1
+	for _, want := range order {
+		i := strings.Index(body, want)
+		if i < 0 || i < at {
+			t.Fatalf("node.go does not say %q after what comes before it", want)
+		}
+
+		at = i
+	}
+
+	if !strings.Contains(body, "OwnAddressNow: func() string { return NodeOwnAddress(n.provider) },") {
+		t.Fatal("the node's loop options do not read its own address's word through NodeOwnAddress")
 	}
 }

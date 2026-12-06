@@ -3,16 +3,19 @@ package node
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/junioryono/billet/internal/agentauth"
 	"github.com/junioryono/billet/internal/config"
+	"github.com/junioryono/billet/internal/egress"
 	"github.com/junioryono/billet/internal/nodeapi"
 	"github.com/junioryono/billet/internal/provider"
 	"github.com/junioryono/billet/internal/workspace"
@@ -1604,6 +1607,65 @@ type learningSuspendingHost struct {
 }
 
 func (h learningSuspendingHost) OwnAddress() (bool, bool) { return true, h.held }
+
+// failingResumeHost is a suspendingHost on a node that learns its own address, whose resume fails with
+// err, the node's word falling to could-not-tell during it where falls says so.
+type failingResumeHost struct {
+	*suspendingHost
+
+	held  *atomic.Bool
+	falls bool
+	err   error
+}
+
+func (h failingResumeHost) OwnAddress() (bool, bool) { return true, h.held.Load() }
+
+func (h failingResumeHost) ResumeWorkspace(context.Context, provider.Spec, provider.GenerationEvidence,
+	provider.GenerationSealer,
+) (*provider.Instance, error) {
+	if h.falls {
+		h.held.Store(false)
+	}
+
+	return nil, h.err
+}
+
+// A RESUME REFUSED FOR THE OWN ADDRESS, OR ON A NODE THAT STOPPED VOUCHING FOR IT, SAYS NEITHER (#1509): the
+// answer goes stale with the clock between the node's read and its egress's, and a resume answered nothing
+// started is sent to recovery, so it is asked again instead; any other failure of a resume whose instance
+// is gone says nothing started.
+func TestAResumeRefusedForTheOwnAddressSaysNeither(t *testing.T) {
+	t.Parallel()
+
+	for name, c := range map[string]struct {
+		falls          bool
+		err            error
+		nothingStarted bool
+	}{
+		"refused for the own address": {false, fmt.Errorf("restore: %w: its probe has answered nothing for more "+
+			"than an hour", egress.ErrOwnAddressUnlearned), false},
+		"failed as the node stopped vouching": {true, errors.New("the VMM died"), false},
+		"failed while the node vouches":       {false, errors.New("the VMM died"), true},
+	} {
+		cmd := withGenerationKey(aLaunch())
+		cmd.GenerationEvidence = &nodeapi.GenerationEvidence{}
+
+		host := &suspendingHost{launchingHost: &launchingHost{fakeProvider: &fakeProvider{
+			kind: config.ProviderFirecracker, live: map[string]*provider.Instance{}}}}
+		a, node := newAllocatorWithHost(t)
+
+		failing := failingResumeHost{suspendingHost: host, held: &atomic.Bool{}, falls: c.falls, err: c.err}
+		failing.held.Store(true)
+
+		r := New(workspaceLedger{Allocator: a}, node, &fakeJIT{setID: 7}, failing, nil,
+			WithGenerationSealers(fakeGenerationSealers))
+
+		res := r.WorkspaceCommand(t.Context(), nodeapi.CommandWorkspaceResume, cmd, false)
+		if res.OK || res.Workspace == nil || res.Workspace.NotAttempted || res.Workspace.NothingStarted != c.nothingStarted {
+			t.Errorf("%s: answered %+v (%s), want nothing started %t", name, res.Workspace, res.Error, c.nothingStarted)
+		}
+	}
+}
 
 // A RESUME ON A NODE STILL LEARNING ITS OWN ADDRESS IS ASKED AGAIN, never refused (#1511): a
 // refused resume sends its workspace to recovery; once one is learned the resume goes ahead.

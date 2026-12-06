@@ -337,7 +337,9 @@ func (h *Host) RefreshOwn(ctx context.Context) {
 	h.lifecycle.Lock()
 	defer h.lifecycle.Unlock()
 
-	if h.isClosed() {
+	// NOTHING ON A CANCELLED CONTEXT: every table would read as unreadable, and a workspace whose
+	// rules lack an address just learned would be closed for a stop, not for its rules.
+	if h.isClosed() || ctx.Err() != nil {
 		return
 	}
 
@@ -1452,6 +1454,14 @@ func (h *Host) verify(ctx context.Context) {
 			netsErr = routesErr
 		}
 
+		// RULES ARE JUDGED AGAINST WHAT THEY WERE WRITTEN FROM, once this process wrote them: what they
+		// would be written from now can hold another rule (the first own address learned, #1509), which
+		// is no rule gone; and against what they would be, while nothing is known written.
+		judged := a.binding(local)
+		if a.applied != "" {
+			judged = a.installed
+		}
+
 		switch {
 		case a.lost:
 			// HELD UNTIL ITS VERDICTS PROVE IT, on every interface it is closed on, and written
@@ -1498,18 +1508,17 @@ func (h *Host) verify(ctx context.Context) {
 			// written and not proved gone are left as they are, as when no table could be read, and one
 			// this process closed has its drop written again here, since its rules were never written.
 			if a.listed && (a.applied == "" || held.enforcement(a.installed) == proofGone ||
-				(a.Kind == Routed && !refusesEach(a.installed.refuse, local.own))) {
+				(a.Kind == Routed && !refusesEach(a.installed.own, local.own))) {
 				h.closeLive(ctx, a, netsErr, held.ownGone(a))
 			}
-		case a.listed && a.Kind == Routed && a.binding(local).derived() != a.applied &&
-			held.enforcement(a.installed) == proofHeld:
+		case a.listed && a.Kind == Routed && a.applied != "" && a.binding(local).derived() != a.applied &&
+			held.enforcement(judged) == proofHeld:
 			// THE HOST'S NETWORKS OR ITS OWN ADDRESSES CHANGED, the rules written before still in force:
-			// judged against what they were written from, since what they would be written from now can
-			// hold another rule (the first own address learned, #1509), which is no rule gone.
+			// written again, which is no rule gone.
 			h.rewrite(ctx, a, local)
-		case held.enforcement(a.binding(local)) == proofGone:
+		case held.enforcement(judged) == proofGone:
 			h.reinstall(ctx, a, local, held.ownGone(a))
-		case held.enforcement(a.binding(local)) == proofUnknown:
+		case held.enforcement(judged) == proofUnknown:
 			// WHAT ITS TABLES COULD NOT SAY IS NOT WRITTEN OVER, nor its networks rewritten from it.
 			h.unproved(ctx, a, err)
 		case a.listed && a.Kind == Routed && a.binding(local).derived() != a.applied:
@@ -1533,7 +1542,7 @@ func (h *Host) unproved(ctx context.Context, a *attached, why error) {
 		h.closeLost(ctx, a)
 	case (a.closedByUs || a.closing) && a.listed:
 		h.closeLive(ctx, a, why, false)
-	case a.listed && a.Kind == Routed && !refusesEach(a.installed.refuse, h.own.prefixes()):
+	case a.listed && a.Kind == Routed && !refusesEach(a.installed.own, h.own.prefixes()):
 		// A WORKSPACE WHOSE RULES DO NOT REFUSE AN OWN ADDRESS THIS NODE HOLDS (#1510): its own address is
 		// known, needing nothing read, and what it was written from is not enough.
 		h.closeLive(ctx, a, errors.Join(why, errOwnAddressUnrefused), false)
@@ -1617,10 +1626,15 @@ func refusesEach(refuse, own []netip.Prefix) bool {
 	return true
 }
 
-// derived is what a workspace's rules hold that the host's networks decide: its refusal and, for
-// a public guest, its list. A sweep writes them again when this changes.
+// derived is what a workspace's rules hold that the host's networks and its own addresses decide:
+// its refusal, its own addresses as a set (which a wider refusal can cover and the rule ahead of its
+// storage network cannot, #1510) and, for a public guest, its list. A sweep writes them again when
+// this changes.
 func (b binding) derived() string {
-	return fmt.Sprint(b.refuse, b.public, b.prefixes)
+	own := slices.Clone(b.own)
+	slices.SortFunc(own, netip.Prefix.Compare)
+
+	return fmt.Sprint(b.refuse, own, b.public, b.prefixes)
 }
 
 // install writes a guest's rules from b, and remembers what of them the host's networks decided
@@ -1997,7 +2011,7 @@ func (h *Host) rewrite(ctx context.Context, a *attached, local hostNets) {
 	if err := h.install(ctx, a, a.binding(local)); err != nil {
 		// RULES THAT DO NOT REFUSE AN OWN ADDRESS THIS NODE HOLDS ARE NOT LEFT IN FORCE (#1510): the
 		// address is known, and a rewrite that failed writes nothing better; closed until one can be.
-		if a.listed && !refusesEach(installed.refuse, local.own) {
+		if a.listed && !refusesEach(installed.own, local.own) {
 			h.closeLive(ctx, a, errors.Join(err, errOwnAddressUnrefused), false)
 
 			return

@@ -317,6 +317,28 @@ func (p *Provider) writeHostRules(ctx context.Context) error {
 			"node does not hold it: %w", err)
 	}
 
+	// THE NODE'S OWN ADDRESSES FIRST, WRITTEN AND PROVED WHATEVER ELSE OF THE HOST CAN BE READ (#1510):
+	// they need nothing read, in a chain of their own no storage mark passes, so an address learned
+	// since is refused around every workspace even while the rest of these rules cannot be written,
+	// and kept by their count.
+	var own []netip.Prefix
+	if p.egress != nil {
+		own = p.egress.OwnPrefixes()
+	}
+
+	ownScript, err := workspacenet.OwnScript(own)
+	if err != nil {
+		return err
+	}
+
+	if err := p.applyRules(ctx, filepath.Join(p.cfg.ChrootBase, ".billet-workspace-"), ownScript, nil); err != nil {
+		return err
+	}
+
+	if err := p.tablesHold(ctx, workspacenet.OwnTables(), ownScript); err != nil {
+		return err
+	}
+
 	guests, err := p.guestNetworks()
 	if err != nil {
 		return err
@@ -331,14 +353,11 @@ func (p *Provider) writeHostRules(ctx context.Context) error {
 	// beside the internal ranges, so a workspace whose own chain is gone still reaches none of
 	// its host's neighbours. Ones that cannot be read refuse the host's rules, as the guard does.
 	var (
-		onLink, own []netip.Prefix
-		onLinkErr   error
+		onLink    []netip.Prefix
+		onLinkErr error
 	)
 
 	if p.egress != nil {
-		// THE NODE'S OWN ADDRESSES, known whatever else of the host can be read (#1510).
-		own = p.egress.OwnPrefixes()
-
 		if err := p.egress.CheckWorkspaceStorage(ctx); err != nil {
 			return fmt.Errorf("firecracker: could not tell that the host's guard keeps workspaces off its "+
 				"storage network: %w", err)
@@ -361,24 +380,7 @@ func (p *Provider) writeHostRules(ctx context.Context) error {
 	// proved in force stay as they are, and rules that are gone come back without the host's
 	// networks, which refuse every other guest, the internal ranges and the host itself, and
 	// are written whole again once the networks read. Either way the caller is refused.
-	//
-	// BUT THE NODE'S OWN ADDRESSES ARE WRITTEN AND PROVED WHATEVER (#1510): they need nothing read,
-	// and rules kept by their count would hold an address learned since only in the workspace's own
-	// chain, which a recovery can leave open.
 	if onLinkErr != nil {
-		ownScript, err := workspacenet.OwnScript(own)
-		if err != nil {
-			return errors.Join(onLinkErr, err)
-		}
-
-		if err := p.applyRules(ctx, filepath.Join(p.cfg.ChrootBase, ".billet-workspace-"), ownScript, nil); err != nil {
-			return errors.Join(onLinkErr, err)
-		}
-
-		if err := p.hostRulesHold(ctx, ownScript); err != nil {
-			return errors.Join(onLinkErr, err)
-		}
-
 		if p.hostRulesHold(ctx, script) == nil {
 			return onLinkErr
 		}
@@ -399,9 +401,15 @@ func (p *Provider) writeHostRules(ctx context.Context) error {
 
 // hostRulesHold says whether the host's tables hold every rule script makes.
 func (p *Provider) hostRulesHold(ctx context.Context, script string) error {
+	return p.tablesHold(ctx, workspacenet.HostTables(), script)
+}
+
+// tablesHold says whether tables, listed whole, hold every rule script makes: a table that
+// cannot be listed, as one flushed away cannot, holds none.
+func (p *Provider) tablesHold(ctx context.Context, tables []string, script string) error {
 	listed := workspacenet.RuleCounts{}
 
-	for _, table := range workspacenet.HostTables() {
+	for _, table := range tables {
 		family, name, _ := strings.Cut(table, " ")
 
 		out, err := p.run(ctx, nftBinary, []string{"-j", "list", "table", family, name})

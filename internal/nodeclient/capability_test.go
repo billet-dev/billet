@@ -161,3 +161,25 @@ func TestWhatANodeSaysOfItsOwnAddressFollowsWhatItSaysNow(t *testing.T) {
 		t.Fatal("a node that published nothing published an own address")
 	}
 }
+
+// EVERY REGISTRATION SAYS WHAT THE NODE SAYS OF ITS OWN ADDRESS NOW (#1509), a retry's and a reconnect's
+// among them: a word published before it went stale is never sent again as yes.
+func TestEveryRegistrationSaysTheOwnAddressAsItIsNow(t *testing.T) {
+	t.Parallel()
+
+	said := nodeapi.OwnAddressUnlearned
+	o := LoopOptions{
+		OwnAddressNow: func() string { return said },
+		workspaces: newWorkspaceCapability(&nodeapi.WorkspaceCapability{Store: "ceph:s/p", Runs: true,
+			OwnAddress: nodeapi.OwnAddressRefused}),
+	}
+
+	if got := o.registration().Workspaces; got == nil || got.OwnAddress != nodeapi.OwnAddressUnlearned || !got.Runs {
+		t.Fatalf("a registration after the word fell said %+v, want could-not-tell and what it runs", got)
+	}
+
+	said = nodeapi.OwnAddressRefused
+	if got := o.registration().Workspaces; got == nil || got.OwnAddress != nodeapi.OwnAddressRefused {
+		t.Fatalf("a registration after the word rose said %+v, want yes", got)
+	}
+}

@@ -277,8 +277,9 @@ func (r *Runner) browserLaunch(ctx context.Context, cmd nodeapi.WorkspaceCommand
 		// ended a session's fork an earlier process left and restored it afresh, which its egress
 		// refused, and the start is asked again, its profile kept.
 		// AND ONE THAT CAN NO LONGER VOUCH FOR IT (#1509): its answer goes stale with the clock, so a start
-		// begun fresh can be refused for it.
-		learning = learning || ownAddressLearned(r.provider) != nil
+		// begun fresh can be refused for it, and a refusal for it says so whatever is read after, since
+		// a probe can answer between the two.
+		learning = learning || errors.Is(err, egress.ErrOwnAddressUnlearned) || ownAddressLearned(r.provider) != nil
 		out.NothingStarted = !learning && r.nothingStarted(ctx, name)
 
 		// A START THAT PROVED NOTHING STARTED IS ENDED, and no destroy follows it: its

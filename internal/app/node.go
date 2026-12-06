@@ -435,9 +435,11 @@ func (n *Node) Run(ctx context.Context, host NodeHost) error {
 	runnerOpts = append(runnerOpts, egressOpts...)
 
 	// THE NODE'S OWN-ADDRESS PROBE ON A LOOP OF ITS OWN (#1509), from before the runner takes any work,
-	// so a start waits on no sweep to learn it, and a probe that tarpits delays no repair. Stopped, and
-	// joined, before the egress host closes.
-	stopOwnAddress := runOwnAddressProbe(ctx, p)
+	// so a start waits on no sweep to learn it, and a probe that tarpits delays no repair. NOT ENDED BY
+	// THE SIGNAL, since a drain goes on sweeping and serving what runs, and an address the provider
+	// changes meanwhile is refused only once it is learned: stopped, and joined, by its own defer,
+	// before the egress host closes.
+	stopOwnAddress := runOwnAddressProbe(context.WithoutCancel(ctx), p)
 	defer stopOwnAddress()
 
 	// EACH WORKSPACE OWNER'S HOME (#513), where node.ceph.homes or node.efs_homes says this node
