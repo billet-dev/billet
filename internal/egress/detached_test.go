@@ -173,6 +173,41 @@ func TestAFoundGuestDetachedIsNotServedAgainAfterARescan(t *testing.T) {
 	}
 }
 
+// A DETACH WHOSE RECORD WENT ANOTHER WAY IS FORGOTTEN AT THE NEXT RECOVERY (#1483): a directory read whole that
+// holds no record of it is the proof, so nothing is kept for a record nothing will settle.
+func TestADetachWhoseRecordWentIsForgottenAtTheNextRecovery(t *testing.T) {
+	t.Parallel()
+
+	f := newFakeNft()
+	h := preparedHost(t, f)
+
+	if err := os.MkdirAll(h.stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	path := filepath.Join(h.stateDir, guestKey+recordSuffix)
+	if err := os.WriteFile(path, []byte("not a record"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	h.Detach(t.Context(), guestKey)
+
+	if !h.isDetached(guestKey) {
+		t.Fatal("a detach whose record is left was not kept")
+	}
+
+	// AN OPERATOR TAKES THE RECORD AWAY.
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+
+	h.ReconcileNamed(t.Context(), map[string]bool{}, nil)
+
+	if h.isDetached(guestKey) {
+		t.Fatal("a detach whose record went was kept past a recovery that read the directory whole")
+	}
+}
+
 // A DETACH IS KEPT ONLY WHILE A RECORD OF ITS GUEST IS (#1483): a guest with no record, an unwatched one's or one
 // whose readable record the detach removed, leaves nothing to forget, so a node detaching thousands of them holds
 // none.
