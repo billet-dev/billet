@@ -127,6 +127,125 @@
   failed_when: false
   become: true
 
+# THE SNAPSHOT IS JUDGED BEFORE THE EXECUTABLE IS HIDDEN (#1621): these read only the
+# recovery directory, so a refusal or a failed validation leaves an executable on disk
+# rather than a host with none.
+- name: Inspect the durable ledger snapshot state
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    follow: false
+  loop:
+    - "{{ billet_upgrade_recovery_dir }}/ledger.complete"
+    - "{{ billet_upgrade_recovery_dir }}/ledger.existed"
+    - "{{ billet_upgrade_recovery_dir }}/server"
+  register: billet_recovery_ledger_state
+  become: true
+
+- name: Refuse a completed ledger snapshot without its recorded directory
+  ansible.builtin.assert:
+    that:
+      - >-
+        not (
+          billet_recovery_ledger_state.results[0].stat.exists and
+          billet_recovery_ledger_state.results[1].stat.exists
+        ) or
+        (
+          billet_recovery_ledger_state.results[2].stat.exists and
+          billet_recovery_ledger_state.results[2].stat.isdir and
+          not billet_recovery_ledger_state.results[2].stat.islnk | default(false)
+        )
+    fail_msg: >-
+      The upgrade records a completed ledger snapshot, but its server directory
+      is missing or redirected. Refusing to replace the current ledger.
+
+- name: Read the previous configuration for ledger snapshot validation
+  ansible.builtin.slurp:
+    src: "{{ billet_upgrade_recovery_dir }}/{{ billet_upgrade_manifest.inputs[0].backup }}"
+  register: billet_recovery_previous_config_file
+  when:
+    - billet_recovery_ledger_state.results[0].stat.exists
+    - billet_recovery_ledger_state.results[1].stat.exists
+    - billet_upgrade_manifest.binary_existed | bool
+    - billet_upgrade_manifest.inputs[0].existed | bool
+  become: true
+
+# A HOST WHOSE PREVIOUS CONFIGURATION RUNS NO SERVER HAS NO LEDGER TO VALIDATE (#1621), as
+# the Go transaction's ledgerHost says (every step a no-op without a server section):
+# validating its server directory would ask `billet.previous check` for a server the
+# configuration never had. The directory is still put back as it was, since the
+# configuration the candidate brought may have named a server that wrote there.
+- name: Judge whether the previous configuration runs the server whose ledger is recovered
+  ansible.builtin.set_fact:
+    billet_recovery_previous_runs_server: >-
+      {{ ((billet_recovery_previous_config_file.content | b64decode | from_yaml) or {}).get('server') is mapping }}
+  when: billet_recovery_previous_config_file.content is defined
+
+- name: Point recovery validation at the durable ledger snapshot
+  ansible.builtin.set_fact:
+    billet_recovery_validation_config: >-
+      {{
+        (billet_recovery_previous_config_file.content | b64decode | from_yaml)
+        | dict2items | rejectattr('key', 'equalto', 'node') | items2dict
+        | combine(
+          {
+            'server':
+              billet_recovery_previous_server
+              | combine({'state_dir': billet_upgrade_recovery_dir + '/server'}
+                        if 'state_dir' in billet_recovery_previous_server
+                        or 'identity_dir' not in billet_recovery_previous_server else {})
+              | combine({'identity_dir': billet_upgrade_recovery_dir + '/server'}
+                        if 'identity_dir' in billet_recovery_previous_server else {})
+          },
+          recursive=true
+        )
+      }}
+  vars:
+    billet_recovery_previous_server: >-
+      {{ (billet_recovery_previous_config_file.content | b64decode | from_yaml).server }}
+  when:
+    - billet_recovery_previous_config_file.content is defined
+    - billet_recovery_previous_runs_server | bool
+
+- name: Write the isolated recovery validation configuration
+  ansible.builtin.copy:
+    content: "{{ billet_recovery_validation_config | to_nice_yaml(indent=2, sort_keys=false) }}"
+    dest: "{{ billet_upgrade_recovery_dir }}/billet-recovery-check.yaml"
+    owner: root
+    group: root
+    mode: "0600"
+  when: billet_recovery_validation_config is defined
+  become: true
+
+# The snapshot copy is unfenced BEFORE validation, so no bypass is needed at
+# all: this isolated copy has no writers the fence would stop, and the check
+# runs the PREVIOUS binary — whose fence semantics this role cannot know, so a
+# copy that needs no crossing is the only invocation that works for every
+# binary vintage.
+- name: Unfence the isolated ledger snapshot for validation
+  ansible.builtin.file:
+    path: "{{ billet_upgrade_recovery_dir }}/server/billet.maintenance"
+    state: absent
+  when: billet_recovery_validation_config is defined
+  become: true
+
+# The environment variable rides along for every vintage of billet.previous:
+# an older binary keys its cloud-preflight skip (and its fence bypass, which
+# the unfenced copy makes moot) on it, and a current binary reads it as
+# skip-the-network-probes — so a purely local rollback validation never
+# depends on AWS or GitHub being reachable.
+- name: Prove the durable ledger snapshot is valid before replacing current state
+  ansible.builtin.command:
+    argv:
+      - "{{ billet_upgrade_recovery_dir }}/billet.previous"
+      - check
+      - --config
+      - "{{ billet_upgrade_recovery_dir }}/billet-recovery-check.yaml"
+  changed_when: false
+  environment:
+    BILLET_MAINTENANCE: "1"
+  when: billet_recovery_validation_config is defined
+  become: true
+
 - name: Hide the installed executable while recovery owns the ledger
   ansible.builtin.file:
     path: /usr/bin/billet
@@ -214,115 +333,6 @@
   loop_control:
     label: "{{ item.0.item }}"
 
-- name: Inspect the durable ledger snapshot state
-  ansible.builtin.stat:
-    path: "{{ item }}"
-    follow: false
-  loop:
-    - "{{ billet_upgrade_recovery_dir }}/ledger.complete"
-    - "{{ billet_upgrade_recovery_dir }}/ledger.existed"
-    - "{{ billet_upgrade_recovery_dir }}/server"
-  register: billet_recovery_ledger_state
-  become: true
-
-- name: Refuse a completed ledger snapshot without its recorded directory
-  ansible.builtin.assert:
-    that:
-      - >-
-        not (
-          billet_recovery_ledger_state.results[0].stat.exists and
-          billet_recovery_ledger_state.results[1].stat.exists
-        ) or
-        (
-          billet_recovery_ledger_state.results[2].stat.exists and
-          billet_recovery_ledger_state.results[2].stat.isdir and
-          not billet_recovery_ledger_state.results[2].stat.islnk | default(false)
-        )
-    fail_msg: >-
-      The upgrade records a completed ledger snapshot, but its server directory
-      is missing or redirected. Refusing to replace the current ledger.
-
-- name: Read the previous configuration for ledger snapshot validation
-  ansible.builtin.slurp:
-    src: "{{ billet_upgrade_recovery_dir }}/{{ billet_upgrade_manifest.inputs[0].backup }}"
-  register: billet_recovery_previous_config_file
-  when:
-    - billet_recovery_ledger_state.results[0].stat.exists
-    - billet_recovery_ledger_state.results[1].stat.exists
-    - billet_upgrade_manifest.binary_existed | bool
-    - billet_upgrade_manifest.inputs[0].existed | bool
-  become: true
-
-# A HOST WHOSE PREVIOUS CONFIGURATION RUNS NO SERVER HAS NO LEDGER (#1621), as the Go
-# transaction's ledgerHost says (every step a no-op without a server section): the
-# snapshot of its server directory is not a ledger, and validating it would ask
-# `billet.previous check` for a server the configuration never had, failing with the
-# executable hidden. Only a configuration read and proved to name no server skips the
-# ledger; one not read leaves every ledger step as it was.
-- name: Judge whether the previous configuration runs the server whose ledger is recovered
-  ansible.builtin.set_fact:
-    billet_recovery_previous_runs_server: >-
-      {{ ((billet_recovery_previous_config_file.content | b64decode | from_yaml) or {}).get('server') is mapping }}
-  when: billet_recovery_previous_config_file.content is defined
-
-- name: Point recovery validation at the durable ledger snapshot
-  ansible.builtin.set_fact:
-    billet_recovery_validation_config: >-
-      {{
-        (billet_recovery_previous_config_file.content | b64decode | from_yaml)
-        | combine(
-          {
-            'server':
-              (billet_recovery_previous_config_file.content | b64decode | from_yaml).get('server', {})
-              | combine({'state_dir': billet_upgrade_recovery_dir + '/server'})
-          },
-          recursive=true
-        )
-      }}
-  when:
-    - billet_recovery_previous_config_file.content is defined
-    - billet_recovery_previous_runs_server | bool
-
-- name: Write the isolated recovery validation configuration
-  ansible.builtin.copy:
-    content: "{{ billet_recovery_validation_config | to_nice_yaml(indent=2, sort_keys=false) }}"
-    dest: "{{ billet_upgrade_recovery_dir }}/billet-recovery-check.yaml"
-    owner: root
-    group: root
-    mode: "0600"
-  when: billet_recovery_validation_config is defined
-  become: true
-
-# The snapshot copy is unfenced BEFORE validation, so no bypass is needed at
-# all: this isolated copy has no writers the fence would stop, and the check
-# runs the PREVIOUS binary — whose fence semantics this role cannot know, so a
-# copy that needs no crossing is the only invocation that works for every
-# binary vintage.
-- name: Unfence the isolated ledger snapshot for validation
-  ansible.builtin.file:
-    path: "{{ billet_upgrade_recovery_dir }}/server/billet.maintenance"
-    state: absent
-  when: billet_recovery_validation_config is defined
-  become: true
-
-# The environment variable rides along for every vintage of billet.previous:
-# an older binary keys its cloud-preflight skip (and its fence bypass, which
-# the unfenced copy makes moot) on it, and a current binary reads it as
-# skip-the-network-probes — so a purely local rollback validation never
-# depends on AWS or GitHub being reachable.
-- name: Prove the durable ledger snapshot is valid before replacing current state
-  ansible.builtin.command:
-    argv:
-      - "{{ billet_upgrade_recovery_dir }}/billet.previous"
-      - check
-      - --config
-      - "{{ billet_upgrade_recovery_dir }}/billet-recovery-check.yaml"
-  changed_when: false
-  environment:
-    BILLET_MAINTENANCE: "1"
-  when: billet_recovery_validation_config is defined
-  become: true
-
 - name: Find current ledger entries before restoring a completed snapshot
   ansible.builtin.find:
     paths: "{{ billet_candidate_server_state_dir }}"
@@ -331,9 +341,7 @@
     excludes:
       - billet.maintenance
   register: billet_migrated_ledger_entries
-  when:
-    - billet_recovery_ledger_state.results[0].stat.exists
-    - billet_recovery_previous_runs_server | default(true) | bool
+  when: billet_recovery_ledger_state.results[0].stat.exists
   become: true
 
 - name: Remove current ledger entries before restoring a completed snapshot
@@ -343,9 +351,7 @@
   loop: "{{ billet_migrated_ledger_entries.files | default([]) }}"
   loop_control:
     label: "{{ item.path }}"
-  when:
-    - billet_recovery_ledger_state.results[0].stat.exists
-    - billet_recovery_previous_runs_server | default(true) | bool
+  when: billet_recovery_ledger_state.results[0].stat.exists
   become: true
 
 - name: Restore the previous control-plane ledger
@@ -358,7 +364,6 @@
   when:
     - billet_recovery_ledger_state.results[0].stat.exists
     - billet_recovery_ledger_state.results[1].stat.exists
-    - billet_recovery_previous_runs_server | default(true) | bool
   become: true
 
 - name: Disable candidate services before restoring previous units
