@@ -257,6 +257,7 @@ func TestThePagesSignOutButtonEndsItsSessionAndNoOther(t *testing.T) {
 		"no origin":         {token, func(req *http.Request) { b.send(req) }},
 		"another origin":    {token, func(req *http.Request) { b.send(req); req.Header.Set("Origin", "https://evil.example") }},
 		"no token":          {"", func(req *http.Request) { b.send(req); req.Header.Set("Origin", origin) }},
+		"an empty token":    {"\x00empty", func(req *http.Request) { b.send(req); req.Header.Set("Origin", origin) }},
 		"another session's": {otherToken, func(req *http.Request) { b.send(req); req.Header.Set("Origin", origin) }},
 		// A TOKEN OF ANOTHER PURPOSE: the link form's, for this very session.
 		"the link form's": {r.srv.linkFormToken(sessionID), func(req *http.Request) {
@@ -265,7 +266,11 @@ func TestThePagesSignOutButtonEndsItsSessionAndNoOther(t *testing.T) {
 		}},
 	} {
 		form := url.Values{}
-		if edit.token != "" {
+		switch edit.token {
+		case "":
+		case "\x00empty":
+			form.Set(signOutFormField, "")
+		default:
 			form.Set(signOutFormField, edit.token)
 		}
 
@@ -276,7 +281,8 @@ func TestThePagesSignOutButtonEndsItsSessionAndNoOther(t *testing.T) {
 
 		// A FORM REFUSED FOR ITS TOKEN IS ANSWERED A PAGE; one refused for its origin is the
 		// edge's JSON, as it always was, before anything of the session was read.
-		if wantPage := name == "no token" || name == "another session's" || name == "the link form's"; wantPage !=
+		// A REQUEST WITHOUT THE FORM'S FIELD is no form, answered as the app is.
+		if wantPage := name == "an empty token" || name == "another session's" || name == "the link form's"; wantPage !=
 			strings.Contains(rec.Header().Get("Content-Type"), "text/html") {
 			t.Errorf("%s: answered %s", name, rec.Header().Get("Content-Type"))
 		}

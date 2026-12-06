@@ -646,12 +646,12 @@ func (s *Server) signOut(w http.ResponseWriter, r *http.Request) {
 	// (#1580), which a form posts since it cannot set a header.
 	byForm, err := s.checkSignOut(r, row.CSRFHash)
 	switch {
-	case err != nil && len(r.Header.Values(webauth.CSRFHeader)) == 0:
+	case err != nil && fromForm(r):
 		// A PAGE'S FORM REFUSED (a page drawn for an earlier session of this browser) is
 		// answered with a page, naming nothing of a header the form never sent.
 		s.page(w, http.StatusForbidden, "", errorPage{Title: "This page is out of date",
-			Words: "Its sign-out was for another session of this browser; open this control plane's page again " +
-				"and sign out there"})
+			Words: "This page's sign-out no longer matches this browser's session; open this control plane's " +
+				"page again and sign out there"})
 
 		return
 	case err != nil:

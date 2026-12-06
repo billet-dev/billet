@@ -224,13 +224,25 @@ func (s *Server) checkSignOut(r *http.Request, csrfHash string) (bool, error) {
 // form (a page left open past its session's end) is shown that it is signed out, and the app's
 // request answered 204, as it always was. Nothing here grants or ends anything.
 func (s *Server) signedOutAnswer(w http.ResponseWriter, r *http.Request) {
-	if err := r.ParseForm(); err == nil && len(r.PostForm[signOutFormField]) > 0 {
+	if fromForm(r) {
 		s.page(w, http.StatusOK, "", signedOutPage{Ways: s.signInWays()})
 
 		return
 	}
 
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// fromForm says a sign-out came from the page's form: its field posted, and no CSRF header,
+// which a form cannot set. Whatever else asks is answered as the app is.
+func fromForm(r *http.Request) bool {
+	if len(r.Header.Values(webauth.CSRFHeader)) > 0 {
+		return false
+	}
+
+	err := r.ParseForm()
+
+	return err == nil && len(r.PostForm[signOutFormField]) > 0
 }
 
 func firstOf(values ...string) string {

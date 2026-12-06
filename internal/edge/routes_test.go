@@ -168,9 +168,13 @@ func TestTheRouteTableNamesEveryRouteTheEdgeServes(t *testing.T) {
 
 	// NO API PATH SHADOWED BY A ROUTE THE EDGE MOUNTS FOR EVERY METHOD, whatever the method the
 	// document names: such a route takes the path's every request ahead of the API.
+	wildcard := regexp.MustCompile(`\{[^}]+\}`)
+
 	for pattern := range methodless {
 		for _, api := range apiRoutes(t) {
-			if _, path, _ := strings.Cut(api, " "); path == pattern {
+			// COMPARED AS THE MUX MATCHES THEM, whatever each names its variables.
+			if _, path, _ := strings.Cut(api, " "); wildcard.ReplaceAllString(path, "{}") ==
+				wildcard.ReplaceAllString(pattern, "{}") {
 				t.Errorf("the edge mounts %s for every method, which shadows the API's %s", pattern, api)
 			}
 		}
