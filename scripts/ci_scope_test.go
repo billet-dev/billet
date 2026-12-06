@@ -77,7 +77,7 @@ func scopeRepo(t *testing.T, change func(t *testing.T, dir string)) string {
 // ciFamilies is every family scripts/ci-scope.sh decides, in its output order.
 var ciFamilies = []string{
 	"host_lifecycle", "postgres", "postgres_command", "postgres_retirement", "package_lifecycle",
-	"terraform", "terraform_consumer_floor", "terraform_lint", "replay", "lint",
+	"terraform", "terraform_consumer_floor", "terraform_lint", "replay", "lint", "app",
 }
 
 // runScope runs the classifier and returns the families it selected, sorted,
@@ -450,6 +450,13 @@ func TestCIScopeMapsEachPathToItsFamilies(t *testing.T) {
 		{"sdk/live-view/embed.go", families(append([]string{"postgres", "replay"}, application...)...)},
 		{"sdk/live-view/viewer/core.js", families(append([]string{"replay"}, application...)...)},
 		{"sdk/live-view/react-native/BilletLiveView.js", families(append([]string{"replay"}, application...)...)},
+		// The app (#519): Go the edge embeds, its committed export and its sources, which its
+		// own job builds, and the API's document its client is generated from.
+		{"app/embed.go", families(append([]string{"app", "postgres", "replay"}, application...)...)},
+		{"app/src/app/index.tsx", families(append([]string{"app", "replay"}, application...)...)},
+		{"app/dist/index.html", families(append([]string{"app", "replay"}, application...)...)},
+		{"app/package-lock.json", families(append([]string{"app", "replay"}, application...)...)},
+		{"internal/api/openapi.json", families(append([]string{"app", "replay"}, application...)...)},
 		{"internal/server/listener_test.go", families(append([]string{"replay"}, application...)...)},
 		{"internal/provider/docker/docker.go", families(append([]string{"postgres", "replay"}, application...)...)},
 		{"internal/provider/provider.go", families(append([]string{"postgres", "replay"}, application...)...)},

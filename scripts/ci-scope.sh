@@ -30,7 +30,7 @@
 set -euo pipefail
 
 families=(host_lifecycle postgres postgres_command postgres_retirement package_lifecycle
-	terraform terraform_consumer_floor terraform_lint replay lint)
+	terraform terraform_consumer_floor terraform_lint replay lint app)
 
 # The selected families, space-delimited with a space at each end, so membership
 # is one exact-word match. Not an associative array: a Mac's bash is 3.2.
@@ -108,7 +108,7 @@ is_replay_input() {
 		internal/tokenbroker/* | internal/usage/* | internal/version/* | internal/wallmeter/* | internal/wirecert/* | internal/wireshare/* | \
 		internal/workspace/* | internal/workspacectl/* | internal/thinpool/* | internal/thinroot/* | internal/workspacenet/* | \
 		internal/sealing/* | internal/workspacesecret/* | internal/onepassword/* | internal/guestsecrets/* | internal/guestcheckout/* | internal/guestclone/* | internal/guestagentstate/* | internal/guestsetup/* | internal/deployarchive/* | internal/goldenspec/* | \
-		internal/contextstore/* | sdk/live-view/*) return 0 ;;
+		internal/contextstore/* | sdk/live-view/* | app/*) return 0 ;;
 	# internal/lifeops embeds the units and plists, so the harness builds deploy.
 	deploy/*) return 0 ;;
 	# And the EC2 provider builds the top of scripts/, for the AMI's build it
@@ -152,11 +152,21 @@ classify() {
 	esac
 
 	# sdk/ is Go the binary embeds (the live view's page and scripts, #1026), and the
-	# JavaScript beside it the suite runs: everything that builds billet reads it.
+	# JavaScript beside it the suite runs: everything that builds billet reads it. So is
+	# app/ (#519): the app's committed export and router, which the edge embeds.
 	case "$p" in
-	cmd/* | internal/* | deploy/* | sdk/* | scripts/build-guest-image.sh)
+	cmd/* | internal/* | deploy/* | sdk/* | app/* | scripts/build-guest-image.sh)
 		known=0
 		select_families host_lifecycle postgres_command postgres_retirement package_lifecycle terraform lint
+		;;
+	esac
+
+	# THE APP'S JOB (#519) builds app/ from its sources and the API's document it generates
+	# its client from, and holds what it writes to what is committed.
+	case "$p" in
+	app/* | internal/api/openapi.json)
+		known=0
+		select_families app
 		;;
 	esac
 
