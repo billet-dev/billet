@@ -63,6 +63,9 @@ type BrowserSessionRequest struct {
 	// FireKeepAlive: such a session is placed only on a node that runs a probe
 	// (KeepAliveWireVersion).
 	KeepAliveRun string
+	// AllowedHosts is the list of hosts the session asks to be held to (#1031), within its
+	// application's and its context's; nil asks for none, and the session is held to theirs.
+	AllowedHosts []string
 }
 
 // BrowserStarted is what a session's start proved: the engine's launch, Chrome's
@@ -122,6 +125,20 @@ func (a *Allocator) createSessionTx(ctx context.Context, tx *sql.Tx, req Browser
 
 	err := func() error {
 		q := state.WriteQueries(tx)
+
+		// THE LIST IT WOULD RUN UNDER IS JUDGED FIRST (#1031), before a quota or a context's writer
+		// answers with a wait: a list no node enforces, or lists that name nothing in common, are
+		// answers no waiting changes, so none is told to try again before it.
+		hosts, err := a.sessionHostsTx(ctx, q, req)
+		if err != nil {
+			return err
+		}
+
+		// NO NODE ENFORCES A LIST YET (#1031): a session with one is refused here, never
+		// placed where it would run reaching every public destination.
+		if hosts != nil {
+			return ErrAllowedHostsNotEnforced
+		}
 
 		// A CONTEXT'S WRITER AND ITS PIN ARE DECIDED WHERE THE SESSION IS RECORDED, as its
 		// quotas are, so two persisting starts cannot each find the context free; and BEFORE
@@ -231,7 +248,7 @@ func (a *Allocator) createSessionTx(ctx context.Context, tx *sql.Tx, req Browser
 			GoldenID: golden.ID, State: browser.StateStarting, ComputeID: computeID, Asked: req.Asked,
 			Learn: req.Learn, IdleTimeout: req.IdleTimeout.Truncate(time.Second), Deadline: now.Add(req.Lifetime).UTC(),
 			StartBy: now.Add(req.StartWithin).UTC(), LastActivity: parseStamp(at), CreatedAt: parseStamp(at),
-			KeepAliveRun: req.KeepAliveRun,
+			KeepAliveRun: req.KeepAliveRun, AllowedHosts: hosts,
 		}
 
 		if err := q.InsertBrowserSession(ctx, ledgerdb.InsertBrowserSessionParams{
@@ -240,6 +257,7 @@ func (a *Allocator) createSessionTx(ctx context.Context, tx *sql.Tx, req Browser
 			Asked: s.Asked, Learn: boolInt(s.Learn), IdleTimeoutS: int64(req.IdleTimeout / time.Second),
 			Deadline: ts(s.Deadline), StartBy: ts(s.StartBy), LastActivityAt: at, CreatedAt: at,
 			Persist: boolInt(s.Persist), FromVersion: s.FromVersion, KeepAliveRun: s.KeepAliveRun,
+			AllowedHosts: strings.Join(hosts, " "),
 		}); err != nil {
 			return fmt.Errorf("alloc: record browser session %s: %w", s.ID, err)
 		}
@@ -307,7 +325,12 @@ func checkBrowserRequest(req BrowserSessionRequest) error {
 			ErrBrowserRefused)
 	}
 
-	return nil
+	// A LIST THE REQUEST MAY NOT NAME IS REFUSED BEFORE ANYTHING IS READ (#1031), so its
+	// answer is never a quota's or a context's; whether it stays within the lists above it is
+	// judged where the session is recorded.
+	_, err := parseAskedAllowedHosts(req.AllowedHosts)
+
+	return err
 }
 
 // admitSessionTx refuses a session its application may not start now: one not
@@ -702,7 +725,7 @@ func sessionsFrom(rows []ledgerdb.BrowserSession) []browser.Session {
 }
 
 func sessionFrom(r *ledgerdb.BrowserSession) browser.Session {
-	return browser.Session{
+	s := browser.Session{
 		ID: r.ID, ApplicationID: r.ApplicationID, KeyID: r.KeyID, ContextID: r.ContextID,
 		Persist: r.Persist == 1, FromVersion: r.FromVersion, KeepAliveRun: r.KeepAliveRun,
 		Interactive: r.Interactive == 1, GoldenID: r.GoldenID, State: browser.State(r.State), Epoch: r.Epoch,
@@ -715,6 +738,14 @@ func sessionFrom(r *ledgerdb.BrowserSession) browser.Session {
 		CreatedAt: parseStamp(r.CreatedAt), StartedAt: parseStamp(r.StartedAt), EndedAt: endedStamp(r.EndedAt),
 		Detail: r.Detail,
 	}
+
+	if hosts, err := application.StoredAllowedHosts(r.AllowedHosts); err != nil {
+		s.AllowedHostsUnreadable = true
+	} else {
+		s.AllowedHosts = hosts
+	}
+
+	return s
 }
 
 // stampOrEmpty is t as the ledger writes it, or empty for the zero time.

@@ -487,7 +487,7 @@ type RecordGoldenRevisionParams struct {
 	ID              string
 }
 
-// The barrier revision a golden's forks prove, as a node said it (migration 128, #1321): only
+// The barrier revision a golden's forks prove, as a node said it (migration 129, #1321): only
 // over could-not-tell, so a revision once recorded is never changed by another answer.
 func (q *Queries) RecordGoldenRevision(ctx context.Context, arg RecordGoldenRevisionParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, recordGoldenRevision, arg.BarrierRevision, arg.ID)

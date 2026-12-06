@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/junioryono/billet/internal/config"
+	"github.com/junioryono/billet/internal/schedule"
 	"github.com/junioryono/billet/internal/state"
 	"github.com/junioryono/billet/internal/state/ledgerdb"
 	"github.com/junioryono/billet/internal/workspace"
@@ -138,6 +139,17 @@ type CreateRequest struct {
 	// and its checkout cloned only from VersionWorkspaceClone (#1037,
 	// workspacectl.ResumeWire). Zero adds nothing.
 	MinWire int
+	// Task, when set, is what the workspace's agent is asked when its conversation begins
+	// (#519): written beside the workspace in the create's transaction, as a scheduled run's
+	// is, and asked by its first launch alone.
+	Task *Task
+}
+
+// Task is a prompt a workspace's agent is asked, and the permission mode it runs it in, one a
+// schedule may be saved in (schedule.PermissionMode.Settable).
+type Task struct {
+	Prompt string
+	Mode   schedule.PermissionMode
 }
 
 // ErrConversationHeld is a create that resumes a conversation one of its owner's
@@ -194,11 +206,44 @@ func (a *Allocator) CreateWorkspace(ctx context.Context, req CreateRequest) (wor
 
 	var compute workspace.Compute
 
+	// A TASK BEGINS A CONVERSATION, never a resumed one, which was asked before (#519), is held
+	// to a schedule's bounds and its settable modes, always one of them (#1321), and is placed
+	// only where its launch can carry it, whatever floor the caller set.
+	if req.Task != nil {
+		bad := schedule.CheckPrompt(req.Task.Prompt)
+
+		switch {
+		case req.ConversationResumed:
+			bad = errors.New("a task begins a conversation, never one resumed")
+		case bad == nil && !req.Task.Mode.Settable():
+			bad = errors.New("a task's permission mode is auto, acceptEdits or bypassPermissions")
+		}
+
+		if bad != nil {
+			return workspace.Workspace{}, workspace.Compute{}, fmt.Errorf("%w: %s", ErrWorkspaceRefused,
+				strings.TrimPrefix(bad.Error(), "schedule: "))
+		}
+
+		req.MinWire = max(req.MinWire, TaskWireVersion)
+	}
+
 	err := a.db.Tx(ctx, func(tx *sql.Tx) error {
 		var err error
 		ws, compute, err = a.createWorkspaceTx(ctx, tx, req)
+		if err != nil || req.Task == nil {
+			return err
+		}
 
-		return err
+		// THE TASK IS THE CREATE'S, written in its transaction: its first launch asks it, as a
+		// scheduled run's does (workspacectl's taskOf), and no workspace exists without it.
+		if err := state.WriteQueries(tx).InsertWorkspaceTask(ctx, ledgerdb.InsertWorkspaceTaskParams{
+			WorkspaceID: ws.ID, Prompt: req.Task.Prompt, PermissionMode: string(req.Task.Mode),
+			CreatedAt: ts(a.now()),
+		}); err != nil {
+			return fmt.Errorf("alloc: record workspace %s's task: %w", ws.Name, err)
+		}
+
+		return nil
 	})
 	if err != nil {
 		return workspace.Workspace{}, workspace.Compute{}, err

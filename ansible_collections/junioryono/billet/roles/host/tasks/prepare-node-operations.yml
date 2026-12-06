@@ -15,6 +15,7 @@
       - {kind: write, path: "{{ billet_ordinary_config_path }}"}
       - {kind: write, path: /etc/tmpfiles.d/billet.conf}
       - {kind: delete, path: /etc/modules-load.d/billet-rbd.conf}
+      - {kind: delete, path: /etc/modules-load.d/billet-dm-crypt.conf}
       # THE DRAIN THE NODE OWES (#127), recorded before a changed configuration
       # and removed once a converge proves it.
       - {kind: write, path: "{{ billet_node_drain_owed_path }}"}
@@ -57,7 +58,8 @@
             {'kind': 'write', 'path': '/usr/local/bin/firecracker-' ~ billet_firecracker_version},
             {'kind': 'write', 'path': '/usr/local/bin/jailer-' ~ billet_firecracker_version},
             {'kind': 'write', 'path': '/usr/local/bin/firecracker'},
-            {'kind': 'write', 'path': '/usr/local/bin/jailer'}] }}
+            {'kind': 'write', 'path': '/usr/local/bin/jailer'},
+            {'kind': 'write', 'path': '/etc/modules-load.d/billet-dm-crypt.conf'}] }}
 
 - name: Bind guest network constants
   when: billet_firecracker_enabled

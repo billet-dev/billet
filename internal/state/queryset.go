@@ -292,6 +292,7 @@ type ReadOps interface {
 	// Workspaces and goldens (migration 86).
 	CountChargedComputesOfWorkspace(ctx context.Context, workspaceID string) (int64, error)
 	CountGoldenHolders(ctx context.Context, goldenID string) (ledgerdb.CountGoldenHoldersRow, error)
+	ListWorkspacesHoldingGenerationsOnNode(ctx context.Context, arg ledgerdb.ListWorkspacesHoldingGenerationsOnNodeParams) ([]string, error)
 	CountOpenWorkspacesOfOwner(ctx context.Context, arg ledgerdb.CountOpenWorkspacesOfOwnerParams) (int64, error)
 	ListGoldenBuilders(ctx context.Context) ([]string, error)
 	ListGoldenCopies(ctx context.Context, goldenID string) ([]ledgerdb.GoldenCopy, error)
@@ -771,6 +772,7 @@ type WriteOps interface {
 	CreateApplication(ctx context.Context, arg ledgerdb.CreateApplicationParams) error
 	SetApplicationQuotas(ctx context.Context, arg ledgerdb.SetApplicationQuotasParams) (int64, error)
 	SetApplicationEmbedOrigins(ctx context.Context, arg ledgerdb.SetApplicationEmbedOriginsParams) (int64, error)
+	SetApplicationAllowedHosts(ctx context.Context, arg ledgerdb.SetApplicationAllowedHostsParams) (int64, error)
 	RemoveApplication(ctx context.Context, arg ledgerdb.RemoveApplicationParams) (int64, error)
 	CreateApplicationKey(ctx context.Context, arg ledgerdb.CreateApplicationKeyParams) error
 	RevokeApplicationKey(ctx context.Context, arg ledgerdb.RevokeApplicationKeyParams) (int64, error)

@@ -323,8 +323,8 @@ func (r *Runner) resumeStarted(ctx context.Context, host provider.WorkspaceSuspe
 // recovery. Asked before anything is asked of the backend: a start with no instance is answered
 // not attempted, and one with an instance not running could-not-tell; one running is asked of the
 // backend, which may end it and restore it afresh, and if that fails the start says nothing of
-// what started (answerFailedStart, from what this said before the backend was asked). Within one
-// process the node only learns, so a start this lets through is not refused for it after.
+// what started (answerFailedStart, from what this said before the backend was asked and after it
+// failed: an answer goes stale with the clock, #1509, so a start this lets through can be refused).
 func ownAddressLearned(p provider.Provider) error {
 	refuser, ok := p.(provider.OwnAddressRefuser)
 	if !ok {
@@ -349,14 +349,15 @@ func ownAddressLearned(p provider.Provider) error {
 //
 // learning is whether the node was still learning its own address before the backend was asked
 // (#1511): such a start says nothing of what started, since its egress refused whatever the
-// backend restored afresh, and it is asked again. READ BEFORE, NEVER AFTER: the node may learn
-// one while a refused restore unwinds, and a node that had learned one before cannot have had it
-// refused for that. A failure that has nothing to do with the address (a VMM that died between
-// two reads, its checkout kept) is deferred with it, never lost.
+// backend restored afresh, and it is asked again. READ BEFORE, since the node may learn one while a
+// refused restore unwinds; AND AFTER (#1509), since an answer goes stale with the clock, so a start
+// begun while the node vouched for its address can be refused once it no longer does. A failure
+// that has nothing to do with the address (a VMM that died between two reads, its checkout kept)
+// is deferred with it, never lost.
 func (r *Runner) answerFailedStart(ctx context.Context, host provider.WorkspaceHost, name, volume string,
 	learning bool, out *nodeapi.WorkspaceResult,
 ) {
-	if learning {
+	if learning || ownAddressLearned(r.provider) != nil {
 		r.log.Info("a start failed on a node still learning its own address, and is asked again",
 			"instance", name)
 
@@ -1160,10 +1161,15 @@ func (r *Runner) workspaceLaunch(
 		// owner's, and nothing started, once its instance is proved gone, so its storage is
 		// discarded rather than kept for a recovery nobody needs. Anything else is judged as any
 		// failed start is, its checkout kept where an earlier attempt may have written to it.
+		//
+		// AND A START ITS EGRESS REFUSED FOR THE OWN ADDRESS (#1509) is one on a node that could not
+		// vouch for it, whatever is read after: a probe that answers between the refusal and that read
+		// would otherwise make a refused restore read as nothing started.
 		if out.GoldenTooOld && fresh && r.nothingStarted(ctx, name) {
 			out.NothingStarted = true
 		} else {
-			r.answerFailedStart(ctx, host, name, cmd.Volume, learning, out)
+			r.answerFailedStart(ctx, host, name, cmd.Volume, learning || errors.Is(err, egress.ErrOwnAddressUnlearned),
+				out)
 		}
 
 		return fmt.Errorf("start workspace %s from golden snapshot %s: %w", cmd.Workspace, cmd.Snapshot, err)
@@ -1301,7 +1307,12 @@ func (r *Runner) workspaceResume(ctx context.Context, cmd nodeapi.WorkspaceComma
 
 	resumed, err := host.ResumeWorkspace(ctx, spec, providerGenerationEvidence(*cmd.GenerationEvidence), sealer)
 	if err != nil {
-		out.NothingStarted = r.nothingStarted(ctx, name)
+		// A RESUME REFUSED FOR THE OWN ADDRESS, OR ON A NODE THAT CAN NO LONGER VOUCH FOR IT (#1509), says
+		// neither: the answer goes stale with the clock between the read above and its egress, and a
+		// resume answered nothing started is sent to recovery, where this one is asked again.
+		if !errors.Is(err, egress.ErrOwnAddressUnlearned) && ownAddressLearned(r.provider) == nil {
+			out.NothingStarted = r.nothingStarted(ctx, name)
+		}
 
 		return fmt.Errorf("resume workspace %s: %w", cmd.Workspace, err)
 	}

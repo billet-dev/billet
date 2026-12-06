@@ -409,3 +409,35 @@ func TestAKeepAliveSlotAQuotaRefusedIsTriedAgainSoon(t *testing.T) {
 			retry)
 	}
 }
+
+// A KEEP-ALIVE WHOSE SESSION WOULD RUN UNDER A LIST NO NODE ENFORCES SKIPS ITS SLOT AS NOT RUN
+// (#1031), records no session, and is tried again after its back-off, never as no capacity.
+func TestAKeepAliveUnderAListNoNodeEnforcesIsNotRun(t *testing.T) {
+	t.Parallel()
+
+	h := newKeepAliveHarness(t)
+
+	if _, err := h.a.SetApplicationAllowedHosts(t.Context(), h.app.ID, []string{"www.amazon.com"},
+		"operator test"); err != nil {
+		t.Fatal(err)
+	}
+
+	before, err := h.a.BrowserSessionsOf(t.Context(), h.app.ID, true, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	k, _ := h.keepAlive(t)
+	h.advance(k.NextAt.Sub(h.clock()))
+	h.pass(t)
+
+	after, run := h.keepAlive(t)
+	if run == nil || run.SessionID != "" || run.Reason != browser.RunNotRun || !after.NextAt.After(k.NextAt) {
+		t.Errorf("a slot under a list no node enforces ran %+v, the keep-alive %+v", run, after)
+	}
+
+	if got, err := h.a.BrowserSessionsOf(t.Context(), h.app.ID, true, 100); err != nil || len(got) != len(before) {
+		t.Errorf("a keep-alive under a list left %d sessions, %v; want the %d before its slot", len(got), err,
+			len(before))
+	}
+}

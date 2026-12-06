@@ -235,6 +235,11 @@ func TestAContextIsRefusedAsItShouldBe(t *testing.T) {
 		"its writer holds it": {api.ErrContextLocked, http.MethodDelete, ``, http.StatusConflict, api.CodeContextLocked},
 		"its application gone": {api.ErrNoApplication, http.MethodPost, `{"external_id": "user-2"}`,
 			http.StatusUnauthorized, api.CodeUnauthenticated},
+		"its application's list billet did not write": {api.ErrAllowedHostsUnreadable, http.MethodPost,
+			`{"external_id": "user-2", "allowed_hosts": ["a.example"]}`, http.StatusServiceUnavailable,
+			api.CodeAllowedHostsUnreadable},
+		"a null list": {nil, http.MethodPost, `{"external_id": "user-2", "allowed_hosts": null}`,
+			http.StatusBadRequest, api.CodeBadRequest},
 	} {
 		c := twoApplicationsContexts()
 		c.err = tc.err

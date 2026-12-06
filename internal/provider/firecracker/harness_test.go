@@ -397,6 +397,10 @@ type fakeDisk struct {
 	// rootStoreAsked is each name a teardown asked about.
 	rootStoreLocal bool
 	rootStoreAsked []string
+	// heldProveErr and heldDiscardErr fail ProveRootDevice and DiscardRootHeld (#1554), and
+	// heldProved and heldDiscarded record each, as "name rdev".
+	heldProveErr, heldDiscardErr error
+	heldProved, heldDiscarded    []string
 	// jobDisk and storeDisk are the disks a job's own root and every other launch's are made
 	// on (LaunchRootDisks), this disk itself when nil.
 	jobDisk, storeDisk *fakeDisk
@@ -519,6 +523,15 @@ type fakeDisk struct {
 	attachedErr error
 	// mapAnswers are the devices successive maps answer, theCheckoutDevice once spent.
 	mapAnswers []string
+
+	// suspended are the disks carrying a suspension's stamp and snapshot, each to its
+	// generation (#514): a root stamped, or a suspended-<generation> disk. suspensionCalls is
+	// every suspension call, in order, and suspensionErr fails each.
+	suspended       map[string]string
+	suspensionCalls []string
+	suspensionErr   error
+	// suspensionFails fails each suspension call that begins with a key, and no other.
+	suspensionFails map[string]error
 }
 
 // fakeShare is one golden's files in the fake store.
@@ -908,6 +921,33 @@ func (d *fakeDisk) RootDiskFor(use RootUse) RootDisk {
 	return nil
 }
 
+func (d *fakeDisk) ProveRootDevice(_ context.Context, name string, rdev uint64) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	d.heldProved = append(d.heldProved, fmt.Sprintf("%s %d", name, rdev))
+
+	return d.heldProveErr
+}
+
+func (d *fakeDisk) DiscardRootHeld(_ context.Context, name string, rdev uint64) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	d.heldDiscarded = append(d.heldDiscarded, fmt.Sprintf("%s %d", name, rdev))
+
+	return d.heldDiscardErr
+}
+
+// heldCalls are what the disk was asked to prove and to discard held, and what it was asked
+// to discard plainly.
+func (d *fakeDisk) heldCalls() (proved, discardedHeld, discarded []string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	return slices.Clone(d.heldProved), slices.Clone(d.heldDiscarded), slices.Clone(d.discarded)
+}
+
 // rootClones is each root clone the disk was asked for, as "image -> name".
 func (d *fakeDisk) rootClones() []string {
 	d.mu.Lock()
@@ -981,6 +1021,14 @@ func (d *fakeDisk) DiscardRoot(_ context.Context, name string) error {
 	defer d.mu.Unlock()
 
 	d.discarded = append(d.discarded, name)
+
+	// A ROOT STILL CARRYING A SUSPENSION GOES TO THE TRASH WITH IT, where the store's purge
+	// keeps it for a person (#514): refused here, so a teardown that reaches one fails.
+	if generation := d.suspended[name]; generation != "" {
+		d.discardedHolding = append(d.discardedHolding, name+"@"+generation)
+
+		return fmt.Errorf("the fake store's %s still carries the suspension %s", name, generation)
+	}
 
 	for s := range d.snapshots {
 		if strings.HasPrefix(s, name+"@") {
@@ -1738,6 +1786,11 @@ func tryHarness(t *testing.T, opts ...Option) (*harness, error) {
 	}
 
 	h.p = p
+	// NO HOST DEVICE IS EVER OPENED BY A HARNESS LAUNCH (#1554): a test that holds a root
+	// stands its own opener in.
+	p.openRootDeviceFn = func(string) (io.Closer, uint64, error) {
+		return nil, 0, errors.New("the harness holds no device")
+	}
 	// A KILLED CGROUP THAT STAYS POPULATED FAILS ITS TEARDOWN IN A TEST'S TIME, not the
 	// minute a real VMM is given.
 	p.killWait = 500 * time.Millisecond

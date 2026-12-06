@@ -2,6 +2,8 @@
 
 A deployment is four things and they are useless apart: the ledger, the deployment identity, the GitHub App private key (one per target, on a deployment serving several), and the node-wire certificate authority. A ledger without its identity is a fresh authority that cannot see the compute the old one launched; an identity without the CA cannot issue a node certificate; a CA without the App key cannot get a token. So `billet local backup` captures all four as one unit, and `billet local restore` puts back all four or none.
 
+This page is a control plane's. A node host's own backup (its Ceph monitor's store, its cephadm daemons, `/etc/ceph`, `/etc/billet` and its identity) is `billet node backup`, restored by `billet node restore` when the host's only system drive dies: [Losing a node's system drive](losing-a-node-system-drive.md).
+
 ## Backup
 
 ```bash

@@ -544,3 +544,168 @@ func TestManifestRefusesAManifestWhoseSignatureDoesNotVerify(t *testing.T) {
 			"first: %v", err)
 	}
 }
+
+// A DOWNLOAD THAT FAILED IN ITS TRANSFER SAYS SO, AND NOTHING ELSE DOES (#1577): a pull asks
+// again a server's failure or a connection that ended before the last byte, and never
+// bytes that arrived whole and wrong, or a refusal.
+func TestADownloadThatFailedInItsTransferSaysSo(t *testing.T) {
+	t.Parallel()
+
+	payload := []byte("a part of a root filesystem")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch strings.TrimPrefix(r.URL.Path, "/") {
+		case "failing":
+			w.WriteHeader(http.StatusBadGateway)
+		case "forbidden":
+			w.WriteHeader(http.StatusForbidden)
+		case "steady":
+			// THE WHOLE BODY, A BYTE AT A TIME, slower in all than the stall and never
+			// silent for it.
+			w.WriteHeader(http.StatusOK)
+			for _, b := range payload {
+				if _, err := w.Write([]byte{b}); err != nil {
+					return
+				}
+				http.NewResponseController(w).Flush()
+				time.Sleep(20 * time.Millisecond)
+			}
+		case "stalled":
+			// HALF THE BODY, THEN NOTHING, the connection open.
+			w.Header().Set("Content-Length", "1000")
+			w.WriteHeader(http.StatusOK)
+			if _, err := w.Write(payload); err != nil {
+				t.Errorf("write: %v", err)
+			}
+			http.NewResponseController(w).Flush()
+			<-r.Context().Done()
+		case "reset":
+			// HALF THE BODY, THEN THE CONNECTION ENDS before the length it promised.
+			w.Header().Set("Content-Length", "1000")
+			w.WriteHeader(http.StatusOK)
+			if _, err := w.Write(payload); err != nil {
+				t.Errorf("write: %v", err)
+			}
+			conn, _, err := http.NewResponseController(w).Hijack()
+			if err != nil {
+				t.Errorf("hijack: %v", err)
+
+				return
+			}
+			_ = conn.Close()
+		default:
+			if _, err := w.Write(payload); err != nil {
+				t.Errorf("write: %v", err)
+			}
+		}
+	}))
+	t.Cleanup(srv.Close)
+	c := &Client{HTTP: srv.Client(), Source: Source{BaseURL: srv.URL}, Stall: 200 * time.Millisecond}
+
+	for name, tc := range map[string]struct {
+		asset    Asset
+		transfer bool
+	}{
+		"a server's failure":     {Asset{Name: "failing", SHA256: digestOf(payload), Size: int64(len(payload))}, true},
+		"a reset connection":     {Asset{Name: "reset", SHA256: digestOf(payload), Size: 1000}, true},
+		"a stalled body":         {Asset{Name: "stalled", SHA256: digestOf(payload), Size: 1000}, true},
+		"a refusal":              {Asset{Name: "forbidden", SHA256: digestOf(payload), Size: int64(len(payload))}, false},
+		"bytes that do not hash": {Asset{Name: "whole", SHA256: digestOf([]byte("other")), Size: int64(len(payload))}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			_, err := c.Download(t.Context(), tc.asset, t.TempDir())
+			if err == nil {
+				t.Fatal("the download succeeded")
+			}
+			if got := errors.Is(err, ErrTransfer); got != tc.transfer {
+				t.Fatalf("a transfer's failure %v, want %v: %v", got, tc.transfer, err)
+			}
+		})
+	}
+
+	// A BODY SLOWER IN ALL THAN ITS STALL, never silent for it, arrives: each byte resets
+	// the watch.
+	t.Run("a slow but steady body", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := c.Download(t.Context(), Asset{Name: "steady", SHA256: digestOf(payload), Size: int64(len(payload))},
+			t.TempDir())
+		if err != nil {
+			t.Fatalf("a body that never stalled was refused: %v", err)
+		}
+	})
+
+	// A PULL THAT ENDED mid-body, once the body began, is not a transfer to ask again.
+	t.Run("a pull that ended", func(t *testing.T) {
+		t.Parallel()
+
+		ctx, cancel := context.WithCancel(t.Context())
+		// CANCELLED ONCE THE BODY'S FIRST BYTES ARE READ, so the pull ends mid-body.
+		client := &http.Client{Transport: cancelAfterFirstRead{rt: srv.Client().Transport, cancel: cancel}}
+		slow := &Client{HTTP: client, Source: Source{BaseURL: srv.URL}, Stall: time.Minute}
+		_, err := slow.Download(ctx, Asset{Name: "stalled", SHA256: digestOf(payload), Size: 1000}, t.TempDir())
+		if err == nil || errors.Is(err, ErrTransfer) {
+			t.Fatalf("got %v, want the cancellation, not a transfer's failure", err)
+		}
+	})
+}
+
+// A WRITE IS NOT THE BODY'S (#1577): a staging disk slower than the stall stops nothing,
+// since the watch waits while the bytes are written and starts again after.
+func TestAStagingWriteIsNotCountedAsAStall(t *testing.T) {
+	t.Parallel()
+
+	fired := make(chan struct{}, 1)
+	watch := time.AfterFunc(50*time.Millisecond, func() { fired <- struct{}{} })
+	defer watch.Stop()
+	slow := writerFunc(func(p []byte) (int, error) {
+		time.Sleep(200 * time.Millisecond)
+
+		return len(p), nil
+	})
+	w := &pausing{w: slow, pause: func() { watch.Stop() }, resume: func() { watch.Reset(time.Hour) }}
+	if _, err := w.Write([]byte("a part")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-fired:
+		t.Fatal("the watch fired while the staging disk was writing")
+	default:
+	}
+}
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
+
+// cancelAfterFirstRead is a transport whose responses' bodies call cancel once a read
+// gave bytes.
+type cancelAfterFirstRead struct {
+	rt     http.RoundTripper
+	cancel context.CancelFunc
+}
+
+func (c cancelAfterFirstRead) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := c.rt.RoundTrip(req)
+	if err != nil {
+		return nil, err
+	}
+	resp.Body = &cancellingBody{ReadCloser: resp.Body, cancel: c.cancel}
+
+	return resp, nil
+}
+
+type cancellingBody struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (b *cancellingBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if n > 0 {
+		b.cancel()
+	}
+
+	return n, err
+}

@@ -637,6 +637,10 @@ func checkFirecrackerHost(ctx context.Context, env cli.Env, cfg *config.Config, 
 	fmt.Fprintf(env.Stdout, "         guests on %s; %s\n", report.Bridge, untrusted)
 	fmt.Fprintf(env.Stdout, "         %s\n", report.Accounting.Summary())
 
+	// A SUSPENDED WORKSPACE'S ENCRYPTED SCRATCH (#514), SAID AND NEVER FATAL: a host without it
+	// suspends nothing, and refuses a suspend before it touches the guest.
+	fmt.Fprintf(env.Stdout, "         %s\n", scratchSummary(p.ScratchReady()))
+
 	// SAID, BECAUSE THE CHECK IS NARROWER THAN IT LOOKS. Opening /dev/kvm says
 	// nothing about the jailer's ability to chroot, mknod or place a cgroup, all of
 	// which need root — and an operator who reads "ok" and then watches every
@@ -1299,4 +1303,28 @@ func probeCacheBucket(
 	}
 
 	return nil
+}
+
+// scratchSummary says whether this host can make a suspended workspace's encrypted scratch,
+// from the provider's answer: what is missing when it cannot, and what could not be told apart
+// from it, never read as missing. One line, each of the provider's lines its own clause.
+func scratchSummary(err error) string {
+	if err == nil {
+		return "workspace suspensions: an encrypted scratch can be made here (dmsetup, losetup, mkfs.ext4, dm_crypt)"
+	}
+
+	var clauses []string
+
+	for line := range strings.Lines(err.Error()) {
+		if clause := strings.ReplaceAll(strings.TrimSpace(line), "firecracker: ", ""); clause != "" {
+			clauses = append(clauses, clause)
+		}
+	}
+
+	said := strings.Join(clauses, "; ")
+	if errors.Is(err, firecracker.ErrScratchUntold) && !errors.Is(err, firecracker.ErrScratchMissing) {
+		return "workspace suspensions: could not tell whether this host can make them, " + said
+	}
+
+	return "workspace suspensions: none here, " + said
 }

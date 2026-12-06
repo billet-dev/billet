@@ -49,7 +49,7 @@ SELECT id, scope, image, vcpu, memory, provider, builder_compute, node, store_id
  ORDER BY created_at, id;
 
 -- name: RecordGoldenRevision :execrows
--- The barrier revision a golden's forks prove, as a node said it (migration 128, #1321): only
+-- The barrier revision a golden's forks prove, as a node said it (migration 129, #1321): only
 -- over could-not-tell, so a revision once recorded is never changed by another answer.
 UPDATE goldens
    SET barrier_revision = @barrier_revision

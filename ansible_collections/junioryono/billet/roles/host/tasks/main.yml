@@ -635,6 +635,13 @@
       ansible.builtin.import_tasks: network.yml
       when: billet_firecracker_enabled
 
+    - name: Remove disabled Firecracker scratch kernel module policy
+      ansible.builtin.file:
+        path: /etc/modules-load.d/billet-dm-crypt.conf
+        state: absent
+      when: not billet_firecracker_enabled
+      become: true
+
     # AFTER THE BRIDGES THEY LISTEN ON AND BEFORE services.yml, whose node reads the
     # authority when it starts; and never on the retained route, whose writes are
     # admitted one destination at a time.
@@ -675,6 +682,12 @@
 
     - name: Configure or remove the deployment backup timer
       ansible.builtin.import_tasks: backup.yml
+      when: not billet_retirement_node_ordinary | bool
+
+    # A NODE HOST'S BACKUP (#1574), never on the retained route, whose writes are
+    # admitted one destination at a time.
+    - name: Configure or remove the node host backup timer
+      ansible.builtin.import_tasks: node-backup.yml
       when: not billet_retirement_node_ordinary | bool
 
     # BEFORE services.yml, which restarts the node on the configuration naming the pool;

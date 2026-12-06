@@ -93,8 +93,9 @@ func TestEachWorkspaceCapabilityIsAGainOnItsOwn(t *testing.T) {
 		"runs alone":    {&nodeapi.WorkspaceCapability{Runs: true}, true},
 		"browsers only": {&nodeapi.WorkspaceCapability{Browsers: true}, true},
 		"both":          {&nodeapi.WorkspaceCapability{Runs: true, Browsers: true}, false},
+		// ITS OWN ADDRESS IS READ ON ITS OWN AFTER EACH SWEEP (#1509), never by asking the whole capability.
 		"both, its own address unlearned": {&nodeapi.WorkspaceCapability{Runs: true, Browsers: true,
-			OwnAddress: nodeapi.OwnAddressUnlearned}, true},
+			OwnAddress: nodeapi.OwnAddressUnlearned}, false},
 		"both, its own address refused": {&nodeapi.WorkspaceCapability{Runs: true, Browsers: true,
 			OwnAddress: nodeapi.OwnAddressRefused}, false},
 	} {
@@ -104,49 +105,81 @@ func TestEachWorkspaceCapabilityIsAGainOnItsOwn(t *testing.T) {
 	}
 }
 
-// AN OWN ADDRESS LEARNED IS A GAIN, AND ONE ONCE PUBLISHED STAYS (#1437): a node that said it
-// had learned none says it refuses one once it does, and a later reading that has learned none
-// says less than is true.
-func TestAnOwnAddressLearnedIsAGainThatStays(t *testing.T) {
+// WHAT A NODE SAYS OF ITS OWN ADDRESS IS WHAT IT SAYS NOW (#1437, #1509): learning one is a change, and so is
+// falling back to could-not-tell once its answer goes stale, each registered again; a reading that says
+// nothing of it leaves what was published, and ownAddress, the cheap read after each sweep, does the same
+// without asking anything else. Awaiting asks the full capability again only for what readiness gates.
+func TestWhatANodeSaysOfItsOwnAddressFollowsWhatItSaysNow(t *testing.T) {
 	t.Parallel()
 
-	w := newWorkspaceCapability(&nodeapi.WorkspaceCapability{Store: "ceph:s/p", Runs: true,
+	w := newWorkspaceCapability(&nodeapi.WorkspaceCapability{Store: "ceph:s/p", Runs: true, Browsers: true,
 		OwnAddress: nodeapi.OwnAddressUnlearned})
 
+	if w.awaiting() {
+		t.Fatal("a node that published what it runs awaits its full capability for its own address alone")
+	}
+
 	if w.gain(&nodeapi.WorkspaceCapability{Store: "ceph:s/p", Runs: true, OwnAddress: nodeapi.OwnAddressUnlearned}) {
-		t.Fatal("a reading that still learned none was taken as a gain")
+		t.Fatal("a reading that still says could-not-tell was taken as a change")
 	}
 
-	if !w.gain(&nodeapi.WorkspaceCapability{Store: "ceph:s/p", Runs: true, OwnAddress: nodeapi.OwnAddressRefused}) {
-		t.Fatal("a reading that learned its own address was not taken as a gain")
+	if !w.gain(&nodeapi.WorkspaceCapability{Store: "ceph:s/p", Runs: true, OwnAddress: nodeapi.OwnAddressRefused}) ||
+		w.get().OwnAddress != nodeapi.OwnAddressRefused {
+		t.Fatalf("a reading that learned its own address was not taken: %+v", w.get())
 	}
 
-	if got := w.get(); got.OwnAddress != nodeapi.OwnAddressRefused {
-		t.Fatalf("the published own address = %q, want refused", got.OwnAddress)
+	if w.gain(&nodeapi.WorkspaceCapability{Store: "ceph:s/p", Runs: true}) ||
+		w.get().OwnAddress != nodeapi.OwnAddressRefused {
+		t.Fatalf("a reading saying nothing of it changed what was published: %+v", w.get())
 	}
 
-	// A NODE THAT SAID NOTHING BECAUSE IT RAN NO WORKSPACE YET SAYS WHAT IT CAN NOW, and goes on
-	// asking until it has learned an address: its readiness and its probe come apart.
-	late := newWorkspaceCapability(&nodeapi.WorkspaceCapability{Store: "ceph:s/p", Builds: true})
-	if !late.gain(&nodeapi.WorkspaceCapability{Store: "ceph:s/p", Runs: true, Browsers: true,
-		OwnAddress: nodeapi.OwnAddressUnlearned}) || late.get().OwnAddress != nodeapi.OwnAddressUnlearned ||
-		!late.awaiting() {
-		t.Fatalf("a node that came to run workspaces with no address learned published %+v, awaiting %v",
-			late.get(), late.awaiting())
+	// STALE: the fall is a change, registered again.
+	if !w.gain(&nodeapi.WorkspaceCapability{Store: "ceph:s/p", Runs: true, OwnAddress: nodeapi.OwnAddressUnlearned}) ||
+		w.get().OwnAddress != nodeapi.OwnAddressUnlearned {
+		t.Fatalf("a reading that can no longer vouch was not taken: %+v", w.get())
 	}
 
-	if !late.gain(&nodeapi.WorkspaceCapability{Store: "ceph:s/p", Runs: true, Browsers: true,
-		OwnAddress: nodeapi.OwnAddressRefused}) || late.get().OwnAddress != nodeapi.OwnAddressRefused || late.awaiting() {
-		t.Fatalf("after it learned one it published %+v, awaiting %v", late.get(), late.awaiting())
-	}
-
-	for _, reading := range []string{nodeapi.OwnAddressUnlearned, ""} {
-		if w.gain(&nodeapi.WorkspaceCapability{Store: "ceph:s/p", Runs: true, OwnAddress: reading}) {
-			t.Errorf("a reading saying %q was taken as a gain", reading)
+	// THE CHEAP READ, both ways, and no news for the same word or none.
+	for _, c := range []struct {
+		said    string
+		changed bool
+		want    string
+	}{
+		{nodeapi.OwnAddressRefused, true, nodeapi.OwnAddressRefused},
+		{nodeapi.OwnAddressRefused, false, nodeapi.OwnAddressRefused},
+		{"", false, nodeapi.OwnAddressRefused},
+		{nodeapi.OwnAddressUnlearned, true, nodeapi.OwnAddressUnlearned},
+	} {
+		if got := w.ownAddress(c.said); got != c.changed || w.get().OwnAddress != c.want {
+			t.Fatalf("ownAddress(%q) = %t, published %q; want %t, %q", c.said, got, w.get().OwnAddress, c.changed,
+				c.want)
 		}
+	}
 
-		if got := w.get(); got.OwnAddress != nodeapi.OwnAddressRefused {
-			t.Fatalf("after a reading saying %q the published own address = %q", reading, got.OwnAddress)
-		}
+	// NOTHING PUBLISHED, NOTHING TO CHANGE: a node that runs nothing a person drives says nothing of it.
+	if newWorkspaceCapability(nil).ownAddress(nodeapi.OwnAddressRefused) {
+		t.Fatal("a node that published nothing published an own address")
+	}
+}
+
+// EVERY REGISTRATION SAYS WHAT THE NODE SAYS OF ITS OWN ADDRESS NOW (#1509), a retry's and a reconnect's
+// among them: a word published before it went stale is never sent again as yes.
+func TestEveryRegistrationSaysTheOwnAddressAsItIsNow(t *testing.T) {
+	t.Parallel()
+
+	said := nodeapi.OwnAddressUnlearned
+	o := LoopOptions{
+		OwnAddressNow: func() string { return said },
+		workspaces: newWorkspaceCapability(&nodeapi.WorkspaceCapability{Store: "ceph:s/p", Runs: true,
+			OwnAddress: nodeapi.OwnAddressRefused}),
+	}
+
+	if got := o.registration().Workspaces; got == nil || got.OwnAddress != nodeapi.OwnAddressUnlearned || !got.Runs {
+		t.Fatalf("a registration after the word fell said %+v, want could-not-tell and what it runs", got)
+	}
+
+	said = nodeapi.OwnAddressRefused
+	if got := o.registration().Workspaces; got == nil || got.OwnAddress != nodeapi.OwnAddressRefused {
+		t.Fatalf("a registration after the word rose said %+v, want yes", got)
 	}
 }

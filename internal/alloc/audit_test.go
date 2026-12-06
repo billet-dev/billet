@@ -548,11 +548,12 @@ func TestTheAuditIsPagedByTimeAndID(t *testing.T) {
 }
 
 // THE AUDIT IS FORGOTTEN PAST ITS RETENTION, in batches, every record but the ones a
-// standing application, a standing key or a standing application's quotas stand on: its
-// registration, the key's making, and its latest quotas. A removed application's records
-// (its latest quotas among them), a revoked key's, an expired key's and an older quotas'
-// are forgotten with the rest, and what is younger than the cutoff is kept; a cutoff
-// younger than the least retention is refused, and forgets nothing.
+// standing application, a standing key or a standing application's quotas and allowed hosts
+// stand on: its registration, the key's making, its latest quotas and its latest allowed
+// hosts (#1031). A removed application's records (its latest quotas and hosts among them),
+// a revoked key's, an expired key's and an older quotas' or hosts' are forgotten with the
+// rest, and what is younger than the cutoff is kept; a cutoff younger than the least
+// retention is refused, and forgets nothing.
 func TestTheAuditIsForgottenButWhatStandsOnIt(t *testing.T) {
 	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
 	clock := func() time.Time { return now }
@@ -598,6 +599,13 @@ func TestTheAuditIsForgottenButWhatStandsOnIt(t *testing.T) {
 		if _, err := a.SetApplicationQuotas(t.Context(), gone.ID, QuotaChange{Contexts: &n}, appCeilings,
 			"operator ops"); err != nil {
 			t.Fatalf("SetApplicationQuotas: %v", err)
+		}
+
+		for _, id := range []string{app.ID, gone.ID} {
+			if _, err := a.SetApplicationAllowedHosts(t.Context(), id, []string{"h" + strconv.Itoa(n) + ".example"},
+				"operator ops"); err != nil {
+				t.Fatalf("SetApplicationAllowedHosts: %v", err)
+			}
 		}
 	}
 
@@ -670,6 +678,7 @@ func TestTheAuditIsForgottenButWhatStandsOnIt(t *testing.T) {
 		application.EventQuotasChanged + "  contexts 3, concurrent sessions " +
 			strconv.Itoa(appQuotas.ConcurrentSessions) + ", sessions per minute " +
 			strconv.Itoa(appQuotas.SessionsPerMinute): 1,
+		application.EventAllowedHosts + "  h3.example":    1,
 		application.EventKeyUsed + " route:young GET 200": 1,
 	}
 

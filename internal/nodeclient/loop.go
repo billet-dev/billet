@@ -183,6 +183,11 @@ type LoopOptions struct {
 	// sweep: what it adds to what was published is registered again (#1302). Nil asks
 	// nothing, and Workspaces is all a registration says.
 	WorkspacesNow func(ctx context.Context) *nodeapi.WorkspaceCapability
+	// OwnAddressNow reads what the node says of refusing its own public address now (#1509), asked
+	// at every pass of the loop and every registration, cheaply and changing nothing: nodeapi.OwnAddressRefused,
+	// nodeapi.OwnAddressUnlearned, or "" for a node that learns none. A change from what is
+	// published, down as well as up, is registered again. Nil asks nothing.
+	OwnAddressNow func() string
 	// workspaces is what every registration of this process says, made by Run from
 	// Workspaces and grown by WorkspacesNow.
 	workspaces *workspaceCapability
@@ -300,9 +305,10 @@ type LoopOptions struct {
 	// SetInLineHookForTest.
 	inLine func(nodeapi.CommandKind)
 	// turns is told when the node's own sweep is queued in the destroys' line ("node sweep
-	// queued"), and as a turn queued there begins to wait for the starts in flight ("node
-	// sweep waits" for the node's own, "plane's " and the command's kind and " waits" for
-	// the plane's). Set only by SetTurnsHookForTest.
+	// queued"), as a turn queued there begins to wait for the starts in flight ("node sweep
+	// waits" for the node's own, "plane's " and the command's kind and " waits" for the
+	// plane's), and as the node's own queued turn ends ("node sweep ran"). Set only by
+	// SetTurnsHookForTest.
 	turns func(string)
 	// waitsBehind is told of each launch, by request, as it begins to wait for a
 	// destroy of its request this node holds. Set only by SetWaitsBehindHookForTest.
@@ -326,6 +332,12 @@ func (o LoopOptions) ended(ending nodeending.Ending, drainRequested bool) {
 // came back claiming different capacity would move the fleet's arithmetic
 // underneath work it is still holding.
 func (o LoopOptions) registration() Registration {
+	// WHAT IT SAYS OF ITS OWN ADDRESS NOW (#1509), on every registration, a retry's and a reconnect's
+	// among them: a word published before it went stale is never sent again as yes.
+	if o.OwnAddressNow != nil {
+		o.workspaces.ownAddress(o.OwnAddressNow())
+	}
+
 	reg := Registration{
 		Provider:   o.Provider,
 		GuestOS:    o.GuestOS,
@@ -744,9 +756,9 @@ func register(
 }
 
 // errCapabilityGained ends serve when a sweep finds this node can do more with
-// workspaces, or holds more guest images, than its registration said: the answer is to
-// register again, which says it.
-var errCapabilityGained = errors.New("nodeclient: this node can do more than it registered")
+// workspaces, or holds more guest images, than its registration said, or says another
+// word of its own address (#1509): the answer is to register again, which says it.
+var errCapabilityGained = errors.New("nodeclient: this node can say more than it registered")
 
 // errControlPlaneLost ends serve when the controller a node is registered with
 // has stopped answering and the node knows another: the answer is to register
@@ -1788,6 +1800,15 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 		// in that time renews; one that does not is not running anyway.
 		renewIfDue(ctx, c, log, opts)
 
+		// WHAT IT SAYS OF ITS OWN ADDRESS (#1509), read on every pass, since it goes stale with the clock
+		// and its probe, on a loop of its own, answers at any time: cheap and changing nothing, and a
+		// change either way is registered again as a gain is, so the plane stops placing what needs a
+		// yes, or places it again. Not while draining, which takes no work.
+		if !draining && opts.OwnAddressNow != nil && opts.workspaces.ownAddress(opts.OwnAddressNow()) {
+			gainFound()
+			gained.Store(true)
+		}
+
 		// NOT BESIDE A DESTROY: a sweep reads the host's compute against the leases,
 		// and one mid-teardown is neither. While destroys run beside the loop the
 		// sweep takes its turn in their line, behind those queued now and ahead of
@@ -1803,6 +1824,10 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 					}
 
 					maintain()
+
+					if opts.turns != nil {
+						opts.turns("node sweep ran")
+					}
 				})
 
 				if opts.turns != nil {
@@ -1871,7 +1896,7 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 			idle := len(launches.inFlight()) == 0 && len(destroys.held()) == 0
 			if answered && (idle || time.Since(*gainAt.Load()) >= opts.GainWait) {
 				held, _ := opts.images.get()
-				log.Info("this node can do more than it registered; registering again once what it holds "+
+				log.Info("this node says more than it registered; registering again once what it holds "+
 					"ends", "workspaces", opts.workspaces.get(), "images", held, "idle", idle)
 
 				launches.wait()

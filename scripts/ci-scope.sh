@@ -13,7 +13,7 @@
 # steps, the scripts they run and the Go closures of what they build,
 # not from names. A family is skipped only when no changed path can reach it.
 # A path may select several families; a path no rule names selects all of them.
-# The jobs that always run (changes, test, release-config, docs) are not
+# The jobs that always run (changes, test, test-replay, release-config, docs, dco) are not
 # families: test in particular reads scripts, actions, workflows, docs, Ansible,
 # Terraform and source text, so every path is still exercised somewhere.
 #

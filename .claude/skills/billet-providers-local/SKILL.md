@@ -43,6 +43,7 @@ Each invariant below is one line here and stated in full, with the incident or m
 - **A workspace is a fork in a network namespace of its own, made before its VMM and unmade only after it (#510, `workspace.go`).**
 - **A root disk on a thin pool is a volume over a per-node read-only origin clone, recorded before it is made and removed only once its table proves it the pool's (ADR-033).**
 - **A frame to a link-local MAC never reaches the bridge's prerouting hook, so no rule there sees it.**
+- **A killed VMM that is its root device's last closer waits for the device's write-back, so a job's own root is held open by the node and discarded forced (#1554).**
 - **Replacing a drive writes its device back before the VMM answers, so a detach flushes first.**
 - **A workspace's checkout replaces cache slot 0 after the restore, and the guest is told only once the slot holds it.**
 - **A workspace's home is pushed to its guest's root receiver, which mounts it, only once its fork is recorded proved unique and released and before `checkout-bytes` (#513).**
@@ -54,6 +55,7 @@ Each invariant below is one line here and stated in full, with the incident or m
 - **A browser session is a workspace's restore without a workspace's data (#1022, `browserhost.go`).**
 - **A workspace's removal without discard freezes its checkout through its guest, pauses the VMM while the freeze is proved held, and only then stops it, or resumes it (#1039, `checkout.go`).**
 - **A suspension's guest barrier is journalled before every change, freezes all but one kept list, names or ends the home's holders, and releases only what it owns, its home proved mounted first (#514).**
+- **A teardown gives a root disk what its jail's suspension records say, and never the trash while it carries a suspension; a generation's record is written once and is what complete means (#514).**
 - **The claims lock is waited for within its caller's context, never past it (#1266).**
 - **A capture names its generation, and records it in the builder's jail, before it asks for it (#1267).**
 - **A jail that would not go keeps its claims, and its removal takes what says whose it is last (#1284).**

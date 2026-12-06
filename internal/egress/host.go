@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/junioryono/billet/internal/durablefile"
 	"github.com/junioryono/billet/internal/regularfile"
@@ -311,10 +312,48 @@ func WithOwnAddresses(own *OwnAddresses) Option {
 }
 
 // OwnAddress says whether this host learns its node's own public address (#1437), and whether
-// it holds one every workspace is refused.
+// it vouches for refusing it: one held, its record read, its newest answer fresh (#1509, #1512).
 func (h *Host) OwnAddress() (bool, bool) {
 	return h.own.Configured(), h.own.Refuses()
 }
+
+// OwnAddressAnswer is what this host can say of refusing its node's own address, in full.
+func (h *Host) OwnAddressAnswer() OwnAddressAnswer { return h.own.Answer() }
+
+// OwnPrefixes is every own address this host holds, each a /32, refused to every workspace whatever
+// else of the host can be read (#1510): what the host's rules around every workspace refuse first.
+func (h *Host) OwnPrefixes() []netip.Prefix { return h.own.prefixes() }
+
+// RunOwnAddressProbe asks the node's own-address probe on a loop of its own until ctx ends (#1509),
+// and writes every workspace's rules again at once when what it holds changes, as a sweep would at
+// its next pass. A host that learns no address returns at once.
+func (h *Host) RunOwnAddressProbe(ctx context.Context) {
+	h.own.Run(ctx, OwnAddressEvery, h.RefreshOwn)
+}
+
+// RefreshOwn writes again, now, the rules of every guest whose refusal the node's own addresses decide
+// (#1509): verify's own judgement, under the lifecycle lock, of rules gone and of a refusal that no
+// longer covers the host's networks and its own addresses.
+func (h *Host) RefreshOwn(ctx context.Context) {
+	h.lifecycle.Lock()
+	defer h.lifecycle.Unlock()
+
+	// NOTHING ON A CANCELLED CONTEXT: every table would read as unreadable, and a workspace whose
+	// rules lack an address just learned would be closed for a stop, not for its rules.
+	if h.isClosed() || ctx.Err() != nil {
+		return
+	}
+
+	// ONE BEGUN FINISHES, bounded, whatever stops meanwhile: a rewrite cut off by the stop would close
+	// the workspace across the node's restart.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), refreshBound)
+	defer cancel()
+
+	h.verify(ctx)
+}
+
+// refreshBound bounds one refresh of the rules the node's own addresses decide.
+const refreshBound = time.Minute
 
 // ScrubOwnAddress is err with every own address this host holds written as words that name
 // none (#1437), for an error from rules that refuse them which another package ran.
@@ -478,40 +517,6 @@ func (h *Host) OnLink() ([]netip.Prefix, error) {
 	}
 
 	return local.onLink(), nil
-}
-
-// localAddresses is every IPv4 address this host answers on but loopback's, which a
-// guest has one of its own of and cannot route to, each with its network: a public guest is
-// kept off the host's own networks by them (#1320).
-func localAddresses() ([]netip.Prefix, error) {
-	addrs, err := net.InterfaceAddrs()
-	if err != nil {
-		return nil, fmt.Errorf("egress: read this host's addresses: %w", err)
-	}
-
-	var out []netip.Prefix
-
-	for _, a := range addrs {
-		n, ok := a.(*net.IPNet)
-		if !ok {
-			continue
-		}
-
-		addr, ok := netip.AddrFromSlice(n.IP.To4())
-		if !ok || addr.IsLoopback() {
-			continue
-		}
-
-		// AN IPv4-MAPPED IPv6 ADDRESS takes no IPv4, and says nothing of the host's networks.
-		ones, bits := n.Mask.Size()
-		if bits != 32 {
-			continue
-		}
-
-		out = append(out, netip.PrefixFrom(addr, ones))
-	}
-
-	return out, nil
 }
 
 // Prepare proves this host can enforce a policy, and finds what earlier processes
@@ -1160,6 +1165,15 @@ func (h *Host) restoreObserved(ctx context.Context, file attachmentFile) bool {
 		"guest", file.Key)
 
 	if err := h.restoreFrom(ctx, file); err != nil {
+		// ONE THAT WOULD REACH ADDRESSES THE NODE CANNOT SAY IT REFUSES IS CLOSED (#1512), which owns it
+		// from here; its record read again at every sweep.
+		if errors.Is(err, ErrOwnAddressUnheld) {
+			h.loseOpenRouted(ctx, &attached{Attachment: Attachment{Key: file.Key, Interface: file.Interface,
+				Network: file.Network, Kind: file.Kind}}, file, err)
+
+			return true
+		}
+
 		h.log.Error("could not give a running routed guest its resolver back, so it resolves nothing; this is "+
 			"tried again at the next recovery", "guest", file.Key, "error", err)
 
@@ -1167,6 +1181,16 @@ func (h *Host) restoreObserved(ctx context.Context, file attachmentFile) bool {
 	}
 
 	return true
+}
+
+// loseOpenRouted loses an open routed guest a restore refused for its own addresses (#1512): closed
+// whole, as a list's guest would be, its job owed no end (it had no list), its report incomplete.
+func (h *Host) loseOpenRouted(ctx context.Context, a *attached, file attachmentFile, why error) {
+	h.mu.Lock()
+	a.mark = cmp.Or(a.mark, h.unrestored[file.Key])
+	h.mu.Unlock()
+
+	h.lose(ctx, a, loss{file: &file, unknown: true, why: why})
 }
 
 // settleGone clears what a guest that has gone left behind with no interface dispatching to
@@ -1405,6 +1429,18 @@ func (h *Host) verify(ctx context.Context) {
 			netsErr = routesErr
 		}
 
+		// RULES ARE JUDGED AGAINST WHAT THEY WERE WRITTEN FROM, once this process wrote them: what they
+		// would be written from now can hold another rule (the first own address learned, #1509), which
+		// is no rule gone; and against what they would be, while nothing is known written.
+		// Asked only of a guest served, after a lost one's case, since a lost guest may hold no policy.
+		judged := func() binding {
+			if a.applied != "" {
+				return a.installed
+			}
+
+			return a.binding(local)
+		}
+
 		switch {
 		case a.lost:
 			// HELD UNTIL ITS VERDICTS PROVE IT, on every interface it is closed on, and written
@@ -1451,18 +1487,18 @@ func (h *Host) verify(ctx context.Context) {
 			// written and not proved gone are left as they are, as when no table could be read, and one
 			// this process closed has its drop written again here, since its rules were never written.
 			if a.listed && (a.applied == "" || held.enforcement(a.installed) == proofGone ||
-				(a.Kind == Routed && !refusesEach(a.installed.refuse, local.own))) {
+				(a.Kind == Routed && !refusesEach(a.installed.own, local.own))) {
 				h.closeLive(ctx, a, netsErr, held.ownGone(a))
 			}
-		case held.enforcement(a.binding(local)) == proofGone:
+		case held.enforcement(judged()) == proofGone:
 			h.reinstall(ctx, a, local, held.ownGone(a))
-		case held.enforcement(a.binding(local)) == proofUnknown:
+		case held.enforcement(judged()) == proofUnknown:
 			// WHAT ITS TABLES COULD NOT SAY IS NOT WRITTEN OVER, nor its networks rewritten from it.
 			h.unproved(ctx, a, err)
 		case a.listed && a.Kind == Routed && a.binding(local).derived() != a.applied:
-			// THE HOST'S NETWORKS CHANGED since a workspace's rules were written, or nft could not
-			// say they were: written again, so a network it joined is refused, and never inside a
-			// public range.
+			// THE HOST'S NETWORKS OR ITS OWN ADDRESSES CHANGED since a workspace's rules were written,
+			// those rules proved in force as written, or nft could not say they were: written again, so
+			// a network it joined or an address it learned is refused, and never inside a public range.
 			h.rewrite(ctx, a, local)
 		case a.storageOff:
 			h.reopenStorage(ctx, a, local)
@@ -1480,8 +1516,15 @@ func (h *Host) unproved(ctx context.Context, a *attached, why error) {
 		h.closeLost(ctx, a)
 	case (a.closedByUs || a.closing) && a.listed:
 		h.closeLive(ctx, a, why, false)
+	case a.listed && a.Kind == Routed && !refusesEach(a.installed.own, h.own.prefixes()):
+		// A WORKSPACE WHOSE RULES DO NOT REFUSE AN OWN ADDRESS THIS NODE HOLDS (#1510): its own address is
+		// known, needing nothing read, and what it was written from is not enough.
+		h.closeLive(ctx, a, errors.Join(why, errOwnAddressUnrefused), false)
 	}
 }
+
+// errOwnAddressUnrefused says a workspace's rules in force do not refuse an own address this node holds.
+var errOwnAddressUnrefused = errors.New("egress: its rules do not refuse an own address this node holds")
 
 // reopenStorage gives a running guest whose rules refuse its storage network the
 // network back, once the host's guard proves it again: a converge after a flush, say.
@@ -1523,6 +1566,8 @@ func (a *attached) binding(local hostNets) binding {
 		if b.err == nil && len(b.refuse) == 0 {
 			b.err = errors.New("egress: a workspace's refusal came to nothing")
 		}
+
+		b.own = slices.Clone(local.own)
 	}
 
 	if b.public && b.err == nil {
@@ -1530,6 +1575,17 @@ func (a *attached) binding(local hostNets) binding {
 	}
 
 	return b
+}
+
+// ownInStorage says whether any storage network holds one of the node's own addresses.
+func ownInStorage(storage, own []netip.Prefix) bool {
+	for _, s := range storage {
+		if slices.ContainsFunc(own, func(o netip.Prefix) bool { return s.Contains(o.Addr()) }) {
+			return true
+		}
+	}
+
+	return false
 }
 
 // refusesEach says whether refuse covers every one of own: a workspace's refusal written before
@@ -1544,10 +1600,15 @@ func refusesEach(refuse, own []netip.Prefix) bool {
 	return true
 }
 
-// derived is what a workspace's rules hold that the host's networks decide: its refusal and, for
-// a public guest, its list. A sweep writes them again when this changes.
+// derived is what a workspace's rules hold that the host's networks and its own addresses decide:
+// its refusal, its own addresses as a set (which a wider refusal can cover and the rule ahead of its
+// storage network cannot, #1510) and, for a public guest, its list. A sweep writes them again when
+// this changes.
 func (b binding) derived() string {
-	return fmt.Sprint(b.refuse, b.public, b.prefixes)
+	own := slices.Clone(b.own)
+	slices.SortFunc(own, netip.Prefix.Compare)
+
+	return fmt.Sprint(b.refuse, own, b.public, b.prefixes)
 }
 
 // install writes a guest's rules from b, and remembers what of them the host's networks decided
@@ -1919,7 +1980,17 @@ func (h *Host) Ending() []string {
 // now. A failure leaves the rules it had, which keep out the networks they were written for,
 // and is tried again at the next sweep.
 func (h *Host) rewrite(ctx context.Context, a *attached, local hostNets) {
+	installed := a.installed
+
 	if err := h.install(ctx, a, a.binding(local)); err != nil {
+		// RULES THAT DO NOT REFUSE AN OWN ADDRESS THIS NODE HOLDS ARE NOT LEFT IN FORCE (#1510): the
+		// address is known, and a rewrite that failed writes nothing better; closed until one can be.
+		if a.listed && !refusesEach(installed.own, local.own) {
+			h.closeLive(ctx, a, errors.Join(err, errOwnAddressUnrefused), false)
+
+			return
+		}
+
 		h.log.Error("this host's networks changed, and a public guest's rules could not be written again for "+
 			"them; this is tried again at the next sweep", "guest", a.Key, "error", err)
 
@@ -2233,6 +2304,16 @@ func (h *Host) attachLocked(ctx context.Context, a Attachment, p *Policy) error 
 	}
 
 	if len(p.Storage()) > 0 {
+		// A STORAGE NETWORK HOLDING ONE OF THE NODE'S OWN PUBLIC ADDRESSES IS REFUSED (#1510), as a
+		// deny list covering it is: its home would be reached there on Ceph's ports past every refusal
+		// but the own addresses' own, which a workspace's rules put first. Named by nothing, the
+		// address being its owner's.
+		if a.Kind == Routed && ownInStorage(p.Storage(), h.own.prefixes()) {
+			return fmt.Errorf("egress: %s's storage network holds this node's own public address, which every "+
+				"workspace is refused; keep the storage network its home is reached on off the node's public "+
+				"address", a.Key)
+		}
+
 		// THIS GUEST'S OWN NETWORK, which the guard's exclusion must cover: the one the
 		// attach itself uses, given for a routed guest and read from the device
 		// otherwise; one that cannot be read refuses, as the attach itself would.
@@ -2738,13 +2819,8 @@ func (h *Host) attach(ctx context.Context, a Attachment, p *Policy, reserved uin
 		return fmt.Errorf("egress: %s is a %s guest, and a deny list is a workspace's", a.Key, a.Kind)
 	}
 
-	// A NODE THAT LEARNS ITS OWN ADDRESS AND HAS LEARNED NONE starts no routed guest (#1437,
-	// #1511): a full workspace's or a browser session's egress reaches every public address,
-	// the router's among them, and a limited list may name a server that sees the node's
-	// address and then that address. A guest already running is restored, and refused the
-	// address once one is learned.
-	if reserved == 0 && a.Kind == Routed && h.own.Configured() && !h.own.Refuses() {
-		return ErrOwnAddressUnlearned
+	if err := h.ownGate(a.Kind, p, reserved != 0); err != nil {
+		return err
 	}
 
 	// A WORKSPACE'S RANGES ARE MADE BEFORE ANYTHING IS INSTALLED: ones that cannot be are
@@ -2839,6 +2915,39 @@ func (h *Host) attach(ctx context.Context, a Attachment, p *Policy, reserved uin
 	h.live[a.Key] = guest
 	h.byIface[a.Interface] = a.Key
 	done = true
+
+	return nil
+}
+
+// ownGate refuses what a node that learns its own address may not do with a routed guest now.
+//
+// A NEW ONE STARTS ONLY WHILE THE NODE VOUCHES FOR REFUSING ITS ADDRESS (#1437, #1511, #1509): a
+// full workspace's or a browser session's egress reaches every public address, the router's among
+// them, and a limited list may name a server that sees the node's address and then that address; so
+// none starts while the node has learned none, its probe has been silent past OwnAddressFreshFor, or its
+// record cannot be read. A guest already running is restored, refused every address held.
+//
+// BUT NOT ONE THAT REACHES PUBLIC ADDRESSES WHILE THE RECORD CANNOT BE READ AND NOTHING IS HELD
+// (#1512): a full workspace, or an open routed guest (a browser session an older node started), would
+// be restored refusing none of the addresses the record held; it is closed instead.
+func (h *Host) ownGate(kind Kind, p *Policy, restoring bool) error {
+	if kind != Routed || !h.own.Configured() {
+		return nil
+	}
+
+	answer := h.own.Answer()
+
+	if !restoring {
+		if answer != OwnAddressYes {
+			return fmt.Errorf("%w: %s", ErrOwnAddressUnlearned, answer)
+		}
+
+		return nil
+	}
+
+	if answer == OwnAddressUnreadable && len(h.own.Held()) == 0 && (p.IsPublic() || !p.Listed()) {
+		return ErrOwnAddressUnheld
+	}
 
 	return nil
 }
@@ -3623,10 +3732,8 @@ type Running struct {
 // rules and record are both gone (#1483), which nothing of this host's names. It is the inventory's word,
 // read before this runs, never asked of the backend under the lifecycle lock.
 func (h *Host) ReconcileNamed(ctx context.Context, running map[string]bool, named map[string]Running) {
-	// THE NODE'S OWN ADDRESS IS ASKED FIRST, outside every lock (#1437): a probe waits on the
-	// network for up to five seconds, and what it adds is refused by the sweep below.
-	h.own.Learn(ctx)
-
+	// THE NODE'S OWN ADDRESS IS READ AS HELD, never asked here (#1509): its probe runs on a loop of its
+	// own (RunOwnAddressProbe), so one that tarpits delays no repair of rules that were flushed.
 	h.lifecycle.Lock()
 	defer h.lifecycle.Unlock()
 
@@ -3965,6 +4072,14 @@ func (h *Host) unserved(ctx context.Context, a *attached, file attachmentFile, g
 		return
 	}
 
+	// AN OPEN ROUTED GUEST THE NODE CANNOT SAY IT REFUSES ITS OWN ADDRESSES TO IS CLOSED (#1512), not only
+	// sent no DNS: it reaches public addresses, any the unreadable record held among them.
+	if errors.Is(why, ErrOwnAddressUnheld) {
+		h.loseOpenRouted(ctx, a, file, why)
+
+		return
+	}
+
 	h.log.Error("could not serve a running open routed guest, so its DNS goes nowhere and it resolves nothing",
 		"guest", a.Key, "error", why)
 
@@ -4150,6 +4265,10 @@ func (h *Host) adopt(ctx context.Context, a *attached, file attachmentFile) erro
 	}
 
 	if err := h.heldByAnother(a.Key, attachment.Interface); err != nil {
+		return fail("serve", err)
+	}
+
+	if err := h.ownGate(attachment.Kind, p, true); err != nil {
 		return fail("serve", err)
 	}
 
