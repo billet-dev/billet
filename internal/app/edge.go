@@ -345,13 +345,15 @@ func edgeOptions(cfg *config.Config, a *alloc.Allocator, steering Steering, gete
 
 	// A WORKSPACE'S PREVIEWS' URLS where the edge serves previews (ADR-040), by the very rule
 	// the edge serves a preview port by (previewPorts) and in its own spelling of a preview's
-	// origin, which its guest is told too.
+	// origin, which its guest is told too. A recorded network that does not read is warned of
+	// where a preview is served, not again at every answer a polling client is given.
 	if e.Previews != nil {
 		configured := cfg.Server.Workspaces
+		quiet := slog.New(slog.DiscardHandler)
 		apiOpts = append(apiOpts, api.WithPreviews(func(ws workspace.Workspace) []api.PreviewURL {
 			var out []api.PreviewURL
 
-			for _, port := range previewPorts(ws, configured, log) {
+			for _, port := range previewPorts(ws, configured, quiet) {
 				if u := e.PreviewOrigin(port, ws.ID); u != "" {
 					out = append(out, api.PreviewURL{Port: int(port), URL: u})
 				}

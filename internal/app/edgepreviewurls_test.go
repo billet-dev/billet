@@ -37,7 +37,7 @@ func TestTheServedAPINamesAWorkspacesPreviewsAsTheEdgeServesThem(t *testing.T) {
 
 	// A WORKSPACE WHOSE RECORDED NETWORK DOES NOT READ offers none.
 	ws.Network = "{not json"
-	if got := served.Workspaces().PreviewsOf(ws); len(got) != 0 {
+	if got := served.Workspaces().PreviewsOf(ws); got == nil || len(got) != 0 {
 		t.Errorf("an unreadable network's previews: %+v", got)
 	}
 
