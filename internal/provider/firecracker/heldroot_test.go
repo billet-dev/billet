@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 )
 
 // heldDevice stands in for a root device the node opens: its close is recorded with how
@@ -89,8 +90,30 @@ func TestAJobsRootIsHeldAndDiscardedWithoutWritingItBack(t *testing.T) {
 				h.launch(t)
 			}
 
-			if _, err := h.p.Destroy(t.Context(), theInstance); err != nil {
+			// A HELD DISCARD THAT FAILS FAILS ITS TEARDOWN AND KEEPS THE JAIL, letting the device go
+			// off the teardown's path; the teardown asked again discards it plainly.
+			if _, err := h.p.Destroy(t.Context(), theInstance); c.discardErr == nil && err != nil {
 				t.Fatalf("Destroy: %v", err)
+			} else if c.discardErr != nil {
+				if err == nil {
+					t.Fatal("Destroy succeeded though its held discard failed")
+				}
+
+				if _, _, plain := h.disk.heldCalls(); len(plain) != 0 {
+					t.Fatalf("a failed held discard went on to discard plainly in the same teardown: %v", plain)
+				}
+
+				for deadline := time.Now().Add(5 * time.Second); ; {
+					if _, closes := device.record(); len(closes) > 0 || time.Now().After(deadline) {
+						break
+					}
+
+					time.Sleep(10 * time.Millisecond)
+				}
+
+				if _, err := h.p.Destroy(t.Context(), theInstance); err != nil {
+					t.Fatalf("Destroy asked again: %v", err)
+				}
 			}
 
 			gotProved, gotHeld, gotPlain := h.disk.heldCalls()

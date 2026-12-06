@@ -2700,8 +2700,8 @@ func (p *Provider) releaseStorage(ctx context.Context, j jail, id string, res *r
 // disk that acts on that record, and otherwise as the disk discards any.
 func (p *Provider) discardRootOf(ctx context.Context, id, recorded string) error {
 	// THROUGH THE DEVICE HELD FOR IT, without writing it back (#1554), or as before.
-	if p.discardHeldRoot(ctx, id) {
-		return nil
+	if done, err := p.discardHeldRoot(ctx, id); done || err != nil {
+		return err
 	}
 
 	if discarder, ok := p.disk.(RecordedRootDiscarder); ok && recorded != "" {
@@ -2713,10 +2713,13 @@ func (p *Provider) discardRootOf(ctx context.Context, id, recorded string) error
 
 // discardWith releases the root disk and reports it alongside whatever else failed.
 //
-// LAST, BECAUSE THE VMM HOLDS IT OPEN. Unmapping a device a running VMM has open
-// fails, so the root disk goes only once the process that was reading it is gone.
+// LAST, ONCE THE VMM IS PROVED GONE. A plain unmap of a device a running VMM has open
+// fails, and a held root's is unmapped forced (#1554), which nothing but the proof the
+// VMM is gone stands in front of.
 func (p *Provider) discardWith(ctx context.Context, id string, failures []error) error {
-	if p.discardHeldRoot(ctx, id) {
+	if done, err := p.discardHeldRoot(ctx, id); err != nil {
+		return errors.Join(append(failures, err)...)
+	} else if done {
 		if len(failures) > 0 {
 			return errors.Join(failures...)
 		}

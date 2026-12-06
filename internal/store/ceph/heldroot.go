@@ -80,9 +80,12 @@ func (c *Client) DiscardRootHeld(ctx context.Context, name string, rdev uint64) 
 
 	// NOT KILLED BY ITS CALLER'S CANCELLATION, as unmapDevice's is not: a signal partway
 	// leaves the image's lock with the host's kernel client.
+	// BY THE IMAGE, NEVER THE DEVICE'S NAME, which another image could be given between the
+	// proof and the unmap: the force then lands on this clone or nowhere.
+	spec := c.cfg.CachePool + "/" + name
 	if err := c.rbdCmdWithin(context.WithoutCancel(ctx), MapTimeout, "device", "unmap", "-o", "force",
-		device); err != nil {
-		return fmt.Errorf("ceph: unmap %s, which maps %s, forced: %w", device, name, err)
+		spec); err != nil {
+		return fmt.Errorf("ceph: unmap %s (%s) forced: %w", spec, device, err)
 	}
 
 	if err := c.removeClone(ctx, name); err != nil {

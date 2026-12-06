@@ -62,7 +62,7 @@ func TestAHeldRootIsUnmappedForcedOnlyOnceProvedItsOwn(t *testing.T) {
 			for i, call := range f.calls {
 				switch subcommandOf(call) {
 				case "device unmap":
-					if slices.Contains(call, "force") && slices.Contains(call, "/dev/rbd7") {
+					if slices.Contains(call, "force") && slices.Contains(call, "billet-cache/billet-abc") {
 						forced = i
 					}
 				case "trash":

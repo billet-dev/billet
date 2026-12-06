@@ -18,7 +18,7 @@ import (
 // all of it written to Ceph), and its cgroup holds a process meanwhile. A descriptor the
 // node holds on the device makes the VMM's close not the last; the disk then unmaps the
 // device forced, which fails what is in flight and drops the dirty pages of a disk nothing
-// reads again (0.18 s, 72 MiB of the 2 GiB reaching Ceph).
+// reads again (0.15-1.2 s in four runs, 68-72 MiB of the 2 GiB reaching Ceph).
 type HeldRootDisk interface {
 	// ProveRootDevice answers nil when rdev is the device number of the one mapping of the
 	// root disk name, read from the kernel's table now; anything else, could-not-tell
@@ -29,14 +29,19 @@ type HeldRootDisk interface {
 	DiscardRootHeld(ctx context.Context, name string, rdev uint64) error
 }
 
-// heldRoot is a job's root device the node holds open, by its device number.
+// heldRoot is a job's root device the node holds open, by its device number, and the disk
+// that proved it, which alone discards it.
 type heldRoot struct {
 	closer io.Closer
 	rdev   uint64
+	disk   HeldRootDisk
 }
 
 // heldRoots are the root devices this process holds, by jail id. In memory alone: a node
-// started since holds none, and its teardowns take the plain path.
+// started since holds none, and its teardowns take the plain path. The process's own exit
+// closes those it still holds, and for a VMM already gone that close is the device's last,
+// which writes back what the host caches for it, so a node stopped between a job's end and
+// its teardown waits for that write-back as the VMM's exit did before.
 type heldRoots struct {
 	mu    sync.Mutex
 	roots map[string]heldRoot
@@ -99,47 +104,52 @@ func (p *Provider) holdRoot(ctx context.Context, disk RootDisk, name, device str
 	}
 
 	if was, ok := p.held.roots[name]; ok {
-		_ = was.closer.Close()
+		p.log.Warn("a launch held a root device for a name already held; the earlier is let go of", "runner", name)
+
+		if err := was.closer.Close(); err != nil {
+			p.log.Warn("could not close a held root device", "runner", name, "error", err)
+		}
 	}
 
-	p.held.roots[name] = heldRoot{closer: closer, rdev: rdev}
+	p.held.roots[name] = heldRoot{closer: closer, rdev: rdev, disk: held}
 }
 
 // discardHeldRoot discards the root disk of id through the device this process holds for
-// it, answering true once it is discarded so. THE PLAIN PATH ON ANYTHING ELSE: no hold, a
-// disk that cannot, or a discard that failed closes the descriptor first (a plain unmap
-// refuses a device held open) and answers false, so the caller discards as it always did,
-// writing back what the host caches. Called only once the VMM is proved gone.
-func (p *Provider) discardHeldRoot(ctx context.Context, id string) bool {
+// it, by the disk that proved the hold, and answers true once it is discarded so; false,
+// with no error, when nothing is held for id, and the caller discards as it always did.
+//
+// A HELD DISCARD THAT FAILS FAILS THE TEARDOWN, and lets go of the device off the caller's
+// path: with the VMM gone the descriptor's close is the device's last, which writes back
+// everything the host caches for it, and on a cluster slow enough to have failed the
+// discard that wait would hold this lease's lock and the node's lifecycle gate with it. The
+// jail stays, and the teardown asked again takes the plain path, whose unmap waits out the
+// close as it waits out any. The entry is dropped either way, so a retry is never held.
+// Called only once the VMM is proved gone.
+func (p *Provider) discardHeldRoot(ctx context.Context, id string) (bool, error) {
 	p.held.mu.Lock()
 	h, ok := p.held.roots[id]
 	delete(p.held.roots, id)
 	p.held.mu.Unlock()
 
 	if !ok {
-		return false
+		return false, nil
 	}
 
-	held, can := p.disk.(HeldRootDisk)
+	if err := h.disk.DiscardRootHeld(ctx, id, h.rdev); err != nil {
+		go func() {
+			if closeErr := h.closer.Close(); closeErr != nil {
+				p.log.Warn("could not close a held root device", "runner", id, "error", closeErr)
+			}
+		}()
 
-	var err error
-	if can {
-		err = held.DiscardRootHeld(ctx, id, h.rdev)
+		return false, fmt.Errorf("firecracker: discard %s's root disk without writing it back: %w; its device is let "+
+			"go of meanwhile, and the teardown asked again discards it as before", id, err)
 	}
 
-	if closeErr := h.closer.Close(); closeErr != nil {
-		p.log.Warn("could not close a held root device", "runner", id, "error", closeErr)
+	// A DEVICE UNMAPPED FORCED IS GONE, so this close writes nothing back (0.13 s measured).
+	if err := h.closer.Close(); err != nil {
+		p.log.Warn("could not close a held root device", "runner", id, "error", err)
 	}
 
-	switch {
-	case !can:
-		return false
-	case err != nil:
-		p.log.Warn("could not discard a job's root disk without writing it back; discarding it as before",
-			"runner", id, "error", err)
-
-		return false
-	}
-
-	return true
+	return true, nil
 }
