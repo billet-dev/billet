@@ -343,6 +343,10 @@ func printSchedule(w io.Writer, s *apiwire.ScheduleResponse, runs []apiwire.RunR
 		lines = append(lines, "confirm:     "+s.Confirmation)
 	}
 
+	if s.GoldenNote != "" {
+		lines = append(lines, "golden:      "+s.GoldenNote)
+	}
+
 	if s.PermissionNote != "" {
 		lines = append(lines, "note:        "+s.PermissionNote)
 	}

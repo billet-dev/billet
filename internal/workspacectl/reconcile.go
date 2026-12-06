@@ -151,6 +151,12 @@ func (c *Controller) build(ctx context.Context, g workspace.Golden) error {
 		return errors.Join(err, c.alloc.FailGolden(ctx, g.ID, workspace.GoldenBuilding, err.Error()))
 	}
 
+	// THE REVISION ITS FORKS PROVE, as its builder's guest said it at its hold (#1321), only from
+	// a process whose pairing carries it, and only once its evidence is recorded.
+	if err == nil && target.Wire >= nodeapi.VersionGoldenRevision {
+		recordRevision(ctx, c.alloc, c.log, g.ID, res.Workspace.GoldenRevision)
+	}
+
 	return err
 }
 

@@ -146,6 +146,12 @@ func (c *Computes) StartAt(ctx context.Context, cmp workspace.Compute, kind node
 	// start carried in it.
 	res.Error = scrubbedCommand(res.Error, body)
 
+	// THE REVISION ITS GOLDEN'S FORKS PROVE, as this fork proved it (#1321), from a process at
+	// the wire that says it, recorded whatever the start ends in.
+	if res.Workspace != nil && target.Wire >= nodeapi.VersionGoldenRevision {
+		recordRevision(ctx, c.ledger, c.log, cmp.GoldenID, res.Workspace.GoldenRevision)
+	}
+
 	switch {
 	case res.OK:
 		// RECORDED THOUGH THE PASS WAS CANCELLED: the node took the start, and whatever it
@@ -209,6 +215,25 @@ func (c *Computes) StartAt(ctx context.Context, cmp workspace.Compute, kind node
 	default:
 		return nil, false, errors.Join(fmt.Errorf("%s of %s on %s did not answer whether anything started: %s",
 			kind, cmp.ID, cmp.Node, res.Error), forkRefusal(kind, res.Workspace))
+	}
+}
+
+// recordRevision records the barrier revision a node said golden's forks prove (#1321), on a
+// context of its own so a cancelled pass still records what the node said. A failure is logged
+// and fails nothing: the revision is could-not-tell until a later answer says it.
+func recordRevision(ctx context.Context, ledger *alloc.Allocator, log *slog.Logger, golden string, revision int) {
+	if golden == "" || revision <= 0 {
+		return
+	}
+
+	recordCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), unattemptedRecordBudget)
+	defer cancel()
+
+	if recorded, err := ledger.RecordGoldenRevision(recordCtx, golden, revision); err != nil {
+		log.Warn("could not record a golden's barrier revision; a later answer records it", "golden", golden,
+			"revision", revision, "error", err)
+	} else if recorded {
+		log.Info("recorded the barrier revision a golden's forks prove", "golden", golden, "revision", revision)
 	}
 }
 

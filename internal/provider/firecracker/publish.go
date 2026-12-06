@@ -205,6 +205,8 @@ func (p *Provider) capture(ctx context.Context, id, snapshot, scope string, app 
 			errNeverHeld, id, err)
 	}
 
+	revision := p.heldRevision(ctx, id)
+
 	guest, err := p.jailKernelDigest(j)
 	if err != nil {
 		return provider.SnapshotEvidence{}, err
@@ -366,6 +368,8 @@ func (p *Provider) capture(ctx context.Context, id, snapshot, scope string, app 
 				ev.Components = &components
 			}
 
+			ev.BarrierRevision = revision
+
 			return ev, err
 		}
 
@@ -384,7 +388,38 @@ func (p *Provider) capture(ctx context.Context, id, snapshot, scope string, app 
 		ev.Components = &components
 	}
 
+	ev.BarrierRevision = revision
+
 	return ev, nil
+}
+
+// heldRevision asks a golden build's guest, at its hold, which barrier revision its billet runs:
+// what every fork of the golden will prove (#1321). One connection, never asked again: a guest
+// whose billet predates the question answers none and ends it, and so would on every attempt.
+// Zero is could-not-tell, which fails nothing: the revision is a record for the plane, and a
+// restore still judges each fork by its own proof.
+func (p *Provider) heldRevision(ctx context.Context, id string) int {
+	var revision int
+
+	err := p.askOnce(ctx, id, holdExchange, func(stream io.Reader) error {
+		rw, ok := stream.(io.ReadWriter)
+		if !ok {
+			return errors.New("firecracker: the hold's stream cannot be written")
+		}
+
+		n, err := guesthold.AskRevision(rw)
+		revision = n
+
+		return err
+	})
+	if err != nil {
+		p.log.Info("a golden build's guest did not say its barrier's revision; the golden records none",
+			"builder", id, "error", err)
+
+		return 0
+	}
+
+	return revision
 }
 
 // maxCaptureAttempts bounds the generations one golden build's captures may name, each of

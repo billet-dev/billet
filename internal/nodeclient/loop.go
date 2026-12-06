@@ -2576,6 +2576,12 @@ func execute(
 				out.Workspace.GoldenTooOld = false
 			}
 
+			// A GOLDEN'S REVISION ONLY TO A PLANE THAT READS IT (#1321): an older one decodes
+			// strictly, and would refuse the whole answer.
+			if out.Workspace != nil && negotiated < nodeapi.VersionGoldenRevision {
+				out.Workspace.GoldenRevision = 0
+			}
+
 			return out
 		}
 

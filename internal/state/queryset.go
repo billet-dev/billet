@@ -711,6 +711,7 @@ type WriteOps interface {
 	InvalidateWorkspaceGenerations(ctx context.Context, arg ledgerdb.InvalidateWorkspaceGenerationsParams) (int64, error)
 	MarkWorkspaceIdleWarned(ctx context.Context, arg ledgerdb.MarkWorkspaceIdleWarnedParams) (int64, error)
 	RecordGoldenEvidence(ctx context.Context, arg ledgerdb.RecordGoldenEvidenceParams) (int64, error)
+	RecordGoldenRevision(ctx context.Context, arg ledgerdb.RecordGoldenRevisionParams) (int64, error)
 	RecordNodeWorkspaceCapability(ctx context.Context, arg ledgerdb.RecordNodeWorkspaceCapabilityParams) error
 	RecordWorkspaceActivity(ctx context.Context, arg ledgerdb.RecordWorkspaceActivityParams) (int64, error)
 	SetWorkspaceTokenRefusal(ctx context.Context, arg ledgerdb.SetWorkspaceTokenRefusalParams) (int64, error)

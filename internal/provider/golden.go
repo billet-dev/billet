@@ -43,6 +43,34 @@ func (w Workload) String() string {
 	}
 }
 
+// GoldenTooOldError is ErrGoldenTooOld and the barrier revision the refused fork proved
+// (#1321): what every fork of its golden proves, which the plane records on the golden so a
+// schedule says it is too old before its next run starts. Zero where the fork's proof did not
+// say it.
+type GoldenTooOldError struct {
+	Revision int
+	err      error
+}
+
+// GoldenTooOld is err, which wraps ErrGoldenTooOld, with the revision the fork proved.
+func GoldenTooOld(revision int, err error) error {
+	return &GoldenTooOldError{Revision: revision, err: err}
+}
+
+func (e *GoldenTooOldError) Error() string { return e.err.Error() }
+
+func (e *GoldenTooOldError) Unwrap() error { return e.err }
+
+// TooOldRevision is the revision the fork err refused proved, and whether err says one.
+func TooOldRevision(err error) (int, bool) {
+	var tooOld *GoldenTooOldError
+	if !errors.As(err, &tooOld) || tooOld.Revision <= 0 {
+		return 0, false
+	}
+
+	return tooOld.Revision, true
+}
+
 // SnapshotEvidence is what a capture published: the manifest a golden is restored
 // against (ADR-017, "A snapshot is authenticated, not only compatible").
 //
@@ -79,6 +107,11 @@ type SnapshotEvidence struct {
 	// builder booted, as a capture read them from the store (#1230): nil when it could not
 	// tell. A capture's alone, and outside what a restore compares.
 	Components *[]string
+	// BarrierRevision is the barrier revision the builder's guest said its billet runs, at
+	// its hold before the capture (guesthold.AskRevision, #1321): what every fork of the golden
+	// will prove. Zero when it could not tell. A capture's alone, and outside what a restore
+	// compares, which judges each fork by its own proof.
+	BarrierRevision int
 }
 
 // Missing names the first field the evidence leaves empty, or "" when none is.

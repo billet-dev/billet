@@ -752,11 +752,14 @@ func (r *Runner) goldenCapture(ctx context.Context, cmd nodeapi.WorkspaceCommand
 		wire := wireSnapshotEvidence(ev)
 		out.Evidence = &wire
 
-		// WHAT THE GENERATION CARRIES, beside its evidence (#1230).
+		// WHAT THE GENERATION CARRIES, beside its evidence (#1230), and the revision its
+		// forks prove, as its builder's guest said it (#1321).
 		if ev.Components != nil {
 			components := append([]string{}, *ev.Components...)
 			out.GoldenComponents = &components
 		}
+
+		out.GoldenRevision = ev.BarrierRevision
 	}
 
 	if err != nil {
@@ -1146,6 +1149,7 @@ func (r *Runner) workspaceLaunch(
 	if err != nil {
 		out.Absent = errors.Is(err, provider.ErrGoldenAbsent)
 		out.GoldenTooOld = errors.Is(err, provider.ErrGoldenTooOld)
+		out.GoldenRevision, _ = provider.TooOldRevision(err)
 
 		if kind == nodeapi.CommandWorkspaceFork {
 			forkRefused(err, out)

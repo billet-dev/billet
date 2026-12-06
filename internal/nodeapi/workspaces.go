@@ -1240,6 +1240,12 @@ type WorkspaceResult struct {
 	// (provider.ErrGoldenTooOld): nothing of the task ran, and building the golden again on
 	// this billet is what changes it.
 	GoldenTooOld bool `json:"golden_too_old,omitempty"`
+	// GoldenRevision, from VersionGoldenRevision, is the barrier revision a golden's forks
+	// prove: a capture's, as its builder's guest said it at its hold, or a launch's refused for
+	// a golden too old, as its fork proved it. Zero when the node could not tell. The guest's
+	// word, recorded on the golden, deciding a schedule's run only below the revision a
+	// scheduled run needs; every fork is still judged by its own proof.
+	GoldenRevision int `json:"golden_revision,omitempty"`
 	// Found says a find saw the compute's instance; false on an OK find is a
 	// positive observation that it is not there. Running says the instance found is
 	// executing.
