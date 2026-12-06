@@ -1169,7 +1169,7 @@ export interface components {
         "apiwire.ScheduleList": {
             schedules: components["schemas"]["apiwire.ScheduleResponse"][];
         };
-        /** @description ScheduleRequest is a new schedule of the caller's: a workspace of Repository at Ref (empty for its default branch), from Golden (empty for its newest), whose agent is asked Prompt in PermissionMode (default, acceptEdits or bypassPermissions) and given TimeLimit (a Go duration, empty for an hour); the run's workspace is then ended by End (destroy, keep_hours or keep), KeepHours for keep_hours. */
+        /** @description ScheduleRequest is a new schedule of the caller's: a workspace of Repository at Ref (empty for its default branch), from Golden (empty for its newest), whose agent is asked Prompt in PermissionMode (auto, the default, acceptEdits or bypassPermissions) and given TimeLimit (a Go duration, empty for an hour); the run's workspace is then ended by End (destroy, keep_hours or keep), KeepHours for keep_hours. */
         "apiwire.ScheduleRequest": {
             agent?: string;
             end?: string;
@@ -1187,6 +1187,8 @@ export interface components {
         /** @description ScheduleResponse is one of the caller's schedules. */
         "apiwire.ScheduleResponse": {
             agent: string;
+            /** @description Confirmation is said beside a paused schedule in auto: it runs nothing until its owner resumes it, outside MCP (#1321). */
+            confirmation?: string;
             created_at: string;
             deleted?: boolean;
             /** @description Description is the rule as the editor's row reads. */
@@ -1202,7 +1204,7 @@ export interface components {
             next_run_in?: string;
             paused: boolean;
             permission_mode: string;
-            /** @description PermissionNote is said beside the default permission mode, which an unattended run waits in. */
+            /** @description PermissionNote is said beside a schedule saved in the default permission mode, which no schedule is saved in any more: its runs are refused (mode_unsaved) until its owner saves it in another. */
             permission_note?: string;
             prompt: string;
             ref?: string;
@@ -1222,6 +1224,17 @@ export interface components {
             interval: number;
             position?: string;
             unit: string;
+        };
+        /** @description SetupState is what became of a workspace's repository's setup, as its guest reports it (#1588): State is not_asked, none_declared (its repository declares none, which leaves setup to the person or the agent), running, ran or failed; a failure's Reason is declaration_refused, checkout_unread, stack_failed, stack_unhealthy, warm_up_failed, start_failed, timed_out, not_started or stopped, and Step the service or step it stopped at (warm_up, start). Commit is the commit the setup read its declaration at, and Seconds how long it took or has taken. A setup that failed leaves the workspace running. Only a read the guest answered says any of them, and its warm-up's output is in its guest's journal. */
+        "apiwire.SetupState": {
+            commit?: string;
+            read: string;
+            reason?: string;
+            reported_by: string;
+            seconds?: number;
+            state?: string;
+            step?: string;
+            why?: string;
         };
         /** @description ShareRequest is a share asked by a workspace's owner: whom it names, exactly one of a person by login or the writers, and the role it gives. */
         "apiwire.ShareRequest": {
@@ -1277,6 +1290,8 @@ export interface components {
             forked_from: string;
             /** @description Golden is the golden snapshot it was restored from. */
             golden: string;
+            /** @description GoldenBase says it was restored from the deployment's base golden (#1588), its repository having no golden of its own: it cloned its repository and runs its setup in its own guest. Never a fork's, which is its source's copy and runs no setup. */
+            golden_base?: boolean;
             /** @description HomePersistRefusal says why its home persists none of the directories the deployment's homes keep (server.workspaces.homes.persist), so a tool's sign-in in it stays in it: its node, or its golden, naming the golden to rebuild, predates them (#1339). Empty is no refusal recorded: its start named them to a guest that reads them, none are kept, or its start's answer was lost and asked again. It is never evidence that each was linked, which is its guest's word, in its own log. */
             home_persist_refusal: string;
             /** @description HomeUnsettled is why its last stop did not write its owner's home back, in words, empty when it did or nothing was asked (#1316): the home may lack its guest's latest writes, its agent's conversation among them, and a resume of that conversation says so. */
@@ -1308,6 +1323,8 @@ export interface components {
             role: string;
             /** @description SecretsRefusal says why its running VMM holds none of its secrets, so its application finds them missing: its golden predates the receiver, naming the golden to rebuild, or together they are past what a workspace receives (#1008). Empty when a set was applied or none was sent. */
             secrets_refusal: string;
+            /** @description Setup is what became of its repository's setup, AS ITS GUEST REPORTS IT (#1588), read when one workspace from the base golden is shown and it runs; absent otherwise. Present beside no golden_base, the golden it started from could not be read, so whether it is the base's is not told, and this says what its guest says of it. */
+            setup?: components["schemas"]["apiwire.SetupState"] | null;
             /** @description Shares is who its owner shares it with, shown to its owner alone; a person it is shared with sees only their own Role. */
             shares?: components["schemas"]["apiwire.WorkspaceShare"][] | null;
             /** @description State is creating, running, suspending, suspended, resuming, destroying, destroyed, failed or needs_recovery, or store_lost for one whose destroy ended without discarding its checkout, because an operator acknowledged its store lost (#1085): it is never shown destroyed. */
