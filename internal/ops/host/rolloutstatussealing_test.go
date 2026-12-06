@@ -37,7 +37,11 @@ func statusSealingKeys(t *testing.T, raw map[string]any, out string) map[string]
 			t.Fatalf("a key is %v, want {id, fingerprint}\n%s", e, out)
 		}
 
-		id, _ := k["id"].(string)
+		id, ok := k["id"].(string)
+		if !ok {
+			t.Fatalf("a key names no id: %v\n%s", k, out)
+		}
+
 		got[id] = k["fingerprint"]
 	}
 

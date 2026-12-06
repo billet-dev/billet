@@ -266,7 +266,10 @@ func TestServerRetireRequestRefusesWhileTheSurvivorLacksAKey(t *testing.T) {
 
 	saying := func(sealingMember any) string {
 		env := f.survivorReport(t)
-		status, _ := env["status"].(map[string]any)
+		status, ok := env["status"].(map[string]any)
+		if !ok {
+			t.Fatalf("the survivor's report carries no status: %v", env)
+		}
 
 		if sealingMember == absentMember {
 			delete(status, "sealing")

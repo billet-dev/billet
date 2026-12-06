@@ -37,8 +37,10 @@ func judgeSealingKeys(ctx context.Context, db *state.DB, in *retireInput, cfg *c
 
 	waited := map[string]string{}
 
-	for _, k := range app.KeysOfRecords(records) {
-		if !app.WaitedOn(k) {
+	keys := app.KeysOfRecords(records)
+	for i := range keys {
+		k := &keys[i]
+		if !app.WaitedOn(*k) {
 			continue
 		}
 
