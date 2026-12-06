@@ -1253,8 +1253,9 @@ func TestAnUndoThatLeavesItsDirectoryIsCouldNotTell(t *testing.T) {
 		}
 	}
 
+	// A DIRECTORY GONE NEEDS NOTHING: the undo asked again takes it.
 	t.Cleanup(func() {
-		if err := os.Chmod(filepath.Dir(dir), 0o700); err != nil {
+		if err := os.Chmod(filepath.Dir(dir), 0o700); err != nil && !errors.Is(err, os.ErrNotExist) {
 			t.Error(err)
 		}
 	})
@@ -1271,20 +1272,30 @@ func TestAnUndoThatLeavesItsDirectoryIsCouldNotTell(t *testing.T) {
 		t.Errorf("the directory left holds %v (%v), want nothing", entries, err)
 	}
 
-	// ASKED AGAIN AS THE SAME GENERATION, its directory now let go of, it is suspended.
+	// ASKED AGAIN AS THE SAME GENERATION, its directory now let go of, it reaches its guest again,
+	// which answers the attempt it ended as it did (a real barrier never runs it again), and the
+	// suspension is undone with nothing left.
 	if err := os.Chmod(filepath.Dir(dir), 0o700); err != nil {
 		t.Fatal(err)
 	}
 
 	guest.mu.Lock()
-	guest.onSuspend, guest.suspendAnswer = nil, guestcheckout.Report{State: guestcheckout.Suspended}
+	guest.onSuspend = nil
 	guest.mu.Unlock()
+
+	before := len(guest.asked())
 
 	if _, _, err := h.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
 		Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
-	}); err != nil {
-		t.Errorf("the generation asked again after an undo that left its directory: %v", err)
+	}); !errors.Is(err, provider.ErrSuspendAborted) {
+		t.Errorf("the generation asked again after an undo that left its directory = %v, want ErrSuspendAborted", err)
 	}
+
+	if asked := guest.asked(); len(asked) <= before {
+		t.Errorf("the generation asked again never reached its guest: %q", asked)
+	}
+
+	assertUndone(t, h)
 }
 
 // A SCRATCH IS PROVED STILL THE SCRATCH BEFORE THE CAPTURE IS READ FROM IT (#514): a mount point
@@ -1477,4 +1488,28 @@ func TestASuspensionOverASealsTemporaryIsCarriedOut(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("a suspension over a seal's temporary = %v, want it carried out", err)
 	}
+}
+
+// A PAUSE THE VMM REFUSED IS UNDONE IN ONE ASK (#514): a refusal was handled, so nothing can land
+// after the undo, which resumes a VMM the refused request paused all the same.
+func TestASuspensionWhosePauseWasRefusedIsUndoneAtOnce(t *testing.T) {
+	t.Parallel()
+
+	h, _, vmm, _, _ := suspendTestHarness(t)
+
+	vmm.v.mu.Lock()
+	vmm.v.losePauseAnswer = true
+	vmm.v.mu.Unlock()
+
+	if _, _, err := h.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
+		Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
+	}); !errors.Is(err, provider.ErrSuspendAborted) {
+		t.Fatalf("a suspension whose pause was refused = %v, want ErrSuspendAborted", err)
+	}
+
+	if state := vmm.v.currentState(); state != "Running" {
+		t.Errorf("the VMM whose pause was refused is %s, want running", state)
+	}
+
+	assertUndone(t, h)
 }

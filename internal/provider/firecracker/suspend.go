@@ -373,7 +373,8 @@ func (p *Provider) capture514(ctx context.Context, suspensions WorkspaceSuspensi
 	// UNCANCELLED, as pauseHeld asks it: a pause whose answer was lost may still land, after an
 	// undo that read the VMM running.
 	if err := api.patch(context.WithoutCancel(ctx), "/vm", map[string]string{"state": statePaused}); err != nil {
-		// ONLY A REFUSAL SAYS THE PAUSE WAS NOT DONE; any other failure may land after the undo.
+		// A REFUSAL WAS HANDLED, so it cannot land after the undo, which resumes a VMM it did pause;
+		// any other failure may land after it.
 		if !errors.Is(err, errVMMRefused) {
 			err = fmt.Errorf("%w: %w", errPauseMayLand, err)
 		}
@@ -527,6 +528,11 @@ func (p *Provider) suspendedBefore(generation, lease string) (provider.Generatio
 	var holders []string
 
 	for _, e := range entries {
+		// A FILE THERE HOLDS NO GENERATION: only a workspace's directory does.
+		if !e.IsDir() {
+			continue
+		}
+
 		_, err := os.Lstat(filepath.Join(p.generationsDir, e.Name(), generation))
 
 		switch {
