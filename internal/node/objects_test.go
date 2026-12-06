@@ -1493,13 +1493,23 @@ func TestAPassStopsTakingSessionsAtItsBound(t *testing.T) {
 	now = now.Add(closedSessionAdmit)
 	clock.Unlock()
 	finish(t, service, provider.InstanceName("second"))
-	// The window of the first upload still has to outlast the clock's move, so what is
-	// held is released by the test, and the bound is all that is being asked about.
-	time.Sleep(50 * time.Millisecond)
-	close(hold)
-
+	// THE PASS TAKES THE SECOND'S CLOSE while the first's upload is held, and judges it past
+	// its bound: what is held is released by the test only once the signal is gone from the
+	// channel, never after a sleep that a loaded host outlasts (#1642). The close's own signal,
+	// or one still buffered from the first's, is the pass's to take; either is taken after the
+	// clock moved.
 	guard := time.NewTimer(30 * time.Second)
 	defer guard.Stop()
+
+	for len(service.closed) > 0 {
+		select {
+		case <-guard.C:
+			t.Fatal("the pass never took the second's close")
+		case <-time.After(time.Millisecond):
+		}
+	}
+	close(hold)
+
 	select {
 	case err := <-pass:
 		if err != nil {
