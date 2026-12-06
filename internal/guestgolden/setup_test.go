@@ -374,3 +374,21 @@ func TestADeclaredStartReplacesTheCheckoutServices(t *testing.T) {
 		t.Fatalf("after the start dockerd holds %+v, want the warm service db alone", held)
 	}
 }
+
+// A SETUP STOPPED WHILE ITS DECLARATION IS READ IS SAID STOPPED, never a checkout that could
+// not be read.
+func TestASetupStoppedReadingItsDeclarationIsStopped(t *testing.T) {
+	t.Parallel()
+
+	g := aSetupGuest(commandsDeclaration)
+	steps := g.steps()
+	steps.Declaration = func(ctx context.Context, _ string) ([]byte, error) { <-ctx.Done(); return nil, ctx.Err() }
+
+	ctx, cancel := context.WithCancel(t.Context())
+	time.AfterFunc(20*time.Millisecond, cancel)
+
+	if rec := Setup(ctx, theCheckout, steps); rec.State != guestsetup.StateFailed ||
+		rec.Reason != guestsetup.ReasonStopped {
+		t.Fatalf("a setup stopped reading its declaration is %+v, want stopped", rec)
+	}
+}
