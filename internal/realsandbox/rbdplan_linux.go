@@ -122,8 +122,15 @@ func planUnmaps(calls []recordedCall) unmapPlan {
 		switch {
 		case c.call.created != "" && ended:
 			made[image{c.call.conf, c.call.created}] = true
-		case c.call.renamed != "" && ended && made[image{c.call.conf, c.call.removed}]:
-			made[image{c.call.conf, c.call.renamed}] = true
+		case c.call.removed != "":
+			// A NAME TAKEN AWAY IS NO LONGER THE RUNS', whatever the call answered: what has it
+			// after may be another's, and a rename of it gives that away.
+			was := made[image{c.call.conf, c.call.removed}]
+			delete(made, image{c.call.conf, c.call.removed})
+
+			if c.call.renamed != "" && ended && was {
+				made[image{c.call.conf, c.call.renamed}] = true
+			}
 		case c.call.mapped == "":
 		case strings.Contains(c.call.mapped, "@"):
 			plan.report = append(plan.report, c.name+": a map of the snapshot "+c.call.mapped)

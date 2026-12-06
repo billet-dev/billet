@@ -67,8 +67,9 @@ records=` + records + `
 	n=$((n + 1))
 	{ printf '%s\n' "$n" >"$records/seq.new" && mv -f "$records/seq.new" "$records/seq"; } || exit 125
 } 9>>"$records/seq.lock" || exit 125
-r=$(mktemp "$records/call.$(printf '%012d' "$n").XXXXXXXX") || exit 125
-printf '%s\0' "$@" >"$r" || { rm -f "$r"; exit 125; }
+tmp=$(mktemp "$records/intent.XXXXXXXX") || exit 125
+r="$records/call.$(printf '%012d' "$n").${tmp##*.}"
+{ printf '%s\0' "$@" >"$tmp" && mv -f "$tmp" "$r"; } || { rm -f "$tmp"; exit 125; }
 inner='stat=$(cat /proc/$$/stat) || exit 125
 rest=${stat##*) }
 fields=$(IFS=" "; set -f; set -- $rest; [ $# -ge 20 ] && printf "%s %s" "$2" "${20}") || exit 125
@@ -78,7 +79,7 @@ case "$start" in "" | *[!0-9]*) exit 125 ;; esac
 { printf "%s %s\n" "$$" "$start" >"$2.pid.new" && mv -f "$2.pid.new" "$2.pid"; } || exit 125
 if [ "$3" = unmap ]; then
 	shift 3
-	exec ` + tools.setsid + ` ` + command + ` "$@"
+	exec ` + tools.setsid + ` -- ` + command + ` "$@"
 fi
 shift 3
 exec ` + command + ` "$@"'
@@ -122,8 +123,13 @@ func lookWrapperTools() (wrapperTools, error) {
 	return tools, nil
 }
 
-// workingRecord says name is a pid or status record not yet renamed into place.
+// workingRecord says name is an intent, or a pid or status record, not yet renamed into
+// place.
 func workingRecord(name string) bool {
+	if intentWorking.MatchString(name) {
+		return true
+	}
+
 	for _, suffix := range []string{".pid.new", ".done.new"} {
 		if base, ok := strings.CutSuffix(name, suffix); ok && recordName.MatchString(base) {
 			return true
@@ -132,6 +138,9 @@ func workingRecord(name string) bool {
 
 	return false
 }
+
+// intentWorking is an intent mktemp made, before its arguments are whole in it.
+var intentWorking = regexp.MustCompile(`^intent\.[A-Za-z0-9]{8}$`)
 
 // gone says nothing is at path any more, proved by its absence; a path that cannot be
 // read is not.
@@ -575,7 +584,7 @@ func mappedDevices(ctx context.Context, rbd string, identity []string, spec stri
 
 	for _, r := range rows {
 		// A ROW THAT DOES NOT SAY WHAT IT MAPS is could-not-tell, never another's.
-		if r.Pool == nil || r.Name == nil || r.Snap == nil {
+		if r.Pool == nil || *r.Pool == "" || r.Name == nil || *r.Name == "" || r.Snap == nil || *r.Snap == "" {
 			return 0, errors.New("a row of the device list does not say what it maps")
 		}
 
@@ -656,6 +665,9 @@ func unmapWhatTheRunsMade(t *testing.T, rbd string, plan unmapPlan, bound time.D
 
 		// UNMAPPED ONLY ON THE TABLE'S WORD.
 		switch left, err := mappedDevices(ctx, rbd, u.identity, spec); {
+		case err != nil && refused != "":
+			failures = append(failures, fmt.Sprintf("%s, which a run made and mapped, could not be unmapped (%s), "+
+				"and whether any device of it is left could not be told: %v", spec, refused, err))
 		case err != nil:
 			failures = append(failures, fmt.Sprintf("%s, which a run made and mapped, was unmapped, and whether any "+
 				"device of it is left could not be told: %v", spec, err))
@@ -699,7 +711,13 @@ func runWithin(ctx context.Context, name string, args ...string) (commandResult,
 			return nil, err
 		}
 
-		return f, os.Remove(f.Name())
+		if err := os.Remove(f.Name()); err != nil {
+			_ = f.Close()
+
+			return nil, err
+		}
+
+		return f, nil
 	}
 
 	stdout, err := output()
@@ -716,6 +734,15 @@ func runWithin(ctx context.Context, name string, args ...string) (commandResult,
 
 	cmd := command(context.WithoutCancel(ctx), name, args...)
 	cmd.Stdout, cmd.Stderr = stdout, stderr
+
+	// NO CLUSTER THE ENVIRONMENT CHOOSES, as the sandbox's rbd refuses one: the teardown
+	// asks of the cluster its identity names.
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "CEPH_CONF=") && !strings.HasPrefix(kv, "CEPH_ARGS=") &&
+			!strings.HasPrefix(kv, "CEPH_KEYRING=") && !strings.HasPrefix(kv, "CEPH_CLUSTER=") {
+			cmd.Env = append(cmd.Env, kv)
+		}
+	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 
 	done := make(chan error, 1)

@@ -81,6 +81,14 @@ func TestOnlyWhatTheRunsMadeAndMappedIsUnmapped(t *testing.T) {
 		endedCall("call.95", rbdCall{created: "cache/billet-o"}),
 		endedCall("call.96", rbdCall{mapped: "cache/billet-o"}),
 		runningCall("call.97", rbdCall{unmaps: true, unmapped: "cache/billet-o"}),
+		endedCall("call.A0", rbdCall{created: "cache/billet-p"}),
+		endedCall("call.A1", rbdCall{removed: "cache/billet-p"}),
+		endedCall("call.A2", rbdCall{removed: "cache/billet-p", renamed: "cache/golden-p"}),
+		endedCall("call.A3", rbdCall{mapped: "cache/golden-p"}),
+		endedCall("call.B0", rbdCall{created: "cache/billet-q"}),
+		endedCall("call.B1", rbdCall{removed: "cache/billet-q", renamed: "cache/golden-q1"}),
+		endedCall("call.B2", rbdCall{removed: "cache/billet-q", renamed: "cache/golden-q2"}),
+		endedCall("call.B3", rbdCall{mapped: "cache/golden-q2"}),
 		failedCall("call.80", rbdCall{created: "cache/billet-j"}),
 		failedCall("call.81", rbdCall{removed: "cache/billet-j", renamed: "cache/golden-j"}),
 		endedCall("call.82", rbdCall{mapped: "cache/golden-j"}),
@@ -113,7 +121,7 @@ func TestOnlyWhatTheRunsMadeAndMappedIsUnmapped(t *testing.T) {
 		"cache/billet-i: mapped by the runs on more than one cluster",
 		"cache/billet-k: mapped by the runs on more than one cluster", "call.82: ",
 		"cache/billet-n: unmapped by the runs as often as they mapped it",
-		"cache/billet-o: unmapped by a run whose end was not recorded"} {
+		"cache/billet-o: unmapped by a run whose end was not recorded", "call.A3: ", "call.B3: "} {
 		if !strings.Contains(report, says) {
 			t.Errorf("the report does not say %q:\n%s", says, report)
 		}

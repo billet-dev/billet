@@ -225,8 +225,8 @@ func TestKillingTheRBDWrapperEndsItsRBD(t *testing.T) {
 	}
 
 	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
-		_, gone, err := startTime(c.pid)
-		if err == nil && gone {
+		start, gone, err := startTime(c.pid)
+		if err == nil && (gone || start != c.start) {
 			return
 		}
 
@@ -492,9 +492,10 @@ func TestADeviceListNotReadWholeLeavesTheSpec(t *testing.T) {
 	t.Parallel()
 
 	for name, answer := range map[string]string{
-		"a row with no snap": `[{"pool":"cache","name":"billet-a"}]`,
-		"not JSON":           `pool name snap`,
-		"null":               `null`,
+		"a row with no snap":       `[{"pool":"cache","name":"billet-a"}]`,
+		"not JSON":                 `pool name snap`,
+		"null":                     `null`,
+		"a row with no snap named": `[{"pool":"cache","name":"billet-a","snap":""}]`,
 	} {
 		dir := t.TempDir()
 		fake := filepath.Join(dir, "rbd")
@@ -524,16 +525,25 @@ func TestAnUnmapThatHangsIsLeftAtItsBound(t *testing.T) {
 printf '%s\n' "$*" >> '`+dir+`/calls'
 case " $* " in
 *" device list "*) echo '[{"pool":"cache","namespace":"","name":"billet-a","snap":"-"},{"pool":"cache","namespace":"","name":"billet-b","snap":"-"}]' ;;
-*) echo $$ > '`+dir+`/pid'; exec sleep 600 ;;
+*) printf '%s\n' "$$" > '`+dir+`/pid.new' && mv -f '`+dir+`/pid.new' '`+dir+`/pid'; exec sleep 600 ;;
 esac
 `)
 
+	// THE FAKE'S OWN PID AND START, read once it said them, so the cleanup ends it and
+	// nothing that has its pid by then.
+	var (
+		pid   int
+		start uint64
+	)
+
 	t.Cleanup(func() {
-		if raw, err := os.ReadFile(filepath.Join(dir, "pid")); err == nil {
-			if pid, err := strconv.Atoi(strings.TrimSpace(string(raw))); err == nil {
-				if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
-					t.Logf("end the unmap %d the test left: %v", pid, err)
-				}
+		if pid == 0 {
+			return
+		}
+
+		if now, gone, err := startTime(pid); err == nil && !gone && now == start {
+			if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
+				t.Logf("end the unmap %d the test left: %v", pid, err)
 			}
 		}
 	})
@@ -552,14 +562,17 @@ esac
 		t.Errorf("the hang was reported as %q", failures)
 	}
 
-	// THE FAKE IS GIVEN ITS TIME to say its pid, whatever the host's load.
-	var pid int
-
+	// THE FAKE IS GIVEN ITS TIME to say its pid, whatever the host's load; it says it whole,
+	// by a rename.
 	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
 		raw, err := os.ReadFile(filepath.Join(dir, "pid"))
-		if err == nil {
-			if pid, err = strconv.Atoi(strings.TrimSpace(string(raw))); err == nil {
-				break
+		if text, whole := strings.CutSuffix(string(raw), "\n"); err == nil && whole {
+			if p, err := strconv.Atoi(text); err == nil {
+				if s, gone, err := startTime(p); err == nil && !gone {
+					pid, start = p, s
+
+					break
+				}
 			}
 		}
 
