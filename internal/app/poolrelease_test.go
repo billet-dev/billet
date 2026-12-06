@@ -208,6 +208,25 @@ func TestAReleasePlaneWhoseManifestIsNotVerifiedRendersNoBoot(t *testing.T) {
 		t.Errorf("the manifest was asked for %d times, want again a minute after its failure", n)
 	}
 
+	// A STEP THAT WAS ITSELF CANCELLED SAYS NOTHING OF THE SOURCE: its failure is not
+	// remembered, and the next asks at once.
+	var once atomic.Bool
+	cut, cutAsked := releasePlane(t, func(tag string) (*releasesource.Manifest, string, error) {
+		if once.CompareAndSwap(false, true) {
+			return nil, "", context.Canceled
+		}
+
+		return manifestFor(tag), "feedface", nil
+	})
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, _, err := cut.forArch(cancelled, config.ArchX64); err == nil {
+		t.Fatal("a cancelled step's fetch answered a release")
+	}
+	if _, _, err := cut.forArch(t.Context(), config.ArchX64); err != nil || cutAsked.Load() != 2 {
+		t.Fatalf("after a cancelled step: %v, asked %d times, want asked again at once", err, cutAsked.Load())
+	}
+
 	other, _ := releasePlane(t, func(string) (*releasesource.Manifest, string, error) {
 		return manifestFor("v0.57.0"), "feedface", nil
 	})
