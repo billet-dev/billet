@@ -73,7 +73,7 @@ Each invariant below is one line here and stated in full, with the incident or m
 
 ### The edge: [references/edge.md](references/edge.md)
 
-- **Only the start of sign-in, the health check and the schema are anonymous, and a request carries exactly one credential.**
+- **Only sign-in's start, the origin's page, the health check and the schema are anonymous, and a request carries exactly one credential.**
 - **Authorisation is per repository, decided before a job is read, and an unauthorised job is a job that does not exist.**
 - **Could-not-tell refuses as 503, never yes and never no.**
 - **The ledger keeps hashes of what a browser holds, and nobody's GitHub token.**

@@ -631,7 +631,10 @@ func (s *Server) signOut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := webauth.CheckMutation(r, s.opts.Origin, row.CSRFHash); err != nil {
+	// THE SESSION'S CSRF TOKEN IN ITS HEADER, or the form token its page gave its sign-out
+	// button (#1580), which a form posts since it cannot set a header.
+	byForm, err := s.checkSignOut(r, row.ID, row.CSRFHash)
+	if err != nil {
 		api.WriteError(w, http.StatusForbidden, api.CodeForbidden, err.Error())
 
 		return
@@ -669,5 +672,14 @@ func (s *Server) signOut(w http.ResponseWriter, r *http.Request) {
 
 	http.SetCookie(w, s.cookies.ClearSession())
 	http.SetCookie(w, s.cookies.ClearCSRF())
+
+	// A PAGE'S FORM IS ANSWERED WITH A PAGE, never sent back to the origin, which would send it
+	// straight to sign in again; the app's request is answered 204, as it always was.
+	if byForm {
+		s.page(w, http.StatusOK, "", signedOutPage{Ways: s.signInWays()})
+
+		return
+	}
+
 	w.WriteHeader(http.StatusNoContent)
 }
