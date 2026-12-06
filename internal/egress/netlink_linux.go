@@ -1,0 +1,233 @@
+package egress
+
+import (
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+
+	"golang.org/x/sys/unix"
+)
+
+// Reading a dump from rtnetlink (#1472): one reader for the host's addresses and its routes, a
+// socket of its own, a deadline on every receive, and a cursor that accounts for every byte. What it
+// cannot read whole is could-not-tell, never a dump with something left out.
+
+const (
+	// nlDumpBound is how long a whole dump may take, every receive's deadline counted from one start:
+	// a socket that never answers holds a sweep no longer than this.
+	nlDumpBound = 5 * time.Second
+	// nlReceiveSize is one receive's buffer: the kernel writes a dump in pieces of at most 32 KiB, and a
+	// receive larger than this is refused as truncated, never read in part.
+	nlReceiveSize = 1 << 16
+	// nlmFDumpIntr marks a message of a dump the kernel's tables changed under (NLM_F_DUMP_INTR).
+	nlmFDumpIntr = 0x10
+	// nlDumpSeq is the one request a socket of this reader's carries.
+	nlDumpSeq = 1
+	// nlaTypeMask is an attribute's type without its nested and byte-order flags.
+	nlaTypeMask = 0x3fff
+)
+
+// nlMessage is one message of a dump, its body its own.
+type nlMessage struct {
+	kind  uint16
+	flags uint16
+	data  []byte
+}
+
+// nlAttr is one attribute, its type without flags.
+type nlAttr struct {
+	kind  uint16
+	value []byte
+}
+
+// dumpReader reads one dump's receives, each whole: what names the dump in its errors.
+type dumpReader struct {
+	what     string
+	seq, pid uint32
+	msgs     []nlMessage
+	done     bool
+}
+
+// read takes one receive. Every message in it is the request's (its sequence and port), fits what is
+// left, and is followed only by its padding; a dump the kernel's tables changed under, one it refused,
+// overran or ended with an error, and anything after its end, are refused.
+func (d *dumpReader) read(b []byte) error {
+	for len(b) > 0 {
+		if d.done {
+			return fmt.Errorf("egress: the list of %s goes on past its end", d.what)
+		}
+
+		if len(b) < unix.NLMSG_HDRLEN {
+			return fmt.Errorf("egress: the list of %s holds a message shorter than its header", d.what)
+		}
+
+		n := int(binary.NativeEndian.Uint32(b[0:4]))
+		kind := binary.NativeEndian.Uint16(b[4:6])
+		flags := binary.NativeEndian.Uint16(b[6:8])
+
+		if n < unix.NLMSG_HDRLEN || n > len(b) {
+			return fmt.Errorf("egress: the list of %s holds a message that does not fit it", d.what)
+		}
+
+		if binary.NativeEndian.Uint32(b[8:12]) != d.seq || binary.NativeEndian.Uint32(b[12:16]) != d.pid {
+			return fmt.Errorf("egress: the list of %s holds a message of another request", d.what)
+		}
+
+		if flags&nlmFDumpIntr != 0 {
+			return fmt.Errorf("egress: %s changed while they were read", d.what)
+		}
+
+		body := b[unix.NLMSG_HDRLEN:n]
+
+		switch kind {
+		case unix.NLMSG_DONE:
+			// ITS STATUS IS THE DUMP'S: the kernel ends a failed dump with a negative errno here.
+			if len(body) < 4 || int32(binary.NativeEndian.Uint32(body[:4])) != 0 {
+				return fmt.Errorf("egress: the kernel ended its list of %s with an error", d.what)
+			}
+
+			d.done = true
+		case unix.NLMSG_ERROR:
+			return fmt.Errorf("egress: the kernel refused to list %s", d.what)
+		case unix.NLMSG_OVERRUN:
+			return fmt.Errorf("egress: the list of %s overran", d.what)
+		default:
+			d.msgs = append(d.msgs, nlMessage{kind: kind, flags: flags, data: slices.Clone(body)})
+		}
+
+		// ITS PADDING, AND NOTHING ELSE: the last message of a receive may end it unpadded.
+		next := align4(n)
+		if next > len(b) {
+			if n != len(b) {
+				return fmt.Errorf("egress: the list of %s holds a message whose padding does not fit", d.what)
+			}
+
+			next = n
+		}
+
+		b = b[next:]
+	}
+
+	return nil
+}
+
+// nlAttrs reads every attribute of b, each fitting what is left and followed only by its padding.
+func nlAttrs(b []byte) ([]nlAttr, error) {
+	var out []nlAttr
+
+	for len(b) > 0 {
+		if len(b) < unix.SizeofRtAttr {
+			return nil, errors.New("egress: an attribute shorter than its header")
+		}
+
+		n := int(binary.NativeEndian.Uint16(b[0:2]))
+		if n < unix.SizeofRtAttr || n > len(b) {
+			return nil, errors.New("egress: an attribute that does not fit its message")
+		}
+
+		out = append(out, nlAttr{kind: binary.NativeEndian.Uint16(b[2:4]) & nlaTypeMask, value: b[unix.SizeofRtAttr:n]})
+
+		next := align4(n)
+		if next > len(b) {
+			if n != len(b) {
+				return nil, errors.New("egress: an attribute whose padding does not fit its message")
+			}
+
+			next = n
+		}
+
+		b = b[next:]
+	}
+
+	return out, nil
+}
+
+// nlDump asks rtnetlink for one dump of kind in family over a socket of its own, and reads it whole
+// within nlDumpBound: what names it in its errors.
+func nlDump(kind uint16, family uint8, what string) ([]nlMessage, error) {
+	fd, err := unix.Socket(unix.AF_NETLINK, unix.SOCK_RAW|unix.SOCK_CLOEXEC, unix.NETLINK_ROUTE)
+	if err != nil {
+		return nil, fmt.Errorf("egress: open a socket to read %s: %w", what, err)
+	}
+
+	defer unix.Close(fd)
+
+	if err := unix.Bind(fd, &unix.SockaddrNetlink{Family: unix.AF_NETLINK}); err != nil {
+		return nil, fmt.Errorf("egress: bind a socket to read %s: %w", what, err)
+	}
+
+	sa, err := unix.Getsockname(fd)
+	if err != nil {
+		return nil, fmt.Errorf("egress: read the socket that reads %s: %w", what, err)
+	}
+
+	local, ok := sa.(*unix.SockaddrNetlink)
+	if !ok {
+		return nil, fmt.Errorf("egress: the socket that reads %s is not a netlink socket", what)
+	}
+
+	req := make([]byte, unix.NLMSG_HDRLEN+unix.SizeofRtGenmsg)
+	binary.NativeEndian.PutUint32(req[0:4], uint32(len(req)))
+	binary.NativeEndian.PutUint16(req[4:6], kind)
+	binary.NativeEndian.PutUint16(req[6:8], unix.NLM_F_REQUEST|unix.NLM_F_DUMP)
+	binary.NativeEndian.PutUint32(req[8:12], nlDumpSeq)
+	req[unix.NLMSG_HDRLEN] = family
+
+	if err := unix.Sendto(fd, req, 0, &unix.SockaddrNetlink{Family: unix.AF_NETLINK}); err != nil {
+		return nil, fmt.Errorf("egress: ask for %s: %w", what, err)
+	}
+
+	d := &dumpReader{what: what, seq: nlDumpSeq, pid: local.Pid}
+	if err := receiveDump(fd, d, time.Now().Add(nlDumpBound), nlReceiveSize, true); err != nil {
+		return nil, err
+	}
+
+	return d.msgs, nil
+}
+
+// receiveDump reads fd's receives into d until its dump ends or deadline passes, each receive at most
+// size bytes and, where kernel says so, only from the kernel. A receive larger than size is refused,
+// never read in part.
+func receiveDump(fd int, d *dumpReader, deadline time.Time, size int, kernel bool) error {
+	buf := make([]byte, size)
+
+	for !d.done {
+		left := time.Until(deadline)
+		if left <= 0 {
+			return fmt.Errorf("egress: %s were not read within %s", d.what, nlDumpBound)
+		}
+
+		tv := unix.NsecToTimeval(left.Nanoseconds())
+		if err := unix.SetsockoptTimeval(fd, unix.SOL_SOCKET, unix.SO_RCVTIMEO, &tv); err != nil {
+			return fmt.Errorf("egress: bound the read of %s: %w", d.what, err)
+		}
+
+		n, from, err := unix.Recvfrom(fd, buf, unix.MSG_TRUNC)
+
+		switch {
+		case errors.Is(err, unix.EINTR):
+			continue
+		case errors.Is(err, unix.EAGAIN), errors.Is(err, unix.EWOULDBLOCK):
+			return fmt.Errorf("egress: %s were not read within %s", d.what, nlDumpBound)
+		case err != nil:
+			return fmt.Errorf("egress: read %s: %w", d.what, err)
+		case n > len(buf):
+			return fmt.Errorf("egress: a piece of the list of %s of %d bytes, larger than the %d read", d.what, n,
+				len(buf))
+		}
+
+		if kernel {
+			if src, ok := from.(*unix.SockaddrNetlink); !ok || src.Pid != 0 {
+				return fmt.Errorf("egress: a piece of the list of %s not from the kernel", d.what)
+			}
+		}
+
+		if err := d.read(buf[:n]); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}

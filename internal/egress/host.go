@@ -480,40 +480,6 @@ func (h *Host) OnLink() ([]netip.Prefix, error) {
 	return local.onLink(), nil
 }
 
-// localAddresses is every IPv4 address this host answers on but loopback's, which a
-// guest has one of its own of and cannot route to, each with its network: a public guest is
-// kept off the host's own networks by them (#1320).
-func localAddresses() ([]netip.Prefix, error) {
-	addrs, err := net.InterfaceAddrs()
-	if err != nil {
-		return nil, fmt.Errorf("egress: read this host's addresses: %w", err)
-	}
-
-	var out []netip.Prefix
-
-	for _, a := range addrs {
-		n, ok := a.(*net.IPNet)
-		if !ok {
-			continue
-		}
-
-		addr, ok := netip.AddrFromSlice(n.IP.To4())
-		if !ok || addr.IsLoopback() {
-			continue
-		}
-
-		// AN IPv4-MAPPED IPv6 ADDRESS takes no IPv4, and says nothing of the host's networks.
-		ones, bits := n.Mask.Size()
-		if bits != 32 {
-			continue
-		}
-
-		out = append(out, netip.PrefixFrom(addr, ones))
-	}
-
-	return out, nil
-}
-
 // Prepare proves this host can enforce a policy, and finds what earlier processes
 // left. A host that cannot is NOT an error here: the node may never be asked for
 // a list, and an open guest needs none of it. Ready says why, and a listed launch

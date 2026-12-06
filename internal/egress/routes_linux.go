@@ -13,64 +13,52 @@ import (
 // route beside it, a point-to-point peer, or a network a policy-routing table reaches on a link,
 // is on the host's network though no interface's mask says so.
 func linkRoutes() ([]netip.Prefix, error) {
-	dump, err := syscall.NetlinkRIB(syscall.RTM_GETROUTE, syscall.AF_INET)
+	msgs, err := nlDump(syscall.RTM_GETROUTE, syscall.AF_INET, routesWhat)
 	if err != nil {
-		return nil, fmt.Errorf("egress: dump this host's routes: %w", err)
+		return nil, err
 	}
 
-	return parseRouteDump(dump)
+	return routesOf(msgs)
 }
 
 const (
-	// nlmFDumpIntr marks a message of a dump the kernel's tables changed under (NLM_F_DUMP_INTR).
-	nlmFDumpIntr = 0x10
+	// routesWhat names the route dump in its errors.
+	routesWhat = "this host's routes"
 	// rtaVia is a gateway of another family (RTA_VIA), and rtaNHID a route through a nexthop
 	// object, whose gateway is in the object, not the route (RTA_NH_ID).
 	rtaVia  = 18
 	rtaNHID = 30
 )
 
-// parseRouteDump reads an RTM_GETROUTE dump: every unicast IPv4 route with a destination and no
-// gateway, in any table, as the network it reaches. A default route is none of the host's
-// networks, through a gateway or a tunnel's link alike. A dump that does not end, ends with an
-// error, overran, has anything after its end, the kernel says changed under it, or holds a
-// message that does not read is could-not-tell, never a route left out; so is a route through a
-// nexthop object, whose gateway this does not read.
+// parseRouteDump reads one receive holding a whole RTM_GETROUTE dump, as dumpReader reads it, with
+// the sequence and port 0: what the tests write by hand.
 func parseRouteDump(dump []byte) ([]netip.Prefix, error) {
-	msgs, err := syscall.ParseNetlinkMessage(dump)
-	if err != nil {
-		return nil, fmt.Errorf("egress: read this host's routes: %w", err)
+	d := &dumpReader{what: routesWhat}
+	if err := d.read(dump); err != nil {
+		return nil, err
 	}
 
+	if !d.done {
+		return nil, errors.New("egress: this host's routes were not read to their end")
+	}
+
+	return routesOf(d.msgs)
+}
+
+// routesOf reads an RTM_GETROUTE dump's messages: every unicast IPv4 route with a destination and
+// no gateway, in any table, as the network it reaches. A default route is none of the host's
+// networks, through a gateway or a tunnel's link alike. A message that does not read is
+// could-not-tell, never a route left out; so is a route through a nexthop object, whose gateway
+// this does not read.
+func routesOf(msgs []nlMessage) ([]netip.Prefix, error) {
 	var out []netip.Prefix
 
-	for i, m := range msgs {
-		if m.Header.Flags&nlmFDumpIntr != 0 {
-			return nil, errors.New("egress: this host's routes changed while they were read")
-		}
-
-		switch m.Header.Type {
-		case syscall.NLMSG_DONE:
-			// ITS STATUS IS THE DUMP'S: the kernel ends a failed dump with a negative errno here.
-			if len(m.Data) < 4 || int32(binary.NativeEndian.Uint32(m.Data[:4])) != 0 {
-				return nil, errors.New("egress: the kernel ended its list of this host's routes with an error")
-			}
-
-			if i != len(msgs)-1 {
-				return nil, errors.New("egress: the list of this host's routes goes on past its end")
-			}
-
-			return out, nil
-		case syscall.NLMSG_ERROR:
-			return nil, errors.New("egress: the kernel refused to list this host's routes")
-		case syscall.NLMSG_OVERRUN:
-			return nil, errors.New("egress: the list of this host's routes overran")
-		case syscall.RTM_NEWROUTE:
-		default:
+	for i := range msgs {
+		if msgs[i].kind != syscall.RTM_NEWROUTE {
 			continue
 		}
 
-		p, ok, err := linkRoute(&m)
+		p, ok, err := linkRoute(msgs[i].data)
 		if err != nil {
 			return nil, err
 		}
@@ -80,17 +68,17 @@ func parseRouteDump(dump []byte) ([]netip.Prefix, error) {
 		}
 	}
 
-	return nil, errors.New("egress: this host's routes were not read to their end")
+	return out, nil
 }
 
-// linkRoute is the network m reaches directly, when it is a unicast IPv4 route with a
+// linkRoute is the network a route reaches directly, when it is a unicast IPv4 route with a
 // destination and no gateway.
-func linkRoute(m *syscall.NetlinkMessage) (netip.Prefix, bool, error) {
-	if len(m.Data) < syscall.SizeofRtMsg {
+func linkRoute(data []byte) (netip.Prefix, bool, error) {
+	if len(data) < syscall.SizeofRtMsg {
 		return netip.Prefix{}, false, errors.New("egress: a route that is shorter than its header")
 	}
 
-	family, dstLen, kind := m.Data[0], int(m.Data[1]), m.Data[7]
+	family, dstLen, kind := data[0], int(data[1]), data[7]
 	if family != syscall.AF_INET || kind != syscall.RTN_UNICAST || dstLen == 0 {
 		return netip.Prefix{}, false, nil
 	}
@@ -99,7 +87,7 @@ func linkRoute(m *syscall.NetlinkMessage) (netip.Prefix, bool, error) {
 		return netip.Prefix{}, false, fmt.Errorf("egress: an IPv4 route of /%d", dstLen)
 	}
 
-	attrs, err := syscall.ParseNetlinkRouteAttr(m)
+	attrs, err := nlAttrs(data[syscall.SizeofRtMsg:])
 	if err != nil {
 		return netip.Prefix{}, false, fmt.Errorf("egress: read a route's attributes: %w", err)
 	}
@@ -111,28 +99,28 @@ func linkRoute(m *syscall.NetlinkMessage) (netip.Prefix, bool, error) {
 	)
 
 	for _, a := range attrs {
-		switch a.Attr.Type {
+		switch a.kind {
 		case syscall.RTA_DST:
-			addr, ok := netip.AddrFromSlice(a.Value)
+			addr, ok := netip.AddrFromSlice(a.value)
 			if !ok || !addr.Is4() {
 				return netip.Prefix{}, false, errors.New("egress: a route's destination is not an IPv4 address")
 			}
 
 			dst = addr
 		case syscall.RTA_GATEWAY:
-			if len(a.Value) != 4 {
+			if len(a.value) != 4 {
 				return netip.Prefix{}, false, errors.New("egress: a route's gateway is not an IPv4 address")
 			}
 
 			gateway = true
 		case rtaVia:
-			if !validVia(a.Value) {
+			if !validVia(a.value) {
 				return netip.Prefix{}, false, errors.New("egress: a route's via does not read")
 			}
 
 			gateway = true
 		case syscall.RTA_MULTIPATH:
-			direct, err := anyHopDirect(a.Value)
+			direct, err := anyHopDirect(a.value)
 			if err != nil {
 				return netip.Prefix{}, false, err
 			}
