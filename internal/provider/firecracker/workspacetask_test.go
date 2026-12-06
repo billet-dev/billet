@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/junioryono/billet/internal/guesthold"
+	"github.com/junioryono/billet/internal/provider"
 )
 
 // A FORK WHOSE PROOF SAYS ITS GUEST TAKES NO TASK IS REFUSED ITS PROMPT BEFORE IT IS RELEASED
@@ -26,7 +27,11 @@ func TestAForkThatTakesNoTaskIsRefusedItsPrompt(t *testing.T) {
 			"Fix the flaky test.", errUnattendedUnsupported},
 		"a golden that takes a task but neither trusts nor identifies, asked nothing": {guesthold.UnattendedRevision - 1,
 			"", nil},
-		"this billet's golden asked a prompt": {guesthold.UnattendedRevision, "Fix the flaky test.", nil},
+		"a golden that runs unattended but not as this billet does, asked a prompt": {
+			guesthold.ScheduledRevision - 1, "Fix the flaky test.", errScheduledUnsupported},
+		"a golden that runs unattended but not as this billet does, asked nothing": {
+			guesthold.ScheduledRevision - 1, "", nil},
+		"this billet's golden asked a prompt": {guesthold.ScheduledRevision, "Fix the flaky test.", nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -49,7 +54,8 @@ func TestAForkThatTakesNoTaskIsRefusedItsPrompt(t *testing.T) {
 			refused := c.refused != nil
 
 			switch {
-			case refused && (!errors.Is(err, c.refused) || !strings.Contains(err.Error(), "build the golden again")):
+			case refused && (!errors.Is(err, c.refused) || !errors.Is(err, provider.ErrGoldenTooOld) ||
+				!strings.Contains(err.Error(), "build the golden again")):
 				t.Errorf("the start answered %v, want %v", err, c.refused)
 			case !refused && err != nil:
 				t.Errorf("the start answered %v, want it started", err)

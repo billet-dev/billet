@@ -304,18 +304,31 @@ func (a *Allocator) createWorkspaceTx(ctx context.Context, tx *sql.Tx, req Creat
 			present[cp.Node] = workspace.CopyState(cp.State) == workspace.CopyPresent
 		}
 
-		node, site, cost, ok, err := a.placeWorkspaceCompute(ctx, tx, golden.VCPU, golden.Memory,
-			func(n nodeRow, c workspaceCaps) bool {
-				return c.runs && n.wire >= max(WorkspaceWireVersion, req.MinWire) &&
+		fits := func(minWire int) func(n nodeRow, c workspaceCaps) bool {
+			return func(n nodeRow, c workspaceCaps) bool {
+				return c.runs && n.wire >= max(WorkspaceWireVersion, minWire) &&
 					n.provider == golden.Provider &&
 					c.store == golden.StoreID && matching[n.name] && (golden.Shared || present[n.name]) &&
 					(req.ForkedFrom == "" || c.forks) && a.guestAdmits(c)
-			})
+			}
+		}
+
+		node, site, cost, ok, err := a.placeWorkspaceCompute(ctx, tx, golden.VCPU, golden.Memory, fits(req.MinWire))
 		if err != nil {
 			return err
 		}
 
 		if !ok {
+			// ROOM ONLY ON HOSTS BELOW THE WIRE IT NEEDS is said apart (#1321): upgrading them,
+			// not waiting, is what makes room.
+			if req.MinWire > WorkspaceWireVersion {
+				if _, _, _, older, err := a.placeWorkspaceCompute(ctx, tx, golden.VCPU, golden.Memory,
+					fits(WorkspaceWireVersion)); err == nil && older {
+					return fmt.Errorf("%w (%w) for a workspace of golden %s: the hosts with room are below wire "+
+						"%d; upgrade them", ErrNoCapacity, ErrNodeTooOld, golden.ID, req.MinWire)
+				}
+			}
+
 			return fmt.Errorf("%w for a workspace of golden %s: no host that runs workspaces on its "+
 				"store, with its fingerprint%s, has %d vCPU and %s free", ErrNoCapacity, golden.ID,
 				a.guestWords(), golden.VCPU, golden.Memory)
