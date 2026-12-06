@@ -15,7 +15,7 @@
 // viewer holds input); "ended" with why (revoked, session-ended, engine-lost,
 // restarting, closed, ended, lost, unavailable, refused, no-picture) and code, the close
 // code or 0. no-picture is a view that connected and showed no picture of a page there was
-// within a minute while it was showing: the session may be well, and a new token may show
+// within ninety seconds while it was showing: the session may be well, and a new token may show
 // it.
 // A frame that has not said it is ready within readyTimeout milliseconds (default
 // 20000: the page refused to be framed here, or did not load) ends as unavailable, and

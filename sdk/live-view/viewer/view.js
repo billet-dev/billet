@@ -414,7 +414,7 @@ export class LiveView {
     // role in place. Unmeasured on a phone yet: whether Enter and a multi-line paste reach the
     // page from an input in a text area's role on every keyboard is #1330's run to say.
     const focused = !!this.field && document.activeElement === this.field;
-    if (this.field && keepsField(this.field.dataset.element, focused, want.element)) {
+    if (this.field && keepsField(this.field.dataset.element, this.field.dataset.role, focused, want)) {
       const keeps = keepsComposition(this.field.dataset.provisional === "1", focused,
         this.field.dataset.element, want.element);
       // CHANGED IN PLACE, so a field a person is typing into keeps the keyboard (a field
@@ -1011,6 +1011,8 @@ export class LiveView {
     }
     this.over = true;
     this.held = false;
+    // A FRAME WAITING, perhaps the size of the engine's largest, is let go with the view.
+    this.pending = null;
     clearTimeout(this.displayTimer);
     if (this.onVisibility) {
       document.removeEventListener("visibilitychange", this.onVisibility);

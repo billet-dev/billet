@@ -532,11 +532,19 @@ test("a composition goes on only in the tap's own field taking a text area's rol
 });
 
 test("the field a tap focused is kept for a text area, and a field the page names as an input is made as one", () => {
-  assert.equal(keepsField("input", true, "textarea"), true, "the tap's input takes the text area's role");
-  assert.equal(keepsField("input", false, "textarea"), false, "an input nobody is typing into is made anew");
-  assert.equal(keepsField("textarea", true, "input"), false, "a text area never becomes an input");
-  assert.equal(keepsField("input", false, "input"), true, "the same element is kept");
-  assert.equal(keepsField("textarea", false, "textarea"), true, "the same element is kept");
+  const area = mirrorFor({ tag: "textarea" });
+  const plain = mirrorFor({ tag: "input", type: "text" });
+  const password = mirrorFor({ tag: "input", type: "password", autocomplete: "current-password" });
+  const named = mirrorFor({ tag: "input", type: "text", autocomplete: "username" });
+  assert.equal(keepsField("input", "input", true, area), true, "the tap's input takes the text area's role");
+  assert.equal(keepsField("input", "input", false, area), false, "an input nobody is typing into is made anew");
+  assert.equal(keepsField("textarea", "textarea", true, plain), false, "a text area never becomes an input");
+  assert.equal(keepsField("input", "input", false, plain), true, "the same element is kept");
+  assert.equal(keepsField("input", "input", true, password), true, "an input's for another input's");
+  assert.equal(keepsField("textarea", "textarea", false, area), true, "the same element is kept");
+  assert.equal(keepsField("input", "textarea", true, plain), true, "an input in a text area's role becomes a plain field");
+  assert.equal(keepsField("input", "textarea", true, password), false, "never a password's in place");
+  assert.equal(keepsField("input", "textarea", true, named), false, "nor any the platform fills");
 });
 
 test("an input in a text area's role is a plain text field whose Enter types a new line and that offers nothing to fill", () => {

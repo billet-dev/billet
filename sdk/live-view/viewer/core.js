@@ -604,11 +604,12 @@ export function kindOf(want) {
 // DISPLAY_WAIT is how long a view that connected may show no picture of a page there
 // is before it ends as no-picture, in milliseconds (#1332): a decode that fails on every
 // frame, or an engine that sends none, would otherwise leave its embedder told it
-// connected and never that it ended. It holds the engine's worst start of its screencast,
-// 51 seconds: the first attempt's three calls (stopping the last page's cast, bringing
-// this page to the front, starting its cast), the retry's two, each bounded at ten
-// seconds, and the one-second wait between (internal/guestbrowser/live.go).
-export const DISPLAY_WAIT = 60000;
+// connected and never that it ended. It holds the engine's start of its screencast on its
+// third attempt, about 73 seconds: the first attempt's three calls (stopping the last
+// page's cast, bringing this page to the front, starting its cast), each retry's two, each
+// call bounded at ten seconds, and the one and two seconds' waits between
+// (internal/guestbrowser/live.go). A cast that fails a third time is a browser unwell.
+export const DISPLAY_WAIT = 90000;
 
 // DECODE_GRACE is how long, once a wait, a frame being decoded as it ends is given.
 export const DECODE_GRACE = 1000;
@@ -696,13 +697,18 @@ export class Display {
   }
 }
 
-// keepsField says the mirrored field of element (focused or not) is kept for a page's field of
-// want, rather than made anew: one of the same element, or an input the person's tap focused
-// taking a text area's role (#1332), since a field made outside the gesture does not raise a
-// phone's keyboard. Never the other way: a field the page names as an input (a password's, an
-// email's) is made as one, for what the platform offers to fill in it.
-export function keepsField(element, focused, want) {
-  return element === want || (focused && element === "input" && want === "textarea");
+// keepsField says the mirrored field of element, in role (focused or not), is kept for a
+// page's field want (as mirrorFor answers it), rather than made anew: one of the same
+// element, or an input the person's tap focused taking a text area's role (#1332), since a
+// field made outside the gesture does not raise a phone's keyboard. Never the other way: a
+// field the page names as an input (a password's, an email's) is made as one, for what the
+// platform offers to fill in it; AND AN INPUT IN A TEXT AREA'S ROLE becomes in place only a
+// plain text field, never one the platform fills, as a text area never did.
+export function keepsField(element, role, focused, want) {
+  if (element === "input" && role === "textarea" && want.element === "input") {
+    return want.type === "text" && !want.autocomplete;
+  }
+  return element === want.element || (focused && element === "input" && want.element === "textarea");
 }
 
 // fieldTypeFor is the type of a mirrored field of tag (its element, upper case as the DOM names

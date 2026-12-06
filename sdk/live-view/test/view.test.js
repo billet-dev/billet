@@ -525,6 +525,15 @@ test("an input that was a text area's is an input's again: Enter is a key, one l
   assert.ok(typed.some((f) => f.kind === KIND.key), "Enter pressed");
 });
 
+test("an input in a text area's role is never made a password field in place", () => {
+  const { view, field, focus } = tapped();
+  focus({ tag: "textarea" });
+  focus({ tag: "input", type: "password", autocomplete: "current-password" });
+  assert.notEqual(view.field, field, "a password field is made anew, as one");
+  assert.equal(view.field.type, "password");
+  assert.equal(field.parentNode, null, "in the old one's place");
+});
+
 test("a second tap before the page names a field drops what the first's was composing", () => {
   const { view, field, compose, focus } = tapped();
   compose();
