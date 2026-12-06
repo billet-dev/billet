@@ -46,6 +46,8 @@ func TestAModifiedTreesBuildSaysSo(t *testing.T) {
 		{"v0.58.0", false, "v0.58.0"},
 		{"v0.58.0", true, "v0.58.0+dirty"},
 		{"v0.0.0-20261205123456-abcdef123456+dirty", true, "v0.0.0-20261205123456-abcdef123456+dirty"},
+		// A PRERELEASE NAMED FOR DIRT IS NOT A DIRTY BUILD'S SUFFIX.
+		{"v0.58.0-dirty.0.20261205123456-abcdef123456", true, "v0.58.0-dirty.0.20261205123456-abcdef123456+dirty"},
 	} {
 		if got := build(c.v, c.dirty); got != c.want || (c.dirty && Identifies(got)) {
 			t.Errorf("build(%q, %v) = %q, want %q, naming no one build", c.v, c.dirty, got, c.want)

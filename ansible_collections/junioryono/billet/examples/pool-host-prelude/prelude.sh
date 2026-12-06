@@ -188,9 +188,7 @@ install -m 0755 -o root -g root billet /usr/bin/billet
 # that cannot say its release (one from before --release) is not it. A plane from before
 # #1558 exports no release: a billet that can say its own would refuse that join, so it
 # stops here too, and one that cannot joins as it did.
-if ! v=$(timeout 30 /usr/bin/billet version --release 2>/dev/null) || [ -z "$v" ]; then
-	v=""
-fi
+v=$(timeout 30 /usr/bin/billet version --release 2>/dev/null) || v=""
 if [ -n "${BILLET_POOL_RELEASE:-}" ] && [ "$v" != "$BILLET_POOL_RELEASE" ]; then
 	echo "prelude: this host's billet is ${v:-a billet that cannot say its release} and its control plane runs $BILLET_POOL_RELEASE" >&2
 	exit 1

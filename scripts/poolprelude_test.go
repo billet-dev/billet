@@ -63,7 +63,10 @@ if [ "$*" = "version --release" ] && [ -n "${FAKE_RELEASE:-}" ]; then
 	echo "$FAKE_RELEASE"
 	exit 0
 fi
-echo "flag provided but not defined: -release" >&2
+# AS A BILLET FROM BEFORE --release REFUSES IT: on stdout, where its flag set writes, so
+# only the exit status says it is a refusal.
+echo "flag provided but not defined: -release"
+echo "Usage of billet version:"
 exit 2
 `
 

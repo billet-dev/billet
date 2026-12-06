@@ -325,6 +325,9 @@ func TestThePoolAsksItsReleaseBeforeItOrders(t *testing.T) {
 					if !ok || i >= len(x.Rhs) {
 						continue
 					}
+					if recv, ok := sel.X.(*ast.Ident); !ok || recv.Name != "terms" {
+						continue
+					}
 					call, ok := x.Rhs[i].(*ast.CallExpr)
 					if !ok || len(call.Args) == 0 {
 						continue
@@ -340,7 +343,8 @@ func TestThePoolAsksItsReleaseBeforeItOrders(t *testing.T) {
 					}
 				}
 			case *ast.CallExpr:
-				if s, ok := x.Fun.(*ast.SelectorExpr); ok && s.Sel.Name == "New" && len(x.Args) > 1 {
+				if s, ok := x.Fun.(*ast.SelectorExpr); ok && s.Sel.Name == "New" && len(x.Args) > 1 &&
+					isIdentNamed(s.X, "pool") {
 					if id, ok := x.Args[1].(*ast.Ident); ok && id.Name == "terms" {
 						handed = true
 					}
@@ -356,6 +360,13 @@ func TestThePoolAsksItsReleaseBeforeItOrders(t *testing.T) {
 		t.Fatalf("newPool's Ready is poolReadyFor(%q) and its Boot poolBootFor(…, %q); handed to pool.New: %t",
 			ready, boot, handed)
 	}
+}
+
+// isIdentNamed says e is the identifier name.
+func isIdentNamed(e ast.Expr, name string) bool {
+	id, ok := e.(*ast.Ident)
+
+	return ok && id.Name == name
 }
 
 // A PLANE BUILT FROM A COMMIT HOLDS ITS HOSTS TO ITS VERSION ALONE: it has no manifest, so

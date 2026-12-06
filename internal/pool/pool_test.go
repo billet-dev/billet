@@ -898,10 +898,13 @@ func TestAResendWhoseBootCannotBeRenderedWaits(t *testing.T) {
 	if err := r.pool.Step(t.Context()); err == nil || !strings.Contains(err.Error(), "not sent again") {
 		t.Fatalf("a resend whose boot cannot be rendered answered %v", err)
 	}
+	r.ledger.mu.Lock()
+	minted := len(r.ledger.tokens)
+	r.ledger.mu.Unlock()
 	if got := r.ledger.states(); len(got) != 1 || got["o-1"] != alloc.PoolOrdering || len(r.first.requests()) != 1 ||
-		len(r.boots["o-1"]) != 1 {
-		t.Fatalf("orders %v, asked %d times, %d tokens rendered, want it waiting", got, len(r.first.requests()),
-			len(r.boots["o-1"]))
+		len(r.boots["o-1"]) != 1 || minted != 1 {
+		t.Fatalf("orders %v, asked %d times, %d boots rendered and %d tokens minted, want it waiting on the first",
+			got, len(r.first.requests()), len(r.boots["o-1"]), minted)
 	}
 	r.ready = nil
 	step(t, r)
