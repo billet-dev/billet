@@ -7,7 +7,6 @@ import (
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/junioryono/billet/internal/api"
-	"github.com/junioryono/billet/internal/schedule"
 	"github.com/junioryono/billet/internal/webauth"
 )
 
@@ -77,12 +76,12 @@ func awaitingConfirmation(name string) *api.Refusal {
 // starts only when its owner resumes it outside MCP: a resume of one is refused, a firing of one
 // paused is refused, and a change to what one not paused runs (its prompt, mode, ref or golden)
 // pauses it again.
-func consentGuard(s schedule.Schedule, edit *api.ScheduleEdit) *api.Refusal {
-	if r := bypassGuard(string(s.PermissionMode), *edit); r != nil {
+func consentGuard(s api.ScheduleState, edit *api.ScheduleEdit) *api.Refusal {
+	if r := bypassGuard(s.PermissionMode, *edit); r != nil {
 		return r
 	}
 
-	mode := string(s.PermissionMode)
+	mode := s.PermissionMode
 	if edit.PermissionMode != nil {
 		mode = *edit.PermissionMode
 	}
@@ -96,10 +95,10 @@ func consentGuard(s schedule.Schedule, edit *api.ScheduleEdit) *api.Refusal {
 		return awaitingConfirmation(s.Name)
 	case *edit == (api.ScheduleEdit{}):
 		// A FIRING, or a change of nothing: an auto schedule paused awaits its owner.
-		if s.Paused() {
+		if s.Paused {
 			return awaitingConfirmation(s.Name)
 		}
-	case changesWhatRuns(s, *edit) && !s.Paused():
+	case changesWhatRuns(s, *edit) && !s.Paused:
 		paused := true
 		edit.Paused = &paused
 	}
@@ -109,10 +108,10 @@ func consentGuard(s schedule.Schedule, edit *api.ScheduleEdit) *api.Refusal {
 
 // changesWhatRuns says edit changes what a schedule's runs do: its prompt, its mode, the ref its
 // checkout is opened at, or its golden.
-func changesWhatRuns(s schedule.Schedule, edit api.ScheduleEdit) bool {
+func changesWhatRuns(s api.ScheduleState, edit api.ScheduleEdit) bool {
 	return edit.Prompt != nil && *edit.Prompt != s.Prompt ||
-		edit.PermissionMode != nil && *edit.PermissionMode != string(s.PermissionMode) ||
-		edit.Ref != nil && *edit.Ref != s.Ref || edit.Golden != nil && *edit.Golden != s.GoldenID
+		edit.PermissionMode != nil && *edit.PermissionMode != s.PermissionMode ||
+		edit.Ref != nil && *edit.Ref != s.Ref || edit.Golden != nil && *edit.Golden != s.Golden
 }
 
 // scheduleTools is the table of the schedule tools, over ops: a person's own schedules, each
@@ -150,7 +149,7 @@ func scheduleTools(ops *api.ScheduleOps) []tool {
 
 				// IN AUTO, SAVED PAUSED, awaiting its owner's confirmation outside MCP.
 				return answer(ops.CreateGuarded(ctx, g, in, func(c *api.ScheduleCreate) *api.Refusal {
-					c.Paused = c.PermissionMode == schedule.PermissionAuto
+					c.Paused = string(c.PermissionMode) == api.PermissionAuto
 
 					return nil
 				}))

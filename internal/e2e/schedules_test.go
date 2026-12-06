@@ -168,18 +168,26 @@ func TestAScheduledRunOpensAWorkspaceAskedItsPrompt(t *testing.T) {
 		t.Fatalf("record a schedule saved in the default before: %v", err)
 	}
 
+	// ROOM FOR IT BESIDE THE TWO RUNS STILL OPEN, so it is its mode that refuses it.
 	third, err := o.alloc.RunNow(t.Context(), old.ID, alloc.Firing{Grace: 15 * time.Minute, Homes: true,
-		Quotas: schedule.Quotas{Schedules: 10, ConcurrentRuns: 2, RunsPerDay: 24}})
+		Quotas: schedule.Quotas{Schedules: 10, ConcurrentRuns: 10, RunsPerDay: 24}})
 	if err != nil {
 		t.Fatalf("firing the default-mode schedule: %v", err)
 	}
 
-	waitUntil(t, "the default-mode run to be refused mode_unsaved", func() bool {
-		got, err := o.alloc.ScheduleRun(t.Context(), third.ID)
+	var refused schedule.Run
 
-		return err == nil && got.State == schedule.RunEnded && got.Reason == schedule.ReasonModeUnsaved &&
-			got.WorkspaceID == ""
+	waitUntil(t, "the default-mode run to end", func() bool {
+		got, err := o.alloc.ScheduleRun(t.Context(), third.ID)
+		refused = got
+
+		return err == nil && got.State == schedule.RunEnded
 	})
+
+	if refused.Reason != schedule.ReasonModeUnsaved || refused.WorkspaceID != "" {
+		t.Errorf("the default-mode run ended %s/%s on %q, want refused mode_unsaved with no workspace",
+			refused.Outcome, refused.Reason, refused.WorkspaceID)
+	}
 }
 
 // refusedTokens proves an owner as grantedWriteAccess does, and GitHub then refuses every

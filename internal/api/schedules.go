@@ -254,7 +254,20 @@ func (o *ScheduleOps) Edit(ctx context.Context, g *webauth.Grant, id string, edi
 // on the schedule as the act's own transaction reads it: what a caller allows only of some
 // schedules (MCP, of one in bypassPermissions or awaiting its owner's confirmation, #1321) is
 // never judged on an earlier read. A firing is judged as an edit that changes nothing.
-type ScheduleGuard func(s schedule.Schedule, edit *ScheduleEdit) *Refusal
+type ScheduleGuard func(s ScheduleState, edit *ScheduleEdit) *Refusal
+
+// ScheduleState is what a guard judges a schedule by, as the act's own transaction reads it, in
+// the API's words.
+type ScheduleState struct {
+	Name, PermissionMode, Prompt, Ref, Golden string
+	Paused                                    bool
+}
+
+// stateOf is s as a guard judges it.
+func stateOf(s schedule.Schedule) ScheduleState {
+	return ScheduleState{Name: s.Name, PermissionMode: string(s.PermissionMode), Prompt: s.Prompt, Ref: s.Ref,
+		Golden: s.GoldenID, Paused: s.Paused()}
+}
 
 // EditGuarded is Edit, refused by guard as the schedule stands in the edit's transaction.
 func (o *ScheduleOps) EditGuarded(ctx context.Context, g *webauth.Grant, id string, edit ScheduleEdit,
@@ -275,7 +288,7 @@ func (o *ScheduleOps) EditGuarded(ctx context.Context, g *webauth.Grant, id stri
 	after, err := o.s.Edit(ctx, s.ID, s.Epoch, func(s *schedule.Schedule) error {
 		edit := edit
 		if guard != nil {
-			if r := guard(*s, &edit); r != nil {
+			if r := guard(stateOf(*s), &edit); r != nil {
 				return r
 			}
 		}
@@ -340,7 +353,7 @@ func (o *ScheduleOps) RunNowGuarded(ctx context.Context, g *webauth.Grant, id st
 	if guard != nil {
 		check = func(s schedule.Schedule) error {
 			// NEVER A TYPED NIL: a nil *Refusal as an error is not nil.
-			r := guard(s, &ScheduleEdit{})
+			r := guard(stateOf(s), &ScheduleEdit{})
 			if r == nil {
 				return nil
 			}
