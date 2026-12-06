@@ -30,7 +30,7 @@ func (s *Server) appPage(w http.ResponseWriter, r *http.Request) {
 		back = returnPath(r.URL.RequestURI())
 	}
 
-	if _, ok := s.browserSession(w, r, func(why *refusal) { s.signedOut(w, r, why, back) }); !ok {
+	if !s.browserSession(w, r, func(why *refusal) { s.signedOut(w, r, why, back) }) {
 		return
 	}
 
@@ -46,16 +46,16 @@ func (s *Server) appPage(w http.ResponseWriter, r *http.Request) {
 	s.servePage(w)
 }
 
-// browserSession is the grant of the browser session a request to one of the app's paths
-// carries, or false once it has answered the request itself: a bearer token refused there,
+// browserSession says the request to one of the app's paths carries a browser session that
+// stands, or false once it has answered the request itself: a bearer token refused there,
 // since the app is a browser's; a browser with no session that stands given to signedOut, its
 // cookies cleared where its session ended; and every other refusal said, never a redirect.
-func (s *Server) browserSession(w http.ResponseWriter, r *http.Request, signedOut func(*refusal)) (*webauth.Grant, bool) {
+func (s *Server) browserSession(w http.ResponseWriter, r *http.Request, signedOut func(*refusal)) bool {
 	if len(r.Header.Values("Authorization")) > 0 {
 		api.WriteError(w, http.StatusBadRequest, api.CodeBadRequest,
 			"this page is a browser's; a program reads who it is at GET /api/v1/session")
 
-		return nil, false
+		return false
 	}
 
 	token, ok := s.cookies.SessionToken(r)
@@ -67,17 +67,17 @@ func (s *Server) browserSession(w http.ResponseWriter, r *http.Request, signedOu
 		s.refuse(w, r, refuseNoSession, "Sign-in could not be read", "The browser sent more than one session "+
 			"cookie for this control plane, or one that is not a session; clear this site's cookies and sign in again")
 
-		return nil, false
+		return false
 	case !ok:
 		signedOut(refuseNoCredential)
 
-		return nil, false
+		return false
 	}
 
-	g, _, _, refused := s.session(r, token)
+	_, _, _, refused := s.session(r, token)
 	switch refused {
 	case nil:
-		return g, true
+		return true
 	case refuseNoSession, refuseSignInAgain:
 		// THE SESSION ENDED, EXPIRED, OR WAS SIGNED IN WITH WHAT THIS PROCESS NO LONGER HOLDS:
 		// signed out, its cookies with it, and a new sign-in mends it.
@@ -85,7 +85,7 @@ func (s *Server) browserSession(w http.ResponseWriter, r *http.Request, signedOu
 		http.SetCookie(w, s.cookies.ClearCSRF())
 		signedOut(refused)
 
-		return nil, false
+		return false
 	default:
 		// EVERY OTHER REFUSAL IS SAID, never a redirect: could-not-tell, a refusal a new sign-in
 		// would meet again (no repository, too many), and a proxy's naming another person, so a
@@ -102,7 +102,7 @@ func (s *Server) browserSession(w http.ResponseWriter, r *http.Request, signedOu
 		}
 		s.refuse(w, r, refused, title, refused.message)
 
-		return nil, false
+		return false
 	}
 }
 

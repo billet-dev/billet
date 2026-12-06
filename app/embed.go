@@ -27,13 +27,13 @@ var (
 
 // Files is the export, rooted at its top: index.html, and every file under _expo/ and
 // assets/.
-func Files() fs.FS {
+func Files() (fs.FS, error) {
 	sub, err := fs.Sub(dist, "dist")
 	if err != nil {
-		panic(err) // dist is embedded above, so a Sub of it cannot fail
+		return nil, fmt.Errorf("webapp: the export: %w", err)
 	}
 
-	return sub
+	return sub, nil
 }
 
 // Routes is the app's client routes as the edge's mux writes a path ("/", "/account",
@@ -44,7 +44,12 @@ func Files() fs.FS {
 // name the grammar does not read) is refused, so the edge serves no app rather than a route
 // guessed at.
 func Routes() ([]string, error) {
-	return routesOf(router, "src/app")
+	tree, err := fs.Sub(router, "src/app")
+	if err != nil {
+		return nil, fmt.Errorf("webapp: the router: %w", err)
+	}
+
+	return routesOf(tree)
 }
 
 var (
@@ -53,16 +58,16 @@ var (
 	group    = regexp.MustCompile(`^\([a-z0-9-]+\)$`)
 )
 
-func routesOf(fsys fs.FS, root string) ([]string, error) {
+// routesOf is the routes of a router's file tree, tree rooted at its top.
+func routesOf(tree fs.FS) ([]string, error) {
 	var routes []string
 
-	err := fs.WalkDir(fsys, root, func(p string, d fs.DirEntry, err error) error {
+	err := fs.WalkDir(tree, ".", func(rel string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 
-		rel := strings.TrimPrefix(strings.TrimPrefix(p, root), "/")
-		if d.IsDir() || rel == "" {
+		if d.IsDir() {
 			return nil
 		}
 

@@ -53,11 +53,7 @@ type webApp struct {
 
 // loadApp reads the app the binary carries and holds its routes apart from the edge's own: a
 // route whose first segment is one of the edge's would shadow it, or be shadowed.
-func loadApp(files fs.FS, routes []string, err error) (webApp, error) {
-	if err != nil {
-		return webApp{}, fmt.Errorf("edge: the app's router: %w", err)
-	}
-
+func loadApp(files fs.FS, routes []string) (webApp, error) {
 	index, err := fs.ReadFile(files, "index.html")
 	if err != nil {
 		return webApp{}, fmt.Errorf("edge: the app's export holds no page: %w", err)
@@ -105,8 +101,16 @@ func firstSegment(p string) string {
 // appRoutesOf is the app as this binary carries it.
 func appRoutesOf() (webApp, error) {
 	routes, err := webapp.Routes()
+	if err != nil {
+		return webApp{}, fmt.Errorf("edge: the app's router: %w", err)
+	}
 
-	return loadApp(webapp.Files(), routes, err)
+	files, err := webapp.Files()
+	if err != nil {
+		return webApp{}, fmt.Errorf("edge: the app's export: %w", err)
+	}
+
+	return loadApp(files, routes)
 }
 
 // appPageRoutes is the app's client routes but its root, which the origin's own route serves.
@@ -146,7 +150,7 @@ func (s *Server) appFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if _, ok := s.browserSession(w, r, func(why *refusal) { s.refuseAsAPI(w, why) }); !ok {
+	if !s.browserSession(w, r, func(why *refusal) { s.refuseAsAPI(w, why) }) {
 		return
 	}
 

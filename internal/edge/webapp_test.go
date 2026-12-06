@@ -14,6 +14,18 @@ import (
 	webapp "github.com/junioryono/billet/app"
 )
 
+// appFS is the export the binary carries.
+func appFS(t *testing.T) fs.FS {
+	t.Helper()
+
+	files, err := webapp.Files()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return files
+}
+
 // appPathOf is a path the app's route rt answers: each variable segment given a value.
 func appPathOf(rt string) string {
 	return regexp.MustCompile(`\{[a-zA-Z0-9]+\}`).ReplaceAllString(rt, "ws-1")
@@ -25,7 +37,7 @@ func appFiles(t *testing.T) []string {
 
 	var out []string
 
-	err := fs.WalkDir(webapp.Files(), ".", func(p string, d fs.DirEntry, err error) error {
+	err := fs.WalkDir(appFS(t), ".", func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
 		}
@@ -118,7 +130,7 @@ func TestTheAppsFilesAreServedToASignedInBrowserAlone(t *testing.T) {
 	b := r.signIn()
 
 	for _, p := range appFiles(t) {
-		want, err := fs.ReadFile(webapp.Files(), strings.TrimPrefix(p, "/"))
+		want, err := fs.ReadFile(appFS(t), strings.TrimPrefix(p, "/"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -158,7 +170,7 @@ func TestTheAppsFilesAreServedToASignedInBrowserAlone(t *testing.T) {
 func TestEveryFileOfTheExportIsServed(t *testing.T) {
 	t.Parallel()
 
-	err := fs.WalkDir(webapp.Files(), ".", func(p string, d fs.DirEntry, err error) error {
+	err := fs.WalkDir(appFS(t), ".", func(p string, d fs.DirEntry, err error) error {
 		switch {
 		case err != nil:
 			return err
@@ -182,16 +194,16 @@ func TestEveryFileOfTheExportIsServed(t *testing.T) {
 func TestAnAppRouteUnderAnEdgeRouteIsRefused(t *testing.T) {
 	t.Parallel()
 
-	files := webapp.Files()
+	files := appFS(t)
 
 	for _, rt := range []string{"/api", "/api/v1/workspaces", "/auth/x", "/oauth", "/mcp", "/.well-known/x",
 		"/previews/{id}", "/browser/x", "/healthz", "/_expo", "/assets/{id}"} {
-		if _, err := loadApp(files, []string{"/", rt}, nil); err == nil || !strings.Contains(err.Error(), "is the edge's") {
+		if _, err := loadApp(files, []string{"/", rt}); err == nil || !strings.Contains(err.Error(), "is the edge's") {
 			t.Errorf("an app route %s: %v, want it refused", rt, err)
 		}
 	}
 
-	if _, err := loadApp(files, []string{"/", "/workspaces", "/workspaces/{id}"}, nil); err != nil {
+	if _, err := loadApp(files, []string{"/", "/workspaces", "/workspaces/{id}"}); err != nil {
 		t.Errorf("the app's own routes: %v", err)
 	}
 

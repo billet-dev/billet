@@ -15,15 +15,15 @@ func TestTheRouterIsReadByItsGrammar(t *testing.T) {
 	file := func() *fstest.MapFile { return &fstest.MapFile{Data: []byte("x")} }
 
 	got, err := routesOf(fstest.MapFS{
-		"src/app/_layout.tsx":                 file(),
-		"src/app/+not-found.tsx":              file(),
-		"src/app/index.tsx":                   file(),
-		"src/app/account.tsx":                 file(),
-		"src/app/(tabs)/workspaces/index.tsx": file(),
-		"src/app/(tabs)/workspaces/[id].tsx":  file(),
-		"src/app/schedules/[id]/runs.tsx":     file(),
-		"src/app/schedules/_layout.tsx":       file(),
-	}, "src/app")
+		"_layout.tsx":                 file(),
+		"+not-found.tsx":              file(),
+		"index.tsx":                   file(),
+		"account.tsx":                 file(),
+		"(tabs)/workspaces/index.tsx": file(),
+		"(tabs)/workspaces/[id].tsx":  file(),
+		"schedules/[id]/runs.tsx":     file(),
+		"schedules/_layout.tsx":       file(),
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,22 +41,22 @@ func TestARouteTheGrammarDoesNotReadIsRefused(t *testing.T) {
 	t.Parallel()
 
 	for name, extra := range map[string]string{
-		"a catch-all":              "src/app/[...rest].tsx",
-		"an optional catch-all":    "src/app/docs/[[...rest]].tsx",
-		"another + route":          "src/app/+html.tsx",
-		"an API route":             "src/app/hello+api.ts",
-		"a file that is no screen": "src/app/helpers.ts",
-		"an upper-case segment":    "src/app/Account.tsx",
-		"a dotted segment":         "src/app/a.b.tsx",
-		"a private file":           "src/app/_private.tsx",
+		"a catch-all":              "[...rest].tsx",
+		"an optional catch-all":    "docs/[[...rest]].tsx",
+		"another + route":          "+html.tsx",
+		"an API route":             "hello+api.ts",
+		"a file that is no screen": "helpers.ts",
+		"an upper-case segment":    "Account.tsx",
+		"a dotted segment":         "a.b.tsx",
+		"a private file":           "_private.tsx",
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
 			_, err := routesOf(fstest.MapFS{
-				"src/app/index.tsx": &fstest.MapFile{Data: []byte("x")},
-				extra:               &fstest.MapFile{Data: []byte("x")},
-			}, "src/app")
+				"index.tsx": &fstest.MapFile{Data: []byte("x")},
+				extra:       &fstest.MapFile{Data: []byte("x")},
+			})
 			if err == nil || !strings.Contains(err.Error(), "webapp:") {
 				t.Fatalf("%s: %v, want a refusal", extra, err)
 			}
@@ -68,10 +68,10 @@ func TestTwoFilesAnsweringOnePathAreRefused(t *testing.T) {
 	t.Parallel()
 
 	_, err := routesOf(fstest.MapFS{
-		"src/app/index.tsx":       &fstest.MapFile{Data: []byte("x")},
-		"src/app/account.tsx":     &fstest.MapFile{Data: []byte("x")},
-		"src/app/(g)/account.tsx": &fstest.MapFile{Data: []byte("x")},
-	}, "src/app")
+		"index.tsx":       &fstest.MapFile{Data: []byte("x")},
+		"account.tsx":     &fstest.MapFile{Data: []byte("x")},
+		"(g)/account.tsx": &fstest.MapFile{Data: []byte("x")},
+	})
 	if err == nil || !strings.Contains(err.Error(), "two of the router's files answer /account") {
 		t.Fatalf("%v, want two files answering /account refused", err)
 	}
@@ -80,7 +80,7 @@ func TestTwoFilesAnsweringOnePathAreRefused(t *testing.T) {
 func TestARouterWithNoRootIsRefused(t *testing.T) {
 	t.Parallel()
 
-	_, err := routesOf(fstest.MapFS{"src/app/account.tsx": &fstest.MapFile{Data: []byte("x")}}, "src/app")
+	_, err := routesOf(fstest.MapFS{"account.tsx": &fstest.MapFile{Data: []byte("x")}})
 	if err == nil || !strings.Contains(err.Error(), "answers no /") {
 		t.Fatalf("%v, want a router with no / refused", err)
 	}
@@ -100,7 +100,7 @@ func TestTheEmbeddedAppReads(t *testing.T) {
 		t.Fatalf("the embedded router answers %q", routes)
 	}
 
-	page, err := fs.ReadFile(Files(), "index.html")
+	page, err := fs.ReadFile(mustFiles(t), "index.html")
 	if err != nil {
 		t.Fatalf("the export holds no index.html: %v", err)
 	}
@@ -118,7 +118,7 @@ func TestTheEmbeddedAppReads(t *testing.T) {
 			continue
 		}
 
-		if _, err := fs.Stat(Files(), strings.TrimPrefix(p, "/")); err != nil {
+		if _, err := fs.Stat(mustFiles(t), strings.TrimPrefix(p, "/")); err != nil {
 			t.Errorf("the page loads %s, which the export does not hold: %v", p, err)
 		}
 	}
@@ -130,4 +130,15 @@ func TestTheEmbeddedAppReads(t *testing.T) {
 	if strings.Contains(string(page), "<style") || strings.Contains(string(page), "style=") {
 		t.Errorf("the page holds an inline style, which the app's policy refuses:\n%s", page)
 	}
+}
+
+func mustFiles(t *testing.T) fs.FS {
+	t.Helper()
+
+	files, err := Files()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return files
 }
