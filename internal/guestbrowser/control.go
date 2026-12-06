@@ -682,10 +682,14 @@ func readReply(br *bufio.Reader, want expect) (controlReply, error) {
 	if !r.OK {
 		// A REFUSAL IS ITS CODE, ONE ITS REQUEST CAN MEET, a field where its code names
 		// one (a mismatch always does), nothing a success carries, and then the end.
+		// AN IDENTITY'S REFUSAL NAMES ONE OF ITS FIELDS, and a request's refusal of its list of allowed
+		// hosts names that list (#1031); no other refusal names a field.
+		identityField := slices.Contains(identityFields, r.Error) && slices.Contains(Fields, r.Field)
+		hostsField := r.Error == CodeRequestInvalid && r.Field == ErrHostsInvalid.Field
+
 		if !onlyOf(seen, refusalNames) || !slices.Contains(want.refusals, r.Error) ||
 			(r.Error == CodeIdentityMismatch && r.Field == "") ||
-			(seen["field"] && (!slices.Contains(identityFields, r.Error) || !slices.Contains(Fields, r.Field))) ||
-			(r.Field != "" && (!slices.Contains(identityFields, r.Error) || !slices.Contains(Fields, r.Field))) ||
+			((seen["field"] || r.Field != "") && !identityField && !hostsField) ||
 			!endsHere(br, want.resetEnds) {
 			return controlReply{}, ErrUnknown
 		}

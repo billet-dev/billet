@@ -236,6 +236,20 @@ func TestAnEngineRefusingAListIsNotSaidTooOld(t *testing.T) {
 	if !errors.Is(err, ErrHostsRefused) || errors.Is(err, ErrEngineTooOld) {
 		t.Errorf("StartHeld refused for its list = %v, want ErrHostsRefused alone", err)
 	}
+
+	// THROUGH THE ENGINE'S OWN CONTROL SERVER, refusing the list as the engine does.
+	_, err = StartHeld(t.Context(), answering(t, &fakeBrowsers{startErr: ErrHostsInvalid}), validIdentity(), false,
+		[]string{"amazon.com"}, nil, 0)
+	if !errors.Is(err, ErrHostsRefused) || errors.Is(err, ErrEngineTooOld) {
+		t.Errorf("StartHeld refused by the engine's server for its list = %v, want ErrHostsRefused alone", err)
+	}
+
+	// A REQUEST'S REFUSAL NAMING ANY OTHER FIELD is no refusal the engine makes.
+	if _, err := StartHeld(t.Context(),
+		replyFrom(t, `{"ok":false,"error":"request_invalid","field":"locale"}`+"\n"), validIdentity(), false,
+		[]string{"amazon.com"}, nil, 0); !errors.Is(err, ErrUnknown) {
+		t.Errorf("a request refused naming another field = %v, want unknown", err)
+	}
 }
 
 // AN ENGINE OLDER THAN A LIST refuses the start it cannot read, and the node says the image
