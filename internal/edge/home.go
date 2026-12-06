@@ -48,9 +48,9 @@ func (s *Server) home(w http.ResponseWriter, r *http.Request) {
 	}
 
 	g, _, until, refused := s.session(r, token)
-	switch {
-	case refused == nil:
-	case refused == refuseNoSession || refused == refuseSignInAgain:
+	switch refused {
+	case nil:
+	case refuseNoSession, refuseSignInAgain:
 		// THE SESSION ENDED, EXPIRED, OR WAS SIGNED IN WITH WHAT THIS PROCESS NO LONGER HOLDS:
 		// signed out, its cookies with it, and a new sign-in mends it.
 		http.SetCookie(w, s.cookies.ClearSession())
