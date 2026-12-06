@@ -99,10 +99,11 @@
                  | replace('state_dir=/var/lib/billet/health', 'state_dir=' ~ (billet_gate_health_root.path | quote))
                  | replace('nvme_class=/sys/class/nvme', 'nvme_class=' ~ ((billet_gate_health_root.path ~ '/no-nvme') | quote)) }}
 
-        # THE WITNESS REACHES ONLY ITS OWN DIRECTORY, or it is not run: it runs as root, on a
-        # gate's shared host as well as a throwaway runner, so a template whose state or
-        # drive paths no longer match the replacements above, or one that mails other than
-        # through its stubbed mail, is refused before anything of the host is touched.
+        # THE WITNESS REACHES ONLY ITS OWN DIRECTORY, or it is not run: it runs as whoever
+        # runs the gate, on a gate's shared host as well as a throwaway runner, so a template
+        # whose state or drive paths no longer match the replacements above, or one that
+        # mails other than through its stubbed mail, is refused before anything of the host
+        # is touched.
         - name: Read the witness script as written
           ansible.builtin.slurp:
             src: "{{ billet_gate_health_root.path }}/health.sh"
@@ -210,10 +211,11 @@
                  | replace('state_dir=/var/lib/billet/health', 'state_dir=' ~ (billet_gate_health_root.path | quote))
                  | replace('nvme_class=/sys/class/nvme', 'nvme_class=' ~ ((billet_gate_health_root.path ~ '/no-nvme') | quote)) }}
 
-        # THE WITNESS REACHES ONLY ITS OWN DIRECTORY, or it is not run: it runs as root, on a
-        # gate's shared host as well as a throwaway runner, so a template whose state or
-        # drive paths no longer match the replacements above, or one that mails other than
-        # through its stubbed mail, is refused before anything of the host is touched.
+        # THE WITNESS REACHES ONLY ITS OWN DIRECTORY, or it is not run: it runs as whoever
+        # runs the gate, on a gate's shared host as well as a throwaway runner, so a template
+        # whose state or drive paths no longer match the replacements above, or one that
+        # mails other than through its stubbed mail, is refused before anything of the host
+        # is touched.
         - name: Read the witness script as written
           ansible.builtin.slurp:
             src: "{{ billet_gate_health_root.path }}/health.sh"
