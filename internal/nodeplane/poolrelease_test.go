@@ -56,3 +56,27 @@ func TestARegistrationThatWouldSweepWorkspacesIsRefused(t *testing.T) {
 		t.Fatalf("a registration that would sweep workspaces was answered %v, want ErrRefused", err)
 	}
 }
+
+// heldSuspensionsRegistrar refuses every registration as the ledger refuses a node that
+// withdrew suspending while it holds a workspace's generation.
+type heldSuspensionsRegistrar struct {
+	countingRegistrar
+}
+
+func (heldSuspensionsRegistrar) RegisterNode(context.Context, alloc.NodeRegistration) (int64, error) {
+	return 0, fmt.Errorf("%w: node n1 holds generations of workspaces ws-1", alloc.ErrSuspensionsHeld)
+}
+
+// A NODE THAT WITHDREW SUSPENDING, HOLDING A GENERATION, IS REFUSED FOR GOOD (#514): nothing on
+// it resolves the refusal but registering as it did, so it is ErrRefused, which stops the node,
+// rather than an outage it would retry forever.
+func TestARegistrationThatWouldStrandAGenerationIsRefused(t *testing.T) {
+	t.Parallel()
+
+	p := testPlane(t, WithRegistrar(heldSuspensionsRegistrar{}))
+
+	_, err := p.Register(t.Context(), registerAt(""))
+	if !errors.Is(err, ErrRefused) || !errors.Is(err, alloc.ErrSuspensionsHeld) {
+		t.Fatalf("a registration that would strand a generation was answered %v, want ErrRefused", err)
+	}
+}
