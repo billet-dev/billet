@@ -1,0 +1,133 @@
+---
+# Runs the host role's bootstrap guard (tasks_from: ceph-bootstrap-guard, #1574) against a
+# fake lsblk and lvs that answer what the reference node answered (Ceph 20.2.3,
+# 2026-12-06) and what a host with no OSDs answers:
+#   - a host with no OSDs (its root on md0, an LVM root volume untagged) passes;
+#   - an OSD's volume tagged by ceph-volume, and an OSD labelled BlueStore with no volume
+#     (raw mode), each refuse, naming the volume or the device, and the fsid where the tags
+#     give one;
+#   - an OSD's volume tagged with its id alone refuses, saying its fsid is unknown;
+#   - an lsblk or an lvs that fails, or that is not there, refuses: could-not-tell is never
+#     "no OSDs here".
+# And it holds ceph.yml to importing the guard inside the bootstrap block, only where
+# /etc/ceph/ceph.conf is absent, before the bootstrap itself.
+- name: The host role never bootstraps a new Ceph cluster beside an existing one's OSDs
+  hosts: localhost
+  gather_facts: false
+  connection: local
+
+  vars:
+    billet_gate_fsid: 56ce464e-972e-11f1-8000-7cc255e29d6d
+    billet_gate_plain_blocks: |
+      nvme1n1
+      nvme1n1p1 vfat
+      nvme1n1p2 linux_raid_member
+      md0 ext4
+      nvme3n1 LVM2_member
+      ubuntu--vg-ubuntu--lv ext4
+    billet_gate_plain_volumes: "  ubuntu-vg|ubuntu-lv|\n"
+    billet_gate_osd_blocks: |
+      nvme3n1 LVM2_member
+      ceph--1287d9d3-osd--block--1af88b78 ceph_bluestore
+      nvme1n1p2 linux_raid_member
+      md0 ext4
+    # AS lvs PRINTS THEM, two spaces first (the reference node, 2026-12-06).
+    billet_gate_osd_volumes: |2
+        ceph-1287d9d3|osd-block-1af88b78|ceph.block_device=/dev/ceph-1287d9d3/osd-block-1af88b78,ceph.cephx_lockbox_secret=,ceph.cluster_fsid=56ce464e-972e-11f1-8000-7cc255e29d6d,ceph.cluster_name=ceph,ceph.objectstore=bluestore,ceph.osd_id=1,ceph.type=block
+    # An OSD's id first and no fsid among its tags.
+    billet_gate_idonly_volumes: |2
+        ceph-7f4b8b87|osd-block-625fc89f|ceph.osd_id=0,ceph.type=block
+    billet_gate_raw_blocks: |
+      nvme0n1 ceph_bluestore
+      md0 ext4
+
+  tasks:
+    - name: Make the tree the cases run in
+      ansible.builtin.tempfile:
+        state: directory
+        suffix: -ceph-guard
+      register: billet_gate_tree
+
+    - name: Run the cases and remove the tree
+      block:
+        - name: Write the fake readers
+          ansible.builtin.copy:
+            dest: "{{ billet_gate_tree.path }}/{{ item }}"
+            mode: "0755"
+            content: |
+              #!/bin/sh
+              # Prints the answer the case planted for this reader, records its argv, and
+              # exits with the status the case planted.
+              dir=$(dirname "$0")
+              name=$(basename "$0")
+              printf '%s\n' "$*" >> "$dir/$name.argv"
+              cat "$dir/$name.out"
+              exit "$(cat "$dir/$name.rc")"
+          loop: [lsblk, lvs]
+
+        - name: Run one case
+          ansible.builtin.include_tasks: ceph-bootstrap-guard-case.yml
+          loop:
+            - {name: no OSDs, blocks: "{{ billet_gate_plain_blocks }}", volumes: "{{ billet_gate_plain_volumes }}", fails: false}
+            - {name: an OSD volume ceph-volume tagged, blocks: "{{ billet_gate_plain_blocks }}", volumes: "{{ billet_gate_osd_volumes }}",
+               fails: true, refused_by: "Refuse to bootstrap a new Ceph cluster beside an existing cluster's OSDs",
+               names: ["ceph-1287d9d3/osd-block-1af88b78", "{{ billet_gate_fsid }}"]}
+            - {name: the reference node, blocks: "{{ billet_gate_osd_blocks }}", volumes: "{{ billet_gate_osd_volumes }}",
+               fails: true, refused_by: "Refuse to bootstrap a new Ceph cluster beside an existing cluster's OSDs",
+               names: ["ceph--1287d9d3-osd--block--1af88b78", "ceph-1287d9d3/osd-block-1af88b78", "{{ billet_gate_fsid }}"]}
+            - {name: a raw-mode OSD, blocks: "{{ billet_gate_raw_blocks }}", volumes: "",
+               fails: true, refused_by: "Refuse to bootstrap a new Ceph cluster beside an existing cluster's OSDs",
+               names: ["nvme0n1", "fsid unknown"]}
+            - {name: an OSD named by its id alone, blocks: "{{ billet_gate_plain_blocks }}", volumes: "{{ billet_gate_idonly_volumes }}",
+               fails: true, refused_by: "Refuse to bootstrap a new Ceph cluster beside an existing cluster's OSDs",
+               names: ["ceph-7f4b8b87/osd-block-625fc89f", "fsid unknown"]}
+            - {name: no lsblk at all, blocks: "", volumes: "{{ billet_gate_plain_volumes }}", lsblk_missing: true,
+               fails: true, refused_by: "Refuse to bootstrap Ceph on a host whose devices could not be read", names: []}
+            - {name: an lsblk that fails, blocks: "", blocks_rc: 1, volumes: "{{ billet_gate_plain_volumes }}",
+               fails: true, refused_by: "Refuse to bootstrap Ceph on a host whose devices could not be read", names: []}
+            - {name: an lvs that fails, blocks: "{{ billet_gate_plain_blocks }}", volumes: "", volumes_rc: 5,
+               fails: true, refused_by: "Refuse to bootstrap Ceph on a host whose devices could not be read", names: []}
+            - {name: no lvs at all, blocks: "{{ billet_gate_plain_blocks }}", volumes: "", lvs_missing: true,
+               fails: true, refused_by: "Refuse to bootstrap Ceph on a host whose devices could not be read", names: []}
+          loop_control:
+            loop_var: billet_case
+            label: "{{ billet_case.name }}"
+
+        - name: Read ceph.yml
+          ansible.builtin.set_fact:
+            billet_gate_ceph: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../roles/host/tasks/ceph.yml') | from_yaml }}"
+
+        - name: Find the bootstrap block's tasks
+          ansible.builtin.set_fact:
+            billet_gate_block: "{{ billet_gate_ceph | selectattr('name', 'equalto', 'Bootstrap a new single-host Ceph cluster') | first }}"
+            billet_gate_bootstrap: >-
+              {{ (billet_gate_ceph | selectattr('name', 'equalto', 'Bootstrap a new single-host Ceph cluster') | first).block
+                 | map(attribute='name') | list }}
+            # BY ITS MODULE'S KEY, read by subscript: selectattr reads a dotted name as a path.
+            billet_gate_import: >-
+              {{ (billet_gate_ceph | selectattr('name', 'equalto', 'Bootstrap a new single-host Ceph cluster') | first).block
+                 | selectattr('name', 'equalto', "Refuse to bootstrap a new Ceph cluster over an existing one's OSDs") | list }}
+
+        - name: ceph.yml asks the guard once, where ceph.conf is absent, before the bootstrap
+          ansible.builtin.assert:
+            that:
+              - billet_gate_import | length == 1
+              - billet_gate_import[0]['ansible.builtin.import_tasks'] | default('') == 'ceph-bootstrap-guard.yml'
+              - billet_gate_import[0].when == 'not billet_ceph_conf.stat.exists'
+              # NOTHING NEUTRALISES IT: no error ignored on the import, and no rescue on the
+              # block that would catch its refusal and go on to bootstrap.
+              - billet_gate_import[0].ignore_errors is not defined
+              - billet_gate_block.rescue is not defined
+              - billet_gate_block.ignore_errors is not defined
+              - >-
+                billet_gate_bootstrap.index('Check whether Ceph is already configured')
+                < billet_gate_bootstrap.index(billet_gate_import[0].name)
+                < billet_gate_bootstrap.index("Read the release of the host's Ceph client")
+                < billet_gate_bootstrap.index('Bootstrap Ceph without opening root SSH')
+            fail_msg: "ceph.yml's bootstrap block is {{ billet_gate_bootstrap }}"
+
+      always:
+        - name: Remove the tree
+          ansible.builtin.file:
+            path: "{{ billet_gate_tree.path }}"
+            state: absent

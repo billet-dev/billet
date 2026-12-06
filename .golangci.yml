@@ -713,6 +713,19 @@ linters:
             - github.com/junioryono/billet/internal/durablefile$
             - github.com/junioryono/billet/internal/regularfile$
 
+        # THE CONTROLLER'S CLAIM RECORD IS A LEAF. The server writes it once it has
+        # claimed and the sealing key commands read it (#1530), so it imports what it
+        # writes and reads through and the one reader of a process's start time.
+        claimrecord:
+          list-mode: strict
+          files:
+            - "${config-path}/internal/claimrecord/**"
+          allow:
+            - $gostd
+            - github.com/junioryono/billet/internal/durablefile$
+            - github.com/junioryono/billet/internal/regularfile$
+            - github.com/junioryono/billet/internal/usage$
+
         # THE WALL METER IS A LEAF. The node reads it and nothing else does, and
         # it talks to a plug on the network, so it imports nothing of billet's:
         # the standard library only.

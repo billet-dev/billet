@@ -39,6 +39,188 @@ echo "$* $status" >>"$FAKE/sha256sum.log"
 exit "$status"
 `
 
+// fakePreludeSignedCurl is fakePreludeCurl that also records whether a fetch was signed
+// for S3, so the plane's archive is told fetched over plain https.
+const fakePreludeSignedCurl = `out="" url="" signed=no
+while [ "$#" -gt 0 ]; do
+	case $1 in
+	-o) out=$2; shift ;;
+	--aws-sigv4) signed=yes ;;
+	https://*) url=$1 ;;
+	esac
+	shift
+done
+echo "$url signed=$signed" >>"$FAKE/curl.log"
+printf '%s' "$url" >"$out"
+`
+
+// fakePreludeBillet answers `billet version --release` with $FAKE_RELEASE, or as a billet
+// without the flag does when it is unset.
+const fakePreludeBillet = `if [ "$*" = "version --release" ] && [ "${FAKE_RELEASE:-}" = - ]; then
+	exit 0
+fi
+if [ "$*" = "version --release" ] && [ -n "${FAKE_RELEASE:-}" ]; then
+	echo "$FAKE_RELEASE"
+	exit 0
+fi
+# AS A BILLET FROM BEFORE --release REFUSES IT: on stdout, where its flag set writes, so
+# only the exit status says it is a refusal.
+echo "flag provided but not defined: -release"
+echo "Usage of billet version:"
+exit 2
+`
+
+// preludeUpToItsBinary writes the collection's prelude with its work directory in a
+// temporary one, for a run with every command that would change the machine faked.
+func preludeUpToItsBinary(t *testing.T) string {
+	t.Helper()
+	template, err := os.ReadFile("../ansible_collections/junioryono/billet/examples/pool-host-prelude/prelude.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const work = "work=/var/lib/billet-pool-prelude\n"
+	if strings.Count(string(template), work) != 1 {
+		t.Fatalf("the prelude no longer sets its work directory as %q once", work)
+	}
+	// THE INSTALLED BILLET IS THE ONE ASKED, by its path; here the fake on PATH stands in.
+	const check = "/usr/bin/billet version --release"
+	if strings.Count(string(template), check) != 1 {
+		t.Fatalf("the prelude no longer asks %q once", check)
+	}
+	body := strings.Replace(string(template), work, "work="+t.TempDir()+"\n", 1)
+	body = strings.Replace(body, check, "billet version --release", 1)
+	script := filepath.Join(t.TempDir(), "prelude.sh")
+	if err := forkSafeWriteFile(script, []byte(body), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	return script
+}
+
+// A POOL HOST INSTALLS THE ARCHIVE ITS PLANE VERIFIED (#1558): with the plane's archive and
+// sha256 exported, the prelude fetches that archive over plain https, in place of the
+// binary rendered for the deployment (an S3 key here, which would be signed), checks it
+// against the plane's sha256, and installs it; an archive that is not the plane's sha256's
+// is never installed.
+func TestAPoolHostInstallsTheArchiveItsPlaneVerified(t *testing.T) {
+	t.Parallel()
+	realSum, err := exec.LookPath("sha256sum")
+	if err != nil {
+		t.Skip("this test runs the prelude, which needs sha256sum on PATH")
+	}
+	sum := func(url string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(url))) }
+	const plane, own = "https://github.com/billet-dev/billet/releases/download/v0.58.0/billet_0.58.0_linux_amd64.tar.gz",
+		"runs/42/billet"
+	for _, c := range []struct {
+		name, machine string
+		sha           string
+		installed     bool
+	}{
+		{"the plane's archive", "x86_64", sum(plane), true},
+		// AN ARM64 HOST NAMED ARM64'S BINARY STILL TAKES THE PLANE'S, which the plane chose
+		// for the order's architecture.
+		{"the plane's archive on an arm64 host", "aarch64", sum(plane), true},
+		{"an archive that is not the plane's sha256's", "x86_64", sum(own), false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			f := newMatrixFakes(t, "sha256sum", "tar")
+			f.command(t, "uname", `echo "`+c.machine+`"`)
+			f.command(t, "apt-get", "exit 0")
+			f.command(t, "curl", fakePreludeSignedCurl)
+			f.command(t, "install", fakePreludeInstall)
+			f.command(t, "sha256sum", fakePreludeChecksum)
+			out, code := f.run(t, preludeUpToItsBinary(t), []string{"REAL_SHA256SUM=" + realSum,
+				"ARTIFACT_BUCKET=runs", "ARTIFACT_REGION=us-west-2", "BILLET_KEY=" + own, "BILLET_SHA256=" + sum(own),
+				"BILLET_KEY_ARM64=" + own + "-arm64", "BILLET_SHA256_ARM64=" + sum(own+"-arm64"),
+				"BILLET_POOL_RELEASE=v0.58.0", "BILLET_POOL_URL=" + plane, "BILLET_POOL_SHA256=" + c.sha})
+			fetched, err := os.ReadFile(filepath.Join(f.dir, "curl.log"))
+			if err != nil || string(fetched) != plane+" signed=no\n" {
+				t.Fatalf("fetched %q (%v), want the plane's archive alone, unsigned:\n%s", fetched, err, out)
+			}
+			installed, err := os.ReadFile(filepath.Join(f.dir, "install.log"))
+			if !c.installed {
+				if code != 1 || !os.IsNotExist(err) {
+					t.Fatalf("an archive failing the plane's sha256: exit %d, installed %q (%v):\n%s", code, installed,
+						err, out)
+				}
+
+				return
+			}
+			if want := "[-m][0755][-o][root][-g][root][billet][/usr/bin/billet]\n" + plane + "\n"; code != 47 ||
+				string(installed) != want {
+				t.Fatalf("exit %d, installed %q (%v), want %q:\n%s", code, installed, err, want, out)
+			}
+		})
+	}
+}
+
+// A POOL HOST WHOSE BILLET IS NOT ITS PLANE'S RELEASE STOPS AT ONCE (#1558), naming both,
+// before anything is fetched for the host's preparation: another release, a billet that
+// cannot say (an older one, without --release), and a billet that can under a plane that
+// says none (an older one, whose join it would refuse); the plane's own release, and an
+// older billet under an older plane, go on to the collection.
+func TestAPoolHostWhoseBilletIsNotItsPlanesStops(t *testing.T) {
+	t.Parallel()
+	realSum, err := exec.LookPath("sha256sum")
+	if err != nil {
+		t.Skip("this test runs the prelude, which needs sha256sum on PATH")
+	}
+	sum := func(url string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(url))) }
+	const binary, collection = "https://example.test/billet", "https://example.test/collection.tar.gz"
+	for _, c := range []struct {
+		name, plane, own string
+		want             string
+	}{
+		{"its plane's release", "v0.58.0", "v0.58.0", ""},
+		{"a newer billet", "v0.58.0", "v0.59.0", "prelude: this host's billet is v0.59.0 and its control plane runs v0.58.0"},
+		// A PLANE FROM BEFORE #1558 EXPORTS NO RELEASE: a billet that can say its own would
+		// refuse that join, and one from before --release joins as it did.
+		{"an older plane", "", "v0.58.0",
+			"prelude: this host's billet is v0.58.0 and its control plane names no release, so its join would refuse"},
+		{"an older plane and billet", "", "", ""},
+		{"an older billet", "v0.58.0", "",
+			"prelude: this host's billet is a billet that cannot say its release and its control plane runs v0.58.0"},
+		// A BILLET THAT ANSWERS NOTHING SAYS NO RELEASE.
+		{"a billet that says nothing", "v0.58.0", "-",
+			"prelude: this host's billet is a billet that cannot say its release and its control plane runs v0.58.0"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			f := newMatrixFakes(t, "sha256sum", "tar", "timeout")
+			f.command(t, "uname", `echo x86_64`)
+			f.command(t, "apt-get", "exit 0")
+			f.command(t, "curl", fakePreludeCurl)
+			f.command(t, "install", "exit 0")
+			f.command(t, "billet", fakePreludeBillet)
+			f.command(t, "sha256sum", fakePreludeChecksum)
+			env := []string{"REAL_SHA256SUM=" + realSum, "BILLET_URL=" + binary, "BILLET_SHA256=" + sum(binary),
+				"COLLECTION_URL=" + collection, "COLLECTION_SHA256=" + sum(binary), "FAKE_RELEASE=" + c.own}
+			if c.plane != "" {
+				env = append(env, "BILLET_POOL_RELEASE="+c.plane)
+			}
+			out, code := f.run(t, preludeUpToItsBinary(t), env)
+			fetched, err := os.ReadFile(filepath.Join(f.dir, "curl.log"))
+			if err != nil {
+				t.Fatalf("nothing was fetched: %v\n%s", err, out)
+			}
+			if c.want == "" {
+				// ON TO THE COLLECTION, which this test's wrong checksum then stops.
+				if string(fetched) != binary+"\n"+collection+"\n" || strings.Contains(out, "control plane runs") {
+					t.Fatalf("the plane's own release fetched %q:\n%s", fetched, out)
+				}
+
+				return
+			}
+			// REFUSED BY ITS OWN WORDS, never by the ERR trap's line for a command that failed.
+			if code != 1 || !strings.Contains(out, c.want) || strings.Contains(out, "stopped at line") ||
+				string(fetched) != binary+"\n" {
+				t.Fatalf("exit %d, fetched %q, want a stop saying %q before the collection:\n%s", code, fetched, c.want, out)
+			}
+		})
+	}
+}
+
 // AN ARM64 POOL HOST INSTALLS ARM64'S BILLET, AND AN X64 HOST ITS OWN: the collection's
 // prelude, run up to the binary's install with every command that would change the
 // machine faked, fetches the binary named for the host's architecture, passes its

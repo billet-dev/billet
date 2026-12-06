@@ -321,6 +321,8 @@ func TestRolloutStatusJSONPinsTheReport(t *testing.T) {
 				Release: "v0.9.3", Digest: statusDigestA, HighestRelease: "v0.9.3",
 				UpgradeClaim: rolloutStatusClaim{State: "unknown"}},
 		},
+		// A LEDGER THAT REGISTERS NO KEY FILE: the member is there, with no key.
+		Sealing: map[string]any{"keys": []any{}},
 	}
 
 	if epochs["epyc-1"] != 3 || epochs["epyc-2"] != 2 {
@@ -343,7 +345,8 @@ func TestRolloutStatusJSONPinsTheReport(t *testing.T) {
 
 	// THE FIELD NAMES, by name.
 	wantKeys := map[string][]string{
-		"":           {"deployment", "nodes", "registrations", "retirement", "rollout", "schema"},
+		"":           {"deployment", "nodes", "registrations", "retirement", "rollout", "schema", "sealing"},
+		"sealing":    {"keys"},
 		"deployment": {"bound", "id"},
 		"rollout": {"channel", "controller_phase", "created_at", "created_by", "finished_at", "generation",
 			"id", "policy", "prior_version", "state", "target_digest", "target_version", "terminal_reason"},
@@ -359,6 +362,7 @@ func TestRolloutStatusJSONPinsTheReport(t *testing.T) {
 	got := map[string][]string{
 		"":                 keysOf(t, raw),
 		"deployment":       keysOf(t, raw["deployment"]),
+		"sealing":          keysOf(t, raw["sealing"]),
 		"rollout":          keysOf(t, raw["rollout"]),
 		"rollout.policy":   keysOf(t, objectAt(t, raw["rollout"], "policy")),
 		"nodes[0]":         keysOf(t, firstOf(t, raw["nodes"])),
