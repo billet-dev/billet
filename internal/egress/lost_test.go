@@ -629,6 +629,11 @@ func TestAFailedAdoptionEndsAJobOnlyWhenItsRulesHadGone(t *testing.T) {
 					return `{"nftables":[` + bridge + `]}`
 				}
 
+				// ITS REFUSAL AT THE IP LAYER WHOLE, as a job's rules in force leave it.
+				if strings.Contains(call, routedTable) {
+					return anEnforcingListing(call, 0xb1e70009)
+				}
+
 				return `{"nftables":[]}`
 			}
 

@@ -2041,6 +2041,9 @@ func enforcingEntries(call string, mark uint32) []string {
 		}
 	}
 
+	// THE TABLE ITSELF FIRST, as nft lists every table it holds.
+	family, name, _ := strings.Cut(strings.TrimSpace(table), " ")
+	entries = append([]string{`{"table":{"family":"` + family + `","name":"` + name + `"}}`}, entries...)
 	entries = append(entries, baseChains(call)...)
 
 	for chain, n := range workspacenet.ScriptRules(baseScript() + attachScript(guestRules(mark))) {
