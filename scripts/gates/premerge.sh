@@ -47,7 +47,8 @@
 #
 # Exit status: 0 when every step passed, 1 when one failed, 2 when nothing could be
 # checked (no BASE, a .git this gate cannot use, a BASE it cannot fetch, a gate slot
-# that could not be taken, or every slot busy past PREMERGE_WAIT).
+# that could not be taken, every slot busy past PREMERGE_WAIT, or a repository it did
+# not make that is shallow).
 set -uo pipefail
 
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
@@ -176,7 +177,7 @@ if [ "$owned" -eq 1 ]; then
 	# THE BASE'S WHOLE HISTORY AND THE RELEASE TAGS, as CI's checkout has them
 	# (fetch-depth: 0): scripts/release-ref.sh reads the first-parent chain back to the
 	# release a tree belongs to, and refuses a shallow clone, so a test that asks it
-	# (actions' sibling refs, module sources) failed every run on a --depth=1 base. The
+	# (actions' sibling refs) failed every run that selected it on a --depth=1 base. The
 	# first fetch into a tree takes the whole history once; a later one, what is new.
 	# A repository a shallow fetch left is made whole.
 	if ! shallow=$(git rev-parse --is-shallow-repository); then
@@ -186,8 +187,15 @@ if [ "$owned" -eq 1 ]; then
 		unshallow=()
 		[ "$shallow" = false ] || unshallow=(--unshallow)
 		say "fetching $base, its history and the release tags from $remote"
-		if ! git fetch -q ${unshallow[@]+"${unshallow[@]}"} --tags "$remote" "$base"; then
-			cannot_tell "could not fetch $base and its history from $remote"
+		# THE RELEASE TAGS ALONE, FORCED AND PRUNED, as a fresh checkout has them: v0 is
+		# moved by every release (cut-release.yml), and a fetch that may not move a tag
+		# it holds fails every run after one. Within a bound, as ls-remote's below.
+		if ! GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=60 git fetch -q --prune --no-tags \
+			${unshallow[@]+"${unshallow[@]}"} "$remote" "$base" '+refs/tags/v*:refs/tags/v*'; then
+			cannot_tell "could not fetch $base, its history and the release tags from $remote"
+		fi
+		if ! shallow=$(git rev-parse --is-shallow-repository) || [ "$shallow" != false ]; then
+			cannot_tell "this gate's repository is still shallow after its fetch from $remote, so what CI's whole history answers cannot be told"
 		fi
 	fi
 	# HEAD AND THE INDEX TO BASE, the working tree as it is: what it holds beyond
