@@ -295,18 +295,22 @@ UPDATE workspace_generations
  WHERE id = @id AND state = 'eligible';
 
 -- name: ListWorkspacesHoldingGenerationsOnNode :many
--- The workspaces a node holds a generation of that it alone resumes or discards (#514), for a
--- registration that withdraws suspending. One that stops saying it suspends, or registers below
--- the wire that seals one, strands a generation that may still be written or resumed there; a
--- destroying workspace's is discarded only at that wire, wherever it is, so it waits rather
--- than strands. One that moves its backend, site or store (moved) strands every generation of a
--- workspace not ended, whatever its state, since its destroy sends each to that node and its
--- store, which a moved node refuses.
+-- The workspaces a node holds a generation of that a registration would strand (#514). One that
+-- withdraws suspending (withdrawn: it stops saying it suspends, or registers below the wire that
+-- seals one) strands a generation that may still be written or resumed there; a destroying
+-- workspace's is discarded only at that wire, wherever it is, so it waits rather than strands.
+-- One that moves its backend or site (moved), or says a store other than the one a generation
+-- is in (store, empty when it said none), strands every generation of a workspace not ended,
+-- whatever its state, since its destroy sends each to that node with its store, which a moved
+-- node refuses. A generation's store is its own, recorded when it was written, never the
+-- node's, which a registration that could not say one leaves empty.
 SELECT DISTINCT g.workspace_id FROM workspace_generations g
   JOIN workspaces w ON w.id = g.workspace_id
  WHERE g.node = @node AND w.state NOT IN ('destroyed', 'failed')
    AND (CAST(@moved AS BIGINT) = 1
-        OR (g.state IN ('writing', 'complete', 'eligible', 'claimed') AND w.state <> 'destroying'))
+        OR (CAST(@store AS TEXT) <> '' AND g.store_id <> '' AND g.store_id <> CAST(@store AS TEXT))
+        OR (CAST(@withdrawn AS BIGINT) = 1
+            AND g.state IN ('writing', 'complete', 'eligible', 'claimed') AND w.state <> 'destroying'))
  ORDER BY g.workspace_id;
 
 -- name: InvalidateWorkspaceGenerations :execrows

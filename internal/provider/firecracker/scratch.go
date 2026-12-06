@@ -87,14 +87,20 @@ var errNoScratch = errors.New("this node makes no encrypted scratch")
 
 // check refuses a record that is not instance's scratch: a recorded name this provider would
 // not make for it is never acted on.
-func (s scratchRecord) check(p *Provider, instance string) error {
-	want, err := p.scratchFor(instance)
-	if err != nil {
-		return err
+//
+// ITS FILE BY ITS OWN NAME, WHEREVER IT WAS MADE: the directory is the one resolved when the
+// scratch was made, which a node.state_dir changed since, or a link in it moved, no longer
+// gives, and a record judged against today's would keep its jail for ever. The file's name is
+// its compute's, and its path is a clean absolute one, so nothing else is ever removed.
+func (s scratchRecord) check(instance string) error {
+	lease, ours := provider.LeaseOf(instance)
+	if !ours || !isWorkspaceID(lease) {
+		return fmt.Errorf("firecracker: %s names no compute a scratch is made for", bounded(instance))
 	}
 
 	// NO MOUNT YET: nothing in this billet mounts a scratch, so a record naming one is not its own.
-	if s.File != want.File || s.Mapper != want.Mapper || s.Mount != "" {
+	if !filepath.IsAbs(s.File) || filepath.Clean(s.File) != s.File || filepath.Base(s.File) != lease+".img" ||
+		s.Mapper != scratchMapperPrefix+lease || s.Mount != "" {
 		return fmt.Errorf("firecracker: %s's record names a scratch that is not its own", instance)
 	}
 

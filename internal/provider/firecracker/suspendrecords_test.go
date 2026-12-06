@@ -470,6 +470,40 @@ func TestAScratchIsRemovedByItsOwnNames(t *testing.T) {
 		t.Errorf("the scratch file is still there after its VMM's teardown: %v", err)
 	}
 
+	// ONE MADE UNDER A STATE DIRECTORY THE NODE HAS SINCE LEFT IS ITS OWN ALL THE SAME, by its name.
+	moved := suspendedHarness(t, func(res *resources) {})
+	moved.disk.stamp(theInstance, "")
+
+	before := filepath.Join(t.TempDir(), "scratch", theLease+".img")
+	if err := os.MkdirAll(filepath.Dir(before), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(before, []byte("ciphertext"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	mj := moved.p.jailFor(theInstance)
+
+	mres, err := resourcesOf(mj)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	mres.Scratch = &scratchRecord{File: before, Mapper: scratchMapperPrefix + theLease}
+
+	if err := moved.p.writeResources(mj, mres); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := moved.p.Destroy(t.Context(), theInstance); err != nil {
+		t.Fatalf("Destroy of a jail whose scratch was made under another state directory: %v", err)
+	}
+
+	if _, err := os.Stat(before); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the scratch made under another state directory is still there: %v", err)
+	}
+
 	other := suspendedHarness(t, func(res *resources) {
 		res.Scratch = &scratchRecord{File: filepath.Join(os.TempDir(), "not-this-one.img"),
 			Mapper: scratchMapperPrefix + theLease}

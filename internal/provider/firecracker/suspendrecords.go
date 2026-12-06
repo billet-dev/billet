@@ -13,6 +13,10 @@ import (
 // before what it covers is done, so every teardown, an unwind's, a Destroy's or one after a
 // crash, gives the root disk what its records say: a suspension past its point of no return
 // keeps its bytes, and a resume never proved running gives them back.
+//
+// TWO ORDERINGS A SUSPEND AND ITS ABORT KEEP, since a teardown reads a generation whose
+// directory is not there as could-not-tell (generationComplete): the directory is made before
+// the jail records Suspend, and its files are removed only once no jail records Suspend of it.
 
 // suspendPhase is how far a suspension of a VMM got, recorded before each step it covers. A
 // closed set, in order.
@@ -154,10 +158,9 @@ func (p *Provider) releaseRoot(ctx context.Context, id string, res resources) er
 			complete, err = p.generationComplete(s.Workspace, s.Generation, lease)
 		}
 
-		switch {
-		case err == nil && !complete && s.Phase == suspendComplete:
-			// RECORDED COMPLETE ONLY ONCE ITS RECORD WAS DURABLE: an absent record is one gone, not
-			// one never written.
+		// RECORDED COMPLETE ONLY ONCE ITS RECORD WAS DURABLE: an absent record is one gone, not one
+		// never written.
+		if err == nil && !complete && s.Phase == suspendComplete {
 			err = errors.New("its jail says it is complete, and its record is not there")
 		}
 
@@ -195,7 +198,7 @@ func (p *Provider) releaseScratch(ctx context.Context, id string, res resources)
 		return nil
 	}
 
-	if err := res.Scratch.check(p, id); err != nil {
+	if err := res.Scratch.check(id); err != nil {
 		return err
 	}
 

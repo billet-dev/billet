@@ -147,15 +147,16 @@ func TestOnlyALiveWorkspacesGenerationOnThisNodeHoldsIt(t *testing.T) {
 	}
 }
 
-// generation records a generation of workspace on node in state, as the ledger's own row.
+// generation records a generation of workspace on node in state, in wsStore, as the ledger's
+// own row.
 func generation(t *testing.T, a *Allocator, workspace, node, state string) {
 	t.Helper()
 
 	if err := a.db.Tx(t.Context(), func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(t.Context(), `INSERT INTO workspace_generations
-			(id, workspace_id, source_compute, node, state, created_at)
-			VALUES ($1, $2, $3, $4, $5, $6)`, "gen-"+workspace+"-"+state, workspace, "source", node, state,
-			"2026-12-06T00:00:00Z")
+			(id, workspace_id, source_compute, node, store_id, state, created_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7)`, "gen-"+workspace+"-"+state, workspace, "source", node, wsStore,
+			state, "2026-12-06T00:00:00Z")
 
 		return err
 	}); err != nil {
@@ -193,9 +194,11 @@ func suspendsRecorded(t *testing.T, a *Allocator, node string) bool {
 	return suspends != 0
 }
 
-// A STORE THAT COULD NOT SAY WHAT IT IS KEEPS THE ONE RECORDED WHILE A GENERATION NEEDS IT (#514),
-// so a move to another store after it is judged against the store the generation is in.
-func TestAStoreUnsaidKeepsTheOneAGenerationNeeds(t *testing.T) {
+// A STORE THAT COULD NOT SAY WHAT IT IS IS NO MOVE, AND A MOVE AFTER IT IS JUDGED BY EACH
+// GENERATION'S OWN STORE (#514): the node is recorded with none, so nothing of its store is asked
+// of it, and another store said later strands what was written in the first, whatever the node
+// was recorded with in between.
+func TestAStoreUnsaidIsNoMoveAndAMoveAfterItIsJudged(t *testing.T) {
 	t.Parallel()
 
 	a, epoch := newWorkspaceAllocator(t)
@@ -210,6 +213,10 @@ func TestAStoreUnsaidKeepsTheOneAGenerationNeeds(t *testing.T) {
 
 	if _, err := a.RegisterNode(t.Context(), unsaid); err != nil {
 		t.Fatalf("a node whose store could not say what it is = %v, want it registered", err)
+	}
+
+	if recorded := goldenStoreOf(t, a, wsHost); recorded != "" {
+		t.Errorf("a node whose store could not say what it is is recorded on store %q, want none", recorded)
 	}
 
 	moved := suspending()
@@ -253,6 +260,15 @@ func TestAMoveHoldsBackADestroyingWorkspacesGenerations(t *testing.T) {
 		t.Errorf("a node that stops suspending, holding a destroying workspace's generation = %v", err)
 	}
 
+	// NOR ONE BELOW THE WIRE WHOSE STORE COULD NOT SAY WHAT IT IS, which is no move.
+	older := suspending()
+	older.WireMax, older.WireVersion, older.GoldenStore = SuspendsWireVersion-1, SuspendsWireVersion-1, ""
+	older.RunsWorkspaces, older.SuspendsWorkspaces = false, false
+
+	if _, err := a.RegisterNode(t.Context(), older); err != nil {
+		t.Errorf("a node below the wire, its store unsaid, holding a destroying workspace's generation = %v", err)
+	}
+
 	moved := suspending()
 	moved.Site = "elsewhere"
 
@@ -260,4 +276,19 @@ func TestAMoveHoldsBackADestroyingWorkspacesGenerations(t *testing.T) {
 		!strings.Contains(err.Error(), ws.ID) {
 		t.Errorf("a node that moves, holding a destroying workspace's generation = %v, want ErrSuspensionsHeld", err)
 	}
+}
+
+// goldenStoreOf is the store the ledger records node on.
+func goldenStoreOf(t *testing.T, a *Allocator, node string) string {
+	t.Helper()
+
+	var store string
+
+	if err := a.db.Tx(t.Context(), func(tx *sql.Tx) error {
+		return tx.QueryRowContext(t.Context(), `SELECT golden_store FROM nodes WHERE name = $1`, node).Scan(&store)
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	return store
 }
