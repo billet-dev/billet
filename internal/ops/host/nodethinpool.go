@@ -64,8 +64,9 @@ func nodeThinPoolAbandon(ctx context.Context, env cli.Env, args []string,
 		return errors.New("billet node thin-pool abandon: a root pool is a node's, and this config has no node section")
 	}
 
-	// THE ORIGINS ARE NAMED UNDER THE DEPLOYMENT, so one that cannot be told releases nothing.
-	deployment, found, err := app.PeekNodeDeploymentID(cfg)
+	// THE ORIGINS ARE NAMED UNDER THE DEPLOYMENT THE NODE RAN AS, its state directory's, so
+	// one that cannot be told releases nothing.
+	deployment, found, err := state.PeekDeploymentID(cfg.Node.StateDir)
 	if err != nil {
 		return fmt.Errorf("billet node thin-pool abandon: this node's deployment could not be read: %w", err)
 	}

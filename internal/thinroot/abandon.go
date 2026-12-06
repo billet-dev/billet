@@ -10,6 +10,10 @@ import (
 	"github.com/junioryono/billet/internal/thinpool"
 )
 
+// ErrUndiscarded is an abandon refused because a root disk on the pool is not discarded:
+// a jail may still claim it.
+var ErrUndiscarded = errors.New("thinroot: the pool still has root disks no teardown discarded")
+
 // Abandoned is what Abandon released and forgot.
 type Abandoned struct {
 	// Origins is the recorded origins released in the store.
@@ -57,6 +61,26 @@ func Abandon(ctx context.Context, log *slog.Logger, store Store, dir, prefix str
 		return Abandoned{}, err
 	}
 
+	// EVERY ROOT DISK DISCARDED FIRST: a jail records its root disk as the pool's before its
+	// clone, and only its teardown marks it discarded, so a volume not marked is a jail
+	// that would keep its lease in custody for ever once the pool is forgotten. A reboot
+	// ends the VMMs and leaves the jails; the node, started degraded with the pool still
+	// named, tears them down and marks their disks without the drive.
+	var live []string
+
+	for _, v := range reg.Volumes() {
+		if !v.Discarded {
+			live = append(live, v.Name)
+		}
+	}
+
+	if len(live) > 0 {
+		return Abandoned{}, fmt.Errorf("%w: %d root disk(s) on the pool are not discarded (%v), so a jail may still "+
+			"claim them; start the node with node.firecracker.root_pool still named, let it tear its jails down "+
+			"(`billet check` says every root disk on the pool is discarded), then drain, stop it and abandon again",
+			ErrUndiscarded, len(live), live)
+	}
+
 	var (
 		done     Abandoned
 		failures []error
@@ -98,6 +122,11 @@ func Abandon(ctx context.Context, log *slog.Logger, store Store, dir, prefix str
 	if len(failures) > 0 {
 		return done, fmt.Errorf("thinroot: nothing was forgotten, since not every origin was released: %w",
 			errors.Join(failures...))
+	}
+
+	// AND STILL GONE, after the store's calls, before anything is forgotten.
+	if err := gone(ctx); err != nil {
+		return done, fmt.Errorf("thinroot: the origins are released and nothing was forgotten: %w", err)
 	}
 
 	for _, v := range reg.Volumes() {

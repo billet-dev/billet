@@ -3,10 +3,14 @@ package thinroot
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"slices"
+	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/junioryono/billet/internal/thinpool"
@@ -42,7 +46,16 @@ func abandonedNode(t *testing.T) (string, *fakeStore, []string) {
 		t.Fatal(err)
 	}
 
+	// EACH ROOT DISK DISCARDED BY ITS JAIL'S TEARDOWN, as a drained node's are.
+	for _, name := range []string{nameA, nameB} {
+		if err := reg.MarkDiscarded(name); err != nil {
+			t.Fatal(err)
+		}
+	}
+
 	store.origins[testPrefix+"000000000000000000000009"] = generation
+	// ANOTHER NODE'S ORIGIN, under another prefix, which no abandon of this one touches.
+	store.origins[otherPrefix+"000000000000000000000001"] = generation
 
 	if err := os.WriteFile(fallbackPath(dir), []byte(`{"reason":"unavailable"}`), 0o600); err != nil {
 		t.Fatal(err)
@@ -54,6 +67,9 @@ func abandonedNode(t *testing.T) (string, *fakeStore, []string) {
 func quietLog() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
 
 func gone(context.Context) error { return nil }
+
+// otherPrefix is another node's origins' prefix.
+const otherPrefix = "billet-origin-fedcba9876543210-"
 
 // A POOL WHOSE DRIVE IS GONE IS ABANDONED WHOLE (#1579): every origin the registry
 // records and every one under the node's prefix it does not is released, and then
@@ -74,8 +90,8 @@ func TestAbandonReleasesEveryOriginAndThenForgetsThePool(t *testing.T) {
 		t.Fatalf("abandoned %+v", done)
 	}
 
-	if len(store.origins) != 0 {
-		t.Fatalf("the store still holds %v", store.origins)
+	if len(store.origins) != 1 || store.origins[otherPrefix+"000000000000000000000001"] == "" {
+		t.Fatalf("the store holds %v, want another node's origin alone", store.origins)
 	}
 
 	reg, err := thinpool.OpenRegistry(dir)
@@ -145,5 +161,70 @@ func TestAnAbandonThatIsNotAnsweredForgetsNothing(t *testing.T) {
 				t.Fatalf("run again, the registry is %v, %v", reg, err)
 			}
 		})
+	}
+}
+
+// A ROOT DISK NO TEARDOWN DISCARDED REFUSES THE ABANDON: its jail may still claim it, and
+// would keep its lease in custody for ever once the pool is forgotten.
+func TestAnAbandonIsRefusedWhileARootDiskIsNotDiscarded(t *testing.T) {
+	t.Parallel()
+
+	dir, store, origins := abandonedNode(t)
+
+	reg, err := thinpool.OpenRegistry(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := reg.Reserve(nameC, origins[0]); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = Abandon(t.Context(), quietLog(), store, dir, testPrefix, gone)
+	if !errors.Is(err, ErrUndiscarded) || !strings.Contains(err.Error(), nameC) || len(store.released) != 0 {
+		t.Fatalf("an undiscarded root disk answered %v and released %v", err, store.released)
+	}
+}
+
+// THE DRIVE IS PROVED GONE UNDER THE VOLUMES' LOCK, AND AGAIN BEFORE ANYTHING IS FORGOTTEN:
+// a pool brought back while the store is asked forgets nothing.
+func TestTheDriveIsProvedGoneUnderTheLockAndBeforeTheForget(t *testing.T) {
+	t.Parallel()
+
+	dir, store, _ := abandonedNode(t)
+
+	asked := 0
+	locked := func(context.Context) error {
+		asked++
+
+		f, err := os.OpenFile(filepath.Join(dir, lockFile), os.O_RDWR, 0)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+
+		if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); !errors.Is(err, syscall.EWOULDBLOCK) {
+			return fmt.Errorf("the volumes' lock was not held while the drive was proved gone: %v", err)
+		}
+
+		if asked == 2 {
+			return thinpool.ErrNotGone
+		}
+
+		return nil
+	}
+
+	_, err := Abandon(t.Context(), quietLog(), store, dir, testPrefix, locked)
+	if !errors.Is(err, thinpool.ErrNotGone) || asked != 2 {
+		t.Fatalf("a drive back before the forget answered %v after %d proofs", err, asked)
+	}
+
+	reg, err := thinpool.OpenRegistry(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(reg.Volumes()) != 2 || len(reg.Origins()) != 2 {
+		t.Fatalf("the registry forgot something: %v and %v", reg.Volumes(), reg.Origins())
 	}
 }

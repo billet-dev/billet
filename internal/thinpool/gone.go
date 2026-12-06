@@ -1,6 +1,8 @@
 package thinpool
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -13,12 +15,18 @@ import (
 // loaded: positively present, never a drive that could not be looked at.
 var ErrNotGone = errors.New("thinpool: the pool's drive is not gone")
 
-// ProveGone proves a pool's drive is gone for good (#1579): neither of its devices
-// resolves to a block device the kernel lists, and no device-mapper device has the
-// pool's name. A device that still resolves, or a pool still loaded, is ErrNotGone; one
-// that could not be looked at is could-not-tell, an error that is not ErrNotGone. Both
-// refuse, so nothing a pool's drive still holds is forgotten on a guess.
+// ProveGone proves a pool's drive is gone for good (#1579): no partition the kernel lists
+// carries the pool's labels, wherever it is attached and whatever the configuration
+// names; each configured device resolves to nothing, or to a node whose device number
+// the kernel lists no device for; and no device-mapper device has the pool's name. A
+// device still there, or a pool still loaded, is ErrNotGone; anything that could not be
+// looked at is could-not-tell, an error that is not ErrNotGone. Both refuse, so nothing
+// a pool's drive still holds is forgotten on a guess.
 func ProveGone(ctx context.Context, run Runner, metadata, data string) error {
+	if err := noLabelledPartition(); err != nil {
+		return err
+	}
+
 	for _, device := range []string{metadata, data} {
 		if err := deviceGone(device); err != nil {
 			return err
@@ -38,9 +46,45 @@ func ProveGone(ctx context.Context, run Runner, metadata, data string) error {
 	}
 }
 
-// deviceGone answers nil when device resolves to nothing, or to a node the kernel lists
-// as no block device: a by-id link goes with its drive, and a node left in /dev names
-// nothing once the kernel's class lists no device of its name.
+// noLabelledPartition refuses while any block device the kernel lists is a partition
+// named as a pool's (PARTNAME in its uevent): a drive whose links udev never made, or a
+// configuration that names other paths, is still found. An entry that cannot be read is
+// could-not-tell.
+func noLabelledPartition() error {
+	class := filepath.Join(sysfsRoot, "class", "block")
+
+	entries, err := os.ReadDir(class)
+	if err != nil {
+		return fmt.Errorf("thinpool: whether a partition still carries the pool's labels could not be told: %w", err)
+	}
+
+	for _, e := range entries {
+		raw, err := os.ReadFile(filepath.Join(class, e.Name(), "uevent"))
+
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			// GONE BETWEEN THE LISTING AND THE READ: a device leaving is no label.
+			continue
+		case err != nil:
+			return fmt.Errorf("thinpool: whether %s carries the pool's labels could not be told: %w", e.Name(), err)
+		}
+
+		lines := bufio.NewScanner(bytes.NewReader(raw))
+		for lines.Scan() {
+			switch lines.Text() {
+			case "PARTNAME=" + MetadataLabel, "PARTNAME=" + DataLabel:
+				return fmt.Errorf("%w: %s is a partition named %s, which the kernel still lists", ErrNotGone,
+					e.Name(), lines.Text()[len("PARTNAME="):])
+			}
+		}
+	}
+
+	return nil
+}
+
+// deviceGone answers nil when device resolves to nothing (a by-partlabel link goes with
+// its drive), or to a block device node whose number the kernel lists no device for (a
+// node left in /dev), judged by number as sameDevice judges, never by the node's name.
 func deviceGone(device string) error {
 	resolved, err := filepath.EvalSymlinks(device)
 
@@ -51,15 +95,21 @@ func deviceGone(device string) error {
 		return fmt.Errorf("thinpool: whether %s is gone could not be told: %w", device, err)
 	}
 
-	_, err = os.Stat(filepath.Join(sysfsRoot, "class", "block", filepath.Base(resolved), "dev"))
+	number, err := deviceNumber(resolved)
+	if err != nil {
+		return fmt.Errorf("thinpool: whether %s (%s) is gone could not be told: %w", device, resolved, err)
+	}
+
+	_, err = os.Stat(filepath.Join(sysfsRoot, "dev", "block", number))
 
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		return nil
 	case err != nil:
-		return fmt.Errorf("thinpool: whether %s (%s) is still a block device could not be told: %w", device,
-			resolved, err)
+		return fmt.Errorf("thinpool: whether device %s (%s) is still listed could not be told: %w", number, device,
+			err)
 	default:
-		return fmt.Errorf("%w: %s is %s, a block device the kernel still lists", ErrNotGone, device, resolved)
+		return fmt.Errorf("%w: %s is %s, device %s, which the kernel still lists", ErrNotGone, device, resolved,
+			number)
 	}
 }

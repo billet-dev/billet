@@ -16,11 +16,12 @@ import (
 )
 
 // A REAL POOL WHOSE DRIVE GOES IS ABANDONED ONLY ONCE THE KERNEL SAYS IT IS GONE (#1579):
-// a pool named as a node names its own, over the two partitions of a loop-backed drive.
-// While the pool is loaded, and while its partitions are still listed once it is not,
-// the abandon is refused and forgets nothing; once the drive is detached its partitions
-// leave the kernel's class, and the abandon releases the origins and forgets the
-// registry. Opt-in, as root, on a host with no pool of that name: BILLET_REAL_ABANDON=1.
+// a pool named as a node names its own, over the two partitions of a loop-backed drive
+// labelled as `thin-pool init` labels them and named, as a node's configuration names
+// them, by their by-partlabel links. While the pool is loaded, and while its partitions
+// are still listed once it is not, the abandon is refused and forgets nothing; once the
+// drive is detached its partitions and their links go, and the abandon releases the
+// origins and forgets the registry. Opt-in, as root, on a host with no pool of that name: BILLET_REAL_ABANDON=1.
 // The store is the fake one: ReleaseOrigin and Origins are what Reclaim already asks of
 // a real store.
 func TestARealAbandonOfAPoolWhoseDriveIsGone(t *testing.T) {
@@ -81,13 +82,26 @@ func TestARealAbandonOfAPoolWhoseDriveIsGone(t *testing.T) {
 		}
 	})
 
-	run("label: gpt\n,64MiB\n,\n", "sfdisk", "--quiet", drive)
-	run("", "partx", "--update", drive)
+	for _, label := range []string{thinpool.MetadataLabel, thinpool.DataLabel} {
+		if _, err := os.Lstat(filepath.Join("/dev/disk/by-partlabel", label)); err == nil {
+			t.Fatalf("this host already has a partition labelled %s", label)
+		}
+	}
 
-	metadata, data := drive+"p1", drive+"p2"
+	run("label: gpt\nsize=64MiB, name="+thinpool.MetadataLabel+"\nname="+thinpool.DataLabel+"\n", "sfdisk", "--quiet",
+		drive)
+	run("", "partx", "--update", drive)
+	run("", "udevadm", "settle")
+
+	metadata := filepath.Join("/dev/disk/by-partlabel", thinpool.MetadataLabel)
+	data := filepath.Join("/dev/disk/by-partlabel", thinpool.DataLabel)
+
 	for _, p := range []string{metadata, data} {
 		waitFor(t, func() bool { _, err := os.Stat(p); return err == nil }, p+" to appear")
 	}
+
+	uevent, err := os.ReadFile(filepath.Join("/sys/class/block", filepath.Base(drive)+"p1", "uevent"))
+	t.Logf("the metadata partition's uevent (%v): %q", err, uevent)
 
 	pool, err := thinpool.New(thinpool.PoolName, metadata, data, execRun)
 	if err != nil {
@@ -117,6 +131,10 @@ func TestARealAbandonOfAPoolWhoseDriveIsGone(t *testing.T) {
 	}
 
 	if _, err := reg.Reserve(nameA, origins[0]); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := reg.MarkDiscarded(nameA); err != nil {
 		t.Fatal(err)
 	}
 
@@ -160,9 +178,11 @@ func TestARealAbandonOfAPoolWhoseDriveIsGone(t *testing.T) {
 	detached = true
 
 	waitFor(t, func() bool { return !listed(base+"p1") && !listed(base+"p2") }, "the partitions to leave the kernel's class")
-	_, nodeErr := os.Stat(metadata)
-	t.Logf("detached: %s listed %v, %sp1 listed %v, its /dev node: %v", base, listed(base), base, listed(base+"p1"),
-		nodeErr)
+	run("", "udevadm", "settle")
+	_, nodeErr := os.Stat(drive + "p1")
+	_, linkErr := os.Lstat(metadata)
+	t.Logf("detached: %s listed %v, %sp1 listed %v, its /dev node: %v, its by-partlabel link: %v", base, listed(base),
+		base, listed(base+"p1"), nodeErr, linkErr)
 
 	done, err := Abandon(ctx, quietLog(), store, dir, testPrefix, gone)
 	if err != nil {

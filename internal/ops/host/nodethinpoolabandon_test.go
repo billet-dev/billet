@@ -67,7 +67,8 @@ func TestAnAbandonIsAskedOnlyOfAStoppedDrainedNodeItHolds(t *testing.T) {
 		t.Fatalf("a node not proved stopped answered %v, asked %v", err, asked)
 	}
 
-	onLinuxWith(t, &stagedNodeEndings{verdict: nodeending.Proved})
+	judge := &stagedNodeEndings{verdict: nodeending.Proved}
+	onLinuxWith(t, judge)
 
 	held, err := state.LockNodeStateDir(cfg.Node.StateDir)
 	if err != nil {
@@ -88,6 +89,12 @@ func TestAnAbandonIsAskedOnlyOfAStoppedDrainedNodeItHolds(t *testing.T) {
 	if err != nil || !slices1(asked, deployment) || !strings.Contains(out, "released origin origin-1") ||
 		!strings.Contains(out, "take node.firecracker.root_pool out") {
 		t.Fatalf("a stopped, drained node answered %v, asked %v, and said %q", err, asked, out)
+	}
+
+	// JUDGED ONCE, BY THE NEWEST ENDING, WITH A DRAIN REQUIRED, and only under the state
+	// directory's lock: the run refused for the lock judged nothing.
+	if len(judge.judged) != 1 || judge.judged[0] != "" {
+		t.Fatalf("the node was judged %q, want once, with no invocation and a drain required", judge.judged)
 	}
 
 	answer, fail = thinroot.Abandoned{Origins: []string{"origin-2"}}, errors.New("release origin origin-3: busy")
