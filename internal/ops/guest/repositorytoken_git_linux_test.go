@@ -335,7 +335,7 @@ func TestTheReceiversHandlerHoldsOnlyATokenItsHelperWouldRead(t *testing.T) {
 	secrets := filepath.Join(t.TempDir(), "secrets")
 	store := &guestsecrets.Store{Root: secrets, UID: os.Getuid(), GID: os.Getgid(), Home: t.TempDir(),
 		Log: slog.New(slog.DiscardHandler)}
-	handle := receiverHandlers(store, slog.New(slog.DiscardHandler)).Token
+	handle := receiverHandlers(t.Context(), store, slog.New(slog.DiscardHandler)).Token
 
 	if got := handle([]byte(`{"repository":"acme/widgets","token":"SECRET-BYTES"}`)); got !=
 		(guestsecrets.TokenAnswer{Outcome: guestsecrets.TokenRefused, Reason: guestsecrets.TokenReasonRules}) {
@@ -379,7 +379,7 @@ func TestAWorkspacesGitClonesAndPushesWithTheTokenItsReceiverHolds(t *testing.T)
 			t.Fatal(err)
 		}
 
-		if a := receiverHandlers(store, slog.New(slog.DiscardHandler)).Token([]byte(doc)); a.Outcome !=
+		if a := receiverHandlers(t.Context(), store, slog.New(slog.DiscardHandler)).Token([]byte(doc)); a.Outcome !=
 			guestsecrets.Held {
 			t.Fatalf("the receiver answered %+v", a)
 		}

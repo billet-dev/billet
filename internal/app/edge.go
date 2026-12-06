@@ -78,7 +78,7 @@ func (c *Controller) ServeEdge(ctx context.Context, wire *ServingWire) (*Serving
 	// is served is asked (#1122): rows an edge wrote, and keys revoked since, are
 	// forgotten on schedule even after server.edge is taken away.
 	c.loops.Background("edge retention", func(ctx context.Context) {
-		retainEdgeRows(ctx, cp.allocator, time.Now, slog.Default())
+		retainEdgeRows(ctx, cp.allocator, time.Now, cp.cfg.AuditRetention(), slog.Default())
 	})
 
 	if cp.cfg.Server.Edge == nil {
@@ -151,6 +151,11 @@ func serveEdge(ctx context.Context, cfg *config.Config, a *alloc.Allocator, plan
 
 	cdp := edgeBrowserOptions(&opts, cfg, a, plane, log)
 
+	// THE USES IT COULD NOT RECORD, counted where a counter is attached.
+	if o, ok := observer.(edge.AuditObserver); ok && opts.Applications != nil {
+		opts.Applications.Observer = o
+	}
+
 	if e.Previews != nil {
 		if plane == nil {
 			return nil, errors.New("server.edge.previews: no node wire is served to reach a workspace through")
@@ -213,6 +218,12 @@ func serveEdge(ctx context.Context, cfg *config.Config, a *alloc.Allocator, plan
 
 			if err := httpServer.Shutdown(shut); err != nil {
 				log.Warn("the edge did not drain in time; closing what it still serves", "error", err)
+
+				// WHAT IT STILL SERVES, CLOSED, so a request past the drain ends and is counted
+				// before the keys' uses' last write, which waits for it within its budget.
+				if err := httpServer.Close(); err != nil {
+					log.Warn("the edge's connections could not all be closed", "error", err)
+				}
 			}
 
 			// THE TERMINALS TOO, which a shutdown does not wait for: the edge's life ends, so
@@ -230,8 +241,13 @@ func serveEdge(ctx context.Context, cfg *config.Config, a *alloc.Allocator, plan
 			log.Error("the edge stopped serving", "error", err)
 		}
 		<-stopped
+
+		// THE KEYS' USES LAST, once the edge serves nothing more: the requests its stop
+		// drained and the streams it closed are counted in them.
+		srv.FinishKeyUses(loop)
 	})
 	background("edge session watch", srv.Watch)
+	background("edge key uses", srv.RecordKeyUses)
 
 	if bindings != nil {
 		background("edge workspace bindings", bindings.Run)
@@ -295,10 +311,11 @@ func edgeOptions(cfg *config.Config, a *alloc.Allocator, steering Steering, gete
 	// its keys (#1022): a session is an application's, and a person has none.
 	var apiOpts []api.Option
 
-	// AN APPLICATION'S EVENTS wherever the edge takes its keys (#1028), whether or not
-	// browser sessions still run here: what its sessions and contexts were told is kept.
+	// AN APPLICATION'S EVENTS AND ITS AUDIT wherever the edge takes its keys (#1028,
+	// #1029), whether or not browser sessions still run here: what its sessions and
+	// contexts were told, and what was done with them, is kept.
 	if e.Applications != nil {
-		apiOpts = append(apiOpts, api.WithEvents(edgeApplications{a: a, now: time.Now}))
+		apiOpts = append(apiOpts, api.WithEvents(edgeApplications{a: a, now: time.Now}), api.WithAudit(a))
 	}
 
 	if e.Applications != nil && cfg.Server.Browsers != nil {
@@ -309,9 +326,14 @@ func edgeOptions(cfg *config.Config, a *alloc.Allocator, steering Steering, gete
 
 		apiOpts = append(apiOpts, api.WithBrowsers(browsers, e.Origin()))
 
-		// AND ITS BROWSER CONTEXTS where server.browsers.contexts keeps them (#1023).
+		// AND ITS BROWSER CONTEXTS where server.browsers.contexts keeps them (#1023), and
+		// their keep-alives where those are configured (#1032).
 		if cfg.Server.Browsers.Contexts != nil {
 			apiOpts = append(apiOpts, api.WithContexts(&edgeContexts{a: a}))
+
+			if cfg.Server.Browsers.Contexts.KeepAlive != nil {
+				apiOpts = append(apiOpts, api.WithKeepAlives(&edgeKeepAlives{requests: browsers.requests}))
+			}
 		}
 	}
 
@@ -340,7 +362,9 @@ func edgeOptions(cfg *config.Config, a *alloc.Allocator, steering Steering, gete
 	}
 
 	if e.Applications != nil {
-		opts.Applications = &edge.ApplicationOptions{Store: edgeApplications{a: a, now: time.Now}}
+		// EACH KEY'S USE AUDITED (#1029), counted by the edge and written a minute at a time.
+		opts.Applications = &edge.ApplicationOptions{Store: edgeApplications{a: a, now: time.Now},
+			Uses: edgeApplications{a: a, now: time.Now}}
 	}
 
 	if g := e.GitHub; g != nil {

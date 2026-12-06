@@ -127,8 +127,22 @@ const ClockTolerance = time.Second
 // workspace's repository token, and git's helper reading it there (ReceivesToken); 7, its
 // start asking its coding agent a scheduled run's prompt (TakesAgentTask); 8, its barrier
 // carrying an application's warm stack across a fork (CarriesWarmStack); 9, its start
-// linking the directories its owner's home persists (PersistsHomeDirs).
-const BarrierRevision = 9
+// linking the directories its owner's home persists (PersistsHomeDirs); 10, its start
+// recording Claude Code's trust of its checkout and giving git its owner's identity
+// (RunsUnattended); 11, its checkout service's suspend, wake and unsuspend, the journalled
+// barrier of a suspension (Suspends, #514).
+const BarrierRevision = 11
+
+// UnattendedRevision is the first revision whose start records Claude Code's trust of its
+// checkout (#1520) and gives git its owner's GitHub identity (#1521), so a scheduled run's
+// agent neither stops at the folder-trust dialog with nobody there nor fails its first
+// commit. A golden captured before gives git no identity, and may not trust its checkout,
+// so a scheduled run is refused on it before its fork is released.
+const UnattendedRevision = 10
+
+// RunsUnattended reports whether a fork whose barrier ran revision may start a scheduled
+// run's agent with nobody at its terminal.
+func RunsUnattended(revision int) bool { return revision >= UnattendedRevision }
 
 // PersistRevision is the first revision whose start links each directory its owner's home
 // persists from the workspace account's ~ into the home (`billet guest home persist`,
@@ -208,6 +222,15 @@ const TokenRevision = 6
 // token in its receiver: one that does not reads it from its metadata, which no token
 // reaches any more, so its node gives it none.
 func ReceivesToken(revision int) bool { return revision >= TokenRevision }
+
+// SuspendRevision is the first revision whose checkout service prepares its guest for a
+// suspension's capture and releases it once restored (`suspend`, `wake`; #514): its agent
+// ended and started again, its applications frozen and thawed, its home unmounted.
+const SuspendRevision = 11
+
+// Suspends reports whether a guest whose barrier ran revision can be suspended: one that
+// cannot is refused a suspend in words, its golden to be built again.
+func Suspends(revision int) bool { return revision >= SuspendRevision }
 
 // MinBarrierRevision is the least a node accepts: a fork whose barrier proves less is
 // refused for good (RefusedUnsupported), and its golden must be captured again.

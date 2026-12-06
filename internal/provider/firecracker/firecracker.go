@@ -146,6 +146,37 @@ type RecordedRootDiscarder interface {
 	DiscardRootRecorded(ctx context.Context, name, recorded string) error
 }
 
+// RootUse is what a launch's root disk is for (#707).
+type RootUse int
+
+const (
+	// RootForStore is a disk kept in, or published to, the site's store: a golden build's,
+	// a restore's, a workspace's, a browser session's, a completion root's. THE ZERO, so a
+	// launch not proved a job's is never given a disk a store cannot capture or keep.
+	RootForStore RootUse = iota
+	// RootForJob is a job's own root, which nothing reads after its teardown.
+	RootForJob
+)
+
+// LaunchRootDisks is a root disk that makes a launch's root in a place chosen by what it is
+// for (#707): a node whose job roots are on its own pool keeps every other disk in the site's
+// store. A disk without it makes every launch's root itself.
+type LaunchRootDisks interface {
+	RootDiskFor(use RootUse) RootDisk
+}
+
+// rootUseOf is what spec's root disk is for: a job's own only when it is a GitHub Actions job,
+// not restored from a golden, booting no completion root and running no workspace or browser
+// session, since each of those keeps or publishes its disk.
+func rootUseOf(spec provider.Spec, restore bool) RootUse {
+	if restore || spec.Workload != provider.WorkloadJob || spec.CompletionRoot || spec.Workspace != nil ||
+		spec.Browser != nil {
+		return RootForStore
+	}
+
+	return RootForJob
+}
+
 // Provider launches one Firecracker microVM per job.
 type Provider struct {
 	log   *slog.Logger
@@ -1033,7 +1064,22 @@ func (p *Provider) start(
 	// design. Passing that through would leave the launch log, and therefore any
 	// later question about which image a job actually ran, pointing at a word rather
 	// than at an artifact somebody can go and look at.
-	image, err := p.resolveRoot(ctx, spec)
+	// THE DISK THIS LAUNCH'S ROOT IS MADE ON, chosen once by what it is for (#707): every
+	// launch-time question of the disk below is asked of it, and the jail records its store.
+	disk := p.launchDisk(rootUseOf(spec, snapshot != ""))
+
+	// A RESTORE CLONES ITS GOLDEN'S DISK ON THE DISK CHOSEN, whose store the jail records.
+	if snapshot != "" {
+		chosen, ok := disk.(GoldenRootDisk)
+		if !ok {
+			return nil, errors.Join(fmt.Errorf("firecracker: %s's restore was given a disk that cannot clone a "+
+				"golden's system disk", spec.Name), p.unwindBeforeClone(ctx, j, res))
+		}
+
+		goldens = chosen
+	}
+
+	image, err := p.resolveRoot(ctx, disk, spec)
 	if err != nil {
 		return nil, errors.Join(err, p.unwindBeforeClone(ctx, j, res))
 	}
@@ -1045,7 +1091,7 @@ func (p *Provider) start(
 	// operator who points one config at two generations that need different kernels
 	// has no way to be right, and the resulting failure lands inside a job rather
 	// than at launch.
-	kernel, err := p.kernelFor(ctx, spec.Image)
+	kernel, err := p.kernelForOn(ctx, disk, spec.Image)
 	if err != nil {
 		return nil, errors.Join(err, p.unwindBeforeClone(ctx, j, res))
 	}
@@ -1054,7 +1100,7 @@ func (p *Provider) start(
 	// configured since with another store keeps the jail rather than discard there. One that
 	// cannot be read refuses the launch: a clone it cannot name is one a teardown could not
 	// judge.
-	if stores, ok := p.disk.(RootStores); ok {
+	if stores, ok := disk.(RootStores); ok {
 		id, err := stores.RootStoreID(ctx)
 		if err == nil && id == "" {
 			err = errors.New("the disk named none")
@@ -1107,7 +1153,7 @@ func (p *Provider) start(
 			return record(first)
 		}
 
-		device, err = p.cloneResolved(ctx, requested, &spec, record, unrecord)
+		device, err = p.cloneResolved(ctx, disk, requested, &spec, record, unrecord)
 	}
 
 	if err != nil {
@@ -1867,6 +1913,13 @@ func metadata(spec provider.Spec) (map[string]any, error) {
 		// this reads neither and starts no agent; and a guest given no name starts none.
 		if spec.Workspace.Name != "" {
 			billet["workspace-name"] = spec.Workspace.Name
+		}
+
+		// THE OWNER'S GITHUB ID, beside their login, from which the guest gives git their
+		// identity and GitHub's noreply address (#1521). An optional key: a guest given none
+		// gives git no identity, and an image older than this reads none.
+		if spec.Workspace.OwnerID > 0 {
+			billet["owner-id"] = strconv.FormatInt(spec.Workspace.OwnerID, 10)
 		}
 
 		// THE GOLDEN IT IS RESTORED FROM, which the guest names in what it writes of which
@@ -3402,15 +3455,26 @@ type completionRootResolver interface {
 	ResolveCompletionRoot(ctx context.Context, ref, guestContract string) (string, error)
 }
 
+// launchDisk is the disk a launch of use makes its root on.
+func (p *Provider) launchDisk(use RootUse) RootDisk {
+	if disks, ok := p.disk.(LaunchRootDisks); ok {
+		if disk := disks.RootDiskFor(use); disk != nil {
+			return disk
+		}
+	}
+
+	return p.disk
+}
+
 // resolveRoot turns spec.Image into the exact snapshot the launch clones: a
 // generation through ResolveGeneration, which refuses a completion root, or, for a
 // spec marked CompletionRoot, a completion root and nothing else.
-func (p *Provider) resolveRoot(ctx context.Context, spec provider.Spec) (string, error) {
+func (p *Provider) resolveRoot(ctx context.Context, disk RootDisk, spec provider.Spec) (string, error) {
 	if !spec.CompletionRoot {
-		return p.disk.ResolveGeneration(ctx, spec.Image, GuestContract)
+		return disk.ResolveGeneration(ctx, spec.Image, GuestContract)
 	}
 
-	resolver, ok := p.disk.(completionRootResolver)
+	resolver, ok := disk.(completionRootResolver)
 	if !ok {
 		return "", fmt.Errorf("firecracker: %s asks for a completion root and this node's disk has none",
 			spec.Name)
@@ -3430,12 +3494,17 @@ func (p *Provider) resolveRoot(ctx context.Context, spec provider.Spec) (string,
 // Quietly booting the node's default instead is exactly the mismatch this exists
 // to prevent, and it would do it while reporting success.
 func (p *Provider) kernelFor(ctx context.Context, image string) (string, error) {
+	return p.kernelForOn(ctx, p.disk, image)
+}
+
+// kernelForOn is kernelFor, the generation's recorded kernel asked of disk.
+func (p *Provider) kernelForOn(ctx context.Context, disk RootDisk, image string) (string, error) {
 	name, generation, found := strings.Cut(image, "@")
 	if !found {
 		return "", fmt.Errorf("firecracker: %q names no generation", image)
 	}
 
-	recorded, ok, err := p.disk.KernelFor(ctx, name, generation)
+	recorded, ok, err := disk.KernelFor(ctx, name, generation)
 	if err != nil {
 		return "", err
 	}
@@ -3498,13 +3567,14 @@ const aliasResolveAttempts = 3
 // and set the record back, so a retry made on the pool is not recorded in the store.
 func (p *Provider) cloneResolved(
 	ctx context.Context,
+	disk RootDisk,
 	requested string,
 	spec *provider.Spec,
 	record func(store string) error,
 	unrecord func() error,
 ) (string, error) {
-	clone := p.disk.CloneRoot
-	if recording, ok := p.disk.(RecordingRootDisk); ok && record != nil {
+	clone := disk.CloneRoot
+	if recording, ok := disk.(RecordingRootDisk); ok && record != nil {
 		clone = func(ctx context.Context, image, name string, capacity config.ByteSize) (string, error) {
 			return recording.CloneRootRecording(ctx, image, name, capacity, record)
 		}
@@ -3516,11 +3586,11 @@ func (p *Provider) cloneResolved(
 			return device, nil
 		}
 
-		if !p.disk.GenerationGone(err) || !isAlias(requested) || attempt >= aliasResolveAttempts {
+		if !disk.GenerationGone(err) || !isAlias(requested) || attempt >= aliasResolveAttempts {
 			return "", err
 		}
 
-		resolved, resolveErr := p.disk.ResolveGeneration(ctx, requested, GuestContract)
+		resolved, resolveErr := disk.ResolveGeneration(ctx, requested, GuestContract)
 		if resolveErr != nil {
 			// THE ORIGINAL FAILURE IS THE HEADLINE. Failing to re-resolve is a
 			// consequence of the generation being gone, not a separate problem.

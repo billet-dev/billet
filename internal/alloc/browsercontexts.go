@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/junioryono/billet/internal/appevent"
+	"github.com/junioryono/billet/internal/application"
 	"github.com/junioryono/billet/internal/browser"
 	"github.com/junioryono/billet/internal/state"
 	"github.com/junioryono/billet/internal/state/ledgerdb"
@@ -172,7 +173,10 @@ func (a *Allocator) CreateBrowserContext(ctx context.Context, req BrowserContext
 		out = browser.Context{ID: id, ApplicationID: req.ApplicationID, ExternalID: req.ExternalID,
 			Chosen: req.Chosen, EgressPool: req.EgressPool, CreatedAt: parseStamp(at), CreatedBy: req.KeyID}
 
-		return nil
+		// AUDITED WHERE IT IS RECORDED (#1029), by its id: its external id is the
+		// application's own words for its user, which the audit does not keep.
+		return a.auditTx(ctx, q, audit{applicationID: req.ApplicationID, kind: application.EventContextCreated,
+			keyID: req.KeyID, subject: application.Subject(application.SubjectContext, id)})
 	})
 
 	return out, err
@@ -551,6 +555,11 @@ func (a *Allocator) deleteBrowserContext(ctx context.Context, applicationID, id,
 			return fmt.Errorf("alloc: shred browser context %s's data key: %w", id, err)
 		}
 
+		// ITS KEEP-ALIVE GOES WITH IT (#1032): nothing fires for a context that is gone.
+		if _, err := q.DeleteBrowserKeepAlive(ctx, id); err != nil {
+			return fmt.Errorf("alloc: clear browser context %s's keep-alive: %w", id, err)
+		}
+
 		detail := "the context is deleted and its data key destroyed"
 		if shredded == 0 {
 			detail = "the context is deleted; it had no data key"
@@ -562,9 +571,14 @@ func (a *Allocator) deleteBrowserContext(ctx context.Context, applicationID, id,
 		}
 
 		// ITS DELETION IS TOLD WHERE IT IS RECORDED (#1028), once: a context standing is
-		// deleted once.
-		return a.appendEventTx(ctx, q, appevent.Event{ApplicationID: row.ApplicationID, Type: appevent.ContextDeleted,
-			Data: appevent.Data{ContextID: id, ExternalID: row.ExternalID}})
+		// deleted once; and audited there (#1029), by whoever asked.
+		if err := a.appendEventTx(ctx, q, appevent.Event{ApplicationID: row.ApplicationID,
+			Type: appevent.ContextDeleted, Data: appevent.Data{ContextID: id, ExternalID: row.ExternalID}}); err != nil {
+			return err
+		}
+
+		return a.auditTx(ctx, q, audit{applicationID: row.ApplicationID, kind: application.EventContextDeleted,
+			subject: application.Subject(application.SubjectContext, id), actor: by})
 	})
 
 	return out, err
@@ -580,6 +594,10 @@ func (a *Allocator) deleteApplicationContextsTx(ctx context.Context, q state.Wri
 	})
 	if err != nil {
 		return fmt.Errorf("alloc: delete application %s's browser contexts: %w", applicationID, err)
+	}
+
+	if err := q.DeleteBrowserKeepAlivesOfApplication(ctx, applicationID); err != nil {
+		return fmt.Errorf("alloc: clear application %s's keep-alives: %w", applicationID, err)
 	}
 
 	shredded, err := q.ShredApplicationBrowserContextDataKeys(ctx, applicationID)
@@ -780,6 +798,20 @@ func (a *Allocator) BeginContextSave(ctx context.Context, save ContextSave) (bro
 			return fmt.Errorf("%w: session %s never ran, so it has nothing to save", ErrBadTransition, s.ID)
 		}
 
+		// A KEEP-ALIVE SAVES ONLY A PROVED SIGN-IN (#1032), decided here where its save is
+		// begun, whatever its controller decided before.
+		if s.KeepAliveRun != "" {
+			run, err := q.ReadBrowserKeepAliveRun(ctx, s.KeepAliveRun)
+			if err != nil {
+				return fmt.Errorf("alloc: read keep-alive run %s: %w", s.KeepAliveRun, err)
+			}
+
+			if browser.SignIn(run.Answer) != browser.SignInSignedIn {
+				return fmt.Errorf("%w: keep-alive session %s's probe proved no sign-in, so it saves nothing",
+					ErrBrowserContextRefused, s.ID)
+			}
+		}
+
 		c, err := q.ReadBrowserContext(ctx, s.ContextID)
 
 		switch {
@@ -942,10 +974,17 @@ func (a *Allocator) MarkContextVersionReady(ctx context.Context, versionID strin
 			return fmt.Errorf("alloc: settle version %s: %w", v.ID, err)
 		}
 
-		// ITS SAVE IS TOLD WHERE IT IS MADE READY (#1028), once: a version leaves saving once.
-		return a.appendEventTx(ctx, q, appevent.Event{ApplicationID: c.ApplicationID, Type: appevent.ContextSaved,
+		// ITS SAVE IS TOLD WHERE IT IS MADE READY (#1028), once: a version leaves saving once;
+		// and audited there (#1029), the controller's write of the context.
+		if err := a.appendEventTx(ctx, q, appevent.Event{ApplicationID: c.ApplicationID, Type: appevent.ContextSaved,
 			Data: appevent.Data{SessionID: v.SessionID, ContextID: c.ID, ExternalID: c.ExternalID,
-				VersionID: v.ID}})
+				VersionID: v.ID}}); err != nil {
+			return err
+		}
+
+		return a.auditTx(ctx, q, audit{applicationID: c.ApplicationID, kind: application.EventContextWritten,
+			subject: application.Subject(application.SubjectContext, c.ID),
+			detail:  "version " + v.ID + " from session " + v.SessionID})
 	})
 	if err != nil {
 		return err
@@ -1063,8 +1102,17 @@ func (a *Allocator) lostSaveTx(ctx context.Context, q state.WriteOps, sessionID,
 	}
 
 	if ended > 0 && !s.StartedAt.IsZero() {
-		if err := a.saveFailedTx(ctx, q, &s); err != nil {
+		// A KEEP-ALIVE THAT BEGAN NO SAVE LOST NONE (#1032): it saves only a proved sign-in,
+		// and telling its application of a lost save would say its context's sign-in failed.
+		told, err := a.keepAliveSaveBegunTx(ctx, q, &s)
+		if err != nil {
 			return err
+		}
+
+		if told {
+			if err := a.saveFailedTx(ctx, q, &s); err != nil {
+				return err
+			}
 		}
 	}
 
@@ -1075,6 +1123,99 @@ func (a *Allocator) lostSaveTx(ctx context.Context, q state.WriteOps, sessionID,
 	s.Detail = browser.SaveLostDetail + reason
 
 	return setSessionTx(ctx, q, s)
+}
+
+// keepAliveSaveBegunTx answers whether s's lost save is one to tell: any persisting
+// session's, and a keep-alive's only once it began one.
+func (a *Allocator) keepAliveSaveBegunTx(ctx context.Context, q state.WriteOps, s *browser.Session) (bool, error) {
+	if s.KeepAliveRun == "" {
+		return true, nil
+	}
+
+	_, err := q.ReadBrowserContextVersionOfSession(ctx, s.ID)
+
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return false, nil
+	case err != nil:
+		return false, fmt.Errorf("alloc: read session %s's version: %w", s.ID, err)
+	}
+
+	return true, nil
+}
+
+// DeclineKeepAliveSave ends a keep-alive session's persisting without a save, because its
+// probe proved no sign-in (#1032): its context keeps the version it had, nothing is told
+// lost, and the session says why. A run that proved a sign-in is refused.
+func (a *Allocator) DeclineKeepAliveSave(ctx context.Context, sessionID string) error {
+	return a.db.Tx(ctx, func(tx *sql.Tx) error {
+		q := state.WriteQueries(tx)
+
+		s, err := readSessionTx(ctx, q, sessionID)
+
+		switch {
+		case err != nil:
+			return err
+		case s.KeepAliveRun == "":
+			return fmt.Errorf("%w: session %s is no keep-alive's", ErrBrowserContextRefused, sessionID)
+		case !s.Persist:
+			return nil
+		}
+
+		run, err := q.ReadBrowserKeepAliveRun(ctx, s.KeepAliveRun)
+		if err != nil {
+			return fmt.Errorf("alloc: read keep-alive run %s: %w", s.KeepAliveRun, err)
+		}
+
+		if browser.SignIn(run.Answer) == browser.SignInSignedIn {
+			return fmt.Errorf("%w: session %s's probe proved a sign-in, which is saved", ErrBrowserContextRefused,
+				sessionID)
+		}
+
+		if _, err := q.EndBrowserSessionPersist(ctx, sessionID); err != nil {
+			return fmt.Errorf("alloc: end session %s's persisting: %w", sessionID, err)
+		}
+
+		s, err = readSessionTx(ctx, q, sessionID)
+		if err != nil || s.Detail != "" {
+			return err
+		}
+
+		s.Detail = KeepAliveNoSaveDetail
+
+		return setSessionTx(ctx, q, s)
+	})
+}
+
+// KeepAliveNoSaveDetail is what a keep-alive session whose probe proved no sign-in says, and
+// KeepAliveUnprovedDetail one whose probe proved nothing before its session ended.
+const (
+	KeepAliveNoSaveDetail   = "not saved: its keep-alive's probe proved no sign-in"
+	KeepAliveUnprovedDetail = "not saved: its keep-alive's probe proved nothing before its session ended"
+)
+
+// keepAliveNoSaveDetailTx is what keep-alive session s, which began no save, says it saved:
+// nothing because its probe found it signed out, nothing because its probe proved nothing
+// (unknown, never answered, or a run that cannot be found), or nothing for why when its probe
+// proved a sign-in and its session ended before the save began. None is told the
+// application, whose READY version stands each way.
+func (a *Allocator) keepAliveNoSaveDetailTx(ctx context.Context, q state.WriteOps, s *browser.Session,
+	why string,
+) (string, error) {
+	run, err := q.ReadBrowserKeepAliveRun(ctx, s.KeepAliveRun)
+
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return KeepAliveUnprovedDetail, nil
+	case err != nil:
+		return "", fmt.Errorf("alloc: read keep-alive run %s: %w", s.KeepAliveRun, err)
+	case browser.SignIn(run.Answer) == browser.SignInSignedIn:
+		return browser.SaveLostDetail + why, nil
+	case browser.SignIn(run.Answer) == browser.SignInSignedOut:
+		return KeepAliveNoSaveDetail, nil
+	}
+
+	return KeepAliveUnprovedDetail, nil
 }
 
 // saveFailedTx tells session s's application that s, which ran, was released without its
@@ -1200,7 +1341,13 @@ func (a *Allocator) endPersistingTx(ctx context.Context, q state.WriteOps, s *br
 		return fmt.Errorf("alloc: end session %s's persisting: %w", s.ID, err)
 	}
 
-	if ended > 0 && !s.StartedAt.IsZero() {
+	// A KEEP-ALIVE THAT BEGAN NO SAVE LOST NONE (#1032), whichever way its compute ended.
+	lost, err := a.keepAliveSaveBegunTx(ctx, q, s)
+	if err != nil {
+		return err
+	}
+
+	if ended > 0 && !s.StartedAt.IsZero() && lost {
 		if err := a.saveFailedTx(ctx, q, s); err != nil {
 			return err
 		}
@@ -1208,8 +1355,14 @@ func (a *Allocator) endPersistingTx(ctx context.Context, q state.WriteOps, s *br
 
 	s.Persist = false
 
-	if s.Detail == "" && !s.StartedAt.IsZero() {
+	switch {
+	case s.Detail != "" || s.StartedAt.IsZero():
+	case lost:
 		s.Detail = browser.SaveLostDetail + why
+	default:
+		if s.Detail, err = a.keepAliveNoSaveDetailTx(ctx, q, s, why); err != nil {
+			return err
+		}
 	}
 
 	return nil

@@ -128,9 +128,10 @@ const LiveViewTokenPrefix = "blv_"
 // The scopes an application's key may carry (#1025, ADR-044): what it may do with
 // its own application's browser contexts (#1023) and sessions (#1022), the live
 // view a session's end user is given (#1026) and the sites that may frame it
-// (browser:embed, ADR-050), and the application's events (#1028). A key carries a
-// subset, fixed when it is made.
+// (browser:embed, ADR-050), the application's events (#1028), and its audit (#1029). A
+// key carries a subset, fixed when it is made.
 const (
+	ScopeAuditRead       = "audit:read"
 	ScopeBrowserEmbed    = "browser:embed"
 	ScopeBrowserContexts = "browser:contexts"
 	ScopeBrowserSessions = "browser:sessions"
@@ -140,8 +141,8 @@ const (
 
 // ApplicationScopes is every scope an application's key may carry, sorted.
 func ApplicationScopes() []string {
-	return []string{ScopeBrowserContexts, ScopeBrowserEmbed, ScopeBrowserLiveView, ScopeBrowserSessions,
-		ScopeEventsRead}
+	return []string{ScopeAuditRead, ScopeBrowserContexts, ScopeBrowserEmbed, ScopeBrowserLiveView,
+		ScopeBrowserSessions, ScopeEventsRead}
 }
 
 // maxScopesText bounds the text a key's scopes are read from.

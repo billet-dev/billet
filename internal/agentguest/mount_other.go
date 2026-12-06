@@ -23,10 +23,30 @@ func Unmount(string) error { return errNotLinux }
 func MountNFS(agentauth.NFSHome, string) error { return errNotLinux }
 
 // makeAgentDirs refuses for the same reason.
-func makeAgentDirs(string, string, *agentauth.NFSHome, HomeOwner, bool) error { return errNotLinux }
+func makeAgentDirs(string, string, *agentauth.NFSHome, *agentauth.Home, HomeOwner, bool) error {
+	return errNotLinux
+}
 
 // The filesystem types a home is mounted as, as the mount table names them.
 const (
 	cephType = "ceph"
 	nfsType  = "nfs4"
 )
+
+// ErrNoHome is a target at which no home of either kind is mounted.
+var ErrNoHome = errors.New("agentguest: no home is mounted there")
+
+// MountedHome refuses for the same reason.
+func MountedHome(agentauth.GuestHome, string) error { return errNotLinux }
+
+// HomeAt refuses for the same reason.
+func HomeAt(string) error { return errNotLinux }
+
+// UnmountMount refuses for the same reason.
+func UnmountMount(string, uint64) error { return errNotLinux }
+
+// HomeMountID refuses for the same reason.
+func HomeMountID(string) (uint64, error) { return 0, errNotLinux }
+
+// NoHomeLeft refuses for the same reason.
+func NoHomeLeft(string) error { return errNotLinux }

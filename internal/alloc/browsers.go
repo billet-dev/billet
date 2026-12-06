@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/junioryono/billet/internal/appevent"
+	"github.com/junioryono/billet/internal/application"
 	"github.com/junioryono/billet/internal/browser"
 	"github.com/junioryono/billet/internal/state"
 	"github.com/junioryono/billet/internal/state/ledgerdb"
@@ -58,6 +59,10 @@ type BrowserSessionRequest struct {
 	IdleTimeout time.Duration
 	Lifetime    time.Duration
 	StartWithin time.Duration
+	// KeepAliveRun is the keep-alive run the session is for (#1032), set only by
+	// FireKeepAlive: such a session is placed only on a node that runs a probe
+	// (KeepAliveWireVersion).
+	KeepAliveRun string
 }
 
 // BrowserStarted is what a session's start proved: the engine's launch, Chrome's
@@ -93,8 +98,30 @@ func (a *Allocator) CreateBrowserSession(ctx context.Context, req BrowserSession
 			return err
 		}
 
+		var err error
+
+		s, compute, err = a.createSessionTx(ctx, tx, req, a.now())
+
+		return err
+	})
+	if err != nil {
+		return browser.Session{}, workspace.Compute{}, err
+	}
+
+	return s, compute, nil
+}
+
+// createSessionTx admits, places and records a session in tx, at now: CreateBrowserSession's
+// one transaction, which a keep-alive's firing shares.
+func (a *Allocator) createSessionTx(ctx context.Context, tx *sql.Tx, req BrowserSessionRequest, now time.Time,
+) (browser.Session, workspace.Compute, error) {
+	var (
+		s       browser.Session
+		compute workspace.Compute
+	)
+
+	err := func() error {
 		q := state.WriteQueries(tx)
-		now := a.now()
 
 		// A CONTEXT'S WRITER AND ITS PIN ARE DECIDED WHERE THE SESSION IS RECORDED, as its
 		// quotas are, so two persisting starts cannot each find the context free; and BEFORE
@@ -155,6 +182,11 @@ func (a *Allocator) CreateBrowserSession(ctx context.Context, req BrowserSession
 			minWire = max(minWire, ContextWireVersion)
 		}
 
+		// A KEEP-ALIVE'S SESSION ONLY WHERE ITS PROBE CAN BE ASKED (KeepAliveWireVersion).
+		if req.KeepAliveRun != "" {
+			minWire = max(minWire, KeepAliveWireVersion)
+		}
+
 		node, site, cost, ok, err := a.placeWorkspaceCompute(ctx, tx, golden.VCPU, golden.Memory,
 			func(n nodeRow, c workspaceCaps) bool {
 				return c.browsers && n.wire >= minWire && a.browserSiteOffered(n.site) && a.guestAdmits(c) &&
@@ -199,6 +231,7 @@ func (a *Allocator) CreateBrowserSession(ctx context.Context, req BrowserSession
 			GoldenID: golden.ID, State: browser.StateStarting, ComputeID: computeID, Asked: req.Asked,
 			Learn: req.Learn, IdleTimeout: req.IdleTimeout.Truncate(time.Second), Deadline: now.Add(req.Lifetime).UTC(),
 			StartBy: now.Add(req.StartWithin).UTC(), LastActivity: parseStamp(at), CreatedAt: parseStamp(at),
+			KeepAliveRun: req.KeepAliveRun,
 		}
 
 		if err := q.InsertBrowserSession(ctx, ledgerdb.InsertBrowserSessionParams{
@@ -206,13 +239,26 @@ func (a *Allocator) CreateBrowserSession(ctx context.Context, req BrowserSession
 			Interactive: boolInt(s.Interactive), GoldenID: s.GoldenID, State: string(s.State), ComputeID: s.ComputeID,
 			Asked: s.Asked, Learn: boolInt(s.Learn), IdleTimeoutS: int64(req.IdleTimeout / time.Second),
 			Deadline: ts(s.Deadline), StartBy: ts(s.StartBy), LastActivityAt: at, CreatedAt: at,
-			Persist: boolInt(s.Persist), FromVersion: s.FromVersion,
+			Persist: boolInt(s.Persist), FromVersion: s.FromVersion, KeepAliveRun: s.KeepAliveRun,
 		}); err != nil {
 			return fmt.Errorf("alloc: record browser session %s: %w", s.ID, err)
 		}
 
+		// AUDITED WHERE IT IS RECORDED (#1029): its start, and the context's saved version
+		// it reads.
+		if err := a.auditTx(ctx, q, audit{applicationID: s.ApplicationID, kind: application.EventSessionStarted,
+			keyID: s.KeyID, subject: application.Subject(application.SubjectSession, s.ID)}); err != nil {
+			return err
+		}
+
+		if s.ContextID != "" && s.FromVersion != "" {
+			return a.auditTx(ctx, q, audit{applicationID: s.ApplicationID, kind: application.EventContextRead,
+				keyID: s.KeyID, subject: application.Subject(application.SubjectContext, s.ContextID),
+				detail: "session " + s.ID + " from version " + s.FromVersion})
+		}
+
 		return nil
-	})
+	}()
 	if err != nil {
 		return browser.Session{}, workspace.Compute{}, err
 	}
@@ -378,6 +424,17 @@ func (a *Allocator) RequestBrowserRelease(ctx context.Context, id string, reason
 			s.Request, s.Reason, s.RequestedBy, s.RequestedAt = browser.RequestRelease, reason, by, a.now()
 			if s.State == browser.StateRunning {
 				s.State = browser.StateReleasing
+			}
+
+			// A RELEASE A KEY OR AN OPERATOR ASKED IS AUDITED (#1029), once, where it is
+			// recorded; the controller's own asks are the reason its end records.
+			if c := application.ActorClass(by); c == application.ActorClassApplication ||
+				c == application.ActorClassOperator {
+				if err := a.auditTx(ctx, q, audit{applicationID: s.ApplicationID,
+					kind: application.EventSessionReleaseAsked, subject: application.Subject(
+						application.SubjectSession, s.ID), actor: by, detail: string(reason)}); err != nil {
+					return err
+				}
 			}
 
 			// AN IDLE TIMEOUT IS TOLD WHERE IT IS RECORDED (#1028): a release is asked once, and
@@ -589,6 +646,14 @@ func (a *Allocator) sessionEndedTx(ctx context.Context, q state.WriteOps, c work
 		return fmt.Errorf("alloc: forget session %s's live views: %w", s.ID, err)
 	}
 
+	// A KEEP-ALIVE'S RUN ENDS WITH ITS SESSION (#1032), unknown when its probe never
+	// answered, which its keep-alive backs off from.
+	if s.KeepAliveRun != "" {
+		if err := a.endKeepAliveRunTx(ctx, q, s.KeepAliveRun); err != nil {
+			return err
+		}
+	}
+
 	if err := setSessionTx(ctx, q, s); err != nil {
 		return err
 	}
@@ -601,9 +666,17 @@ func (a *Allocator) sessionEndedTx(ctx context.Context, q state.WriteOps, c work
 		ended = appevent.SessionFailed
 	}
 
-	return a.appendEventTx(ctx, q, appevent.Event{ApplicationID: s.ApplicationID, Type: ended,
+	if err := a.appendEventTx(ctx, q, appevent.Event{ApplicationID: s.ApplicationID, Type: ended,
 		Data: appevent.Data{SessionID: s.ID, ContextID: s.ContextID, State: string(s.State),
-			ReleaseReason: string(s.Reason)}})
+			ReleaseReason: string(s.Reason)}}); err != nil {
+		return err
+	}
+
+	// AUDITED WITH ITS PROOF (#1029), the controller's: its end, by its state and why it
+	// was released, both billet's own words.
+	return a.auditTx(ctx, q, audit{applicationID: s.ApplicationID, kind: application.EventSessionEnded,
+		subject: application.Subject(application.SubjectSession, s.ID),
+		detail:  strings.TrimSpace(string(s.State) + " " + string(s.Reason))})
 }
 
 func readSessionTx(ctx context.Context, q state.ReadOps, id string) (browser.Session, error) {
@@ -631,7 +704,7 @@ func sessionsFrom(rows []ledgerdb.BrowserSession) []browser.Session {
 func sessionFrom(r *ledgerdb.BrowserSession) browser.Session {
 	return browser.Session{
 		ID: r.ID, ApplicationID: r.ApplicationID, KeyID: r.KeyID, ContextID: r.ContextID,
-		Persist: r.Persist == 1, FromVersion: r.FromVersion,
+		Persist: r.Persist == 1, FromVersion: r.FromVersion, KeepAliveRun: r.KeepAliveRun,
 		Interactive: r.Interactive == 1, GoldenID: r.GoldenID, State: browser.State(r.State), Epoch: r.Epoch,
 		ComputeID: r.ComputeID, Asked: r.Asked, Learn: r.Learn == 1, Identity: r.Identity, Launch: r.Launch,
 		Product: r.Product, IdleTimeout: time.Duration(r.IdleTimeoutS) * time.Second,
