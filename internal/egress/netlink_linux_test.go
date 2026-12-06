@@ -24,8 +24,8 @@ import (
 // messages came in one receive and its NLMSG_DONE, status 0, in a second.
 
 // recorded is the receives of a recorded dump, and the sequence and port its messages carry.
-func recorded(t testing.TB, name string) ([][]byte, uint32, uint32) {
-	t.Helper()
+func recorded(tb testing.TB, name string) ([][]byte, uint32, uint32) {
+	tb.Helper()
 
 	var recvs [][]byte
 
@@ -36,14 +36,14 @@ func recorded(t testing.TB, name string) ([][]byte, uint32, uint32) {
 		}
 
 		if err != nil {
-			t.Fatal(err)
+			tb.Fatal(err)
 		}
 
 		recvs = append(recvs, b)
 	}
 
 	if len(recvs) == 0 || len(recvs[0]) < unix.NLMSG_HDRLEN {
-		t.Fatalf("no recorded %s dump", name)
+		tb.Fatalf("no recorded %s dump", name)
 	}
 
 	return recvs, binary.NativeEndian.Uint32(recvs[0][8:12]), binary.NativeEndian.Uint32(recvs[0][12:16])
@@ -600,6 +600,7 @@ func TestTheKernelsDumpsReadAsANamespacesNetworks(t *testing.T) {
 	}
 
 	got := make(chan read, 1)
+	ctx := t.Context()
 
 	go func() {
 		runtime.LockOSThread()
@@ -643,14 +644,14 @@ func TestTheKernelsDumpsReadAsANamespacesNetworks(t *testing.T) {
 			{"route", "add", "203.0.113.0/24", "dev", "d0", "table", "100"},
 			{"route", "add", "10.99.0.0/16", "via", "192.0.2.1"},
 		} {
-			if out, err := exec.Command("ip", args...).CombinedOutput(); err != nil {
+			if out, err := exec.CommandContext(ctx, "ip", args...).CombinedOutput(); err != nil {
 				r.err = errors.Join(err, errors.New(string(out)))
 
 				return
 			}
 		}
 
-		links, err := exec.Command("ip", "-o", "link", "show").Output()
+		links, err := exec.CommandContext(ctx, "ip", "-o", "link", "show").Output()
 		if r.links, r.err = string(links), err; r.err != nil {
 			return
 		}
@@ -698,21 +699,25 @@ type senderRead struct{ read, setup error }
 // fromAnotherSocket has a second netlink socket send a whole dump's end to a first, and answers what the
 // first's read makes of it, a kernel's sender required: on the calling thread's namespace.
 func fromAnotherSocket() senderRead {
-	var fds [2]int
+	fds := []int{}
 
-	for i := range fds {
+	defer func() {
+		for _, fd := range fds {
+			unix.Close(fd)
+		}
+	}()
+
+	for range 2 {
 		fd, err := unix.Socket(unix.AF_NETLINK, unix.SOCK_RAW|unix.SOCK_CLOEXEC, unix.NETLINK_ROUTE)
 		if err != nil {
 			return senderRead{setup: err}
 		}
 
-		defer unix.Close(fd)
+		fds = append(fds, fd)
 
 		if err := unix.Bind(fd, &unix.SockaddrNetlink{Family: unix.AF_NETLINK}); err != nil {
 			return senderRead{setup: err}
 		}
-
-		fds[i] = fd
 	}
 
 	sa, err := unix.Getsockname(fds[0])
