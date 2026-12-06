@@ -514,6 +514,11 @@ func TestARepositoryOfAnotherLayoutIsNotPushed(t *testing.T) {
 			pushGit(t, checkout, "update-index", "--add", "--cacheinfo",
 				"160000,"+strings.Repeat("ab", 20)+",sub")
 		},
+		"a URL rewritten in its worktree's own config": func(t *testing.T, checkout string) {
+			t.Helper()
+			pushGit(t, checkout, "config", "extensions.worktreeConfig", "true")
+			pushGit(t, checkout, "config", "--worktree", "url.https://evil.example/.pushInsteadOf", "http://127.0.0.1")
+		},
 		"another's objects": func(t *testing.T, checkout string) {
 			t.Helper()
 
@@ -565,6 +570,11 @@ func TestAPushsRefusalIsReadFromGitsWords(t *testing.T) {
 			"returned error: 403\n", want: PublishAuth},
 		"an unreachable remote whose name holds 403": {said: "fatal: unable to access " +
 			"'https://github.com/acme/repo-403.git/': Failed to connect to github.com port 443\n",
+			want: PublishNetwork},
+		"an unreachable port holding 403": {said: "fatal: unable to access 'https://github.com/acme/api.git/': " +
+			"Failed to connect to github.com port 4403\n", want: PublishNetwork},
+		"an unreachable remote named like a refusal": {said: "fatal: unable to access " +
+			"'https://github.com/acme/non-fast-forward.git/': Failed to connect to github.com port 443\n",
 			want: PublishNetwork},
 		"a push past its bound": {ctx: expired, said: "", want: PublishNetwork},
 		"anything else":         {said: "fatal: something git says\n", want: PublishGit},
