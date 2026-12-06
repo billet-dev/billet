@@ -99,7 +99,23 @@ func TestARealAbandonOfAPoolWhoseDriveIsGone(t *testing.T) {
 	// THE KERNEL READS THE TABLE ITSELF, as at a drive's attach: partx adds partitions
 	// through BLKPG, which carries no GPT name, so their uevents would name none (measured
 	// 2026-12-06, kernel 7.0).
-	run("", "blockdev", "--rereadpt", drive)
+	// UDEV PROBES THE DRIVE ONCE ITS TABLE IS WRITTEN, and a re-read while it holds the
+	// drive open answers busy: settled first, and asked again for a few seconds.
+	run("", "udevadm", "settle")
+
+	var reread error
+
+	for range 25 {
+		if _, reread = execRun(ctx, "blockdev", "--rereadpt", drive); reread == nil {
+			break
+		}
+
+		time.Sleep(200 * time.Millisecond)
+	}
+
+	if reread != nil {
+		t.Fatal(reread)
+	}
 	run("", "udevadm", "settle")
 
 	metadata := "/dev/disk/by-partlabel/" + thinpool.MetadataLabel
