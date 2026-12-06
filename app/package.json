@@ -41,7 +41,7 @@
     }
   },
   "jest": {
-    "preset": "jest-expo/web",
+    "preset": "jest-expo/ios",
     "testMatch": ["<rootDir>/__tests__/**/*.test.ts?(x)"]
   }
 }
