@@ -73,7 +73,7 @@ func newOwned(t *testing.T) *owned {
 		reload: job(&ow.reloads)},
 		serve: c, request: filepath.Join(dir, "agent-start.json"), marker: filepath.Join(dir, "agent-settled"),
 		record: filepath.Join(dir, "agent-owner-start"), lineage: filepath.Join(dir, "agent-lineage"),
-		task:      filepath.Join(dir, "agent-task"),
+		task: filepath.Join(dir, "agent-task"), finished: filepath.Join(dir, "agent-finished"),
 		startUnit: job(&ow.starts), unitJob: func(context.Context) (string, error) { return ow.job, ow.jobAskErr },
 		now: time.Now}
 

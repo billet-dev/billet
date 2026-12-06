@@ -17,9 +17,9 @@ import (
 // while the agent says it is working on something, unless its owner interrupts that.
 //
 // ITS LINE IS SHORT AND ITS PROMPT FOLLOWS IT: "task <mode> <start|interrupt> <length>", then
-// exactly that many bytes of prompt. A guest that predates it reads the line as one it does not
-// know and answers Unread for WhyRequest, which its asker words as a golden to build again, and
-// never meets a line too long to answer.
+// exactly that many bytes of prompt and a newline. A guest that predates it reads the line as
+// one it does not know and answers Unread for WhyRequest, which its asker words as a golden to
+// build again, and never meets a line too long to answer.
 
 // RequestTask is a task's line's word.
 const RequestTask = "task"
@@ -72,7 +72,8 @@ func (t Task) Check() error {
 	return nil
 }
 
-// TaskRequest is t's request, its line and its prompt, written whole as one write.
+// TaskRequest is t's request, its line and its prompt, written whole as one write, to which the
+// node's write adds the newline every request it writes ends with.
 func TaskRequest(t Task) ([]byte, error) {
 	if err := t.Check(); err != nil {
 		return nil, err
@@ -115,10 +116,14 @@ func parseTask(line string, r io.Reader) (Task, bool) {
 		return Task{}, false
 	}
 
-	prompt := make([]byte, n)
-	if _, err := io.ReadFull(r, prompt); err != nil {
+	// THE PROMPT AND THE ONE NEWLINE ITS ASKER ENDS IT WITH, read whole: a length short of what
+	// was sent is no task, and nothing of it is left unread on the connection.
+	prompt := make([]byte, n+1)
+	if _, err := io.ReadFull(r, prompt); err != nil || prompt[n] != '\n' {
 		return Task{}, false
 	}
+
+	prompt = prompt[:n]
 
 	t := Task{Prompt: string(prompt), Mode: fields[1], Interrupt: interrupt}
 	if t.Check() != nil {

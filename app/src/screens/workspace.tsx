@@ -110,7 +110,7 @@ export function WorkspaceView({
       {startOutcome ? <Field label="Agent start">{startOutcome.replaceAll("_", " ")}</Field> : null}
       {agentCrashed(ws.agent) ? (
         <Body muted>
-          Its agent was started again after a crash, on its conversation. Whatever task it was on is not continued:
+          Its agent was started again after a crash, on its conversation. A task you gave it is not continued:
           give the task again, or tell it to go on.
         </Body>
       ) : null}
@@ -212,6 +212,7 @@ export function WorkspaceView({
             onPress={() => {
               actions.onGiveTask(task, taskMode, interrupt);
               setTasking(false);
+              setInterrupt(false);
             }}
           />
         </>

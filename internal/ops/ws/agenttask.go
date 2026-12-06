@@ -71,8 +71,14 @@ func agentTask(ctx context.Context, env cli.Env, args []string) error {
 		return err
 	}
 
-	// AN ANSWER FOR ANOTHER WORKSPACE, ANOTHER ASK, OR WITHOUT ITS START'S IDENTITY, is not this one's.
-	if answer.Workspace != id || answer.Interrupt != *interrupt || (*mode != "" && answer.PermissionMode != *mode) ||
+	// AN ANSWER FOR ANOTHER WORKSPACE, ANOTHER ASK, OR WITHOUT ITS START'S IDENTITY, is not this one's;
+	// one naming no mode was asked auto.
+	asked := *mode
+	if asked == "" {
+		asked = "auto"
+	}
+
+	if answer.Workspace != id || answer.Interrupt != *interrupt || answer.PermissionMode != asked ||
 		!startRequestRe.MatchString(answer.Request) {
 		return fmt.Errorf("the control plane's answer to the task names %q, not this ask; whether it was given is "+
 			"not known", answer.Workspace)

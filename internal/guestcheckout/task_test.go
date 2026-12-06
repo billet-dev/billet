@@ -8,15 +8,14 @@ import (
 	"testing"
 )
 
-// askTask writes request whole, without the newline a node adds after it, which net.Pipe would
-// hold the write on, and reads the answer.
+// askTask writes request whole, with the newline a node adds after it, and reads the answer.
 func askTask(t *testing.T, srv *Server, request []byte) Report {
 	t.Helper()
 
 	conn, done := serve(t, t.Context(), srv)
 	defer conn.Close()
 
-	go func() { _, _ = conn.Write(request) }()
+	go func() { _, _ = conn.Write(append(request, '\n')) }()
 
 	rep, err := ReadReport(bufio.NewReader(conn))
 	if err != nil {
@@ -72,21 +71,27 @@ func TestATaskReachesItsStarterWhole(t *testing.T) {
 }
 
 // A TASK THAT IS NOT ONE IS ANSWERED AS A REQUEST NOT KNOWN, and its starter never asked: a mode
-// outside the set, a length that is not its prompt's, a prompt that is blank or holds a control
-// character, a prompt past its bound.
+// outside the set, a length that is not its prompt's (one short of it, the newline not where it
+// says), a prompt that is blank or holds a control character, a prompt past its bound. A prompt
+// cut short by an asker that gave up asks nothing either.
 func TestATaskThatIsNotOneAsksNothing(t *testing.T) {
 	t.Parallel()
 
-	for name, request := range map[string]string{
-		"the agent's default":         "task default start 7\nFix it.",
-		"no mode":                     "task  start 7\nFix it.",
-		"neither start nor interrupt": "task auto now 7\nFix it.",
-		"a length past its prompt":    "task auto start 70\nFix it.",
-		"a length of nothing":         "task auto start 0\n",
-		"a length with a sign":        "task auto start +7\nFix it.",
-		"a blank prompt":              "task auto start 3\n   ",
-		"a control character":         "task auto start 7\nFix\x1bit",
-		"a prompt past its bound":     "task auto start 8193\n" + strings.Repeat("x", 8193),
+	for name, tc := range map[string]struct {
+		request string
+		// cut ends the asker's side after its request, which the guest reads to its end.
+		cut bool
+	}{
+		"the agent's default":          {request: "task default start 7\nFix it.\n"},
+		"no mode":                      {request: "task  start 7\nFix it.\n"},
+		"neither start nor interrupt":  {request: "task auto now 7\nFix it.\n"},
+		"a length short of its prompt": {request: "task auto start 6\nFix it.\n"},
+		"a length of nothing":          {request: "task auto start 0\n"},
+		"a length with a sign":         {request: "task auto start +7\nFix it.\n"},
+		"a blank prompt":               {request: "task auto start 3\n   \n"},
+		"a control character":          {request: "task auto start 7\nFix\x1bit\n"},
+		"a prompt past its bound":      {request: "task auto start 8193\n" + strings.Repeat("x", 8193) + "\n"},
+		"a prompt cut short":           {request: "task auto start 70\nFix it.", cut: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -97,16 +102,21 @@ func TestATaskThatIsNotOneAsksNothing(t *testing.T) {
 			defer conn.Close()
 
 			go func() {
-				_, _ = io.WriteString(conn, request)
-				// A SHORT PROMPT ENDS WITH THE CONNECTION'S WRITE SIDE, as a node that gave up would.
-				_ = conn.Close()
+				_, _ = io.WriteString(conn, tc.request)
+
+				if tc.cut {
+					_ = conn.Close()
+				}
 			}()
 
 			rep, err := ReadReport(bufio.NewReader(conn))
-			if err == nil && (rep.State != Unread || rep.Why != WhyRequest) {
-				t.Errorf("answered %+v, want unread for the request", rep)
+
+			// ANSWERED, unless its asker cut it short and is gone.
+			if !tc.cut && (err != nil || rep.State != Unread || rep.Why != WhyRequest) {
+				t.Errorf("answered %+v (%v), want unread for the request", rep, err)
 			}
 
+			_ = conn.Close()
 			<-done
 
 			if got := starter.asked(); len(got) != 0 {

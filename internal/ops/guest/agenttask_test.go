@@ -1,6 +1,7 @@
 package guest
 
 import (
+	"encoding/json"
 	"os"
 	"slices"
 	"strings"
@@ -143,5 +144,54 @@ func TestAnOwnersTaskIsItsConversationsNextTurn(t *testing.T) {
 		if _, err := readRestart(ow.o.settle.ticket, ow.c.rootOnly); err == nil {
 			t.Errorf("%s was read as a ticket", name)
 		}
+	}
+}
+
+// A TASK ON A SCHEDULED RUN'S WORKSPACE LATCHES ITS RUN FINISHED BEFORE ANYTHING IS ASKED (#1623):
+// the run is over, since the plane gives no task while one holds it, and no later start of the
+// agent is told to go on, with the run's prompt or with the task. A plain workspace's task latches
+// nothing.
+func TestATaskOnAScheduledRunsWorkspaceLatchesItsFinish(t *testing.T) {
+	t.Parallel()
+
+	for name, scheduled := range map[string]bool{"a scheduled run's": true, "a plain workspace's": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			ow := newOwned(t)
+
+			if scheduled {
+				raw, err := json.Marshal(agentRequest{Checkout: "/work/acme/web", Name: "nightly",
+					Conversation: conversation, Prompt: "Fix it nightly.", PermissionMode: "auto"})
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				if err := os.WriteFile(ow.o.request, raw, 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			working(t, ow, "Stop")
+
+			attempt, err := readAttempt(ow.c.attempt, ow.c.rootOnly)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			a := ow.o.Admit(t.Context(), guestcheckout.StartAsk{Task: &guestcheckout.Task{Prompt: "Now this.",
+				Mode: "auto"}})
+			if a.Start == nil {
+				t.Fatalf("refused %s", a.Why)
+			}
+
+			_ = a.Start(t.Context())
+
+			latched, err := latchedFinish(ow.o.finished, ow.c.rootOnly)
+			if err != nil || (latched == attempt) != scheduled || !scheduled && latched != "" {
+				t.Errorf("latched %q (%v), want the replaced attempt %q latched only on a scheduled run's", latched, err,
+					attempt)
+			}
+		})
 	}
 }

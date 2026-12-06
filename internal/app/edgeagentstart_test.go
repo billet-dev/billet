@@ -222,10 +222,12 @@ func TestTheEdgesAgentStartIsWired(t *testing.T) {
 		t.Errorf("ProveAgentStart does not prove the owner through the workspace controller's requests:\n%s", body)
 	}
 
+	// THE START AND THE TASK (#1623) ARE ONE STARTER'S, which drops what the reader kept.
 	if body := bodyOfFunc(t, "edge.go", "func serveEdge("); !strings.Contains(body,
-		"workspaces.agentStart = (&agentStarter{computes: a, plane: plane, forget: agents.forget}).start") ||
+		"starter := &agentStarter{computes: a, plane: plane, forget: agents.forget}") ||
+		!strings.Contains(body, "workspaces.agentStart, workspaces.agentTask = starter.start, starter.task") ||
 		!strings.Contains(body, "workspaces.agent = agents.read") {
-		t.Errorf("serveEdge does not give the start the reader whose kept answers it drops:\n%s", body)
+		t.Errorf("serveEdge does not give the start and the task the reader whose kept answers they drop:\n%s", body)
 	}
 
 	// MCP'S CALL, ITS ASK AMONG IT, FITS WITHIN WHAT THE EDGE WAITS TO WRITE AN ANSWER, with room for

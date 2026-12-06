@@ -201,8 +201,8 @@ type agentRestart struct {
 	Owner   bool   `json:"owner"`
 	Stop    bool   `json:"stop"`
 	Held    bool   `json:"held"`
-	Task    bool   `json:"task,omitempty"`
-	Mode    string `json:"mode,omitempty"`
+	Task    bool   `json:"task"`
+	Mode    string `json:"mode"`
 }
 
 var restartMembers = map[string]bool{"attempt": true, "request": true, "settle": true, "owner": true,

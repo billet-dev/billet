@@ -378,6 +378,9 @@ type agentOwner struct {
 	// lineage what began the attempt recorded now, and task where an owner's task leaves its prompt
 	// (#1623).
 	request, marker, record, lineage, task string
+	// finished is where a scheduled run's finish is latched (#1464), which an owner's task on its
+	// workspace latches (#1623).
+	finished string
 	// startUnit starts the agent's unit, which is not running; unitJob is the job systemd holds for
 	// it, "" where none.
 	startUnit func(ctx context.Context) error
@@ -403,7 +406,8 @@ func newAgentOwner(systemctl, unit string, log io.Writer) agentOwner {
 			attempt: defaultAgentAttempt, supervision: defaultAgentSupervision, isCgroup2: isCgroup2,
 			readEvents: readCgroupEvents, rootOnly: rootOnly},
 		request: defaultAgentRequest, marker: guestcheckout.SettledMarker, record: defaultAgentOwnerStart,
-		lineage: defaultAgentLineage, task: ownerTaskFile, startUnit: u.start, unitJob: u.job, now: time.Now, log: log}
+		lineage: defaultAgentLineage, task: ownerTaskFile, finished: defaultAgentFinished, startUnit: u.start,
+		unitJob: u.job, now: time.Now, log: log}
 }
 
 // Admit judges an owner's start, in this order: a settle that holds the agent (or whose marker
@@ -558,13 +562,11 @@ func (o agentOwner) carry(ctx context.Context, request, attempt, state string, s
 	// A TASK'S PROMPT IS LEFT ROOT'S BEFORE ITS TICKET NAMES IT (#1623), installed whole, for the
 	// agent's own command to read: never in the ticket, the request, or tmux's command.
 	if task != nil {
-		if _, err := (durablefile.Installer{}).Install(filepath.Dir(o.task), filepath.Base(o.task), 0o644,
-			func(w io.Writer) error {
-				_, err := io.WriteString(w, task.Prompt)
+		// NOTHING ASKED YET: a task that fails here started nothing, and is said so.
+		if err := o.leaveTask(task, attempt); err != nil {
+			outcome = guestagentstate.StartNotStarted
 
-				return err
-			}); err != nil {
-			return fmt.Errorf("leave the owner's task for the agent: %w", err)
+			return err
 		}
 
 		ticket.Task, ticket.Mode = true, task.Mode
@@ -635,6 +637,34 @@ func (o agentOwner) carry(ctx context.Context, request, attempt, state string, s
 		o.say("started the agent again at its owner's asking")
 	} else {
 		o.say("the owner's start of the agent was carried out, and what became of it is " + outcome)
+	}
+
+	return nil
+}
+
+// leaveTask leaves task's prompt, root's, installed whole, for the agent's own command to read
+// (#1623); and, on a workspace whose request is a scheduled run's, latches the run finished as of
+// attempt first: the plane gives no task while a run holds the workspace, so its run is over, and
+// no later start of the agent is told to go on, with the run's prompt or with this task.
+func (o agentOwner) leaveTask(task *guestcheckout.Task, attempt string) error {
+	req, err := readRequestFile(o.request, o.settle.rootOnly)
+	if err != nil {
+		return fmt.Errorf("read the agent's request before its owner's task: %w", err)
+	}
+
+	if (req.Prompt != "" || req.PermissionMode != "") && attempt != "" {
+		if err := latchFinish(o.finished, attempt, o.settle.rootOnly, o.now()); err != nil {
+			return fmt.Errorf("latch the scheduled run finished before its owner's task: %w", err)
+		}
+	}
+
+	if _, err := (durablefile.Installer{}).Install(filepath.Dir(o.task), filepath.Base(o.task), 0o644,
+		func(w io.Writer) error {
+			_, err := io.WriteString(w, task.Prompt)
+
+			return err
+		}); err != nil {
+		return fmt.Errorf("leave the owner's task for the agent: %w", err)
 	}
 
 	return nil

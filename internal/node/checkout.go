@@ -330,7 +330,7 @@ func (r *Runner) openWorkspaceAgentStart(ctx context.Context, open nodeapi.Strea
 		return readOnlyStream{stream}, nil
 	}
 
-	r.log.Info("could not ask a workspace's guest its owner's start of its agent", "compute", open.Compute,
+	r.log.Info("could not ask a workspace's guest its owner's start of its agent, or task", "compute", open.Compute,
 		"error", err)
 
 	switch {

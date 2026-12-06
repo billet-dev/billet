@@ -144,11 +144,11 @@ describe("a workspace's screen", () => {
   });
 
   it("says plainly that a task a crash cut short is not continued", async () => {
-    await view(aWorkspace({ agent: { read: "read", session: "up", state: "none", restarts: 1 } }));
+    await view(aWorkspace({ agent: { read: "read", reported_by: "guest", session: "up", state: "none", restarts: 1 } }));
     expect(screen.getByText(/is not continued/)).toBeTruthy();
     await screen.unmount();
 
-    await view(aWorkspace({ agent: { read: "read", session: "up", state: "none" } }));
+    await view(aWorkspace({ agent: { read: "read", reported_by: "guest", session: "up", state: "none" } }));
     expect(screen.queryByText(/is not continued/)).toBeNull();
   });
 });

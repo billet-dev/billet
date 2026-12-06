@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"github.com/junioryono/billet/internal/api"
 	"github.com/junioryono/billet/internal/nodeapi"
 	"github.com/junioryono/billet/internal/nodeplane"
+	"github.com/junioryono/billet/internal/relay/mux"
 	"github.com/junioryono/billet/internal/schedule"
 	"github.com/junioryono/billet/internal/workspace"
 )
@@ -58,6 +60,33 @@ func TestAnOwnersTaskIsAskedOfItsGuestThroughItsNode(t *testing.T) {
 				t.Errorf("opened %+v, want the task whole of c1", tc.plane.opens)
 			}
 		})
+	}
+}
+
+// THE LARGEST TASK THE API TAKES FITS THE RELAY'S OPEN (#1623): a prompt of nothing but what JSON
+// writes six bytes for, as long as a schedule's bound lets it be, in an open naming a compute,
+// within what the mux sends and a node at VersionAgentTask takes.
+func TestAnOwnersLargestTaskFitsTheRelaysOpen(t *testing.T) {
+	t.Parallel()
+
+	n := 0
+	for schedule.CheckPrompt(strings.Repeat("<", n+1)) == nil {
+		n++
+	}
+
+	if n < 1000 {
+		t.Fatalf("a schedule's bound takes only %d escaped characters; the measure is wrong", n)
+	}
+
+	raw, err := json.Marshal(nodeapi.StreamOpen{Kind: nodeapi.StreamWorkspaceAgentTask,
+		Compute: strings.Repeat("c", 64), Task: &nodeapi.AgentTask{Prompt: strings.Repeat("<", n),
+			Mode: "bypassPermissions", Interrupt: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(raw) > mux.MaxOpen {
+		t.Errorf("the largest task's open is %d bytes, past the relay's %d", len(raw), mux.MaxOpen)
 	}
 }
 
