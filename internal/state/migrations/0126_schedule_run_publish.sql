@@ -1,4 +1,4 @@
--- migration 125: schedule_run_publish
+-- migration 126: schedule_run_publish
 --
 -- WHAT BILLET DID TO PUBLISH A FINISHED SCHEDULED RUN'S BRANCH (#1321). A finished run's
 -- agent never handles a credential: billet pushes the run's branch through its guest and

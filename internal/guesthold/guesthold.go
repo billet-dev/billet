@@ -129,15 +129,15 @@ const ClockTolerance = time.Second
 // carrying an application's warm stack across a fork (CarriesWarmStack); 9, its start
 // linking the directories its owner's home persists (PersistsHomeDirs); 10, its start
 // recording Claude Code's trust of its checkout and giving git its owner's identity
-// (RunsUnattended); 11, its checkout service publishing a scheduled run's branch
+// (RunsUnattended); 12, its checkout service publishing a scheduled run's branch
 // (PublishesBranch).
-const BarrierRevision = 11
+const BarrierRevision = 12
 
 // PublishRevision is the first revision whose checkout service answers a head read and a push
 // of a scheduled run's branch (#1321), which billet asks to open the run's pull request. A
 // golden captured before answers neither, so its run is recorded as not published, and its
 // golden named to build again.
-const PublishRevision = 11
+const PublishRevision = 12
 
 // PublishesBranch reports whether a fork whose barrier ran revision publishes its branch.
 func PublishesBranch(revision int) bool { return revision >= PublishRevision }

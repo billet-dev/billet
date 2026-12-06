@@ -1,4 +1,4 @@
--- The twin of internal/state/migrations/0125_schedule_run_publish.sql; the reasoning is there.
+-- The twin of internal/state/migrations/0126_schedule_run_publish.sql; the reasoning is there.
 -- +billet:statement
 ALTER TABLE workspace_schedule_runs ADD COLUMN pr_by text NOT NULL DEFAULT '' CHECK (pr_by IN ('', 'billet', 'found'));
 -- +billet:end

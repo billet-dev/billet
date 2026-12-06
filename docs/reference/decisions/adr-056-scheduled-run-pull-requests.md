@@ -1,4 +1,4 @@
-# ADR-055: billet publishes a finished scheduled run's branch, and its agent never handles a credential
+# ADR-056: billet publishes a finished scheduled run's branch, and its agent never handles a credential
 
 Accepted, 2026-12-05. Issue #1321, building on [ADR-052](adr-052-scheduled-workspaces.md) (a scheduled run starts its owner's coding agent on a prompt, and the guest's word ends only its own run) and #1001 (a workspace's repository token reaches its guest's receiver and git's credential helper, never its agent).
 
@@ -46,15 +46,15 @@ GitHub's 422 words for an open pull request already there and for a head with no
 
 ### What it is carried by
 
-A new relay stream, `StreamWorkspacePublish` (wire 92), opened by the plane only on a node at it, on which the node writes the one request to the guest's checkout service and the stream carries the guest's one answer, which the node never reads. The answer is a publish answer of its own, never the checkout's report, so no reader of a report meets it. A guest whose golden predates the publish (barrier revision 11) is refused it by the node, and the run says to build the golden again.
+A new relay stream, `StreamWorkspacePublish` (wire 92), opened by the plane only on a node at it, on which the node writes the one request to the guest's checkout service and the stream carries the guest's one answer, which the node never reads. The answer is a publish answer of its own, never the checkout's report, so no reader of a report meets it. A guest whose golden predates the publish (barrier revision 12) is refused it by the node, and the run says to build the golden again.
 
 ## Consequences
 
 - A scheduled run that finishes ends in a pull request billet opened, without the agent ever holding a credential, or in a recorded reason why not.
 - The workspace of a finished run stays up for at most fourteen minutes longer while GitHub or the guest cannot answer: ten, and the attempt under way then.
 - A push that landed but whose answer the guest could not give (its git killed at its bound after GitHub took it) is opened on the next attempt from GitHub's word, but moves no remote-tracking ref in the checkout, so the removal guard counts its commits as on no remote and keeps the workspace, refusing its removal: safe, and the owner's to remove.
-- Every golden built before barrier revision 11 is refused a publish, so a scheduled run on it ends `golden_too_old`: build it again.
-- `pr_by`, `publish`, `publish_detail` and `publish_since` are recorded on each run (migration 125), and `billet ws schedule show` says who opened a run's pull request, or why billet did not.
+- Every golden built before barrier revision 12 is refused a publish, so a scheduled run on it ends `golden_too_old`: build it again.
+- `pr_by`, `publish`, `publish_detail` and `publish_since` are recorded on each run (migration 126), and `billet ws schedule show` says who opened a run's pull request, or why billet did not.
 
 ## Alternatives considered
 
