@@ -340,9 +340,10 @@ func TestTheRaceSuiteTakesTheLocalCapsAndCIsNone(t *testing.T) {
 }
 
 // THE LOCAL RACE SUITE IS CI'S: the arguments test.sh hands go under CI are the
-// test job's own go test, but for what changes only the output (-json, which the
-// job pipes through jq, and the profile's name) and -vet=off (the gates vet in a
-// step of their own; the local suite vetting again only adds a check).
+// test and test-replay jobs' own go test, between them ./..., but for what changes
+// only the output (-json, which each job pipes through jq, and the profile's name)
+// and -vet=off (the gates vet in a step of their own; the local suite vetting again
+// only adds a check).
 func TestTheLocalRaceSuiteRunsCIsFlags(t *testing.T) {
 	t.Parallel()
 
@@ -357,20 +358,30 @@ func TestTheLocalRaceSuiteRunsCIsFlags(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var ci []string
+	raceOf := func(job string) []string {
+		var ci []string
 
-	for _, step := range workflow.Jobs["test"].Steps {
-		for line := range strings.SplitSeq(strings.ReplaceAll(step.Run, "\\\n", " "), "\n") {
-			if rest, ok := strings.CutPrefix(strings.TrimSpace(line), "go test -race "); ok {
-				command, _, _ := strings.Cut(rest, " |")
-				ci = append([]string{"test", "-race"}, strings.Fields(command)...)
+		for _, step := range workflow.Jobs[job].Steps {
+			for line := range strings.SplitSeq(strings.ReplaceAll(step.Run, "\\\n", " "), "\n") {
+				if rest, ok := strings.CutPrefix(strings.TrimSpace(line), "go test -race "); ok {
+					command, _, _ := strings.Cut(rest, " |")
+					ci = append([]string{"test", "-race"}, strings.Fields(command)...)
+				}
 			}
 		}
+
+		if ci == nil {
+			t.Fatalf("the %s job runs no `go test -race`", job)
+		}
+
+		return ci
 	}
 
-	if ci == nil {
-		t.Fatal("the test job runs no `go test -race`")
-	}
+	// THE TWO JOBS ARE ./... BETWEEN THEM, with the same flags: test runs every package
+	// but internal/replay ($pkgs, its Test step proving it names that package and leaves
+	// it out), and test-replay runs that one.
+	ci := raceOf("test")
+	replay := raceOf("test-replay")
 
 	local := strings.Split(strings.TrimPrefix(raceSuite(t, "CI=true"), "niced= ["), "] [")
 	local[len(local)-1] = strings.TrimSuffix(local[len(local)-1], "]")
@@ -389,6 +400,10 @@ func TestTheLocalRaceSuiteRunsCIsFlags(t *testing.T) {
 				continue
 			}
 
+			if a == "$pkgs" || a == "./internal/replay" {
+				a = "./..."
+			}
+
 			out = append(out, a)
 		}
 
@@ -399,6 +414,14 @@ func TestTheLocalRaceSuiteRunsCIsFlags(t *testing.T) {
 
 	if !slices.Equal(normal(ci), normal(local)) {
 		t.Errorf("test.sh hands go %v and CI's test job runs %v", normal(local), normal(ci))
+	}
+
+	if !slices.Equal(normal(replay), normal(local)) {
+		t.Errorf("test.sh hands go %v and CI's test-replay job runs %v", normal(local), normal(replay))
+	}
+
+	if !slices.Contains(ci, "$pkgs") || !slices.Contains(replay, "./internal/replay") {
+		t.Errorf("the test job runs %v and test-replay %v; want every package but internal/replay, then it", ci, replay)
 	}
 }
 
