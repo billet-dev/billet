@@ -26,7 +26,6 @@ type recordedCall struct {
 // unmap is one image a teardown unmaps by its spec: as many times as the runs mapped
 // it at most, with the identity of its last map.
 type unmap struct {
-	conf     string
 	identity []string
 	maps     int
 }
@@ -52,8 +51,9 @@ type unmapPlan struct {
 //     maps any more changes nothing;
 //   - a spec any call asked to remove or rename away, in any order, on any cluster and
 //     with any status, is never unmapped: what has its name may be another's by now;
-//   - nor is a spec mapped on two clusters, a snapshot's map, or a map of an image the
-//     runs did not make, which a production party maps of its own.
+//   - nor is a spec any call mapped on two clusters, made there or not, a snapshot's map,
+//     or a map of an image the runs did not make, which a production party maps of its
+//     own.
 func planUnmaps(calls []recordedCall) unmapPlan {
 	plan := unmapPlan{unmap: map[string]unmap{}}
 
@@ -63,6 +63,9 @@ func planUnmaps(calls []recordedCall) unmapPlan {
 	var unread []string
 
 	taken := map[string]bool{}
+	// clusters is every cluster any call mapped a spec on, whether the runs made it there
+	// or not: an unmap by spec takes whichever device the kernel lists first.
+	clusters := map[string]map[string]bool{}
 
 	for i := range ordered {
 		c := &ordered[i]
@@ -72,6 +75,12 @@ func planUnmaps(calls []recordedCall) unmapPlan {
 			unread = append(unread, c.name)
 		case c.call.removed != "":
 			taken[c.call.removed] = true
+		case c.call.mapped != "":
+			if clusters[c.call.mapped] == nil {
+				clusters[c.call.mapped] = map[string]bool{}
+			}
+
+			clusters[c.call.mapped][c.call.conf] = true
 		}
 	}
 
@@ -84,7 +93,6 @@ func planUnmaps(calls []recordedCall) unmapPlan {
 	type image struct{ conf, spec string }
 
 	made := map[image]bool{}
-	conflicted := map[string]bool{}
 
 	for i := range ordered {
 		c := &ordered[i]
@@ -102,12 +110,8 @@ func planUnmaps(calls []recordedCall) unmapPlan {
 			plan.report = append(plan.report, c.name+": a map of "+c.call.mapped+", which no call recorded before it "+
 				"made on its cluster")
 		default:
-			u, ok := plan.unmap[c.call.mapped]
-			if ok && u.conf != c.call.conf {
-				conflicted[c.call.mapped] = true
-			}
-
-			u.conf, u.identity = c.call.conf, c.call.identity
+			u := plan.unmap[c.call.mapped]
+			u.identity = c.call.identity
 			u.maps++
 			plan.unmap[c.call.mapped] = u
 		}
@@ -118,7 +122,7 @@ func planUnmaps(calls []recordedCall) unmapPlan {
 		case taken[spec]:
 			plan.report = append(plan.report, spec+": mapped by a run, which also asked to remove it or rename it "+
 				"away, so its name may be another's")
-		case conflicted[spec]:
+		case len(clusters[spec]) > 1:
 			plan.report = append(plan.report, spec+": mapped by the runs on more than one cluster")
 		default:
 			continue

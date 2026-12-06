@@ -5,6 +5,7 @@ package realsandbox
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -23,11 +24,14 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// unmapBound is what every unmap of a teardown shares, and recordedCallBound what the
-// end of the calls a timed-out run left running may take: together inside the three
-// minutes of the margin that are the teardown's.
+// unmapBound is what every unmap of a teardown shares, its device lists included, and
+// recordedCallBound what the end of the calls a timed-out run left running may take.
+// With the teardown's other bounded steps (dnsmasq's 10 s, the sweep's 30 s, four of
+// 15 s and the uplink's 12 s) they add up to 152 s, inside the 170 s an inner run held
+// to its deadline leaves it: the three minutes of the margin that are the teardown's,
+// less the inner run's 10 s WaitDelay.
 const (
-	unmapBound        = 45 * time.Second
+	unmapBound        = 30 * time.Second
 	recordedCallBound = 10 * time.Second
 )
 
@@ -39,13 +43,16 @@ const (
 // it, running no call it could not record. Its child is started under setpriv's death
 // signal, in the foreground with the caller's own input and signals, and proves its
 // parent is still the wrapper after the signal is armed: a caller that kills the
-// wrapper then kills the rbd too, as it would kill the host's rbd run directly. The
+// wrapper then kills the rbd too, as it would kill the host's rbd run directly. AN
+// UNMAP'S CHILD HAS NO DEATH SIGNAL, and outlives a killed wrapper to end on its own:
+// an unmap killed in flight can leave the kernel client's lock behind, and a later break
+// of it blocklists every device of the host (2026-10-03, measured by the Ceph store). The
 // child records its pid and start time, read and checked, before it becomes command
 // (the host's rbd in the host's namespaces); the wrapper records the status it answers
 // with. Both records are written whole or not at all, by a rename.
 func rbdWrapperScript(records string, tools wrapperTools, command string) string {
 	return `#!/bin/sh
-case "${CEPH_CONF-}${CEPH_ARGS-}${CEPH_KEYRING-}${CEPH_CLUSTER-}" in ?*) exit 125 ;; esac
+case "${CEPH_CONF+x}${CEPH_ARGS+x}${CEPH_KEYRING+x}${CEPH_CLUSTER+x}" in ?*) exit 125 ;; esac
 records=` + records + `
 {
 	` + tools.flock + ` 9 || exit 125
@@ -59,7 +66,7 @@ records=` + records + `
 } 9>>"$records/seq.lock" || exit 125
 r=$(mktemp "$records/call.$(printf '%012d' "$n").XXXXXXXX") || exit 125
 printf '%s\0' "$@" >"$r" || { rm -f "$r"; exit 125; }
-` + tools.setpriv + ` --pdeathsig KILL -- /bin/sh -c 'stat=$(cat /proc/$$/stat) || exit 125
+inner='stat=$(cat /proc/$$/stat) || exit 125
 rest=${stat##*) }
 fields=$(IFS=" "; set -f; set -- $rest; [ $# -ge 20 ] && printf "%s %s" "$2" "${20}") || exit 125
 [ "${fields%% *}" = "$1" ] || exit 125
@@ -67,7 +74,11 @@ start=${fields#* }
 case "$start" in "" | *[!0-9]*) exit 125 ;; esac
 { printf "%s %s\n" "$$" "$start" >"$2.pid.new" && mv -f "$2.pid.new" "$2.pid"; } || exit 125
 shift 2
-exec ` + command + ` "$@"' rbd-call "$$" "$r" "$@"
+exec ` + command + ` "$@"'
+case " $* " in
+*" device unmap "*) /bin/sh -c "$inner" rbd-call "$$" "$r" "$@" ;;
+*) ` + tools.setpriv + ` --pdeathsig KILL -- /bin/sh -c "$inner" rbd-call "$$" "$r" "$@" ;;
+esac
 status=$?
 { printf '%s\n' "$status" >"$r.done.new" && mv -f "$r.done.new" "$r.done"; }
 exit "$status"
@@ -97,6 +108,17 @@ func lookWrapperTools() (wrapperTools, error) {
 	}
 
 	return tools, nil
+}
+
+// workingRecord says name is a pid or status record not yet renamed into place.
+func workingRecord(name string) bool {
+	for _, suffix := range []string{".pid.new", ".done.new"} {
+		if base, ok := strings.CutSuffix(name, suffix); ok && recordName.MatchString(base) {
+			return true
+		}
+	}
+
+	return false
 }
 
 // gone says nothing is at path any more, proved by its absence; a path that cannot be
@@ -132,7 +154,7 @@ func readRecordedCalls(dir string) ([]recordedCall, []string, error) {
 		name := e.Name()
 
 		switch {
-		case name == "seq" || name == "seq.lock" || strings.HasSuffix(name, ".new"):
+		case name == "seq" || name == "seq.lock" || name == "seq.new" || workingRecord(name):
 		case recordName.MatchString(name):
 			c, problem := readRecordedCall(dir, name)
 			if problem != "" {
@@ -307,11 +329,13 @@ func startTime(pid int) (uint64, bool, error) {
 }
 
 // endRecordedCalls ends every recorded rbd still running that is the process its record
-// names, and answers the names of those not proved ended. Each is held by a pidfd
+// names, but an unmap or a call not read, which it only waits for, and answers the names
+// of those not proved ended. Each is held by a pidfd
 // opened before its start time is read again, so a pid reused since is never
 // signalled; every one is signalled before any is waited for, so one that will not
 // end holds no other up; and each is waited for, within ctx, until its whole thread
-// group has gone.
+// group has gone. What it could not prove is said in the log and answered; the caller
+// refuses on it.
 func endRecordedCalls(ctx context.Context, t *testing.T, calls []recordedCall) []string {
 	t.Helper()
 
@@ -343,7 +367,7 @@ func endRecordedCalls(ctx context.Context, t *testing.T, calls []recordedCall) [
 		}
 
 		if err != nil {
-			t.Errorf("realsandbox: open recorded rbd %d (%s): %v", c.pid, c.name, err)
+			t.Logf("realsandbox: open recorded rbd %d (%s): %v", c.pid, c.name, err)
 
 			unended = append(unended, c.name)
 
@@ -352,16 +376,25 @@ func endRecordedCalls(ctx context.Context, t *testing.T, calls []recordedCall) [
 
 		switch start, _, err := startTime(c.pid); {
 		case err != nil:
-			t.Errorf("realsandbox: read recorded rbd %d's start (%s): %v", c.pid, c.name, err)
+			t.Logf("realsandbox: read recorded rbd %d's start (%s): %v", c.pid, c.name, err)
 
 			unended = append(unended, c.name)
 		case start != c.start:
 			// ANOTHER PROCESS BY NOW, or none: the recorded one is gone.
+		case c.call.unmaps || !c.call.understood:
+			// NEVER AN UNMAP, NOR WHAT MAY BE ONE: an unmap killed in flight can blocklist
+			// the host's kernel client. It is waited for, and one that does not end in time
+			// is not proved ended.
+			t.Logf("realsandbox: waiting for recorded rbd %d (%s), which is never killed", c.pid, c.name)
+
+			waiting = append(waiting, held{c: c, fd: fd})
+
+			continue
 		default:
 			t.Logf("realsandbox: ending recorded rbd %d (%s), which its run left running", c.pid, c.name)
 
 			if err := unix.PidfdSendSignal(fd, unix.SIGKILL, nil, 0); err != nil && !errors.Is(err, unix.ESRCH) {
-				t.Errorf("realsandbox: end recorded rbd %d (%s): %v", c.pid, c.name, err)
+				t.Logf("realsandbox: end recorded rbd %d (%s): %v", c.pid, c.name, err)
 
 				unended = append(unended, c.name)
 			} else {
@@ -381,7 +414,11 @@ func endRecordedCalls(ctx context.Context, t *testing.T, calls []recordedCall) [
 		}
 
 		if _, err := unix.Poll(fds, 100); err != nil && !errors.Is(err, unix.EINTR) {
-			t.Errorf("realsandbox: wait for recorded rbds to end: %v", err)
+			t.Logf("realsandbox: wait for recorded rbds to end: %v", err)
+
+			for _, h := range waiting {
+				unended = append(unended, h.c.name)
+			}
 
 			break
 		}
@@ -393,7 +430,7 @@ func endRecordedCalls(ctx context.Context, t *testing.T, calls []recordedCall) [
 			case fds[i].Revents&unix.POLLIN != 0:
 				_ = unix.Close(h.fd)
 			case fds[i].Revents&(unix.POLLERR|unix.POLLNVAL) != 0:
-				t.Errorf("realsandbox: recorded rbd %d (%s) could not be waited for", h.c.pid, h.c.name)
+				t.Logf("realsandbox: recorded rbd %d (%s) could not be waited for", h.c.pid, h.c.name)
 
 				unended = append(unended, h.c.name)
 				_ = unix.Close(h.fd)
@@ -406,7 +443,7 @@ func endRecordedCalls(ctx context.Context, t *testing.T, calls []recordedCall) [
 
 		if len(waiting) > 0 && ctx.Err() != nil {
 			for _, h := range waiting {
-				t.Errorf("realsandbox: recorded rbd %d (%s) did not end", h.c.pid, h.c.name)
+				t.Logf("realsandbox: recorded rbd %d (%s) did not end", h.c.pid, h.c.name)
 
 				unended = append(unended, h.c.name)
 			}
@@ -418,64 +455,67 @@ func endRecordedCalls(ctx context.Context, t *testing.T, calls []recordedCall) [
 	return unended
 }
 
-// undoRecordedMaps is the teardown's part for what the sandbox's rbd left: once the
-// sweep has proved every process of the sandbox ended, so no call can begin or record
-// anything more, the recorded calls are read once, each rbd still running is ended by
-// its record, and each image the runs made and mapped is unmapped by its spec. It
-// unmaps nothing, and says why, when the sweep proved nothing, a record cannot be read,
-// or an rbd is not proved ended, since any of those may hide a map or a removal; an
-// image the runs made and mapped is then left mapped, and that fails the test.
-func undoRecordedMaps(t *testing.T, m *made, swept bool) {
+// decideUnmaps is what the teardown may undo of what the sandbox's rbd recorded, and why
+// it may undo nothing: once the sweep has proved every process of the sandbox ended, so
+// no call can begin or record anything more, the recorded calls are read once, each rbd
+// still running is ended by its record (an unmap only waited for), and the calls are
+// planned. Where the sweep proved nothing, a record or a call cannot be read, or an rbd
+// is not proved ended, any of which may hide a map or a removal, the answer is a refusal
+// and a plan of what is left; the plan is made all the same, so what it would have
+// unmapped can be named.
+func decideUnmaps(t *testing.T, records string, swept bool, bound time.Duration) (unmapPlan, string) {
 	t.Helper()
 
-	refuse := func(why string, calls []recordedCall) {
-		left := slices.Sorted(maps.Keys(planUnmaps(calls).unmap))
-		if len(left) > 0 {
-			t.Errorf("realsandbox: %s, so nothing the runs mapped is unmapped, and %s may be left mapped", why,
-				strings.Join(left, ", "))
+	calls, problems, err := readRecordedCalls(records)
 
-			return
-		}
-
-		t.Logf("realsandbox: %s, so nothing the runs mapped is unmapped", why)
-	}
-
-	if !swept {
+	switch {
+	case !swept:
 		// READ ONLY TO NAME WHAT IS LEFT: records that cannot be read name nothing.
-		calls, _, err := readRecordedCalls(m.records)
 		if err != nil {
 			calls = nil
 		}
 
-		refuse("not every process of the sandbox was proved ended, so its rbd may still begin calls", calls)
-
-		return
-	}
-
-	calls, problems, err := readRecordedCalls(m.records)
-	if err != nil {
-		t.Errorf("realsandbox: read what the sandbox's rbd recorded in %s: %v", m.records, err)
-
-		return
+		return planUnmaps(calls), "not every process of the sandbox was proved ended, so its rbd may still begin calls"
+	case err != nil:
+		return unmapPlan{}, fmt.Sprintf("what the sandbox's rbd recorded in %s could not be read: %v", records, err)
 	}
 
 	for _, p := range problems {
 		t.Logf("realsandbox: a record of the sandbox's rbd that is not read: %s", p)
 	}
 
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), recordedCallBound)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), bound)
 	defer cancel()
 
-	if unended := endRecordedCalls(ctx, t, calls); len(unended) > 0 {
-		refuse(fmt.Sprintf("the recorded rbds %s were not proved ended, and may map or remove after any unmap",
-			strings.Join(unended, ", ")), calls)
+	plan := planUnmaps(calls)
 
-		return
+	if unended := endRecordedCalls(ctx, t, calls); len(unended) > 0 {
+		return plan, fmt.Sprintf("the recorded rbds %s were not proved ended, and may map or remove after any unmap",
+			strings.Join(unended, ", "))
 	}
 
-	plan := planUnmaps(calls)
-	if plan.refused != "" {
-		refuse(plan.refused, calls)
+	return plan, plan.refused
+}
+
+// undoRecordedMaps is the teardown's part for what the sandbox's rbd left: what
+// decideUnmaps allows is unmapped by its spec. A refusal fails the test, since it may
+// leave a map of the runs' own beside a production node, and names what it leaves.
+func undoRecordedMaps(t *testing.T, m *made, swept bool) {
+	t.Helper()
+
+	plan, refused := decideUnmaps(t, m.records, swept, recordedCallBound)
+
+	for _, r := range plan.report {
+		t.Logf("realsandbox: left mapped, if it is: %s", r)
+	}
+
+	if refused != "" {
+		left := "nothing the records name"
+		if specs := slices.Sorted(maps.Keys(plan.unmap)); len(specs) > 0 {
+			left = strings.Join(specs, ", ")
+		}
+
+		t.Errorf("realsandbox: %s, so nothing the runs mapped is unmapped; left mapped, if it is: %s", refused, left)
 
 		return
 	}
@@ -489,40 +529,56 @@ func undoRecordedMaps(t *testing.T, m *made, swept bool) {
 	}
 }
 
-// unmapAnswer is what one `rbd device unmap SPEC` answered: the spec unmapped and maybe
-// mapped again (unmapped), nothing maps it any more (notMapped), or anything else.
-type unmapAnswer int
+// mappedDevices is how many of the kernel's mappings `rbd device list` says are of spec,
+// a pool's image in its default namespace and not a snapshot, read whole or not at all.
+func mappedDevices(ctx context.Context, rbd, spec string) (int, error) {
+	out, answered, err := runWithin(ctx, rbd, "--format", "json", "device", "list")
 
-const (
-	unmapOther unmapAnswer = iota
-	unmapped
-	notMapped
-)
-
-// judgeUnmap reads an unmap's status and its words.
-func judgeUnmap(err error, out string) unmapAnswer {
 	switch {
-	case err == nil:
-		return unmapped
-	case strings.Contains(out, "not a mapped image or snapshot"):
-		return notMapped
+	case !answered:
+		return 0, fmt.Errorf("the device list did not answer: %w", err)
+	case err != nil:
+		return 0, fmt.Errorf("the device list failed: %w (%s)", err, strings.TrimSpace(out))
 	}
 
-	return unmapOther
+	var rows []struct {
+		Pool      *string `json:"pool"`
+		Namespace *string `json:"namespace"`
+		Name      *string `json:"name"`
+		Snap      *string `json:"snap"`
+	}
+
+	if err := json.Unmarshal([]byte(out), &rows); err != nil {
+		return 0, fmt.Errorf("the device list is not rbd's JSON: %w", err)
+	}
+
+	pool, image, _ := strings.Cut(spec, "/")
+	n := 0
+
+	for _, r := range rows {
+		// A ROW THAT DOES NOT SAY WHAT IT MAPS is could-not-tell, never another's.
+		if r.Pool == nil || r.Name == nil || r.Snap == nil {
+			return 0, errors.New("a row of the device list does not say what it maps")
+		}
+
+		if *r.Pool == pool && *r.Name == image && (r.Namespace == nil || *r.Namespace == "") && *r.Snap == "-" {
+			n++
+		}
+	}
+
+	return n, nil
 }
 
 // unmapWhatTheRunsMade unmaps, through rbd (the host's, run here in the host's own
-// namespaces), each image plan names, by its spec and with its last map's identity,
-// at most once for each map the runs made of it and until rbd says nothing maps it,
-// all within bound; it reports what it was told to leave, and answers what it could
-// not undo. An unmap that has not answered by the bound is left running and named, and
-// nothing after it is asked.
+// namespaces), each image plan names, by its spec and with its last map's identity, as
+// often as the kernel's table maps it and never more often than the runs mapped it: an
+// unmap by spec takes whichever of its devices the kernel lists first, so a table that
+// holds more of the spec than the runs mapped may hold another's, and the spec is left.
+// It answers what it could not undo, and says a spec unmapped only once the table holds
+// none of it. An unmap that has not answered by the bound is left running and named,
+// never killed, and nothing after it is asked.
 func unmapWhatTheRunsMade(t *testing.T, rbd string, plan unmapPlan, bound time.Duration) []string {
 	t.Helper()
-
-	for _, r := range plan.report {
-		t.Logf("realsandbox: left mapped, if it is: %s", r)
-	}
 
 	var failures []string
 
@@ -533,17 +589,31 @@ func unmapWhatTheRunsMade(t *testing.T, rbd string, plan unmapPlan, bound time.D
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), bound)
 	defer cancel()
 
-	specs := make([]string, 0, len(plan.unmap))
-	for spec := range plan.unmap {
-		specs = append(specs, spec)
-	}
-
-	slices.Sort(specs)
+	specs := slices.Sorted(maps.Keys(plan.unmap))
 
 	for i, spec := range specs {
 		u := plan.unmap[spec]
 
-		for attempt := 1; ; attempt++ {
+		held, err := mappedDevices(ctx, rbd, spec)
+
+		switch {
+		case err != nil:
+			failures = append(failures, fmt.Sprintf("%s, which a run made and mapped, is left: how many devices "+
+				"map it could not be told: %v", spec, err))
+
+			continue
+		case held > u.maps:
+			failures = append(failures, fmt.Sprintf("%s, which the runs mapped %d times, is left: the kernel maps it "+
+				"%d times, so a device of it may be another's", spec, u.maps, held))
+
+			continue
+		case held == 0:
+			t.Logf("realsandbox: nothing maps %s any more, which a run made and mapped", spec)
+
+			continue
+		}
+
+		for range held {
 			args := append(slices.Clone(u.identity), "device", "unmap", spec)
 
 			// PAST THE BOUND, nothing more is asked, and an unmap still running is left to end
@@ -555,23 +625,24 @@ func unmapWhatTheRunsMade(t *testing.T, rbd string, plan unmapPlan, bound time.D
 					strings.Join(specs[i:], ", ")))
 			}
 
-			answer := judgeUnmap(err, out)
-
-			switch {
-			case answer == notMapped:
-			case answer == unmapped && attempt < u.maps:
-				t.Logf("realsandbox: unmapped %s, which a run made and left mapped", spec)
-
-				continue
-			case answer == unmapped:
-				t.Logf("realsandbox: unmapped %s, which a run made and left mapped, as many times as the runs mapped it",
-					spec)
-			default:
+			if err != nil {
 				failures = append(failures, fmt.Sprintf("%s, which a run made and mapped, could not be unmapped "+
 					"(%v): %s", spec, err, strings.TrimSpace(out)))
-			}
 
-			break
+				break
+			}
+		}
+
+		// UNMAPPED ONLY ON THE TABLE'S WORD.
+		switch left, err := mappedDevices(ctx, rbd, spec); {
+		case err != nil:
+			failures = append(failures, fmt.Sprintf("%s, which a run made and mapped, was unmapped %d times, and "+
+				"whether any device of it is left could not be told: %v", spec, held, err))
+		case left > 0:
+			failures = append(failures, fmt.Sprintf("%s, which a run made and mapped, is still mapped %d times after "+
+				"%d unmaps", spec, left, held))
+		default:
+			t.Logf("realsandbox: unmapped %s, which a run made and left mapped %d times", spec, held)
 		}
 	}
 

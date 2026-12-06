@@ -41,6 +41,13 @@ func TestARecordedRBDCallIsReadOnlyInBilletsGrammar(t *testing.T) {
 		{"rename", []string{"rename", "cache/billet-l1", "cache/golden-l1"},
 			rbdCall{understood: true, removed: "cache/billet-l1", renamed: "cache/golden-l1"}},
 		{"a listing", with("--format", "json", "device", "list"), rbdCall{understood: true, conf: conf, identity: id}},
+		{"an unmap", with("device", "unmap", "cache/billet-l1"),
+			rbdCall{understood: true, unmaps: true, conf: conf, identity: id}},
+		{"a restore makes nothing of the runs'", with("trash", "restore", "-p", "cache", "--image-id", "ab12", "--image", "x"),
+			rbdCall{understood: true, conf: conf, identity: id}},
+		{"an image named by option, beside a create", []string{"create", "--image", "foo", "cache/bar"}, rbdCall{}},
+		{"an image id beside a map", []string{"--image-id", "ab12", "device", "map", "cache/bar"}, rbdCall{}},
+		{"a snapshot id beside a removal", []string{"rm", "--snap-id", "4", "cache/bar"}, rbdCall{}},
 		{"no pool", []string{"create", "image", "--size", "1"}, rbdCall{}},
 		{"a namespace in the spec", []string{"create", "a/ns/c", "--size", "1"}, rbdCall{}},
 		{"a namespace option", []string{"--namespace", "ns", "create", "a/b"}, rbdCall{}},
@@ -68,6 +75,7 @@ func TestARecordedRBDCallIsReadOnlyInBilletsGrammar(t *testing.T) {
 	} {
 		got := parseRBDCall(tc.args)
 		if got.understood != tc.want.understood || got.created != tc.want.created || got.mapped != tc.want.mapped ||
+			got.unmaps != tc.want.unmaps ||
 			got.removed != tc.want.removed || got.renamed != tc.want.renamed || got.conf != tc.want.conf ||
 			!slices.Equal(got.identity, tc.want.identity) {
 			t.Errorf("%s: %q read as %+v, want %+v", tc.name, tc.args, got, tc.want)
@@ -138,11 +146,27 @@ func TestEveryShapeTheStoreGivesIsRead(t *testing.T) {
 		"lock ls cache/i",
 		"import --image-feature layering - cache/golden-x",
 		"export cache/golden-x -",
+		"--format json config pool list cache",
+		// THE REAL TESTS' OWN CALLS, beside the store's (internal/e2e's real*_linux_test.go and
+		// the firecracker provider's realfirecracker_test.go).
+		"trash ls --format json cache",
+		"--rbd_blocklist_on_break_lock false rm cache/v",
+		"--rbd_blocklist_on_break_lock false trash rm cache/" + h,
+		"--rbd_blocklist_on_break_lock false snap purge cache/g",
+		"--format json ls cache",
+		"--format json info images/g",
+		"--rbd_blocklist_on_break_lock false snap rm cache/g@1",
 	} {
 		for _, prefix := range [][]string{
 			{"--id", "billet"},
 			{"--id", "billet", "--conf", "/etc/ceph/ceph.conf", "--keyring", "/etc/ceph/k", "--format", "json"},
+			{"--keyring", "/etc/ceph/k", "--id", "billet"},
 		} {
+			// --format ONCE, as every caller gives it.
+			if slices.Contains(prefix, "--format") && strings.Contains(shape, "--format") {
+				continue
+			}
+
 			args := append(slices.Clone(prefix), strings.Fields(shape)...)
 			if !parseRBDCall(args).understood {
 				t.Errorf("the store's %q is not read", args)

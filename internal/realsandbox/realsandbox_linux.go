@@ -1054,7 +1054,7 @@ func teardown(t *testing.T, s Sandbox, n sandboxNet, m *made) {
 	// THE SANDBOX'S rbd GOES FIRST, so no call of it begins once the teardown has, and
 	// the sweep below proves the end of every one begun (#1451).
 	if m.wrapper != "" {
-		if err := os.Remove(m.wrapper); err != nil {
+		if err := os.Remove(m.wrapper); err != nil && !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("realsandbox: remove the sandbox's rbd, so no call of it begins in the teardown: %v", err)
 		}
 	}

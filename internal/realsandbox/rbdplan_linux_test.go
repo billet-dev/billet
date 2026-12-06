@@ -64,6 +64,9 @@ func TestOnlyWhatTheRunsMadeAndMappedIsUnmapped(t *testing.T) {
 		endedCall("call.71", rbdCall{created: "cache/billet-i", conf: "/b.conf"}),
 		endedCall("call.72", rbdCall{mapped: "cache/billet-i", conf: "/a.conf"}),
 		endedCall("call.73", rbdCall{mapped: "cache/billet-i", conf: "/b.conf"}),
+		endedCall("call.75", rbdCall{created: "cache/billet-k", conf: "/a.conf"}),
+		endedCall("call.76", rbdCall{mapped: "cache/billet-k", conf: "/a.conf"}),
+		endedCall("call.77", rbdCall{mapped: "cache/billet-k", conf: "/b.conf"}),
 		failedCall("call.80", rbdCall{created: "cache/billet-j"}),
 		failedCall("call.81", rbdCall{removed: "cache/billet-j", renamed: "cache/golden-j"}),
 		endedCall("call.82", rbdCall{mapped: "cache/golden-j"}),
@@ -92,7 +95,8 @@ func TestOnlyWhatTheRunsMadeAndMappedIsUnmapped(t *testing.T) {
 	for _, says := range []string{"call.11: ", "call.13: ", "call.14: ", "call.15: a map of the snapshot",
 		"call.21: ", "cache/billet-e: mapped by a run, which also asked to remove it", "call.40: ",
 		"cache/billet-h: mapped by a run, which also asked to remove it",
-		"cache/billet-i: mapped by the runs on more than one cluster", "call.82: "} {
+		"cache/billet-i: mapped by the runs on more than one cluster",
+		"cache/billet-k: mapped by the runs on more than one cluster", "call.82: "} {
 		if !strings.Contains(report, says) {
 			t.Errorf("the report does not say %q:\n%s", says, report)
 		}

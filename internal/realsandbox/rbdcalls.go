@@ -15,8 +15,10 @@ type rbdCall struct {
 	understood bool
 	// created is the image a clone, create, cp or import made: pool/image.
 	created string
-	// mapped is what a device map named: an image, or a snapshot (pool/image@snap).
+	// mapped is what a device map named: an image, or a snapshot (pool/image@snap);
+	// unmaps says the call is a device unmap, which nothing may interrupt.
 	mapped string
+	unmaps bool
 	// removed is an image the call took away from its name (rm, trash mv, or the
 	// source of a rename); renamed is a rename's target.
 	removed, renamed string
@@ -29,27 +31,29 @@ type rbdCall struct {
 
 // rbdIdentityOptions take a value and say how to reach the cluster, each spelled one way
 // only, as billet's store spells it (ceph.Client.identity); rbdValueOptions take a value
-// and say nothing of it or of what a call makes, maps or removes. Nothing else that
-// takes a value is read.
+// and say nothing of it or of what a call makes, maps or removes; rbdSelectorOptions
+// take a value that names an image in place of a spec, which billet gives only to a
+// call that makes, maps and removes nothing, so one is read with no other. Nothing
+// else that takes a value is read.
 var (
 	rbdIdentityOptions = map[string]bool{"--id": true, "--conf": true, "--keyring": true}
 	rbdValueOptions    = map[string]bool{
 		"--format": true, "-p": true, "--size": true, "--image-feature": true, "-o": true,
-		"--rbd_blocklist_on_break_lock": true, "--object-size": true, "--image-id": true, "--snap-id": true,
-		"--from-snap": true, "--image": true,
+		"--rbd_blocklist_on_break_lock": true, "--object-size": true,
 	}
+	rbdSelectorOptions = map[string]bool{"--image-id": true, "--snap-id": true, "--from-snap": true, "--image": true}
 )
 
 // rbdFlags are the options billet's rbd calls give that take no value.
 var rbdFlags = map[string]bool{"--read-only": true, "--all": true}
 
-// rbdQuietVerbs are what billet's store asks of rbd that makes no image, maps nothing
-// and removes nothing; a verb not here, nor one that makes, maps or removes, is not
-// read. `trash restore` is here because what it brings back is no image the runs made,
-// so nothing maps it on their account.
+// rbdQuietVerbs are what billet's store and its real tests ask of rbd that makes no
+// image, maps nothing and removes nothing; a verb not here, nor one that makes, maps or
+// removes, is not read. `trash list`, `ls`, `rm` and `restore` are read with them: what
+// a restore brings back is no image the runs made, so nothing maps it on their account.
 var rbdQuietVerbs = map[string]bool{
 	"info": true, "ls": true, "status": true, "snap": true, "image-meta": true, "lock": true, "flatten": true,
-	"resize": true, "export": true, "diff": true, "children": true,
+	"resize": true, "export": true, "diff": true, "children": true, "config": true,
 }
 
 // rbdName is one component of a spec as billet names one: never a separator, a space or
@@ -63,6 +67,8 @@ func parseRBDCall(args []string) rbdCall {
 		words []string
 		pool  string
 		seen  = map[string]bool{}
+		// selected says an option named an image in place of a spec.
+		selected bool
 	)
 
 	for i := 0; i < len(args); i++ {
@@ -72,7 +78,7 @@ func parseRBDCall(args []string) rbdCall {
 		case a == "-":
 			words = append(words, a)
 		case rbdFlags[a]:
-		case rbdIdentityOptions[a] || rbdValueOptions[a]:
+		case rbdIdentityOptions[a] || rbdValueOptions[a] || rbdSelectorOptions[a]:
 			// EVERY VALUE OPTION ONCE, AND WITH A VALUE THAT IS ONE: never empty, never
 			// another option, so nothing can be read as a value it is not.
 			if seen[a] || i+1 >= len(args) || args[i+1] == "" || strings.HasPrefix(args[i+1], "-") {
@@ -80,6 +86,7 @@ func parseRBDCall(args []string) rbdCall {
 			}
 
 			seen[a] = true
+			selected = selected || rbdSelectorOptions[a]
 			i++
 
 			switch a {
@@ -143,7 +150,16 @@ func parseRBDCall(args []string) rbdCall {
 		verb = words[0]
 	}
 
+	quiet := verb == "device" && len(words) >= 2 && (words[1] == "list" || words[1] == "unmap") ||
+		verb == "trash" && len(words) >= 2 && (words[1] == "list" || words[1] == "ls" || words[1] == "rm" ||
+			words[1] == "restore") ||
+		rbdQuietVerbs[verb]
+
 	switch {
+	case selected && !quiet:
+		// AN OPTION THAT NAMES AN IMAGE, beside a call that makes, maps or removes one: rbd
+		// may act on that image and not the spec read here.
+		return rbdCall{}
 	case verb == "create" && len(words) == 2:
 		call.created, ok = spec(words[1], false)
 	case (verb == "clone" || verb == "cp" || verb == "copy") && len(words) == 3 && pool == "":
@@ -152,17 +168,17 @@ func parseRBDCall(args []string) rbdCall {
 		call.created, ok = spec(words[2], false)
 	case verb == "device" && len(words) == 3 && words[1] == "map", verb == "map" && len(words) == 2:
 		call.mapped, ok = spec(words[len(words)-1], true)
-	case verb == "device" && len(words) >= 2 && (words[1] == "list" || words[1] == "ls" || words[1] == "unmap"):
+	case verb == "device" && len(words) >= 2 && words[1] == "unmap":
+		call.unmaps = true
 	case (verb == "rm" || verb == "remove") && len(words) == 2:
 		call.removed, ok = spec(words[1], false)
 	case verb == "trash" && len(words) == 3 && words[1] == "mv":
 		call.removed, ok = spec(words[2], false)
-	case verb == "trash" && len(words) >= 2 && (words[1] == "list" || words[1] == "rm" || words[1] == "restore"):
 	case verb == "rename" && len(words) == 3 && pool == "":
 		if call.removed, ok = spec(words[1], false); ok {
 			call.renamed, ok = spec(words[2], false)
 		}
-	case rbdQuietVerbs[verb]:
+	case quiet:
 	default:
 		return rbdCall{}
 	}

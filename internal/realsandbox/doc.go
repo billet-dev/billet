@@ -39,12 +39,14 @@
 //     arguments NUL-separated, in the order the calls began, the rbd's own pid and start
 //     time, and its status. The teardown removes that rbd first; once its sweep proved
 //     every process ended, it ends a recorded rbd still running through a pidfd, its start
-//     time judged again, and unmaps by its spec, never by a device number, and never
-//     killing the unmap, each image a recorded call made and a recorded call mapped on the
-//     same cluster. It unmaps nothing at all where the sweep proved nothing, a record or a
-//     call cannot be read, or a recorded rbd is not proved ended; and never a spec the
-//     runs asked to remove or rename away, a snapshot's map, or an image they did not
-//     make. What it leaves of the runs' own maps fails the test.
+//     time judged again (an unmap never killed, only waited for), and unmaps by its spec,
+//     never by a device number and never killing the unmap, each image a recorded call
+//     made and a recorded call mapped on the same cluster, as often as the kernel's table
+//     maps it and never more often than the runs did. It unmaps nothing at all where the
+//     sweep proved nothing, a record or a call cannot be read, or a recorded rbd is not
+//     proved ended; and never a spec the runs asked to remove or rename away, a spec any
+//     call mapped on two clusters, a spec the table maps more often than the runs did, a
+//     snapshot's map, or an image they did not make. A refusal fails the test.
 //
 // The host must forward the uplink's traffic (its forward hook accepts it), as a node's host
 // role makes it; Docker's default FORWARD policy of DROP leaves a sandbox with no internet, and
