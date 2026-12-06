@@ -388,12 +388,13 @@ func TestTheOwnAddressIsRefusedBeforeTheStorageNetwork(t *testing.T) {
 	}
 
 	f := newFakeNft()
+	f.guardTable = guardTableOf(guardStorageSet, workspaceDrop, forwardAccept)
 	h := aHost(t, f)
 	h.own = heldOwn(t, "203.0.113.7")
 	h.Prepare(t.Context())
 
 	// THROUGH THE HOST, the binding it writes from holds the addresses it holds.
-	elsewhere, err := listed(t, "example.com").WithStorage([]netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")})
+	elsewhere, err := listed(t, "example.com").WithStorage([]netip.Prefix{netip.MustParsePrefix("10.20.0.0/24")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -404,7 +405,7 @@ func TestTheOwnAddressIsRefusedBeforeTheStorageNetwork(t *testing.T) {
 
 	written := scriptWith(t, f, "add chain inet billet_egress_routed job_"+guestKey)
 	if ownAt, storageAt := strings.Index(written, "ip daddr { 203.0.113.7/32 } goto deny_"+guestKey),
-		strings.Index(written, "meta mark set"); ownAt < 0 || storageAt < 0 || ownAt > storageAt {
+		strings.Index(written, "ip daddr { 10.20.0.0/24 }"); ownAt < 0 || storageAt < 0 || ownAt > storageAt {
 		t.Fatalf("the host wrote no refusal of its own address ahead of the storage network (%d, %d):\n%s", ownAt,
 			storageAt, written)
 	}
