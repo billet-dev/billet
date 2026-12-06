@@ -76,14 +76,20 @@ func TestARealAbandonOfAPoolWhoseDriveIsGone(t *testing.T) {
 	detached := false
 
 	t.Cleanup(func() {
-		_, _ = execRun(context.WithoutCancel(ctx), "dmsetup", "remove", "--retry", thinpool.PoolName)
+		// THE POOL MAY ALREADY BE GONE, which the test removed itself.
+		if _, err := execRun(context.WithoutCancel(ctx), "dmsetup", "remove", "--retry", thinpool.PoolName); err != nil {
+			t.Logf("cleanup: %v", err)
+		}
+
 		if !detached {
-			_, _ = execRun(context.WithoutCancel(ctx), "losetup", "-d", drive)
+			if _, err := execRun(context.WithoutCancel(ctx), "losetup", "-d", drive); err != nil {
+				t.Logf("cleanup: %v", err)
+			}
 		}
 	})
 
 	for _, label := range []string{thinpool.MetadataLabel, thinpool.DataLabel} {
-		if _, err := os.Lstat(filepath.Join("/dev/disk/by-partlabel", label)); err == nil {
+		if _, err := os.Lstat("/dev/disk/by-partlabel/" + label); err == nil {
 			t.Fatalf("this host already has a partition labelled %s", label)
 		}
 	}
@@ -93,14 +99,14 @@ func TestARealAbandonOfAPoolWhoseDriveIsGone(t *testing.T) {
 	run("", "partx", "--update", drive)
 	run("", "udevadm", "settle")
 
-	metadata := filepath.Join("/dev/disk/by-partlabel", thinpool.MetadataLabel)
-	data := filepath.Join("/dev/disk/by-partlabel", thinpool.DataLabel)
+	metadata := "/dev/disk/by-partlabel/" + thinpool.MetadataLabel
+	data := "/dev/disk/by-partlabel/" + thinpool.DataLabel
 
 	for _, p := range []string{metadata, data} {
 		waitFor(t, func() bool { _, err := os.Stat(p); return err == nil }, p+" to appear")
 	}
 
-	uevent, err := os.ReadFile(filepath.Join("/sys/class/block", filepath.Base(drive)+"p1", "uevent"))
+	uevent, err := os.ReadFile("/sys/class/block/" + filepath.Base(drive) + "p1/uevent")
 	t.Logf("the metadata partition's uevent (%v): %q", err, uevent)
 
 	pool, err := thinpool.New(thinpool.PoolName, metadata, data, execRun)
@@ -168,7 +174,7 @@ func TestARealAbandonOfAPoolWhoseDriveIsGone(t *testing.T) {
 	// THE DRIVE GOES: what the kernel's class lists of it, before and after, measured.
 	base := filepath.Base(drive)
 	listed := func(name string) bool {
-		_, err := os.Stat(filepath.Join("/sys/class/block", name, "dev"))
+		_, err := os.Stat("/sys/class/block/" + name + "/dev")
 		return err == nil
 	}
 

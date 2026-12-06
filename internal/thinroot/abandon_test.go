@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -64,7 +63,7 @@ func abandonedNode(t *testing.T) (string, *fakeStore, []string) {
 	return dir, store, origins
 }
 
-func quietLog() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
+func quietLog() *slog.Logger { return slog.New(slog.DiscardHandler) }
 
 func gone(context.Context) error { return nil }
 
@@ -204,7 +203,7 @@ func TestTheDriveIsProvedGoneUnderTheLockAndBeforeTheForget(t *testing.T) {
 		defer f.Close()
 
 		if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); !errors.Is(err, syscall.EWOULDBLOCK) {
-			return fmt.Errorf("the volumes' lock was not held while the drive was proved gone: %v", err)
+			return fmt.Errorf("the volumes' lock was not held while the drive was proved gone: %w", err)
 		}
 
 		if asked == 2 {
