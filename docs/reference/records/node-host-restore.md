@@ -26,6 +26,8 @@ Through the packaged `billet-node-backup.service`, as the timer starts it, on th
 
 On the reference node (read-only, 2026-12-06 04:16 UTC) the monitor's store is 87 MB and the kernels 225 MB, so its archive is a few hundred MB.
 
+After the review's changes (the store copied only under RocksDB's own lock, `/etc/billet` taken by an allowlist), the same host's backup at 11:14 UTC: 3.24 s with the upload, the monitor stopped 401 ms, `/etc/billet` giving `billet.yaml`, `network/` and `network.nft` and nothing else. RocksDB's lock is visible across cephadm's container: with the monitor running, a POSIX lock on its `store.db/LOCK` taken from the host was refused with `EAGAIN` (11:10 UTC), so a monitor still holding its store refuses the copy rather than tearing it.
+
 After the backup, the cluster was changed the way a day of work changes it: a snapshot of an image the backup held, a new image and a snapshot of it, a new auth key, and ten flag changes, which took the osdmap from epoch 355 to 367.
 
 ## The restore
