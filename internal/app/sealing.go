@@ -355,10 +355,11 @@ func currentKey(ctx context.Context, a *alloc.Allocator) (alloc.SealingKey, erro
 // back left it root's). A current key this host does not hold as the ledger recorded
 // it is ErrSealingKeyNotHeld, never answered by minting. A registration that loses a
 // race to another leaves its file, unnamed and never removed, and answers the winner
-// only once the winner is proved held here too.
-func MintSealingKey(ctx context.Context, a *alloc.Allocator, identityDir, deployment, by string) (string, bool,
-	[]string, error,
-) {
+// only once the winner is proved held here too. opts hold the registration where the
+// caller asks (alloc.AtControllerEpoch).
+func MintSealingKey(ctx context.Context, a *alloc.Allocator, identityDir, deployment, by string,
+	opts ...alloc.SealingWriteOption,
+) (string, bool, []string, error) {
 	current, err := currentKey(ctx, a)
 
 	switch {
@@ -379,7 +380,7 @@ func MintSealingKey(ctx context.Context, a *alloc.Allocator, identityDir, deploy
 
 	wrote := []string{id}
 
-	if err := a.RegisterSealingKey(ctx, id, fp, by); err != nil {
+	if err := a.RegisterSealingKey(ctx, id, fp, by, opts...); err != nil {
 		if winner, cerr := currentKey(ctx, a); errors.Is(err, alloc.ErrSealingKeyRefused) && cerr == nil {
 			if herr := keyHeld(ctx, identityDir, deployment, winner, nil); herr != nil {
 				return winner.ID, false, wrote, fmt.Errorf("made by another run: %w", notHeld(winner, herr))
@@ -418,10 +419,11 @@ func touchedOnFailure(id string) []string {
 // under it, and answers its id, how many data keys moved and the key files it wrote.
 // The current key must be held here as the ledger recorded it first: a rotation is
 // no way past a key that is lost. The new file is durable before the ledger names
-// it; a rotation the ledger refuses leaves it unnamed.
-func RotateSealingKey(ctx context.Context, a *alloc.Allocator, ring sealing.Ring, identityDir, by string) (
-	string, int, []string, error,
-) {
+// it; a rotation the ledger refuses leaves it unnamed. opts hold the rotation where the
+// caller asks (alloc.AtControllerEpoch).
+func RotateSealingKey(ctx context.Context, a *alloc.Allocator, ring sealing.Ring, identityDir, by string,
+	opts ...alloc.SealingWriteOption,
+) (string, int, []string, error) {
 	current, err := currentKey(ctx, a)
 	if err != nil {
 		return "", 0, nil, err
@@ -439,7 +441,7 @@ func RotateSealingKey(ctx context.Context, a *alloc.Allocator, ring sealing.Ring
 	ring.Expect(id, fp)
 
 	n, err := rewrapAndCommit(ctx, a, ring, id, func(read []alloc.DataKey, rewrapped map[string]string) (int, error) {
-		return a.RotateSealingKey(ctx, current.ID, id, fp, by, read, rewrapped)
+		return a.RotateSealingKey(ctx, current.ID, id, fp, by, read, rewrapped, opts...)
 	})
 	if err != nil {
 		return id, 0, []string{id}, fmt.Errorf("key %s is written to %s and not named by the ledger: %w", id,
