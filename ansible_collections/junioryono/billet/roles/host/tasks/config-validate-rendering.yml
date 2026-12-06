@@ -12,10 +12,10 @@
 # document the render and the upgrade's staging write, so these are its bytes.
 #
 # THE JUDGE IS THE BILLET THAT WILL READ THE FILE: on an ordinary converge the
-# managed binary (billet_exclusion_binary, /usr/bin/billet unless the inventory
-# names billet_managed_binary), which the converge does not change and the
-# services run, the post-install check of /usr/bin/billet staying the backstop
-# where an inventory names another; in a binary upgrade the candidate the
+# managed binary (billet_exclusion_binary: /usr/bin/billet, which the converge
+# does not change and the services and the post-install check run; only the
+# collection's gates name another through billet_managed_binary, which a
+# deployment leaves empty); in a binary upgrade the candidate the
 # preparation staged, which judges even a rendering whose bytes are unchanged,
 # since a new release may refuse what the old one read. On an ordinary converge
 # a rendering equal to a regular installed file byte for byte changes nothing

@@ -25,6 +25,8 @@ if [ -z "$billet" ]; then
     (cd "$repo_root" && go build -o "$work/billet" ./cmd/billet)
     billet=$work/billet
 fi
+# ABSOLUTE, because a case links its candidate to it from another directory.
+billet=$(CDPATH= cd -- "$(dirname -- "$billet")" && pwd)/$(basename -- "$billet")
 
 ANSIBLE_COLLECTIONS_PATH="$collections_root:$HOME/.ansible/collections:/usr/share/ansible/collections" \
     PYTHONDONTWRITEBYTECODE=1 exec ansible-playbook \
