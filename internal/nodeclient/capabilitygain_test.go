@@ -127,6 +127,135 @@ func TestAGainedWorkspaceCapabilityReachesThePlane(t *testing.T) {
 	}
 }
 
+// WHAT A NODE SAYS OF ITS OWN ADDRESS REACHES THE PLANE BOTH WAYS (#1509): a node whose answer went
+// stale registers again saying could-not-tell, so the plane stops placing what needs a yes, and again
+// saying yes once its probe answers; the word is read on its own after each sweep, never by asking the
+// whole capability, and a word unchanged registers nothing.
+func TestWhatANodeSaysOfItsOwnAddressReachesThePlaneBothWays(t *testing.T) {
+	t.Parallel()
+
+	var (
+		mu   sync.Mutex
+		seen []*nodeapi.WorkspaceCapability
+	)
+
+	_, c := harnessBehind(t, 5*time.Second, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/v1/register" {
+				body, err := io.ReadAll(r.Body)
+				if err != nil {
+					t.Errorf("read a registration: %v", err)
+				}
+
+				var req nodeapi.RegisterRequest
+				if err := json.Unmarshal(body, &req); err != nil {
+					t.Errorf("decode a registration: %v", err)
+				}
+
+				mu.Lock()
+				seen = append(seen, req.Workspaces)
+				mu.Unlock()
+
+				r.Body = io.NopCloser(bytes.NewReader(body))
+			}
+
+			next.ServeHTTP(w, r)
+		})
+	})
+
+	var (
+		saidMu sync.Mutex
+		said   = nodeapi.OwnAddressRefused
+		asked  atomic.Int32
+	)
+
+	say := func(word string) {
+		saidMu.Lock()
+		defer saidMu.Unlock()
+
+		said = word
+	}
+
+	compute := &fakeCompute{}
+	swept := func() int {
+		compute.mu.Lock()
+		defer compute.mu.Unlock()
+
+		return compute.swept
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+
+	go func() {
+		done <- nodeclient.Run(ctx, c, compute, nodeclient.LoopOptions{
+			VCPU: testNodeVCPU, Memory: testNodeMemory, Provider: config.ProviderDocker,
+			GuestOS: []config.GuestOS{config.GuestLinux}, Deployment: deployment,
+			Log: slog.New(slog.DiscardHandler), Backoff: 20 * time.Millisecond, SweepEvery: 20 * time.Millisecond,
+			Workspaces: &nodeapi.WorkspaceCapability{Store: "ceph:s/p", Runs: true, Browsers: true,
+				OwnAddress: nodeapi.OwnAddressRefused},
+			WorkspacesNow: func(context.Context) *nodeapi.WorkspaceCapability {
+				asked.Add(1)
+
+				return nil
+			},
+			OwnAddressNow: func() string {
+				saidMu.Lock()
+				defer saidMu.Unlock()
+
+				return said
+			},
+		})
+	}()
+
+	t.Cleanup(func() {
+		cancel()
+
+		if err := <-done; err != nil && !errors.Is(err, context.Canceled) {
+			t.Errorf("the loop stopped for a reason other than shutdown: %v", err)
+		}
+	})
+
+	registered := func() []*nodeapi.WorkspaceCapability {
+		mu.Lock()
+		defer mu.Unlock()
+
+		return append([]*nodeapi.WorkspaceCapability(nil), seen...)
+	}
+
+	saying := func(word string) func() bool {
+		return func() bool {
+			got := registered()
+
+			return len(got) > 0 && got[len(got)-1] != nil && got[len(got)-1].OwnAddress == word
+		}
+	}
+
+	waitUntil(t, "the first registration", func() bool { return len(registered()) > 0 })
+
+	// UNCHANGED: nothing more registered.
+	first, sweeps := len(registered()), swept()
+	waitUntil(t, "three more sweeps", func() bool { return swept() >= sweeps+3 })
+
+	if got := len(registered()); got != first {
+		t.Fatalf("the node registered %d more times with its own address's word unchanged", got-first)
+	}
+
+	say(nodeapi.OwnAddressUnlearned)
+	waitUntil(t, "a registration saying could-not-tell", saying(nodeapi.OwnAddressUnlearned))
+
+	if last := registered()[len(registered())-1]; !last.Runs || !last.Browsers {
+		t.Fatalf("the registration that fell to could-not-tell said %+v, want what the node runs kept", last)
+	}
+
+	say(nodeapi.OwnAddressRefused)
+	waitUntil(t, "a registration saying yes again", saying(nodeapi.OwnAddressRefused))
+
+	if n := asked.Load(); n != 0 {
+		t.Fatalf("the whole capability was asked for %d times for the own address's word alone", n)
+	}
+}
+
 // waitUntil waits, within a bound, for cond.
 func waitUntil(t *testing.T, what string, cond func() bool) {
 	t.Helper()

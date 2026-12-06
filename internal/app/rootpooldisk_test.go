@@ -387,8 +387,10 @@ func TestAPoolNodesDiskHasEveryCapabilityTheProviderAsksFor(t *testing.T) {
 	// A LAUNCH'S DISK, chosen by RootDiskFor: a job's never boots a completion root or
 	// restores a golden (rootUseOf gives both the store's), and the store's makes its clone
 	// only where it names, which a disk without RecordingRootDisk does.
+	// A job's root on the pool is never held either: nothing of it is written back to the
+	// store (#1554).
 	has(reflect.TypeFor[*thinroot.Disk](), "a job's root disk on a pool node", onLaunch, "completionRootResolver",
-		"GoldenRootDisk")
+		"GoldenRootDisk", "HeldRootDisk")
 	has(reflect.TypeFor[cephRootDisk](), "the store's root disk on a pool node", onLaunch, "RecordingRootDisk")
 }
 

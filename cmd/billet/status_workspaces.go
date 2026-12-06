@@ -187,7 +187,9 @@ func ownAddressLines(hosts map[string]string, required bool) []string {
 		case alloc.OwnAddressNo:
 			why = "learns none (no node.egress.own_address)"
 		case alloc.OwnAddressCouldNotTell:
-			why = "learns one and has learned none yet; placed no workspace or browser session until it does"
+			why = "learns one and cannot vouch for refusing it now (none learned yet, its probe silent for more " +
+				"than an hour, or its record unreadable: `billet check` on the node says which); placed no " +
+				"workspace or browser session until it can"
 		default:
 			why = "too old to say"
 		}

@@ -2,12 +2,28 @@ package egress
 
 import (
 	"encoding/binary"
+	"errors"
 	"net/netip"
 	"slices"
 	"strings"
 	"syscall"
 	"testing"
 )
+
+// parseRouteDump reads one receive holding a whole RTM_GETROUTE dump, as dumpReader reads it, with
+// the sequence and port 0: what these tests write by hand.
+func parseRouteDump(dump []byte) ([]netip.Prefix, error) {
+	d := &dumpReader{what: routesWhat}
+	if err := d.read(dump); err != nil {
+		return nil, err
+	}
+
+	if !d.done {
+		return nil, errors.New("egress: this host's routes were not read to their end")
+	}
+
+	return routesOf(d.msgs)
+}
 
 // routeAttr is one rtnetlink attribute, padded to four bytes.
 func routeAttr(kind uint16, value []byte) []byte {

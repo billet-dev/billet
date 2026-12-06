@@ -181,14 +181,28 @@ func NodeWorkspaceCapability(ctx context.Context, p provider.Provider, log *slog
 	// one that learns none omits it, so its registration reaches an older plane as before. SAID
 	// WHATEVER OF THE THREE IT DOES (#1511): a host that runs sessions or builds goldens, and no
 	// workspace yet, is placed them only on its yes where that is required.
-	if refuser, ok := p.(provider.OwnAddressRefuser); ok {
-		switch learns, refuses := refuser.OwnAddress(); {
-		case refuses:
-			c.OwnAddress = nodeapi.OwnAddressRefused
-		case learns:
-			c.OwnAddress = nodeapi.OwnAddressUnlearned
-		}
-	}
+	c.OwnAddress = NodeOwnAddress(p)
 
 	return &c
+}
+
+// NodeOwnAddress is what p's node says of refusing its own public address now (#1437, #1509): yes
+// while it vouches for it, could-not-tell while it learns one and cannot (none learned, its probe
+// silent past egress.OwnAddressFreshFor, or its record unreadable), and nothing for a node that learns
+// none, which a registration omits so it reaches an older plane as before. Read cheaply, changing
+// nothing, after every sweep.
+func NodeOwnAddress(p provider.Provider) string {
+	refuser, ok := p.(provider.OwnAddressRefuser)
+	if !ok {
+		return ""
+	}
+
+	switch learns, refuses := refuser.OwnAddress(); {
+	case refuses:
+		return nodeapi.OwnAddressRefused
+	case learns:
+		return nodeapi.OwnAddressUnlearned
+	}
+
+	return ""
 }
