@@ -25,9 +25,9 @@ type WorkspaceSuspensions interface {
 	// RemoveResumedSnapshot removes the suspension's snapshot and stamp from root once its
 	// resumed guest is proved running.
 	RemoveResumedSnapshot(ctx context.Context, root, deployment, generation string) error
-	// DiscardSuspended removes deployment's suspended disk of generation, its snapshot first;
-	// one already gone is success.
-	DiscardSuspended(ctx context.Context, generation, deployment string) error
+	// DiscardSuspended removes deployment's suspended disk of workspace's generation, its
+	// snapshot first; one already gone is success, and one of another workspace is refused.
+	DiscardSuspended(ctx context.Context, generation, deployment, workspace string) error
 	// SnapshotVolumeGeneration takes the suspension's snapshot of deployment's checkout volume.
 	SnapshotVolumeGeneration(ctx context.Context, volume, deployment, generation string) error
 	// VolumeGenerationClean reports whether nothing was written to the volume since that

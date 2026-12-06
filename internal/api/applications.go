@@ -53,6 +53,10 @@ type ApplicationView struct {
 	// EmbedOriginsUnreadable says the ledger holds a list billet did not write.
 	EmbedOrigins           []string
 	EmbedOriginsUnreadable bool
+	// AllowedHosts are the only hosts its sessions may reach (#1031), nil for none, and
+	// AllowedHostsUnreadable says the ledger holds a list billet did not write.
+	AllowedHosts           []string
+	AllowedHostsUnreadable bool
 	// Webhook is where its events' deliveries stand (#1028), read only for a key that
 	// reads its events.
 	Webhook WebhookView
@@ -87,6 +91,13 @@ type ApplicationResponse struct {
 	// EmbedOriginsUnreadable says the ledger holds a list of embed origins billet did not
 	// write: the live view is framed nowhere until they are set again. Absent otherwise.
 	EmbedOriginsUnreadable bool `json:"embed_origins_unreadable,omitempty"`
+	// AllowedHosts are the only hosts the application's sessions may reach (#1031), set by
+	// its operator, sorted; absent, its sessions reach every public destination unless a
+	// context or a session names a list.
+	AllowedHosts []string `json:"allowed_hosts,omitempty" nullable:"false"`
+	// AllowedHostsUnreadable says the ledger holds a list of allowed hosts billet did not
+	// write: no session starts until its operator sets them again. Absent otherwise.
+	AllowedHostsUnreadable bool `json:"allowed_hosts_unreadable,omitempty"`
 	// Webhook is where the application's events' deliveries stand (#1028), shown to a key
 	// that reads its events (events:read) and absent for any other: its operator sets the
 	// webhook, and its address and secrets are never shown here.
@@ -234,6 +245,8 @@ func (a *API) application(w http.ResponseWriter, r *http.Request, g *webauth.Gra
 	if out.EmbedOrigins == nil {
 		out.EmbedOrigins = []string{}
 	}
+
+	out.AllowedHosts, out.AllowedHostsUnreadable = v.AllowedHosts, v.AllowedHostsUnreadable
 
 	if g.Permits(webauth.ScopeEventsRead) {
 		out.Webhook = &ApplicationWebhookResponse{Configured: v.Webhook.Configured, Pending: v.Webhook.Pending,

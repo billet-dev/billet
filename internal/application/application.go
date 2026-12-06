@@ -197,6 +197,9 @@ const (
 	EventWebhookSecretRotated = "webhook_secret_rotated"
 	EventWebhookRemoved       = "webhook_removed"
 	EventWebhookTested        = "webhook_tested"
+	// EventAllowedHosts is its allowed hosts set or cleared by its operator (#1031): the
+	// list it now names, or none.
+	EventAllowedHosts = "allowed_hosts"
 )
 
 // What the audit records of what an application did, or was done for it, with what

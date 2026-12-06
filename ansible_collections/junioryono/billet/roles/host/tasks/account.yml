@@ -54,6 +54,10 @@
       - ca-certificates
       - ceph-common
       - dnsmasq-base
+      # dmsetup, which maps a suspended workspace's encrypted scratch through dm-crypt;
+      # util-linux gives it its loop device and e2fsprogs its filesystem
+      # (junioryono/billet#514).
+      - dmsetup
       - e2fsprogs
       - iproute2
       - kmod

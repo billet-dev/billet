@@ -28,10 +28,10 @@ const insertBrowserSession = `-- name: InsertBrowserSession :exec
 INSERT INTO browser_sessions
    (id, application_id, key_id, context_id, interactive, golden_id, state, epoch, compute_id,
     asked, learn, idle_timeout_s, deadline, start_by, last_activity_at, created_at, persist,
-    from_version, keep_alive_run)
+    from_version, keep_alive_run, allowed_hosts)
 VALUES ($1, $2, $3, $4, $5, $6, $7, 0,
         $8, $9, $10, $11, $12, $13, $14,
-        $15, $16, $17, $18)
+        $15, $16, $17, $18, $19)
 `
 
 type InsertBrowserSessionParams struct {
@@ -53,6 +53,7 @@ type InsertBrowserSessionParams struct {
 	Persist        int64
 	FromVersion    string
 	KeepAliveRun   string
+	AllowedHosts   string
 }
 
 // Browser sessions: an application's run of a browser, a fork of a browser golden its
@@ -77,6 +78,7 @@ func (q *Queries) InsertBrowserSession(ctx context.Context, arg InsertBrowserSes
 		arg.Persist,
 		arg.FromVersion,
 		arg.KeepAliveRun,
+		arg.AllowedHosts,
 	)
 	return err
 }
@@ -121,7 +123,8 @@ const listBrowserSessions = `-- name: ListBrowserSessions :many
 SELECT id, application_id, key_id, context_id, interactive, golden_id, state, epoch, compute_id,
        asked, learn, identity, launch, product, idle_timeout_s, deadline, start_by,
        last_activity_at, request, release_reason, requested_by, requested_at, restore_ms,
-       start_ms, created_at, started_at, ended_at, detail, persist, from_version, keep_alive_run
+       start_ms, created_at, started_at, ended_at, detail, persist, from_version, keep_alive_run,
+       allowed_hosts
   FROM browser_sessions
  WHERE (CAST($1 AS BIGINT) = 1 OR state NOT IN ('released', 'failed'))
  ORDER BY created_at DESC, id
@@ -175,6 +178,7 @@ func (q *Queries) ListBrowserSessions(ctx context.Context, arg ListBrowserSessio
 			&i.Persist,
 			&i.FromVersion,
 			&i.KeepAliveRun,
+			&i.AllowedHosts,
 		); err != nil {
 			return nil, err
 		}
@@ -193,7 +197,8 @@ const listBrowserSessionsOfApplication = `-- name: ListBrowserSessionsOfApplicat
 SELECT id, application_id, key_id, context_id, interactive, golden_id, state, epoch, compute_id,
        asked, learn, identity, launch, product, idle_timeout_s, deadline, start_by,
        last_activity_at, request, release_reason, requested_by, requested_at, restore_ms,
-       start_ms, created_at, started_at, ended_at, detail, persist, from_version, keep_alive_run
+       start_ms, created_at, started_at, ended_at, detail, persist, from_version, keep_alive_run,
+       allowed_hosts
   FROM browser_sessions
  WHERE application_id = $1
    AND (CAST($2 AS BIGINT) = 1 OR state NOT IN ('released', 'failed'))
@@ -249,6 +254,7 @@ func (q *Queries) ListBrowserSessionsOfApplication(ctx context.Context, arg List
 			&i.Persist,
 			&i.FromVersion,
 			&i.KeepAliveRun,
+			&i.AllowedHosts,
 		); err != nil {
 			return nil, err
 		}
@@ -267,7 +273,8 @@ const listOpenBrowserSessions = `-- name: ListOpenBrowserSessions :many
 SELECT id, application_id, key_id, context_id, interactive, golden_id, state, epoch, compute_id,
        asked, learn, identity, launch, product, idle_timeout_s, deadline, start_by,
        last_activity_at, request, release_reason, requested_by, requested_at, restore_ms,
-       start_ms, created_at, started_at, ended_at, detail, persist, from_version, keep_alive_run
+       start_ms, created_at, started_at, ended_at, detail, persist, from_version, keep_alive_run,
+       allowed_hosts
   FROM browser_sessions
  WHERE state NOT IN ('released', 'failed')
  ORDER BY created_at, id
@@ -315,6 +322,7 @@ func (q *Queries) ListOpenBrowserSessions(ctx context.Context) ([]BrowserSession
 			&i.Persist,
 			&i.FromVersion,
 			&i.KeepAliveRun,
+			&i.AllowedHosts,
 		); err != nil {
 			return nil, err
 		}
@@ -333,7 +341,8 @@ const readBrowserSession = `-- name: ReadBrowserSession :one
 SELECT id, application_id, key_id, context_id, interactive, golden_id, state, epoch, compute_id,
        asked, learn, identity, launch, product, idle_timeout_s, deadline, start_by,
        last_activity_at, request, release_reason, requested_by, requested_at, restore_ms,
-       start_ms, created_at, started_at, ended_at, detail, persist, from_version, keep_alive_run
+       start_ms, created_at, started_at, ended_at, detail, persist, from_version, keep_alive_run,
+       allowed_hosts
   FROM browser_sessions WHERE id = $1
 `
 
@@ -372,6 +381,7 @@ func (q *Queries) ReadBrowserSession(ctx context.Context, id string) (BrowserSes
 		&i.Persist,
 		&i.FromVersion,
 		&i.KeepAliveRun,
+		&i.AllowedHosts,
 	)
 	return i, err
 }
@@ -380,7 +390,8 @@ const readBrowserSessionOfCompute = `-- name: ReadBrowserSessionOfCompute :one
 SELECT id, application_id, key_id, context_id, interactive, golden_id, state, epoch, compute_id,
        asked, learn, identity, launch, product, idle_timeout_s, deadline, start_by,
        last_activity_at, request, release_reason, requested_by, requested_at, restore_ms,
-       start_ms, created_at, started_at, ended_at, detail, persist, from_version, keep_alive_run
+       start_ms, created_at, started_at, ended_at, detail, persist, from_version, keep_alive_run,
+       allowed_hosts
   FROM browser_sessions WHERE compute_id = $1
 `
 
@@ -420,6 +431,7 @@ func (q *Queries) ReadBrowserSessionOfCompute(ctx context.Context, computeID str
 		&i.Persist,
 		&i.FromVersion,
 		&i.KeepAliveRun,
+		&i.AllowedHosts,
 	)
 	return i, err
 }
