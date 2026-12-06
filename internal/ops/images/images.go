@@ -2249,6 +2249,10 @@ func nodeKernelDir(cfg *config.Config) string {
 	return DefaultKernelDir
 }
 
+// NodeKernelDir is nodeKernelDir for another command family: a node host's backup
+// archives the kernels a published generation names from where they really are (#1574).
+func NodeKernelDir(cfg *config.Config) string { return nodeKernelDir(cfg) }
+
 // configuredKernelName is the managed kernel this node is set to boot, if it is
 // one billet is responsible for.
 //

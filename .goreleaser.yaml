@@ -106,6 +106,12 @@ nfpms:
         dst: /usr/lib/systemd/system/billet-backup.service
       - src: deploy/billet-backup.timer
         dst: /usr/lib/systemd/system/billet-backup.timer
+      # A NODE HOST'S BACKUP (#1574), not enabled either: it stops the cluster's
+      # monitor for a moment each run and sends the cluster's keys to backup.s3.
+      - src: deploy/billet-node-backup.service
+        dst: /usr/lib/systemd/system/billet-node-backup.service
+      - src: deploy/billet-node-backup.timer
+        dst: /usr/lib/systemd/system/billet-node-backup.timer
 
       # BOTH OF THESE ARE ENABLED BY postinstall, AND THAT IS THE ONE EXCEPTION.
       # The upgrade timer acts only on a rollout the ledger already records, the

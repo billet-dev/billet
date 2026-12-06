@@ -1,0 +1,85 @@
+---
+# A NODE HOST'S BACKUP (#1574): the units the package ships, rendered here because this
+# fleet installs no package, on every host whose node is enabled; the timer enabled only
+# under billet_node_backup_timer, which is false unless the inventory says so, since each
+# run stops the cluster's monitor for a moment and sends the cluster's keys to
+# backup.s3. A host whose node is not enabled has them removed.
+#
+# THE ARCHIVE STORE'S CREDENTIAL, on a host with no instance role, is the file the
+# inventory names in billet_node_backup_env_src (AWS_ACCESS_KEY_ID and
+# AWS_SECRET_ACCESS_KEY), installed root's and 0600 at /etc/billet/backup.env, which
+# the unit reads and no archive ever carries; never shown in a diff or a log.
+
+- name: Install the node host backup units
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - billet-node-backup.service
+    - billet-node-backup.timer
+  become: true
+  notify: Reload systemd
+  when: billet_enable_node | bool
+
+- name: Install the node host backup's archive store credential
+  ansible.builtin.copy:
+    src: "{{ billet_node_backup_env_src }}"
+    dest: /etc/billet/backup.env
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+  diff: false
+  become: true
+  when:
+    - billet_enable_node | bool
+    - billet_node_backup_env_src | length > 0
+
+- name: Apply node host backup unit changes
+  ansible.builtin.meta: flush_handlers
+
+# THE TIMER, NOT THE SERVICE: a oneshot enabled directly runs at every boot and then
+# never again.
+- name: Enable or disable the node host backup timer
+  ansible.builtin.systemd_service:
+    name: billet-node-backup.timer
+    enabled: "{{ billet_node_backup_timer | bool }}"
+    state: "{{ 'started' if billet_node_backup_timer | bool else 'stopped' }}"
+  become: true
+  when:
+    - billet_enable_node | bool
+    - not ansible_check_mode
+  notify: billet unit files changed
+
+- name: Inspect the node host backup timer on a host whose node is not enabled
+  ansible.builtin.stat:
+    path: /etc/systemd/system/billet-node-backup.timer
+  register: billet_node_backup_timer_unit
+  become: true
+  when: not billet_enable_node | bool
+
+- name: Stop and disable the node host backup timer on a host whose node is not enabled
+  ansible.builtin.systemd_service:
+    name: billet-node-backup.timer
+    enabled: false
+    state: stopped
+  become: true
+  when:
+    - not billet_enable_node | bool
+    - billet_node_backup_timer_unit.stat.exists
+    - not ansible_check_mode
+  notify: billet unit files changed
+
+- name: Remove the node host backup units from a host whose node is not enabled
+  ansible.builtin.file:
+    path: "/etc/systemd/system/{{ item }}"
+    state: absent
+  loop:
+    - billet-node-backup.timer
+    - billet-node-backup.service
+  become: true
+  notify: Reload systemd
+  when: not billet_enable_node | bool

@@ -684,6 +684,12 @@
       ansible.builtin.import_tasks: backup.yml
       when: not billet_retirement_node_ordinary | bool
 
+    # A NODE HOST'S BACKUP (#1574), never on the retained route, whose writes are
+    # admitted one destination at a time.
+    - name: Configure or remove the node host backup timer
+      ansible.builtin.import_tasks: node-backup.yml
+      when: not billet_retirement_node_ordinary | bool
+
     # BEFORE services.yml, which restarts the node on the configuration naming the pool;
     # never on the retained route, which takes up nothing new.
     - name: Give the root pool its drive
