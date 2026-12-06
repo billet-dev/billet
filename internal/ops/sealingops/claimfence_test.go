@@ -226,8 +226,8 @@ func TestInitAnswersACurrentKeyWithoutAProof(t *testing.T) {
 
 	// AND THAT ANSWER'S WRITE IS HELD TO NO CLAIM, so a registration it did not foresee is
 	// refused by the write itself.
-	old := mintSealingKey
-	t.Cleanup(func() { mintSealingKey = old })
+	oldMint := mintSealingKey
+	t.Cleanup(func() { mintSealingKey = oldMint })
 	var handed []alloc.SealingWriteOption
 	mintSealingKey = func(_ context.Context, _ *alloc.Allocator, _, _, _ string, opts ...alloc.SealingWriteOption) (
 		string, bool, []string, error,
