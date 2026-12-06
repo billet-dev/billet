@@ -55,6 +55,13 @@ const (
 	// it is opened once for each ask.
 	StreamWorkspaceAgentStart   StreamKind = "workspace-agent-start"
 	StreamWorkspaceAgentRestart StreamKind = "workspace-agent-restart"
+	// StreamWorkspacePublish is billet's publish of a scheduled run's branch (#1321,
+	// VersionPublish), named by its compute lease, the branch and whether it is pushed: the
+	// node writes the one request the open names to the guest's checkout service, a head read
+	// or a push to the repository the node recorded for the workspace, never one the plane or
+	// the guest names, and the stream carries the guest's answer alone, which the node never
+	// reads. A push changes the remote, so it is opened once for each ask.
+	StreamWorkspacePublish StreamKind = "workspace-publish"
 	// StreamBrowserCDP is a browser session's DevTools endpoint (the guest engine's port
 	// 5154, ADR-042), named by its compute lease: an application's CDP client, byte for
 	// byte (#1022). On the interactive channel.
@@ -134,6 +141,10 @@ type StreamOpen struct {
 	Session string `json:"session,omitempty"`
 	// Profile is a profile stream's direction and pack (StreamBrowserProfile).
 	Profile *ProfileTransfer `json:"profile,omitempty"`
+	// Branch is the branch a publish names, and Push whether it is pushed or its commit only
+	// read (StreamWorkspacePublish, VersionPublish).
+	Branch string `json:"branch,omitempty"`
+	Push   bool   `json:"push,omitempty"`
 }
 
 // The codes a node refuses a stream with. The vocabulary is closed; a reason beside
@@ -152,4 +163,7 @@ const (
 	StreamUnknownKind = "unknown_kind"
 	// StreamUnavailable is a node that could not reach the guest or could not tell.
 	StreamUnavailable = "unavailable"
+	// StreamGoldenTooOld is a workspace whose golden's guest cannot do what the stream asks
+	// (a publish, VersionPublish): its golden must be built again.
+	StreamGoldenTooOld = "golden_too_old"
 )

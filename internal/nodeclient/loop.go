@@ -186,6 +186,19 @@ type LoopOptions struct {
 	// workspaces is what every registration of this process says, made by Run from
 	// Workspaces and grown by WorkspacesNow.
 	workspaces *workspaceCapability
+	// ImagesNow reads which of the guest images named this node holds a generation of
+	// that passed verification for its guest contract (#1544), asked of the images its
+	// plane's last answer named while one of them is not yet said, every ImagesEvery
+	// (DefaultImagesEvery when zero); an error is could-not-tell, which says nothing. Nil
+	// is a node that says nothing of its images, as every node but a Firecracker one.
+	ImagesNow   func(ctx context.Context, names []string) ([]string, error)
+	ImagesEvery time.Duration
+	// GainWait is how long a gain waits for nothing handed out to be in flight before the
+	// node takes no more work and registers it once what is in flight ends (#1302, #1544);
+	// DefaultGainWait when zero.
+	GainWait time.Duration
+	// images is what every registration of this process says of its guest images.
+	images *guestImages
 	// MemoryGuard is what this node's memory guard holds its purchases to (#754), and
 	// ReadMemory what reads its host's memory and the launches it has in progress,
 	// false when it cannot tell; both nil for a node that is not guarded.
@@ -313,7 +326,7 @@ func (o LoopOptions) ended(ending nodeending.Ending, drainRequested bool) {
 // came back claiming different capacity would move the fleet's arithmetic
 // underneath work it is still holding.
 func (o LoopOptions) registration() Registration {
-	return Registration{
+	reg := Registration{
 		Provider:   o.Provider,
 		GuestOS:    o.GuestOS,
 		Deployment: o.Deployment,
@@ -339,6 +352,11 @@ func (o LoopOptions) registration() Registration {
 		CodeBuildRegion:           o.CodeBuildRegion,
 		Workspaces:                o.workspaceCapability(),
 	}
+	// AND THE IMAGES IT HOLDS, which the client sends only on a wire negotiated at their
+	// version (#1544).
+	reg.Images, reg.ImagesKnown = o.images.get()
+
+	return reg
 }
 
 // workspaceCapability is what a registration says of workspaces: what this process has
@@ -421,6 +439,15 @@ func Run(ctx context.Context, c *Client, compute Compute, opts LoopOptions) erro
 
 	// ONE RECORD OF WHAT IS PUBLISHED, shared by every copy of opts below.
 	opts.workspaces = newWorkspaceCapability(opts.Workspaces)
+	opts.images = &guestImages{}
+
+	if opts.ImagesEvery <= 0 {
+		opts.ImagesEvery = DefaultImagesEvery
+	}
+
+	if opts.GainWait <= 0 {
+		opts.GainWait = DefaultGainWait
+	}
 
 	// STARTED ONCE, AFTER THE FIRST SUCCESSFUL REGISTRATION, and stopped with Run.
 	//
@@ -717,8 +744,9 @@ func register(
 }
 
 // errCapabilityGained ends serve when a sweep finds this node can do more with
-// workspaces than its registration said: the answer is to register again, which says it.
-var errCapabilityGained = errors.New("nodeclient: this node can do more with workspaces than it registered")
+// workspaces, or holds more guest images, than its registration said: the answer is to
+// register again, which says it.
+var errCapabilityGained = errors.New("nodeclient: this node can do more than it registered")
 
 // errControlPlaneLost ends serve when the controller a node is registered with
 // has stopped answering and the node knows another: the answer is to register
@@ -1671,8 +1699,28 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 	// unanswered counts the polls in a row the controller gave no answer to.
 	unanswered := 0
 
-	// gained says a sweep found this node can do more with workspaces than it registered.
-	var gained atomic.Bool
+	// gained says a sweep found this node can do more with workspaces than it registered,
+	// and imagesGained that it holds guest images it has not said, or has said nothing of
+	// what its plane asked (#1544). The store is read beside the loop, one read at a time
+	// (imagesReading), next at imagesAt, and every read is joined before serve returns.
+	var gained, imagesGained, imagesReading atomic.Bool
+	var imagesAt atomic.Int64
+	var imagesReads sync.WaitGroup
+	// gainAt is when a gain was found, nil while none waits, set where it is found, which
+	// may be the destroys' line (gainFound); and answered whether this process's last
+	// request to its plane was answered: its registration, then each poll. A gain is
+	// registered only while it is.
+	var gainAt atomic.Pointer[time.Time]
+	answered := true
+	gainFound := func() {
+		now := time.Now()
+		gainAt.CompareAndSwap(nil, &now)
+	}
+	imagesCtx, endImages := context.WithCancel(ctx)
+	defer func() {
+		endImages()
+		imagesReads.Wait()
+	}()
 
 	tend := func() error {
 		custody.Lock()
@@ -1709,10 +1757,11 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 
 		// ONCE THE SWEEP HAS RUN, which is what readies an egress host whose namespace's
 		// tables another node held (#1302), whether it ran here or in the destroys' line:
-		// what it adds is registered again, after the next poll this process is still
-		// answered by. Not while draining, which takes no work.
+		// what it adds is registered again, at the top of the loop below. Not while
+		// draining, which takes no work.
 		if !draining && opts.WorkspacesNow != nil && opts.workspaces.awaiting() &&
 			opts.workspaces.gain(opts.WorkspacesNow(ctx)) {
+			gainFound()
 			gained.Store(true)
 		}
 	}
@@ -1766,7 +1815,84 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 			sweepAt = time.Now().Add(opts.SweepEvery)
 		}
 
+		// A GUEST IMAGE ASKED ABOUT IS READ FOR UNTIL IT IS SAID (#1544): a host that
+		// registered before its image was imported is placed none of the work that image
+		// boots until it registers again saying it holds it, and one whose registration did
+		// not say (a first one, which does not know its plane's wire) says now. BESIDE THE
+		// LOOP, bounded, so a store slow to answer holds up no command; the next read is
+		// counted from the end of this one. Not while draining, which takes no work, and not
+		// where nothing is asked.
+		if !draining && opts.ImagesNow != nil && !imagesReading.Load() && time.Now().UnixNano() >= imagesAt.Load() {
+			if asked, reported, ok := c.GuestImagesAsked(); ok && len(asked) > 0 &&
+				(!reported || opts.images.missing(asked)) {
+				imagesReading.Store(true)
+				imagesReads.Add(1)
+
+				go func() {
+					defer imagesReads.Done()
+					defer imagesReading.Store(false)
+
+					readCtx, cancel := context.WithTimeout(imagesCtx, imagesReadBound)
+					read, err := opts.ImagesNow(readCtx, asked)
+					cancel()
+					imagesAt.Store(time.Now().Add(opts.ImagesEvery).UnixNano())
+
+					switch {
+					case err != nil:
+						// QUIET WHEN serve CANCELLED IT: that is no store failing to answer.
+						if imagesCtx.Err() == nil {
+							log.Warn("could not read which guest images this node holds; its control plane "+
+								"places it none of the work they boot until it can say", "error", err)
+						}
+					case opts.images.gain(read) || !reported:
+						gainFound()
+						imagesGained.Store(true)
+					}
+				}()
+			}
+		}
+
+		// A GAIN IS REGISTERED ONCE NOTHING HANDED OUT IS IN FLIGHT (#1302, #1544): the plane
+		// answered this process's last request (its registration, then each poll), so no other
+		// has taken its name since, every command it was handed has run or runs beside the
+		// loop, and serve joins those before it returns; so a registration now is the same as
+		// one after the plane restarted. Not only
+		// at an empty poll: a running control plane tends and sweeps every node every thirty
+		// seconds, inside a poll's fifty, so a node may never see one. AND AFTER GainWait
+		// WHATEVER IS IN FLIGHT: a node kept busy may never be idle, so it polls for no more
+		// work, and registers once what it holds ends.
+		// IDLE IS NO LAUNCH IN FLIGHT AND NO DESTROY HELD: a tend or a sweep in the destroys'
+		// line is maintenance the plane sends every thirty seconds, which would keep a node
+		// from ever being idle, and is joined in moments. Whatever is in flight is joined here,
+		// the relay channel still up, and what it failed with is the answer, not the gain.
+		if gained.Load() || imagesGained.Load() {
+			gainFound()
+
+			idle := len(launches.inFlight()) == 0 && len(destroys.held()) == 0
+			if answered && (idle || time.Since(*gainAt.Load()) >= opts.GainWait) {
+				held, _ := opts.images.get()
+				log.Info("this node can do more than it registered; registering again once what it holds "+
+					"ends", "workspaces", opts.workspaces.get(), "images", held, "idle", idle)
+
+				launches.wait()
+				destroys.wait()
+
+				if err := launches.failed(); err != nil {
+					return err
+				}
+				if err := destroys.failed(); err != nil {
+					return err
+				}
+
+				return errCapabilityGained
+			}
+		}
+
 		cmd, ok, err := c.PollHolding(ctx, destroys.held())
+		// A POLL NOT ANSWERED IS NO PROOF the plane still knows this process: a gain waits
+		// for one that is, so a process superseded meanwhile learns it, not takes its name
+		// back by registering.
+		answered = err == nil
 		if err != nil {
 			if errors.Is(err, ErrUnregistered) || errors.Is(err, ErrSuperseded) || ctx.Err() != nil {
 				return err
@@ -1808,16 +1934,6 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 		}
 
 		unanswered = 0
-
-		// A GAIN IS REGISTERED AT A POLL THAT CAME BACK EMPTY (#1302): the plane answered this
-		// process, so no other has taken its name since the last, and nothing it handed out is
-		// left unrun; a registration after that is the same as one after the plane restarted.
-		if !ok && gained.Load() {
-			log.Info("this node can now do more with workspaces than it registered; registering again",
-				"workspaces", opts.workspaces.get())
-
-			return errCapabilityGained
-		}
 
 		if !ok {
 			// A LONG POLL IS ALSO THE CUSTODY CLOCK. Whole-host orphan inventory is

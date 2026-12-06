@@ -170,6 +170,27 @@ func TestAGuestLinksItsHomesPersistedDirectoriesFromTheRevisionThatDoes(t *testi
 	}
 }
 
+// A RUN'S BRANCH IS PUBLISHED FROM REVISION 12 (#1321): a golden captured by a billet before then
+// answers neither a head read nor a push, so its run is refused the publish; this billet's guest
+// answers both.
+func TestAGuestPublishesItsBranchFromTheRevisionThatDoes(t *testing.T) {
+	t.Parallel()
+
+	if BarrierRevision < PublishRevision {
+		t.Fatalf("this billet's barrier is revision %d, below the publish's %d, which its checkout service "+
+			"answers", BarrierRevision, PublishRevision)
+	}
+
+	// THE NUMBERS THEMSELVES, which goldens already captured carry in their proofs.
+	for revision, publishes := range map[int]bool{MinBarrierRevision: false, TaskRevision: false,
+		UnattendedRevision: false, SuspendRevision: false, 12: true, 13: true} {
+		if PublishesBranch(revision) != publishes {
+			t.Errorf("a guest of revision %d publishes its branch: %t, want %t", revision, PublishesBranch(revision),
+				publishes)
+		}
+	}
+}
+
 // A SCHEDULED RUN MAY START WITH NOBODY THERE FROM REVISION 10 (#1520, #1521): a golden
 // captured by a billet before then neither trusts its checkout nor gives git its owner's
 // identity, so its run would stop at a dialog or fail to commit; this billet's guest does

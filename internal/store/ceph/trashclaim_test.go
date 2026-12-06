@@ -397,6 +397,8 @@ func TestAnEntryCarryingAnythingElseIsLeftForAPerson(t *testing.T) {
 		"a snapshot outside the grammar":     {"before-upgrade": "user"},
 		"a generation in another namespace":  {claimGen: "trash"},
 		"a generation beside something else": {claimGen: "user", "mine": "user"},
+		// A ROOT DISK CARRYING A WORKSPACE'S SUSPENSION (#514), which only its node's records name.
+		"a workspace's suspension": {"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": "user"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

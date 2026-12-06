@@ -15,7 +15,14 @@ import {
   CLICK_SLOP,
   COMMIT_WAIT,
   Clicks,
+  DISPLAY_WAIT,
+  Display,
   KIND,
+  autocompleteFor,
+  enterTypesNewLine,
+  fieldTypeFor,
+  keepsComposition,
+  keepsField,
   Mirror,
   SENTINEL,
   SUBPROTOCOL,
@@ -109,6 +116,9 @@ export class LiveView {
     this.focusTimer = 0;
     this.drawing = false;
     this.pending = null;
+    // display ends a view that connected and never showed the page (#1332).
+    this.display = new Display(DISPLAY_WAIT);
+    this.displayTimer = 0;
     this.opened = false;
     this.over = false;
     this.engineEnded = false;
@@ -151,10 +161,37 @@ export class LiveView {
       this.opened = true;
       this.say("Waiting for the page…");
       this.emit("connected", {});
+      this.display.visible(!document.hidden, clock());
+      this.display.connected(clock());
+      this.checkDisplay();
     });
+    // A VIEW IN THE BACKGROUND may have its script frozen or throttled, its frames not
+    // coming or not decoded: its first-display wait pauses until it shows.
+    this.onVisibility = () => {
+      this.display.visible(!document.hidden, clock());
+      this.checkDisplay();
+    };
+    document.addEventListener("visibilitychange", this.onVisibility);
     ws.addEventListener("message", (ev) => this.onMessage(ev.data));
     ws.addEventListener("close", (ev) => this.end(ev.code));
     this.listen();
+  }
+
+  // checkDisplay ends a view that has shown no picture of a page there was for DISPLAY_WAIT
+  // since it connected, unless the engine has said the view ended, which its own close ends.
+  // It is asked again by its timer, and whenever its wait may start again (a page listed,
+  // the view shown); a paused wait keeps no timer.
+  checkDisplay() {
+    clearTimeout(this.displayTimer);
+    if (this.over || this.engineEnded || !this.opened) {
+      return;
+    }
+    const { step, after } = this.display.check(clock(), this.drawing);
+    if (step === "end") {
+      this.finish("no-picture", "No picture of the page could be shown.", 0);
+    } else if (step === "wait") {
+      this.displayTimer = setTimeout(() => this.checkDisplay(), Math.max(1, after) + 10);
+    }
   }
 
   send(frame) {
@@ -174,7 +211,8 @@ export class LiveView {
   }
 
   onMessage(data) {
-    if (!(data instanceof ArrayBuffer)) {
+    // A VIEW ENDED HERE reads nothing more its socket brings before it closes.
+    if (this.over || !(data instanceof ArrayBuffer)) {
       return;
     }
     const frame = decodeFrame(data);
@@ -234,13 +272,29 @@ export class LiveView {
   // draw shows the newest frame: one decode at a time, and a frame that arrives while
   // one is decoded replaces any waiting.
   draw(screen) {
+    if (this.over) {
+      return;
+    }
     if (this.drawing) {
       this.pending = screen;
       return;
     }
     this.drawing = true;
-    createImageBitmap(new Blob([screen.jpeg], { type: "image/jpeg" }))
+    // A DECODER THAT THROWS AT ONCE (a WebView without createImageBitmap) fails this frame
+    // as a decode does, so drawing ends.
+    let decoded;
+    try {
+      decoded = createImageBitmap(new Blob([screen.jpeg], { type: "image/jpeg" }));
+    } catch (err) {
+      decoded = Promise.reject(err);
+    }
+    decoded
       .then((bitmap) => {
+        // A DECODE THAT SETTLES AFTER THE VIEW ENDED shows nothing and says nothing.
+        if (this.over) {
+          bitmap.close();
+          return;
+        }
         if (this.canvas.width !== bitmap.width || this.canvas.height !== bitmap.height) {
           this.canvas.width = bitmap.width;
           this.canvas.height = bitmap.height;
@@ -248,6 +302,7 @@ export class LiveView {
         }
         this.ctx.drawImage(bitmap, 0, 0);
         bitmap.close();
+        this.display.drawn();
         if (this.meta && !sameDoc(this.meta, screen.meta)) {
           this.endMirror();
           this.dropGestures();
@@ -257,12 +312,15 @@ export class LiveView {
         this.say(this.held ? "" : "Watching");
       })
       .catch(() => {
-        this.say("A frame of the page could not be shown.");
+        if (!this.over) {
+          this.say("A frame of the page could not be shown.");
+        }
       })
       .finally(() => {
         this.drawing = false;
         const next = this.pending;
         this.pending = null;
+        // A FRAME WAITING ON A VIEW THAT ENDED is drawn by no one: draw returns.
         if (next) {
           this.draw(next);
         }
@@ -285,6 +343,17 @@ export class LiveView {
     const select = this.pagesSelect;
     select.replaceChildren();
     const pages = v && Array.isArray(v.pages) ? v.pages.slice(0, MAX_PAGE_ENTRIES) : [];
+    // A VIEW OF NO PAGE waits for the next as it always did: its first-display wait
+    // pauses. A list counts the pages it names readably; one that could not be read, or
+    // names something only in entries it could not, says nothing either way.
+    const readable = pages.filter((p) => p && typeof p.id === "string").length;
+    if (v && Array.isArray(v.pages) && (readable > 0 || pages.length === 0)) {
+      this.display.pages(readable, clock());
+      this.checkDisplay();
+      if (this.over) {
+        return;
+      }
+    }
     for (const p of pages) {
       if (!p || typeof p.id !== "string") {
         continue;
@@ -296,7 +365,7 @@ export class LiveView {
       opt.selected = p.watched === true;
       select.append(opt);
     }
-    this.root.classList.toggle("tabs", pages.length > 1);
+    this.root.classList.toggle("tabs", readable > 1);
   }
 
   // onFocus is the page's word on which field it has in focus. A field is mirrored only
@@ -308,8 +377,6 @@ export class LiveView {
   // field takes ends at FOCUS_WAIT. So a page can never raise a field, a password's or
   // an address's that the platform would fill, but under the person's own tap on it.
   onFocus(v) {
-    // A REPORT NAMING ITS DOCUMENT ONLY IN PART is no report, whatever it says is focused:
-    // an engine names both or neither.
     // A REPORT NAMING ITS DOCUMENT ONLY IN PART is no report, whatever it says is focused
     // (an engine names both or neither), and leaves nothing focused: no field it confirmed
     // outlives a report the viewer cannot place.
@@ -343,7 +410,13 @@ export class LiveView {
   // in a person's own gesture (a tap, the keyboard button), which is what a phone shows
   // its keyboard for.
   showMirror(want) {
-    if (this.field && this.field.dataset.element === want.element) {
+    // THE FIELD THE PERSON'S TAP FOCUSED IS KEPT for a text area (keepsField, #1332), taking its
+    // role in place. Unmeasured on a phone yet: whether Enter and a multi-line paste reach the
+    // page from an input in a text area's role on every keyboard is #1330's run to say.
+    const focused = !!this.field && document.activeElement === this.field;
+    if (this.field && keepsField(this.field.dataset.element, this.field.dataset.role, focused, want)) {
+      const keeps = keepsComposition(this.field.dataset.provisional === "1", focused,
+        this.field.dataset.element, want.element);
       // CHANGED IN PLACE, so a field a person is typing into keeps the keyboard (a field
       // made anew outside the person's gesture would not raise it on a phone); a change
       // of kind starts it empty, so a composition begun for one field is never sent to
@@ -353,7 +426,9 @@ export class LiveView {
       // already being dropped stays as it is (clearField carries it), never begun again.
       // DROPPED BEFORE THE FIELD IS RESHAPED: a browser may end the composition as the
       // field's type changes, and its end must find it dropped.
-      if (changed) {
+      // THE TAP'S OWN FIELD TAKING ITS ROLE keeps what the person is composing in it
+      // (keepsComposition): it is the field they began on, not another.
+      if (changed && !keeps) {
         if (this.mirror.composing) {
           this.mirror.discard();
         }
@@ -361,6 +436,8 @@ export class LiveView {
       }
       this.shape(this.field, want);
       this.field.dataset.kind = kindOf(want);
+      // THE PAGE HAS NAMED THE FIELD: it is no longer the tap's own.
+      delete this.field.dataset.provisional;
     } else {
       this.makeField(want);
     }
@@ -368,17 +445,26 @@ export class LiveView {
     this.root.classList.add("typing");
   }
 
-  // shape gives field the page's field's type, inputmode and autocomplete.
+  // shape gives field the page's field's role, type, inputmode and autocomplete. An input
+  // taking a text area's role is a plain text field whose Enter types a new line.
   shape(field, want) {
-    if (want.element === "input" && field.type !== want.type) {
-      field.type = want.type;
+    field.dataset.role = want.element;
+    field.setAttribute("enterkeyhint", enterTypesNewLine(want.element) ? "enter" : "go");
+    const type = fieldTypeFor(field.tagName, want);
+    if (type !== "" && field.type !== type) {
+      field.type = type;
+    }
+    if (field.tagName === "INPUT" && want.element === "textarea") {
+      field.setAttribute("aria-multiline", "true");
+    } else {
+      field.removeAttribute("aria-multiline");
     }
     if (want.inputmode) {
       field.setAttribute("inputmode", want.inputmode);
     } else {
       field.removeAttribute("inputmode");
     }
-    field.setAttribute("autocomplete", want.autocomplete || "off");
+    field.setAttribute("autocomplete", autocompleteFor(field.tagName, want));
   }
 
   makeField(want) {
@@ -395,7 +481,6 @@ export class LiveView {
     field.setAttribute("autocapitalize", "none");
     field.setAttribute("autocorrect", "off");
     field.setAttribute("spellcheck", "false");
-    field.setAttribute("enterkeyhint", want.element === "textarea" ? "enter" : "go");
     field.value = SENTINEL;
     // A FIELD REPLACED SAYS NOTHING MORE: a late event of the old field (a composition
     // ending as it leaves the page) reaches neither the new field's state nor the page.
@@ -531,7 +616,7 @@ export class LiveView {
       return;
     }
     const mods = modifiers(ev);
-    if ((ev.key === "Enter" && this.field.dataset.element === "input") || MIRROR_KEYS.includes(ev.key)) {
+    if ((ev.key === "Enter" && !enterTypesNewLine(this.field.dataset.role)) || MIRROR_KEYS.includes(ev.key)) {
       ev.preventDefault();
       this.sendAll(keyPress(this.meta, ev.key, mods));
     } else if (ev.key === "Enter") {
@@ -587,12 +672,31 @@ export class LiveView {
     const current = this.focus && sameDoc(this.focusDoc, this.meta) ? this.focus : null;
     this.arm.tap(this.meta, clock(), kindOf(current));
     const want = current || mirrorFor({ tag: "input", type: "text" });
-    const field = this.field || this.makeField(want);
-    // SHOWN BEFORE IT IS FOCUSED: a hidden field takes no focus, and the page's word on
-    // which field it focused comes only after the tap that must raise the keyboard.
+    // A FIELD SHAPED FOR ONE OF THE PAGE'S FIELDS (the last document's password's) is never
+    // focused again for a tap that names none: a plain field is made in its place, in this
+    // gesture, and nothing it held goes on.
+    const stale = !current && this.field && this.field.dataset.kind !== kindOf(want);
+    const made = !this.field || stale;
+    const field = made ? this.makeField(want) : this.field;
+    // THE TAP'S OWN FIELD, made for no field the page has named yet. A second tap before
+    // the page named one makes it the second tap's own: what was being composed for the
+    // first is dropped, so it never reaches a text area the second names, and the field is
+    // plain again (its inputmode among it); what is composed after it is the second's.
     if (!current) {
-      this.mirrorWrap.querySelector("label").textContent = want.label;
+      if (!made) {
+        if (this.mirror.composing) {
+          this.mirror.discard();
+          this.clearField();
+        }
+        this.shape(field, want);
+        field.dataset.kind = kindOf(want);
+      }
+      field.dataset.provisional = "1";
     }
+    // SHOWN BEFORE IT IS FOCUSED: a hidden field takes no focus, and the page's word on
+    // which field it focused comes only after the tap that must raise the keyboard. ITS
+    // LABEL THE TAP'S, the page's field's or a plain one's.
+    this.mirrorWrap.querySelector("label").textContent = want.label;
     this.root.classList.add("typing");
     field.focus({ preventScroll: true });
     clearTimeout(this.focusTimer);
@@ -907,6 +1011,12 @@ export class LiveView {
     }
     this.over = true;
     this.held = false;
+    // A FRAME WAITING, perhaps the size of the engine's largest, is let go with the view.
+    this.pending = null;
+    clearTimeout(this.displayTimer);
+    if (this.onVisibility) {
+      document.removeEventListener("visibilitychange", this.onVisibility);
+    }
     this.endMirror();
     this.dropGestures();
     this.root.classList.remove("held", "typing");

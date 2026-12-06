@@ -3698,6 +3698,9 @@ func TestEvictionSnapshotAndRetirementTouchOnlyNamesBilletGave(t *testing.T) {
 		lookalikes := []string{
 			fmt.Sprintf("billet-cache/cache-v-%d-by-hand", old),
 			fmt.Sprintf("billet-cache/cache-g-%d-by-hand", old),
+			// A SUSPENSION AND A ROOT DISK (#514), whose metadata eviction never reads.
+			"billet-cache/" + SuspendedPrefix + "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			"billet-cache/billet-00000000000000000000000000000001",
 		}
 		f.images[expired] = true
 		for _, image := range lookalikes {

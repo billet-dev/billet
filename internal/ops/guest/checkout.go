@@ -144,8 +144,10 @@ func checkoutServe(ctx context.Context, env cli.Env, args []string) error {
 	// restarts are, one start of it at a time, never while the barrier holds the guest.
 	starter := newAgentOwner(*systemctl, *agentUnit, env.Stderr)
 
+	// AND BILLET PUBLISHES A SCHEDULED RUN'S BRANCH THROUGH IT (#1321): its head read, and its
+	// push, as the checkout's owner, through the guest's credential helper alone.
 	if err := guestcheckout.Serve(ctx, listener, &guestcheckout.Server{Checkout: m, Agent: agent, Starter: starter,
-		Barrier: barrier, Log: log}, log); err != nil {
+		Publisher: &m.Git, Barrier: barrier, Log: log}, log); err != nil {
 		return fmt.Errorf("billet guest checkout serve: %w", err)
 	}
 

@@ -29,6 +29,10 @@ type Retention struct {
 	// generation's pairing, which a reap removes, and a golden whose kernel is gone
 	// can never be restored again, however much the ledger still names it.
 	Goldens []string
+	// Suspended are generations a suspended workspace's root disk is cloned from, through its
+	// golden (SuspendedGenerations, #514): its resume resolves its kernel through the
+	// generation's pairing, and its golden, once reclaimed, no longer keeps the generation.
+	Suspended []string
 	// ContractsBelow, when it is not zero, gives up the rollbacks of every guest
 	// contract below it (#1525): a verified generation of such a contract, or of none
 	// recorded, is removed unless a tier pins it or a golden is cloned from it, so a
@@ -119,9 +123,12 @@ func PlanReap(
 		// A CONTRACT WHOSE ROLLBACKS THE OPERATOR GAVE UP, before what verification keeps,
 		// so none of its generations is kept as a rollback; a golden still keeps its own.
 		case keep.ContractsBelow > 0 && contractBelow(contract, keep.ContractsBelow):
-			if slices.Contains(keep.Goldens, gen.Name) {
+			switch {
+			case slices.Contains(keep.Goldens, gen.Name):
 				item.Reason = "a golden is cloned from it"
-			} else {
+			case slices.Contains(keep.Suspended, gen.Name):
+				item.Reason = suspendedReason
+			default:
 				item.GivenUp = true
 			}
 
@@ -143,6 +150,8 @@ func PlanReap(
 		// neither hides that reason nor moves the count of rollbacks.
 		case slices.Contains(keep.Goldens, gen.Name):
 			item.Reason = "a golden is cloned from it"
+		case slices.Contains(keep.Suspended, gen.Name):
+			item.Reason = suspendedReason
 		}
 
 		plan = append(plan, item)
@@ -150,6 +159,9 @@ func PlanReap(
 
 	return plan
 }
+
+// suspendedReason is why a reap keeps a generation a suspended workspace is cloned from.
+const suspendedReason = "a suspended workspace resumes from it"
 
 // PrintableContract says a generation's guest contract, or that it recorded none.
 func PrintableContract(contract string) string {
@@ -234,6 +246,17 @@ func (c *Client) Reap( //nolint:nonamedreturns // the deferred release reports t
 	}
 
 	retention.Goldens = goldensNow
+
+	// AND THE SUSPENSIONS AS THEY ARE NOW, for the same reason. One begun after this read loses
+	// nothing while its golden is live (GoldenGenerations), which the ledger keeps while a
+	// suspended generation names it; only a suspension of a golden reclaimed meanwhile is not
+	// read again before its generation's removal.
+	suspendedNow, err := c.SuspendedGenerations(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+
+	retention.Suspended = suspendedNow
 
 	originallyDoomed := make(map[string]Reapable, len(plan))
 	for _, item := range plan {

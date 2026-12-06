@@ -253,6 +253,12 @@ func TestBarrierVersionsAgree(t *testing.T) {
 			VersionBrowserPublic, alloc.BrowserPublicWireVersion)
 	}
 
+	if VersionGuestImages != alloc.GuestImagesWireVersion {
+		t.Errorf("nodeapi.VersionGuestImages = %d, alloc.GuestImagesWireVersion = %d: a host between the two "+
+			"would be held from work for images it is never asked about, or placed it unasked",
+			VersionGuestImages, alloc.GuestImagesWireVersion)
+	}
+
 	if VersionBrowserContexts != alloc.ContextWireVersion {
 		t.Errorf("nodeapi.VersionBrowserContexts = %d, alloc.ContextWireVersion = %d: a host between the two "+
 			"would be placed a context's session whose profile it is never sent", VersionBrowserContexts,

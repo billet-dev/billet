@@ -130,8 +130,18 @@ const ClockTolerance = time.Second
 // linking the directories its owner's home persists (PersistsHomeDirs); 10, its start
 // recording Claude Code's trust of its checkout and giving git its owner's identity
 // (RunsUnattended); 11, its checkout service's suspend, wake and unsuspend, the journalled
-// barrier of a suspension (Suspends, #514).
-const BarrierRevision = 11
+// barrier of a suspension (Suspends, #514); 12, its checkout service publishing a scheduled
+// run's branch (PublishesBranch).
+const BarrierRevision = 12
+
+// PublishRevision is the first revision whose checkout service answers a head read and a push
+// of a scheduled run's branch (#1321), which billet asks to open the run's pull request. A
+// golden captured before answers neither, so its run is recorded as not published, and its
+// golden named to build again.
+const PublishRevision = 12
+
+// PublishesBranch reports whether a fork whose barrier ran revision publishes its branch.
+func PublishesBranch(revision int) bool { return revision >= PublishRevision }
 
 // UnattendedRevision is the first revision whose start records Claude Code's trust of its
 // checkout (#1520) and gives git its owner's GitHub identity (#1521), so a scheduled run's
