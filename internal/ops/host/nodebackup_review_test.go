@@ -17,7 +17,7 @@ import (
 	"github.com/junioryono/billet/internal/hostarchive"
 )
 
-func backupFixture(t *testing.T, f cephHostFixture) (string, error) {
+func nodeBackupOfFixture(t *testing.T, f cephHostFixture) (string, error) {
 	t.Helper()
 
 	archive := filepath.Join(f.root, "backups", "one")
@@ -35,7 +35,7 @@ func TestOneMonitorOfSeveralIsNeverArchived(t *testing.T) {
 	f := newCephHostFixture(t)
 	f.ceph.mons = 3
 
-	archive, err := backupFixture(t, f)
+	archive, err := nodeBackupOfFixture(t, f)
 	if err != nil {
 		t.Fatalf("backup: %v", err)
 	}
@@ -111,7 +111,7 @@ func TestTheBackupLockIsHeldWhileTheCopyIsArchived(t *testing.T) {
 
 	t.Cleanup(func() { beforeArchiveWrite = saved })
 
-	if _, err := backupFixture(t, f); err != nil {
+	if _, err := nodeBackupOfFixture(t, f); err != nil {
 		t.Fatalf("backup: %v", err)
 	}
 
@@ -133,7 +133,7 @@ func TestAStoreStillHeldAfterTheStopIsNotCopied(t *testing.T) {
 
 	t.Cleanup(func() { lockMonStore = saved })
 
-	_, err := backupFixture(t, f)
+	_, err := nodeBackupOfFixture(t, f)
 	if err == nil || !strings.Contains(err.Error(), "is still held after its stop") {
 		t.Fatalf("a backup whose store stayed locked answered %v", err)
 	}
@@ -150,7 +150,7 @@ func TestAFailedStopStartsTheMonitorAgain(t *testing.T) {
 	f := newCephHostFixture(t)
 	f.ceph.failStop = true
 
-	if _, err := backupFixture(t, f); err == nil || !strings.Contains(err.Error(), "stop ceph-") {
+	if _, err := nodeBackupOfFixture(t, f); err == nil || !strings.Contains(err.Error(), "stop ceph-") {
 		t.Fatalf("a backup whose stop failed answered %v", err)
 	}
 
@@ -172,7 +172,7 @@ func TestAMonitorAKilledBackupLeftStoppedIsStarted(t *testing.T) {
 
 	f.ceph.unitState = "inactive"
 
-	if _, err := backupFixture(t, f); err != nil {
+	if _, err := nodeBackupOfFixture(t, f); err != nil {
 		t.Fatalf("backup: %v", err)
 	}
 
@@ -191,7 +191,7 @@ func TestTheMarkerPrecedesTheInstall(t *testing.T) {
 
 	f := newCephHostFixture(t)
 
-	archive, err := backupFixture(t, f)
+	archive, err := nodeBackupOfFixture(t, f)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -203,18 +203,16 @@ func TestTheMarkerPrecedesTheInstall(t *testing.T) {
 		}
 	}
 
-	// THE FIRST GROUP'S HOME CANNOT BE MADE, so the install fails at its first member.
-	if err := os.WriteFile(f.paths.etcBillet, []byte("in the way"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	// THE INSTALL STOPS BEFORE IT WRITES ANYTHING, as a restore killed at its start would,
+	// on a host with no /var/lib/ceph yet.
+	saved := executeRestore
+	executeRestore = func(*hostarchive.Plan) error { return errors.New("killed") }
 
-	if err := os.MkdirAll(f.paths.varLibCeph, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	t.Cleanup(func() { executeRestore = saved })
 
 	err = runNodeRestore(t.Context(), cli.Env{Stdout: &bytes.Buffer{}}, nodeRestoreOptions{from: archive}, f.paths, f.ceph)
-	if err == nil {
-		t.Fatal("a restore whose first target is a file in the way succeeded")
+	if err == nil || !strings.Contains(err.Error(), "killed") {
+		t.Fatalf("a restore whose install stopped answered %v", err)
 	}
 
 	if _, err := os.Lstat(monRestoredMarker(f.paths, testFSID)); err != nil {
@@ -303,7 +301,7 @@ func TestAGroupIsRestoredOnlyToItsHome(t *testing.T) {
 
 	f := newCephHostFixture(t)
 
-	archive, err := backupFixture(t, f)
+	archive, err := nodeBackupOfFixture(t, f)
 	if err != nil {
 		t.Fatal(err)
 	}

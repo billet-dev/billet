@@ -278,11 +278,13 @@ func backupCeph(ctx context.Context, env cli.Env, req *hostarchive.Request, path
 
 	daemons := filepath.Join(paths.varLibCeph, ceph.fsid)
 
-	if _, err := os.Lstat(daemons); err != nil {
+	if _, err := os.Lstat(daemons); errors.Is(err, fs.ErrNotExist) {
 		// A CEPH CLIENT ONLY: the cluster is somewhere else, and so are its daemons.
 		req.LeftOut = append(req.LeftOut, daemons+": this host runs none of the cluster's daemons")
 
 		return "", nil
+	} else if err != nil {
+		return "", fmt.Errorf("could not tell whether this host runs cluster %s's daemons: %w", ceph.fsid, err)
 	}
 
 	units := unitSelector(ceph.fsid)

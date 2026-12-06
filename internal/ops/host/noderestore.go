@@ -164,7 +164,7 @@ func runNodeRestore(ctx context.Context, env cli.Env, o nodeRestoreOptions, path
 		}
 	}
 
-	if err := plan.Execute(); err != nil {
+	if err := executeRestore(plan); err != nil {
 		return fmt.Errorf("the restore stopped part way: run the same command again, which keeps what it already "+
 			"installed and finishes the rest: %w", err)
 	}
@@ -393,6 +393,12 @@ func markMonRestored(paths nodeDirs, fsid, archive string) error {
 		return fmt.Errorf("the archive names cluster %q, which is not an fsid", fsid)
 	}
 
+	// A REINSTALLED HOST HAS NO /var/lib/ceph YET: made as the restore makes a group's
+	// parents.
+	if err := (durablefile.Installer{}).MkdirAll(paths.varLibCeph, 0o755); err != nil {
+		return fmt.Errorf("make %s for the monitor's restore marker: %w", paths.varLibCeph, err)
+	}
+
 	_, err := (durablefile.Installer{}).InstallNew(paths.varLibCeph, monRestoredPrefix+fsid, 0o600,
 		func(w io.Writer) error {
 			_, err := io.WriteString(w, archive+"\n")
@@ -468,3 +474,6 @@ func checkGroupRoots(a *hostarchive.Archive, paths nodeDirs) error {
 
 	return nil
 }
+
+// executeRestore installs a plan; a test makes it stop part way.
+var executeRestore = func(p *hostarchive.Plan) error { return p.Execute() }

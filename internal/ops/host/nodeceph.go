@@ -204,10 +204,10 @@ func startMonLeftStopped(ctx context.Context, env cli.Env, cmd hostCommands, pat
 	out, err := cmd.run(ctx, systemctlProgram, "is-active", unit)
 	state := strings.TrimSpace(string(out))
 
-	switch {
-	case state == "active":
+	switch state {
+	case "active":
 		return nil
-	case state == "":
+	case "":
 		return fmt.Errorf("an earlier backup's copy of the store is at %s and systemd could not say whether %s "+
 			"runs: %w", left[0], unit, err)
 	}

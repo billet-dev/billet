@@ -434,8 +434,8 @@ func TestANodeHostComesBackFromItsArchive(t *testing.T) {
 		t.Errorf("image-acceptance.json was not restored live: %v", err)
 	}
 
-	if strings.Join(f.ceph.calls, "\n") != "systemctl list-units --all --plain --no-legend --state=active ceph-"+
-		testFSID+"@* ceph-"+testFSID+".target\nsystemctl daemon-reload" {
+	if strings.Join(f.ceph.calls, "\n") != "systemctl list-units --all --plain --no-legend --type=service ceph-"+
+		testFSID+"@*\nsystemctl daemon-reload" {
 		t.Errorf("the restore asked %v", f.ceph.calls)
 	}
 }
