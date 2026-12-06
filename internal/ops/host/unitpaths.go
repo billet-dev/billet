@@ -12,6 +12,7 @@ import (
 
 	"github.com/junioryono/billet/deploy"
 	"github.com/junioryono/billet/internal/app"
+	"github.com/junioryono/billet/internal/claimrecord"
 	"github.com/junioryono/billet/internal/cli"
 	"github.com/junioryono/billet/internal/config"
 	"github.com/junioryono/billet/internal/hostauthority"
@@ -359,6 +360,10 @@ func serverPaths(_ cli.Env, cfg *config.Config, cfgPath string) []unitpath.Need 
 
 				return nil, lock.Release()
 			}},
+		// THE CLAIM'S RECORD, written once it holds the controller claim, in the runtime
+		// directory its unit declares and systemd makes (#1530).
+		unitpath.Need{Path: claimrecord.Dir, Access: unitpath.Write,
+			Why: "the record that this host's controller holds the claim, which the sealing key commands read"},
 	), edgePaths(cfg)...)
 }
 

@@ -64,6 +64,9 @@ type cdps struct {
 	byApp map[string]int
 	slots chan struct{}
 	wait  time.Duration
+	// answered, when set, is called once the edge's 101 was written whole, with the stream's
+	// authority, before what ended it meanwhile is asked: a test's place between the two.
+	answered func(authority context.Context)
 }
 
 // cdpGate is what a CDP request is refused for before anything about its caller is
@@ -344,7 +347,7 @@ func (s *Server) carryCDP(req context.Context, g *webauth.Grant, st *CDPStream, 
 
 	answer := "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
 		"Sec-WebSocket-Accept: " + acceptFor(key) + "\r\n\r\n"
-	if _, err := io.WriteString(client, answer); err != nil || authority.Err() != nil {
+	if _, err := io.WriteString(client, answer); err != nil {
 		st.Abort()
 		// THE 101 NOT HEARD, so no stream opened: its use is the gateway's failure.
 		answeredOnConnection(req, http.StatusBadGateway)
@@ -352,7 +355,20 @@ func (s *Server) carryCDP(req context.Context, g *webauth.Grant, st *CDPStream, 
 		return
 	}
 
+	// THE 101 WRITTEN WHOLE IS THE STREAM'S ANSWER, counted so whatever ends the stream from
+	// now (#1590): an authority that ended as it was written ends a stream the client was
+	// told it opened, never a gateway's failure it was not told of.
 	answeredOnConnection(req, http.StatusSwitchingProtocols)
+
+	if s.cdps.answered != nil {
+		s.cdps.answered(authority)
+	}
+
+	if authority.Err() != nil {
+		st.Abort()
+
+		return
+	}
 
 	var wg sync.WaitGroup
 
