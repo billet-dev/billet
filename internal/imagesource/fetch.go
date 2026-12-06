@@ -43,6 +43,12 @@ const (
 // with an instruction attached, while a network failure is a retry.
 var ErrNotFound = errors.New("imagesource: no such artifact at this source")
 
+// ErrTransfer is a download that failed in its transfer: the source could not be reached,
+// answered with a server's failure, or the connection ended before the last byte (#1577).
+// The one failure a download is asked again for: a digest or a length that does not match
+// is the bytes being wrong, and asking again fetches the same wrong bytes.
+var ErrTransfer = errors.New("imagesource: the transfer failed")
+
 // errForbidden is a source answering 403, which an S3 bucket the reader may not
 // list, or CloudFront in front of one, answers for a key that is not there: on
 // an operator's own source it is as good as a 404 for falling back, and on
@@ -76,6 +82,10 @@ type Client struct {
 	// empty is x86_64, which every release carries as ManifestName.
 	Machine string
 
+	// Stall is how long a download's body may give no byte before its transfer has
+	// failed; zero is DefaultDownloadStall.
+	Stall time.Duration
+
 	verifyChannel func([]byte, []byte, Policy) error
 
 	// channelArchitectures is what the resolved channel pointer said its release
@@ -83,6 +93,23 @@ type Client struct {
 	// member existed says nothing, which is not the same as an empty list.
 	channelArchitectures []string
 	channelSaid          bool
+}
+
+// DefaultDownloadStall is how long a download's body may give no byte before its
+// transfer has failed (#1577): a connection that stops delivering without ending would
+// otherwise hold a pull for its whole budget rather than being asked again.
+const DefaultDownloadStall = 2 * time.Minute
+
+// errStalled is a download whose body gave no byte for its stall.
+var errStalled = errors.New("the body gave no byte for its stall")
+
+// stall is c.Stall, with zero read as DefaultDownloadStall.
+func (c *Client) stall() time.Duration {
+	if c.Stall <= 0 {
+		return DefaultDownloadStall
+	}
+
+	return c.Stall
 }
 
 // machine is c.Machine, with empty read as the x86_64 every release carries.
@@ -479,20 +506,35 @@ func (c *Client) Download(ctx context.Context, asset Asset, dir string) (string,
 		return "", err
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, http.NoBody)
+	// ITS OWN CONTEXT, which a body that stops giving bytes cancels as stalled.
+	reqCtx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, url, http.NoBody)
 	if err != nil {
 		return "", fmt.Errorf("imagesource: could not build a request for %s: %w", url, err)
 	}
 
 	resp, err := c.httpClient().Do(req)
 	if err != nil {
-		return "", fmt.Errorf("imagesource: could not reach %s: %w", url, WithoutSignedQuery(err))
+		// A PULL THAT ENDED is not a transfer that failed, and is asked nothing again.
+		if ctx.Err() != nil {
+			return "", fmt.Errorf("imagesource: could not reach %s: %w", url, WithoutSignedQuery(err))
+		}
+
+		return "", fmt.Errorf("%w: could not reach %s: %w", ErrTransfer, url, WithoutSignedQuery(err))
 	}
 
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode == http.StatusNotFound {
 		return "", fmt.Errorf("%w: %s", ErrNotFound, url)
+	}
+
+	// A SERVER'S FAILURE IS A TRANSFER'S, asked again; anything else it answered is its
+	// verdict.
+	if resp.StatusCode >= http.StatusInternalServerError {
+		return "", fmt.Errorf("%w: %s answered %s", ErrTransfer, url, resp.Status)
 	}
 
 	if resp.StatusCode != http.StatusOK {
@@ -524,9 +566,29 @@ func (c *Client) Download(ctx context.Context, asset Asset, dir string) (string,
 	// SIZE+1 AGAIN, so a body longer than promised is an error rather than a
 	// silent truncation to the promised length -- which would otherwise let a
 	// publisher's digest match a prefix of something larger.
-	written, err := io.Copy(io.MultiWriter(tmp, sum), io.LimitReader(resp.Body, asset.Size+1))
+	// A READ'S FAILURE IS THE TRANSFER'S, a write's the disk's: a full staging disk is no
+	// transfer to ask again.
+	stall := c.stall()
+	watch := time.AfterFunc(stall, func() { cancel(errStalled) })
+	defer watch.Stop()
+
+	body := &readFailure{r: io.LimitReader(resp.Body, asset.Size+1)}
+	// A WRITE IS NOT THE BODY'S: the watch waits while the staging disk takes the bytes,
+	// and starts again from each write, so only a body that gives nothing for stall ends.
+	staging := &pausing{w: io.MultiWriter(tmp, sum), pause: func() { watch.Stop() }, resume: func() { watch.Reset(stall) }}
+	written, err := io.Copy(staging, body)
 	if err != nil {
-		return "", fmt.Errorf("imagesource: could not download %s: %w", asset.Name, err)
+		switch {
+		case body.err == nil:
+		case ctx.Err() != nil:
+			return "", fmt.Errorf("imagesource: could not download %s: %w", asset.Name, err)
+		case errors.Is(context.Cause(reqCtx), errStalled):
+			return "", fmt.Errorf("%w: could not download %s: %w after %s", ErrTransfer, asset.Name, errStalled, stall)
+		default:
+			return "", fmt.Errorf("%w: could not download %s: %w", ErrTransfer, asset.Name, err)
+		}
+
+		return "", fmt.Errorf("imagesource: could not stage %s: %w", asset.Name, err)
 	}
 
 	if written != asset.Size {
@@ -562,6 +624,36 @@ func (c *Client) Download(ctx context.Context, asset Asset, dir string) (string,
 	committed = true
 
 	return final, nil
+}
+
+// pausing is a writer that calls pause before each write and resume after it.
+type pausing struct {
+	w      io.Writer
+	pause  func()
+	resume func()
+}
+
+func (p *pausing) Write(b []byte) (int, error) {
+	p.pause()
+	defer p.resume()
+
+	return p.w.Write(b)
+}
+
+// readFailure is a reader that keeps the first error its reader answered, other than the
+// end of it.
+type readFailure struct {
+	r   io.Reader
+	err error
+}
+
+func (f *readFailure) Read(p []byte) (int, error) {
+	n, err := f.r.Read(p)
+	if err != nil && !errors.Is(err, io.EOF) && f.err == nil {
+		f.err = err
+	}
+
+	return n, err
 }
 
 // VerifyFile checks a file on disk against a published digest.

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -76,7 +77,14 @@ func TestACompletionReportIsAcceptedOnlyWhenEveryComponentInstalledCleanly(t *te
 			"installed=codeql 1"), "fsck=0", "fsck=skipped", 1), "did not check clean"},
 		"a step reported twice": {completionReport("fsck=0", "installed=google-chrome 1",
 			"installed=codeql 1"), "did not check clean"},
-		"one failed":   {completionReport("installed=google-chrome 1", "failed=codeql"), "codeql did not install"},
+		"one failed": {completionReport("installed=google-chrome 1", "failed=codeql"), "codeql did not install"},
+		// WHY, IN THIS BUILD'S WORDS, ONLY FROM THE COMPLETER'S CLOSED SET (#1577).
+		"one failed, saying why": {completionReport("installed=google-chrome 1", "failed=codeql",
+			"why=codeql prerequisites"), "codeql (its prerequisites could not be installed) did not install"},
+		"one failed, saying a word no set holds": {completionReport("installed=google-chrome 1", "failed=codeql",
+			"why=codeql hello"), "billet images pull: codeql did not install"},
+		"one failed, a reason for one not asked for": {completionReport("installed=google-chrome 1",
+			"failed=codeql", "why=firefox installer"), "billet images pull: codeql did not install"},
 		"one missing":  {completionReport("installed=codeql 1"), "google-chrome did not install"},
 		"both missing": {completionReport(), "codeql, google-chrome did not install"},
 		"one not asked for": {completionReport("installed=google-chrome 1", "installed=codeql 1",
@@ -125,7 +133,7 @@ func TestTheCompletionCommandReportsEachStepAsItHappened(t *testing.T) {
 	}{
 		"everything succeeds": {
 			wantPosted: []string{"jit=" + reportSecret, "prepared=0", "unmounted=0", "fsck=0",
-				"installed=google-chrome 155.0.8059.84", "failed=codeql"},
+				"installed=google-chrome 155.0.8059.84", "failed=codeql", "why=codeql installer"},
 			wantRan: []string{"mount /dev/vdz", "resize2fs /dev/vdz", "mount --bind /proc",
 				"mount --bind /run", "chroot", "/opt/billet/complete/run google-chrome codeql",
 				"umount -R", "e2fsck -f -y /dev/vdz"},
@@ -156,7 +164,7 @@ func TestTheCompletionCommandReportsEachStepAsItHappened(t *testing.T) {
 			stub(t, bin, "resize2fs", `echo "resize2fs $*" >>"$LOG"`)
 			stub(t, bin, "e2fsck", `echo "e2fsck $*" >>"$LOG"; exit "${FSCK_STATUS:-0}"`)
 			stub(t, bin, "chroot", `echo "chroot $*" >>"$LOG"
-printf 'installed=google-chrome 155.0.8059.84\nfailed=codeql\nnoise\n' >"$BILLET_COMPLETION_REPORT"`)
+printf 'installed=google-chrome 155.0.8059.84\nfailed=codeql\nwhy=codeql installer\nnoise\n' >"$BILLET_COMPLETION_REPORT"`)
 			stub(t, bin, "curl", `cat >"$POSTED"`)
 
 			script := completionScript("127.0.0.1:7719", []string{"google-chrome", "codeql"},
@@ -292,6 +300,21 @@ type completionPull struct {
 	backend *completionBackend
 	store   *fakeCompletionStore
 	grownTo int64
+	// markedAtAttach and markedAtDetach are whether the staging was marked kept when its
+	// file was attached and when it was detached.
+	markedAtAttach, markedAtDetach bool
+	// attachErr and detachErr are what the fake attach and detach answer.
+	attachErr, detachErr error
+	// stillAttached is whether the loop device says it backs the image after its detach,
+	// for ever or (attachedFor) for that many asks; runningDown how many asks its open
+	// refuses with ENXIO first; backsOther that it backs another file, and askErr what
+	// asking it answers.
+	stillAttached bool
+	attachedFor   int
+	runningDown   int
+	backsOther    bool
+	askErr        error
+	attachedPath  string
 }
 
 func newCompletionPull(t *testing.T, accept string, report string, store *fakeCompletionStore) *completionPull {
@@ -321,10 +344,41 @@ func newCompletionPull(t *testing.T, accept string, report string, store *fakeCo
 
 	listen := listenGuestReport
 	prov, attach, open := newCompletionProvider, attachLoop, openCompletionStore
+	backing, settle := loopBacking, detachSettle
 	t.Cleanup(func() {
 		listenGuestReport = listen
 		newCompletionProvider, attachLoop, openCompletionStore = prov, attach, open
+		loopBacking, detachSettle = backing, settle
 	})
+	detachSettle = 100 * time.Millisecond
+	loopBacking = func(name string) (loopFile, bool, error) {
+		if name != "loop7" {
+			t.Errorf("asked %s, not the device attached", name)
+		}
+		if run.askErr != nil {
+			return loopFile{}, false, run.askErr
+		}
+		if run.runningDown > 0 {
+			run.runningDown--
+
+			return loopFile{}, false, &os.PathError{Op: "open", Path: "/dev/" + name, Err: syscall.ENXIO}
+		}
+		if run.backsOther {
+			return loopFile{dev: 1, ino: 1}, true, nil
+		}
+		if run.attachedFor > 0 {
+			run.attachedFor--
+		} else if !run.stillAttached {
+			return loopFile{}, false, nil
+		}
+		info, err := os.Stat(run.attachedPath)
+		if err != nil {
+			return loopFile{}, false, err
+		}
+		id, _ := fileIdentity(info)
+
+		return id, true, nil
+	}
 	listenGuestReport = func(_ context.Context, _ string, _ int, _ string, report chan<- string,
 	) (*http.Server, string, <-chan error, error) {
 		run.backend.reports = report
@@ -339,15 +393,23 @@ func newCompletionPull(t *testing.T, accept string, report string, store *fakeCo
 			return "", nil, err
 		}
 		run.grownTo = info.Size()
+		_, marked := os.Lstat(filepath.Dir(path) + pullKeptSuffix)
+		run.markedAtAttach = marked == nil
+		run.attachedPath = path
 		run.backend.events = append(run.backend.events, "attach")
+		if run.attachErr != nil {
+			return "", nil, run.attachErr
+		}
 
 		return "/dev/loop7", func(context.Context) error {
 			run.backend.events = append(run.backend.events, "detach")
 			if run.backend.live {
 				t.Error("the loop device was detached while the completion microVM was live")
 			}
+			_, marked := os.Lstat(filepath.Dir(path) + pullKeptSuffix)
+			run.markedAtDetach = marked == nil
 
-			return nil
+			return run.detachErr
 		}, nil
 	}
 
@@ -397,6 +459,15 @@ func TestAPullCompletesAnImageBeforeImportingIt(t *testing.T) {
 	// microVM launched and destroyed, and only then is the image detached.
 	if want := []string{"attach", "destroy", "launch", "destroy", "detach"}; !slices.Equal(run.backend.events, want) {
 		t.Fatalf("the completion ran %v, want %v", run.backend.events, want)
+	}
+
+	// MARKED KEPT WHILE ATTACHED, and no longer once detached (#1577).
+	if !run.markedAtAttach || !run.markedAtDetach {
+		t.Fatalf("the staging was marked kept at its attach %v and at its detach %v, want both",
+			run.markedAtAttach, run.markedAtDetach)
+	}
+	if kept := keptMarks(t, run.fixture.staging); len(kept) != 0 {
+		t.Fatalf("a mark outlived its detach: %v", kept)
 	}
 
 	content := int64(len("a root filesystem, for the purposes of this test"))
@@ -471,7 +542,173 @@ func TestACompletionNotProvedGoneLeavesItsDiskInPlace(t *testing.T) {
 			if !stagingHolds(t, run.fixture.staging, "/rootfs.img") {
 				t.Fatal("the staging directory holding the attached file was removed")
 			}
+			// AND MARKED KEPT, so no later pull's sweep removes it (#1577).
+			if kept := keptMarks(t, run.fixture.staging); len(kept) != 1 {
+				t.Fatalf("the staging under a microVM not proved gone is marked kept %d times: %v", len(kept), kept)
+			}
 		})
+	}
+}
+
+// keptMarks are the marks of kept staging in staging.
+func keptMarks(t *testing.T, staging string) []string {
+	t.Helper()
+
+	entries, err := os.ReadDir(staging)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kept []string
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), pullKeptSuffix) {
+			kept = append(kept, e.Name())
+		}
+	}
+
+	return kept
+}
+
+// A LOOP DEVICE THAT COULD NOT BE DETACHED KEEPS WHAT IT BACKS (#1577): the file is left
+// in place and its staging marked kept, since unlinking it frees nothing.
+func TestACompletionWhoseLoopDeviceStaysAttachedKeepsItsStaging(t *testing.T) {
+	store := &fakeCompletionStore{verified: ceph.Generation{Name: "g20260901000000"}, found: true}
+	run := newCompletionPull(t, "google-chrome", completionReportFor("installed=google-chrome 155.0.8059.84"), store)
+	run.detachErr = errors.New("losetup: device busy")
+
+	err := run.pull(t)
+	if !errors.Is(err, errCompletionLeftAttached) {
+		t.Fatalf("got %v, want the loop device reported attached", err)
+	}
+	if got := run.fixture.publisher.calls(); got != 0 {
+		t.Fatalf("ImportGeneration was reached %d times", got)
+	}
+	if !stagingHolds(t, run.fixture.staging, "/rootfs.img") {
+		t.Fatal("the staging holding the file a loop device backs was removed")
+	}
+	if kept := keptMarks(t, run.fixture.staging); len(kept) != 1 {
+		t.Fatalf("the staging is marked kept %d times: %v", len(kept), kept)
+	}
+}
+
+// A DETACH THAT ONLY ASKED FOR ONE KEEPS WHAT IT BACKS (#1577): the kernel defers a busy
+// loop device's detach to its last close, and its losetup says it succeeded.
+func TestACompletionWhoseDetachDidNotTakeKeepsItsStaging(t *testing.T) {
+	store := &fakeCompletionStore{verified: ceph.Generation{Name: "g20260901000000"}, found: true}
+	run := newCompletionPull(t, "google-chrome", completionReportFor("installed=google-chrome 155.0.8059.84"), store)
+	run.stillAttached = true
+
+	err := run.pull(t)
+	if !errors.Is(err, errCompletionLeftAttached) {
+		t.Fatalf("got %v, want the loop device reported attached", err)
+	}
+	if !stagingHolds(t, run.fixture.staging, "/rootfs.img") {
+		t.Fatal("the staging holding the file a loop device still backs was removed")
+	}
+	if kept := keptMarks(t, run.fixture.staging); len(kept) != 1 {
+		t.Fatalf("the staging is marked kept %d times: %v", len(kept), kept)
+	}
+}
+
+// A DETACH DEFERRED FOR A MOMENT, by udev's probe of a device its VMM closed, comes about
+// and is proved; and a device another pull has since attached to another file, or that
+// cannot be asked, is judged as such (#1577).
+func TestACompletionsDetachIsAskedAgainUntilItTakes(t *testing.T) {
+	for name, tc := range map[string]struct {
+		configure func(*completionPull)
+		attached  bool
+	}{
+		"deferred, then detached": {func(r *completionPull) {
+			r.attachedFor = 3
+			detachSettle = 10 * time.Second
+		}, false},
+		"running down, then detached": {func(r *completionPull) {
+			r.runningDown = 2
+			detachSettle = 10 * time.Second
+		}, false},
+		"attached to another file": {func(r *completionPull) { r.backsOther = true }, false},
+		"cannot be asked":          {func(r *completionPull) { r.askErr = errors.New("permission denied") }, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := &fakeCompletionStore{verified: ceph.Generation{Name: "g20260901000000"}, found: true}
+			run := newCompletionPull(t, "google-chrome",
+				completionReportFor("installed=google-chrome 155.0.8059.84"), store)
+			tc.configure(run)
+
+			err := run.pull(t)
+			if got := errors.Is(err, errCompletionLeftAttached); got != tc.attached {
+				t.Fatalf("got %v, want left attached %v", err, tc.attached)
+			}
+			if !tc.attached && err != nil {
+				t.Fatalf("a detach that took failed the pull: %v", err)
+			}
+		})
+	}
+}
+
+// AN ATTACH THAT FAILED TAKES ITS MARK BACK (#1577), so the staging is removed as any
+// failed pull's is.
+func TestACompletionWhoseAttachFailedLeavesNoMark(t *testing.T) {
+	store := &fakeCompletionStore{verified: ceph.Generation{Name: "g20260901000000"}, found: true}
+	run := newCompletionPull(t, "google-chrome", completionReportFor("installed=google-chrome 155.0.8059.84"), store)
+	run.attachErr = errors.New("losetup: no free loop device")
+
+	if err := run.pull(t); err == nil || !strings.Contains(err.Error(), "no free loop device") {
+		t.Fatalf("got %v, want the attach's failure", err)
+	}
+	if !run.markedAtAttach {
+		t.Fatal("the staging was not marked kept before the attach")
+	}
+	if kept := keptMarks(t, run.fixture.staging); len(kept) != 0 {
+		t.Fatalf("a failed attach left its mark: %v", kept)
+	}
+}
+
+// A PULL PAST ITS BUDGET SAYS SO (#1577), a sideload's too.
+func TestAPullPastItsBudgetSaysSo(t *testing.T) {
+	store := &fakeCompletionStore{verified: ceph.Generation{Name: "g20260901000000"}, found: true}
+	run := newCompletionPull(t, "google-chrome", completionReportFor("installed=google-chrome 155.0.8059.84"), store)
+	run.backend.onLaunch = func() { time.Sleep(50 * time.Millisecond) }
+
+	err := cmdImagesPull(t.Context(), processEnv(), []string{
+		"--config", run.fixture.cfgPath,
+		"--from", run.fixture.from,
+		"--staging-dir", run.fixture.staging,
+		"--kernel-dir", run.fixture.kernelDir,
+		"--skip-signature-verification",
+		"--completion-wait", "1m",
+		"--budget", "1ns",
+		"ubuntu-2404-x64",
+	})
+	// THE BUDGET'S CANCELLATION, named, and not some other failure merely labelled.
+	if !errors.Is(err, errPullBudget) || !errors.Is(err, context.Canceled) {
+		t.Fatalf("got %v, want the pull's budget named over its cancellation", err)
+	}
+	if got := run.fixture.publisher.calls(); got != 0 {
+		t.Fatalf("ImportGeneration was reached %d times past the budget", got)
+	}
+}
+
+// A PULL THAT READS NO USABLE MANIFEST WITHIN ITS BOUND SAYS SO (#1577).
+func TestAPullWithNoManifestWithinItsBoundSaysSo(t *testing.T) {
+	store := &fakeCompletionStore{verified: ceph.Generation{Name: "g20260901000000"}, found: true}
+	run := newCompletionPull(t, "google-chrome", completionReportFor("installed=google-chrome 155.0.8059.84"), store)
+	bound, open := manifestBound, openGenerationPublisher
+	t.Cleanup(func() { manifestBound, openGenerationPublisher = bound, open })
+	manifestBound = time.Nanosecond
+	// THE CLUSTER FAILS ONLY ONCE THE BOUND HAS RUN OUT, which counts from before it is
+	// asked: a bound armed after it would name nothing.
+	openGenerationPublisher = func(*config.Config) (generationPublisher, error) {
+		time.Sleep(50 * time.Millisecond)
+
+		return nil, errors.New("the cluster did not answer")
+	}
+
+	err := run.pull(t)
+	if !errors.Is(err, errNoManifest) {
+		t.Fatalf("got %v, want the manifest's bound named", err)
+	}
+	if got := run.fixture.publisher.calls(); got != 0 {
+		t.Fatalf("ImportGeneration was reached %d times", got)
 	}
 }
 
