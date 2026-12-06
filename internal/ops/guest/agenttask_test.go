@@ -1,0 +1,147 @@
+package guest
+
+import (
+	"os"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/junioryono/billet/internal/guestcheckout"
+)
+
+// working runs an attempt whose session is up and whose hooks last recorded event.
+func working(t *testing.T, ow *owned, event string) {
+	t.Helper()
+
+	a := ow.begin(t, "")
+	withEvents(t, ow.c, "populated 1\n")
+
+	state := map[string]string{"UserPromptSubmit": "working", "Notification": "waiting", "Stop": "finished"}[event]
+	if err := writeAgentState(ow.c.state, state, a, hook(event, conversation), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// AN OWNER'S TASK IS NEVER GIVEN OVER WHAT ITS AGENT SAYS IT IS WORKING ON, UNLESS INTERRUPTED
+// (#1623): refused working, admitted waiting or finished, admitted working when it interrupts; a
+// task that is not one is could-not-tell. An admitted task is a restart: its session ended first.
+func TestAnOwnersTaskWaitsForItsAgentUnlessItInterrupts(t *testing.T) {
+	t.Parallel()
+
+	task := func(interrupt bool) *guestcheckout.Task {
+		return &guestcheckout.Task{Prompt: "Fix the flaky test.", Mode: "acceptEdits", Interrupt: interrupt}
+	}
+
+	for name, c := range map[string]struct {
+		event string
+		task  *guestcheckout.Task
+		why   string
+	}{
+		"working":                {event: "UserPromptSubmit", task: task(false), why: guestcheckout.WhyWorking},
+		"working, interrupted":   {event: "UserPromptSubmit", task: task(true)},
+		"waiting":                {event: "Notification", task: task(false)},
+		"finished":               {event: "Stop", task: task(false)},
+		"a mode it may not run":  {event: "Stop", task: &guestcheckout.Task{Prompt: "Fix it.", Mode: "default"}, why: guestcheckout.WhyAgent},
+		"a prompt it may not be": {event: "Stop", task: &guestcheckout.Task{Prompt: "  ", Mode: "auto"}, why: guestcheckout.WhyAgent},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			ow := newOwned(t)
+			working(t, ow, c.event)
+
+			a := ow.o.Admit(t.Context(), guestcheckout.StartAsk{Restart: c.task.Interrupt, Task: c.task})
+
+			if c.why != "" {
+				if a.Why != c.why || a.Start != nil {
+					t.Fatalf("admitted %+v, want refused %s", a, c.why)
+				}
+
+				if _, err := os.Stat(ow.o.task); err == nil {
+					t.Error("a refused task left its prompt")
+				}
+
+				return
+			}
+
+			if a.Why != "" || a.Start == nil {
+				t.Fatalf("admitted %+v, want a start", a)
+			}
+
+			// CARRIED OUT: its prompt left, root's, and its ticket an owner's restart naming the task.
+			_ = a.Start(t.Context())
+
+			raw, err := os.ReadFile(ow.o.task)
+			if err != nil || string(raw) != c.task.Prompt {
+				t.Fatalf("the task left %q (%v), want its prompt", raw, err)
+			}
+
+			r, err := readRestart(ow.o.settle.ticket, ow.c.rootOnly)
+			if err != nil || !r.Owner || !r.Task || r.Mode != c.task.Mode || !r.Stop {
+				t.Fatalf("its ticket is %+v (%v), want an owner's task in %s ending its session", r, err, c.task.Mode)
+			}
+
+			if ow.reloads != 1 {
+				t.Errorf("the task asked %d reloads, want 1", ow.reloads)
+			}
+		})
+	}
+}
+
+// AN OWNER'S TASK IS ITS CONVERSATION'S NEXT TURN, IN ITS MODE, AND ITS ATTEMPT'S ALONE (#1623):
+// the start a task's ticket asks resumes its conversation with the task's prompt file as its last
+// argument, and no other ticket's does.
+func TestAnOwnersTaskIsItsConversationsNextTurn(t *testing.T) {
+	t.Parallel()
+
+	ow := newOwned(t)
+	a := ow.begin(t, "")
+	cfg := agentStartConfig{attempt: ow.c.attempt, state: ow.c.state, conversation: conversation, billet: "/billet",
+		claude: "/claude", name: "w"}
+	request := strings.Repeat("ab", 16)
+
+	if err := writeRootRecord(ow.o.settle.ticket, agentRestart{Attempt: a.id, Request: request, Owner: true,
+		Task: true, Mode: "bypassPermissions"}); err != nil {
+		t.Fatal(err)
+	}
+
+	got, _, err := restartOf(cfg, ow.o.settle.ticket, ow.c.rootOnly)
+	if err != nil || got.turn != ownerTaskFile || got.permissionMode != "bypassPermissions" || !got.resume ||
+		got.prompt != "" || got.continued {
+		t.Fatalf("a task's start is %+v (%v), want a resume asking the task in its mode", got, err)
+	}
+
+	cmd := got.command()
+	if i := slices.Index(cmd, "--prompt"); i < 0 || i+1 >= len(cmd) || cmd[i+1] != ownerTaskFile ||
+		!slices.Contains(cmd, "--resume") || !slices.Contains(cmd, "bypassPermissions") {
+		t.Errorf("a task's command is %q, want its prompt file on a resume in its mode", cmd)
+	}
+
+	// AN OWNER'S START WITHOUT A TASK ASKS NOTHING.
+	if err := writeRootRecord(ow.o.settle.ticket, agentRestart{Attempt: a.id, Request: request,
+		Owner: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	if got, _, err := restartOf(cfg, ow.o.settle.ticket, ow.c.rootOnly); err != nil || got.turn != "" ||
+		slices.Contains(got.command(), "--prompt") {
+		t.Errorf("an owner's start without a task is %+v (%v), want no turn", got, err)
+	}
+
+	// A TASK ONLY AN OWNER'S, IN A MODE OF THE SET, AND A MODE ONLY A TASK'S.
+	for name, r := range map[string]agentRestart{
+		"a settle's task":     {Attempt: a.id, Request: request, Settle: true, Task: true, Mode: "auto"},
+		"the agent's default": {Attempt: a.id, Request: request, Owner: true, Task: true, Mode: "default"},
+		"a task with no mode": {Attempt: a.id, Request: request, Owner: true, Task: true},
+		"a mode with no task": {Attempt: a.id, Request: request, Owner: true, Mode: "auto"},
+	} {
+		if err := writeRootRecord(ow.o.settle.ticket, r); err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := readRestart(ow.o.settle.ticket, ow.c.rootOnly); err == nil {
+			t.Errorf("%s was read as a ticket", name)
+		}
+	}
+}

@@ -37,7 +37,7 @@ func (r *Runner) OpenStream(ctx context.Context, open nodeapi.StreamOpen) (io.Re
 		return r.openWorkspaceCheckout(ctx, open)
 	case nodeapi.StreamWorkspaceAgent:
 		return r.openWorkspaceAgent(ctx, open)
-	case nodeapi.StreamWorkspaceAgentStart, nodeapi.StreamWorkspaceAgentRestart:
+	case nodeapi.StreamWorkspaceAgentStart, nodeapi.StreamWorkspaceAgentRestart, nodeapi.StreamWorkspaceAgentTask:
 		return r.openWorkspaceAgentStart(ctx, open)
 	case nodeapi.StreamWorkspacePublish:
 		return r.openWorkspacePublish(ctx, open)

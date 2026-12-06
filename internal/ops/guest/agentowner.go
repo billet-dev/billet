@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/junioryono/billet/internal/durablefile"
 	"github.com/junioryono/billet/internal/guestagentstate"
 	"github.com/junioryono/billet/internal/guestcheckout"
 )
@@ -373,9 +374,10 @@ type agentOwner struct {
 	settle agentSettle
 	// serve is the state service's own reading of the agent, the one judge of its session.
 	serve agentServeConfig
-	// request is the agent's start's request, marker a settle's, record the last owner's start, and
-	// lineage what began the attempt recorded now.
-	request, marker, record, lineage string
+	// request is the agent's start's request, marker a settle's, record the last owner's start,
+	// lineage what began the attempt recorded now, and task where an owner's task leaves its prompt
+	// (#1623).
+	request, marker, record, lineage, task string
 	// startUnit starts the agent's unit, which is not running; unitJob is the job systemd holds for
 	// it, "" where none.
 	startUnit func(ctx context.Context) error
@@ -401,7 +403,7 @@ func newAgentOwner(systemctl, unit string, log io.Writer) agentOwner {
 			attempt: defaultAgentAttempt, supervision: defaultAgentSupervision, isCgroup2: isCgroup2,
 			readEvents: readCgroupEvents, rootOnly: rootOnly},
 		request: defaultAgentRequest, marker: guestcheckout.SettledMarker, record: defaultAgentOwnerStart,
-		lineage: defaultAgentLineage, startUnit: u.start, unitJob: u.job, now: time.Now, log: log}
+		lineage: defaultAgentLineage, task: ownerTaskFile, startUnit: u.start, unitJob: u.job, now: time.Now, log: log}
 }
 
 // Admit judges an owner's start, in this order: a settle that holds the agent (or whose marker
@@ -410,8 +412,16 @@ func newAgentOwner(systemctl, unit string, log io.Writer) agentOwner {
 // again by its supervisor, one that cannot be told, or, unless restart, one that is up. ALL OF IT OF
 // ONE ATTEMPT: the attempt recorded is read before and after, and one recorded meanwhile is a start
 // under way. Admitted, the start's identity is recorded, root's, before it is answered.
-func (o agentOwner) Admit(ctx context.Context, restart bool) guestcheckout.Admission {
+//
+// A TASK (#1623) IS A RESTART, its session ended where one is up, but never of an agent that says
+// it is working, or whose hooks' record cannot be read, unless its owner interrupts it.
+func (o agentOwner) Admit(ctx context.Context, ask guestcheckout.StartAsk) guestcheckout.Admission {
 	refuse := func(why string) guestcheckout.Admission { return guestcheckout.Admission{Why: why} }
+
+	restart := ask.Restart || ask.Task != nil
+	if ask.Task != nil && ask.Task.Check() != nil {
+		return refuse(guestcheckout.WhyAgent)
+	}
 
 	if held, _, err := settleOf(o.marker, o.now()); err != nil || held {
 		return refuse(guestcheckout.WhySettling)
@@ -471,6 +481,11 @@ func (o agentOwner) Admit(ctx context.Context, restart bool) guestcheckout.Admis
 			return refuse(guestcheckout.WhyAgent)
 		case state == unitActive && !restart:
 			return refuse(guestcheckout.WhyRunning)
+		case ask.Task != nil && !ask.Task.Interrupt && answer.State == guestagentstate.StateWorking:
+			return refuse(guestcheckout.WhyWorking)
+		case ask.Task != nil && !ask.Task.Interrupt && answer.State == guestagentstate.StateUnknown:
+			// WHETHER IT IS WORKING CANNOT BE TOLD: nothing it may be doing is ended unasked.
+			return refuse(guestcheckout.WhyAgent)
 		}
 	}
 
@@ -498,7 +513,7 @@ func (o agentOwner) Admit(ctx context.Context, restart bool) guestcheckout.Admis
 
 	return guestcheckout.Admission{Request: request, Start: func(ctx context.Context) error {
 		// A SESSION ENDED ONLY WHERE ONE WAS UP: one already down has no end to wait for.
-		return o.carry(ctx, request, attempt, state, restart && answer.Session == guestagentstate.SessionUp)
+		return o.carry(ctx, request, attempt, state, restart && answer.Session == guestagentstate.SessionUp, ask.Task)
 	}, Abandon: func() {
 		// NEVER CARRIED OUT, its asker never having heard it accepted.
 		if err := o.recordOutcome(request, guestagentstate.StartNotStarted); err != nil {
@@ -516,7 +531,9 @@ func (o agentOwner) Admit(ctx context.Context, restart bool) guestcheckout.Admis
 // its context ended, or its unit still moves or holds a job, leaves its record starting, which
 // lapses to could-not-tell: its job may still run. A systemctl that answered done is proof its job
 // is over.
-func (o agentOwner) carry(ctx context.Context, request, attempt, state string, stop bool) error {
+func (o agentOwner) carry(ctx context.Context, request, attempt, state string, stop bool,
+	task *guestcheckout.Task,
+) error {
 	outcome := guestagentstate.StartUnknown
 
 	// LEFT STARTING WHERE SYSTEMD'S JOB MAY STILL MOVE: the unit's start still takes up this start's
@@ -537,6 +554,21 @@ func (o agentOwner) carry(ctx context.Context, request, attempt, state string, s
 
 	active := state == unitActive
 	ticket := agentRestart{Attempt: attempt, Request: request, Owner: true, Stop: stop && active}
+
+	// A TASK'S PROMPT IS LEFT ROOT'S BEFORE ITS TICKET NAMES IT (#1623), installed whole, for the
+	// agent's own command to read: never in the ticket, the request, or tmux's command.
+	if task != nil {
+		if _, err := (durablefile.Installer{}).Install(filepath.Dir(o.task), filepath.Base(o.task), 0o644,
+			func(w io.Writer) error {
+				_, err := io.WriteString(w, task.Prompt)
+
+				return err
+			}); err != nil {
+			return fmt.Errorf("leave the owner's task for the agent: %w", err)
+		}
+
+		ticket.Task, ticket.Mode = true, task.Mode
+	}
 
 	// ITS TICKET ALONE: the answer a held restart leaves beside it is its own asker's to read.
 	if err := writeRootRecord(o.settle.ticket, ticket); err != nil {

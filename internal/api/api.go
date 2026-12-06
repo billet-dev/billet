@@ -134,6 +134,16 @@ func baseRoutes() []Route {
 			Request: StartAgentRequest{}, RequestOptional: true, Refusals: []int{http.StatusBadRequest, http.StatusForbidden,
 				http.StatusNotFound, http.StatusConflict, http.StatusNotImplemented, http.StatusTooManyRequests,
 				http.StatusServiceUnavailable}},
+		{Method: http.MethodPost, Pattern: "/api/v1/workspaces/{id}/agent/task", OperationID: "giveWorkspaceTask",
+			Summary: "Give the coding agent of one of the caller's own running workspaces a task, asked as its " +
+				"conversation's next turn in the permission mode named (auto by default); refused while the agent " +
+				"says it is working unless interrupt ends what it is doing. Its guest carries it out after this " +
+				"answer, the workspace's agent shows what became of it, and an agent that crashes on it is not told " +
+				"to go on",
+			Response: GiveTaskResponse{}, PathParameter: "id", Status: http.StatusAccepted,
+			Request: GiveTaskRequest{}, Refusals: []int{http.StatusBadRequest, http.StatusForbidden,
+				http.StatusNotFound, http.StatusConflict, http.StatusNotImplemented, http.StatusTooManyRequests,
+				http.StatusServiceUnavailable}},
 		{Method: http.MethodPut, Pattern: "/api/v1/workspaces/{id}/shares", OperationID: "shareWorkspace",
 			Summary: "Share one of the caller's workspaces with a person, or with everyone who may write its " +
 				"repository, as viewer or collaborator; a collaborator drives its agent on the caller's sign-in",
@@ -401,6 +411,7 @@ func (a *API) routes(grant *webauth.Grant, handle func(string, func(http.Respons
 	handle("POST /api/v1/workspaces/{id}/suspend", person(on(a.requestWorkspace(ops.Suspend))))
 	handle("POST /api/v1/workspaces/{id}/resume", person(on(a.requestWorkspace(ops.Resume))))
 	handle("POST /api/v1/workspaces/{id}/agent/start", person(on(a.startAgent)))
+	handle("POST /api/v1/workspaces/{id}/agent/task", person(on(a.giveTask)))
 	handle("PUT /api/v1/workspaces/{id}/shares", person(on(a.shareWorkspace)))
 	handle("DELETE /api/v1/workspaces/{id}/shares", person(on(a.unshareWorkspace)))
 	handle("GET /api/v1/schedules", person(on(a.listSchedules)))

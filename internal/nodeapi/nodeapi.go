@@ -188,7 +188,7 @@ const (
 	MinVersion = 12
 
 	// Version is the newest wire this build speaks, and the one it prefers.
-	Version = 94
+	Version = 95
 
 	// VersionNodeRelease is the version from which a registration names the
 	// node's release.
@@ -1268,6 +1268,14 @@ const (
 	// ends node_too_old once its window passes, saying to upgrade them. MinVersion does not
 	// move.
 	VersionScheduledRuns = 94
+
+	// VersionAgentTask is the version from which a node takes its owner's task for a running
+	// workspace's agent (#1623): StreamWorkspaceAgentTask, whose open carries the task
+	// (StreamOpen.Task), and which the node asks of the guest's checkout service as one request,
+	// a short line and the prompt after it, so a guest that predates it answers that it does not
+	// know the request. The plane opens the stream only on a node at it, and words an older one
+	// as a node to upgrade. MinVersion does not move.
+	VersionAgentTask = 95
 )
 
 // UpgradeClaimEvery is how often a node reports its host's upgrade claim: often
