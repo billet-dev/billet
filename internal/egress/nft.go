@@ -1263,8 +1263,10 @@ func (h heldRules) ownGone(a *attached) bool {
 // jumping to its job chain, or that chain empty. A chain holding its list's rules, or this node's drop,
 // holds; so whether a closed guest ran open is this, never whether its drop was written yet. A TABLE
 // THAT COULD NOT BE READ IS NOT OPEN (#1485): what this decides is a job's end. A TABLE WITH FLAGS IS:
-// the flag a table of billet's can carry is dormant, under which no hook runs (flagged), so what the
-// guest sent fell through, and writing the base chains again wakes it (TestRealEgressWakesADormantTable).
+// the one flag a table of billet's can be given once it exists is dormant, under which no hook runs, so
+// what the guest sent fell through (measured on kernel 7.0 with nft 1.0.9, 2026-12-06: `flags owner` on
+// an existing table is refused, "Operation not supported", and `persist` is no option this nft knows);
+// writing the base chains again wakes it (TestRealEgressWakesADormantTable).
 func (h heldRules) ingressOpen(key, iface string, kind Kind) bool {
 	guests := h.of(kind.table())
 	if guests.unread != nil {

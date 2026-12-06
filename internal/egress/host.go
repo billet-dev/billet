@@ -3720,7 +3720,7 @@ func (h *Host) recordedPathGone(held heldRules, key, iface string) bool {
 		return !held.ingressClosed(key, iface, BridgePort)
 	}
 
-	cutOff := bridge.hookedAs("forward", "filter", "forward") &&
+	cutOff := bridge.hookedAs("forward", "filter", "forward") && bridge.rules["forward"] > 0 &&
 		bridge.maps["ports"][fmt.Sprintf("%q", iface)] == "fwd_"+key && bridge.rules["fwd_"+key] > 0
 
 	return held.ingressOpen(key, iface, BridgePort) || bridge.rules["deny_"+key] == 0 || !cutOff
