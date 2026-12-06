@@ -85,6 +85,8 @@ func premergeFixture(t *testing.T) (root, remote, base string) {
 	hookGit(t, root, "config", "commit.gpgsign", "false")
 	hookGit(t, root, "add", ".")
 	hookGit(t, root, "commit", "-q", "-m", "base")
+	// A RELEASE TAG ON THE BASE, as scripts/release-ref.sh reads them.
+	hookGit(t, root, "tag", "-a", "v0.1.0", "-m", "Release v0.1.0")
 
 	base = strings.TrimSpace(gitOut(t, root, "rev-parse", "HEAD"))
 
@@ -210,6 +212,16 @@ func TestThePreMergeGateChecksATreeWithoutGitAgainstItsBase(t *testing.T) {
 
 	if _, err := os.Stat(filepath.Join(root, ".git", "billet-premerge")); err != nil {
 		t.Errorf("the gate's repository carries no mark of its own: %v", err)
+	}
+
+	// THE BASE'S WHOLE HISTORY AND ITS RELEASE TAGS, as CI's checkout has them, which
+	// scripts/release-ref.sh needs: never a shallow clone.
+	if shallow := strings.TrimSpace(gitOut(t, root, "rev-parse", "--is-shallow-repository")); shallow != "false" {
+		t.Errorf("the gate's repository is shallow (%s), which scripts/release-ref.sh refuses", shallow)
+	}
+
+	if tag := strings.TrimSpace(gitOut(t, root, "rev-parse", "v0.1.0^{commit}")); tag != base {
+		t.Errorf("the gate's repository holds the release tag v0.1.0 at %q, want the base %s", tag, base)
 	}
 
 	// A DOCS CHANGE BUILDS THE DOCS, and a new base moves the gate's own repository:
@@ -407,21 +419,21 @@ func TestThePreMergeGateRefusesWhatItCannotRead(t *testing.T) {
 
 	for name, tc := range map[string]struct {
 		args  []string
-		setup func(t *testing.T, root string)
+		setup func(t *testing.T, root, remote, base string)
 		says  string
 	}{
 		"no base":         {args: nil, says: "usage"},
 		"a short base":    {args: []string{"abc123"}, says: "40 lowercase hex"},
 		"an unknown base": {args: []string{strings.Repeat("ab", 20)}, says: "could not fetch"},
 		"a worktree's .git file": {
-			setup: func(t *testing.T, root string) {
+			setup: func(t *testing.T, root, _, _ string) {
 				t.Helper()
 				hookWrite(t, root, ".git", "gitdir: /nowhere/worktrees/x\n")
 			},
 			says: "--exclude=.git",
 		},
 		"a foreign repository without the base": {
-			setup: func(t *testing.T, root string) {
+			setup: func(t *testing.T, root, _, _ string) {
 				t.Helper()
 				hookGit(t, root, "init", "-q", "-b", "main")
 				hookGit(t, root, "config", "user.email", "test@example.com")
@@ -430,6 +442,17 @@ func TestThePreMergeGateRefusesWhatItCannotRead(t *testing.T) {
 				hookGit(t, root, "commit", "-q", "--allow-empty", "-m", "theirs")
 			},
 			says: "which this gate does not change",
+		},
+		// A SHALLOW REPOSITORY OF SOMEONE ELSE'S holding the base: it cannot answer what
+		// CI's whole history does, and is not the gate's to deepen.
+		"a foreign shallow repository with the base": {
+			setup: func(t *testing.T, root, remote, base string) {
+				t.Helper()
+				hookGit(t, root, "init", "-q", "-b", "main")
+				hookGit(t, root, "fetch", "-q", "--depth=1", remote, base)
+				hookGit(t, root, "update-ref", "refs/heads/main", base)
+			},
+			says: "this checkout's repository is shallow",
 		},
 	} {
 		root, remote, base := premergeFixture(t)
@@ -442,7 +465,7 @@ func TestThePreMergeGateRefusesWhatItCannotRead(t *testing.T) {
 		var head string
 
 		if tc.setup != nil {
-			tc.setup(t, root)
+			tc.setup(t, root, remote, base)
 
 			if _, err := os.Stat(filepath.Join(root, ".git", "HEAD")); err == nil {
 				head = gitOut(t, root, "rev-parse", "HEAD")
