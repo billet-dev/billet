@@ -62,11 +62,11 @@ Each invariant below is one line here and stated in full, with the incident or m
 - **A restart waits for its own message session, and so does a failover.**
 - **A tier whose session fails keeps everything it holds while it reopens (#207).**
 
-### The pool of rented bare metal: [references/pool.md](references/pool.md)
+### The pool of rented hosts: [references/pool.md](references/pool.md)
 
 - **A pool order is committed before its source is asked, and read back before anything else is done about it (ADR-030).**
 - **A lost answer is sent again only inside the source's deduplication window; past it, the order is uncertain and a person decides.**
-- **Nothing is ordered on an architecture while an order there is unknown, and demand grows the pool one host at a time while any placed host has not joined.**
+- **Nothing is ordered on an architecture while an order is unknown; demand orders the hosts its work needs, one at a time if their size is unmeasured.**
 - **An order records its source's scope and is read back only there; a resend the source refuses is uncertain, not refused.**
 - **A pool host joins on its source's word only when every check vouches for its key; a contradiction holds its order, and could-not-tell waits for a person (ADR-030).**
 - **Only a whole console line names a key, and nothing a pool host's join prints can be one.**
@@ -96,6 +96,7 @@ Each invariant below is one line here and stated in full, with the incident or m
 - **A workspace's agent starts on a conversation billet chose, one open workspace of its owner's holds it, and a resume is the owner's own, in its own repository and home, on its newest holder's branch (#1037).**
 - **A workspace's VMM with a home is stopped only after its guest is asked to settle the home, and a stop left unsettled is recorded and refuses a resume (#1316).**
 - **A workspace's agent's state is its guest's word, read on demand, unknown when unread, and decides nothing but its own scheduled run's end (#1324).**
+- **A keep-alive's slot fires once under the deployment's cap, and saves only a proved sign-in (#1032).**
 - **A schedule's slot fires once, and an ended run's stop stays open until its workspace proves it moot (#1321, ADR-052).**
 - **A removal its owner asked without discard is carried out only by its node, once the guest, its checkout frozen, reports it saved, with the VMM paused while the freeze holds and stopped paused; anything else refuses it and the workspace runs on (#1039).**
 
@@ -107,7 +108,7 @@ Measured facts for this area, dated: [references/measured-facts.md](references/m
 
 **Adding a teardown path.** Only proof the compute is gone releases capacity; a timer never authorises a teardown, and `TestOnlyTheForceOperationDestroysRunningWork` holds who may destroy running work.
 
-**Changing a purchase.** Every purchase goes through `Allocator.Escrow`, whose headroom check and insert are one transaction, and asks the admission queue (`mayBuy`); `TestConcurrentReservationsNeverOvercommit` is the guard. The one purchase that is not an escrow is a remote fallback's growth: `Allocator.ResizeLeaving`, its own transaction, asked through `Server.ResizeAdmission` (#172).
+**Changing a purchase.** Every purchase goes through `Allocator.Escrow`, whose headroom check and insert are one transaction, and asks the admission queue (`mayBuy`); `TestConcurrentReservationsNeverOvercommit` is the guard. A remote fallback's growth is no escrow (see admission.md).
 
 ## Where the tests are
 

@@ -203,7 +203,7 @@ func OpenControlPlane(
 	// not scanned and asks for nothing. A failure to ask is said and decides
 	// nothing, because the open may well be fast.
 	if host.ExtendStart != nil && scansAtOpen(cfg) {
-		if err := host.ExtendStart(state.StartupBound()); err != nil {
+		if err := host.ExtendStart(state.StartupBoundAt(cfg.Server.IdentityDir)); err != nil {
 			fmt.Fprintf(host.Out, "could not ask the service manager for time to open the ledger: %v\n", err)
 		}
 	}
@@ -231,8 +231,7 @@ func OpenControlPlane(
 	allocator, err := alloc.New(db, allocatorLimits(cfg), cfg.Tiers,
 		append([]alloc.Option{
 			alloc.WithPlacement(cfg.Server.Placement), alloc.WithMemoryReadings(memory),
-			alloc.WithOwnAddressRequired(ownAddressRequired(cfg)),
-		}, steering.Allocator...)...)
+		}, append(placementPolicies(cfg), steering.Allocator...)...)...)
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("capacity allocator: %w", err), db.UnclaimedMove(), db.Close())
 	}
@@ -562,6 +561,8 @@ func (c *Controller) ServeWire(ctx context.Context, fleet FleetForgotten, adopte
 		// placed no workspace (#513).
 		nodeplane.WithHomes(cp.cfg.HomesBackend()),
 		nodeplane.WithOwnAddressRequired(ownAddressRequired(cp.cfg)),
+		// THE SITES A BROWSER SESSION RUNS AT, held at delivery as placement holds them.
+		nodeplane.WithBrowserSites(browserSites(cp.cfg)),
 		// The durable half of a compute barrier. `billet drain` and
 		// `billet local down` write a request into the ledger; this is what
 		// observes it, because a sealed idle deployment dispatches nothing at all
@@ -775,6 +776,11 @@ func (c *Controller) Schedule(
 		}
 
 		c.loops.Background("browser sessions", browsers.Run)
+
+		// AND WHAT APPLICATIONS' EVENTS OWE THEIR WEBHOOKS (#1028), on a loop of its own: a
+		// destination that hangs holds no session and no transaction, and only the
+		// controller sends, since a delivery's record is a write the claim's fence holds.
+		c.loops.Background("application webhooks", newWebhookDeliverer(cp.cfg, cp.allocator, cp.deployment).Run)
 	}
 
 	// AND THE SCHEDULES (#1321), on a loop of their own: only the controller fires a slot

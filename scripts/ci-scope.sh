@@ -91,14 +91,14 @@ is_replay_input() {
 	internal/provider/* | internal/store/*) return 0 ;;
 	# The EC2 provider embeds this script's text for the image's guest caches.
 	scripts/build-guest-image.sh) return 0 ;;
-	internal/agentauth/* | internal/alerts/* | internal/alloc/* | internal/api/* | internal/app/* | internal/application/* | internal/awscreds/* | internal/awsjson/* | internal/awskms/* | \
+	internal/agentauth/* | internal/alerts/* | internal/alloc/* | internal/api/* | internal/app/* | internal/appevent/* | internal/application/* | internal/awscreds/* | internal/awsjson/* | internal/awskms/* | \
 		internal/cloudenergy/* | internal/edge/* | internal/humanize/* | internal/jobrecord/* | internal/oidc/* | \
 		internal/webauth/* | internal/websocket/* | internal/mcp/* | \
 		internal/awsquota/* | internal/awss3/* | internal/awssig/* | internal/awsssm/* | internal/awssts/* | internal/awsefs/* | internal/efshome/* | internal/efstunnel/* | internal/config/* | \
 		internal/deploymentid/* | internal/dispatch/* | internal/durablefile/* | \
 		internal/endpoint/* | internal/fakeactions/* | internal/flightrecorder/* | internal/github/* | internal/guestassets/* | \
 		internal/browser/* | internal/browserctl/* | internal/schedule/* | internal/schedulectl/* | internal/guestattach/* | internal/guestbrowser/* | internal/guesthold/* | internal/guestreport/* | internal/joblog/* | internal/peercred/* | internal/relay/* | \
-		internal/awsidentity/* | internal/containerimage/* | internal/egress/* | internal/hostauthority/* | internal/hostsource/* | internal/imageaccept/* | internal/jobtrace/* | internal/lifeops/* | \
+		internal/awsidentity/* | internal/containerimage/* | internal/egress/* | internal/hostauthority/* | internal/hostsource/* | internal/hosttype/* | internal/imageaccept/* | internal/jobtrace/* | internal/lifeops/* | \
 		internal/importcheck/* | internal/lease/* | internal/macoslimit/* | internal/metrics/* | internal/notices/* | \
 		internal/node/* | internal/nodeapi/* | internal/nodeclient/* | internal/nodeending/* | internal/nodeplane/* | \
 		internal/pool/* | internal/joinconsole/* | internal/releaseproof/* | internal/power/* | internal/psi/* | internal/drivewear/* | internal/imagesource/* | internal/provenance/* | internal/regularfile/* | internal/releasesource/* | \

@@ -16,6 +16,7 @@ import (
 
 	"github.com/junioryono/billet/internal/config"
 	"github.com/junioryono/billet/internal/goldenspec"
+	"github.com/junioryono/billet/internal/lease"
 	"github.com/junioryono/billet/internal/workspacesecret"
 )
 
@@ -94,6 +95,11 @@ const (
 	// at its hold, and hands an application build's guest its token (VersionApplicationGolden,
 	// #518). It captures nothing.
 	CommandGoldenHeld CommandKind = "golden_held"
+	// CommandBrowserProbe asks a running browser session's engine whether its profile is
+	// signed in to a site (VersionBrowserProbe, #1032): it opens the probe's URL in a page
+	// of its own and reads which selector matches. It changes nothing but that page, which
+	// it closes, and never stops the browser.
+	CommandBrowserProbe CommandKind = "browser_probe"
 )
 
 // IsWorkspaceCommand reports whether a kind is one of the workspace or golden
@@ -105,7 +111,7 @@ func IsWorkspaceCommand(k CommandKind) bool {
 		CommandGoldenBuild, CommandGoldenCapture, CommandGoldenShare, CommandGoldenFetch,
 		CommandGoldenRemove, CommandGoldenDisks, CommandGoldenReclaim, CommandNodeFingerprint,
 		CommandWorkspaceFind, CommandWorkspaceDeliver, CommandBrowserLaunch, CommandBrowserSave,
-		CommandWorkspaceDestroySaved, CommandWorkspaceClone, CommandHomesProbe, CommandGoldenHeld:
+		CommandWorkspaceDestroySaved, CommandWorkspaceClone, CommandHomesProbe, CommandGoldenHeld, CommandBrowserProbe:
 		return true
 	default:
 		return false
@@ -407,10 +413,12 @@ type BrowserStart struct {
 	// INFERRED from fields left empty, so a pinned start (#1023's contexts) never becomes
 	// one that learns.
 	Learn bool `json:"learn,omitempty"`
-	// Open is a session whose egress is watched rather than listed, said on purpose and
-	// required: a list is not offered for a session yet, since the one a workspace takes
-	// adds GitHub's runner endpoints, and a launch naming a Network is refused. Its
-	// namespace refuses every internal range either way.
+	// Open is a session whose egress was said open before VersionBrowserPublic, which a
+	// plane at it never sends: from it a session's start names its network instead
+	// (WorkspaceCommand.Network, Public, with the operator's deny list), and an older node
+	// refuses a start that does. A node at it runs a start said Open as a full workspace's
+	// egress with no deny list, never open, and refuses one that says both or neither. A
+	// list is not offered: the one a workspace takes adds GitHub's runner endpoints.
 	Open bool `json:"open,omitempty"`
 	// Profile is a saved profile the start restores (#1023, VersionBrowserContexts),
 	// which the plane pushed to the node first over a StreamBrowserProfile stream and the
@@ -428,7 +436,34 @@ type BrowserStart struct {
 	// it, so a save the plane will have given up on never holds the node's command loop. Only
 	// a save carries it; zero is no bound of the plane's.
 	SaveWithin int64 `json:"save_within_ms,omitempty"`
+	// Probe is a signed-in probe (CommandBrowserProbe, from VersionBrowserProbe, #1032), of
+	// the launch Launch names; only a probe carries it.
+	Probe *BrowserProbe `json:"probe,omitempty"`
 }
+
+// BrowserProbe is a signed-in probe on the wire (#1032): the page the engine opens, the
+// two selectors it reads, and how long it may take, in milliseconds. The node holds it to
+// the engine's grammar (guestbrowser.CheckProbe) before anything is asked.
+type BrowserProbe struct {
+	URL       string `json:"url"`
+	SignedIn  string `json:"signed_in"`
+	SignedOut string `json:"signed_out"`
+	Within    int64  `json:"within_ms"`
+}
+
+// BrowserProbed is what a signed-in probe answered (CommandBrowserProbe): signed_in,
+// signed_out, or unknown with a reason, each from a closed set (guestbrowser.ProbeResult
+// and ProbeReason). not_offered is a reason of the node's own: an engine older than the
+// probe, which no asking again changes. It is the guest's word, and decides nothing but
+// the keep-alive it is for.
+type BrowserProbed struct {
+	Answer string `json:"answer"`
+	Reason string `json:"reason,omitempty"`
+}
+
+// ProbeNotOffered is BrowserProbed.Reason for a session whose engine does not know the
+// probe.
+const ProbeNotOffered = "not_offered"
 
 // BrowserProfile is a saved browser profile on the wire: a pack's size and its SHA-256,
 // never its bytes, which travel over a StreamBrowserProfile stream.
@@ -550,6 +585,11 @@ type HomeDelivery struct {
 	// control plane provisioned (VersionPlaneHomes, #1157): required for config.HomesCephFS
 	// at a start and refused on anything a destroy or a removal names.
 	Ceph *CephHomeDelivery `json:"ceph,omitempty"`
+	// Persist are the directories under the workspace account's ~ the home keeps, from
+	// VersionHomePersist (#1339): server.workspaces.homes.persist, held to
+	// config.CheckHomePersist, on a launch or a fork alone, and refused on anything a destroy
+	// or a removal names.
+	Persist []string `json:"persist,omitempty"`
 }
 
 // CephHomeDelivery is what a guest needs to mount its owner's CephFS home (#513, #1157):
@@ -623,6 +663,10 @@ var (
 func (h HomeDelivery) Check() error {
 	if h.Owner.Org <= 0 || h.Owner.User <= 0 {
 		return errors.New("a home's owner is not a GitHub organisation and user by positive ids")
+	}
+
+	if err := config.CheckHomePersist(h.Persist); err != nil {
+		return fmt.Errorf("a home's persisted directories: %w", err)
 	}
 
 	switch h.Backend {
@@ -758,6 +802,11 @@ func (h HomeDelivery) CheckNamed() error {
 	// control plane's to revoke, and never travels where nothing would mount it.
 	if h.Ceph != nil {
 		return errors.New("a home a destroy names carries a cephfs home's subvolume or key")
+	}
+
+	// NOR WHAT A START LINKS: a destroy lets go of a home, and links nothing.
+	if len(h.Persist) > 0 {
+		return errors.New("a home a destroy names carries persisted directories")
 	}
 
 	switch h.Backend {
@@ -1128,6 +1177,8 @@ type WorkspaceNetwork struct {
 	// Public, from VersionWorkspacePublic, is a workspace whose egress is full (#1320):
 	// every public destination, with Allow empty. Deny is the operator's deny list, IPv4
 	// networks no workspace reaches whatever its level or list. Neither is sent below it.
+	// A browser session's start carries both from VersionBrowserPublic (#1469), always
+	// Public, with no list and no preview port.
 	Public bool     `json:"public,omitempty"`
 	Deny   []string `json:"deny,omitempty"`
 }
@@ -1208,6 +1259,9 @@ type WorkspaceResult struct {
 	Browser *BrowserStarted `json:"browser,omitempty"`
 	// Saved is a browser session's save (CommandBrowserSave), from VersionBrowserContexts.
 	Saved *BrowserSaved `json:"saved,omitempty"`
+	// Probed is a browser session's signed-in probe (CommandBrowserProbe), from
+	// VersionBrowserProbe (#1032).
+	Probed *BrowserProbed `json:"probed,omitempty"`
 	// ProfileAbsent, from VersionBrowserContexts, is a browser start whose profile the
 	// node holds no verified pack of: nothing was asked of the backend, and the plane
 	// pushes the profile again.
@@ -1225,6 +1279,12 @@ type WorkspaceResult struct {
 	// never will be, while what else the command carried was; the workspace goes on
 	// without a token, as only one created again from a golden built again holds one.
 	TokenUnsupported bool `json:"token_unsupported,omitempty"`
+	// HomePersistUnsupported, from VersionHomePersist, is a start whose home was to persist
+	// directories (HomeDelivery.Persist) and whose guest's golden predates their links
+	// (#1339): the home was handed over all the same, and the workspace runs with every
+	// such directory on its own disk, as one created again from a golden built again would
+	// not. Only a launch or a fork answers it.
+	HomePersistUnsupported bool `json:"home_persist_unsupported,omitempty"`
 	// CheckoutUnsaved, from VersionWorkspaceCheckout, is a CommandWorkspaceDestroySaved
 	// whose guest reported its checkout holds work that is nowhere else: nothing was
 	// stopped, and the removal is refused. Only that command answers it.
@@ -1335,6 +1395,38 @@ type GoldenApplication struct {
 	Digest       string `json:"digest"`
 	Repository   string `json:"repository"`
 	RepositoryID int64  `json:"repository_id"`
+	// BuildHosts, from VersionBuildRegistries and on a golden_build of a declaration naming
+	// build.registries alone, is everything the build reaches by its declaration as the control
+	// plane held it to its configured network when it launched it (#1513): its build.egress, then
+	// each registry's host no entry of it covers, each an exact name. Its node compiles this list
+	// rather than expand the registries by its own billet's, so a node from another release
+	// reaches nothing the plane did not check. Never empty where it is carried: a registry's
+	// hosts are listed or covered by an entry of build.egress.
+	BuildHosts []string `json:"build_hosts,omitempty"`
+}
+
+// Wire is the oldest wire a command carrying a is sent at: an application's build's, and for a
+// declaration naming build.registries the wire that reads them (#1513), which an older node
+// refuses unread. A declaration that does not read is held to the newer, since no reader of
+// either wire builds it.
+func (a GoldenApplication) Wire() int {
+	if _, err := goldenspec.Decode([]byte(a.Declaration)); err != nil || a.NamesRegistries() {
+		return VersionBuildRegistries
+	}
+
+	return VersionApplicationStarts
+}
+
+// NamesRegistries reports whether a reaches build.registries' hosts: its declaration, read,
+// names one, or it carries the reach a build naming one is launched with.
+func (a GoldenApplication) NamesRegistries() bool {
+	if len(a.BuildHosts) > 0 {
+		return true
+	}
+
+	spec, err := goldenspec.Decode([]byte(a.Declaration))
+
+	return err == nil && len(spec.Build.Registries) > 0
 }
 
 var (
@@ -1354,8 +1446,37 @@ func (a GoldenApplication) Check() error {
 		return errors.New("a golden's application names no repository")
 	}
 
-	if _, err := goldenspec.Decode([]byte(a.Declaration)); err != nil {
+	spec, err := goldenspec.Decode([]byte(a.Declaration))
+	if err != nil {
 		return fmt.Errorf("a golden's application: %w", err)
+	}
+
+	if len(a.BuildHosts) == 0 {
+		return nil
+	}
+
+	if len(spec.Build.Registries) == 0 {
+		return errors.New("a golden's application carries what its build reaches, and its declaration names no " +
+			"registry")
+	}
+
+	if len(a.BuildHosts) > config.MaxEgressEntries {
+		return fmt.Errorf("a golden's application reaches %d hosts, past the %d a build may", len(a.BuildHosts),
+			config.MaxEgressEntries)
+	}
+
+	// ITS DECLARATION'S OWN LIST FIRST, AS WRITTEN; then registries' hosts, each one exact name
+	// and none twice. Nothing of a host is quoted: a refusal is logged.
+	n := len(spec.Build.Egress)
+	if len(a.BuildHosts) < n || !slices.Equal(a.BuildHosts[:n], spec.Build.Egress) {
+		return errors.New("a golden's application reaches what its declaration's build.egress does not begin")
+	}
+
+	for i, h := range a.BuildHosts[n:] {
+		e, err := config.ParseEgressEntry(h)
+		if err != nil || e.Wildcard || e.Prefix.IsValid() || e.Name != h || slices.Contains(a.BuildHosts[:n+i], h) {
+			return errors.New("a golden's application reaches a registry's host that is no one exact name, or one twice")
+		}
 	}
 
 	return nil
@@ -1414,7 +1535,19 @@ type GoldenHold struct {
 	// Tokens is every token the build's jail recorded before it was pushed to the guest,
 	// whether or not the guest took it: what a capture must clear.
 	Tokens []PushedToken `json:"tokens,omitempty"`
+	// Refused, from VersionBuildRegistries, is what an unfit build's resolver refused its
+	// guest (#1513), read from its node's own record of the guest, a registry's host first,
+	// at most MaxHoldRefused. THE GUEST CHOSE EVERY NAME by asking for it, so each is held to
+	// the bytes a resolver keeps (lease.ValidEgressName) and nothing is decided from it.
+	// RefusedIncomplete says the names are a lower bound: more were refused than are named,
+	// or the record itself was.
+	Refused           []string `json:"refused,omitempty"`
+	RefusedIncomplete bool     `json:"refused_incomplete,omitempty"`
 }
+
+// MaxHoldRefused bounds the names golden_held says an unfit build's resolver refused: enough
+// to name the one a build missed, few enough that a guest asking for noise fills nothing.
+const MaxHoldRefused = 8
 
 // MaxBuildTokens bounds the tokens a golden build's jail records pushed to its guest, and so
 // what golden_held reports and golden_capture clears: a build is handed one, and another
@@ -1505,6 +1638,10 @@ func (h GoldenHold) Check() error {
 		}
 	}
 
+	if h.State != HoldUnfit && (len(h.Refused) > 0 || h.RefusedIncomplete) {
+		return errors.New("a golden build names what its resolver refused, and only an unfit one does")
+	}
+
 	switch h.State {
 	case HoldHeld:
 		if h.Reason != "" {
@@ -1522,6 +1659,17 @@ func (h GoldenHold) Check() error {
 	case HoldUnfit:
 		if !unfitReasons[h.Reason] || h.Commit != "" || h.Digest != "" {
 			return errors.New("an unfit golden build names no reason of the closed set")
+		}
+
+		// NOTHING OF A NAME IS QUOTED: the guest chose it.
+		if len(h.Refused) > MaxHoldRefused {
+			return fmt.Errorf("an unfit golden build names %d refused names, past %d", len(h.Refused), MaxHoldRefused)
+		}
+
+		for i, name := range h.Refused {
+			if !lease.ValidEgressName(name) || slices.Contains(h.Refused[:i], name) {
+				return errors.New("an unfit golden build names a refused name that is not one, or one twice")
+			}
 		}
 	default:
 		// NOTHING OF IT IS QUOTED: a poll that carried the build's token is answered with

@@ -140,8 +140,12 @@ func checkoutServe(ctx context.Context, env cli.Env, args []string) error {
 			"frozen", len(j.Frozen))
 	}
 
-	if err := guestcheckout.Serve(ctx, listener,
-		&guestcheckout.Server{Checkout: m, Agent: agent, Barrier: barrier, Log: log}, log); err != nil {
+	// AND ITS OWNER STARTS IT AGAIN (#1462), judged at once and carried out the way its other
+	// restarts are, one start of it at a time, never while the barrier holds the guest.
+	starter := newAgentOwner(*systemctl, *agentUnit, env.Stderr)
+
+	if err := guestcheckout.Serve(ctx, listener, &guestcheckout.Server{Checkout: m, Agent: agent, Starter: starter,
+		Barrier: barrier, Log: log}, log); err != nil {
 		return fmt.Errorf("billet guest checkout serve: %w", err)
 	}
 

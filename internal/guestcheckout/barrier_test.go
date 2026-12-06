@@ -1904,3 +1904,34 @@ func TestAnUnmountAskedAgainIsRefusedForAFreezeNotProved(t *testing.T) {
 		t.Errorf("an unmount asked again over a freeze not proved left %s", j.Phase)
 	}
 }
+
+// AN OWNER'S START OF THE AGENT IS REFUSED WHILE THE BARRIER HOLDS THE GUEST, never admitted:
+// a suspend ends the agent and its own way back starts it again.
+func TestAnOwnersStartIsRefusedWhileTheBarrierHoldsTheGuest(t *testing.T) {
+	t.Parallel()
+
+	for _, request := range []string{RequestStartAgent, RequestRestartAgent} {
+		g := newBarrierGuest(t)
+		g.journal.set(t, Journal{Phase: PhaseFrozen, Attempt: attemptA})
+
+		starter := &fakeStarter{}
+		g.srv.Starter = starter
+
+		conn, _ := serve(t, t.Context(), g.srv)
+		got := ask(t, conn, request)
+
+		_ = conn.Close()
+
+		if !reflect.DeepEqual(got, unsettled(WhyBarrier)) {
+			t.Errorf("a %s while the barrier holds the guest = %+v", request, got)
+		}
+
+		starter.mu.Lock()
+		admitted := len(starter.restarts)
+		starter.mu.Unlock()
+
+		if admitted != 0 {
+			t.Errorf("a %s while the barrier holds the guest was asked of the starter %d times", request, admitted)
+		}
+	}
+}

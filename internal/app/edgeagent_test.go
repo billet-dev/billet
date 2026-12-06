@@ -106,6 +106,18 @@ func TestAnAgentsStateIsReadFromItsGuestThroughItsNode(t *testing.T) {
 			`"at":"2026-12-02T09:30:00Z","exit":"deliberate"}` + "\n"}, opens: 1,
 			want: api.AgentState{Read: apiwire.AgentRead, ReportedBy: apiwire.AgentReportedByGuest,
 				Session: "exited", State: "finished", Event: "Stop", At: "2026-12-02T09:30:00Z", Exit: "deliberate"}},
+		// #1462: THE LAST START ITS OWNER ASKED, and what became of it.
+		"an owner's start": {ws: running, plane: &agentPlane{answer: `{"session":"up","state":"none",` +
+			`"start_request":"` + strings.Repeat("5e", 16) + `","start_outcome":"started"}` + "\n"}, opens: 1,
+			want: api.AgentState{Read: apiwire.AgentRead, ReportedBy: apiwire.AgentReportedByGuest, Session: "up",
+				State: "none", StartRequest: strings.Repeat("5e", 16), StartOutcome: apiwire.AgentStartStarted}},
+		// #1464: AN ATTEMPT THAT REPLACED ONE OF ITS START, AND A FINISH LATCHED BEFORE A RESTART.
+		"started again, its finish latched": {ws: running, plane: &agentPlane{answer: `{"session":"up",` +
+			`"state":"none","restarts":1,"replaced":true,"finished_attempt":"` + strings.Repeat("4b", 16) +
+			`","finished_at":"2026-12-05T08:59:00Z"}` + "\n"}, opens: 1,
+			want: api.AgentState{Read: apiwire.AgentRead, ReportedBy: apiwire.AgentReportedByGuest, Session: "up",
+				State: "none", Restarts: 1, Replaced: true, FinishedAttempt: strings.Repeat("4b", 16),
+				FinishedAt: "2026-12-05T08:59:00Z"}},
 		"silent": {ws: running, plane: &agentPlane{silent: true}, opens: 1,
 			want: unknownAgent(apiwire.AgentWhyUnreachable)},
 		"an older node": {ws: running, plane: &agentPlane{err: fmt.Errorf("x: %w", nodeplane.ErrChannelTooOld)},

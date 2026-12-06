@@ -188,7 +188,7 @@ const (
 	MinVersion = 12
 
 	// Version is the newest wire this build speaks, and the one it prefers.
-	Version = 86
+	Version = 91
 
 	// VersionNodeRelease is the version from which a registration names the
 	// node's release.
@@ -1153,6 +1153,79 @@ const (
 	// REFUSED: the plane places, launches, polls and captures an application's build only on
 	// a node at it, as it did at VersionApplicationGolden. MinVersion does not move.
 	VersionApplicationStarts = 86
+
+	// VersionAgentStart is the version from which a node opens a relay stream on which a
+	// workspace's guest is asked its owner's start of its coding agent (#1462): the node writes
+	// the one request the open's kind names (start-agent or restart-agent) to the guest's checkout
+	// service, and the stream carries the guest's one answer alone, which the node never reads.
+	// It is the first stream that changes a guest, so the plane opens it once and never again
+	// for the same ask.
+	//
+	// REFUSED: the plane opens either kind only on a process at it (ErrChannelTooOld), and an
+	// older node refuses a kind it does not know (StreamUnknownKind), each answered as a node too
+	// old to start an agent. No wire body changed. MinVersion does not move.
+	VersionAgentStart = 87
+
+	// VersionBuildRegistries is the version from which an application's build reaches the
+	// container registries its declaration names in build.registries (#1513), each by the
+	// hosts config.RegistryHosts lists, and from which golden_held's answer for a build unfit
+	// at its hold names what its build's resolver refused (GoldenHold.Refused), read from the
+	// node's own record of the build's guest.
+	//
+	// REFUSED, A DECLARATION NAMING REGISTRIES: an older node's strict decoder refuses the
+	// declaration's new field unread, so the plane fails such a build in words rather than
+	// launch it there; and a node at it refuses an application naming registries on a
+	// registration that negotiated below it, answering a golden_build not attempted.
+	// REPORTED, THE REFUSED NAMES: a node stops sending them to an older plane, whose strict
+	// decoder would refuse the whole answer, and its golden fails without them. MinVersion
+	// does not move.
+	//
+	// THE REGISTRIES' NAMES ARE THIS WIRE'S (config.Registries): a node holds a declaration to
+	// them strictly, so a billet that names another registry takes a wire step of its own for
+	// it, as this one did, and Wire answers it for a declaration naming it.
+	VersionBuildRegistries = 88
+
+	// VersionHomePersist is the version from which a workspace's start carries the
+	// directories its owner's home persists (HomeDelivery.Persist, #1339), which the node
+	// names to its guest beside the home's kind, and from which a node answers a start
+	// whose guest's golden predates their links (WorkspaceResult.HomePersistUnsupported).
+	//
+	// REPORTED, NEVER REFUSED: the plane sends the list only to a node at it, and records a
+	// workspace started below it, or answered so, as one whose home persists nothing, which
+	// starts all the same; an older node would drop the list it decodes leniently. A node
+	// zeroes the answer below it, which an older plane's strict decoder would refuse.
+	// MinVersion does not move.
+	VersionHomePersist = 89
+
+	// VersionBrowserPublic is the version from which a browser session's egress is a full
+	// workspace's (#1469): its start names its network (WorkspaceCommand.Network, Public,
+	// with the operator's deny list, server.workspaces.network.egress.deny) where it said
+	// Open, and the node runs it as a listed policy admitting every public destination, so
+	// its own chain refuses the internal ranges, the networks its host's interfaces and
+	// link routes are on, the node's own public addresses and the deny list, resetting and
+	// recording each, rewritten at every sweep and closed when they cannot be read, as a
+	// workspace's is. A node at it starts every session so, an older plane's Open start
+	// among them (with no deny list, which that plane never sent), and restores afresh a
+	// fork it finds running otherwise; one an older node process started and the plane
+	// recorded running stays as it was until it is released.
+	//
+	// REFUSED, NEVER REPORTED: an older node refuses a session's start that names a
+	// network, and would run one said Open refused only what the host's rules around
+	// every workspace refuse, never the deny list; so every new session is placed only on
+	// a host registered at it (alloc.BrowserPublicWireVersion, held equal) and started
+	// only by a process at it. A session already running stays where it runs.
+	// MinVersion does not move.
+	VersionBrowserPublic = 90
+
+	// VersionBrowserProbe is the version from which a node runs a browser session's
+	// signed-in probe (#1032): CommandBrowserProbe asks the session's engine to open an
+	// application's URL in a page of its own and read which of its two selectors matches,
+	// and WorkspaceResult.Probed carries the engine's answer, from a closed set.
+	//
+	// REFUSED: the plane places a context's keep-alive session only on a node at it
+	// (alloc.KeepAliveWireVersion), and sends a probe to no node below it, so no older node
+	// is asked what it cannot answer. MinVersion does not move.
+	VersionBrowserProbe = 91
 )
 
 // UpgradeClaimEvery is how often a node reports its host's upgrade claim: often

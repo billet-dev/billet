@@ -24,6 +24,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"time"
 )
 
@@ -42,8 +43,10 @@ const ExchangeBound = 5 * time.Second
 
 // The bounds a line and the record are held to.
 const (
-	// maxLine bounds one line of the exchange's: an answer is four short members.
-	maxLine = 256
+	// maxLine bounds one line of the exchange's: an answer is a few short members, the longest
+	// with an owner's start's identity and outcome (#1462), a replaced attempt and a finish
+	// latched across a restart (#1464) among them 316 bytes.
+	maxLine = 512
 	// maxRequest bounds a request's line.
 	maxRequest = 16
 	// MaxRecord bounds the hooks' record as it is read: a state, an event, a message of at
@@ -92,6 +95,25 @@ const (
 // leaves it exited (#1391).
 const MaxRestarts = 5
 
+// What became of the last start of the agent its owner asked (#1462): a closed set.
+const (
+	// StartStarting is a start still being carried out.
+	StartStarting = "starting"
+	// StartStarted is a start that recorded a new attempt whose agent stayed up.
+	StartStarted = "started"
+	// StartEnded is a start whose agent ended as it started.
+	StartEnded = "ended"
+	// StartNotStarted is a start that started nothing: held back by a settle, its attempt
+	// replaced meanwhile, or a session that would not end for its restart.
+	StartNotStarted = "not_started"
+	// StartUnknown is a start whose end the guest could not tell, or one that outlived its
+	// bound unrecorded.
+	StartUnknown = "unknown"
+)
+
+// startRequestRe is a start's identity: 32 lower-case hexadecimal digits.
+var startRequestRe = regexp.MustCompile(`^[0-9a-f]{32}$`)
+
 // State is what the agent's hooks last recorded.
 type State string
 
@@ -125,6 +147,8 @@ var (
 		StateUnknown: true}
 	events = map[string]bool{EventUserPromptSubmit: true, EventNotification: true, EventStop: true,
 		EventOther: true}
+	startOutcomes = map[string]bool{StartStarting: true, StartStarted: true, StartEnded: true,
+		StartNotStarted: true, StartUnknown: true}
 )
 
 // Answer is what the agent is doing, as the guest says.
@@ -144,6 +168,21 @@ type Answer struct {
 	// started again.
 	Exit     string `json:"exit,omitempty"`
 	Restarts int    `json:"restarts,omitempty"`
+	// StartRequest is the last start of the agent its owner asked (#1462), by the identity its
+	// guest accepted it under, and StartOutcome what became of it, from its closed set: both or
+	// neither, beside any session, and written only once an owner has started the agent, so a
+	// plane that predates them reads every answer before that.
+	StartRequest string `json:"start_request,omitempty"`
+	StartOutcome string `json:"start_outcome,omitempty"`
+	// Replaced says the attempt that runs replaced an earlier one of the same start, which ended
+	// as it began (#1464): an agent started again, whatever its supervisor counted. Written only
+	// where it is so.
+	Replaced bool `json:"replaced,omitempty"`
+	// FinishedAttempt is an attempt of a scheduled run whose agent recorded it finished before it
+	// ended and was started again, and FinishedAt when its supervisor saw so (#1464): both or
+	// neither, written only once there is one, so a finish between two reads is never lost.
+	FinishedAttempt string `json:"finished_attempt,omitempty"`
+	FinishedAt      string `json:"finished_at,omitempty"`
 }
 
 // ErrMalformed is an answer that is not one this package writes.
@@ -163,6 +202,21 @@ func (a Answer) Check() error {
 		return fmt.Errorf("%w: a state outside the set", ErrMalformed)
 	case a.Event != "" && !events[a.Event]:
 		return fmt.Errorf("%w: an event outside the set", ErrMalformed)
+	case (a.StartRequest == "") != (a.StartOutcome == ""):
+		return fmt.Errorf("%w: an owner's start without its identity or its outcome", ErrMalformed)
+	case a.StartRequest != "" && (!startRequestRe.MatchString(a.StartRequest) || !startOutcomes[a.StartOutcome]):
+		return fmt.Errorf("%w: an owner's start whose identity or outcome is not one", ErrMalformed)
+	case (a.FinishedAttempt == "") != (a.FinishedAt == ""):
+		return fmt.Errorf("%w: a finish without its attempt or its time", ErrMalformed)
+	case a.FinishedAttempt != "" && !startRequestRe.MatchString(a.FinishedAttempt):
+		return fmt.Errorf("%w: a finish whose attempt is not one", ErrMalformed)
+	}
+
+	if a.FinishedAt != "" {
+		t, err := time.Parse(time.RFC3339, a.FinishedAt)
+		if err != nil || t.Location() != time.UTC || t.Format(time.RFC3339) != a.FinishedAt {
+			return fmt.Errorf("%w: a finish's time that is not RFC 3339 in UTC to the second", ErrMalformed)
+		}
 	}
 
 	switch ended := a.Session == SessionRestarting || a.Session == SessionExited; {
@@ -222,7 +276,8 @@ func (a Answer) encode() ([]byte, error) {
 
 // answerMembers are an answer's members, as its JSON names them.
 var answerMembers = map[string]bool{"session": true, "state": true, "event": true, "at": true, "exit": true,
-	"restarts": true}
+	"restarts": true, "start_request": true, "start_outcome": true, "replaced": true, "finished_attempt": true,
+	"finished_at": true}
 
 // decode reads one answer's line strictly: one JSON object naming only an answer's
 // members, each once, exactly as spelled and none null, that Check accepts, an exit named only
@@ -256,6 +311,17 @@ func decode(line []byte) (Answer, error) {
 		named["restarts"] && a.Restarts == 0 {
 		return Answer{}, fmt.Errorf("%w: an exit beside a session that did not end, or restarts of none",
 			ErrMalformed)
+	}
+
+	// AN OWNER'S START NAMED ONLY WHERE THERE IS ONE (#1462): named empty is none named.
+	if named["start_request"] && a.StartRequest == "" || named["start_outcome"] && a.StartOutcome == "" {
+		return Answer{}, fmt.Errorf("%w: an owner's start named empty", ErrMalformed)
+	}
+
+	// A REPLACED ATTEMPT AND A FINISH NAMED ONLY WHERE THERE IS ONE (#1464).
+	if named["replaced"] && !a.Replaced || named["finished_attempt"] && a.FinishedAttempt == "" ||
+		named["finished_at"] && a.FinishedAt == "" {
+		return Answer{}, fmt.Errorf("%w: a replaced attempt or a finish named as none", ErrMalformed)
 	}
 
 	return a, nil

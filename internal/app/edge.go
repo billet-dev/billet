@@ -138,8 +138,11 @@ func serveEdge(ctx context.Context, cfg *config.Config, a *alloc.Allocator, plan
 		// WHAT A WORKSPACE'S CHECKOUT HOLDS, read over the same relay (#1039), so a removal
 		// without discard is refused or recorded on its guest's word.
 		workspaces.checkout = (&checkoutReader{computes: a, plane: plane}).read
-		// AND WHAT ITS CODING AGENT IS DOING, over the same relay (#1324), the guest's word.
-		workspaces.agent = newAgentReader(a, plane).read
+		// AND WHAT ITS CODING AGENT IS DOING, over the same relay (#1324), the guest's word; AND ITS
+		// OWNER'S START OF IT (#1462), whose accepted start the next read is fresh for.
+		agents := newAgentReader(a, plane)
+		workspaces.agent = agents.read
+		workspaces.agentStart = (&agentStarter{computes: a, plane: plane, forget: agents.forget}).start
 	}
 
 	// ATTACH IS SERVED WHETHER OR NOT A NODE WIRE IS: one that is not answers not offered,
@@ -291,6 +294,13 @@ func edgeOptions(cfg *config.Config, a *alloc.Allocator, steering Steering, gete
 	// AN APPLICATION'S BROWSER SESSIONS where server.browsers runs them and the edge takes
 	// its keys (#1022): a session is an application's, and a person has none.
 	var apiOpts []api.Option
+
+	// AN APPLICATION'S EVENTS wherever the edge takes its keys (#1028), whether or not
+	// browser sessions still run here: what its sessions and contexts were told is kept.
+	if e.Applications != nil {
+		apiOpts = append(apiOpts, api.WithEvents(edgeApplications{a: a, now: time.Now}))
+	}
+
 	if e.Applications != nil && cfg.Server.Browsers != nil {
 		browsers, err := newEdgeBrowsers(cfg.Server.Browsers, a, steering.Browsers)
 		if err != nil {
@@ -299,9 +309,14 @@ func edgeOptions(cfg *config.Config, a *alloc.Allocator, steering Steering, gete
 
 		apiOpts = append(apiOpts, api.WithBrowsers(browsers, e.Origin()))
 
-		// AND ITS BROWSER CONTEXTS where server.browsers.contexts keeps them (#1023).
+		// AND ITS BROWSER CONTEXTS where server.browsers.contexts keeps them (#1023), and
+		// their keep-alives where those are configured (#1032).
 		if cfg.Server.Browsers.Contexts != nil {
 			apiOpts = append(apiOpts, api.WithContexts(&edgeContexts{a: a}))
+
+			if cfg.Server.Browsers.Contexts.KeepAlive != nil {
+				apiOpts = append(apiOpts, api.WithKeepAlives(&edgeKeepAlives{requests: browsers.requests}))
+			}
 		}
 	}
 
