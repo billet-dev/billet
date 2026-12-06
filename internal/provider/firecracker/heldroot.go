@@ -73,7 +73,7 @@ func openRootDevice(path string) (io.Closer, uint64, error) {
 		return nil, 0, errors.Join(fmt.Errorf("%s is not a block device", path), f.Close())
 	}
 
-	return f, uint64(st.Rdev), nil //nolint:unconvert // Rdev is uint32 on darwin
+	return f, uint64(st.Rdev), nil //nolint:unconvert,nolintlint // Rdev is int32 on darwin, uint64 on linux
 }
 
 // holdRoot holds a job's own root device open, once the disk that mapped it proves it is

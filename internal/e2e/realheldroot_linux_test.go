@@ -2,11 +2,11 @@ package e2e
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -52,7 +52,7 @@ func TestRealHeldRootIsDiscardedWithoutWritingItBack(t *testing.T) {
 	// have udev rescan the device it wrote, which writes it back holding the disk's lock and
 	// holds up the VMM's close behind it (measured 2026-12-06: 6.9-9.4 s), and no VMM's
 	// writes ever close before its kill.
-	writer := exec.Command("python3", "-c", `import os, sys, time
+	writer := exec.CommandContext(t.Context(), "python3", "-c", `import os, sys, time
 fd = os.open(sys.argv[1], os.O_RDWR)
 buf = os.urandom(1 << 20)
 for _ in range(2048):
@@ -69,14 +69,20 @@ time.sleep(100000)`, device)
 		t.Fatal(err)
 	}
 
-	t.Cleanup(func() { _ = writer.Process.Kill(); _ = writer.Wait() })
+	t.Cleanup(func() {
+		if err := writer.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
+			t.Logf("cleanup: kill the writer: %v", err)
+		}
+
+		_ = writer.Wait() //nolint:errcheck // a killed writer's status is its kill
+	})
 
 	line := make([]byte, 8)
 	if _, err := io.ReadFull(written, line); err != nil || !strings.HasPrefix(string(line), "written") {
 		t.Fatalf("the writer did not write: %q, %v", line, err)
 	}
 
-	procs := filepath.Join("/sys/fs/cgroup/firecracker-v1.16.1", name, "cgroup.procs")
+	procs := "/sys/fs/cgroup/firecracker-v1.16.1/" + name + "/cgroup.procs"
 	if err := os.WriteFile(procs, []byte(strconv.Itoa(writer.Process.Pid)), 0o600); err != nil {
 		t.Fatalf("move the writer into the VMM's cgroup: %v", err)
 	}
@@ -85,17 +91,9 @@ time.sleep(100000)`, device)
 		t.Errorf("the launch held no root device:\n%s", logs.String())
 	}
 
-	// WHERE THE VMM'S THREADS WAIT WHILE IT IS TORN DOWN, for a teardown that is slow.
-	stop := make(chan struct{})
-	stacks := sampleStacks(name, stop)
-
 	started := time.Now()
 
-	_, err = p.Destroy(t.Context(), name)
-	close(stop)
-	t.Logf("the VMM's threads while it was torn down:\n%s", <-stacks)
-
-	if err != nil {
+	if _, err := p.Destroy(t.Context(), name); err != nil {
 		t.Fatalf("Destroy: %v\n%s", err, logs.String())
 	}
 
@@ -154,76 +152,4 @@ func (env *realRootPool) mappedDeviceOrEmpty(t *testing.T, name string) string {
 	}
 
 	return ""
-}
-
-// sampleStacks records, every 200 ms until stop, the kernel stack of each thread of the
-// process whose command line names `--id name`, distinct stacks once, and answers them.
-func sampleStacks(name string, stop <-chan struct{}) <-chan string {
-	out := make(chan string, 1)
-
-	go func() {
-		seen := map[string]bool{}
-
-		var b strings.Builder
-
-		for {
-			select {
-			case <-stop:
-				out <- b.String()
-
-				return
-			case <-time.After(200 * time.Millisecond):
-			}
-
-			for _, pid := range processesNaming(name) {
-				tasks, _ := os.ReadDir("/proc/" + pid + "/task")
-				for _, task := range tasks {
-					dir := "/proc/" + pid + "/task/" + task.Name()
-					stat, _ := os.ReadFile(dir + "/stat")
-					stack, _ := os.ReadFile(dir + "/stack")
-					comm, _ := os.ReadFile(dir + "/comm")
-
-					key := string(comm) + string(stack)
-					if seen[key] {
-						continue
-					}
-
-					seen[key] = true
-					state := ""
-					if f := strings.Fields(string(stat)); len(f) > 2 {
-						state = f[2]
-					}
-
-					b.WriteString(time.Now().Format("15:04:05.000") + " " + pid + "/" + task.Name() + " " +
-						strings.TrimSpace(string(comm)) + " " + state + "\n" + string(stack))
-				}
-			}
-		}
-	}()
-
-	return out
-}
-
-// processesNaming are the pids whose command line holds the argument name, read from /proc.
-func processesNaming(name string) []string {
-	entries, _ := os.ReadDir("/proc")
-
-	var pids []string
-
-	for _, e := range entries {
-		cmdline, err := os.ReadFile("/proc/" + e.Name() + "/cmdline")
-		if err != nil {
-			continue
-		}
-
-		for _, arg := range strings.Split(string(cmdline), "\x00") {
-			if arg == name {
-				pids = append(pids, e.Name())
-
-				break
-			}
-		}
-	}
-
-	return pids
 }

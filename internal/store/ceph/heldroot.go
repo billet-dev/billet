@@ -20,7 +20,7 @@ var deviceNumber = func(path string) (uint64, error) {
 		return 0, fmt.Errorf("%s is not a block device", path)
 	}
 
-	return uint64(st.Rdev), nil //nolint:unconvert // Rdev is uint32 on darwin
+	return uint64(st.Rdev), nil //nolint:unconvert,nolintlint // Rdev is int32 on darwin, uint64 on linux
 }
 
 // ProveRootDevice answers nil when rdev is the device number of the one mapping of the
