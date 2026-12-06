@@ -305,9 +305,10 @@ type LoopOptions struct {
 	// SetInLineHookForTest.
 	inLine func(nodeapi.CommandKind)
 	// turns is told when the node's own sweep is queued in the destroys' line ("node sweep
-	// queued"), and as a turn queued there begins to wait for the starts in flight ("node
-	// sweep waits" for the node's own, "plane's " and the command's kind and " waits" for
-	// the plane's). Set only by SetTurnsHookForTest.
+	// queued"), as a turn queued there begins to wait for the starts in flight ("node sweep
+	// waits" for the node's own, "plane's " and the command's kind and " waits" for the
+	// plane's), and as the node's own queued turn ends ("node sweep ran"). Set only by
+	// SetTurnsHookForTest.
 	turns func(string)
 	// waitsBehind is told of each launch, by request, as it begins to wait for a
 	// destroy of its request this node holds. Set only by SetWaitsBehindHookForTest.
@@ -1823,6 +1824,10 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 					}
 
 					maintain()
+
+					if opts.turns != nil {
+						opts.turns("node sweep ran")
+					}
 				})
 
 				if opts.turns != nil {
