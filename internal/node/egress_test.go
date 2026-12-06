@@ -25,6 +25,8 @@ type fakeEgressHost struct {
 	taken      []string
 	forgotten  []string
 	reconciled []map[string]bool
+	// named is what each sweep was told of the interfaces its instances' backend recorded.
+	named      []map[string]egress.Running
 	handedOver int
 	// refused is what Refused answers for every guest, refusedOK false for could-not-tell.
 	refused           []egress.Refused
@@ -68,11 +70,12 @@ func (f *fakeEgressHost) Forget(key string) {
 	delete(f.destroyed, key)
 }
 
-func (f *fakeEgressHost) Reconcile(_ context.Context, running map[string]bool) {
+func (f *fakeEgressHost) ReconcileNamed(_ context.Context, running map[string]bool, named map[string]egress.Running) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
 	f.reconciled = append(f.reconciled, running)
+	f.named = append(f.named, named)
 }
 
 func (f *fakeEgressHost) HandOver(context.Context) {
@@ -454,6 +457,61 @@ func TestASweepChecksThatListsAreStillInForce(t *testing.T) {
 
 	if len(eh.reconciled) != 1 || !eh.reconciled[0][name] {
 		t.Fatalf("reconciled %v, want the one sweep, showing the guest", eh.reconciled)
+	}
+}
+
+// A SWEEP TELLS THE HOST THE INTERFACE EACH INSTANCE'S BACKEND RECORDED (#1483), of its kind, and names
+// none for an instance whose backend recorded none: it is what a guest with no rules and no record that
+// reads is closed on.
+func TestASweepNamesEachInstancesInterfaceToTheHost(t *testing.T) {
+	t.Parallel()
+
+	a, host := newAllocatorWithHost(t)
+	eh := &fakeEgressHost{}
+	p := &enforcingProvider{fakeProvider: &fakeProvider{kind: config.ProviderDocker}, host: eh}
+	r := New(a, host, &fakeJIT{setID: 7}, p, nil, WithEgress(eh, true))
+
+	lease := assignedLease(t, a)
+	name := provider.InstanceName(lease.ID)
+
+	if err := r.Launch(t.Context(), lease, dockerSpec(), Job{RequestID: lease.RequestID, Event: "push"}); err != nil {
+		t.Fatalf("Launch: %v", err)
+	}
+
+	for _, c := range []struct {
+		iface  string
+		routed bool
+		want   egress.Running
+		named  bool
+	}{
+		{iface: "bw-5", routed: true, want: egress.Running{Interface: "bw-5", Kind: egress.Routed}, named: true},
+		{iface: "bt-3", want: egress.Running{Interface: "bt-3", Kind: egress.BridgePort}, named: true},
+		{},
+	} {
+		inst := p.live[name]
+		if inst == nil {
+			t.Fatal("the launched instance is not listed")
+		}
+
+		inst.Interface, inst.InterfaceRouted = c.iface, c.routed
+
+		if err := r.Sweep(t.Context()); err != nil {
+			t.Fatalf("Sweep: %v", err)
+		}
+
+		eh.mu.Lock()
+		named := eh.named[len(eh.named)-1]
+		running := eh.reconciled[len(eh.reconciled)-1]
+		eh.mu.Unlock()
+
+		if !running[name] {
+			t.Fatalf("the sweep did not show the guest running: %v", running)
+		}
+
+		if got, ok := named[name]; ok != c.named || got != c.want {
+			t.Fatalf("named %v (%t) for an instance recording %q routed %t, want %v (%t)", got, ok, c.iface,
+				c.routed, c.want, c.named)
+		}
 	}
 }
 

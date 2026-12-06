@@ -3,7 +3,8 @@
 # (billet_node_prepare_only, ADR-030) — see node-prepare-check.yml for what each
 # play proves. Unlike host-fresh-check, these are NOT dry runs: the role installs
 # its packages, the service account and the units, so this runs only on a
-# throwaway machine (CI's runner) that has no billet yet, and refuses any other.
+# throwaway machine (CI's runner, or one named so) that has no billet yet, and
+# refuses any other.
 #
 # The binary is installed where the package installs it, /usr/bin/billet, the way
 # a pool host's boot prelude or image leaves it: the mode refuses a binary source.
@@ -12,6 +13,15 @@ set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 collections_root=${here%/ansible_collections/*}
 repo_root=$collections_root
+
+# ONLY WHERE THE MACHINE IS SAID TO BE THROWAWAY: CI's runner (CI=true, which GitHub
+# sets) or one its owner names so (BILLET_NODE_PREPARE_THROWAWAY=1). A shared host with no
+# billet on it looks as fresh as a throwaway one to the check below, and a run on the
+# shared test host left its /usr/bin/billet behind (2026-12-05), so nothing else runs here.
+if [ "${CI:-}" != true ] && [ "${BILLET_NODE_PREPARE_THROWAWAY:-}" != 1 ]; then
+    echo "node-prepare-check: refused: this converges the machine for real, so it runs only on CI (CI=true) or a machine named throwaway (BILLET_NODE_PREPARE_THROWAWAY=1)" >&2
+    exit 1
+fi
 
 if [ "$(uname -s)" != "Linux" ]; then
     echo "node-prepare-check: skipped on $(uname -s) — the host role converges Linux"

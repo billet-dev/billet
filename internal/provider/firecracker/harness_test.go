@@ -1505,6 +1505,9 @@ type fakeCgroup struct {
 	populated, stuck bool
 	readErr          error
 	kills            int
+	// emptiesAfter is how many reads after its kill a killed cgroup still says it holds a
+	// process, a VMM whose exit takes a while; zero empties it at the kill.
+	emptiesAfter int
 }
 
 // cgroupState is the kernel's cgroup.events for a jail on the fake host: absent unless a
@@ -1520,6 +1523,13 @@ func (h *harness) cgroupState(j jail) (cgroupState, error) {
 		return cgroupAbsent, nil
 	case c.readErr != nil:
 		return 0, c.readErr
+	case c.populated && c.kills > 0 && c.emptiesAfter > 0:
+		c.emptiesAfter--
+		if c.emptiesAfter == 0 {
+			c.populated = false
+		}
+
+		return cgroupPopulated, nil
 	case c.populated:
 		return cgroupPopulated, nil
 	}
@@ -1539,7 +1549,7 @@ func (h *harness) cgroupKill(j jail) error {
 
 	c.kills++
 
-	if !c.stuck {
+	if !c.stuck && c.emptiesAfter == 0 {
 		c.populated = false
 	}
 
@@ -1725,6 +1735,9 @@ func tryHarness(t *testing.T, opts ...Option) (*harness, error) {
 	}
 
 	h.p = p
+	// A KILLED CGROUP THAT STAYS POPULATED FAILS ITS TEARDOWN IN A TEST'S TIME, not the
+	// minute a real VMM is given.
+	p.killWait = 500 * time.Millisecond
 	cgroupBase := t.TempDir()
 	mounts := filepath.Join(t.TempDir(), "mounts")
 	if err := os.WriteFile(mounts, []byte("cgroup2 "+cgroupBase+" cgroup2 rw 0 0\n"), 0o600); err != nil {
