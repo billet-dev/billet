@@ -3198,7 +3198,26 @@ func (p *Provider) Find(ctx context.Context, name string) (*Instance, bool, erro
 		return nil, false, err
 	}
 
-	return &Instance{ID: name, Name: name, Running: running}, true, nil
+	inst := &Instance{ID: name, Name: name, Running: running}
+	inst.Interface, inst.InterfaceRouted = recordedInterface(j)
+
+	return inst, true, nil
+}
+
+// recordedInterface is the host's end of a jail's network as its record names it (#1483): a workspace's
+// veth, routed, or its tap otherwise. A record that cannot be read names none, and stops nothing: the
+// instance is listed whatever it says.
+func recordedInterface(j jail) (string, bool) {
+	res, err := resourcesOf(j)
+	if err != nil {
+		return "", false
+	}
+
+	if res.Workspace != nil {
+		return res.Workspace.Link, true
+	}
+
+	return res.Tap, false
 }
 
 // List reports every microVM this backend is running for billet.
@@ -3275,9 +3294,10 @@ func (p *Provider) List(ctx context.Context) ([]*Instance, error) {
 				return nil, err
 			}
 
-			instances = append(instances, &Instance{
-				ID: name, Name: name, Running: running, Ended: ended,
-			})
+			inst := &Instance{ID: name, Name: name, Running: running, Ended: ended}
+			inst.Interface, inst.InterfaceRouted = recordedInterface(j)
+
+			instances = append(instances, inst)
 		}
 	}
 

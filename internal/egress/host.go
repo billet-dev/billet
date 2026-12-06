@@ -1006,10 +1006,10 @@ func (h *Host) listMap(ctx context.Context, family, table, name string) ([]mapEl
 	return parseVerdictMap(out)
 }
 
-// judgeFilesWithoutRules reads the files no rule stands behind, given what is running. None
-// is a launch's on its way to its rules: an attach holds the lifecycle lock from its file
-// to its rules, and so does this.
-func (h *Host) judgeFilesWithoutRules(ctx context.Context, running map[string]bool) {
+// judgeFilesWithoutRules reads the files no rule stands behind, given what is running and the
+// interface the inventory names for each. None is a launch's on its way to its rules: an attach
+// holds the lifecycle lock from its file to its rules, and so does this.
+func (h *Host) judgeFilesWithoutRules(ctx context.Context, running map[string]bool, named map[string]Running) {
 	entries, err := os.ReadDir(h.stateDir)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		h.log.Warn("could not look for guest policy files with no rules", "dir", h.stateDir, "error", err)
@@ -1017,7 +1017,7 @@ func (h *Host) judgeFilesWithoutRules(ctx context.Context, running map[string]bo
 
 	for _, e := range entries {
 		if key, ours := strings.CutSuffix(e.Name(), recordSuffix); ours && keyRe.MatchString(key) {
-			h.judgeFile(ctx, key, running[key])
+			h.judgeFile(ctx, key, running[key], named[key])
 		}
 	}
 }
@@ -1029,9 +1029,9 @@ func (h *Host) judgeFilesWithoutRules(ctx context.Context, running map[string]bo
 // ITS RULES, and is running open: the rules go back, and what they count from here is
 // marked as not the whole job; rules that cannot go back leave it lost, closed (#1450). A
 // FILE THAT CANNOT BE READ OF A GUEST THAT IS RUNNING IS NEITHER: nothing can say it is not
-// a list, so it stays and is read again, and with no rules and no record nothing names the
-// interface a drop would go on.
-func (h *Host) judgeFile(ctx context.Context, key string, running bool) {
+// a list, so it is lost, closed, on the interface its inventory names (#1483), and its record
+// read again at every sweep; with no interface named it stays as it is and is read again.
+func (h *Host) judgeFile(ctx context.Context, key string, running bool, named Running) {
 	h.mu.Lock()
 	_, live := h.live[key]
 	_, found := h.foundOnStart[key]
@@ -1069,8 +1069,13 @@ func (h *Host) judgeFile(ctx context.Context, key string, running bool) {
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 	case err != nil:
-		h.log.Error("could not read the policy file of a running guest that has no network rules, so it "+
-			"may be a list and running open; it is read again at the next recovery", "guest", key, "error", err)
+		if h.loseNamed(ctx, key, named, err) {
+			return
+		}
+
+		h.log.Error("could not read the policy file of a running guest that has no network rules, and nothing "+
+			"names the interface it runs on, so it may be a list and running open; it is read again at the next "+
+			"recovery", "guest", key, "error", err)
 
 		settled = false
 	case !file.Listed && file.Kind != Routed:
@@ -1086,6 +1091,32 @@ func (h *Host) judgeFile(ctx context.Context, key string, running bool) {
 	default:
 		h.restoreRules(ctx, file)
 	}
+}
+
+// loseNamed loses a running guest that has no rules and whose record cannot be read, closed on the
+// interface its inventory names (#1483), answering whether it could: nothing can say it was not a list,
+// and a full workspace's would otherwise reach every public address until its record reads again. Not
+// on a name its backend did not record, one a rule cannot name, or one another guest holds. Its rules
+// are not known to have been a list's, so its job is owed no end, and its report says it had a list and
+// is incomplete; its record, which only this node writes, is its own, and is read again at every sweep.
+// The caller holds the lifecycle lock.
+func (h *Host) loseNamed(ctx context.Context, key string, named Running, why error) bool {
+	if named.Interface == "" || !ifaceRe.MatchString(named.Interface) ||
+		(named.Kind != BridgePort && named.Kind != Routed) {
+		return false
+	}
+
+	if err := h.heldByAnother(key, named.Interface); err != nil {
+		h.log.Error("a running guest whose record cannot be read has no rules, and the interface its compute was "+
+			"given is booked to another guest, so it is not closed there", "guest", key, "error", err)
+
+		return false
+	}
+
+	h.lose(ctx, &attached{Attachment: Attachment{Key: key, Interface: named.Interface, Kind: named.Kind}},
+		loss{unknown: true, why: why})
+
+	return true
 }
 
 // restoreObserved puts a running open routed guest's resolver and rules back from its file,
@@ -3478,6 +3509,21 @@ func (h *Host) dropLocked(key string) {
 //     and cannot come back is owed its end (Ending). With no file at all and no deny
 //     chain, an open guest's rules are removed, as they would have been.
 func (h *Host) Reconcile(ctx context.Context, running map[string]bool) {
+	h.ReconcileNamed(ctx, running, nil)
+}
+
+// Running is what an inventory says of a running guest's network: the host's end of it as its backend
+// recorded it, and its kind (#1483). An empty Interface names none.
+type Running struct {
+	Interface string
+	Kind      Kind
+}
+
+// ReconcileNamed is Reconcile told, of each running guest its backend can name, the interface its
+// compute was given (named): the one thing that names where a drop goes for a running listed guest whose
+// rules and record are both gone (#1483), which nothing of this host's names. It is the inventory's word,
+// read before this runs, never asked of the backend under the lifecycle lock.
+func (h *Host) ReconcileNamed(ctx context.Context, running map[string]bool, named map[string]Running) {
 	// THE NODE'S OWN ADDRESS IS ASKED FIRST, outside every lock (#1437): a probe waits on the
 	// network for up to five seconds, and what it adds is refused by the sweep below.
 	h.own.Learn(ctx)
@@ -3518,7 +3564,7 @@ func (h *Host) Reconcile(ctx context.Context, running map[string]bool) {
 	}
 
 	h.tendLost(ctx, lost, running)
-	h.judgeFilesWithoutRules(ctx, running)
+	h.judgeFilesWithoutRules(ctx, running, named)
 	h.verify(ctx)
 	h.keepEnds(running)
 }
@@ -3558,6 +3604,12 @@ func (h *Host) reconcileOne(ctx context.Context, a *attached, running bool) {
 			h.removeOrKeep(ctx, a)
 		}
 	case !running:
+		// A RECORD THERE THAT CANNOT BE READ IS STILL THIS NODE'S (#1489), which only it writes in its own
+		// state directory: its guest has gone, so its rules and its record come off. One whose presence
+		// could not be told, or that is not there, waits for its name's reuse or its owner.
+		if own, ownErr := h.recordOf(a.Key); ownErr == nil && own && h.takeFound(a) {
+			h.removeOrKeep(ctx, a)
+		}
 	case err == nil && (file.Listed || a.Kind == Routed):
 		// A LISTED GUEST, AND AN OPEN ROUTED ONE, whose only resolver is the one billet gives
 		// it (#1307). WHETHER A LIST'S RULES HAD GONE is read before they are put back: a CI
@@ -3720,7 +3772,7 @@ func (h *Host) recordedPathGone(held heldRules, key, iface string) bool {
 		return !held.ingressClosed(key, iface, BridgePort)
 	}
 
-	cutOff := bridge.hookedAs("forward", "filter", "forward") &&
+	cutOff := bridge.hookedAs("forward", "filter", "forward") && bridge.rules["forward"] > 0 &&
 		bridge.maps["ports"][fmt.Sprintf("%q", iface)] == "fwd_"+key && bridge.rules["fwd_"+key] > 0
 
 	return held.ingressOpen(key, iface, BridgePort) || bridge.rules["deny_"+key] == 0 || !cutOff
@@ -3844,14 +3896,15 @@ func (h *Host) tendLost(ctx context.Context, lost []*attached, running map[strin
 
 		// GONE AS A FOUND GUEST IS: every lost guest is one an earlier process left, so an inventory
 		// that does not show it proves it gone, and its rules come off when this node's record names
-		// it; with none they go back to what was found, for the proof rules found need.
+		// it, read or there and unreadable, which only this node writes (#1489); with none they go back
+		// to what was found, for the proof rules found need.
 		if !running[a.Key] || a.detached {
 			h.mu.Lock()
 			h.takeLocked(a.Key)
 			a.lost = false
 			h.mu.Unlock()
 
-			if err == nil {
+			if own, ownErr := h.recordOf(a.Key); err == nil || (ownErr == nil && own) {
 				h.removeOrKeep(ctx, a)
 
 				continue
@@ -4305,12 +4358,13 @@ func parseRecord(data []byte, key string) (attachmentFile, error) {
 			"upstream", key)
 	}
 
-	// SCHEMA 3 IS READ STRICTLY: it is this billet's alone, so a field it does not have, one named
-	// twice or one spelled otherwise than it is written is a file this cannot read as it says.
-	if file.Schema == publicSchema {
-		if err := exactKeys(data, attachmentFile{}); err != nil {
-			return attachmentFile{}, fmt.Errorf("egress: read the policy of %s: %w", key, err)
-		}
+	// EVERY SCHEMA IS READ STRICTLY (#1468): a field the record does not have, one named twice or one
+	// spelled otherwise than it is written is a file this cannot read as it says, which encoding/json
+	// would read one way (the last of two, any case). No billet ever wrote a field these schemas no
+	// longer have, nor a null (every field it leaves empty is omitted), so this refuses only a file no
+	// billet wrote, as unreadable: its guest is lost, closed, as one of another schema's is.
+	if err := exactKeys(data, attachmentFile{}); err != nil {
+		return attachmentFile{}, fmt.Errorf("egress: read the policy of %s: %w", key, err)
 	}
 
 	if (file.Schema == publicSchema) != (file.Public || len(file.Deny) > 0) {
