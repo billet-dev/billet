@@ -775,12 +775,13 @@ func TestABrowserLaunchThatCannotStartSaysWhy(t *testing.T) {
 
 	// A FAILED START OF A FORK FOUND RUNNING, ITS INSTANCE GONE (#1511): the backend may have ended
 	// a fork an earlier process left and had its restore refused, so it says nothing started only
-	// on a node that had learned its address before the backend was asked, not on one that learned
-	// it while the restore unwound.
+	// on a node that had learned its address before the backend was asked and still vouches for it
+	// after (#1509), not on one that learned it while the restore unwound.
 	for name, learns := range map[string]struct{ before, during bool }{
 		"a failed start on a host still learning":          {false, false},
 		"a failed start on a host that learns meanwhile":   {false, true},
 		"a failed start on a host that had learned before": {true, true},
+		"a failed start on a host gone stale meanwhile":    {true, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -798,9 +799,10 @@ func TestABrowserLaunchThatCannotStartSaysWhy(t *testing.T) {
 
 			res := r.WorkspaceCommand(t.Context(), nodeapi.CommandBrowserLaunch, cmd, false)
 			if res.OK || res.Workspace == nil || res.Workspace.NotAttempted || len(host.launched) != 1 ||
-				!strings.Contains(res.Error, "restored afresh and refused") || res.Workspace.NothingStarted != learns.before {
+				!strings.Contains(res.Error, "restored afresh and refused") ||
+				res.Workspace.NothingStarted != (learns.before && learns.during) {
 				t.Errorf("answered %+v (%s) after %d launches, want nothing started %v", res.Workspace, res.Error,
-					len(host.launched), learns.before)
+					len(host.launched), learns.before && learns.during)
 			}
 		})
 	}
@@ -954,9 +956,8 @@ func (h endingBrowsingHost) LaunchBrowser(ctx context.Context, spec provider.Spe
 	delete(h.live, spec.Name)
 	h.mu.Unlock()
 
-	if h.learns {
-		h.learned.Store(true)
-	}
+	// WHAT THE NODE SAYS ONCE THE BACKEND IS ASKED: learned meanwhile, or no longer vouched for (#1509).
+	h.learned.Store(h.learns)
 
 	return h.browsingHost.LaunchBrowser(ctx, spec, snapshot, golden)
 }
