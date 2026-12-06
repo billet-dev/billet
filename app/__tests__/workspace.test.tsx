@@ -14,9 +14,9 @@ function actions(): WorkspaceActions & { [k: string]: jest.Mock } {
   };
 }
 
-function view(ws = aWorkspace(), over: Partial<Parameters<typeof WorkspaceView>[0]> = {}) {
+async function view(ws = aWorkspace(), over: Partial<Parameters<typeof WorkspaceView>[0]> = {}) {
   const a = actions();
-  render(
+  await render(
     <WorkspaceView ws={ws} busy="" refusal={null} offerDiscard={false} startOutcome="" actions={a} {...over} />,
   );
 
@@ -26,75 +26,75 @@ function view(ws = aWorkspace(), over: Partial<Parameters<typeof WorkspaceView>[
 const button = (name: string) => screen.queryByRole("button", { name });
 
 describe("a workspace's screen", () => {
-  it("offers its owner every ask of a running workspace, and asks each", () => {
-    const a = view();
+  it("offers its owner every ask of a running workspace, and asks each", async () => {
+    const a = await view();
 
     for (const name of ["Start the agent", "Restart the agent", "Suspend", "Fork", "Remove"]) {
       expect(button(name)).toBeTruthy();
     }
     expect(button("Resume")).toBeNull();
 
-    fireEvent.press(button("Suspend")!);
-    fireEvent.press(button("Remove")!);
+    await fireEvent.press(button("Suspend")!);
+    await fireEvent.press(button("Remove")!);
     expect(a.onRemove).not.toHaveBeenCalled();
-    fireEvent.press(button("Press again to remove")!);
-    fireEvent.press(button("Restart the agent")!);
+    await fireEvent.press(button("Press again to remove")!);
+    await fireEvent.press(button("Restart the agent")!);
     expect(a.onSuspend).toHaveBeenCalledTimes(1);
     expect(a.onRemove).toHaveBeenCalledWith(false);
     expect(a.onStartAgent).toHaveBeenCalledWith(true);
   });
 
-  it("offers a suspended workspace's owner its resume, and no ask of a running one", () => {
-    const a = view(aWorkspace({ state: "suspended" }));
+  it("offers a suspended workspace's owner its resume, and no ask of a running one", async () => {
+    const a = await view(aWorkspace({ state: "suspended" }));
 
     expect(button("Suspend")).toBeNull();
     expect(button("Start the agent")).toBeNull();
-    fireEvent.press(button("Resume")!);
+    await fireEvent.press(button("Resume")!);
     expect(a.onResume).toHaveBeenCalledTimes(1);
   });
 
-  it("offers a collaborator the agent alone, and a viewer nothing", () => {
-    view(aWorkspace({ role: "collaborator" }));
+  it("offers a collaborator the agent alone, and a viewer nothing", async () => {
+    await view(aWorkspace({ role: "collaborator" }));
     expect(button("Start the agent")).toBeTruthy();
     for (const name of ["Suspend", "Fork", "Remove"]) {
       expect(button(name)).toBeNull();
     }
     screen.unmount();
 
-    view(aWorkspace({ role: "viewer" }));
+    await view(aWorkspace({ role: "viewer" }));
     for (const name of ["Start the agent", "Suspend", "Fork", "Remove"]) {
       expect(button(name)).toBeNull();
     }
     expect(screen.getByText("octocat (you are a viewer)")).toBeTruthy();
   });
 
-  it("offers to discard only after a removal was refused, saying what it deletes", () => {
+  it("offers to discard only after a removal was refused, saying what it deletes", async () => {
     const refusal = new Refusal(409, "conflict", 'its checkout holds changes not committed: "a.go"');
-    const a = view(aWorkspace(), { refusal, offerDiscard: true });
+    const a = await view(aWorkspace(), { refusal, offerDiscard: true });
 
     expect(screen.getByText('its checkout holds changes not committed: "a.go"')).toBeTruthy();
     expect(screen.getByText(/nothing can bring it back/)).toBeTruthy();
     expect(button("Remove")).toBeNull();
-    fireEvent.press(button("Discard and remove")!);
+    await fireEvent.press(button("Discard and remove")!);
     expect(a.onRemove).not.toHaveBeenCalled();
-    fireEvent.press(button("Press again to discard its work")!);
+    await fireEvent.press(button("Press again to discard its work")!);
     expect(a.onRemove).toHaveBeenCalledWith(true);
   });
 
-  it("opens its previews while it runs, and only says where they are otherwise", () => {
-    view();
+  it("opens its previews while it runs, and only says where they are otherwise", async () => {
+    await view();
     expect(screen.getByRole("link", { name: "Port 3000" }).props.href).toBe(
       "https://p3000-0123456789abcdef0123456789abcdef.previews.example.net",
     );
     screen.unmount();
 
-    view(aWorkspace({ state: "suspended" }));
+    await view(aWorkspace({ state: "suspended" }));
     expect(screen.queryByRole("link", { name: "Port 3000" })).toBeNull();
     expect(screen.getByText("Its previews are served while it runs.")).toBeTruthy();
   });
 
-  it("labels its agent as its guest's report, and links its pull requests as a search", () => {
-    view(aWorkspace({ ref: "fix/login", agent: { read: "read", reported_by: "guest", session: "up", state: "working" } }));
+  it("labels its agent as its guest's report, and links its pull requests as a search", async () => {
+    await view(aWorkspace({ ref: "fix/login", agent: { read: "read", reported_by: "guest", session: "up", state: "working" } }));
 
     expect(screen.getByText("Agent (as its guest reports it)")).toBeTruthy();
     expect(screen.getByText("running, working")).toBeTruthy();
@@ -103,18 +103,18 @@ describe("a workspace's screen", () => {
     );
   });
 
-  it("forks under the name and branch given", () => {
-    const a = view();
+  it("forks under the name and branch given", async () => {
+    const a = await view();
 
-    fireEvent.press(button("Fork")!);
-    fireEvent.changeText(screen.getByLabelText("Name"), " fix-login-2 ");
-    fireEvent.changeText(screen.getByLabelText("Branch (optional)"), "");
-    fireEvent.press(button("Fork it")!);
+    await fireEvent.press(button("Fork")!);
+    await fireEvent.changeText(screen.getByLabelText("Name"), " fix-login-2 ");
+    await fireEvent.changeText(screen.getByLabelText("Branch (optional)"), "");
+    await fireEvent.press(button("Fork it")!);
     expect(a.onFork).toHaveBeenCalledWith("fix-login-2", "");
   });
 
-  it("says each refusal the API recorded on it in its words", () => {
-    view(aWorkspace({ token_refusal: "GitHub refused its owner", recovery: "its VMM was lost" }));
+  it("says each refusal the API recorded on it in its words", async () => {
+    await view(aWorkspace({ token_refusal: "GitHub refused its owner", recovery: "its VMM was lost" }));
 
     expect(screen.getByText("GitHub refused its owner")).toBeTruthy();
     expect(screen.getByText("its VMM was lost")).toBeTruthy();
