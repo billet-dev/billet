@@ -110,8 +110,9 @@ export function WorkspaceView({
       {startOutcome ? <Field label="Agent start">{startOutcome.replaceAll("_", " ")}</Field> : null}
       {agentCrashed(ws.agent) ? (
         <Body muted>
-          Its agent was started again after a crash, on its conversation. A task you gave it is not continued:
-          give the task again, or tell it to go on.
+          Its agent was started again after a crash, on its conversation. A task you gave it since the workspace
+          was created is not continued: give the task again, or tell it to go on. A task given when it was created
+          is continued.
         </Body>
       ) : null}
       {notes(ws).map(([label, words]) => (
