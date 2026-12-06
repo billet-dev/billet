@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/junioryono/billet/internal/app"
+	"github.com/junioryono/billet/internal/claimrecord"
 	"github.com/junioryono/billet/internal/cli"
 	"github.com/junioryono/billet/internal/config"
 	"github.com/junioryono/billet/internal/hostauthority"
@@ -226,5 +229,44 @@ func serverHost(env cli.Env) app.Host {
 		Status:        func(text string) error { return host.NotifyStatus(env, text) },
 		ExtendStart:   host.ExtendStartFor(env),
 		Out:           env.Stdout,
+		ClaimRecord: func(deployment string, epoch int64) error {
+			return recordClaim(env, deployment, epoch)
+		},
 	}
 }
+
+// serverClaimDir is the runtime directory the sealing key commands read the record
+// from; a test points it at a directory of its own.
+var serverClaimDir = claimrecord.Dir
+
+// recordClaim writes this controller's claim record, or at epoch zero that it stands by,
+// in its unit's runtime directory, the one the sealing key commands read
+// (claimrecord.Dir, #1530). A server whose unit does not give it that directory writes
+// none, and those commands then cannot tell.
+func recordClaim(env cli.Env, deployment string, epoch int64) error {
+	if !slices.Contains(strings.Split(env.Getenv("RUNTIME_DIRECTORY"), ":"), serverClaimDir) {
+		return nil
+	}
+
+	dir := serverClaimDir
+
+	record, err := claimrecord.Self(deployment, epoch, env.Getenv("INVOCATION_ID"))
+	if err == nil {
+		err = writeClaimRecord(dir, record)
+	}
+
+	// A CLAIM THAT COULD NOT BE RECORDED LEAVES NO STANDBY'S RECORD BEHIND: that record
+	// names this same process and would refuse the key commands as on a standby, past
+	// any override, while this process holds the claim; with none they cannot tell.
+	if err != nil && epoch > 0 {
+		if rmErr := claimrecord.Remove(dir); rmErr != nil {
+			err = errors.Join(err, fmt.Errorf("%w; the key commands run here will refuse as on a standby until "+
+				"this server restarts", rmErr))
+		}
+	}
+
+	return err
+}
+
+// writeClaimRecord is claimrecord.Write, a variable so a test can make it fail.
+var writeClaimRecord = claimrecord.Write
