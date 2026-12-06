@@ -162,6 +162,7 @@ type (
 	ShareRequest           = apiwire.ShareRequest
 	ShareResponse          = apiwire.ShareResponse
 	WorkspaceShare         = apiwire.WorkspaceShare
+	PreviewURL             = apiwire.PreviewURL
 )
 
 // WorkspaceOps decides who may act on which workspace, and acts through the
@@ -169,11 +170,32 @@ type (
 // that decides.
 type WorkspaceOps struct {
 	ws Workspaces
+	// previews is each workspace's preview URLs (WithPreviews), nil for none.
+	previews func(workspace.Workspace) []PreviewURL
 }
 
 // NewWorkspaceOps is the operations over ws; nil ws is a control plane whose edge
 // serves no workspaces, and every operation answers not_offered.
 func NewWorkspaceOps(ws Workspaces) *WorkspaceOps { return &WorkspaceOps{ws: ws} }
+
+// answer is ws as the API answers it, its previews' URLs included.
+func (o *WorkspaceOps) answer(ws *workspace.Workspace) WorkspaceResponse {
+	r := workspaceResponse(ws)
+	r.Previews = o.PreviewsOf(*ws)
+
+	return r
+}
+
+// PreviewsOf is each of ws's preview ports' URL as the edge serves it (WithPreviews), an
+// empty list where the edge serves none.
+func (o *WorkspaceOps) PreviewsOf(ws workspace.Workspace) []PreviewURL {
+	out := []PreviewURL{}
+	if o != nil && o.previews != nil {
+		out = append(out, o.previews(ws)...)
+	}
+
+	return out
+}
 
 var (
 	refuseNotOffered = &Refusal{http.StatusNotImplemented, CodeNotOffered,
@@ -270,7 +292,7 @@ func (o *WorkspaceOps) List(ctx context.Context, g *webauth.Grant, ended bool) (
 		// THE ROW'S OWN ID DECIDES, whatever the backend was asked: a list is only
 		// ever the person's own.
 		if list[i].OwnerID == owner.ID {
-			out.Workspaces = append(out.Workspaces, workspaceResponse(&list[i]))
+			out.Workspaces = append(out.Workspaces, o.answer(&list[i]))
 		}
 	}
 
@@ -509,7 +531,7 @@ func (o *WorkspaceOps) Create(ctx context.Context, g *webauth.Grant, req CreateW
 		return WorkspaceResponse{}, asRefusal(err)
 	}
 
-	return workspaceResponse(&ws), nil
+	return o.answer(&ws), nil
 }
 
 // Fork records a fork of one of the grant's person's workspaces.
@@ -533,7 +555,7 @@ func (o *WorkspaceOps) Fork(ctx context.Context, g *webauth.Grant, id string, re
 		return WorkspaceResponse{}, asRefusal(err)
 	}
 
-	return workspaceResponse(&ws), nil
+	return o.answer(&ws), nil
 }
 
 // Suspend records a suspend of one of the grant's person's workspaces.
@@ -569,7 +591,7 @@ func (o *WorkspaceOps) Remove(ctx context.Context, g *webauth.Grant, id string, 
 	lifts := discard && ws.GuardedRemoval() && !underWay
 
 	if !ws.State.Terminal() && (ws.Request == workspace.RequestDestroy || underWay) && !lifts {
-		return workspaceResponse(&ws), nil
+		return o.answer(&ws), nil
 	}
 
 	var read *Checkout
@@ -604,7 +626,7 @@ func (o *WorkspaceOps) Remove(ctx context.Context, g *webauth.Grant, id string, 
 		return WorkspaceResponse{}, refused
 	}
 
-	return workspaceResponse(&ws), nil
+	return o.answer(&ws), nil
 }
 
 // unsaved refuses the removal of a workspace whose checkout holds work that is
@@ -737,7 +759,7 @@ func (o *WorkspaceOps) request(ctx context.Context, g *webauth.Grant, id string,
 		return WorkspaceResponse{}, refused
 	}
 
-	return workspaceResponse(&ws), nil
+	return o.answer(&ws), nil
 }
 
 // workspaceResponse is ws as its owner is shown it, but for its shares.
@@ -755,7 +777,8 @@ func workspaceResponse(ws *workspace.Workspace) WorkspaceResponse {
 		Conversation: ws.Conversation, ConversationResumed: ws.ConversationResumed,
 		ConversationInHome: ws.ConversationHome != "", CheckoutBranch: ws.CheckoutBranch,
 		HomeUnsettled: workspace.DescribeHomeUnsettled(ws.HomeUnsettled),
-		CreatedAt:     stamp(ws.CreatedAt), UpdatedAt: stamp(ws.UpdatedAt), DestroyedAt: stamp(ws.DestroyedAt)}
+		CreatedAt:     stamp(ws.CreatedAt), UpdatedAt: stamp(ws.UpdatedAt), DestroyedAt: stamp(ws.DestroyedAt),
+		Previews: []PreviewURL{}}
 }
 
 // stamp is a ledger time as RFC 3339 in UTC, or as the ledger wrote it when it does
