@@ -207,12 +207,20 @@ func TestAWarmUpPastItsBoundTimesOut(t *testing.T) {
 func TestEachStepIsBoundedByItsDeclaredTimeout(t *testing.T) {
 	t.Parallel()
 
-	spec, err := goldenspec.Parse([]byte(commandsDeclaration))
+	// TWO BOUNDS APART, so a step handed the other's is told from one handed its own.
+	const declaration = "version: 1\nbuild:\n  warm_up: [npm, ci]\n  timeout: 30m\n" +
+		"start:\n  argv: [npm, run, dev]\n  timeout: 5m\n"
+
+	spec, err := goldenspec.Parse([]byte(declaration))
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	g := aSetupGuest(commandsDeclaration)
+	if spec.Build.Timeout != 30*time.Minute || spec.Start.Timeout != 5*time.Minute {
+		t.Fatalf("the declaration's bounds are %s and %s", spec.Build.Timeout, spec.Start.Timeout)
+	}
+
+	g := aSetupGuest(declaration)
 	steps := g.steps()
 
 	var warmLeft, startLeft time.Duration
@@ -311,8 +319,8 @@ func TestAServiceNeverHealthyTimesOutNamed(t *testing.T) {
 	}
 }
 
-// A SETUP ITS GUEST STOPPED IS NOT ONE PAST ITS BOUND: a warm-up ended by its guest's
-// shutdown failed, and never ran out of time.
+// A SETUP ITS GUEST STOPPED IS NEITHER PAST ITS BOUND NOR THE REPOSITORY'S FAILURE: a
+// warm-up ended by its guest's shutdown is said stopped.
 func TestASetupStoppedIsNotTimedOut(t *testing.T) {
 	t.Parallel()
 
@@ -324,7 +332,7 @@ func TestASetupStoppedIsNotTimedOut(t *testing.T) {
 	time.AfterFunc(20*time.Millisecond, cancel)
 
 	if rec := Setup(ctx, theCheckout, steps); rec.State != guestsetup.StateFailed ||
-		rec.Reason != guestsetup.ReasonWarmUpFailed {
-		t.Fatalf("a setup stopped in its warm-up is %+v, want its warm-up failed", rec)
+		rec.Reason != guestsetup.ReasonStopped || rec.Step != "warm_up" {
+		t.Fatalf("a setup stopped in its warm-up is %+v, want stopped at warm_up", rec)
 	}
 }

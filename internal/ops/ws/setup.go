@@ -67,6 +67,8 @@ func setupReasonWords(reason string) string {
 		return "a step ran past its declared timeout"
 	case "not_started":
 		return "its guest could not start it"
+	case "stopped":
+		return "its guest stopped it before it ended"
 	default:
 		return "for a reason it said as " + strconv.Quote(reason)
 	}

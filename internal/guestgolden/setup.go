@@ -7,7 +7,6 @@ import (
 
 	"github.com/junioryono/billet/internal/goldenspec"
 	"github.com/junioryono/billet/internal/guestclone"
-	"github.com/junioryono/billet/internal/guesthold"
 	"github.com/junioryono/billet/internal/guestsetup"
 )
 
@@ -115,11 +114,7 @@ func (s SetupSteps) setup(ctx context.Context, checkout string, began time.Time)
 
 	if len(spec.Build.WarmUp) > 0 {
 		if err := s.WarmUp(build, spec.Build.WarmUp, checkout); err != nil {
-			if pastBound(build) {
-				return failed(guestsetup.ReasonTimedOut, "warm_up", commit)
-			}
-
-			return failed(guestsetup.ReasonWarmUpFailed, "warm_up", commit)
+			return failed(ended(build, guestsetup.ReasonWarmUpFailed), "warm_up", commit)
 		}
 	}
 
@@ -128,21 +123,25 @@ func (s SetupSteps) setup(ctx context.Context, checkout string, began time.Time)
 		defer cancel()
 
 		if err := s.Start(start, spec.Start.Argv, checkout); err != nil {
-			if pastBound(start) {
-				return failed(guestsetup.ReasonTimedOut, "start", commit)
-			}
-
-			return failed(guestsetup.ReasonStartFailed, "start", commit)
+			return failed(ended(start, guestsetup.ReasonStartFailed), "start", commit)
 		}
 	}
 
 	return guestsetup.Record{State: guestsetup.StateRan, Commit: commit}
 }
 
-// pastBound is whether ctx ended at its deadline: a setup stopped by its guest's shutdown is
-// not one that ran past its bound.
-func pastBound(ctx context.Context) bool {
-	return errors.Is(ctx.Err(), context.DeadlineExceeded)
+// ended is why a step failed under ctx: past its bound where ctx ended at its deadline,
+// stopped where its guest stopped it (its unit's stop, its guest's shutdown), else why, the
+// step's own failure. A stop is never laid on the repository, nor a bound on a stop.
+func ended(ctx context.Context, why guestsetup.Reason) guestsetup.Reason {
+	switch err := ctx.Err(); {
+	case errors.Is(err, context.DeadlineExceeded):
+		return guestsetup.ReasonTimedOut
+	case errors.Is(err, context.Canceled):
+		return guestsetup.ReasonStopped
+	}
+
+	return why
 }
 
 // stack brings the declared compose stack up and waits for every declared service to be
@@ -150,14 +149,6 @@ func pastBound(ctx context.Context) bool {
 // Unlike a golden's build it classes nothing and removes nothing: the stack is the
 // workspace's own, every service of it running on.
 func (s SetupSteps) stack(ctx context.Context, spec goldenspec.Spec, checkout string) (guestsetup.Reason, string) {
-	timedOut := func(why guestsetup.Reason) guestsetup.Reason {
-		if pastBound(ctx) {
-			return guestsetup.ReasonTimedOut
-		}
-
-		return why
-	}
-
 	if s.Docker == nil || s.Probe == nil {
 		return guestsetup.ReasonStackFailed, ""
 	}
@@ -168,11 +159,11 @@ func (s SetupSteps) stack(ctx context.Context, spec goldenspec.Spec, checkout st
 	}
 
 	if err := d.Start(ctx); err != nil {
-		return timedOut(guestsetup.ReasonStackFailed), ""
+		return ended(ctx, guestsetup.ReasonStackFailed), ""
 	}
 
 	if err := d.Up(ctx); err != nil {
-		return timedOut(guestsetup.ReasonStackFailed), ""
+		return ended(ctx, guestsetup.ReasonStackFailed), ""
 	}
 
 	steps := StackSteps{Probe: s.Probe, Poll: s.Poll, Now: s.Now}
@@ -181,11 +172,7 @@ func (s SetupSteps) stack(ctx context.Context, spec goldenspec.Spec, checkout st
 	// says it never will is unhealthy, each named.
 	for _, name := range spec.ServiceNames() {
 		if why := awaitHealthySince(ctx, spec, []string{name}, time.Time{}, d, steps); why != "" {
-			if pastBound(ctx) || (why == guesthold.RefusedTimedOut && ctx.Err() == nil) {
-				return guestsetup.ReasonTimedOut, name
-			}
-
-			return guestsetup.ReasonStackUnhealthy, name
+			return ended(ctx, guestsetup.ReasonStackUnhealthy), name
 		}
 	}
 

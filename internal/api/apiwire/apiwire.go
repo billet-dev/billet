@@ -122,8 +122,8 @@ type WorkspaceResponse struct {
 	GoldenBase bool `json:"golden_base,omitempty"`
 	// Setup is what became of its repository's setup, AS ITS GUEST REPORTS IT (#1588), read
 	// when one workspace from the base golden is shown and it runs; absent otherwise. Present
-	// beside no golden_base, the golden it started from could not be read: whether it is the
-	// base's is not told, and this says what its guest or the read did.
+	// beside no golden_base, the golden it started from could not be read, so whether it is
+	// the base's is not told, and this says what its guest says of it.
 	Setup *SetupState `json:"setup,omitempty"`
 }
 
@@ -138,7 +138,7 @@ const (
 // (#1588): State is not_asked, none_declared (its repository declares none, which leaves
 // setup to the person or the agent), running, ran or failed; a failure's Reason is
 // declaration_refused, checkout_unread, stack_failed, stack_unhealthy, warm_up_failed,
-// start_failed, timed_out or not_started, and Step the service or step it stopped at
+// start_failed, timed_out, not_started or stopped, and Step the service or step it stopped at
 // (warm_up, start).
 // Commit is the commit the setup read its declaration at, and Seconds how long it took or
 // has taken. A setup that failed leaves the workspace running. Only a read the guest

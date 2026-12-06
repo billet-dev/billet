@@ -1,7 +1,8 @@
 // Package guestsetup is what a workspace's guest says became of its repository's setup
 // (#1588): a workspace restored from the deployment's base golden clones its repository, then
-// runs what the repository's .billet/golden.yaml declares (its compose stack, its warm-up and
-// its start) as the workspace's account, in the workspace's own network. The guest records
+// runs what the repository's .billet/golden.yaml declares (its compose stack as root, as the
+// workspace's own Docker runs, and its warm-up and its start as the workspace's account), in
+// the workspace's own network. The guest records
 // the outcome at StatusPath; its agent-state service answers it to its node
 // (guestagentstate.RequestSetup), and the control plane reads it through a relay stream.
 //
@@ -10,7 +11,8 @@
 // guest and write anything. An answer the asker cannot read is could-not-tell, never a
 // setup that did not run.
 //
-// A leaf of the standard library.
+// A leaf: the standard library, durablefile and regularfile, through which the record is
+// written and read.
 package guestsetup
 
 import (
@@ -71,6 +73,9 @@ const (
 	ReasonTimedOut Reason = "timed_out"
 	// ReasonNotStarted is a setup its guest could not start at all.
 	ReasonNotStarted Reason = "not_started"
+	// ReasonStopped is a setup its guest stopped before it ended: its unit's stop or its
+	// guest's shutdown, never the repository's failure nor its bound.
+	ReasonStopped Reason = "stopped"
 )
 
 // valid reports whether s is one of the closed vocabulary.
@@ -87,7 +92,7 @@ func (s State) valid() bool {
 func (r Reason) valid() bool {
 	switch r {
 	case ReasonDeclarationRefused, ReasonCheckoutUnread, ReasonStackFailed, ReasonStackUnhealthy,
-		ReasonWarmUpFailed, ReasonStartFailed, ReasonTimedOut, ReasonNotStarted:
+		ReasonWarmUpFailed, ReasonStartFailed, ReasonTimedOut, ReasonNotStarted, ReasonStopped:
 		return true
 	}
 
