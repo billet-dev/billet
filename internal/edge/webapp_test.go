@@ -115,10 +115,11 @@ func TestAPathTheRouterDoesNotNameIsNeverTheApp(t *testing.T) {
 	r := newRig(t, nil)
 	b := r.signIn()
 
-	// 404, and each file prefix without its slash is the mux's redirect to it, never the page.
+	// 404, and each file prefix without its slash is the mux's redirect to it (307, measured with
+	// Go 1.26), never the page.
 	for p, want := range map[string]int{"/accountx": http.StatusNotFound, "/account/more": http.StatusNotFound,
 		"/index.html": http.StatusNotFound, "/nowhere": http.StatusNotFound, "/mcp": http.StatusNotFound,
-		"/_expo": http.StatusMovedPermanently, "/assets": http.StatusMovedPermanently} {
+		"/_expo": http.StatusTemporaryRedirect, "/assets": http.StatusTemporaryRedirect} {
 		rec := r.do(http.MethodGet, p, func(req *http.Request) { navigate(req); b.send(req) })
 		if rec.Code != want || isAppPage(rec) {
 			t.Errorf("%s signed in: %d, want %d; the app's page %t", p, rec.Code, want, isAppPage(rec))
