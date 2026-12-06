@@ -272,6 +272,16 @@ func suspendTestHarness(t *testing.T) (*harness, *barrierGuest, *vmmStates, *scr
 
 	h.p.freeBytes = room{h.p.scratchDir: {1 << 50, 1}, h.p.generationsDir: {1 << 50, 1}}.free
 
+	// THE SCRATCH IS PROVED MOUNTED, as the VMM sees it, only while it is.
+	h.p.scratchMounted = func(root, target, device string) error {
+		if !mounts.isMounted() || root != h.p.jailFor(theInstance).root() || target != "/"+scratchMount ||
+			device != filepath.Join(h.p.mapperDir, scratchMapperPrefix+theLease) {
+			return fmt.Errorf("the VMM's %s is not the scratch %s", target, device)
+		}
+
+		return nil
+	}
+
 	return h, guest, vmm, host, mounts
 }
 
@@ -298,6 +308,21 @@ func TestASuspensionCapturesSealsAndRecordsBeforeItStops(t *testing.T) {
 	t.Parallel()
 
 	h, guest, vmm, host, mounts := suspendTestHarness(t)
+
+	const mountedHome = "efs:fs-0123456789abcdef0/fsap-0123456789abcdef0"
+
+	j := h.p.jailFor(theInstance)
+
+	before, err := resourcesOf(j)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	before.MountedHome = mountedHome
+
+	if err := h.p.writeResources(j, before); err != nil {
+		t.Fatal(err)
+	}
 
 	ev, teardown, err := h.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
 		Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
@@ -347,6 +372,12 @@ func TestASuspensionCapturesSealsAndRecordsBeforeItStops(t *testing.T) {
 	_, rec, found, err := h.p.readGenerationRecord(theWorkspaceID, theNextGeneration)
 	if err != nil || !found || rec.evidence(ev.Record) != ev {
 		t.Fatalf("the generation's record = %t, %v, evidence %+v; want the answer's", found, err, rec.evidence(ev.Record))
+	}
+
+	// WRITTEN ONCE, SO WHOLE: the golden it was restored from and the home it may hold.
+	if rec.RestoredFrom == nil || rec.RestoredFrom.Snapshot == "" || rec.MountedHome != mountedHome {
+		t.Errorf("the record keeps restored from %+v and home %q, want the jail's (home %q)", rec.RestoredFrom,
+			rec.MountedHome, mountedHome)
 	}
 
 	dir, err := h.p.generationDir(theWorkspaceID, theNextGeneration)
@@ -495,6 +526,11 @@ func TestASuspensionOfAWorkspaceNotReadyIsRefusedBeforeItIsTouched(t *testing.T)
 		"a barrier too old":  {func(res *resources) { res.Unique.Barrier = 10 }, "barrier revision 10"},
 		"not yet released":   {func(res *resources) { res.Released = false }, "not yet released"},
 		"without a checkout": {func(res *resources) { res.CheckoutMarked = false }, "no checkout to keep"},
+		"with another's checkout": {func(res *resources) { res.Checkout = workspaceVolumePrefix + "ffffffffffffffffffffffffffffffff" },
+			"no checkout to keep"},
+		"still recording its resume": {func(res *resources) {
+			res.ResumedFrom = &resumedRecord{Workspace: theWorkspaceID, Generation: theSuspension, Woken: true}
+		}, "records the resume"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -883,5 +919,132 @@ func TestASuspensionWhoseStopFailsAnswersItsEvidence(t *testing.T) {
 	if err != nil || teardown != provider.TeardownRequested || ev.Missing() != "" {
 		t.Fatalf("a suspension whose stop failed = %+v, %v, %v; want its evidence and a stop asked again", ev,
 			teardown, err)
+	}
+}
+
+// A SCRATCH NOT PROVED MOUNTED AS THE VMM SEES IT TAKES NO CAPTURE (#514): the guest's memory is
+// never written where it would land in the clear, and the suspension is undone.
+func TestASuspensionWhoseScratchIsNotProvedMountedIsUndone(t *testing.T) {
+	t.Parallel()
+
+	h, _, vmm, _, _ := suspendTestHarness(t)
+	h.p.scratchMounted = func(string, string, string) error { return errors.New("another filesystem") }
+
+	_, _, err := h.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
+		Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
+	})
+	if !errors.Is(err, provider.ErrSuspendAborted) || !strings.Contains(err.Error(), "another filesystem") {
+		t.Fatalf("a suspension whose scratch was not proved mounted = %v, want undone for it", err)
+	}
+
+	if _, captured := vmm.v.bodyPut("/snapshot/create"); captured {
+		t.Error("the VMM was asked to capture onto a scratch not proved mounted")
+	}
+
+	assertUndone(t, h)
+}
+
+// AN UNDO OF A GENERATION WHOSE RECORD IS IN PLACE TOUCHES NOTHING (#514): the record is the point of
+// no return, so its sealed files, its snapshots and its jail's record stay, could-not-tell.
+func TestAnUndoNeverTouchesAGenerationWhoseRecordIsInPlace(t *testing.T) {
+	t.Parallel()
+
+	h, guest, _, _, _ := suspendTestHarness(t)
+
+	j := h.p.jailFor(theInstance)
+
+	res, err := resourcesOf(j)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dir, err := h.p.prepareGenerationDir(theWorkspaceID, theNextGeneration)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(filepath.Join(dir, generationMemoryFile), []byte("sealed"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := aGenerationRecord(t, h)
+	rec.Generation = theNextGeneration
+	names := generationNames(rec.Source, rec.Workspace, rec.Generation)
+	rec.RootSnap, rec.Suspended, rec.Volume, rec.VolumeSnap = names.rootSnap, names.suspended, names.volume,
+		names.volumeSnap
+
+	if _, err := h.p.writeGenerationRecord(rec); err != nil {
+		t.Fatal(err)
+	}
+
+	res.Suspend = &suspendRecord{Workspace: theWorkspaceID, Generation: theNextGeneration, Phase: suspendCaptured,
+		Generations: h.p.generationsDir}
+
+	if err := h.p.writeResources(j, res); err != nil {
+		t.Fatal(err)
+	}
+
+	err = h.p.abortSuspend(t.Context(), h.disk, j, res, theWorkspaceID, theNextGeneration, errors.New("a failure"))
+	if err == nil || errors.Is(err, provider.ErrSuspendAborted) || !strings.Contains(err.Error(), "nothing is undone") {
+		t.Fatalf("an undo of a generation whose record is in place = %v, want could-not-tell", err)
+	}
+
+	if _, err := os.Stat(filepath.Join(dir, generationMemoryFile)); err != nil {
+		t.Errorf("an undo of a generation whose record is in place removed its sealed files: %v", err)
+	}
+
+	if calls := h.disk.calledSuspensions(); len(calls) != 0 || len(guest.asked()) != 0 {
+		t.Errorf("an undo of a generation whose record is in place asked the store %q and the guest %q", calls,
+			guest.asked())
+	}
+}
+
+// A SUSPENSION ASKED AGAIN IS JUDGED AS A TEARDOWN JUDGES IT (#514): one recorded under another
+// generations directory, or recorded complete with no record, is could-not-tell, never undone.
+func TestASuspensionAskedAgainThatCannotBeJudgedIsLeftAlone(t *testing.T) {
+	t.Parallel()
+
+	for name, s := range map[string]suspendRecord{
+		"under another generations directory": {Phase: suspendCaptured, Generations: "/var/lib/billet/before/generations"},
+		"complete with no record":             {Phase: suspendComplete},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			h, guest, _, _, _ := suspendTestHarness(t)
+
+			j := h.p.jailFor(theInstance)
+
+			res, err := resourcesOf(j)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if _, err := h.p.prepareGenerationDir(theWorkspaceID, theNextGeneration); err != nil {
+				t.Fatal(err)
+			}
+
+			s.Workspace, s.Generation = theWorkspaceID, theNextGeneration
+			if s.Generations == "" {
+				s.Generations = h.p.generationsDir
+			}
+
+			res.Suspend = &s
+
+			if err := h.p.writeResources(j, res); err != nil {
+				t.Fatal(err)
+			}
+
+			_, _, err = h.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
+				Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
+			})
+			if err == nil || errors.Is(err, provider.ErrSuspendAborted) || !strings.Contains(err.Error(), "could not be told") {
+				t.Fatalf("a suspension %s asked again = %v, want could-not-tell", name, err)
+			}
+
+			if calls := h.disk.calledSuspensions(); len(calls) != 0 || len(guest.asked()) != 0 {
+				t.Errorf("a suspension %s asked again asked the store %q and the guest %q", name, calls, guest.asked())
+			}
+		})
 	}
 }

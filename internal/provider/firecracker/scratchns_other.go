@@ -10,3 +10,5 @@ var errNoVMMNamespace = errors.New("firecracker: a VMM's mount namespace is join
 func mountInVMM(int, string, string, int, int) error { return errNoVMMNamespace }
 
 func unmountInVMM(int, string) error { return errNoVMMNamespace }
+
+func scratchMountedIn(string, string, string) error { return errNoVMMNamespace }

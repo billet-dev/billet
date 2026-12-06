@@ -179,9 +179,15 @@ func TestARealScratchIsMountedInsideAnotherNamespace(t *testing.T) {
 		t.Fatalf("start a process of another mount namespace: %v", err)
 	}
 
+	// ITS END IS A KILL, which Wait answers as one: only that it ended is wanted.
 	t.Cleanup(func() {
-		_ = other.Process.Kill()
-		_ = other.Wait()
+		if err := other.Process.Kill(); err != nil {
+			t.Logf("kill the process of another namespace: %v", err)
+		}
+
+		if err := other.Wait(); err != nil {
+			t.Logf("the process of another namespace ended: %v", err)
+		}
 	})
 
 	// ITS OWN NAMESPACE, once unshare has made it and exec'd sleep.
@@ -224,6 +230,21 @@ func TestARealScratchIsMountedInsideAnotherNamespace(t *testing.T) {
 	if !strings.Contains(string(theirs), " "+target+" ") || strings.Contains(string(ours), " "+target+" ") {
 		t.Errorf("the scratch is mounted in its namespace %t and in the host's %t, want only the first",
 			strings.Contains(string(theirs), " "+target+" "), strings.Contains(string(ours), " "+target+" "))
+	}
+
+	// PROVED THE SCRATCH AS THAT NAMESPACE SEES IT, and another directory proved not.
+	view := fmt.Sprintf("/proc/%d/root", other.Process.Pid)
+	if err := scratchMountedIn(view, target, p.scratchDevice(s)); err != nil {
+		t.Errorf("scratchMountedIn of the mounted scratch: %v", err)
+	}
+
+	if err := scratchMountedIn(view, t.TempDir(), p.scratchDevice(s)); err == nil {
+		t.Error("scratchMountedIn proved a directory that holds no scratch")
+	}
+
+	// AND THIS PROCESS NEVER LEFT ITS OWN NAMESPACE: the thread that joined that one came back.
+	if after, err := os.Readlink("/proc/self/ns/mnt"); err != nil || after != self {
+		t.Errorf("this process's mount namespace after the mount is %s (%v), want %s", after, err, self)
 	}
 
 	var st unix.Stat_t

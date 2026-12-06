@@ -83,7 +83,8 @@ func (p *Provider) suspendWorkspace(ctx context.Context, req provider.SuspendReq
 func (p *Provider) suspendLocked(ctx context.Context, req provider.SuspendRequest, lease string,
 ) (provider.GenerationEvidence, error) {
 	if p.generationsDir == "" {
-		return provider.GenerationEvidence{}, fmt.Errorf("firecracker: %w", errNoGenerations)
+		return provider.GenerationEvidence{}, fmt.Errorf("firecracker: %w: %w", provider.ErrSuspendAborted,
+			errNoGenerations)
 	}
 
 	suspensions, ok := p.disk.(WorkspaceSuspensions)
@@ -126,8 +127,8 @@ func (p *Provider) suspendLocked(ctx context.Context, req provider.SuspendReques
 	}
 
 	if res.Workspace == nil || res.Browser != "" {
-		return provider.GenerationEvidence{}, fmt.Errorf("firecracker: %w: %s", provider.ErrNotWorkspace,
-			req.Instance)
+		return provider.GenerationEvidence{}, fmt.Errorf("firecracker: %w: %w: %s", provider.ErrSuspendAborted,
+			provider.ErrNotWorkspace, req.Instance)
 	}
 
 	workspace := res.Workspace.WorkspaceID
@@ -144,7 +145,21 @@ func (p *Provider) suspendLocked(ctx context.Context, req provider.SuspendReques
 				"as %s is not begun beside it", req.Instance, s.Generation, req.Generation)
 		}
 
-		complete, err := p.generationComplete(workspace, s.Generation, lease)
+		// JUDGED AS EVERY TEARDOWN JUDGES IT (releaseRoot): only where its record was written, and a
+		// jail that says complete with no record is could-not-tell, never undone.
+		var complete bool
+
+		if s.Generations != p.generationsDir {
+			err = fmt.Errorf("its record was written under %s, and this node keeps generations under %s",
+				bounded(s.Generations), p.generationsDir)
+		} else {
+			complete, err = p.generationComplete(workspace, s.Generation, lease)
+		}
+
+		if err == nil && !complete && s.Phase == suspendComplete {
+			err = errors.New("its jail says it is complete, and its record is not there")
+		}
+
 		if err != nil {
 			return provider.GenerationEvidence{}, fmt.Errorf("firecracker: whether %s's suspension %s is complete "+
 				"could not be told: %w", req.Instance, s.Generation, err)
@@ -188,8 +203,16 @@ func (p *Provider) suspendLocked(ctx context.Context, req provider.SuspendReques
 		Generations: p.generationsDir}
 
 	if err := p.writeResources(j, res); err != nil {
-		return provider.GenerationEvidence{}, errors.Join(fmt.Errorf("firecracker: record %s's suspension: %w",
-			req.Instance, err), p.discardGenerationFiles(workspace, req.Generation))
+		err = fmt.Errorf("firecracker: record %s's suspension: %w", req.Instance, err)
+
+		// ITS DIRECTORY GOES ONLY ON PROOF THE JAIL RECORDS NO SUSPENSION: a write that failed after
+		// its rename recorded one, which a teardown reads beside the directory.
+		if again, readErr := resourcesOf(j); readErr != nil || again.Suspend != nil {
+			return provider.GenerationEvidence{}, errors.Join(err, readErr)
+		}
+
+		return provider.GenerationEvidence{}, fmt.Errorf("%w: %w", provider.ErrSuspendAborted,
+			errors.Join(err, p.discardGenerationFiles(workspace, req.Generation)))
 	}
 
 	crashAt(crashSuspendBegun)
@@ -210,15 +233,26 @@ func (p *Provider) admitSuspend(ctx context.Context, j jail, res resources, inst
 		return guestShape{}, fmt.Errorf("firecracker: %w: %s's guest runs barrier revision %d, and one that "+
 			"suspends is %d or later", provider.ErrSuspendAborted, instance, res.Unique.Barrier,
 			guesthold.SuspendRevision)
-	case res.Checkout == "" || res.CheckoutDevice == "" || !res.CheckoutMarked:
+	case res.Checkout == "" || res.CheckoutDevice == "" || !res.CheckoutMarked ||
+		res.Checkout != workspaceVolumePrefix+res.Workspace.WorkspaceID:
 		return guestShape{}, fmt.Errorf("firecracker: %w: %s has no checkout to keep", provider.ErrSuspendAborted,
 			instance)
+	case res.ResumedFrom != nil:
+		// A RESUME'S RECORD IS LET GO OF BEFORE ITS VMM IS SUSPENDED AGAIN (releaseRoot keeps a root
+		// recording both).
+		return guestShape{}, fmt.Errorf("firecracker: %w: %s still records the resume it was made by",
+			provider.ErrSuspendAborted, instance)
 	case j.execName != p.execName:
 		return guestShape{}, fmt.Errorf("firecracker: %w: %s runs %s, and a resume here runs %s",
 			provider.ErrSuspendAborted, instance, bounded(j.execName), p.execName)
 	}
 
 	if err := p.rootStoreHolds(ctx, instance, res); err != nil {
+		return guestShape{}, fmt.Errorf("%w: %w", provider.ErrSuspendAborted, err)
+	}
+
+	// ITS NETWORK ONE A RESUME CAN MAKE, before a capture its record would refuse.
+	if _, err := res.Workspace.parse(); err != nil {
 		return guestShape{}, fmt.Errorf("%w: %w", provider.ErrSuspendAborted, err)
 	}
 
@@ -384,13 +418,26 @@ func (p *Provider) capture514(ctx context.Context, suspensions WorkspaceSuspensi
 	rec := generationRecord{
 		Format: generationRecordFormat, Deployment: p.owner, Workspace: workspace, Generation: req.Generation,
 		Source: lease, Host: host, RootSnap: names.rootSnap, Suspended: names.suspended, Volume: names.volume,
-		VolumeSnap: names.volumeSnap, RootStore: res.RootStore, Network: *res.Workspace, Unique: res.Unique,
+		VolumeSnap: names.volumeSnap, RootStore: res.RootStore, RestoredFrom: shape.RestoredFrom,
+		Network: *res.Workspace, Unique: res.Unique, MountedHome: res.MountedHome,
 	}
 
 	// THE POINT OF NO RETURN: a record durable is a suspension complete, whatever the jail says.
 	digest, err := p.writeGenerationRecord(rec)
 	if err != nil {
-		return abort(fmt.Errorf("record the generation: %w", err))
+		// A RECORD WHOSE WRITE FAILED MAY BE IN PLACE (linked, and its directory's sync failed):
+		// judged again, finished if it is, undone only on proof it is not, and could-not-tell
+		// otherwise, nothing touched.
+		switch complete, judgeErr := p.generationComplete(workspace, req.Generation, lease); {
+		case judgeErr != nil:
+			return provider.GenerationEvidence{}, fmt.Errorf("firecracker: whether %s's record of %s was written "+
+				"could not be told, so nothing is undone: %w", req.Instance, req.Generation,
+				errors.Join(err, judgeErr))
+		case complete:
+			return p.finishSuspension(ctx, suspensions, j, res, workspace, req.Generation, lease)
+		default:
+			return abort(fmt.Errorf("record the generation: %w", err))
+		}
 	}
 
 	crashAt(crashSuspendRecorded)
@@ -440,14 +487,28 @@ func (p *Provider) finishSuspension(ctx context.Context, suspensions WorkspaceSu
 // suspendedBefore answers a suspend of a compute whose jail is gone: the generation's record,
 // when one is durable and its source is that compute, is the suspension finished and stopped.
 func (p *Provider) suspendedBefore(generation, lease string) (provider.GenerationEvidence, error) {
-	matches, err := filepath.Glob(filepath.Join(p.generationsDir, "*", generation))
-	if err != nil || len(matches) != 1 {
-		return provider.GenerationEvidence{}, fmt.Errorf("firecracker: %s has no jail and generation %s no one "+
-			"record to answer from: %w", provider.InstanceName(lease), generation, errors.Join(err,
-			errors.New("not found")))
+	// EVERY WORKSPACE'S DIRECTORY ASKED FOR THE GENERATION, never by a pattern a state directory's
+	// own name could make.
+	entries, err := os.ReadDir(p.generationsDir)
+	if err != nil {
+		return provider.GenerationEvidence{}, fmt.Errorf("firecracker: %s has no jail, and the generations "+
+			"could not be read: %w", provider.InstanceName(lease), err)
 	}
 
-	workspace := filepath.Base(filepath.Dir(matches[0]))
+	var holders []string
+
+	for _, e := range entries {
+		if _, err := os.Lstat(filepath.Join(p.generationsDir, e.Name(), generation)); err == nil {
+			holders = append(holders, e.Name())
+		}
+	}
+
+	if len(holders) != 1 {
+		return provider.GenerationEvidence{}, fmt.Errorf("firecracker: %s has no jail and generation %s no one "+
+			"record to answer from (%d)", provider.InstanceName(lease), generation, len(holders))
+	}
+
+	workspace := holders[0]
 
 	raw, rec, found, err := p.readGenerationRecord(workspace, generation)
 	if err != nil || !found || rec.Source != lease {
@@ -490,7 +551,9 @@ func (p *Provider) mountScratchForCapture(ctx context.Context, j jail, res *reso
 		return fmt.Errorf("mount the scratch inside the VMM's namespace: %w", err)
 	}
 
-	return nil
+	// PROVED THE SCRATCH, as the VMM sees it, before it writes there: anything else under that name
+	// would take the guest's memory in the clear.
+	return p.scratchMounted(p.vmmRoot(pid), "/"+scratchMount, p.scratchDevice(s))
 }
 
 // sealCapture reads the VMM's capture through its own view of its chroot, each file proved
@@ -633,6 +696,15 @@ func (p *Provider) abortSuspend(ctx context.Context, suspensions WorkspaceSuspen
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), guestcheckout.SuspendBound+p.bootWait)
 	defer cancel()
 
+	// NOTHING IS UNDONE OF A GENERATION WHOSE RECORD MAY BE IN PLACE: only on proof it is not.
+	lease, _ := provider.LeaseOf(j.id)
+
+	if complete, err := p.generationComplete(workspace, generation, lease); err != nil || complete {
+		return fmt.Errorf("firecracker: %s's suspension %s failed (%w), and whether its record is in place could "+
+			"not be told no, so nothing is undone: %w", j.id, generation, cause,
+			errors.Join(err, errRecordInPlace(complete)))
+	}
+
 	var undo []error
 
 	pid, pidErr := p.vmmProcess(j)
@@ -658,6 +730,7 @@ func (p *Provider) abortSuspend(ctx context.Context, suspensions WorkspaceSuspen
 	}
 
 	_ = os.Remove(filepath.Join(j.root(), scratchNode))
+	_ = os.Remove(filepath.Join(j.root(), scratchMount))
 
 	if err := p.removeSealedFiles(workspace, generation); err != nil {
 		undo = append(undo, err)
@@ -752,6 +825,15 @@ func guestStateWord(s guestcheckout.State) string {
 	default:
 		return "an answer billet does not read"
 	}
+}
+
+// errRecordInPlace is a generation's record found in place, which no undo touches.
+func errRecordInPlace(complete bool) error {
+	if !complete {
+		return nil
+	}
+
+	return errors.New("its record is in place")
 }
 
 // errNoVMMProcess is a VMM whose process could not be found.

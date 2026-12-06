@@ -287,6 +287,9 @@ type Provider struct {
 	unmountInVMM func(pid int, target string) error
 	vmmRoot      func(pid int) string
 	freeBytes    func(path string) (uint64, uint64, error)
+	// scratchMounted proves a directory, as a VMM's view of its chroot shows it, is the root of
+	// a scratch's device (scratchMountedIn).
+	scratchMounted func(root, target, device string) error
 	// vmmProcess finds a jail's VMM process (vmmPID): a seam because a fake VMM is none.
 	vmmProcess func(j jail) (int, error)
 	// runningVMM opens the executable of the process serving a jail's API socket,
@@ -636,39 +639,40 @@ func New(owner string, cfg config.FirecrackerConfig, disk RootDisk, opts ...Opti
 	}
 
 	p := &Provider{
-		log:          slog.Default(),
-		owner:        owner,
-		cfg:          cfg,
-		disk:         disk,
-		run:          execRunner,
-		runInput:     execRunnerInput,
-		dmCrypt:      dmCryptModule,
-		mapperDir:    "/dev/mapper",
-		sysBlock:     "/sys/block",
-		runHolding:   execRunnerHolding,
-		lookPath:     exec.LookPath,
-		mknod:        mknodBlock,
-		chown:        chownTree,
-		chownOne:     os.Chown,
-		apiFor:       newVMMAPI,
-		apiAs:        newVMMAPIAs,
-		syncFile:     func(file *os.File) error { return file.Sync() },
-		syncDir:      syncDirectory,
-		pidOwner:     pidIsVMM,
-		tapOwner:     sysTapOwner,
-		tapAlias:     sysTapAlias,
-		cpuinfoPath:  "/proc/cpuinfo",
-		hostKernel:   unameKernel,
-		goarch:       runtime.GOARCH,
-		jailWrote:    jailWritten,
-		mountInVMM:   mountInVMM,
-		unmountInVMM: unmountInVMM,
-		vmmRoot:      func(pid int) string { return fmt.Sprintf("/proc/%d/root", pid) },
-		freeBytes:    statfsFree,
-		bootWait:     DefaultBootWait,
-		holdBound:    holdTimeout,
-		proveBound:   proveTimeout,
-		releaseBound: releaseTimeout,
+		log:            slog.Default(),
+		owner:          owner,
+		cfg:            cfg,
+		disk:           disk,
+		run:            execRunner,
+		runInput:       execRunnerInput,
+		dmCrypt:        dmCryptModule,
+		mapperDir:      "/dev/mapper",
+		sysBlock:       "/sys/block",
+		runHolding:     execRunnerHolding,
+		lookPath:       exec.LookPath,
+		mknod:          mknodBlock,
+		chown:          chownTree,
+		chownOne:       os.Chown,
+		apiFor:         newVMMAPI,
+		apiAs:          newVMMAPIAs,
+		syncFile:       func(file *os.File) error { return file.Sync() },
+		syncDir:        syncDirectory,
+		pidOwner:       pidIsVMM,
+		tapOwner:       sysTapOwner,
+		tapAlias:       sysTapAlias,
+		cpuinfoPath:    "/proc/cpuinfo",
+		hostKernel:     unameKernel,
+		goarch:         runtime.GOARCH,
+		jailWrote:      jailWritten,
+		mountInVMM:     mountInVMM,
+		unmountInVMM:   unmountInVMM,
+		vmmRoot:        func(pid int) string { return fmt.Sprintf("/proc/%d/root", pid) },
+		freeBytes:      statfsFree,
+		scratchMounted: scratchMountedIn,
+		bootWait:       DefaultBootWait,
+		holdBound:      holdTimeout,
+		proveBound:     proveTimeout,
+		releaseBound:   releaseTimeout,
 	}
 	p.removeCgroupFn = p.removeCgroup
 	p.vmmProcess = p.vmmPID
