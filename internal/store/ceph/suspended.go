@@ -159,8 +159,10 @@ func (c *Client) noSuspensionBut(ctx context.Context, handle, deployment, genera
 // is held and its VMM paused, and stamps root with whose suspension it is, each key read back.
 // The caller flushes the mapped device first, and records the generation before it asks, so a
 // snapshot of the name already there is this suspension's own, from an ask whose answer was lost,
-// and is kept. A failure undoes what this call may have made, on a context of its own: the
-// snapshot and the keys.
+// and is kept: only while nothing was written since it (the guest is paused), so one an earlier
+// pause left is never taken for this one's, and with its stamp already whole nothing is written
+// again. A failure undoes what this call may have made, on a context of its own: the snapshot and
+// the keys.
 func (c *Client) SnapshotSuspension(ctx context.Context, root, deployment, workspace, generation string) error {
 	if err := checkSuspensionCall(root, deployment, generation); err != nil {
 		return err
@@ -188,9 +190,22 @@ func (c *Client) SnapshotSuspension(ctx context.Context, root, deployment, works
 		return cause
 	}
 
-	if _, err := c.rbdCmd(ctx, false, noBlocklist("snap", "create", handle+"@"+generation)...); err != nil &&
-		!isFileExists(err) {
-		return undo(fmt.Errorf("ceph: snapshot %s as the suspension %s: %w", handle, generation, err))
+	if _, err := c.rbdCmd(ctx, false, noBlocklist("snap", "create", handle+"@"+generation)...); err != nil {
+		if !isFileExists(err) {
+			return undo(fmt.Errorf("ceph: snapshot %s as the suspension %s: %w", handle, generation, err))
+		}
+
+		switch clean, err := c.diffClean(ctx, handle, generation); {
+		case err != nil:
+			return undo(err)
+		case !clean:
+			return undo(fmt.Errorf("ceph: %s already holds the suspension %s with writes since it, so it is not "+
+				"this pause's", handle, generation))
+		}
+
+		if c.requireSuspension(ctx, handle, deployment, workspace, generation) == nil {
+			return nil
+		}
 	}
 
 	values := map[string]string{
@@ -411,7 +426,11 @@ func (c *Client) diffClean(ctx context.Context, handle, snap string) (bool, erro
 // the disk is that workspace's suspension and nothing was written to it since its snapshot,
 // renames it root, billet-<compute>, maps it here, and answers the device. Asked again after a
 // rename it made, it maps the disk only when this host maps none of it, answering the one
-// mapping it finds, never mapping it twice (mapRoot).
+// mapping it finds while nothing else has it open, never mapping it twice (mapRoot).
+//
+// ASKED AGAIN ONLY BEFORE THE RESUMED VMM LOADS: the mapping it answers may already hold what a
+// loaded guest wrote, which no later load of the suspension's memory may be given (the caller's
+// claim phases hold that).
 //
 // A MAP THAT FAILS RENAMES THE DISK BACK (ReturnSuspendedRoot), never discards it: a failed
 // resume keeps its bytes. One that cannot be renamed back is left under root for the launch's
@@ -447,6 +466,11 @@ func (c *Client) ResumeRoot(ctx context.Context, generation, deployment, workspa
 		switch len(mapped) {
 		case 0:
 		case 1:
+			// ONLY WHILE THIS HOST'S KERNEL ALONE HAS IT OPEN, as MapWorkspaceVolume answers one.
+			if err := c.workspaceVolumeWatchedOnlyBy(ctx, to, []int64{mapped[0].client}); err != nil {
+				return "", err
+			}
+
 			return "/dev/rbd" + mapped[0].id, nil
 		default:
 			return "", fmt.Errorf("ceph: %s is mapped here more than once, so which is the resume's is unknown", to)
@@ -585,8 +609,8 @@ func (c *Client) RemoveResumedSnapshot(ctx context.Context, root, deployment, ge
 // name, proved gone by the listing, then the disk to the trash, where the purge deletes it. A
 // snapshot that cannot be proved gone keeps the disk out of the trash, which would keep it for
 // ever (`trash rm` refuses an image with snapshots, exit 39, measured on Ceph 20.2.0). One
-// already gone, by the pool's listing, is success; one carrying another deployment's suspension,
-// or none, is refused, as is one anything has open.
+// already gone, by the pool's listing and no root disk carrying its stamp, is success; one
+// carrying another deployment's suspension, or none, is refused, as is one anything has open.
 func (c *Client) DiscardSuspended(ctx context.Context, generation, deployment string) error {
 	if !isLeaseID(generation) {
 		return fmt.Errorf("ceph: %s does not name a suspension's generation", bounded(generation))
@@ -602,7 +626,9 @@ func (c *Client) DiscardSuspended(ctx context.Context, generation, deployment st
 	case err != nil:
 		return fmt.Errorf("ceph: could not tell whether %s is still in the pool: %w", handle, err)
 	case !listed:
-		return nil
+		// GONE ONLY WHILE NO ROOT CARRIES IT: a resume in flight, or one whose rename back
+		// failed, holds the suspension under its compute's name.
+		return c.noRootCarries(ctx, generation)
 	}
 
 	if err := c.requireSuspension(ctx, handle, deployment, "", generation); err != nil {
@@ -765,54 +791,121 @@ func (c *Client) SuspendedGenerations(ctx context.Context, image string) ([]stri
 		return nil, errors.New("ceph: no image to read the suspended generations of")
 	}
 
-	read := map[string]bool{}
 	held := map[string]bool{}
+
+	err := c.scanSuspensions(ctx, func(disk string) error {
+		generation, err := c.suspendedGeneration(ctx, disk, name)
+		if generation != "" {
+			held[generation] = true
+		}
+
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	generations := make([]string, 0, len(held))
+	for generation := range held {
+		generations = append(generations, generation)
+	}
+
+	slices.Sort(generations)
+
+	return generations, nil
+}
+
+// scanSuspensions asks read of every disk the cache pool lists that may hold a suspension (a
+// suspended disk, or a root disk), each once, until a listing names none unread. A disk read
+// answers errDiskVanished for is read again from a fresh listing, suspendedScanRounds at most.
+//
+// A ROOT DISK RBD STILL CANNOT OPEN BY THEN HOLDS NOTHING A RESUME COULD USE: its header, or its
+// parent, is gone (a removal cut short, a clone not yet written). A suspended disk is never
+// taken for that: one that stays unreadable is could-not-tell, named.
+func (c *Client) scanSuspensions(ctx context.Context, read func(disk string) error) error {
+	done := map[string]bool{}
+
+	var unread []string
 
 	for range suspendedScanRounds {
 		images, err := c.cacheImages(ctx)
 		if err != nil {
-			return nil, fmt.Errorf("ceph: list the cache pool for its suspended disks: %w", err)
+			return fmt.Errorf("ceph: list the cache pool for its suspended disks: %w", err)
 		}
 
-		unread := 0
+		unread = unread[:0]
 
 		for _, disk := range images {
-			if read[disk] || (!isSuspendedName(disk) && checkBuilderClone(disk) != nil) {
+			if done[disk] || (!isSuspendedName(disk) && checkBuilderClone(disk) != nil) {
 				continue
 			}
 
-			generation, err := c.suspendedGeneration(ctx, disk, name)
-			if errors.Is(err, errDiskVanished) {
-				unread++
-
-				continue
-			}
-
-			if err != nil {
-				return nil, err
-			}
-
-			read[disk] = true
-
-			if generation != "" {
-				held[generation] = true
+			switch err := read(disk); {
+			case errors.Is(err, errDiskVanished):
+				unread = append(unread, disk)
+			case err != nil:
+				return err
+			default:
+				done[disk] = true
 			}
 		}
 
-		if unread == 0 {
-			generations := make([]string, 0, len(held))
-			for generation := range held {
-				generations = append(generations, generation)
-			}
-
-			slices.Sort(generations)
-
-			return generations, nil
+		if len(unread) == 0 {
+			return nil
 		}
 	}
 
-	return nil, fmt.Errorf("ceph: the cache pool's suspended disks kept vanishing between %d listings and their "+
-		"reading, so which generations they hold could not be told", suspendedScanRounds)
+	if slices.ContainsFunc(unread, isSuspendedName) {
+		return fmt.Errorf("ceph: %s stayed listed and unreadable through %d listings, so which generation it holds "+
+			"could not be told", strings.Join(unread, ", "), suspendedScanRounds)
+	}
+
+	return nil
+}
+
+// noRootCarries answers nil only when no root disk in the cache pool carries a stamp of
+// generation, read as scanSuspensions reads them.
+func (c *Client) noRootCarries(ctx context.Context, generation string) error {
+	var carriers []string
+
+	err := c.scanSuspensions(ctx, func(disk string) error {
+		if isSuspendedName(disk) {
+			return nil
+		}
+
+		meta, err := c.rawMeta(ctx, c.cfg.CachePool+"/"+disk)
+		if errors.Is(err, ErrNoSuchGolden) {
+			return errDiskVanished
+		}
+
+		if err == nil && meta[suspendedGenerationKey] == generation {
+			carriers = append(carriers, disk)
+		}
+
+		return err
+	})
+	if err != nil {
+		return err
+	}
+
+	if len(carriers) > 0 {
+		return fmt.Errorf("ceph: the suspension %s is carried by %s, so it is not discarded", generation,
+			strings.Join(carriers, ", "))
+	}
+
+	return nil
+}
+
+// stamped reports whether metadata carries any key of a suspension's stamp: a whole one, or one a
+// write or a removal left partway, either of which may still hold its generation.
+func stamped(meta map[string]string) bool {
+	for key := range meta {
+		if strings.HasPrefix(key, suspendedMetaPrefix) {
+			return true
+		}
+	}
+
+	return false
 }
 
 // suspendedGeneration answers the generation of image that disk is cloned from when disk holds a
@@ -831,9 +924,10 @@ func (c *Client) suspendedGeneration(ctx context.Context, disk, image string) (s
 			return "", err
 		}
 
-		s, err := suspensionOf(handle, meta)
-		if err != nil || s == (suspension{}) {
-			return "", err
+		// ANY KEY KEEPS ITS GENERATION: a stamp partway through its write or its removal is still a
+		// suspension's, which only a resume or a discard reads strictly.
+		if !stamped(meta) {
+			return "", nil
 		}
 	}
 
@@ -911,25 +1005,30 @@ func (c *Client) suspensionVerdict(ctx context.Context, name string) (OrphanVerd
 	handle := c.cfg.CachePool + "/" + name
 
 	meta, err := c.rawMeta(ctx, handle)
-	if err != nil {
-		if errors.Is(err, ErrNoSuchGolden) {
-			if gone, goneErr := c.goldenGone(ctx, handle); gone {
-				return OrphanGone, "", nil
-			} else if goneErr != nil {
-				return OrphanUnknown, "", goneErr
-			}
+
+	switch {
+	// A ROOT DISK RBD CANNOT OPEN STAYS FOREIGN, as before: it holds nothing a resume could use
+	// (scanSuspensions), and is never a candidate.
+	case errors.Is(err, ErrNoSuchGolden) && !isSuspendedName(name):
+		return "", "", nil
+	case errors.Is(err, ErrNoSuchGolden):
+		if gone, goneErr := c.goldenGone(ctx, handle); gone {
+			return OrphanGone, "", nil
+		} else if goneErr != nil {
+			return OrphanUnknown, "", goneErr
 		}
 
 		return OrphanUnknown, "", err
-	}
-
-	s, err := suspensionOf(handle, meta)
-
-	switch {
 	case err != nil:
 		return OrphanUnknown, "", err
-	case s != suspension{}:
-		return OrphanSuspended, s.workspace, nil
+	case stamped(meta):
+		// THE WORKSPACE AS THE STAMP SAYS IT, when it says one billet writes.
+		workspace := meta[suspendedWorkspaceKey]
+		if !isLeaseID(workspace) {
+			workspace = ""
+		}
+
+		return OrphanSuspended, workspace, nil
 	case isSuspendedName(name):
 		return OrphanUnknown, "", fmt.Errorf("ceph: %s carries no suspension's metadata", handle)
 	}

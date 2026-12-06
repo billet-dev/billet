@@ -55,6 +55,11 @@ type suspendFake struct {
 	// could not open; failAlways fails every command beginning with each verb.
 	stickySnap bool
 	failAlways map[string]error
+	// dropMetaSet answers a set of that key as done and stores nothing, keepMetaRemove a removal
+	// of any key as done and keeps it, and mapLeaves a map that fails after it mapped.
+	dropMetaSet    string
+	keepMetaRemove bool
+	mapLeaves      bool
 }
 
 func newSuspendFake(t *testing.T) *suspendFake {
@@ -122,6 +127,26 @@ func (f *suspendFake) kernel(name string) []string {
 	for _, e := range entries {
 		raw, err := os.ReadFile(filepath.Join(f.sysfs, "bus", "rbd", "devices", e.Name(), "name"))
 		if err == nil && strings.TrimSpace(string(raw)) == name {
+			ids = append(ids, e.Name())
+		}
+	}
+
+	return ids
+}
+
+// mappedImage answers the kernel's mappings of the image whose id is imageID, whatever name it
+// was mapped under.
+func (f *suspendFake) mappedImage(imageID string) []string {
+	entries, err := os.ReadDir(filepath.Join(f.sysfs, "bus", "rbd", "devices"))
+	if err != nil {
+		f.t.Errorf("read the fake kernel table: %v", err)
+	}
+
+	var ids []string
+
+	for _, e := range entries {
+		raw, err := os.ReadFile(filepath.Join(f.sysfs, "bus", "rbd", "devices", e.Name(), "image_id"))
+		if err == nil && strings.TrimSpace(string(raw)) == imageID {
 			ids = append(ids, e.Name())
 		}
 	}
@@ -210,11 +235,15 @@ func (f *suspendFake) run(_ context.Context, _ string, args []string) ([]byte, e
 			return nil, enoent
 		}
 
+		if words[3] == f.dropMetaSet {
+			return nil, nil
+		}
+
 		img.meta[words[3]] = words[4]
 
 		return nil, nil
 	case verb == "image-meta remove":
-		if img, _ = f.pooled(words[2]); img != nil {
+		if img, _ = f.pooled(words[2]); img != nil && !f.keepMetaRemove {
 			delete(img.meta, words[3])
 		}
 
@@ -315,17 +344,29 @@ func (f *suspendFake) run(_ context.Context, _ string, args []string) ([]byte, e
 			return nil, enoent
 		}
 
-		if f.watched[name] {
-			return []byte(`{"watchers":[{"address":"10.0.0.9:0/1","client":99}]}`), nil
+		// THE KERNEL CLIENT OF EVERY MAPPING OF THE IMAGE IS A WATCHER, as rbd names it
+		// (MapWorkspaceVolume's reading), and watched adds another host's.
+		watchers := []map[string]any{}
+		for range f.mappedImage(img.id) {
+			watchers = append(watchers, map[string]any{"address": "10.0.0.1:0/1", "client": testKernelClient})
 		}
 
-		return []byte(`{"watchers":[]}`), nil
+		if f.watched[name] {
+			watchers = append(watchers, map[string]any{"address": "10.0.0.9:0/1", "client": 99})
+		}
+
+		return json.Marshal(map[string]any{"watchers": watchers})
 	case verb == "device map":
 		if img == nil {
 			return nil, enoent
 		}
 
-		return []byte("/dev/rbd" + f.mapAs(name, img.id) + "\n"), nil
+		device := "/dev/rbd" + f.mapAs(name, img.id) + "\n"
+		if f.mapLeaves {
+			return nil, errors.New("rbd: map failed: the command was killed: signal: killed")
+		}
+
+		return []byte(device), nil
 	case verb == "device list":
 		entries, err := os.ReadDir(filepath.Join(f.sysfs, "bus", "rbd", "devices"))
 		if err != nil {
@@ -733,6 +774,10 @@ func TestACheckoutsSuspensionIsCleanOnlyUnwrittenAndGoesWithItsVolume(t *testing
 		t.Fatal(err)
 	}
 
+	if len(f.trash) != 1 || f.images[testWorkspaceVolume] != nil {
+		t.Fatalf("after its discard the pool holds %v and the trash %v", f.images, f.trash)
+	}
+
 	for _, e := range f.trash {
 		if len(e.snaps) != 0 {
 			t.Errorf("the volume went to the trash with %v", e.snaps)
@@ -773,10 +818,10 @@ func TestADiffIsCleanOnlyAsAnEmptyList(t *testing.T) {
 	}
 }
 
-// stampAs makes name a root disk carrying a suspension of generation, cloned from the golden.
-func (f *suspendFake) stampAs(name, generation string) {
+// stampAs makes name a root disk carrying a suspension of generation, cloned from parent.
+func (f *suspendFake) stampAs(name, generation, parent string) {
 	f.images[name] = &suspendImage{name: name, id: "s-" + name, snaps: []string{generation},
-		parent: "billet-cache/" + testGoldenDisk + "@g20261201000000", meta: map[string]string{
+		parent: parent, meta: map[string]string{
 			suspendedDeploymentKey: testDeployment, suspendedWorkspaceKey: testWorkspaceID,
 			suspendedGenerationKey: generation,
 		}}
@@ -796,7 +841,13 @@ func TestASuspensionKeepsItsGenerationThroughATrashedGolden(t *testing.T) {
 	c := suspendClient(t, f)
 
 	f.suspended(t, c)
-	f.stampAs("billet-00000000000000000000000000000003", "cccccccccccccccccccccccccccccccc")
+
+	// A ROOT STAMPED AND NOT YET RENAMED, cloned straight from another generation, counts by its
+	// stamp alone.
+	const stampedGeneration = "g20261001000000"
+
+	f.stampAs("billet-00000000000000000000000000000003", "cccccccccccccccccccccccccccccccc",
+		"billet-images/"+image+"@"+stampedGeneration)
 
 	// THE GOLDEN IS RECLAIMED: its disk goes to the trash while its clones still read it.
 	golden := f.images[testGoldenDisk]
@@ -804,8 +855,8 @@ func TestASuspensionKeepsItsGenerationThroughATrashedGolden(t *testing.T) {
 	f.trash["t-gold"] = golden
 
 	got, err := c.SuspendedGenerations(t.Context(), image)
-	if err != nil || !slices.Equal(got, []string{generation}) {
-		t.Fatalf("SuspendedGenerations = %v, %v, want [%s]", got, err, generation)
+	if err != nil || !slices.Equal(got, []string{stampedGeneration, generation}) {
+		t.Fatalf("SuspendedGenerations = %v, %v, want [%s %s]", got, err, stampedGeneration, generation)
 	}
 
 	if f.ran("children") != 0 {
@@ -865,7 +916,7 @@ func TestTheOrphanReportNamesASuspensionsWorkspace(t *testing.T) {
 		partial         = "billet-00000000000000000000000000000005"
 	)
 
-	f.stampAs(stamped, "cccccccccccccccccccccccccccccccc")
+	f.stampAs(stamped, "cccccccccccccccccccccccccccccccc", "billet-cache/"+testGoldenDisk+"@g20261201000000")
 	f.images[testResumeRoot] = &suspendImage{name: testResumeRoot, id: "r2", meta: map[string]string{}}
 	f.images[unread] = &suspendImage{name: unread, id: "r4", meta: map[string]string{}}
 	f.images[partial] = &suspendImage{name: partial, id: "r5", meta: map[string]string{
@@ -885,9 +936,11 @@ func TestTheOrphanReportNamesASuspensionsWorkspace(t *testing.T) {
 		stamped:           {Verdict: OrphanSuspended, Workspace: testWorkspaceID},
 		testResumeRoot:    {Verdict: OrphanForeign},
 		unread:            {Verdict: OrphanUnknown},
-		partial:           {Verdict: OrphanUnknown},
+		partial:           {Verdict: OrphanSuspended},
 		testGoldenDisk:    {Verdict: OrphanForeign},
 	}
+
+	judged := 0
 
 	for _, image := range report.Images {
 		w, ok := want[image.Name]
@@ -895,10 +948,16 @@ func TestTheOrphanReportNamesASuspensionsWorkspace(t *testing.T) {
 			continue
 		}
 
+		judged++
+
 		if image.Verdict != w.Verdict || image.Workspace != w.Workspace || (w.Verdict == OrphanUnknown) != (image.Err != nil) {
 			t.Errorf("%s = %s, workspace %q, %v; want %s, workspace %q", image.Name, image.Verdict, image.Workspace,
 				image.Err, w.Verdict, w.Workspace)
 		}
+	}
+
+	if judged != len(want) {
+		t.Errorf("the report judged %d of the %d images it was given", judged, len(want))
 	}
 
 	reads := f.ran("image-meta list billet-cache/" + testSuspendedDisk)
@@ -913,10 +972,10 @@ func TestTheOrphanReportNamesASuspensionsWorkspace(t *testing.T) {
 		t.Error("the eviction pass read a suspended disk's metadata")
 	}
 
-	for _, image := range report.Images {
-		if image.Name == testSuspendedDisk && image.Verdict != OrphanForeign {
-			t.Errorf("the eviction pass judged the suspended disk %s", image.Verdict)
-		}
+	if !slices.ContainsFunc(report.Images, func(image OrphanImage) bool {
+		return image.Name == testSuspendedDisk && image.Verdict == OrphanForeign
+	}) {
+		t.Errorf("the eviction pass judged the suspended disk otherwise than foreign: %+v", report.Images)
 	}
 }
 
@@ -1075,5 +1134,116 @@ func TestASuspensionProvedGoneMakesItsHeldGoldenDue(t *testing.T) {
 
 	if _, ok := f.trash["id-golden"]; ok {
 		t.Error("the golden is still in the trash after the suspension that held it was proved gone")
+	}
+}
+
+// A ROOT DISK THAT STAYS UNOPENABLE HOLDS NO GENERATION AND REFUSES NO REAP, AND A PARTIAL STAMP
+// KEEPS ITS GENERATION: an unopenable root's header or parent is gone, so nothing could resume
+// from it; a stamp a write or a removal left partway is still a suspension's.
+func TestARootThatCannotOpenRefusesNoReapAndAPartialStampKeeps(t *testing.T) {
+	t.Parallel()
+
+	const image, partialGeneration = "ubuntu-2404-x64", "g20261001000000"
+
+	f := newSuspendFake(t)
+	c := suspendClient(t, f)
+
+	const (
+		unopenable = "billet-00000000000000000000000000000006"
+		partial    = "billet-00000000000000000000000000000007"
+	)
+
+	f.images[unopenable] = &suspendImage{name: unopenable, id: "u6", meta: map[string]string{}}
+	f.failAlways = map[string]error{"image-meta list billet-cache/" + unopenable: errors.New(
+		"rbd: error opening image: (2) No such file or directory")}
+	f.images[partial] = &suspendImage{name: partial, id: "p7", meta: map[string]string{
+		suspendedGenerationKey: "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+	}, parent: "billet-images/" + image + "@" + partialGeneration}
+
+	got, err := c.SuspendedGenerations(t.Context(), image)
+	if err != nil || !slices.Equal(got, []string{partialGeneration}) {
+		t.Errorf("SuspendedGenerations = %v, %v; want [%s] with the unopenable root passed over", got, err,
+			partialGeneration)
+	}
+}
+
+// A SUSPENSION NOT UNDER ITS OWN NAME IS NOT DISCARDED WHILE A ROOT CARRIES IT: a resume in flight,
+// or one whose rename back failed, holds it under its compute's name.
+func TestASuspensionCarriedByARootIsNotDiscarded(t *testing.T) {
+	t.Parallel()
+
+	f, c := resumed(t)
+
+	if err := c.DiscardSuspended(t.Context(), testSuspension, testDeployment); err == nil {
+		t.Error("a suspension a resumed root still carries was answered discarded")
+	}
+
+	if err := c.RemoveResumedSnapshot(t.Context(), testResumeRoot, testDeployment, testSuspension); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := c.DiscardSuspended(t.Context(), testSuspension, testDeployment); err != nil {
+		t.Errorf("a suspension no root carries = %v, want it gone", err)
+	}
+
+	if len(f.trash) != 0 {
+		t.Errorf("the discard trashed %v", f.trash)
+	}
+}
+
+// A SNAPSHOT ALREADY THERE IS ADOPTED ONLY AS THIS PAUSE'S, AND A WHOLE ONE IS NOT WRITTEN AGAIN: one
+// written to since is refused and removed, and one already stamped is answered with no write.
+func TestASuspensionAdoptsOnlyThisPausesSnapshot(t *testing.T) {
+	t.Parallel()
+
+	f := newSuspendFake(t)
+	c := suspendClient(t, f)
+	root := f.images[testSuspendRoot]
+	root.snaps = []string{testSuspension}
+	f.written[testSuspendRoot] = true
+
+	if err := c.SnapshotSuspension(t.Context(), testSuspendRoot, testDeployment, testWorkspaceID,
+		testSuspension); err == nil || len(root.snaps) != 0 {
+		t.Errorf("a suspension over a snapshot written to since = %v, snapshots %v", err, root.snaps)
+	}
+
+	f.written[testSuspendRoot] = false
+
+	if err := c.SnapshotSuspension(t.Context(), testSuspendRoot, testDeployment, testWorkspaceID,
+		testSuspension); err != nil {
+		t.Fatal(err)
+	}
+
+	sets := f.ran("image-meta set")
+
+	if err := c.SnapshotSuspension(t.Context(), testSuspendRoot, testDeployment, testWorkspaceID,
+		testSuspension); err != nil || f.ran("image-meta set") != sets {
+		t.Errorf("a whole suspension asked again = %v, %d keys written again", err, f.ran("image-meta set")-sets)
+	}
+}
+
+// A STAMP THAT DOES NOT GO IS NOT ANSWERED GONE, AND A MAP THAT FAILED AFTER IT MAPPED IS LET GO OF
+// BEFORE ITS RENAME BACK.
+func TestARemovalReadsItsStampBackAndAFailedMapIsLetGoOf(t *testing.T) {
+	t.Parallel()
+
+	f, c := resumed(t)
+	f.keepMetaRemove = true
+
+	if err := c.RemoveResumedSnapshot(t.Context(), testResumeRoot, testDeployment, testSuspension); err == nil {
+		t.Error("a stamp still there was answered removed")
+	}
+
+	f = newSuspendFake(t)
+	c = suspendClient(t, f)
+	f.suspended(t, c)
+	f.mapLeaves = true
+
+	if _, err := c.ResumeRoot(t.Context(), testSuspension, testDeployment, testWorkspaceID, testResumeRoot); err == nil {
+		t.Fatal("a resume whose map failed was answered mapped")
+	}
+
+	if f.images[testSuspendedDisk] == nil || len(f.kernel(testResumeRoot)) != 0 {
+		t.Errorf("a map that failed after it mapped left the pool %v, mapped %v", f.images, f.kernel(testResumeRoot))
 	}
 }
