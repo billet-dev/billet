@@ -247,7 +247,8 @@ func TestAScratchIsMadeUnderItsNamesWithItsKeyOnStdinAlone(t *testing.T) {
 	for _, want := range [][]string{
 		{losetupBinary, "--find", "--show", s.File},
 		{dmsetupBinary, "create", s.Mapper},
-		{mkfsExt4Binary, "-q", "-F", "-m", "0", "-O", "^has_journal", "-E", "lazy_itable_init=1,nodiscard", mapper},
+		{mkfsExt4Binary, "-q", "-F", "-m", "0", "-N", "16", "-O", "^has_journal,^resize_inode", "-E",
+			"lazy_itable_init=1,nodiscard", mapper},
 	} {
 		if host.index(want...) < 0 {
 			t.Errorf("the scratch was never made with %v", want)

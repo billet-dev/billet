@@ -437,38 +437,10 @@ func (p *Provider) pauseHeld(ctx context.Context, j jail, stream io.Reader, sent
 // account, and only then forgets the intent. A resume not confirmed is could-not-tell,
 // never unread: the removal is asked again, and its next ask resumes it.
 func (p *Provider) resumePaused(ctx context.Context, j jail, api *vmmAPI) error {
-	ctx = context.WithoutCancel(ctx)
-
-	// WHICH VMM ANSWERS, before anything is asked of it: another's is never resumed, and
-	// one already running needs nothing.
-	before, err := api.info(ctx)
-
-	switch {
-	case err != nil:
-		return fmt.Errorf("firecracker: %s was paused for a removal not carried out, and did not say its state: %w",
-			j.id, err)
-	case before.ID != j.id:
-		return fmt.Errorf("firecracker: the vmm answering for %s calls itself %s", j.id, bounded(before.ID))
-	case before.State == stateRunning:
-		return p.forgetPause(j)
-	case before.State != statePaused:
-		// ONLY A VMM KNOWN PAUSED IS RESUMED; any other state is told apart by the next ask.
-		return fmt.Errorf("firecracker: %s was paused for a removal not carried out, and answers the state %s", j.id,
-			bounded(before.State))
-	}
-
-	if err := api.patch(ctx, "/vm", map[string]string{"state": stateResumed}); err != nil {
-		return fmt.Errorf("firecracker: %s was paused for a removal not carried out, and could not be resumed: %w",
-			j.id, err)
-	}
-
-	switch info, err := api.info(ctx); {
-	case err != nil:
-		return fmt.Errorf("firecracker: %s was paused for a removal not carried out, and did not say whether it "+
-			"runs again: %w", j.id, err)
-	case info.ID != j.id || info.State != stateRunning:
-		return fmt.Errorf("firecracker: %s was paused for a removal not carried out, and reports %s in state %s, "+
-			"not running again", j.id, bounded(info.ID), bounded(info.State))
+	// WHICH VMM ANSWERS, before anything is asked of it: another's is never resumed, one already
+	// running needs nothing, and any state but paused is told apart by the next ask.
+	if err := p.resumeProved(ctx, j, api); err != nil {
+		return fmt.Errorf("firecracker: %s was paused for a removal not carried out: %w", j.id, err)
 	}
 
 	return p.forgetPause(j)

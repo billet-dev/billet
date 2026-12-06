@@ -273,3 +273,83 @@ func TestARealScratchIsMountedInsideAnotherNamespace(t *testing.T) {
 			statErr)
 	}
 }
+
+// A SCRATCH HOLDS ITS GUEST'S CAPTURE, ITS LARGEST GUEST'S TOO (#514): sized by scratchSize, the
+// filesystem mkfs makes on it leaves room for a memory file as large as the guest and a state file
+// as large as maxCapturedState, both allocated in full, where mkfs's default inode tables and
+// resize reserve did not from a guest of about 13 GiB up.
+//
+// Opt-in (BILLET_REAL_SCRATCH=1), as TestARealScratchIsMadeAndRemovedAsTheFakesSay: its file is
+// sparse, and only the filesystem's metadata is written to it. Measured passing on billet-testenv
+// on 2026-12-06: 176, 174 and 169 MiB left for a 1, 16 and 64 GiB guest.
+func TestARealScratchHoldsItsGuestsCapture(t *testing.T) {
+	if os.Getenv("BILLET_REAL_SCRATCH") != "1" {
+		t.Skip("set BILLET_REAL_SCRATCH=1, as root with dm_crypt loaded, to make a real scratch")
+	}
+
+	if os.Geteuid() != 0 {
+		t.Fatal("a real scratch is made as root")
+	}
+
+	p := &Provider{
+		scratchDir: t.TempDir(), sysBlock: "/sys/block", mapperDir: "/dev/mapper", dmCrypt: dmCryptModule,
+		run: execRunner, runInput: execRunnerInput, lookPath: exec.LookPath, bootWait: time.Minute,
+	}
+
+	for i, memory := range []int64{1 << 30, 16 << 30, 64 << 30} {
+		instance := fmt.Sprintf("billet-0e0e0e0e%020d514%d", 0, i)
+
+		s, err := p.scratchFor(instance)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		func() {
+			defer func() {
+				if err := p.removeScratch(context.WithoutCancel(t.Context()), s); err != nil {
+					t.Errorf("remove the scratch for %d GiB: %v", memory>>30, err)
+				}
+			}()
+
+			if err := p.makeScratch(t.Context(), s, scratchSize(memory)); err != nil {
+				t.Fatalf("makeScratch for %d GiB: %v", memory>>30, err)
+			}
+
+			mnt := t.TempDir()
+			if err := unix.Mount(p.scratchDevice(s), mnt, "ext4", unix.MS_NOSUID|unix.MS_NODEV|unix.MS_NOEXEC, ""); err != nil {
+				t.Fatalf("mount the scratch: %v", err)
+			}
+
+			defer func() {
+				if err := unix.Unmount(mnt, 0); err != nil {
+					t.Errorf("unmount the scratch: %v", err)
+				}
+			}()
+
+			for name, size := range map[string]int64{suspendMemoryFile: memory, suspendStateFile: maxCapturedState} {
+				f, err := os.OpenFile(filepath.Join(mnt, name), os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				allocErr := unix.Fallocate(int(f.Fd()), 0, 0, size)
+				if err := f.Close(); err != nil {
+					t.Fatal(err)
+				}
+
+				if allocErr != nil {
+					t.Errorf("a scratch for a %d GiB guest cannot hold its %s of %d bytes: %v", memory>>30, name, size,
+						allocErr)
+				}
+			}
+
+			free, _, err := statfsFree(mnt)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			t.Logf("measured: a scratch of %d bytes for a %d GiB guest has %d bytes free after its capture", scratchSize(memory),
+				memory>>30, free)
+		}()
+	}
+}

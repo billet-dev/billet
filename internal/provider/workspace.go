@@ -555,8 +555,8 @@ type WorkspaceSuspender interface {
 	// guest's barrier, its memory and state sealed through req.Sealer, records it
 	// durably, and only then stops the VMM, keeping its disks. It answers the
 	// generation's evidence and how far the stop got; ErrSuspendAborted is a failure
-	// that was undone, its guest released with the home it had, and any other error is
-	// could-not-tell.
+	// that left nothing of itself, refused before it touched the workspace or undone, its
+	// guest released with the home it had, and any other error is could-not-tell.
 	SuspendWorkspace(ctx context.Context, req SuspendRequest) (GenerationEvidence, Teardown, error)
 
 	// ResumeWorkspace runs the generation want names in a new VMM for spec, its memory

@@ -28,6 +28,7 @@ import (
 type barrierGuest struct {
 	mu            sync.Mutex
 	suspendAnswer guestcheckout.Report
+	onSuspend     func()
 	requests      []string
 	paused        func() bool
 	wg            sync.WaitGroup
@@ -60,6 +61,10 @@ func (g *barrierGuest) dial(context.Context, string) (io.ReadWriteCloser, error)
 		switch {
 		case strings.HasPrefix(request, guestcheckout.RequestSuspend+" "):
 			answer = g.suspendAnswer
+
+			if g.onSuspend != nil {
+				g.onSuspend()
+			}
 		case strings.HasPrefix(request, guestcheckout.RequestUnsuspend+" "):
 			answer = guestcheckout.Report{State: guestcheckout.Woken}
 		}
@@ -124,11 +129,31 @@ func sealedAs(generation, field, plain string) string {
 const theVMMPID = 4242
 
 // mountsInVMM records each mount and unmount asked inside a VMM's namespace, and whether the
-// scratch is mounted there now.
+// scratch is mounted there now. What was written at dir while it was mounted was on the scratch,
+// so it is gone from there once the scratch is.
 type mountsInVMM struct {
 	mu      sync.Mutex
 	calls   []string
 	mounted bool
+	dir     string
+}
+
+// leave is the scratch gone from dir: what it held is no longer seen there.
+func (m *mountsInVMM) leave() {
+	if m.mounted && m.dir != "" {
+		entries, err := os.ReadDir(m.dir)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			panic(err)
+		}
+
+		for _, e := range entries {
+			if err := os.RemoveAll(filepath.Join(m.dir, e.Name())); err != nil {
+				panic(err)
+			}
+		}
+	}
+
+	m.mounted = false
 }
 
 func (m *mountsInVMM) mount(pid int, device, target string, uid, gid int) error {
@@ -148,7 +173,7 @@ func (m *mountsInVMM) unmount(pid int, target string) error {
 	m.calls = append(m.calls, fmt.Sprintf("unmount %d %s", pid, target))
 
 	if pid == theVMMPID {
-		m.mounted = false
+		m.leave()
 	}
 
 	return nil
@@ -159,7 +184,7 @@ func (m *mountsInVMM) vmmEnded() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	m.mounted = false
+	m.leave()
 }
 
 func (m *mountsInVMM) isMounted() bool {
@@ -211,7 +236,7 @@ func suspendTestHarness(t *testing.T) (*harness, *barrierGuest, *vmmStates, *scr
 		t.TempDir()
 	h.p.dmCrypt = t.TempDir()
 
-	mounts := &mountsInVMM{}
+	mounts := &mountsInVMM{dir: filepath.Join(h.p.jailFor(theInstance).root(), scratchMount)}
 	h.p.mountInVMM, h.p.unmountInVMM = mounts.mount, mounts.unmount
 
 	// A VMM STOPPED TAKES ITS NAMESPACE'S MOUNTS WITH IT. The harness's VMM is no process, so its
@@ -1088,5 +1113,183 @@ func TestASuspensionOfAGenerationWrittenBeforeIsRefused(t *testing.T) {
 
 	if _, err := os.Stat(filepath.Join(dir, generationClaimFile)); err != nil {
 		t.Errorf("a refused suspension took the generation's files: %v", err)
+	}
+}
+
+// A SUSPENSION NEVER RECORDED WHOSE VMM A REMOVAL HAS MARKED IS LEFT TO THE REMOVAL (#514): asked
+// again, its undo would resume a VMM the removal says is never resumed, so nothing is undone, its
+// guest is not asked, and the answer is could-not-tell.
+func TestASuspensionAskedAgainWhoseVMMARemovalMarkedIsLeftAlone(t *testing.T) {
+	t.Parallel()
+
+	for _, mark := range []string{savedPauseFile, savedStopFile} {
+		t.Run(mark, func(t *testing.T) {
+			t.Parallel()
+
+			h, guest, vmm, _, _ := suspendTestHarness(t)
+
+			j := h.p.jailFor(theInstance)
+
+			res, err := resourcesOf(j)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if _, err := h.p.prepareGenerationDir(theWorkspaceID, theNextGeneration); err != nil {
+				t.Fatal(err)
+			}
+
+			res.Suspend = &suspendRecord{Workspace: theWorkspaceID, Generation: theNextGeneration,
+				Phase: suspendBegun, Generations: h.p.generationsDir}
+
+			if err := h.p.writeResources(j, res); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := os.WriteFile(filepath.Join(j.dir(), mark), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			_, _, err = h.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
+				Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
+			})
+			if err == nil || errors.Is(err, provider.ErrSuspendAborted) ||
+				!strings.Contains(err.Error(), "a removal has marked its VMM") {
+				t.Fatalf("a suspension asked again beside a removal's mark = %v, want could-not-tell for it", err)
+			}
+
+			if calls := h.disk.calledSuspensions(); len(calls) != 0 || len(guest.asked()) != 0 || len(vmm.since()) != 0 {
+				t.Errorf("it asked the store %q and the guest %q, and moved the VMM %q", calls, guest.asked(),
+					vmm.since())
+			}
+
+			if again, err := resourcesOf(j); err != nil || again.Suspend == nil {
+				t.Errorf("its jail no longer records the suspension: %+v, %v", again.Suspend, err)
+			}
+		})
+	}
+}
+
+// AN UNDO THAT LEAVES ITS GENERATION'S DIRECTORY IS NOT AN ABORT (#514): ErrSuspendAborted says
+// nothing of the suspension is left, so a directory that would not go is could-not-tell, and it
+// holds nothing that would refuse the generation asked again.
+func TestAnUndoThatLeavesItsDirectoryIsCouldNotTell(t *testing.T) {
+	t.Parallel()
+
+	if os.Geteuid() == 0 {
+		t.Skip("root removes a directory from one it cannot write")
+	}
+
+	h, guest, _, _, _ := suspendTestHarness(t)
+	guest.suspendAnswer = guestcheckout.Report{State: guestcheckout.Unsettled, Why: guestcheckout.WhyHolders,
+		Holders: []guestcheckout.Holder{{PID: 41, User: "runner", Command: "vim", Path: "/home/runner"}}}
+
+	dir, err := h.p.generationDir(theWorkspaceID, theNextGeneration)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// ITS WORKSPACE'S DIRECTORY WILL NOT LET IT GO, once the suspension has begun, and a seal's
+	// temporary is in it, as a node that died mid-seal leaves one.
+	guest.onSuspend = func() {
+		if err := os.WriteFile(filepath.Join(dir, "."+generationMemoryFile+".partial"), []byte("x"), 0o600); err != nil {
+			panic(err)
+		}
+
+		if err := os.Chmod(filepath.Dir(dir), 0o500); err != nil {
+			panic(err)
+		}
+	}
+
+	t.Cleanup(func() {
+		if err := os.Chmod(filepath.Dir(dir), 0o700); err != nil {
+			t.Error(err)
+		}
+	})
+
+	_, _, err = h.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
+		Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
+	})
+	if err == nil || errors.Is(err, provider.ErrSuspendAborted) || !strings.Contains(err.Error(), "directory is left") {
+		t.Fatalf("an undo that left its directory = %v, want could-not-tell for it", err)
+	}
+
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 0 {
+		t.Errorf("the directory left holds %v (%v), want nothing", entries, err)
+	}
+
+	if err := h.p.generationUnused(theWorkspaceID, theNextGeneration); err != nil {
+		t.Errorf("the generation asked again after it is refused: %v", err)
+	}
+}
+
+// A SCRATCH IS PROVED STILL THE SCRATCH BEFORE THE CAPTURE IS READ FROM IT (#514): a mount point
+// that no longer holds the scratch when the capture is sealed is undone, and nothing is sealed.
+func TestASuspensionWhoseScratchIsGoneBeforeItsSealIsUndone(t *testing.T) {
+	t.Parallel()
+
+	h, _, _, _, _ := suspendTestHarness(t)
+
+	proved := h.p.scratchMounted
+
+	var asked int
+
+	h.p.scratchMounted = func(root, target, device string) error {
+		asked++
+		if asked > 1 {
+			return errors.New("another filesystem since")
+		}
+
+		return proved(root, target, device)
+	}
+
+	_, _, err := h.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
+		Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
+	})
+	if !errors.Is(err, provider.ErrSuspendAborted) || !strings.Contains(err.Error(), "another filesystem since") {
+		t.Fatalf("a suspension whose scratch was gone before its seal = %v, want undone for it", err)
+	}
+
+	if asked != 2 {
+		t.Errorf("the scratch was proved %d times, want at its mount and before its seal", asked)
+	}
+
+	assertUndone(t, h)
+}
+
+// AN UNDO THAT CANNOT FIND ITS VMM KEEPS ITS SCRATCH (#514): whether the scratch is still mounted
+// inside the VMM cannot be told, so it is not removed, and the answer is could-not-tell.
+func TestAnUndoThatCannotFindItsVMMIsCouldNotTell(t *testing.T) {
+	t.Parallel()
+
+	h, _, _, _, mounts := suspendTestHarness(t)
+	h.p.scratchMounted = func(string, string, string) error { return errors.New("another filesystem") }
+
+	var asked int
+
+	h.p.vmmProcess = func(jail) (int, error) {
+		asked++
+		if asked > 1 {
+			return 0, errors.New("its process could not be read")
+		}
+
+		return theVMMPID, nil
+	}
+
+	_, _, err := h.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
+		Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
+	})
+	if err == nil || errors.Is(err, provider.ErrSuspendAborted) ||
+		!strings.Contains(err.Error(), "find the VMM to unmount its scratch") {
+		t.Fatalf("an undo that could not find its VMM = %v, want could-not-tell for it", err)
+	}
+
+	if !mounts.isMounted() {
+		t.Error("the scratch was taken from a VMM that could not be found")
+	}
+
+	if res, err := resourcesOf(h.p.jailFor(theInstance)); err != nil || res.Scratch == nil || res.Suspend == nil {
+		t.Errorf("the jail no longer records the scratch and the suspension: %+v, %v", res, err)
 	}
 }

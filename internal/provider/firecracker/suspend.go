@@ -166,6 +166,13 @@ func (p *Provider) suspendLocked(ctx context.Context, req provider.SuspendReques
 			return p.finishSuspension(ctx, suspensions, j, res, workspace, s.Generation, lease)
 		}
 
+		// A VMM A REMOVAL HAS MARKED IS NEVER RESUMED: its removal is asked again and settles it.
+		if recordedAt(j, savedPauseFile) || recordedAt(j, savedStopFile) {
+			return provider.GenerationEvidence{}, fmt.Errorf("firecracker: %s's suspension %s was never recorded, "+
+				"and a removal has marked its VMM, so nothing is undone while the removal is asked again",
+				req.Instance, s.Generation)
+		}
+
 		return provider.GenerationEvidence{}, p.abortSuspend(ctx, suspensions, j, res, workspace, s.Generation,
 			errors.New("a suspension asked again before its record was written"))
 	}
@@ -219,8 +226,12 @@ func (p *Provider) suspendLocked(ctx context.Context, req provider.SuspendReques
 			return provider.GenerationEvidence{}, errors.Join(err, readErr)
 		}
 
-		return provider.GenerationEvidence{}, fmt.Errorf("%w: %w", provider.ErrSuspendAborted,
-			errors.Join(err, p.discardGenerationFiles(workspace, req.Generation)))
+		// ABORTED ONLY ONCE NOTHING OF IT IS LEFT: a directory left is could-not-tell.
+		if discardErr := p.discardGenerationFiles(workspace, req.Generation); discardErr != nil {
+			return provider.GenerationEvidence{}, errors.Join(err, discardErr)
+		}
+
+		return provider.GenerationEvidence{}, fmt.Errorf("%w: %w", provider.ErrSuspendAborted, err)
 	}
 
 	crashAt(crashSuspendBegun)
@@ -359,7 +370,9 @@ func (p *Provider) capture514(ctx context.Context, suspensions WorkspaceSuspensi
 
 	api := p.apiAs(j.socket(), res.UID)
 
-	if err := api.patch(ctx, "/vm", map[string]string{"state": statePaused}); err != nil {
+	// UNCANCELLED, as pauseHeld asks it: a pause whose answer was lost may still land, after an
+	// undo that read the VMM running.
+	if err := api.patch(context.WithoutCancel(ctx), "/vm", map[string]string{"state": statePaused}); err != nil {
 		return abort(fmt.Errorf("pause the VMM: %w", err))
 	}
 
@@ -530,9 +543,9 @@ func (p *Provider) suspendedBefore(generation, lease string) (provider.Generatio
 	return rec.evidence(recordDigestOf(raw)), nil
 }
 
-// mountScratchForCapture makes the scratch, its names recorded first, places its device node
-// in the jail and mounts it inside the VMM's mount namespace, its root given to the VMM's
-// account.
+// mountScratchForCapture makes the scratch, its names recorded first, and mounts it by
+// descriptor inside the VMM's mount namespace at scratchMount, its root given to the VMM's
+// account, proved there as the VMM sees it.
 func (p *Provider) mountScratchForCapture(ctx context.Context, j jail, res *resources, pid int, memory int64) error {
 	s, err := p.scratchFor(j.id)
 	if err != nil {
@@ -571,6 +584,15 @@ func (p *Provider) sealCapture(ctx context.Context, res resources, pid int, work
 ) (string, string, error) {
 	dir, err := p.generationDir(workspace, generation)
 	if err != nil {
+		return "", "", err
+	}
+
+	// STILL THE SCRATCH, as the VMM sees it, before anything is read from there.
+	if res.Scratch == nil {
+		return "", "", errors.New("the jail records no scratch to read the capture from")
+	}
+
+	if err := p.scratchMounted(p.vmmRoot(pid), "/"+scratchMount, p.scratchDevice(*res.Scratch)); err != nil {
 		return "", "", err
 	}
 
@@ -719,6 +741,11 @@ func (p *Provider) abortSuspend(ctx context.Context, suspensions WorkspaceSuspen
 		if err := res.Scratch.check(j.id); err != nil {
 			undo = append(undo, err)
 		} else {
+			// A VMM WHOSE PROCESS CANNOT BE TOLD keeps its scratch: its mount is not proved gone.
+			if pidErr != nil {
+				undo = append(undo, fmt.Errorf("find the VMM to unmount its scratch: %w", pidErr))
+			}
+
 			if pidErr == nil && pid > 0 {
 				if err := p.unmountInVMM(pid, "/"+scratchMount); err != nil {
 					undo = append(undo, fmt.Errorf("unmount the scratch inside the VMM: %w", err))
@@ -738,7 +765,9 @@ func (p *Provider) abortSuspend(ctx context.Context, suspensions WorkspaceSuspen
 	// THE MOUNT POINT ONLY ONCE NOTHING IS MOUNTED THERE: a directory that is a mount's root in the
 	// VMM's namespace is detached by its removal here, lazily, which no undo of billet's does.
 	if res.Scratch == nil {
-		_ = os.Remove(filepath.Join(j.root(), scratchMount))
+		if err := os.Remove(filepath.Join(j.root(), scratchMount)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			undo = append(undo, fmt.Errorf("remove the scratch's mount point: %w", err))
+		}
 	}
 
 	if err := p.removeSealedFiles(workspace, generation); err != nil {
@@ -749,7 +778,8 @@ func (p *Provider) abortSuspend(ctx context.Context, suspensions WorkspaceSuspen
 		undo = append(undo, fmt.Errorf("remove the root disk's snapshot: %w", err))
 	}
 
-	if err := suspensions.RemoveVolumeGeneration(ctx, res.Checkout, p.owner, generation); err != nil {
+	if err := suspensions.RemoveVolumeGeneration(ctx, workspaceVolumePrefix+workspace, p.owner,
+		generation); err != nil {
 		undo = append(undo, fmt.Errorf("remove the checkout's snapshot: %w", err))
 	}
 
@@ -789,9 +819,11 @@ func (p *Provider) abortSuspend(ctx context.Context, suspensions WorkspaceSuspen
 			generation, err)
 	}
 
+	// ABORTED ONLY ONCE NOTHING OF IT IS LEFT; a directory left is could-not-tell, and empty, since
+	// its removal takes what it holds before it, it refuses no suspension asked again as it.
 	if err := p.discardGenerationFiles(workspace, generation); err != nil {
-		p.log.Warn("an undone suspension left its generation's directory", "instance", j.id, "generation",
-			generation, "error", err)
+		return fmt.Errorf("firecracker: %s's suspension %s was undone, and its generation's directory is left: %w",
+			j.id, generation, err)
 	}
 
 	return fmt.Errorf("firecracker: %w: %s's suspension %s: %w", provider.ErrSuspendAborted, j.id, generation, cause)
@@ -838,8 +870,10 @@ func guestStateWord(s guestcheckout.State) string {
 
 // resumeProved leaves j's VMM running: one that answers running is left so, one that answers
 // paused is resumed and proved running after, and any other answer, or one from another VMM, is
-// an error.
+// an error. Uncancelled: a resume asked is carried out whatever its caller does.
 func (p *Provider) resumeProved(ctx context.Context, j jail, api *vmmAPI) error {
+	ctx = context.WithoutCancel(ctx)
+
 	before, err := api.info(ctx)
 
 	switch {

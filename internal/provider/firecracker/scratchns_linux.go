@@ -80,6 +80,8 @@ func mountInVMM(pid int, device, target string, uid, gid int) error {
 // that is not there, or is proved no mount (its device its parent's), is success; one that is a
 // link or not a directory is refused; and an unmount is proved by the same test after it.
 func unmountInVMM(pid int, target string) error {
+	target = filepath.Clean("/" + target)
+
 	return inVMMNamespace(pid, func() error {
 		mounted, err := mountedBeneathRoot(target)
 
@@ -92,7 +94,7 @@ func unmountInVMM(pid int, target string) error {
 			return nil
 		}
 
-		if err := unix.Unmount("/"+strings.TrimPrefix(target, "/"), unix.UMOUNT_NOFOLLOW); err != nil {
+		if err := unix.Unmount(target, unix.UMOUNT_NOFOLLOW); err != nil {
 			return fmt.Errorf("unmount %s: %w", target, err)
 		}
 
@@ -132,13 +134,15 @@ func openBeneathRoot(path string, flags int) (int, error) {
 // mountedBeneathRoot reports whether the directory path, beneath the thread's root, is a mount's
 // root: on another device than its parent.
 func mountedBeneathRoot(path string) (bool, error) {
+	path = filepath.Clean("/" + path)
+
 	at, err := openBeneathRoot(path, unix.O_PATH|unix.O_DIRECTORY)
 	if err != nil {
 		return false, err
 	}
 	defer unix.Close(at)
 
-	parent, err := openBeneathRoot(filepath.Dir("/"+strings.TrimPrefix(path, "/")), unix.O_PATH|unix.O_DIRECTORY)
+	parent, err := openBeneathRoot(filepath.Dir(path), unix.O_PATH|unix.O_DIRECTORY)
 	if err != nil {
 		return false, err
 	}
