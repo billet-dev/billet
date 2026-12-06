@@ -249,8 +249,10 @@ func TestABranchReadThatFailedStillRevokesItsToken(t *testing.T) {
 		status int
 		raw    string
 	}{
-		"GitHub's 502":             {status: http.StatusBadGateway, raw: `{"message":"Server Error"}`},
-		"an answer with the token": {status: http.StatusOK, raw: `{"name":"billet/fix","commit":{"sha":"` + mintedTok + `"}}`},
+		"GitHub's 502": {status: http.StatusBadGateway, raw: `{"message":"Server Error"}`},
+		// THE TOKEN BESIDE AN ANSWER THAT OTHERWISE READS: only the check for it refuses it.
+		"an answer with the token": {status: http.StatusOK, raw: `{"name":"billet/fix","commit":{"sha":"` + fakeHead +
+			`"},"_links":{"self":"` + mintedTok + `"}}`},
 	} {
 		w, _, f := branchFakeFull(t, tc.status, tc.raw, nil)
 
