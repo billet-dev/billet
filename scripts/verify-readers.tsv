@@ -83,6 +83,7 @@ internal/imagesource/trustedroot/LICENSE	scripts/mknotices
 internal/imagesource/trustedroot/trusted_root.json	scripts/mknotices
 internal/nodeapi/testdata/wire/	internal/nodeplane
 internal/notices/THIRD_PARTY_NOTICES	scripts/mknotices
+internal/provider/firecracker/	internal/app
 internal/runnerimages/LICENSE	scripts/mknotices
 internal/runnerimages/toolset-2025.json	scripts/mknotices
 internal/runnerimages/toolset-2404-arm64.json	scripts/mknotices
