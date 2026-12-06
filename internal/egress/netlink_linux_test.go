@@ -196,6 +196,11 @@ func TestADumpThatCannotBeReadWholeIsCouldNotTell(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: read as %v, want refused saying %q", name, err, c.want)
 		}
+
+		// ONLY A DUMP THE TABLES CHANGED UNDER IS THE ONE nlDump ASKS AGAIN.
+		if changed := c.want == "changed while"; errors.Is(err, errDumpChanged) != changed {
+			t.Errorf("%s: read as %v, which is a dump that changed: %t, want %t", name, err, !changed, changed)
+		}
 	}
 
 	// ITS END IN A RECEIVE OF ITS OWN, as a real kernel sends it, beside a message of another kind, which
@@ -203,7 +208,11 @@ func TestADumpThatCannotBeReadWholeIsCouldNotTell(t *testing.T) {
 	unpadded := slices.Concat(nlHeader(unix.NLMSG_HDRLEN+5, unix.NLMSG_DONE, unix.NLM_F_MULTI, 1, 7), make([]byte, 5))
 	d := &dumpReader{what: addressesWhat, seq: 1, pid: 7}
 
-	for _, r := range [][]byte{one, nlMsg(unix.RTM_NEWLINK, unix.NLM_F_MULTI, make([]byte, 16)), unpadded} {
+	// A LINK'S MESSAGE, shaped as an address's, is no address.
+	link := nlMsg(unix.RTM_NEWLINK, unix.NLM_F_MULTI, anAddress(unix.AF_INET, 24,
+		addrAttr(unix.IFA_LOCAL, "192.0.2.99"))[unix.NLMSG_HDRLEN:])
+
+	for _, r := range [][]byte{one, link, unpadded} {
 		if err := d.read(r); err != nil {
 			t.Fatal(err)
 		}
