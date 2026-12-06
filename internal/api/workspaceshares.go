@@ -545,14 +545,16 @@ func (o *WorkspaceOps) response(a *Access, shares []workspace.Share) WorkspaceRe
 // a fork's source, which is another workspace; the conversation and the home, which are the
 // owner's sign-in; who asked a request; what GitHub or the guest refused the owner, a
 // clone's refusal among it, which speaks of the owner's repository token; and why the
-// workspace needs recovery, which can speak of the owner's home or token.
+// workspace needs recovery, which can speak of the owner's home or token. Shown: whether it
+// started from the base golden and what its guest says of its setup (#1588), its
+// repository's, which a grantee may read, labelled the guest's as its agent's state is.
 func granteeResponse(r *WorkspaceResponse) WorkspaceResponse {
 	return WorkspaceResponse{ID: r.ID, Name: r.Name, Repository: r.Repository, Organisation: r.Organisation,
 		Owner: r.Owner, Golden: r.Golden, State: r.State, Storage: r.Storage, Request: r.Request,
 		RequestedAt: r.RequestedAt, Branch: r.Branch, RemovalGuarded: r.RemovalGuarded,
 		Ref: r.Ref, Clone: r.Clone, CheckoutBranch: r.CheckoutBranch,
 		IdleWarnedAt: r.IdleWarnedAt, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt, DestroyedAt: r.DestroyedAt,
-		Role: r.Role, Agent: r.Agent}
+		Role: r.Role, Agent: r.Agent, GoldenBase: r.GoldenBase, Setup: r.Setup}
 }
 
 func shareResponse(s *workspace.Share) apiwire.WorkspaceShare {

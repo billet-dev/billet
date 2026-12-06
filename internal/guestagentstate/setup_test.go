@@ -1,6 +1,7 @@
 package guestagentstate
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"net"
@@ -57,7 +58,7 @@ func TestTheServiceAnswersTheSetupsRequestWithItsOwnReader(t *testing.T) {
 	}
 
 	got, err := exchange(t, readers, AskSetup)
-	if err != nil || string(got) != string(line) {
+	if err != nil || !bytes.Equal(got, line) {
 		t.Fatalf("the setup's request was answered %q (%v), want %q", got, err, line)
 	}
 
@@ -76,7 +77,7 @@ func TestTheServiceAnswersTheSetupsRequestWithItsOwnReader(t *testing.T) {
 			return line
 		},
 	}, Ask)
-	if err != nil || string(got) != string(want) {
+	if err != nil || !bytes.Equal(got, want) {
 		t.Fatalf("the state's request was answered %q (%v), want %q", got, err, want)
 	}
 

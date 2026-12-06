@@ -1,6 +1,7 @@
 package goldenspec
 
 import (
+	"bytes"
 	"errors"
 	"slices"
 	"strings"
@@ -89,7 +90,7 @@ func TestADeclarationOfCommandsAloneReads(t *testing.T) {
 	}
 
 	again, err := back.Encode()
-	if err != nil || string(again) != string(enc) {
+	if err != nil || !bytes.Equal(again, enc) {
 		t.Fatalf("its encoding is not canonical: %s against %s (%v)", again, enc, err)
 	}
 
