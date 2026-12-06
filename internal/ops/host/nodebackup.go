@@ -18,6 +18,7 @@ import (
 	"github.com/junioryono/billet/internal/cli"
 	"github.com/junioryono/billet/internal/config"
 	"github.com/junioryono/billet/internal/hostarchive"
+	opsimages "github.com/junioryono/billet/internal/ops/images"
 )
 
 // nodeBackupDir is the packaged directory billet-node-backup.service writes into, and
@@ -171,6 +172,18 @@ func runNodeBackup(ctx context.Context, env cli.Env, o nodeBackupOptions, paths 
 
 	req.Sources = append(req.Sources, hostarchive.Source{Name: "node-state", Root: cfg.Node.StateDir,
 		Owners: hostarchive.OwnersNamed, Select: selectNodeState})
+
+	// THE KERNELS A PUBLISHED GENERATION NAMES, which were on the lost drive too: the
+	// generations survive in the store, a node's check refuses a kernel it cannot read, and
+	// fetching one again means fetching the whole image (14 GiB on 2026-12-06).
+	if kernels := nodeKernelDir(cfg, paths); kernels != "" {
+		if _, err := os.Lstat(kernels); err == nil {
+			req.Sources = append(req.Sources, hostarchive.Source{Name: "kernels", Root: kernels,
+				Owners: hostarchive.OwnersNamed, Select: selectKernels})
+		} else {
+			req.LeftOut = append(req.LeftOut, kernels+": no kernel directory here")
+		}
+	}
 
 	if _, err := hostarchive.Write(req); err != nil {
 		return err
@@ -337,6 +350,29 @@ func lockNodeBackup(paths nodeDirs) (*os.File, error) {
 	}
 
 	return f, nil
+}
+
+// nodeKernelDir is where this node's guest kernels are: the test's, or the one answer
+// `billet images` gives for a Firecracker node; none for another provider.
+func nodeKernelDir(cfg *config.Config, paths nodeDirs) string {
+	if paths.kernels != "" {
+		return paths.kernels
+	}
+
+	if cfg.Node.Provider != config.ProviderFirecracker {
+		return ""
+	}
+
+	return opsimages.NodeKernelDir(cfg)
+}
+
+// selectKernels takes every kernel and leaves the pull's lock, a file nothing restores.
+func selectKernels(rel string, d fs.DirEntry) (bool, hostarchive.Class, string) {
+	if !d.IsDir() && strings.HasSuffix(rel, ".lock") {
+		return false, "", ""
+	}
+
+	return true, hostarchive.ClassLive, ""
 }
 
 func selectAll(string, fs.DirEntry) (bool, hostarchive.Class, string) {

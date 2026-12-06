@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -12,6 +14,7 @@ import (
 	"github.com/junioryono/billet/internal/archivestore"
 	"github.com/junioryono/billet/internal/cli"
 	"github.com/junioryono/billet/internal/config"
+	"github.com/junioryono/billet/internal/durablefile"
 	"github.com/junioryono/billet/internal/hostarchive"
 )
 
@@ -60,10 +63,10 @@ func NodeRestore(ctx context.Context, env cli.Env, args []string) error {
 		return errors.New("--node, --deployment and --into go with --from-backup")
 	}
 
-	return runNodeRestore(ctx, env, o, execCommands{})
+	return runNodeRestore(ctx, env, o, defaultNodeDirs, execCommands{})
 }
 
-func runNodeRestore(ctx context.Context, env cli.Env, o nodeRestoreOptions, cmd hostCommands) error {
+func runNodeRestore(ctx context.Context, env cli.Env, o nodeRestoreOptions, paths nodeDirs, cmd hostCommands) error {
 	if !nodeRunsAsRoot() {
 		return errors.New("billet node restore reads and writes root's files and gives each its owner: run it as root")
 	}
@@ -152,6 +155,15 @@ func runNodeRestore(ctx context.Context, env cli.Env, o nodeRestoreOptions, cmd 
 	}
 
 	if m.Ceph != nil {
+		// THE MONITOR'S STORE IS OLDER THAN ITS OSDs, which kept the maps made since the
+		// archive was taken: the converge catches it up from them before the monitor
+		// first starts, and this marker is what tells it to.
+		if m.Ceph.Mon != "" {
+			if err := markMonRestored(paths, m.Ceph.FSID, a.Name()); err != nil {
+				return err
+			}
+		}
+
 		if _, err := cmd.run(ctx, systemctlProgram, "daemon-reload"); err != nil {
 			return fmt.Errorf("the archive is restored, and systemd did not reload its units: %w", err)
 		}
@@ -314,14 +326,22 @@ func printRestoreNext(env cli.Env, a *hostarchive.Archive, sideDir string) {
 	}
 
 	if a.Manifest.Ceph != nil {
-		next("converge this host with the host role: it installs Docker and cephadm, starts the restored " +
-			"cluster's daemons and waits for the monitor's quorum before anything asks Ceph")
+		next("converge this host with the host role: it installs Docker and cephadm, catches the monitor's " +
+			"store up from the OSDs' newer maps, starts the restored cluster's daemons and waits for the " +
+			"monitor's quorum before anything asks Ceph")
 		next("`ceph status`: every OSD up and in, and every placement group active+clean, before the node starts")
 	} else {
 		next("converge this host with the host role")
 	}
 
-	next("`billet images pull` for each image the node's tiers name: the kernels were on the lost drive")
+	kernels := false
+	for _, g := range a.Manifest.Groups {
+		kernels = kernels || g.Name == "kernels"
+	}
+
+	if !kernels {
+		next("`billet images pull` for each image the node's tiers name: the kernels were on the lost drive")
+	}
 	next("`billet check`: it must pass before the node takes jobs; then `billet resume` on the control plane if " +
 		"a drain is held")
 
@@ -333,4 +353,35 @@ func printRestoreNext(env cli.Env, a *hostarchive.Archive, sideDir string) {
 		fmt.Fprintf(env.Stdout, "wiped and made a pool again (`billet node thin-pool init`), and the origins its\n")
 		fmt.Fprintf(env.Stdout, "registry names there are clones in the store a person releases.\n")
 	}
+}
+
+// monRestoredPrefix names the marker a restore leaves for the converge, beside the
+// cluster's directory and never inside it: cephadm reads every name there as a daemon's.
+const monRestoredPrefix = ".billet-mon-restored-"
+
+// monRestoredMarker is where a restore says that cluster fsid's monitor store came from an
+// archive and has not been caught up from its OSDs yet. The host role's
+// ceph-restored-start.yml reads it by this name.
+func monRestoredMarker(paths nodeDirs, fsid string) string {
+	return filepath.Join(paths.varLibCeph, monRestoredPrefix+fsid)
+}
+
+// markMonRestored writes the marker durably, naming the archive; one already there from
+// an earlier attempt of this restore is kept.
+func markMonRestored(paths nodeDirs, fsid, archive string) error {
+	if !fsidPattern.MatchString(fsid) {
+		return fmt.Errorf("the archive names cluster %q, which is not an fsid", fsid)
+	}
+
+	_, err := (durablefile.Installer{}).InstallNew(paths.varLibCeph, monRestoredPrefix+fsid, 0o600,
+		func(w io.Writer) error {
+			_, err := io.WriteString(w, archive+"\n")
+
+			return err
+		})
+	if err != nil && !errors.Is(err, fs.ErrExist) {
+		return fmt.Errorf("mark the monitor's store as restored, which the converge catches up from the OSDs: %w", err)
+	}
+
+	return nil
 }

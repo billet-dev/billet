@@ -93,6 +93,7 @@ func newCephHostFixture(t *testing.T) cephHostFixture {
 		paths: nodeDirs{
 			etcCeph: filepath.Join(root, "etc", "ceph"), etcBillet: filepath.Join(root, "etc", "billet"),
 			varLibCeph: filepath.Join(root, "var", "lib", "ceph"), systemd: filepath.Join(root, "etc", "systemd", "system"),
+			kernels: filepath.Join(root, "var", "lib", "billet", "kernels"),
 		},
 	}
 	f.ceph = &fakeCeph{paths: f.paths, inQuorum: true}
@@ -166,6 +167,8 @@ func newCephHostFixture(t *testing.T) cephHostFixture {
 	put(filepath.Join(f.stateDir, "image-acceptance.json"), `{}`, 0o600)
 	put(filepath.Join(f.stateDir, "git-mirrors", "repo", "HEAD"), "ref: main", 0o600)
 	put(filepath.Join(f.stateDir, "node.lock"), "", 0o600)
+	put(filepath.Join(f.paths.kernels, "vmlinux-6.1.155-851d498771a9"), "KERNEL", 0o644)
+	put(filepath.Join(f.paths.kernels, ".billet-kernels.lock"), "", 0o600)
 
 	return f
 }
@@ -179,6 +182,7 @@ func (f cephHostFixture) trees(t *testing.T) map[string]map[string]string {
 		"etc-ceph":   snapshotTree(t, f.paths.etcCeph),
 		"daemons":    snapshotTree(t, filepath.Join(f.paths.varLibCeph, testFSID)),
 		"units":      snapshotTree(t, f.paths.systemd),
+		"kernels":    snapshotTree(t, f.paths.kernels),
 	}
 }
 
@@ -330,7 +334,8 @@ func TestANodeHostComesBackFromItsArchive(t *testing.T) {
 	}
 
 	// THE HOST'S DRIVE DIES: everything on it goes.
-	for _, p := range []string{f.paths.etcBillet, f.paths.etcCeph, f.paths.varLibCeph, f.paths.systemd, f.stateDir} {
+	for _, p := range []string{f.paths.etcBillet, f.paths.etcCeph, f.paths.varLibCeph, f.paths.systemd, f.stateDir,
+		f.paths.kernels} {
 		if err := os.RemoveAll(p); err != nil {
 			t.Fatal(err)
 		}
@@ -339,7 +344,7 @@ func TestANodeHostComesBackFromItsArchive(t *testing.T) {
 	f.ceph.calls = nil
 	out.Reset()
 
-	if err := runNodeRestore(t.Context(), cli.Env{Stdout: &out}, nodeRestoreOptions{from: archive}, f.ceph); err != nil {
+	if err := runNodeRestore(t.Context(), cli.Env{Stdout: &out}, nodeRestoreOptions{from: archive}, f.paths, f.ceph); err != nil {
 		t.Fatalf("restore: %v\n%s", err, out.String())
 	}
 
@@ -351,6 +356,7 @@ func TestANodeHostComesBackFromItsArchive(t *testing.T) {
 		delete(before["etc-billet"], gone)
 	}
 
+	delete(before["kernels"], ".billet-kernels.lock")
 	delete(before["units"], "unrelated.service")
 	delete(before["units"], "multi-user.target.wants/ssh.service")
 
@@ -366,6 +372,13 @@ func TestANodeHostComesBackFromItsArchive(t *testing.T) {
 
 	if got, _, err := state.PeekDeploymentID(f.stateDir); err != nil || got != deployment {
 		t.Errorf("the node's deployment came back as %q (%v), want %q", got, err, deployment)
+	}
+
+	// THE CONVERGE IS TOLD THE MONITOR'S STORE IS AN ARCHIVE'S, to catch it up from the
+	// OSDs before its first start, beside the cluster's directory and never in it.
+	marker, err := os.ReadFile(monRestoredMarker(f.paths, testFSID))
+	if err != nil || !strings.HasPrefix(string(marker), "20") {
+		t.Errorf("the restore left no marker naming its archive for the converge: %q, %v", marker, err)
 	}
 
 	// WHAT THE NODE HELD IS BESIDE ITS STATE, NEVER LIVE; WHAT REFILLS IS NOT BACK.
@@ -454,7 +467,7 @@ func TestARestoreRefusesARunningCluster(t *testing.T) {
 
 	f.ceph.active = "ceph-" + testFSID + "@mon.a.service loaded active running Ceph mon.a\n"
 
-	err := runNodeRestore(t.Context(), cli.Env{Stdout: &bytes.Buffer{}}, nodeRestoreOptions{from: archive}, f.ceph)
+	err := runNodeRestore(t.Context(), cli.Env{Stdout: &bytes.Buffer{}}, nodeRestoreOptions{from: archive}, f.paths, f.ceph)
 	if err == nil || !strings.Contains(err.Error(), "is never laid over a running cluster") {
 		t.Errorf("a restore over a running monitor answered %v", err)
 	}
@@ -587,7 +600,8 @@ func TestANodeArchiveTravelsThroughTheBucket(t *testing.T) {
 		t.Fatalf("the bucket holds %v", keys)
 	}
 
-	for _, p := range []string{f.paths.etcBillet, f.paths.etcCeph, f.paths.varLibCeph, f.paths.systemd, f.stateDir} {
+	for _, p := range []string{f.paths.etcBillet, f.paths.etcCeph, f.paths.varLibCeph, f.paths.systemd, f.stateDir,
+		f.paths.kernels} {
 		if err := os.RemoveAll(p); err != nil {
 			t.Fatal(err)
 		}
@@ -596,7 +610,7 @@ func TestANodeArchiveTravelsThroughTheBucket(t *testing.T) {
 	var out bytes.Buffer
 
 	err = runNodeRestore(t.Context(), cli.Env{Stdout: &out}, nodeRestoreOptions{configPath: withBucket,
-		fromBackup: "latest", node: "epyc-1", into: filepath.Join(f.root, "fetched")}, f.ceph)
+		fromBackup: "latest", node: "epyc-1", into: filepath.Join(f.root, "fetched")}, f.paths, f.ceph)
 	if err != nil {
 		t.Fatalf("restore from the bucket: %v\n%s", err, out.String())
 	}

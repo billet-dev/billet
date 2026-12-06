@@ -25,6 +25,9 @@ type nodeDirs struct {
 	etcBillet  string
 	varLibCeph string
 	systemd    string
+	// kernels is the guest kernels' directory; empty is the configuration's, a
+	// Firecracker node's alone.
+	kernels string
 }
 
 var defaultNodeDirs = nodeDirs{
