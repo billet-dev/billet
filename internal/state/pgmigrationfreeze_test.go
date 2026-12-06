@@ -140,4 +140,5 @@ var pgMigrationsAreFrozen = map[int]struct{ Name, Sum string }{
 	125: {"application_audit", "0370994737d29bc6afcfa7cb4acb509a55e8789190473a7fc38a015ba4e39a36"},
 	126: {"schedule_run_publish", "6a7b389cf0e63415d73fa8bf4581ed4bc6321ba9d34cc786bb0daddb5b2fc758"},
 	127: {"node_guest_images", "a019b9dfd6aa8b303f82b8d2ccf2ea42b639ec286f7a0e753ebd26a2145e5985"},
+	128: {"golden_barrier_revision", "bb2b4897774c59fbf0ea755beb00a33f10df99913f4925822c32779d5775772c"},
 }
