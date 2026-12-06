@@ -496,6 +496,14 @@ if [ "${#embed_paths[@]}" -gt 0 ]; then
 		cannot_tell "could not read $readers_map"
 	else
 		while IFS=$'\t' read -r path reader; do
+			# ONE SPELLING OF A READER, the directory as the go tool names it back:
+			# never a leading ./ or a trailing /.
+			while case "$reader" in ./?*) true ;; *) false ;; esac do
+				reader=${reader#./}
+			done
+			while case "$reader" in ?*/) true ;; *) false ;; esac do
+				reader=${reader%/}
+			done
 			if [ "$path" = BAD ]; then
 				say "$readers_map line $reader is not a path, a tab and a package directory"
 				fail "$readers_map (line $reader)"
@@ -827,7 +835,7 @@ if [ "${#modules[@]}" -gt 0 ]; then
 	run_os=${run_env%%$'\n'*}
 	run_arch=${run_env#*$'\n'}
 	case "$run_os/$run_arch" in
-	*$'\n'* | /* | */ | "$run_env/$run_env")
+	*$'\n'* | /* | */ | */*/* | *[[:space:]]* | "$run_env/$run_env")
 		cannot_tell "go env named no platform this can read: $(printf '%q' "$run_env")"
 		;;
 	esac
@@ -853,15 +861,19 @@ pkgs_for() {
 }
 
 # list_for PLATFORM sets got to the packages of this module with files for PLATFORM,
-# as the module's one listing for it said.
+# as the module's one listing for it said. A platform with no listing is a failure,
+# never a pass with nothing to check.
 list_for() {
 	local i
 	got=()
+	[ "${#all_pkgs[@]}" -gt 0 ] || return 0
 	for i in ${plat_names[@]+"${!plat_names[@]}"}; do
 		if [ "${plat_names[$i]}" = "$1" ]; then
 			pkgs_for "${plat_texts[$i]}"
+			return 0
 		fi
 	done
+	fail "$label: no listing for $1"
 }
 
 for m in ${modules[@]+"${modules[@]}"}; do
@@ -894,6 +906,21 @@ for m in ${modules[@]+"${modules[@]}"}; do
 			fi
 			plat_names+=("$platform")
 			plat_texts+=("$listed")
+		done
+
+		# A PACKAGE WITH FILES FOR NONE OF THEM is checked nowhere here, which is a
+		# failure: a typo in a build constraint once failed the host's vet, and must
+		# still fail something.
+		for pkg in "${all_pkgs[@]}"; do
+			anywhere=0
+			for i in "${!plat_texts[@]}"; do
+				pkgs_for "${plat_texts[$i]}"
+				contains "$pkg" ${got[@]+"${got[@]}"} && anywhere=1
+			done
+			if [ "$anywhere" -eq 0 ]; then
+				say "$label: $pkg has no Go file for any of ${plat_names[*]}, so nothing here checks it"
+				fail "$label: $pkg builds for none of ${plat_names[*]}"
+			fi
 		done
 	fi
 	list_for "$run_platform"
@@ -960,7 +987,7 @@ for m in ${modules[@]+"${modules[@]}"}; do
 
 	# AND golangci-lint FOR EACH OTHER PLATFORM, on the same changed packages, one pass
 	# after the other: the second costs what the first does, and is never the whole
-	# module, which is CI's (linux/amd64 alone) and scripts/gates/premerge.sh's.
+	# module, which is CI's (linux/amd64 alone).
 	for platform in ${other_platforms[@]+"${other_platforms[@]}"}; do
 		list_for "$platform"
 		if [ "${#got[@]}" -gt 0 ] && [ -n "$lint_from" ]; then
