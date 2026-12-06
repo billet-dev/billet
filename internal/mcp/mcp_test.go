@@ -14,6 +14,7 @@ import (
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/junioryono/billet/internal/alloc"
 	"github.com/junioryono/billet/internal/api"
 	"github.com/junioryono/billet/internal/webauth"
 	"github.com/junioryono/billet/internal/workspace"
@@ -78,6 +79,7 @@ func (b *backend) Get(ctx context.Context, id string) (workspace.Workspace, erro
 }
 
 func (b *backend) Create(_ context.Context, o api.WorkspaceOwner, repo, name, _, ref, resume string, _ bool,
+	_ *alloc.Task,
 ) (workspace.Workspace, error) {
 	return workspace.Workspace{ID: strings.Repeat("c", 32), OwnerID: o.ID, Owner: o.Login, Repository: repo, Name: name,
 		State: workspace.StateCreating, Ref: ref, Clone: workspace.ClonePending, Conversation: resume,
