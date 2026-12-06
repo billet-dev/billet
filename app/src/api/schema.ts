@@ -578,6 +578,10 @@ export interface components {
         };
         /** @description ApplicationResponse is the application a key belongs to, and that key: never the key itself, which nothing but its holder has. */
         "api.ApplicationResponse": {
+            /** @description AllowedHosts are the only hosts the application's sessions may reach (#1031), set by its operator, sorted; absent, its sessions reach every public destination unless a context or a session names a list. */
+            allowed_hosts?: string[];
+            /** @description AllowedHostsUnreadable says the ledger holds a list of allowed hosts billet did not write: no session starts until its operator sets them again. Absent otherwise. */
+            allowed_hosts_unreadable?: boolean;
             /** @description EmbedOrigins are the https origins that may frame the application's sessions' live view (#1026), sorted; empty frames it nowhere. */
             embed_origins: string[];
             /** @description EmbedOriginsUnreadable says the ledger holds a list of embed origins billet did not write: the live view is framed nowhere until they are set again. Absent otherwise. */
@@ -649,6 +653,10 @@ export interface components {
         };
         /** @description BrowserContextResponse is one context, never its contents. */
         "api.BrowserContextResponse": {
+            /** @description AllowedHosts is the context's own list of the hosts its sessions may reach (#1031), absent for none, unless AllowedHostsUnreadable is set. */
+            allowed_hosts?: string[];
+            /** @description AllowedHostsUnreadable says the ledger holds a list of allowed hosts for the context that billet did not write: none of its sessions starts, and only deleting it mends that. */
+            allowed_hosts_unreadable?: boolean;
             /** @description Chrome is the Chrome build the browser that saved its READY version reported, the guest's word, which the control plane pins: no later save is on an older build. */
             chrome?: string;
             created_at: string;
@@ -686,6 +694,10 @@ export interface components {
         };
         /** @description BrowserSessionResponse is one session. */
         "api.BrowserSessionResponse": {
+            /** @description AllowedHosts is the one list of hosts the session may reach (#1031), decided when it was made and never changed; absent, it reaches every public destination, unless AllowedHostsUnreadable is set. */
+            allowed_hosts?: string[];
+            /** @description AllowedHostsUnreadable says the ledger holds a list of allowed hosts for the session that billet did not write: what it may reach cannot be told, and it is never started. */
+            allowed_hosts_unreadable?: boolean;
             /** @description CDPURL is the session's CDP endpoint, a WebSocket reached with one of the application's keys as a bearer token, while it runs; for a session of a context, a key that carries browser:contexts. */
             cdp_url?: string;
             /** @description ContextID is the context it starts from, Persist whether it saves to it at its release, and FromVersion the context's version it starts from, chosen when it was recorded, empty for a fresh profile: its start restores it, and a start that cannot ends the session. */
@@ -741,6 +753,8 @@ export interface components {
         };
         /** @description CreateBrowserContextRequest asks for a context. */
         "api.CreateBrowserContextRequest": {
+            /** @description AllowedHosts is the context's own list of the only hosts its sessions may reach (#1031), written once: exact DNS names, at most 64, within the application's list when it has one. Absent, its sessions are held to the application's list alone. */
+            allowed_hosts?: string[];
             /** @description EgressPool is the egress the context prefers, recorded and not acted on yet. */
             egress_pool?: string;
             /** @description ExternalID is the application's own name for the context, one per standing context: 1 to 256 bytes of printable UTF-8, no leading or trailing space, and no U+FFFD (the character a decoder writes for a byte that is not UTF-8, so two malformed ids would be one). */
@@ -1017,6 +1031,8 @@ export interface components {
         };
         /** @description StartBrowserSessionRequest asks for a session. */
         "api.StartBrowserSessionRequest": {
+            /** @description AllowedHosts is the only hosts the session may reach (#1031): exact DNS names, lower case, with no wildcard, port or IP address, at most 64, within the application's list and its context's when they have one. Absent asks for none of its own: the session is held to the hosts its application's and its context's lists both name, and with neither reaches every public destination, unless the control plane requires a list. */
+            allowed_hosts?: string[];
             /** @description ContextID starts the session from a context's READY version, with its identity, and Persist saves the session's profile to it at its release (#1023): one persisting session a context at a time, refused 409 context_locked while another holds it and 409 context_not_ready, with a Retry-After, while one's save is in flight. A session that does not persist starts from the READY version beside a writer. Persist names a context. */
             context_id?: string;
             /** @description Identity is the browser's chosen fields (locale, languages, timezone, screen, window, scale, device, viewport, touch_points, mode, rendering); absent is the control plane's default. The guest's own fields are read from the guest, never given. */
@@ -1082,6 +1098,10 @@ export interface components {
             golden?: string;
             /** @description Name is a lowercase DNS label, unique among the owner's open workspaces. */
             name: string;
+            /** @description PermissionMode is how the agent asks for a tool's permission while it runs the task: auto (the default), acceptEdits or bypassPermissions; only beside Prompt. */
+            permission_mode?: string;
+            /** @description Prompt is the task the workspace's agent is asked when its conversation begins (#519), as a scheduled run's agent is asked its schedule's prompt: at most 8 KiB of printable text, never beside Resume, whose conversation was asked before. Its guest runs it as a scheduled run's agent: an agent that crashes is started again to go on with it. */
+            prompt?: string;
             /** @description Ref is the branch, tag or whole commit its checkout is cloned at (#1150); empty is the repository's default branch. A branch is checked out as a local branch tracking origin's, and a tag or a commit leaves HEAD detached. */
             ref?: string;
             /** @description Repository is owner/name, a repository the deployment serves and its owner's workspaces App reaches; required but with Resume, where empty is the conversation's own workspace's repository. */
