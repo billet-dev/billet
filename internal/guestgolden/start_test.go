@@ -12,12 +12,17 @@ import (
 )
 
 // startDocker is dockerd as a workspace's start sees it: the services it was asked to bring
-// up, and what it holds once they are, or an up that fails.
+// up, and what it holds once they are, or an up that fails. With lookFor set, it answers that
+// many looks and then cancels the start's context with the next one, which reads nothing:
+// a start's bound passed after a known number of looks, whatever the clock or the load.
 type startDocker struct {
 	mu         sync.Mutex
 	up         [][]string
 	upErr      error
 	containers func() []Container
+	lookFor    int
+	cancel     context.CancelFunc
+	looks      int
 }
 
 func (d *startDocker) UpServices(_ context.Context, services []string) error {
@@ -30,6 +35,17 @@ func (d *startDocker) UpServices(_ context.Context, services []string) error {
 }
 
 func (d *startDocker) Containers(context.Context) ([]Container, error) {
+	d.mu.Lock()
+	d.looks++
+	past := d.lookFor > 0 && d.looks > d.lookFor
+	d.mu.Unlock()
+
+	if past {
+		d.cancel()
+
+		return nil, context.Canceled
+	}
+
 	return d.containers(), nil
 }
 
@@ -83,6 +99,10 @@ func TestAWorkspacesStackIsStartedAndSaid(t *testing.T) {
 		t.Errorf("the start wrote %+v, want its status once", written)
 	}
 
+	// EACH CASE'S END IS DECIDED BY ITS LOOKS, NEVER THE CLOCK: a bound no case reaches, and a
+	// stack never healthy ended after its first look by the fake, as its bound would, so a
+	// loaded runner's slow look is never taken for the bound passing before it (#1517's 50 ms
+	// did, 2026-12-06).
 	for name, c := range map[string]struct {
 		docker *startDocker
 		probe  bool
@@ -93,15 +113,20 @@ func TestAWorkspacesStackIsStartedAndSaid(t *testing.T) {
 			true, StackFailed, map[string]string{"db": StackHealthy}},
 		"a one-shot that failed": {&startDocker{containers: aStartedStack(1)}, true, StackUnhealthy,
 			map[string]string{"migrate": StackUnhealthy, "db": StackHealthy}},
-		"an api never healthy": {&startDocker{containers: aStartedStack(0)}, false, StackTimedOut,
+		"an api never healthy": {&startDocker{containers: aStartedStack(0), lookFor: 1}, false, StackTimedOut,
 			map[string]string{"api": StackStarting, "db": StackHealthy}},
 	} {
 		var written []StackStatus
 
 		spec := aStackSpec(t)
-		spec.Start.Timeout = 50 * time.Millisecond
+		spec.Start.Timeout = time.Hour
 
-		got := Start(t.Context(), spec, theCheckout, startSteps(c.docker, c.probe, &written))
+		ctx, cancel := context.WithCancel(t.Context())
+		c.docker.cancel = cancel
+
+		got := Start(ctx, spec, theCheckout, startSteps(c.docker, c.probe, &written))
+
+		cancel()
 		if got.State != c.state || len(written) != 1 {
 			t.Errorf("%s: %+v written %d times, want %s once", name, got, len(written), c.state)
 		}
