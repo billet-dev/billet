@@ -1112,6 +1112,16 @@ func (r *Runner) workspaceLaunch(
 		r.power.RestoreBeforeLaunch(ctx, cmd.Compute)
 	}
 
+	// WHETHER A SCHEDULED RUN'S CHECKOUT WAS EVER ATTACHED BEFORE THIS ATTEMPT (#1321), read
+	// before it restores: a fork this attempt refuses for a golden too old never mounted it, but
+	// an earlier attempt of the same compute may have released a guest that wrote to it, so only a
+	// checkout fresh before this attempt may be answered as one nothing started on.
+	fresh := false
+	if kind == nodeapi.CommandWorkspaceLaunch && cmd.AgentPrompt != "" && cmd.Volume != "" {
+		held, err := host.CheckoutMayHoldData(ctx, cmd.Volume)
+		fresh = err == nil && !held
+	}
+
 	// THE OWNER'S HOME, ATTACHED FOR THIS COMPUTE BEFORE ANYTHING IS RESTORED (#513), and
 	// asked again of one that runs as the rest is: provisioning is idempotent, and a fork
 	// whose home was never mounted is held at its checkout until it is. An attach that
@@ -1136,14 +1146,27 @@ func (r *Runner) workspaceLaunch(
 	launched, err := host.LaunchWorkspace(ctx, spec, cmd.Snapshot, providerSnapshotEvidence(*cmd.Golden))
 	if err != nil {
 		out.Absent = errors.Is(err, provider.ErrGoldenAbsent)
+		out.GoldenTooOld = errors.Is(err, provider.ErrGoldenTooOld)
 
 		if kind == nodeapi.CommandWorkspaceFork {
 			forkRefused(err, out)
 		}
-		// A START ITS EGRESS REFUSED FOR THE OWN ADDRESS (#1509) is one on a node that could not vouch for
-		// it, whatever is read after: a probe that answers between the refusal and that read would
-		// otherwise make a refused restore read as nothing started.
-		r.answerFailedStart(ctx, host, name, cmd.Volume, learning || errors.Is(err, egress.ErrOwnAddressUnlearned), out)
+
+		// A CREATE REFUSED WHILE HELD FOR A GOLDEN TOO OLD (#1321) never released its fork, so its
+		// guest never mounted its checkout: one fresh before this attempt holds nothing of its
+		// owner's, and nothing started, once its instance is proved gone, so its storage is
+		// discarded rather than kept for a recovery nobody needs. Anything else is judged as any
+		// failed start is, its checkout kept where an earlier attempt may have written to it.
+		//
+		// AND A START ITS EGRESS REFUSED FOR THE OWN ADDRESS (#1509) is one on a node that could not
+		// vouch for it, whatever is read after: a probe that answers between the refusal and that read
+		// would otherwise make a refused restore read as nothing started.
+		if out.GoldenTooOld && fresh && r.nothingStarted(ctx, name) {
+			out.NothingStarted = true
+		} else {
+			r.answerFailedStart(ctx, host, name, cmd.Volume, learning || errors.Is(err, egress.ErrOwnAddressUnlearned),
+				out)
+		}
 
 		return fmt.Errorf("start workspace %s from golden snapshot %s: %w", cmd.Workspace, cmd.Snapshot, err)
 	}

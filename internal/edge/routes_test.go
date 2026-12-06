@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	webapp "github.com/junioryono/billet/app"
 )
 
 // routeSpan is one route as edge.md's tables name it: a method and a path, `<name>` for a
@@ -135,7 +137,21 @@ func servedRoutes(t *testing.T) []string {
 				out = append(out, m+" "+rt.pattern)
 			}
 		default:
-			out = append(out, rt.pattern)
+			// A PATH'S REST ({path...}) IS NAMED AS ANY OTHER VARIABLE: <path>.
+			out = append(out, strings.ReplaceAll(rt.pattern, "...}", "}"))
+		}
+	}
+
+	// THE APP'S CLIENT ROUTES (#519), its router's, but the origin, which edgeRoutes names: a
+	// screen added to the app is a route the table must name.
+	routes, err := webapp.Routes()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, rt := range routes {
+		if rt != "/" {
+			out = append(out, "GET "+rt)
 		}
 	}
 

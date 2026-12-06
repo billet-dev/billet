@@ -2,8 +2,8 @@ package edge
 
 import (
 	"net/http"
+	"net/url"
 	"strings"
-	"time"
 
 	"github.com/junioryono/billet/internal/api"
 	"github.com/junioryono/billet/internal/webauth"
@@ -13,21 +13,49 @@ import (
 // in, which a form posts since it cannot set the CSRF header.
 const signOutFormField = "form_token"
 
-// home is the edge's origin itself (#1580). A browser signed in is shown who it is, what it
-// sees and when its session ends, with a sign-out button; one signed out is sent to sign in,
-// or offered each way it may. A request that is no browser's navigation is answered as the
-// API answers it, its refusal's JSON, code and challenge, since a program needs the status,
-// never a redirect or a page.
-func (s *Server) home(w http.ResponseWriter, r *http.Request) {
+// appPage is the edge's origin and each of the app's client routes (#1580, #519). A browser
+// signed in is given the app's page; one signed out is sent to sign in, or offered each way it
+// may, and brought back to the path it asked for. A request that is no browser's navigation is
+// answered as the API answers it, its refusal's JSON, code and challenge, since a program needs
+// the status, never a redirect or a page.
+func (s *Server) appPage(w http.ResponseWriter, r *http.Request) {
 	if headOnly(w, r) {
 		return
 	}
 
-	if len(r.Header.Values("Authorization")) > 0 {
+	// BACK TO THE PATH ASKED FOR, a path on this origin alone (returnPath); the origin itself
+	// needs none, since a sign-in with no return lands there.
+	back := ""
+	if r.URL.Path != "/" {
+		back = returnPath(r.URL.RequestURI())
+	}
+
+	if !s.browserSession(w, r, func(why *refusal) { s.signedOut(w, r, why, back) }) {
+		return
+	}
+
+	// THE PAGE IS A BROWSER'S NAVIGATION'S ALONE: a program, a script's fetch or a frame
+	// holding a session is pointed at the API, as one with a bearer token is.
+	if !isNavigation(r) {
 		api.WriteError(w, http.StatusBadRequest, api.CodeBadRequest,
 			"this page is a browser's; a program reads who it is at GET /api/v1/session")
 
 		return
+	}
+
+	s.servePage(w)
+}
+
+// browserSession says the request to one of the app's paths carries a browser session that
+// stands, or false once it has answered the request itself: a bearer token refused there,
+// since the app is a browser's; a browser with no session that stands given to signedOut, its
+// cookies cleared where its session ended; and every other refusal said, never a redirect.
+func (s *Server) browserSession(w http.ResponseWriter, r *http.Request, signedOut func(*refusal)) bool {
+	if len(r.Header.Values("Authorization")) > 0 {
+		api.WriteError(w, http.StatusBadRequest, api.CodeBadRequest,
+			"this page is a browser's; a program reads who it is at GET /api/v1/session")
+
+		return false
 	}
 
 	token, ok := s.cookies.SessionToken(r)
@@ -39,24 +67,25 @@ func (s *Server) home(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, r, refuseNoSession, "Sign-in could not be read", "The browser sent more than one session "+
 			"cookie for this control plane, or one that is not a session; clear this site's cookies and sign in again")
 
-		return
+		return false
 	case !ok:
-		s.signedOut(w, r, refuseNoCredential)
+		signedOut(refuseNoCredential)
 
-		return
+		return false
 	}
 
-	g, csrfHash, until, refused := s.session(r, token)
+	_, _, _, refused := s.session(r, token) //nolint:dogsled // only the refusal decides whether the app is served; the grant, CSRF hash and assertion end are other routes'
 	switch refused {
 	case nil:
+		return true
 	case refuseNoSession, refuseSignInAgain:
 		// THE SESSION ENDED, EXPIRED, OR WAS SIGNED IN WITH WHAT THIS PROCESS NO LONGER HOLDS:
 		// signed out, its cookies with it, and a new sign-in mends it.
 		http.SetCookie(w, s.cookies.ClearSession())
 		http.SetCookie(w, s.cookies.ClearCSRF())
-		s.signedOut(w, r, refused)
+		signedOut(refused)
 
-		return
+		return false
 	default:
 		// EVERY OTHER REFUSAL IS SAID, never a redirect: could-not-tell, a refusal a new sign-in
 		// would meet again (no repository, too many), and a proxy's naming another person, so a
@@ -73,53 +102,18 @@ func (s *Server) home(w http.ResponseWriter, r *http.Request) {
 		}
 		s.refuse(w, r, refused, title, refused.message)
 
-		return
+		return false
+	}
+}
+
+// withReturn is a sign-in's start that brings its person back to back, a path on this origin
+// returnPath admitted, or the start alone for none.
+func withReturn(start, back string) string {
+	if back == "" || back == "/" {
+		return start
 	}
 
-	// THE PAGE AND ITS TOKEN ARE A BROWSER'S NAVIGATION'S ALONE: a program, a script's fetch or a
-	// frame holding a session is pointed at the API, as one with a bearer token is.
-	if !isNavigation(r) {
-		api.WriteError(w, http.StatusBadRequest, api.CodeBadRequest,
-			"this page is a browser's; a program reads who it is at GET /api/v1/session")
-
-		return
-	}
-
-	p := g.Principal
-	scope := g.Scope()
-
-	ends := g.ExpiresAt
-	if !until.IsZero() && until.Before(ends) {
-		ends = until
-	}
-
-	data := homePage{
-		Name:         firstOf(p.DisplayName, p.Subject),
-		Login:        p.Subject,
-		GitHub:       p.Kind == webauth.KindGitHub,
-		Issuer:       p.Issuer,
-		Linked:       p.LinkedLogin,
-		Owners:       scope.Owners(),
-		Repositories: scope.Repositories(),
-		Ends:         ends.UTC().Format(time.RFC1123),
-		FormField:    signOutFormField,
-	}
-
-	// THE SIGN-OUT BUTTON CARRIES THE SESSION'S OWN CSRF TOKEN, the cookie the browser sent
-	// once it is the one the ledger keeps the hash of: a form cannot set the header, and a
-	// token the ledger holds outlives this process, so a page left open across a restart
-	// still signs out. Without it the page offers no button.
-	if csrf, ok := s.cookies.CSRFToken(r); ok && webauth.SameHash(csrf.Hash(), csrfHash) {
-		data.FormToken = csrf.Reveal()
-	}
-
-	if p.Kind == webauth.KindOIDC {
-		if issuer, ok := s.issuerNamed(p.Issuer); ok && issuer.LinkGitHub && s.linksOn() {
-			data.CanLink = true
-		}
-	}
-
-	s.page(w, http.StatusOK, "", data)
+	return start + "?" + url.Values{"return": {back}}.Encode()
 }
 
 // refuse answers a refusal at the origin: a browser's navigation a page saying it, anything
@@ -136,25 +130,29 @@ func (s *Server) refuse(w http.ResponseWriter, r *http.Request, refused *refusal
 }
 
 // signedOut answers a request with no session that stands: a browser's navigation is sent to
-// its one way to sign in, or offered each; anything else is the API's refusal, why the
-// request holds no session (none presented, ended, or to sign in again), with its challenge.
-func (s *Server) signedOut(w http.ResponseWriter, r *http.Request, why *refusal) {
+// its one way to sign in, or offered each, brought back to back afterwards; anything else is
+// the API's refusal, why the request holds no session (none presented, ended, or to sign in
+// again), with its challenge.
+func (s *Server) signedOut(w http.ResponseWriter, r *http.Request, why *refusal, back string) {
 	if !isNavigation(r) {
-		s.challenge(w, authentication{refused: why}, resourceAPI)
-		api.WriteError(w, why.status, why.code, why.message)
+		s.refuseAsAPI(w, why)
 
 		return
 	}
 
 	ways := s.signInWays()
+	for i := range ways {
+		ways[i].Start = withReturn(ways[i].Start, back)
+	}
+
 	switch len(ways) {
 	case 0:
 		s.page(w, http.StatusNotFound, "", errorPage{Title: "Nothing to sign in with",
 			Words: "This control plane serves no sign-in: neither a sign-in GitHub App nor an issuer that signs " +
 				"people in is configured for its edge"})
 	case 1:
-		// SENT TO ITS START, which brings the browser back here: a sign-in with no return
-		// lands on this page.
+		// SENT TO ITS START, which brings the browser back to back: a sign-in with no return
+		// lands on the origin.
 		http.Redirect(w, r, ways[0].Start, http.StatusSeeOther)
 	default:
 		s.page(w, http.StatusOK, "", choosePage{Ways: ways})
@@ -243,14 +241,4 @@ func fromForm(r *http.Request) bool {
 	err := r.ParseForm()
 
 	return err == nil && len(r.PostForm[signOutFormField]) > 0
-}
-
-func firstOf(values ...string) string {
-	for _, v := range values {
-		if v != "" {
-			return v
-		}
-	}
-
-	return ""
 }

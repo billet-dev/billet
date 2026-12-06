@@ -50,6 +50,7 @@
    operating/metrics
    operating/alerts
    operating/edge
+   operating/app
    operating/applications
    operating/browsers
    operating/attaching

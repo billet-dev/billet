@@ -1,0 +1,13 @@
+{
+  "expo": {
+    "name": "billet",
+    "slug": "billet",
+    "scheme": "billet",
+    "platforms": ["web"],
+    "web": {
+      "bundler": "metro",
+      "output": "single"
+    },
+    "plugins": ["expo-router"]
+  }
+}

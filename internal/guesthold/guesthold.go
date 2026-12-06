@@ -131,8 +131,18 @@ const ClockTolerance = time.Second
 // recording Claude Code's trust of its checkout and giving git its owner's identity
 // (RunsUnattended); 11, its checkout service's suspend, wake and unsuspend, the journalled
 // barrier of a suspension (Suspends, #514); 12, its checkout service publishing a scheduled
-// run's branch (PublishesBranch).
-const BarrierRevision = 12
+// run's branch (PublishesBranch); 13, its start running a scheduled run as this billet does
+// (RunsScheduled).
+const BarrierRevision = 13
+
+// ScheduledRevision is the first revision whose start runs a scheduled run as this billet
+// does (#1321): its agent's command line names every mode a run is asked in, auto among them,
+// and starts bypassPermissions without its one-time dialog. A golden captured before is
+// refused every scheduled run while its fork is held, before anything of the task runs.
+const ScheduledRevision = 13
+
+// RunsScheduled reports whether a fork whose barrier ran revision runs a scheduled run.
+func RunsScheduled(revision int) bool { return revision >= ScheduledRevision }
 
 // PublishRevision is the first revision whose checkout service answers a head read and a push
 // of a scheduled run's branch (#1321), which billet asks to open the run's pull request. A
