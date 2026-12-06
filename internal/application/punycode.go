@@ -29,8 +29,8 @@ const (
 var errPunycode = errors.New("application: not a punycode encoding")
 
 // punycodeLabel says label (xn-- and its encoding) is the canonical encoding of a name of
-// lower-case letters, digits, marks and hyphens, not beginning with a mark, holding at least
-// one character beyond ASCII.
+// lower-case letters, digits, marks and hyphens, held to IDNA's hyphen and mark rules,
+// holding at least one character beyond ASCII.
 func punycodeLabel(label string) bool {
 	body, ok := strings.CutPrefix(label, "xn--")
 	if !ok || body == "" {
@@ -42,7 +42,14 @@ func punycodeLabel(label string) bool {
 		return false
 	}
 
-	if len(runes) == 0 || unicode.IsMark(runes[0]) {
+	// IDNA'S HYPHEN AND MARK RULES (RFC 5891 4.2.3.1, 4.2.3.2): no label begins with a mark,
+	// begins or ends with a hyphen, or holds two hyphens third and fourth, as a nested xn-- does.
+	switch {
+	case len(runes) == 0 || unicode.IsMark(runes[0]):
+		return false
+	case runes[0] == '-' || runes[len(runes)-1] == '-':
+		return false
+	case len(runes) >= 4 && runes[2] == '-' && runes[3] == '-':
 		return false
 	}
 
@@ -209,7 +216,8 @@ func punyEncode(runes []rune) (string, error) {
 			}
 		}
 
-		if (m-n)*(h+1) > 1<<30-delta {
+		// DIVIDED BEFORE IT IS MULTIPLIED, so no slice of runes overflows the check itself.
+		if m > int(unicode.MaxRune) || m-n > (1<<30-delta)/(h+1) {
 			return "", errPunycode
 		}
 

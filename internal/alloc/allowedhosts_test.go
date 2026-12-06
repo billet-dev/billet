@@ -204,7 +204,7 @@ func TestARequiredListRefusesASessionWithNone(t *testing.T) {
 	app := newApp(t, a)
 
 	_, _, err := a.CreateBrowserSession(t.Context(), aSessionRequest(app, g))
-	if !errors.Is(err, ErrAllowedHostsNotEnforced) || errors.Is(err, ErrAllowedHosts) ||
+	if !errors.Is(err, ErrAllowedHostsRequired) || errors.Is(err, ErrAllowedHosts) ||
 		!strings.Contains(err.Error(), "requires a list") {
 		t.Fatalf("a session with no list under the requirement answered %v, want ErrAllowedHostsNotEnforced "+
 			"naming the requirement", err)
@@ -213,8 +213,10 @@ func TestARequiredListRefusesASessionWithNone(t *testing.T) {
 	listed := aSessionRequest(app, g)
 	listed.AllowedHosts = []string{"www.amazon.com"}
 
-	if _, _, err := a.CreateBrowserSession(t.Context(), listed); !errors.Is(err, ErrAllowedHostsNotEnforced) {
-		t.Fatalf("a session with a list under the requirement answered %v, want ErrAllowedHostsNotEnforced", err)
+	if _, _, err := a.CreateBrowserSession(t.Context(), listed); !errors.Is(err, ErrAllowedHostsNotEnforced) ||
+		errors.Is(err, ErrAllowedHostsRequired) {
+		t.Fatalf("a session with a list under the requirement answered %v, want ErrAllowedHostsNotEnforced, never "+
+			"the requirement's", err)
 	}
 }
 

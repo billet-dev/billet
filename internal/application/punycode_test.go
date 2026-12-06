@@ -35,6 +35,9 @@ func TestAPunycodeLabelIsTheOneABrowserWrites(t *testing.T) {
 		"xn--99999999999", // a delta past any code point
 		"xn--ywa",         // U+039A, a capital
 		"xn--lsa",         // U+0301, a lone combining mark, which no label begins with
+		"xn----0fa",       // -ä, beginning with a hyphen
+		"xn----zfa",       // ä-, ending with a hyphen
+		"xn--xn---ooa",    // xn--ä, two hyphens third and fourth
 		"xn--BCHER-KVA",   // capitals are not read here (the caller lower-cases first)
 		"xn--bcher-kv_a",
 		"xn--ls8h", // a symbol, not a letter

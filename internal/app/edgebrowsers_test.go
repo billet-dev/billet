@@ -112,6 +112,12 @@ func TestAStartsRefusalIsTheAPIsWord(t *testing.T) {
 		t.Errorf("a start that met no room and then a list = %v, want ErrAllowedHostsNotEnforced", err)
 	}
 
+	widened := errors.Join(fmt.Errorf("golden g1: %w", alloc.ErrNoCapacity),
+		fmt.Errorf("%w: %w", alloc.ErrAllowedHosts, application.ErrHostsWiden))
+	if err := startRefusal(widened); !errors.As(err, &r) {
+		t.Errorf("a start that met no room and then a wider list = %v, want the list's own words", err)
+	}
+
 	required := fmt.Errorf("%w: neither names one", alloc.ErrAllowedHostsRequired)
 	if err := startRefusal(required); !errors.Is(err, api.ErrAllowedHostsRequired) {
 		t.Errorf("a start under the requirement = %v, want ErrAllowedHostsRequired", err)

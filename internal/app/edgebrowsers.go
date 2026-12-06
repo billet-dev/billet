@@ -103,13 +103,13 @@ func startRefusal(err error) error {
 		return api.ErrAllowedHostsConflict
 	case errors.Is(err, application.ErrStoredAllowedHosts):
 		return fmt.Errorf("%w: %w", api.ErrAllowedHostsUnreadable, err)
+	case errors.Is(err, alloc.ErrAllowedHosts):
+		return &api.BrowserRefusal{Reason: allowedHostsWords(err)}
 	case errors.Is(err, browserctl.ErrNoGolden), errors.Is(err, alloc.ErrNoCapacity):
 		return fmt.Errorf("%w: %w", api.ErrNoBrowserRoom, err)
 	case errors.Is(err, alloc.ErrBrowserRefused):
 		// BILLET'S OWN WORDS, after its sentinel's: what the refusal says of the request.
 		return &api.BrowserRefusal{Reason: refusalWords(err)}
-	case errors.Is(err, alloc.ErrAllowedHosts):
-		return &api.BrowserRefusal{Reason: allowedHostsWords(err)}
 	}
 
 	// A QUOTA'S REFUSAL is answered as it is, naming its quota.
