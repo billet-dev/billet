@@ -286,7 +286,7 @@ func endRecordedCall(ctx context.Context, t *testing.T, c recordedCall) bool {
 func undoRecordedMaps(t *testing.T, m *made) {
 	t.Helper()
 
-	calls, problems, err := readRecordedCalls(m.records)
+	calls, _, err := readRecordedCalls(m.records)
 	if err != nil {
 		t.Errorf("realsandbox: read what the sandbox's rbd recorded in %s: %v", m.records, err)
 
@@ -297,7 +297,8 @@ func undoRecordedMaps(t *testing.T, m *made) {
 	endRecordedCalls(ctx, t, calls)
 	cancel()
 
-	if calls, problems, err = readRecordedCalls(m.records); err != nil {
+	calls, problems, err := readRecordedCalls(m.records)
+	if err != nil {
 		t.Errorf("realsandbox: read what the sandbox's rbd recorded in %s: %v", m.records, err)
 
 		return

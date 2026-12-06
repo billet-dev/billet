@@ -32,8 +32,8 @@ func writeWrapper(t *testing.T, fake string) (string, string) {
 	stub := filepath.Join(dir, "fake-rbd")
 
 	syscall.ForkLock.Lock()
-	err := errors.Join(os.WriteFile(stub, []byte(fake), 0o755), //nolint:gosec // G306: the test's own stand-in
-		os.WriteFile(wrapper, []byte(rbdWrapperScript(records, stub)), 0o755)) //nolint:gosec // G306: the wrapper under test
+	err := errors.Join(os.WriteFile(stub, []byte(fake), 0o755),
+		os.WriteFile(wrapper, []byte(rbdWrapperScript(records, stub)), 0o755))
 	syscall.ForkLock.Unlock()
 
 	if err != nil {
@@ -94,7 +94,7 @@ func TestOnlyTheRunsOwnImagesAreUnmappedByTheirSpec(t *testing.T) {
 		": > " + dir + "/unmapped\n"
 
 	syscall.ForkLock.Lock()
-	err := os.WriteFile(fake, []byte(script), 0o755) //nolint:gosec // G306: the test's own stand-in
+	err := os.WriteFile(fake, []byte(script), 0o755)
 	syscall.ForkLock.Unlock()
 
 	if err != nil {
@@ -176,7 +176,9 @@ func TestARecordedRBDLeftRunningIsEndedByItsRecordAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_ = cmd.Wait()
+	if err := cmd.Wait(); err == nil {
+		t.Fatal("the wrapper ended cleanly though it was killed")
+	}
 
 	// ANOTHER PROCESS AT A RECORDED PID, its start not the record's.
 	other := exec.CommandContext(t.Context(), "sleep", "600")
@@ -184,7 +186,15 @@ func TestARecordedRBDLeftRunningIsEndedByItsRecordAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	t.Cleanup(func() { _ = other.Process.Kill(); _ = other.Wait() })
+	t.Cleanup(func() {
+		if err := other.Process.Kill(); err != nil {
+			t.Errorf("end the stranger: %v", err)
+		}
+
+		if err := other.Wait(); err == nil {
+			t.Error("the stranger ended on its own before the test ended it")
+		}
+	})
 
 	stranger := recordedCall{name: "call.stranger", pid: other.Process.Pid, start: 1, ran: true,
 		call: rbdCall{understood: true}}
