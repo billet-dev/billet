@@ -550,9 +550,10 @@ func TestTheAuditIsPagedByTimeAndID(t *testing.T) {
 // THE AUDIT IS FORGOTTEN PAST ITS RETENTION, in batches, every record but the ones a
 // standing application, a standing key or a standing application's quotas and allowed hosts
 // stand on: its registration, the key's making, its latest quotas and its latest allowed
-// hosts (#1031). A removed application's records (its latest quotas and hosts among them), a
-// revoked key's, an expired key's and an older quotas' or hosts' are forgotten with the rest, and what is younger than the cutoff is kept; a cutoff
-// younger than the least retention is refused, and forgets nothing.
+// hosts (#1031). A removed application's records (its latest quotas and hosts among them),
+// a revoked key's, an expired key's and an older quotas' or hosts' are forgotten with the
+// rest, and what is younger than the cutoff is kept; a cutoff younger than the least
+// retention is refused, and forgets nothing.
 func TestTheAuditIsForgottenButWhatStandsOnIt(t *testing.T) {
 	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
 	clock := func() time.Time { return now }

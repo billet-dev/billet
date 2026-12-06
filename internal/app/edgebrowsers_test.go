@@ -112,6 +112,11 @@ func TestAStartsRefusalIsTheAPIsWord(t *testing.T) {
 		t.Errorf("a start under a list no node enforces = %v, want ErrAllowedHostsNotEnforced", err)
 	}
 
+	if err := startRefusal(fmt.Errorf("browserctl: %w", alloc.ErrAllowedHostsConflict)); !errors.Is(err,
+		api.ErrAllowedHostsConflict) || errors.As(err, &r) {
+		t.Errorf("a start under two lists naming nothing in common = %v, want ErrAllowedHostsConflict", err)
+	}
+
 	unreadable := fmt.Errorf("%w: application a1's list", alloc.ErrAllowedHostsUnreadable)
 	for name, err := range map[string]error{"a start": startRefusal(unreadable), "a context": contextRefusal(unreadable)} {
 		if errors.As(err, &r) || !errors.Is(err, application.ErrStoredAllowedHosts) {

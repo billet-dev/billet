@@ -28,6 +28,11 @@ var ErrAllowedHostsNotEnforced = errors.New("alloc: no node enforces a list of a
 // fault.
 var ErrAllowedHostsUnreadable = fmt.Errorf("alloc: %w", application.ErrStoredAllowedHosts)
 
+// ErrAllowedHostsConflict is a session whose application's and context's lists name no host
+// in common (application.ErrHostsDisjoint): the state of the lists it is held to, which no
+// change to the request mends.
+var ErrAllowedHostsConflict = fmt.Errorf("alloc: %w", application.ErrHostsDisjoint)
+
 // SetApplicationAllowedHosts is an operator's replacement of a standing application's
 // allowed hosts (#1031, `billet applications allowed-hosts`): held to
 // application.ParseAllowedHosts, recorded in the same transaction, and answered as they
@@ -115,7 +120,10 @@ func parseAskedAllowedHosts(hosts []string) ([]string, error) {
 // sessionHostsTx is the one list a session runs under (application.SessionAllowedHosts),
 // read in the transaction that records it: its application's list and its context's as
 // they are now, and what it asked. A list billet did not write refuses the session, and so
-// does no list at all where server.browsers.require_allowed_hosts asks for one.
+// does no list at all where server.browsers.require_allowed_hosts asks for one. It is read
+// before the session's admission, so it answers for itself what admission would: an
+// application that does not stand, and a context that is not its application's or is gone,
+// as one that does not exist.
 func (a *Allocator) sessionHostsTx(ctx context.Context, q state.WriteOps, req BrowserSessionRequest,
 ) ([]string, error) {
 	asked, err := parseAskedAllowedHosts(req.AllowedHosts)
@@ -130,6 +138,8 @@ func (a *Allocator) sessionHostsTx(ctx context.Context, q state.WriteOps, req Br
 		return nil, ErrApplicationNotFound
 	case err != nil:
 		return nil, fmt.Errorf("alloc: read application %s: %w", req.ApplicationID, err)
+	case row.RemovedAt != "":
+		return nil, fmt.Errorf("%w: application %s", ErrApplicationRemoved, req.ApplicationID)
 	}
 
 	appHosts, err := storedHostsOf("application "+req.ApplicationID, row.AllowedHosts)
@@ -141,8 +151,15 @@ func (a *Allocator) sessionHostsTx(ctx context.Context, q state.WriteOps, req Br
 
 	if req.ContextID != "" {
 		c, err := q.ReadBrowserContext(ctx, req.ContextID)
-		if err != nil {
+
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			return nil, ErrBrowserContextNotFound
+		case err != nil:
 			return nil, fmt.Errorf("alloc: read browser context %s: %w", req.ContextID, err)
+		case c.DeletedAt != "" || c.ApplicationID != req.ApplicationID:
+			// ANOTHER APPLICATION'S CONTEXT IS ONE THAT DOES NOT EXIST, its list never read out.
+			return nil, ErrBrowserContextNotFound
 		}
 
 		if contextHosts, err = storedHostsOf("context "+req.ContextID, c.AllowedHosts); err != nil {
@@ -151,7 +168,11 @@ func (a *Allocator) sessionHostsTx(ctx context.Context, q state.WriteOps, req Br
 	}
 
 	hosts, err := application.SessionAllowedHosts(appHosts, contextHosts, asked)
-	if err != nil {
+
+	switch {
+	case errors.Is(err, application.ErrHostsDisjoint):
+		return nil, ErrAllowedHostsConflict
+	case err != nil:
 		return nil, fmt.Errorf("%w: %w", ErrAllowedHosts, err)
 	}
 

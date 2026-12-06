@@ -135,6 +135,22 @@ func TestASessionWithAListIsRefusedWhileNoNodeEnforcesOne(t *testing.T) {
 		t.Errorf("a session with no list was recorded with %q (unreadable %v)", read.AllowedHosts,
 			read.AllowedHostsUnreadable)
 	}
+
+	// JUDGED BEFORE THE QUOTAS: an application at its concurrent sessions is still told its list
+	// is not enforced, never told to wait for a quota that would only refuse it again.
+	one := 1
+	if _, err := a.SetApplicationQuotas(ctx, app.ID, QuotaChange{ConcurrentSessions: &one}, appCeilings,
+		"operator ops"); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, _, err := a.CreateBrowserSession(ctx, aSessionRequest(app, g)); err == nil {
+		t.Fatal("a second session past a quota of one was admitted; the quota does not hold here")
+	}
+
+	if _, _, err := a.CreateBrowserSession(ctx, asking); !errors.Is(err, ErrAllowedHostsNotEnforced) {
+		t.Errorf("a session asking for a list at its quota answered %v, want ErrAllowedHostsNotEnforced", err)
+	}
 }
 
 // A SESSION'S LIST STAYS WITHIN ITS APPLICATION'S (#1031): one naming a host its application's
@@ -268,7 +284,7 @@ func TestAContextsListStaysWithinItsApplicationsAndHoldsItsSessions(t *testing.T
 
 // AN APPLICATION'S LIST NARROWED AFTER ITS CONTEXT WAS MADE HOLDS THE CONTEXT'S SESSIONS
 // (#1031): one asking none is held to the hosts both lists name, and two lists naming nothing
-// in common refuse it.
+// in common refuse it as a conflict of the lists, never as the request's fault.
 func TestAListNarrowedLaterHoldsAnOlderContextsSessions(t *testing.T) {
 	a, _ := newContextAllocator(t, nil)
 	ctx := t.Context()
@@ -285,8 +301,9 @@ func TestAListNarrowedLaterHoldsAnOlderContextsSessions(t *testing.T) {
 	}
 
 	if _, _, err := a.CreateBrowserSession(ctx, hostsSessionRequest(app, c)); !errors.Is(err,
-		application.ErrHostsWiden) {
-		t.Errorf("a session under two lists naming nothing in common answered %v, want ErrHostsWiden", err)
+		ErrAllowedHostsConflict) || errors.Is(err, ErrAllowedHosts) {
+		t.Errorf("a session under two lists naming nothing in common answered %v, want ErrAllowedHostsConflict alone",
+			err)
 	}
 }
 

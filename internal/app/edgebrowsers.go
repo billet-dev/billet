@@ -99,6 +99,8 @@ func startRefusal(err error) error {
 		return &api.BrowserRefusal{Reason: refusalWords(err)}
 	case errors.Is(err, alloc.ErrAllowedHostsNotEnforced):
 		return api.ErrAllowedHostsNotEnforced
+	case errors.Is(err, alloc.ErrAllowedHostsConflict):
+		return api.ErrAllowedHostsConflict
 	case errors.Is(err, alloc.ErrAllowedHosts):
 		return &api.BrowserRefusal{Reason: allowedHostsWords(err)}
 	}

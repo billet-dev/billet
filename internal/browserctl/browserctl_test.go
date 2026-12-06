@@ -1397,4 +1397,12 @@ func TestAStartsListReachesTheLedger(t *testing.T) {
 	if got, err := h.a.BrowserSessionsOf(t.Context(), h.app.ID, true, 10); err != nil || len(got) != 0 {
 		t.Errorf("a refused start was recorded: %d sessions, %v", len(got), err)
 	}
+
+	// THE GRAMMAR IS JUDGED BEFORE A CONTEXT IS READ: a wildcard naming a context that does not
+	// exist is refused for its list, never answered as a missing context.
+	if _, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID,
+		ContextID: "0123456789abcdef0123456789abcdef", AllowedHosts: []string{"*.amazon.com"}}); !errors.Is(err,
+		alloc.ErrAllowedHosts) {
+		t.Errorf("a wildcard naming a context that does not exist = %v, want ErrAllowedHosts", err)
+	}
 }

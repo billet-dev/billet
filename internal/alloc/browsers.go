@@ -126,6 +126,20 @@ func (a *Allocator) createSessionTx(ctx context.Context, tx *sql.Tx, req Browser
 	err := func() error {
 		q := state.WriteQueries(tx)
 
+		// THE LIST IT WOULD RUN UNDER IS JUDGED FIRST (#1031), before a quota or a context's writer
+		// answers with a wait: a list no node enforces, or lists that name nothing in common, are
+		// answers no waiting changes, so none is told to try again before it.
+		hosts, err := a.sessionHostsTx(ctx, q, req)
+		if err != nil {
+			return err
+		}
+
+		// NO NODE ENFORCES A LIST YET (#1031): a session with one is refused here, never
+		// placed where it would run reaching every public destination.
+		if hosts != nil {
+			return ErrAllowedHostsNotEnforced
+		}
+
 		// A CONTEXT'S WRITER AND ITS PIN ARE DECIDED WHERE THE SESSION IS RECORDED, as its
 		// quotas are, so two persisting starts cannot each find the context free; and BEFORE
 		// THE QUOTAS, so a writer that holds the application's last session still answers
@@ -141,17 +155,6 @@ func (a *Allocator) createSessionTx(ctx context.Context, tx *sql.Tx, req Browser
 
 		if err := a.admitSessionTx(ctx, q, req.ApplicationID, now); err != nil {
 			return err
-		}
-
-		hosts, err := a.sessionHostsTx(ctx, q, req)
-		if err != nil {
-			return err
-		}
-
-		// NO NODE ENFORCES A LIST YET (#1031): a session with one is refused here, never
-		// placed where it would run reaching every public destination.
-		if hosts != nil {
-			return ErrAllowedHostsNotEnforced
 		}
 
 		golden, err := readGoldenTx(ctx, q, req.GoldenID)

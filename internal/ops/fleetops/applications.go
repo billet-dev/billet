@@ -812,7 +812,8 @@ func cmdApplicationsAllowedHosts(ctx context.Context, env cli.Env, args []string
 	// holds is refused rather than run reaching every public destination.
 	if kept != nil {
 		fmt.Fprintln(env.Stdout, "No node enforces a list of allowed hosts yet, so until one does, every browser "+
-			"session of this application, and of its keep-alives, is refused; `--none` lets them start again.")
+			"session of this application, and of its keep-alives, is refused; `--none` lets them start again. A "+
+			"session already made with no list keeps none until it ends.")
 	}
 
 	return nil

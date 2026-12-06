@@ -31,7 +31,8 @@ func TestParseAllowedHostRefusesWhatIsNotAnExactName(t *testing.T) {
 		"www.amazon.com/path", "user@www.amazon.com", "localhost", "10.0.0.1", "127.1", "0x7f000001",
 		"[::1]", "::1", "bücher.example", "a_b.example", "-a.example", "a-.example", "a..example",
 		strings.Repeat("a", 64) + ".example", strings.Repeat("a.", 127) + "aa",
-		"foo.localhost", "printer.local", "db.internal", "nas.home.arpa", "xn--7ba.example", "xn--abc-.example",
+		"foo.localhost", "printer.local", "db.internal", "nas.home.arpa", "home.arpa", "box.localdomain",
+		"xn--7ba.example", "xn--abc-.example",
 	} {
 		if h, err := ParseAllowedHost(raw); err == nil {
 			t.Errorf("%q was read as %q, want a refusal", raw, h)
@@ -143,6 +144,7 @@ func TestASessionsListIsHeldToEveryListAboveIt(t *testing.T) {
 		app, ctx, ask []string
 		want          []string
 		widens        bool
+		disjoint      bool
 	}{
 		{name: "no list anywhere", want: nil},
 		{name: "the application's alone", app: app, want: app},
@@ -155,13 +157,16 @@ func TestASessionsListIsHeldToEveryListAboveIt(t *testing.T) {
 			ask: []string{"d.example"}, widens: true},
 		{name: "asked under no list", ask: []string{"z.example"}, want: []string{"z.example"}},
 		{name: "two lists naming nothing in common", app: []string{"a.example"}, ctx: []string{"d.example"},
-			widens: true},
+			disjoint: true},
 	}
 
 	for _, c := range cases {
 		got, err := SessionAllowedHosts(c.app, c.ctx, c.ask)
 
 		switch {
+		case c.disjoint && (!errors.Is(err, ErrHostsDisjoint) || errors.Is(err, ErrHostsWiden)):
+			t.Errorf("%s: %v, %v; want ErrHostsDisjoint alone", c.name, got, err)
+		case c.disjoint:
 		case c.widens && !errors.Is(err, ErrHostsWiden):
 			t.Errorf("%s: %v, %v; want ErrHostsWiden", c.name, got, err)
 		case !c.widens && err != nil:

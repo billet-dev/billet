@@ -80,7 +80,14 @@ var (
 	// ErrAllowedHostsNotEnforced is a session that would run under a list of allowed hosts,
 	// which no node enforces yet (#1031): not offered, and no use asking again until one does.
 	ErrAllowedHostsNotEnforced = errors.New("api: no host enforces a list of allowed hosts yet")
+	// ErrAllowedHostsConflict is a session whose application's and context's lists name no
+	// host in common (#1031): their state, which no change to the request mends.
+	ErrAllowedHostsConflict = errors.New("api: the application's and the context's allowed hosts name no host " +
+		"in common")
 )
+
+// CodeAllowedHostsConflict is a session refused for ErrAllowedHostsConflict, answered 409.
+const CodeAllowedHostsConflict = "allowed_hosts_conflict"
 
 // CodeContextNotReady is a session asked of a context whose save is in flight (#1023),
 // answered 409 with a Retry-After.
@@ -331,6 +338,12 @@ func (a *API) startBrowserSession(w http.ResponseWriter, r *http.Request, g *web
 		return
 	case errors.Is(err, ErrContextLocked), errors.Is(err, ErrNoContext), errors.Is(err, ErrContextsNotOffered):
 		a.writeRefusal(w, contextRefusal(err))
+
+		return
+	case errors.Is(err, ErrAllowedHostsConflict):
+		a.writeRefusal(w, &Refusal{http.StatusConflict, CodeAllowedHostsConflict,
+			"the application's list of allowed hosts and its context's name no host in common, so the session has " +
+				"none to run under; its operator changes the application's list, or the session names another context"})
 
 		return
 	case err != nil:

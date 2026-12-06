@@ -115,7 +115,8 @@ func ParseAllowedHost(raw string) (string, error) {
 	switch {
 	case len(labels) < 2:
 		return "", errHost("it is a single label; a list names a host by its full name")
-	case slices.Contains(localSuffixes, labels[len(labels)-1]) || strings.HasSuffix(host, ".home.arpa"):
+	case slices.Contains(localSuffixes, labels[len(labels)-1]) || host == "home.arpa" ||
+		strings.HasSuffix(host, ".home.arpa"):
 		// A NAME NO RESOLVER IS ASKED: a browser answers localhost's names itself, and the
 		// others are a local network's, never a site's.
 		return "", errHost("it is a name of the local machine or network, which no site has")
@@ -123,7 +124,8 @@ func ParseAllowedHost(raw string) (string, error) {
 
 	for _, label := range labels {
 		if strings.HasPrefix(label, "xn--") && !punycodeLabel(label) {
-			return "", errHost("it holds a punycode label that is not the one a browser writes for its name")
+			return "", errHost("it holds a punycode label that is not the canonical encoding of lower-case letters, " +
+				"digits and marks")
 		}
 	}
 
@@ -131,8 +133,9 @@ func ParseAllowedHost(raw string) (string, error) {
 }
 
 // localSuffixes are the last labels of names a browser or a local network answers, never a
-// site: localhost's (RFC 6761), mDNS's (RFC 6762) and the private-use internal.
-var localSuffixes = []string{"localhost", "local", "internal"}
+// site: localhost's (RFC 6761), mDNS's (RFC 6762), the private-use internal, and localdomain,
+// which a host's own name file commonly answers.
+var localSuffixes = []string{"localhost", "local", "internal", "localdomain"}
 
 // HostsWithin says every host of narrow is one of wide's. Both are as ParseAllowedHosts
 // answers them.
@@ -153,6 +156,12 @@ func HostsWithin(narrow, wide []string) bool {
 
 // ErrHostsWiden is a list that names a host a list it must stay within does not.
 var ErrHostsWiden = errors.New("application: the allowed hosts name a host outside the list they narrow")
+
+// ErrHostsDisjoint is an application's list and a context's that name no host in common, so a
+// session asking for none has none to run under. No change to the request mends it: the
+// context's list is written once, and the application's is its operator's.
+var ErrHostsDisjoint = errors.New("application: the application's list of allowed hosts and its context's " +
+	"name no host in common")
 
 // ContextAllowedHosts is the list a context is created with: asked, which must stay within
 // the application's when it has one. Nil asked is no list of the context's own, and the
@@ -207,8 +216,7 @@ func SessionAllowedHosts(applicationHosts, contextHosts, asked []string) ([]stri
 	}
 
 	if len(both) == 0 {
-		return nil, fmt.Errorf("%w: no host is named both by the application's list and the context's",
-			ErrHostsWiden)
+		return nil, ErrHostsDisjoint
 	}
 
 	return both, nil

@@ -8,11 +8,13 @@ import (
 
 // A PUNYCODE LABEL (RFC 3492) is how a DNS name carries a character beyond ASCII: xn-- and
 // an encoding a browser decodes and checks before it asks for the name. An allowed host
-// written with one must be the encoding a browser itself would write for its name, so the
-// host kept is the host reached: one that does not decode, decodes to nothing beyond ASCII,
-// to a capital, a symbol or a dot, or does not encode back to the same bytes is refused.
-// This is RFC 3492's own algorithm, written here because this package imports only the
-// standard library.
+// written with one must be the canonical encoding of lower-case letters, digits and marks:
+// one that does not decode, decodes to nothing beyond ASCII, to a capital, a symbol or a dot,
+// begins with a mark, or does not encode back to the same bytes is refused. A label this
+// admits may still be one a browser's fuller rules (UTS #46: normalisation, mapped and
+// joining characters, bidirectional text) refuse; such a host is never reached, which fails
+// closed. This is RFC 3492's own algorithm, written here because this package imports only
+// the standard library.
 
 const (
 	punyBase        = 36
@@ -26,8 +28,9 @@ const (
 
 var errPunycode = errors.New("application: not a punycode encoding")
 
-// punycodeLabel says label (xn-- and its encoding) is the one a browser writes for a name of
-// lower-case letters, digits, marks and hyphens holding at least one character beyond ASCII.
+// punycodeLabel says label (xn-- and its encoding) is the canonical encoding of a name of
+// lower-case letters, digits, marks and hyphens, not beginning with a mark, holding at least
+// one character beyond ASCII.
 func punycodeLabel(label string) bool {
 	body, ok := strings.CutPrefix(label, "xn--")
 	if !ok || body == "" {
@@ -36,6 +39,10 @@ func punycodeLabel(label string) bool {
 
 	runes, err := punyDecode(body)
 	if err != nil {
+		return false
+	}
+
+	if len(runes) == 0 || unicode.IsMark(runes[0]) {
 		return false
 	}
 

@@ -24,18 +24,37 @@ func TestAPunycodeLabelIsTheOneABrowserWrites(t *testing.T) {
 	}
 
 	for _, label := range []string{
-		"xn--",           // nothing after it
-		"xn--abc-",       // ASCII only
-		"xn--7ba",        // Ä, a capital
-		"xn--zzzzzz",     // decodes past what a name holds
-		"xn--a",          // a lone digit that ends nothing
-		"xn--bcher-kva9", // not the canonical encoding
-		"xn--BCHER-KVA",  // capitals are not read here (the caller lower-cases first)
+		"xn--",            // nothing after it
+		"xn--abc-",        // ASCII only
+		"xn--7ba",         // Ä, a capital
+		"xn--zzzzzz",      // an encoding that runs out of digits
+		"xn--a",           // U+0080, which is no letter
+		"xn--bcher-kva9",  // runs out of digits
+		"xn---4ca",        // ä, but not its canonical encoding (an empty basic part written)
+		"xn---tda",        // ü, the same
+		"xn--99999999999", // a delta past any code point
+		"xn--ywa",         // U+039A, a capital
+		"xn--lsa",         // U+0301, a lone combining mark, which no label begins with
+		"xn--BCHER-KVA",   // capitals are not read here (the caller lower-cases first)
 		"xn--bcher-kv_a",
 		"xn--ls8h", // a symbol, not a letter
 	} {
 		if punycodeLabel(label) {
 			t.Errorf("punycodeLabel(%q) = true, want a refusal", label)
+		}
+	}
+}
+
+// THE DECODER READS RFC 3492'S OWN SAMPLES, so an encoder and a decoder wrong alike cannot
+// agree with each other and pass.
+func TestPunycodeDecodesTheRFCsSamples(t *testing.T) {
+	for body, want := range map[string]string{
+		"bcher-kva":                "bücher",
+		"ihqwcrb4cv8a8dqg056pqjye": "他们为什么不说中文",
+		"4ca":                      "ä",
+	} {
+		if got, err := punyDecode(body); err != nil || string(got) != want {
+			t.Errorf("punyDecode(%q) = %q, %v; want %q", body, string(got), err, want)
 		}
 	}
 }
