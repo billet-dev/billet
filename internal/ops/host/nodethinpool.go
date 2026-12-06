@@ -6,8 +6,13 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/junioryono/billet/internal/app"
 	"github.com/junioryono/billet/internal/cli"
+	"github.com/junioryono/billet/internal/config"
+	"github.com/junioryono/billet/internal/nodeending"
+	"github.com/junioryono/billet/internal/state"
 	"github.com/junioryono/billet/internal/thinpool"
+	"github.com/junioryono/billet/internal/thinroot"
 )
 
 // NodeThinPool is `billet node thin-pool`: making the drive a node's root disks go on
@@ -26,10 +31,87 @@ func NodeThinPool(ctx context.Context, env cli.Env, args []string) error {
 			})
 		case "recorded":
 			return nodeThinPoolRecorded(env, args[1:])
+		case "abandon":
+			return nodeThinPoolAbandon(ctx, env, args[1:], app.AbandonRootPool)
 		}
 	}
 
-	return errors.New("billet node thin-pool: the subcommand is init, inspect or recorded")
+	return errors.New("billet node thin-pool: the subcommand is init, inspect, recorded or abandon")
+}
+
+// nodeThinPoolAbandon ends the root pool of a node whose drive is gone for good (#1579),
+// so the node can run without it: under the node's state directory's lock, which a
+// running node holds, with the node proved stopped and drained by its own ending record,
+// it proves the drive gone, releases every origin of this node in the site's store and
+// only then forgets the pool's records. Each could-not-tell stops it with nothing
+// forgotten, and running it again finishes what one stopped.
+func nodeThinPoolAbandon(ctx context.Context, env cli.Env, args []string,
+	abandon func(context.Context, *config.Config, string) (thinroot.Abandoned, error),
+) error {
+	flags := cli.NewFlagSet("billet node thin-pool abandon", env.Stdout)
+	cfgPath := cli.AddConfigFlag(flags)
+
+	if err := cli.Parse(flags, args); err != nil {
+		return err
+	}
+
+	cfg, err := config.Load(*cfgPath)
+	if err != nil {
+		return err
+	}
+
+	if cfg.Node == nil {
+		return errors.New("billet node thin-pool abandon: a root pool is a node's, and this config has no node section")
+	}
+
+	// THE ORIGINS ARE NAMED UNDER THE DEPLOYMENT, so one that cannot be told releases nothing.
+	deployment, found, err := app.PeekNodeDeploymentID(cfg)
+	if err != nil {
+		return fmt.Errorf("billet node thin-pool abandon: this node's deployment could not be read: %w", err)
+	}
+
+	if !found {
+		return errors.New("billet node thin-pool abandon: this node holds no deployment identity, so the origins " +
+			"its pool named cannot be told")
+	}
+
+	lock, err := state.LockNodeStateDir(cfg.Node.StateDir)
+	if err != nil {
+		return fmt.Errorf("billet node thin-pool abandon: %w", err)
+	}
+
+	defer func() {
+		if err := lock.Release(); err != nil {
+			fmt.Fprintf(env.Stderr, "billet: release the node state directory's lock: %v\n", err)
+		}
+	}()
+
+	// STOPPED AND DRAINED, as its own ending record says: no guest reads an origin.
+	if j := nodeEndings().JudgeStop(ctx, cfg, "", true); j.Verdict != nodeending.Proved {
+		return fmt.Errorf("billet node thin-pool abandon: the node is not proved stopped and drained (%s): %s; "+
+			"drain it and stop it first (`billet drain`, then `systemctl stop %s`)", j.Answer, j.Why, nodeUnit)
+	}
+
+	done, err := abandon(ctx, cfg, deployment)
+
+	for _, o := range done.Origins {
+		fmt.Fprintf(env.Stdout, "released origin %s\n", o)
+	}
+
+	for _, o := range done.Unrecorded {
+		fmt.Fprintf(env.Stdout, "released origin %s, which the registry did not record\n", o)
+	}
+
+	if err != nil {
+		return fmt.Errorf("billet node thin-pool abandon: %w", err)
+	}
+
+	_, err = fmt.Fprintf(env.Stdout, "Abandoned %s's root pool: %d origin(s) released, %d root disk record(s) forgotten "+
+		"with the drive they were on. Now take node.firecracker.root_pool out of the node's configuration (and "+
+		"billet_root_pool_drive and root_pool out of the host role's inventory), then start the node.\n",
+		cfg.Node.Name, len(done.Origins)+len(done.Unrecorded), len(done.Volumes))
+
+	return err
 }
 
 // nodeThinPoolInspect prints what the whole drive --disk is (thinpool.Inspect), as JSON
