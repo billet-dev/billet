@@ -170,7 +170,7 @@ func TestAGuestLinksItsHomesPersistedDirectoriesFromTheRevisionThatDoes(t *testi
 	}
 }
 
-// A RUN'S BRANCH IS PUBLISHED FROM REVISION 11 (#1321): a golden captured by a billet before then
+// A RUN'S BRANCH IS PUBLISHED FROM REVISION 12 (#1321): a golden captured by a billet before then
 // answers neither a head read nor a push, so its run is refused the publish; this billet's guest
 // answers both.
 func TestAGuestPublishesItsBranchFromTheRevisionThatDoes(t *testing.T) {
@@ -183,7 +183,7 @@ func TestAGuestPublishesItsBranchFromTheRevisionThatDoes(t *testing.T) {
 
 	// THE NUMBERS THEMSELVES, which goldens already captured carry in their proofs.
 	for revision, publishes := range map[int]bool{MinBarrierRevision: false, TaskRevision: false,
-		UnattendedRevision: false, 11: true, 12: true} {
+		UnattendedRevision: false, SuspendRevision: false, 12: true, 13: true} {
 		if PublishesBranch(revision) != publishes {
 			t.Errorf("a guest of revision %d publishes its branch: %t, want %t", revision, PublishesBranch(revision),
 				publishes)
