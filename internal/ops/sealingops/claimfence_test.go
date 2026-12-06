@@ -98,6 +98,13 @@ func TestAProvedRecordHoldsTheKeyToItsEpoch(t *testing.T) {
 		t.Fatalf("a proved record at the ledger's epoch answered %v, %v", fence, err)
 	}
 
+	// THE FENCE IS THE LEDGER'S EPOCH: a real mint under it is made.
+	identity := t.TempDir()
+	if _, minted, _, err := app.MintSealingKey(t.Context(), a, identity, fenceDeployment, "operator",
+		fence...); err != nil || !minted {
+		t.Fatalf("a mint under the proved record's fence: minted %v, %v", minted, err)
+	}
+
 	other, err := claimrecord.Self("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", 1, "")
 	if err != nil {
 		t.Fatal(err)
@@ -133,6 +140,13 @@ func TestAProvedRecordHoldsTheKeyToItsEpoch(t *testing.T) {
 		if !errors.Is(err, alloc.ErrNotTheController) || !strings.Contains(err.Error(), "another host holds it at epoch 2") {
 			t.Fatalf("a claim another host took since, --not-the-controller %v, answered %v", override, err)
 		}
+	}
+
+	// AND A ROTATION UNDER THE FENCE THE CLAIM HAS MOVED PAST IS REFUSED BY ITS WRITE.
+	cfg := &config.Config{Server: &config.ServerConfig{IdentityDir: identity}}
+	if _, _, _, err := app.RotateSealingKey(t.Context(), a, app.SealingRing(t.Context(), cfg, fenceDeployment, a),
+		identity, "operator", fence...); !errors.Is(err, alloc.ErrNotTheController) {
+		t.Fatalf("a rotation under a fence the claim moved past answered %v", err)
 	}
 }
 
@@ -208,5 +222,36 @@ func TestInitAnswersACurrentKeyWithoutAProof(t *testing.T) {
 	if _, err := initKeyFile(t.Context(), &out, cfg, fenceDeployment, a, "operator", false); err != nil ||
 		!strings.Contains(out.String(), "is already") {
 		t.Fatalf("a current key with no proof answered %v and said %q", err, out.String())
+	}
+
+	// AND THAT ANSWER'S WRITE IS HELD TO NO CLAIM, so a registration it did not foresee is
+	// refused by the write itself.
+	old := mintSealingKey
+	t.Cleanup(func() { mintSealingKey = old })
+	var handed []alloc.SealingWriteOption
+	mintSealingKey = func(_ context.Context, _ *alloc.Allocator, _, _, _ string, opts ...alloc.SealingWriteOption) (
+		string, bool, []string, error,
+	) {
+		handed = opts
+
+		return "k", false, nil, nil
+	}
+	if _, err := initKeyFile(t.Context(), &out, cfg, fenceDeployment, a, "operator", false); err != nil {
+		t.Fatal(err)
+	}
+	if len(handed) != 1 {
+		t.Fatalf("init over a current key handed %d options, want the fence to no claim", len(handed))
+	}
+	id, err := sealing.NewID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := sealing.NewKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.RegisterSealingKey(t.Context(), id, sealing.Fingerprint(fenceDeployment, id, key), "operator",
+		handed...); !errors.Is(err, alloc.ErrNotTheController) {
+		t.Fatalf("a registration under that fence answered %v", err)
 	}
 }

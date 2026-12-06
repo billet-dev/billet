@@ -24,10 +24,16 @@ func TestAKeyWriteHeldToAClaimIsRefusedUnlessTheLedgerHoldsIt(t *testing.T) {
 	identity := t.TempDir()
 	first, firstFP := installKey(t, identity)
 
-	for name, epoch := range map[string]int64{"held to no claim": 0, "before any claim": 1} {
-		err := a.RegisterSealingKey(ctx, first, firstFP, "operator test", AtControllerEpoch(epoch))
-		if !errors.Is(err, ErrNotTheController) {
-			t.Fatalf("%s: answered %v, want ErrNotTheController", name, err)
+	for name, c := range map[string]struct {
+		epoch int64
+		says  string
+	}{
+		"held to no claim": {0, "it is held to no claim"},
+		"before any claim": {1, "the ledger records no controller claim"},
+	} {
+		err := a.RegisterSealingKey(ctx, first, firstFP, "operator test", AtControllerEpoch(c.epoch))
+		if !errors.Is(err, ErrNotTheController) || !strings.Contains(err.Error(), c.says) {
+			t.Fatalf("%s: answered %v, want ErrNotTheController saying %q", name, err, c.says)
 		}
 	}
 

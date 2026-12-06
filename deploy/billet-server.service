@@ -44,7 +44,8 @@ ExecStart=/usr/bin/billet server --config /etc/billet/billet.yaml
 StateDirectory=billet/server
 StateDirectoryMode=0700
 
-# billet/server under /run holds the controller's claim record: written once this
+# billet/server under /run holds the controller's claim record (a standby's record
+# saying it stands by, until it claims): written once this
 # process holds the controller claim, and read by `billet sealing key init` and
 # `rotate`, which make a key file on this host only where its running controller
 # holds the claim (#1530). A RuntimeDirectory, so the record does not outlive the

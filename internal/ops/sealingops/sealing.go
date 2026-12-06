@@ -320,8 +320,9 @@ const notTheControllerUsage = "make the key file on this host though it is not p
 // wrote when it claimed (claimrecord), its process proved still running, at the epoch
 // the ledger holds now; the key's write reads the claim again in its own transaction.
 // A record that proves nothing is could-not-tell, which refuses unless the operator
-// passes --not-the-controller; a claim another host holds refuses whatever the flag
-// says. A SQLite ledger has one controller and is not asked.
+// passes --not-the-controller; a proved record of a standby (which the server writes
+// while it waits for the claim), or of an epoch the ledger has moved past, refuses
+// whatever the flag says. A SQLite ledger has one controller and is not asked.
 func claimFence(ctx context.Context, out io.Writer, cfg *config.Config, deployment string, a *alloc.Allocator,
 	notTheController bool, dir string,
 ) ([]alloc.SealingWriteOption, error) {
@@ -463,6 +464,10 @@ func initKeyFile(ctx context.Context, out io.Writer, cfg *config.Config, deploym
 		}
 	case err != nil:
 		return nil, err
+	case cfg.Server.LedgerBackend() == config.StatePostgres:
+		// A KEY IS CURRENT, so the mint answers it and writes nothing; held to no claim,
+		// a registration this read did not foresee is refused by the write itself.
+		fence = []alloc.SealingWriteOption{alloc.AtControllerEpoch(0)}
 	}
 
 	id, minted, wrote, err := mintSealingKey(ctx, a, cfg.Server.IdentityDir, deployment, by, fence...)

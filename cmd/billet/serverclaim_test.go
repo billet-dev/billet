@@ -56,4 +56,19 @@ func TestTheServerRecordsItsClaimWhereTheKeyCommandsReadIt(t *testing.T) {
 			t.Fatalf("the record does not prove the process that wrote it: %v", err)
 		}
 	}
+
+	// A PROMOTION WHOSE RECORD COULD NOT BE WRITTEN LEAVES NO STANDBY'S RECORD: that one
+	// names this process and would refuse past any override while it holds the claim.
+	if err := recordClaim(env, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", 0); err != nil {
+		t.Fatal(err)
+	}
+	oldWrite := writeClaimRecord
+	writeClaimRecord = func(string, claimrecord.Record) error { return errors.New("no space left on /run") }
+	t.Cleanup(func() { writeClaimRecord = oldWrite })
+	if err := recordClaim(env, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", 4); err == nil {
+		t.Fatal("a claim whose record could not be written answered no error")
+	}
+	if _, err := os.Lstat(filepath.Join(dir, claimrecord.FileName)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the standby's record outlived the promotion (%v)", err)
+	}
 }

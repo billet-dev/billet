@@ -1,6 +1,8 @@
 // Package claimrecord is a controller's own record that it holds its deployment's
 // controller claim (#1530): `billet server` writes it once it has claimed, under its
-// unit's runtime directory, and a command that may act only where the claim is held
+// unit's runtime directory, and while it stands by a record saying so, with no epoch,
+// which refuses a key command whatever it is told; a command that may act only where
+// the claim is held
 // (`billet sealing key init` and `rotate`, whose key files are this host's alone) reads
 // it and proves its writer still runs before it believes it, then holds its own ledger
 // write to the record's epoch.
@@ -104,6 +106,18 @@ func Write(dir string, r Record) error {
 	})
 	if err != nil {
 		return fmt.Errorf("claimrecord: write the controller's claim record in %s: %w", dir, err)
+	}
+
+	return nil
+}
+
+// Remove removes the record in dir, if there is one: what a promoted standby does when
+// it could not write its claim's record, so the standby's record, which refuses
+// whatever a key command is told, does not outlive the promotion as a word the process
+// no longer means.
+func Remove(dir string) error {
+	if err := os.Remove(filepath.Join(dir, FileName)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("claimrecord: remove the record in %s: %w", dir, err)
 	}
 
 	return nil

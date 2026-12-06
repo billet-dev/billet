@@ -251,9 +251,22 @@ func recordClaim(env cli.Env, deployment string, epoch int64) error {
 	dir := serverClaimDir
 
 	record, err := claimrecord.Self(deployment, epoch, env.Getenv("INVOCATION_ID"))
-	if err != nil {
-		return err
+	if err == nil {
+		err = writeClaimRecord(dir, record)
 	}
 
-	return claimrecord.Write(dir, record)
+	// A CLAIM THAT COULD NOT BE RECORDED LEAVES NO STANDBY'S RECORD BEHIND: that record
+	// names this same process and would refuse the key commands as on a standby, past
+	// any override, while this process holds the claim; with none they cannot tell.
+	if err != nil && epoch > 0 {
+		if rmErr := claimrecord.Remove(dir); rmErr != nil {
+			err = errors.Join(err, fmt.Errorf("%w; the key commands run here will refuse as on a standby until "+
+				"this server restarts", rmErr))
+		}
+	}
+
+	return err
 }
+
+// writeClaimRecord is claimrecord.Write, a variable so a test can make it fail.
+var writeClaimRecord = claimrecord.Write
