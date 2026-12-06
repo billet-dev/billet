@@ -350,8 +350,8 @@ func printRestoreNext(env cli.Env, a *hostarchive.Archive, sideDir string) {
 		fmt.Fprintf(env.Stdout, "What the node held when the archive was taken (its custody, its root pool's\n")
 		fmt.Fprintf(env.Stdout, "registry, its endings) is in %s, never live:\n", sideDir)
 		fmt.Fprintf(env.Stdout, "every guest it names died with the host. A root pool's drive that survived is\n")
-		fmt.Fprintf(env.Stdout, "wiped and made a pool again (`billet node thin-pool init`), and the origins its\n")
-		fmt.Fprintf(env.Stdout, "registry names there are clones in the store a person releases.\n")
+		fmt.Fprintf(env.Stdout, "wiped and made a pool again (`billet node thin-pool init`); the node's reclaim then\n")
+		fmt.Fprintf(env.Stdout, "releases the old origins under its prefix in the store, which no volume reads.\n")
 	}
 }
 

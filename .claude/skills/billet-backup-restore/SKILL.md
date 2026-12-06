@@ -51,6 +51,7 @@ Each invariant below is one line here and stated in full, with the incident or m
 - **What a node held is restored beside its state, never live.**
 - **The monitor's store is copied from a stopped monitor, and a monitor not proved in quorum is never stopped.**
 - **The units are packaged and not enabled, and the role's timer is off unless the inventory turns it on.**
+- **A restored monitor store is caught up from its OSDs before it first starts, and a restored cluster is started by its daemons, never its target.**
 
 Measured facts for this area, dated: [references/measured-facts.md](references/measured-facts.md).
 
