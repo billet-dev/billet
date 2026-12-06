@@ -338,7 +338,7 @@ func (c *Controller) settleWithoutDiscard(ctx context.Context, ws workspace.Work
 
 // discardHost is a host in contact on store that can take a checkout's discard: at the
 // discard's wire, drained or not, since a drain refuses new work and not the end of old.
-func (c *Controller) discardHost(ctx context.Context, store string) (string, bool) {
+func (c *Controller) discardHost(ctx context.Context, store string, wire int) (string, bool) {
 	if store == "" {
 		return "", false
 	}
@@ -349,11 +349,11 @@ func (c *Controller) discardHost(ctx context.Context, store string) (string, boo
 	}
 
 	for _, h := range hosts {
-		if h.Wire < nodeapi.VersionWorkspaceStore {
+		if h.Wire < wire {
 			continue
 		}
 
-		if target, ok := c.wire.WorkspaceTargetOf(h.Name); ok && target.Wire >= nodeapi.VersionWorkspaceStore {
+		if target, ok := c.wire.WorkspaceTargetOf(h.Name); ok && target.Wire >= wire {
 			return h.Name, true
 		}
 	}
@@ -711,7 +711,7 @@ func (c *Controller) destroy(ctx context.Context, ws workspace.Workspace) error 
 	// registers another store is asked of a host of its own, and the discard names the
 	// store either way, so a host that moved since is refused rather than believed.
 	if c.discardsElsewhere(ctx, volumeNode, store) && len(byNode[volumeNode]) == 0 {
-		if other, ok := c.discardHost(ctx, store); ok {
+		if other, ok := c.discardHost(ctx, store, discardWire(nil)); ok {
 			delete(byNode, volumeNode)
 			volumeNode = other
 		}
@@ -725,25 +725,25 @@ func (c *Controller) destroy(ctx context.Context, ws workspace.Workspace) error 
 
 	for node, ids := range byNode {
 		if _, ok := c.wire.WorkspaceTargetOf(node); !ok {
-			// A HOST AN OPERATOR DECOMMISSIONED TOOK ITS GENERATIONS WITH IT: they were
-			// files on it, and it is gone on the operator's word. The volume lives in the
-			// store, so another host of that store discards it.
+			// A HOST AN OPERATOR DECOMMISSIONED TOOK ITS GENERATIONS' FILES WITH IT, on the
+			// operator's word; their disks, and the volume, live in the store, so another host of
+			// that store discards them (#514).
 			gone, err := c.alloc.NodeDecommissioned(ctx, node)
 			if err != nil || !gone {
 				return err
 			}
 
-			other, ok := c.discardHost(ctx, computes[len(computes)-1].StoreID)
+			other, ok := c.discardHost(ctx, computes[len(computes)-1].StoreID, discardWire(ids))
 			if !ok {
 				return nil
 			}
 
-			node, ids = other, nil
+			node = other
 		}
 
 		res, _, err := c.Ask(ctx, node, nodeapi.CommandWorkspaceDiscard, nodeapi.WorkspaceCommand{
 			Workspace: ws.ID, Volume: ws.Volume, Generations: ids, Store: store,
-		}, nodeplane.WorkspaceDispatch{MinWire: nodeapi.VersionWorkspaceStore})
+		}, nodeplane.WorkspaceDispatch{MinWire: discardWire(ids)})
 		if err != nil {
 			return err
 		}
@@ -754,6 +754,17 @@ func (c *Controller) destroy(ctx context.Context, ws workspace.Workspace) error 
 	}
 
 	return c.alloc.FinishDestroy(ctx, ws.ID, ws.Epoch, workspace.DestroyDiscarded)
+}
+
+// discardWire is the oldest wire a discard naming generations is sent at (#514): one that names
+// any only at the wire that removes them, since a node below it would answer the volume
+// discarded and leave every generation's disks.
+func discardWire(generations []string) int {
+	if len(generations) > 0 {
+		return max(nodeapi.VersionWorkspaceStore, nodeapi.VersionSealedSuspends)
+	}
+
+	return nodeapi.VersionWorkspaceStore
 }
 
 // computes starts every compute lease placed for a workspace, asks again of one
@@ -1059,8 +1070,8 @@ func (c *Controller) compute(ctx context.Context, cmp workspace.Compute) error {
 	// which its run fails.
 	task, end := taskBesideToken(task, proved, cmp.Phase)
 	if end {
-		return c.endStart(ctx, cmp, fmt.Errorf("workspace %s is a scheduled run's, and GitHub gave its owner "+
-			"no token for its repository, so its agent would be asked its prompt beside no checkout", ws.ID))
+		return c.endStart(ctx, cmp, fmt.Errorf("workspace %s's agent is to be asked a task, and GitHub gave its "+
+			"owner no token for its repository, so it would be asked its task beside no checkout", ws.ID))
 	}
 
 	secrets, ready := c.secretsDelivery(ctx, ws, target, c.tokensOf(cmp.ID), proved)

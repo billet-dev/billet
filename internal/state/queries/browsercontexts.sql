@@ -3,14 +3,15 @@
 
 -- name: InsertBrowserContext :exec
 INSERT INTO browser_contexts
-   (id, application_id, external_id, chosen, egress_pool, stealth, epoch, created_at, created_by)
+   (id, application_id, external_id, chosen, egress_pool, stealth, epoch, created_at, created_by,
+    allowed_hosts)
 VALUES (@id, @application_id, @external_id, @chosen, @egress_pool, @stealth, 0, @created_at,
-        @created_by);
+        @created_by, @allowed_hosts);
 
 -- name: ReadBrowserContext :one
 SELECT id, application_id, external_id, chosen, pinned, pinned_golden_id, pinned_chrome,
        egress_pool, stealth, ready_version, epoch, created_at, created_by, deleted_at,
-       deleted_by
+       deleted_by, allowed_hosts
   FROM browser_contexts WHERE id = @id;
 
 -- name: ReadBrowserContextByExternalID :one
@@ -18,7 +19,7 @@ SELECT id, application_id, external_id, chosen, pinned, pinned_golden_id, pinned
 -- unique index holds.
 SELECT id, application_id, external_id, chosen, pinned, pinned_golden_id, pinned_chrome,
        egress_pool, stealth, ready_version, epoch, created_at, created_by, deleted_at,
-       deleted_by
+       deleted_by, allowed_hosts
   FROM browser_contexts
  WHERE application_id = @application_id AND external_id = @external_id AND deleted_at = '';
 

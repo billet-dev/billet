@@ -577,7 +577,11 @@ if [ ! -s /var/lib/billet/kernels/vmlinux ]; then
 fi
 
 # THE IMAGE, ONCE THE NODE HAS REGISTERED: a transient unit waits for its acceptance
-# record and pulls, retrying, each attempt cut off at an hour, then stops. A run again
+# record and pulls, retrying, then stops. An attempt bounds itself by its image's size
+# (#1577: one completed with google-chrome took seventy minutes, and an hour's cut killed
+# it in its import every time), and one that reads no manifest in fifteen minutes ends, so
+# six hours here is only a backstop, and the five minutes after the first signal are its
+# cleanup's. A run again
 # leaves one that is running alone, and starts another in place of one that failed or
 # finished, once the staging has room for it.
 printf '%q ' "${pull[@]}" >"$work/image-pull.cmd"
@@ -588,7 +592,7 @@ active | activating | reloading) ;;
 	systemctl reset-failed billet-pool-image-pull.service >/dev/null 2>&1 || true
 	systemd-run --unit billet-pool-image-pull --no-block --property=Type=oneshot /bin/bash -c \
 		"until [ -s /var/lib/billet/node/image-acceptance.json ]; do sleep 10; done
-		for _ in \$(seq 1 10); do timeout --kill-after=60 3600 $(cat "$work/image-pull.cmd") >>$work/image-pull.log 2>&1 && exit 0; sleep 60; done
+		for _ in \$(seq 1 10); do timeout --kill-after=300 21600 $(cat "$work/image-pull.cmd") >>$work/image-pull.log 2>&1 && exit 0; sleep 60; done
 		exit 1" >>"$work/image-unit.log" 2>&1
 	;;
 esac
