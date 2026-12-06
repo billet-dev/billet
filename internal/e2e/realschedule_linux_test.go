@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -42,14 +43,20 @@ import (
 // and the GitHub ids of its writer, its organisation and the repository, read from a root-only
 // 0600 file BILLET_TEST_SCHEDULE_TOKENS names. The App's key never reaches this host.
 type mintedTokens struct {
-	Token          string    `json:"token"`
-	ExpiresAt      time.Time `json:"expires_at"`
-	Repository     string    `json:"repository"`
-	RepositoryID   int64     `json:"repository_id"`
-	Writer         string    `json:"writer"`
-	WriterID       int64     `json:"writer_id"`
-	Organisation   string    `json:"organisation"`
-	OrganisationID int64     `json:"organisation_id"`
+	Token     string    `json:"token"`
+	ExpiresAt time.Time `json:"expires_at"`
+	// ReadToken and OpenToken, where the minter wrote them, are tokens of the repository with
+	// exactly the permissions production mints a branch's read and an open with (contents and
+	// pull_requests read; pull_requests write and contents read): the read and the open are
+	// then GitHub's answer to production's grant, never the workspace token's wider one.
+	ReadToken      string `json:"read_token,omitempty"`
+	OpenToken      string `json:"open_token,omitempty"`
+	Repository     string `json:"repository"`
+	RepositoryID   int64  `json:"repository_id"`
+	Writer         string `json:"writer"`
+	WriterID       int64  `json:"writer_id"`
+	Organisation   string `json:"organisation"`
+	OrganisationID int64  `json:"organisation_id"`
 }
 
 // mintedTokensFloor is how long the token must still live when the run starts, longer than the
@@ -236,65 +243,146 @@ func (a mintedAccess) ProveGranteeWriter(context.Context, string, alloc.ProvedOw
 	return github.ErrNoWriteAccess
 }
 
-// mintedPulls is the schedule controller's read of a run's branch over the minted token:
-// whether the repository holds it, and the newest pull request whose head it is in that very
-// repository by id.
+// mintedPulls is the schedule controller's GitHub over the minted tokens: the branch read and
+// the open are production's own (github.BranchStateWith, github.OpenPullRequestWith), mapped as
+// internal/app's schedulePulls maps them, with the owner's proof and the mint the stand-ins.
 type mintedPulls struct{ m mintedTokens }
 
-// Open opens nothing yet: a run's open over the minted token is PR 3's (#1321), and until then
-// it is could-not-tell.
-func (mintedPulls) Open(context.Context, schedulectl.OpenAsk) schedulectl.Opened {
-	return schedulectl.Opened{}
+// tokenFor is the minted token a read or an open is made with: production's own grant where the
+// minter wrote it, else the workspace's.
+func (p mintedPulls) tokenFor(narrow string) github.RepositoryToken {
+	bearer := narrow
+	if bearer == "" {
+		bearer = p.m.Token
+	}
+
+	return github.NewRepositoryToken(bearer, p.m.ExpiresAt, p.m.RepositoryID, p.m.Repository)
+}
+
+// defaultBranch is the repository's default branch, as GitHub says, or none.
+func (p mintedPulls) defaultBranch(ctx context.Context) string {
+	status, body, err := p.m.api(ctx, http.MethodGet, "/repositories/"+strconv.FormatInt(p.m.RepositoryID, 10), nil,
+		"application/vnd.github+json")
+	if err != nil || status != http.StatusOK {
+		return ""
+	}
+
+	var repo struct {
+		FullName      string `json:"full_name"`
+		DefaultBranch string `json:"default_branch"`
+	}
+
+	if json.Unmarshal(body, &repo) != nil || !strings.EqualFold(repo.FullName, p.m.Repository) {
+		return ""
+	}
+
+	return repo.DefaultBranch
 }
 
 func (p mintedPulls) Find(ctx context.Context, repository string, repositoryID int64, branch string,
 ) schedulectl.PullRequest {
-	unknown := schedulectl.PullRequest{Pushed: schedule.Unknown}
-
 	if !strings.EqualFold(repository, p.m.Repository) || repositoryID != p.m.RepositoryID {
-		return unknown
+		return schedulectl.PullRequest{Pushed: schedule.Unknown}
 	}
 
-	status, _, err := p.m.api(ctx, http.MethodGet, "/repos/"+repository+"/branches/"+url.PathEscape(branch), nil,
-		"application/vnd.github+json")
+	defaultBranch := p.defaultBranch(ctx)
+	if defaultBranch == "" {
+		return schedulectl.PullRequest{Pushed: schedule.Unknown}
+	}
+
+	got, err := github.BranchStateWith(ctx, githubHTTP, "", p.tokenFor(p.m.ReadToken), branch)
 
 	switch {
 	case err != nil:
-		return unknown
-	case status == http.StatusNotFound:
-		return schedulectl.PullRequest{Pushed: schedule.NotPushed}
-	case status != http.StatusOK:
-		return unknown
+		return schedulectl.PullRequest{Pushed: schedule.Unknown}
+	case !got.Pushed:
+		return schedulectl.PullRequest{Pushed: schedule.NotPushed, DefaultBranch: defaultBranch}
 	}
 
-	status, body, err := p.m.api(ctx, http.MethodGet, "/repos/"+repository+"/pulls?state=all&head="+
-		url.QueryEscape(p.m.Organisation+":"+branch), nil, "application/vnd.github+json")
-	if err != nil || status != http.StatusOK {
-		return schedulectl.PullRequest{Pushed: schedule.Pushed}
+	return schedulectl.PullRequest{Pushed: schedule.Pushed, Head: got.Head, Number: got.PRNumber, URL: got.PRURL,
+		Open: got.PROpen, DefaultBranch: defaultBranch}
+}
+
+// Open opens the run's pull request as production does once its owner is proved and its token
+// minted: into the schedule's ref where GitHub says it is a branch, else the default branch.
+func (p mintedPulls) Open(ctx context.Context, ask schedulectl.OpenAsk) schedulectl.Opened {
+	if !strings.EqualFold(ask.Repository, p.m.Repository) || ask.RepositoryID != p.m.RepositoryID ||
+		ask.OwnerID != p.m.WriterID || ask.OrganisationID != p.m.OrganisationID {
+		return schedulectl.Opened{Told: true, Refused: schedule.PublishNoWriteAccess}
 	}
 
-	var pulls []struct {
-		Number  int    `json:"number"`
-		HTMLURL string `json:"html_url"`
-		Head    struct {
-			Ref  string `json:"ref"`
-			Repo *struct {
-				ID int64 `json:"id"`
-			} `json:"repo"`
-		} `json:"head"`
+	defaultBranch := p.defaultBranch(ctx)
+	if defaultBranch == "" {
+		return schedulectl.Opened{}
 	}
 
-	if err := json.Unmarshal(body, &pulls); err != nil {
-		return schedulectl.PullRequest{Pushed: schedule.Pushed}
-	}
+	tok := p.tokenFor(p.m.OpenToken)
+	base := defaultBranch
 
-	for _, pr := range pulls {
-		if pr.Number > 0 && pr.Head.Ref == branch && pr.Head.Repo != nil && pr.Head.Repo.ID == repositoryID {
-			return schedulectl.PullRequest{Pushed: schedule.Pushed, Number: pr.Number, URL: pr.HTMLURL}
+	if ask.Base != "" && ask.Base != defaultBranch {
+		got, err := github.BranchStateWith(ctx, githubHTTP, "", tok, ask.Base)
+		if err != nil {
+			return schedulectl.Opened{}
+		}
+
+		if got.Pushed {
+			base = ask.Base
 		}
 	}
 
-	return schedulectl.PullRequest{Pushed: schedule.Pushed}
+	if ask.Head == "" || ask.Head == base || ask.Head == defaultBranch {
+		return schedulectl.Opened{Told: true, Refused: schedule.PublishBaseBranch}
+	}
+
+	opened, err := github.OpenPullRequestWith(ctx, githubHTTP, "", tok, github.PullRequestAsk{
+		Repository: p.m.Repository, RepositoryID: p.m.RepositoryID, Head: ask.Head, Base: base, Title: ask.Title,
+		Body: ask.Body})
+
+	switch {
+	case err == nil:
+		return schedulectl.Opened{Told: true, Number: opened.Number, URL: opened.URL}
+	case errors.Is(err, github.ErrPullRequestExists):
+		return schedulectl.Opened{Told: true, Exists: true}
+	case errors.Is(err, github.ErrNoCommitsBetween):
+		return schedulectl.Opened{Told: true, Refused: schedule.PublishNoCommits}
+	case errors.Is(err, github.ErrHeadIsBase):
+		return schedulectl.Opened{Told: true, Refused: schedule.PublishBaseBranch}
+	}
+
+	return schedulectl.Opened{}
+}
+
+// confirmOpened asks GitHub, as the run's own record cannot say, that the pull request the run
+// recorded is open, from the run's branch of the repository into its default branch, at a commit
+// that holds the run's file.
+func confirmOpened(t *testing.T, m mintedTokens, run schedule.Run, branch string) {
+	t.Helper()
+
+	status, body, err := m.api(t.Context(), http.MethodGet, "/repos/"+m.Repository+"/pulls/"+
+		strconv.Itoa(run.PRNumber), nil, "application/vnd.github+json")
+	if err != nil || status != http.StatusOK {
+		t.Errorf("GitHub's read of pull request %d answered %d, %v", run.PRNumber, status, err)
+
+		return
+	}
+
+	var pr struct {
+		State   string `json:"state"`
+		HTMLURL string `json:"html_url"`
+		Head    struct {
+			Ref string `json:"ref"`
+			SHA string `json:"sha"`
+		} `json:"head"`
+	}
+
+	if err := json.Unmarshal(body, &pr); err != nil || pr.State != "open" || pr.Head.Ref != branch ||
+		pr.HTMLURL != run.PRURL {
+		t.Errorf("GitHub says pull request %d is %s from %q at %s (%v); want open from %s", run.PRNumber, pr.State,
+			pr.Head.Ref, pr.HTMLURL, err, branch)
+	}
+
+	t.Logf("MEASURED: GitHub says pull request %d is %s from %s at %.12s", run.PRNumber, pr.State, pr.Head.Ref,
+		pr.Head.SHA)
 }
 
 // endMinted closes the run's pull request when it opened one, deletes its branch, and revokes
@@ -458,12 +546,12 @@ func keepTranscripts(t *testing.T, sh *homeShell, instance string) {
 // workspace of their own, through BILLET_TEST_LOGIN_HOLD; a schedule of theirs is fired; the
 // control plane proves them again by GitHub's ids, opens the run's workspace from a golden of
 // the repository, and its agent, Claude Code, is asked the schedule's prompt where its
-// conversation begins, with nobody at its terminal. The run ends on the agent's own finish,
-// records the branch and the pull request GitHub says has it as its head, and asks its
-// workspace's guarded removal. On the way it records what the real agent does with the
-// prompt beside --remote-control and --session-id, what its pane shows (classified in the log,
-// kept whole only in BILLET_TEST_PANE_DIR on the host), and how it opened the pull request. At
-// its end the pull request is closed, its branch deleted, and the agent signed out.
+// conversation begins, with nobody at its terminal. The agent only commits: billet publishes
+// (ADR-056), pushing the run's branch through its guest and opening its pull request, and the
+// run records it opened by billet, on GitHub's word, and asks its workspace's guarded removal.
+// On the way it records what the real agent was started with and what its pane shows
+// (classified in the log, kept whole only in BILLET_TEST_PANE_DIR on the host). At its end the
+// pull request is closed, its branch deleted, and the agent signed out.
 //
 // It skips without BILLET_TEST_LOGIN_HOLD and the test organisation's workspaces App, as
 // well as wherever the homes test does.
@@ -731,14 +819,12 @@ func TestRealFirecrackerAScheduledRunOpensAPullRequest(t *testing.T) {
 		t.Fatalf("the owner's home is not signed in after the hold; a scheduled run's agent could not start")
 	}
 
-	// THE SCHEDULE, in auto so its agent works with nobody to approve it, and never stops at
-	// bypassPermissions' one-time dialog (measured 2026-12-05, Claude Code 2.1.331).
+	// THE SCHEDULE, in auto so its agent works with nobody to approve it. It only commits on a
+	// branch of its own: billet pushes the branch and opens the pull request (ADR-056).
 	branch = "billet/" + nonce
-	prompt := fmt.Sprintf("In this repository: create a branch named %s, add a file named %s.md whose only "+
-		"line is %s, commit it, push the branch to origin, and open a pull request from it into the default "+
-		"branch titled %q. Open the pull request with the GitHub CLI (gh); if gh is not signed in, set GH_TOKEN "+
-		"from git's credential helper for https://github.com first. When the pull request is open, stop.",
-		branch, nonce, nonce, nonce)
+	prompt := fmt.Sprintf("In this repository: create and switch to a branch named %s, add a file named %s.md "+
+		"whose only line is %s, and commit it. Do not push and do not open a pull request: that is done for you "+
+		"once you finish. When the commit is made, stop.", branch, nonce, nonce)
 
 	sched, err := s.alloc.CreateSchedule(t.Context(), alloc.ScheduleRequest{
 		Owner: live.Writer, Organisation: live.Organisation, OwnerID: owner.User, OrganisationID: owner.Organisation,
@@ -802,10 +888,6 @@ func TestRealFirecrackerAScheduledRunOpensAPullRequest(t *testing.T) {
 		t.Fatal("the scheduled agent stopped at Claude Code's bypassPermissions dialog")
 	}
 
-	gh, _ := shRun.run(t, "sudo -u runner timeout 20 gh auth status </dev/null >/dev/null 2>&1 && echo signed-in || "+
-		"echo not-signed-in")
-	t.Logf("MEASURED: the GitHub CLI in the run's guest, before the agent sets anything: %s", gh)
-
 	var ended schedule.Run
 
 	// ITS PANE KEPT EVERY HALF MINUTE WHILE IT RUNS, AND ONCE AS IT ENDS, so a stuck agent, or
@@ -837,15 +919,17 @@ func TestRealFirecrackerAScheduledRunOpensAPullRequest(t *testing.T) {
 	})
 
 	opened = ended.PRNumber
-	t.Logf("MEASURED: the run ended %s/%s, agent %q (%s), branch %q %s, pull request %d %s, removal %q",
-		ended.Outcome, ended.Reason, ended.AgentState, ended.AgentEvent, ended.Branch, ended.BranchPushed,
-		ended.PRNumber, ended.PRURL, ended.Removal)
+	t.Logf("MEASURED: the run ended %s/%s, agent %q (%s), branch %q %s, published %q (%q) by %q, pull request %d "+
+		"%s, removal %q", ended.Outcome, ended.Reason, ended.AgentState, ended.AgentEvent, ended.Branch,
+		ended.BranchPushed, ended.Publish, ended.PublishDetail, ended.PRBy, ended.PRNumber, ended.PRURL, ended.Removal)
 
 	if ended.Outcome != schedule.OutcomeFinished || ended.Branch != branch || ended.BranchPushed != schedule.Pushed ||
-		ended.PRNumber == 0 {
+		ended.Publish != schedule.PublishOpened || ended.PRBy != schedule.PRByBillet || ended.PRNumber == 0 {
 		t.Errorf("the run ended %+v; want finished on its agent's word, its branch %s pushed and its pull request "+
-			"recorded", ended, branch)
+			"opened by billet", ended, branch)
 	}
+
+	confirmOpened(t, live, ended, branch)
 
 	if ended.Removal != schedule.RemovalRequested && ended.Removal != schedule.RemovalRemoved &&
 		ended.Removal != schedule.RemovalRefused {
