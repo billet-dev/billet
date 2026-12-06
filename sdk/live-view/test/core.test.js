@@ -111,6 +111,17 @@ test("a point on the picture is the page's point in its CSS pixels, at any zoom"
   assert.equal(toPage(null, rect, 50, 50), null, "no frame yet");
 });
 
+test("a point on the picture is mapped by the frame's size alone, whatever its scroll says", () => {
+  // THE ENGINE'S META AS A SCROLLED PAGE'S FRAME CARRIES IT: its scroll offsets, scale and top
+  // offset are not added (measured on Chrome 158, internal/guestbrowser's
+  // TestRealChromeMapsAPointOnThePictureOntoThePage, 2026-12-05).
+  const scrolled = { ...meta, scroll_x: 100, scroll_y: 300, page_scale: 1, offset_top: 0 };
+  const rect = { left: 10, top: 20, width: 200, height: 400 };
+  assert.deepEqual(toPage(scrolled, rect, 10, 20), { x: 0, y: 0 });
+  assert.deepEqual(toPage(scrolled, rect, 110, 220), { x: 200, y: 400 });
+  assert.deepEqual(toPage(scrolled, rect, 210, 420), { x: 400, y: 800 });
+});
+
 test("pointer and touch frames name the page and document the frame showed, within the engine's bounds", () => {
   const p = body(pointerFrame(meta, "down", { x: 5, y: 6 }, { buttons: 99, shiftKey: true, ctrlKey: true },
     { button: "left", clicks: 9 }));

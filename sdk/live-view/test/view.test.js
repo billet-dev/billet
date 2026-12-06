@@ -12,6 +12,7 @@ let doc;
 let decode;
 let realPerformance;
 let realWebSocket;
+let decodes;
 
 class Classes {
   constructor() {
@@ -169,7 +170,11 @@ beforeEach(() => {
   realWebSocket = Object.getOwnPropertyDescriptor(globalThis, "WebSocket");
   Object.defineProperty(globalThis, "WebSocket", { value: FakeSocket, configurable: true, writable: true });
   decode = () => Promise.resolve({ width: 10, height: 10, close() {} });
-  globalThis.createImageBitmap = (blob) => decode(blob);
+  decodes = 0;
+  globalThis.createImageBitmap = (blob) => {
+    decodes++;
+    return decode(blob);
+  };
   realPerformance = Object.getOwnPropertyDescriptor(globalThis, "performance");
   Object.defineProperty(globalThis, "performance", { value: { now: () => now }, configurable: true, writable: true });
   mock.timers.enable({ apis: ["setTimeout"] });
@@ -310,6 +315,21 @@ test("a page list that could not be read, whole or in any entry, does not pause 
   assert.deepEqual(paused.ended().map((e) => e.why), ["no-picture"], "a page it can read among them does");
 });
 
+test("a view that goes to the background as it waits waits again until it shows", () => {
+  const { ended } = connected();
+  tick(DISPLAY_WAIT / 2);
+  doc.hidden = true;
+  doc.dispatch("visibilitychange");
+  tick(DISPLAY_WAIT * 2);
+  assert.deepEqual(ended(), [], "hidden, it does not end for want of a picture");
+  doc.hidden = false;
+  doc.dispatch("visibilitychange");
+  tick(DISPLAY_WAIT - 100);
+  assert.deepEqual(ended(), [], "shown again, a whole wait starts");
+  tick(200);
+  assert.deepEqual(ended().map((e) => e.why), ["no-picture"]);
+});
+
 test("a view in the background waits until it shows", () => {
   doc.hidden = true;
   const { ended } = connected();
@@ -340,13 +360,18 @@ test("a view that ended reads nothing more, and a decode settling after shows an
   });
   const { view, events } = connected();
   view.draw(screen());
+  view.draw(screen());
+  view.draw(screen());
   tick(DISPLAY_WAIT + DECODE_GRACE + 100);
   assert.deepEqual(events.filter((e) => e.type === "ended").map((e) => e.why), ["no-picture"]);
   const status = view.status.textContent;
   view.onMessage(message(KIND.input, { held: true }));
   assert.equal(view.held, false, "a message after the end is not read");
-  resolve({ width: 10, height: 10, close() {} });
+  let closed = 0;
+  resolve({ width: 10, height: 10, close: () => closed++ });
   await settle();
+  assert.equal(closed, 1, "the late picture is let go");
+  assert.equal(decodes, 1, "the frame waiting behind it is never decoded");
   assert.equal(view.status.textContent, status, "the late picture says nothing");
   assert.equal(view.root.classList.contains("showing"), false, "and shows nothing");
   assert.deepEqual(events.filter((e) => e.type === "input"), [], "nor tells the embedder anything");
@@ -366,6 +391,27 @@ test("a decode failing after the view ended says nothing", async () => {
   reject(new Error("not a picture"));
   await settle();
   assert.equal(view.status.textContent, status);
+});
+
+test("a page list read as the view ends writes nothing more", () => {
+  const { view, ended } = connected();
+  view.onPages({ pages: [] });
+  // THE WAIT STARTS WITH A PAGE AND PASSES before any timer asks: the list that ends it is read.
+  view.display.pages(1, now);
+  now += DISPLAY_WAIT + 1;
+  view.onPages({ pages: [{ id: "a" }, { id: "b" }] });
+  assert.deepEqual(ended().map((e) => e.why), ["no-picture"]);
+  assert.deepEqual(view.pagesSelect.children, [], "no page is listed on an ended view");
+  assert.equal(view.root.classList.contains("tabs"), false);
+});
+
+test("a view shows its page menu for two pages it can read, never for one", () => {
+  const { view } = connected();
+  view.onPages({ pages: [{ id: "a" }, { title: "no id" }] });
+  assert.equal(view.root.classList.contains("tabs"), false, "one page it can read");
+  view.onPages({ pages: [{ id: "a" }, { id: "b" }] });
+  assert.equal(view.root.classList.contains("tabs"), true, "two");
+  assert.equal(view.pagesSelect.children.length, 2);
 });
 
 test("a view's end keeps no timer for its first display", () => {
@@ -462,18 +508,48 @@ test("a second text area of another kind drops what was composed for the first",
   assert.equal(view.field, field);
   assert.equal(view.mirror.discarding, "composing");
   assert.equal(field.value, SENTINEL);
+  assert.equal(field.getAttribute("autocomplete"), "off", "an input in a text area's role offers nothing to fill");
+});
+
+test("an input that was a text area's is an input's again: Enter is a key, one line, its own role", () => {
+  const { view, field, focus } = tapped();
+  focus({ tag: "textarea" });
+  focus({ tag: "input", type: "text" });
+  assert.equal(view.field, field);
+  assert.equal(field.dataset.role, "input");
+  assert.equal(field.getAttribute("enterkeyhint"), "go");
+  assert.equal(field.getAttribute("aria-multiline"), null);
+  field.dispatch("keydown", { key: "Enter", isComposing: false, preventDefault() {} });
+  const typed = sent().filter((f) => f.kind === KIND.text || f.kind === KIND.key);
+  assert.deepEqual(typed.filter((f) => f.kind === KIND.text), [], "no new line typed");
+  assert.ok(typed.some((f) => f.kind === KIND.key), "Enter pressed");
 });
 
 test("a second tap before the page names a field drops what the first's was composing", () => {
   const { view, field, compose, focus } = tapped();
   compose();
+  field.value = SENTINEL + "\u3042";
   view.focusMirror();
   assert.equal(view.field, field, "the same plain field, for the same keyboard");
   assert.equal(view.mirror.discarding, "composing", "what was composed for the first tap is dropped");
+  assert.equal(view.mirror.composing, false);
+  assert.equal(field.value, SENTINEL, "and the field emptied");
   assert.equal(field.dataset.provisional, "1", "and the field is the second tap's own");
   focus({ tag: "textarea" });
   assert.equal(view.field, field);
   assert.equal(view.mirror.discarding, "composing", "never carried into the text area the second names");
+});
+
+test("a second tap with nothing being composed drops nothing, and what is typed next is sent", () => {
+  const { view, field } = tapped();
+  view.focusMirror();
+  assert.equal(view.mirror.discarding, "", "nothing waits to be dropped");
+  let prevented = 0;
+  field.dispatch("beforeinput", { inputType: "insertText", data: "a", isComposing: false, cancelable: true,
+    preventDefault: () => prevented++ });
+  const typed = sent().filter((f) => f.kind === KIND.text);
+  assert.equal(typed.length, 1, "the person's typing is sent");
+  assert.equal(typed[0].value.text, "a");
 });
 
 test("what is composed after a second tap goes on into the text area it names", () => {

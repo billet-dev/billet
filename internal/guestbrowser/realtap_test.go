@@ -259,13 +259,11 @@ func squareInAFrame(t *testing.T, addr string, scale, left, top float64, before 
 // tapAt sends a click or a touch through the engine's input port at at, on the page and
 // document meta names, and answers the id of what the page says the first event of that
 // kind since landed on and where the page saw it, or false when none came within five
-// seconds. A touch's compatibility mouse events are let land before it answers, so none
-// is taken for the next tap's.
+// seconds. A touch's compatibility mouse events are never taken for a mouse's: each case
+// taps by mouse before it touches, on a document of its own.
 func tapAt(t *testing.T, r *realEngine, session string, input net.Conn, meta frameMeta, kind string, at [2]float64,
 ) (string, [2]float64, bool) {
 	t.Helper()
-
-	defer time.Sleep(300 * time.Millisecond)
 
 	var before int
 

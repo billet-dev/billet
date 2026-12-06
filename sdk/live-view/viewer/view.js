@@ -320,7 +320,8 @@ export class LiveView {
         this.drawing = false;
         const next = this.pending;
         this.pending = null;
-        if (next && !this.over) {
+        // A FRAME WAITING ON A VIEW THAT ENDED is drawn by no one: draw returns.
+        if (next) {
           this.draw(next);
         }
       });
@@ -1010,7 +1011,6 @@ export class LiveView {
     }
     this.over = true;
     this.held = false;
-    this.pending = null;
     clearTimeout(this.displayTimer);
     if (this.onVisibility) {
       document.removeEventListener("visibilitychange", this.onVisibility);
