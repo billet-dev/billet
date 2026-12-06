@@ -1045,7 +1045,7 @@ func (p *Provider) discardGenerations(ctx context.Context, workspace, volume str
 	}
 
 	for _, generation := range generations {
-		if err := suspensions.DiscardSuspended(ctx, generation, p.owner); err != nil {
+		if err := suspensions.DiscardSuspended(ctx, generation, p.owner, workspace); err != nil {
 			return fmt.Errorf("firecracker: discard workspace %s's generation %s: %w", workspace, generation, err)
 		}
 

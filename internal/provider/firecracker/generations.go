@@ -324,32 +324,81 @@ func atEnd(dec *json.Decoder) bool {
 
 // generationComplete reports whether workspace's generation's record is durable, and is the
 // suspension of source's VMM: a suspension past its point of no return. Anything unread, or a
-// record of another source, is an error, never "not complete".
+// record of another source, is an error, never "not complete"; and so is a generation whose
+// directory is not there, since a suspension makes it before it begins (a state volume not
+// mounted, or restored from before it, holds no record and says nothing of one).
+//
+// JUDGED BY ITS IDENTITY ALONE (identifyGenerationRecord): a teardown needs only whose
+// suspension it is, and a record a later billet would read whole is still this one's, so a
+// change to what a record holds never keeps a jail from its teardown.
 func (p *Provider) generationComplete(workspace, generation, source string) (bool, error) {
-	_, rec, found, err := p.readGenerationRecord(workspace, generation)
-
-	switch {
-	case err != nil:
-		return false, err
-	case found && rec.Source != source:
-		return false, fmt.Errorf("firecracker: generation %s's record is the suspension of %s, not %s", generation,
-			rec.Source, bounded(source))
-	case !found:
-		return false, nil
-	}
-
-	// COMPLETE ONLY ONCE DURABLE: a record a crashed write linked and never synced is made so
-	// before anything is done on its word.
 	dir, err := p.generationDir(workspace, generation)
 	if err != nil {
 		return false, err
 	}
 
+	switch info, err := os.Lstat(dir); {
+	case err != nil:
+		return false, fmt.Errorf("firecracker: generation %s's directory is not there to say whether it is complete: "+
+			"%w", generation, err)
+	case !info.IsDir():
+		return false, fmt.Errorf("firecracker: generation %s's directory is not one billet makes", generation)
+	}
+
+	raw, err := regularfile.ReadFile(filepath.Join(dir, generationRecordFile), maxGenerationRecord,
+		regularfile.Options{NoFollow: true})
+
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return false, nil
+	case err != nil:
+		return false, fmt.Errorf("firecracker: read generation %s's record: %w", generation, err)
+	}
+
+	if err := p.identifyGenerationRecord(raw, workspace, generation, source); err != nil {
+		return false, err
+	}
+
+	// COMPLETE ONLY ONCE DURABLE: a record a crashed write linked and never synced is made so
+	// before anything is done on its word.
 	if err := p.syncGenerationDirs(dir); err != nil {
 		return false, err
 	}
 
 	return true, nil
+}
+
+// generationIdentity is what a generation's record says of whose suspension it is, read apart
+// from the rest, which a later billet may change.
+type generationIdentity struct {
+	Deployment string `json:"deployment"`
+	Workspace  string `json:"workspace"`
+	Generation string `json:"generation"`
+	Source     string `json:"source"`
+}
+
+// identifyGenerationRecord refuses raw unless it is one JSON object naming this deployment,
+// workspace, generation and source.
+func (p *Provider) identifyGenerationRecord(raw []byte, workspace, generation, source string) error {
+	var id generationIdentity
+
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if err := dec.Decode(&id); err != nil || !atEnd(dec) {
+		return fmt.Errorf("firecracker: generation %s's record is not one billet writes", generation)
+	}
+
+	switch {
+	case id.Deployment != p.owner:
+		return fmt.Errorf("firecracker: generation %s's record is deployment %s's, not this one's", generation,
+			bounded(id.Deployment))
+	case id.Workspace != workspace || id.Generation != generation:
+		return fmt.Errorf("firecracker: the record under generation %s names another", generation)
+	case id.Source != source:
+		return fmt.Errorf("firecracker: generation %s's record is the suspension of %s, not %s", generation,
+			bounded(id.Source), bounded(source))
+	}
+
+	return nil
 }
 
 // syncGenerationDirs makes dir's entries durable, and its own name and its workspace's under
@@ -433,6 +482,10 @@ func (p *Provider) writeGenerationClaim(workspace, generation string, claim gene
 		install := durablefile.Installer{}.Install
 		if !found {
 			install = durablefile.Installer{}.InstallNew
+
+			if p.beforeFirstClaim != nil {
+				p.beforeFirstClaim()
+			}
 		}
 
 		_, err = install(dir, generationClaimFile, 0o600, func(w io.Writer) error {

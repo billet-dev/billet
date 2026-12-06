@@ -1306,11 +1306,25 @@ func probeCacheBucket(
 }
 
 // scratchSummary says whether this host can make a suspended workspace's encrypted scratch,
-// from the provider's answer: what is missing when it cannot.
+// from the provider's answer: what is missing when it cannot, and what could not be told apart
+// from it, never read as missing. One line, each of the provider's lines its own clause.
 func scratchSummary(err error) string {
-	if err != nil {
-		return "workspace suspensions: none here, " + strings.TrimPrefix(err.Error(), "firecracker: ")
+	if err == nil {
+		return "workspace suspensions: an encrypted scratch can be made here (dmsetup, losetup, mkfs.ext4, dm_crypt)"
 	}
 
-	return "workspace suspensions: an encrypted scratch can be made here (dmsetup, losetup, mkfs.ext4, dm_crypt)"
+	var clauses []string
+
+	for line := range strings.Lines(err.Error()) {
+		if clause := strings.ReplaceAll(strings.TrimSpace(line), "firecracker: ", ""); clause != "" {
+			clauses = append(clauses, clause)
+		}
+	}
+
+	said := strings.Join(clauses, "; ")
+	if strings.Contains(said, "could not be told") && !strings.Contains(said, "without") {
+		return "workspace suspensions: could not tell whether this host can make them, " + said
+	}
+
+	return "workspace suspensions: none here, " + said
 }

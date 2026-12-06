@@ -3002,31 +3002,39 @@ func (a *Allocator) RegisterNode(ctx context.Context, reg NodeRegistration) (int
 		suspends := reg.SuspendsWorkspaces && reg.RunsWorkspaces && reg.WireVersion >= SuspendsWireVersion
 
 		// A NODE THAT WITHDRAWS SUSPENDING STRANDS NO GENERATION IT HOLDS (#514), refused in this
-		// transaction before it says less: a generation written, complete, eligible or claimed
-		// there is resumed only by that node, of that store and site, suspending. Withdrawn is
-		// a wire below the one that seals a generation, a node that runs workspaces now and
-		// does not say it suspends, or one that moved its backend, its site or its store.
+		// transaction before it says less: a generation there is resumed or discarded only by that
+		// node, of that backend, site and store. Withdrawn is a wire below the one that seals a
+		// generation, a node that runs workspaces now and does not say it suspends, or one that
+		// moved its backend, its site or its store (ListWorkspacesHoldingGenerationsOnNode says
+		// which generations each holds back).
 		//
 		// A NODE NOT YET READY IS NOT ONE THAT WITHDREW: it registers before its sweep readies
 		// its workspaces, runs none until then, and says it suspends once it does, so refusing
 		// it would refuse the only registration that could get it there. Nor is a store that
-		// could not say what it is now.
+		// could not say what it is now, which keeps the one recorded while a generation needs it,
+		// so a move after it is still judged against that store.
 		store := strings.TrimSpace(reg.GoldenStore)
-		withdraws := reg.WireVersion < SuspendsWireVersion ||
-			(reg.RunsWorkspaces && !reg.SuspendsWorkspaces) ||
-			(existed && (current != string(kind) || currentSite != reg.Site)) ||
-			(existed && existing.GoldenStore != "" && store != "" && store != existing.GoldenStore)
+		moved := existed && (current != string(kind) || currentSite != reg.Site ||
+			(existing.GoldenStore != "" && store != "" && store != existing.GoldenStore))
+		withdraws := moved || reg.WireVersion < SuspendsWireVersion || (reg.RunsWorkspaces && !reg.SuspendsWorkspaces)
+		unsaid := existed && existing.GoldenStore != "" && store == ""
 
-		if withdraws {
-			held, err := q.ListWorkspacesHoldingGenerationsOnNode(ctx, name)
+		if withdraws || unsaid {
+			held, err := q.ListWorkspacesHoldingGenerationsOnNode(ctx, ledgerdb.ListWorkspacesHoldingGenerationsOnNodeParams{
+				Node: name, Moved: boolInt(moved || unsaid),
+			})
 			if err != nil {
 				return fmt.Errorf("alloc: read which workspaces' generations node %s holds: %w", name, err)
 			}
 
-			if len(held) > 0 {
-				return fmt.Errorf("%w: node %s holds generations of workspaces %s, which only it resumes, suspending "+
-					"at wire %d or later on the backend, site and store it holds them in; register it so again, or "+
-					"decommission it", ErrSuspensionsHeld, name, strings.Join(held, ", "), SuspendsWireVersion)
+			switch {
+			case withdraws && len(held) > 0:
+				return fmt.Errorf("%w: node %s holds generations of workspaces %s, which only it resumes or "+
+					"discards, suspending at wire %d or later on the backend, site and store it holds them in; "+
+					"register it so again, or decommission it", ErrSuspensionsHeld, name, strings.Join(held, ", "),
+					SuspendsWireVersion)
+			case unsaid && len(held) > 0:
+				store = existing.GoldenStore
 			}
 		}
 

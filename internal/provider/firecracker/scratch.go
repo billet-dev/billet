@@ -305,11 +305,14 @@ func (p *Provider) mapScratch(ctx context.Context, s scratchRecord, loop string,
 		return fmt.Errorf("firecracker: draw the scratch %s's key: %w", s.Mapper, err)
 	}
 
-	// THE KEY IN NO STRING: encoded into bytes that are cleared, as the key and the table are.
+	// THE KEY IN NO STRING, AND IN ONE BUFFER: encoded into bytes that are cleared, and the
+	// table built in one allocation large enough that no append moves it, so clearing it clears
+	// every copy.
 	encoded := make([]byte, hex.EncodedLen(len(key)))
 	hex.Encode(encoded, key)
 
-	table := fmt.Appendf(nil, "0 %d crypt aes-xts-plain64 ", size/512)
+	table := make([]byte, 0, 256+len(loop))
+	table = fmt.Appendf(table, "0 %d crypt aes-xts-plain64 ", size/512)
 	table = append(table, encoded...)
 	table = fmt.Appendf(table, " 0 %s 0\n", loop)
 
@@ -350,6 +353,20 @@ func (p *Provider) removeScratch(ctx context.Context, s scratchRecord) error {
 	for _, loop := range loops {
 		if _, err := p.run(ctx, losetupBinary, []string{"--detach", loop}); err != nil {
 			return fmt.Errorf("firecracker: detach %s from the scratch %s: %w", loop, s.File, err)
+		}
+	}
+
+	// PROVED DETACHED BY THE KERNEL'S LISTING, never by losetup's answer: a loop device something
+	// still holds is only marked to detach when it is let go, and the file stays its backing.
+	if len(loops) > 0 {
+		left, err := p.scratchLoops(ctx, s.File)
+		if err != nil {
+			return err
+		}
+
+		if len(left) > 0 {
+			return fmt.Errorf("firecracker: %s still back the scratch %s after their detach", strings.Join(left, ", "),
+				s.File)
 		}
 	}
 
@@ -476,8 +493,13 @@ func execRunnerInput(ctx context.Context, bin string, args []string, input []byt
 	cmd.WaitDelay = waitDelay
 	cmd.Stdin = bytes.NewReader(input)
 
-	// AN EXIT ERROR SAYS ITS STATUS ALONE, its captured standard error never read.
+	// AN EXIT ERROR SAYS ITS STATUS ALONE, its captured standard error never read nor carried:
+	// the error wraps no *exec.ExitError, whose Stderr a caller could take out of it.
 	out, err := cmd.Output()
+	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
+		return nil, fmt.Errorf("%s: exit status %d", filepath.Base(bin), exitErr.ExitCode())
+	}
+
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", filepath.Base(bin), err)
 	}

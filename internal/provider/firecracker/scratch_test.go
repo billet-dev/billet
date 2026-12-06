@@ -35,6 +35,11 @@ type scratchHost struct {
 	vanish    bool
 	listing   *string
 	listErr   error
+	// deleted lists the backing file as the kernel does once it is removed; detachErr fails a
+	// detach, and detachKeeps answers one and keeps the device, as one something holds is.
+	deleted     bool
+	detachErr   error
+	detachKeeps bool
 }
 
 func (s *scratchHost) run(_ context.Context, bin string, args []string) ([]byte, error) {
@@ -59,12 +64,21 @@ func (s *scratchHost) run(_ context.Context, bin string, args []string) ([]byte,
 
 		devices := []string{fmt.Sprintf(`{"name":"/dev/loop3","back-file":%q}`, s.other)}
 		if s.backing != "" {
-			devices = append(devices, fmt.Sprintf(`{"name":%q,"back-file":"%s (deleted)"}`, s.loop, s.backing))
+			backing := s.backing
+			if s.deleted {
+				backing += " (deleted)"
+			}
+
+			devices = append(devices, fmt.Sprintf(`{"name":%q,"back-file":%q}`, s.loop, backing))
 		}
 
 		return []byte(`{"loopdevices":[` + strings.Join(devices, ",") + `]}`), nil
 	case bin == losetupBinary && slices.Contains(args, "--detach"):
-		if args[len(args)-1] == s.loop {
+		if s.detachErr != nil {
+			return nil, s.detachErr
+		}
+
+		if args[len(args)-1] == s.loop && !s.detachKeeps {
 			s.backing = ""
 		}
 	case bin == dmsetupBinary && args[0] == "remove":
@@ -489,5 +503,118 @@ func TestAScratchIsNamedByItsDirectorysResolvedPath(t *testing.T) {
 
 	if want := filepath.Join(resolved, "scratch", theLease+".img"); s.File != want {
 		t.Errorf("the scratch through a link = %s, want %s", s.File, want)
+	}
+}
+
+// A SCRATCH'S LOOP DEVICE IS FOUND BY ITS FILE IN EITHER FORM THE KERNEL LISTS IT, AND PROVED
+// DETACHED (#514): listed plainly while the file is there, or marked deleted once it is gone;
+// a detach that failed, or one answered while the kernel keeps the device, keeps the file.
+func TestAScratchsLoopDeviceIsFoundAndProvedDetached(t *testing.T) {
+	t.Parallel()
+
+	for _, deleted := range []bool{false, true} {
+		h, host, s := scratchHarness(t)
+		host.deleted = deleted
+
+		if err := h.p.makeScratch(t.Context(), s, 64<<20); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := h.p.removeScratch(t.Context(), s); err != nil {
+			t.Fatalf("removeScratch with its file listed deleted %t: %v", deleted, err)
+		}
+
+		if host.index(losetupBinary, "--detach", "/dev/loop7") < 0 {
+			t.Errorf("the loop device listed with its file deleted %t was never detached", deleted)
+		}
+	}
+
+	for name, set := range map[string]func(host *scratchHost){
+		"a detach that failed":           func(host *scratchHost) { host.detachErr = errors.New("losetup: busy") },
+		"a detach the kernel did not do": func(host *scratchHost) { host.detachKeeps = true },
+	} {
+		h, host, s := scratchHarness(t)
+
+		if err := h.p.makeScratch(t.Context(), s, 64<<20); err != nil {
+			t.Fatal(err)
+		}
+
+		host.mu.Lock()
+		set(host)
+		host.mu.Unlock()
+
+		if err := h.p.removeScratch(t.Context(), s); err == nil {
+			t.Errorf("%s: the scratch was removed", name)
+		}
+
+		if _, err := os.Stat(s.File); err != nil {
+			t.Errorf("%s: the scratch's file went under its loop device: %v", name, err)
+		}
+	}
+}
+
+// LOSETUP'S ANSWER IS A LOOP DEVICE, OR NOTHING IS MAPPED ON IT (#514): an answer naming another
+// device makes no mapping and leaves no file.
+func TestAScratchIsMappedOnlyOnALoopDevice(t *testing.T) {
+	t.Parallel()
+
+	h, host, s := scratchHarness(t)
+	host.loop = "/dev/sda"
+
+	if err := h.p.makeScratch(t.Context(), s, 64<<20); err == nil {
+		t.Fatal("a scratch was made on a device that is not a loop device")
+	}
+
+	for _, run := range host.asked() {
+		if run[0] == dmsetupBinary && run[1] == "create" {
+			t.Errorf("a mapping was made on a device that is not a loop device: %q", run)
+		}
+	}
+
+	if _, err := os.Stat(s.File); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the refused scratch left its file: %v", err)
+	}
+}
+
+// A KERNEL TABLE THAT CANNOT BE READ IS COULD-NOT-TELL, NEVER "NONE" (#514): a scratch whose
+// device-mapper devices cannot be listed keeps its file, and a module list that cannot be read
+// says so apart from a kernel without dm-crypt.
+func TestAnUnreadableKernelTableIsCouldNotTell(t *testing.T) {
+	t.Parallel()
+
+	h, _, s := scratchHarness(t)
+
+	if err := h.p.makeScratch(t.Context(), s, 64<<20); err != nil {
+		t.Fatal(err)
+	}
+
+	h.p.sysBlock = filepath.Join(t.TempDir(), "not-there")
+
+	if err := h.p.removeScratch(t.Context(), s); err == nil {
+		t.Error("a scratch whose mapping could not be looked for was removed")
+	}
+
+	if _, err := os.Stat(s.File); err != nil {
+		t.Errorf("a scratch whose mapping could not be looked for lost its file: %v", err)
+	}
+
+	ready := newHarness(t)
+	ready.p.scratchDir, ready.p.dmCrypt, ready.p.modulesDir = t.TempDir(), "/nonexistent/dm_crypt", t.TempDir()
+	ready.p.lookPath = func(bin string) (string, error) { return "/usr/sbin/" + bin, nil }
+
+	if err := os.Mkdir(filepath.Join(ready.p.modulesDir, "modules.dep"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := ready.p.ScratchReady(); err == nil || !strings.Contains(err.Error(), "could not be told") ||
+		strings.Contains(err.Error(), "without") {
+		t.Errorf("a module list that cannot be read = %v, want could-not-tell", err)
+	}
+
+	// AND A NODE WITH EVERYTHING BUT A SCRATCH DIRECTORY SAYS THAT, BY ITS SENTINEL.
+	ready.p.dmCrypt, ready.p.scratchDir = t.TempDir(), ""
+
+	if err := ready.p.ScratchReady(); !errors.Is(err, errNoScratch) {
+		t.Errorf("a node with no scratch directory = %v, want errNoScratch", err)
 	}
 }

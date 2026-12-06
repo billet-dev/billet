@@ -305,6 +305,9 @@ type Provider struct {
 	// onJoin, for a test, is told under flushMu that a strict write-back joined one already
 	// running.
 	onJoin func()
+	// beforeFirstClaim, for a test, runs between a claim's read finding none and its exclusive
+	// install, where another instance's claim may land.
+	beforeFirstClaim func()
 	// holdBound, proveBound and releaseBound bound waiting for a guest at its hold
 	// (holdTimeout, proveTimeout, releaseTimeout); a test shortens them.
 	holdBound, proveBound, releaseBound time.Duration

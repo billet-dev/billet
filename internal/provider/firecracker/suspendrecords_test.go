@@ -156,11 +156,11 @@ func (d *fakeDisk) RemoveResumedSnapshot(_ context.Context, root, deployment, ge
 	return nil
 }
 
-func (d *fakeDisk) DiscardSuspended(_ context.Context, generation, deployment string) error {
+func (d *fakeDisk) DiscardSuspended(_ context.Context, generation, deployment, workspace string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	if err := d.suspensionCall("discard " + generation + " " + deployment); err != nil {
+	if err := d.suspensionCall("discard " + generation + " " + deployment + " " + workspace); err != nil {
 		return err
 	}
 
@@ -217,9 +217,14 @@ func suspendedHarness(t *testing.T, mark func(res *resources)) *harness {
 
 	mark(&res)
 
-	// UNDER THE NODE'S GENERATIONS, as a suspension records them, unless a case says otherwise.
+	// UNDER THE NODE'S GENERATIONS, as a suspension records them, unless a case says otherwise,
+	// in the directory a suspension makes before it begins.
 	if res.Suspend != nil && res.Suspend.Generations == "" {
 		res.Suspend.Generations = h.p.generationsDir
+
+		if _, err := h.p.prepareGenerationDir(res.Suspend.Workspace, res.Suspend.Generation); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	if err := h.p.writeResources(j, res); err != nil {
@@ -283,6 +288,12 @@ func TestATeardownGivesARootWhatItsSuspensionSays(t *testing.T) {
 		"a suspension complete": {
 			mark: func(res *resources) {
 				res.Suspend = &suspendRecord{Workspace: theWorkspaceID, Generation: theSuspension, Phase: suspendCaptured}
+			},
+			complete: true, calls: []string{"rename " + theInstance + " " + owner + " " + theSuspension}, discarded: true, kept: true,
+		},
+		"a suspension recorded complete": {
+			mark: func(res *resources) {
+				res.Suspend = &suspendRecord{Workspace: theWorkspaceID, Generation: theSuspension, Phase: suspendComplete}
 			},
 			complete: true, calls: []string{"rename " + theInstance + " " + owner + " " + theSuspension}, discarded: true, kept: true,
 		},
@@ -374,6 +385,10 @@ func TestARootWhoseSuspensionCannotBeJudgedIsKept(t *testing.T) {
 		t.Error("a root whose suspension could not be judged was discarded")
 	}
 
+	if calls := h.disk.calledSuspensions(); len(calls) != 0 {
+		t.Errorf("the store was asked %q for a suspension that could not be judged", calls)
+	}
+
 	refused := suspendedHarness(t, func(res *resources) {
 		res.ResumedFrom = &resumedRecord{Workspace: theWorkspaceID, Generation: theSuspension}
 	})
@@ -388,6 +403,10 @@ func TestARootWhoseSuspensionCannotBeJudgedIsKept(t *testing.T) {
 
 	if _, err := os.Stat(refused.p.jailFor(theInstance).dir()); err != nil {
 		t.Errorf("the jail of a root not given back was removed: %v", err)
+	}
+
+	if slices.Contains(refused.disk.discards(), theInstance) {
+		t.Error("a resume's root the store would not give back was discarded")
 	}
 
 	refused.disk.mu.Lock()
@@ -481,6 +500,12 @@ func TestEveryRefusedStepKeepsTheRoot(t *testing.T) {
 				res.Suspend = &suspendRecord{Workspace: theWorkspaceID, Generation: theSuspension, Phase: suspendCaptured}
 			},
 			complete: true, fail: "rename ",
+		},
+		"an unfinished suspension's root snapshot": {
+			mark: func(res *resources) {
+				res.Suspend = &suspendRecord{Workspace: theWorkspaceID, Generation: theSuspension, Phase: suspendBegun}
+			},
+			fail: "unsnapshot ",
 		},
 		"an unfinished suspension's checkout snapshot": {
 			mark: func(res *resources) {
@@ -597,14 +622,24 @@ func TestARecordNotTheJailsOwnIsNeverActedOn(t *testing.T) {
 
 			if res.Suspend != nil && res.Suspend.Generations == "" {
 				res.Suspend.Generations = h.p.generationsDir
+
+				if _, err := h.p.prepareGenerationDir(res.Suspend.Workspace, res.Suspend.Generation); err != nil {
+					t.Fatal(err)
+				}
 			}
 
 			if err := h.p.writeResources(j, res); err != nil {
 				t.Fatal(err)
 			}
 
-			if _, err := h.p.Destroy(t.Context(), theInstance); err == nil {
+			_, err = h.p.Destroy(t.Context(), theInstance)
+			if err == nil {
 				t.Fatal("a teardown of a jail whose record is not its own was answered stopped")
+			}
+
+			// REFUSED BY ITS OWN CHECK, never by a step that failed after it.
+			if want := notItsOwnClause[name]; !strings.Contains(err.Error(), want) {
+				t.Errorf("a teardown of a jail recording %s = %v, want it refused saying %q", name, err, want)
 			}
 
 			if calls := h.disk.calledSuspensions(); len(calls) != 0 {
@@ -616,6 +651,18 @@ func TestARecordNotTheJailsOwnIsNeverActedOn(t *testing.T) {
 			}
 		})
 	}
+}
+
+// notItsOwnClause is what TestARecordNotTheJailsOwnIsNeverActedOn's refusal of each record says.
+var notItsOwnClause = map[string]string{
+	"a resume of another workspace":                    "which is not its own",
+	"a resume of no generation":                        "not one billet writes",
+	"a suspension in no phase":                         "not one billet writes",
+	"a scratch of another mapping":                     "not its own",
+	"a scratch mounted where billet mounts none":       "not its own",
+	"both a resume and a suspension":                   "both a resume and a suspension",
+	"a suspension under another generations directory": "keeps generations under",
+	"a suspension complete whose record is gone":       "its record is not there",
 }
 
 // A LAUNCH'S UNWIND READS THE RECORDS A RESTORE WROTE SINCE IT WAS GIVEN ITS COPY, AND GIVES THE

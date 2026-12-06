@@ -242,8 +242,9 @@ func TestARealSuspension(t *testing.T) {
 	}
 
 	// A DIRTY SUSPENSION IS REFUSED ON ADOPTION, and taken again it is clean.
-	if err := c.SnapshotSuspension(t.Context(), root, deployment, workspace, generation); err == nil {
-		t.Fatal("a suspension written to since was adopted")
+	if err := c.SnapshotSuspension(t.Context(), root, deployment, workspace, generation); err == nil ||
+		!strings.Contains(err.Error(), "with writes since it") {
+		t.Fatalf("a suspension written to since was adopted, or refused for another reason: %v", err)
 	}
 
 	if err := c.SnapshotSuspension(t.Context(), root, deployment, workspace, generation); err != nil {
@@ -323,8 +324,9 @@ func TestARealSuspension(t *testing.T) {
 	}
 
 	// A DISCARD WHILE A RESUMED ROOT CARRIES IT IS REFUSED.
-	if err := c.DiscardSuspended(t.Context(), generation, deployment); err == nil {
-		t.Fatal("a suspension a resumed root carries was discarded")
+	if err := c.DiscardSuspended(t.Context(), generation, deployment, workspace); err == nil ||
+		!strings.Contains(err.Error(), "is carried by") {
+		t.Fatalf("a suspension a resumed root carries was discarded, or refused for another reason: %v", err)
 	}
 
 	write(resumed, 30<<20, []byte("the resumed guest runs"), true)
@@ -337,7 +339,7 @@ func TestARealSuspension(t *testing.T) {
 		t.Fatalf("the resumed root still lists its suspension: %s", snaps)
 	}
 
-	if err := c.DiscardSuspended(t.Context(), generation, deployment); err != nil {
+	if err := c.DiscardSuspended(t.Context(), generation, deployment, workspace); err != nil {
 		t.Fatalf("a suspension no disk carries: DiscardSuspended = %v", err)
 	}
 
@@ -354,7 +356,7 @@ func TestARealSuspension(t *testing.T) {
 		t.Fatalf("the second teardown: %v", err)
 	}
 
-	if err := c.DiscardSuspended(t.Context(), second, deployment); err != nil {
+	if err := c.DiscardSuspended(t.Context(), second, deployment, workspace); err != nil {
 		t.Fatalf("DiscardSuspended: %v", err)
 	}
 

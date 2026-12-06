@@ -292,7 +292,7 @@ type ReadOps interface {
 	// Workspaces and goldens (migration 86).
 	CountChargedComputesOfWorkspace(ctx context.Context, workspaceID string) (int64, error)
 	CountGoldenHolders(ctx context.Context, goldenID string) (ledgerdb.CountGoldenHoldersRow, error)
-	ListWorkspacesHoldingGenerationsOnNode(ctx context.Context, node string) ([]string, error)
+	ListWorkspacesHoldingGenerationsOnNode(ctx context.Context, arg ledgerdb.ListWorkspacesHoldingGenerationsOnNodeParams) ([]string, error)
 	CountOpenWorkspacesOfOwner(ctx context.Context, arg ledgerdb.CountOpenWorkspacesOfOwnerParams) (int64, error)
 	ListGoldenBuilders(ctx context.Context) ([]string, error)
 	ListGoldenCopies(ctx context.Context, goldenID string) ([]ledgerdb.GoldenCopy, error)

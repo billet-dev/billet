@@ -77,8 +77,9 @@ func TestEveryWithdrawalOfSuspendingIsRefusedAndReadinessIsNone(t *testing.T) {
 		"on another site":  {func(r *NodeRegistration) { r.Site = "elsewhere" }, true},
 		"on another store": {func(r *NodeRegistration) { r.GoldenStore = "another-store" }, true},
 		"another backend":  {func(r *NodeRegistration) { r.Provider = config.ProviderDocker }, true},
+		// SAYING IT SUSPENDS, WHICH IT DOES NOT YET: recorded suspending nothing all the same.
 		"not yet ready": {func(r *NodeRegistration) {
-			r.RunsWorkspaces, r.SuspendsWorkspaces = false, false
+			r.RunsWorkspaces, r.SuspendsWorkspaces = false, true
 		}, false},
 		"its store unsaid": {func(r *NodeRegistration) {
 			r.RunsWorkspaces, r.SuspendsWorkspaces, r.GoldenStore = false, false, ""
@@ -190,4 +191,73 @@ func suspendsRecorded(t *testing.T, a *Allocator, node string) bool {
 	}
 
 	return suspends != 0
+}
+
+// A STORE THAT COULD NOT SAY WHAT IT IS KEEPS THE ONE RECORDED WHILE A GENERATION NEEDS IT (#514),
+// so a move to another store after it is judged against the store the generation is in.
+func TestAStoreUnsaidKeepsTheOneAGenerationNeeds(t *testing.T) {
+	t.Parallel()
+
+	a, epoch := newWorkspaceAllocator(t)
+	g := publishedGolden(t, a, epoch)
+	ws, _ := runningWorkspace(t, a, g, "held")
+
+	endComputesOf(t, a, ws.ID)
+	generation(t, a, ws.ID, wsHost, "eligible")
+
+	unsaid := suspending()
+	unsaid.RunsWorkspaces, unsaid.SuspendsWorkspaces, unsaid.GoldenStore = false, false, ""
+
+	if _, err := a.RegisterNode(t.Context(), unsaid); err != nil {
+		t.Fatalf("a node whose store could not say what it is = %v, want it registered", err)
+	}
+
+	moved := suspending()
+	moved.GoldenStore = "another-store"
+
+	if _, err := a.RegisterNode(t.Context(), moved); !errors.Is(err, ErrSuspensionsHeld) ||
+		!strings.Contains(err.Error(), ws.ID) {
+		t.Fatalf("a move to another store after one unsaid = %v, want ErrSuspensionsHeld naming %s", err, ws.ID)
+	}
+
+	if _, err := a.RegisterNode(t.Context(), suspending()); err != nil {
+		t.Errorf("the node back on its store = %v", err)
+	}
+}
+
+// A NODE THAT MOVES HOLDS BACK A DESTROYING WORKSPACE'S GENERATIONS, WHATEVER THEIR STATE (#514):
+// its destroy sends each to that node and its store, which a moved node refuses. One that only
+// stops saying it suspends does not, its discard sent at the wire that removes them.
+func TestAMoveHoldsBackADestroyingWorkspacesGenerations(t *testing.T) {
+	t.Parallel()
+
+	a, epoch := newWorkspaceAllocator(t)
+	g := publishedGolden(t, a, epoch)
+	ws, _ := runningWorkspace(t, a, g, "destroying")
+
+	endComputesOf(t, a, ws.ID)
+	generation(t, a, ws.ID, wsHost, "invalid")
+
+	if err := a.db.Tx(t.Context(), func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(t.Context(), `UPDATE workspaces SET state = 'destroying' WHERE id = $1`, ws.ID)
+
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	quiet := suspending()
+	quiet.SuspendsWorkspaces = false
+
+	if _, err := a.RegisterNode(t.Context(), quiet); err != nil {
+		t.Errorf("a node that stops suspending, holding a destroying workspace's generation = %v", err)
+	}
+
+	moved := suspending()
+	moved.Site = "elsewhere"
+
+	if _, err := a.RegisterNode(t.Context(), moved); !errors.Is(err, ErrSuspensionsHeld) ||
+		!strings.Contains(err.Error(), ws.ID) {
+		t.Errorf("a node that moves, holding a destroying workspace's generation = %v, want ErrSuspensionsHeld", err)
+	}
 }

@@ -338,7 +338,7 @@ func (c *Controller) settleWithoutDiscard(ctx context.Context, ws workspace.Work
 
 // discardHost is a host in contact on store that can take a checkout's discard: at the
 // discard's wire, drained or not, since a drain refuses new work and not the end of old.
-func (c *Controller) discardHost(ctx context.Context, store string) (string, bool) {
+func (c *Controller) discardHost(ctx context.Context, store string, wire int) (string, bool) {
 	if store == "" {
 		return "", false
 	}
@@ -349,11 +349,11 @@ func (c *Controller) discardHost(ctx context.Context, store string) (string, boo
 	}
 
 	for _, h := range hosts {
-		if h.Wire < nodeapi.VersionWorkspaceStore {
+		if h.Wire < wire {
 			continue
 		}
 
-		if target, ok := c.wire.WorkspaceTargetOf(h.Name); ok && target.Wire >= nodeapi.VersionWorkspaceStore {
+		if target, ok := c.wire.WorkspaceTargetOf(h.Name); ok && target.Wire >= wire {
 			return h.Name, true
 		}
 	}
@@ -711,7 +711,7 @@ func (c *Controller) destroy(ctx context.Context, ws workspace.Workspace) error 
 	// registers another store is asked of a host of its own, and the discard names the
 	// store either way, so a host that moved since is refused rather than believed.
 	if c.discardsElsewhere(ctx, volumeNode, store) && len(byNode[volumeNode]) == 0 {
-		if other, ok := c.discardHost(ctx, store); ok {
+		if other, ok := c.discardHost(ctx, store, discardWire(nil)); ok {
 			delete(byNode, volumeNode)
 			volumeNode = other
 		}
@@ -733,7 +733,7 @@ func (c *Controller) destroy(ctx context.Context, ws workspace.Workspace) error 
 				return err
 			}
 
-			other, ok := c.discardHost(ctx, computes[len(computes)-1].StoreID)
+			other, ok := c.discardHost(ctx, computes[len(computes)-1].StoreID, discardWire(ids))
 			if !ok {
 				return nil
 			}

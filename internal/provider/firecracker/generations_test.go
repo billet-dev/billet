@@ -25,13 +25,19 @@ func TestAGenerationsRecordIsWrittenOnceAndReadStrictly(t *testing.T) {
 
 	rec := aGenerationRecord(t, h)
 
-	if complete, err := h.p.generationComplete(theWorkspaceID, theSuspension, theLease); err != nil || complete {
-		t.Fatalf("a generation with no record = %t, %v; want not complete", complete, err)
+	// NO DIRECTORY SAYS NOTHING OF A RECORD: a suspension makes it before it begins, so its
+	// absence is a state directory not there, never a record not written.
+	if complete, err := h.p.generationComplete(theWorkspaceID, theSuspension, theLease); err == nil {
+		t.Fatalf("a generation with no directory = %t, nil; want could-not-tell", complete)
 	}
 
 	dir, err := h.p.prepareGenerationDir(theWorkspaceID, theSuspension)
 	if err != nil {
 		t.Fatal(err)
+	}
+
+	if complete, err := h.p.generationComplete(theWorkspaceID, theSuspension, theLease); err != nil || complete {
+		t.Fatalf("a generation with no record = %t, %v; want not complete", complete, err)
 	}
 
 	digest, err := h.p.writeGenerationRecord(rec)
@@ -83,6 +89,11 @@ func TestAGenerationsRecordIsWrittenOnceAndReadStrictly(t *testing.T) {
 		"a fingerprint not its host's": func(r *generationRecord) { r.Host.VMM = "sha256:another-vmm" },
 		"no guest kernel":              func(r *generationRecord) { r.Host.GuestKernel = "" },
 		"a network billet cannot make": func(r *generationRecord) { r.Network.MAC = "not-a-mac" },
+		"no state digest":              func(r *generationRecord) { r.Host.StateDigest = "" },
+		"no memory digest":             func(r *generationRecord) { r.Host.MemoryDigest = "" },
+		"no image":                     func(r *generationRecord) { r.Host.Image = "" },
+		"no vCPUs":                     func(r *generationRecord) { r.Host.VCPUs = 0 },
+		"no memory":                    func(r *generationRecord) { r.Host.Memory = 0 },
 	} {
 		bad := rec
 		bad.Generation = "aaaabbbbccccddddaaaabbbbccccdddd"
@@ -97,6 +108,10 @@ func TestAGenerationsRecordIsWrittenOnceAndReadStrictly(t *testing.T) {
 
 		if _, err := h.p.writeGenerationRecord(bad); err == nil {
 			t.Errorf("a record of %s was written", name)
+		}
+
+		if _, err := os.Lstat(filepath.Join(filepath.Dir(dir), bad.Generation, generationRecordFile)); !os.IsNotExist(err) {
+			t.Errorf("a record of %s was installed: %v", name, err)
 		}
 	}
 
@@ -167,6 +182,37 @@ func TestAGenerationsRecordIsWrittenOnceAndReadStrictly(t *testing.T) {
 		if complete, err := h.p.generationComplete(theWorkspaceID, theSuspension, theLease); err == nil {
 			t.Errorf("a record that is %s = %t, nil; want could-not-tell", name, complete)
 		}
+	}
+
+	if err := os.Remove(filepath.Join(dir, generationRecordFile)); err != nil {
+		t.Fatal(err)
+	}
+
+	// A WHOLE RECORD WITH ONE FIELD BILLET DOES NOT WRITE IS NOT READ AS ONE, by the strict reader a
+	// resume's evidence comes from.
+	whole, err := json.Marshal(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var extra map[string]any
+	if err := json.Unmarshal(whole, &extra); err != nil {
+		t.Fatal(err)
+	}
+
+	extra["extra"] = true
+
+	withExtra, err := json.Marshal(extra)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(filepath.Join(dir, generationRecordFile), withExtra, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, _, found, err := h.p.readGenerationRecord(theWorkspaceID, theSuspension); err == nil || found {
+		t.Errorf("a whole record with a field billet does not write was read: %t, %v", found, err)
 	}
 
 	if err := os.Remove(filepath.Join(dir, generationRecordFile)); err != nil {
@@ -313,8 +359,29 @@ func TestADiscardRemovesEachGenerationBeforeItsVolume(t *testing.T) {
 		}
 	}
 
+	// A CHECKOUT SNAPSHOT THE STORE WOULD NOT REMOVE KEEPS THE FILES AND THE VOLUME TOO, its
+	// suspended disk gone or not.
 	h.disk.mu.Lock()
 	h.disk.suspensionErr = nil
+	h.disk.suspensionFails = map[string]error{"unsnapshot-volume ": os.ErrDeadlineExceeded}
+	h.disk.mu.Unlock()
+
+	if err := h.p.DiscardWorkspace(t.Context(), theWorkspaceID, theCheckout, []string{theSuspension}); err == nil {
+		t.Fatal("a discard whose checkout snapshot the store refused succeeded")
+	}
+
+	if _, err := os.Stat(filepath.Join(dir, generationStateFile)); err != nil {
+		t.Errorf("a generation whose checkout snapshot was kept lost its files: %v", err)
+	}
+
+	for _, call := range h.disk.calledVolumes() {
+		if strings.HasPrefix(call, "discard ") {
+			t.Errorf("the volume was discarded past a checkout snapshot the store refused: %q", call)
+		}
+	}
+
+	h.disk.mu.Lock()
+	h.disk.suspensionFails = nil
 	h.disk.mu.Unlock()
 
 	if err := h.p.DiscardWorkspace(t.Context(), theWorkspaceID, theCheckout, []string{theSuspension}); err != nil {
@@ -322,7 +389,7 @@ func TestADiscardRemovesEachGenerationBeforeItsVolume(t *testing.T) {
 	}
 
 	if got := h.disk.calledSuspensions(); !strings.Contains(strings.Join(got, ","),
-		"discard "+theSuspension+" "+h.p.owner+",unsnapshot-volume "+theCheckout+" "+h.p.owner+" "+theSuspension) {
+		"discard "+theSuspension+" "+h.p.owner+" "+theWorkspaceID+",unsnapshot-volume "+theCheckout+" "+h.p.owner+" "+theSuspension) {
 		t.Errorf("the store was asked %q", got)
 	}
 
@@ -437,5 +504,116 @@ func TestGenerationNamesAreTheStoresSpelling(t *testing.T) {
 		names.volumeSnap != workspaceVolumePrefix+theWorkspaceID+"@suspend-"+theSuspension ||
 		names.rootSnap != "billet-"+theLease+"@"+theSuspension {
 		t.Errorf("a generation's names = %+v", names)
+	}
+}
+
+// A CLAIM IS READ STRICTLY: one with a field billet does not write, one with anything after it,
+// and one that is a link to a claim billet would write are each could-not-tell, never a claim.
+func TestAGenerationsClaimIsReadStrictly(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.p.generationsDir = t.TempDir()
+
+	dir, err := h.p.prepareGenerationDir(theWorkspaceID, theSuspension)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	valid, err := json.Marshal(generationClaim{Instance: theInstance, Phase: claimClaimed})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	path := filepath.Join(dir, generationClaimFile)
+
+	for name, write := range map[string]func() error{
+		"one with a field billet does not write": func() error {
+			return os.WriteFile(path, append(valid[:len(valid)-1:len(valid)-1], []byte(`,"extra":true}`)...), 0o600)
+		},
+		"one with a stray bracket after it": func() error {
+			return os.WriteFile(path, append(append([]byte{}, valid...), '}'), 0o600)
+		},
+		"a link": func() error {
+			target := filepath.Join(t.TempDir(), "claim.json")
+			if err := os.WriteFile(target, valid, 0o600); err != nil {
+				return err
+			}
+
+			return os.Symlink(target, path)
+		},
+	} {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+
+		if err := write(); err != nil {
+			t.Fatal(err)
+		}
+
+		if got, found, err := h.p.readGenerationClaim(theWorkspaceID, theSuspension); err == nil {
+			t.Errorf("a claim that is %s = %+v, %t, nil; want could-not-tell", name, got, found)
+		}
+	}
+
+	// AND THE VALID ONE IS READ, so each refusal above is its own.
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(path, valid, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if got, found, err := h.p.readGenerationClaim(theWorkspaceID, theSuspension); err != nil || !found ||
+		got != (generationClaim{Instance: theInstance, Phase: claimClaimed}) {
+		t.Errorf("a valid claim read = %+v, %t, %v", got, found, err)
+	}
+}
+
+// THE FIRST CLAIM IS EXCLUSIVE (#514): another instance's claim landing between this one's read
+// of none and its install wins, and this one is refused by it, never written over it.
+func TestTheFirstClaimOfAGenerationIsExclusive(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.p.generationsDir = t.TempDir()
+
+	dir, err := h.p.prepareGenerationDir(theWorkspaceID, theSuspension)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const rival = "billet-ffffffffffffffffffffffffffffffff"
+
+	planted, err := json.Marshal(generationClaim{Instance: rival, Phase: claimClaimed})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	landed := 0
+	h.p.beforeFirstClaim = func() {
+		landed++
+
+		if landed == 1 {
+			if err := os.WriteFile(filepath.Join(dir, generationClaimFile), planted, 0o600); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+
+	err = h.p.writeGenerationClaim(theWorkspaceID, theSuspension, generationClaim{Instance: theInstance,
+		Phase: claimClaimed})
+	if err == nil || !strings.Contains(err.Error(), "never by another") {
+		t.Fatalf("a first claim whose rival landed first = %v, want it refused by the rival's", err)
+	}
+
+	if landed != 1 {
+		t.Fatalf("the first claim's install was reached %d times, want once", landed)
+	}
+
+	if got, found, err := h.p.readGenerationClaim(theWorkspaceID, theSuspension); err != nil || !found ||
+		got.Instance != rival {
+		t.Errorf("the rival's claim after the race = %+v, %t, %v", got, found, err)
 	}
 }
