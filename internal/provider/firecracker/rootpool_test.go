@@ -319,6 +319,8 @@ func TestAListStillWaitingIsTakenUpByTheNextCall(t *testing.T) {
 		return instances, nil
 	}
 
+	// OWED ONCE THE FIRST LIST HAS BEGUN, AND ONLY UNTIL THE FIRST CALL HAS ANSWERED: so the first call
+	// returns with its List waiting, and the next finds nothing owed.
 	var owed atomic.Bool
 
 	owed.Store(true)
@@ -328,7 +330,7 @@ func TestAListStillWaitingIsTakenUpByTheNextCall(t *testing.T) {
 			return []*Instance{{ID: "ia", Name: "billet-a"}}, nil
 		}),
 		endingForStops: func() []string {
-			if owed.Load() {
+			if owed.Load() && begun.Load() > 0 {
 				return []string{"billet-a"}
 			}
 

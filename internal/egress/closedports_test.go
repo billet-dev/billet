@@ -191,6 +191,80 @@ func TestAServedWorkspaceIsTakenOutOfBridgePorts(t *testing.T) {
 	}
 }
 
+// AN ATTACH TAKES ITS NAME OUT OF closed_ports (#1486), an open guest's as a list's, where a removal that
+// stopped partway, or one whose name another guest's element held, left it: no sweep reopens an open
+// guest. A set without its name is asked nothing.
+func TestAnAttachTakesItsNameOutOfClosedPorts(t *testing.T) {
+	t.Parallel()
+
+	for _, c := range []struct {
+		name   string
+		policy func(t *testing.T) *Policy
+		set    string
+		taken  bool
+	}{
+		{"an open guest, its name left there", func(*testing.T) *Policy { return Observe() }, guestTap, true},
+		{"a list, its name left there", func(t *testing.T) *Policy {
+			t.Helper()
+
+			return listed(t, "example.com")
+		}, guestTap, true},
+		{"a set without its name", func(*testing.T) *Policy { return Observe() }, "bt-99", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFakeNft()
+			f.closedPorts = `{"nftables":[{"set":{"elem":["` + c.set + `"]}}]}`
+			h := preparedHost(t, f)
+
+			before := len(f.allScripts())
+
+			if err := h.Attach(t.Context(), aGuest(), c.policy(t)); err != nil {
+				t.Fatal(err)
+			}
+
+			if got := deleted(f, before, bridgeTable, "closed_ports", guestTap); got != c.taken {
+				t.Fatalf("its name was taken out of closed_ports: %t, want %t", got, c.taken)
+			}
+		})
+	}
+}
+
+// A FOUND JOB AN EARLIER PROCESS CLOSED IS OWED ITS END WHEN ITS REFUSAL AT THE IP LAYER WENT (#1489): its drop
+// standing, what it sent to the host's own addresses went through; with that refusal whole, nothing is owed.
+func TestAFoundClosedJobsEndCountsItsIPLayer(t *testing.T) {
+	t.Parallel()
+
+	f := newFakeNft()
+	h := preparedHost(t, f)
+
+	renamed := func(_ string, entries []map[string]any) []map[string]any {
+		out := slices.Clone(entries)
+		for i, e := range out {
+			if s, ok := e["set"].(map[string]any); ok && s["name"] == "bridge_ports" {
+				named := map[string]any{}
+				for k, v := range s {
+					named[k] = v
+				}
+
+				named["elem"] = []any{"bt-99"}
+				out[i] = map[string]any{"set": named}
+			}
+		}
+
+		return out
+	}
+
+	if h.recordedPathGone(fixtureRules(t, nil), "k1", "tap1") {
+		t.Fatal("a closed job whose drop and refusal at the IP layer both stand was taken for gone")
+	}
+
+	if !h.recordedPathGone(fixtureRules(t, renamed), "k1", "tap1") {
+		t.Fatal("a closed job no longer refused at the IP layer was not taken for gone")
+	}
+}
+
 // A REMOVAL TAKES ITS PORT OUT OF closed_ports (#1486), and only one the set holds and no other guest's
 // rules hold; a set that cannot be listed removes nothing, could-not-tell.
 func TestARemovalTakesItsPortOutOfClosedPorts(t *testing.T) {
