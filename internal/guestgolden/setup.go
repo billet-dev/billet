@@ -7,6 +7,7 @@ import (
 
 	"github.com/junioryono/billet/internal/goldenspec"
 	"github.com/junioryono/billet/internal/guestclone"
+	"github.com/junioryono/billet/internal/guesthold"
 	"github.com/junioryono/billet/internal/guestsetup"
 )
 
@@ -169,9 +170,15 @@ func (s SetupSteps) stack(ctx context.Context, spec goldenspec.Spec, checkout st
 
 	steps := StackSteps{Probe: s.Probe, Poll: s.Poll, Now: s.Now}
 
+	// A SERVICE THAT NEVER CAME UP WITHIN THE BOUND IS TIMED OUT THERE, and one whose check
+	// says it never will is unhealthy, each named.
 	for _, name := range spec.ServiceNames() {
 		if why := awaitHealthySince(ctx, spec, []string{name}, time.Time{}, d, steps); why != "" {
-			return timedOut(guestsetup.ReasonStackUnhealthy), name
+			if why == guesthold.RefusedTimedOut || ctx.Err() != nil {
+				return guestsetup.ReasonTimedOut, name
+			}
+
+			return guestsetup.ReasonStackUnhealthy, name
 		}
 	}
 

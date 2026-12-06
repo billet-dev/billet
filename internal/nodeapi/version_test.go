@@ -242,6 +242,11 @@ func TestBarrierVersionsAgree(t *testing.T) {
 			"two would be placed a build naming registries it refuses unread", VersionBuildRegistries,
 			alloc.RegistriesGoldenWireVersion)
 	}
+	if VersionWorkspaceSetup != alloc.BaseWorkspaceWireVersion {
+		t.Errorf("nodeapi.VersionWorkspaceSetup = %d, alloc.BaseWorkspaceWireVersion = %d: a host between the two "+
+			"would be placed a create from the base golden whose setup it drops unread", VersionWorkspaceSetup,
+			alloc.BaseWorkspaceWireVersion)
+	}
 	if VersionBrowserSessions != alloc.BrowserWireVersion {
 		t.Errorf("nodeapi.VersionBrowserSessions = %d, alloc.BrowserWireVersion = %d: a host between the two "+
 			"would be placed a browser session it is never sent", VersionBrowserSessions, alloc.BrowserWireVersion)
