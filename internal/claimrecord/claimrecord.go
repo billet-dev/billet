@@ -133,7 +133,7 @@ func Read(dir string) (Record, error) {
 		return Record{}, fmt.Errorf("%w: %s is not there", ErrNotProved, path)
 	}
 	if err != nil {
-		return Record{}, fmt.Errorf("%w: %s could not be read: %v", ErrNotProved, path, err)
+		return Record{}, fmt.Errorf("%w: %s could not be read: %w", ErrNotProved, path, err)
 	}
 	defer func() { _ = f.Close() }()
 
@@ -143,7 +143,7 @@ func Read(dir string) (Record, error) {
 
 	body, err := regularfile.ReadAllLimited(f, path, recordLimit)
 	if err != nil {
-		return Record{}, fmt.Errorf("%w: %s could not be read: %v", ErrNotProved, path, err)
+		return Record{}, fmt.Errorf("%w: %s could not be read: %w", ErrNotProved, path, err)
 	}
 
 	var r Record
@@ -152,11 +152,11 @@ func Read(dir string) (Record, error) {
 	dec.DisallowUnknownFields()
 
 	if err := dec.Decode(&r); err != nil {
-		return Record{}, fmt.Errorf("%w: %s is not a claim record: %v", ErrNotProved, path, err)
+		return Record{}, fmt.Errorf("%w: %s is not a claim record: %w", ErrNotProved, path, err)
 	}
 
 	if err := r.check(); err != nil {
-		return Record{}, fmt.Errorf("%w: %s: %v", ErrNotProved, path, err)
+		return Record{}, fmt.Errorf("%w: %s: %w", ErrNotProved, path, err)
 	}
 
 	return r, nil
@@ -168,7 +168,7 @@ func Read(dir string) (Record, error) {
 func Prove(r Record) error {
 	boot, err := bootID()
 	if err != nil {
-		return fmt.Errorf("%w: %v", ErrNotProved, err)
+		return fmt.Errorf("%w: %w", ErrNotProved, err)
 	}
 
 	if boot != r.BootID {
@@ -180,7 +180,7 @@ func Prove(r Record) error {
 	case errors.Is(err, fs.ErrNotExist):
 		return fmt.Errorf("%w: its controller, pid %d, is not running", ErrNotProved, r.PID)
 	case err != nil:
-		return fmt.Errorf("%w: whether its controller, pid %d, still runs could not be read: %v", ErrNotProved,
+		return fmt.Errorf("%w: whether its controller, pid %d, still runs could not be read: %w", ErrNotProved,
 			r.PID, err)
 	case start != r.StartTicks:
 		return fmt.Errorf("%w: pid %d is another process now, not its controller", ErrNotProved, r.PID)
@@ -204,7 +204,7 @@ func (r Record) check() error {
 
 // bootID is this boot's id, as the kernel says it.
 func bootID() (string, error) {
-	raw, err := os.ReadFile(filepath.Join(procRoot, "/proc/sys/kernel/random/boot_id"))
+	raw, err := os.ReadFile(procRoot + "/proc/sys/kernel/random/boot_id")
 	if err != nil {
 		return "", fmt.Errorf("claimrecord: read this boot's id: %w", err)
 	}

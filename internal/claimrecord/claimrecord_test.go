@@ -15,7 +15,7 @@ func fakeProc(t *testing.T, boot string, procs map[int]uint64) {
 	t.Helper()
 	root := t.TempDir()
 	if boot != "" {
-		dir := filepath.Join(root, "proc/sys/kernel/random")
+		dir := filepath.Join(root, "proc", "sys", "kernel", "random")
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -113,14 +113,14 @@ func TestARecordThatCannotBeTrustedIsNone(t *testing.T) {
 	}
 	for name, mutate := range map[string]func(string){
 		"a link": func(p string) {
-			real := p + ".real"
-			if err := os.WriteFile(real, body, 0o600); err != nil {
+			target := p + ".real"
+			if err := os.WriteFile(target, body, 0o600); err != nil {
 				t.Fatal(err)
 			}
 			if err := os.Remove(p); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.Symlink(real, p); err != nil {
+			if err := os.Symlink(target, p); err != nil {
 				t.Fatal(err)
 			}
 		},
