@@ -210,7 +210,8 @@ func workspaceRefusal(err error, repository string) error {
 	case errors.Is(err, workspacectl.ErrNoGolden):
 		return refuse(http.StatusConflict, api.CodeConflict, "no published golden of "+repository+" is the one asked "+
 			"for, and no base golden is published for a repository without one; an operator builds either with "+
-			"`billet workspaces goldens build` (--base for the deployment's base)")
+			"`billet workspaces goldens build` (--base for the deployment's base), and you may ask for its golden "+
+			"with `billet ws golden request "+repository+"`")
 	case errors.Is(err, alloc.ErrWorkspaceNotFound):
 		return api.ErrNoWorkspace
 	case errors.Is(err, alloc.ErrGoldenNotFound):
