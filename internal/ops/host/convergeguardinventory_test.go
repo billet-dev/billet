@@ -102,18 +102,29 @@ func TestAnUnreadableInventoryRecordRefusesAndIsWrittenOverOnlyOnTheOperatorsWor
 		name  string
 		setup func(t *testing.T, path string)
 	}{
-		{"not a record", func(t *testing.T, path string) { writeInventoryFixture(t, path, "{", 0o600) }},
+		{"not a record", func(t *testing.T, path string) {
+			t.Helper()
+			writeInventoryFixture(t, path, "{", 0o600)
+		}},
 		{"a member billet never writes", func(t *testing.T, path string) {
+			t.Helper()
+
 			writeInventoryFixture(t, path, `{"schema":1,"revision":100,"recorded_at":"2026-09-09T12:00:00Z","holder":"ci-1",`+
 				`"extra":true}`, 0o600)
 		}},
 		{"a second value", func(t *testing.T, path string) {
+			t.Helper()
+
 			writeInventoryFixture(t, path, `{"schema":1,"revision":100,"recorded_at":"2026-09-09T12:00:00Z","holder":"ci-1"}{}`, 0o600)
 		}},
 		{"no revision", func(t *testing.T, path string) {
+			t.Helper()
+
 			writeInventoryFixture(t, path, `{"schema":1,"revision":0,"recorded_at":"2026-09-09T12:00:00Z","holder":"ci-1"}`, 0o600)
 		}},
 		{"writable by others", func(t *testing.T, path string) {
+			t.Helper()
+
 			writeInventoryFixture(t, path, `{"schema":1,"revision":100,"recorded_at":"2026-09-09T12:00:00Z","holder":"ci-1"}`, 0o600)
 
 			if err := os.Chmod(path, 0o666); err != nil {
@@ -121,6 +132,8 @@ func TestAnUnreadableInventoryRecordRefusesAndIsWrittenOverOnlyOnTheOperatorsWor
 			}
 		}},
 		{"a link", func(t *testing.T, path string) {
+			t.Helper()
+
 			target := filepath.Join(t.TempDir(), "elsewhere.json")
 			writeInventoryFixture(t, target, `{"schema":1,"revision":100,"recorded_at":"2026-09-09T12:00:00Z","holder":"ci-1"}`, 0o600)
 
@@ -176,8 +189,9 @@ func TestAnUnreadableInventoryRecordRefusesAndIsWrittenOverOnlyOnTheOperatorsWor
 func TestOnlyTheConvergeHoldingTheGuardRecordsAndNeverBackwards(t *testing.T) {
 	f := newGuardFixture(t)
 
-	if _, err := inventoryRun(t, "record", "--revision", "100", "--expect-id", strings.Repeat("a", 32)); err == nil {
-		t.Fatal("an inventory was recorded with no guard held")
+	if _, err := inventoryRun(t, "record", "--revision", "100", "--expect-id", strings.Repeat("a", 32)); err == nil ||
+		!strings.Contains(err.Error(), "only by the converge holding this host's guard") {
+		t.Fatalf("an inventory with no guard held answered %v, want the refusal that names the guard", err)
 	}
 
 	if _, err := os.Lstat(f.inventoryPath()); !errors.Is(err, os.ErrNotExist) {
@@ -199,17 +213,27 @@ func TestOnlyTheConvergeHoldingTheGuardRecordsAndNeverBackwards(t *testing.T) {
 
 	before := fileIdentityOf(t, f.inventoryPath())
 
-	for _, args := range [][]string{
-		{"--revision", "99", "--expect-id", id},
-		{"--expect-id", id},
-		{"--revision", "101", "--expect-id", "nothex"},
-		{"--revision", "101"},
-		{"--revision", "-1", "--expect-id", id},
-		{"--revision", "101", "--commit", "ABC", "--expect-id", id},
+	for _, c := range []struct {
+		args []string
+		why  string
+	}{
+		{[]string{"--revision", "99", "--expect-id", id}, "older than the one this host last applied"},
+		{[]string{"--expect-id", id}, "--revision is required"},
+		{[]string{"--revision", "101", "--expect-id", "nothex"}, "--expect-id is required"},
+		{[]string{"--revision", "101"}, "--expect-id is required"},
+		{[]string{"--revision", "-1", "--expect-id", id}, "is no revision"},
+		{[]string{"--revision", "101", "--commit", "ABC", "--expect-id", id}, "not a commit id"},
 	} {
-		if _, err := inventoryRun(t, append([]string{"record"}, args...)...); err == nil {
-			t.Errorf("record %v recorded", args)
+		if _, err := inventoryRun(t, append([]string{"record"}, c.args...)...); err == nil ||
+			!strings.Contains(err.Error(), c.why) {
+			t.Errorf("record %v answered %v, want the refusal %q", c.args, err, c.why)
 		}
+	}
+
+	// THE SAME INVENTORY AGAIN leaves the record as it is.
+	if a, err := inventoryRun(t, "record", "--revision", "100", "--expect-id", id); err != nil ||
+		a.Verdict != inventoryUnchanged {
+		t.Errorf("the same inventory again answered %+v, %v; want unchanged", a, err)
 	}
 
 	if after := fileIdentityOf(t, f.inventoryPath()); after != before {
@@ -219,6 +243,71 @@ func TestOnlyTheConvergeHoldingTheGuardRecordsAndNeverBackwards(t *testing.T) {
 	if a, err := inventoryRun(t, "record", "--revision", "99", "--expect-id", id, "--allow-older"); err != nil ||
 		a.Verdict != inventoryRecorded || a.Recorded.Revision != 99 {
 		t.Errorf("an older inventory on the operator's word answered %+v, %v", a, err)
+	}
+}
+
+// A GUARD A RETIREMENT HOLDS DEFERS THE RECORD, and one whose record cannot be read
+// records nothing: whether this converge holds it cannot be told.
+func TestARetirementsOrAnUnreadableGuardRecordsNothing(t *testing.T) {
+	f := newGuardFixture(t)
+	mustHold(t, "ci-1")
+
+	rec := f.record(t)
+	rec.Transition = &guardTransition{Kind: transitionRetirement, ID: strings.Repeat("c", 32)}
+
+	body, err := json.Marshal(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	guard := filepath.Join(f.active(), guardRecordName)
+	writeInventoryFixture(t, guard, string(body), 0o600)
+
+	if a, err := inventoryRun(t, "record", "--revision", "100", "--expect-id", rec.ID); err != nil ||
+		a.Verdict != inventoryDeferred {
+		t.Errorf("a retirement's guard answered %+v, %v; want deferred", a, err)
+	}
+
+	if _, err := os.Lstat(f.inventoryPath()); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a retirement's guard left a record: %v", err)
+	}
+
+	writeInventoryFixture(t, guard, "{", 0o600)
+
+	if _, err := inventoryRun(t, "record", "--revision", "100", "--expect-id", rec.ID); err == nil ||
+		!strings.Contains(err.Error(), "cannot be told") {
+		t.Errorf("a guard whose record cannot be read answered %v", err)
+	}
+
+	if _, err := os.Lstat(f.inventoryPath()); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a guard whose record cannot be read left a record: %v", err)
+	}
+}
+
+// A JUDGE CREATES NOTHING, and its flags are held as a record's are.
+func TestAJudgeCreatesNothingAndRefusesWhatIsNoRevision(t *testing.T) {
+	f := newGuardFixture(t)
+
+	if _, err := inventoryRun(t, "judge", "--revision", "100"); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := os.Lstat(f.root); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a judge made the upgrade root: %v", err)
+	}
+
+	for _, c := range []struct {
+		args []string
+		why  string
+	}{
+		{[]string{"--commit", commitA}, "there is none"},
+		{[]string{"--revision", "-5"}, "is no revision"},
+		{[]string{"--revision", "100", "--commit", "abc"}, "not a commit id"},
+	} {
+		if _, err := inventoryRun(t, append([]string{"judge"}, c.args...)...); err == nil ||
+			!strings.Contains(err.Error(), c.why) {
+			t.Errorf("judge %v answered %v, want %q", c.args, err, c.why)
+		}
 	}
 }
 
@@ -254,6 +343,21 @@ func TestAnInventoryTemporaryACrashLeftIsJudgedBeforeItIsReplaced(t *testing.T) 
 
 	if body, err := os.ReadFile(other); err != nil || string(body) != "someone else's" {
 		t.Errorf("the other name's file is %q, %v", body, err)
+	}
+
+	// ONE ANOTHER ACCOUNT COULD WRITE is outside the trust boundary, and left as it is.
+	if err := os.Remove(tmp); err != nil {
+		t.Fatal(err)
+	}
+
+	writeInventoryFixture(t, tmp, "anyone's", 0o666)
+
+	if _, err := inventoryRun(t, "record", "--revision", "101", "--expect-id", id); !errors.Is(err, errTrustBoundary) {
+		t.Errorf("a temporary another account could write answered %v", err)
+	}
+
+	if body, err := os.ReadFile(tmp); err != nil || string(body) != "anyone's" {
+		t.Errorf("a temporary another account could write is now %q, %v", body, err)
 	}
 }
 
@@ -306,7 +410,7 @@ func writeInventoryFixture(t *testing.T, path, body string, mode os.FileMode) {
 
 	_ = os.Remove(path)
 
-	if err := os.WriteFile(path, []byte(body), mode); err != nil {
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
 

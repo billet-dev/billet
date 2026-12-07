@@ -33,7 +33,10 @@
              + (['--allow-older'] if billet_inventory_allow_older | bool else []) }}
         expand_argument_vars: false
       become: "{{ billet_exclusion_become | bool }}"
-      changed_when: billet_inventory_recorded.rc == 0
+      # CHANGED ONLY BY A RECORD WRITTEN: the same inventory again leaves it as it is.
+      changed_when: >-
+        billet_inventory_recorded.rc == 0
+        and '"verdict":"recorded"' in (billet_inventory_recorded.stdout | default(''))
       failed_when: false
       register: billet_inventory_recorded
 
@@ -51,7 +54,8 @@
           - >-
             billet_inventory_record_unsupported | bool
             or (billet_inventory_recorded.rc == 0
-                and (billet_inventory_recorded.stdout | junioryono.billet.from_json_strict).verdict == 'recorded')
+                and (billet_inventory_recorded.stdout | junioryono.billet.from_json_strict).verdict
+                    in ['recorded', 'unchanged', 'deferred'])
         fail_msg: >-
           {{ inventory_hostname }} applied this inventory and billet could not record it, so an older
           inventory could undo it unnoticed: {{ billet_inventory_recorded.stderr | default('') | trim }}
@@ -62,3 +66,25 @@
         msg: >-
           WARNING: the billet at {{ billet_exclusion_binary }} on {{ inventory_hostname }} is too old to
           record the inventory it applied; the next converge's judgement has no record to read.
+
+    - name: Say a retirement holds the guard, and nothing was recorded
+      when:
+        - not billet_inventory_record_unsupported | bool
+        - '''"verdict":"deferred"'' in (billet_inventory_recorded.stdout | default(""))'
+      ansible.builtin.debug:
+        msg: >-
+          WARNING: a controller's retirement holds the guard on {{ inventory_hostname }}, so the inventory this
+          converge applied is not recorded there.
+
+# A CONVERGE THAT NAMED A REVISION AND HELD NO GUARD (the legacy route, or a host with no
+# billet) records nothing, and says so.
+- name: Say an inventory was applied with no guard to record it under
+  when:
+    - not ansible_check_mode
+    - billet_inventory_applied_revision | default('') | length > 0
+    - billet_exclusion_id | default('') | length == 0
+    - not billet_retirement_node_ordinary | default(false) | bool
+  ansible.builtin.debug:
+    msg: >-
+      WARNING: this converge held no converge guard on {{ inventory_hostname }}, so the inventory it applied
+      is not recorded there.

@@ -73,6 +73,13 @@ const (
 	inventoryUnreadable        = "unreadable"
 	inventoryUnreadableAllowed = "unreadable-allowed"
 	inventoryRecorded          = "recorded"
+	// inventoryUnchanged is a record that already says this revision and commit, which
+	// is left as it is.
+	inventoryUnchanged = "unchanged"
+	// inventoryDeferred is a guard a controller's retirement holds (its transition
+	// marker), under which nothing is recorded: a retirement holds its host to the
+	// files it started with.
+	inventoryDeferred = "deferred"
 )
 
 // inventoryAnswer is the one JSON object `judge` and `record` print.
@@ -265,6 +272,10 @@ func cmdInventoryRecord(env cli.Env, args []string) error {
 	case shape.Guard.ID != *expectID:
 		return fmt.Errorf("the guard is %s's (id %s), not this converge's (id %s)", shape.Guard.Holder,
 			shape.Guard.ID, *expectID)
+	case shape.Guard.Transition != nil:
+		return printInventoryAnswer(env, inventoryAnswer{Schema: inventorySchema, Verdict: inventoryDeferred,
+			Revision: *f.revision, Commit: *f.commit, Reason: "a controller's retirement holds this guard, and " +
+				"nothing is recorded under it"})
 	}
 
 	// THE RECORD JUDGED AGAIN UNDER THE LOCK: the converge was judged before it changed
@@ -279,6 +290,13 @@ func cmdInventoryRecord(env cli.Env, args []string) error {
 		}
 
 		return fmt.Errorf("%w: %s", errInventoryRefused, answer.Reason)
+	}
+
+	// A RECORD THAT ALREADY SAYS IT is left as it is: a converge of the same inventory
+	// again changes nothing on the host.
+	if ok && current.Revision == *f.revision && current.Commit == *f.commit {
+		return printInventoryAnswer(env, inventoryAnswer{Schema: inventorySchema, Verdict: inventoryUnchanged,
+			Revision: current.Revision, Commit: current.Commit, Recorded: &current})
 	}
 
 	rec := inventoryRecord{Schema: inventorySchema, Revision: *f.revision, Commit: *f.commit,
@@ -487,6 +505,11 @@ func checkInventory(env cli.Env) {
 	rec, ok, err := readInventory()
 
 	switch {
+	// AN ACCOUNT THE ROOT KEEPS OUT says so: what the converge's billet, as root, reads
+	// there is not this account's to tell.
+	case errors.Is(err, fs.ErrPermission):
+		fmt.Fprintf(env.Stdout, "inventory the inventory this host applied cannot be read by this account (%v); "+
+			"run billet check as root to see it\n", err)
 	case err != nil:
 		fmt.Fprintf(env.Stdout, "inventory WARNING: the record of the inventory this host applied cannot be read "+
 			"(%v); the next converge refuses unless billet_inventory_allow_older=true\n", err)

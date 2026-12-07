@@ -19,13 +19,17 @@
     billet_gate_record: /var/lib/billet/upgrades/inventory.json
     # ORDERED: each case starts from the record the one before it left.
     billet_gate_cases:
+      # THE FALLBACK'S ALLOWED HALF: a billet too old to judge, over a host holding no record.
+      - {name: a billet from before the verb converges over no record, binary: older, revision: '100',
+         outcome: applied, recorded: absent}
       - {name: none recorded takes the first, binary: real, revision: '200', outcome: applied, recorded: 200}
       - {name: a newer inventory applies, binary: real, revision: '300', outcome: applied, recorded: 300}
       - {name: the same inventory applies again, binary: real, revision: '300', outcome: applied, recorded: 300}
       - {name: an older inventory is refused, binary: real, revision: '250', outcome: refused, recorded: 300,
          refusal: Refuse an inventory billet refused or answered nothing billet writes,
          message: [revision 250, revision 300, billet_inventory_allow_older=true]}
-      - {name: the override applies an older inventory, binary: real, revision: '250', allow_older: true,
+      # THE OVERRIDE AS AN OPERATOR TYPES IT, `-e billet_inventory_allow_older=true`: a string.
+      - {name: the override applies an older inventory, binary: real, revision: '250', allow_older: 'true',
          outcome: applied, recorded: 250}
       # DIRTY BEFORE CLEAN: the checkout's time would move the record from 250 if a dirty
       # inventory were taken for its HEAD.
@@ -33,6 +37,15 @@
          recorded: 250}
       - {name: the checkout's commit is the revision, binary: real, revision: '', outcome: applied,
          recorded: 1765000000, commit: true}
+      # COULD NOT TELL FROM THE CHECKOUT is never none: a HEAD git cannot read refuses.
+      - {name: a checkout git cannot read is refused, binary: real, revision: '', git: broken, outcome: refused,
+         recorded: 1765000000, refusal: Refuse an inventory whose checkout git could not read,
+         message: [git could not read the checkout, billet_inventory_allow_older=true]}
+      - {name: the override converges past a checkout git cannot read, binary: real, revision: '', git: broken,
+         allow_older: true, outcome: applied, recorded: 1765000000}
+      # GIT'S OWN WORD THAT THERE IS NO REPOSITORY names no revision.
+      - {name: an inventory in no repository names none, binary: real, revision: '', git: none, outcome: applied,
+         recorded: 1765000000}
       - {name: a billet from before the verb is refused over a record, binary: older, revision: '1765000001',
          outcome: refused, recorded: 1765000000,
          refusal: Refuse an applied inventory record no billet here can judge,

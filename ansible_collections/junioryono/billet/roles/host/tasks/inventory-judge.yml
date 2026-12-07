@@ -24,10 +24,15 @@
 # verb, or a host with no billet, cannot judge: the converge goes on while no record is
 # there, and is refused, with the same way past, while one is.
 
+# THE OVERRIDE AS AN OPERATOR TYPES IT: `-e billet_inventory_allow_older=true` arrives as a
+# string, which `| bool` reads; any other word is refused rather than read as false.
 - name: Validate the inventory revision's inputs
   ansible.builtin.assert:
     that:
-      - billet_inventory_allow_older is boolean
+      - >-
+        billet_inventory_allow_older is boolean
+        or (billet_inventory_allow_older is string
+            and billet_inventory_allow_older | lower in ['true', 'false', 'yes', 'no'])
       - billet_inventory_revision | string is match('^([1-9][0-9]{0,17})?\Z')
       - billet_inventory_commit | string is match('^([0-9a-f]{40}|[0-9a-f]{64})?\Z')
       - billet_inventory_commit | string | length == 0 or billet_inventory_revision | string | length > 0
@@ -36,52 +41,82 @@
       from the inventory's checkout), billet_inventory_commit that commit's id (40 or 64 lower-case
       hex digits, only beside a revision), and billet_inventory_allow_older true or false.
 
+# FOR EACH HOST, from the directory its own inventory is in: a play over two inventories
+# reads each one's checkout. An inventory with no directory (`-i host,`) names none.
 - name: Read the inventory checkout's commit
-  when: billet_inventory_revision | string | length == 0
+  when:
+    - billet_inventory_revision | string | length == 0
+    - inventory_dir | default('', true) | length > 0
   ansible.builtin.command:
-    argv: [git, -C, "{{ inventory_dir | default('', true) }}", log, -1, '--format=%ct %H']
+    argv: [git, -C, "{{ inventory_dir }}", log, -1, '--format=%ct %H']
   delegate_to: localhost
   become: false
-  run_once: true
   check_mode: false
   changed_when: false
   failed_when: false
   register: billet_inventory_git_head
 
 - name: Read whether the inventory holds changes no commit holds
-  when: billet_inventory_revision | string | length == 0
+  when:
+    - billet_inventory_revision | string | length == 0
+    - inventory_dir | default('', true) | length > 0
   ansible.builtin.command:
-    argv: [git, -C, "{{ inventory_dir | default('', true) }}", status, --porcelain, --, .]
+    argv: [git, -C, "{{ inventory_dir }}", status, --porcelain, --, .]
   delegate_to: localhost
   become: false
-  run_once: true
   check_mode: false
   changed_when: false
   failed_when: false
   register: billet_inventory_git_status
 
+# THREE ANSWERS FROM THE CHECKOUT: a clean commit names the revision; git's own word that
+# the directory is no repository, or no directory at all, names none; any other failure
+# (another account's checkout git refuses, git missing, a repository it cannot read) is
+# could-not-tell, which refuses below rather than converge unheld.
 - name: Note the inventory this converge applies
   vars:
     billet_inventory_head: "{{ (billet_inventory_git_head.stdout | default('')) | trim }}"
+    billet_inventory_explicit: "{{ billet_inventory_revision | string | length > 0 }}"
+    billet_inventory_no_checkout: >-
+      {{ inventory_dir | default('', true) | length == 0
+         or ((billet_inventory_git_head.rc | default(0)) == 128
+             and 'not a git repository' in (billet_inventory_git_head.stderr | default(''))) }}
     billet_inventory_from_checkout: >-
-      {{ billet_inventory_revision | string | length == 0
+      {{ not billet_inventory_explicit | bool
+         and not billet_inventory_no_checkout | bool
          and (billet_inventory_git_head.rc | default(1)) == 0
          and billet_inventory_head is match('^[1-9][0-9]{0,17} ([0-9a-f]{40}|[0-9a-f]{64})\Z')
-         and (billet_inventory_git_status.rc | default(1)) == 0
-         and (billet_inventory_git_status.stdout | default('x')) | trim | length == 0 }}
+         and (billet_inventory_git_status.rc | default(1)) == 0 }}
+    billet_inventory_dirty: >-
+      {{ billet_inventory_from_checkout | bool
+         and (billet_inventory_git_status.stdout | default('x')) | trim | length > 0 }}
   ansible.builtin.set_fact:
     billet_inventory_applied_revision: >-
-      {{ billet_inventory_revision | string if billet_inventory_revision | string | length > 0
-         else (billet_inventory_head.split(' ')[0] if billet_inventory_from_checkout | bool else '') }}
+      {{ billet_inventory_revision | string if billet_inventory_explicit | bool
+         else (billet_inventory_head.split(' ')[0]
+               if billet_inventory_from_checkout | bool and not billet_inventory_dirty | bool else '') }}
     billet_inventory_applied_commit: >-
-      {{ billet_inventory_commit | string if billet_inventory_revision | string | length > 0
-         else (billet_inventory_head.split(' ')[1] if billet_inventory_from_checkout | bool else '') }}
+      {{ billet_inventory_commit | string if billet_inventory_explicit | bool
+         else (billet_inventory_head.split(' ')[1]
+               if billet_inventory_from_checkout | bool and not billet_inventory_dirty | bool else '') }}
+    billet_inventory_checkout_unread: >-
+      {{ not billet_inventory_explicit | bool and not billet_inventory_no_checkout | bool
+         and not billet_inventory_from_checkout | bool }}
     billet_inventory_unsupplied_why: >-
-      {{ '' if billet_inventory_revision | string | length > 0 or billet_inventory_from_checkout | bool
-         else ('the inventory holds changes no commit holds (git status)'
-               if (billet_inventory_git_status.rc | default(1)) == 0
-                  and (billet_inventory_git_status.stdout | default('')) | trim | length > 0
-               else 'the inventory is not in a git checkout the controller can read') }}
+      {{ '' if billet_inventory_explicit | bool or (billet_inventory_from_checkout | bool
+                                                     and not billet_inventory_dirty | bool)
+         else ('the inventory holds changes no commit holds (git status)' if billet_inventory_dirty | bool
+               else 'the inventory is not in a git checkout') }}
+
+- name: Refuse an inventory whose checkout git could not read
+  ansible.builtin.assert:
+    that: not billet_inventory_checkout_unread | bool or billet_inventory_allow_older | bool
+    fail_msg: >-
+      Refusing to converge {{ inventory_hostname }}: git could not read the checkout the inventory is in
+      ({{ inventory_dir | default('') }}: {{ (billet_inventory_git_head.stderr | default('') ~ ' '
+      ~ billet_inventory_git_status.stderr | default('')) | trim }}), so whether this inventory is older
+      than the one the host last applied cannot be told. Fix the checkout, give billet_inventory_revision,
+      or converge with billet_inventory_allow_older=true.
 
 - name: Ask billet whether this host may take this inventory
   when: billet_exclusion_answerer | default('') | length > 0

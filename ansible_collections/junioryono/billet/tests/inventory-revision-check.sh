@@ -58,6 +58,7 @@ GIT_AUTHOR_NAME=gate GIT_AUTHOR_EMAIL=gate@invalid GIT_COMMITTER_NAME=gate GIT_C
     GIT_AUTHOR_DATE='@1765000000 +0000' GIT_COMMITTER_DATE='@1765000000 +0000' \
     git -C "$work/inventory" commit -q -m inventory
 commit=$(git -C "$work/inventory" rev-parse HEAD)
+branch=$(git -C "$work/inventory" symbolic-ref --short HEAD)
 
 mkdir "$work/mnt"
 
@@ -84,4 +85,5 @@ sudo -n env PATH="$PATH" HOME="$work" \
     -e "billet_gate_older=$work/older-billet" \
     -e "billet_gate_checkout=$work/inventory" \
     -e "billet_gate_commit=$commit" \
+    -e "billet_gate_branch=$branch" \
     "$here/inventory-revision-check.yml"

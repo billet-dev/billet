@@ -7,6 +7,21 @@
     state: "{{ 'touch' if billet_gate_case.dirty | default(false) else 'absent' }}"
     mode: "0644"
 
+# A HEAD NAMING A BRANCH WITH NO COMMIT, which git answers with an error of its own and not
+# "not a git repository"; or the repository moved away, which git answers with exactly that.
+- name: Break the checkout's HEAD, as the case says
+  when: billet_gate_case.git | default('') == 'broken'
+  ansible.builtin.copy:
+    content: "ref: refs/heads/billet-gate-missing\n"
+    dest: "{{ billet_gate_checkout }}/.git/HEAD"
+    mode: "0644"
+
+- name: Move the checkout's repository away, as the case says
+  when: billet_gate_case.git | default('') == 'none'
+  ansible.builtin.command:
+    argv: [mv, "{{ billet_gate_checkout }}/.git", "{{ billet_gate_checkout }}.git-away"]
+  changed_when: true
+
 - name: Leave a record that cannot be read, as the case says
   when: billet_gate_case.unreadable | default(false)
   ansible.builtin.copy:
@@ -62,6 +77,19 @@
         billet_gate_outcome: refused
         billet_gate_failed_task: "{{ ansible_failed_task.name | default('') }}"
         billet_gate_failure: "{{ ansible_failed_result.msg | default('') }}"
+
+- name: Put the checkout's HEAD back
+  when: billet_gate_case.git | default('') == 'broken'
+  ansible.builtin.copy:
+    content: "ref: refs/heads/{{ billet_gate_branch }}\n"
+    dest: "{{ billet_gate_checkout }}/.git/HEAD"
+    mode: "0644"
+
+- name: Put the checkout's repository back
+  when: billet_gate_case.git | default('') == 'none'
+  ansible.builtin.command:
+    argv: [mv, "{{ billet_gate_checkout }}.git-away", "{{ billet_gate_checkout }}/.git"]
+  changed_when: true
 
 - name: Read the record after the case
   ansible.builtin.stat:
