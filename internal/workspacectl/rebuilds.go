@@ -45,6 +45,7 @@ type Rebuilds struct {
 	access RebuildAccess
 	log    *slog.Logger
 	now    func() time.Time
+	every  time.Duration
 
 	// polled is when each repository was last asked, by GitHub's id, in this process: a
 	// restart asks each again at once. comparedWith is the golden commit the head its row
@@ -60,23 +61,33 @@ type RebuildOption func(*Rebuilds)
 // WithRebuildClock sets the clock a rebuild's poll, cadence and interval are read on.
 func WithRebuildClock(now func() time.Time) RebuildOption { return func(r *Rebuilds) { r.now = now } }
 
+// WithRebuildInterval sets how often the loop looks at what is owed; a repository is asked of
+// GitHub only once its poll interval has passed, whatever this is.
+func WithRebuildInterval(d time.Duration) RebuildOption { return func(r *Rebuilds) { r.every = d } }
+
+// WithRebuildAccess replaces what a rebuild asks GitHub through: a harness's own, the same
+// it gives its workspace controller.
+func WithRebuildAccess(access RebuildAccess) RebuildOption {
+	return func(r *Rebuilds) { r.access = access }
+}
+
 // NewRebuilds is the rebuild loop over the ledger a, configured by cfg and asking GitHub
 // through access.
 func NewRebuilds(a *alloc.Allocator, cfg *config.WorkspacesConfig, access RebuildAccess, log *slog.Logger,
 	opts ...RebuildOption,
 ) (*Rebuilds, error) {
-	if a == nil || cfg == nil || access == nil {
-		return nil, errors.New("workspacectl: rebuilds need the ledger, server.workspaces and GitHub")
-	}
-
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
 
-	r := &Rebuilds{alloc: a, cfg: cfg, access: access, log: log, now: time.Now, polled: map[int64]time.Time{},
-		comparedWith: map[int64]string{}}
+	r := &Rebuilds{alloc: a, cfg: cfg, access: access, log: log, now: time.Now, every: rebuildTick,
+		polled: map[int64]time.Time{}, comparedWith: map[int64]string{}}
 	for _, opt := range opts {
 		opt(r)
+	}
+
+	if r.alloc == nil || r.cfg == nil || r.access == nil || r.every <= 0 {
+		return nil, errors.New("workspacectl: rebuilds need the ledger, server.workspaces and GitHub")
 	}
 
 	return r, nil
@@ -88,7 +99,7 @@ const rebuildTick = 30 * time.Second
 
 // Run passes until ctx ends; a pass that fails is logged and the next one carries on.
 func (r *Rebuilds) Run(ctx context.Context) {
-	ticker := time.NewTicker(rebuildTick)
+	ticker := time.NewTicker(r.every)
 	defer ticker.Stop()
 
 	for {
