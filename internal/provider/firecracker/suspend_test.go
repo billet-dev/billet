@@ -708,9 +708,9 @@ func assertUndone(t *testing.T, h *harness) {
 	}
 }
 
-// orderedDisk is a device written back, which records whether the store had been asked to
+// snapshottedDisk is a device written back, which records whether the store had been asked to
 // snapshot anything when it was.
-type orderedDisk struct {
+type snapshottedDisk struct {
 	h       *harness
 	device  string
 	written *[]string
@@ -718,7 +718,7 @@ type orderedDisk struct {
 	state   func() string
 }
 
-func (d orderedDisk) Sync() error {
+func (d snapshottedDisk) Sync() error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
@@ -731,7 +731,7 @@ func (d orderedDisk) Sync() error {
 	return nil
 }
 
-func (orderedDisk) Close() error { return nil }
+func (snapshottedDisk) Close() error { return nil }
 
 // BOTH DISKS ARE WRITTEN BACK BEFORE EITHER IS SNAPSHOTTED (#514): an unflushed write leaves a
 // snapshot's diff clean (measured on Ceph 20.2.0), so a snapshot asked first would keep a root and
@@ -747,7 +747,7 @@ func TestASuspensionWritesBackBothDisksBeforeItsSnapshots(t *testing.T) {
 	)
 
 	h.p.openDisk = func(device string) (diskHandle, error) {
-		return orderedDisk{h: h, device: device, written: &written, mu: &mu, state: vmm.v.currentState}, nil
+		return snapshottedDisk{h: h, device: device, written: &written, mu: &mu, state: vmm.v.currentState}, nil
 	}
 
 	res, err := resourcesOf(h.p.jailFor(theInstance))
