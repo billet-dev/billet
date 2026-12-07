@@ -82,10 +82,12 @@ func TestAProbePastTheLineIsOneStepAndFallsBackUnlessCarried(t *testing.T) {
 	}
 }
 
-// A PROBE THE LINE CARRIED, OR A CUT, ENDS THE DOUBLING: after either, at a
-// line that carries no more, the probes come as they did at first, the second
-// at most five ProbeEvery after the first, where the doubling three uncarried
-// probes left would hold it seventeen.
+// A PROBE THE LINE CARRIED, OR A CUT AT THE LINE, ENDS THE DOUBLING: after
+// either, at a line that carries no more, the probes come as they did at first,
+// the second at most five ProbeEvery after the first, where the doubling three
+// refused probes left would hold it seventeen. A CUT WHILE A PROBE STANDS PAST
+// THE LINE IS THAT PROBE REFUSED, and the doubling goes on, so a gateway that
+// drops is not overrun by a probe every ProbeEvery.
 func TestACarriedProbeOrACutEndsTheDoubling(t *testing.T) {
 	t.Parallel()
 
@@ -95,6 +97,7 @@ func TestACarriedProbeOrACutEndsTheDoubling(t *testing.T) {
 	for _, c := range []struct {
 		name  string
 		reset func(t *testing.T, c *Controller, n int) int
+		ended bool
 	}{
 		{"a probe the line carried", func(t *testing.T, c *Controller, n int) int {
 			t.Helper()
@@ -109,9 +112,18 @@ func TestACarriedProbeOrACutEndsTheDoubling(t *testing.T) {
 			}
 
 			return n
-		}},
-		{"a cut", func(t *testing.T, c *Controller, n int) int {
+		}, true},
+		{"a cut at the line", func(t *testing.T, c *Controller, n int) int {
 			t.Helper()
+
+			// THE PROBE STANDING FALLS BACK FIRST.
+			for end := n + 2*every; n < end && c.Down.Rate > 400; n++ {
+				c.Step(moving(n, 1, min(c.Down.Rate, 400), time.Millisecond))
+			}
+
+			if c.Down.Rate != 400 {
+				t.Fatalf("the probe standing did not fall back: %.2f", c.Down.Rate)
+			}
 
 			for end := n + 3; n < end; n++ {
 				c.Step(moving(n, 5, 400, 30*time.Millisecond))
@@ -122,7 +134,24 @@ func TestACarriedProbeOrACutEndsTheDoubling(t *testing.T) {
 			}
 
 			return n
-		}},
+		}, true},
+		{"a cut while a probe stands", func(t *testing.T, c *Controller, n int) int {
+			t.Helper()
+
+			if c.Down.Rate <= 400 {
+				t.Fatalf("no probe stands: %.2f", c.Down.Rate)
+			}
+
+			for end := n + 3; n < end; n++ {
+				c.Step(moving(n, 5, 400, 30*time.Millisecond))
+			}
+
+			if c.Cause == CauseNone {
+				t.Fatal("a full queue under the download did not cut it: the case this is about did not arise")
+			}
+
+			return n
+		}, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -153,9 +182,12 @@ func TestACarriedProbeOrACutEndsTheDoubling(t *testing.T) {
 				t.Fatalf("thirty minutes after %s at a line of %.1f probed past it %d times, want at least 2",
 					c.name, line, len(starts))
 			}
-			if gap := starts[1] - starts[0]; gap > 5*every {
+			if gap := starts[1] - starts[0]; c.ended && gap > 5*every {
 				t.Errorf("after %s the second probe came %d rounds after the first, want at most %d: the "+
 					"doubling went on", c.name, gap, 5*every)
+			} else if !c.ended && gap < 17*every {
+				t.Errorf("after %s the second probe came %d rounds after the first, want the %d the doubling "+
+					"holds it to: the cut ended it", c.name, gap, 17*every)
 			}
 		})
 	}
@@ -194,6 +226,16 @@ func TestTrafficCarriedPastTheLineMovesItUp(t *testing.T) {
 
 	if c.Down.Limit <= 430 {
 		t.Fatalf("a minute of a clear line carrying every probe left it at %.2f from 400", c.Down.Limit)
+	}
+
+	// AND NO FASTER THAN ONE PROBE A PROBEEVERY: six in the minute at most.
+	most := 400.0
+	for range 6 {
+		most = most*p.ProbeRaise + 0.5
+	}
+	if c.Down.Limit > most+1e-6 {
+		t.Errorf("a minute of carried probes moved the line to %.2f, past the %.2f six probes reach",
+			c.Down.Limit, most)
 	}
 }
 
@@ -425,9 +467,10 @@ func TestARoundThatMeasuredNothingSettlesNothing(t *testing.T) {
 	}
 }
 
-// A CLIMB THE LINE CARRIES IS ONE CAKE IS GIVEN, through the real stepper: the
-// line moves up by what was carried, so the probe's top stands less than two
-// percent above the rate, and only resting there gives it to CAKE.
+// A CLIMB THE LINE CARRIES PART OF IS ONE CAKE IS GIVEN, through the real
+// stepper: a probe carried past halfway moves the line to what it carried and
+// leaves the rate, so the next probe's top stands less than two percent above
+// the rate, and only resting there gives it to CAKE.
 func TestACarriedClimbIsOneCAKEIsGiven(t *testing.T) {
 	t.Parallel()
 
@@ -443,19 +486,160 @@ func TestACarriedClimbIsOneCAKEIsGiven(t *testing.T) {
 		return r.sets[len(r.sets)-1][1]
 	}
 
+	small := 0
 	for range 5 * minute {
-		// THE LINE CARRIES ALL BUT A HAIR OF WHAT CAKE WAS GIVEN.
-		r.downMbit = 0.999 * applied()
+		// THE LINE CARRIES SEVEN TENTHS OF THE WAY FROM ITS LINE TO WHAT CAKE WAS
+		// GIVEN.
+		line, before := r.controller.Down.Limit, applied()
+		r.downMbit = line + 0.7*(before-line)
 		r.run(1)
 
 		if r.controller.Down.Rate > applied() {
 			t.Fatalf("the controller's rate %.2f ran ahead of what CAKE was given, %.2f", r.controller.Down.Rate,
 				applied())
 		}
+
+		if now := applied(); now > before && now < before*1.02 {
+			small++
+		}
 	}
 
-	if r.controller.Down.Limit < 600 {
-		t.Errorf("five minutes of a line carrying every probe moved it from 400 to only %.1f",
+	if small == 0 {
+		t.Fatal("five minutes of partly carried probes gave CAKE no rise under two percent: the case this is " +
+			"about did not arise")
+	}
+	if r.controller.Down.Limit < 440 {
+		t.Errorf("five minutes of a line carrying seven tenths of every probe moved it from 400 to only %.1f",
 			r.controller.Down.Limit)
+	}
+}
+
+// A CUT THAT LEAVES THE RATE PAST THE LINE ENDS THE PROBE IT INTERRUPTED: an
+// upload probing past a line of 40 beside a busy download, moving 41 when the
+// queue rises, is cut to just over 40 and keeps its line, its 41 being under a
+// twentieth of the download's 900; what it moves after the cut carries nothing
+// for that probe, which falls back to the line.
+func TestACutThatLeavesTheRatePastTheLineEndsItsProbe(t *testing.T) {
+	t.Parallel()
+
+	p := DefaultParams()
+	c := newController()
+	c.Up = Direction{Max: 10000, Rate: 40*p.ProbeRaise + 0.5, Limit: 40, lastRaise: at(0)}
+
+	n := 1
+	for ; n <= 3; n++ {
+		c.Step(moving(n, 41, 900, 16*time.Millisecond))
+	}
+
+	if c.Cause == CauseNone || c.Up.Rate <= 40 || c.Up.Limit != 40 {
+		t.Fatalf("the queue left the upload at %.2f with its line at %.2f (cause %v), want a cut to just past "+
+			"the line of 40: the case this is about did not arise", c.Up.Rate, c.Up.Limit, c.Cause)
+	}
+
+	for end := n + int((p.ProbeEvery+time.Second)/Tick); n < end; n++ {
+		c.Step(moving(n, 41, 900, time.Millisecond))
+	}
+
+	if c.Up.Limit != 40 || c.Up.Rate != 40 {
+		t.Errorf("after the cut the upload's line is %.2f and its rate %.2f, want both the 40 it had found",
+			c.Up.Limit, c.Up.Rate)
+	}
+}
+
+// A PROBE THE REFLECTORS COULD NOT SEE IS NOT CARRIED BY THE ROUND THAT SEES IT
+// AGAIN: one clear round after a probe's whole dwell went blind is too few of
+// its rounds to tell, and it falls back to the line, which stays.
+func TestAProbeSeenForOneRoundIsNotCarried(t *testing.T) {
+	t.Parallel()
+
+	p := DefaultParams()
+	c := newController()
+	c.Down.Rate, c.Down.Limit = 400, 400
+
+	c.Step(moving(0, 1, 400, time.Millisecond))
+	probe := c.Down.Rate
+
+	every := int(p.ProbeEvery / Tick)
+	for n := 1; n < every+5; n++ {
+		c.Step(probed(n, 1, probe, Sample{}))
+	}
+
+	if c.Down.Rate != probe {
+		t.Fatalf("blind rounds moved the probe from %.2f to %.2f", probe, c.Down.Rate)
+	}
+
+	c.Step(moving(every+5, 1, probe, time.Millisecond))
+	if c.Down.Limit != 400 || c.Down.Rate != 400 {
+		t.Errorf("one clear round after a blind dwell left the line at %.2f and the rate at %.2f, want both 400",
+			c.Down.Limit, c.Down.Rate)
+	}
+}
+
+// ONLY A PROBE THE LINE REFUSED DOUBLES THE WAIT: one that moved no more than
+// the line, or saw a round over Bloat, waits twice ProbeEvery at the line before
+// the next; one nothing wanted, or whose rounds could not measure the line,
+// says nothing of the line and waits ProbeEvery, as a line found low would
+// otherwise climb back one probe in 170 s.
+func TestOnlyARefusedProbeDoublesTheWait(t *testing.T) {
+	t.Parallel()
+
+	p := DefaultParams()
+	every := int(p.ProbeEvery / Tick)
+
+	for _, c := range []struct {
+		name  string
+		round func(n int, probe float64) Observation
+		wait  int
+	}{
+		{"the line carried no more", func(n int, _ float64) Observation {
+			return moving(n, 1, 400, time.Millisecond)
+		}, 2 * every},
+		{"a round over Bloat", func(n int, probe float64) Observation {
+			if n == every/2 {
+				return moving(n, 1, probe, 20*time.Millisecond)
+			}
+
+			return moving(n, 1, probe, time.Millisecond)
+		}, 2 * every},
+		{"nothing wanted it", func(n int, _ float64) Observation {
+			return moving(n, 1, 5, time.Millisecond)
+		}, every},
+		{"no round measured a delay", func(n int, probe float64) Observation {
+			return probed(n, 1, probe, of3(0, false))
+		}, every},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+
+			ctl := newController()
+			ctl.Down.Rate, ctl.Down.Limit = 400, 400
+			ctl.Step(moving(0, 1, 400, time.Millisecond))
+			probe := ctl.Down.Rate
+
+			for n := 1; n <= every; n++ {
+				ctl.Step(c.round(n, probe))
+			}
+
+			if ctl.Down.Rate != 400 || ctl.Down.Limit != 400 {
+				t.Fatalf("ProbeEvery after the probe the rate is %.2f and the line %.2f, want both 400: the "+
+					"case this is about did not arise", ctl.Down.Rate, ctl.Down.Limit)
+			}
+
+			// THEN THE LINE, AND DEMAND FOR MORE: the next probe comes when its wait
+			// is out.
+			for n := every + 1; n <= every+3*every; n++ {
+				ctl.Step(moving(n, 1, 400, time.Millisecond))
+
+				if ctl.Down.Rate > 400 {
+					if got := n - every; got != c.wait {
+						t.Errorf("the next probe came %d rounds after the fall back, want %d", got, c.wait)
+					}
+
+					return
+				}
+			}
+
+			t.Errorf("no probe came within %d rounds of the fall back", 3*every)
+		})
 	}
 }
