@@ -1249,6 +1249,7 @@ jobs:
             echo "BILLET_EMITTED_BLOCK_BINARY=$RUNNER_TEMP/gate-binaries/billet"
             echo "BILLET_HYBRID_CHECK_BINARY=$RUNNER_TEMP/gate-binaries/billet"
             echo "BILLET_CONFIG_INSTALL_BINARY=$RUNNER_TEMP/gate-binaries/billet"
+            echo "BILLET_INVENTORY_BINARY=$RUNNER_TEMP/gate-binaries/billet"
           } >>"$GITHUB_ENV"
 
       - name: Exercise alert ownership migration and teardown
@@ -1285,6 +1286,13 @@ jobs:
       - name: Prove a refused configuration never replaces the installed one
         if: matrix.group == 'shape'
         run: scripts/gates/scenario.sh config-install-check
+
+      # A converge never applies an inventory older than the one a host last
+      # applied (#1651): the fleet playbook's judge and record, against a real
+      # billet at its real upgrade root in a private mount namespace.
+      - name: Prove a converge never goes back to an older inventory
+        if: matrix.group == 'shape'
+        run: scripts/gates/scenario.sh inventory-revision-check
 
       # The mirrors a Firecracker host runs by default, on real systemd with a real
       # Distribution: verified with the authority a guest is handed, a manifest
