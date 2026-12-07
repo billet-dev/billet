@@ -35,6 +35,7 @@ else
 	lockf -k -t 0 "$PROBE_LOCK" true; [ $? -eq 75 ] && held=yes
 fi
 b=$(git merge-base "$VERIFY_BASE" HEAD) || { echo "verify: no merge base with HEAD" >> "$STEPS"; exit 2; }
+[ -z "${APP_LOG-}" ] || printf 'node=%s require=%s\n' "$(node --version 2>/dev/null)" "${VERIFY_REQUIRE_APP-}" >> "$APP_LOG"
 cache=none
 [ -d "${GOLANGCI_LINT_CACHE-}" ] && cache=private && printf '%s\n' "$GOLANGCI_LINT_CACHE" > "$STEPS.cache"
 {

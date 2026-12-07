@@ -23,6 +23,9 @@
 #   - the skills' tests, the reader map's tests and cmd/billet's CLI-reference
 #     tests, by name, whatever changed;
 #   - docs.sh when docs/ changed against BASE;
+#   - the app's gate (app.sh check) when what it builds from changed against BASE (app/,
+#     internal/api/openapi.json, .github/tool-versions.env or app.sh itself), run by
+#     verify-changed.sh with the app's pinned Node, which this gate installs (THE APP'S NODE);
 #   - the Ansible collection's checks that converge nothing (the retirement shards,
 #     retirement-node-shape, unit-parity, fetch-retry-check, ledger-mount-render,
 #     postgres-profile) when the collection, deploy/, ci.yml, internal/ops/host or the
@@ -376,6 +379,17 @@ if ! collection_diff=$(git diff --name-only --no-renames "$base" -- "${collectio
 	cannot_tell "could not read what changed of the Ansible collection's checks' inputs against $base"
 fi
 
+# WHETHER WHAT THE APP IS BUILT FROM CHANGED: the app, the API's document its types are
+# written from, the pin of the Node it is built with, and its gate (verify-changed.sh's
+# app_inputs, held to the same list). An API change whose app/src/api/schema.ts was not
+# written again went to main through this gate, which ran no app check (#1649, and #1624
+# before it), and CI's app job failed there. Read with its status, as docs/ is.
+app_inputs=(app internal/api/openapi.json .github/tool-versions.env scripts/gates/app.sh)
+if ! app_diff=$(git diff --name-only --no-renames "$base" -- "${app_inputs[@]}") ||
+	! app_new=$(git ls-files --others --exclude-standard -- "${app_inputs[@]}"); then
+	cannot_tell "could not read what changed of what the app is built from against $base"
+fi
+
 say "checking $gates_root against $base"
 
 failed=()
@@ -410,7 +424,87 @@ for target in darwin/arm64 linux/amd64; do
 	step "vet $target" env GOOS="${target%/*}" GOARCH="${target#*/}" ${nice_cmd[@]+"${nice_cmd[@]}"} go vet ./...
 done
 step tidy go mod tidy -diff
-step "the changed packages" env VERIFY_BASE="$base" "$gates_root/scripts/verify-changed.sh"
+# THE APP'S NODE, the one CI's app job builds with (NODE_VERSION), installed once into a
+# directory of the gates' own and never system-wide: the official tarball, its SHA-256 held to
+# the release's SHASUMS256.txt, unpacked beside its final place and moved there whole, under a
+# lock beside it, so two runs never install it together and a run that died leaves nothing
+# taken for it. PREMERGE_TOOLS names the directory (/srv/billet/premerge-tools on a host with
+# gate slots, the user's cache otherwise) and PREMERGE_NODE_DIST the releases' base URL.
+# Installed only when what the app is built from changed; verify-changed.sh runs the app's
+# gate with it, and with VERIFY_REQUIRE_APP set, a Node that could not be installed fails
+# that check rather than leaving it unchecked.
+node_bin=
+install_node() {
+	local tools=${PREMERGE_TOOLS-} dist=${PREMERGE_NODE_DIST:-https://nodejs.org/dist} os arch name tmp want got
+	if [ -z "$tools" ]; then
+		if [ -d /srv/billet ]; then
+			tools=/srv/billet/premerge-tools
+		else
+			tools=${XDG_CACHE_HOME:-$HOME/.cache}/billet-premerge
+		fi
+	fi
+	case "$(uname -s)" in Linux) os=linux ;; Darwin) os=darwin ;; *) say "no Node is published for $(uname -s)"; return 1 ;; esac
+	case "$(uname -m)" in x86_64 | amd64) arch=x64 ;; aarch64 | arm64) arch=arm64 ;; *) say "no Node is published for $(uname -m)"; return 1 ;; esac
+	name=node-$NODE_VERSION-$os-$arch
+	if [ -x "$tools/$name/bin/node" ] && [ "$("$tools/$name/bin/node" --version 2>/dev/null)" = "$NODE_VERSION" ]; then
+		node_bin=$tools/$name/bin
+		return 0
+	fi
+	if ! mkdir -p -- "$tools"; then
+		say "could not make $tools for the app's Node"
+		return 1
+	fi
+	(
+		if command -v flock >/dev/null 2>&1 && ! flock -w 600 8; then
+			say "another run's install of the app's Node held its lock past ten minutes"
+			exit 1
+		fi
+		# ANOTHER RUN MAY HAVE INSTALLED IT WHILE THIS ONE WAITED.
+		if [ -x "$tools/$name/bin/node" ] && [ "$("$tools/$name/bin/node" --version 2>/dev/null)" = "$NODE_VERSION" ]; then
+			exit 0
+		fi
+		tmp=$(mktemp -d "$tools/.install.XXXXXX") || exit 1
+		trap 'rm -rf "$tmp"' EXIT
+		say "installing the app's Node $NODE_VERSION ($name) into $tools from $dist"
+		if ! curl -fsSL --max-time 600 -o "$tmp/$name.tar.xz" "$dist/$NODE_VERSION/$name.tar.xz" ||
+			! curl -fsSL --max-time 60 -o "$tmp/SHASUMS256.txt" "$dist/$NODE_VERSION/SHASUMS256.txt"; then
+			say "could not download $name.tar.xz and its SHASUMS256.txt from $dist"
+			exit 1
+		fi
+		want=$(awk -v f="$name.tar.xz" '$2 == f { print $1 }' "$tmp/SHASUMS256.txt")
+		if command -v sha256sum >/dev/null 2>&1; then
+			got=$(sha256sum "$tmp/$name.tar.xz") || exit 1
+		else
+			got=$(shasum -a 256 "$tmp/$name.tar.xz") || exit 1
+		fi
+		got=${got%% *}
+		if [ "${#want}" -ne 64 ] || [ "$got" != "$want" ]; then
+			say "$name.tar.xz's SHA-256 is $got, and SHASUMS256.txt names ${want:-none}; it is not installed"
+			exit 1
+		fi
+		if ! tar -xJf "$tmp/$name.tar.xz" -C "$tmp" ||
+			[ "$("$tmp/$name/bin/node" --version 2>/dev/null)" != "$NODE_VERSION" ]; then
+			say "$name.tar.xz did not unpack to a Node that says $NODE_VERSION; it is not installed"
+			exit 1
+		fi
+		rm -rf -- "${tools:?}/$name"
+		mv "$tmp/$name" "$tools/$name" || exit 1
+	) 8>>"$tools/install.lock" || return 1
+	node_bin=$tools/$name/bin
+}
+if [ -n "$app_diff$app_new" ]; then
+	if install_node; then
+		say "the app's gate runs in the changed packages' step, with Node $NODE_VERSION from $node_bin"
+	else
+		failed+=("the app's pinned Node")
+	fi
+else
+	say "nothing the app is built from changed against $base; its gate is not run"
+fi
+app_path=()
+[ -z "$node_bin" ] || app_path=(PATH="$node_bin:$PATH")
+step "the changed packages" env VERIFY_BASE="$base" VERIFY_REQUIRE_APP=1 ${app_path[@]+"${app_path[@]}"} \
+	"$gates_root/scripts/verify-changed.sh"
 if [ "$pinned" -eq 1 ]; then
 	step lint "$here/lint.sh"
 	step sqlc sqlc diff

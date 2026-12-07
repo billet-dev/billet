@@ -970,6 +970,71 @@ func TestVerifyChecksTheChangedPackagesAndNothingElse(t *testing.T) {
 		}
 	})
 
+	// THE APP'S GATE, for a change to what the app is built from (#1649): run with the pinned Node,
+	// its failure the verify's, and without that Node said NOT checked, or a failure where
+	// VERIFY_REQUIRE_APP asks for it, as premerge.sh does.
+	appFixture := func(t *testing.T, node string) (string, string) {
+		t.Helper()
+
+		dir, bin := verifyFixture(t)
+		hookWrite(t, dir, ".github/tool-versions.env", "NODE_VERSION=v99.0.0\n")
+		writeExecutable(t, filepath.Join(dir, "scripts", "gates", "app.sh"),
+			"#!/bin/sh\necho \"fixture app checked $1\"\nexit \"${FAKE_APP_STATUS:-0}\"\n")
+		hookGit(t, dir, "add", ".")
+		hookGit(t, dir, "commit", "-q", "-m", "the app's gate")
+		hookGit(t, dir, "update-ref", "refs/remotes/origin/main", "HEAD")
+
+		if node != "" {
+			writeExecutable(t, filepath.Join(bin, "node"), "#!/bin/sh\necho "+node+"\n")
+		}
+
+		return dir, bin
+	}
+
+	t.Run("a change the app is built from runs its gate with the pinned Node", func(t *testing.T) {
+		t.Parallel()
+
+		dir, bin := appFixture(t, "v99.0.0")
+		hookWrite(t, dir, "internal/api/openapi.json", "{}\n")
+
+		code, out := runVerify(t, dir, bin)
+		wantVerify(t, out, code, 0, "what the app is built from changed (1 files)", "fixture app checked check")
+
+		code, out = runVerify(t, dir, bin, "FAKE_APP_STATUS=1")
+		wantVerify(t, out, code, 1, "fixture app checked check", "FAILED: app")
+	})
+
+	t.Run("without the pinned Node the app's gate is said unchecked, or fails where it is required", func(t *testing.T) {
+		t.Parallel()
+
+		dir, bin := appFixture(t, "v1.0.0")
+		hookWrite(t, dir, "app/src/api/schema.ts", "export {}\n")
+
+		code, out := runVerify(t, dir, bin)
+		wantVerify(t, out, code, 0, "Node v99.0.0 is not on PATH, so the app's gate was NOT checked here")
+
+		if strings.Contains(out, "fixture app checked") {
+			t.Errorf("the app's gate ran under another Node:\n%s", out)
+		}
+
+		code, out = runVerify(t, dir, bin, "VERIFY_REQUIRE_APP=1")
+		wantVerify(t, out, code, 1, "FAILED: app (Node v99.0.0 is not on PATH")
+	})
+
+	t.Run("a change the app is not built from runs no app gate", func(t *testing.T) {
+		t.Parallel()
+
+		dir, bin := appFixture(t, "v99.0.0")
+		hookWrite(t, dir, "docs/index.rst", "Fixture\n=======\n\nMore.\n")
+
+		code, out := runVerify(t, dir, bin, "VERIFY_REQUIRE_APP=1")
+		wantVerify(t, out, code, 0)
+
+		if strings.Contains(out, "fixture app checked") || strings.Contains(out, "what the app is built from") {
+			t.Errorf("a docs change ran the app's gate:\n%s", out)
+		}
+	})
+
 	t.Run("a docs build that fails fails the verify", func(t *testing.T) {
 		t.Parallel()
 
