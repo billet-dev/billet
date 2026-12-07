@@ -12,10 +12,17 @@ import (
 func registerFingerprinted(t *testing.T, a *Allocator, name, image, fingerprint string, wire, vcpu int) {
 	t.Helper()
 
+	registerFingerprintedOn(t, a, name, wsStore, image, fingerprint, wire, vcpu)
+}
+
+// registerFingerprintedOn is registerFingerprinted on store.
+func registerFingerprintedOn(t *testing.T, a *Allocator, name, store, image, fingerprint string, wire, vcpu int) {
+	t.Helper()
+
 	reg := testRegistration(name, config.ProviderFirecracker)
 	reg.VCPU, reg.Memory = vcpu, 16*config.GiB
 	reg.WireMax, reg.WireVersion = wire, wire
-	reg.RunsWorkspaces, reg.BuildsGoldens, reg.GoldenStore, reg.RunsBrowsers = true, true, wsStore, true
+	reg.RunsWorkspaces, reg.BuildsGoldens, reg.GoldenStore, reg.RunsBrowsers = true, true, store, true
 
 	next, err := a.RegisterNode(t.Context(), reg)
 	if err != nil {
@@ -65,12 +72,30 @@ func TestAWorkspacesGoldenIsStaleOnlyWhereARebuildPlacesIt(t *testing.T) {
 			registerFingerprinted(t, a, wsHost, wsImage, "sha256:another", WorkspaceWireVersion, 8)
 			registerFingerprinted(t, a, "ws-other", wsImage, wsFingerprint, WorkspaceWireVersion, 1)
 		}, false},
+		{"not asked yet beside another with room", func(t *testing.T, a *Allocator) {
+			t.Helper()
+			// THE HOST HOLDING THE GOLDEN'S COPY HAS ANOTHER FINGERPRINT AND ROOM; ONE NOT ASKED YET MAY HAVE ITS.
+			registerFingerprinted(t, a, wsHost, wsImage, "sha256:another", WorkspaceWireVersion, 8)
+			registerFingerprinted(t, a, "ws-other", wsImage, "", WorkspaceWireVersion, 1)
+		}, false},
+		{"its own fingerprint only on another store", func(t *testing.T, a *Allocator) {
+			t.Helper()
+			// A HOST OF ITS FINGERPRINT THAT COULD NEVER RUN IT LEAVES IT STALE.
+			registerFingerprinted(t, a, wsHost, wsImage, "sha256:another", WorkspaceWireVersion, 8)
+			registerFingerprintedOn(t, a, "ws-other", "ceph:another/pool", wsImage, wsFingerprint, WorkspaceWireVersion, 8)
+		}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
 			a, epoch := newWorkspaceAllocator(t)
 			g := publishedGolden(t, a, epoch)
+
+			// SHARED THROUGH ITS STORE, so every host of its store could restore it but for its fingerprint.
+			if err := a.MarkGoldenShared(t.Context(), g.ID); err != nil {
+				t.Fatalf("MarkGoldenShared: %v", err)
+			}
+
 			tc.hosts(t, a)
 
 			_, _, err := a.CreateWorkspace(t.Context(), CreateRequest{
@@ -121,12 +146,30 @@ func TestABrowserGoldenIsStaleOnlyWhereARebuildPlacesIt(t *testing.T) {
 			registerFingerprinted(t, a, wsHost, browserImage, "sha256:another", BrowserPublicWireVersion, 8)
 			registerFingerprinted(t, a, "ws-other", browserImage, wsFingerprint, BrowserPublicWireVersion, 1)
 		}, false},
+		{"not asked yet beside another with room", false, func(t *testing.T, a *Allocator) {
+			t.Helper()
+			// THE HOST HOLDING THE GOLDEN'S COPY HAS ANOTHER FINGERPRINT AND ROOM; ONE NOT ASKED YET MAY HAVE ITS.
+			registerFingerprinted(t, a, wsHost, browserImage, "sha256:another", BrowserPublicWireVersion, 8)
+			registerFingerprinted(t, a, "ws-other", browserImage, "", BrowserPublicWireVersion, 1)
+		}, false},
+		{"its own fingerprint only on another store", false, func(t *testing.T, a *Allocator) {
+			t.Helper()
+			// A HOST OF ITS FINGERPRINT THAT COULD NEVER RUN IT LEAVES IT STALE.
+			registerFingerprinted(t, a, wsHost, browserImage, "sha256:another", BrowserPublicWireVersion, 8)
+			registerFingerprintedOn(t, a, "ws-other", "ceph:another/pool", browserImage, wsFingerprint, BrowserPublicWireVersion, 8)
+		}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
 			a, epoch := newBrowserAllocator(t, nil)
 			g := publishedBrowserGolden(t, a, epoch)
+
+			// SHARED THROUGH ITS STORE, so every host of its store could restore it but for its fingerprint.
+			if err := a.MarkGoldenShared(t.Context(), g.ID); err != nil {
+				t.Fatalf("MarkGoldenShared: %v", err)
+			}
+
 			app := newApp(t, a)
 			tc.hosts(t, a)
 

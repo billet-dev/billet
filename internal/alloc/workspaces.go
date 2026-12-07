@@ -415,17 +415,18 @@ func (a *Allocator) createWorkspaceTx(ctx context.Context, tx *sql.Tx, req Creat
 			present[cp.Node] = workspace.CopyState(cp.State) == workspace.CopyPresent
 		}
 
-		fitsAs := func(minWire int, hosts map[string]bool) func(n nodeRow, c workspaceCaps) bool {
+		// fitsAs says a host whose fingerprint fingerprinted admits may run it, room aside.
+		fitsAs := func(minWire int, fingerprinted func(node string) bool) func(n nodeRow, c workspaceCaps) bool {
 			return func(n nodeRow, c workspaceCaps) bool {
 				return c.runs && n.wire >= max(WorkspaceWireVersion, minWire) &&
 					n.provider == golden.Provider &&
-					c.store == golden.StoreID && hosts[n.name] && (golden.Shared || present[n.name]) &&
+					c.store == golden.StoreID && fingerprinted(n.name) && (golden.Shared || present[n.name]) &&
 					(req.ForkedFrom == "" || c.forks) && a.guestAdmits(c)
 			}
 		}
 
 		fits := func(minWire int) func(n nodeRow, c workspaceCaps) bool {
-			return fitsAs(minWire, matching)
+			return fitsAs(minWire, func(node string) bool { return matching[node] })
 		}
 
 		node, site, cost, ok, err := a.placeWorkspaceCompute(ctx, tx, golden.VCPU, golden.Memory, fits(minWire))
@@ -447,7 +448,7 @@ func (a *Allocator) createWorkspaceTx(ctx context.Context, tx *sql.Tx, req Creat
 
 			// A GOLDEN NO HOST CAN RESTORE ANY MORE is said apart: rebuilding it, not waiting, is
 			// what places it.
-			if a.goldenStale(ctx, tx, golden, matching, fitsAs(minWire, other)) {
+			if a.goldenStale(ctx, tx, golden, other, fitsAs(minWire, func(string) bool { return true })) {
 				return fmt.Errorf("%w (%w) for a workspace of golden %s: %s", ErrNoCapacity, ErrGoldenStale,
 					golden.ID, staleGoldenWords(golden))
 			}
@@ -548,17 +549,31 @@ func staleGoldenWords(golden workspace.Golden) string {
 		golden.ID)
 }
 
-// goldenStale says whether a placement refused for room is a stale golden's: no host has its
-// fingerprint, and one with another would place it under keep. A probe that fails says not stale.
+// goldenStale says whether a placement refused for room is a stale golden's: every live host that
+// could run it but for its fingerprint and its room (eligible) was asked its fingerprint under its
+// current registration and answered another, and one of them would place it. A host of the golden's
+// own fingerprint, or one not asked yet, is one waiting may yet place it on, so it is not stale; nor
+// is it when the probe fails.
 func (a *Allocator) goldenStale(ctx context.Context, tx querier, golden workspace.Golden,
-	matching map[string]bool, keep func(n nodeRow, c workspaceCaps) bool,
+	other map[string]bool, eligible func(n nodeRow, c workspaceCaps) bool,
 ) bool {
-	if len(matching) > 0 {
-		return false
-	}
+	waiting := false
 
-	if _, _, _, stale, err := a.placeWorkspaceCompute(ctx, tx, golden.VCPU, golden.Memory, keep); err == nil {
-		return stale
+	if _, _, _, placed, err := a.placeWorkspaceCompute(ctx, tx, golden.VCPU, golden.Memory,
+		func(n nodeRow, c workspaceCaps) bool {
+			if !eligible(n, c) {
+				return false
+			}
+
+			if !other[n.name] {
+				waiting = true
+
+				return false
+			}
+
+			return true
+		}); err == nil {
+		return placed && !waiting
 	}
 
 	return false

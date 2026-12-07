@@ -124,6 +124,18 @@ func TestAStartsRefusalIsTheAPIsWord(t *testing.T) {
 		t.Errorf("a start under the requirement = %v, want a refusal of the request saying to name a list", err)
 	}
 
+	// GOLDENS NO HOST CAN RESTORE ANY MORE ARE A REBUILD'S, never no room (#1678); one still beside no
+	// room is no room.
+	if err := startRefusal(fmt.Errorf("%w: golden g1", alloc.ErrGoldenStale)); !errors.As(err, &r) ||
+		!strings.Contains(r.Reason, "an operator rebuilds them") || errors.Is(err, api.ErrNoBrowserRoom) {
+		t.Errorf("a start every golden of which is stale = %v, want a refusal saying to rebuild them", err)
+	}
+
+	if err := startRefusal(fmt.Errorf("%w (%w)", alloc.ErrNoCapacity, alloc.ErrGoldenStale)); !errors.Is(err,
+		api.ErrNoBrowserRoom) {
+		t.Errorf("a start one golden of which is stale beside no room = %v, want no room", err)
+	}
+
 	notEnforced := fmt.Errorf("browserctl: %w", alloc.ErrAllowedHostsNotEnforced)
 	if err := startRefusal(notEnforced); !errors.Is(err, api.ErrAllowedHostsNotEnforced) ||
 		errors.Is(err, api.ErrNoBrowserRoom) {

@@ -223,14 +223,14 @@ func (a *Allocator) createSessionTx(ctx context.Context, tx *sql.Tx, req Browser
 
 		// couldOn says a host of fingerprints could run this golden, room, its own address and its
 		// wire aside.
-		couldOn := func(fingerprints map[string]bool, n nodeRow, c workspaceCaps) bool {
+		couldOn := func(fingerprinted func(node string) bool, n nodeRow, c workspaceCaps) bool {
 			return c.browsers && a.browserSiteOffered(n.site) && n.provider == golden.Provider &&
-				c.store == golden.StoreID && fingerprints[n.name] && (golden.Shared || present[n.name])
+				c.store == golden.StoreID && fingerprinted(n.name) && (golden.Shared || present[n.name])
 		}
 
 		node, site, cost, ok, err := a.placeWorkspaceCompute(ctx, tx, golden.VCPU, golden.Memory,
 			func(n nodeRow, c workspaceCaps) bool {
-				could := couldOn(matching, n, c)
+				could := couldOn(func(node string) bool { return matching[node] }, n, c)
 				enforcing = enforcing || (could && n.wire >= BrowserHostsWireVersion)
 
 				return could && a.guestAdmits(c) && n.wire >= minWire
@@ -242,8 +242,8 @@ func (a *Allocator) createSessionTx(ctx context.Context, tx *sql.Tx, req Browser
 		// A GOLDEN NO HOST CAN RESTORE ANY MORE is said apart, as a workspace's is, and before a
 		// listed session's want of a host that enforces its list, which no host of its fingerprint
 		// could be since none has it.
-		if !ok && a.goldenStale(ctx, tx, golden, matching, func(n nodeRow, c workspaceCaps) bool {
-			return couldOn(other, n, c) && a.guestAdmits(c) && n.wire >= minWire
+		if !ok && a.goldenStale(ctx, tx, golden, other, func(n nodeRow, c workspaceCaps) bool {
+			return couldOn(func(string) bool { return true }, n, c) && a.guestAdmits(c) && n.wire >= minWire
 		}) {
 			return fmt.Errorf("%w (%w) for a browser session of golden %s: %s", ErrNoCapacity, ErrGoldenStale,
 				golden.ID, staleGoldenWords(golden))
