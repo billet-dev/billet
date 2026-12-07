@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -36,8 +37,13 @@ type resumeSource struct {
 	deliveries provider.WorkspaceDeliveries
 }
 
-// errResumeEnded is a resume whose VMM was found not executing before its guest was woken, and
-// was torn down, its root disk given back to its suspension: nothing of it ran, and its
+// errResumedRanEnded is a resume whose guest may have run its owner's work (its wake asked, or it
+// recorded released) and whose VMM is not executing: could-not-tell, its VMM left for its
+// workspace's destroy, never answered as one that started nothing.
+var errResumedRanEnded = errors.New("the resumed guest may have run, and its VMM is not executing")
+
+// errResumeEnded is a resume whose VMM was found not executing before its guest was asked to
+// wake, and was torn down, its root disk given back to its suspension: nothing of it ran, and its
 // generation, claimed, never runs again.
 var errResumeEnded = errors.New("the resume's VMM was not executing before its guest was woken, and was " +
 	"torn down, its disk given back to its suspension")
@@ -173,6 +179,12 @@ func (p *Provider) resumeSourceFor(
 			provider.ErrGenerationNotExpected, want.Generation)
 	}
 
+	// THE HOME ITS GUEST HELD, BY WHERE IT IS, judged before anything is claimed: a resume is given
+	// that home again, under a key of its own compute's, and one that held none is given none.
+	if err := homeHeldBy(rec.MountedHome, spec.Workspace.Deliveries.Home); err != nil {
+		return resumeSource{}, fmt.Errorf("firecracker: generation %s: %w", want.Generation, err)
+	}
+
 	// THE SHAPE ITS MEMORY FIXES, AND THE DRIVES ITS STATE NAMES.
 	switch {
 	case rec.Host.VCPUs != spec.VCPU || rec.Host.Memory != int64(spec.Memory):
@@ -217,6 +229,13 @@ func (p *Provider) resumeSourceFor(
 
 	if !files {
 		return src, nil
+	}
+
+	// THIS HOST CAN MAKE ITS SCRATCH, HAS ROOM FOR IT, AND HOLDS ITS DISK'S STORE, before it is claimed:
+	// a resume refused for any after its claim would spend its generation for nothing.
+	if err := p.resumeHostReady(ctx, spec, rec); err != nil {
+		return resumeSource{}, fmt.Errorf("firecracker: generation %s is not resumed on this host: %w", want.Generation,
+			err)
 	}
 
 	// THE SEALED FILES RECORDED, BYTE FOR BYTE, AND THE STATE WHOLE UNDER THE RESUME'S KEY: a key
@@ -313,10 +332,18 @@ func (p *Provider) resumeFound(ctx context.Context, spec provider.Spec, src resu
 	case res.Workspace == nil || res.Workspace.WorkspaceID != spec.Workspace.WorkspaceID:
 		return nil, fmt.Errorf("firecracker: %s is not recorded as workspace %s's VMM: %w", spec.Name,
 			spec.Workspace.WorkspaceID, errNotThisWorkspace)
-	case res.Released && res.ResumedFrom == nil:
+	case res.Released && res.ResumedFrom == nil && inst.Running:
 		return inst, nil
+	case res.Released && res.ResumedFrom == nil:
+		return nil, fmt.Errorf("firecracker: %s's resumed guest ran, and its VMM is not executing: %w", spec.Name,
+			errResumedRanEnded)
 	case res.ResumedFrom == nil || res.ResumedFrom.Generation != src.rec.Generation:
 		return nil, fmt.Errorf("firecracker: %s records no resume of generation %s", spec.Name, src.rec.Generation)
+	case !inst.Running && (res.ResumedFrom.Woken || res.ResumedFrom.Waking):
+		// ITS GUEST MAY HAVE RUN its owner's work once its wake was asked: never answered as one
+		// that started nothing, its VMM is left for its workspace's destroy, which proves it gone.
+		return nil, fmt.Errorf("firecracker: %s's guest was asked to wake, and its VMM is not executing: %w",
+			spec.Name, errResumedRanEnded)
 	}
 
 	if !inst.Running {
@@ -379,9 +406,21 @@ func (p *Provider) wakeResumed(ctx context.Context, name string, src *resumeSour
 		return nil, fmt.Errorf("firecracker: %s's resume is on a root disk that keeps no suspension", name)
 	}
 
+	inst := &Instance{ID: name, Name: name, Running: true}
+
 	if !res.ResumedFrom.Woken {
-		if err := p.deliverResumedLocked(ctx, j, res, src); err != nil {
+		if err := p.deliverResumedLocked(ctx, j, &res, src, inst); err != nil {
 			return nil, err
+		}
+
+		// THE WAKE IS RECORDED ASKED BEFORE IT IS: past it the guest may run its owner's work, and
+		// a VMM found dead after is never answered as one that started nothing.
+		if !res.ResumedFrom.Waking {
+			res.ResumedFrom.Waking = true
+
+			if err := p.writeResources(j, res); err != nil {
+				return nil, err
+			}
 		}
 
 		// ASKED AS A RELEASED FORK IS, as its pushes are: held at its barrier, it runs nothing of
@@ -436,16 +475,16 @@ func (p *Provider) wakeResumed(ctx context.Context, name string, src *resumeSour
 		return nil, err
 	}
 
-	return &Instance{ID: name, Name: name, Running: true}, nil
+	return inst, nil
 }
 
 // deliverResumedLocked opens a resumed guest's network and hands it its secrets, its home and
 // its repository token, judged as a released fork's (wakeResumed). A home its guest is recorded
 // to hold is the only one it is given, and a guest recorded holding one is given it again, since
 // its barrier unmounted it.
-func (p *Provider) deliverResumedLocked(ctx context.Context, j jail, res resources, src *resumeSource) error {
-	held := res
-	held.Released = true
+func (p *Provider) deliverResumedLocked(ctx context.Context, j jail, res *resources, src *resumeSource,
+	inst *Instance,
+) error {
 	workspace := src.rec.Workspace
 	deliveries := src.deliveries
 
@@ -453,20 +492,33 @@ func (p *Provider) deliverResumedLocked(ctx context.Context, j jail, res resourc
 		return err
 	}
 
-	if deliveries.Secrets != nil {
-		if _, err := p.pushSecretsLocked(ctx, j, held, workspace, *deliveries.Secrets); err != nil {
-			return err
+	// THE HOME ITS GUEST HELD, BY WHERE IT IS, under this compute's own key: recorded as the one the
+	// guest holds before it is pushed, as a launch records its home.
+	if err := homeHeldBy(res.MountedHome, deliveries.Home); err != nil {
+		return fmt.Errorf("firecracker: %s: %w", j.id, err)
+	}
+
+	if home := deliveries.Home; home != nil && res.MountedHome != mountedHomeOf(*home) {
+		res.MountedHome = mountedHomeOf(*home)
+
+		if err := p.writeResources(j, *res); err != nil {
+			return fmt.Errorf("firecracker: record that %s is given its home: %w", j.id, err)
 		}
 	}
 
-	switch home := deliveries.Home; {
-	case home == nil && res.MountedHome != "":
-		return fmt.Errorf("firecracker: %s's guest held a home that this resume does not carry, so it is not woken "+
-			"without it", j.id)
-	case home != nil && res.MountedHome != mountedHomeOf(*home):
-		return fmt.Errorf("firecracker: %s's guest held another home than this resume carries, so it is not given "+
-			"this one", j.id)
-	case home != nil:
+	held := *res
+	held.Released = true
+
+	if deliveries.Secrets != nil {
+		out, err := p.pushSecretsLocked(ctx, j, held, workspace, *deliveries.Secrets)
+		if err != nil {
+			return err
+		}
+
+		inst.Secrets = out
+	}
+
+	if home := deliveries.Home; home != nil {
 		if err := home.Validate(); err != nil {
 			return fmt.Errorf("firecracker: %s's home is not one a guest mounts: %w", j.id, err)
 		}
@@ -487,10 +539,79 @@ func (p *Provider) deliverResumedLocked(ctx context.Context, j jail, res resourc
 		}
 	}
 
-	if tok := deliveries.RepositoryToken; tok != nil && res.Unique.receivesToken() {
-		if err := p.repositoryTokenLocked(ctx, j, held, workspace, *tok); err != nil &&
-			!errors.Is(err, errTokenUnsupported) {
+	switch tok := deliveries.RepositoryToken; {
+	case tok == nil:
+	case !res.Unique.receivesToken():
+		inst.TokenUnsupported = true
+	default:
+		err := p.repositoryTokenLocked(ctx, j, held, workspace, *tok)
+
+		switch {
+		case errors.Is(err, errTokenUnsupported):
+			inst.TokenUnsupported = true
+		case err != nil:
 			return err
+		}
+	}
+
+	return nil
+}
+
+// homeHeldBy refuses home for a guest recorded holding recorded (mountedHomeOf, "" for none): a
+// guest that held a home is given that one, wherever it is, and one that held none is given none.
+// A CephFS home is judged without its entity, which names the compute its key was made for.
+func homeHeldBy(recorded string, home *agentauth.GuestHome) error {
+	switch {
+	case home == nil && recorded != "":
+		return errors.New("its guest held a home that this resume does not carry, so it is not woken without it")
+	case home != nil && recorded == "":
+		return errors.New("its guest held no home, and this resume carries one")
+	case home != nil && homeWhere(recorded) != homeWhere(mountedHomeOf(*home)):
+		return errors.New("its guest held another home than this resume carries, so it is not given this one")
+	}
+
+	return nil
+}
+
+// homeWhere is a recorded home's identity without the compute its key was made for.
+func homeWhere(recorded string) string {
+	fields := strings.Split(recorded, " ")
+	if len(fields) == 5 && fields[0] == agentauth.HomeKindCephFS {
+		return strings.Join(fields[:4], " ")
+	}
+
+	return recorded
+}
+
+// resumeHostReady refuses a host that cannot make a resume's scratch, has no room for one the
+// size rec's memory needs, or holds its root disks in another store than rec's.
+func (p *Provider) resumeHostReady(ctx context.Context, spec provider.Spec, rec generationRecord) error {
+	if err := p.ScratchReady(); err != nil {
+		return err
+	}
+
+	if err := os.MkdirAll(p.scratchDir, 0o700); err != nil {
+		return fmt.Errorf("make the scratch directory: %w", err)
+	}
+
+	free, _, err := p.freeBytes(p.scratchDir)
+
+	switch need := uint64(scratchSize(rec.Host.Memory)); {
+	case err != nil:
+		return fmt.Errorf("whether the scratch directory has room could not be told: %w", err)
+	case free < need:
+		return fmt.Errorf("the scratch directory has %d bytes free, and the resume's scratch needs %d", free, need)
+	}
+
+	if stores, ok := p.launchDisk(rootUseOf(spec, true)).(RootStores); ok {
+		id, err := stores.RootStoreID(ctx)
+
+		switch {
+		case err != nil:
+			return fmt.Errorf("name the store this node's root disks are in: %w", err)
+		case id != rec.RootStore:
+			return fmt.Errorf("its suspension was made in the store %s, and this node's root disks are in %s",
+				bounded(rec.RootStore), bounded(id))
 		}
 	}
 
@@ -519,7 +640,8 @@ func (p *Provider) RestoredReleased(ctx context.Context, instance string) (bool,
 		return false, err
 	}
 
-	return res.Released, nil
+	// AND NOTHING OF ITS RESUME LEFT TO FINISH, so a node asks the backend again until it is.
+	return res.Released && res.ResumedFrom == nil, nil
 }
 
 // resumeRoot records the resume of src's generation in j before its suspended disk is renamed

@@ -256,8 +256,9 @@ func TestARealScratchIsMountedInsideAnotherNamespace(t *testing.T) {
 		t.Errorf("scratchMountedIn of the mounted scratch: %v", err)
 	}
 
-	if err := scratchMountedIn(view, t.TempDir(), p.scratchDevice(s)); err == nil {
-		t.Error("scratchMountedIn proved a directory that holds no scratch")
+	if err := scratchMountedIn(view, t.TempDir(), p.scratchDevice(s)); err == nil ||
+		!strings.Contains(err.Error(), "is not on the scratch's filesystem") {
+		t.Errorf("scratchMountedIn of a directory that holds no scratch = %v, want it refused for that", err)
 	}
 
 	// AND THIS PROCESS NEVER LEFT ITS OWN NAMESPACE: the thread that joined that one came back.
@@ -419,7 +420,7 @@ func TestARealScratchIsMountedInsideAPivotRootedNamespace(t *testing.T) {
 		t.Fatalf("a static busybox to run inside the jail: %v", err)
 	}
 
-	if err := os.WriteFile(filepath.Join(jailRoot, "busybox"), busybox, 0o755); err != nil {
+	if err := forkSafeWriteFile(filepath.Join(jailRoot, "busybox"), busybox, 0o755); err != nil {
 		t.Fatal(err)
 	}
 
@@ -491,5 +492,132 @@ func TestARealScratchIsMountedInsideAPivotRootedNamespace(t *testing.T) {
 
 	if err := scratchMountedIn(view, "/"+scratchMount, p.scratchDevice(s)); err == nil {
 		t.Error("the scratch is still mounted in the pivot-rooted namespace after its unmount")
+	}
+}
+
+// A RESUME'S SCRATCH IS MOUNTED ON THE HOST BEFORE THE JAILER, AND IS THE VMM'S (#514): mounted by
+// descriptor at the jail's billet-resume, a process that then pivot-roots into the jail, as the
+// jailer does, sees it at /billet-resume on the scratch's device, its root the account's; once that
+// process is gone the host unmounts it, and the scratch is removed.
+//
+// Opt-in (BILLET_REAL_SCRATCH=1), as TestARealScratchIsMountedInsideAPivotRootedNamespace.
+func TestARealResumeScratchIsMountedBeforeTheJailer(t *testing.T) {
+	if os.Getenv("BILLET_REAL_SCRATCH") != "1" {
+		t.Skip("set BILLET_REAL_SCRATCH=1, as root with dm_crypt loaded, to make a real scratch")
+	}
+
+	p := &Provider{
+		scratchDir: t.TempDir(), sysBlock: "/sys/block", mapperDir: "/dev/mapper", dmCrypt: dmCryptModule,
+		run: execRunner, runInput: execRunnerInput, lookPath: exec.LookPath, bootWait: time.Minute,
+		unmountHost: unmountScratch,
+	}
+
+	instance := "billet-0e0e0e0e" + strings.Repeat("0", 20) + "514f"
+
+	jailRoot := t.TempDir()
+
+	s, err := p.scratchFor(instance)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// THE RESUME'S NAMES, ITS MOUNT AT THIS JAIL ROOT.
+	s.File = strings.TrimSuffix(s.File, ".img") + resumeScratchSuffix + ".img"
+	s.Mapper += resumeScratchSuffix
+	s.Mount = filepath.Join(jailRoot, resumeMount)
+
+	removed := false
+
+	t.Cleanup(func() {
+		if !removed {
+			if err := p.removeScratch(context.WithoutCancel(t.Context()), s); err != nil {
+				t.Errorf("the cleanup's removal of the scratch: %v", err)
+			}
+		}
+	})
+
+	if err := p.makeScratch(t.Context(), s, 64<<20); err != nil {
+		t.Fatalf("makeScratch: %v", err)
+	}
+
+	for _, dir := range []string{resumeMount, "old"} {
+		if err := os.Mkdir(filepath.Join(jailRoot, dir), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := mountResumeScratch(p.scratchDevice(s), s.Mount, 65534, 65534); err != nil {
+		t.Fatalf("mountResumeScratch: %v", err)
+	}
+
+	if err := os.WriteFile(filepath.Join(s.Mount, resumeMemoryFile), []byte("the guest's memory"), 0o400); err != nil {
+		t.Fatal(err)
+	}
+
+	busybox, err := os.ReadFile("/usr/bin/busybox")
+	if err != nil {
+		t.Fatalf("a static busybox to run inside the jail: %v", err)
+	}
+
+	if err := forkSafeWriteFile(filepath.Join(jailRoot, "busybox"), busybox, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	script := fmt.Sprintf("mount --bind %[1]s %[1]s && cd %[1]s && pivot_root . old && "+
+		"exec ./busybox sh -c 'cd / && ./busybox umount -l /old && exec ./busybox sleep 120'", jailRoot)
+
+	jailed := exec.CommandContext(t.Context(), "unshare", "--mount", "--propagation", "private", "sh", "-c", script)
+	if err := jailed.Start(); err != nil {
+		t.Fatalf("start a pivot-rooted process: %v", err)
+	}
+
+	view := fmt.Sprintf("/proc/%d/root", jailed.Process.Pid)
+	deadline := time.Now().Add(10 * time.Second)
+
+	for {
+		entries, oldErr := os.ReadDir(filepath.Join(view, "old"))
+		if _, err := os.Stat(filepath.Join(view, "busybox")); err == nil && oldErr == nil && len(entries) == 0 {
+			break
+		}
+
+		if time.Now().After(deadline) {
+			t.Fatalf("the process never pivoted into the jail's root: %v", oldErr)
+		}
+
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	// THE PROCESS SEES IT, AS THE VMM WOULD, ITS FILE READABLE THERE.
+	if err := scratchMountedIn(view, "/"+resumeMount, p.scratchDevice(s)); err != nil {
+		t.Errorf("the resume's scratch, as the pivot-rooted process sees it: %v", err)
+	}
+
+	if raw, err := os.ReadFile(filepath.Join(view, resumeMount, resumeMemoryFile)); err != nil ||
+		string(raw) != "the guest's memory" {
+		t.Errorf("the resume's memory file, as the process sees it = %q, %v", raw, err)
+	}
+
+	var st unix.Stat_t
+	if err := unix.Stat(filepath.Join(view, resumeMount), &st); err != nil || st.Uid != 65534 {
+		t.Errorf("the resume's scratch root, seen in the process, is owned by %d (%v), want 65534", st.Uid, err)
+	}
+
+	// ONCE THE PROCESS IS GONE, the host unmounts it and the scratch goes.
+	if err := jailed.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := jailed.Wait(); err != nil {
+		t.Logf("the pivot-rooted process ended: %v", err)
+	}
+
+	if err := p.removeScratch(t.Context(), s); err != nil {
+		t.Fatalf("removeScratch of the resume's scratch, its process gone: %v", err)
+	}
+
+	removed = true
+
+	if exists, err := p.mappingExists(s.Mapper); err != nil || exists {
+		t.Errorf("the kernel's table after the removal names the mapping: %t, %v", exists, err)
 	}
 }

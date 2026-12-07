@@ -381,6 +381,12 @@ func (v *fakeVMM) bodyPut(path string) (map[string]any, bool) {
 type fakeDisk struct {
 	mu sync.Mutex
 
+	// dirtyVolume answers a checkout written since its suspension's snapshot (#514), and
+	// resumeLost renames a suspended disk to a resume's root and answers failure, as a rename
+	// whose answer was lost.
+	dirtyVolume bool
+	resumeLost  bool
+
 	// components is what each generation carries (#1230), none when unset; componentsErr
 	// fails reading it, componentsUnrecorded answers a ref naming no generation billet
 	// published, and componentsAsked is each ref asked.

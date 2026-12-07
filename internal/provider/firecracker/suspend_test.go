@@ -119,7 +119,32 @@ func (hexSealer) Seal(generation, field string, dst io.Writer) (io.WriteCloser, 
 	return &hexStream{dst: dst}, nil
 }
 
-func (hexSealer) Open(_, _ string, src io.Reader) (io.Reader, error) { return src, nil }
+// Open reads only what Seal wrote for generation's field, whole, and answers its plain bytes.
+func (hexSealer) Open(generation, field string, src io.Reader) (io.Reader, error) {
+	raw, err := io.ReadAll(src)
+	if err != nil {
+		return nil, err
+	}
+
+	header := "sealed " + generation + " " + field + "\n"
+
+	body, ok := strings.CutPrefix(string(raw), header)
+	if !ok {
+		return nil, fmt.Errorf("not sealed as generation %s's %s", generation, field)
+	}
+
+	body, ok = strings.CutSuffix(body, "\nend\n")
+	if !ok {
+		return nil, errors.New("the sealed stream is not whole")
+	}
+
+	plain, err := hex.DecodeString(body)
+	if err != nil {
+		return nil, err
+	}
+
+	return bytes.NewReader(plain), nil
+}
 
 type hexStream struct{ dst io.Writer }
 

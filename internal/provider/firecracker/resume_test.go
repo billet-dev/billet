@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/junioryono/billet/internal/guestcheckout"
+	"github.com/junioryono/billet/internal/guestsecrets"
 	"github.com/junioryono/billet/internal/provider"
 )
 
@@ -30,11 +31,12 @@ type resumeHarness struct {
 
 	mounts *mountsInVMM
 
-	mu      sync.Mutex
-	vmm     *fakeVMM
-	refuse  map[string]string
-	mounted map[string]string
-	chowned map[string]int
+	mu              sync.Mutex
+	vmm             *fakeVMM
+	refuse          map[string]string
+	mountedAtJailer bool
+	mounted         map[string]string
+	chowned         map[string]int
 }
 
 func newResumeHarness(t *testing.T, marks ...func(res *resources)) *resumeHarness {
@@ -84,6 +86,7 @@ func newResumeHarness(t *testing.T, marks ...func(res *resources)) *resumeHarnes
 		v := h.serveVMM(t, id)
 
 		r.mu.Lock()
+		_, r.mountedAtJailer = r.mounted[filepath.Join(h.p.jailFor(id).root(), resumeMount)]
 		r.vmm = v
 		refuse := r.refuse
 		r.mu.Unlock()
@@ -176,14 +179,35 @@ func TestAResumeRunsItsGenerationAndWakesItsGuest(t *testing.T) {
 		t.Errorf("the resumed jail records the scratch %+v, want its resume's", res.ResumeScratch)
 	}
 
+	// ITS CHECKOUT IS IN SLOT 0 BEFORE THE VMM STARTED, a device node where a fork has a placeholder.
+	if raw, err := os.ReadFile(j.volumePath(checkoutSlot)); err != nil || string(raw) != "device node" {
+		t.Errorf("the resumed jail's slot 0 holds %q (%v), want the checkout's device node", raw, err)
+	}
+
 	// THE LOAD READ THE SCRATCH'S FILES, WHICH HOLD WHAT THE GENERATION OPENS TO, the VMM's to read.
 	r.mu.Lock()
 	vmm := r.vmm
 	r.mu.Unlock()
 
 	body, ok := vmm.bodyPut("/snapshot/load")
-	if !ok || body["snapshot_path"] != "/"+resumeMount+"/"+resumeStateFile {
+	memory, isMap := body["mem_backend"].(map[string]any)
+
+	if !ok || !isMap || body["snapshot_path"] != "/"+resumeMount+"/"+resumeStateFile ||
+		memory["backend_path"] != "/"+resumeMount+"/"+resumeMemoryFile {
 		t.Errorf("the VMM was asked to load %v, want the resume's scratch", body)
+	}
+
+	// MOUNTED BEFORE THE JAILER COPIED THE HOST'S MOUNTS, THE SCRATCH'S DEVICE, THE VMM'S ACCOUNT'S.
+	mount := filepath.Join(j.root(), resumeMount)
+
+	r.mu.Lock()
+	device, mounted := r.mounted[mount]
+	owner, atJailer := r.chowned[mount], r.mountedAtJailer
+	r.mu.Unlock()
+
+	if !mounted || device != r.p.scratchDevice(*res.ResumeScratch) || owner != res.UID || !atJailer {
+		t.Errorf("the resume's scratch was mounted %t at the jailer %t, of %q for %d; want its own device, for %d, "+
+			"before the jailer", mounted, atJailer, device, owner, res.UID)
 	}
 
 	dir, err := r.p.generationDir(theWorkspaceID, theNextGeneration)
@@ -200,6 +224,13 @@ func TestAResumeRunsItsGenerationAndWakesItsGuest(t *testing.T) {
 
 		if _, err := os.Stat(path); err != nil || owner != res.UID {
 			t.Errorf("the resume's %s is %v, owned by %d; want it there, the VMM's (%d)", name, err, owner, res.UID)
+		}
+	}
+
+	for name, captured := range map[string]string{resumeStateFile: suspendStateFile, resumeMemoryFile: suspendMemoryFile} {
+		raw, err := os.ReadFile(filepath.Join(j.root(), resumeMount, name))
+		if want := "written by the VMM at /" + scratchMount + "/" + captured; err != nil || string(raw) != want {
+			t.Errorf("the resume's %s holds %q (%v), want %q decrypted", name, raw, err, want)
 		}
 	}
 
@@ -228,7 +259,8 @@ func TestAResumeRunsItsGenerationAndWakesItsGuest(t *testing.T) {
 
 	calls := r.disk.calledSuspensions()
 	for _, want := range []string{
-		"clean " + theCheckout, "resume " + theNextGeneration, "unresume " + theResumed,
+		"clean " + theCheckout, "resume " + theNextGeneration + " " + testDeployment + " " + theWorkspaceID + " " +
+			theResumed, "unresume " + theResumed,
 		"unsnapshot-volume " + theCheckout,
 	} {
 		if !slices.ContainsFunc(calls, func(c string) bool { return strings.HasPrefix(c, want) }) {
@@ -270,7 +302,7 @@ func TestAGenerationResumedIsNeverResumedAgain(t *testing.T) {
 	before := len(r.disk.calledSuspensions())
 
 	if _, err := r.p.ResumeWorkspace(t.Context(), other, r.ev, hexSealer{}); err == nil ||
-		!strings.Contains(err.Error(), "runs at most once") {
+		!strings.Contains(err.Error(), "is claimed by "+theResumed) {
 		t.Fatalf("a second resume of a generation = %v, want it refused", err)
 	}
 
@@ -312,6 +344,18 @@ func TestAResumeThatCannotBeItsGenerationIsRefusedUnclaimed(t *testing.T) {
 		"another shape": {func(_ *resumeHarness, spec *provider.Spec, _ *provider.GenerationEvidence, _ *provider.GenerationSealer) {
 			spec.VCPU++
 		}, "vCPUs"},
+		"no sealer": {func(_ *resumeHarness, _ *provider.Spec, _ *provider.GenerationEvidence, s *provider.GenerationSealer) {
+			*s = nil
+		}, "given no sealer"},
+		"another memory": {func(_ *resumeHarness, spec *provider.Spec, _ *provider.GenerationEvidence, _ *provider.GenerationSealer) {
+			spec.Memory *= 2
+		}, "bytes"},
+		"a state that is not whole": {func(_ *resumeHarness, _ *provider.Spec, _ *provider.GenerationEvidence, s *provider.GenerationSealer) {
+			*s = truncatingSealer{}
+		}, "does not open"},
+		"another host": {func(r *resumeHarness, _ *provider.Spec, _ *provider.GenerationEvidence, _ *provider.GenerationSealer) {
+			r.p.hostKernel = func() (string, error) { return "6.8.0 #2 SMP PREEMPT_DYNAMIC", nil }
+		}, "differs from this host"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -360,6 +404,9 @@ func TestAResumeWhoseLoadFailsGivesItsDiskBack(t *testing.T) {
 	r.refuse = map[string]string{"/snapshot/load": "the state file is not one this VMM loads"}
 	r.mu.Unlock()
 
+	// THE SUSPENSION'S OWN TEARDOWN UNMAPPED THE CHECKOUT ONCE: the resume's unwind does again.
+	unmapsBefore := timesAsked(r.disk.calledVolumes(), "unmap "+theCheckout+" "+testDeployment)
+
 	if _, err := r.p.ResumeWorkspace(t.Context(), aResumeSpec(t), r.ev, hexSealer{}); err == nil {
 		t.Fatal("a resume whose load failed was answered")
 	}
@@ -374,8 +421,8 @@ func TestAResumeWhoseLoadFailsGivesItsDiskBack(t *testing.T) {
 		t.Error("the root of a resume whose load failed was discarded")
 	}
 
-	if !slices.Contains(r.disk.calledVolumes(), "unmap "+theCheckout+" "+testDeployment) {
-		t.Errorf("the store was asked %q of the checkout, want it unmapped", r.disk.calledVolumes())
+	if timesAsked(r.disk.calledVolumes(), "unmap "+theCheckout+" "+testDeployment) != unmapsBefore+1 {
+		t.Errorf("the store was asked %q of the checkout, want the resume's mapping unmapped", r.disk.calledVolumes())
 	}
 
 	if _, found, err := r.p.Find(t.Context(), theResumed); err != nil || found {
@@ -460,12 +507,25 @@ func TestAResumeFoundNotExecutingGivesItsDiskBack(t *testing.T) {
 
 	r := newResumeHarness(t)
 
-	r.guest.mu.Lock()
-	r.guest.wakeAnswer = &guestcheckout.Report{State: guestcheckout.Unsettled, Why: guestcheckout.WhyBarrier}
-	r.guest.mu.Unlock()
+	// ITS SECRETS NOT TAKEN, so its wake is never asked.
+	r.receiver.mu.Lock()
+	r.receiver.answer = func(guestsecrets.Set) guestsecrets.Answer {
+		return guestsecrets.Answer{Outcome: guestsecrets.Refused, Reason: guestsecrets.ReasonStore}
+	}
+	r.receiver.mu.Unlock()
 
-	if _, err := r.p.ResumeWorkspace(t.Context(), aResumeSpec(t), r.ev, hexSealer{}); err == nil {
-		t.Fatal("a resume whose guest did not wake was answered")
+	spec := aResumeSpec(t)
+	set := aSecretSet(1)
+	spec.Workspace.Deliveries = provider.WorkspaceDeliveries{Secrets: &set}
+
+	if _, err := r.p.ResumeWorkspace(t.Context(), spec, r.ev, hexSealer{}); err == nil {
+		t.Fatal("a resume whose secrets were not taken was answered")
+	}
+
+	if slices.ContainsFunc(r.guest.asked(), func(a string) bool {
+		return strings.HasPrefix(a, guestcheckout.RequestWake+" ")
+	}) {
+		t.Fatal("a guest whose secrets were not taken was asked to wake")
 	}
 
 	r.mu.Lock()
@@ -474,7 +534,7 @@ func TestAResumeFoundNotExecutingGivesItsDiskBack(t *testing.T) {
 
 	vmm.stop()
 
-	if _, err := r.p.ResumeWorkspace(t.Context(), aResumeSpec(t), r.ev, hexSealer{}); !errors.Is(err, errResumeEnded) {
+	if _, err := r.p.ResumeWorkspace(t.Context(), spec, r.ev, hexSealer{}); !errors.Is(err, errResumeEnded) {
 		t.Fatalf("a resume found not executing = %v, want it ended", err)
 	}
 
@@ -590,16 +650,22 @@ func TestAResumeGivesItsGuestItsHomeBeforeItWakes(t *testing.T) {
 	}
 	r.guest.mu.Unlock()
 
+	// THE SAME HOME UNDER THE RESUME'S OWN KEY, whose entity names the resume's compute.
 	spec := aResumeSpec(t)
 	home := aHome()
+	home.Ceph.Entity = "billet-home-homes-billet-h0-c1"
 	spec.Workspace.Deliveries = provider.WorkspaceDeliveries{Home: &home}
 
 	if _, err := r.p.ResumeWorkspace(t.Context(), spec, r.ev, hexSealer{}); err != nil {
-		t.Fatalf("a resume of a guest that held its home: %v", err)
+		t.Fatalf("a resume of a guest that held its home, under its own compute's key: %v", err)
 	}
 
 	if pushedAtWake != 1 {
 		t.Errorf("the guest was woken with %d homes pushed, want its own pushed before", pushedAtWake)
+	}
+
+	if res, err := resourcesOf(r.p.jailFor(theResumed)); err != nil || res.MountedHome != mountedHomeOf(home) {
+		t.Errorf("the resumed jail records the home %q (%v), want the one it was given", res.MountedHome, err)
 	}
 
 	for name, deliveries := range map[string]provider.WorkspaceDeliveries{
@@ -620,8 +686,14 @@ func TestAResumeGivesItsGuestItsHomeBeforeItWakes(t *testing.T) {
 			spec.Workspace.Deliveries = deliveries
 
 			if _, err := r.p.ResumeWorkspace(t.Context(), spec, r.ev, hexSealer{}); err == nil ||
-				!strings.Contains(err.Error(), "home") {
-				t.Fatalf("a resume carrying %s of a guest that held one = %v, want it not woken", name, err)
+				!strings.Contains(err.Error(), map[string]string{
+					"no home": "does not carry", "another home": "another home than"}[name]) {
+				t.Fatalf("a resume carrying %s of a guest that held one = %v, want it refused for it", name, err)
+			}
+
+			// REFUSED BEFORE ITS GENERATION IS CLAIMED, so it can be resumed with the home it held.
+			if _, claimed, err := r.p.readGenerationClaim(theWorkspaceID, theNextGeneration); claimed || err != nil {
+				t.Errorf("a resume carrying %s claimed its generation (%t, %v)", name, claimed, err)
 			}
 
 			if slices.ContainsFunc(r.guest.asked(), func(a string) bool {
@@ -634,5 +706,221 @@ func TestAResumeGivesItsGuestItsHomeBeforeItWakes(t *testing.T) {
 				t.Errorf("RestoredReleased = %t, %v; want a guest not woken never released", released, err)
 			}
 		})
+	}
+}
+
+// timesAsked is how many of calls are call.
+func timesAsked(calls []string, call string) int {
+	n := 0
+
+	for _, c := range calls {
+		if c == call {
+			n++
+		}
+	}
+
+	return n
+}
+
+// A RESUME WHOSE CHECKOUT WAS WRITTEN SINCE ITS SUSPENSION IS REFUSED, ITS GENERATION SPENT (#514): the
+// checkout is not the one its guest's memory holds, which is told only once the generation is
+// claimed, so it never runs, and nothing is made for it.
+func TestAResumeOfACheckoutWrittenSinceIsRefusedSpent(t *testing.T) {
+	t.Parallel()
+
+	r := newResumeHarness(t)
+
+	r.disk.mu.Lock()
+	r.disk.dirtyVolume = true
+	r.disk.mu.Unlock()
+
+	if _, err := r.p.ResumeWorkspace(t.Context(), aResumeSpec(t), r.ev, hexSealer{}); err == nil ||
+		!strings.Contains(err.Error(), "was written since") {
+		t.Fatalf("a resume of a checkout written since = %v, want it refused", err)
+	}
+
+	if claim, claimed, err := r.p.readGenerationClaim(theWorkspaceID, theNextGeneration); err != nil || !claimed ||
+		claim.Instance != theResumed || claim.Phase != claimClaimed {
+		t.Errorf("the generation's claim = %+v (%t, %v), want claimed by %s", claim, claimed, err, theResumed)
+	}
+
+	if _, err := os.Stat(r.p.jailFor(theResumed).dir()); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a refused resume made a jail: %v", err)
+	}
+}
+
+// truncatingSealer opens a stream that fails before its end, as a sealed file cut short.
+type truncatingSealer struct{ hexSealer }
+
+func (truncatingSealer) Open(string, string, io.Reader) (io.Reader, error) {
+	return io.MultiReader(strings.NewReader("the first bytes"), errReader{}), nil
+}
+
+// errReader fails every read.
+type errReader struct{}
+
+func (errReader) Read([]byte) (int, error) {
+	return 0, errors.New("the sealed stream ends before its tag")
+}
+
+// A RESUME WHOSE RENAME'S ANSWER WAS LOST GIVES THE DISK BACK, AND IS ASKED AGAIN (#514): its record
+// named the resume before the rename was asked, so the unwind returns the disk to its suspension and
+// never discards it; its generation, claimed but never loaded, is resumed when asked again.
+func TestAResumeWhoseRenameWasLostGivesTheDiskBack(t *testing.T) {
+	t.Parallel()
+
+	r := newResumeHarness(t)
+
+	r.disk.mu.Lock()
+	r.disk.resumeLost = true
+	r.disk.mu.Unlock()
+
+	if _, err := r.p.ResumeWorkspace(t.Context(), aResumeSpec(t), r.ev, hexSealer{}); err == nil ||
+		!strings.Contains(err.Error(), "answer was lost") {
+		t.Fatalf("a resume whose rename's answer was lost = %v", err)
+	}
+
+	if !slices.Contains(r.disk.calledSuspensions(), "return "+theResumed+" "+testDeployment+" "+theNextGeneration) ||
+		slices.Contains(r.disk.discards(), theResumed) {
+		t.Errorf("the store was asked %q and discarded %q, want the disk given back and nothing discarded",
+			r.disk.calledSuspensions(), r.disk.discards())
+	}
+
+	if inst, err := r.p.ResumeWorkspace(t.Context(), aResumeSpec(t), r.ev, hexSealer{}); err != nil || !inst.Running {
+		t.Errorf("the resume asked again = %+v, %v; want it run", inst, err)
+	}
+}
+
+// A RESUMED GUEST THAT MAY HAVE RUN IS NEVER ANSWERED AS ONE THAT STARTED NOTHING (#514): once its
+// wake was asked, a VMM found not executing is left for its workspace's destroy and answered
+// could-not-tell, its disk neither given back nor discarded; and one recorded released whose VMM is
+// not executing is no success.
+func TestAResumedGuestThatMayHaveRunIsNeverEndedAsNothing(t *testing.T) {
+	t.Parallel()
+
+	for name, woken := range map[string]bool{"asked to wake": false, "woken": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			r := newResumeHarness(t)
+
+			if !woken {
+				r.guest.mu.Lock()
+				r.guest.wakeAnswer = &guestcheckout.Report{State: guestcheckout.Unsettled, Why: guestcheckout.WhyBarrier}
+				r.guest.mu.Unlock()
+			}
+
+			_, err := r.p.ResumeWorkspace(t.Context(), aResumeSpec(t), r.ev, hexSealer{})
+			if woken != (err == nil) {
+				t.Fatalf("the first resume = %v", err)
+			}
+
+			r.mu.Lock()
+			vmm := r.vmm
+			r.mu.Unlock()
+
+			vmm.stop()
+
+			before := len(r.disk.calledSuspensions())
+
+			if _, err := r.p.ResumeWorkspace(t.Context(), aResumeSpec(t), r.ev, hexSealer{}); !errors.Is(err,
+				errResumedRanEnded) {
+				t.Fatalf("a resume %s whose VMM ended = %v, want could-not-tell for it", name, err)
+			}
+
+			if after := r.disk.calledSuspensions(); len(after) != before {
+				t.Errorf("a resume %s whose VMM ended asked the store %q", name, after[before:])
+			}
+
+			if _, found, err := r.p.Find(t.Context(), theResumed); err != nil || !found {
+				t.Errorf("a resume %s whose VMM ended was torn down (%t, %v), want it left for its destroy", name,
+					found, err)
+			}
+		})
+	}
+}
+
+// A WOKEN RESUME WHOSE CLEANUP FAILED IS NOT RELEASED UNTIL IT IS DONE (#514): RestoredReleased says
+// no while its record still names its resume, so the node asks the backend again, which finishes it.
+func TestAWokenResumeIsReleasedOnlyOnceItsCleanupIsDone(t *testing.T) {
+	t.Parallel()
+
+	r := newResumeHarness(t)
+
+	r.disk.mu.Lock()
+	r.disk.suspensionFails = map[string]error{"unresume ": errors.New("ceph: timed out")}
+	r.disk.mu.Unlock()
+
+	if _, err := r.p.ResumeWorkspace(t.Context(), aResumeSpec(t), r.ev, hexSealer{}); err == nil {
+		t.Fatal("a resume whose snapshot's removal failed was answered")
+	}
+
+	if released, err := r.p.RestoredReleased(t.Context(), theResumed); err != nil || released {
+		t.Errorf("RestoredReleased of a resume whose cleanup failed = %t, %v; want false", released, err)
+	}
+
+	r.disk.mu.Lock()
+	r.disk.suspensionFails = nil
+	r.disk.mu.Unlock()
+
+	if _, err := r.p.ResumeWorkspace(t.Context(), aResumeSpec(t), r.ev, hexSealer{}); err != nil {
+		t.Fatalf("the resume asked again = %v", err)
+	}
+
+	if released, err := r.p.RestoredReleased(t.Context(), theResumed); err != nil || !released {
+		t.Errorf("RestoredReleased after its cleanup = %t, %v; want true", released, err)
+	}
+}
+
+// A RESUME ON A HOST THAT CANNOT MAKE ITS SCRATCH, OR HAS NO ROOM FOR IT, IS REFUSED UNCLAIMED (#514).
+func TestAResumeOnAHostThatCannotHoldItIsRefusedUnclaimed(t *testing.T) {
+	t.Parallel()
+
+	for name, change := range map[string]func(r *resumeHarness){
+		"no room":  func(r *resumeHarness) { r.p.freeBytes = room{r.p.scratchDir: {1 << 20, 1}}.free },
+		"no tools": func(r *resumeHarness) { r.p.lookPath = func(string) (string, error) { return "", os.ErrNotExist } },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			r := newResumeHarness(t)
+			change(r)
+
+			if _, err := r.p.ResumeWorkspace(t.Context(), aResumeSpec(t), r.ev, hexSealer{}); err == nil ||
+				!strings.Contains(err.Error(), "is not resumed on this host") {
+				t.Fatalf("a resume with %s = %v, want it refused for it", name, err)
+			}
+
+			if _, claimed, err := r.p.readGenerationClaim(theWorkspaceID, theNextGeneration); claimed || err != nil {
+				t.Errorf("a resume with %s claimed its generation (%t, %v)", name, claimed, err)
+			}
+		})
+	}
+}
+
+// A RESUME'S SCRATCH IS JUDGED AGAINST THE JAIL FOUND (#514): one an earlier Firecracker build's name
+// made is its own all the same, and released, where the jail this build would make is not it.
+func TestAResumesScratchIsJudgedAgainstTheJailFound(t *testing.T) {
+	t.Parallel()
+
+	r := newResumeHarness(t)
+
+	earlier := jail{base: r.p.cfg.ChrootBase, execName: "firecracker-v1.15.0", id: theResumed}
+
+	s, err := r.p.resumeScratchFor(theResumed, earlier)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := s.checkResume(theResumed, earlier); err != nil {
+		t.Fatalf("a resume scratch of a jail under an earlier build's name: %v", err)
+	}
+
+	if err := s.checkResume(theResumed, r.p.jailFor(theResumed)); err == nil {
+		t.Error("a resume scratch was judged its own against a jail it is not in")
+	}
+
+	if err := r.p.releaseScratch(t.Context(), earlier, theResumed, resources{ResumeScratch: &s}); err != nil {
+		t.Errorf("releaseScratch of the jail found, under an earlier build's name: %v", err)
 	}
 }

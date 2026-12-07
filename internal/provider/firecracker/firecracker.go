@@ -2805,7 +2805,7 @@ func (p *Provider) releaseStorage(ctx context.Context, j jail, id string, res *r
 	}
 
 	// A SUSPENSION'S OR A RESUME'S SCRATCH (#514), which only the VMM proved gone had open.
-	if err := p.releaseScratch(ctx, id, *res); err != nil {
+	if err := p.releaseScratch(ctx, j, id, *res); err != nil {
 		return err
 	}
 
@@ -3324,7 +3324,7 @@ func (p *Provider) unwind(
 
 	// A RESUME'S SCRATCH, AND ITS ROOT AS ITS RECORDS SAY (#514): one never proved running
 	// gives its disk back to its suspension, never to the trash.
-	if err := p.releaseScratch(ctx, spec.Name, res); err != nil {
+	if err := p.releaseScratch(ctx, j, spec.Name, res); err != nil {
 		failures = append(failures, err)
 
 		return errors.Join(failures...)

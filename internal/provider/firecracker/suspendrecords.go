@@ -64,7 +64,10 @@ func (s suspendRecord) check(res resources) error {
 type resumedRecord struct {
 	Workspace  string `json:"workspace"`
 	Generation string `json:"generation"`
-	Woken      bool   `json:"woken,omitempty"`
+	// Waking is its guest's wake asked, recorded before it is: past it the guest may have run its
+	// owner's work. Woken is the wake answered.
+	Waking bool `json:"waking,omitempty"`
+	Woken  bool `json:"woken,omitempty"`
 }
 
 // check refuses a record a resume would not write, or one of another workspace than res's.
@@ -192,8 +195,9 @@ func (p *Provider) releaseRoot(ctx context.Context, id string, res resources) er
 }
 
 // releaseScratch removes the scratches j's record names, a suspension's and a resume's, by
-// their names, once the VMM that had them is proved gone; nothing recorded is nothing to do.
-func (p *Provider) releaseScratch(ctx context.Context, id string, res resources) error {
+// their names, once the VMM that had them is proved gone; nothing recorded is nothing to do. A
+// resume's is judged against j, the jail found, which an earlier VMM build's name may have made.
+func (p *Provider) releaseScratch(ctx context.Context, j jail, id string, res resources) error {
 	if res.Scratch != nil {
 		if err := res.Scratch.check(id); err != nil {
 			return err
@@ -205,7 +209,7 @@ func (p *Provider) releaseScratch(ctx context.Context, id string, res resources)
 	}
 
 	if res.ResumeScratch != nil {
-		if err := res.ResumeScratch.checkResume(id, p.jailFor(id)); err != nil {
+		if err := res.ResumeScratch.checkResume(id, j); err != nil {
 			return err
 		}
 

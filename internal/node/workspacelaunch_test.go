@@ -667,7 +667,7 @@ func TestAResumeAskedAgainIsStartedOnlyOnceReleased(t *testing.T) {
 	}{
 		"running and released":     {running: true, released: true, ok: true, resumed: 0},
 		"running and not released": {running: true, ok: true, resumed: 1},
-		"found and not running":    {ends: true, nothingStarted: true, resumed: 1},
+		"found and not running":    {released: true, ends: true, nothingStarted: true, resumed: 1},
 	} {
 		live := map[string]*provider.Instance{name: {ID: name, Name: name, Running: tc.running}}
 		host := &suspendingHost{launchingHost: &launchingHost{fakeProvider: &fakeProvider{
