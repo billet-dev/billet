@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -202,17 +203,15 @@ func TestAReadOnlyJobsSaveGoesToGitHub(t *testing.T) {
 
 // AN UNPROVEN JOB GOES WHOLLY TO GITHUB. An unproven answer stands for
 // actionsUnprovenFor (TestAnUnprovenJobIsAskedAboutAtMostEveryInterval); a plane
-// that could not be reached is asked again on the next call, because nothing
-// was decided.
-func TestAnUnprovenJobGoesToGitHubAndIsAskedAgain(t *testing.T) {
+// that could not answer is waited out once (TestAPlaneThatNeverAnswersIsWaitedOutOnce).
+func TestAnUnprovenJobGoesToGitHub(t *testing.T) {
 	t.Parallel()
 
 	for name, tc := range map[string]struct {
 		authority *fakeAuthority
 		asks      int
 	}{
-		"unproven":   {&fakeAuthority{authority: forkAuthority()}, 1},
-		"unreadable": {&fakeAuthority{err: errors.New("the plane is unreachable")}, 2},
+		"unproven": {&fakeAuthority{authority: forkAuthority()}, 1},
 	} {
 		authority := tc.authority
 		t.Run(name, func(t *testing.T) {
@@ -241,16 +240,22 @@ func TestAnUnprovenJobGoesToGitHubAndIsAskedAgain(t *testing.T) {
 
 // bindingAuthority is a plane that has not bound the job for its first
 // unboundAsks questions and names it afterwards; a negative count never binds
-// it. A failAsk above zero is the one question it fails instead.
+// it. A failAsk above zero is the one question it fails instead, and its first
+// failFirst questions run past the node's bound, as the one that sent #1676's
+// restore to GitHub did.
 type bindingAuthority struct {
 	unboundAsks int
 	failAsk     int
+	failFirst   int
 	job         dispatch.CacheAuthority
 	asked       int
 }
 
 func (b *bindingAuthority) CacheAuthority(context.Context, string) (dispatch.CacheAuthority, error) {
 	b.asked++
+	if b.asked <= b.failFirst {
+		return dispatch.CacheAuthority{}, fmt.Errorf("nodeclient: GET cache-authority: %w", context.DeadlineExceeded)
+	}
 	if b.asked == b.failAsk {
 		return dispatch.CacheAuthority{}, errors.New("the plane is unreachable")
 	}
@@ -394,32 +399,87 @@ func TestARetryAfterAnAbandonedWaitWaitsAgain(t *testing.T) {
 	})
 }
 
-// A PLANE THAT FAILS WHILE WAITED FOR ENDS THE JOB'S WAIT, as running out of
-// time does: the call goes to GitHub, and the next asks without waiting again.
-func TestAPlaneErrorEndsTheWait(t *testing.T) {
+// A RESTORE AFTER A COMPLETED SAVE IS SERVED HERE THOUGH THE PLANE COULD NOT
+// ANSWER ITS FIRST ASK (#1676). A job saved a key, and eight jobs restored it;
+// the one whose first authority ask ran past its two seconds went to GitHub,
+// which had never seen the key, and was told "Cache not found" 48 s after the
+// save completed. Here the save has completed (the store holds the key) and the
+// plane answers the restore's first two asks with could-not-tell: it is asked
+// again, and the restore is served from the store.
+func TestARestoreAfterACompletedSaveOutlastsAPlaneThatCouldNotAnswer(t *testing.T) {
 	t.Parallel()
 
 	synctest.Test(t, func(t *testing.T) {
-		plane := &bindingAuthority{unboundAsks: -1, failAsk: 4}
-		service, session := defaultBranchActions(t, nil, &fakeCacheStore{})
+		plane := &bindingAuthority{failFirst: 2, job: pullRequestAuthority()}
+		store := &presentMatcher{fakeCacheStore: &fakeCacheStore{current: "g"},
+			present: map[string]string{refPrefix("refs/pull/7/merge") + "npm": "g"}}
+		service, session := defaultBranchActions(t, nil, store)
 		service.SetAuthorityReader(plane)
 		start := time.Now()
 
-		if found := lookup(t, service, session); found != nil {
-			t.Fatalf("a call whose plane failed was served here: %v", found)
+		found := lookup(t, service, session)
+		if found == nil || found["ok"] != true || found["matched_key"] != "npm" {
+			t.Fatalf("lookup = %v, want the saved archive restored here", found)
+		}
+		if plane.asked != 3 || time.Since(start) != 2*actionsBindingPoll {
+			t.Fatalf("asked %d times over %v, want two failed asks, then the answer one poll apart",
+				plane.asked, time.Since(start))
+		}
+	})
+}
+
+// A PLANE THAT FAILS WHILE WAITED FOR IS ASKED AGAIN, as one that has not bound
+// the job is: a could-not-tell in the middle of the wait holds the call, and the
+// job is served once the plane names it.
+func TestAPlaneErrorWhileWaitedForIsAskedAgain(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		plane := &bindingAuthority{unboundAsks: 3, failAsk: 2, job: pullRequestAuthority()}
+		store := &presentMatcher{fakeCacheStore: &fakeCacheStore{current: "g"},
+			present: map[string]string{refPrefix("refs/heads/main") + "npm": "g"}}
+		service, session := defaultBranchActions(t, nil, store)
+		service.SetAuthorityReader(plane)
+		start := time.Now()
+
+		found := lookup(t, service, session)
+		if found == nil || found["ok"] != true {
+			t.Fatalf("lookup = %v, want it served here once the plane named the job", found)
 		}
 		if plane.asked != 4 || time.Since(start) != 3*actionsBindingPoll {
-			t.Fatalf("the first call asked %d times over %v, want 4 over %v",
-				plane.asked, time.Since(start), 3*actionsBindingPoll)
+			t.Fatalf("asked %d times over %v, want 4 over %v", plane.asked, time.Since(start),
+				3*actionsBindingPoll)
+		}
+	})
+}
+
+// A PLANE THAT NEVER ANSWERS IS WAITED OUT ONCE, for actionsBindingWait, and
+// that call goes to GitHub; every call after it goes to GitHub at once, asking
+// once, as a job never bound does (TestAJobNeverBoundIsWaitedForOnce).
+func TestAPlaneThatNeverAnswersIsWaitedOutOnce(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		plane := &fakeAuthority{err: errors.New("the plane is unreachable")}
+		service, session := defaultBranchActions(t, plane, &fakeCacheStore{})
+		start := time.Now()
+
+		if found := lookup(t, service, session); found != nil {
+			t.Fatalf("a call whose plane never answered was served here: %v", found)
+		}
+		polls := int(actionsBindingWait / actionsBindingPoll)
+		if waited := time.Since(start); waited != actionsBindingWait || plane.asked < polls {
+			t.Fatalf("the first call asked %d times over %v, want a poll a second for %v", plane.asked,
+				waited, actionsBindingWait)
 		}
 
-		again := time.Now()
+		asked, again := plane.asked, time.Now()
 		if found := lookup(t, service, session); found != nil {
-			t.Fatalf("an unbound job was served here: %v", found)
+			t.Fatalf("a call whose plane never answered was served here: %v", found)
 		}
-		if plane.asked != 5 || time.Since(again) != 0 {
-			t.Fatalf("the next call asked %d times over %v, want one ask and no wait",
-				plane.asked-4, time.Since(again))
+		if plane.asked != asked+1 || time.Since(again) != 0 {
+			t.Fatalf("the next call asked %d times over %v, want one ask and no wait", plane.asked-asked,
+				time.Since(again))
 		}
 	})
 }
