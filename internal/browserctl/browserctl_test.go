@@ -1912,77 +1912,180 @@ func TestAStepNotCountedAsksNoStartAgain(t *testing.T) {
 	}
 }
 
-// A SESSION RECORDED WITH A LIST OF ALLOWED HOSTS IS NEVER STARTED BY A PLANE THAT SENDS NONE
-// (#1031), neither its first start nor a start asked again of a compute recorded running: its
-// host is asked nothing at all, and it waits for its start bound; a list billet did not write
-// is the same.
-func TestASessionWithAListIsNeverStartedWithoutIt(t *testing.T) {
+// registerAt registers the harness's host again at wire, its fingerprint recorded again, and has
+// the wire say its process speaks it.
+func (h *harness) registerAt(t *testing.T, wire int) {
+	t.Helper()
+
+	epoch, err := h.a.RegisterNode(t.Context(), alloc.NodeRegistration{
+		Name: host, Provider: config.ProviderFirecracker, VCPU: 8, Memory: 16 * config.GiB, WireMin: 12,
+		WireMax: wire, WireVersion: wire, RunsBrowsers: true, BuildsGoldens: true, GoldenStore: store,
+	})
+	if err == nil {
+		err = h.a.RecordNodeFingerprint(t.Context(), host, epoch, image, fingerprint)
+	}
+
+	if err != nil {
+		t.Fatalf("register %s at wire %d: %v", host, wire, err)
+	}
+
+	h.wire.mu.Lock()
+	h.wire.wire = wire
+	h.wire.mu.Unlock()
+}
+
+// A SESSION'S START CARRIES ITS LIST OF ALLOWED HOSTS (#1031), its first start and a start asked
+// again of a compute recorded running alike: its network names its hosts, never every public
+// destination, with the operator's deny list, and goes only to a process that enforces it.
+func TestASessionsStartCarriesItsList(t *testing.T) {
 	t.Parallel()
 
 	for _, running := range []bool{false, true} {
-		for _, stored := range []string{"www.amazon.com", "*.amazon.com"} {
-			h := newHarness(t)
+		h := newHarness(t)
 
-			s, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID})
+		s, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID,
+			AllowedHosts: []string{"www.amazon.com", "amazon.com"}})
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+
+		if running {
+			cmp, err := h.a.WorkspaceCompute(t.Context(), s.ComputeID)
 			if err != nil {
-				t.Fatalf("Start: %v", err)
+				t.Fatalf("WorkspaceCompute: %v", err)
 			}
 
-			if running {
-				cmp, err := h.a.WorkspaceCompute(t.Context(), s.ComputeID)
-				if err != nil {
-					t.Fatalf("WorkspaceCompute: %v", err)
-				}
-
-				next, err := h.a.MarkComputeLaunching(t.Context(), cmp.ID, cmp.Epoch, holder)
-				if err == nil {
-					_, err = h.a.MarkComputeRunning(t.Context(), cmp.ID, next)
-				}
-
-				if err != nil {
-					t.Fatalf("mark the compute running: %v", err)
-				}
+			next, err := h.a.MarkComputeLaunching(t.Context(), cmp.ID, cmp.Epoch, holder)
+			if err == nil {
+				_, err = h.a.MarkComputeRunning(t.Context(), cmp.ID, next)
 			}
 
-			if err := h.db.Tx(t.Context(), func(tx *sql.Tx) error {
-				_, err := tx.ExecContext(t.Context(), `UPDATE browser_sessions SET allowed_hosts = $1 WHERE id = $2`,
-					stored, s.ID)
-
-				return err
-			}); err != nil {
-				t.Fatal(err)
+			if err != nil {
+				t.Fatalf("mark the compute running: %v", err)
 			}
+		}
 
-			if err := h.passed(t); err == nil || !strings.Contains(err.Error(), "list of allowed hosts") {
-				t.Errorf("running %v, %q: a pass over a session with a list = %v, want it said", running, stored, err)
-			}
+		if err := h.passed(t); err != nil {
+			t.Fatalf("running %v: a pass: %v", running, err)
+		}
 
-			// ONLY A RUNNING COMPUTE'S PRESENCE IS ASKED, as any running compute's is; never its start,
-			// a profile or a golden.
-			h.wire.mu.Lock()
-			asked := len(h.wire.bodies)
-			h.wire.mu.Unlock()
+		body, fence, ok := h.wire.lastOf(nodeapi.CommandBrowserLaunch)
+		if !ok {
+			t.Fatalf("running %v: no start was sent", running)
+		}
 
-			if asked -= h.wire.count(nodeapi.CommandWorkspaceFind); asked != 0 ||
-				(!running && h.wire.count(nodeapi.CommandWorkspaceFind) != 0) {
-				t.Errorf("running %v, %q: the host of a session with a list was asked %d commands beyond its presence",
-					running, stored, asked)
-			}
+		if body.Network == nil || body.Network.Public || len(body.Network.Allow) != 0 ||
+			!slices.Equal(body.Network.Hosts, []string{"amazon.com", "www.amazon.com"}) ||
+			!slices.Equal(body.Network.Deny, harnessDeny) {
+			t.Errorf("running %v: the start's network is %+v, want its hosts refusing %v", running, body.Network,
+				harnessDeny)
+		}
 
-			if n := h.wire.count(nodeapi.CommandBrowserLaunch); n != 0 {
-				t.Errorf("running %v, %q: a session with a list was asked to start %d times", running, stored, n)
-			}
+		if fence.MinWire != nodeapi.VersionBrowserHosts {
+			t.Errorf("running %v: the start went to a process at wire %d or newer, want %d", running, fence.MinWire,
+				nodeapi.VersionBrowserHosts)
+		}
 
-			if got := h.session(t, s.ID); got.State != browser.StateStarting {
-				t.Errorf("running %v, %q: its session reads %s, want starting", running, stored, got.State)
-			}
+		if got := h.session(t, s.ID); got.State != browser.StateRunning {
+			t.Errorf("running %v: its session reads %s, want running", running, got.State)
 		}
 	}
 }
 
-// A START ASKING FOR A LIST CARRIES IT TO THE LEDGER (#1031), with a context and without: a
-// list no node enforces is refused as not enforced and records nothing, and a list the grammar
-// refuses is refused as one the request may not name.
+// A SESSION'S START IS NEVER SENT TO A PROCESS BELOW THE WIRE THAT ENFORCES ITS LIST (#1031): its
+// host, at the wire below, is asked nothing at all, and it waits for its start bound.
+func TestAListedStartGoesToNoProcessBelowItsWire(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+
+	s, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID, AllowedHosts: []string{"www.amazon.com"}})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	h.wire.mu.Lock()
+	h.wire.wire = nodeapi.VersionBrowserHosts - 1
+	h.wire.mu.Unlock()
+
+	if err := h.passed(t); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("runs node wire %d, and its "+
+		"start needs %d", nodeapi.VersionBrowserHosts-1, nodeapi.VersionBrowserHosts)) {
+		t.Errorf("a pass over a host below the list's wire = %v, want it said", err)
+	}
+
+	if n := h.wire.count(nodeapi.CommandBrowserLaunch); n != 0 {
+		t.Errorf("a host below the list's wire was asked to start %d times", n)
+	}
+
+	if got := h.session(t, s.ID); got.State != browser.StateStarting {
+		t.Errorf("its session reads %s, want starting", got.State)
+	}
+}
+
+// A SESSION WHOSE LIST BILLET DID NOT WRITE IS NEVER STARTED (#1031), neither its first start nor
+// a start asked again of a compute recorded running: what it would reach cannot be told, so its
+// host is asked nothing but a running compute's presence, and it waits for its start bound.
+func TestASessionWithAnUnreadableListIsNeverStarted(t *testing.T) {
+	t.Parallel()
+
+	for _, running := range []bool{false, true} {
+		h := newHarness(t)
+
+		s, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID})
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+
+		if running {
+			cmp, err := h.a.WorkspaceCompute(t.Context(), s.ComputeID)
+			if err != nil {
+				t.Fatalf("WorkspaceCompute: %v", err)
+			}
+
+			next, err := h.a.MarkComputeLaunching(t.Context(), cmp.ID, cmp.Epoch, holder)
+			if err == nil {
+				_, err = h.a.MarkComputeRunning(t.Context(), cmp.ID, next)
+			}
+
+			if err != nil {
+				t.Fatalf("mark the compute running: %v", err)
+			}
+		}
+
+		if err := h.db.Tx(t.Context(), func(tx *sql.Tx) error {
+			_, err := tx.ExecContext(t.Context(), `UPDATE browser_sessions SET allowed_hosts = $1 WHERE id = $2`,
+				"*.amazon.com", s.ID)
+
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := h.passed(t); err == nil || !strings.Contains(err.Error(), "list of allowed hosts") {
+			t.Errorf("running %v: a pass over a session with an unreadable list = %v, want it said", running, err)
+		}
+
+		// ONLY A RUNNING COMPUTE'S PRESENCE IS ASKED, as any running compute's is; never its start,
+		// a profile or a golden.
+		h.wire.mu.Lock()
+		asked := len(h.wire.bodies)
+		h.wire.mu.Unlock()
+
+		if asked -= h.wire.count(nodeapi.CommandWorkspaceFind); asked != 0 ||
+			(!running && h.wire.count(nodeapi.CommandWorkspaceFind) != 0) {
+			t.Errorf("running %v: the host of a session with an unreadable list was asked %d commands beyond its "+
+				"presence", running, asked)
+		}
+
+		if got := h.session(t, s.ID); got.State != browser.StateStarting {
+			t.Errorf("running %v: its session reads %s, want starting", running, got.State)
+		}
+	}
+}
+
+// A START ASKING FOR A LIST CARRIES IT TO THE LEDGER (#1031), with a context and without, where a
+// host enforces one; where none does it is refused as not enforced and records nothing; and a
+// list the grammar refuses is refused as one the request may not name.
 func TestAStartsListReachesTheLedger(t *testing.T) {
 	t.Parallel()
 
@@ -1992,8 +2095,13 @@ func TestAStartsListReachesTheLedger(t *testing.T) {
 		"fresh":       {ApplicationID: h.app.ID, AllowedHosts: []string{"www.amazon.com"}},
 		"its context": {ApplicationID: h.app.ID, ContextID: h.context.ID, AllowedHosts: []string{"www.amazon.com"}},
 	} {
-		if _, err := h.c.Start(t.Context(), req); !errors.Is(err, alloc.ErrAllowedHostsNotEnforced) {
-			t.Errorf("%s: a start asking for a list = %v, want ErrAllowedHostsNotEnforced", name, err)
+		s, err := h.c.Start(t.Context(), req)
+		if err != nil {
+			t.Fatalf("%s: a start asking for a list = %v", name, err)
+		}
+
+		if !slices.Equal(h.session(t, s.ID).AllowedHosts, []string{"www.amazon.com"}) {
+			t.Errorf("%s: the session recorded %v, want its list", name, h.session(t, s.ID).AllowedHosts)
 		}
 
 		req.AllowedHosts = []string{"*.amazon.com"}
@@ -2003,16 +2111,33 @@ func TestAStartsListReachesTheLedger(t *testing.T) {
 		}
 	}
 
-	if got, err := h.a.BrowserSessionsOf(t.Context(), h.app.ID, true, 10); err != nil || len(got) != 0 {
-		t.Errorf("a refused start was recorded: %d sessions, %v", len(got), err)
+	before, err := h.a.BrowserSessionsOf(t.Context(), h.app.ID, true, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// NO HOST AT THE WIRE THAT ENFORCES ONE: refused, and nothing recorded.
+	h.registerAt(t, nodeapi.VersionBrowserHosts-1)
+
+	if _, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID,
+		AllowedHosts: []string{"www.amazon.com"}}); !errors.Is(err, alloc.ErrAllowedHostsNotEnforced) {
+		t.Errorf("a start asking for a list no host enforces = %v, want ErrAllowedHostsNotEnforced", err)
+	}
+
+	if got, err := h.a.BrowserSessionsOf(t.Context(), h.app.ID, true, 10); err != nil || len(got) != len(before) {
+		t.Errorf("a refused start was recorded: %d sessions, %v; want the %d before", len(got), err, len(before))
 	}
 
 	// THE LIST IS JUDGED BEFORE THE CONTEXT'S WRITER: a persisting start asking for a list while
 	// another holds the context is told its list is not enforced, never to wait for the writer.
+	h.registerAt(t, nodeapi.Version)
+
 	if _, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID, ContextID: h.context.ID,
 		Persist: true}); err != nil {
 		t.Fatalf("the context's writer: %v", err)
 	}
+
+	h.registerAt(t, nodeapi.VersionBrowserHosts-1)
 
 	if _, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID, ContextID: h.context.ID,
 		Persist: true}); !errors.Is(err, alloc.ErrContextLocked) {
@@ -2034,12 +2159,13 @@ func TestAStartsListReachesTheLedger(t *testing.T) {
 }
 
 // A LISTED START IS TOLD ITS LIST BEFORE ITS GOLDEN (#1031): with no browser golden of an image
-// the configuration allows, a start asking for a list is told the list is not enforced, never
-// that no golden is published, which a retry might change.
+// the configuration allows and no host that enforces a list, a start asking for one is told the
+// list is not enforced, never that no golden is published, which a retry might change.
 func TestAListedStartIsJudgedBeforeItsGolden(t *testing.T) {
 	t.Parallel()
 
 	h := newHarness(t)
+	h.registerAt(t, nodeapi.VersionBrowserHosts-1)
 
 	c, err := New(h.a, h.wire, &config.BrowsersConfig{GoldenImages: []string{"another-image@verified"}}, nil,
 		WithClock(h.clock), WithAbsence(time.Minute, 2*time.Minute), WithDeny(harnessDeny))
@@ -2055,6 +2181,14 @@ func TestAListedStartIsJudgedBeforeItsGolden(t *testing.T) {
 		AllowedHosts: []string{"www.amazon.com"}}); !errors.Is(err, alloc.ErrAllowedHostsNotEnforced) ||
 		errors.Is(err, ErrNoGolden) {
 		t.Errorf("a listed start with no golden = %v, want ErrAllowedHostsNotEnforced alone", err)
+	}
+
+	// WHERE A HOST ENFORCES ONE, THE GOLDEN IS WHAT IS MISSING.
+	h.registerAt(t, nodeapi.Version)
+
+	if _, err := c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID,
+		AllowedHosts: []string{"www.amazon.com"}}); !errors.Is(err, ErrNoGolden) {
+		t.Errorf("a listed start with no golden where a host enforces one = %v, want ErrNoGolden", err)
 	}
 }
 

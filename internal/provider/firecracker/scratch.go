@@ -105,7 +105,8 @@ func (s scratchRecord) check(instance string) error {
 		return fmt.Errorf("firecracker: %s names no compute a scratch is made for", bounded(instance))
 	}
 
-	// NO MOUNT YET: nothing in this billet mounts a scratch, so a record naming one is not its own.
+	// NO MOUNT RECORDED: a suspension's scratch is mounted only at the one place inside its VMM's
+	// chroot (scratchMount), which no record names, so a record naming one is not its own.
 	if !filepath.IsAbs(s.File) || filepath.Clean(s.File) != s.File || filepath.Base(s.File) != lease+".img" ||
 		s.Mapper != scratchMapperPrefix+lease || s.Mount != "" {
 		return fmt.Errorf("firecracker: %s's record names a scratch that is not its own", instance)
@@ -311,8 +312,10 @@ func (p *Provider) makeScratch(ctx context.Context, s scratchRecord, size int64)
 		return fail(err)
 	}
 
-	if _, err := p.run(ctx, mkfsExt4Binary, []string{"-q", "-F", "-m", "0", "-O", "^has_journal",
-		"-E", "lazy_itable_init=1,nodiscard", p.scratchDevice(s)}); err != nil {
+	// A FILESYSTEM FOR TWO FILES: mkfs's default inode tables and resize reserve take a sixty-fourth
+	// of it, more than its slack from a guest of about 13 GiB up, so it has sixteen inodes and none.
+	if _, err := p.run(ctx, mkfsExt4Binary, []string{"-q", "-F", "-m", "0", "-N", "16",
+		"-O", "^has_journal,^resize_inode", "-E", "lazy_itable_init=1,nodiscard", p.scratchDevice(s)}); err != nil {
 		return fail(fmt.Errorf("firecracker: make the scratch %s's filesystem: %w", s.Mapper, err))
 	}
 

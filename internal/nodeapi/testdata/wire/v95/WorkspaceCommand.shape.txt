@@ -83,6 +83,9 @@ WorkspaceCommand.network.public bool
 WorkspaceCommand.network.deny tag omitempty
 WorkspaceCommand.network.deny slice
 WorkspaceCommand.network.deny[] string
+WorkspaceCommand.network.hosts tag omitempty
+WorkspaceCommand.network.hosts slice
+WorkspaceCommand.network.hosts[] string
 WorkspaceCommand.deliveries tag omitempty
 WorkspaceCommand.deliveries slice
 WorkspaceCommand.deliveries[].kind string
@@ -197,8 +200,6 @@ WorkspaceCommand.cleared_tokens[].revoked bool
 WorkspaceCommand.clone tag omitempty
 WorkspaceCommand.clone pointer
 WorkspaceCommand.clone.ref string
-WorkspaceCommand.clone.setup tag omitempty
-WorkspaceCommand.clone.setup bool
 WorkspaceCommand.browser tag omitempty
 WorkspaceCommand.browser pointer
 WorkspaceCommand.browser.session string

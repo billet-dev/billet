@@ -22,6 +22,8 @@ type fakeSchedules struct {
 	runs    map[string]schedule.Run
 	created []api.ScheduleCreate
 	full    bool
+	// goldenTooOld is what GoldenTooOld answers of every schedule.
+	goldenTooOld bool
 }
 
 func scheduleID(n int) string { return strings.Repeat("a", 31) + string(rune('0'+n)) }
@@ -155,6 +157,8 @@ func (f *fakeSchedules) Run(_ context.Context, id string) (schedule.Run, error) 
 }
 
 func (f *fakeSchedules) Timezone() string { return "UTC" }
+
+func (f *fakeSchedules) GoldenTooOld(context.Context, *schedule.Schedule) bool { return f.goldenTooOld }
 
 func schedulesAPI(t *testing.T, s api.Schedules) *api.API {
 	t.Helper()

@@ -559,6 +559,11 @@ type made struct {
 	// read once it was made, by which its teardown knows that link from a later one of its name.
 	stage       bool
 	uplinkIndex string
+	// records is where the sandbox's rbd records each call (rbdWrapperScript), made before
+	// the teardown was registered so it outlives it; wrapper is that rbd, which the
+	// teardown removes first; hostRBD is the host's own rbd, run in the host's namespaces,
+	// which the teardown unmaps through.
+	records, wrapper, hostRBD string
 }
 
 // Build makes a sandbox for t, removed by name when t ends, whatever made it end. Each
@@ -654,6 +659,15 @@ func build(setup context.Context, t *testing.T) Sandbox {
 		subnet:  fmt.Sprintf("10.250.%d", raw[2])}
 
 	var m made
+
+	// WHERE THE SANDBOX'S rbd RECORDS ITS CALLS, made before the teardown is registered, so
+	// the teardown reads it before the test's temporary directories go (#1451).
+	records, err := os.MkdirTemp(t.TempDir(), "rbd-")
+	if err != nil {
+		t.Fatalf("realsandbox: make the directory the sandbox's rbd records its calls in: %v", err)
+	}
+
+	m.records = records
 
 	// THE TEARDOWN IS NOT THE SETUP'S: it runs whatever ended the setup, on bounds of its own.
 	t.Cleanup(func() { teardown(t, s, n, &m) }) //nolint:contextcheck // its own bounded contexts, after the setup's
@@ -814,7 +828,8 @@ func build(setup context.Context, t *testing.T) Sandbox {
 
 	m.dnsmasq = dnsmasq
 
-	s.RBD = rbdThroughTheHost(t)
+	s.RBD, m.hostRBD = rbdThroughTheHost(t, m.records)
+	m.wrapper = s.RBD
 
 	waitForResolver(setup, t, s, n)
 
@@ -822,29 +837,44 @@ func build(setup context.Context, t *testing.T) Sandbox {
 }
 
 // rbdThroughTheHost writes an rbd that runs the host's in the host's network and mount
-// namespaces, so it maps where udev answers and resolves as the host does; none where the
-// host has no rbd. Written under ForkLock, since an executable written while another
-// goroutine forks can be held open by that child and refuse to exec.
+// namespaces, so it maps where udev answers and resolves as the host does, and records
+// each call in records before it runs it (rbdWrapperScript); and answers it and the
+// host's own rbd, or neither where the host has none. Written under ForkLock, since an
+// executable written while another goroutine forks can be held open by that child and
+// refuse to exec.
 //
-// A MAP AN INNER RUN LEAVES (its binary's timeout runs no cleanup) IS NOT UNDONE HERE: a
-// device number the kernel reuses, or a snapshot another party maps under the same spec,
-// cannot be told from this run's by a listing, so the teardown acts on no mapping (#1451).
-func rbdThroughTheHost(t *testing.T) string {
+// A MAP AN INNER RUN LEAVES (its binary's timeout runs no cleanup) is undone by the
+// teardown only for an image a recorded call made, by its spec, never by a device
+// number the kernel may since have given another, and only where nothing recorded could
+// hide a map or a removal (undoRecordedMaps); a snapshot's map, or any image the runs
+// did not make, is reported and left (#1451). The teardown removes the wrapper before
+// anything else, so no call can begin once it has. A call already begun is in the
+// sandbox's namespace until it enters the host's, so the sweep ends it there; past that,
+// its record ends it, unless it is an unmap or a call not read, which is only waited for.
+func rbdThroughTheHost(t *testing.T, records string) (string, string) {
 	t.Helper()
 
 	hostRBD, err := exec.LookPath("rbd")
 	if err != nil {
 		t.Logf("realsandbox: no rbd on this host, so the sandbox has none: %v", err)
 
-		return ""
+		return "", ""
 	}
 
-	if !plainPath.MatchString(hostRBD) {
-		t.Fatalf("realsandbox: the host's rbd at %q cannot be written into a script as it is", hostRBD)
+	// EVERY TOOL THE WRAPPER RUNS, found now: one missing would have every call of the
+	// sandbox's rbd refused, and every real test fail for a reason it never names.
+	tools, err := lookWrapperTools()
+	if err != nil {
+		t.Fatalf("realsandbox: the sandbox's rbd cannot be written: %v", err)
+	}
+
+	if !plainPath.MatchString(hostRBD) || !plainPath.MatchString(records) {
+		t.Fatalf("realsandbox: the host's rbd at %q or the records at %q cannot be written into a script as they are",
+			hostRBD, records)
 	}
 
 	path := filepath.Join(t.TempDir(), "rbd")
-	script := "#!/bin/sh\nexec nsenter --net=/proc/1/ns/net --mount=/proc/1/ns/mnt -- " + hostRBD + " \"$@\"\n"
+	script := rbdWrapperScript(records, tools, tools.nsenter+" --net=/proc/1/ns/net --mount=/proc/1/ns/mnt -- "+hostRBD)
 
 	syscall.ForkLock.Lock()
 	err = os.WriteFile(path, []byte(script), 0o755) //nolint:gosec // G306: an executable the inner run execs
@@ -854,7 +884,7 @@ func rbdThroughTheHost(t *testing.T) string {
 		t.Fatal(err)
 	}
 
-	return path
+	return path, hostRBD
 }
 
 // waitForResolver waits, within a bound, for the sandbox's dnsmasq on its bridge's address
@@ -1021,6 +1051,14 @@ func dialOnThisThread(nsPath, addr string) (net.Conn, bool, error) {
 func teardown(t *testing.T, s Sandbox, n sandboxNet, m *made) {
 	t.Helper()
 
+	// THE SANDBOX'S rbd GOES FIRST, so no call of it begins once the teardown has, and
+	// the sweep below proves the end of every one begun (#1451).
+	if m.wrapper != "" {
+		if err := os.Remove(m.wrapper); err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("realsandbox: remove the sandbox's rbd, so no call of it begins in the teardown: %v", err)
+		}
+	}
+
 	if m.dnsmasq != nil && m.dnsmasq.Process != nil {
 		if err := m.dnsmasq.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
 			t.Errorf("realsandbox: end the sandbox's dnsmasq: %v", err)
@@ -1061,6 +1099,15 @@ func teardown(t *testing.T, s Sandbox, n sandboxNet, m *made) {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 30*time.Second)
 		ended = endEveryProcessOf(ctx, t, s, m)
 		cancel()
+	}
+
+	// WHAT THE SANDBOX'S rbd LEFT (#1451), once nothing in the sandbox can call it again:
+	// each recorded rbd still running ended, by its record, and each image a run made and
+	// mapped unmapped by its spec. An rbd runs in the host's namespaces, so the sweep above
+	// never sees it; a wrapper that could not be removed may still begin one, so it counts
+	// as a sweep that proved nothing.
+	if m.records != "" {
+		undoRecordedMaps(t, m, ended && (m.wrapper == "" || gone(m.wrapper)))
 	}
 
 	// THE NAME STILL PINS WHAT WAS MADE, or nothing under it is this sandbox's to remove.

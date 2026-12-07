@@ -202,6 +202,8 @@ type Provider struct {
 	held             heldRoots
 	openRootDeviceFn func(path string) (io.Closer, uint64, error)
 	poolReading      chan poolAnswer
+	// listing is the one List beside the owed-end poll in flight (#1489), under poolMu.
+	listing chan listed
 
 	// lifecycleGate stands in front of the host-wide flock inside this process: a
 	// launch or teardown takes one unit and List takes all of them. Its waiters are
@@ -279,6 +281,19 @@ type Provider struct {
 	// jailWrote reports whether a file in a jail is one its VMM wrote. A seam
 	// because the account a VMM runs as is one only root can create files as.
 	jailWrote func(st unix.Stat_t, res resources) bool
+	// mountInVMM and unmountInVMM mount and unmount a suspension's scratch inside a VMM's own
+	// mount namespace (#514), vmmRoot is the VMM's view of its chroot (/proc/<pid>/root), and
+	// freeBytes the room a filesystem has and its device: seams because each needs root and a
+	// running VMM.
+	mountInVMM   func(pid int, device, target string, uid, gid int) error
+	unmountInVMM func(pid int, target string) error
+	vmmRoot      func(pid int) string
+	freeBytes    func(path string) (uint64, uint64, error)
+	// scratchMounted proves a directory, as a VMM's view of its chroot shows it, is the root of
+	// a scratch's device (scratchMountedIn).
+	scratchMounted func(root, target, device string) error
+	// vmmProcess finds a jail's VMM process (vmmPID): a seam because a fake VMM is none.
+	vmmProcess func(j jail) (int, error)
 	// runningVMM opens the executable of the process serving a jail's API socket,
 	// which may no longer be the file at the configured path. A seam because it
 	// needs the kernel's socket credentials and /proc/<pid>/exe.
@@ -626,37 +641,43 @@ func New(owner string, cfg config.FirecrackerConfig, disk RootDisk, opts ...Opti
 	}
 
 	p := &Provider{
-		log:          slog.Default(),
-		owner:        owner,
-		cfg:          cfg,
-		disk:         disk,
-		run:          execRunner,
-		runInput:     execRunnerInput,
-		dmCrypt:      dmCryptModule,
-		mapperDir:    "/dev/mapper",
-		sysBlock:     "/sys/block",
-		runHolding:   execRunnerHolding,
-		lookPath:     exec.LookPath,
-		mknod:        mknodBlock,
-		chown:        chownTree,
-		chownOne:     os.Chown,
-		apiFor:       newVMMAPI,
-		apiAs:        newVMMAPIAs,
-		syncFile:     func(file *os.File) error { return file.Sync() },
-		syncDir:      syncDirectory,
-		pidOwner:     pidIsVMM,
-		tapOwner:     sysTapOwner,
-		tapAlias:     sysTapAlias,
-		cpuinfoPath:  "/proc/cpuinfo",
-		hostKernel:   unameKernel,
-		goarch:       runtime.GOARCH,
-		jailWrote:    jailWritten,
-		bootWait:     DefaultBootWait,
-		holdBound:    holdTimeout,
-		proveBound:   proveTimeout,
-		releaseBound: releaseTimeout,
+		log:            slog.Default(),
+		owner:          owner,
+		cfg:            cfg,
+		disk:           disk,
+		run:            execRunner,
+		runInput:       execRunnerInput,
+		dmCrypt:        dmCryptModule,
+		mapperDir:      "/dev/mapper",
+		sysBlock:       "/sys/block",
+		runHolding:     execRunnerHolding,
+		lookPath:       exec.LookPath,
+		mknod:          mknodBlock,
+		chown:          chownTree,
+		chownOne:       os.Chown,
+		apiFor:         newVMMAPI,
+		apiAs:          newVMMAPIAs,
+		syncFile:       func(file *os.File) error { return file.Sync() },
+		syncDir:        syncDirectory,
+		pidOwner:       pidIsVMM,
+		tapOwner:       sysTapOwner,
+		tapAlias:       sysTapAlias,
+		cpuinfoPath:    "/proc/cpuinfo",
+		hostKernel:     unameKernel,
+		goarch:         runtime.GOARCH,
+		jailWrote:      jailWritten,
+		mountInVMM:     mountInVMM,
+		unmountInVMM:   unmountInVMM,
+		vmmRoot:        func(pid int) string { return fmt.Sprintf("/proc/%d/root", pid) },
+		freeBytes:      statfsFree,
+		scratchMounted: scratchMountedIn,
+		bootWait:       DefaultBootWait,
+		holdBound:      holdTimeout,
+		proveBound:     proveTimeout,
+		releaseBound:   releaseTimeout,
 	}
 	p.removeCgroupFn = p.removeCgroup
+	p.vmmProcess = p.vmmPID
 	p.removeJailFn = jail.remove
 	p.cgroupStateFn = p.cgroupStateOf
 	p.cgroupKillFn = p.killCgroup

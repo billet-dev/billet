@@ -13,7 +13,7 @@
 # steps, the scripts they run and the Go closures of what they build,
 # not from names. A family is skipped only when no changed path can reach it.
 # A path may select several families; a path no rule names selects all of them.
-# The jobs that always run (changes, test, release-config, docs) are not
+# The jobs that always run (changes, test, test-replay, release-config, docs, dco) are not
 # families: test in particular reads scripts, actions, workflows, docs, Ansible,
 # Terraform and source text, so every path is still exercised somewhere.
 #
@@ -104,7 +104,7 @@ is_replay_input() {
 		internal/pool/* | internal/joinconsole/* | internal/releaseproof/* | internal/power/* | internal/psi/* | internal/drivewear/* | internal/imagesource/* | internal/provenance/* | internal/regularfile/* | internal/releasesource/* | \
 		internal/replay/* | internal/retirement/* | internal/runnerimages/* | internal/runnerrelease/* | \
 		internal/rollout/* | internal/hostupgrade/* | internal/upgradeclaim/* | internal/scaleset/* | internal/server/* | internal/sshattach/* | internal/state/* | internal/supervise/* | \
-		internal/thinpool/* | internal/thinroot/* | \
+		internal/thinpool/* | internal/thinroot/* | internal/kmsg/* | \
 		internal/tokenbroker/* | internal/usage/* | internal/version/* | internal/wallmeter/* | internal/wirecert/* | internal/wireshare/* | \
 		internal/workspace/* | internal/workspacectl/* | internal/thinpool/* | internal/thinroot/* | internal/workspacenet/* | \
 		internal/sealing/* | internal/workspacesecret/* | internal/onepassword/* | internal/guestsecrets/* | internal/guestcheckout/* | internal/guestclone/* | internal/guestagentstate/* | internal/guestsetup/* | internal/deployarchive/* | internal/goldenspec/* | \

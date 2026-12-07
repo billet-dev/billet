@@ -11,3 +11,6 @@ WorkspaceNetwork.public bool
 WorkspaceNetwork.deny tag omitempty
 WorkspaceNetwork.deny slice
 WorkspaceNetwork.deny[] string
+WorkspaceNetwork.hosts tag omitempty
+WorkspaceNetwork.hosts slice
+WorkspaceNetwork.hosts[] string

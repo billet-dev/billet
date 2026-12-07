@@ -695,6 +695,10 @@ type Golden struct {
 	// Components are the image components billet installed into the generation the golden
 	// was captured from (#1230), as its node read them from the store at the capture.
 	Components GoldenComponents
+	// BarrierRevision is the barrier revision every fork of the golden proves, as a node said
+	// it (#1321): at its capture, or at a launch refused for a golden too old. Zero is
+	// could-not-tell, which decides nothing; recorded once, never changed.
+	BarrierRevision int
 	// Application is the application the golden was built from (#518): the canonical
 	// encoding of its repository's .billet/golden.yaml (goldenspec), read at
 	// ApplicationCommit, whose file's digest as read is ApplicationDigest. Written once,

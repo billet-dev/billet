@@ -18,6 +18,8 @@ import (
 type ownAddressSource interface {
 	Recorded() ([]egress.OwnAddressSeen, error)
 	Ask(ctx context.Context) (netip.Addr, error)
+	// Path is where the record is kept, which an operator moves aside when it cannot be read.
+	Path() string
 }
 
 // reportOwnAddress says what a node with node.egress.own_address refuses to every workspace
@@ -43,16 +45,44 @@ func reportOwnAddressFrom(ctx context.Context, env cli.Env, own ownAddressSource
 	switch {
 	case err != nil:
 		printFinding(env, label, []string{fmt.Sprintf("COULD NOT TELL what this node's record holds of its own "+
-			"address: %v; the running node refuses what it learns, and the record is not written over", err)})
+			"address: %v; the running node refuses what it learns, never writes over the record, and starts no "+
+			"workspace or browser session while it cannot read it. If the record is damaged, or a newer billet's, "+
+			"move it aside (mv %q %q); the node learns its address again at its probe's next answer",
+			err, own.Path(), own.Path()+".unread")})
 	case len(recorded) == 0:
 		printFinding(env, label, []string{"NONE RECORDED: a node that has learned none starts no workspace, at " +
 			"any level, and no browser session until its probe answers one public IPv4 address (the running node " +
 			"may hold one not yet written)"})
 	default:
+		newest := recorded[0].LastSeen
+		for _, r := range recorded[1:] {
+			if r.LastSeen.After(newest) {
+				newest = r.LastSeen
+			}
+		}
+
 		line := fmt.Sprintf("%d in the node's record, the newest recorded at %s", len(recorded),
-			recorded[0].LastSeen.UTC().Format(time.RFC3339))
+			newest.UTC().Format(time.RFC3339))
 		if len(recorded) > 1 {
 			line += "; more than one is held (several uplinks, or an address that changed within a week)"
+		}
+
+		// STALE (#1509): an address the provider changed while the probe was silent is not refused, so the
+		// node says could-not-tell and starts nothing new, while every address it holds stays refused.
+		//
+		// AND A NEWEST RECORDED AFTER NOW (#1509) says nothing of how fresh it is: recorded while the clock ran
+		// ahead, it would otherwise read as fresh until the clock caught up.
+		switch age := time.Since(newest); {
+		case age < -time.Minute:
+			line = fmt.Sprintf("COULD NOT TELL how fresh it is: %s, after now; the clock ran ahead when it was "+
+				"recorded, or runs behind now. A node whose probe has not answered since starts no workspace or "+
+				"browser session, and still refuses every address it holds. If the clock is right now, move the "+
+				"record aside (mv %q %q), or every later answer is dated after it", line, own.Path(),
+				own.Path()+".unread")
+		case age > egress.OwnAddressFreshFor:
+			line = fmt.Sprintf("STALE: %s; the newest is %s old, more than %s, so the node cannot say it refuses "+
+				"the address in use, starts no workspace or browser session until its probe answers again, and "+
+				"still refuses every address it holds", line, age.Round(time.Second), egress.OwnAddressFreshFor)
 		}
 
 		printFinding(env, label, []string{line})
@@ -83,7 +113,7 @@ func reportOwnAddressFrom(ctx context.Context, env cli.Env, own ownAddressSource
 		printFinding(env, label, []string{"its probe answers one public address, which the record holds"})
 	default:
 		printFinding(env, label, []string{"its probe answers a public address its record does not hold; the node " +
-			"adds it when its own probe answers it at a sweep"})
+			"adds it when its own probe answers it"})
 	}
 
 	if show && err == nil {

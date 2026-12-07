@@ -150,8 +150,10 @@ type WorkspaceCapability struct {
 	// deployment whose workspaces have homes places none on it.
 	Homes []HomeBackend `json:"homes,omitempty"`
 	// OwnAddress says whether its node refuses its own public address to every workspace,
-	// from VersionOwnAddress (#1437): OwnAddressRefused once it learned one, or
-	// OwnAddressUnlearned while it learns one and has learned none. Absent, it learns none.
+	// from VersionOwnAddress (#1437): OwnAddressRefused while it vouches for refusing the
+	// one in use, or OwnAddressUnlearned while it learns one and cannot (none learned yet,
+	// its probe silent past an hour, or its record unreadable: #1509). Absent, it learns
+	// none.
 	OwnAddress string `json:"own_address,omitempty"`
 }
 
@@ -1186,6 +1188,10 @@ type WorkspaceNetwork struct {
 	// Public, with no list and no preview port.
 	Public bool     `json:"public,omitempty"`
 	Deny   []string `json:"deny,omitempty"`
+	// Hosts, from VersionBrowserHosts, is a browser session's list of allowed hosts (#1031): exact
+	// DNS names, its only destinations, with Public false, Allow empty and its deny list still
+	// refused. Never sent below it, nor for a workspace.
+	Hosts []string `json:"hosts,omitempty"`
 }
 
 // PreviewURL is one preview port's URL.
@@ -1245,6 +1251,12 @@ type WorkspaceResult struct {
 	// (provider.ErrGoldenTooOld): nothing of the task ran, and building the golden again on
 	// this billet is what changes it.
 	GoldenTooOld bool `json:"golden_too_old,omitempty"`
+	// GoldenRevision, from VersionGoldenRevision, is the barrier revision a golden's forks
+	// prove: a capture's, as its builder's guest said it at its hold, or a launch's refused for
+	// a golden too old, as its fork proved it. Zero when the node could not tell. The guest's
+	// word, recorded on the golden, deciding a schedule's run only below the revision a
+	// scheduled run needs; every fork is still judged by its own proof.
+	GoldenRevision int `json:"golden_revision,omitempty"`
 	// Found says a find saw the compute's instance; false on an OK find is a
 	// positive observation that it is not there. Running says the instance found is
 	// executing.

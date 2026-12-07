@@ -218,6 +218,9 @@
       "public": true,
       "deny": [
         "Command.workspace.network.deny[0]"
+      ],
+      "hosts": [
+        "Command.workspace.network.hosts[0]"
       ]
     },
     "deliveries": [
@@ -331,8 +334,7 @@
       }
     ],
     "clone": {
-      "ref": "Command.workspace.clone.ref",
-      "setup": true
+      "ref": "Command.workspace.clone.ref"
     },
     "browser": {
       "session": "Command.workspace.browser.session",

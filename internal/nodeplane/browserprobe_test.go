@@ -130,6 +130,9 @@ func TestAProbeThatIsNotOneIsRefusedBeforeItIsQueued(t *testing.T) {
 	launchWithProbe := aBrowserStart()
 	launchWithProbe.Browser.Probe = aProbeBody().Browser.Probe
 
+	probeWithHosts := aProbeBody()
+	probeWithHosts.Network = &nodeapi.WorkspaceNetwork{Hosts: []string{"www.amazon.com"}}
+
 	for name, c := range map[string]struct {
 		kind nodeapi.CommandKind
 		body nodeapi.WorkspaceCommand
@@ -142,6 +145,7 @@ func TestAProbeThatIsNotOneIsRefusedBeforeItIsQueued(t *testing.T) {
 		"an ftp URL":        {nodeapi.CommandBrowserProbe, with(func(b *nodeapi.BrowserStart) { b.Probe.URL = "ftp://x/" }), "not a signed-in probe"},
 		"no bound":          {nodeapi.CommandBrowserProbe, with(func(b *nodeapi.BrowserStart) { b.Probe.Within = 0 }), "not a signed-in probe"},
 		"a launch probing":  {nodeapi.CommandBrowserLaunch, launchWithProbe, "only a browser_probe does"},
+		"a probe's list":    {nodeapi.CommandBrowserProbe, probeWithHosts, "list of allowed hosts"},
 		"a save probing":    {nodeapi.CommandBrowserSave, with(func(*nodeapi.BrowserStart) {}), "only a browser_probe does"},
 		"a destroy probing": {nodeapi.CommandWorkspaceDestroy, with(func(*nodeapi.BrowserStart) {}), "only a browser_probe does"},
 	} {

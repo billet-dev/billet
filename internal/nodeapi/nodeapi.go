@@ -188,7 +188,7 @@ const (
 	MinVersion = 12
 
 	// Version is the newest wire this build speaks, and the one it prefers.
-	Version = 95
+	Version = 98
 
 	// VersionNodeRelease is the version from which a registration names the
 	// node's release.
@@ -1132,8 +1132,10 @@ const (
 	// VersionOwnAddress is the version from which a registration says whether its node
 	// refuses its own public address to every workspace (WorkspaceCapability.OwnAddress,
 	// #1437): it learned one through node.egress.own_address and refuses it, it learns
-	// none, or it learns one and has learned none yet. The answer alone: no address and no
-	// probe URL crosses the wire.
+	// none, or it learns one and cannot vouch for refusing it now (none learned yet, its
+	// probe silent past an hour, or its record unreadable: #1509), which it says again,
+	// both ways, whenever it changes. The answer alone: no address and no probe URL
+	// crosses the wire.
 	//
 	// REPORTED, NEVER REFUSED: below it the plane records the answer unknown, which a
 	// deployment with server.workspaces.network.egress.require_own_address places no
@@ -1267,6 +1269,23 @@ const (
 	// move.
 	VersionScheduledRuns = 94
 
+	// VersionBrowserHosts is the version from which a node enforces a browser session's list of
+	// allowed hosts (#1031): a start whose network names Hosts, not Public, runs reaching only
+	// those exact hosts, its own resolver answering only them and the names their answers pass
+	// through, its own chain refusing what a workspace's does and admitting TCP alone, and its
+	// browser's managed policy blocking every other URL, QUIC and WebRTC's non-proxied UDP. A session with a list is placed only on a host at it, and its start is never
+	// sent below it: a node below it decodes the start leniently and would not read Hosts, though
+	// it refuses a browser network that is not every public destination. MinVersion does not move.
+	VersionBrowserHosts = 95
+
+	// VersionGoldenRevision is the version from which a node says the barrier revision a
+	// golden's forks prove (WorkspaceResult.GoldenRevision, #1321): a capture's, as the
+	// builder's guest said it at its hold, and a launch refused for a golden too old, as its
+	// fork proved it. The plane records it on the golden, so a schedule says its golden is too
+	// old for a scheduled run, and refuses the run, before a compute is started. Only a node at
+	// it is read: an older one never says it. MinVersion does not move.
+	VersionGoldenRevision = 96
+
 	// VersionWorkspaceSetup is the version from which a workspace launched from the
 	// deployment's base golden asks its guest to run its repository's setup once its
 	// checkout is cloned (WorkspaceClone.Setup, #1588), and from which a node opens a relay
@@ -1280,7 +1299,7 @@ const (
 	// the stream only on a process at it, a node below it refusing the kind as unknown,
 	// which the plane reads as could-not-tell, never as a setup that did not run.
 	// MinVersion does not move.
-	VersionWorkspaceSetup = 95
+	VersionWorkspaceSetup = 98
 )
 
 // UpgradeClaimEvery is how often a node reports its host's upgrade claim: often

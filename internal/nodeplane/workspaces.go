@@ -293,6 +293,13 @@ func (p *Plane) WorkspaceCommand(
 		pend.minWire = max(pend.minWire, nodeapi.VersionBrowserSessions, nodeapi.VersionBrowserPublic)
 	}
 
+	// A SESSION'S LIST OF ALLOWED HOSTS ONLY TO A PROCESS THAT ENFORCES IT (VersionBrowserHosts,
+	// #1031): an older one decodes the start leniently and would never read the list, though it
+	// refuses a network that is not every public destination.
+	if body.Network != nil && len(body.Network.Hosts) > 0 {
+		pend.minWire = max(pend.minWire, nodeapi.VersionBrowserHosts)
+	}
+
 	// A CONTEXT'S SAVE, AND A START THAT RESTORES ONE, ONLY TO A PROCESS THAT CARRIES
 	// CONTEXTS (VersionBrowserContexts, #1023): an older one would ignore the profile and
 	// start a fresh browser the session takes for its context, and refuses the save by kind.
@@ -392,6 +399,10 @@ func checkBrowserStart(kind nodeapi.CommandKind, body nodeapi.WorkspaceCommand) 
 			return fmt.Errorf("nodeplane: a %s names the probe it runs, and this one names none", kind)
 		case b.Identity != "" || b.Learn || b.Open || b.Profile != nil || b.SaveWithin != 0:
 			return fmt.Errorf("nodeplane: a %s names its session, its launch and its probe alone", kind)
+		case body.Network != nil && len(body.Network.Hosts) > 0:
+			// A LIST OF ALLOWED HOSTS IS A BROWSER LAUNCH'S (#1031), which a probe never carries.
+			return fmt.Errorf("nodeplane: a %s names a browser session's list of allowed hosts, which only a %s "+
+				"does", kind, nodeapi.CommandBrowserLaunch)
 		}
 
 		p := body.Browser.Probe
@@ -429,6 +440,12 @@ func checkBrowserStart(kind nodeapi.CommandKind, body nodeapi.WorkspaceCommand) 
 				nodeapi.CommandBrowserLaunch)
 		}
 
+		// A LIST OF ALLOWED HOSTS IS A BROWSER SESSION'S (#1031), which no other command carries.
+		if body.Network != nil && len(body.Network.Hosts) > 0 {
+			return fmt.Errorf("nodeplane: a %s names a browser session's list of allowed hosts, which only a %s "+
+				"does", kind, nodeapi.CommandBrowserLaunch)
+		}
+
 		return nil
 	}
 
@@ -439,13 +456,14 @@ func checkBrowserStart(kind nodeapi.CommandKind, body nodeapi.WorkspaceCommand) 
 		return fmt.Errorf("nodeplane: a %s names its session and its compute by their ids", kind)
 	case b.Identity == "":
 		return fmt.Errorf("nodeplane: a %s names the identity its browser starts with, and this one names none", kind)
-	case b.Open || body.Network == nil || !body.Network.Public || len(body.Network.Allow) > 0 ||
-		len(body.Network.PreviewPorts) > 0 || len(body.Network.Previews) > 0:
-		// A FULL WORKSPACE'S EGRESS, NAMED (#1469), never said open, and never a list: a list is
-		// compiled with GitHub's runner endpoints added, which a session's own list must not
-		// carry unseen. Its node refuses it what a workspace is refused, the deny list among it.
-		return fmt.Errorf("nodeplane: a %s names its network as every public destination and nothing else, and "+
-			"this one does not", kind)
+	case b.Open || body.Network == nil || body.Network.Public == (len(body.Network.Hosts) > 0) ||
+		len(body.Network.Allow) > 0 || len(body.Network.PreviewPorts) > 0 || len(body.Network.Previews) > 0:
+		// A FULL WORKSPACE'S EGRESS (#1469) OR ITS OWN LIST OF ALLOWED HOSTS (#1031), NAMED, never said
+		// open, and never a workspace's list: that is compiled with GitHub's runner endpoints added,
+		// which a session's own list must not carry unseen. Its node refuses it what a workspace is
+		// refused, the deny list among it.
+		return fmt.Errorf("nodeplane: a %s names its network as every public destination or its list of "+
+			"allowed hosts, and nothing else, and this one does not", kind)
 	case body.Volume != "" || body.Workspace != "":
 		return fmt.Errorf("nodeplane: a %s names a workspace or its checkout, which a browser session has none of",
 			kind)

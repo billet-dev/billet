@@ -627,6 +627,11 @@ func (j *edgeJobs) List(ctx context.Context, f alloc.JobFilter, after alloc.JobC
 	return j.a.ListJobs(ctx, f, after, limit)
 }
 
+// Facts is every job that started in a window, for the statistics.
+func (j *edgeJobs) Facts(ctx context.Context, from, until time.Time) ([]alloc.JobFact, bool, error) {
+	return j.a.JobFacts(ctx, from, until)
+}
+
 // Record is one job's record as a reader who is not an operator is shown it:
 // admitted on its repository before the rest is read, and strict, so a part the
 // ledger could not read refuses the request rather than being worded into it.

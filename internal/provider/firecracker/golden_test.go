@@ -46,6 +46,10 @@ func TestACaptureVisibleButNotDurableKeepsItsDisk(t *testing.T) {
 			h.disk.components = []string{"codex"}
 			h.disk.mu.Unlock()
 
+			h.hold.mu.Lock()
+			h.hold.says = 12
+			h.hold.mu.Unlock()
+
 			evidence, err := h.p.Capture(t.Context(), theInstance, "gold-1", theScope)
 			if !errors.Is(err, errPublishedNotDurable) || !errors.Is(err, failing) {
 				t.Fatalf("Capture = %v, want the sync's failure reported as not durable", err)
@@ -56,6 +60,11 @@ func TestACaptureVisibleButNotDurableKeepsItsDisk(t *testing.T) {
 			// plane records once with that evidence.
 			if want := h.capturedEvidence(t); restoreEvidence(evidence) != want || !carries(evidence, "codex") {
 				t.Errorf("Capture answered the evidence %+v with the error, want %+v", evidence, want)
+			}
+
+			// AND THE REVISION ITS BUILDER'S GUEST SAID (#1321), recorded with that evidence.
+			if evidence.BarrierRevision != 12 {
+				t.Errorf("Capture answered revision %d with the error, want 12", evidence.BarrierRevision)
 			}
 
 			if _, err := os.Lstat(filepath.Join(h.p.snapshotsDir(), "gold-1")); err != nil {

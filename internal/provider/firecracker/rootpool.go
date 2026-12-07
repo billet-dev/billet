@@ -16,6 +16,9 @@ type spaceWatcher interface {
 	// LostWrites answers the root disks whose guests may have lost writes to a full
 	// pool, by name: a durable obligation, kept until each disk is discarded.
 	LostWrites(ctx context.Context) ([]string, error)
+	// StillLost answers which of names are still marked so and not discarded, asked
+	// again once the guests are listed and before any is named (#1493).
+	StillLost(ctx context.Context, names []string) ([]string, error)
 }
 
 // poolFullPoll is how often a provider whose root disks share a pool asks which
@@ -25,6 +28,10 @@ type spaceWatcher interface {
 var (
 	poolFullPoll   = 5 * time.Second
 	poolStopRepeat = 30 * time.Second
+	// stillLostBound bounds asking the marks again, which waits on the volumes' lock (a
+	// launch's judgement of the pool or a purge's chunk holds it): one poll's length, so an
+	// end owed meanwhile waits no longer than a poll, and the next poll asks again.
+	stillLostBound = 5 * time.Second
 )
 
 // poolStops is when each guest was last named for a stop: a full pool's, or rules that could
@@ -32,6 +39,56 @@ var (
 type poolStops struct {
 	mu   sync.Mutex
 	last map[string]time.Time
+}
+
+// listed is what a List beside the owed-end poll answered.
+type listed struct {
+	instances []*Instance
+	err       error
+}
+
+// listBeside runs list beside the owed-end poll (#1489): List waits on the host's lifecycle lock, and an
+// end owed meanwhile is named at the next poll, never after it. ONE AT A TIME, THE PROVIDER'S, as the
+// pool's read is: a List still going when this returns is taken up by the next call, never begun again
+// beside it, where it would queue ahead of the stop its notice asks for.
+func (p *Provider) listBeside(ctx context.Context, list func(context.Context) ([]*Instance, error),
+	endings func() []string,
+) ([]*Instance, *provider.InterruptionNotice, error) {
+	p.poolMu.Lock()
+	answer := p.listing
+	if answer == nil {
+		answer = make(chan listed, 1)
+		p.listing = answer
+
+		go func() {
+			instances, err := list(ctx)
+			answer <- listed{instances, err}
+		}()
+	}
+	p.poolMu.Unlock()
+
+	for {
+		timer := time.NewTimer(poolFullPoll)
+
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+
+			return nil, nil, ctx.Err()
+		case l := <-answer:
+			timer.Stop()
+
+			p.poolMu.Lock()
+			p.listing = nil
+			p.poolMu.Unlock()
+
+			return l.instances, nil, l.err
+		case <-timer.C:
+			if notice := p.owedEnd(ctx, endings); notice != nil {
+				return nil, notice, nil
+			}
+		}
+	}
 }
 
 // NextInterruption names each guest the node must stop for a cause of this host's: one whose
@@ -102,12 +159,12 @@ func (p *Provider) NextInterruption(ctx context.Context) (*provider.Interruption
 		}
 
 		if len(lost) > 0 {
-			instances, err := list(ctx)
-			if err != nil {
-				return nil, err
+			instances, notice, err := p.listBeside(ctx, list, endings)
+			if notice != nil || err != nil {
+				return notice, err
 			}
 
-			if notice := p.poolStops.next(instances, lost, nil, time.Now()); notice != nil {
+			if notice := p.nextLost(ctx, watcher, instances, lost); notice != nil {
 				return notice, nil
 			}
 		}
@@ -126,6 +183,31 @@ func (p *Provider) NextInterruption(ctx context.Context) (*provider.Interruption
 		case <-wait.C:
 		}
 	}
+}
+
+// nextLost is a notice for the first listed guest owed a stop for a full pool whose root disk
+// is still marked once the guests are listed (#1493): LostWrites read the marks by name before
+// the list, and a name launched again in between is a guest that was never on the pool while it
+// was full. ONE READ OF THE MARKS, under the volumes' lock and no lease's: a name is launched
+// again only once the provider proved its earlier guest gone and its disk discarded, and a
+// discarded volume is never still lost; a launch's own volume is recorded unmarked, and marked
+// only by a reading of an episode it was on. Marks that cannot be read again name no guest at
+// this poll, never one unasked.
+func (p *Provider) nextLost(ctx context.Context, watcher spaceWatcher, instances []*Instance,
+	lost []string,
+) *provider.InterruptionNotice {
+	ctx, cancel := context.WithTimeout(ctx, stillLostBound)
+	defer cancel()
+
+	still, err := watcher.StillLost(ctx, lost)
+	if err != nil {
+		p.log.Warn("could not read again which guests' root disks lost writes to a full pool; they are named at a "+
+			"later poll", "error", err)
+
+		return nil
+	}
+
+	return p.poolStops.next(instances, still, nil, time.Now())
 }
 
 // poolAnswer is one read of a pool: what it says lost writes, or why it could not be read.

@@ -17,13 +17,14 @@ type capturingHost struct {
 	*launchingHost
 
 	components *[]string
+	revision   int
 	err        error
 }
 
 func (h *capturingHost) Capture(_ context.Context, _, _, scope string) (provider.SnapshotEvidence, error) {
 	return provider.SnapshotEvidence{Deployment: "dep", Builder: "b", Scope: scope, Disk: "golden@g1",
 		Fingerprint: "sha256:fp", Record: "sha256:r", State: "sha256:s", Memory: "sha256:m",
-		Components: h.components}, h.err
+		Components: h.components, BarrierRevision: h.revision}, h.err
 }
 
 // A CAPTURE'S ANSWER NAMES WHAT ITS GENERATION CARRIES (#1230), as its backend read it, beside
@@ -81,5 +82,26 @@ func TestACaptureNotYetDurableNamesWhatItsGenerationCarries(t *testing.T) {
 
 	if got := res.Workspace.GoldenComponents; got == nil || !slices.Equal(*got, carried) {
 		t.Errorf("a capture visible but not durable named %v, want %v", got, carried)
+	}
+}
+
+// A CAPTURE'S ANSWER SAYS THE REVISION ITS GOLDEN'S FORKS PROVE (#1321), as its backend read it
+// from the builder's guest; one whose backend could not tell says none.
+func TestACapturesAnswerSaysItsGoldensRevision(t *testing.T) {
+	t.Parallel()
+
+	cmd := nodeapi.WorkspaceCommand{Compute: strings.Repeat("b", workspace.IDLength), Provider: config.ProviderFirecracker,
+		Snapshot: "gold-1", Scope: "acme/web"}
+
+	for name, revision := range map[string]int{"said": 13, "could not tell": 0} {
+		host := &capturingHost{launchingHost: &launchingHost{fakeProvider: &fakeProvider{
+			kind: config.ProviderFirecracker, live: map[string]*provider.Instance{}}}, revision: revision}
+		a, node := newAllocatorWithHost(t)
+		r := New(workspaceLedger{Allocator: a}, node, &fakeJIT{setID: 7}, host, nil)
+
+		res := r.WorkspaceCommand(t.Context(), nodeapi.CommandGoldenCapture, cmd, false)
+		if !res.OK || res.Workspace == nil || res.Workspace.GoldenRevision != revision {
+			t.Errorf("%s: a capture answered %+v (%s), want revision %d", name, res.Workspace, res.Error, revision)
+		}
 	}
 }

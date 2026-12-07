@@ -340,14 +340,20 @@ func TestTheRaceSuiteTakesTheLocalCapsAndCIsNone(t *testing.T) {
 }
 
 // THE LOCAL RACE SUITE IS CI'S: the arguments test.sh hands go under CI are the
-// test job's own go test, but for what changes only the output (-json, which the
-// job pipes through jq, and the profile's name) and -vet=off (the gates vet in a
-// step of their own; the local suite vetting again only adds a check).
+// test and test-replay jobs' own go test, between them ./..., but for what changes
+// only the output (-json, which each job pipes through jq, and the profile's name)
+// and -vet=off (the gates vet in a step of their own; the local suite vetting again
+// only adds a check).
 func TestTheLocalRaceSuiteRunsCIsFlags(t *testing.T) {
 	t.Parallel()
 
 	var workflow struct {
 		Jobs map[string]struct {
+			Strategy struct {
+				Matrix struct {
+					Select []string `yaml:"select"`
+				} `yaml:"matrix"`
+			} `yaml:"strategy"`
 			Steps []struct {
 				Run string `yaml:"run"`
 			} `yaml:"steps"`
@@ -357,20 +363,30 @@ func TestTheLocalRaceSuiteRunsCIsFlags(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var ci []string
+	raceOf := func(job string) []string {
+		var ci []string
 
-	for _, step := range workflow.Jobs["test"].Steps {
-		for line := range strings.SplitSeq(strings.ReplaceAll(step.Run, "\\\n", " "), "\n") {
-			if rest, ok := strings.CutPrefix(strings.TrimSpace(line), "go test -race "); ok {
-				command, _, _ := strings.Cut(rest, " |")
-				ci = append([]string{"test", "-race"}, strings.Fields(command)...)
+		for _, step := range workflow.Jobs[job].Steps {
+			for line := range strings.SplitSeq(strings.ReplaceAll(step.Run, "\\\n", " "), "\n") {
+				if rest, ok := strings.CutPrefix(strings.TrimSpace(line), "go test -race "); ok {
+					command, _, _ := strings.Cut(rest, " |")
+					ci = append([]string{"test", "-race"}, strings.Fields(command)...)
+				}
 			}
 		}
+
+		if ci == nil {
+			t.Fatalf("the %s job runs no `go test -race`", job)
+		}
+
+		return ci
 	}
 
-	if ci == nil {
-		t.Fatal("the test job runs no `go test -race`")
-	}
+	// THE TWO JOBS ARE ./... BETWEEN THEM, with the same flags: test runs every package
+	// but internal/replay ($pkgs, its Test step proving it names that package and leaves
+	// it out), and test-replay runs that one.
+	ci := raceOf("test")
+	replay := raceOf("test-replay")
 
 	local := strings.Split(strings.TrimPrefix(raceSuite(t, "CI=true"), "niced= ["), "] [")
 	local[len(local)-1] = strings.TrimSuffix(local[len(local)-1], "]")
@@ -389,6 +405,16 @@ func TestTheLocalRaceSuiteRunsCIsFlags(t *testing.T) {
 				continue
 			}
 
+			if a == "$pkgs" || a == "./internal/replay" {
+				a = "./..."
+			}
+
+			// THE SHARD'S SELECTION, which the matrix gives as -run and as -skip of one
+			// pattern, so the two shards are the package between them.
+			if a == "${{" || a == "matrix.select" || a == "}}" || a == `"$REPLAY_SHARD"` {
+				continue
+			}
+
 			out = append(out, a)
 		}
 
@@ -399,6 +425,40 @@ func TestTheLocalRaceSuiteRunsCIsFlags(t *testing.T) {
 
 	if !slices.Equal(normal(ci), normal(local)) {
 		t.Errorf("test.sh hands go %v and CI's test job runs %v", normal(local), normal(ci))
+	}
+
+	if !slices.Equal(normal(replay), normal(local)) {
+		t.Errorf("test.sh hands go %v and CI's test-replay job runs %v", normal(local), normal(replay))
+	}
+
+	if !slices.Contains(ci, "$pkgs") || !slices.Contains(replay, "./internal/replay") {
+		t.Errorf("the test job runs %v and test-replay %v; want every package but internal/replay, then it", ci, replay)
+	}
+
+	// $pkgs IS ./... LESS internal/replay ALONE, and the step fails where go list stops
+	// naming it; test-replay runs it as two shards, -run and -skip of one pattern.
+	var testRun string
+	for _, step := range workflow.Jobs["test"].Steps {
+		testRun += step.Run + "\n"
+	}
+
+	for _, line := range []string{
+		"replay=github.com/junioryono/billet/internal/replay",
+		"all=$(go list ./...)",
+		`if ! printf '%s\n' "$all" | grep -Fx "$replay" >/dev/null; then`,
+		`pkgs=$(printf '%s\n' "$all" | grep -Fvx "$replay")`,
+	} {
+		if !strings.Contains(testRun, line) {
+			t.Errorf("the test job's Test step does not say %q", line)
+		}
+	}
+
+	if shards := workflow.Jobs["test-replay"].Strategy.Matrix.Select; !slices.Equal(shards, []string{"-run", "-skip"}) {
+		t.Errorf("test-replay's shards select %q, want -run and -skip of one pattern", shards)
+	}
+
+	if !slices.Contains(replay, "${{") || !slices.Contains(replay, `"$REPLAY_SHARD"`) {
+		t.Errorf("test-replay runs %v, not its shard's selection", replay)
 	}
 }
 

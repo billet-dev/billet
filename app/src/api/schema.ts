@@ -230,6 +230,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/jobs/stats": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** How long the jobs the caller may see waited and ran, tier by tier, and the slowest workflows, over the jobs that started in a window */
+        get: operations["getJobStats"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/jobs/{lease}": {
         parameters: {
             query?: never;
@@ -847,6 +864,18 @@ export interface components {
             /** @description NextCursor continues the list; empty when it is exhausted. A page shorter than the limit with a cursor is one whose scan reached its budget before it filled: there may be more. */
             next_cursor: string;
         };
+        /** @description JobStats is how long the jobs the caller may see waited and ran, tier by tier, and the workflows that ran longest, over the jobs that started in a window. Every figure is over the jobs the caller may see and nothing else; a job that started in the window but whose wait or run is not recorded is counted in Jobs and left out of that figure. */
+        "api.JobStats": {
+            /** @description Partial says the window held more jobs than one read takes, so its oldest are left out of every figure. */
+            partial: boolean;
+            since: string;
+            /** @description SlowestWorkflows are the workflows whose runs took longest at p90, at most ten, the slowest first. */
+            slowest_workflows: components["schemas"]["api.WorkflowStats"][] | null;
+            tiers: components["schemas"]["api.TierStats"][] | null;
+            until: string;
+            /** @description Window is the window asked for, and Since and Until its ends, RFC 3339 in UTC: the moment the read it was answered from was made, which every caller shares for a minute. */
+            window: string;
+        };
         /** @description JobSummary is one job as a list shows it. Every empty string and zero is "not recorded"; the times are the ledger's, RFC 3339 in UTC. */
         "api.JobSummary": {
             assigned_at: string;
@@ -873,12 +902,18 @@ export interface components {
              * @description RunID is the workflow run of the job that started; zero while none is known.
              */
             run_id: number;
+            /** @description RunMillis is how long it ran, from its start to GitHub's result reaching billet; null until both are recorded, and for two out of order. */
+            run_ms: number | null;
             started_at: string;
+            /** @description State is where the job is, in one of four words read from what the ledger recorded of it: waiting (assigned to billet, not yet started), running (started, with no result yet), finished (GitHub's result is recorded, in result) or ended (its lease ended, in conclusion, and GitHub's result is not recorded; a result that reaches billet later makes it finished). */
+            state: string;
             tier: string;
             /** @description Usage is what the host measured, null when no report was recorded. */
             usage: components["schemas"]["api.UsageSummary"] | null;
             /** Format: int64 */
             vcpu: number;
+            /** @description WaitMillis is the job's queue wait, from GitHub queueing it to its start, as every billet report counts it; null until both are recorded. GitHub's clock and billet's meet here, so it can be a little below zero. */
+            wait_ms: number | null;
             /** @description WorkflowRef is owner/name/path@ref, as GitHub gave it. */
             workflow_ref: string;
         };
@@ -930,6 +965,17 @@ export interface components {
             url?: string;
             /** @description ViewerURL is the page an end user is shown the view in (#1026, ADR-050): framed by one of the application's embed origins through billet's SDK, or opened in a mobile app's WebView, and handed the token afterwards, never in its URL. */
             viewer_url?: string;
+        };
+        /** @description Percentiles is one distribution, nearest rank, each with the job that holds it, so a figure leads to a job: Count is how many jobs it is over, and each percentile is null for none. */
+        "api.Percentiles": {
+            /** Format: int64 */
+            count: number;
+            p50_lease: string;
+            p50_ms: number | null;
+            p90_lease: string;
+            p90_ms: number | null;
+            p99_lease: string;
+            p99_ms: number | null;
         };
         /** @description RevokedLiveViewResponse is a token revoked: its record, and when it was revoked, its first revocation's on a repeat. */
         "api.RevokedLiveViewResponse": {
@@ -1060,6 +1106,24 @@ export interface components {
              */
             ttl_s?: number;
         };
+        /** @description TierStats is one tier's figures. */
+        "api.TierStats": {
+            /** Format: int64 */
+            cpu_measured: number;
+            /** @description CPUUsed is the CPU its jobs used over the CPU their leases were charged for, across the CPUMeasured jobs whose host measured CPU, each over the window its host measured: null when none was measured, never zero. The job's VMM's own threads count, so it can pass 1. */
+            cpu_used: number | null;
+            /** Format: int64 */
+            jobs: number;
+            /** @description Run is from a job's start to GitHub's result reaching billet. */
+            run: components["schemas"]["api.Percentiles"];
+            tier: string;
+            /** @description VCPUHours is the vCPUs each job's lease was charged times how long it ran, over the VCPUJobs jobs whose run and charge are both recorded: null for none, never zero. */
+            vcpu_hours: number | null;
+            /** Format: int64 */
+            vcpu_jobs: number;
+            /** @description Wait is from GitHub queueing a job to its start, over the jobs with both recorded; GitHub's clock and billet's meet there, so a wait can be a little below zero. */
+            wait: components["schemas"]["api.Percentiles"];
+        };
         /** @description UsageSummary is the part of a job's usage report a list shows. Unmeasured names the groups the host could not read, whose figures are not zeros. */
         "api.UsageSummary": {
             /** Format: int64 */
@@ -1071,6 +1135,13 @@ export interface components {
             unmeasured: string[] | null;
             /** Format: int64 */
             window_ms: number;
+        };
+        /** @description WorkflowStats is one workflow's runs, owner/name/path on every ref. */
+        "api.WorkflowStats": {
+            /** Format: int64 */
+            jobs: number;
+            run: components["schemas"]["api.Percentiles"];
+            workflow: string;
         };
         /** @description AgentState is what a workspace's coding agent is doing, as its guest reports it: whether its session is up (up, down, unknown, or, as its guest's supervisor says (#1391), restarting after an unexpected end or exited for good), what its hooks last recorded (none, working, waiting, finished, unknown) with the hook's event (UserPromptSubmit, Notification, Stop, other) and when, by the guest's clock. Beside restarting and exited alone, Exit says how the agent ended (deliberate: it exited by its own choice, its owner's /exit among them; stopped: it was told to stop; crashed; unknown); Restarts is how many times in a row its supervisor has started it again (over the whole run, for a scheduled run's agent, #1464), at most 5, after which it is left exited, beside any session once it is one or more. Beside restarting, the state is none, or the finished of the agent that ended, never of the one started again. StartRequest is the last start of the agent its owner asked (#1462), by the identity its start's answer named, and StartOutcome what became of it: starting, started, ended (it ended as it started), not_started or unknown. Replaced says the attempt that runs replaced an earlier one of the same start, which ended as it began, and FinishedAttempt and FinishedAt a scheduled run's attempt whose agent recorded it finished before it ended and was started again, and when (#1464). Only a read the guest answered says any of them. */
         "apiwire.AgentState": {
@@ -1215,6 +1286,8 @@ export interface components {
             description: string;
             end: string;
             golden?: string;
+            /** @description GoldenNote is said beside a schedule whose next run's golden is recorded too old for a scheduled run (#1321): its runs end golden_too_old until the golden is built again. Said only on a recorded revision, never on could-not-tell. */
+            golden_note?: string;
             id: string;
             /** Format: int64 */
             keep_hours?: number;
@@ -3474,6 +3547,77 @@ export interface operations {
             };
             /** @description the request is not allowed */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description who the caller is, what they may see, or what they asked for could not be read just now */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+        };
+    };
+    getJobStats: {
+        parameters: {
+            query?: {
+                /** @description the jobs that started in the last 24h, 7d or 30d; default 7d */
+                window?: string;
+                /** @description only this repository, owner/name, compared without case */
+                repository?: string;
+                /** @description only this tier */
+                tier?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description How long the jobs the caller may see waited and ran, tier by tier, and the slowest workflows, over the jobs that started in a window */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.JobStats"];
+                };
+            };
+            /** @description the request is not one this route understands */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request carries no authentication the control plane accepts */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request is not allowed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };

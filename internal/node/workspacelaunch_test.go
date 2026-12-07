@@ -13,6 +13,7 @@ import (
 
 	"github.com/junioryono/billet/internal/agentauth"
 	"github.com/junioryono/billet/internal/config"
+	"github.com/junioryono/billet/internal/egress"
 	"github.com/junioryono/billet/internal/nodeapi"
 	"github.com/junioryono/billet/internal/provider"
 	"github.com/junioryono/billet/internal/workspace"
@@ -1140,7 +1141,7 @@ func TestANodeStillLearningItsOwnAddressAttemptsNoWorkspace(t *testing.T) {
 
 		switch {
 		case !learned && (res.OK || res.Workspace == nil || !res.Workspace.NotAttempted ||
-			!res.Workspace.NothingStarted || !strings.Contains(res.Error, "has learned none yet") ||
+			!res.Workspace.NothingStarted || !strings.Contains(res.Error, "cannot vouch for refusing it") ||
 			len(host.specs()) != 0):
 			t.Errorf("a node still learning its address answered %+v (%s) after %d launches", res.Workspace,
 				res.Error, len(host.specs()))
@@ -1166,7 +1167,7 @@ func TestANodeStillLearningItsOwnAddressRestoresNoStoppedInstance(t *testing.T) 
 
 	res := r.WorkspaceCommand(t.Context(), nodeapi.CommandWorkspaceLaunch, cmd, false)
 	if res.OK || res.Workspace == nil || res.Workspace.NotAttempted || res.Workspace.NothingStarted ||
-		res.Workspace.Stopped || !strings.Contains(res.Error, "has learned none yet") || len(host.specs()) != 0 {
+		res.Workspace.Stopped || !strings.Contains(res.Error, "cannot vouch for refusing it") || len(host.specs()) != 0 {
 		t.Errorf("a stopped instance on a node still learning its address answered %+v (%s) after %d launches",
 			res.Workspace, res.Error, len(host.specs()))
 	}
@@ -1189,6 +1190,9 @@ type refreshingHost struct {
 
 	learned *atomic.Bool
 	learns  bool
+	// refused has its egress refuse the restore for the own address (#1509), whatever learned says
+	// once the launch has returned.
+	refused bool
 }
 
 func (h refreshingHost) OwnAddress() (bool, bool) { return true, h.learned.Load() }
@@ -1200,12 +1204,16 @@ func (h refreshingHost) LaunchWorkspace(ctx context.Context, spec provider.Spec,
 	delete(h.live, spec.Name)
 	h.mu.Unlock()
 
-	if h.learns {
-		h.learned.Store(true)
-	}
+	// WHAT THE NODE SAYS ONCE THE BACKEND IS ASKED: learned meanwhile, or no longer vouched for (#1509).
+	h.learned.Store(h.learns)
 
 	if _, err := h.launchingHost.LaunchWorkspace(ctx, spec, snapshot, golden); err != nil {
 		return nil, err
+	}
+
+	if h.refused {
+		return nil, fmt.Errorf("restore %s afresh: %w: its probe has answered nothing for more than an hour",
+			spec.Name, egress.ErrOwnAddressUnlearned)
 	}
 
 	return nil, fmt.Errorf("restore %s afresh: %w", spec.Name, errors.New("egress refused"))
@@ -1215,20 +1223,27 @@ func (h refreshingHost) LaunchWorkspace(ctx context.Context, spec provider.Spec,
 // STARTED (#1511): the backend ended a fork an earlier process left and its egress refused the
 // restore afresh, which is asked again, never taken as final, nor stopped where its checkout may
 // hold a guest's writes. What decides is what the node said BEFORE the backend was asked: one
-// that learns its address while the restore unwinds says nothing either, and one that had
-// learned it says what the failure proves.
+// that learns its address while the restore unwinds says nothing either, nor does one that no
+// longer vouches for it after (#1509), and one that had learned it and still vouches says what the
+// failure proves.
 func TestAFailedStartOnANodeStillLearningSaysNothingStartedOfNothing(t *testing.T) {
 	t.Parallel()
 
 	for name, c := range map[string]struct {
-		before, during, held bool
+		before, during, held, refused bool
 	}{
-		"still learning":              {false, false, false},
-		"still learning, data held":   {false, false, true},
-		"learns meanwhile":            {false, true, false},
-		"learns meanwhile, data held": {false, true, true},
-		"had learned":                 {true, true, false},
-		"had learned, data held":      {true, true, true},
+		"still learning":              {false, false, false, false},
+		"still learning, data held":   {false, false, true, false},
+		"learns meanwhile":            {false, true, false, false},
+		"learns meanwhile, data held": {false, true, true, false},
+		"had learned":                 {true, true, false, false},
+		"had learned, data held":      {true, true, true, false},
+		// GONE STALE WHILE THE BACKEND WAS ASKED (#1509): the restore may have been refused for it.
+		"gone stale meanwhile":            {true, false, false, false},
+		"gone stale meanwhile, data held": {true, false, true, false},
+		// REFUSED FOR IT, AND ANSWERED AGAIN BEFORE THE READ (#1509): the refusal says what the read cannot.
+		"refused for it, fresh again after":            {true, true, false, true},
+		"refused for it, fresh again after, data held": {true, true, true, true},
 	} {
 		cmd := aLaunch()
 		instance := provider.InstanceName(cmd.Compute)
@@ -1236,13 +1251,14 @@ func TestAFailedStartOnANodeStillLearningSaysNothingStartedOfNothing(t *testing.
 			live: map[string]*provider.Instance{instance: {ID: instance, Name: instance, Running: true}}}, held: c.held}
 		a, node := newAllocatorWithHost(t)
 
-		refreshing := refreshingHost{launchingHost: host, learned: &atomic.Bool{}, learns: c.during}
+		refreshing := refreshingHost{launchingHost: host, learned: &atomic.Bool{}, learns: c.during, refused: c.refused}
 		refreshing.learned.Store(c.before)
 		r := New(workspaceLedger{Allocator: a}, node, &fakeJIT{setID: 7}, refreshing, nil)
 
 		res := r.WorkspaceCommand(t.Context(), nodeapi.CommandWorkspaceLaunch, cmd, false)
 		if res.OK || res.Workspace == nil || res.Workspace.NotAttempted ||
-			res.Workspace.NothingStarted != (c.before && !c.held) || res.Workspace.Stopped != (c.before && c.held) {
+			res.Workspace.NothingStarted != (c.before && c.during && !c.refused && !c.held) ||
+			res.Workspace.Stopped != (c.before && c.during && !c.refused && c.held) {
 			t.Errorf("%s: answered %+v (%s)", name, res.Workspace, res.Error)
 		}
 	}

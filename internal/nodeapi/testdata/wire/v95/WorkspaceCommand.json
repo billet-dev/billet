@@ -63,6 +63,9 @@
     "public": true,
     "deny": [
       "WorkspaceCommand.network.deny[0]"
+    ],
+    "hosts": [
+      "WorkspaceCommand.network.hosts[0]"
     ]
   },
   "deliveries": [
@@ -176,8 +179,7 @@
     }
   ],
   "clone": {
-    "ref": "WorkspaceCommand.clone.ref",
-    "setup": true
+    "ref": "WorkspaceCommand.clone.ref"
   },
   "browser": {
     "session": "WorkspaceCommand.browser.session",

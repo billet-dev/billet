@@ -105,13 +105,14 @@ func askedOf(b *nodeapi.BrowserStart, id guestbrowser.Identity) (string, error) 
 // browserSpec is the spec a browser session's VMM is started from: its namespace, with no
 // volume and no preview port, and its egress a full workspace's.
 //
-// REFUSED WHAT A WORKSPACE IS (#1469): every public destination as a listed policy, whose
-// own chain refuses the internal ranges, the host's networks, this node's own public
-// addresses and the operator's deny list, rewritten at every sweep and closed when they
-// cannot be read. A start names its network so (VersionBrowserPublic); one an older plane
-// said Open runs the same, with no deny list, which that plane never sent. A LIST IS
-// REFUSED, not compiled: egress.Compile adds GitHub's runner endpoints to every list,
-// which a browser session's own list must not carry unseen.
+// REFUSED WHAT A WORKSPACE IS (#1469): every public destination as a listed policy, or its own
+// list of allowed hosts (#1031), whose own chain refuses the internal ranges, the host's
+// networks, this node's own public addresses and the operator's deny list, rewritten at every
+// sweep and closed when they cannot be read. A start names its network so
+// (VersionBrowserPublic, VersionBrowserHosts); one an older plane said Open runs every public
+// destination, with no deny list, which that plane never sent. A WORKSPACE'S LIST IS REFUSED,
+// not compiled: egress.Compile adds GitHub's runner endpoints to every such list, which a
+// browser session's own list must not carry unseen; its hosts are compiled alone.
 func browserSpec(name string, cmd nodeapi.WorkspaceCommand) (provider.Spec, error) {
 	b := cmd.Browser
 
@@ -129,7 +130,8 @@ func browserSpec(name string, cmd nodeapi.WorkspaceCommand) (provider.Spec, erro
 }
 
 // browserPolicy is a session's egress from what its start says: a network that is every
-// public destination, with its deny list, or Open from an older plane; nothing else.
+// public destination, or its list of allowed hosts (#1031), each with its deny list, or Open
+// from an older plane; nothing else.
 func browserPolicy(b *nodeapi.BrowserStart, network *nodeapi.WorkspaceNetwork) (*egress.Policy, error) {
 	switch {
 	case network == nil && b.Open:
@@ -137,14 +139,30 @@ func browserPolicy(b *nodeapi.BrowserStart, network *nodeapi.WorkspaceNetwork) (
 	case network == nil || b.Open:
 		return nil, errors.New("a browser session's command names its network or says its egress open, and this " +
 			"one says both or neither")
-	case !network.Public || len(network.Allow) > 0:
-		return nil, errors.New("a browser session's network is every public destination, and this one names a " +
-			"list")
+	case len(network.Allow) > 0:
+		return nil, errors.New("a browser session's network names a workspace's list, which a session never has")
 	case len(network.PreviewPorts) > 0 || len(network.Previews) > 0:
 		return nil, errors.New("a browser session's network names preview ports, which only a workspace has")
+	case network.Public == (len(network.Hosts) > 0):
+		return nil, errors.New("a browser session's network is every public destination or its list of allowed " +
+			"hosts, and this one is both or neither")
+	case network.Public:
+		return withDeny(egress.Public(), network.Deny, "browser session")
 	}
 
-	return withDeny(egress.Public(), network.Deny, "browser session")
+	// ITS OWN EXACT HOSTS, NEVER COMPILED WITH GITHUB'S ENDPOINTS (#1031): a list that does not read
+	// is refused, never run open.
+	policy, err := egress.CompileHosts(network.Hosts)
+	if err != nil {
+		return nil, fmt.Errorf("the browser session's allowed hosts: %w", err)
+	}
+
+	// AND ONE ITS ENGINE HOLDS CHROME TO, asked before anything is restored for a list it would refuse.
+	if err := guestbrowser.CheckHosts(policy.Hosts()); err != nil {
+		return nil, fmt.Errorf("the browser session's allowed hosts are not ones its engine takes: %w", err)
+	}
+
+	return withDeny(policy, network.Deny, "browser session")
 }
 
 // browserIdentity is the identity a session's engine starts from, read as the engine
@@ -276,6 +294,10 @@ func (r *Runner) browserLaunch(ctx context.Context, cmd nodeapi.WorkspaceCommand
 		// A NODE STILL LEARNING ITS OWN ADDRESS SAYS NOTHING OF IT (#1511): the backend may have
 		// ended a session's fork an earlier process left and restored it afresh, which its egress
 		// refused, and the start is asked again, its profile kept.
+		// AND ONE THAT CAN NO LONGER VOUCH FOR IT (#1509): its answer goes stale with the clock, so a start
+		// begun fresh can be refused for it, and a refusal for it says so whatever is read after, since
+		// a probe can answer between the two.
+		learning = learning || errors.Is(err, egress.ErrOwnAddressUnlearned) || ownAddressLearned(r.provider) != nil
 		out.NothingStarted = !learning && r.nothingStarted(ctx, name)
 
 		// A START THAT PROVED NOTHING STARTED IS ENDED, and no destroy follows it: its
@@ -315,8 +337,10 @@ func (r *Runner) browserLaunch(ctx context.Context, cmd nodeapi.WorkspaceCommand
 		return errProfileAbsent
 	}
 
-	started, err := r.startEngine(ctx, host, cmd.Compute, name, cmd.Browser.Session, id, cmd.Browser.Learn, pack,
-		profileSize(cmd.Browser.Profile))
+	// CHROME HELD TO THE LIST ITS NETWORK HOLDS IT TO (#1031), the same hosts compiled: nil for a
+	// session with none.
+	started, err := r.startEngine(ctx, host, cmd.Compute, name, cmd.Browser.Session, id, cmd.Browser.Learn,
+		spec.Egress.Hosts(), pack, profileSize(cmd.Browser.Profile))
 	if err != nil {
 		// AN ENGINE THAT WILL NEVER START IS ENDED WITH ITS FORK, which holds nothing of
 		// anyone's: the session fails rather than being asked again for ever. Anything
@@ -397,7 +421,8 @@ func (r *Runner) answeredAgain(ctx context.Context, host provider.BrowserHost, n
 // apply, or a fork the engine does not find unique.
 func engineWillNeverStart(err error) bool {
 	for _, never := range []error{guestbrowser.ErrEngineTooOld, guestbrowser.ErrChromeAbsent,
-		guestbrowser.ErrIdentityInvalid, guestbrowser.ErrIdentityMismatch, guestbrowser.ErrNotUnique} {
+		guestbrowser.ErrIdentityInvalid, guestbrowser.ErrIdentityMismatch, guestbrowser.ErrNotUnique,
+		guestbrowser.ErrHostsRefused, guestbrowser.ErrHostsInvalid} {
 		if errors.Is(err, never) {
 			return true
 		}
@@ -437,7 +462,7 @@ func (r *Runner) endBrowserFork(ctx context.Context, name string, out *nodeapi.W
 // profile loses nothing by. One this process answered is answered again before this
 // (answeredAgain), never ended.
 func (r *Runner) startEngine(ctx context.Context, host provider.BrowserHost, compute, name, session string,
-	id guestbrowser.Identity, learn bool, pack *os.File, size int64,
+	id guestbrowser.Identity, learn bool, hosts []string, pack *os.File, size int64,
 ) (guestbrowser.Started, error) {
 	report, err := engineCall(ctx, host, name, session, func(conn net.Conn) (guestbrowser.Report, error) {
 		return guestbrowser.Status(ctx, conn)
@@ -463,19 +488,14 @@ func (r *Runner) startEngine(ctx context.Context, host provider.BrowserHost, com
 
 	r.browsers.forget(compute)
 
-	start := guestbrowser.Start
-	if learn {
-		start = guestbrowser.StartLearning
-	}
-
 	// A PROFILE IS RESTORED FROM ITS VERIFIED SPOOL, read from its start each time the
 	// engine is asked; none is a fresh one.
 	return engineCall(ctx, host, name, session, func(conn net.Conn) (guestbrowser.Started, error) {
 		if pack == nil {
-			return start(ctx, conn, id, nil, 0)
+			return guestbrowser.StartHeld(ctx, conn, id, learn, hosts, nil, 0)
 		}
 
-		return start(ctx, conn, id, io.NewSectionReader(pack, 0, size), size)
+		return guestbrowser.StartHeld(ctx, conn, id, learn, hosts, io.NewSectionReader(pack, 0, size), size)
 	})
 }
 

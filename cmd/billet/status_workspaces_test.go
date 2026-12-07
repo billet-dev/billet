@@ -66,8 +66,9 @@ func TestStatusSaysWhichWorkspaceHostsRefuseTheirOwnAddress(t *testing.T) {
 		"own addr  1 of 4 host(s) of workspaces, browser sessions or golden builds refuse their own public " +
 			"address; require_own_address places none of them on any other",
 		"          b-host                   learns none (no node.egress.own_address)",
-		"          c-host                   learns one and has learned none yet; placed no workspace or browser " +
-			"session until it does",
+		"          c-host                   learns one and cannot vouch for refusing it now (none learned yet, its " +
+			"probe silent for more than an hour, or its record unreadable: `billet check` on the node says which); " +
+			"placed no workspace or browser session until it can",
 		"          d-host                   too old to say",
 	}
 

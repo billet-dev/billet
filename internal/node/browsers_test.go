@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/junioryono/billet/internal/config"
+	"github.com/junioryono/billet/internal/egress"
 	"github.com/junioryono/billet/internal/guestbrowser"
 	"github.com/junioryono/billet/internal/nodeapi"
 	"github.com/junioryono/billet/internal/provider"
@@ -163,7 +164,9 @@ func TestABrowserStreamBeforeItsForkIsProvedIsNotRunningYet(t *testing.T) {
 // fakeEngine is a session's guest engine as a node reaches it: the real control protocol's
 // guest half (guestbrowser.ServeControl) over a pipe, driving these Browsers.
 type fakeEngine struct {
-	mu      sync.Mutex
+	mu sync.Mutex
+	// hosts is each start's list of allowed hosts (#1031), nil for none.
+	hosts   [][]string
 	report  guestbrowser.Report
 	started []guestbrowser.Identity
 	learns  []bool
@@ -201,7 +204,9 @@ func (e *fakeEngine) Probe(_ context.Context, launch string, p guestbrowser.Prob
 	return e.probed, nil
 }
 
-func (e *fakeEngine) Start(_ context.Context, id guestbrowser.Identity, learn bool, pack io.Reader) (
+func (e *fakeEngine) Start(_ context.Context, id guestbrowser.Identity, learn bool, hosts []string,
+	pack io.Reader,
+) (
 	guestbrowser.Started, error,
 ) {
 	var restored []byte
@@ -214,6 +219,7 @@ func (e *fakeEngine) Start(_ context.Context, id guestbrowser.Identity, learn bo
 	}
 
 	e.mu.Lock()
+	e.hosts = append(e.hosts, hosts)
 	defer e.mu.Unlock()
 
 	e.restored = append(e.restored, restored)
@@ -634,8 +640,8 @@ func TestAnOlderPlanesOpenStartIsRefusedWhatAWorkspaceIs(t *testing.T) {
 		t.Fatalf("the launch answered %+v (%s) after %d launches", res.Workspace, res.Error, len(host.launched))
 	}
 
-	if egress := host.launched[0].Egress; !egress.IsPublic() || len(egress.Deny()) != 0 {
-		t.Errorf("an open start's egress is %+v, want a full workspace's with no deny list", egress)
+	if policy := host.launched[0].Egress; !policy.IsPublic() || len(policy.Deny()) != 0 {
+		t.Errorf("an open start's egress is %+v, want a full workspace's with no deny list", policy)
 	}
 }
 
@@ -655,8 +661,83 @@ func TestAStartNamingNoDenyListIsAFullWorkspaceRefusingNone(t *testing.T) {
 		t.Fatalf("the launch answered %+v (%s) after %d launches", res.Workspace, res.Error, len(host.launched))
 	}
 
-	if egress := host.launched[0].Egress; !egress.IsPublic() || len(egress.Deny()) != 0 {
-		t.Errorf("the start's egress is %+v, want a full workspace's with no deny list", egress)
+	if policy := host.launched[0].Egress; !policy.IsPublic() || len(policy.Deny()) != 0 {
+		t.Errorf("the start's egress is %+v, want a full workspace's with no deny list", policy)
+	}
+}
+
+// A SESSION'S LIST OF ALLOWED HOSTS HOLDS ITS NETWORK AND ITS BROWSER ALIKE (#1031): the backend is
+// asked for its exact hosts, compiled without GitHub's endpoints, refusing the operator's deny list,
+// and its engine is started held to the same hosts; a session with none starts its engine held to
+// none.
+func TestASessionsListHoldsItsNetworkAndItsBrowser(t *testing.T) {
+	t.Parallel()
+
+	engine := &fakeEngine{}
+	host := newBrowsingHost(t, engine)
+	r := browsingRunner(t, host)
+
+	cmd := aBrowserLaunch(t)
+	cmd.Network = &nodeapi.WorkspaceNetwork{Hosts: []string{"www.amazon.com", "amazon.com"},
+		Deny: []string{"198.51.100.0/24"}}
+
+	res := r.WorkspaceCommand(t.Context(), nodeapi.CommandBrowserLaunch, cmd, false)
+	if !res.OK || res.Workspace.Browser == nil {
+		t.Fatalf("the launch answered %+v (%s)", res.Workspace, res.Error)
+	}
+
+	want := []string{"amazon.com", "www.amazon.com"}
+
+	spec := host.launched[0]
+	if !spec.Egress.IsHosts() || spec.Egress.IsPublic() || !slices.Equal(spec.Egress.Hosts(), want) ||
+		!slices.Equal(spec.Egress.Deny(), []netip.Prefix{netip.MustParsePrefix("198.51.100.0/24")}) ||
+		spec.Egress.AllowsName("api.github.com") {
+		t.Errorf("the session's egress is %+v, want its hosts alone refusing its deny list", spec.Egress)
+	}
+
+	if err := provider.CheckBrowser(spec); err != nil {
+		t.Errorf("the spec is not a browser session's: %v", err)
+	}
+
+	engine.mu.Lock()
+	got := slices.Clone(engine.hosts)
+	engine.mu.Unlock()
+
+	if len(got) != 1 || !slices.Equal(got[0], want) {
+		t.Errorf("the engine was started held to %v, want %v", got, want)
+	}
+
+	// A SESSION WITH NO LIST IS STARTED HELD TO NONE.
+	plain := &fakeEngine{}
+	host = newBrowsingHost(t, plain)
+	r = browsingRunner(t, host)
+
+	if res := r.WorkspaceCommand(t.Context(), nodeapi.CommandBrowserLaunch, aBrowserLaunch(t), false); !res.OK {
+		t.Fatalf("the launch answered %+v (%s)", res.Workspace, res.Error)
+	}
+
+	plain.mu.Lock()
+	defer plain.mu.Unlock()
+
+	if len(plain.hosts) != 1 || plain.hosts[0] != nil {
+		t.Errorf("a session with no list started its engine held to %v, want none", plain.hosts)
+	}
+}
+
+// A WORKSPACE NAMING A SESSION'S LIST OF ALLOWED HOSTS STARTS NOTHING (#1031): it says something the
+// plane did not mean, never run without it.
+func TestAWorkspaceNamingASessionsListStartsNothing(t *testing.T) {
+	t.Parallel()
+
+	for _, network := range []*nodeapi.WorkspaceNetwork{
+		{Allow: []string{"example.com"}, Hosts: []string{"www.amazon.com"}},
+		{Public: true, Hosts: []string{"www.amazon.com"}},
+	} {
+		_, err := workspaceSpec("billet-x", nodeapi.WorkspaceCommand{Network: network}, provider.WorkspaceDeliveries{},
+			HomeAttachment{}, nil)
+		if err == nil || !strings.Contains(err.Error(), "list of allowed hosts") {
+			t.Errorf("a workspace's network %+v = %v, want it refused for its list of allowed hosts", network, err)
+		}
 	}
 }
 
@@ -690,6 +771,26 @@ func TestABrowserLaunchThatIsNotOneStartsNothing(t *testing.T) {
 			c.Network.Deny = []string{"198.51.100.7/24"}
 		},
 		"no golden": func(c *nodeapi.WorkspaceCommand) { c.Golden = nil },
+		// A SESSION'S LIST OF ALLOWED HOSTS (#1031) IS ITS EGRESS ALONE, and only one that reads.
+		"hosts beside every public destination": func(c *nodeapi.WorkspaceCommand) {
+			c.Network.Hosts = []string{"www.amazon.com"}
+		},
+		"hosts beside a workspace's list": func(c *nodeapi.WorkspaceCommand) {
+			c.Network = &nodeapi.WorkspaceNetwork{Allow: []string{"example.com"}, Hosts: []string{"www.amazon.com"}}
+		},
+		"a host that is a wildcard": func(c *nodeapi.WorkspaceCommand) {
+			c.Network = &nodeapi.WorkspaceNetwork{Hosts: []string{"*.amazon.com"}}
+		},
+		"a host that is an address": func(c *nodeapi.WorkspaceCommand) {
+			c.Network = &nodeapi.WorkspaceNetwork{Hosts: []string{"203.0.113.7"}}
+		},
+		"a host named twice": func(c *nodeapi.WorkspaceCommand) {
+			c.Network = &nodeapi.WorkspaceNetwork{Hosts: []string{"amazon.com", "amazon.com"}}
+		},
+		// A NAME THE NODE COMPILES AND ITS ENGINE WOULD REFUSE: refused before anything is restored.
+		"a single label": func(c *nodeapi.WorkspaceCommand) {
+			c.Network = &nodeapi.WorkspaceNetwork{Hosts: []string{"intranet"}}
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -767,7 +868,7 @@ func TestABrowserLaunchThatCannotStartSaysWhy(t *testing.T) {
 
 		res := r.WorkspaceCommand(t.Context(), nodeapi.CommandBrowserLaunch, aBrowserLaunch(t), false)
 		if res.OK || len(host.launched) != 0 || !res.Workspace.NothingStarted || !res.Workspace.NotAttempted ||
-			!strings.Contains(res.Error, "has learned none yet") {
+			!strings.Contains(res.Error, "cannot vouch for refusing it") {
 			t.Errorf("a host still learning its address answered %+v (%s) after %d launches", res.Workspace,
 				res.Error, len(host.launched))
 		}
@@ -775,12 +876,15 @@ func TestABrowserLaunchThatCannotStartSaysWhy(t *testing.T) {
 
 	// A FAILED START OF A FORK FOUND RUNNING, ITS INSTANCE GONE (#1511): the backend may have ended
 	// a fork an earlier process left and had its restore refused, so it says nothing started only
-	// on a node that had learned its address before the backend was asked, not on one that learned
-	// it while the restore unwound.
-	for name, learns := range map[string]struct{ before, during bool }{
-		"a failed start on a host still learning":          {false, false},
-		"a failed start on a host that learns meanwhile":   {false, true},
-		"a failed start on a host that had learned before": {true, true},
+	// on a node that had learned its address before the backend was asked and still vouches for it
+	// after (#1509), not on one that learned it while the restore unwound.
+	for name, learns := range map[string]struct{ before, during, refused bool }{
+		"a failed start on a host still learning":          {false, false, false},
+		"a failed start on a host that learns meanwhile":   {false, true, false},
+		"a failed start on a host that had learned before": {true, true, false},
+		"a failed start on a host gone stale meanwhile":    {true, false, false},
+		// REFUSED FOR IT, AND ANSWERED AGAIN BEFORE THE READ (#1509): the refusal says what the read cannot.
+		"a start refused for it, fresh again after": {true, true, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -794,13 +898,20 @@ func TestABrowserLaunchThatCannotStartSaysWhy(t *testing.T) {
 
 			ending := endingBrowsingHost{browsingHost: host, learned: &atomic.Bool{}, learns: learns.during}
 			ending.learned.Store(learns.before)
-			r := New(workspaceLedger{Allocator: a}, node, &fakeJIT{setID: 7}, ending, nil)
+
+			var launcher provider.Provider = ending
+			if learns.refused {
+				launcher = refusedBrowsingHost{ending}
+			}
+
+			r := New(workspaceLedger{Allocator: a}, node, &fakeJIT{setID: 7}, launcher, nil)
 
 			res := r.WorkspaceCommand(t.Context(), nodeapi.CommandBrowserLaunch, cmd, false)
 			if res.OK || res.Workspace == nil || res.Workspace.NotAttempted || len(host.launched) != 1 ||
-				!strings.Contains(res.Error, "restored afresh and refused") || res.Workspace.NothingStarted != learns.before {
+				(!learns.refused && !strings.Contains(res.Error, "restored afresh and refused")) ||
+				res.Workspace.NothingStarted != (learns.before && learns.during && !learns.refused) {
 				t.Errorf("answered %+v (%s) after %d launches, want nothing started %v", res.Workspace, res.Error,
-					len(host.launched), learns.before)
+					len(host.launched), learns.before && learns.during && !learns.refused)
 			}
 		})
 	}
@@ -819,7 +930,7 @@ func TestABrowserLaunchThatCannotStartSaysWhy(t *testing.T) {
 
 		res := r.WorkspaceCommand(t.Context(), nodeapi.CommandBrowserLaunch, cmd, false)
 		if res.OK || res.Workspace == nil || res.Workspace.NothingStarted || res.Workspace.NotAttempted ||
-			len(host.launched) != 0 || !strings.Contains(res.Error, "has learned none yet") {
+			len(host.launched) != 0 || !strings.Contains(res.Error, "cannot vouch for refusing it") {
 			t.Errorf("a stopped fork on a host still learning answered %+v (%s) after %d launches", res.Workspace,
 				res.Error, len(host.launched))
 		}
@@ -947,6 +1058,21 @@ type endingBrowsingHost struct {
 
 func (h endingBrowsingHost) OwnAddress() (bool, bool) { return true, h.learned.Load() }
 
+// refusedBrowsingHost is an endingBrowsingHost whose egress refused the restore for the own address
+// (#1509), whatever the node says once the launch has returned.
+type refusedBrowsingHost struct{ endingBrowsingHost }
+
+func (h refusedBrowsingHost) LaunchBrowser(ctx context.Context, spec provider.Spec, snapshot string,
+	golden provider.SnapshotEvidence,
+) (*provider.Instance, error) {
+	if _, err := h.endingBrowsingHost.LaunchBrowser(ctx, spec, snapshot, golden); err == nil {
+		return nil, errors.New("the fake's launch was to fail")
+	}
+
+	return nil, fmt.Errorf("restore %s afresh: %w: its probe has answered nothing for more than an hour", spec.Name,
+		egress.ErrOwnAddressUnlearned)
+}
+
 func (h endingBrowsingHost) LaunchBrowser(ctx context.Context, spec provider.Spec, snapshot string,
 	golden provider.SnapshotEvidence,
 ) (*provider.Instance, error) {
@@ -954,9 +1080,8 @@ func (h endingBrowsingHost) LaunchBrowser(ctx context.Context, spec provider.Spe
 	delete(h.live, spec.Name)
 	h.mu.Unlock()
 
-	if h.learns {
-		h.learned.Store(true)
-	}
+	// WHAT THE NODE SAYS ONCE THE BACKEND IS ASKED: learned meanwhile, or no longer vouched for (#1509).
+	h.learned.Store(h.learns)
 
 	return h.browsingHost.LaunchBrowser(ctx, spec, snapshot, golden)
 }
@@ -1007,7 +1132,7 @@ func TestAStoppedSessionForkIsAnsweredByTheReadAlreadyMade(t *testing.T) {
 
 	res := r.WorkspaceCommand(t.Context(), nodeapi.CommandBrowserLaunch, launch, false)
 	if res.OK || res.Workspace == nil || res.Workspace.NothingStarted || res.Workspace.NotAttempted ||
-		len(host.launched) != 0 || !strings.Contains(res.Error, "has learned none yet") {
+		len(host.launched) != 0 || !strings.Contains(res.Error, "cannot vouch for refusing it") {
 		t.Errorf("a stopped fork on a node that learned meanwhile answered OK %v, %+v (%s) after %d launches", res.OK,
 			res.Workspace, res.Error, len(host.launched))
 	}

@@ -276,6 +276,7 @@ type Golden struct {
 	ApplicationCommit string
 	ApplicationDigest string
 	Components        sql.NullString
+	BarrierRevision   int64
 }
 
 type GoldenCopy struct {

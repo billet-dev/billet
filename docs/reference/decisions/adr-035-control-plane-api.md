@@ -53,3 +53,11 @@ The app (#519), and later the CLI and the MCP server (#517) acting for a signed-
 ## Amendment, 2026-12-01: previews
 
 The edge also serves a workspace's previews (ADR-040), on the same listener and a domain of their own, with that domain's wildcard certificate chosen by SNI. A request whose host is a preview's (`p<port>-<workspace id>.<domain>`) goes to its guest, outside the control plane's routes, headers and bounds; that is the one place the edge routes by `Host`, which must agree with the connection's SNI. Every other request is the control plane's whatever its `Host` says, and a preview's cookie never reaches the control plane's origin.
+
+## Amendment, 2026-12-07: a job's state and times in the list
+
+The list says where each job is (`state`: `waiting`, `running`, `finished` with GitHub's result, or `ended` when its lease ended and no result is recorded yet, which a result reaching billet later turns to `finished`) and how long it waited and ran (`wait_ms`, `run_ms`), worded by the API from what the ledger recorded and counted by the rules every billet report counts them by (`alloc`'s `JobWait.Wait` and `JobFact.Duration`), null where an end is not recorded (or, for a run, the two are out of order), never zero. The app (#519) shows them as the API answers them and derives nothing from the two clocks a wait spans.
+
+## Amendment, 2026-12-07: statistics
+
+`GET /api/v1/jobs/stats` (#535) says how long the jobs a caller may see waited and ran over the jobs that started in a closed set of windows (24 hours, 7 days, 30 days), tier by tier, with the vCPU-hours charged, the CPU used over the CPU charged where a host measured it, and the slowest workflows, each percentile nearest rank with the job that holds it, by the rules `billet jobs stats` counts by (alloc's summaries). A window is up to 200,000 rows and any signed-in browser may ask, so one read of each window serves every caller for a minute and its scope is applied to that read row by row, exactly as the list applies it: a job of a repository the caller may not see reaches no figure and no exemplar. A read that failed is kept by nobody, and one person asks at most 30 times a minute.

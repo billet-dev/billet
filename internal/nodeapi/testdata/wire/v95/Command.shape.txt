@@ -253,6 +253,9 @@ Command.workspace.network.public bool
 Command.workspace.network.deny tag omitempty
 Command.workspace.network.deny slice
 Command.workspace.network.deny[] string
+Command.workspace.network.hosts tag omitempty
+Command.workspace.network.hosts slice
+Command.workspace.network.hosts[] string
 Command.workspace.deliveries tag omitempty
 Command.workspace.deliveries slice
 Command.workspace.deliveries[].kind string
@@ -367,8 +370,6 @@ Command.workspace.cleared_tokens[].revoked bool
 Command.workspace.clone tag omitempty
 Command.workspace.clone pointer
 Command.workspace.clone.ref string
-Command.workspace.clone.setup tag omitempty
-Command.workspace.clone.setup bool
 Command.workspace.browser tag omitempty
 Command.workspace.browser pointer
 Command.workspace.browser.session string

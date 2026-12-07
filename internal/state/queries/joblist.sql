@@ -25,13 +25,16 @@
 -- lease was assigned: for a pooled lease that can be another repository's job,
 -- and this list is read by people authorised for one repository at a time.
 --
+-- github_queued_at IS GITHUB'S CLOCK, the start of a job's wait as alloc's
+-- JobWait counts it, empty until the queue-time sweep records it.
+--
 -- has_usage SAYS WHETHER A REPORT EXISTS, as ListJobFacts' does: a zero here is
 -- both a report that measured zero and no report at all.
 SELECT h.lease_id, h.tier, COALESCE(h.node, '') AS node, COALESCE(h.repo, '') AS repo,
        h.workflow_ref, h.job_name, h.github_run_id, h.run_attempt, h.result,
        COALESCE(h.conclusion, '') AS conclusion, h.disruption, h.queued_at,
        COALESCE(h.assigned_at, '') AS assigned_at, COALESCE(h.started_at, '') AS started_at,
-       COALESCE(h.finished_at, '') AS finished_at, h.result_at, h.vcpu, h.memory,
+       COALESCE(h.finished_at, '') AS finished_at, h.result_at, h.github_queued_at, h.vcpu, h.memory,
        h.image_cache, h.actions_cache, h.sticky_cache, h.git_cache, h.bazel_cache, h.go_cache,
        h.npm_cache,
        CAST(CASE WHEN u.lease_id IS NULL THEN 0 ELSE 1 END AS BIGINT) AS has_usage,

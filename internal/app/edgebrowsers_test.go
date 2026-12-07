@@ -119,8 +119,9 @@ func TestAStartsRefusalIsTheAPIsWord(t *testing.T) {
 	}
 
 	required := fmt.Errorf("%w: neither names one", alloc.ErrAllowedHostsRequired)
-	if err := startRefusal(required); !errors.Is(err, api.ErrAllowedHostsRequired) {
-		t.Errorf("a start under the requirement = %v, want ErrAllowedHostsRequired", err)
+	if err := startRefusal(required); !errors.Is(err, api.ErrBrowserRefused) ||
+		!strings.Contains(err.Error(), "name one in allowed_hosts") {
+		t.Errorf("a start under the requirement = %v, want a refusal of the request saying to name a list", err)
 	}
 
 	notEnforced := fmt.Errorf("browserctl: %w", alloc.ErrAllowedHostsNotEnforced)

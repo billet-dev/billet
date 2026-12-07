@@ -60,6 +60,12 @@
 #     linux/amd64 as lint-custom.sh does, built from this checkout's tools/lint
 #     through Go's build cache: every session admin-merges, and a bare executable
 #     write in a test is a flake nothing else here would name.
+# A change to what the app is built from (app/, internal/api/openapi.json,
+# .github/tool-versions.env or scripts/gates/app.sh) runs scripts/gates/app.sh check
+# when the Node on PATH is the pinned one (NODE_VERSION) on Linux (the app is never
+# built on the development Mac), and otherwise says it was NOT checked, or fails where VERIFY_REQUIRE_APP is set, as premerge.sh sets it after it
+# installs that Node: an API change whose app types were not written again reached main
+# twice through checks that ran no app gate (#1624, #1649).
 # A changed docs/ file runs scripts/gates/docs.sh when sphinx-build is on PATH (15 s and
 # 150 MB, measured 2026-10-15) and otherwise says CI's docs job runs it. A
 # changed .tf file runs `terraform fmt -check` on it when terraform is on PATH
@@ -332,6 +338,7 @@ mod_changed=()
 build_only=()
 docs_files=()
 tf_files=()
+app_files=()
 notes=()
 cli_paths=()
 
@@ -424,6 +431,11 @@ while IFS= read -r -d '' path; do
 
 	case "$path" in
 	docs/*) docs_files+=("$path") ;;
+	esac
+	# WHAT THE APP IS BUILT FROM, as premerge.sh's app_inputs names it; Go under app/ (the package
+	# that embeds the export) went to its own case above, as premerge.sh's excludes it.
+	case "$path" in
+	app/* | internal/api/openapi.json | .github/tool-versions.env | scripts/gates/app.sh) app_files+=("$path") ;;
 	esac
 	case "$path" in
 	*.tf | *.tfvars | *.tftest.hcl) tf_files+=("$path") ;;
@@ -1018,6 +1030,21 @@ if [ "${#docs_files[@]}" -gt 0 ]; then
 		run "docs" scripts/gates/docs.sh
 	else
 		say "sphinx-build is not on PATH, so the docs build was NOT checked here (pip install -r docs/requirements.txt)"
+	fi
+fi
+
+if [ "${#app_files[@]}" -gt 0 ]; then
+	say "what the app is built from changed (${#app_files[@]} files); CI's app job holds what it writes to what is committed with scripts/gates/app.sh"
+	if ! node_pin=$(. ./.github/tool-versions.env && printf '%s' "${NODE_VERSION-}") || [ -z "$node_pin" ]; then
+		fail "app (NODE_VERSION could not be read from .github/tool-versions.env)"
+	elif [ "$(node --version 2>/dev/null)" = "$node_pin" ] && [ "$(uname -s)" = Linux ]; then
+		# ON LINUX ALONE: the app is built on billet-testenv, never on the development Mac
+		# (CLAUDE.md), whatever Node it has.
+		run "app" scripts/gates/app.sh check
+	elif [ -n "${VERIFY_REQUIRE_APP-}" ]; then
+		fail "app (Node $node_pin is not on PATH, or this is not Linux, so the app's gate could not run)"
+	else
+		say "Node $node_pin is not on PATH, or this is not Linux, so the app's gate was NOT checked here; premerge.sh runs it with that Node on billet-testenv, and CI's app job"
 	fi
 fi
 
