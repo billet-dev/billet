@@ -133,8 +133,11 @@ func TestNoticesAreOnlyOfJobsTheCallerMaySee(t *testing.T) {
 	if fmt.Sprintf("%+v", got.Notices) != fmt.Sprintf("%+v", want) {
 		t.Errorf("notices = %+v\nwant      %+v", got.Notices, want)
 	}
-	if got.Read != len(notices) || al.asked != 500 {
-		t.Errorf("read %d of %d asked for; want every one of the 500 asked for", got.Read, al.asked)
+	if al.asked != 500 {
+		t.Errorf("asked for %d notices; want the 500 newest", al.asked)
+	}
+	if strings.Contains(string(body), `"read"`) {
+		t.Errorf("the answer says how many notices were read, which is every repository's: %s", body)
 	}
 	for _, l := range []string{lease(2), lease(3), "oncall", "slack"} {
 		if strings.Contains(string(body), l) {
@@ -143,14 +146,16 @@ func TestNoticesAreOnlyOfJobsTheCallerMaySee(t *testing.T) {
 	}
 }
 
-// AT MOST A HUNDRED NOTICES ARE NAMED, the newest.
+// AT MOST A HUNDRED NOTICES ARE NAMED, the newest, each counted once whatever its destinations.
 func TestAtMostAHundredNoticesAreNamed(t *testing.T) {
 	t.Parallel()
 
 	var notices []api.AlertNoticeSource
 	for i := range 150 {
-		notices = append(notices, api.AlertNoticeSource{Rule: "r", Lease: lease(i), Condition: "failed",
-			State: "delivered", Repository: "acme/api", CreatedAt: now.Add(time.Duration(-i) * time.Minute)})
+		for range 2 {
+			notices = append(notices, api.AlertNoticeSource{Rule: "r", Lease: lease(i), Condition: "failed",
+				State: "delivered", Repository: "acme/api", CreatedAt: now.Add(time.Duration(-i) * time.Minute)})
+		}
 	}
 	code, body := get(t, alertsAPI(t, &fakeAlerts{notices: notices}), grantFor(t, "acme/api"), "/api/v1/alerts",
 		"/api/v1/alerts")
@@ -158,6 +163,52 @@ func TestAtMostAHundredNoticesAreNamed(t *testing.T) {
 	if len(got.Notices) != 100 || got.Notices[0].Lease != lease(0) || got.Notices[99].Lease != lease(99) {
 		t.Errorf("%d notices, the first %s and the last %s; want the newest hundred", len(got.Notices),
 			got.Notices[0].Lease, got.Notices[len(got.Notices)-1].Lease)
+	}
+}
+
+// A READ THE BOUND CUT LEAVES OUT ITS OLDEST NOTICE, whose destinations' rows share a time and
+// may have been cut between them, rather than saying it in the state of only some.
+func TestANoticeTheBoundCutIsLeftOut(t *testing.T) {
+	t.Parallel()
+
+	var notices []api.AlertNoticeSource
+	for i := range 499 {
+		notices = append(notices, api.AlertNoticeSource{Rule: "r", Lease: lease(1000 + i), Condition: "failed",
+			State: "delivered", Repository: "acme/other", CreatedAt: now.Add(time.Duration(-i) * time.Second)})
+	}
+	oldest := now.Add(-time.Hour)
+	notices[498] = api.AlertNoticeSource{Rule: "r", Lease: lease(1), Condition: "failed", State: "pending",
+		Repository: "acme/api", CreatedAt: oldest}
+	notices = append(notices, api.AlertNoticeSource{Rule: "r", Lease: lease(1), Condition: "failed",
+		State: "delivered", Repository: "acme/api", CreatedAt: oldest})
+
+	code, body := get(t, alertsAPI(t, &fakeAlerts{notices: notices}), grantFor(t, "acme/api"), "/api/v1/alerts",
+		"/api/v1/alerts")
+	if got := alertsOf(t, code, body); len(got.Notices) != 0 {
+		t.Errorf("notices = %+v; want the cut one left out", got.Notices)
+	}
+
+	notices = notices[1:]
+	code, body = get(t, alertsAPI(t, &fakeAlerts{notices: notices}), grantFor(t, "acme/api"), "/api/v1/alerts",
+		"/api/v1/alerts")
+	if got := alertsOf(t, code, body); len(got.Notices) != 1 || got.Notices[0].State != "pending" {
+		t.Errorf("notices under the bound = %+v; want the one, pending", got.Notices)
+	}
+}
+
+// A PERSON READS THE ALERTS AT MOST SIXTY TIMES A MINUTE.
+func TestTheAlertsAreReadSixtyTimesAMinute(t *testing.T) {
+	t.Parallel()
+
+	a := alertsAPI(t, &fakeAlerts{})
+	g := grantFor(t, "acme/api")
+	for i := range 60 {
+		if code, body := get(t, a, g, "/api/v1/alerts", "/api/v1/alerts"); code != http.StatusOK {
+			t.Fatalf("read %d: %d %s", i+1, code, body)
+		}
+	}
+	if code, body := get(t, a, g, "/api/v1/alerts", "/api/v1/alerts"); code != http.StatusTooManyRequests {
+		t.Errorf("the 61st read: %d %s; want 429", code, body)
 	}
 }
 

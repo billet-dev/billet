@@ -30,7 +30,7 @@ func (e *edgeAlerts) Read(ctx context.Context, notices int) ([]api.AlertRuleSour
 	rules := make([]api.AlertRuleSource, 0, len(e.rules))
 	for i := range e.rules {
 		r := &e.rules[i]
-		rules = append(rules, api.AlertRuleSource{Name: r.Name, InARow: r.InARow, Cooldown: r.Cooldown,
+		rules = append(rules, api.AlertRuleSource{Name: r.Name, InARow: r.InARowOrOne(), Cooldown: r.Cooldown,
 			MutedUntil: muted[r.Name].MutedUntil,
 			Match: api.AlertMatch{Repository: r.Match.Repository, Workflow: r.Match.Workflow, Job: r.Match.Job,
 				Step: r.Match.Step, Branch: r.Match.Branch, Tier: r.Match.Tier},

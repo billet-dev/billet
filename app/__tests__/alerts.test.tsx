@@ -8,7 +8,6 @@ const none = { failed: false, cancelled: false, disrupted: false, stranded: fals
 
 function someAlerts(over: Partial<Alerts> = {}): Alerts {
   return {
-    read: 42,
     rules: [
       {
         name: "deploys",
@@ -63,7 +62,7 @@ describe("the alerts", () => {
   it("says none of the newest notices is about a job you may see, never that there were none", async () => {
     const cp = aControlPlane(200, someAlerts({ notices: [], rules: [] }));
     await render(<AlertsScreen api={cp.api} ask={(c) => answer(c)} />);
-    await screen.findByText("None among the 42 newest notices.");
+    await screen.findByText("None of the 500 newest notices the deployment keeps is about a job you may see.");
     expect(screen.getByText("The deployment names no rule.")).toBeTruthy();
   });
 

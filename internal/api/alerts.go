@@ -3,15 +3,18 @@ package api
 import (
 	"context"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/junioryono/billet/internal/webauth"
 )
 
-// The alerts' bounds: how many of the newest notices one answer reads, and how many it names.
+// The alerts' bounds: how many of the newest notices one answer reads, how many it names, and
+// how many times a person asks a minute.
 const (
 	alertNoticesRead  = 500
 	alertNoticesShown = 100
+	alertsPerMinute   = 60
 )
 
 // Alerts is where the API reads the deployment's alert rules (#537): those its configuration
@@ -42,11 +45,11 @@ type AlertNoticeSource struct {
 // match only where every repository it could name is one they may see, and only the notices
 // about jobs they may see. Nothing of where a notice was sent, or why one failed, is shown.
 type AlertsResponse struct {
-	Rules   []AlertRule   `json:"rules"`
+	Rules []AlertRule `json:"rules"`
+	// Notices are found among the 500 newest the deployment keeps, every repository's; an
+	// older one about a job the caller may see is not shown. How many the deployment holds is
+	// not said, since that is every repository's.
 	Notices []AlertNotice `json:"notices"`
-	// Read is how many of the newest notices were read to find these, the deployment's
-	// whatever the caller may see: an older notice of theirs past it is not shown.
-	Read int `json:"read"`
 }
 
 // AlertRule is one rule.
@@ -99,12 +102,24 @@ type AlertNotice struct {
 	SettledAt string `json:"settled_at"`
 }
 
-var refuseAlertsNotOffered = &Refusal{http.StatusNotImplemented, CodeNotOffered,
-	"this control plane has no alert rules"}
+var (
+	refuseAlertsNotOffered = &Refusal{http.StatusNotImplemented, CodeNotOffered,
+		"this control plane has no alert rules"}
+	refuseAlertsTooMany = &Refusal{http.StatusTooManyRequests, CodeTooManyRequests,
+		"too many reads of the alerts just now; try again in a minute"}
+)
+
+// alertsReader is the alerts' source and a person's reads of it a minute.
+type alertsReader struct {
+	alerts Alerts
+	people perPerson
+}
 
 // WithAlerts reads the deployment's alert rules from al (#537).
 func WithAlerts(al Alerts) Option {
-	return func(a *API) { a.alerts = al }
+	return func(a *API) {
+		a.alerts = &alertsReader{alerts: al, people: perPerson{now: a.now, span: time.Minute, limit: alertsPerMinute}}
+	}
 }
 
 // alertsRead answers the deployment's alert rules and the newest notices, as the grant may see
@@ -120,8 +135,13 @@ func (a *API) alertsRead(w http.ResponseWriter, r *http.Request, g *webauth.Gran
 
 		return
 	}
+	if !a.alerts.people.take(personKey(g)) {
+		a.writeRefusal(w, refuseAlertsTooMany)
 
-	rules, notices, err := a.alerts.Read(r.Context(), alertNoticesRead)
+		return
+	}
+
+	rules, notices, err := a.alerts.alerts.Read(r.Context(), alertNoticesRead)
 	if err != nil {
 		WriteError(w, http.StatusServiceUnavailable, CodeUnavailable, "the alerts could not be read; try again")
 
@@ -130,9 +150,16 @@ func (a *API) alertsRead(w http.ResponseWriter, r *http.Request, g *webauth.Gran
 
 	scope := g.Scope()
 	now := a.now()
-	out := AlertsResponse{Rules: make([]AlertRule, 0, len(rules)), Notices: []AlertNotice{}, Read: len(notices)}
+	out := AlertsResponse{Rules: make([]AlertRule, 0, len(rules)), Notices: []AlertNotice{}}
 	for i := range rules {
 		out.Rules = append(out.Rules, alertRuleFor(&rules[i], scope, now))
+	}
+
+	// A READ THE BOUND CUT MAY HAVE CUT ITS OLDEST NOTICE BETWEEN ITS DESTINATIONS, whose rows
+	// share their time: that notice is left out rather than said in the state of only some.
+	if len(notices) == alertNoticesRead {
+		last := notices[len(notices)-1].CreatedAt
+		notices = slices.DeleteFunc(slices.Clone(notices), func(n AlertNoticeSource) bool { return n.CreatedAt.Equal(last) })
 	}
 	out.Notices = noticesFor(notices, scope)
 

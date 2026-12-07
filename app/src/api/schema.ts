@@ -660,12 +660,8 @@ export interface components {
         };
         /** @description AlertsResponse is the deployment's alert rules and the newest notices, as a person who may see some of its repositories is shown them: every rule by its name and what it fires on, its match only where every repository it could name is one they may see, and only the notices about jobs they may see. Nothing of where a notice was sent, or why one failed, is shown. */
         "api.AlertsResponse": {
+            /** @description Notices are found among the 500 newest the deployment keeps, every repository's; an older one about a job the caller may see is not shown. How many the deployment holds is not said, since that is every repository's. */
             notices: components["schemas"]["api.AlertNotice"][] | null;
-            /**
-             * Format: int64
-             * @description Read is how many of the newest notices were read to find these, the deployment's whatever the caller may see: an older notice of theirs past it is not shown.
-             */
-            read: number;
             rules: components["schemas"]["api.AlertRule"][] | null;
         };
         /** @description ApplicationKeyResponse is a key as it is listed. */
@@ -2343,6 +2339,14 @@ export interface operations {
             };
             /** @description the request is not allowed */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -109,7 +109,8 @@ func baseRoutes() []Route {
 				http.StatusNotImplemented}},
 		{Method: http.MethodGet, Pattern: "/api/v1/alerts", OperationID: "getAlerts",
 			Summary: "The deployment's alert rules and the newest notices about jobs the caller may see; " +
-				"read-only", Response: AlertsResponse{}, Refusals: []int{http.StatusBadRequest, http.StatusNotImplemented}},
+				"read-only", Response: AlertsResponse{},
+			Refusals: []int{http.StatusBadRequest, http.StatusTooManyRequests, http.StatusNotImplemented}},
 		{Method: http.MethodGet, Pattern: "/api/v1/jobs/{lease}", OperationID: "getJob", Summary: "One job's record",
 			Response: jobrecord.Record{}, PathParameter: "lease", Withheld: jobrecord.WithheldFromReaders,
 			Refusals: []int{http.StatusNotFound}},
@@ -284,7 +285,7 @@ type API struct {
 	// logs is jobs' logs (#534), nil where the edge reads none.
 	logs *jobLogs
 	// alerts is the deployment's alert rules (#537), nil where it names none.
-	alerts Alerts
+	alerts *alertsReader
 }
 
 // Option configures the API.

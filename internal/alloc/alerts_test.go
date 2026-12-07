@@ -717,8 +717,9 @@ func TestReaderAlertsNameEachNoticesRepository(t *testing.T) {
 	}
 
 	if len(notices) != 3 || notices[0].LeaseID != "no-such-job" || notices[0].Repo != "" ||
+		notices[1].LeaseID != "no-such-job" || notices[1].Repo != "" ||
 		notices[2].LeaseID != leases[0].ID || notices[2].Repo != "acme/api" || notices[2].State != "pending" ||
 		notices[2].Condition != "failed" || notices[2].Rule != "q" || notices[2].CreatedAt.IsZero() {
-		t.Errorf("notices = %+v; want three, the newest first, acme/api's named and the orphan's not", notices)
+		t.Errorf("notices = %+v; want three of four, the orphan's two newest, then acme/api's, named", notices)
 	}
 }

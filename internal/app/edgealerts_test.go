@@ -1,10 +1,18 @@
 package app
 
 import (
+	"encoding/json"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/junioryono/billet/internal/alloc"
+	"github.com/junioryono/billet/internal/api"
 	"github.com/junioryono/billet/internal/config"
+	"github.com/junioryono/billet/internal/webauth"
 )
 
 // THE EDGE'S ALERTS ARE THE RULES THE CONFIGURATION NAMES, each with the mute the ledger holds
@@ -50,7 +58,69 @@ func TestTheEdgesAlertsAreTheConfiguredRulesWithTheirMutes(t *testing.T) {
 		d.Conditions.Cancelled || d.Conditions.WaitedLongerThan != "10m" || d.InARow != 2 || d.Cooldown != "1h" {
 		t.Errorf("deploys = %+v", d)
 	}
-	if s.Name != "slow" || !s.MutedUntil.IsZero() || s.Conditions.RunningLongerThan != "2h" {
-		t.Errorf("slow = %+v", s)
+	if s.Name != "slow" || !s.MutedUntil.IsZero() || s.Conditions.RunningLongerThan != "2h" || s.InARow != 1 {
+		t.Errorf("slow = %+v; want in a row 1 where the configuration leaves it out", s)
+	}
+}
+
+// THE SERVED API SHOWS A PERSON THE NOTICES OF THE JOBS THEY MAY SEE AND NO OTHER'S, through the
+// assembly the control plane serves: the ledger's notice, the repository its job was recorded
+// with, the edge's reader and the API's scope.
+func TestTheServedAlertsShowOnlyTheNoticesOfJobsAPersonMaySee(t *testing.T) {
+	githubForWorkspaces(t, "admin")
+	a, seen := jobOn(t)
+	if err := a.RecordJobIdentity(t.Context(), seen, alloc.HistoryJob{JobID: "41", Owner: "acme",
+		Repository: "api"}); err != nil {
+		t.Fatal(err)
+	}
+
+	other, err := a.Reserve(t.Context(), "t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Assign(t.Context(), other.ID, other.Epoch, 8, 2); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Bind(t.Context(), other.ID, other.Epoch, "n1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.RecordJobIdentity(t.Context(), other.ID, alloc.HistoryJob{JobID: "42", Owner: "acme",
+		Repository: "secret"}); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, lease := range []string{seen, other.ID} {
+		if _, err := a.RecordAlertJudgement(t.Context(), &alloc.AlertJudgement{Rule: "deploys", LeaseID: lease,
+			Condition: "failed", Key: lease, Outcome: alloc.AlertHit, InARow: 1,
+			Notices: []alloc.AlertNotice{{Destination: "oncall", Payload: []byte(`{}`)}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	cfg := workspacesConfig(writeTestKey(t))
+	cfg.Server.Edge = &config.EdgeConfig{Listen: "127.0.0.1:0", PublicURL: "http://127.0.0.1:7718"}
+	cfg.Server.Alerts = &config.AlertsConfig{Rules: []config.AlertRule{{Name: "deploys",
+		On: config.AlertConditions{Failed: true}}}}
+
+	_, served, _, err := edgeOptions(cfg, a, nil, Steering{}, func(string) string { return "" },
+		slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatalf("edgeOptions: %v", err)
+	}
+
+	g := webauth.NewGrant(t.Context(), webauth.Principal{Kind: webauth.KindGitHub, Issuer: "github", Subject: "mona"},
+		webauth.NewScope(nil, []string{"acme/api"}), time.Now().Add(time.Hour))
+	t.Cleanup(g.End)
+
+	rec := httptest.NewRecorder()
+	served.ServeHTTP(rec, httptest.NewRequestWithContext(webauth.WithGrant(t.Context(), g), http.MethodGet,
+		"/api/v1/alerts", http.NoBody))
+
+	var got api.AlertsResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || rec.Code != http.StatusOK {
+		t.Fatalf("%d %v %s", rec.Code, err, rec.Body)
+	}
+	if len(got.Notices) != 1 || got.Notices[0].Lease != seen || strings.Contains(rec.Body.String(), other.ID) {
+		t.Errorf("notices = %+v; want acme/api's alone, nothing of acme/secret's job", got.Notices)
 	}
 }
