@@ -23,14 +23,23 @@ const (
 )
 
 // appPolicy is the policy the app's page and files are served under: its own scripts,
-// stylesheets, images and fonts, the API on this origin, and forms posted only here (its
-// sign-out). The one inline allowance is the hash of an empty style element, which
-// react-native-web inserts and then fills through the CSSOM, which no policy governs: measured
-// 2026-12-06 in Chromium with the app's export, its rules applied and nothing refused, where
-// 'self' alone refused the element. Never an inline script, never eval.
+// stylesheets, images and fonts, the API on this origin (a job's terminal's WebSocket among it),
+// and forms posted only here (its sign-out). Never an inline script, never eval. Two inline
+// styles are allowed, each by the hash of its exact text:
+//   - an empty style element, which react-native-web inserts and then fills through the CSSOM,
+//     which no policy governs: measured 2026-12-06 in Chromium with the app's export, its rules
+//     applied and nothing refused, where 'self' alone refused the element;
+//   - xtermSliderStyle, the one style xterm's WebGL renderer writes for a job's terminal (#533),
+//     its scrollbar slider's colours as the app's terminal names them: measured 2026-12-07 in
+//     Chromium 159 with xterm 6.0.0, its WebGL addon 0.19.0 loaded before the terminal opens and
+//     its fit addon 0.11.0, nothing else refused. A new xterm is measured again.
 const appPolicy = "default-src 'none'; script-src 'self'; style-src 'self' " +
-	"'sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU='; img-src 'self'; font-src 'self'; " +
-	"connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+	"'sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=' '" + xtermSliderStyleHash + "'; img-src 'self'; " +
+	"font-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+
+// xtermSliderStyleHash is the hash of xtermSliderStyle, which TestTheTerminalsStyleIsTheOneItsHashNames
+// holds to the text, the app's terminal and the xterm it was measured with.
+const xtermSliderStyleHash = "sha256-hbqrMTMPEXiVRyrAquyvY19Wo6fpCmJF/PqCFRD1azs="
 
 // appTypes is every kind of file the edge serves of the app, by its extension; any other is
 // not served. A test holds every file the export holds to it.

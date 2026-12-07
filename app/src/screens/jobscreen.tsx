@@ -11,6 +11,7 @@ import { Body, Field, Heading, Loading, OutLink, Refused, Screen, Title } from "
 import { useLoad } from "../ui/load";
 import { usePoll } from "../ui/poll";
 import { JobLogView } from "./joblog";
+import { JobTerminalView } from "./jobterminal";
 
 type Ask = <T>(call: Promise<{ data?: T; error?: unknown; response: Response }>) => Promise<T>;
 
@@ -36,7 +37,13 @@ export function JobScreen({ lease, api, ask }: { lease: string; api: Api; ask: A
         </Screen>
       );
     case "ok":
-      return <JobView rec={rec.value} log={<JobLogView lease={lease} api={api} ask={ask} />} />;
+      return (
+        <JobView
+          rec={rec.value}
+          log={<JobLogView lease={lease} api={api} ask={ask} />}
+          terminal={<JobTerminalView lease={lease} api={api} ask={ask} />}
+        />
+      );
   }
 }
 
@@ -61,7 +68,13 @@ function bytesWords(n: number): string {
   return `${i === 0 ? v : v.toFixed(1)} ${units[i]}`;
 }
 
-export function JobView({ rec, log }: { rec: JobRecord; log?: ReactNode }) {
+// mayHoldVM says the job has started and its lease has not ended, so its VM may still be there
+// to open a terminal in; whether it is, and whose it is, is the API's to say.
+function mayHoldVM(rec: JobRecord): boolean {
+  return rec.started_at !== "" && rec.conclusion === "";
+}
+
+export function JobView({ rec, log, terminal }: { rec: JobRecord; log?: ReactNode; terminal?: ReactNode }) {
   const workflow = workflowOf(rec.workflow_ref);
   const run = runUrl(rec.repository, rec.github_run_id, rec.run_attempt);
 
@@ -102,6 +115,13 @@ export function JobView({ rec, log }: { rec: JobRecord; log?: ReactNode }) {
 
       <Heading>Measured by its host</Heading>
       <UsageView rec={rec} />
+
+      {terminal && mayHoldVM(rec) ? (
+        <>
+          <Heading>A terminal in its VM</Heading>
+          {terminal}
+        </>
+      ) : null}
 
       {log ? (
         <>
