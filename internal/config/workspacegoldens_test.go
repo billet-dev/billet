@@ -54,14 +54,67 @@ func TestGoldenSettingsAreTheirDefaultsUnlessConfigured(t *testing.T) {
 		{WorkspaceGoldensConfig{MaxConcurrentBuilds: -1}, "max_concurrent_builds is 1 to 16, got -1"},
 		{WorkspaceGoldensConfig{MaxConcurrentBuilds: 17}, "max_concurrent_builds is 1 to 16, got 17"},
 	} {
-		errs := validateWorkspaceGoldens(&c.g)
+		errs := validateWorkspaceGoldens(&WorkspacesConfig{Goldens: &c.g})
 		if len(errs) != 1 || !strings.Contains(errs[0].Error(), c.clause) {
 			t.Errorf("%+v: refusals %v, want one saying %q", c.g, errs, c.clause)
 		}
 	}
 
-	if errs := validateWorkspaceGoldens(&WorkspaceGoldensConfig{Rebuild: true, Poll: "1m", MinInterval: "168h",
-		MaxConcurrentBuilds: 16}); len(errs) != 0 {
+	if errs := validateWorkspaceGoldens(&WorkspacesConfig{Goldens: &WorkspaceGoldensConfig{Rebuild: true,
+		Poll: "1m", MinInterval: "168h", MaxConcurrentBuilds: 16}}); len(errs) != 0 {
 		t.Errorf("the bounds themselves were refused: %v", errs)
+	}
+}
+
+// A PRE-APPROVAL IS A REPOSITORY OR AN OWNER'S EVERY REPOSITORY, built with an image and a shape
+// server.workspaces allows, each named once; an exact name wins over its owner's.
+func TestAPreApprovalIsHeldToTheWorkspacesItBuilds(t *testing.T) {
+	t.Parallel()
+
+	w := &WorkspacesConfig{GoldenImages: []string{"img@verified"}, MaxVCPU: 4, MaxMemory: 8 * GiB,
+		Goldens: &WorkspaceGoldensConfig{PreApproved: []GoldenPreApproval{
+			{Repository: "acme/*", Image: "img@verified", VCPU: 2, Memory: 4 * GiB},
+			{Repository: "acme/web", Image: "img@verified", VCPU: 4, Memory: 8 * GiB},
+		}}}
+
+	if errs := validateWorkspaceGoldens(w); len(errs) != 0 {
+		t.Fatalf("good pre-approvals were refused: %v", errs)
+	}
+
+	for repository, want := range map[string]int{"acme/web": 4, "ACME/Web": 4, "acme/api": 2, "other/web": 0,
+		"acme": 0} {
+		got, ok := w.PreApprovalFor(repository)
+		if (want != 0) != ok || got.VCPU != want {
+			t.Errorf("PreApprovalFor(%q) = %+v, %v; want %d vCPU", repository, got, ok, want)
+		}
+	}
+
+	for _, c := range []struct {
+		e      GoldenPreApproval
+		clause string
+	}{
+		{GoldenPreApproval{Repository: "acme", Image: "img@verified", VCPU: 1, Memory: GiB}, "owner/name"},
+		{GoldenPreApproval{Repository: "*/*", Image: "img@verified", VCPU: 1, Memory: GiB}, "no other pattern"},
+		{GoldenPreApproval{Repository: "acme/w*b", Image: "img@verified", VCPU: 1, Memory: GiB}, "no other pattern"},
+		{GoldenPreApproval{Repository: "acme/web", Image: "other@verified", VCPU: 1, Memory: GiB}, "golden_images"},
+		{GoldenPreApproval{Repository: "acme/web", Image: "img@verified", VCPU: 8, Memory: GiB}, "max_vcpu"},
+		{GoldenPreApproval{Repository: "acme/web", Image: "img@verified"}, "must both be positive"},
+	} {
+		bad := &WorkspacesConfig{GoldenImages: w.GoldenImages, MaxVCPU: 4, MaxMemory: 8 * GiB,
+			Goldens: &WorkspaceGoldensConfig{PreApproved: []GoldenPreApproval{c.e}}}
+
+		errs := validateWorkspaceGoldens(bad)
+		if len(errs) != 1 || !strings.Contains(errs[0].Error(), c.clause) {
+			t.Errorf("%+v: refusals %v, want one saying %q", c.e, errs, c.clause)
+		}
+	}
+
+	twice := &WorkspacesConfig{GoldenImages: w.GoldenImages, Goldens: &WorkspaceGoldensConfig{
+		PreApproved: []GoldenPreApproval{w.Goldens.PreApproved[1], {Repository: "ACME/web", Image: "img@verified",
+			VCPU: 1, Memory: GiB}}}}
+
+	if errs := validateWorkspaceGoldens(twice); len(errs) != 1 || !strings.Contains(errs[0].Error(),
+		"which an earlier entry names") {
+		t.Errorf("a repository named twice: %v", errs)
 	}
 }

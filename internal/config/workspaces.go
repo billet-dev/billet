@@ -173,7 +173,7 @@ func (c *Config) validateWorkspaces() []error {
 			w.BaseImage))
 	}
 
-	errs = append(errs, validateWorkspaceGoldens(w.Goldens)...)
+	errs = append(errs, validateWorkspaceGoldens(w)...)
 
 	return append(errs, validateWorkspaceSchedules(w.Schedules)...)
 }
