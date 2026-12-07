@@ -6,7 +6,6 @@ import (
 	"errors"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -303,11 +302,7 @@ func (a *API) jobStats(w http.ResponseWriter, r *http.Request, g *webauth.Grant)
 	// they count as a GitHub person (a login renamed, or an issuer's subject linked to it, is
 	// the same person), and by their issuer's subject otherwise. Past the people a minute can
 	// count, one not yet counted is refused rather than let through uncounted.
-	person := g.Principal.Issuer + "\x00" + g.Principal.Subject
-	if id, ok := g.Principal.GitHubID(); ok {
-		person = "github\x00" + strconv.FormatInt(id, 10)
-	}
-	if !a.stats.people.take(person) {
+	if !a.stats.people.take(personKey(g)) {
 		a.writeRefusal(w, refuseStatsTooMany)
 
 		return

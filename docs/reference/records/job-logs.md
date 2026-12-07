@@ -23,7 +23,7 @@ So the agent reads the step records and skips the job's, which gives it each lin
 
 In actions/runner v2.338.1's source, `ExecutionContext.Write` calls `HostContext.SecretMasker.MaskSecrets` and only then `_logger.Write`, for both the step's logger and the job's, and `PagingLogger` writes what it is handed to these files.
 
-Measured on 2026-11-04 on a real job on runner 2.337.0, with this branch's agent beside the runner and this branch's node service keeping what it sent. A step echoed a repository secret and a value it had masked with `::add-mask::`, and both were `***` in the kept lines: `secret-line *** end` and `masked-line *** end`. Neither value appeared anywhere in what the node kept. The secret also reads `***` in the step's own `env:` header.
+Measured on 2026-11-04 on a real job on runner 2.337.0, with this branch's agent beside the runner and this branch's node service keeping what it sent. A step echoed a repository secret and a value it had masked with `::add-mask::`, and both were `***` in the kept lines: `secret-line *** end` and `masked-line *** end`. Neither value appeared anywhere in what the node kept. The secret also reads `***` in the step's own `env:` header. Since 2026-12-07 a repository reader reads a job's log through the control plane's API on this measurement (ADR-031's amendment), so a runner of a new major version is measured again the same way before it is relied on.
 
 ## A step's name
 
