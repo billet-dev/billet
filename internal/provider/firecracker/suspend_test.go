@@ -435,6 +435,11 @@ func TestASuspensionCapturesSealsAndRecordsBeforeItStops(t *testing.T) {
 			rec.MountedHome, mountedHome)
 	}
 
+	// AND THE DRIVES ITS STATE NAMES, which a resume's jail gives back by the same paths.
+	if rec.Host.DriveSlots != provider.MaxVolumes {
+		t.Errorf("the record's host declares %d drive slots, want %d", rec.Host.DriveSlots, provider.MaxVolumes)
+	}
+
 	dir, err := h.p.generationDir(theWorkspaceID, theNextGeneration)
 	if err != nil {
 		t.Fatal(err)
@@ -588,6 +593,9 @@ func TestASuspensionOfAWorkspaceNotReadyIsRefusedBeforeItIsTouched(t *testing.T)
 		}, "records the resume"},
 		"being removed, paused":  {func(*resources) {}, "is being removed"},
 		"being removed, stopped": {func(*resources) {}, "is being removed"},
+		"holding its view": {func(res *resources) {
+			res.ForkView, res.ForkViewDevice = "workspace-view", "/dev/rbd9"
+		}, "holds the view"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

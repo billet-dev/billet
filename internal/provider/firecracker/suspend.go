@@ -259,6 +259,11 @@ func (p *Provider) admitSuspend(ctx context.Context, j jail, res resources, inst
 	case recordedAt(j, savedPauseFile) || recordedAt(j, savedStopFile):
 		// A REMOVAL IS UNDER WAY, whose VMM no suspension's undo may resume.
 		return guestShape{}, fmt.Errorf("firecracker: %w: %s is being removed", provider.ErrSuspendAborted, instance)
+	case res.ForkView != "" || res.ForkViewDevice != "":
+		// A VIEW IN SLOT 1 IS A DRIVE THE CAPTURE'S STATE WOULD NAME, which no resume gives back:
+		// a fork's copy of its view ends before its workspace is suspended.
+		return guestShape{}, fmt.Errorf("firecracker: %w: %s still holds the view it was forked from",
+			provider.ErrSuspendAborted, instance)
 	case res.ResumedFrom != nil:
 		// A RESUME'S RECORD IS LET GO OF BEFORE ITS VMM IS SUSPENDED AGAIN (releaseRoot keeps a root
 		// recording both).
@@ -434,6 +439,10 @@ func (p *Provider) capture514(ctx context.Context, suspensions WorkspaceSuspensi
 
 	host.Deployment, host.Builder = p.owner, lease
 	host.VCPUs, host.Memory, host.Image = shape.VCPUs, shape.Memory, shape.Image
+
+	// THE DRIVES ITS STATE NAMES: a fork's VMM has every cache slot its golden declared, which a
+	// resume's jail must hold again by the same paths.
+	host.DriveSlots = provider.MaxVolumes
 
 	if host.StateDigest, host.MemoryDigest, err = p.sealCapture(ctx, res, pid, workspace, req.Generation,
 		shape.Memory, req.Sealer); err != nil {
