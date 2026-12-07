@@ -208,6 +208,47 @@ func TestTheRootPoolCheckSaysTheRootDisksMadeInTheStore(t *testing.T) {
 	}
 }
 
+// THE POOL'S EVENTS THE KERNEL'S LOG COULD NOT ACCOUNT FOR ARE SAID, AS A WARNING (#1493):
+// the node stopped no guest for them; none counted says nothing, and a record that cannot
+// be read is said so, never as none.
+func TestTheRootPoolCheckSaysTheEventsNothingAccountedFor(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	cfg := &config.Config{Node: &config.NodeConfig{StateDir: dir, Firecracker: pooledConfig.Node.Firecracker}}
+
+	write := func(record string) {
+		t.Helper()
+
+		if err := os.WriteFile(filepath.Join(dir, "thin-pool-events.json"), []byte(record), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	write(`{"boot":"b","device":"252:0","count":4,"seq":9,"unclassified":2,` +
+		`"unclassified_last":"2026-12-07T06:00:00Z"}`)
+
+	if out, err := checkPool(t, cfg, true, &fakeRootPool{active: true, status: healthyPool}); err != nil ||
+		!strings.Contains(out, "WARNING: the pool raised device-mapper events the kernel's log could not account for "+
+			"2 time(s), the last at 2026-12-07T06:00:00Z") {
+		t.Errorf("a record with events unaccounted for answered %v and printed %q", err, out)
+	}
+
+	write(`{"boot":"b","device":"252:0","count":4,"seq":9,"unclassified":0}`)
+
+	if out, err := checkPool(t, cfg, true, &fakeRootPool{active: true, status: healthyPool}); err != nil ||
+		strings.Contains(out, "events") {
+		t.Errorf("a record with every event accounted for answered %v and printed %q", err, out)
+	}
+
+	write("{")
+
+	if out, err := checkPool(t, cfg, true, &fakeRootPool{active: true, status: healthyPool}); err != nil ||
+		!strings.Contains(out, "whether the pool's events were all accounted for cannot be told") {
+		t.Errorf("a record that is not one answered %v and printed %q", err, out)
+	}
+}
+
 // THE DISCARDED VOLUMES WAITING ON THE POOL ARE COUNTED, and warned on when the node no
 // longer configures the pool, which alone removes them; a registry that cannot be read
 // is said so, never as none.

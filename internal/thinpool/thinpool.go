@@ -25,8 +25,8 @@ type Runner func(ctx context.Context, bin string, args ...string) ([]byte, error
 const blockSectors = 128
 
 // lowWaterBlocks is the free data blocks at which the kernel raises its low-water
-// event, 2 GiB of 64 KiB blocks. billet does not wait on the event; it reads the
-// pool's fill before every launch (Status).
+// event, 2 GiB of 64 KiB blocks. billet reads the pool's fill before every launch
+// (Status), and counts the event as one that is not a loss (Events, ChangeOf).
 const lowWaterBlocks = 32768
 
 // Pool is a dm-thin pool over a metadata device and a data device.
@@ -630,6 +630,94 @@ func usedOf(field string) (int64, int64, error) {
 	}
 
 	return u, t, nil
+}
+
+// Events is the pool device's number, major:minor, and its device-mapper event count.
+//
+// EVERY MODE CHANGE RAISES ONE EVENT, and nothing makes the count go back while the
+// device lives: measured on kernel 7.0.0-1018-aws on 2026-12-07 (#1493), a pool's count
+// rose by one at the data low-water mark (once a table load: a second crossing raised
+// none), by one into out-of-data-space, by one back to write, and by one into fail, and
+// not at a create_thin; so a pool that ran out of space and got room back between two
+// readings has a count two higher, whatever its mode reads now. A thin volume's discard
+// leaves the pool out of data space until its metadata is committed, which a --noflush
+// status never does, so its mode can read out of space past the room coming back.
+type Events struct {
+	Device string
+	Count  uint64
+}
+
+// Events reads the pool device's number and event count.
+func (p *Pool) Events(ctx context.Context) (Events, error) {
+	out, err := p.run(ctx, "dmsetup", "info", "-c", "--noheadings", "--separator", ":", "-o", "major,minor,events",
+		p.Name)
+	if err != nil {
+		return Events{}, fmt.Errorf("thinpool: read the events of %s: %w", p.Name, err)
+	}
+
+	fields := strings.Split(strings.TrimSpace(string(out)), ":")
+	if len(fields) != 3 {
+		return Events{}, fmt.Errorf("thinpool: %s's events read %q", p.Name, strings.TrimSpace(string(out)))
+	}
+
+	for _, f := range fields[:2] {
+		if _, err := strconv.ParseUint(f, 10, 32); err != nil {
+			return Events{}, fmt.Errorf("thinpool: %s's events read %q", p.Name, strings.TrimSpace(string(out)))
+		}
+	}
+
+	count, err := strconv.ParseUint(fields[2], 10, 64)
+	if err != nil {
+		return Events{}, fmt.Errorf("thinpool: %s's events read %q", p.Name, strings.TrimSpace(string(out)))
+	}
+
+	return Events{Device: fields[0] + ":" + fields[1], Count: count}, nil
+}
+
+// Change is what one line of the kernel's log says a pool did that raised an event.
+type Change int
+
+// The changes: none (a line of another device, or one that raised no event), the data or
+// metadata low-water mark, a switch back to write mode, and a switch to any other mode,
+// in which a write can fail.
+const (
+	ChangeNone Change = iota
+	ChangeLowWater
+	ChangeWrite
+	ChangeLosing
+)
+
+// ChangeOf reads one message of the kernel's own log for what the pool numbered device
+// (major:minor) did, as dm-thin words it (kernel 7.0, 2026-12-07):
+//
+//	device-mapper: thin: 252:2: reached low water mark for data device: sending event.
+//	device-mapper: thin: 252:2: switching pool to out-of-data-space (error IO) mode
+//	device-mapper: thin: 252:2: switching pool to write mode
+//	device-mapper: thin: 252:2: switching pool to fail mode
+//
+// A SWITCH TO ANY MODE BUT WRITE IS LOSING, a mode billet has not seen (read-only, or
+// one a later kernel adds) among them: it is the kernel's own word that the pool left
+// write mode, never a guess.
+func ChangeOf(message, device string) Change {
+	rest, ok := strings.CutPrefix(message, "device-mapper: thin: "+device+": ")
+	if !ok {
+		return ChangeNone
+	}
+
+	if strings.HasPrefix(rest, "reached low water mark for ") {
+		return ChangeLowWater
+	}
+
+	mode, ok := strings.CutPrefix(rest, "switching pool to ")
+	if !ok {
+		return ChangeNone
+	}
+
+	if mode == "write mode" {
+		return ChangeWrite
+	}
+
+	return ChangeLosing
 }
 
 // noSuchDevice reports a dmsetup failure that means the named device does not
