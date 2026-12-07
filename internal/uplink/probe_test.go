@@ -881,32 +881,56 @@ func TestARefusalStandsThroughTheRestOfItsEpisode(t *testing.T) {
 }
 
 // A ROUND MOST REFLECTORS WENT UNANSWERED IN IS A COULD-NOT-TELL, NEVER A
-// REFUSAL: a probe the line carried whole, one of whose rounds measured no
-// delay, is carried.
-func TestARoundThatMeasuredNoDelayRefusesNoProbe(t *testing.T) {
+// REFUSAL OF ITS OWN, AND WHAT IT DID MEASURE STILL COUNTS: a probe the line
+// carried whole through such a round is carried, and one whose such round
+// moved only the line is refused by that throughput, as any round's would.
+func TestARoundThatMeasuredNoDelayRefusesNothingButCounts(t *testing.T) {
 	t.Parallel()
 
 	p := DefaultParams()
 	every := int(p.ProbeEvery / Tick)
 
-	c := newController()
-	c.Down.Rate, c.Down.Limit = 400, 400
-	c.Step(moving(0, 1, 400, time.Millisecond))
-	probe := c.Down.Rate
+	for _, c := range []struct {
+		name    string
+		lost    float64
+		carried bool
+	}{
+		{"carrying the probe", 0, true},
+		{"moving only the line", 400, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 
-	for n := 1; n <= every; n++ {
-		if n == every/2 {
-			c.Step(probed(n, 1, probe, of3(0, false, "a", "b")))
+			ctl := newController()
+			ctl.Down.Rate, ctl.Down.Limit = 400, 400
+			ctl.Step(moving(0, 1, 400, time.Millisecond))
+			probe := ctl.Down.Rate
 
-			continue
-		}
+			lost := c.lost
+			if lost == 0 {
+				lost = probe
+			}
 
-		c.Step(moving(n, 1, probe, time.Millisecond))
-	}
+			for n := 1; n <= every; n++ {
+				if n == every/2 {
+					ctl.Step(probed(n, 1, lost, of3(0, false, "a", "b")))
 
-	if c.Down.Limit != probe || c.Down.Rate != probe {
-		t.Errorf("a probe carried whole but for one round with no delay measured left the line at %.2f and "+
-			"the rate at %.2f, want both %.2f", c.Down.Limit, c.Down.Rate, probe)
+					continue
+				}
+
+				ctl.Step(moving(n, 1, probe, time.Millisecond))
+			}
+
+			want := 400.0
+			if c.carried {
+				want = probe
+			}
+
+			if ctl.Down.Limit != want || ctl.Down.Rate != want {
+				t.Errorf("the probe left the line at %.2f and the rate at %.2f, want both %.2f", ctl.Down.Limit,
+					ctl.Down.Rate, want)
+			}
+		})
 	}
 }
 

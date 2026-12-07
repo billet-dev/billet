@@ -509,6 +509,12 @@ type verdict struct {
 	// under Bloat, and a line that has not been dropping over the last Window
 	// rounds, cuts or no cuts.
 	clear bool
+	// refused is a round that shows a queue or a dropping line: the
+	// reflectors' delay over Bloat, any high gateway reading or one slipped
+	// through a stall, a stall gone unread, or a dropping trail. Unlike clear
+	// it needs no measured delay, so a round most reflectors missed still
+	// refuses a probe on what it did see.
+	refused bool
 	// cleared is a clear round whose trail, kept across cuts, is not full of
 	// delays either, which ends an episode of cuts. The windows a cut empties
 	// are not enough: the round after a cut would find them empty with the
@@ -669,12 +675,13 @@ func (c *Controller) judge(o Observation, g gatewayRound) verdict {
 		full:     delayFull || dropping,
 		onDelay:  delayFull && (reflectors || g.confirmed),
 		onLoss:   dropping && o.Lost() > 0,
-		clear:    o.DelayKnown && !reflectors && !g.high && !g.slipped && !stillDropping && !stallUnread,
+		refused:  reflectors || g.high || g.slipped || stillDropping || stallUnread,
 		tally:    tallyOf(c.losses),
 		dropping: dropping,
 		gateway:  g,
 		cut:      1,
 	}
+	v.clear = o.DelayKnown && !v.refused
 	v.cleared = v.clear && !stillDelayed
 	v.reflectorQueue = reflectors && countTrue(c.reflectorRecent) >= p.Detect
 
@@ -801,7 +808,7 @@ func (c *Controller) step(d *Direction, moving, other float64, v verdict, o Obse
 
 	_, cut := c.move(d, moving, other, v, o)
 	if len(o.Probes) > 0 {
-		c.settle(d, moving, v.clear, o.DelayKnown, o.At)
+		c.settle(d, moving, v.refused, o.At)
 	}
 
 	return d.Rate != before, cut
@@ -1052,18 +1059,16 @@ func (c *Controller) probeTop(d *Direction) float64 {
 }
 
 // dwell is what a probe past the line has shown since its raise, over the rounds
-// whose throughput window holds only its own traffic and that measured a
-// delay: how many there were, how many of them wanted at least the line
-// (moving ProbeFull of it), the least moved in those, and whether the line
-// refused it in any (a round that was not clear: over Bloat, a gateway stall,
-// or a dropping line). A round most reflectors' probes went unanswered in
-// measured no delay, which is a could-not-tell, never a refusal, and counts
-// toward nothing; a line that drops is still seen by the loss rule, which
-// makes the rounds after it not clear.
+// whose throughput window holds only its own traffic: how many of them wanted
+// at least the line (moving ProbeFull of it), the least moved in those, and
+// whether the line refused it in any (a round that showed a queue or a
+// dropping line, verdict.refused). That most reflectors' probes went
+// unanswered in a round is no refusal of its own: it measured no delay, a
+// could-not-tell, and what it did see (the throughput, the gateway, the loss
+// rule's trail) still counts.
 type dwell struct {
 	start   time.Time
 	least   float64
-	rounds  int
 	wanted  int
 	spoiled bool
 }
@@ -1095,7 +1100,7 @@ type dwell struct {
 // what the line carried at the rate before. A ROUND THAT COUNTED NO REFLECTOR
 // IS NOT SETTLED AT ALL (step): a could-not-tell holds both rates, a probe's
 // included, until a round measures the line again.
-func (c *Controller) settle(d *Direction, moving float64, clear, measured bool, at time.Time) {
+func (c *Controller) settle(d *Direction, moving float64, refused bool, at time.Time) {
 	if d.Limit <= 0 || d.Rate <= d.Limit {
 		d.dwell = dwell{}
 
@@ -1110,9 +1115,8 @@ func (c *Controller) settle(d *Direction, moving float64, clear, measured bool, 
 	}
 
 	since := at.Sub(start)
-	if since >= rateWindow && measured {
-		d.dwell.rounds++
-		d.dwell.spoiled = d.dwell.spoiled || !clear
+	if since >= rateWindow {
+		d.dwell.spoiled = d.dwell.spoiled || refused
 
 		if moving >= p.ProbeFull*d.Limit {
 			if d.dwell.wanted == 0 || moving < d.dwell.least {
