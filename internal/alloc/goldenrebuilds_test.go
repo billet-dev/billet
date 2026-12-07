@@ -3,6 +3,7 @@ package alloc
 import (
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -349,7 +350,7 @@ func TestARebuildSupersededWhileItBuiltIsRetiredItself(t *testing.T) {
 	}
 
 	for id, want := range map[string]workspace.GoldenState{g.ID: workspace.GoldenRetired,
-		operators.ID: workspace.GoldenPublished, old.ID: workspace.GoldenPublished} {
+		operators.ID: workspace.GoldenPublished, old.ID: workspace.GoldenRetired} {
 		if st := goldenOf(t, a, id).State; st != want {
 			t.Errorf("golden %s is %s, want %s", id, st, want)
 		}
@@ -545,11 +546,30 @@ func TestAnOperatorsBuildTakesNoneOfTheCap(t *testing.T) {
 func TestARebuildPublishedWithWhatItReplacedRetiresNothing(t *testing.T) {
 	ctx := t.Context()
 
+	var mu sync.Mutex
+
 	at := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
-	a, _ := newWorkspaceAllocator(t, WithClock(func() time.Time { return at }))
+	clock := func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+
+		return at
+	}
+
+	a, _ := newWorkspaceAllocator(t, WithClock(clock))
 	registerApplicationBuilder(t, a)
 
-	old := operatorsGolden(t, a)
+	// THE GOLDEN IT REPLACES IS MADE FIRST, and both are published at one later instant.
+	oldBuild, _, err := a.RequestGoldenBuild(ctx, rebuildRequest(t, appCommit))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	mu.Lock()
+	at = at.Add(time.Minute)
+	mu.Unlock()
+
+	old := builtAndPublished(t, a, oldBuild)
 
 	if _, err := a.QueueGoldenRebuild(ctx, rebuildRepo, rebuildScope, headTwo, workspace.RebuildChanged,
 		old.ID); err != nil {
@@ -561,7 +581,15 @@ func TestARebuildPublishedWithWhatItReplacedRetiresNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	if g.CreatedAt == old.CreatedAt || goldenOf(t, a, old.ID).PublishedAt != old.PublishedAt {
+		t.Fatalf("the two were made at one instant (%s), so their order is their ids'", g.CreatedAt)
+	}
+
 	builtAndPublished(t, a, g)
+
+	if p := goldenOf(t, a, g.ID).PublishedAt; p != old.PublishedAt {
+		t.Fatalf("the rebuild published at %s, the golden it replaced at %s; want one instant", p, old.PublishedAt)
+	}
 
 	got, err := a.SettleGoldenRebuild(ctx, rebuildRepo)
 	if err != nil || got.Outcome != workspace.RebuildPublished || got.Retired != "" {
@@ -570,5 +598,49 @@ func TestARebuildPublishedWithWhatItReplacedRetiresNothing(t *testing.T) {
 
 	if st := goldenOf(t, a, old.ID).State; st != workspace.GoldenPublished {
 		t.Fatalf("the newest golden was retired: %s", st)
+	}
+}
+
+// ONLY A GOLDEN ASKED AND PUBLISHED SINCE THE REBUILD WAS ASKED SUPERSEDES IT: an older one still
+// published, and one asked before it though published after, hold older content, and the
+// rebuild settles published, retiring what it replaced.
+func TestOnlyAGoldenAskedSinceSupersedesARebuild(t *testing.T) {
+	ctx := t.Context()
+
+	a, _ := newWorkspaceAllocator(t)
+	registerApplicationBuilder(t, a)
+
+	older := operatorsGolden(t, a)
+	replaced := operatorsGolden(t, a)
+
+	// ASKED BEFORE THE REBUILD, published after it was asked.
+	early, _, err := a.RequestGoldenBuild(ctx, rebuildRequest(t, appCommit))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := a.QueueGoldenRebuild(ctx, rebuildRepo, rebuildScope, headTwo, workspace.RebuildChanged,
+		replaced.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	g, err := a.RequestGoldenRebuild(ctx, rebuildRequest(t, headTwo), headTwo, replaced.ID, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	builtAndPublished(t, a, early)
+	builtAndPublished(t, a, g)
+
+	got, err := a.SettleGoldenRebuild(ctx, rebuildRepo)
+	if err != nil || got.Outcome != workspace.RebuildPublished || got.Retired != replaced.ID {
+		t.Fatalf("settled %+v, %v; want published, retiring %s", got, err, replaced.ID)
+	}
+
+	for id, want := range map[string]workspace.GoldenState{g.ID: workspace.GoldenPublished,
+		older.ID: workspace.GoldenPublished, early.ID: workspace.GoldenPublished} {
+		if st := goldenOf(t, a, id).State; st != want {
+			t.Errorf("golden %s is %s, want %s", id, st, want)
+		}
 	}
 }

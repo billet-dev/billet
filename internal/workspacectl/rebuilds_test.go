@@ -765,6 +765,7 @@ func TestARebuildIsSettledAfterRebuildsAreTurnedOff(t *testing.T) {
 	}
 
 	h.cfg.Goldens.Rebuild = false
+	h.advance(time.Minute)
 	h.carried(t, rebuilt, true)
 	h.pass(t)
 

@@ -300,8 +300,20 @@ func (a *Allocator) SettleGoldenRebuild(ctx context.Context, repositoryID int64)
 					return err
 				}
 
+				// WHAT IT REPLACED IS OLDER STILL, retired as it would have been, unless it is
+				// the newest.
+				replaced, err := retireReplacedTx(ctx, q, a, golden, row.Replaces)
+				if err != nil {
+					return err
+				}
+
 				settle.LastOutcome = string(workspace.RebuildSuperseded)
-				settle.LastDetail = "published, then retired: golden " + newer + " was published since it was asked"
+				settle.LastDetail = "published, then retired: golden " + newer + " was asked and published since it " +
+					"was asked"
+				if replaced != "" {
+					settle.LastDetail += "; retired golden " + replaced + ", which it replaced"
+				}
+
 				out.Retired = golden.ID
 
 				break
@@ -355,8 +367,10 @@ func (a *Allocator) SettleGoldenRebuild(ctx context.Context, repositoryID int64)
 	return out, err
 }
 
-// publishedSinceAskedTx is a golden of rebuilt's repository, other than rebuilt and replaces,
-// published since rebuilt was asked, or empty for none.
+// publishedSinceAskedTx is a published golden of rebuilt's repository, other than rebuilt and
+// replaces, asked since rebuilt was asked (and so published since), or empty for none: one asked
+// before it holds older content, which the rebuild replaces as it would the golden it was asked
+// against.
 func publishedSinceAskedTx(ctx context.Context, q state.WriteOps, rebuilt workspace.Golden, replaces string,
 ) (string, error) {
 	published, err := q.ListPublishedGoldens(ctx)
@@ -367,7 +381,7 @@ func publishedSinceAskedTx(ctx context.Context, q state.WriteOps, rebuilt worksp
 	for i := range published {
 		g := &published[i]
 		if g.Kind == string(workspace.GoldenRepository) && g.RepositoryID == rebuilt.RepositoryID &&
-			g.ID != rebuilt.ID && g.ID != replaces && g.PublishedAt > rebuilt.CreatedAt {
+			g.ID != rebuilt.ID && g.ID != replaces && g.CreatedAt > rebuilt.CreatedAt {
 			return g.ID, nil
 		}
 	}
@@ -402,10 +416,9 @@ func retireReplacedTx(ctx context.Context, q state.WriteOps, a *Allocator, rebui
 		return "", fmt.Errorf("alloc: list the published goldens: %w", err)
 	}
 
-	// THE NEWEST IS NEVER RETIRED, whoever built it: a rebuild that published after an
-	// operator's own build of a newer golden leaves the newest as it is. Newest as a create
-	// reads it: the latest publication, the earlier-made of two published at once, the list
-	// being in the order they were made.
+	// THE NEWEST IS NEVER RETIRED, whoever built it. Newest as a create reads it: the latest
+	// publication, and of two published at once the first in the list's order, which is the
+	// earlier-made, or the lower id of two made at once too.
 	var newest *ledgerdb.Golden
 
 	for i := range published {

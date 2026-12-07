@@ -57,6 +57,9 @@ type Rebuilds struct {
 	// GitHub could not tell or no room was found: an ask costs GitHub's reads, so one that
 	// waits waits a poll, never every tick.
 	waitUntil map[int64]time.Time
+	// capSaid is when a repository's owed rebuild was last said to wait for the cap, so a cap
+	// held by a build that never ends is said once a poll, never silently.
+	capSaid map[int64]time.Time
 }
 
 // RebuildOption configures Rebuilds.
@@ -85,7 +88,8 @@ func NewRebuilds(a *alloc.Allocator, cfg *config.WorkspacesConfig, access Rebuil
 	}
 
 	r := &Rebuilds{alloc: a, cfg: cfg, access: access, log: log, now: time.Now, every: rebuildTick,
-		polled: map[int64]time.Time{}, comparedWith: map[int64]string{}, waitUntil: map[int64]time.Time{}}
+		polled: map[int64]time.Time{}, comparedWith: map[int64]string{}, waitUntil: map[int64]time.Time{},
+		capSaid: map[int64]time.Time{}}
 	for _, opt := range opts {
 		opt(r)
 	}
@@ -413,6 +417,12 @@ func (r *Rebuilds) ask(ctx context.Context, settings config.GoldenSettings, w wa
 	}
 
 	if building >= settings.MaxConcurrentBuilds {
+		if said, ok := r.capSaid[row.RepositoryID]; !ok || !now.Before(said.Add(settings.Poll)) {
+			r.capSaid[row.RepositoryID] = now
+			r.log.Info("a golden's rebuild waits for the deployment's cap", "repository", row.Scope,
+				"building", building, "max_concurrent_builds", settings.MaxConcurrentBuilds)
+		}
+
 		return nil
 	}
 
@@ -452,6 +462,10 @@ func (r *Rebuilds) ask(ctx context.Context, settings config.GoldenSettings, w wa
 	case err != nil && errors.Is(err, alloc.ErrWorkspaceRefused):
 		return r.refuse(ctx, w, row, err.Error())
 	case err != nil:
+		// NEITHER A REFUSAL NOR GITHUB'S COULD-NOT-TELL, a configuration that cannot admit any
+		// build say: it waits a poll too, never asked of GitHub every pass.
+		r.waitUntil[row.RepositoryID] = now.Add(settings.Poll)
+
 		return err
 	case admitted.RepositoryID != g.RepositoryID:
 		return r.refuse(ctx, w, row, fmt.Sprintf("%s is repository %d now, and its golden is %d's", g.Scope,
