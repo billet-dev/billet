@@ -183,6 +183,7 @@ func TestARecordedRebuildIsReadBackStrictly(t *testing.T) {
 		"spaced":             `{"when_changed": []}`,
 		"something after":    `{"when_changed":[]} {}`,
 		"hours":              `{"when_changed":[],"every":3600000000000}`,
+		"25 hours":           `{"when_changed":[],"every":90000000000000}`,
 		"an absolute path":   `{"when_changed":["/etc/passwd"]}`,
 		"a zero every":       `{"when_changed":[],"every":0}`,
 	} {

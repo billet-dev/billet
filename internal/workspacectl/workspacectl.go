@@ -825,6 +825,10 @@ func (c *Requests) resolveNetwork(requested *workspace.Network, golden workspace
 // published.
 var ErrNoGolden = errors.New("workspacectl: no golden of the repository is published")
 
+// ErrReadElsewhere is a declaration read from another repository than the one named by id, a
+// rename between the two reads: refused, and answered again by asking again.
+var ErrReadElsewhere = errors.New("workspacectl: the declaration was read from another repository")
+
 // ErrNotTheOwner is a create whose owner's login GitHub resolves to somebody other
 // than the person who asked.
 var ErrNotTheOwner = errors.New("workspacectl: the owner's login names another GitHub user than the one asking")
@@ -1432,8 +1436,9 @@ func admitDeclaration(ctx context.Context, cfg *config.WorkspacesConfig, access 
 	// THE REPOSITORY READ IS THE ONE NAMED: a rename between the two reads could give the
 	// name to another.
 	if file.RepositoryID != req.RepositoryID {
-		return alloc.GoldenBuildRequest{}, fmt.Errorf("%w: %s's declaration was read from repository %d, and the "+
-			"golden is %d's; ask again", alloc.ErrWorkspaceRefused, req.Scope, file.RepositoryID, req.RepositoryID)
+		return alloc.GoldenBuildRequest{}, fmt.Errorf("%w: %w: %s's declaration was read from repository %d, and "+
+			"the golden is %d's; ask again", alloc.ErrWorkspaceRefused, ErrReadElsewhere, req.Scope, file.RepositoryID,
+			req.RepositoryID)
 	}
 
 	if !file.Found {

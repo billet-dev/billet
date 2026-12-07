@@ -724,6 +724,7 @@ type WriteOps interface {
 	StartGoldenRebuild(ctx context.Context, arg ledgerdb.StartGoldenRebuildParams) (int64, error)
 	SettleGoldenRebuild(ctx context.Context, arg ledgerdb.SettleGoldenRebuildParams) (int64, error)
 	RefuseGoldenRebuild(ctx context.Context, arg ledgerdb.RefuseGoldenRebuildParams) (int64, error)
+	DropGoldenRebuild(ctx context.Context, arg ledgerdb.DropGoldenRebuildParams) (int64, error)
 	RecordNodeWorkspaceCapability(ctx context.Context, arg ledgerdb.RecordNodeWorkspaceCapabilityParams) error
 	RecordWorkspaceActivity(ctx context.Context, arg ledgerdb.RecordWorkspaceActivityParams) (int64, error)
 	SetWorkspaceTokenRefusal(ctx context.Context, arg ledgerdb.SetWorkspaceTokenRefusalParams) (int64, error)

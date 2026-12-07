@@ -1,7 +1,6 @@
 package github
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -99,7 +98,9 @@ func newChangesRepo(t *testing.T) (*changesRepo, WorkspaceTokens) {
 			w.WriteHeader(http.StatusNotModified)
 		default:
 			w.Header().Set("ETag", tag)
-			_, _ = w.Write([]byte(head))
+			if _, err := w.Write([]byte(head)); err != nil {
+				t.Errorf("write the head: %v", err)
+			}
 		}
 	})
 
@@ -119,7 +120,10 @@ func newChangesRepo(t *testing.T) (*changesRepo, WorkspaceTokens) {
 
 		if status != 0 {
 			w.WriteHeader(status)
-			_, _ = w.Write([]byte(body))
+
+			if _, err := w.Write([]byte(body)); err != nil {
+				t.Errorf("write the comparison: %v", err)
+			}
 
 			return
 		}
@@ -140,7 +144,9 @@ func newChangesRepo(t *testing.T) (*changesRepo, WorkspaceTokens) {
 			t.Error(err)
 		}
 
-		_, _ = w.Write(out)
+		if _, err := w.Write(out); err != nil {
+			t.Errorf("write the comparison: %v", err)
+		}
 	})
 
 	srv := httptest.NewServer(mux)
@@ -177,7 +183,7 @@ func TestAMovedHeadIsComparedWithTheGoldensCommit(t *testing.T) {
 	c, w := newChangesRepo(t)
 	c.files = [][2]string{{"package-lock.json", ""}, {"docker/app.Dockerfile", "Dockerfile"}}
 
-	got, err := w.ChangesSince(context.Background(), "acme/widgets", fakeRepoID, theCommit, "")
+	got, err := w.ChangesSince(t.Context(), "acme/widgets", fakeRepoID, theCommit, "")
 	if err != nil {
 		t.Fatalf("ChangesSince: %v", err)
 	}
@@ -205,7 +211,7 @@ func TestAnUnchangedHeadIsNotCompared(t *testing.T) {
 
 	c, w := newChangesRepo(t)
 
-	got, err := w.ChangesSince(context.Background(), "acme/widgets", fakeRepoID, theCommit, `"`+theNewHead+`"`)
+	got, err := w.ChangesSince(t.Context(), "acme/widgets", fakeRepoID, theCommit, `"`+theNewHead+`"`)
 	if err != nil {
 		t.Fatalf("ChangesSince: %v", err)
 	}
@@ -231,7 +237,7 @@ func TestAHeadAtTheGoldensCommitComparesNothing(t *testing.T) {
 
 			c, w := newChangesRepo(t)
 
-			got, err := w.ChangesSince(context.Background(), "acme/widgets", fakeRepoID, base, "")
+			got, err := w.ChangesSince(t.Context(), "acme/widgets", fakeRepoID, base, "")
 			if err != nil {
 				t.Fatalf("ChangesSince: %v", err)
 			}
@@ -277,7 +283,7 @@ func TestAComparisonThatCannotListEveryFileIsTruncated(t *testing.T) {
 			c, w := newChangesRepo(t)
 			c.files, c.status, c.padding = tc.files, tc.status, tc.padding
 
-			got, err := w.ChangesSince(context.Background(), "acme/widgets", fakeRepoID, theCommit, "")
+			got, err := w.ChangesSince(t.Context(), "acme/widgets", fakeRepoID, theCommit, "")
 			if err != nil {
 				t.Fatalf("ChangesSince: %v", err)
 			}
@@ -314,6 +320,10 @@ func TestAChangesReadThatCannotTellSaysSo(t *testing.T) {
 			c.compareStatus, c.compareBody = http.StatusInternalServerError, `{"message":"timeout"}`
 		},
 		"a status billet does not know": func(c *changesRepo) { c.status = "sideways" },
+		// AN ERROR PAGE PAST THE BOUND IS NO COMPARISON, never a truncated one.
+		"an error page past the bound": func(c *changesRepo) {
+			c.compareStatus, c.compareBody = http.StatusBadGateway, strings.Repeat("x", maxCompareResponse+1)
+		},
 		"a document with no files": func(c *changesRepo) {
 			c.compareStatus, c.compareBody = http.StatusOK, `{"status":"ahead"}`
 		},
@@ -333,7 +343,7 @@ func TestAChangesReadThatCannotTellSaysSo(t *testing.T) {
 			c, w := newChangesRepo(t)
 			set(c)
 
-			got, err := w.ChangesSince(context.Background(), "acme/widgets", fakeRepoID, theCommit, "")
+			got, err := w.ChangesSince(t.Context(), "acme/widgets", fakeRepoID, theCommit, "")
 			if !Undecided(err) {
 				t.Fatalf("ChangesSince = %+v, %v; want could-not-tell", got, err)
 			}
@@ -353,7 +363,7 @@ func TestARepositoryWhoseNameMovedIsNotRead(t *testing.T) {
 
 	c, w := newChangesRepo(t)
 
-	_, err := w.ChangesSince(context.Background(), "acme/widgets", fakeRepoID+1, theCommit, "")
+	_, err := w.ChangesSince(t.Context(), "acme/widgets", fakeRepoID+1, theCommit, "")
 	if !errors.Is(err, ErrRepositoryMoved) {
 		t.Fatalf("ChangesSince = %v, want ErrRepositoryMoved", err)
 	}
@@ -379,7 +389,7 @@ func TestAChangesReadRefusesWhatItCannotAsk(t *testing.T) {
 
 			c, w := newChangesRepo(t)
 
-			if _, err := w.ChangesSince(context.Background(), tc.repository, fakeRepoID, tc.base, ""); err == nil {
+			if _, err := w.ChangesSince(t.Context(), tc.repository, fakeRepoID, tc.base, ""); err == nil {
 				t.Fatal("ChangesSince read what it cannot ask")
 			}
 

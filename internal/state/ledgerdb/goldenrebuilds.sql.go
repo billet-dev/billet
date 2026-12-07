@@ -20,6 +20,28 @@ func (q *Queries) CountBuildingGoldenRebuilds(ctx context.Context) (int64, error
 	return column_1, err
 }
 
+const dropGoldenRebuild = `-- name: DropGoldenRebuild :execrows
+UPDATE golden_rebuilds
+   SET queued_commit = '', queued_reason = '', queued_at = '', queued_against = ''
+ WHERE repository_id = $1 AND building_golden = '' AND queued_commit = $2
+   AND $2 <> ''
+`
+
+type DropGoldenRebuildParams struct {
+	RepositoryID int64
+	QueuedCommit string
+}
+
+// An owed rebuild decided against a golden no longer the newest, forgotten without an outcome,
+// so the next poll decides again against the newest: only the one owed at that head.
+func (q *Queries) DropGoldenRebuild(ctx context.Context, arg DropGoldenRebuildParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, dropGoldenRebuild, arg.RepositoryID, arg.QueuedCommit)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const ensureGoldenRebuild = `-- name: EnsureGoldenRebuild :exec
 INSERT INTO golden_rebuilds (repository_id, scope) VALUES ($1, $2)
 ON CONFLICT (repository_id) DO UPDATE SET scope = excluded.scope
@@ -39,7 +61,7 @@ func (q *Queries) EnsureGoldenRebuild(ctx context.Context, arg EnsureGoldenRebui
 
 const listGoldenRebuilds = `-- name: ListGoldenRebuilds :many
 SELECT repository_id, scope, head, head_etag, head_seen_at, poll_detail, queued_commit, queued_reason,
-       queued_at, building_golden, replaces, started_at, last_golden, last_outcome, last_detail, last_at,
+       queued_at, queued_against, building_golden, replaces, started_at, last_golden, last_outcome, last_detail, last_at,
        failed_head
   FROM golden_rebuilds
  ORDER BY scope, repository_id
@@ -64,6 +86,7 @@ func (q *Queries) ListGoldenRebuilds(ctx context.Context) ([]GoldenRebuild, erro
 			&i.QueuedCommit,
 			&i.QueuedReason,
 			&i.QueuedAt,
+			&i.QueuedAgainst,
 			&i.BuildingGolden,
 			&i.Replaces,
 			&i.StartedAt,
@@ -88,25 +111,30 @@ func (q *Queries) ListGoldenRebuilds(ctx context.Context) ([]GoldenRebuild, erro
 
 const queueGoldenRebuild = `-- name: QueueGoldenRebuild :execrows
 UPDATE golden_rebuilds
-   SET queued_commit = $1, queued_reason = $2, queued_at = $3
- WHERE repository_id = $4 AND (failed_head <> $1 OR $2 = 'cadence')
+   SET queued_commit = $1, queued_reason = $2, queued_at = $3,
+       queued_against = $4
+ WHERE repository_id = $5 AND building_golden = '' AND $4 <> ''
+   AND (failed_head <> $1 OR $2 = 'cadence')
 `
 
 type QueueGoldenRebuildParams struct {
-	QueuedCommit string
-	QueuedReason string
-	QueuedAt     string
-	RepositoryID int64
+	QueuedCommit  string
+	QueuedReason  string
+	QueuedAt      string
+	QueuedAgainst string
+	RepositoryID  int64
 }
 
-// A rebuild owed at a head, a newer one overwriting an older; a change never at the head whose
-// last rebuild failed or was refused, which only a newer head asks again, and a cadence, which
-// counts from that rebuild's start, whatever the head.
+// A rebuild owed at a head against the repository's newest golden, a newer one overwriting an
+// older; none while one builds, whose golden is the newest that decides it once published; a
+// change never at the head whose last rebuild failed or was refused, which only a newer head
+// asks again, and a cadence whatever the head.
 func (q *Queries) QueueGoldenRebuild(ctx context.Context, arg QueueGoldenRebuildParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, queueGoldenRebuild,
 		arg.QueuedCommit,
 		arg.QueuedReason,
 		arg.QueuedAt,
+		arg.QueuedAgainst,
 		arg.RepositoryID,
 	)
 	if err != nil {
@@ -118,7 +146,7 @@ func (q *Queries) QueueGoldenRebuild(ctx context.Context, arg QueueGoldenRebuild
 const readGoldenRebuild = `-- name: ReadGoldenRebuild :one
 
 SELECT repository_id, scope, head, head_etag, head_seen_at, poll_detail, queued_commit, queued_reason,
-       queued_at, building_golden, replaces, started_at, last_golden, last_outcome, last_detail, last_at,
+       queued_at, queued_against, building_golden, replaces, started_at, last_golden, last_outcome, last_detail, last_at,
        failed_head
   FROM golden_rebuilds
  WHERE repository_id = $1
@@ -139,6 +167,7 @@ func (q *Queries) ReadGoldenRebuild(ctx context.Context, repositoryID int64) (Go
 		&i.QueuedCommit,
 		&i.QueuedReason,
 		&i.QueuedAt,
+		&i.QueuedAgainst,
 		&i.BuildingGolden,
 		&i.Replaces,
 		&i.StartedAt,
@@ -182,7 +211,8 @@ func (q *Queries) RecordGoldenRebuildPoll(ctx context.Context, arg RecordGoldenR
 
 const refuseGoldenRebuild = `-- name: RefuseGoldenRebuild :execrows
 UPDATE golden_rebuilds
-   SET queued_commit = '', queued_reason = '', queued_at = '', last_golden = '', last_outcome = 'refused',
+   SET queued_commit = '', queued_reason = '', queued_at = '', queued_against = '', last_golden = '',
+       last_outcome = 'refused',
        last_detail = $1, last_at = $2, failed_head = $3
  WHERE repository_id = $4 AND building_golden = '' AND queued_commit = $3
    AND $3 <> ''
@@ -245,7 +275,7 @@ func (q *Queries) SettleGoldenRebuild(ctx context.Context, arg SettleGoldenRebui
 const startGoldenRebuild = `-- name: StartGoldenRebuild :execrows
 UPDATE golden_rebuilds
    SET building_golden = $1, replaces = $2, started_at = $3,
-       queued_commit = '', queued_reason = '', queued_at = ''
+       queued_commit = '', queued_reason = '', queued_at = '', queued_against = ''
  WHERE repository_id = $4 AND building_golden = '' AND queued_commit = $5
    AND $5 <> ''
 `

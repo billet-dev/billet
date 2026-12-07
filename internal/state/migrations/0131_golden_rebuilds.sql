@@ -13,12 +13,15 @@
 -- written only when they change, and poll_detail why the last poll could not tell, '' when it
 -- could. queued_commit is a rebuild owed, at the head that made it owed, for queued_reason
 -- (changed, truncated or cadence: a closed set in Go, not a CHECK, for the reason migration 35
--- gives), '' for none; a newer head overwrites it. building_golden is the golden its rebuild is
+-- gives), '' for none; a newer head overwrites it. queued_against is the golden that was its
+-- repository's newest when the rebuild was owed: one owed against a golden no longer the newest
+-- (another published since, an operator's or a rebuild's) is dropped and decided again, never
+-- built for a change a newer golden already holds. building_golden is the golden its rebuild is
 -- building, '' for none, inserted IN THE TRANSACTION THAT SETS IT, so a controller that stops
 -- between the two never asks a repository's rebuild twice; replaces is the golden that was its
 -- repository's newest when it was asked, which is retired once the rebuild is published. One
 -- building a repository; started_at is when the last one was asked, which min_interval and a
--- cadence count from. last_golden, last_outcome (published, failed or refused), last_detail and
+-- cadence count from. last_golden, last_outcome (published, superseded, failed or refused), last_detail and
 -- last_at are what became of the last; failed_head is the head whose rebuild failed, which a
 -- change at that same head does not ask again.
 --
@@ -40,6 +43,7 @@ CREATE TABLE golden_rebuilds (
     queued_commit TEXT NOT NULL DEFAULT '',
     queued_reason TEXT NOT NULL DEFAULT '',
     queued_at TEXT NOT NULL DEFAULT '',
+    queued_against TEXT NOT NULL DEFAULT '',
     building_golden TEXT NOT NULL DEFAULT '',
     replaces TEXT NOT NULL DEFAULT '',
     started_at TEXT NOT NULL DEFAULT '',

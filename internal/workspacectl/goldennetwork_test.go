@@ -100,6 +100,14 @@ func newNetworkHarness(t *testing.T, ceiling workspace.Network) *networkHarness 
 func newNetworkHarnessAt(t *testing.T, ceiling workspace.Network, wire int) *networkHarness {
 	t.Helper()
 
+	return newNetworkHarnessWith(t, ceiling, wire)
+}
+
+// newNetworkHarnessWith is newNetworkHarnessAt with options for its allocator, its clock say.
+func newNetworkHarnessWith(t *testing.T, ceiling workspace.Network, wire int, opts ...alloc.Option,
+) *networkHarness {
+	t.Helper()
+
 	db, err := state.Open(t.Context(), ledgertest.Dir(t))
 	if err != nil {
 		t.Fatalf("state.Open: %v", err)
@@ -107,7 +115,7 @@ func newNetworkHarnessAt(t *testing.T, ceiling workspace.Network, wire int) *net
 
 	t.Cleanup(func() { _ = db.Close() })
 
-	a, err := alloc.New(db, alloc.Limits{MaxVCPU: 16, MaxMemory: 32 * config.GiB}, nil)
+	a, err := alloc.New(db, alloc.Limits{MaxVCPU: 16, MaxMemory: 32 * config.GiB}, nil, opts...)
 	if err != nil {
 		t.Fatalf("alloc.New: %v", err)
 	}

@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strconv"
 	"strings"
 	"text/tabwriter"
+	"unicode"
 
 	"github.com/junioryono/billet/internal/app"
 	"github.com/junioryono/billet/internal/cli"
@@ -167,7 +169,7 @@ func printRebuilds(out io.Writer, settings config.GoldenSettings, views []rebuil
 		if r := v.Row; r != nil {
 			head = short(r.Head)
 			if r.PollDetail != "" {
-				head += " (" + r.PollDetail + ")"
+				head += " (" + printable(r.PollDetail) + ")"
 			}
 
 			if r.QueuedCommit != "" {
@@ -179,7 +181,8 @@ func printRebuilds(out io.Writer, settings config.GoldenSettings, views []rebuil
 			}
 
 			if r.LastOutcome != "" {
-				last = fmt.Sprintf("%s %s at %s: %s", r.LastOutcome, dash(r.LastGolden), r.LastAt, r.LastDetail)
+				last = fmt.Sprintf("%s %s at %s: %s", r.LastOutcome, dash(r.LastGolden), r.LastAt,
+					printable(r.LastDetail))
 			}
 		}
 
@@ -211,6 +214,17 @@ func describeRebuild(raw string, on bool) string {
 	}
 
 	return words
+}
+
+// printable is a recorded detail as written, or quoted when it holds a control character: a
+// refusal may quote what a repository's declaration wrote, and an escape never reaches the
+// operator's terminal bare.
+func printable(s string) string {
+	if strings.ContainsFunc(s, func(r rune) bool { return !unicode.IsPrint(r) && r != ' ' }) {
+		return strconv.Quote(s)
+	}
+
+	return s
 }
 
 // short is a commit's first twelve digits, or a dash for none.

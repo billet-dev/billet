@@ -3,14 +3,14 @@
 
 -- name: ReadGoldenRebuild :one
 SELECT repository_id, scope, head, head_etag, head_seen_at, poll_detail, queued_commit, queued_reason,
-       queued_at, building_golden, replaces, started_at, last_golden, last_outcome, last_detail, last_at,
+       queued_at, queued_against, building_golden, replaces, started_at, last_golden, last_outcome, last_detail, last_at,
        failed_head
   FROM golden_rebuilds
  WHERE repository_id = @repository_id;
 
 -- name: ListGoldenRebuilds :many
 SELECT repository_id, scope, head, head_etag, head_seen_at, poll_detail, queued_commit, queued_reason,
-       queued_at, building_golden, replaces, started_at, last_golden, last_outcome, last_detail, last_at,
+       queued_at, queued_against, building_golden, replaces, started_at, last_golden, last_outcome, last_detail, last_at,
        failed_head
   FROM golden_rebuilds
  ORDER BY scope, repository_id;
@@ -28,19 +28,30 @@ UPDATE golden_rebuilds
  WHERE repository_id = @repository_id;
 
 -- name: QueueGoldenRebuild :execrows
--- A rebuild owed at a head, a newer one overwriting an older; a change never at the head whose
--- last rebuild failed or was refused, which only a newer head asks again, and a cadence, which
--- counts from that rebuild's start, whatever the head.
+-- A rebuild owed at a head against the repository's newest golden, a newer one overwriting an
+-- older; none while one builds, whose golden is the newest that decides it once published; a
+-- change never at the head whose last rebuild failed or was refused, which only a newer head
+-- asks again, and a cadence whatever the head.
 UPDATE golden_rebuilds
-   SET queued_commit = @queued_commit, queued_reason = @queued_reason, queued_at = @queued_at
- WHERE repository_id = @repository_id AND (failed_head <> @queued_commit OR @queued_reason = 'cadence');
+   SET queued_commit = @queued_commit, queued_reason = @queued_reason, queued_at = @queued_at,
+       queued_against = @queued_against
+ WHERE repository_id = @repository_id AND building_golden = '' AND @queued_against <> ''
+   AND (failed_head <> @queued_commit OR @queued_reason = 'cadence');
 
 -- name: StartGoldenRebuild :execrows
 -- The owed rebuild asked: only the one owed at that head, and only while none builds, in the
 -- transaction that records its golden.
 UPDATE golden_rebuilds
    SET building_golden = @building_golden, replaces = @replaces, started_at = @started_at,
-       queued_commit = '', queued_reason = '', queued_at = ''
+       queued_commit = '', queued_reason = '', queued_at = '', queued_against = ''
+ WHERE repository_id = @repository_id AND building_golden = '' AND queued_commit = @queued_commit
+   AND @queued_commit <> '';
+
+-- name: DropGoldenRebuild :execrows
+-- An owed rebuild decided against a golden no longer the newest, forgotten without an outcome,
+-- so the next poll decides again against the newest: only the one owed at that head.
+UPDATE golden_rebuilds
+   SET queued_commit = '', queued_reason = '', queued_at = '', queued_against = ''
  WHERE repository_id = @repository_id AND building_golden = '' AND queued_commit = @queued_commit
    AND @queued_commit <> '';
 
@@ -58,7 +69,8 @@ UPDATE golden_rebuilds
 -- An owed rebuild that was never asked, its head not asked again: only the one owed at that
 -- head, and only while none builds.
 UPDATE golden_rebuilds
-   SET queued_commit = '', queued_reason = '', queued_at = '', last_golden = '', last_outcome = 'refused',
+   SET queued_commit = '', queued_reason = '', queued_at = '', queued_against = '', last_golden = '',
+       last_outcome = 'refused',
        last_detail = @last_detail, last_at = @last_at, failed_head = @queued_commit
  WHERE repository_id = @repository_id AND building_golden = '' AND queued_commit = @queued_commit
    AND @queued_commit <> '';

@@ -32,6 +32,10 @@ const (
 	// RebuildPublished is a rebuild whose golden was published; the golden it replaced, its
 	// repository's newest when it was asked, is retired with it.
 	RebuildPublished RebuildOutcome = "published"
+	// RebuildSuperseded is a rebuild whose golden was published after another golden of its
+	// repository, an operator's say, that was published since it was asked: it is retired
+	// itself, and the newer one stays the newest.
+	RebuildSuperseded RebuildOutcome = "superseded"
 	// RebuildFailed is a rebuild whose golden failed, or was ended before it published: its
 	// repository's newest golden stays its newest.
 	RebuildFailed RebuildOutcome = "failed"
@@ -55,6 +59,9 @@ type GoldenRebuild struct {
 	QueuedCommit string
 	QueuedReason RebuildReason
 	QueuedAt     string
+	// QueuedAgainst is the golden that was the repository's newest when the rebuild was owed;
+	// one owed against a golden no longer the newest is dropped and decided again.
+	QueuedAgainst string
 	// BuildingGolden is the golden its rebuild is building, empty for none, and Replaces the
 	// golden that was the repository's newest when it was asked; StartedAt is when the last
 	// rebuild was asked.

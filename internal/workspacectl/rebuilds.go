@@ -53,6 +53,10 @@ type Rebuilds struct {
 	// while the newest golden is still built at that commit.
 	polled       map[int64]time.Time
 	comparedWith map[int64]string
+	// waitUntil is when a repository's owed rebuild is asked again, in this process, after
+	// GitHub could not tell or no room was found: an ask costs GitHub's reads, so one that
+	// waits waits a poll, never every tick.
+	waitUntil map[int64]time.Time
 }
 
 // RebuildOption configures Rebuilds.
@@ -81,7 +85,7 @@ func NewRebuilds(a *alloc.Allocator, cfg *config.WorkspacesConfig, access Rebuil
 	}
 
 	r := &Rebuilds{alloc: a, cfg: cfg, access: access, log: log, now: time.Now, every: rebuildTick,
-		polled: map[int64]time.Time{}, comparedWith: map[int64]string{}}
+		polled: map[int64]time.Time{}, comparedWith: map[int64]string{}, waitUntil: map[int64]time.Time{}}
 	for _, opt := range opts {
 		opt(r)
 	}
@@ -137,9 +141,9 @@ func (r *Rebuilds) Pass(ctx context.Context) error {
 
 	// WHAT ENDED IS SETTLED WHATEVER THE POLICY SAYS NOW: a rebuild asked before it was
 	// turned off still publishes or fails, and its row says which.
-	for _, row := range rows {
-		if row.BuildingGolden != "" {
-			errs = append(errs, r.settle(ctx, row.RepositoryID))
+	for i := range rows {
+		if rows[i].BuildingGolden != "" {
+			errs = append(errs, r.settle(ctx, rows[i].RepositoryID))
 		}
 	}
 
@@ -224,6 +228,12 @@ func (r *Rebuilds) repository(ctx context.Context, settings config.GoldenSetting
 		return err
 	}
 
+	// WHILE ONE BUILDS NOTHING IS DECIDED: its golden, once published, is the newest a later
+	// change is compared with, so a change it already holds is never owed again.
+	if row.BuildingGolden != "" {
+		return nil
+	}
+
 	now := r.now()
 
 	if last, ok := r.polled[id]; !ok || now.Sub(last) >= settings.Poll {
@@ -292,7 +302,7 @@ func (r *Rebuilds) poll(ctx context.Context, w watched, row workspace.GoldenRebu
 	}
 
 	if reason, stale := staleBy(w, changes); stale {
-		queued, err := r.alloc.QueueGoldenRebuild(ctx, g.RepositoryID, g.Scope, changes.Head, reason)
+		queued, err := r.alloc.QueueGoldenRebuild(ctx, g.RepositoryID, g.Scope, changes.Head, reason, g.ID)
 		if err != nil {
 			return err
 		}
@@ -333,17 +343,15 @@ func staleBy(w watched, changes github.HeadChanges) (workspace.RebuildReason, bo
 	return "", false
 }
 
-// cadence owes a rebuild at the head last read once the newest golden, or the last rebuild's
-// start, is older than its declaration's cadence; never while one is owed or builds.
+// cadence owes a rebuild at the head last read once the newest golden, the last rebuild's start
+// and its outcome are each older than its declaration's cadence; never while one is owed or
+// builds, so a refused or failed one waits a whole cadence too.
 func (r *Rebuilds) cadence(ctx context.Context, w watched, row workspace.GoldenRebuild, now time.Time) error {
 	if !w.optedIn || w.rebuild.Every == 0 || row.Head == "" || row.QueuedCommit != "" || row.BuildingGolden != "" {
 		return nil
 	}
 
-	since := w.newest.PublishedAt
-	if row.StartedAt > since {
-		since = row.StartedAt
-	}
+	since := max(w.newest.PublishedAt, row.StartedAt, row.LastAt)
 
 	at, err := time.Parse(time.RFC3339Nano, since)
 	if err != nil {
@@ -355,7 +363,7 @@ func (r *Rebuilds) cadence(ctx context.Context, w watched, row workspace.GoldenR
 	}
 
 	queued, err := r.alloc.QueueGoldenRebuild(ctx, w.newest.RepositoryID, w.newest.Scope, row.Head,
-		workspace.RebuildCadence)
+		workspace.RebuildCadence, w.newest.ID)
 	if err == nil && queued {
 		r.log.Info("a golden is owed its cadence's rebuild", "repository", w.newest.Scope, "head", row.Head,
 			"every", w.rebuild.Every, "golden", w.newest.ID)
@@ -375,6 +383,39 @@ func (r *Rebuilds) ask(ctx context.Context, settings config.GoldenSettings, w wa
 		return nil
 	}
 
+	g := w.newest
+
+	// OWED AGAINST A GOLDEN NO LONGER THE NEWEST, another published since: what it was owed for
+	// may be held by the newest already, so it is forgotten, and the next poll, comparing the
+	// newest, decides again.
+	if row.QueuedAgainst != g.ID {
+		if _, err := r.alloc.DropGoldenRebuild(ctx, row.RepositoryID, row.QueuedCommit); err != nil {
+			return err
+		}
+
+		delete(r.comparedWith, row.RepositoryID)
+		delete(r.polled, row.RepositoryID)
+		r.log.Info("an owed rebuild was decided against a golden no longer the newest; it is decided again",
+			"repository", row.Scope, "against", row.QueuedAgainst, "newest", g.ID)
+
+		return nil
+	}
+
+	if until, ok := r.waitUntil[row.RepositoryID]; ok && now.Before(until) {
+		return nil
+	}
+
+	// THE CAP READ BEFORE GITHUB IS ASKED, so a rebuild that could not start costs nothing; the
+	// transaction that starts one counts it again.
+	building, err := r.alloc.GoldenRebuildsBuilding(ctx)
+	if err != nil {
+		return err
+	}
+
+	if building >= settings.MaxConcurrentBuilds {
+		return nil
+	}
+
 	if row.StartedAt != "" {
 		started, err := time.Parse(time.RFC3339Nano, row.StartedAt)
 		if err != nil {
@@ -387,15 +428,13 @@ func (r *Rebuilds) ask(ctx context.Context, settings config.GoldenSettings, w wa
 		}
 	}
 
-	g := w.newest
-
 	req := alloc.GoldenBuildRequest{Kind: workspace.GoldenRepository, Scope: g.Scope, Image: g.Image, VCPU: g.VCPU,
 		Memory: g.Memory, RequestedBy: "billet: rebuild of " + g.ID + " for its default branch at " +
 			row.QueuedCommit + " (" + string(row.QueuedReason) + ")"}
 
 	override, err := operatorsNetwork(g)
 	if err != nil {
-		return r.refuse(ctx, row, fmt.Sprintf("golden %s's recorded network does not read: %v", g.ID, err))
+		return r.refuse(ctx, w, row, fmt.Sprintf("golden %s's recorded network does not read: %v", g.ID, err))
 	}
 
 	req.Network = override
@@ -405,19 +444,20 @@ func (r *Rebuilds) ask(ctx context.Context, settings config.GoldenSettings, w wa
 	switch {
 	case err != nil && ctx.Err() != nil:
 		return ctx.Err()
-	case err != nil && github.Undecided(err):
+	case err != nil && (github.Undecided(err) || errors.Is(err, ErrReadElsewhere)):
+		r.waitUntil[row.RepositoryID] = now.Add(settings.Poll)
 		r.log.Info("a golden's rebuild waits: GitHub could not tell", "repository", g.Scope, "error", err)
 
 		return nil
 	case err != nil && errors.Is(err, alloc.ErrWorkspaceRefused):
-		return r.refuse(ctx, row, err.Error())
+		return r.refuse(ctx, w, row, err.Error())
 	case err != nil:
 		return err
 	case admitted.RepositoryID != g.RepositoryID:
-		return r.refuse(ctx, row, fmt.Sprintf("%s is repository %d now, and its golden is %d's", g.Scope,
+		return r.refuse(ctx, w, row, fmt.Sprintf("%s is repository %d now, and its golden is %d's", g.Scope,
 			admitted.RepositoryID, g.RepositoryID))
 	case admitted.Rebuild == "":
-		return r.refuse(ctx, row, fmt.Sprintf("its %s at %s does not say rebuild", goldenspec.Path,
+		return r.refuse(ctx, w, row, fmt.Sprintf("its %s at %s does not say rebuild", goldenspec.Path,
 			admitted.ApplicationCommit))
 	}
 
@@ -425,6 +465,7 @@ func (r *Rebuilds) ask(ctx context.Context, settings config.GoldenSettings, w wa
 
 	switch {
 	case errors.Is(err, alloc.ErrRebuildsAtCap), errors.Is(err, alloc.ErrNoCapacity):
+		r.waitUntil[row.RepositoryID] = now.Add(settings.Poll)
 		r.log.Info("a golden's rebuild waits for room", "repository", g.Scope, "reason", err)
 
 		return nil
@@ -432,21 +473,31 @@ func (r *Rebuilds) ask(ctx context.Context, settings config.GoldenSettings, w wa
 		return err
 	}
 
+	delete(r.waitUntil, row.RepositoryID)
 	r.log.Info("a golden's rebuild was asked", "repository", g.Scope, "golden", golden.ID, "replaces", g.ID,
 		"commit", admitted.ApplicationCommit, "reason", row.QueuedReason)
 
 	return nil
 }
 
-// refuse records an owed rebuild that will not be asked, for detail.
-func (r *Rebuilds) refuse(ctx context.Context, row workspace.GoldenRebuild, detail string) error {
+// refuse records an owed rebuild that will not be asked, for detail: a warning where the
+// repository opted in, and only a note where it did not, whose declaration was watched for
+// an opt-in it does not make.
+func (r *Rebuilds) refuse(ctx context.Context, w watched, row workspace.GoldenRebuild, detail string) error {
 	refused, err := r.alloc.RefuseGoldenRebuild(ctx, row.RepositoryID, row.QueuedCommit, detail)
-	if err == nil && refused {
-		r.log.Warn("a golden's rebuild was refused; its newest golden stays its newest", "repository", row.Scope,
-			"head", row.QueuedCommit, "detail", detail)
+	if err != nil || !refused {
+		return err
 	}
 
-	return err
+	level := slog.LevelWarn
+	if !w.optedIn {
+		level = slog.LevelInfo
+	}
+
+	r.log.Log(ctx, level, "a golden's rebuild was refused; its newest golden stays its newest",
+		"repository", row.Scope, "head", row.QueuedCommit, "detail", detail)
+
+	return nil
 }
 
 // settle records what became of a repository's rebuild once its golden says.
@@ -460,6 +511,9 @@ func (r *Rebuilds) settle(ctx context.Context, repositoryID int64) error {
 	case workspace.RebuildPublished:
 		r.log.Info("a golden's rebuild was published", "repository_id", repositoryID, "golden", got.Golden,
 			"retired", got.Retired)
+	case workspace.RebuildSuperseded:
+		r.log.Info("a golden's rebuild was retired: another golden was published since it was asked",
+			"repository_id", repositoryID, "golden", got.Golden)
 	case workspace.RebuildFailed:
 		r.log.Warn("a golden's rebuild failed; its newest golden stays its newest", "repository_id", repositoryID,
 			"golden", got.Golden)

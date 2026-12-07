@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/junioryono/billet/internal/config"
 	"github.com/junioryono/billet/internal/workspace"
@@ -112,12 +113,13 @@ func TestARebuildIsAskedOnceAndRetiresWhatItReplaced(t *testing.T) {
 		t.Fatalf("the golden recorded rebuild %q, want %q", old.Rebuild, aRebuild)
 	}
 
-	queued, err := a.QueueGoldenRebuild(ctx, rebuildRepo, rebuildScope, headTwo, workspace.RebuildChanged)
+	queued, err := a.QueueGoldenRebuild(ctx, rebuildRepo, rebuildScope, headTwo, workspace.RebuildChanged, old.ID)
 	if err != nil || !queued {
 		t.Fatalf("QueueGoldenRebuild = %v, %v", queued, err)
 	}
 
-	if r := rebuildOf(t, a); r.QueuedCommit != headTwo || r.QueuedReason != workspace.RebuildChanged {
+	if r := rebuildOf(t, a); r.QueuedCommit != headTwo || r.QueuedReason != workspace.RebuildChanged ||
+		r.QueuedAgainst != old.ID {
 		t.Fatalf("the row owes %+v", r)
 	}
 
@@ -188,7 +190,8 @@ func TestAFailedRebuildKeepsTheNewestAndIsNotAskedAgainAtItsHead(t *testing.T) {
 
 	old := operatorsGolden(t, a)
 
-	if _, err := a.QueueGoldenRebuild(ctx, rebuildRepo, rebuildScope, headTwo, workspace.RebuildTruncated); err != nil {
+	if _, err := a.QueueGoldenRebuild(ctx, rebuildRepo, rebuildScope, headTwo, workspace.RebuildTruncated,
+		old.ID); err != nil {
 		t.Fatal(err)
 	}
 
@@ -226,16 +229,16 @@ func TestAFailedRebuildKeepsTheNewestAndIsNotAskedAgainAtItsHead(t *testing.T) {
 		{headTwo, workspace.RebuildCadence, true},
 		{headThree, workspace.RebuildChanged, true},
 	} {
-		queued, err := a.QueueGoldenRebuild(ctx, rebuildRepo, rebuildScope, c.head, c.reason)
+		queued, err := a.QueueGoldenRebuild(ctx, rebuildRepo, rebuildScope, c.head, c.reason, old.ID)
 		if err != nil || queued != c.want {
 			t.Errorf("owed at %s for %s = %v, %v; want %v", c.head[:4], c.reason, queued, err, c.want)
 		}
 	}
 }
 
-// ONE BUILDS A REPOSITORY: a newer head while one builds is owed, and asked only once that
-// one is settled.
-func TestANewerHeadWhileOneBuildsWaitsForIt(t *testing.T) {
+// ONE BUILDS A REPOSITORY, AND NOTHING IS OWED WHILE IT DOES: its golden, once published, is the
+// newest a later change is decided against, so a change it already holds is never built twice.
+func TestNothingIsOwedWhileARebuildBuilds(t *testing.T) {
 	ctx := t.Context()
 
 	a, _ := newWorkspaceAllocator(t)
@@ -243,7 +246,8 @@ func TestANewerHeadWhileOneBuildsWaitsForIt(t *testing.T) {
 
 	old := operatorsGolden(t, a)
 
-	if _, err := a.QueueGoldenRebuild(ctx, rebuildRepo, rebuildScope, headTwo, workspace.RebuildChanged); err != nil {
+	if _, err := a.QueueGoldenRebuild(ctx, rebuildRepo, rebuildScope, headTwo, workspace.RebuildChanged,
+		old.ID); err != nil {
 		t.Fatal(err)
 	}
 
@@ -252,9 +256,12 @@ func TestANewerHeadWhileOneBuildsWaitsForIt(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if queued, err := a.QueueGoldenRebuild(ctx, rebuildRepo, rebuildScope, headThree,
-		workspace.RebuildChanged); err != nil || !queued {
-		t.Fatalf("owing a newer head = %v, %v", queued, err)
+	for _, reason := range []workspace.RebuildReason{workspace.RebuildChanged, workspace.RebuildTruncated,
+		workspace.RebuildCadence} {
+		if queued, err := a.QueueGoldenRebuild(ctx, rebuildRepo, rebuildScope, headThree, reason,
+			old.ID); err != nil || queued {
+			t.Fatalf("owing %s while one builds = %v, %v; want nothing owed", reason, queued, err)
+		}
 	}
 
 	if _, err := a.RequestGoldenRebuild(ctx, rebuildRequest(t, headThree), headThree, old.ID, 4); !errors.Is(err,
@@ -268,12 +275,119 @@ func TestANewerHeadWhileOneBuildsWaitsForIt(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if r := rebuildOf(t, a); r.QueuedCommit != headThree || r.BuildingGolden != "" {
-		t.Fatalf("the newer head is not owed after the first settled: %+v", r)
+	if queued, err := a.QueueGoldenRebuild(ctx, rebuildRepo, rebuildScope, headThree, workspace.RebuildChanged,
+		g.ID); err != nil || !queued {
+		t.Fatalf("owing a newer head once settled = %v, %v", queued, err)
 	}
 
 	if _, err := a.RequestGoldenRebuild(ctx, rebuildRequest(t, headThree), headThree, g.ID, 4); err != nil {
 		t.Fatalf("the newer head's rebuild: %v", err)
+	}
+}
+
+// AN OWED REBUILD IS DROPPED WITHOUT AN OUTCOME, its head owed again later: only the one owed.
+func TestAnOwedRebuildIsDroppedWithoutAnOutcome(t *testing.T) {
+	ctx := t.Context()
+
+	a, _ := newWorkspaceAllocator(t)
+
+	if _, err := a.QueueGoldenRebuild(ctx, rebuildRepo, rebuildScope, headTwo, workspace.RebuildChanged,
+		"g0"); err != nil {
+		t.Fatal(err)
+	}
+
+	if dropped, err := a.DropGoldenRebuild(ctx, rebuildRepo, headThree); err != nil || dropped {
+		t.Fatalf("dropping a head not owed = %v, %v", dropped, err)
+	}
+
+	if dropped, err := a.DropGoldenRebuild(ctx, rebuildRepo, headTwo); err != nil || !dropped {
+		t.Fatalf("DropGoldenRebuild = %v, %v", dropped, err)
+	}
+
+	r := rebuildOf(t, a)
+	if r.QueuedCommit != "" || r.QueuedAgainst != "" || r.LastOutcome != "" || r.FailedHead != "" {
+		t.Fatalf("the row after the drop: %+v", r)
+	}
+
+	if queued, err := a.QueueGoldenRebuild(ctx, rebuildRepo, rebuildScope, headTwo, workspace.RebuildChanged,
+		"g1"); err != nil || !queued {
+		t.Fatalf("owing the dropped head again = %v, %v", queued, err)
+	}
+}
+
+// A REBUILD PUBLISHED AFTER ANOTHER GOLDEN OF ITS REPOSITORY, published since it was asked, is
+// retired itself, and the newer golden stays the newest; one published and retired before its
+// settle is published, retiring nothing.
+func TestARebuildSupersededWhileItBuiltIsRetiredItself(t *testing.T) {
+	ctx := t.Context()
+
+	a, _ := newWorkspaceAllocator(t)
+	registerApplicationBuilder(t, a)
+
+	old := operatorsGolden(t, a)
+
+	if _, err := a.QueueGoldenRebuild(ctx, rebuildRepo, rebuildScope, headTwo, workspace.RebuildChanged,
+		old.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	g, err := a.RequestGoldenRebuild(ctx, rebuildRequest(t, headTwo), headTwo, old.ID, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	operators := operatorsGolden(t, a)
+	builtAndPublished(t, a, g)
+
+	got, err := a.SettleGoldenRebuild(ctx, rebuildRepo)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got.Outcome != workspace.RebuildSuperseded || got.Retired != g.ID {
+		t.Fatalf("settled %+v, want the rebuild superseded and retired", got)
+	}
+
+	for id, want := range map[string]workspace.GoldenState{g.ID: workspace.GoldenRetired,
+		operators.ID: workspace.GoldenPublished, old.ID: workspace.GoldenPublished} {
+		if st := goldenOf(t, a, id).State; st != want {
+			t.Errorf("golden %s is %s, want %s", id, st, want)
+		}
+	}
+
+	if r := rebuildOf(t, a); r.LastOutcome != workspace.RebuildSuperseded || !strings.Contains(r.LastDetail,
+		operators.ID) {
+		t.Fatalf("the row: %+v", r)
+	}
+
+	// PUBLISHED, THEN RETIRED BY AN OPERATOR BEFORE ITS SETTLE: published, nothing retired for it.
+	if _, err := a.QueueGoldenRebuild(ctx, rebuildRepo, rebuildScope, headThree, workspace.RebuildChanged,
+		operators.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	second, err := a.RequestGoldenRebuild(ctx, rebuildRequest(t, headThree), headThree, operators.ID, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	builtAndPublished(t, a, second)
+
+	if err := a.RetireGolden(ctx, second.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err = a.SettleGoldenRebuild(ctx, rebuildRepo)
+	if err != nil || got.Outcome != workspace.RebuildPublished || got.Retired != "" {
+		t.Fatalf("settling a rebuild retired before its settle = %+v, %v", got, err)
+	}
+
+	if st := goldenOf(t, a, operators.ID).State; st != workspace.GoldenPublished {
+		t.Fatalf("the golden it replaced is %s, want published still", st)
+	}
+
+	if r := rebuildOf(t, a); r.FailedHead != "" {
+		t.Fatalf("a rebuild that published recorded a failed head: %+v", r)
 	}
 }
 
@@ -296,7 +410,7 @@ func TestARebuildPastTheCapWritesNothing(t *testing.T) {
 		id    int64
 		scope string
 	}{{rebuildRepo, rebuildScope}, {otherRepo, "acme/other"}} {
-		if _, err := a.QueueGoldenRebuild(ctx, r.id, r.scope, headTwo, workspace.RebuildChanged); err != nil {
+		if _, err := a.QueueGoldenRebuild(ctx, r.id, r.scope, headTwo, workspace.RebuildChanged, old.ID); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -331,7 +445,8 @@ func TestARefusedRebuildIsRecorded(t *testing.T) {
 
 	a, _ := newWorkspaceAllocator(t)
 
-	if _, err := a.QueueGoldenRebuild(ctx, rebuildRepo, rebuildScope, headTwo, workspace.RebuildCadence); err != nil {
+	if _, err := a.QueueGoldenRebuild(ctx, rebuildRepo, rebuildScope, headTwo, workspace.RebuildCadence,
+		"g0"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -359,15 +474,17 @@ func TestARebuildIsHeldToItsWords(t *testing.T) {
 	registerApplicationBuilder(t, a)
 
 	for name, c := range map[string]struct {
-		id     int64
-		commit string
-		reason workspace.RebuildReason
+		id      int64
+		commit  string
+		reason  workspace.RebuildReason
+		against string
 	}{
-		"no repository id": {0, headTwo, workspace.RebuildChanged},
-		"a short commit":   {rebuildRepo, "2222", workspace.RebuildChanged},
-		"a reason unknown": {rebuildRepo, headTwo, "whim"},
+		"no repository id":  {0, headTwo, workspace.RebuildChanged, "g0"},
+		"a short commit":    {rebuildRepo, "2222", workspace.RebuildChanged, "g0"},
+		"a reason unknown":  {rebuildRepo, headTwo, "whim", "g0"},
+		"against no golden": {rebuildRepo, headTwo, workspace.RebuildChanged, ""},
 	} {
-		if _, err := a.QueueGoldenRebuild(ctx, c.id, rebuildScope, c.commit, c.reason); !errors.Is(err,
+		if _, err := a.QueueGoldenRebuild(ctx, c.id, rebuildScope, c.commit, c.reason, c.against); !errors.Is(err,
 			ErrWorkspaceRefused) {
 			t.Errorf("%s: QueueGoldenRebuild = %v, want ErrWorkspaceRefused", name, err)
 		}
@@ -388,5 +505,70 @@ func TestARebuildIsHeldToItsWords(t *testing.T) {
 
 	if goldenCount(t, a) != 0 {
 		t.Fatal("a refused golden was recorded")
+	}
+}
+
+// THE CAP COUNTS REBUILDS ALONE: an operator's build still building takes none of it.
+func TestAnOperatorsBuildTakesNoneOfTheCap(t *testing.T) {
+	ctx := t.Context()
+
+	a, _ := newWorkspaceAllocator(t)
+	registerApplicationBuilder(t, a)
+
+	old := operatorsGolden(t, a)
+
+	if _, _, err := a.RequestGoldenBuild(ctx, rebuildRequest(t, appCommit)); err != nil {
+		t.Fatalf("an operator's build: %v", err)
+	}
+
+	if _, err := a.QueueGoldenRebuild(ctx, rebuildRepo, rebuildScope, headTwo, workspace.RebuildChanged,
+		old.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := a.RequestGoldenRebuild(ctx, rebuildRequest(t, headTwo), headTwo, old.ID, 1); err != nil {
+		t.Fatalf("a rebuild beside an operator's build at a cap of one: %v", err)
+	}
+
+	if n, err := a.GoldenRebuildsBuilding(ctx); err != nil || n != 1 {
+		t.Fatalf("GoldenRebuildsBuilding = %d, %v; want 1", n, err)
+	}
+
+	if _, err := a.RequestGoldenRebuild(ctx, rebuildRequest(t, headTwo), headTwo, old.ID, 0); !errors.Is(err,
+		ErrWorkspaceRefused) {
+		t.Fatalf("a cap of none = %v, want ErrWorkspaceRefused", err)
+	}
+}
+
+// TWO GOLDENS PUBLISHED AT ONE INSTANT: the earlier-made is the newest, as a create reads it, and a
+// rebuild that published with the golden it replaced retires nothing.
+func TestARebuildPublishedWithWhatItReplacedRetiresNothing(t *testing.T) {
+	ctx := t.Context()
+
+	at := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+	a, _ := newWorkspaceAllocator(t, WithClock(func() time.Time { return at }))
+	registerApplicationBuilder(t, a)
+
+	old := operatorsGolden(t, a)
+
+	if _, err := a.QueueGoldenRebuild(ctx, rebuildRepo, rebuildScope, headTwo, workspace.RebuildChanged,
+		old.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	g, err := a.RequestGoldenRebuild(ctx, rebuildRequest(t, headTwo), headTwo, old.ID, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	builtAndPublished(t, a, g)
+
+	got, err := a.SettleGoldenRebuild(ctx, rebuildRepo)
+	if err != nil || got.Outcome != workspace.RebuildPublished || got.Retired != "" {
+		t.Fatalf("settled %+v, %v; want published, nothing retired", got, err)
+	}
+
+	if st := goldenOf(t, a, old.ID).State; st != workspace.GoldenPublished {
+		t.Fatalf("the newest golden was retired: %s", st)
 	}
 }

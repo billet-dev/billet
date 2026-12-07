@@ -3,13 +3,16 @@ package workspacectl
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/junioryono/billet/internal/alloc"
 	"github.com/junioryono/billet/internal/config"
 	"github.com/junioryono/billet/internal/github"
+	"github.com/junioryono/billet/internal/nodeapi"
 	"github.com/junioryono/billet/internal/workspace"
 )
 
@@ -33,13 +36,18 @@ type changesAccess struct {
 	asked [][2]string
 }
 
-func (a *changesAccess) ChangesSince(_ context.Context, _ string, _ int64, base, etag string) (
+func (a *changesAccess) ChangesSince(_ context.Context, repository string, id int64, base, etag string) (
 	github.HeadChanges, error,
 ) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
 	a.asked = append(a.asked, [2]string{base, etag})
+
+	// AS GITHUB WOULD: another repository's name or id is not the one its token reads.
+	if repository != netRepository || id != netRepoID {
+		return github.HeadChanges{}, fmt.Errorf("%w: asked of %s (%d)", github.ErrRepositoryMoved, repository, id)
+	}
 
 	if a.err != nil {
 		return github.HeadChanges{}, a.err
@@ -94,7 +102,10 @@ type rebuildHarness struct {
 func newRebuildHarness(t *testing.T, settings config.WorkspaceGoldensConfig) *rebuildHarness {
 	t.Helper()
 
-	h := &rebuildHarness{networkHarness: newNetworkHarness(t, ceiling), now: time.Now()}
+	// ONE CLOCK FOR THE LOOP AND THE LEDGER, as a deployment has: a cadence counts from times
+	// the ledger wrote.
+	h := &rebuildHarness{now: time.Now()}
+	h.networkHarness = newNetworkHarnessWith(t, ceiling, nodeapi.Version, alloc.WithClock(h.clock))
 	h.cfg.Goldens = &settings
 	h.changes = &changesAccess{countingAccess: h.access}
 
@@ -246,7 +257,11 @@ func TestAWatchedChangeRebuildsTheGolden(t *testing.T) {
 		t.Fatalf("the rebuild was asked as %+v", rebuilt)
 	}
 
-	// ONE BUILDS: a pass while it builds asks nothing more.
+	// ONE BUILDS, AND NOTHING IS DECIDED WHILE IT DOES: a later head changing a watched path is
+	// neither read nor owed, since the rebuild, once published, is what it is compared with.
+	h.changes.answers(rebuildLaterHead, false, "package-lock.json")
+	h.declaresAt(optedIn, rebuildLaterHead)
+	reads := len(h.changes.reads())
 	h.advance(10 * time.Minute)
 	h.pass(t)
 
@@ -254,8 +269,18 @@ func TestAWatchedChangeRebuildsTheGolden(t *testing.T) {
 		t.Fatalf("a pass while it builds: %+v", got)
 	}
 
+	if n := len(h.changes.reads()); n != reads {
+		t.Fatalf("GitHub was asked %d times while a rebuild built", n-reads)
+	}
+
 	h.carried(t, rebuilt.ID, true)
 	h.pass(t)
+
+	// THE NEXT POLL COMPARES THE REBUILD'S COMMIT, never the golden it replaced, and plainly.
+	all := h.changes.reads()
+	if last := all[len(all)-1]; last != [2]string{rebuildHead, ""} {
+		t.Fatalf("the poll after the publish read %v, want the rebuild's commit asked plainly", last)
+	}
 
 	if st := goldenState(t, h, h.golden.ID); st != workspace.GoldenRetired {
 		t.Fatalf("the replaced golden is %s, want retired", st)
@@ -314,6 +339,15 @@ func TestATruncatedComparisonOwesARebuild(t *testing.T) {
 	if row.BuildingGolden == "" || row.LastOutcome != "" {
 		t.Fatalf("after a truncated comparison, the row is %+v", row)
 	}
+
+	g, err := h.a.Golden(t.Context(), row.BuildingGolden)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !strings.Contains(g.RequestedBy, "("+string(workspace.RebuildTruncated)+")") {
+		t.Fatalf("the rebuild was asked as %q, want it owed for a truncated comparison", g.RequestedBy)
+	}
 }
 
 // A POLL THAT COULD NOT TELL OWES NOTHING and says why; the next that can tell clears it.
@@ -321,12 +355,17 @@ func TestAPollThatCouldNotTellOwesNothing(t *testing.T) {
 	t.Parallel()
 
 	h := newRebuildHarness(t, config.WorkspaceGoldensConfig{Rebuild: true, Poll: "1m"})
-	h.changes.fails(errors.New("github: read the default branch's head: the request failed"))
-
+	h.changes.answers(rebuildHead, false, "README.md")
 	h.pass(t)
 
+	h.changes.fails(errors.New("github: read the default branch's head: the request failed"))
+	h.advance(time.Minute)
+	h.pass(t)
+
+	// THE HEAD LAST READ IS KEPT, which a cadence counts from.
 	row := h.row(t)
-	if row.QueuedCommit != "" || row.BuildingGolden != "" || !strings.Contains(row.PollDetail, "could not tell") {
+	if row.QueuedCommit != "" || row.BuildingGolden != "" || !strings.Contains(row.PollDetail, "could not tell") ||
+		row.Head != rebuildHead || row.HeadETag != `"`+rebuildHead+`"` {
 		t.Fatalf("after a poll that could not tell, the row is %+v", row)
 	}
 
@@ -362,26 +401,30 @@ func TestRebuildsOffAskNothing(t *testing.T) {
 func TestARebuildNoLongerAdmittedIsRefused(t *testing.T) {
 	t.Parallel()
 
-	for name, set := range map[string]func(h *rebuildHarness){
-		"a declaration that no longer opts in": func(h *rebuildHarness) { h.declaresAt(appDeclaration, rebuildHead) },
-		"an image no longer allowed": func(h *rebuildHarness) {
+	for name, tc := range map[string]struct {
+		set  func(h *rebuildHarness)
+		says string
+	}{
+		"a declaration that no longer opts in": {func(h *rebuildHarness) { h.declaresAt(appDeclaration, rebuildHead) },
+			"does not say rebuild"},
+		"an image no longer allowed": {func(h *rebuildHarness) {
 			h.declaresAt(optedIn, rebuildHead)
 			h.cfg.GoldenImages = []string{"another-image@verified"}
-		},
+		}, "golden_images"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
 			h := newRebuildHarness(t, config.WorkspaceGoldensConfig{Rebuild: true})
 			h.changes.answers(rebuildHead, false, ".billet/golden.yaml")
-			set(h)
+			tc.set(h)
 
 			h.pass(t)
 
 			row := h.row(t)
 			if row.BuildingGolden != "" || row.QueuedCommit != "" || row.LastOutcome != workspace.RebuildRefused ||
-				row.FailedHead != rebuildHead {
-				t.Fatalf("the row is %+v", row)
+				row.FailedHead != rebuildHead || !strings.Contains(row.LastDetail, tc.says) {
+				t.Fatalf("the row is %+v, want a refusal saying %q", row, tc.says)
 			}
 
 			if st := goldenState(t, h, h.golden.ID); st != workspace.GoldenPublished {
@@ -449,7 +492,15 @@ func TestACadenceRebuildsWithNothingChanged(t *testing.T) {
 		t.Fatalf("before its cadence, the row is %+v", row)
 	}
 
-	h.advance(25 * time.Hour)
+	// A DAY'S CADENCE IS A DAY: nothing at 23 hours.
+	h.advance(23 * time.Hour)
+	h.pass(t)
+
+	if row := h.row(t); row.QueuedCommit != "" || row.BuildingGolden != "" {
+		t.Fatalf("an hour before its cadence, the row is %+v", row)
+	}
+
+	h.advance(2 * time.Hour)
 	h.pass(t)
 
 	row := h.row(t)
@@ -517,4 +568,266 @@ func TestRebuildsNeedWhatTheyAsk(t *testing.T) {
 		}
 	}
 
+}
+
+// A CADENCE REFUSED WAITS A WHOLE CADENCE, never asked again every pass: its declaration no longer
+// opts in, so admission refuses it once, and nothing is read of GitHub again until the next.
+func TestARefusedCadenceWaitsAWholeCadence(t *testing.T) {
+	t.Parallel()
+
+	h := newRebuildHarness(t, config.WorkspaceGoldensConfig{Rebuild: true, MinInterval: "0s"})
+	h.changes.answers(appCommit, false)
+	h.pass(t)
+
+	h.declaresAt(appDeclaration, appCommit)
+	h.advance(25 * time.Hour)
+	h.pass(t)
+
+	refused := h.row(t)
+	if refused.LastOutcome != workspace.RebuildRefused || refused.QueuedCommit != "" {
+		t.Fatalf("past its cadence, the row is %+v, want refused", refused)
+	}
+
+	reads := h.access.read.Load()
+
+	for range 5 {
+		h.advance(30 * time.Second)
+		h.pass(t)
+	}
+
+	if got := h.row(t); got.LastAt != refused.LastAt || got.QueuedCommit != "" {
+		t.Fatalf("a refused cadence was asked again: %+v", got)
+	}
+
+	if n := h.access.read.Load(); n != reads {
+		t.Fatalf("the declaration was read %d times more after its cadence was refused", n-reads)
+	}
+}
+
+// A REPOSITORY WHOSE NAME NOW NAMES ANOTHER IS SAID SO, AND OWES NOTHING.
+func TestAMovedRepositoryOwesNothing(t *testing.T) {
+	t.Parallel()
+
+	h := newRebuildHarness(t, config.WorkspaceGoldensConfig{Rebuild: true})
+	h.changes.fails(fmt.Errorf("%w: repository 9 now", github.ErrRepositoryMoved))
+
+	h.pass(t)
+
+	row := h.row(t)
+	if !strings.Contains(row.PollDetail, "names another repository") || strings.Contains(row.PollDetail,
+		"could not tell") || row.QueuedCommit != "" {
+		t.Fatalf("the row is %+v", row)
+	}
+}
+
+// GITHUB'S TAG IS SENT ONLY FOR THE COMMIT IT WAS COMPARED WITH: in the same process, against the
+// same golden; a process that never compared, or a newer golden at another commit, asks plainly.
+func TestATagIsSentOnlyForTheCommitItWasComparedWith(t *testing.T) {
+	t.Parallel()
+
+	h := newRebuildHarness(t, config.WorkspaceGoldensConfig{Rebuild: true, Poll: "1m"})
+	h.changes.answers(rebuildHead, false, "README.md")
+	tag := `"` + rebuildHead + `"`
+
+	h.pass(t)
+	h.advance(time.Minute)
+	h.pass(t)
+
+	if reads := h.changes.reads(); len(reads) != 2 || reads[1] != [2]string{appCommit, tag} {
+		t.Fatalf("reads = %v, want the second on the tag", reads)
+	}
+
+	// A RESTART asks plainly.
+	again, err := NewRebuilds(h.a, h.cfg, h.changes, nil, WithRebuildClock(h.clock))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := again.Pass(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	if reads := h.changes.reads(); reads[len(reads)-1] != [2]string{appCommit, ""} {
+		t.Fatalf("after a restart, the read was %v, want plain", reads[len(reads)-1])
+	}
+
+	// A NEWER GOLDEN AT ANOTHER COMMIT is compared plainly, by the first loop too.
+	h.declaresAt(optedIn, rebuildHead)
+	newer := h.publish(t, nil)
+	h.advance(time.Minute)
+	h.pass(t)
+
+	if reads := h.changes.reads(); reads[len(reads)-1] != [2]string{newer.ApplicationCommit, ""} {
+		t.Fatalf("after a newer golden, the read was %v, want its commit asked plainly", reads[len(reads)-1])
+	}
+}
+
+// AN OWED REBUILD DECIDED AGAINST A GOLDEN NO LONGER THE NEWEST IS DROPPED, never built for what
+// the newest may hold, and decided again against the newest.
+func TestARebuildOwedAgainstAnOlderGoldenIsDecidedAgain(t *testing.T) {
+	t.Parallel()
+
+	h := newRebuildHarness(t, config.WorkspaceGoldensConfig{Rebuild: true, Poll: "1m", MinInterval: "1h"})
+
+	// OWED, and held by min_interval behind a rebuild that failed at another head.
+	h.changes.answers(rebuildHead, false, "package-lock.json")
+	h.declaresAt(optedIn, rebuildHead)
+	h.pass(t)
+	h.carried(t, h.row(t).BuildingGolden, false)
+
+	h.changes.answers(rebuildLaterHead, false, "package-lock.json")
+	h.advance(time.Minute)
+	h.pass(t)
+
+	if row := h.row(t); row.QueuedCommit != rebuildLaterHead || row.QueuedAgainst != h.golden.ID {
+		t.Fatalf("the row is %+v, want owed at the later head against %s", row, h.golden.ID)
+	}
+
+	// AN OPERATOR PUBLISHES A NEWER GOLDEN AT THAT HEAD.
+	h.declaresAt(optedIn, rebuildLaterHead)
+	newer := h.publish(t, nil)
+
+	h.changes.answers(rebuildLaterHead, false)
+	h.advance(time.Minute)
+	h.pass(t)
+
+	if row := h.row(t); row.QueuedCommit != "" || row.BuildingGolden != "" {
+		t.Fatalf("an owed rebuild against an older golden survived a newer one: %+v", row)
+	}
+
+	h.advance(2 * time.Hour)
+	h.pass(t)
+
+	if row := h.row(t); row.BuildingGolden != "" || row.QueuedCommit != "" {
+		t.Fatalf("the newer golden at the head was rebuilt: %+v", row)
+	}
+
+	if st := goldenState(t, h, newer.ID); st != workspace.GoldenPublished {
+		t.Fatalf("the operator's golden is %s", st)
+	}
+}
+
+// A REBUILD GITHUB COULD NOT ADMIT WAITS A POLL, never asking again every pass.
+func TestARebuildGitHubCouldNotAdmitWaitsAPoll(t *testing.T) {
+	t.Parallel()
+
+	h := newRebuildHarness(t, config.WorkspaceGoldensConfig{Rebuild: true, Poll: "5m"})
+	h.changes.answers(rebuildHead, false, "package-lock.json")
+
+	h.access.mu.Lock()
+	h.access.goldenErr = fmt.Errorf("%w: the token source did not answer", github.ErrTokenUnavailable)
+	h.access.mu.Unlock()
+
+	h.pass(t)
+
+	row := h.row(t)
+	if row.QueuedCommit != rebuildHead || row.BuildingGolden != "" || row.LastOutcome != "" {
+		t.Fatalf("after GitHub could not tell, the row is %+v, want still owed", row)
+	}
+
+	reads := h.access.read.Load()
+
+	for range 5 {
+		h.advance(30 * time.Second)
+		h.pass(t)
+	}
+
+	if n := h.access.read.Load(); n != reads {
+		t.Fatalf("an owed rebuild was admitted %d times more inside a poll", n-reads)
+	}
+
+	h.access.mu.Lock()
+	h.access.goldenErr = nil
+	h.access.mu.Unlock()
+	h.declaresAt(optedIn, rebuildHead)
+
+	h.advance(5 * time.Minute)
+	h.pass(t)
+
+	if row := h.row(t); row.BuildingGolden == "" {
+		t.Fatalf("a poll later, the rebuild was not asked: %+v", row)
+	}
+}
+
+// WHAT ENDED IS SETTLED WHATEVER THE POLICY SAYS NOW: a rebuild asked before rebuilds were turned
+// off still publishes, and the golden it replaced is retired.
+func TestARebuildIsSettledAfterRebuildsAreTurnedOff(t *testing.T) {
+	t.Parallel()
+
+	h := newRebuildHarness(t, config.WorkspaceGoldensConfig{Rebuild: true})
+	h.changes.answers(rebuildHead, false, "package-lock.json")
+	h.declaresAt(optedIn, rebuildHead)
+	h.pass(t)
+
+	rebuilt := h.row(t).BuildingGolden
+	if rebuilt == "" {
+		t.Fatal("nothing was asked")
+	}
+
+	h.cfg.Goldens.Rebuild = false
+	h.carried(t, rebuilt, true)
+	h.pass(t)
+
+	if row := h.row(t); row.LastOutcome != workspace.RebuildPublished || row.BuildingGolden != "" {
+		t.Fatalf("with rebuilds off, the row is %+v", row)
+	}
+
+	if st := goldenState(t, h, h.golden.ID); st != workspace.GoldenRetired {
+		t.Fatalf("the replaced golden is %s, want retired", st)
+	}
+}
+
+// A SPENT CAP ASKS GITHUB NOTHING: with another repository's rebuild building at a cap of one, an
+// owed rebuild is not admitted, its declaration unread, and stays owed.
+func TestASpentCapAsksGitHubNothing(t *testing.T) {
+	t.Parallel()
+
+	h := newRebuildHarness(t, config.WorkspaceGoldensConfig{Rebuild: true, MaxConcurrentBuilds: 1})
+
+	other := h.golden
+	other.RepositoryID, other.Scope = netRepoID+1, "acme/other"
+
+	if _, err := h.a.QueueGoldenRebuild(t.Context(), other.RepositoryID, other.Scope, rebuildHead,
+		workspace.RebuildChanged, "g0"); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := h.a.RequestGoldenRebuild(t.Context(), alloc.GoldenBuildRequest{Scope: other.Scope,
+		RepositoryID: other.RepositoryID, Image: netImage, VCPU: 2, Memory: 4 * config.GiB,
+		RequestedBy: "test"}, rebuildHead, "g0", 1); err != nil {
+		t.Fatalf("the other repository's rebuild: %v", err)
+	}
+
+	h.changes.answers(rebuildHead, false, "package-lock.json")
+	reads := h.access.read.Load()
+
+	h.pass(t)
+
+	if row := h.row(t); row.QueuedCommit != rebuildHead || row.BuildingGolden != "" {
+		t.Fatalf("at a spent cap, the row is %+v, want still owed", row)
+	}
+
+	if n := h.access.read.Load(); n != reads {
+		t.Fatalf("at a spent cap, the declaration was read %d times", n-reads)
+	}
+}
+
+// A DECLARATION READ FROM ANOTHER REPOSITORY, a rename between two reads, leaves the rebuild owed
+// to be asked again, never refused.
+func TestADeclarationReadElsewhereLeavesItOwed(t *testing.T) {
+	t.Parallel()
+
+	h := newRebuildHarness(t, config.WorkspaceGoldensConfig{Rebuild: true})
+	h.changes.answers(rebuildHead, false, "package-lock.json")
+
+	h.access.mu.Lock()
+	h.access.golden = github.GoldenFile{RepositoryID: netRepoID + 1, Repository: netRepository, Commit: rebuildHead,
+		Raw: []byte(optedIn), Found: true}
+	h.access.mu.Unlock()
+
+	h.pass(t)
+
+	if row := h.row(t); row.QueuedCommit != rebuildHead || row.LastOutcome != "" || row.FailedHead != "" {
+		t.Fatalf("after a declaration read elsewhere, the row is %+v, want still owed", row)
+	}
 }

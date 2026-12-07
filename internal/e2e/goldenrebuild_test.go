@@ -5,6 +5,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/junioryono/billet/internal/alloc"
 	"github.com/junioryono/billet/internal/config"
@@ -24,10 +25,30 @@ const (
 type rebuildAccess struct {
 	buildTokenAccess
 
-	mu     sync.Mutex
-	head   string
-	files  []string
-	polled int
+	mu    sync.Mutex
+	head  string
+	files []string
+}
+
+// rebuildClock is the rebuild loop's clock, which the test moves past a poll so the loop asks
+// again only when the test says.
+type rebuildClock struct {
+	mu sync.Mutex
+	at time.Time
+}
+
+func (c *rebuildClock) now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return c.at
+}
+
+func (c *rebuildClock) advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.at = c.at.Add(d)
 }
 
 func (a *rebuildAccess) at(head string, files ...string) {
@@ -51,8 +72,6 @@ func (a *rebuildAccess) ChangesSince(_ context.Context, repository string, repos
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
-	a.polled++
-
 	return github.HeadChanges{RepositoryID: repositoryID, Repository: repository, Head: a.head,
 		ETag: `"` + a.head + `"`, Compared: base != a.head, Files: a.files}, nil
 }
@@ -67,7 +86,10 @@ func TestARepositorysGoldenIsRebuiltThroughTheWholeWire(t *testing.T) {
 	access := &rebuildAccess{}
 	access.at(e2eAppCommit)
 
+	clock := &rebuildClock{at: time.Now()}
+
 	s := newStack(t, append(workspaceStackOpts(host, gate), withWriteAccess(access),
+		withRebuilds(workspacectl.WithRebuildClock(clock.now)),
 		withAlsoConfigure(func(c *config.Config) {
 			c.Server.Workspaces.Goldens = &config.WorkspaceGoldensConfig{Rebuild: true, Poll: "1m",
 				MinInterval: "0s"}
@@ -91,8 +113,10 @@ func TestARepositorysGoldenIsRebuiltThroughTheWholeWire(t *testing.T) {
 		t.Fatalf("the first golden is %s (%q)", got.State, got.Detail)
 	}
 
-	// THE DEFAULT BRANCH MOVES, changing a path the declaration watches.
+	// THE DEFAULT BRANCH MOVES, changing a path the declaration watches, and the loop's clock
+	// passes its poll, so whatever it read before is asked again.
 	access.at(e2eRebuildHead, "compose.yaml", "README.md")
+	clock.advance(2 * time.Minute)
 
 	var row workspace.GoldenRebuild
 

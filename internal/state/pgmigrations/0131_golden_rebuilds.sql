@@ -20,6 +20,7 @@ CREATE TABLE golden_rebuilds (
     queued_commit text NOT NULL DEFAULT '',
     queued_reason text NOT NULL DEFAULT '',
     queued_at text NOT NULL DEFAULT '',
+    queued_against text NOT NULL DEFAULT '',
     building_golden text NOT NULL DEFAULT '',
     replaces text NOT NULL DEFAULT '',
     started_at text NOT NULL DEFAULT '',

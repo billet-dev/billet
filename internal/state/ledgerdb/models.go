@@ -297,6 +297,7 @@ type GoldenRebuild struct {
 	QueuedCommit   string
 	QueuedReason   string
 	QueuedAt       string
+	QueuedAgainst  string
 	BuildingGolden string
 	Replaces       string
 	StartedAt      string

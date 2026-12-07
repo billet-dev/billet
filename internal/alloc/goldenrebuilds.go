@@ -27,8 +27,8 @@ func (a *Allocator) GoldenRebuilds(ctx context.Context) ([]workspace.GoldenRebui
 		}
 
 		out = make([]workspace.GoldenRebuild, 0, len(rows))
-		for _, r := range rows {
-			out = append(out, rebuildFrom(r))
+		for i := range rows {
+			out = append(out, rebuildFrom(&rows[i]))
 		}
 
 		return nil
@@ -54,7 +54,7 @@ func (a *Allocator) GoldenRebuildOf(ctx context.Context, repositoryID int64) (wo
 			return fmt.Errorf("alloc: read repository %d's golden rebuilds: %w", repositoryID, err)
 		}
 
-		out, found = rebuildFrom(r), true
+		out, found = rebuildFrom(&r), true
 
 		return nil
 	})
@@ -87,13 +87,16 @@ func (a *Allocator) RecordGoldenPoll(ctx context.Context, repositoryID int64, sc
 	})
 }
 
-// QueueGoldenRebuild owes a repository a rebuild at commit for reason, a newer one taking an
-// older's place, and says whether it is owed: a change is never owed again at the head whose
-// last rebuild failed or was refused.
+// QueueGoldenRebuild owes a repository a rebuild at commit for reason, decided against
+// against, the repository's newest golden; a newer one takes an older's place. It says whether
+// it is owed: never while one builds, whose golden decides it once published, and a change
+// never again at the head whose last rebuild failed or was refused.
 func (a *Allocator) QueueGoldenRebuild(ctx context.Context, repositoryID int64, scope, commit string,
-	reason workspace.RebuildReason,
+	reason workspace.RebuildReason, against string,
 ) (bool, error) {
 	switch {
+	case against == "":
+		return false, fmt.Errorf("%w: a rebuild is owed against the golden it would replace", ErrWorkspaceRefused)
 	case repositoryID <= 0 || scope == "":
 		return false, fmt.Errorf("%w: a rebuild's repository is named by GitHub's id and its name",
 			ErrWorkspaceRefused)
@@ -114,7 +117,7 @@ func (a *Allocator) QueueGoldenRebuild(ctx context.Context, repositoryID int64, 
 		}
 
 		rows, err := q.QueueGoldenRebuild(ctx, ledgerdb.QueueGoldenRebuildParams{RepositoryID: repositoryID,
-			QueuedCommit: commit, QueuedReason: string(reason), QueuedAt: ts(a.now())})
+			QueuedCommit: commit, QueuedReason: string(reason), QueuedAt: ts(a.now()), QueuedAgainst: against})
 		if err != nil {
 			return fmt.Errorf("alloc: owe repository %d a rebuild: %w", repositoryID, err)
 		}
@@ -201,6 +204,45 @@ func (a *Allocator) RefuseGoldenRebuild(ctx context.Context, repositoryID int64,
 	return refused, err
 }
 
+// DropGoldenRebuild forgets an owed rebuild decided against a golden no longer the newest,
+// recording no outcome, so the next poll decides again: only the one owed at queued, and only
+// while none builds.
+func (a *Allocator) DropGoldenRebuild(ctx context.Context, repositoryID int64, queued string) (bool, error) {
+	var dropped bool
+
+	err := a.db.Tx(ctx, func(tx *sql.Tx) error {
+		rows, err := state.WriteQueries(tx).DropGoldenRebuild(ctx, ledgerdb.DropGoldenRebuildParams{
+			RepositoryID: repositoryID, QueuedCommit: queued})
+		if err != nil {
+			return fmt.Errorf("alloc: drop repository %d's owed rebuild: %w", repositoryID, err)
+		}
+
+		dropped = rows == 1
+
+		return nil
+	})
+
+	return dropped, err
+}
+
+// GoldenRebuildsBuilding is how many rebuilds are building across the deployment: a read to
+// skip asking GitHub when the cap is spent, never the gate itself, which RequestGoldenRebuild
+// counts in its own transaction.
+func (a *Allocator) GoldenRebuildsBuilding(ctx context.Context) (int, error) {
+	var n int64
+
+	err := a.db.View(ctx, func(tx querier) error {
+		var err error
+		if n, err = state.ReadQueries(tx).CountBuildingGoldenRebuilds(ctx); err != nil {
+			return fmt.Errorf("alloc: count the rebuilds building: %w", err)
+		}
+
+		return nil
+	})
+
+	return int(n), err
+}
+
 // RebuildSettled is what SettleGoldenRebuild found of a repository's rebuild.
 type RebuildSettled struct {
 	// Outcome is what became of it, empty while it builds or when none was building.
@@ -244,6 +286,27 @@ func (a *Allocator) SettleGoldenRebuild(ctx context.Context, repositoryID int64)
 		case workspace.GoldenBuilding, workspace.GoldenPublishing:
 			return nil
 		case workspace.GoldenPublished:
+			newer, err := publishedSinceAskedTx(ctx, q, golden, row.Replaces)
+			if err != nil {
+				return err
+			}
+
+			// ANOTHER GOLDEN PUBLISHED SINCE IT WAS ASKED, an operator's say, is what its
+			// repository chose since: the rebuild, built against what that one replaced, is
+			// retired itself rather than displace it.
+			if newer != "" {
+				if err := setGoldenTx(ctx, q, a, golden.ID, workspace.GoldenPublished, workspace.GoldenRetired,
+					"superseded by golden "+newer+", published since this rebuild was asked"); err != nil {
+					return err
+				}
+
+				settle.LastOutcome = string(workspace.RebuildSuperseded)
+				settle.LastDetail = "published, then retired: golden " + newer + " was published since it was asked"
+				out.Retired = golden.ID
+
+				break
+			}
+
 			settle.LastOutcome = string(workspace.RebuildPublished)
 
 			retired, err := retireReplacedTx(ctx, q, a, golden, row.Replaces)
@@ -257,6 +320,17 @@ func (a *Allocator) SettleGoldenRebuild(ctx context.Context, repositoryID int64)
 			} else {
 				settle.LastDetail = "published"
 			}
+		case workspace.GoldenRetired, workspace.GoldenRemoving, workspace.GoldenRemoved:
+			// PUBLISHED AND MOVED ON BEFORE THIS SETTLE, an operator's retirement say: it was
+			// built, and nothing of its repository's is retired for it.
+			if golden.PublishedAt != "" {
+				settle.LastOutcome = string(workspace.RebuildPublished)
+				settle.LastDetail = boundDetail(fmt.Sprintf("published, and %s before it was settled", golden.State))
+
+				break
+			}
+
+			fallthrough
 		default:
 			settle.LastOutcome = string(workspace.RebuildFailed)
 			settle.LastDetail = boundDetail(fmt.Sprintf("golden %s is %s: %s", golden.ID, golden.State, golden.Detail))
@@ -279,6 +353,26 @@ func (a *Allocator) SettleGoldenRebuild(ctx context.Context, repositoryID int64)
 	})
 
 	return out, err
+}
+
+// publishedSinceAskedTx is a golden of rebuilt's repository, other than rebuilt and replaces,
+// published since rebuilt was asked, or empty for none.
+func publishedSinceAskedTx(ctx context.Context, q state.WriteOps, rebuilt workspace.Golden, replaces string,
+) (string, error) {
+	published, err := q.ListPublishedGoldens(ctx)
+	if err != nil {
+		return "", fmt.Errorf("alloc: list the published goldens: %w", err)
+	}
+
+	for i := range published {
+		g := &published[i]
+		if g.Kind == string(workspace.GoldenRepository) && g.RepositoryID == rebuilt.RepositoryID &&
+			g.ID != rebuilt.ID && g.ID != replaces && g.PublishedAt > rebuilt.CreatedAt {
+			return g.ID, nil
+		}
+	}
+
+	return "", nil
 }
 
 // retireReplacedTx retires replaces, the golden a published rebuild replaced, when it is
@@ -337,11 +431,11 @@ func retireReplacedTx(ctx context.Context, q state.WriteOps, a *Allocator, rebui
 	return old.ID, nil
 }
 
-func rebuildFrom(r ledgerdb.GoldenRebuild) workspace.GoldenRebuild {
+func rebuildFrom(r *ledgerdb.GoldenRebuild) workspace.GoldenRebuild {
 	return workspace.GoldenRebuild{
 		RepositoryID: r.RepositoryID, Scope: r.Scope, Head: r.Head, HeadETag: r.HeadEtag, HeadSeenAt: r.HeadSeenAt,
 		PollDetail: r.PollDetail, QueuedCommit: r.QueuedCommit, QueuedReason: workspace.RebuildReason(r.QueuedReason),
-		QueuedAt: r.QueuedAt, BuildingGolden: r.BuildingGolden, Replaces: r.Replaces, StartedAt: r.StartedAt,
+		QueuedAt: r.QueuedAt, QueuedAgainst: r.QueuedAgainst, BuildingGolden: r.BuildingGolden, Replaces: r.Replaces, StartedAt: r.StartedAt,
 		LastGolden: r.LastGolden, LastOutcome: workspace.RebuildOutcome(r.LastOutcome), LastDetail: r.LastDetail,
 		LastAt: r.LastAt, FailedHead: r.FailedHead,
 	}

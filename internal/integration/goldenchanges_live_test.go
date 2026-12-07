@@ -161,6 +161,10 @@ func measureConditionalCost(t *testing.T, w github.WorkspaceTokens, repo, head, 
 
 	t.Logf("MEASURED %s: rate limit remaining %s after a plain read (%d), %s after a 304 (%d), %s after a plain "+
 		"read again (head %s)", time.Now().UTC().Format(time.DateOnly), before, plain, after, cond, later, head)
+
+	if cond != http.StatusNotModified {
+		t.Errorf("the conditional read answered %d, want 304, so what it spent is not a 304's", cond)
+	}
 }
 
 // rawRead is one GET with bearer, answering its status, the rate limit remaining it reports,
@@ -191,7 +195,7 @@ func rawRead(t *testing.T, url, bearer, accept, etag string) (int, string, []byt
 		t.Fatalf("read %s: %v", url, err)
 	}
 
-	return resp.StatusCode, resp.Header.Get("X-RateLimit-Remaining"), body
+	return resp.StatusCode, resp.Header.Get("X-Ratelimit-Remaining"), body
 }
 
 // parentOf is head's first parent, read with a build token the test mints and revokes; empty

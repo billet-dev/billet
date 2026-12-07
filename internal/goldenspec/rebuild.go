@@ -44,7 +44,7 @@ type fileRebuild struct {
 }
 
 // everyRule is a cadence as written: a whole number of days.
-var everyRule = regexp.MustCompile(`^[1-9][0-9]{0,2}d$`)
+var everyRule = regexp.MustCompile(`^[1-9]\d{0,2}d$`)
 
 // parseRebuild reads `rebuild:` as written: absent is nil; anything present is a mapping,
 // `{}` watching the declaration alone, never a null or a scalar, which would otherwise read

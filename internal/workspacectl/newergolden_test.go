@@ -84,3 +84,36 @@ func TestAWorkspaceFromTheBaseIsToldOfItsRepositorysOwnGolden(t *testing.T) {
 		t.Fatalf("the newer golden is a %s golden", g.Kind)
 	}
 }
+
+// A WORKSPACE OF A GOLDEN PUBLISHED AFTER THE NEWEST, retired since, is told nothing: what it was
+// restored from is newer; and a repository by another name is not this one, whatever its id.
+func TestANewerGoldenIsNeverOlderOrAnothers(t *testing.T) {
+	t.Parallel()
+
+	h := newNetworkHarness(t, ceiling)
+
+	h.publish(t, nil)
+	later := h.publish(t, nil)
+
+	ws, err := h.create(t, "later", later.ID, nil)
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	if err := h.a.RetireGolden(t.Context(), later.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	if g, _, err := h.req.NewerGolden(t.Context(), ws); err != nil || g != nil {
+		t.Fatalf("a workspace of a golden newer than the newest was told of %+v, %v", g, err)
+	}
+
+	renamed := ws
+	renamed.Repository = "acme/elsewhere"
+
+	h.publish(t, nil)
+
+	if g, _, err := h.req.NewerGolden(t.Context(), renamed); err != nil || g != nil {
+		t.Fatalf("a workspace of another name was told of %+v, %v", g, err)
+	}
+}
