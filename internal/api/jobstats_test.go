@@ -341,7 +341,7 @@ func TestAStatisticsReadIsSharedByThoseWaitingAndOutlivesAnyOne(t *testing.T) {
 		a, _ := statsAPI(t, jobs)
 
 		const callers = 4
-		codes := make([]int, callers)
+		codes, wrote := make([]int, callers), make([]int, callers)
 		first, cancel := context.WithCancel(t.Context())
 		var wg sync.WaitGroup
 		for i := range callers {
@@ -354,12 +354,15 @@ func TestAStatisticsReadIsSharedByThoseWaitingAndOutlivesAnyOne(t *testing.T) {
 			wg.Go(func() {
 				rec := httptest.NewRecorder()
 				a.ServeHTTP(rec, req)
-				codes[i] = rec.Code
+				codes[i], wrote[i] = rec.Code, rec.Body.Len()
 			})
 
 			// THE CALLER THAT WILL GIVE UP BEGINS THE READ: every other joins it.
 			if i == 0 {
 				synctest.Wait()
+				if n := len(jobs.factReads()); n != 1 {
+					t.Fatalf("the first caller began %d reads; want one", n)
+				}
 			}
 		}
 
@@ -373,8 +376,8 @@ func TestAStatisticsReadIsSharedByThoseWaitingAndOutlivesAnyOne(t *testing.T) {
 		close(jobs.gate)
 		wg.Wait()
 
-		if codes[0] != http.StatusServiceUnavailable {
-			t.Errorf("the caller that gave up was answered %d; want 503", codes[0])
+		if wrote[0] != 0 {
+			t.Errorf("the caller that gave up was answered %d with %d bytes; want nothing written", codes[0], wrote[0])
 		}
 		for i := 1; i < callers; i++ {
 			if codes[i] != http.StatusOK {
@@ -383,6 +386,88 @@ func TestAStatisticsReadIsSharedByThoseWaitingAndOutlivesAnyOne(t *testing.T) {
 		}
 		if n := len(jobs.factReads()); n != 1 {
 			t.Errorf("%d reads; want the one", n)
+		}
+	})
+}
+
+// A WINDOW'S READ IS LET GO FIVE MINUTES AFTER IT WAS MADE, whether or not anybody asks again.
+func TestAStatisticsReadIsLetGoWhenNobodyAsks(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		jobs := &fakeJobs{facts: []alloc.JobFact{fact(1, "acme/api", "small", 0, time.Minute)}}
+		a, err := api.New(jobs, nil, nil, nil, time.Now)
+		if err != nil {
+			t.Fatalf("api.New: %v", err)
+		}
+
+		serve := func() {
+			req := httptest.NewRequestWithContext(webauth.WithGrant(t.Context(), grantFor(t, "acme/api")),
+				http.MethodGet, "/api/v1/jobs/stats", http.NoBody)
+			a.ServeHTTP(httptest.NewRecorder(), req)
+		}
+		serve()
+		synctest.Wait()
+		if n := api.HeldStats(a); n != 1 {
+			t.Fatalf("%d reads held after one; want 1", n)
+		}
+
+		time.Sleep(5*time.Minute - time.Second)
+		synctest.Wait()
+		if n := api.HeldStats(a); n != 1 {
+			t.Errorf("%d reads held before five minutes; want 1", n)
+		}
+
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if n := api.HeldStats(a); n != 0 {
+			t.Errorf("%d reads held five minutes on, with nobody asking; want none", n)
+		}
+	})
+}
+
+// AT MOST A FEW REQUESTS COUNT AT ONCE: one past them waits for a place, and a caller that
+// gives up while it waits is answered nothing.
+func TestStatisticsAreCountedAFewAtATime(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		jobs := &fakeJobs{facts: []alloc.JobFact{fact(1, "acme/api", "small", 0, time.Minute)}}
+		a, err := api.New(jobs, nil, nil, nil, time.Now)
+		if err != nil {
+			t.Fatalf("api.New: %v", err)
+		}
+		release := api.HoldStatsComputing(a)
+
+		serve := func(ctx context.Context) *httptest.ResponseRecorder {
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequestWithContext(webauth.WithGrant(ctx, grantFor(t, "acme/api")),
+				http.MethodGet, "/api/v1/jobs/stats", http.NoBody)
+			a.ServeHTTP(rec, req)
+
+			return rec
+		}
+
+		gone, cancel := context.WithCancel(t.Context())
+		var waited, abandoned *httptest.ResponseRecorder
+		var wg sync.WaitGroup
+		wg.Go(func() { waited = serve(t.Context()) })
+		wg.Go(func() { abandoned = serve(gone) })
+		synctest.Wait()
+
+		cancel()
+		synctest.Wait()
+		if abandoned == nil || abandoned.Body.Len() != 0 {
+			t.Fatalf("the caller that gave up while it waited was answered %v; want nothing", abandoned)
+		}
+		if waited != nil {
+			t.Fatalf("a request counted with every place taken: %d", waited.Code)
+		}
+
+		release()
+		wg.Wait()
+		if waited.Code != http.StatusOK {
+			t.Errorf("the request that waited was answered %d; want 200", waited.Code)
 		}
 	})
 }

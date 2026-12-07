@@ -31,21 +31,23 @@ export function JobStatsScreen({ api, ask }: { api: Api; ask: Ask }) {
   const [draft, setDraft] = useState<Asked>({ window: "7d", repository: "", tier: "" });
   const [asked, setAsked] = useState<Asked>(draft);
 
-  const [stats, reload] = useLoad(
-    () =>
-      ask(
-        api.GET("/api/v1/jobs/stats", {
-          params: {
-            query: {
-              window: asked.window,
-              ...(asked.repository ? { repository: asked.repository } : {}),
-              ...(asked.tier ? { tier: asked.tier } : {}),
-            },
+  // THE FIGURES CARRY WHAT THEY WERE ASKED FOR, so the line saying what they are over is never
+  // the next ask's while their own are still shown.
+  const [stats, reload] = useLoad(async () => {
+    const value = await ask(
+      api.GET("/api/v1/jobs/stats", {
+        params: {
+          query: {
+            window: asked.window,
+            ...(asked.repository ? { repository: asked.repository } : {}),
+            ...(asked.tier ? { tier: asked.tier } : {}),
           },
-        }),
-      ),
-    [asked],
-  );
+        },
+      }),
+    );
+
+    return { asked, value };
+  }, [asked]);
 
   return (
     <Screen>
@@ -68,7 +70,7 @@ export function JobStatsScreen({ api, ask }: { api: Api; ask: Ask }) {
 
       {stats.state === "loading" ? <Loading /> : null}
       {stats.state === "refused" ? <Refused refusal={stats.refusal} retry={reload} /> : null}
-      {stats.state === "ok" ? <StatsView stats={stats.value} asked={asked} /> : null}
+      {stats.state === "ok" ? <StatsView stats={stats.value.value} asked={stats.value.asked} /> : null}
     </Screen>
   );
 }

@@ -44,7 +44,9 @@ type Jobs interface {
 	// could-not-tell.
 	Record(ctx context.Context, lease string, admit func(repo string) bool) (jobrecord.Record, error)
 	// Facts is every job that started in [from, until), every repository's, newest start
-	// first, and whether the window held more than one read takes (alloc.JobFacts).
+	// first, and whether the window held more than one read takes (alloc.JobFacts). It reads
+	// nothing of ctx but its end: one read is shared by every caller of the statistics, begun
+	// under whichever asked first.
 	Facts(ctx context.Context, from, until time.Time) ([]alloc.JobFact, bool, error)
 }
 

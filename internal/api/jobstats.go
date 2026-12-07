@@ -178,6 +178,9 @@ func (s *sharedStats) read(ctx context.Context, jobs Jobs, window string, span t
 		c = &statsCall{done: make(chan struct{})}
 		s.flying[window] = c
 
+		// NOT ENDED BY THE CALLER THAT BEGAN IT: the read is every caller's, and ends at its own
+		// bound. Jobs.Facts reads nothing of a context but its end, so the values the beginning
+		// caller's context carries (its grant among them) decide nothing of it.
 		go s.run(context.WithoutCancel(ctx), c, jobs, window, span)
 	}
 	s.mu.Unlock()
@@ -203,6 +206,17 @@ func (s *sharedStats) run(ctx context.Context, c *statsCall, jobs Jobs, window s
 		delete(s.flying, window)
 		if c.err == nil {
 			s.held[window] = c.read
+			// LET GO OF IT ONCE NOBODY CAN BE SERVED IT, whether or not anybody asks again: an
+			// idle dashboard must not keep a window's 200,000 rows in the controller.
+			readAt := c.read.readAt
+			time.AfterFunc(statsKept, func() {
+				s.mu.Lock()
+				defer s.mu.Unlock()
+
+				if r, ok := s.held[window]; ok && r.readAt.Equal(readAt) {
+					delete(s.held, window)
+				}
+			})
 		}
 		s.mu.Unlock()
 
@@ -300,27 +314,35 @@ func (a *API) jobStats(w http.ResponseWriter, r *http.Request, g *webauth.Grant)
 	}
 
 	read, err := a.stats.read(r.Context(), a.jobs, q.window, q.span)
-	if err != nil {
+	switch {
+	case r.Context().Err() != nil:
+		return
+	case err != nil:
 		a.writeRefusal(w, refuseStatsUnreadable)
 
 		return
 	}
 
 	// A FEW AT ONCE: each request walks the whole shared read, and a person may send all thirty
-	// of theirs together.
+	// of theirs together. A caller that has gone is answered nothing.
 	select {
 	case a.stats.computing <- struct{}{}:
-		defer func() { <-a.stats.computing }()
 	case <-r.Context().Done():
-		a.writeRefusal(w, refuseStatsUnreadable)
-
 		return
 	}
 
+	out := a.statsFor(g, q, read)
+	<-a.stats.computing
+
+	WriteJSON(w, http.StatusOK, out)
+}
+
+// statsFor is the figures of the jobs in read that the grant sees and the caller asked for.
+func (a *API) statsFor(g *webauth.Grant, q statsQuery, read statsRead) JobStats {
 	// THE CALLER'S AUTHORISATION FIRST, then their narrowing, row by row: the shared read is
 	// every repository's, and nothing of a job they may not see reaches a figure or an
-	// exemplar.
-	// The shared read is never changed, so a caller's rows point into it rather than copy it.
+	// exemplar. The shared read is never changed, so a caller's rows point into it rather
+	// than copy it.
 	scope := g.Scope()
 	var seen []*alloc.JobFact
 	for i := range read.facts {
@@ -331,7 +353,7 @@ func (a *API) jobStats(w http.ResponseWriter, r *http.Request, g *webauth.Grant)
 		}
 	}
 
-	WriteJSON(w, http.StatusOK, statsOf(q.window, read, seen))
+	return statsOf(q.window, read, seen)
 }
 
 // statsOf is the figures of the jobs seen, from a read.
