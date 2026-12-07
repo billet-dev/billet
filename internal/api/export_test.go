@@ -6,6 +6,27 @@ import (
 	"github.com/junioryono/billet/internal/webauth"
 )
 
+// HeldStats is how many windows' reads the statistics hold.
+func HeldStats(a *API) int {
+	a.stats.mu.Lock()
+	defer a.stats.mu.Unlock()
+
+	return len(a.stats.held)
+}
+
+// HoldStatsComputing takes every place the statistics count in, until release is called.
+func HoldStatsComputing(a *API) (release func()) {
+	for range cap(a.stats.computing) {
+		a.stats.computing <- struct{}{}
+	}
+
+	return func() {
+		for range cap(a.stats.computing) {
+			<-a.stats.computing
+		}
+	}
+}
+
 // GranteeResponse is granteeResponse, for the external tests that place every answer field.
 var GranteeResponse = granteeResponse
 

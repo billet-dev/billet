@@ -38,6 +38,49 @@ type fakeJobs struct {
 	err     error
 	// read counts the records read past their admission, listed the pages read.
 	read, listed int
+	// facts are the jobs Facts answers, partial whether it says the window held more,
+	// factsErr its failure, and windows every window it was asked for.
+	facts    []alloc.JobFact
+	partial  bool
+	factsErr error
+	windows  [][2]time.Time
+	// gate, when set, holds every Facts until it is closed; panics makes Facts panic.
+	gate   chan struct{}
+	panics bool
+}
+
+func (f *fakeJobs) Facts(ctx context.Context, from, until time.Time) ([]alloc.JobFact, bool, error) {
+	f.mu.Lock()
+	f.windows = append(f.windows, [2]time.Time{from, until})
+	gate, panics := f.gate, f.panics
+	f.mu.Unlock()
+
+	// A READ ENDS WITH ITS CONTEXT, as the ledger's does.
+	if gate != nil {
+		select {
+		case <-gate:
+		case <-ctx.Done():
+			return nil, false, ctx.Err()
+		}
+	}
+	if panics {
+		panic("a read that panicked")
+	}
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.factsErr != nil {
+		return nil, false, f.factsErr
+	}
+
+	return slices.Clone(f.facts), f.partial, nil
+}
+
+func (f *fakeJobs) factReads() [][2]time.Time {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return slices.Clone(f.windows)
 }
 
 func (f *fakeJobs) List(_ context.Context, flt alloc.JobFilter, after alloc.JobCursor, limit int,
