@@ -11,6 +11,7 @@ function actions(): WorkspaceActions & { [k: string]: jest.Mock } {
     onFork: jest.fn(),
     onRemove: jest.fn(),
     onStartAgent: jest.fn(),
+    onGiveTask: jest.fn(),
   };
 }
 
@@ -58,7 +59,7 @@ describe("a workspace's screen", () => {
   it("offers a collaborator the agent alone, and a viewer nothing", async () => {
     await view(aWorkspace({ role: "collaborator" }));
     expect(button("Start the agent")).toBeTruthy();
-    for (const name of ["Suspend", "Fork", "Remove"]) {
+    for (const name of ["Suspend", "Fork", "Remove", "Give the agent a task"]) {
       expect(button(name)).toBeNull();
     }
     await screen.unmount();
@@ -120,5 +121,53 @@ describe("a workspace's screen", () => {
 
     expect(screen.getByText("GitHub refused its owner")).toBeTruthy();
     expect(screen.getByText("its VMM was lost")).toBeTruthy();
+  });
+
+  it("gives its owner's task in the mode chosen, interrupting only when asked", async () => {
+    const a = await view();
+
+    await fireEvent.press(button("Give the agent a task")!);
+    expect(button("Give it the task")).toBeTruthy();
+    await fireEvent.press(button("Give it the task")!);
+    expect(a.onGiveTask).not.toHaveBeenCalled();
+
+    await fireEvent.changeText(screen.getByLabelText("Task"), "Fix the flaky test.\n");
+    await fireEvent.press(button("acceptEdits")!);
+    await fireEvent.press(button("Give it the task")!);
+    expect(a.onGiveTask).toHaveBeenLastCalledWith("Fix the flaky test.\n", "acceptEdits", false);
+
+    await fireEvent.press(button("Give the agent a task")!);
+    await fireEvent.changeText(screen.getByLabelText("Task"), "Stop and do this.");
+    await fireEvent.press(button("Interrupt what it is doing")!);
+    await fireEvent.press(button("Give it the task")!);
+    expect(a.onGiveTask).toHaveBeenLastCalledWith("Stop and do this.", "acceptEdits", true);
+  });
+
+  it("says plainly that a task a crash cut short is not continued", async () => {
+    await view(aWorkspace({ agent: { read: "read", reported_by: "guest", session: "up", state: "none", restarts: 1 } }));
+    expect(screen.getByText(/is not continued/)).toBeTruthy();
+    await screen.unmount();
+
+    await view(aWorkspace({ agent: { read: "read", reported_by: "guest", session: "up", state: "none" } }));
+    expect(screen.queryByText(/is not continued/)).toBeNull();
+    await screen.unmount();
+
+    // LEFT EXITED BY A CRASH, never said to be started again.
+    await view(
+      aWorkspace({ agent: { read: "read", reported_by: "guest", session: "exited", state: "none", exit: "crashed" } }),
+    );
+    expect(screen.getByText(/crashed and was not started again/)).toBeTruthy();
+    expect(screen.queryByText(/was started again/)).toBeNull();
+    await screen.unmount();
+
+    // A COLLABORATOR GIVES NO TASK, and is told nothing of one.
+    await view(
+      aWorkspace({
+        role: "collaborator",
+        agent: { read: "read", reported_by: "guest", session: "up", state: "none", restarts: 1 },
+      }),
+    );
+    expect(screen.getByText(/was started again after a crash/)).toBeTruthy();
+    expect(screen.queryByText(/is not continued/)).toBeNull();
   });
 });

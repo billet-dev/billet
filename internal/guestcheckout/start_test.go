@@ -30,15 +30,17 @@ type fakeStarter struct {
 
 	mu            sync.Mutex
 	restarts      []bool
+	tasks         []*Task
 	deadline      time.Time
 	admitDeadline time.Time
 	starts        int
 	abandoned     int
 }
 
-func (f *fakeStarter) Admit(ctx context.Context, restart bool) Admission {
+func (f *fakeStarter) Admit(ctx context.Context, ask StartAsk) Admission {
 	f.mu.Lock()
-	f.restarts = append(f.restarts, restart)
+	f.restarts = append(f.restarts, ask.Restart)
+	f.tasks = append(f.tasks, ask.Task)
 	f.admitDeadline, _ = ctx.Deadline()
 	f.mu.Unlock()
 

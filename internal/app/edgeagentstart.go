@@ -60,6 +60,14 @@ var (
 		Message: "this control plane serves no node wire, so it reaches no workspace's agent"}
 	refuseAgentNotRunning = &api.Refusal{Status: http.StatusConflict, Code: api.CodeConflict,
 		Message: "the workspace is not running"}
+	// A task's own (#1623).
+	refuseTaskWorking = &api.Refusal{Status: http.StatusConflict, Code: api.CodeConflict,
+		Message: "this workspace's agent says it is working; give the task with interrupt to end what it is doing, " +
+			"or once it is waiting or finished"}
+	refuseTaskGuestTooOld = &api.Refusal{Status: http.StatusNotImplemented, Code: api.CodeNotOffered,
+		Message: "this workspace's guest predates a task for its agent; its golden is rebuilt with a newer image"}
+	refuseTaskNodeTooOld = &api.Refusal{Status: http.StatusNotImplemented, Code: api.CodeNotOffered,
+		Message: "this workspace's node's billet does not give an agent a task; an operator upgrades the node"}
 	// refuseAgentUnreached is an ask whose answer was lost, by the node or the guest: the start may
 	// have been accepted and carried out, and a second ask, a restart above all, is the person's
 	// once the agent's state shows none since.
@@ -88,6 +96,34 @@ var agentStartOwnerRefusals = ownerRefusals{noProof: refuseAgentNoProof, unrecor
 // start asks ws's guest for its owner's start of its agent, a restart when restart, and answers
 // the identity it accepted the start under, or a *api.Refusal.
 func (s *agentStarter) start(ctx context.Context, ws workspace.Workspace, restart bool) (string, error) {
+	kind := nodeapi.StreamWorkspaceAgentStart
+	if restart {
+		kind = nodeapi.StreamWorkspaceAgentRestart
+	}
+
+	return s.ask(ctx, ws, nodeapi.StreamOpen{Kind: kind}, startWords)
+}
+
+// task asks ws's guest for its owner's task for its agent (#1623), and answers the identity it
+// accepted the task's start under, or a *api.Refusal.
+func (s *agentStarter) task(ctx context.Context, ws workspace.Workspace, t api.Task) (string, error) {
+	return s.ask(ctx, ws, nodeapi.StreamOpen{Kind: nodeapi.StreamWorkspaceAgentTask, Task: &nodeapi.AgentTask{
+		Prompt: t.Prompt, Mode: string(t.Mode), Interrupt: t.Interrupt}}, taskWords)
+}
+
+// agentWords are the refusals an ask is worded in where a start's and a task's differ.
+type agentWords struct {
+	guestTooOld, nodeTooOld *api.Refusal
+}
+
+var (
+	startWords = agentWords{guestTooOld: refuseAgentGuestTooOld, nodeTooOld: refuseAgentNodeTooOld}
+	taskWords  = agentWords{guestTooOld: refuseTaskGuestTooOld, nodeTooOld: refuseTaskNodeTooOld}
+)
+
+// ask opens open on ws's current compute's node and reads its guest's one answer.
+func (s *agentStarter) ask(ctx context.Context, ws workspace.Workspace, open nodeapi.StreamOpen, words agentWords,
+) (string, error) {
 	if ws.State != workspace.StateRunning || ws.CurrentCompute == "" {
 		return "", refuseAgentNotRunning
 	}
@@ -97,10 +133,7 @@ func (s *agentStarter) start(ctx context.Context, ws workspace.Workspace, restar
 		return "", refuseAttachUnread
 	}
 
-	kind := nodeapi.StreamWorkspaceAgentStart
-	if restart {
-		kind = nodeapi.StreamWorkspaceAgentRestart
-	}
+	open.Compute = cmp.ID
 
 	wait := s.wait
 	if wait <= 0 {
@@ -110,9 +143,9 @@ func (s *agentStarter) start(ctx context.Context, ws workspace.Workspace, restar
 	ask, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
 
-	stream, err := s.plane.OpenNodeStream(ask, cmp.Node, nodeapi.StreamOpen{Kind: kind, Compute: cmp.ID})
+	stream, err := s.plane.OpenNodeStream(ask, cmp.Node, open)
 	if err != nil {
-		refused := agentStartStreamRefusal(err)
+		refused := agentStartStreamRefusal(err, words)
 		if refused == refuseAgentUnreached {
 			s.forgetAgent(ws.CurrentCompute)
 		}
@@ -140,7 +173,7 @@ func (s *agentStarter) start(ctx context.Context, ws workspace.Workspace, restar
 
 		return rep.Request, nil
 	case rep.State == guestcheckout.Unread && rep.Why == guestcheckout.WhyRequest:
-		return "", refuseAgentGuestTooOld
+		return "", words.guestTooOld
 	case rep.State != guestcheckout.Unsettled:
 		return "", refuseAgentUntold
 	}
@@ -156,6 +189,8 @@ func (s *agentStarter) start(ctx context.Context, ws workspace.Workspace, restar
 		return "", refuseAgentRunning
 	case guestcheckout.WhyNoAgent:
 		return "", refuseAgentNone
+	case guestcheckout.WhyWorking:
+		return "", refuseTaskWorking
 	default:
 		return "", refuseAgentUntold
 	}
@@ -170,10 +205,10 @@ func (s *agentStarter) forgetAgent(compute string) {
 
 // agentStartStreamRefusal is the node's answer to an agent's start's open, in billet's words: only
 // one that may have reached the guest is could-not-tell whether it was accepted.
-func agentStartStreamRefusal(err error) *api.Refusal {
+func agentStartStreamRefusal(err error, words agentWords) *api.Refusal {
 	switch {
 	case errors.Is(err, nodeplane.ErrStreamUnknownKind), errors.Is(err, nodeplane.ErrChannelTooOld):
-		return refuseAgentNodeTooOld
+		return words.nodeTooOld
 	case errors.Is(err, nodeplane.ErrStreamNotFound):
 		return refuseAgentNotRunning
 	case errors.Is(err, nodeplane.ErrStreamNoListener):

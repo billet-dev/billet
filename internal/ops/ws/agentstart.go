@@ -30,12 +30,16 @@ const (
 // startRequestRe is a start's identity as the control plane answers it.
 var startRequestRe = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
-// agentCmd is `billet ws agent start`.
+// agentCmd is `billet ws agent start` and `billet ws agent task`.
 func agentCmd(ctx context.Context, env cli.Env, args []string) error {
 	const usage = "billet ws agent start <workspace> [--restart]"
 
+	if len(args) > 0 && args[0] == "task" {
+		return agentTask(ctx, env, args[1:])
+	}
+
 	if len(args) == 0 || args[0] != "start" {
-		return errors.New("usage: " + usage)
+		return errors.New("usage: " + usage + ", or " + taskUsage)
 	}
 
 	fs := cli.NewFlagSet("billet ws agent start", env.Stdout)
@@ -83,12 +87,24 @@ func agentCmd(ctx context.Context, env cli.Env, args []string) error {
 			map[bool]string{true: "restart", false: "start"}[*restart])
 	}
 
-	// A READ THAT FAILS IS ASKED AGAIN WITHIN THE BOUND, and nothing it saw before is said beside an
-	// outcome it did not settle; ONE REFUSED AS NOT SIGNED IN, OR AS NO LONGER THE PERSON'S, ends the
-	// follow and is answered as the edge said it.
+	outcome, agent, err := followAgent(ctx, cl, id, started.Request, *timeout, "start")
+	if err != nil {
+		return err
+	}
+
+	return startEnded(env.Stdout, id, started, outcome, agent, *c.asJSON)
+}
+
+// followAgent follows the start request of workspace id's agent until its guest says what became
+// of it, at most forAtMost: A READ THAT FAILS IS ASKED AGAIN WITHIN THE BOUND, and nothing it saw
+// before is said beside an outcome it did not settle; ONE REFUSED AS NOT SIGNED IN, OR AS NO LONGER
+// THE PERSON'S, ends the follow and is answered as the edge said it. what names what was accepted.
+func followAgent(ctx context.Context, cl *client, id, request string, forAtMost time.Duration, what string) (
+	string, *apiwire.AgentState, error,
+) {
 	var stopped error
 
-	outcome, agent, err := apiwire.FollowStart(ctx, started.Request, func(ctx context.Context) (*apiwire.AgentState,
+	outcome, agent, err := apiwire.FollowStart(ctx, request, func(ctx context.Context) (*apiwire.AgentState,
 		error,
 	) {
 		ws, err := cl.get(ctx, id)
@@ -103,17 +119,17 @@ func agentCmd(ctx context.Context, env cli.Env, args []string) error {
 		}
 
 		return ws.Agent, err
-	}, *timeout, agentFollowEvery)
+	}, forAtMost, agentFollowEvery)
 
 	switch {
 	case stopped != nil:
-		return fmt.Errorf("%s's guest accepted the start of its agent, and it can no longer be followed: %w", id,
-			stopped)
+		return "", nil, fmt.Errorf("%s's guest accepted the %s of its agent, and it can no longer be followed: %w",
+			id, what, stopped)
 	case err != nil:
-		return err
+		return "", nil, err
 	}
 
-	return startEnded(env.Stdout, id, started, outcome, agent, *c.asJSON)
+	return outcome, agent, nil
 }
 
 // startEnded says what became of the start, as JSON or in words, and fails for anything but a

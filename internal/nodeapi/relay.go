@@ -1,5 +1,7 @@
 package nodeapi
 
+import "fmt"
+
 // ChannelProtocol is what a relay channel's connection upgrades to (VersionRelayChannel).
 const ChannelProtocol = "billet-channel"
 
@@ -55,6 +57,12 @@ const (
 	// it is opened once for each ask.
 	StreamWorkspaceAgentStart   StreamKind = "workspace-agent-start"
 	StreamWorkspaceAgentRestart StreamKind = "workspace-agent-restart"
+	// StreamWorkspaceAgentTask is its owner's task for a running workspace's agent (#1623,
+	// VersionAgentTask), named by its compute lease and carrying the task (StreamOpen.Task): the
+	// node writes the one request the task is to the guest's checkout service, and the stream
+	// carries the guest's answer alone, which the node never reads. It changes the guest, so it
+	// is opened once for each ask.
+	StreamWorkspaceAgentTask StreamKind = "workspace-agent-task"
 	// StreamWorkspacePublish is billet's publish of a scheduled run's branch (#1321,
 	// VersionPublish), named by its compute lease, the branch and whether it is pushed: the
 	// node writes the one request the open names to the guest's checkout service, a head read
@@ -130,7 +138,7 @@ type StreamOpen struct {
 	Lease string `json:"lease,omitempty"`
 	// Compute names a workspace's compute lease (StreamWorkspaceTerminal,
 	// StreamWorkspacePort, StreamWorkspaceCheckout, StreamWorkspaceAgent,
-	// StreamWorkspaceAgentStart, StreamWorkspaceAgentRestart) or a browser
+	// StreamWorkspaceAgentStart, StreamWorkspaceAgentRestart, StreamWorkspaceAgentTask) or a browser
 	// session's (StreamBrowserCDP, StreamBrowserView, StreamBrowserInput).
 	Compute string `json:"compute,omitempty"`
 	// Port is the preview port (StreamWorkspacePort).
@@ -145,6 +153,23 @@ type StreamOpen struct {
 	// read (StreamWorkspacePublish, VersionPublish).
 	Branch string `json:"branch,omitempty"`
 	Push   bool   `json:"push,omitempty"`
+	// Task is its owner's task for the agent (StreamWorkspaceAgentTask, VersionAgentTask): the
+	// owner's own words, which the node hands its guest alone and never logs.
+	Task *AgentTask `json:"task,omitempty"`
+}
+
+// AgentTask is a task its owner gives a running workspace's agent (#1623): its prompt, at most
+// 8 KiB of printable text, the permission mode it runs in, and whether it ends a session whose
+// agent says it is working.
+type AgentTask struct {
+	Prompt    string `json:"prompt"`
+	Mode      string `json:"mode"`
+	Interrupt bool   `json:"interrupt,omitempty"`
+}
+
+// String never renders the prompt: a task is its owner's words, logged nowhere.
+func (t AgentTask) String() string {
+	return fmt.Sprintf("task{mode=%s interrupt=%t prompt=[%d bytes]}", t.Mode, t.Interrupt, len(t.Prompt))
 }
 
 // The codes a node refuses a stream with. The vocabulary is closed; a reason beside

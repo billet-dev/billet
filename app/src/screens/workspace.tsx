@@ -4,9 +4,24 @@
 // the API's to decide, and a refusal is shown in its words.
 import { useState } from "react";
 
+import { defaultMode, modesSaid, permissionModes } from "../agent/modes";
 import type { Refusal } from "../api/client";
-import { Body, Button, ConfirmButton, Field, Heading, Input, OutLink, Refused, Row, Screen, Title } from "../ui/kit";
 import {
+  Body,
+  Button,
+  Choice,
+  ConfirmButton,
+  Field,
+  Heading,
+  Input,
+  OutLink,
+  Refused,
+  Row,
+  Screen,
+  Title,
+} from "../ui/kit";
+import {
+  agentCrash,
   agentSummary,
   branchOf,
   branchSaidByGuest,
@@ -22,6 +37,7 @@ export interface WorkspaceActions {
   onFork: (name: string, branch: string) => void;
   onRemove: (discard: boolean) => void;
   onStartAgent: (restart: boolean) => void;
+  onGiveTask: (prompt: string, mode: string, interrupt: boolean) => void;
 }
 
 function when(rfc3339: string): string {
@@ -63,6 +79,10 @@ export function WorkspaceView({
   const [forking, setForking] = useState(false);
   const [forkName, setForkName] = useState("");
   const [forkBranch, setForkBranch] = useState("");
+  const [tasking, setTasking] = useState(false);
+  const [task, setTask] = useState("");
+  const [taskMode, setTaskMode] = useState<string>(defaultMode);
+  const [interrupt, setInterrupt] = useState(false);
 
   const owner = ws.role === "owner";
   const drives = owner || ws.role === "collaborator";
@@ -88,6 +108,18 @@ export function WorkspaceView({
       <Field label="Created">{when(ws.created_at)}</Field>
       {ws.agent ? <Field label="Agent (as its guest reports it)">{agentSummary(ws.agent)}</Field> : null}
       {startOutcome ? <Field label="Agent start">{startOutcome.replaceAll("_", " ")}</Field> : null}
+      {agentCrash(ws.agent) !== "" ? (
+        <Body muted>
+          {agentCrash(ws.agent) === "restarted"
+            ? "Its agent was started again after a crash, on its conversation."
+            : "Its agent crashed and was not started again; start it again on its conversation."}
+          {owner
+            ? " A task you gave it since the workspace was created is not continued: give the task again, or tell " +
+              "it to go on. A task it was given when it was created is continued, unless a task was given since, " +
+              "or it finished."
+            : ""}
+        </Body>
+      ) : null}
       {notes(ws).map(([label, words]) => (
         <Field key={label} label={label}>
           {words}
@@ -130,6 +162,7 @@ export function WorkspaceView({
         ) : null}
         {owner && running ? (
           <>
+            <Button title="Give the agent a task" disabled={busy !== ""} onPress={() => setTasking(!tasking)} />
             <Button title="Suspend" disabled={busy !== ""} onPress={actions.onSuspend} />
             <Button title="Fork" disabled={busy !== ""} onPress={() => setForking(!forking)} />
           </>
@@ -158,6 +191,38 @@ export function WorkspaceView({
         ) : null}
       </Row>
       {busy ? <Body muted>{busy}</Body> : null}
+
+      {tasking && owner && running ? (
+        <>
+          <Heading>A task for its agent</Heading>
+          <Body muted>
+            Its agent&apos;s session is ended and its conversation resumed with this task as its next turn. A task is
+            refused while the agent is working on something, unless you interrupt it. If the agent crashes while on
+            the task, it comes back on its conversation and is not told to go on.
+          </Body>
+          <Input label="Task" value={task} onChange={setTask} multiline />
+          <Choice label="Permission mode" options={permissionModes} chosen={[taskMode]} onChoose={setTaskMode} />
+          <Body muted>{modesSaid}</Body>
+          <Row>
+            <Button
+              title="Interrupt what it is doing"
+              pressed={interrupt}
+              disabled={busy !== ""}
+              onPress={() => setInterrupt(!interrupt)}
+            />
+          </Row>
+          <Button
+            title="Give it the task"
+            kind="primary"
+            disabled={busy !== "" || task.trim() === ""}
+            onPress={() => {
+              actions.onGiveTask(task, taskMode, interrupt);
+              setTasking(false);
+              setInterrupt(false);
+            }}
+          />
+        </>
+      ) : null}
 
       {forking && owner && running ? (
         <>

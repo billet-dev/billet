@@ -73,6 +73,7 @@ func newOwned(t *testing.T) *owned {
 		reload: job(&ow.reloads)},
 		serve: c, request: filepath.Join(dir, "agent-start.json"), marker: filepath.Join(dir, "agent-settled"),
 		record: filepath.Join(dir, "agent-owner-start"), lineage: filepath.Join(dir, "agent-lineage"),
+		task: filepath.Join(dir, "agent-task"), finished: filepath.Join(dir, "agent-finished"),
 		startUnit: job(&ow.starts), unitJob: func(context.Context) (string, error) { return ow.job, ow.jobAskErr },
 		now: time.Now}
 
@@ -258,7 +259,7 @@ func TestAnOwnersStartIsJudgedAtOnce(t *testing.T) {
 			ow := newOwned(t)
 			c.setup(t, ow)
 
-			a := ow.o.Admit(t.Context(), c.restart)
+			a := ow.o.Admit(t.Context(), guestcheckout.StartAsk{Restart: c.restart})
 
 			if c.why != "" {
 				if a.Why != c.why || a.Start != nil {
@@ -505,7 +506,7 @@ func TestAnOwnersStartIsCarriedOutByItsUnitsState(t *testing.T) {
 				}
 			}
 
-			a := ow.o.Admit(t.Context(), c.restart)
+			a := ow.o.Admit(t.Context(), guestcheckout.StartAsk{Restart: c.restart})
 			if a.Start == nil {
 				t.Fatalf("not admitted: %+v", a)
 			}

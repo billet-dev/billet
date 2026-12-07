@@ -161,6 +161,45 @@ describe("a workspace's screen with its asks", () => {
     expect(screen.getByText("replaced by a later start")).toBeTruthy();
   });
 
+  it("gives its owner's task in the API's words and follows its start as a start's", async () => {
+    jest.useFakeTimers();
+    const cp = aControlPlane();
+    cp.stage(`POST ${path}/agent/task`, 202, {
+      request: "t-1",
+      workspace: aWorkspace().id,
+      permission_mode: "auto",
+      interrupt: false,
+    });
+    await mount(cp);
+
+    await press("Give the agent a task");
+    await fireEvent.changeText(screen.getByLabelText("Task"), "Fix the flaky test.");
+    await press("Give it the task");
+
+    expect(cp.asked.find((a) => a.path === `${path}/agent/task`)?.body).toBe(
+      '{"prompt":"Fix the flaky test.","permission_mode":"auto"}',
+    );
+    expect(screen.getByText("starting")).toBeTruthy();
+
+    cp.set({ agent: { read: "read", reported_by: "guest", start_request: "t-1", start_outcome: "started" } });
+    await act(async () => jest.advanceTimersByTime(3000));
+    expect(screen.getByText("started")).toBeTruthy();
+  });
+
+  it("says a task refused for a working agent in the API's words", async () => {
+    const cp = aControlPlane();
+    cp.stage(`POST ${path}/agent/task`, 409, {
+      error: { code: "conflict", message: "this workspace's agent says it is working" },
+    });
+    await mount(cp);
+
+    await press("Give the agent a task");
+    await fireEvent.changeText(screen.getByLabelText("Task"), "Fix it.");
+    await press("Give it the task");
+
+    expect(screen.getByText("this workspace's agent says it is working")).toBeTruthy();
+  });
+
   it("stops following a start its guest never answers, by its own clock", async () => {
     jest.useFakeTimers();
     const cp = aControlPlane();
