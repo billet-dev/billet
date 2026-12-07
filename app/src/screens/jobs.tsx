@@ -2,7 +2,7 @@
 // cursor. Who may see which job is the API's: a job of a repository the person may not see is
 // never in a page, and a page the API could not read is said as could-not-tell, never as none.
 import { Link } from "expo-router";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 
 import type { Api } from "../api/client";
@@ -48,6 +48,9 @@ export function JobsScreen({ api, ask, now = () => new Date() }: { api: Api; ask
   const [more, setMore] = useState<Pages | null>(null);
   const [moreBusy, setMoreBusy] = useState(false);
   const [moreRefusal, setMoreRefusal] = useState<Refusal | null>(null);
+  // generation counts the list's loads from its first page, so an answer to More asked of an
+  // earlier load (other filters, or a list read again) is dropped rather than appended to this one.
+  const generation = useRef(0);
 
   const query = (cursor: string) => ({
     ...(asked.filters.repository ? { repository: asked.filters.repository } : {}),
@@ -60,7 +63,9 @@ export function JobsScreen({ api, ask, now = () => new Date() }: { api: Api; ask
   });
 
   const [first, reload] = useLoad(async () => {
+    generation.current++;
     setMore(null);
+    setMoreBusy(false);
     setMoreRefusal(null);
     const page = await ask(api.GET("/api/v1/jobs", { params: { query: query("") } }));
 
@@ -78,15 +83,22 @@ export function JobsScreen({ api, ask, now = () => new Date() }: { api: Api; ask
     if (!pages || pages.cursor === "") {
       return;
     }
+    const mine = generation.current;
     setMoreBusy(true);
     setMoreRefusal(null);
     ask(api.GET("/api/v1/jobs", { params: { query: query(pages.cursor) } })).then(
       (page) => {
+        if (mine !== generation.current) {
+          return;
+        }
         const jobs = page.jobs ?? [];
         setMore({ jobs: [...pages.jobs, ...jobs], cursor: page.next_cursor, short: jobs.length < pageSize });
         setMoreBusy(false);
       },
       (err: unknown) => {
+        if (mine !== generation.current) {
+          return;
+        }
         setMoreRefusal(asRefusal(err));
         setMoreBusy(false);
       },

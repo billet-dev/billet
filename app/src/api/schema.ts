@@ -876,7 +876,7 @@ export interface components {
             /** @description RunMillis is how long it ran, from its start to GitHub's result reaching billet; null until both are recorded, and for two out of order. */
             run_ms: number | null;
             started_at: string;
-            /** @description State is where the job is, in one of four words read from what the ledger recorded of it: waiting (assigned to billet, not yet started), running (started, with no result yet), finished (GitHub's result is recorded, in result) or ended (its lease ended with no result from GitHub, in conclusion). */
+            /** @description State is where the job is, in one of four words read from what the ledger recorded of it: waiting (assigned to billet, not yet started), running (started, with no result yet), finished (GitHub's result is recorded, in result) or ended (its lease ended, in conclusion, and GitHub's result is not recorded; a result that reaches billet later makes it finished). */
             state: string;
             tier: string;
             /** @description Usage is what the host measured, null when no report was recorded. */

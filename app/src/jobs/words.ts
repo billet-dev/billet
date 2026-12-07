@@ -11,7 +11,7 @@ const stateWords: Record<string, string> = {
   waiting: "Waiting",
   running: "Running",
   finished: "Finished",
-  ended: "Ended with no result",
+  ended: "Lease ended, no result recorded",
 };
 
 // stateWord is a job's state in a person's words, or the API's own word for one this app does not
@@ -27,8 +27,8 @@ export function durationWords(ms: number | null | undefined): string {
   if (ms === null || ms === undefined) {
     return "not recorded";
   }
-  const sign = ms < 0 ? "-" : "";
   let s = Math.floor(Math.abs(ms) / 1000);
+  const sign = ms < 0 && s > 0 ? "-" : "";
   const h = Math.floor(s / 3600);
   s -= h * 3600;
   const m = Math.floor(s / 60);

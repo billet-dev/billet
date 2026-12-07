@@ -11,16 +11,17 @@ import { usePoll } from "../ui/poll";
 
 type Ask = <T>(call: Promise<{ data?: T; error?: unknown; response: Response }>) => Promise<T>;
 
-// open says the ledger has recorded no end for the job yet, neither GitHub's result nor its
-// lease's, so the page reads it again while it is shown.
-function open(rec: JobRecord): boolean {
-  return rec.result === "" && rec.conclusion === "";
+// awaited says the ledger holds no result from GitHub for the job yet, so the page reads it again
+// while it is shown: often while it runs, and seldom once its lease has ended, since a result can
+// still reach billet after that (a controller that restarted reads it then).
+function awaited(rec: JobRecord): boolean {
+  return rec.result === "";
 }
 
 export function JobScreen({ lease, api, ask }: { lease: string; api: Api; ask: Ask }) {
   const [rec, reload] = useLoad(() => ask(api.GET("/api/v1/jobs/{lease}", { params: { path: { lease } } })), [lease]);
 
-  usePoll(rec.state === "ok" && open(rec.value), reload, 10_000);
+  usePoll(rec.state === "ok" && awaited(rec.value), reload, rec.state === "ok" && rec.value.conclusion !== "" ? 60_000 : 10_000);
 
   switch (rec.state) {
     case "loading":
@@ -103,7 +104,7 @@ export function JobView({ rec }: { rec: JobRecord }) {
       <TestsView tests={rec.tests} />
 
       <Heading>Its own VM's report</Heading>
-      <GuestView guest={rec.guest} />
+      <GuestView guest={rec.guest} retiredAt={rec.detail_retired_at} />
     </Screen>
   );
 }
@@ -172,9 +173,13 @@ const verdictWords: Record<string, string> = {
   node_restarted: "its node restarted while it ran",
 };
 
-function GuestView({ guest }: { guest: JobRecord["guest"] }) {
+function GuestView({ guest, retiredAt }: { guest: JobRecord["guest"]; retiredAt: string }) {
   if (!guest) {
-    return <Body muted>No report from its VM was recorded.</Body>;
+    return retiredAt !== "" ? (
+      <Body muted>{`Its VM's report was deleted at ${when(retiredAt)}, past the deployment's retention.`}</Body>
+    ) : (
+      <Body muted>No report from its VM was recorded.</Body>
+    );
   }
   const steps = guest.report?.steps ?? [];
 
