@@ -78,10 +78,12 @@ func attrs(rec slog.Record) map[string]slog.Value {
 // receiving downMbit, a clock that advances a Tick per round, and a shaper that
 // only records.
 type rig struct {
-	st         *stepper
-	log        *records
-	sets       [][2]float64
-	downMbit   float64
+	st       *stepper
+	log      *records
+	sets     [][2]float64
+	downMbit float64
+	// overshoot is what arrives past what the ingress CAKE passes, in Mbit/s.
+	overshoot  float64
 	counters   Counters
 	clock      time.Time
 	controller *Controller
@@ -99,6 +101,7 @@ func newRig(t *testing.T, prober *fakeProber, downMbit float64) *rig {
 		bytes := func(mbit float64) uint64 { return uint64(mbit * 1e6 * Tick.Seconds() / 8) }
 		r.counters.Sent += bytes(5)
 		r.counters.Received += bytes(r.downMbit)
+		r.counters.Arrived += bytes(r.downMbit + r.overshoot)
 
 		return r.counters, nil
 	}

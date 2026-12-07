@@ -108,6 +108,7 @@ func (s *stepper) tick(ctx context.Context) error {
 	oldest := s.history[0]
 	interval := at.Sub(oldest.at)
 	sent, received := now.Since(oldest.counters)
+	arrived := now.ArrivedSince(oldest.counters)
 
 	s.notice(sample, at)
 
@@ -117,7 +118,8 @@ func (s *stepper) tick(ctx context.Context) error {
 	// controller skips too.
 	if seconds := interval.Seconds(); seconds > 0 {
 		s.report.observe(s.ctl.Params, sample, s.prober.Gateway() != "", gateway,
-			[2]float64{float64(sent) / seconds / 1e6, float64(received) / seconds / 1e6})
+			[2]float64{float64(sent) / seconds / 1e6, float64(received) / seconds / 1e6},
+			float64(arrived)/seconds/1e6)
 	}
 
 	defer func() {
@@ -150,6 +152,7 @@ func (s *stepper) tick(ctx context.Context) error {
 			slog.Float64("up_mbit", round(ctl.Up.Rate)), slog.Float64("down_mbit", round(ctl.Down.Rate)),
 			slog.Float64("moving_up_mbit", round(float64(sent)/interval.Seconds()/1e6)),
 			slog.Float64("moving_down_mbit", round(float64(received)/interval.Seconds()/1e6)),
+			slog.Float64("arriving_down_mbit", round(float64(arrived)/interval.Seconds()/1e6)),
 			slog.String("cause", ctl.Cause.String()), delayAttr(sample),
 			slog.String("lost", fmt.Sprintf("%d/%d", sample.Lost(), len(sample.Probes))),
 		}

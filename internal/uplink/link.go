@@ -126,10 +126,14 @@ func Speed(iface string) float64 {
 	return speed
 }
 
-// Counters are an interface's byte totals.
-type Counters struct{ Sent, Received uint64 }
+// Counters are an interface's byte totals. Sent and Received are what each
+// direction's shaper let through, which the controller judges; Arrived is what
+// came in before the ingress shaper dropped any, which only the log and the
+// report say.
+type Counters struct{ Sent, Received, Arrived uint64 }
 
-// ReadCounters reads the interface's byte totals.
+// ReadCounters reads the interface's byte totals, with nothing shaping its
+// ingress: what arrived is what was received.
 func ReadCounters(iface string) (Counters, error) {
 	tx, err := readCounter(iface, "tx_bytes")
 	if err != nil {
@@ -141,7 +145,34 @@ func ReadCounters(iface string) (Counters, error) {
 		return Counters{}, err
 	}
 
-	return Counters{Sent: tx, Received: rx}, nil
+	return Counters{Sent: tx, Received: rx, Arrived: rx}, nil
+}
+
+// ReadShaped reads a shaped interface's byte totals: what it sent, which its
+// root CAKE has already shaped, what arrived on it, and what its ingress CAKE
+// on ifb passed, which is what was received.
+//
+// THE INGRESS IS JUDGED BY WHAT CAKE PASSED, never by what arrived. The
+// interface counts a packet before the redirect to ifb, so a sender's
+// overshoot that CAKE then drops read as traffic the line was carrying and
+// kept the rate climbing above the line it had found: on the reference node,
+// with 104 Mbit/s arriving and CAKE at 100 dropping about 15%, ifb passed 82
+// to 89 (2026-12-07). The ifb counts a packet as it leaves CAKE, on its
+// transmit counter.
+func ReadShaped(iface, ifb string) (Counters, error) {
+	c, err := ReadCounters(iface)
+	if err != nil {
+		return Counters{}, err
+	}
+
+	passed, err := readCounter(ifb, "tx_bytes")
+	if err != nil {
+		return Counters{}, err
+	}
+
+	c.Received = passed
+
+	return c, nil
 }
 
 func readCounter(iface, name string) (uint64, error) {
@@ -172,6 +203,16 @@ func (c Counters) Since(before Counters) (uint64, uint64) {
 	}
 
 	return sent, received
+}
+
+// ArrivedSince is what arrived between two readings, in bits, counted as Since
+// counts.
+func (c Counters) ArrivedSince(before Counters) uint64 {
+	if c.Arrived < before.Arrived {
+		return 0
+	}
+
+	return (c.Arrived - before.Arrived) * 8
 }
 
 // ifindex is the kernel's index for an interface, or empty when it cannot say.
