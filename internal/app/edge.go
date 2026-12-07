@@ -119,7 +119,7 @@ func serveEdge(ctx context.Context, cfg *config.Config, a *alloc.Allocator, plan
 	e := cfg.Server.Edge
 	bound := steering.EdgeListener
 
-	opts, served, workspaces, err := edgeOptions(cfg, a, steering, getenv, log)
+	opts, served, workspaces, err := edgeOptions(cfg, a, plane, steering, getenv, log)
 	if err != nil {
 		return nil, err
 	}
@@ -286,7 +286,8 @@ func edgeBrowserOptions(opts *edge.Options, cfg *config.Config, a *alloc.Allocat
 // the session store over the ledger, the API over the allocator, the sign-in App
 // and the issuers, with every secret read from where the configuration names; and
 // the API and the workspaces' request side it built, which attach asks too.
-func edgeOptions(cfg *config.Config, a *alloc.Allocator, steering Steering, getenv func(string) string,
+func edgeOptions(cfg *config.Config, a *alloc.Allocator, plane *nodeplane.Plane, steering Steering,
+	getenv func(string) string,
 	log *slog.Logger,
 ) (edge.Options, *api.API, *edgeWorkspaces, error) {
 	e := cfg.Server.Edge
@@ -362,6 +363,12 @@ func edgeOptions(cfg *config.Config, a *alloc.Allocator, steering Steering, gete
 
 			return out
 		}))
+	}
+
+	// JOBS' LOGS WHERE THEY ARE KEPT AND THE NODE WIRE IS SERVED (#534, ADR-031): a log's text
+	// is on the node that ran its job, and only the plane can ask it.
+	if opt, ok := jobLogsOption(cfg, a, plane); ok {
+		apiOpts = append(apiOpts, opt)
 	}
 
 	served, err := api.New(&edgeJobs{a: a, priors: newPriorsCache(a)}, workspaces, newEdgeSecrets(cfg, a), apps,

@@ -3,11 +3,14 @@
 // did to it, what its host measured, and what its own VM reported, which is shown under the
 // guest's own label and decides nothing. A lease the person may not see is answered by the API
 // as one that does not exist, and said in its words.
+import type { ReactNode } from "react";
+
 import type { Api } from "../api/client";
 import { durationWords, refWords, runUrl, when, workflowOf, type JobRecord } from "../jobs/words";
 import { Body, Field, Heading, Loading, OutLink, Refused, Screen, Title } from "../ui/kit";
 import { useLoad } from "../ui/load";
 import { usePoll } from "../ui/poll";
+import { JobLogView } from "./joblog";
 
 type Ask = <T>(call: Promise<{ data?: T; error?: unknown; response: Response }>) => Promise<T>;
 
@@ -33,7 +36,7 @@ export function JobScreen({ lease, api, ask }: { lease: string; api: Api; ask: A
         </Screen>
       );
     case "ok":
-      return <JobView rec={rec.value} />;
+      return <JobView rec={rec.value} log={<JobLogView lease={lease} api={api} ask={ask} />} />;
   }
 }
 
@@ -58,7 +61,7 @@ function bytesWords(n: number): string {
   return `${i === 0 ? v : v.toFixed(1)} ${units[i]}`;
 }
 
-export function JobView({ rec }: { rec: JobRecord }) {
+export function JobView({ rec, log }: { rec: JobRecord; log?: ReactNode }) {
   const workflow = workflowOf(rec.workflow_ref);
   const run = runUrl(rec.repository, rec.github_run_id, rec.run_attempt);
 
@@ -99,6 +102,13 @@ export function JobView({ rec }: { rec: JobRecord }) {
 
       <Heading>Measured by its host</Heading>
       <UsageView rec={rec} />
+
+      {log ? (
+        <>
+          <Heading>Its log</Heading>
+          {log}
+        </>
+      ) : null}
 
       <Heading>Tests</Heading>
       <TestsView tests={rec.tests} />
