@@ -67,6 +67,75 @@ func TestTheRootDiskFallbackGaugesAreItsRecord(t *testing.T) {
 	}
 }
 
+// THE EVENTS GAUGES ARE THE RECORD (#1493): how many advances of the pool's event count
+// nothing accounted for, and when the last was; none before the node judged any, the time
+// absent while there is none, and no snapshot for a record that cannot be read.
+func TestTheRootPoolEventsGaugesAreItsRecord(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+
+	if snap, err := rootPoolEventsSnapshot(dir); err != nil || len(snap) != 0 {
+		t.Fatalf("no record answered %v, %v", snap, err)
+	}
+
+	write := func(record string) {
+		t.Helper()
+
+		if err := os.WriteFile(filepath.Join(dir, "thin-pool-events.json"), []byte(record), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	write(`{"boot":"b","device":"252:0","count":4,"seq":9,"unclassified":0}`)
+
+	snap, err := rootPoolEventsSnapshot(dir)
+	if err != nil || len(snap) != 1 || len(snap[familyRootPoolUnaccountedEvents]) != 1 ||
+		snap[familyRootPoolUnaccountedEvents][0].Value != 0 {
+		t.Fatalf("a record with none unaccounted answered %v, %v", snap, err)
+	}
+
+	last := time.Date(2026, 12, 7, 6, 0, 0, 0, time.UTC)
+	write(`{"boot":"b","device":"252:0","count":4,"seq":9,"unclassified":2,"unclassified_last":"2026-12-07T06:00:00Z"}`)
+
+	snap, err = rootPoolEventsSnapshot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	families := map[string]int{}
+	for _, f := range rootPoolEventsFamilies {
+		families[f.Name] = len(f.Labels)
+	}
+
+	for family, samples := range snap {
+		labels, ok := families[family]
+		if !ok {
+			t.Errorf("%s is no family the source declares", family)
+		}
+
+		for _, s := range samples {
+			if len(s.Labels) != labels {
+				t.Errorf("%s %v has %d labels, its family %d", family, s.Labels, len(s.Labels), labels)
+			}
+		}
+	}
+
+	if got := snap[familyRootPoolUnaccountedEvents]; len(got) != 1 || got[0].Value != 2 {
+		t.Errorf("the unaccounted events are %v", got)
+	}
+
+	if got := snap[familyRootPoolUnaccountedLast]; len(got) != 1 || got[0].Value != float64(last.Unix()) {
+		t.Errorf("the last unaccounted event is %v", got)
+	}
+
+	write("{")
+
+	if snap, err := rootPoolEventsSnapshot(dir); err == nil || snap != nil {
+		t.Errorf("a record that is not one answered %v, %v", snap, err)
+	}
+}
+
 type fixedStatus struct {
 	status thinpool.Status
 	err    error

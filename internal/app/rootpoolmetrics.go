@@ -218,3 +218,56 @@ func rootDiskFallbackSnapshot(dir string) (metrics.Snapshot, error) {
 		familyRootDiskFallbackSince: {{Value: float64(f.Since.Unix())}},
 	}, nil
 }
+
+// The root pool's events the kernel's log could not account for (#1493).
+const (
+	familyRootPoolUnaccountedEvents = "billet_node_root_pool_unaccounted_events"
+	familyRootPoolUnaccountedLast   = "billet_node_root_pool_unaccounted_event_last_seconds"
+)
+
+var rootPoolEventsFamilies = []metrics.Family{
+	{Name: familyRootPoolUnaccountedEvents,
+		Help: "How many times this node's root pool raised device-mapper events the kernel's log could not account " +
+			"for, so billet could not tell whether its guests lost writes to a full pool and stopped none for it, " +
+			"since the node first judged its pool's events. Absent before then."},
+	{Name: familyRootPoolUnaccountedLast,
+		Help: "When the last of those was judged, in Unix seconds. Absent while there is none."},
+}
+
+// RootPoolEventsMetrics is the record of the root pool's events as gauges, read at every
+// scrape. A node with no root pool reports none, a record that cannot be read reports no
+// family, and none is a node that has not judged its pool's events yet.
+func (n *Node) RootPoolEventsMetrics() MetricsSource {
+	cfg := n.cfg
+
+	return MetricsSource{
+		name:     "rootpoolevents",
+		families: rootPoolEventsFamilies,
+		read: func(context.Context) (metrics.Snapshot, error) {
+			if cfg.Node.Firecracker == nil || cfg.Node.Firecracker.RootPool == nil {
+				return metrics.Snapshot{}, nil
+			}
+
+			return rootPoolEventsSnapshot(cfg.Node.StateDir)
+		},
+	}
+}
+
+// rootPoolEventsSnapshot reads the record under dir.
+func rootPoolEventsSnapshot(dir string) (metrics.Snapshot, error) {
+	e, ok, err := thinroot.ReadEvents(dir)
+	if err != nil {
+		return nil, err
+	}
+
+	if !ok {
+		return metrics.Snapshot{}, nil
+	}
+
+	snap := metrics.Snapshot{familyRootPoolUnaccountedEvents: {{Value: float64(e.Unclassified)}}}
+	if !e.UnclassifiedLast.IsZero() {
+		snap[familyRootPoolUnaccountedLast] = []metrics.Sample{{Value: float64(e.UnclassifiedLast.Unix())}}
+	}
+
+	return snap, nil
+}

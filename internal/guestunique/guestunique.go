@@ -36,6 +36,7 @@ import (
 	"time"
 
 	"github.com/junioryono/billet/internal/guesthold"
+	"github.com/junioryono/billet/internal/kmsg"
 )
 
 const (
@@ -97,10 +98,7 @@ type made struct {
 }
 
 // Record is one record of the kernel's log.
-type Record struct {
-	Seq     uint64
-	Message string
-}
+type Record = kmsg.Record
 
 // Barrier makes a fork unique. Its fields are the guest it acts on, which a test
 // replaces.
@@ -2606,39 +2604,6 @@ func rank(p string, stack *warmStack) int {
 	default:
 		return 2
 	}
-}
-
-// parseRecord reads one record of /dev/kmsg:
-// "PRIORITY,SEQUENCE,TIMESTAMP,FLAGS;MESSAGE", the message up to the first newline, and
-// after it lines of the record's dictionary, which are not the message. The header
-// holds no ';', so the first ends it; the kernel escapes a newline or anything
-// unprintable in the message itself.
-func parseRecord(raw []byte) (Record, bool) {
-	head, rest, ok := strings.Cut(string(raw), ";")
-	if !ok {
-		return Record{}, false
-	}
-
-	fields := strings.Split(head, ",")
-	if len(fields) < 4 {
-		return Record{}, false
-	}
-
-	// THE KERNEL'S OWN, facility 0: a process with /dev/kmsg open for writing can log a
-	// record with any message, under a facility of its own.
-	priority, err := strconv.ParseUint(fields[0], 10, 64)
-	if err != nil || priority>>3 != 0 {
-		return Record{}, false
-	}
-
-	seq, err := strconv.ParseUint(fields[1], 10, 64)
-	if err != nil {
-		return Record{}, false
-	}
-
-	message, _, _ := strings.Cut(rest, "\n")
-
-	return Record{Seq: seq, Message: message}, true
 }
 
 // Units is every unit with a process in it, by name, read from the cgroup hierarchy of

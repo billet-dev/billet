@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/junioryono/billet/internal/config"
+	"github.com/junioryono/billet/internal/kmsg"
 	"github.com/junioryono/billet/internal/store/ceph"
 	"github.com/junioryono/billet/internal/thinpool"
 )
@@ -60,6 +61,8 @@ type fakeStore struct {
 	cloneErr   error
 	recorded   map[string]string
 	unrecorded []string
+	// originPath, when set, is the device every origin maps as, for a real pool's test.
+	originPath string
 }
 
 func (s *fakeStore) CloneRoot(_ context.Context, image, name string, _ config.ByteSize) (string, error) {
@@ -124,6 +127,11 @@ func (s *fakeStore) MapOrigin(_ context.Context, generation, name string) (*ceph
 	}
 
 	s.mapped = append(s.mapped, name)
+
+	// A REAL TEST'S ORIGIN is a device of its own.
+	if s.originPath != "" {
+		return &ceph.OriginDevice{Path: s.originPath, Size: s.size}, nil
+	}
 
 	return &ceph.OriginDevice{Path: "/dev/rbd" + strconv.Itoa(len(s.mapped)), Size: s.size}, nil
 }
@@ -227,10 +235,74 @@ type fakeHost struct {
 	// set, is what each read answers in turn, the last repeated.
 	status   string
 	statuses []string
+
+	// events is the pool's device-mapper event count, eventsErr what reading it answers,
+	// and onEvents runs as it is read, under the host's lock. klog is the kernel's log,
+	// its records after klogFirst (whatever their facility) and klogLost a record
+	// overwritten during the read; klogErr what reading it answers.
+	events    uint64
+	eventsErr error
+	onEvents  func()
+	klog      []kmsg.Record
+	klogFirst uint64
+	klogLost  bool
+	klogErr   error
+	// klogLate are records the log holds only from its next read on, and klogLateErr what
+	// its next read answers.
+	klogLate    []kmsg.Record
+	klogLateErr error
 }
 
 func newFakeHost() *fakeHost {
-	return &fakeHost{ids: map[uint32]bool{}, devices: map[string]string{}}
+	return &fakeHost{ids: map[uint32]bool{}, devices: map[string]string{}, klogFirst: 1}
+}
+
+// kernelLog is the fake kernel's log, as kmsg.Read answers it.
+func (h *fakeHost) kernelLog() (kmsg.Log, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	log := kmsg.Log{Records: slices.Clone(h.klog), First: h.klogFirst, Last: h.klogFirst, Read: true,
+		Lost: h.klogLost}
+	for _, r := range h.klog {
+		log.Last = max(log.Last, r.Seq)
+	}
+
+	// LINES LOGGED A MOMENT AFTER THEIR EVENTS WERE COUNTED reach the log after this read,
+	// and so does a failure of the next.
+	h.klog = append(h.klog, h.klogLate...)
+	h.klogLate = nil
+
+	if err := h.klogErr; err != nil {
+		return kmsg.Log{}, err
+	}
+
+	h.klogErr, h.klogLateErr = h.klogLateErr, nil
+
+	return log, nil
+}
+
+// raise is the pool raising one event per line, each logged as the kernel logs it.
+func (h *fakeHost) raise(lines ...string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	h.raiseLocked(lines...)
+}
+
+// raiseLocked is raise for a caller that holds the host's lock, such as a hook.
+func (h *fakeHost) raiseLocked(lines ...string) {
+	for _, line := range lines {
+		h.events++
+
+		// AFTER THE RECORD AT klogFirst, which an empty log still ends at.
+		seq := h.klogFirst + 1
+		if n := len(h.klog); n > 0 {
+			seq = h.klog[n-1].Seq + 1
+		}
+
+		h.klog = append(h.klog, kmsg.Record{Seq: seq, Message: "device-mapper: thin: 252:0: " + line})
+	}
 }
 
 func (h *fakeHost) run(_ context.Context, bin string, args ...string) ([]byte, error) {
@@ -292,6 +364,16 @@ func (h *fakeHost) run(_ context.Context, bin string, args ...string) ([]byte, e
 		}
 
 		return []byte(strings.Join(fields, " ") + "\n"), nil
+	case bin == "dmsetup" && args[0] == "info" && args[len(args)-2] == "major,minor,events":
+		if h.onEvents != nil {
+			h.onEvents()
+		}
+
+		if h.eventsErr != nil {
+			return nil, h.eventsErr
+		}
+
+		return []byte(fmt.Sprintf("252:0:%d\n", h.events)), nil
 	case bin == "dmsetup" && args[0] == "info" && args[len(args)-2] == "open":
 		if count, ok := h.open[args[len(args)-1]]; ok {
 			return []byte(count + "\n"), nil
@@ -412,8 +494,15 @@ func (h *harness) newDisk() *Disk {
 	// pressure paces none of them.
 	disk.autoPurge = false
 	disk.ioPressure = nil
+	h.host.stand(disk)
 
 	return disk
+}
+
+// stand stands the fake host in for the kernel's log and the boot on disk.
+func (h *fakeHost) stand(disk *Disk) {
+	disk.kernelLog = h.kernelLog
+	disk.bootID = func() (string, error) { return "boot-1", nil }
 }
 
 // degraded is a Disk over the harness's store and directory whose pool could not be
@@ -434,6 +523,7 @@ func (h *harness) degraded(t *testing.T, reopen func(context.Context) (*thinpool
 
 	disk.autoPurge = false
 	disk.ioPressure = nil
+	h.host.stand(disk)
 
 	return disk
 }
@@ -1910,6 +2000,11 @@ func (p degradedPool) Holds(_ context.Context, _ uint32, name string) (bool, err
 }
 
 func (p degradedPool) Observe(context.Context) (thinpool.Status, error) { return p.status, nil }
+
+// Events answers a count that never moves, so a degraded disk's judgement is its status's.
+func (degradedPool) Events(context.Context) (thinpool.Events, error) {
+	return thinpool.Events{Device: "252:0"}, nil
+}
 
 // A POOL OF THE NAME PROVED OVER OTHER DEVICES IS NEVER THIS NODE'S WORD, whatever it
 // says: its guests are not marked from it, and could not tell is said while a guest
