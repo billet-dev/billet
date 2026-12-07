@@ -320,9 +320,10 @@ func (p *Provider) writeLifecycleRecord(id, execName string) error {
 
 	// The owner file is the authority older binaries understand. With it absent,
 	// an executable sidecar can only be residue from a crash before publication or
-	// from a rollback binary that completed teardown without knowing the sidecar,
-	// and so can a root record (#1494).
-	if err := errors.Join(p.removeLifecycleExec(id), p.forgetRoot(id)); err != nil {
+	// from a rollback binary that completed teardown without knowing the sidecar.
+	// A root record left the same way needs nothing here: its link is another
+	// inode's, so it reads as absent, and recordRoot replaces both (#1494).
+	if err := p.removeLifecycleExec(id); err != nil {
 		return err
 	}
 	if err := p.writeLifecycleExec(id, execName); err != nil {
