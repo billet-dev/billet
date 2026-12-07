@@ -1,6 +1,89 @@
 // Answers as the API gives them, typed by the API's own document (src/api/schema.ts), so a
 // fixture the document does not describe fails the type check.
+import type { Job, JobRecord } from "../src/jobs/words";
 import type { Workspace } from "../src/workspaces/words";
+
+const lease = "0123456789abcdef0123456789abcdef";
+
+export function aJob(over: Partial<Job> = {}): Job {
+  return {
+    lease,
+    tier: "small",
+    node: "epyc-1",
+    repository: "acme/web",
+    workflow_ref: "acme/web/.github/workflows/ci.yml@refs/heads/main",
+    job_name: "build",
+    run_id: 4242,
+    run_attempt: 1,
+    state: "finished",
+    wait_ms: 2000,
+    run_ms: 300_000,
+    result: "succeeded",
+    conclusion: "done",
+    disruption: "",
+    queued_at: "2026-12-06T10:00:00Z",
+    assigned_at: "2026-12-06T10:00:00Z",
+    started_at: "2026-12-06T10:00:02Z",
+    finished_at: "2026-12-06T10:05:02Z",
+    result_at: "2026-12-06T10:05:02Z",
+    vcpu: 2,
+    memory_bytes: 4 << 30,
+    cache: { image: "", actions: "", sticky: "", git: "", bazel: "", go: "", npm: "" },
+    usage: null,
+    ...over,
+  };
+}
+
+export function aJobRecord(over: Partial<JobRecord> = {}): JobRecord {
+  return {
+    lease,
+    tier: "small",
+    node: "epyc-1",
+    provider: "firecracker",
+    vcpu: 2,
+    memory_bytes: 4 << 30,
+    github_job_id: "j-1",
+    github_run_id: 4242,
+    run_attempt: 2,
+    job_name: "build",
+    repository: "acme/web",
+    workflow_ref: "acme/web/.github/workflows/ci.yml@refs/heads/main",
+    event: "push",
+    result: "failed",
+    conclusion: "done",
+    queued_at: "2026-12-06T10:00:00Z",
+    assigned_at: "2026-12-06T10:00:00Z",
+    started_at: "2026-12-06T10:00:02Z",
+    finished_at: "2026-12-06T10:05:02Z",
+    github_queued_at: "2026-12-06T09:59:58Z",
+    github_scale_set_assigned_at: "",
+    github_runner_assigned_at: "",
+    bought_at: "",
+    launched_at: "",
+    registered_at: "",
+    custody_at: "",
+    teardown_at: "",
+    quarantined_at: "",
+    runner_id: 0,
+    failure_reason: "",
+    disruption: "",
+    disrupted_at: "",
+    rerun_decision: "",
+    rerun_decided_at: "",
+    rerun_attempt: 0,
+    cache: { image: "", image_generation: "", actions: "", sticky: "", git: "", bazel: "", go: "", npm: "" },
+    detail_retired_at: "",
+    usage: null,
+    energy_estimate: null,
+    prediction: null,
+    guest: null,
+    egress: null,
+    tests: { notice: "Reported by the job's own VM.", why: "no test cases recorded", results: null },
+    head_sha: "abc123",
+    head_branch: "main",
+    ...over,
+  };
+}
 
 export function aWorkspace(over: Partial<Workspace> = {}): Workspace {
   return {

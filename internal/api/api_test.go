@@ -285,6 +285,60 @@ func TestAListShowsOnlyWhatTheCallerMaySee(t *testing.T) {
 	}
 }
 
+// A JOB SAYS WHERE IT IS AND HOW LONG IT WAITED AND RAN, by the rules every report
+// counts them by, and a time not recorded is null, never a zero.
+func TestAJobSaysItsStateAndItsTimes(t *testing.T) {
+	t.Parallel()
+
+	ptr := func(ms int64) *int64 { return &ms }
+	start := now.Add(-10 * time.Minute)
+	for name, tc := range map[string]struct {
+		queued, started, resultAt, result, conclusion string
+		state                                         string
+		wait, run                                     *int64
+	}{
+		"assigned, not started":         {state: api.JobWaiting},
+		"queued at GitHub, not started": {queued: stamp(start.Add(-time.Minute)), state: api.JobWaiting},
+		"running":                       {queued: stamp(start.Add(-90 * time.Second)), started: stamp(start), state: api.JobRunning, wait: ptr(90_000)},
+		"finished": {queued: stamp(start.Add(-2 * time.Second)), started: stamp(start),
+			resultAt: stamp(start.Add(5 * time.Minute)), result: "succeeded", conclusion: "done",
+			state: api.JobFinished, wait: ptr(2000), run: ptr(300_000)},
+		"finished with no queue time": {started: stamp(start), resultAt: stamp(start.Add(time.Minute)),
+			result: "failed", state: api.JobFinished, run: ptr(60_000)},
+		"a result before its start": {started: stamp(start), resultAt: stamp(start.Add(-time.Second)),
+			result: "failed", state: api.JobFinished},
+		"two clocks a little apart": {queued: stamp(start.Add(time.Second)), started: stamp(start),
+			state: api.JobRunning, wait: ptr(-1000)},
+		"its lease ended with no result": {started: stamp(start), conclusion: "failed", state: api.JobEnded},
+	} {
+		r := row(1, "acme/api", 1)
+		r.GitHubQueuedAt, r.StartedAt, r.ResultAt, r.Result, r.Conclusion = tc.queued, tc.started, tc.resultAt,
+			tc.result, tc.conclusion
+		code, body := get(t, newAPI(t, &fakeJobs{rows: []alloc.JobSummary{r}}), grantFor(t, "acme/api"),
+			"/api/v1/jobs", "/api/v1/jobs")
+
+		var raw struct {
+			Jobs []map[string]json.RawMessage `json:"jobs"`
+		}
+		if err := json.Unmarshal(body, &raw); err != nil || code != http.StatusOK || len(raw.Jobs) != 1 {
+			t.Fatalf("%s: %d %v %s", name, code, err, body)
+		}
+		j := raw.Jobs[0]
+		want := func(v *int64) string {
+			if v == nil {
+				return "null"
+			}
+
+			return fmt.Sprint(*v)
+		}
+		if string(j["state"]) != `"`+tc.state+`"` || string(j["wait_ms"]) != want(tc.wait) ||
+			string(j["run_ms"]) != want(tc.run) {
+			t.Errorf("%s: state %s, wait_ms %s, run_ms %s; want %q, %s, %s", name, j["state"], j["wait_ms"],
+				j["run_ms"], tc.state, want(tc.wait), want(tc.run))
+		}
+	}
+}
+
 // THE CALLER'S NARROWING: the repository and the workflow's owner and name
 // without case, a workflow on every ref or exactly one, never a longer ref.
 func TestAListNarrowsToWhatWasAskedFor(t *testing.T) {

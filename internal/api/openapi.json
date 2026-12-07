@@ -888,7 +888,23 @@
             "format": "int64",
             "type": "integer"
           },
+          "run_ms": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "RunMillis is how long it ran, from its start to GitHub's result reaching billet; null until both are recorded, and for two out of order."
+          },
           "started_at": {
+            "type": "string"
+          },
+          "state": {
+            "description": "State is where the job is, in one of four words read from what the ledger recorded of it: waiting (assigned to billet, not yet started), running (started, with no result yet), finished (GitHub's result is recorded, in result) or ended (its lease ended, in conclusion, and GitHub's result is not recorded; a result that reaches billet later makes it finished).",
             "type": "string"
           },
           "tier": {
@@ -908,6 +924,18 @@
           "vcpu": {
             "format": "int64",
             "type": "integer"
+          },
+          "wait_ms": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "WaitMillis is the job's queue wait, from GitHub queueing it to its start, as every billet report counts it; null until both are recorded. GitHub's clock and billet's meet here, so it can be a little below zero."
           },
           "workflow_ref": {
             "description": "WorkflowRef is owner/name/path@ref, as GitHub gave it.",
@@ -930,10 +958,13 @@
           "result_at",
           "run_attempt",
           "run_id",
+          "run_ms",
           "started_at",
+          "state",
           "tier",
           "usage",
           "vcpu",
+          "wait_ms",
           "workflow_ref"
         ],
         "type": "object"

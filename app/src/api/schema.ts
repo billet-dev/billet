@@ -873,12 +873,18 @@ export interface components {
              * @description RunID is the workflow run of the job that started; zero while none is known.
              */
             run_id: number;
+            /** @description RunMillis is how long it ran, from its start to GitHub's result reaching billet; null until both are recorded, and for two out of order. */
+            run_ms: number | null;
             started_at: string;
+            /** @description State is where the job is, in one of four words read from what the ledger recorded of it: waiting (assigned to billet, not yet started), running (started, with no result yet), finished (GitHub's result is recorded, in result) or ended (its lease ended, in conclusion, and GitHub's result is not recorded; a result that reaches billet later makes it finished). */
+            state: string;
             tier: string;
             /** @description Usage is what the host measured, null when no report was recorded. */
             usage: components["schemas"]["api.UsageSummary"] | null;
             /** Format: int64 */
             vcpu: number;
+            /** @description WaitMillis is the job's queue wait, from GitHub queueing it to its start, as every billet report counts it; null until both are recorded. GitHub's clock and billet's meet here, so it can be a little below zero. */
+            wait_ms: number | null;
             /** @description WorkflowRef is owner/name/path@ref, as GitHub gave it. */
             workflow_ref: string;
         };
