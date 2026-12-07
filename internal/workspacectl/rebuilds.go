@@ -60,6 +60,9 @@ type Rebuilds struct {
 	// capSaid is when a repository's owed rebuild was last said to wait for the cap, so a cap
 	// held by a build that never ends is said once a poll, never silently.
 	capSaid map[int64]time.Time
+	// requestWaits is when a pre-approved request is approved again, by its id, after GitHub
+	// could not tell or no host had room (#1588).
+	requestWaits map[string]time.Time
 }
 
 // RebuildOption configures Rebuilds.
@@ -89,7 +92,7 @@ func NewRebuilds(a *alloc.Allocator, cfg *config.WorkspacesConfig, access Rebuil
 
 	r := &Rebuilds{alloc: a, cfg: cfg, access: access, log: log, now: time.Now, every: rebuildTick,
 		polled: map[int64]time.Time{}, comparedWith: map[int64]string{}, waitUntil: map[int64]time.Time{},
-		capSaid: map[int64]time.Time{}}
+		capSaid: map[int64]time.Time{}, requestWaits: map[string]time.Time{}}
 	for _, opt := range opts {
 		opt(r)
 	}
@@ -152,6 +155,11 @@ func (r *Rebuilds) Pass(ctx context.Context) error {
 	}
 
 	settings := r.cfg.GoldenSettings()
+
+	// REQUESTS FOR A FIRST GOLDEN ARE SETTLED, AND PRE-APPROVED ONES APPROVED, whatever
+	// rebuilds are: a pre-approval is the operator's standing consent of its own.
+	errs = append(errs, r.requests(ctx, settings))
+
 	if !settings.Rebuild {
 		return errors.Join(errs...)
 	}
@@ -578,4 +586,85 @@ func operatorsNetwork(g workspace.Golden) (*workspace.Network, error) {
 // commitOf says s is a whole commit.
 func commitOf(s string) bool {
 	return len(s) == 40 && strings.Trim(s, "0123456789abcdef") == ""
+}
+
+// maxOpenGoldenRequests bounds the open requests one pass reads.
+const maxOpenGoldenRequests = 500
+
+// requests settles every open request for a first golden from the ledger, then approves each one
+// still requested that server.workspaces.goldens.pre_approved names, through the operator's own
+// path (ApproveGoldenRequest): refused, and recorded so, when admission refuses it; left to wait
+// a poll when GitHub could not tell or no host has room.
+func (r *Rebuilds) requests(ctx context.Context, settings config.GoldenSettings) error {
+	open, err := r.alloc.GoldenRequests(ctx, false, maxOpenGoldenRequests)
+	if err != nil {
+		return err
+	}
+
+	var errs []error
+
+	now := r.now()
+
+	for i := range open {
+		req := &open[i]
+
+		settled, err := r.alloc.SettleGoldenRequest(ctx, req.ID)
+		if err != nil {
+			errs = append(errs, err)
+
+			continue
+		}
+
+		if settled != "" {
+			delete(r.requestWaits, req.ID)
+			r.log.Info("a request for a first golden was settled", "request", req.ID, "repository", req.Scope,
+				"state", settled)
+
+			continue
+		}
+
+		if req.State != workspace.GoldenRequestRequested {
+			continue
+		}
+
+		entry, ok := r.cfg.PreApprovalFor(req.Scope)
+		if !ok {
+			continue
+		}
+
+		if until, ok := r.requestWaits[req.ID]; ok && now.Before(until) {
+			continue
+		}
+
+		g, err := ApproveGoldenRequest(ctx, r.cfg, r.access, r.alloc, req.ID, alloc.GoldenBuildRequest{
+			Image: entry.Image, VCPU: entry.VCPU, Memory: entry.Memory}, "pre-approved")
+
+		switch {
+		case err != nil && ctx.Err() != nil:
+			return ctx.Err()
+		case err != nil && (github.Undecided(err) || errors.Is(err, ErrReadElsewhere) ||
+			errors.Is(err, alloc.ErrNoCapacity)):
+			r.requestWaits[req.ID] = now.Add(settings.Poll)
+			r.log.Info("a pre-approved request for a first golden waits", "request", req.ID, "repository",
+				req.Scope, "reason", err)
+		case errors.Is(err, alloc.ErrHasGolden):
+			// SETTLED NEXT PASS, as answered by the golden published since it was asked.
+		case err != nil && errors.Is(err, alloc.ErrWorkspaceRefused):
+			if _, err := r.alloc.RefuseGoldenRequest(ctx, req.ID, "pre-approval", err.Error()); err != nil {
+				errs = append(errs, err)
+			}
+
+			r.log.Warn("a pre-approved request for a first golden was refused", "request", req.ID,
+				"repository", req.Scope, "detail", err)
+		case err != nil:
+			r.requestWaits[req.ID] = now.Add(settings.Poll)
+			errs = append(errs, err)
+		default:
+			delete(r.requestWaits, req.ID)
+			r.log.Info("a pre-approved request for a first golden is building", "request", req.ID,
+				"repository", req.Scope, "golden", g.ID, "pre_approved", entry.Repository)
+		}
+	}
+
+	return errors.Join(errs...)
 }

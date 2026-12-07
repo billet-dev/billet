@@ -45,6 +45,8 @@ type countingAccess struct {
 	golden    github.GoldenFile
 	goldenErr error
 	refs      []string
+	// proveErr, when set, is GitHub's answer to every proof of a new owner.
+	proveErr error
 }
 
 func (a *countingAccess) ResolveRepository(context.Context, string) (int64, error) {
@@ -75,6 +77,14 @@ func (a *countingAccess) ReadGoldenFile(_ context.Context, _, ref string) (githu
 
 func (a *countingAccess) ProveNewOwner(context.Context, string, string, string) (alloc.ProvedOwner, error) {
 	a.proved.Add(1)
+
+	a.mu.Lock()
+	refused := a.proveErr
+	a.mu.Unlock()
+
+	if refused != nil {
+		return alloc.ProvedOwner{}, refused
+	}
 
 	return alloc.ProvedOwner{User: 583231, Organisation: 9919, Repository: netRepoID}, nil
 }
