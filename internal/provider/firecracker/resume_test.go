@@ -350,6 +350,16 @@ func TestAResumeThatCannotBeItsGenerationIsRefusedUnclaimed(t *testing.T) {
 		"another memory": {func(_ *resumeHarness, spec *provider.Spec, _ *provider.GenerationEvidence, _ *provider.GenerationSealer) {
 			spec.Memory *= 2
 		}, "bytes"},
+		"its memory gone": {func(r *resumeHarness, _ *provider.Spec, _ *provider.GenerationEvidence, _ *provider.GenerationSealer) {
+			dir, err := r.p.generationDir(theWorkspaceID, theNextGeneration)
+			if err != nil {
+				panic(err)
+			}
+
+			if err := os.Remove(filepath.Join(dir, generationMemoryFile)); err != nil {
+				panic(err)
+			}
+		}, "has no memory.sealed"},
 		"a state that is not whole": {func(_ *resumeHarness, _ *provider.Spec, _ *provider.GenerationEvidence, s *provider.GenerationSealer) {
 			*s = truncatingSealer{}
 		}, "does not open"},

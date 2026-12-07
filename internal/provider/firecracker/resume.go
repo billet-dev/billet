@@ -284,13 +284,13 @@ func (p *Provider) resumeSourceFor(
 	// a resume refused for any after its claim would spend its generation for nothing.
 	if err := p.resumeHostReady(ctx, spec, rec); err != nil {
 		// A STORE THAT IS NOT ITS SUSPENSION'S NEVER CLEARS, and is refused; anything else may.
-		kind := provider.ErrWorkspaceNotReady
 		if errors.Is(err, errSnapshotIncompatible) {
-			kind = errSnapshotIncompatible
+			return resumeSource{}, fmt.Errorf("firecracker: generation %s is not resumed on this host: %w",
+				want.Generation, err)
 		}
 
-		return resumeSource{}, fmt.Errorf("firecracker: %w: generation %s is not resumed on this host: %w", kind,
-			want.Generation, err)
+		return resumeSource{}, fmt.Errorf("firecracker: %w: generation %s is not resumed on this host: %w",
+			provider.ErrWorkspaceNotReady, want.Generation, err)
 	}
 
 	// THE SEALED FILES RECORDED, BYTE FOR BYTE, AND THE STATE WHOLE UNDER THE RESUME'S KEY: a key
@@ -304,7 +304,13 @@ func (p *Provider) resumeSourceFor(
 		{generationStateFile, rec.Host.StateDigest}, {generationMemoryFile, rec.Host.MemoryDigest},
 	} {
 		got, err := sealedDigest(filepath.Join(dir, f.name))
-		if err != nil {
+
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			// PROVED ABSENT, never could-not-tell: a generation without its sealed files never resumes.
+			return resumeSource{}, fmt.Errorf("firecracker: %w: generation %s has no %s", provider.ErrGenerationNotExpected,
+				want.Generation, f.name)
+		case err != nil:
 			return resumeSource{}, fmt.Errorf("firecracker: %w: read generation %s's %s: %w",
 				provider.ErrWorkspaceNotReady, want.Generation, f.name, err)
 		}
