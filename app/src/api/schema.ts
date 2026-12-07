@@ -902,7 +902,7 @@ export interface components {
         "api.JobLog": {
             /** @description Cut says the job's log holds more chunks than one answer names, so its last steps are left out or end early. */
             cut: boolean;
-            /** @description Incomplete says the index holds only part of the lines before the last it holds: its days are removed past their age and size, oldest first, and a job's chunks can span more than one, so a step shown may not be all of its lines, and a step may be missing. */
+            /** @description Incomplete says the index misses the job's first lines, or lines between two it holds: its days are removed past their age and size, oldest first, and a job's chunks can span more than one. Lines after the last it holds are not told apart from lines not written or not shipped yet, so false is never a promise that the log is whole. */
             incomplete: boolean;
             notice: string;
             steps: components["schemas"]["api.JobLogStep"][] | null;
