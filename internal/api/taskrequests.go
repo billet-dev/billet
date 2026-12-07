@@ -137,6 +137,10 @@ func (o *WorkspaceOps) AskTask(ctx context.Context, g *webauth.Grant, id, prompt
 // they were and the request and its grant still hold.
 func (o *WorkspaceOps) ConfirmTask(ctx context.Context, g *webauth.Grant, id, taskID string, interrupt bool,
 ) (ConfirmTaskResponse, *Refusal) {
+	if !g.OwnHand() {
+		return ConfirmTaskResponse{}, refuseNotOwnHand
+	}
+
 	if workspace.CheckID(taskID) != nil {
 		return ConfirmTaskResponse{}, refuseNoSuchTask
 	}
@@ -267,3 +271,10 @@ func (a *API) discardTask(w http.ResponseWriter, r *http.Request, g *webauth.Gra
 
 	WriteJSON(w, http.StatusOK, discarded)
 }
+
+// refuseNotOwnHand is a task given, or confirmed, by anything but its owner's own hand
+// (webauth.Grant.OwnHand, #1623): a client acting for a chat, whose words someone else may have
+// written, never starts an agent's work on its own, even holding a token for the API.
+var refuseNotOwnHand = &Refusal{Status: http.StatusForbidden, Code: CodeForbidden,
+	Message: "a task is given to an agent, or confirmed, only by its workspace's owner's own hand: billet's app, " +
+		"or billet ws signed in; another client records a task for the owner to confirm"}

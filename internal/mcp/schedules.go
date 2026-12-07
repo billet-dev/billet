@@ -2,7 +2,6 @@ package mcp
 
 import (
 	"context"
-	"net/http"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -31,87 +30,6 @@ type (
 // answer is a schedule operation's answer as a tool's: its error as one refusal.
 func answer[Out any](out Out, err error) (Out, *api.Refusal) {
 	return out, api.RefusalOf(err)
-}
-
-// refuseBypass refuses the mode that lets an unattended agent do anything, asked through MCP:
-// a tool call may be an agent's own, reading what someone else wrote, so a schedule that
-// runs one with every permission is set only by its owner's own command line or API call.
-func refuseBypass(mode string) *api.Refusal {
-	if mode != api.PermissionBypass {
-		return nil
-	}
-
-	return &api.Refusal{Status: http.StatusForbidden, Code: api.CodeForbidden,
-		Message: "a schedule's bypassPermissions mode is set only from billet ws schedule or the API, never " +
-			"through MCP"}
-}
-
-// bypassGuard refuses, through MCP, any act on a schedule in bypassPermissions but to pause
-// it or move it to another mode, judged as the schedule stands in the act's own transaction:
-// what such a schedule asks is set, and fired, only by its owner's own hand. Firing one is
-// judged as an edit that changes nothing, which is refused.
-func bypassGuard(mode string, edit api.ScheduleEdit) *api.Refusal {
-	if edit.PermissionMode != nil {
-		return refuseBypass(*edit.PermissionMode)
-	}
-
-	if edit.Paused != nil && *edit.Paused && edit == (api.ScheduleEdit{Paused: edit.Paused}) {
-		return nil
-	}
-
-	return refuseBypass(mode)
-}
-
-// awaitingConfirmation refuses, through MCP, what only a schedule's owner's own confirmation may
-// do to one in auto: resume it, or fire it while it is paused.
-func awaitingConfirmation(name string) *api.Refusal {
-	return &api.Refusal{Status: http.StatusForbidden, Code: api.CodeForbidden,
-		Message: api.AwaitingConfirmation(name)}
-}
-
-// consentGuard is what MCP may do to a schedule (#1321), judged on it as the act's own
-// transaction reads it. A tool call may be an agent's own, reading what someone else wrote, so:
-// bypassPermissions is set and fired only by its owner's own hand (bypassGuard); a schedule in
-// auto, which runs commands with nobody asked, may be made or changed here only paused, and
-// starts only when its owner resumes it outside MCP: a resume of one is refused, a firing of one
-// paused is refused, and a change to what one not paused runs (its prompt, mode, ref or golden)
-// pauses it again.
-func consentGuard(s api.ScheduleState, edit *api.ScheduleEdit) *api.Refusal {
-	if r := bypassGuard(s.PermissionMode, *edit); r != nil {
-		return r
-	}
-
-	mode := s.PermissionMode
-	if edit.PermissionMode != nil {
-		mode = *edit.PermissionMode
-	}
-
-	if mode != api.PermissionAuto {
-		return nil
-	}
-
-	switch {
-	case edit.Paused != nil && !*edit.Paused:
-		return awaitingConfirmation(s.Name)
-	case *edit == (api.ScheduleEdit{}):
-		// A FIRING, or a change of nothing: an auto schedule paused awaits its owner.
-		if s.Paused {
-			return awaitingConfirmation(s.Name)
-		}
-	case changesWhatRuns(s, *edit) && !s.Paused:
-		paused := true
-		edit.Paused = &paused
-	}
-
-	return nil
-}
-
-// changesWhatRuns says edit changes what a schedule's runs do: its prompt, its mode, the ref its
-// checkout is opened at, or its golden.
-func changesWhatRuns(s api.ScheduleState, edit api.ScheduleEdit) bool {
-	return edit.Prompt != nil && *edit.Prompt != s.Prompt ||
-		edit.PermissionMode != nil && *edit.PermissionMode != s.PermissionMode ||
-		edit.Ref != nil && *edit.Ref != s.Ref || edit.Golden != nil && *edit.Golden != s.Golden
 }
 
 // scheduleTools is the table of the schedule tools, over ops: a person's own schedules, each
@@ -143,16 +61,12 @@ func scheduleTools(ops *api.ScheduleOps) []tool {
 			Annotations: &sdk.ToolAnnotations{Title: "Create a schedule", DestructiveHint: boolPtr(true),
 				OpenWorldHint: boolPtr(false)}},
 			func(ctx context.Context, g *webauth.Grant, in api.ScheduleRequest) (api.ScheduleResponse, *api.Refusal) {
-				if r := refuseBypass(in.PermissionMode); r != nil {
+				if r := api.RefuseBypass(in.PermissionMode); r != nil {
 					return api.ScheduleResponse{}, r
 				}
 
 				// IN AUTO, SAVED PAUSED, awaiting its owner's confirmation outside MCP.
-				return answer(ops.CreateGuarded(ctx, g, in, func(c *api.ScheduleCreate) *api.Refusal {
-					c.Paused = string(c.PermissionMode) == api.PermissionAuto
-
-					return nil
-				}))
+				return answer(ops.CreateGuarded(ctx, g, in, api.PausedIfAuto))
 			}),
 		add(sdk.Tool{Name: "update_schedule", Description: "Change, pause or resume one of your schedules; a " +
 			"changed rule counts its intervals from now. A schedule in auto is resumed only by you, outside MCP, " +
@@ -162,12 +76,12 @@ func scheduleTools(ops *api.ScheduleOps) []tool {
 				OpenWorldHint: boolPtr(false)}},
 			func(ctx context.Context, g *webauth.Grant, in scheduleEditArgs) (api.ScheduleResponse, *api.Refusal) {
 				if in.Edit.PermissionMode != nil {
-					if r := refuseBypass(*in.Edit.PermissionMode); r != nil {
+					if r := api.RefuseBypass(*in.Edit.PermissionMode); r != nil {
 						return api.ScheduleResponse{}, r
 					}
 				}
 
-				return answer(ops.EditGuarded(ctx, g, in.ID, in.Edit, consentGuard))
+				return answer(ops.EditGuarded(ctx, g, in.ID, in.Edit, api.ConsentGuard))
 			}),
 		add(sdk.Tool{Name: "run_schedule_now", Description: "Fire one of your schedules now; the run is recorded " +
 			"whatever your quotas say, and list_schedule_runs says what became of it. A schedule in auto awaiting " +
@@ -175,7 +89,7 @@ func scheduleTools(ops *api.ScheduleOps) []tool {
 			Annotations: &sdk.ToolAnnotations{Title: "Run a schedule now", DestructiveHint: boolPtr(false),
 				OpenWorldHint: boolPtr(false)}},
 			func(ctx context.Context, g *webauth.Grant, in scheduleIDArgs) (api.RunResponse, *api.Refusal) {
-				return answer(ops.RunNowGuarded(ctx, g, in.ID, consentGuard))
+				return answer(ops.RunNowGuarded(ctx, g, in.ID, api.ConsentGuard))
 			}),
 		add(sdk.Tool{Name: "delete_schedule", Description: "Delete one of your schedules: it fires nothing " +
 			"again, and its runs' history is kept.",

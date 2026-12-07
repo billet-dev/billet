@@ -490,6 +490,9 @@ func (o *WorkspaceOps) CreateAsking(ctx context.Context, g *webauth.Grant, req C
 // create is Create, a prompt recorded waiting for the owner where asking, else given.
 func (o *WorkspaceOps) create(ctx context.Context, g *webauth.Grant, req CreateWorkspaceRequest, asking bool,
 ) (WorkspaceResponse, *Refusal) {
+	// A PROMPT FROM ANYTHING BUT ITS OWNER'S OWN HAND IS RECORDED WAITING FOR THEM, as MCP's is.
+	asking = asking || !g.OwnHand()
+
 	owner, refused := o.owner(g)
 	if refused != nil {
 		return WorkspaceResponse{}, refused

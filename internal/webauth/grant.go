@@ -46,6 +46,10 @@ type Principal struct {
 	// TokenID is the grant a billet-minted token names, empty for anything else.
 	// A token acts for the GitHub person who approved it, so Kind is KindGitHub.
 	TokenID string
+	// TokenClient is the client a billet-minted token was approved for, as its
+	// record names it (CLIClientID for billet's own command line), empty for
+	// anything else.
+	TokenClient string
 	// ApplicationID and KeyID are the application and the key of a request an
 	// application's key authenticated (KindApplication), empty for anything else.
 	// Its Subject is the application's name and its Issuer IssuerApplication. What
@@ -236,6 +240,27 @@ func NewTokenGrant(ctx context.Context, p Principal, resource string, scopes []s
 
 // IsToken says the grant is a billet-minted token's.
 func (g *Grant) IsToken() bool { return g.Principal.TokenID != "" }
+
+// CLIClientID is billet's own command line, the one client the edge's device grant serves.
+const CLIClientID = "billet-cli"
+
+// OwnHand says the grant is its person's own hand (#1623, #1321): a browser session, or a token
+// minted to billet's own command line. Anything else (a token minted to another client, which may
+// be a connector acting for a chat whose words someone else wrote, an issuer's bearer token, an
+// application's key) is not, and never starts work on its own: a task it asks waits for its
+// owner, and a schedule it asks runs nothing its owner did not confirm.
+func (g *Grant) OwnHand() bool {
+	p := g.Principal
+	if p.Kind == KindApplication {
+		return false
+	}
+
+	if p.TokenID != "" {
+		return p.TokenClient == CLIClientID
+	}
+
+	return p.SessionID != ""
+}
 
 // IsApplication says the grant is an application's key's.
 func (g *Grant) IsApplication() bool { return g.Principal.Kind == KindApplication }
