@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -26,6 +27,10 @@ import (
 // there, as its account, on the workspace's own network; what its guest records at
 // /run/billet/setup.json is read from its own shell and held to the state its ref expects. It
 // records how long each took.
+// setupRecordLine is the guest's setup record as the real test's shell prints it, behind its
+// marker and on a line of its own.
+var setupRecordLine = regexp.MustCompile(`BILLET-SETUP-RECORD (\{[^\r\n]*\})`)
+
 func TestRealFirecrackerBaseGoldenSetsUpEachRepository(t *testing.T) {
 	env, ok := requireRealWorkspaceHost(t)
 	if !ok {
@@ -182,14 +187,21 @@ func TestRealFirecrackerBaseGoldenSetsUpEachRepository(t *testing.T) {
 		var rec guestsetup.Record
 
 		waitUntilWithin(t, 25*time.Minute, "workspace "+ws.ID+"'s setup to end", func() bool {
-			out, status := sh.output("cat " + guestsetup.StatusPath)
+			// THE RECORD BEHIND A MARKER: the terminal's output carries the command it echoed and
+			// the prompt around what the guest printed, and only the printed line has the record
+			// right after the marker (the echoed command has the format there).
+			out, status := sh.output(`printf 'BILLET-SETUP-RECORD %s\n' "$(cat ` + guestsetup.StatusPath + `)"`)
 			if status != 0 {
 				return false
 			}
 
-			line := strings.TrimSpace(out)
-			if err := json.Unmarshal([]byte(line), &rec); err != nil {
-				t.Fatalf("%s: the guest's record %q does not read: %v", tc.ref, line, err)
+			m := setupRecordLine.FindStringSubmatch(out)
+			if m == nil {
+				return false
+			}
+
+			if err := json.Unmarshal([]byte(m[1]), &rec); err != nil {
+				t.Fatalf("%s: the guest's record %q does not read: %v", tc.ref, m[1], err)
 			}
 
 			return rec.State != guestsetup.StateRunning
