@@ -521,3 +521,55 @@ func TestACallQueuedBehindAWaitKeepsItsDeadline(t *testing.T) {
 		<-waiting
 	})
 }
+
+// cutAuthority is a plane that never binds the job and whose ask number cutAsk
+// answers only when the asker gives up.
+type cutAuthority struct {
+	cutAsk int
+	asked  int
+}
+
+func (c *cutAuthority) CacheAuthority(ctx context.Context, _ string) (dispatch.CacheAuthority, error) {
+	c.asked++
+	if c.asked == c.cutAsk {
+		<-ctx.Done()
+
+		return dispatch.CacheAuthority{}, ctx.Err()
+	}
+
+	return unboundAnswer(), nil
+}
+
+// AN ASK THE WAIT'S OWN BOUND CUTS SAYS NOTHING OF THE PLANE: a job never bound
+// whose last ask, at 59 s, is still out when the minute ends keeps the plane's
+// last answer, unbound, and is held off as any unproven job is, so its next call
+// a second later asks nothing. Taken as a failure, the wait would end on it and
+// the next call would ask again.
+func TestAnAskTheWaitsBoundCutKeepsThePlanesLastAnswer(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		plane := &cutAuthority{cutAsk: int(actionsBindingWait / actionsBindingPoll)}
+		service, session := defaultBranchActions(t, nil, &fakeCacheStore{})
+		service.SetAuthorityReader(plane)
+		start := time.Now()
+
+		if found := lookup(t, service, session); found != nil {
+			t.Fatalf("a job never bound was served here: %v", found)
+		}
+		if waited := time.Since(start); waited != actionsBindingWait || plane.asked != plane.cutAsk {
+			t.Fatalf("the first call asked %d times over %v, want %d over %v", plane.asked, waited,
+				plane.cutAsk, actionsBindingWait)
+		}
+
+		time.Sleep(time.Second)
+		asked := plane.asked
+		if found := lookup(t, service, session); found != nil {
+			t.Fatalf("a job never bound was served here: %v", found)
+		}
+		if plane.asked != asked {
+			t.Errorf("the next call asked %d times, want none: the job's unproven answer stands",
+				plane.asked-asked)
+		}
+	})
+}

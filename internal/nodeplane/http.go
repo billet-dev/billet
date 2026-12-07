@@ -2663,7 +2663,7 @@ func (h *handler) cacheAuthority(w http.ResponseWriter, r *http.Request) {
 		}
 
 		return authority, err == nil
-	})
+	}, h.log)
 	answer(authority)
 }
 
@@ -2761,26 +2761,50 @@ func (m *earlyAuthorities) resolve(
 	entry.reads++
 	m.mu.Unlock()
 
-	// NOT CANCELLED WITH THE REQUEST THAT STARTED IT, within the read's own
+	// THE READ IS NOT CANCELLED WITH THE REQUEST THAT STARTED IT, within its own
 	// bound, so an answer the node gave up waiting for is kept for its next ask
-	// rather than spent (authorityMemory.resolve, #1676).
-	authority, err := read(context.WithoutCancel(ctx))
-	if err != nil {
-		log.Warn("could not read GitHub's record of the run a job named; its first cache call waits for "+
-			"the job to be bound", "lease", leaseID, "run", runID, "error", err)
+	// rather than spent; NOR IS THE REQUEST HELD PAST ITSELF (authorityMemory.resolve,
+	// #1676).
+	done := make(chan dispatch.CacheAuthority, 1)
+	go func() {
+		started := time.Now()
+		authority, err := dispatch.CacheAuthority{}, error(nil)
+
+		defer func() {
+			if r := recover(); r != nil {
+				authority, err = dispatch.CacheAuthority{}, fmt.Errorf("read panicked: %v", r)
+			}
+			if err != nil {
+				log.Warn("could not read GitHub's record of the run a job named; its first cache call waits "+
+					"for the job to be bound", "lease", leaseID, "run", runID, "error", err)
+			}
+
+			m.mu.Lock()
+			entry.asking = false
+			// THE NEXT READ IS DUE earlyRetryAfter AFTER THIS ONE ENDED, not after the
+			// request began: a read that ran its ten seconds would otherwise leave the
+			// next due at once, and failing reads would run back to back. In whole
+			// seconds, which is the scale a slow read is on.
+			entry.next = now.Add(time.Since(started).Truncate(time.Second) + earlyRetryAfter)
+			answer := unbound
+			if err == nil && authority.Proven && authority.Provisional && authority.JobID != "" {
+				entry.proved = &authority
+				answer = authority
+			}
+			m.mu.Unlock()
+
+			done <- answer
+		}()
+
+		authority, err = read(context.WithoutCancel(ctx))
+	}()
+
+	select {
+	case answer := <-done:
+		return answer
+	case <-ctx.Done():
+		return unbound
 	}
-
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	entry.asking = false
-	entry.next = now.Add(earlyRetryAfter)
-	if err == nil && authority.Proven && authority.Provisional && authority.JobID != "" {
-		entry.proved = &authority
-
-		return authority
-	}
-
-	return unbound
 }
 
 // How long an answer about a running job stands. A decided one describes a
@@ -2809,7 +2833,7 @@ type rememberedAuthority struct {
 
 func (m *authorityMemory) resolve(
 	ctx context.Context, leaseID string, binding alloc.PoolRunner, now time.Time,
-	ask func(context.Context) (dispatch.CacheAuthority, bool),
+	ask func(context.Context) (dispatch.CacheAuthority, bool), log *slog.Logger,
 ) dispatch.CacheAuthority {
 	key := leaseID + "\x00" + binding.JobID + "\x00" + strconv.FormatInt(binding.RunID, 10)
 	m.mu.Lock()
@@ -2826,43 +2850,69 @@ func (m *authorityMemory) resolve(
 		entry = &rememberedAuthority{}
 		m.entries[key] = entry
 	}
-	for entry.asking != nil {
+	for {
+		if entry.asking == nil {
+			if now.Before(entry.until) {
+				defer m.mu.Unlock()
+
+				return entry.authority
+			}
+
+			// THE READ IS NOT CANCELLED WITH THE REQUEST THAT STARTED IT, within
+			// its own bound (cacheAuthorityLimit): a node gives up on an ask after
+			// two seconds, and a read cancelled with it was kept as undecided for
+			// thirty, so the node's next ask was told unproven and its restore went
+			// to GitHub, which has never seen a key only the site's store holds
+			// (#1676). Read through, its answer is what that next ask finds.
+			entry.asking = make(chan struct{})
+			go m.read(context.WithoutCancel(ctx), entry, now, ask, log)
+		}
+
 		answered := entry.asking
 		m.mu.Unlock()
-		<-answered
+
+		// NOR IS A CALLER HELD PAST ITS OWN REQUEST, the one that started the read
+		// included: a handler waiting out a read for a node that gave up would
+		// hold that node's connection, and its slot of the wire's budget, for up
+		// to the read's ten seconds. What it is told then goes nowhere.
+		select {
+		case <-answered:
+		case <-ctx.Done():
+			return dispatch.CacheAuthority{LeaseID: leaseID}
+		}
+
 		m.mu.Lock()
 	}
-	if now.Before(entry.until) {
-		defer m.mu.Unlock()
+}
 
-		return entry.authority
-	}
-	answered := make(chan struct{})
-	entry.asking = answered
-	m.mu.Unlock()
-
+// read asks once for entry and keeps the answer, decided or not, for every
+// caller waiting on it and the next to come.
+func (m *authorityMemory) read(
+	ctx context.Context, entry *rememberedAuthority, now time.Time,
+	ask func(context.Context) (dispatch.CacheAuthority, bool), log *slog.Logger,
+) {
 	// ANSWERED WHATEVER ask DOES, a panic included, or every waiter on this key
-	// would wait forever.
+	// would wait forever; and a panic here, off any request, is recovered and
+	// said rather than ending the control plane.
 	authority, decided := dispatch.CacheAuthority{}, false
 	defer func() {
+		if r := recover(); r != nil {
+			authority, decided = dispatch.CacheAuthority{}, false
+			log.Error("reading GitHub's record of a running job panicked; its caches stay read-only",
+				"panic", r)
+		}
+
 		m.mu.Lock()
 		entry.authority, entry.until = authority, now.Add(authorityUndecidedFor)
 		if decided {
 			entry.until = now.Add(authorityDecidedFor)
 		}
+		close(entry.asking)
 		entry.asking = nil
-		close(answered)
 		m.mu.Unlock()
 	}()
-	// NOT CANCELLED WITH THE REQUEST THAT STARTED IT, within the read's own
-	// bound (cacheAuthorityLimit): a node gives up on an ask after two seconds,
-	// and a read cancelled with it was kept as undecided for thirty, so the
-	// node's next ask was told unproven and its restore went to GitHub, which
-	// has never seen a key only the site's store holds (#1676). Read through,
-	// it is the decided answer that next ask finds.
-	authority, decided = ask(context.WithoutCancel(ctx))
 
-	return authority
+	authority, decided = ask(ctx)
 }
 
 // nodeapiAuthority is WireCacheAuthority that never answers nil, for a

@@ -680,6 +680,12 @@ func (s *CacheService) sessionAuthorityFor(
 	if ctx.Err() == nil {
 		session.writeWaited = true
 	}
+	// A WAIT THAT RAN OUT ON A PLANE THAT COULD NOT ANSWER IS SAID, as the wait
+	// for a read's is (keptOrAskedAuthority): it says nothing itself then.
+	if err != nil && ctx.Err() == nil {
+		s.log.Warn("could not ask whether this job may save to the Actions cache; its saves go to GitHub",
+			"instance", session.instance, "error", err)
+	}
 	if err != nil || !bound.Proven || bound.Provisional || !s.authorityIsTheSessions(session, bound) {
 		return authority, true
 	}
