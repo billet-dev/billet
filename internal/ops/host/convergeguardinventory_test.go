@@ -230,11 +230,29 @@ func TestOnlyTheConvergeHoldingTheGuardRecordsAndNeverBackwards(t *testing.T) {
 		}
 	}
 
-	// THE SAME INVENTORY AGAIN leaves the record as it is.
-	if a, err := inventoryRun(t, "record", "--revision", "100", "--expect-id", id); err != nil ||
-		a.Verdict != inventoryUnchanged {
-		t.Errorf("the same inventory again answered %+v, %v; want unchanged", a, err)
+	// THE SAME INVENTORY AGAIN leaves the record as it is, and so does one naming no commit
+	// over a record that names one, which keeps it.
+	for _, args := range [][]string{{"--revision", "100", "--expect-id", id}} {
+		if a, err := inventoryRun(t, append([]string{"record"}, args...)...); err != nil ||
+			a.Verdict != inventoryUnchanged {
+			t.Errorf("the same inventory again answered %+v, %v; want unchanged", a, err)
+		}
 	}
+
+	if after := fileIdentityOf(t, f.inventoryPath()); after != before {
+		t.Error("the same inventory again rewrote the record")
+	}
+
+	if _, err := inventoryRun(t, "record", "--revision", "150", "--commit", commitA, "--expect-id", id); err != nil {
+		t.Fatal(err)
+	}
+
+	if a, err := inventoryRun(t, "record", "--revision", "150", "--expect-id", id); err != nil ||
+		a.Verdict != inventoryUnchanged || a.Recorded.Commit != commitA {
+		t.Errorf("the same revision naming no commit answered %+v, %v; want unchanged, its commit kept", a, err)
+	}
+
+	before = fileIdentityOf(t, f.inventoryPath())
 
 	if after := fileIdentityOf(t, f.inventoryPath()); after != before {
 		t.Error("a refused record changed the one recorded")

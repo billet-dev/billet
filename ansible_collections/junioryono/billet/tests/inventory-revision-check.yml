@@ -37,23 +37,35 @@
          recorded: 250}
       - {name: the checkout's commit is the revision, binary: real, revision: '', outcome: applied,
          recorded: 1765000000, commit: true}
+      # A RECORD NEWER THAN THE CHECKOUT, so a dirty checkout taken for its HEAD below reads
+      # as older and is refused rather than equal.
+      - {name: a newer revision named by hand applies, binary: real, revision: '1765000001', outcome: applied,
+         recorded: 1765000001}
       # COULD NOT TELL FROM THE CHECKOUT is never none: a HEAD git cannot read refuses.
       - {name: a checkout git cannot read is refused, binary: real, revision: '', git: broken, outcome: refused,
-         recorded: 1765000000, refusal: Refuse an inventory whose checkout git could not read,
+         recorded: 1765000001, refusal: Refuse an inventory whose checkout git could not read,
          message: [git could not read the checkout, billet_inventory_allow_older=true]}
       - {name: the override converges past a checkout git cannot read, binary: real, revision: '', git: broken,
-         allow_older: true, outcome: applied, recorded: 1765000000}
-      # GIT'S OWN WORD THAT THERE IS NO REPOSITORY names no revision.
+         allow_older: true, outcome: applied, recorded: 1765000001}
+      # A HEAD THAT IS NOT ONE, which git answers "not a git repository" over a repository
+      # that is there (git 2.43, 2026-12-07): could-not-tell, never none.
+      - {name: a garbage HEAD is refused, binary: real, revision: '', git: garbage, outcome: refused,
+         recorded: 1765000001, refusal: Refuse an inventory whose checkout git could not read,
+         message: [git could not read the checkout]}
+      # A CHANGE GIT IS TOLD NOT TO LOOK AT is a change no commit holds.
+      - {name: a change git is told not to look at names none, binary: real, revision: '', git: assume-unchanged,
+         outcome: applied, recorded: 1765000001}
+      # NO REPOSITORY AT OR ABOVE THE INVENTORY names no revision.
       - {name: an inventory in no repository names none, binary: real, revision: '', git: none, outcome: applied,
-         recorded: 1765000000}
+         recorded: 1765000001}
       - {name: a billet from before the verb is refused over a record, binary: older, revision: '1765000001',
-         outcome: refused, recorded: 1765000000,
+         outcome: refused, recorded: 1765000001,
          refusal: Refuse an applied inventory record no billet here can judge,
          message: [too old to judge this one]}
       - {name: the override converges past a record no billet here can judge, binary: older,
-         revision: '1765000001', allow_older: true, outcome: applied, recorded: 1765000000}
+         revision: '1765000001', allow_older: true, outcome: applied, recorded: 1765000001}
       - {name: no billet is refused over a record, binary: none, revision: '1765000001', outcome: refused,
-         recorded: 1765000000, refusal: Refuse an applied inventory record no billet here can judge,
+         recorded: 1765000001, refusal: Refuse an applied inventory record no billet here can judge,
          message: [too old to judge this one]}
       - {name: a record that cannot be read is refused, binary: real, revision: '1765000002', unreadable: true,
          outcome: refused, recorded: unreadable,

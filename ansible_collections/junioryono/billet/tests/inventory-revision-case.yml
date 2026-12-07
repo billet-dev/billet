@@ -16,6 +16,26 @@
     dest: "{{ billet_gate_checkout }}/.git/HEAD"
     mode: "0644"
 
+- name: Write a HEAD that is not one, as the case says
+  when: billet_gate_case.git | default('') == 'garbage'
+  ansible.builtin.copy:
+    content: "garbage\n"
+    dest: "{{ billet_gate_checkout }}/.git/HEAD"
+    mode: "0644"
+
+- name: Change a file git is told not to look at, as the case says
+  when: billet_gate_case.git | default('') == 'assume-unchanged'
+  block:
+    - name: Tell git not to look at the inventory file
+      ansible.builtin.command:
+        argv: [git, -C, "{{ billet_gate_checkout }}", update-index, --assume-unchanged, hosts.yml]
+      changed_when: true
+
+    - name: Change the inventory file
+      ansible.builtin.lineinfile:
+        path: "{{ billet_gate_checkout }}/hosts.yml"
+        line: "# a change no commit holds"
+
 - name: Move the checkout's repository away, as the case says
   when: billet_gate_case.git | default('') == 'none'
   ansible.builtin.command:
@@ -78,8 +98,21 @@
         billet_gate_failed_task: "{{ ansible_failed_task.name | default('') }}"
         billet_gate_failure: "{{ ansible_failed_result.msg | default('') }}"
 
+- name: Put the inventory file back, and git's eye on it
+  when: billet_gate_case.git | default('') == 'assume-unchanged'
+  block:
+    - name: Tell git to look at the inventory file again
+      ansible.builtin.command:
+        argv: [git, -C, "{{ billet_gate_checkout }}", update-index, --no-assume-unchanged, hosts.yml]
+      changed_when: true
+
+    - name: Put the inventory file back as committed
+      ansible.builtin.command:
+        argv: [git, -C, "{{ billet_gate_checkout }}", checkout, --, hosts.yml]
+      changed_when: true
+
 - name: Put the checkout's HEAD back
-  when: billet_gate_case.git | default('') == 'broken'
+  when: billet_gate_case.git | default('') in ['broken', 'garbage']
   ansible.builtin.copy:
     content: "ref: refs/heads/{{ billet_gate_branch }}\n"
     dest: "{{ billet_gate_checkout }}/.git/HEAD"

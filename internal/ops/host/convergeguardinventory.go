@@ -292,9 +292,10 @@ func cmdInventoryRecord(env cli.Env, args []string) error {
 		return fmt.Errorf("%w: %s", errInventoryRefused, answer.Reason)
 	}
 
-	// A RECORD THAT ALREADY SAYS IT is left as it is: a converge of the same inventory
-	// again changes nothing on the host.
-	if ok && current.Revision == *f.revision && current.Commit == *f.commit {
+	// A RECORD THAT ALREADY SAYS IT is left as it is, its time and holder the first
+	// converge's: a converge of the same inventory again changes nothing on the host, and one
+	// naming no commit never drops the one recorded.
+	if ok && current.Revision == *f.revision && (*f.commit == "" || current.Commit == *f.commit) {
 		return printInventoryAnswer(env, inventoryAnswer{Schema: inventorySchema, Verdict: inventoryUnchanged,
 			Revision: current.Revision, Commit: current.Commit, Recorded: &current})
 	}
@@ -508,7 +509,7 @@ func checkInventory(env cli.Env) {
 	// AN ACCOUNT THE ROOT KEEPS OUT says so: what the converge's billet, as root, reads
 	// there is not this account's to tell.
 	case errors.Is(err, fs.ErrPermission):
-		fmt.Fprintf(env.Stdout, "inventory the inventory this host applied cannot be read by this account (%v); "+
+		fmt.Fprintf(env.Stdout, "inventory the record of what this host applied cannot be read by this account (%v); "+
 			"run billet check as root to see it\n", err)
 	case err != nil:
 		fmt.Fprintf(env.Stdout, "inventory WARNING: the record of the inventory this host applied cannot be read "+
