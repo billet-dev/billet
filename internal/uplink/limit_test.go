@@ -147,7 +147,8 @@ func TestAnUploadOfAcknowledgementsKeepsTheLineItFound(t *testing.T) {
 
 	c := newController()
 	c.Up.Rate, c.Up.Limit = 400, 450
-	c.Down.Rate, c.Down.Limit = 520, 500
+	// NO LINE FOUND FOR THE DOWNLOAD YET: once one is, a cut only lowers it.
+	c.Down.Rate = 520
 
 	for n := range 3 {
 		c.Step(moving(n, 12, 510, 30*time.Millisecond))

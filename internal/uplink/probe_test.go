@@ -333,6 +333,13 @@ func TestAProbeIsCarriedOnlyByAllOfItsOwnRounds(t *testing.T) {
 		{name: "past halfway, not whole", round: func(int) (float64, time.Duration) {
 			return 400 + 0.6*(probe-400), time.Millisecond
 		}, limit: 400 + 0.6*(probe-400), rate: probe},
+		{name: "a few rounds whose demand dipped", round: func(n int) (float64, time.Duration) {
+			if n >= every-3 && n < every {
+				return 300, time.Millisecond
+			}
+
+			return probe, time.Millisecond
+		}, limit: probe, rate: probe},
 		{name: "nearly whole", round: func(int) (float64, time.Duration) {
 			return 400 + 0.95*(probe-400), time.Millisecond
 		}, limit: probe, rate: probe},
@@ -629,13 +636,6 @@ func TestOnlyARefusedProbeDoublesTheWait(t *testing.T) {
 		{"nothing wanted it", func(n int, _ float64) Observation {
 			return moving(n, 1, 5, time.Millisecond)
 		}, every},
-		{"one round most reflectors lost", func(n int, probe float64) Observation {
-			if n == every/2 {
-				return probed(n, 1, probe, of3(0, false, "a", "b"))
-			}
-
-			return moving(n, 1, 400, time.Millisecond)
-		}, 2 * every},
 		{"the line carried no more, one round dipping", func(n int, _ float64) Observation {
 			if n == every/2 {
 				return moving(n, 1, 300, time.Millisecond)
@@ -878,4 +878,70 @@ func TestARefusalStandsThroughTheRestOfItsEpisode(t *testing.T) {
 				2*every)
 		}
 	})
+}
+
+// A ROUND MOST REFLECTORS WENT UNANSWERED IN IS A COULD-NOT-TELL, NEVER A
+// REFUSAL: a probe the line carried whole, one of whose rounds measured no
+// delay, is carried.
+func TestARoundThatMeasuredNoDelayRefusesNoProbe(t *testing.T) {
+	t.Parallel()
+
+	p := DefaultParams()
+	every := int(p.ProbeEvery / Tick)
+
+	c := newController()
+	c.Down.Rate, c.Down.Limit = 400, 400
+	c.Step(moving(0, 1, 400, time.Millisecond))
+	probe := c.Down.Rate
+
+	for n := 1; n <= every; n++ {
+		if n == every/2 {
+			c.Step(probed(n, 1, probe, of3(0, false, "a", "b")))
+
+			continue
+		}
+
+		c.Step(moving(n, 1, probe, time.Millisecond))
+	}
+
+	if c.Down.Limit != probe || c.Down.Rate != probe {
+		t.Errorf("a probe carried whole but for one round with no delay measured left the line at %.2f and "+
+			"the rate at %.2f, want both %.2f", c.Down.Limit, c.Down.Rate, probe)
+	}
+}
+
+// ONCE FOUND, A CUT ONLY EVER LOWERS THE LINE: a probe refused by delayed rounds
+// falls back, and the cut a round later, taken on the same queue, finds the
+// probe's traffic still in its window, which is not the line.
+func TestACutNeverRaisesALineFound(t *testing.T) {
+	t.Parallel()
+
+	p := DefaultParams()
+	every := int(p.ProbeEvery / Tick)
+
+	c := newController()
+	c.Down.Rate, c.Down.Limit = 400, 400
+	c.Step(moving(0, 1, 400, time.Millisecond))
+	probe := c.Down.Rate
+
+	for n := 1; n <= every+1; n++ {
+		delay := time.Millisecond
+		if n >= every-1 {
+			delay = 30 * time.Millisecond
+		}
+
+		c.Step(moving(n, 1, probe, delay))
+
+		if n == every && c.Down.Rate != 400 {
+			t.Fatalf("the probe refused by delayed rounds stands at %.2f, want fallen back to 400: the case this "+
+				"is about did not arise", c.Down.Rate)
+		}
+	}
+
+	if c.Cause == CauseNone {
+		t.Fatal("the third delayed round cut nothing: the case this is about did not arise")
+	}
+	if c.Down.Limit != 400 {
+		t.Errorf("the cut a round after the probe fell back took the line from 400 to %.2f", c.Down.Limit)
+	}
 }

@@ -801,7 +801,7 @@ func (c *Controller) step(d *Direction, moving, other float64, v verdict, o Obse
 
 	_, cut := c.move(d, moving, other, v, o)
 	if len(o.Probes) > 0 {
-		c.settle(d, moving, v.clear, o.At)
+		c.settle(d, moving, v.clear, o.DelayKnown, o.At)
 	}
 
 	return d.Rate != before, cut
@@ -933,13 +933,18 @@ func (c *Controller) move(d *Direction, moving, other float64, v verdict, o Obse
 		// 12 Mbit/s beside 510, says nothing of the line, where taking it as one
 		// held the upload near 12 for many minutes after every busy download.
 		//
-		// A PROBE THE CUT REFUSED NEVER RAISES THE LINE, which what an upload moves
-		// past its bottleneck would, and the rate falls back to the line at once,
-		// its wait for the next probe counted from here: a cut that left it past
-		// the line, as one that did not take an upload's acknowledgements as its
-		// line can, would otherwise stand past it for another ProbeEvery.
+		// A PROBE THE CUT REFUSED FALLS BACK TO THE LINE AT ONCE, its wait for the
+		// next probe counted from here: a cut that left it past the line, as one
+		// that did not take an upload's acknowledgements as its line can, would
+		// otherwise stand past it for another ProbeEvery.
+		//
+		// AND ONCE FOUND, A CUT ONLY EVER LOWERS THE LINE: past it is a probe's to
+		// find, carried over all of its rounds (settle). What a direction moves at
+		// a cut above the line it found is a probe's traffic still in the window a
+		// round after it fell back, a sender's overshoot arriving, or LAN traffic,
+		// and none of them is the line.
 		if moving >= foundShare*before && moving >= ackShare*other {
-			if probed {
+			if d.Limit > 0 {
 				d.Limit = min(d.Limit, moving)
 			} else {
 				d.Limit = moving
@@ -1047,11 +1052,14 @@ func (c *Controller) probeTop(d *Direction) float64 {
 }
 
 // dwell is what a probe past the line has shown since its raise, over the rounds
-// whose throughput window holds only its own traffic: the least moved in them,
-// how many there were, how many of them wanted at least the line (moving
-// ProbeFull of it), and whether the line refused it in any (a round that was
-// not clear: over Bloat, a gateway stall, a dropping line, or most reflectors'
-// probes lost, which leaves no delay measured).
+// whose throughput window holds only its own traffic and that measured a
+// delay: how many there were, how many of them wanted at least the line
+// (moving ProbeFull of it), the least moved in those, and whether the line
+// refused it in any (a round that was not clear: over Bloat, a gateway stall,
+// or a dropping line). A round most reflectors' probes went unanswered in
+// measured no delay, which is a could-not-tell, never a refusal, and counts
+// toward nothing; a line that drops is still seen by the loss rule, which
+// makes the rounds after it not clear.
 type dwell struct {
 	start   time.Time
 	least   float64
@@ -1064,14 +1072,15 @@ type dwell struct {
 // stood ProbeEvery: CARRIED, the line moves up to what it carried, and the next
 // probe may follow; REFUSED, the rate falls back to the line, and the next
 // probe waits twice as long (probeWait); UNTESTED, it falls back and the wait
-// stands. Refused is any round that was not clear, or a probe that wanted the
-// line and moved under halfway from it to the rate. Untested is fewer than
-// three quarters of the probe's countable rounds wanting the line (nothing
-// wanted it, or the rounds went blind): none of that says the line refused it,
-// and counted as refused a line found low would climb back one probe in 170 s,
-// while one round's dip in a probe the line refused, a flow backing off, says
-// no more than that. Carried is the rest with the least moved at least halfway
-// from the line to the rate, so no one round, no jitter about the line, and no
+// stands. Refused is any round that was not clear, or a probe whose rounds
+// that wanted the line moved under halfway from it to the rate. Untested is
+// fewer than three quarters of the probe's countable rounds wanting the line
+// (nothing wanted it, or the rounds went blind or unmeasured): none of that
+// says the line refused it, and counted as refused a line found low would
+// climb back one probe in 170 s; nor do a few rounds whose demand dipped under
+// the line, which the least leaves out. Carried is the rest with the least the
+// rounds that wanted the line moved at least halfway from the line to the
+// rate, so no one round, no jitter about the line, and no
 // clear round between delayed ones moves the line, and nothing does but
 // traffic the line carried for the whole probe; only here does the line move
 // up without a cut. A rate held above the line meets the next burst at a rate
@@ -1086,7 +1095,7 @@ type dwell struct {
 // what the line carried at the rate before. A ROUND THAT COUNTED NO REFLECTOR
 // IS NOT SETTLED AT ALL (step): a could-not-tell holds both rates, a probe's
 // included, until a round measures the line again.
-func (c *Controller) settle(d *Direction, moving float64, clear bool, at time.Time) {
+func (c *Controller) settle(d *Direction, moving float64, clear, measured bool, at time.Time) {
 	if d.Limit <= 0 || d.Rate <= d.Limit {
 		d.dwell = dwell{}
 
@@ -1101,15 +1110,15 @@ func (c *Controller) settle(d *Direction, moving float64, clear bool, at time.Ti
 	}
 
 	since := at.Sub(start)
-	if since >= rateWindow {
-		if d.dwell.rounds == 0 || moving < d.dwell.least {
-			d.dwell.least = moving
-		}
-
+	if since >= rateWindow && measured {
 		d.dwell.rounds++
 		d.dwell.spoiled = d.dwell.spoiled || !clear
 
 		if moving >= p.ProbeFull*d.Limit {
+			if d.dwell.wanted == 0 || moving < d.dwell.least {
+				d.dwell.least = moving
+			}
+
 			d.dwell.wanted++
 		}
 	}
