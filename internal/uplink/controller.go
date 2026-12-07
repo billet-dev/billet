@@ -77,17 +77,16 @@
 // for good, from a slower one, where a gateway that drops shows as loss to the
 // reflectors, which the loss rule reads. What a configured ceiling once stood in
 // for is where the line was last found full, each direction's Limit: what it
-// was moving at its last cut, or since carried past it in a clear round. A rate
+// was moving at its last cut, or what a probe past it has carried since. A rate
 // climbs back to near it quickly, probes one step past it at a time, and falls
-// back to it when the probe carried nothing more; near it or with none found it
-// rises only while CAKE is what holds the traffic back, judged on what CAKE let
-// through, never on what arrived before it dropped any. So a gateway that drops
+// back to it when the probe did not carry more; near it or with none found it
+// rises only while CAKE is what holds the traffic back. So a gateway that drops
 // before its round trip rises is overrun by one probe for the seconds the loss
 // rule takes to see it, now and then, rather than at every climb, and a burst
 // meets the line the host found rather than a rate it climbed to while another
-// burst filled CAKE; and a run with nothing learned starts low (Params.Start), never
-// at the interface's speed, which on 2026-10-14 let a node send 888 Mbit/s into
-// a 500 Mbit/s line. A ceiling (MaxUp, MaxDown) remains for an operator who
+// burst filled CAKE; and a run with nothing learned starts low (Params.Start),
+// never at the interface's speed, which on 2026-10-14 let a node send 888
+// Mbit/s into a 500 Mbit/s line. A ceiling (MaxUp, MaxDown) remains for an operator who
 // wants one, and nothing needs it.
 //
 // And what a run learned outlives it: the rates CAKE was last set to, and each
@@ -282,8 +281,8 @@ type Direction struct {
 	// Rate is the rate CAKE is set to now, in Mbit/s.
 	Rate float64
 	// Limit is what this direction was moving, in Mbit/s, when its last cut was
-	// taken, or the most it has carried past that since in a clear round: the
-	// line as last found, zero until a cut finds it.
+	// taken, or what a probe past it has carried since (settle): the line as
+	// last found, zero until a cut finds it.
 	Limit float64
 
 	peak      float64
@@ -294,6 +293,8 @@ type Direction struct {
 	// uncarried is how many probes past the line in a row fell back with
 	// nothing more carried, each doubling the wait before the next (probeWait).
 	uncarried int
+	// dwell is what the probe past the line now has shown (settle).
+	dwell dwell
 	// episode is whether a cut has been taken since the queue last cleared;
 	// cutReflectors, cutGateway and cutTally are that cut's evidence, which the
 	// next cut in the same episode must improve on.
@@ -793,14 +794,17 @@ func (c *Controller) cutFactor(delay time.Duration) float64 {
 
 // step moves one direction's rate, given what it and the other direction are
 // moving, and reports whether it changed and whether that was a cut. Every
-// step then settles a probe the line did not carry; after a cut there is none
-// to settle, the rate being under what moved, and what moved no more than the
-// line.
+// step that measured the line then settles a probe past it (settle); after a
+// cut there is none to settle, the rate being under what moved, and what moved
+// no more than the line. A round that counted no reflector is a could-not-tell,
+// and settles nothing.
 func (c *Controller) step(d *Direction, moving, other float64, v verdict, o Observation) (bool, bool) {
 	before := d.Rate
 
 	_, cut := c.move(d, moving, other, v, o)
-	c.settle(d, moving, o.At)
+	if len(o.Probes) > 0 {
+		c.settle(d, moving, v.clear, o.At)
+	}
 
 	return d.Rate != before, cut
 }
@@ -954,9 +958,9 @@ func (c *Controller) move(d *Direction, moving, other float64, v verdict, o Obse
 // once every probeWait, and NO MORE THAN ONE PROBE ABOVE THE LINE (probeTop):
 // a line that drops rather than queues shows no rise in the round trip before
 // it is full, and is found only by overrunning it, so the rate tests one step
-// past what it carried last; but the line moves up only by what it carried
-// past it in a clear round, and a probe that carried nothing more falls back
-// (settle). WITH NO LIMIT, nothing found yet, at Raise from Start.
+// past what it carried last; but the line moves up only by what a probe
+// carried over all of its own rounds, and a probe that did not carry more
+// falls back (settle). WITH NO LIMIT, nothing found yet, at Raise from Start.
 //
 // THE RATE ONCE CLIMBED PAST THE LINE FOR AS LONG AS CAKE HELD THE TRAFFIC
 // BACK, to the ceiling and there it stayed: on the reference node, from
@@ -981,19 +985,13 @@ func (c *Controller) raise(d *Direction, moving float64, at time.Time) {
 
 		d.Rate = clamp(min(d.Rate*p.Raise+0.5, near), d.Max)
 	case d.Limit > 0:
-		// CARRIED PAST THE LINE IN A CLEAR ROUND, the line is at least that: only
-		// here does it move up, and only by what moved; and the next probe waits
-		// only ProbeEvery again.
-		if moving > d.Limit {
-			d.Limit, d.uncarried = moving, 0
-		}
-
 		top := c.probeTop(d)
 		if d.Rate >= top || moving < p.ProbeFull*d.Rate || at.Sub(d.lastRaise) < c.probeWait(d) {
 			return
 		}
 
-		d.Rate = clamp(min(d.Rate*p.ProbeRaise+0.5, top), d.Max)
+		// A PROBE IS JUDGED ON ITS OWN ROUNDS, from its raise (settle).
+		d.Rate, d.dwell = clamp(min(d.Rate*p.ProbeRaise+0.5, top), d.Max), dwell{}
 	default:
 		if moving < p.ProbeFull*d.Rate {
 			return
@@ -1011,22 +1009,84 @@ func (c *Controller) probeTop(d *Direction) float64 {
 	return d.Limit*c.Params.ProbeRaise + 0.5
 }
 
-// settle takes a rate probed past its line back to the line once the probe
-// has had ProbeEvery to carry more and has not: what moves now is no more than
-// the line, so the extra was not carried, whether the line refused it or
-// nothing wanted it. A rate held above the line meets the next burst at a rate
-// the line never carried, which CAKE then lets through to the line's own queue.
-// Every step settles; a decrease toward a line found is safe in any round. The
-// next probe waits at the line, twice as long after each probe in a row that
-// carried nothing more (probeWait).
-func (c *Controller) settle(d *Direction, moving float64, at time.Time) {
-	if d.Limit <= 0 || d.Rate <= d.Limit || moving > d.Limit || at.Sub(d.lastRaise) < c.Params.ProbeEvery {
+// dwell is what a probe past the line has shown since its raise, over the rounds
+// whose throughput window holds only its own traffic: the least moved in them,
+// how many there were, and whether any was not clear.
+type dwell struct {
+	start   time.Time
+	least   float64
+	rounds  int
+	spoiled bool
+}
+
+// settle judges a rate past its line once the probe that put it there has
+// stood ProbeEvery: CARRIED, the line moves up to what it carried, and the next
+// probe may follow; NOT, the rate falls back to the line, and the next probe
+// waits twice as long (probeWait). Carried is the probe's every round clear and
+// the least it moved in them at least halfway from the line to the rate, so no
+// one round, no jitter about the line, and no clear round between delayed ones
+// moves the line, and nothing does but traffic the line carried for the whole
+// probe; only here does the line move up without a cut. A rate held above the
+// line meets the next burst at a rate the line never carried, which CAKE then
+// lets through to the line's own queue.
+//
+// A ROUND WHOSE WINDOW STILL HOLDS TRAFFIC FROM BEFORE THE RAISE IS NOT THE
+// PROBE'S: the window lags the raise by rateWindow, and what moved then is
+// what the line carried at the rate before.
+func (c *Controller) settle(d *Direction, moving float64, clear bool, at time.Time) {
+	if d.Limit <= 0 || d.Rate <= d.Limit {
+		d.dwell = dwell{}
+
 		return
 	}
 
-	d.Rate, d.lastRaise = clamp(d.Limit, d.Max), at
+	start := d.lastRaise
+	if !d.dwell.start.IsZero() {
+		start = d.dwell.start
+	}
+
+	since := at.Sub(start)
+	if since >= rateWindow {
+		if d.dwell.rounds == 0 || moving < d.dwell.least {
+			d.dwell.least = moving
+		}
+
+		d.dwell.rounds++
+		d.dwell.spoiled = d.dwell.spoiled || !clear
+	}
+
+	if since < c.Params.ProbeEvery {
+		return
+	}
+
+	step := d.Rate - d.Limit
+	if w := d.dwell; w.rounds > 0 && !w.spoiled && w.least >= d.Limit+step/2 {
+		whole := w.least >= d.Limit+carriedShare*step
+
+		d.Limit, d.uncarried, d.dwell = w.least, 0, dwell{}
+		if whole {
+			d.Limit = d.Rate
+		}
+
+		// STILL PAST THE LINE IT CARRIED, a new probe from here.
+		if d.Rate > d.Limit {
+			d.dwell.start = at
+		}
+
+		return
+	}
+
+	d.Rate, d.lastRaise, d.dwell = clamp(d.Limit, d.Max), at, dwell{}
 	d.uncarried = min(d.uncarried+1, maxUncarried)
 }
+
+// carriedShare is the share of its step, from the line to the rate, a probe's
+// least must reach to count as carried whole: the line is then the rate, not
+// what moved. Taken as what moved, a probe the line carried whole stood a
+// counter's rounding above its line, and was judged again as one the line had
+// not carried. Of the step, not of the rate, which a step of two percent is
+// well within.
+const carriedShare = 0.9
 
 // maxUncarried caps the doubling of probeWait: sixteen ProbeEvery, 160 s, so a
 // line that will not carry more is probed past for one ProbeEvery in about
@@ -1034,11 +1094,9 @@ func (c *Controller) settle(d *Direction, moving float64, at time.Time) {
 const maxUncarried = 4
 
 // probeWait is how long a direction near its line waits between probes:
-// ProbeEvery, doubled for each probe in a row the line did not carry. A probe
-// the line refuses each time stood one step past it half the time without it:
-// a replay of the reference node's capture on 2026-12-07, CAKE dropping about
-// 15% of a download that wanted more, had the download above its line in 50%
-// of the rounds.
+// ProbeEvery, doubled for each probe in a row the line did not carry. Without
+// the doubling a line that will not carry more stood a probe past it half the
+// time, a probe of ProbeEvery and a wait of ProbeEvery.
 func (c *Controller) probeWait(d *Direction) time.Duration {
 	return c.Params.ProbeEvery << d.uncarried
 }

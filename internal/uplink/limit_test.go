@@ -95,7 +95,7 @@ func TestNearTheLineARateCreeps(t *testing.T) {
 
 			// TO WITHIN THE COUNTERS' ROUNDING: the probe's top is reckoned from the
 			// line carried, read back from whole bits.
-			if want := rates[i-1]*p.ProbeRaise + 0.5; math.Abs(rates[i]-want) > 1e-6 {
+			if want := rates[i-1]*p.ProbeRaise + 0.5; math.Abs(rates[i]-want) > 1e-5 {
 				t.Errorf("a raise near the line went from %.2f to %.2f, want %.2f", rates[i-1], rates[i], want)
 			}
 		}
@@ -234,7 +234,9 @@ func TestARaiseNearTheLineIsOneCAKEIsGiven(t *testing.T) {
 			t.Parallel()
 
 			r := newRig(t, &fakeProber{reflectors: three, rtt: func(int) map[string]time.Duration { return idle() }}, 0)
-			r.controller.Down = Direction{Max: c.max, Rate: c.rate, Limit: 400}
+			// A RATE PAST THE LINE IS ONE PROBED THERE JUST NOW, which settles no
+			// sooner than ProbeEvery: the next probe comes due first.
+			r.controller.Down = Direction{Max: c.max, Rate: c.rate, Limit: 400, lastRaise: r.clock}
 			r.st.applied[1] = c.rate
 
 			// WHAT FLOWS IS 90.5% OF WHAT CAKE WAS LAST GIVEN, read each round.

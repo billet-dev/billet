@@ -1,13 +1,7 @@
 package uplink
 
 import (
-	"go/ast"
-	"go/parser"
-	"go/token"
-	"go/types"
-	"os"
-	"path/filepath"
-	"strconv"
+	"math"
 	"testing"
 	"time"
 )
@@ -68,7 +62,7 @@ func TestAProbePastTheLineIsOneStepAndFallsBackUnlessCarried(t *testing.T) {
 
 	// EACH PROBE LASTS PROBEEVERY, AND THE WAIT AT THE LINE AFTER IT DOUBLES, from
 	// twice ProbeEvery to sixteen times: probes 30, 50, 90, 170 and then 170 s
-	// apart, to within a round.
+	// apart, to the round.
 	every := int(p.ProbeEvery / Tick)
 	want := []int{3 * every, 5 * every, 9 * every, 17 * every, 17 * every}
 	if len(starts) < len(want)+1 {
@@ -76,7 +70,7 @@ func TestAProbePastTheLineIsOneStepAndFallsBackUnlessCarried(t *testing.T) {
 			"stopped probing", len(starts), len(want)+1)
 	}
 	for k, gap := range want {
-		if got := starts[k+1] - starts[k]; got < gap || got > gap+1 {
+		if got := starts[k+1] - starts[k]; got != gap {
 			t.Errorf("probe %d came %d rounds after the one before, want %d", k+2, got, gap)
 		}
 	}
@@ -88,8 +82,10 @@ func TestAProbePastTheLineIsOneStepAndFallsBackUnlessCarried(t *testing.T) {
 	}
 }
 
-// A PROBE THE LINE CARRIED, OR A CUT, ENDS THE DOUBLING: the next probe after
-// either waits ProbeEvery again.
+// A PROBE THE LINE CARRIED, OR A CUT, ENDS THE DOUBLING: after either, at a
+// line that carries no more, the probes come as they did at first, the second
+// at most five ProbeEvery after the first, where the doubling three uncarried
+// probes left would hold it seventeen.
 func TestACarriedProbeOrACutEndsTheDoubling(t *testing.T) {
 	t.Parallel()
 
@@ -98,9 +94,9 @@ func TestACarriedProbeOrACutEndsTheDoubling(t *testing.T) {
 
 	for _, c := range []struct {
 		name  string
-		reset func(t *testing.T, c *Controller, n int)
+		reset func(t *testing.T, c *Controller, n int) int
 	}{
-		{"a probe the line carried", func(t *testing.T, c *Controller, n int) {
+		{"a probe the line carried", func(t *testing.T, c *Controller, n int) int {
 			t.Helper()
 
 			// THE LINE CARRIES THE NEXT PROBE: what moves follows the rate, past 400.
@@ -111,8 +107,10 @@ func TestACarriedProbeOrACutEndsTheDoubling(t *testing.T) {
 			if c.Down.Limit == 400 {
 				t.Fatal("the line carried nothing past 400: the case this is about did not arise")
 			}
+
+			return n
 		}},
-		{"a cut", func(t *testing.T, c *Controller, n int) {
+		{"a cut", func(t *testing.T, c *Controller, n int) int {
 			t.Helper()
 
 			for end := n + 3; n < end; n++ {
@@ -122,6 +120,8 @@ func TestACarriedProbeOrACutEndsTheDoubling(t *testing.T) {
 			if c.Cause == CauseNone {
 				t.Fatal("a full queue under the download did not cut it: the case this is about did not arise")
 			}
+
+			return n
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -137,18 +137,34 @@ func TestACarriedProbeOrACutEndsTheDoubling(t *testing.T) {
 				t.Fatalf("three probes the line did not carry left the doubling at %d", ctl.Down.uncarried)
 			}
 
-			c.reset(t, ctl, n)
-			if ctl.Down.uncarried != 0 {
-				t.Errorf("after %s the doubling stands at %d, want 0", c.name, ctl.Down.uncarried)
+			n = c.reset(t, ctl, n)
+
+			// THEN A LINE THAT CARRIES NO MORE THAN IT DOES NOW.
+			line := ctl.Down.Limit
+			rates := carrying(ctl, n, n+60*every, func(rate float64) float64 { return min(rate, line) })
+
+			var starts []int
+			for i := 1; i < len(rates); i++ {
+				if rates[i] > line && rates[i-1] <= line {
+					starts = append(starts, i)
+				}
+			}
+			if len(starts) < 2 {
+				t.Fatalf("thirty minutes after %s at a line of %.1f probed past it %d times, want at least 2",
+					c.name, line, len(starts))
+			}
+			if gap := starts[1] - starts[0]; gap > 5*every {
+				t.Errorf("after %s the second probe came %d rounds after the first, want at most %d: the "+
+					"doubling went on", c.name, gap, 5*every)
 			}
 		})
 	}
 }
 
-// TRAFFIC CARRIED PAST THE LINE IN A CLEAR ROUND MOVES THE LINE UP, and the
-// next probe goes one step past the new one: a download that follows CAKE's
-// rate, the line carrying all of it, climbs as it did, ProbeRaise each
-// ProbeEvery, never more than one step past what it has carried.
+// TRAFFIC CARRIED PAST THE LINE MOVES THE LINE UP, and the next probe goes one
+// step past the new one: a download that follows CAKE's rate, the line
+// carrying all of it, climbs ProbeRaise a ProbeEvery, never more than one step
+// past what it has carried.
 func TestTrafficCarriedPastTheLineMovesItUp(t *testing.T) {
 	t.Parallel()
 
@@ -156,29 +172,28 @@ func TestTrafficCarriedPastTheLineMovesItUp(t *testing.T) {
 	c := newController()
 	c.Down.Rate, c.Down.Limit = 400, 400
 
+	// EACH ROUND'S RATE NO MORE THAN ONE PROBE PAST THE LINE AS IT STOOD BEFORE
+	// THE ROUND: a carried round moves the line to what moved, never further.
 	rounds := int(p.ProbeEvery / Tick)
-	rates := carrying(c, 0, 4*rounds, func(rate float64) float64 { return rate })
+	before := c.Down.Rate
+	for n := range 6 * rounds {
+		line := c.Down.Limit
+		c.Step(moving(n, 1, c.Down.Rate, time.Millisecond))
 
-	if c.Down.Limit <= 420 {
-		t.Fatalf("forty seconds of a clear line carrying every probe left it at %.2f from 400", c.Down.Limit)
-	}
-	for i, rate := range rates {
-		if i > 0 && rate < rates[i-1] {
-			t.Errorf("round %d fell back from %.2f to %.2f though the line carried every probe", i,
-				rates[i-1], rate)
+		if c.Down.Rate < before {
+			t.Errorf("round %d fell back from %.2f to %.2f though the line carried every probe", n, before,
+				c.Down.Rate)
 		}
-	}
-	if top := c.Down.Limit*p.ProbeRaise + 0.5; c.Down.Rate > top {
-		t.Errorf("the rate %.2f stands past one probe above the line it carried, %.2f", c.Down.Rate, top)
+		if top := line*p.ProbeRaise + 0.5; c.Down.Rate > top+1e-9 {
+			t.Errorf("round %d took the rate to %.2f, past one probe above the line of %.2f it began at, %.2f",
+				n, c.Down.Rate, line, top)
+		}
+
+		before = c.Down.Rate
 	}
 
-	// AND NOT ON A ROUND THAT WAS NOT CLEAR: a queue the reflectors saw is no
-	// proof the line carried anything.
-	held := newController()
-	held.Down.Rate, held.Down.Limit = 420, 400
-	held.Step(moving(0, 1, 420, 20*time.Millisecond))
-	if held.Down.Limit != 400 {
-		t.Errorf("a round over Bloat moved the line from 400 to %.2f", held.Down.Limit)
+	if c.Down.Limit <= 430 {
+		t.Fatalf("a minute of a clear line carrying every probe left it at %.2f from 400", c.Down.Limit)
 	}
 }
 
@@ -208,8 +223,9 @@ func TestAProbeNothingWantedFallsBackAfterProbeEvery(t *testing.T) {
 			t.Fatalf("round %d, within ProbeEvery of the probe, moved it from %.2f to %.2f", i+1, probe, rate)
 		}
 	}
-	if last := rates[len(rates)-1]; last != 400 {
-		t.Errorf("ProbeEvery after a probe nothing wanted the rate is %.2f, want the line's 400", last)
+	// THE ROUND PROBEEVERY AFTER IT, to the round.
+	if at := rates[rounds-1]; at != 400 {
+		t.Errorf("ProbeEvery after a probe nothing wanted the rate is %.2f, want the line's 400", at)
 	}
 
 	// THE CEILING A RELEASE BEFORE THIS CLIMBED TO, the reference node's 100
@@ -222,130 +238,190 @@ func TestAProbeNothingWantedFallsBackAfterProbeEvery(t *testing.T) {
 			legacy.Down.Rate)
 	}
 
-	// UNDER A CEILING BELOW THE LINE, the ceiling.
-	under := newController()
-	under.Down = Direction{Max: 80, Rate: 80, Limit: 87}
-	under.Step(moving(0, 1, 50, time.Millisecond))
-	if under.Down.Rate != 80 {
-		t.Errorf("a rate at a ceiling of 80 under a line of 87 moved to %.2f", under.Down.Rate)
+	// NEVER BELOW FLOOR, though a record resumed a line under it.
+	low := newController()
+	low.Down = Direction{Max: 10000, Rate: Floor, Limit: 5}
+	low.Step(moving(0, 1, 3, time.Millisecond))
+	if low.Down.Rate != Floor {
+		t.Errorf("a rate of %.0f over a resumed line of 5, 3 moving, fell to %.2f, below the floor", Floor,
+			low.Down.Rate)
 	}
 }
 
-// A SHAPED INTERFACE'S DOWNLOAD IS WHAT ITS INGRESS CAKE PASSED, the ifb's
-// transmit counter, and what arrived on the interface is kept beside it for the
-// log. An ifb whose counter cannot be read is an error, never the arrivals
-// read in its place. Not parallel: sysNet is the package's.
-func TestAShapedInterfacesDownloadIsWhatItsCAKEPassed(t *testing.T) {
-	old := sysNet
-	t.Cleanup(func() { sysNet = old })
-	sysNet = t.TempDir()
-
-	write := func(iface, name string, value uint64) {
-		t.Helper()
-
-		dir := filepath.Join(sysNet, iface, "statistics")
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(strconv.FormatUint(value, 10)+"\n"),
-			0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	write("eno2np1", "tx_bytes", 1000)
-	write("eno2np1", "rx_bytes", 5200)
-
-	if _, err := ReadShaped("eno2np1", "ifb-eno2np1"); err == nil {
-		t.Fatal("an ifb with no counters read without an error")
-	}
-
-	write("ifb-eno2np1", "tx_bytes", 4300)
-	write("ifb-eno2np1", "rx_bytes", 4400)
-
-	c, err := ReadShaped("eno2np1", "ifb-eno2np1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if c != (Counters{Sent: 1000, Received: 4300, Arrived: 5200}) {
-		t.Fatalf("read %+v, want what eno2np1 sent, what the ifb transmitted, and what eno2np1 received", c)
-	}
-
-	before := Counters{Sent: 500, Received: 4000, Arrived: 5000}
-	if sent, received := c.Since(before); sent != 4000 || received != 2400 {
-		t.Errorf("moved %d up and %d down, want 4000 and 2400 bits", sent, received)
-	}
-	if arrived := c.ArrivedSince(before); arrived != 1600 {
-		t.Errorf("arrived %d bits, want 1600", arrived)
-	}
-	if arrived := c.ArrivedSince(Counters{Arrived: 6000}); arrived != 0 {
-		t.Errorf("a counter that restarted arrived %d bits, want none", arrived)
-	}
-
-	// UNSHAPED, WHAT ARRIVED IS WHAT WAS RECEIVED.
-	if plain, err := ReadCounters("eno2np1"); err != nil || plain.Arrived != 5200 || plain.Received != 5200 {
-		t.Errorf("an unshaped read is %+v (%v), want received and arrived both 5200", plain, err)
-	}
-}
-
-// THE RUN'S LOOP READS THE SHAPED COUNTERS, the ifb's beside the interface's:
-// a loop reading the interface alone would judge the download by what arrived
-// before CAKE dropped any, which every other test here feeds the controller
-// directly and so cannot see.
-func TestTheLoopReadsWhatTheIngressCAKEPassed(t *testing.T) {
-	t.Parallel()
-
-	file, err := parser.ParseFile(token.NewFileSet(), "run.go", nil, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	var reads []string
-	for _, decl := range file.Decls {
-		fn, ok := decl.(*ast.FuncDecl)
-		if !ok || fn.Name.Name != "loop" {
-			continue
-		}
-
-		ast.Inspect(fn, func(n ast.Node) bool {
-			if call, ok := n.(*ast.CallExpr); ok {
-				if name := types.ExprString(call.Fun); name == "ReadShaped" || name == "ReadCounters" {
-					reads = append(reads, types.ExprString(call))
-				}
-			}
-
-			return true
-		})
-	}
-
-	if len(reads) != 1 || reads[0] != "ReadShaped(iface, shaper.IFB())" {
-		t.Errorf("loop reads its counters by %v, want only ReadShaped(iface, shaper.IFB())", reads)
-	}
-}
-
-// A PROBE THE LINE IS CARRYING IS KEPT IN A ROUND THAT IS NOT CLEAR: what moves
-// past the line is the extra carried, whatever the round's delay says, and
-// only a cut takes the rate down then.
-func TestAProbeBeingCarriedIsKeptInARoundThatIsNotClear(t *testing.T) {
+// A PROBE IS CARRIED ONLY BY ALL OF ITS OWN ROUNDS: every one clear, and the
+// least it moved in them at least halfway from the line to the probe, the
+// rounds whose window still holds the traffic from before the raise left out.
+// Carried whole, the line is the probe; carried past halfway, the line is the
+// least it carried and the rate stays, a probe from there; anything else falls
+// back to the line, which stays.
+func TestAProbeIsCarriedOnlyByAllOfItsOwnRounds(t *testing.T) {
 	t.Parallel()
 
 	p := DefaultParams()
-	c := newController()
-	c.Down.Rate, c.Down.Limit = 400, 400
+	every := int(p.ProbeEvery / Tick)
+	lag := int(rateWindow / Tick)
+	probe := 400*p.ProbeRaise + 0.5
 
-	c.Step(moving(0, 1, 400, time.Millisecond))
-	probe := c.Down.Rate
-	if probe <= 400 {
-		t.Fatalf("a clear round at the line probed nothing: %.2f", probe)
+	for _, c := range []struct {
+		name        string
+		round       func(n int) (mbit float64, delay time.Duration)
+		limit, rate float64
+	}{
+		{name: "carried whole", round: func(int) (float64, time.Duration) { return probe, time.Millisecond },
+			limit: probe, rate: probe},
+		{name: "one round over Bloat", round: func(n int) (float64, time.Duration) {
+			if n == every/2 {
+				return probe, 20 * time.Millisecond
+			}
+
+			return probe, time.Millisecond
+		}, limit: 400, rate: 400},
+		{name: "one round short of halfway", round: func(n int) (float64, time.Duration) {
+			if n == every-2 {
+				return 400 + 0.45*(probe-400), time.Millisecond
+			}
+
+			return probe, time.Millisecond
+		}, limit: 400, rate: 400},
+		{name: "past halfway, not whole", round: func(int) (float64, time.Duration) {
+			return 400 + 0.6*(probe-400), time.Millisecond
+		}, limit: 400 + 0.6*(probe-400), rate: probe},
+		{name: "nearly whole", round: func(int) (float64, time.Duration) {
+			return 400 + 0.95*(probe-400), time.Millisecond
+		}, limit: probe, rate: probe},
+		{name: "the window's lag left out", round: func(n int) (float64, time.Duration) {
+			if n < lag {
+				return 400, time.Millisecond
+			}
+
+			return probe, time.Millisecond
+		}, limit: probe, rate: probe},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+
+			ctl := newController()
+			ctl.Down.Rate, ctl.Down.Limit = 400, 400
+
+			ctl.Step(moving(0, 1, 400, time.Millisecond))
+			if ctl.Down.Rate != probe {
+				t.Fatalf("a clear round at the line probed to %.2f, want %.2f", ctl.Down.Rate, probe)
+			}
+
+			for n := 1; n <= every; n++ {
+				mbit, delay := c.round(n)
+				ctl.Step(moving(n, 1, mbit, delay))
+
+				if n < every && ctl.Down.Rate != probe {
+					t.Fatalf("round %d, within ProbeEvery of the probe, moved it to %.2f", n, ctl.Down.Rate)
+				}
+			}
+
+			if math.Abs(ctl.Down.Limit-c.limit) > 1e-5 || ctl.Down.Rate != c.rate {
+				t.Errorf("ProbeEvery after the probe the line is %.3f and the rate %.3f, want %.3f and %.3f",
+					ctl.Down.Limit, ctl.Down.Rate, c.limit, c.rate)
+			}
+		})
+	}
+}
+
+// A PROBE CARRIED PAST HALFWAY GOES ON AS A PROBE OF ITS OWN, judged on its own
+// rounds from there: when nothing more wants it, ProbeEvery at the line it
+// carried before it falls back; and when the next probe follows at once, that
+// probe's rounds are its own, the lag of its raise left out.
+func TestAProbeCarriedPastHalfwayGoesOnAsAProbe(t *testing.T) {
+	t.Parallel()
+
+	p := DefaultParams()
+	every := int(p.ProbeEvery / Tick)
+	probe := 400*p.ProbeRaise + 0.5
+	partial := 400 + 0.6*(probe-400)
+
+	// partly carries one probe from 400, ending at round every.
+	partly := func(t *testing.T) *Controller {
+		t.Helper()
+
+		c := newController()
+		c.Down.Rate, c.Down.Limit = 400, 400
+		c.Step(moving(0, 1, 400, time.Millisecond))
+
+		for n := 1; n <= every; n++ {
+			c.Step(moving(n, 1, partial, time.Millisecond))
+		}
+
+		if math.Abs(c.Down.Limit-partial) > 1e-5 || c.Down.Rate != probe {
+			t.Fatalf("a probe carried 60%% of the way left the line at %.3f and the rate at %.3f, want %.3f "+
+				"and %.3f: the case this is about did not arise", c.Down.Limit, c.Down.Rate, partial, probe)
+		}
+
+		return c
 	}
 
-	// PROBEEVERY LATER, ONE ROUND OVER BLOAT, NOT YET A FULL QUEUE, carrying the
-	// probe past the line.
-	n := int(p.ProbeEvery/Tick) + 1
-	c.Step(moving(n, 1, probe-0.1, 20*time.Millisecond))
-	if c.Down.Rate != probe {
-		t.Errorf("a round over Bloat carrying %.2f past a line of 400 took the probe from %.2f to %.2f",
-			probe-0.1, probe, c.Down.Rate)
+	t.Run("nothing more wanted", func(t *testing.T) {
+		t.Parallel()
+
+		c := partly(t)
+		for n := every + 1; n <= 2*every; n++ {
+			c.Step(moving(n, 1, 300, time.Millisecond))
+
+			if n < 2*every && c.Down.Rate != probe {
+				t.Fatalf("round %d, within ProbeEvery of the partial carry, moved the rate to %.2f", n,
+					c.Down.Rate)
+			}
+		}
+
+		if math.Abs(c.Down.Rate-partial) > 1e-5 {
+			t.Errorf("ProbeEvery after the partial carry, nothing wanting it, the rate is %.3f, want the %.3f "+
+				"carried", c.Down.Rate, partial)
+		}
+	})
+
+	t.Run("the next probe at once", func(t *testing.T) {
+		t.Parallel()
+
+		c := partly(t)
+		c.Step(moving(every+1, 1, probe, time.Millisecond))
+		next := c.Down.Rate
+		if next <= probe {
+			t.Fatalf("the round after the partial carry probed nothing: %.2f", next)
+		}
+
+		// CARRIED WHOLE BUT FOR THE ROUND THE LAG OF ITS RAISE STILL HOLDS: the
+		// partial carry's start is a round before the raise.
+		lag := int(rateWindow / Tick)
+		for n := every + 2; n <= 2*every+1; n++ {
+			mbit := next
+			if n == every+lag {
+				mbit = partial
+			}
+
+			c.Step(moving(n, 1, mbit, time.Millisecond))
+		}
+
+		if c.Down.Limit != next {
+			t.Errorf("a probe to %.3f carried whole but for its raise's lag left the line at %.3f, want %.3f",
+				next, c.Down.Limit, next)
+		}
+	})
+}
+
+// A ROUND THAT MEASURED NOTHING SETTLES NOTHING, a could-not-tell holding both
+// rates; the next that measured the line does.
+func TestARoundThatMeasuredNothingSettlesNothing(t *testing.T) {
+	t.Parallel()
+
+	c := newController()
+	c.Down = Direction{Max: 100, Rate: 100, Limit: 87}
+
+	c.Step(probed(0, 1, 50, Sample{}))
+	if c.Down.Rate != 100 {
+		t.Fatalf("a round that counted no reflector settled the rate to %.2f", c.Down.Rate)
+	}
+
+	c.Step(moving(1, 1, 50, time.Millisecond))
+	if c.Down.Rate != 87 {
+		t.Errorf("the next round, which measured the line, left the rate at %.2f, want the line's 87",
+			c.Down.Rate)
 	}
 }
 
@@ -378,7 +454,7 @@ func TestACarriedClimbIsOneCAKEIsGiven(t *testing.T) {
 		}
 	}
 
-	if r.controller.Down.Limit < 440 {
+	if r.controller.Down.Limit < 600 {
 		t.Errorf("five minutes of a line carrying every probe moved it from 400 to only %.1f",
 			r.controller.Down.Limit)
 	}

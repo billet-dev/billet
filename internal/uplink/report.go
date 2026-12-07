@@ -27,16 +27,12 @@ type lineReport struct {
 	rounds, delayed, lossy, stalled, blind int
 	cuts                                   int
 	peak, total                            [2]float64
-	arrivedPeak                            float64
 	delays                                 []time.Duration
 }
 
 // observe adds one round: its probes, whether it asked a gateway and what that
-// said, what each direction's shaper let through over the throughput window,
-// up first, and what arrived before the ingress shaper.
-func (r *lineReport) observe(p Params, sample Sample, asked bool, gateway Sample, moving [2]float64,
-	arrived float64,
-) {
+// said, and what each direction moved over the throughput window, up first.
+func (r *lineReport) observe(p Params, sample Sample, asked bool, gateway Sample, moving [2]float64) {
 	r.rounds++
 	r.askedGateway = r.askedGateway || asked
 
@@ -44,8 +40,6 @@ func (r *lineReport) observe(p Params, sample Sample, asked bool, gateway Sample
 		r.peak[i] = max(r.peak[i], mbit)
 		r.total[i] += mbit
 	}
-
-	r.arrivedPeak = max(r.arrivedPeak, arrived)
 
 	switch {
 	case len(sample.Probes) == 0:
@@ -98,7 +92,6 @@ func (r *lineReport) log(ctx context.Context, log *slog.Logger, at time.Time, ap
 		held("up_mbit", applied[0]), held("down_mbit", applied[1]),
 		slog.Float64("up_limit_mbit", round(ctl.Up.Limit)), slog.Float64("down_limit_mbit", round(ctl.Down.Limit)),
 		slog.Float64("up_peak_mbit", round(r.peak[0])), slog.Float64("down_peak_mbit", round(r.peak[1])),
-		slog.Float64("down_arriving_peak_mbit", round(r.arrivedPeak)),
 		slog.Float64("up_mean_mbit", round(mean(0))), slog.Float64("down_mean_mbit", round(mean(1))),
 		slog.Int("rounds", r.rounds), slog.Int("delayed_rounds", r.delayed), slog.Int("lossy_rounds", r.lossy),
 		slog.Int("blind_rounds", r.blind), slog.Int("cuts", r.cuts),

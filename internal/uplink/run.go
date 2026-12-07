@@ -299,7 +299,7 @@ func Lock() (func(), error) {
 func loop(ctx context.Context, log *slog.Logger, iface, index string, pinger *Pinger, ctl *Controller,
 	shaper *Shaper, remember func(upMbit, downMbit float64), follow func() (string, error),
 ) error {
-	read := func() (Counters, error) { return ReadShaped(iface, shaper.IFB()) }
+	read := func() (Counters, error) { return ReadCounters(iface) }
 	set := func(ctx context.Context, upMbit, downMbit float64) error {
 		if err := shaper.Set(ctx, upMbit, downMbit); err != nil {
 			return fmt.Errorf("change CAKE's rate on %s: %w", iface, err)

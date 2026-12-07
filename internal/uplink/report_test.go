@@ -257,8 +257,8 @@ func TestAReportTellsLossFromBlindnessAndMeanFromPeak(t *testing.T) {
 	twoLost := Sample{Probes: []Probe{{Reflector: "a", Lost: true}, {Reflector: "b", Lost: true}, {Reflector: "c"}}}
 
 	var r lineReport
-	r.observe(p, twoLost, false, Sample{}, [2]float64{10, 100}, 120)
-	r.observe(p, Sample{}, false, Sample{}, [2]float64{30, 300}, 340)
+	r.observe(p, twoLost, false, Sample{}, [2]float64{10, 100})
+	r.observe(p, Sample{}, false, Sample{}, [2]float64{30, 300})
 
 	if r.lossy != 1 || r.blind != 1 || len(r.delays) != 0 || r.delayed != 0 {
 		t.Errorf("two lost of three then nothing counted read as %d lossy, %d blind, %d delays, %d delayed; "+
@@ -271,7 +271,6 @@ func TestAReportTellsLossFromBlindnessAndMeanFromPeak(t *testing.T) {
 	a := attrs(logs.list[0])
 	for key, want := range map[string]float64{
 		"up_mean_mbit": 20, "down_mean_mbit": 200, "up_peak_mbit": 30, "down_peak_mbit": 300,
-		"down_arriving_peak_mbit": 340,
 	} {
 		if got := a[key].Float64(); got != want {
 			t.Errorf("the report says %s=%v, want %v", key, got, want)
@@ -289,8 +288,8 @@ func TestAGatewayDroppedMidReportKeepsItsStalls(t *testing.T) {
 	stall := Sample{Delay: 60 * time.Millisecond, DelayKnown: true, Probes: []Probe{{Reflector: "g"}}}
 
 	var report lineReport
-	report.observe(p, quiet, true, stall, [2]float64{}, 0)
-	report.observe(p, quiet, false, Sample{}, [2]float64{}, 0)
+	report.observe(p, quiet, true, stall, [2]float64{})
+	report.observe(p, quiet, false, Sample{}, [2]float64{})
 
 	logs := &records{}
 	report.log(t.Context(), slog.New(logs), time.Unix(0, 0).Add(reportEvery), [2]float64{}, false, newController())
@@ -335,37 +334,5 @@ func TestTheDelayPercentilesAreByNearestRank(t *testing.T) {
 		if got := c.report.percentile("p", c.p); got.Value.Duration() != c.want {
 			t.Errorf("%s is %v, want %v", c.name, got.Value, c.want)
 		}
-	}
-}
-
-// WHAT ARRIVED BEFORE THE INGRESS CAKE IS SAID, AND JUDGES NOTHING: a cut logs
-// it beside what moved, and the report its peak beside the peak that moved,
-// while the cut is taken below what CAKE passed.
-func TestWhatArrivedBeforeCAKEIsLoggedBesideWhatMoved(t *testing.T) {
-	t.Parallel()
-
-	r := newRig(t, delayedFrom(reportRounds-3), 400)
-	r.overshoot = 60
-	r.run(reportRounds)
-
-	cuts := r.cuts()
-	if len(cuts) != 1 {
-		t.Fatalf("%d cuts, want the one the delayed rounds call for", len(cuts))
-	}
-
-	cut := attrs(cuts[0])
-	if moving, arriving := cut["moving_down_mbit"].Float64(), cut["arriving_down_mbit"].Float64(); moving != 400 ||
-		arriving != 460 {
-		t.Errorf("the cut logged moving_down_mbit=%v and arriving_down_mbit=%v, want 400 and 460", moving, arriving)
-	}
-	if down := r.controller.Down.Rate; down >= 400 {
-		t.Errorf("the cut took the download to %.1f, want below the 400 CAKE passed", down)
-	}
-
-	report := attrs(r.reports()[0])
-	if peak, arriving := report["down_peak_mbit"].Float64(), report["down_arriving_peak_mbit"].Float64(); peak != 400 ||
-		arriving != 460 {
-		t.Errorf("the report says down_peak_mbit=%v and down_arriving_peak_mbit=%v, want 400 and 460", peak,
-			arriving)
 	}
 }
