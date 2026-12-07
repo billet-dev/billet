@@ -309,7 +309,9 @@ func retireReplacedTx(ctx context.Context, q state.WriteOps, a *Allocator, rebui
 	}
 
 	// THE NEWEST IS NEVER RETIRED, whoever built it: a rebuild that published after an
-	// operator's own build of a newer golden leaves the newest as it is.
+	// operator's own build of a newer golden leaves the newest as it is. Newest as a create
+	// reads it: the latest publication, the earlier-made of two published at once, the list
+	// being in the order they were made.
 	var newest *ledgerdb.Golden
 
 	for i := range published {
@@ -318,8 +320,7 @@ func retireReplacedTx(ctx context.Context, q state.WriteOps, a *Allocator, rebui
 			continue
 		}
 
-		if newest == nil || g.PublishedAt > newest.PublishedAt ||
-			(g.PublishedAt == newest.PublishedAt && g.ID > newest.ID) {
+		if newest == nil || g.PublishedAt > newest.PublishedAt {
 			newest = g
 		}
 	}

@@ -1352,7 +1352,7 @@ func AdmitGoldenBuild(ctx context.Context, cfg *config.WorkspacesConfig, access 
 	// A PLAIN BUILD IS ITS IMAGE ALONE, on the operator's explicit word: its declaration is
 	// not read, and it records no application and no default network but the request's.
 	if read.Plain {
-		req.Application, req.ApplicationCommit, req.ApplicationDigest = "", "", ""
+		req.Application, req.ApplicationCommit, req.ApplicationDigest, req.Rebuild = "", "", "", ""
 
 		return req, nil
 	}
@@ -1377,7 +1377,7 @@ func admitDeclaration(ctx context.Context, cfg *config.WorkspacesConfig, access 
 ) (alloc.GoldenBuildRequest, error) {
 	// WHAT A GOLDEN IS BUILT FROM IS WHAT WAS READ, never what the caller brought: a request
 	// naming an application of its own leaves with the repository's, or with none.
-	req.Application, req.ApplicationCommit, req.ApplicationDigest = "", "", ""
+	req.Application, req.ApplicationCommit, req.ApplicationDigest, req.Rebuild = "", "", "", ""
 
 	file, err := access.ReadGoldenFile(ctx, req.Scope, ref)
 	if err != nil {
@@ -1455,6 +1455,17 @@ func admitDeclaration(ctx context.Context, cfg *config.WorkspacesConfig, access 
 
 	req.Application, req.ApplicationCommit = string(encoded), file.Commit
 	req.ApplicationDigest = goldenspec.FileDigest(file.Raw)
+
+	// THE OPT-IN TO A REBUILD IS RECORDED WITH WHAT IT WAS READ WITH (#1588), outside the
+	// declaration a node and a guest are handed.
+	if spec.Rebuild != nil {
+		rebuild, err := spec.Rebuild.Encode()
+		if err != nil {
+			return alloc.GoldenBuildRequest{}, fmt.Errorf("%w: %w", alloc.ErrWorkspaceRefused, err)
+		}
+
+		req.Rebuild = string(rebuild)
+	}
 
 	return req, nil
 }
