@@ -229,6 +229,9 @@ func TestARaiseNearTheLineIsOneCAKEIsGiven(t *testing.T) {
 		// THE LAST PROBE TO THE TOP IS UNDER TWO PERCENT, and only resting gives
 		// it to CAKE.
 		{"a step short of the top", 10000, 402, top},
+		// THE CLIMB UNDER THE LINE ENDS AT THE LINE BY LESS THAN TWO PERCENT, and
+		// only resting gives it to CAKE.
+		{"a step short of the line", 10000, 395, top},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()

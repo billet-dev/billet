@@ -125,6 +125,11 @@ func TestACarriedProbeOrACutEndsTheDoubling(t *testing.T) {
 				t.Fatalf("the probe standing did not fall back: %.2f", c.Down.Rate)
 			}
 
+			// AND THE WINDOWS CLEAR OF ITS ROUNDS before the cut.
+			for end := n + DefaultParams().Window + 1; n < end; n++ {
+				c.Step(moving(n, 1, 400, time.Millisecond))
+			}
+
 			for end := n + 3; n < end; n++ {
 				c.Step(moving(n, 5, 400, 30*time.Millisecond))
 			}
@@ -514,12 +519,13 @@ func TestACarriedClimbIsOneCAKEIsGiven(t *testing.T) {
 	}
 }
 
-// A CUT THAT LEAVES THE RATE PAST THE LINE ENDS THE PROBE IT INTERRUPTED: an
-// upload probing past a line of 40 beside a busy download, moving 41 when the
-// queue rises, is cut to just over 40 and keeps its line, its 41 being under a
-// twentieth of the download's 900; what it moves after the cut carries nothing
-// for that probe, which falls back to the line.
-func TestACutThatLeavesTheRatePastTheLineEndsItsProbe(t *testing.T) {
+// A CUT DURING A PROBE TAKES THE RATE BACK TO THE LINE AT ONCE, though what it
+// cut below would leave it past the line: an upload probing past a line of 40
+// beside a busy download, moving 41 when the queue rises, keeps its line (its 41
+// is under a twentieth of the download's 900), and a gentle cut to below the 41
+// moving would leave it just over 40. It falls to 40 in the cut's own round,
+// and what it moves after carries nothing for the probe the cut ended.
+func TestACutDuringAProbeTakesTheRateBackToTheLine(t *testing.T) {
 	t.Parallel()
 
 	p := DefaultParams()
@@ -531,19 +537,38 @@ func TestACutThatLeavesTheRatePastTheLineEndsItsProbe(t *testing.T) {
 		c.Step(moving(n, 41, 900, 16*time.Millisecond))
 	}
 
-	if c.Cause == CauseNone || c.Up.Rate <= 40 || c.Up.Limit != 40 {
-		t.Fatalf("the queue left the upload at %.2f with its line at %.2f (cause %v), want a cut to just past "+
-			"the line of 40: the case this is about did not arise", c.Up.Rate, c.Up.Limit, c.Cause)
+	if c.Cause == CauseNone {
+		t.Fatal("the queue cut nothing: the case this is about did not arise")
+	}
+	if c.Up.Rate != 40 || c.Up.Limit != 40 {
+		t.Fatalf("the cut left the upload at %.2f with its line at %.2f, want both at the 40 it had found",
+			c.Up.Rate, c.Up.Limit)
 	}
 
 	for end := n + int((p.ProbeEvery+time.Second)/Tick); n < end; n++ {
 		c.Step(moving(n, 41, 900, time.Millisecond))
 	}
 
-	if c.Up.Limit != 40 || c.Up.Rate != 40 {
-		t.Errorf("after the cut the upload's line is %.2f and its rate %.2f, want both the 40 it had found",
-			c.Up.Limit, c.Up.Rate)
+	if c.Up.Limit != 40 {
+		t.Errorf("after the cut the upload's line is %.2f, want the 40 it had found", c.Up.Limit)
 	}
+
+	// THE NEXT PROBE WAITS TWICE PROBEEVERY FROM THE CUT, the probe it refused
+	// counted and its wait begun there.
+	cut := 3
+	for end := cut + 4*int(p.ProbeEvery/Tick); n < end; n++ {
+		c.Step(moving(n, 41, 900, time.Millisecond))
+
+		if c.Up.Rate > 40 {
+			if want := cut + 2*int(p.ProbeEvery/Tick); n != want {
+				t.Errorf("the next probe came at round %d, want %d, twice ProbeEvery after the cut", n, want)
+			}
+
+			return
+		}
+	}
+
+	t.Error("no probe came within four ProbeEvery of the cut")
 }
 
 // A PROBE THE REFLECTORS COULD NOT SEE IS NOT CARRIED BY THE ROUND THAT SEES IT
@@ -604,8 +629,29 @@ func TestOnlyARefusedProbeDoublesTheWait(t *testing.T) {
 		{"nothing wanted it", func(n int, _ float64) Observation {
 			return moving(n, 1, 5, time.Millisecond)
 		}, every},
-		{"no round measured a delay", func(n int, probe float64) Observation {
-			return probed(n, 1, probe, of3(0, false))
+		{"one round most reflectors lost", func(n int, probe float64) Observation {
+			if n == every/2 {
+				return probed(n, 1, probe, of3(0, false, "a", "b"))
+			}
+
+			return moving(n, 1, 400, time.Millisecond)
+		}, 2 * every},
+		{"the line carried no more, one round dipping", func(n int, _ float64) Observation {
+			if n == every/2 {
+				return moving(n, 1, 300, time.Millisecond)
+			}
+
+			return moving(n, 1, 400, time.Millisecond)
+		}, 2 * every},
+		{"the line carried a little less than it had", func(n int, _ float64) Observation {
+			return moving(n, 1, 365, time.Millisecond)
+		}, 2 * every},
+		{"the rounds went blind", func(n int, probe float64) Observation {
+			if n < every-2 {
+				return probed(n, 1, probe, Sample{})
+			}
+
+			return moving(n, 1, probe, time.Millisecond)
 		}, every},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -642,4 +688,194 @@ func TestOnlyARefusedProbeDoublesTheWait(t *testing.T) {
 			t.Errorf("no probe came within %d rounds of the fall back", 3*every)
 		})
 	}
+}
+
+// A CUT WHILE A PROBE STANDS PAST THE LINE IS THAT PROBE REFUSED, ONCE: the
+// rate falls back under the line at once, the line is not raised by what the
+// probe moved past it, and once the climb is back at the line the next step
+// past it waits twice ProbeEvery, where a probe the line had not refused would
+// wait one.
+func TestACutWhileAProbeStandsIsThatProbeRefused(t *testing.T) {
+	t.Parallel()
+
+	p := DefaultParams()
+	every := int(p.ProbeEvery / Tick)
+
+	c := newController()
+	c.Down.Rate, c.Down.Limit = 400, 400
+	c.Step(moving(0, 1, 400, time.Millisecond))
+	if c.Down.Rate <= 400 {
+		t.Fatalf("a clear round at the line probed nothing: %.2f", c.Down.Rate)
+	}
+
+	n := 1
+	for ; n <= 3; n++ {
+		c.Step(moving(n, 1, 408, 30*time.Millisecond))
+	}
+
+	if c.Cause == CauseNone {
+		t.Fatal("a full queue under the probe did not cut it: the case this is about did not arise")
+	}
+	if c.Down.Rate > 400 || c.Down.Limit != 400 {
+		t.Errorf("the cut left the rate at %.2f and the line at %.2f, want the rate under the 400 line, "+
+			"which the 408 the probe moved does not raise", c.Down.Rate, c.Down.Limit)
+	}
+
+	// THE CLIMB BACK, AT THE LINE'S DEMAND, THEN THE NEXT STEP PAST IT.
+	reached := -1
+	for end := n + 30*every; n < end; n++ {
+		c.Step(moving(n, 1, min(c.Down.Rate, 400), time.Millisecond))
+
+		if reached < 0 && c.Down.Rate == 400 {
+			reached = n
+		}
+
+		if c.Down.Rate > 400 {
+			if reached < 0 {
+				t.Fatalf("round %d probed past the line before the climb reached it", n)
+			}
+
+			if got := n - reached; got != 2*every {
+				t.Errorf("the next step past the line came %d rounds after the climb reached it, want %d",
+					got, 2*every)
+			}
+
+			return
+		}
+	}
+
+	t.Errorf("no step past the line came within %d rounds of the cut (reached the line at %d)", 30*every,
+		reached)
+}
+
+// THREE QUARTERS OF A PROBE'S COUNTABLE ROUNDS MUST WANT THE LINE: twelve of
+// the sixteen past its raise's lag carry a probe the line carried whole; eleven
+// say too little, and it falls back with its line as it was.
+func TestAProbeNeedsThreeQuartersOfItsRounds(t *testing.T) {
+	t.Parallel()
+
+	p := DefaultParams()
+	every := int(p.ProbeEvery / Tick)
+
+	for _, c := range []struct {
+		counted int
+		carried bool
+	}{{12, true}, {11, false}} {
+		ctl := newController()
+		ctl.Down.Rate, ctl.Down.Limit = 400, 400
+		ctl.Step(moving(0, 1, 400, time.Millisecond))
+		probe := ctl.Down.Rate
+
+		// BLIND UNTIL THE LAST counted ROUNDS BEFORE THE DECISION AT ROUND every.
+		for n := 1; n <= every; n++ {
+			if n <= every-c.counted {
+				ctl.Step(probed(n, 1, probe, Sample{}))
+			} else {
+				ctl.Step(moving(n, 1, probe, time.Millisecond))
+			}
+		}
+
+		if carried := ctl.Down.Limit == probe; carried != c.carried || !carried && ctl.Down.Rate != 400 {
+			t.Errorf("%d counted rounds left the line at %.2f and the rate at %.2f, want carried %v",
+				c.counted, ctl.Down.Limit, ctl.Down.Rate, c.carried)
+		}
+	}
+}
+
+// A REFUSAL STANDS THROUGH THE REST OF ITS EPISODE: a second cut in the episode
+// a probe's cut opened, and a cut a round after a probe fell back, whose windows
+// still hold its rounds, each leave the refusal counted, and the next step past
+// the line, once the climb is back at it, waits twice ProbeEvery.
+func TestARefusalStandsThroughTheRestOfItsEpisode(t *testing.T) {
+	t.Parallel()
+
+	p := DefaultParams()
+	every := int(p.ProbeEvery / Tick)
+
+	// nextPast climbs c back to its line at the line's demand from round n and
+	// says how many rounds after reaching it the next step past it came.
+	nextPast := func(t *testing.T, c *Controller, n int) int {
+		t.Helper()
+
+		line, reached := c.Down.Limit, -1
+		for end := n + 40*every; n < end; n++ {
+			c.Step(moving(n, 1, min(c.Down.Rate, line), time.Millisecond))
+
+			if reached < 0 && c.Down.Rate == line {
+				reached = n
+			}
+
+			if c.Down.Rate > line {
+				if reached < 0 {
+					t.Fatalf("round %d probed past the line before the climb reached it", n)
+				}
+
+				return n - reached
+			}
+		}
+
+		t.Fatalf("no step past the line came within %d rounds", 40*every)
+
+		return 0
+	}
+
+	cuts := func(t *testing.T, c *Controller, n int) int {
+		t.Helper()
+
+		for end := n + 3; n < end; n++ {
+			c.Step(moving(n, 1, c.Down.Rate, 30*time.Millisecond))
+		}
+
+		if c.Cause == CauseNone {
+			t.Fatal("three delayed rounds cut nothing: the case this is about did not arise")
+		}
+
+		return n
+	}
+
+	t.Run("a second cut in the episode", func(t *testing.T) {
+		t.Parallel()
+
+		c := newController()
+		c.Down.Rate, c.Down.Limit = 400, 400
+		c.Step(moving(0, 1, 400, time.Millisecond))
+
+		n := cuts(t, c, 1)
+		// THE QUEUE STAYS, AND ONCE THE COOLDOWN IS OUT THE NEXT CUT COMES.
+		first := c.Down.Rate
+		for end := n + 4*int(p.Cooldown/Tick); n < end && c.Down.Rate == first; n++ {
+			c.Step(moving(n, 1, c.Down.Rate, 30*time.Millisecond))
+		}
+
+		if c.Down.Rate >= first {
+			t.Fatalf("the queue staying cut nothing more (%.2f): the case this is about did not arise", first)
+		}
+
+		if got := nextPast(t, c, n); got != 2*every {
+			t.Errorf("the next step past the line came %d rounds after the climb reached it, want %d", got,
+				2*every)
+		}
+	})
+
+	t.Run("a cut a round after a probe fell back", func(t *testing.T) {
+		t.Parallel()
+
+		c := newController()
+		c.Down.Rate, c.Down.Limit = 400, 400
+
+		n := 0
+		for ; n <= every; n++ {
+			c.Step(moving(n, 1, 400, time.Millisecond))
+		}
+
+		if c.Down.Rate != 400 {
+			t.Fatalf("the probe did not fall back: %.2f", c.Down.Rate)
+		}
+
+		n = cuts(t, c, n)
+		if got := nextPast(t, c, n); got != 2*every {
+			t.Errorf("the next step past the line came %d rounds after the climb reached it, want %d", got,
+				2*every)
+		}
+	})
 }

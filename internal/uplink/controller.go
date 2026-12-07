@@ -801,7 +801,7 @@ func (c *Controller) step(d *Direction, moving, other float64, v verdict, o Obse
 
 	_, cut := c.move(d, moving, other, v, o)
 	if len(o.Probes) > 0 {
-		c.settle(d, moving, v.clear, o.DelayKnown, o.At)
+		c.settle(d, moving, v.clear, o.At)
 	}
 
 	return d.Rate != before, cut
@@ -906,13 +906,19 @@ func (c *Controller) move(d *Direction, moving, other float64, v verdict, o Obse
 		// CUT BELOW WHAT IS FLOWING, not below the old rate: a rate may stand far
 		// above anything the line carries, and only what is actually moving says
 		// where the line is.
-		// A CUT WHILE A PROBE STOOD PAST THE LINE IS THAT PROBE REFUSED, and the
-		// next waits twice as long, so a gateway that drops is not overrun by a
-		// probe every ProbeEvery; any other cut finds the line afresh, and the
-		// doubling ends.
-		if d.Limit > 0 && before > d.Limit {
+		// A CUT WHILE A PROBE STOOD PAST THE LINE IS THAT PROBE REFUSED: the next
+		// step past the line waits twice as long, so a gateway that drops is not
+		// overrun by a probe every ProbeEvery. ONLY A CUT THAT OPENS AN EPISODE,
+		// with no probe's rounds left in the windows it was taken on, finds the
+		// line afresh and ends the doubling: a later cut in the episode a probe
+		// started, or one a round after a probe fell back, would otherwise erase
+		// the refusal.
+		probed := d.Limit > 0 && before > d.Limit
+
+		switch {
+		case probed:
 			d.uncarried = min(d.uncarried+1, maxUncarried)
-		} else {
+		case !d.episode && o.At.Sub(d.lastRaise) >= time.Duration(p.Window)*Tick:
 			d.uncarried = 0
 		}
 
@@ -926,14 +932,23 @@ func (c *Controller) move(d *Direction, moving, other float64, v verdict, o Obse
 		// directions are cut on one verdict, and an upload carrying a download's,
 		// 12 Mbit/s beside 510, says nothing of the line, where taking it as one
 		// held the upload near 12 for many minutes after every busy download.
+		//
+		// A PROBE THE CUT REFUSED NEVER RAISES THE LINE, which what an upload moves
+		// past its bottleneck would, and the rate falls back to the line at once,
+		// its wait for the next probe counted from here: a cut that left it past
+		// the line, as one that did not take an upload's acknowledgements as its
+		// line can, would otherwise stand past it for another ProbeEvery.
 		if moving >= foundShare*before && moving >= ackShare*other {
-			d.Limit = moving
+			if probed {
+				d.Limit = min(d.Limit, moving)
+			} else {
+				d.Limit = moving
+			}
 		}
-		// A PROBE A CUT INTERRUPTED IS NOT CARRIED, whatever its rounds before the
-		// cut said: a cut that left the rate past the line, as one that did not
-		// take what an upload's acknowledgements moved as its line can, falls back
-		// once it has stood ProbeEvery, its refusal counted above.
-		d.dwell = dwell{start: o.At, untested: true}
+
+		if probed {
+			d.Rate, d.lastRaise = min(d.Rate, clamp(d.Limit, d.Max)), o.At
+		}
 		// ONLY A SOURCE THAT SHOWED THE QUEUE IS EVIDENCE OF IT: a reflector delay
 		// under Bloat that wanders from 12 ms to 8 ms says nothing of the gateway's
 		// stall the cut was taken on, and crediting it would keep cutting for a
@@ -998,14 +1013,14 @@ func (c *Controller) raise(d *Direction, moving float64, at time.Time) {
 
 		d.Rate = clamp(min(d.Rate*p.Raise+0.5, near), d.Max)
 	case d.Limit > 0:
-		// ONLY A STEP PAST THE LINE WAITS OUT THE DOUBLING: under it, the line has
-		// carried more, and a cut during a probe would otherwise hold the climb
-		// back to the line to one step every 160 s.
+		// UNDER THE LINE, A STEP GOES NO FURTHER THAN THE LINE AND WAITS ONLY
+		// PROBEEVERY: the line has carried more, and a cut during a probe would
+		// otherwise hold the climb back to it to one step every 160 s, or park it
+		// a step short. Only a step past the line waits out the doubling.
 		top := c.probeTop(d)
-		next := min(d.Rate*p.ProbeRaise+0.5, top)
-		wait := p.ProbeEvery
-		if next > d.Limit {
-			wait = c.probeWait(d)
+		next, wait := min(d.Rate*p.ProbeRaise+0.5, top), c.probeWait(d)
+		if d.Rate < d.Limit {
+			next, wait = min(d.Rate*p.ProbeRaise+0.5, d.Limit), p.ProbeEvery
 		}
 
 		if d.Rate >= top || moving < p.ProbeFull*d.Rate || at.Sub(d.lastRaise) < wait {
@@ -1033,38 +1048,45 @@ func (c *Controller) probeTop(d *Direction) float64 {
 
 // dwell is what a probe past the line has shown since its raise, over the rounds
 // whose throughput window holds only its own traffic: the least moved in them,
-// how many there were, whether the line refused it (a round over Bloat, a
-// gateway stall or a dropping line), and whether it went untested (a round with
-// no measured delay, or one that moved too little to test the line).
+// how many there were, how many of them wanted at least the line (moving
+// ProbeFull of it), and whether the line refused it in any (a round that was
+// not clear: over Bloat, a gateway stall, a dropping line, or most reflectors'
+// probes lost, which leaves no delay measured).
 type dwell struct {
-	start    time.Time
-	least    float64
-	rounds   int
-	spoiled  bool
-	untested bool
+	start   time.Time
+	least   float64
+	rounds  int
+	wanted  int
+	spoiled bool
 }
 
 // settle judges a rate past its line once the probe that put it there has
 // stood ProbeEvery: CARRIED, the line moves up to what it carried, and the next
 // probe may follow; REFUSED, the rate falls back to the line, and the next
 // probe waits twice as long (probeWait); UNTESTED, it falls back and the wait
-// stands. Carried is at least three quarters of the probe's own rounds counted,
-// every one clear, and the least it moved in them at least halfway from the
-// line to the rate, so no one round, no jitter about the line, and no clear
-// round between delayed ones moves the line, and nothing does but traffic the
-// line carried for the whole probe; only here does the line move up without a
-// cut. Untested is a probe nothing wanted, one a round could not measure, or
-// one with too few rounds to tell: none of them says the line refused it, and
-// counted as refused a line found low would climb back one probe in 170 s. A
-// rate held above the line meets the next burst at a rate the line never
-// carried, which CAKE then lets through to the line's own queue.
+// stands. Refused is any round that was not clear, or a probe that wanted the
+// line and moved under halfway from it to the rate. Untested is fewer than
+// three quarters of the probe's countable rounds wanting the line (nothing
+// wanted it, or the rounds went blind): none of that says the line refused it,
+// and counted as refused a line found low would climb back one probe in 170 s,
+// while one round's dip in a probe the line refused, a flow backing off, says
+// no more than that. Carried is the rest with the least moved at least halfway
+// from the line to the rate, so no one round, no jitter about the line, and no
+// clear round between delayed ones moves the line, and nothing does but
+// traffic the line carried for the whole probe; only here does the line move
+// up without a cut. A rate held above the line meets the next burst at a rate
+// the line never carried, which CAKE then lets through to the line's own queue.
+//
+// THREE QUARTERS IS OF THE ROUNDS A TICK EVERY HALF SECOND GIVES: a host whose
+// rounds overrun Tick, losing ticks, has fewer, and below twelve in a probe's
+// countable eight seconds carries nothing; it holds its line.
 //
 // A ROUND WHOSE WINDOW STILL HOLDS TRAFFIC FROM BEFORE THE RAISE IS NOT THE
 // PROBE'S: the window lags the raise by rateWindow, and what moved then is
 // what the line carried at the rate before. A ROUND THAT COUNTED NO REFLECTOR
 // IS NOT SETTLED AT ALL (step): a could-not-tell holds both rates, a probe's
 // included, until a round measures the line again.
-func (c *Controller) settle(d *Direction, moving float64, clear, measured bool, at time.Time) {
+func (c *Controller) settle(d *Direction, moving float64, clear bool, at time.Time) {
 	if d.Limit <= 0 || d.Rate <= d.Limit {
 		d.dwell = dwell{}
 
@@ -1085,8 +1107,11 @@ func (c *Controller) settle(d *Direction, moving float64, clear, measured bool, 
 		}
 
 		d.dwell.rounds++
-		d.dwell.spoiled = d.dwell.spoiled || measured && !clear
-		d.dwell.untested = d.dwell.untested || !measured || moving < p.ProbeFull*d.Rate
+		d.dwell.spoiled = d.dwell.spoiled || !clear
+
+		if moving >= p.ProbeFull*d.Limit {
+			d.dwell.wanted++
+		}
 	}
 
 	if since < p.ProbeEvery {
@@ -1099,7 +1124,7 @@ func (c *Controller) settle(d *Direction, moving float64, clear, measured bool, 
 	switch {
 	case w.spoiled:
 		d.uncarried = min(d.uncarried+1, maxUncarried)
-	case w.untested || w.rounds < need:
+	case w.wanted < need:
 	case w.least >= d.Limit+step/2:
 		whole := w.least >= d.Limit+carriedShare*step
 
@@ -1144,11 +1169,12 @@ func (c *Controller) probeWait(d *Direction) time.Duration {
 }
 
 // resting is whether d's rate has come to rest where a climb stops: its
-// ceiling, Near of the line it found, where the fast climb ends exactly, or the
-// one probe above the line, which the last raise may reach by less than a
-// rise worth applying.
+// ceiling, Near of the line it found, where the fast climb ends exactly, the
+// line itself, where the climb under it ends, or the one probe above the line,
+// any of which the last raise may reach by less than a rise worth applying.
 func (c *Controller) resting(d *Direction) bool {
-	return d.Rate >= d.Max || d.Limit > 0 && (d.Rate == c.Params.Near*d.Limit || d.Rate == c.probeTop(d))
+	return d.Rate >= d.Max ||
+		d.Limit > 0 && (d.Rate == c.Params.Near*d.Limit || d.Rate == d.Limit || d.Rate == c.probeTop(d))
 }
 
 // helped is whether the queue is shorter now than at the direction's last cut:
