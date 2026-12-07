@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -50,7 +51,7 @@ type rootRecord struct {
 
 func (r rootRecord) encode() string {
 	if r.kind == rootStore {
-		return string(rootStore) + " " + r.store + "\n"
+		return string(rootStore) + " " + strconv.Quote(r.store) + "\n"
 	}
 
 	return string(r.kind) + "\n"
@@ -80,11 +81,15 @@ func parseRootRecord(raw []byte) (rootRecord, error) {
 
 		return rootRecord{kind: rootKind(kind)}, nil
 	case rootStore:
-		if err := checkLabel(store, maxRootStore); err != nil || strings.ContainsAny(store, " \t") {
-			return rootRecord{}, errors.New("its store is not one printable word")
+		// QUOTED, SO ANY STORE'S ID READS BACK AS IT WAS: a cache pool's name may hold a space or
+		// a byte that is not ASCII, which config.CheckCeph accepts. Only the canonical quoting
+		// is read, so one id has one spelling.
+		id, err := strconv.Unquote(store)
+		if err != nil || id == "" || len(id) > maxRootStore || strconv.Quote(id) != store {
+			return rootRecord{}, errors.New("its store is not one quoted id")
 		}
 
-		return rootRecord{kind: rootStore, store: store}, nil
+		return rootRecord{kind: rootStore, store: id}, nil
 	}
 
 	return rootRecord{}, errors.New("it says nothing a root record says")
@@ -132,6 +137,28 @@ func (p *Provider) recordRoot(id string, record rootRecord) error {
 		return nil
 	}
 
+	return p.linkReservation(id, p.lifecycleFile(id))
+}
+
+// bindRootRecord writes a reservation's root record, none, and binds it to staged, its
+// lifecycle record's staged file, before that file is published under its name, so this
+// binary's reservation is never there unbound. What a crash left of another reservation
+// goes first, its link before its state.
+func (p *Provider) bindRootRecord(id, staged string) error {
+	if err := p.forgetRoot(id); err != nil {
+		return err
+	}
+
+	if err := p.replaceFile(filepath.Dir(p.rootRecordFile(id)), p.rootRecordFile(id),
+		rootRecord{kind: rootNone}.encode(), "root record", id); err != nil {
+		return err
+	}
+
+	return p.linkReservation(id, staged)
+}
+
+// linkReservation makes id's reservation a link to target, durably, replacing any there.
+func (p *Provider) linkReservation(id, target string) error {
 	links := filepath.Dir(p.reservationFile(id))
 	if err := p.removePublishedLifecycleFile(p.reservationFile(id), links, "reservation", id); err != nil {
 		return err
@@ -141,7 +168,7 @@ func (p *Provider) recordRoot(id string, record rootRecord) error {
 		return fmt.Errorf("firecracker: create the reservation directory %s: %w", links, err)
 	}
 
-	if err := os.Link(p.lifecycleFile(id), p.reservationFile(id)); err != nil {
+	if err := os.Link(target, p.reservationFile(id)); err != nil {
 		return fmt.Errorf("firecracker: bind the root record of %s to its lifecycle record: %w", id, err)
 	}
 
@@ -172,23 +199,26 @@ func (p *Provider) rootRecordBound(id string) (bool, error) {
 		return false, fmt.Errorf("%w: %s's lifecycle record: %w", errRootUnread, id, err)
 	}
 
-	return link.Mode().IsRegular() && os.SameFile(link, record), nil
+	// SOMETHING THERE THAT IS NOT A FILE was made by nothing of billet's: could-not-tell.
+	if !link.Mode().IsRegular() {
+		return false, fmt.Errorf("%w: %s's reservation is not a file", errRootUnread, id)
+	}
+
+	return os.SameFile(link, record), nil
 }
 
 // rootRecordOf reads what became of id's root disk: found false for a record no link binds
-// to id's lifecycle record now, or none at all; errRootUnread for one that is there and
-// cannot be read.
+// to id's lifecycle record now, or none at all; errRootUnread for one bound that cannot be
+// read, or is not there.
 func (p *Provider) rootRecordOf(id string) (rootRecord, bool, error) {
 	bound, err := p.rootRecordBound(id)
 	if err != nil || !bound {
 		return rootRecord{}, false, err
 	}
 
+	// A BOUND RECORD WITH NO STATE is none billet leaves: the state is written before the link
+	// and removed after it, so what removed it is not billet, and it is could-not-tell.
 	raw, err := os.ReadFile(p.rootRecordFile(id))
-	if errors.Is(err, os.ErrNotExist) {
-		return rootRecord{}, false, nil
-	}
-
 	if err != nil {
 		return rootRecord{}, false, fmt.Errorf("%w: %s: %w", errRootUnread, id, err)
 	}
@@ -225,15 +255,14 @@ func (p *Provider) forgetRoot(id string) error {
 type lifecycleRoot struct {
 	// skip: the root record says none was asked for, or it was let go of.
 	skip bool
-	// store: discard where the record says it was made, that store proved this node's.
+	// store: discard where the record says it was made, once that store is proved this node's.
 	store string
 }
 
-// lifecycleRootOf decides, before anything is let go of, what a lifecycle-only cleanup does
-// with id's root disk: nothing, a discard in the store its record names once that store is
-// proved this node's, or, with no record a link binds, a discard by name as before. A record
-// that cannot be read is errRootUnread, and a store not proved this node's errRootKept.
-func (p *Provider) lifecycleRootOf(ctx context.Context, id string) (lifecycleRoot, error) {
+// lifecycleRootOf reads what a lifecycle-only cleanup does with id's root disk: nothing, a
+// discard in the store its record names, or, with no record a link binds, a discard by name
+// as before. A record that cannot be read is errRootUnread.
+func (p *Provider) lifecycleRootOf(id string) (lifecycleRoot, error) {
 	record, found, err := p.rootRecordOf(id)
 	if err != nil {
 		return lifecycleRoot{}, err
@@ -247,10 +276,6 @@ func (p *Provider) lifecycleRootOf(ctx context.Context, id string) (lifecycleRoo
 	case rootNone, rootReleased:
 		return lifecycleRoot{skip: true}, nil
 	case rootStore:
-		if err := p.rootStoreHolds(ctx, id, resources{RootStore: record.store}); err != nil {
-			return lifecycleRoot{}, fmt.Errorf("%w: %w", errRootKept, err)
-		}
-
 		return lifecycleRoot{store: record.store}, nil
 	case rootByName:
 		return lifecycleRoot{}, nil
@@ -272,6 +297,12 @@ func (p *Provider) discardLifecycleRoot(ctx context.Context, id string, root lif
 
 		return nil
 	case root.store != "":
+		// PROVED RIGHT BEFORE THE DISCARD, which on a disk that discards by name alone asks
+		// nothing again: a store not proved this node's keeps the lifecycle record.
+		if err := p.lifecycleStoreHolds(ctx, id, root.store); err != nil {
+			return errors.Join(append(failures, err)...)
+		}
+
 		if err := p.discardRootOf(ctx, id, root.store); err != nil {
 			failures = append(failures,
 				fmt.Errorf("firecracker: discard the root disk of %s in %s: %w", id, root.store, err))
@@ -287,6 +318,26 @@ func (p *Provider) discardLifecycleRoot(ctx context.Context, id string, root lif
 	}
 
 	return p.discardWith(ctx, id, failures)
+}
+
+// lifecycleStoreHolds answers nil when id's root disk, its jail gone and its root record
+// naming store, would be discarded where it was made; errRootKept otherwise, or when that
+// cannot be told.
+func (p *Provider) lifecycleStoreHolds(ctx context.Context, id, store string) error {
+	stores, ok := p.disk.(RootStores)
+	if !ok {
+		return fmt.Errorf("%w: %s's root disk was made in %s, and this node's root disk cannot say where it is "+
+			"kept now; its lifecycle record is kept until a node with that store destroys it, or a person "+
+			"discards the disk there and removes the record", errRootKept, id, store)
+	}
+
+	if err := stores.RootStoreHolds(ctx, id, store); err != nil {
+		return fmt.Errorf("%w: %s's root disk was made in %s and is not discarded here; its lifecycle record is "+
+			"kept until a node with that store destroys it, or a person discards the disk there and removes the "+
+			"record: %w", errRootKept, id, store, err)
+	}
+
+	return nil
 }
 
 // replaceFile writes contents to path, a file in dir, as writeResources writes a jail's:

@@ -1,11 +1,14 @@
 package firecracker
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 )
@@ -36,9 +39,13 @@ func rootDiscards(h *harness) (discards, asked int) {
 func TestARootRecordReadsBackOnlyWhatItSays(t *testing.T) {
 	t.Parallel()
 
+	// ANY STORE'S ID, a cache pool's name with a space, a byte that is not ASCII or a newline
+	// among them, which config.CheckCeph accepts.
 	for _, record := range []rootRecord{
 		{kind: rootNone}, {kind: rootByName}, {kind: rootReleased},
 		{kind: rootStore, store: "ceph:aaaa/billet-cache"}, {kind: rootStore, store: "thin"},
+		{kind: rootStore, store: "ceph:aaaa/billet cache"}, {kind: rootStore, store: "ceph:aaaa/cache-é"},
+		{kind: rootStore, store: "a\nb"}, {kind: rootStore, store: strings.Repeat("a", maxRootStore)},
 	} {
 		got, err := parseRootRecord([]byte(record.encode()))
 		if err != nil || got != record {
@@ -47,8 +54,9 @@ func TestARootRecordReadsBackOnlyWhatItSays(t *testing.T) {
 	}
 
 	for _, raw := range []string{
-		"", "\n", "none", "none\nnone\n", "none x\n", "store\n", "store \n", "store a b\n",
-		"store -flag\n", "store a\x01b\n", "released\r\n", "discarded\n", "store " + strings.Repeat("a", 513) + "\n",
+		"", "\n", "none", "none\nnone\n", "none x\n", "store\n", "store \n", "store a\n", "store \"\"\n",
+		"store \"a\" b\n", "store \"\\u0061\"\n", "store \"a\n", "released\r\n", "discarded\n",
+		"store " + strconv.Quote(strings.Repeat("a", maxRootStore+1)) + "\n",
 	} {
 		if got, err := parseRootRecord([]byte(raw)); err == nil {
 			t.Errorf("%q read as %+v, want it refused", raw, got)
@@ -148,6 +156,12 @@ func TestALifecycleOnlyCleanupDiscardsOnlyWhereItsRootRecordSays(t *testing.T) {
 
 	h := newHarness(t)
 	h.disk.rootStore = "ceph:aaaa/billet-cache"
+
+	// A DISK THAT DISCARDS BY ITS RECORD, so a discard by the root record is told apart from
+	// one by name.
+	disk := &storeRecordingDisk{fakeDisk: h.disk, store: "ceph:aaaa/billet-cache", jail: func() string { return "" }}
+	h.p.disk = disk
+
 	h.launch(t)
 
 	if err := h.p.jailFor(theInstance).remove(); err != nil {
@@ -170,6 +184,9 @@ func TestALifecycleOnlyCleanupDiscardsOnlyWhereItsRootRecordSays(t *testing.T) {
 		t.Fatalf("a List let go of the lifecycle record whose root disk is in another store: %v", err)
 	}
 
+	// WHAT WAS NEVER THE STORE'S IS LET GO OF ALL THE SAME: its uid and its tap.
+	noClaims(t, h)
+
 	if _, err := h.p.Destroy(t.Context(), theInstance); !errors.Is(err, errRootKept) {
 		t.Fatalf("a Destroy of a lease whose root disk is in another store = %v, want it kept", err)
 	}
@@ -186,8 +203,13 @@ func TestALifecycleOnlyCleanupDiscardsOnlyWhereItsRootRecordSays(t *testing.T) {
 		t.Fatalf("a Destroy with the store the disk was made in: %v", err)
 	}
 
-	if discards, _ := rootDiscards(h); discards != 1 {
-		t.Fatalf("the root disk was discarded %d times, want once, where it was made", discards)
+	disk.mu.Lock()
+	recorded := slices.Clone(disk.recordedDiscards)
+	disk.mu.Unlock()
+
+	if discards, _ := rootDiscards(h); discards != 1 ||
+		!slices.Equal(recorded, []string{theInstance + "@ceph:aaaa/billet-cache"}) {
+		t.Fatalf("the root disk was discarded %d times, by record %v, want once, by its record", discards, recorded)
 	}
 
 	for _, path := range []string{h.p.lifecycleFile(theInstance), h.p.rootRecordFile(theInstance),
@@ -426,20 +448,40 @@ func TestAnUnreadableRootRecordKeepsTheLease(t *testing.T) {
 		t.Fatalf("a List let go of the lifecycle record whose root record cannot be read: %v", err)
 	}
 
+	// WHAT WAS NEVER THE STORE'S IS LET GO OF ALL THE SAME: its uid and its tap.
+	noClaims(t, h)
+
 	if _, err := h.p.Destroy(t.Context(), theInstance); !errors.Is(err, errRootUnread) {
 		t.Fatalf("a Destroy of a lease whose root record cannot be read = %v, want it refused", err)
 	}
 }
 
-// A STORE'S ID THE ROOT RECORD COULD NOT READ BACK REFUSES THE LAUNCH BEFORE ITS CLONE.
+// A STORE WHOSE NAME HOLDS A SPACE IS RECORDED AND READ BACK, its launch made, as config.CheckCeph
+// accepts its pool.
+func TestALaunchRecordsAStoreWhoseNameHoldsASpace(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.disk.rootStore = "ceph:aaaa/billet cache"
+	h.launch(t)
+
+	if record, found, err := h.p.rootRecordOf(theInstance); err != nil || !found ||
+		record != (rootRecord{kind: rootStore, store: "ceph:aaaa/billet cache"}) {
+		t.Fatalf("the root record = %+v, %t, %v, want the store as named", record, found, err)
+	}
+}
+
+// A STORE'S ID THE ROOT RECORD COULD NOT READ BACK, one longer than it bounds, REFUSES THE
+// LAUNCH BEFORE ITS CLONE.
 func TestALaunchWhoseStoreARootRecordCannotNameIsRefused(t *testing.T) {
 	t.Parallel()
 
 	h := newHarness(t)
-	h.disk.rootStore = "ceph:aaaa billet-cache"
+	h.disk.rootStore = strings.Repeat("a", maxRootStore+1)
 
 	if _, err := h.p.Launch(t.Context(), aSpec()); err == nil || !strings.Contains(err.Error(), "cannot name") {
-		t.Fatalf("a launch whose store holds a space = %v, want it refused naming the root record", err)
+		t.Fatalf("a launch whose store's id is longer than a root record holds = %v, want it refused naming "+
+			"the root record", err)
 	}
 
 	h.disk.mu.Lock()
@@ -448,5 +490,212 @@ func TestALaunchWhoseStoreARootRecordCannotNameIsRefused(t *testing.T) {
 
 	if cloned != 0 {
 		t.Fatalf("a launch whose store the root record cannot name cloned %d times", cloned)
+	}
+}
+
+// thinRecordDisk answers a thin record as its own without asking anything, as a node's pool
+// does (thinroot's RootStoreHolds), and records each discard by its record.
+type thinRecordDisk struct {
+	*fakeDisk
+
+	mu               sync.Mutex
+	recordedDiscards []string
+}
+
+func (d *thinRecordDisk) RootStoreHolds(ctx context.Context, name, recorded string) error {
+	if recorded == "thin" {
+		return nil
+	}
+
+	return d.fakeDisk.RootStoreHolds(ctx, name, recorded)
+}
+
+func (d *thinRecordDisk) DiscardRootRecorded(ctx context.Context, name, recorded string) error {
+	d.mu.Lock()
+	d.recordedDiscards = append(d.recordedDiscards, name+"@"+recorded)
+	d.mu.Unlock()
+
+	return d.DiscardRoot(ctx, name)
+}
+
+// THE CASE #1494 WAS OPENED FOR: on a pool node, a thin job's lifecycle record outliving its jail
+// is cleaned up on the pool alone, Ceph unreadable meanwhile, and a List neither fails nor asks it.
+func TestAThinRootRecordIsCleanedUpWithoutTheStore(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.disk.rootStore = "thin"
+	disk := &thinRecordDisk{fakeDisk: h.disk}
+	h.p.disk = disk
+
+	h.launch(t)
+
+	if err := h.p.jailFor(theInstance).remove(); err != nil {
+		t.Fatal(err)
+	}
+
+	h.disk.mu.Lock()
+	h.disk.rootStoreErr = errors.New("ceph: read the cluster's fsid: timed out")
+	h.disk.mu.Unlock()
+
+	if _, err := h.p.List(t.Context()); err != nil {
+		t.Fatalf("List over a thin job's lifecycle record, Ceph unreadable: %v", err)
+	}
+
+	disk.mu.Lock()
+	recorded := slices.Clone(disk.recordedDiscards)
+	disk.mu.Unlock()
+
+	if _, asked := rootDiscards(h); asked != 0 || !slices.Equal(recorded, []string{theInstance + "@thin"}) {
+		t.Fatalf("the thin root disk was discarded by record %v and the store asked %d times, want it discarded on "+
+			"the pool and nothing asked", recorded, asked)
+	}
+
+	if _, err := os.Stat(h.p.lifecycleFile(theInstance)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the cleaned-up lifecycle record is still there: %v", err)
+	}
+}
+
+// namelessDisk is a root disk that names no store: only RootDisk's own methods.
+type namelessDisk struct{ RootDisk }
+
+// A DISK THAT NAMES NO STORE IS RECORDED BYNAME, and its root disk is discarded by name as before.
+func TestARootDiskOfADiskThatNamesNoStoreIsDiscardedByName(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.p.disk = namelessDisk{h.disk}
+	h.launch(t)
+
+	if record, found, err := h.p.rootRecordOf(theInstance); err != nil || !found || record.kind != rootByName {
+		t.Fatalf("the root record of a disk that names no store = %+v, %t, %v, want byname", record, found, err)
+	}
+
+	if err := h.p.jailFor(theInstance).remove(); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := h.p.List(t.Context()); err != nil {
+		t.Fatalf("List: %v", err)
+	}
+
+	if discards, asked := rootDiscards(h); discards != 1 || asked != 0 {
+		t.Fatalf("the root disk was discarded %d times and its store asked %d times, want once by name", discards,
+			asked)
+	}
+}
+
+// A LAUNCH THAT UNDOES ITS DISK'S MOVE BEFORE A RETRY UNDOES THE ROOT RECORD'S TOO (#707): when the
+// retry is asked the root record names the first store again, as the jail does.
+func TestARootRecordFollowsALaunchBackBeforeItRetries(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.disk.rootStore, h.disk.rootStoreNow = "thin", "ceph:aaaa/billet-cache"
+	h.disk.cloneGone = 1
+	h.disk.resolvedAfter = "ubuntu-2404-x64@g2"
+
+	disk := &retryingDisk{fakeDisk: h.disk}
+	disk.jail = func() string {
+		record, found, err := h.p.rootRecordOf(theInstance)
+		if err != nil || !found {
+			return "unread"
+		}
+
+		return string(record.kind) + " " + record.store
+	}
+	h.p.disk = disk
+
+	spec := aSpec()
+	spec.Image = "ubuntu-2404-x64@verified"
+	h.launchSpec(t, spec)
+
+	disk.mu.Lock()
+	tries, atRetry := disk.tries, disk.atRetry
+	disk.mu.Unlock()
+
+	if tries != 2 || atRetry != "store thin" {
+		t.Fatalf("after %d tries the root record said %q at the retry, want the pool again", tries, atRetry)
+	}
+}
+
+// A RELAUNCH OF A NAME WHOSE ROOT RECORD NAMES ANOTHER STORE IS REFUSED, keeping the record, until
+// the store is this node's again, when the earlier disk is discarded there and the launch made.
+func TestARelaunchOverARootRecordOfAnotherStoreWaitsForIt(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.disk.rootStore = "ceph:aaaa/billet-cache"
+	h.launch(t)
+
+	if err := h.p.jailFor(theInstance).remove(); err != nil {
+		t.Fatal(err)
+	}
+
+	h.disk.mu.Lock()
+	h.disk.rootStoreNow = "ceph:bbbb/billet-cache"
+	h.disk.mu.Unlock()
+
+	if _, err := h.p.Launch(t.Context(), aSpec()); !errors.Is(err, errRootKept) {
+		t.Fatalf("a relaunch over a root record of another store = %v, want it kept", err)
+	}
+
+	if discards, _ := rootDiscards(h); discards != 0 {
+		t.Fatalf("the relaunch discarded the earlier root disk %d times in a store it was not made in", discards)
+	}
+
+	h.disk.mu.Lock()
+	h.disk.rootStoreNow = ""
+	h.disk.mu.Unlock()
+
+	h.launch(t)
+
+	if discards, _ := rootDiscards(h); discards != 1 {
+		t.Fatalf("the earlier root disk was discarded %d times before the relaunch, want once", discards)
+	}
+}
+
+// A BOUND LINK WITH NO STATE, OR A RESERVATION THAT IS NOT A FILE, IS COULD-NOT-TELL (#1494): billet
+// leaves neither, so the lease is kept, never discarded by name.
+func TestARootRecordBilletDidNotLeaveIsCouldNotTell(t *testing.T) {
+	t.Parallel()
+
+	for name, leave := range map[string]func(h *harness) error{
+		"a bound link with no state": func(h *harness) error { return os.Remove(h.p.rootRecordFile(theInstance)) },
+		"a reservation that is not a file": func(h *harness) error {
+			if err := os.Remove(h.p.reservationFile(theInstance)); err != nil {
+				return err
+			}
+
+			return os.Mkdir(h.p.reservationFile(theInstance), 0o700)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			h := newHarness(t)
+			h.disk.rootStore = "ceph:aaaa/billet-cache"
+			h.launch(t)
+
+			if err := h.p.jailFor(theInstance).remove(); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := leave(h); err != nil {
+				t.Fatal(err)
+			}
+
+			if _, err := h.p.List(t.Context()); err != nil {
+				t.Fatalf("List: %v", err)
+			}
+
+			if _, err := h.p.Destroy(t.Context(), theInstance); !errors.Is(err, errRootUnread) {
+				t.Fatalf("a Destroy over %s = %v, want could-not-tell", name, err)
+			}
+
+			if discards, _ := rootDiscards(h); discards != 0 {
+				t.Fatalf("%s had its root disk discarded %d times", name, discards)
+			}
+		})
 	}
 }

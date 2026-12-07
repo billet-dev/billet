@@ -213,24 +213,10 @@ func (p *Provider) reserveLifecycle(ctx context.Context, id string) error {
 				return fmt.Errorf("firecracker: reconcile the prior launch of %s: %w", id, err)
 			}
 
-			if err := p.writeLifecycleOwner(id); err != nil {
-				return err
-			}
-
-			return p.reserveRoot(id)
+			return p.writeLifecycleOwner(id)
 		}
 
 		return err
-	}
-
-	return p.reserveRoot(id)
-}
-
-// reserveRoot records that the reservation of id has asked for no root disk yet (#1494). One
-// that cannot be recorded gives the reservation back, nothing named after the lease made yet.
-func (p *Provider) reserveRoot(id string) error {
-	if err := p.recordRoot(id, rootRecord{kind: rootNone}); err != nil {
-		return errors.Join(err, p.releaseLifecycle(id))
 	}
 
 	return nil
@@ -304,11 +290,21 @@ func (p *Provider) authorizeLifecycle(id string, j jail, found bool) (bool, erro
 
 // writeLifecycleOwner installs one canonical owner record and makes its complete
 // path durable before any allocation or teardown is allowed to proceed.
+//
+// A RESERVATION, so its root record says no root disk was asked for, bound to the record
+// before the record's name is there (#1494): no crash leaves this binary's reservation
+// without one, and a cleanup of it asks no store.
 func (p *Provider) writeLifecycleOwner(id string) error {
-	return p.writeLifecycleRecord(id, p.execName)
+	return p.writeLifecycle(id, p.execName, true)
 }
 
+// writeLifecycleRecord installs a lifecycle record for id's jail, which exists: whatever
+// root disk it holds is its jail's to name, so no root record is written for it.
 func (p *Provider) writeLifecycleRecord(id, execName string) error {
+	return p.writeLifecycle(id, execName, false)
+}
+
+func (p *Provider) writeLifecycle(id, execName string, reservation bool) error {
 	if err := validateLifecycleExecName(execName); err != nil {
 		return err
 	}
@@ -321,8 +317,9 @@ func (p *Provider) writeLifecycleRecord(id, execName string) error {
 	// The owner file is the authority older binaries understand. With it absent,
 	// an executable sidecar can only be residue from a crash before publication or
 	// from a rollback binary that completed teardown without knowing the sidecar.
-	// A root record left the same way needs nothing here: its link is another
-	// inode's, so it reads as absent, and recordRoot replaces both (#1494).
+	// A root record left the same way is removed by a reservation's bind before it
+	// writes its own; a record written for a jail leaves one alone, since its link is
+	// another inode's and reads as absent (#1494).
 	if err := p.removeLifecycleExec(id); err != nil {
 		return err
 	}
@@ -330,10 +327,19 @@ func (p *Provider) writeLifecycleRecord(id, execName string) error {
 		return err
 	}
 
+	var bind func(string) error
+	if reservation {
+		bind = func(staged string) error { return p.bindRootRecord(id, staged) }
+	}
+
 	err := p.publishLifecycleFile(
-		p.lifecycleDir(), p.lifecycleFile(id), "."+id+"-", p.owner+"\n", "authority", id,
+		p.lifecycleDir(), p.lifecycleFile(id), "."+id+"-", p.owner+"\n", "authority", id, bind,
 	)
 	if err != nil {
+		if reservation {
+			err = errors.Join(err, p.forgetRoot(id))
+		}
+
 		return errors.Join(err, p.removeLifecycleExec(id))
 	}
 
@@ -346,7 +352,7 @@ func (p *Provider) writeLifecycleExec(id, execName string) error {
 	}
 
 	return p.publishLifecycleFile(
-		p.lifecycleExecDir(), p.lifecycleExecFile(id), "."+id+"-", execName+"\n", "executable", id,
+		p.lifecycleExecDir(), p.lifecycleExecFile(id), "."+id+"-", execName+"\n", "executable", id, nil,
 	)
 }
 
@@ -361,7 +367,12 @@ func (p *Provider) ensureLifecycleExec(id, execName string) error {
 	return p.writeLifecycleExec(id, execName)
 }
 
-func (p *Provider) publishLifecycleFile(dir, path, prefix, contents, kind, id string) error {
+// publishLifecycleFile installs contents at path, a file in dir, by a link of a synced staged
+// file, and syncs dir and its ancestors. bind, when given, runs on the staged file before it
+// is linked, so what it makes of that inode is there before the name is.
+func (p *Provider) publishLifecycleFile(dir, path, prefix, contents, kind, id string,
+	bind func(staged string) error,
+) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("firecracker: create the lifecycle %s directory %s: %w", kind, dir, err)
 	}
@@ -384,6 +395,11 @@ func (p *Provider) publishLifecycleFile(dir, path, prefix, contents, kind, id st
 	}
 	if err := staged.Close(); err != nil {
 		return fmt.Errorf("firecracker: close lifecycle %s for %s: %w", kind, id, err)
+	}
+	if bind != nil {
+		if err := bind(staged.Name()); err != nil {
+			return err
+		}
 	}
 	if err := os.Link(staged.Name(), path); err != nil {
 		return fmt.Errorf("firecracker: publish lifecycle %s for %s: %w", kind, id, err)
@@ -463,15 +479,6 @@ func (p *Provider) cleanupLifecycleOnly(ctx context.Context, id string) error {
 			id, bounded(record.owner))
 	}
 
-	// WHAT BECAME OF ITS ROOT DISK, DECIDED BEFORE ANYTHING IS LET GO OF (#1494): its jail,
-	// which named the store the disk was made in, is gone, so its root record says, and a
-	// record that cannot be read, or a store not proved this node's, keeps all of it for a
-	// person rather than discard by name in whatever store the node has now.
-	root, err := p.lifecycleRootOf(ctx, id)
-	if err != nil {
-		return err
-	}
-
 	execName := record.execName
 	if execName != "" {
 		if err := p.ensureLifecycleExec(id, execName); err != nil {
@@ -500,7 +507,23 @@ func (p *Provider) cleanupLifecycleOnly(ctx context.Context, id string) error {
 		failures = append(failures, err)
 	}
 
-	if err := p.discardLifecycleRoot(ctx, id, root, failures); err != nil {
+	// WHAT BECAME OF ITS ROOT DISK (#1494): its jail, which named the store the disk was made in,
+	// is gone, so its root record says, and a record that cannot be read, or a store not proved
+	// this node's, keeps the disk and the lifecycle record for a person rather than discard by
+	// name in whatever store the node has now. Only those: what this cleanup let go of above
+	// was never the store's, and its rules come off once its tap and veth are gone.
+	root, err := p.lifecycleRootOf(id)
+	if err == nil {
+		err = p.discardLifecycleRoot(ctx, id, root, failures)
+	} else {
+		err = errors.Join(append(failures, err)...)
+	}
+
+	if err != nil {
+		if len(failures) == 0 && (errors.Is(err, errRootUnread) || errors.Is(err, errRootKept)) {
+			p.detachEgress(ctx, id)
+		}
+
 		return err
 	}
 
