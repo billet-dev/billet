@@ -296,25 +296,27 @@ func (r *Runner) alreadyStarted(ctx context.Context, name string) (bool, error) 
 	}
 }
 
-// resumeStarted reports whether a resume asked again finds the fork it started
-// released: running and released is started; absent is not; running and not yet
-// released, or not running, is neither, and the resume is asked again.
+// resumeStarted reports whether a resume asked again finds the VMM it started released:
+// running and released is started. Anything else is not, and is asked of the backend's
+// resume again (#514): absent, it starts one; running and not yet released, it finishes the
+// one it started; not running, it ends it, its disk given back, and says nothing started.
+// Never started twice: the backend's claim on its generation is what refuses a second.
 func (r *Runner) resumeStarted(ctx context.Context, host provider.WorkspaceSuspender, name string) (bool, error) {
-	started, err := r.alreadyStarted(ctx, name)
-	if err != nil || !started {
-		return false, err
-	}
-
-	released, err := host.RestoredReleased(ctx, name)
+	inst, found, err := r.provider.Find(ctx, name)
 
 	switch {
 	case err != nil:
-		return false, fmt.Errorf("ask whether %s was released: %w", name, err)
-	case !released:
-		return false, fmt.Errorf("%s runs and is not yet proved unique and released", name)
-	default:
-		return true, nil
+		return false, fmt.Errorf("find %s: %w", name, err)
+	case !found || !inst.Running:
+		return false, nil
 	}
+
+	released, err := host.RestoredReleased(ctx, name)
+	if err != nil {
+		return false, fmt.Errorf("ask whether %s was released: %w", name, err)
+	}
+
+	return released, nil
 }
 
 // ownAddressLearned refuses a routed guest's start on a node that learns its own public address
@@ -1251,9 +1253,9 @@ func (r *Runner) workspaceResume(ctx context.Context, cmd nodeapi.WorkspaceComma
 		return err
 	}
 
-	// A RESUME ASKED AGAIN IS STARTED ONLY ONCE ITS FORK WAS RELEASED, never because its
-	// VMM runs: a restored fork runs before it is proved unique, and one that is never
-	// proved is never released (#938).
+	// A RESUME ASKED AGAIN IS STARTED ONLY ONCE ITS VMM WAS RELEASED, never because it runs:
+	// a resumed guest runs held at its barrier before it is woken (#514), as a restored fork
+	// runs before it is proved unique (#938). One not released is asked of the backend again.
 	started, err := r.resumeStarted(ctx, host, name)
 	if err != nil {
 		return err

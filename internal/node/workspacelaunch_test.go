@@ -150,6 +150,8 @@ type suspendingHost struct {
 
 	released bool
 	resumed  int
+	// endFound makes a resume of an instance found end it, as a backend ends one not executing.
+	endFound bool
 	// resumedSecrets and resumedTokenUnsupported are what a resume's instance says.
 	resumedSecrets          provider.SecretsOutcome
 	resumedTokenUnsupported bool
@@ -179,6 +181,16 @@ func (h *suspendingHost) ResumeWorkspace(_ context.Context, spec provider.Spec, 
 	defer h.mu.Unlock()
 
 	h.resumed++
+
+	// A VMM FOUND NOT EXECUTING IS ENDED, its disk given back, and nothing of it is left.
+	if _, found := h.live[spec.Name]; found && h.endFound {
+		delete(h.live, spec.Name)
+
+		return nil, errors.New("the resume's VMM was not executing, and was torn down")
+	}
+
+	// ONE FOUND RUNNING IS FINISHED: its guest woken and released.
+	h.released = true
 
 	return &provider.Instance{ID: spec.Name, Name: spec.Name, Running: true, Secrets: h.resumedSecrets,
 		TokenUnsupported: h.resumedTokenUnsupported}, nil
@@ -637,9 +649,10 @@ func TestABackendThatDoesNotSuspendIsAskedNothingOfIt(t *testing.T) {
 	}
 }
 
-// A RESUME ASKED AGAIN IS STARTED ONLY ONCE ITS FORK WAS RELEASED (#938, #1070): a VMM
-// that runs and is not yet released is neither started nor absent, and is not resumed
-// a second time either.
+// A RESUME ASKED AGAIN IS STARTED ONLY ONCE ITS VMM WAS RELEASED, AND FINISHED BY ITS BACKEND
+// UNTIL IT IS (#514, #938): one found running and released is answered without the backend; one
+// running and not yet released is asked of the backend again, which finishes it; and one found
+// not executing is asked again too, ended by the backend, and answered nothing started.
 func TestAResumeAskedAgainIsStartedOnlyOnceReleased(t *testing.T) {
 	t.Parallel()
 
@@ -647,24 +660,33 @@ func TestAResumeAskedAgainIsStartedOnlyOnceReleased(t *testing.T) {
 	cmd.GenerationEvidence = &nodeapi.GenerationEvidence{}
 	name := provider.InstanceName(cmd.Compute)
 
-	for _, released := range []bool{false, true} {
-		live := map[string]*provider.Instance{name: {ID: name, Name: name, Running: true}}
+	for label, tc := range map[string]struct {
+		running, released, ends bool
+		ok, nothingStarted      bool
+		resumed                 int
+	}{
+		"running and released":     {running: true, released: true, ok: true, resumed: 0},
+		"running and not released": {running: true, ok: true, resumed: 1},
+		"found and not running":    {ends: true, nothingStarted: true, resumed: 1},
+	} {
+		live := map[string]*provider.Instance{name: {ID: name, Name: name, Running: tc.running}}
 		host := &suspendingHost{launchingHost: &launchingHost{fakeProvider: &fakeProvider{
-			kind: config.ProviderFirecracker, live: live}}, released: released}
+			kind: config.ProviderFirecracker, live: live}}, released: tc.released, endFound: tc.ends}
 		a, node := newAllocatorWithHost(t)
 		r := New(workspaceLedger{Allocator: a}, node, &fakeJIT{setID: 7}, host, nil, WithGenerationSealers(fakeGenerationSealers))
 
 		res := r.WorkspaceCommand(t.Context(), nodeapi.CommandWorkspaceResume, cmd, false)
-		if res.OK != released {
-			t.Errorf("a resume found running, released %t: OK %t (%s), want %t", released, res.OK, res.Error, released)
+		if res.OK != tc.ok {
+			t.Errorf("a resume found %s: OK %t (%s), want %t", label, res.OK, res.Error, tc.ok)
 		}
 
-		if host.resumed != 0 {
-			t.Errorf("a resume found running, released %t, was resumed again", released)
+		if host.resumed != tc.resumed {
+			t.Errorf("a resume found %s was asked of its backend %d times, want %d", label, host.resumed, tc.resumed)
 		}
 
-		if !released && (res.Workspace == nil || res.Workspace.NothingStarted || res.Workspace.NotAttempted) {
-			t.Errorf("a resume found running and not released answered %+v, want neither", res.Workspace)
+		if !tc.ok && (res.Workspace == nil || res.Workspace.NothingStarted != tc.nothingStarted) {
+			t.Errorf("a resume found %s answered %+v, want nothing started %t", label, res.Workspace,
+				tc.nothingStarted)
 		}
 	}
 }
