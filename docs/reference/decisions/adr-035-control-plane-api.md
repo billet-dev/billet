@@ -53,3 +53,7 @@ The app (#519), and later the CLI and the MCP server (#517) acting for a signed-
 ## Amendment, 2026-12-01: previews
 
 The edge also serves a workspace's previews (ADR-040), on the same listener and a domain of their own, with that domain's wildcard certificate chosen by SNI. A request whose host is a preview's (`p<port>-<workspace id>.<domain>`) goes to its guest, outside the control plane's routes, headers and bounds; that is the one place the edge routes by `Host`, which must agree with the connection's SNI. Every other request is the control plane's whatever its `Host` says, and a preview's cookie never reaches the control plane's origin.
+
+## Amendment, 2026-12-07: a job's state and times in the list
+
+The list says where each job is (`state`: `waiting`, `running`, `finished` with GitHub's result, or `ended` when its lease ended with none) and how long it waited and ran (`wait_ms`, `run_ms`), worded by the API from what the ledger recorded and counted by the rules every billet report counts them by (`alloc`'s `JobWait.Wait` and `JobFact.Duration`), null where an end is not recorded, never zero. The app (#519) shows them as the API answers them and derives nothing from the two clocks a wait spans.

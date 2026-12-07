@@ -61,8 +61,20 @@ type JobSummary struct {
 	WorkflowRef string `json:"workflow_ref"`
 	JobName     string `json:"job_name"`
 	// RunID is the workflow run of the job that started; zero while none is known.
-	RunID      int64  `json:"run_id"`
-	RunAttempt int64  `json:"run_attempt"`
+	RunID      int64 `json:"run_id"`
+	RunAttempt int64 `json:"run_attempt"`
+	// State is where the job is, in one of four words read from what the ledger
+	// recorded of it: waiting (assigned to billet, not yet started), running
+	// (started, with no result yet), finished (GitHub's result is recorded, in
+	// result) or ended (its lease ended with no result from GitHub, in conclusion).
+	State string `json:"state"`
+	// WaitMillis is the job's queue wait, from GitHub queueing it to its start, as
+	// every billet report counts it; null until both are recorded. GitHub's clock
+	// and billet's meet here, so it can be a little below zero.
+	WaitMillis *int64 `json:"wait_ms"`
+	// RunMillis is how long it ran, from its start to GitHub's result reaching
+	// billet; null until both are recorded, and for two out of order.
+	RunMillis  *int64 `json:"run_ms"`
 	Result     string `json:"result"`
 	Conclusion string `json:"conclusion"`
 	Disruption string `json:"disruption"`
@@ -348,9 +360,44 @@ func (a *API) decodeCursor(s string) (alloc.JobCursor, error) {
 	return alloc.JobCursor{QueuedAt: c.QueuedAt, LeaseID: c.Lease}, nil
 }
 
+// The words a job's state is said in.
+const (
+	JobWaiting  = "waiting"
+	JobRunning  = "running"
+	JobFinished = "finished"
+	JobEnded    = "ended"
+)
+
+// jobState is where a job is, from what the ledger recorded: GitHub's result
+// first, since a job GitHub finished is finished whatever its lease did after,
+// then the lease's end, then its start.
+func jobState(r *alloc.JobSummary) string {
+	switch {
+	case r.Result != "":
+		return JobFinished
+	case r.Conclusion != "":
+		return JobEnded
+	case r.StartedAt != "":
+		return JobRunning
+	default:
+		return JobWaiting
+	}
+}
+
+// millis is a duration in milliseconds, or nil when it was not measured.
+func millis(d time.Duration, ok bool) *int64 {
+	if !ok {
+		return nil
+	}
+	ms := d.Milliseconds()
+
+	return &ms
+}
+
 func summaryOf(r *alloc.JobSummary) JobSummary {
 	s := JobSummary{Lease: r.LeaseID, Tier: r.Tier, Node: r.Node, Repository: r.Repo, WorkflowRef: r.WorkflowRef,
-		JobName: r.JobName, RunID: r.GitHubRunID, RunAttempt: r.RunAttempt, Result: r.Result,
+		JobName: r.JobName, RunID: r.GitHubRunID, RunAttempt: r.RunAttempt, State: jobState(r),
+		WaitMillis: millis(r.Wait()), RunMillis: millis(r.Duration()), Result: r.Result,
 		Conclusion: r.Conclusion, Disruption: r.Disruption, QueuedAt: r.QueuedAt, AssignedAt: r.AssignedAt,
 		StartedAt: r.StartedAt, FinishedAt: r.FinishedAt, ResultAt: r.ResultAt, VCPU: r.VCPU, MemoryBytes: r.Memory,
 		Cache: CacheSummary{Image: string(r.Caches.ImageCache), Actions: string(r.Caches.ActionsCache),
