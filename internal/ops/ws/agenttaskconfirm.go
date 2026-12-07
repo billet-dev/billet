@@ -6,7 +6,6 @@ import (
 	"flag"
 	"fmt"
 	"net/http"
-	"time"
 
 	"github.com/junioryono/billet/internal/api/apiwire"
 	"github.com/junioryono/billet/internal/cli"
@@ -21,29 +20,21 @@ import (
 
 const decideUsage = "billet ws agent task confirm|discard <workspace> <task>"
 
-// decideTask is `billet ws agent task confirm` and `discard`, each its own flag set, since
-// only a confirm asks the agent anything.
+// decideTask is `billet ws agent task confirm` and `discard`.
 func decideTask(ctx context.Context, env cli.Env, verb string, args []string) error {
-	var (
-		fs        *flag.FlagSet
-		interrupt = new(bool)
-		timeout   = new(time.Duration)
-	)
-
 	if verb == "confirm" {
-		fs = cli.NewFlagSet("billet ws agent task confirm", env.Stdout)
-		interrupt = fs.Bool("interrupt", false, "end what the agent is working on to give it the task")
-		timeout = fs.Duration("timeout", agentFollowFor, "how long to follow the task's start")
-	} else {
-		fs = cli.NewFlagSet("billet ws agent task discard", env.Stdout)
+		return confirmTask(ctx, env, args)
 	}
 
-	c := addCommon(fs)
+	return discardTask(ctx, env, args)
+}
 
-	// TWO NAMES, FLAGS BEFORE, BETWEEN OR AFTER THEM: each name taken in turn and the flags after it
-	// parsed again, as ParseWithName does for one.
+// taskNames parses fs over args and answers the workspace's and the task's ids, flags before,
+// between or after them: each name taken in turn and the flags after it parsed again, as
+// ParseWithName does for one.
+func taskNames(fs *flag.FlagSet, args []string) (workspaceID, taskID string, err error) {
 	if err := fs.Parse(args); err != nil {
-		return err
+		return "", "", err
 	}
 
 	var names []string
@@ -52,48 +43,74 @@ func decideTask(ctx context.Context, env cli.Env, verb string, args []string) er
 		names = append(names, fs.Arg(0))
 
 		if err := fs.Parse(fs.Args()[1:]); err != nil {
-			return err
+			return "", "", err
 		}
 	}
 
 	if fs.NArg() != 0 || len(names) != 2 || workspace.CheckID(names[0]) != nil || workspace.CheckID(names[1]) != nil {
-		return errors.New("usage: " + decideUsage + ": the workspace and the task are each named by its id, 32 " +
-			"lowercase hexadecimal digits (`billet ws show` prints both)")
+		return "", "", errors.New("usage: " + decideUsage + ": the workspace and the task are each named by its " +
+			"id, 32 lowercase hexadecimal digits (`billet ws show` prints both)")
 	}
 
-	id, taskID := names[0], names[1]
+	return names[0], names[1], nil
+}
+
+// discardTask is `billet ws agent task discard`.
+func discardTask(ctx context.Context, env cli.Env, args []string) error {
+	fs := cli.NewFlagSet("billet ws agent task discard", env.Stdout)
+	c := addCommon(fs)
+
+	id, taskID, err := taskNames(fs, args)
+	if err != nil {
+		return err
+	}
 
 	cl, err := signedIn(ctx, env, *c.server)
 	if err != nil {
 		return err
 	}
 
-	path := "/api/v1/workspaces/" + id + "/tasks/" + taskID + "/" + verb
+	var discarded apiwire.WaitingTask
+	if err := cl.do(ctx, http.MethodPost, "/api/v1/workspaces/"+id+"/tasks/"+taskID+"/discard", nil,
+		&discarded); err != nil {
+		return err
+	}
 
-	if verb == "discard" {
-		var discarded apiwire.WaitingTask
-		if err := cl.do(ctx, http.MethodPost, path, nil, &discarded); err != nil {
-			return err
-		}
+	if discarded.ID != taskID || discarded.State != string(workspace.TaskDiscarded) {
+		return fmt.Errorf("the control plane's answer names task %q, %s, not this discard; whether it was "+
+			"discarded is not known", discarded.ID, discarded.State)
+	}
 
-		if discarded.ID != taskID || discarded.State != string(workspace.TaskDiscarded) {
-			return fmt.Errorf("the control plane's answer names task %q, %s, not this discard; whether it was "+
-				"discarded is not known", discarded.ID, discarded.State)
-		}
+	if *c.asJSON {
+		return printJSON(env.Stdout, discarded)
+	}
 
-		if *c.asJSON {
-			return printJSON(env.Stdout, discarded)
-		}
+	_, _ = fmt.Fprintf(env.Stdout, "Discarded task %s of %s; its agent was asked nothing.\n", taskID, id)
 
-		_, _ = fmt.Fprintf(env.Stdout, "Discarded task %s of %s; its agent was asked nothing.\n", taskID, id)
+	return nil
+}
 
-		return nil
+// confirmTask is `billet ws agent task confirm`.
+func confirmTask(ctx context.Context, env cli.Env, args []string) error {
+	fs := cli.NewFlagSet("billet ws agent task confirm", env.Stdout)
+	c := addCommon(fs)
+	interrupt := fs.Bool("interrupt", false, "end what the agent is working on to give it the task")
+	timeout := fs.Duration("timeout", agentFollowFor, "how long to follow the task's start")
+
+	id, taskID, err := taskNames(fs, args)
+	if err != nil {
+		return err
+	}
+
+	cl, err := signedIn(ctx, env, *c.server)
+	if err != nil {
+		return err
 	}
 
 	var confirmed apiwire.ConfirmTaskResponse
 
-	if err := cl.do(ctx, http.MethodPost, path, apiwire.ConfirmTaskRequest{Interrupt: *interrupt},
-		&confirmed); err != nil {
+	if err := cl.do(ctx, http.MethodPost, "/api/v1/workspaces/"+id+"/tasks/"+taskID+"/confirm",
+		apiwire.ConfirmTaskRequest{Interrupt: *interrupt}, &confirmed); err != nil {
 		return err
 	}
 
