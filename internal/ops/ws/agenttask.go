@@ -24,6 +24,11 @@ const taskUsage = "billet ws agent task <workspace> (--prompt TASK | --prompt-fi
 
 // agentTask is `billet ws agent task`.
 func agentTask(ctx context.Context, env cli.Env, args []string) error {
+	// A WORKSPACE IS NAMED BY ITS HEXADECIMAL ID, so neither word is ever one.
+	if len(args) > 0 && (args[0] == "confirm" || args[0] == "discard") {
+		return decideTask(ctx, env, args[0], args[1:])
+	}
+
 	fs := cli.NewFlagSet("billet ws agent task", env.Stdout)
 	c := addCommon(fs)
 	task := scheduleFlags{

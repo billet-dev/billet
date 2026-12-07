@@ -62,7 +62,7 @@ func TestAGrantRotatesOnceForEachRefreshToken(t *testing.T) {
 	}
 
 	got, err := a.EdgeTokenByAccess(t.Context(), hashOf("access-"+sessionA))
-	if err != nil || got.ID != sessionA || got.SubjectID != "1001" || !got.StandsAt(now) ||
+	if err != nil || got.ID != sessionA || got.SubjectID != "1001" || got.ClientID != "billet-cli" || !got.StandsAt(now) ||
 		!got.AccessExpiresAt.Equal(now.Add(time.Hour)) {
 		t.Fatalf("EdgeTokenByAccess = %+v, %v", got, err)
 	}

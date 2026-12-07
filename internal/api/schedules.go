@@ -68,8 +68,8 @@ type Schedules interface {
 // MCP never sets (#1321).
 const PermissionBypass = string(schedule.PermissionBypass)
 
-// PermissionAuto is the mode MCP saves a schedule in only paused, awaiting its owner's
-// confirmation outside MCP (#1321).
+// PermissionAuto is the default mode, one of those anything but a schedule's owner's own hand
+// saves a schedule in only paused, awaiting their confirmation (Unattended, #1321, #1623).
 const PermissionAuto = string(schedule.PermissionAuto)
 
 // ScheduleOps decides who may act on which schedule, and acts through the backend: a schedule
@@ -205,13 +205,18 @@ func (o *ScheduleOps) Get(ctx context.Context, g *webauth.Grant, id string) (Sch
 }
 
 // Create records a schedule of the caller's, its owner proved able to write to its
-// repository by GitHub's ids before anything is recorded.
+// repository by GitHub's ids before anything is recorded; asked by anything but its owner's own
+// hand, it is held to PausedUnconfirmed.
 func (o *ScheduleOps) Create(ctx context.Context, g *webauth.Grant, req ScheduleRequest) (ScheduleResponse, error) {
-	return o.create(ctx, g, req, nil)
+	if g.OwnHand() {
+		return o.create(ctx, g, req, nil)
+	}
+
+	return o.create(ctx, g, req, PausedUnconfirmed)
 }
 
 // CreateGuarded is Create, its parsed request given to decide first: refused, or recorded paused,
-// awaiting its owner's confirmation outside the caller (MCP's create in auto, #1321).
+// awaiting its owner's confirmation outside the caller (PausedUnconfirmed, #1321, #1623).
 func (o *ScheduleOps) CreateGuarded(ctx context.Context, g *webauth.Grant, req ScheduleRequest,
 	decide func(*ScheduleCreate) *Refusal,
 ) (ScheduleResponse, error) {
@@ -246,11 +251,12 @@ func (o *ScheduleOps) create(ctx context.Context, g *webauth.Grant, req Schedule
 }
 
 // Edit changes one of the caller's schedules: each member the edit gives replaces the
-// schedule's, Paused pauses or resumes it.
+// schedule's, Paused pauses or resumes it; asked by anything but its owner's own hand, it is held
+// to ConsentGuard.
 func (o *ScheduleOps) Edit(ctx context.Context, g *webauth.Grant, id string, edit ScheduleEdit) (ScheduleResponse,
 	error,
 ) {
-	return o.EditGuarded(ctx, g, id, edit, nil)
+	return o.EditGuarded(ctx, g, id, edit, consentFor(g))
 }
 
 // ScheduleGuard refuses an act on a schedule, or changes the edit it makes (pausing it), judged
@@ -332,9 +338,10 @@ func (o *ScheduleOps) Delete(ctx context.Context, g *webauth.Grant, id string) (
 	return o.response(ctx, &after), nil
 }
 
-// RunNow fires one of the caller's schedules now, recorded whatever its owner's quotas say.
+// RunNow fires one of the caller's schedules now, recorded whatever its owner's quotas say;
+// asked by anything but its owner's own hand, it is held to ConsentGuard.
 func (o *ScheduleOps) RunNow(ctx context.Context, g *webauth.Grant, id string) (RunResponse, error) {
-	return o.RunNowGuarded(ctx, g, id, nil)
+	return o.RunNowGuarded(ctx, g, id, consentFor(g))
 }
 
 // RunNowGuarded is RunNow, refused by guard as the schedule stands in the firing's
@@ -443,8 +450,9 @@ func (o *ScheduleOps) response(ctx context.Context, s *schedule.Schedule) Schedu
 		out.PermissionNote = schedule.DefaultModeNote
 	}
 
-	// AN AUTO SCHEDULE PAUSED FIRES NOTHING UNTIL ITS OWNER RESUMES IT, outside MCP (#1321).
-	if s.PermissionMode == schedule.PermissionAuto && s.Paused() && !s.Deleted() {
+	// AN UNATTENDED SCHEDULE PAUSED FIRES NOTHING UNTIL ITS OWNER RESUMES IT, by their own hand
+	// (#1321, #1623).
+	if Unattended(string(s.PermissionMode)) && s.Paused() && !s.Deleted() {
 		out.Confirmation = AwaitingConfirmation(s.Name)
 	}
 
@@ -832,9 +840,11 @@ func (a *API) getScheduleRun(w http.ResponseWriter, r *http.Request, g *webauth.
 	a.scheduleAnswer(w, http.StatusOK, run, err)
 }
 
-// AwaitingConfirmation is what a paused schedule in auto says: it runs nothing until its owner
-// resumes it, which only they do, outside MCP, since a tool call may be an agent's own (#1321).
+// AwaitingConfirmation is what a paused schedule in auto or acceptEdits says: it runs nothing
+// until its owner resumes it, which only their own hand does (webauth.Grant.OwnHand), since a
+// call from a connector or another client may be an agent's own (#1321, #1623).
 func AwaitingConfirmation(name string) string {
-	return "This schedule runs its agent in auto and is paused, awaiting your confirmation: nothing runs until " +
-		"you resume it yourself, with `billet ws schedule resume " + name + "` or the API, never through MCP."
+	return "This schedule runs its agent with nobody there and is paused, awaiting your confirmation: nothing " +
+		"runs until you resume it yourself, in billet's app or with `billet ws schedule resume " + name + "`, " +
+		"never through MCP or another client."
 }
