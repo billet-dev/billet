@@ -108,6 +108,9 @@ export function JobsScreen({ api, ask, now = () => new Date() }: { api: Api; ask
   return (
     <Screen>
       <Title>Jobs</Title>
+      <Link href="/jobs/stats" style={styles.link}>
+        How long jobs waited and ran, by tier
+      </Link>
       <Input label="Repository" value={draft.repository} onChange={(v) => setDraft({ ...draft, repository: v })} placeholder="owner/name" />
       <Input
         label="Workflow"
@@ -187,6 +190,7 @@ function JobItem({ job }: { job: Job }) {
 }
 
 const styles = StyleSheet.create({
+  link: { fontSize: 15, color: colors.accent, textDecorationLine: "underline" },
   list: { gap: 8 },
   item: { padding: 12, borderWidth: 1, borderColor: colors.line, borderRadius: 6, gap: 4 },
   head: { flexDirection: "row", justifyContent: "space-between", gap: 8 },

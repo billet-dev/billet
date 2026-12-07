@@ -43,6 +43,9 @@ type Jobs interface {
 	// alloc.ErrLeaseNotFound for a lease never assigned a job, and any other error
 	// could-not-tell.
 	Record(ctx context.Context, lease string, admit func(repo string) bool) (jobrecord.Record, error)
+	// Facts is every job that started in [from, until), every repository's, newest start
+	// first, and whether the window held more than one read takes (alloc.JobFacts).
+	Facts(ctx context.Context, from, until time.Time) ([]alloc.JobFact, bool, error)
 }
 
 // Route is one route of the API: its method and pattern, what it answers with,
@@ -88,6 +91,10 @@ func baseRoutes() []Route {
 		{Method: http.MethodGet, Pattern: "/api/v1/jobs", OperationID: "listJobs",
 			Summary: "The jobs the caller may see, newest assignment first", Response: JobList{},
 			Parameters: listParameters, Refusals: []int{http.StatusBadRequest}},
+		{Method: http.MethodGet, Pattern: "/api/v1/jobs/stats", OperationID: "getJobStats",
+			Summary: "How long the jobs the caller may see waited and ran, tier by tier, and the slowest " +
+				"workflows, over the jobs that started in a window", Response: JobStats{},
+			Parameters: statsParameters, Refusals: []int{http.StatusBadRequest, http.StatusTooManyRequests}},
 		{Method: http.MethodGet, Pattern: "/api/v1/jobs/{lease}", OperationID: "getJob", Summary: "One job's record",
 			Response: jobrecord.Record{}, PathParameter: "lease", Withheld: jobrecord.WithheldFromReaders,
 			Refusals: []int{http.StatusNotFound}},
@@ -257,6 +264,8 @@ type API struct {
 	now    func() time.Time
 	// cursors seals the list's cursors under a key this process drew.
 	cursors cipher.AEAD
+	// stats is the statistics' one read of each window, shared by every caller.
+	stats *sharedStats
 }
 
 // Option configures the API.
@@ -315,7 +324,7 @@ func New(jobs Jobs, ws Workspaces, secrets Secrets, apps Applications, now func(
 	}
 
 	a := &API{jobs: jobs, workspaces: NewWorkspaceOps(ws), secrets: NewSecretOps(secrets, now), applications: apps,
-		now: now, cursors: aead, schedules: NewScheduleOps(nil, now)}
+		now: now, cursors: aead, schedules: NewScheduleOps(nil, now), stats: newSharedStats(now)}
 	for _, opt := range opts {
 		opt(a)
 	}
@@ -385,6 +394,7 @@ func (a *API) routes(grant *webauth.Grant, handle func(string, func(http.Respons
 		})
 	}
 	handle("GET /api/v1/jobs", jobs(func(w http.ResponseWriter, r *http.Request) { a.listJobs(w, r, grant) }))
+	handle("GET /api/v1/jobs/stats", jobs(func(w http.ResponseWriter, r *http.Request) { a.jobStats(w, r, grant) }))
 	handle("GET /api/v1/jobs/{lease}", jobs(func(w http.ResponseWriter, r *http.Request) {
 		a.job(w, r, grant, r.PathValue("lease"))
 	}))

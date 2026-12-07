@@ -38,6 +38,30 @@ type fakeJobs struct {
 	err     error
 	// read counts the records read past their admission, listed the pages read.
 	read, listed int
+	// facts are the jobs Facts answers, partial whether it says the window held more,
+	// factsErr its failure, and windows every window it was asked for.
+	facts    []alloc.JobFact
+	partial  bool
+	factsErr error
+	windows  [][2]time.Time
+}
+
+func (f *fakeJobs) Facts(_ context.Context, from, until time.Time) ([]alloc.JobFact, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.windows = append(f.windows, [2]time.Time{from, until})
+	if f.factsErr != nil {
+		return nil, false, f.factsErr
+	}
+
+	return slices.Clone(f.facts), f.partial, nil
+}
+
+func (f *fakeJobs) factReads() [][2]time.Time {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return slices.Clone(f.windows)
 }
 
 func (f *fakeJobs) List(_ context.Context, flt alloc.JobFilter, after alloc.JobCursor, limit int,
