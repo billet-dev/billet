@@ -512,7 +512,7 @@ func TestAJobsChunksAreReadInLineOrderAcrossDays(t *testing.T) {
 	addLines(t, x, "lease-a", 5, next, 2, "Upload", "e")
 	addLines(t, x, "lease-a", 3, next, 1, "Run tests", "c", "d")
 
-	got, cut, err := ReadLogIndexLease(t.Context(), dir, "lease-a", logDay)
+	got, cut, err := ReadLogIndexLease(t.Context(), dir, "lease-a", logDay, time.Time{}, 100)
 	if err != nil || cut {
 		t.Fatalf("ReadLogIndexLease: %v (cut %v)", err, cut)
 	}
@@ -522,17 +522,31 @@ func TestAJobsChunksAreReadInLineOrderAcrossDays(t *testing.T) {
 		t.Errorf("chunks = %+v; want %+v", got, want)
 	}
 
-	if got, _, err := ReadLogIndexLease(t.Context(), dir, "lease-a", next); err != nil || len(got) != 2 ||
-		got[0].FirstLine != 3 {
+	if got, _, err := ReadLogIndexLease(t.Context(), dir, "lease-a", next, time.Time{}, 100); err != nil ||
+		len(got) != 2 || got[0].FirstLine != 3 {
 		t.Errorf("since the next day: %+v %v; want only that day's two chunks", got, err)
 	}
 
-	if got, _, err := ReadLogIndexLease(t.Context(), dir, "lease-c", logDay); err != nil || len(got) != 0 {
+	if got, _, err := ReadLogIndexLease(t.Context(), dir, "lease-a", logDay, logDay, 100); err != nil ||
+		len(got) != 2 || got[1].FirstLine != 3 || got[1].Lines != 2 {
+		t.Errorf("until the first day: %+v %v; want only that day's two chunks", got, err)
+	}
+
+	if got, cut, err := ReadLogIndexLease(t.Context(), dir, "lease-a", logDay, time.Time{}, 2); err != nil || !cut ||
+		len(got) != 2 || got[1].FirstLine != 3 {
+		t.Errorf("bounded at two: %+v cut %v %v; want the first two, said cut", got, cut, err)
+	}
+	if _, cut, err := ReadLogIndexLease(t.Context(), dir, "lease-a", logDay, time.Time{}, 3); err != nil || cut {
+		t.Errorf("bounded at exactly its three chunks: cut %v %v; want not cut", cut, err)
+	}
+
+	if got, _, err := ReadLogIndexLease(t.Context(), dir, "lease-c", logDay, time.Time{}, 100); err != nil ||
+		len(got) != 0 {
 		t.Errorf("a job with nothing held: %+v %v; want no chunks and no failure", got, err)
 	}
 
-	if _, _, err := ReadLogIndexLease(t.Context(), filepath.Join(t.TempDir(), "absent"), "lease-a", logDay); !errors.Is(err,
-		ErrLogIndexAbsent) {
+	if _, _, err := ReadLogIndexLease(t.Context(), filepath.Join(t.TempDir(), "absent"), "lease-a", logDay,
+		time.Time{}, 100); !errors.Is(err, ErrLogIndexAbsent) {
 		t.Errorf("no index here: %v; want ErrLogIndexAbsent", err)
 	}
 }

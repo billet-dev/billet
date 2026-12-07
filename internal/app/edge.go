@@ -364,11 +364,10 @@ func edgeOptions(cfg *config.Config, a *alloc.Allocator, plane *nodeplane.Plane,
 		}))
 	}
 
-	// JOBS' LOGS WHERE THE NODE WIRE IS SERVED (#534, ADR-031): a log's text is on the node
-	// that ran its job, and only the plane can ask it. A nil plane is no reader, never a
-	// typed nil one.
-	if plane != nil {
-		apiOpts = append(apiOpts, api.WithJobLogs(&edgeJobLogs{jobs: a, dir: LogIndexDir(cfg), plane: plane}))
+	// JOBS' LOGS WHERE THEY ARE KEPT AND THE NODE WIRE IS SERVED (#534, ADR-031): a log's text
+	// is on the node that ran its job, and only the plane can ask it.
+	if opt, ok := jobLogsOption(cfg, a, plane); ok {
+		apiOpts = append(apiOpts, opt)
 	}
 
 	served, err := api.New(&edgeJobs{a: a, priors: newPriorsCache(a)}, workspaces, newEdgeSecrets(cfg, a), apps,

@@ -17,6 +17,7 @@ type Ask = <T>(call: Promise<{ data?: T; error?: unknown; response: Response }>)
 
 type Step = components["schemas"]["api.JobLogStep"];
 type Line = components["schemas"]["api.JobLogLine"];
+type Range = components["schemas"]["api.LogRange"];
 
 // maxLines is the most lines one read asks for, the API's own bound.
 export const maxLines = 2048;
@@ -44,10 +45,14 @@ export function JobLogView({ lease, api, ask }: { lease: string; api: Api; ask: 
         <>
           <Body muted>{log.value.notice}</Body>
           {steps.length === 0 ? <Body muted>No line of this job's log is held here.</Body> : null}
+          {log.value.incomplete ? (
+            <Body muted>The control plane holds only part of this log's lines, so a step may be missing or shown in part.</Body>
+          ) : null}
           {steps.map((s) => (
             <StepView key={s.step} lease={lease} step={s} api={api} ask={ask} />
           ))}
           {log.value.cut ? <Body muted>The log holds more than one answer names; its last steps are left out.</Body> : null}
+          <Button title="Read the steps again" onPress={reload} />
         </>
       );
     }
@@ -57,13 +62,27 @@ export function JobLogView({ lease, api, ask }: { lease: string; api: Api; ask: 
 // stepTitle is a step as the runner's own log named it, which the job could have written, or
 // the runner's own part where it gave none.
 export function stepTitle(s: Step): string {
-  return `${s.name || "The runner's own setup or cleanup"} (${s.lines} lines)`;
+  return `${plainText(s.name) || "The runner's own setup or cleanup"} (${s.lines} lines)`;
 }
 
-// Shown is a step's lines read so far, where the next read begins, and what the node said.
+// readsOf is the reads a step's lines take: each of its ranges, and only its, in windows of at
+// most the API's bound, so a step never shows another's lines that run between its own.
+export function readsOf(s: Step): Range[] {
+  const ranges = s.ranges && s.ranges.length > 0 ? s.ranges : [{ first: s.first_line, last: s.last_line }];
+  const out: Range[] = [];
+  for (const r of ranges) {
+    for (let first = r.first; first <= r.last; first += maxLines) {
+      out.push({ first, last: Math.min(first + maxLines - 1, r.last) });
+    }
+  }
+
+  return out;
+}
+
+// Shown is a step's lines read so far, the reads still to make, and what the node said.
 interface Shown {
   lines: Line[];
-  next: number;
+  todo: Range[];
   held: boolean;
   unreadable: number;
 }
@@ -73,19 +92,29 @@ function StepView({ lease, step, api, ask }: { lease: string; step: Step; api: A
   const [busy, setBusy] = useState(false);
   const [refusal, setRefusal] = useState<Refusal | null>(null);
 
-  const read = (from: number, before: Shown | null) => {
-    const last = Math.min(from + maxLines - 1, step.last_line);
+  const read = (todo: Range[], before: Shown | null) => {
+    const range = todo[0];
+    if (!range) {
+      return;
+    }
     setBusy(true);
     setRefusal(null);
-    ask(api.GET("/api/v1/jobs/{lease}/logs/lines", { params: { path: { lease }, query: { first: from, last } } })).then(
+    ask(api.GET("/api/v1/jobs/{lease}/logs/lines", { params: { path: { lease }, query: range } })).then(
       (got) => {
         const lines = got.lines ?? [];
-        // A READ A BOUND CUT SHORT GOES ON FROM THE LINE AFTER THE LAST ONE IT GAVE; one that
-        // gave none goes on after the range it asked for, so it never asks the same lines again.
-        const reached = got.cut && lines.length > 0 ? lines[lines.length - 1]!.line : last;
+        // A READ A BOUND CUT SHORT GOES ON FROM THE LINE AFTER THE LAST ONE IT GAVE. One cut
+        // short that gave none is could-not-tell: going on past it would hide lines unsaid.
+        if (got.held && got.cut && lines.length === 0) {
+          setRefusal(new Refusal(0, "cut", "The node stopped before it sent any of these lines; try again."));
+          setBusy(false);
+
+          return;
+        }
+        const reached = got.cut && lines.length > 0 ? lines[lines.length - 1]!.line : range.last;
+        const rest = reached < range.last ? [{ first: reached + 1, last: range.last }, ...todo.slice(1)] : todo.slice(1);
         setShown({
           lines: [...(before?.lines ?? []), ...lines],
-          next: reached + 1,
+          todo: rest,
           held: got.held,
           unreadable: (before?.unreadable ?? 0) + got.unreadable,
         });
@@ -100,8 +129,8 @@ function StepView({ lease, step, api, ask }: { lease: string; step: Step; api: A
 
   return (
     <View style={styles.step}>
-      <Button title={stepTitle(step)} pressed={shown !== null} disabled={busy} onPress={() => (shown ? setShown(null) : read(step.first_line, null))} />
-      {refusal ? <Refused refusal={refusal} retry={() => read(shown?.next ?? step.first_line, shown)} /> : null}
+      <Button title={stepTitle(step)} pressed={shown !== null} disabled={busy} onPress={() => (shown ? setShown(null) : read(readsOf(step), null))} />
+      {refusal ? <Refused refusal={refusal} retry={() => read(shown?.todo ?? readsOf(step), shown)} /> : null}
       {shown && !shown.held ? <Body muted>The node that ran this job no longer keeps these lines.</Body> : null}
       {shown && shown.held ? (
         <View style={styles.lines}>
@@ -115,8 +144,8 @@ function StepView({ lease, step, api, ask }: { lease: string; step: Step; api: A
       {shown && shown.unreadable > 0 ? (
         <Body muted>{`The node could not read back ${shown.unreadable} of its parts of this log.`}</Body>
       ) : null}
-      {shown && shown.held && shown.next <= step.last_line ? (
-        <Button title={busy ? "Reading…" : "More lines"} disabled={busy} onPress={() => read(shown.next, shown)} />
+      {shown && shown.held && shown.todo.length > 0 ? (
+        <Button title={busy ? "Reading…" : "More lines"} disabled={busy} onPress={() => read(shown.todo, shown)} />
       ) : null}
       {busy && !shown ? <Loading /> : null}
     </View>

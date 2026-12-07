@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -43,6 +44,13 @@ func (f *fakeLogs) admit(lease string, admit func(string) bool) error {
 	}
 
 	return nil
+}
+
+func (f *fakeLogs) Admit(_ context.Context, lease string, admit func(string) bool) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.admit(lease, admit)
 }
 
 func (f *fakeLogs) Chunks(_ context.Context, lease string, admit func(string) bool) ([]api.LogChunk, bool, error) {
@@ -159,19 +167,43 @@ func TestAJobsStepsAreItsChunksByStep(t *testing.T) {
 		t.Fatalf("%d %v %s", code, err, body)
 	}
 
-	want := []api.JobLogStep{{Step: 0, FirstLine: 0, LastLine: 3, Lines: 4},
-		{Step: 1, Name: "Run tests", FirstLine: 4, LastLine: 21, Lines: 16},
-		{Step: 2, Name: "Upload", FirstLine: 19, LastLine: 20, Lines: 2}}
-	if len(got.Steps) != len(want) {
-		t.Fatalf("steps = %+v; want %+v", got.Steps, want)
+	want := []api.JobLogStep{{Step: 0, FirstLine: 0, LastLine: 3, Lines: 4, Ranges: []api.LogRange{{First: 0, Last: 3}}},
+		{Step: 1, Name: "Run tests", FirstLine: 4, LastLine: 21, Lines: 16,
+			Ranges: []api.LogRange{{First: 4, Last: 18}, {First: 21, Last: 21}}},
+		{Step: 2, Name: "Upload", FirstLine: 19, LastLine: 20, Lines: 2, Ranges: []api.LogRange{{First: 19, Last: 20}}}}
+	if fmt.Sprintf("%+v", got.Steps) != fmt.Sprintf("%+v", want) {
+		t.Errorf("steps = %+v\nwant    %+v", got.Steps, want)
 	}
-	for i := range want {
-		if got.Steps[i] != want[i] {
-			t.Errorf("step %d = %+v; want %+v", i, got.Steps[i], want[i])
+	if !got.Cut || got.Incomplete || got.Notice != api.LogNotice {
+		t.Errorf("cut %v, incomplete %v, notice %q; want the cut said, nothing missing, under the log's notice",
+			got.Cut, got.Incomplete, got.Notice)
+	}
+}
+
+// A LOG THE INDEX HOLDS ONLY PART OF SAYS SO: its first lines gone, or a gap between two
+// chunks, which a day removed from the index leaves; a log with none held is no steps.
+func TestALogTheIndexHoldsOnlyPartOfSaysSo(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		chunks     []api.LogChunk
+		incomplete bool
+	}{
+		"its first lines gone": {[]api.LogChunk{{FirstLine: 10, Lines: 2}}, true},
+		"a gap between chunks": {[]api.LogChunk{{FirstLine: 0, Lines: 2}, {FirstLine: 5, Lines: 1, Step: 1}}, true},
+		"whole":                {[]api.LogChunk{{FirstLine: 0, Lines: 2}, {FirstLine: 2, Lines: 1, Step: 1}}, false},
+		"none held":            {nil, false},
+	} {
+		logs := &fakeLogs{repo: map[string]string{lease(1): "acme/api"}, chunks: tc.chunks}
+		code, body := get(t, logsAPI(t, logs), grantFor(t, "acme/api"), "/api/v1/jobs/{lease}/logs",
+			"/api/v1/jobs/"+lease(1)+"/logs")
+		var got api.JobLog
+		if err := json.Unmarshal(body, &got); err != nil || code != http.StatusOK {
+			t.Fatalf("%s: %d %v %s", name, code, err, body)
 		}
-	}
-	if !got.Cut || got.Notice != api.LogNotice {
-		t.Errorf("cut %v, notice %q; want the cut said, under the log's notice", got.Cut, got.Notice)
+		if got.Incomplete != tc.incomplete || got.Steps == nil {
+			t.Errorf("%s: incomplete %v, steps %v; want %v", name, got.Incomplete, got.Steps, tc.incomplete)
+		}
 	}
 }
 
@@ -240,10 +272,12 @@ func TestAJobsLinesAreReadFromItsNode(t *testing.T) {
 func TestJobsLogsAreOfferedAndBounded(t *testing.T) {
 	t.Parallel()
 
-	code, body := get(t, logsAPI(t, nil), grantFor(t, "acme/api"), "/api/v1/jobs/{lease}/logs",
-		"/api/v1/jobs/"+lease(1)+"/logs")
-	if code != http.StatusNotImplemented || codeOf(t, body) != api.CodeNotOffered {
-		t.Errorf("no reader: %d %s; want 501", code, body)
+	for _, target := range []string{"/logs", "/logs?x=1", "/logs/lines", "/logs/lines?first=a"} {
+		pattern := "/api/v1/jobs/{lease}" + strings.Split(target, "?")[0]
+		code, body := get(t, logsAPI(t, nil), grantFor(t, "acme/api"), pattern, "/api/v1/jobs/"+lease(1)+target)
+		if code != http.StatusNotImplemented || codeOf(t, body) != api.CodeNotOffered {
+			t.Errorf("no reader, %s: %d %s; want 501 whatever was asked", target, code, body)
+		}
 	}
 
 	logs := &fakeLogs{repo: map[string]string{lease(1): "acme/api"}}
@@ -254,40 +288,174 @@ func TestJobsLogsAreOfferedAndBounded(t *testing.T) {
 			t.Fatalf("read %d: %d %s", i+1, code, body)
 		}
 	}
-	code, body = get(t, a, g, "/api/v1/jobs/{lease}/logs", "/api/v1/jobs/"+lease(1)+"/logs")
+	code, body := get(t, a, g, "/api/v1/jobs/{lease}/logs/lines", "/api/v1/jobs/"+lease(1)+"/logs/lines?first=0&last=0")
 	if code != http.StatusTooManyRequests || codeOf(t, body) != api.CodeTooManyRequests {
-		t.Errorf("the 121st read in a minute: %d %s; want 429", code, body)
+		t.Errorf("the 121st read in a minute, of its lines: %d %s; want 429, one count for both", code, body)
 	}
 }
 
-// AT MOST EIGHT READS ASK NODES AT ONCE: a ninth waits for one to end.
+// A TOKEN APPROVED FOR WORKSPACES, AND A REQUEST WITH NO GRANT, READ NO JOB'S LOG.
+func TestAWorkspaceTokenReadsNoJobsLog(t *testing.T) {
+	t.Parallel()
+
+	logs := &fakeLogs{repo: map[string]string{lease(1): "acme/api"}}
+	a := logsAPI(t, logs)
+	tok := webauth.NewTokenGrant(t.Context(), webauth.Principal{Kind: webauth.KindGitHub, Issuer: "github",
+		Subject: "octocat", SubjectID: "1001", TokenID: "t"}, "https://billet.example.com/api/v1", nil, now.Add(time.Hour))
+	t.Cleanup(tok.End)
+
+	for _, target := range []string{"/logs", "/logs/lines?first=0&last=0"} {
+		pattern := "/api/v1/jobs/{lease}" + strings.Split(target, "?")[0]
+		if code, body := get(t, a, tok, pattern, "/api/v1/jobs/"+lease(1)+target); code != http.StatusForbidden {
+			t.Errorf("a token, %s: %d %s; want 403", target, code, body)
+		}
+
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/jobs/"+lease(1)+target, http.NoBody)
+		rec := httptest.NewRecorder()
+		a.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Errorf("no grant, %s: %d", target, rec.Code)
+		}
+	}
+	if n := logs.reads(); n != 0 {
+		t.Errorf("%d reads for a token or no grant; want none", n)
+	}
+}
+
+// ONE PERSON HOLDS AT MOST TWO OF THE PLACES THAT ASK NODES, a third read waits for neither
+// longer than its bound and is said busy, another person's read takes a place, and a job the
+// caller may not see is refused before it waits for one.
+func TestAPersonHoldsAtMostTwoNodeReads(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		repos := map[string]string{lease(9): "acme/secret"}
+		for i := range 4 {
+			repos[lease(i)] = "acme/api"
+		}
+		logs := &fakeLogs{repo: repos, gate: make(chan struct{}), lines: api.JobLogLines{Held: true}}
+		a := logsAPI(t, logs)
+		person := func(id string) *webauth.Grant {
+			g := webauth.NewGrant(t.Context(), webauth.Principal{Kind: webauth.KindGitHub, Issuer: "github",
+				Subject: "p" + id, SubjectID: id}, webauth.NewScope(nil, []string{"acme/api"}), now.Add(time.Hour))
+			t.Cleanup(g.End)
+
+			return g
+		}
+		serve := func(g *webauth.Grant, l string) *httptest.ResponseRecorder {
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequestWithContext(webauth.WithGrant(t.Context(), g), http.MethodGet,
+				"/api/v1/jobs/"+l+"/logs/lines?first=0&last=0", http.NoBody)
+			a.ServeHTTP(rec, req)
+
+			return rec
+		}
+
+		mona, hubot := person("1"), person("2")
+		var wg sync.WaitGroup
+		for i := range 2 {
+			wg.Go(func() { serve(mona, lease(i)) })
+		}
+		synctest.Wait()
+
+		start := time.Now()
+		third := serve(mona, lease(2))
+		if third.Code != http.StatusServiceUnavailable || !strings.Contains(third.Body.String(), "other reads") ||
+			time.Since(start) > 5*time.Second {
+			t.Errorf("mona's third read: %d %s after %v; want 503 busy at once", third.Code, third.Body, time.Since(start))
+		}
+
+		var other *httptest.ResponseRecorder
+		wg.Go(func() { other = serve(hubot, lease(3)) })
+		synctest.Wait()
+		if n := logs.reads(); n != 3 {
+			t.Errorf("%d reads asked nodes; want mona's two and hubot's one", n)
+		}
+
+		if blind := serve(hubot, lease(9)); blind.Code != http.StatusNotFound {
+			t.Errorf("a job hubot may not see: %d; want 404 before any place is waited for", blind.Code)
+		}
+
+		close(logs.gate)
+		wg.Wait()
+		if other.Code != http.StatusOK {
+			t.Errorf("hubot's read: %d; want 200", other.Code)
+		}
+	})
+}
+
+// A NODE THAT DOES NOT ANSWER IS WAITED FOR THIRTY SECONDS, then could-not-tell.
+func TestALogReadWaitsForItsNodeThirtySeconds(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		logs := &fakeLogs{repo: map[string]string{lease(1): "acme/api"}, gate: make(chan struct{})}
+		a := logsAPI(t, logs)
+
+		start := time.Now()
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequestWithContext(webauth.WithGrant(t.Context(), grantFor(t, "acme/api")), http.MethodGet,
+			"/api/v1/jobs/"+lease(1)+"/logs/lines?first=0&last=0", http.NoBody)
+		a.ServeHTTP(rec, req)
+		if rec.Code != http.StatusServiceUnavailable || time.Since(start) != 30*time.Second {
+			t.Errorf("%d after %v; want 503 after 30s", rec.Code, time.Since(start))
+		}
+	})
+}
+
+// AT MOST EIGHT READS ASK NODES AT ONCE: with all eight taken, a ninth waits five seconds for
+// one and is said busy, a job its caller may not see is refused at once without waiting, and
+// a place given back is taken again.
 func TestAtMostEightLogReadsAskNodesAtOnce(t *testing.T) {
 	t.Parallel()
 
 	synctest.Test(t, func(t *testing.T) {
-		repos := map[string]string{}
-		for i := range 9 {
+		repos := map[string]string{lease(99): "acme/secret"}
+		for i := range 10 {
 			repos[lease(i)] = "acme/api"
 		}
 		logs := &fakeLogs{repo: repos, gate: make(chan struct{}), lines: api.JobLogLines{Held: true}}
 		a := logsAPI(t, logs)
 
-		var wg sync.WaitGroup
-		for i := range 9 {
-			req := httptest.NewRequestWithContext(webauth.WithGrant(t.Context(), grantFor(t, "acme/api")),
-				http.MethodGet, "/api/v1/jobs/"+lease(i)+"/logs/lines?first=0&last=0", http.NoBody)
-			wg.Go(func() { a.ServeHTTP(httptest.NewRecorder(), req) })
+		// A PERSON EACH, so no one person's share is what bounds them.
+		serve := func(i int, l string) *httptest.ResponseRecorder {
+			g := webauth.NewGrant(t.Context(), webauth.Principal{Kind: webauth.KindGitHub, Issuer: "github",
+				Subject: fmt.Sprint("p", i), SubjectID: fmt.Sprint(100 + i)}, webauth.NewScope(nil, []string{"acme/api"}),
+				now.Add(time.Hour))
+			t.Cleanup(g.End)
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequestWithContext(webauth.WithGrant(t.Context(), g),
+				http.MethodGet, "/api/v1/jobs/"+l+"/logs/lines?first=0&last=0", http.NoBody)
+			a.ServeHTTP(rec, req)
+
+			return rec
 		}
 
+		var wg sync.WaitGroup
+		for i := range 8 {
+			wg.Go(func() { serve(i, lease(i)) })
+		}
 		synctest.Wait()
 		if n := logs.reads(); n != 8 {
-			t.Errorf("%d reads asked nodes at once; want 8", n)
+			t.Fatalf("%d reads asked nodes at once; want 8", n)
+		}
+
+		start := time.Now()
+		if blind := serve(20, lease(99)); blind.Code != http.StatusNotFound || time.Since(start) != 0 {
+			t.Errorf("a job its caller may not see, with every place taken: %d after %v; want 404 at once",
+				blind.Code, time.Since(start))
+		}
+
+		start = time.Now()
+		if ninth := serve(8, lease(8)); ninth.Code != http.StatusServiceUnavailable || time.Since(start) != 5*time.Second {
+			t.Errorf("a ninth read with every place taken: %d after %v; want 503 after five seconds", ninth.Code,
+				time.Since(start))
 		}
 
 		close(logs.gate)
 		wg.Wait()
-		if n := logs.reads(); n != 9 {
-			t.Errorf("%d reads in all; want the ninth once a place was free", n)
+		if again := serve(9, lease(9)); again.Code != http.StatusOK || logs.reads() != 9 {
+			t.Errorf("a read once places were given back: %d, %d reads; want 200 and nine", again.Code, logs.reads())
 		}
 	})
 }

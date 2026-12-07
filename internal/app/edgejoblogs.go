@@ -7,11 +7,30 @@ import (
 
 	"github.com/junioryono/billet/internal/alloc"
 	"github.com/junioryono/billet/internal/api"
+	"github.com/junioryono/billet/internal/config"
 	"github.com/junioryono/billet/internal/jobrecord"
 	"github.com/junioryono/billet/internal/nodeapi"
 	"github.com/junioryono/billet/internal/nodeplane"
 	"github.com/junioryono/billet/internal/state"
 )
+
+// The edge's reads of a job's chunks: at most maxLogChunks of them, and the days after its
+// lease's end a node may still ship one, which a re-ship after a restart can be.
+const (
+	maxLogChunks   = 20_000
+	logShipsBehind = 48 * time.Hour
+)
+
+// jobLogsOption is the API's reader of jobs' logs where this control plane keeps them, and
+// none elsewhere, so the API answers that it keeps none (501) rather than could-not-tell for
+// an index that was never made. A nil plane is no reader, never a typed nil one.
+func jobLogsOption(cfg *config.Config, a *alloc.Allocator, plane *nodeplane.Plane) (api.Option, bool) {
+	if plane == nil || !cfg.KeepsJobLogs() {
+		return nil, false
+	}
+
+	return api.WithJobLogs(&edgeJobLogs{jobs: a, dir: LogIndexDir(cfg), plane: plane}), true
+}
 
 // jobLogPlane is what the API's reads of a job's lines ask of the nodes.
 type jobLogPlane interface {
@@ -44,9 +63,16 @@ func (l *edgeJobLogs) admitted(ctx context.Context, lease string, admit func(str
 	return job, nil
 }
 
-// Chunks is the job's chunks from the index, from the day it was assigned: a chunk reaches
-// the index no earlier than its job runs. A time the ledger wrote that cannot be read reads
-// every day the index holds.
+// Admit reads the job's row and admits it.
+func (l *edgeJobLogs) Admit(ctx context.Context, lease string, admit func(string) bool) error {
+	_, err := l.admitted(ctx, lease, admit)
+
+	return err
+}
+
+// Chunks is the job's chunks from the index, from the day it was assigned, since a chunk
+// reaches the index no earlier than its job runs, to logShipsBehind after its lease's end.
+// A time the ledger wrote that cannot be read bounds nothing.
 func (l *edgeJobLogs) Chunks(ctx context.Context, lease string, admit func(string) bool) ([]api.LogChunk, bool, error) {
 	job, err := l.admitted(ctx, lease, admit)
 	if err != nil {
@@ -58,7 +84,12 @@ func (l *edgeJobLogs) Chunks(ctx context.Context, lease string, admit func(strin
 		since = time.Time{}
 	}
 
-	chunks, cut, err := state.ReadLogIndexLease(ctx, l.dir, lease, since)
+	var until time.Time
+	if finished, err := time.Parse(time.RFC3339Nano, job.FinishedAt); err == nil {
+		until = finished.Add(logShipsBehind)
+	}
+
+	chunks, cut, err := state.ReadLogIndexLease(ctx, l.dir, lease, since, until, maxLogChunks)
 	if err != nil {
 		return nil, false, err
 	}
@@ -93,12 +124,16 @@ func (l *edgeJobLogs) Lines(ctx context.Context, lease string, admit func(string
 		return api.JobLogLines{}, err
 	}
 
-	out := api.JobLogLines{Held: res.Held, Cut: res.Cut, Unreadable: res.Unreadable,
+	// WHAT THE NODE ANSWERED IS HELD TO WHAT WAS ASKED: lines in the range, each once and in
+	// order, and no count below zero.
+	out := api.JobLogLines{Held: res.Held, Cut: res.Cut, Unreadable: max(res.Unreadable, 0),
 		Lines: make([]api.JobLogLine, 0, len(res.Lines))}
+	after := first - 1
 	for _, line := range res.Lines {
-		if line.Line < first || line.Line > last {
+		if line.Line <= after || line.Line > last {
 			continue
 		}
+		after = line.Line
 
 		var at *int64
 		if line.AtMillis != 0 {

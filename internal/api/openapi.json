@@ -836,10 +836,14 @@
       },
       "api.JobLog": {
         "additionalProperties": false,
-        "description": "JobLog is a job's log as the control plane's index holds it: its steps, each with the range of its lines, whose text is read from the node that ran the job.",
+        "description": "JobLog is a job's log as the control plane's index holds it: its steps, each with the ranges of its lines, whose text is read from the node that ran the job.",
         "properties": {
           "cut": {
             "description": "Cut says the job's log holds more chunks than one answer names, so its last steps are left out or end early.",
+            "type": "boolean"
+          },
+          "incomplete": {
+            "description": "Incomplete says the index holds only part of the lines before the last it holds: its days are removed past their age and size, oldest first, and a job's chunks can span more than one, so a step shown may not be all of its lines, and a step may be missing.",
             "type": "boolean"
           },
           "notice": {
@@ -857,6 +861,7 @@
         },
         "required": [
           "cut",
+          "incomplete",
           "notice",
           "steps"
         ],
@@ -930,7 +935,7 @@
       },
       "api.JobLogStep": {
         "additionalProperties": false,
-        "description": "JobLogStep is one step's lines, numbered from 0 across the job. Name is the step's name as the runner's own log gave it, which the job could have written; empty for the runner's setup and cleanup.",
+        "description": "JobLogStep is one step's lines, numbered from 0 across the job, in the ranges its chunks hold. Name is the step's name as the runner's own log gave it, which the job could have written; empty for the runner's setup and cleanup.",
         "properties": {
           "first_line": {
             "format": "int64",
@@ -947,6 +952,15 @@
           "name": {
             "type": "string"
           },
+          "ranges": {
+            "items": {
+              "$ref": "#/components/schemas/api.LogRange"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "step": {
             "format": "int64",
             "type": "integer"
@@ -957,6 +971,7 @@
           "last_line",
           "lines",
           "name",
+          "ranges",
           "step"
         ],
         "type": "object"
@@ -1243,6 +1258,25 @@
         },
         "required": [
           "slot"
+        ],
+        "type": "object"
+      },
+      "api.LogRange": {
+        "additionalProperties": false,
+        "description": "LogRange is an inclusive range of a job's line numbers.",
+        "properties": {
+          "first": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "last": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "first",
+          "last"
         ],
         "type": "object"
       },

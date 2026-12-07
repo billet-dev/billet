@@ -898,10 +898,12 @@ export interface components {
             /** @description NextCursor continues the list; empty when it is exhausted. A page shorter than the limit with a cursor is one whose scan reached its budget before it filled: there may be more. */
             next_cursor: string;
         };
-        /** @description JobLog is a job's log as the control plane's index holds it: its steps, each with the range of its lines, whose text is read from the node that ran the job. */
+        /** @description JobLog is a job's log as the control plane's index holds it: its steps, each with the ranges of its lines, whose text is read from the node that ran the job. */
         "api.JobLog": {
             /** @description Cut says the job's log holds more chunks than one answer names, so its last steps are left out or end early. */
             cut: boolean;
+            /** @description Incomplete says the index holds only part of the lines before the last it holds: its days are removed past their age and size, oldest first, and a job's chunks can span more than one, so a step shown may not be all of its lines, and a step may be missing. */
+            incomplete: boolean;
             notice: string;
             steps: components["schemas"]["api.JobLogStep"][] | null;
         };
@@ -921,7 +923,7 @@ export interface components {
             /** Format: int64 */
             unreadable: number;
         };
-        /** @description JobLogStep is one step's lines, numbered from 0 across the job. Name is the step's name as the runner's own log gave it, which the job could have written; empty for the runner's setup and cleanup. */
+        /** @description JobLogStep is one step's lines, numbered from 0 across the job, in the ranges its chunks hold. Name is the step's name as the runner's own log gave it, which the job could have written; empty for the runner's setup and cleanup. */
         "api.JobLogStep": {
             /** Format: int64 */
             first_line: number;
@@ -930,6 +932,7 @@ export interface components {
             /** Format: int64 */
             lines: number;
             name: string;
+            ranges: components["schemas"]["api.LogRange"][] | null;
             /** Format: int64 */
             step: number;
         };
@@ -1019,6 +1022,13 @@ export interface components {
             reason?: string;
             session_id?: string;
             slot: string;
+        };
+        /** @description LogRange is an inclusive range of a job's line numbers. */
+        "api.LogRange": {
+            /** Format: int64 */
+            first: number;
+            /** Format: int64 */
+            last: number;
         };
         /** @description MintedLiveViewResponse is a token minted: its record, and the token itself, answered this once; billet keeps only its hash. */
         "api.MintedLiveViewResponse": {

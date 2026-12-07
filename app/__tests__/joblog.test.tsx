@@ -2,7 +2,7 @@ import { fireEvent, render, screen } from "@testing-library/react-native";
 
 import { answer, newApi } from "../src/api/client";
 import { plainText } from "../src/jobs/words";
-import { JobLogView, maxLines, stepTitle } from "../src/screens/joblog";
+import { JobLogView, maxLines, readsOf, stepTitle } from "../src/screens/joblog";
 
 const lease = "0123456789abcdef0123456789abcdef";
 const notice = "What the job wrote to its log. A job can write anything there; billet does not act on it.";
@@ -35,9 +35,17 @@ function aControlPlane(steps: { status: number; body: unknown }) {
 const someSteps = {
   notice,
   cut: false,
+  incomplete: false,
   steps: [
-    { step: 0, name: "", first_line: 0, last_line: 3, lines: 4 },
-    { step: 1, name: "Run tests", first_line: 4, last_line: 4 + maxLines + 9, lines: maxLines + 10 },
+    { step: 0, name: "", first_line: 0, last_line: 3, lines: 4, ranges: [{ first: 0, last: 3 }] },
+    {
+      step: 1,
+      name: "Run tests",
+      first_line: 4,
+      last_line: 4 + maxLines + 9,
+      lines: maxLines + 10,
+      ranges: [{ first: 4, last: 4 + maxLines + 9 }],
+    },
   ],
 };
 
@@ -134,10 +142,64 @@ describe("a job's log", () => {
     expect(screen.queryByText("Refused")).toBeNull();
     await screen.unmount();
 
-    const empty = aControlPlane({ status: 200, body: { notice, cut: true, steps: [] } });
+    const empty = aControlPlane({ status: 200, body: { notice, cut: true, incomplete: true, steps: [] } });
     await mount(empty);
     await screen.findByText("No line of this job's log is held here.");
     expect(screen.getByText("The log holds more than one answer names; its last steps are left out.")).toBeTruthy();
+    expect(
+      screen.getByText("The control plane holds only part of this log's lines, so a step may be missing or shown in part."),
+    ).toBeTruthy();
+  });
+
+  it("reads only a step's own ranges, never the lines of another step that run between them", async () => {
+    const cp = aControlPlane({
+      status: 200,
+      body: {
+        notice,
+        cut: false,
+        incomplete: false,
+        steps: [
+          { step: 1, name: "Run tests", first_line: 0, last_line: 9, lines: 6, ranges: [{ first: 0, last: 2 }, { first: 7, last: 9 }] },
+          { step: 2, name: "Upload", first_line: 3, last_line: 6, lines: 4, ranges: [{ first: 3, last: 6 }] },
+        ],
+      },
+    });
+    cp.lines(0, 2, 200, someLines(0, 3));
+    cp.lines(7, 9, 200, someLines(7, 3));
+    await mount(cp);
+    await screen.findByText(notice);
+
+    await fireEvent.press(screen.getByRole("button", { name: "Run tests (6 lines)" }));
+    await screen.findByText("2  line 2");
+    await fireEvent.press(screen.getByRole("button", { name: "More lines" }));
+    await screen.findByText("9  line 9");
+    expect(cp.linesAsked()).toEqual(["0-2", "7-9"]);
+    expect(screen.queryByText("3  line 3")).toBeNull();
+  });
+
+  it("says a read the node cut short before any line as could-not-tell, and asks the same lines again", async () => {
+    const cp = aControlPlane({ status: 200, body: someSteps });
+    cp.lines(0, 3, 200, someLines(0, 0, { cut: true }));
+    await mount(cp);
+    await screen.findByText(notice);
+
+    await fireEvent.press(screen.getByRole("button", { name: "The runner's own setup or cleanup (4 lines)" }));
+    await screen.findByText("The node stopped before it sent any of these lines; try again.");
+    expect(screen.getByText("Could not tell")).toBeTruthy();
+
+    cp.lines(0, 3, 200, someLines(0, 4));
+    await fireEvent.press(screen.getByRole("button", { name: "Try again" }));
+    await screen.findByText("3  line 3");
+    expect(cp.linesAsked()).toEqual(["0-3", "0-3"]);
+  });
+
+  it("reads a running job's steps again when asked", async () => {
+    const cp = aControlPlane({ status: 200, body: { notice, cut: false, incomplete: false, steps: [] } });
+    await mount(cp);
+    await screen.findByText("No line of this job's log is held here.");
+    await fireEvent.press(screen.getByRole("button", { name: "Read the steps again" }));
+    await screen.findByText("No line of this job's log is held here.");
+    expect(cp.asked.filter((u) => u.pathname.endsWith("/logs"))).toHaveLength(2);
   });
 
   it("shows a line's text without the terminal's escape sequences, and nothing else taken out", () => {
@@ -145,6 +207,14 @@ describe("a job's log", () => {
     expect(plainText("\u001b]0;title\u0007after")).toBe("after");
     expect(plainText("a\tb\rc\u0000d")).toBe("a\tbcd");
     expect(plainText("<script>alert(1)</script> & ünïcode")).toBe("<script>alert(1)</script> & ünïcode");
-    expect(stepTitle({ step: 2, name: "Build", first_line: 0, last_line: 0, lines: 1 })).toBe("Build (1 lines)");
+    expect(stepTitle({ step: 2, name: "Build", first_line: 0, last_line: 0, lines: 1, ranges: [] })).toBe("Build (1 lines)");
+    expect(stepTitle({ step: 2, name: "\u001b[31mBuild\u0007", first_line: 0, last_line: 0, lines: 1, ranges: [] })).toBe(
+      "Build (1 lines)",
+    );
+    expect(readsOf({ step: 1, name: "", first_line: 0, last_line: 5000, lines: 5001, ranges: [{ first: 0, last: 5000 }] })).toEqual([
+      { first: 0, last: maxLines - 1 },
+      { first: maxLines, last: 2 * maxLines - 1 },
+      { first: 2 * maxLines, last: 5000 },
+    ]);
   });
 });
