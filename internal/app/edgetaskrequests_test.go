@@ -85,14 +85,26 @@ func TestAConfirmIsRecordedAsItsGuestAnswered(t *testing.T) {
 	}
 }
 
-// A CONFIRM ON A STARTING WORKSPACE WHOSE FIRST LAUNCH CANNOT CARRY IT (a host below the task's wire)
-// IS REFUSED, ITS TASK LEFT WAITING and its guest asked nothing; a task of another workspace, or one
+// A CONFIRM ON A STARTING WORKSPACE WHOSE FIRST LAUNCH CANNOT CARRY IT IS REFUSED, ITS TASK LEFT
+// WAITING and its guest asked nothing: here a workspace the controller created and has not
+// launched, on a host registered below the task's wire. A task of another workspace, or one
 // discarded, is no longer the one waiting.
 func TestAConfirmItsFirstLaunchCannotCarryWaits(t *testing.T) {
 	t.Parallel()
 
 	ctl, a, _ := controllerOver(t)
 	running := runningRow(t, ctl, a)
+
+	made, err := ctl.Create(t.Context(), workspacectl.CreateRequest{Owner: "octocat", Organisation: "acme",
+		Repository: "acme/web", Name: "starting", GoldenID: running.GoldenID, By: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	creating, err := a.Workspace(t.Context(), made.ID)
+	if err != nil || creating.State != workspace.StateCreating || creating.CurrentCompute == "" {
+		t.Fatalf("the new workspace is %+v (%v), want creating with its compute", creating, err)
+	}
 
 	asked := 0
 	e := &edgeWorkspaces{a: a, now: time.Now, agentTask: func(context.Context, workspace.Workspace, api.Task) (string,
@@ -103,10 +115,7 @@ func TestAConfirmItsFirstLaunchCannotCarryWaits(t *testing.T) {
 		return "", nil
 	}}
 
-	creating := running
-	creating.State = workspace.StateCreating
-
-	req, err := e.AskTask(t.Context(), running, alloc.TaskAsk{Prompt: "Fix it.", Mode: schedule.PermissionAuto})
+	req, err := e.AskTask(t.Context(), creating, alloc.TaskAsk{Prompt: "Fix it.", Mode: schedule.PermissionAuto})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,18 +130,21 @@ func TestAConfirmItsFirstLaunchCannotCarryWaits(t *testing.T) {
 		t.Errorf("the task is %+v (%v) after %d asks, want waiting and nothing asked", after, err, asked)
 	}
 
-	other := running
-	other.ID = strings.Repeat("0", 32)
+	if _, _, found, err := a.WorkspaceTask(t.Context(), creating.ID); err != nil || found {
+		t.Errorf("a refused ride wrote the launch's task: found %t (%v)", found, err)
+	}
 
-	if _, err := e.ConfirmTask(t.Context(), other, req.ID, false, "octocat"); !errors.Is(err, refuseTaskNotWaiting) {
+	if _, err := e.ConfirmTask(t.Context(), running, req.ID, false, "octocat"); !errors.Is(err,
+		refuseTaskNotWaiting) {
 		t.Errorf("another workspace's task: %v", err)
 	}
 
-	if _, err := e.DiscardTask(t.Context(), running, req.ID, "octocat"); err != nil {
+	if _, err := e.DiscardTask(t.Context(), creating, req.ID, "octocat"); err != nil {
 		t.Fatal(err)
 	}
 
-	if _, err := e.ConfirmTask(t.Context(), running, req.ID, false, "octocat"); !errors.Is(err, refuseTaskNotWaiting) {
+	if _, err := e.ConfirmTask(t.Context(), creating, req.ID, false, "octocat"); !errors.Is(err,
+		refuseTaskNotWaiting) {
 		t.Errorf("a discarded task: %v", err)
 	}
 }
@@ -183,4 +195,36 @@ func runningRow(t *testing.T, ctl *workspacectl.Controller, a *alloc.Allocator) 
 	}
 
 	return ws
+}
+
+// A CONFIRM IS NEVER CARRIED INTO A SCHEDULED RUN'S AGENT (#1321, #1623), whichever path its
+// workspace's state takes: refused, the task left waiting and its guest asked nothing.
+func TestAConfirmWaitsForAScheduledRun(t *testing.T) {
+	t.Parallel()
+
+	ctl, a, _ := controllerOver(t)
+	held := scheduledWorkspace(t, a, runningRow(t, ctl, a))
+
+	asked := 0
+	e := &edgeWorkspaces{a: a, now: time.Now, agentTask: func(context.Context, workspace.Workspace, api.Task) (string,
+		error,
+	) {
+		asked++
+
+		return strings.Repeat("5e", 16), nil
+	}}
+
+	req, err := e.AskTask(t.Context(), held, alloc.TaskAsk{Prompt: "Fix it.", Mode: schedule.PermissionAuto})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := e.ConfirmTask(t.Context(), held, req.ID, false, "octocat"); !errors.Is(err, refuseTaskScheduled) {
+		t.Errorf("a confirm into a scheduled run's workspace (%s): %v, want refused", held.State, err)
+	}
+
+	if after, err := a.TaskRequest(t.Context(), req.ID); err != nil || after.State != workspace.TaskWaiting ||
+		asked != 0 {
+		t.Errorf("the task is %+v (%v) after %d asks, want waiting and nothing asked", after, err, asked)
+	}
 }

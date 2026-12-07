@@ -66,6 +66,11 @@ func (e *edgeWorkspaces) AskTask(ctx context.Context, ws workspace.Workspace, as
 ) (workspace.TaskRequest, error) {
 	ask.WorkspaceID, ask.Client = ws.ID, e.clientOf(ctx, ask.Token)
 
+	// ONE LEFT DELIVERING PAST ITS LAPSE IS SETTLED FIRST, so it holds back no new ask.
+	if _, _, err := e.OpenTask(ctx, ws); err != nil {
+		return workspace.TaskRequest{}, err
+	}
+
 	t, err := e.a.RecordTaskRequest(ctx, ask)
 	if errors.Is(err, alloc.ErrTaskRequestOpen) {
 		return workspace.TaskRequest{}, refuseTaskOpen
@@ -137,6 +142,11 @@ func (e *edgeWorkspaces) ConfirmTask(ctx context.Context, ws workspace.Workspace
 ) (api.TaskConfirmed, error) {
 	t, err := e.waitingOf(ctx, ws, id)
 	if err != nil {
+		return api.TaskConfirmed{}, err
+	}
+
+	// NEVER INTO A SCHEDULED RUN'S AGENT, whether it rides its launch or is its next turn.
+	if err := e.heldBySchedule(ctx, ws); err != nil {
 		return api.TaskConfirmed{}, err
 	}
 

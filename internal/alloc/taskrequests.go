@@ -45,8 +45,9 @@ func (t TaskAsk) check() error {
 		return fmt.Errorf("%w: %w", ErrWorkspaceRefused, err)
 	}
 
-	if !t.Mode.Settable() {
-		return fmt.Errorf("%w: a task's permission mode is auto, acceptEdits or bypassPermissions", ErrWorkspaceRefused)
+	// AN ASK IS A CLIENT'S, never its owner's own hand, which alone names bypassPermissions.
+	if !t.Mode.Settable() || t.Mode == schedule.PermissionBypass {
+		return fmt.Errorf("%w: a task a client asks is in auto or acceptEdits", ErrWorkspaceRefused)
 	}
 
 	return nil
@@ -76,7 +77,7 @@ func (a *Allocator) RecordTaskRequest(ctx context.Context, ask TaskAsk) (workspa
 			return fmt.Errorf("%w: %s", ErrWorkspaceNotFound, ask.WorkspaceID)
 		case err != nil:
 			return fmt.Errorf("alloc: read workspace %s: %w", ask.WorkspaceID, err)
-		case workspace.State(ws.State) == workspace.StateDestroyed || workspace.State(ws.State) == workspace.StateFailed:
+		case ended(workspace.State(ws.State)):
 			return fmt.Errorf("%w: workspace %s has ended", ErrWorkspaceRefused, ws.Name)
 		}
 
@@ -258,6 +259,10 @@ func rideableTx(ctx context.Context, q state.WriteOps, workspaceID string) error
 	case ws.ConversationResumed != 0:
 		return fmt.Errorf("%w: workspace %s resumes a conversation, which was asked before", ErrTaskNotRideable,
 			ws.Name)
+	// A FORK'S START IS A FORK, WHICH CARRIES NO TASK (workspacectl's taskOf): its task waits
+	// until it runs.
+	case ws.ForkedFrom != "":
+		return fmt.Errorf("%w: workspace %s is a fork, whose start carries no task", ErrTaskNotRideable, ws.Name)
 	}
 
 	switch _, err := q.ReadWorkspaceTask(ctx, workspaceID); {
@@ -310,4 +315,9 @@ func taskRequestOf(r ledgerdb.WorkspaceTaskRequest) workspace.TaskRequest {
 		PermissionMode: r.PermissionMode, AskedByClient: r.AskedByClient, AskedByToken: r.AskedByToken,
 		AskedAt: parseStamp(r.AskedAt), State: workspace.TaskRequestState(r.State), StartRequest: r.StartRequest,
 		DecidedAt: parseStamp(r.DecidedAt), DecidedBy: r.DecidedBy, Detail: r.Detail}
+}
+
+// ended says a workspace in s ends or has ended, so no task of its may be asked.
+func ended(s workspace.State) bool {
+	return s == workspace.StateDestroying || s == workspace.StateDestroyed || s == workspace.StateFailed
 }

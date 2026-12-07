@@ -177,6 +177,11 @@ export function WorkspaceScreen({
                 }),
               ),
             (confirmed) => {
+              if (confirmed.workspace !== ws.value.id || confirmed.task !== task) {
+                setOutcome("answered for another task; whether it was confirmed is not known");
+                void reload();
+                return;
+              }
               if (confirmed.rode) {
                 setOutcome("rides its first launch");
               } else {

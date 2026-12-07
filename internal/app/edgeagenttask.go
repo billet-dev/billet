@@ -27,16 +27,26 @@ func (e *edgeWorkspaces) GiveTask(ctx context.Context, ws workspace.Workspace, t
 		return "", refuseAgentNoWire
 	}
 
+	if err := e.heldBySchedule(ctx, ws); err != nil {
+		return "", err
+	}
+
+	return e.agentTask(ctx, ws, task)
+}
+
+// heldBySchedule refuses ws while a scheduled run of its is open, and where that cannot be
+// read.
+func (e *edgeWorkspaces) heldBySchedule(ctx context.Context, ws workspace.Workspace) error {
 	runs, err := e.a.OpenScheduleRuns(ctx)
 	if err != nil {
-		return "", refuseTaskRunsUnread
+		return refuseTaskRunsUnread
 	}
 
 	for i := range runs {
 		if runs[i].WorkspaceID == ws.ID {
-			return "", refuseTaskScheduled
+			return refuseTaskScheduled
 		}
 	}
 
-	return e.agentTask(ctx, ws, task)
+	return nil
 }

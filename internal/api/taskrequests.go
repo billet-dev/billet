@@ -80,6 +80,12 @@ func (o *WorkspaceOps) waitingTaskFor(ctx context.Context, ws workspace.Workspac
 		return nil, nil
 	}
 
+	// A WORKSPACE THAT ENDS OFFERS NO TASK TO DECIDE: none of its may be given any more.
+	switch ws.State {
+	case workspace.StateDestroying, workspace.StateDestroyed, workspace.StateFailed:
+		return nil, nil
+	}
+
 	t, found, err := tr.OpenTask(ctx, ws)
 
 	switch {

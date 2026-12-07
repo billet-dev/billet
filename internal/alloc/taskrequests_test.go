@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/junioryono/billet/internal/config"
 	"github.com/junioryono/billet/internal/schedule"
 	"github.com/junioryono/billet/internal/workspace"
 )
@@ -51,6 +52,32 @@ func TestAnMCPClientsTaskWaitsForItsOwner(t *testing.T) {
 	if _, err := a.RecordTaskRequest(t.Context(), anAsk(strings.Repeat("0", 32))); !errors.Is(err,
 		ErrWorkspaceNotFound) {
 		t.Errorf("an ask of no workspace: %v, want ErrWorkspaceNotFound", err)
+	}
+
+	// AN ASK IS A CLIENT'S, which never names bypassPermissions, whatever transport carried it.
+	bypass := anAsk(ws.ID)
+	bypass.Mode = schedule.PermissionBypass
+
+	if _, err := a.RecordTaskRequest(t.Context(), bypass); !errors.Is(err, ErrWorkspaceRefused) {
+		t.Errorf("an ask in bypassPermissions: %v, want refused", err)
+	}
+
+	// A WORKSPACE THAT ENDS TAKES NO ASK.
+	other, _, err := a.CreateWorkspace(t.Context(), taskCreate(golden, "ending", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.RequestWorkspace(t.Context(), other.ID, workspace.RequestDestroy, "test"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.BeginDestroy(t.Context(), other.ID, wsOf(t, a, other.ID).Epoch); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := a.RecordTaskRequest(t.Context(), anAsk(other.ID)); !errors.Is(err, ErrWorkspaceRefused) {
+		t.Errorf("an ask of a workspace being destroyed: %v, want refused", err)
 	}
 }
 
@@ -145,6 +172,38 @@ func TestAConfirmRidesAnUnsentFirstLaunchAlone(t *testing.T) {
 			}
 
 			return a, ws.ID
+		},
+		// A FORK'S START IS A FORK, WHICH CARRIES NO TASK: a task ridden into it would be
+		// recorded delivered and never asked.
+		"a fork": func(t *testing.T) (*Allocator, string) {
+			t.Helper()
+
+			a, epoch := newWorkspaceAllocator(t)
+			g := publishedGolden(t, a, epoch)
+			source, _ := runningWorkspace(t, a, g, "source")
+
+			reg := testRegistration(wsHost, config.ProviderFirecracker)
+			reg.VCPU, reg.Memory = 8, 16*config.GiB
+			wire := max(ForksWireVersion, WorkspaceWireVersion, TaskWireVersion)
+			reg.WireMax, reg.WireVersion = wire, wire
+			reg.RunsWorkspaces, reg.BuildsGoldens, reg.GoldenStore = true, true, wsStore
+			reg.ForksWorkspaces = true
+
+			next, err := a.RegisterNode(t.Context(), reg)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if err := a.RecordNodeFingerprint(t.Context(), wsHost, next, wsImage, wsFingerprint); err != nil {
+				t.Fatal(err)
+			}
+
+			fork, _, _, err := a.ForkWorkspace(t.Context(), source.ID, "forked", "", "test", 0, octocatOnTest)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			return a, fork.ID
 		},
 		"a launch already claimed": func(t *testing.T) (*Allocator, string) {
 			t.Helper()

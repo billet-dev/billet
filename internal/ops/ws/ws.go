@@ -570,7 +570,9 @@ func printWorkspace(out io.Writer, ws apiwire.WorkspaceResponse, asJSON bool) er
 	if t := ws.WaitingTask; t != nil {
 		fmt.Fprintf(out, "  task:        %s, asked by %q (its own name) at %s, in %s: %q\n", t.State, t.AskedBy,
 			t.AskedAt, t.PermissionMode, t.Prompt)
-		fmt.Fprintf(out, "               billet ws agent task confirm %s %s  (or discard)\n", ws.ID, t.ID)
+		if t.State == string(workspace.TaskWaiting) {
+			fmt.Fprintf(out, "               billet ws agent task confirm %s %s  (or discard)\n", ws.ID, t.ID)
+		}
 	}
 	if ws.CheckoutBranch != "" {
 		fmt.Fprintf(out, "  branch:      %q, as its guest last said\n", ws.CheckoutBranch)

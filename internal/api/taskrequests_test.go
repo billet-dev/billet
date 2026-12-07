@@ -185,8 +185,8 @@ func TestAnMCPClientsTaskIsItsOwnersToDecide(t *testing.T) {
 }
 
 // MCP RECORDS, NEVER GIVES (#1623): its create's prompt is recorded with the workspace, waiting for
-// the owner, under the grant's token; the API's own create gives it; and MCP's ask of another's
-// workspace is refused.
+// the owner, under the grant's token, and no create carrying a task is asked; and MCP's ask of
+// another's workspace is refused, its own recorded waiting.
 func TestMCPsTaskIsRecordedNeverGiven(t *testing.T) {
 	t.Parallel()
 
