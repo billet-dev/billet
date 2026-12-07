@@ -37,9 +37,10 @@ export interface SocketLike {
 
 const socketOpen = 1;
 
-// attachPath is the one shape of path a terminal is opened at: a job's or a workspace's attach,
-// by an id of plain characters, so nothing the API answers can name another host.
-const attachPath = /^\/api\/v1\/(jobs|workspaces)\/[A-Za-z0-9_-]{1,128}\/attach$/;
+// attachPath is the one shape of path a terminal is opened at: a job's attach, by a lease's
+// characters, so nothing the API answers can name another host. Its endings are worded for a
+// job's VM; a workspace's terminal would add its own path and words together.
+const attachPath = /^\/api\/v1\/jobs\/[0-9a-f]{32}\/attach$/;
 
 // attachURL is the WebSocket's URL for path at the page's own origin, wss on an https page, or
 // undefined for a path of any other shape.
@@ -93,6 +94,9 @@ export class TerminalSession {
     this.socket = make(url, attachProtocol);
     this.socket.binaryType = "arraybuffer";
     this.socket.onopen = () => {
+      if (this.done) {
+        return;
+      }
       this.wasOpen = true;
       this.sink.opened();
     };

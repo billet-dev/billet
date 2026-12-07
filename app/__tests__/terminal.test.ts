@@ -104,7 +104,7 @@ function aSession() {
   let opened = 0;
   let socket: FakeSocket | undefined;
   const session = new TerminalSession(
-    "wss://billet.example.com/api/v1/jobs/l/attach",
+    "wss://billet.example.com/api/v1/jobs/0123456789abcdef0123456789abcdef/attach",
     { opened: () => opened++, data: (b) => shown.push(...b), ended: (e) => endings.push(e) },
     (url, protocol) => (socket = new FakeSocket(url, protocol)),
   );
@@ -114,11 +114,11 @@ function aSession() {
 
 describe("a terminal's session", () => {
   it("opens at the page's own origin, wss on https, with billet's subprotocol, reading binary", () => {
-    expect(attachURL({ protocol: "https:", host: "billet.example.com" }, "/api/v1/jobs/l/attach")).toBe(
-      "wss://billet.example.com/api/v1/jobs/l/attach",
+    expect(attachURL({ protocol: "https:", host: "billet.example.com" }, "/api/v1/jobs/0123456789abcdef0123456789abcdef/attach")).toBe(
+      "wss://billet.example.com/api/v1/jobs/0123456789abcdef0123456789abcdef/attach",
     );
-    expect(attachURL({ protocol: "http:", host: "127.0.0.1:7718" }, "/api/v1/jobs/l/attach")).toBe(
-      "ws://127.0.0.1:7718/api/v1/jobs/l/attach",
+    expect(attachURL({ protocol: "http:", host: "127.0.0.1:7718" }, "/api/v1/jobs/0123456789abcdef0123456789abcdef/attach")).toBe(
+      "ws://127.0.0.1:7718/api/v1/jobs/0123456789abcdef0123456789abcdef/attach",
     );
     const { socket } = aSession();
     expect(socket.protocol).toBe(attachProtocol);
@@ -156,10 +156,12 @@ describe("a terminal's session", () => {
     socket.open();
     socket.deliver("text the edge never sends");
     socket.deliver(frame(kindData, new Uint8Array([1])));
-    socket.end(closeUnsupported);
+    // A BROWSER REPORTS THE PAGE'S OWN CLOSE as the code the page sent.
+    socket.end(closeNormal);
     expect(socket.closedWith).toEqual([closeNormal]);
     expect(shown).toEqual([]);
     expect(endings.map((e) => e.code)).toEqual([closeUnsupported]);
+    expect(endings[0]?.words).toContain("sent something it does not read");
   });
 
   it("says each of the edge's endings in billet's words, and a connection that never opened as one", () => {
@@ -180,9 +182,10 @@ describe("a terminal's session", () => {
   });
 
   it("closes normally when the person closes it, and tells them nothing more of it", () => {
-    const { session, socket, endings } = aSession();
-    socket.open();
+    const { session, socket, endings, opened } = aSession();
     session.close();
+    socket.open();
+    expect(opened()).toBe(0);
     socket.deliver(frame(kindData, new Uint8Array([1])));
     socket.end(closeNormal);
     session.close();
@@ -194,9 +197,9 @@ describe("a terminal's session", () => {
 describe("a terminal's path", () => {
   it("is opened only at an attach route's own shape, so nothing the API answers names another host", () => {
     for (const path of [
-      "@evil.example/api/v1/jobs/l/attach",
-      "//evil.example/api/v1/jobs/l/attach",
-      "/api/v1/jobs/l/attach/../../x",
+      "@evil.example/api/v1/jobs/0123456789abcdef0123456789abcdef/attach",
+      "//evil.example/api/v1/jobs/0123456789abcdef0123456789abcdef/attach",
+      "/api/v1/jobs/0123456789abcdef0123456789abcdef/attach/../../x",
       "/api/v1/jobs/a@b/attach",
       "/api/v1/jobs//attach",
       "/api/v1/browser/sessions/s/cdp",
@@ -204,7 +207,14 @@ describe("a terminal's path", () => {
     ]) {
       expect(attachURL({ protocol: "https:", host: "billet.example.com" }, path)).toBeUndefined();
     }
-    expect(attachURL({ protocol: "https:", host: "h" }, "/api/v1/workspaces/w-1/attach")).toBe("wss://h/api/v1/workspaces/w-1/attach");
+    for (const path of [
+      `/api/v1/jobs/${"0".repeat(32)}/attach\n`,
+      `/api/v1/jobs/${"0".repeat(33)}/attach`,
+      `/api/v1/jobs/${"A".repeat(32)}/attach`,
+      "/api/v1/workspaces/w-1/attach",
+    ]) {
+      expect(attachURL({ protocol: "https:", host: "h" }, path)).toBeUndefined();
+    }
   });
 });
 
@@ -242,7 +252,7 @@ class FakeTerm implements TermLike {
 
 // aBinding binds a terminal at an attach URL, or, with opens false, at none (a refused path).
 function aBinding(opens = true) {
-  const url = opens ? "wss://h/api/v1/jobs/l/attach" : undefined;
+  const url = opens ? "wss://h/api/v1/jobs/0123456789abcdef0123456789abcdef/attach" : undefined;
   const term = new FakeTerm();
   const endings: Ending[] = [];
   let socket: FakeSocket | undefined;
@@ -283,12 +293,14 @@ describe("a terminal's binding", () => {
     expect(endings.map((e) => e.code)).toEqual([closeMoved]);
   });
 
-  it("closes its session and lets every listener go when it is unbound", () => {
-    const { term, socket, unbind } = aBinding();
+  it("closes its session, lets every listener go and says nothing more when it is unbound", () => {
+    const { term, endings, socket, unbind } = aBinding();
     socket()!.open();
     unbind();
+    socket()!.end(closeNormal);
     expect(socket()!.closedWith).toEqual([closeNormal]);
     expect(term.disposed).toBe(3);
+    expect(endings).toEqual([]);
   });
 
   it("opens nothing at a path the page would not open, and says so", () => {
