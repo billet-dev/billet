@@ -239,6 +239,9 @@ type Options struct {
 	// Attach opens a terminal in a person's own running workspace over the edge
 	// (ADR-040); nil serves no attach, which the API answers as a route it has not.
 	Attach AttachSource
+	// JobAttach opens a terminal in a running job's VM for the person who triggered its
+	// run (#533, ADR-038), by the lease; nil serves none.
+	JobAttach AttachSource
 	// Browsers opens a running browser session's CDP for an application's key (#1022);
 	// nil serves no CDP route.
 	Browsers CDPSource
@@ -423,11 +426,12 @@ type route struct {
 
 func always(*Server) bool { return true }
 
-func (s *Server) attachOn() bool   { return s.opts.Attach != nil }
-func (s *Server) cdpOn() bool      { return s.opts.Browsers != nil }
-func (s *Server) viewsOn() bool    { return s.opts.Views != nil }
-func (s *Server) mcpOn() bool      { return s.tokensOn() && s.opts.Tokens.MCP != nil }
-func (s *Server) previewsOn() bool { return s.opts.Previews != nil }
+func (s *Server) attachOn() bool    { return s.opts.Attach != nil }
+func (s *Server) jobAttachOn() bool { return s.opts.JobAttach != nil }
+func (s *Server) cdpOn() bool       { return s.opts.Browsers != nil }
+func (s *Server) viewsOn() bool     { return s.opts.Views != nil }
+func (s *Server) mcpOn() bool       { return s.tokensOn() && s.opts.Tokens.MCP != nil }
+func (s *Server) previewsOn() bool  { return s.opts.Previews != nil }
 
 var edgeRoutes = []route{
 	// A BROWSER AT THE EDGE'S ORIGIN, and nothing below it: sent to sign in, or given the app
@@ -456,7 +460,11 @@ var edgeRoutes = []route{
 	// ATTACH, AHEAD OF THE API, behind its authentication: an upgrade the API's
 	// document cannot describe, decided by the API's own rule (ADR-040).
 	{"/api/v1/workspaces/{id}/attach", (*Server).attachOn, func(s *Server) http.Handler {
-		return s.attachGate(s.authenticated(http.HandlerFunc(s.attach), resourceAPI))
+		return s.attachGate(s.authenticated(s.attachTo(workspaceTerminal), resourceAPI))
+	}},
+	// A JOB'S VM'S TERMINAL, the same way, for the person who triggered its run (#533).
+	{"/api/v1/jobs/{lease}/attach", (*Server).jobAttachOn, func(s *Server) http.Handler {
+		return s.attachGate(s.authenticated(s.attachTo(jobTerminal), resourceAPI))
 	}},
 
 	// A BROWSER SESSION'S CDP, AHEAD OF THE API, behind its authentication: an upgrade

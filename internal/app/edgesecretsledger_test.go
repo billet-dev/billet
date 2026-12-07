@@ -170,7 +170,7 @@ func TestTheServedEdgeOffersWorkspaceSecrets(t *testing.T) {
 	cfg.Server.Edge = &config.EdgeConfig{Listen: "127.0.0.1:0", PublicURL: "http://127.0.0.1:7718"}
 
 	opts, _, _, err := edgeOptions(cfg, a, nil, Steering{}, func(string) string { return "" },
-		slog.New(slog.DiscardHandler))
+		slog.New(slog.DiscardHandler), nil)
 	if err != nil {
 		t.Fatalf("edgeOptions: %v", err)
 	}
