@@ -114,19 +114,22 @@ func (p *Provider) vmmAtLeast(ctx context.Context, floor [3]int) (string, bool, 
 // after its pause would leave a workspace its node can no longer reach.
 var minSuspendVersion = [3]int{1, 16, 2}
 
-// SuspendReady refuses a host whose VMM a suspension may not run on: one older than v1.16.2, which
-// is provider.ErrSuspendUnsupported and its node says it does not suspend, or one whose version cannot
-// be told, which refuses the suspension that asked and leaves what its node says alone.
+// SuspendReady refuses a host whose VMM a suspension may not run on: one older than v1.16.2, or one
+// that answers a version billet cannot read, which is how that binary answers every time, are each
+// provider.ErrSuspendUnsupported and its node says it does not suspend; one that would not answer (a
+// timeout, a failed exec) could not be told, which refuses the suspension that asked and leaves what
+// its node says alone.
 func (p *Provider) SuspendReady(ctx context.Context) error {
 	line, atLeast, err := p.vmmAtLeast(ctx, minSuspendVersion)
 
 	switch {
-	case err != nil && line == "":
+	case errors.Is(err, errVMMVersionUnread):
+		return fmt.Errorf("firecracker: %w: %s answered a version billet cannot read (%q), so a suspension "+
+			"cannot tell it is Firecracker v%d.%d.%d or later", provider.ErrSuspendUnsupported, p.execPath, line,
+			minSuspendVersion[0], minSuspendVersion[1], minSuspendVersion[2])
+	case err != nil:
 		return fmt.Errorf("firecracker: whether %s is one a suspension may run on could not be told: %w",
 			p.execPath, err)
-	case err != nil:
-		return fmt.Errorf("firecracker: whether %s is one a suspension may run on could not be told (%q): %w",
-			p.execPath, line, err)
 	case !atLeast:
 		return fmt.Errorf("firecracker: %w: %s is %s, and a suspension needs Firecracker v%d.%d.%d or later "+
 			"(firecracker#6100)", provider.ErrSuspendUnsupported, p.execPath, line, minSuspendVersion[0],

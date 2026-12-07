@@ -1611,7 +1611,7 @@ func TestASuspensionRunsOnlyOnAVMMThatKeepsItsGuestsVsockAcrossAPause(t *testing
 		"Firecracker v1.17.0\n":      "",
 		"Firecracker v1.16.1\n":      "needs Firecracker v1.16.2",
 		"Firecracker v1.16.2-rc.1\n": "needs Firecracker v1.16.2",
-		"Firecracker (unreleased)\n": "could not be told",
+		"Firecracker (unreleased)\n": "cannot read",
 		"":                           "could not be told",
 	} {
 		t.Run(answer, func(t *testing.T) {
@@ -1640,10 +1640,10 @@ func TestASuspensionRunsOnlyOnAVMMThatKeepsItsGuestsVsockAcrossAPause(t *testing
 				t.Errorf("SuspendReady of %q = %v, want refused saying %q", answer, err, says)
 			}
 
-			// PROVED TOO OLD IS UNSUPPORTED; COULD-NOT-TELL IS NOT.
-			if unsupported := errors.Is(err, provider.ErrSuspendUnsupported); unsupported != strings.Contains(says,
-				"needs") {
-				t.Errorf("SuspendReady of %q = %v: unsupported %t, want it only for a version proved too old",
+			// PROVED TOO OLD, OR ANSWERED UNREADABLY EVERY TIME, IS UNSUPPORTED; NO ANSWER IS NOT.
+			if unsupported := errors.Is(err, provider.ErrSuspendUnsupported); unsupported != (says != "" &&
+				says != "could not be told") {
+				t.Errorf("SuspendReady of %q = %v: unsupported %t, want it only for a version it read and refused",
 					answer, err, unsupported)
 			}
 		})
