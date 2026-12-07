@@ -3,6 +3,8 @@ package firecracker
 import (
 	"context"
 	"errors"
+	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -132,18 +134,140 @@ func TestNextInterruptionNamesAGuestOwedAnEndWithNoPool(t *testing.T) {
 	}
 }
 
-// markedDisk is a root disk whose pool has marked some disks.
+// markedDisk is a root disk whose pool has marked some disks. unmarked are the names whose
+// marks are gone by the time they are asked again, stillErr what asking again answers, and
+// stillAsks the names each ask again was given.
 type markedDisk struct {
 	RootDisk
-	lost []string
-	err  error
-	asks atomic.Int32
+	lost      []string
+	err       error
+	asks      atomic.Int32
+	unmarked  []string
+	stillErr  error
+	stillMu   sync.Mutex
+	stillAsks [][]string
 }
 
 func (d *markedDisk) LostWrites(context.Context) ([]string, error) {
 	d.asks.Add(1)
 
 	return d.lost, d.err
+}
+
+func (d *markedDisk) StillLost(_ context.Context, names []string) ([]string, error) {
+	d.stillMu.Lock()
+	d.stillAsks = append(d.stillAsks, slices.Clone(names))
+	d.stillMu.Unlock()
+
+	if d.stillErr != nil {
+		return nil, d.stillErr
+	}
+
+	var still []string
+
+	for _, name := range names {
+		if slices.Contains(d.lost, name) && !slices.Contains(d.unmarked, name) {
+			still = append(still, name)
+		}
+	}
+
+	return still, nil
+}
+
+// A GUEST NAMED FOR A FULL POOL IS ONE WHOSE MARK STILL STANDS ONCE THE GUESTS ARE LISTED
+// (#1493): LostWrites read the marks by name before the list, and a guest whose mark went since
+// (its volume discarded, its name launched again in the store or as a new volume) is not named,
+// while the next one is, from one ask of every name; marks that cannot be read again name no
+// guest at this poll.
+func TestOnlyAGuestStillMarkedOnceListedIsNamed(t *testing.T) {
+	t.Parallel()
+
+	listed := []*Instance{{ID: "ia", Name: "billet-a"}, {ID: "ib", Name: "billet-b"}}
+
+	disk := &markedDisk{lost: []string{"billet-a", "billet-b"}, unmarked: []string{"billet-a"}}
+	p := &Provider{disk: disk}
+
+	n := p.nextLost(t.Context(), disk, listed, disk.lost)
+	if n == nil || n.InstanceID != "ib" || n.Reason != lease.RootPoolFullReason {
+		t.Fatalf("named %+v, want only the guest still marked", n)
+	}
+
+	if len(disk.stillAsks) != 1 || strings.Join(disk.stillAsks[0], ",") != "billet-a,billet-b" {
+		t.Errorf("the marks were asked again as %v, want every name LostWrites answered, at once", disk.stillAsks)
+	}
+
+	// THE GUEST NOT NAMED IS NAMED AT THE NEXT POLL ONCE ITS MARK STANDS, not held off for a repeat.
+	disk.unmarked = nil
+	if n := p.nextLost(t.Context(), disk, listed, disk.lost); n == nil || n.InstanceID != "ia" {
+		t.Errorf("a guest whose mark stood at the next poll was named %+v, want ia at once", n)
+	}
+
+	unreadable := &markedDisk{lost: []string{"billet-a"}, stillErr: errors.New("the volumes stayed locked")}
+	q := &Provider{disk: unreadable, log: slog.New(slog.DiscardHandler)}
+
+	if n := q.nextLost(t.Context(), unreadable, listed, unreadable.lost); n != nil {
+		t.Errorf("a guest whose mark could not be read again was named %+v", n)
+	}
+}
+
+// orderedDisk is a root disk whose pool marked lost, and which writes down, in order
+// with the provider's list, when it was read and asked again.
+type orderedDisk struct {
+	RootDisk
+	lost  []string
+	mu    *sync.Mutex
+	steps *[]string
+}
+
+func (d orderedDisk) step(s string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	*d.steps = append(*d.steps, s)
+}
+
+func (d orderedDisk) LostWrites(context.Context) ([]string, error) {
+	d.step("lost")
+
+	return d.lost, nil
+}
+
+func (d orderedDisk) StillLost(_ context.Context, names []string) ([]string, error) {
+	d.step("still")
+
+	return names, nil
+}
+
+// THE MARKS ARE ASKED AGAIN AFTER THE GUESTS ARE LISTED (#1493), never before: a name launched
+// again between the marks' read and the list is caught only by an ask after the list.
+func TestNextInterruptionAsksTheMarksAgainAfterTheList(t *testing.T) {
+	poll := poolFullPoll
+	poolFullPoll = 10 * time.Millisecond
+	t.Cleanup(func() { poolFullPoll = poll })
+
+	var (
+		mu    sync.Mutex
+		steps []string
+	)
+
+	disk := orderedDisk{lost: []string{"billet-b"}, mu: &mu, steps: &steps}
+	list := func(context.Context) ([]*Instance, error) {
+		disk.step("list")
+
+		return []*Instance{{ID: "ib", Name: "billet-b"}}, nil
+	}
+
+	n, err := (&Provider{disk: disk, listForStops: list}).NextInterruption(t.Context())
+	if err != nil || n == nil || n.InstanceID != "ib" {
+		t.Fatalf("a marked guest was answered %+v, %v", n, err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+
+	if strings.Join(steps, ",") != "lost,list,still" {
+		t.Errorf("the provider read the marks, listed and asked again in the order %v", steps)
+	}
 }
 
 // THE PROVIDER NAMES A MARKED GUEST IT LISTS; IT WAITS WHILE NOTHING IS MARKED; A
@@ -184,7 +308,7 @@ func TestNextInterruptionNamesTheMarkedGuests(t *testing.T) {
 
 	failing := func(context.Context) ([]*Instance, error) { return nil, errors.New("jails unreadable") }
 	if n, err := (&Provider{disk: &markedDisk{lost: []string{"billet-a"}}, listForStops: failing}).
-		NextInterruption(t.Context()); n != nil || err == nil {
+		NextInterruption(t.Context()); n != nil || err == nil || !strings.Contains(err.Error(), "jails unreadable") {
 		t.Errorf("a listing that failed answered %+v, %v", n, err)
 	}
 }
@@ -196,6 +320,8 @@ type waitingDisk struct {
 	entered, release chan struct{}
 	once             *sync.Once
 }
+
+func (waitingDisk) StillLost(context.Context, []string) ([]string, error) { return nil, nil }
 
 func (d waitingDisk) LostWrites(context.Context) ([]string, error) {
 	d.once.Do(func() { close(d.entered) })
@@ -244,6 +370,132 @@ func TestAnOwedEndIsNotHeldBehindAPoolsRead(t *testing.T) {
 		}
 	case <-time.After(30 * time.Second):
 		t.Fatal("an owed end waited behind a pool's read")
+	}
+}
+
+// AN END OWED WHILE A LIST WAITS IS NAMED AT THE NEXT POLL (#1489): once a pool's read names a marked disk,
+// List takes the host's lifecycle lock, and an end owed while it waits would otherwise wait behind it.
+func TestAnOwedEndIsNotHeldBehindAList(t *testing.T) {
+	poll := poolFullPoll
+	poolFullPoll = 10 * time.Millisecond
+	t.Cleanup(func() { poolFullPoll = poll })
+
+	entered, release := make(chan struct{}), make(chan struct{})
+	t.Cleanup(func() { close(release) })
+
+	var once sync.Once
+
+	instances := []*Instance{{ID: "ia", Name: "billet-a"}, {ID: "ib", Name: "billet-b"}}
+	waiting := func(context.Context) ([]*Instance, error) { //nolint:unparam // a List, whose signature this stands in for
+		once.Do(func() { close(entered) })
+		<-release
+
+		return instances, nil
+	}
+	found := func(context.Context) ([]*Instance, error) { return instances, nil } //nolint:unparam // a List
+
+	type answer struct {
+		n   *provider.InterruptionNotice
+		err error
+	}
+
+	got := make(chan answer, 1)
+
+	go func() {
+		// OWED ONLY ONCE THE LIST HAS BEGUN, of another guest than the marked one.
+		n, err := (&Provider{disk: &markedDisk{lost: []string{"billet-b"}}, listForStops: waiting,
+			findForStops: finder(found), endingForStops: func() []string {
+				select {
+				case <-entered:
+					return []string{"billet-a"}
+				default:
+					return nil
+				}
+			}}).NextInterruption(t.Context())
+		got <- answer{n, err}
+	}()
+
+	// A FAILURE GUARD, never the condition: the list never returns until the test ends.
+	select {
+	case a := <-got:
+		if a.err != nil || a.n == nil || a.n.InstanceID != "ia" {
+			t.Fatalf("an owed end behind a waiting list was answered %+v, %v", a.n, a.err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("an owed end waited behind a list")
+	}
+}
+
+// ONE LIST AT A TIME (#1489): a List still waiting when a call returns is taken up by the next, never begun
+// again beside it, where it would queue ahead of the stop its notice asks for.
+func TestAListStillWaitingIsTakenUpByTheNextCall(t *testing.T) {
+	poll := poolFullPoll
+	poolFullPoll = 10 * time.Millisecond
+	t.Cleanup(func() { poolFullPoll = poll })
+
+	release := make(chan struct{})
+
+	var begun atomic.Int32
+
+	instances := []*Instance{{ID: "ib", Name: "billet-b"}}
+	waiting := func(context.Context) ([]*Instance, error) {
+		begun.Add(1)
+		<-release
+
+		return instances, nil
+	}
+
+	// OWED ONCE THE FIRST LIST HAS BEGUN, AND ONLY UNTIL THE FIRST CALL HAS ANSWERED: so the first call
+	// returns with its List waiting, and the next finds nothing owed.
+	var owed atomic.Bool
+
+	owed.Store(true)
+
+	p := &Provider{disk: &markedDisk{lost: []string{"billet-b"}}, listForStops: waiting,
+		findForStops: finder(func(context.Context) ([]*Instance, error) {
+			return []*Instance{{ID: "ia", Name: "billet-a"}}, nil
+		}),
+		endingForStops: func() []string {
+			if owed.Load() && begun.Load() > 0 {
+				return []string{"billet-a"}
+			}
+
+			return nil
+		}}
+
+	// THE FIRST CALL NAMES THE OWED END, its List still waiting.
+	if n, err := p.NextInterruption(t.Context()); err != nil || n == nil || n.InstanceID != "ia" {
+		t.Fatalf("the first call answered %+v, %v", n, err)
+	}
+
+	// THE NEXT TAKES THAT LIST UP once it answers, and begins none beside it.
+	owed.Store(false)
+
+	got := make(chan *provider.InterruptionNotice, 1)
+
+	go func() {
+		n, _ := p.NextInterruption(t.Context()) //nolint:errcheck // the notice is what this asserts
+
+		got <- n
+	}()
+
+	// A SECOND LIST, BEGUN BESIDE THE FIRST, is seen within the bound: the second call reaches its List as soon
+	// as its pool read answers, at once.
+	for deadline := time.Now().Add(500 * time.Millisecond); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		if n := begun.Load(); n > 1 {
+			t.Fatalf("%d Lists were begun, want the one taken up", n)
+		}
+	}
+
+	close(release)
+
+	select {
+	case n := <-got:
+		if n == nil || n.InstanceID != "ib" {
+			t.Fatalf("the next call answered %+v, want the marked guest", n)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the next call never took the List up")
 	}
 }
 
@@ -345,6 +597,8 @@ type countingDisk struct {
 	reads   *atomic.Int32
 	release chan struct{}
 }
+
+func (countingDisk) StillLost(context.Context, []string) ([]string, error) { return nil, nil }
 
 func (d countingDisk) LostWrites(context.Context) ([]string, error) {
 	d.reads.Add(1)

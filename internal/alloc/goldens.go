@@ -742,6 +742,37 @@ func readGoldenTx(ctx context.Context, q state.ReadOps, id string) (workspace.Go
 	return goldenFrom(row), nil
 }
 
+// RecordGoldenRevision records the barrier revision every fork of golden id proves, as a node
+// said it (#1321), over could-not-tell alone: a revision once recorded is never changed, and a
+// zero records nothing. It answers whether it was recorded now; a golden that already holds a
+// revision, or none at all, is no error.
+func (a *Allocator) RecordGoldenRevision(ctx context.Context, id string, revision int) (bool, error) {
+	if revision <= 0 {
+		return false, nil
+	}
+
+	var recorded bool
+
+	err := a.db.Tx(ctx, func(tx *sql.Tx) error {
+		if err := refuseIfSealed(ctx, tx); err != nil {
+			return err
+		}
+
+		n, err := state.WriteQueries(tx).RecordGoldenRevision(ctx, ledgerdb.RecordGoldenRevisionParams{
+			BarrierRevision: int64(revision), ID: id,
+		})
+		if err != nil {
+			return fmt.Errorf("alloc: record golden %s's revision: %w", id, err)
+		}
+
+		recorded = n == 1
+
+		return nil
+	})
+
+	return recorded, err
+}
+
 // goldenFrom is a golden's row as billet reads it. A record of its components that does not
 // read is that golden's could-not-tell, carried on it for the one start and display that
 // read it, never an error of every read of the golden: its lifecycle, the lists every other
@@ -767,7 +798,7 @@ func goldenFrom(r ledgerdb.Golden) workspace.Golden {
 		RequestedBy: r.RequestedBy, CreatedAt: r.CreatedAt, PublishedAt: r.PublishedAt,
 		RetiredAt: r.RetiredAt, RemovedAt: r.RemovedAt, Detail: r.Detail, Network: r.Network,
 		Application: r.Application, ApplicationCommit: r.ApplicationCommit, ApplicationDigest: r.ApplicationDigest,
-		Components: components,
+		Components: components, BarrierRevision: int(r.BarrierRevision),
 		Evidence: workspace.GoldenEvidence{
 			Deployment: r.Deployment, Builder: r.BuilderCompute, Scope: r.Scope, Disk: r.Disk,
 			Fingerprint: r.Fingerprint, Record: r.RecordDigest, State: r.StateDigest, Memory: r.MemoryDigest,

@@ -436,8 +436,8 @@ server:
   #   view_bandwidth: 4MiB
   #   # Refuse a session whose application, context and request name no list of
   #   # allowed hosts (#1031); an application's operator sets its list with
-  #   # `billet applications allowed-hosts`. No node enforces a list yet, so true
-  #   # refuses every session until one does.
+  #   # `billet applications allowed-hosts`. A listed session runs only on a node
+  #   # that enforces its list (wire 95).
   #   require_allowed_hosts: false
   #   # The sites a session runs at, each one of `sites:`: placed and started, and its
   #   # browser golden built, only on a node registered at one of them, and one not yet

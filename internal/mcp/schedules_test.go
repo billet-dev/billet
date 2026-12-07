@@ -107,6 +107,10 @@ func (b *schedulesBackend) Run(context.Context, string) (schedule.Run, error) {
 
 func (b *schedulesBackend) Timezone() string { return "UTC" }
 
+func (*schedulesBackend) GoldenTooOld(context.Context, *schedule.Schedule) bool {
+	return false
+}
+
 // WHAT A bypassPermissions SCHEDULE ASKS IS SET ONLY BY ITS OWNER'S OWN HAND (#1321): through
 // MCP it is never changed but to pause it or move it to another mode, and never fired; a
 // schedule in another mode is changed and fired as asked.

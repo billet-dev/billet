@@ -199,7 +199,7 @@ func TestAJobSummaryCarriesWhatTheListShows(t *testing.T) {
 	// The first job's runner started a job of run 4242, not the 9000 it was
 	// assigned; the second has no start recorded, so no run is known.
 	if err := a.RecordJobIdentity(t.Context(), leases[0].ID, HistoryJob{JobID: "job-" + leases[0].ID,
-		RunID: 4242}); err != nil {
+		RunID: 4242, QueuedAt: start.Add(-90 * time.Second)}); err != nil {
 		t.Fatalf("RecordJobIdentity: %v", err)
 	}
 	if err := a.RecordLeaseUsage(t.Context(), leases[0].ID, leases[0].Epoch, measuredUsage(), nil); err != nil {
@@ -229,6 +229,10 @@ func TestAJobSummaryCarriesWhatTheListShows(t *testing.T) {
 	if u == nil || u.CPUUserMicros != 45_000_000 || u.CPUSystemMicros != 5_000_000 ||
 		u.MemoryPeakBytes != 8<<30 || u.WindowMillis != 60_000 || !slices.Equal(u.Unmeasured, []string{UsageIO, UsageEnergy}) {
 		t.Errorf("usage = %+v; want the report recorded", u)
+	}
+	if started.GitHubQueuedAt != ts(start.Add(-90*time.Second)) || unstarted.GitHubQueuedAt != "" {
+		t.Errorf("GitHub's queue times %q and %q; want the recorded one and none", started.GitHubQueuedAt,
+			unstarted.GitHubQueuedAt)
 	}
 	if unstarted.Usage != nil {
 		t.Errorf("a job with no report has usage %+v", unstarted.Usage)

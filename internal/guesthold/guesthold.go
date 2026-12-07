@@ -64,6 +64,11 @@ const (
 	// Starts is a claim's word that every workspace restored from the guest starts the
 	// application's checkout services from the declaration its build recorded.
 	Starts = "starts"
+	// Revision asks a guest at its hold which barrier revision its billet runs, and answers
+	// with it: what every fork of a golden captured from it will prove (#1321), since a golden
+	// runs the barrier of the billet it was captured with. A guest whose billet predates it
+	// answers nothing and ends the connection, and stays held.
+	Revision = "revision"
 )
 
 // Why a guest is not unique, or cannot be a golden: a closed set, so a node names one
@@ -282,6 +287,9 @@ var (
 	// its claim: a guest whose billet predates the claim answers so, and so does one whose
 	// connection was cut there, which the caller tells apart by asking again.
 	ErrClaimUnanswered = errors.New("the guest's hold answered no claim")
+	// ErrRevisionUnanswered is a guest at its hold that ended the connection before a byte
+	// of its revision: one whose billet predates the question, or whose connection was cut.
+	ErrRevisionUnanswered = errors.New("the guest's hold answered no revision")
 	// ErrReleasedUnproved is a fork asked to prove itself that was already released,
 	// which this node never did before reading a proof. It is final.
 	ErrReleasedUnproved = errors.New("the fork was released before it proved itself unique")
@@ -483,6 +491,56 @@ func AskClaim(stream io.ReadWriter) (string, string, bool, error) {
 	}
 
 	return commit, digest, true, nil
+}
+
+// maxRevision bounds a revision a guest may say: far past any this billet will reach, and
+// short enough that no number it reads overflows.
+const maxRevision = 1 << 16
+
+// AskRevision reads a guest's "held" from stream and asks which barrier revision its billet
+// runs: what a golden captured from it proves at every fork. A guest that ends the connection
+// before a byte of its answer is ErrRevisionUnanswered, its billet older than the question or
+// its connection cut; one that answers anything but a revision is ErrNotHeld. The guest stays
+// held whatever it answers.
+func AskRevision(stream io.ReadWriter) (int, error) {
+	r := bufio.NewReader(stream)
+
+	first, err := ReadLine(r)
+	if err != nil {
+		return 0, fmt.Errorf("guesthold: read %q: %w", Held, err)
+	}
+
+	if err := refusalIn(first); err != nil {
+		return 0, err
+	}
+
+	if first != Held {
+		// NEVER QUOTED: the line is the guest's.
+		return 0, fmt.Errorf("%w: expected %q", ErrNotHeld, Held)
+	}
+
+	if _, err := io.WriteString(stream, Revision+"\n"); err != nil {
+		return 0, fmt.Errorf("guesthold: write %q: %w", Revision, err)
+	}
+
+	answer, err := ReadLine(r)
+
+	switch {
+	case errors.Is(err, io.EOF):
+		return 0, ErrRevisionUnanswered
+	case err != nil:
+		return 0, fmt.Errorf("guesthold: read the revision: %w", err)
+	}
+
+	word, number, _ := strings.Cut(answer, " ")
+
+	n, err := strconv.Atoi(number)
+	if word != Revision || err != nil || n < MinBarrierRevision || n > maxRevision || strconv.Itoa(n) != number {
+		// NEVER QUOTED: the line is the guest's.
+		return 0, fmt.Errorf("%w: the revision is not one", ErrNotHeld)
+	}
+
+	return n, nil
 }
 
 // isCommit is a whole commit's name as git writes one.
@@ -881,6 +939,14 @@ func Answer(stream io.ReadWriter, fork *Fork) (bool, error) {
 
 		if _, err := io.WriteString(stream, answer+"\n"); err != nil {
 			return false, fmt.Errorf("guesthold: write %q: %w", answer, err)
+		}
+
+		return false, nil
+	case got == Revision:
+		// THE REVISION THIS BILLET RUNS, a golden's and its forks' alike: asked at a capture,
+		// so what every fork of the golden will prove is known before one is restored.
+		if _, err := io.WriteString(stream, Revision+" "+strconv.Itoa(BarrierRevision)+"\n"); err != nil {
+			return false, fmt.Errorf("guesthold: write %q: %w", Revision, err)
 		}
 
 		return false, nil

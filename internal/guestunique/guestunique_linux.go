@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/junioryono/billet/internal/kmsg"
 )
 
 // fromRandom is crypto/rand's reader, which on Linux is getrandom: the kernel's RNG,
@@ -48,43 +50,13 @@ func New(logger *slog.Logger) (*Barrier, error) {
 	return b, nil
 }
 
-// readKernelLog reads every record the kernel's log still holds, oldest first, from
-// /dev/kmsg opened afresh, which starts at the oldest record kept: one record a read,
-// a record overwritten while it was read skipped (EPIPE), and the end EAGAIN.
+// readKernelLog reads every record the kernel's log still holds, oldest first (kmsg.Read):
+// a record overwritten while it was read is skipped, which the barrier, looking for one
+// record after its hold's, does not need to know.
 func readKernelLog() ([]Record, error) {
-	fd, err := unix.Open("/dev/kmsg", unix.O_RDONLY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
-	if err != nil {
-		return nil, err
-	}
-	defer unix.Close(fd)
+	log, err := kmsg.Read(logReadBound)
 
-	var records []Record
-
-	buf := make([]byte, 8192)
-	began := time.Now()
-
-	for {
-		// A LOG THAT DOES NOT END is not read to its end: every read counts, a record of
-		// another facility's and an overwritten one among them, and so does what passed.
-		if time.Since(began) > logReadBound {
-			return records, errors.New("the kernel's log did not end")
-		}
-
-		n, err := unix.Read(fd, buf)
-
-		switch {
-		case errors.Is(err, unix.EAGAIN):
-			return records, nil
-		case errors.Is(err, unix.EPIPE), errors.Is(err, unix.EINTR):
-			continue
-		case err != nil:
-			return records, err
-		}
-
-		if r, ok := parseRecord(buf[:n]); ok {
-			records = append(records, r)
-		}
-	}
+	return log.Records, err
 }
 
 // kill sends SIGKILL to pid through a descriptor that pins it, once same says the

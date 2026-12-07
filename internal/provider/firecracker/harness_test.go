@@ -1191,6 +1191,9 @@ type fakeHold struct {
 	noStarts   bool
 	// onClaim runs as a claim is asked, before it is answered.
 	onClaim func(instance string)
+	// says is the revision a guest answers when asked its revision at its hold (#1321); zero,
+	// it hangs up, as a guest whose billet predates the question does.
+	says int
 }
 
 // restored is a snapshot loaded into instance's VMM: a guest at its hold again, held
@@ -1341,6 +1344,23 @@ func (f *fakeHold) dial(ctx context.Context, instance string) (io.ReadWriteClose
 
 			if _, err := io.WriteString(guest, line+"\n"); err != nil {
 				f.record("unanswered " + instance)
+			}
+
+			return
+		}
+
+		// ITS REVISION, answered where it says one, and the guest still held.
+		if err == nil && line == guesthold.Revision {
+			f.mu.Lock()
+			says := f.says
+			f.mu.Unlock()
+
+			f.record("revision " + instance)
+
+			if says > 0 {
+				if _, err := io.WriteString(guest, guesthold.Revision+" "+strconv.Itoa(says)+"\n"); err != nil {
+					f.record("unanswered " + instance)
+				}
 			}
 
 			return

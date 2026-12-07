@@ -94,9 +94,12 @@ func startRefusal(err error) error {
 
 		return &api.ContextNotReady{}
 	// A LIST'S ANSWER BEFORE ROOM'S (#1031): a start that tried a golden for room and then met a
-	// list no node enforces says the list, which no retry changes.
+	// list no host enforces says the list, which no retry changes; and a deployment's requirement
+	// of one is the request's to mend, by naming one.
 	case errors.Is(err, alloc.ErrAllowedHostsRequired):
-		return api.ErrAllowedHostsRequired
+		return &api.BrowserRefusal{Reason: "this deployment requires every session to be held to a list of " +
+			"allowed hosts, and neither its application, its context nor the request names one; name one in " +
+			"allowed_hosts"}
 	case errors.Is(err, alloc.ErrAllowedHostsNotEnforced):
 		return api.ErrAllowedHostsNotEnforced
 	case errors.Is(err, alloc.ErrAllowedHostsConflict):

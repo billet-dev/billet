@@ -275,6 +275,12 @@ func TestBarrierVersionsAgree(t *testing.T) {
 			"would be placed a keep-alive session whose probe it is never sent", VersionBrowserProbe,
 			alloc.KeepAliveWireVersion)
 	}
+
+	if VersionBrowserHosts != alloc.BrowserHostsWireVersion {
+		t.Errorf("nodeapi.VersionBrowserHosts = %d, alloc.BrowserHostsWireVersion = %d: a host between the two "+
+			"would be placed a listed session whose start it is never sent", VersionBrowserHosts,
+			alloc.BrowserHostsWireVersion)
+	}
 	if MaxProfile != guestbrowser.MaxPack {
 		t.Errorf("nodeapi.MaxProfile = %d, guestbrowser.MaxPack = %d: a profile the engine packs would be "+
 			"refused on the wire, or the wire would carry one the engine refuses", MaxProfile, guestbrowser.MaxPack)

@@ -132,3 +132,16 @@ func (e *edgeSchedules) Run(ctx context.Context, id string) (schedule.Run, error
 }
 
 func (e *edgeSchedules) Timezone() string { return e.settings.Timezone }
+
+// GoldenTooOld reads the golden s's next run would start from, chosen as the schedule controller
+// chooses it (workspacectl.Requests.RunGolden), and reports whether its recorded revision is too
+// old for a scheduled run. A golden that cannot be read, or none, is could-not-tell: false.
+func (e *edgeSchedules) GoldenTooOld(ctx context.Context, s *schedule.Schedule) bool {
+	if e.req == nil {
+		return false
+	}
+
+	g, err := e.req.RunGolden(ctx, s.GoldenID, s.Repository, s.RepositoryID)
+
+	return err == nil && workspacectl.TooOldForRuns(g)
+}

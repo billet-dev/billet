@@ -57,10 +57,10 @@ type fakeNft struct {
 	// owners and replies answer listings of those maps, with none empty.
 	owners, replies string
 	jobs            string
-	// ports answers a listing of the bridge's ports map, and bridgePorts of the routed
-	// table's bridge_ports set, each empty when unset.
-	ports, bridgePorts string
-	denyHeld           bool
+	// ports answers a listing of the bridge's ports map, bridgePorts of the routed table's
+	// bridge_ports set and closedPorts of the bridge's closed_ports set, each empty when unset.
+	ports, bridgePorts, closedPorts string
+	denyHeld                        bool
 	// tableListing answers a listing of a whole table; with none, it cannot be read.
 	tableListing func(call string) string
 	// setListing replaces the denied set's listing.
@@ -207,6 +207,8 @@ func (f *fakeNft) run(_ context.Context, script string, args ...string) ([]byte,
 		return []byte(f.ports), nil
 	case strings.Contains(call, "list set inet billet_egress_routed bridge_ports"):
 		return []byte(cmp.Or(f.bridgePorts, `{"nftables":[{"set":{"elem":[]}}]}`)), nil
+	case strings.Contains(call, "list set bridge billet_egress closed_ports"):
+		return []byte(cmp.Or(f.closedPorts, `{"nftables":[{"set":{"elem":[]}}]}`)), nil
 	case strings.Contains(call, "list map"):
 		return []byte(anEmptyMap), nil
 	case strings.Contains(call, "list chain") && strings.Contains(call, "deny_"):
@@ -2039,6 +2041,9 @@ func enforcingEntries(call string, mark uint32) []string {
 		}
 	}
 
+	// THE TABLE ITSELF FIRST, as nft lists every table it holds.
+	family, name, _ := strings.Cut(strings.TrimSpace(table), " ")
+	entries = append([]string{`{"table":{"family":"` + family + `","name":"` + name + `"}}`}, entries...)
 	entries = append(entries, baseChains(call)...)
 
 	for chain, n := range workspacenet.ScriptRules(baseScript() + attachScript(guestRules(mark))) {
@@ -2056,7 +2061,7 @@ func enforcingEntries(call string, mark uint32) []string {
 // by shape, each rule's in order.
 var baseExprs = map[string][]any{
 	bridgeTable + " prerouting": {exprDispatch}, routedTable + " prerouting": {exprDispatch},
-	bridgeTable + " forward": {exprPortsIn, exprPortsOut}, routedTable + " port_l3": {exprPortL3},
+	bridgeTable + " forward": {exprClosedIn, exprClosedOut, exprPortsIn, exprPortsOut}, routedTable + " port_l3": {exprPortL3},
 }
 
 // ruleEntry is the i'th rule of chain (spelled "family table chain"), named name in its table, as nft
@@ -2415,8 +2420,7 @@ func TestAGuestWithAnUnreadableListIsClosedOffWhenItsRulesGo(t *testing.T) {
 	for _, want := range []string{
 		"add rule bridge billet_egress job_" + guestKey + " drop",
 		`add element bridge billet_egress guests { "` + guestTap + `" : jump job_` + guestKey + ` }`,
-		"add rule bridge billet_egress fwd_" + guestKey + " drop",
-		`add element bridge billet_egress ports { "` + guestTap + `" : jump fwd_` + guestKey + ` }`,
+		`add element bridge billet_egress closed_ports { "` + guestTap + `" }`,
 		`add element inet billet_egress_routed bridge_ports { "` + guestTap + `" }`, "add table bridge billet_egress",
 	} {
 		if !strings.Contains(all, want) {
