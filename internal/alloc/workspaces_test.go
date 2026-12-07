@@ -333,7 +333,7 @@ func TestAWorkspaceIsPlacedOnlyWhereItCanBeRestored(t *testing.T) {
 			Owner: "octocat", Organisation: "acme", OwnerID: 583231, OrganisationID: 9919, RepositoryID: 7777, Repository: "acme/test", Name: "rebuilt", GoldenID: g.ID,
 			CreatedBy: "test",
 		})
-		if !errors.Is(err, ErrNoCapacity) || !strings.Contains(err.Error(), "golden "+g.ID+" was built under another "+
+		if !errors.Is(err, ErrGoldenStale) || !strings.Contains(err.Error(), "golden "+g.ID+" was built under another "+
 			"Firecracker") || !strings.Contains(err.Error(), "rebuild it") {
 			t.Fatalf("a create where only another fingerprint has room = %v, want ErrNoCapacity saying the "+
 				"golden is to be rebuilt", err)

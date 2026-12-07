@@ -434,7 +434,8 @@ func TestASessionIsPlacedOnlyWhereItCanRun(t *testing.T) {
 			t.Errorf("a session on a host at wire %d = %v, want ErrNoCapacity", BrowserPublicWireVersion-1, err)
 		}
 
-		// ITS FINGERPRINT IS THE GOLDEN'S, so the golden is not stale.
+		// ITS FINGERPRINT IS THE GOLDEN'S, so the golden is not stale (the probe's own filters are
+		// TestABrowserGoldenIsStaleOnlyWhereARebuildPlacesIt's).
 		if err != nil && strings.Contains(err.Error(), "rebuild it") {
 			t.Errorf("a session on a host below the wire = %v, want its golden not called stale", err)
 		}
@@ -461,7 +462,7 @@ func TestASessionIsPlacedOnlyWhereItCanRun(t *testing.T) {
 		}
 
 		_, _, err = a.CreateBrowserSession(t.Context(), aSessionRequest(app, g))
-		if !errors.Is(err, ErrNoCapacity) || !strings.Contains(err.Error(), "golden "+g.ID+" was built under "+
+		if !errors.Is(err, ErrGoldenStale) || !strings.Contains(err.Error(), "golden "+g.ID+" was built under "+
 			"another Firecracker") || !strings.Contains(err.Error(), "rebuild it") {
 			t.Errorf("a session where only another fingerprint has room = %v, want ErrNoCapacity saying the "+
 				"golden is to be rebuilt", err)

@@ -221,10 +221,16 @@ func (a *Allocator) createSessionTx(ctx context.Context, tx *sql.Tx, req Browser
 		// golden alone (ErrNoEnforcingHost), so its caller tries an older golden before it answers.
 		enforcing := false
 
+		// couldOn says a host of fingerprints could run this golden, room, its own address and its
+		// wire aside.
+		couldOn := func(fingerprints map[string]bool, n nodeRow, c workspaceCaps) bool {
+			return c.browsers && a.browserSiteOffered(n.site) && n.provider == golden.Provider &&
+				c.store == golden.StoreID && fingerprints[n.name] && (golden.Shared || present[n.name])
+		}
+
 		node, site, cost, ok, err := a.placeWorkspaceCompute(ctx, tx, golden.VCPU, golden.Memory,
 			func(n nodeRow, c workspaceCaps) bool {
-				could := c.browsers && a.browserSiteOffered(n.site) && n.provider == golden.Provider &&
-					c.store == golden.StoreID && matching[n.name] && (golden.Shared || present[n.name])
+				could := couldOn(matching, n, c)
 				enforcing = enforcing || (could && n.wire >= BrowserHostsWireVersion)
 
 				return could && a.guestAdmits(c) && n.wire >= minWire
@@ -233,23 +239,22 @@ func (a *Allocator) createSessionTx(ctx context.Context, tx *sql.Tx, req Browser
 			return err
 		}
 
+		// A GOLDEN NO HOST CAN RESTORE ANY MORE is said apart, as a workspace's is, and before a
+		// listed session's want of a host that enforces its list, which no host of its fingerprint
+		// could be since none has it.
+		if !ok && a.goldenStale(ctx, tx, golden, matching, func(n nodeRow, c workspaceCaps) bool {
+			return couldOn(other, n, c) && a.guestAdmits(c) && n.wire >= minWire
+		}) {
+			return fmt.Errorf("%w (%w) for a browser session of golden %s: %s", ErrNoCapacity, ErrGoldenStale,
+				golden.ID, staleGoldenWords(golden))
+		}
+
 		if !ok && hosts != nil && !enforcing {
 			return fmt.Errorf("%w for a listed browser session of golden %s: %w: none is at node wire %d",
 				ErrNoCapacity, golden.ID, ErrNoEnforcingHost, BrowserHostsWireVersion)
 		}
 
 		if !ok {
-			// A GOLDEN NO HOST CAN RESTORE ANY MORE is said apart, as a workspace's is.
-			if _, _, _, stale, err := a.placeWorkspaceCompute(ctx, tx, golden.VCPU, golden.Memory,
-				func(n nodeRow, c workspaceCaps) bool {
-					return c.browsers && a.browserSiteOffered(n.site) && n.provider == golden.Provider &&
-						c.store == golden.StoreID && other[n.name] && (golden.Shared || present[n.name]) &&
-						a.guestAdmits(c) && n.wire >= minWire
-				}); err == nil && stale {
-				return fmt.Errorf("%w for a browser session of golden %s: %s", ErrNoCapacity, golden.ID,
-					staleGoldenWords(golden))
-			}
-
 			return fmt.Errorf("%w for a browser session of golden %s: no host that runs browser sessions on its "+
 				"store%s%s, with its fingerprint, has %d vCPU and %s free", ErrNoCapacity, golden.ID,
 				a.browserSiteWords(), a.guestWords(), golden.VCPU, golden.Memory)

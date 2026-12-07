@@ -515,6 +515,12 @@ func (c *Controller) start(ctx context.Context, run schedule.Run) error {
 		}
 
 		return c.close(ctx, run, schedule.OutcomeRefused, reason)
+	case errors.Is(err, alloc.ErrGoldenStale):
+		delete(c.tooOld, run.ID)
+		c.log.Warn("a scheduled run's workspace is from a golden no host can restore any more (#1678); rebuild "+
+			"it; asked again next pass", "run", run.ID)
+
+		return nil
 	case errors.Is(err, alloc.ErrNodeTooOld):
 		c.tooOld[run.ID] = true
 		c.log.Warn("a scheduled run's workspace has room only on hosts older than the control plane; upgrade "+
