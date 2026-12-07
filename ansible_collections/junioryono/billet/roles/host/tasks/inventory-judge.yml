@@ -1,0 +1,243 @@
+---
+# THE INVENTORY THIS CONVERGE APPLIES IS NEVER OLDER THAN THE ONE THE HOST LAST APPLIED
+# (#1651). On 2026-12-07 a deploy queued at 00:20 for an older commit reached its
+# converge at 04:13, after a newer inventory had been converged onto a node by hand, and
+# applied the older one: it removed the node's backup block, disabled its backup timer
+# and drained the node to do so. A workflow's own gate does not cover a laptop, a re-run
+# or a second workflow, so the host holds the line.
+#
+# RUN BY THE FLEET PLAYBOOK RIGHT AFTER THE EXCLUSION, in every play and before any role
+# changes the host; a dry run asks too, since judging only reads. A playbook of a
+# consumer's own that converges the host role alone includes this file after
+# prepare-exclusion and inventory-record.yml after its roles.
+#
+# THE REVISION is the inventory commit's committer time in Unix seconds: the operator's
+# or the workflow's `billet_inventory_revision` (with `billet_inventory_commit`) when
+# given, else read on the controller from the checkout the inventory is in. A checkout
+# whose inventory holds changes no commit holds is none supplied: HEAD's time would name
+# content that is not HEAD's. None supplied is allowed, said, and records nothing, so a
+# deployment that never names one converges as before.
+#
+# BILLET JUDGES (`billet converge-guard inventory judge`): equal and newer go on,
+# strictly older is refused naming both, and a record that cannot be read is refused
+# too; `billet_inventory_allow_older=true` is the way past both. A billet from before the
+# verb, or a host with no billet, cannot judge: the converge goes on while no record is
+# there, and is refused, with the same way past, while one is.
+
+# THE OVERRIDE AS AN OPERATOR TYPES IT: `-e billet_inventory_allow_older=true` arrives as a
+# string, which `| bool` reads; any other word is refused rather than read as false.
+- name: Validate the inventory revision's inputs
+  ansible.builtin.assert:
+    that:
+      - >-
+        billet_inventory_allow_older is boolean
+        or (billet_inventory_allow_older is string
+            and billet_inventory_allow_older | lower in ['true', 'false', 'yes', 'no'])
+      - billet_inventory_revision | string is match('^([1-9][0-9]{0,17})?\Z')
+      - billet_inventory_commit | string is match('^([0-9a-f]{40}|[0-9a-f]{64})?\Z')
+      - billet_inventory_commit | string | length == 0 or billet_inventory_revision | string | length > 0
+    fail_msg: >-
+      billet_inventory_revision is a commit's committer time in Unix seconds (or empty, to read it
+      from the inventory's checkout), billet_inventory_commit that commit's id (40 or 64 lower-case
+      hex digits, only beside a revision), and billet_inventory_allow_older true or false.
+
+# FOR EACH HOST, from the directory its own inventory is in: a play over two inventories
+# reads each one's checkout. An inventory with no directory (`-i host,`) names none.
+#
+# GIT AS THE ROLE READS IT, whatever the controller's configuration and language: no
+# signature lines before the format, git's own words, and no optional lock on the index
+# that a person's commit beside the converge would meet.
+- name: Read the inventory checkout's commit, whether its inventory is clean, and its flags
+  when:
+    - billet_inventory_revision | string | length == 0
+    - inventory_dir | default('', true) | length > 0
+  ansible.builtin.command:
+    argv: "{{ ['git', '-c', 'log.showSignature=false', '-C', inventory_dir] + item }}"
+  environment:
+    LC_ALL: C
+    GIT_OPTIONAL_LOCKS: "0"
+  loop:
+    - [log, -1, '--format=%ct %H']
+    # NEW FILES TOO, whatever status.showUntrackedFiles says.
+    - [status, --porcelain, --untracked-files=all, --, .]
+    # A FILE GIT IS TOLD NOT TO LOOK AT (assume-unchanged, a lower-case tag; skip-worktree,
+    # S) can hold changes status never shows.
+    - [ls-files, -v, --, .]
+    # THE INVENTORY FILE ITSELF in the commit: an ignored one is content no commit holds,
+    # which status never shows either.
+    - [ls-files, --error-unmatch, --, "{{ inventory_file | default(inventory_dir, true) }}"]
+  delegate_to: localhost
+  become: false
+  check_mode: false
+  changed_when: false
+  failed_when: false
+  register: billet_inventory_git
+
+# A REPOSITORY IS THERE when the inventory's directory or any above it holds a `.git`, a
+# directory or a file: only none anywhere is proved no repository, since git answers "not a
+# git repository" for a broken HEAD and a gitfile to nowhere too (git 2.43, 2026-12-07).
+- name: Look for a repository at or above the inventory's directory
+  when:
+    - billet_inventory_revision | string | length == 0
+    - inventory_dir | default('', true) | length > 0
+  vars:
+    billet_inventory_parts: "{{ (inventory_dir | realpath).split('/') }}"
+  ansible.builtin.stat:
+    path: "{{ (billet_inventory_parts[:item] | join('/')) or '/' }}/.git"
+    follow: false
+    get_checksum: false
+  loop: "{{ range(billet_inventory_parts | length, 0, -1) | list }}"
+  delegate_to: localhost
+  become: false
+  check_mode: false
+  failed_when: false
+  register: billet_inventory_dotgit
+
+# THREE ANSWERS FROM THE CHECKOUT: a clean commit names the revision; no repository at or
+# above the inventory, a change no commit holds, or no directory at all names none; any
+# other failure (another account's checkout git refuses, git missing, a broken repository,
+# a `.git` that could not be examined) is could-not-tell, which refuses below rather than
+# converge unheld.
+- name: Note the inventory this converge applies
+  vars:
+    billet_inventory_answers: "{{ billet_inventory_git.results | default([]) }}"
+    billet_inventory_git_rc: "{{ billet_inventory_answers | map(attribute='rc', default=1) | list }}"
+    billet_inventory_head: "{{ (billet_inventory_answers[0].stdout | default('')) | trim }}"
+    billet_inventory_explicit: "{{ billet_inventory_revision | string | length > 0 }}"
+    billet_inventory_dotgit_seen: >-
+      {{ (billet_inventory_dotgit.results | default([])
+          | selectattr('stat', 'defined') | selectattr('stat.exists') | list | length > 0)
+         or (billet_inventory_dotgit.results | default([]) | rejectattr('stat', 'defined') | list | length > 0) }}
+    billet_inventory_no_checkout: >-
+      {{ inventory_dir | default('', true) | length == 0
+         or ((billet_inventory_git_rc[0] | default(1)) != 0 and not billet_inventory_dotgit_seen | bool) }}
+    billet_inventory_from_checkout: >-
+      {{ not billet_inventory_explicit | bool
+         and not billet_inventory_no_checkout | bool
+         and billet_inventory_git_rc[0] == 0 and billet_inventory_git_rc[1] == 0 and billet_inventory_git_rc[2] == 0
+         and billet_inventory_head is match('^[1-9][0-9]{0,17} ([0-9a-f]{40}|[0-9a-f]{64})\Z') }}
+    billet_inventory_hidden_flags: >-
+      {{ (billet_inventory_answers[2].stdout_lines | default(['x'])) | select('match', '^([a-z]|S) ') | list }}
+    billet_inventory_dirty: >-
+      {{ billet_inventory_from_checkout | bool
+         and ((billet_inventory_answers[1].stdout | default('x')) | trim | length > 0
+              or billet_inventory_hidden_flags | length > 0
+              or (billet_inventory_git_rc[3] | default(1)) != 0) }}
+  ansible.builtin.set_fact:
+    billet_inventory_applied_revision: >-
+      {{ billet_inventory_revision | string if billet_inventory_explicit | bool
+         else (billet_inventory_head.split(' ')[0]
+               if billet_inventory_from_checkout | bool and not billet_inventory_dirty | bool else '') }}
+    billet_inventory_applied_commit: >-
+      {{ billet_inventory_commit | string if billet_inventory_explicit | bool
+         else (billet_inventory_head.split(' ')[1]
+               if billet_inventory_from_checkout | bool and not billet_inventory_dirty | bool else '') }}
+    billet_inventory_checkout_unread: >-
+      {{ not billet_inventory_explicit | bool and not billet_inventory_no_checkout | bool
+         and not billet_inventory_from_checkout | bool }}
+    billet_inventory_unsupplied_why: >-
+      {{ '' if billet_inventory_explicit | bool or (billet_inventory_from_checkout | bool
+                                                     and not billet_inventory_dirty | bool)
+         else ('the inventory holds changes no commit holds, or a file git is told not to look at, or is '
+               ~ 'itself no file the commit holds' if billet_inventory_dirty | bool
+               else ('git could not read the checkout the inventory is in, and the override goes past it'
+                     if not billet_inventory_no_checkout | bool
+                     else 'the inventory is in no git repository')) }}
+    billet_inventory_git_said: >-
+      {{ billet_inventory_git.results | default([])
+         | map(attribute='stderr', default='') | map('trim') | select | join('; ')
+         ~ ' ' ~ (billet_inventory_git.results | default([]) | map(attribute='msg', default='')
+                  | select('match', '.*(No such file|not found).*') | first | default('')) }}
+
+- name: Refuse an inventory whose checkout git could not read
+  ansible.builtin.assert:
+    that: not billet_inventory_checkout_unread | bool or billet_inventory_allow_older | bool
+    fail_msg: >-
+      Refusing to converge {{ inventory_hostname }}: git could not read the checkout the inventory is in
+      ({{ inventory_dir | default('') }}: {{ billet_inventory_git_said | trim }}), so whether this inventory is older
+      than the one the host last applied cannot be told. Fix the checkout, give billet_inventory_revision,
+      or converge with billet_inventory_allow_older=true.
+
+- name: Ask billet whether this host may take this inventory
+  when: billet_exclusion_answerer | default('') | length > 0
+  ansible.builtin.command:
+    argv: >-
+      {{ [billet_exclusion_answerer, 'converge-guard', 'inventory', 'judge']
+         + (['--revision', billet_inventory_applied_revision] if billet_inventory_applied_revision | length > 0 else [])
+         + (['--commit', billet_inventory_applied_commit] if billet_inventory_applied_commit | length > 0 else [])
+         + (['--allow-older'] if billet_inventory_allow_older | bool else []) }}
+    expand_argument_vars: false
+  become: "{{ billet_exclusion_become | bool }}"
+  check_mode: false
+  changed_when: false
+  failed_when: false
+  register: billet_inventory_judged
+
+# A BILLET FROM BEFORE THE VERB says so in these words, and answers nothing else.
+- name: Note whether billet judged the inventory
+  ansible.builtin.set_fact:
+    billet_inventory_billet_judged: >-
+      {{ billet_inventory_judged is not skipped
+         and not ((billet_inventory_judged.rc | default(1)) != 0
+                  and (billet_inventory_judged.stdout | default('')) | length == 0
+                  and 'unknown converge-guard command "inventory"' in (billet_inventory_judged.stderr | default(''))) }}
+
+- name: Read billet's judgement
+  when: billet_inventory_billet_judged | bool
+  ansible.builtin.set_fact:
+    billet_inventory_answer: "{{ billet_inventory_judged.stdout | junioryono.billet.from_json_strict }}"
+
+- name: Refuse an inventory billet refused or answered nothing billet writes
+  when: billet_inventory_billet_judged | bool
+  ansible.builtin.assert:
+    that:
+      - billet_inventory_answer is mapping
+      - billet_inventory_answer.schema | default(0) == 1
+      - billet_inventory_answer.verdict | default('') is string
+      - >-
+        (billet_inventory_judged.rc == 0
+         and billet_inventory_answer.verdict in ['none', 'unsupplied', 'newer', 'equal', 'older-allowed',
+                                                 'unreadable-allowed'])
+    fail_msg: >-
+      Refusing to converge {{ inventory_hostname }}:
+      {{ billet_inventory_answer.reason | default(billet_inventory_judged.stderr | default('billet answered nothing')) }}
+
+# NO BILLET TO JUDGE: the record's presence is read, and a record no billet here can
+# judge refuses, since it may say this inventory is older.
+- name: Read whether this host records an applied inventory its billet cannot judge
+  when: not billet_inventory_billet_judged | bool
+  ansible.builtin.stat:
+    path: "{{ billet_exclusion_root }}/inventory.json"
+    follow: false
+    get_checksum: false
+  become: "{{ billet_exclusion_become | bool }}"
+  check_mode: false
+  register: billet_inventory_unjudged_record
+  failed_when: false
+
+- name: Refuse an applied inventory record no billet here can judge
+  when: not billet_inventory_billet_judged | bool
+  ansible.builtin.assert:
+    that:
+      - >-
+        billet_inventory_allow_older | bool
+        or (billet_inventory_unjudged_record.stat is defined and not billet_inventory_unjudged_record.stat.exists
+            and not billet_inventory_unjudged_record.failed | default(false))
+    fail_msg: >-
+      Refusing to converge {{ inventory_hostname }}: {{ billet_exclusion_root }}/inventory.json records the
+      inventory this host last applied (or whether it does cannot be read), and the billet here is too old
+      to judge this one against it. Converge with billet_inventory_allow_older=true to go on regardless.
+
+- name: Say the converge is not held to an inventory revision
+  when: billet_inventory_applied_revision | length == 0
+  ansible.builtin.debug:
+    msg: >-
+      WARNING: this converge names no inventory revision ({{ billet_inventory_unsupplied_why }}), so it is
+      not held to the inventory {{ inventory_hostname }} last applied, and records none.
+
+- name: Say the converge goes past the host's record on the operator's word
+  when:
+    - billet_inventory_billet_judged | bool
+    - billet_inventory_answer.verdict in ['older-allowed', 'unreadable-allowed']
+  ansible.builtin.debug:
+    msg: "WARNING: {{ billet_inventory_answer.reason }}"

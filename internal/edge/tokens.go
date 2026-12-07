@@ -229,7 +229,7 @@ func (s *Server) tokenBearer(ctx context.Context, raw, resource string) (*webaut
 	}
 
 	p := webauth.Principal{Kind: webauth.KindGitHub, Issuer: "github", Subject: t.Subject, SubjectID: t.SubjectID,
-		DisplayName: t.DisplayName, TokenID: t.ID}
+		DisplayName: t.DisplayName, TokenID: t.ID, TokenClient: t.ClientID}
 
 	g := webauth.NewTokenGrant(s.base, p, t.Resource, strings.Fields(t.Scope), expires) //nolint:contextcheck // a grant lives as long as the edge, not the request that made it
 	s.inflight.add(t.ID, g)

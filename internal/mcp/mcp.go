@@ -130,6 +130,13 @@ type (
 		Ref             string  `json:"ref,omitempty" jsonschema:"the branch, tag or whole commit the checkout is cloned at; empty is the repository's default branch, or with resume the branch its workspace's guest last said it was on"`
 		Resume          *string `json:"resume,omitempty" jsonschema:"a conversation of yours, by its id (a UUID), that the new workspace's agent resumes; one none of your open workspaces still holds"`
 		AcceptUnsettled bool    `json:"accept_unsettled,omitempty" jsonschema:"with resume, go on from what your home holds of a conversation whose workspace was stopped before its home was written back, whose latest turns may be missing; without it, such a resume is refused"`
+		Prompt          string  `json:"prompt,omitempty" jsonschema:"a task for the new workspace's agent, at most 8 KiB; recorded waiting for the workspace's owner to confirm outside MCP, never asked of the agent from here"`
+		PermissionMode  string  `json:"permission_mode,omitempty" jsonschema:"with prompt, auto (the default) or acceptEdits, the mode the task runs in once confirmed; never bypassPermissions from here"`
+	}
+	taskArgs struct {
+		ID             string `json:"id" jsonschema:"the id of one of your workspaces"`
+		Prompt         string `json:"prompt" jsonschema:"the task for its agent, at most 8 KiB"`
+		PermissionMode string `json:"permission_mode,omitempty" jsonschema:"auto (the default) or acceptEdits, the mode the task runs in once confirmed; never bypassPermissions from here"`
 	}
 	forkArgs struct {
 		ID     string `json:"id" jsonschema:"the id of the running workspace to fork"`
@@ -167,14 +174,35 @@ func tools(ops *api.WorkspaceOps) []tool {
 			"to, from its newest golden or the one named, its checkout a clone of the repository at the ref named " +
 			"or its default branch. With resume, its agent resumes that conversation of yours, one a removed " +
 			"workspace held, never --continue. The control plane starts it; get_workspace says when it runs, what " +
-			"became of its clone, and which conversation its agent was asked to start on. A task for its agent " +
-			"cannot be given from here yet, since an agent is asked nothing on a connector's word alone: its " +
-			"owner gives one in billet's app, through the API's create (prompt), or with `billet ws new --prompt`.",
+			"became of its clone, and which conversation its agent was asked to start on. A prompt is a task for " +
+			"its agent that is NOT asked of it from here: an agent is asked nothing on a connector's word alone, so " +
+			"the task is recorded waiting for the workspace's owner, who confirms or discards it in billet's app, " +
+			"through the API, or with `billet ws agent task confirm`; get_workspace shows it waiting.",
 			Annotations: &sdk.ToolAnnotations{Title: "Create a workspace", DestructiveHint: boolPtr(false),
 				OpenWorldHint: boolPtr(false)}},
 			func(ctx context.Context, g *webauth.Grant, in createArgs) (api.WorkspaceResponse, *api.Refusal) {
-				return ops.Create(ctx, g, api.CreateWorkspaceRequest{Repository: in.Repository, Name: in.Name,
-					Golden: in.Golden, Ref: in.Ref, Resume: in.Resume, AcceptUnsettled: in.AcceptUnsettled})
+				if refused := taskModeHere(in.Prompt, in.PermissionMode); refused != nil {
+					return api.WorkspaceResponse{}, refused
+				}
+
+				// RECORDED, NEVER GIVEN: a prompt waits for the workspace's owner (#1623).
+				return ops.CreateAsking(ctx, g, api.CreateWorkspaceRequest{Repository: in.Repository, Name: in.Name,
+					Golden: in.Golden, Ref: in.Ref, Resume: in.Resume, AcceptUnsettled: in.AcceptUnsettled,
+					Prompt: in.Prompt, PermissionMode: in.PermissionMode})
+			}),
+		add(sdk.Tool{Name: "give_workspace_task", Description: "Ask a task of the agent of one of your workspaces. " +
+			"It is NOT asked of the agent from here: an agent is asked nothing on a connector's word alone, so the " +
+			"task is recorded waiting for the workspace's owner, who confirms or discards it in billet's app, " +
+			"through the API, or with `billet ws agent task confirm`; one task waits at a time, and get_workspace " +
+			"shows it.",
+			Annotations: &sdk.ToolAnnotations{Title: "Ask a workspace's agent a task", DestructiveHint: boolPtr(false),
+				OpenWorldHint: boolPtr(false)}},
+			func(ctx context.Context, g *webauth.Grant, in taskArgs) (api.WaitingTask, *api.Refusal) {
+				if refused := taskModeHere(in.Prompt, in.PermissionMode); refused != nil {
+					return api.WaitingTask{}, refused
+				}
+
+				return ops.AskTask(ctx, g, in.ID, in.Prompt, in.PermissionMode)
 			}),
 		add(sdk.Tool{Name: "fork_workspace", Description: "Fork one of your running workspaces: a new workspace " +
 			"with a copy of its checkout, on a branch of its own.",

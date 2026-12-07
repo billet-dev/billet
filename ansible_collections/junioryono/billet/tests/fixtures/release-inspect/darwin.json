@@ -29,6 +29,7 @@
       "unknown": "no endpoint receipt on this platform"
     },
     "installed_endpoint": null,
+    "inventory": null,
     "node_effective_name": null,
     "node_name": null,
     "node_trust": null,

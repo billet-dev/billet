@@ -30,7 +30,15 @@ type deviceEntryPage struct{ Person, UserCode, FormToken string }
 
 func (deviceEntryPage) name() string { return "device-entry" }
 
-type deviceConfirmPage struct{ Person, UserCode, Address, AskedAt, Resource, FormToken string }
+type deviceConfirmPage struct {
+	Person, UserCode, Address, AskedAt, Resource, FormToken string
+	// Elsewhere says the approving browser's address is not the one the code was asked
+	// from, as this edge saw both: a warning, never a refusal, since a person may approve
+	// a sign-in on a server from their laptop. Unsure says the edge cannot tell, the code
+	// asked from its own host's loopback (a proxy's or a tunnel's), which is never read
+	// as the same address.
+	Elsewhere, Unsure bool
+}
 
 func (deviceConfirmPage) name() string { return "device-confirm" }
 
@@ -59,7 +67,8 @@ var pages = template.Must(template.New("pages").Parse(`
 {{define "consent"}}{{template "head" "Approve a client"}}
 <h1>Approve a client?</h1>
 <p>You are signed in as <strong>{{.Person}}</strong>.</p>
-{{if .CLI}}<p><strong>billet's command line</strong> asks to act on your workspaces on this control plane.</p>
+{{if .CLI}}<p><strong>billet's command line</strong> asks to act on your workspaces on this control plane. Approve only a sign-in <code>billet ws login</code> started in your own terminal, just now: any program on your computer can ask as billet's command line.</p>
+<p>This sign-in is your own hand, as this browser is: unlike a connector's, it gives your workspaces' agents tasks and confirms tasks a connector asked, resumes and fires a schedule in auto or acceptEdits, and sets bypassPermissions, with nobody asked again.</p>
 {{else}}<p>A client that calls itself <strong>{{.Client}}</strong> asks to act on your workspaces on this control plane. That name is the client's own claim; what this control plane knows is where the approval goes:</p>
 <p><code>{{.Origin}}</code></p>{{end}}
 <p>It may list, create, fork, suspend, resume and remove <em>your</em> workspaces ({{.Scope}}), through <code>{{.Resource}}</code>, until you or an operator revoke it. Approve only a client you just started yourself.</p>
@@ -86,7 +95,10 @@ var pages = template.Must(template.New("pages").Parse(`
 <p>You are signed in as <strong>{{.Person}}</strong>.</p>
 <p><strong>billet's command line</strong> asked to act on your workspaces, through <code>{{.Resource}}</code>:</p>
 <ul><li>code <strong>{{.UserCode}}</strong></li><li>from address <code>{{.Address}}</code>, as this control plane saw it (a proxy's, if one is in front of it)</li><li>at {{.AskedAt}}</li></ul>
-<p><strong>Approve only a code you started yourself, just now.</strong> Somebody who sends you a code is asking for your workspaces.</p>
+<p><strong>Approve only a code <code>billet ws</code> showed in your own terminal, just now.</strong> Somebody, or some program, that sends you a code is asking for your workspaces.</p>
+{{if .Unsure}}<p>This control plane cannot tell where the code was asked from: a proxy or a tunnel on its own host stands in front of it.</p>
+{{else if .Elsewhere}}<p><strong>This code was asked for from another address than this browser's.</strong> If you did not run <code>billet ws login</code> yourself, on that machine, deny it: whoever sent you this code or link is asking for your own hand.</p>
+{{end}}<p>This sign-in is your own hand, as this browser is: unlike a connector's, it gives your workspaces' agents tasks and confirms tasks a connector asked, resumes and fires a schedule in auto or acceptEdits, and sets bypassPermissions, with nobody asked again.</p>
 <form method="post" action="/oauth/device">
 <input type="hidden" name="user_code" value="{{.UserCode}}">
 <input type="hidden" name="form_token" value="{{.FormToken}}">

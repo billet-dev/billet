@@ -2561,6 +2561,7 @@ host.authority.rotation_in_progress
 host.deployment_id
 host.endpoint_receipt.presence
 host.installed_endpoint
+host.inventory
 host.node_effective_name
 host.node_name
 host.node_trust
@@ -2831,6 +2832,7 @@ host.authority
 host.deployment_id.unknown
 host.endpoint_receipt.presence
 host.installed_endpoint
+host.inventory
 host.node_effective_name
 host.node_name
 host.node_trust
@@ -2946,6 +2948,7 @@ host.authority
 host.deployment_id
 host.endpoint_receipt.presence
 host.installed_endpoint
+host.inventory
 host.node_effective_name
 host.node_name
 host.node_trust.cas

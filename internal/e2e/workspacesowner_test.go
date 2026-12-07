@@ -45,6 +45,27 @@ type ownerStack struct {
 func newOwnerStack(t *testing.T, extra ...stackOpt) *ownerStack {
 	t.Helper()
 
+	host := simulated.NewHost()
+	gate := &gatedProvider{}
+
+	o := newOwnerStackOn(t, workspaceStackOpts(host, gate), func() *config.WorkspacesConfig {
+		return &config.WorkspacesConfig{GoldenImages: []string{workspaceImage},
+			MaxVCPU: workspaceVCPU, MaxMemory: workspaceMemory,
+			Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: workspaceAllow},
+				PreviewPorts: workspacePorts}}
+	}, extra...)
+	o.host = host
+
+	return o
+}
+
+// newOwnerStackOn is newOwnerStack over backend's options, its workspaces configured as
+// workspaces says: a real backend's (#1623's live run) as well as the simulated one's.
+func newOwnerStackOn(t *testing.T, backend []stackOpt, workspaces func() *config.WorkspacesConfig,
+	extra ...stackOpt,
+) *ownerStack {
+	t.Helper()
+
 	gh := newSignInGitHub(t, "acme/test")
 	certPath, keyPath, pool := edgeCertificate(t)
 
@@ -63,14 +84,9 @@ func newOwnerStack(t *testing.T, extra ...stackOpt) *ownerStack {
 	origin := "https://" + addr
 	gh.registers(origin + "/auth/github/callback")
 
-	host := simulated.NewHost()
-	gate := &gatedProvider{}
-	opts := append(workspaceStackOpts(host, gate), withEdgeGitHub(gh.srv.URL), withEdgeListener(ln),
+	opts := append(append([]stackOpt(nil), backend...), withEdgeGitHub(gh.srv.URL), withEdgeListener(ln),
 		withConfigure(func(c *config.Config) {
-			c.Server.Workspaces = &config.WorkspacesConfig{GoldenImages: []string{workspaceImage},
-				MaxVCPU: workspaceVCPU, MaxMemory: workspaceMemory,
-				Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: workspaceAllow},
-					PreviewPorts: workspacePorts}}
+			c.Server.Workspaces = workspaces()
 			c.GitHub = &config.GitHubConfig{Org: "acme", AppID: 12345, InstallationID: 67890}
 			c.Server.Edge = &config.EdgeConfig{Listen: addr, PublicURL: origin,
 				TLS:    &config.EdgeTLSConfig{CertFile: certPath, KeyFile: keyPath},
@@ -79,7 +95,7 @@ func newOwnerStack(t *testing.T, extra ...stackOpt) *ownerStack {
 		}))
 
 	return &ownerStack{stack: newStack(t, append(opts, extra...)...), gh: gh, origin: origin, certPath: certPath,
-		pool: pool, host: host}
+		pool: pool}
 }
 
 func (o *ownerStack) browser(t *testing.T) *browser {

@@ -57,8 +57,11 @@ const headerSize = 9
 const (
 	// MaxPayload bounds a data frame's payload, as a relay frame's is.
 	MaxPayload = relay.MaxFrame
-	// MaxOpen bounds what an open names.
-	MaxOpen = 4 << 10
+	// MaxOpen bounds what an open names: an owner's task (#1623) the most, its prompt of at most
+	// 16 KiB as JSON writes it (schedule.MaxPromptEncoded) and the rest of its open, which the
+	// plane sends only to a node at nodeapi.VersionAgentTask, whose mux takes it; every other
+	// open stays within the 4 KiB an older node's takes.
+	MaxOpen = 20 << 10
 	// maxRefusalCode and maxRefusalReason bound a refusal's code and reason.
 	maxRefusalCode   = 32
 	maxRefusalReason = 512

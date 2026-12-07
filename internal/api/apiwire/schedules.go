@@ -75,8 +75,8 @@ type ScheduleResponse struct {
 	// no schedule is saved in any more: its runs are refused (mode_unsaved) until its owner
 	// saves it in another.
 	PermissionNote string `json:"permission_note,omitempty"`
-	// Confirmation is said beside a paused schedule in auto: it runs nothing until its owner
-	// resumes it, outside MCP (#1321).
+	// Confirmation is said beside a paused schedule in auto or acceptEdits: it runs nothing
+	// until its owner resumes it by their own hand (#1321, #1623).
 	Confirmation string `json:"confirmation,omitempty"`
 	// GoldenNote is said beside a schedule whose next run's golden is recorded too old for a
 	// scheduled run (#1321): its runs end golden_too_old until the golden is built again. Said
