@@ -196,7 +196,7 @@ func TestAJobsTerminalIsHeldToTheGatewaysRules(t *testing.T) {
 		kind   attachKind
 		reason string
 	}{{jobTerminal, reasonJobGone}, {workspaceTerminal, reasonMoved}} {
-		code, reason := ar.srv.attachClose(g, &Attachment{Life: context.Background()}, &attachEnd{moved: true}, tc.kind)
+		code, reason := ar.srv.attachClose(g, &Attachment{Life: t.Context()}, &attachEnd{moved: true}, tc.kind)
 		if code != websocket.CloseMoved || reason != tc.reason {
 			t.Errorf("%s: closed %d %q; want %d %q", tc.kind.param, code, reason, websocket.CloseMoved, tc.reason)
 		}
