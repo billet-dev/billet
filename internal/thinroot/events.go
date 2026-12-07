@@ -71,32 +71,38 @@ var errEventsMoving = errors.New("thinroot: the root pool's events kept moving w
 // A NEW BOOT, ANOTHER POOL DEVICE, A COUNT THAT WENT BACK OR NO RECORD starts the record
 // again from now, judging nothing before it: a pool device is removed only once no
 // volume holds it open, so no guest wrote to the one counted before.
-func (d *Disk) judgeEvents(ctx context.Context, src eventSource, reg *thinpool.Registry) error {
+//
+// A LOG THAT CANNOT BE READ IS NEVER RECORDED PAST: the judgement is an error, could not
+// tell, and the next reading reads it again, so a read that failed for a moment neither
+// leaves an episode unjudged nor leaves its lines to be judged later against guests that
+// were not there. It answers whether it marked the pool's volumes.
+func (d *Disk) judgeEvents(ctx context.Context, src eventSource, reg *thinpool.Registry) (bool, error) {
 	boot, err := d.bootID()
 	if err != nil {
-		return fmt.Errorf("thinroot: this boot cannot be named, so the root pool's events are not judged: %w", err)
+		return false, fmt.Errorf("thinroot: this boot cannot be named, so the root pool's events are not judged: %w",
+			err)
 	}
 
 	rec, recorded, err := ReadEvents(d.dir)
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	for try := 0; ; try++ {
 		before, err := src.Events(ctx)
 		if err != nil {
-			return err
+			return false, err
 		}
 
 		if recorded && rec.Boot == boot && rec.Device == before.Device && rec.Count == before.Count {
-			return nil
+			return false, nil
 		}
 
 		log, logErr := d.kernelLog()
 
 		after, err := src.Events(ctx)
 		if err != nil {
-			return err
+			return false, err
 		}
 
 		// THE COUNT READ ON BOTH SIDES OF THE LOG, so no line is taken for an event the
@@ -106,16 +112,24 @@ func (d *Disk) judgeEvents(ctx context.Context, src eventSource, reg *thinpool.R
 				continue
 			}
 
-			return errEventsMoving
+			return false, errEventsMoving
+		}
+
+		if logErr != nil || !log.Read {
+			return false, fmt.Errorf("%w: %w", errLogUnread, errors.Join(logErr, errors.New("it held no record")))
 		}
 
 		if !recorded || rec.Boot != boot || rec.Device != after.Device || after.Count < rec.Count {
-			return d.startEvents(rec, boot, after, log)
+			return false, d.startEvents(rec, boot, after, log)
 		}
 
-		return d.judgeAdvance(ctx, reg, rec, after, log, logErr)
+		return d.judgeAdvance(ctx, reg, rec, after, log)
 	}
 }
+
+// errLogUnread is a kernel log that could not be read whole, so the pool's events since
+// the record are judged at a later reading.
+var errLogUnread = errors.New("thinroot: the kernel's log could not be read, so the root pool's events are not judged")
 
 // startEvents writes a record judging nothing before now, keeping the count of advances
 // never accounted for.
@@ -127,42 +141,62 @@ func (d *Disk) startEvents(rec Events, boot string, now thinpool.Events, log kms
 }
 
 // judgeAdvance judges the advance of the count from rec's to now's by the kernel's log,
-// read once more after logSettle when it does not account for every event yet, and
-// records it; a mark that cannot be made records nothing, so the next reading judges the
-// same advance again.
+// read once more after logSettle when it does not account for every event yet (the
+// kernel can count an event a moment before it logs it), and records it, answering
+// whether it marked; a mark that cannot be made records nothing, so the next reading
+// judges the same advance again.
+//
+// ACCOUNTED FOR is a line of the pool's for every event, after the record's sequence
+// number: as many as the events once the log has wrapped past that number, and at least
+// as many while it holds everything after it, since a low-water line can be logged a
+// moment before its event is counted.
 func (d *Disk) judgeAdvance(
-	ctx context.Context, reg *thinpool.Registry, rec Events, now thinpool.Events, log kmsg.Log, logErr error,
-) error {
+	ctx context.Context, reg *thinpool.Registry, rec Events, now thinpool.Events, log kmsg.Log,
+) (bool, error) {
 	delta := now.Count - rec.Count
 	seen := changesIn(log, rec.Seq, now.Device)
 
-	if !seen.losing && (logErr != nil || !log.Holds(rec.Seq) || seen.total < delta) && pauseFor(ctx, logSettle) {
-		log, logErr = d.kernelLog()
+	accounted := func() bool {
+		return seen.total == delta || (log.Holds(rec.Seq) && seen.total > delta)
+	}
+
+	if !seen.losing && !accounted() {
+		if !pauseFor(ctx, logSettle) {
+			return false, ctx.Err()
+		}
+
+		again, err := d.kernelLog()
+		if err != nil || !again.Read {
+			return false, fmt.Errorf("%w: %w", errLogUnread, errors.Join(err, errors.New("it held no record")))
+		}
+
+		log = again
 		seen = changesIn(log, rec.Seq, now.Device)
 	}
 
 	next := rec
 	next.Count = now.Count
-
-	if log.Read && log.Last > next.Seq {
-		next.Seq = log.Last
-	}
+	next.Seq = max(rec.Seq, log.Last)
 
 	switch {
 	case seen.losing:
-		if err := d.markLost(reg, "events", now.Count-rec.Count); err != nil {
-			return err
+		if err := d.markLost(reg, "events", delta); err != nil {
+			return false, err
 		}
-	case logErr != nil || !log.Holds(rec.Seq) || seen.total < delta:
+	case !accounted():
 		next.Unclassified++
 		next.UnclassifiedLast = time.Now().UTC()
 
 		d.log.Error("the root pool raised device-mapper events the kernel's log cannot account for, so billet "+
 			"cannot tell whether its guests lost writes; they are not stopped for it", "device", now.Device,
-			"events", delta, "accounted", seen.total, "log_error", logErr, "log_whole", log.Holds(rec.Seq))
+			"events", delta, "accounted", seen.total, "log_whole", log.Holds(rec.Seq))
 	}
 
-	return writeEvents(d.dir, next)
+	if err := writeEvents(d.dir, next); err != nil {
+		return seen.losing, err
+	}
+
+	return seen.losing, nil
 }
 
 // seenChanges is what the kernel's log says a pool did after a sequence number.

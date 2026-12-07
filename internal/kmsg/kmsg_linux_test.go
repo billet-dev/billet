@@ -12,9 +12,13 @@ import (
 
 // A PROCESS'S LINE IN THE KERNEL'S LOG IS NEVER THE KERNEL'S, on a real kernel: root
 // writes one that reads as a device-mapper line, and the read counts its place (Last)
-// but never returns it as a record. Root only: writing the log, and reading it where
-// dmesg_restrict is set, need it.
+// but never returns it as a record. OPT IN, AS ROOT: BILLET_REAL_KMSG=1, since it writes
+// to the host's own log, and names device 0:0, which no pool can be.
 func TestARealReadNeverTakesAProcesssLineForTheKernels(t *testing.T) {
+	if os.Getenv("BILLET_REAL_KMSG") != "1" {
+		t.Skip("BILLET_REAL_KMSG=1 writes a line to the host's kernel log and reads it back")
+	}
+
 	if os.Geteuid() != 0 {
 		t.Skip("needs root to write the kernel's log")
 	}
@@ -24,7 +28,7 @@ func TestARealReadNeverTakesAProcesssLineForTheKernels(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	line := fmt.Sprintf("device-mapper: thin: 252:2: switching pool to fail mode (kmsg test %d)", os.Getpid())
+	line := fmt.Sprintf("device-mapper: thin: 0:0: switching pool to fail mode (kmsg test %d)", os.Getpid())
 
 	f, err := os.OpenFile("/dev/kmsg", os.O_WRONLY, 0)
 	if err != nil {

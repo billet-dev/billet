@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/junioryono/billet/internal/kmsg"
+	"github.com/junioryono/billet/internal/thinpool"
 )
 
 // The lines dm-thin logs as it raises each event, as kernel 7.0 words them (#1493).
@@ -126,30 +127,47 @@ func TestALowWaterEventMarksNothing(t *testing.T) {
 
 // AN ADVANCE THE KERNEL'S LOG CANNOT ACCOUNT FOR MARKS NOTHING AND IS COUNTED (ADR-033:
 // could-not-tell stops nothing): events with no lines, a log that lost a record or began
-// past the record's, a log that cannot be read, and lines of another pool's device. A
-// losing line still marks whatever else the read missed.
+// past the record's with a line missing, and lines of another pool's device. A log that
+// wrapped past the record but holds a line for every event accounts for them; a losing
+// line still marks whatever else the read missed.
 func TestAnEventTheLogCannotAccountForMarksNothingAndIsCounted(t *testing.T) {
 	t.Parallel()
 
 	for _, c := range []struct {
-		name   string
-		raise  func(h *fakeHost)
-		marked bool
+		name                 string
+		raise                func(h *fakeHost)
+		marked, unclassified bool
 	}{
-		{"no lines", func(h *fakeHost) { h.events += 2 }, false},
-		{"a record lost", func(h *fakeHost) { h.raise(lowWater, backToRW); h.klogLost = true }, false},
-		{"the log began later", func(h *fakeHost) { h.raise(backToRW, backToRW); h.klogFirst = 100 }, false},
-		{"the log unreadable", func(h *fakeHost) { h.events += 2; h.klogErr = errors.New("EPERM") }, false},
+		{"no lines", func(h *fakeHost) { h.events += 2 }, false, true},
+		{"a record lost and a line missing", func(h *fakeHost) {
+			h.raise(lowWater)
+			h.events++
+			h.klogLost = true
+		}, false, true},
+		{"the log began later and a line missing", func(h *fakeHost) {
+			h.raise(backToRW)
+			h.events++
+			h.klogFirst = 100
+		}, false, true},
+		{"the log wrapped and every line there", func(h *fakeHost) {
+			h.raise(lowWater, backToRW)
+			h.klogFirst = 100
+		}, false, false},
 		{"another pool's lines", func(h *fakeHost) {
 			h.events += 2
 			h.klog = append(h.klog, kmsg.Record{Seq: 50, Message: "device-mapper: thin: 252:7: " + outOfSpace},
 				kmsg.Record{Seq: 51, Message: "device-mapper: thin: 252:7: " + backToRW})
-		}, false},
+		}, false, true},
 		{"a losing line in a log that lost a record", func(h *fakeHost) {
 			h.raise(outOfSpace, backToRW)
 			h.events++
 			h.klogLost = true
-		}, true},
+		}, true, false},
+		{"lines logged a moment after their events", func(h *fakeHost) {
+			h.events += 2
+			h.klogLate = []kmsg.Record{{Seq: 2, Message: "device-mapper: thin: 252:0: " + outOfSpace},
+				{Seq: 3, Message: "device-mapper: thin: 252:0: " + backToRW}}
+		}, true, false},
 	} {
 		h := newHarness(t)
 		h.host.status = roomy
@@ -170,7 +188,12 @@ func TestAnEventTheLogCannotAccountForMarksNothingAndIsCounted(t *testing.T) {
 			continue
 		}
 
-		if want := map[bool]int{false: 1, true: 0}[c.marked]; h.events().Unclassified != want {
+		want := 0
+		if c.unclassified {
+			want = 1
+		}
+
+		if h.events().Unclassified != want {
 			t.Errorf("%s: %d advances counted unaccounted for, want %d", c.name, h.events().Unclassified, want)
 		}
 
@@ -179,9 +202,144 @@ func TestAnEventTheLogCannotAccountForMarksNothingAndIsCounted(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		if want := map[bool]int{false: 1, true: 0}[c.marked]; h.events().Unclassified != want {
+		if h.events().Unclassified != want {
 			t.Errorf("%s: a reading with nothing new counted it again: %+v", c.name, h.events())
 		}
+	}
+}
+
+// A KERNEL LOG THAT CANNOT BE READ IS NEVER RECORDED PAST: the advance is could-not-tell,
+// an error that marks nothing new and counts nothing, and the next reading that reads the
+// log judges it whole, so a read that failed for a moment neither leaves an episode unjudged
+// nor leaves its lines for a later advance to judge against other guests. No record is
+// started from a log that cannot be read either.
+func TestAKernelLogThatCannotBeReadIsNeverRecordedPast(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.host.status = roomy
+
+	h.host.klogErr = errors.New("EPERM")
+	h.launch(nameA)
+
+	if f, ok, err := ReadFallback(h.dir); err != nil || !ok || f.Reason != FallbackUnreadable {
+		t.Fatalf("a launch whose pool's events could not be judged left the fallback record %+v, %v, %v", f, ok, err)
+	}
+
+	if _, ok, err := ReadEvents(h.dir); err != nil || ok {
+		t.Fatalf("a record was started from a log that could not be read: %v, %v", ok, err)
+	}
+
+	h.host.klogErr = nil
+	h.launch(nameB)
+
+	h.host.raise(outOfSpace, backToRW)
+	h.host.klogErr = errors.New("EPERM")
+
+	if lost, err := h.disk.LostWrites(t.Context()); !errors.Is(err, errLogUnread) || len(lost) != 0 {
+		t.Errorf("with the log unreadable the episode answered %v, %v; want could not tell and no mark", lost, err)
+	}
+
+	if e := h.events(); e.Count != 0 || e.Unclassified != 0 {
+		t.Errorf("an advance judged with the log unreadable was recorded: %+v", e)
+	}
+
+	// A LOG READ WHOLE ONCE AND NOT AGAIN, as the second read after the settle: could not
+	// tell, recorded past no more than a first read that failed.
+	h.host.klogErr = nil
+	h.host.klog = nil
+	h.host.klogLate = []kmsg.Record{{Seq: 2, Message: "device-mapper: thin: 252:0: " + outOfSpace},
+		{Seq: 3, Message: "device-mapper: thin: 252:0: " + backToRW}}
+	h.host.klogLateErr = errors.New("EPERM")
+
+	if lost, err := h.disk.LostWrites(t.Context()); !errors.Is(err, errLogUnread) || len(lost) != 0 {
+		t.Errorf("with the settle's read failing the episode answered %v, %v; want could not tell", lost, err)
+	}
+
+	if e := h.events(); e.Count != 0 || e.Unclassified != 0 {
+		t.Errorf("an advance whose settle could not read the log was recorded: %+v", e)
+	}
+
+	h.host.klogErr = nil
+
+	if lost, err := h.disk.LostWrites(t.Context()); err != nil || len(lost) != 1 || lost[0] != nameB {
+		t.Errorf("once the log could be read the episode marked %v, %v; want %s", lost, err, nameB)
+	}
+}
+
+// A LAUNCH DURING AN EPISODE IS NOT HANDED A MARKED VOLUME: an episode that happens while its
+// volume is made marks every volume, its own among them, and the launch goes to the store as
+// on a full pool, its volume and mark removed, rather than start a guest that would be
+// stopped for an episode it was never on.
+func TestALaunchDuringAnEpisodeIsNotHandedAMarkedVolume(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.host.status = roomy
+	h.launch(nameA)
+
+	if _, err := h.disk.LostWrites(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	// THE EPISODE DURING THE VOLUME'S MAKING: its device's creation is the moment.
+	var raised bool
+
+	h.host.onStatus = func() {
+		if _, made := h.host.devices[nameB]; made && !raised {
+			raised = true
+			h.host.raiseLocked(outOfSpace, backToRW)
+		}
+	}
+
+	if _, err := h.disk.CloneRootRecording(t.Context(), generation, nameB, 0, h.recorder(nameB)); err != nil {
+		t.Fatal(err)
+	}
+
+	if !raised {
+		t.Fatal("the episode was never raised during the launch")
+	}
+
+	if _, ok := h.registry().Lookup(nameB); ok {
+		t.Error("a launch during an episode kept its marked volume")
+	}
+
+	if !slices.Contains(h.store.cloned, nameB+"@"+generation) {
+		t.Errorf("a launch during an episode was not made in the store: %v", h.store.cloned)
+	}
+
+	if f, ok, err := ReadFallback(h.dir); err != nil || !ok || f.Reason != FallbackFull {
+		t.Errorf("the fallback record is %+v, %v, %v; want full", f, ok, err)
+	}
+
+	if got := h.marked(); !slices.Equal(got, []string{nameA}) {
+		t.Errorf("the marks are %v, want the guest on the pool through the episode", got)
+	}
+}
+
+// A DEGRADED DISK JUDGES THE EVENTS OF THE POOL OF ITS NAME, once a volume's table proves it
+// the guests' pool, as it judges its status.
+func TestADegradedDiskJudgesTheEventsOfThePoolOfItsName(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.host.status = roomy
+	h.launch(nameA)
+
+	disk := h.degraded(t, func(context.Context) (*thinpool.Pool, error) { return nil, errors.New("gone") })
+
+	h.host.mu.Lock()
+	h.host.devices["billet-roots"] = "0 2097152 thin-pool /dev/nvme9n1p1 /dev/nvme9n1p2 128 0 1 error_if_no_space"
+	h.host.mu.Unlock()
+
+	if lost, err := disk.LostWrites(t.Context()); err != nil || len(lost) != 0 {
+		t.Fatalf("a healthy pool answered %v, %v", lost, err)
+	}
+
+	h.host.raise(outOfSpace, backToRW)
+
+	if lost, err := disk.LostWrites(t.Context()); err != nil || !slices.Equal(lost, []string{nameA}) {
+		t.Errorf("an episode on the pool of its name marked %v, %v; want %s", lost, err, nameA)
 	}
 }
 
@@ -395,25 +553,23 @@ func TestStillLostIsTheMarkOfTheNameAsRecordedNow(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if still, err := h.disk.StillLost(t.Context(), nameA); err != nil || !still {
-		t.Fatalf("a marked volume is still lost: %v, %v", still, err)
+	names := []string{nameA, "billet-unknown"}
+
+	if still, err := h.disk.StillLost(t.Context(), names); err != nil || !slices.Equal(still, []string{nameA}) {
+		t.Fatalf("a marked volume and an unrecorded name are still lost as %v, %v; want only %s", still, err, nameA)
 	}
 
 	if err := h.disk.DiscardRoot(t.Context(), nameA); err != nil {
 		t.Fatal(err)
 	}
 
-	if still, err := h.disk.StillLost(t.Context(), nameA); err != nil || still {
+	if still, err := h.disk.StillLost(t.Context(), names); err != nil || len(still) != 0 {
 		t.Errorf("a discarded volume is still lost: %v, %v", still, err)
 	}
 
 	h.launch(nameA)
 
-	if still, err := h.disk.StillLost(t.Context(), nameA); err != nil || still {
+	if still, err := h.disk.StillLost(context.WithoutCancel(t.Context()), names); err != nil || len(still) != 0 {
 		t.Errorf("a new volume of a marked name is still lost: %v, %v", still, err)
-	}
-
-	if still, err := h.disk.StillLost(context.WithoutCancel(t.Context()), "billet-unknown"); err != nil || still {
-		t.Errorf("an unrecorded name is still lost: %v, %v", still, err)
 	}
 }

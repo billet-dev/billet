@@ -247,6 +247,10 @@ type fakeHost struct {
 	klogFirst uint64
 	klogLost  bool
 	klogErr   error
+	// klogLate are records the log holds only from its next read on, and klogLateErr what
+	// its next read answers.
+	klogLate    []kmsg.Record
+	klogLateErr error
 }
 
 func newFakeHost() *fakeHost {
@@ -264,7 +268,18 @@ func (h *fakeHost) kernelLog() (kmsg.Log, error) {
 		log.Last = max(log.Last, r.Seq)
 	}
 
-	return log, h.klogErr
+	// LINES LOGGED A MOMENT AFTER THEIR EVENTS WERE COUNTED reach the log after this read,
+	// and so does a failure of the next.
+	h.klog = append(h.klog, h.klogLate...)
+	h.klogLate = nil
+
+	if err := h.klogErr; err != nil {
+		return kmsg.Log{}, err
+	}
+
+	h.klogErr, h.klogLateErr = h.klogLateErr, nil
+
+	return log, nil
 }
 
 // raise is the pool raising one event per line, each logged as the kernel logs it.
@@ -272,6 +287,11 @@ func (h *fakeHost) raise(lines ...string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
+	h.raiseLocked(lines...)
+}
+
+// raiseLocked is raise for a caller that holds the host's lock, such as a hook.
+func (h *fakeHost) raiseLocked(lines ...string) {
 	for _, line := range lines {
 		h.events++
 

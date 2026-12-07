@@ -264,16 +264,21 @@ func (d *Disk) roomFor(ctx context.Context, reg *thinpool.Registry, sectors int6
 		return err
 	}
 
-	// ITS EVENTS JUDGED BEFORE A NEW VOLUME JOINS ITS GUESTS (#1493): an episode the
-	// status no longer shows marks the guests that were on the pool through it, never a
-	// guest launched after it. Events that cannot be judged are a pool whose state cannot
-	// be told.
-	if err := d.judgeEvents(ctx, d.pool, reg); err != nil {
-		if errors.Is(err, errUnmarked) {
-			return err
-		}
+	// ITS EVENTS JUDGED (#1493): an episode the status no longer shows marks the guests
+	// that were on the pool through it, and the launch goes to the store as on a full
+	// pool, so a volume this launch made already, and marked with the rest, is removed
+	// rather than handed a guest that would be stopped for it. Events that cannot be
+	// judged are a pool whose state cannot be told.
+	marked, err := d.judgeEvents(ctx, d.pool, reg)
 
+	switch {
+	case errors.Is(err, errUnmarked):
+		return err
+	case err != nil:
 		return fmt.Errorf("%w, so nothing is launched on it: %w", errUnreadable, err)
+	case marked:
+		return fmt.Errorf("%w: it ran out of space or failed since it was last read, so its guests are stopped",
+			ErrPoolFull)
 	}
 
 	// A FAILED POOL REPORTS NO COUNTERS: its fill is unknown, not full.
@@ -350,12 +355,9 @@ func (d *Disk) LostWrites(ctx context.Context) ([]string, error) {
 		return nil, err
 	}
 
-	// EVENTS THAT CANNOT BE JUDGED HIDE NO MARK, as a status that cannot be read does.
-	if err := d.judgeEvents(ctx, src, reg); err != nil {
-		if errors.Is(err, errUnmarked) {
-			return nil, err
-		}
-
+	// EVENTS THAT CANNOT BE JUDGED HIDE NO MARK, as a status that cannot be read does, and
+	// nor does a mark of them that failed: the guests marked before are still owed a stop.
+	if _, err := d.judgeEvents(ctx, src, reg); err != nil {
 		lost, marksErr := durableMarks(reg, markedVolumes(reg))
 
 		return lost, errors.Join(fmt.Errorf("thinroot: the root pool's events cannot be judged: %w", err), marksErr)
@@ -364,27 +366,33 @@ func (d *Disk) LostWrites(ctx context.Context) ([]string, error) {
 	return durableMarks(reg, markedVolumes(reg))
 }
 
-// StillLost answers whether the registry still marks the root disk name as having lost
-// writes, and not discarded, read under the lock: what the provider asks, holding the
-// lease's lock, before it names a guest LostWrites answered (#1493). A launch of the name
-// in between, which only that lock lets run, removed the record its mark was on, so a
-// guest relaunched in the store, or on the pool as a new volume, is never stopped for a
+// StillLost answers which of names the registry still marks as having lost writes, and
+// not discarded, read under the lock: what the provider asks once it has listed its
+// guests, before it names one LostWrites answered (#1493). A name is launched again only
+// once its earlier disk was discarded, and the launch records its own volume unmarked, so
+// a guest relaunched in the store, or on the pool as a new volume, is never stopped for a
 // full pool it was not on.
-func (d *Disk) StillLost(ctx context.Context, name string) (bool, error) {
+func (d *Disk) StillLost(ctx context.Context, names []string) ([]string, error) {
 	unlock, err := d.lock(ctx)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	defer unlock()
 
 	reg, err := thinpool.OpenRegistry(d.dir)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 
-	v, ok := reg.Lookup(name)
+	var still []string
 
-	return ok && v.LostWrites && !v.Discarded, nil
+	for _, name := range names {
+		if v, ok := reg.Lookup(name); ok && v.LostWrites && !v.Discarded {
+			still = append(still, name)
+		}
+	}
+
+	return still, nil
 }
 
 // observe reads the status of the disk's pool, or, on a disk without one, of the pool
@@ -509,7 +517,9 @@ func (d *Disk) judge(ctx context.Context, src eventSource, reg *thinpool.Registr
 		return err
 	}
 
-	return d.judgeEvents(ctx, src, reg)
+	_, err := d.judgeEvents(ctx, src, reg)
+
+	return err
 }
 
 // payOwed makes a lost-write mark that failed (markOwed), if one is owed, marking every

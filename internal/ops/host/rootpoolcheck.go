@@ -165,7 +165,9 @@ func reportUnaccountedEvents(env cli.Env, stateDir string) {
 
 	switch {
 	case err != nil:
-		fmt.Fprintf(env.Stdout, "rootpool whether the pool's events were all accounted for cannot be told: %v\n", err)
+		fmt.Fprintf(env.Stdout, "rootpool whether the pool's events were all accounted for cannot be told: %v; "+
+			"until the record is fixed the node makes every root disk in the site's store and frees nothing on the "+
+			"pool (docs/operating/root-pool.md says how)\n", err)
 	case ok && e.Unclassified > 0:
 		fmt.Fprintf(env.Stdout, "rootpool WARNING: the pool raised device-mapper events the kernel's log could not "+
 			"account for %d time(s), the last at %s; whether its guests lost writes to a full pool then cannot be "+

@@ -195,9 +195,6 @@ type Provider struct {
 	// findForStops finds an owed key's instance, nil meaning Find; only a test sets it. poolReading
 	// is the pool's one read in flight, under poolMu.
 	findForStops func(ctx context.Context, name string) (*Instance, bool, error)
-	// lockForStops takes a lease's lock before a guest a full pool marked is named (#1493),
-	// nil meaning lockLease; only a test sets it.
-	lockForStops func(ctx context.Context, name string) (func(), error)
 	poolMu       sync.Mutex
 
 	// held are the job roots' devices this process holds open (#1554), and
