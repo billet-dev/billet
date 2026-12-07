@@ -840,11 +840,11 @@ func (a *API) getScheduleRun(w http.ResponseWriter, r *http.Request, g *webauth.
 	a.scheduleAnswer(w, http.StatusOK, run, err)
 }
 
-// AwaitingConfirmation is what a paused schedule in auto or acceptEdits says: it runs nothing until its owner
-// resumes it, which only their own hand does (webauth.Grant.OwnHand), since a call from a
-// connector or another client may be an agent's own (#1321).
+// AwaitingConfirmation is what a paused schedule in auto or acceptEdits says: it runs nothing
+// until its owner resumes it, which only their own hand does (webauth.Grant.OwnHand), since a
+// call from a connector or another client may be an agent's own (#1321, #1623).
 func AwaitingConfirmation(name string) string {
-	return "This schedule runs its agent with nobody there and is paused, awaiting your confirmation: nothing runs until " +
-		"you resume it yourself, in billet's app or with `billet ws schedule resume " + name + "`, never through " +
-		"MCP or another client."
+	return "This schedule runs its agent with nobody there and is paused, awaiting your confirmation: nothing " +
+		"runs until you resume it yourself, in billet's app or with `billet ws schedule resume " + name + "`, " +
+		"never through MCP or another client."
 }

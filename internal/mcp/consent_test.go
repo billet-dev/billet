@@ -76,6 +76,8 @@ func TestMCPNeverStartsAScheduleInAutoWithoutItsOwner(t *testing.T) {
 			"edit": map[string]any{"prompt": "Do something else."}}, false, true, confirmed},
 		"a confirmed auto schedule paused": {"update_schedule", map[string]any{"id": confirmed,
 			"edit": map[string]any{"paused": true}}, false, true, confirmed},
+		"a confirmed acceptEdits schedule's time limit changed": {"update_schedule", map[string]any{"id": accepted,
+			"edit": map[string]any{"time_limit": "2h"}}, false, false, accepted},
 		"an acceptEdits schedule moved to auto": {"update_schedule", map[string]any{"id": accepted,
 			"edit": map[string]any{"permission_mode": "auto"}}, false, true, accepted},
 		"an acceptEdits schedule's prompt changed": {"update_schedule", map[string]any{"id": accepted,
