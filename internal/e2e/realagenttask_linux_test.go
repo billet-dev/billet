@@ -94,6 +94,8 @@ func newTaskStack(t *testing.T, env realWorkspaceHost, homes realHomes, images [
 // tearDown is the run's cleanup: every VMM destroyed and its home key revoked once proved gone,
 // every checkout once its VMM is, the owner's home once every VMM of theirs is, and the goldens.
 func (ts *taskStack) tearDown(t *testing.T) func() {
+	t.Helper()
+
 	return func() {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 5*time.Minute)
 		defer cancel()
@@ -154,8 +156,8 @@ func (ts *taskStack) tearDown(t *testing.T) func() {
 			}
 		}
 
-		for _, g := range ts.goldens {
-			ts.env.removeGolden(t, g)
+		for i := range ts.goldens {
+			ts.env.removeGolden(t, ts.goldens[i])
 		}
 	}
 }
@@ -258,8 +260,37 @@ func giveTask(t *testing.T, env cli.Env, id, prompt, mode string, interrupt bool
 
 	printed, err := wsRun(t, env, args...)
 
+	// WHAT IT PRINTED IS JSON ONLY ONCE ITS GUEST ACCEPTED THE TASK: a refusal prints nothing, and
+	// is answered as an empty answer beside its error.
 	var answer taskAnswer
-	_ = json.Unmarshal([]byte(printed), &answer)
+	if jerr := json.Unmarshal([]byte(printed), &answer); jerr != nil {
+		return taskAnswer{}, printed, err
+	}
+
+	return answer, printed, err
+}
+
+// acceptedTask gives the task as giveTask does until its guest accepts it, at most six times ten
+// seconds apart: an agent being started, or started again after a crash, refuses a task until
+// its start is over. Each refusal is logged.
+func acceptedTask(t *testing.T, env cli.Env, id, prompt, mode string, interrupt bool) (taskAnswer, string, error) {
+	t.Helper()
+
+	var (
+		answer  taskAnswer
+		printed string
+		err     error
+	)
+
+	for try := range 6 {
+		answer, printed, err = giveTask(t, env, id, prompt, mode, interrupt)
+		if answer.Request != "" {
+			return answer, printed, err
+		}
+
+		t.Logf("MEASURED: task try %d refused: %v", try+1, err)
+		time.Sleep(10 * time.Second)
+	}
 
 	return answer, printed, err
 }
@@ -295,14 +326,28 @@ func attemptIn(t *testing.T, sh *homeShell) string {
 	return strings.TrimSpace(out)
 }
 
-// carrying counts the guest's processes whose command line holds marker: the agent started on
-// the task holds it as its last argument.
-func carrying(t *testing.T, sh *homeShell, marker string) string {
+// markerFile is where the guest holds the task's marker, so no command that searches for it
+// carries it in its own command line.
+const markerFile = "/tmp/billet-task-marker"
+
+// holdMarker writes marker to markerFile in the guest.
+func holdMarker(t *testing.T, sh *homeShell, marker string) {
 	t.Helper()
 
-	out, _ := sh.run(t, "sudo grep -l -F -- '"+marker+"' /proc/[0-9]*/cmdline 2>/dev/null | grep -vc self")
+	if out, status := sh.run(t, "printf %s '"+marker+"' >"+markerFile); status != "0" {
+		t.Fatalf("hold the marker in the guest (%s): %s", status, out)
+	}
+}
 
-	return strings.TrimSpace(out)
+// carriers is the pids of the guest's processes whose command line holds the marker markerFile
+// holds: the agent started on the task holds it as its last argument. The search's own processes
+// name only the file.
+func carriers(t *testing.T, sh *homeShell) []string {
+	t.Helper()
+
+	out, _ := sh.run(t, "sudo grep -l -F -f "+markerFile+" /proc/[0-9]*/cmdline 2>/dev/null | cut -d/ -f3")
+
+	return strings.Fields(out)
 }
 
 // AN OWNER'S TASK REACHES ITS AGENT'S START, AND A CRASH RESTART IS NOT TOLD IT AGAIN (#1623): given
@@ -334,7 +379,13 @@ func TestRealFirecrackerAnOwnersTaskReachesItsAgent(t *testing.T) {
 	prompt := "Reply with the word " + marker + " and nothing else."
 	before := attemptIn(t, sh)
 
-	answer, printed, err := giveTask(t, signed, ws.ID, prompt, "acceptEdits", false)
+	holdMarker(t, sh, marker)
+
+	if pids := carriers(t, sh); len(pids) != 0 {
+		t.Fatalf("before the task, processes %v already carry its marker: the search finds itself", pids)
+	}
+
+	answer, printed, err := acceptedTask(t, signed, ws.ID, prompt, "acceptEdits", false)
 	t.Logf("MEASURED: ws agent task answered %v:\n%s", err, printed)
 
 	if answer.Workspace != ws.ID || answer.Request == "" || answer.PermissionMode != "acceptEdits" {
@@ -355,7 +406,7 @@ func TestRealFirecrackerAnOwnersTaskReachesItsAgent(t *testing.T) {
 
 	seen := false
 	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline) && !seen; {
-		seen = carrying(t, sh, marker) != "0"
+		seen = len(carriers(t, sh)) != 0
 		if !seen {
 			time.Sleep(time.Second)
 		}
@@ -385,8 +436,10 @@ func TestRealFirecrackerAnOwnersTaskReachesItsAgent(t *testing.T) {
 	// carries none of the task's words.
 	tasked := attemptIn(t, sh)
 
-	if out, status := sh.run(t, "sudo pkill -KILL -f -- '"+marker+"' ; true"); status != "0" {
-		t.Logf("kill: %s", out)
+	for _, pid := range carriers(t, sh) {
+		if out, status := sh.run(t, "sudo kill -KILL "+pid); status != "0" {
+			t.Logf("kill %s (%s): %s", pid, status, out)
+		}
 	}
 
 	restarted := ""
@@ -402,8 +455,8 @@ func TestRealFirecrackerAnOwnersTaskReachesItsAgent(t *testing.T) {
 
 	if restarted != "" {
 		for range 5 {
-			if n := carrying(t, sh, marker); n != "0" {
-				t.Errorf("the agent's restart after a crash carries the task's words (%s processes)", n)
+			if pids := carriers(t, sh); len(pids) != 0 {
+				t.Errorf("the agent's restart after a crash carries the task's words (processes %v)", pids)
 
 				break
 			}
@@ -415,7 +468,7 @@ func TestRealFirecrackerAnOwnersTaskReachesItsAgent(t *testing.T) {
 	// THE LARGEST PROMPT THE API TAKES, '<' THROUGHOUT, crosses the relay and vsock whole.
 	large := strings.Repeat("<", 8<<10)
 
-	answer, printed, err = giveTask(t, signed, ws.ID, large, "auto", true)
+	answer, printed, err = acceptedTask(t, signed, ws.ID, large, "auto", true)
 	t.Logf("MEASURED: the 8 KiB task answered %v (outcome %q)", err, answer.Outcome)
 
 	if answer.Workspace != ws.ID || answer.Request == "" {
@@ -444,7 +497,7 @@ func TestRealFirecrackerAnOlderGuestRefusesATask(t *testing.T) {
 
 	homes := requireRealHomes(t)
 
-	ts := newTaskStack(t, env, homes, []string{older})
+	ts := newTaskStack(t, env, homes, []string{env.image, older})
 	stop := ts.run(t)
 	defer stop()
 
