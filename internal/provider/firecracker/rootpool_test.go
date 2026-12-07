@@ -210,6 +210,66 @@ func TestOnlyAGuestStillMarkedOnceListedIsNamed(t *testing.T) {
 	}
 }
 
+// orderedDisk is a root disk whose pool marked lost, and which writes down, in order
+// with the provider's list, when it was read and asked again.
+type orderedDisk struct {
+	RootDisk
+	lost  []string
+	mu    *sync.Mutex
+	steps *[]string
+}
+
+func (d orderedDisk) step(s string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	*d.steps = append(*d.steps, s)
+}
+
+func (d orderedDisk) LostWrites(context.Context) ([]string, error) {
+	d.step("lost")
+
+	return d.lost, nil
+}
+
+func (d orderedDisk) StillLost(_ context.Context, names []string) ([]string, error) {
+	d.step("still")
+
+	return names, nil
+}
+
+// THE MARKS ARE ASKED AGAIN AFTER THE GUESTS ARE LISTED (#1493), never before: a name launched
+// again between the marks' read and the list is caught only by an ask after the list.
+func TestNextInterruptionAsksTheMarksAgainAfterTheList(t *testing.T) {
+	poll := poolFullPoll
+	poolFullPoll = 10 * time.Millisecond
+	t.Cleanup(func() { poolFullPoll = poll })
+
+	var (
+		mu    sync.Mutex
+		steps []string
+	)
+
+	disk := orderedDisk{lost: []string{"billet-b"}, mu: &mu, steps: &steps}
+	list := func(context.Context) ([]*Instance, error) {
+		disk.step("list")
+
+		return []*Instance{{ID: "ib", Name: "billet-b"}}, nil
+	}
+
+	n, err := (&Provider{disk: disk, listForStops: list}).NextInterruption(t.Context())
+	if err != nil || n == nil || n.InstanceID != "ib" {
+		t.Fatalf("a marked guest was answered %+v, %v", n, err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+
+	if strings.Join(steps, ",") != "lost,list,still" {
+		t.Errorf("the provider read the marks, listed and asked again in the order %v", steps)
+	}
+}
+
 // THE PROVIDER NAMES A MARKED GUEST IT LISTS; IT WAITS WHILE NOTHING IS MARKED; A
 // DISK WITH NO POOL NEVER ANSWERS; A DISK OR A LISTING THAT FAILS IS AN ERROR.
 func TestNextInterruptionNamesTheMarkedGuests(t *testing.T) {

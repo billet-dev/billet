@@ -28,9 +28,10 @@ type spaceWatcher interface {
 var (
 	poolFullPoll   = 5 * time.Second
 	poolStopRepeat = 30 * time.Second
-	// stillLostBound bounds asking the marks again, which waits on the volumes' lock: a
-	// purge's chunk holds it, and the next poll asks again.
-	stillLostBound = 30 * time.Second
+	// stillLostBound bounds asking the marks again, which waits on the volumes' lock (a
+	// launch's judgement of the pool or a purge's chunk holds it): one poll's length, so an
+	// end owed meanwhile waits no longer than a poll, and the next poll asks again.
+	stillLostBound = 5 * time.Second
 )
 
 // poolStops is when each guest was last named for a stop: a full pool's, or rules that could

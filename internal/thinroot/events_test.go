@@ -145,13 +145,25 @@ func TestAnEventTheLogCannotAccountForMarksNothingAndIsCounted(t *testing.T) {
 			h.klogLost = true
 		}, false, true},
 		{"the log began later and a line missing", func(h *fakeHost) {
-			h.raise(backToRW)
-			h.events++
 			h.klogFirst = 100
+			h.raise(lowWater)
+			h.events++
 		}, false, true},
 		{"the log wrapped and every line there", func(h *fakeHost) {
-			h.raise(lowWater, backToRW)
 			h.klogFirst = 100
+			h.raise(lowWater, lowWater)
+		}, false, false},
+		// THE SWITCH AWAY FROM WRITE LOST WITH THE LOG'S WRAP, the switch back still there:
+		// an episode, whatever else the read holds.
+		{"a switch back to write once the log wrapped", func(h *fakeHost) {
+			h.klogFirst = 100
+			h.events++
+			h.raise(backToRW)
+		}, true, false},
+		// THE POOL OUT OF WRITE MODE WHEN THE RECORD WAS TAKEN, which that reading marked:
+		// its switch back with the log whole is no new episode.
+		{"a switch back to write with the log whole", func(h *fakeHost) {
+			h.raise(backToRW)
 		}, false, false},
 		{"another pool's lines", func(h *fakeHost) {
 			h.events += 2
@@ -317,6 +329,83 @@ func TestALaunchDuringAnEpisodeIsNotHandedAMarkedVolume(t *testing.T) {
 	}
 }
 
+// A LAUNCH WHOSE POOL'S EVENTS CANNOT BE JUDGED ONCE ITS VOLUME IS MADE GOES TO THE STORE:
+// its own volume, which nothing has written to, is removed with the pool's status judged and
+// not its events, so the launch is not failed by the very judgement that sent it elsewhere.
+func TestALaunchWhoseEventsCannotBeJudgedAfterItsVolumeGoesToTheStore(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.host.status = roomy
+	h.launch(nameA)
+
+	var raised bool
+
+	h.host.onStatus = func() {
+		if _, made := h.host.devices[nameB]; made && !raised {
+			raised = true
+			h.host.raiseLocked(outOfSpace, backToRW)
+			h.host.klogErr = errors.New("EPERM")
+		}
+	}
+
+	if _, err := h.disk.CloneRootRecording(t.Context(), generation, nameB, 0, h.recorder(nameB)); err != nil {
+		t.Fatalf("a launch whose pool's events could not be judged once its volume was made failed: %v", err)
+	}
+
+	if _, ok := h.registry().Lookup(nameB); ok || !slices.Contains(h.store.cloned, nameB+"@"+generation) {
+		t.Errorf("the launch was not made in the store, its volume removed: %v", h.store.cloned)
+	}
+
+	if f, ok, err := ReadFallback(h.dir); err != nil || !ok || f.Reason != FallbackUnreadable {
+		t.Errorf("the fallback record is %+v, %v, %v; want unreadable", f, ok, err)
+	}
+}
+
+// THE COUNT IS READ AGAIN AFTER THE SETTLE'S LOG: an event counted during the pause has its
+// line in the log read after it, which is judged with the advance that counts it, never
+// recorded past.
+func TestACountThatMovesDuringTheSettleIsJudgedLater(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.host.status = roomy
+	h.launch(nameA)
+
+	if _, err := h.disk.LostWrites(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	h.host.events += 2
+	h.host.klogLate = []kmsg.Record{{Seq: 2, Message: "device-mapper: thin: 252:0: " + outOfSpace},
+		{Seq: 3, Message: "device-mapper: thin: 252:0: " + backToRW}}
+
+	// THE THIRD READ OF THE COUNT, the settle's, finds one more.
+	reads := 0
+	h.host.onEvents = func() {
+		reads++
+		if reads == 3 {
+			h.host.events++
+		}
+	}
+
+	if _, err := h.disk.LostWrites(t.Context()); !errors.Is(err, errEventsMoving) {
+		t.Fatalf("a count that moved during the settle answered %v", err)
+	}
+
+	if e := h.events(); e.Count != 0 {
+		t.Errorf("a count that moved during the settle was recorded: %+v", e)
+	}
+
+	h.host.mu.Lock()
+	h.host.onEvents = nil
+	h.host.mu.Unlock()
+
+	if lost, err := h.disk.LostWrites(t.Context()); err != nil || len(lost) != 1 {
+		t.Errorf("the advance judged at the next reading marked %v, %v", lost, err)
+	}
+}
+
 // A DEGRADED DISK JUDGES THE EVENTS OF THE POOL OF ITS NAME, once a volume's table proves it
 // the guests' pool, as it judges its status.
 func TestADegradedDiskJudgesTheEventsOfThePoolOfItsName(t *testing.T) {
@@ -411,6 +500,42 @@ func TestALaunchJudgesThePoolsEventsBeforeItsVolumeJoins(t *testing.T) {
 
 	if got := h.marked(); !slices.Equal(got, []string{nameA}) {
 		t.Errorf("after an episode and a launch the marks are %v, want only %s", got, nameA)
+	}
+
+	// THE LAUNCH THAT FOUND THE EPISODE WENT TO THE STORE, as on a full pool.
+	if _, ok := h.registry().Lookup(nameB); ok || !slices.Contains(h.store.cloned, nameB+"@"+generation) {
+		t.Errorf("a launch that found an episode was not made in the store: %v", h.store.cloned)
+	}
+}
+
+// A LINE LOGGED BEFORE ITS EVENT IS COUNTED IS LEFT FOR THE ADVANCE THAT COUNTS IT: an
+// advance with more of the pool's lines than events is accounted for, and the record goes
+// on from the line that accounts for its last event, so the next advance finds its own.
+func TestALineLoggedBeforeItsEventIsLeftForItsAdvance(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.host.status = roomy
+	h.launch(nameA)
+
+	if _, err := h.disk.LostWrites(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	h.host.raise(lowWater)
+	h.host.klog = append(h.host.klog, kmsg.Record{Seq: 3, Message: "device-mapper: thin: 252:0: " + lowWater})
+
+	if lost, err := h.disk.LostWrites(t.Context()); err != nil || len(lost) != 0 || h.events().Unclassified != 0 ||
+		h.events().Seq != 2 {
+		t.Fatalf("an advance with a line to spare marked %v, %v and recorded %+v; want it accounted for up to "+
+			"its own line", lost, err, h.events())
+	}
+
+	h.host.events++
+
+	if lost, err := h.disk.LostWrites(t.Context()); err != nil || len(lost) != 0 || h.events().Unclassified != 0 {
+		t.Errorf("the advance that counts the spare line marked %v, %v and recorded %+v; want it accounted for", lost,
+			err, h.events())
 	}
 }
 

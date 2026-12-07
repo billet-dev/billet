@@ -123,7 +123,7 @@ func (d *Disk) judgeEvents(ctx context.Context, src eventSource, reg *thinpool.R
 			return false, d.startEvents(rec, boot, after, log)
 		}
 
-		return d.judgeAdvance(ctx, reg, rec, after, log)
+		return d.judgeAdvance(ctx, src, reg, rec, after, log)
 	}
 }
 
@@ -149,9 +149,18 @@ func (d *Disk) startEvents(rec Events, boot string, now thinpool.Events, log kms
 // ACCOUNTED FOR is a line of the pool's for every event, after the record's sequence
 // number: as many as the events once the log has wrapped past that number, and at least
 // as many while it holds everything after it, since a low-water line can be logged a
-// moment before its event is counted.
+// moment before its event is counted. Such a line is left for the advance that counts
+// it: the record goes on from the line that accounts for this advance's last event.
+//
+// A SWITCH BACK TO WRITE IS AN EPISODE'S END once the log has wrapped past the record: a
+// pool logs it only when it leaves another mode (measured on kernel 7.0 on 2026-12-07: no
+// creation, suspend, resume or reload of a pool in write mode logs it or raises an
+// event), and the line of the switch away from write may be the one the log no longer
+// holds. While the log holds everything after the record, that line is there or the
+// pool was already out of write mode when the record was taken, which that reading's
+// status marked.
 func (d *Disk) judgeAdvance(
-	ctx context.Context, reg *thinpool.Registry, rec Events, now thinpool.Events, log kmsg.Log,
+	ctx context.Context, src eventSource, reg *thinpool.Registry, rec Events, now thinpool.Events, log kmsg.Log,
 ) (bool, error) {
 	delta := now.Count - rec.Count
 	seen := changesIn(log, rec.Seq, now.Device)
@@ -160,7 +169,9 @@ func (d *Disk) judgeAdvance(
 		return seen.total == delta || (log.Holds(rec.Seq) && seen.total > delta)
 	}
 
-	if !seen.losing && !accounted() {
+	losing := func() bool { return seen.losing || (seen.write && !log.Holds(rec.Seq)) }
+
+	if !losing() && !accounted() {
 		if !pauseFor(ctx, logSettle) {
 			return false, ctx.Err()
 		}
@@ -168,6 +179,18 @@ func (d *Disk) judgeAdvance(
 		again, err := d.kernelLog()
 		if err != nil || !again.Read {
 			return false, fmt.Errorf("%w: %w", errLogUnread, errors.Join(err, errors.New("it held no record")))
+		}
+
+		// THE COUNT AGAIN, AFTER THE LOG IT IS JUDGED BY: an event counted during the
+		// pause has its line in the log read now, which would otherwise be recorded past
+		// with its event left out of the count.
+		still, err := src.Events(ctx)
+		if err != nil {
+			return false, err
+		}
+
+		if still != now {
+			return false, errEventsMoving
 		}
 
 		log = again
@@ -178,8 +201,12 @@ func (d *Disk) judgeAdvance(
 	next.Count = now.Count
 	next.Seq = max(rec.Seq, log.Last)
 
+	if seen.total > delta {
+		next.Seq = seen.seqs[delta-1]
+	}
+
 	switch {
-	case seen.losing:
+	case losing():
 		if err := d.markLost(reg, "events", delta); err != nil {
 			return false, err
 		}
@@ -192,21 +219,27 @@ func (d *Disk) judgeAdvance(
 			"events", delta, "accounted", seen.total, "log_whole", log.Holds(rec.Seq))
 	}
 
+	marked := losing()
+
 	if err := writeEvents(d.dir, next); err != nil {
-		return seen.losing, err
+		return marked, err
 	}
 
-	return seen.losing, nil
+	return marked, nil
 }
 
-// seenChanges is what the kernel's log says a pool did after a sequence number.
+// seenChanges is what the kernel's log says a pool did after a sequence number: how many
+// lines raised an event, at which sequence numbers, whether any says it switched to a
+// mode but write, and whether any says it switched back to write.
 type seenChanges struct {
 	total  uint64
+	seqs   []uint64
 	losing bool
+	write  bool
 }
 
-// changesIn counts the kernel's records after seq that say the pool numbered device
-// raised an event, and whether any says it switched to a mode but write.
+// changesIn reads the kernel's records after seq that say the pool numbered device raised
+// an event.
 func changesIn(log kmsg.Log, seq uint64, device string) seenChanges {
 	var seen seenChanges
 
@@ -218,11 +251,15 @@ func changesIn(log kmsg.Log, seq uint64, device string) seenChanges {
 		switch thinpool.ChangeOf(r.Message, device) {
 		case thinpool.ChangeLosing:
 			seen.losing = true
-			seen.total++
-		case thinpool.ChangeLowWater, thinpool.ChangeWrite:
-			seen.total++
+		case thinpool.ChangeWrite:
+			seen.write = true
+		case thinpool.ChangeLowWater:
 		case thinpool.ChangeNone:
+			continue
 		}
+
+		seen.total++
+		seen.seqs = append(seen.seqs, r.Seq)
 	}
 
 	return seen

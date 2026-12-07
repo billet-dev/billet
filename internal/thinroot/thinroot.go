@@ -1370,7 +1370,7 @@ func (d *Disk) cloneOnPool(
 		// went first would leave it to nobody. The removal is idempotent; one that
 		// fails keeps the record for the jail's teardown.
 		cleanupCtx := context.WithoutCancel(ctx)
-		if removeErr := d.removeVolume(cleanupCtx, reg, volume); removeErr != nil {
+		if removeErr := d.removeFresh(cleanupCtx, reg, volume); removeErr != nil {
 			return "", "", errors.Join(err, room, removeErr)
 		}
 
@@ -1556,6 +1556,26 @@ func (d *Disk) removeVolume(ctx context.Context, reg *thinpool.Registry, volume 
 	pool := d.pool
 	if err := pool.RemoveVolumeJudged(ctx, volume.ID, volume.Name, func() error {
 		return d.beforeFreeing(ctx, pool, reg)
+	}); err != nil {
+		return err
+	}
+
+	return reg.Forget(volume.Name)
+}
+
+// removeFresh removes a volume this launch made and handed no guest, its pool's status
+// judged first and its events not (#1493): nothing has written to it, so its removal
+// gives the pool no room back that could end an episode unseen, and a launch whose
+// pool's events cannot be judged goes to the store rather than fail on its own volume.
+func (d *Disk) removeFresh(ctx context.Context, reg *thinpool.Registry, volume thinpool.Volume) error {
+	pool := d.pool
+	if err := pool.RemoveVolumeJudged(ctx, volume.ID, volume.Name, func() error {
+		status, err := pool.Observe(ctx)
+		if err != nil {
+			return fmt.Errorf("thinroot: the root pool's status cannot be read, so nothing is freed on it: %w", err)
+		}
+
+		return d.markIfLosing(reg, status)
 	}); err != nil {
 		return err
 	}
