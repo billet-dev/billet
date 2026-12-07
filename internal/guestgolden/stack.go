@@ -172,6 +172,14 @@ func bringUp(ctx context.Context, spec goldenspec.Spec, checkout, commit string,
 		return failed(ctx)
 	}
 
+	// A DECLARATION OF COMMANDS ALONE (#1588) starts no dockerd and records no warm stack: its
+	// warm-up runs in the checkout, the checkout is emptied, and the declaration is recorded,
+	// which the hold reads to tell its barrier to carry no stack (`billet guest hold`'s
+	// carriesStack), so it judges a fork as it judges a plain golden's.
+	if spec.Stackless() {
+		return bringUpCommands(ctx, spec, checkout, s)
+	}
+
 	d := s.Docker(spec.Compose, checkout)
 	if d == nil {
 		return guesthold.RefusedBuild
@@ -253,6 +261,30 @@ func bringUp(ctx context.Context, spec goldenspec.Spec, checkout, commit string,
 	}
 
 	// WITHIN ITS BOUND OR NOT AT ALL: a build that ran past its timeout is never built.
+	if ctx.Err() != nil {
+		return guesthold.RefusedTimedOut
+	}
+
+	return ""
+}
+
+// bringUpCommands is bringUp for a declaration of commands alone: its warm-up, the checkout
+// emptied and the declaration recorded, within the build's bound, and no stack record.
+func bringUpCommands(ctx context.Context, spec goldenspec.Spec, checkout string, s StackSteps) string {
+	if len(spec.Build.WarmUp) > 0 {
+		if err := s.WarmUp(ctx, spec.Build.WarmUp, checkout); err != nil {
+			return failed(ctx)
+		}
+	}
+
+	if err := s.Empty(checkout); err != nil {
+		return failed(ctx)
+	}
+
+	if err := s.Declaration(spec); err != nil {
+		return failed(ctx)
+	}
+
 	if ctx.Err() != nil {
 		return guesthold.RefusedTimedOut
 	}

@@ -223,3 +223,24 @@ func TestAWorkspacesBlockRefusesWhatItCannotHonour(t *testing.T) {
 		})
 	}
 }
+
+// THE BASE IMAGE IS ONE A GOLDEN MAY BOOT (#1588): one listed loads, one not listed is refused
+// naming both keys.
+func TestABaseImageIsOneAGoldenMayBoot(t *testing.T) {
+	t.Parallel()
+
+	cfg, err := Load(writeConfig(t, workspacesYAML(goodWorkspaces+"base_image: acme-web@verified\n")))
+	if err != nil {
+		t.Fatalf("a base image the golden images list was refused: %v", err)
+	}
+
+	if got := cfg.Server.Workspaces.BaseImage; got != "acme-web@verified" {
+		t.Fatalf("the base image loaded as %q", got)
+	}
+
+	_, err = Load(writeConfig(t, workspacesYAML(goodWorkspaces+"base_image: other@verified\n")))
+	if err == nil || !strings.Contains(err.Error(), "server.workspaces.base_image") ||
+		!strings.Contains(err.Error(), "server.workspaces.golden_images") {
+		t.Fatalf("a base image no golden may boot: %v", err)
+	}
+}

@@ -185,13 +185,32 @@ func TestANormalCloseBeforeTheStreamIsEstablishedStopsTheHandler(t *testing.T) {
 }
 
 // slowConn moves 4 KiB a second, as a slow link would: a write takes as long as what it
-// carries, and moves.
-type slowConn struct{ net.Conn }
+// carries, and moves. ITS CLOSE ENDS A WRITE IT HOLDS, as a real connection's does: a sleep
+// nothing ended would outlive the session's Close, and a synctest bubble's clock stops once
+// its test returns, so the writer would never wake (go1.26 runtime/synctest.go: "Time stops
+// once the bubble's main goroutine has exited").
+type slowConn struct {
+	net.Conn
+	closed chan struct{}
+	once   sync.Once
+}
 
-func (c slowConn) Write(p []byte) (int, error) {
-	time.Sleep(time.Duration((len(p)+4<<10-1)/(4<<10)) * time.Second)
+func newSlowConn(c net.Conn) *slowConn { return &slowConn{Conn: c, closed: make(chan struct{})} }
+
+func (c *slowConn) Write(p []byte) (int, error) {
+	select {
+	case <-time.After(time.Duration((len(p)+4<<10-1)/(4<<10)) * time.Second):
+	case <-c.closed:
+		return 0, net.ErrClosed
+	}
 
 	return c.Conn.Write(p)
+}
+
+func (c *slowConn) Close() error {
+	c.once.Do(func() { close(c.closed) })
+
+	return c.Conn.Close()
 }
 
 // A SLOW WRITE THAT MOVES KEEPS THE SESSION: a frame that takes longer than the bound to
@@ -201,7 +220,7 @@ func TestASlowWriteThatMovesKeepsTheSession(t *testing.T) {
 
 	synctest.Test(t, func(t *testing.T) {
 		a, b := net.Pipe()
-		s := Open(t.Context(), slowConn{a}, Options{PingEvery: time.Second, DeadAfter: 3 * time.Second})
+		s := Open(t.Context(), newSlowConn(a), Options{PingEvery: time.Second, DeadAfter: 3 * time.Second})
 
 		stop := make(chan struct{})
 		defer close(stop)

@@ -412,7 +412,10 @@ type ScheduledStart struct {
 	Network     workspace.Network
 	MaxPerOwner int
 	MinWire     int
-	CreatedBy   string
+	// BaseImage is the image whose base golden a run may start from (#1588), as
+	// CreateRequest's.
+	BaseImage string
+	CreatedBy string
 	// ScheduleEpoch is the revision of the schedule the proof was made from: an edit since
 	// refuses the start (ErrScheduleChanged), which is proved again from the edit.
 	ScheduleEpoch int64
@@ -492,7 +495,7 @@ func (a *Allocator) StartRun(ctx context.Context, id string, epoch int64, st Sch
 			Owner: s.Owner, Organisation: s.Organisation, OwnerID: s.OwnerID, OrganisationID: s.OrganisationID,
 			Repository: s.Repository, RepositoryID: s.RepositoryID, Name: name, GoldenID: st.GoldenID,
 			CreatedBy: st.CreatedBy, MaxPerOwner: st.MaxPerOwner, Network: st.Network, Ref: s.Ref,
-			MinWire: st.MinWire,
+			MinWire: st.MinWire, BaseImage: st.BaseImage,
 		})
 		if err != nil {
 			return err

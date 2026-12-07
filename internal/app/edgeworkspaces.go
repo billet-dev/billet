@@ -37,6 +37,9 @@ type edgeWorkspaces struct {
 	// agentStart asks a running workspace's guest for its owner's start of its agent (#1462),
 	// its owner already proved; nil is a control plane that serves no node wire.
 	agentStart func(ctx context.Context, ws workspace.Workspace, restart bool) (string, error)
+	// setup reads what became of a running workspace's repository's setup, as its guest
+	// reports it (#1588); nil is a control plane that serves no node wire to ask through.
+	setup func(ctx context.Context, ws workspace.Workspace) api.SetupState
 	// agentTask asks a running workspace's guest for its owner's task for its agent (#1623), its
 	// owner already proved; nil is a control plane that serves no node wire.
 	agentTask func(ctx context.Context, ws workspace.Workspace, task api.Task) (string, error)
@@ -206,7 +209,8 @@ func workspaceRefusal(err error, repository string) error {
 			"GitHub could not be asked whether you may write to "+repository+"; try again")
 	case errors.Is(err, workspacectl.ErrNoGolden):
 		return refuse(http.StatusConflict, api.CodeConflict, "no published golden of "+repository+" is the one asked "+
-			"for; an operator builds one with `billet workspaces goldens build`")
+			"for, and no base golden is published for a repository without one; an operator builds either with "+
+			"`billet workspaces goldens build` (--base for the deployment's base)")
 	case errors.Is(err, alloc.ErrWorkspaceNotFound):
 		return api.ErrNoWorkspace
 	case errors.Is(err, alloc.ErrGoldenNotFound):

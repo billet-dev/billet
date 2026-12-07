@@ -914,6 +914,9 @@ func (c *Controller) compute(ctx context.Context, cmp workspace.Compute) error {
 
 	var kind nodeapi.CommandKind
 
+	// fromBase is a create restored from the deployment's base golden (#1588).
+	var fromBase bool
+
 	switch ws.State {
 	case workspace.StateResuming:
 		gen, err := c.alloc.Generation(ctx, cmp.GenerationID)
@@ -949,6 +952,7 @@ func (c *Controller) compute(ctx context.Context, cmp workspace.Compute) error {
 		kind = nodeapi.CommandWorkspaceLaunch
 		body.Image, body.VCPU, body.Memory = g.Image, g.VCPU, g.Memory
 		body.Snapshot, body.Golden = g.Snapshot, goldenEvidence(g)
+		fromBase = g.Kind == workspace.GoldenBase
 
 		if ws.ForkedFrom != "" {
 			view, ready, err := c.forkView(ctx, ws)
@@ -982,6 +986,16 @@ func (c *Controller) compute(ctx context.Context, cmp workspace.Compute) error {
 
 	if needsPublicWire && target.Wire < nodeapi.VersionWorkspacePublic {
 		c.log.Warn("a workspace's start waits for its host's node to apply a full egress or the deny list",
+			"workspace", ws.ID, "node", cmp.Node, "wire", target.Wire)
+
+		return nil
+	}
+
+	// A CREATE FROM THE BASE GOLDEN ONLY TO A PROCESS THAT RUNS ITS SETUP (#1588), held here
+	// before anything is minted for it: its placement chose a host at that wire, and one that
+	// registered older since waits for the next pass.
+	if fromBase && kind == nodeapi.CommandWorkspaceLaunch && target.Wire < nodeapi.VersionWorkspaceSetup {
+		c.log.Warn("a create from the base golden waits for its host's node to run its repository's setup",
 			"workspace", ws.ID, "node", cmp.Node, "wire", target.Wire)
 
 		return nil
@@ -1152,6 +1166,15 @@ func (c *Controller) compute(ctx context.Context, cmp workspace.Compute) error {
 		body.Clone, noClone = cloneFor(ws, target, proved)
 	}
 
+	// A CREATE FROM THE DEPLOYMENT'S BASE GOLDEN RUNS ITS REPOSITORY'S SETUP (#1588), asked
+	// with its clone and only of a process at the wire that carries it, read again at its
+	// dispatch: one older would drop the ask unread, and the create's placement never chose
+	// one.
+	setup := fromBase && body.Clone != nil
+	if setup {
+		body.Clone.Setup = true
+	}
+
 	// A RESUMED CREATE GOES ONLY TO A PROCESS AT ResumeWire, and a full or denied start only to
 	// one at VersionWorkspacePublic, read again at its dispatch: one that registered older since
 	// the checks above takes nothing.
@@ -1181,6 +1204,10 @@ func (c *Controller) compute(ctx context.Context, cmp workspace.Compute) error {
 
 	if needsPublicWire {
 		minWire = max(minWire, nodeapi.VersionWorkspacePublic)
+	}
+
+	if setup {
+		minWire = max(minWire, nodeapi.VersionWorkspaceSetup)
 	}
 
 	res, started, err := c.StartAt(ctx, cmp, kind, body, minWire)

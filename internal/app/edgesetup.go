@@ -1,0 +1,89 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"io"
+	"time"
+
+	"github.com/junioryono/billet/internal/api"
+	"github.com/junioryono/billet/internal/api/apiwire"
+	"github.com/junioryono/billet/internal/guestsetup"
+	"github.com/junioryono/billet/internal/nodeapi"
+	"github.com/junioryono/billet/internal/workspace"
+)
+
+// setupBound bounds one read of a workspace's setup: the relay's open, the node's ask and the
+// guest's one line, shorter than an agent's, since a show waits on both.
+const setupBound = 2 * time.Second
+
+// setupReader asks a running workspace's guest, over its node's relay channel, what became
+// of its repository's setup (#1588), on the agent's reader's machinery: reads of one compute
+// share an answer and those under way are joined, an unreachable answer is kept longer, and
+// at most as many computes are asked at once as an agent's reader asks, so a show polled
+// asks its guest rarely, whatever its guest does with its stream.
+type setupReader = guestReader[api.SetupState]
+
+// newSetupReader is the setup's reader over the ledger's computes and the plane's relay.
+func newSetupReader(computes checkoutComputes, plane previewStreams) *setupReader {
+	return &setupReader{computes: computes, plane: plane, kind: nodeapi.StreamWorkspaceSetup, parse: parseSetup,
+		unknown: unknownSetup, why: func(s api.SetupState) string { return s.Why }, wait: setupBound,
+		now: time.Now, answered: map[string]guestAnswer[api.SetupState]{},
+		asking: map[string]*guestAsk[api.SetupState]{}}
+}
+
+func unknownSetup(why string) api.SetupState {
+	return api.SetupState{Read: apiwire.SetupUnknown, Why: why, ReportedBy: apiwire.AgentReportedByGuest}
+}
+
+// parseSetup reads a guest's answer of what became of its setup.
+func parseSetup(stream io.Reader) api.SetupState {
+	rec, err := guestsetup.ReadAnswer(stream)
+
+	switch {
+	case errors.Is(err, guestsetup.ErrMalformed):
+		return unknownSetup(apiwire.AgentWhyUnreadable)
+	case err != nil:
+		return unknownSetup(apiwire.AgentWhyUnreachable)
+	}
+
+	return api.SetupState{Read: apiwire.SetupRead, ReportedBy: apiwire.AgentReportedByGuest,
+		State: string(rec.State), Reason: string(rec.Reason), Step: rec.Step, Commit: rec.Commit,
+		Seconds: rec.Seconds}
+}
+
+var _ api.SetupStateReader = (*edgeWorkspaces)(nil)
+
+// SetupState says whether ws was restored from the deployment's base golden, and, for one
+// that runs, what became of its repository's setup, as its guest reports it (#1588). A golden
+// that cannot be read is never said to be the base's, and a running workspace's guest is
+// asked as a base's is, so its answer, never asked or otherwise, says what the golden could
+// not; one that does not run has no setup to say.
+func (e *edgeWorkspaces) SetupState(ctx context.Context, ws workspace.Workspace) (bool, *api.SetupState) {
+	// A FORK IS ITS SOURCE'S COPY, never a clone of its repository with a setup of its own,
+	// whatever golden its source started from: its guest is asked nothing.
+	if ws.GoldenID == "" || ws.ForkedFrom != "" {
+		return false, nil
+	}
+
+	g, err := e.a.Golden(ctx, ws.GoldenID)
+	if err == nil && g.Kind != workspace.GoldenBase {
+		return false, nil
+	}
+
+	fromBase := err == nil
+
+	if ws.State != workspace.StateRunning || ws.CurrentCompute == "" {
+		return fromBase, nil
+	}
+
+	if e.setup == nil {
+		state := unknownSetup(apiwire.AgentWhyNotOffered)
+
+		return fromBase, &state
+	}
+
+	state := e.setup(ctx, ws)
+
+	return fromBase, &state
+}

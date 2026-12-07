@@ -164,15 +164,18 @@ func tools(ops *api.WorkspaceOps) []tool {
 		add(sdk.Tool{Name: "get_workspace", Description: "Show one of your workspaces, or one shared with you: " +
 			"its state, any request not yet carried out, the role you reach it as, and, while it runs, what its " +
 			"coding agent is doing as its guest reports it (agent: whether its session is up and what its hooks " +
-			"last recorded; unknown, with why, when the guest could not be asked).",
+			"last recorded; unknown, with why, when the guest could not be asked); and, for one restored from the " +
+			"deployment's base golden (golden_base), what became of its repository's setup as its guest reports it " +
+			"(setup: not asked, none declared, running, ran, or failed with its reason and step).",
 			Annotations: &sdk.ToolAnnotations{Title: "Inspect a workspace", ReadOnlyHint: true,
 				OpenWorldHint: boolPtr(false)}},
 			func(ctx context.Context, g *webauth.Grant, in idArgs) (api.WorkspaceResponse, *api.Refusal) {
 				return ops.Get(ctx, g, in.ID)
 			}),
 		add(sdk.Tool{Name: "create_workspace", Description: "Create a workspace of a repository you may write " +
-			"to, from its newest golden or the one named, its checkout a clone of the repository at the ref named " +
-			"or its default branch. With resume, its agent resumes that conversation of yours, one a removed " +
+			"to, from its newest golden or the one named, or, for a repository with none of its own, the " +
+			"deployment's base golden, which then runs the repository's setup in its guest; its checkout a clone " +
+			"of the repository at the ref named or its default branch. With resume, its agent resumes that conversation of yours, one a removed " +
 			"workspace held, never --continue. The control plane starts it; get_workspace says when it runs, what " +
 			"became of its clone, and which conversation its agent was asked to start on. A prompt is a task for " +
 			"its agent that is NOT asked of it from here: an agent is asked nothing on a connector's word alone, so " +

@@ -352,6 +352,7 @@ func (o *WorkspaceOps) get(ctx context.Context, g *webauth.Grant, id string) (Wo
 
 	resp := o.response(&a, shares)
 	agent := o.agentOf(ctx, a.Workspace)
+	fromBase, setup := o.setupOf(ctx, a.Workspace)
 
 	// A TASK AN MCP CLIENT ASKED IS ITS OWNER'S TO SEE (#1623), and only theirs: a viewer or a
 	// collaborator is shown nothing of it.
@@ -378,12 +379,13 @@ func (o *WorkspaceOps) get(ctx context.Context, g *webauth.Grant, id string) (Wo
 			// not this answer's.
 			if last.Workspace.State != workspace.StateRunning ||
 				last.Workspace.CurrentCompute != a.Workspace.CurrentCompute {
-				agent = nil
+				agent, setup = nil, nil
 			}
 		}
 	}
 
 	resp.Agent = agent
+	resp.GoldenBase, resp.Setup = fromBase, setup
 
 	if again != nil {
 		return WorkspaceResponse{}, again
@@ -422,6 +424,35 @@ type AgentState = apiwire.AgentState
 // backend without it shows every agent's state unknown.
 type AgentStateReader interface {
 	AgentState(ctx context.Context, ws workspace.Workspace) AgentState
+}
+
+// SetupState is what became of a workspace's repository's setup, as its guest reports it
+// (#1588).
+type SetupState = apiwire.SetupState
+
+// SetupStateReader is a backend that says whether a workspace was restored from the
+// deployment's base golden, and, for one that runs, reads what became of its repository's
+// setup, as its guest reports it (#1588): bounded, and never an error, so a guest that is slow
+// or absent is an unknown read and never keeps the workspace from being shown. A backend
+// without it says neither.
+type SetupStateReader interface {
+	SetupState(ctx context.Context, ws workspace.Workspace) (fromBase bool, state *SetupState)
+}
+
+// setupOf is whether ws came from the base golden and its setup's state for its show: the
+// backend's read, labelled the guest's, only for one from the base golden that runs.
+func (o *WorkspaceOps) setupOf(ctx context.Context, ws workspace.Workspace) (bool, *SetupState) {
+	reader, ok := o.ws.(SetupStateReader)
+	if !ok {
+		return false, nil
+	}
+
+	base, state := reader.SetupState(ctx, ws)
+	if state != nil {
+		state.ReportedBy = apiwire.AgentReportedByGuest
+	}
+
+	return base, state
 }
 
 // agentOf is ws's agent's state for its show: none for a workspace that does not run, and
