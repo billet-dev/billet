@@ -264,6 +264,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/jobs/{lease}/logs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One job's log as the control plane's index holds it: its steps and the lines of each */
+        get: operations["getJobLog"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/jobs/{lease}/logs/lines": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Lines of one job's log, read from the node that ran it */
+        get: operations["getJobLogLines"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/schedules": {
         parameters: {
             query?: never;
@@ -915,6 +949,44 @@ export interface components {
             /** @description NextCursor continues the list; empty when it is exhausted. A page shorter than the limit with a cursor is one whose scan reached its budget before it filled: there may be more. */
             next_cursor: string;
         };
+        /** @description JobLog is a job's log as the control plane's index holds it: its steps, each with the ranges of its lines, whose text is read from the node that ran the job. */
+        "api.JobLog": {
+            /** @description Cut says the job's log holds more chunks than one answer names, so its last steps are left out or end early. */
+            cut: boolean;
+            /** @description Incomplete says the index misses the job's first lines, or lines between two it holds: its days are removed past their age and size, oldest first, and a job's chunks can span more than one. Lines after the last it holds are not told apart from lines not written or not shipped yet, so false is never a promise that the log is whole. */
+            incomplete: boolean;
+            notice: string;
+            steps: components["schemas"]["api.JobLogStep"][] | null;
+        };
+        /** @description JobLogLine is one line: WHAT THE JOB WROTE, with when the runner stamped it on the guest's clock, null where it carried no stamp. */
+        "api.JobLogLine": {
+            at_ms: number | null;
+            /** Format: int64 */
+            line: number;
+            text: string;
+        };
+        /** @description JobLogLines is some of a job's lines as the node that ran it holds them. Held false is a node that no longer keeps this job's log, which is never lines that do not exist; Cut says a bound stopped the read before the last line asked for; Unreadable counts the chunks the node could not read back. */
+        "api.JobLogLines": {
+            cut: boolean;
+            held: boolean;
+            lines: components["schemas"]["api.JobLogLine"][] | null;
+            notice: string;
+            /** Format: int64 */
+            unreadable: number;
+        };
+        /** @description JobLogStep is one step's lines, numbered from 0 across the job, in the ranges its chunks hold. Name is the step's name as the runner's own log gave it, which the job could have written; empty for the runner's setup and cleanup. */
+        "api.JobLogStep": {
+            /** Format: int64 */
+            first_line: number;
+            /** Format: int64 */
+            last_line: number;
+            /** Format: int64 */
+            lines: number;
+            name: string;
+            ranges: components["schemas"]["api.LogRange"][] | null;
+            /** Format: int64 */
+            step: number;
+        };
         /** @description JobStats is how long the jobs the caller may see waited and ran, tier by tier, and the workflows that ran longest, over the jobs that started in a window. Every figure is over the jobs the caller may see and nothing else; a job that started in the window but whose wait or run is not recorded is counted in Jobs and left out of that figure. */
         "api.JobStats": {
             /** @description Partial says the window held more jobs than one read takes, so its oldest are left out of every figure. */
@@ -1001,6 +1073,13 @@ export interface components {
             reason?: string;
             session_id?: string;
             slot: string;
+        };
+        /** @description LogRange is an inclusive range of a job's line numbers. */
+        "api.LogRange": {
+            /** Format: int64 */
+            first: number;
+            /** Format: int64 */
+            last: number;
         };
         /** @description MintedLiveViewResponse is a token minted: its record, and the token itself, answered this once; billet keeps only its hash. */
         "api.MintedLiveViewResponse": {
@@ -3772,6 +3851,179 @@ export interface operations {
             };
             /** @description nothing the caller may see is there */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description who the caller is, what they may see, or what they asked for could not be read just now */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+        };
+    };
+    getJobLog: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                lease: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One job's log as the control plane's index holds it: its steps and the lines of each */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.JobLog"];
+                };
+            };
+            /** @description the request is not one this route understands */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request carries no authentication the control plane accepts */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request is not allowed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description nothing the caller may see is there */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description this control plane does not offer what was asked */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description who the caller is, what they may see, or what they asked for could not be read just now */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+        };
+    };
+    getJobLogLines: {
+        parameters: {
+            query: {
+                /** @description the first line, counted from 0 across the job */
+                first: number;
+                /** @description the last line, inclusive; at most 2,048 lines from first */
+                last: number;
+            };
+            header?: never;
+            path: {
+                lease: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Lines of one job's log, read from the node that ran it */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.JobLogLines"];
+                };
+            };
+            /** @description the request is not one this route understands */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request carries no authentication the control plane accepts */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request is not allowed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description nothing the caller may see is there */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description this control plane does not offer what was asked */
+            501: {
                 headers: {
                     [name: string]: unknown;
                 };
