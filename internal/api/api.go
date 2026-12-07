@@ -97,6 +97,16 @@ func baseRoutes() []Route {
 			Summary: "How long the jobs the caller may see waited and ran, tier by tier, and the slowest " +
 				"workflows, over the jobs that started in a window", Response: JobStats{},
 			Parameters: statsParameters, Refusals: []int{http.StatusBadRequest, http.StatusTooManyRequests}},
+		{Method: http.MethodGet, Pattern: "/api/v1/jobs/{lease}/logs", OperationID: "getJobLog",
+			Summary:  "One job's log as the control plane's index holds it: its steps and the lines of each",
+			Response: JobLog{}, PathParameter: "lease",
+			Refusals: []int{http.StatusBadRequest, http.StatusNotFound, http.StatusTooManyRequests,
+				http.StatusNotImplemented}},
+		{Method: http.MethodGet, Pattern: "/api/v1/jobs/{lease}/logs/lines", OperationID: "getJobLogLines",
+			Summary: "Lines of one job's log, read from the node that ran it", Response: JobLogLines{},
+			PathParameter: "lease", Parameters: logLinesParameters,
+			Refusals: []int{http.StatusBadRequest, http.StatusNotFound, http.StatusTooManyRequests,
+				http.StatusNotImplemented}},
 		{Method: http.MethodGet, Pattern: "/api/v1/jobs/{lease}", OperationID: "getJob", Summary: "One job's record",
 			Response: jobrecord.Record{}, PathParameter: "lease", Withheld: jobrecord.WithheldFromReaders,
 			Refusals: []int{http.StatusNotFound}},
@@ -268,6 +278,8 @@ type API struct {
 	cursors cipher.AEAD
 	// stats is the statistics' one read of each window, shared by every caller.
 	stats *sharedStats
+	// logs is jobs' logs (#534), nil where the edge reads none.
+	logs *jobLogs
 }
 
 // Option configures the API.
@@ -397,6 +409,12 @@ func (a *API) routes(grant *webauth.Grant, handle func(string, func(http.Respons
 	}
 	handle("GET /api/v1/jobs", jobs(func(w http.ResponseWriter, r *http.Request) { a.listJobs(w, r, grant) }))
 	handle("GET /api/v1/jobs/stats", jobs(func(w http.ResponseWriter, r *http.Request) { a.jobStats(w, r, grant) }))
+	handle("GET /api/v1/jobs/{lease}/logs", jobs(func(w http.ResponseWriter, r *http.Request) {
+		a.jobLog(w, r, grant, r.PathValue("lease"))
+	}))
+	handle("GET /api/v1/jobs/{lease}/logs/lines", jobs(func(w http.ResponseWriter, r *http.Request) {
+		a.jobLogLines(w, r, grant, r.PathValue("lease"))
+	}))
 	handle("GET /api/v1/jobs/{lease}", jobs(func(w http.ResponseWriter, r *http.Request) {
 		a.job(w, r, grant, r.PathValue("lease"))
 	}))
