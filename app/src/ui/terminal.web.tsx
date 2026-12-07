@@ -1,7 +1,7 @@
-// A terminal in the browser (#533): xterm.js drawing what a TerminalSession receives, and
-// sending what the person types. What the guest writes is shown here and nowhere else: no link
-// in it is followed, nothing it asks of the clipboard is done, and its window title is never the
-// page's.
+// A terminal in the browser (#533): xterm.js, bound to its session by bindTerminal
+// (src/terminal/bind.ts), which this file only builds and hands over. What the guest writes is
+// shown here and nowhere else: no link in it is followed, nothing it asks of the clipboard is
+// done, and its window title is never the page's.
 //
 // THE WEBGL RENDERER IS LOADED BEFORE THE TERMINAL OPENS: xterm's DOM renderer writes its
 // colours and its rows' sizes in a style element of its own, which the app's policy refuses,
@@ -9,15 +9,19 @@
 // names (internal/edge/webapp.go, measured with xterm 6.0.0 and its WebGL addon 0.19.0). That
 // style is the slider's colours, which follow the theme, so they are named here as measured and
 // never derived. Where WebGL is unavailable the DOM renderer still draws, in the host's colours
-// and font below, so the text stays readable without the styles the policy refused (measured:
-// light monospace on dark, with only the renderer's own four style elements refused).
+// and font below, so the text stays readable without the styles the policy refused. Measured
+// 2026-12-07 under the policy in Chromium 159, Firefox 159 and WebKit 27.2 (Playwright 1.65.2):
+// WebGL drew with nothing refused in Chromium and WebKit; headless Firefox had no WebGL and drew
+// with the DOM renderer, as each did when asked to, its own style elements refused and its text
+// light monospace on dark; and the terminal's same-origin WebSocket opened in all three.
 import { FitAddon } from "@xterm/addon-fit";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { Terminal as XTerm } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { useEffect, useRef } from "react";
 
-import { attachURL, TerminalSession, type Ending } from "../terminal/session";
+import { bindTerminal } from "../terminal/bind";
+import { attachURL, type Ending } from "../terminal/session";
 
 export const terminalOffered = true;
 
@@ -54,39 +58,27 @@ export function Terminal({ path, onEnded }: { path: string; onEnded: (ending: En
     });
     const fit = new FitAddon();
     term.loadAddon(fit);
+    // WHERE WEBGL IS UNAVAILABLE, OR ITS CONTEXT IS LOST, the DOM renderer draws instead: the
+    // policy refuses its style elements, and the text stays readable in the host's colours and
+    // font (measured in three browsers, above). Leave the policy as it is for it.
     try {
       const webgl = new WebglAddon();
       webgl.onContextLoss(() => webgl.dispose());
       term.loadAddon(webgl);
     } catch {
-      // The DOM renderer draws instead.
+      // The DOM renderer draws.
     }
     term.open(element);
     fit.fit();
 
-    const session = new TerminalSession(attachURL(window.location, path), {
-      opened: () => session.resize(term.rows, term.cols),
-      data: (bytes) => term.write(bytes),
-      ended: (ending) => {
-        term.options.disableStdin = true;
-        ended.current(ending);
-      },
-    });
-
-    const encoder = new TextEncoder();
-    const typed = term.onData((text) => session.send(encoder.encode(text)));
-    const binary = term.onBinary((text) => session.send(Uint8Array.from(text, (c) => c.charCodeAt(0) & 0xff)));
-    const resized = term.onResize(({ rows, cols }) => session.resize(rows, cols));
+    const unbind = bindTerminal(term, attachURL(window.location, path), (ending) => ended.current(ending));
     const watcher = new ResizeObserver(() => fit.fit());
     watcher.observe(element);
     term.focus();
 
     return () => {
       watcher.disconnect();
-      typed.dispose();
-      binary.dispose();
-      resized.dispose();
-      session.close();
+      unbind();
       term.dispose();
     };
   }, [path]);

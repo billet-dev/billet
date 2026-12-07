@@ -30,15 +30,19 @@ const (
 //     which no policy governs: measured 2026-12-06 in Chromium with the app's export, its rules
 //     applied and nothing refused, where 'self' alone refused the element;
 //   - xtermSliderStyle, the one style xterm's WebGL renderer writes for a job's terminal (#533),
-//     its scrollbar slider's colours as the app's terminal names them: measured 2026-12-07 in
-//     Chromium 159 with xterm 6.0.0, its WebGL addon 0.19.0 loaded before the terminal opens and
-//     its fit addon 0.11.0, nothing else refused. A new xterm is measured again.
+//     its scrollbar slider's colours as the app's terminal names them
+//     (app/src/ui/terminal.web.tsx): measured 2026-12-07 in Chromium 159 with xterm 6.0.0, its
+//     WebGL addon 0.19.0 loaded before the terminal opens and its fit addon 0.11.0, nothing
+//     else refused, and the same in WebKit 27.2; the terminal's WebSocket is the API's origin's,
+//     which connect-src 'self' admits in Chromium 159, Firefox 159 and WebKit 27.2 (measured
+//     the same day). A new xterm is measured again.
 const appPolicy = "default-src 'none'; script-src 'self'; style-src 'self' " +
 	"'sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=' '" + xtermSliderStyleHash + "'; img-src 'self'; " +
 	"font-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
 
-// xtermSliderStyleHash is the hash of xtermSliderStyle, which TestTheTerminalsStyleIsTheOneItsHashNames
-// holds to the text, the app's terminal and the xterm it was measured with.
+// xtermSliderStyleHash is the hash of xtermSliderStyle, which
+// TestTheTerminalsStyleIsTheOneItsHashNames holds to the text, the app's terminal and the
+// xterm it was measured with.
 const xtermSliderStyleHash = "sha256-hbqrMTMPEXiVRyrAquyvY19Wo6fpCmJF/PqCFRD1azs="
 
 // appTypes is every kind of file the edge serves of the app, by its extension; any other is

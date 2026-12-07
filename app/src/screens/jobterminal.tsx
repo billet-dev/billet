@@ -6,7 +6,7 @@
 import { useState } from "react";
 
 import type { Api, Refusal } from "../api/client";
-import { Terminal, terminalOffered } from "../components/terminal";
+import { Terminal, terminalOffered } from "../ui/terminal";
 import type { Ending } from "../terminal/session";
 import { Body, Button, Refused } from "../ui/kit";
 

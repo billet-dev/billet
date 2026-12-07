@@ -37,8 +37,17 @@ export interface SocketLike {
 
 const socketOpen = 1;
 
-// attachURL is the WebSocket's URL for path at the page's own origin: wss on an https page.
-export function attachURL(page: { protocol: string; host: string }, path: string): string {
+// attachPath is the one shape of path a terminal is opened at: a job's or a workspace's attach,
+// by an id of plain characters, so nothing the API answers can name another host.
+const attachPath = /^\/api\/v1\/(jobs|workspaces)\/[A-Za-z0-9_-]{1,128}\/attach$/;
+
+// attachURL is the WebSocket's URL for path at the page's own origin, wss on an https page, or
+// undefined for a path of any other shape.
+export function attachURL(page: { protocol: string; host: string }, path: string): string | undefined {
+  if (!attachPath.test(path)) {
+    return undefined;
+  }
+
   return `${page.protocol === "https:" ? "wss" : "ws"}://${page.host}${path}`;
 }
 
@@ -56,7 +65,7 @@ export function endingWords(code: number, status: number | undefined, opened: bo
     case closeGoingAway:
       return "The control plane is stopping; open the terminal again in a moment.";
     case closeAuthorisationEnded:
-      return "Your authorisation ended: you signed out, or GitHub no longer lets you write to the repository.";
+      return "Your authorisation ended, or could not be asked again: you signed out, GitHub no longer lets you write to the repository, or it could not be asked just now. Open the terminal again.";
     case closeMoved:
       return "The job's VM is no longer running.";
     case closeRelayLost:
@@ -100,8 +109,9 @@ export class TerminalSession {
     }
     const f = data instanceof ArrayBuffer ? readFrame(new Uint8Array(data)) : undefined;
     if (!f) {
-      this.socket.close(closeUnsupported);
+      // ENDED FIRST, and closed with the one code below 3000 a browser lets a page send.
       this.end(closeUnsupported);
+      this.socket.close(closeNormal);
 
       return;
     }
@@ -139,9 +149,11 @@ export class TerminalSession {
     this.socket.send(f);
   }
 
-  // close ends the terminal from the person's side.
+  // close ends the terminal from the person's side, who is told nothing more of it: the page
+  // that asked has moved on, and a close event arriving later must not reach the next terminal.
   close() {
     if (!this.done) {
+      this.done = true;
       this.socket.close(closeNormal);
     }
   }

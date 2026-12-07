@@ -46,7 +46,7 @@ ansible_collections/junioryono/billet/tests/gate-binaries.sh	scripts
 ansible_collections/junioryono/billet/tests/node-prepare-check.sh	scripts
 app/package.json	internal/edge
 app/src/api/	internal/edge
-app/src/components/terminal.web.tsx	internal/edge
+app/src/ui/terminal.web.tsx	internal/edge
 billet.example.yaml	internal/config
 deploy/	internal/ops/host
 deploy/billet.yaml	internal/config

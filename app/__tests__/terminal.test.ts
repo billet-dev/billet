@@ -20,6 +20,7 @@ import {
   type Ending,
   type SocketLike,
 } from "../src/terminal/session";
+import { bindTerminal, couldNotOpen, type TermLike } from "../src/terminal/bind";
 
 describe("a terminal's frames", () => {
   it("are a kind, a big-endian length and the payload, as internal/relay writes them", () => {
@@ -116,7 +117,9 @@ describe("a terminal's session", () => {
     expect(attachURL({ protocol: "https:", host: "billet.example.com" }, "/api/v1/jobs/l/attach")).toBe(
       "wss://billet.example.com/api/v1/jobs/l/attach",
     );
-    expect(attachURL({ protocol: "http:", host: "127.0.0.1:7718" }, "/x")).toBe("ws://127.0.0.1:7718/x");
+    expect(attachURL({ protocol: "http:", host: "127.0.0.1:7718" }, "/api/v1/jobs/l/attach")).toBe(
+      "ws://127.0.0.1:7718/api/v1/jobs/l/attach",
+    );
     const { socket } = aSession();
     expect(socket.protocol).toBe(attachProtocol);
     expect(socket.binaryType).toBe("arraybuffer");
@@ -154,7 +157,7 @@ describe("a terminal's session", () => {
     socket.deliver("text the edge never sends");
     socket.deliver(frame(kindData, new Uint8Array([1])));
     socket.end(closeUnsupported);
-    expect(socket.closedWith).toEqual([closeUnsupported]);
+    expect(socket.closedWith).toEqual([closeNormal]);
     expect(shown).toEqual([]);
     expect(endings.map((e) => e.code)).toEqual([closeUnsupported]);
   });
@@ -176,10 +179,122 @@ describe("a terminal's session", () => {
     }
   });
 
-  it("closes normally when the person closes it", () => {
-    const { session, socket } = aSession();
+  it("closes normally when the person closes it, and tells them nothing more of it", () => {
+    const { session, socket, endings } = aSession();
     socket.open();
     session.close();
+    socket.deliver(frame(kindData, new Uint8Array([1])));
+    socket.end(closeNormal);
+    session.close();
     expect(socket.closedWith).toEqual([closeNormal]);
+    expect(endings).toEqual([]);
+  });
+});
+
+describe("a terminal's path", () => {
+  it("is opened only at an attach route's own shape, so nothing the API answers names another host", () => {
+    for (const path of [
+      "@evil.example/api/v1/jobs/l/attach",
+      "//evil.example/api/v1/jobs/l/attach",
+      "/api/v1/jobs/l/attach/../../x",
+      "/api/v1/jobs/a@b/attach",
+      "/api/v1/jobs//attach",
+      "/api/v1/browser/sessions/s/cdp",
+      "",
+    ]) {
+      expect(attachURL({ protocol: "https:", host: "billet.example.com" }, path)).toBeUndefined();
+    }
+    expect(attachURL({ protocol: "https:", host: "h" }, "/api/v1/workspaces/w-1/attach")).toBe("wss://h/api/v1/workspaces/w-1/attach");
+  });
+});
+
+// A terminal the test drives as xterm would, recording what was drawn and what it allowed.
+class FakeTerm implements TermLike {
+  rows = 24;
+  cols = 80;
+  options: { disableStdin?: boolean } = {};
+  written: number[] = [];
+  listeners = {
+    data: [] as ((t: string) => void)[],
+    binary: [] as ((t: string) => void)[],
+    resize: [] as ((s: { rows: number; cols: number }) => void)[],
+  };
+  disposed = 0;
+
+  write(data: Uint8Array) {
+    this.written.push(...data);
+  }
+  private on<T>(list: T[], f: T) {
+    list.push(f);
+
+    return { dispose: () => this.disposed++ };
+  }
+  onData(f: (t: string) => void) {
+    return this.on(this.listeners.data, f);
+  }
+  onBinary(f: (t: string) => void) {
+    return this.on(this.listeners.binary, f);
+  }
+  onResize(f: (s: { rows: number; cols: number }) => void) {
+    return this.on(this.listeners.resize, f);
+  }
+}
+
+// aBinding binds a terminal at an attach URL, or, with opens false, at none (a refused path).
+function aBinding(opens = true) {
+  const url = opens ? "wss://h/api/v1/jobs/l/attach" : undefined;
+  const term = new FakeTerm();
+  const endings: Ending[] = [];
+  let socket: FakeSocket | undefined;
+  const unbind = bindTerminal(
+    term,
+    url,
+    (e) => endings.push(e),
+    (u, p) => (socket = new FakeSocket(u, p)),
+  );
+
+  return { term, endings, socket: () => socket, unbind };
+}
+
+describe("a terminal's binding", () => {
+  it("holds input off until the session opens, then sends its size and what is typed", () => {
+    const { term, socket } = aBinding();
+    expect(term.options.disableStdin).toBe(true);
+    socket()!.open();
+    expect(term.options.disableStdin).toBe(false);
+    term.listeners.data[0]!("ls\r");
+    term.listeners.binary[0]!("\x1b[M\xff\x80");
+    term.listeners.resize[0]!({ rows: 40, cols: 120 });
+    const sent = socket()!.sent.map((f) => readFrame(f)!);
+    expect(sent.map((f) => f.kind)).toEqual([kindResize, kindData, kindData, kindResize]);
+    expect(Array.from(sent[0]!.payload)).toEqual([0, 24, 0, 80]);
+    expect(new TextDecoder().decode(sent[1]!.payload)).toBe("ls\r");
+    expect(Array.from(sent[2]!.payload)).toEqual([0x1b, 0x5b, 0x4d, 0xff, 0x80]);
+    expect(Array.from(sent[3]!.payload)).toEqual([0, 40, 0, 120]);
+  });
+
+  it("draws the guest's data, and holds input off again once the terminal ends", () => {
+    const { term, endings, socket } = aBinding();
+    socket()!.open();
+    socket()!.deliver(frame(kindData, new Uint8Array([104, 105])));
+    socket()!.end(closeMoved);
+    expect(term.written).toEqual([104, 105]);
+    expect(term.options.disableStdin).toBe(true);
+    expect(endings.map((e) => e.code)).toEqual([closeMoved]);
+  });
+
+  it("closes its session and lets every listener go when it is unbound", () => {
+    const { term, socket, unbind } = aBinding();
+    socket()!.open();
+    unbind();
+    expect(socket()!.closedWith).toEqual([closeNormal]);
+    expect(term.disposed).toBe(3);
+  });
+
+  it("opens nothing at a path the page would not open, and says so", () => {
+    const { term, endings, socket } = aBinding(false);
+    expect(socket()).toBeUndefined();
+    expect(term.options.disableStdin).toBe(true);
+    expect(endings).toEqual([{ code: 0, words: couldNotOpen }]);
   });
 });

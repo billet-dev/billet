@@ -52,7 +52,8 @@ type Attachment struct {
 	Shared bool
 	// Exited, when set, is told the guest's shell exited, before End, which the edge alone
 	// can say since it alone reads the frames: a job's terminal ends its VM's hold on it
-	// (ADR-038). It is not told of an exit that reached nobody.
+	// (ADR-038). It is not told of an exit read once forwarding had stopped for the
+	// authority, the binding or the edge, and is told of one whose client had gone.
 	Exited func()
 }
 

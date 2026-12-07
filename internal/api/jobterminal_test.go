@@ -108,8 +108,9 @@ func TestAJobsTerminalIsDecidedInOrder(t *testing.T) {
 	}
 
 	// A QUERY IS REFUSED, and nothing is asked.
-	if code, body := get(t, a, g, terminalPattern, terminalTarget(lease(1))+"?x=1"); code != http.StatusBadRequest {
-		t.Errorf("a query: %d %s; want 400", code, body)
+	if code, body := get(t, a, g, terminalPattern, terminalTarget(lease(1))+"?x=1"); code != http.StatusBadRequest ||
+		len(terminals.asked()) != 1 {
+		t.Errorf("a query: %d %s, asked %v; want 400 and nothing more asked", code, body, terminals.asked())
 	}
 }
 

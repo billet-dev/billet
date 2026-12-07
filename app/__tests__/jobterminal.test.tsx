@@ -7,7 +7,7 @@ import { JobTerminalView } from "../src/screens/jobterminal";
 import { aJobRecord } from "./fixtures";
 
 // THE BROWSER'S TERMINAL, AS A STUB that says where it was opened: xterm draws only in a browser.
-jest.mock("../src/components/terminal", () => ({
+jest.mock("../src/ui/terminal", () => ({
   terminalOffered: true,
   Terminal: ({ path }: { path: string }) => {
     const { Text: T } = jest.requireActual<typeof import("react-native")>("react-native");
@@ -32,12 +32,12 @@ function aControlPlane(status: number, body: unknown) {
 
 describe("a job's terminal", () => {
   it("asks the API only when the person asks for one, then opens it where the API says", async () => {
-    const cp = aControlPlane(200, { attach: `/api/v1/jobs/${lease}/attach` });
+    const cp = aControlPlane(200, { attach: "/api/v1/jobs/fedcba9876543210fedcba9876543210/attach" });
     await render(<JobTerminalView lease={lease} api={cp.api} ask={(c) => answer(c)} />);
     expect(cp.asked).toEqual([]);
 
     await fireEvent.press(screen.getByText("Open a terminal"));
-    expect(await screen.findByText(`a terminal at /api/v1/jobs/${lease}/attach`)).toBeTruthy();
+    expect(await screen.findByText("a terminal at /api/v1/jobs/fedcba9876543210fedcba9876543210/attach")).toBeTruthy();
     expect(cp.asked).toEqual([`/api/v1/jobs/${lease}/terminal`]);
   });
 

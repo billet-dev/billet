@@ -31,7 +31,7 @@ func TestTheTerminalsStyleIsTheOneItsHashNames(t *testing.T) {
 		t.Errorf("the app's policy does not name the terminal's style: %s", appPolicy)
 	}
 
-	component, err := os.ReadFile("../../app/src/components/terminal.web.tsx")
+	component, err := os.ReadFile("../../app/src/ui/terminal.web.tsx")
 	if err != nil {
 		t.Fatal(err)
 	}
