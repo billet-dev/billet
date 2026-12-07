@@ -238,6 +238,14 @@ func TestALinkMadeWhileAFileIsDigestedIsNotAChange(t *testing.T) {
 func TestARestoreRefusesASnapshotTakenWhereItCannotRun(t *testing.T) {
 	t.Parallel()
 
+	// A FIELD THAT DIFFERS TELLS ITS OPERATOR TO REBUILD (#1678), and another Firecracker is named.
+	const elsewhere = "rebuild it on one that does"
+
+	says := map[string]string{
+		"another CPU": elsewhere, "other CPU features": elsewhere, "another host kernel": elsewhere,
+		"another guest kernel": elsewhere, "another Firecracker build": "built under another Firecracker; rebuild it",
+	}
+
 	for _, tc := range []struct {
 		name  string
 		stage func(t *testing.T, h *harness, dir string) provider.SnapshotEvidence
@@ -277,6 +285,10 @@ func TestARestoreRefusesASnapshotTakenWhereItCannotRun(t *testing.T) {
 			_, vmm, err := h.restoreExpecting(t, "gold-1", tc.stage(t, h, dir))
 			if !errors.Is(err, errSnapshotIncompatible) {
 				t.Fatalf("Restore = %v, want errSnapshotIncompatible", err)
+			}
+
+			if want := says[tc.name]; !strings.Contains(err.Error(), want) {
+				t.Errorf("Restore = %v, want it to say %q", err, want)
 			}
 
 			assertNothingLoaded(t, h, vmm)

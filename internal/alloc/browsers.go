@@ -182,7 +182,7 @@ func (a *Allocator) createSessionTx(ctx context.Context, tx *sql.Tx, req Browser
 				ErrBrowserRefused, golden.ID)
 		}
 
-		matching, err := goldenFingerprintHosts(ctx, q, golden)
+		matching, other, err := goldenFingerprintHosts(ctx, q, golden)
 		if err != nil {
 			return err
 		}
@@ -239,6 +239,17 @@ func (a *Allocator) createSessionTx(ctx context.Context, tx *sql.Tx, req Browser
 		}
 
 		if !ok {
+			// A GOLDEN NO HOST CAN RESTORE ANY MORE is said apart, as a workspace's is.
+			if _, _, _, stale, err := a.placeWorkspaceCompute(ctx, tx, golden.VCPU, golden.Memory,
+				func(n nodeRow, c workspaceCaps) bool {
+					return c.browsers && a.browserSiteOffered(n.site) && n.provider == golden.Provider &&
+						c.store == golden.StoreID && other[n.name] && (golden.Shared || present[n.name]) &&
+						a.guestAdmits(c) && n.wire >= minWire
+				}); err == nil && stale {
+				return fmt.Errorf("%w for a browser session of golden %s: %s", ErrNoCapacity, golden.ID,
+					staleGoldenWords(golden))
+			}
+
 			return fmt.Errorf("%w for a browser session of golden %s: no host that runs browser sessions on its "+
 				"store%s%s, with its fingerprint, has %d vCPU and %s free", ErrNoCapacity, golden.ID,
 				a.browserSiteWords(), a.guestWords(), golden.VCPU, golden.Memory)

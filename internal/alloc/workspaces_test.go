@@ -301,6 +301,43 @@ func TestAWorkspaceIsPlacedOnlyWhereItCanBeRestored(t *testing.T) {
 			t.Fatalf("a create on a host whose fingerprint was asked under an earlier registration "+
 				"answered %v, want ErrNoCapacity", err)
 		}
+
+		// A HOST NOT ASKED YET says nothing about the golden: it is not stale.
+		if strings.Contains(err.Error(), "rebuild it") {
+			t.Errorf("a create on a host not asked its fingerprint = %v, want it not called stale", err)
+		}
+	})
+
+	// A HOST WITH ROOM WHOSE FINGERPRINT, ASKED NOW, IS ANOTHER says its golden is stale (#1678): it
+	// was captured under a Firecracker, host kernel, guest kernel or CPU none of them has now, and
+	// waiting will not place it.
+	t.Run("another fingerprint", func(t *testing.T) {
+		a, epoch := newWorkspaceAllocator(t)
+		g := publishedGolden(t, a, epoch)
+
+		reg := testRegistration(wsHost, config.ProviderFirecracker)
+		reg.VCPU, reg.Memory = 8, 16*config.GiB
+		reg.WireMax, reg.WireVersion = WorkspaceWireVersion, WorkspaceWireVersion
+		reg.RunsWorkspaces, reg.BuildsGoldens, reg.GoldenStore = true, true, wsStore
+
+		next, err := a.RegisterNode(t.Context(), reg)
+		if err != nil {
+			t.Fatalf("RegisterNode: %v", err)
+		}
+
+		if err := a.RecordNodeFingerprint(t.Context(), wsHost, next, wsImage, "sha256:another"); err != nil {
+			t.Fatalf("RecordNodeFingerprint: %v", err)
+		}
+
+		_, _, err = a.CreateWorkspace(t.Context(), CreateRequest{
+			Owner: "octocat", Organisation: "acme", OwnerID: 583231, OrganisationID: 9919, RepositoryID: 7777, Repository: "acme/test", Name: "rebuilt", GoldenID: g.ID,
+			CreatedBy: "test",
+		})
+		if !errors.Is(err, ErrNoCapacity) || !strings.Contains(err.Error(), "golden "+g.ID+" was built under another "+
+			"Firecracker") || !strings.Contains(err.Error(), "rebuild it") {
+			t.Fatalf("a create where only another fingerprint has room = %v, want ErrNoCapacity saying the "+
+				"golden is to be rebuilt", err)
+		}
 	})
 
 	t.Run("runs none", func(t *testing.T) {
