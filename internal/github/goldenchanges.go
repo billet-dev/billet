@@ -122,7 +122,10 @@ func answeredChanges(ctx context.Context, changes HeadChanges) (HeadChanges, err
 
 // conditionalHead is the default branch's head commit and GitHub's tag for it, or GitHub's
 // answer that it is still the one etag tagged: the sha media type answers the forty digits
-// alone, tagged with them (measured 2026-12-07: ETag "<sha>", and 304 to If-None-Match).
+// alone, tagged with them (measured 2026-12-07: ETag "<sha>", and 304 to If-None-Match). A
+// 304 to an installation's token spends none of its rate limit, where a plain read spends one
+// (measured 2026-12-07 on billet-testbed/ws-proof-a, TestLiveGoldenChanges), so a poll of an
+// unchanged head costs nothing.
 func (w WorkspaceTokens) conditionalHead(ctx context.Context, tok RepositoryToken, prefix, etag string,
 ) (string, string, bool, error) {
 	const operation = "read the default branch's head"
