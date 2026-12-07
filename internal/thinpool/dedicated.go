@@ -85,10 +85,18 @@ func ProveDedicated(ctx context.Context, run Runner, p *Pool) (Proved, error) {
 		return Proved{}, err
 	}
 
+	var identity string
+
 	for _, part := range []struct{ name, label string }{{meta, MetadataLabel}, {data, DataLabel}} {
 		fields, _, err := blkid(ctx, run, part.name)
 		if err != nil {
 			return Proved{}, err
+		}
+
+		// WHICH POOL THIS IS (#1496): the metadata partition's GPT partition UUID, which
+		// `thin-pool init` makes anew with every pool.
+		if part.label == MetadataLabel {
+			identity = fields["PART_ENTRY_UUID"]
 		}
 
 		if fields["PART_ENTRY_NAME"] != part.label {
@@ -116,19 +124,48 @@ func ProveDedicated(ctx context.Context, run Runner, p *Pool) (Proved, error) {
 		}
 	}
 
+	if identity == "" {
+		return Proved{}, fmt.Errorf("thinpool: the pool's metadata %s has no partition UUID, so which pool it is "+
+			"cannot be told", meta)
+	}
+
 	if again, err := DiskSeq(drive); err != nil || again != seq {
 		return Proved{}, fmt.Errorf("thinpool: %s was attached again while it was proved (diskseq %s, then %s): %w",
 			drive, seq, again, err)
 	}
 
-	return Proved{Metadata: filepath.Join(devRoot, meta), Data: filepath.Join(devRoot, data), DiskSeq: seq}, nil
+	return Proved{Metadata: filepath.Join(devRoot, meta), Data: filepath.Join(devRoot, data), DiskSeq: seq,
+		Identity: identity}, nil
 }
 
-// Proved is a pool ProveDedicated proved: its two partitions by kernel path, and the
-// drive's diskseq, which names one attachment of it.
+// Proved is a pool ProveDedicated proved: its two partitions by kernel path, the drive's
+// diskseq, which names one attachment of it, and the pool's identity, its metadata
+// partition's partition UUID (#1496).
 type Proved struct {
 	Metadata, Data string
 	DiskSeq        string
+	Identity       string
+}
+
+// Identity reads the identity of the pool whose metadata partition metadata names: its
+// partition UUID, as ProveDedicated proves it (#1496). What a partition there is, or one
+// with no partition UUID, that cannot be read is an error, never another pool.
+func Identity(ctx context.Context, run Runner, metadata string) (string, error) {
+	name, err := kernelName(metadata)
+	if err != nil {
+		return "", err
+	}
+
+	fields, _, err := blkid(ctx, run, name)
+	if err != nil {
+		return "", err
+	}
+
+	if fields["PART_ENTRY_UUID"] == "" {
+		return "", fmt.Errorf("thinpool: %s has no partition UUID, so which pool it is cannot be told", name)
+	}
+
+	return fields["PART_ENTRY_UUID"], nil
 }
 
 // foreignStores are the signatures another store leaves on a partition it took.

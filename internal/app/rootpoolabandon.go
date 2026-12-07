@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 
 	"github.com/junioryono/billet/internal/config"
@@ -52,6 +53,39 @@ func abandonRootPool(ctx context.Context, cfg *config.Config, rp *config.RootPoo
 ) (thinroot.Abandoned, error) {
 	return thinroot.Abandon(ctx, slog.Default(), store, cfg.Node.StateDir, ceph.OriginPrefixFor(deployment,
 		cfg.Node.Name), func(ctx context.Context) error {
-		return thinpool.ProveGone(ctx, run, rp.Metadata, rp.Data)
+		return poolGone(ctx, cfg.Node.StateDir, rp.Metadata,
+			func(ctx context.Context) error { return thinpool.ProveGone(ctx, run, rp.Metadata, rp.Data) },
+			func(ctx context.Context) (string, error) { return thinpool.Identity(ctx, run, rp.Metadata) })
 	})
+}
+
+// poolGone proves the pool the registry under stateDir describes gone: its drive's devices
+// gone (proveGone), or the pool at the configured metadata partition another one, its
+// identity read and not the one recorded (#1496), which a drive replaced and given a pool of
+// its own by `thin-pool init` is. An identity that cannot be read, or none recorded to
+// compare it with, proves nothing.
+func poolGone(ctx context.Context, stateDir, metadata string, proveGone func(context.Context) error,
+	identity func(context.Context) (string, error),
+) error {
+	goneErr := proveGone(ctx)
+	if goneErr == nil {
+		return nil
+	}
+
+	recorded, found, err := thinroot.ReadPoolIdentity(stateDir)
+	if err != nil || !found {
+		return errors.Join(goneErr, err)
+	}
+
+	there, err := identity(ctx)
+	if err != nil {
+		return errors.Join(goneErr, fmt.Errorf("which pool the drive at %s holds could not be told: %w",
+			metadata, err))
+	}
+
+	if there == recorded {
+		return goneErr
+	}
+
+	return nil
 }

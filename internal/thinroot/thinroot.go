@@ -1319,14 +1319,9 @@ func (d *Disk) cloneOnPool(
 		return "", reasonFor(err), err
 	}
 
-	origin, err := d.originFor(ctx, reg, generation)
+	origin, held, err := d.mapOrigin(ctx, reg, generation)
 	if err != nil {
 		return "", reasonFor(err), err
-	}
-
-	held, err := d.store.MapOrigin(ctx, generation, origin)
-	if err != nil {
-		return "", "", err
 	}
 	defer func() {
 		if err := held.Close(); err != nil {
@@ -1391,28 +1386,76 @@ func (d *Disk) cloneOnPool(
 	return "/dev/mapper/" + name, "", nil
 }
 
-// originFor is the recorded origin of generation, made and recorded if there is none.
+// originFor is the recorded origin of generation, made and recorded if there is none. A
+// recorded one is used without asking the store where it is (#1503): its name is drawn at
+// random, so only the store that made it maps it, and a map that fails asks then
+// (mapOrigin).
 func (d *Disk) originFor(ctx context.Context, reg *thinpool.Registry, generation string) (string, error) {
 	if origin, ok := reg.OriginFor(generation); ok {
 		return origin, nil
 	}
 
-	origin, err := d.store.CreateOrigin(ctx, d.prefix, generation)
+	return d.makeOrigin(ctx, reg, generation)
+}
+
+// mapOrigin maps generation's origin for a volume to read, made if there is none. A recorded
+// origin that will not map is asked where it is (#1503): one of another store, or one that
+// cannot be told, no volume reads is kept and another made in this node's store; one a
+// volume reads stays, and the launch is made in the store (errPoolAbsent), since the
+// registry holds one origin a generation.
+func (d *Disk) mapOrigin(ctx context.Context, reg *thinpool.Registry, generation string) (string,
+	*ceph.OriginDevice, error,
+) {
+	origin, err := d.originFor(ctx, reg, generation)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 
-	if err := reg.RecordOrigin(origin, generation); err != nil {
-		// AN ORIGIN NOTHING RECORDS is released now if it can be, and by Reclaim if
-		// not, which lists the prefix.
-		if releaseErr := d.store.ReleaseOrigin(context.WithoutCancel(ctx), origin); releaseErr != nil {
-			return "", errors.Join(err, releaseErr)
-		}
-
-		return "", err
+	held, mapErr := d.store.MapOrigin(ctx, generation, origin)
+	if mapErr == nil {
+		return origin, held, nil
 	}
 
-	return origin, nil
+	records, err := readOriginStores(d.dir)
+	if err != nil {
+		return "", nil, errors.Join(mapErr, err)
+	}
+
+	elsewhere, store, err := d.originElsewhere(ctx, reg, records, origin)
+	if err != nil || !elsewhere {
+		return "", nil, errors.Join(mapErr, err)
+	}
+
+	if readByAVolume(reg, origin) {
+		return "", nil, fmt.Errorf("%w: generation %s's origin %s is in %s, not this node's store, and a volume "+
+			"still reads it", errPoolAbsent, generation, origin, displayStore(store))
+	}
+
+	generationOfOrigin, _ := generationOf(reg, origin)
+	if err := d.keepOrigin(reg, records, origin, store, generationOfOrigin); err != nil {
+		return "", nil, err
+	}
+
+	origin, err = d.makeOrigin(ctx, reg, generation)
+	if err != nil {
+		return "", nil, err
+	}
+
+	held, err = d.store.MapOrigin(ctx, generation, origin)
+	if err != nil {
+		return "", nil, err
+	}
+
+	return origin, held, nil
+}
+
+// displayStore names a store for a message, or says it could not be told.
+func displayStore(store string) string {
+	if store == "" {
+		return "a store that cannot be told"
+	}
+
+	return store
 }
 
 // RootStoreID names where this disk makes a root disk: a thin volume in this node's pool.
@@ -1583,32 +1626,25 @@ func (d *Disk) removeFresh(ctx context.Context, reg *thinpool.Registry, volume t
 	return reg.Forget(volume.Name)
 }
 
-// releaseIfUnread releases a recorded origin no recorded volume reads.
-func (d *Disk) releaseIfUnread(ctx context.Context, reg *thinpool.Registry, origin string) error {
-	for _, v := range reg.Volumes() {
-		if v.Origin == origin {
-			return nil
-		}
-	}
-
-	if err := d.store.ReleaseOrigin(ctx, origin); err != nil {
-		return err
-	}
-
-	return reg.ForgetOrigin(origin)
-}
-
-// Reclaimed is what one Reclaim released.
+// Reclaimed is what one Reclaim released, and what it kept.
 type Reclaimed struct {
-	// Unread is the recorded origins no volume read.
+	// Unread is the recorded origins no volume read, released.
 	Unread []string
-	// Unrecorded is the origins under the node's prefix the registry did not name.
+	// Owed is the origins owed a release (kept, or recorded and never named by the registry),
+	// released in this node's store.
+	Owed []string
+	// Unrecorded is the origins under the node's prefix nothing recorded, released.
 	Unrecorded []string
+	// Kept is the origins owed a release in another store, or in one that cannot be told,
+	// which this node does not release (#1503).
+	Kept []OriginRecord
 }
 
-// Reclaim releases every origin of this node no volume reads: the recorded ones no
-// volume names, and the ones under its prefix the registry does not name, which a
-// crash between an origin's clone and its record leaves. A listing that fails
+// Reclaim releases every origin of this node no volume reads, each only in the store it was
+// made in (#1503): the recorded ones no volume names, the ones owed a release whose store is
+// this node's, and the ones under its prefix nothing records, which a crash between an
+// origin's clone and its record leaves. An origin of another store, or of one that cannot be
+// told, is kept and answered as kept. A listing, a store's id or a record that cannot be read
 // releases nothing it would have judged by it.
 //
 // VOLUMES ARE THE PROVIDER'S: each has the jail its launch claimed first, and a
@@ -1635,22 +1671,30 @@ func (d *Disk) Reclaim(ctx context.Context) (Reclaimed, error) {
 	for _, o := range reg.Origins() {
 		recorded[o.Name] = true
 
-		read := false
-		for _, v := range reg.Volumes() {
-			read = read || v.Origin == o.Name
-		}
-
-		if read {
+		if readByAVolume(reg, o.Name) {
 			continue
 		}
 
-		if err := d.releaseIfUnread(ctx, reg, o.Name); err != nil {
+		released, err := d.releaseUnread(ctx, reg, o.Name)
+		if err != nil {
 			failures = append(failures, err)
 
 			continue
 		}
 
-		done.Unread = append(done.Unread, o.Name)
+		if released {
+			done.Unread = append(done.Unread, o.Name)
+		}
+	}
+
+	records, err := readOriginStores(d.dir)
+	if err != nil {
+		return done, errors.Join(append(failures, err)...)
+	}
+
+	now, err := d.store.StoreID(ctx)
+	if err != nil {
+		return done, errors.Join(append(failures, err)...)
 	}
 
 	listed, err := d.store.Origins(ctx, d.prefix)
@@ -1658,8 +1702,21 @@ func (d *Disk) Reclaim(ctx context.Context) (Reclaimed, error) {
 		return done, errors.Join(append(failures, err)...)
 	}
 
+	// THE NAMES RECORDED BEFORE ANY IS RELEASED: one released below is no unrecorded one.
+	owed := map[string]bool{}
+	for name := range records {
+		owed[name] = true
+	}
+
+	released, kept, err := d.releaseKept(ctx, reg, records, now, listed)
+	done.Owed, done.Kept = released, kept
+
+	if err != nil {
+		failures = append(failures, err)
+	}
+
 	for _, name := range listed {
-		if recorded[name] {
+		if recorded[name] || owed[name] {
 			continue
 		}
 
@@ -1723,23 +1780,39 @@ func Recorded(ctx context.Context, dir string) ([]thinpool.Volume, error) {
 		return nil, fmt.Errorf("thinroot: the state directory %s is not a directory", dir)
 	}
 
-	// NO FILE MADE: a node that never ran with a pool has no lock and no registry, a
-	// proved none; a registry with no lock beside it is read without one.
+	var volumes []thinpool.Volume
+
+	err = readShared(ctx, dir, func() error {
+		var err error
+		volumes, err = recordedVolumes(dir)
+
+		return err
+	})
+
+	return volumes, err
+}
+
+// readShared runs read under the volumes' lock under dir, shared, so it waits for a writer
+// and stops none; a lock it cannot take within lockWait is an error, never none.
+//
+// NO FILE MADE: a node that never ran with a pool has no lock and no registry, a proved
+// none; a registry with no lock beside it is read without one.
+func readShared(ctx context.Context, dir string, read func() error) error {
 	f, err := os.OpenFile(filepath.Join(dir, lockFile), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if errors.Is(err, fs.ErrNotExist) {
-		volumes, readErr := recordedVolumes(dir)
+		readErr := read()
 
 		// A WRITER THAT STARTED DURING THE READ made the lock first: the read may mix
 		// its files, so it is taken again under the lock.
 		if _, statErr := os.Lstat(filepath.Join(dir, lockFile)); errors.Is(statErr, fs.ErrNotExist) {
-			return volumes, readErr
+			return readErr
 		}
 
 		f, err = os.OpenFile(filepath.Join(dir, lockFile), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	}
 
 	if err != nil {
-		return nil, fmt.Errorf("thinroot: open the volume lock: %w", err)
+		return fmt.Errorf("thinroot: open the volume lock: %w", err)
 	}
 	defer func() { _ = f.Close() }()
 
@@ -1752,17 +1825,17 @@ func Recorded(ctx context.Context, dir string) ([]thinpool.Volume, error) {
 		}
 
 		if !errors.Is(err, syscall.EINTR) && !errors.Is(err, syscall.EWOULDBLOCK) {
-			return nil, fmt.Errorf("thinroot: lock the volumes: %w", err)
+			return fmt.Errorf("thinroot: lock the volumes: %w", err)
 		}
 
 		if ctx.Err() != nil || time.Now().After(deadline) {
-			return nil, errors.New("thinroot: the volumes stayed locked by another process")
+			return errors.New("thinroot: the volumes stayed locked by another process")
 		}
 
 		time.Sleep(20 * time.Millisecond)
 	}
 
-	return recordedVolumes(dir)
+	return read()
 }
 
 // recordedVolumes reads the volumes the registry under dir holds.
