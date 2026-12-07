@@ -123,6 +123,11 @@ func (d poolRootDisk) LostWrites(ctx context.Context) ([]string, error) {
 	return d.thin.LostWrites(ctx)
 }
 
+// StillLost asks the pool again whether a guest's root disk is marked as having lost writes.
+func (d poolRootDisk) StillLost(ctx context.Context, name string) (bool, error) {
+	return d.thin.StillLost(ctx, name)
+}
+
 // FreeGeneration names a capture's generation on a builder's clone in the store.
 func (d poolRootDisk) FreeGeneration(ctx context.Context, name string, at time.Time) (string, error) {
 	return d.store.FreeGeneration(ctx, name, at)

@@ -812,6 +812,7 @@ linters:
             - $gostd
             - github.com/junioryono/billet/internal/config$
             - github.com/junioryono/billet/internal/durablefile$
+            - github.com/junioryono/billet/internal/kmsg$
             - github.com/junioryono/billet/internal/psi$
             - github.com/junioryono/billet/internal/regularfile$
             - github.com/junioryono/billet/internal/store/ceph$
@@ -1560,6 +1561,18 @@ linters:
             - $gostd
             - golang.org/x/sys/unix$
             - github.com/junioryono/billet/internal/guesthold$
+            - github.com/junioryono/billet/internal/kmsg$
+
+        # THE KERNEL'S LOG, READ AND PARSED ONCE (#1493): the barrier in a guest and the
+        # node's root pool both read it, so it carries nothing of either: the standard
+        # library, and x/sys/unix for /dev/kmsg's reads.
+        kmsg:
+          list-mode: strict
+          files:
+            - "${config-path}/internal/kmsg/**"
+          allow:
+            - $gostd
+            - golang.org/x/sys/unix$
 
         # THE BROWSER ENGINE IN A GUEST IS SPOKEN BY THE GUEST AND BY THE NODE THAT DRIVES
         # IT (#1021), and the control plane checks a session's identity by its own

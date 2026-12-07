@@ -16,6 +16,9 @@ type spaceWatcher interface {
 	// LostWrites answers the root disks whose guests may have lost writes to a full
 	// pool, by name: a durable obligation, kept until each disk is discarded.
 	LostWrites(ctx context.Context) ([]string, error)
+	// StillLost answers whether the root disk name is still marked so, asked again under
+	// the lease's lock before its guest is named (#1493).
+	StillLost(ctx context.Context, name string) (bool, error)
 }
 
 // poolFullPoll is how often a provider whose root disks share a pool asks which
@@ -25,6 +28,9 @@ type spaceWatcher interface {
 var (
 	poolFullPoll   = 5 * time.Second
 	poolStopRepeat = 30 * time.Second
+	// stillLostBound bounds the wait for a lease's lock before a guest LostWrites answered
+	// is named: a launch or a teardown of it holds the lock, and the next poll asks again.
+	stillLostBound = 30 * time.Second
 )
 
 // poolStops is when each guest was last named for a stop: a full pool's, or rules that could
@@ -157,7 +163,7 @@ func (p *Provider) NextInterruption(ctx context.Context) (*provider.Interruption
 				return notice, err
 			}
 
-			if notice := p.poolStops.next(instances, lost, nil, time.Now()); notice != nil {
+			if notice := p.nextLost(ctx, watcher, instances, lost); notice != nil {
 				return notice, nil
 			}
 		}
@@ -176,6 +182,68 @@ func (p *Provider) NextInterruption(ctx context.Context) (*provider.Interruption
 		case <-wait.C:
 		}
 	}
+}
+
+// nextLost is a notice for the first listed guest owed a stop for a full pool whose root disk
+// is still marked once its lease's lock is held (#1493): LostWrites read the marks by name, and
+// a launch of the name between that read and the list (a marked volume discarded, its name
+// launched again in the store or as a new volume) is a guest that was never on the pool while
+// it was full. A guest whose mark could not be read again is named at a later poll, never now.
+func (p *Provider) nextLost(ctx context.Context, watcher spaceWatcher, instances []*Instance,
+	lost []string,
+) *provider.InterruptionNotice {
+	names := map[string]string{}
+	for _, inst := range instances {
+		names[inst.ID] = inst.Name
+	}
+
+	remaining := slices.Clone(lost)
+
+	// AT MOST ONE ASK A MARKED NAME: each guest not named leaves the names asked.
+	for range lost {
+		notice := p.poolStops.next(instances, remaining, nil, time.Now())
+		if notice == nil {
+			return nil
+		}
+
+		// BY THE ROOT DISK'S NAME, which the disk marks and the lease's lock is taken by.
+		name := names[notice.InstanceID]
+
+		still, err := p.stillLost(ctx, watcher, name)
+		if err == nil && still {
+			return notice
+		}
+
+		if err != nil {
+			p.log.Warn("could not read again whether a guest's root disk lost writes to a full pool; it is named "+
+				"at a later poll", "runner", name, "error", err)
+		}
+
+		p.poolStops.forget(notice.InstanceID)
+		remaining = slices.DeleteFunc(remaining, func(n string) bool { return n == name })
+	}
+
+	return nil
+}
+
+// stillLost asks the disk again whether name's root disk is marked, holding the lease's lock,
+// which a launch of the name holds throughout.
+func (p *Provider) stillLost(ctx context.Context, watcher spaceWatcher, name string) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, stillLostBound)
+	defer cancel()
+
+	lock := p.lockForStops
+	if lock == nil {
+		lock = p.lockLease
+	}
+
+	unlock, err := lock(ctx, name)
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+
+	return watcher.StillLost(ctx, name)
 }
 
 // poolAnswer is one read of a pool: what it says lost writes, or why it could not be read.
@@ -294,6 +362,14 @@ func (s *poolStops) next(instances []*Instance, lost, ending []string, now time.
 	}
 
 	return nil
+}
+
+// forget drops when id was last named, so the next poll may name it again.
+func (s *poolStops) forget(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	delete(s.last, id)
 }
 
 // AcknowledgeInterruption has nothing to acknowledge: the disk's marks are the record.

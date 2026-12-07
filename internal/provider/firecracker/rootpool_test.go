@@ -3,6 +3,8 @@ package firecracker
 import (
 	"context"
 	"errors"
+	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -132,18 +134,115 @@ func TestNextInterruptionNamesAGuestOwedAnEndWithNoPool(t *testing.T) {
 	}
 }
 
-// markedDisk is a root disk whose pool has marked some disks.
+// markedDisk is a root disk whose pool has marked some disks. unmarked are the names whose
+// marks are gone by the time they are asked again, stillErr what asking again answers, and
+// held, when set, says whether the lease's lock was held when it was asked.
 type markedDisk struct {
 	RootDisk
-	lost []string
-	err  error
-	asks atomic.Int32
+	lost     []string
+	err      error
+	asks     atomic.Int32
+	unmarked []string
+	stillErr error
+	held     func(name string) bool
+	unheld   atomic.Int32
 }
 
 func (d *markedDisk) LostWrites(context.Context) ([]string, error) {
 	d.asks.Add(1)
 
 	return d.lost, d.err
+}
+
+func (d *markedDisk) StillLost(_ context.Context, name string) (bool, error) {
+	if d.held != nil && !d.held(name) {
+		d.unheld.Add(1)
+	}
+
+	if d.stillErr != nil {
+		return false, d.stillErr
+	}
+
+	return slices.Contains(d.lost, name) && !slices.Contains(d.unmarked, name), nil
+}
+
+// leaseLocks stands in for the provider's lease locks: which names are held now, and the
+// order the names were taken in.
+type leaseLocks struct {
+	mu    sync.Mutex
+	held  map[string]bool
+	taken []string
+}
+
+func (l *leaseLocks) lock(_ context.Context, name string) (func(), error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	if l.held == nil {
+		l.held = map[string]bool{}
+	}
+
+	l.held[name] = true
+	l.taken = append(l.taken, name)
+
+	return func() {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+
+		delete(l.held, name)
+	}, nil
+}
+
+func (l *leaseLocks) holds(name string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	return l.held[name]
+}
+
+// A GUEST NAMED FOR A FULL POOL IS ONE WHOSE MARK STILL STANDS UNDER ITS LEASE'S LOCK (#1493):
+// LostWrites read the marks by name, and a guest whose mark went since (its volume discarded,
+// its name launched again in the store or as a new volume) is not named, while the next one is;
+// one whose mark cannot be read again is named at a later poll, never now.
+func TestOnlyAGuestStillMarkedUnderItsLeasesLockIsNamed(t *testing.T) {
+	t.Parallel()
+
+	listed := []*Instance{{ID: "ia", Name: "billet-a"}, {ID: "ib", Name: "billet-b"}}
+
+	locks := &leaseLocks{}
+	disk := &markedDisk{lost: []string{"billet-a", "billet-b"}, unmarked: []string{"billet-a"}, held: locks.holds}
+	p := &Provider{disk: disk, lockForStops: locks.lock}
+
+	n := p.nextLost(t.Context(), disk, listed, disk.lost)
+	if n == nil || n.InstanceID != "ib" || n.Reason != lease.RootPoolFullReason {
+		t.Fatalf("named %+v, want only the guest still marked", n)
+	}
+
+	if strings.Join(locks.taken, ",") != "billet-a,billet-b" || disk.unheld.Load() != 0 {
+		t.Errorf("the marks were asked again under the locks %v, %d of them unheld; want each under its own",
+			locks.taken, disk.unheld.Load())
+	}
+
+	// THE GUEST NOT NAMED IS ASKED AGAIN AT THE NEXT POLL, not held off for a repeat.
+	disk.unmarked = nil
+	if n := p.nextLost(t.Context(), disk, listed, disk.lost); n == nil || n.InstanceID != "ia" {
+		t.Errorf("a guest whose mark stood at the next poll was named %+v, want billet-a at once", n)
+	}
+
+	unreadable := &markedDisk{lost: []string{"billet-a"}, stillErr: errors.New("the volumes stayed locked")}
+	q := &Provider{disk: unreadable, lockForStops: (&leaseLocks{}).lock, log: slog.New(slog.DiscardHandler)}
+
+	if n := q.nextLost(t.Context(), unreadable, listed, unreadable.lost); n != nil {
+		t.Errorf("a guest whose mark could not be read again was named %+v", n)
+	}
+
+	failing := &Provider{disk: disk, log: slog.New(slog.DiscardHandler), lockForStops: func(context.Context, string) (func(), error) {
+		return nil, errors.New("a teardown holds it")
+	}}
+
+	if n := failing.nextLost(t.Context(), disk, listed, disk.lost); n != nil {
+		t.Errorf("a guest whose lease's lock could not be taken was named %+v", n)
+	}
 }
 
 // THE PROVIDER NAMES A MARKED GUEST IT LISTS; IT WAITS WHILE NOTHING IS MARKED; A
@@ -156,7 +255,7 @@ func TestNextInterruptionNamesTheMarkedGuests(t *testing.T) {
 	listed := []*Instance{{ID: "ia", Name: "billet-a"}, {ID: "ib", Name: "billet-b"}}
 	list := func(context.Context) ([]*Instance, error) { return listed, nil }
 
-	marked := &Provider{disk: &markedDisk{lost: []string{"billet-b"}}, listForStops: list}
+	marked := &Provider{disk: &markedDisk{lost: []string{"billet-b"}}, listForStops: list, lockForStops: (&leaseLocks{}).lock}
 	if n, err := marked.NextInterruption(t.Context()); err != nil || n == nil || n.InstanceID != "ib" {
 		t.Errorf("a marked guest was answered %+v, %v", n, err)
 	}
@@ -196,6 +295,8 @@ type waitingDisk struct {
 	entered, release chan struct{}
 	once             *sync.Once
 }
+
+func (waitingDisk) StillLost(context.Context, string) (bool, error) { return false, nil }
 
 func (d waitingDisk) LostWrites(context.Context) ([]string, error) {
 	d.once.Do(func() { close(d.entered) })
@@ -277,7 +378,7 @@ func TestAnOwedEndIsNotHeldBehindAList(t *testing.T) {
 
 	go func() {
 		// OWED ONLY ONCE THE LIST HAS BEGUN, of another guest than the marked one.
-		n, err := (&Provider{disk: &markedDisk{lost: []string{"billet-b"}}, listForStops: waiting,
+		n, err := (&Provider{disk: &markedDisk{lost: []string{"billet-b"}}, listForStops: waiting, lockForStops: (&leaseLocks{}).lock,
 			findForStops: finder(found), endingForStops: func() []string {
 				select {
 				case <-entered:
@@ -325,7 +426,7 @@ func TestAListStillWaitingIsTakenUpByTheNextCall(t *testing.T) {
 
 	owed.Store(true)
 
-	p := &Provider{disk: &markedDisk{lost: []string{"billet-b"}}, listForStops: waiting,
+	p := &Provider{disk: &markedDisk{lost: []string{"billet-b"}}, listForStops: waiting, lockForStops: (&leaseLocks{}).lock,
 		findForStops: finder(func(context.Context) ([]*Instance, error) {
 			return []*Instance{{ID: "ia", Name: "billet-a"}}, nil
 		}),
@@ -471,6 +572,8 @@ type countingDisk struct {
 	reads   *atomic.Int32
 	release chan struct{}
 }
+
+func (countingDisk) StillLost(context.Context, string) (bool, error) { return false, nil }
 
 func (d countingDisk) LostWrites(context.Context) ([]string, error) {
 	d.reads.Add(1)

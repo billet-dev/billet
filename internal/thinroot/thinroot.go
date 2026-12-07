@@ -21,6 +21,7 @@ import (
 
 	"github.com/junioryono/billet/internal/config"
 	"github.com/junioryono/billet/internal/durablefile"
+	"github.com/junioryono/billet/internal/kmsg"
 	"github.com/junioryono/billet/internal/psi"
 	"github.com/junioryono/billet/internal/regularfile"
 	"github.com/junioryono/billet/internal/store/ceph"
@@ -106,6 +107,11 @@ type Disk struct {
 	ioPressure func() (float64, bool)
 	pause      func(ctx context.Context, d time.Duration) bool
 
+	// kernelLog reads the kernel's log and bootID names this boot, for the judgement of
+	// the pool's events (judgeEvents); a test stands the host in with them.
+	kernelLog func() (kmsg.Log, error)
+	bootID    func() (string, error)
+
 	// mu serialises this process's calls; the lock file serialises processes, of
 	// which a node can have two during a handover.
 	mu sync.Mutex
@@ -178,6 +184,7 @@ type namedPool interface {
 	Active(ctx context.Context) (bool, error)
 	Holds(ctx context.Context, id uint32, name string) (bool, error)
 	Observe(ctx context.Context) (thinpool.Status, error)
+	Events(ctx context.Context) (thinpool.Events, error)
 }
 
 // NewDegraded makes a Disk whose pool could not be proved or activated at the node's
@@ -217,7 +224,7 @@ func newDisk(log *slog.Logger, store Store, dir, prefix string, fillLimitPercent
 
 	return &Disk{log: log, store: store, dir: dir, prefix: prefix, fillLimit: float64(fillLimitPercent) / 100,
 		autoPurge: true, ioPressure: func() (float64, bool) { return psi.ReadFull(psi.IOPath) },
-		pause: pauseFor}, nil
+		pause: pauseFor, kernelLog: readKernelLog, bootID: readBootID}, nil
 }
 
 // ErrPoolFull is a launch the pool cannot take because it is past its fill limit, out
@@ -255,6 +262,18 @@ func (d *Disk) roomFor(ctx context.Context, reg *thinpool.Registry, sectors int6
 
 	if err := d.markIfLosing(reg, status); err != nil {
 		return err
+	}
+
+	// ITS EVENTS JUDGED BEFORE A NEW VOLUME JOINS ITS GUESTS (#1493): an episode the
+	// status no longer shows marks the guests that were on the pool through it, never a
+	// guest launched after it. Events that cannot be judged are a pool whose state cannot
+	// be told.
+	if err := d.judgeEvents(ctx, d.pool, reg); err != nil {
+		if errors.Is(err, errUnmarked) {
+			return err
+		}
+
+		return fmt.Errorf("%w, so nothing is launched on it: %w", errUnreadable, err)
 	}
 
 	// A FAILED POOL REPORTS NO COUNTERS: its fill is unknown, not full.
@@ -309,7 +328,7 @@ func (d *Disk) LostWrites(ctx context.Context) ([]string, error) {
 
 	// A STATUS THAT CANNOT BE READ MARKS NOTHING NEW, and hides nothing already
 	// marked: a mark is an obligation whatever the pool says now.
-	status, observed, err := d.observe(ctx, reg)
+	status, src, observed, err := d.observe(ctx, reg)
 	if err == nil && !observed {
 		// NO POOL DEVICE, SO NO VOLUME DEVICE, which needs one: no guest can be
 		// writing to a volume of this pool, and only the marks made are answered.
@@ -331,7 +350,41 @@ func (d *Disk) LostWrites(ctx context.Context) ([]string, error) {
 		return nil, err
 	}
 
+	// EVENTS THAT CANNOT BE JUDGED HIDE NO MARK, as a status that cannot be read does.
+	if err := d.judgeEvents(ctx, src, reg); err != nil {
+		if errors.Is(err, errUnmarked) {
+			return nil, err
+		}
+
+		lost, marksErr := durableMarks(reg, markedVolumes(reg))
+
+		return lost, errors.Join(fmt.Errorf("thinroot: the root pool's events cannot be judged: %w", err), marksErr)
+	}
+
 	return durableMarks(reg, markedVolumes(reg))
+}
+
+// StillLost answers whether the registry still marks the root disk name as having lost
+// writes, and not discarded, read under the lock: what the provider asks, holding the
+// lease's lock, before it names a guest LostWrites answered (#1493). A launch of the name
+// in between, which only that lock lets run, removed the record its mark was on, so a
+// guest relaunched in the store, or on the pool as a new volume, is never stopped for a
+// full pool it was not on.
+func (d *Disk) StillLost(ctx context.Context, name string) (bool, error) {
+	unlock, err := d.lock(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+
+	reg, err := thinpool.OpenRegistry(d.dir)
+	if err != nil {
+		return false, err
+	}
+
+	v, ok := reg.Lookup(name)
+
+	return ok && v.LostWrites && !v.Discarded, nil
 }
 
 // observe reads the status of the disk's pool, or, on a disk without one, of the pool
@@ -340,30 +393,30 @@ func (d *Disk) LostWrites(ctx context.Context) ([]string, error) {
 // thin id. observed is false when no such pool device is active, which no thin volume
 // can be without. A pool of the name proved by neither is never this node's word,
 // whatever it says: could not tell.
-func (d *Disk) observe(ctx context.Context, reg *thinpool.Registry) (thinpool.Status, bool, error) {
+func (d *Disk) observe(ctx context.Context, reg *thinpool.Registry) (thinpool.Status, eventSource, bool, error) {
 	if d.pool != nil {
 		status, err := d.pool.Observe(ctx)
 
-		return status, err == nil, err
+		return status, d.pool, err == nil, err
 	}
 
 	active, err := d.named.Active(ctx)
 
 	switch {
 	case err == nil && !active:
-		return thinpool.Status{}, false, nil
+		return thinpool.Status{}, nil, false, nil
 	case err != nil:
 		// A DEAD DRIVE'S LINKS ARE GONE, so its pool's devices cannot be read; the pool
 		// is still the one under the guests' volumes if a volume's table says so.
 		held, holdsErr := d.holdsAVolume(ctx, reg)
 		if holdsErr != nil || !held {
-			return thinpool.Status{}, false, errors.Join(err, holdsErr)
+			return thinpool.Status{}, nil, false, errors.Join(err, holdsErr)
 		}
 	}
 
 	status, err := d.named.Observe(ctx)
 
-	return status, err == nil, err
+	return status, d.named, err == nil, err
 }
 
 // holdsAVolume says whether the pool of the configured name holds a volume reg
@@ -400,7 +453,17 @@ func (d *Disk) beforeFreeing(ctx context.Context, pool *thinpool.Pool, reg *thin
 		return fmt.Errorf("thinroot: the root pool's status cannot be read, so nothing is freed on it: %w", err)
 	}
 
-	return d.markIfLosing(reg, status)
+	// AND ITS EVENTS: an episode the status no longer shows is marked before more room
+	// comes back. Events that cannot be judged free nothing.
+	if err := d.judge(ctx, pool, reg, status); err != nil {
+		if errors.Is(err, errUnmarked) {
+			return err
+		}
+
+		return fmt.Errorf("thinroot: the root pool's events cannot be judged, so nothing is freed on it: %w", err)
+	}
+
+	return nil
 }
 
 // markIfLosing marks every volume as having lost writes, durably, while status is out
@@ -414,6 +477,12 @@ func (d *Disk) markIfLosing(reg *thinpool.Registry, status thinpool.Status) erro
 		return d.payOwed(reg)
 	}
 
+	return d.markLost(reg, "out_of_space", status.OutOfSpace, "read_only", status.ReadOnly, "failed", status.Failed)
+}
+
+// markLost marks every volume as having lost writes, durably, saying why in attrs; one
+// that fails is owed (markIfLosing). The caller holds the lock.
+func (d *Disk) markLost(reg *thinpool.Registry, attrs ...any) error {
 	marked, err := reg.MarkLostWrites()
 	if err != nil {
 		d.markOwed.Store(true)
@@ -425,11 +494,22 @@ func (d *Disk) markIfLosing(reg *thinpool.Registry, status thinpool.Status) erro
 
 	if marked > 0 {
 		d.log.Error("the root pool ran out of space or failed, so every guest on it may have lost writes and "+
-			"will be stopped", "marked", marked, "out_of_space", status.OutOfSpace, "read_only", status.ReadOnly,
-			"failed", status.Failed)
+			"will be stopped", append([]any{"marked", marked}, attrs...)...)
 	}
 
 	return nil
+}
+
+// judge marks every volume as having lost writes if status, or the pool's events since
+// the last judged (judgeEvents), say its guests' writes may have failed; the caller holds
+// the lock. An event that cannot be judged is an error, as a status that cannot be read
+// is, and the caller frees or launches nothing on it.
+func (d *Disk) judge(ctx context.Context, src eventSource, reg *thinpool.Registry, status thinpool.Status) error {
+	if err := d.markIfLosing(reg, status); err != nil {
+		return err
+	}
+
+	return d.judgeEvents(ctx, src, reg)
 }
 
 // payOwed makes a lost-write mark that failed (markOwed), if one is owed, marking every

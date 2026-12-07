@@ -152,6 +152,25 @@ func reportRootDiskFallback(ctx context.Context, env cli.Env, stateDir string) {
 			"was %s (the last at %s); the pool takes the next it can\n", f.Count, f.Since.Format(time.RFC3339),
 			f.Reason, f.Last.Format(time.RFC3339))
 	}
+
+	reportUnaccountedEvents(env, stateDir)
+}
+
+// reportUnaccountedEvents says how many times the pool raised device-mapper events the
+// kernel's log could not account for (#1493): a warning, since the node could not tell
+// whether its guests lost writes then and stopped none for it. A record that cannot be
+// read is said so, never as none.
+func reportUnaccountedEvents(env cli.Env, stateDir string) {
+	e, ok, err := thinroot.ReadEvents(stateDir)
+
+	switch {
+	case err != nil:
+		fmt.Fprintf(env.Stdout, "rootpool whether the pool's events were all accounted for cannot be told: %v\n", err)
+	case ok && e.Unclassified > 0:
+		fmt.Fprintf(env.Stdout, "rootpool WARNING: the pool raised device-mapper events the kernel's log could not "+
+			"account for %d time(s), the last at %s; whether its guests lost writes to a full pool then cannot be "+
+			"told, and none was stopped for it\n", e.Unclassified, e.UnclassifiedLast.Format(time.RFC3339))
+	}
 }
 
 // reportWaitingDiscards says how many volumes the registry under stateDir holds, read
