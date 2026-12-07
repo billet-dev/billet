@@ -164,6 +164,23 @@ export function WorkspaceScreen({
               void reload();
             },
           ),
+        // A TASK IS ITS AGENT'S START ON IT, followed as a start is (#1623).
+        onGiveTask: (prompt, mode, interrupt) =>
+          run(
+            "Giving the agent its task…",
+            () =>
+              ask(
+                api.POST("/api/v1/workspaces/{id}/agent/task", {
+                  ...path,
+                  body: interrupt ? { prompt, permission_mode: mode, interrupt } : { prompt, permission_mode: mode },
+                }),
+              ),
+            (given) => {
+              setOutcome("");
+              setStart({ request: given.request, before });
+              void reload();
+            },
+          ),
       }}
     />
   );

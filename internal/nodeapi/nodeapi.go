@@ -1286,6 +1286,14 @@ const (
 	// it is read: an older one never says it. MinVersion does not move.
 	VersionGoldenRevision = 96
 
+	// VersionAgentTask is the version from which a node takes its owner's task for a running
+	// workspace's agent (#1623): StreamWorkspaceAgentTask, whose open carries the task
+	// (StreamOpen.Task), and which the node asks of the guest's checkout service as one request,
+	// a short line and the prompt after it, so a guest that predates it answers that it does not
+	// know the request. The plane opens the stream only on a node at it, and words an older one
+	// as a node to upgrade. MinVersion does not move.
+	VersionAgentTask = 97
+
 	// VersionWorkspaceSetup is the version from which a workspace launched from the
 	// deployment's base golden asks its guest to run its repository's setup once its
 	// checkout is cloned (WorkspaceClone.Setup, #1588), and from which a node opens a relay

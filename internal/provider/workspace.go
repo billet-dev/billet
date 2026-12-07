@@ -655,6 +655,19 @@ type AgentStarter interface {
 	OpenAgentStart(ctx context.Context, instance string, restart bool) (io.ReadWriteCloser, error)
 }
 
+// AgentTasker is a backend that asks a running workspace's guest for its owner's task for its
+// coding agent (#1623, internal/guestcheckout's RequestTask): the conversation's next turn, in
+// mode, ending a session whose agent says it is working only where interrupt.
+//
+// AN OPTIONAL CAPABILITY WHOSE ABSENCE REFUSES, as AgentStarter's is.
+type AgentTasker interface {
+	// OpenAgentTask reaches instance's guest's checkout service as OpenAgentStart does, writes the
+	// one request the task is, once, and answers the connection the guest's one answer comes on,
+	// unread. A task that is not one (a prompt or a mode guestcheckout.Task.Check refuses) is
+	// refused before anything is dialled. The prompt is never logged.
+	OpenAgentTask(ctx context.Context, instance, prompt, mode string, interrupt bool) (io.ReadWriteCloser, error)
+}
+
 // ErrGuestCannotPublish is a workspace whose golden's guest cannot publish a branch (#1321):
 // its golden predates the publish, and must be built again.
 var ErrGuestCannotPublish = errors.New("provider: the workspace's golden cannot publish its branch")

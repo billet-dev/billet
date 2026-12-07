@@ -186,7 +186,10 @@ type Answer struct {
 	Replaced bool `json:"replaced,omitempty"`
 	// FinishedAttempt is an attempt of a scheduled run whose agent recorded it finished before it
 	// ended and was started again, and FinishedAt when its supervisor saw so (#1464): both or
-	// neither, written only once there is one, so a finish between two reads is never lost.
+	// neither, written only once there is one, so a finish between two reads is never lost. An
+	// owner's task (#1623) given a workspace whose request carries a task of its own latches it too,
+	// that task superseded, as of the attempt the owner's task replaced or of its start where none
+	// was recorded.
 	FinishedAttempt string `json:"finished_attempt,omitempty"`
 	FinishedAt      string `json:"finished_at,omitempty"`
 }

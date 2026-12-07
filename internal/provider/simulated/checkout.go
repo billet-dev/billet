@@ -18,6 +18,7 @@ import (
 var (
 	_ provider.CheckoutKeeper = (*Provider)(nil)
 	_ provider.AgentStarter   = (*Provider)(nil)
+	_ provider.AgentTasker    = (*Provider)(nil)
 )
 
 // workspaceInstance is instance when it is a workspace's VMM this deployment runs.
@@ -55,13 +56,32 @@ func (p *Provider) OpenCheckoutReport(ctx context.Context, instance string) (io.
 // OpenAgentStart asks instance's guest for its owner's start of its agent (#1462), a restart
 // when restart, and answers the connection its answer comes on, unread.
 func (p *Provider) OpenAgentStart(ctx context.Context, instance string, restart bool) (io.ReadWriteCloser, error) {
-	if _, ok := p.workspaceInstance(instance); !ok {
-		return nil, fmt.Errorf("simulated: %w: %s", provider.ErrNotWorkspace, instance)
-	}
-
 	request := guestcheckout.RequestStartAgent
 	if restart {
 		request = guestcheckout.RequestRestartAgent
+	}
+
+	return p.askAgent(ctx, instance, request)
+}
+
+// OpenAgentTask asks instance's guest for its owner's task for its agent (#1623), and answers the
+// connection its answer comes on, unread. A task guestcheckout refuses is refused before anything
+// is dialled.
+func (p *Provider) OpenAgentTask(ctx context.Context, instance, prompt, mode string, interrupt bool) (
+	io.ReadWriteCloser, error,
+) {
+	request, err := guestcheckout.TaskRequest(guestcheckout.Task{Prompt: prompt, Mode: mode, Interrupt: interrupt})
+	if err != nil {
+		return nil, fmt.Errorf("simulated: %w", err)
+	}
+
+	return p.askAgent(ctx, instance, string(request))
+}
+
+// askAgent writes request to instance's guest's checkout service, once, and answers the stream.
+func (p *Provider) askAgent(ctx context.Context, instance, request string) (io.ReadWriteCloser, error) {
+	if _, ok := p.workspaceInstance(instance); !ok {
+		return nil, fmt.Errorf("simulated: %w: %s", provider.ErrNotWorkspace, instance)
 	}
 
 	stream, err := p.DialGuest(ctx, instance, guestcheckout.Port)

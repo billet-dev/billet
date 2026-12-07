@@ -231,7 +231,14 @@ type agentStartConfig struct {
 	// the record or the lineage of the attempt this one replaces says (#1464, agentLineage's
 	// PromptAsked): no begin asks it again.
 	promptAsked bool
+	// turn is where an owner's task asks its conversation's next turn (#1623), root's, its
+	// prompt, empty for none: this start's alone, never its request's, so no later start asks it.
+	turn string
 }
+
+// ownerTaskFile is where an owner's task leaves its prompt, root's, for the agent's command to
+// read (#1623): apart from a scheduled run's, so neither is ever taken for the other.
+var ownerTaskFile = "/run/billet/agent-task"
 
 // defaultAgentPrompt is where a start leaves its scheduled run's prompt, root's, for the
 // agent's command to read: never in tmux's command, which its server must carry whole.
@@ -491,6 +498,11 @@ func (c agentStartConfig) command() []string {
 	cmd := []string{c.billet, "guest", "agent", "exec", "--state", c.state}
 
 	switch {
+	case c.turn != "":
+		// AN OWNER'S TASK IS ITS CONVERSATION'S NEXT TURN (#1623), a resume's or a begin's: Claude
+		// Code takes what follows a resume as the turn it answers (2.1.331, measured 2026-12-05 for
+		// the continuation below).
+		cmd = append(cmd, "--prompt", c.turn)
 	case c.prompt != "" && !c.resume:
 		cmd = append(cmd, "--prompt", c.promptFile)
 	case c.continued && c.resume:
@@ -1268,13 +1280,29 @@ func awaitAgentExit(ctx context.Context, dir, attempt string, wait time.Duration
 var errRestartSpent = errors.New("the attempt the restart would start again is no longer the one recorded, so " +
 	"nothing is started")
 
-// restartOf is c as the restart asked at path (#1391): refused unless the attempt it names is
-// the one recorded now, which the caller's start lock holds (errRestartSpent where it is not); a
-// resume of c's conversation, its prompt dropped and its permission mode kept, said to be begun
+// restartOf is restartOfTicket, and an owner's task (#1623) asked as its conversation's next
+// turn: in the task's mode, never continued as a scheduled run's would be, and this attempt's
+// alone, so a later start of the agent resumes its conversation asking nothing.
+func restartOf(c agentStartConfig, path string, roots func(iofs.FileInfo) bool) (agentStartConfig, agentRestart,
+	error,
+) {
+	c, r, err := restartOfTicket(c, path, roots)
+	if err != nil || !r.Task {
+		return c, r, err
+	}
+
+	c.turn, c.permissionMode, c.continued, c.prompt = ownerTaskFile, r.Mode, false, ""
+
+	return c, r, nil
+}
+
+// restartOfTicket is c as the restart asked at path (#1391): refused unless the attempt it names
+// is the one recorded now, which the caller's start lock holds (errRestartSpent where it is not);
+// a resume of c's conversation, its prompt dropped and its permission mode kept, said to be begun
 // here where c began it. A settle's restart of a start that names no conversation (#1463) starts
 // as its request says, a conversation of its own as before; the supervisor's and an owner's
 // (#1462) start nothing then.
-func restartOf(c agentStartConfig, path string, roots func(iofs.FileInfo) bool) (agentStartConfig, agentRestart,
+func restartOfTicket(c agentStartConfig, path string, roots func(iofs.FileInfo) bool) (agentStartConfig, agentRestart,
 	error,
 ) {
 	r, err := readRestart(path, roots)

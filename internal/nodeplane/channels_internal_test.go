@@ -659,6 +659,60 @@ func TestAnAgentStartStreamGoesOnlyToAProcessThatAsksIt(t *testing.T) {
 	}
 }
 
+// AN OWNER'S TASK IS ASKED ONLY OF A PROCESS THAT TAKES IT (VersionAgentTask, #1623): one below it,
+// whose mux would end its whole channel on an open past 4 KiB, is refused before anything is
+// opened, so the plane says the node is too old; one at it is sent ONE open carrying a task past
+// that older bound. Any other kind's open past it is refused, whatever the wire.
+func TestAnAgentTaskStreamGoesOnlyToAProcessThatTakesIt(t *testing.T) {
+	t.Parallel()
+
+	open := nodeapi.StreamOpen{Kind: nodeapi.StreamWorkspaceAgentTask, Compute: "compute-1",
+		Task: &nodeapi.AgentTask{Prompt: strings.Repeat("<", 2000), Mode: "auto"}}
+
+	p := aPlaneWithNode()
+	p.nodes["n1"].wireVersion = nodeapi.VersionAgentTask - 1
+	p.publishRegistration(p.nodes["n1"])
+
+	c, node := dialled(t, "incarnation-1")
+	p.channels.install(t.Context(), interactive, c, p.registrationOf("n1"))
+
+	if _, err := p.OpenNodeStream(t.Context(), "n1", open); !errors.Is(err, ErrChannelTooOld) {
+		t.Errorf("a task to a process below its wire answered %v, want ErrChannelTooOld", err)
+	}
+
+	if n := node.opens.Load(); n != 0 {
+		t.Errorf("a process below the wire was sent %d opens, want none", n)
+	}
+
+	p = aPlaneWithNode()
+	p.nodes["n1"].wireVersion = nodeapi.VersionAgentTask
+	p.publishRegistration(p.nodes["n1"])
+
+	c, node = dialled(t, "incarnation-1")
+	p.channels.install(t.Context(), interactive, c, p.registrationOf("n1"))
+
+	stream, err := p.OpenNodeStream(t.Context(), "n1", open)
+	if err != nil {
+		t.Fatalf("a task to a process at its wire: %v", err)
+	}
+
+	_ = stream.Close()
+
+	if n := node.opens.Load(); n != 1 {
+		t.Errorf("one task sent %d opens, want one", n)
+	}
+
+	oversized := nodeapi.StreamOpen{Kind: nodeapi.StreamWorkspacePublish, Compute: "compute-1",
+		Branch: strings.Repeat("b", olderOpenBound)}
+	if _, err := p.OpenNodeStream(t.Context(), "n1", oversized); err == nil || errors.Is(err, ErrChannelTooOld) {
+		t.Errorf("another kind's open past the older bound answered %v, want refused for its size", err)
+	}
+
+	if n := node.opens.Load(); n != 1 {
+		t.Errorf("an open past the older bound was sent (%d opens)", n)
+	}
+}
+
 // A RUN'S PUBLISH IS ASKED ONLY OF A PROCESS THAT ASKS IT (VersionPublish, #1321): one below it
 // is refused before anything is opened, so the run says its node is too old; one at it is sent
 // ONE open for one ask, since a push changes the remote.

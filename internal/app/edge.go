@@ -143,7 +143,8 @@ func serveEdge(ctx context.Context, cfg *config.Config, a *alloc.Allocator, plan
 		// OWNER'S START OF IT (#1462), whose accepted start the next read is fresh for.
 		agents := newAgentReader(a, plane)
 		workspaces.agent = agents.read
-		workspaces.agentStart = (&agentStarter{computes: a, plane: plane, forget: agents.forget}).start
+		starter := &agentStarter{computes: a, plane: plane, forget: agents.forget}
+		workspaces.agentStart, workspaces.agentTask = starter.start, starter.task
 		// AND WHAT BECAME OF ITS REPOSITORY'S SETUP, for one from the base golden (#1588).
 		workspaces.setup = newSetupReader(a, plane).read
 	}

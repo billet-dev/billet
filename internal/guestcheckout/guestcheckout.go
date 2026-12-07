@@ -215,7 +215,7 @@ var whys = map[string]bool{
 
 var unsettledWhys = map[string]bool{WhyAgent: true, WhySync: true, WhyNoAgent: true, WhyApps: true, WhyHome: true,
 	WhyHolders: true, WhyClock: true, WhyBarrier: true, WhyBusy: true, WhyStarting: true, WhySettling: true,
-	WhyRestarting: true, WhyRunning: true}
+	WhyRestarting: true, WhyRunning: true, WhyWorking: true}
 
 // The bounds, sized from what was measured on 2026-12-01 on the shared Linux host
 // (git 2.43.0, a loop-mounted ext4 as the checkout, its owner not root): a frozen
@@ -928,6 +928,16 @@ func (s *Server) Answer(ctx context.Context, stream io.ReadWriter) error {
 		return s.publish(ctx, stream, d, string(line))
 	}
 
+	// A TASK'S PROMPT FOLLOWS ITS LINE (#1623), read whole within the request's bound, or no task.
+	if taskLine(string(line)) {
+		task, ok := parseTask(string(line), r)
+		if !ok {
+			return s.write(stream, d, unread(WhyRequest))
+		}
+
+		return s.carryStart(ctx, stream, d, StartAsk{Restart: task.Interrupt, Task: &task})
+	}
+
 	if len(line) > maxRequest {
 		return s.write(stream, d, unread(WhyRequest))
 	}
@@ -960,24 +970,7 @@ func (s *Server) Answer(ctx context.Context, stream io.ReadWriter) error {
 	case RequestResumeAgent:
 		return s.write(stream, d, s.outsideBarrier(func() Report { return s.resumeAgent(ctx) }))
 	case RequestStartAgent, RequestRestartAgent:
-		// CARRIED OUT ONLY ONCE ITS ACCEPTANCE IS WRITTEN: a start whose asker never heard it is
-		// abandoned (#1462). AND NEVER BESIDE A SUSPENSION'S BARRIER (#514), which ends the agent
-		// and starts it on its own way back: refused while the barrier holds the guest.
-		var launch func(answered bool)
-
-		rep := s.outsideBarrier(func() Report {
-			r, l := s.startAgent(ctx, string(line) == RequestRestartAgent)
-			launch = l
-
-			return r
-		})
-		err := s.write(stream, d, rep)
-
-		if launch != nil {
-			launch(err == nil)
-		}
-
-		return err
+		return s.carryStart(ctx, stream, d, StartAsk{Restart: string(line) == RequestRestartAgent})
 	}
 
 	// A SUSPEND, A WAKE AND AN UNSUSPEND CARRY THEIR ATTEMPT, and nothing else but a
