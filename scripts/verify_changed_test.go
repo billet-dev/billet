@@ -991,18 +991,29 @@ func TestVerifyChecksTheChangedPackagesAndNothingElse(t *testing.T) {
 		return dir, bin
 	}
 
-	t.Run("a change the app is built from runs its gate with the pinned Node", func(t *testing.T) {
-		t.Parallel()
+	for _, input := range []string{"internal/api/openapi.json", "app/src/api/schema.ts", ".github/tool-versions.env",
+		"scripts/gates/app.sh"} {
+		t.Run(input+" runs the app's gate with the pinned Node, on Linux alone", func(t *testing.T) {
+			t.Parallel()
 
-		dir, bin := appFixture(t, "v99.0.0")
-		hookWrite(t, dir, "internal/api/openapi.json", "{}\n")
+			dir, bin := appFixture(t, "v99.0.0")
+			appendChange(t, dir, input)
 
-		code, out := runVerify(t, dir, bin)
-		wantVerify(t, out, code, 0, "what the app is built from changed (1 files)", "fixture app checked check")
+			// THE APP IS NEVER BUILT ON THE DEVELOPMENT MAC (CLAUDE.md): off Linux it is said unchecked.
+			if runtime.GOOS != "linux" {
+				code, out := runVerify(t, dir, bin)
+				wantVerify(t, out, code, 0, "or this is not Linux, so the app's gate was NOT checked here")
 
-		code, out = runVerify(t, dir, bin, "FAKE_APP_STATUS=1")
-		wantVerify(t, out, code, 1, "fixture app checked check", "FAILED: app")
-	})
+				return
+			}
+
+			code, out := runVerify(t, dir, bin)
+			wantVerify(t, out, code, 0, "what the app is built from changed (1 files)", "fixture app checked check")
+
+			code, out = runVerify(t, dir, bin, "FAKE_APP_STATUS=1")
+			wantVerify(t, out, code, 1, "fixture app checked check", "FAILED: app")
+		})
+	}
 
 	t.Run("without the pinned Node the app's gate is said unchecked, or fails where it is required", func(t *testing.T) {
 		t.Parallel()
@@ -1011,14 +1022,14 @@ func TestVerifyChecksTheChangedPackagesAndNothingElse(t *testing.T) {
 		hookWrite(t, dir, "app/src/api/schema.ts", "export {}\n")
 
 		code, out := runVerify(t, dir, bin)
-		wantVerify(t, out, code, 0, "Node v99.0.0 is not on PATH, so the app's gate was NOT checked here")
+		wantVerify(t, out, code, 0, "Node v99.0.0 is not on PATH, or this is not Linux, so the app's gate was NOT checked here")
 
 		if strings.Contains(out, "fixture app checked") {
 			t.Errorf("the app's gate ran under another Node:\n%s", out)
 		}
 
 		code, out = runVerify(t, dir, bin, "VERIFY_REQUIRE_APP=1")
-		wantVerify(t, out, code, 1, "FAILED: app (Node v99.0.0 is not on PATH")
+		wantVerify(t, out, code, 1, "FAILED: app (Node v99.0.0 is not on PATH, or this is not Linux")
 	})
 
 	t.Run("a change the app is not built from runs no app gate", func(t *testing.T) {

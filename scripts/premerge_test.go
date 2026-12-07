@@ -94,8 +94,9 @@ echo "fake disk 1000000000 1 $(($1 * 1048576)) 1% /"
 // premergeFixture is a tree holding premerge.sh, env.sh, the lock script, the pins and a
 // stand-in for every step, committed as BASE in a repository of its own that the
 // tree can fetch from by file://, and then left without .git, as an rsync leaves it.
-// It answers the tree, the remote's URL and BASE.
-func premergeFixture(t *testing.T) (root, remote, base string) {
+// Each of before changes the tree before BASE is committed. It answers the tree, the
+// remote's URL and BASE.
+func premergeFixture(t *testing.T, before ...func(root string)) (root, remote, base string) {
 	t.Helper()
 
 	executables := premergeTools()
@@ -113,6 +114,10 @@ func premergeFixture(t *testing.T) (root, remote, base string) {
 	hookWrite(t, root, "gone.txt", "going\n")
 	hookWrite(t, root, "docs/index.rst", "Fixture\n=======\n")
 	hookWrite(t, root, "ansible_collections/junioryono/billet/tests/ansible-core-version", "2.21.2\n")
+
+	for _, f := range before {
+		f(root)
+	}
 
 	hookGit(t, root, "init", "-q", "-b", "main")
 	hookGit(t, root, "config", "user.email", "test@example.com")

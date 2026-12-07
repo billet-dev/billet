@@ -379,12 +379,13 @@ if ! collection_diff=$(git diff --name-only --no-renames "$base" -- "${collectio
 	cannot_tell "could not read what changed of the Ansible collection's checks' inputs against $base"
 fi
 
-# WHETHER WHAT THE APP IS BUILT FROM CHANGED: the app, the API's document its types are
-# written from, the pin of the Node it is built with, and its gate (verify-changed.sh's
-# app_inputs, held to the same list). An API change whose app/src/api/schema.ts was not
+# WHETHER WHAT THE APP IS BUILT FROM CHANGED: the app but for its Go (the package that embeds
+# the export, a Go package's to check), the API's document its types are written from, the pin
+# of the Node it is built with, and its gate. verify-changed.sh's app case names the same paths,
+# and decides; scripts/premerge_app_test.go holds the two to each input. An API change whose app/src/api/schema.ts was not
 # written again went to main through this gate, which ran no app check (#1649, and #1624
 # before it), and CI's app job failed there. Read with its status, as docs/ is.
-app_inputs=(app internal/api/openapi.json .github/tool-versions.env scripts/gates/app.sh)
+app_inputs=(app ':(exclude,glob)app/**/*.go' internal/api/openapi.json .github/tool-versions.env scripts/gates/app.sh)
 if ! app_diff=$(git diff --name-only --no-renames "$base" -- "${app_inputs[@]}") ||
 	! app_new=$(git ls-files --others --exclude-standard -- "${app_inputs[@]}"); then
 	cannot_tell "could not read what changed of what the app is built from against $base"
@@ -455,10 +456,14 @@ install_node() {
 		return 1
 	fi
 	(
-		if command -v flock >/dev/null 2>&1 && ! flock -w 600 8; then
-			say "another run's install of the app's Node held its lock past ten minutes"
+		# LONGER THAN AN INSTALL CAN TAKE (its downloads' bounds, 660 s, and the unpacking), so a
+		# slow install another run holds is waited for, never taken for a hung one.
+		if command -v flock >/dev/null 2>&1 && ! flock -w 1200 8; then
+			say "another run's install of the app's Node held its lock past twenty minutes"
 			exit 1
 		fi
+		# WHAT A RUN KILLED MID-INSTALL LEFT, a day old, goes.
+		find "$tools" -mindepth 1 -maxdepth 1 -name '.install.*' -mmin +1440 -exec rm -rf {} + 2>/dev/null
 		# ANOTHER RUN MAY HAVE INSTALLED IT WHILE THIS ONE WAITED.
 		if [ -x "$tools/$name/bin/node" ] && [ "$("$tools/$name/bin/node" --version 2>/dev/null)" = "$NODE_VERSION" ]; then
 			exit 0
@@ -466,8 +471,8 @@ install_node() {
 		tmp=$(mktemp -d "$tools/.install.XXXXXX") || exit 1
 		trap 'rm -rf "$tmp"' EXIT
 		say "installing the app's Node $NODE_VERSION ($name) into $tools from $dist"
-		if ! curl -fsSL --max-time 600 -o "$tmp/$name.tar.xz" "$dist/$NODE_VERSION/$name.tar.xz" ||
-			! curl -fsSL --max-time 60 -o "$tmp/SHASUMS256.txt" "$dist/$NODE_VERSION/SHASUMS256.txt"; then
+		if ! curl -fsSL --proto-redir =https --max-time 600 -o "$tmp/$name.tar.xz" "$dist/$NODE_VERSION/$name.tar.xz" ||
+			! curl -fsSL --proto-redir =https --max-time 60 -o "$tmp/SHASUMS256.txt" "$dist/$NODE_VERSION/SHASUMS256.txt"; then
 			say "could not download $name.tar.xz and its SHASUMS256.txt from $dist"
 			exit 1
 		fi
@@ -487,7 +492,11 @@ install_node() {
 			say "$name.tar.xz did not unpack to a Node that says $NODE_VERSION; it is not installed"
 			exit 1
 		fi
-		rm -rf -- "${tools:?}/$name"
+		# ONE THAT DID NOT GO would take the new Node inside it: refused.
+		if ! rm -rf -- "${tools:?}/$name" || [ -e "$tools/$name" ]; then
+			say "could not remove the Node at $tools/$name that is not $NODE_VERSION"
+			exit 1
+		fi
 		mv "$tmp/$name" "$tools/$name" || exit 1
 	) 8>>"$tools/install.lock" || return 1
 	node_bin=$tools/$name/bin

@@ -84,53 +84,72 @@ func nodeDist(t *testing.T, version, sum string) string {
 // THE APP'S GATE RUNS WITH ITS PINNED NODE WHEN WHAT IT IS BUILT FROM CHANGED (#1649): the gate
 // installs that Node once into a directory of its own, from the official tarball held to its
 // SHASUMS256.txt, and hands it to verify-changed.sh with VERIFY_REQUIRE_APP, so the app's check
-// cannot pass unrun; a second run takes the Node already installed; a tarball whose sum is not
-// the one named is never installed, and the run fails; and a change the app is not built from
-// installs nothing.
+// cannot pass unrun, for each of the inputs the app is built from; a second run takes the Node
+// already installed; a tarball whose sum is not the one named is never installed, and the run
+// fails; and a change the app is not built from, its Go among it, installs nothing. The fixture's
+// pin is v99.0.0, in its base, which no host's Node is (premerge.sh runs these tests with the
+// real pin on its PATH).
 func TestThePreMergeGateRunsTheAppsGateWithItsPinnedNode(t *testing.T) {
 	t.Parallel()
 
-	t.Run("installed once, then taken", func(t *testing.T) {
-		t.Parallel()
+	const version = "v99.0.0"
 
-		root, remote, base := premergeFixture(t)
-		appendChange(t, root, "internal/api/openapi.json")
+	pinned := func(t *testing.T) (string, string, string) {
+		t.Helper()
 
-		version := fakeNodePin(t, root)
-		dist := nodeDist(t, version, "")
-		tools := t.TempDir()
-		log := filepath.Join(t.TempDir(), "app.log")
+		return premergeFixture(t, func(root string) { fakeNodePin(t, root) })
+	}
 
-		code, out, _ := runPremerge(t, root, remote, []string{base}, "PREMERGE_NODE_DIST=file://"+dist,
-			"PREMERGE_TOOLS="+tools, "APP_LOG="+log)
-		if code != 0 || !strings.Contains(out, "installing the app's Node "+version) {
-			t.Fatalf("premerge = %d, want 0 having installed Node %s\n%s", code, version, out)
+	saw := func(t *testing.T, log, want string) {
+		t.Helper()
+
+		body, err := os.ReadFile(log)
+		if err != nil || strings.TrimSpace(string(body)) != want {
+			t.Errorf("verify-changed.sh saw %q (%v), want %q", body, err, want)
 		}
+	}
 
-		if body, err := os.ReadFile(log); err != nil || strings.TrimSpace(string(body)) != "node="+version+" require=1" {
-			t.Errorf("verify-changed.sh saw %q (%v), want Node %s on its PATH and the app's gate required", body, err,
-				version)
-		}
+	for _, input := range []string{"app/src/api/schema.ts", "internal/api/openapi.json", ".github/tool-versions.env",
+		"scripts/gates/app.sh"} {
+		t.Run(input+" installs it once, then takes it", func(t *testing.T) {
+			t.Parallel()
 
-		// THE DOWNLOADS GONE, the second run takes what the first installed.
-		if err := os.RemoveAll(dist); err != nil {
-			t.Fatal(err)
-		}
+			root, remote, base := pinned(t)
+			appendChange(t, root, input)
 
-		code, out, _ = runPremerge(t, root, remote, []string{base}, "PREMERGE_NODE_DIST=file://"+dist,
-			"PREMERGE_TOOLS="+tools, "APP_LOG="+log)
-		if code != 0 || strings.Contains(out, "installing the app's Node") {
-			t.Errorf("a second run = %d, want 0 with the Node already installed\n%s", code, out)
-		}
-	})
+			dist := nodeDist(t, version, "")
+			tools := t.TempDir()
+			log := filepath.Join(t.TempDir(), "app.log")
+
+			code, out, _ := runPremerge(t, root, remote, []string{base}, "PREMERGE_NODE_DIST=file://"+dist,
+				"PREMERGE_TOOLS="+tools, "APP_LOG="+log)
+			if code != 0 || !strings.Contains(out, "installing the app's Node "+version) {
+				t.Fatalf("premerge = %d, want 0 having installed Node %s\n%s", code, version, out)
+			}
+
+			saw(t, log, "node="+version+" require=1")
+
+			// THE DOWNLOADS GONE, the second run takes what the first installed.
+			if err := os.RemoveAll(dist); err != nil {
+				t.Fatal(err)
+			}
+
+			code, out, _ = runPremerge(t, root, remote, []string{base}, "PREMERGE_NODE_DIST=file://"+dist,
+				"PREMERGE_TOOLS="+tools, "APP_LOG="+log)
+			if code != 0 || strings.Contains(out, "installing the app's Node") {
+				t.Errorf("a second run = %d, want 0 with the Node already installed\n%s", code, out)
+			}
+
+			saw(t, log, "node="+version+" require=1\nnode="+version+" require=1")
+		})
+	}
 
 	t.Run("a tarball whose sum is not named is never installed", func(t *testing.T) {
 		t.Parallel()
 
-		root, remote, base := premergeFixture(t)
+		root, remote, base := pinned(t)
 		appendChange(t, root, "app/src/api/schema.ts")
 
-		version := fakeNodePin(t, root)
 		dist := nodeDist(t, version, strings.Repeat("ab", 32))
 		tools := t.TempDir()
 		log := filepath.Join(t.TempDir(), "app.log")
@@ -158,19 +177,19 @@ func TestThePreMergeGateRunsTheAppsGateWithItsPinnedNode(t *testing.T) {
 		}
 	})
 
-	t.Run("a change the app is not built from installs nothing", func(t *testing.T) {
-		t.Parallel()
+	for _, other := range []string{"a.txt", "app/webapp/embed.go"} {
+		t.Run(other+" installs nothing", func(t *testing.T) {
+			t.Parallel()
 
-		root, remote, base := premergeFixture(t)
-		appendChange(t, root, "a.txt")
+			root, remote, base := pinned(t)
+			appendChange(t, root, other)
 
-		tools := t.TempDir()
-
-		code, out, _ := runPremerge(t, root, remote, []string{base},
-			"PREMERGE_NODE_DIST=file://"+filepath.Join(t.TempDir(), "none"), "PREMERGE_TOOLS="+tools)
-		if code != 0 || strings.Contains(out, "installing the app's Node") ||
-			!strings.Contains(out, "nothing the app is built from changed") {
-			t.Errorf("premerge with no app change = %d, want 0 having installed nothing\n%s", code, out)
-		}
-	})
+			code, out, _ := runPremerge(t, root, remote, []string{base},
+				"PREMERGE_NODE_DIST=file://"+filepath.Join(t.TempDir(), "none"), "PREMERGE_TOOLS="+t.TempDir())
+			if code != 0 || strings.Contains(out, "installing the app's Node") ||
+				!strings.Contains(out, "nothing the app is built from changed") {
+				t.Errorf("premerge with a change to %s = %d, want 0 having installed nothing\n%s", other, code, out)
+			}
+		})
+	}
 }
