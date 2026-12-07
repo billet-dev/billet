@@ -30,7 +30,7 @@ import (
 
 // cliClientID is billet's own command line: a public client whose redirects are
 // loopback, on any port, and the one client the device grant serves.
-const cliClientID = "billet-cli"
+const cliClientID = webauth.CLIClientID
 
 // registeredPrefix starts the id of a client that registered itself. The id is
 // its registration: nothing is written when one registers.

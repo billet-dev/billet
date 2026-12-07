@@ -122,6 +122,19 @@ type WorkspaceResponse struct {
 	// one workspace is shown and it runs; absent from a list and for a workspace that does
 	// not run.
 	Agent *AgentState `json:"agent,omitempty"`
+	// GoldenBase says it was restored from the deployment's base golden (#1588), its
+	// repository having no golden of its own: it cloned its repository and runs its setup in
+	// its own guest. Never a fork's, which is its source's copy and runs no setup.
+	GoldenBase bool `json:"golden_base,omitempty"`
+	// Setup is what became of its repository's setup, AS ITS GUEST REPORTS IT (#1588), read
+	// when one workspace from the base golden is shown and it runs; absent otherwise. Present
+	// beside no golden_base, the golden it started from could not be read, so whether it is
+	// the base's is not told, and this says what its guest says of it.
+	Setup *SetupState `json:"setup,omitempty"`
+	// WaitingTask is a task an MCP client asked for its agent, waiting for its owner to confirm
+	// or discard it (#1623): shown when one workspace is shown, to its owner alone, and asked of
+	// the agent only once the owner confirms it outside MCP.
+	WaitingTask *WaitingTask `json:"waiting_task,omitempty"`
 	// Previews is each of its preview ports' URL as a browser opens it (ADR-040): the ports
 	// its recorded network names that server.workspaces.network still allows, the ones the
 	// edge serves, on the edge's previews domain; none where the edge serves no previews or
@@ -134,6 +147,33 @@ type WorkspaceResponse struct {
 type PreviewURL struct {
 	Port int    `json:"port"`
 	URL  string `json:"url"`
+}
+
+// The words a setup's state is read in (#1588), beside the agent's: Read is SetupRead or
+// SetupUnknown, Why one of the agent's AgentWhy words, ReportedBy AgentReportedByGuest.
+const (
+	SetupRead    = "read"
+	SetupUnknown = "unknown"
+)
+
+// SetupState is what became of a workspace's repository's setup, as its guest reports it
+// (#1588): State is not_asked, none_declared (its repository declares none, which leaves
+// setup to the person or the agent), running, ran or failed; a failure's Reason is
+// declaration_refused, checkout_unread, stack_failed, stack_unhealthy, warm_up_failed,
+// start_failed, timed_out, not_started or stopped, and Step the service or step it stopped at
+// (warm_up, start).
+// Commit is the commit the setup read its declaration at, and Seconds how long it took or
+// has taken. A setup that failed leaves the workspace running. Only a read the guest
+// answered says any of them, and its warm-up's output is in its guest's journal.
+type SetupState struct {
+	Read       string  `json:"read"`
+	Why        string  `json:"why,omitempty"`
+	ReportedBy string  `json:"reported_by"`
+	State      string  `json:"state,omitempty"`
+	Reason     string  `json:"reason,omitempty"`
+	Step       string  `json:"step,omitempty"`
+	Commit     string  `json:"commit,omitempty"`
+	Seconds    float64 `json:"seconds,omitempty"`
 }
 
 // The words an agent's state is read in (#1324): closed sets, so nothing a guest wrote
@@ -172,7 +212,8 @@ const (
 // not_started or unknown. Replaced says the attempt that runs replaced an earlier one of the
 // same start, which ended as it began, and FinishedAttempt and FinishedAt a scheduled run's
 // attempt whose agent recorded it finished before it ended and was started again, and when
-// (#1464). Only a read the guest answered says any of them.
+// (#1464), or, once its owner gave the agent a task (#1623), the attempt that task replaced: the
+// workspace's own task superseded. Only a read the guest answered says any of them.
 type AgentState struct {
 	Read         string `json:"read"`
 	Why          string `json:"why,omitempty"`
@@ -215,6 +256,60 @@ type StartAgentResponse struct {
 	Workspace string `json:"workspace"`
 	Restart   bool   `json:"restart"`
 	Request   string `json:"request"`
+}
+
+// GiveTaskRequest is a workspace's owner's task for its running agent (#1623): Prompt is asked
+// as its conversation's next turn, at most 8 KiB of printable text; PermissionMode is how the
+// agent asks for a tool's permission on that start, auto (the default), acceptEdits or
+// bypassPermissions; and Interrupt ends a session whose agent says it is working, which is
+// otherwise refused. An agent that crashes while on the task is started again on its
+// conversation as any is, and is not told to go on with it.
+type GiveTaskRequest struct {
+	Prompt         string `json:"prompt"`
+	PermissionMode string `json:"permission_mode,omitempty"`
+	Interrupt      bool   `json:"interrupt,omitempty"`
+}
+
+// GiveTaskResponse is a task its workspace's guest accepted: Request is the identity its start
+// is carried out under, which the workspace's agent shows beside what became of it
+// (agent.start_request and agent.start_outcome), and PermissionMode the mode it runs in.
+type GiveTaskResponse struct {
+	Workspace      string `json:"workspace"`
+	Request        string `json:"request"`
+	PermissionMode string `json:"permission_mode"`
+	Interrupt      bool   `json:"interrupt"`
+}
+
+// WaitingTask is a task an MCP client asked for a workspace's agent, not yet asked of it (#1623):
+// its words, the name the client gave itself (its own claim, never verified), when it asked, and
+// whether it waits for its owner or is being delivered. A task its owner confirms on a creating
+// workspace rides its first launch and is continued after a crash; one confirmed on a running
+// workspace is its agent's next turn, and is not.
+type WaitingTask struct {
+	ID             string `json:"id"`
+	Prompt         string `json:"prompt"`
+	PermissionMode string `json:"permission_mode"`
+	AskedBy        string `json:"asked_by"`
+	AskedAt        string `json:"asked_at"`
+	State          string `json:"state"`
+}
+
+// ConfirmTaskRequest is its owner's confirmation of a waiting task: Interrupt ends a session
+// whose agent says it is working, as a task given directly may (GiveTaskRequest). A body is
+// optional.
+type ConfirmTaskRequest struct {
+	Interrupt bool `json:"interrupt,omitempty"`
+}
+
+// ConfirmTaskResponse is a confirmed task: Rode says it rides its creating workspace's first
+// launch, which asks it; otherwise Request is the start its running workspace's guest accepted it
+// under, which the workspace's agent shows beside what became of it.
+type ConfirmTaskResponse struct {
+	Workspace      string `json:"workspace"`
+	Task           string `json:"task"`
+	Rode           bool   `json:"rode"`
+	Request        string `json:"request"`
+	PermissionMode string `json:"permission_mode"`
 }
 
 // WorkspaceList is one person's workspaces: their own, or those shared with them.

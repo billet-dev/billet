@@ -48,6 +48,7 @@
       "presence": "absent"
     },
     "installed_endpoint": "http://127.0.0.1:7717",
+    "inventory": null,
     "node_effective_name": "node-a",
     "node_name": "node-a",
     "node_trust": null,

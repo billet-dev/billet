@@ -65,7 +65,7 @@ func (c *Requests) ProveRun(ctx context.Context, p RunProof) (alloc.ScheduledSta
 	}
 
 	return alloc.ScheduledStart{Owner: proved, GoldenID: g.ID, Network: network, MaxPerOwner: c.cfg.MaxPerOwner,
-		MinWire: nodeapi.VersionScheduledRuns}, nil
+		MinWire: nodeapi.VersionScheduledRuns, BaseImage: c.cfg.BaseImage}, nil
 }
 
 // RunGolden is the golden a scheduled run of repository, by GitHub's id, starts from: goldenID,

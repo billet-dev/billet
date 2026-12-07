@@ -264,6 +264,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/jobs/{lease}/logs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One job's log as the control plane's index holds it: its steps and the lines of each */
+        get: operations["getJobLog"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/jobs/{lease}/logs/lines": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Lines of one job's log, read from the node that ran it */
+        get: operations["getJobLogLines"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/schedules": {
         parameters: {
             query?: never;
@@ -492,6 +526,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/workspaces/{id}/agent/task": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Give the coding agent of one of the caller's own running workspaces a task, asked as its conversation's next turn in the permission mode named (auto by default); refused while the agent says it is working unless interrupt ends what it is doing. Its guest carries it out after this answer, the workspace's agent shows what became of it, and an agent that crashes on it is not told to go on */
+        post: operations["giveWorkspaceTask"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/workspaces/{id}/fork": {
         parameters: {
             query?: never;
@@ -555,6 +606,40 @@ export interface paths {
         put?: never;
         /** Record a request to suspend one of the caller's workspaces */
         post: operations["suspendWorkspace"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workspaces/{id}/tasks/{task}/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Confirm the task an MCP client asked for the agent of one of the caller's own workspaces, its recorded words alone: it rides the workspace's first launch where that is not yet sent, or is its running agent's next turn, refused while the agent says it is working unless interrupt */
+        post: operations["confirmWorkspaceTask"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workspaces/{id}/tasks/{task}/discard": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Discard the task an MCP client asked for the agent of one of the caller's own workspaces; nothing is asked of the agent */
+        post: operations["discardWorkspaceTask"];
         delete?: never;
         options?: never;
         head?: never;
@@ -864,6 +949,44 @@ export interface components {
             /** @description NextCursor continues the list; empty when it is exhausted. A page shorter than the limit with a cursor is one whose scan reached its budget before it filled: there may be more. */
             next_cursor: string;
         };
+        /** @description JobLog is a job's log as the control plane's index holds it: its steps, each with the ranges of its lines, whose text is read from the node that ran the job. */
+        "api.JobLog": {
+            /** @description Cut says the job's log holds more chunks than one answer names, so its last steps are left out or end early. */
+            cut: boolean;
+            /** @description Incomplete says the index misses the job's first lines, or lines between two it holds: its days are removed past their age and size, oldest first, and a job's chunks can span more than one. Lines after the last it holds are not told apart from lines not written or not shipped yet, so false is never a promise that the log is whole. */
+            incomplete: boolean;
+            notice: string;
+            steps: components["schemas"]["api.JobLogStep"][] | null;
+        };
+        /** @description JobLogLine is one line: WHAT THE JOB WROTE, with when the runner stamped it on the guest's clock, null where it carried no stamp. */
+        "api.JobLogLine": {
+            at_ms: number | null;
+            /** Format: int64 */
+            line: number;
+            text: string;
+        };
+        /** @description JobLogLines is some of a job's lines as the node that ran it holds them. Held false is a node that no longer keeps this job's log, which is never lines that do not exist; Cut says a bound stopped the read before the last line asked for; Unreadable counts the chunks the node could not read back. */
+        "api.JobLogLines": {
+            cut: boolean;
+            held: boolean;
+            lines: components["schemas"]["api.JobLogLine"][] | null;
+            notice: string;
+            /** Format: int64 */
+            unreadable: number;
+        };
+        /** @description JobLogStep is one step's lines, numbered from 0 across the job, in the ranges its chunks hold. Name is the step's name as the runner's own log gave it, which the job could have written; empty for the runner's setup and cleanup. */
+        "api.JobLogStep": {
+            /** Format: int64 */
+            first_line: number;
+            /** Format: int64 */
+            last_line: number;
+            /** Format: int64 */
+            lines: number;
+            name: string;
+            ranges: components["schemas"]["api.LogRange"][] | null;
+            /** Format: int64 */
+            step: number;
+        };
         /** @description JobStats is how long the jobs the caller may see waited and ran, tier by tier, and the workflows that ran longest, over the jobs that started in a window. Every figure is over the jobs the caller may see and nothing else; a job that started in the window but whose wait or run is not recorded is counted in Jobs and left out of that figure. */
         "api.JobStats": {
             /** @description Partial says the window held more jobs than one read takes, so its oldest are left out of every figure. */
@@ -950,6 +1073,13 @@ export interface components {
             reason?: string;
             session_id?: string;
             slot: string;
+        };
+        /** @description LogRange is an inclusive range of a job's line numbers. */
+        "api.LogRange": {
+            /** Format: int64 */
+            first: number;
+            /** Format: int64 */
+            last: number;
         };
         /** @description MintedLiveViewResponse is a token minted: its record, and the token itself, answered this once; billet keeps only its hash. */
         "api.MintedLiveViewResponse": {
@@ -1143,7 +1273,7 @@ export interface components {
             run: components["schemas"]["api.Percentiles"];
             workflow: string;
         };
-        /** @description AgentState is what a workspace's coding agent is doing, as its guest reports it: whether its session is up (up, down, unknown, or, as its guest's supervisor says (#1391), restarting after an unexpected end or exited for good), what its hooks last recorded (none, working, waiting, finished, unknown) with the hook's event (UserPromptSubmit, Notification, Stop, other) and when, by the guest's clock. Beside restarting and exited alone, Exit says how the agent ended (deliberate: it exited by its own choice, its owner's /exit among them; stopped: it was told to stop; crashed; unknown); Restarts is how many times in a row its supervisor has started it again (over the whole run, for a scheduled run's agent, #1464), at most 5, after which it is left exited, beside any session once it is one or more. Beside restarting, the state is none, or the finished of the agent that ended, never of the one started again. StartRequest is the last start of the agent its owner asked (#1462), by the identity its start's answer named, and StartOutcome what became of it: starting, started, ended (it ended as it started), not_started or unknown. Replaced says the attempt that runs replaced an earlier one of the same start, which ended as it began, and FinishedAttempt and FinishedAt a scheduled run's attempt whose agent recorded it finished before it ended and was started again, and when (#1464). Only a read the guest answered says any of them. */
+        /** @description AgentState is what a workspace's coding agent is doing, as its guest reports it: whether its session is up (up, down, unknown, or, as its guest's supervisor says (#1391), restarting after an unexpected end or exited for good), what its hooks last recorded (none, working, waiting, finished, unknown) with the hook's event (UserPromptSubmit, Notification, Stop, other) and when, by the guest's clock. Beside restarting and exited alone, Exit says how the agent ended (deliberate: it exited by its own choice, its owner's /exit among them; stopped: it was told to stop; crashed; unknown); Restarts is how many times in a row its supervisor has started it again (over the whole run, for a scheduled run's agent, #1464), at most 5, after which it is left exited, beside any session once it is one or more. Beside restarting, the state is none, or the finished of the agent that ended, never of the one started again. StartRequest is the last start of the agent its owner asked (#1462), by the identity its start's answer named, and StartOutcome what became of it: starting, started, ended (it ended as it started), not_started or unknown. Replaced says the attempt that runs replaced an earlier one of the same start, which ended as it began, and FinishedAttempt and FinishedAt a scheduled run's attempt whose agent recorded it finished before it ended and was started again, and when (#1464), or, once its owner gave the agent a task (#1623), the attempt that task replaced: the workspace's own task superseded. Only a read the guest answered says any of them. */
         "apiwire.AgentState": {
             at?: string;
             event?: string;
@@ -1160,6 +1290,18 @@ export interface components {
             start_request?: string;
             state?: string;
             why?: string;
+        };
+        /** @description ConfirmTaskRequest is its owner's confirmation of a waiting task: Interrupt ends a session whose agent says it is working, as a task given directly may (GiveTaskRequest). A body is optional. */
+        "apiwire.ConfirmTaskRequest": {
+            interrupt?: boolean;
+        };
+        /** @description ConfirmTaskResponse is a confirmed task: Rode says it rides its creating workspace's first launch, which asks it; otherwise Request is the start its running workspace's guest accepted it under, which the workspace's agent shows beside what became of it. */
+        "apiwire.ConfirmTaskResponse": {
+            permission_mode: string;
+            request: string;
+            rode: boolean;
+            task: string;
+            workspace: string;
         };
         /** @description CreateWorkspaceRequest asks for a workspace. */
         "apiwire.CreateWorkspaceRequest": {
@@ -1185,6 +1327,19 @@ export interface components {
             /** @description Branch is the fork's new branch; empty is billet/<name>. */
             branch?: string;
             name: string;
+        };
+        /** @description GiveTaskRequest is a workspace's owner's task for its running agent (#1623): Prompt is asked as its conversation's next turn, at most 8 KiB of printable text; PermissionMode is how the agent asks for a tool's permission on that start, auto (the default), acceptEdits or bypassPermissions; and Interrupt ends a session whose agent says it is working, which is otherwise refused. An agent that crashes while on the task is started again on its conversation as any is, and is not told to go on with it. */
+        "apiwire.GiveTaskRequest": {
+            interrupt?: boolean;
+            permission_mode?: string;
+            prompt: string;
+        };
+        /** @description GiveTaskResponse is a task its workspace's guest accepted: Request is the identity its start is carried out under, which the workspace's agent shows beside what became of it (agent.start_request and agent.start_outcome), and PermissionMode the mode it runs in. */
+        "apiwire.GiveTaskResponse": {
+            interrupt: boolean;
+            permission_mode: string;
+            request: string;
+            workspace: string;
         };
         /** @description PreviewURL is one preview port's URL. */
         "apiwire.PreviewURL": {
@@ -1278,7 +1433,7 @@ export interface components {
         /** @description ScheduleResponse is one of the caller's schedules. */
         "apiwire.ScheduleResponse": {
             agent: string;
-            /** @description Confirmation is said beside a paused schedule in auto: it runs nothing until its owner resumes it, outside MCP (#1321). */
+            /** @description Confirmation is said beside a paused schedule in auto or acceptEdits: it runs nothing until its owner resumes it by their own hand (#1321, #1623). */
             confirmation?: string;
             created_at: string;
             deleted?: boolean;
@@ -1318,6 +1473,17 @@ export interface components {
             position?: string;
             unit: string;
         };
+        /** @description SetupState is what became of a workspace's repository's setup, as its guest reports it (#1588): State is not_asked, none_declared (its repository declares none, which leaves setup to the person or the agent), running, ran or failed; a failure's Reason is declaration_refused, checkout_unread, stack_failed, stack_unhealthy, warm_up_failed, start_failed, timed_out, not_started or stopped, and Step the service or step it stopped at (warm_up, start). Commit is the commit the setup read its declaration at, and Seconds how long it took or has taken. A setup that failed leaves the workspace running. Only a read the guest answered says any of them, and its warm-up's output is in its guest's journal. */
+        "apiwire.SetupState": {
+            commit?: string;
+            read: string;
+            reason?: string;
+            reported_by: string;
+            seconds?: number;
+            state?: string;
+            step?: string;
+            why?: string;
+        };
         /** @description ShareRequest is a share asked by a workspace's owner: whom it names, exactly one of a person by login or the writers, and the role it gives. */
         "apiwire.ShareRequest": {
             /** @description AcknowledgeOwnerAccess, true, is the owner's acknowledgement of what a collaborator reaches (workspace.ShareNotice), which a collaborator share requires; a viewer's needs none. */
@@ -1348,6 +1514,15 @@ export interface components {
             restart: boolean;
             workspace: string;
         };
+        /** @description WaitingTask is a task an MCP client asked for a workspace's agent, not yet asked of it (#1623): its words, the name the client gave itself (its own claim, never verified), when it asked, and whether it waits for its owner or is being delivered. A task its owner confirms on a creating workspace rides its first launch and is continued after a crash; one confirmed on a running workspace is its agent's next turn, and is not. */
+        "apiwire.WaitingTask": {
+            asked_at: string;
+            asked_by: string;
+            id: string;
+            permission_mode: string;
+            prompt: string;
+            state: string;
+        };
         /** @description WorkspaceList is one person's workspaces: their own, or those shared with them. */
         "apiwire.WorkspaceList": {
             workspaces: components["schemas"]["apiwire.WorkspaceResponse"][] | null;
@@ -1372,6 +1547,8 @@ export interface components {
             forked_from: string;
             /** @description Golden is the golden snapshot it was restored from. */
             golden: string;
+            /** @description GoldenBase says it was restored from the deployment's base golden (#1588), its repository having no golden of its own: it cloned its repository and runs its setup in its own guest. Never a fork's, which is its source's copy and runs no setup. */
+            golden_base?: boolean;
             /** @description HomePersistRefusal says why its home persists none of the directories the deployment's homes keep (server.workspaces.homes.persist), so a tool's sign-in in it stays in it: its node, or its golden, naming the golden to rebuild, predates them (#1339). Empty is no refusal recorded: its start named them to a guest that reads them, none are kept, or its start's answer was lost and asked again. It is never evidence that each was linked, which is its guest's word, in its own log. */
             home_persist_refusal: string;
             /** @description HomeUnsettled is why its last stop did not write its owner's home back, in words, empty when it did or nothing was asked (#1316): the home may lack its guest's latest writes, its agent's conversation among them, and a resume of that conversation says so. */
@@ -1403,6 +1580,8 @@ export interface components {
             role: string;
             /** @description SecretsRefusal says why its running VMM holds none of its secrets, so its application finds them missing: its golden predates the receiver, naming the golden to rebuild, or together they are past what a workspace receives (#1008). Empty when a set was applied or none was sent. */
             secrets_refusal: string;
+            /** @description Setup is what became of its repository's setup, AS ITS GUEST REPORTS IT (#1588), read when one workspace from the base golden is shown and it runs; absent otherwise. Present beside no golden_base, the golden it started from could not be read, so whether it is the base's is not told, and this says what its guest says of it. */
+            setup?: components["schemas"]["apiwire.SetupState"] | null;
             /** @description Shares is who its owner shares it with, shown to its owner alone; a person it is shared with sees only their own Role. */
             shares?: components["schemas"]["apiwire.WorkspaceShare"][] | null;
             /** @description State is creating, running, suspending, suspended, resuming, destroying, destroyed, failed or needs_recovery, or store_lost for one whose destroy ended without discarding its checkout, because an operator acknowledged its store lost (#1085): it is never shown destroyed. */
@@ -1412,6 +1591,8 @@ export interface components {
             /** @description TokenRefusal says why its running VMM has no repository token, so a push from it fails: GitHub refused its owner, or nothing can prove them (#1001). Empty when none was refused. */
             token_refusal: string;
             updated_at: string;
+            /** @description WaitingTask is a task an MCP client asked for its agent, waiting for its owner to confirm or discard it (#1623): shown when one workspace is shown, to its owner alone, and asked of the agent only once the owner confirms it outside MCP. */
+            waiting_task?: components["schemas"]["apiwire.WaitingTask"] | null;
         };
         /** @description WorkspaceShare is one share of a workspace: whom it names, at what role, and who granted it when. */
         "apiwire.WorkspaceShare": {
@@ -3688,6 +3869,179 @@ export interface operations {
             };
         };
     };
+    getJobLog: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                lease: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One job's log as the control plane's index holds it: its steps and the lines of each */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.JobLog"];
+                };
+            };
+            /** @description the request is not one this route understands */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request carries no authentication the control plane accepts */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request is not allowed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description nothing the caller may see is there */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description this control plane does not offer what was asked */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description who the caller is, what they may see, or what they asked for could not be read just now */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+        };
+    };
+    getJobLogLines: {
+        parameters: {
+            query: {
+                /** @description the first line, counted from 0 across the job */
+                first: number;
+                /** @description the last line, inclusive; at most 2,048 lines from first */
+                last: number;
+            };
+            header?: never;
+            path: {
+                lease: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Lines of one job's log, read from the node that ran it */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.JobLogLines"];
+                };
+            };
+            /** @description the request is not one this route understands */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request carries no authentication the control plane accepts */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request is not allowed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description nothing the caller may see is there */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description this control plane does not offer what was asked */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description who the caller is, what they may see, or what they asked for could not be read just now */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+        };
+    };
     listSchedules: {
         parameters: {
             query?: {
@@ -4241,6 +4595,7 @@ export interface operations {
             header?: never;
             path: {
                 id: string;
+                run: string;
             };
             cookie?: never;
         };
@@ -5351,6 +5706,103 @@ export interface operations {
             };
         };
     };
+    giveWorkspaceTask: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["apiwire.GiveTaskRequest"];
+            };
+        };
+        responses: {
+            /** @description Give the coding agent of one of the caller's own running workspaces a task, asked as its conversation's next turn in the permission mode named (auto by default); refused while the agent says it is working unless interrupt ends what it is doing. Its guest carries it out after this answer, the workspace's agent shows what became of it, and an agent that crashes on it is not told to go on */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["apiwire.GiveTaskResponse"];
+                };
+            };
+            /** @description the request is not one this route understands */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request carries no authentication the control plane accepts */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request is not allowed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description nothing the caller may see is there */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description what was asked conflicts with where the thing it names is, or with what the control plane holds */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description this control plane does not offer what was asked */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description who the caller is, what they may see, or what they asked for could not be read just now */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+        };
+    };
     forkWorkspace: {
         parameters: {
             query?: never;
@@ -5748,6 +6200,198 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["apiwire.WorkspaceResponse"];
+                };
+            };
+            /** @description the request is not one this route understands */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request carries no authentication the control plane accepts */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request is not allowed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description nothing the caller may see is there */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description what was asked conflicts with where the thing it names is, or with what the control plane holds */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description this control plane does not offer what was asked */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description who the caller is, what they may see, or what they asked for could not be read just now */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+        };
+    };
+    confirmWorkspaceTask: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                task: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["apiwire.ConfirmTaskRequest"];
+            };
+        };
+        responses: {
+            /** @description Confirm the task an MCP client asked for the agent of one of the caller's own workspaces, its recorded words alone: it rides the workspace's first launch where that is not yet sent, or is its running agent's next turn, refused while the agent says it is working unless interrupt */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["apiwire.ConfirmTaskResponse"];
+                };
+            };
+            /** @description the request is not one this route understands */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request carries no authentication the control plane accepts */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request is not allowed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description nothing the caller may see is there */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description what was asked conflicts with where the thing it names is, or with what the control plane holds */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description this control plane does not offer what was asked */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description who the caller is, what they may see, or what they asked for could not be read just now */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+        };
+    };
+    discardWorkspaceTask: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                task: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Discard the task an MCP client asked for the agent of one of the caller's own workspaces; nothing is asked of the agent */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["apiwire.WaitingTask"];
                 };
             };
             /** @description the request is not one this route understands */

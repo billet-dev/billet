@@ -108,11 +108,13 @@ func Run(ctx context.Context, env cli.Env, args []string) error {
 			return repositoryToken(ctx, env, args[1:])
 		case "secrets":
 			return secrets(ctx, env, args[1:])
+		case "setup":
+			return setup(ctx, env, args[1:])
 		}
 	}
 
 	return errors.New("usage: billet guest <monitor|flush|attach-serve|browser|checkout|clone|golden|hold|home|agent|" +
-		"repository-token|secrets> [flags] (run inside a job's or a workspace's VM)")
+		"repository-token|secrets|setup> [flags] (run inside a job's or a workspace's VM)")
 }
 
 // hold is `billet guest hold`, which a golden build's agent runs before it reads
@@ -156,7 +158,9 @@ func hold(ctx context.Context, env cli.Env, args []string) error {
 		// in the golden's memory and so in every fork's, reads what its build recorded, and
 		// admits that and nothing else of Docker's, asking each warm service's declared check
 		// again through the probe its build asked.
-		if *application {
+		if *application && carriesStack(func() (goldenspec.Spec, error) {
+			return guestgolden.ReadSpec(guestgolden.SpecPath)
+		}) {
 			barrier.CarryStack(guestgolden.StackPath, func(ctx context.Context, p guestunique.Probe) bool {
 				return probeLoopback(ctx, goldenspec.Health{Kind: goldenspec.HealthKind(p.Kind), URL: p.URL, Port: p.Port})
 			})

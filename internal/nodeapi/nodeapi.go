@@ -188,7 +188,7 @@ const (
 	MinVersion = 12
 
 	// Version is the newest wire this build speaks, and the one it prefers.
-	Version = 96
+	Version = 98
 
 	// VersionNodeRelease is the version from which a registration names the
 	// node's release.
@@ -1285,6 +1285,29 @@ const (
 	// old for a scheduled run, and refuses the run, before a compute is started. Only a node at
 	// it is read: an older one never says it. MinVersion does not move.
 	VersionGoldenRevision = 96
+
+	// VersionAgentTask is the version from which a node takes its owner's task for a running
+	// workspace's agent (#1623): StreamWorkspaceAgentTask, whose open carries the task
+	// (StreamOpen.Task), and which the node asks of the guest's checkout service as one request,
+	// a short line and the prompt after it, so a guest that predates it answers that it does not
+	// know the request. The plane opens the stream only on a node at it, and words an older one
+	// as a node to upgrade. MinVersion does not move.
+	VersionAgentTask = 97
+
+	// VersionWorkspaceSetup is the version from which a workspace launched from the
+	// deployment's base golden asks its guest to run its repository's setup once its
+	// checkout is cloned (WorkspaceClone.Setup, #1588), and from which a node opens a relay
+	// stream to what the guest says became of it (StreamWorkspaceSetup).
+	//
+	// REFUSED, both ways: a node below it would drop the request unread and start the
+	// workspace with no setup and nothing said, so the plane places a create from a base
+	// golden only on a process at it (alloc.BaseWorkspaceWireVersion), holds its start until
+	// its host's process is at it, and dispatches a launch asking the setup only at it; a
+	// node whose registration negotiated below it refuses one by name; and the plane opens
+	// the stream only on a process at it, a node below it refusing the kind as unknown,
+	// which the plane reads as could-not-tell, never as a setup that did not run.
+	// MinVersion does not move.
+	VersionWorkspaceSetup = 98
 )
 
 // UpgradeClaimEvery is how often a node reports its host's upgrade claim: often

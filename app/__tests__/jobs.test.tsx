@@ -310,24 +310,24 @@ describe("a job's page", () => {
       cp.stage(one, 200, aJobRecord({ result: "", conclusion: "" }));
       await render(<JobScreen lease={lease} api={cp.api} ask={(c) => answer(c)} />);
       await screen.findByText("build");
-      expect(cp.asked).toHaveLength(1);
+      expect(cp.asked.filter(one)).toHaveLength(1);
 
       await act(async () => {
         jest.advanceTimersByTime(10_000);
       });
-      expect(cp.asked).toHaveLength(2);
+      expect(cp.asked.filter(one)).toHaveLength(2);
 
       cp.stage(one, 200, aJobRecord({ result: "succeeded", conclusion: "done" }));
       await act(async () => {
         jest.advanceTimersByTime(10_000);
       });
-      expect(cp.asked).toHaveLength(3);
+      expect(cp.asked.filter(one)).toHaveLength(3);
       await screen.findByText("succeeded");
 
       await act(async () => {
         jest.advanceTimersByTime(120_000);
       });
-      expect(cp.asked).toHaveLength(3);
+      expect(cp.asked.filter(one)).toHaveLength(3);
     } finally {
       jest.useRealTimers();
     }
@@ -344,11 +344,11 @@ describe("a job's page", () => {
       await act(async () => {
         jest.advanceTimersByTime(59_999);
       });
-      expect(cp.asked).toHaveLength(1);
+      expect(cp.asked.filter(one)).toHaveLength(1);
       await act(async () => {
         jest.advanceTimersByTime(1);
       });
-      expect(cp.asked).toHaveLength(2);
+      expect(cp.asked.filter(one)).toHaveLength(2);
     } finally {
       jest.useRealTimers();
     }
@@ -366,17 +366,17 @@ describe("a job's page", () => {
       await act(async () => {
         jest.advanceTimersByTime(10_000);
       });
-      expect(cp.asked).toHaveLength(2);
+      expect(cp.asked.filter(one)).toHaveLength(2);
       await screen.findByText("done");
 
       await act(async () => {
         jest.advanceTimersByTime(59_999);
       });
-      expect(cp.asked).toHaveLength(2);
+      expect(cp.asked.filter(one)).toHaveLength(2);
       await act(async () => {
         jest.advanceTimersByTime(1);
       });
-      expect(cp.asked).toHaveLength(3);
+      expect(cp.asked.filter(one)).toHaveLength(3);
     } finally {
       jest.useRealTimers();
     }

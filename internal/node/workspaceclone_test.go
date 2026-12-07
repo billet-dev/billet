@@ -40,26 +40,31 @@ func cloningRunner(t *testing.T) (*Runner, *cloningHost) {
 	return New(workspaceLedger{Allocator: a}, node, &fakeJIT{setID: 7}, host, nil), host
 }
 
-// A CREATE'S CLONE REACHES THE BACKEND IN ITS SPEC (#1150), at its owner's ref.
+// A CREATE'S CLONE REACHES THE BACKEND IN ITS SPEC (#1150), at its owner's ref, and asking
+// its repository's setup exactly when its plane asked it (#1588).
 func TestACreatesCloneReachesTheBackend(t *testing.T) {
 	t.Parallel()
 
-	r, host := launchingRunner(t, nil)
+	for _, setup := range []bool{false, true} {
+		r, host := launchingRunner(t, nil)
 
-	cmd := aLaunch()
-	cmd.Clone = &nodeapi.WorkspaceClone{Ref: "feature/x"}
-	cmd.Repository, cmd.Deliveries = "acme/web", nodeapi.WorkspaceDeliveries{aDelivered()}
+		cmd := aLaunch()
+		cmd.Clone = &nodeapi.WorkspaceClone{Ref: "feature/x", Setup: setup}
+		cmd.Repository, cmd.Deliveries = "acme/web", nodeapi.WorkspaceDeliveries{aDelivered()}
 
-	if res := r.WorkspaceCommand(t.Context(), nodeapi.CommandWorkspaceLaunch, cmd, false); !res.OK {
-		t.Fatalf("the launch = %+v", res)
-	}
+		if res := r.WorkspaceCommand(t.Context(), nodeapi.CommandWorkspaceLaunch, cmd, false); !res.OK {
+			t.Fatalf("the launch = %+v", res)
+		}
 
-	host.mu.Lock()
-	defer host.mu.Unlock()
+		host.mu.Lock()
 
-	if len(host.launched) != 1 || host.launched[0].Workspace.Clone == nil ||
-		host.launched[0].Workspace.Clone.Ref != "feature/x" {
-		t.Fatalf("the backend was launched with %+v, want the clone of feature/x", host.launched)
+		if len(host.launched) != 1 || host.launched[0].Workspace.Clone == nil ||
+			host.launched[0].Workspace.Clone.Ref != "feature/x" || host.launched[0].Workspace.Clone.Setup != setup {
+			t.Errorf("the backend was launched with %+v, want the clone of feature/x asking setup %t",
+				host.launched, setup)
+		}
+
+		host.mu.Unlock()
 	}
 }
 

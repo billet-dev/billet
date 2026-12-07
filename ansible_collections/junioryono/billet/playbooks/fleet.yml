@@ -30,6 +30,14 @@
 # Tagged `always`, and applied `always` to the included tasks, so a run under
 # --tags cannot skip it.
 #
+# NEVER BACKWARDS (#1651). Right after the exclusion, every play asks billet whether the
+# inventory it applies is older than the one the host last applied, and refuses it
+# before any role changes the host unless `billet_inventory_allow_older` says a rollback
+# is meant; each play's last task records the inventory once every role and handler has
+# run. The revision is the inventory commit's committer time, read from the checkout the
+# inventory is in unless `billet_inventory_revision` gives it (roles/host/tasks/
+# inventory-judge.yml).
+#
 # THE INVENTORY DECLARES ALL THREE GROUPS, empty ones allowed (`macos: {hosts:
 # {}}`), which is what `billet init hybrid` and the examples write: a group a
 # play targets and the inventory never declares is a warning by default and a
@@ -52,10 +60,25 @@
         apply:
           tags: [always]
       tags: [always]
+    - name: Refuse an inventory older than the one this host last applied
+      ansible.builtin.include_role:
+        name: junioryono.billet.host
+        tasks_from: inventory-judge
+        apply:
+          tags: [always]
+      tags: [always]
   roles:
     - role: junioryono.billet.ssh_access
     - role: junioryono.billet.host
     - role: junioryono.billet.cloudflared_connector
+  post_tasks:
+    - name: Record the inventory this host applied
+      ansible.builtin.include_role:
+        name: junioryono.billet.host
+        tasks_from: inventory-record
+        apply:
+          tags: [always]
+      tags: [always]
 
 - name: billet Linux hosts
   hosts: linux
@@ -68,6 +91,13 @@
         apply:
           tags: [always]
       tags: [always]
+    - name: Refuse an inventory older than the one this host last applied
+      ansible.builtin.include_role:
+        name: junioryono.billet.host
+        tasks_from: inventory-judge
+        apply:
+          tags: [always]
+      tags: [always]
   roles:
     - role: junioryono.billet.ssh_access
     - role: junioryono.billet.host
@@ -75,6 +105,14 @@
     - role: junioryono.billet.cloudflared_connector
     - role: junioryono.billet.development_host
       when: billet_development_enabled | default(false) | bool
+  post_tasks:
+    - name: Record the inventory this host applied
+      ansible.builtin.include_role:
+        name: junioryono.billet.host
+        tasks_from: inventory-record
+        apply:
+          tags: [always]
+      tags: [always]
 
 - name: billet macOS hosts
   hosts: macos
@@ -87,7 +125,22 @@
         apply:
           tags: [always]
       tags: [always]
+    - name: Refuse an inventory older than the one this host last applied
+      ansible.builtin.include_role:
+        name: junioryono.billet.host
+        tasks_from: inventory-judge
+        apply:
+          tags: [always]
+      tags: [always]
   roles:
     - role: junioryono.billet.macos_node
     - role: junioryono.billet.development_host
       when: billet_development_enabled | default(false) | bool
+  post_tasks:
+    - name: Record the inventory this host applied
+      ansible.builtin.include_role:
+        name: junioryono.billet.host
+        tasks_from: inventory-record
+        apply:
+          tags: [always]
+      tags: [always]

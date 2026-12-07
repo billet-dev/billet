@@ -39,12 +39,18 @@ UPDATE job_history SET run_id = @run_id
 -- name: RecordJobIdentity :exec
 -- Record which of GitHub's jobs this lease ran, filling only what is empty.
 --
--- EACH COLUMN IS WRITE-ONCE, and only for the job already named. A pooled
--- runner learns its job on JobStarted and a direct assignment at assignment;
--- a completion then fills only what neither recorded. The job-id filter is in
--- the statement so a message about a different job can never splice its name
--- or repository onto the one this row recorded, which is also why the job id
--- itself needs no CASE: the filter admits only an empty one or the same.
+-- EACH COLUMN IS WRITE-ONCE, and only for the job already named. A runner
+-- learns its job on JobStarted (and a launch that started nothing names the job
+-- it was bought for); a completion then fills only what that recorded. The
+-- job-id filter is in the statement so a message about a different job can never
+-- splice its name or repository onto the one this row recorded, which is also why
+-- the job id itself needs no CASE: the filter admits only an empty one or the same.
+--
+-- BOUND ONLY, a completion's write: it completes a row its own job already names
+-- and never names an empty one. A completion that names no runner finds its lease
+-- by a request id GitHub may have handed another job, so as a first writer it
+-- could name a job that lease never ran, and the job that did run could then never
+-- be written; the row's repository is what job records are authorised by.
 --
 -- GITHUB'S TIMES FOLLOW THE SAME RULE: each is written once, from the first
 -- message about this job that carried it, and an empty one (a time the message
@@ -75,7 +81,8 @@ UPDATE job_history
        head_branch = CASE WHEN head_branch = '' THEN CAST(@head_branch AS TEXT) ELSE head_branch END,
        run_attempt = CASE WHEN run_attempt = 0 THEN CAST(@run_attempt AS BIGINT) ELSE run_attempt END
  WHERE lease_id = @lease_id
-   AND (github_job_id = '' OR github_job_id = CAST(@github_job_id AS TEXT));
+   AND ((github_job_id = '' AND CAST(@bound_only AS BIGINT) = 0)
+        OR github_job_id = CAST(@github_job_id AS TEXT));
 
 -- name: ReadJobWait :one
 -- The two ends of one job's queue wait, and its tier: GitHub's queue time and

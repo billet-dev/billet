@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -495,4 +496,57 @@ func aLogChunk(t *testing.T, lease string, at time.Time) LogIndexChunk {
 
 	return LogIndexChunk{Lease: lease, FirstLine: 0, ReceivedAt: at,
 		Chunk: &joblog.Chunk{Seq: 1, Lines: []joblog.Line{{AtMillis: at.UnixMilli(), Text: "a line"}}}}
+}
+
+// A JOB'S CHUNKS ARE ITS OWN, IN LINE ORDER, FROM EVERY DAY SINCE ITS OWN, a chunk re-shipped
+// on a later day answered once; another job's are no part of them, a day before since is not
+// read, and a job the index holds nothing of has no chunks, which an absent index is not.
+func TestAJobsChunksAreReadInLineOrderAcrossDays(t *testing.T) {
+	t.Parallel()
+
+	x, dir := aLogIndex(t)
+	next := logDay.Add(24 * time.Hour)
+	addLines(t, x, "lease-a", 3, logDay, 1, "Run tests", "c", "d")
+	addLines(t, x, "lease-a", 0, logDay, 0, "", "a", "b", "c")
+	addLines(t, x, "lease-b", 0, logDay, 0, "", "another job's")
+	addLines(t, x, "lease-a", 5, next, 2, "Upload", "e")
+	addLines(t, x, "lease-a", 3, next, 1, "Run tests", "c", "d")
+
+	got, cut, err := ReadLogIndexLease(t.Context(), dir, "lease-a", logDay, time.Time{}, 100)
+	if err != nil || cut {
+		t.Fatalf("ReadLogIndexLease: %v (cut %v)", err, cut)
+	}
+	want := []LogLeaseChunk{{FirstLine: 0, Lines: 3, Step: 0}, {FirstLine: 3, Lines: 2, Step: 1, StepName: "Run tests"},
+		{FirstLine: 5, Lines: 1, Step: 2, StepName: "Upload"}}
+	if !slices.Equal(got, want) {
+		t.Errorf("chunks = %+v; want %+v", got, want)
+	}
+
+	if got, _, err := ReadLogIndexLease(t.Context(), dir, "lease-a", next, time.Time{}, 100); err != nil ||
+		len(got) != 2 || got[0].FirstLine != 3 {
+		t.Errorf("since the next day: %+v %v; want only that day's two chunks", got, err)
+	}
+
+	if got, _, err := ReadLogIndexLease(t.Context(), dir, "lease-a", logDay, logDay, 100); err != nil ||
+		len(got) != 2 || got[1].FirstLine != 3 || got[1].Lines != 2 {
+		t.Errorf("until the first day: %+v %v; want only that day's two chunks", got, err)
+	}
+
+	if got, cut, err := ReadLogIndexLease(t.Context(), dir, "lease-a", logDay, time.Time{}, 2); err != nil || !cut ||
+		len(got) != 2 || got[1].FirstLine != 3 {
+		t.Errorf("bounded at two: %+v cut %v %v; want the first two, said cut", got, cut, err)
+	}
+	if _, cut, err := ReadLogIndexLease(t.Context(), dir, "lease-a", logDay, time.Time{}, 3); err != nil || cut {
+		t.Errorf("bounded at exactly its three chunks: cut %v %v; want not cut", cut, err)
+	}
+
+	if got, _, err := ReadLogIndexLease(t.Context(), dir, "lease-c", logDay, time.Time{}, 100); err != nil ||
+		len(got) != 0 {
+		t.Errorf("a job with nothing held: %+v %v; want no chunks and no failure", got, err)
+	}
+
+	if _, _, err := ReadLogIndexLease(t.Context(), filepath.Join(t.TempDir(), "absent"), "lease-a", logDay,
+		time.Time{}, 100); !errors.Is(err, ErrLogIndexAbsent) {
+		t.Errorf("no index here: %v; want ErrLogIndexAbsent", err)
+	}
 }

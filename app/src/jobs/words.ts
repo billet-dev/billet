@@ -80,6 +80,17 @@ export function when(rfc3339: string): string {
   return Number.isNaN(t.getTime()) ? rfc3339 : t.toLocaleString();
 }
 
+// plainText is a line a job wrote without the terminal's escape sequences (its colours, its
+// cursor moves, a window title it set) and without any other control character but a tab, so
+// what shows is the text alone. It decides nothing: the line is shown as text either way.
+export function plainText(line: string): string {
+  return line
+    .replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, "")
+    .replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g, "")
+    .replace(/\u001b[@-_]?/g, "")
+    .replace(/[\u0000-\u0008\u000a-\u001f\u007f]/g, "");
+}
+
 // The windows a list may be asked for, in days: the API's own default is seven.
 export const windows = ["1", "7", "30"] as const;
 

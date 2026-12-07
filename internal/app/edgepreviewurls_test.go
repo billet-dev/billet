@@ -21,7 +21,7 @@ func TestTheServedAPINamesAWorkspacesPreviewsAsTheEdgeServesThem(t *testing.T) {
 	cfg.Server.Edge = &config.EdgeConfig{Listen: "127.0.0.1:0", PublicURL: "http://127.0.0.1:7718",
 		Previews: &config.EdgePreviewsConfig{Domain: "previews.localhost"}}
 
-	_, served, _, err := edgeOptions(cfg, a, Steering{}, func(string) string { return "" },
+	_, served, _, err := edgeOptions(cfg, a, nil, Steering{}, func(string) string { return "" },
 		slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("edgeOptions: %v", err)
@@ -43,7 +43,7 @@ func TestTheServedAPINamesAWorkspacesPreviewsAsTheEdgeServesThem(t *testing.T) {
 
 	cfg.Server.Edge.Previews = nil
 
-	_, served, _, err = edgeOptions(cfg, a, Steering{}, func(string) string { return "" },
+	_, served, _, err = edgeOptions(cfg, a, nil, Steering{}, func(string) string { return "" },
 		slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("edgeOptions without previews: %v", err)

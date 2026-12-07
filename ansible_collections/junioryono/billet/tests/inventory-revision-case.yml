@@ -1,0 +1,164 @@
+---
+# One case of inventory-revision-check.yml: the judge and the record the fleet playbook
+# runs, then what the host's record holds.
+- name: Make the checkout dirty or clean, as the case says
+  ansible.builtin.file:
+    path: "{{ billet_gate_checkout }}/uncommitted.yml"
+    state: "{{ 'touch' if billet_gate_case.dirty | default(false) else 'absent' }}"
+    mode: "0644"
+
+# A HEAD NAMING A BRANCH WITH NO COMMIT, which git answers with an error of its own and not
+# "not a git repository"; or the repository moved away, which git answers with exactly that.
+- name: Break the checkout's HEAD, as the case says
+  when: billet_gate_case.git | default('') == 'broken'
+  ansible.builtin.copy:
+    content: "ref: refs/heads/billet-gate-missing\n"
+    dest: "{{ billet_gate_checkout }}/.git/HEAD"
+    mode: "0644"
+
+- name: Write a HEAD that is not one, as the case says
+  when: billet_gate_case.git | default('') == 'garbage'
+  ansible.builtin.copy:
+    content: "garbage\n"
+    dest: "{{ billet_gate_checkout }}/.git/HEAD"
+    mode: "0644"
+
+- name: Change a file git is told not to look at, as the case says
+  when: billet_gate_case.git | default('') == 'assume-unchanged'
+  block:
+    - name: Tell git not to look at the inventory file
+      ansible.builtin.command:
+        argv: [git, -C, "{{ billet_gate_checkout }}", update-index, --assume-unchanged, hosts.yml]
+      changed_when: true
+
+    - name: Change the inventory file
+      ansible.builtin.lineinfile:
+        path: "{{ billet_gate_checkout }}/hosts.yml"
+        line: "# a change no commit holds"
+
+- name: Move the checkout's repository away, as the case says
+  when: billet_gate_case.git | default('') == 'none'
+  ansible.builtin.command:
+    argv: [mv, "{{ billet_gate_checkout }}/.git", "{{ billet_gate_checkout }}.git-away"]
+  changed_when: true
+
+- name: Leave a record that cannot be read, as the case says
+  when: billet_gate_case.unreadable | default(false)
+  ansible.builtin.copy:
+    content: "{"
+    dest: "{{ billet_gate_record }}"
+    mode: "0600"
+
+- name: Note the record before the case
+  ansible.builtin.stat:
+    path: "{{ billet_gate_record }}"
+    checksum_algorithm: sha256
+  register: billet_gate_before
+
+- name: Point the preparation's facts at the case's billet
+  vars:
+    billet_gate_binary: >-
+      {{ {'real': billet_gate_billet, 'older': billet_gate_older, 'none': ''}[billet_gate_case.binary] }}
+  ansible.builtin.set_fact:
+    billet_exclusion_answerer: "{{ billet_gate_binary }}"
+    billet_exclusion_binary: "{{ billet_gate_binary if billet_gate_binary | length > 0 else '/nonexistent/billet' }}"
+    billet_exclusion_become: false
+    billet_exclusion_root: "{{ billet_gate_root }}"
+    billet_exclusion_id: "{{ (billet_gate_guard.content | b64decode | from_json).id }}"
+    billet_retirement_node_ordinary: false
+    billet_gate_outcome: ""
+    billet_gate_failed_task: ""
+    billet_gate_failure: ""
+
+- name: Judge and record the case's inventory as the fleet playbook does
+  block:
+    - name: Judge the inventory
+      ansible.builtin.include_role:
+        name: junioryono.billet.host
+        tasks_from: inventory-judge
+      vars:
+        billet_inventory_revision: "{{ billet_gate_case.revision }}"
+        billet_inventory_allow_older: "{{ billet_gate_case.allow_older | default(false) }}"
+
+    - name: Record the inventory
+      ansible.builtin.include_role:
+        name: junioryono.billet.host
+        tasks_from: inventory-record
+      vars:
+        billet_inventory_revision: "{{ billet_gate_case.revision }}"
+        billet_inventory_allow_older: "{{ billet_gate_case.allow_older | default(false) }}"
+
+    - name: Note the case applied
+      ansible.builtin.set_fact:
+        billet_gate_outcome: applied
+  rescue:
+    - name: Note the case refused, and by which task
+      ansible.builtin.set_fact:
+        billet_gate_outcome: refused
+        billet_gate_failed_task: "{{ ansible_failed_task.name | default('') }}"
+        billet_gate_failure: "{{ ansible_failed_result.msg | default('') }}"
+
+- name: Put the inventory file back, and git's eye on it
+  when: billet_gate_case.git | default('') == 'assume-unchanged'
+  block:
+    - name: Tell git to look at the inventory file again
+      ansible.builtin.command:
+        argv: [git, -C, "{{ billet_gate_checkout }}", update-index, --no-assume-unchanged, hosts.yml]
+      changed_when: true
+
+    - name: Put the inventory file back as committed
+      ansible.builtin.command:
+        argv: [git, -C, "{{ billet_gate_checkout }}", checkout, --, hosts.yml]
+      changed_when: true
+
+- name: Put the checkout's HEAD back
+  when: billet_gate_case.git | default('') in ['broken', 'garbage']
+  ansible.builtin.copy:
+    content: "ref: refs/heads/{{ billet_gate_branch }}\n"
+    dest: "{{ billet_gate_checkout }}/.git/HEAD"
+    mode: "0644"
+
+- name: Put the checkout's repository back
+  when: billet_gate_case.git | default('') == 'none'
+  ansible.builtin.command:
+    argv: [mv, "{{ billet_gate_checkout }}.git-away", "{{ billet_gate_checkout }}/.git"]
+  changed_when: true
+
+- name: Read the record after the case
+  ansible.builtin.stat:
+    path: "{{ billet_gate_record }}"
+    checksum_algorithm: sha256
+  register: billet_gate_after
+
+- name: Read the record's contents
+  when: billet_gate_after.stat.exists
+  ansible.builtin.slurp:
+    src: "{{ billet_gate_record }}"
+  register: billet_gate_contents
+
+- name: Hold the case to its outcome and the host's record
+  vars:
+    billet_gate_text: "{{ billet_gate_contents.content | default('') | b64decode }}"
+  ansible.builtin.assert:
+    that:
+      - billet_gate_outcome == billet_gate_case.outcome
+      - billet_gate_case.outcome != 'refused' or billet_gate_failed_task == billet_gate_case.refusal
+      - >-
+        billet_gate_case.outcome != 'refused'
+        or (billet_gate_case.message | select('in', billet_gate_failure) | list | length
+            == billet_gate_case.message | length)
+      - >-
+        billet_gate_case.outcome != 'refused'
+        or (billet_gate_before.stat.exists == billet_gate_after.stat.exists
+            and billet_gate_before.stat.checksum | default('') == billet_gate_after.stat.checksum | default(''))
+      - >-
+        (billet_gate_case.recorded == 'absent' and not billet_gate_after.stat.exists)
+        or (billet_gate_case.recorded == 'unreadable' and billet_gate_text == '{')
+        or (billet_gate_case.recorded is number
+            and (billet_gate_text | from_json).revision == billet_gate_case.recorded)
+      - >-
+        not billet_gate_case.commit | default(false)
+        or (billet_gate_text | from_json).commit == billet_gate_commit
+    fail_msg: >-
+      {{ billet_gate_case.name }}: {{ billet_gate_outcome }} by {{ billet_gate_failed_task | default('nothing') }}
+      ({{ billet_gate_failure }}), the record now {{ billet_gate_text }}

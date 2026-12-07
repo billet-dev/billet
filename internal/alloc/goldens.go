@@ -105,6 +105,29 @@ func (a *Allocator) RequestGoldenBuild(ctx context.Context, req GoldenBuildReque
 			return workspace.Golden{}, workspace.Compute{}, fmt.Errorf("%w: a browser golden is built from no "+
 				"application", ErrWorkspaceRefused)
 		}
+	case workspace.GoldenBase:
+		// A BASE GOLDEN IS NO REPOSITORY'S (#1588): its image alone, the toolchain and the
+		// coding agents, its scope its image's, which no repository's and no browser
+		// golden's can equal; and it is built from no application, since what a repository
+		// declares runs in each workspace's own guest.
+		if req.Scope != "" || req.RepositoryID != 0 {
+			return workspace.Golden{}, workspace.Compute{}, fmt.Errorf("%w: a base golden names no repository",
+				ErrWorkspaceRefused)
+		}
+
+		if req.Application != "" || req.ApplicationCommit != "" || req.ApplicationDigest != "" {
+			return workspace.Golden{}, workspace.Compute{}, fmt.Errorf("%w: a base golden is built from no "+
+				"repository's declaration", ErrWorkspaceRefused)
+		}
+
+		// A SCOPE A NODE CAN RECORD, by a browser golden's bound, whose longer prefix leaves
+		// room for this one's.
+		if !config.BrowserImageScoped(req.Image) {
+			return workspace.Golden{}, workspace.Compute{}, fmt.Errorf("%w: a base golden's image is at most %d "+
+				"bytes of printable ASCII", ErrWorkspaceRefused, config.MaxBrowserImage)
+		}
+
+		req.Scope = workspace.BaseScope(req.Image)
 	default:
 		return workspace.Golden{}, workspace.Compute{}, fmt.Errorf("%w: a golden of kind %q, which billet does "+
 			"not build", ErrWorkspaceRefused, req.Kind)

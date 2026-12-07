@@ -999,7 +999,7 @@ func workspaceSpec(name string, cmd nodeapi.WorkspaceCommand, deliveries provide
 	}
 
 	if cmd.Clone != nil {
-		ws.Clone = &provider.CheckoutClone{Ref: cmd.Clone.Ref}
+		ws.Clone = &provider.CheckoutClone{Ref: cmd.Clone.Ref, Setup: cmd.Clone.Setup}
 	}
 
 	for _, p := range cmd.Network.Previews {

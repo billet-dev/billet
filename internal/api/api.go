@@ -97,6 +97,16 @@ func baseRoutes() []Route {
 			Summary: "How long the jobs the caller may see waited and ran, tier by tier, and the slowest " +
 				"workflows, over the jobs that started in a window", Response: JobStats{},
 			Parameters: statsParameters, Refusals: []int{http.StatusBadRequest, http.StatusTooManyRequests}},
+		{Method: http.MethodGet, Pattern: "/api/v1/jobs/{lease}/logs", OperationID: "getJobLog",
+			Summary:  "One job's log as the control plane's index holds it: its steps and the lines of each",
+			Response: JobLog{}, PathParameter: "lease",
+			Refusals: []int{http.StatusBadRequest, http.StatusNotFound, http.StatusTooManyRequests,
+				http.StatusNotImplemented}},
+		{Method: http.MethodGet, Pattern: "/api/v1/jobs/{lease}/logs/lines", OperationID: "getJobLogLines",
+			Summary: "Lines of one job's log, read from the node that ran it", Response: JobLogLines{},
+			PathParameter: "lease", Parameters: logLinesParameters,
+			Refusals: []int{http.StatusBadRequest, http.StatusNotFound, http.StatusTooManyRequests,
+				http.StatusNotImplemented}},
 		{Method: http.MethodGet, Pattern: "/api/v1/jobs/{lease}", OperationID: "getJob", Summary: "One job's record",
 			Response: jobrecord.Record{}, PathParameter: "lease", Withheld: jobrecord.WithheldFromReaders,
 			Refusals: []int{http.StatusNotFound}},
@@ -142,6 +152,32 @@ func baseRoutes() []Route {
 			Response: StartAgentResponse{}, PathParameter: "id", Status: http.StatusAccepted,
 			Request: StartAgentRequest{}, RequestOptional: true, Refusals: []int{http.StatusBadRequest, http.StatusForbidden,
 				http.StatusNotFound, http.StatusConflict, http.StatusNotImplemented, http.StatusTooManyRequests,
+				http.StatusServiceUnavailable}},
+		{Method: http.MethodPost, Pattern: "/api/v1/workspaces/{id}/agent/task", OperationID: "giveWorkspaceTask",
+			Summary: "Give the coding agent of one of the caller's own running workspaces a task, asked as its " +
+				"conversation's next turn in the permission mode named (auto by default); refused while the agent " +
+				"says it is working unless interrupt ends what it is doing. Its guest carries it out after this " +
+				"answer, the workspace's agent shows what became of it, and an agent that crashes on it is not told " +
+				"to go on",
+			Response: GiveTaskResponse{}, PathParameter: "id", Status: http.StatusAccepted,
+			Request: GiveTaskRequest{}, Refusals: []int{http.StatusBadRequest, http.StatusForbidden,
+				http.StatusNotFound, http.StatusConflict, http.StatusNotImplemented, http.StatusTooManyRequests,
+				http.StatusServiceUnavailable}},
+		{Method: http.MethodPost, Pattern: "/api/v1/workspaces/{id}/tasks/{task}/confirm",
+			OperationID: "confirmWorkspaceTask",
+			Summary: "Confirm the task an MCP client asked for the agent of one of the caller's own workspaces, " +
+				"its recorded words alone: it rides the workspace's first launch where that is not yet sent, or " +
+				"is its running agent's next turn, refused while the agent says it is working unless interrupt",
+			Response: ConfirmTaskResponse{}, PathParameter: "id", Status: http.StatusAccepted,
+			Request: ConfirmTaskRequest{}, RequestOptional: true, Refusals: []int{http.StatusBadRequest,
+				http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusNotImplemented,
+				http.StatusTooManyRequests, http.StatusServiceUnavailable}},
+		{Method: http.MethodPost, Pattern: "/api/v1/workspaces/{id}/tasks/{task}/discard",
+			OperationID: "discardWorkspaceTask",
+			Summary: "Discard the task an MCP client asked for the agent of one of the caller's own workspaces; " +
+				"nothing is asked of the agent",
+			Response: WaitingTask{}, PathParameter: "id", Refusals: []int{http.StatusForbidden, http.StatusNotFound,
+				http.StatusConflict, http.StatusNotImplemented, http.StatusTooManyRequests,
 				http.StatusServiceUnavailable}},
 		{Method: http.MethodPut, Pattern: "/api/v1/workspaces/{id}/shares", OperationID: "shareWorkspace",
 			Summary: "Share one of the caller's workspaces with a person, or with everyone who may write its " +
@@ -268,6 +304,8 @@ type API struct {
 	cursors cipher.AEAD
 	// stats is the statistics' one read of each window, shared by every caller.
 	stats *sharedStats
+	// logs is jobs' logs (#534), nil where the edge reads none.
+	logs *jobLogs
 }
 
 // Option configures the API.
@@ -397,6 +435,12 @@ func (a *API) routes(grant *webauth.Grant, handle func(string, func(http.Respons
 	}
 	handle("GET /api/v1/jobs", jobs(func(w http.ResponseWriter, r *http.Request) { a.listJobs(w, r, grant) }))
 	handle("GET /api/v1/jobs/stats", jobs(func(w http.ResponseWriter, r *http.Request) { a.jobStats(w, r, grant) }))
+	handle("GET /api/v1/jobs/{lease}/logs", jobs(func(w http.ResponseWriter, r *http.Request) {
+		a.jobLog(w, r, grant, r.PathValue("lease"))
+	}))
+	handle("GET /api/v1/jobs/{lease}/logs/lines", jobs(func(w http.ResponseWriter, r *http.Request) {
+		a.jobLogLines(w, r, grant, r.PathValue("lease"))
+	}))
 	handle("GET /api/v1/jobs/{lease}", jobs(func(w http.ResponseWriter, r *http.Request) {
 		a.job(w, r, grant, r.PathValue("lease"))
 	}))
@@ -413,6 +457,9 @@ func (a *API) routes(grant *webauth.Grant, handle func(string, func(http.Respons
 	handle("POST /api/v1/workspaces/{id}/suspend", person(on(a.requestWorkspace(ops.Suspend))))
 	handle("POST /api/v1/workspaces/{id}/resume", person(on(a.requestWorkspace(ops.Resume))))
 	handle("POST /api/v1/workspaces/{id}/agent/start", person(on(a.startAgent)))
+	handle("POST /api/v1/workspaces/{id}/agent/task", person(on(a.giveTask)))
+	handle("POST /api/v1/workspaces/{id}/tasks/{task}/confirm", person(on(a.confirmTask)))
+	handle("POST /api/v1/workspaces/{id}/tasks/{task}/discard", person(on(a.discardTask)))
 	handle("PUT /api/v1/workspaces/{id}/shares", person(on(a.shareWorkspace)))
 	handle("DELETE /api/v1/workspaces/{id}/shares", person(on(a.unshareWorkspace)))
 	handle("GET /api/v1/schedules", person(on(a.listSchedules)))

@@ -126,7 +126,11 @@ type fakeEdge struct {
 	started     apiwire.StartAgentRequest
 	startedFor  string
 	startAnswer apiwire.StartAgentResponse
-	readAgent   *apiwire.AgentState
+	// tasked is the last task's body as the edge read it, and taskAnswer what it answers (#1623).
+	tasked     apiwire.GiveTaskRequest
+	tasks      int
+	taskAnswer apiwire.GiveTaskResponse
+	readAgent  *apiwire.AgentState
 	// startRaw, when set, is the start's answer as written; readRefused, when set, is the status a
 	// read is refused with once a start was asked.
 	startRaw    string
@@ -320,6 +324,23 @@ func newFakeEdge(t *testing.T) *fakeEdge {
 
 			return
 		}
+		writeJSON(w, http.StatusAccepted, answer)
+	})
+	mux.HandleFunc("POST /api/v1/workspaces/{id}/agent/task", func(w http.ResponseWriter, r *http.Request) {
+		if !e.authorised(w, r) {
+			return
+		}
+		var body apiwire.GiveTaskRequest
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, "unreadable", http.StatusBadRequest)
+
+			return
+		}
+		e.mu.Lock()
+		e.tasked = body
+		e.tasks++
+		answer := e.taskAnswer
+		e.mu.Unlock()
 		writeJSON(w, http.StatusAccepted, answer)
 	})
 	mux.HandleFunc("DELETE /api/v1/workspaces/{id}", func(w http.ResponseWriter, r *http.Request) {
