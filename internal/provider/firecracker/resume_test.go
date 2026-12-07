@@ -2,6 +2,7 @@ package firecracker
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -27,8 +28,11 @@ type resumeHarness struct {
 	guest *barrierGuest
 	ev    provider.GenerationEvidence
 
+	mounts *mountsInVMM
+
 	mu      sync.Mutex
 	vmm     *fakeVMM
+	refuse  map[string]string
 	mounted map[string]string
 	chowned map[string]int
 }
@@ -36,7 +40,7 @@ type resumeHarness struct {
 func newResumeHarness(t *testing.T) *resumeHarness {
 	t.Helper()
 
-	h, guest, _, _, _ := suspendTestHarness(t)
+	h, guest, _, _, mounts := suspendTestHarness(t)
 
 	ev, teardown, err := h.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
 		Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
@@ -45,7 +49,8 @@ func newResumeHarness(t *testing.T) *resumeHarness {
 		t.Fatalf("the suspension a resume is made of = %v, %v", teardown, err)
 	}
 
-	r := &resumeHarness{harness: h, guest: guest, ev: ev, mounted: map[string]string{}, chowned: map[string]int{}}
+	r := &resumeHarness{harness: h, guest: guest, ev: ev, mounts: mounts, mounted: map[string]string{},
+		chowned: map[string]int{}}
 
 	// THE GUEST IS THE RESUMED VMM'S NOW, reached only while that one runs.
 	guest.paused = func() bool {
@@ -62,7 +67,12 @@ func newResumeHarness(t *testing.T) *resumeHarness {
 
 		r.mu.Lock()
 		r.vmm = v
+		refuse := r.refuse
 		r.mu.Unlock()
+
+		v.mu.Lock()
+		v.refuse = refuse
+		v.mu.Unlock()
 	}
 	h.mu.Unlock()
 
@@ -318,4 +328,225 @@ type refusingSealer struct{ hexSealer }
 
 func (refusingSealer) Open(string, string, io.Reader) (io.Reader, error) {
 	return nil, errors.New("message authentication failed")
+}
+
+// A RESUME WHOSE LOAD FAILS GIVES ITS DISK BACK AND SPENDS ITS GENERATION (#514): its VMM is ended,
+// its root renamed back to its suspension, never discarded, its checkout unmapped and its scratch
+// removed; the generation, whose load began, never runs again, and its bytes stay for recovery.
+func TestAResumeWhoseLoadFailsGivesItsDiskBack(t *testing.T) {
+	t.Parallel()
+
+	r := newResumeHarness(t)
+
+	r.mu.Lock()
+	r.refuse = map[string]string{"/snapshot/load": "the state file is not one this VMM loads"}
+	r.mu.Unlock()
+
+	if _, err := r.p.resumeWorkspace(t.Context(), aResumeSpec(t), r.ev, hexSealer{}); err == nil {
+		t.Fatal("a resume whose load failed was answered")
+	}
+
+	calls := r.disk.calledSuspensions()
+	if !slices.Contains(calls, "return "+theResumed+" "+testDeployment+" "+theNextGeneration) ||
+		slices.ContainsFunc(calls, func(c string) bool { return strings.HasPrefix(c, "unresume ") }) {
+		t.Errorf("the store was asked %q, want the root given back to its suspension and nothing removed", calls)
+	}
+
+	if slices.Contains(r.disk.discards(), theResumed) {
+		t.Error("the root of a resume whose load failed was discarded")
+	}
+
+	if !slices.Contains(r.disk.calledVolumes(), "unmap "+theCheckout+" "+testDeployment) {
+		t.Errorf("the store was asked %q of the checkout, want it unmapped", r.disk.calledVolumes())
+	}
+
+	if _, found, err := r.p.Find(t.Context(), theResumed); err != nil || found {
+		t.Errorf("the resume whose load failed is found %t (%v), want it gone", found, err)
+	}
+
+	scratch, err := r.p.resumeScratchFor(theResumed, r.p.jailFor(theResumed))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := os.Stat(scratch.File); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the resume's scratch is left: %v", err)
+	}
+
+	if claim, claimed, err := r.p.readGenerationClaim(theWorkspaceID, theNextGeneration); err != nil || !claimed ||
+		claim.Phase != claimLoading {
+		t.Errorf("the generation's claim is %+v (%t, %v), want it loading", claim, claimed, err)
+	}
+
+	// ASKED AGAIN, ITS LOAD HAVING BEGUN, IT NEVER RUNS.
+	r.mu.Lock()
+	r.refuse = nil
+	r.mu.Unlock()
+
+	if _, err := r.p.resumeWorkspace(t.Context(), aResumeSpec(t), r.ev, hexSealer{}); err == nil ||
+		!strings.Contains(err.Error(), "began to load") {
+		t.Errorf("the resume asked again after its load failed = %v, want it refused for good", err)
+	}
+}
+
+// A RESUME WHOSE GUEST IS NOT WOKEN IS COULD-NOT-TELL, AND FINISHED WHEN ASKED AGAIN (#514): its VMM
+// runs on, its guest held, never recorded released, and the next ask wakes it.
+func TestAResumeWhoseWakeIsNotAnsweredIsFinishedAskedAgain(t *testing.T) {
+	t.Parallel()
+
+	r := newResumeHarness(t)
+
+	r.guest.mu.Lock()
+	r.guest.wakeAnswer = &guestcheckout.Report{State: guestcheckout.Unsettled, Why: guestcheckout.WhyBarrier}
+	r.guest.mu.Unlock()
+
+	if _, err := r.p.resumeWorkspace(t.Context(), aResumeSpec(t), r.ev, hexSealer{}); err == nil ||
+		!strings.Contains(err.Error(), "to its wake") {
+		t.Fatalf("a resume whose guest did not wake = %v, want could-not-tell for it", err)
+	}
+
+	res, err := resourcesOf(r.p.jailFor(theResumed))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if res.Released || res.ResumedFrom == nil || res.ResumedFrom.Woken {
+		t.Errorf("a resume not woken records released %t and its resume %+v", res.Released, res.ResumedFrom)
+	}
+
+	if released, err := r.p.restoredReleased(t.Context(), theResumed); err != nil || released {
+		t.Errorf("restoredReleased of a resume not woken = %t, %v; want false", released, err)
+	}
+
+	if slices.ContainsFunc(r.disk.calledSuspensions(), func(c string) bool { return strings.HasPrefix(c, "unresume ") }) {
+		t.Error("the suspension's snapshot was removed before its guest woke")
+	}
+
+	r.guest.mu.Lock()
+	r.guest.wakeAnswer = nil
+	r.guest.mu.Unlock()
+
+	if inst, err := r.p.resumeWorkspace(t.Context(), aResumeSpec(t), r.ev, hexSealer{}); err != nil || !inst.Running {
+		t.Fatalf("the resume asked again = %+v, %v; want it woken", inst, err)
+	}
+
+	if released, err := r.p.restoredReleased(t.Context(), theResumed); err != nil || !released {
+		t.Errorf("restoredReleased after the resume asked again = %t, %v; want true", released, err)
+	}
+}
+
+// A RESUME FOUND NOT EXECUTING BEFORE ITS GUEST WOKE IS TORN DOWN, ITS DISK GIVEN BACK (#514): nothing
+// of it ran, and its generation, claimed, never runs again.
+func TestAResumeFoundNotExecutingGivesItsDiskBack(t *testing.T) {
+	t.Parallel()
+
+	r := newResumeHarness(t)
+
+	r.guest.mu.Lock()
+	r.guest.wakeAnswer = &guestcheckout.Report{State: guestcheckout.Unsettled, Why: guestcheckout.WhyBarrier}
+	r.guest.mu.Unlock()
+
+	if _, err := r.p.resumeWorkspace(t.Context(), aResumeSpec(t), r.ev, hexSealer{}); err == nil {
+		t.Fatal("a resume whose guest did not wake was answered")
+	}
+
+	r.mu.Lock()
+	vmm := r.vmm
+	r.mu.Unlock()
+
+	vmm.stop()
+
+	if _, err := r.p.resumeWorkspace(t.Context(), aResumeSpec(t), r.ev, hexSealer{}); !errors.Is(err, errResumeEnded) {
+		t.Fatalf("a resume found not executing = %v, want it ended", err)
+	}
+
+	if !slices.Contains(r.disk.calledSuspensions(), "return "+theResumed+" "+testDeployment+" "+theNextGeneration) {
+		t.Errorf("the store was asked %q, want the root given back to its suspension", r.disk.calledSuspensions())
+	}
+
+	if _, found, err := r.p.Find(t.Context(), theResumed); err != nil || found {
+		t.Errorf("the resume found not executing is found %t (%v) after, want it gone", found, err)
+	}
+}
+
+// suspendAgainAs points the suspension's fakes at instance's VMM, the one a resume started, so it
+// can be suspended in its turn: its capture's scratch mounted inside it, and proved there.
+func (r *resumeHarness) suspendAgainAs(instance string) {
+	lease, _ := provider.LeaseOf(instance)
+	root := r.p.jailFor(instance).root()
+	nowhere := filepath.Join(r.p.scratchDir, "not-the-vmm")
+
+	r.mounts.mu.Lock()
+	r.mounts.dir = filepath.Join(root, scratchMount)
+	r.mounts.mu.Unlock()
+
+	r.p.vmmRoot = func(pid int) string {
+		if pid == theVMMPID && r.mounts.isMounted() {
+			return root
+		}
+
+		return nowhere
+	}
+
+	r.p.scratchMounted = func(at, target, device string) error {
+		if !r.mounts.isMounted() || at != root || target != "/"+scratchMount ||
+			device != filepath.Join(r.p.mapperDir, scratchMapperPrefix+lease) {
+			return fmt.Errorf("the VMM's %s is not the scratch %s", target, device)
+		}
+
+		return nil
+	}
+}
+
+// A WORKSPACE IS SUSPENDED AND RESUMED AGAIN AND AGAIN (#514): a resumed VMM, whose memory its
+// resume's scratch backs for as long as it runs, is suspended onto a scratch of its own, and that
+// generation resumed in a third VMM; each scratch is removed once its VMM is gone, and each
+// generation runs once.
+func TestAWorkspaceIsSuspendedAndResumedAgain(t *testing.T) {
+	t.Parallel()
+
+	r := newResumeHarness(t)
+
+	if _, err := r.p.resumeWorkspace(t.Context(), aResumeSpec(t), r.ev, hexSealer{}); err != nil {
+		t.Fatalf("the first resume: %v", err)
+	}
+
+	resumed := r.p.jailFor(theResumed)
+
+	first, err := resourcesOf(resumed)
+	if err != nil || first.ResumeScratch == nil {
+		t.Fatalf("the resumed jail's record = %+v, %v; want its resume's scratch", first.ResumeScratch, err)
+	}
+
+	// SUSPENDED IN ITS TURN, onto a scratch apart from the one its memory is mapped from.
+	const second = "bb22cc33dd44ee55ff6600778899aa11"
+
+	r.suspendAgainAs(theResumed)
+
+	ev, teardown, err := r.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
+		Instance: theResumed, Generation: second, Sealer: hexSealer{},
+	})
+	if err != nil || teardown != provider.TeardownStopped || ev.Source != theResumeLease {
+		t.Fatalf("the resumed workspace's suspension = %+v, %v, %v", ev, teardown, err)
+	}
+
+	for _, scratch := range []string{first.ResumeScratch.File,
+		filepath.Join(filepath.Dir(first.ResumeScratch.File), theResumeLease+".img")} {
+		if _, err := os.Stat(scratch); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("the scratch %s outlived its VMM: %v", scratch, err)
+		}
+	}
+
+	// AND RESUMED AGAIN, in a third VMM.
+	third := aResumeSpec(t)
+	third.Name = provider.InstanceName("3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e")
+
+	if inst, err := r.p.resumeWorkspace(t.Context(), third, ev, hexSealer{}); err != nil || !inst.Running {
+		t.Fatalf("the second resume = %+v, %v", inst, err)
+	}
+
+	if claim, claimed, err := r.p.readGenerationClaim(theWorkspaceID, second); err != nil || !claimed ||
+		claim.Instance != third.Name || claim.Phase != claimWoken {
+		t.Errorf("the second generation's claim = %+v (%t, %v), want woken by %s", claim, claimed, err, third.Name)
+	}
 }

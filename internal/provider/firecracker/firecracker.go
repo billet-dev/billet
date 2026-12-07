@@ -3330,6 +3330,18 @@ func (p *Provider) unwind(
 		return errors.Join(failures...)
 	}
 
+	// A RESUME'S CHECKOUT, mapped into its slot before its VMM started, which only the VMM now
+	// proved gone had open (#514): a launch's is let go of by the Destroy its record is kept for.
+	if res.ResumedFrom != nil && res.Checkout != "" {
+		if err := p.releaseCheckout(ctx, res); err != nil {
+			failures = append(failures, err)
+
+			return errors.Join(failures...)
+		}
+
+		res.Checkout, res.CheckoutDevice = "", ""
+	}
+
 	if err := p.releaseRoot(ctx, spec.Name, res); err != nil {
 		failures = append(failures, fmt.Errorf("firecracker: discard the root disk of %s after a "+
 			"failed launch: %w", spec.Name, err))
