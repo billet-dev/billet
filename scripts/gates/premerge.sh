@@ -379,10 +379,11 @@ if ! collection_diff=$(git diff --name-only --no-renames "$base" -- "${collectio
 	cannot_tell "could not read what changed of the Ansible collection's checks' inputs against $base"
 fi
 
-# WHETHER WHAT THE APP IS BUILT FROM CHANGED: the app but for its Go (the package that embeds
-# the export, a Go package's to check), the API's document its types are written from, the pin
-# of the Node it is built with, and its gate. verify-changed.sh's app case names the same paths,
-# and decides; scripts/premerge_app_test.go holds the two to each input. An API change whose app/src/api/schema.ts was not
+# WHETHER WHAT THE APP IS BUILT FROM CHANGED: the app but for its Go (the package that
+# embeds the export, a Go package's to check), the API's document its types are written
+# from, the pin of the Node it is built with, and its gate. verify-changed.sh's app case
+# names the same paths, and decides; scripts/premerge_app_test.go holds the two to each
+# input. An API change whose app/src/api/schema.ts was not
 # written again went to main through this gate, which ran no app check (#1649, and #1624
 # before it), and CI's app job failed there. Read with its status, as docs/ is.
 app_inputs=(app ':(exclude,glob)app/**/*.go' internal/api/openapi.json .github/tool-versions.env scripts/gates/app.sh)
@@ -429,7 +430,8 @@ step tidy go mod tidy -diff
 # directory of the gates' own and never system-wide: the official tarball, its SHA-256 held to
 # the release's SHASUMS256.txt, unpacked beside its final place and moved there whole, under a
 # lock beside it, so two runs never install it together and a run that died leaves nothing
-# taken for it. PREMERGE_TOOLS names the directory (/srv/billet/premerge-tools on a host with
+# taken for it. The sum is the release's own, fetched over TLS from the same origin: it proves
+# the tarball arrived whole, and nodejs.org's certificate is what proves whose it is. PREMERGE_TOOLS names the directory (/srv/billet/premerge-tools on a host with
 # gate slots, the user's cache otherwise) and PREMERGE_NODE_DIST the releases' base URL.
 # Installed only when what the app is built from changed; verify-changed.sh runs the app's
 # gate with it, and with VERIFY_REQUIRE_APP set, a Node that could not be installed fails

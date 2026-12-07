@@ -1035,14 +1035,20 @@ func TestVerifyChecksTheChangedPackagesAndNothingElse(t *testing.T) {
 	t.Run("a change the app is not built from runs no app gate", func(t *testing.T) {
 		t.Parallel()
 
-		dir, bin := appFixture(t, "v99.0.0")
-		hookWrite(t, dir, "docs/index.rst", "Fixture\n=======\n\nMore.\n")
+		for _, change := range []string{"docs/index.rst", "app/embed.go"} {
+			dir, bin := appFixture(t, "v99.0.0")
+			if change == "app/embed.go" {
+				hookWrite(t, dir, change, "package app\n")
+			} else {
+				appendChange(t, dir, change)
+			}
 
-		code, out := runVerify(t, dir, bin, "VERIFY_REQUIRE_APP=1")
-		wantVerify(t, out, code, 0)
+			code, out := runVerify(t, dir, bin, "VERIFY_REQUIRE_APP=1")
+			wantVerify(t, out, code, 0)
 
-		if strings.Contains(out, "fixture app checked") || strings.Contains(out, "what the app is built from") {
-			t.Errorf("a docs change ran the app's gate:\n%s", out)
+			if strings.Contains(out, "fixture app checked") || strings.Contains(out, "what the app is built from") {
+				t.Errorf("a change to %s ran the app's gate:\n%s", change, out)
+			}
 		}
 	})
 

@@ -76,24 +76,37 @@ fi
 # (diff -r says a file only one side has); and none of it is a file git ignores (a pattern ignored
 # everywhere, *.lock or *.key, would leave it out of the commit and so out of the binary), which
 # is the ignore rules' answer, not the index's.
+# THE LISTING, NAMES ALONE (a bundle is one minified line of a megabyte), and the two small
+# files' own lines.
 differs=0
 for out in "${outputs[@]}"; do
 	if [ -e "$out" ] || [ -e "$maps/held/$out" ]; then
-		if ! diff -r "$maps/held/$out" "$out" >"$maps/diff" 2>&1; then
+		if ! diff -rq "$maps/held/$out" "$out" >"$maps/diff" 2>&1; then
 			differs=1
 			sed -n '1,40p' "$maps/diff" >&2
+			case "$out" in
+			*.ts | *.json) diff "$maps/held/$out" "$out" 2>&1 | sed -n '1,60p' >&2 || true ;;
+			esac
 		fi
 	fi
 done
-if ! ignored=$(git status --porcelain --untracked-files=all --ignored=matching -- "${outputs[@]}"); then
+# THE REPOSITORY'S OWN RULES decide what a commit leaves out, never a person's core.excludesFile.
+if ! ignored=$(git -c core.excludesFile=/dev/null status --porcelain --untracked-files=all --ignored=matching -- "${outputs[@]}"); then
 	echo "app: git could not say which of what the build writes it ignores" >&2
 	exit 1
 fi
 # AWK, NOT GREP: grep's status would say no line and an error alike.
 ignored=$(printf '%s\n' "$ignored" | awk '/^!! /')
 if [ "$differs" -ne 0 ] || [ -n "$ignored" ]; then
-	echo "app: what the app's build writes differs from what the change holds, or is a file git ignores; run scripts/gates/app.sh write and commit it:" >&2
+	echo "app: what the app's build writes differs from what the change holds, or is a file git ignores; run scripts/gates/app.sh write and commit it (under premerge.sh, is every file under app/dist committed, and nothing else rsync'd there?):" >&2
 	[ -z "$ignored" ] || echo "$ignored" >&2
+	# A CHECK CHANGES NOTHING IT HOLDS: the change's own outputs go back.
+	for out in "${outputs[@]}"; do
+		rm -rf -- "$out"
+		if [ -e "$maps/held/$out" ]; then
+			cp -pR "$maps/held/$out" "$out"
+		fi
+	done
 	exit 1
 fi
 echo "app: the committed export, the API's types and the notices are what the build writes"

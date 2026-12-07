@@ -2,7 +2,9 @@ package scripts_test
 
 import (
 	"errors"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -31,6 +33,7 @@ func TestTheAppsGateHoldsTheBuildToWhatTheChangeHolds(t *testing.T) {
 	for name, c := range map[string]struct {
 		tree, build map[string]string
 		pass        bool
+		says        string
 	}{
 		"a change that wrote the types again": {
 			tree:  map[string]string{"app/src/api/schema.ts": "new\n"},
@@ -46,6 +49,16 @@ func TestTheAppsGateHoldsTheBuildToWhatTheChangeHolds(t *testing.T) {
 		},
 		"the types not written again": {
 			build: map[string]string{"schema.ts": "new\n"},
+		},
+		"an output the build stops writing": {
+			build: map[string]string{"dist/index.html": ""},
+		},
+		// THE SAME BYTES ON BOTH SIDES, so only the ignore rules can refuse it: a file the commit
+		// would leave out, and so the binary.
+		"a written file git ignores": {
+			tree:  map[string]string{"app/.gitignore": "*.lock\n", "app/dist/x.lock": "l\n"},
+			build: map[string]string{"dist/x.lock": "l\n"},
+			says:  "!! app/dist/x.lock",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -78,6 +91,14 @@ func TestTheAppsGateHoldsTheBuildToWhatTheChangeHolds(t *testing.T) {
 			}
 
 			for rel, body := range c.build {
+				if body == "" {
+					if err := os.Remove(filepath.Join(build, rel)); err != nil {
+						t.Fatal(err)
+					}
+
+					continue
+				}
+
 				hookWrite(t, build, rel, body)
 			}
 
@@ -91,6 +112,24 @@ func TestTheAppsGateHoldsTheBuildToWhatTheChangeHolds(t *testing.T) {
 				t.Errorf("app.sh check = %v, want it failed with 1\n%s", err, out)
 			case !c.pass && !strings.Contains(string(out), "differs from what the change holds"):
 				t.Errorf("app.sh failed without saying what differs:\n%s", out)
+			case c.says != "" && !strings.Contains(string(out), c.says):
+				t.Errorf("app.sh did not say %q:\n%s", c.says, out)
+			}
+
+			// A CHECK CHANGES NOTHING IT HOLDS: what the change held is there after it, passed or
+			// failed.
+			for rel, body := range map[string]string{"app/src/api/schema.ts": "old\n", "app/dist/index.html": "old\n"} {
+				if changed, ok := c.tree[rel]; ok {
+					body = changed
+				}
+
+				if c.pass {
+					continue
+				}
+
+				if got, err := os.ReadFile(filepath.Join(root, rel)); err != nil || string(got) != body {
+					t.Errorf("after a failed check %s holds %q (%v), want the change's %q", rel, got, err, body)
+				}
 			}
 		})
 	}

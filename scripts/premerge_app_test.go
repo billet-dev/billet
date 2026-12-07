@@ -16,7 +16,7 @@ import (
 // sees on its PATH at that version can only be the Node this gate installed, never one the run
 // inherited (premerge.sh runs these tests with the real pin on its PATH). The pin's file is one
 // the app is built from, so the change also selects the app's gate.
-func fakeNodePin(t *testing.T, root string) string {
+func fakeNodePin(t *testing.T, root string) {
 	t.Helper()
 
 	path := filepath.Join(root, ".github", "tool-versions.env")
@@ -32,8 +32,6 @@ func fakeNodePin(t *testing.T, root string) string {
 	}
 
 	writeExecutable(t, path, pinned.ReplaceAllString(string(body), "NODE_VERSION=v99.0.0"))
-
-	return "v99.0.0"
 }
 
 // nodeDist is a releases' directory as nodejs.org lays one out, for this host: version's tarball,
@@ -177,7 +175,7 @@ func TestThePreMergeGateRunsTheAppsGateWithItsPinnedNode(t *testing.T) {
 		}
 	})
 
-	for _, other := range []string{"a.txt", "app/webapp/embed.go"} {
+	for _, other := range []string{"a.txt", "app/embed.go", "app/webapp/embed.go"} {
 		t.Run(other+" installs nothing", func(t *testing.T) {
 			t.Parallel()
 

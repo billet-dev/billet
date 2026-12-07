@@ -62,8 +62,8 @@
 #     write in a test is a flake nothing else here would name.
 # A change to what the app is built from (app/, internal/api/openapi.json,
 # .github/tool-versions.env or scripts/gates/app.sh) runs scripts/gates/app.sh check
-# when the Node on PATH is the pinned one (NODE_VERSION) on Linux (the app is never built on
-# the development Mac), and otherwise says it was NOT checked, or fails where VERIFY_REQUIRE_APP is set, as premerge.sh sets it after it
+# when the Node on PATH is the pinned one (NODE_VERSION) on Linux (the app is never
+# built on the development Mac), and otherwise says it was NOT checked, or fails where VERIFY_REQUIRE_APP is set, as premerge.sh sets it after it
 # installs that Node: an API change whose app types were not written again reached main
 # twice through checks that ran no app gate (#1624, #1649).
 # A changed docs/ file runs scripts/gates/docs.sh when sphinx-build is on PATH (15 s and
