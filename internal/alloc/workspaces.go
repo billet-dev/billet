@@ -448,7 +448,14 @@ func (a *Allocator) createWorkspaceTx(ctx context.Context, tx *sql.Tx, req Creat
 
 			// A GOLDEN NO HOST CAN RESTORE ANY MORE is said apart: rebuilding it, not waiting, is
 			// what places it.
-			if a.goldenStale(ctx, tx, golden, other, fitsAs(minWire, func(string) bool { return true })) {
+			// A HOST OF ITS STORE THAT COULD RESTORE IT, its wire and its own address aside (which change),
+			// is one waiting may yet place it on.
+			could := func(n nodeRow, c workspaceCaps) bool {
+				return c.runs && n.provider == golden.Provider && c.store == golden.StoreID &&
+					(golden.Shared || present[n.name]) && (req.ForkedFrom == "" || c.forks)
+			}
+
+			if a.goldenStale(ctx, tx, golden, other, could, fitsAs(minWire, func(string) bool { return true })) {
 				return fmt.Errorf("%w (%w) for a workspace of golden %s: %s", ErrNoCapacity, ErrGoldenStale,
 					golden.ID, staleGoldenWords(golden))
 			}
@@ -549,19 +556,20 @@ func staleGoldenWords(golden workspace.Golden) string {
 		golden.ID)
 }
 
-// goldenStale says whether a placement refused for room is a stale golden's: every live host that
-// could run it but for its fingerprint and its room (eligible) was asked its fingerprint under its
-// current registration and answered another, and one of them would place it. A host of the golden's
-// own fingerprint, or one not asked yet, is one waiting may yet place it on, so it is not stale; nor
-// is it when the probe fails.
+// goldenStale says whether a placement refused for room is a stale golden's: every live placeable
+// host that could restore it, its fingerprint, its room, its wire and its own address aside (could),
+// was asked its fingerprint under its current registration and answered another, and one of them
+// would place it (places, which holds it to its wire and its address too). A host of the golden's own
+// fingerprint, or one not asked yet, is one waiting may yet place it on, whatever its wire or address
+// say now, so it is not stale; nor is it when the probe fails.
 func (a *Allocator) goldenStale(ctx context.Context, tx querier, golden workspace.Golden,
-	other map[string]bool, eligible func(n nodeRow, c workspaceCaps) bool,
+	other map[string]bool, could, places func(n nodeRow, c workspaceCaps) bool,
 ) bool {
 	waiting := false
 
 	if _, _, _, placed, err := a.placeWorkspaceCompute(ctx, tx, golden.VCPU, golden.Memory,
 		func(n nodeRow, c workspaceCaps) bool {
-			if !eligible(n, c) {
+			if !could(n, c) {
 				return false
 			}
 
@@ -571,7 +579,7 @@ func (a *Allocator) goldenStale(ctx context.Context, tx querier, golden workspac
 				return false
 			}
 
-			return true
+			return places(n, c)
 		}); err == nil {
 		return placed && !waiting
 	}

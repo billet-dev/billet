@@ -240,10 +240,13 @@ func (a *Allocator) createSessionTx(ctx context.Context, tx *sql.Tx, req Browser
 		}
 
 		// A GOLDEN NO HOST CAN RESTORE ANY MORE is said apart, as a workspace's is, and before a
-		// listed session's want of a host that enforces its list, which no host of its fingerprint
-		// could be since none has it.
+		// listed session's want of a host that enforces its list: a stale golden is one no host of
+		// its fingerprint could run, whatever wire it is at.
+		anyFingerprint := func(string) bool { return true }
 		if !ok && a.goldenStale(ctx, tx, golden, other, func(n nodeRow, c workspaceCaps) bool {
-			return couldOn(func(string) bool { return true }, n, c) && a.guestAdmits(c) && n.wire >= minWire
+			return couldOn(anyFingerprint, n, c)
+		}, func(n nodeRow, c workspaceCaps) bool {
+			return couldOn(anyFingerprint, n, c) && a.guestAdmits(c) && n.wire >= minWire
 		}) {
 			return fmt.Errorf("%w (%w) for a browser session of golden %s: %s", ErrNoCapacity, ErrGoldenStale,
 				golden.ID, staleGoldenWords(golden))

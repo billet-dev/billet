@@ -138,9 +138,16 @@ func TestAListNoHostEnforcesIsNeverNoCapacityToAKeepAlive(t *testing.T) {
 		t.Errorf("skipReason(no room) = %q, want %q", got, browser.RunNoCapacity)
 	}
 
-	// NOR GOLDENS NO HOST CAN RESTORE ANY MORE (#1678), which a rebuild, not a moment, changes.
-	if got := skipReason(staleByAll([]error{fmt.Errorf("%w (%w)", alloc.ErrNoCapacity, alloc.ErrGoldenStale)})); got != "" {
+	// NOR GOLDENS NO HOST CAN RESTORE ANY MORE (#1678), which a rebuild, not a moment, changes; one
+	// stale golden beside one wanting room is no room.
+	stale := fmt.Errorf("%w (%w)", alloc.ErrNoCapacity, alloc.ErrGoldenStale)
+	if got := skipReason(staleByAll([]error{stale})); got != "" {
 		t.Errorf("skipReason(every golden stale) = %q, want not run", got)
+	}
+
+	if got := skipReason(errors.Join(stale, fmt.Errorf("%w for golden g2", alloc.ErrNoCapacity))); got !=
+		browser.RunNoCapacity {
+		t.Errorf("skipReason(one golden stale beside one wanting room) = %q, want %q", got, browser.RunNoCapacity)
 	}
 }
 

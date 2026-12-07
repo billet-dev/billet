@@ -78,6 +78,12 @@ func TestAWorkspacesGoldenIsStaleOnlyWhereARebuildPlacesIt(t *testing.T) {
 			registerFingerprinted(t, a, wsHost, wsImage, "sha256:another", WorkspaceWireVersion, 8)
 			registerFingerprinted(t, a, "ws-other", wsImage, "", WorkspaceWireVersion, 1)
 		}, false},
+		{"its own fingerprint below the wire beside another with room", func(t *testing.T, a *Allocator) {
+			t.Helper()
+			// A HOST OF ITS FINGERPRINT BELOW THE WIRE NOW IS ONE AN UPGRADE, NOT A REBUILD, PLACES IT ON.
+			registerFingerprinted(t, a, wsHost, wsImage, "sha256:another", WorkspaceWireVersion, 8)
+			registerFingerprinted(t, a, "ws-other", wsImage, wsFingerprint, WorkspaceWireVersion-1, 8)
+		}, false},
 		{"its own fingerprint only on another store", func(t *testing.T, a *Allocator) {
 			t.Helper()
 			// A HOST OF ITS FINGERPRINT THAT COULD NEVER RUN IT LEAVES IT STALE.
@@ -151,6 +157,12 @@ func TestABrowserGoldenIsStaleOnlyWhereARebuildPlacesIt(t *testing.T) {
 			// THE HOST HOLDING THE GOLDEN'S COPY HAS ANOTHER FINGERPRINT AND ROOM; ONE NOT ASKED YET MAY HAVE ITS.
 			registerFingerprinted(t, a, wsHost, browserImage, "sha256:another", BrowserPublicWireVersion, 8)
 			registerFingerprinted(t, a, "ws-other", browserImage, "", BrowserPublicWireVersion, 1)
+		}, false},
+		{"its own fingerprint below the wire beside another with room", false, func(t *testing.T, a *Allocator) {
+			t.Helper()
+			// A HOST OF ITS FINGERPRINT BELOW THE WIRE NOW IS ONE AN UPGRADE, NOT A REBUILD, PLACES IT ON.
+			registerFingerprinted(t, a, wsHost, browserImage, "sha256:another", BrowserPublicWireVersion, 8)
+			registerFingerprinted(t, a, "ws-other", browserImage, wsFingerprint, BrowserPublicWireVersion-1, 8)
 		}, false},
 		{"its own fingerprint only on another store", false, func(t *testing.T, a *Allocator) {
 			t.Helper()
