@@ -101,3 +101,45 @@ func TestARepositoryIsOwnerSlashName(t *testing.T) {
 		}
 	}
 }
+
+// A COMPLETION ONLY COMPLETES A ROW ITS JOB ALREADY NAMES: on a row naming no job it writes
+// nothing, so it can never be the first to name a lease's job, and the job that ran there
+// is still written; on a row naming its job it fills what that left out.
+func TestACompletionOnlyCompletesARowItsJobNames(t *testing.T) {
+	now := time.Now().UTC()
+	a := quarantineFleet(t, &now)
+	lease := assignedLease(t, a)
+
+	read := func() JobRecord {
+		t.Helper()
+
+		got, err := a.Job(t.Context(), lease.ID)
+		if err != nil {
+			t.Fatalf("Job: %v", err)
+		}
+
+		return got
+	}
+
+	cancelled := HistoryJob{JobID: "job-500", Owner: "acme", Repository: "web", Event: "push"}
+	if err := a.CompleteJobIdentity(t.Context(), lease.ID, cancelled); err != nil {
+		t.Fatalf("CompleteJobIdentity on an unnamed row: %v", err)
+	}
+
+	if got := read(); got.Job.JobID != "" || got.Repo != "" {
+		t.Fatalf("a completion named an unnamed row %q in %q", got.Job.JobID, got.Repo)
+	}
+
+	ran := HistoryJob{JobID: "job-501", Owner: "acme", Repository: "api", Event: "push"}
+	if err := a.RecordJobIdentity(t.Context(), lease.ID, ran); err != nil {
+		t.Fatalf("RecordJobIdentity: %v", err)
+	}
+
+	if err := a.CompleteJobIdentity(t.Context(), lease.ID, HistoryJob{JobID: "job-501", Name: "test"}); err != nil {
+		t.Fatalf("CompleteJobIdentity on its own row: %v", err)
+	}
+
+	if got := read(); got.Job.JobID != "job-501" || got.Repo != "acme/api" || got.Job.Name != "test" {
+		t.Fatalf("the row says %+v in %q, want job-501 in acme/api named test", got.Job, got.Repo)
+	}
+}

@@ -25,11 +25,11 @@ type e2eStarter struct {
 
 const e2eStartRequest = "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e"
 
-func (s *e2eStarter) Admit(_ context.Context, restart bool) guestcheckout.Admission {
+func (s *e2eStarter) Admit(_ context.Context, ask guestcheckout.StartAsk) guestcheckout.Admission {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	s.restarts = append(s.restarts, restart)
+	s.restarts = append(s.restarts, ask.Restart)
 
 	if s.why != "" {
 		return guestcheckout.Admission{Why: s.why}

@@ -23,6 +23,7 @@ import (
 var (
 	_ provider.CheckoutKeeper    = (*Provider)(nil)
 	_ provider.AgentStarter      = (*Provider)(nil)
+	_ provider.AgentTasker       = (*Provider)(nil)
 	_ provider.CheckoutPublisher = (*Provider)(nil)
 )
 
@@ -41,6 +42,20 @@ func (p *Provider) OpenAgentStart(ctx context.Context, instance string, restart 
 	}
 
 	return p.askCheckoutService(ctx, instance, request)
+}
+
+// OpenAgentTask asks instance's guest for its owner's task for its agent (#1623), and answers the
+// connection its answer comes on, unread. A task guestcheckout refuses is refused before anything
+// is dialled.
+func (p *Provider) OpenAgentTask(ctx context.Context, instance, prompt, mode string, interrupt bool) (
+	io.ReadWriteCloser, error,
+) {
+	request, err := guestcheckout.TaskRequest(guestcheckout.Task{Prompt: prompt, Mode: mode, Interrupt: interrupt})
+	if err != nil {
+		return nil, fmt.Errorf("firecracker: %w", err)
+	}
+
+	return p.askCheckoutService(ctx, instance, string(request))
 }
 
 // OpenPublish asks instance's guest to read branch's commit, or to push branch to the repository
