@@ -612,6 +612,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/workspaces/{id}/tasks/{task}/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Confirm the task an MCP client asked for the agent of one of the caller's own workspaces, its recorded words alone: it rides the workspace's first launch where that is not yet sent, or is its running agent's next turn, refused while the agent says it is working unless interrupt */
+        post: operations["confirmWorkspaceTask"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workspaces/{id}/tasks/{task}/discard": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Discard the task an MCP client asked for the agent of one of the caller's own workspaces; nothing is asked of the agent */
+        post: operations["discardWorkspaceTask"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -1257,6 +1291,18 @@ export interface components {
             state?: string;
             why?: string;
         };
+        /** @description ConfirmTaskRequest is its owner's confirmation of a waiting task: Interrupt ends a session whose agent says it is working, as a task given directly may (GiveTaskRequest). A body is optional. */
+        "apiwire.ConfirmTaskRequest": {
+            interrupt?: boolean;
+        };
+        /** @description ConfirmTaskResponse is a confirmed task: Rode says it rides its creating workspace's first launch, which asks it; otherwise Request is the start its running workspace's guest accepted it under, which the workspace's agent shows beside what became of it. */
+        "apiwire.ConfirmTaskResponse": {
+            permission_mode: string;
+            request: string;
+            rode: boolean;
+            task: string;
+            workspace: string;
+        };
         /** @description CreateWorkspaceRequest asks for a workspace. */
         "apiwire.CreateWorkspaceRequest": {
             /** @description AcceptUnsettled resumes a conversation whose workspace was stopped before its home was written back, whose latest turns may be missing from the home (#1316): without it, such a resume is refused, saying why. */
@@ -1387,7 +1433,7 @@ export interface components {
         /** @description ScheduleResponse is one of the caller's schedules. */
         "apiwire.ScheduleResponse": {
             agent: string;
-            /** @description Confirmation is said beside a paused schedule in auto: it runs nothing until its owner resumes it, outside MCP (#1321). */
+            /** @description Confirmation is said beside a paused schedule in auto or acceptEdits: it runs nothing until its owner resumes it by their own hand (#1321, #1623). */
             confirmation?: string;
             created_at: string;
             deleted?: boolean;
@@ -1457,6 +1503,15 @@ export interface components {
             restart: boolean;
             workspace: string;
         };
+        /** @description WaitingTask is a task an MCP client asked for a workspace's agent, not yet asked of it (#1623): its words, the name the client gave itself (its own claim, never verified), when it asked, and whether it waits for its owner or is being delivered. A task its owner confirms on a creating workspace rides its first launch and is continued after a crash; one confirmed on a running workspace is its agent's next turn, and is not. */
+        "apiwire.WaitingTask": {
+            asked_at: string;
+            asked_by: string;
+            id: string;
+            permission_mode: string;
+            prompt: string;
+            state: string;
+        };
         /** @description WorkspaceList is one person's workspaces: their own, or those shared with them. */
         "apiwire.WorkspaceList": {
             workspaces: components["schemas"]["apiwire.WorkspaceResponse"][] | null;
@@ -1521,6 +1576,8 @@ export interface components {
             /** @description TokenRefusal says why its running VMM has no repository token, so a push from it fails: GitHub refused its owner, or nothing can prove them (#1001). Empty when none was refused. */
             token_refusal: string;
             updated_at: string;
+            /** @description WaitingTask is a task an MCP client asked for its agent, waiting for its owner to confirm or discard it (#1623): shown when one workspace is shown, to its owner alone, and asked of the agent only once the owner confirms it outside MCP. */
+            waiting_task?: components["schemas"]["apiwire.WaitingTask"] | null;
         };
         /** @description WorkspaceShare is one share of a workspace: whom it names, at what role, and who granted it when. */
         "apiwire.WorkspaceShare": {
@@ -4523,6 +4580,7 @@ export interface operations {
             header?: never;
             path: {
                 id: string;
+                run: string;
             };
             cookie?: never;
         };
@@ -6127,6 +6185,198 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["apiwire.WorkspaceResponse"];
+                };
+            };
+            /** @description the request is not one this route understands */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request carries no authentication the control plane accepts */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request is not allowed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description nothing the caller may see is there */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description what was asked conflicts with where the thing it names is, or with what the control plane holds */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description this control plane does not offer what was asked */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description who the caller is, what they may see, or what they asked for could not be read just now */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+        };
+    };
+    confirmWorkspaceTask: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                task: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["apiwire.ConfirmTaskRequest"];
+            };
+        };
+        responses: {
+            /** @description Confirm the task an MCP client asked for the agent of one of the caller's own workspaces, its recorded words alone: it rides the workspace's first launch where that is not yet sent, or is its running agent's next turn, refused while the agent says it is working unless interrupt */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["apiwire.ConfirmTaskResponse"];
+                };
+            };
+            /** @description the request is not one this route understands */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request carries no authentication the control plane accepts */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request is not allowed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description nothing the caller may see is there */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description what was asked conflicts with where the thing it names is, or with what the control plane holds */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description this control plane does not offer what was asked */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description who the caller is, what they may see, or what they asked for could not be read just now */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+        };
+    };
+    discardWorkspaceTask: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                task: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Discard the task an MCP client asked for the agent of one of the caller's own workspaces; nothing is asked of the agent */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["apiwire.WaitingTask"];
                 };
             };
             /** @description the request is not one this route understands */

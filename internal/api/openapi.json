@@ -1950,6 +1950,45 @@
         ],
         "type": "object"
       },
+      "apiwire.ConfirmTaskRequest": {
+        "additionalProperties": false,
+        "description": "ConfirmTaskRequest is its owner's confirmation of a waiting task: Interrupt ends a session whose agent says it is working, as a task given directly may (GiveTaskRequest). A body is optional.",
+        "properties": {
+          "interrupt": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "apiwire.ConfirmTaskResponse": {
+        "additionalProperties": false,
+        "description": "ConfirmTaskResponse is a confirmed task: Rode says it rides its creating workspace's first launch, which asks it; otherwise Request is the start its running workspace's guest accepted it under, which the workspace's agent shows beside what became of it.",
+        "properties": {
+          "permission_mode": {
+            "type": "string"
+          },
+          "request": {
+            "type": "string"
+          },
+          "rode": {
+            "type": "boolean"
+          },
+          "task": {
+            "type": "string"
+          },
+          "workspace": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "permission_mode",
+          "request",
+          "rode",
+          "task",
+          "workspace"
+        ],
+        "type": "object"
+      },
       "apiwire.CreateWorkspaceRequest": {
         "additionalProperties": false,
         "description": "CreateWorkspaceRequest asks for a workspace.",
@@ -2380,7 +2419,7 @@
             "type": "string"
           },
           "confirmation": {
-            "description": "Confirmation is said beside a paused schedule in auto: it runs nothing until its owner resumes it, outside MCP (#1321).",
+            "description": "Confirmation is said beside a paused schedule in auto or acceptEdits: it runs nothing until its owner resumes it by their own hand (#1321, #1623).",
             "type": "string"
           },
           "created_at": {
@@ -2591,6 +2630,39 @@
         ],
         "type": "object"
       },
+      "apiwire.WaitingTask": {
+        "additionalProperties": false,
+        "description": "WaitingTask is a task an MCP client asked for a workspace's agent, not yet asked of it (#1623): its words, the name the client gave itself (its own claim, never verified), when it asked, and whether it waits for its owner or is being delivered. A task its owner confirms on a creating workspace rides its first launch and is continued after a crash; one confirmed on a running workspace is its agent's next turn, and is not.",
+        "properties": {
+          "asked_at": {
+            "type": "string"
+          },
+          "asked_by": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "permission_mode": {
+            "type": "string"
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "asked_at",
+          "asked_by",
+          "id",
+          "permission_mode",
+          "prompt",
+          "state"
+        ],
+        "type": "object"
+      },
       "apiwire.WorkspaceList": {
         "additionalProperties": false,
         "description": "WorkspaceList is one person's workspaces: their own, or those shared with them.",
@@ -2757,6 +2829,17 @@
           },
           "updated_at": {
             "type": "string"
+          },
+          "waiting_task": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/apiwire.WaitingTask"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "WaitingTask is a task an MCP client asked for its agent, waiting for its owner to confirm or discard it (#1623): shown when one workspace is shown, to its owner alone, and asked of the agent only once the owner confirms it outside MCP."
           }
         },
         "required": [
@@ -7925,6 +8008,14 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "in": "path",
+            "name": "run",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -9911,6 +10002,248 @@
           }
         },
         "summary": "Record a request to suspend one of the caller's workspaces"
+      }
+    },
+    "/api/v1/workspaces/{id}/tasks/{task}/confirm": {
+      "post": {
+        "operationId": "confirmWorkspaceTask",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "task",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/apiwire.ConfirmTaskRequest"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/apiwire.ConfirmTaskResponse"
+                }
+              }
+            },
+            "description": "Confirm the task an MCP client asked for the agent of one of the caller's own workspaces, its recorded words alone: it rides the workspace's first launch where that is not yet sent, or is its running agent's next turn, refused while the agent says it is working unless interrupt"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request is not one this route understands"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request carries no authentication the control plane accepts"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request is not allowed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "nothing the caller may see is there"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "what was asked conflicts with where the thing it names is, or with what the control plane holds"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "this control plane does not offer what was asked"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "who the caller is, what they may see, or what they asked for could not be read just now"
+          }
+        },
+        "summary": "Confirm the task an MCP client asked for the agent of one of the caller's own workspaces, its recorded words alone: it rides the workspace's first launch where that is not yet sent, or is its running agent's next turn, refused while the agent says it is working unless interrupt"
+      }
+    },
+    "/api/v1/workspaces/{id}/tasks/{task}/discard": {
+      "post": {
+        "operationId": "discardWorkspaceTask",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "task",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/apiwire.WaitingTask"
+                }
+              }
+            },
+            "description": "Discard the task an MCP client asked for the agent of one of the caller's own workspaces; nothing is asked of the agent"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request is not one this route understands"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request carries no authentication the control plane accepts"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request is not allowed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "nothing the caller may see is there"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "what was asked conflicts with where the thing it names is, or with what the control plane holds"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "this control plane does not offer what was asked"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "who the caller is, what they may see, or what they asked for could not be read just now"
+          }
+        },
+        "summary": "Discard the task an MCP client asked for the agent of one of the caller's own workspaces; nothing is asked of the agent"
       }
     }
   },

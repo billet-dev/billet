@@ -200,6 +200,33 @@ describe("a workspace's screen with its asks", () => {
     expect(screen.getByText("this workspace's agent says it is working")).toBeTruthy();
   });
 
+  it("confirms an MCP client's task by its id, riding the first launch or followed as a start", async () => {
+    const task = "cd".repeat(16);
+    const cp = aControlPlane();
+    cp.set({
+      waiting_task: {
+        id: task,
+        prompt: "Fix it.",
+        permission_mode: "auto",
+        asked_by: "a client",
+        asked_at: "2026-12-06T10:00:00Z",
+        state: "waiting",
+      },
+    });
+    cp.stage(`POST ${path}/tasks/${task}/confirm`, 202, {
+      workspace: aWorkspace().id,
+      task,
+      rode: true,
+      request: "",
+      permission_mode: "auto",
+    });
+    await mount(cp);
+
+    await press("Confirm the task");
+    expect(cp.asked.find((a) => a.path === `${path}/tasks/${task}/confirm`)?.body).toBe("{}");
+    expect(screen.getByText("rides its first launch")).toBeTruthy();
+  });
+
   it("stops following a start its guest never answers, by its own clock", async () => {
     jest.useFakeTimers();
     const cp = aControlPlane();

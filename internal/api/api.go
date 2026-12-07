@@ -163,6 +163,22 @@ func baseRoutes() []Route {
 			Request: GiveTaskRequest{}, Refusals: []int{http.StatusBadRequest, http.StatusForbidden,
 				http.StatusNotFound, http.StatusConflict, http.StatusNotImplemented, http.StatusTooManyRequests,
 				http.StatusServiceUnavailable}},
+		{Method: http.MethodPost, Pattern: "/api/v1/workspaces/{id}/tasks/{task}/confirm",
+			OperationID: "confirmWorkspaceTask",
+			Summary: "Confirm the task an MCP client asked for the agent of one of the caller's own workspaces, " +
+				"its recorded words alone: it rides the workspace's first launch where that is not yet sent, or " +
+				"is its running agent's next turn, refused while the agent says it is working unless interrupt",
+			Response: ConfirmTaskResponse{}, PathParameter: "id", Status: http.StatusAccepted,
+			Request: ConfirmTaskRequest{}, RequestOptional: true, Refusals: []int{http.StatusBadRequest,
+				http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusNotImplemented,
+				http.StatusTooManyRequests, http.StatusServiceUnavailable}},
+		{Method: http.MethodPost, Pattern: "/api/v1/workspaces/{id}/tasks/{task}/discard",
+			OperationID: "discardWorkspaceTask",
+			Summary: "Discard the task an MCP client asked for the agent of one of the caller's own workspaces; " +
+				"nothing is asked of the agent",
+			Response: WaitingTask{}, PathParameter: "id", Refusals: []int{http.StatusForbidden, http.StatusNotFound,
+				http.StatusConflict, http.StatusNotImplemented, http.StatusTooManyRequests,
+				http.StatusServiceUnavailable}},
 		{Method: http.MethodPut, Pattern: "/api/v1/workspaces/{id}/shares", OperationID: "shareWorkspace",
 			Summary: "Share one of the caller's workspaces with a person, or with everyone who may write its " +
 				"repository, as viewer or collaborator; a collaborator drives its agent on the caller's sign-in",
@@ -442,6 +458,8 @@ func (a *API) routes(grant *webauth.Grant, handle func(string, func(http.Respons
 	handle("POST /api/v1/workspaces/{id}/resume", person(on(a.requestWorkspace(ops.Resume))))
 	handle("POST /api/v1/workspaces/{id}/agent/start", person(on(a.startAgent)))
 	handle("POST /api/v1/workspaces/{id}/agent/task", person(on(a.giveTask)))
+	handle("POST /api/v1/workspaces/{id}/tasks/{task}/confirm", person(on(a.confirmTask)))
+	handle("POST /api/v1/workspaces/{id}/tasks/{task}/discard", person(on(a.discardTask)))
 	handle("PUT /api/v1/workspaces/{id}/shares", person(on(a.shareWorkspace)))
 	handle("DELETE /api/v1/workspaces/{id}/shares", person(on(a.unshareWorkspace)))
 	handle("GET /api/v1/schedules", person(on(a.listSchedules)))
