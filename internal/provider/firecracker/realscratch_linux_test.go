@@ -496,12 +496,14 @@ func TestARealScratchIsMountedInsideAPivotRootedNamespace(t *testing.T) {
 }
 
 // A RESUME'S SCRATCH IS MOUNTED ON THE HOST BEFORE THE JAILER, AND IS THE VMM'S (#514): mounted by
-// descriptor at the jail's billet-resume, a process that then pivot-roots into the jail, as the
-// jailer does, sees it at /billet-resume on the scratch's device, its root the account's; once that
-// process is gone the host unmounts it, and the scratch is removed.
+// descriptor at the jail's billet-resume, a process that then pivot-roots into the jail as the
+// jailer does (every mount made a slave, the jail bound over itself recursively, MS_BIND|MS_REC,
+// which carries the mount beneath it in; Firecracker's jailer/src/chroot.rs) sees it at
+// /billet-resume on the scratch's device, its root the account's; once that process is gone the
+// host unmounts it, and the scratch is removed.
 //
 // Opt-in (BILLET_REAL_SCRATCH=1), as TestARealScratchIsMountedInsideAPivotRootedNamespace.
-func TestARealResumeScratchIsMountedBeforeTheJailer(t *testing.T) {
+func TestARealScratchOfAResumeIsMountedBeforeTheJailer(t *testing.T) {
 	if os.Getenv("BILLET_REAL_SCRATCH") != "1" {
 		t.Skip("set BILLET_REAL_SCRATCH=1, as root with dm_crypt loaded, to make a real scratch")
 	}
@@ -563,7 +565,7 @@ func TestARealResumeScratchIsMountedBeforeTheJailer(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	script := fmt.Sprintf("mount --bind %[1]s %[1]s && cd %[1]s && pivot_root . old && "+
+	script := fmt.Sprintf("mount --make-rslave / && mount --rbind %[1]s %[1]s && cd %[1]s && pivot_root . old && "+
 		"exec ./busybox sh -c 'cd / && ./busybox umount -l /old && exec ./busybox sleep 120'", jailRoot)
 
 	jailed := exec.CommandContext(t.Context(), "unshare", "--mount", "--propagation", "private", "sh", "-c", script)

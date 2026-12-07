@@ -138,6 +138,11 @@ func (p *Provider) releaseRoot(ctx context.Context, id string, res resources) er
 			return fmt.Errorf("firecracker: remove the suspension %s from workspace %s's checkout: %w", r.Generation,
 				r.Workspace, err)
 		}
+
+		// AND ITS SEALED FILES, which its guest, woken, never needs again.
+		if err := p.removeSealedFiles(r.Workspace, r.Generation); err != nil {
+			return err
+		}
 	}
 
 	if s := res.Suspend; s != nil {

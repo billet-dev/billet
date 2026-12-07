@@ -1737,7 +1737,8 @@ func (r *Runner) workspaceClone(ctx context.Context, cmd nodeapi.WorkspaceComman
 }
 
 // workspaceFind answers whether a workspace compute's instance exists, and touches
-// nothing. A provider that cannot tell answers an error, never an absence.
+// nothing but what its backend's RestoredReleased ends: a resume held unwoken that no call
+// carries (#514). A provider that cannot tell answers an error, never an absence.
 func (r *Runner) workspaceFind(ctx context.Context, cmd nodeapi.WorkspaceCommand, out *nodeapi.WorkspaceResult) error {
 	name, err := instanceOf(cmd.Compute)
 	if err != nil {

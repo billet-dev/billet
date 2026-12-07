@@ -574,7 +574,10 @@ type WorkspaceSuspender interface {
 
 	// RestoredReleased reports whether instance, a VMM this backend restored for a
 	// resume, was proved unique and released from its hold: false while it is still
-	// proving, or was never released; an error for could-not-tell.
+	// proving, or was never released; an error for could-not-tell. A VMM never restored
+	// is released. A backend may end a resume it finds held that none of its calls
+	// carries (one whose node died before its wake), answering false: the plane sends a
+	// resume once, and settles one whose answer was lost by whether its VMM runs.
 	RestoredReleased(ctx context.Context, instance string) (bool, error)
 }
 

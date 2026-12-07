@@ -93,12 +93,12 @@ func (p *Provider) ResumeWorkspace(
 
 	inst, found, err := p.Find(ctx, spec.Name)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("firecracker: %w: %w", provider.ErrWorkspaceNotReady, err)
 	}
 
 	claim, claimed, err := p.readGenerationClaim(want.Workspace, want.Generation)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("firecracker: %w: %w", provider.ErrWorkspaceNotReady, err)
 	}
 
 	switch {
@@ -126,8 +126,9 @@ func (p *Provider) ResumeWorkspace(
 	// one the guest's memory holds.
 	clean, err := suspensions.VolumeGenerationClean(ctx, src.rec.Volume, p.owner, want.Generation)
 	if err != nil {
-		return nil, fmt.Errorf("firecracker: whether %s's checkout is as it was suspended could not be told: %w",
-			spec.Name, err)
+		// ASKED AGAIN, ITS CLAIM STILL CLAIMED, which the same instance may take up again.
+		return nil, fmt.Errorf("firecracker: %w: whether %s's checkout is as it was suspended could not be told: %w",
+			provider.ErrWorkspaceNotReady, spec.Name, err)
 	}
 
 	if !clean {
@@ -181,17 +182,17 @@ func (p *Provider) endUnwoken(ctx context.Context, name string) error {
 		return nil
 	}
 
-	if _, err := p.Destroy(context.WithoutCancel(ctx), name); err != nil {
-		return fmt.Errorf("firecracker: end %s, whose guest was never woken: %w", name, err)
-	}
-
-	// ITS WAKE ASKED, its guest may have run, which its answer says (provider.ErrResumeMayHaveRun).
+	// ITS WAKE ASKED, its guest may have run, which its answer says whether or not its end finished.
+	var ran error
 	if res.ResumedFrom.Waking {
-		return fmt.Errorf("firecracker: %s was ended after its guest was asked to wake: %w", name,
-			provider.ErrResumeMayHaveRun)
+		ran = fmt.Errorf("firecracker: %s's guest was asked to wake: %w", name, provider.ErrResumeMayHaveRun)
 	}
 
-	return nil
+	if _, err := p.Destroy(context.WithoutCancel(ctx), name); err != nil {
+		return errors.Join(fmt.Errorf("firecracker: end %s, whose guest was never woken: %w", name, err), ran)
+	}
+
+	return ran
 }
 
 // resumeSourceFor proves, before anything is claimed, that want is this deployment's
@@ -211,7 +212,7 @@ func (p *Provider) resumeSourceFor(
 
 	switch {
 	case err != nil:
-		return resumeSource{}, err
+		return resumeSource{}, fmt.Errorf("firecracker: %w: %w", provider.ErrWorkspaceNotReady, err)
 	case !found:
 		return resumeSource{}, fmt.Errorf("firecracker: %w: generation %s has no record on this node",
 			provider.ErrGenerationNotExpected, want.Generation)
@@ -247,7 +248,7 @@ func (p *Provider) resumeSourceFor(
 	// THIS HOST, THIS VMM AND THE KERNEL ITS GUEST BOOTED, as its record describes them.
 	kernel, err := p.kernelForOn(ctx, p.launchDisk(rootUseOf(spec, true)), rec.Host.Image)
 	if err != nil {
-		return resumeSource{}, err
+		return resumeSource{}, fmt.Errorf("firecracker: %w: %w", provider.ErrWorkspaceNotReady, err)
 	}
 
 	guest, err := p.digests.of(kernel)
@@ -282,8 +283,14 @@ func (p *Provider) resumeSourceFor(
 	// THIS HOST CAN MAKE ITS SCRATCH, HAS ROOM FOR IT, AND HOLDS ITS DISK'S STORE, before it is claimed:
 	// a resume refused for any after its claim would spend its generation for nothing.
 	if err := p.resumeHostReady(ctx, spec, rec); err != nil {
-		return resumeSource{}, fmt.Errorf("firecracker: %w: generation %s is not resumed on this host: %w",
-			provider.ErrWorkspaceNotReady, want.Generation, err)
+		// A STORE THAT IS NOT ITS SUSPENSION'S NEVER CLEARS, and is refused; anything else may.
+		kind := provider.ErrWorkspaceNotReady
+		if errors.Is(err, errSnapshotIncompatible) {
+			kind = errSnapshotIncompatible
+		}
+
+		return resumeSource{}, fmt.Errorf("firecracker: %w: generation %s is not resumed on this host: %w", kind,
+			want.Generation, err)
 	}
 
 	// THE SEALED FILES RECORDED, BYTE FOR BYTE, AND THE STATE WHOLE UNDER THE RESUME'S KEY: a key
@@ -298,7 +305,8 @@ func (p *Provider) resumeSourceFor(
 	} {
 		got, err := sealedDigest(filepath.Join(dir, f.name))
 		if err != nil {
-			return resumeSource{}, fmt.Errorf("firecracker: read generation %s's %s: %w", want.Generation, f.name, err)
+			return resumeSource{}, fmt.Errorf("firecracker: %w: read generation %s's %s: %w",
+				provider.ErrWorkspaceNotReady, want.Generation, f.name, err)
 		}
 
 		if got != f.want {
@@ -531,13 +539,14 @@ func (p *Provider) finishResumedLocked(ctx context.Context, j jail, res *resourc
 		return fmt.Errorf("remove the suspension %s from workspace %s's checkout: %w", r.Generation, r.Workspace, err)
 	}
 
-	res.ResumedFrom = nil
-
-	if err := p.writeResources(j, *res); err != nil {
+	// THE SEALED FILES BEFORE THE RECORD THAT OWES THEM, so a removal that fails is asked again.
+	if err := p.removeSealedFiles(r.Workspace, r.Generation); err != nil {
 		return err
 	}
 
-	return p.removeSealedFiles(r.Workspace, r.Generation)
+	res.ResumedFrom = nil
+
+	return p.writeResources(j, *res)
 }
 
 // deliverResumedLocked opens a resumed guest's network and hands it its secrets, its home and
@@ -666,7 +675,7 @@ func (p *Provider) resumeHostReady(ctx context.Context, spec provider.Spec, rec 
 	disk := p.launchDisk(rootUseOf(spec, true))
 
 	if _, ok := disk.(WorkspaceSuspensions); !ok {
-		return errors.New("this node's root disk keeps no suspension")
+		return fmt.Errorf("%w: this node's root disk keeps no suspension", errSnapshotIncompatible)
 	}
 
 	// THE RULE start APPLIES: a disk that names its store names one, and it is the suspension's.
@@ -684,8 +693,8 @@ func (p *Provider) resumeHostReady(ctx context.Context, spec provider.Spec, rec 
 	}
 
 	if id != rec.RootStore {
-		return fmt.Errorf("its suspension was made in the store %s, and this node's root disks are in %s",
-			bounded(rec.RootStore), bounded(id))
+		return fmt.Errorf("%w: its suspension was made in the store %s, and this node's root disks are in %s",
+			errSnapshotIncompatible, bounded(rec.RootStore), bounded(id))
 	}
 
 	return nil

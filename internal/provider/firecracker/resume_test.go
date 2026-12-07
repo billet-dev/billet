@@ -932,9 +932,9 @@ func TestAResumeOnAHostThatCannotHoldItIsRefusedUnclaimed(t *testing.T) {
 			r := newResumeHarness(t)
 			change(r)
 
-			if _, err := r.p.ResumeWorkspace(t.Context(), aResumeSpec(t), r.ev, hexSealer{}); err == nil ||
-				!strings.Contains(err.Error(), "is not resumed on this host") {
-				t.Fatalf("a resume with %s = %v, want it refused for it", name, err)
+			if _, err := r.p.ResumeWorkspace(t.Context(), aResumeSpec(t), r.ev, hexSealer{}); !errors.Is(err,
+				provider.ErrWorkspaceNotReady) || !strings.Contains(err.Error(), "is not resumed on this host") {
+				t.Fatalf("a resume with %s = %v, want it not ready, asked again", name, err)
 			}
 
 			if _, claimed, err := r.p.readGenerationClaim(theWorkspaceID, theNextGeneration); claimed || err != nil {
@@ -968,5 +968,75 @@ func TestAResumesScratchIsJudgedAgainstTheJailFound(t *testing.T) {
 
 	if err := r.p.releaseScratch(t.Context(), earlier, theResumed, resources{ResumeScratch: &s}); err != nil {
 		t.Errorf("releaseScratch of the jail found, under an earlier build's name: %v", err)
+	}
+}
+
+// A RESUME WHOSE WAKE WAS ASKED SAYS ITS GUEST MAY HAVE RUN, WHETHER OR NOT ITS END FINISHED (#514): a
+// teardown the store refused leaves nothing that would say so later, so the answer says it now.
+func TestAResumeWhoseWakeWasAskedSaysSoWhenItsEndFails(t *testing.T) {
+	t.Parallel()
+
+	r := newResumeHarness(t)
+
+	r.guest.mu.Lock()
+	r.guest.wakeAnswer = &guestcheckout.Report{State: guestcheckout.Unsettled, Why: guestcheckout.WhyBarrier}
+	r.guest.mu.Unlock()
+
+	r.disk.mu.Lock()
+	r.disk.suspensionFails = map[string]error{"return ": errors.New("ceph: timed out")}
+	r.disk.mu.Unlock()
+
+	if _, err := r.p.ResumeWorkspace(t.Context(), aResumeSpec(t), r.ev, hexSealer{}); !errors.Is(err,
+		provider.ErrResumeMayHaveRun) || !strings.Contains(err.Error(), "timed out") {
+		t.Fatalf("a resume whose wake was asked and whose end failed = %v, want both said", err)
+	}
+}
+
+// A WOKEN RESUME STILL RECORDING ITS RESUME WHOSE VMM ENDED IS COULD-NOT-TELL (#514): its guest ran,
+// so it is never torn down as one that started nothing, its cleanup pending or not.
+func TestAWokenResumeWithItsCleanupPendingWhoseVMMEndedIsCouldNotTell(t *testing.T) {
+	t.Parallel()
+
+	r := newResumeHarness(t)
+
+	r.disk.mu.Lock()
+	r.disk.suspensionFails = map[string]error{"unresume ": errors.New("ceph: timed out")}
+	r.disk.mu.Unlock()
+
+	if _, err := r.p.ResumeWorkspace(t.Context(), aResumeSpec(t), r.ev, hexSealer{}); err != nil {
+		t.Fatalf("a woken resume whose cleanup failed = %v", err)
+	}
+
+	r.mu.Lock()
+	vmm := r.vmm
+	r.mu.Unlock()
+
+	vmm.stop()
+
+	if _, err := r.p.ResumeWorkspace(t.Context(), aResumeSpec(t), r.ev, hexSealer{}); !errors.Is(err,
+		errResumedRanEnded) {
+		t.Fatalf("a woken resume, its cleanup pending, whose VMM ended = %v, want could-not-tell for it", err)
+	}
+
+	if _, found, err := r.p.Find(t.Context(), theResumed); err != nil || !found {
+		t.Errorf("it was torn down (%t, %v), want it left for its destroy", found, err)
+	}
+}
+
+// A VMM NEVER RESTORED IS RELEASED (#514): a golden build's or a job's runs at no barrier, so the
+// plane's Find of one is never could-not-tell.
+func TestAVMMNeverRestoredIsReleased(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.onJailer = func(id string) { h.serveVMM(t, id) }
+
+	inst, err := h.p.Launch(t.Context(), aSpec())
+	if err != nil {
+		t.Fatalf("Launch: %v", err)
+	}
+
+	if released, err := h.p.RestoredReleased(t.Context(), inst.ID); err != nil || !released {
+		t.Errorf("RestoredReleased of a VMM never restored = %t, %v; want released", released, err)
 	}
 }
