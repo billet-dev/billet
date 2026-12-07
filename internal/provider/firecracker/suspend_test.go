@@ -31,6 +31,7 @@ type barrierGuest struct {
 	suspendAnswer guestcheckout.Report
 	onSuspend     func()
 	wakeAnswer    *guestcheckout.Report
+	onWake        func()
 	requests      []string
 	dials         int
 	paused        func() bool
@@ -78,6 +79,10 @@ func (g *barrierGuest) dial(context.Context, string) (io.ReadWriteCloser, error)
 			answer = guestcheckout.Report{State: guestcheckout.Woken}
 			if g.wakeAnswer != nil {
 				answer = *g.wakeAnswer
+			}
+
+			if g.onWake != nil {
+				g.onWake()
 			}
 		}
 		g.mu.Unlock()

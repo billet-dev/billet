@@ -37,10 +37,28 @@ type resumeHarness struct {
 	chowned map[string]int
 }
 
-func newResumeHarness(t *testing.T) *resumeHarness {
+func newResumeHarness(t *testing.T, marks ...func(res *resources)) *resumeHarness {
 	t.Helper()
 
 	h, guest, _, _, mounts := suspendTestHarness(t)
+
+	// WHAT THE SUSPENDED VMM'S JAIL RECORDS beyond the harness's launch.
+	if len(marks) > 0 {
+		j := h.p.jailFor(theInstance)
+
+		res, err := resourcesOf(j)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		for _, mark := range marks {
+			mark(&res)
+		}
+
+		if err := h.p.writeResources(j, res); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	ev, teardown, err := h.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
 		Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
@@ -548,5 +566,73 @@ func TestAWorkspaceIsSuspendedAndResumedAgain(t *testing.T) {
 	if claim, claimed, err := r.p.readGenerationClaim(theWorkspaceID, second); err != nil || !claimed ||
 		claim.Instance != third.Name || claim.Phase != claimWoken {
 		t.Errorf("the second generation's claim = %+v (%t, %v), want woken by %s", claim, claimed, err, third.Name)
+	}
+}
+
+// A RESUMED GUEST IS GIVEN ITS HOME AGAIN BEFORE IT IS WOKEN, AND NEVER ANOTHER (#514): its barrier
+// unmounted the home it held, so the resume pushes that home to its receiver while it is held,
+// and only then wakes it; a resume carrying no home, or another, for a guest that held one is
+// never woken.
+func TestAResumeGivesItsGuestItsHomeBeforeItWakes(t *testing.T) {
+	t.Parallel()
+
+	held := mountedHomeOf(aHome())
+
+	r := newResumeHarness(t, func(res *resources) { res.MountedHome = held })
+
+	pushedAtWake := -1
+
+	r.guest.mu.Lock()
+	r.guest.onWake = func() {
+		r.receiver.mu.Lock()
+		pushedAtWake = len(r.receiver.homes)
+		r.receiver.mu.Unlock()
+	}
+	r.guest.mu.Unlock()
+
+	spec := aResumeSpec(t)
+	home := aHome()
+	spec.Workspace.Deliveries = provider.WorkspaceDeliveries{Home: &home}
+
+	if _, err := r.p.resumeWorkspace(t.Context(), spec, r.ev, hexSealer{}); err != nil {
+		t.Fatalf("a resume of a guest that held its home: %v", err)
+	}
+
+	if pushedAtWake != 1 {
+		t.Errorf("the guest was woken with %d homes pushed, want its own pushed before", pushedAtWake)
+	}
+
+	for name, deliveries := range map[string]provider.WorkspaceDeliveries{
+		"no home": {},
+		"another home": func() provider.WorkspaceDeliveries {
+			other := aHome()
+			other.Ceph.Path = "/volumes/billet/h0/y"
+
+			return provider.WorkspaceDeliveries{Home: &other}
+		}(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			r := newResumeHarness(t, func(res *resources) { res.MountedHome = held })
+
+			spec := aResumeSpec(t)
+			spec.Workspace.Deliveries = deliveries
+
+			if _, err := r.p.resumeWorkspace(t.Context(), spec, r.ev, hexSealer{}); err == nil ||
+				!strings.Contains(err.Error(), "home") {
+				t.Fatalf("a resume carrying %s of a guest that held one = %v, want it not woken", name, err)
+			}
+
+			if slices.ContainsFunc(r.guest.asked(), func(a string) bool {
+				return strings.HasPrefix(a, guestcheckout.RequestWake+" ")
+			}) {
+				t.Errorf("a guest given %s was woken", name)
+			}
+
+			if released, err := r.p.restoredReleased(t.Context(), theResumed); err != nil || released {
+				t.Errorf("restoredReleased = %t, %v; want a guest not woken never released", released, err)
+			}
+		})
 	}
 }
