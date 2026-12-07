@@ -33,13 +33,18 @@
         billet_inventory_allow_older is boolean
         or (billet_inventory_allow_older is string
             and billet_inventory_allow_older | lower in ['true', 'false', 'yes', 'no'])
+      - >-
+        billet_inventory_allow_diverged is boolean
+        or (billet_inventory_allow_diverged is string
+            and billet_inventory_allow_diverged | lower in ['true', 'false', 'yes', 'no'])
       - billet_inventory_revision | string is match('^([1-9][0-9]{0,17})?\Z')
       - billet_inventory_commit | string is match('^([0-9a-f]{40}|[0-9a-f]{64})?\Z')
       - billet_inventory_commit | string | length == 0 or billet_inventory_revision | string | length > 0
     fail_msg: >-
       billet_inventory_revision is a commit's committer time in Unix seconds (or empty, to read it
       from the inventory's checkout), billet_inventory_commit that commit's id (40 or 64 lower-case
-      hex digits, only beside a revision), and billet_inventory_allow_older true or false.
+      hex digits, only beside a revision), and billet_inventory_allow_older and
+      billet_inventory_allow_diverged true or false.
 
 # FOR EACH HOST, from the directory its own inventory is in: a play over two inventories
 # reads each one's checkout. An inventory with no directory (`-i host,`) names none.
@@ -56,6 +61,8 @@
   environment:
     LC_ALL: C
     GIT_OPTIONAL_LOCKS: "0"
+    GIT_TERMINAL_PROMPT: "0"
+    GIT_NO_LAZY_FETCH: "1"
   loop:
     - [log, -1, '--format=%ct %H']
     # NEW FILES TOO, whatever status.showUntrackedFiles says.
@@ -155,7 +162,8 @@
     fail_msg: >-
       Refusing to converge {{ inventory_hostname }}: git could not read the checkout the inventory is in
       ({{ inventory_dir | default('') }}: {{ billet_inventory_git_said | trim }}), so whether this inventory is older
-      than the one the host last applied cannot be told. Fix the checkout, give billet_inventory_revision,
+      than the one the host last applied cannot be told. Fix the checkout, give billet_inventory_revision
+      (without billet_inventory_commit, which is judged against the checkout's history),
       or converge with billet_inventory_allow_older=true.
 
 - name: Ask billet whether this host may take this inventory
@@ -201,6 +209,137 @@
     fail_msg: >-
       Refusing to converge {{ inventory_hostname }}:
       {{ billet_inventory_answer.reason | default(billet_inventory_judged.stderr | default('billet answered nothing')) }}
+
+# HISTORY, NOT ONLY TIME (#1667): billet orders by the commits' times, and a fresh commit on
+# a branch that lacks the change the host last applied is newer by time. So where the host's
+# record names a commit and this converge names another, the commit recorded must be in this
+# one's history, asked of git on the controller in the inventory's checkout (measured on git
+# 2.43, 2026-12-07: `cat-file -e` answers 128 for a commit not here; `merge-base
+# --is-ancestor` 0 for an ancestor, 1 for none and 128 for a commit not here), and the
+# other way round whether this commit is in the recorded one's history, which proves it older
+# whatever the times say. A commit not here (a clone made before it, a shallow clone short
+# of it) is could-not-tell, refused naming the fetch that brings it, as is any other failure
+# of git; a converge or a record naming no commit is judged by time alone.
+#
+# HISTORY HAS AN OVERRIDE OF ITS OWN, `billet_inventory_allow_diverged`, which keeps billet's
+# time judgement: a host converged by hand from a feature branch's commit, whose pull request
+# was then squashed or rebased into main, never finds that commit in main's history, and
+# every converge after it would be refused; the one that goes past it must still be refused
+# if it is older by time, or by history (behind). `billet_inventory_allow_older` goes past
+# both.
+#
+# GIT FETCHES NOTHING AND ASKS NOTHING: a partial clone fetches a missing object lazily, and
+# a credential prompt would hang the converge.
+- name: Read whether the commit this host recorded is in this inventory's history
+  when:
+    - billet_inventory_billet_judged | bool
+    - billet_inventory_answer.verdict in ['newer', 'equal']
+    - (billet_inventory_answer.recorded.commit | default('', true)) | length > 0
+    - billet_inventory_applied_commit | length > 0
+    - billet_inventory_answer.recorded.commit != billet_inventory_applied_commit
+  ansible.builtin.command:
+    argv: >-
+      {{ ['git', '-C', inventory_dir | default('/nonexistent', true)] + item }}
+  environment:
+    LC_ALL: C
+    GIT_OPTIONAL_LOCKS: "0"
+    GIT_TERMINAL_PROMPT: "0"
+    GIT_NO_LAZY_FETCH: "1"
+  loop:
+    - [cat-file, -e, "{{ billet_inventory_answer.recorded.commit }}^{commit}"]
+    - [merge-base, --is-ancestor, "{{ billet_inventory_answer.recorded.commit }}", "{{ billet_inventory_applied_commit }}"]
+    - [rev-parse, --is-shallow-repository]
+    - [merge-base, --is-ancestor, "{{ billet_inventory_applied_commit }}", "{{ billet_inventory_answer.recorded.commit }}"]
+  delegate_to: localhost
+  become: false
+  check_mode: false
+  changed_when: false
+  failed_when: false
+  register: billet_inventory_history
+
+- name: Note whether this inventory descends from the one the host last applied
+  vars:
+    billet_inventory_history_rc: "{{ billet_inventory_history.results | default([]) | map(attribute='rc', default=-1) | list }}"
+    billet_inventory_history_shallow: >-
+      {{ ((billet_inventory_history.results | default([{}, {}, {}, {}]))[2].stdout | default('')) | trim }}
+  # BEHIND is proved, shallow or not: this commit is in the recorded one's history, so it
+  # lacks what that one added, whatever their times say (a commit in the same second, or on
+  # a clock behind). A NO FROM A SHALLOW CLONE is could-not-tell: the recorded commit can be
+  # there and its path to this one cut off at the clone's depth.
+  ansible.builtin.set_fact:
+    billet_inventory_lineage: >-
+      {{ 'unasked' if billet_inventory_history is skipped
+         else ('unread' if billet_inventory_history.results is not defined
+                           or billet_inventory_history_rc | length != 4
+         else ('descendant' if billet_inventory_history_rc[0] == 0 and billet_inventory_history_rc[1] == 0
+         else ('behind' if billet_inventory_history_rc[0] == 0 and billet_inventory_history_rc[1] == 1
+                           and billet_inventory_history_rc[3] == 0
+         else ('diverged' if billet_inventory_history_rc[0] == 0 and billet_inventory_history_rc[1] == 1
+                             and billet_inventory_history_rc[3] == 1
+                             and billet_inventory_history_rc[2] == 0 and billet_inventory_history_shallow == 'false'
+         else ('missing-shallow' if billet_inventory_history_rc[2] == 0 and billet_inventory_history_shallow == 'true'
+                                    and (billet_inventory_history_rc[0] == 128
+                                         or (billet_inventory_history_rc[0] == 0 and billet_inventory_history_rc[1] == 1
+                                             and billet_inventory_history_rc[3] == 1))
+         else ('missing' if billet_inventory_history_rc[0] == 128 and billet_inventory_history_rc[2] == 0
+                            and billet_inventory_history_shallow == 'false'
+         else 'unread')))))) }}
+
+# AN OVERRIDE FOR ONE CONVERGE, never a workflow's: billet_inventory_allow_diverged goes past
+# what history cannot show, never what it proves older (behind); billet_inventory_allow_older
+# goes past both.
+- name: Refuse an inventory whose history lacks the one the host last applied
+  vars:
+    billet_inventory_recorded_commit: "{{ billet_inventory_answer.recorded.commit | default('') }}"
+    billet_inventory_history_why:
+      behind: >-
+        this inventory (commit {{ billet_inventory_applied_commit }}) is in the history of the commit
+        {{ billet_inventory_recorded_commit }} this host last applied, so it is older and lacks what that one
+        added, though billet's judgement of their times passed (a commit made in the same second, or on a clock
+        behind). Converge from that commit or one after it, or say billet_inventory_allow_older=true to go back
+        on purpose.
+      diverged: >-
+        this inventory (commit {{ billet_inventory_applied_commit }}) does not have in its history the commit
+        {{ billet_inventory_recorded_commit }} this host last applied, though billet's judgement of their times
+        passed. It is a branch that lacks that change, or the host was converged from a commit that was then
+        squashed or rebased into another. Converge from a branch that has it; or, once you know the change is in
+        this inventory, say billet_inventory_allow_diverged=true for this one converge, which still refuses an
+        older one.
+      missing-shallow: >-
+        the commit {{ billet_inventory_recorded_commit }} this host last applied is not in this shallow clone's
+        history, so whether this inventory has it cannot be told. Fetch it: git fetch --unshallow, or
+        actions/checkout with fetch-depth: 0 in the workflow, never an override there.
+      missing: >-
+        the commit {{ billet_inventory_recorded_commit }} this host last applied is not in this clone, so whether
+        this inventory has it cannot be told. Fetch it (git fetch); a commit no remote holds any more is gone past
+        once, by hand, with billet_inventory_allow_diverged=true.
+      unread: >-
+        git could not tell whether the commit {{ billet_inventory_recorded_commit }} this host last applied is in
+        the history of this inventory (commit {{ billet_inventory_applied_commit }}), or whether that commit is in
+        this checkout (git's exit statuses {{ billet_inventory_history.results | default([])
+        | map(attribute='rc', default='none') | join(', ') }}{{ ([''] + (billet_inventory_history.results
+        | default([]) | map(attribute='stderr', default='') | map('trim') | select | list)
+        + (billet_inventory_history.results | default([]) | map(attribute='msg', default='')
+        | select('match', '.*(No such file|not found).*') | list | unique)) | join('; ') }}). Fix the checkout, or say
+        billet_inventory_allow_diverged=true for this one converge.
+  ansible.builtin.assert:
+    that: >-
+      billet_inventory_lineage in ['unasked', 'descendant']
+      or (billet_inventory_allow_diverged | bool and billet_inventory_lineage != 'behind')
+      or billet_inventory_allow_older | bool
+    fail_msg: >-
+      Refusing to converge {{ inventory_hostname }}:
+      {{ billet_inventory_history_why[billet_inventory_lineage] | default('') }}
+
+- name: Say the converge goes past the host's history on the operator's word
+  when: billet_inventory_lineage not in ['unasked', 'descendant']
+  ansible.builtin.debug:
+    msg: >-
+      WARNING: this inventory's history could not be shown to hold the commit
+      {{ billet_inventory_answer.recorded.commit | default('') }} {{ inventory_hostname }} last applied
+      ({{ billet_inventory_lineage }}); converging it, as
+      {{ 'billet_inventory_allow_older' if billet_inventory_allow_older | bool else 'billet_inventory_allow_diverged' }}
+      says.
 
 # NO BILLET TO JUDGE: the record's presence is read, and a record no billet here can
 # judge refuses, since it may say this inventory is older.
