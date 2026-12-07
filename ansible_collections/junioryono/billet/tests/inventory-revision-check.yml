@@ -73,6 +73,56 @@
          message: [cannot be read, billet_inventory_allow_older=true]}
       - {name: the override records over a record that cannot be read, binary: real, revision: '1765000002',
          allow_older: true, outcome: applied, recorded: 1765000002}
+      # HISTORY, NOT ONLY TIME (#1667). From here the record names a commit.
+      - {name: a record names the commit it was applied from, binary: real, revision: '1765000003', commit_value: a,
+         outcome: applied, recorded: 1765000003, recorded_commit: a}
+      - {name: a descendant applies, binary: real, revision: '', checkout: next, outcome: applied,
+         recorded: 1765000100, recorded_commit: b}
+      - {name: a newer commit lacking the one applied is refused, binary: real, revision: '', checkout: stale,
+         outcome: refused, recorded: 1765000100,
+         refusal: Refuse an inventory whose history lacks the one the host last applied,
+         message: [does not have in its history, squashed or rebased, billet_inventory_allow_diverged=true]}
+      # THE HISTORY OVERRIDE, which leaves billet's time judgement standing.
+      - {name: the history override applies a branch lacking the one applied, binary: real, revision: '',
+         checkout: stale, allow_diverged: true, outcome: applied, recorded: 1765000200, recorded_commit: d}
+      # GIT CANNOT TELL (a commit no clone holds, named by hand): refused without an override.
+      - {name: a commit git cannot place is refused, binary: real, revision: '1765000300', commit_value: fake,
+         outcome: refused, recorded: 1765000200,
+         refusal: Refuse an inventory whose history lacks the one the host last applied,
+         message: [git could not tell]}
+      - {name: a commit no clone holds is recorded on the operator's word, binary: real, revision: '1765000300',
+         commit_value: fake, allow_diverged: true, outcome: applied, recorded: 1765000300, recorded_commit: fake}
+      - {name: a recorded commit this clone does not hold is refused, binary: real, revision: '1765000400',
+         commit_value: b, outcome: refused, recorded: 1765000300,
+         refusal: Refuse an inventory whose history lacks the one the host last applied,
+         message: [is not in this clone, git fetch]}
+      - {name: a recorded commit past a shallow clone is refused naming the fetch, binary: real,
+         revision: '1765000400', commit_value: b, shallow: true, outcome: refused, recorded: 1765000300,
+         refusal: Refuse an inventory whose history lacks the one the host last applied,
+         message: [shallow clone, fetch-depth]}
+      - {name: the override applies past a commit this clone does not hold, binary: real, revision: '1765000400',
+         commit_value: b, allow_diverged: true, outcome: applied, recorded: 1765000400, recorded_commit: b}
+      # THE HISTORY OVERRIDE NEVER GOES PAST TIME: D lacks B and is older than it.
+      - {name: the history override still refuses an older inventory, binary: real, revision: '', checkout: stale,
+         allow_diverged: true, outcome: refused, recorded: 1765000400,
+         refusal: Refuse an inventory billet refused or answered nothing billet writes, message: [is older than]}
+      # OLDER BY HISTORY, EQUAL BY TIME: B2 is B's child in the same second, so billet answers
+      # equal and only history can say B lacks what B2 added.
+      - {name: a child in the same second is recorded on the operator's word, binary: real, revision: '',
+         checkout: next2, allow_older: true, outcome: applied, recorded: 1765000100, recorded_commit: b2}
+      - {name: a commit behind the one applied is refused past the history override, binary: real, revision: '',
+         checkout: next, allow_diverged: true, outcome: refused, recorded: 1765000100,
+         refusal: Refuse an inventory whose history lacks the one the host last applied,
+         message: [is in the history of, billet_inventory_allow_older=true]}
+      - {name: the time override goes past history, binary: real, revision: '', checkout: next, allow_older: true,
+         outcome: applied, recorded: 1765000100, recorded_commit: b}
+      # THE HISTORY OVERRIDE GOES PAST NOTHING ELSE.
+      - {name: the history override leaves a checkout git cannot read refused, binary: real, revision: '',
+         git: broken, allow_diverged: true, outcome: refused, recorded: 1765000100,
+         refusal: Refuse an inventory whose checkout git could not read, message: [git could not read the checkout]}
+      - {name: the history override leaves a record no billet here can judge refused, binary: older,
+         revision: '1765000100', allow_diverged: true, outcome: refused, recorded: 1765000100,
+         refusal: Refuse an applied inventory record no billet here can judge, message: [too old to judge this one]}
   tasks:
     - name: Hold the guard as a converge holds it
       ansible.builtin.command:
