@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 
+	"github.com/junioryono/billet/internal/schedule"
 	"github.com/junioryono/billet/internal/webauth"
 )
 
@@ -46,10 +47,11 @@ func awaitingConfirmation(name string) *Refusal {
 
 // ConsentGuard is what anything but a schedule's owner's own hand may do to it, judged on it as
 // the act's own transaction reads it: bypassPermissions is set and fired only by its owner's own
-// hand (bypassGuard); a schedule in auto, which runs commands with nobody asked, may be made or
-// changed only paused, and starts only when its owner resumes it: a resume of one is refused, a
-// firing of one paused is refused, and a change to what one not paused runs (its prompt, mode,
-// ref or golden) pauses it again.
+// hand (bypassGuard); a schedule in auto or acceptEdits, whose agent works on its prompt with
+// nobody there, may be made or changed only paused, and starts only when its owner resumes it: a
+// resume of one is refused, a firing of one paused is refused, and a change to what one not
+// paused runs (its prompt, mode, ref or golden) pauses it again (#1623: every mode a connector
+// can name waits for the owner).
 func ConsentGuard(s ScheduleState, edit *ScheduleEdit) *Refusal {
 	if r := bypassGuard(s.PermissionMode, *edit); r != nil {
 		return r
@@ -60,7 +62,7 @@ func ConsentGuard(s ScheduleState, edit *ScheduleEdit) *Refusal {
 		mode = *edit.PermissionMode
 	}
 
-	if mode != PermissionAuto {
+	if !Unattended(mode) {
 		return nil
 	}
 
@@ -80,17 +82,24 @@ func ConsentGuard(s ScheduleState, edit *ScheduleEdit) *Refusal {
 	return nil
 }
 
-// PausedIfAuto is a create's decision for anything but its owner's own hand: refused in
-// bypassPermissions, and an auto schedule saved paused, in the create's own insert, awaiting its
-// owner's confirmation.
-func PausedIfAuto(c *ScheduleCreate) *Refusal {
+// PausedUnconfirmed is a create's decision for anything but its owner's own hand: refused in
+// bypassPermissions, and a schedule in auto or acceptEdits saved paused, in the create's own
+// insert, awaiting its owner's confirmation.
+func PausedUnconfirmed(c *ScheduleCreate) *Refusal {
 	if r := RefuseBypass(string(c.PermissionMode)); r != nil {
 		return r
 	}
 
-	c.Paused = string(c.PermissionMode) == PermissionAuto
+	c.Paused = Unattended(string(c.PermissionMode))
 
 	return nil
+}
+
+// Unattended says a schedule in mode runs its agent on its prompt with nobody there to ask, so
+// it starts only on its owner's own confirmation: auto and acceptEdits. bypassPermissions is
+// refused outright, and the default is never saved.
+func Unattended(mode string) bool {
+	return mode == PermissionAuto || mode == string(schedule.PermissionAcceptEdits)
 }
 
 // changesWhatRuns says edit changes what a schedule's runs do: its prompt, its mode, the ref its

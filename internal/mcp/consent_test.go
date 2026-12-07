@@ -40,11 +40,12 @@ func (b *consentBackend) Create(_ context.Context, owner api.WorkspaceOwner, c a
 // call may be an agent's own, reading what someone else wrote, and auto runs commands with nobody
 // asked. Made in auto through MCP it is saved paused, saying how its owner confirms it; MCP never
 // resumes one, never fires one paused, and a change to what one not paused runs pauses it again.
-// One in acceptEdits is made, changed and fired as asked.
+// One in acceptEdits, whose agent works on the prompt with nobody there too, is held the same
+// (#1623): every mode MCP can name waits for the owner.
 func TestMCPNeverStartsAScheduleInAutoWithoutItsOwner(t *testing.T) {
 	t.Parallel()
 
-	confirmed, unconfirmed := strings.Repeat("f", 32), strings.Repeat("a", 32)
+	confirmed, unconfirmed, unaccepted := strings.Repeat("f", 32), strings.Repeat("a", 32), strings.Repeat("e", 32)
 	rule := map[string]any{"interval": 1, "unit": "week", "days": []string{"monday"}, "at": "09:00"}
 
 	for name, c := range map[string]struct {
@@ -58,7 +59,13 @@ func TestMCPNeverStartsAScheduleInAutoWithoutItsOwner(t *testing.T) {
 		"created in auto, by default": {"create_schedule", map[string]any{"name": "nightly", "repository": "acme/web",
 			"prompt": "Fix it.", "rule": rule}, false, true, ""},
 		"created in acceptEdits": {"create_schedule", map[string]any{"name": "nightly", "repository": "acme/web",
-			"prompt": "Fix it.", "permission_mode": "acceptEdits", "rule": rule}, false, false, ""},
+			"prompt": "Fix it.", "permission_mode": "acceptEdits", "rule": rule}, false, true, ""},
+		"an unconfirmed acceptEdits schedule resumed": {"update_schedule", map[string]any{"id": unaccepted,
+			"edit": map[string]any{"paused": false}}, true, true, unaccepted},
+		"an unconfirmed acceptEdits schedule fired": {"run_schedule_now", map[string]any{"id": unaccepted}, true, true,
+			unaccepted},
+		"a confirmed acceptEdits schedule fired": {"run_schedule_now", map[string]any{"id": accepted}, false, false,
+			accepted},
 		"an unconfirmed auto schedule resumed": {"update_schedule", map[string]any{"id": unconfirmed,
 			"edit": map[string]any{"paused": false}}, true, true, unconfirmed},
 		"an unconfirmed auto schedule fired": {"run_schedule_now", map[string]any{"id": unconfirmed}, true, true,
@@ -72,7 +79,7 @@ func TestMCPNeverStartsAScheduleInAutoWithoutItsOwner(t *testing.T) {
 		"an acceptEdits schedule moved to auto": {"update_schedule", map[string]any{"id": accepted,
 			"edit": map[string]any{"permission_mode": "auto"}}, false, true, accepted},
 		"an acceptEdits schedule's prompt changed": {"update_schedule", map[string]any{"id": accepted,
-			"edit": map[string]any{"prompt": "Do something else."}}, false, false, accepted},
+			"edit": map[string]any{"prompt": "Do something else."}}, false, true, accepted},
 		"a confirmed auto schedule's ref changed": {"update_schedule", map[string]any{"id": confirmed,
 			"edit": map[string]any{"ref": "release"}}, false, true, confirmed},
 		"a confirmed auto schedule's golden changed": {"update_schedule", map[string]any{"id": confirmed,
@@ -91,6 +98,9 @@ func TestMCPNeverStartsAScheduleInAutoWithoutItsOwner(t *testing.T) {
 			b.rows[confirmed] = auto
 			auto.ID, auto.Name, auto.PausedAt = unconfirmed, "unconfirmed", time.Date(2026, 12, 3, 8, 0, 0, 0, time.UTC)
 			b.rows[unconfirmed] = auto
+			edits := b.rows[accepted]
+			edits.ID, edits.Name, edits.PausedAt = unaccepted, "unaccepted", time.Date(2026, 12, 3, 8, 0, 0, 0, time.UTC)
+			b.rows[unaccepted] = edits
 			b.mu.Unlock()
 
 			srv := edge(t, Handler(api.NewWorkspaceOps(newBackend()), api.NewScheduleOps(b, time.Now), "test"),
@@ -132,7 +142,7 @@ func TestMCPNeverStartsAScheduleInAutoWithoutItsOwner(t *testing.T) {
 				t.Errorf("after %s the schedule is paused %t, want %t", c.tool, paused, c.paused)
 			}
 
-			// MADE PAUSED IN AUTO, ITS ANSWER SAYS HOW ITS OWNER CONFIRMS IT.
+			// MADE PAUSED, ITS ANSWER SAYS HOW ITS OWNER CONFIRMS IT.
 			if c.tool == "create_schedule" && c.paused && !strings.Contains(textOf(res), "billet ws schedule resume") {
 				t.Errorf("a schedule made paused in auto answered %q, want it to say how to confirm it", textOf(res))
 			}

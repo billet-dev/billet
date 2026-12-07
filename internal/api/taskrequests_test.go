@@ -18,7 +18,7 @@ import (
 // askingWorkspaces is the backend that records a task an MCP client asks, waiting for its owner,
 // and says what it was asked of each.
 type askingWorkspaces struct {
-	*startingWorkspaces
+	*taskingWorkspaces
 
 	amu        sync.Mutex
 	open       *workspace.TaskRequest
@@ -85,8 +85,8 @@ func (s *askingWorkspaces) DiscardTask(_ context.Context, ws workspace.Workspace
 }
 
 func asking(b *fakeWorkspaces) *askingWorkspaces {
-	return &askingWorkspaces{startingWorkspaces: &startingWorkspaces{fakeWorkspaces: b, answer: startRequest},
-		confirm: api.TaskConfirmed{Request: startRequest, Mode: "auto"}}
+	return &askingWorkspaces{taskingWorkspaces: &taskingWorkspaces{startingWorkspaces: &startingWorkspaces{
+		fakeWorkspaces: b, answer: startRequest}}, confirm: api.TaskConfirmed{Request: startRequest, Mode: "auto"}}
 }
 
 // AN MCP CLIENT'S TASK IS ITS WORKSPACE'S OWNER'S TO SEE, CONFIRM AND DISCARD (#1623): the owner's

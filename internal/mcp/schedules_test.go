@@ -143,6 +143,7 @@ func TestMCPNeverChangesOrFiresABypassSchedule(t *testing.T) {
 		b.mu.Lock()
 		before := b.edits + b.fired
 		b.rows[bypassed] = newSchedulesBackend().rows[bypassed]
+		b.rows[accepted] = newSchedulesBackend().rows[accepted]
 		b.mu.Unlock()
 
 		res := call(t, cs, c.tool, c.args)

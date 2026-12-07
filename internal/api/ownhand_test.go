@@ -74,13 +74,20 @@ func TestOnlyTheOwnersOwnHandGivesATask(t *testing.T) {
 				proved := len(ws.proved)
 				ws.mu.Unlock()
 
+				ws.amu.Lock()
+				acted := len(ws.confirmed)
+				ws.amu.Unlock()
+
+				acted += len(ws.givenOf())
+
 				switch {
-				case tc.refused && (code != http.StatusForbidden || proved != 0 ||
+				case tc.refused && (code != http.StatusForbidden || proved != 0 || acted != 0 ||
 					!strings.Contains(string(body), "own hand")):
-					t.Errorf("%s answered %d %s after %d proofs, want 403 and nothing proved", route.pattern, code,
-						body, proved)
-				case !tc.refused && code == http.StatusForbidden:
-					t.Errorf("%s refused the owner's own hand: %s", route.pattern, body)
+					t.Errorf("%s answered %d %s after %d proofs and %d acts, want 403 and nothing proved",
+						route.pattern, code, body, proved, acted)
+				case !tc.refused && (code != http.StatusAccepted || acted != 1):
+					t.Errorf("%s answered the owner's own hand %d %s after %d acts, want 202 and one", route.pattern,
+						code, body, acted)
 				}
 			}
 		})
@@ -103,6 +110,27 @@ func TestOnlyTheOwnersOwnHandGivesATask(t *testing.T) {
 
 	if recorded != 1 || given != 0 {
 		t.Errorf("another client's create recorded %d asks and gave %d tasks, want it recorded alone", recorded, given)
+	}
+
+	// THE OWNER'S OWN HAND'S CREATE GIVES ITS PROMPT, recording nothing to confirm.
+	own := asking(backend())
+
+	if _, refused := workspacesAPI(t, own).Workspaces().Create(t.Context(), billetCLI(t),
+		api.CreateWorkspaceRequest{Repository: "acme/api", Name: "w", Prompt: "Fix it."}); refused != nil {
+		t.Fatalf("billet's command line's create with a prompt: %+v", refused)
+	}
+
+	own.amu.Lock()
+	recorded = len(own.createdFor)
+	own.amu.Unlock()
+
+	own.fakeWorkspaces.mu.Lock()
+	created := append([]string(nil), own.created...)
+	own.fakeWorkspaces.mu.Unlock()
+
+	if recorded != 0 || len(created) != 1 || !strings.Contains(created[0], "task=auto:Fix it.") {
+		t.Errorf("billet's command line's create recorded %d asks and created %v, want its task given", recorded,
+			created)
 	}
 }
 
@@ -140,16 +168,34 @@ func TestOnlyTheOwnersOwnHandConfirmsASchedule(t *testing.T) {
 			s.PermissionMode, s.PausedAt = schedule.PermissionAuto, now
 			f.rows[scheduleID(1)] = s
 
-			for _, act := range []struct{ method, pattern, path, body string }{
-				{http.MethodPost, "/api/v1/schedules/{id}/run", mine + "/run", ""},
-				{http.MethodPatch, "/api/v1/schedules/{id}", mine, `{"permission_mode":"bypassPermissions"}`},
-				{http.MethodPatch, "/api/v1/schedules/{id}", mine, `{"paused":false}`},
+			for _, act := range []struct {
+				method, pattern, path, body string
+				ok                          int
+			}{
+				{http.MethodPost, "/api/v1/schedules/{id}/run", mine + "/run", "", http.StatusAccepted},
+				{http.MethodPatch, "/api/v1/schedules/{id}", mine, `{"permission_mode":"bypassPermissions"}`,
+					http.StatusOK},
+				{http.MethodPatch, "/api/v1/schedules/{id}", mine, `{"paused":false}`, http.StatusOK},
 			} {
 				code, body := send(t, a, g, act.method, act.pattern, act.path, act.body)
-				if refused := code == http.StatusForbidden; refused != tc.refused {
-					t.Errorf("%s %s %s answered %d %s, want refused %t", act.method, act.path, act.body, code, body,
-						tc.refused)
+
+				want := act.ok
+				if tc.refused {
+					want = http.StatusForbidden
 				}
+
+				if code != want {
+					t.Errorf("%s %s %s answered %d %s, want %d", act.method, act.path, act.body, code, body, want)
+				}
+			}
+
+			f.mu.Lock()
+			after := f.rows[scheduleID(1)]
+			f.mu.Unlock()
+
+			if after.Paused() != tc.refused || (after.PermissionMode == schedule.PermissionBypass) == tc.refused {
+				t.Errorf("the schedule is paused %t in %s, want it changed only by the owner's own hand", after.Paused(),
+					after.PermissionMode)
 			}
 		})
 	}

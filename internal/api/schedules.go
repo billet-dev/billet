@@ -206,13 +206,13 @@ func (o *ScheduleOps) Get(ctx context.Context, g *webauth.Grant, id string) (Sch
 
 // Create records a schedule of the caller's, its owner proved able to write to its
 // repository by GitHub's ids before anything is recorded; asked by anything but its owner's own
-// hand, it is held to PausedIfAuto.
+// hand, it is held to PausedUnconfirmed.
 func (o *ScheduleOps) Create(ctx context.Context, g *webauth.Grant, req ScheduleRequest) (ScheduleResponse, error) {
 	if g.OwnHand() {
 		return o.create(ctx, g, req, nil)
 	}
 
-	return o.create(ctx, g, req, PausedIfAuto)
+	return o.create(ctx, g, req, PausedUnconfirmed)
 }
 
 // CreateGuarded is Create, its parsed request given to decide first: refused, or recorded paused,
@@ -450,8 +450,9 @@ func (o *ScheduleOps) response(ctx context.Context, s *schedule.Schedule) Schedu
 		out.PermissionNote = schedule.DefaultModeNote
 	}
 
-	// AN AUTO SCHEDULE PAUSED FIRES NOTHING UNTIL ITS OWNER RESUMES IT, outside MCP (#1321).
-	if s.PermissionMode == schedule.PermissionAuto && s.Paused() && !s.Deleted() {
+	// AN UNATTENDED SCHEDULE PAUSED FIRES NOTHING UNTIL ITS OWNER RESUMES IT, by their own hand
+	// (#1321, #1623).
+	if Unattended(string(s.PermissionMode)) && s.Paused() && !s.Deleted() {
 		out.Confirmation = AwaitingConfirmation(s.Name)
 	}
 
@@ -839,11 +840,11 @@ func (a *API) getScheduleRun(w http.ResponseWriter, r *http.Request, g *webauth.
 	a.scheduleAnswer(w, http.StatusOK, run, err)
 }
 
-// AwaitingConfirmation is what a paused schedule in auto says: it runs nothing until its owner
+// AwaitingConfirmation is what a paused schedule in auto or acceptEdits says: it runs nothing until its owner
 // resumes it, which only their own hand does (webauth.Grant.OwnHand), since a call from a
 // connector or another client may be an agent's own (#1321).
 func AwaitingConfirmation(name string) string {
-	return "This schedule runs its agent in auto and is paused, awaiting your confirmation: nothing runs until " +
+	return "This schedule runs its agent with nobody there and is paused, awaiting your confirmation: nothing runs until " +
 		"you resume it yourself, in billet's app or with `billet ws schedule resume " + name + "`, never through " +
 		"MCP or another client."
 }

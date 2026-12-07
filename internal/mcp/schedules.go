@@ -53,11 +53,12 @@ func scheduleTools(ops *api.ScheduleOps) []tool {
 		add(sdk.Tool{Name: "create_schedule", Description: "Create a schedule of a repository you may write to: " +
 			"at each slot of its rule (every 1 to 12 days, weeks or months, at a half hour in the deployment's " +
 			"timezone) a workspace of it is opened and its coding agent, Claude Code, asked the prompt in the " +
-			"permission mode named: auto, the default, runs what Claude Code judges safe and asks nobody, so a " +
-			"schedule in auto made here is saved paused, awaiting your confirmation, and runs nothing until you " +
-			"resume it yourself with billet ws schedule resume or the API; acceptEdits asks before commands. The " +
-			"run ends when its agent finishes or its time limit passes, and its workspace by the end policy. " +
-			"bypassPermissions is set only from billet ws schedule or the API, never here.",
+			"permission mode named: auto, the default, runs what Claude Code judges safe and asks nobody; " +
+			"acceptEdits edits files and asks before commands. Either way its agent works with nobody there, so a " +
+			"schedule made here is saved paused, awaiting your confirmation, and runs nothing until you resume it " +
+			"yourself, in billet's app or with billet ws schedule resume. The run ends when its agent finishes or " +
+			"its time limit passes, and its workspace by the end policy. bypassPermissions is set only by you, in " +
+			"billet's app or with billet ws schedule, never here.",
 			Annotations: &sdk.ToolAnnotations{Title: "Create a schedule", DestructiveHint: boolPtr(true),
 				OpenWorldHint: boolPtr(false)}},
 			func(ctx context.Context, g *webauth.Grant, in api.ScheduleRequest) (api.ScheduleResponse, *api.Refusal) {
@@ -65,13 +66,14 @@ func scheduleTools(ops *api.ScheduleOps) []tool {
 					return api.ScheduleResponse{}, r
 				}
 
-				// IN AUTO, SAVED PAUSED, awaiting its owner's confirmation outside MCP.
-				return answer(ops.CreateGuarded(ctx, g, in, api.PausedIfAuto))
+				// SAVED PAUSED, awaiting its owner's confirmation outside MCP.
+				return answer(ops.CreateGuarded(ctx, g, in, api.PausedUnconfirmed))
 			}),
 		add(sdk.Tool{Name: "update_schedule", Description: "Change, pause or resume one of your schedules; a " +
-			"changed rule counts its intervals from now. A schedule in auto is resumed only by you, outside MCP, " +
-			"and a change here to what one runs (its prompt, mode, ref or golden) pauses it until you do. " +
-			"bypassPermissions is set only from billet ws schedule or the API, never here.",
+			"changed rule counts its intervals from now. A schedule in auto or acceptEdits is resumed only by " +
+			"you, outside MCP, and a change here to what one runs (its prompt, mode, ref or golden) pauses it " +
+			"until you do. bypassPermissions is set only by you, in billet's app or with billet ws schedule, " +
+			"never here.",
 			Annotations: &sdk.ToolAnnotations{Title: "Change a schedule", DestructiveHint: boolPtr(true),
 				OpenWorldHint: boolPtr(false)}},
 			func(ctx context.Context, g *webauth.Grant, in scheduleEditArgs) (api.ScheduleResponse, *api.Refusal) {
@@ -84,8 +86,8 @@ func scheduleTools(ops *api.ScheduleOps) []tool {
 				return answer(ops.EditGuarded(ctx, g, in.ID, in.Edit, api.ConsentGuard))
 			}),
 		add(sdk.Tool{Name: "run_schedule_now", Description: "Fire one of your schedules now; the run is recorded " +
-			"whatever your quotas say, and list_schedule_runs says what became of it. A schedule in auto awaiting " +
-			"your confirmation is fired only once you resume it, outside MCP.",
+			"whatever your quotas say, and list_schedule_runs says what became of it. A schedule awaiting your " +
+			"confirmation is fired only once you resume it, outside MCP.",
 			Annotations: &sdk.ToolAnnotations{Title: "Run a schedule now", DestructiveHint: boolPtr(false),
 				OpenWorldHint: boolPtr(false)}},
 			func(ctx context.Context, g *webauth.Grant, in scheduleIDArgs) (api.RunResponse, *api.Refusal) {
