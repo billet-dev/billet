@@ -60,6 +60,21 @@ GIT_AUTHOR_NAME=gate GIT_AUTHOR_EMAIL=gate@invalid GIT_COMMITTER_NAME=gate GIT_C
 commit=$(git -C "$work/inventory" rev-parse HEAD)
 branch=$(git -C "$work/inventory" symbolic-ref --short HEAD)
 
+# HISTORY (#1667): `next` descends from that commit (B, 1765000100), and `stale` branches
+# from it too but lacks B (D, 1765000200, newer by time). HEAD stays on the first branch.
+commit_on() {
+    branch_name=$1 when=$2 from=$3
+    git -C "$work/inventory" checkout -q -b "$branch_name" "$from"
+    echo "# $branch_name" >>"$work/inventory/hosts.yml"
+    GIT_AUTHOR_NAME=gate GIT_AUTHOR_EMAIL=gate@invalid GIT_COMMITTER_NAME=gate GIT_COMMITTER_EMAIL=gate@invalid \
+        GIT_AUTHOR_DATE="@$when +0000" GIT_COMMITTER_DATE="@$when +0000" \
+        git -C "$work/inventory" commit -q -am "$branch_name"
+    git -C "$work/inventory" rev-parse HEAD
+}
+commit_b=$(commit_on next 1765000100 "$commit")
+commit_d=$(commit_on stale 1765000200 "$commit")
+git -C "$work/inventory" checkout -q "$branch"
+
 mkdir "$work/mnt"
 
 # ROOT'S GIT READS THE GATE'S CHECKOUT, which another account owns: a controller runs the
@@ -86,4 +101,6 @@ sudo -n env PATH="$PATH" HOME="$work" \
     -e "billet_gate_checkout=$work/inventory" \
     -e "billet_gate_commit=$commit" \
     -e "billet_gate_branch=$branch" \
+    -e "billet_gate_commit_b=$commit_b" \
+    -e "billet_gate_commit_d=$commit_d" \
     "$here/inventory-revision-check.yml"

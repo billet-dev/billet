@@ -34,6 +34,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0   # the history a host's recorded inventory is judged against
       - uses: billet-dev/billet/actions/converge-fleet@main
         with:
           mode: check
@@ -55,6 +57,8 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0   # the history a host's recorded inventory is judged against
       - uses: billet-dev/billet/actions/converge-fleet@main
         with:
           mode: converge
@@ -110,7 +114,7 @@ It fetches the checkout of the installed billet's release into the user cache di
 
 A converge never applies an inventory older than the one a host last applied (#1651). On 2026-12-07 a deploy queued behind a newer one reached its converge hours later and put an older inventory back on a node a person had just converged by hand: it removed the node's backup block, disabled its backup timer and drained it to do so. A gate in your workflow cannot cover a laptop, a re-run or a second workflow, so each host holds the line:
 
-- **The revision** is the inventory commit's committer time, in Unix seconds. The fleet playbook reads it on the controller, for each host, from the git checkout its inventory is in (`git log -1 --format=%ct`), so CI and a laptop are ordered by when their commits were made. That is time, not history: a commit made today on a branch that lacks `main`'s latest change is newer, so converge from `main` or a branch up to date with it. Set `billet_inventory_revision` (and `billet_inventory_commit`) to give it yourself. An inventory with changes no commit holds, or one git says is in no repository, names none. A checkout git cannot read (another account's, a broken repository, no git on the controller) is refused, since what it names cannot be told.
+- **The revision** is the inventory commit's committer time, in Unix seconds. The fleet playbook reads it on the controller, for each host, from the git checkout its inventory is in (`git log -1 --format=%ct`), so CI and a laptop are ordered by when their commits were made. Time alone would let a commit made today on a branch that lacks `main`'s latest change count as newer, so history decides too (#1667): where the host's record names the commit it was applied from, that commit must be in the history of the one this converge applies (`git merge-base --is-ancestor`, asked of the checkout on the controller). A branch that lacks it is refused however new it is. A recorded commit the checkout does not hold (a clone made before it, or a shallow clone: `actions/checkout` fetches one commit unless told `fetch-depth: 0`, as the workflow above is) is could-not-tell and refused, naming the fetch that brings it. Set `billet_inventory_revision` (and `billet_inventory_commit`) to give it yourself. An inventory with changes no commit holds, or one git says is in no repository, names none. A checkout git cannot read (another account's, a broken repository, no git on the controller) is refused, since what it names cannot be told.
 - **The judgement** comes right after the converge guard is taken, in every play, before any role changes the host, in a dry run too: `billet converge-guard inventory judge`. An equal or newer revision goes on; a strictly older one is refused naming both revisions; a host whose record cannot be read is refused too.
 - **The record** is written as each play's last task, once every role and handler has run, under the guard: `<upgrade root>/inventory.json` (`/var/lib/billet/upgrades` on Linux, `/usr/local/var/lib/billet/upgrades` on a Mac). `billet check` shows it, and `billet release inspect --json` reports it as `host.inventory`.
 - **To roll a host back on purpose**, converge the older checkout with `-e billet_inventory_allow_older=true`. The same variable gets past a record that cannot be read; or remove the file once you know why it could not be read.

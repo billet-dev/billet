@@ -73,6 +73,29 @@
          message: [cannot be read, billet_inventory_allow_older=true]}
       - {name: the override records over a record that cannot be read, binary: real, revision: '1765000002',
          allow_older: true, outcome: applied, recorded: 1765000002}
+      # HISTORY, NOT ONLY TIME (#1667). From here the record names a commit.
+      - {name: a record names the commit it was applied from, binary: real, revision: '1765000003', commit_value: a,
+         outcome: applied, recorded: 1765000003, recorded_commit: a}
+      - {name: a descendant applies, binary: real, revision: '', checkout: next, outcome: applied,
+         recorded: 1765000100, recorded_commit: b}
+      - {name: a newer commit lacking the one applied is refused, binary: real, revision: '', checkout: stale,
+         outcome: refused, recorded: 1765000100,
+         refusal: Refuse an inventory whose history lacks the one the host last applied,
+         message: [does not have in its history, billet_inventory_allow_older=true]}
+      - {name: the override applies a branch lacking the one applied, binary: real, revision: '', checkout: stale,
+         allow_older: true, outcome: applied, recorded: 1765000200, recorded_commit: d}
+      - {name: a commit no clone holds is recorded on the operator's word, binary: real, revision: '1765000300',
+         commit_value: fake, allow_older: true, outcome: applied, recorded: 1765000300, recorded_commit: fake}
+      - {name: a recorded commit this clone does not hold is refused, binary: real, revision: '1765000400',
+         commit_value: b, outcome: refused, recorded: 1765000300,
+         refusal: Refuse an inventory whose history lacks the one the host last applied,
+         message: [is not in this clone, git fetch]}
+      - {name: a recorded commit past a shallow clone is refused naming the fetch, binary: real,
+         revision: '1765000400', commit_value: b, shallow: true, outcome: refused, recorded: 1765000300,
+         refusal: Refuse an inventory whose history lacks the one the host last applied,
+         message: [shallow clone, fetch-depth]}
+      - {name: the override applies past a commit this clone does not hold, binary: real, revision: '1765000400',
+         commit_value: b, allow_older: true, outcome: applied, recorded: 1765000400, recorded_commit: b}
   tasks:
     - name: Hold the guard as a converge holds it
       ansible.builtin.command:

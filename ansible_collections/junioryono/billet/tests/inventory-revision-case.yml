@@ -16,6 +16,35 @@
     dest: "{{ billet_gate_checkout }}/.git/HEAD"
     mode: "0644"
 
+- name: Name the case's commits
+  ansible.builtin.set_fact:
+    billet_gate_commits:
+      a: "{{ billet_gate_commit }}"
+      b: "{{ billet_gate_commit_b }}"
+      d: "{{ billet_gate_commit_d }}"
+      fake: "{{ 'e' * 40 }}"
+
+- name: Check out the case's branch
+  when: billet_gate_case.checkout | default('') | length > 0
+  ansible.builtin.command:
+    argv: [git, -C, "{{ billet_gate_checkout }}", checkout, -q, "{{ billet_gate_case.checkout }}"]
+  changed_when: true
+
+# A SHALLOW CLONE, as git reads one: a .git/shallow naming the commits its history ends at.
+- name: Read the checkout's HEAD for a shallow clone
+  when: billet_gate_case.shallow | default(false)
+  ansible.builtin.command:
+    argv: [git, -C, "{{ billet_gate_checkout }}", rev-parse, HEAD]
+  changed_when: false
+  register: billet_gate_head
+
+- name: Make the checkout a shallow clone, as the case says
+  when: billet_gate_case.shallow | default(false)
+  ansible.builtin.copy:
+    content: "{{ billet_gate_head.stdout }}\n"
+    dest: "{{ billet_gate_checkout }}/.git/shallow"
+    mode: "0644"
+
 - name: Write a HEAD that is not one, as the case says
   when: billet_gate_case.git | default('') == 'garbage'
   ansible.builtin.copy:
@@ -78,6 +107,7 @@
         tasks_from: inventory-judge
       vars:
         billet_inventory_revision: "{{ billet_gate_case.revision }}"
+        billet_inventory_commit: "{{ billet_gate_commits[billet_gate_case.commit_value] if billet_gate_case.commit_value is defined else '' }}"
         billet_inventory_allow_older: "{{ billet_gate_case.allow_older | default(false) }}"
 
     - name: Record the inventory
@@ -86,6 +116,7 @@
         tasks_from: inventory-record
       vars:
         billet_inventory_revision: "{{ billet_gate_case.revision }}"
+        billet_inventory_commit: "{{ billet_gate_commits[billet_gate_case.commit_value] if billet_gate_case.commit_value is defined else '' }}"
         billet_inventory_allow_older: "{{ billet_gate_case.allow_older | default(false) }}"
 
     - name: Note the case applied
@@ -97,6 +128,18 @@
         billet_gate_outcome: refused
         billet_gate_failed_task: "{{ ansible_failed_task.name | default('') }}"
         billet_gate_failure: "{{ ansible_failed_result.msg | default('') }}"
+
+- name: Make the checkout whole again
+  when: billet_gate_case.shallow | default(false)
+  ansible.builtin.file:
+    path: "{{ billet_gate_checkout }}/.git/shallow"
+    state: absent
+
+- name: Check out the first branch again
+  when: billet_gate_case.checkout | default('') | length > 0
+  ansible.builtin.command:
+    argv: [git, -C, "{{ billet_gate_checkout }}", checkout, -q, "{{ billet_gate_branch }}"]
+  changed_when: true
 
 - name: Put the inventory file back, and git's eye on it
   when: billet_gate_case.git | default('') == 'assume-unchanged'
@@ -159,6 +202,9 @@
       - >-
         not billet_gate_case.commit | default(false)
         or (billet_gate_text | from_json).commit == billet_gate_commit
+      - >-
+        billet_gate_case.recorded_commit is not defined
+        or (billet_gate_text | from_json).commit | default('') == billet_gate_commits[billet_gate_case.recorded_commit]
     fail_msg: >-
       {{ billet_gate_case.name }}: {{ billet_gate_outcome }} by {{ billet_gate_failed_task | default('nothing') }}
       ({{ billet_gate_failure }}), the record now {{ billet_gate_text }}
