@@ -624,9 +624,14 @@ type RecentAlertNotice struct {
 }
 
 // ReaderAlerts is what a person reading the alerts is given, from one snapshot: each rule's
-// mute, and the newest notices, at most limit of them, every repository's, which the caller
-// admits one by one.
-func (a *Allocator) ReaderAlerts(ctx context.Context, limit int) ([]AlertRuleState, []RecentAlertNotice, error) {
+// mute, and the newest notice rows of the repositories admit says they may see, one
+// repository at a time so another's never bounds theirs: of the repos repositories they see
+// whose newest notice is newest (only those can hold the newest notices of theirs), at most
+// perRepo rows each. A repository's read that its bound cut leaves out its oldest notice
+// whole, since one notice's rows (one a destination) share a time and the cut may fall
+// between them; a read of one row more says whether it did.
+func (a *Allocator) ReaderAlerts(ctx context.Context, admit func(repo string) bool, repos, perRepo int,
+) ([]AlertRuleState, []RecentAlertNotice, error) {
 	var (
 		rules   []AlertRuleState
 		notices []RecentAlertNotice
@@ -645,14 +650,42 @@ func (a *Allocator) ReaderAlerts(ctx context.Context, limit int) ([]AlertRuleSta
 				MutedUntil: parseStamp(rows[i].MutedUntil), MutedBy: rows[i].MutedBy})
 		}
 
-		recent, err := reads.ListRecentAlertNotices(ctx, int64(limit))
+		held, err := reads.ListAlertNoticeRepositories(ctx)
 		if err != nil {
-			return fmt.Errorf("alloc: read the recent notices: %w", err)
+			return fmt.Errorf("alloc: read the notices' repositories: %w", err)
 		}
-		for i := range recent {
-			r := &recent[i]
-			notices = append(notices, RecentAlertNotice{Rule: r.RuleName, LeaseID: r.LeaseID, Condition: r.AlertCondition,
-				State: r.State, Repo: r.Repo, CreatedAt: parseStamp(r.CreatedAt), SettledAt: parseStamp(r.SettledAt)})
+
+		read := 0
+		for _, h := range held {
+			if read == repos {
+				break
+			}
+			if h.Repo == "" || !admit(h.Repo) {
+				continue
+			}
+			read++
+
+			rows, err := reads.ListAlertNoticesOfRepository(ctx, ledgerdb.ListAlertNoticesOfRepositoryParams{
+				Repo: h.Repo, MaxRows: int64(perRepo) + 1})
+			if err != nil {
+				return fmt.Errorf("alloc: read a repository's notices: %w", err)
+			}
+
+			// ONE ROW PAST THE BOUND IS OF A NOTICE THE BOUND LEAVES OUT, and that notice's rows within
+			// it, sharing its time, go too: the bound may have cut it between its destinations.
+			if len(rows) > perRepo {
+				cut := rows[perRepo].CreatedAt
+				rows = slices.DeleteFunc(rows[:perRepo], func(r ledgerdb.ListAlertNoticesOfRepositoryRow) bool {
+					return r.CreatedAt == cut
+				})
+			}
+
+			for i := range rows {
+				r := &rows[i]
+				notices = append(notices, RecentAlertNotice{Rule: r.RuleName, LeaseID: r.LeaseID,
+					Condition: r.AlertCondition, State: r.State, Repo: h.Repo, CreatedAt: parseStamp(r.CreatedAt),
+					SettledAt: parseStamp(r.SettledAt)})
+			}
 		}
 
 		return nil

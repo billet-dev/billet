@@ -154,15 +154,24 @@ SELECT rule_name, destination, lease_id, alert_condition, last_error, settled_at
  ORDER BY settled_at DESC, id
  LIMIT CAST(@max_rows AS BIGINT);
 
--- name: ListRecentAlertNotices :many
--- The newest notices, bounded, each with the repository of the job it is about, which the
--- control plane's API admits it by: a notice of a job a person may not see is no notice of
--- theirs. A lease the ledger holds no job for has no repository, and so is nobody's. The
--- outbox is pruned by time, so the scan is bounded without an index on created_at.
-SELECT o.rule_name, o.lease_id, o.alert_condition, o.state, o.created_at, o.settled_at,
-       COALESCE(h.repo, '') AS repo
+-- name: ListAlertNoticeRepositories :many
+-- Each repository notices are about, by its newest notice, newest first: the control
+-- plane's API reads a person's notices one repository they may see at a time, so what one
+-- person is shown is never bounded by another repository's notices. A lease the ledger holds
+-- no job for has no repository, and is nobody's. The outbox is pruned by time, so the scan is
+-- bounded without an index on created_at.
+SELECT COALESCE(h.repo, '') AS repo, CAST(MAX(o.created_at) AS TEXT) AS newest
   FROM alert_outbox o
   LEFT JOIN job_history h ON h.lease_id = o.lease_id
+ GROUP BY COALESCE(h.repo, '')
+ ORDER BY newest DESC, repo;
+
+-- name: ListAlertNoticesOfRepository :many
+-- One repository's newest notice rows, one a destination, bounded.
+SELECT o.rule_name, o.lease_id, o.alert_condition, o.state, o.created_at, o.settled_at
+  FROM alert_outbox o
+  JOIN job_history h ON h.lease_id = o.lease_id
+ WHERE h.repo = CAST(@repo AS TEXT)
  ORDER BY o.created_at DESC, o.id
  LIMIT CAST(@max_rows AS BIGINT);
 
@@ -171,8 +180,16 @@ SELECT o.rule_name, o.lease_id, o.alert_condition, o.state, o.created_at, o.sett
 DELETE FROM alert_marks WHERE decided_at < @before;
 
 -- name: PruneAlertNotices :exec
--- Forget settled notices. One still owed is kept: it has not been given up on.
-DELETE FROM alert_outbox WHERE state != 'pending' AND settled_at < @before;
+-- Forget settled notices. One still owed is kept: it has not been given up on. A notice is
+-- one row a destination, and is forgotten whole, once every destination's row is settled
+-- before @before: forgetting one destination's row and keeping another's would leave the
+-- notice said in a state only some of its destinations held.
+DELETE FROM alert_outbox AS d
+ WHERE d.state != 'pending' AND d.settled_at < @before
+   AND NOT EXISTS (
+       SELECT 1 FROM alert_outbox s
+        WHERE s.rule_name = d.rule_name AND s.lease_id = d.lease_id AND s.alert_condition = d.alert_condition
+          AND (s.state = 'pending' OR s.settled_at >= @before));
 
 -- name: PruneAlertStreaks :exec
 -- Forget a job nobody has run in a long while; a streak of that age says nothing. A

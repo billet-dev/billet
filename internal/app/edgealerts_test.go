@@ -44,7 +44,7 @@ func TestTheEdgesAlertsAreTheConfiguredRulesWithTheirMutes(t *testing.T) {
 		t.Fatal("a configuration naming alerts was not offered them")
 	}
 
-	rules, notices, err := (&edgeAlerts{rules: cfg.Server.Alerts.Rules, a: a}).Read(t.Context(), 10)
+	rules, notices, err := (&edgeAlerts{rules: cfg.Server.Alerts.Rules, a: a}).Read(t.Context(), func(string) bool { return true }, 10, 10)
 	if err != nil || len(notices) != 0 {
 		t.Fatalf("Read: %v, %d notices", err, len(notices))
 	}

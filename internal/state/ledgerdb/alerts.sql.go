@@ -177,6 +177,101 @@ func (q *Queries) ListAlertMarks(ctx context.Context, since string) ([]ListAlert
 	return items, nil
 }
 
+const listAlertNoticeRepositories = `-- name: ListAlertNoticeRepositories :many
+SELECT COALESCE(h.repo, '') AS repo, CAST(MAX(o.created_at) AS TEXT) AS newest
+  FROM alert_outbox o
+  LEFT JOIN job_history h ON h.lease_id = o.lease_id
+ GROUP BY COALESCE(h.repo, '')
+ ORDER BY newest DESC, repo
+`
+
+type ListAlertNoticeRepositoriesRow struct {
+	Repo   string
+	Newest string
+}
+
+// Each repository notices are about, by its newest notice, newest first: the control
+// plane's API reads a person's notices one repository they may see at a time, so what one
+// person is shown is never bounded by another repository's notices. A lease the ledger holds
+// no job for has no repository, and is nobody's. The outbox is pruned by time, so the scan is
+// bounded without an index on created_at.
+func (q *Queries) ListAlertNoticeRepositories(ctx context.Context) ([]ListAlertNoticeRepositoriesRow, error) {
+	rows, err := q.db.QueryContext(ctx, listAlertNoticeRepositories)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListAlertNoticeRepositoriesRow
+	for rows.Next() {
+		var i ListAlertNoticeRepositoriesRow
+		if err := rows.Scan(&i.Repo, &i.Newest); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAlertNoticesOfRepository = `-- name: ListAlertNoticesOfRepository :many
+SELECT o.rule_name, o.lease_id, o.alert_condition, o.state, o.created_at, o.settled_at
+  FROM alert_outbox o
+  JOIN job_history h ON h.lease_id = o.lease_id
+ WHERE h.repo = CAST($1 AS TEXT)
+ ORDER BY o.created_at DESC, o.id
+ LIMIT CAST($2 AS BIGINT)
+`
+
+type ListAlertNoticesOfRepositoryParams struct {
+	Repo    string
+	MaxRows int64
+}
+
+type ListAlertNoticesOfRepositoryRow struct {
+	RuleName       string
+	LeaseID        string
+	AlertCondition string
+	State          string
+	CreatedAt      string
+	SettledAt      string
+}
+
+// One repository's newest notice rows, one a destination, bounded.
+func (q *Queries) ListAlertNoticesOfRepository(ctx context.Context, arg ListAlertNoticesOfRepositoryParams) ([]ListAlertNoticesOfRepositoryRow, error) {
+	rows, err := q.db.QueryContext(ctx, listAlertNoticesOfRepository, arg.Repo, arg.MaxRows)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListAlertNoticesOfRepositoryRow
+	for rows.Next() {
+		var i ListAlertNoticesOfRepositoryRow
+		if err := rows.Scan(
+			&i.RuleName,
+			&i.LeaseID,
+			&i.AlertCondition,
+			&i.State,
+			&i.CreatedAt,
+			&i.SettledAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listAlertRules = `-- name: ListAlertRules :many
 SELECT name, first_seen_at, muted_until, muted_by FROM alert_rules ORDER BY name
 `
@@ -477,60 +572,6 @@ func (q *Queries) ListPendingAlertDestinations(ctx context.Context) ([]string, e
 	return items, nil
 }
 
-const listRecentAlertNotices = `-- name: ListRecentAlertNotices :many
-SELECT o.rule_name, o.lease_id, o.alert_condition, o.state, o.created_at, o.settled_at,
-       COALESCE(h.repo, '') AS repo
-  FROM alert_outbox o
-  LEFT JOIN job_history h ON h.lease_id = o.lease_id
- ORDER BY o.created_at DESC, o.id
- LIMIT CAST($1 AS BIGINT)
-`
-
-type ListRecentAlertNoticesRow struct {
-	RuleName       string
-	LeaseID        string
-	AlertCondition string
-	State          string
-	CreatedAt      string
-	SettledAt      string
-	Repo           string
-}
-
-// The newest notices, bounded, each with the repository of the job it is about, which the
-// control plane's API admits it by: a notice of a job a person may not see is no notice of
-// theirs. A lease the ledger holds no job for has no repository, and so is nobody's. The
-// outbox is pruned by time, so the scan is bounded without an index on created_at.
-func (q *Queries) ListRecentAlertNotices(ctx context.Context, maxRows int64) ([]ListRecentAlertNoticesRow, error) {
-	rows, err := q.db.QueryContext(ctx, listRecentAlertNotices, maxRows)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListRecentAlertNoticesRow
-	for rows.Next() {
-		var i ListRecentAlertNoticesRow
-		if err := rows.Scan(
-			&i.RuleName,
-			&i.LeaseID,
-			&i.AlertCondition,
-			&i.State,
-			&i.CreatedAt,
-			&i.SettledAt,
-			&i.Repo,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listRunningJobsForAlerts = `-- name: ListRunningJobsForAlerts :many
 
 SELECT lease_id, tier, COALESCE(node, '') AS node, COALESCE(repo, '') AS repo, workflow_ref, job_name,
@@ -727,10 +768,18 @@ func (q *Queries) PruneAlertMarks(ctx context.Context, before string) error {
 }
 
 const pruneAlertNotices = `-- name: PruneAlertNotices :exec
-DELETE FROM alert_outbox WHERE state != 'pending' AND settled_at < $1
+DELETE FROM alert_outbox AS d
+ WHERE d.state != 'pending' AND d.settled_at < $1
+   AND NOT EXISTS (
+       SELECT 1 FROM alert_outbox s
+        WHERE s.rule_name = d.rule_name AND s.lease_id = d.lease_id AND s.alert_condition = d.alert_condition
+          AND (s.state = 'pending' OR s.settled_at >= $1))
 `
 
-// Forget settled notices. One still owed is kept: it has not been given up on.
+// Forget settled notices. One still owed is kept: it has not been given up on. A notice is
+// one row a destination, and is forgotten whole, once every destination's row is settled
+// before @before: forgetting one destination's row and keeping another's would leave the
+// notice said in a state only some of its destinations held.
 func (q *Queries) PruneAlertNotices(ctx context.Context, before string) error {
 	_, err := q.db.ExecContext(ctx, pruneAlertNotices, before)
 	return err

@@ -101,7 +101,7 @@ export function AlertsView({ alerts }: { alerts: Alerts }) {
 
       <Heading>Recent notices about jobs you may see</Heading>
       {notices.length === 0 ? (
-        <Body muted>None of the 500 newest notices the deployment keeps is about a job you may see.</Body>
+        <Body muted>No notice about a job you may see is kept.</Body>
       ) : null}
       {notices.map((n) => (
         <View key={`${n.rule}-${n.lease}-${n.condition}`} style={styles.item}>

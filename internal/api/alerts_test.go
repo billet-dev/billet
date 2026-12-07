@@ -14,16 +14,25 @@ import (
 	"github.com/junioryono/billet/internal/webauth"
 )
 
-// fakeAlerts is the deployment's alerts as the API reads them.
+// fakeAlerts is the deployment's alerts as the API reads them. It answers its notices as
+// they are, whatever admit says, so the API's own scope is what a test sees hold; and it says
+// what it was asked: the bounds, and what admit answered of the repositories it was asked.
 type fakeAlerts struct {
-	rules   []api.AlertRuleSource
-	notices []api.AlertNoticeSource
-	err     error
-	asked   int
+	rules       []api.AlertRuleSource
+	notices     []api.AlertNoticeSource
+	err         error
+	repos, rows int
+	admitted    map[string]bool
 }
 
-func (f *fakeAlerts) Read(_ context.Context, notices int) ([]api.AlertRuleSource, []api.AlertNoticeSource, error) {
-	f.asked = notices
+func (f *fakeAlerts) Read(_ context.Context, admit func(string) bool, repos, rows int) ([]api.AlertRuleSource,
+	[]api.AlertNoticeSource, error,
+) {
+	f.repos, f.rows = repos, rows
+	f.admitted = map[string]bool{}
+	for _, repo := range []string{"acme/api", "acme/secret", ""} {
+		f.admitted[repo] = admit(repo)
+	}
 
 	return f.rules, f.notices, f.err
 }
@@ -105,6 +114,8 @@ func TestNoticesAreOnlyOfJobsTheCallerMaySee(t *testing.T) {
 
 	at := func(m int) time.Time { return now.Add(time.Duration(-m) * time.Minute) }
 	notices := []api.AlertNoticeSource{
+		{Rule: "q", Lease: lease(5), Condition: "failed", State: "delivered", Repository: "ACME/api", CreatedAt: at(6),
+			SettledAt: at(5)},
 		{Rule: "r", Lease: lease(1), Condition: "failed", State: "pending", Repository: "acme/api", CreatedAt: at(1)},
 		{Rule: "r", Lease: lease(1), Condition: "failed", State: "delivered", Repository: "acme/api", CreatedAt: at(1),
 			SettledAt: at(0)},
@@ -114,8 +125,6 @@ func TestNoticesAreOnlyOfJobsTheCallerMaySee(t *testing.T) {
 			SettledAt: at(4)},
 		{Rule: "r", Lease: lease(4), Condition: "waited", State: "failed", Repository: "acme/api", CreatedAt: at(5),
 			SettledAt: at(3)},
-		{Rule: "q", Lease: lease(5), Condition: "failed", State: "delivered", Repository: "ACME/api", CreatedAt: at(6),
-			SettledAt: at(5)},
 		{Rule: "q", Lease: lease(5), Condition: "failed", State: "delivered", Repository: "ACME/api", CreatedAt: at(6),
 			SettledAt: at(2)},
 	}
@@ -133,8 +142,11 @@ func TestNoticesAreOnlyOfJobsTheCallerMaySee(t *testing.T) {
 	if fmt.Sprintf("%+v", got.Notices) != fmt.Sprintf("%+v", want) {
 		t.Errorf("notices = %+v\nwant      %+v", got.Notices, want)
 	}
-	if al.asked != 500 {
-		t.Errorf("asked for %d notices; want the 500 newest", al.asked)
+	if al.repos != 100 || al.rows != 500 {
+		t.Errorf("asked for %d repositories' %d rows each; want 100 and 500", al.repos, al.rows)
+	}
+	if !al.admitted["acme/api"] || al.admitted["acme/secret"] || al.admitted[""] {
+		t.Errorf("the read admitted %v; want acme/api alone, the caller's scope", al.admitted)
 	}
 	if strings.Contains(string(body), `"read"`) {
 		t.Errorf("the answer says how many notices were read, which is every repository's: %s", body)
@@ -166,49 +178,42 @@ func TestAtMostAHundredNoticesAreNamed(t *testing.T) {
 	}
 }
 
-// A READ THE BOUND CUT LEAVES OUT ITS OLDEST NOTICE, whose destinations' rows share a time and
-// may have been cut between them, rather than saying it in the state of only some.
-func TestANoticeTheBoundCutIsLeftOut(t *testing.T) {
-	t.Parallel()
-
-	var notices []api.AlertNoticeSource
-	for i := range 499 {
-		notices = append(notices, api.AlertNoticeSource{Rule: "r", Lease: lease(1000 + i), Condition: "failed",
-			State: "delivered", Repository: "acme/other", CreatedAt: now.Add(time.Duration(-i) * time.Second)})
-	}
-	oldest := now.Add(-time.Hour)
-	notices[498] = api.AlertNoticeSource{Rule: "r", Lease: lease(1), Condition: "failed", State: "pending",
-		Repository: "acme/api", CreatedAt: oldest}
-	notices = append(notices, api.AlertNoticeSource{Rule: "r", Lease: lease(1), Condition: "failed",
-		State: "delivered", Repository: "acme/api", CreatedAt: oldest})
-
-	code, body := get(t, alertsAPI(t, &fakeAlerts{notices: notices}), grantFor(t, "acme/api"), "/api/v1/alerts",
-		"/api/v1/alerts")
-	if got := alertsOf(t, code, body); len(got.Notices) != 0 {
-		t.Errorf("notices = %+v; want the cut one left out", got.Notices)
-	}
-
-	notices = notices[1:]
-	code, body = get(t, alertsAPI(t, &fakeAlerts{notices: notices}), grantFor(t, "acme/api"), "/api/v1/alerts",
-		"/api/v1/alerts")
-	if got := alertsOf(t, code, body); len(got.Notices) != 1 || got.Notices[0].State != "pending" {
-		t.Errorf("notices under the bound = %+v; want the one, pending", got.Notices)
-	}
-}
-
-// A PERSON READS THE ALERTS AT MOST SIXTY TIMES A MINUTE.
+// A PERSON READS THE ALERTS AT MOST SIXTY TIMES A MINUTE, every session of theirs together;
+// another person reads their own sixty, and the next minute is a new one.
 func TestTheAlertsAreReadSixtyTimesAMinute(t *testing.T) {
 	t.Parallel()
 
-	a := alertsAPI(t, &fakeAlerts{})
-	g := grantFor(t, "acme/api")
+	at := now
+	a, err := api.New(&fakeJobs{}, nil, nil, nil, func() time.Time { return at }, api.WithAlerts(&fakeAlerts{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	person := func(id, session string) *webauth.Grant {
+		g := webauth.NewGrant(t.Context(), webauth.Principal{Kind: webauth.KindGitHub, Issuer: "github",
+			Subject: "p" + id, SubjectID: id, SessionID: session}, webauth.NewScope(nil, []string{"acme/api"}),
+			now.Add(time.Hour))
+		t.Cleanup(g.End)
+
+		return g
+	}
+
+	mona := person("1", lease(901))
 	for i := range 60 {
-		if code, body := get(t, a, g, "/api/v1/alerts", "/api/v1/alerts"); code != http.StatusOK {
+		if code, body := get(t, a, mona, "/api/v1/alerts", "/api/v1/alerts"); code != http.StatusOK {
 			t.Fatalf("read %d: %d %s", i+1, code, body)
 		}
 	}
-	if code, body := get(t, a, g, "/api/v1/alerts", "/api/v1/alerts"); code != http.StatusTooManyRequests {
-		t.Errorf("the 61st read: %d %s; want 429", code, body)
+	if code, body := get(t, a, person("1", lease(902)), "/api/v1/alerts", "/api/v1/alerts"); code !=
+		http.StatusTooManyRequests {
+		t.Errorf("the 61st read, from another session of the same person: %d %s; want 429", code, body)
+	}
+	if code, body := get(t, a, person("2", lease(903)), "/api/v1/alerts", "/api/v1/alerts"); code != http.StatusOK {
+		t.Errorf("another person's first read: %d %s; want 200", code, body)
+	}
+
+	at = at.Add(time.Minute)
+	if code, body := get(t, a, mona, "/api/v1/alerts", "/api/v1/alerts"); code != http.StatusOK {
+		t.Errorf("a read a minute on: %d %s; want 200", code, body)
 	}
 }
 

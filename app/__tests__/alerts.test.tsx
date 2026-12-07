@@ -62,7 +62,7 @@ describe("the alerts", () => {
   it("says none of the newest notices is about a job you may see, never that there were none", async () => {
     const cp = aControlPlane(200, someAlerts({ notices: [], rules: [] }));
     await render(<AlertsScreen api={cp.api} ask={(c) => answer(c)} />);
-    await screen.findByText("None of the 500 newest notices the deployment keeps is about a job you may see.");
+    await screen.findByText("No notice about a job you may see is kept.");
     expect(screen.getByText("The deployment names no rule.")).toBeTruthy();
   });
 

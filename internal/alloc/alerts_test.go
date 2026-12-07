@@ -2,6 +2,8 @@ package alloc
 
 import (
 	"database/sql"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -676,14 +678,17 @@ func TestUnmutingSaysWhetherThereWasAMute(t *testing.T) {
 	}
 }
 
-// WHAT A PERSON READING THE ALERTS IS GIVEN: each rule's mute, and the newest notices, newest
-// first and at most as many as asked, each with the repository of the job it is about, and
-// none for a lease the ledger holds no job for.
-func TestReaderAlertsNameEachNoticesRepository(t *testing.T) {
+// WHAT A PERSON READING THE ALERTS IS GIVEN: each rule's mute, and the newest notice rows of
+// the repositories they may see, read one repository at a time, so another's never bounds
+// theirs, of at most as many repositories as asked, by their newest notice; a lease the ledger
+// holds no job for is nobody's; and a repository's read its bound cut between one notice's
+// destinations leaves that notice out whole, and one it did not cut keeps every row.
+func TestReaderAlertsAreReadOneRepositoryAtATime(t *testing.T) {
 	t.Parallel()
 
 	a, now, start := listFleet(t)
-	leases := assignListed(t, a, now, start, []listedJob{{0, "small", "acme/api", ciMain}})
+	leases := assignListed(t, a, now, start, []listedJob{{0, "small", "acme/api", ciMain},
+		{0, "small", "acme/web", ciMain}, {0, "small", "acme/secret", ciMain}})
 
 	if _, err := a.EnsureAlertRules(t.Context(), []string{"r"}); err != nil {
 		t.Fatal(err)
@@ -692,34 +697,149 @@ func TestReaderAlertsNameEachNoticesRepository(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for i, lease := range []string{leases[0].ID, "no-such-job"} {
-		*now = start.Add(time.Duration(i+1) * time.Minute)
-		if _, err := a.RecordAlertJudgement(t.Context(), &AlertJudgement{Rule: "q", LeaseID: lease, Condition: "failed",
-			Key: lease, Outcome: AlertHit, InARow: 1, Notices: []AlertNotice{{Destination: "oncall",
+	// acme/api: two notices, a minute apart, each to two destinations; then acme/web's, the
+	// orphan's and many of acme/secret's, all newer.
+	fire := func(minute int, rule, lease string) {
+		t.Helper()
+		*now = start.Add(time.Duration(minute) * time.Minute)
+		if _, err := a.RecordAlertJudgement(t.Context(), &AlertJudgement{Rule: rule, LeaseID: lease, Condition: "failed",
+			Key: rule + lease, Outcome: AlertHit, InARow: 1, Notices: []AlertNotice{{Destination: "oncall",
 				Payload: []byte(`{}`)}, {Destination: "slack", Payload: []byte(`{}`)}}}); err != nil {
 			t.Fatal(err)
 		}
 	}
-
-	rules, notices, err := a.ReaderAlerts(t.Context(), 3)
-	if err != nil {
-		t.Fatalf("ReaderAlerts: %v", err)
+	fire(1, "q", leases[0].ID)
+	fire(2, "p", leases[0].ID)
+	fire(3, "q", leases[1].ID)
+	fire(4, "q", "no-such-job")
+	for i := range 10 {
+		fire(5+i, fmt.Sprint("s", i), leases[2].ID)
 	}
 
-	var muted time.Time
-	for _, r := range rules {
-		if r.Name == "r" {
-			muted = r.MutedUntil
+	api := func(repo string) bool { return repo == "acme/api" }
+	read := func(admit func(string) bool, repos, perRepo int) []RecentAlertNotice {
+		t.Helper()
+		_, notices, err := a.ReaderAlerts(t.Context(), admit, repos, perRepo)
+		if err != nil {
+			t.Fatalf("ReaderAlerts: %v", err)
+		}
+
+		return notices
+	}
+	rules := func(n []RecentAlertNotice) string {
+		var out []string
+		for _, x := range n {
+			out = append(out, x.Rule+"@"+x.Repo)
+		}
+
+		return strings.Join(out, ",")
+	}
+
+	// ANOTHER REPOSITORY'S NEWER NOTICES BOUND NOTHING OF acme/api's.
+	if got := rules(read(api, 100, 4)); got != "p@acme/api,p@acme/api,q@acme/api,q@acme/api" {
+		t.Errorf("acme/api's rows = %s; want its four, the newest first", got)
+	}
+	// A BOUND THAT CUT ITS OLDEST NOTICE BETWEEN ITS DESTINATIONS LEAVES IT OUT WHOLE...
+	if got := rules(read(api, 100, 3)); got != "p@acme/api,p@acme/api" {
+		t.Errorf("acme/api's rows bounded at three = %s; want p's two, q's cut one left out", got)
+	}
+	// ...AND ONE THAT FELL BETWEEN TWO NOTICES KEEPS EVERY ROW.
+	if got := rules(read(api, 100, 2)); got != "p@acme/api,p@acme/api" {
+		t.Errorf("acme/api's rows bounded at two = %s; want p's two", got)
+	}
+
+	// OF THE REPOSITORIES ADMITTED, THOSE WHOSE NEWEST NOTICE IS NEWEST, and never the orphan's.
+	all := func(repo string) bool { return true }
+	if got := rules(read(all, 1, 2)); got != "s9@acme/secret,s9@acme/secret" {
+		t.Errorf("one repository of everyone's = %s; want acme/secret's newest notice", got)
+	}
+	// A BOUND NARROWER THAN ONE NOTICE'S DESTINATIONS SAYS NONE OF IT.
+	if got := rules(read(all, 1, 1)); got != "" {
+		t.Errorf("one row of one repository = %s; want none, the notice cut", got)
+	}
+	if got := read(all, 100, 100); len(got) != 2*(2+1+10) {
+		t.Errorf("%d rows of every repository; want 26, none of the orphan's", len(got))
+	}
+
+	states, _, err := a.ReaderAlerts(t.Context(), api, 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range states {
+		if s.Name == "r" && !s.MutedUntil.Equal(start.Add(time.Hour)) {
+			t.Errorf("r's mute = %v; want an hour on", s.MutedUntil)
 		}
 	}
-	if !muted.Equal(start.Add(time.Hour)) {
-		t.Errorf("r's mute = %v; want an hour on", muted)
+}
+
+// A NOTICE IS PRUNED WHOLE: one destination's row settled long ago is kept while another's is
+// pending or settled since the horizon, and both go once every row is past it.
+func TestANoticeIsPrunedWhole(t *testing.T) {
+	t.Parallel()
+
+	a, clock := newAlertAllocator(t)
+	if _, err := a.RecordAlertJudgement(t.Context(), &AlertJudgement{Rule: "r", LeaseID: "one", Condition: "failed",
+		Key: jobKey, Outcome: AlertHit, InARow: 1, Notices: []AlertNotice{{Destination: "oncall",
+			Payload: []byte(`{}`)}, {Destination: "slack", Payload: []byte(`{}`)}}}); err != nil {
+		t.Fatal(err)
 	}
 
-	if len(notices) != 3 || notices[0].LeaseID != "no-such-job" || notices[0].Repo != "" ||
-		notices[1].LeaseID != "no-such-job" || notices[1].Repo != "" ||
-		notices[2].LeaseID != leases[0].ID || notices[2].Repo != "acme/api" || notices[2].State != "pending" ||
-		notices[2].Condition != "failed" || notices[2].Rule != "q" || notices[2].CreatedAt.IsZero() {
-		t.Errorf("notices = %+v; want three of four, the orphan's two newest, then acme/api's, named", notices)
+	oncall := owed(t, a, "oncall", clock)
+	if len(oncall) != 1 {
+		t.Fatalf("oncall owed %d", len(oncall))
 	}
+	if err := a.SettleAlertNotice(t.Context(), oncall[0].ID, false, "gave up"); err != nil {
+		t.Fatal(err)
+	}
+
+	count := func() int64 {
+		t.Helper()
+		var n int64
+		for _, c := range mustCounts(t, a) {
+			n += c.Notices
+		}
+
+		return n
+	}
+
+	clock.now = clock.now.Add(48 * time.Hour)
+	if err := a.PruneAlerts(t.Context(), clock.now.Add(-time.Hour), clock.now.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(); n != 2 {
+		t.Errorf("%d rows after a prune while slack is still owed; want both kept", n)
+	}
+
+	slack := owed(t, a, "slack", clock)
+	if len(slack) != 1 {
+		t.Fatalf("slack owed %d", len(slack))
+	}
+	if err := a.SettleAlertNotice(t.Context(), slack[0].ID, true, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.PruneAlerts(t.Context(), clock.now.Add(-time.Hour), clock.now.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(); n != 2 {
+		t.Errorf("%d rows after a prune with slack settled since the horizon; want both kept", n)
+	}
+
+	clock.now = clock.now.Add(48 * time.Hour)
+	if err := a.PruneAlerts(t.Context(), clock.now.Add(-time.Hour), clock.now.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(); n != 0 {
+		t.Errorf("%d rows after both are past the horizon; want none", n)
+	}
+}
+
+func mustCounts(t *testing.T, a *Allocator) []AlertNoticeCount {
+	t.Helper()
+
+	counts, err := a.AlertNoticeCounts(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return counts
 }
