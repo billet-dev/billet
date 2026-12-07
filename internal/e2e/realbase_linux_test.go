@@ -208,19 +208,34 @@ func TestRealFirecrackerBaseGoldenSetsUpEachRepository(t *testing.T) {
 		})
 
 		// AND AS THE PLANE READS IT: the guest's own agent-state service, over the node's relay,
-		// answers the record the guest wrote, whole.
-		stream, err := s.wire.OpenNodeStream(t.Context(), s.node, nodeapi.StreamOpen{
-			Kind: nodeapi.StreamWorkspaceSetup, Compute: compute,
+		// answers the record the guest wrote, whole. ASKED AGAIN UNTIL IT LISTENS: the guest
+		// starts the service just after the setup's unit, without waiting for it, so the record
+		// can be there a moment before the service answers, which the plane reads as no_service,
+		// could-not-tell, and asks again (measured on ubuntu-01, 2026-12-07).
+		var (
+			answered guestsetup.Record
+			lastErr  error
+		)
+
+		waitUntilWithin(t, 2*time.Minute, "workspace "+ws.ID+"'s setup to be answered over its stream", func() bool {
+			stream, err := s.wire.OpenNodeStream(t.Context(), s.node, nodeapi.StreamOpen{
+				Kind: nodeapi.StreamWorkspaceSetup, Compute: compute,
+			})
+			if err != nil {
+				lastErr = err
+
+				return false
+			}
+
+			answered, lastErr = guestsetup.ReadAnswer(stream)
+			_ = stream.Close()
+
+			return lastErr == nil
 		})
-		if err != nil {
-			t.Fatalf("%s: open the setup's stream: %v", tc.ref, err)
-		}
 
-		answered, err := guestsetup.ReadAnswer(stream)
-		_ = stream.Close()
-
-		if err != nil || answered != rec {
-			t.Fatalf("%s: the guest's service answered %+v (%v), want its record %+v", tc.ref, answered, err, rec)
+		if answered != rec {
+			t.Fatalf("%s: the guest's service answered %+v (last error %v), want its record %+v", tc.ref, answered,
+				lastErr, rec)
 		}
 
 		t.Logf("MEASURED: workspace %s (%s, %s) ran %s after its create and its setup ended %s %s %s in %.0fs, at %s",
