@@ -22,6 +22,7 @@ import (
 	"github.com/junioryono/billet/internal/config"
 	"github.com/junioryono/billet/internal/node"
 	"github.com/junioryono/billet/internal/provider"
+	"github.com/junioryono/billet/internal/schedule"
 	"github.com/junioryono/billet/internal/store/ceph"
 	"github.com/junioryono/billet/internal/workspace"
 	"github.com/junioryono/billet/internal/workspacectl"
@@ -392,9 +393,10 @@ func TestRealFirecrackerAnOwnersTaskReachesItsAgent(t *testing.T) {
 		t.Fatalf("the task was not accepted by the guest: %v\n%s", err, printed)
 	}
 
-	// ITS EXACT WORDS, ROOT'S ALONE.
-	if sum, meta := taskFileIn(t, sh); sum != sha256Hex(prompt) || meta != "root 600" {
-		t.Errorf("the guest's task file holds %s (%s), want %s (root 600)", sum, meta, sha256Hex(prompt))
+	// ITS EXACT WORDS, WHICH ROOT ALONE MAY WRITE: the agent's exec reads them as the workspace's
+	// account (0644, measured 2026-12-07).
+	if sum, meta := taskFileIn(t, sh); sum != sha256Hex(prompt) || meta != "root 644" {
+		t.Errorf("the guest's task file holds %s (%s), want %s (root 644)", sum, meta, sha256Hex(prompt))
 	}
 
 	// A NEW ATTEMPT, STARTED ON IT.
@@ -465,20 +467,26 @@ func TestRealFirecrackerAnOwnersTaskReachesItsAgent(t *testing.T) {
 		}
 	}
 
-	// THE LARGEST PROMPT THE API TAKES, '<' THROUGHOUT, crosses the relay and vsock whole.
-	large := strings.Repeat("<", 8<<10)
+	// THE LARGEST PROMPTS THE API TAKES cross the relay and vsock whole: the largest as JSON writes it,
+	// '<' throughout (each six bytes escaped, schedule.MaxPromptEncoded), and the largest in bytes.
+	for _, large := range []string{largestEscaped, strings.Repeat("a", 8<<10)} {
+		answer, printed, err = acceptedTask(t, signed, ws.ID, large, "auto", true)
+		t.Logf("MEASURED: a task of %d bytes answered %v (outcome %q)", len(large), err, answer.Outcome)
 
-	answer, printed, err = acceptedTask(t, signed, ws.ID, large, "auto", true)
-	t.Logf("MEASURED: the 8 KiB task answered %v (outcome %q)", err, answer.Outcome)
+		if answer.Workspace != ws.ID || answer.Request == "" {
+			t.Fatalf("a task of %d bytes was not accepted by the guest: %v\n%s", len(large), err, printed)
+		}
 
-	if answer.Workspace != ws.ID || answer.Request == "" {
-		t.Fatalf("the 8 KiB task was not accepted by the guest: %v\n%s", err, printed)
-	}
-
-	if sum, _ := taskFileIn(t, sh); sum != sha256Hex(large) {
-		t.Errorf("the guest's task file holds %s after the 8 KiB task, want %s", sum, sha256Hex(large))
+		if sum, _ := taskFileIn(t, sh); sum != sha256Hex(large) {
+			t.Errorf("the guest's task file holds %s after a task of %d bytes, want %s", sum, len(large),
+				sha256Hex(large))
+		}
 	}
 }
+
+// largestEscaped is the largest prompt the API takes as JSON writes it: '<', which JSON writes as
+// six bytes, as many times as fit with its quotes in schedule.MaxPromptEncoded.
+var largestEscaped = strings.Repeat("<", (schedule.MaxPromptEncoded-2)/6)
 
 // AN OLDER GUEST SAYS TO REBUILD ITS GOLDEN, A LARGE TASK UNREAD (#1623): a workspace from a golden
 // of an image whose guest predates the task is given the largest prompt the API takes, and is
@@ -507,7 +515,7 @@ func TestRealFirecrackerAnOlderGuestRefusesATask(t *testing.T) {
 
 	ws, _ := ts.workspace(t, signed, "task-old", golden)
 
-	_, printed, err := giveTask(t, signed, ws.ID, strings.Repeat("<", 8<<10), "auto", false)
+	_, printed, err := giveTask(t, signed, ws.ID, largestEscaped, "auto", false)
 	t.Logf("MEASURED: an older guest answered the 8 KiB task %v:\n%s", err, printed)
 
 	if err == nil || !strings.Contains(err.Error(), "its golden is rebuilt with a newer image") {
