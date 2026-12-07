@@ -678,12 +678,11 @@ func TestUnmutingSaysWhetherThereWasAMute(t *testing.T) {
 	}
 }
 
-// WHAT A PERSON READING THE ALERTS IS GIVEN: each rule's mute, and the newest notice rows of
-// the repositories they may see, read one repository at a time, so another's never bounds
-// theirs, of at most as many repositories as asked, by their newest notice; a lease the ledger
-// holds no job for is nobody's; and a repository's read its bound cut between one notice's
-// destinations leaves that notice out whole, and one it did not cut keeps every row.
-func TestReaderAlertsAreReadOneRepositoryAtATime(t *testing.T) {
+// WHAT A PERSON READING THE ALERTS IS GIVEN: each rule's mute, and the rows of the newest
+// notices of the repositories they may see, each notice whole, read newest first a page at a
+// time: another repository's notices, newer or many, take no place of theirs, and a lease the
+// ledger holds no job for is nobody's.
+func TestReaderAlertsAreTheNewestWholeNoticesAPersonMaySee(t *testing.T) {
 	t.Parallel()
 
 	a, now, start := listFleet(t)
@@ -717,51 +716,40 @@ func TestReaderAlertsAreReadOneRepositoryAtATime(t *testing.T) {
 	}
 
 	api := func(repo string) bool { return repo == "acme/api" }
-	read := func(admit func(string) bool, repos, perRepo int) []RecentAlertNotice {
+	all := func(string) bool { return true }
+	read := func(admit func(string) bool, notices, page int) string {
 		t.Helper()
-		_, notices, err := a.ReaderAlerts(t.Context(), admit, repos, perRepo)
+		_, got, err := a.readerAlerts(t.Context(), admit, notices, page)
 		if err != nil {
-			t.Fatalf("ReaderAlerts: %v", err)
+			t.Fatalf("readerAlerts: %v", err)
 		}
-
-		return notices
-	}
-	rules := func(n []RecentAlertNotice) string {
 		var out []string
-		for _, x := range n {
+		for _, x := range got {
 			out = append(out, x.Rule+"@"+x.Repo)
 		}
 
 		return strings.Join(out, ",")
 	}
 
-	// ANOTHER REPOSITORY'S NEWER NOTICES BOUND NOTHING OF acme/api's.
-	if got := rules(read(api, 100, 4)); got != "p@acme/api,p@acme/api,q@acme/api,q@acme/api" {
-		t.Errorf("acme/api's rows = %s; want its four, the newest first", got)
-	}
-	// A BOUND THAT CUT ITS OLDEST NOTICE BETWEEN ITS DESTINATIONS LEAVES IT OUT WHOLE...
-	if got := rules(read(api, 100, 3)); got != "p@acme/api,p@acme/api" {
-		t.Errorf("acme/api's rows bounded at three = %s; want p's two, q's cut one left out", got)
-	}
-	// ...AND ONE THAT FELL BETWEEN TWO NOTICES KEEPS EVERY ROW.
-	if got := rules(read(api, 100, 2)); got != "p@acme/api,p@acme/api" {
-		t.Errorf("acme/api's rows bounded at two = %s; want p's two", got)
-	}
-
-	// OF THE REPOSITORIES ADMITTED, THOSE WHOSE NEWEST NOTICE IS NEWEST, and never the orphan's.
-	all := func(repo string) bool { return true }
-	if got := rules(read(all, 1, 2)); got != "s9@acme/secret,s9@acme/secret" {
-		t.Errorf("one repository of everyone's = %s; want acme/secret's newest notice", got)
-	}
-	// A BOUND NARROWER THAN ONE NOTICE'S DESTINATIONS SAYS NONE OF IT.
-	if got := rules(read(all, 1, 1)); got != "" {
-		t.Errorf("one row of one repository = %s; want none, the notice cut", got)
-	}
-	if got := read(all, 100, 100); len(got) != 2*(2+1+10) {
-		t.Errorf("%d rows of every repository; want 26, none of the orphan's", len(got))
+	for _, page := range []int{500, 3, 2, 1} {
+		// ANOTHER REPOSITORY'S NEWER NOTICES TAKE NO PLACE OF acme/api's, on any page size.
+		if got := read(api, 1, page); got != "p@acme/api,p@acme/api" {
+			t.Errorf("page %d: acme/api's newest notice = %s; want p's two rows", page, got)
+		}
+		if got := read(api, 100, page); got != "p@acme/api,p@acme/api,q@acme/api,q@acme/api" {
+			t.Errorf("page %d: acme/api's notices = %s; want its four rows, the newest first", page, got)
+		}
+		// A NOTICE IS WHOLE, its every destination's row.
+		if got := read(all, 1, page); got != "s9@acme/secret,s9@acme/secret" {
+			t.Errorf("page %d: everyone's newest notice = %s; want s9's two rows", page, got)
+		}
+		// EVERY REPOSITORY'S, AND NONE OF THE ORPHAN'S.
+		if got := read(all, 100, page); strings.Count(got, ",")+1 != 2*(2+1+10) || strings.Contains(got, "@,") {
+			t.Errorf("page %d: every notice = %s; want 26 rows, none of the orphan's", page, got)
+		}
 	}
 
-	states, _, err := a.ReaderAlerts(t.Context(), api, 1, 1)
+	states, _, err := a.ReaderAlerts(t.Context(), api, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -778,19 +766,27 @@ func TestANoticeIsPrunedWhole(t *testing.T) {
 	t.Parallel()
 
 	a, clock := newAlertAllocator(t)
-	if _, err := a.RecordAlertJudgement(t.Context(), &AlertJudgement{Rule: "r", LeaseID: "one", Condition: "failed",
-		Key: jobKey, Outcome: AlertHit, InARow: 1, Notices: []AlertNotice{{Destination: "oncall",
-			Payload: []byte(`{}`)}, {Destination: "slack", Payload: []byte(`{}`)}}}); err != nil {
-		t.Fatal(err)
+	for _, lease := range []string{"one", "two"} {
+		if _, err := a.RecordAlertJudgement(t.Context(), &AlertJudgement{Rule: "r", LeaseID: lease, Condition: "failed",
+			Key: jobKey + lease, Outcome: AlertHit, InARow: 1, Notices: []AlertNotice{{Destination: "oncall",
+				Payload: []byte(`{}`)}, {Destination: "slack", Payload: []byte(`{}`)}}}); err != nil {
+			t.Fatal(err)
+		}
 	}
 
-	oncall := owed(t, a, "oncall", clock)
-	if len(oncall) != 1 {
-		t.Fatalf("oncall owed %d", len(oncall))
+	// ONE's TWO ROWS ARE SETTLED IN TURN; TWO's stay owed throughout, a notice of the same rule
+	// and condition whose rows must never keep one's.
+	settle := func(destination string, delivered bool) {
+		t.Helper()
+		for _, n := range owed(t, a, destination, clock) {
+			if n.LeaseID == "one" {
+				if err := a.SettleAlertNotice(t.Context(), n.ID, delivered, ""); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
 	}
-	if err := a.SettleAlertNotice(t.Context(), oncall[0].ID, false, "gave up"); err != nil {
-		t.Fatal(err)
-	}
+	settle("oncall", false)
 
 	count := func() int64 {
 		t.Helper()
@@ -806,30 +802,24 @@ func TestANoticeIsPrunedWhole(t *testing.T) {
 	if err := a.PruneAlerts(t.Context(), clock.now.Add(-time.Hour), clock.now.Add(-time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	if n := count(); n != 2 {
-		t.Errorf("%d rows after a prune while slack is still owed; want both kept", n)
+	if n := count(); n != 4 {
+		t.Errorf("%d rows after a prune while one's slack row is still owed; want all four kept", n)
 	}
 
-	slack := owed(t, a, "slack", clock)
-	if len(slack) != 1 {
-		t.Fatalf("slack owed %d", len(slack))
-	}
-	if err := a.SettleAlertNotice(t.Context(), slack[0].ID, true, ""); err != nil {
-		t.Fatal(err)
-	}
+	settle("slack", true)
 	if err := a.PruneAlerts(t.Context(), clock.now.Add(-time.Hour), clock.now.Add(-time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	if n := count(); n != 2 {
-		t.Errorf("%d rows after a prune with slack settled since the horizon; want both kept", n)
+	if n := count(); n != 4 {
+		t.Errorf("%d rows after a prune with one's slack row settled since the horizon; want all four kept", n)
 	}
 
 	clock.now = clock.now.Add(48 * time.Hour)
 	if err := a.PruneAlerts(t.Context(), clock.now.Add(-time.Hour), clock.now.Add(-time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	if n := count(); n != 0 {
-		t.Errorf("%d rows after both are past the horizon; want none", n)
+	if n := count(); n != 2 {
+		t.Errorf("%d rows after one's both are past the horizon; want two's two, still owed, alone", n)
 	}
 }
 

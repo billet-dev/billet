@@ -154,25 +154,20 @@ SELECT rule_name, destination, lease_id, alert_condition, last_error, settled_at
  ORDER BY settled_at DESC, id
  LIMIT CAST(@max_rows AS BIGINT);
 
--- name: ListAlertNoticeRepositories :many
--- Each repository notices are about, by its newest notice, newest first: the control
--- plane's API reads a person's notices one repository they may see at a time, so what one
--- person is shown is never bounded by another repository's notices. A lease the ledger holds
--- no job for has no repository, and is nobody's. The outbox is pruned by time, so the scan is
--- bounded without an index on created_at.
-SELECT COALESCE(h.repo, '') AS repo, CAST(MAX(o.created_at) AS TEXT) AS newest
+-- name: ListAlertNoticesPage :many
+-- One page of the outbox's notice rows (one a destination), newest first, at or before @upto
+-- and after the cursor (@after_created, @after_id), the last row of the page before; the
+-- first page passes a time past every row's as @upto and an empty cursor. Each row carries
+-- the repository of the job it is about, which the control plane's API admits it by, empty
+-- for a lease the ledger holds no job for. THE CURSOR IS A RANGE, NOT AN OR, so
+-- alert_outbox_created_idx is scanned from the cursor down.
+SELECT o.id, o.rule_name, o.lease_id, o.alert_condition, o.state, o.created_at, o.settled_at,
+       COALESCE(h.repo, '') AS repo
   FROM alert_outbox o
   LEFT JOIN job_history h ON h.lease_id = o.lease_id
- GROUP BY COALESCE(h.repo, '')
- ORDER BY newest DESC, repo;
-
--- name: ListAlertNoticesOfRepository :many
--- One repository's newest notice rows, one a destination, bounded.
-SELECT o.rule_name, o.lease_id, o.alert_condition, o.state, o.created_at, o.settled_at
-  FROM alert_outbox o
-  JOIN job_history h ON h.lease_id = o.lease_id
- WHERE h.repo = CAST(@repo AS TEXT)
- ORDER BY o.created_at DESC, o.id
+ WHERE o.created_at <= CAST(@upto AS TEXT)
+   AND NOT (o.created_at = CAST(@after_created AS TEXT) AND o.id >= CAST(@after_id AS TEXT))
+ ORDER BY o.created_at DESC, o.id DESC
  LIMIT CAST(@max_rows AS BIGINT);
 
 -- name: PruneAlertMarks :exec

@@ -16,9 +16,9 @@ type edgeAlerts struct {
 	a     *alloc.Allocator
 }
 
-func (e *edgeAlerts) Read(ctx context.Context, admit func(string) bool, repos, rows int,
+func (e *edgeAlerts) Read(ctx context.Context, admit func(string) bool, notices int,
 ) ([]api.AlertRuleSource, []api.AlertNoticeSource, error) {
-	states, recent, err := e.a.ReaderAlerts(ctx, admit, repos, rows)
+	states, recent, err := e.a.ReaderAlerts(ctx, admit, notices)
 	if err != nil {
 		return nil, nil, err
 	}

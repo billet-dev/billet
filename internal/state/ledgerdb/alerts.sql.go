@@ -177,87 +177,64 @@ func (q *Queries) ListAlertMarks(ctx context.Context, since string) ([]ListAlert
 	return items, nil
 }
 
-const listAlertNoticeRepositories = `-- name: ListAlertNoticeRepositories :many
-SELECT COALESCE(h.repo, '') AS repo, CAST(MAX(o.created_at) AS TEXT) AS newest
+const listAlertNoticesPage = `-- name: ListAlertNoticesPage :many
+SELECT o.id, o.rule_name, o.lease_id, o.alert_condition, o.state, o.created_at, o.settled_at,
+       COALESCE(h.repo, '') AS repo
   FROM alert_outbox o
   LEFT JOIN job_history h ON h.lease_id = o.lease_id
- GROUP BY COALESCE(h.repo, '')
- ORDER BY newest DESC, repo
+ WHERE o.created_at <= CAST($1 AS TEXT)
+   AND NOT (o.created_at = CAST($2 AS TEXT) AND o.id >= CAST($3 AS TEXT))
+ ORDER BY o.created_at DESC, o.id DESC
+ LIMIT CAST($4 AS BIGINT)
 `
 
-type ListAlertNoticeRepositoriesRow struct {
-	Repo   string
-	Newest string
+type ListAlertNoticesPageParams struct {
+	Upto         string
+	AfterCreated string
+	AfterID      string
+	MaxRows      int64
 }
 
-// Each repository notices are about, by its newest notice, newest first: the control
-// plane's API reads a person's notices one repository they may see at a time, so what one
-// person is shown is never bounded by another repository's notices. A lease the ledger holds
-// no job for has no repository, and is nobody's. The outbox is pruned by time, so the scan is
-// bounded without an index on created_at.
-func (q *Queries) ListAlertNoticeRepositories(ctx context.Context) ([]ListAlertNoticeRepositoriesRow, error) {
-	rows, err := q.db.QueryContext(ctx, listAlertNoticeRepositories)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListAlertNoticeRepositoriesRow
-	for rows.Next() {
-		var i ListAlertNoticeRepositoriesRow
-		if err := rows.Scan(&i.Repo, &i.Newest); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listAlertNoticesOfRepository = `-- name: ListAlertNoticesOfRepository :many
-SELECT o.rule_name, o.lease_id, o.alert_condition, o.state, o.created_at, o.settled_at
-  FROM alert_outbox o
-  JOIN job_history h ON h.lease_id = o.lease_id
- WHERE h.repo = CAST($1 AS TEXT)
- ORDER BY o.created_at DESC, o.id
- LIMIT CAST($2 AS BIGINT)
-`
-
-type ListAlertNoticesOfRepositoryParams struct {
-	Repo    string
-	MaxRows int64
-}
-
-type ListAlertNoticesOfRepositoryRow struct {
+type ListAlertNoticesPageRow struct {
+	ID             string
 	RuleName       string
 	LeaseID        string
 	AlertCondition string
 	State          string
 	CreatedAt      string
 	SettledAt      string
+	Repo           string
 }
 
-// One repository's newest notice rows, one a destination, bounded.
-func (q *Queries) ListAlertNoticesOfRepository(ctx context.Context, arg ListAlertNoticesOfRepositoryParams) ([]ListAlertNoticesOfRepositoryRow, error) {
-	rows, err := q.db.QueryContext(ctx, listAlertNoticesOfRepository, arg.Repo, arg.MaxRows)
+// One page of the outbox's notice rows (one a destination), newest first, at or before @upto
+// and after the cursor (@after_created, @after_id), the last row of the page before; the
+// first page passes a time past every row's as @upto and an empty cursor. Each row carries
+// the repository of the job it is about, which the control plane's API admits it by, empty
+// for a lease the ledger holds no job for. THE CURSOR IS A RANGE, NOT AN OR, so
+// alert_outbox_created_idx is scanned from the cursor down.
+func (q *Queries) ListAlertNoticesPage(ctx context.Context, arg ListAlertNoticesPageParams) ([]ListAlertNoticesPageRow, error) {
+	rows, err := q.db.QueryContext(ctx, listAlertNoticesPage,
+		arg.Upto,
+		arg.AfterCreated,
+		arg.AfterID,
+		arg.MaxRows,
+	)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ListAlertNoticesOfRepositoryRow
+	var items []ListAlertNoticesPageRow
 	for rows.Next() {
-		var i ListAlertNoticesOfRepositoryRow
+		var i ListAlertNoticesPageRow
 		if err := rows.Scan(
+			&i.ID,
 			&i.RuleName,
 			&i.LeaseID,
 			&i.AlertCondition,
 			&i.State,
 			&i.CreatedAt,
 			&i.SettledAt,
+			&i.Repo,
 		); err != nil {
 			return nil, err
 		}

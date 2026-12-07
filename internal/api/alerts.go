@@ -3,28 +3,24 @@ package api
 import (
 	"context"
 	"net/http"
-	"slices"
 	"time"
 
 	"github.com/junioryono/billet/internal/webauth"
 )
 
-// The alerts' bounds: how many notices one answer names, how many notice rows (one a
-// destination) it reads of each repository, and how many times a person asks a minute.
+// The alerts' bounds: how many notices one answer names, and how many times a person asks a
+// minute.
 const (
 	alertNoticesShown = 100
-	alertRowsPerRepo  = 500
 	alertsPerMinute   = 60
 )
 
 // Alerts is where the API reads the deployment's alert rules (#537): those its configuration
-// names, each with its mute, and the newest notice rows of the repositories admit says the
-// caller may see, read one repository at a time, at most rows of each and of at most repos
-// repositories, each with the repository of the job it is about. A repository's read its bound
-// cut leaves out its oldest notice whole.
+// names, each with its mute, and the rows (one a destination) of the newest notices admit says
+// the caller may see, at most notices of them, each whole, newest first, each with the
+// repository of the job it is about.
 type Alerts interface {
-	Read(ctx context.Context, admit func(repo string) bool, repos, rows int) ([]AlertRuleSource, []AlertNoticeSource,
-		error)
+	Read(ctx context.Context, admit func(repo string) bool, notices int) ([]AlertRuleSource, []AlertNoticeSource, error)
 }
 
 // AlertRuleSource is one rule as the configuration names it, with its mute.
@@ -49,9 +45,8 @@ type AlertNoticeSource struct {
 // about jobs they may see. Nothing of where a notice was sent, or why one failed, is shown.
 type AlertsResponse struct {
 	Rules []AlertRule `json:"rules"`
-	// Notices are the newest about jobs the caller may see, at most a hundred, found among the
-	// newest 500 deliveries of each repository they may see: what another repository holds
-	// bounds nothing of theirs and is never read for them.
+	// Notices are the newest about jobs the caller may see, at most a hundred: what another
+	// repository holds bounds nothing of theirs.
 	Notices []AlertNotice `json:"notices"`
 }
 
@@ -145,7 +140,7 @@ func (a *API) alertsRead(w http.ResponseWriter, r *http.Request, g *webauth.Gran
 	}
 
 	scope := g.Scope()
-	rules, notices, err := a.alerts.alerts.Read(r.Context(), scope.Sees, alertNoticesShown, alertRowsPerRepo)
+	rules, notices, err := a.alerts.alerts.Read(r.Context(), scope.Sees, alertNoticesShown)
 	if err != nil {
 		WriteError(w, http.StatusServiceUnavailable, CodeUnavailable, "the alerts could not be read; try again")
 
@@ -158,9 +153,6 @@ func (a *API) alertsRead(w http.ResponseWriter, r *http.Request, g *webauth.Gran
 		out.Rules = append(out.Rules, alertRuleFor(&rules[i], scope, now))
 	}
 
-	// THE NEWEST FIRST ACROSS THE REPOSITORIES READ, each read newest first on its own.
-	notices = slices.Clone(notices)
-	slices.SortStableFunc(notices, func(x, y AlertNoticeSource) int { return y.CreatedAt.Compare(x.CreatedAt) })
 	out.Notices = noticesFor(notices, scope)
 
 	WriteJSON(w, http.StatusOK, out)

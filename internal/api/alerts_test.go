@@ -18,17 +18,17 @@ import (
 // they are, whatever admit says, so the API's own scope is what a test sees hold; and it says
 // what it was asked: the bounds, and what admit answered of the repositories it was asked.
 type fakeAlerts struct {
-	rules       []api.AlertRuleSource
-	notices     []api.AlertNoticeSource
-	err         error
-	repos, rows int
-	admitted    map[string]bool
+	rules    []api.AlertRuleSource
+	notices  []api.AlertNoticeSource
+	err      error
+	asked    int
+	admitted map[string]bool
 }
 
-func (f *fakeAlerts) Read(_ context.Context, admit func(string) bool, repos, rows int) ([]api.AlertRuleSource,
+func (f *fakeAlerts) Read(_ context.Context, admit func(string) bool, notices int) ([]api.AlertRuleSource,
 	[]api.AlertNoticeSource, error,
 ) {
-	f.repos, f.rows = repos, rows
+	f.asked = notices
 	f.admitted = map[string]bool{}
 	for _, repo := range []string{"acme/api", "acme/secret", ""} {
 		f.admitted[repo] = admit(repo)
@@ -114,8 +114,6 @@ func TestNoticesAreOnlyOfJobsTheCallerMaySee(t *testing.T) {
 
 	at := func(m int) time.Time { return now.Add(time.Duration(-m) * time.Minute) }
 	notices := []api.AlertNoticeSource{
-		{Rule: "q", Lease: lease(5), Condition: "failed", State: "delivered", Repository: "ACME/api", CreatedAt: at(6),
-			SettledAt: at(5)},
 		{Rule: "r", Lease: lease(1), Condition: "failed", State: "pending", Repository: "acme/api", CreatedAt: at(1)},
 		{Rule: "r", Lease: lease(1), Condition: "failed", State: "delivered", Repository: "acme/api", CreatedAt: at(1),
 			SettledAt: at(0)},
@@ -125,6 +123,8 @@ func TestNoticesAreOnlyOfJobsTheCallerMaySee(t *testing.T) {
 			SettledAt: at(4)},
 		{Rule: "r", Lease: lease(4), Condition: "waited", State: "failed", Repository: "acme/api", CreatedAt: at(5),
 			SettledAt: at(3)},
+		{Rule: "q", Lease: lease(5), Condition: "failed", State: "delivered", Repository: "ACME/api", CreatedAt: at(6),
+			SettledAt: at(5)},
 		{Rule: "q", Lease: lease(5), Condition: "failed", State: "delivered", Repository: "ACME/api", CreatedAt: at(6),
 			SettledAt: at(2)},
 	}
@@ -142,8 +142,8 @@ func TestNoticesAreOnlyOfJobsTheCallerMaySee(t *testing.T) {
 	if fmt.Sprintf("%+v", got.Notices) != fmt.Sprintf("%+v", want) {
 		t.Errorf("notices = %+v\nwant      %+v", got.Notices, want)
 	}
-	if al.repos != 100 || al.rows != 500 {
-		t.Errorf("asked for %d repositories' %d rows each; want 100 and 500", al.repos, al.rows)
+	if al.asked != 100 {
+		t.Errorf("asked for %d notices; want 100", al.asked)
 	}
 	if !al.admitted["acme/api"] || al.admitted["acme/secret"] || al.admitted[""] {
 		t.Errorf("the read admitted %v; want acme/api alone, the caller's scope", al.admitted)

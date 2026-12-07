@@ -623,23 +623,30 @@ type RecentAlertNotice struct {
 	CreatedAt, SettledAt                  time.Time
 }
 
+// alertReaderPage is how many notice rows one read of the outbox takes.
+const alertReaderPage = 500
+
 // ReaderAlerts is what a person reading the alerts is given, from one snapshot: each rule's
-// mute, and the newest notice rows of the repositories admit says they may see, one
-// repository at a time so another's never bounds theirs: of the repos repositories they see
-// whose newest notice is newest (only those can hold the newest notices of theirs), at most
-// perRepo rows each. A repository's read that its bound cut leaves out its oldest notice
-// whole, since one notice's rows (one a destination) share a time and the cut may fall
-// between them; a read of one row more says whether it did.
-func (a *Allocator) ReaderAlerts(ctx context.Context, admit func(repo string) bool, repos, perRepo int,
+// mute, and the rows (one a destination) of the newest notices admit says they may see, at most
+// notices of them, each whole. It reads the outbox newest first a page at a time, admitting
+// each row by the repository of its job, and stops at the first row older than the last
+// notice it kept once it holds notices of them: what another repository holds bounds nothing
+// of a person's, and a notice is never cut between its destinations, whose rows share a time.
+func (a *Allocator) ReaderAlerts(ctx context.Context, admit func(repo string) bool, notices int,
+) ([]AlertRuleState, []RecentAlertNotice, error) {
+	return a.readerAlerts(ctx, admit, notices, alertReaderPage)
+}
+
+func (a *Allocator) readerAlerts(ctx context.Context, admit func(repo string) bool, notices, page int,
 ) ([]AlertRuleState, []RecentAlertNotice, error) {
 	var (
-		rules   []AlertRuleState
-		notices []RecentAlertNotice
+		rules []AlertRuleState
+		out   []RecentAlertNotice
 	)
 
 	err := a.db.View(ctx, func(q querier) error {
 		reads := state.ReadQueries(q)
-		rules, notices = nil, nil
+		rules, out = nil, nil
 
 		rows, err := reads.ListAlertRules(ctx)
 		if err != nil {
@@ -650,46 +657,49 @@ func (a *Allocator) ReaderAlerts(ctx context.Context, admit func(repo string) bo
 				MutedUntil: parseStamp(rows[i].MutedUntil), MutedBy: rows[i].MutedBy})
 		}
 
-		held, err := reads.ListAlertNoticeRepositories(ctx)
-		if err != nil {
-			return fmt.Errorf("alloc: read the notices' repositories: %w", err)
-		}
+		type key struct{ rule, lease, condition string }
+		kept := map[key]bool{}
+		last := ""
+		params := ledgerdb.ListAlertNoticesPageParams{Upto: "9999-12-31T23:59:59.999999999Z", MaxRows: int64(page)}
 
-		read := 0
-		for _, h := range held {
-			if read == repos {
-				break
-			}
-			if h.Repo == "" || !admit(h.Repo) {
-				continue
-			}
-			read++
-
-			rows, err := reads.ListAlertNoticesOfRepository(ctx, ledgerdb.ListAlertNoticesOfRepositoryParams{
-				Repo: h.Repo, MaxRows: int64(perRepo) + 1})
+		for {
+			recent, err := reads.ListAlertNoticesPage(ctx, params)
 			if err != nil {
-				return fmt.Errorf("alloc: read a repository's notices: %w", err)
+				return fmt.Errorf("alloc: read the recent notices: %w", err)
 			}
 
-			// ONE ROW PAST THE BOUND IS OF A NOTICE THE BOUND LEAVES OUT, and that notice's rows within
-			// it, sharing its time, go too: the bound may have cut it between its destinations.
-			if len(rows) > perRepo {
-				cut := rows[perRepo].CreatedAt
-				rows = slices.DeleteFunc(rows[:perRepo], func(r ledgerdb.ListAlertNoticesOfRepositoryRow) bool {
-					return r.CreatedAt == cut
-				})
+			for i := range recent {
+				r := &recent[i]
+				if r.Repo == "" || !admit(r.Repo) {
+					continue
+				}
+
+				k := key{r.RuleName, r.LeaseID, r.AlertCondition}
+				if !kept[k] {
+					// WHOLE NOTICES ONLY: past the last one kept, a row of another at its time is
+					// skipped, and an older row ends the read.
+					if len(kept) == notices {
+						if r.CreatedAt != last {
+							return nil
+						}
+
+						continue
+					}
+					kept[k], last = true, r.CreatedAt
+				}
+
+				out = append(out, RecentAlertNotice{Rule: r.RuleName, LeaseID: r.LeaseID, Condition: r.AlertCondition,
+					State: r.State, Repo: r.Repo, CreatedAt: parseStamp(r.CreatedAt), SettledAt: parseStamp(r.SettledAt)})
 			}
 
-			for i := range rows {
-				r := &rows[i]
-				notices = append(notices, RecentAlertNotice{Rule: r.RuleName, LeaseID: r.LeaseID,
-					Condition: r.AlertCondition, State: r.State, Repo: h.Repo, CreatedAt: parseStamp(r.CreatedAt),
-					SettledAt: parseStamp(r.SettledAt)})
+			if len(recent) < page {
+				return nil
 			}
+
+			end := recent[len(recent)-1]
+			params.Upto, params.AfterCreated, params.AfterID = end.CreatedAt, end.CreatedAt, end.ID
 		}
-
-		return nil
 	})
 
-	return rules, notices, err
+	return rules, out, err
 }
