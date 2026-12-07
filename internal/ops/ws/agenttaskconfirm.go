@@ -29,10 +29,10 @@ func decideTask(ctx context.Context, env cli.Env, verb string, args []string) er
 	return discardTask(ctx, env, args)
 }
 
-// taskNames parses fs over args and answers the workspace's and the task's ids, flags before,
+// taskNames parses fs over args and answers the workspace's id, then the task's, flags before,
 // between or after them: each name taken in turn and the flags after it parsed again, as
 // ParseWithName does for one.
-func taskNames(fs *flag.FlagSet, args []string) (workspaceID, taskID string, err error) {
+func taskNames(fs *flag.FlagSet, args []string) (string, string, error) {
 	if err := fs.Parse(args); err != nil {
 		return "", "", err
 	}
