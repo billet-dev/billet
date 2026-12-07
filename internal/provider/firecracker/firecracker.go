@@ -292,6 +292,12 @@ type Provider struct {
 	// scratchMounted proves a directory, as a VMM's view of its chroot shows it, is the root of
 	// a scratch's device (scratchMountedIn).
 	scratchMounted func(root, target, device string) error
+	// mountResume mounts a resume's scratch on the host at its place in the jail, before the
+	// jailer copies the host's mounts (mountResumeScratch): a seam because it needs root.
+	mountResume func(device, target string, uid, gid int) error
+	// unmountHost unmounts a scratch mounted on the host (unmountScratch): a seam because it
+	// needs root.
+	unmountHost func(path string) error
 	// vmmProcess finds a jail's VMM process (vmmPID): a seam because a fake VMM is none.
 	vmmProcess func(j jail) (int, error)
 	// runningVMM opens the executable of the process serving a jail's API socket,
@@ -671,6 +677,8 @@ func New(owner string, cfg config.FirecrackerConfig, disk RootDisk, opts ...Opti
 		vmmRoot:        func(pid int) string { return fmt.Sprintf("/proc/%d/root", pid) },
 		freeBytes:      statfsFree,
 		scratchMounted: scratchMountedIn,
+		mountResume:    mountResumeScratch,
+		unmountHost:    unmountScratch,
 		bootWait:       DefaultBootWait,
 		holdBound:      holdTimeout,
 		proveBound:     proveTimeout,
@@ -884,7 +892,7 @@ func (p *Provider) bridgeFor(trust provider.TrustClass) string {
 // this repository was bitten by, where every signal reported success and no runner
 // ever started.
 func (p *Provider) Launch(ctx context.Context, spec provider.Spec) (*Instance, error) {
-	return p.start(ctx, spec, "", provider.SnapshotEvidence{})
+	return p.start(ctx, spec, "", provider.SnapshotEvidence{}, nil)
 }
 
 // Restore starts one microVM from a snapshot this node has published, rather than
@@ -937,14 +945,18 @@ func (p *Provider) Restore(
 			"size the snapshot was taken at", spec.Name, spec.Disk)
 	}
 
-	return p.start(ctx, spec, snapshot, want)
+	return p.start(ctx, spec, snapshot, want, nil)
 }
 
-// start is Launch and Restore: a cold boot when snapshot is empty, a restore of
-// that published snapshot, which must be the golden want names, otherwise.
+// start is Launch, Restore and a resume: a cold boot when snapshot is empty and resume nil, a
+// restore of that published snapshot, which must be the golden want names, otherwise, and with
+// resume the suspended generation it names (#514), proved before its generation was claimed.
 func (p *Provider) start(
-	ctx context.Context, spec provider.Spec, snapshot string, want provider.SnapshotEvidence,
+	ctx context.Context, spec provider.Spec, snapshot string, want provider.SnapshotEvidence, resume *resumeSource,
 ) (*Instance, error) {
+	// A RESTORE LOADS A GUEST, a golden's or a suspension's, rather than boot one.
+	restored := snapshot != "" || resume != nil
+
 	if err := checkSpec(spec); err != nil {
 		return nil, err
 	}
@@ -991,6 +1003,10 @@ func (p *Provider) start(
 		}
 
 		spec.Image = golden.Image
+	} else if resume != nil {
+		// A SUSPENSION'S OWN DISK AND KERNEL, AS ITS RECORD SAYS, proved before it was claimed.
+		golden = resume.golden
+		spec.Image = golden.Image
 	}
 
 	// A WORKSPACE'S NETWORK, PROVED POSSIBLE BEFORE ANYTHING IS CLAIMED: the golden's
@@ -1000,7 +1016,12 @@ func (p *Provider) start(
 
 	if spec.Workspace != nil {
 		var err error
-		if network, err = p.checkWorkspace(ctx, spec, snapshot, golden); err != nil {
+		label := snapshot
+		if resume != nil {
+			label = "generation " + resume.rec.Generation
+		}
+
+		if network, err = p.checkWorkspace(ctx, spec, label, golden); err != nil {
 			return nil, err
 		}
 	}
@@ -1102,6 +1123,11 @@ func (p *Provider) start(
 			res.Browser = spec.Browser.SessionID
 		}
 
+		// A RESUMED GUEST IS ITS SOURCE'S OWN, proved unique once, which it never proves again.
+		if resume != nil {
+			res.Unique = resume.rec.Unique
+		}
+
 		if err := p.writeResources(j, res); err != nil {
 			return nil, errors.Join(err, p.unwindBeforeClone(ctx, j, res))
 		}
@@ -1120,7 +1146,7 @@ func (p *Provider) start(
 	// than at an artifact somebody can go and look at.
 	// THE DISK THIS LAUNCH'S ROOT IS MADE ON, chosen once by what it is for (#707): every
 	// launch-time question of the disk below is asked of it, and the jail records its store.
-	disk := p.launchDisk(rootUseOf(spec, snapshot != ""))
+	disk := p.launchDisk(rootUseOf(spec, restored))
 
 	// A RESTORE CLONES ITS GOLDEN'S DISK ON THE DISK CHOSEN, whose store the jail records.
 	if snapshot != "" {
@@ -1131,6 +1157,18 @@ func (p *Provider) start(
 		}
 
 		goldens = chosen
+	}
+
+	var suspensions WorkspaceSuspensions
+
+	if resume != nil {
+		chosen, ok := disk.(WorkspaceSuspensions)
+		if !ok {
+			return nil, errors.Join(fmt.Errorf("firecracker: %s's resume was given a disk that keeps no "+
+				"suspension", spec.Name), p.unwindBeforeClone(ctx, j, res))
+		}
+
+		suspensions = chosen
 	}
 
 	image, err := p.resolveRoot(ctx, disk, spec)
@@ -1148,6 +1186,12 @@ func (p *Provider) start(
 	kernel, err := p.kernelForOn(ctx, disk, spec.Image)
 	if err != nil {
 		return nil, errors.Join(err, p.unwindBeforeClone(ctx, j, res))
+	}
+
+	// THE KERNEL ITS RECORD WAS PROVED AGAINST, before its generation was claimed.
+	if resume != nil && kernel != resume.kernel {
+		return nil, errors.Join(fmt.Errorf("firecracker: %s's resume resolves the kernel %s, and its generation was "+
+			"proved against %s", spec.Name, kernel, resume.kernel), p.unwindBeforeClone(ctx, j, res))
 	}
 
 	// THE STORE THE CLONE IS MADE IN, RECORDED BEFORE IT IS (#1285), so a teardown by a node
@@ -1172,12 +1216,24 @@ func (p *Provider) start(
 		}
 	}
 
+	// ITS SUSPENDED DISK IS IN THE STORE ITS RECORD NAMES, and resumes nowhere else.
+	if resume != nil && res.RootStore != resume.rec.RootStore {
+		return nil, errors.Join(fmt.Errorf("firecracker: %s's suspension was made in the store %s, and this node's "+
+			"root disk is in %s", spec.Name, bounded(resume.rec.RootStore), bounded(res.RootStore)),
+			p.unwindBeforeClone(ctx, j, res))
+	}
+
 	cloneStarted := time.Now()
 
 	var device string
-	if snapshot != "" {
+
+	switch {
+	case snapshot != "":
 		device, err = goldens.CloneGolden(ctx, golden.Disk, spec.Name)
-	} else {
+	case resume != nil:
+		// RECORDED BEFORE ITS DISK IS RENAMED: a teardown gives a resume never woken its disk back.
+		device, err = p.resumeRoot(ctx, j, &res, suspensions, resume)
+	default:
 		// WHERE THE CLONE IS MADE, written before it is (#707), and undone before a
 		// retry only once what the earlier try may have left there is discarded, so
 		// the jail never names one place while the disk is in another.
@@ -1254,7 +1310,7 @@ func (p *Provider) start(
 	// something started" and asks Find — so this is not the safety net, it is the
 	// ordinary case being tidy. What it must never do is replace the reason the
 	// launch failed with the reason a cleanup failed.
-	inst, err := p.launch(ctx, j, spec, device, kernel, res, snapshot, want)
+	inst, err := p.launch(ctx, j, spec, device, kernel, res, snapshot, want, resume)
 	if err != nil {
 		unwound := p.unwind(ctx, j, spec, res, err)
 
@@ -1280,23 +1336,41 @@ func (p *Provider) start(
 // launch does the work Launch unwinds on failure.
 func (p *Provider) launch(
 	ctx context.Context, j jail, spec provider.Spec, device, kernel string, res resources, snapshot string,
-	want provider.SnapshotEvidence,
+	want provider.SnapshotEvidence, resume *resumeSource,
 ) (*Instance, error) {
 	// EVERY CACHE SLOT ON A GOLDEN AND ON EVERY FORK OF ONE: a golden build declares
 	// them all as empty placeholders, since a fork's cache attaches through slots the
 	// golden's devices already have, and a restored VMM reopens each by the path the
 	// state file names (ADR-017's unused drive slot).
-	slotted := everySlot(spec) || snapshot != ""
+	slotted := everySlot(spec) || snapshot != "" || resume != nil
 
-	if err := p.build(j, device, kernel, res, spec.Volumes, slotted); err != nil {
+	// A RESUME'S CHECKOUT IS IN SLOT 0 BEFORE ITS VMM STARTS, where its state names it.
+	volumes := spec.Volumes
+
+	var checkout string
+
+	if resume != nil {
+		var err error
+		if checkout, err = p.mapResumedCheckout(ctx, j, &res, resume.rec.Volume); err != nil {
+			return nil, err
+		}
+
+		volumes = []provider.VolumeMount{{Device: checkout}}
+	}
+
+	if err := p.build(j, device, kernel, res, volumes, slotted); err != nil {
 		return nil, err
 	}
 
 	// THE SIZE BILLET ASKED FOR, where the guest cannot rewrite it: what a capture of
 	// this microVM is bounded by, and what a restore from it must ask for again.
 	var from *restoredFrom
-	if snapshot != "" {
+
+	switch {
+	case snapshot != "":
 		from = &restoredFrom{Snapshot: snapshot, Builder: want.Builder}
+	case resume != nil:
+		from = resume.rec.RestoredFrom
 	}
 
 	if err := p.writeShape(j, spec, device, from); err != nil {
@@ -1307,6 +1381,13 @@ func (p *Provider) launch(
 	// after it: a link is the published file itself, and must never be chowned.
 	if snapshot != "" {
 		if err := p.placeSnapshot(j, snapshot, kernel, spec, want); err != nil {
+			return nil, err
+		}
+	}
+
+	// A RESUME'S STATE AND MEMORY, decrypted into a scratch of its own mounted in its jail.
+	if resume != nil {
+		if err := p.placeResume(ctx, j, &res, resume); err != nil {
 			return nil, err
 		}
 	}
@@ -1331,7 +1412,15 @@ func (p *Provider) launch(
 
 		netns = w.ns.Path()
 
-		inst, err := p.startAndRestore(ctx, j, spec, res, netns)
+		start := p.startAndRestore
+		if resume != nil {
+			start = func(ctx context.Context, j jail, spec provider.Spec, res resources, netns string,
+			) (*Instance, error) {
+				return p.startAndResume(ctx, j, spec, res, netns, resume, checkout)
+			}
+		}
+
+		inst, err := start(ctx, j, spec, res, netns)
 		if err != nil {
 			return nil, err
 		}

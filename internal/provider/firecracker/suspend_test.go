@@ -71,7 +71,8 @@ func (g *barrierGuest) dial(context.Context, string) (io.ReadWriteCloser, error)
 			if g.onSuspend != nil {
 				g.onSuspend()
 			}
-		case strings.HasPrefix(request, guestcheckout.RequestUnsuspend+" "):
+		case strings.HasPrefix(request, guestcheckout.RequestUnsuspend+" "),
+			strings.HasPrefix(request, guestcheckout.RequestWake+" "):
 			answer = guestcheckout.Report{State: guestcheckout.Woken}
 		}
 		g.mu.Unlock()

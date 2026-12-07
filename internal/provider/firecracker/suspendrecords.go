@@ -191,16 +191,28 @@ func (p *Provider) releaseRoot(ctx context.Context, id string, res resources) er
 	return p.discardRootOf(ctx, id, res.RootStore)
 }
 
-// releaseScratch removes the scratch j's record names, by its names, once the VMM that had it
-// is proved gone; nothing recorded is nothing to do.
+// releaseScratch removes the scratches j's record names, a suspension's and a resume's, by
+// their names, once the VMM that had them is proved gone; nothing recorded is nothing to do.
 func (p *Provider) releaseScratch(ctx context.Context, id string, res resources) error {
-	if res.Scratch == nil {
-		return nil
+	if res.Scratch != nil {
+		if err := res.Scratch.check(id); err != nil {
+			return err
+		}
+
+		if err := p.removeScratch(ctx, *res.Scratch); err != nil {
+			return err
+		}
 	}
 
-	if err := res.Scratch.check(id); err != nil {
-		return err
+	if res.ResumeScratch != nil {
+		if err := res.ResumeScratch.checkResume(id, p.jailFor(id)); err != nil {
+			return err
+		}
+
+		if err := p.removeScratch(ctx, *res.ResumeScratch); err != nil {
+			return err
+		}
 	}
 
-	return p.removeScratch(ctx, *res.Scratch)
+	return nil
 }

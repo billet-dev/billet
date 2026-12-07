@@ -450,12 +450,26 @@ func TestAScratchIsRemovedByItsOwnNames(t *testing.T) {
 
 	j := h.p.jailFor(theInstance)
 
+	// AND A RESUME'S, beside it: a resumed VMM suspended again holds both.
+	resumed, err := h.p.resumeScratchFor(theInstance, j)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if resumed.File == scratch.File || resumed.Mapper == scratch.Mapper || resumed.Mount == "" {
+		t.Fatalf("a resume's scratch %+v is not apart from a suspension's %+v", resumed, scratch)
+	}
+
+	if err := os.WriteFile(resumed.File, []byte("ciphertext"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
 	res, err := resourcesOf(j)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	res.Scratch = &scratch
+	res.Scratch, res.ResumeScratch = &scratch, &resumed
 	h.disk.stamp(theInstance, "")
 
 	if err := h.p.writeResources(j, res); err != nil {
@@ -468,6 +482,10 @@ func TestAScratchIsRemovedByItsOwnNames(t *testing.T) {
 
 	if _, err := os.Stat(scratch.File); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the scratch file is still there after its VMM's teardown: %v", err)
+	}
+
+	if _, err := os.Stat(resumed.File); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the resume's scratch file is still there after its VMM's teardown: %v", err)
 	}
 
 	// ONE MADE UNDER A STATE DIRECTORY THE NODE HAS SINCE LEFT IS ITS OWN ALL THE SAME, by its name.
@@ -618,6 +636,14 @@ func TestARecordNotTheJailsOwnIsNeverActedOn(t *testing.T) {
 		"a scratch mounted where billet mounts none": func(res *resources) {
 			res.Scratch = &scratchRecord{File: "", Mapper: scratchMapperPrefix + theLease, Mount: "/srv/elsewhere"}
 		},
+		"a resume's scratch mounted outside its jail": func(res *resources) {
+			res.ResumeScratch = &scratchRecord{File: "/var/lib/billet/scratch/" + theLease + resumeScratchSuffix + ".img",
+				Mapper: scratchMapperPrefix + theLease + resumeScratchSuffix, Mount: "/srv/elsewhere"}
+		},
+		"a resume's scratch of a suspension's names": func(res *resources) {
+			res.ResumeScratch = &scratchRecord{File: "/var/lib/billet/scratch/" + theLease + ".img",
+				Mapper: scratchMapperPrefix + theLease, Mount: "/srv/elsewhere"}
+		},
 		"both a resume and a suspension": func(res *resources) {
 			res.ResumedFrom = &resumedRecord{Workspace: theWorkspaceID, Generation: theSuspension, Woken: true}
 			res.Suspend = &suspendRecord{Workspace: theWorkspaceID, Generation: other, Phase: suspendBegun}
@@ -694,6 +720,8 @@ var notItsOwnClause = map[string]string{
 	"a suspension in no phase":                         "not one billet writes",
 	"a scratch of another mapping":                     "not its own",
 	"a scratch mounted where billet mounts none":       "not its own",
+	"a resume's scratch mounted outside its jail":      "a resume's scratch that is not its own",
+	"a resume's scratch of a suspension's names":       "a resume's scratch that is not its own",
 	"both a resume and a suspension":                   "both a resume and a suspension",
 	"a suspension under another generations directory": "keeps generations under",
 	"a suspension complete whose record is gone":       "its record is not there",
