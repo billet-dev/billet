@@ -213,10 +213,24 @@ func (p *Provider) reserveLifecycle(ctx context.Context, id string) error {
 				return fmt.Errorf("firecracker: reconcile the prior launch of %s: %w", id, err)
 			}
 
-			return p.writeLifecycleOwner(id)
+			if err := p.writeLifecycleOwner(id); err != nil {
+				return err
+			}
+
+			return p.reserveRoot(id)
 		}
 
 		return err
+	}
+
+	return p.reserveRoot(id)
+}
+
+// reserveRoot records that the reservation of id has asked for no root disk yet (#1494). One
+// that cannot be recorded gives the reservation back, nothing named after the lease made yet.
+func (p *Provider) reserveRoot(id string) error {
+	if err := p.recordRoot(id, rootRecord{kind: rootNone}); err != nil {
+		return errors.Join(err, p.releaseLifecycle(id))
 	}
 
 	return nil
@@ -306,8 +320,9 @@ func (p *Provider) writeLifecycleRecord(id, execName string) error {
 
 	// The owner file is the authority older binaries understand. With it absent,
 	// an executable sidecar can only be residue from a crash before publication or
-	// from a rollback binary that completed teardown without knowing the sidecar.
-	if err := p.removeLifecycleExec(id); err != nil {
+	// from a rollback binary that completed teardown without knowing the sidecar,
+	// and so can a root record (#1494).
+	if err := errors.Join(p.removeLifecycleExec(id), p.forgetRoot(id)); err != nil {
 		return err
 	}
 	if err := p.writeLifecycleExec(id, execName); err != nil {
@@ -394,7 +409,7 @@ func (p *Provider) releaseLifecycle(id string) error {
 		return fmt.Errorf("firecracker: sync released lifecycle authority for %s: %w", id, err)
 	}
 
-	return p.removeLifecycleExec(id)
+	return errors.Join(p.removeLifecycleExec(id), p.forgetRoot(id))
 }
 
 func (p *Provider) removeLifecycleExec(id string) error {
@@ -447,6 +462,15 @@ func (p *Provider) cleanupLifecycleOnly(ctx context.Context, id string) error {
 			id, bounded(record.owner))
 	}
 
+	// WHAT BECAME OF ITS ROOT DISK, DECIDED BEFORE ANYTHING IS LET GO OF (#1494): its jail,
+	// which named the store the disk was made in, is gone, so its root record says, and a
+	// record that cannot be read, or a store not proved this node's, keeps all of it for a
+	// person rather than discard by name in whatever store the node has now.
+	root, err := p.lifecycleRootOf(ctx, id)
+	if err != nil {
+		return err
+	}
+
 	execName := record.execName
 	if execName != "" {
 		if err := p.ensureLifecycleExec(id, execName); err != nil {
@@ -475,7 +499,7 @@ func (p *Provider) cleanupLifecycleOnly(ctx context.Context, id string) error {
 		failures = append(failures, err)
 	}
 
-	if err := p.discardWith(ctx, id, failures); err != nil {
+	if err := p.discardLifecycleRoot(ctx, id, root, failures); err != nil {
 		return err
 	}
 
@@ -545,6 +569,16 @@ func (p *Provider) reconcileLifecycleOnly(ctx context.Context, jails map[string]
 			}
 		}
 		if err := p.cleanupLifecycleOnly(ctx, id); err != nil {
+			// A ROOT RECORD THAT CANNOT BE READ, OR A STORE NOT PROVED THIS NODE'S, keeps the
+			// record for a person as an unreadable one is kept above: it is no inventory, and
+			// failing here would fail every List on the host for as long as it stays (#1494).
+			if errors.Is(err, errRootUnread) || errors.Is(err, errRootKept) {
+				p.log.Warn("kept an interrupted launch's record whose root disk could not be placed; a Destroy "+
+					"of it, or a person, decides", "runner", id, "error", err)
+
+				continue
+			}
+
 			return fmt.Errorf("firecracker: reconcile interrupted lifecycle %s: %w", id, err)
 		}
 	}
