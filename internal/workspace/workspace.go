@@ -706,12 +706,16 @@ type Golden struct {
 	Application       string
 	ApplicationCommit string
 	ApplicationDigest string
-	RequestedBy       string
-	CreatedAt         string
-	PublishedAt       string
-	RetiredAt         string
-	RemovedAt         string
-	Detail            string
+	// Rebuild is the rebuild its declaration opted in to (#1588), goldenspec.Rebuild's
+	// canonical encoding, recorded with the application and never apart from it; empty for
+	// none.
+	Rebuild     string
+	RequestedBy string
+	CreatedAt   string
+	PublishedAt string
+	RetiredAt   string
+	RemovedAt   string
+	Detail      string
 }
 
 // GenerationEvidence is what a suspend captured, which the resume carries back and

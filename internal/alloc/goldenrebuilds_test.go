@@ -1,0 +1,392 @@
+package alloc
+
+import (
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/junioryono/billet/internal/config"
+	"github.com/junioryono/billet/internal/workspace"
+)
+
+const (
+	rebuildRepo  = int64(7777)
+	rebuildScope = "acme/test"
+	headTwo      = "2222222222222222222222222222222222222222"
+	headThree    = "3333333333333333333333333333333333333333"
+	aRebuild     = `{"when_changed":["go.sum"]}`
+)
+
+// rebuildRequest is the request a rebuild of acme/test asks: its application read at commit,
+// with its rebuild.
+func rebuildRequest(t *testing.T, commit string) GoldenBuildRequest {
+	t.Helper()
+
+	return GoldenBuildRequest{Scope: rebuildScope, RepositoryID: rebuildRepo, Image: wsImage, VCPU: 2,
+		Memory: 4 * config.GiB, RequestedBy: "rebuild", Application: anApplication(t), ApplicationCommit: commit,
+		ApplicationDigest: appDigest, Rebuild: aRebuild}
+}
+
+// builtAndPublished carries a golden's build through every step the controller takes to its
+// publish.
+func builtAndPublished(t *testing.T, a *Allocator, g workspace.Golden) workspace.Golden {
+	t.Helper()
+
+	ctx := t.Context()
+
+	b, err := a.WorkspaceCompute(ctx, g.BuilderCompute)
+	if err != nil {
+		t.Fatalf("WorkspaceCompute: %v", err)
+	}
+
+	epoch, err := a.MarkComputeLaunching(ctx, b.ID, b.Epoch, wsHolder)
+	if err != nil {
+		t.Fatalf("MarkComputeLaunching: %v", err)
+	}
+
+	if epoch, err = a.MarkComputeRunning(ctx, b.ID, epoch); err != nil {
+		t.Fatalf("MarkComputeRunning: %v", err)
+	}
+
+	if err := a.RecordGoldenEvidence(ctx, b.ID, epoch, wsHolder, wsDeployment, evidenceFor(g, b.ID)); err != nil {
+		t.Fatalf("RecordGoldenEvidence: %v", err)
+	}
+
+	if err := a.MarkComputeGone(ctx, b.ID, epoch, workspace.ProofTeardownStopped, ""); err != nil {
+		t.Fatalf("MarkComputeGone: %v", err)
+	}
+
+	if err := a.PublishGolden(ctx, g.ID); err != nil {
+		t.Fatalf("PublishGolden: %v", err)
+	}
+
+	return goldenOf(t, a, g.ID)
+}
+
+// operatorsGolden is acme/test's golden as an operator built it, published.
+func operatorsGolden(t *testing.T, a *Allocator) workspace.Golden {
+	t.Helper()
+
+	g, _, err := a.RequestGoldenBuild(t.Context(), rebuildRequest(t, appCommit))
+	if err != nil {
+		t.Fatalf("RequestGoldenBuild: %v", err)
+	}
+
+	return builtAndPublished(t, a, g)
+}
+
+func rebuildOf(t *testing.T, a *Allocator) workspace.GoldenRebuild {
+	t.Helper()
+
+	r, found, err := a.GoldenRebuildOf(t.Context(), rebuildRepo)
+	if err != nil || !found {
+		t.Fatalf("GoldenRebuildOf = %v, %v", found, err)
+	}
+
+	return r
+}
+
+func goldenCount(t *testing.T, a *Allocator) int {
+	t.Helper()
+
+	all, err := a.Goldens(t.Context(), true, 1000)
+	if err != nil {
+		t.Fatalf("Goldens: %v", err)
+	}
+
+	return len(all)
+}
+
+// A REBUILD OWED IS ASKED ONCE, its golden recorded with the row's move to building; once
+// published, the golden it replaced is retired in the same transaction, and the row says so
+// (#1588).
+func TestARebuildIsAskedOnceAndRetiresWhatItReplaced(t *testing.T) {
+	ctx := t.Context()
+
+	a, _ := newWorkspaceAllocator(t)
+	registerApplicationBuilder(t, a)
+
+	old := operatorsGolden(t, a)
+
+	if old.Rebuild != aRebuild {
+		t.Fatalf("the golden recorded rebuild %q, want %q", old.Rebuild, aRebuild)
+	}
+
+	queued, err := a.QueueGoldenRebuild(ctx, rebuildRepo, rebuildScope, headTwo, workspace.RebuildChanged)
+	if err != nil || !queued {
+		t.Fatalf("QueueGoldenRebuild = %v, %v", queued, err)
+	}
+
+	if r := rebuildOf(t, a); r.QueuedCommit != headTwo || r.QueuedReason != workspace.RebuildChanged {
+		t.Fatalf("the row owes %+v", r)
+	}
+
+	g, err := a.RequestGoldenRebuild(ctx, rebuildRequest(t, headTwo), headTwo, old.ID, 1)
+	if err != nil {
+		t.Fatalf("RequestGoldenRebuild: %v", err)
+	}
+
+	r := rebuildOf(t, a)
+	if r.BuildingGolden != g.ID || r.Replaces != old.ID || r.QueuedCommit != "" || r.StartedAt == "" {
+		t.Fatalf("the row after the ask: %+v", r)
+	}
+
+	// ASKED ONCE: the same owed head again writes nothing, its golden among it.
+	before := goldenCount(t, a)
+	if _, err := a.RequestGoldenRebuild(ctx, rebuildRequest(t, headTwo), headTwo, old.ID, 1); !errors.Is(err,
+		ErrWorkspaceRefused) {
+		t.Fatalf("a second ask = %v, want ErrWorkspaceRefused", err)
+	}
+
+	if after := goldenCount(t, a); after != before {
+		t.Fatalf("a refused ask recorded %d goldens more", after-before)
+	}
+
+	// STILL BUILDING, nothing is settled.
+	if got, err := a.SettleGoldenRebuild(ctx, rebuildRepo); err != nil || got.Outcome != "" {
+		t.Fatalf("SettleGoldenRebuild while building = %+v, %v", got, err)
+	}
+
+	builtAndPublished(t, a, g)
+
+	got, err := a.SettleGoldenRebuild(ctx, rebuildRepo)
+	if err != nil {
+		t.Fatalf("SettleGoldenRebuild: %v", err)
+	}
+
+	if got.Outcome != workspace.RebuildPublished || got.Golden != g.ID || got.Retired != old.ID {
+		t.Fatalf("settled %+v", got)
+	}
+
+	if st := goldenOf(t, a, old.ID).State; st != workspace.GoldenRetired {
+		t.Fatalf("the replaced golden is %s, want retired", st)
+	}
+
+	if st := goldenOf(t, a, g.ID).State; st != workspace.GoldenPublished {
+		t.Fatalf("the rebuild's golden is %s, want published", st)
+	}
+
+	r = rebuildOf(t, a)
+	if r.BuildingGolden != "" || r.LastGolden != g.ID || r.LastOutcome != workspace.RebuildPublished ||
+		!strings.Contains(r.LastDetail, old.ID) || r.FailedHead != "" {
+		t.Fatalf("the row after the publish: %+v", r)
+	}
+
+	// SETTLED ONCE.
+	if again, err := a.SettleGoldenRebuild(ctx, rebuildRepo); err != nil || again.Outcome != "" {
+		t.Fatalf("settling again = %+v, %v", again, err)
+	}
+}
+
+// A FAILED REBUILD LEAVES THE NEWEST AS IT IS, and its head is owed no rebuild for a change
+// again; a newer head is, and so is a cadence at the same head.
+func TestAFailedRebuildKeepsTheNewestAndIsNotAskedAgainAtItsHead(t *testing.T) {
+	ctx := t.Context()
+
+	a, _ := newWorkspaceAllocator(t)
+	registerApplicationBuilder(t, a)
+
+	old := operatorsGolden(t, a)
+
+	if _, err := a.QueueGoldenRebuild(ctx, rebuildRepo, rebuildScope, headTwo, workspace.RebuildTruncated); err != nil {
+		t.Fatal(err)
+	}
+
+	g, err := a.RequestGoldenRebuild(ctx, rebuildRequest(t, headTwo), headTwo, old.ID, 1)
+	if err != nil {
+		t.Fatalf("RequestGoldenRebuild: %v", err)
+	}
+
+	if err := a.FailGolden(ctx, g.ID, workspace.GoldenBuilding, "its guest refused at its hold: build"); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := a.SettleGoldenRebuild(ctx, rebuildRepo)
+	if err != nil || got.Outcome != workspace.RebuildFailed {
+		t.Fatalf("SettleGoldenRebuild = %+v, %v", got, err)
+	}
+
+	if st := goldenOf(t, a, old.ID).State; st != workspace.GoldenPublished {
+		t.Fatalf("a failed rebuild left the newest %s", st)
+	}
+
+	r := rebuildOf(t, a)
+	if r.FailedHead != headTwo || r.LastOutcome != workspace.RebuildFailed ||
+		!strings.Contains(r.LastDetail, "refused at its hold") {
+		t.Fatalf("the row after the failure: %+v", r)
+	}
+
+	for _, c := range []struct {
+		head   string
+		reason workspace.RebuildReason
+		want   bool
+	}{
+		{headTwo, workspace.RebuildChanged, false},
+		{headTwo, workspace.RebuildTruncated, false},
+		{headTwo, workspace.RebuildCadence, true},
+		{headThree, workspace.RebuildChanged, true},
+	} {
+		queued, err := a.QueueGoldenRebuild(ctx, rebuildRepo, rebuildScope, c.head, c.reason)
+		if err != nil || queued != c.want {
+			t.Errorf("owed at %s for %s = %v, %v; want %v", c.head[:4], c.reason, queued, err, c.want)
+		}
+	}
+}
+
+// ONE BUILDS A REPOSITORY: a newer head while one builds is owed, and asked only once that
+// one is settled.
+func TestANewerHeadWhileOneBuildsWaitsForIt(t *testing.T) {
+	ctx := t.Context()
+
+	a, _ := newWorkspaceAllocator(t)
+	registerApplicationBuilder(t, a)
+
+	old := operatorsGolden(t, a)
+
+	if _, err := a.QueueGoldenRebuild(ctx, rebuildRepo, rebuildScope, headTwo, workspace.RebuildChanged); err != nil {
+		t.Fatal(err)
+	}
+
+	g, err := a.RequestGoldenRebuild(ctx, rebuildRequest(t, headTwo), headTwo, old.ID, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if queued, err := a.QueueGoldenRebuild(ctx, rebuildRepo, rebuildScope, headThree,
+		workspace.RebuildChanged); err != nil || !queued {
+		t.Fatalf("owing a newer head = %v, %v", queued, err)
+	}
+
+	if _, err := a.RequestGoldenRebuild(ctx, rebuildRequest(t, headThree), headThree, old.ID, 4); !errors.Is(err,
+		ErrWorkspaceRefused) {
+		t.Fatalf("a second rebuild while one builds = %v, want ErrWorkspaceRefused", err)
+	}
+
+	builtAndPublished(t, a, g)
+
+	if _, err := a.SettleGoldenRebuild(ctx, rebuildRepo); err != nil {
+		t.Fatal(err)
+	}
+
+	if r := rebuildOf(t, a); r.QueuedCommit != headThree || r.BuildingGolden != "" {
+		t.Fatalf("the newer head is not owed after the first settled: %+v", r)
+	}
+
+	if _, err := a.RequestGoldenRebuild(ctx, rebuildRequest(t, headThree), headThree, g.ID, 4); err != nil {
+		t.Fatalf("the newer head's rebuild: %v", err)
+	}
+}
+
+// THE DEPLOYMENT'S CAP IS COUNTED IN THE TRANSACTION THAT SPENDS IT: a rebuild past it writes
+// nothing, its row still owing it.
+func TestARebuildPastTheCapWritesNothing(t *testing.T) {
+	ctx := t.Context()
+
+	a, _ := newWorkspaceAllocator(t)
+	registerApplicationBuilder(t, a)
+
+	old := operatorsGolden(t, a)
+
+	const otherRepo = int64(8888)
+
+	other := rebuildRequest(t, headTwo)
+	other.Scope, other.RepositoryID = "acme/other", otherRepo
+
+	for _, r := range []struct {
+		id    int64
+		scope string
+	}{{rebuildRepo, rebuildScope}, {otherRepo, "acme/other"}} {
+		if _, err := a.QueueGoldenRebuild(ctx, r.id, r.scope, headTwo, workspace.RebuildChanged); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if _, err := a.RequestGoldenRebuild(ctx, rebuildRequest(t, headTwo), headTwo, old.ID, 1); err != nil {
+		t.Fatal(err)
+	}
+
+	before := goldenCount(t, a)
+
+	if _, err := a.RequestGoldenRebuild(ctx, other, headTwo, "", 1); !errors.Is(err, ErrRebuildsAtCap) {
+		t.Fatalf("a rebuild past the cap = %v, want ErrRebuildsAtCap", err)
+	}
+
+	if after := goldenCount(t, a); after != before {
+		t.Fatalf("a rebuild past the cap recorded %d goldens", after-before)
+	}
+
+	r, _, err := a.GoldenRebuildOf(ctx, otherRepo)
+	if err != nil || r.QueuedCommit != headTwo || r.BuildingGolden != "" {
+		t.Fatalf("the refused repository's row: %+v, %v", r, err)
+	}
+
+	if _, err := a.RequestGoldenRebuild(ctx, other, headTwo, "", 2); err != nil {
+		t.Fatalf("under a cap of two: %v", err)
+	}
+}
+
+// A REFUSED REBUILD IS RECORDED AND OWED NO MORE AT ITS HEAD; only the one owed is refused.
+func TestARefusedRebuildIsRecorded(t *testing.T) {
+	ctx := t.Context()
+
+	a, _ := newWorkspaceAllocator(t)
+
+	if _, err := a.QueueGoldenRebuild(ctx, rebuildRepo, rebuildScope, headTwo, workspace.RebuildCadence); err != nil {
+		t.Fatal(err)
+	}
+
+	if refused, err := a.RefuseGoldenRebuild(ctx, rebuildRepo, headThree, "not owed"); err != nil || refused {
+		t.Fatalf("refusing a head not owed = %v, %v", refused, err)
+	}
+
+	if refused, err := a.RefuseGoldenRebuild(ctx, rebuildRepo, headTwo,
+		"its declaration no longer says rebuild"); err != nil || !refused {
+		t.Fatalf("RefuseGoldenRebuild = %v, %v", refused, err)
+	}
+
+	r := rebuildOf(t, a)
+	if r.QueuedCommit != "" || r.LastOutcome != workspace.RebuildRefused || r.FailedHead != headTwo ||
+		r.LastDetail != "its declaration no longer says rebuild" {
+		t.Fatalf("the row after the refusal: %+v", r)
+	}
+}
+
+// WHAT A ROW IS OWED IS HELD TO ITS WORDS, and a golden's rebuild to its declaration's.
+func TestARebuildIsHeldToItsWords(t *testing.T) {
+	ctx := t.Context()
+
+	a, _ := newWorkspaceAllocator(t)
+	registerApplicationBuilder(t, a)
+
+	for name, c := range map[string]struct {
+		id     int64
+		commit string
+		reason workspace.RebuildReason
+	}{
+		"no repository id": {0, headTwo, workspace.RebuildChanged},
+		"a short commit":   {rebuildRepo, "2222", workspace.RebuildChanged},
+		"a reason unknown": {rebuildRepo, headTwo, "whim"},
+	} {
+		if _, err := a.QueueGoldenRebuild(ctx, c.id, rebuildScope, c.commit, c.reason); !errors.Is(err,
+			ErrWorkspaceRefused) {
+			t.Errorf("%s: QueueGoldenRebuild = %v, want ErrWorkspaceRefused", name, err)
+		}
+	}
+
+	plain := rebuildRequest(t, appCommit)
+	plain.Application, plain.ApplicationCommit, plain.ApplicationDigest = "", "", ""
+
+	bad := rebuildRequest(t, appCommit)
+	bad.Rebuild = `{"when_changed":["/etc/passwd"]}`
+
+	for name, req := range map[string]GoldenBuildRequest{"a rebuild with no declaration": plain,
+		"a rebuild the rules refuse": bad} {
+		if _, _, err := a.RequestGoldenBuild(ctx, req); !errors.Is(err, ErrWorkspaceRefused) {
+			t.Errorf("%s: RequestGoldenBuild = %v, want ErrWorkspaceRefused", name, err)
+		}
+	}
+
+	if goldenCount(t, a) != 0 {
+		t.Fatal("a refused golden was recorded")
+	}
+}
