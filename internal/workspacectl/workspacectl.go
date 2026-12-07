@@ -1053,6 +1053,50 @@ func (c *Requests) newestGolden(ctx context.Context, repository string, reposito
 	}
 }
 
+// NewerGolden is ws's repository's newest golden of its own when ws was not restored from it
+// (#1588), with whether ws was restored from the deployment's base golden; nil when ws's golden
+// is its repository's newest, or its repository has none. A fork is its source's copy and
+// says what its source would.
+func (c *Requests) NewerGolden(ctx context.Context, ws workspace.Workspace) (*workspace.Golden, bool, error) {
+	if ws.GoldenID == "" || ws.RepositoryID <= 0 {
+		return nil, false, nil
+	}
+
+	published, err := c.alloc.PublishedGoldens(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+
+	var own newestOf
+
+	for i := range published {
+		g := &published[i]
+		if g.Kind == workspace.GoldenRepository && g.RepositoryID == ws.RepositoryID &&
+			strings.EqualFold(g.Scope, ws.Repository) {
+			if err := own.offer(g); err != nil {
+				return nil, false, err
+			}
+		}
+	}
+
+	if own.golden == nil || own.golden.ID == ws.GoldenID {
+		return nil, false, nil
+	}
+
+	from, err := c.alloc.Golden(ctx, ws.GoldenID)
+	if err != nil {
+		return nil, false, err
+	}
+
+	// A GOLDEN NEWER THAN THE NEWEST IS NOT OLDER: one published after it, retired since,
+	// is still what the workspace was restored from and the newest it could have been.
+	if from.Kind == workspace.GoldenRepository && from.PublishedAt >= own.golden.PublishedAt {
+		return nil, false, nil
+	}
+
+	return own.golden, from.Kind == workspace.GoldenBase, nil
+}
+
 // newestOf keeps the most recently published of the goldens it is offered.
 type newestOf struct {
 	golden *workspace.Golden
