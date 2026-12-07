@@ -3,6 +3,9 @@
 Converge a billet fleet from GitHub Actions with one `uses:` line. The action reaches your hosts, proves each one answers, runs the collection's fleet playbook, and in converge mode runs it a second time and fails unless every host reports `changed=0`.
 
 ```yaml
+- uses: actions/checkout@v6
+  with:
+    fetch-depth: 0                    # each host's recorded inventory is judged against this history
 - uses: billet-dev/billet/actions/converge-fleet@main
   with:
     mode: check                       # or converge

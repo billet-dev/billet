@@ -109,6 +109,7 @@
         billet_inventory_revision: "{{ billet_gate_case.revision }}"
         billet_inventory_commit: "{{ billet_gate_commits[billet_gate_case.commit_value] if billet_gate_case.commit_value is defined else '' }}"
         billet_inventory_allow_older: "{{ billet_gate_case.allow_older | default(false) }}"
+        billet_inventory_allow_diverged: "{{ billet_gate_case.allow_diverged | default(false) }}"
 
     - name: Record the inventory
       ansible.builtin.include_role:
@@ -118,6 +119,7 @@
         billet_inventory_revision: "{{ billet_gate_case.revision }}"
         billet_inventory_commit: "{{ billet_gate_commits[billet_gate_case.commit_value] if billet_gate_case.commit_value is defined else '' }}"
         billet_inventory_allow_older: "{{ billet_gate_case.allow_older | default(false) }}"
+        billet_inventory_allow_diverged: "{{ billet_gate_case.allow_diverged | default(false) }}"
 
     - name: Note the case applied
       ansible.builtin.set_fact:
