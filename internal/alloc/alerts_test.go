@@ -714,6 +714,9 @@ func TestReaderAlertsAreTheNewestWholeNoticesAPersonMaySee(t *testing.T) {
 	for i := range 10 {
 		fire(5+i, fmt.Sprint("s", i), leases[2].ID)
 	}
+	// acme/web: two notices at one instant, whose rows the outbox orders by their random ids.
+	fire(16, "t1", leases[1].ID)
+	fire(16, "t2", leases[1].ID)
 
 	api := func(repo string) bool { return repo == "acme/api" }
 	all := func(string) bool { return true }
@@ -739,14 +742,23 @@ func TestReaderAlertsAreTheNewestWholeNoticesAPersonMaySee(t *testing.T) {
 		if got := read(api, 100, page); got != "p@acme/api,p@acme/api,q@acme/api,q@acme/api" {
 			t.Errorf("page %d: acme/api's notices = %s; want its four rows, the newest first", page, got)
 		}
-		// A NOTICE IS WHOLE, its every destination's row.
-		if got := read(all, 1, page); got != "s9@acme/secret,s9@acme/secret" {
-			t.Errorf("page %d: everyone's newest notice = %s; want s9's two rows", page, got)
+		// A NOTICE IS WHOLE, its every destination's row, beside another at its very instant.
+		if got := read(all, 1, page); got != "t1@acme/web,t1@acme/web" && got != "t2@acme/web,t2@acme/web" {
+			t.Errorf("page %d: everyone's newest notice = %s; want t1's or t2's two rows, whole", page, got)
+		}
+		if got := read(all, 2, page); strings.Count(got, "t1@acme/web") != 2 || strings.Count(got, "t2@acme/web") != 2 ||
+			strings.Count(got, ",") != 3 {
+			t.Errorf("page %d: everyone's two newest notices = %s; want t1's and t2's two rows each", page, got)
 		}
 		// EVERY REPOSITORY'S, AND NONE OF THE ORPHAN'S.
-		if got := read(all, 100, page); strings.Count(got, ",")+1 != 2*(2+1+10) || strings.Contains(got, "@,") {
-			t.Errorf("page %d: every notice = %s; want 26 rows, none of the orphan's", page, got)
+		if got := read(all, 100, page); strings.Count(got, ",")+1 != 2*(2+1+10+2) || strings.Contains(got, "@,") {
+			t.Errorf("page %d: every notice = %s; want 30 rows, none of the orphan's", page, got)
 		}
+	}
+
+	// NOTHING ASKED IS NOTHING READ.
+	if got := read(all, 0, 500); got != "" {
+		t.Errorf("no notices asked = %s; want none", got)
 	}
 
 	states, _, err := a.ReaderAlerts(t.Context(), api, 1)
