@@ -96,6 +96,14 @@ func requestAddress(r *http.Request) string {
 	return host
 }
 
+// loopback says address is this host's own, a proxy's or a tunnel's in front of the edge, so
+// where a request really came from cannot be told.
+func loopback(address string) bool {
+	ip := net.ParseIP(address)
+
+	return ip != nil && ip.IsLoopback()
+}
+
 // newUserCode draws XXXX-XXXX from the alphabet.
 func newUserCode() (string, error) {
 	var b strings.Builder
@@ -431,7 +439,7 @@ func (s *Server) deviceLookup(w http.ResponseWriter, g *webauth.Grant, f url.Val
 	}
 
 	page := deviceConfirmPage{Person: personName(g.Principal), UserCode: d.userCode, Address: d.address,
-		Elsewhere: from != d.address, AskedAt: d.askedAt.UTC().Format(time.RFC1123), Resource: d.resource,
+		Elsewhere: from != d.address, Unsure: loopback(d.address), AskedAt: d.askedAt.UTC().Format(time.RFC1123), Resource: d.resource,
 		FormToken: s.formToken("device-confirm", session, d.id, d.expires)}
 	b.mu.Unlock()
 

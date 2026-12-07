@@ -68,8 +68,8 @@ type Schedules interface {
 // MCP never sets (#1321).
 const PermissionBypass = string(schedule.PermissionBypass)
 
-// PermissionAuto is the mode MCP saves a schedule in only paused, awaiting its owner's
-// confirmation outside MCP (#1321).
+// PermissionAuto is the default mode, one of those anything but a schedule's owner's own hand
+// saves a schedule in only paused, awaiting their confirmation (Unattended, #1321, #1623).
 const PermissionAuto = string(schedule.PermissionAuto)
 
 // ScheduleOps decides who may act on which schedule, and acts through the backend: a schedule
@@ -216,7 +216,7 @@ func (o *ScheduleOps) Create(ctx context.Context, g *webauth.Grant, req Schedule
 }
 
 // CreateGuarded is Create, its parsed request given to decide first: refused, or recorded paused,
-// awaiting its owner's confirmation outside the caller (MCP's create in auto, #1321).
+// awaiting its owner's confirmation outside the caller (PausedUnconfirmed, #1321, #1623).
 func (o *ScheduleOps) CreateGuarded(ctx context.Context, g *webauth.Grant, req ScheduleRequest,
 	decide func(*ScheduleCreate) *Refusal,
 ) (ScheduleResponse, error) {

@@ -104,9 +104,9 @@ func TestOnlyTheOwnersOwnHandGivesATask(t *testing.T) {
 	recorded := len(ws.createdFor)
 	ws.amu.Unlock()
 
-	ws.mu.Lock()
+	ws.fakeWorkspaces.mu.Lock()
 	given := len(ws.created)
-	ws.mu.Unlock()
+	ws.fakeWorkspaces.mu.Unlock()
 
 	if recorded != 1 || given != 0 {
 		t.Errorf("another client's create recorded %d asks and gave %d tasks, want it recorded alone", recorded, given)
@@ -158,10 +158,19 @@ func TestOnlyTheOwnersOwnHandConfirmsASchedule(t *testing.T) {
 			a := schedulesAPI(t, f)
 			g := clientToken(t, tc.client)
 
-			if code, body := send(t, a, g, http.MethodPost, "/api/v1/schedules", "/api/v1/schedules", create); code !=
-				http.StatusCreated || len(f.created) != 1 || f.created[0].Paused != tc.refused {
-				t.Errorf("a create in auto answered %d %s, created %+v, want it paused %t", code, body, f.created,
-					tc.refused)
+			// IN AUTO, AND IN acceptEdits, WHOSE AGENT ALSO WORKS WITH NOBODY THERE.
+			edits := strings.Replace(create, `"prompt":"Fix it.",`, `"prompt":"Fix it.","permission_mode":"acceptEdits",`, 1)
+
+			for i, body := range []string{create, edits} {
+				if code, answer := send(t, a, g, http.MethodPost, "/api/v1/schedules", "/api/v1/schedules", body); code !=
+					http.StatusCreated || len(f.created) != i+1 || f.created[i].Paused != tc.refused {
+					t.Errorf("a create %s answered %d %s, created %+v, want it paused %t", body, code, answer, f.created,
+						tc.refused)
+				}
+			}
+
+			if len(f.created) == 2 && f.created[1].PermissionMode != schedule.PermissionAcceptEdits {
+				t.Fatalf("the second create is in %s, want acceptEdits", f.created[1].PermissionMode)
 			}
 
 			s := f.rows[scheduleID(1)]
