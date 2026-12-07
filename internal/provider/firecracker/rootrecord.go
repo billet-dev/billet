@@ -107,8 +107,14 @@ func (p *Provider) reservationFile(id string) string {
 func (p *Provider) recordRoot(id string, record rootRecord) error {
 	// ONLY WHAT READS BACK AS IT IS: a store's id this could not parse would leave a record
 	// every cleanup refuses, so the launch is refused before its clone instead.
-	if back, err := parseRootRecord([]byte(record.encode())); err != nil || back != record {
-		return fmt.Errorf("firecracker: the root record of %s cannot name %s: %v", id, bounded(record.store), err)
+	back, err := parseRootRecord([]byte(record.encode()))
+	if err != nil {
+		return fmt.Errorf("firecracker: the root record of %s cannot name %s: %w", id, bounded(record.store), err)
+	}
+
+	if back != record {
+		return fmt.Errorf("firecracker: the root record of %s cannot name %s: it reads back as %s", id,
+			bounded(record.store), bounded(back.store))
 	}
 
 	dir := filepath.Dir(p.rootRecordFile(id))
