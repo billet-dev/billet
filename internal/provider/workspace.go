@@ -112,6 +112,9 @@ func (e *ForkRefused) Is(target error) bool { return target == ErrForkRefused }
 // workspace's own, as the host recorded it.
 type CheckoutClone struct {
 	Ref string
+	// Setup asks the guest to run its repository's setup once the clone is done (#1588), as
+	// a launch from the deployment's base golden does.
+	Setup bool
 }
 
 // CloneOutcome is what became of a workspace's clone, as its guest says: the guest's
@@ -449,9 +452,9 @@ var (
 	// ErrGenerationNotExpected is a generation that is not the one the evidence
 	// names, or a resume given no evidence.
 	ErrGenerationNotExpected = errors.New("the generation is not the one the evidence names")
-	// ErrSuspendAborted is a suspend that failed and was undone: the generation is
-	// unusable and the original VMM is proved running again, behind nothing. Any
-	// other suspend error is could-not-tell.
+	// ErrSuspendAborted is a suspend that failed and left nothing of itself: refused before
+	// it touched the workspace, or undone, its VMM proved running again behind nothing. The
+	// generation is unusable. Any other suspend error is could-not-tell.
 	ErrSuspendAborted = errors.New("the suspend failed and the workspace runs on")
 )
 
@@ -555,8 +558,8 @@ type WorkspaceSuspender interface {
 	// guest's barrier, its memory and state sealed through req.Sealer, records it
 	// durably, and only then stops the VMM, keeping its disks. It answers the
 	// generation's evidence and how far the stop got; ErrSuspendAborted is a failure
-	// that was undone, its guest released with the home it had, and any other error is
-	// could-not-tell.
+	// that left nothing of itself, refused before it touched the workspace or undone, its
+	// guest released with the home it had, and any other error is could-not-tell.
 	SuspendWorkspace(ctx context.Context, req SuspendRequest) (GenerationEvidence, Teardown, error)
 
 	// ResumeWorkspace runs the generation want names in a new VMM for spec, its memory
@@ -650,6 +653,19 @@ type AgentStarter interface {
 	// answer comes on, unread. Only a workspace's VMM proved unique and released is reached.
 	// It writes the request once: whatever follows, the caller asks again only as a new ask.
 	OpenAgentStart(ctx context.Context, instance string, restart bool) (io.ReadWriteCloser, error)
+}
+
+// AgentTasker is a backend that asks a running workspace's guest for its owner's task for its
+// coding agent (#1623, internal/guestcheckout's RequestTask): the conversation's next turn, in
+// mode, ending a session whose agent says it is working only where interrupt.
+//
+// AN OPTIONAL CAPABILITY WHOSE ABSENCE REFUSES, as AgentStarter's is.
+type AgentTasker interface {
+	// OpenAgentTask reaches instance's guest's checkout service as OpenAgentStart does, writes the
+	// one request the task is, once, and answers the connection the guest's one answer comes on,
+	// unread. A task that is not one (a prompt or a mode guestcheckout.Task.Check refuses) is
+	// refused before anything is dialled. The prompt is never logged.
+	OpenAgentTask(ctx context.Context, instance, prompt, mode string, interrupt bool) (io.ReadWriteCloser, error)
 }
 
 // ErrGuestCannotPublish is a workspace whose golden's guest cannot publish a branch (#1321):

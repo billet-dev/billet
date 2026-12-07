@@ -632,7 +632,8 @@ func (a *whoAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	id, _ := g.Principal.GitHubID()
 	encodeAnswer(w, map[string]any{"subject": g.Principal.Subject, "kind": g.Principal.Kind,
 		"repositories": g.Scope().Repositories(), "owners": g.Scope().Owners(), "github": login, "github_id": id,
-		"application": g.Principal.ApplicationID, "key": g.Principal.KeyID, "scopes": g.Scopes})
+		"application": g.Principal.ApplicationID, "key": g.Principal.KeyID, "scopes": g.Scopes,
+		"own_hand": g.OwnHand(), "token_client": g.Principal.TokenClient})
 }
 
 type rig struct {

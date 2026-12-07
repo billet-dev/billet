@@ -320,6 +320,13 @@ func (p *Plane) WorkspaceCommand(
 		pend.minWire = max(pend.minWire, nodeapi.VersionWorkspaceClone)
 	}
 
+	// AND A CLONE ASKING ITS REPOSITORY'S SETUP ONLY TO A PROCESS THAT ASKS IT
+	// (VersionWorkspaceSetup, #1588): an older one would drop the ask unread, whichever caller
+	// forgot to say so.
+	if body.Clone != nil && body.Clone.Setup {
+		pend.minWire = max(pend.minWire, nodeapi.VersionWorkspaceSetup)
+	}
+
 	// AN APPLICATION'S BUILD, ITS POLL AND ITS TOKEN ONLY TO A PROCESS THAT KNOWS THEM
 	// (VersionApplicationGolden, #518): an older one would build the image alone, which a
 	// golden recording an application must never be.

@@ -201,6 +201,7 @@ func runCheck(ctx context.Context, env cli.Env, opts checkOptions) (checkReport,
 	// this host is the answer to why a rollout is refusing it, and a guard older
 	// than a day is one somebody has forgotten.
 	checkGuard(env)
+	checkInventory(env)
 
 	if runtime.GOOS == "linux" {
 		reportNeedrestart(ctx, env.Stdout, "/")

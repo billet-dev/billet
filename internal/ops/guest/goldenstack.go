@@ -131,6 +131,10 @@ type dockerCLI struct {
 	// test's dockerd is already running, and is neither configured nor required to keep its
 	// containers.
 	startUnit bool
+	// startPlain starts docker.service as the image configures it and waits for it to
+	// answer, requiring nothing of it and restarting nothing: a workspace's setup (#1588),
+	// whose dockerd its owner may already use and which no fork carries.
+	startPlain bool
 	// systemctl is systemctl's path; empty is the guest's.
 	systemctl string
 }
@@ -186,6 +190,10 @@ func (d *dockerCLI) Start(ctx context.Context) error {
 			return err
 		}
 
+		if _, err := runBounded(ctx, "/", nil, d.systemctlBin(), "start", "docker.service"); err != nil {
+			return err
+		}
+	} else if d.startPlain {
 		if _, err := runBounded(ctx, "/", nil, d.systemctlBin(), "start", "docker.service"); err != nil {
 			return err
 		}
@@ -637,4 +645,15 @@ func loopbackTarget(raw string) (string, string) {
 	}
 
 	return port, path
+}
+
+// carriesStack is whether an application's golden carries a warm stack across a fork, from
+// the declaration its build recorded (read): a declaration of commands alone (#1588) records
+// none, and a barrier told to carry one would refuse every fork of it for a record never
+// written. One whose declaration cannot be read carries one, so its barrier refuses, as
+// its claim does.
+func carriesStack(read func() (goldenspec.Spec, error)) bool {
+	spec, err := read()
+
+	return err != nil || !spec.Stackless()
 }

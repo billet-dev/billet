@@ -1,6 +1,7 @@
 package state
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"database/sql"
@@ -707,4 +708,99 @@ func BuildLogMatch(must, mustNot []string) (string, error) {
 	}
 
 	return b.String(), nil
+}
+
+// LogLeaseChunk is one chunk of a job's log as the index holds it: where its lines begin,
+// how many it holds, and which step they are in, by its number and the name the runner's
+// own log gave it, which the job could have written.
+type LogLeaseChunk struct {
+	FirstLine, Lines, Step int64
+	StepName               string
+}
+
+// ReadLogIndexLease is a job's chunks in line order, from every day the index holds from
+// since's to until's (every day after since's for a zero until), at most limit of them, and
+// whether limit cut them short. A chunk a node re-shipped on a later day is answered once.
+// Nothing held is no chunks; an index this host does not hold is ErrLogIndexAbsent, which is
+// could-not-tell. It opens each file for reading only, as a search does.
+func ReadLogIndexLease(ctx context.Context, dir, lease string, since, until time.Time, limit int,
+) ([]LogLeaseChunk, bool, error) {
+	days, err := logIndexDays(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, false, ErrLogIndexAbsent
+	}
+
+	if err != nil {
+		return nil, false, err
+	}
+
+	first, last := since.UTC().Format(time.DateOnly), ""
+	if !until.IsZero() {
+		last = until.UTC().Format(time.DateOnly)
+	}
+	byLine := map[int64]LogLeaseChunk{}
+
+	for _, day := range days {
+		if day < first || (last != "" && day > last) {
+			continue
+		}
+
+		if err := readLeaseDay(ctx, filepath.Join(dir, day+".db"), lease, limit, byLine); err != nil {
+			return nil, false, err
+		}
+	}
+
+	out := make([]LogLeaseChunk, 0, len(byLine))
+	for _, c := range byLine {
+		out = append(out, c)
+	}
+
+	slices.SortFunc(out, func(a, b LogLeaseChunk) int { return cmp.Compare(a.FirstLine, b.FirstLine) })
+
+	if len(out) > limit {
+		return out[:limit], true, nil
+	}
+
+	return out, false, nil
+}
+
+// readLeaseDay adds one day's chunks of lease to byLine. A day removed or not yet made holds
+// none, as it does for a search (matchLogDay).
+func readLeaseDay(ctx context.Context, path, lease string, limit int, byLine map[int64]LogLeaseChunk) error {
+	db, err := sql.Open("sqlite", dsnWith(path, map[string]string{"mode": "ro"}, "busy_timeout(5000)", "query_only(ON)"))
+	if err != nil {
+		return fmt.Errorf("state: open a day of the log index: %w", err)
+	}
+	defer db.Close()
+
+	db.SetMaxOpenConns(1)
+
+	match := func() (*sql.Rows, error) {
+		return db.QueryContext(ctx, `SELECT c.first_line, c.lines, c.step, c.step_name FROM chunks c JOIN jobs j ON j.job = c.job WHERE j.lease = ? ORDER BY c.first_line LIMIT ?`, lease, limit+1) //billet:ignore rawsql // the log index is not the ledger, and shares nothing with it
+	}
+
+	rows, found, err := matchLogDay(path, match, func() (int, int, error) { return logDaySchema(ctx, db) })
+	if err != nil {
+		return fmt.Errorf("state: read a job's chunks in the log index: %w", err)
+	}
+
+	if !found {
+		return nil
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var c LogLeaseChunk
+		if err := rows.Scan(&c.FirstLine, &c.Lines, &c.Step, &c.StepName); err != nil {
+			return fmt.Errorf("state: read a job's chunks in the log index: %w", err)
+		}
+
+		byLine[c.FirstLine] = c
+	}
+
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("state: read a job's chunks in the log index: %w", err)
+	}
+
+	return nil
 }

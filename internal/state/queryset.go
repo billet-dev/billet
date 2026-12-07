@@ -440,6 +440,8 @@ type ReadOps interface {
 	CountProvedHomesOfOwner(ctx context.Context, arg ledgerdb.CountProvedHomesOfOwnerParams) (int64, error)
 	CountOpenWorkspacesNamed(ctx context.Context, arg ledgerdb.CountOpenWorkspacesNamedParams) (int64, error)
 	ReadWorkspaceTask(ctx context.Context, workspaceID string) (ledgerdb.WorkspaceTask, error)
+	ReadOpenWorkspaceTaskRequest(ctx context.Context, workspaceID string) (ledgerdb.WorkspaceTaskRequest, error)
+	ReadWorkspaceTaskRequest(ctx context.Context, id string) (ledgerdb.WorkspaceTaskRequest, error)
 	// Browser contexts (migration 102, #1023).
 	ReadBrowserContext(ctx context.Context, id string) (ledgerdb.BrowserContext, error)
 	ReadBrowserContextByExternalID(ctx context.Context,
@@ -831,6 +833,8 @@ type WriteOps interface {
 	InsertWorkspaceTask(ctx context.Context, arg ledgerdb.InsertWorkspaceTaskParams) error
 	DeleteWorkspaceTask(ctx context.Context, workspaceID string) error
 	FenceWorkspaceComputeUnsent(ctx context.Context, id string) (int64, error)
+	InsertWorkspaceTaskRequest(ctx context.Context, arg ledgerdb.InsertWorkspaceTaskRequestParams) error
+	DecideWorkspaceTaskRequest(ctx context.Context, arg ledgerdb.DecideWorkspaceTaskRequestParams) (int64, error)
 	RecordBrowserSessionActivity(ctx context.Context, arg ledgerdb.RecordBrowserSessionActivityParams) (int64, error)
 	RecordNodeBrowserCapability(ctx context.Context, arg ledgerdb.RecordNodeBrowserCapabilityParams) error
 	RecordNodeGuestImages(ctx context.Context, arg ledgerdb.RecordNodeGuestImagesParams) error

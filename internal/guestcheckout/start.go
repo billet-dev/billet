@@ -2,6 +2,7 @@ package guestcheckout
 
 import (
 	"context"
+	"io"
 	"regexp"
 )
 
@@ -18,10 +19,18 @@ import (
 
 // Starter is what an owner's start acts on: the guest's agent, or a test's.
 type Starter interface {
-	// Admit judges an owner's start, a restart when restart says so, within ctx: a refusal's
-	// reason from the closed set, or the start to carry out and the identity it is recorded
-	// under. Admit is asked holding the one start at a time, and the start runs holding it.
-	Admit(ctx context.Context, restart bool) Admission
+	// Admit judges an owner's start, as ask says it, within ctx: a refusal's reason from the
+	// closed set, or the start to carry out and the identity it is recorded under. Admit is asked
+	// holding the one start at a time, and the start runs holding it.
+	Admit(ctx context.Context, ask StartAsk) Admission
+}
+
+// StartAsk is what an owner asked of the agent: a start, a restart (one that may still run, its
+// session ended first), or a task its conversation is asked next (#1623), which a task's
+// Interrupt alone lets end an agent that says it is working.
+type StartAsk struct {
+	Restart bool
+	Task    *Task
 }
 
 // Admission is an owner's start admitted or refused: Why, one of the unsettled reasons, refuses
@@ -65,7 +74,7 @@ func (s *Server) takeSlot(ctx context.Context) (func(), error) {
 // holding the slot, within AgentStartBound and the service's own life, never the connection's,
 // which ends with the answer. The caller writes the answer first, and launches the start only once
 // it was written: a start whose asker never heard it accepted is abandoned, never carried out.
-func (s *Server) startAgent(ctx context.Context, restart bool) (Report, func(answered bool)) {
+func (s *Server) startAgent(ctx context.Context, ask StartAsk) (Report, func(answered bool)) {
 	if s.Starter == nil {
 		return unsettled(WhyNoAgent), nil
 	}
@@ -79,7 +88,7 @@ func (s *Server) startAgent(ctx context.Context, restart bool) (Report, func(ans
 	}
 
 	admitCtx, cancel := context.WithTimeout(ctx, AnswerBound-requestBound)
-	a := s.Starter.Admit(admitCtx, restart)
+	a := s.Starter.Admit(admitCtx, ask)
 
 	cancel()
 
@@ -124,6 +133,28 @@ func (s *Server) startAgent(ctx context.Context, restart bool) (Report, func(ans
 			}
 		}()
 	}
+}
+
+// carryStart answers an owner's start, restart or task as ask says it, and launches an admitted one
+// once its answer is written. CARRIED OUT ONLY ONCE ITS ACCEPTANCE IS WRITTEN: a start whose asker
+// never heard it is abandoned (#1462). AND NEVER BESIDE A SUSPENSION'S BARRIER (#514), which ends
+// the agent and starts it on its own way back: refused while the barrier holds the guest.
+func (s *Server) carryStart(ctx context.Context, stream io.Writer, d deadliner, ask StartAsk) error {
+	var launch func(answered bool)
+
+	rep := s.outsideBarrier(func() Report {
+		r, l := s.startAgent(ctx, ask)
+		launch = l
+
+		return r
+	})
+	err := s.write(stream, d, rep)
+
+	if launch != nil {
+		launch(err == nil)
+	}
+
+	return err
 }
 
 // WaitStarts returns once every owner's start the server admitted has ended.

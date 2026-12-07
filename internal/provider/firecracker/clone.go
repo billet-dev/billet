@@ -23,6 +23,14 @@ var _ provider.CloneReporter = (*Provider)(nil)
 // so its absence then is final.
 const checkoutCloneKey = "checkout-clone"
 
+// workspaceSetupKey is the metadata key that asks the guest to run its repository's setup
+// once its clone is done (#1588), and workspaceSetupAsked its one value; empty, or absent,
+// asks none.
+const (
+	workspaceSetupKey   = "workspace-setup"
+	workspaceSetupAsked = "1"
+)
+
 // cloneStatusBound bounds one ask of the guest's status service: the connection, its
 // handshake and the one line each way. Short, since a node answers its commands one at a
 // time and an ask the guest leaves unanswered holds up the next.
@@ -92,6 +100,10 @@ func (p *Provider) askCloneLocked(ctx context.Context, j jail, res *resources, c
 			}
 		}
 
+		if err := p.mergeMetadataLocked(ctx, j, workspaceSetupKey, "", "repository's setup"); err != nil {
+			return fmt.Errorf("%w: withdraw the setup's request: %w", errCloneUnasked, err)
+		}
+
 		if err := p.mergeMetadataLocked(ctx, j, checkoutCloneKey, "", "checkout's clone"); err != nil {
 			return fmt.Errorf("%w: withdraw the request: %w", errCloneUnasked, err)
 		}
@@ -111,6 +123,18 @@ func (p *Provider) askCloneLocked(ctx context.Context, j jail, res *resources, c
 		if err := p.writeResources(j, *res); err != nil {
 			return fmt.Errorf("%w: %w", errCloneUnasked, err)
 		}
+	}
+
+	// THE SETUP WITH ITS CLONE (#1588), written before the clone's request and withdrawn with
+	// it: the guest reads both only once it is told its checkout, and runs the setup only
+	// after the clone.
+	setup := ""
+	if clone != nil && clone.Setup {
+		setup = workspaceSetupAsked
+	}
+
+	if err := p.mergeMetadataLocked(ctx, j, workspaceSetupKey, setup, "repository's setup"); err != nil {
+		return fmt.Errorf("%w: %w", errCloneUnasked, err)
 	}
 
 	if err := p.mergeMetadataLocked(ctx, j, checkoutCloneKey, doc, "checkout's clone"); err != nil {

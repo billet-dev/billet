@@ -58,6 +58,17 @@ for play in plays:
         sys.exit(f"fleet-playbook-check: the {play['hosts']} play's first pre_task is not the exclusion's preparation (tasks_from: prepare-exclusion)")
     if first.get("tags") != ["always"] or (guard.get("apply") or {}).get("tags") != ["always"]:
         sys.exit(f"fleet-playbook-check: the {play['hosts']} play's preparation is not tagged always on the include and on what it includes; a run under --tags could skip it")
+    # NEVER BACKWARDS (#1651): the inventory is judged right after the exclusion and
+    # before any role, and recorded as the play's last task, each tagged always.
+    def included(task, tasks_from):
+        inc = task.get("ansible.builtin.include_role") or task.get("include_role") or {}
+        return (inc.get("name") == "junioryono.billet.host" and inc.get("tasks_from") == tasks_from
+                and task.get("tags") == ["always"] and (inc.get("apply") or {}).get("tags") == ["always"])
+    if len(pre) != 2 or not included(pre[1], "inventory-judge"):
+        sys.exit(f"fleet-playbook-check: the {play['hosts']} play does not judge the inventory (tasks_from: inventory-judge, tagged always) right after the exclusion and before its roles")
+    post = play.get("post_tasks") or []
+    if not post or not included(post[-1], "inventory-record"):
+        sys.exit(f"fleet-playbook-check: the {play['hosts']} play's last task does not record the inventory (tasks_from: inventory-record, tagged always)")
     roles = [r["role"] if isinstance(r, dict) else r for r in play.get("roles", [])]
     if roles != want[play["hosts"]]:
         sys.exit(f"fleet-playbook-check: the {play['hosts']} play runs {roles}, want {want[play['hosts']]}")

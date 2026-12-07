@@ -1,0 +1,373 @@
+//go:build linux
+
+package firecracker
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
+)
+
+// A SCRATCH IS MADE AND REMOVED ON A REAL KERNEL AS THE FAKES SAY (#514): losetup's JSON listing
+// names its loop device by its file, plainly while the file is there and marked deleted once it
+// is not; dmsetup reads its table on standard input; the kernel's own table names the mapping
+// by its device-mapper name, and no longer once it is removed; the ext4 on it mounts, takes a
+// file owned by another account, and holds none of it in plain in the file behind it; and the
+// removal leaves no mapping, no loop device and no file.
+//
+// Opt-in (BILLET_REAL_SCRATCH=1), as root on a Linux host with dm_crypt loaded, on the shared
+// test host only: it makes a loop device and a mapping, named from its own tag, and removes them.
+// Measured passing on billet-testenv on 2026-12-06 (Ubuntu 24.04, dm_crypt loaded for the run).
+func TestARealScratchIsMadeAndRemovedAsTheFakesSay(t *testing.T) {
+	if os.Getenv("BILLET_REAL_SCRATCH") != "1" {
+		t.Skip("set BILLET_REAL_SCRATCH=1, as root with dm_crypt loaded, to make a real scratch")
+	}
+
+	if os.Geteuid() != 0 {
+		t.Fatal("a real scratch is made as root")
+	}
+
+	p := &Provider{
+		scratchDir: t.TempDir(), sysBlock: "/sys/block", mapperDir: "/dev/mapper", dmCrypt: dmCryptModule,
+		run: execRunner, runInput: execRunnerInput, lookPath: exec.LookPath, bootWait: time.Minute,
+	}
+
+	if err := p.ScratchReady(); err != nil {
+		t.Fatalf("ScratchReady on this host: %v", err)
+	}
+
+	// A COMPUTE'S NAME OF ITS OWN, never one a node here could hold.
+	instance := "billet-0e0e0e0e" + strings.Repeat("0", 20) + "514c"
+
+	s, err := p.scratchFor(instance)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// ON A CONTEXT OF ITS OWN: t.Context is canceled before a cleanup runs.
+	t.Cleanup(func() {
+		if err := p.removeScratch(context.WithoutCancel(t.Context()), s); err != nil {
+			t.Errorf("the cleanup's removal of the scratch: %v", err)
+		}
+	})
+
+	const size = 64 << 20
+
+	if err := p.makeScratch(t.Context(), s, size); err != nil {
+		t.Fatalf("makeScratch: %v", err)
+	}
+
+	if exists, err := p.mappingExists(s.Mapper); err != nil || !exists {
+		t.Fatalf("the kernel's table names the mapping %s: %t, %v", s.Mapper, exists, err)
+	}
+
+	loops, err := p.scratchLoops(t.Context(), s.File)
+	if err != nil || len(loops) != 1 {
+		t.Fatalf("losetup's listing of the scratch's loop device = %v, %v; want one", loops, err)
+	}
+
+	t.Logf("measured: the scratch %s on %s, mapped %s", s.File, loops[0], s.Mapper)
+
+	// THE FILESYSTEM MOUNTS AND TAKES ANOTHER ACCOUNT'S FILE, as a jailed VMM's would be.
+	mnt := t.TempDir()
+	if err := unix.Mount(p.scratchDevice(s), mnt, "ext4", unix.MS_NOSUID|unix.MS_NODEV|unix.MS_NOEXEC, ""); err != nil {
+		t.Fatalf("mount the scratch: %v", err)
+	}
+
+	mounted := true
+
+	t.Cleanup(func() {
+		if mounted {
+			if err := unix.Unmount(mnt, 0); err != nil {
+				t.Errorf("the cleanup's unmount of the scratch: %v", err)
+			}
+		}
+	})
+
+	if err := os.Chown(mnt, 65534, 65534); err != nil {
+		t.Fatalf("give the scratch's root to another account: %v", err)
+	}
+
+	marker := []byte("billet-514-plaintext-marker-" + strings.Repeat("x", 64))
+	if err := os.WriteFile(filepath.Join(mnt, "memory"), marker, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := unix.Unmount(mnt, 0); err != nil {
+		t.Fatalf("unmount the scratch: %v", err)
+	}
+
+	mounted = false
+
+	unix.Sync()
+
+	backing, err := os.ReadFile(s.File)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if bytes.Contains(backing, marker) {
+		t.Error("THE SCRATCH'S FILE HOLDS PLAINTEXT: the marker written through the mapping is in it")
+	}
+
+	// A FILE REMOVED UNDER ITS LOOP DEVICE IS STILL FOUND, marked deleted.
+	if err := os.Remove(s.File); err != nil {
+		t.Fatal(err)
+	}
+
+	if loops, err := p.scratchLoops(t.Context(), s.File); err != nil || len(loops) != 1 {
+		t.Fatalf("losetup's listing of a removed scratch's loop device = %v, %v; want one", loops, err)
+	}
+
+	if err := p.removeScratch(t.Context(), s); err != nil {
+		t.Fatalf("removeScratch: %v", err)
+	}
+
+	if exists, err := p.mappingExists(s.Mapper); err != nil || exists {
+		t.Errorf("the kernel's table after the removal names the mapping: %t, %v", exists, err)
+	}
+
+	if loops, err := p.scratchLoops(t.Context(), s.File); err != nil || len(loops) != 0 {
+		t.Errorf("losetup's listing after the removal = %v, %v; want none", loops, err)
+	}
+}
+
+// A SCRATCH IS MOUNTED INSIDE ANOTHER PROCESS'S OWN MOUNT NAMESPACE, AND NOWHERE ELSE (#514): the
+// production mountInVMM, from a thread that joined that namespace, mounts it there owned by the
+// account asked, the host's own mount table never naming it; unmountInVMM takes it away, and asked
+// again finds nothing to take; and statfsFree reads what statfs says.
+//
+// Opt-in as TestARealScratchIsMadeAndRemovedAsTheFakesSay is, its process of another namespace
+// `unshare --mount` running `sleep`.
+func TestARealScratchIsMountedInsideAnotherNamespace(t *testing.T) {
+	if os.Getenv("BILLET_REAL_SCRATCH") != "1" {
+		t.Skip("set BILLET_REAL_SCRATCH=1, as root with dm_crypt loaded, to make a real scratch")
+	}
+
+	p := &Provider{
+		scratchDir: t.TempDir(), sysBlock: "/sys/block", mapperDir: "/dev/mapper", dmCrypt: dmCryptModule,
+		run: execRunner, runInput: execRunnerInput, lookPath: exec.LookPath, bootWait: time.Minute,
+	}
+
+	instance := "billet-0e0e0e0e" + strings.Repeat("0", 20) + "514d"
+
+	s, err := p.scratchFor(instance)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		if err := p.removeScratch(context.WithoutCancel(t.Context()), s); err != nil {
+			t.Errorf("the cleanup's removal of the scratch: %v", err)
+		}
+	})
+
+	if err := p.makeScratch(t.Context(), s, 64<<20); err != nil {
+		t.Fatalf("makeScratch: %v", err)
+	}
+
+	other := exec.CommandContext(t.Context(), "unshare", "--mount", "--propagation", "private", "sleep", "120")
+	if err := other.Start(); err != nil {
+		t.Fatalf("start a process of another mount namespace: %v", err)
+	}
+
+	// ITS END IS A KILL, which Wait answers as one: only that it ended is wanted.
+	t.Cleanup(func() {
+		if err := other.Process.Kill(); err != nil {
+			t.Logf("kill the process of another namespace: %v", err)
+		}
+
+		if err := other.Wait(); err != nil {
+			t.Logf("the process of another namespace ended: %v", err)
+		}
+	})
+
+	// ITS OWN NAMESPACE, once unshare has made it and exec'd sleep.
+	self, err := os.Readlink("/proc/self/ns/mnt")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	deadline := time.Now().Add(10 * time.Second)
+
+	for {
+		ns, err := os.Readlink(fmt.Sprintf("/proc/%d/ns/mnt", other.Process.Pid))
+		if err == nil && ns != self {
+			break
+		}
+
+		if time.Now().After(deadline) {
+			t.Fatalf("the process never had a mount namespace of its own: %v", err)
+		}
+
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	// A TARGET THAT IS A LINK IS REFUSED, and nothing is mounted where it points.
+	elsewhere := t.TempDir()
+	link := filepath.Join(t.TempDir(), "link")
+
+	if err := os.Symlink(elsewhere, link); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := mountInVMM(other.Process.Pid, p.scratchDevice(s), link, 65534, 65534); !errors.Is(err, unix.ELOOP) {
+		t.Errorf("mountInVMM at a link = %v, want ELOOP", err)
+	}
+
+	if theirs, err := os.ReadFile(fmt.Sprintf("/proc/%d/mountinfo", other.Process.Pid)); err != nil ||
+		strings.Contains(string(theirs), " "+elsewhere+" ") || strings.Contains(string(theirs), " "+link+" ") {
+		t.Errorf("a mount at a link reached its namespace (%v)", err)
+	}
+
+	target := t.TempDir()
+
+	if err := mountInVMM(other.Process.Pid, p.scratchDevice(s), target, 65534, 65534); err != nil {
+		t.Fatalf("mountInVMM: %v", err)
+	}
+
+	theirs, err := os.ReadFile(fmt.Sprintf("/proc/%d/mountinfo", other.Process.Pid))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ours, err := os.ReadFile("/proc/self/mountinfo")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !strings.Contains(string(theirs), " "+target+" ") || strings.Contains(string(ours), " "+target+" ") {
+		t.Errorf("the scratch is mounted in its namespace %t and in the host's %t, want only the first",
+			strings.Contains(string(theirs), " "+target+" "), strings.Contains(string(ours), " "+target+" "))
+	}
+
+	// PROVED THE SCRATCH AS THAT NAMESPACE SEES IT, and another directory proved not.
+	view := fmt.Sprintf("/proc/%d/root", other.Process.Pid)
+	if err := scratchMountedIn(view, target, p.scratchDevice(s)); err != nil {
+		t.Errorf("scratchMountedIn of the mounted scratch: %v", err)
+	}
+
+	if err := scratchMountedIn(view, t.TempDir(), p.scratchDevice(s)); err == nil {
+		t.Error("scratchMountedIn proved a directory that holds no scratch")
+	}
+
+	// AND THIS PROCESS NEVER LEFT ITS OWN NAMESPACE: the thread that joined that one came back.
+	if after, err := os.Readlink("/proc/self/ns/mnt"); err != nil || after != self {
+		t.Errorf("this process's mount namespace after the mount is %s (%v), want %s", after, err, self)
+	}
+
+	var st unix.Stat_t
+	if err := unix.Stat(fmt.Sprintf("/proc/%d/root%s", other.Process.Pid, target), &st); err != nil ||
+		st.Uid != 65534 || st.Gid != 65534 {
+		t.Errorf("the scratch's root, seen in its namespace, is owned %d:%d (%v), want 65534:65534", st.Uid, st.Gid,
+			err)
+	}
+
+	for i := range 2 {
+		if err := unmountInVMM(other.Process.Pid, target); err != nil {
+			t.Errorf("unmountInVMM, asked %d times: %v", i+1, err)
+		}
+	}
+
+	theirs, err = os.ReadFile(fmt.Sprintf("/proc/%d/mountinfo", other.Process.Pid))
+	if err != nil || strings.Contains(string(theirs), " "+target+" ") {
+		t.Errorf("the scratch is still mounted in its namespace after its unmount: %v", err)
+	}
+
+	free, dev, err := statfsFree(target)
+
+	var fs unix.Statfs_t
+	if statErr := unix.Statfs(target, &fs); err != nil || statErr != nil || free != fs.Bavail*uint64(fs.Bsize) {
+		t.Errorf("statfsFree = %d (device %d), %v; statfs says %d, %v", free, dev, err, fs.Bavail*uint64(fs.Bsize),
+			statErr)
+	}
+}
+
+// A SCRATCH HOLDS ITS GUEST'S CAPTURE, ITS LARGEST GUEST'S TOO (#514): sized by scratchSize, the
+// filesystem mkfs makes on it leaves room for a memory file as large as the guest and a state file
+// as large as maxCapturedState, both allocated in full, where mkfs's default inode tables and
+// resize reserve did not from a guest of about 13 GiB up.
+//
+// Opt-in (BILLET_REAL_SCRATCH=1), as TestARealScratchIsMadeAndRemovedAsTheFakesSay: its file is
+// sparse, and only the filesystem's metadata is written to it. Measured passing on billet-testenv
+// on 2026-12-06: 176, 174 and 169 MiB left for a 1, 16 and 64 GiB guest.
+func TestARealScratchHoldsItsGuestsCapture(t *testing.T) {
+	if os.Getenv("BILLET_REAL_SCRATCH") != "1" {
+		t.Skip("set BILLET_REAL_SCRATCH=1, as root with dm_crypt loaded, to make a real scratch")
+	}
+
+	if os.Geteuid() != 0 {
+		t.Fatal("a real scratch is made as root")
+	}
+
+	p := &Provider{
+		scratchDir: t.TempDir(), sysBlock: "/sys/block", mapperDir: "/dev/mapper", dmCrypt: dmCryptModule,
+		run: execRunner, runInput: execRunnerInput, lookPath: exec.LookPath, bootWait: time.Minute,
+	}
+
+	for i, memory := range []int64{1 << 30, 16 << 30, 64 << 30} {
+		instance := fmt.Sprintf("billet-0e0e0e0e%020d514%d", 0, i)
+
+		s, err := p.scratchFor(instance)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		func() {
+			defer func() {
+				if err := p.removeScratch(context.WithoutCancel(t.Context()), s); err != nil {
+					t.Errorf("remove the scratch for %d GiB: %v", memory>>30, err)
+				}
+			}()
+
+			if err := p.makeScratch(t.Context(), s, scratchSize(memory)); err != nil {
+				t.Fatalf("makeScratch for %d GiB: %v", memory>>30, err)
+			}
+
+			mnt := t.TempDir()
+			if err := unix.Mount(p.scratchDevice(s), mnt, "ext4", unix.MS_NOSUID|unix.MS_NODEV|unix.MS_NOEXEC, ""); err != nil {
+				t.Fatalf("mount the scratch: %v", err)
+			}
+
+			defer func() {
+				if err := unix.Unmount(mnt, 0); err != nil {
+					t.Errorf("unmount the scratch: %v", err)
+				}
+			}()
+
+			for name, size := range map[string]int64{suspendMemoryFile: memory, suspendStateFile: maxCapturedState} {
+				f, err := os.OpenFile(filepath.Join(mnt, name), os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				allocErr := unix.Fallocate(int(f.Fd()), 0, 0, size)
+				if err := f.Close(); err != nil {
+					t.Fatal(err)
+				}
+
+				if allocErr != nil {
+					t.Errorf("a scratch for a %d GiB guest cannot hold its %s of %d bytes: %v", memory>>30, name, size,
+						allocErr)
+				}
+			}
+
+			free, _, err := statfsFree(mnt)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			t.Logf("measured: a scratch of %d bytes for a %d GiB guest has %d bytes free after its capture", scratchSize(memory),
+				memory>>30, free)
+		}()
+	}
+}

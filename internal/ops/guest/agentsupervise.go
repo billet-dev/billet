@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -190,7 +191,9 @@ func writeRootRecord(path string, v any) error {
 // recorded when it was asked, or none, by the unit's reload or its start: a resume of the
 // conversation, never its prompt, and Stop ends a session still running first. Held is the
 // start's answer, beside the restart (heldPath), that a settle held that request back, so its
-// asker asks again once the settle lets go.
+// asker asks again once the settle lets go. Task is an owner's start that asks its conversation a
+// task next (#1623), the prompt its start left root's (ownerTaskFile), in Mode, one of
+// agentPermissionModes: an owner's alone.
 type agentRestart struct {
 	Attempt string `json:"attempt"`
 	Request string `json:"request"`
@@ -198,10 +201,12 @@ type agentRestart struct {
 	Owner   bool   `json:"owner"`
 	Stop    bool   `json:"stop"`
 	Held    bool   `json:"held"`
+	Task    bool   `json:"task"`
+	Mode    string `json:"mode"`
 }
 
 var restartMembers = map[string]bool{"attempt": true, "request": true, "settle": true, "owner": true,
-	"stop": true, "held": true}
+	"stop": true, "held": true, "task": true, "mode": true}
 
 // heldPath is where the start acting on the restart at path answers that a settle held it back.
 func heldPath(path string) string { return path + ".held" }
@@ -221,6 +226,9 @@ func readRestart(path string, rootOnly func(iofs.FileInfo) bool) (agentRestart, 
 	case r.Settle && r.Owner || r.Stop && !r.Owner:
 		// ONE ASKER'S, and a stop only an owner's.
 		return agentRestart{}, errors.New("the agent's restart is not one asker's")
+	case r.Task != (r.Mode != "") || r.Task && (!r.Owner || !slices.Contains(agentPermissionModes, r.Mode)):
+		// A TASK ONLY AN OWNER'S, ALWAYS IN A MODE OF THE SET, and a mode only a task's.
+		return agentRestart{}, errors.New("the agent's restart names a task that is not an owner's in a mode it may run")
 	}
 
 	return r, nil

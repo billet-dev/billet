@@ -1,0 +1,106 @@
+// How the app says what the API answers of a job: its state, how long it waited and ran, its
+// workflow and its run on GitHub. Words only: the state, the durations and who may see a job are
+// the API's, and nothing here decides any of them.
+import type { components } from "../api/schema";
+
+export type Job = components["schemas"]["api.JobSummary"];
+export type JobList = components["schemas"]["api.JobList"];
+export type JobRecord = components["schemas"]["jobrecord.RecordForReader"];
+
+const stateWords: Record<string, string> = {
+  waiting: "Waiting",
+  running: "Running",
+  finished: "Finished",
+  ended: "Lease ended, no result recorded",
+};
+
+// stateWord is a job's state in a person's words, or the API's own word for one this app does not
+// know, never a guess.
+export function stateWord(state: string): string {
+  return stateWords[state] ?? state;
+}
+
+// durationWords is a duration the API measured in milliseconds, in hours, minutes and seconds, or
+// "not recorded" for one it did not. A wait is GitHub's clock against billet's, so it can be a
+// little below zero, which is said with its sign rather than hidden.
+export function durationWords(ms: number | null | undefined): string {
+  if (ms === null || ms === undefined) {
+    return "not recorded";
+  }
+  let s = Math.floor(Math.abs(ms) / 1000);
+  const sign = ms < 0 && s > 0 ? "-" : "";
+  const h = Math.floor(s / 3600);
+  s -= h * 3600;
+  const m = Math.floor(s / 60);
+  s -= m * 60;
+  if (h > 0) {
+    return `${sign}${h}h ${m}m`;
+  }
+  if (m > 0) {
+    return `${sign}${m}m ${s}s`;
+  }
+
+  return `${sign}${s}s`;
+}
+
+// workflowOf is a workflow ref, owner/name/path@ref, as its file and its ref; the ref empty where
+// the ref names none.
+export function workflowOf(ref: string): { file: string; ref: string } {
+  const at = ref.indexOf("@");
+  const workflow = at < 0 ? ref : ref.slice(0, at);
+  const parts = workflow.split("/");
+
+  return { file: parts.length > 2 ? parts.slice(2).join("/") : workflow, ref: at < 0 ? "" : ref.slice(at + 1) };
+}
+
+// refWords is a git ref without the prefix every branch carries.
+export function refWords(ref: string): string {
+  return ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : ref;
+}
+
+// runUrl is the job's run on GitHub, at the attempt it ran in where that is recorded, or empty
+// where no run is known.
+export function runUrl(repository: string, run: number, attempt: number): string {
+  if (repository === "" || run <= 0) {
+    return "";
+  }
+  const repo = repository.split("/").map(encodeURIComponent).join("/");
+
+  return `https://github.com/${repo}/actions/runs/${run}${attempt > 0 ? `/attempts/${attempt}` : ""}`;
+}
+
+// when is one of the ledger's times in the browser's own words, empty for one not recorded, and
+// as written for one it cannot read.
+export function when(rfc3339: string): string {
+  if (rfc3339 === "") {
+    return "";
+  }
+  const t = new Date(rfc3339);
+
+  return Number.isNaN(t.getTime()) ? rfc3339 : t.toLocaleString();
+}
+
+// plainText is a line a job wrote without the terminal's escape sequences (its colours, its
+// cursor moves, a window title it set) and without any other control character but a tab, so
+// what shows is the text alone. It decides nothing: the line is shown as text either way.
+export function plainText(line: string): string {
+  return line
+    .replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, "")
+    .replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g, "")
+    .replace(/\u001b[@-_]?/g, "")
+    .replace(/[\u0000-\u0008\u000a-\u001f\u007f]/g, "");
+}
+
+// The windows a list may be asked for, in days: the API's own default is seven.
+export const windows = ["1", "7", "30"] as const;
+
+// windowOf is the window of the last days days ending at now, as the API's since and until take
+// it, fixed once so every page of one list is read over the same window.
+export function windowOf(days: number, now: Date): { since: string; until: string } {
+  const until = new Date(Math.floor(now.getTime() / 1000) * 1000);
+
+  return {
+    since: new Date(until.getTime() - days * 86_400_000).toISOString().replace(".000Z", "Z"),
+    until: until.toISOString().replace(".000Z", "Z"),
+  };
+}

@@ -542,7 +542,9 @@ func (o *WorkspaceOps) response(a *Access, shares []workspace.Share) WorkspaceRe
 
 // granteeResponse is what of the owner's answer r a person a share names is shown, field by
 // field, so a field added later is the owner's alone until it is named here. Its
-// previews' URLs are shown, since a person it is shared with opens its previews (ADR-051).
+// previews' URLs are shown, since a person it is shared with opens its previews (ADR-051),
+// and whether it started from the base golden and what its guest says of its setup (#1588),
+// its repository's, which a grantee may read, labelled the guest's as its agent's state is.
 // Not shown: a fork's source, which is another workspace; the conversation and the home,
 // which are the owner's sign-in; who asked a request; what GitHub or the guest refused the
 // owner, a clone's refusal among it, which speaks of the owner's repository token; and why
@@ -553,7 +555,7 @@ func granteeResponse(r *WorkspaceResponse) WorkspaceResponse {
 		RequestedAt: r.RequestedAt, Branch: r.Branch, RemovalGuarded: r.RemovalGuarded,
 		Ref: r.Ref, Clone: r.Clone, CheckoutBranch: r.CheckoutBranch,
 		IdleWarnedAt: r.IdleWarnedAt, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt, DestroyedAt: r.DestroyedAt,
-		Role: r.Role, Agent: r.Agent, Previews: r.Previews}
+		Role: r.Role, Agent: r.Agent, Previews: r.Previews, GoldenBase: r.GoldenBase, Setup: r.Setup}
 }
 
 func shareResponse(s *workspace.Share) apiwire.WorkspaceShare {

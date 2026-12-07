@@ -1,0 +1,437 @@
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react-native";
+
+import { answer, newApi } from "../src/api/client";
+import { durationWords, runUrl, stateWord, windowOf, workflowOf } from "../src/jobs/words";
+import { JobScreen } from "../src/screens/jobscreen";
+import { JobsScreen, pageSize } from "../src/screens/jobs";
+import { aJob, aJobRecord } from "./fixtures";
+
+const now = new Date("2026-12-07T12:00:00.250Z");
+
+// A control plane that answers what a test stages for a path and its query, and says what it was
+// asked, in order.
+function aControlPlane() {
+  const asked: URL[] = [];
+  const staged: { match: (u: URL) => boolean; status: number; body: unknown; held?: Promise<void> }[] = [];
+
+  const fetchImpl = (async (req: Request) => {
+    const url = new URL(req.url);
+    asked.push(url);
+    const hit = [...staged].reverse().find((s) => s.match(url));
+    const out = hit ?? { status: 404, body: { error: { code: "not_found", message: "nothing staged" } } };
+    if (hit?.held) {
+      await hit.held;
+    }
+
+    return new Response(JSON.stringify(out.body), { status: out.status, headers: { "Content-Type": "application/json" } });
+  }) as unknown as typeof fetch;
+
+  return {
+    asked,
+    stage: (match: (u: URL) => boolean, status: number, body: unknown) => staged.push({ match, status, body }),
+    // hold stages an answer that is sent only once its release is called.
+    hold: (match: (u: URL) => boolean, status: number, body: unknown) => {
+      let release = () => {};
+      const held = new Promise<void>((r) => {
+        release = r;
+      });
+      staged.push({ match, status, body, held });
+
+      return () => release();
+    },
+    api: newApi("https://billet.example.com", fetchImpl),
+  };
+}
+
+const list = (u: URL) => u.pathname === "/api/v1/jobs";
+const settle = () => act(async () => {});
+
+describe("the jobs list", () => {
+  it("asks for a week's jobs, newest first, and says each one's state and times in the API's figures", async () => {
+    const cp = aControlPlane();
+    cp.stage(list, 200, {
+      jobs: [
+        aJob({ job_name: "build", state: "running", result: "", wait_ms: -1000, run_ms: null }),
+        aJob({ lease: "1".repeat(32), job_name: "test", state: "ended", result: "", wait_ms: null, run_ms: null }),
+      ],
+      next_cursor: "",
+    });
+    await render(<JobsScreen api={cp.api} ask={(c) => answer(c)} now={() => now} />);
+    await screen.findByText("build");
+
+    const q = cp.asked[0]!.searchParams;
+    expect(q.get("since")).toBe("2026-11-30T12:00:00Z");
+    expect(q.get("until")).toBe("2026-12-07T12:00:00Z");
+    expect(q.get("limit")).toBe(String(pageSize));
+    expect(q.has("repository") || q.has("cursor")).toBe(false);
+
+    expect(screen.getByText("Running")).toBeTruthy();
+    expect(screen.getByText("Lease ended, no result recorded")).toBeTruthy();
+    expect(screen.getByText("tier small · waited -1s · ran not recorded")).toBeTruthy();
+    expect(screen.getByText("tier small · waited not recorded · ran not recorded")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "More" })).toBeNull();
+  });
+
+  it("narrows the list by what was typed and chosen, and only once Show is pressed", async () => {
+    const cp = aControlPlane();
+    cp.stage(list, 200, { jobs: [], next_cursor: "" });
+    await render(<JobsScreen api={cp.api} ask={(c) => answer(c)} now={() => now} />);
+    await screen.findByText("No job you may see was assigned in this window.");
+
+    await fireEvent.changeText(screen.getByLabelText("Repository"), " acme/web ");
+    await fireEvent.changeText(screen.getByLabelText("Tier"), "large");
+    await fireEvent.press(screen.getByRole("button", { name: "30" }));
+    expect(cp.asked).toHaveLength(1);
+
+    await fireEvent.press(screen.getByRole("button", { name: "Show" }));
+    await settle();
+    const q = cp.asked[1]!.searchParams;
+    expect(q.get("repository")).toBe("acme/web");
+    expect(q.get("tier")).toBe("large");
+    expect(q.has("workflow")).toBe(false);
+    expect(q.get("since")).toBe("2026-11-07T12:00:00Z");
+  });
+
+  it("reads further by the cursor over the same window, and says a short page with a cursor may not be all", async () => {
+    const cp = aControlPlane();
+    cp.stage(list, 200, { jobs: [], next_cursor: "" });
+    cp.stage((u) => list(u) && u.searchParams.has("tier") && !u.searchParams.has("cursor"), 200, {
+      jobs: [aJob({ job_name: "first" })],
+      next_cursor: "c1",
+    });
+    cp.stage((u) => list(u) && u.searchParams.get("cursor") === "c1", 200, {
+      jobs: [aJob({ lease: "2".repeat(32), job_name: "second" })],
+      next_cursor: "",
+    });
+    let t = now;
+    await render(<JobsScreen api={cp.api} ask={(c) => answer(c)} now={() => t} />);
+    await screen.findByText("No job you may see was assigned in this window.");
+    await fireEvent.changeText(screen.getByLabelText("Repository"), "acme/web");
+    await fireEvent.changeText(screen.getByLabelText("Tier"), "small");
+    await fireEvent.press(screen.getByRole("button", { name: "Show" }));
+    await screen.findByText("first");
+    expect(screen.getByText("The control plane stopped looking before this page was full, so there may be more.")).toBeTruthy();
+
+    t = new Date("2026-12-08T00:00:00Z");
+    await fireEvent.press(screen.getByRole("button", { name: "More" }));
+    await screen.findByText("second");
+    expect(screen.getByText("first")).toBeTruthy();
+    const one = cp.asked[1]!.searchParams;
+    const two = cp.asked[2]!.searchParams;
+    expect(two.get("cursor")).toBe("c1");
+    expect(two.get("repository")).toBe("acme/web");
+    expect(two.get("tier")).toBe("small");
+    expect(two.get("limit")).toBe(String(pageSize));
+    expect(two.get("since")).toBe(one.get("since"));
+    expect(two.get("until")).toBe(one.get("until"));
+    expect(screen.queryByRole("button", { name: "More" })).toBeNull();
+  });
+
+  it.each([
+    [200, { jobs: [aJob({ lease: "2".repeat(32), job_name: "stale" })], next_cursor: "" }],
+    [503, { error: { code: "unavailable", message: "the jobs could not be read; try again" } }],
+  ])("drops an answer (%i) to More asked of a list since shown with other filters", async (status, body) => {
+    const cp = aControlPlane();
+    cp.stage(list, 200, { jobs: [aJob({ job_name: "first" })], next_cursor: "c1" });
+    const release = cp.hold((u) => list(u) && u.searchParams.get("cursor") === "c1", status, body);
+    let answered = 0;
+    const ask = <T,>(c: Promise<{ data?: T; error?: unknown; response: Response }>) =>
+      answer(c).finally(() => {
+        answered++;
+      });
+    await render(<JobsScreen api={cp.api} ask={ask} now={() => now} />);
+    await screen.findByText("first");
+
+    await fireEvent.press(screen.getByRole("button", { name: "More" }));
+    cp.stage((u) => list(u) && u.searchParams.get("tier") === "large", 200, {
+      jobs: [aJob({ lease: "3".repeat(32), job_name: "large one" })],
+      next_cursor: "c2",
+    });
+    cp.stage((u) => list(u) && u.searchParams.get("cursor") === "c2", 200, {
+      jobs: [aJob({ lease: "4".repeat(32), job_name: "large two" })],
+      next_cursor: "",
+    });
+    await fireEvent.changeText(screen.getByLabelText("Tier"), "large");
+    await fireEvent.press(screen.getByRole("button", { name: "Show" }));
+    await screen.findByText("large one");
+
+    const last = cp.asked[cp.asked.length - 1]!.searchParams;
+    expect(last.get("tier")).toBe("large");
+    expect(last.has("cursor")).toBe(false);
+
+    release();
+    await waitFor(() => expect(answered).toBe(3));
+    await settle();
+    expect(screen.queryByText("stale")).toBeNull();
+    expect(screen.queryByText("Could not tell")).toBeNull();
+    expect(screen.queryByText("first")).toBeNull();
+    expect(screen.getByText("large one")).toBeTruthy();
+
+    // ITS MORE IS NOT LEFT BUSY by the answer it dropped.
+    await fireEvent.press(screen.getByRole("button", { name: "More" }));
+    await screen.findByText("large two");
+    expect(cp.asked[cp.asked.length - 1]!.searchParams.get("cursor")).toBe("c2");
+  });
+
+  it("says nothing of more on a full page with a cursor, and offers More", async () => {
+    const cp = aControlPlane();
+    const full = Array.from({ length: pageSize }, (_, i) => aJob({ lease: i.toString(16).padStart(32, "0"), job_name: `job ${i}` }));
+    cp.stage(list, 200, { jobs: full, next_cursor: "c1" });
+    await render(<JobsScreen api={cp.api} ask={(c) => answer(c)} now={() => now} />);
+    await screen.findByText("job 0");
+
+    expect(screen.getByRole("button", { name: "More" })).toBeTruthy();
+    expect(screen.queryByText("The control plane stopped looking before this page was full, so there may be more.")).toBeNull();
+  });
+
+  it("says a further page it could not read as could-not-tell, keeping what it read and asking it again", async () => {
+    const cp = aControlPlane();
+    cp.stage(list, 200, { jobs: [aJob({ job_name: "first" })], next_cursor: "c1" });
+    cp.stage((u) => list(u) && u.searchParams.get("cursor") === "c1", 503, {
+      error: { code: "unavailable", message: "the jobs could not be read; try again" },
+    });
+    await render(<JobsScreen api={cp.api} ask={(c) => answer(c)} now={() => now} />);
+    await screen.findByText("first");
+
+    await fireEvent.press(screen.getByRole("button", { name: "More" }));
+    await screen.findByText("Could not tell");
+    expect(screen.getByText("first")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "More" })).toBeTruthy();
+
+    cp.stage((u) => list(u) && u.searchParams.get("cursor") === "c1", 200, {
+      jobs: [aJob({ lease: "2".repeat(32), job_name: "second" })],
+      next_cursor: "",
+    });
+    await fireEvent.press(screen.getByRole("button", { name: "Try again" }));
+    await screen.findByText("second");
+    expect(cp.asked.filter((u) => u.searchParams.get("cursor") === "c1")).toHaveLength(2);
+    expect(screen.queryByText("Could not tell")).toBeNull();
+  });
+
+  it("says a list it could not read as could-not-tell with a way to ask again, never as no jobs", async () => {
+    const cp = aControlPlane();
+    cp.stage(list, 503, { error: { code: "unavailable", message: "the jobs could not be read; try again" } });
+    await render(<JobsScreen api={cp.api} ask={(c) => answer(c)} now={() => now} />);
+    await screen.findByText("Could not tell");
+
+    expect(screen.getByText("the jobs could not be read; try again")).toBeTruthy();
+    expect(screen.queryByText("No job you may see was assigned in this window.")).toBeNull();
+
+    cp.stage(list, 200, { jobs: [aJob()], next_cursor: "" });
+    await fireEvent.press(screen.getByRole("button", { name: "Try again" }));
+    await screen.findByText("build");
+  });
+
+  it("says a filter the API refuses in the API's words", async () => {
+    const cp = aControlPlane();
+    cp.stage(list, 400, { error: { code: "bad_request", message: "repository must be owner/name" } });
+    await render(<JobsScreen api={cp.api} ask={(c) => answer(c)} now={() => now} />);
+    await screen.findByText("repository must be owner/name");
+    expect(screen.getByText("Refused")).toBeTruthy();
+  });
+});
+
+describe("a job's page", () => {
+  const lease = aJobRecord().lease;
+  const one = (u: URL) => u.pathname === `/api/v1/jobs/${lease}`;
+
+  it("shows its record, its run on GitHub, and its tests under its VM's own label", async () => {
+    const cp = aControlPlane();
+    cp.stage(one, 200, aJobRecord({
+      disruption: "node_lost",
+      tests: {
+        notice: "Reported by the job's own VM. billet does not act on it.",
+        results: {
+          suites: [
+            {
+              name: "unit",
+              tests: 3,
+              failures: 1,
+              errors: 0,
+              skipped: 1,
+              complete: true,
+              cases: [
+                { name: "a passes", status: "passed", duration_ms: 5 },
+                { name: "b fails", status: "failed", duration_ms: 1500 },
+              ],
+            },
+          ],
+          dropped: { suites: 0, cases: 2 },
+        },
+      },
+    }));
+    await render(<JobScreen lease={lease} api={cp.api} ask={(c) => answer(c)} />);
+    await screen.findByText("build");
+
+    expect(cp.asked[0]!.pathname).toBe(`/api/v1/jobs/${lease}`);
+    expect(screen.getByText("failed")).toBeTruthy();
+    expect(screen.getByText("node_lost")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Run 4242, attempt 2 on GitHub" }).props.href).toBe(
+      "https://github.com/acme/web/actions/runs/4242/attempts/2",
+    );
+    expect(screen.getByText("Reported by the job's own VM. billet does not act on it.")).toBeTruthy();
+    expect(screen.getByText("3 tests, 1 failed, 0 errored, 1 skipped")).toBeTruthy();
+    expect(screen.getByText("failed: b fails (1s)")).toBeTruthy();
+    expect(screen.queryByText(/a passes/)).toBeNull();
+    expect(screen.getByText("Left out past the bounds: 0 suites and 2 cases.")).toBeTruthy();
+    expect(screen.getByText("Its host recorded no usage for this job.")).toBeTruthy();
+    expect(screen.getByText("No report from its VM was recorded.")).toBeTruthy();
+  });
+
+  it("says why there are no tests, and its VM's report as its VM's", async () => {
+    const cp = aControlPlane();
+    cp.stage(one, 200, aJobRecord({
+      guest: { notice: "Reported by the job's own VM.", verdict: "never_contacted", why: "the agent never said hello", channel: null, report: null },
+    }));
+    await render(<JobScreen lease={lease} api={cp.api} ask={(c) => answer(c)} />);
+    await screen.findByText("build");
+
+    expect(screen.getByText("no test cases recorded")).toBeTruthy();
+    expect(screen.getByText("its VM never reported")).toBeTruthy();
+    expect(screen.getByText("the agent never said hello")).toBeTruthy();
+  });
+
+  it("says a report deleted past the retention as deleted, never as never sent", async () => {
+    const cp = aControlPlane();
+    cp.stage(one, 200, aJobRecord({ detail_retired_at: "2026-12-07T00:00:00Z" }));
+    await render(<JobScreen lease={lease} api={cp.api} ask={(c) => answer(c)} />);
+    await screen.findByText("build");
+
+    expect(
+      screen.getByText(/^Anything its VM reported was deleted at .+, past the deployment's retention, so billet cannot say now whether it reported\.$/),
+    ).toBeTruthy();
+    expect(screen.queryByText("No report from its VM was recorded.")).toBeNull();
+  });
+
+  it("reads a job again while GitHub's result is not recorded, and stops once it is", async () => {
+    jest.useFakeTimers();
+    try {
+      const cp = aControlPlane();
+      cp.stage(one, 200, aJobRecord({ result: "", conclusion: "" }));
+      await render(<JobScreen lease={lease} api={cp.api} ask={(c) => answer(c)} />);
+      await screen.findByText("build");
+      expect(cp.asked.filter(one)).toHaveLength(1);
+
+      await act(async () => {
+        jest.advanceTimersByTime(10_000);
+      });
+      expect(cp.asked.filter(one)).toHaveLength(2);
+
+      cp.stage(one, 200, aJobRecord({ result: "succeeded", conclusion: "done" }));
+      await act(async () => {
+        jest.advanceTimersByTime(10_000);
+      });
+      expect(cp.asked.filter(one)).toHaveLength(3);
+      await screen.findByText("succeeded");
+
+      await act(async () => {
+        jest.advanceTimersByTime(120_000);
+      });
+      expect(cp.asked.filter(one)).toHaveLength(3);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("reads a job whose lease ended with no result again, seldom", async () => {
+    jest.useFakeTimers();
+    try {
+      const cp = aControlPlane();
+      cp.stage(one, 200, aJobRecord({ result: "", conclusion: "done" }));
+      await render(<JobScreen lease={lease} api={cp.api} ask={(c) => answer(c)} />);
+      await screen.findByText("build");
+
+      await act(async () => {
+        jest.advanceTimersByTime(59_999);
+      });
+      expect(cp.asked.filter(one)).toHaveLength(1);
+      await act(async () => {
+        jest.advanceTimersByTime(1);
+      });
+      expect(cp.asked.filter(one)).toHaveLength(2);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("reads a job seldom from the answer that says its lease ended, never on the old interval", async () => {
+    jest.useFakeTimers();
+    try {
+      const cp = aControlPlane();
+      cp.stage(one, 200, aJobRecord({ result: "", conclusion: "" }));
+      await render(<JobScreen lease={lease} api={cp.api} ask={(c) => answer(c)} />);
+      await screen.findByText("build");
+
+      cp.stage(one, 200, aJobRecord({ result: "", conclusion: "done" }));
+      await act(async () => {
+        jest.advanceTimersByTime(10_000);
+      });
+      expect(cp.asked.filter(one)).toHaveLength(2);
+      await screen.findByText("done");
+
+      await act(async () => {
+        jest.advanceTimersByTime(59_999);
+      });
+      expect(cp.asked.filter(one)).toHaveLength(2);
+      await act(async () => {
+        jest.advanceTimersByTime(1);
+      });
+      expect(cp.asked.filter(one)).toHaveLength(3);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("says a job it could not read as could-not-tell, and asks again", async () => {
+    const cp = aControlPlane();
+    cp.stage(one, 503, { error: { code: "unavailable", message: "the job could not be read; try again" } });
+    await render(<JobScreen lease={lease} api={cp.api} ask={(c) => answer(c)} />);
+    await screen.findByText("Could not tell");
+
+    cp.stage(one, 200, aJobRecord());
+    await fireEvent.press(screen.getByRole("button", { name: "Try again" }));
+    await screen.findByText("build");
+  });
+
+  it("says a job the person may not see in the API's own words", async () => {
+    const cp = aControlPlane();
+    cp.stage(one, 404, { error: { code: "not_found", message: "no job you may see has that lease" } });
+    await render(<JobScreen lease={lease} api={cp.api} ask={(c) => answer(c)} />);
+    await screen.findByText("no job you may see has that lease");
+    expect(screen.getByText("Refused")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  });
+});
+
+describe("a job's words", () => {
+  it("says a state it does not know in the API's word", () => {
+    expect(stateWord("finished")).toBe("Finished");
+    expect(stateWord("orbiting")).toBe("orbiting");
+  });
+
+  it("says durations, null as not recorded and a wait below zero with its sign", () => {
+    expect(durationWords(null)).toBe("not recorded");
+    expect(durationWords(undefined)).toBe("not recorded");
+    expect(durationWords(0)).toBe("0s");
+    expect(durationWords(59_999)).toBe("59s");
+    expect(durationWords(61_000)).toBe("1m 1s");
+    expect(durationWords(3_725_000)).toBe("1h 2m");
+    expect(durationWords(-1500)).toBe("-1s");
+    expect(durationWords(-400)).toBe("0s");
+  });
+
+  it("names a workflow's file and ref, and a run only where one is known", () => {
+    expect(workflowOf("acme/web/.github/workflows/ci.yml@refs/heads/main")).toEqual({
+      file: ".github/workflows/ci.yml",
+      ref: "refs/heads/main",
+    });
+    expect(workflowOf("")).toEqual({ file: "", ref: "" });
+    expect(runUrl("acme/web", 0, 1)).toBe("");
+    expect(runUrl("", 5, 1)).toBe("");
+    expect(runUrl("acme/web", 5, 0)).toBe("https://github.com/acme/web/actions/runs/5");
+  });
+
+  it("fixes a window to the second, as the API's since and until read it", () => {
+    expect(windowOf(1, now)).toEqual({ since: "2026-12-06T12:00:00Z", until: "2026-12-07T12:00:00Z" });
+  });
+});
