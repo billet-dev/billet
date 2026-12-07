@@ -760,6 +760,73 @@ func TestAFailedReservationKeepsItsRootRecord(t *testing.T) {
 	if err != nil || string(raw) != (rootRecord{kind: rootNone}).encode() {
 		t.Fatalf("the failed reservation's root record = %q, %v, want none kept", raw, err)
 	}
+
+	// A CRASH THAT UNDOES THE UNFLUSHED REMOVAL brings the lifecycle record back: the same
+	// inode, which the reservation still links, so its none is believed and nothing is
+	// discarded by name.
+	if _, err := os.Lstat(h.p.reservationFile(theInstance)); err != nil {
+		t.Fatalf("the failed reservation's link went: %v", err)
+	}
+
+	h.p.syncDir = syncTestDirectory
+
+	if err := os.Link(h.p.reservationFile(theInstance), h.p.lifecycleFile(theInstance)); err != nil {
+		t.Fatal(err)
+	}
+
+	if root, err := h.p.lifecycleRootOf(theInstance); err != nil || !root.skip {
+		t.Fatalf("the lifecycle record a crash brought back is cleaned up as %+v, %v, want nothing discarded",
+			root, err)
+	}
+}
+
+// A SWEEP FORGETS NO ROOT RECORD WHILE THE LIFECYCLE RECORDS' DIRECTORY CANNOT BE FLUSHED: the
+// absence it judges by could be undone by a crash, which would bring back a lifecycle record
+// with nothing bound to it.
+func TestASweepForgetsNothingWhileTheLifecycleDirectoryCannotBeFlushed(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+
+	const gone = "billet-gone"
+
+	for _, dir := range []string{h.p.lifecycleDir(), filepath.Dir(h.p.rootRecordFile(gone)),
+		filepath.Dir(h.p.reservationFile(gone))} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, path := range []string{h.p.rootRecordFile(gone), h.p.reservationFile(gone)} {
+		if err := os.WriteFile(path, []byte(rootRecord{kind: rootNone}.encode()), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	h.p.syncDir = func(path string) error {
+		if path == h.p.lifecycleDir() {
+			return errors.New("sync: input/output error")
+		}
+
+		return syncTestDirectory(path)
+	}
+
+	h.p.sweepRootRecords()
+
+	for _, path := range []string{h.p.rootRecordFile(gone), h.p.reservationFile(gone)} {
+		if _, err := os.Lstat(path); err != nil {
+			t.Fatalf("a sweep that could not flush the lifecycle records forgot %s: %v", path, err)
+		}
+	}
+
+	h.p.syncDir = syncTestDirectory
+	h.p.sweepRootRecords()
+
+	for _, path := range []string{h.p.rootRecordFile(gone), h.p.reservationFile(gone)} {
+		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("a sweep that flushed the lifecycle records left %s: %v", path, err)
+		}
+	}
 }
 
 // WHAT A CRASH OR AN OLDER BINARY'S TEARDOWN LEFT OF A ROOT RECORD IS SWEPT BY A LIST: a record

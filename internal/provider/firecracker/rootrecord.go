@@ -259,6 +259,27 @@ func (p *Provider) forgetRoot(id string) error {
 // reservation or root record of any lease is being written. Lease names are not reused, so
 // nothing else would remove them; one that cannot be removed is said and kept for the next.
 func (p *Provider) sweepRootRecords() {
+	// THE LIFECYCLE RECORD'S ABSENCE MADE DURABLE FIRST, once, before the first root record is
+	// forgotten: a removal whose directory was never flushed, which a crash undoes, would
+	// bring a lifecycle record back with nothing bound to it, cleaned up by name. One that
+	// cannot be flushed forgets nothing this pass.
+	var synced, unsynced bool
+
+	durablyGone := func() bool {
+		if !synced && !unsynced {
+			if err := p.syncLifecycleDir(); err != nil {
+				p.log.Warn("could not flush the lifecycle records' directory, so no root record is swept this pass",
+					"error", err)
+
+				unsynced = true
+			} else {
+				synced = true
+			}
+		}
+
+		return synced
+	}
+
 	for _, dir := range []string{reservationDirName, rootRecordDirName} {
 		entries, err := os.ReadDir(filepath.Join(p.cfg.ChrootBase, dir))
 		if errors.Is(err, os.ErrNotExist) {
@@ -288,6 +309,10 @@ func (p *Provider) sweepRootRecords() {
 			}
 
 			if _, err := os.Lstat(p.lifecycleFile(name)); !errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+
+			if !durablyGone() {
 				continue
 			}
 

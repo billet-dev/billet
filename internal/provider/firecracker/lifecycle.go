@@ -335,9 +335,10 @@ func (p *Provider) writeLifecycle(id, execName string, reservation bool) error {
 	err := p.publishLifecycleFile(
 		p.lifecycleDir(), p.lifecycleFile(id), "."+id+"-", p.owner+"\n", "authority", id, bind,
 	)
-	// A RESERVATION'S ROOT RECORD STAYS on a failure: a lifecycle record whose removal failed
-	// is one with no root disk, which its bound none says, and one never published leaves a
-	// record the next reservation's bind removes first.
+	// A RESERVATION'S ROOT RECORD STAYS on a failure: a lifecycle record whose removal was
+	// never flushed (a crash undoes it) or failed is one with no root disk, which its bound
+	// none says, and one never published leaves a record the next reservation's bind, or a
+	// List's sweep, removes.
 	if err != nil {
 		return errors.Join(err, p.removeLifecycleExec(id))
 	}
