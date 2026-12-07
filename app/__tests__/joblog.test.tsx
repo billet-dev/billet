@@ -120,6 +120,21 @@ describe("a job's log", () => {
     expect(screen.queryByRole("button", { name: "More lines" })).toBeNull();
   });
 
+  it("keeps the lines it read when the node says, later, it no longer keeps the rest", async () => {
+    const cp = aControlPlane({ status: 200, body: someSteps });
+    cp.lines(4, 4 + maxLines - 1, 200, someLines(4, 2));
+    cp.lines(4 + maxLines, 4 + maxLines + 9, 200, someLines(0, 0, { held: false }));
+    await mount(cp);
+    await screen.findByText(notice);
+
+    await fireEvent.press(screen.getByRole("button", { name: `Run tests (${maxLines + 10} lines)` }));
+    await screen.findByText("5  line 5");
+    await fireEvent.press(screen.getByRole("button", { name: "More lines" }));
+    await screen.findByText("The node that ran this job no longer keeps these lines.");
+    expect(screen.getByText("4  line 4")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "More lines" })).toBeNull();
+  });
+
   it("says lines it could not read as could-not-tell, and asks the same lines again", async () => {
     const cp = aControlPlane({ status: 200, body: someSteps });
     cp.lines(0, 3, 503, { error: { code: "unavailable", message: "the node that ran this job cannot be asked for its log now; try again" } });

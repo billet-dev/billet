@@ -127,6 +127,16 @@ func TestTheEdgesLogReaderAdmitsTheJobThenReadsItsNode(t *testing.T) {
 		t.Errorf("chunks = %+v, %v; want none from a day before the job", chunks, err)
 	}
 
+	// A CHUNK SHIPPED DAYS LATER, as a node ships again to a new index, is the job's.
+	if err := index.Add(t.Context(), state.LogIndexChunk{Lease: leaseID, FirstLine: 5, Chunk: &joblog.Chunk{Seq: 10,
+		Lines: []joblog.Line{{Text: "shipped again"}}}, ReceivedAt: time.Now().Add(72 * time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	if chunks, _, err := logs.Chunks(t.Context(), leaseID, sees); err != nil || len(chunks) != 3 ||
+		chunks[2].FirstLine != 5 {
+		t.Errorf("chunks = %+v, %v; want the one shipped three days later too", chunks, err)
+	}
+
 	plane.err = fmt.Errorf("%w: node n1 is not registered", nodeplane.ErrNoNode)
 	if _, err := logs.Lines(t.Context(), leaseID, sees, 0, 1); !errors.Is(err, api.ErrLogNodeAway) {
 		t.Errorf("a node not connected: %v; want ErrLogNodeAway", err)

@@ -131,8 +131,7 @@ function StepView({ lease, step, api, ask }: { lease: string; step: Step; api: A
     <View style={styles.step}>
       <Button title={stepTitle(step)} pressed={shown !== null} disabled={busy} onPress={() => (shown ? setShown(null) : read(readsOf(step), null))} />
       {refusal ? <Refused refusal={refusal} retry={() => read(shown?.todo ?? readsOf(step), shown)} /> : null}
-      {shown && !shown.held ? <Body muted>The node that ran this job no longer keeps these lines.</Body> : null}
-      {shown && shown.held ? (
+      {shown && shown.lines.length > 0 ? (
         <View style={styles.lines}>
           {shown.lines.map((l) => (
             <Text key={l.line} selectable style={styles.line}>
@@ -141,6 +140,7 @@ function StepView({ lease, step, api, ask }: { lease: string; step: Step; api: A
           ))}
         </View>
       ) : null}
+      {shown && !shown.held ? <Body muted>The node that ran this job no longer keeps these lines.</Body> : null}
       {shown && shown.unreadable > 0 ? (
         <Body muted>{`The node could not read back ${shown.unreadable} of its parts of this log.`}</Body>
       ) : null}

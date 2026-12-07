@@ -67,9 +67,10 @@ type JobLog struct {
 	// Cut says the job's log holds more chunks than one answer names, so its last steps
 	// are left out or end early.
 	Cut bool `json:"cut"`
-	// Incomplete says the index holds only part of the lines before the last it holds: its
-	// days are removed past their age and size, oldest first, and a job's chunks can span
-	// more than one, so a step shown may not be all of its lines, and a step may be missing.
+	// Incomplete says the index misses the job's first lines, or lines between two it holds:
+	// its days are removed past their age and size, oldest first, and a job's chunks can span
+	// more than one. Lines after the last it holds are not told apart from lines not written
+	// or not shipped yet, so false is never a promise that the log is whole.
 	Incomplete bool `json:"incomplete"`
 }
 
@@ -127,25 +128,33 @@ var (
 	refuseLogNodeAway = &Refusal{http.StatusServiceUnavailable, CodeUnavailable,
 		"the node that ran this job cannot be asked for its log now; try again"}
 	refuseLogsBusy = &Refusal{http.StatusServiceUnavailable, CodeUnavailable,
-		"other reads of jobs' logs are asking their nodes just now; try again"}
+		"other reads of jobs' logs are under way just now; try again"}
+	refuseLogsOwnShare = &Refusal{http.StatusTooManyRequests, CodeTooManyRequests,
+		"you have two reads of jobs' logs under way; try again when one has ended"}
 )
+
+// pool is some reads of the logs that run at once, and how many of them each person holds.
+type pool struct {
+	places chan struct{}
+
+	mu   sync.Mutex
+	held map[string]int
+}
+
+func newPool(n int) *pool { return &pool{places: make(chan struct{}, n), held: map[string]int{}} }
 
 // jobLogs bounds what is asked of the logs: a person's reads a minute; the reads asking nodes
 // at once, and how many of those each person holds; and the reads of the index at once.
 type jobLogs struct {
 	logs    JobLogs
 	people  perPerson
-	asking  chan struct{}
-	reading chan struct{}
-
-	mu   sync.Mutex
-	held map[string]int
+	asking  *pool
+	reading *pool
 }
 
 func newJobLogs(l JobLogs, now func() time.Time) *jobLogs {
 	return &jobLogs{logs: l, people: perPerson{now: now, span: time.Minute, limit: logsPerMinute},
-		asking: make(chan struct{}, logsAskedAtOnce), reading: make(chan struct{}, logsIndexAtOnce),
-		held: map[string]int{}}
+		asking: newPool(logsAskedAtOnce), reading: newPool(logsIndexAtOnce)}
 }
 
 // WithJobLogs reads jobs' logs from l (#534, ADR-031).
@@ -153,26 +162,27 @@ func WithJobLogs(l JobLogs) Option {
 	return func(a *API) { a.logs = newJobLogs(l, a.now) }
 }
 
-// place takes one of places for person, waiting at most logsPlaceWait for it, and at most
-// logsAskedOfPerson of them for one person; release gives it back. False is no place: the
-// person holds their share, or none came free in time, or ctx ended.
-func (l *jobLogs) place(ctx context.Context, places chan struct{}, person string) (func(), bool) {
-	l.mu.Lock()
-	if l.held[person] >= logsAskedOfPerson {
-		l.mu.Unlock()
+// take takes one of p's places for person, waiting at most logsPlaceWait for it, and at most
+// logsAskedOfPerson of them for one person; release gives it back. A nil release is no place,
+// with the refusal that says why: the person holds their share, or none came free in time,
+// or ctx ended (nil, for a caller that has gone).
+func (p *pool) take(ctx context.Context, person string) (func(), *Refusal) {
+	p.mu.Lock()
+	if p.held[person] >= logsAskedOfPerson {
+		p.mu.Unlock()
 
-		return nil, false
+		return nil, refuseLogsOwnShare
 	}
-	l.held[person]++
-	l.mu.Unlock()
+	p.held[person]++
+	p.mu.Unlock()
 
 	unhold := func() {
-		l.mu.Lock()
-		defer l.mu.Unlock()
+		p.mu.Lock()
+		defer p.mu.Unlock()
 
-		l.held[person]--
-		if l.held[person] <= 0 {
-			delete(l.held, person)
+		p.held[person]--
+		if p.held[person] <= 0 {
+			delete(p.held, person)
 		}
 	}
 
@@ -180,15 +190,17 @@ func (l *jobLogs) place(ctx context.Context, places chan struct{}, person string
 	defer timer.Stop()
 
 	select {
-	case places <- struct{}{}:
-		return func() { <-places; unhold() }, true
+	case p.places <- struct{}{}:
+		return func() { <-p.places; unhold() }, nil
 	case <-timer.C:
+		unhold()
+
+		return nil, refuseLogsBusy
 	case <-ctx.Done():
+		unhold()
+
+		return nil, nil
 	}
-
-	unhold()
-
-	return nil, false
 }
 
 // logsAdmit is the logs' first asks after the request's parameters: the lease a lease, and
@@ -237,10 +249,17 @@ func (a *API) jobLog(w http.ResponseWriter, r *http.Request, g *webauth.Grant, l
 		return
 	}
 
-	release, ok := a.logs.place(r.Context(), a.logs.reading, personKey(g))
-	if !ok {
-		if r.Context().Err() == nil {
-			a.writeRefusal(w, refuseLogsBusy)
+	// ADMITTED BEFORE IT WAITS FOR A PLACE: a job the caller may not see takes nobody's.
+	if err := a.logs.logs.Admit(r.Context(), lease, g.Scope().Sees); err != nil {
+		a.logRefusal(w, err)
+
+		return
+	}
+
+	release, refusal := a.logs.reading.take(r.Context(), personKey(g))
+	if release == nil {
+		if refusal != nil {
+			a.writeRefusal(w, refusal)
 		}
 
 		return
@@ -271,6 +290,16 @@ func stepsOf(chunks []LogChunk) ([]JobLogStep, bool) {
 	for i, c := range chunks {
 		if i > 0 && c.FirstLine > next {
 			incomplete = true
+		}
+
+		// A CHUNK OVERLAPPING ONE BEFORE IT counts only the lines no chunk before it held: a
+		// node that numbered a lease again would otherwise count them twice.
+		if i > 0 && c.FirstLine < next {
+			if c.FirstLine+c.Lines <= next {
+				continue
+			}
+			c.Lines -= next - c.FirstLine
+			c.FirstLine = next
 		}
 		next = max(next, c.FirstLine+c.Lines)
 
@@ -329,10 +358,10 @@ func (a *API) jobLogLines(w http.ResponseWriter, r *http.Request, g *webauth.Gra
 
 	// A FEW NODE READS AT ONCE, each a command on a node's wire, two of them a person's, and a
 	// wait for one bounded: a node that stopped answering holds a place for its read's bound.
-	release, ok := a.logs.place(r.Context(), a.logs.asking, personKey(g))
-	if !ok {
-		if r.Context().Err() == nil {
-			a.writeRefusal(w, refuseLogsBusy)
+	release, refusal := a.logs.asking.take(r.Context(), personKey(g))
+	if release == nil {
+		if refusal != nil {
+			a.writeRefusal(w, refusal)
 		}
 
 		return

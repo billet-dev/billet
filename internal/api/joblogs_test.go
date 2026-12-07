@@ -29,6 +29,8 @@ type fakeLogs struct {
 	lines  api.JobLogLines
 	err    error
 	gate   chan struct{}
+	// chunkGate, when set, holds every Chunks until it is closed.
+	chunkGate chan struct{}
 	// read counts the reads past admission; asked the ranges Lines was asked.
 	read  int
 	asked [][2]int64
@@ -54,6 +56,13 @@ func (f *fakeLogs) Admit(_ context.Context, lease string, admit func(string) boo
 }
 
 func (f *fakeLogs) Chunks(_ context.Context, lease string, admit func(string) bool) ([]api.LogChunk, bool, error) {
+	f.mu.Lock()
+	gate := f.chunkGate
+	f.mu.Unlock()
+	if gate != nil {
+		<-gate
+	}
+
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if err := f.admit(lease, admit); err != nil {
@@ -360,9 +369,10 @@ func TestAPersonHoldsAtMostTwoNodeReads(t *testing.T) {
 
 		start := time.Now()
 		third := serve(mona, lease(2))
-		if third.Code != http.StatusServiceUnavailable || !strings.Contains(third.Body.String(), "other reads") ||
-			time.Since(start) > 5*time.Second {
-			t.Errorf("mona's third read: %d %s after %v; want 503 busy at once", third.Code, third.Body, time.Since(start))
+		if third.Code != http.StatusTooManyRequests || !strings.Contains(third.Body.String(), "you have two reads") ||
+			time.Since(start) != 0 {
+			t.Errorf("mona's third read: %d %s after %v; want 429, her own share, at once", third.Code, third.Body,
+				time.Since(start))
 		}
 
 		var other *httptest.ResponseRecorder
@@ -457,5 +467,88 @@ func TestAtMostEightLogReadsAskNodesAtOnce(t *testing.T) {
 		if again := serve(9, lease(9)); again.Code != http.StatusOK || logs.reads() != 9 {
 			t.Errorf("a read once places were given back: %d, %d reads; want 200 and nine", again.Code, logs.reads())
 		}
+
+		// THE NINTH, WHOSE WAIT TIMED OUT, HOLDS NOTHING: two reads of theirs at once each take a
+		// place.
+		logs.mu.Lock()
+		logs.gate = make(chan struct{})
+		logs.mu.Unlock()
+		for range 2 {
+			wg.Go(func() { serve(8, lease(8)) })
+		}
+		synctest.Wait()
+		if n := logs.reads(); n != 11 {
+			t.Errorf("%d reads; want the ninth's two more, none of their share kept by the wait that timed out", n)
+		}
+		close(logs.gate)
+		wg.Wait()
 	})
+}
+
+// A JOB'S STEPS ARE READ ONLY ONCE THE JOB IS ADMITTED: with every place that reads the index
+// taken, a job its caller may not see is refused at once.
+func TestAJobsStepsAreAdmittedBeforeTheyWait(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		repos := map[string]string{lease(99): "acme/secret"}
+		for i := range 5 {
+			repos[lease(i)] = "acme/api"
+		}
+		logs := &fakeLogs{repo: repos, chunkGate: make(chan struct{})}
+		a := logsAPI(t, logs)
+
+		serve := func(i int, l string) *httptest.ResponseRecorder {
+			g := webauth.NewGrant(t.Context(), webauth.Principal{Kind: webauth.KindGitHub, Issuer: "github",
+				Subject: fmt.Sprint("p", i), SubjectID: fmt.Sprint(100 + i)}, webauth.NewScope(nil, []string{"acme/api"}),
+				now.Add(time.Hour))
+			t.Cleanup(g.End)
+			rec := httptest.NewRecorder()
+			a.ServeHTTP(rec, httptest.NewRequestWithContext(webauth.WithGrant(t.Context(), g), http.MethodGet,
+				"/api/v1/jobs/"+l+"/logs", http.NoBody))
+
+			return rec
+		}
+
+		var wg sync.WaitGroup
+		for i := range 4 {
+			wg.Go(func() { serve(i, lease(i)) })
+		}
+		synctest.Wait()
+
+		start := time.Now()
+		if blind := serve(20, lease(99)); blind.Code != http.StatusNotFound || time.Since(start) != 0 {
+			t.Errorf("a job its caller may not see, with every index place taken: %d after %v; want 404 at once",
+				blind.Code, time.Since(start))
+		}
+
+		start = time.Now()
+		if fifth := serve(4, lease(4)); fifth.Code != http.StatusServiceUnavailable || time.Since(start) != 5*time.Second {
+			t.Errorf("a fifth read of the index with four under way: %d after %v; want 503 after five seconds",
+				fifth.Code, time.Since(start))
+		}
+		close(logs.chunkGate)
+		wg.Wait()
+	})
+}
+
+// A CHUNK OVERLAPPING ONE BEFORE IT COUNTS ONLY ITS NEW LINES, and one wholly within another
+// counts none.
+func TestOverlappingChunksAreCountedOnce(t *testing.T) {
+	t.Parallel()
+
+	logs := &fakeLogs{repo: map[string]string{lease(1): "acme/api"}, chunks: []api.LogChunk{
+		{FirstLine: 0, Lines: 4, Step: 0}, {FirstLine: 1, Lines: 2, Step: 0}, {FirstLine: 2, Lines: 4, Step: 1}}}
+	code, body := get(t, logsAPI(t, logs), grantFor(t, "acme/api"), "/api/v1/jobs/{lease}/logs",
+		"/api/v1/jobs/"+lease(1)+"/logs")
+	var got api.JobLog
+	if err := json.Unmarshal(body, &got); err != nil || code != http.StatusOK {
+		t.Fatalf("%d %v %s", code, err, body)
+	}
+
+	want := []api.JobLogStep{{Step: 0, FirstLine: 0, LastLine: 3, Lines: 4, Ranges: []api.LogRange{{First: 0, Last: 3}}},
+		{Step: 1, FirstLine: 4, LastLine: 5, Lines: 2, Ranges: []api.LogRange{{First: 4, Last: 5}}}}
+	if fmt.Sprintf("%+v", got.Steps) != fmt.Sprintf("%+v", want) || got.Incomplete {
+		t.Errorf("steps = %+v (incomplete %v)\nwant    %+v", got.Steps, got.Incomplete, want)
+	}
 }

@@ -14,12 +14,8 @@ import (
 	"github.com/junioryono/billet/internal/state"
 )
 
-// The edge's reads of a job's chunks: at most maxLogChunks of them, and the days after its
-// lease's end a node may still ship one, which a re-ship after a restart can be.
-const (
-	maxLogChunks   = 20_000
-	logShipsBehind = 48 * time.Hour
-)
+// maxLogChunks is the most of a job's chunks one read of the index answers.
+const maxLogChunks = 20_000
 
 // jobLogsOption is the API's reader of jobs' logs where this control plane keeps them, and
 // none elsewhere, so the API answers that it keeps none (501) rather than could-not-tell for
@@ -71,8 +67,10 @@ func (l *edgeJobLogs) Admit(ctx context.Context, lease string, admit func(string
 }
 
 // Chunks is the job's chunks from the index, from the day it was assigned, since a chunk
-// reaches the index no earlier than its job runs, to logShipsBehind after its lease's end.
-// A time the ledger wrote that cannot be read bounds nothing.
+// reaches the index no earlier than its job runs, to the last day the index holds: a node
+// ships again everything it holds to an index it has not reached (a promoted or restored
+// controller's), on whatever day that is, and its own retention and the index's bound how
+// many days are read. A time the ledger wrote that cannot be read bounds nothing.
 func (l *edgeJobLogs) Chunks(ctx context.Context, lease string, admit func(string) bool) ([]api.LogChunk, bool, error) {
 	job, err := l.admitted(ctx, lease, admit)
 	if err != nil {
@@ -84,12 +82,7 @@ func (l *edgeJobLogs) Chunks(ctx context.Context, lease string, admit func(strin
 		since = time.Time{}
 	}
 
-	var until time.Time
-	if finished, err := time.Parse(time.RFC3339Nano, job.FinishedAt); err == nil {
-		until = finished.Add(logShipsBehind)
-	}
-
-	chunks, cut, err := state.ReadLogIndexLease(ctx, l.dir, lease, since, until, maxLogChunks)
+	chunks, cut, err := state.ReadLogIndexLease(ctx, l.dir, lease, since, time.Time{}, maxLogChunks)
 	if err != nil {
 		return nil, false, err
 	}
