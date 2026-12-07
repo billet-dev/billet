@@ -21,6 +21,7 @@
     billet_gate_commits:
       a: "{{ billet_gate_commit }}"
       b: "{{ billet_gate_commit_b }}"
+      b2: "{{ billet_gate_commit_b2 }}"
       d: "{{ billet_gate_commit_d }}"
       fake: "{{ 'e' * 40 }}"
 
