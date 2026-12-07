@@ -387,11 +387,11 @@ func TestASuspensionCapturesSealsAndRecordsBeforeItStops(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	ev, teardown, err := h.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
+	ev, teardown, err := h.p.SuspendWorkspace(t.Context(), provider.SuspendRequest{
 		Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
 	})
 	if err != nil || teardown != provider.TeardownStopped {
-		t.Fatalf("suspendWorkspace = %v, %v", teardown, err)
+		t.Fatalf("SuspendWorkspace = %v, %v", teardown, err)
 	}
 
 	if ev.Missing() != "" || ev.Generation != theNextGeneration || ev.Source != theLease ||
@@ -489,7 +489,7 @@ func TestASuspensionCapturesSealsAndRecordsBeforeItStops(t *testing.T) {
 	}
 
 	// ASKED AGAIN, ITS JAIL GONE: answered from its record, never captured twice.
-	again, teardown, err := h.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
+	again, teardown, err := h.p.SuspendWorkspace(t.Context(), provider.SuspendRequest{
 		Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
 	})
 	if err != nil || teardown != provider.TeardownStopped || again != ev {
@@ -514,7 +514,7 @@ func TestASuspensionTheGuestRefusesIsUndone(t *testing.T) {
 			{PID: 42, User: "runner", Command: "bash", Path: "/home/runner"},
 		}}
 
-	_, teardown, err := h.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
+	_, teardown, err := h.p.SuspendWorkspace(t.Context(), provider.SuspendRequest{
 		Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
 	})
 	if !errors.Is(err, provider.ErrSuspendAborted) || teardown != provider.TeardownRequested {
@@ -548,7 +548,7 @@ func TestASuspensionWhoseCaptureFailsIsUndone(t *testing.T) {
 	vmm.v.refuse = map[string]string{"/snapshot/create": "no room on the scratch"}
 	vmm.v.mu.Unlock()
 
-	_, _, err := h.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
+	_, _, err := h.p.SuspendWorkspace(t.Context(), provider.SuspendRequest{
 		Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
 	})
 	if !errors.Is(err, provider.ErrSuspendAborted) {
@@ -635,7 +635,7 @@ func TestASuspensionOfAWorkspaceNotReadyIsRefusedBeforeItIsTouched(t *testing.T)
 				}
 			}
 
-			_, _, err = h.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
+			_, _, err = h.p.SuspendWorkspace(t.Context(), provider.SuspendRequest{
 				Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
 			})
 			if !errors.Is(err, provider.ErrSuspendAborted) || !strings.Contains(err.Error(), tc.says) {
@@ -662,7 +662,7 @@ func TestASuspensionAskedAgainAfterItsRecordIsFinished(t *testing.T) {
 	h.disk.suspensionFails = map[string]error{"rename ": errors.New("ceph: timed out")}
 	h.disk.mu.Unlock()
 
-	if _, _, err := h.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
+	if _, _, err := h.p.SuspendWorkspace(t.Context(), provider.SuspendRequest{
 		Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
 	}); err == nil || errors.Is(err, provider.ErrSuspendAborted) || !strings.Contains(err.Error(), "finish") {
 		t.Fatalf("a suspension whose rename was refused = %v, want could-not-tell of its finish", err)
@@ -683,7 +683,7 @@ func TestASuspensionAskedAgainAfterItsRecordIsFinished(t *testing.T) {
 	h.disk.suspensionFails = nil
 	h.disk.mu.Unlock()
 
-	ev, teardown, err := h.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
+	ev, teardown, err := h.p.SuspendWorkspace(t.Context(), provider.SuspendRequest{
 		Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
 	})
 	if err != nil || teardown != provider.TeardownStopped || ev.State != rec.Host.StateDigest {
@@ -779,10 +779,10 @@ func TestASuspensionWritesBackBothDisksBeforeItsSnapshots(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, _, err := h.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
+	if _, _, err := h.p.SuspendWorkspace(t.Context(), provider.SuspendRequest{
 		Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
 	}); err != nil {
-		t.Fatalf("suspendWorkspace: %v", err)
+		t.Fatalf("SuspendWorkspace: %v", err)
 	}
 
 	mu.Lock()
@@ -830,7 +830,7 @@ func TestASuspensionAHostCannotHoldIsRefusedBeforeItsGuestIsTouched(t *testing.T
 			h, guest, vmm, _, _ := suspendTestHarness(t)
 			tc.set(h)
 
-			_, _, err := h.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
+			_, _, err := h.p.SuspendWorkspace(t.Context(), provider.SuspendRequest{
 				Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
 			})
 			if !errors.Is(err, provider.ErrSuspendAborted) || !strings.Contains(err.Error(), tc.says) {
@@ -865,7 +865,7 @@ func TestASuspensionWhoseCaptureIsTooLargeIsUndone(t *testing.T) {
 			}
 			vmm.v.mu.Unlock()
 
-			_, _, err := h.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
+			_, _, err := h.p.SuspendWorkspace(t.Context(), provider.SuspendRequest{
 				Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
 			})
 			if !errors.Is(err, provider.ErrSuspendAborted) ||
@@ -896,7 +896,7 @@ func TestASuspensionWhoseUndoFailsIsCouldNotTell(t *testing.T) {
 	h.disk.suspensionFails = map[string]error{"unsnapshot ": errors.New("ceph: timed out")}
 	h.disk.mu.Unlock()
 
-	_, _, err := h.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
+	_, _, err := h.p.SuspendWorkspace(t.Context(), provider.SuspendRequest{
 		Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
 	})
 	if err == nil || errors.Is(err, provider.ErrSuspendAborted) || !strings.Contains(err.Error(), "its undo could not be proved") {
@@ -917,7 +917,7 @@ func TestASuspensionWhoseUndoFailsIsCouldNotTell(t *testing.T) {
 	h.disk.suspensionFails = nil
 	h.disk.mu.Unlock()
 
-	if _, _, err := h.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
+	if _, _, err := h.p.SuspendWorkspace(t.Context(), provider.SuspendRequest{
 		Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
 	}); !errors.Is(err, provider.ErrSuspendAborted) {
 		t.Fatalf("the suspension asked again after its undo failed = %v, want ErrSuspendAborted", err)
@@ -951,7 +951,7 @@ func TestASuspensionIsAnsweredOnlyForItsOwnGenerationAndCompute(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, _, err := h.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
+	if _, _, err := h.p.SuspendWorkspace(t.Context(), provider.SuspendRequest{
 		Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
 	}); err == nil || errors.Is(err, provider.ErrSuspendAborted) || !strings.Contains(err.Error(), "not begun beside") {
 		t.Errorf("a suspension as another generation beside one recorded = %v", err)
@@ -962,7 +962,7 @@ func TestASuspensionIsAnsweredOnlyForItsOwnGenerationAndCompute(t *testing.T) {
 	}
 
 	// THE ONE RECORDED, ASKED AGAIN WITH NO RECORD OF ITS GENERATION, IS UNDONE.
-	if _, _, err := h.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
+	if _, _, err := h.p.SuspendWorkspace(t.Context(), provider.SuspendRequest{
 		Instance: theInstance, Generation: theSuspension, Sealer: hexSealer{},
 	}); !errors.Is(err, provider.ErrSuspendAborted) {
 		t.Fatalf("a suspension asked again before its record = %v, want undone", err)
@@ -993,7 +993,7 @@ func TestASuspensionIsAnsweredOnlyForItsOwnGenerationAndCompute(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if ev, _, err := h.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
+	if ev, _, err := h.p.SuspendWorkspace(t.Context(), provider.SuspendRequest{
 		Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
 	}); err == nil {
 		t.Errorf("a suspension with no jail was answered from another compute's record: %+v", ev)
@@ -1009,7 +1009,7 @@ func TestASuspensionWhoseStopFailsAnswersItsEvidence(t *testing.T) {
 
 	h.p.removeJailFn = func(jail) error { return errors.New("the jail would not go") }
 
-	ev, teardown, err := h.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
+	ev, teardown, err := h.p.SuspendWorkspace(t.Context(), provider.SuspendRequest{
 		Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
 	})
 	if err != nil || teardown != provider.TeardownRequested || ev.Missing() != "" {
@@ -1026,7 +1026,7 @@ func TestASuspensionWhoseScratchIsNotProvedMountedIsUndone(t *testing.T) {
 	h, _, vmm, _, _ := suspendTestHarness(t)
 	h.p.scratchMounted = func(string, string, string) error { return errors.New("another filesystem") }
 
-	_, _, err := h.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
+	_, _, err := h.p.SuspendWorkspace(t.Context(), provider.SuspendRequest{
 		Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
 	})
 	if !errors.Is(err, provider.ErrSuspendAborted) || !strings.Contains(err.Error(), "another filesystem") {
@@ -1131,7 +1131,7 @@ func TestASuspensionAskedAgainThatCannotBeJudgedIsLeftAlone(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			_, _, err = h.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
+			_, _, err = h.p.SuspendWorkspace(t.Context(), provider.SuspendRequest{
 				Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
 			})
 			if err == nil || errors.Is(err, provider.ErrSuspendAborted) || !strings.Contains(err.Error(), "could not be told") {
@@ -1162,7 +1162,7 @@ func TestASuspensionOfAGenerationWrittenBeforeIsRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, _, err = h.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
+	_, _, err = h.p.SuspendWorkspace(t.Context(), provider.SuspendRequest{
 		Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
 	})
 	if !errors.Is(err, provider.ErrSuspendAborted) || !strings.Contains(err.Error(), "written before") {
@@ -1221,7 +1221,7 @@ func TestASuspensionAskedAgainWhoseVMMARemovalMarkedIsLeftAlone(t *testing.T) {
 			vmm.v.state = "Paused"
 			vmm.v.mu.Unlock()
 
-			_, _, err = h.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
+			_, _, err = h.p.SuspendWorkspace(t.Context(), provider.SuspendRequest{
 				Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
 			})
 			if err == nil || errors.Is(err, provider.ErrSuspendAborted) ||
@@ -1279,7 +1279,7 @@ func TestAnUndoThatLeavesItsDirectoryIsCouldNotTell(t *testing.T) {
 		}
 	})
 
-	_, _, err = h.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
+	_, _, err = h.p.SuspendWorkspace(t.Context(), provider.SuspendRequest{
 		Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
 	})
 	if err == nil || errors.Is(err, provider.ErrSuspendAborted) || !strings.Contains(err.Error(), "directory is left") {
@@ -1304,7 +1304,7 @@ func TestAnUndoThatLeavesItsDirectoryIsCouldNotTell(t *testing.T) {
 
 	before := len(guest.asked())
 
-	if _, _, err := h.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
+	if _, _, err := h.p.SuspendWorkspace(t.Context(), provider.SuspendRequest{
 		Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
 	}); !errors.Is(err, provider.ErrSuspendAborted) {
 		t.Errorf("the generation asked again after an undo that left its directory = %v, want ErrSuspendAborted", err)
@@ -1338,7 +1338,7 @@ func TestASuspensionWhoseScratchIsGoneBeforeItsSealIsUndone(t *testing.T) {
 		return proved(root, target, device)
 	}
 
-	_, _, err := h.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
+	_, _, err := h.p.SuspendWorkspace(t.Context(), provider.SuspendRequest{
 		Instance: theInstance, Generation: theNextGeneration, Sealer: sealer,
 	})
 	if !errors.Is(err, provider.ErrSuspendAborted) || !strings.Contains(err.Error(), "another filesystem since") {
@@ -1375,7 +1375,7 @@ func TestAnUndoThatCannotFindItsVMMIsCouldNotTell(t *testing.T) {
 		return theVMMPID, nil
 	}
 
-	_, _, err := h.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
+	_, _, err := h.p.SuspendWorkspace(t.Context(), provider.SuspendRequest{
 		Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
 	})
 	if err == nil || errors.Is(err, provider.ErrSuspendAborted) ||
@@ -1421,7 +1421,7 @@ func TestAnUndoWhoseVMMStaysPausedIsCouldNotTell(t *testing.T) {
 	vmm.v.stayPausedOnResume = true
 	vmm.v.mu.Unlock()
 
-	_, _, err := h.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
+	_, _, err := h.p.SuspendWorkspace(t.Context(), provider.SuspendRequest{
 		Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
 	})
 	if err == nil || errors.Is(err, provider.ErrSuspendAborted) || !strings.Contains(err.Error(), "not running again") {
@@ -1449,7 +1449,7 @@ func TestASuspensionWhosePauseAnswerWasLostIsUndoneAgain(t *testing.T) {
 	vmm.v.dropPauseAnswer = true
 	vmm.v.mu.Unlock()
 
-	_, _, err := h.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
+	_, _, err := h.p.SuspendWorkspace(t.Context(), provider.SuspendRequest{
 		Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
 	})
 	if err == nil || errors.Is(err, provider.ErrSuspendAborted) || !strings.Contains(err.Error(), "may yet land") {
@@ -1473,7 +1473,7 @@ func TestASuspensionWhosePauseAnswerWasLostIsUndoneAgain(t *testing.T) {
 	vmm.v.dropPauseAnswer, vmm.v.state = false, "Paused"
 	vmm.v.mu.Unlock()
 
-	if _, _, err := h.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
+	if _, _, err := h.p.SuspendWorkspace(t.Context(), provider.SuspendRequest{
 		Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
 	}); !errors.Is(err, provider.ErrSuspendAborted) {
 		t.Fatalf("the suspension asked again after its pause landed late = %v, want ErrSuspendAborted", err)
@@ -1502,7 +1502,7 @@ func TestASuspensionOverASealsTemporaryIsCarriedOut(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, _, err := h.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
+	if _, _, err := h.p.SuspendWorkspace(t.Context(), provider.SuspendRequest{
 		Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
 	}); err != nil {
 		t.Fatalf("a suspension over a seal's temporary = %v, want it carried out", err)
@@ -1520,7 +1520,7 @@ func TestASuspensionWhosePauseWasRefusedIsUndoneAtOnce(t *testing.T) {
 	vmm.v.losePauseAnswer = true
 	vmm.v.mu.Unlock()
 
-	if _, _, err := h.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
+	if _, _, err := h.p.SuspendWorkspace(t.Context(), provider.SuspendRequest{
 		Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
 	}); !errors.Is(err, provider.ErrSuspendAborted) {
 		t.Fatalf("a suspension whose pause was refused = %v, want ErrSuspendAborted", err)
@@ -1548,7 +1548,7 @@ func TestASuspensionWhoseCallerGivesUpStillPausesAndIsUndone(t *testing.T) {
 	guest.onSuspend = cancel
 	guest.mu.Unlock()
 
-	_, _, err := h.p.suspendWorkspace(ctx, provider.SuspendRequest{
+	_, _, err := h.p.SuspendWorkspace(ctx, provider.SuspendRequest{
 		Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
 	})
 	if !errors.Is(err, provider.ErrSuspendAborted) {

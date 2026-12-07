@@ -60,7 +60,7 @@ func newResumeHarness(t *testing.T, marks ...func(res *resources)) *resumeHarnes
 		}
 	}
 
-	ev, teardown, err := h.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
+	ev, teardown, err := h.p.SuspendWorkspace(t.Context(), provider.SuspendRequest{
 		Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
 	})
 	if err != nil || teardown != provider.TeardownStopped {
@@ -151,9 +151,9 @@ func TestAResumeRunsItsGenerationAndWakesItsGuest(t *testing.T) {
 
 	r := newResumeHarness(t)
 
-	inst, err := r.p.resumeWorkspace(t.Context(), aResumeSpec(t), r.ev, hexSealer{})
+	inst, err := r.p.ResumeWorkspace(t.Context(), aResumeSpec(t), r.ev, hexSealer{})
 	if err != nil || inst == nil || !inst.Running || inst.ID != theResumed {
-		t.Fatalf("resumeWorkspace = %+v, %v; want %s running", inst, err, theResumed)
+		t.Fatalf("ResumeWorkspace = %+v, %v; want %s running", inst, err, theResumed)
 	}
 
 	j := r.p.jailFor(theResumed)
@@ -239,7 +239,7 @@ func TestAResumeRunsItsGenerationAndWakesItsGuest(t *testing.T) {
 	// ASKED AGAIN, IT IS ANSWERED, NOTHING DONE TWICE.
 	before := len(r.disk.calledSuspensions())
 
-	if again, err := r.p.resumeWorkspace(t.Context(), aResumeSpec(t), r.ev, hexSealer{}); err != nil ||
+	if again, err := r.p.ResumeWorkspace(t.Context(), aResumeSpec(t), r.ev, hexSealer{}); err != nil ||
 		!again.Running {
 		t.Errorf("the resume asked again = %+v, %v", again, err)
 	}
@@ -248,8 +248,8 @@ func TestAResumeRunsItsGenerationAndWakesItsGuest(t *testing.T) {
 		t.Errorf("the resume asked again asked the store %q", after[before:])
 	}
 
-	if released, err := r.p.restoredReleased(t.Context(), theResumed); err != nil || !released {
-		t.Errorf("restoredReleased = %t, %v; want released", released, err)
+	if released, err := r.p.RestoredReleased(t.Context(), theResumed); err != nil || !released {
+		t.Errorf("RestoredReleased = %t, %v; want released", released, err)
 	}
 }
 
@@ -260,7 +260,7 @@ func TestAGenerationResumedIsNeverResumedAgain(t *testing.T) {
 
 	r := newResumeHarness(t)
 
-	if _, err := r.p.resumeWorkspace(t.Context(), aResumeSpec(t), r.ev, hexSealer{}); err != nil {
+	if _, err := r.p.ResumeWorkspace(t.Context(), aResumeSpec(t), r.ev, hexSealer{}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -269,7 +269,7 @@ func TestAGenerationResumedIsNeverResumedAgain(t *testing.T) {
 
 	before := len(r.disk.calledSuspensions())
 
-	if _, err := r.p.resumeWorkspace(t.Context(), other, r.ev, hexSealer{}); err == nil ||
+	if _, err := r.p.ResumeWorkspace(t.Context(), other, r.ev, hexSealer{}); err == nil ||
 		!strings.Contains(err.Error(), "runs at most once") {
 		t.Fatalf("a second resume of a generation = %v, want it refused", err)
 	}
@@ -325,7 +325,7 @@ func TestAResumeThatCannotBeItsGenerationIsRefusedUnclaimed(t *testing.T) {
 
 			before := len(r.disk.calledSuspensions())
 
-			if _, err := r.p.resumeWorkspace(t.Context(), spec, ev, sealer); err == nil ||
+			if _, err := r.p.ResumeWorkspace(t.Context(), spec, ev, sealer); err == nil ||
 				!strings.Contains(err.Error(), tc.says) {
 				t.Fatalf("a resume with %s = %v, want it refused saying %q", name, err, tc.says)
 			}
@@ -360,7 +360,7 @@ func TestAResumeWhoseLoadFailsGivesItsDiskBack(t *testing.T) {
 	r.refuse = map[string]string{"/snapshot/load": "the state file is not one this VMM loads"}
 	r.mu.Unlock()
 
-	if _, err := r.p.resumeWorkspace(t.Context(), aResumeSpec(t), r.ev, hexSealer{}); err == nil {
+	if _, err := r.p.ResumeWorkspace(t.Context(), aResumeSpec(t), r.ev, hexSealer{}); err == nil {
 		t.Fatal("a resume whose load failed was answered")
 	}
 
@@ -401,7 +401,7 @@ func TestAResumeWhoseLoadFailsGivesItsDiskBack(t *testing.T) {
 	r.refuse = nil
 	r.mu.Unlock()
 
-	if _, err := r.p.resumeWorkspace(t.Context(), aResumeSpec(t), r.ev, hexSealer{}); err == nil ||
+	if _, err := r.p.ResumeWorkspace(t.Context(), aResumeSpec(t), r.ev, hexSealer{}); err == nil ||
 		!strings.Contains(err.Error(), "began to load") {
 		t.Errorf("the resume asked again after its load failed = %v, want it refused for good", err)
 	}
@@ -418,7 +418,7 @@ func TestAResumeWhoseWakeIsNotAnsweredIsFinishedAskedAgain(t *testing.T) {
 	r.guest.wakeAnswer = &guestcheckout.Report{State: guestcheckout.Unsettled, Why: guestcheckout.WhyBarrier}
 	r.guest.mu.Unlock()
 
-	if _, err := r.p.resumeWorkspace(t.Context(), aResumeSpec(t), r.ev, hexSealer{}); err == nil ||
+	if _, err := r.p.ResumeWorkspace(t.Context(), aResumeSpec(t), r.ev, hexSealer{}); err == nil ||
 		!strings.Contains(err.Error(), "to its wake") {
 		t.Fatalf("a resume whose guest did not wake = %v, want could-not-tell for it", err)
 	}
@@ -432,8 +432,8 @@ func TestAResumeWhoseWakeIsNotAnsweredIsFinishedAskedAgain(t *testing.T) {
 		t.Errorf("a resume not woken records released %t and its resume %+v", res.Released, res.ResumedFrom)
 	}
 
-	if released, err := r.p.restoredReleased(t.Context(), theResumed); err != nil || released {
-		t.Errorf("restoredReleased of a resume not woken = %t, %v; want false", released, err)
+	if released, err := r.p.RestoredReleased(t.Context(), theResumed); err != nil || released {
+		t.Errorf("RestoredReleased of a resume not woken = %t, %v; want false", released, err)
 	}
 
 	if slices.ContainsFunc(r.disk.calledSuspensions(), func(c string) bool { return strings.HasPrefix(c, "unresume ") }) {
@@ -444,12 +444,12 @@ func TestAResumeWhoseWakeIsNotAnsweredIsFinishedAskedAgain(t *testing.T) {
 	r.guest.wakeAnswer = nil
 	r.guest.mu.Unlock()
 
-	if inst, err := r.p.resumeWorkspace(t.Context(), aResumeSpec(t), r.ev, hexSealer{}); err != nil || !inst.Running {
+	if inst, err := r.p.ResumeWorkspace(t.Context(), aResumeSpec(t), r.ev, hexSealer{}); err != nil || !inst.Running {
 		t.Fatalf("the resume asked again = %+v, %v; want it woken", inst, err)
 	}
 
-	if released, err := r.p.restoredReleased(t.Context(), theResumed); err != nil || !released {
-		t.Errorf("restoredReleased after the resume asked again = %t, %v; want true", released, err)
+	if released, err := r.p.RestoredReleased(t.Context(), theResumed); err != nil || !released {
+		t.Errorf("RestoredReleased after the resume asked again = %t, %v; want true", released, err)
 	}
 }
 
@@ -464,7 +464,7 @@ func TestAResumeFoundNotExecutingGivesItsDiskBack(t *testing.T) {
 	r.guest.wakeAnswer = &guestcheckout.Report{State: guestcheckout.Unsettled, Why: guestcheckout.WhyBarrier}
 	r.guest.mu.Unlock()
 
-	if _, err := r.p.resumeWorkspace(t.Context(), aResumeSpec(t), r.ev, hexSealer{}); err == nil {
+	if _, err := r.p.ResumeWorkspace(t.Context(), aResumeSpec(t), r.ev, hexSealer{}); err == nil {
 		t.Fatal("a resume whose guest did not wake was answered")
 	}
 
@@ -474,7 +474,7 @@ func TestAResumeFoundNotExecutingGivesItsDiskBack(t *testing.T) {
 
 	vmm.stop()
 
-	if _, err := r.p.resumeWorkspace(t.Context(), aResumeSpec(t), r.ev, hexSealer{}); !errors.Is(err, errResumeEnded) {
+	if _, err := r.p.ResumeWorkspace(t.Context(), aResumeSpec(t), r.ev, hexSealer{}); !errors.Is(err, errResumeEnded) {
 		t.Fatalf("a resume found not executing = %v, want it ended", err)
 	}
 
@@ -525,7 +525,7 @@ func TestAWorkspaceIsSuspendedAndResumedAgain(t *testing.T) {
 
 	r := newResumeHarness(t)
 
-	if _, err := r.p.resumeWorkspace(t.Context(), aResumeSpec(t), r.ev, hexSealer{}); err != nil {
+	if _, err := r.p.ResumeWorkspace(t.Context(), aResumeSpec(t), r.ev, hexSealer{}); err != nil {
 		t.Fatalf("the first resume: %v", err)
 	}
 
@@ -541,7 +541,7 @@ func TestAWorkspaceIsSuspendedAndResumedAgain(t *testing.T) {
 
 	r.suspendAgainAs(theResumed)
 
-	ev, teardown, err := r.p.suspendWorkspace(t.Context(), provider.SuspendRequest{
+	ev, teardown, err := r.p.SuspendWorkspace(t.Context(), provider.SuspendRequest{
 		Instance: theResumed, Generation: second, Sealer: hexSealer{},
 	})
 	if err != nil || teardown != provider.TeardownStopped || ev.Source != theResumeLease {
@@ -559,7 +559,7 @@ func TestAWorkspaceIsSuspendedAndResumedAgain(t *testing.T) {
 	third := aResumeSpec(t)
 	third.Name = provider.InstanceName("3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e")
 
-	if inst, err := r.p.resumeWorkspace(t.Context(), third, ev, hexSealer{}); err != nil || !inst.Running {
+	if inst, err := r.p.ResumeWorkspace(t.Context(), third, ev, hexSealer{}); err != nil || !inst.Running {
 		t.Fatalf("the second resume = %+v, %v", inst, err)
 	}
 
@@ -594,7 +594,7 @@ func TestAResumeGivesItsGuestItsHomeBeforeItWakes(t *testing.T) {
 	home := aHome()
 	spec.Workspace.Deliveries = provider.WorkspaceDeliveries{Home: &home}
 
-	if _, err := r.p.resumeWorkspace(t.Context(), spec, r.ev, hexSealer{}); err != nil {
+	if _, err := r.p.ResumeWorkspace(t.Context(), spec, r.ev, hexSealer{}); err != nil {
 		t.Fatalf("a resume of a guest that held its home: %v", err)
 	}
 
@@ -619,7 +619,7 @@ func TestAResumeGivesItsGuestItsHomeBeforeItWakes(t *testing.T) {
 			spec := aResumeSpec(t)
 			spec.Workspace.Deliveries = deliveries
 
-			if _, err := r.p.resumeWorkspace(t.Context(), spec, r.ev, hexSealer{}); err == nil ||
+			if _, err := r.p.ResumeWorkspace(t.Context(), spec, r.ev, hexSealer{}); err == nil ||
 				!strings.Contains(err.Error(), "home") {
 				t.Fatalf("a resume carrying %s of a guest that held one = %v, want it not woken", name, err)
 			}
@@ -630,8 +630,8 @@ func TestAResumeGivesItsGuestItsHomeBeforeItWakes(t *testing.T) {
 				t.Errorf("a guest given %s was woken", name)
 			}
 
-			if released, err := r.p.restoredReleased(t.Context(), theResumed); err != nil || released {
-				t.Errorf("restoredReleased = %t, %v; want a guest not woken never released", released, err)
+			if released, err := r.p.RestoredReleased(t.Context(), theResumed); err != nil || released {
+				t.Errorf("RestoredReleased = %t, %v; want a guest not woken never released", released, err)
 			}
 		})
 	}

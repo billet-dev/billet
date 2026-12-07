@@ -42,7 +42,7 @@ type resumeSource struct {
 var errResumeEnded = errors.New("the resume's VMM was not executing before its guest was woken, and was " +
 	"torn down, its disk given back to its suspension")
 
-// resumeWorkspace runs the generation want names in a new VMM for spec (#514), opened through
+// ResumeWorkspace runs the generation want names in a new VMM for spec (#514), opened through
 // sealer: every proof that can refuse it is asked before its generation is claimed, a claim is
 // never undone, and a generation whose resume ever began to load never runs again.
 //
@@ -50,7 +50,7 @@ var errResumeEnded = errors.New("the resume's VMM was not executing before its g
 // from its record; its root disk is its suspension's, renamed back, its checkout the volume it
 // held, in slot 0 before its VMM starts, its memory and state decrypted into a scratch of its
 // own, and its guest, held at its barrier, given its home and woken only once its VMM runs.
-func (p *Provider) resumeWorkspace(
+func (p *Provider) ResumeWorkspace(
 	ctx context.Context, spec provider.Spec, want provider.GenerationEvidence, sealer provider.GenerationSealer,
 ) (*Instance, error) {
 	switch {
@@ -497,10 +497,10 @@ func (p *Provider) deliverResumedLocked(ctx context.Context, j jail, res resourc
 	return nil
 }
 
-// restoredReleased reports whether instance, a VMM a resume started, has its guest woken and
+// RestoredReleased reports whether instance, a VMM a resume started, has its guest woken and
 // recorded released: false while it is not, or there is no such VMM here; an error for a record
 // that cannot be read.
-func (p *Provider) restoredReleased(ctx context.Context, instance string) (bool, error) {
+func (p *Provider) RestoredReleased(ctx context.Context, instance string) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}

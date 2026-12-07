@@ -30,7 +30,7 @@ const (
 	suspendMemoryFile = "memory"
 )
 
-// suspendWorkspace captures one generation of a running workspace (#514, provider.
+// SuspendWorkspace captures one generation of a running workspace (#514, provider.
 // WorkspaceSuspender's SuspendWorkspace, unexported until a resume lands, since the method set
 // alone makes a node say it suspends).
 //
@@ -47,7 +47,7 @@ const (
 // every step of the undo is proved; one that cannot be is could-not-tell. Asked again, a
 // suspension whose record is durable is finished, never captured twice, and one that is not is
 // undone.
-func (p *Provider) suspendWorkspace(ctx context.Context, req provider.SuspendRequest) (provider.GenerationEvidence,
+func (p *Provider) SuspendWorkspace(ctx context.Context, req provider.SuspendRequest) (provider.GenerationEvidence,
 	provider.Teardown, error,
 ) {
 	lease, ours := provider.LeaseOf(req.Instance)
@@ -75,7 +75,7 @@ func (p *Provider) suspendWorkspace(ctx context.Context, req provider.SuspendReq
 	return ev, provider.TeardownStopped, nil
 }
 
-// suspendLocked is suspendWorkspace's work under the lease's lock, to the record and the
+// suspendLocked is SuspendWorkspace's work under the lease's lock, to the record and the
 // root's rename.
 func (p *Provider) suspendLocked(ctx context.Context, req provider.SuspendRequest, lease string,
 ) (provider.GenerationEvidence, error) {
