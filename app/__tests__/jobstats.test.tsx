@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen } from "@testing-library/react-native";
 
 import { answer, newApi } from "../src/api/client";
-import { cpuWords, JobStatsScreen, type JobStats } from "../src/screens/jobstats";
+import { coverWords, cpuWords, JobStatsScreen, vcpuWords, type JobStats } from "../src/screens/jobstats";
 
 const lease = (n: number) => n.toString(16).padStart(32, "0");
 
@@ -18,6 +18,7 @@ function someStats(over: Partial<JobStats> = {}): JobStats {
         wait: { count: 10, p50_ms: 5000, p50_lease: lease(5), p90_ms: 9000, p90_lease: lease(9), p99_ms: 10_000, p99_lease: lease(10) },
         run: { count: 10, p50_ms: 300_000, p50_lease: lease(5), p90_ms: 540_000, p90_lease: lease(9), p99_ms: 600_000, p99_lease: lease(10) },
         vcpu_hours: 1.8333,
+        vcpu_jobs: 10,
         cpu_used: 0.375,
         cpu_measured: 2,
       },
@@ -26,7 +27,8 @@ function someStats(over: Partial<JobStats> = {}): JobStats {
         jobs: 1,
         wait: { count: 0, p50_ms: null, p50_lease: "", p90_ms: null, p90_lease: "", p99_ms: null, p99_lease: "" },
         run: { count: 0, p50_ms: null, p50_lease: "", p90_ms: null, p90_lease: "", p99_ms: null, p99_lease: "" },
-        vcpu_hours: 0,
+        vcpu_hours: null,
+        vcpu_jobs: 0,
         cpu_used: null,
         cpu_measured: 0,
       },
@@ -71,7 +73,9 @@ describe("the jobs' statistics", () => {
 
     expect(cp.asked[0]!.pathname).toBe("/api/v1/jobs/stats");
     expect([...cp.asked[0]!.searchParams.entries()]).toEqual([["window", "7d"]]);
-    expect(screen.getByText("11 jobs · 1.8 vCPU-hours charged")).toBeTruthy();
+    expect(screen.getByText("11 jobs · 1.8 vCPU-hours charged, over 10 jobs")).toBeTruthy();
+    expect(screen.getByText("1 jobs · vCPU-hours charged: not recorded")).toBeTruthy();
+    expect(screen.getByText(/^Over the jobs you may see that started from /)).toBeTruthy();
     expect(screen.getByText("CPU used: 38% of what was charged, over 2 measured jobs")).toBeTruthy();
     expect(screen.getByText("CPU used: not measured")).toBeTruthy();
     expect(screen.getAllByText("Waited: not recorded for any of them")).toHaveLength(1);
@@ -106,6 +110,7 @@ describe("the jobs' statistics", () => {
     await screen.findByText("No job you may see started in this window.");
 
     expect(Object.fromEntries(cp.asked[1]!.searchParams)).toEqual({ window: "30d", repository: "acme/web" });
+    expect(screen.getByText(/^Over the jobs you may see in acme\/web that started from /)).toBeTruthy();
     expect(screen.getByText("The window held more jobs than one read takes, so its oldest are left out of every figure.")).toBeTruthy();
     expect(screen.getByText("No run of a job you may see is recorded in this window.")).toBeTruthy();
   });
@@ -129,6 +134,14 @@ describe("the jobs' statistics", () => {
     await screen.findByText("too many requests for statistics just now; try again in a minute");
     await act(async () => {});
     expect(screen.getByText("Refused")).toBeTruthy();
+  });
+
+  it("says what the figures are over, as they were asked for", () => {
+    expect(coverWords({ window: "7d", repository: "", tier: "" })).toBe("the jobs you may see");
+    expect(coverWords({ window: "7d", repository: "acme/web", tier: "small" })).toBe(
+      "the jobs you may see in acme/web on tier small",
+    );
+    expect(vcpuWords({ vcpu_hours: 0, vcpu_jobs: 2 })).toBe("0.0 vCPU-hours charged, over 2 jobs");
   });
 
   it("says a tier's CPU as not measured where the API measured none, never as none used", () => {

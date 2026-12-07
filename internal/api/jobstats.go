@@ -6,11 +6,10 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
-
-	"golang.org/x/sync/singleflight"
 
 	"github.com/junioryono/billet/internal/alloc"
 	"github.com/junioryono/billet/internal/webauth"
@@ -28,7 +27,9 @@ const defaultStatsWindow = "7d"
 // long one read may take.
 const (
 	statsShared      = time.Minute
+	statsKept        = 5 * time.Minute
 	statsPerMinute   = 30
+	statsComputing   = 4
 	slowestWorkflows = 10
 	statsReadBudget  = 30 * time.Second
 )
@@ -69,8 +70,9 @@ type TierStats struct {
 	// Run is from a job's start to GitHub's result reaching billet.
 	Run Percentiles `json:"run"`
 	// VCPUHours is the vCPUs each job's lease was charged times how long it ran, over the
-	// jobs whose run is recorded.
-	VCPUHours float64 `json:"vcpu_hours"`
+	// VCPUJobs jobs whose run and charge are both recorded: null for none, never zero.
+	VCPUHours *float64 `json:"vcpu_hours"`
+	VCPUJobs  int      `json:"vcpu_jobs"`
 	// CPUUsed is the CPU its jobs used over the CPU their leases were charged for, across
 	// the CPUMeasured jobs whose host measured CPU, each over the window its host measured:
 	// null when none was measured, never zero. The job's VMM's own threads count, so it
@@ -99,88 +101,129 @@ type Percentiles struct {
 	P99Lease  string `json:"p99_lease"`
 }
 
-// statsRead is one read of a window: every job that started in it, every repository's.
+// statsRead is one read of a window: every job that started in it, every repository's,
+// never changed once read, since every caller counts from it at once. readAt is when it was
+// read on the clock's own reading, which a step of the wall clock does not move.
 type statsRead struct {
 	facts   []alloc.JobFact
 	partial bool
 	since   time.Time
 	until   time.Time
+	readAt  time.Time
 }
 
 // sharedStats reads each window once for every caller, at most once a minute: a window
 // is up to 200,000 rows, and any signed-in browser may ask for one. A read in flight is
-// shared by single flight; one that failed is kept by nobody.
+// joined by every caller that asks for its window meanwhile; one that failed is kept by
+// nobody, and one nobody asked for in statsKept is let go. At most statsComputing requests
+// count from a read at once.
 type sharedStats struct {
-	now    func() time.Time
-	group  singleflight.Group
-	mu     sync.Mutex
-	held   map[string]statsRead
-	people perPerson
+	now       func() time.Time
+	mu        sync.Mutex
+	held      map[string]statsRead
+	flying    map[string]*statsCall
+	people    perPerson
+	computing chan struct{}
+}
+
+// statsCall is one read in flight: done is closed once read or err is set.
+type statsCall struct {
+	done chan struct{}
+	read statsRead
+	err  error
 }
 
 func newSharedStats(now func() time.Time) *sharedStats {
-	return &sharedStats{now: now, held: map[string]statsRead{},
-		people: perPerson{now: now, span: time.Minute, limit: statsPerMinute}}
+	return &sharedStats{now: now, held: map[string]statsRead{}, flying: map[string]*statsCall{},
+		people:    perPerson{now: now, span: time.Minute, limit: statsPerMinute},
+		computing: make(chan struct{}, statsComputing)}
+}
+
+// fresh answers window's read while it is under a minute old, letting go of every read that
+// is past statsKept; an age below zero is a clock that went back, and is not fresh. Called
+// with mu held.
+func (s *sharedStats) fresh(window string) (statsRead, bool) {
+	now := s.now()
+	for k, r := range s.held {
+		if age := now.Sub(r.readAt); age < 0 || age >= statsKept {
+			delete(s.held, k)
+		}
+	}
+
+	r, ok := s.held[window]
+	if !ok || now.Sub(r.readAt) >= statsShared {
+		return statsRead{}, false
+	}
+
+	return r, true
 }
 
 // errStatsPanic is a read that panicked, answered as could-not-tell.
 var errStatsPanic = errors.New("api: the statistics' read panicked")
 
-// read is window's read, from the last minute or made now.
+// read is window's read: from the last minute, the one in flight, or one begun now. All
+// three are decided under one lock, so a caller never begins a second read beside one that
+// is in flight or was just kept. A caller leaves at its own context; the read runs under a
+// bound of its own, never one caller's, so one that gives up fails nobody else.
 func (s *sharedStats) read(ctx context.Context, jobs Jobs, window string, span time.Duration) (statsRead, error) {
 	s.mu.Lock()
-	r, ok := s.held[window]
-	s.mu.Unlock()
+	if r, ok := s.fresh(window); ok {
+		s.mu.Unlock()
 
-	if ok && s.now().Sub(r.until) < statsShared {
 		return r, nil
 	}
 
-	// A WAITER LEAVES AT ITS OWN CONTEXT, and the read runs under a bound of its own, never one
-	// caller's, so one caller that gives up fails nobody else. A panic in the read is
-	// recovered inside it: single flight raises one on a goroutine nothing recovers.
-	ch := s.group.DoChan(window, func() (out any, err error) {
-		defer func() {
-			if p := recover(); p != nil {
-				out, err = nil, errStatsPanic
-			}
-		}()
+	c, flying := s.flying[window]
+	if !flying {
+		c = &statsCall{done: make(chan struct{})}
+		s.flying[window] = c
 
-		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), statsReadBudget)
-		defer cancel()
-
-		until := s.now().UTC()
-		since := until.Add(-span)
-
-		facts, partial, err := jobs.Facts(rctx, since, until)
-		if err != nil {
-			return nil, err
-		}
-
-		read := statsRead{facts: facts, partial: partial, since: since, until: until}
-
-		s.mu.Lock()
-		s.held[window] = read
-		s.mu.Unlock()
-
-		return read, nil
-	})
+		go s.run(context.WithoutCancel(ctx), c, jobs, window, span)
+	}
+	s.mu.Unlock()
 
 	select {
 	case <-ctx.Done():
 		return statsRead{}, ctx.Err()
-	case res := <-ch:
-		if res.Err != nil {
-			return statsRead{}, res.Err
-		}
-
-		read, ok := res.Val.(statsRead)
-		if !ok {
-			return statsRead{}, errStatsPanic
-		}
-
-		return read, nil
+	case <-c.done:
+		return c.read, c.err
 	}
+}
+
+// run makes one read for c, keeps it when it succeeded, and then tells every caller waiting
+// on it. A panic in the read is recovered here, and answered as could-not-tell: nothing
+// above this goroutine would recover it.
+func (s *sharedStats) run(ctx context.Context, c *statsCall, jobs Jobs, window string, span time.Duration) {
+	defer func() {
+		if p := recover(); p != nil {
+			c.read, c.err = statsRead{}, errStatsPanic
+		}
+
+		s.mu.Lock()
+		delete(s.flying, window)
+		if c.err == nil {
+			s.held[window] = c.read
+		}
+		s.mu.Unlock()
+
+		close(c.done)
+	}()
+
+	ctx, cancel := context.WithTimeout(ctx, statsReadBudget)
+	defer cancel()
+
+	readAt := s.now()
+	until := readAt.UTC()
+	since := until.Add(-span)
+
+	facts, partial, err := jobs.Facts(ctx, since, until)
+	if err != nil {
+		c.err = err
+
+		return
+	}
+
+	c.read = statsRead{facts: facts, partial: partial, since: since, until: until, readAt: readAt}
 }
 
 var (
@@ -242,9 +285,15 @@ func (a *API) jobStats(w http.ResponseWriter, r *http.Request, g *webauth.Grant)
 		return
 	}
 
-	// A PERSON IS COUNTED BY WHO THEY ARE, every session of theirs together; past the people a
-	// minute can count, one not yet counted is refused rather than let through uncounted.
-	if !a.stats.people.take(g.Principal.Issuer + "\x00" + g.Principal.Subject) {
+	// A PERSON IS COUNTED BY WHO THEY ARE, every session of theirs together: by GitHub's id where
+	// they count as a GitHub person (a login renamed, or an issuer's subject linked to it, is
+	// the same person), and by their issuer's subject otherwise. Past the people a minute can
+	// count, one not yet counted is refused rather than let through uncounted.
+	person := g.Principal.Issuer + "\x00" + g.Principal.Subject
+	if id, ok := g.Principal.GitHubID(); ok {
+		person = "github\x00" + strconv.FormatInt(id, 10)
+	}
+	if !a.stats.people.take(person) {
 		a.writeRefusal(w, refuseStatsTooMany)
 
 		return
@@ -257,16 +306,28 @@ func (a *API) jobStats(w http.ResponseWriter, r *http.Request, g *webauth.Grant)
 		return
 	}
 
+	// A FEW AT ONCE: each request walks the whole shared read, and a person may send all thirty
+	// of theirs together.
+	select {
+	case a.stats.computing <- struct{}{}:
+		defer func() { <-a.stats.computing }()
+	case <-r.Context().Done():
+		a.writeRefusal(w, refuseStatsUnreadable)
+
+		return
+	}
+
 	// THE CALLER'S AUTHORISATION FIRST, then their narrowing, row by row: the shared read is
 	// every repository's, and nothing of a job they may not see reaches a figure or an
 	// exemplar.
+	// The shared read is never changed, so a caller's rows point into it rather than copy it.
 	scope := g.Scope()
-	seen := make([]alloc.JobFact, 0, len(read.facts))
+	var seen []*alloc.JobFact
 	for i := range read.facts {
 		f := &read.facts[i]
 		if scope.Sees(f.Repo) && (q.repository == "" || strings.EqualFold(f.Repo, q.repository)) &&
 			(q.tier == "" || f.Tier == q.tier) {
-			seen = append(seen, *f)
+			seen = append(seen, f)
 		}
 	}
 
@@ -274,16 +335,18 @@ func (a *API) jobStats(w http.ResponseWriter, r *http.Request, g *webauth.Grant)
 }
 
 // statsOf is the figures of the jobs seen, from a read.
-func statsOf(window string, read statsRead, seen []alloc.JobFact) JobStats {
+func statsOf(window string, read statsRead, seen []*alloc.JobFact) JobStats {
 	out := JobStats{Window: window, Since: read.since.Format(time.RFC3339), Until: read.until.Format(time.RFC3339),
 		Partial: read.partial, Tiers: []TierStats{}, SlowestWorkflows: []WorkflowStats{}}
 
 	byTier := map[string][]*alloc.JobFact{}
 	byWorkflow := map[string][]*alloc.JobFact{}
-	for i := range seen {
-		f := &seen[i]
+	for _, f := range seen {
 		byTier[f.Tier] = append(byTier[f.Tier], f)
-		byWorkflow[f.Workflow()] = append(byWorkflow[f.Workflow()], f)
+		// A WORKFLOW NOT RECORDED is no workflow to name.
+		if f.Workflow() != "" {
+			byWorkflow[f.Workflow()] = append(byWorkflow[f.Workflow()], f)
+		}
 	}
 
 	for tier, facts := range byTier {
@@ -325,13 +388,14 @@ func tierStatsOf(tier string, facts []*alloc.JobFact) TierStats {
 	out := TierStats{Tier: tier, Jobs: len(facts)}
 
 	waits := make([]alloc.Exemplar, 0, len(facts))
-	var used, charged float64
+	var used, charged, vcpuHours float64
 	for _, f := range facts {
 		if d, ok := f.Wait().Wait(); ok {
 			waits = append(waits, alloc.Exemplar{Value: d, Lease: f.LeaseID})
 		}
 		if d, ok := f.Duration(); ok && f.VCPU > 0 {
-			out.VCPUHours += float64(f.VCPU) * d.Hours()
+			vcpuHours += float64(f.VCPU) * d.Hours()
+			out.VCPUJobs++
 		}
 		// WHAT ITS HOST MEASURED, over the window it measured, and nothing for a job it did not:
 		// an unmeasured job's zeros are not idle.
@@ -347,6 +411,9 @@ func tierStatsOf(tier string, facts []*alloc.JobFact) TierStats {
 	if out.CPUMeasured > 0 && charged > 0 {
 		ratio := used / charged
 		out.CPUUsed = &ratio
+	}
+	if out.VCPUJobs > 0 {
+		out.VCPUHours = &vcpuHours
 	}
 
 	return out

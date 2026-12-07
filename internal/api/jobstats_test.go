@@ -1,17 +1,21 @@
 package api_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/junioryono/billet/internal/alloc"
 	"github.com/junioryono/billet/internal/api"
+	"github.com/junioryono/billet/internal/webauth"
 )
 
 // fact is a job of repo on tier that GitHub queued wait before it started, started
@@ -89,6 +93,14 @@ func TestStatisticsCountOnlyWhatTheCallerMaySee(t *testing.T) {
 			t.Errorf("the answer names %s, a job of a repository the caller may not see:\n%s", l, body)
 		}
 	}
+
+	// ASKED FOR BY NAME, another repository is still not the caller's to see.
+	for _, target := range []string{"?repository=acme/secret", "?repository=acme/secret&tier=large", "?tier=large"} {
+		code, body := get(t, a, grantFor(t, "acme/api"), "/api/v1/jobs/stats", "/api/v1/jobs/stats"+target)
+		if s := statsOf(t, code, body); len(s.Tiers) != 0 || len(s.SlowestWorkflows) != 0 {
+			t.Errorf("%s answered %s; want nothing of acme/secret's", target, body)
+		}
+	}
 }
 
 // EACH TIER'S PERCENTILES ARE NEAREST RANK, EACH WITH THE JOB THAT HOLDS IT, as every billet
@@ -101,11 +113,13 @@ func TestStatisticsAreEachTiersPercentilesAndUse(t *testing.T) {
 	for i := 1; i <= 10; i++ {
 		facts = append(facts, fact(i, "acme/api", "small", time.Duration(i)*time.Second, time.Duration(i)*time.Minute))
 	}
-	// Measured: 2 vCPUs for a minute, and 60 s of CPU used in it; and 2 for a minute with 30 s.
+	// Measured: 2 vCPUs for a minute, 60 s of CPU used in it; and 2 for two minutes, 30 s used.
+	// 90 s of 360 s is 0.25, which an average of the two jobs' own shares (0.3125) is not.
 	facts[0].Usage = &alloc.JobUsage{WindowMillis: 60_000, CPUUserMicros: 50_000_000, CPUSystemMicros: 10_000_000}
-	facts[1].Usage = &alloc.JobUsage{WindowMillis: 60_000, CPUUserMicros: 30_000_000}
-	// A report that did not measure CPU is not idle.
+	facts[1].Usage = &alloc.JobUsage{WindowMillis: 120_000, CPUUserMicros: 30_000_000}
+	// A report that did not measure CPU is not idle, nor one with no window to measure over.
 	facts[2].Usage = &alloc.JobUsage{WindowMillis: 60_000, Unmeasured: []string{alloc.UsageCPU}}
+	facts[3].Usage = &alloc.JobUsage{CPUUserMicros: 1_000_000}
 	facts = append(facts, fact(11, "acme/api", "small", 0, 0), fact(12, "acme/api", "large", 0, 0))
 	facts[11].GitHubQueuedAt = time.Time{}
 
@@ -134,21 +148,25 @@ func TestStatisticsAreEachTiersPercentilesAndUse(t *testing.T) {
 	if small.Wait.Count != 11 || ms(small.Wait.P50Millis) != "5000" || small.Wait.P50Lease != lease(5) {
 		t.Errorf("small's waits = %+v; want eleven, p50 the sixth, 5 s at lease 5 (lease 11 waited 0)", small.Wait)
 	}
-	if want := 2 * 55.0 / 60; small.VCPUHours < want-1e-9 || small.VCPUHours > want+1e-9 {
-		t.Errorf("small's vCPU-hours = %v; want %v", small.VCPUHours, want)
+	if want := 2 * 55.0 / 60; small.VCPUHours == nil || *small.VCPUHours < want-1e-9 || *small.VCPUHours > want+1e-9 ||
+		small.VCPUJobs != 10 {
+		t.Errorf("small's vCPU-hours = %v over %d jobs; want %v over 10", small.VCPUHours, small.VCPUJobs, want)
 	}
-	if small.CPUMeasured != 2 || small.CPUUsed == nil || *small.CPUUsed != 0.375 {
-		t.Errorf("small's CPU = %v over %d jobs; want 90 s of 240 s charged, 0.375, over 2", small.CPUUsed, small.CPUMeasured)
+	if small.CPUMeasured != 2 || small.CPUUsed == nil || *small.CPUUsed != 0.25 {
+		t.Errorf("small's CPU = %v over %d jobs; want 90 s of 360 s charged, 0.25, over 2", small.CPUUsed, small.CPUMeasured)
 	}
-	if large.Jobs != 1 || large.Run.Count != 0 || large.Run.P50Millis != nil || large.CPUUsed != nil || large.CPUMeasured != 0 {
-		t.Errorf("large = %+v; want one job, no run and nothing measured", large)
+	if large.Jobs != 1 || large.Run.Count != 0 || large.Run.P50Millis != nil || large.Wait.Count != 0 ||
+		large.CPUUsed != nil || large.CPUMeasured != 0 || large.VCPUHours != nil || large.VCPUJobs != 0 {
+		t.Errorf("large = %+v; want one job, no wait, no run and nothing measured", large)
 	}
 
 	var raw struct {
 		Tiers []map[string]json.RawMessage `json:"tiers"`
 	}
-	if err := json.Unmarshal(body, &raw); err != nil || string(raw.Tiers[0]["cpu_used"]) != "null" {
-		t.Errorf("large's cpu_used is %s; want null, never a zero", raw.Tiers[0]["cpu_used"])
+	if err := json.Unmarshal(body, &raw); err != nil || string(raw.Tiers[0]["cpu_used"]) != "null" ||
+		string(raw.Tiers[0]["vcpu_hours"]) != "null" {
+		t.Errorf("large's cpu_used is %s and vcpu_hours %s; want null, never a zero", raw.Tiers[0]["cpu_used"],
+			raw.Tiers[0]["vcpu_hours"])
 	}
 }
 
@@ -167,7 +185,9 @@ func TestTheSlowestWorkflowsAreTheTenSlowestAtP90(t *testing.T) {
 	other.WorkflowRef = "acme/api/.github/workflows/w01.yml@refs/heads/feature"
 	unrun := fact(14, "acme/api", "small", 0, 0)
 	unrun.WorkflowRef = "acme/api/.github/workflows/never.yml@refs/heads/main"
-	facts = append(facts, other, unrun)
+	unnamed := fact(15, "acme/api", "small", 0, 5*time.Hour)
+	unnamed.WorkflowRef = ""
+	facts = append(facts, other, unrun, unnamed)
 
 	a, _ := statsAPI(t, &fakeJobs{facts: facts})
 	code, body := get(t, a, grantFor(t, "acme/api"), "/api/v1/jobs/stats", "/api/v1/jobs/stats")
@@ -178,7 +198,8 @@ func TestTheSlowestWorkflowsAreTheTenSlowestAtP90(t *testing.T) {
 		names = append(names, strings.TrimPrefix(w.Workflow, "acme/api/.github/workflows/"))
 	}
 	if strings.Join(names, ",") != "w01.yml,w12.yml,w11.yml,w10.yml,w09.yml,w08.yml,w07.yml,w06.yml,w05.yml,w04.yml" {
-		t.Errorf("slowest = %v; want w01 (its two refs, 30 min at p90) then w12 down to w04", names)
+		t.Errorf("slowest = %v; want w01 (its two refs, 30 min at p90) then w12 down to w04, and no workflow not recorded",
+			names)
 	}
 	if s.SlowestWorkflows[0].Jobs != 2 {
 		t.Errorf("w01 counts %d jobs; want its two refs' two", s.SlowestWorkflows[0].Jobs)
@@ -286,14 +307,117 @@ func TestStatisticsRefuseWhatTheyCannotAnswer(t *testing.T) {
 		t.Errorf("a refused request read %d windows", n)
 	}
 
-	g := grantFor(t, "acme/api")
+	person := func(login, id, session string) *webauth.Grant {
+		g := webauth.NewGrant(t.Context(), webauth.Principal{Kind: webauth.KindGitHub, Issuer: "github", Subject: login,
+			SubjectID: id, SessionID: session}, webauth.NewScope(nil, []string{"acme/api"}), now.Add(time.Hour))
+		t.Cleanup(g.End)
+
+		return g
+	}
+
+	g := person("octocat", "1001", lease(900))
 	for i := range 30 {
 		if code, body := get(t, a, g, "/api/v1/jobs/stats", "/api/v1/jobs/stats"); code != http.StatusOK {
 			t.Fatalf("request %d: %d %s", i+1, code, body)
 		}
 	}
-	code, body := get(t, a, g, "/api/v1/jobs/stats", "/api/v1/jobs/stats")
+	// THE SAME PERSON BY GITHUB'S ID, under a new login in another session.
+	code, body := get(t, a, person("octocat-renamed", "1001", lease(901)), "/api/v1/jobs/stats", "/api/v1/jobs/stats")
 	if code != http.StatusTooManyRequests || codeOf(t, body) != api.CodeTooManyRequests {
-		t.Errorf("the 31st request in a minute: %d %s; want 429", code, body)
+		t.Errorf("the 31st request in a minute, from another session of the same person: %d %s; want 429", code, body)
+	}
+	if code, body := get(t, a, person("hubot", "1002", lease(902)), "/api/v1/jobs/stats", "/api/v1/jobs/stats"); code != http.StatusOK {
+		t.Errorf("another person's first request: %d %s; want 200", code, body)
+	}
+}
+
+// ONE READ SERVES EVERY CALLER WAITING ON IT, and a caller that gives up fails nobody else:
+// the read runs under a bound of its own, never the first caller's.
+func TestAStatisticsReadIsSharedByThoseWaitingAndOutlivesAnyOne(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		jobs := &fakeJobs{gate: make(chan struct{}), facts: []alloc.JobFact{fact(1, "acme/api", "small", 0, time.Minute)}}
+		a, _ := statsAPI(t, jobs)
+
+		const callers = 4
+		codes := make([]int, callers)
+		first, cancel := context.WithCancel(t.Context())
+		var wg sync.WaitGroup
+		for i := range callers {
+			ctx := t.Context()
+			if i == 0 {
+				ctx = first
+			}
+			req := httptest.NewRequestWithContext(webauth.WithGrant(ctx, grantFor(t, "acme/api")), http.MethodGet,
+				"/api/v1/jobs/stats", http.NoBody)
+			wg.Go(func() {
+				rec := httptest.NewRecorder()
+				a.ServeHTTP(rec, req)
+				codes[i] = rec.Code
+			})
+
+			// THE CALLER THAT WILL GIVE UP BEGINS THE READ: every other joins it.
+			if i == 0 {
+				synctest.Wait()
+			}
+		}
+
+		synctest.Wait()
+		if n := len(jobs.factReads()); n != 1 {
+			t.Fatalf("%d callers waiting began %d reads; want one", callers, n)
+		}
+
+		cancel()
+		synctest.Wait()
+		close(jobs.gate)
+		wg.Wait()
+
+		if codes[0] != http.StatusServiceUnavailable {
+			t.Errorf("the caller that gave up was answered %d; want 503", codes[0])
+		}
+		for i := 1; i < callers; i++ {
+			if codes[i] != http.StatusOK {
+				t.Errorf("caller %d was answered %d; want the shared read's 200", i, codes[i])
+			}
+		}
+		if n := len(jobs.factReads()); n != 1 {
+			t.Errorf("%d reads; want the one", n)
+		}
+	})
+}
+
+// A READ THAT PANICS IS COULD-NOT-TELL, recovered inside it, and kept by nobody.
+func TestAStatisticsReadThatPanicsIsCouldNotTell(t *testing.T) {
+	t.Parallel()
+
+	jobs := &fakeJobs{panics: true}
+	a, _ := statsAPI(t, jobs)
+	code, body := get(t, a, grantFor(t, "acme/api"), "/api/v1/jobs/stats", "/api/v1/jobs/stats")
+	if code != http.StatusServiceUnavailable || codeOf(t, body) != api.CodeUnavailable {
+		t.Fatalf("%d %s; want 503", code, body)
+	}
+
+	jobs.mu.Lock()
+	jobs.panics = false
+	jobs.mu.Unlock()
+	if code, _ := get(t, a, grantFor(t, "acme/api"), "/api/v1/jobs/stats", "/api/v1/jobs/stats"); code != http.StatusOK ||
+		len(jobs.factReads()) != 2 {
+		t.Errorf("%d after %d reads; want a fresh read answered", code, len(jobs.factReads()))
+	}
+}
+
+// A CLOCK THAT WENT BACK serves no read from what is now its future, and a read nobody asked for
+// in five minutes is read again.
+func TestAStatisticsReadIsNotServedAcrossAClockThatWentBack(t *testing.T) {
+	t.Parallel()
+
+	jobs := &fakeJobs{}
+	a, advance := statsAPI(t, jobs)
+	get(t, a, grantFor(t, "acme/api"), "/api/v1/jobs/stats", "/api/v1/jobs/stats")
+	advance(-10 * time.Second)
+	get(t, a, grantFor(t, "acme/api"), "/api/v1/jobs/stats", "/api/v1/jobs/stats")
+	if n := len(jobs.factReads()); n != 2 {
+		t.Errorf("after the clock went back: %d reads; want the window read again", n)
 	}
 }

@@ -21,7 +21,7 @@ type TierStats = components["schemas"]["api.TierStats"];
 // The windows the API takes, in its own words.
 export const statsWindows = ["24h", "7d", "30d"] as const;
 
-interface Asked {
+export interface Asked {
   window: string;
   repository: string;
   tier: string;
@@ -68,18 +68,29 @@ export function JobStatsScreen({ api, ask }: { api: Api; ask: Ask }) {
 
       {stats.state === "loading" ? <Loading /> : null}
       {stats.state === "refused" ? <Refused refusal={stats.refusal} retry={reload} /> : null}
-      {stats.state === "ok" ? <StatsView stats={stats.value} /> : null}
+      {stats.state === "ok" ? <StatsView stats={stats.value} asked={asked} /> : null}
     </Screen>
   );
 }
 
-function StatsView({ stats }: { stats: JobStats }) {
+// coverWords says what the figures shown are over: the jobs the person may see, narrowed as
+// they were asked for, which the inputs above may no longer say once edited.
+export function coverWords(asked: Asked): string {
+  const narrowed = [
+    asked.repository ? `in ${asked.repository}` : "",
+    asked.tier ? `on tier ${asked.tier}` : "",
+  ].filter((w) => w !== "");
+
+  return narrowed.length === 0 ? "the jobs you may see" : `the jobs you may see ${narrowed.join(" ")}`;
+}
+
+function StatsView({ stats, asked }: { stats: JobStats; asked: Asked }) {
   const tiers = stats.tiers ?? [];
   const workflows = stats.slowest_workflows ?? [];
 
   return (
     <>
-      <Body muted>{`Over the jobs you may see that started from ${new Date(stats.since).toLocaleString()} to ${new Date(stats.until).toLocaleString()}.`}</Body>
+      <Body muted>{`Over ${coverWords(asked)} that started from ${new Date(stats.since).toLocaleString()} to ${new Date(stats.until).toLocaleString()}.`}</Body>
       {stats.partial ? (
         <Body>The window held more jobs than one read takes, so its oldest are left out of every figure.</Body>
       ) : null}
@@ -103,6 +114,15 @@ function StatsView({ stats }: { stats: JobStats }) {
   );
 }
 
+// vcpuWords is the vCPU-hours a tier's jobs were charged, or not recorded.
+export function vcpuWords(t: Pick<TierStats, "vcpu_hours" | "vcpu_jobs">): string {
+  if (t.vcpu_hours === null || t.vcpu_hours === undefined) {
+    return "vCPU-hours charged: not recorded";
+  }
+
+  return `${t.vcpu_hours.toFixed(1)} vCPU-hours charged, over ${t.vcpu_jobs} jobs`;
+}
+
 // cpuWords is the CPU a tier's jobs used over what they were charged, or not measured.
 export function cpuWords(t: Pick<TierStats, "cpu_used" | "cpu_measured">): string {
   if (t.cpu_used === null || t.cpu_used === undefined) {
@@ -116,7 +136,7 @@ function TierView({ tier }: { tier: TierStats }) {
   return (
     <View style={styles.block}>
       <Text style={styles.name}>{tier.tier}</Text>
-      <Text style={styles.detail}>{`${tier.jobs} jobs · ${tier.vcpu_hours.toFixed(1)} vCPU-hours charged`}</Text>
+      <Text style={styles.detail}>{`${tier.jobs} jobs · ${vcpuWords(tier)}`}</Text>
       <Text style={styles.detail}>{cpuWords(tier)}</Text>
       <PercentilesRow label="Waited" p={tier.wait} />
       <PercentilesRow label="Ran" p={tier.run} />

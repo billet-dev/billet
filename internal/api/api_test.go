@@ -44,12 +44,31 @@ type fakeJobs struct {
 	partial  bool
 	factsErr error
 	windows  [][2]time.Time
+	// gate, when set, holds every Facts until it is closed; panics makes Facts panic.
+	gate   chan struct{}
+	panics bool
 }
 
-func (f *fakeJobs) Facts(_ context.Context, from, until time.Time) ([]alloc.JobFact, bool, error) {
+func (f *fakeJobs) Facts(ctx context.Context, from, until time.Time) ([]alloc.JobFact, bool, error) {
+	f.mu.Lock()
+	f.windows = append(f.windows, [2]time.Time{from, until})
+	gate, panics := f.gate, f.panics
+	f.mu.Unlock()
+
+	// A READ ENDS WITH ITS CONTEXT, as the ledger's does.
+	if gate != nil {
+		select {
+		case <-gate:
+		case <-ctx.Done():
+			return nil, false, ctx.Err()
+		}
+	}
+	if panics {
+		panic("a read that panicked")
+	}
+
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.windows = append(f.windows, [2]time.Time{from, until})
 	if f.factsErr != nil {
 		return nil, false, f.factsErr
 	}

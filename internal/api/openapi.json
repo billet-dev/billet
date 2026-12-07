@@ -1639,8 +1639,19 @@
             "type": "string"
           },
           "vcpu_hours": {
-            "description": "VCPUHours is the vCPUs each job's lease was charged times how long it ran, over the jobs whose run is recorded.",
-            "type": "number"
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "VCPUHours is the vCPUs each job's lease was charged times how long it ran, over the VCPUJobs jobs whose run and charge are both recorded: null for none, never zero."
+          },
+          "vcpu_jobs": {
+            "format": "int64",
+            "type": "integer"
           },
           "wait": {
             "allOf": [
@@ -1658,6 +1669,7 @@
           "run",
           "tier",
           "vcpu_hours",
+          "vcpu_jobs",
           "wait"
         ],
         "type": "object"

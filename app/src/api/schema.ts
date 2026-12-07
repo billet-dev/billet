@@ -1117,8 +1117,10 @@ export interface components {
             /** @description Run is from a job's start to GitHub's result reaching billet. */
             run: components["schemas"]["api.Percentiles"];
             tier: string;
-            /** @description VCPUHours is the vCPUs each job's lease was charged times how long it ran, over the jobs whose run is recorded. */
-            vcpu_hours: number;
+            /** @description VCPUHours is the vCPUs each job's lease was charged times how long it ran, over the VCPUJobs jobs whose run and charge are both recorded: null for none, never zero. */
+            vcpu_hours: number | null;
+            /** Format: int64 */
+            vcpu_jobs: number;
             /** @description Wait is from GitHub queueing a job to its start, over the jobs with both recorded; GitHub's clock and billet's meet there, so a wait can be a little below zero. */
             wait: components["schemas"]["api.Percentiles"];
         };
