@@ -264,6 +264,21 @@ func (p *Provider) admitSuspend(ctx context.Context, j jail, res resources, inst
 		// a fork's copy of its view ends before its workspace is suspended.
 		return guestShape{}, fmt.Errorf("firecracker: %w: %s still holds the view it was forked from",
 			provider.ErrSuspendAborted, instance)
+	case res.ResumedFrom != nil && res.ResumedFrom.Woken:
+		// A WOKEN RESUME'S CLEANUP, NOT YET DONE, IS FINISHED FIRST: its guest runs, and what kept its
+		// suspension goes before this one is taken. One that fails is could-not-tell, asked again.
+		suspensions, ok := p.disk.(WorkspaceSuspensions)
+		if !ok {
+			return guestShape{}, fmt.Errorf("firecracker: %s records a resume, and this node's root disk keeps no "+
+				"suspension", instance)
+		}
+
+		if err := p.finishResumedLocked(ctx, j, &res, suspensions); err != nil {
+			return guestShape{}, fmt.Errorf("firecracker: finish %s's resume before it is suspended again: %w",
+				instance, err)
+		}
+
+		return p.admitSuspend(ctx, j, res, instance)
 	case res.ResumedFrom != nil:
 		// A RESUME'S RECORD IS LET GO OF BEFORE ITS VMM IS SUSPENDED AGAIN (releaseRoot keeps a root
 		// recording both).

@@ -453,6 +453,10 @@ var (
 	// it touched the workspace, or undone, its VMM proved running again behind nothing. The
 	// generation is unusable. Any other suspend error is could-not-tell.
 	ErrSuspendAborted = errors.New("the suspend failed and the workspace runs on")
+	// ErrResumeMayHaveRun is a resume ended after its guest was asked to wake: whatever its
+	// VMM's state now, the guest may have run its owner's work, so it is never answered as one
+	// that started nothing.
+	ErrResumeMayHaveRun = errors.New("the resumed guest may have run before its VMM was ended")
 )
 
 // WorkspaceHost is a backend that runs workspaces. Its absence, or a WorkspaceReady

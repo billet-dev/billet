@@ -429,6 +429,9 @@ type Provider struct {
 	pool netip.Prefix
 	// workspaces are the workspace namespaces this process holds.
 	workspaces workspaceRegistry
+	// resuming names the instances a ResumeWorkspace call of this process carries now (#514): a
+	// resume found unwoken that none carries is ended (RestoredReleased).
+	resuming sync.Map
 	// createNS and openNS make a workspace's namespace and open a running VMM's; seams,
 	// because a test host has no namespaces to make.
 	createNS func() (netNamespace, error)

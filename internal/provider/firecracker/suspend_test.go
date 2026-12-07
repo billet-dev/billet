@@ -625,7 +625,7 @@ func TestASuspensionOfAWorkspaceNotReadyIsRefusedBeforeItIsTouched(t *testing.T)
 		"with another's checkout": {func(res *resources) { res.Checkout = workspaceVolumePrefix + "ffffffffffffffffffffffffffffffff" },
 			"no checkout to keep"},
 		"still recording its resume": {func(res *resources) {
-			res.ResumedFrom = &resumedRecord{Workspace: theWorkspaceID, Generation: theSuspension, Woken: true}
+			res.ResumedFrom = &resumedRecord{Workspace: theWorkspaceID, Generation: theSuspension}
 		}, "records the resume"},
 		"being removed, paused":  {func(*resources) {}, "is being removed"},
 		"being removed, stopped": {func(*resources) {}, "is being removed"},

@@ -74,6 +74,10 @@ func (p *Provider) ResumeWorkspace(
 		return nil, fmt.Errorf("firecracker: %w: no %s", provider.ErrGenerationNotExpected, missing)
 	}
 
+	// CARRIED BY THIS CALL until it returns: a release check meanwhile ends no resume of it.
+	p.resuming.Store(spec.Name, struct{}{})
+	defer p.resuming.Delete(spec.Name)
+
 	suspensions, ok := p.disk.(WorkspaceSuspensions)
 	if !ok {
 		return nil, fmt.Errorf("firecracker: %s's resume is on a root disk that keeps no suspension", spec.Name)
@@ -143,7 +147,51 @@ func (p *Provider) ResumeWorkspace(
 		return nil, err
 	}
 
-	return p.wakeResumed(ctx, spec.Name, &src)
+	// ONE ASK IS CONCLUSIVE: the plane sends a resume once, and settles one whose answer was lost by
+	// whether its VMM runs released (#514). A guest not woken is ended, its disk given back to its
+	// suspension, so the plane finds no VMM and sends the workspace to recovery with its bytes kept,
+	// rather than find one running unreleased for ever.
+	woken, err := p.wakeResumed(ctx, spec.Name, &src)
+	if err != nil {
+		if ended := p.endUnwoken(ctx, spec.Name); ended != nil {
+			return nil, errors.Join(err, ended)
+		}
+
+		return nil, err
+	}
+
+	return woken, nil
+}
+
+// endUnwoken destroys name's VMM unless its record says its guest was woken: a resume whose guest
+// was never woken is ended, its root given back to its suspension (releaseRoot). One woken, or one
+// whose record cannot be read, is left as it is.
+func (p *Provider) endUnwoken(ctx context.Context, name string) error {
+	j, err := p.jailOf(name)
+	if err != nil {
+		return err
+	}
+
+	res, err := resourcesOf(j)
+	if err != nil {
+		return err
+	}
+
+	if res.ResumedFrom == nil || res.ResumedFrom.Woken {
+		return nil
+	}
+
+	if _, err := p.Destroy(context.WithoutCancel(ctx), name); err != nil {
+		return fmt.Errorf("firecracker: end %s, whose guest was never woken: %w", name, err)
+	}
+
+	// ITS WAKE ASKED, its guest may have run, which its answer says (provider.ErrResumeMayHaveRun).
+	if res.ResumedFrom.Waking {
+		return fmt.Errorf("firecracker: %s was ended after its guest was asked to wake: %w", name,
+			provider.ErrResumeMayHaveRun)
+	}
+
+	return nil
 }
 
 // resumeSourceFor proves, before anything is claimed, that want is this deployment's
@@ -204,14 +252,14 @@ func (p *Provider) resumeSourceFor(
 
 	guest, err := p.digests.of(kernel)
 	if err != nil {
-		return resumeSource{}, fmt.Errorf("firecracker: could not tell whether generation %s runs here: digest "+
-			"the guest kernel %s: %w", want.Generation, kernel, err)
+		return resumeSource{}, fmt.Errorf("firecracker: %w: could not tell whether generation %s runs here: "+
+			"digest the guest kernel %s: %w", provider.ErrWorkspaceNotReady, want.Generation, kernel, err)
 	}
 
 	host, err := p.hostCompatibility(guest)
 	if err != nil {
-		return resumeSource{}, fmt.Errorf("firecracker: could not tell whether generation %s runs here: %w",
-			want.Generation, err)
+		return resumeSource{}, fmt.Errorf("firecracker: %w: could not tell whether generation %s runs here: %w",
+			provider.ErrWorkspaceNotReady, want.Generation, err)
 	}
 
 	if diff := rec.Host.mismatch(host); diff != "" {
@@ -234,8 +282,8 @@ func (p *Provider) resumeSourceFor(
 	// THIS HOST CAN MAKE ITS SCRATCH, HAS ROOM FOR IT, AND HOLDS ITS DISK'S STORE, before it is claimed:
 	// a resume refused for any after its claim would spend its generation for nothing.
 	if err := p.resumeHostReady(ctx, spec, rec); err != nil {
-		return resumeSource{}, fmt.Errorf("firecracker: generation %s is not resumed on this host: %w", want.Generation,
-			err)
+		return resumeSource{}, fmt.Errorf("firecracker: %w: generation %s is not resumed on this host: %w",
+			provider.ErrWorkspaceNotReady, want.Generation, err)
 	}
 
 	// THE SEALED FILES RECORDED, BYTE FOR BYTE, AND THE STATE WHOLE UNDER THE RESUME'S KEY: a key
@@ -453,29 +501,43 @@ func (p *Provider) wakeResumed(ctx context.Context, name string, src *resumeSour
 		}
 	}
 
-	// ITS SUSPENSION'S SNAPSHOTS GO ONCE ITS GUEST RUNS, then its record of the resume, then the
-	// sealed files: the record and the claim keep the generation spent.
-	if err := suspensions.RemoveResumedSnapshot(ctx, name, p.owner, generation); err != nil {
-		return nil, fmt.Errorf("firecracker: remove the suspension %s from %s's root: %w", generation, name, err)
+	// A WOKEN GUEST RUNS ITS OWNER'S WORK, and is answered running whatever its cleanup answers: one
+	// that fails is finished by the next suspension of it, or its teardown (releaseRoot).
+	if err := p.finishResumedLocked(ctx, j, &res, suspensions); err != nil {
+		p.log.Warn("a resumed workspace's guest woke, and what kept its suspension was not let go of yet",
+			"instance", name, "generation", generation, "error", err)
 	}
 
-	if err := suspensions.RemoveVolumeGeneration(ctx, workspaceVolumePrefix+workspace, p.owner,
-		generation); err != nil {
-		return nil, fmt.Errorf("firecracker: remove the suspension %s from workspace %s's checkout: %w", generation,
-			workspace, err)
+	return inst, nil
+}
+
+// finishResumedLocked lets go of what kept a woken resume's suspension, under the lease's lock: its
+// root's and its checkout's snapshots, then its record of the resume, then the sealed files. The
+// generation's record and its claim stay, which keep it spent.
+func (p *Provider) finishResumedLocked(ctx context.Context, j jail, res *resources,
+	suspensions WorkspaceSuspensions,
+) error {
+	r := res.ResumedFrom
+	if r == nil {
+		return nil
+	}
+
+	if err := suspensions.RemoveResumedSnapshot(ctx, j.id, p.owner, r.Generation); err != nil {
+		return fmt.Errorf("remove the suspension %s from %s's root: %w", r.Generation, j.id, err)
+	}
+
+	if err := suspensions.RemoveVolumeGeneration(ctx, workspaceVolumePrefix+r.Workspace, p.owner,
+		r.Generation); err != nil {
+		return fmt.Errorf("remove the suspension %s from workspace %s's checkout: %w", r.Generation, r.Workspace, err)
 	}
 
 	res.ResumedFrom = nil
 
-	if err := p.writeResources(j, res); err != nil {
-		return nil, err
+	if err := p.writeResources(j, *res); err != nil {
+		return err
 	}
 
-	if err := p.removeSealedFiles(workspace, generation); err != nil {
-		return nil, err
-	}
-
-	return inst, nil
+	return p.removeSealedFiles(r.Workspace, r.Generation)
 }
 
 // deliverResumedLocked opens a resumed guest's network and hands it its secrets, its home and
@@ -539,11 +601,7 @@ func (p *Provider) deliverResumedLocked(ctx context.Context, j jail, res *resour
 		}
 	}
 
-	switch tok := deliveries.RepositoryToken; {
-	case tok == nil:
-	case !res.Unique.receivesToken():
-		inst.TokenUnsupported = true
-	default:
+	if tok := deliveries.RepositoryToken; tok != nil {
 		err := p.repositoryTokenLocked(ctx, j, held, workspace, *tok)
 
 		switch {
@@ -575,9 +633,11 @@ func homeHeldBy(recorded string, home *agentauth.GuestHome) error {
 
 // homeWhere is a recorded home's identity without the compute its key was made for.
 func homeWhere(recorded string) string {
-	fields := strings.Split(recorded, " ")
-	if len(fields) == 5 && fields[0] == agentauth.HomeKindCephFS {
-		return strings.Join(fields[:4], " ")
+	// ITS ENTITY IS ITS LAST FIELD, which holds no space, whatever its path does.
+	if strings.HasPrefix(recorded, agentauth.HomeKindCephFS+" ") {
+		if at := strings.LastIndex(recorded, " "); at > len(agentauth.HomeKindCephFS) {
+			return recorded[:at]
+		}
 	}
 
 	return recorded
@@ -603,24 +663,37 @@ func (p *Provider) resumeHostReady(ctx context.Context, spec provider.Spec, rec 
 		return fmt.Errorf("the scratch directory has %d bytes free, and the resume's scratch needs %d", free, need)
 	}
 
-	if stores, ok := p.launchDisk(rootUseOf(spec, true)).(RootStores); ok {
-		id, err := stores.RootStoreID(ctx)
+	disk := p.launchDisk(rootUseOf(spec, true))
 
-		switch {
-		case err != nil:
-			return fmt.Errorf("name the store this node's root disks are in: %w", err)
-		case id != rec.RootStore:
-			return fmt.Errorf("its suspension was made in the store %s, and this node's root disks are in %s",
-				bounded(rec.RootStore), bounded(id))
+	if _, ok := disk.(WorkspaceSuspensions); !ok {
+		return errors.New("this node's root disk keeps no suspension")
+	}
+
+	// THE RULE start APPLIES: a disk that names its store names one, and it is the suspension's.
+	id := ""
+
+	if stores, ok := disk.(RootStores); ok {
+		var err error
+		if id, err = stores.RootStoreID(ctx); err == nil && id == "" {
+			err = errors.New("the disk named none")
 		}
+
+		if err != nil {
+			return fmt.Errorf("name the store this node's root disks are in: %w", err)
+		}
+	}
+
+	if id != rec.RootStore {
+		return fmt.Errorf("its suspension was made in the store %s, and this node's root disks are in %s",
+			bounded(rec.RootStore), bounded(id))
 	}
 
 	return nil
 }
 
-// RestoredReleased reports whether instance, a VMM a resume started, has its guest woken and
-// recorded released: false while it is not, or there is no such VMM here; an error for a record
-// that cannot be read.
+// RestoredReleased reports whether instance's guest runs released: a restored fork once proved
+// unique and released, a resume once its guest woke, and a VMM never restored at once; false
+// while it is not, or there is no such VMM here; an error for a record that cannot be read.
 func (p *Provider) RestoredReleased(ctx context.Context, instance string) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
@@ -628,6 +701,15 @@ func (p *Provider) RestoredReleased(ctx context.Context, instance string) (bool,
 
 	j, err := p.jailOf(instance)
 	if err != nil {
+		return false, err
+	}
+
+	// NO JAIL, NOTHING RELEASED.
+	if _, err := os.Lstat(j.dir()); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+
 		return false, err
 	}
 
@@ -640,8 +722,27 @@ func (p *Provider) RestoredReleased(ctx context.Context, instance string) (bool,
 		return false, err
 	}
 
-	// AND NOTHING OF ITS RESUME LEFT TO FINISH, so a node asks the backend again until it is.
-	return res.Released && res.ResumedFrom == nil, nil
+	switch {
+	case res.ResumedFrom != nil && !res.ResumedFrom.Woken:
+		// A RESUME NO CALL OF THIS PROCESS CARRIES, ITS GUEST NEVER WOKEN, IS ENDED: the plane sends a
+		// resume once and asks only whether its VMM runs, so one left by a process that died between
+		// its load and its wake would be held for ever (#514). Its disk goes back to its suspension.
+		if _, carried := p.resuming.Load(instance); !carried {
+			if err := p.endUnwoken(ctx, instance); err != nil && !errors.Is(err, provider.ErrResumeMayHaveRun) {
+				return false, err
+			}
+		}
+
+		return false, nil
+	case res.ResumedFrom != nil:
+		// A RESUME IS RELEASED ONCE ITS GUEST WOKE; what kept its suspension may be let go of later.
+		return res.Released, nil
+	case res.Workspace == nil:
+		// A VMM NEVER RESTORED (a golden build's, a job's) is held at no barrier.
+		return true, nil
+	default:
+		return res.Released, nil
+	}
 }
 
 // resumeRoot records the resume of src's generation in j before its suspended disk is renamed

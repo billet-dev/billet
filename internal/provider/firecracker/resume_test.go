@@ -454,9 +454,10 @@ func TestAResumeWhoseLoadFailsGivesItsDiskBack(t *testing.T) {
 	}
 }
 
-// A RESUME WHOSE GUEST IS NOT WOKEN IS COULD-NOT-TELL, AND FINISHED WHEN ASKED AGAIN (#514): its VMM
-// runs on, its guest held, never recorded released, and the next ask wakes it.
-func TestAResumeWhoseWakeIsNotAnsweredIsFinishedAskedAgain(t *testing.T) {
+// A RESUME WHOSE GUEST IS NOT WOKEN IS ENDED, ITS DISK GIVEN BACK, IN THE ONE ASK (#514): the plane
+// sends a resume once and asks only whether its VMM runs, so a guest held unwoken is never left
+// running; one whose wake was asked may have run, which its answer says, never nothing started.
+func TestAResumeWhoseWakeIsNotAnsweredIsEnded(t *testing.T) {
 	t.Parallel()
 
 	r := newResumeHarness(t)
@@ -465,54 +466,98 @@ func TestAResumeWhoseWakeIsNotAnsweredIsFinishedAskedAgain(t *testing.T) {
 	r.guest.wakeAnswer = &guestcheckout.Report{State: guestcheckout.Unsettled, Why: guestcheckout.WhyBarrier}
 	r.guest.mu.Unlock()
 
-	if _, err := r.p.ResumeWorkspace(t.Context(), aResumeSpec(t), r.ev, hexSealer{}); err == nil ||
-		!strings.Contains(err.Error(), "to its wake") {
-		t.Fatalf("a resume whose guest did not wake = %v, want could-not-tell for it", err)
+	if _, err := r.p.ResumeWorkspace(t.Context(), aResumeSpec(t), r.ev, hexSealer{}); !errors.Is(err,
+		provider.ErrResumeMayHaveRun) || !strings.Contains(err.Error(), "to its wake") {
+		t.Fatalf("a resume whose guest did not wake = %v, want it ended, said to have perhaps run", err)
 	}
 
-	res, err := resourcesOf(r.p.jailFor(theResumed))
-	if err != nil {
-		t.Fatal(err)
+	if _, found, err := r.p.Find(t.Context(), theResumed); err != nil || found {
+		t.Errorf("the resume whose guest did not wake is found %t (%v), want it ended", found, err)
 	}
 
-	if res.Released || res.ResumedFrom == nil || res.ResumedFrom.Woken {
-		t.Errorf("a resume not woken records released %t and its resume %+v", res.Released, res.ResumedFrom)
+	if !slices.Contains(r.disk.calledSuspensions(), "return "+theResumed+" "+testDeployment+" "+theNextGeneration) ||
+		slices.Contains(r.disk.discards(), theResumed) ||
+		slices.ContainsFunc(r.disk.calledSuspensions(), func(c string) bool { return strings.HasPrefix(c, "unresume ") }) {
+		t.Errorf("the store was asked %q and discarded %q, want the root given back, nothing removed",
+			r.disk.calledSuspensions(), r.disk.discards())
 	}
 
-	if released, err := r.p.RestoredReleased(t.Context(), theResumed); err != nil || released {
-		t.Errorf("RestoredReleased of a resume not woken = %t, %v; want false", released, err)
-	}
-
-	if slices.ContainsFunc(r.disk.calledSuspensions(), func(c string) bool { return strings.HasPrefix(c, "unresume ") }) {
-		t.Error("the suspension's snapshot was removed before its guest woke")
-	}
-
+	// ITS LOAD BEGAN: never resumed again.
 	r.guest.mu.Lock()
 	r.guest.wakeAnswer = nil
 	r.guest.mu.Unlock()
 
-	if inst, err := r.p.ResumeWorkspace(t.Context(), aResumeSpec(t), r.ev, hexSealer{}); err != nil || !inst.Running {
-		t.Fatalf("the resume asked again = %+v, %v; want it woken", inst, err)
-	}
-
-	if released, err := r.p.RestoredReleased(t.Context(), theResumed); err != nil || !released {
-		t.Errorf("RestoredReleased after the resume asked again = %t, %v; want true", released, err)
+	if _, err := r.p.ResumeWorkspace(t.Context(), aResumeSpec(t), r.ev, hexSealer{}); err == nil ||
+		!strings.Contains(err.Error(), "began to load") {
+		t.Errorf("the resume asked again after it was ended = %v, want it refused for good", err)
 	}
 }
 
-// A RESUME FOUND NOT EXECUTING BEFORE ITS GUEST WOKE IS TORN DOWN, ITS DISK GIVEN BACK (#514): nothing
-// of it ran, and its generation, claimed, never runs again.
-func TestAResumeFoundNotExecutingGivesItsDiskBack(t *testing.T) {
+// A RESUME NO CALL CARRIES, ITS GUEST NEVER WOKEN, IS ENDED WHEN ITS RELEASE IS ASKED (#514): a node
+// that died between its load and its wake leaves one the plane would find running unreleased for
+// ever, so the check the plane's Find makes ends it, and the next finds no VMM.
+func TestAnUncarriedUnwokenResumeIsEndedWhenItsReleaseIsAsked(t *testing.T) {
 	t.Parallel()
 
 	r := newResumeHarness(t)
 
-	// ITS SECRETS NOT TAKEN, so its wake is never asked.
+	// ITS SECRETS NOT TAKEN, and its end refused by the store, so it is left as a dead process leaves it.
 	r.receiver.mu.Lock()
 	r.receiver.answer = func(guestsecrets.Set) guestsecrets.Answer {
 		return guestsecrets.Answer{Outcome: guestsecrets.Refused, Reason: guestsecrets.ReasonStore}
 	}
 	r.receiver.mu.Unlock()
+
+	r.disk.mu.Lock()
+	r.disk.suspensionFails = map[string]error{"return ": errors.New("ceph: timed out")}
+	r.disk.mu.Unlock()
+
+	spec := aResumeSpec(t)
+	set := aSecretSet(1)
+	spec.Workspace.Deliveries = provider.WorkspaceDeliveries{Secrets: &set}
+
+	if _, err := r.p.ResumeWorkspace(t.Context(), spec, r.ev, hexSealer{}); err == nil {
+		t.Fatal("a resume whose secrets were not taken was answered")
+	}
+
+	if _, found, err := r.p.Find(t.Context(), theResumed); err != nil || !found {
+		t.Fatalf("the resume whose end the store refused is found %t (%v), want it kept", found, err)
+	}
+
+	r.disk.mu.Lock()
+	r.disk.suspensionFails = nil
+	r.disk.mu.Unlock()
+
+	if released, err := r.p.RestoredReleased(t.Context(), theResumed); err != nil || released {
+		t.Fatalf("RestoredReleased of an uncarried unwoken resume = %t, %v; want false", released, err)
+	}
+
+	if _, found, err := r.p.Find(t.Context(), theResumed); err != nil || found {
+		t.Errorf("the uncarried unwoken resume is found %t (%v) after its release was asked, want it ended", found, err)
+	}
+
+	if slices.Contains(r.disk.discards(), theResumed) {
+		t.Error("the uncarried unwoken resume's root was discarded")
+	}
+}
+
+// A RESUME FOUND NOT EXECUTING BEFORE ITS GUEST WAS ASKED TO WAKE IS TORN DOWN, ITS DISK GIVEN BACK
+// (#514): nothing of it ran, and its generation, claimed, never runs again.
+func TestAResumeFoundNotExecutingGivesItsDiskBack(t *testing.T) {
+	t.Parallel()
+
+	r := newResumeHarness(t)
+
+	// ITS SECRETS NOT TAKEN, so its wake is never asked, and its end refused by the store once.
+	r.receiver.mu.Lock()
+	r.receiver.answer = func(guestsecrets.Set) guestsecrets.Answer {
+		return guestsecrets.Answer{Outcome: guestsecrets.Refused, Reason: guestsecrets.ReasonStore}
+	}
+	r.receiver.mu.Unlock()
+
+	r.disk.mu.Lock()
+	r.disk.suspensionFails = map[string]error{"return ": errors.New("ceph: timed out")}
+	r.disk.mu.Unlock()
 
 	spec := aResumeSpec(t)
 	set := aSecretSet(1)
@@ -528,11 +573,16 @@ func TestAResumeFoundNotExecutingGivesItsDiskBack(t *testing.T) {
 		t.Fatal("a guest whose secrets were not taken was asked to wake")
 	}
 
+	// ITS VMM ENDED, as the teardown that could not let go of its disk left it.
 	r.mu.Lock()
 	vmm := r.vmm
 	r.mu.Unlock()
 
 	vmm.stop()
+
+	r.disk.mu.Lock()
+	r.disk.suspensionFails = nil
+	r.disk.mu.Unlock()
 
 	if _, err := r.p.ResumeWorkspace(t.Context(), spec, r.ev, hexSealer{}); !errors.Is(err, errResumeEnded) {
 		t.Fatalf("a resume found not executing = %v, want it ended", err)
@@ -791,58 +841,43 @@ func TestAResumeWhoseRenameWasLostGivesTheDiskBack(t *testing.T) {
 	}
 }
 
-// A RESUMED GUEST THAT MAY HAVE RUN IS NEVER ANSWERED AS ONE THAT STARTED NOTHING (#514): once its
-// wake was asked, a VMM found not executing is left for its workspace's destroy and answered
-// could-not-tell, its disk neither given back nor discarded; and one recorded released whose VMM is
-// not executing is no success.
-func TestAResumedGuestThatMayHaveRunIsNeverEndedAsNothing(t *testing.T) {
+// A WOKEN RESUME WHOSE VMM ENDED IS NEVER ANSWERED RUNNING OR NOTHING STARTED (#514): its guest ran,
+// so it is could-not-tell, its VMM left for its workspace's destroy.
+func TestAWokenResumeWhoseVMMEndedIsCouldNotTell(t *testing.T) {
 	t.Parallel()
 
-	for name, woken := range map[string]bool{"asked to wake": false, "woken": true} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
+	r := newResumeHarness(t)
 
-			r := newResumeHarness(t)
+	if _, err := r.p.ResumeWorkspace(t.Context(), aResumeSpec(t), r.ev, hexSealer{}); err != nil {
+		t.Fatalf("the first resume = %v", err)
+	}
 
-			if !woken {
-				r.guest.mu.Lock()
-				r.guest.wakeAnswer = &guestcheckout.Report{State: guestcheckout.Unsettled, Why: guestcheckout.WhyBarrier}
-				r.guest.mu.Unlock()
-			}
+	r.mu.Lock()
+	vmm := r.vmm
+	r.mu.Unlock()
 
-			_, err := r.p.ResumeWorkspace(t.Context(), aResumeSpec(t), r.ev, hexSealer{})
-			if woken != (err == nil) {
-				t.Fatalf("the first resume = %v", err)
-			}
+	vmm.stop()
 
-			r.mu.Lock()
-			vmm := r.vmm
-			r.mu.Unlock()
+	before := len(r.disk.calledSuspensions())
 
-			vmm.stop()
+	if _, err := r.p.ResumeWorkspace(t.Context(), aResumeSpec(t), r.ev, hexSealer{}); !errors.Is(err,
+		errResumedRanEnded) {
+		t.Fatalf("a woken resume whose VMM ended = %v, want could-not-tell for it", err)
+	}
 
-			before := len(r.disk.calledSuspensions())
+	if after := r.disk.calledSuspensions(); len(after) != before {
+		t.Errorf("a woken resume whose VMM ended asked the store %q", after[before:])
+	}
 
-			if _, err := r.p.ResumeWorkspace(t.Context(), aResumeSpec(t), r.ev, hexSealer{}); !errors.Is(err,
-				errResumedRanEnded) {
-				t.Fatalf("a resume %s whose VMM ended = %v, want could-not-tell for it", name, err)
-			}
-
-			if after := r.disk.calledSuspensions(); len(after) != before {
-				t.Errorf("a resume %s whose VMM ended asked the store %q", name, after[before:])
-			}
-
-			if _, found, err := r.p.Find(t.Context(), theResumed); err != nil || !found {
-				t.Errorf("a resume %s whose VMM ended was torn down (%t, %v), want it left for its destroy", name,
-					found, err)
-			}
-		})
+	if _, found, err := r.p.Find(t.Context(), theResumed); err != nil || !found {
+		t.Errorf("a woken resume whose VMM ended was torn down (%t, %v), want it left for its destroy", found, err)
 	}
 }
 
-// A WOKEN RESUME WHOSE CLEANUP FAILED IS NOT RELEASED UNTIL IT IS DONE (#514): RestoredReleased says
-// no while its record still names its resume, so the node asks the backend again, which finishes it.
-func TestAWokenResumeIsReleasedOnlyOnceItsCleanupIsDone(t *testing.T) {
+// A WOKEN RESUME WHOSE CLEANUP FAILED RUNS ON, AND ITS NEXT SUSPENSION FINISHES IT (#514): its guest
+// runs its owner's work, so it is answered running and released, its record of the resume kept, and
+// what kept its suspension goes before that VMM is suspended again.
+func TestAWokenResumesCleanupIsFinishedByItsNextSuspension(t *testing.T) {
 	t.Parallel()
 
 	r := newResumeHarness(t)
@@ -851,24 +886,35 @@ func TestAWokenResumeIsReleasedOnlyOnceItsCleanupIsDone(t *testing.T) {
 	r.disk.suspensionFails = map[string]error{"unresume ": errors.New("ceph: timed out")}
 	r.disk.mu.Unlock()
 
-	if _, err := r.p.ResumeWorkspace(t.Context(), aResumeSpec(t), r.ev, hexSealer{}); err == nil {
-		t.Fatal("a resume whose snapshot's removal failed was answered")
+	if inst, err := r.p.ResumeWorkspace(t.Context(), aResumeSpec(t), r.ev, hexSealer{}); err != nil || !inst.Running {
+		t.Fatalf("a woken resume whose cleanup failed = %+v, %v; want it running", inst, err)
 	}
 
-	if released, err := r.p.RestoredReleased(t.Context(), theResumed); err != nil || released {
-		t.Errorf("RestoredReleased of a resume whose cleanup failed = %t, %v; want false", released, err)
+	if released, err := r.p.RestoredReleased(t.Context(), theResumed); err != nil || !released {
+		t.Errorf("RestoredReleased of a woken resume whose cleanup failed = %t, %v; want true", released, err)
+	}
+
+	if res, err := resourcesOf(r.p.jailFor(theResumed)); err != nil || res.ResumedFrom == nil {
+		t.Fatalf("the woken resume's record of its resume = %+v, %v; want it kept", res.ResumedFrom, err)
 	}
 
 	r.disk.mu.Lock()
 	r.disk.suspensionFails = nil
 	r.disk.mu.Unlock()
 
-	if _, err := r.p.ResumeWorkspace(t.Context(), aResumeSpec(t), r.ev, hexSealer{}); err != nil {
-		t.Fatalf("the resume asked again = %v", err)
+	r.suspendAgainAs(theResumed)
+
+	before := len(r.disk.calledSuspensions())
+
+	if _, _, err := r.p.SuspendWorkspace(t.Context(), provider.SuspendRequest{
+		Instance: theResumed, Generation: "bb22cc33dd44ee55ff6600778899aa11", Sealer: hexSealer{},
+	}); err != nil {
+		t.Fatalf("the next suspension of a woken resume whose cleanup failed = %v", err)
 	}
 
-	if released, err := r.p.RestoredReleased(t.Context(), theResumed); err != nil || !released {
-		t.Errorf("RestoredReleased after its cleanup = %t, %v; want true", released, err)
+	if calls := r.disk.calledSuspensions()[before:]; len(calls) == 0 ||
+		calls[0] != "unresume "+theResumed+" "+testDeployment+" "+theNextGeneration {
+		t.Errorf("the next suspension asked the store %q, want the resume's snapshot removed first", calls)
 	}
 }
 

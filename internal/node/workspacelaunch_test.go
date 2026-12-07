@@ -24,6 +24,9 @@ import (
 type launchingHost struct {
 	*fakeProvider
 
+	// readyErr is what WorkspaceReady answers.
+	readyErr error
+
 	mu       sync.Mutex
 	launched []provider.Spec
 	// tearsDown ends a launch of an instance that is there and not running, as the
@@ -49,7 +52,7 @@ func (h *launchingHost) CheckoutMayHoldData(_ context.Context, volume string) (b
 
 var errUnused = errors.New("not reached by these tests")
 
-func (h *launchingHost) WorkspaceReady(context.Context) error { return nil }
+func (h *launchingHost) WorkspaceReady(context.Context) error { return h.readyErr }
 
 func (h *launchingHost) LaunchWorkspace(
 	_ context.Context, spec provider.Spec, _ string, _ provider.SnapshotEvidence,
@@ -150,8 +153,10 @@ type suspendingHost struct {
 
 	released bool
 	resumed  int
-	// endFound makes a resume of an instance found end it, as a backend ends one not executing.
-	endFound bool
+	// endFound makes a resume of an instance found end it, as a backend ends one not executing;
+	// resumeErr is what a resume answers instead, its instance ended when endFound is set too.
+	endFound  bool
+	resumeErr error
 	// resumedSecrets and resumedTokenUnsupported are what a resume's instance says.
 	resumedSecrets          provider.SecretsOutcome
 	resumedTokenUnsupported bool
@@ -181,6 +186,14 @@ func (h *suspendingHost) ResumeWorkspace(_ context.Context, spec provider.Spec, 
 	defer h.mu.Unlock()
 
 	h.resumed++
+
+	if h.resumeErr != nil {
+		if h.endFound {
+			delete(h.live, spec.Name)
+		}
+
+		return nil, h.resumeErr
+	}
 
 	// A VMM FOUND NOT EXECUTING IS ENDED, its disk given back, and nothing of it is left.
 	if _, found := h.live[spec.Name]; found && h.endFound {
@@ -1282,6 +1295,51 @@ func TestAFailedStartOnANodeStillLearningSaysNothingStartedOfNothing(t *testing.
 			res.Workspace.NothingStarted != (c.before && c.during && !c.refused && !c.held) ||
 			res.Workspace.Stopped != (c.before && c.during && !c.refused && c.held) {
 			t.Errorf("%s: answered %+v (%s)", name, res.Workspace, res.Error)
+		}
+	}
+}
+
+// A RESUME'S ANSWERS SAY WHAT THE BACKEND PROVED, AND NOTHING STARTED ONLY WHERE NOTHING IS (#514): a
+// VMM found is never answered nothing started by a check before the backend; a backend that cannot
+// hold the resume now is answered not attempted, asked again; and one whose guest may have run is
+// never answered nothing started, whatever is left of its VMM.
+func TestAResumesAnswersSayOnlyWhatIsProved(t *testing.T) {
+	t.Parallel()
+
+	cmd := withGenerationKey(aLaunch())
+	cmd.GenerationEvidence = &nodeapi.GenerationEvidence{}
+	name := provider.InstanceName(cmd.Compute)
+
+	for label, tc := range map[string]struct {
+		found, running        bool
+		readyErr, resumeErr   error
+		ends                  bool
+		nothing, notAttempted bool
+	}{
+		"found, the host not ready":  {found: true, readyErr: errors.New("no namespace"), nothing: false},
+		"absent, the host not ready": {readyErr: errors.New("no namespace"), nothing: true, notAttempted: true},
+		"refused as not ready": {resumeErr: fmt.Errorf("x: %w", provider.ErrWorkspaceNotReady), nothing: true,
+			notAttempted: true},
+		"refused for good": {resumeErr: errors.New("another host"), nothing: true},
+		"ended after its wake was asked": {found: true, running: true, ends: true,
+			resumeErr: fmt.Errorf("x: %w", provider.ErrResumeMayHaveRun), nothing: false},
+	} {
+		live := map[string]*provider.Instance{}
+		if tc.found {
+			live[name] = &provider.Instance{ID: name, Name: name, Running: tc.running}
+		}
+
+		host := &suspendingHost{launchingHost: &launchingHost{fakeProvider: &fakeProvider{
+			kind: config.ProviderFirecracker, live: live}, readyErr: tc.readyErr}, endFound: tc.ends,
+			resumeErr: tc.resumeErr}
+		a, node := newAllocatorWithHost(t)
+		r := New(workspaceLedger{Allocator: a}, node, &fakeJIT{setID: 7}, host, nil, WithGenerationSealers(fakeGenerationSealers))
+
+		res := r.WorkspaceCommand(t.Context(), nodeapi.CommandWorkspaceResume, cmd, false)
+		if res.OK || res.Workspace == nil || res.Workspace.NothingStarted != tc.nothing ||
+			res.Workspace.NotAttempted != tc.notAttempted {
+			t.Errorf("a resume %s answered %+v (%s), want nothing started %t, not attempted %t", label, res.Workspace,
+				res.Error, tc.nothing, tc.notAttempted)
 		}
 	}
 }

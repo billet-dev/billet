@@ -1337,6 +1337,18 @@ func (r *Runner) workspaceResume(ctx context.Context, cmd nodeapi.WorkspaceComma
 			out.NothingStarted = r.nothingStarted(ctx, name)
 		}
 
+		// A RESUME ENDED AFTER ITS GUEST WAS ASKED TO WAKE MAY HAVE RUN (#514): never nothing started,
+		// so the plane finds its VMM gone and stops it, as a resume whose answer was lost.
+		if errors.Is(err, provider.ErrResumeMayHaveRun) {
+			out.NothingStarted = false
+		}
+
+		// A HOST THAT CANNOT HOLD THE RESUME NOW (#514), its generation unclaimed, is asked again rather
+		// than send its workspace to recovery, as one whose host is not ready for any workspace is.
+		if errors.Is(err, provider.ErrWorkspaceNotReady) && out.NothingStarted {
+			out.NotAttempted = true
+		}
+
 		return fmt.Errorf("resume workspace %s: %w", cmd.Workspace, err)
 	}
 
