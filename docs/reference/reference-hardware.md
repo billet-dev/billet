@@ -79,7 +79,7 @@ Golden images and control-plane state should be **replicated**. The control-plan
 
 Ubuntu 26.04 LTS, kernel 7.0.0-29-generic when this was first written, 7.0.0-30-generic on 2026-09-25. `/dev/kvm` present, `kvm_amd` loaded, cgroup v2 — which is the jailer's requirement, not a nice-to-have.
 
-**Firecracker and jailer pinned at v1.16.1** (released 2026-07-02), installed as versioned filenames behind stable symlinks so `firecracker --version` always matches what is on disk and a bump is reversible. Billet pins to what the host has rather than the other way round: the provider is written against a version known to be installed, not against a version someone hopes is.
+**Firecracker and jailer pinned at v1.16.2** (released 2026-09-10; v1.16.1, released 2026-07-02, until 2026-12, when [#1678](https://github.com/billet-dev/billet/issues/1678) found its vsock fault), installed as versioned filenames behind stable symlinks so `firecracker --version` always matches what is on disk and a bump is reversible. Billet pins to what the host has rather than the other way round: the provider is written against a version known to be installed, not against a version someone hopes is.
 
 **A Ceph cluster on the two bare NVMe**, deployed with `cephadm` — Ceph 20.2.3 Tentacle, one mon, two mgr, one OSD per drive, and two pools at `size=2 min_size=1`: `billet-images` for golden images and per-job root clones, `billet-cache` for everything the caching plane keeps. The pool names match `billet.example.yaml` so nothing has to be edited to match a machine.
 

@@ -126,10 +126,10 @@ billet_node_prepare_only: false
 billet_enable_node: true
 
 billet_firecracker_enabled: true
-billet_firecracker_version: v1.16.1
+billet_firecracker_version: v1.16.2
 billet_firecracker_checksums:
-  x86_64: 382a02a869e4d6d5cb14c40577f9545e8458021ea8b0b2d3fc10ec14d9c242e6
-  aarch64: 8d0e69f6d6f9a1724551f607f18504052c16c1828ee3d4d7b6e6c73380871e0e
+  x86_64: 32e3cdcd4081f91fe2b024a266f57dcb3b4e5fec5033e0cb22467ad7f7820bda
+  aarch64: 751365040ca3dde7616c5a1d97cc1304674fae469ce02993104eab22f5961950
 billet_firecracker_stage: /var/cache/billet-provision
 
 # THE SITE'S PULL-THROUGH MIRRORS (#543), one Distribution per upstream on every
