@@ -1,0 +1,64 @@
+---
+# THE INVENTORY THIS CONVERGE APPLIED, RECORDED ON THE HOST once every role of the play
+# has run and every handler with it (#1651; inventory-judge.yml says why). Run by the
+# fleet playbook as each play's last task; a playbook of a consumer's own that converges
+# the host role alone includes it after its roles.
+#
+# ONLY A CONVERGE THAT JUDGED A REVISION AND HOLDS THE GUARD RECORDS: billet writes the
+# record under the transaction lock, through the upgrade root's descriptor, for the
+# converge whose guard id it is given, and judges it again there, so it never records an
+# inventory older than the one it finds without the operator's word. Not in a dry run,
+# which changes nothing, and not on a retiring node's retained converge, whose commands a
+# retirement admits one by one and whose host it holds to the files it started with.
+#
+# THE MANAGED BINARY RECORDS, which a binary upgrade has just replaced: the candidate the
+# preparation answered through may be gone. One from before the verb records nothing and
+# says so; any other failure fails the converge, since a host that applied an inventory
+# and could not record it would let an older one undo it.
+
+- name: Record the inventory this converge applied
+  when:
+    - not ansible_check_mode
+    - billet_inventory_applied_revision | default('') | length > 0
+    - billet_exclusion_id | default('') | length > 0
+    - not billet_retirement_node_ordinary | default(false) | bool
+  block:
+    - name: Ask billet to record the inventory this converge applied
+      ansible.builtin.command:
+        argv: >-
+          {{ [billet_exclusion_binary, 'converge-guard', 'inventory', 'record',
+              '--revision', billet_inventory_applied_revision, '--expect-id', billet_exclusion_id]
+             + (['--commit', billet_inventory_applied_commit]
+                if billet_inventory_applied_commit | default('') | length > 0 else [])
+             + (['--allow-older'] if billet_inventory_allow_older | bool else []) }}
+        expand_argument_vars: false
+      become: "{{ billet_exclusion_become | bool }}"
+      changed_when: billet_inventory_recorded.rc == 0
+      failed_when: false
+      register: billet_inventory_recorded
+
+    - name: Note whether the billet here predates the record
+      ansible.builtin.set_fact:
+        billet_inventory_record_unsupported: >-
+          {{ billet_inventory_recorded.rc != 0
+             and (billet_inventory_recorded.stdout | default('')) | length == 0
+             and 'unknown converge-guard command "inventory"' in (billet_inventory_recorded.stderr | default('')) }}
+
+    - name: Refuse a converge whose inventory could not be recorded
+      ansible.builtin.assert:
+        # ONE EXPRESSION, so a failed call's answer is never parsed as JSON.
+        that:
+          - >-
+            billet_inventory_record_unsupported | bool
+            or (billet_inventory_recorded.rc == 0
+                and (billet_inventory_recorded.stdout | junioryono.billet.from_json_strict).verdict == 'recorded')
+        fail_msg: >-
+          {{ inventory_hostname }} applied this inventory and billet could not record it, so an older
+          inventory could undo it unnoticed: {{ billet_inventory_recorded.stderr | default('') | trim }}
+
+    - name: Say the billet here records no inventory
+      when: billet_inventory_record_unsupported | bool
+      ansible.builtin.debug:
+        msg: >-
+          WARNING: the billet at {{ billet_exclusion_binary }} on {{ inventory_hostname }} is too old to
+          record the inventory it applied; the next converge's judgement has no record to read.

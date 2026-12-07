@@ -305,10 +305,12 @@ func guardObserve(kind, path string, f *os.File) error {
 // cmdConvergeGuard is the operator's and the role's entry to the guard.
 func ConvergeGuard(ctx context.Context, env cli.Env, args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: billet converge-guard prepare|settle|hold|release|status|recover|holder")
+		return errors.New("usage: billet converge-guard prepare|settle|hold|release|status|recover|holder|inventory")
 	}
 
 	switch args[0] {
+	case "inventory":
+		return cmdGuardInventory(env, args[1:])
 	case "prepare":
 		return cmdGuardPrepare(ctx, env, args[1:])
 	case "settle":
@@ -325,7 +327,8 @@ func ConvergeGuard(ctx context.Context, env cli.Env, args []string) error {
 		return cmdGuardHolder(env, args[1:])
 	}
 
-	return fmt.Errorf("unknown converge-guard command %q; try prepare, settle, hold, release, status, recover or holder", args[0])
+	return fmt.Errorf("unknown converge-guard command %q; try prepare, settle, hold, release, status, recover, holder "+
+		"or inventory", args[0])
 }
 
 // checkHolder refuses a holder that is not a name, before any lock is taken:

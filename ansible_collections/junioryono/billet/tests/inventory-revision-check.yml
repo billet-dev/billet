@@ -1,0 +1,80 @@
+---
+# THE INVENTORY A CONVERGE APPLIES IS NEVER OLDER THAN THE ONE THE HOST LAST APPLIED
+# (#1651). Measured on a reference deployment, 2026-12-07: a deploy queued for an older
+# commit converged a node after a newer inventory had been converged onto it by hand,
+# removed its backup block and drained it to do so.
+#
+# Each case drives the production task files the fleet playbook runs (inventory-judge.yml
+# right after the exclusion, inventory-record.yml as each play's last task) through
+# include_role, judged and recorded by a REAL billet at its real upgrade root (inside the
+# private namespace inventory-revision-check.sh makes), a scripted billet from before the
+# verb, or none; a refusal is seen to leave the host's record exactly as it was. The
+# guard is held as a converge holds it, by `billet converge-guard hold`, and its id is the
+# one the record asks for.
+- name: Prove a converge never applies an inventory older than the host's
+  hosts: localhost
+  gather_facts: false
+  vars:
+    billet_gate_root: /var/lib/billet/upgrades
+    billet_gate_record: /var/lib/billet/upgrades/inventory.json
+    # ORDERED: each case starts from the record the one before it left.
+    billet_gate_cases:
+      - {name: none recorded takes the first, binary: real, revision: '200', outcome: applied, recorded: 200}
+      - {name: a newer inventory applies, binary: real, revision: '300', outcome: applied, recorded: 300}
+      - {name: the same inventory applies again, binary: real, revision: '300', outcome: applied, recorded: 300}
+      - {name: an older inventory is refused, binary: real, revision: '250', outcome: refused, recorded: 300,
+         refusal: Refuse an inventory billet refused or answered nothing billet writes,
+         message: [revision 250, revision 300, billet_inventory_allow_older=true]}
+      - {name: the override applies an older inventory, binary: real, revision: '250', allow_older: true,
+         outcome: applied, recorded: 250}
+      # DIRTY BEFORE CLEAN: the checkout's time would move the record from 250 if a dirty
+      # inventory were taken for its HEAD.
+      - {name: a dirty checkout records nothing, binary: real, revision: '', dirty: true, outcome: applied,
+         recorded: 250}
+      - {name: the checkout's commit is the revision, binary: real, revision: '', outcome: applied,
+         recorded: 1765000000, commit: true}
+      - {name: a billet from before the verb is refused over a record, binary: older, revision: '1765000001',
+         outcome: refused, recorded: 1765000000,
+         refusal: Refuse an applied inventory record no billet here can judge,
+         message: [too old to judge this one]}
+      - {name: the override converges past a record no billet here can judge, binary: older,
+         revision: '1765000001', allow_older: true, outcome: applied, recorded: 1765000000}
+      - {name: no billet is refused over a record, binary: none, revision: '1765000001', outcome: refused,
+         recorded: 1765000000, refusal: Refuse an applied inventory record no billet here can judge,
+         message: [too old to judge this one]}
+      - {name: a record that cannot be read is refused, binary: real, revision: '1765000002', unreadable: true,
+         outcome: refused, recorded: unreadable,
+         refusal: Refuse an inventory billet refused or answered nothing billet writes,
+         message: [cannot be read, billet_inventory_allow_older=true]}
+      - {name: the override records over a record that cannot be read, binary: real, revision: '1765000002',
+         allow_older: true, outcome: applied, recorded: 1765000002}
+  tasks:
+    - name: Hold the guard as a converge holds it
+      ansible.builtin.command:
+        argv: ["{{ billet_gate_billet }}", converge-guard, hold, --holder, inventory-check]
+      changed_when: true
+
+    - name: Read the guard's id
+      ansible.builtin.slurp:
+        src: "{{ billet_gate_root }}/active/guard.json"
+      register: billet_gate_guard
+
+    - name: Run each case
+      ansible.builtin.include_tasks: inventory-revision-case.yml
+      loop: "{{ billet_gate_cases }}"
+      loop_control:
+        loop_var: billet_gate_case
+        label: "{{ billet_gate_case.name }}"
+
+    # NONE SUPPLIED, a deployment that never names one, converges as before and records
+    # nothing over a host with no record.
+    - name: Remove the record for the last case
+      ansible.builtin.file:
+        path: "{{ billet_gate_record }}"
+        state: absent
+
+    - name: Run the case with no record and no revision
+      ansible.builtin.include_tasks: inventory-revision-case.yml
+      vars:
+        billet_gate_case: {name: none supplied over none recorded, binary: real, revision: '', dirty: true,
+                           outcome: applied, recorded: absent}

@@ -357,6 +357,10 @@ type inspectHost struct {
 	// one, or the bundle leaf's CommonName when the configuration omits it;
 	// null without a node section, unknown when it cannot be resolved.
 	NodeEffectiveName maybe `json:"node_effective_name"`
+	// Inventory is the inventory a converge last applied to this host
+	// (convergeguardinventory.go, #1651): its record, null for none recorded,
+	// unknown when the record cannot be read.
+	Inventory maybe `json:"inventory"`
 }
 
 type inspectCertificate struct {
@@ -1790,6 +1794,7 @@ func inspectInstalledSection(cfg *config.Config, configPath string, loaded inspe
 // its key.
 func inspectHostSection(cfg *config.Config, regID registrationIdentity) inspectHost {
 	host := inspectHost{OS: cli.HostOS}
+	host.Inventory = inspectInventory()
 	host.Retirement = inspectRetirement()
 	host.Addresses = inspectAddresses()
 	host.NodeEffectiveName = inspectNodeEffectiveName(cfg, regID)

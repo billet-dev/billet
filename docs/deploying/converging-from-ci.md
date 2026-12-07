@@ -106,6 +106,18 @@ billet fleet converge -inventory fleet/inventory.yml -known-hosts fleet/known_ho
 
 It fetches the checkout of the installed billet's release into the user cache directory once, and runs the action's own steps from it, with the collection from the same checkout. So a laptop and CI converge with exactly one implementation, and your repository needs no second pin. It connects over your machine's own network and your SSH agent, or `-ssh-key`, and always releases the converge guard it took. A development build of billet must name `-ref vX.Y.Z`.
 
+## Never an older inventory
+
+A converge never applies an inventory older than the one a host last applied (#1651). On 2026-12-07 a deploy queued behind a newer one reached its converge hours later and put an older inventory back on a node a person had just converged by hand: it removed the node's backup block, disabled its backup timer and drained it to do so. A gate in your workflow cannot cover a laptop, a re-run or a second workflow, so each host holds the line:
+
+- **The revision** is the inventory commit's committer time, in Unix seconds. The fleet playbook reads it on the controller from the git checkout the inventory is in (`git log -1 --format=%ct`), so CI and a laptop converging from a checkout of the same repository are ordered the way its `main` is. Set `billet_inventory_revision` (and `billet_inventory_commit`) to give it yourself. An inventory with changes no commit holds, or one outside a git checkout, names none.
+- **The judgement** comes right after the converge guard is taken, in every play, before any role changes the host, in a dry run too: `billet converge-guard inventory judge`. An equal or newer revision goes on; a strictly older one is refused naming both revisions; a host whose record cannot be read is refused too.
+- **The record** is written as each play's last task, once every role and handler has run, under the guard: `<upgrade root>/inventory.json` (`/var/lib/billet/upgrades` on Linux, `/usr/local/var/lib/billet/upgrades` on a Mac). `billet check` shows it, and `billet release inspect --json` reports it as `host.inventory`.
+- **To roll a host back on purpose**, converge the older checkout with `-e billet_inventory_allow_older=true`. The same variable gets past a record that cannot be read; or remove the file once you know why it could not be read.
+- **No revision named** (a checkout with uncommitted changes, an inventory outside git) converges as before, says so, and records nothing. A host whose billet is too old to judge converges while it holds no record, and is refused, with the same way past, while it holds one.
+
+A playbook of your own that runs the `host` role without the fleet playbook includes the two task files around its roles: `tasks_from: inventory-judge` right after `tasks_from: prepare-exclusion`, and `tasks_from: inventory-record` after its roles.
+
 ## The first converge
 
 The converge key cannot install itself: `ssh_access` puts it on each host, and until then only the key you installed the machine with can log in. So converge once from a laptop that can reach the hosts, with that key loaded in your agent and the converge key's public half in the inventory:

@@ -610,3 +610,13 @@ billet_retirement_survivor_host: ""
 billet_retirement_shared_addresses: []
 billet_retirement_endpoint_failover_verified: false
 billet_retirement_report_max_age: 10m
+
+# The inventory a converge applies, held against the one each host last applied
+# (#1651, tasks/inventory-judge.yml): its revision, the inventory commit's committer
+# time in Unix seconds, read from the inventory's git checkout when empty (an inventory
+# with uncommitted changes is then none supplied), and that commit's id. An older
+# inventory, or a host whose record cannot be read, is refused unless
+# billet_inventory_allow_older says a rollback is meant.
+billet_inventory_revision: ""
+billet_inventory_commit: ""
+billet_inventory_allow_older: false
