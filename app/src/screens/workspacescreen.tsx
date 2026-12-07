@@ -164,6 +164,37 @@ export function WorkspaceScreen({
               void reload();
             },
           ),
+        // AN MCP CLIENT'S TASK, ITS RECORDED WORDS ALONE, confirmed by its owner (#1623): riding the
+        // first launch, which the workspace's state then shows, or followed as a task's start is.
+        onConfirmTask: (task, interrupt) =>
+          run(
+            "Confirming the task…",
+            () =>
+              ask(
+                api.POST("/api/v1/workspaces/{id}/tasks/{task}/confirm", {
+                  params: { path: { id: ws.value.id, task } },
+                  body: interrupt ? { interrupt } : {},
+                }),
+              ),
+            (confirmed) => {
+              if (confirmed.rode) {
+                setOutcome("rides its first launch");
+              } else {
+                setOutcome("");
+                setStart({ request: confirmed.request, before });
+              }
+              void reload();
+            },
+            () => void reload(),
+          ),
+        onDiscardTask: (task) =>
+          run(
+            "Discarding the task…",
+            () =>
+              ask(api.POST("/api/v1/workspaces/{id}/tasks/{task}/discard", { params: { path: { id: ws.value.id, task } } })),
+            () => void reload(),
+            () => void reload(),
+          ),
         // A TASK IS ITS AGENT'S START ON IT, followed as a start is (#1623).
         onGiveTask: (prompt, mode, interrupt) =>
           run(

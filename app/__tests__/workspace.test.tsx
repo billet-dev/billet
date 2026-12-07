@@ -12,6 +12,8 @@ function actions(): WorkspaceActions & { [k: string]: jest.Mock } {
     onRemove: jest.fn(),
     onStartAgent: jest.fn(),
     onGiveTask: jest.fn(),
+    onConfirmTask: jest.fn(),
+    onDiscardTask: jest.fn(),
   };
 }
 
@@ -169,5 +171,36 @@ describe("a workspace's screen", () => {
     );
     expect(screen.getByText(/was started again after a crash/)).toBeTruthy();
     expect(screen.queryByText(/is not continued/)).toBeNull();
+  });
+
+  const waitingTask = {
+    id: "ab".repeat(16),
+    prompt: "Fix the flaky test.",
+    permission_mode: "auto",
+    asked_by: "Claude Desktop",
+    asked_at: "2026-12-06T10:00:00Z",
+    state: "waiting",
+  };
+
+  it("shows its owner an MCP client's task in the client's words, and asks it only on their confirm", async () => {
+    const a = await view(aWorkspace({ waiting_task: waitingTask }));
+
+    expect(screen.getByText("Fix the flaky test.")).toBeTruthy();
+    expect(screen.getByText(/calls itself "Claude Desktop"/)).toBeTruthy();
+
+    await fireEvent.press(button("Confirm the task")!);
+    expect(a.onConfirmTask).toHaveBeenCalledWith(waitingTask.id, false);
+
+    await fireEvent.press(button("Discard the task")!);
+    expect(a.onDiscardTask).not.toHaveBeenCalled();
+    await fireEvent.press(button("Press again to discard")!);
+    expect(a.onDiscardTask).toHaveBeenCalledWith(waitingTask.id);
+  });
+
+  it("shows a collaborator nothing of a task an MCP client asked", async () => {
+    await view(aWorkspace({ role: "collaborator", waiting_task: waitingTask }));
+
+    expect(screen.queryByText("Fix the flaky test.")).toBeNull();
+    expect(button("Confirm the task")).toBeNull();
   });
 });
