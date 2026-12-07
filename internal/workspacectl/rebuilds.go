@@ -270,8 +270,12 @@ func (r *Rebuilds) poll(ctx context.Context, w watched, row workspace.GoldenRebu
 		}
 
 		// COULD-NOT-TELL OWES NOTHING: the head kept is the one last read, and the next poll
-		// asks again.
+		// asks again. A name that now names another repository is GitHub's answer, said as one,
+		// and owes nothing either: the golden is another repository's.
 		detail := "could not tell what changed: " + err.Error()
+		if errors.Is(err, github.ErrRepositoryMoved) {
+			detail = "its name now names another repository: " + err.Error()
+		}
 		if detail != row.PollDetail {
 			return r.alloc.RecordGoldenPoll(ctx, g.RepositoryID, g.Scope, row.Head, row.HeadETag, detail)
 		}
