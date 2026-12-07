@@ -1283,7 +1283,7 @@ export interface components {
         /** @description ScheduleResponse is one of the caller's schedules. */
         "apiwire.ScheduleResponse": {
             agent: string;
-            /** @description Confirmation is said beside a paused schedule in auto: it runs nothing until its owner resumes it, outside MCP (#1321). */
+            /** @description Confirmation is said beside a paused schedule in auto or acceptEdits: it runs nothing until its owner resumes it by their own hand (#1321, #1623). */
             confirmation?: string;
             created_at: string;
             deleted?: boolean;
