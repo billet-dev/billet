@@ -12,7 +12,9 @@ import (
 
 const countLaterLeasesOfJob = `-- name: CountLaterLeasesOfJob :one
 SELECT CAST(COALESCE(SUM(CASE WHEN job_name = $1 THEN 1 ELSE 0 END), 0) AS BIGINT) AS same,
-       CAST(COALESCE(SUM(CASE WHEN job_name = '' THEN 1 ELSE 0 END), 0) AS BIGINT) AS unnamed
+       CAST(COALESCE(SUM(CASE WHEN job_name = ''
+                                   AND NOT (started_at IS NULL AND COALESCE(finished_at, '') <> '')
+                              THEN 1 ELSE 0 END), 0) AS BIGINT) AS unnamed
   FROM job_history
  WHERE tier = $2 AND run_id = $3 AND queued_at > $4
 `
@@ -32,9 +34,11 @@ type CountLaterLeasesOfJobRow struct {
 // The leases a tier was assigned for a run after a moment, as two counts: those whose
 // job is the one of this name, GitHub offering it to the tier again, which a job it
 // stopped offering never is; and those whose job is not named yet, since an
-// assignment's row learns its job's name only when the job starts, ends or its launch
+// assignment's row learns its job's name only when the job starts on it or its launch
 // fails, so one of them may be this job offered again. A lease named for another job
-// of the same run says nothing about this one.
+// of the same run says nothing about this one; NOR DOES ONE THAT ENDED WITHOUT STARTING
+// and was never named: no message will name it (a completion that names no runner names
+// no lease, #1662), so it is left to GitHub's own record rather than waited on.
 func (q *Queries) CountLaterLeasesOfJob(ctx context.Context, arg CountLaterLeasesOfJobParams) (CountLaterLeasesOfJobRow, error) {
 	row := q.db.QueryRowContext(ctx, countLaterLeasesOfJob,
 		arg.JobName,
@@ -90,7 +94,9 @@ UPDATE job_history SET stranded = 'stranded', stranded_at = $1
    AND NOT EXISTS (SELECT 1 FROM job_history AS later
                     WHERE later.tier = job_history.tier AND later.run_id = job_history.run_id
                       AND later.queued_at > job_history.finished_at
-                      AND later.job_name IN (job_history.job_name, ''))
+                      AND (later.job_name = job_history.job_name
+                           OR (later.job_name = ''
+                               AND NOT (later.started_at IS NULL AND COALESCE(later.finished_at, '') <> ''))))
 `
 
 type DecideJobStrandedParams struct {

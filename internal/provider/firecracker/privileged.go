@@ -71,7 +71,9 @@ func mknodBlock(path, hostDevice string, uid, gid int) error {
 	// 0600 AND OWNED BY THE JAILED ACCOUNT. The VMM opens this after dropping
 	// privileges, so it has to be readable by that uid — and by nobody else, since
 	// it is the job's whole filesystem.
-	if err := os.Chown(path, uid, gid); err != nil {
+	// FOLLOWING NO LINK: a node in a directory another account may write could have a link put
+	// at its name.
+	if err := os.Lchown(path, uid, gid); err != nil {
 		return fmt.Errorf("firecracker: give the root disk node at %s to uid %d: %w", path, uid, err)
 	}
 

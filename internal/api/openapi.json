@@ -834,6 +834,54 @@
         ],
         "type": "object"
       },
+      "api.JobStats": {
+        "additionalProperties": false,
+        "description": "JobStats is how long the jobs the caller may see waited and ran, tier by tier, and the workflows that ran longest, over the jobs that started in a window. Every figure is over the jobs the caller may see and nothing else; a job that started in the window but whose wait or run is not recorded is counted in Jobs and left out of that figure.",
+        "properties": {
+          "partial": {
+            "description": "Partial says the window held more jobs than one read takes, so its oldest are left out of every figure.",
+            "type": "boolean"
+          },
+          "since": {
+            "type": "string"
+          },
+          "slowest_workflows": {
+            "description": "SlowestWorkflows are the workflows whose runs took longest at p90, at most ten, the slowest first.",
+            "items": {
+              "$ref": "#/components/schemas/api.WorkflowStats"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "tiers": {
+            "items": {
+              "$ref": "#/components/schemas/api.TierStats"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "until": {
+            "type": "string"
+          },
+          "window": {
+            "description": "Window is the window asked for, and Since and Until its ends, RFC 3339 in UTC: the moment the read it was answered from was made, which every caller shares for a minute.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "partial",
+          "since",
+          "slowest_workflows",
+          "tiers",
+          "until",
+          "window"
+        ],
+        "type": "object"
+      },
       "api.JobSummary": {
         "additionalProperties": false,
         "description": "JobSummary is one job as a list shows it. Every empty string and zero is \"not recorded\"; the times are the ledger's, RFC 3339 in UTC.",
@@ -888,7 +936,23 @@
             "format": "int64",
             "type": "integer"
           },
+          "run_ms": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "RunMillis is how long it ran, from its start to GitHub's result reaching billet; null until both are recorded, and for two out of order."
+          },
           "started_at": {
+            "type": "string"
+          },
+          "state": {
+            "description": "State is where the job is, in one of four words read from what the ledger recorded of it: waiting (assigned to billet, not yet started), running (started, with no result yet), finished (GitHub's result is recorded, in result) or ended (its lease ended, in conclusion, and GitHub's result is not recorded; a result that reaches billet later makes it finished).",
             "type": "string"
           },
           "tier": {
@@ -908,6 +972,18 @@
           "vcpu": {
             "format": "int64",
             "type": "integer"
+          },
+          "wait_ms": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "WaitMillis is the job's queue wait, from GitHub queueing it to its start, as every billet report counts it; null until both are recorded. GitHub's clock and billet's meet here, so it can be a little below zero."
           },
           "workflow_ref": {
             "description": "WorkflowRef is owner/name/path@ref, as GitHub gave it.",
@@ -930,10 +1006,13 @@
           "result_at",
           "run_attempt",
           "run_id",
+          "run_ms",
           "started_at",
+          "state",
           "tier",
           "usage",
           "vcpu",
+          "wait_ms",
           "workflow_ref"
         ],
         "type": "object"
@@ -1083,6 +1162,68 @@
           "session_id",
           "subprotocol",
           "token"
+        ],
+        "type": "object"
+      },
+      "api.Percentiles": {
+        "additionalProperties": false,
+        "description": "Percentiles is one distribution, nearest rank, each with the job that holds it, so a figure leads to a job: Count is how many jobs it is over, and each percentile is null for none.",
+        "properties": {
+          "count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "p50_lease": {
+            "type": "string"
+          },
+          "p50_ms": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "p90_lease": {
+            "type": "string"
+          },
+          "p90_ms": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "p99_lease": {
+            "type": "string"
+          },
+          "p99_ms": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "count",
+          "p50_lease",
+          "p50_ms",
+          "p90_lease",
+          "p90_ms",
+          "p99_lease",
+          "p99_ms"
         ],
         "type": "object"
       },
@@ -1463,6 +1604,76 @@
         ],
         "type": "object"
       },
+      "api.TierStats": {
+        "additionalProperties": false,
+        "description": "TierStats is one tier's figures.",
+        "properties": {
+          "cpu_measured": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "cpu_used": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "CPUUsed is the CPU its jobs used over the CPU their leases were charged for, across the CPUMeasured jobs whose host measured CPU, each over the window its host measured: null when none was measured, never zero. The job's VMM's own threads count, so it can pass 1."
+          },
+          "jobs": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "run": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/api.Percentiles"
+              }
+            ],
+            "description": "Run is from a job's start to GitHub's result reaching billet."
+          },
+          "tier": {
+            "type": "string"
+          },
+          "vcpu_hours": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "VCPUHours is the vCPUs each job's lease was charged times how long it ran, over the VCPUJobs jobs whose run and charge are both recorded: null for none, never zero."
+          },
+          "vcpu_jobs": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "wait": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/api.Percentiles"
+              }
+            ],
+            "description": "Wait is from GitHub queueing a job to its start, over the jobs with both recorded; GitHub's clock and billet's meet there, so a wait can be a little below zero."
+          }
+        },
+        "required": [
+          "cpu_measured",
+          "cpu_used",
+          "jobs",
+          "run",
+          "tier",
+          "vcpu_hours",
+          "vcpu_jobs",
+          "wait"
+        ],
+        "type": "object"
+      },
       "api.UsageSummary": {
         "additionalProperties": false,
         "description": "UsageSummary is the part of a job's usage report a list shows. Unmeasured names the groups the host could not read, whose figures are not zeros.",
@@ -1499,6 +1710,28 @@
           "memory_peak_bytes",
           "unmeasured",
           "window_ms"
+        ],
+        "type": "object"
+      },
+      "api.WorkflowStats": {
+        "additionalProperties": false,
+        "description": "WorkflowStats is one workflow's runs, owner/name/path on every ref.",
+        "properties": {
+          "jobs": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "run": {
+            "$ref": "#/components/schemas/api.Percentiles"
+          },
+          "workflow": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "jobs",
+          "run",
+          "workflow"
         ],
         "type": "object"
       },
@@ -6579,6 +6812,103 @@
           }
         },
         "summary": "The jobs the caller may see, newest assignment first"
+      }
+    },
+    "/api/v1/jobs/stats": {
+      "get": {
+        "operationId": "getJobStats",
+        "parameters": [
+          {
+            "description": "the jobs that started in the last 24h, 7d or 30d; default 7d",
+            "in": "query",
+            "name": "window",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "only this repository, owner/name, compared without case",
+            "in": "query",
+            "name": "repository",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "only this tier",
+            "in": "query",
+            "name": "tier",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.JobStats"
+                }
+              }
+            },
+            "description": "How long the jobs the caller may see waited and ran, tier by tier, and the slowest workflows, over the jobs that started in a window"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request is not one this route understands"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request carries no authentication the control plane accepts"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request is not allowed"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "who the caller is, what they may see, or what they asked for could not be read just now"
+          }
+        },
+        "summary": "How long the jobs the caller may see waited and ran, tier by tier, and the slowest workflows, over the jobs that started in a window"
       }
     },
     "/api/v1/jobs/{lease}": {
