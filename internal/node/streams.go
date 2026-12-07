@@ -36,7 +36,9 @@ func (r *Runner) OpenStream(ctx context.Context, open nodeapi.StreamOpen) (io.Re
 	case nodeapi.StreamWorkspaceCheckout:
 		return r.openWorkspaceCheckout(ctx, open)
 	case nodeapi.StreamWorkspaceAgent:
-		return r.openWorkspaceAgent(ctx, open)
+		return r.openWorkspaceAgent(ctx, open, guestagentstate.Ask, "its agent's state")
+	case nodeapi.StreamWorkspaceSetup:
+		return r.openWorkspaceAgent(ctx, open, guestagentstate.AskSetup, "its setup's outcome")
 	case nodeapi.StreamWorkspaceAgentStart, nodeapi.StreamWorkspaceAgentRestart, nodeapi.StreamWorkspaceAgentTask:
 		return r.openWorkspaceAgentStart(ctx, open)
 	case nodeapi.StreamWorkspacePublish:
@@ -128,9 +130,12 @@ func (r *Runner) openWorkspaceTerminal(ctx context.Context, open nodeapi.StreamO
 
 // openWorkspaceAgent reaches a workspace's guest's coding agent's state service (#1324),
 // only for a compute the ledger charges to this node as a workspace, and writes the one
-// request it answers, so the plane only ever reads: what comes back is the guest's word,
-// which this process never reads.
-func (r *Runner) openWorkspaceAgent(ctx context.Context, open nodeapi.StreamOpen) (io.ReadWriteCloser, error) {
+// request ask makes of it (its agent's state, or its setup's outcome, #1588), so the plane
+// only ever reads: what comes back is the guest's word, which this process never reads.
+// what names the request in the node's log.
+func (r *Runner) openWorkspaceAgent(ctx context.Context, open nodeapi.StreamOpen, ask func(io.Writer) error,
+	what string,
+) (io.ReadWriteCloser, error) {
 	instance, err := instanceOf(open.Compute)
 	if err != nil {
 		return nil, refuse(nodeapi.StreamNotFound, "the open names no compute")
@@ -155,12 +160,11 @@ func (r *Runner) openWorkspaceAgent(ctx context.Context, open nodeapi.StreamOpen
 
 	stream, err := dialer.DialGuest(ctx, instance, guestagentstate.Port)
 	if err != nil {
-		r.log.Info("could not ask a workspace's guest what its agent is doing", "compute", open.Compute,
-			"error", err)
+		r.log.Info("could not ask a workspace's guest", "what", what, "compute", open.Compute, "error", err)
 
 		switch {
 		case errors.Is(err, provider.ErrNoGuestListener):
-			return nil, refuse(nodeapi.StreamNoListener, "nothing in the workspace is serving its agent's state")
+			return nil, refuse(nodeapi.StreamNoListener, "nothing in the workspace is serving "+what)
 		case errors.Is(err, provider.ErrWorkspaceNotRunning):
 			return nil, refuse(nodeapi.StreamNotRunning, "the workspace could not be proved running yet")
 		case errors.Is(err, provider.ErrNotWorkspace):
@@ -170,11 +174,10 @@ func (r *Runner) openWorkspaceAgent(ctx context.Context, open nodeapi.StreamOpen
 		}
 	}
 
-	if err := askAgentState(ctx, stream); err != nil {
+	if err := askGuest(ctx, stream, ask); err != nil {
 		_ = stream.Close()
 
-		r.log.Info("could not ask a workspace's guest what its agent is doing", "compute", open.Compute,
-			"error", err)
+		r.log.Info("could not ask a workspace's guest", "what", what, "compute", open.Compute, "error", err)
 
 		return nil, refuse(nodeapi.StreamUnavailable, "this node could not reach the workspace")
 	}
@@ -187,16 +190,21 @@ func (r *Runner) openWorkspaceAgent(ctx context.Context, open nodeapi.StreamOpen
 // agentAskBound bounds the node's write of the one request.
 const agentAskBound = 5 * time.Second
 
-// askAgentState writes the one request on stream, within agentAskBound and the open's own
-// context: a write that does not finish closes the stream, which the caller then refuses.
+// askAgentState writes the agent's state's request on stream, as askGuest does.
 func askAgentState(ctx context.Context, stream io.ReadWriteCloser) error {
+	return askGuest(ctx, stream, guestagentstate.Ask)
+}
+
+// askGuest writes the one request ask makes on stream, within agentAskBound and the open's
+// own context: a write that does not finish closes the stream, which the caller then refuses.
+func askGuest(ctx context.Context, stream io.ReadWriteCloser, ask func(io.Writer) error) error {
 	ctx, cancel := context.WithTimeout(ctx, agentAskBound)
 	defer cancel()
 
 	stop := context.AfterFunc(ctx, func() { _ = stream.Close() })
 	defer stop()
 
-	if err := guestagentstate.Ask(stream); err != nil {
+	if err := ask(stream); err != nil {
 		return err
 	}
 

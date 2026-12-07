@@ -139,6 +139,10 @@ type CreateRequest struct {
 	// and its checkout cloned only from VersionWorkspaceClone (#1037,
 	// workspacectl.ResumeWire). Zero adds nothing.
 	MinWire int
+	// BaseImage is the image whose base golden server.workspaces.base_image names (#1588):
+	// a create may start from a base golden of that image alone, and empty from none. A
+	// fork starts from its source's golden, base or not, whatever this names.
+	BaseImage string
 	// Task, when set, is what the workspace's agent is asked when its conversation begins
 	// (#519): written beside the workspace in the create's transaction, as a scheduled run's
 	// is, and asked by its first launch alone.
@@ -320,25 +324,47 @@ func (a *Allocator) createWorkspaceTx(ctx context.Context, tx *sql.Tx, req Creat
 				ErrWorkspaceRefused, golden.ID, golden.State)
 		}
 
-		// A WORKSPACE ONLY FROM A REPOSITORY'S GOLDEN, by its kind: a browser golden is no
-		// repository's, whatever its scope says (#1022).
-		if golden.Kind != workspace.GoldenRepository {
-			return fmt.Errorf("%w: golden %s is a %s golden, and a workspace starts only from a repository's",
-				ErrWorkspaceRefused, golden.ID, golden.Kind)
-		}
+		minWire := max(WorkspaceWireVersion, req.MinWire)
 
-		// THE GOLDEN'S SCOPE IS ITS REPOSITORY, and a workspace of another repository
-		// would start from data it was never admitted for (ADR-017). BY ID AS WELL AS
-		// BY NAME: a repository renamed and its name given to another is the case the
-		// name alone would let through (#512).
-		if !strings.EqualFold(golden.Scope, req.Repository) {
-			return fmt.Errorf("%w: golden %s was built for %s, not %s",
-				ErrWorkspaceRefused, golden.ID, golden.Scope, req.Repository)
-		}
+		switch golden.Kind {
+		case workspace.GoldenRepository:
+			// THE GOLDEN'S SCOPE IS ITS REPOSITORY, and a workspace of another repository
+			// would start from data it was never admitted for (ADR-017). BY ID AS WELL AS
+			// BY NAME: a repository renamed and its name given to another is the case the
+			// name alone would let through (#512).
+			if !strings.EqualFold(golden.Scope, req.Repository) {
+				return fmt.Errorf("%w: golden %s was built for %s, not %s",
+					ErrWorkspaceRefused, golden.ID, golden.Scope, req.Repository)
+			}
 
-		if golden.RepositoryID <= 0 || golden.RepositoryID != req.RepositoryID {
-			return fmt.Errorf("%w: golden %s was built for repository %d, and %s is repository %d now",
-				ErrWorkspaceRefused, golden.ID, golden.RepositoryID, req.Repository, req.RepositoryID)
+			if golden.RepositoryID <= 0 || golden.RepositoryID != req.RepositoryID {
+				return fmt.Errorf("%w: golden %s was built for repository %d, and %s is repository %d now",
+					ErrWorkspaceRefused, golden.ID, golden.RepositoryID, req.Repository, req.RepositoryID)
+			}
+		case workspace.GoldenBase:
+			// A BASE GOLDEN HOLDS NO REPOSITORY'S DATA (#1588), so any repository's workspace
+			// may start from it: a create only from the base golden of the image the
+			// configuration names, which it scopes as its own, and a fork from its source's.
+			// A create's guest clones its repository and runs its setup, which only a host at
+			// the wire that carries the request runs; a fork carries its source's checkout.
+			if req.ForkedFrom == "" {
+				if req.BaseImage == "" || golden.Image != req.BaseImage {
+					return fmt.Errorf("%w: golden %s is the base golden of %s, and server.workspaces.base_image "+
+						"names %q", ErrWorkspaceRefused, golden.ID, golden.Image, req.BaseImage)
+				}
+
+				minWire = max(minWire, BaseWorkspaceWireVersion)
+			}
+
+			if golden.Scope != workspace.BaseScope(golden.Image) || golden.RepositoryID != 0 {
+				return fmt.Errorf("%w: golden %s is a base golden recorded with a repository's scope",
+					ErrWorkspaceRefused, golden.ID)
+			}
+		default:
+			// A WORKSPACE ONLY FROM A REPOSITORY'S GOLDEN OR THE BASE, by its kind: a browser
+			// golden is no repository's, whatever its scope says (#1022).
+			return fmt.Errorf("%w: golden %s is a %s golden, and a workspace starts only from a repository's "+
+				"or the deployment's base", ErrWorkspaceRefused, golden.ID, golden.Kind)
 		}
 
 		if req.MaxPerOwner > 0 {
@@ -398,19 +424,20 @@ func (a *Allocator) createWorkspaceTx(ctx context.Context, tx *sql.Tx, req Creat
 			}
 		}
 
-		node, site, cost, ok, err := a.placeWorkspaceCompute(ctx, tx, golden.VCPU, golden.Memory, fits(req.MinWire))
+		node, site, cost, ok, err := a.placeWorkspaceCompute(ctx, tx, golden.VCPU, golden.Memory, fits(minWire))
 		if err != nil {
 			return err
 		}
 
 		if !ok {
 			// ROOM ONLY ON HOSTS BELOW THE WIRE IT NEEDS is said apart (#1321): upgrading them,
-			// not waiting, is what makes room.
-			if req.MinWire > WorkspaceWireVersion {
+			// not waiting, is what makes room. The wire is the most the workspace needs, its
+			// caller's or a create from the base golden's (#1588).
+			if minWire > WorkspaceWireVersion {
 				if _, _, _, older, err := a.placeWorkspaceCompute(ctx, tx, golden.VCPU, golden.Memory,
 					fits(WorkspaceWireVersion)); err == nil && older {
 					return fmt.Errorf("%w (%w) for a workspace of golden %s: the hosts with room are below wire "+
-						"%d; upgrade them", ErrNoCapacity, ErrNodeTooOld, golden.ID, req.MinWire)
+						"%d; upgrade them", ErrNoCapacity, ErrNodeTooOld, golden.ID, minWire)
 				}
 			}
 

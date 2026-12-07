@@ -620,3 +620,7 @@ billet_retirement_report_max_age: 10m
 billet_inventory_revision: ""
 billet_inventory_commit: ""
 billet_inventory_allow_older: false
+# The history judgement's own override (#1667): converge a commit whose history does
+# not hold the one a host last applied (a host converged by hand from a commit that was
+# then squashed or rebased into main), still refused if it is older by time.
+billet_inventory_allow_diverged: false

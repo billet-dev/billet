@@ -1501,6 +1501,20 @@ linters:
             - golang.org/x/sys/unix$
             - github.com/junioryono/billet/internal/regularfile$
 
+        # WHAT BECAME OF A WORKSPACE'S SETUP IS WRITTEN BY THE GUEST AND READ BY THE CONTROL
+        # PLANE (#1588), so its record and its codec carry nothing of either: the standard
+        # library, and billet's one durable install and one open of a regular file for the
+        # guest's record.
+        guestsetup:
+          list-mode: strict
+          files:
+            - "${config-path}/internal/guestsetup/**"
+            - "!$test"
+          allow:
+            - $gostd
+            - github.com/junioryono/billet/internal/durablefile$
+            - github.com/junioryono/billet/internal/regularfile$
+
         # A NEW WORKSPACE'S CLONE IS RUN BY THE GUEST AND ASKED ABOUT BY THE NODE'S PROVIDER
         # (#1150), and its grammar of a ref is held by the plane, the controller and the API
         # too, so it carries nothing of any of them: the standard library, and x/sys/unix for
@@ -1530,6 +1544,7 @@ linters:
             - github.com/junioryono/billet/internal/goldenspec$
             - github.com/junioryono/billet/internal/guestclone$
             - github.com/junioryono/billet/internal/guesthold$
+            - github.com/junioryono/billet/internal/guestsetup$
 
         # AN APPLICATION'S GOLDEN AS ITS REPOSITORY DECLARES IT (#518) is words and rules the
         # plane, the node and the guest each hold a declaration to: the standard library, the

@@ -1,6 +1,7 @@
 package uplink
 
 import (
+	"math"
 	"testing"
 	"time"
 )
@@ -92,7 +93,9 @@ func TestNearTheLineARateCreeps(t *testing.T) {
 		if rates[i] > rates[i-1] {
 			raises++
 
-			if want := rates[i-1]*p.ProbeRaise + 0.5; rates[i] != want {
+			// TO WITHIN THE COUNTERS' ROUNDING: the probe's top is reckoned from the
+			// line carried, read back from whole bits.
+			if want := rates[i-1]*p.ProbeRaise + 0.5; math.Abs(rates[i]-want) > 1e-5 {
 				t.Errorf("a raise near the line went from %.2f to %.2f, want %.2f", rates[i-1], rates[i], want)
 			}
 		}
@@ -144,7 +147,8 @@ func TestAnUploadOfAcknowledgementsKeepsTheLineItFound(t *testing.T) {
 
 	c := newController()
 	c.Up.Rate, c.Up.Limit = 400, 450
-	c.Down.Rate, c.Down.Limit = 520, 500
+	// NO LINE FOUND FOR THE DOWNLOAD YET: once one is, a cut only lowers it.
+	c.Down.Rate = 520
 
 	for n := range 3 {
 		c.Step(moving(n, 12, 510, 30*time.Millisecond))
@@ -204,27 +208,39 @@ func TestAnUploadOfAcknowledgementsKeepsTheLineItFound(t *testing.T) {
 // is then what CAKE holds. With raises smaller than the threshold the
 // controller's rate ran ahead of CAKE's, and a host moving 90.5% of CAKE's rate
 // stopped climbing for good a step above its line. And a rise that comes to
-// rest at the ceiling, short of two percent, is applied all the same.
+// rest at the ceiling, or at the one probe above the line, short of two
+// percent, is applied all the same. A host moving 90.5% of CAKE's rate carries
+// nothing past a line of 400, so CAKE is given the probe and never more.
 func TestARaiseNearTheLineIsOneCAKEIsGiven(t *testing.T) {
 	t.Parallel()
 
+	top := 400*DefaultParams().ProbeRaise + 0.5
+
 	for _, c := range []struct {
-		name     string
-		max      float64
-		rate     float64
-		wantPast float64
+		name    string
+		max     float64
+		rate    float64
+		reached float64
 	}{
-		{"with room above", 10000, 400, 440},
-		{"under a ceiling just above", 410, 400, 410},
+		{"with room above", 10000, 400, top},
+		{"under a ceiling just above", 405, 400, 405},
 		// THE FAST CLIMB'S LAST STEP TO NEAR IS UNDER TWO PERCENT, and only
-		// resting gives it to CAKE.
-		{"climbing back to Near", 10000, 300, 361},
+		// resting gives it to CAKE; the probes from there reach the top.
+		{"climbing back to Near", 10000, 300, top},
+		// THE LAST PROBE TO THE TOP IS UNDER TWO PERCENT, and only resting gives
+		// it to CAKE.
+		{"a step short of the top", 10000, 402, top},
+		// THE CLIMB UNDER THE LINE ENDS AT THE LINE BY LESS THAN TWO PERCENT, and
+		// only resting gives it to CAKE.
+		{"a step short of the line", 10000, 395, top},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 
 			r := newRig(t, &fakeProber{reflectors: three, rtt: func(int) map[string]time.Duration { return idle() }}, 0)
-			r.controller.Down = Direction{Max: c.max, Rate: c.rate, Limit: 400}
+			// A RATE PAST THE LINE IS ONE PROBED THERE JUST NOW, which settles no
+			// sooner than ProbeEvery: the next probe comes due first.
+			r.controller.Down = Direction{Max: c.max, Rate: c.rate, Limit: 400, lastRaise: r.clock}
 			r.st.applied[1] = c.rate
 
 			// WHAT FLOWS IS 90.5% OF WHAT CAKE WAS LAST GIVEN, read each round.
@@ -236,14 +252,21 @@ func TestARaiseNearTheLineIsOneCAKEIsGiven(t *testing.T) {
 				return r.sets[len(r.sets)-1][1]
 			}
 
+			highest := c.rate
 			for range 5 * minute {
 				r.downMbit = 0.905 * applied()
 				r.run(1)
+				highest = max(highest, applied())
+
+				if r.controller.Down.Rate > applied() {
+					t.Fatalf("the controller's rate %.2f ran ahead of what CAKE was given, %.2f",
+						r.controller.Down.Rate, applied())
+				}
 			}
 
-			if got := applied(); got < c.wantPast {
-				t.Errorf("five minutes near the line moving 90.5%% of CAKE's rate left CAKE at %.1f "+
-					"(the controller at %.1f), want at least %.0f", got, r.controller.Down.Rate, c.wantPast)
+			if highest < c.reached || highest > top {
+				t.Errorf("five minutes near the line moving 90.5%% of CAKE's rate gave CAKE at most %.2f, "+
+					"want %.2f and never past the probe's top %.2f", highest, c.reached, top)
 			}
 			if r.controller.Down.Rate != applied() {
 				t.Errorf("the controller's rate %.2f is not what CAKE was given, %.2f",

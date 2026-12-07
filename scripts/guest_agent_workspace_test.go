@@ -190,7 +190,7 @@ func TestTheWorkspaceAgentMountsItsCheckoutOnlyAfterTheSwap(t *testing.T) {
 				"fetch workspace", "fetch repository", "fetch checkout-dir", "fetch workspace-name", "fetch golden",
 				"fetch checkout-clone", "fetch checkout-fork", "fetch home-persist", "fetch guest-browser",
 				"fetch guest-attach",
-				"fetch previews"}},
+				"fetch previews", "fetch workspace-setup"}},
 		// WHICH WORKSPACE IT IS (#518), written once the checkout is mounted, of the directory
 		// mount_checkout mounted under its root.
 		{name: "a workspace that says which it is", workload: "workspace", describes: true, bytes: size,
@@ -236,7 +236,7 @@ func TestTheWorkspaceAgentMountsItsCheckoutOnlyAfterTheSwap(t *testing.T) {
 				"fetch workspace", "fetch repository", "fetch checkout-dir", "fetch workspace-name", "fetch golden",
 				"fetch checkout-clone", "fetch checkout-fork", "fetch home-persist", "fetch guest-browser",
 				"fetch guest-attach",
-				"fetch previews"}},
+				"fetch previews", "fetch workspace-setup"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

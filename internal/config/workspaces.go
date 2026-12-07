@@ -21,6 +21,11 @@ type WorkspacesConfig struct {
 	// GoldenImages are the images a golden may boot. A build of any other is
 	// refused, and an empty list refuses every build.
 	GoldenImages []string `yaml:"golden_images,omitempty"`
+	// BaseImage names the image whose newest published base golden every repository with
+	// no golden of its own starts its workspaces from (#1588): each clones its repository
+	// and runs its setup in its own guest. One of GoldenImages; absent, a repository with no
+	// golden of its own is refused a workspace, as it always was.
+	BaseImage string `yaml:"base_image,omitempty"`
 	// MaxVCPU and MaxMemory bound one golden's shape, and so every workspace
 	// restored from it, which runs at exactly that shape.
 	MaxVCPU   int      `yaml:"max_vcpu,omitempty"`
@@ -156,6 +161,13 @@ func (c *Config) validateWorkspaces() []error {
 		}
 
 		seen[image] = true
+	}
+
+	// THE BASE IS ONE OF THE IMAGES A GOLDEN MAY BOOT, written as listed: a base no build may
+	// make would refuse every repository without a golden its workspaces for good.
+	if w.BaseImage != "" && !seen[w.BaseImage] {
+		errs = append(errs, fmt.Errorf("server.workspaces.base_image %q is not one of server.workspaces.golden_images",
+			w.BaseImage))
 	}
 
 	return append(errs, validateWorkspaceSchedules(w.Schedules)...)
