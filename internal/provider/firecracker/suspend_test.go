@@ -316,8 +316,9 @@ func suspendTestHarness(t *testing.T) (*harness, *barrierGuest, *vmmStates, *scr
 	host := &scratchHost{loop: "/dev/loop7", sysBlock: h.p.sysBlock, other: "/var/lib/other/disk.img",
 		busy: mounts.isMounted}
 
-	// A VMM A SUSPENSION MAY RUN ON (minSuspendVersion), as its binary answers.
-	vmmVersion := "Firecracker v1.16.2\n"
+	// A VMM A SUSPENSION MAY RUN ON (minSuspendVersion), as its binary answers, until a test says other.
+	admitted := "Firecracker v1.16.2\n"
+	h.vmmVersion.Store(&admitted)
 
 	ran := h.p.run
 	h.p.run = func(ctx context.Context, bin string, args []string) ([]byte, error) {
@@ -326,7 +327,7 @@ func suspendTestHarness(t *testing.T) (*harness, *barrierGuest, *vmmStates, *scr
 		}
 
 		if bin == h.p.execPath && len(args) == 1 && args[0] == "--version" {
-			return []byte(vmmVersion), nil
+			return []byte(*h.vmmVersion.Load()), nil
 		}
 
 		return ran(ctx, bin, args)
@@ -714,6 +715,11 @@ func TestASuspensionAskedAgainAfterItsRecordIsFinished(t *testing.T) {
 	h.disk.mu.Lock()
 	h.disk.suspensionFails = nil
 	h.disk.mu.Unlock()
+
+	// ON A HOST ITS GATE NOW REFUSES, a suspension past its record is finished all the same: the gate
+	// keeps a suspension from beginning, never one from ending.
+	refused := "Firecracker v1.16.1\n"
+	h.vmmVersion.Store(&refused)
 
 	ev, teardown, err := h.p.SuspendWorkspace(t.Context(), provider.SuspendRequest{
 		Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},

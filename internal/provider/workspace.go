@@ -584,9 +584,9 @@ type WorkspaceSuspender interface {
 	RestoredReleased(ctx context.Context, instance string) (bool, error)
 }
 
-// SuspendGate is a WorkspaceSuspender that can say its host may not suspend (#514): a node whose
-// gate refuses says it does not suspend, so nothing suspends there. An error says why; nil is the
-// host may.
+// SuspendGate is what a backend that suspends may also be, to say its host may not (#514): a node
+// whose gate refuses, or cannot tell, says it does not suspend, and asks again. An error says why;
+// nil is the host may.
 type SuspendGate interface {
 	SuspendReady(ctx context.Context) error
 }

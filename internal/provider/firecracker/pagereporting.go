@@ -17,8 +17,9 @@ import (
 // launch on its host would fail at configuration.
 var minPageReportingVersion = [3]int{1, 14, 0}
 
-// pageReportingVersionTimeout bounds the one `firecracker --version` a start runs.
-const pageReportingVersionTimeout = 10 * time.Second
+// vmmVersionTimeout bounds one `firecracker --version`, which a start with free page reporting and
+// a suspension's gate each run.
+const vmmVersionTimeout = 10 * time.Second
 
 // firecrackerVersion is a release's number and whatever follows it, a prerelease's
 // suffix such as "-rc.1" included.
@@ -53,8 +54,7 @@ func (p *Provider) RequirePageReporting(ctx context.Context) error {
 
 	switch {
 	case errors.Is(err, errVMMVersionUnreported):
-		return fmt.Errorf("node.firecracker.free_page_reporting is on, and %s would not "+
-			"report its version: %w", p.execPath, err)
+		return fmt.Errorf("node.firecracker.free_page_reporting is on, and %w (%s)", err, p.execPath)
 	case errors.Is(err, errVMMVersionUnread):
 		return fmt.Errorf("node.firecracker.free_page_reporting is on, and %s reported a "+
 			"version billet cannot read (%q), so it cannot tell whether the VMM takes it",
@@ -81,7 +81,7 @@ var (
 // its first line and whether it is floor or later: a prerelease of floor comes before its release. A
 // version that cannot be had or read is an error, never taken as new enough.
 func (p *Provider) vmmAtLeast(ctx context.Context, floor [3]int) (string, bool, error) {
-	ctx, cancel := context.WithTimeout(ctx, pageReportingVersionTimeout)
+	ctx, cancel := context.WithTimeout(ctx, vmmVersionTimeout)
 	defer cancel()
 
 	out, err := p.run(ctx, p.execPath, []string{"--version"})
@@ -120,6 +120,9 @@ func (p *Provider) SuspendReady(ctx context.Context) error {
 	line, atLeast, err := p.vmmAtLeast(ctx, minSuspendVersion)
 
 	switch {
+	case err != nil && line == "":
+		return fmt.Errorf("firecracker: whether %s is one a suspension may run on could not be told: %w",
+			p.execPath, err)
 	case err != nil:
 		return fmt.Errorf("firecracker: whether %s is one a suspension may run on could not be told (%q): %w",
 			p.execPath, line, err)

@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1101,6 +1102,8 @@ type recordedRun struct {
 type harness struct {
 	p    *Provider
 	disk *fakeDisk
+	// vmmVersion is what the VMM's binary answers --version in a suspension's harness.
+	vmmVersion atomic.Pointer[string]
 	// cgroups is each jail's cgroup on the fake host, by jail id; none unless a test made one.
 	cgroups map[string]*fakeCgroup
 	// receiver is every guest's secrets' receiver in a checkout harness, which a

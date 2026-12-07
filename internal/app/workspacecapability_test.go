@@ -203,12 +203,13 @@ func TestANodeWhoseHostMayNotSuspendSaysItDoesNot(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// FORKING IS SAID APART BY A NODE THAT DOES NOT SUSPEND, so one whose gate refuses says it forks.
 	if c := NodeWorkspaceCapability(t.Context(), gated{p, errors.New("Firecracker v1.16.1")}, log); c == nil ||
-		!c.Runs || c.Suspends {
-		t.Errorf("a node whose gate refuses says %+v, want it to run and not suspend", c)
+		!c.Runs || c.Suspends || !c.Forks {
+		t.Errorf("a node whose gate refuses says %+v, want it to run and fork and not suspend", c)
 	}
 
-	if c := NodeWorkspaceCapability(t.Context(), gated{p, nil}, log); c == nil || !c.Runs || !c.Suspends {
-		t.Errorf("a node whose gate admits says %+v, want it to suspend", c)
+	if c := NodeWorkspaceCapability(t.Context(), gated{p, nil}, log); c == nil || !c.Runs || !c.Suspends || c.Forks {
+		t.Errorf("a node whose gate admits says %+v, want it to suspend, its forking left to its suspending", c)
 	}
 }
