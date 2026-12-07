@@ -15,8 +15,9 @@ import (
 // lease's history row must name the job that runner ran, whose repository is what job
 // records and logs are authorised by. Recorded from the cancellation, the cancelled job's
 // repository would win the write-once identity and the job that ran could never be named,
-// so readers of one repository would be shown another's job. Driven through handle, on a
-// direct lease as well as a pool member's.
+// so readers of one repository would be shown another's job. Driven through handle on a
+// direct lease; a pool runner launched for a cancelled job is
+// TestARunnerlessCancellationLeavesTheIdleRunnerLaunchedForItToThePool's.
 func TestARunnerlessCompletionNeverNamesTheLeaseAnotherJobRuns(t *testing.T) {
 	t.Parallel()
 

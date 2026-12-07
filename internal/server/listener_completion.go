@@ -251,6 +251,15 @@ func (l *Listener) recordJobResult(ctx context.Context, job dispatch.Job, leaseI
 		return
 	}
 
+	// NAMED ITS RUNNER ONLY IF THAT RUNNER IS THIS LEASE'S: a runner name that encodes another
+	// lease, or none billet reads, says nothing of what this lease ran, so the completion
+	// only completes what its job's start bound here.
+	if job.RunnerName != "" {
+		if encoded, ok := provider.LeaseOf(job.RunnerName); !ok || encoded != leaseID {
+			runnerNamed = false
+		}
+	}
+
 	write := l.writeJobResult
 	if write == nil {
 		write = l.alloc.RecordJobResult
