@@ -55,6 +55,7 @@ Each invariant below is one line here and stated in full, with the incident or m
 - **The upgrade root's trust boundary is proved through descriptors before the lock, and again under it.**
 - **A version line names a build or the read is an error.**
 - **The guard record carries a `note`.**
+- **The inventory a host last applied is recorded in the upgrade root, only under the guard its converge holds (#1651).**
 
 ### Controller retirement
 

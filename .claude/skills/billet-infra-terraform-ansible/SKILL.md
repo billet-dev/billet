@@ -51,6 +51,7 @@ Each invariant below is one line here and stated in full, with the incident or m
 
 - **Reaching hosts is configuration management, not scheduling.**
 - **The shipped playbook `junioryono.billet.fleet` is the consumer's `site.yml`, and it runs the converge guard first in every play.**
+- **The fleet playbook never applies an inventory older than the one a host last applied, and records each one it applied (#1651).**
 - **A Mac's configuration is converged by `macos_node`, as the node account, and a change the node reads is a drain.**
 - **The connector roles read a bearer token per host from the environment and refuse what a healthy-looking mistake would hide.**
 - **`actions/converge-fleet` is the consumer's one pin, and the collection it runs is the checkout it runs from.**

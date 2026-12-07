@@ -60,6 +60,7 @@
       }
     },
     "installed_endpoint": "https://10.0.0.5:7717",
+    "inventory": null,
     "node_effective_name": "node-a",
     "node_name": "node-a",
     "node_trust": {
