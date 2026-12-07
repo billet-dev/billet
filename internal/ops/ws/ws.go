@@ -573,6 +573,14 @@ func printWorkspace(out io.Writer, ws apiwire.WorkspaceResponse, asJSON bool) er
 	if ws.Setup != nil {
 		fmt.Fprintf(out, "  setup:       %s\n", describeSetup(*ws.Setup))
 	}
+	// AN MCP CLIENT'S TASK, ITS WORDS QUOTED, waiting for its owner (#1623).
+	if t := ws.WaitingTask; t != nil {
+		fmt.Fprintf(out, "  task:        %s, asked by %q (its own name) at %s, in %s: %q\n", t.State, t.AskedBy,
+			t.AskedAt, t.PermissionMode, t.Prompt)
+		if t.State == string(workspace.TaskWaiting) {
+			fmt.Fprintf(out, "               billet ws agent task confirm %s %s  (or discard)\n", ws.ID, t.ID)
+		}
+	}
 	if ws.CheckoutBranch != "" {
 		fmt.Fprintf(out, "  branch:      %q, as its guest last said\n", ws.CheckoutBranch)
 	}

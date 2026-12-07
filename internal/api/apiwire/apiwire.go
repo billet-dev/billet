@@ -131,6 +131,10 @@ type WorkspaceResponse struct {
 	// beside no golden_base, the golden it started from could not be read, so whether it is
 	// the base's is not told, and this says what its guest says of it.
 	Setup *SetupState `json:"setup,omitempty"`
+	// WaitingTask is a task an MCP client asked for its agent, waiting for its owner to confirm
+	// or discard it (#1623): shown when one workspace is shown, to its owner alone, and asked of
+	// the agent only once the owner confirms it outside MCP.
+	WaitingTask *WaitingTask `json:"waiting_task,omitempty"`
 	// Previews is each of its preview ports' URL as a browser opens it (ADR-040): the ports
 	// its recorded network names that server.workspaces.network still allows, the ones the
 	// edge serves, on the edge's previews domain; none where the edge serves no previews or
@@ -274,6 +278,38 @@ type GiveTaskResponse struct {
 	Request        string `json:"request"`
 	PermissionMode string `json:"permission_mode"`
 	Interrupt      bool   `json:"interrupt"`
+}
+
+// WaitingTask is a task an MCP client asked for a workspace's agent, not yet asked of it (#1623):
+// its words, the name the client gave itself (its own claim, never verified), when it asked, and
+// whether it waits for its owner or is being delivered. A task its owner confirms on a creating
+// workspace rides its first launch and is continued after a crash; one confirmed on a running
+// workspace is its agent's next turn, and is not.
+type WaitingTask struct {
+	ID             string `json:"id"`
+	Prompt         string `json:"prompt"`
+	PermissionMode string `json:"permission_mode"`
+	AskedBy        string `json:"asked_by"`
+	AskedAt        string `json:"asked_at"`
+	State          string `json:"state"`
+}
+
+// ConfirmTaskRequest is its owner's confirmation of a waiting task: Interrupt ends a session
+// whose agent says it is working, as a task given directly may (GiveTaskRequest). A body is
+// optional.
+type ConfirmTaskRequest struct {
+	Interrupt bool `json:"interrupt,omitempty"`
+}
+
+// ConfirmTaskResponse is a confirmed task: Rode says it rides its creating workspace's first
+// launch, which asks it; otherwise Request is the start its running workspace's guest accepted it
+// under, which the workspace's agent shows beside what became of it.
+type ConfirmTaskResponse struct {
+	Workspace      string `json:"workspace"`
+	Task           string `json:"task"`
+	Rode           bool   `json:"rode"`
+	Request        string `json:"request"`
+	PermissionMode string `json:"permission_mode"`
 }
 
 // WorkspaceList is one person's workspaces: their own, or those shared with them.

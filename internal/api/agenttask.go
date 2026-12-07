@@ -76,6 +76,10 @@ func checkTask(req GiveTaskRequest) (Task, *Refusal) {
 // grant still hold.
 func (o *WorkspaceOps) GiveTask(ctx context.Context, g *webauth.Grant, id string, req GiveTaskRequest,
 ) (GiveTaskResponse, *Refusal) {
+	if !g.OwnHand() {
+		return GiveTaskResponse{}, refuseNotOwnHand
+	}
+
 	task, refused := checkTask(req)
 	if refused != nil {
 		return GiveTaskResponse{}, refused

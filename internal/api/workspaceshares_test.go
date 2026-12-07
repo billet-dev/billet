@@ -928,7 +928,7 @@ func TestEveryAnswerFieldIsPlacedForAGrantee(t *testing.T) {
 		"RemovalGuarded": true, "Ref": true, "Clone": true, "CheckoutBranch": true,
 		"IdleWarnedAt": true, "CreatedAt": true, "UpdatedAt": true, "DestroyedAt": true, "Role": true,
 		"Agent": true, "Previews": true, "GoldenBase": true, "Setup": true}
-	hidden := map[string]bool{"RequestedBy": true, "ForkedFrom": true, "TokenRefusal": true,
+	hidden := map[string]bool{"RequestedBy": true, "ForkedFrom": true, "TokenRefusal": true, "WaitingTask": true,
 		"SecretsRefusal": true, "RemovalRefusal": true, "CloneRefusal": true, "Conversation": true,
 		"ConversationResumed": true, "ConversationInHome": true, "HomeUnsettled": true, "HomePersistRefusal": true,
 		"Recovery": true,

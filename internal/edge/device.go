@@ -96,6 +96,14 @@ func requestAddress(r *http.Request) string {
 	return host
 }
 
+// loopback says address is this host's own, a proxy's or a tunnel's in front of the edge, so
+// where a request really came from cannot be told.
+func loopback(address string) bool {
+	ip := net.ParseIP(address)
+
+	return ip != nil && ip.IsLoopback()
+}
+
 // newUserCode draws XXXX-XXXX from the alphabet.
 func newUserCode() (string, error) {
 	var b strings.Builder
@@ -335,7 +343,7 @@ func (s *Server) devicePost(w http.ResponseWriter, r *http.Request) {
 	now := s.opts.Now()
 
 	if f.Get("step") == "lookup" {
-		s.deviceLookup(w, g, f, now)
+		s.deviceLookup(w, g, f, requestAddress(r), now)
 
 		return
 	}
@@ -376,7 +384,7 @@ func (s *Server) devicePost(w http.ResponseWriter, r *http.Request) {
 
 // deviceLookup finds the request a typed code names and shows what asked, for
 // the person to approve or deny. Unknown codes are counted per session.
-func (s *Server) deviceLookup(w http.ResponseWriter, g *webauth.Grant, f url.Values, now time.Time) {
+func (s *Server) deviceLookup(w http.ResponseWriter, g *webauth.Grant, f url.Values, from string, now time.Time) {
 	session := g.Principal.SessionID
 
 	if !s.checkFormToken(f.Get("form_token"), "device-lookup", session, "") {
@@ -431,7 +439,7 @@ func (s *Server) deviceLookup(w http.ResponseWriter, g *webauth.Grant, f url.Val
 	}
 
 	page := deviceConfirmPage{Person: personName(g.Principal), UserCode: d.userCode, Address: d.address,
-		AskedAt: d.askedAt.UTC().Format(time.RFC1123), Resource: d.resource,
+		Elsewhere: from != d.address, Unsure: loopback(d.address), AskedAt: d.askedAt.UTC().Format(time.RFC1123), Resource: d.resource,
 		FormToken: s.formToken("device-confirm", session, d.id, d.expires)}
 	b.mu.Unlock()
 

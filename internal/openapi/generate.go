@@ -24,6 +24,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -117,9 +118,11 @@ func Generate(d Document) ([]byte, error) {
 				"content": map[string]any{"application/json": map[string]any{"schema": errRef}}}
 		}
 
+		// EVERY {name} THE PATTERN HOLDS IS A PATH PARAMETER, in its order, PathParameter's among them,
+		// so a typed client names each one a route takes.
 		var params []any
-		if r.PathParameter != "" {
-			params = append(params, map[string]any{"name": r.PathParameter, "in": "path", "required": true,
+		for _, name := range pathNames(r.Pattern, r.PathParameter) {
+			params = append(params, map[string]any{"name": name, "in": "path", "required": true,
 				"schema": map[string]any{"type": "string"}})
 		}
 		for _, p := range r.Parameters {
@@ -510,4 +513,23 @@ func (g *generator) nonNull(t reflect.Type) map[string]any {
 	}
 
 	return g.ref(t)
+}
+
+// pathParamRe is a path parameter in a route's pattern, its name alone.
+var pathParamRe = regexp.MustCompile(`\{([a-zA-Z]+)\}`)
+
+// pathNames is every path parameter pattern names, in its order, with named added where the
+// pattern does not hold it.
+func pathNames(pattern, named string) []string {
+	var names []string
+
+	for _, m := range pathParamRe.FindAllStringSubmatch(pattern, -1) {
+		names = append(names, m[1])
+	}
+
+	if named != "" && !slices.Contains(names, named) {
+		names = append(names, named)
+	}
+
+	return names
 }

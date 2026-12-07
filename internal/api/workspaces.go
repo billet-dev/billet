@@ -354,6 +354,15 @@ func (o *WorkspaceOps) get(ctx context.Context, g *webauth.Grant, id string) (Wo
 	agent := o.agentOf(ctx, a.Workspace)
 	fromBase, setup := o.setupOf(ctx, a.Workspace)
 
+	// A TASK AN MCP CLIENT ASKED IS ITS OWNER'S TO SEE (#1623), and only theirs: a viewer or a
+	// collaborator is shown nothing of it.
+	if a.Owner() {
+		var unread *Refusal
+		if resp.WaitingTask, unread = o.waitingTaskFor(ctx, a.Workspace); unread != nil {
+			return WorkspaceResponse{}, unread
+		}
+	}
+
 	// A SHARE REVOKED, OR GRANTED AGAIN, OR GITHUB'S NEWER NO, WHILE ITS GUEST WAS ASKED
 	// answers nothing either: the grant that let this person see it, and GitHub's word on
 	// it, are read again, a yes still kept costing nothing, and the answer is the workspace
@@ -498,6 +507,23 @@ func (o *WorkspaceOps) attachable(ctx context.Context, g *webauth.Grant, id stri
 // Create records a workspace for the grant's person.
 func (o *WorkspaceOps) Create(ctx context.Context, g *webauth.Grant, req CreateWorkspaceRequest,
 ) (WorkspaceResponse, *Refusal) {
+	return o.create(ctx, g, req, false)
+}
+
+// CreateAsking is Create for an MCP client (#1623): a prompt it names is recorded waiting for the
+// workspace's owner, with the workspace, and never given to its agent from here; the owner
+// confirms it outside MCP (ConfirmTask). A backend that records no task refuses a prompt.
+func (o *WorkspaceOps) CreateAsking(ctx context.Context, g *webauth.Grant, req CreateWorkspaceRequest,
+) (WorkspaceResponse, *Refusal) {
+	return o.create(ctx, g, req, true)
+}
+
+// create is Create, a prompt recorded waiting for the owner where asking, else given.
+func (o *WorkspaceOps) create(ctx context.Context, g *webauth.Grant, req CreateWorkspaceRequest, asking bool,
+) (WorkspaceResponse, *Refusal) {
+	// A PROMPT FROM ANYTHING BUT ITS OWNER'S OWN HAND IS RECORDED WAITING FOR THEM, as MCP's is.
+	asking = asking || !g.OwnHand()
+
 	owner, refused := o.owner(g)
 	if refused != nil {
 		return WorkspaceResponse{}, refused
@@ -535,8 +561,23 @@ func (o *WorkspaceOps) Create(ctx context.Context, g *webauth.Grant, req CreateW
 		return WorkspaceResponse{}, refused
 	}
 
-	ws, err := o.ws.Create(ctx, owner, req.Repository, req.Name, req.Golden, req.Ref, resume, req.AcceptUnsettled,
-		task)
+	var (
+		ws  workspace.Workspace
+		err error
+	)
+
+	switch tr, records := o.ws.(TaskRequests); {
+	case asking && task != nil && !records:
+		return WorkspaceResponse{}, refuseNoTaskRequests
+	case asking && task != nil:
+		// A CONNECTOR'S TASK WAITS FOR THE OWNER, recorded with the workspace, asked of nobody.
+		ws, err = tr.CreateAsked(ctx, owner, req.Repository, req.Name, req.Golden, req.Ref,
+			alloc.TaskAsk{Prompt: task.Prompt, Mode: task.Mode, Token: g.Principal.TokenID})
+	default:
+		ws, err = o.ws.Create(ctx, owner, req.Repository, req.Name, req.Golden, req.Ref, resume, req.AcceptUnsettled,
+			task)
+	}
+
 	if err != nil {
 		return WorkspaceResponse{}, asRefusal(err)
 	}

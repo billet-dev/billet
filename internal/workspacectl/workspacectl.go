@@ -358,6 +358,10 @@ type CreateRequest struct {
 	// run's does, so the allocator places it only where that launch can be made.
 	Task *alloc.Task
 
+	// Asked is a task an MCP client asked with the create (#1623), recorded waiting for its owner
+	// with the workspace and asked of its agent only once they confirm it.
+	Asked *alloc.TaskAsk
+
 	// resumeHome is the home the resumed conversation is kept in, which the create needs.
 	resumeHome string
 
@@ -923,6 +927,7 @@ func (c *Requests) Create(ctx context.Context, req CreateRequest) (workspace.Wor
 		ResumeHome: req.resumeHome,
 		BaseImage:  c.cfg.BaseImage,
 		Task:       req.Task,
+		Asked:      req.Asked,
 	})
 
 	return ws, err

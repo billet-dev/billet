@@ -147,6 +147,10 @@ type CreateRequest struct {
 	// (#519): written beside the workspace in the create's transaction, as a scheduled run's
 	// is, and asked by its first launch alone.
 	Task *Task
+	// Asked, when set, is a task an MCP client asked with the create (#1623): recorded waiting for
+	// the workspace's owner in the create's transaction, never asked of its agent from here. Never
+	// beside Task.
+	Asked *TaskAsk
 }
 
 // Task is a prompt a workspace's agent is asked, and the permission mode it runs it in, one a
@@ -210,6 +214,23 @@ func (a *Allocator) CreateWorkspace(ctx context.Context, req CreateRequest) (wor
 
 	var compute workspace.Compute
 
+	// AN MCP CLIENT'S TASK (#1623) is held as a create's would be, and never beside one: it begins
+	// a conversation too, once its owner confirms it.
+	if req.Asked != nil {
+		switch {
+		case req.Task != nil:
+			return workspace.Workspace{}, workspace.Compute{}, fmt.Errorf("%w: a create carries a task or an MCP "+
+				"client's task waiting for its owner, never both", ErrWorkspaceRefused)
+		case req.ConversationResumed:
+			return workspace.Workspace{}, workspace.Compute{}, fmt.Errorf("%w: a task begins a conversation, "+
+				"never one resumed", ErrWorkspaceRefused)
+		}
+
+		if err := req.Asked.check(); err != nil {
+			return workspace.Workspace{}, workspace.Compute{}, err
+		}
+	}
+
 	// A TASK BEGINS A CONVERSATION, never a resumed one, which was asked before (#519), is held
 	// to a schedule's bounds and its settable modes, always one of them (#1321), and is placed
 	// only where its launch can carry it, whatever floor the caller set.
@@ -234,8 +255,27 @@ func (a *Allocator) CreateWorkspace(ctx context.Context, req CreateRequest) (wor
 	err := a.db.Tx(ctx, func(tx *sql.Tx) error {
 		var err error
 		ws, compute, err = a.createWorkspaceTx(ctx, tx, req)
-		if err != nil || req.Task == nil {
+		if err != nil {
 			return err
+		}
+
+		// AN MCP CLIENT'S TASK WAITS FOR THE OWNER, recorded with the workspace or not at all.
+		if req.Asked != nil {
+			ask := *req.Asked
+			ask.WorkspaceID = ws.ID
+
+			id, err := newLeaseID()
+			if err != nil {
+				return err
+			}
+
+			if _, err := recordTaskRequestTx(ctx, state.WriteQueries(tx), id, ask, ts(a.now())); err != nil {
+				return err
+			}
+		}
+
+		if req.Task == nil {
+			return nil
 		}
 
 		// THE TASK IS THE CREATE'S, written in its transaction: its first launch asks it, as a
