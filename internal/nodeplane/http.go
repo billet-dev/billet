@@ -2761,7 +2761,10 @@ func (m *earlyAuthorities) resolve(
 	entry.reads++
 	m.mu.Unlock()
 
-	authority, err := read(ctx)
+	// NOT CANCELLED WITH THE REQUEST THAT STARTED IT, within the read's own
+	// bound, so an answer the node gave up waiting for is kept for its next ask
+	// rather than spent (authorityMemory.resolve, #1676).
+	authority, err := read(context.WithoutCancel(ctx))
 	if err != nil {
 		log.Warn("could not read GitHub's record of the run a job named; its first cache call waits for "+
 			"the job to be bound", "lease", leaseID, "run", runID, "error", err)
@@ -2851,7 +2854,13 @@ func (m *authorityMemory) resolve(
 		close(answered)
 		m.mu.Unlock()
 	}()
-	authority, decided = ask(ctx)
+	// NOT CANCELLED WITH THE REQUEST THAT STARTED IT, within the read's own
+	// bound (cacheAuthorityLimit): a node gives up on an ask after two seconds,
+	// and a read cancelled with it was kept as undecided for thirty, so the
+	// node's next ask was told unproven and its restore went to GitHub, which
+	// has never seen a key only the site's store holds (#1676). Read through,
+	// it is the decided answer that next ask finds.
+	authority, decided = ask(context.WithoutCancel(ctx))
 
 	return authority
 }

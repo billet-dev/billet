@@ -405,7 +405,8 @@ func TestARetryAfterAnAbandonedWaitWaitsAgain(t *testing.T) {
 // which had never seen the key, and was told "Cache not found" 48 s after the
 // save completed. Here the save has completed (the store holds the key) and the
 // plane answers the restore's first two asks with could-not-tell: it is asked
-// again, and the restore is served from the store.
+// again, a second and then two seconds later, and the restore is served from
+// the store.
 func TestARestoreAfterACompletedSaveOutlastsAPlaneThatCouldNotAnswer(t *testing.T) {
 	t.Parallel()
 
@@ -421,16 +422,17 @@ func TestARestoreAfterACompletedSaveOutlastsAPlaneThatCouldNotAnswer(t *testing.
 		if found == nil || found["ok"] != true || found["matched_key"] != "npm" {
 			t.Fatalf("lookup = %v, want the saved archive restored here", found)
 		}
-		if plane.asked != 3 || time.Since(start) != 2*actionsBindingPoll {
-			t.Fatalf("asked %d times over %v, want two failed asks, then the answer one poll apart",
-				plane.asked, time.Since(start))
+		if plane.asked != 3 || time.Since(start) != 3*actionsBindingPoll {
+			t.Fatalf("asked %d times over %v, want two failed asks and the answer over %v", plane.asked,
+				time.Since(start), 3*actionsBindingPoll)
 		}
 	})
 }
 
 // A PLANE THAT FAILS WHILE WAITED FOR IS ASKED AGAIN, as one that has not bound
 // the job is: a could-not-tell in the middle of the wait holds the call, and the
-// job is served once the plane names it.
+// job is served once the plane names it. The ask after the failure waits two
+// polls, and the next answer puts the wait back to one.
 func TestAPlaneErrorWhileWaitedForIsAskedAgain(t *testing.T) {
 	t.Parallel()
 
@@ -446,16 +448,18 @@ func TestAPlaneErrorWhileWaitedForIsAskedAgain(t *testing.T) {
 		if found == nil || found["ok"] != true {
 			t.Fatalf("lookup = %v, want it served here once the plane named the job", found)
 		}
-		if plane.asked != 4 || time.Since(start) != 3*actionsBindingPoll {
+		if plane.asked != 4 || time.Since(start) != 4*actionsBindingPoll {
 			t.Fatalf("asked %d times over %v, want 4 over %v", plane.asked, time.Since(start),
-				3*actionsBindingPoll)
+				4*actionsBindingPoll)
 		}
 	})
 }
 
-// A PLANE THAT NEVER ANSWERS IS WAITED OUT ONCE, for actionsBindingWait, and
-// that call goes to GitHub; every call after it goes to GitHub at once, asking
-// once, as a job never bound does (TestAJobNeverBoundIsWaitedForOnce).
+// A PLANE THAT NEVER ANSWERS IS WAITED OUT ONCE, for actionsBindingWait, asked
+// less often as it fails (after 1, 2, 4 and then every 8 seconds, ten asks in
+// the minute rather than sixty), and that call goes to GitHub; every call after
+// it goes to GitHub at once, asking once, as a job never bound does
+// (TestAJobNeverBoundIsWaitedForOnce).
 func TestAPlaneThatNeverAnswersIsWaitedOutOnce(t *testing.T) {
 	t.Parallel()
 
@@ -467,10 +471,10 @@ func TestAPlaneThatNeverAnswersIsWaitedOutOnce(t *testing.T) {
 		if found := lookup(t, service, session); found != nil {
 			t.Fatalf("a call whose plane never answered was served here: %v", found)
 		}
-		polls := int(actionsBindingWait / actionsBindingPoll)
-		if waited := time.Since(start); waited != actionsBindingWait || plane.asked < polls {
-			t.Fatalf("the first call asked %d times over %v, want a poll a second for %v", plane.asked,
-				waited, actionsBindingWait)
+		// ASKED AT 0, 1, 3, 7, 15, 23, 31, 39, 47 AND 55 SECONDS.
+		if waited := time.Since(start); waited != actionsBindingWait || plane.asked != 10 {
+			t.Fatalf("the first call asked %d times over %v, want 10 over %v", plane.asked, waited,
+				actionsBindingWait)
 		}
 
 		asked, again := plane.asked, time.Now()

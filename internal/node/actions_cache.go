@@ -792,7 +792,8 @@ func (s *CacheService) awaitAuthority(
 	waitCtx, cancel := context.WithTimeout(ctx, actionsBindingWait)
 	defer cancel()
 
-	poll := time.NewTicker(actionsBindingPoll)
+	delay := actionsBindingPoll
+	poll := time.NewTimer(delay)
 	defer poll.Stop()
 
 	for failed != nil || waiting(authority, session.leaseID) {
@@ -802,26 +803,37 @@ func (s *CacheService) awaitAuthority(
 				return authority, ctx.Err()
 			}
 			session.bindingWaited = true
-			s.log.Warn("the control plane did not learn this job in time; this Actions cache call goes to GitHub",
-				"instance", session.instance, "waited", time.Since(started).Round(time.Second),
-				"answered", failed == nil)
+			// A WAIT THAT RAN OUT ON A FAILED ASK IS SAID ONCE, by the caller, with
+			// its error.
+			if failed == nil {
+				s.log.Warn("the control plane did not learn this job in time; this Actions cache call goes to "+
+					"GitHub", "instance", session.instance, "waited", time.Since(started).Round(time.Second))
+			}
 
 			return authority, failed
 		case <-poll.C:
 		}
 
 		next, err := s.askActionsAuthority(waitCtx, session)
-		if err != nil {
-			if ctx.Err() != nil {
-				return authority, ctx.Err()
-			}
+		switch {
+		case err != nil && ctx.Err() != nil:
+			return authority, ctx.Err()
+		case err != nil:
 			// A PLANE THAT FAILS WHILE WAITED FOR IS ASKED AGAIN, as one that has
 			// not bound the job is: a could-not-tell holds the call, never ends it.
-			failed = err
-
-			continue
+			// BUT LESS OFTEN, the wait doubling to actionsFailedPollMax: a plane
+			// too slow to answer in two seconds is not helped by an ask a second
+			// from every job that met it. And an ask the wait's own bound cut says
+			// nothing of the plane, so the last real answer stands.
+			if waitCtx.Err() == nil {
+				failed = err
+			}
+			delay = min(2*delay, actionsFailedPollMax)
+		default:
+			authority, failed, delay = next, nil, actionsBindingPoll
 		}
-		authority, failed = next, nil
+
+		poll.Reset(delay)
 	}
 	session.bindingWaited = true
 	s.log.Info("waited for the control plane to learn this job before its first Actions cache call",
@@ -840,6 +852,10 @@ const (
 	// meanwhile.
 	actionsBindingWait = time.Minute
 	actionsBindingPoll = time.Second
+	// actionsFailedPollMax is the longest a wait goes between asks of a plane
+	// that could not answer, doubling from actionsBindingPoll: ten asks in a
+	// minute rather than sixty.
+	actionsFailedPollMax = 8 * time.Second
 )
 
 // actionsLimit is the largest archive a session's tier accepts.
