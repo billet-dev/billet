@@ -1532,3 +1532,32 @@ func TestASuspensionWhosePauseWasRefusedIsUndoneAtOnce(t *testing.T) {
 
 	assertUndone(t, h)
 }
+
+// A PAUSE IS ASKED UNCANCELLED, WHATEVER THE SUSPENSION'S CALLER DOES (#514): a caller that gives up
+// as its guest answers the barrier still has its VMM paused, which the undo, on a context of its
+// own, resumes, and the suspension is answered undone, never left with a pause that may land.
+func TestASuspensionWhoseCallerGivesUpStillPausesAndIsUndone(t *testing.T) {
+	t.Parallel()
+
+	h, guest, vmm, _, _ := suspendTestHarness(t)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	guest.mu.Lock()
+	guest.onSuspend = cancel
+	guest.mu.Unlock()
+
+	_, _, err := h.p.suspendWorkspace(ctx, provider.SuspendRequest{
+		Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
+	})
+	if !errors.Is(err, provider.ErrSuspendAborted) {
+		t.Fatalf("a suspension whose caller gave up at its pause = %v, want it undone", err)
+	}
+
+	if states := vmm.since(); len(states) < 2 || states[0] != "Paused" || states[len(states)-1] != "Resumed" {
+		t.Errorf("the VMM was moved to %q, want paused, then resumed by the undo", states)
+	}
+
+	assertUndone(t, h)
+}
