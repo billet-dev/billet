@@ -11,6 +11,7 @@ import (
 	"github.com/junioryono/billet/internal/api"
 	"github.com/junioryono/billet/internal/schedule"
 	"github.com/junioryono/billet/internal/workspace"
+	"github.com/junioryono/billet/internal/workspacectl"
 )
 
 // A CONFIRM ON A RUNNING WORKSPACE IS RECORDED AS ITS GUEST ANSWERED, ONCE (#1623): accepted, it is
@@ -34,7 +35,7 @@ func TestAConfirmIsRecordedAsItsGuestAnswered(t *testing.T) {
 			t.Parallel()
 
 			ctl, a, _ := controllerOver(t)
-			ws := runningWorkspace(t, ctl, a)
+			ws := runningRow(t, ctl, a)
 
 			var asked []api.Task
 
@@ -91,7 +92,7 @@ func TestAConfirmItsFirstLaunchCannotCarryWaits(t *testing.T) {
 	t.Parallel()
 
 	ctl, a, _ := controllerOver(t)
-	running := runningWorkspace(t, ctl, a)
+	running := runningRow(t, ctl, a)
 
 	asked := 0
 	e := &edgeWorkspaces{a: a, now: time.Now, agentTask: func(context.Context, workspace.Workspace, api.Task) (string,
@@ -142,7 +143,7 @@ func TestATaskLeftDeliveringIsUnknownPastItsLapse(t *testing.T) {
 	t.Parallel()
 
 	ctl, a, _ := controllerOver(t)
-	ws := runningWorkspace(t, ctl, a)
+	ws := runningRow(t, ctl, a)
 
 	clock := time.Now()
 	e := &edgeWorkspaces{a: a, now: func() time.Time { return clock }}
@@ -170,4 +171,16 @@ func TestATaskLeftDeliveringIsUnknownPastItsLapse(t *testing.T) {
 	if after, err := a.TaskRequest(t.Context(), req.ID); err != nil || after.State != workspace.TaskUnknown {
 		t.Errorf("the task is %+v (%v), want unknown", after, err)
 	}
+}
+
+// runningRow is runningWorkspace's workspace as the ledger holds it once it runs.
+func runningRow(t *testing.T, ctl *workspacectl.Controller, a *alloc.Allocator) workspace.Workspace {
+	t.Helper()
+
+	ws, err := a.Workspace(t.Context(), runningWorkspace(t, ctl, a).ID)
+	if err != nil || ws.State != workspace.StateRunning {
+		t.Fatalf("the workspace is %+v (%v), want running", ws, err)
+	}
+
+	return ws
 }

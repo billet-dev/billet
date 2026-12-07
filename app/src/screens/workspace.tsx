@@ -86,9 +86,9 @@ export function WorkspaceView({
   const [taskMode, setTaskMode] = useState<string>(defaultMode);
   const [interrupt, setInterrupt] = useState(false);
   const [confirmInterrupt, setConfirmInterrupt] = useState(false);
-  const waiting = owner ? ws.waiting_task : undefined;
 
   const owner = ws.role === "owner";
+  const waiting = owner ? ws.waiting_task : undefined;
   const drives = owner || ws.role === "collaborator";
   const running = ws.state === "running";
   const ended = ["destroying", "destroyed", "failed", "store_lost"].includes(ws.state);

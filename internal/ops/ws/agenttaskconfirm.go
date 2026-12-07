@@ -3,8 +3,10 @@ package ws
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/junioryono/billet/internal/api/apiwire"
 	"github.com/junioryono/billet/internal/cli"
@@ -17,14 +19,26 @@ import (
 // first launch; one on a running workspace is its agent's next turn, followed as `billet ws agent
 // task` follows one.
 
-const decideUsage = "billet ws agent task confirm|discard <workspace> <task> [--interrupt]"
+const decideUsage = "billet ws agent task confirm|discard <workspace> <task>"
 
-// decideTask is `billet ws agent task confirm` and `discard`.
+// decideTask is `billet ws agent task confirm` and `discard`, each its own flag set, since
+// only a confirm asks the agent anything.
 func decideTask(ctx context.Context, env cli.Env, verb string, args []string) error {
-	fs := cli.NewFlagSet("billet ws agent task "+verb, env.Stdout)
+	var (
+		fs        *flag.FlagSet
+		interrupt = new(bool)
+		timeout   = new(time.Duration)
+	)
+
+	if verb == "confirm" {
+		fs = cli.NewFlagSet("billet ws agent task confirm", env.Stdout)
+		interrupt = fs.Bool("interrupt", false, "end what the agent is working on to give it the task")
+		timeout = fs.Duration("timeout", agentFollowFor, "how long to follow the task's start")
+	} else {
+		fs = cli.NewFlagSet("billet ws agent task discard", env.Stdout)
+	}
+
 	c := addCommon(fs)
-	interrupt := fs.Bool("interrupt", false, "with confirm, end what the agent is working on to give it the task")
-	timeout := fs.Duration("timeout", agentFollowFor, "with confirm, how long to follow the task's start")
 
 	// TWO NAMES, FLAGS BEFORE, BETWEEN OR AFTER THEM: each name taken in turn and the flags after it
 	// parsed again, as ParseWithName does for one.
@@ -45,10 +59,6 @@ func decideTask(ctx context.Context, env cli.Env, verb string, args []string) er
 	if fs.NArg() != 0 || len(names) != 2 || workspace.CheckID(names[0]) != nil || workspace.CheckID(names[1]) != nil {
 		return errors.New("usage: " + decideUsage + ": the workspace and the task are each named by its id, 32 " +
 			"lowercase hexadecimal digits (`billet ws show` prints both)")
-	}
-
-	if verb == "discard" && *interrupt {
-		return errors.New("--interrupt goes with confirm")
 	}
 
 	id, taskID := names[0], names[1]
