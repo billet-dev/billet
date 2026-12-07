@@ -9,6 +9,7 @@ import (
 
 	"github.com/junioryono/billet/internal/nodeapi"
 	"github.com/junioryono/billet/internal/provider"
+	"github.com/junioryono/billet/internal/relay/mux"
 	"github.com/junioryono/billet/internal/workspace"
 )
 
@@ -296,8 +297,9 @@ func (r *Runner) releaseStoppedHome(ctx context.Context, cmd nodeapi.WorkspaceCo
 }
 
 // openWorkspaceAgentStart asks a workspace's guest for its owner's start of its coding agent
-// (#1462), a restart for StreamWorkspaceAgentRestart, only for a compute the ledger charges to
-// this node as a workspace: the provider writes the one request the kind names, once, and the
+// (#1462), a restart for StreamWorkspaceAgentRestart, or its owner's task for
+// StreamWorkspaceAgentTask (#1623), only for a compute the ledger charges to this node as a
+// workspace: the provider writes the one request the kind names, once, and the
 // plane only reads the guest's answer, which this process never reads. A refusal is billet's
 // own words, as every stream's is.
 func (r *Runner) openWorkspaceAgentStart(ctx context.Context, open nodeapi.StreamOpen) (io.ReadWriteCloser, error) {
@@ -318,18 +320,17 @@ func (r *Runner) openWorkspaceAgentStart(ctx context.Context, open nodeapi.Strea
 		return nil, refuse(nodeapi.StreamNotFound, "this node runs no such workspace")
 	}
 
-	starter, ok := r.provider.(provider.AgentStarter)
-	if !ok {
-		return nil, refuse(nodeapi.StreamUnavailable, "this node's backend cannot start a workspace's agent")
+	stream, err := r.askAgent(ctx, instance, open)
+	if refused, ok := errors.AsType[*mux.Refusal](err); ok {
+		return nil, refused
 	}
 
-	stream, err := starter.OpenAgentStart(ctx, instance, open.Kind == nodeapi.StreamWorkspaceAgentRestart)
 	if err == nil {
 		// THE PLANE ONLY READS: the guest's one request is this node's.
 		return readOnlyStream{stream}, nil
 	}
 
-	r.log.Info("could not ask a workspace's guest its owner's start of its agent", "compute", open.Compute,
+	r.log.Info("could not ask a workspace's guest its owner's start of its agent, or task", "compute", open.Compute,
 		"error", err)
 
 	switch {
@@ -342,6 +343,32 @@ func (r *Runner) openWorkspaceAgentStart(ctx context.Context, open nodeapi.Strea
 	default:
 		return nil, refuse(nodeapi.StreamUnavailable, "this node could not reach the workspace")
 	}
+}
+
+// askAgent writes the one request the open asks of instance's guest: its owner's start or restart
+// of its agent (#1462), or its owner's task (#1623, StreamWorkspaceAgentTask), whose words this
+// node hands the guest alone and never logs. A backend that cannot ask it, or a task the open does
+// not carry whole, is a *mux.Refusal.
+func (r *Runner) askAgent(ctx context.Context, instance string, open nodeapi.StreamOpen) (io.ReadWriteCloser, error) {
+	if open.Kind != nodeapi.StreamWorkspaceAgentTask {
+		starter, ok := r.provider.(provider.AgentStarter)
+		if !ok {
+			return nil, refuse(nodeapi.StreamUnavailable, "this node's backend cannot start a workspace's agent")
+		}
+
+		return starter.OpenAgentStart(ctx, instance, open.Kind == nodeapi.StreamWorkspaceAgentRestart)
+	}
+
+	if open.Task == nil {
+		return nil, refuse(nodeapi.StreamNotPermitted, "the open carries no task")
+	}
+
+	tasker, ok := r.provider.(provider.AgentTasker)
+	if !ok {
+		return nil, refuse(nodeapi.StreamUnavailable, "this node's backend cannot give a workspace's agent a task")
+	}
+
+	return tasker.OpenAgentTask(ctx, instance, open.Task.Prompt, open.Task.Mode, open.Task.Interrupt)
 }
 
 // openWorkspacePublish asks a workspace's guest to read, or push, the open's branch (#1321),
