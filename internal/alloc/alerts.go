@@ -680,23 +680,7 @@ func (a *Allocator) readerAlerts(ctx context.Context, admit func(repo string) bo
 				return fmt.Errorf("alloc: read the recent notices: %w", err)
 			}
 
-			if len(recent) == 0 {
-				return nil
-			}
-
-			full := len(recent) == page
-			end := recent[len(recent)-1:]
-
-			// A FULL PAGE'S LAST TIME IS THE NEXT PAGE'S, read there whole, unless it is the whole page.
-			if full && recent[0].CreatedAt != end[0].CreatedAt {
-				cut := end[0].CreatedAt
-				for len(recent) > 0 && recent[len(recent)-1].CreatedAt == cut {
-					recent = recent[:len(recent)-1]
-				}
-				params.Upto, params.AfterCreated, params.AfterID = cut, "", ""
-			} else if full {
-				params.Upto, params.AfterCreated, params.AfterID = end[0].CreatedAt, end[0].CreatedAt, end[0].ID
-			}
+			recent, more := alertPage(recent, page, &params)
 
 			for i := range recent {
 				r := &recent[i]
@@ -722,11 +706,37 @@ func (a *Allocator) readerAlerts(ctx context.Context, admit func(repo string) bo
 					State: r.State, Repo: r.Repo, CreatedAt: parseStamp(r.CreatedAt), SettledAt: parseStamp(r.SettledAt)})
 			}
 
-			if !full {
+			if !more {
 				return nil
 			}
 		}
 	})
 
 	return rules, out, err
+}
+
+// alertPage is what of one page of the pass is read, and where the next page starts, which
+// params is moved to; more says there is one. A FULL PAGE LEAVES THE ROWS AT ITS LAST TIME TO
+// THE NEXT, which reads them in one statement, unless every row it holds has that time.
+func alertPage(recent []ledgerdb.ListAlertNoticesPageRow, page int, params *ledgerdb.ListAlertNoticesPageParams,
+) ([]ledgerdb.ListAlertNoticesPageRow, bool) {
+	if len(recent) == 0 || len(recent) < page {
+		return recent, false
+	}
+
+	end := recent[len(recent)-1]
+	if recent[0].CreatedAt == end.CreatedAt {
+		params.Upto, params.AfterCreated, params.AfterID = end.CreatedAt, end.CreatedAt, end.ID
+
+		return recent, true
+	}
+
+	n := len(recent)
+	for recent[n-1].CreatedAt == end.CreatedAt {
+		n--
+	}
+
+	params.Upto, params.AfterCreated, params.AfterID = end.CreatedAt, "", ""
+
+	return recent[:n], true
 }

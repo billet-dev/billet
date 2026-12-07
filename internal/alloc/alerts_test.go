@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/junioryono/billet/internal/config"
+	"github.com/junioryono/billet/internal/state/ledgerdb"
 )
 
 // alertClock is a clock a test moves.
@@ -717,6 +718,20 @@ func TestReaderAlertsAreTheNewestWholeNoticesAPersonMaySee(t *testing.T) {
 	// acme/web: two notices at one instant, whose rows the outbox orders by their random ids.
 	fire(16, "t1", leases[1].ID)
 	fire(16, "t2", leases[1].ID)
+	// THEIR ROWS INTERLEAVED, t1's, t2's, t1's, t2's, by ids that order them so.
+	if err := a.db.Tx(t.Context(), func(tx *sql.Tx) error {
+		for _, r := range []struct{ id, rule, destination string }{{"f4", "t1", "oncall"}, {"f3", "t2", "oncall"},
+			{"f2", "t1", "slack"}, {"f1", "t2", "slack"}} {
+			if _, err := tx.ExecContext(t.Context(), `UPDATE alert_outbox SET id = $1 WHERE rule_name = $2 AND
+				destination = $3`, strings.Repeat("f", 30)+r.id, r.rule, r.destination); err != nil {
+				return err
+			}
+		}
+
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 
 	api := func(repo string) bool { return repo == "acme/api" }
 	all := func(string) bool { return true }
@@ -757,8 +772,10 @@ func TestReaderAlertsAreTheNewestWholeNoticesAPersonMaySee(t *testing.T) {
 	}
 
 	// NOTHING ASKED IS NOTHING READ.
-	if got := read(all, 0, 500); got != "" {
-		t.Errorf("no notices asked = %s; want none", got)
+	for _, n := range []int{0, -1} {
+		if got := read(all, n, 500); got != "" {
+			t.Errorf("%d notices asked = %s; want none", n, got)
+		}
 	}
 
 	states, _, err := a.ReaderAlerts(t.Context(), api, 1)
@@ -768,6 +785,46 @@ func TestReaderAlertsAreTheNewestWholeNoticesAPersonMaySee(t *testing.T) {
 	for _, s := range states {
 		if s.Name == "r" && !s.MutedUntil.Equal(start.Add(time.Hour)) {
 			t.Errorf("r's mute = %v; want an hour on", s.MutedUntil)
+		}
+	}
+}
+
+// A FULL PAGE LEAVES ITS LAST TIME TO THE NEXT, which reads it in one statement, unless the
+// page is all of one time; a short page is the last.
+func TestAPageLeavesItsLastTimeToTheNext(t *testing.T) {
+	t.Parallel()
+
+	rows := func(spec ...string) []ledgerdb.ListAlertNoticesPageRow {
+		var out []ledgerdb.ListAlertNoticesPageRow
+		for i, at := range spec {
+			out = append(out, ledgerdb.ListAlertNoticesPageRow{ID: fmt.Sprint("id", i), CreatedAt: at})
+		}
+
+		return out
+	}
+	start := ledgerdb.ListAlertNoticesPageParams{Upto: "9", AfterCreated: "x", AfterID: "y"}
+
+	for _, tc := range []struct {
+		name  string
+		page  []ledgerdb.ListAlertNoticesPageRow
+		size  int
+		kept  int
+		more  bool
+		after ledgerdb.ListAlertNoticesPageParams
+	}{
+		{"mixed", rows("3", "2", "1", "1"), 4, 2, true, ledgerdb.ListAlertNoticesPageParams{Upto: "1"}},
+		{"one time", rows("2", "2", "2"), 3, 3, true,
+			ledgerdb.ListAlertNoticesPageParams{Upto: "2", AfterCreated: "2", AfterID: "id2"}},
+		{"short", rows("3", "1"), 3, 2, false, start},
+		{"empty", nil, 3, 0, false, start},
+	} {
+		params := start
+		got, more := alertPage(tc.page, tc.size, &params)
+
+		if len(got) != tc.kept || more != tc.more || params.Upto != tc.after.Upto ||
+			params.AfterCreated != tc.after.AfterCreated || params.AfterID != tc.after.AfterID {
+			t.Errorf("%s: %d rows, more %v, next %+v; want %d, %v, %+v", tc.name, len(got), more, params, tc.kept,
+				tc.more, tc.after)
 		}
 	}
 }
