@@ -35,11 +35,13 @@ func lossyRounds(c *Controller, from, to int, upMbit, downMbit float64, all bool
 func TestALossTheHostDidNotCauseCutsNoTrickle(t *testing.T) {
 	t.Parallel()
 
+	// THE RATE ABOVE THE LINE SETTLES TO IT, which is no cut: the cut this is
+	// about took the download to 14.5.
 	down := newController()
 	down.Down.Rate, down.Down.Limit = 905, 602
-	if lossyRounds(down, 0, 12, 0, 19.4, false) || down.Down.Rate != 905 {
-		t.Errorf("a download moving 19.4 Mbit/s under a line found at 602 was cut on loss to %.1f (cause %v)",
-			down.Down.Rate, down.Cause)
+	if lossyRounds(down, 0, 12, 0, 19.4, false) || down.Down.Rate != 602 {
+		t.Errorf("a download moving 19.4 Mbit/s under a line found at 602 was cut on loss to %.1f (cause %v), "+
+			"want only the settle to the line", down.Down.Rate, down.Cause)
 	}
 
 	up := newController()
