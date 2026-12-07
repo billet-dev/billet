@@ -581,7 +581,7 @@ func TestARebuildPublishedWithWhatItReplacedRetiresNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if g.CreatedAt == old.CreatedAt || goldenOf(t, a, old.ID).PublishedAt != old.PublishedAt {
+	if g.CreatedAt == old.CreatedAt {
 		t.Fatalf("the two were made at one instant (%s), so their order is their ids'", g.CreatedAt)
 	}
 

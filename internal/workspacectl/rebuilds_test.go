@@ -13,6 +13,7 @@ import (
 	"github.com/junioryono/billet/internal/config"
 	"github.com/junioryono/billet/internal/github"
 	"github.com/junioryono/billet/internal/nodeapi"
+	"github.com/junioryono/billet/internal/state"
 	"github.com/junioryono/billet/internal/workspace"
 )
 
@@ -567,7 +568,6 @@ func TestRebuildsNeedWhatTheyAsk(t *testing.T) {
 			t.Errorf("%s: NewRebuilds built a loop", name)
 		}
 	}
-
 }
 
 // A CADENCE REFUSED WAITS A WHOLE CADENCE, never asked again every pass: its declaration no longer
@@ -830,5 +830,43 @@ func TestADeclarationReadElsewhereLeavesItOwed(t *testing.T) {
 
 	if row := h.row(t); row.QueuedCommit != rebuildHead || row.LastOutcome != "" || row.FailedHead != "" {
 		t.Fatalf("after a declaration read elsewhere, the row is %+v, want still owed", row)
+	}
+}
+
+// A REBUILD THE LEDGER WILL NOT RECORD, its admissions sealed, waits a poll: the owed rebuild
+// stays owed, the pass says why, and GitHub is not asked again every pass for a build the ledger
+// still refuses.
+func TestARebuildTheLedgerRefusesWaitsAPoll(t *testing.T) {
+	t.Parallel()
+
+	h := newRebuildHarness(t, config.WorkspaceGoldensConfig{Rebuild: true, Poll: "5m"})
+	h.changes.answers(rebuildHead, false, "package-lock.json")
+	h.declaresAt(optedIn, rebuildHead)
+
+	if _, err := h.db.Seal(t.Context(), state.SealRequest{Provenance: state.ProvenanceOperator,
+		Reason: "replacing a disk", Actor: "ops@example.com"}); err != nil {
+		t.Fatalf("Seal: %v", err)
+	}
+
+	if err := h.r.Pass(t.Context()); !errors.Is(err, alloc.ErrAdmissionSealed) {
+		t.Fatalf("Pass = %v, want the ledger's seal", err)
+	}
+
+	if row := h.row(t); row.QueuedCommit != rebuildHead || row.LastOutcome != "" || row.BuildingGolden != "" {
+		t.Fatalf("the row is %+v, want still owed", row)
+	}
+
+	reads := h.access.read.Load()
+
+	for range 5 {
+		h.advance(30 * time.Second)
+
+		if err := h.r.Pass(t.Context()); err != nil {
+			t.Fatalf("a pass inside the poll: %v", err)
+		}
+	}
+
+	if n := h.access.read.Load(); n != reads {
+		t.Fatalf("the declaration was read %d times more inside a poll", n-reads)
 	}
 }

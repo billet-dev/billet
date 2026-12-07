@@ -484,6 +484,10 @@ func (r *Rebuilds) ask(ctx context.Context, settings config.GoldenSettings, w wa
 
 		return nil
 	case err != nil:
+		// THE LEDGER'S OWN NO, a seal or a write that failed: it waits a poll, since the
+		// admission before it asked GitHub.
+		r.waitUntil[row.RepositoryID] = now.Add(settings.Poll)
+
 		return err
 	}
 
