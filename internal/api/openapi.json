@@ -834,6 +834,148 @@
         ],
         "type": "object"
       },
+      "api.JobLog": {
+        "additionalProperties": false,
+        "description": "JobLog is a job's log as the control plane's index holds it: its steps, each with the ranges of its lines, whose text is read from the node that ran the job.",
+        "properties": {
+          "cut": {
+            "description": "Cut says the job's log holds more chunks than one answer names, so its last steps are left out or end early.",
+            "type": "boolean"
+          },
+          "incomplete": {
+            "description": "Incomplete says the index misses the job's first lines, or lines between two it holds: its days are removed past their age and size, oldest first, and a job's chunks can span more than one. Lines after the last it holds are not told apart from lines not written or not shipped yet, so false is never a promise that the log is whole.",
+            "type": "boolean"
+          },
+          "notice": {
+            "type": "string"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/api.JobLogStep"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "cut",
+          "incomplete",
+          "notice",
+          "steps"
+        ],
+        "type": "object"
+      },
+      "api.JobLogLine": {
+        "additionalProperties": false,
+        "description": "JobLogLine is one line: WHAT THE JOB WROTE, with when the runner stamped it on the guest's clock, null where it carried no stamp.",
+        "properties": {
+          "at_ms": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "line": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "at_ms",
+          "line",
+          "text"
+        ],
+        "type": "object"
+      },
+      "api.JobLogLines": {
+        "additionalProperties": false,
+        "description": "JobLogLines is some of a job's lines as the node that ran it holds them. Held false is a node that no longer keeps this job's log, which is never lines that do not exist; Cut says a bound stopped the read before the last line asked for; Unreadable counts the chunks the node could not read back.",
+        "properties": {
+          "cut": {
+            "type": "boolean"
+          },
+          "held": {
+            "type": "boolean"
+          },
+          "lines": {
+            "items": {
+              "$ref": "#/components/schemas/api.JobLogLine"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "notice": {
+            "type": "string"
+          },
+          "unreadable": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "cut",
+          "held",
+          "lines",
+          "notice",
+          "unreadable"
+        ],
+        "type": "object"
+      },
+      "api.JobLogStep": {
+        "additionalProperties": false,
+        "description": "JobLogStep is one step's lines, numbered from 0 across the job, in the ranges its chunks hold. Name is the step's name as the runner's own log gave it, which the job could have written; empty for the runner's setup and cleanup.",
+        "properties": {
+          "first_line": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "last_line": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "lines": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "ranges": {
+            "items": {
+              "$ref": "#/components/schemas/api.LogRange"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "step": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "first_line",
+          "last_line",
+          "lines",
+          "name",
+          "ranges",
+          "step"
+        ],
+        "type": "object"
+      },
       "api.JobStats": {
         "additionalProperties": false,
         "description": "JobStats is how long the jobs the caller may see waited and ran, tier by tier, and the workflows that ran longest, over the jobs that started in a window. Every figure is over the jobs the caller may see and nothing else; a job that started in the window but whose wait or run is not recorded is counted in Jobs and left out of that figure.",
@@ -1116,6 +1258,25 @@
         },
         "required": [
           "slot"
+        ],
+        "type": "object"
+      },
+      "api.LogRange": {
+        "additionalProperties": false,
+        "description": "LogRange is an inclusive range of a job's line numbers.",
+        "properties": {
+          "first": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "last": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "first",
+          "last"
         ],
         "type": "object"
       },
@@ -6987,6 +7148,222 @@
           }
         },
         "summary": "One job's record"
+      }
+    },
+    "/api/v1/jobs/{lease}/logs": {
+      "get": {
+        "operationId": "getJobLog",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "lease",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.JobLog"
+                }
+              }
+            },
+            "description": "One job's log as the control plane's index holds it: its steps and the lines of each"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request is not one this route understands"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request carries no authentication the control plane accepts"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request is not allowed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "nothing the caller may see is there"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "this control plane does not offer what was asked"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "who the caller is, what they may see, or what they asked for could not be read just now"
+          }
+        },
+        "summary": "One job's log as the control plane's index holds it: its steps and the lines of each"
+      }
+    },
+    "/api/v1/jobs/{lease}/logs/lines": {
+      "get": {
+        "operationId": "getJobLogLines",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "lease",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "the first line, counted from 0 across the job",
+            "in": "query",
+            "name": "first",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "the last line, inclusive; at most 2,048 lines from first",
+            "in": "query",
+            "name": "last",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.JobLogLines"
+                }
+              }
+            },
+            "description": "Lines of one job's log, read from the node that ran it"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request is not one this route understands"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request carries no authentication the control plane accepts"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request is not allowed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "nothing the caller may see is there"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "this control plane does not offer what was asked"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "who the caller is, what they may see, or what they asked for could not be read just now"
+          }
+        },
+        "summary": "Lines of one job's log, read from the node that ran it"
       }
     },
     "/api/v1/schedules": {

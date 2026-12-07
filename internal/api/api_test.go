@@ -251,7 +251,8 @@ func TestARequestWithNoGrantIsRefused(t *testing.T) {
 
 	jobs := &fakeJobs{rows: []alloc.JobSummary{row(1, "acme/api", 1)}}
 	a := newAPI(t, jobs)
-	for _, target := range []string{"/api/v1/session", "/api/v1/jobs", "/api/v1/jobs/" + lease(1)} {
+	for _, target := range []string{"/api/v1/session", "/api/v1/jobs", "/api/v1/jobs/" + lease(1), "/api/v1/jobs/stats",
+		"/api/v1/jobs/" + lease(1) + "/logs", "/api/v1/jobs/" + lease(1) + "/logs/lines?first=0&last=0"} {
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, target, http.NoBody)
 		rec := httptest.NewRecorder()
 		a.ServeHTTP(rec, req)
