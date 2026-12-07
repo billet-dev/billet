@@ -1341,6 +1341,16 @@ export interface components {
             request: string;
             workspace: string;
         };
+        /** @description NewerGolden is a repository's newest golden, newer than the one a workspace was restored from (#1588). */
+        "apiwire.NewerGolden": {
+            /** @description Commit is the commit its repository's declaration was read at, absent for a golden of its image alone. */
+            commit?: string;
+            /** @description ID is the golden, and PublishedAt when it was published. */
+            id: string;
+            published_at: string;
+            /** @description ReplacesBase says the workspace was restored from the deployment's base golden, and its repository has a golden of its own since. */
+            replaces_base?: boolean;
+        };
         /** @description PreviewURL is one preview port's URL. */
         "apiwire.PreviewURL": {
             /** Format: int64 */
@@ -1557,6 +1567,8 @@ export interface components {
             /** @description IdleWarnedAt is when its owner was warned it had been idle; a suspension is recommended, and nothing is stopped. */
             idle_warned_at: string;
             name: string;
+            /** @description NewerGolden is its repository's newest golden when it is not the one this workspace was restored from (#1588): a new workspace starts from it, and this one keeps what it was restored from. Read when one workspace is shown; absent from a list, and when its golden is its repository's newest or could not be read. */
+            newer_golden?: components["schemas"]["apiwire.NewerGolden"] | null;
             organisation: string;
             /** @description Owner is the owner's GitHub login when the workspace was created. */
             owner: string;
