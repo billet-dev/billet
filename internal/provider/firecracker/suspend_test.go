@@ -316,10 +316,17 @@ func suspendTestHarness(t *testing.T) (*harness, *barrierGuest, *vmmStates, *scr
 	host := &scratchHost{loop: "/dev/loop7", sysBlock: h.p.sysBlock, other: "/var/lib/other/disk.img",
 		busy: mounts.isMounted}
 
+	// A VMM A SUSPENSION MAY RUN ON (minSuspendVersion), as its binary answers.
+	vmmVersion := "Firecracker v1.16.2\n"
+
 	ran := h.p.run
 	h.p.run = func(ctx context.Context, bin string, args []string) ([]byte, error) {
 		if bin == losetupBinary || bin == dmsetupBinary || bin == mkfsExt4Binary {
 			return host.run(ctx, bin, args)
+		}
+
+		if bin == h.p.execPath && len(args) == 1 && args[0] == "--version" {
+			return []byte(vmmVersion), nil
 		}
 
 		return ran(ctx, bin, args)
@@ -1582,6 +1589,79 @@ func TestASuspensionWhoseCallerGivesUpStillPausesAndIsUndone(t *testing.T) {
 
 	if states := vmm.since(); len(states) < 2 || states[0] != "Paused" || states[len(states)-1] != "Resumed" {
 		t.Errorf("the VMM was moved to %q, want paused, then resumed by the undo", states)
+	}
+
+	assertUndone(t, h)
+}
+
+// A SUSPENSION RUNS ONLY ON A VMM THAT KEEPS ITS GUEST'S VSOCK ACROSS A PAUSE (#514, firecracker#6100):
+// v1.16.2 or later, as the binary the jailer is given answers; an older one, a prerelease of
+// v1.16.2, an answer that cannot be read and no answer are each refused.
+func TestASuspensionRunsOnlyOnAVMMThatKeepsItsGuestsVsockAcrossAPause(t *testing.T) {
+	t.Parallel()
+
+	for answer, says := range map[string]string{
+		"Firecracker v1.16.2\n":      "",
+		"Firecracker v1.17.0\n":      "",
+		"Firecracker v1.16.1\n":      "needs Firecracker v1.16.2",
+		"Firecracker v1.16.2-rc.1\n": "needs Firecracker v1.16.2",
+		"Firecracker (unreleased)\n": "could not be told",
+		"":                           "could not be told",
+	} {
+		t.Run(answer, func(t *testing.T) {
+			t.Parallel()
+
+			h := newHarness(t)
+			ran := h.p.run
+			h.p.run = func(ctx context.Context, bin string, args []string) ([]byte, error) {
+				if bin == h.p.execPath && len(args) == 1 && args[0] == "--version" {
+					if answer == "" {
+						return nil, errors.New("exec: no such file")
+					}
+
+					return []byte(answer), nil
+				}
+
+				return ran(ctx, bin, args)
+			}
+
+			err := h.p.SuspendReady(t.Context())
+
+			switch {
+			case says == "" && err != nil:
+				t.Errorf("SuspendReady of %q = %v, want nil", answer, err)
+			case says != "" && (err == nil || !strings.Contains(err.Error(), says)):
+				t.Errorf("SuspendReady of %q = %v, want refused saying %q", answer, err, says)
+			}
+		})
+	}
+}
+
+// A SUSPENSION ON A VMM THAT LOSES ITS GUEST'S VSOCK ACROSS A PAUSE IS REFUSED UNTOUCHED (#514): whatever
+// its node said, it is refused before its guest is asked anything.
+func TestASuspensionOnAnOldVMMIsRefusedUntouched(t *testing.T) {
+	t.Parallel()
+
+	h, guest, vmm, _, _ := suspendTestHarness(t)
+
+	ran := h.p.run
+	h.p.run = func(ctx context.Context, bin string, args []string) ([]byte, error) {
+		if bin == h.p.execPath && len(args) == 1 && args[0] == "--version" {
+			return []byte("Firecracker v1.16.1\n"), nil
+		}
+
+		return ran(ctx, bin, args)
+	}
+
+	_, _, err := h.p.SuspendWorkspace(t.Context(), provider.SuspendRequest{
+		Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
+	})
+	if !errors.Is(err, provider.ErrSuspendAborted) || !strings.Contains(err.Error(), "needs Firecracker v1.16.2") {
+		t.Fatalf("a suspension on v1.16.1 = %v, want it refused for it", err)
+	}
+
+	if asked := guest.asked(); len(asked) != 0 || len(vmm.since()) != 0 {
+		t.Errorf("a refused suspension touched its guest: asked %q, moved %q", asked, vmm.since())
 	}
 
 	assertUndone(t, h)

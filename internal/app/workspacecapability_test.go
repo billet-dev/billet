@@ -182,3 +182,33 @@ func TestANodeSaysItRefusesItsOwnAddressOnlyWhenItHoldsOne(t *testing.T) {
 		}
 	}
 }
+
+// gated is the simulated backend behind a suspend gate that answers err.
+type gated struct {
+	*simulated.Provider
+	err error
+}
+
+func (g gated) SuspendReady(context.Context) error { return g.err }
+
+// A NODE WHOSE HOST MAY NOT SUSPEND SAYS IT DOES NOT (#514): a backend's gate that refuses its host
+// keeps its node from saying it suspends, and one that admits it changes nothing.
+func TestANodeWhoseHostMayNotSuspendSaysItDoesNot(t *testing.T) {
+	t.Parallel()
+
+	log := slog.New(slog.DiscardHandler)
+
+	p, err := simulated.New("deployment-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if c := NodeWorkspaceCapability(t.Context(), gated{p, errors.New("Firecracker v1.16.1")}, log); c == nil ||
+		!c.Runs || c.Suspends {
+		t.Errorf("a node whose gate refuses says %+v, want it to run and not suspend", c)
+	}
+
+	if c := NodeWorkspaceCapability(t.Context(), gated{p, nil}, log); c == nil || !c.Runs || !c.Suspends {
+		t.Errorf("a node whose gate admits says %+v, want it to suspend", c)
+	}
+}

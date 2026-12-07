@@ -177,6 +177,11 @@ func (p *Provider) suspendLocked(ctx context.Context, req provider.SuspendReques
 			errors.New("a suspension asked again before its record was written"))
 	}
 
+	// NOT ON A VMM A SUSPENSION MAY NOT RUN ON, whatever its node said (firecracker#6100).
+	if err := p.SuspendReady(ctx); err != nil {
+		return provider.GenerationEvidence{}, fmt.Errorf("firecracker: %w: %w", provider.ErrSuspendAborted, err)
+	}
+
 	shape, err := p.admitSuspend(ctx, j, res, req.Instance)
 	if err != nil {
 		return provider.GenerationEvidence{}, err

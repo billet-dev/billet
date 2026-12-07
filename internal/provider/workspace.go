@@ -584,6 +584,13 @@ type WorkspaceSuspender interface {
 	RestoredReleased(ctx context.Context, instance string) (bool, error)
 }
 
+// SuspendGate is a WorkspaceSuspender that can say its host may not suspend (#514): a node whose
+// gate refuses says it does not suspend, so nothing suspends there. An error says why; nil is the
+// host may.
+type SuspendGate interface {
+	SuspendReady(ctx context.Context) error
+}
+
 // CheckJobOnly refuses a spec that is not a job, for a backend that runs nothing
 // else: a golden build or a workspace handed to one would start as a job with no
 // registration, or as one with none of the boundary a workspace needs.

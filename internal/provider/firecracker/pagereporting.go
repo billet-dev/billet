@@ -2,11 +2,14 @@ package firecracker
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
 	"strconv"
 	"time"
+
+	"github.com/junioryono/billet/internal/provider"
 )
 
 // minPageReportingVersion is the first Firecracker whose balloon takes
@@ -46,34 +49,19 @@ func (p *Provider) RequirePageReporting(ctx context.Context) error {
 		return nil
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, pageReportingVersionTimeout)
-	defer cancel()
+	line, atLeast, err := p.vmmAtLeast(ctx, minPageReportingVersion)
 
-	out, err := p.run(ctx, p.execPath, []string{"--version"})
-	if err != nil {
+	switch {
+	case errors.Is(err, errVMMVersionUnreported):
 		return fmt.Errorf("node.firecracker.free_page_reporting is on, and %s would not "+
 			"report its version: %w", p.execPath, err)
-	}
-
-	line := firstLine(string(out))
-
-	m := firecrackerVersion.FindStringSubmatch(line)
-	if m == nil {
+	case errors.Is(err, errVMMVersionUnread):
 		return fmt.Errorf("node.firecracker.free_page_reporting is on, and %s reported a "+
 			"version billet cannot read (%q), so it cannot tell whether the VMM takes it",
 			p.execPath, line)
-	}
-
-	var got [3]int
-	for i := range got {
-		if got[i], err = strconv.Atoi(m[i+1]); err != nil {
-			return fmt.Errorf("node.firecracker.free_page_reporting is on, and %s reported a "+
-				"version billet cannot read (%q): %w", p.execPath, line, err)
-		}
-	}
-
-	order := slices.Compare(got[:], minPageReportingVersion[:])
-	if order < 0 || (order == 0 && m[4] != "") {
+	case err != nil:
+		return err
+	case !atLeast:
 		return fmt.Errorf("node.firecracker.free_page_reporting is on, and %s is %s: free page "+
 			"reporting needs Firecracker v%d.%d.%d or later", p.execPath, line,
 			minPageReportingVersion[0], minPageReportingVersion[1], minPageReportingVersion[2])
@@ -81,3 +69,66 @@ func (p *Provider) RequirePageReporting(ctx context.Context) error {
 
 	return nil
 }
+
+// errVMMVersionUnreported is a VMM binary that would not answer --version, and errVMMVersionUnread
+// one whose answer billet cannot read as a release's number.
+var (
+	errVMMVersionUnreported = errors.New("the VMM would not report its version")
+	errVMMVersionUnread     = errors.New("the VMM reported a version billet cannot read")
+)
+
+// vmmAtLeast asks the binary the jailer is given (execPath) its version, once, bounded, and answers
+// its first line and whether it is floor or later: a prerelease of floor comes before its release. A
+// version that cannot be had or read is an error, never taken as new enough.
+func (p *Provider) vmmAtLeast(ctx context.Context, floor [3]int) (string, bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, pageReportingVersionTimeout)
+	defer cancel()
+
+	out, err := p.run(ctx, p.execPath, []string{"--version"})
+	if err != nil {
+		return "", false, fmt.Errorf("%w: %w", errVMMVersionUnreported, err)
+	}
+
+	line := firstLine(string(out))
+
+	m := firecrackerVersion.FindStringSubmatch(line)
+	if m == nil {
+		return line, false, errVMMVersionUnread
+	}
+
+	var got [3]int
+	for i := range got {
+		if got[i], err = strconv.Atoi(m[i+1]); err != nil {
+			return line, false, fmt.Errorf("%w: %w", errVMMVersionUnread, err)
+		}
+	}
+
+	order := slices.Compare(got[:], floor[:])
+
+	return line, order > 0 || (order == 0 && m[4] == ""), nil
+}
+
+// minSuspendVersion is the first Firecracker a suspension may run on (#514): before v1.16.2 a bare
+// pause and resume leaves its guest's vsock refusing every host-initiated connection for good
+// (firecracker#6100; measured on v1.16.1 on the reference node, 2026-12-07), so a suspension undone
+// after its pause would leave a workspace its node can no longer reach.
+var minSuspendVersion = [3]int{1, 16, 2}
+
+// SuspendReady refuses a host whose VMM a suspension may not run on: one older than v1.16.2, or one
+// whose version cannot be told. Its node then says it does not suspend.
+func (p *Provider) SuspendReady(ctx context.Context) error {
+	line, atLeast, err := p.vmmAtLeast(ctx, minSuspendVersion)
+
+	switch {
+	case err != nil:
+		return fmt.Errorf("firecracker: whether %s is one a suspension may run on could not be told (%q): %w",
+			p.execPath, line, err)
+	case !atLeast:
+		return fmt.Errorf("firecracker: %s is %s, and a suspension needs Firecracker v%d.%d.%d or later "+
+			"(firecracker#6100)", p.execPath, line, minSuspendVersion[0], minSuspendVersion[1], minSuspendVersion[2])
+	}
+
+	return nil
+}
+
+var _ provider.SuspendGate = (*Provider)(nil)

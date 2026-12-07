@@ -155,6 +155,16 @@ func NodeWorkspaceCapability(ctx context.Context, p provider.Provider, log *slog
 	// suspends answers whether a resumed fork was released too, which that interface
 	// carries, so no backend says it suspends without it.
 	_, suspends := p.(provider.WorkspaceSuspender)
+
+	// AND ONLY WHERE ITS HOST MAY (#514): a backend whose gate refuses this host says it does not.
+	if gate, ok := p.(provider.SuspendGate); ok && suspends && c.Runs {
+		if err := gate.SuspendReady(ctx); err != nil {
+			log.Info("this node suspends no workspace", "reason", err)
+
+			suspends = false
+		}
+	}
+
 	c.Suspends = c.Runs && suspends
 
 	// FORKING IS THE INTERFACE TOO (#1150), said apart only by a provider that forks and
