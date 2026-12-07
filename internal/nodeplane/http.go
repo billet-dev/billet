@@ -2615,6 +2615,13 @@ func (h *handler) cacheAuthority(w http.ResponseWriter, r *http.Request) {
 	}
 	spec := tier.EffectiveCache()
 	answer := func(a dispatch.CacheAuthority) {
+		// A REQUEST THAT ENDED WHILE ITS READ RAN IS ANSWERED NOTHING: what a
+		// resolver hands a caller it stopped waiting for is a could-not-tell in
+		// an answer's shape, unbound for a bound job, and must never reach a node
+		// as one.
+		if r.Context().Err() != nil {
+			return
+		}
 		writeJSON(w, http.StatusOK, nodeapi.CacheAuthorityResponse{
 			Authority: *nodeapiAuthority(server.ScopedCacheAuthority(spec, a)),
 		})
@@ -2781,10 +2788,11 @@ func (m *earlyAuthorities) resolve(
 
 			m.mu.Lock()
 			entry.asking = false
-			// THE NEXT READ IS DUE earlyRetryAfter AFTER THIS ONE ENDED, not after the
-			// request began: a read that ran its ten seconds would otherwise leave the
-			// next due at once, and failing reads would run back to back. In whole
-			// seconds, which is the scale a slow read is on.
+			// THE NEXT READ IS DUE ABOUT earlyRetryAfter AFTER THIS ONE ENDED, not after
+			// the request began: a read that ran its ten seconds would otherwise leave
+			// the next due at once, and failing reads would run back to back. Its
+			// length counts in whole seconds, the scale a slow read is on, so the gap
+			// after it may be up to a second short.
 			entry.next = now.Add(time.Since(started).Truncate(time.Second) + earlyRetryAfter)
 			answer := unbound
 			if err == nil && authority.Proven && authority.Provisional && authority.JobID != "" {
