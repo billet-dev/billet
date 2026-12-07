@@ -176,7 +176,7 @@ const verdictWords: Record<string, string> = {
 function GuestView({ guest, retiredAt }: { guest: JobRecord["guest"]; retiredAt: string }) {
   if (!guest) {
     return retiredAt !== "" ? (
-      <Body muted>{`Its VM's report was deleted at ${when(retiredAt)}, past the deployment's retention.`}</Body>
+      <Body muted>{`Anything its VM reported was deleted at ${when(retiredAt)}, past the deployment's retention, so billet cannot say now whether it reported.`}</Body>
     ) : (
       <Body muted>No report from its VM was recorded.</Body>
     );

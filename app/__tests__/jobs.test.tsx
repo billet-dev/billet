@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from "@testing-library/react-native";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react-native";
 
 import { answer, newApi } from "../src/api/client";
 import { durationWords, runUrl, stateWord, windowOf, workflowOf } from "../src/jobs/words";
@@ -127,19 +127,28 @@ describe("the jobs list", () => {
     expect(screen.queryByRole("button", { name: "More" })).toBeNull();
   });
 
-  it("drops an answer to More asked of a list since shown with other filters", async () => {
+  it.each([
+    [200, { jobs: [aJob({ lease: "2".repeat(32), job_name: "stale" })], next_cursor: "" }],
+    [503, { error: { code: "unavailable", message: "the jobs could not be read; try again" } }],
+  ])("drops an answer (%i) to More asked of a list since shown with other filters", async (status, body) => {
     const cp = aControlPlane();
     cp.stage(list, 200, { jobs: [aJob({ job_name: "first" })], next_cursor: "c1" });
-    const release = cp.hold((u) => list(u) && u.searchParams.get("cursor") === "c1", 200, {
-      jobs: [aJob({ lease: "2".repeat(32), job_name: "stale" })],
-      next_cursor: "",
-    });
-    await render(<JobsScreen api={cp.api} ask={(c) => answer(c)} now={() => now} />);
+    const release = cp.hold((u) => list(u) && u.searchParams.get("cursor") === "c1", status, body);
+    let answered = 0;
+    const ask = <T,>(c: Promise<{ data?: T; error?: unknown; response: Response }>) =>
+      answer(c).finally(() => {
+        answered++;
+      });
+    await render(<JobsScreen api={cp.api} ask={ask} now={() => now} />);
     await screen.findByText("first");
 
     await fireEvent.press(screen.getByRole("button", { name: "More" }));
     cp.stage((u) => list(u) && u.searchParams.get("tier") === "large", 200, {
       jobs: [aJob({ lease: "3".repeat(32), job_name: "large one" })],
+      next_cursor: "c2",
+    });
+    cp.stage((u) => list(u) && u.searchParams.get("cursor") === "c2", 200, {
+      jobs: [aJob({ lease: "4".repeat(32), job_name: "large two" })],
       next_cursor: "",
     });
     await fireEvent.changeText(screen.getByLabelText("Tier"), "large");
@@ -151,11 +160,17 @@ describe("the jobs list", () => {
     expect(last.has("cursor")).toBe(false);
 
     release();
+    await waitFor(() => expect(answered).toBe(3));
     await settle();
-    expect(cp.asked.some((u) => u.searchParams.get("cursor") === "c1")).toBe(true);
     expect(screen.queryByText("stale")).toBeNull();
+    expect(screen.queryByText("Could not tell")).toBeNull();
     expect(screen.queryByText("first")).toBeNull();
     expect(screen.getByText("large one")).toBeTruthy();
+
+    // ITS MORE IS NOT LEFT BUSY by the answer it dropped.
+    await fireEvent.press(screen.getByRole("button", { name: "More" }));
+    await screen.findByText("large two");
+    expect(cp.asked[cp.asked.length - 1]!.searchParams.get("cursor")).toBe("c2");
   });
 
   it("says nothing of more on a full page with a cursor, and offers More", async () => {
@@ -282,7 +297,9 @@ describe("a job's page", () => {
     await render(<JobScreen lease={lease} api={cp.api} ask={(c) => answer(c)} />);
     await screen.findByText("build");
 
-    expect(screen.getByText(/^Its VM's report was deleted at .+, past the deployment's retention\.$/)).toBeTruthy();
+    expect(
+      screen.getByText(/^Anything its VM reported was deleted at .+, past the deployment's retention, so billet cannot say now whether it reported\.$/),
+    ).toBeTruthy();
     expect(screen.queryByText("No report from its VM was recorded.")).toBeNull();
   });
 
@@ -325,13 +342,41 @@ describe("a job's page", () => {
       await screen.findByText("build");
 
       await act(async () => {
-        jest.advanceTimersByTime(30_000);
+        jest.advanceTimersByTime(59_999);
       });
       expect(cp.asked).toHaveLength(1);
       await act(async () => {
-        jest.advanceTimersByTime(30_000);
+        jest.advanceTimersByTime(1);
       });
       expect(cp.asked).toHaveLength(2);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("reads a job seldom from the answer that says its lease ended, never on the old interval", async () => {
+    jest.useFakeTimers();
+    try {
+      const cp = aControlPlane();
+      cp.stage(one, 200, aJobRecord({ result: "", conclusion: "" }));
+      await render(<JobScreen lease={lease} api={cp.api} ask={(c) => answer(c)} />);
+      await screen.findByText("build");
+
+      cp.stage(one, 200, aJobRecord({ result: "", conclusion: "done" }));
+      await act(async () => {
+        jest.advanceTimersByTime(10_000);
+      });
+      expect(cp.asked).toHaveLength(2);
+      await screen.findByText("done");
+
+      await act(async () => {
+        jest.advanceTimersByTime(59_999);
+      });
+      expect(cp.asked).toHaveLength(2);
+      await act(async () => {
+        jest.advanceTimersByTime(1);
+      });
+      expect(cp.asked).toHaveLength(3);
     } finally {
       jest.useRealTimers();
     }
