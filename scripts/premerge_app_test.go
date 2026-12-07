@@ -6,29 +6,34 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
 )
 
-// pinnedNode is NODE_VERSION as .github/tool-versions.env pins it.
-func pinnedNode(t *testing.T) string {
+// fakeNodePin pins the fixture's Node to v99.0.0, a version no host's Node is, so what verify
+// sees on its PATH at that version can only be the Node this gate installed, never one the run
+// inherited (premerge.sh runs these tests with the real pin on its PATH). The pin's file is one
+// the app is built from, so the change also selects the app's gate.
+func fakeNodePin(t *testing.T, root string) string {
 	t.Helper()
 
-	body, err := os.ReadFile(filepath.Join("..", ".github", "tool-versions.env"))
+	path := filepath.Join(root, ".github", "tool-versions.env")
+
+	body, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	for line := range strings.SplitSeq(string(body), "\n") {
-		if v, ok := strings.CutPrefix(line, "NODE_VERSION="); ok {
-			return strings.TrimSpace(v)
-		}
+	pinned := regexp.MustCompile(`(?m)^NODE_VERSION=.*$`)
+	if !pinned.Match(body) {
+		t.Fatal("tool-versions.env pins no NODE_VERSION")
 	}
 
-	t.Fatal("tool-versions.env pins no NODE_VERSION")
+	writeExecutable(t, path, pinned.ReplaceAllString(string(body), "NODE_VERSION=v99.0.0"))
 
-	return ""
+	return "v99.0.0"
 }
 
 // nodeDist is a releases' directory as nodejs.org lays one out, for this host: version's tarball,
@@ -85,14 +90,13 @@ func nodeDist(t *testing.T, version, sum string) string {
 func TestThePreMergeGateRunsTheAppsGateWithItsPinnedNode(t *testing.T) {
 	t.Parallel()
 
-	version := pinnedNode(t)
-
 	t.Run("installed once, then taken", func(t *testing.T) {
 		t.Parallel()
 
 		root, remote, base := premergeFixture(t)
 		appendChange(t, root, "internal/api/openapi.json")
 
+		version := fakeNodePin(t, root)
 		dist := nodeDist(t, version, "")
 		tools := t.TempDir()
 		log := filepath.Join(t.TempDir(), "app.log")
@@ -126,6 +130,7 @@ func TestThePreMergeGateRunsTheAppsGateWithItsPinnedNode(t *testing.T) {
 		root, remote, base := premergeFixture(t)
 		appendChange(t, root, "app/src/api/schema.ts")
 
+		version := fakeNodePin(t, root)
 		dist := nodeDist(t, version, strings.Repeat("ab", 32))
 		tools := t.TempDir()
 		log := filepath.Join(t.TempDir(), "app.log")
