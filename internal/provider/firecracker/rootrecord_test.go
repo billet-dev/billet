@@ -699,3 +699,105 @@ func TestARootRecordBilletDidNotLeaveIsCouldNotTell(t *testing.T) {
 		})
 	}
 }
+
+// A CLAIM THAT CANNOT BE READ BESIDE A KEPT ROOT DISK FAILS THE LIST, as it did before root
+// records: the List passes by a record only when its root disk is all that is kept.
+func TestAClaimsFailureBesideAKeptRootDiskFailsTheList(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.disk.rootStore = "ceph:aaaa/billet-cache"
+	h.launch(t)
+
+	if err := h.p.jailFor(theInstance).remove(); err != nil {
+		t.Fatal(err)
+	}
+
+	h.disk.mu.Lock()
+	h.disk.rootStoreNow = "ceph:bbbb/billet-cache"
+	h.disk.mu.Unlock()
+
+	// A CLAIM claimedBy CANNOT READ: a directory where a claim's file would be.
+	unreadable := filepath.Join(h.p.claimsDir("taps"), "bt-unreadable")
+	if err := os.MkdirAll(unreadable, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := h.p.List(t.Context()); err == nil || errors.Is(err, errRootKept) {
+		t.Fatalf("List over a kept root disk and a claim it cannot read = %v, want the claim's failure", err)
+	}
+
+	if err := os.Remove(unreadable); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := h.p.List(t.Context()); err != nil {
+		t.Fatalf("List over the kept root disk alone: %v", err)
+	}
+}
+
+// A RESERVATION WHOSE PUBLICATION FAILED KEEPS ITS BOUND none: a lifecycle record a failed
+// removal left is one with no root disk, which a cleanup must not discard by name.
+func TestAFailedReservationKeepsItsRootRecord(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+
+	wantFailure := errors.New("injected lifecycle directory sync failure")
+	h.p.syncDir = func(path string) error {
+		if path == h.p.lifecycleDir() {
+			return wantFailure
+		}
+
+		return syncTestDirectory(path)
+	}
+
+	if err := h.p.writeLifecycleOwner(theInstance); !errors.Is(err, wantFailure) {
+		t.Fatalf("writeLifecycleOwner = %v, want the sync failure", err)
+	}
+
+	raw, err := os.ReadFile(h.p.rootRecordFile(theInstance))
+	if err != nil || string(raw) != (rootRecord{kind: rootNone}).encode() {
+		t.Fatalf("the failed reservation's root record = %q, %v, want none kept", raw, err)
+	}
+}
+
+// WHAT A CRASH OR AN OLDER BINARY'S TEARDOWN LEFT OF A ROOT RECORD IS SWEPT BY A LIST: a record
+// and a reservation whose lifecycle record is gone, and a staged record never placed; a live
+// lease's is kept.
+func TestAListSweepsRootRecordsNoLifecycleRecordNames(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.disk.rootStore = "ceph:aaaa/billet-cache"
+	h.launch(t)
+
+	const gone = "billet-gone"
+
+	roots := filepath.Dir(h.p.rootRecordFile(gone))
+	staged := filepath.Join(roots, "."+gone+"-123")
+
+	for path, contents := range map[string]string{
+		h.p.rootRecordFile(gone):  rootRecord{kind: rootReleased}.encode(),
+		h.p.reservationFile(gone): "a lifecycle record since removed\n",
+		staged:                    rootRecord{kind: rootNone}.encode(),
+	} {
+		if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if _, err := h.p.List(t.Context()); err != nil {
+		t.Fatalf("List: %v", err)
+	}
+
+	for _, path := range []string{h.p.rootRecordFile(gone), h.p.reservationFile(gone), staged} {
+		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("List left %s: %v", path, err)
+		}
+	}
+
+	if record, found, err := h.p.rootRecordOf(theInstance); err != nil || !found || record.kind != rootStore {
+		t.Fatalf("the live lease's root record = %+v, %t, %v, want it kept", record, found, err)
+	}
+}

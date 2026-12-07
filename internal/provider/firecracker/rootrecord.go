@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/junioryono/billet/internal/provider"
 )
 
 // A lease's root record (#1494): what became of its root disk, kept beside its lifecycle
@@ -251,6 +253,52 @@ func (p *Provider) forgetRoot(id string) error {
 	)
 }
 
+// sweepRootRecords removes what a crash, a failed removal or an older binary's teardown left
+// of a root record: one and its reservation whose lifecycle record is gone, link first, and a
+// root record staged and never renamed into place. The caller holds lockLifecycle, so no
+// reservation or root record of any lease is being written. Lease names are not reused, so
+// nothing else would remove them; one that cannot be removed is said and kept for the next.
+func (p *Provider) sweepRootRecords() {
+	for _, dir := range []string{reservationDirName, rootRecordDirName} {
+		entries, err := os.ReadDir(filepath.Join(p.cfg.ChrootBase, dir))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+
+		if err != nil {
+			p.log.Warn("could not list the root records to sweep them", "dir", dir, "error", err)
+
+			continue
+		}
+
+		for _, entry := range entries {
+			name := entry.Name()
+
+			if strings.HasPrefix(name, ".") && dir == rootRecordDirName && entry.Type().IsRegular() {
+				if err := os.Remove(filepath.Join(p.cfg.ChrootBase, dir, name)); err != nil &&
+					!errors.Is(err, os.ErrNotExist) {
+					p.log.Warn("could not remove a root record staged and never placed", "name", name, "error", err)
+				}
+
+				continue
+			}
+
+			if _, ours := provider.LeaseOf(name); !ours {
+				continue
+			}
+
+			if _, err := os.Lstat(p.lifecycleFile(name)); !errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+
+			if err := p.forgetRoot(name); err != nil {
+				p.log.Warn("could not remove a root record whose lifecycle record is gone", "runner", name,
+					"error", err)
+			}
+		}
+	}
+}
+
 // lifecycleRoot is what a lifecycle-only cleanup does with id's root disk.
 type lifecycleRoot struct {
 	// skip: the root record says none was asked for, or it was let go of.
@@ -300,7 +348,7 @@ func (p *Provider) discardLifecycleRoot(ctx context.Context, id string, root lif
 		// PROVED RIGHT BEFORE THE DISCARD, which on a disk that discards by name alone asks
 		// nothing again: a store not proved this node's keeps the lifecycle record.
 		if err := p.lifecycleStoreHolds(ctx, id, root.store); err != nil {
-			return errors.Join(append(failures, err)...)
+			return rootKeptOr(failures, err)
 		}
 
 		if err := p.discardRootOf(ctx, id, root.store); err != nil {
@@ -318,6 +366,17 @@ func (p *Provider) discardLifecycleRoot(ctx context.Context, id string, root lif
 	}
 
 	return p.discardWith(ctx, id, failures)
+}
+
+// rootKeptOr is a cleanup's answer when its root disk is kept (errRootUnread, errRootKept):
+// that alone when nothing else failed, and otherwise what else failed alone, which a List
+// does not pass by; the root disk is decided again by the cleanup that retries it.
+func rootKeptOr(failures []error, kept error) error {
+	if len(failures) > 0 {
+		return errors.Join(failures...)
+	}
+
+	return kept
 }
 
 // lifecycleStoreHolds answers nil when id's root disk, its jail gone and its root record

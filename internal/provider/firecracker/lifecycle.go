@@ -335,11 +335,10 @@ func (p *Provider) writeLifecycle(id, execName string, reservation bool) error {
 	err := p.publishLifecycleFile(
 		p.lifecycleDir(), p.lifecycleFile(id), "."+id+"-", p.owner+"\n", "authority", id, bind,
 	)
+	// A RESERVATION'S ROOT RECORD STAYS on a failure: a lifecycle record whose removal failed
+	// is one with no root disk, which its bound none says, and one never published leaves a
+	// record the next reservation's bind removes first.
 	if err != nil {
-		if reservation {
-			err = errors.Join(err, p.forgetRoot(id))
-		}
-
 		return errors.Join(err, p.removeLifecycleExec(id))
 	}
 
@@ -516,7 +515,7 @@ func (p *Provider) cleanupLifecycleOnly(ctx context.Context, id string) error {
 	if err == nil {
 		err = p.discardLifecycleRoot(ctx, id, root, failures)
 	} else {
-		err = errors.Join(append(failures, err)...)
+		err = rootKeptOr(failures, err)
 	}
 
 	if err != nil {
@@ -555,6 +554,8 @@ func (p *Provider) removeLegacyCgroups(id string) error {
 // reconcileLifecycleOnly removes records left by a process that exited before it
 // could create a durable jail, or after it had completely unwound one.
 func (p *Provider) reconcileLifecycleOnly(ctx context.Context, jails map[string]struct{}) error {
+	p.sweepRootRecords()
+
 	entries, err := os.ReadDir(p.lifecycleDir())
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
