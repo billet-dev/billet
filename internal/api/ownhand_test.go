@@ -24,6 +24,20 @@ func clientToken(t *testing.T, client string) *webauth.Grant {
 	return g
 }
 
+// anotherClient is a token for the API minted to a client that registered itself.
+func anotherClient(t *testing.T) *webauth.Grant {
+	t.Helper()
+
+	return clientToken(t, "billet-client.x")
+}
+
+// billetCLI is a token for the API minted to billet's command line.
+func billetCLI(t *testing.T) *webauth.Grant {
+	t.Helper()
+
+	return clientToken(t, webauth.CLIClientID)
+}
+
 // ONLY THE OWNER'S OWN HAND STARTS AN AGENT'S WORK (#1623): a task given, or confirmed, with a
 // token minted to another client than billet's command line (a connector holding a token for the
 // API beside its MCP one) is refused before anything is proved or asked; billet's command line's
@@ -38,12 +52,9 @@ func TestOnlyTheOwnersOwnHandGivesATask(t *testing.T) {
 		as      func(*testing.T) *webauth.Grant
 		refused bool
 	}{
-		"another client's token": {as: func(t *testing.T) *webauth.Grant { return clientToken(t, "billet-client.x") },
-			refused: true},
-		"billet's command line's token": {as: func(t *testing.T) *webauth.Grant {
-			return clientToken(t, webauth.CLIClientID)
-		}},
-		"a session": {as: theOwner},
+		"another client's token":        {as: anotherClient, refused: true},
+		"billet's command line's token": {as: billetCLI},
+		"a session":                     {as: theOwner},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
