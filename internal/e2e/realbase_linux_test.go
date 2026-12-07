@@ -254,5 +254,16 @@ func TestRealFirecrackerBaseGoldenSetsUpEachRepository(t *testing.T) {
 		if got := workspaceIn(t, s, ws.ID).State; got != workspace.StateRunning {
 			t.Errorf("%s: after its setup the workspace is %s, want running", tc.ref, got)
 		}
+
+		// REMOVED BEFORE THE NEXT, so each case finds the host's room: a workspace is the base
+		// golden's whole shape, and the host holds only a few (measured on ubuntu-01,
+		// 2026-12-07: the third found none with two still running).
+		if err := ctl.Remove(t.Context(), ws.ID, "e2e", false); err != nil {
+			t.Fatalf("%s: remove the workspace: %v", tc.ref, err)
+		}
+
+		waitUntilWithin(t, 5*time.Minute, "workspace "+ws.ID+" to be destroyed", func() bool {
+			return workspaceIn(t, s, ws.ID).State == workspace.StateDestroyed
+		})
 	}
 }
