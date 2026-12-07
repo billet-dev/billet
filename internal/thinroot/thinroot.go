@@ -1319,6 +1319,14 @@ func (d *Disk) cloneOnPool(
 		return "", reasonFor(err), err
 	}
 
+	// THE POOL STILL ON THE ATTACHMENT IT WAS PROVED ON, before anything is recorded (#1496):
+	// one that moved, or that cannot be told, takes no launch, which is made in the store.
+	if err := d.pool.Bound(); err != nil {
+		err = fmt.Errorf("%w: %w", errPoolAbsent, err)
+
+		return "", reasonFor(err), err
+	}
+
 	origin, held, err := d.mapOrigin(ctx, reg, generation)
 	if err != nil {
 		return "", reasonFor(err), err

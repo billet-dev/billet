@@ -63,4 +63,16 @@ func TestAPoolIsBoundBeforeItIsActivated(t *testing.T) {
 	if prove1 < 0 || bind < 0 || activate < 0 || prove1 > bind || bind > activate {
 		t.Fatalf("provePool calls %v, want thinpool.ProveDedicated, then thinroot.BindPool, then pool.Activate", calls)
 	}
+
+	// AND THE HANDLE BOUND TO THE ATTACHMENT, once it is active and proved again.
+	again := -1
+	for i, c := range calls {
+		if c == "thinpool.ProveDedicated" {
+			again = i
+		}
+	}
+
+	if attach := index("pool.Bind"); attach < 0 || attach < activate || attach < again {
+		t.Fatalf("provePool calls %v, want pool.Bind after pool.Activate and the proof after it", calls)
+	}
 }

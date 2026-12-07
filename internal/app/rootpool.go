@@ -230,5 +230,11 @@ func provePool(ctx context.Context, rp *config.RootPoolConfig, run thinpool.Runn
 			proved, again, err)
 	}
 
+	// AND BOUND TO THAT ATTACHMENT (#1496): the node addresses the pool by name from here on,
+	// so every change asks again that it is still on what was proved.
+	if err := pool.Bind(); err != nil {
+		return nil, fmt.Errorf("billet: node.firecracker.root_pool: %w", err)
+	}
+
 	return pool, nil
 }
