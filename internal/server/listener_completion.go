@@ -150,7 +150,7 @@ func (l *Listener) recordCompletion(
 		// no stored delivery to compare this one against, so it is actionable by
 		// construction and its result may be recorded.
 		lease, _, _ := l.completionRelease(job.RequestID)
-		l.recordJobResult(ctx, job, leaseIDOf(lease))
+		l.recordJobResult(ctx, job, leaseIDOf(lease), job.RunnerName != "")
 
 		return state.PendingCompletionActionable, nil
 	}
@@ -189,7 +189,7 @@ func (l *Listener) recordCompletion(
 	// PutPendingCompletion has just made durable, rather than a second read of a
 	// map that may have moved underneath it.
 	if disposition == state.PendingCompletionActionable {
-		l.recordJobResult(ctx, job, leaseIDOf(lease))
+		l.recordJobResult(ctx, job, leaseIDOf(lease), job.RunnerName != "")
 	}
 
 	return disposition, nil
@@ -233,7 +233,10 @@ func leaseIDOf(lease *alloc.Lease) string {
 	return lease.ID
 }
 
-func (l *Listener) recordJobResult(ctx context.Context, job dispatch.Job, leaseID string) {
+// runnerNamed says the completion named its runner: a live one by its runner's name, and a
+// restored one, which keeps no name, by the times only such a completion persists
+// (withCompletionIdentity). Only such a completion may be the first to name its lease's job.
+func (l *Listener) recordJobResult(ctx context.Context, job dispatch.Job, leaseID string, runnerNamed bool) {
 	if l.alloc == nil || job.Result == "" {
 		return
 	}
@@ -246,6 +249,15 @@ func (l *Listener) recordJobResult(ctx context.Context, job dispatch.Job, leaseI
 
 	if leaseID == "" {
 		return
+	}
+
+	// NAMED ITS RUNNER ONLY IF THAT RUNNER IS THIS LEASE'S: a runner name that encodes another
+	// lease, or none billet reads, says nothing of what this lease ran, so the completion
+	// only completes what its job's start bound here.
+	if job.RunnerName != "" {
+		if encoded, ok := provider.LeaseOf(job.RunnerName); !ok || encoded != leaseID {
+			runnerNamed = false
+		}
 	}
 
 	write := l.writeJobResult
@@ -264,15 +276,23 @@ func (l *Listener) recordJobResult(ctx context.Context, job dispatch.Job, leaseI
 	// request id the member launched for it, which GitHub can hand another job:
 	// that job's start would be measured from this one's queue time. Without
 	// them the wait is unknown, never another job's.
-	if job.RunnerName == "" {
+	if !runnerNamed {
 		job.QueuedAt, job.ScaleSetAssignedAt, job.RunnerAssignedAt = time.Time{}, time.Time{}, time.Time{}
 		job.FinishedAt = time.Time{}
+
+		// A COMPLETION THAT NAMES NO RUNNER ONLY COMPLETES WHAT ITS JOB'S START BOUND: its
+		// job may never have run here, and the job that did must stay writable.
+		l.completeJobIdentity(ctx, leaseID, job)
+
+		return
 	}
 	l.recordJobIdentity(ctx, leaseID, job, 0)
 }
 
 // recordJobIdentity writes which job a lease ran onto its history row. It is a
-// diagnostic: a failure is logged and never changes what the caller does.
+// diagnostic: a failure is logged and never changes what the caller does; and the
+// row's repository is what the job's record and logs are authorised by, so only a
+// message that says what the runner ran may be the first to name it.
 //
 // ONLY FROM A MESSAGE THAT SAYS WHAT THE RUNNER RAN: JobStarted's binding and the
 // completion. An assignment names the job a pooled runner was LAUNCHED for, and
@@ -295,6 +315,25 @@ func (l *Listener) recordJobIdentity(ctx context.Context, leaseID string, job di
 	if err := l.alloc.RecordJobIdentity(ctx, leaseID, history); err != nil {
 		l.log.Warn("could not record which github job a lease ran; its history row "+
 			"will not name the repository, workflow or job",
+			"tier", l.tier, "lease", leaseID, "job", job.JobID, "error", err)
+	}
+}
+
+// completeJobIdentity is recordJobIdentity for a completion: it completes a row its
+// job's JobStarted already named and never names one. A completion that names no
+// runner finds its lease by a request id GitHub may have handed another job, and a
+// restored one keeps no runner name at all; as the first writer either could name a
+// job the lease never ran, in a repository whose readers would then be shown the job
+// that did (alloc.CompleteJobIdentity).
+func (l *Listener) completeJobIdentity(ctx context.Context, leaseID string, job dispatch.Job) {
+	if l.alloc == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, identityWriteLimit)
+	defer cancel()
+	if err := l.alloc.CompleteJobIdentity(ctx, leaseID, historyJob(job)); err != nil {
+		l.log.Warn("could not complete which github job a lease ran; its history row "+
+			"may lack the job's name or times",
 			"tier", l.tier, "lease", leaseID, "job", job.JobID, "error", err)
 	}
 }
@@ -649,17 +688,27 @@ func (l *Listener) restoreCompletions(ctx context.Context) error {
 			continue
 		}
 
+		// NAMED ITS RUNNER only if it kept a time only such a completion keeps
+		// (withCompletionIdentity): a restored completion keeps no runner name, and one that
+		// named none must never be the first to name its lease's job.
+		runnerNamed := completion.JobRunnerAssignedAt != "" || completion.JobFinishedAt != ""
+
 		l.recordJobResult(ctx, dispatch.Job{RequestID: completion.RequestID, RunID: completion.RunID,
 			Result: completion.Result, CompletionID: completion.MessageID,
 			JobID: completion.JobID, Owner: completion.JobOwner, Repository: completion.JobRepository,
-			WorkflowRef: completion.JobWorkflowRef, Event: completion.JobEvent}, completion.LeaseID)
+			WorkflowRef: completion.JobWorkflowRef, Event: completion.JobEvent}, completion.LeaseID, runnerNamed)
 
 		// THE RESULT'S TIME IS NOW, AND THE JOB'S IS NOT: what a usage record bills on has to
 		// come back with the rest of what the completion said. recordJobResult drops a
 		// restored job's times because it names no runner; this row kept them only if it did.
-		l.recordJobIdentity(ctx, completion.LeaseID, dispatch.Job{JobID: completion.JobID,
+		times := dispatch.Job{JobID: completion.JobID,
 			RunnerAssignedAt: parsedCompletionTime(completion.JobRunnerAssignedAt),
-			FinishedAt:       parsedCompletionTime(completion.JobFinishedAt)}, 0)
+			FinishedAt:       parsedCompletionTime(completion.JobFinishedAt)}
+		if runnerNamed {
+			l.recordJobIdentity(ctx, completion.LeaseID, times, 0)
+		} else {
+			l.completeJobIdentity(ctx, completion.LeaseID, times)
+		}
 	}
 
 	return nil

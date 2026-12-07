@@ -54,7 +54,9 @@ func (j HistoryJob) Repo() string {
 	}
 }
 
-// RecordJobIdentity fills in which job a lease ran on its history row.
+// RecordJobIdentity fills in which job a lease ran on its history row, from a
+// message that says what its runner ran (JobStarted) or a launch that started
+// nothing, naming the job it was bought for.
 //
 // Each column is written once, and only while the row names no job or names
 // this one, so a later message can complete the record but never rewrite it.
@@ -63,8 +65,27 @@ func (j HistoryJob) Repo() string {
 // job this deployment ran. A write that completes the job's queue wait tells it,
 // as the start does when it lands second.
 func (a *Allocator) RecordJobIdentity(ctx context.Context, leaseID string, job HistoryJob) error {
+	return a.recordJobIdentity(ctx, leaseID, job, false)
+}
+
+// CompleteJobIdentity is RecordJobIdentity for a completion: it fills only a row
+// that already names this job, and never names one. A completion that names no
+// runner finds its lease by a request id GitHub may have handed another job, and
+// a restored one keeps no runner name at all, so as the first writer it could
+// name a job the lease never ran and keep the job that did from ever being
+// written; the row's repository is what job records are authorised by.
+func (a *Allocator) CompleteJobIdentity(ctx context.Context, leaseID string, job HistoryJob) error {
+	return a.recordJobIdentity(ctx, leaseID, job, true)
+}
+
+func (a *Allocator) recordJobIdentity(ctx context.Context, leaseID string, job HistoryJob, boundOnly bool) error {
 	if strings.TrimSpace(leaseID) == "" || strings.TrimSpace(job.JobID) == "" {
 		return nil
+	}
+
+	bound := int64(0)
+	if boundOnly {
+		bound = 1
 	}
 
 	return a.txTelling(ctx, func(tx *sql.Tx, told *waitsToTell) error {
@@ -88,6 +109,7 @@ func (a *Allocator) RecordJobIdentity(ctx context.Context, leaseID string, job H
 			HeadBranch:               job.HeadBranch,
 			RunAttempt:               max(job.RunAttempt, 0),
 			LeaseID:                  leaseID,
+			BoundOnly:                bound,
 		}); err != nil {
 			return fmt.Errorf("alloc: record the job lease %s ran: %w", leaseID, err)
 		}
