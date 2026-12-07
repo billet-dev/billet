@@ -154,6 +154,18 @@ SELECT rule_name, destination, lease_id, alert_condition, last_error, settled_at
  ORDER BY settled_at DESC, id
  LIMIT CAST(@max_rows AS BIGINT);
 
+-- name: ListRecentAlertNotices :many
+-- The newest notices, bounded, each with the repository of the job it is about, which the
+-- control plane's API admits it by: a notice of a job a person may not see is no notice of
+-- theirs. A lease the ledger holds no job for has no repository, and so is nobody's. The
+-- outbox is pruned by time, so the scan is bounded without an index on created_at.
+SELECT o.rule_name, o.lease_id, o.alert_condition, o.state, o.created_at, o.settled_at,
+       COALESCE(h.repo, '') AS repo
+  FROM alert_outbox o
+  LEFT JOIN job_history h ON h.lease_id = o.lease_id
+ ORDER BY o.created_at DESC, o.id
+ LIMIT CAST(@max_rows AS BIGINT);
+
 -- name: PruneAlertMarks :exec
 -- Forget judgements older than any job the loop still reads.
 DELETE FROM alert_marks WHERE decided_at < @before;

@@ -675,3 +675,50 @@ func TestUnmutingSaysWhetherThereWasAMute(t *testing.T) {
 		t.Errorf("unmuting a muted rule = %v, %v", lifted, err)
 	}
 }
+
+// WHAT A PERSON READING THE ALERTS IS GIVEN: each rule's mute, and the newest notices, newest
+// first and at most as many as asked, each with the repository of the job it is about, and
+// none for a lease the ledger holds no job for.
+func TestReaderAlertsNameEachNoticesRepository(t *testing.T) {
+	t.Parallel()
+
+	a, now, start := listFleet(t)
+	leases := assignListed(t, a, now, start, []listedJob{{0, "small", "acme/api", ciMain}})
+
+	if _, err := a.EnsureAlertRules(t.Context(), []string{"r"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.MuteAlertRule(t.Context(), "r", start.Add(time.Hour), "alex"); err != nil {
+		t.Fatal(err)
+	}
+
+	for i, lease := range []string{leases[0].ID, "no-such-job"} {
+		*now = start.Add(time.Duration(i+1) * time.Minute)
+		if _, err := a.RecordAlertJudgement(t.Context(), &AlertJudgement{Rule: "q", LeaseID: lease, Condition: "failed",
+			Key: lease, Outcome: AlertHit, InARow: 1, Notices: []AlertNotice{{Destination: "oncall",
+				Payload: []byte(`{}`)}, {Destination: "slack", Payload: []byte(`{}`)}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	rules, notices, err := a.ReaderAlerts(t.Context(), 3)
+	if err != nil {
+		t.Fatalf("ReaderAlerts: %v", err)
+	}
+
+	var muted time.Time
+	for _, r := range rules {
+		if r.Name == "r" {
+			muted = r.MutedUntil
+		}
+	}
+	if !muted.Equal(start.Add(time.Hour)) {
+		t.Errorf("r's mute = %v; want an hour on", muted)
+	}
+
+	if len(notices) != 3 || notices[0].LeaseID != "no-such-job" || notices[0].Repo != "" ||
+		notices[2].LeaseID != leases[0].ID || notices[2].Repo != "acme/api" || notices[2].State != "pending" ||
+		notices[2].Condition != "failed" || notices[2].Rule != "q" || notices[2].CreatedAt.IsZero() {
+		t.Errorf("notices = %+v; want three, the newest first, acme/api's named and the orphan's not", notices)
+	}
+}

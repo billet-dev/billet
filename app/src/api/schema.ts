@@ -4,6 +4,23 @@
  */
 
 export interface paths {
+    "/api/v1/alerts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The deployment's alert rules and the newest notices about jobs the caller may see; read-only */
+        get: operations["getAlerts"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/application": {
         parameters: {
             query?: never;
@@ -599,6 +616,58 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** @description AlertConditions is what a rule fires on: a job that failed, was cancelled, was disrupted by billet or stranded, or ran or waited past a duration (a Go duration, empty for none). */
+        "api.AlertConditions": {
+            cancelled: boolean;
+            disrupted: boolean;
+            failed: boolean;
+            running_longer_than: string;
+            stranded: boolean;
+            waited_longer_than: string;
+        };
+        /** @description AlertMatch is which jobs a rule is about. */
+        "api.AlertMatch": {
+            branch: string;
+            job: string;
+            repository: string;
+            step: string;
+            tier: string;
+            workflow: string;
+        };
+        /** @description AlertNotice is what one rule told about one job on one condition, to every destination it names: pending while one is still owed, failed where one was given up on, delivered once every one was. At is when it was first owed and SettledAt when the last was settled, empty while one is pending; both RFC 3339 in UTC. */
+        "api.AlertNotice": {
+            at: string;
+            condition: string;
+            lease: string;
+            rule: string;
+            settled_at: string;
+            state: string;
+        };
+        /** @description AlertRule is one rule. */
+        "api.AlertRule": {
+            conditions: components["schemas"]["api.AlertConditions"];
+            cooldown: string;
+            /**
+             * Format: int64
+             * @description InARow is how many of a job's runs in a row hit before it fires; Cooldown how long it then stays quiet about that job, a Go duration, empty for the default.
+             */
+            in_a_row: number;
+            /** @description Match is which jobs the rule is about, each field a pattern with * and ?, empty matching all; null unless every repository it could name is one the caller may see: any under an owner they see whole, or the one repository they see that it names exactly. */
+            match: components["schemas"]["api.AlertMatch"] | null;
+            /** @description MutedUntil is when an operator's mute ends, RFC 3339 in UTC; empty when it is not muted. */
+            muted_until: string;
+            name: string;
+        };
+        /** @description AlertsResponse is the deployment's alert rules and the newest notices, as a person who may see some of its repositories is shown them: every rule by its name and what it fires on, its match only where every repository it could name is one they may see, and only the notices about jobs they may see. Nothing of where a notice was sent, or why one failed, is shown. */
+        "api.AlertsResponse": {
+            notices: components["schemas"]["api.AlertNotice"][] | null;
+            /**
+             * Format: int64
+             * @description Read is how many of the newest notices were read to find these, the deployment's whatever the caller may see: an older notice of theirs past it is not shown.
+             */
+            read: number;
+            rules: components["schemas"]["api.AlertRule"][] | null;
+        };
         /** @description ApplicationKeyResponse is a key as it is listed. */
         "api.ApplicationKeyResponse": {
             /** @description CreatedAt and ExpiresAt are RFC 3339; ExpiresAt is absent for a key made with no expiry. */
@@ -2236,6 +2305,71 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    getAlerts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The deployment's alert rules and the newest notices about jobs the caller may see; read-only */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.AlertsResponse"];
+                };
+            };
+            /** @description the request is not one this route understands */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request carries no authentication the control plane accepts */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request is not allowed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description this control plane does not offer what was asked */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description who the caller is, what they may see, or what they asked for could not be read just now */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+        };
+    };
     getApplication: {
         parameters: {
             query?: never;

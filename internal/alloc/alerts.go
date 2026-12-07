@@ -615,3 +615,48 @@ func alertNoticeCounts(ctx context.Context, q state.ReadOps) ([]AlertNoticeCount
 
 	return out, nil
 }
+
+// RecentAlertNotice is one notice a rule owed a destination, with the repository of the job it
+// is about, empty where the ledger holds no job for its lease.
+type RecentAlertNotice struct {
+	Rule, LeaseID, Condition, State, Repo string
+	CreatedAt, SettledAt                  time.Time
+}
+
+// ReaderAlerts is what a person reading the alerts is given, from one snapshot: each rule's
+// mute, and the newest notices, at most limit of them, every repository's, which the caller
+// admits one by one.
+func (a *Allocator) ReaderAlerts(ctx context.Context, limit int) ([]AlertRuleState, []RecentAlertNotice, error) {
+	var (
+		rules   []AlertRuleState
+		notices []RecentAlertNotice
+	)
+
+	err := a.db.View(ctx, func(q querier) error {
+		reads := state.ReadQueries(q)
+		rules, notices = nil, nil
+
+		rows, err := reads.ListAlertRules(ctx)
+		if err != nil {
+			return fmt.Errorf("alloc: read the alert rules: %w", err)
+		}
+		for i := range rows {
+			rules = append(rules, AlertRuleState{Name: rows[i].Name, FirstSeen: parseStamp(rows[i].FirstSeenAt),
+				MutedUntil: parseStamp(rows[i].MutedUntil), MutedBy: rows[i].MutedBy})
+		}
+
+		recent, err := reads.ListRecentAlertNotices(ctx, int64(limit))
+		if err != nil {
+			return fmt.Errorf("alloc: read the recent notices: %w", err)
+		}
+		for i := range recent {
+			r := &recent[i]
+			notices = append(notices, RecentAlertNotice{Rule: r.RuleName, LeaseID: r.LeaseID, Condition: r.AlertCondition,
+				State: r.State, Repo: r.Repo, CreatedAt: parseStamp(r.CreatedAt), SettledAt: parseStamp(r.SettledAt)})
+		}
+
+		return nil
+	})
+
+	return rules, notices, err
+}
