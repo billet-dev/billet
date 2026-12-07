@@ -86,7 +86,8 @@ var pages = template.Must(template.New("pages").Parse(`
 <p>You are signed in as <strong>{{.Person}}</strong>.</p>
 <p><strong>billet's command line</strong> asked to act on your workspaces, through <code>{{.Resource}}</code>:</p>
 <ul><li>code <strong>{{.UserCode}}</strong></li><li>from address <code>{{.Address}}</code>, as this control plane saw it (a proxy's, if one is in front of it)</li><li>at {{.AskedAt}}</li></ul>
-<p><strong>Approve only a code you started yourself, just now.</strong> Somebody who sends you a code is asking for your workspaces.</p>
+<p><strong>Approve only a code <code>billet ws</code> showed in your own terminal, just now.</strong> Somebody, or some program, that sends you a code is asking for your workspaces.</p>
+<p>This sign-in is your own hand, as this browser is: unlike a connector's, it gives your workspaces' agents tasks and confirms tasks a connector asked, resumes and fires a schedule in auto, and sets bypassPermissions, with nobody asked again.</p>
 <form method="post" action="/oauth/device">
 <input type="hidden" name="user_code" value="{{.UserCode}}">
 <input type="hidden" name="form_token" value="{{.FormToken}}">
