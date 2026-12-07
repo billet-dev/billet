@@ -55,6 +55,8 @@ type fakeDocker struct {
 	staleHealth       bool
 	probeDuringRemove bool
 	probedAt          time.Time
+	// startErr and upErr fail dockerd's start and compose's up.
+	startErr, upErr error
 }
 
 func (d *fakeDocker) record(e string) {
@@ -64,7 +66,7 @@ func (d *fakeDocker) record(e string) {
 	*d.events = append(*d.events, e)
 }
 
-func (d *fakeDocker) Start(context.Context) error { d.record("start"); return nil }
+func (d *fakeDocker) Start(context.Context) error { d.record("start"); return d.startErr }
 
 func (d *fakeDocker) Services(context.Context) ([]string, error) {
 	d.record("services")
@@ -76,6 +78,10 @@ func (d *fakeDocker) Up(context.Context) error {
 	d.record("up")
 	d.mu.Lock()
 	defer d.mu.Unlock()
+
+	if d.upErr != nil {
+		return d.upErr
+	}
 
 	d.held = append(slices.Clone(d.made), d.extra...)
 

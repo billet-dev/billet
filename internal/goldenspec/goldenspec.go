@@ -592,11 +592,23 @@ func (s Spec) Check() error {
 		refuse("version is %d, and this billet reads version %d", s.Version, Version)
 	}
 
+	// A STACK IS OPTIONAL, AND WHOLE OR ABSENT (#1588): a declaration of commands alone names
+	// no compose file and classes no service, and runs its warm-up and its start; one that
+	// names either names both, since a stack whose services are not classed, or classes with
+	// no stack, is a mistake rather than a smaller stack.
+	stack := !s.Stackless()
+
 	switch n := len(s.Compose.Files); {
-	case n == 0:
-		refuse("compose.files names no compose file")
+	case n == 0 && len(s.Services) > 0:
+		refuse("compose.files names no compose file, and services classes %d; a stack names both, or neither",
+			len(s.Services))
 	case n > maxComposeFiles:
 		refuse("compose.files names %d files, past %d", n, maxComposeFiles)
+	}
+
+	if !stack && (s.Compose.Project != "" || len(s.Compose.Profiles) > 0 || s.Compose.EnvFile != "") {
+		refuse("compose.project, compose.profiles and compose.env_file describe a stack, and compose.files " +
+			"names none")
 	}
 
 	for i, f := range s.Compose.Files {
@@ -607,7 +619,7 @@ func (s Spec) Check() error {
 		}
 	}
 
-	if !projectRule.MatchString(s.Compose.Project) {
+	if stack && !projectRule.MatchString(s.Compose.Project) {
 		refuse("compose.project %q is not a compose project name: lower-case letters, digits, '-' and '_', "+
 			"beginning with a letter or digit, at most 63", bounded(s.Compose.Project))
 	}
@@ -658,7 +670,7 @@ func (s Spec) Check() error {
 	}
 
 	switch n := len(s.Services); {
-	case n == 0:
+	case n == 0 && len(s.Compose.Files) > 0:
 		refuse("services classes no service; every service of the compose project is named, warm or checkout")
 	case n > maxServices:
 		refuse("services names %d services, past %d", n, maxServices)
@@ -940,6 +952,10 @@ func (s Spec) WarmServices() []string { return s.ofClass(ClassWarm) }
 
 // CheckoutServices is every checkout service, in order.
 func (s Spec) CheckoutServices() []string { return s.ofClass(ClassCheckout) }
+
+// Stackless says the declaration names no compose stack (#1588): no compose file and no
+// service, its steps its warm-up and its start alone.
+func (s Spec) Stackless() bool { return len(s.Compose.Files) == 0 && len(s.Services) == 0 }
 
 // Encode is the spec's canonical encoding: what the ledger records and the node and the
 // guest carry, the same bytes for the same spec (map keys in order, nothing escaped that

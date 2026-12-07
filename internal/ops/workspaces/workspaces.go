@@ -435,9 +435,12 @@ func listGoldens(ctx context.Context, env cli.Env, args []string) error {
 func buildGolden(ctx context.Context, env cli.Env, args []string) error {
 	fs := cli.NewFlagSet("billet workspaces goldens build", env.Stdout)
 	cfgPath := cli.AddConfigFlag(fs)
-	scope := fs.String("scope", "", "the repository the golden is for, owner/name (required, but for --browser)")
+	scope := fs.String("scope", "", "the repository the golden is for, owner/name (required, but for --browser and --base)")
 	browser := fs.Bool("browser", false, "a browser golden, which application browser sessions are restored from "+
 		"and no workspace is: its image one server.browsers.golden_images names, and no --scope")
+	base := fs.Bool("base", false, "the deployment's base golden (#1588): its image alone, no repository's, which "+
+		"every repository without a golden of its own starts its workspaces from once server.workspaces.base_image "+
+		"names its image; each clones its repository and runs its setup; no --scope, --ref or --plain")
 	image := fs.String("image", "", "the image the golden boots, one server.workspaces.golden_images names (required)")
 	vcpu := fs.Int("vcpu", 0, "the golden's vCPUs, and every workspace's restored from it (required)")
 	memory := fs.String("memory", "", "the golden's memory, such as 8GiB (required)")
@@ -480,6 +483,12 @@ func buildGolden(ctx context.Context, env cli.Env, args []string) error {
 		return fmt.Errorf("--memory: %w", err)
 	}
 
+	// A BASE GOLDEN IS NO REPOSITORY'S EITHER (#1588), and it is not a browser's.
+	if *base && (*scope != "" || *browser || *plain) {
+		return errors.New("--base is the deployment's base golden, no repository's and no browser's: not with " +
+			"--scope, --browser or --plain")
+	}
+
 	// A BROWSER GOLDEN IS NO REPOSITORY'S, refused before anything is read.
 	if *browser && *scope != "" {
 		return errors.New("--scope names a repository, and a browser golden is no repository's")
@@ -502,6 +511,11 @@ func buildGolden(ctx context.Context, env cli.Env, args []string) error {
 
 	if *browser && *plain {
 		return errors.New("--plain builds a repository's golden of its image alone, and a browser golden is no " +
+			"repository's")
+	}
+
+	if *base && refGiven {
+		return errors.New("--ref names where a repository declares its golden, and the base golden is no " +
 			"repository's")
 	}
 
@@ -532,6 +546,11 @@ func buildGolden(ctx context.Context, env cli.Env, args []string) error {
 	var block *config.WorkspacesConfig
 	if cfg.Server != nil {
 		block = cfg.Server.Workspaces
+	}
+
+	if *base {
+		return buildBaseGolden(ctx, env, cfg, block, *image, *vcpu, mem, operatorName(*by),
+			buildNetwork(egress, ports, *empty, shape))
 	}
 
 	// THE ADMISSION A CONTROLLER'S BUILD TAKES, BEFORE THE LEDGER IS OPENED: the image, the
@@ -597,8 +616,12 @@ func showGolden(ctx context.Context, env cli.Env, args []string) error {
 
 func printGolden(out io.Writer, g workspace.Golden) {
 	kind := "repository"
-	if g.Kind == workspace.GoldenBrowser {
+
+	switch g.Kind {
+	case workspace.GoldenBrowser:
 		kind = "browser"
+	case workspace.GoldenBase:
+		kind = "the deployment's base, for every repository without a golden of its own"
 	}
 
 	fmt.Fprintf(out, "Golden %s (%s)\n", g.ID, kind)
@@ -770,6 +793,40 @@ func (p *portsFlag) Set(v string) error {
 	}
 
 	p.values, p.set = append(p.values, uint16(n)), true
+
+	return nil
+}
+
+// buildBaseGolden records the deployment's base golden's build (#1588): admitted as a
+// repository's golden is, but asking GitHub nothing, since it is no repository's.
+func buildBaseGolden(ctx context.Context, env cli.Env, cfg *config.Config, block *config.WorkspacesConfig,
+	image string, vcpu int, mem config.ByteSize, by string, network *workspace.Network,
+) error {
+	admitted, err := workspacectl.AdmitBaseGolden(block, alloc.GoldenBuildRequest{
+		Image: image, VCPU: vcpu, Memory: mem, RequestedBy: by, Network: network,
+	})
+	if err != nil {
+		return err
+	}
+
+	a, _, closeDB, err := app.OpenOperatorWith(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	defer closeDB()
+
+	g, _, err := a.RequestGoldenBuild(ctx, admitted)
+	if err != nil {
+		return err
+	}
+
+	fmt.Fprintf(env.Stdout, "Recorded the base golden %s of %s on %s; the control plane builds and publishes it.\n",
+		g.ID, g.Image, g.Node)
+
+	if block != nil && block.BaseImage != image {
+		fmt.Fprintf(env.Stdout, "server.workspaces.base_image does not name %s, so no workspace starts from it until "+
+			"it does.\n", image)
+	}
 
 	return nil
 }

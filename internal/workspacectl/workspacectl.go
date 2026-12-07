@@ -925,6 +925,7 @@ func (c *Requests) Create(ctx context.Context, req CreateRequest) (workspace.Wor
 		Conversation: req.Resume, ConversationResumed: req.Resume != "",
 		MinWire:    resumeWire(req.Resume),
 		ResumeHome: req.resumeHome,
+		BaseImage:  c.cfg.BaseImage,
 		Task:       req.Task,
 		Asked:      req.Asked,
 	})
@@ -1005,43 +1006,73 @@ func (c *Requests) Fork(ctx context.Context, sourceID, name, branch, by string) 
 	return ws, err
 }
 
-// newestGolden is the most recently published golden built for repository, by
-// GitHub's id for it.
+// newestGolden is the golden a create on repository starts from: the most recently
+// published golden built for it, by GitHub's id for it; else, where server.workspaces names
+// a base image, the most recently published base golden of that image (#1588), from which
+// the workspace clones its repository and runs its setup; else none, refused naming how
+// either is made.
 func (c *Requests) newestGolden(ctx context.Context, repository string, repositoryID int64) (workspace.Golden, error) {
 	published, err := c.alloc.PublishedGoldens(ctx)
 	if err != nil {
 		return workspace.Golden{}, err
 	}
 
-	var (
-		newest *workspace.Golden
-		at     time.Time
-	)
+	var own, base newestOf
 
 	for i := range published {
 		g := &published[i]
-		if g.RepositoryID != repositoryID || !strings.EqualFold(g.Scope, repository) {
-			continue
+
+		switch {
+		case g.Kind == workspace.GoldenRepository && g.RepositoryID == repositoryID &&
+			strings.EqualFold(g.Scope, repository):
+			err = own.offer(g)
+		case g.Kind == workspace.GoldenBase && c.cfg.BaseImage != "" && g.Image == c.cfg.BaseImage &&
+			g.Scope == workspace.BaseScope(g.Image):
+			err = base.offer(g)
 		}
 
-		when, err := time.Parse(time.RFC3339Nano, g.PublishedAt)
 		if err != nil {
-			// The ledger wrote it, so one that does not read is the ledger's fault,
-			// and skipping it could choose an older golden or say there is none.
-			return workspace.Golden{}, fmt.Errorf("workspacectl: golden %s's publication time %q: %w", g.ID,
-				g.PublishedAt, err)
-		}
-
-		if newest == nil || when.After(at) {
-			newest, at = g, when
+			return workspace.Golden{}, err
 		}
 	}
 
-	if newest == nil {
-		return workspace.Golden{}, fmt.Errorf("%w: %w: %s", alloc.ErrWorkspaceRefused, ErrNoGolden, repository)
+	switch {
+	case own.golden != nil:
+		return *own.golden, nil
+	case base.golden != nil:
+		return *base.golden, nil
+	case c.cfg.BaseImage == "":
+		return workspace.Golden{}, fmt.Errorf("%w: %w: %s; an operator builds one (billet workspaces goldens build "+
+			"--scope %s), or a base golden every repository without one starts from (billet workspaces goldens "+
+			"build --base, and server.workspaces.base_image)", alloc.ErrWorkspaceRefused, ErrNoGolden, repository,
+			repository)
+	default:
+		return workspace.Golden{}, fmt.Errorf("%w: %w: %s, and no base golden of %s is published; an operator "+
+			"builds it (billet workspaces goldens build --base --image %s)", alloc.ErrWorkspaceRefused, ErrNoGolden,
+			repository, c.cfg.BaseImage, c.cfg.BaseImage)
+	}
+}
+
+// newestOf keeps the most recently published of the goldens it is offered.
+type newestOf struct {
+	golden *workspace.Golden
+	at     time.Time
+}
+
+// offer keeps g when it was published after the one kept. THE LEDGER WROTE ITS TIME, so one
+// that does not read is the ledger's fault: skipping it could choose an older golden or say
+// there is none.
+func (n *newestOf) offer(g *workspace.Golden) error {
+	when, err := time.Parse(time.RFC3339Nano, g.PublishedAt)
+	if err != nil {
+		return fmt.Errorf("workspacectl: golden %s's publication time %q: %w", g.ID, g.PublishedAt, err)
 	}
 
-	return *newest, nil
+	if n.golden == nil || when.After(n.at) {
+		n.golden, n.at = g, when
+	}
+
+	return nil
 }
 
 // ownGolden reads a golden a request names, answering it only when it is a published
@@ -1190,6 +1221,51 @@ func (c *Requests) BuildGolden(ctx context.Context, req alloc.GoldenBuildRequest
 	g, _, err := c.alloc.RequestGoldenBuild(ctx, admitted)
 
 	return g, err
+}
+
+// AdmitBaseGolden is everything a base golden's build is held to before the ledger records
+// it (#1588): an image server.workspaces names, a shape within it, and a default network it
+// covers, as a repository's golden is, and nothing of any repository's, so GitHub is not
+// asked. It answers the request as a base golden's, its scope its image's.
+func AdmitBaseGolden(cfg *config.WorkspacesConfig, req alloc.GoldenBuildRequest) (alloc.GoldenBuildRequest, error) {
+	if cfg == nil {
+		return alloc.GoldenBuildRequest{}, ErrNotConfigured
+	}
+
+	if req.Scope != "" || req.RepositoryID != 0 || req.Application != "" || req.ApplicationCommit != "" ||
+		req.ApplicationDigest != "" {
+		return alloc.GoldenBuildRequest{}, fmt.Errorf("%w: a base golden names no repository and reads no "+
+			"declaration", alloc.ErrWorkspaceRefused)
+	}
+
+	if strings.TrimSpace(req.RequestedBy) == "" {
+		return alloc.GoldenBuildRequest{}, fmt.Errorf("%w: a golden build names who asked for it",
+			alloc.ErrWorkspaceRefused)
+	}
+
+	if !cfg.AllowsGoldenImage(req.Image) {
+		return alloc.GoldenBuildRequest{}, fmt.Errorf("%w: image %q is not in server.workspaces.golden_images",
+			alloc.ErrWorkspaceRefused, req.Image)
+	}
+
+	if err := cfg.FitsGoldenShape(req.VCPU, req.Memory); err != nil {
+		return alloc.GoldenBuildRequest{}, fmt.Errorf("%w: %w", alloc.ErrWorkspaceRefused, err)
+	}
+
+	if req.Network != nil {
+		req.Network = &workspace.Network{Allow: slices.Clone(req.Network.Allow),
+			PreviewPorts: slices.Clone(req.Network.PreviewPorts), Level: req.Network.Level,
+			PackageManagers: req.Network.PackageManagers}
+	}
+
+	if err := checkWithin(cfg, req.Network); err != nil {
+		return alloc.GoldenBuildRequest{}, fmt.Errorf("%w: the golden's default network: %w",
+			alloc.ErrWorkspaceRefused, err)
+	}
+
+	req.Kind = workspace.GoldenBase
+
+	return req, nil
 }
 
 // AdmitGoldenBuild is everything a golden build is held to before the ledger records it,

@@ -388,6 +388,11 @@ func CheckProbes(asked []string, got []HomeProbeTarget) error {
 // the repository's default branch. The repository is the workspace's own.
 type WorkspaceClone struct {
 	Ref string `json:"ref"`
+	// Setup, from VersionWorkspaceSetup, asks the guest to run its repository's setup once
+	// the checkout is cloned (#1588): what its .billet/golden.yaml declares, as the
+	// workspace's account, in the workspace's own network. Only a launch from the
+	// deployment's base golden asks it.
+	Setup bool `json:"setup,omitempty"`
 }
 
 // CloneOutcome is what became of a workspace's clone, as its guest says

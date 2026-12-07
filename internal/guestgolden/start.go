@@ -91,6 +91,12 @@ func Start(ctx context.Context, spec goldenspec.Spec, checkout string, s StartSt
 }
 
 func (s StartSteps) start(ctx context.Context, spec goldenspec.Spec, checkout string) StackStatus {
+	// A DECLARATION OF COMMANDS ALONE (#1588) has no stack to wait for: its start.argv is
+	// started, and that it started is all there is to say.
+	if spec.Stackless() {
+		return s.startCommands(ctx, spec, checkout)
+	}
+
 	if s.Docker == nil || s.Run == nil || s.Probe == nil {
 		return StackStatus{State: StackFailed}
 	}
@@ -176,6 +182,31 @@ func (s StartSteps) start(ctx context.Context, spec goldenspec.Spec, checkout st
 		case <-pause.C:
 		}
 	}
+}
+
+// startCommands starts a stackless declaration's start.argv, within start.timeout: healthy
+// once it started, or none to start; failed or timed out when it could not be.
+func (s StartSteps) startCommands(ctx context.Context, spec goldenspec.Spec, checkout string) StackStatus {
+	if len(spec.Start.Argv) == 0 {
+		return StackStatus{State: StackHealthy}
+	}
+
+	if s.Run == nil {
+		return StackStatus{State: StackFailed}
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, spec.Start.Timeout)
+	defer cancel()
+
+	if err := s.Run(ctx, spec.Start.Argv, checkout); err != nil {
+		if ctx.Err() != nil {
+			return StackStatus{State: StackTimedOut}
+		}
+
+		return StackStatus{State: StackFailed}
+	}
+
+	return StackStatus{State: StackHealthy}
 }
 
 // everyHealthy reports whether every declared service is healthy in status.

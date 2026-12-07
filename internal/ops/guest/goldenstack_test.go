@@ -385,6 +385,30 @@ func TestTheBuildsDockerdKeepsItsContainers(t *testing.T) {
 	if err := (&dockerCLI{bin: docker, checkout: dir}).Start(t.Context()); err != nil {
 		t.Errorf("a dockerd the build did not start: Start = %v, want it only waited for", err)
 	}
+
+	// A WORKSPACE'S SETUP'S DOCKERD (#1588) is started as the image configures it and waited
+	// for: never configured, never restarted, whatever it keeps across a restart.
+	log := filepath.Join(dir, "calls")
+	systemctl := filepath.Join(dir, "systemctl")
+
+	if err := forkSafeWriteFile(systemctl, []byte("#!/bin/sh\necho \"$1\" >>'"+log+"'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	daemonJSON := filepath.Join(dir, "daemon.json")
+
+	d := &dockerCLI{bin: docker, systemctl: systemctl, checkout: dir, daemonJSON: daemonJSON, startPlain: true}
+	if err := d.Start(t.Context()); err != nil {
+		t.Errorf("a setup's dockerd without live-restore: Start = %v, want it started and waited for", err)
+	}
+
+	if raw, err := os.ReadFile(log); err != nil || strings.Join(strings.Fields(string(raw)), " ") != "start" {
+		t.Errorf("a setup's dockerd: systemctl was asked %q (%v), want start alone", raw, err)
+	}
+
+	if _, err := os.Stat(daemonJSON); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a setup's dockerd was configured: %v", err)
+	}
 }
 
 // A WARM-UP NAMES A PROGRAM: an assignment as its first word would be taken by env for one

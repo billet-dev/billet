@@ -93,6 +93,12 @@ const TaskWireVersion = 94
 // only ever fail there.
 const RegistriesGoldenWireVersion = 88
 
+// BaseWorkspaceWireVersion is the oldest node wire a workspace created from the deployment's
+// base golden is placed on (#1588): its launch asks its guest to run its repository's setup,
+// which an older host would drop unread. It is nodeapi.VersionWorkspaceSetup, which this
+// package cannot import.
+const BaseWorkspaceWireVersion = 98
+
 // SuspendsWireVersion is the oldest wire a registration says it suspends at
 // (nodeapi.VersionSealedSuspends, mirrored for the same reason and held equal by the same
 // test): a claim from a pairing below it, or from a node that runs no workspace, is
