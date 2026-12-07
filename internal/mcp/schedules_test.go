@@ -152,7 +152,8 @@ func TestMCPNeverChangesOrFiresABypassSchedule(t *testing.T) {
 		acted := b.edits+b.fired != before
 		b.mu.Unlock()
 
-		if refused := strings.Contains(textOf(res), "never through MCP"); refused != c.refused || acted == c.refused {
+		if refused := res.IsError && strings.Contains(textOf(res), "never through MCP"); refused != c.refused ||
+			acted == c.refused {
 			t.Errorf("%s: %s answered %q (error %t), acted %t; want refused %t", name, c.tool, textOf(res),
 				res.IsError, acted, c.refused)
 		}
