@@ -192,7 +192,7 @@ func TestWhatANodeSaysOfItsOwnAddressReachesThePlaneBothWays(t *testing.T) {
 			VCPU: testNodeVCPU, Memory: testNodeMemory, Provider: config.ProviderDocker,
 			GuestOS: []config.GuestOS{config.GuestLinux}, Deployment: deployment,
 			Log: slog.New(slog.DiscardHandler), Backoff: 20 * time.Millisecond, SweepEvery: 20 * time.Millisecond,
-			Workspaces: &nodeapi.WorkspaceCapability{Store: "ceph:s/p", Runs: true, Browsers: true, Suspends: true,
+			Workspaces: &nodeapi.WorkspaceCapability{Store: "ceph:s/p", Runs: true, Browsers: true,
 				OwnAddress: nodeapi.OwnAddressRefused},
 			WorkspacesNow: func(context.Context) *nodeapi.WorkspaceCapability {
 				asked.Add(1)
@@ -295,7 +295,7 @@ func TestACapabilityIsNotAskedForOnceEverythingItGatesIsPublished(t *testing.T) 
 			WorkspacesNow: func(context.Context) *nodeapi.WorkspaceCapability {
 				asked.Add(1)
 
-				return &nodeapi.WorkspaceCapability{Store: "ceph:s/p", Runs: true, Browsers: true, Suspends: true}
+				return &nodeapi.WorkspaceCapability{Store: "ceph:s/p", Runs: true, Browsers: true}
 			},
 		})
 	}()

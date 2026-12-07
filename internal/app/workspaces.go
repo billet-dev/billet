@@ -156,12 +156,21 @@ func NodeWorkspaceCapability(ctx context.Context, p provider.Provider, log *slog
 	// carries, so no backend says it suspends without it.
 	_, suspends := p.(provider.WorkspaceSuspender)
 
-	// AND ONLY WHERE ITS HOST MAY (#514): a backend whose gate refuses this host says it does not.
+	// AND ONLY WHERE ITS HOST MAY (#514): a backend whose gate proves this host one that may not
+	// says it does not. COULD-NOT-TELL CHANGES NOTHING: saying it does not would withdraw a node that
+	// holds generations, which its registration refuses, and every suspension asks the gate again
+	// before it begins.
 	if gate, ok := p.(provider.SuspendGate); ok && suspends && c.Runs {
-		if err := gate.SuspendReady(ctx); err != nil {
+		err := gate.SuspendReady(ctx)
+
+		switch {
+		case errors.Is(err, provider.ErrSuspendUnsupported):
 			log.Info("this node suspends no workspace", "reason", err)
 
 			suspends = false
+		case err != nil:
+			log.Warn("whether this node's host may suspend a workspace could not be told; each suspension "+
+				"asks again before it begins", "error", err)
 		}
 	}
 

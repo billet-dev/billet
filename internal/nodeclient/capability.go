@@ -41,8 +41,6 @@ func (w *workspaceCapability) get() *nodeapi.WorkspaceCapability {
 // browser sessions, is not yet published: once both are, asking again gains nothing, and
 // each asking can change the host's rules. NOT ITS OWN ADDRESS (#1509), which ownAddress reads
 // on its own at every pass of the loop and every registration, cheaply and changing nothing.
-// And suspending, for a node that runs workspaces (#514): its backend's gate may not have been
-// able to tell whether its host may suspend, which a read again can.
 func (w *workspaceCapability) awaiting() bool {
 	if w == nil {
 		return false
@@ -51,7 +49,7 @@ func (w *workspaceCapability) awaiting() bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
-	return w.published == nil || !w.published.Runs || !w.published.Browsers || !w.published.Suspends
+	return w.published == nil || !w.published.Runs || !w.published.Browsers
 }
 
 // ownAddress takes what the node says of its own address now (#1509) into what is published,

@@ -1639,6 +1639,13 @@ func TestASuspensionRunsOnlyOnAVMMThatKeepsItsGuestsVsockAcrossAPause(t *testing
 			case says != "" && (err == nil || !strings.Contains(err.Error(), says)):
 				t.Errorf("SuspendReady of %q = %v, want refused saying %q", answer, err, says)
 			}
+
+			// PROVED TOO OLD IS UNSUPPORTED; COULD-NOT-TELL IS NOT.
+			if unsupported := errors.Is(err, provider.ErrSuspendUnsupported); unsupported != strings.Contains(says,
+				"needs") {
+				t.Errorf("SuspendReady of %q = %v: unsupported %t, want it only for a version proved too old",
+					answer, err, unsupported)
+			}
 		})
 	}
 }

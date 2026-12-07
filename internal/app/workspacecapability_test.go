@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"testing"
@@ -204,9 +205,17 @@ func TestANodeWhoseHostMayNotSuspendSaysItDoesNot(t *testing.T) {
 	}
 
 	// FORKING IS SAID APART BY A NODE THAT DOES NOT SUSPEND, so one whose gate refuses says it forks.
-	if c := NodeWorkspaceCapability(t.Context(), gated{p, errors.New("Firecracker v1.16.1")}, log); c == nil ||
-		!c.Runs || c.Suspends || !c.Forks {
+	refused := fmt.Errorf("%w: Firecracker v1.16.1", provider.ErrSuspendUnsupported)
+	if c := NodeWorkspaceCapability(t.Context(), gated{p, refused}, log); c == nil || !c.Runs || c.Suspends ||
+		!c.Forks {
 		t.Errorf("a node whose gate refuses says %+v, want it to run and fork and not suspend", c)
+	}
+
+	// A GATE THAT COULD NOT TELL CHANGES NOTHING: a node holding generations that said it does not
+	// suspend would be refused its registration, and each suspension asks the gate again.
+	if c := NodeWorkspaceCapability(t.Context(), gated{p, errors.New("firecracker --version: timed out")}, log); c == nil ||
+		!c.Runs || !c.Suspends {
+		t.Errorf("a node whose gate could not tell says %+v, want it to suspend as before", c)
 	}
 
 	if c := NodeWorkspaceCapability(t.Context(), gated{p, nil}, log); c == nil || !c.Runs || !c.Suspends || c.Forks {

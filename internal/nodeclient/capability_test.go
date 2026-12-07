@@ -92,15 +92,12 @@ func TestEachWorkspaceCapabilityIsAGainOnItsOwn(t *testing.T) {
 		"nothing":       {nil, true},
 		"runs alone":    {&nodeapi.WorkspaceCapability{Runs: true}, true},
 		"browsers only": {&nodeapi.WorkspaceCapability{Browsers: true}, true},
-		"both":          {&nodeapi.WorkspaceCapability{Runs: true, Browsers: true, Suspends: true}, false},
-		// A NODE THAT RUNS WORKSPACES AND DOES NOT SAY IT SUSPENDS ASKS AGAIN (#514): its gate may not
-		// have been able to tell.
-		"both, not suspending": {&nodeapi.WorkspaceCapability{Runs: true, Browsers: true}, true},
+		"both":          {&nodeapi.WorkspaceCapability{Runs: true, Browsers: true}, false},
 		// ITS OWN ADDRESS IS READ ON ITS OWN AFTER EACH SWEEP (#1509), never by asking the whole capability.
 		"both, its own address unlearned": {&nodeapi.WorkspaceCapability{Runs: true, Browsers: true,
-			Suspends: true, OwnAddress: nodeapi.OwnAddressUnlearned}, false},
+			OwnAddress: nodeapi.OwnAddressUnlearned}, false},
 		"both, its own address refused": {&nodeapi.WorkspaceCapability{Runs: true, Browsers: true,
-			Suspends: true, OwnAddress: nodeapi.OwnAddressRefused}, false},
+			OwnAddress: nodeapi.OwnAddressRefused}, false},
 	} {
 		if got := newWorkspaceCapability(c.published).awaiting(); got != c.awaiting {
 			t.Errorf("a node that published %s awaits %t, want %t", name, got, c.awaiting)
@@ -116,7 +113,7 @@ func TestWhatANodeSaysOfItsOwnAddressFollowsWhatItSaysNow(t *testing.T) {
 	t.Parallel()
 
 	w := newWorkspaceCapability(&nodeapi.WorkspaceCapability{Store: "ceph:s/p", Runs: true, Browsers: true,
-		Suspends: true, OwnAddress: nodeapi.OwnAddressUnlearned})
+		OwnAddress: nodeapi.OwnAddressUnlearned})
 
 	if w.awaiting() {
 		t.Fatal("a node that published what it runs awaits its full capability for its own address alone")
