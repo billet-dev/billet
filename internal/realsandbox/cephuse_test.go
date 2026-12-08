@@ -17,7 +17,7 @@ import (
 // only Ceph reads.
 func guardedCephVars() []string {
 	var guarded []string
-	for _, v := range []CephVars{TestCeph, StoreCeph, CompactionCeph} {
+	for _, v := range []CephVars{TestCeph, StoreCeph, CompactionCeph, HomesCeph} {
 		guarded = append(guarded, v.Conf, v.ImagePool, v.CachePool)
 	}
 
@@ -76,7 +76,7 @@ func cephReads(root, allowed string, guarded []string) ([]string, error) {
 				if arg, ok := n.Args[0].(*ast.SelectorExpr); ok && slices.Contains(guardedFields, arg.Sel.Name) {
 					if family, ok := arg.X.(*ast.SelectorExpr); ok &&
 						(family.Sel.Name == "TestCeph" || family.Sel.Name == "StoreCeph" ||
-							family.Sel.Name == "CompactionCeph") {
+							family.Sel.Name == "CompactionCeph" || family.Sel.Name == "HomesCeph") {
 						found = append(found, rel+": reads "+family.Sel.Name+"."+arg.Sel.Name)
 					}
 				}

@@ -36,6 +36,16 @@ var (
 		ImagePool: "BILLET_CEPH_IMAGE_POOL", CachePool: "BILLET_CEPH_CACHE_POOL",
 	}
 	CompactionCeph = CephVars{Conf: "BILLET_CEPH_CONF", CachePool: "BILLET_CEPH_TEST_POOL"}
+	// HomesCeph is the CephFS homes tests' cluster, reached as their provisioning identity.
+	HomesCeph = CephVars{Conf: "BILLET_TEST_CEPHFS_CONF", User: "BILLET_TEST_CEPHFS_USER",
+		Keyring: "BILLET_TEST_CEPHFS_KEYRING"}
+)
+
+// The homes tests' volume and group, whose provisioning identity is billet's default user
+// for them where none is named.
+const (
+	homesFS    = "BILLET_TEST_CEPHFS_FS"
+	homesGroup = "BILLET_TEST_CEPHFS_GROUP"
 )
 
 // CephProductionOverride, set to 1, is the one way a real test writes to production's
@@ -84,14 +94,43 @@ func Ceph(t *testing.T, vars CephVars) config.CephConfig {
 	return cfg
 }
 
+// Homes is the ceph.conf of the CephFS cluster the homes tests write to, "" where none is
+// named, held to what Ceph holds a cluster to (#1701): never production's by its path or its
+// fsid, and asked its fsid as the homes' provisioning identity (billet's default user for the
+// volume and group where none is named).
+func Homes(t *testing.T) string {
+	t.Helper()
+
+	getenv := func(name string) string {
+		v := os.Getenv(name)
+		if name == HomesCeph.User && v == "" {
+			v = config.DefaultHomesUser(os.Getenv(homesFS), os.Getenv(homesGroup))
+		}
+
+		return v
+	}
+
+	cfg, overridden, err := cephConfig(HomesCeph, getenv, HostConfig, defaultCephConf, liveFSID)
+	if err != nil {
+		t.Fatalf("realsandbox: %v", err)
+	}
+
+	if overridden {
+		t.Logf("realsandbox: %s=1, so this test writes homes to the cluster %q, whoever's it is",
+			CephProductionOverride, confShown(cfg.ConfPath))
+	}
+
+	return cfg.ConfPath
+}
+
 // cephEnvironment is Ceph's own environment, any of which reaches a cluster or an identity
 // other than a call's --conf and --keyring name.
 var cephEnvironment = []string{"CEPH_ARGS", "CEPH_CONF", "CEPH_KEYRING", "CEPH_CLUSTER"}
 
 // cephConfig is Ceph's decision, from getenv, the host's configuration at hostConfig, the
 // default ceph.conf and live, which asks a cluster its fsid: the cluster vars name and whether
-// the override let it through, or why it is refused. A cluster with no pool named is answered
-// unjudged.
+// the override let it through, or why it is refused. A cluster with neither a conf nor a pool
+// named is answered unjudged, for its caller to skip.
 func cephConfig(vars CephVars, getenv func(string) string, hostConfig, defaultConf string,
 	live func(config.CephConfig) (string, error),
 ) (config.CephConfig, bool, error) {
@@ -109,7 +148,7 @@ func cephConfig(vars CephVars, getenv func(string) string, hostConfig, defaultCo
 	}
 
 	switch {
-	case cfg.ImagePool == "" && cfg.CachePool == "":
+	case cfg.ImagePool == "" && cfg.CachePool == "" && cfg.ConfPath == "":
 		return cfg, false, nil
 	case getenv(CephProductionOverride) == "1":
 		return cfg, true, nil
@@ -202,28 +241,42 @@ func CephArgs(cfg config.CephConfig) []string {
 	return args
 }
 
-// readHostCeph is the node.ceph block path names; nil where the host has no such file or
-// it names none. Any other failure to read or parse it is an error: could not tell.
-func readHostCeph(path string) (*config.CephConfig, error) {
+// hostCeph is what a host's configuration names of its production Ceph: its node's cluster
+// and pools, and its control plane's homes cluster's conf.
+type hostCeph struct {
+	node      *config.CephConfig
+	homesConf string
+}
+
+// readHostCeph is what the configuration at path names of the host's Ceph; nothing where the
+// host has no such file or it names none. Any other failure to read or parse it is an error:
+// could not tell.
+func readHostCeph(path string) (hostCeph, error) {
 	data, err := os.ReadFile(path)
 
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		return nil, nil
+		return hostCeph{}, nil
 	case err != nil:
-		return nil, fmt.Errorf("read %s: %w", path, err)
+		return hostCeph{}, fmt.Errorf("read %s: %w", path, err)
 	}
 
 	c, err := config.ParseUnvalidated(path, data)
 	if err != nil {
-		return nil, err
+		return hostCeph{}, err
 	}
 
-	if c.Node == nil || c.Node.Ceph == nil {
-		return nil, nil
+	var h hostCeph
+	if c.Node != nil {
+		h.node = c.Node.Ceph
 	}
 
-	return c.Node.Ceph, nil
+	if c.Server != nil && c.Server.Workspaces != nil && c.Server.Workspaces.Homes != nil &&
+		c.Server.Workspaces.Homes.CephFS != nil {
+		h.homesConf = c.Server.Workspaces.Homes.CephFS.ConfPath
+	}
+
+	return h, nil
 }
 
 // production is what this host's production Ceph is known by: the pool names it uses and
@@ -233,15 +286,19 @@ type production struct {
 }
 
 // productionOf is billet's own pool names and the default ceph.conf, with what host's
-// node.ceph names, when it names any.
-func productionOf(host *config.CephConfig, defaultConf string) production {
+// node.ceph and its control plane's homes name, where they name any.
+func productionOf(host hostCeph, defaultConf string) production {
 	p := production{pools: slices.Clone(productionPools), confs: []string{defaultConf}}
 
-	if host != nil {
-		p.pools = append(p.pools, nonEmpty([]string{host.ImagePool, host.CachePool})...)
-		if host.ConfPath != "" {
-			p.confs = append(p.confs, host.ConfPath)
+	if host.node != nil {
+		p.pools = append(p.pools, nonEmpty([]string{host.node.ImagePool, host.node.CachePool})...)
+		if host.node.ConfPath != "" {
+			p.confs = append(p.confs, host.node.ConfPath)
 		}
+	}
+
+	if host.homesConf != "" {
+		p.confs = append(p.confs, host.homesConf)
 	}
 
 	return p

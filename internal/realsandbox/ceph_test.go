@@ -65,8 +65,8 @@ func TestARealTestIsRefusedProductionsCeph(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	host := &config.CephConfig{ConfPath: hostConf, ImagePool: "site-images", CachePool: "site-cache"}
-	withHost, noHost := productionOf(host, defaultConf), productionOf(nil, defaultConf)
+	host := hostCeph{node: &config.CephConfig{ConfPath: hostConf, ImagePool: "site-images", CachePool: "site-cache"}}
+	withHost, noHost := productionOf(host, defaultConf), productionOf(hostCeph{}, defaultConf)
 
 	pools := func(conf, images, cache string) config.CephConfig {
 		return config.CephConfig{ConfPath: conf, ImagePool: images, CachePool: cache}
@@ -136,16 +136,17 @@ func TestARealTestIsRefusedProductionsCeph(t *testing.T) {
 func TestProductionIsBilletsNamesAndTheHostsNode(t *testing.T) {
 	t.Parallel()
 
-	p := productionOf(&config.CephConfig{ConfPath: "/etc/ceph/site.conf", CachePool: "site-cache"}, "/d.conf")
+	p := productionOf(hostCeph{node: &config.CephConfig{ConfPath: "/etc/ceph/site.conf", CachePool: "site-cache"},
+		homesConf: "/etc/ceph/homes.conf"}, "/d.conf")
 	if strings.Join(p.pools, ",") != "billet-images,billet-cache,site-cache" {
 		t.Errorf("pools %q", p.pools)
 	}
 
-	if strings.Join(p.confs, ",") != "/d.conf,/etc/ceph/site.conf" {
+	if strings.Join(p.confs, ",") != "/d.conf,/etc/ceph/site.conf,/etc/ceph/homes.conf" {
 		t.Errorf("confs %q", p.confs)
 	}
 
-	if p := productionOf(nil, "/d.conf"); strings.Join(p.pools, ",") != "billet-images,billet-cache" ||
+	if p := productionOf(hostCeph{}, "/d.conf"); strings.Join(p.pools, ",") != "billet-images,billet-cache" ||
 		strings.Join(p.confs, ",") != "/d.conf" {
 		t.Errorf("no host: %+v", p)
 	}
@@ -186,7 +187,7 @@ func TestTheHostsCephIsReadOrCouldNotTell(t *testing.T) {
 
 	dir := t.TempDir()
 
-	if host, err := readHostCeph(filepath.Join(dir, "absent.yaml")); err != nil || host != nil {
+	if host, err := readHostCeph(filepath.Join(dir, "absent.yaml")); err != nil || host != (hostCeph{}) {
 		t.Errorf("no configuration: %+v, %v; want nothing named", host, err)
 	}
 
@@ -213,13 +214,14 @@ func TestTheHostsCephIsReadOrCouldNotTell(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if host, err := readHostCeph(noNode); err != nil || host != nil {
+	if host, err := readHostCeph(noNode); err != nil || host != (hostCeph{}) {
 		t.Errorf("a configuration naming no node.ceph: %+v, %v; want nothing named", host, err)
 	}
 
 	named := filepath.Join(dir, "billet.yaml")
 	if err := os.WriteFile(named, []byte("node:\n  ceph:\n    conf_path: /etc/ceph/site.conf\n"+
-		"    image_pool: site-images\n    cache_pool: site-cache\n"), 0o600); err != nil {
+		"    image_pool: site-images\n    cache_pool: site-cache\n"+
+		"server:\n  workspaces:\n    homes:\n      cephfs:\n        conf_path: /etc/ceph/homes.conf\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -228,9 +230,13 @@ func TestTheHostsCephIsReadOrCouldNotTell(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if host == nil || host.ConfPath != "/etc/ceph/site.conf" || host.ImagePool != "site-images" ||
-		host.CachePool != "site-cache" {
-		t.Errorf("the host's node.ceph read as %+v", host)
+	if host.node == nil || host.node.ConfPath != "/etc/ceph/site.conf" || host.node.ImagePool != "site-images" ||
+		host.node.CachePool != "site-cache" {
+		t.Errorf("the host's node.ceph read as %+v", host.node)
+	}
+
+	if host.homesConf != "/etc/ceph/homes.conf" {
+		t.Errorf("the host's homes conf read as %q", host.homesConf)
 	}
 }
 
@@ -329,7 +335,10 @@ func TestCephDecidesFromTheEnvironmentAndTheHost(t *testing.T) {
 		live       func(config.CephConfig) (string, error)
 		says       string
 	}{
-		{name: "no pool named, unjudged", vars: TestCeph, env: map[string]string{}, host: hostUnreadable},
+		{name: "nothing named, unjudged", vars: TestCeph, env: map[string]string{}, host: hostUnreadable},
+		{name: "a conf alone is judged", vars: HomesCeph, env: map[string]string{HomesCeph.Conf: defaultConf},
+			host: hostAbsent, says: "reaches this host's production Ceph cluster (" + defaultConf + ")"},
+		{name: "a homes cluster", vars: HomesCeph, env: map[string]string{HomesCeph.Conf: throwaway}, host: hostAbsent},
 		{name: "a throwaway cluster", vars: TestCeph, env: ours, host: hostAbsent},
 		{name: "a throwaway cluster on a host whose node names its own", vars: TestCeph, env: ours, host: hostNamed},
 		{name: "one pool named is judged", vars: CompactionCeph,

@@ -27,6 +27,7 @@ import (
 	"github.com/junioryono/billet/internal/node"
 	"github.com/junioryono/billet/internal/provider"
 	"github.com/junioryono/billet/internal/provider/firecracker"
+	"github.com/junioryono/billet/internal/realsandbox"
 	"github.com/junioryono/billet/internal/relay"
 	"github.com/junioryono/billet/internal/relay/mux"
 	"github.com/junioryono/billet/internal/relayterm"
@@ -62,7 +63,8 @@ type realHomes struct {
 func requireRealHomes(t *testing.T) realHomes {
 	t.Helper()
 
-	conf := os.Getenv("BILLET_TEST_CEPHFS_CONF")
+	// NEVER PRODUCTION'S CLUSTER (#1701), refused before anything is made.
+	conf := realsandbox.Homes(t)
 	if conf == "" {
 		t.Skip("set BILLET_TEST_CEPHFS_CONF and the rest of the homes' variables to run this")
 	}
