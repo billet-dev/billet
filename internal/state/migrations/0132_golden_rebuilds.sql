@@ -1,4 +1,4 @@
--- migration 131: golden_rebuilds
+-- migration 132: golden_rebuilds
 --
 -- A REPOSITORY'S GOLDEN REBUILT WHEN ITS DEFAULT BRANCH CHANGES WHAT IT WAS BUILT FROM (#1588),
 -- as the repository's .billet/golden.yaml opts in to and server.workspaces.goldens allows.

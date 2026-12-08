@@ -1,6 +1,6 @@
--- migration 131: golden_rebuilds
+-- migration 132: golden_rebuilds
 --
--- The twin of internal/state/migrations/0131_golden_rebuilds.sql; the reasoning is there.
+-- The twin of internal/state/migrations/0132_golden_rebuilds.sql; the reasoning is there.
 --
 -- Everything between the markers below is PUBLISHED BYTES; the prose is not.
 -- Reformat one tab and every ledger that applied this migration refuses to open.

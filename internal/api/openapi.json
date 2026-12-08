@@ -1,6 +1,179 @@
 {
   "components": {
     "schemas": {
+      "api.AlertConditions": {
+        "additionalProperties": false,
+        "description": "AlertConditions is what a rule fires on: a job that failed, was cancelled, was disrupted by billet or stranded, or ran or waited past a duration (a Go duration, empty for none).",
+        "properties": {
+          "cancelled": {
+            "type": "boolean"
+          },
+          "disrupted": {
+            "type": "boolean"
+          },
+          "failed": {
+            "type": "boolean"
+          },
+          "running_longer_than": {
+            "type": "string"
+          },
+          "stranded": {
+            "type": "boolean"
+          },
+          "waited_longer_than": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "cancelled",
+          "disrupted",
+          "failed",
+          "running_longer_than",
+          "stranded",
+          "waited_longer_than"
+        ],
+        "type": "object"
+      },
+      "api.AlertMatch": {
+        "additionalProperties": false,
+        "description": "AlertMatch is which jobs a rule is about.",
+        "properties": {
+          "branch": {
+            "type": "string"
+          },
+          "job": {
+            "type": "string"
+          },
+          "repository": {
+            "type": "string"
+          },
+          "step": {
+            "type": "string"
+          },
+          "tier": {
+            "type": "string"
+          },
+          "workflow": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "branch",
+          "job",
+          "repository",
+          "step",
+          "tier",
+          "workflow"
+        ],
+        "type": "object"
+      },
+      "api.AlertNotice": {
+        "additionalProperties": false,
+        "description": "AlertNotice is what one rule told about one job on one condition, to every destination it names: pending while one is still owed, failed where one was given up on, delivered once every one was. At is when it was first owed and SettledAt when the last was settled, empty while one is pending; both RFC 3339 in UTC.",
+        "properties": {
+          "at": {
+            "type": "string"
+          },
+          "condition": {
+            "type": "string"
+          },
+          "lease": {
+            "type": "string"
+          },
+          "rule": {
+            "type": "string"
+          },
+          "settled_at": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "condition",
+          "lease",
+          "rule",
+          "settled_at",
+          "state"
+        ],
+        "type": "object"
+      },
+      "api.AlertRule": {
+        "additionalProperties": false,
+        "description": "AlertRule is one rule.",
+        "properties": {
+          "conditions": {
+            "$ref": "#/components/schemas/api.AlertConditions"
+          },
+          "cooldown": {
+            "type": "string"
+          },
+          "in_a_row": {
+            "description": "InARow is how many of a job's runs in a row hit before it fires; Cooldown how long it then stays quiet about that job, a Go duration, empty for the default.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "match": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/api.AlertMatch"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Match is which jobs the rule is about, each field a pattern with * and ?, empty matching all; null unless every repository it could name is one the caller may see: any under an owner they see whole, or the one repository they see that it names exactly."
+          },
+          "muted_until": {
+            "description": "MutedUntil is when an operator's mute ends, RFC 3339 in UTC; empty when it is not muted.",
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "conditions",
+          "cooldown",
+          "in_a_row",
+          "match",
+          "muted_until",
+          "name"
+        ],
+        "type": "object"
+      },
+      "api.AlertsResponse": {
+        "additionalProperties": false,
+        "description": "AlertsResponse is the deployment's alert rules and the newest notices, as a person who may see some of its repositories is shown them: every rule by its name and what it fires on, its match only where every repository it could name is one they may see, and only the notices about jobs they may see. Nothing of where a notice was sent, or why one failed, is shown.",
+        "properties": {
+          "notices": {
+            "description": "Notices are the newest about jobs the caller may see, at most a hundred: what another repository holds bounds nothing of theirs.",
+            "items": {
+              "$ref": "#/components/schemas/api.AlertNotice"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "rules": {
+            "items": {
+              "$ref": "#/components/schemas/api.AlertRule"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "notices",
+          "rules"
+        ],
+        "type": "object"
+      },
       "api.ApplicationKeyResponse": {
         "additionalProperties": false,
         "description": "ApplicationKeyResponse is a key as it is listed.",
@@ -5300,6 +5473,84 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/api/v1/alerts": {
+      "get": {
+        "operationId": "getAlerts",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.AlertsResponse"
+                }
+              }
+            },
+            "description": "The deployment's alert rules and the newest notices about jobs the caller may see; read-only"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request is not one this route understands"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request carries no authentication the control plane accepts"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request is not allowed"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "this control plane does not offer what was asked"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "who the caller is, what they may see, or what they asked for could not be read just now"
+          }
+        },
+        "summary": "The deployment's alert rules and the newest notices about jobs the caller may see; read-only"
+      }
+    },
     "/api/v1/application": {
       "get": {
         "operationId": "getApplication",

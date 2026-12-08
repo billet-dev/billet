@@ -153,7 +153,7 @@ SELECT repository_id, scope, head, head_etag, head_seen_at, poll_detail, queued_
 `
 
 // Golden rebuilds: one row a repository, by GitHub's id, and the one place a rebuild of its
-// golden on a change to its default branch is decided (migration 131, #1588).
+// golden on a change to its default branch is decided (migration 132, #1588).
 func (q *Queries) ReadGoldenRebuild(ctx context.Context, repositoryID int64) (GoldenRebuild, error) {
 	row := q.db.QueryRowContext(ctx, readGoldenRebuild, repositoryID)
 	var i GoldenRebuild

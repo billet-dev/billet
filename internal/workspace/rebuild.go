@@ -44,7 +44,7 @@ const (
 	RebuildRefused RebuildOutcome = "refused"
 )
 
-// GoldenRebuild is one repository's rebuilds as the ledger records them (migration 131).
+// GoldenRebuild is one repository's rebuilds as the ledger records them (migration 132).
 type GoldenRebuild struct {
 	// RepositoryID is GitHub's id for the repository, and Scope its name when it was last
 	// watched.
