@@ -135,7 +135,7 @@ func TestARequestIsItsRequestersAloneAtTheEdge(t *testing.T) {
 		t.Fatalf("withdrawing another's request = %v, want 404", err)
 	}
 
-	if got, _ := a.GoldenRequest(t.Context(), theirs.ID); got.State != workspace.GoldenRequestRequested {
+	if got, err := a.GoldenRequest(t.Context(), theirs.ID); err != nil || got.State != workspace.GoldenRequestRequested {
 		t.Fatalf("another's request is %s after a refused withdrawal", got.State)
 	}
 
