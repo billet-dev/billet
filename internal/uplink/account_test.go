@@ -346,3 +346,41 @@ func TestAWithheldCutIsInTheReport(t *testing.T) {
 		}
 	}
 }
+
+// A CUT KEEPS ONLY THE LOSS IT WAS TAKEN ON AS ITS EVIDENCE: a delay that cuts
+// beside a blip of loss the account withholds is a delay cut, and keeps no loss
+// to judge the next cut by, since the blip ends on its own and would credit the
+// next with having helped; taken on both, the cut keeps the loss.
+func TestACutKeepsOnlyTheLossItWasTakenOn(t *testing.T) {
+	t.Parallel()
+
+	for name, c := range map[string]struct {
+		loss  account
+		cause Cause
+		kept  bool
+	}{
+		"the loss the line's own": {lineAccount, CauseDelay, false},
+		// COULD NOT TELL, the loss cuts a round before the delay fills its window.
+		"the loss could not tell": {account{}, CauseLoss, true},
+	} {
+		ctl := atLine(400)
+		ctl.Down.Rate, ctl.Down.Limit, ctl.Down.loss = 400, 400, c.loss
+		ctl.Down.lastRaise = at(0)
+
+		cause := CauseNone
+		for n, lost := range []string{"a", "b", "a"} {
+			ctl.Step(probed(n, 5, 400, of3(40*time.Millisecond, true, lost)))
+
+			if ctl.Cause != CauseNone {
+				cause = ctl.Cause
+
+				break
+			}
+		}
+
+		if cause != c.cause || (ctl.Down.cutTally != nil) != c.kept {
+			t.Errorf("%s: a delay beside a blip of loss cut on %v keeping loss evidence %t, want %v and %t",
+				name, cause, ctl.Down.cutTally != nil, c.cause, c.kept)
+		}
+	}
+}
