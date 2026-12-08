@@ -4,19 +4,23 @@
 # its node ran, and a resume under another refuses it for good. The node takes a new build
 # only when it restarts, not when the link moves, so a relink whose restart never ran (a
 # converge that failed between the two) leaves suspensions made since under the old build.
-# So on every converge of a Firecracker host, before the link, this role asks billet whether
-# the node's own records hold a suspension the build it links would strand, and refuses the
-# converge unless the inventory says to go on (billet_converge_allow_suspended). Nothing else
-# is held: the question is here, where the VMM changes, and nowhere else.
+# So on every converge of a Firecracker host, before the link, this role looks at the node's
+# own records and, where they hold anything, asks billet whether a suspension there would be
+# stranded by the build it links, and refuses the converge unless the inventory says to go on
+# (billet_converge_allow_suspended). Nothing else is held: the question is here, where the VMM
+# changes, and nowhere else.
+#
+# THE ROLE'S OWN LOOK FIRST: a node with no generations directory, or an empty one, holds no
+# suspension and has none in flight (a suspension makes its generation's directory before its
+# jail records it, and before anything else of it), so it goes on and nothing is asked. A
+# directory that holds anything, or that find could not read, is asked about.
 #
 # WHAT IS ASKED: `billet node suspensions`, which reads the generations under the node's
 # state directory, never the control plane, and answers clear only when it proved none is
-# stranded; a generation it cannot read, or one mid-capture, is unknown. Its answer, schema
-# 1, decides whenever it gives one. Without it (a release older than the verb, which says
-# `unexpected argument "suspensions"`, no executable to ask, or an answer that is not
-# billet's) the role's own look decides: a node with no generations directory, or an empty
-# one, goes on; anything else holds, a directory find could not read included, because a
-# could-not-tell never reads as none.
+# stranded; a generation it cannot read, or one mid-capture, is unknown. Only billet's clear
+# (schema 1) lets the converge go on; anything else holds: stranded, unknown, a release older
+# than the verb (`unexpected argument "suspensions"`), no executable to ask, a timeout, or an
+# answer that is not billet's, because a could-not-tell never reads as none.
 #
 # A DRY RUN reports what a real converge would hold and fails nothing: it installs no
 # Firecracker, so billet has no candidate build to judge records against.
@@ -81,7 +85,9 @@
   failed_when: false
   check_mode: false
   become: "{{ billet_suspensions_become | default(true) | bool }}"
-  when: billet_exclusion_answerer | default('') | length > 0
+  when:
+    - billet_suspensions_records | bool
+    - billet_exclusion_answerer | default('') | length > 0
 
 # A PARSE THAT CANNOT RAISE: half an answer that begins with a brace is no answer, never a
 # templating error, which would fail the converge even where the inventory lets it go on.
@@ -107,9 +113,8 @@
     billet_suspensions_stderr: "{{ (billet_suspensions_raw.stderr | default('') | trim)[-300:] }}"
   ansible.builtin.set_fact:
     billet_suspensions_held: >-
-      {{ (billet_suspensions_parsed.get('verdict') != 'clear')
-         if billet_suspensions_answered | bool
-         else billet_suspensions_records | bool }}
+      {{ billet_suspensions_records | bool
+         and not (billet_suspensions_answered | bool and billet_suspensions_parsed.get('verdict') == 'clear') }}
     billet_suspensions_why: >-
       {{ ('workspaces ' ~ (billet_suspensions_parsed.get('stranded', []) | map(attribute='workspace') | join(', '))
            ~ ' captured under another Firecracker build')
