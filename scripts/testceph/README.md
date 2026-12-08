@@ -28,4 +28,8 @@ All run as root on the reference host, under its lock, by hand; `rehearse.sh` ru
 
 ## Measured
 
+A ceph.conf's fsid decides nothing about which cluster a client reaches: on the reference host on 2026-12-08 (Ceph 20.2.3 client), a conf naming production's monitors with another fsid, or none, reached production, `ceph fsid` answering production's fsid and `rbd ls` and `rados lspools` its images and pools, each exit 0 in about 330 ms (`testceph-fsid-probe.sh`). So `realsandbox.Ceph` asks the cluster itself its fsid and refuses one that does not answer the fsid its conf names, which it holds apart from production's.
+
+Brought up on the reference host on 2026-12-08 (Ceph 20.2.3, `quay.io/ceph/ceph:v20`), it settled in one round of 3028 ms. Its first import, of `ubuntu-2404-x64@g20261206032237` (107 GiB provisioned, all of it allocated in production), took 231 s whole and sparse with production read at idle I/O priority, and landed 66 GiB: the OSD held 69.5 GB more by its own count and its file on md0 grew 68.8 GB, while production's image listing read the same before and after.
+
 A fresh OSD's file has about 420 MB allocated by its mkfs, and the OSD places its first data there, so a small import grows the OSD's count but not its file (2026-12-08, `rehearse.sh` on billet-testenv: 257 MiB of random bytes, the file's allocation unchanged). The import says both.

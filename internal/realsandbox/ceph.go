@@ -75,7 +75,8 @@ const defaultCephConf = "/etc/ceph/ceph.conf"
 // names its cluster's fsid, so a pool renamed or a conf copied to another path is still
 // known for production's; and the cluster the conf reaches is asked its fsid, as the test's
 // own identity, which must answer and answer the one its conf names, since a conf's fsid is
-// only what it says. Ceph's own environment (CEPH_ARGS, CEPH_CONF, CEPH_KEYRING,
+// only what it says: a conf naming production's monitors and another fsid, or none, reached
+// production (measured 2026-12-08 on the reference host, Ceph 20.2.3, scripts/testceph). Ceph's own environment (CEPH_ARGS, CEPH_CONF, CEPH_KEYRING,
 // CEPH_CLUSTER), which would reach another cluster than the conf names, is refused. The user
 // is billet's default where none is named, as the store's own client defaults it, so the
 // cluster is asked as the identity the test then uses. A test with nothing named is skipped
