@@ -55,7 +55,7 @@ jobs:
   # pull request whose paths cannot reach a family skips its jobs. A push, and
   # anything the script cannot establish, selects every family.
   changes:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     outputs:
       schema: ${{ steps.scope.outputs.schema }}
       host_lifecycle: ${{ steps.scope.outputs.host_lifecycle }}
@@ -79,7 +79,7 @@ jobs:
           CI_EVENT: ${{ github.event_name }}
         run: scripts/ci-scope.sh >>"$GITHUB_OUTPUT"
   test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     # id-token only for the coverage upload's OIDC proof (the Codecov step below).
     permissions:
       contents: read
@@ -102,7 +102,8 @@ jobs:
     # Raise it again when the suite grows; do not trim tests to fit it. Over the
     # 36 runs to 2026-11-28 it took 30.9 minutes at the median, 34.2 at p90 and
     # 36.2 at most, under four minutes from the edge, so it is 50.
-    timeout-minutes: 50
+    # TRIAL ONLY: 100, to measure the whole suite on a 4-vCPU hosted runner.
+    timeout-minutes: 100
 
     # NO DATABASE SERVICE HERE. The suites gated on BILLET_TEST_POSTGRES_DSN
     # (internal/state's backend tests, the capacity suite's ledger conformance,
@@ -389,7 +390,7 @@ jobs:
   # test job leaves the package out (its Test step says how a rename is caught there).
   # Coverage is uploaded from every shard and job, and Codecov merges a commit's uploads.
   test-replay:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
       id-token: write
@@ -499,7 +500,7 @@ jobs:
   test-postgres:
     needs: changes
     if: needs.changes.outputs.postgres == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     # 45: the command suite moved to test-postgres-command, so this job is the
     # ledger backend and the capacity suite with their own 20m bounds; the
     # sibling job's note applies here too -- raise it when the suite grows, do not
@@ -659,7 +660,7 @@ jobs:
   test-postgres-command:
     needs: changes
     if: needs.changes.outputs.postgres_command == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -785,7 +786,7 @@ jobs:
   test-postgres-retirement:
     needs: changes
     if: needs.changes.outputs.postgres_retirement == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 75
     strategy:
       fail-fast: false
@@ -896,7 +897,7 @@ jobs:
   lint:
     needs: changes
     if: needs.changes.outputs.lint == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     # golangci-lint alone may take fifteen minutes on a cold, loaded guest (see
     # run.timeout in .golangci.yml), and this job also runs the analyzers, every
     # cross build and sqlc diff.
@@ -981,7 +982,7 @@ jobs:
   # it is actually about, and `go install` fetches through proxy.golang.org,
   # which is a cache rather than a redirect to the same CDN.
   release-config:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       # The whole history, for scripts/check-module-sources.sh: see the test job.
@@ -1022,7 +1023,7 @@ jobs:
   retirement-selection:
     needs: [changes, host-lifecycle]
     if: needs.changes.outputs.host_lifecycle == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v6
@@ -1047,7 +1048,7 @@ jobs:
   gate-binaries:
     needs: changes
     if: needs.changes.outputs.host_lifecycle == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
@@ -1112,7 +1113,7 @@ jobs:
     # or 1.9 GiB, policy took 22.6 minutes against 17.9, and the longest group,
     # retirement-parity-network, took 32.0 against 31.9. ci-usage reports each
     # group's use on every run, so a group that outgrows its runner shows there.
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     # The former retirement group reached 36 minutes before request coverage
     # on 46fcafa (2026-09-14). Partition its parser, routes, compatibility,
     # retained continuation, recovery and 3c settled callers. The 64 request
@@ -1610,7 +1611,7 @@ jobs:
   package-lifecycle:
     needs: changes
     if: needs.changes.outputs.package_lifecycle == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     # The unit sandbox leg added about a minute to a job measured at 6m41s
     # with it (2026-10-21), well inside the thirty the package legs had.
     timeout-minutes: 30
@@ -1676,7 +1677,7 @@ jobs:
     # configured against a name that embeds the pin would silently stop being
     # satisfied on the next version bump.
     name: terraform (${{ matrix.label }})
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     # THE JOB IS BOUND BY THE NETWORK, not the CPU. On 2026-10-17, with the
     # pool's internet share shaped to 150 Mbit/s and every concurrent job pulling
     # through it, three attempts in a row were cancelled at 15 minutes with
@@ -1806,7 +1807,7 @@ jobs:
   terraform-consumer-floor:
     needs: changes
     if: needs.changes.outputs.terraform_consumer_floor == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
@@ -1841,7 +1842,7 @@ jobs:
   terraform-lint:
     needs: changes
     if: needs.changes.outputs.terraform_lint == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
@@ -1878,7 +1879,7 @@ jobs:
   app:
     needs: changes
     if: needs.changes.outputs.app == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6
@@ -1905,7 +1906,7 @@ jobs:
   replay:
     needs: changes
     if: needs.changes.outputs.replay == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6
@@ -1921,7 +1922,7 @@ jobs:
   # broken cross-reference or a page missing from the toctree fails here rather
   # than publishing.
   docs:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
         with:
@@ -1942,7 +1943,7 @@ jobs:
   # owner, a copyright holder or a bot opened, pass at once, so the job costs only
   # a clone there.
   dco:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
         with:
@@ -1976,7 +1977,7 @@ jobs:
   # required check blocks the merge with nothing saying why.
   verify-all-checks:
     name: Verify All Checks Passed
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs:
       [
         changes,
