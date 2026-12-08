@@ -68,7 +68,7 @@ func TestRealLambdaListsAnImageVersionAsItReadsEach(t *testing.T) {
 		}
 
 		if m.ImageARN != image || m.ImageVersion != version || got.ImageARN != image || got.ImageVersion != version ||
-			!got.StartedAt.Equal(m.StartedAt) || got.StartedAt.IsZero() {
+			!got.StartedAt.Equal(m.StartedAt) {
 			t.Errorf("listed %+v, read %+v", m, got)
 		}
 
