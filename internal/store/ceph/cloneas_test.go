@@ -144,44 +144,128 @@ func TestACrossKeyCloneNeedsTwoKeysAndASource(t *testing.T) {
 	}
 }
 
-// A KEY'S BYTES ARE WHAT RBD COUNTS FOR THE IMAGE ITS POINTER NAMES (#1720): one key's
-// current image, summed over its rows; a key asked for with no pointer is left out, and
-// another key's image is not counted.
-func TestAKeysBytesAreItsPointersImage(t *testing.T) {
+// A KEY'S BYTES ARE EVERY GENERATION IT HOLDS AND THE WRITER EACH WAS PUBLISHED FROM (#1720):
+// a generation is a clone of its writer's snapshot and the writer goes to the trash, where
+// rbd du cannot see it, so the writer's own bytes are counted as it is snapshotted and
+// recorded with its generation. A superseded generation still in the pool counts; one
+// recorded without its writer's count makes its key short, never zero; a compacted one
+// holds its bytes itself; a record that does not read is counted.
+func TestAKeysBytesAreItsGenerationsAndTheirWriters(t *testing.T) {
 	t.Parallel()
 
 	f := newCacheFake()
 	c := cacheClient(t, f)
-	ref, other := "acme/api/sticky-ref/0a1b/deps", "acme/api/sticky/deps"
+	ref, other, unrecorded := "acme/api/sticky-ref/0a1b/deps", "acme/api/sticky/deps", "acme/api/sticky-ref/0c1d/deps"
 
-	publishOne(t, c, ref)
-	publishOne(t, c, other)
+	first := publishWriting(t, c, f, ref, "", 2<<30)
+	second := publishWriting(t, c, f, ref, first.Generation, 1<<30)
+	publishWriting(t, c, f, other, "", 5<<30)
+	// NO COUNT FROM RBD: published all the same, its record without one.
+	old := publishWriting(t, c, f, unrecorded, "", -1)
 
-	var pointer cachePointer
-	if err := json.Unmarshal([]byte(f.metadata[c.cacheIndex()][pointerKey(ref)]), &pointer); err != nil {
-		t.Fatalf("decode pointer: %v", err)
+	var record cachePointer
+	if err := json.Unmarshal([]byte(f.metadata[c.cacheIndex()][generationKey(ref, second.Generation)]),
+		&record); err != nil || record.OwnBytes == nil || *record.OwnBytes != 1<<30 {
+		t.Fatalf("the generation's record = %+v, %v; want its writer's 1 GiB", record, err)
 	}
 
-	var otherPointer cachePointer
-	if err := json.Unmarshal([]byte(f.metadata[c.cacheIndex()][pointerKey(other)]), &otherPointer); err != nil {
-		t.Fatalf("decode the other pointer: %v", err)
+	image := func(handle string) string { return strings.TrimPrefix(handle, c.cfg.CachePool+"/") }
+	f.usage = map[string]int64{image(first.Handle): 100 << 20, image(second.Handle): 50 << 20,
+		image(old.Handle): 10 << 20}
+	f.metadata[c.cacheIndex()][cacheMetaPrefix+"generation.unreadable"] = "{not json"
+
+	// A GENERATION EVICTION REMOVED, its record not yet: its image is gone, so it holds
+	// nothing, whatever its writer held.
+	gone, five := c.cfg.CachePool+"/cache-g-gone", int64(5<<30)
+	evicted, err := json.Marshal(cachePointer{Key: ref, Generation: "gone", Handle: gone, OwnBytes: &five})
+	if err != nil {
+		t.Fatal(err)
 	}
 
-	f.usage = map[string]int64{
-		strings.TrimPrefix(pointer.Handle, c.cfg.CachePool+"/"):      3 << 30,
-		strings.TrimPrefix(otherPointer.Handle, c.cfg.CachePool+"/"): 9 << 30,
-	}
-	// A RECORD THAT DOES NOT READ is counted, never taken for none.
-	f.metadata[c.cacheIndex()][cacheMetaPrefix+"pointer.unreadable"] = "{not json"
+	f.metadata[c.cacheIndex()][generationKey(ref, "gone")] = string(evicted)
 
-	bytes, unreadable, err := c.KeyBytes(t.Context(), []string{ref, "acme/api/sticky-ref/none/deps"})
-	if err != nil || unreadable != 1 {
-		t.Fatalf("KeyBytes: %v, %d unreadable; want one", err, unreadable)
+	count, err := c.KeyBytes(t.Context(), []string{ref, unrecorded, "acme/api/sticky-ref/none/deps"})
+	if err != nil || count.Unreadable != 1 {
+		t.Fatalf("KeyBytes: %+v, %v; want one record unreadable", count, err)
 	}
 
-	if len(bytes) != 1 || bytes[ref] != 3<<30 {
-		t.Fatalf("KeyBytes = %v; want only the ref's 3 GiB", bytes)
+	if want := int64(2<<30 + 100<<20 + 1<<30 + 50<<20); count.Bytes[ref] != want || count.Short[ref] {
+		t.Fatalf("the ref's bytes = %d, short %v; want %d, whole", count.Bytes[ref], count.Short[ref], want)
 	}
+
+	if !count.Short[unrecorded] || count.Bytes[unrecorded] != 10<<20 {
+		t.Fatalf("a key whose generation has no writer's count = %+v; want its image's 10 MiB, short", count)
+	}
+
+	if _, ok := count.Bytes[other]; ok || len(count.Short) != 1 {
+		t.Fatalf("KeyBytes = %+v; want only the keys asked about, one short", count)
+	}
+
+	// A COMPACTED GENERATION holds what it has itself, and keeps no writer.
+	compacted := candidateVolume(t, c, f, true)
+	f.writes[compacted.Handle] = 7 << 30
+
+	lease, fence, err := c.AcquireWriter(t.Context(), compacted.Key, "compacting", time.Hour)
+	if err != nil {
+		t.Fatalf("AcquireWriter: %v", err)
+	}
+
+	candidate, err := c.Snapshot(t.Context(), compacted)
+	if err != nil || candidate.OwnBytes == nil || *candidate.OwnBytes != 0 {
+		t.Fatalf("a compacted candidate = %+v, %v; want no writer's bytes of its own", candidate, err)
+	}
+
+	if err := c.PublishCAS(t.Context(), compacted.Key, compacted.Generation, candidate, lease, fence); err != nil {
+		t.Fatalf("PublishCAS: %v", err)
+	}
+}
+
+// publishWriting publishes one generation of key, cloned from expected's or made new where
+// expected is empty, whose writer rbd says holds written bytes itself, or could not say
+// where written is negative; it answers the candidate.
+func publishWriting(
+	t *testing.T, c *Client, f *cacheFake, key, expected string, written int64,
+) storecontract.Candidate {
+	t.Helper()
+
+	var (
+		volume storecontract.Volume
+		err    error
+	)
+
+	if expected == "" {
+		volume, err = c.Create(t.Context(), key, 1<<30)
+	} else {
+		volume, err = c.Clone(t.Context(), key, "")
+	}
+
+	if err != nil {
+		t.Fatalf("a volume of %s: %v", key, err)
+	}
+
+	if f.writes == nil {
+		f.writes = map[string]int64{}
+	}
+
+	if written >= 0 {
+		f.writes[volume.Handle] = written
+	}
+
+	lease, fence, err := c.AcquireWriter(t.Context(), key, "default-branch", time.Hour)
+	if err != nil {
+		t.Fatalf("AcquireWriter %s: %v", key, err)
+	}
+
+	candidate, err := c.Snapshot(t.Context(), volume)
+	if err != nil {
+		t.Fatalf("Snapshot %s: %v", key, err)
+	}
+
+	if err := c.PublishCAS(t.Context(), key, expected, candidate, lease, fence); err != nil {
+		t.Fatalf("PublishCAS %s: %v", key, err)
+	}
+
+	return candidate
 }
 
 // publishOne publishes one generation of key and answers it.

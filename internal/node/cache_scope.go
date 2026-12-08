@@ -6,7 +6,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/junioryono/billet/internal/config"
@@ -160,20 +162,42 @@ func (s *CacheService) stickyRefKey(session *cacheSession, arch, ref, key string
 // session's lease and repository, which sessionAuthorityFor answers only once proven: an
 // unproven job reads the default branch's, as before. A provisional answer, given before
 // the job was bound, is enough to read by.
+//
+// run is the run the job's sticky-disk action says it is in, the guest's word, which only
+// says where the plane looks before the job is bound; the plane answers for it only once
+// GitHub's record of that run names this lease's runner, so a run of another pull request
+// reads nothing of its.
 func (s *CacheService) stickyRefReads(
-	ctx context.Context, session *cacheSession, arch, key string,
+	ctx context.Context, session *cacheSession, arch, key string, run int64,
 ) ([]string, string, bool) {
 	if sessionPolicy(session) != config.CachePublishRefScoped {
 		return nil, "", false
 	}
 
-	authority, ok := s.sessionAuthorityFor(ctx, session, authorityCall{})
+	authority, ok := s.sessionAuthorityFor(ctx, session, authorityCall{runHint: run})
 	if !ok || !pullMergeRef.MatchString(authority.Ref) {
 		return nil, "", false
 	}
 
 	return []string{s.stickyRefKey(session, arch, authority.Ref, key),
 		s.cacheKeyFor(session, config.CacheSticky, arch, key)}, authority.Ref, true
+}
+
+// stickyRunHint is the run a sticky disk's attach says its job is in, by the header its
+// action sends (#1720): a positive decimal, or 0, which asks nothing of it.
+func stickyRunHint(r *http.Request) int64 {
+	value := r.Header.Get("X-Billet-Run")
+	if value == "" || len(value) > 16 || value[0] == '0' ||
+		strings.TrimLeft(value, "0123456789") != "" {
+		return 0
+	}
+
+	run, err := strconv.ParseInt(value, 10, 64)
+	if err != nil {
+		return 0
+	}
+
+	return run
 }
 
 // authorisesRefPublication says a completed job may publish a ref-scoped sticky disk of

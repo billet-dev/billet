@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -94,6 +95,10 @@ func TestARealCrossKeyClonePublishesUnderItsTarget(t *testing.T) {
 		t.Fatalf("RenewActive of the clone: %v", err)
 	}
 
+	// THE JOB'S WRITES, through its filesystem, so the publication's check still holds.
+	const written = 16 << 20
+	realWriteInto(t, clone.Device, written)
+
 	targetGeneration := realPublish(t, c, clone, "")
 
 	if current, err := c.Current(t.Context(), target); err != nil || current != targetGeneration {
@@ -105,14 +110,41 @@ func TestARealCrossKeyClonePublishesUnderItsTarget(t *testing.T) {
 	}
 
 	// WHAT THE POOL HOLDS FOR EACH, by a real `rbd du`: the base's whole filesystem, and the
-	// target's own writes over it, which a fresh ext4's journal replay may make some of.
-	bytes, unreadable, err := c.KeyBytes(t.Context(), []string{base, target})
-	if err != nil || unreadable != 0 || bytes[base] <= 0 {
-		t.Fatalf("KeyBytes = %v, %d unreadable, %v; want the base's bytes counted", bytes, unreadable, err)
+	// target's own writes over it, held by the writer its generation keeps in the trash.
+	count, err := c.KeyBytes(t.Context(), []string{base, target})
+	if err != nil || count.Unreadable != 0 || len(count.Short) != 0 || count.Bytes[base] <= 0 ||
+		count.Bytes[target] < written {
+		t.Fatalf("KeyBytes = %+v, %v; want both counted whole, the base's above nothing and the target's at "+
+			"least the %d bytes written into it", count, err, written)
 	}
 
-	t.Logf("MEASURED: the pool holds %d bytes for the base and %d for the target's clone of it", bytes[base],
-		bytes[target])
+	t.Logf("MEASURED: the pool holds %d bytes for the base and %d for the target's clone of it, %d written",
+		count.Bytes[base], count.Bytes[target], written)
+}
+
+// realWriteInto writes size random bytes into a file on device's filesystem, synced, and
+// unmounts it.
+func realWriteInto(t *testing.T, device string, size int) {
+	t.Helper()
+
+	mount := t.TempDir()
+	if out, err := exec.CommandContext(t.Context(), "mount", device, mount).CombinedOutput(); err != nil {
+		t.Fatalf("mount %s: %v: %s", device, err, out)
+	}
+
+	data := make([]byte, size)
+	if _, err := rand.Read(data); err != nil {
+		t.Fatal(err)
+	}
+
+	err := os.WriteFile(filepath.Join(mount, "written"), data, 0o600)
+	if out, uerr := exec.CommandContext(context.WithoutCancel(t.Context()), "umount", mount).CombinedOutput(); uerr != nil {
+		t.Fatalf("umount %s: %v: %s", mount, uerr, out)
+	}
+
+	if err != nil {
+		t.Fatalf("write into %s: %v", device, err)
+	}
 }
 
 // realPublish snapshots volume and publishes it under its key, expecting expected, and

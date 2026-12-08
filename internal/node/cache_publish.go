@@ -260,9 +260,9 @@ func (s *CacheService) publishDeferred(
 			s.persistSession(session))
 	}
 	journal.Phase = phasePublished
-	s.log.Info("published a cache a default-branch job wrote", "instance", session.instance,
+	s.log.Info("published a cache a proved job wrote", "instance", session.instance,
 		"slot", slot, "key", key, "generation", candidate.Generation,
-		"job", attachment.Intent.JobID)
+		"job", attachment.Intent.JobID, "ref", attachment.Ref)
 
 	return true, s.persistSession(session)
 }
@@ -700,7 +700,8 @@ func (s *CacheService) SettleCompleted(
 	if !defaultAllowed && !refAllowed {
 		s.log.Info("a completed job's caches will not publish", "instance", instance,
 			"policy", sessionPolicy(session), "succeeded", succeeded, "proven", authority.Proven,
-			"publish_default", authority.PublishDefault, "event", authority.Event, "ref", authority.Ref)
+			"provisional", authority.Provisional, "publish_default", authority.PublishDefault,
+			"write_own_ref", authority.WriteOwnRef, "event", authority.Event, "ref", authority.Ref)
 
 		return nil
 	}
@@ -726,10 +727,17 @@ func (s *CacheService) SettleCompleted(
 
 		return s.SettleDocker(ctx, instance, succeeded)
 	}
-	for _, attachment := range session.slots {
-		if attachment != nil && !attachment.Docker && attachment.Deferred && attachment.Ready &&
-			attachmentPublishes(session, attachment, authority) {
+	for slot, attachment := range session.slots {
+		if attachment == nil || attachment.Docker || !attachment.Deferred || !attachment.Ready {
+			continue
+		}
+
+		if attachmentPublishes(session, attachment, authority) {
 			attachment.Intent = intent
+		} else {
+			s.log.Info("a completed job's sticky disk will not publish: its job may not write its key",
+				"instance", instance, "slot", slot, "key", attachment.Volume.Key, "ref", attachment.Ref,
+				"job_ref", authority.Ref)
 		}
 	}
 	err := s.persistSession(session)

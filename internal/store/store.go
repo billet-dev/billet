@@ -64,8 +64,8 @@ func (v Volume) LeaseKey() string {
 }
 
 // CrossKeyCloner clones one key's generation into a writable volume of another key
-// (#1720): a pull request's first job reads its base's or the default branch's
-// generation and publishes under its own ref. The volume's Key is target, its Source
+// (#1720): a pull request's first job reads the default branch's generation and
+// publishes under its own ref. The volume's Key is target, its Source
 // source and its Generation source's generation cloned, which its active lease, held
 // under source, keeps from eviction until the volume is snapshotted or discarded.
 // Optional: a store without it starts a ref cold.
@@ -85,6 +85,11 @@ type Candidate struct {
 	Generation string
 	Handle     string
 	Filesystem Filesystem
+	// OwnBytes is what the writes of the volume it was made from hold in its store, as
+	// the store counted them as it made it, the generation the volume was cloned from not
+	// among them; nil where the store did not count them. A report's, never a
+	// decision's (#1720).
+	OwnBytes *int64 `json:",omitempty"`
 }
 
 // Filesystem is the metadata proved immediately before a candidate is published.

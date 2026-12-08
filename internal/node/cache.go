@@ -2002,7 +2002,31 @@ func (s *CacheService) attach(w http.ResponseWriter, r *http.Request, session *c
 	// branch's, cloned into its own ref; anything unproven reads as before. ASKED BEFORE
 	// THE SESSION'S LOCK, since the answer may wait for the job's binding, which nothing
 	// else of the session should.
-	refReads, ref, refProven := s.stickyRefReads(ctx, session, request.Architecture, request.Key)
+	//
+	// THE CHEAP REFUSALS FIRST, so a refused attach never waits for the binding; each is
+	// made again under the lock.
+	if !sessionSetting(session, config.CacheSticky).Enabled {
+		http.Error(w, "sticky disks are off for this job", http.StatusForbidden)
+
+		return
+	}
+
+	if err := lockCacheSession(ctx, session); err != nil {
+		http.Error(w, "cache unavailable", http.StatusServiceUnavailable)
+
+		return
+	}
+
+	full := !slices.Contains(session.slots[:], nil)
+	session.mu.Unlock()
+
+	if full {
+		http.Error(w, "this job already attached five cache volumes", http.StatusConflict)
+
+		return
+	}
+
+	refReads, ref, refProven := s.stickyRefReads(ctx, session, request.Architecture, request.Key, stickyRunHint(r))
 
 	if err := lockCacheSession(ctx, session); err != nil {
 		http.Error(w, "cache unavailable", http.StatusServiceUnavailable)
@@ -2118,7 +2142,7 @@ func (s *CacheService) attach(w http.ResponseWriter, r *http.Request, session *c
 				clearErr = s.persistSession(session)
 				if clearErr != nil {
 					session.slots[slot] = &cacheAttachment{
-						Volume: volume, Publication: request.Publication, WritesLost: lost,
+						Volume: volume, Publication: request.Publication, WritesLost: lost, Ref: ref,
 					}
 				}
 			}

@@ -23,8 +23,8 @@ type refStore struct {
 	*fakeCacheStore
 	generations map[string]string
 	// read is every key a Clone was asked of; clonedAs every CloneAs, source>target;
-	// publishedKeys every key a publication was asked of.
-	read, clonedAs, publishedKeys []string
+	// publishedKeys every key a publication was asked of, and won every key one moved.
+	read, clonedAs, publishedKeys, won []string
 }
 
 func newRefStore(generations map[string]string) *refStore {
@@ -81,6 +81,7 @@ func (r *refStore) PublishCAS(
 	}
 
 	r.generations[key] = candidate.Generation
+	r.won = append(r.won, key)
 
 	return nil
 }
@@ -180,8 +181,8 @@ func TestAPullRequestsNextJobReadsItsOwnRef(t *testing.T) {
 }
 
 // NO OTHER REF READS A PULL REQUEST'S GENERATION (#1720): the default branch reads and
-// publishes its own key alone, and another pull request reads its own ref's, its base's and
-// the default branch's, never the first one's.
+// publishes its own key alone, and another pull request reads its own ref's and the
+// default branch's, never the first one's.
 func TestAPullRequestsGenerationIsReadByItsRefAlone(t *testing.T) {
 	t.Parallel()
 
@@ -216,8 +217,10 @@ func TestAPullRequestsGenerationIsReadByItsRefAlone(t *testing.T) {
 
 		endSession(t, service, instance, pullAuthority(pr8Ref))
 
-		if !slices.Equal(storage.publishedKeys, []string{refKey(pr8Ref)}) || storage.generations[pr7] != "g-pr7" {
-			t.Fatalf("published %v, pull request 7's now %q", storage.publishedKeys, storage.generations[pr7])
+		if !slices.Equal(storage.publishedKeys, []string{refKey(pr8Ref)}) ||
+			!slices.Equal(storage.won, []string{refKey(pr8Ref)}) || storage.generations[pr7] != "g-pr7" {
+			t.Fatalf("published %v, moved %v, pull request 7's now %q", storage.publishedKeys, storage.won,
+				storage.generations[pr7])
 		}
 	})
 }
@@ -370,8 +373,8 @@ func TestAProvisionalAnswerReadsItsOwnRef(t *testing.T) {
 
 	endSession(t, service, instance, pullAuthority(pr7Ref))
 
-	if !slices.Equal(storage.publishedKeys, []string{refKey(pr7Ref)}) {
-		t.Fatalf("published %v; want its own ref's, on the bound answer", storage.publishedKeys)
+	if !slices.Equal(storage.won, []string{refKey(pr7Ref)}) {
+		t.Fatalf("moved %v; want its own ref's, on the bound answer", storage.won)
 	}
 }
 
@@ -395,8 +398,11 @@ func TestARefsDiskIsPublishedByTheNextProcess(t *testing.T) {
 
 	endSession(t, second, instance, pullAuthority(pr7Ref))
 
-	if !slices.Equal(storage.publishedKeys, []string{refKey(pr7Ref)}) {
-		t.Fatalf("the next process published %v; want its own ref's", storage.publishedKeys)
+	// MOVED, AND EXPECTING NOTHING: a volume the next process read without its source would
+	// expect the default branch's generation, and lose its compare-and-swap.
+	if !slices.Equal(storage.won, []string{refKey(pr7Ref)}) || !slices.Equal(storage.publishExpected, []string{""}) {
+		t.Fatalf("the next process moved %v expecting %q; want its own ref's, expecting nothing", storage.won,
+			storage.publishExpected)
 	}
 }
 

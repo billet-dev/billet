@@ -19,7 +19,7 @@ import (
 // poolStatusReader is what `billet cache status --json` asks: the Ceph store, or a test's.
 type poolStatusReader interface {
 	KeyGenerations(ctx context.Context) (ceph.GenerationReport, error)
-	KeyBytes(ctx context.Context, keys []string) (map[string]int64, int, error)
+	KeyBytes(ctx context.Context, keys []string) (ceph.KeyByteCount, error)
 	PoolFill(ctx context.Context) (ceph.PoolReading, error)
 	FillTarget() float64
 	Threshold(reading ceph.PoolReading) float64
@@ -66,9 +66,11 @@ type poolStatus struct {
 	Repositories       []repositoryStatus `json:"repositories"`
 	RepositoriesUnread string             `json:"repositories_unread,omitempty"`
 	// RefBytesUnread says why the bytes of pull requests' ref-scoped sticky disks
-	// (#1720) were not read, and no repository's ref_bytes is given.
-	RefBytesUnread string      `json:"ref_bytes_unread,omitempty"`
-	Keys           []keyStatus `json:"keys"`
+	// (#1720) were not read, and no repository's ref_bytes is given. RefRecordsUnread is
+	// how many generation records could not be read, which makes every ref_bytes at least.
+	RefBytesUnread   string      `json:"ref_bytes_unread,omitempty"`
+	RefRecordsUnread int         `json:"ref_records_unread,omitempty"`
+	Keys             []keyStatus `json:"keys"`
 }
 
 type poolFillStatus struct {
@@ -91,9 +93,10 @@ type repositoryStatus struct {
 	LastUsed    *time.Time `json:"last_used,omitempty"`
 	// RefKeys is how many of its keys are pull requests' ref-scoped sticky disks, and
 	// RefBytes what the pool holds for them (#1720): bounded by age and the pool's fill
-	// until a quota is.
-	RefKeys  int    `json:"ref_keys,omitempty"`
-	RefBytes *int64 `json:"ref_bytes,omitempty"`
+	// until a quota is; at least so many where RefBytesAtLeast says a count fell short.
+	RefKeys         int    `json:"ref_keys,omitempty"`
+	RefBytes        *int64 `json:"ref_bytes,omitempty"`
+	RefBytesAtLeast bool   `json:"ref_bytes_at_least,omitempty"`
 }
 
 type keyStatus struct {
@@ -199,26 +202,25 @@ func reportPoolJSON(ctx context.Context, w io.Writer, cfg *config.Config) error 
 	}
 
 	if len(refKeys) > 0 {
-		bytes, unreadable, err := client.KeyBytes(ctx, refKeys)
-
-		switch {
-		case err != nil:
-			status.RefBytesUnread = err.Error()
-		case unreadable > 0:
-			status.RefBytesUnread = fmt.Sprintf("%d pointer record(s) could not be read", unreadable)
-		}
-
+		grouped := map[string][]string{}
 		for _, k := range refKeys {
 			name, _ := node.CacheKeyRepository(namespace, k)
+			grouped[name] = append(grouped[name], k)
+		}
+
+		count, err := client.KeyBytes(ctx, refKeys)
+		if err != nil {
+			status.RefBytesUnread = err.Error()
+		}
+
+		status.RefRecordsUnread = count.Unreadable
+
+		for name, ref := range sumRefBytes(grouped, count) {
 			sum := byRepository[name]
-			sum.RefKeys++
+			sum.RefKeys = ref.keys
 
-			if status.RefBytesUnread == "" {
-				if sum.RefBytes == nil {
-					sum.RefBytes = new(int64)
-				}
-
-				*sum.RefBytes += bytes[k]
+			if err == nil {
+				sum.RefBytes, sum.RefBytesAtLeast = &ref.bytes, ref.atLeast
 			}
 		}
 	}

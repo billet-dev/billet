@@ -50,20 +50,40 @@ type GenerationReport struct {
 	Unreadable int
 }
 
-// KeyBytes is how many bytes the pool holds for each of keys, by rbd's own count of the
-// image its pointer names and that image's snapshots: one `rbd du` for the pool, whatever
-// it holds, and one read of the index (#1720). A key with no pointer, or whose image rbd
-// does not list, is left out; a pointer that cannot be read leaves its key out and is
-// counted in unreadable.
-func (c *Client) KeyBytes(ctx context.Context, keys []string) (map[string]int64, int, error) {
-	bytes := map[string]int64{}
+// KeyByteCount is what the pool holds for some keys, by rbd's own count (#1720).
+type KeyByteCount struct {
+	// Bytes is each key's: of every generation of it the pool still holds, the objects
+	// the generation's image holds itself and those of the writer it was published from,
+	// which it keeps in the trash. A key with none is left out.
+	Bytes map[string]int64
+	// Short names each key a generation of which was recorded without its writer's
+	// count, so whose bytes are at least what Bytes says.
+	Short map[string]bool
+	// Unreadable is how many generation records could not be read, whose key cannot
+	// be told, so any count may be low.
+	Unreadable int
+}
+
+// duListing is rbd du's answer: a row for each snapshot of an image and one for its
+// head, whose sum is what the image holds itself, its clone parent's not among it.
+type duListing struct {
+	Images []struct {
+		Name     string `json:"name"`
+		UsedSize int64  `json:"used_size"`
+	} `json:"images"`
+}
+
+// KeyBytes counts what the pool holds for each of keys from one read of the index and
+// one `rbd du` of the pool, whatever it holds (#1720).
+func (c *Client) KeyBytes(ctx context.Context, keys []string) (KeyByteCount, error) {
+	count := KeyByteCount{Bytes: map[string]int64{}, Short: map[string]bool{}}
 	if len(keys) == 0 {
-		return bytes, 0, nil
+		return count, nil
 	}
 
 	metadata, err := c.cacheIndexMetadata(ctx)
 	if err != nil {
-		return nil, 0, err
+		return KeyByteCount{}, err
 	}
 
 	want := map[string]bool{}
@@ -71,49 +91,92 @@ func (c *Client) KeyBytes(ctx context.Context, keys []string) (map[string]int64,
 		want[k] = true
 	}
 
-	unreadable := 0
-	images := map[string][]string{}
+	type generation struct {
+		key string
+		own *int64
+	}
+
+	byImage := map[string][]generation{}
+	seen := map[[2]string]bool{}
 
 	for name, value := range metadata {
-		if !strings.HasPrefix(name, cacheMetaPrefix+"pointer.") {
+		if !strings.HasPrefix(name, cacheMetaPrefix+"generation.") {
 			continue
 		}
 
-		var pointer cachePointer
-		if err := json.Unmarshal([]byte(value), &pointer); err != nil {
-			unreadable++
+		var record cachePointer
+		if json.Unmarshal([]byte(value), &record) != nil || record.Key == "" || record.Handle == "" {
+			count.Unreadable++
 
 			continue
 		}
 
-		if want[pointer.Key] {
-			image := strings.TrimPrefix(pointer.Handle, c.cfg.CachePool+"/")
-			images[image] = append(images[image], pointer.Key)
+		if !want[record.Key] || seen[[2]string{record.Key, record.Handle}] {
+			continue
 		}
+
+		seen[[2]string{record.Key, record.Handle}] = true
+		image := strings.TrimPrefix(record.Handle, c.cfg.CachePool+"/")
+		byImage[image] = append(byImage[image], generation{key: record.Key, own: record.OwnBytes})
 	}
 
 	out, err := c.rbdCmd(ctx, true, "du", "-p", c.cfg.CachePool)
 	if err != nil {
-		return nil, 0, fmt.Errorf("ceph: read the cache pool's usage: %w", err)
+		return KeyByteCount{}, fmt.Errorf("ceph: read the cache pool's usage: %w", err)
 	}
 
-	var du struct {
-		Images []struct {
-			Name     string `json:"name"`
-			UsedSize int64  `json:"used_size"`
-		} `json:"images"`
-	}
+	var du duListing
 	if err := json.Unmarshal(out, &du); err != nil {
-		return nil, 0, fmt.Errorf("ceph: %s did not answer with a json usage list: %w", c.bin, err)
+		return KeyByteCount{}, fmt.Errorf("ceph: %s did not answer with a json usage list: %w", c.bin, err)
 	}
 
-	for _, image := range du.Images {
-		for _, k := range images[image.Name] {
-			bytes[k] += image.UsedSize
+	held := map[string]int64{}
+	listed := map[string]bool{}
+
+	for _, row := range du.Images {
+		held[row.Name] += row.UsedSize
+		listed[row.Name] = true
+	}
+
+	for image, generations := range byImage {
+		// A GENERATION WHOSE IMAGE IS GONE holds nothing: eviction removes the image
+		// before its record.
+		if !listed[image] {
+			continue
+		}
+
+		for _, g := range generations {
+			count.Bytes[g.key] += held[image]
+			if g.own == nil {
+				count.Short[g.key] = true
+			} else {
+				count.Bytes[g.key] += *g.own
+			}
 		}
 	}
 
-	return bytes, unreadable, nil
+	return count, nil
+}
+
+// ownBytes is what an image holds itself, by rbd's count, its clone parent's not among
+// it; nil when rbd could not say, which publishes all the same (#1720).
+func (c *Client) ownBytes(ctx context.Context, handle string) *int64 {
+	out, err := c.rbdCmd(ctx, true, "du", handle)
+	if err != nil {
+		return nil
+	}
+
+	var du duListing
+	if json.Unmarshal(out, &du) != nil || len(du.Images) == 0 {
+		return nil
+	}
+
+	var total int64
+	for _, row := range du.Images {
+		total += row.UsedSize
+	}
+
+	return &total
 }
 
 // KeyGenerations counts each key's generations from the cache index and the pool's

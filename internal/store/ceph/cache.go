@@ -68,6 +68,9 @@ type cachePointer struct {
 	WriterID       string                     `json:"writer_id,omitempty"`
 	Fence          storecontract.FencingToken `json:"fence,omitempty"`
 	Previous       string                     `json:"previous,omitempty"`
+	// OwnBytes is the candidate's, recorded on its generation: what its writer holds in
+	// the trash, which nothing can count once it is there (#1720).
+	OwnBytes *int64 `json:"own_bytes,omitempty"`
 }
 
 // Match finds the exact key or the newest pointer under the first restore prefix.
@@ -724,6 +727,9 @@ func (c *Client) snapshotNamedAt(
 	}
 
 	handle := c.cfg.CachePool + "/" + candidateName
+	// WHAT THE WRITER HOLDS, counted while it is still an image rbd can name: its
+	// generation is a clone of it, and it goes to the trash below.
+	ownBytes := c.ownBytes(ctx, volume.Handle)
 	if depth >= maxCacheCloneDepth {
 		if err := c.compactCacheCandidate(ctx, stage, handle, generation); err != nil {
 			return storecontract.Candidate{}, c.cleanupSnapshotFailure(
@@ -731,6 +737,8 @@ func (c *Client) snapshotNamedAt(
 			)
 		}
 		depth = 0
+		// A COMPACTED GENERATION HOLDS ALL ITS BYTES ITSELF, and keeps no writer.
+		ownBytes = new(int64)
 	} else {
 		if _, err := c.rbdCmd(ctx, false, "clone", stage, handle, "--image-feature", cacheImageFeatures); err != nil {
 			err = nameTaken(err)
@@ -796,7 +804,7 @@ func (c *Client) snapshotNamedAt(
 	}
 
 	return storecontract.Candidate{
-		Key: volume.Key, Generation: generation, Handle: handle, Filesystem: filesystem,
+		Key: volume.Key, Generation: generation, Handle: handle, Filesystem: filesystem, OwnBytes: ownBytes,
 	}, nil
 }
 
@@ -1202,6 +1210,7 @@ func (c *Client) publishCASAt(
 			WriterID:       lease.ID,
 			Fence:          fence,
 			Previous:       expected,
+			OwnBytes:       candidate.OwnBytes,
 		}
 		// THE GENERATION RECORD FIRST, THE POINTER LAST. A failure before the
 		// pointer is an orphan candidate GC can remove; a pointer written first and

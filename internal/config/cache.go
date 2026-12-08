@@ -21,9 +21,8 @@ const (
 	CachePublishDefaultBranch CachePublish = "default-branch"
 	// CachePublishRefScoped is default-branch, and a pull request's sticky disks
 	// besides: a job GitHub proves ran on a pull request's merge ref publishes them
-	// under that ref alone, and every job reads its own ref's, then its base's, then
-	// the default branch's, as the Actions cache scopes its entries (#1720). Never a
-	// default; valid only where default-branch is.
+	// under that ref alone, and such a job reads its own ref's, then the default
+	// branch's (#1720). Never a default; valid only where default-branch is.
 	CachePublishRefScoped CachePublish = "ref-scoped"
 	// CachePublishOff publishes nothing.
 	CachePublishOff CachePublish = "off"

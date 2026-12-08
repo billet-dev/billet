@@ -123,8 +123,11 @@ type cacheFake struct {
 	osdMetadata string
 	// cephStatus is what `ceph status` answers, "" for a refusal.
 	cephStatus string
-	// usage is what `rbd du` answers each image holds, by its name in the pool.
-	usage map[string]int64
+	// usage is what `rbd du` of the pool answers each image holds, by its name in the pool,
+	// and writes what `rbd du` of one image answers it holds, by its handle; one it does not
+	// name is an error, as rbd's could be.
+	usage  map[string]int64
+	writes map[string]int64
 }
 
 type cacheExitError struct {
@@ -759,6 +762,20 @@ func (f *cacheFake) image(verb string, tail, all []string) ([]byte, error) {
 		type entry struct {
 			Name     string `json:"name"`
 			UsedSize int64  `json:"used_size"`
+		}
+
+		if !slices.Contains(tail, "-p") {
+			handle := tail[len(tail)-1]
+			written, ok := f.writes[handle]
+			if !ok {
+				return nil, cacheExitError{code: 2, message: "rbd: du failed"}
+			}
+
+			_, name, _ := strings.Cut(handle, "/")
+
+			return json.Marshal(map[string]any{"images": []entry{
+				{Name: name, UsedSize: written / 3}, {Name: name, UsedSize: written - written/3},
+			}})
 		}
 
 		// AS RBD ANSWERS: a row for each snapshot of an image and one for its head, which

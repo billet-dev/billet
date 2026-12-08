@@ -30,7 +30,8 @@ func refStatusKeys(namespace string) (ceph.GenerationReport, map[string]int64) {
 
 // THE POOL'S DOCUMENT SUMS EACH REPOSITORY'S REF-SCOPED STICKY DISKS (#1720), their count
 // and the bytes the pool holds for them, so their growth is seen; a repository with none
-// says none, and the default branch's keys are not counted among them.
+// says none, and the default branch's keys are not counted among them. A key whose count
+// fell short makes its repository's sum at least, and no other's.
 //
 // Not parallel: it replaces the package's openPoolStatus and nodeCacheNamespace.
 func TestThePoolsDocumentSumsRefScopedStickyDisks(t *testing.T) {
@@ -41,7 +42,8 @@ func TestThePoolsDocumentSumsRefScopedStickyDisks(t *testing.T) {
 	report, sizes := refStatusKeys(namespace)
 
 	openPoolStatus = func(*config.Config) (poolStatusReader, error) {
-		return statusFake{report: report, reading: ceph.PoolReading{Fill: 0.5}, bytes: sizes}, nil
+		return statusFake{report: report, reading: ceph.PoolReading{Fill: 0.5}, bytes: sizes,
+			short: map[string]bool{report.Keys[1].Key: true}}, nil
 	}
 	nodeCacheNamespace = func(*config.Config) (string, error) { return namespace, nil }
 
@@ -68,12 +70,14 @@ func TestThePoolsDocumentSumsRefScopedStickyDisks(t *testing.T) {
 		}
 	}
 
-	if api := got["acme/api"]; api.RefKeys != 2 || api.RefBytes == nil || *api.RefBytes != 4<<30 {
-		t.Errorf("acme/api = %+v; want 2 ref keys of 4 GiB, its default branch's not among them", api)
+	if api := got["acme/api"]; api.RefKeys != 2 || api.RefBytes == nil || *api.RefBytes != 4<<30 ||
+		!api.RefBytesAtLeast {
+		t.Errorf("acme/api = %+v; want 2 ref keys of at least 4 GiB, its default branch's not among them", api)
 	}
 
-	if web := got["acme/web"]; web.RefKeys != 1 || web.RefBytes == nil || *web.RefBytes != 512<<20 {
-		t.Errorf("acme/web = %+v; want 1 ref key of 512 MiB", web)
+	if web := got["acme/web"]; web.RefKeys != 1 || web.RefBytes == nil || *web.RefBytes != 512<<20 ||
+		web.RefBytesAtLeast {
+		t.Errorf("acme/web = %+v; want 1 ref key of 512 MiB, whole", web)
 	}
 
 	if cli := got["acme/cli"]; cli.Keys != 1 || cli.RefKeys != 0 || cli.RefBytes != nil {
@@ -137,20 +141,42 @@ func TestTheStatusNamesRefScopedStickyDisksByRepository(t *testing.T) {
 	cfg := &config.Config{Node: &config.NodeConfig{Ceph: &config.CephConfig{CachePool: "billet-cache"}}}
 
 	openKeyGenerations = func(*config.CephConfig) (keyGenerationReader, error) {
-		return keyReader{report: report, bytes: sizes}, nil
+		return keyReader{report: report, bytes: sizes, short: map[string]bool{report.Keys[1].Key: true}}, nil
 	}
 
 	var out bytes.Buffer
 	reportKeyGenerations(t.Context(), &out, cfg, time.Now(), "")
 
-	lines := map[string]bool{}
-	for line := range strings.Lines(out.String()) {
-		lines[strings.Join(strings.Fields(line), " ")] = true
+	printed := func() map[string]bool {
+		lines := map[string]bool{}
+		for line := range strings.Lines(out.String()) {
+			lines[strings.Join(strings.Fields(line), " ")] = true
+		}
+
+		return lines
 	}
 
-	for _, want := range []string{"KEYS BYTES REPOSITORY", "2 4.0 GiB acme/api", "1 512.0 MiB acme/web"} {
+	lines := printed()
+	for _, want := range []string{"KEYS BYTES REPOSITORY", "2 at least 4.0 GiB acme/api", "1 512.0 MiB acme/web"} {
 		if !lines[want] {
 			t.Errorf("the status printed:\n%s\nwant the line %q", out.String(), want)
+		}
+	}
+
+	// A RECORD THAT COULD NOT BE READ makes every sum at least.
+	out.Reset()
+
+	openKeyGenerations = func(*config.CephConfig) (keyGenerationReader, error) {
+		return keyReader{report: report, bytes: sizes, unreadable: 1}, nil
+	}
+
+	reportKeyGenerations(t.Context(), &out, cfg, time.Now(), "")
+
+	lines = printed()
+	for _, want := range []string{"2 at least 4.0 GiB acme/api", "1 at least 512.0 MiB acme/web",
+		"1 generation record(s) could not be read, so every sum is at least"} {
+		if !lines[want] {
+			t.Errorf("with a record unread the status printed:\n%s\nwant the line %q", out.String(), want)
 		}
 	}
 

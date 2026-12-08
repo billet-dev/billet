@@ -22,7 +22,7 @@ const keyGenerationsShown = 10
 // keyGenerationReader is what printKeyGenerations reads: the Ceph store, or a test's.
 type keyGenerationReader interface {
 	KeyGenerations(ctx context.Context) (ceph.GenerationReport, error)
-	KeyBytes(ctx context.Context, keys []string) (map[string]int64, int, error)
+	KeyBytes(ctx context.Context, keys []string) (ceph.KeyByteCount, error)
 	SupersededReasons(ctx context.Context, key string) ([]ceph.GenerationReason, error)
 }
 
@@ -120,7 +120,7 @@ func printRefBytes(ctx context.Context, w io.Writer, cfg *config.Config, client 
 		all = append(all, keys...)
 	}
 
-	bytes, unreadable, err := client.KeyBytes(ctx, all)
+	count, err := client.KeyBytes(ctx, all)
 	if err != nil {
 		fmt.Fprintf(w, "\npull requests' ref-scoped sticky disks: UNCHECKED: %v\n", err)
 
@@ -128,25 +128,57 @@ func printRefBytes(ctx context.Context, w io.Writer, cfg *config.Config, client 
 	}
 
 	fmt.Fprintln(w, "\npull requests' ref-scoped sticky disks, bounded by age and the pool's fill until a quota is; "+
-		"BYTES is their own writes, each over the generation it was cloned from, which it keeps:")
+		"BYTES is what their generations and the writes each was published from hold, over the generation each "+
+		"was first cloned from, which it keeps:")
 
-	if unreadable > 0 {
-		fmt.Fprintf(w, "  %d pointer record(s) could not be read, so these sums may be low\n", unreadable)
+	if count.Unreadable > 0 {
+		fmt.Fprintf(w, "  %d generation record(s) could not be read, so every sum is at least\n", count.Unreadable)
 	}
+
+	sums := sumRefBytes(byRepository, count)
 
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "  KEYS\tBYTES\tREPOSITORY")
 
-	for _, name := range slices.Sorted(maps.Keys(byRepository)) {
-		var total int64
-		for _, k := range byRepository[name] {
-			total += bytes[k]
+	for _, name := range slices.Sorted(maps.Keys(sums)) {
+		sum := sums[name]
+
+		shown := humanize.Bytes(sum.bytes)
+		if sum.atLeast {
+			shown = "at least " + shown
 		}
 
-		fmt.Fprintf(tw, "  %d\t%s\t%s\n", len(byRepository[name]), humanize.Bytes(total), name)
+		fmt.Fprintf(tw, "  %d\t%s\t%s\n", sum.keys, shown, name)
 	}
 
 	_ = tw.Flush()
+}
+
+// refByteSum is one repository's pull requests' ref-scoped sticky disks: how many keys,
+// and what the pool holds for them, at least so many where a count fell short.
+type refByteSum struct {
+	keys    int
+	bytes   int64
+	atLeast bool
+}
+
+// sumRefBytes sums count by the repositories its keys are grouped under, for the text
+// status and the JSON one alike: a record that could not be read, whose key cannot be
+// told, makes every sum at least.
+func sumRefBytes(byRepository map[string][]string, count ceph.KeyByteCount) map[string]refByteSum {
+	sums := make(map[string]refByteSum, len(byRepository))
+
+	for name, keys := range byRepository {
+		sum := refByteSum{keys: len(keys), atLeast: count.Unreadable > 0}
+		for _, k := range keys {
+			sum.bytes += count.Bytes[k]
+			sum.atLeast = sum.atLeast || count.Short[k]
+		}
+
+		sums[name] = sum
+	}
+
+	return sums
 }
 
 // printSupersededReasons names each superseded generation of key and what keeps it.

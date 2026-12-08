@@ -1325,8 +1325,7 @@ const (
 
 	// VersionRefScopedCaches is the version from which a node knows a tier's
 	// `cache.publish: ref-scoped` (#1720): a pull request's sticky disks read its own
-	// ref's generation, then its base's, then the default branch's, and publish under its
-	// own ref alone. REFUSED BELOW IT, never reported: an older node refuses a publish
+	// ref's generation, then the default branch's, and publish under its own ref alone. REFUSED BELOW IT, never reported: an older node refuses a publish
 	// policy it does not know, so the plane places a ref-scoped tier's job on no node
 	// below it and says so. Nothing in a body changes; MinVersion does not move.
 	VersionRefScopedCaches = 100
