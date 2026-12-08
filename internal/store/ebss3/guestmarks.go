@@ -30,57 +30,27 @@ import (
 // alone still marks.
 const GuestVolumesDir = config.FirecrackerEBSS3StateDir + "/guest-volumes"
 
-// GuestDisksRulePaths are where the guest-disks rule may be installed, in the order udev
-// reads a file name: /etc's overrides /run's, which overrides the package's in /usr/lib.
-var GuestDisksRulePaths = []string{
-	"/etc/udev/rules.d/59-billet-guest-disks.rules",
-	"/run/udev/rules.d/59-billet-guest-disks.rules",
-	"/usr/lib/udev/rules.d/59-billet-guest-disks.rules",
-}
-
-// ebsRuleLine is the shipped rule's line for a marked EBS volume, which an installed rule
-// must hold whole: a line edited, moved under another guard or left behind a GOTO that
-// skips it is not this one.
-// Empty when the shipped rule has none, which RuleReadsMarks refuses and a test forbids.
-var ebsRuleLine = func() string {
-	for line := range strings.Lines(deploy.GuestDisksRules) {
-		if strings.HasPrefix(line, `KERNEL=="nvme*"`) {
-			return strings.TrimSpace(line)
-		}
-	}
-
-	return ""
-}()
+// GuestDisksRulePaths are where udev may read the guest-disks rule from, in its order
+// (deploy.GuestDisksRuleSearch), this package's own copy.
+var GuestDisksRulePaths = deploy.GuestDisksRuleSearch()
 
 // RuleReadsMarks reports whether the guest-disks rule udev reads (the first of paths that
-// exists) holds the shipped line that reads GuestVolumesDir, and which file that is. A
-// file masked by a link to /dev/null reads nothing; none at all reads nothing; one that
-// could not be read is an error, never no.
+// exists, deploy.JudgeGuestDisksRule) is the one this billet ships, whole and in order, so
+// that it reads GuestVolumesDir as shipped, and which file that is. A rule that differs in
+// any line counts as not reading the marks, even where its EBS line is intact: after a
+// rollout to a release whose rule changed, no volume is read again and the sweep says why
+// until a converge or the package installs this one. A file masked or
+// dangling reads nothing; none at all reads nothing; one that could not be read is an
+// error, never no.
 func RuleReadsMarks(paths []string) (bool, string, error) {
-	if ebsRuleLine == "" {
-		return false, "", errors.New("ebs-s3: this billet's guest-disks rule has no line for an EBS volume")
+	path, differences, err := deploy.JudgeGuestDisksRule(deploy.GuestDisksRuleFile{
+		Name: "59-billet-guest-disks.rules", Shipped: deploy.GuestDisksRules, Search: paths,
+	})
+	if err != nil {
+		return false, path, err
 	}
 
-	for _, path := range paths {
-		body, err := os.ReadFile(path)
-
-		switch {
-		case errors.Is(err, fs.ErrNotExist):
-			continue
-		case err != nil:
-			return false, path, err
-		}
-
-		for line := range strings.Lines(string(body)) {
-			if strings.TrimSpace(line) == ebsRuleLine {
-				return true, path, nil
-			}
-		}
-
-		return false, path, nil
-	}
-
-	return false, "", nil
+	return path != "" && len(differences) == 0, path, nil
 }
 
 // guestDisksRuleSettle is how long the rule's file must have stood unchanged before a

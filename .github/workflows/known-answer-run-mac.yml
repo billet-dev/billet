@@ -18,6 +18,8 @@ permissions:
 
 jobs:
   known-answer:
+    # BILLET'S OWN RUNNERS, which this measures, from this repository alone.
+    if: github.repository == 'billet-dev/billet'
     uses: ./.github/workflows/known-answer.yml
     with:
       runner_label: billet-4vcpu-ubuntu-2404-arm

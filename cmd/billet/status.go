@@ -66,6 +66,10 @@ func cmdStatus(ctx context.Context, env cli.Env, args []string) error {
 	// to move it.
 	host.PrintGuard(env)
 
+	// AND WHETHER THIS HOST'S UDEV KEEPS GUESTS' DISKS FROM ITS PROBE (#1719), read from this
+	// host's own files: a host a rollout alone upgraded keeps an older rule.
+	host.PrintGuestDisksRule(env, cfg)
+
 	// AND WHO THE DEPLOYMENT'S CONTROLLER IS, because the epoch beside it is a
 	// fence rather than a note. Every write is refused once that number moves, so
 	// an operator looking at a control plane that has gone quiet needs to be able
