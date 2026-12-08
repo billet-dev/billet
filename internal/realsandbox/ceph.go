@@ -1,14 +1,18 @@
 package realsandbox
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/junioryono/billet/internal/config"
 )
@@ -59,12 +63,15 @@ const defaultCephConf = "/etc/ceph/ceph.conf"
 // (/etc/ceph/ceph.conf, which an empty path means), by any path; and when its cluster's
 // fsid is one a production ceph.conf here names, or could not be told: a test's ceph.conf
 // names its cluster's fsid, so a pool renamed or a conf copied to another path is still
-// known for production's. A cluster with no pool named is answered as it is, for the caller
-// to skip.
+// known for production's; and the cluster the conf reaches is asked its fsid, as the test's
+// own identity, which must answer and answer the one its conf names, since a conf's fsid is
+// only what it says. Ceph's own environment (CEPH_ARGS, CEPH_CONF, CEPH_KEYRING,
+// CEPH_CLUSTER), which would reach another cluster than the conf names, is refused. A cluster
+// with no pool named is answered as it is, for the caller to skip.
 func Ceph(t *testing.T, vars CephVars) config.CephConfig {
 	t.Helper()
 
-	cfg, overridden, err := cephConfig(vars, os.Getenv, HostConfig, defaultCephConf)
+	cfg, overridden, err := cephConfig(vars, os.Getenv, HostConfig, defaultCephConf, liveFSID)
 	if err != nil {
 		t.Fatalf("realsandbox: %v", err)
 	}
@@ -77,12 +84,17 @@ func Ceph(t *testing.T, vars CephVars) config.CephConfig {
 	return cfg
 }
 
-// cephConfig is Ceph's decision, from getenv, the host's configuration at hostConfig and the
-// default ceph.conf: the cluster vars name and whether the override let it through, or why
-// it is refused. A cluster with no pool named is answered unjudged.
-func cephConfig(vars CephVars, getenv func(string) string, hostConfig, defaultConf string) (
-	config.CephConfig, bool, error,
-) {
+// cephEnvironment is Ceph's own environment, any of which reaches a cluster or an identity
+// other than a call's --conf and --keyring name.
+var cephEnvironment = []string{"CEPH_ARGS", "CEPH_CONF", "CEPH_KEYRING", "CEPH_CLUSTER"}
+
+// cephConfig is Ceph's decision, from getenv, the host's configuration at hostConfig, the
+// default ceph.conf and live, which asks a cluster its fsid: the cluster vars name and whether
+// the override let it through, or why it is refused. A cluster with no pool named is answered
+// unjudged.
+func cephConfig(vars CephVars, getenv func(string) string, hostConfig, defaultConf string,
+	live func(config.CephConfig) (string, error),
+) (config.CephConfig, bool, error) {
 	named := func(name string) string {
 		if name == "" {
 			return ""
@@ -109,11 +121,66 @@ func cephConfig(vars CephVars, getenv func(string) string, hostConfig, defaultCo
 			"node uses, so none is written to: %w", err)
 	}
 
+	for _, v := range cephEnvironment {
+		if getenv(v) != "" {
+			return config.CephConfig{}, false, fmt.Errorf("%s is set, which reaches whatever it names rather than "+
+				"%s=%q; unset it", v, vars.Conf, cfg.ConfPath)
+		}
+	}
+
 	if err := refuseProduction(cfg, vars, productionOf(host, defaultConf), os.Stat, confFSID); err != nil {
 		return config.CephConfig{}, false, err
 	}
 
+	// THE CLUSTER ITSELF, asked: what a conf names is only what it says.
+	declared, err := confFSID(cfg.ConfPath)
+	if err != nil {
+		return config.CephConfig{}, false, fmt.Errorf("%s=%q: %w", vars.Conf, cfg.ConfPath, err)
+	}
+
+	answered, err := live(cfg)
+
+	switch {
+	case err != nil:
+		return config.CephConfig{}, false, fmt.Errorf("the cluster %s=%q reaches could not be asked its fsid, so "+
+			"whether it is production's could not be told: %w", vars.Conf, cfg.ConfPath, err)
+	case answered != declared:
+		return config.CephConfig{}, false, fmt.Errorf("the cluster %s=%q reaches answers the fsid %s, not the %s "+
+			"its conf names", vars.Conf, cfg.ConfPath, answered, declared)
+	}
+
 	return cfg, false, nil
+}
+
+// liveBound is how long a cluster is given to answer its fsid.
+const liveBound = 45 * time.Second
+
+// fsidShape is an fsid as Ceph prints one.
+var fsidShape = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+// liveFSID asks the cluster cfg's conf reaches its fsid, as cfg's identity, through the ceph
+// command on PATH, within liveBound; anything but one fsid is an error.
+func liveFSID(cfg config.CephConfig) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), liveBound)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, "ceph", append(CephArgs(cfg), "--connect-timeout", "30", "fsid")...)
+
+	var stderr strings.Builder
+
+	cmd.Stderr = &stderr
+
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("ceph fsid: %w (%s)", err, strings.TrimSpace(stderr.String()[max(0, stderr.Len()-300):]))
+	}
+
+	id := strings.ToLower(strings.TrimSpace(string(out)))
+	if !fsidShape.MatchString(id) {
+		return "", fmt.Errorf("ceph fsid answered %q, not an fsid", id[:min(len(id), 80)])
+	}
+
+	return id, nil
 }
 
 // CephArgs are the options that reach cfg's cluster as cfg's identity, for a test's own rbd

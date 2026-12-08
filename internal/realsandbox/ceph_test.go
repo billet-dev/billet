@@ -326,6 +326,7 @@ func TestCephDecidesFromTheEnvironmentAndTheHost(t *testing.T) {
 		env        map[string]string
 		host       string
 		overridden bool
+		live       func(config.CephConfig) (string, error)
 		says       string
 	}{
 		{name: "no pool named, unjudged", vars: TestCeph, env: map[string]string{}, host: hostUnreadable},
@@ -343,6 +344,16 @@ func TestCephDecidesFromTheEnvironmentAndTheHost(t *testing.T) {
 		{name: "the override", vars: TestCeph,
 			env:  with(map[string]string{TestCeph.CachePool: "billet-cache", CephProductionOverride: "1"}),
 			host: hostUnreadable, overridden: true},
+		{name: "a cluster that answers production's fsid", vars: TestCeph, env: ours, host: hostAbsent,
+			live: func(config.CephConfig) (string, error) { return prodFSID, nil },
+			says: "answers the fsid " + prodFSID + ", not the " + throwawayFSID + " its conf names"},
+		{name: "a cluster that does not answer", vars: TestCeph, env: ours, host: hostAbsent,
+			live: func(config.CephConfig) (string, error) { return "", errUnread },
+			says: "could not be asked its fsid, so whether it is production's could not be told"},
+		{name: "CEPH_ARGS set", vars: TestCeph, env: with(map[string]string{"CEPH_ARGS": "--mon_host=x"}),
+			host: hostAbsent, says: "CEPH_ARGS is set"},
+		{name: "CEPH_CONF set", vars: TestCeph, env: with(map[string]string{"CEPH_CONF": defaultConf}),
+			host: hostAbsent, says: "CEPH_CONF is set"},
 		{name: "an override not 1", vars: TestCeph,
 			env:  with(map[string]string{TestCeph.CachePool: "billet-cache", CephProductionOverride: "yes"}),
 			host: hostAbsent, says: "BILLET_TEST_CACHE_POOL=billet-cache is a production pool's name"},
@@ -350,7 +361,13 @@ func TestCephDecidesFromTheEnvironmentAndTheHost(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			cfg, overridden, err := cephConfig(tc.vars, env(tc.env), tc.host, defaultConf)
+			live := tc.live
+			if live == nil {
+				// AN HONEST CLUSTER answers the fsid its conf names.
+				live = func(c config.CephConfig) (string, error) { return confFSID(c.ConfPath) }
+			}
+
+			cfg, overridden, err := cephConfig(tc.vars, env(tc.env), tc.host, defaultConf, live)
 
 			switch {
 			case tc.says == "" && err != nil:
