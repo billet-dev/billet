@@ -9,6 +9,7 @@ import {
   readFrame,
   resizeFrame,
 } from "../src/terminal/frames";
+import { fitWhenShown } from "../src/terminal/fit";
 import {
   attachProtocol,
   attachURL,
@@ -308,5 +309,18 @@ describe("a terminal's binding", () => {
     expect(socket()).toBeUndefined();
     expect(term.options.disableStdin).toBe(true);
     expect(endings).toEqual([{ code: 0, words: couldNotOpen }]);
+  });
+});
+
+describe("a terminal's fit", () => {
+  it("fits only while its element has a size, never to the least window while hidden", () => {
+    let fits = 0;
+    const fit = { fit: () => fits++ };
+    expect(fitWhenShown({ clientWidth: 0, clientHeight: 0 }, fit)).toBe(false);
+    expect(fitWhenShown({ clientWidth: 984, clientHeight: 0 }, fit)).toBe(false);
+    expect(fitWhenShown({ clientWidth: 0, clientHeight: 459 }, fit)).toBe(false);
+    expect(fits).toBe(0);
+    expect(fitWhenShown({ clientWidth: 984, clientHeight: 459 }, fit)).toBe(true);
+    expect(fits).toBe(1);
   });
 });
