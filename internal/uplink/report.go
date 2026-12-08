@@ -109,18 +109,19 @@ func (r *lineReport) log(ctx context.Context, log *slog.Logger, at time.Time, ap
 	*r = lineReport{from: at}
 }
 
-// whose says whose a signal at a direction's line is taken to be (account):
-// "host" when it is cut for, from the rounds that show so, "line" when the quiet
-// rounds show it as often, and "unknown" while there are too few of them to say,
-// cut for as always; with how often it showed while the direction held its
-// line, probed past it and was quiet, in percent of those rounds. A probe's
-// rounds are judged against the probes'.
+// whose says whose a signal no longer than a blip in a busy direction's round
+// is taken to be (account): "host" when it is cut for, from the rounds that
+// show so, "line" when the quiet rounds show it as often, and "unknown" while
+// there are too few of them to say, cut for as always; with how often it
+// showed while the direction was busy, probed past its line and the host was
+// quiet, in percent of those rounds. A probe's rounds are judged against the
+// probes'.
 func whose(key string, p Params, a account) slog.Attr {
 	verdict := "unknown"
 
 	switch {
-	case !a.quietKnown(p) || a.Filling <= 0:
-	case a.caused(p, bandFilling):
+	case !a.quietKnown(p) || a.Busy <= 0:
+	case a.caused(p, bandBusy):
 		verdict = "host"
 	default:
 		verdict = "line"
@@ -135,7 +136,7 @@ func whose(key string, p Params, a account) slog.Attr {
 		return slog.Float64(key, math.Round(v*1e5)/1e3)
 	}
 
-	return slog.Group(key, slog.String("whose", verdict), pct("filling_pct", a.FillingHits, a.Filling),
+	return slog.Group(key, slog.String("whose", verdict), pct("busy_pct", a.BusyHits, a.Busy),
 		pct("probing_pct", a.ProbingHits, a.Probing), pct("quiet_pct", a.QuietHits, a.Quiet))
 }
 

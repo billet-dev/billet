@@ -8,36 +8,42 @@ import (
 	"time"
 )
 
-// A LOSS THE LINE SHOWS AS OFTEN WHILE THE HOST IS QUIET IS NOT CUT FOR, once
-// the quiet rounds say so, judged against rounds like the one it came in: a
-// download at its found line, or probing past it, meets a loss across the
-// reflectors in two rounds, which cuts it to DeepCut when the loss is the
-// host's in rounds like that or when too few were counted to tell, and is
-// withheld, the rate and the line left alone, when the quiet rounds lost probes
-// as often.
+// lineAccount is an account whose quiet rounds showed the signal as often as
+// its busy and probing ones: the line's own.
+var lineAccount = account{Quiet: 4000, QuietHits: 12, Busy: 4000, BusyHits: 12, Probing: 4000, ProbingHits: 12}
+
+// A LOSS NO LONGER THAN A BLIP THAT THE LINE SHOWS AS OFTEN WHILE THE HOST IS
+// QUIET IS NOT CUT FOR, once the quiet rounds say so, judged against rounds like
+// the one it came in: a download at its found line, or probing past it, meets a
+// loss across the reflectors in two rounds, which cuts it to DeepCut when the
+// loss is the host's in rounds like that or when too few were counted to tell,
+// and is withheld, the rate and the line left alone, when the quiet rounds lost
+// probes as often.
 func TestALossTheLineShowsWhileQuietIsNotCutFor(t *testing.T) {
 	t.Parallel()
-
-	line := account{Quiet: 4000, QuietHits: 12, Filling: 4000, FillingHits: 12, Probing: 4000, ProbingHits: 12}
 
 	for name, c := range map[string]struct {
 		rate float64
 		loss account
 		cut  bool
 	}{
-		"at the line, as often while quiet": {80, line, false},
-		"at the line, four times as often": {80, account{Quiet: 4000, QuietHits: 12, Filling: 4000,
-			FillingHits: 48}, true},
-		"at the line, too few quiet rounds": {80, account{Quiet: 100, QuietHits: 12, Filling: 4000,
-			FillingHits: 12}, true},
-		"at the line, too few quiet losses": {80, account{Quiet: 4000, QuietHits: 2, Filling: 4000,
-			FillingHits: 2}, true},
+		"at the line, as often while quiet": {80, lineAccount, false},
+		"at the line, four times as often": {80, account{Quiet: 4000, QuietHits: 12, Busy: 4000,
+			BusyHits: 48}, true},
+		"at the line, too few quiet rounds": {80, account{Quiet: 100, QuietHits: 12, Busy: 4000,
+			BusyHits: 12}, true},
+		"at the line, too few quiet losses": {80, account{Quiet: 4000, QuietHits: 2, Busy: 4000,
+			BusyHits: 2}, true},
 		"at the line, nothing counted":  {80, account{}, true},
-		"probing, as often while quiet": {82, line, false},
-		"probing, no probe counted":     {82, account{Quiet: 4000, QuietHits: 12, Filling: 4000, FillingHits: 12}, true},
-		"probing, four times as often":  {82, account{Quiet: 4000, QuietHits: 12, Probing: 400, ProbingHits: 5}, true},
-		"probing, as often at the line": {82, account{Quiet: 4000, QuietHits: 12, Filling: 4000, FillingHits: 12, Probing: 400, ProbingHits: 5}, true},
-		"at the line, as often probing": {80, account{Quiet: 4000, QuietHits: 12, Filling: 4000, FillingHits: 12, Probing: 400, ProbingHits: 5}, false},
+		"probing, as often while quiet": {82, lineAccount, false},
+		"probing, no probe counted": {82, account{Quiet: 4000, QuietHits: 12, Busy: 4000,
+			BusyHits: 12}, true},
+		"probing, four times as often": {82, account{Quiet: 4000, QuietHits: 12, Probing: 400,
+			ProbingHits: 5}, true},
+		"probing, as often at the line": {82, account{Quiet: 4000, QuietHits: 12, Busy: 4000, BusyHits: 12,
+			Probing: 400, ProbingHits: 5}, true},
+		"at the line, as often probing": {80, account{Quiet: 4000, QuietHits: 12, Busy: 4000, BusyHits: 12,
+			Probing: 400, ProbingHits: 5}, false},
 	} {
 		ctl := newController()
 		ctl.Down.Rate, ctl.Down.Limit, ctl.Down.loss = c.rate, 80, c.loss
@@ -61,36 +67,94 @@ func TestALossTheLineShowsWhileQuietIsNotCutFor(t *testing.T) {
 	}
 }
 
-// A DELAY THAT DOES NOT HOLD PERSIST IS NOT CUT FOR: with Persist at a second
-// and a half, three delayed rounds in a row are a full window, but they span
-// one second; a fourth makes the delay hold a second and a half, and is cut
-// for.
-func TestADelayThatDoesNotHoldIsNotCutFor(t *testing.T) {
+// A SIGNAL LONGER THAN A BLIP IS CUT FOR, WHATEVER THE ACCOUNT SAYS: a loss, or a
+// delay, the account calls the line's own is withheld while its rounds span a
+// second, first to last, and cut for in the round it lasts longer. A line that
+// shrank under the one found, a neighbour sharing it and an overrun gentle
+// enough to dilute in hours of clean rounds all last as long as the traffic.
+func TestASignalLongerThanABlipIsCutForWhateverTheAccountSays(t *testing.T) {
 	t.Parallel()
 
-	c := atLine(400)
-	c.Params.Persist = 1500 * time.Millisecond
+	for name, c := range map[string]struct {
+		round  func(n int) Observation
+		cause  Cause
+		first  int
+		setOne func(*Direction)
+	}{
+		"a loss": {func(n int) Observation {
+			if n == 0 {
+				return probed(n, 5, 76, of3(time.Millisecond, true))
+			}
 
-	for n := range 3 {
-		if c.Step(moving(n, 5, 400, 40*time.Millisecond)) {
-			t.Fatalf("round %d: a delay over %v cut the download to %.1f, want it withheld until it held %v",
-				n, time.Duration(n)*Tick, c.Down.Rate, c.Params.Persist)
+			return probed(n, 5, 76, of3(0, false, "a", "b"))
+		}, CauseLoss, 1, func(d *Direction) { d.loss = lineAccount }},
+		"a delay": {func(n int) Observation { return moving(n, 5, 76, 40*time.Millisecond) }, CauseDelay, 0,
+			func(d *Direction) { d.delay = lineAccount }},
+	} {
+		ctl := newController()
+		ctl.Down.Rate, ctl.Down.Limit = 80, 80
+		ctl.Down.lastRaise = at(0)
+		c.setOne(&ctl.Down)
+
+		cutAt := -1
+		for n := range 8 {
+			if ctl.Step(c.round(n)) && ctl.Cause != CauseNone {
+				cutAt = n
+
+				break
+			}
+		}
+
+		// THE FIRST SHOWING AND THE LAST, Blip apart, are the longest withheld.
+		want := c.first + ctl.Params.blipSpan() + 1
+
+		if cutAt != want || ctl.Cause != c.cause {
+			t.Errorf("%s the account calls the line's own was cut in round %d (cause %v), want in round %d, "+
+				"once it lasted longer than %v", name, cutAt, ctl.Cause, want, ctl.Params.Blip)
 		}
 	}
+}
 
-	if c.Withheld != CauseDelay {
-		t.Fatalf("the third delayed round, a full window, withheld %v, want delay", c.Withheld)
-	}
+// A DELAY NO LONGER THAN A BLIP THAT THE LINE SHOWS AS OFTEN WHILE THE HOST IS
+// QUIET IS NOT CUT FOR either: three delayed rounds, a full window a second
+// wide, cut a download at its line when its delay account says the delay is the
+// host's or cannot tell, and are withheld when the quiet rounds showed one as
+// often.
+func TestADelayTheLineShowsWhileQuietIsNotCutFor(t *testing.T) {
+	t.Parallel()
 
-	if !c.Step(moving(3, 5, 400, 40*time.Millisecond)) || c.Cause != CauseDelay {
-		t.Fatalf("a delay held over four rounds left the download at %.1f (cause %v), want a delay cut",
-			c.Down.Rate, c.Cause)
+	for name, c := range map[string]struct {
+		delay account
+		cut   bool
+	}{
+		"as often while quiet": {account{Quiet: 4000, QuietHits: 40, Busy: 4000, BusyHits: 40}, false},
+		"the host's":           {account{Quiet: 4000, QuietHits: 4, Busy: 4000, BusyHits: 40}, true},
+		"nothing counted":      {account{}, true},
+	} {
+		ctl := atLine(400)
+		ctl.Down.Rate, ctl.Down.Limit, ctl.Down.delay = 400, 400, c.delay
+		ctl.Down.lastRaise = at(0)
+
+		cut := false
+		for n := range 3 {
+			cut = ctl.Step(moving(n, 5, 400, 40*time.Millisecond)) || cut
+		}
+
+		switch {
+		case c.cut && (!cut || ctl.Down.Rate >= 400):
+			t.Errorf("%s: a delay over three rounds left the download at %.1f, want it cut", name, ctl.Down.Rate)
+		case !c.cut && (cut || ctl.Withheld != CauseDelay):
+			t.Errorf("%s: the line's own delay moved the download to %.1f (withheld %v), want it withheld on delay",
+				name, ctl.Down.Rate, ctl.Withheld)
+		}
 	}
 }
 
 // AN ACCOUNT COUNTS ITS BANDS AND FORGETS AT ITS HALF-LIFE: a round is quiet
-// under a tenth of the line, filling at nine tenths of it or more, and counted
-// in neither between; and every count halves over AccountHalfLife of rounds.
+// only while the host moves under MinBlame each way, so a download moving a few
+// Mbit/s beside a busy upload is not, probing past the line or with none found
+// at nine tenths of it, and busy otherwise; every count halves over
+// AccountHalfLife of rounds.
 func TestAnAccountCountsItsBandsAndHalvesAtItsHalfLife(t *testing.T) {
 	t.Parallel()
 
@@ -98,15 +162,32 @@ func TestAnAccountCountsItsBandsAndHalvesAtItsHalfLife(t *testing.T) {
 
 	for _, b := range []struct {
 		rate, limit, moving float64
+		quiet               bool
 		want                band
 	}{
-		{80, 80, 5, bandQuiet}, {80, 80, 9.9, bandQuiet}, {80, 80, 40, bandNone}, {80, 80, 72, bandFilling},
-		{100, 80, 72, bandProbing}, {100, 80, 71, bandNone}, {100, 0, 90, bandProbing}, {100, 0, 89, bandNone},
+		{80, 80, 5, true, bandQuiet}, {80, 80, 5, false, bandBusy}, {80, 80, 40, false, bandBusy},
+		{80, 80, 72, false, bandBusy}, {100, 80, 72, false, bandProbing}, {100, 80, 71, false, bandBusy},
+		{100, 0, 90, false, bandProbing}, {100, 0, 89, false, bandBusy}, {100, 80, 90, true, bandQuiet},
 	} {
 		d := &Direction{Rate: b.rate, Limit: b.limit}
-		if got := c.bandOf(d, b.moving); got != b.want {
-			t.Errorf("moving %.1f under a rate of %.0f and a line of %.0f is band %d, want %d", b.moving, b.rate,
-				b.limit, got, b.want)
+		if got := c.bandOf(d, b.moving, b.quiet); got != b.want {
+			t.Errorf("moving %.1f under a rate of %.0f and a line of %.0f, the host quiet %t, is band %d, want %d",
+				b.moving, b.rate, b.limit, b.quiet, got, b.want)
+		}
+	}
+
+	// THROUGH STEP: a download of 5 beside an upload of 50 is a busy round, not a
+	// quiet one, and one of 5 beside 5 is quiet.
+	for _, r := range []struct {
+		up    float64
+		quiet bool
+	}{{50, false}, {5, true}} {
+		ctl := newController()
+		ctl.Step(probed(0, r.up, 5, of3(time.Millisecond, true)))
+
+		if got := ctl.Down.loss.Quiet > 0; got != r.quiet {
+			t.Errorf("a download of 5 beside an upload of %.0f counted %+v, want quiet %t", r.up, ctl.Down.loss,
+				r.quiet)
 		}
 	}
 
@@ -114,18 +195,17 @@ func TestAnAccountCountsItsBandsAndHalvesAtItsHalfLife(t *testing.T) {
 
 	var a account
 	a = a.counted(p, bandQuiet, true)
-	a = a.counted(p, bandFilling, false)
+	a = a.counted(p, bandBusy, false)
 	a = a.counted(p, bandProbing, true)
-	a = a.counted(p, bandNone, true)
 
-	if a.Quiet == 0 || a.QuietHits == 0 || a.Filling == 0 || a.FillingHits != 0 || a.Probing == 0 ||
+	if a.Quiet == 0 || a.QuietHits == 0 || a.Busy == 0 || a.BusyHits != 0 || a.Probing == 0 ||
 		a.ProbingHits == 0 || a.QuietHits > 1 || a.ProbingHits > 1 {
-		t.Fatalf("one quiet hit, one filling round, one probing hit and one round between counted %+v", a)
+		t.Fatalf("one quiet hit, one busy round and one probing hit counted %+v", a)
 	}
 
 	before := a.Quiet
 	for range int(p.AccountHalfLife / Tick) {
-		a = a.counted(p, bandNone, false)
+		a = a.counted(p, bandBusy, false)
 	}
 
 	if got := a.Quiet / before; math.Abs(got-0.5) > 0.001 {
@@ -133,15 +213,35 @@ func TestAnAccountCountsItsBandsAndHalvesAtItsHalfLife(t *testing.T) {
 	}
 }
 
-// A RUN RESUMES THE ACCOUNTS AN EARLIER ONE RECORDED, in a record of the same
-// format, and takes one it could not have written as nothing counted; a record
-// from before them resumes with nothing counted too.
+// A LOSS IS ONE ACROSS THE REFLECTORS: a round that lost one of three is not a
+// hit, which one reflector dropping its replies would otherwise raise in every
+// band alike, and one that lost two of three is.
+func TestALossHitIsAcrossTheReflectors(t *testing.T) {
+	t.Parallel()
+
+	for _, c := range []struct {
+		s   Sample
+		hit bool
+	}{
+		{of3(time.Millisecond, true), false}, {of3(time.Millisecond, true, "a"), false},
+		{of3(0, false, "a", "b"), true}, {Sample{}, false},
+	} {
+		if got := lossHit(c.s); got != c.hit {
+			t.Errorf("a round losing %d of %d is a hit %t, want %t", c.s.Lost(), len(c.s.Probes), got, c.hit)
+		}
+	}
+}
+
+// A RUN RESUMES THE ACCOUNTS AN EARLIER ONE RECORDED, aged by the time it was
+// down, in a record of the same format, and takes one it could not have written
+// as nothing counted; a record from before them resumes with nothing counted too.
 func TestARunResumesTheAccountsItRecorded(t *testing.T) {
 	t.Parallel()
 
+	p := DefaultParams()
 	d := Direction{Max: 1000, Rate: 80, Limit: 80,
-		loss:  account{Quiet: 4000, QuietHits: 12, Filling: 3000, FillingHits: 9},
-		delay: account{Quiet: 4000, QuietHits: 6, Filling: 3000, FillingHits: 30}}
+		loss:  account{Quiet: 4000, QuietHits: 12, Busy: 3000, BusyHits: 9, Probing: 200, ProbingHits: 2},
+		delay: account{Quiet: 4000, QuietHits: 6, Busy: 3000, BusyHits: 30}}
 
 	body, err := json.Marshal(learnedOf(d, 80))
 	if err != nil {
@@ -154,11 +254,21 @@ func TestARunResumesTheAccountsItRecorded(t *testing.T) {
 	}
 
 	resumed := Direction{Max: 1000}
-	r.resume(&resumed, 0.9)
+	r.resume(&resumed, 0.9, p, 0)
 
 	if resumed.loss != d.loss || resumed.delay != d.delay {
 		t.Errorf("a recorded loss %+v and delay %+v resumed as %+v and %+v", d.loss, d.delay, resumed.loss,
 			resumed.delay)
+	}
+
+	// DOWN FOR A HALF-LIFE, it resumes half of every count.
+	aged := Direction{Max: 1000}
+	r.resume(&aged, 0.9, p, p.AccountHalfLife)
+
+	if got := aged.loss.Quiet / d.loss.Quiet; math.Abs(got-0.5) > 1e-9 ||
+		math.Abs(aged.delay.BusyHits-d.delay.BusyHits/2) > 1e-9 {
+		t.Errorf("down for a half-life, the accounts resumed as %+v and %+v, want half of every count",
+			aged.loss, aged.delay)
 	}
 
 	for name, body := range map[string]string{
@@ -172,7 +282,7 @@ func TestARunResumesTheAccountsItRecorded(t *testing.T) {
 		}
 
 		resumed := Direction{Max: 1000}
-		r.resume(&resumed, 0.9)
+		r.resume(&resumed, 0.9, p, 0)
 
 		if resumed.loss != (account{}) {
 			t.Errorf("%s: resumed the loss account as %+v, want nothing counted", name, resumed.loss)
@@ -188,14 +298,12 @@ func TestARunResumesTheAccountsItRecorded(t *testing.T) {
 func TestAWithheldCutIsInTheReport(t *testing.T) {
 	t.Parallel()
 
-	line := account{Quiet: 4000, QuietHits: 12, Filling: 4000, FillingHits: 12, Probing: 4000, ProbingHits: 12}
-
 	for _, c := range []struct {
 		loss  account
 		cuts  int
 		whose string
 	}{
-		{line, 0, "line"},
+		{lineAccount, 0, "line"},
 		{account{}, 1, "unknown"},
 	} {
 		prober := &fakeProber{reflectors: three, rtt: func(n int) map[string]time.Duration {
@@ -235,40 +343,6 @@ func TestAWithheldCutIsInTheReport(t *testing.T) {
 
 		if got := group["whose"].String(); got != c.whose {
 			t.Errorf("a loss with the account %+v is reported as the %s's, want the %s's", c.loss, got, c.whose)
-		}
-	}
-}
-
-// A DELAY THE LINE SHOWS AS OFTEN WHILE THE HOST IS QUIET IS NOT CUT FOR either,
-// once it holds: four delayed rounds cut a download at its line when its delay
-// account says the delay is the host's or cannot tell, and are withheld when the
-// quiet rounds showed one as often.
-func TestADelayTheLineShowsWhileQuietIsNotCutFor(t *testing.T) {
-	t.Parallel()
-
-	for name, c := range map[string]struct {
-		delay account
-		cut   bool
-	}{
-		"as often while quiet": {account{Quiet: 4000, QuietHits: 40, Filling: 4000, FillingHits: 40}, false},
-		"the host's":           {account{Quiet: 4000, QuietHits: 4, Filling: 4000, FillingHits: 40}, true},
-		"nothing counted":      {account{}, true},
-	} {
-		ctl := atLine(400)
-		ctl.Down.Rate, ctl.Down.Limit, ctl.Down.delay = 400, 400, c.delay
-		ctl.Down.lastRaise = at(0)
-
-		cut := false
-		for n := range 4 {
-			cut = ctl.Step(moving(n, 5, 400, 40*time.Millisecond)) || cut
-		}
-
-		switch {
-		case c.cut && (!cut || ctl.Down.Rate >= 400):
-			t.Errorf("%s: a delay held four rounds left the download at %.1f, want it cut", name, ctl.Down.Rate)
-		case !c.cut && (cut || ctl.Withheld != CauseDelay):
-			t.Errorf("%s: the line's own delay moved the download to %.1f (withheld %v), want it withheld on delay",
-				name, ctl.Down.Rate, ctl.Withheld)
 		}
 	}
 }

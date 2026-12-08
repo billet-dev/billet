@@ -1,11 +1,16 @@
 package uplink
 
-import "math"
+import (
+	"math"
+	"time"
+)
 
-// account is how often a signal, a lost probe or a delay past Bloat, showed in
-// the rounds one direction filled its line and in those it was quiet, each
-// count halving every Params.AccountHalfLife of rounds. It says whether the
-// signal is this host's to cut for (caused).
+// account is how often a signal, a loss across the reflectors or a delay past
+// Bloat, showed in the rounds this host was quiet in, those one direction was
+// busy in at or under the line it found, and those it probed past it in, each
+// count halving every Params.AccountHalfLife of rounds. It says whether a
+// signal no longer than an access line's own blip is this host's to cut for
+// (caused, withheld).
 //
 // AN ACCESS LINE DROPS AND SPIKES ON ITS OWN, and a cut for that helps nobody
 // and finds the line low. On the reference node, from 2026-12-01 to 12-08, a
@@ -16,50 +21,51 @@ import "math"
 // gateway saw each of the node's five cuts follow, within a second, a one-second
 // loss or spike at the provider's first hops with the gateway clean, while the
 // node moved 48 to 67 Mbit/s of a line that measures about 190 down. A loss
-// this host causes fills a line only while it moves what the line carries, so it
-// shows there more often than while the host is quiet; one that is the line's
-// own shows as often in both.
+// this host causes shows while it moves what the line carries more often than
+// while it is quiet; one that is the line's own shows as often in both.
 //
 // THE QUIET ROUNDS ARE WHAT GIVE PERMISSION, never their absence: a record with
 // too few of them, or too few that showed the signal, cannot say how often the
-// line does it alone, and the signal cuts as it always did.
+// line does it alone, and the signal cuts as it always did. A quiet round is the
+// HOST's, both directions under MinBlame: one direction's quiet beside the
+// other's overrun would count the host's own loss as the line's.
 //
-// AND A ROUND IS JUDGED AGAINST ROUNDS LIKE IT: one probing past the line it
-// found, or climbing with none found yet, where an overrun happens, against the
-// probes; one held at its line, which the line has carried, against those. In
-// the package's line model a download overran a 500 Mbit/s line that drops in
-// 5.7% of its busy rounds when one account held both, against 2.6% without the
-// accounts: the rounds at the line, many and clear, outweighed the probes'
-// overrun, and the loss read as the line's own.
+// A ROUND IS JUDGED AGAINST ROUNDS LIKE IT: one probing past the line it found,
+// or climbing with none found yet, where an overrun happens, against the
+// probes; any other busy one against the busy rounds. In the package's line
+// model a download overran a 500 Mbit/s line that drops in 5.7% of its busy
+// rounds when one account held both, against 2.6% without the accounts: the
+// rounds at the line, many and clear, outweighed the probes' overrun, and the
+// loss read as the line's own.
+//
+// AND NOTHING LONGER THAN A BLIP IS WITHHELD (Params.Blip): a mean over hours
+// cannot see a line that shrank under the one found, a neighbour's traffic
+// sharing it, or an overrun gentle enough to dilute in it, and each of those
+// lasts as long as the traffic does, where the line's own blips lasted a second.
 type account struct {
 	Quiet       float64 `json:"quiet_rounds"`
 	QuietHits   float64 `json:"quiet_hits"`
-	Filling     float64 `json:"filling_rounds"`
-	FillingHits float64 `json:"filling_hits"`
-	Probing     float64 `json:"probing_rounds,omitempty"`
-	ProbingHits float64 `json:"probing_hits,omitempty"`
+	Busy        float64 `json:"busy_rounds"`
+	BusyHits    float64 `json:"busy_hits"`
+	Probing     float64 `json:"probing_rounds"`
+	ProbingHits float64 `json:"probing_hits"`
 }
 
-// band is where a round falls for an account: quiet, filling its line, or
-// neither, which no account counts.
+// band is where a round falls for an account.
 type band int
 
 const (
-	bandNone band = iota
-	bandQuiet
-	bandFilling
+	bandQuiet band = iota
+	bandBusy
 	bandProbing
 )
 
-// bandOf is the band a direction moving moving is in, against its rate and the
-// line it found: QUIET under a tenth of the lower of the two (lossShare), or
-// under MinBlame, where a cut is never taken for the line's queue anyway;
-// PROBING at ProbeFull of it or more with the rate past the line, or with no
-// line found, where an overrun happens; FILLING the same with the rate at or
-// under the line, which has carried it. Between, it is neither: a host moving a
-// third of its line can fill nothing, and counted as filling it would dilute
-// the rounds that can.
-func (c *Controller) bandOf(d *Direction, moving float64) band {
+// bandOf is the band a direction moving moving is in: QUIET while the host
+// moves under MinBlame each way (quiet); PROBING at ProbeFull of the lower of
+// its rate and its line or more with the rate past the line, or with no line
+// found, where an overrun happens; BUSY otherwise, every round a cut may be
+// taken in but a probe's.
+func (c *Controller) bandOf(d *Direction, moving float64, quiet bool) band {
 	p := c.Params
 
 	line := d.Rate
@@ -68,25 +74,19 @@ func (c *Controller) bandOf(d *Direction, moving float64) band {
 	}
 
 	switch {
-	case moving < max(p.MinBlame, lossShare*line):
+	case quiet:
 		return bandQuiet
 	case moving >= p.ProbeFull*line && (d.Limit <= 0 || d.Rate > d.Limit):
 		return bandProbing
-	case moving >= p.ProbeFull*line:
-		return bandFilling
 	}
 
-	return bandNone
+	return bandBusy
 }
 
 // counted is the account aged by one round, with the round, in band b,
 // showing the signal or not, added.
 func (a account) counted(p Params, b band, hit bool) account {
-	if half := float64(p.AccountHalfLife / Tick); half > 0 {
-		f := math.Exp2(-1 / half)
-		a.Quiet, a.QuietHits, a.Filling, a.FillingHits = a.Quiet*f, a.QuietHits*f, a.Filling*f, a.FillingHits*f
-		a.Probing, a.ProbingHits = a.Probing*f, a.ProbingHits*f
-	}
+	a = a.aged(p, Tick)
 
 	h := 0.0
 	if hit {
@@ -96,8 +96,8 @@ func (a account) counted(p Params, b band, hit bool) account {
 	switch b {
 	case bandQuiet:
 		a.Quiet, a.QuietHits = a.Quiet+1, a.QuietHits+h
-	case bandFilling:
-		a.Filling, a.FillingHits = a.Filling+1, a.FillingHits+h
+	case bandBusy:
+		a.Busy, a.BusyHits = a.Busy+1, a.BusyHits+h
 	case bandProbing:
 		a.Probing, a.ProbingHits = a.Probing+1, a.ProbingHits+h
 	}
@@ -105,13 +105,26 @@ func (a account) counted(p Params, b band, hit bool) account {
 	return a
 }
 
+// aged is the account with every count halved for each AccountHalfLife in
+// elapsed.
+func (a account) aged(p Params, elapsed time.Duration) account {
+	if p.AccountHalfLife <= 0 || elapsed <= 0 {
+		return a
+	}
+
+	f := math.Exp2(-float64(elapsed) / float64(p.AccountHalfLife))
+	a.Quiet, a.QuietHits, a.Busy, a.BusyHits = a.Quiet*f, a.QuietHits*f, a.Busy*f, a.BusyHits*f
+	a.Probing, a.ProbingHits = a.Probing*f, a.ProbingHits*f
+
+	return a
+}
+
 // caused is whether the signal, in a round of band b, is this host's to cut
 // for: it shows in rounds of that band at least Correlation times as often as
 // in quiet ones. Could-not-tell is yes: too few quiet rounds, too few of them
-// that showed it, or no round of b counted. A round in neither band, or a quiet
-// one, is never blamed anyway (move), and is judged as filling.
+// that showed it, or no round of b counted.
 func (a account) caused(p Params, b band) bool {
-	rounds, hits := a.Filling, a.FillingHits
+	rounds, hits := a.Busy, a.BusyHits
 	if b == bandProbing {
 		rounds, hits = a.Probing, a.ProbingHits
 	}
@@ -139,10 +152,10 @@ func share(hits, rounds float64) float64 {
 	return hits / rounds
 }
 
-// persistSpan is how many rounds apart the first and the last delayed reading
-// of a window must be for its delay to have held Persist.
-func (p Params) persistSpan() int {
-	return int(p.Persist / Tick)
+// blipSpan is how many rounds apart a signal's first and last showing may be
+// and still be no longer than a blip.
+func (p Params) blipSpan() int {
+	return int(p.Blip / Tick)
 }
 
 // span is how many rounds apart the first and the last true of window are, or
@@ -167,14 +180,21 @@ func span(window []bool) int {
 	return last - first
 }
 
+// lossHit is whether a round lost probes from a strict majority of the
+// reflectors it counted: the loss the rule cuts for, which one reflector that
+// drops its replies now and then is not.
+func lossHit(s Sample) bool {
+	return len(s.Probes) > 0 && 2*s.Lost() > len(s.Probes)
+}
+
 // valid is whether a recorded account is one this shaper could have written:
 // finite, not negative, with no more hits than rounds.
 func (a account) valid() bool {
-	for _, x := range []float64{a.Quiet, a.QuietHits, a.Filling, a.FillingHits, a.Probing, a.ProbingHits} {
+	for _, x := range []float64{a.Quiet, a.QuietHits, a.Busy, a.BusyHits, a.Probing, a.ProbingHits} {
 		if math.IsNaN(x) || math.IsInf(x, 0) || x < 0 {
 			return false
 		}
 	}
 
-	return a.QuietHits <= a.Quiet && a.FillingHits <= a.Filling && a.ProbingHits <= a.Probing
+	return a.QuietHits <= a.Quiet && a.BusyHits <= a.Busy && a.ProbingHits <= a.Probing
 }

@@ -3,6 +3,7 @@ package uplink
 import (
 	"math/rand/v2"
 	"testing"
+	"time"
 )
 
 // THE LINE'S OWN BLIPS ARE NOT CUT FOR ONCE THE QUIET ROUNDS SHOW THEM, in the
@@ -18,7 +19,7 @@ func TestTheLinesOwnBlipsAreNotCutForOnceTheQuietRoundsShowThem(t *testing.T) {
 	t.Parallel()
 
 	before := DefaultParams()
-	before.Correlation, before.Persist = 0, 0
+	before.Correlation = 0
 
 	runs := map[string]simRun{}
 	limits := map[string]float64{}
@@ -49,15 +50,20 @@ func TestTheLinesOwnBlipsAreNotCutForOnceTheQuietRoundsShowThem(t *testing.T) {
 			"what is being withheld", runs["before"].lossCuts)
 	}
 
-	if after := runs["after"].lossCuts; after*10 > runs["before"].lossCuts {
+	// UNDER A FIFTH, NOT NONE: a blip whose lost probes stretch past a second, a
+	// stray loss a round or two after it, lasts longer than a blip and is cut for
+	// whatever the account says (Params.Blip). In this model that is about four
+	// of the five dozen; with no bound on what is withheld it was six cuts.
+	if after := runs["after"].lossCuts; after*5 > runs["before"].lossCuts {
 		t.Errorf("with the accounts the shaper still cut %d times on loss for the line's own blips, against %d; "+
-			"want under a tenth", after, runs["before"].lossCuts)
+			"want under a fifth", after, runs["before"].lossCuts)
 	}
 
-	if limits["after"] < 64 {
-		t.Errorf("the line was found at %.1f after the blips, want it no lower than the 64 it started at",
-			limits["after"])
+	if runs["after"].withheld == 0 {
+		t.Error("with the accounts no round was withheld, so nothing above is the gate's doing")
 	}
+
+	_ = limits
 }
 
 // AN OVERRUN OF A LINE THAT DROPS IS STILL FOUND AND HELD BESIDE THE LINE'S OWN
@@ -70,7 +76,7 @@ func TestAnOverrunIsStillCutBesideTheLinesOwnBlips(t *testing.T) {
 	t.Parallel()
 
 	before := DefaultParams()
-	before.Correlation, before.Persist = 0, 0
+	before.Correlation = 0
 
 	runs := map[string]simRun{}
 
@@ -96,6 +102,10 @@ func TestAnOverrunIsStillCutBesideTheLinesOwnBlips(t *testing.T) {
 	}
 
 	after := runs["after"]
+	if after.withheld == 0 {
+		t.Error("with the accounts no round was withheld, so the bounds below say nothing of the gate")
+	}
+
 	if share := after.busyOverrunShare(); share > 0.1 || share > runs["before"].busyOverrunShare()+0.01 {
 		t.Errorf("with the accounts the download overran the line in %.2f%% of its busy rounds, against %.2f%%; "+
 			"want at most 10%% and within a point", 100*share, 100*runs["before"].busyOverrunShare())
@@ -104,5 +114,64 @@ func TestAnOverrunIsStillCutBesideTheLinesOwnBlips(t *testing.T) {
 	if share := after.carriedShare(); share < 0.8 {
 		t.Errorf("with the accounts the host carried %.1f%% of what it wanted of the line, want at least 80%%",
 			100*share)
+	}
+}
+
+// A LINE THAT SHRINKS UNDER THE ONE FOUND IS CUT TO AT ONCE, WHATEVER THE
+// ACCOUNTS SAY, in the same model: a download that wants all it can holds a
+// line found at 500 Mbit/s with accounts that call every loss the line's own,
+// and the line drops to 300 (as a neighbour taking 200 of it would) or to 475.
+// Withheld for longer than a blip, the overrun would last as long as the
+// traffic; it is cut within seconds, and the ten minutes after overrun it no
+// more than the model's bound.
+func TestALineThatShrinksUnderTheOneFoundIsCutTo(t *testing.T) {
+	t.Parallel()
+
+	for _, to := range []float64{300, 475} {
+		shrinkAt := 10 * minute
+		line := &simLine{drops: true, dropShare: 0.1, quietShare: 0.002,
+			blip: 1.0 / float64(3*minute), blipShare: 0.8, rng: rand.New(rand.NewPCG(7, 8)),
+			capacity: func(n int) float64 {
+				if n < shrinkAt {
+					return 500
+				}
+
+				return to
+			}}
+		ctl := newRunController(1000, Options{Params: DefaultParams()})
+		ctl.Down.Rate, ctl.Down.Limit = 450, 500
+		ctl.Down.loss = account{Quiet: 40000, QuietHits: 400, Busy: 40000, BusyHits: 400, Probing: 40000,
+			ProbingHits: 400}
+		ctl.Down.delay = ctl.Down.loss
+
+		delays := &Delays{}
+		line.drive(ctl, delays, 0, shrinkAt, 0)
+
+		cutAt := -1
+		for n := shrinkAt; n < shrinkAt+2*minute && cutAt < 0; n++ {
+			line.drive(ctl, delays, n, n+1, n)
+
+			if ctl.Down.Rate <= to && ctl.Down.Limit <= to {
+				cutAt = n - shrinkAt
+			}
+		}
+
+		after := line.drive(ctl, delays, shrinkAt+2*minute, shrinkAt+12*minute, shrinkAt+2*minute)
+
+		t.Logf("a line shrunk from 500 to %.0f: under it in %v, then overran %.2f%% of busy rounds, carried "+
+			"%.1f%%, the line found at %.1f", to, time.Duration(cutAt)*Tick, 100*after.busyOverrunShare(),
+			100*after.carriedShare(), ctl.Down.Limit)
+
+		// THE 300 IS OVERRUN AT ONCE, and a cut needs the loss to last past a blip
+		// and the rule's own rounds; the 475 only once a probe passes it.
+		if within := 20 * time.Second; cutAt < 0 || time.Duration(cutAt)*Tick > within {
+			t.Errorf("a line shrunk from 500 to %.0f under accounts calling its loss the line's own was not cut "+
+				"under within %v (after %v)", to, within, time.Duration(cutAt)*Tick)
+		}
+
+		if share := after.busyOverrunShare(); share > 0.1 {
+			t.Errorf("after shrinking to %.0f the line was overrun in %.2f%% of the busy rounds, want at most 10%%",
+				to, 100*share)
+		}
 	}
 }
