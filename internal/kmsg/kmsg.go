@@ -1,6 +1,7 @@
 // Package kmsg reads the kernel's log, /dev/kmsg, as records: the one reader and the one
-// parser of it, for a fork's barrier in a guest (internal/guestunique) and a node's root
-// pool (internal/thinroot). A leaf: the standard library and x/sys/unix.
+// parser of it, for a fork's barrier in a guest (internal/guestunique), a Lambda
+// MicroVM's proof of a fork (internal/guestmicrovm) and a node's root pool
+// (internal/thinroot). A leaf: the standard library and x/sys/unix.
 package kmsg
 
 import (
@@ -23,8 +24,9 @@ type Record struct {
 
 // Log is what one read of the kernel's log found: the kernel's own records, oldest first;
 // the sequence number of the first record of any facility the read reached, and of the
-// last; and whether a record was overwritten while the read went on past its first, so
-// that a range of sequence numbers after First may be missing from Records.
+// last; and whether a record was overwritten while the read went on past its first, or one
+// past its first could not be parsed, so that a sequence number after First may be
+// missing from Records.
 type Log struct {
 	Records     []Record
 	First, Last uint64
@@ -33,7 +35,8 @@ type Log struct {
 }
 
 // Holds answers whether the read holds every record of the kernel's own after seq: it
-// reached the record right after seq, or one before it, and lost none past its first.
+// reached the record right after seq, or one before it, and lost none past its first,
+// overwritten or unparsed.
 func (l Log) Holds(seq uint64) bool {
 	return l.Read && !l.Lost && l.First <= seq+1
 }

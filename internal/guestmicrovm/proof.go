@@ -196,11 +196,10 @@ func proveOnce(src Source, look Look) (Proof, bool, error) {
 		return Proof{}, false, fmt.Errorf("%w: the generation counter reads 0", ErrCouldNotTell)
 	}
 
-	// THE COUNTER, AS A RESTORE MOVES IT: one past the look, counted past 32 bits so a
-	// look at the counter's last value never makes a zero one past it. As at the look is
-	// no fork yet, which a moment may change; anything else is not one fork, which none
-	// does.
-	forked := uint64(gen) == uint64(look.Generation)+1
+	// THE COUNTER, AS A RESTORE MOVES IT: one past the look (the zero above refused, the
+	// one value a look at the counter's last could wrap to). As at the look is no fork
+	// yet, which a moment may change; anything else is not one fork, which none does.
+	forked := gen == look.Generation+1
 
 	if gen != look.Generation && !forked {
 		return Proof{}, false, fmt.Errorf("%w: the generation counter reads %d, and %d at the look", ErrNotOneFork,
@@ -215,7 +214,7 @@ func proveOnce(src Source, look Look) (Proof, bool, error) {
 	// EVERY RECORD SINCE THE LOOK, AND THE LOOK'S OWN: a gap or an overrun is a reseed
 	// that may have been lost, or a second one, and the records up to the look name the
 	// snapshot.
-	if !log.Read || log.Lost || log.First != 0 {
+	if !log.Read || log.Lost || log.First != 0 || log.Last < look.Seq {
 		return Proof{}, false, fmt.Errorf("%w: the kernel's log was not read whole since the look", ErrCouldNotTell)
 	}
 

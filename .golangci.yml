@@ -1593,8 +1593,8 @@ linters:
             - golang.org/x/sys/unix$
             - github.com/junioryono/billet/internal/kmsg$
 
-        # THE KERNEL'S LOG, READ AND PARSED ONCE (#1493): the barrier in a guest and the
-        # node's root pool both read it, so it carries nothing of either: the standard
+        # THE KERNEL'S LOG, READ AND PARSED ONCE (#1493): the barrier in a guest, a Lambda
+        # MicroVM's proof of a fork and the node's root pool all read it, so it carries nothing of either: the standard
         # library, and x/sys/unix for /dev/kmsg's reads.
         kmsg:
           list-mode: strict

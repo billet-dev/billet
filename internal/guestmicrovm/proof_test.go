@@ -131,6 +131,9 @@ func TestEveryFailureCaseIsRefused(t *testing.T) {
 		want error
 	}{
 		{name: "the log unread", set: func(k *kernel) { k.unread = true }, want: ErrCouldNotTell},
+		{name: "a log that ends before the look", set: func(k *kernel) {
+			k.records = func() []kmsg.Record { return captured()[:3] }
+		}, want: ErrCouldNotTell},
 		{name: "a fork between the look and the capture, leaving one reseed too many", set: func(k *kernel) {
 			k.records = func() []kmsg.Record {
 				return append(captured(), kmsg.Record{Seq: 402, Micros: 22990000, Message: kmsg.ForkReseed},
@@ -166,8 +169,9 @@ func TestEveryFailureCaseIsRefused(t *testing.T) {
 			k := restoredKernel()
 			tc.set(k)
 
-			// WHAT NO MOMENT CHANGES IS ANSWERED AT ONCE: only no fork yet is waited for.
-			wait := time.Hour
+			// WHAT NO MOMENT CHANGES IS ANSWERED AT ONCE: only no fork yet is waited for, and a
+			// refusal that waited is one that took past a second of a three-second bound.
+			wait := 3 * time.Second
 			if errors.Is(tc.want, ErrNoFork) {
 				wait = short
 			}
@@ -179,7 +183,7 @@ func TestEveryFailureCaseIsRefused(t *testing.T) {
 				t.Errorf("Prove = %+v, %v; want %v", p, err, tc.want)
 			}
 
-			if time.Since(began) > 30*time.Second {
+			if !errors.Is(tc.want, ErrNoFork) && time.Since(began) > time.Second {
 				t.Errorf("Prove waited %s for a refusal no moment changes", time.Since(began))
 			}
 
@@ -254,6 +258,33 @@ func TestAProofWaitsForWhatTheKernelHasNotDelivered(t *testing.T) {
 
 	if _, err := Prove(t.Context(), k.source(), look, time.Second, tick); err != nil {
 		t.Errorf("a fork the kernel delivered on the third read: %v", err)
+	}
+
+	if reads.Load() < 3 {
+		t.Errorf("the proof read the log %d times", reads.Load())
+	}
+}
+
+// A RESEED THE KERNEL LOGS AFTER THE COUNTER MOVED IS WAITED FOR: a fork signal seen before
+// the reseed is no proof yet, and the reseed logged within the bound is.
+func TestAProofWaitsForAReseedAfterTheCounterMoved(t *testing.T) {
+	t.Parallel()
+
+	look := takeLook(t)
+
+	var reads atomic.Int32
+
+	k := restoredKernel()
+	k.records = func() []kmsg.Record {
+		if reads.Add(1) < 3 {
+			return append(captured(), restored()[0])
+		}
+
+		return append(captured(), restored()...)
+	}
+
+	if p, err := Prove(t.Context(), k.source(), look, time.Second, tick); err != nil || p.Fork != restored()[1] {
+		t.Errorf("a reseed logged on the third read after the counter moved = %+v, %v", p, err)
 	}
 
 	if reads.Load() < 3 {
@@ -338,9 +369,9 @@ func TestALookIsTakenOnlyWhole(t *testing.T) {
 	}
 }
 
-// THE COUNTER IS COUNTED PAST 32 BITS: a look at its last value never takes a zero for the
-// one past it, and a look at zero is none.
-func TestTheCounterIsCountedPastItsWidth(t *testing.T) {
+// A COUNTER AT ZERO IS NONE READ, which is what holds its wrap: a look at its last value
+// never takes the zero it wraps to for the one past it, and a look at zero is none.
+func TestACounterAtZeroIsNoneRead(t *testing.T) {
 	t.Parallel()
 
 	look := takeLook(t)
@@ -349,7 +380,7 @@ func TestTheCounterIsCountedPastItsWidth(t *testing.T) {
 	k := restoredKernel()
 	k.gen.Store(0)
 
-	if p, err := Prove(t.Context(), k.source(), look, short, tick); err == nil || p != (Proof{}) {
+	if p, err := Prove(t.Context(), k.source(), look, short, tick); !errors.Is(err, ErrCouldNotTell) || p != (Proof{}) {
 		t.Errorf("a counter at zero after a look at its last value = %+v, %v", p, err)
 	}
 
