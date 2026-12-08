@@ -8,7 +8,10 @@
 # passes. This runs the rendered script, with only `ceph`, `smartctl`, `timeout`,
 # `ls`, `python3`, `mail` and `hostname` stubbed and its state directory and the
 # kernel's NVMe class moved, through a driver that checks the mails and both states
-# after every step.
+# after every step. And a root pool's episode of launches made in the store
+# (junioryono/billet#1497): mailed once when it begins, again only for another, and a
+# record that cannot be read mailed once as that; the records are the node's own,
+# written by internal/thinroot's TestTheFallbackFixturesAreTheNodesRecords.
 - name: The Ceph health alert mails a worn drive once
   hosts: localhost
   connection: local
@@ -84,6 +87,7 @@
               fi
               ;;
           "billet drive wear"*) if [ -e "${LOCAL}/wearmailfail" ]; then cat >/dev/null; return 75; fi ;;
+          "billet root pool"*) if [ -e "${LOCAL}/rootpoolmailfail" ]; then cat >/dev/null; return 1; fi ;;
           esac
           printf '%s\n' "${subject}" >>"${MAILLOG}"
           cat >>"${MAILLOG}.body"
@@ -108,6 +112,7 @@
       # whose outcome is wrong.
       set -eu
       root=$1
+      fixtures=$2
       cd "${root}"
       HEALTH=${root}/health; DEVICES=${root}/devices; MAILLOG=${root}/mail; LOCAL=${root}/local
       NVME_CLASS=${root}/class
@@ -147,7 +152,7 @@
               exit 1
           fi
           # AND THE RUN'S PRIVATE DIRECTORY IS GONE after every run.
-          if ls -a "${root}/${script}" | grep -Eq '^\.(wear|health|ceph\.last)\.'; then
+          if ls -a "${root}/${script}" | grep -Eq '^\.(wear|health|ceph\.last|rootpool)\.'; then
               printf 'step "%s" left a file of its run behind\n' "${name}" >&2
               exit 1
           fi
@@ -372,6 +377,63 @@
       grep -q 'LOCALFOUR on local /dev/nvme1 is 95% worn' "${MAILLOG}.body"
       grep -q 'LOCALFOUR on local /dev/nvme1 reports it is failing (critical warning 0x04)' "${MAILLOG}.body"
       if [ "$(stat -c %a "${root}/at80/wear.last")" != 600 ]; then echo 'the wear state is not private' >&2; exit 1; fi
+      # A ROOT POOL'S EPISODE OF LAUNCHES MADE IN THE STORE, from the node's own records:
+      # fbstep NAME WANT_MAILS WANT_STATE runs the script and checks the root pool mails and
+      # the episode it recorded as mailed.
+      rm -rf "${root}/class/nvme0" "${root}/class/nvme1"
+      printf '%s\n' "${ok}" >"${HEALTH}"; printf '%s\n' "${fresh}" >"${DEVICES}"
+      mkdir -p "${root}/node"
+      record=${root}/node/root-pool-fallback.json
+      fallbacks() { grep -c 'billet root pool' "${MAILLOG}" 2>/dev/null || true; }
+      fallback_state() { sed 1d "${root}/at80/rootpool.last" 2>/dev/null | tr '\n' ' '; }
+      fbstep() {
+          sh "${root}/at80.sh"
+          got="mails=$(fallbacks) state=[$(fallback_state)]"
+          if [ "${got}" != "mails=$2 state=[$3]" ]; then
+              printf 'step "%s": got %s, want mails=%s state=[%s]\n' "$1" "${got}" "$2" "$3" >&2
+              exit 1
+          fi
+          if ls -a "${root}/at80" | grep -Eq '^\.rootpool\.'; then
+              printf 'step "%s" left a file of its run behind\n' "$1" >&2
+              exit 1
+          fi
+          printf 'step "%s": %s\n' "$1" "${got}"
+      }
+      : >"${MAILLOG}"; : >"${MAILLOG}.body"
+      fbstep "no record mails nothing" 0 ''
+      cp "${fixtures}/first.json" "${record}"
+      fbstep "an episode's first launch in the store is mailed" 1 '2026-12-07T10:00:00Z '
+      grep -q 'made 1 root disk(s) in the site.s store since 2026-12-07T10:00:00Z, because its root pool was full' "${MAILLOG}.body"
+      grep -qx 'billet root pool on node-1: root disks made in the site.s store since 2026-12-07T10:00:00Z' "${MAILLOG}"
+      cp "${fixtures}/episode.json" "${record}"
+      fbstep "and not again while it lasts" 1 '2026-12-07T10:00:00Z '
+      rm -f "${record}"
+      fbstep "a launch the pool took clears it, mailing nothing" 1 ''
+      cp "${fixtures}/next.json" "${record}"
+      fbstep "the next episode is mailed" 2 '2026-12-08T08:00:00.123456789Z '
+      printf '{"reason":' >"${record}"
+      fbstep "a record that cannot be read is mailed as that" 3 'unreadable '
+      grep -q 'cannot be told' "${MAILLOG}.body"
+      fbstep "and not again" 3 'unreadable '
+      rm -f "${record}"; ln -s "${fixtures}/next.json" "${record}"
+      fbstep "a link is no record the node wrote" 3 'unreadable '
+      rm -f "${record}"; sed 's/"count": 1/"count": 0/' "${fixtures}/next.json" >"${record}"
+      fbstep "nor a count of none" 3 'unreadable '
+      sed 's/"last": "2026-12-08T08:00:00.123456789Z"/"last": "2026-12-08T07:59:59.9Z"/' "${fixtures}/next.json" >"${record}"
+      fbstep "nor a last launch before its first" 3 'unreadable '
+      sed 's/Z"/+00:00"/g' "${fixtures}/next.json" >"${record}"
+      fbstep "nor a time the node does not write" 3 'unreadable '
+      cp "${fixtures}/first.json" "${record}"
+      touch "${LOCAL}/rootpoolmailfail"
+      if sh "${root}/at80.sh" 2>"${LOCAL}/rootpool.err"; then echo 'a run whose root pool mail failed succeeded' >&2; exit 1; fi
+      grep -q 'the next run sends it again' "${LOCAL}/rootpool.err"
+      if [ "$(fallbacks)" != 3 ] || [ "$(fallback_state)" != 'unreadable ' ]; then
+          echo "a failed root pool mail published [$(fallback_state)] with $(fallbacks) mails" >&2; exit 1
+      fi
+      rm -f "${LOCAL}/rootpoolmailfail"
+      fbstep "so the next run mails it" 4 '2026-12-07T10:00:00Z '
+      rm -f "${record}"
+      fbstep "and a launch on the pool clears it" 4 ''
       rm -rf "${root}/class/nvme1"
       : >"${MAILLOG}"; : >"${LOCAL}/calls"
       printf '%s\n' "${ok}" >"${HEALTH}"; printf '%s\n' "${worn}" >"${DEVICES}"
@@ -398,6 +460,7 @@
             mode: '0700'
           vars:
             billet_ceph_wear_alert_percent: "{{ item.percent }}"
+            billet_effective_config: {node: {state_dir: "{{ billet_wear_root.path }}/node"}}
           loop:
             - {name: at80, percent: 80}
             - {name: disabled, percent: 0}
@@ -422,7 +485,7 @@
 
         - name: Run the scripts through the hours a host meets
           ansible.builtin.command:
-            argv: [/bin/sh, "{{ billet_wear_root.path }}/driver.sh", "{{ billet_wear_root.path }}"]
+            argv: [/bin/sh, "{{ billet_wear_root.path }}/driver.sh", "{{ billet_wear_root.path }}", "{{ playbook_dir }}/fixtures/root-pool-fallback"]
           changed_when: false
           register: billet_wear_run
 
