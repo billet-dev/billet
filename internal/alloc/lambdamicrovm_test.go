@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/junioryono/billet/internal/config"
+	"github.com/junioryono/billet/internal/workspace"
 )
 
 // newLambdaMicroVMAllocator is newBrowserAllocator with its workspace host a lambda-microvm
@@ -20,7 +21,7 @@ func newLambdaMicroVMAllocator(t *testing.T) (*Allocator, int64) {
 	reg := testRegistration(wsHost, config.ProviderLambdaMicroVM)
 	reg.VCPU, reg.Memory = 8, 16*config.GiB
 	reg.WireMax, reg.WireVersion = BrowserHostsWireVersion, BrowserHostsWireVersion
-	reg.RunsWorkspaces, reg.BuildsGoldens, reg.GoldenStore, reg.RunsBrowsers = true, true, wsStore, true
+	reg.BuildsGoldens, reg.GoldenStore, reg.RunsBrowsers = true, wsStore, true
 
 	epoch, err := a.RegisterNode(t.Context(), reg)
 	if err != nil {
@@ -55,8 +56,45 @@ func TestALambdaMicroVMNodeHoldsBrowserSessions(t *testing.T) {
 	shaped := testRegistration("shaped", config.ProviderLambdaMicroVM)
 	shaped.EC2Shapes = testRegistration("ec2", config.ProviderEC2).EC2Shapes
 
-	if _, err := a.RegisterNode(t.Context(), shaped); err == nil || !strings.Contains(err.Error(), "buys no shape") {
+	if _, err := a.RegisterNode(t.Context(), shaped); err == nil || !strings.Contains(err.Error(), "runs no job and so buys no shape") {
 		t.Errorf("a lambda-microvm node with a shape catalogue registered: %v", err)
+	}
+}
+
+// A LAMBDA-MICROVM NODE HOLDS NOTHING OF A WORKSPACE (ADR-057): it registers saying it runs,
+// suspends or forks none, and builds no golden but a browser one, so no workspace, fork, resume or
+// golden of a repository, an application or the base is ever placed on it.
+func TestALambdaMicroVMNodeHoldsNothingOfAWorkspace(t *testing.T) {
+	t.Parallel()
+
+	a, _ := newLambdaMicroVMAllocator(t)
+
+	for name, set := range map[string]func(*NodeRegistration){
+		"runs":      func(r *NodeRegistration) { r.RunsWorkspaces = true },
+		"said runs": func(r *NodeRegistration) { r.SaidRunsWorkspaces = true },
+		"suspends":  func(r *NodeRegistration) { r.SuspendsWorkspaces = true },
+		"forks":     func(r *NodeRegistration) { r.ForksWorkspaces = true },
+	} {
+		reg := testRegistration("saying", config.ProviderLambdaMicroVM)
+		reg.WireMax, reg.WireVersion = BrowserHostsWireVersion, BrowserHostsWireVersion
+		set(&reg)
+
+		if _, err := a.RegisterNode(t.Context(), reg); err == nil ||
+			!strings.Contains(err.Error(), "said it runs, suspends or forks workspaces") {
+			t.Errorf("a lambda-microvm node that %s workspaces registered: %v", name, err)
+		}
+	}
+
+	for _, req := range []GoldenBuildRequest{
+		{Kind: workspace.GoldenBase},
+		{Kind: workspace.GoldenRepository, Scope: "billet-dev/app", RepositoryID: 7},
+	} {
+		req.Image, req.VCPU, req.Memory, req.RequestedBy = browserImage, 2, 4*config.GiB, "test"
+
+		if _, _, err := a.RequestGoldenBuild(t.Context(), req); !errors.Is(err, ErrNoCapacity) {
+			t.Errorf("a %q golden's build with only a lambda-microvm node answered %v, want ErrNoCapacity", req.Kind,
+				err)
+		}
 	}
 }
 
@@ -118,7 +156,12 @@ func TestASessionPastAMicroVMsLifeIsRefused(t *testing.T) {
 
 	at := aSessionRequest(app, g)
 	at.StartWithin = 2 * time.Minute
-	at.Lifetime = config.LambdaMicroVMMaxLifetime - at.StartWithin
+	at.Lifetime = LambdaMicroVMSessionLife - at.StartWithin
+
+	if LambdaMicroVMSessionLife >= config.LambdaMicroVMMaxLifetime {
+		t.Fatalf("a session's life %s keeps no margin of a MicroVM's %s", LambdaMicroVMSessionLife,
+			config.LambdaMicroVMMaxLifetime)
+	}
 
 	if _, _, err := a.CreateBrowserSession(t.Context(), at); err != nil {
 		t.Errorf("a session of exactly a MicroVM's life answered %v", err)
@@ -127,14 +170,24 @@ func TestASessionPastAMicroVMsLifeIsRefused(t *testing.T) {
 	past := at
 	past.Lifetime += time.Second
 
-	_, _, err := a.CreateBrowserSession(t.Context(), past)
-	if !errors.Is(err, ErrNoCapacity) || !strings.Contains(err.Error(), "is past the 8h0m0s a session on lambda-microvm lives") {
+	before, err := a.BrowserSessionsOf(t.Context(), app.ID, true, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, _, err = a.CreateBrowserSession(t.Context(), past)
+	if !errors.Is(err, ErrNoCapacity) || !errors.Is(err, ErrPastBackendLife) ||
+		!strings.Contains(err.Error(), "is past the 7h55m0s a session on lambda-microvm lives") {
 		t.Errorf("a session a second past a MicroVM's life answered %v", err)
+	}
+
+	if after, err := a.BrowserSessionsOf(t.Context(), app.ID, true, 10); err != nil || len(after) != len(before) {
+		t.Errorf("a session past a MicroVM's life was recorded: %d sessions, then %d, %v", len(before), len(after), err)
 	}
 
 	// A PERSISTING SESSION'S SAVE COUNTS, and only a persisting one's.
 	saving := BrowserSessionRequest{StartWithin: 2 * time.Minute, Persist: true, SaveTimeout: time.Minute,
-		Lifetime: config.LambdaMicroVMMaxLifetime - 3*time.Minute}
+		Lifetime: LambdaMicroVMSessionLife - 3*time.Minute}
 	if !fitsBackendLife(config.ProviderLambdaMicroVM, saving) {
 		t.Error("a persisting session of exactly a MicroVM's life with its save was refused")
 	}

@@ -1517,7 +1517,7 @@ func (a *Allocator) MarkDeregistered(ctx context.Context, leaseID string) error 
 // IT SERVES EVERY REMOTE BACKEND, and it used to demand `ec2` by name. A codebuild
 // lease reaching a fallback compute type would have been refused here — so the
 // launch would fail rather than resize, which loses the fallback the ordered list
-// exists for. Keyed on RunsOnHost for the same reason the registration branch is:
+// exists for. Keyed on BuysShapes for the same reason the registration branch is:
 // a host-backed lease has no shape to resize, because its capacity IS the machine.
 func (a *Allocator) Resize(
 	ctx context.Context, leaseID string, epoch int64, instanceType string,
@@ -2577,11 +2577,27 @@ func (a *Allocator) RegisterNode(ctx context.Context, reg NodeRegistration) (int
 				name, kind, errors.Join(errs...))
 		}
 
-	default:
+	case kind.RunsOnHost():
 		if len(shapes) > 0 {
-			return 0, fmt.Errorf("alloc: node %s runs %s, which buys no shape for a job, "+
+			return 0, fmt.Errorf("alloc: node %s runs %s, which runs work on the host itself, "+
 				"but reported a purchasable shape catalogue", name, kind)
 		}
+
+	default:
+		if len(shapes) > 0 {
+			return 0, fmt.Errorf("alloc: node %s runs %s, which runs no job and so buys no shape for one, "+
+				"but reported a purchasable shape catalogue", name, kind)
+		}
+	}
+
+	// A WORKSPACE RUNS ONLY ON A HOST THAT RUNS ITS GUESTS. A node of a backend whose
+	// guests run elsewhere (lambda-microvm, ADR-057) holds an application's browser
+	// sessions and builds their goldens, and nothing of a workspace: said, its node would
+	// be placed a workspace, a fork or a resume its provider never runs.
+	if !kind.RunsOnHost() && (reg.RunsWorkspaces || reg.SaidRunsWorkspaces || reg.SuspendsWorkspaces ||
+		reg.ForksWorkspaces) {
+		return 0, fmt.Errorf("alloc: node %s runs %s, whose guests do not run on the host, but said it runs, "+
+			"suspends or forks workspaces", name, kind)
 	}
 
 	// A FLEET IS A CODEBUILD FACT AND NOTHING ELSE'S. Accepting one from another

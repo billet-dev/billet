@@ -268,9 +268,9 @@ func (a *Allocator) createSessionTx(ctx context.Context, tx *sql.Tx, req Browser
 		}
 
 		if !ok && tooLong {
-			return fmt.Errorf("%w for a browser session of golden %s: its lifetime of %s, with its start and "+
-				"save bounds, is past the %s a session on %s lives", ErrNoCapacity, golden.ID, req.Lifetime,
-				config.LambdaMicroVMMaxLifetime, config.ProviderLambdaMicroVM)
+			return fmt.Errorf("%w for a browser session of golden %s: %w: its lifetime of %s, with its start "+
+				"and save bounds, is past the %s a session on %s lives", ErrNoCapacity, golden.ID, ErrPastBackendLife,
+				req.Lifetime, LambdaMicroVMSessionLife, config.ProviderLambdaMicroVM)
 		}
 
 		if !ok && hosts != nil && !enforcing {

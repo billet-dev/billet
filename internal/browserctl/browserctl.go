@@ -259,29 +259,42 @@ func (r *Requests) Start(ctx context.Context, req StartRequest) (browser.Session
 		tried = append(tried, err)
 	}
 
-	// EVERY GOLDEN TRIED IS SAID: a refusal of an older one after a newer one found no
-	// room answers both.
 	if err != nil {
-		if stale := staleByAll(tried); errors.Is(err, alloc.ErrNoCapacity) && stale != nil {
-			return browser.Session{}, stale
-		}
-
-		if notEnforced := enforcedByNone(tried); errors.Is(err, alloc.ErrNoCapacity) && notEnforced != nil {
-			return browser.Session{}, notEnforced
-		}
-
-		if !errors.Is(err, alloc.ErrNoCapacity) && len(tried) > 0 {
-			err = errors.Join(append(tried, err)...)
-		} else if len(tried) > 1 {
-			err = errors.Join(tried...)
-		}
-
-		return browser.Session{}, err
+		return browser.Session{}, walkAnswer(err, tried)
 	}
 
 	r.wake()
 
 	return s, nil
+}
+
+// walkAnswer is a start's answer once its walk of the goldens ended on err, having tried each in
+// tried for room. EVERY GOLDEN TRIED IS SAID: a refusal of an older one after a newer one found no
+// room answers both; and when every golden answered for a reason no moment changes (each stale, a
+// list no host that could run it enforces, a lifetime no host that could run it allows), that
+// reason is the answer, never the no room each wrapped.
+func walkAnswer(err error, tried []error) error {
+	if errors.Is(err, alloc.ErrNoCapacity) {
+		if stale := staleByAll(tried); stale != nil {
+			return stale
+		}
+
+		if notEnforced := enforcedByNone(tried); notEnforced != nil {
+			return notEnforced
+		}
+
+		if tooLong := lastsPastAll(tried); tooLong != nil {
+			return tooLong
+		}
+	}
+
+	if !errors.Is(err, alloc.ErrNoCapacity) && len(tried) > 0 {
+		return errors.Join(append(tried, err)...)
+	} else if len(tried) > 1 {
+		return errors.Join(tried...)
+	}
+
+	return err
 }
 
 // staleByAll is a session's answer when every golden it tried is one no host can restore any more
@@ -327,6 +340,25 @@ func enforcedByNone(tried []error) error {
 
 	return fmt.Errorf("%w: %w: %s", alloc.ErrAllowedHostsNotEnforced, alloc.ErrNoEnforcingHost,
 		errors.Join(tried...).Error())
+}
+
+// lastsPastAll is a session's answer when every golden it tried answered that no host that could
+// run it lets a session live as long as it asks (alloc.ErrPastBackendLife, ADR-057): the request's
+// to mend, by a shorter lifetime, rather than no room. Each golden's answer is kept as words, never
+// as the no room it wrapped, which a keep-alive would read as a reason to try again soon. nil when
+// any golden was tried for anything else, or none was tried.
+func lastsPastAll(tried []error) error {
+	if len(tried) == 0 {
+		return nil
+	}
+
+	for _, err := range tried {
+		if !errors.Is(err, alloc.ErrPastBackendLife) {
+			return nil
+		}
+	}
+
+	return fmt.Errorf("%w: %w: %s", alloc.ErrSessionTooLong, alloc.ErrPastBackendLife, errors.Join(tried...).Error())
 }
 
 // askedIdentity is the identity a session's start sends, as its engine reads a learning

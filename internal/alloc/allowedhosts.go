@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/junioryono/billet/internal/application"
 	"github.com/junioryono/billet/internal/config"
@@ -17,6 +18,15 @@ import (
 // one wider than a list it must stay within (application.ErrHostsWiden); the error wraps
 // which.
 var ErrAllowedHosts = errors.New("alloc: the allowed hosts are not a list the request may name")
+
+// ErrPastBackendLife is a golden whose every host that could run a session of it, room aside,
+// lets no session live as long as the request's lifetime with its start and save bounds: no room
+// for that golden alone, wrapped beside ErrNoCapacity, so its caller tries an older golden.
+var ErrPastBackendLife = errors.New("alloc: no host that could run this golden lets a session live that long")
+
+// ErrSessionTooLong is a session every golden of which answered ErrPastBackendLife: the request's
+// to mend, by a shorter lifetime, and no retry changes it.
+var ErrSessionTooLong = errors.New("alloc: no host that could run this session lets one live that long")
 
 // ErrAllowedHostsNotEnforced is a session that would run under a list of allowed hosts where no
 // host that runs browser sessions enforces one (BrowserHostsWireVersion, #1031): refused, never
@@ -244,9 +254,17 @@ func (a *Allocator) JudgeSessionAllowedHosts(ctx context.Context, req BrowserSes
 // egress (ADR-057), so a listed session is never placed on one.
 func enforcesHosts(provider config.ProviderKind) bool { return provider.RunsOnHost() }
 
-// fitsBackendLife says whether req's session fits in what a node of provider lets one live: a
-// Lambda MicroVM lives at most eight hours, its suspended time counted (ADR-057), which a
-// session's lifetime shares with its start and, when it persists, its save.
+// lambdaMicroVMStopMargin is what a session on a Lambda MicroVM keeps of its MicroVM's life
+// past its lifetime, start and save: the controller's pass that asks its release once its
+// deadline has passed, and the stop of its MicroVM, which its save does not count.
+const lambdaMicroVMStopMargin = 5 * time.Minute
+
+// LambdaMicroVMSessionLife is the longest a session on a lambda-microvm node lives, with its
+// start bound and, when it persists, its save bound: a MicroVM's eight hours, its suspended time
+// counted (ADR-057), less its stop margin.
+const LambdaMicroVMSessionLife = config.LambdaMicroVMMaxLifetime - lambdaMicroVMStopMargin
+
+// fitsBackendLife says whether req's session fits in what a node of provider lets one live.
 func fitsBackendLife(provider config.ProviderKind, req BrowserSessionRequest) bool {
 	if provider != config.ProviderLambdaMicroVM {
 		return true
@@ -257,7 +275,7 @@ func fitsBackendLife(provider config.ProviderKind, req BrowserSessionRequest) bo
 		life += req.SaveTimeout
 	}
 
-	return life <= config.LambdaMicroVMMaxLifetime
+	return life <= LambdaMicroVMSessionLife
 }
 
 // allowedHostsEnforcedTx says whether any live host that runs browser sessions, at a site that

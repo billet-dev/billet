@@ -639,7 +639,7 @@ func runCheck(ctx context.Context, env cli.Env, opts checkOptions) (checkReport,
 		// the end of this block carries the cache verdict with it. A host still
 		// being configured commonly cannot reach AWS at all, and that is exactly
 		// the host whose operator has to be told the cache is unreachable too.
-		if !cfg.Node.Provider.RunsOnHost() {
+		if cfg.Node.Provider.BuysShapes() {
 			if err := PrintRemoteCost(env, cfg); err != nil {
 				return report, errors.Join(cacheFailure, err)
 			}
