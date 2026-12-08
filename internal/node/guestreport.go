@@ -506,7 +506,7 @@ func (s *CacheService) encodeGuestTests(report *alloc.GuestReport, batches []gue
 // apart. A batch is charged twice its own, for its place in an array that grows
 // by doubling.
 const (
-	batchBytes         = 2 * (8 + 16 + 8 + 8 + 5*24 + 2*8)
+	batchBytes         = 2 * (8 + 16 + 8 + 8 + 5*24 + 2*8 + 16)
 	sampleBytes        = 10 * 8
 	processSampleBytes = 8 + 24 + 5*8 + 8
 	processRowBytes    = 16 + 5*8
@@ -520,7 +520,7 @@ const (
 // decodedSize is about what b holds in memory once decoded: its fixed fields and
 // its text, without the allocator's own overhead.
 func decodedSize(b *guestreport.Batch) int {
-	n := batchBytes + len(b.AgentVersion) + len(b.Samples)*sampleBytes
+	n := batchBytes + len(b.AgentVersion) + len(b.ProcessIO) + len(b.Samples)*sampleBytes
 
 	for _, p := range b.Processes {
 		n += processSampleBytes + len(p.Rows)*processRowBytes

@@ -57,22 +57,20 @@ func (p ioProc) threadGone(tid int) {
 	delete(p.fs, task+"/io")
 }
 
-func rowOf(t *testing.T, c *collector, name string) guestreport.ProcessUsage {
+// rowsOf is the rows of the one process sample c holds, by name.
+func rowsOf(t *testing.T, c *collector) map[string]guestreport.ProcessUsage {
 	t.Helper()
 
 	if len(c.processes) != 1 {
 		t.Fatalf("kept %d process samples, want 1", len(c.processes))
 	}
 
+	rows := map[string]guestreport.ProcessUsage{}
 	for _, r := range c.processes[0].Rows {
-		if r.Name == name {
-			return r.ProcessUsage
-		}
+		rows[r.Name] = r.ProcessUsage
 	}
 
-	t.Fatalf("no row for %s in %+v", name, c.processes[0].Rows)
-
-	return guestreport.ProcessUsage{}
+	return rows
 }
 
 // A PROCESS'S ROW IS ITS OWN THREADS' where the node takes SchemaThreadIO: a child it
@@ -105,12 +103,12 @@ func TestARowIsItsOwnThreadsWhereTheNodeTakesThem(t *testing.T) {
 	walkAt(threads, at(2*time.Second), false)
 	walkAt(whole, at(2*time.Second), false)
 
-	if got := rowOf(t, threads, "Runner.Worker"); got.ReadBytes != 80 || got.WriteBytes != 80 {
+	if got := rowsOf(t, threads)["Runner.Worker"]; got.ReadBytes != 80 || got.WriteBytes != 80 {
 		t.Errorf("by its threads, read %d and written %d; want 80 each, never the child it reaped", got.ReadBytes,
 			got.WriteBytes)
 	}
 
-	if got := rowOf(t, whole, "Runner.Worker"); got.WriteBytes != reaped+80 {
+	if got := rowsOf(t, whole)["Runner.Worker"]; got.WriteBytes != reaped+80 {
 		t.Errorf("as a whole, written %d; want %d, the child it reaped included", got.WriteBytes, reaped+80)
 	}
 
@@ -120,7 +118,7 @@ func TestARowIsItsOwnThreadsWhereTheNodeTakesThem(t *testing.T) {
 	p.thread(703, 6000, 5, 5)
 	walkAt(threads, at(4*time.Second), false)
 
-	if got := rowOf(t, threads, "Runner.Worker"); got.WriteBytes != 5 {
+	if got := rowsOf(t, threads)["Runner.Worker"]; got.WriteBytes != 5 {
 		t.Errorf("a tid reused, written %d; want 5, the new thread's whole", got.WriteBytes)
 	}
 }
@@ -168,7 +166,7 @@ func TestAWalkBeforeTheNodeAnswersKeepsOnlyItsBase(t *testing.T) {
 	p.thread(700, 5000, 230, 230)
 	walkAt(c, at(4*time.Second), false)
 
-	if got := rowOf(t, c, "Runner.Worker"); got.WriteBytes != 30 {
+	if got := rowsOf(t, c)["Runner.Worker"]; got.WriteBytes != 30 {
 		t.Errorf("written %d after the answer; want 30, since the walk before it", got.WriteBytes)
 	}
 }

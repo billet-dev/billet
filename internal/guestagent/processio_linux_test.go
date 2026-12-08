@@ -74,8 +74,12 @@ func TestARealReapedChildIsInItsParentsWholeAndNotItsThreads(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		_ = stdin.Close()
-		_ = helper.Wait()
+		if err := stdin.Close(); err != nil {
+			t.Error(err)
+		}
+		if err := helper.Wait(); err != nil {
+			t.Errorf("the helper: %v", err)
+		}
 	})
 	out := bufio.NewScanner(stdout)
 	if !out.Scan() || out.Text() != "ready" {
@@ -101,10 +105,14 @@ func TestARealReapedChildIsInItsParentsWholeAndNotItsThreads(t *testing.T) {
 	walkAt(whole, now.Add(2*time.Second), false)
 
 	const written = 16 << 20
-	if got := rowOf(t, whole, ioParent); got.WriteBytes < written {
+	if got := rowsOf(t, whole)[ioParent]; got.WriteBytes < written {
 		t.Errorf("as a whole the parent wrote %d; want at least %d, the child it reaped", got.WriteBytes, written)
 	}
-	if got := rowOf(t, threads, ioParent); got.WriteBytes >= written/16 {
+	got, ok := rowsOf(t, threads)[ioParent]
+	if !ok {
+		t.Fatalf("the walk by threads has no row for %s", ioParent)
+	}
+	if got.WriteBytes >= written/16 {
 		t.Errorf("by its threads the parent wrote %d; want nearly nothing, never its child's %d", got.WriteBytes,
 			written)
 	}
