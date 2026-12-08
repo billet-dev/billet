@@ -126,8 +126,8 @@ func guestDisk(sysBlock, name string) bool {
 	// A PARTITION'S DISK IS THE DIRECTORY ITS SYSFS ENTRY RESOLVES INTO, resolved before
 	// its parent is taken: a lexical ".." would name the class directory instead.
 	if _, err := os.Stat(filepath.Join(sysBlock, name, "partition")); err == nil {
-		if real, err := filepath.EvalSymlinks(filepath.Join(sysBlock, name)); err == nil {
-			name = filepath.Base(filepath.Dir(real))
+		if resolved, err := filepath.EvalSymlinks(filepath.Join(sysBlock, name)); err == nil {
+			name = filepath.Base(filepath.Dir(resolved))
 		}
 	}
 

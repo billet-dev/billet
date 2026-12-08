@@ -130,18 +130,18 @@ func ruleDifferences(shipped, installed []string) []string {
 	return out
 }
 
-// GuestDisksRemedy is what puts f right where the file udev read is path: the role's copy in
+// GuestDisksRemedy is what puts a guest-disks rule right where the file udev read is file: the role's copy in
 // /etc a converge rewrites; one in /run or /usr/local/lib nothing of billet's writes, and
 // overrides the package's until it is removed; the package's in /usr/lib the package or a
 // converge (whose /etc copy overrides it).
-func GuestDisksRemedy(path string) string {
+func GuestDisksRemedy(file string) string {
 	switch {
-	case path == "":
+	case file == "":
 		return "install this release's package or converge the host role, which a rollout alone does not do"
-	case strings.Contains(path, "/etc/udev/rules.d/"):
+	case strings.Contains(file, "/etc/udev/rules.d/"):
 		return "converge the host role, which rewrites it, or remove it so the package's applies; a rollout " +
 			"alone does neither"
-	case strings.Contains(path, "/usr/lib/udev/rules.d/") && !strings.Contains(path, "/usr/local/"):
+	case strings.Contains(file, "/usr/lib/udev/rules.d/") && !strings.Contains(file, "/usr/local/"):
 		return "install this release's package or converge the host role, which a rollout alone does not do"
 	default:
 		return "remove it: nothing of billet's writes it, and it overrides the package's and the role's"

@@ -78,15 +78,15 @@ func newGuestDisksFixture(t *testing.T) guestDisksFixture {
 	dir := t.TempDir()
 	files := deploy.GuestDisksRuleFiles()
 	for i := range files {
-		files[i].Search = []string{filepath.Join(dir, "etc/udev/rules.d", files[i].Name),
-			filepath.Join(dir, "usr/lib/udev/rules.d", files[i].Name)}
+		files[i].Search = []string{filepath.Join(dir, "etc", "udev", "rules.d", files[i].Name),
+			filepath.Join(dir, "usr", "lib", "udev", "rules.d", files[i].Name)}
 	}
 	for _, sub := range []string{"etc/udev/rules.d", "usr/lib/udev/rules.d", "dev/disk", "sys", "fstab.d"} {
 		if err := os.MkdirAll(filepath.Join(dir, sub), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
-	f := guestDisksFixture{t: t, dir: dir, h: guestDisksHost{files: files, devDisk: filepath.Join(dir, "dev/disk"),
+	f := guestDisksFixture{t: t, dir: dir, h: guestDisksHost{files: files, devDisk: filepath.Join(dir, "dev", "disk"),
 		sysBlock: filepath.Join(dir, "sys"), fstab: filepath.Join(dir, "fstab.d", "fstab")}}
 	f.write("fstab.d/fstab", "/dev/md0 / ext4 defaults 0 1\n")
 
@@ -117,7 +117,7 @@ func (f guestDisksFixture) dm(n, name string) {
 // link makes /dev/disk/dir/name lead to ../../target.
 func (f guestDisksFixture) link(dir, name, target string) {
 	f.t.Helper()
-	at := filepath.Join(f.dir, "dev/disk", dir)
+	at := filepath.Join(f.dir, "dev", "disk", dir)
 	if err := os.MkdirAll(at, 0o755); err != nil {
 		f.t.Fatal(err)
 	}
@@ -159,7 +159,7 @@ func TestTheGuestDisksRulesMustBeTheShippedOnes(t *testing.T) {
 		}, true, `adds KERNEL=="rbd*"`},
 		"a rule that cannot be read": {func(f guestDisksFixture) {
 			f.shipped()
-			if err := os.Mkdir(filepath.Join(f.dir, "etc/udev/rules.d/59-billet-guest-disks.rules"), 0o755); err != nil {
+			if err := os.Mkdir(filepath.Join(f.dir, "etc", "udev", "rules.d", "59-billet-guest-disks.rules"), 0o755); err != nil {
 				f.t.Fatal(err)
 			}
 		}, false, "could not tell"},
@@ -205,7 +205,7 @@ func TestALinkAGuestNamedFailsTheCheck(t *testing.T) {
 	f.dm("3", "vg0-root")
 	// A PARTITION'S CLASS ENTRY IS A LINK INTO ITS DISK'S DIRECTORY, as sysfs makes it.
 	f.write("sys/dm-12/dm-12p1/partition", "1\n")
-	if err := os.Symlink("dm-12/dm-12p1", filepath.Join(f.dir, "sys/dm-12p1")); err != nil {
+	if err := os.Symlink("dm-12/dm-12p1", filepath.Join(f.dir, "sys", "dm-12p1")); err != nil {
 		t.Fatal(err)
 	}
 	f.write("sys/loop7/loop/backing_file", "/dev/dm-12\n")
