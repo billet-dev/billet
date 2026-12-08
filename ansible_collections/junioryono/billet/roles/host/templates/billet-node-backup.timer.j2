@@ -2,20 +2,35 @@
 #
 #   systemctl enable --now billet-node-backup.timer
 #
-# DAILY, BETWEEN 02:00 AND 05:00 UTC: each run stops the cluster's only monitor for a
+# NIGHTLY, BETWEEN 02:00 AND 05:00 UTC: each run stops the cluster's only monitor for a
 # second or two while its store is copied, and new RBD maps and clones wait for it, so
 # it runs in the hours the reference deployment launches least.
 [Unit]
-Description=billet node host backup, daily
+Description=billet node host backup, nightly
 Documentation=https://billet.readthedocs.io/en/latest/operating/losing-a-node-system-drive.html
 
 [Timer]
+# A SLOT EVERY HALF HOUR OF THE WINDOW, and the service skips while an archive under 4 h
+# old is there (--unless-newer-than), so a host up at any slot from 02:00 to 04:30 backs up
+# once that night whatever started its timer. One calendar time a night did not: a timer
+# started after it, by a boot or a converge's restart of the timer, next fires the night
+# after, whatever delay it draws (systemd 255, measured on 2026-12-08; #1696, whose host
+# missed 12-07's night after a 02:00 reboot and a converge at 04:26).
+{% if billet_node_backup_slots | default(true) | bool %}
+OnCalendar=*-*-* 02..04:00,30:00 UTC
+RandomizedDelaySec=25min
+{% else %}
+# THE ONE SLOT A NIGHT, while the installed billet does not take --unless-newer-than: the
+# slots without it would back up at every one, each stopping the monitor (#1696). The host
+# role renders the slots once the installed billet answers for the flag.
 OnCalendar=*-*-* 02:00:00 UTC
 RandomizedDelaySec=3h
+{% endif %}
 
-# A MISSED RUN IS NOT CAUGHT UP AT BOOT, deliberately unlike the control plane's backup:
-# a catch-up would stop the monitor at whatever hour the host came back. `billet check`
-# warns once the newest archive is two days old.
+# A MISSED NIGHT IS NOT CAUGHT UP OUTSIDE THE WINDOW, deliberately unlike the control
+# plane's backup: a catch-up would stop the monitor at whatever hour the host came back.
+# `billet check` warns once the newest archive is past a day and the window (27 h), and
+# the host role's health alert mails it.
 Persistent=false
 
 Unit=billet-node-backup.service

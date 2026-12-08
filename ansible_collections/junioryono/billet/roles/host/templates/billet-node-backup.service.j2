@@ -33,10 +33,12 @@ EnvironmentFile=-/etc/billet/backup.env
 
 # Each run writes a new directory, named for the UTC second it began (the doubled percent
 # signs are systemd's escape for date's own). The command keeps the newest seven here
-# and removes an older one only once the bucket holds it.
+# and removes an older one only once the bucket holds it, and takes nothing while one under
+# 4 h old is here that verifies and, with backup.s3, that the bucket holds: the timer
+# asks at every slot of the night's window, which spans under 3 h (#1696).
 StateDirectory=billet/node-backups
 StateDirectoryMode=0700
-ExecStart=/usr/bin/sh -c '/usr/bin/billet node backup --config /etc/billet/billet.yaml --out /var/lib/billet/node-backups/$(date -u +%%Y-%%m-%%dT%%H-%%M-%%SZ)'
+ExecStart=/usr/bin/sh -c '/usr/bin/billet node backup --config /etc/billet/billet.yaml{{ ' --unless-newer-than 4h' if billet_node_backup_slots | default(true) | bool else '' }} --out /var/lib/billet/node-backups/$(date -u +%%Y-%%m-%%dT%%H-%%M-%%SZ)'
 
 TimeoutStartSec=1800
 
