@@ -82,19 +82,28 @@ function mayHoldVM(rec: JobRecord): boolean {
 export type Part = "overview" | "log" | "tests" | "terminal";
 
 // testsCount is how many of the job's test cases failed or errored by its VM's report, the count
-// its tab is marked with; none where it reported no results.
-export function testsCount(tests: JobRecord["tests"]): { n: number; failing: boolean } | null {
+// its tab is marked with. None where none did, where it reported no results, and where its bounds
+// left suites out and none listed failed: a suite left out may have, so "none failed" would be
+// could-not-tell said as no.
+export function testsCount(tests: JobRecord["tests"]): number | null {
   const suites = tests.results?.suites;
   if (!tests.results || !suites) {
     return null;
   }
   const failing = suites.reduce((n, s) => n + s.failures + s.errors, 0);
 
-  return failing > 0 ? { n: failing, failing: true } : { n: suites.reduce((n, s) => n + s.tests, 0), failing: false };
+  return failing > 0 ? failing : null;
 }
 
 export function JobView({ rec, log, terminal, initial = "overview" }: { rec: JobRecord; log?: ReactNode; terminal?: ReactNode; initial?: Part }) {
   const [part, setPart] = useState<Part>(initial);
+  // KEPT ONCE SHOWN: a tab's panel stays mounted while another is shown, so leaving the terminal
+  // does not close its session, and leaving the log does not let go of what was read.
+  const [seen, setSeen] = useState<ReadonlySet<Part>>(() => new Set([initial]));
+  const choose = (k: Part) => {
+    setPart(k);
+    setSeen((was) => (was.has(k) ? was : new Set([...was, k])));
+  };
   const workflow = workflowOf(rec.workflow_ref);
   const run = runUrl(rec.repository, rec.github_run_id, rec.run_attempt);
   // THE MARK IS GITHUB'S RESULT'S, and none while there is none: the record says no state of its
@@ -106,7 +115,11 @@ export function JobView({ rec, log, terminal, initial = "overview" }: { rec: Job
   if (log) {
     tabs.push({ key: "log", title: "Log" });
   }
-  tabs.push({ key: "tests", title: "Tests", ...(tests ? { count: { n: tests.n, ...(tests.failing ? { tone: colors.bad } : {}) } } : {}) });
+  tabs.push({
+    key: "tests",
+    title: "Tests",
+    ...(tests !== null ? { count: { n: tests, tone: colors.bad, label: `${tests} failed or errored, by its VM's report` } } : {}),
+  });
   if (terminal && mayHoldVM(rec)) {
     tabs.push({ key: "terminal", title: "Terminal" });
   }
@@ -135,13 +148,29 @@ export function JobView({ rec, log, terminal, initial = "overview" }: { rec: Job
         {run ? <OutLink href={run}>{`Run ${rec.github_run_id}${rec.run_attempt > 0 ? `, attempt ${rec.run_attempt}` : ""} on GitHub`}</OutLink> : null}
       </View>
 
-      <Tabs label="This job" tabs={tabs} current={shown} onChoose={setPart} />
+      <Tabs label="This job" tabs={tabs} current={shown} onChoose={choose} />
 
-      {shown === "overview" ? <OverviewView rec={rec} /> : null}
-      {shown === "log" ? log : null}
-      {shown === "tests" ? <TestsView tests={rec.tests} /> : null}
-      {shown === "terminal" ? terminal : null}
+      {tabs.map((t) =>
+        t.key === shown || seen.has(t.key) ? (
+          <TabPanel key={t.key} tab={t.key} shown={t.key === shown}>
+            {t.key === "overview" ? <OverviewView rec={rec} /> : null}
+            {t.key === "log" ? log : null}
+            {t.key === "tests" ? <TestsView tests={rec.tests} /> : null}
+            {t.key === "terminal" ? terminal : null}
+          </TabPanel>
+        ) : null,
+      )}
     </Screen>
+  );
+}
+
+// TabPanel is one tab's content, labelled by its tab, hidden rather than unmounted while another
+// is shown.
+function TabPanel({ tab, shown, children }: { tab: Part; shown: boolean; children: ReactNode }) {
+  return (
+    <View role="tabpanel" aria-labelledby={`tab-${tab}`} nativeID={`panel-${tab}`} style={shown ? styles.panel : styles.hidden}>
+      {children}
+    </View>
   );
 }
 
@@ -204,12 +233,15 @@ function TestsView({ tests }: { tests: JobRecord["tests"] }) {
   // THE FAILING SUITES FIRST, each in the order its VM reported it.
   const suites = [...(tests.results?.suites ?? [])].sort((a, b) => Number(b.failures + b.errors > 0) - Number(a.failures + a.errors > 0));
   const sum = (k: "tests" | "failures" | "errors" | "skipped") => suites.reduce((n, s) => n + s[k], 0);
+  const dropped = (tests.results?.dropped.suites ?? 0) > 0;
 
   return (
     <>
       <Body muted>{tests.notice}</Body>
       {suites.length > 0 ? (
-        <Text style={styles.result}>{`${sum("tests")} tests in ${suites.length} ${suites.length === 1 ? "suite" : "suites"}: ${sum("failures")} failed, ${sum("errors")} errored, ${sum("skipped")} skipped`}</Text>
+        <Text style={styles.result}>
+          {`${sum("tests")} tests in ${suites.length} ${suites.length === 1 ? "suite" : "suites"}${dropped ? " listed" : ""}: ${sum("failures")} failed, ${sum("errors")} errored, ${sum("skipped")} skipped`}
+        </Text>
       ) : null}
       {tests.results === null ? <Body>{tests.why || "No test results were recorded."}</Body> : null}
       {tests.results !== null && suites.length === 0 ? <Body>Its VM reported no test suite.</Body> : null}
@@ -287,4 +319,6 @@ const styles = StyleSheet.create({
   facts: { gap: space.xs },
   result: { fontSize: type.body, fontWeight: "600", color: colors.text },
   fact: { fontSize: 13, color: colors.text2 },
+  panel: { gap: space.m },
+  hidden: { display: "none" },
 });

@@ -1,5 +1,6 @@
 import { fireEvent, render, screen } from "@testing-library/react-native";
-import { Text } from "react-native";
+import { useState } from "react";
+import { Pressable, Text } from "react-native";
 
 import { answer, newApi } from "../src/api/client";
 import { JobView } from "../src/screens/jobscreen";
@@ -79,6 +80,32 @@ describe("a job's terminal", () => {
       await render(<JobView rec={rec} terminal={slot} />);
       expect(screen.queryByTestId("tab-terminal")).toBeNull();
     }
+  });
+
+  it("keeps the terminal's session while another tab is shown, and the log's too", async () => {
+    // A SLOT THAT HOLDS STATE, as a terminal's session and a log's reads do: unmounted, it would
+    // count from none again.
+    function Counter({ name }: { name: string }) {
+      const [n, setN] = useState(0);
+
+      return (
+        <Pressable role="button" aria-label={`${name} counter`} onPress={() => setN(n + 1)}>
+          <Text>{`${name} ${n}`}</Text>
+        </Pressable>
+      );
+    }
+    await render(<JobView rec={aJobRecord({ conclusion: "", result: "" })} terminal={<Counter name="shell" />} log={<Counter name="log" />} />);
+
+    await fireEvent.press(screen.getByTestId("tab-terminal"));
+    await fireEvent.press(screen.getByRole("button", { name: "shell counter" }));
+    await fireEvent.press(screen.getByTestId("tab-log"));
+    await fireEvent.press(screen.getByRole("button", { name: "log counter" }));
+    await fireEvent.press(screen.getByTestId("tab-terminal"));
+    expect(screen.getByText("shell 1")).toBeTruthy();
+    await fireEvent.press(screen.getByTestId("tab-log"));
+    expect(screen.getByText("log 1")).toBeTruthy();
+    // A HIDDEN PANEL IS HIDDEN, never shown beside the one chosen.
+    expect(screen.queryByRole("button", { name: "shell counter" })).toBeNull();
   });
 
   it("shows the overview once the terminal's tab is no longer offered", async () => {

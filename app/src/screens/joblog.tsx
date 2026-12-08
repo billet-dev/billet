@@ -3,7 +3,7 @@
 // WHAT THE JOB WROTE: shown as text under the API's own notice, never as markup, with the
 // terminal's escape sequences taken out so they do not show as noise. That the node no longer
 // keeps the lines, or cannot be asked, is said as the API says it, never as no lines.
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 
 import type { Api } from "../api/client";
@@ -66,8 +66,8 @@ export function JobLogView({ lease, api, ask }: { lease: string; api: Api; ask: 
           {steps.length > 0 ? <StepBar steps={steps} open={open} onToggle={toggle} /> : null}
           {steps.length > 0 ? (
             <>
-              <Input label="Find in the lines read" value={find} onChange={setFind} placeholder="Open a step to read its lines" />
-              {find !== "" ? <Body muted>Only the lines of the steps opened are searched, and only those read so far.</Body> : null}
+              <Input label="Find in the lines read" value={find} onChange={setFind} placeholder="Text in a line of an opened step" />
+              {find.trim() !== "" ? <Body muted>Only the lines of the steps opened are searched, and only those read so far.</Body> : null}
             </>
           ) : null}
           {steps.map((s) => (
@@ -131,7 +131,7 @@ export function StepBar({ steps, open, onToggle }: { steps: Step[]; open: Readon
           );
         })}
       </View>
-      <Text style={styles.barKey}>{`Each step as wide as the lines it wrote, of ${total} in all; press one to open it.`}</Text>
+      <Text aria-hidden style={styles.barKey}>{`Each step as wide as the lines it wrote, of ${total} in all; press one to open it.`}</Text>
     </View>
   );
 }
@@ -171,6 +171,9 @@ function StepView({
   const [shown, setShown] = useState<Shown | null>(null);
   const [busy, setBusy] = useState(false);
   const [refusal, setRefusal] = useState<Refusal | null>(null);
+  // generation counts the step's closings, so an answer to a read asked before the last one is
+  // dropped rather than filling a step that was closed, or opened again, since.
+  const generation = useRef(0);
 
   const read = (todo: Range[], before: Shown | null) => {
     const range = todo[0];
@@ -179,8 +182,12 @@ function StepView({
     }
     setBusy(true);
     setRefusal(null);
+    const mine = generation.current;
     ask(api.GET("/api/v1/jobs/{lease}/logs/lines", { params: { path: { lease }, query: range } })).then(
       (got) => {
+        if (mine !== generation.current) {
+          return;
+        }
         const lines = got.lines ?? [];
         // A READ A BOUND CUT SHORT GOES ON FROM THE LINE AFTER THE LAST ONE IT GAVE. One cut
         // short that gave none is could-not-tell: going on past it would hide lines unsaid.
@@ -201,6 +208,9 @@ function StepView({
         setBusy(false);
       },
       (err: unknown) => {
+        if (mine !== generation.current) {
+          return;
+        }
         setRefusal(asRefusal(err));
         setBusy(false);
       },
@@ -209,19 +219,29 @@ function StepView({
 
   // OPENED BY ITS BUTTON OR THE BAR, its lines are read once; closed, what was read is let go.
   useEffect(() => {
-    if (open && shown === null && !busy && refusal === null) {
+    if (open) {
       read(readsOf(step), null);
-    }
-    if (!open && shown !== null) {
+    } else {
+      generation.current++;
       setShown(null);
+      setBusy(false);
+      setRefusal(null);
     }
   }, [open]);
 
   const lines = shown ? matching(shown.lines, find) : [];
 
+  if (!open) {
+    return (
+      <View style={styles.step}>
+        <Button title={stepTitle(step)} pressed={false} onPress={onToggle} />
+      </View>
+    );
+  }
+
   return (
     <View style={styles.step}>
-      <Button title={stepTitle(step)} pressed={open} disabled={busy} onPress={onToggle} />
+      <Button title={stepTitle(step)} pressed disabled={busy} onPress={onToggle} />
       {refusal ? <Refused refusal={refusal} retry={() => read(shown?.todo ?? readsOf(step), shown)} /> : null}
       {shown && find.trim() !== "" ? <Body muted>{`${lines.length} of the ${shown.lines.length} lines read hold it.`}</Body> : null}
       {shown && lines.length > 0 ? (
@@ -247,7 +267,7 @@ function StepView({
 
 const styles = StyleSheet.create({
   barBox: { gap: 4 },
-  bar: { flexDirection: "row", gap: 2, height: 14 },
+  bar: { flexDirection: "row", gap: 2, height: 14, overflow: "hidden" },
   segment: { flexBasis: 0, minWidth: 4, borderRadius: 2, backgroundColor: colors.line },
   segmentOn: { backgroundColor: colors.accent },
   barKey: { fontSize: type.small, color: colors.muted },

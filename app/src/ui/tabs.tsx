@@ -7,8 +7,9 @@ import { colors, radius, space, type } from "./theme";
 export interface Tab<K extends string> {
   key: K;
   title: string;
-  // count is said beside the title, in tone when it marks something to look at; none is left out.
-  count?: { n: number; tone?: string };
+  // count is said beside the title, in tone when it marks something to look at, and heard as its
+  // label, so it is never told by its colour alone; none is left out.
+  count?: { n: number; tone?: string; label: string };
 }
 
 export function Tabs<K extends string>({ label, tabs, current, onChoose }: { label: string; tabs: Tab<K>[]; current: K; onChoose: (k: K) => void }) {
@@ -22,13 +23,17 @@ export function Tabs<K extends string>({ label, tabs, current, onChoose }: { lab
             key={t.key}
             role="tab"
             aria-selected={on}
+            aria-controls={`panel-${t.key}`}
+            nativeID={`tab-${t.key}`}
             testID={`tab-${t.key}`}
             onPress={() => onChoose(t.key)}
             style={StyleSheet.flatten([styles.tab, on ? styles.tabOn : null])}
           >
             <Text style={[styles.title, on ? styles.titleOn : null]}>{t.title}</Text>
             {t.count ? (
-              <Text style={[styles.count, t.count.tone ? { color: t.count.tone, borderColor: t.count.tone } : null]}>{String(t.count.n)}</Text>
+              <Text aria-label={t.count.label} style={[styles.count, t.count.tone ? { color: t.count.tone, borderColor: t.count.tone } : null]}>
+                {String(t.count.n)}
+              </Text>
             ) : null}
           </Pressable>
         );
