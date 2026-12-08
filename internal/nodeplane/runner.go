@@ -126,7 +126,7 @@ func (r *Runner) Launch(ctx context.Context, lease *alloc.Lease, job dispatch.Jo
 	// NOR A REF-SCOPED CACHE (#1720), whose policy an older node does not know.
 	refScoped := tier.EffectiveCache().Publish.Effective() == config.CachePublishRefScoped
 	if refScoped && wire < nodeapi.VersionNoPullRequest {
-		return fmt.Errorf("%w: tier %s scopes its sticky disks by ref, which node %s cannot honour: it "+
+		return fmt.Errorf("%w: tier %s scopes its sticky disks and Go build cache by ref, which node %s cannot honour: it "+
 			"speaks wire %d and that needs %d, so upgrade the node",
 			ErrNoNode, tier.Label, n.name, wire, nodeapi.VersionNoPullRequest)
 	}

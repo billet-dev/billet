@@ -650,10 +650,19 @@ func (s *CacheService) casRef(
 
 	// COULD-NOT-TELL KEYS NOTHING FOR GOOD: the volume is not attached on it, and the
 	// plane is asked again once goRefRetry has passed, not by every request meanwhile.
+	// BUT NOT FOREVER: a cache that cannot be read must never cost a build its cache, so
+	// after goRefTriesMax such answers the volume is the default branch's, which publishes
+	// only on the default branch's proof, and the pull request its own ref's none.
 	if !decided {
-		session.goRefRetryAt = s.now().Add(goRefRetry)
+		session.goRefTries++
+		if session.goRefTries < goRefTriesMax {
+			session.goRefRetryAt = s.now().Add(goRefRetry)
 
-		return "", errGoRefDeciding
+			return "", errGoRefDeciding
+		}
+
+		s.log.Info("the control plane could not tell whether this job ran on a pull request; its Go "+
+			"cache reads the default branch's", "instance", session.instance, "asked", session.goRefTries)
 	}
 
 	session.goRef.Store(&asked)
@@ -662,8 +671,12 @@ func (s *CacheService) casRef(
 }
 
 // goRefRetry is how soon a Go volume's ref is asked again after an answer that could not
-// tell (#1720): a build asks by the thousand, and each would otherwise be an ask.
-const goRefRetry = 30 * time.Second
+// tell (#1720): a build asks by the thousand, and each would otherwise be an ask; and
+// goRefTriesMax how many such answers it takes before the volume is the default branch's.
+const (
+	goRefRetry    = 30 * time.Second
+	goRefTriesMax = 3
+)
 
 func (h *casHandle) path(table reapi.Table, digest string) (string, error) {
 	if (table != reapi.TableAC && table != reapi.TableCAS) || !validDigest(digest) {

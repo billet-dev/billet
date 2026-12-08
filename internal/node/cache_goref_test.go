@@ -957,3 +957,106 @@ func TestAGoKeyIsNotAskedAgainBeforeItsRetry(t *testing.T) {
 		t.Fatalf("asked %d times before the retry; want once", failing.asked)
 	}
 }
+
+// A GO KEY'S WAIT THAT ENDED ON A DEFINITE NO LEAVES THE JOB'S ACTIONS CACHE ITS OWN WAIT
+// (#1720): the job was never bound, so an Actions cache call after it still waits for the
+// binding and is served from the store, never sent to GitHub for the Go key's sake.
+func TestAGoKeysDefiniteNoLeavesTheActionsCacheItsWait(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		storage := newRefStore(map[string]string{goDefaultKey: "g-main"})
+		service, _, token, instance, _ := goRefService(t, storage, pullAuthority(pr7Ref))
+		plane := &hintedPlane{run: 31, boundAfter: 6, definiteAfter: 2}
+		service.SetAuthorityReader(plane)
+
+		if code := putNaming(t, service, token, "an object", "99"); code != http.StatusOK {
+			t.Fatalf("PUT = %d", code)
+		}
+
+		session := service.sessionOf(instance)
+		if session.bindingWaited || !session.unprovenUntil.IsZero() {
+			t.Fatalf("the Go key's wait was taken for the job's: waited %v, unproven until %v",
+				session.bindingWaited, session.unprovenUntil)
+		}
+
+		start := time.Now()
+		keys, disposition := service.actionsKeysForCall(t.Context(), session, authorityCall{})
+
+		if disposition != "" || keys.read == nil || time.Since(start) == 0 {
+			t.Fatalf("the Actions cache call was %q after %v; want it served once the job was bound",
+				disposition, time.Since(start))
+		}
+	})
+}
+
+// A DEFINITE NO THAT STANDS FROM AN EARLIER CALL KEYS THE GO VOLUME AT ONCE (#1720): a fork's
+// bound job, answered unproven to its Actions cache call, is answered so to its first Go
+// request, which reads the default branch's without asking or waiting.
+func TestAStandingUnprovenAnswerKeysTheGoVolumeAtOnce(t *testing.T) {
+	t.Parallel()
+
+	storage := newRefStore(map[string]string{goDefaultKey: "g-main"})
+	service, _, token, instance, reader := goRefService(t, storage, forkAuthority())
+
+	if _, disposition := service.actionsKeysForCall(t.Context(), service.sessionOf(instance),
+		authorityCall{}); disposition == "" {
+		t.Fatal("a fork's Actions cache call was served from the store")
+	}
+
+	if code := putObject(t, service, token, "an object"); code != http.StatusOK {
+		t.Fatalf("PUT after the unproven answer = %d; want it served", code)
+	}
+
+	if !slices.Equal(storage.read, []string{goDefaultKey}) || reader.asked != 1 {
+		t.Fatalf("read %v after %d asks; want the default branch's, asked once", storage.read, reader.asked)
+	}
+}
+
+// COULD-NOT-TELL DOES NOT COST A JOB ITS GO CACHE FOR GOOD (#1720): after goRefTriesMax answers
+// that could not tell, the volume is the default branch's.
+func TestAGoKeyThatCannotBeToldIsTheDefaultBranchsInTheEnd(t *testing.T) {
+	t.Parallel()
+
+	storage := newRefStore(map[string]string{goDefaultKey: "g-main"})
+	service, _, token, instance, _ := goRefService(t, storage, pullAuthority(pr7Ref))
+	service.SetAuthorityReader(&fakeAuthority{err: errors.New("the control plane did not answer")})
+
+	session := service.sessionOf(instance)
+	session.mu.Lock()
+	session.bindingWaited = true
+	session.mu.Unlock()
+
+	for i := range goRefTriesMax {
+		code := putObject(t, service, token, "object "+string(rune('a'+i)))
+
+		if last := i == goRefTriesMax-1; last != (code == http.StatusOK) {
+			t.Fatalf("PUT %d = %d; want misses until the last could-not-tell, then served", i, code)
+		}
+
+		session.mu.Lock()
+		session.goRefRetryAt = time.Time{}
+		session.mu.Unlock()
+	}
+
+	if !slices.Equal(storage.read, []string{goDefaultKey}) {
+		t.Fatalf("read %v; want the default branch's", storage.read)
+	}
+}
+
+// A SESSION WITH NO PLANE TO ASK KEYS ITS GO VOLUME AT ONCE (#1720): nothing can be proved
+// there, so its volume is the default branch's, and no request is a miss for it.
+func TestAGoVolumeWithNoPlaneToAskIsTheDefaultBranchs(t *testing.T) {
+	t.Parallel()
+
+	storage := newRefStore(map[string]string{goDefaultKey: "g-main"})
+	service, _, token, _ := casService(t, provider.TrustUntrusted, goRefScopedCache(), storage)
+
+	if code := putObject(t, service, token, "an object"); code != http.StatusOK {
+		t.Fatalf("PUT = %d", code)
+	}
+
+	if !slices.Equal(storage.read, []string{goDefaultKey}) {
+		t.Fatalf("read %v; want the default branch's", storage.read)
+	}
+}

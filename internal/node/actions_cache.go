@@ -709,8 +709,13 @@ func (s *CacheService) keptOrAskedAuthority(
 	if session.actionsAuthority != nil {
 		return *session.actionsAuthority, true
 	}
-	if s.authority == nil || session.leaseID == "" || s.now().Before(session.unprovenUntil) {
+	// THE UNPROVEN ANSWER THAT STANDS IS HANDED BACK, so a ref-scoped read can tell a
+	// definite no from a could-not-tell while it stands (#1720).
+	if s.authority == nil || session.leaseID == "" {
 		return dispatch.CacheAuthority{}, false
+	}
+	if s.now().Before(session.unprovenUntil) {
+		return session.unprovenAnswer, false
 	}
 	authority, err := s.askActionsAuthority(ctx, session)
 	// A JOB THE PLANE HAS NOT BOUND YET IS WAITED FOR, once per session. The
@@ -742,11 +747,19 @@ func (s *CacheService) keptOrAskedAuthority(
 		return authority, false
 	}
 	if !session.bindingWaited && (err != nil || unboundAuthority(authority, session.leaseID)) {
-		// A WAIT FOR A REF-SCOPED READ ENDS ON A DEFINITE NO, as its first answer would have.
+		// A WAIT FOR A REF-SCOPED READ ENDS ON A DEFINITE NO, as its first answer would have,
+		// AND IS NOT THE JOB'S WAIT FOR ITS BINDING, nor an unproven answer to stand: the
+		// job was never bound, and its Actions cache calls still wait for that.
 		waiting := func(a dispatch.CacheAuthority, leaseID string) bool {
 			return unboundAuthority(a, leaseID) && !stands(a, nil)
 		}
+		waited := session.bindingWaited
 		authority, err = s.awaitAuthority(ctx, session, authority, err, waiting)
+		if stands(authority, err) {
+			session.bindingWaited = waited
+
+			return authority, false
+		}
 	}
 	if err != nil {
 		s.log.Warn("could not ask what this job may do with the Actions cache; it goes to GitHub",
@@ -758,7 +771,7 @@ func (s *CacheService) keptOrAskedAuthority(
 		// AN UNPROVEN ANSWER STANDS A LITTLE WHILE: a job that cannot be proved
 		// (a fork's pull request, another repository's job) makes many cache calls,
 		// and each ask costs the control plane GitHub requests.
-		session.unprovenUntil = s.now().Add(actionsUnprovenFor)
+		session.unprovenUntil, session.unprovenAnswer = s.now().Add(actionsUnprovenFor), authority
 
 		return authority, false
 	}

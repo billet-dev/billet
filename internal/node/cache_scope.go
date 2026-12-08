@@ -190,11 +190,14 @@ func (s *CacheService) stickyRefReads(
 // session whose tier does not scope by ref: the one rule a ref-scoped cache is read by, a
 // sticky disk's or the Go build cache's. decided says the answer is definite: a ref
 // proved, a job proved on another ref, a run the plane says is never a pull request's
-// merge ref, or a bound job the plane could not prove; false is could-not-tell, which a
-// caller keying something for good never takes for a no. run is the run the guest says
+// merge ref, or a bound job the plane could not prove; false is could-not-tell, which the
+// Go volume, keyed once a session, asks again about, and a sticky attach, which cannot
+// wait, reads as the default branch's for that attach alone. run is the run the guest says
 // its job is in, which only says where the plane looks first (stickyRefReads).
 func (s *CacheService) provenPullRef(ctx context.Context, session *cacheSession, run int64) (string, bool) {
-	if sessionPolicy(session) != config.CachePublishRefScoped {
+	// NOTHING CAN BE PROVED where nothing is asked: a tier that does not scope by ref, a
+	// service with no plane to ask, or a session with no lease.
+	if sessionPolicy(session) != config.CachePublishRefScoped || s.authority == nil || session.leaseID == "" {
 		return "", true
 	}
 

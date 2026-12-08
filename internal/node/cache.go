@@ -173,6 +173,8 @@ type cacheSession struct {
 	// unprovenUntil is when an unproven answer stops standing, under
 	// authorityMu, so a job that cannot be proved asks at most that often.
 	unprovenUntil time.Time
+	// unprovenAnswer is the answer unprovenUntil stands for, under authorityMu.
+	unprovenAnswer dispatch.CacheAuthority
 	// bindingWaited is whether a call has already waited out the plane's
 	// binding of the job, under authorityMu, so it is waited for only once.
 	bindingWaited bool
@@ -200,8 +202,9 @@ type cacheSession struct {
 	goRef       atomic.Pointer[string]
 	goRefAsking bool
 	// goRefRetryAt is when a Go volume's ref is asked again after an answer that could not
-	// tell, under mu.
+	// tell, and goRefTries how many have, under mu.
 	goRefRetryAt time.Time
+	goRefTries   int
 	// pathID names the session's host mount points. It is not the bearer, which
 	// must never reach a mount table or a mount's argv; a session recorded by an
 	// older binary keeps its token here, so what it mounted is still found.

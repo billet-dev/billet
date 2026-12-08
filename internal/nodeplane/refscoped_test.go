@@ -45,7 +45,7 @@ func TestARefScopedTierIsNotLaunchedOnAnOlderNode(t *testing.T) {
 		defer cancel()
 
 		err := p.NewRunner().Launch(ctx, testLease(), dispatch.Job{RequestID: 7})
-		if !errors.Is(err, ErrNoNode) || !strings.Contains(err.Error(), "scopes its sticky disks by ref") {
+		if !errors.Is(err, ErrNoNode) || !strings.Contains(err.Error(), "scopes its sticky disks and Go build cache by ref") {
 			t.Fatalf("launch = %v, want ErrNoNode naming the ref-scoped caches", err)
 		}
 	})
