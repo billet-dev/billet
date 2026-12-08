@@ -3,6 +3,7 @@ package ceph
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -129,6 +130,44 @@ func TestACrossKeyCloneNeedsTwoKeysAndASource(t *testing.T) {
 	if _, err := c.CloneAs(t.Context(), "acme/api/sticky/none", "", "acme/api/sticky-ref/0a1b/none"); !errors.Is(
 		err, storecontract.ErrMiss) {
 		t.Fatalf("a cross-key clone of a key with no generation: %v; want a miss", err)
+	}
+}
+
+// A KEY'S BYTES ARE WHAT RBD COUNTS FOR THE IMAGE ITS POINTER NAMES (#1720): one key's
+// current image, summed over its rows; a key asked for with no pointer is left out, and
+// another key's image is not counted.
+func TestAKeysBytesAreItsPointersImage(t *testing.T) {
+	t.Parallel()
+
+	f := newCacheFake()
+	c := cacheClient(t, f)
+	ref, other := "acme/api/sticky-ref/0a1b/deps", "acme/api/sticky/deps"
+
+	publishOne(t, c, ref)
+	publishOne(t, c, other)
+
+	var pointer cachePointer
+	if err := json.Unmarshal([]byte(f.metadata[c.cacheIndex()][pointerKey(ref)]), &pointer); err != nil {
+		t.Fatalf("decode pointer: %v", err)
+	}
+
+	var otherPointer cachePointer
+	if err := json.Unmarshal([]byte(f.metadata[c.cacheIndex()][pointerKey(other)]), &otherPointer); err != nil {
+		t.Fatalf("decode the other pointer: %v", err)
+	}
+
+	f.usage = map[string]int64{
+		strings.TrimPrefix(pointer.Handle, c.cfg.CachePool+"/"):      3 << 30,
+		strings.TrimPrefix(otherPointer.Handle, c.cfg.CachePool+"/"): 9 << 30,
+	}
+
+	bytes, unreadable, err := c.KeyBytes(t.Context(), []string{ref, "acme/api/sticky-ref/none/deps"})
+	if err != nil || unreadable != 0 {
+		t.Fatalf("KeyBytes: %v, %d unreadable", err, unreadable)
+	}
+
+	if len(bytes) != 1 || bytes[ref] != 3<<30 {
+		t.Fatalf("KeyBytes = %v; want only the ref's 3 GiB", bytes)
 	}
 }
 

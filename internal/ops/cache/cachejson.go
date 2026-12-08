@@ -19,6 +19,7 @@ import (
 // poolStatusReader is what `billet cache status --json` asks: the Ceph store, or a test's.
 type poolStatusReader interface {
 	KeyGenerations(ctx context.Context) (ceph.GenerationReport, error)
+	KeyBytes(ctx context.Context, keys []string) (map[string]int64, int, error)
 	PoolFill(ctx context.Context) (ceph.PoolReading, error)
 	FillTarget() float64
 	Threshold(reading ceph.PoolReading) float64
@@ -64,7 +65,10 @@ type poolStatus struct {
 	// when RepositoriesUnread says why the node's namespace could not be read.
 	Repositories       []repositoryStatus `json:"repositories"`
 	RepositoriesUnread string             `json:"repositories_unread,omitempty"`
-	Keys               []keyStatus        `json:"keys"`
+	// RefBytesUnread says why the bytes of pull requests' ref-scoped sticky disks
+	// (#1720) were not read, and no repository's ref_bytes is given.
+	RefBytesUnread string      `json:"ref_bytes_unread,omitempty"`
+	Keys           []keyStatus `json:"keys"`
 }
 
 type poolFillStatus struct {
@@ -85,6 +89,11 @@ type repositoryStatus struct {
 	Generations int        `json:"generations"`
 	Superseded  int        `json:"superseded"`
 	LastUsed    *time.Time `json:"last_used,omitempty"`
+	// RefKeys is how many of its keys are pull requests' ref-scoped sticky disks, and
+	// RefBytes what the pool holds for them (#1720): bounded by age and the pool's fill
+	// until a quota is.
+	RefKeys  int    `json:"ref_keys,omitempty"`
+	RefBytes *int64 `json:"ref_bytes,omitempty"`
 }
 
 type keyStatus struct {
@@ -176,6 +185,41 @@ func reportPoolJSON(ctx context.Context, w io.Writer, cfg *config.Config) error 
 		sum.Superseded += k.Superseded
 		if key.LastUsed != nil && (sum.LastUsed == nil || key.LastUsed.After(*sum.LastUsed)) {
 			sum.LastUsed = key.LastUsed
+		}
+	}
+
+	// PULL REQUESTS' REF-SCOPED STICKY DISKS, by repository, so their growth is seen.
+	var refKeys []string
+	if status.RepositoriesUnread == "" {
+		for _, k := range report.Keys {
+			if node.CacheKeyIsRef(namespace, k.Key) {
+				refKeys = append(refKeys, k.Key)
+			}
+		}
+	}
+
+	if len(refKeys) > 0 {
+		bytes, unreadable, err := client.KeyBytes(ctx, refKeys)
+
+		switch {
+		case err != nil:
+			status.RefBytesUnread = err.Error()
+		case unreadable > 0:
+			status.RefBytesUnread = fmt.Sprintf("%d pointer record(s) could not be read", unreadable)
+		}
+
+		for _, k := range refKeys {
+			name, _ := node.CacheKeyRepository(namespace, k)
+			sum := byRepository[name]
+			sum.RefKeys++
+
+			if status.RefBytesUnread == "" {
+				if sum.RefBytes == nil {
+					sum.RefBytes = new(int64)
+				}
+
+				*sum.RefBytes += bytes[k]
+			}
 		}
 	}
 

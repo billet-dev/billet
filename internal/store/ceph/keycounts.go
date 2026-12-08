@@ -50,6 +50,72 @@ type GenerationReport struct {
 	Unreadable int
 }
 
+// KeyBytes is how many bytes the pool holds for each of keys, by rbd's own count of the
+// image its pointer names and that image's snapshots: one `rbd du` for the pool, whatever
+// it holds, and one read of the index (#1720). A key with no pointer, or whose image rbd
+// does not list, is left out; a pointer that cannot be read leaves its key out and is
+// counted in unreadable.
+func (c *Client) KeyBytes(ctx context.Context, keys []string) (map[string]int64, int, error) {
+	bytes := map[string]int64{}
+	if len(keys) == 0 {
+		return bytes, 0, nil
+	}
+
+	metadata, err := c.cacheIndexMetadata(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	want := map[string]bool{}
+	for _, k := range keys {
+		want[k] = true
+	}
+
+	unreadable := 0
+	images := map[string][]string{}
+
+	for name, value := range metadata {
+		if !strings.HasPrefix(name, cacheMetaPrefix+"pointer.") {
+			continue
+		}
+
+		var pointer cachePointer
+		if err := json.Unmarshal([]byte(value), &pointer); err != nil {
+			unreadable++
+
+			continue
+		}
+
+		if want[pointer.Key] {
+			image := strings.TrimPrefix(pointer.Handle, c.cfg.CachePool+"/")
+			images[image] = append(images[image], pointer.Key)
+		}
+	}
+
+	out, err := c.rbdCmd(ctx, true, "du", "-p", c.cfg.CachePool)
+	if err != nil {
+		return nil, 0, fmt.Errorf("ceph: read the cache pool's usage: %w", err)
+	}
+
+	var du struct {
+		Images []struct {
+			Name     string `json:"name"`
+			UsedSize int64  `json:"used_size"`
+		} `json:"images"`
+	}
+	if err := json.Unmarshal(out, &du); err != nil {
+		return nil, 0, fmt.Errorf("ceph: %s did not answer with a json usage list: %w", c.bin, err)
+	}
+
+	for _, image := range du.Images {
+		for _, k := range images[image.Name] {
+			bytes[k] += image.UsedSize
+		}
+	}
+
+	return bytes, unreadable, nil
+}
+
 // KeyGenerations counts each key's generations from the cache index and the pool's
 // listing: two commands whatever the pool holds, neither taking the cache lock.
 //

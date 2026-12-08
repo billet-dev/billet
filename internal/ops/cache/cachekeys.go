@@ -4,10 +4,14 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
+	"slices"
 	"text/tabwriter"
 	"time"
 
 	"github.com/junioryono/billet/internal/config"
+	"github.com/junioryono/billet/internal/humanize"
+	"github.com/junioryono/billet/internal/node"
 	"github.com/junioryono/billet/internal/store/ceph"
 )
 
@@ -17,6 +21,7 @@ const keyGenerationsShown = 10
 // keyGenerationReader is what printKeyGenerations reads: the Ceph store, or a test's.
 type keyGenerationReader interface {
 	KeyGenerations(ctx context.Context) (ceph.GenerationReport, error)
+	KeyBytes(ctx context.Context, keys []string) (map[string]int64, int, error)
 	SupersededReasons(ctx context.Context, key string) ([]ceph.GenerationReason, error)
 }
 
@@ -62,6 +67,7 @@ func reportKeyGenerations(ctx context.Context, w io.Writer, cfg *config.Config, 
 	}
 
 	printKeyGenerations(w, report, cfg.Node.Ceph.CachePool, now)
+	printRefBytes(ctx, w, cfg, client, report)
 
 	if why == "" {
 		return
@@ -75,6 +81,62 @@ func reportKeyGenerations(ctx context.Context, w io.Writer, cfg *config.Config, 
 	}
 
 	printSupersededReasons(w, why, reasons)
+}
+
+// printRefBytes names what the pool holds of pull requests' ref-scoped sticky disks, by
+// repository (#1720), which only age and the pool's fill bound until a quota does. Nothing
+// is said where there are none; a read it cannot make is said.
+func printRefBytes(ctx context.Context, w io.Writer, cfg *config.Config, client keyGenerationReader,
+	report ceph.GenerationReport,
+) {
+	namespace, err := nodeCacheNamespace(cfg)
+	if err != nil {
+		return
+	}
+
+	byRepository := map[string][]string{}
+	for _, k := range report.Keys {
+		if node.CacheKeyIsRef(namespace, k.Key) {
+			name, _ := node.CacheKeyRepository(namespace, k.Key)
+			byRepository[name] = append(byRepository[name], k.Key)
+		}
+	}
+
+	if len(byRepository) == 0 {
+		return
+	}
+
+	var all []string
+	for _, keys := range byRepository {
+		all = append(all, keys...)
+	}
+
+	bytes, unreadable, err := client.KeyBytes(ctx, all)
+	if err != nil {
+		fmt.Fprintf(w, "\npull requests' ref-scoped sticky disks: UNCHECKED: %v\n", err)
+
+		return
+	}
+
+	fmt.Fprintln(w, "\npull requests' ref-scoped sticky disks, bounded by age and the pool's fill until a quota is:")
+
+	if unreadable > 0 {
+		fmt.Fprintf(w, "  %d pointer record(s) could not be read, so these sums may be low\n", unreadable)
+	}
+
+	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(tw, "  KEYS\tBYTES\tREPOSITORY")
+
+	for _, name := range slices.Sorted(maps.Keys(byRepository)) {
+		var total int64
+		for _, k := range byRepository[name] {
+			total += bytes[k]
+		}
+
+		fmt.Fprintf(tw, "  %d\t%s\t%s\n", len(byRepository[name]), humanize.Bytes(total), name)
+	}
+
+	_ = tw.Flush()
 }
 
 // printSupersededReasons names each superseded generation of key and what keeps it.

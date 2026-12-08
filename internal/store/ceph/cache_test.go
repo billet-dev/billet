@@ -123,6 +123,8 @@ type cacheFake struct {
 	osdMetadata string
 	// cephStatus is what `ceph status` answers, "" for a refusal.
 	cephStatus string
+	// usage is what `rbd du` answers each image holds, by its name in the pool.
+	usage map[string]int64
 }
 
 type cacheExitError struct {
@@ -251,7 +253,7 @@ func (f *cacheFake) run(ctx context.Context, _ string, args []string) ([]byte, e
 
 	// NO `cp`: a copy of a snapshot of an object-map clone loses what its parents
 	// hold (compactCacheImage), so a call to it is refused here as unknown.
-	for _, verb := range []string{"create", "clone", "flatten", "info", "rm", "ls"} {
+	for _, verb := range []string{"create", "clone", "flatten", "info", "rm", "ls", "du"} {
 		if i := slices.Index(args, verb); i >= 0 {
 			return f.image(verb, args[i+1:], args)
 		}
@@ -753,6 +755,18 @@ func (f *cacheFake) image(verb string, tail, all []string) ([]byte, error) {
 		delete(f.depths, tail[0])
 
 		return nil, nil
+	case "du":
+		type entry struct {
+			Name     string `json:"name"`
+			UsedSize int64  `json:"used_size"`
+		}
+
+		images := []entry{}
+		for name, used := range f.usage {
+			images = append(images, entry{Name: name, UsedSize: used})
+		}
+
+		return json.Marshal(map[string]any{"images": images})
 	case "ls":
 		pool := valueAfter(all, "-p")
 		// rbd ls --format json answers an empty pool with [], not null; billet

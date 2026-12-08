@@ -116,6 +116,19 @@ func CacheKeyRepository(namespace, key string) (string, bool) {
 	return owner + "/" + repository, true
 }
 
+// CacheKeyIsRef says a store key cacheKeyFor scoped under namespace is a pull request's
+// ref-scoped sticky disk's (#1720).
+func CacheKeyIsRef(namespace, key string) bool {
+	if _, scoped := CacheKeyRepository(namespace, key); !scoped {
+		return false
+	}
+
+	rest := strings.TrimPrefix(key, namespace+scopedNamespaceSuffix+"/")
+	parts := strings.SplitN(rest, "/", 6)
+
+	return len(parts) == 6 && parts[4] == string(stickyRefKind)
+}
+
 // defaultBranchScope reports whether a cache configuration scopes its caches by
 // the job's proven ref rather than a static workflow.
 func defaultBranchScope(spec *config.CacheSpec) bool {

@@ -23,10 +23,28 @@ type keyReader struct {
 	whyErr  error
 	// asked is the key SupersededReasons was asked about, "" when it was not.
 	asked *string
+	// bytes is what KeyBytes answers for each key, bytesErr its failure.
+	bytes    map[string]int64
+	bytesErr error
 }
 
 func (r keyReader) KeyGenerations(context.Context) (ceph.GenerationReport, error) {
 	return r.report, r.err
+}
+
+func (r keyReader) KeyBytes(_ context.Context, keys []string) (map[string]int64, int, error) {
+	if r.bytesErr != nil {
+		return nil, 0, r.bytesErr
+	}
+
+	out := map[string]int64{}
+	for _, k := range keys {
+		if b, ok := r.bytes[k]; ok {
+			out[k] = b
+		}
+	}
+
+	return out, 0, nil
 }
 
 func (r keyReader) SupersededReasons(_ context.Context, key string) ([]ceph.GenerationReason, error) {
