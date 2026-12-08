@@ -111,12 +111,23 @@ func (d *fakeDisk) ResumeRoot(_ context.Context, generation, deployment, workspa
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	if err := d.suspensionCall("resume " + generation + " " + deployment + " " + root); err != nil {
+	if err := d.suspensionCall("resume " + generation + " " + deployment + " " + workspace + " " + root); err != nil {
 		return "", err
+	}
+
+	// ONLY A SUSPENSION IT HOLDS, as the store proves its stamp first.
+	if d.suspended[suspendedPrefix+generation] != generation {
+		return "", fmt.Errorf("the fake store holds no suspension %s", generation)
 	}
 
 	delete(d.suspended, suspendedPrefix+generation)
 	d.suspended[root] = generation
+
+	if d.resumeLost {
+		d.resumeLost = false
+
+		return "", errors.New("ceph: the rename's answer was lost")
+	}
 
 	return d.device, nil
 }
@@ -180,7 +191,7 @@ func (d *fakeDisk) VolumeGenerationClean(_ context.Context, volume, deployment, 
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	return true, d.suspensionCall("clean " + volume + " " + deployment + " " + generation)
+	return !d.dirtyVolume, d.suspensionCall("clean " + volume + " " + deployment + " " + generation)
 }
 
 func (d *fakeDisk) RemoveVolumeGeneration(_ context.Context, volume, deployment, generation string) error {
@@ -450,12 +461,26 @@ func TestAScratchIsRemovedByItsOwnNames(t *testing.T) {
 
 	j := h.p.jailFor(theInstance)
 
+	// AND A RESUME'S, beside it: a resumed VMM suspended again holds both.
+	resumed, err := h.p.resumeScratchFor(theInstance, j)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if resumed.File == scratch.File || resumed.Mapper == scratch.Mapper || resumed.Mount == "" {
+		t.Fatalf("a resume's scratch %+v is not apart from a suspension's %+v", resumed, scratch)
+	}
+
+	if err := os.WriteFile(resumed.File, []byte("ciphertext"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
 	res, err := resourcesOf(j)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	res.Scratch = &scratch
+	res.Scratch, res.ResumeScratch = &scratch, &resumed
 	h.disk.stamp(theInstance, "")
 
 	if err := h.p.writeResources(j, res); err != nil {
@@ -468,6 +493,10 @@ func TestAScratchIsRemovedByItsOwnNames(t *testing.T) {
 
 	if _, err := os.Stat(scratch.File); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the scratch file is still there after its VMM's teardown: %v", err)
+	}
+
+	if _, err := os.Stat(resumed.File); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the resume's scratch file is still there after its VMM's teardown: %v", err)
 	}
 
 	// ONE MADE UNDER A STATE DIRECTORY THE NODE HAS SINCE LEFT IS ITS OWN ALL THE SAME, by its name.
@@ -618,6 +647,15 @@ func TestARecordNotTheJailsOwnIsNeverActedOn(t *testing.T) {
 		"a scratch mounted where billet mounts none": func(res *resources) {
 			res.Scratch = &scratchRecord{File: "", Mapper: scratchMapperPrefix + theLease, Mount: "/srv/elsewhere"}
 		},
+		"a resume's scratch mounted outside its jail": func(res *resources) {
+			res.ResumeScratch = &scratchRecord{File: "/var/lib/billet/scratch/" + theLease + resumeScratchSuffix + ".img",
+				Mapper: scratchMapperPrefix + theLease + resumeScratchSuffix, Mount: "/srv/elsewhere"}
+		},
+		"a resume's scratch of a suspension's names": func(res *resources) {
+			// ITS MOUNT ITS JAIL'S OWN, filled in below, so only its names are not a resume's.
+			res.ResumeScratch = &scratchRecord{File: "/var/lib/billet/scratch/" + theLease + ".img",
+				Mapper: scratchMapperPrefix + theLease}
+		},
 		"both a resume and a suspension": func(res *resources) {
 			res.ResumedFrom = &resumedRecord{Workspace: theWorkspaceID, Generation: theSuspension, Woken: true}
 			res.Suspend = &suspendRecord{Workspace: theWorkspaceID, Generation: other, Phase: suspendBegun}
@@ -652,6 +690,10 @@ func TestARecordNotTheJailsOwnIsNeverActedOn(t *testing.T) {
 
 			if res.Scratch != nil && res.Scratch.File == "" {
 				res.Scratch.File = scratch.File
+			}
+
+			if res.ResumeScratch != nil && res.ResumeScratch.Mount == "" {
+				res.ResumeScratch.Mount = filepath.Join(j.root(), resumeMount)
 			}
 
 			if res.Suspend != nil && res.Suspend.Generations == "" {
@@ -694,6 +736,8 @@ var notItsOwnClause = map[string]string{
 	"a suspension in no phase":                         "not one billet writes",
 	"a scratch of another mapping":                     "not its own",
 	"a scratch mounted where billet mounts none":       "not its own",
+	"a resume's scratch mounted outside its jail":      "a resume's scratch that is not its own",
+	"a resume's scratch of a suspension's names":       "a resume's scratch that is not its own",
 	"both a resume and a suspension":                   "both a resume and a suspension",
 	"a suspension under another generations directory": "keeps generations under",
 	"a suspension complete whose record is gone":       "its record is not there",
