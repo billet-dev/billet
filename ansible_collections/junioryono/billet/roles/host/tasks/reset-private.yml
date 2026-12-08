@@ -39,6 +39,8 @@
     billet_previous_config: {}
     billet_endpoint_rendering: ""
     billet_endpoint_planned: false
+    billet_node_config_prediction: ""
+    billet_binary_decision_unknown: false
     billet_endpoint_migrated: false
     billet_node_drain_requested_here: false
     billet_preparation_state_backend: ""
