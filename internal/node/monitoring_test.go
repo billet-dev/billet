@@ -201,9 +201,17 @@ func TestEveryFieldOfAUsageTargetReachesTheSampler(t *testing.T) {
 		}
 
 		got := reflect.ValueOf(monitor.targets[0])
-		if got.NumField() != from.NumField()-len(forFlows) {
-			t.Errorf("usage.Target has %d fields and provider.UsageTarget %d, %d of them the flow watcher's",
-				got.NumField(), from.NumField(), len(forFlows))
+		// THE EXPORTED FIELDS ALONE: an unexported one is the sampler's own (the
+		// memory of a job's block device stack), which no backend sets.
+		exported := 0
+		for _, f := range reflect.VisibleFields(got.Type()) {
+			if f.IsExported() {
+				exported++
+			}
+		}
+		if exported != from.NumField()-len(forFlows) {
+			t.Errorf("usage.Target has %d exported fields and provider.UsageTarget %d, %d of them the flow "+
+				"watcher's", exported, from.NumField(), len(forFlows))
 		}
 		for i := range from.NumField() {
 			name := typ.Field(i).Name
