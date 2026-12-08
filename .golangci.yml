@@ -1966,6 +1966,19 @@ linters:
           - gosec
         text: G703
 
+      # THE POOL'S IDENTITY RECORD IS NAMED BY BILLET, under the node's state
+      # directory, the operator's own pathname that `billet node thin-pool abandon`
+      # is handed, and it is removed through a root at that directory by its
+      # constant name, so it cannot leave it. G703 reported the earlier os.Remove of
+      # the joined path on main (2026-12-08) where every module lint of the same
+      # tree on billet-testenv, with an empty cache, linux and darwin, reported
+      # nothing, so a directive would be reported unused on most runs. Excluded here,
+      # by file and rule.
+      - path: (^|/)internal/thinroot/poolidentity\.go$
+        linters:
+          - gosec
+        text: G703
+
       # THE NODE'S CACHE FILES ARE NAMED BY BILLET. A session's custody record is
       # named by its bearer, which billet generated as hex, and a content-addressed
       # object by a digest parseCASPath or checkDigest admitted as hex under the
