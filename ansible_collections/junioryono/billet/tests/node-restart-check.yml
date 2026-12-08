@@ -671,11 +671,12 @@
         path: "{{ billet_gate_verdict_root.path }}"
         state: absent
 
-# A DRY RUN PREDICTS THE NODE'S DRAIN (#1650): through a real --check, the verdict
-# task hands the rendering to the installed billet on its standard input and says
-# drain, no drain or could not tell, from billet's word for that candidate; and
-# writes nothing. A release that cannot read `-`, an answerer that does not know
-# the verb and no answerer at all are could-not-tell, never no drain.
+# A DRY RUN PREDICTS WHAT THE CONVERGE DOES TO THE NODE (#1650): through a real
+# --check, the verdict task hands the rendering to the installed billet on its
+# standard input, writing nothing, and the prediction weighs its word with the
+# converge's other causes: drain, restart, no drain or could not tell. A release
+# that cannot read `-`, an answerer that does not know the verb, no answerer and
+# an upgrade not yet decided are could-not-tell, never no drain.
 - name: Prove a dry run predicts whether the converge drains the node
   hosts: localhost
   connection: local
@@ -690,7 +691,16 @@
       - {name: a-file-keep-is-not-a-stdin-keep, answer: filekeep, predicted: could not tell, asked: true}
       - {name: a-keep-from-a-failed-call, answer: failedkeep, predicted: could not tell, asked: true}
       - {name: no-answerer, answerer: false, predicted: could not tell, asked: false}
-      - {name: no-change, preview_changed: false, predicted: '', asked: false}
+      - {name: no-change, preview_changed: false, predicted: no drain, asked: false}
+      # THE CONVERGE'S OTHER CAUSES, which billet's keep for the configuration says
+      # nothing of (review of #1650): a drain owed, a changed unit, a binary upgrade,
+      # and one a dry run cannot decide.
+      - {name: a-keep-beside-a-drain-owed, answer: keep, owed: /var/lib/billet/node-drain-owed, predicted: drain, asked: true}
+      - {name: a-keep-beside-a-changed-unit, answer: keep, unit_changed: true, predicted: restart, asked: true}
+      - {name: no-change-beside-a-changed-unit, preview_changed: false, unit_changed: true, predicted: restart, asked: false}
+      - {name: a-keep-beside-a-binary-upgrade, answer: keep, upgrade: true, candidate_on_target: true, predicted: drain, asked: true}
+      - {name: a-keep-beside-an-undecided-upgrade, answer: keep, candidate_on_target: false, predicted: could not tell, asked: true}
+      - {name: a-restart-beside-a-changed-unit, answer: restart, unit_changed: true, predicted: drain, asked: true}
   tasks:
     - name: Create the case directory
       ansible.builtin.tempfile:

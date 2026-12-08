@@ -9,9 +9,12 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 
 	"github.com/junioryono/billet/internal/cli"
 )
@@ -241,8 +244,10 @@ func TestNodeConfigChangeReadsACandidateOnStandardInput(t *testing.T) {
 	}{
 		{"a tiers-only change", base + "nodes:\n  - name: mac-1\n    provider: tart\n    guest_os: [macos]\n", configChangeKeep, ""},
 		{"a node change", strings.Replace(base, "max_vcpu: 8", "max_vcpu: 6", 1), configChangeRestart, "[node]"},
-		{"nothing", "", configChangeRestart, "the candidate configuration"},
-		{"past the bound", base + "# " + strings.Repeat("x", configChangeLimit) + "\n", configChangeRestart, "larger than"},
+		{"a control plane added", strings.Replace(base, "node:\n", "server:\n  listen: 10.0.0.1:7717\n  state_dir: "+
+			filepath.Join(dir, "server")+"\n  max_vcpu: 8\n  max_memory: 32GiB\ngithub:\n  org: acme\n  app_id: 1\n"+
+			"  installation_id: 2\n  private_key_path: "+filepath.Join(dir, "app.pem")+"\nnode:\n", 1),
+			configChangeRestart, "control plane"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			got, printed := runConfigChangeStdin(t, base, c.candidate)
@@ -253,6 +258,29 @@ func TestNodeConfigChangeReadsACandidateOnStandardInput(t *testing.T) {
 				t.Errorf("why %q does not say %q", got.Why, c.why)
 			}
 		})
+	}
+
+	// A CANDIDATE THAT COULD NOT BE READ OR LOADED IS NO JUDGEMENT OF IT: the restart
+	// says nothing of stdin, as a release that cannot read "-" says nothing, and a dry
+	// run reads it as could-not-tell, never as billet's drain.
+	for name, candidate := range map[string]string{
+		"nothing":                "",
+		"past the bound":         base + "# " + strings.Repeat("x", configChangeLimit) + "\n",
+		"one that does not load": strings.Replace(base, "max_vcpu: 8", "max_vcpu: eight", 1),
+	} {
+		got, printed := runConfigChangeStdin(t, base, candidate)
+		if got.Verdict != configChangeRestart || got.Candidate != "" || !strings.Contains(got.Why, "candidate") {
+			t.Errorf("%s on stdin answered %s, want a restart that names no stdin candidate", name, printed)
+		}
+	}
+
+	// NOR AN INSTALLED FILE THAT COULD NOT BE READ, as on a first install.
+	var out bytes.Buffer
+	env := cli.Env{Stdin: strings.NewReader(base), Stdout: &out, Stderr: &out, Getenv: os.Getenv}
+	if err := NodeConfigChange(t.Context(), env, []string{
+		"--installed", filepath.Join(dir, "absent.yaml"), "--candidate", "-", "--json",
+	}); err != nil || strings.Contains(out.String(), "candidate\":") {
+		t.Errorf("an absent installed file answered %s (%v), want a restart that names no stdin candidate", out.String(), err)
 	}
 
 	// A FILE'S ANSWER IS AS IT ALWAYS WAS, with no member a role compares it without.
@@ -329,7 +357,8 @@ func TestTheRolesKeepOnlyOnBilletsExactKeep(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, want := range []string{keep, earlierKeep} {
-			if !strings.Contains(string(raw), "- '"+want+"'") {
+			item := regexp.MustCompile(`_keep_answers:\n(?:[ ]+- '[^\n]*'\n)*?[ ]+- '` + regexp.QuoteMeta(want) + `'\n`)
+			if !item.Match(raw) {
 				t.Errorf("%s does not keep the node on billet's exact keep %s", path, want)
 			}
 		}
@@ -371,13 +400,16 @@ func TestNoRunningNodeReadsTheBackupBlock(t *testing.T) {
 		"internal/ops/host/nodecreds.go: var openNodeArchiveStore",
 		// `billet server retire`'s check of the configuration a retired host keeps.
 		"internal/ops/host/serverretirecheck.go: func observeRetireNodeConfig",
+		// The configuration's own defaults and validation, when it loads.
+		"internal/config/config.go: func applyDefaults",
+		"internal/config/backup.go: func validateBackup",
 	}
 
 	root := filepath.Join("..", "..", "..")
 
 	var got []string
 
-	for _, top := range []string{"cmd", "internal"} {
+	for _, top := range []string{"cmd", "internal", "ee"} {
 		err := filepath.WalkDir(filepath.Join(root, top), func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
 				return err
@@ -389,8 +421,7 @@ func TestNoRunningNodeReadsTheBackupBlock(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			if d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") ||
-				strings.HasPrefix(filepath.ToSlash(rel), "internal/config/") {
+			if d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
 				return nil
 			}
 
@@ -399,21 +430,10 @@ func TestNoRunningNodeReadsTheBackupBlock(t *testing.T) {
 				return err
 			}
 
-			for _, decl := range file.Decls {
-				var where string
-
-				switch d := decl.(type) {
-				case *ast.FuncDecl:
-					where = "func " + d.Name.Name
-				case *ast.GenDecl:
-					for _, spec := range d.Specs {
-						if v, ok := spec.(*ast.ValueSpec); ok && len(v.Names) > 0 {
-							where = d.Tok.String() + " " + v.Names[0].Name
-						}
-					}
-				}
-
-				ast.Inspect(decl, func(n ast.Node) bool {
+			// EACH SELECTOR CREDITED TO ITS OWN DECLARATION: a function, or one value
+			// spec of a grouped var or const block, never the block's last name.
+			record := func(where string, node ast.Node) {
+				ast.Inspect(node, func(n ast.Node) bool {
 					if sel, ok := n.(*ast.SelectorExpr); ok && sel.Sel.Name == "Backup" {
 						if entry := filepath.ToSlash(rel) + ": " + where; !slices.Contains(got, entry) {
 							got = append(got, entry)
@@ -422,6 +442,23 @@ func TestNoRunningNodeReadsTheBackupBlock(t *testing.T) {
 
 					return true
 				})
+			}
+
+			for _, decl := range file.Decls {
+				switch d := decl.(type) {
+				case *ast.FuncDecl:
+					record("func "+d.Name.Name, d)
+				case *ast.GenDecl:
+					for _, spec := range d.Specs {
+						where := d.Tok.String()
+						if v, ok := spec.(*ast.ValueSpec); ok && len(v.Names) > 0 {
+							where += " " + v.Names[0].Name
+						} else if ts, ok := spec.(*ast.TypeSpec); ok {
+							where += " " + ts.Name.Name
+						}
+						record(where, spec)
+					}
+				}
 			}
 
 			return nil
@@ -437,5 +474,44 @@ func TestNoRunningNodeReadsTheBackupBlock(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Errorf("the readers of a Backup field are\n%s\nwant\n%s\n(decide whether the running node reads a new "+
 			"one: if it does, backup: leaves nodeIgnores)", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// THE ROLE SAYS ITS PREDICTION WHERE IT DECIDES THE RESTART (#1650): services.yml
+// imports node-drain-prediction.yml in a dry run, before the ordinary restart's
+// import, so the scenario that drives the prediction file drives what a converge
+// runs. A prediction no task imports would say nothing in a dry run.
+func TestTheRolesDryRunSaysWhatTheConvergeDoesToTheNode(t *testing.T) {
+	raw, err := os.ReadFile("../../../ansible_collections/junioryono/billet/roles/host/tasks/services.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var tasks []map[string]any
+	if err := yaml.Unmarshal(raw, &tasks); err != nil {
+		t.Fatal(err)
+	}
+
+	at := func(file string) (int, map[string]any) {
+		for i, task := range tasks {
+			if task["ansible.builtin.import_tasks"] == file {
+				return i, task
+			}
+		}
+
+		return -1, nil
+	}
+
+	predict, task := at("node-drain-prediction.yml")
+	restart, _ := at("node-restart.yml")
+
+	if predict < 0 || restart < 0 || predict > restart {
+		t.Fatalf("services.yml imports the prediction at %d and the restart at %d, want the prediction first", predict,
+			restart)
+	}
+
+	when, ok := task["when"].([]any)
+	if !ok || !slices.Contains(when, any("ansible_check_mode")) {
+		t.Errorf("the prediction's import runs when %v, want only in a dry run", task["when"])
 	}
 }

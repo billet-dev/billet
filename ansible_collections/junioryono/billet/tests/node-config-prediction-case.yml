@@ -24,11 +24,8 @@
         gather_facts: false
         connection: local
         tasks:
-          - name: Predict the node's drain through the production task file
-            ansible.builtin.include_role:
-              name: junioryono.billet.host
-              tasks_from: node-config-verdict
-            vars:
+          - name: Set the converge's other inputs the case names
+            ansible.builtin.set_fact:
               billet_ending_become: false
               billet_config_preview:
                 changed: {{ billet_gate_prediction_case.preview_changed | default(true) | bool | lower }}
@@ -36,6 +33,20 @@
               billet_exclusion_answerer: "{{ (billet_gate_prediction_root.path ~ '/billet') if billet_gate_prediction_case.answerer | default(true) else '' }}"
               billet_ordinary_config_path: "{{ billet_gate_prediction_root.path }}/etc/billet.yaml"
               billet_effective_config: {{ billet_gate_prediction_rendering | to_json }}
+              billet_node_drain_owed_dir: "{{ billet_gate_prediction_case.owed | default('') }}"
+              billet_unit_templates_by_unit: {{ {'billet-node.service': {'changed': billet_gate_prediction_case.unit_changed | default(false)}} | to_json }}
+              billet_binary_upgrade: {{ billet_gate_prediction_case.upgrade | default(false) | bool | lower }}
+              billet_candidate_on_target: {{ billet_gate_prediction_case.candidate_on_target | default(true) | bool | lower }}
+
+          - name: Ask billet through the production task file
+            ansible.builtin.include_role:
+              name: junioryono.billet.host
+              tasks_from: node-config-verdict
+
+          - name: Predict what the converge does to the node through the production task file
+            ansible.builtin.include_role:
+              name: junioryono.billet.host
+              tasks_from: node-drain-prediction
 
 - name: Run the converge's dry run
   ansible.builtin.command:
@@ -71,22 +82,24 @@
   ansible.builtin.assert:
     that:
       - billet_gate_prediction_run.rc == 0
-      # THE PREDICTION SAID, or none for a configuration that does not change.
+      # THE PREDICTION SAID, once.
       - >-
-        (('Node drain predicted: ' ~ billet_gate_prediction_case.predicted ~ '.') in billet_gate_said)
-        if billet_gate_prediction_case.predicted else ('Node drain predicted' not in billet_gate_said)
+        billet_gate_said | regex_findall('Node predicted: [a-z ]+[.]')
+        == ['Node predicted: ' ~ billet_gate_prediction_case.predicted ~ '.']
       - billet_gate_asked | length == (1 if billet_gate_prediction_case.asked else 0)
       - >-
         not billet_gate_prediction_case.asked or
         billet_gate_asked[0] == 'node config-change --installed ' ~ billet_gate_prediction_root.path
         ~ '/etc/billet.yaml --candidate - --json'
-      # THE RENDERING WHOLE, which differs from the installed file (max_vcpu).
+      # THE RENDERING WHOLE, after the role's header, which differs from the installed
+      # file (max_vcpu).
       - >-
         not billet_gate_prediction_case.asked or
-        (billet_gate_seen.splitlines()[1:] | join('\n') | from_yaml) == billet_gate_prediction_rendering
+        (billet_gate_seen.splitlines()[0].startswith('# Rendered by the junioryono.billet collection')
+         and (billet_gate_seen.splitlines()[1:] | join('\n') | from_yaml) == billet_gate_prediction_rendering)
       # A DRY RUN WRITES NOTHING: the installed file alone.
       - billet_gate_prediction_etc.files | map(attribute='path') | map('basename') | list == ['billet.yaml']
     fail_msg: >-
       {{ billet_gate_prediction_case.name }}: the dry run answered {{ billet_gate_prediction_run.rc }},
-      said {{ billet_gate_said | regex_findall('Node drain predicted: [a-z ]+[.]') }}, asked {{ billet_gate_asked }},
+      said {{ billet_gate_said | regex_findall('Node predicted: [a-z ]+[.]') }}, asked {{ billet_gate_asked }},
       and left {{ billet_gate_prediction_etc.files | map(attribute='path') | list }}
