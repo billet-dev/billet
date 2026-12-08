@@ -650,7 +650,7 @@ func realScheduledRun(t *testing.T, env realWorkspaceHost, rehearse bool) {
 					t.Errorf("cleanup: remove the home: %v: %s", err, bytes.TrimSpace(out))
 				}
 			} else {
-				t.Errorf("cleanup: the home %s is left: a VMM of its owner is not proved gone",
+				t.Errorf("cleanup: the home %s is left: a VMM of its owner is not proved gone, or its key not revoked",
 					provisioner.Name(homeOwner))
 			}
 		}

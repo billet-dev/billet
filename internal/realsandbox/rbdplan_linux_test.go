@@ -3,6 +3,7 @@
 package realsandbox
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -159,6 +160,29 @@ func TestACallNotReadRefusesEveryUnmap(t *testing.T) {
 	}
 }
 
+// MORE CALLS NOT READ THAN ARE NAMED are counted, and the first named (#1664).
+func TestOnlySomeCallsNotReadAreNamed(t *testing.T) {
+	t.Parallel()
+
+	var calls []recordedCall
+	for i := range 11 {
+		args := []string{"sparsify", fmt.Sprintf("cache/v%02d", i)}
+		calls = append(calls, recordedCall{name: fmt.Sprintf("call.%02d", i), args: args, call: parseRBDCall(args)})
+	}
+
+	refused := planUnmaps(calls).refused
+
+	for _, want := range []string{"11 recorded calls are not read", `call.07: rbd "sparsify" "cache/v07"`, "and 3 more"} {
+		if !strings.Contains(refused, want) {
+			t.Errorf("refused %q, want it to say %q", refused, want)
+		}
+	}
+
+	if strings.Contains(refused, "cache/v08") {
+		t.Errorf("refused %q names more than %d calls", refused, unreadCalls)
+	}
+}
+
 // A CALL NOT READ IS NAMED BY WHAT IT ASKED (#1664): its arguments as recorded, quoted and
 // bounded, with a secret's value withheld wherever rbd takes one, so the refusal says which
 // shape the grammar lacks.
@@ -189,6 +213,18 @@ func TestACallNotReadIsNamedByItsArguments(t *testing.T) {
 			args: []string{"device", "map", "--exclusive", "-o", "osd_request_timeout=300,secret=AQMAP,key=AQK", "cache/b"},
 			want: []string{`"osd_request_timeout=300,secret=<withheld>,key=<withheld>"`},
 			not:  []string{"AQMAP", "AQK"},
+		},
+		{
+			name: "a kernel map option's secret, joined to its option",
+			args: []string{"device", "map", "--exclusive", "-osecret=AQJOINED", "--options=key=AQEQ,ro", "cache/b"},
+			want: []string{`"-osecret=<withheld>"`, `"--options=key=<withheld>,ro"`},
+			not:  []string{"AQJOINED", "AQEQ"},
+		},
+		{
+			name: "a secret's option joined to its value",
+			args: []string{"--key=AQJ", "ls", "cache"},
+			want: []string{`"--key=<withheld>"`},
+			not:  []string{"AQJ"},
 		},
 		{
 			name: "a long argument",

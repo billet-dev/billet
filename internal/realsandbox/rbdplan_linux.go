@@ -112,8 +112,13 @@ func planUnmaps(calls []recordedCall) unmapPlan {
 
 	// REFUSED, IT STILL PLANS, so what it would have unmapped can be named as left.
 	if len(unread) > 0 {
+		named := unread
+		if len(named) > unreadCalls {
+			named = append(slices.Clone(named[:unreadCalls]), fmt.Sprintf("and %d more", len(unread)-unreadCalls))
+		}
+
 		plan.refused = fmt.Sprintf("%d recorded calls are not read (%s), and any of them may have made, mapped "+
-			"or removed any image", len(unread), strings.Join(unread, ", "))
+			"or removed any image", len(unread), strings.Join(named, ", "))
 	}
 
 	type image struct{ conf, spec string }
@@ -182,9 +187,11 @@ func planUnmaps(calls []recordedCall) unmapPlan {
 	return plan
 }
 
-// A refusal quotes at most unreadArgs of an unread call's arguments, each cut to
-// unreadArgLen bytes, so a call is one look from its cause and no record fills the log.
+// A refusal spells out at most unreadCalls of the calls it cannot read, and quotes at most
+// unreadArgs of one's arguments, each cut to unreadArgLen bytes, so a call is one look from
+// its cause and no record fills the log.
 const (
+	unreadCalls  = 8
 	unreadArgs   = 24
 	unreadArgLen = 96
 )
@@ -233,7 +240,17 @@ func withheld(args []string, i int, a string) string {
 		}
 	}
 
-	if i == 0 || (args[i-1] != "-o" && args[i-1] != "--options") {
+	// A MAP OPTION'S VALUE in every spelling rbd takes: after -o or --options, or joined to
+	// either (-oVALUE, --options=VALUE).
+	prefix := ""
+
+	switch {
+	case i > 0 && (args[i-1] == "-o" || args[i-1] == "--options"):
+	case strings.HasPrefix(a, "--options="):
+		prefix, a = "--options=", strings.TrimPrefix(a, "--options=")
+	case strings.HasPrefix(a, "-o") && a != "-o":
+		prefix, a = "-o", strings.TrimPrefix(a, "-o")
+	default:
 		return a
 	}
 
@@ -246,7 +263,7 @@ func withheld(args []string, i int, a string) string {
 		}
 	}
 
-	return strings.Join(items, ",")
+	return prefix + strings.Join(items, ",")
 }
 
 // cutArg is a at most unreadArgLen bytes, saying where it was cut.

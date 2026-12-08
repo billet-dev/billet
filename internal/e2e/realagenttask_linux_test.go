@@ -115,7 +115,7 @@ func (ts *taskStack) tearDown(t *testing.T) func() {
 			}
 
 			if unsettled {
-				t.Errorf("cleanup: the home %s is left: a VMM of its owner is not proved gone", ts.provisioner.Name(o))
+				t.Errorf("cleanup: the home %s is left: a VMM of its owner is not proved gone, or its key not revoked", ts.provisioner.Name(o))
 
 				continue
 			}

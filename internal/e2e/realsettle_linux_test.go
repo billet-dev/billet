@@ -17,8 +17,8 @@ import (
 	"github.com/junioryono/billet/internal/store/ceph"
 )
 
-// settleBounds are how long a real workspace test's cleanup keeps asking: a checkout's
-// removal and a home key's revoke each, and the pause between two asks.
+// settleBounds are how long a real workspace test's cleanup keeps asking: each checkout's
+// removal, every home key's revoke together, and the pause between two asks.
 const (
 	settleVolumeWithin = time.Minute
 	settleRevokeWithin = 2 * time.Minute
@@ -30,12 +30,21 @@ const (
 // by its exact name once that compute's VMM is proved gone, whatever its home key's revoke
 // answers, since the pool is the deployment's own and the key is the homes cluster's; and
 // then each home key a compute was given revoked, a revoke that fails asked again within
-// its bound. Whatever it leaves it fails the test with, by name. It returns the computes
-// whose keys are proved revoked, from which a caller decides whether a home may go.
+// one bound for them all. Whatever it leaves it fails the test with, by name. It returns
+// the computes whose keys are proved revoked, from which a caller decides whether a home
+// may go. p must be built for the deployment that launched the computes: Find answers a
+// jail of another deployment's as not found.
 func (env realWorkspaceHost) settleComputes(t *testing.T, ctx context.Context, p provider.Provider,
 	homes *ceph.Homes, computes, volumes []string, owners map[string]agentauth.Owner,
 ) map[string]bool {
 	t.Helper()
+
+	if len(volumes) != len(computes) {
+		t.Errorf("cleanup: %d checkouts %v beside %d computes %v; none is removed, since which compute "+
+			"uses which cannot be told", len(volumes), volumes, len(computes), computes)
+
+		volumes = nil
+	}
 
 	gone := map[string]bool{}
 
@@ -62,10 +71,13 @@ func (env realWorkspaceHost) settleComputes(t *testing.T, ctx context.Context, p
 			continue
 		}
 
-		env.removeVolume(t, ctx, v)
+		env.removeVolume(t, v)
 	}
 
 	revoked := map[string]bool{}
+
+	revokeCtx, cancel := context.WithTimeout(ctx, settleRevokeWithin)
+	defer cancel()
 
 	for _, c := range computes {
 		o, given := owners[c]
@@ -79,22 +91,18 @@ func (env realWorkspaceHost) settleComputes(t *testing.T, ctx context.Context, p
 			continue
 		}
 
-		revoked[c] = revokeWithin(t, ctx, homes, o, c)
+		revoked[c] = revokeWithin(t, revokeCtx, homes, o, c)
 	}
 
 	return revoked
 }
 
 // revokeWithin revokes compute's key to owner's home, asking again after any failure until
-// it is proved revoked or settleRevokeWithin passes, and fails the test naming the key if
-// it never is.
+// it is proved revoked or ctx ends, and fails the test naming the key if it never is.
 func revokeWithin(t *testing.T, ctx context.Context, homes *ceph.Homes, owner agentauth.Owner,
 	compute string,
 ) bool {
 	t.Helper()
-
-	ctx, cancel := context.WithTimeout(ctx, settleRevokeWithin)
-	defer cancel()
 
 	for attempt := 1; ; attempt++ {
 		err := homes.Revoke(ctx, owner, compute)
@@ -120,11 +128,13 @@ func revokeWithin(t *testing.T, ctx context.Context, homes *ceph.Homes, owner ag
 // removeVolume removes the checkout volume from the cache pool and its trash by its exact
 // name, and asks again until the pool and its trash are read without it or
 // settleVolumeWithin passes; it fails the test naming the volume if it is still there or
-// could not be read.
-func (env realWorkspaceHost) removeVolume(t *testing.T, ctx context.Context, volume string) {
+// could not be read. Its time is its own, never what the cleanup's earlier steps left: it
+// is reached only once the volume's VMM is proved gone, and a checkout left in the
+// deployment's pool is what the cleanup exists to prevent.
+func (env realWorkspaceHost) removeVolume(t *testing.T, volume string) {
 	t.Helper()
 
-	ctx, cancel := context.WithTimeout(ctx, settleVolumeWithin)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), settleVolumeWithin)
 	defer cancel()
 
 	for {
@@ -151,7 +161,8 @@ func (env realWorkspaceHost) removeVolume(t *testing.T, ctx context.Context, vol
 }
 
 // cacheHolds reports whether the cache pool or its trash lists name, read as the test's
-// client; an error is could-not-tell.
+// client; an error is could-not-tell. The trash is read whole (--all): an rm that failed
+// midway leaves its image there as REMOVING, which a plain listing does not show.
 func (env realWorkspaceHost) cacheHolds(ctx context.Context, name string) (bool, error) {
 	var images []string
 	if err := env.rbdRead(ctx, &images, "ls", env.ceph.CachePool); err != nil {
@@ -159,7 +170,7 @@ func (env realWorkspaceHost) cacheHolds(ctx context.Context, name string) (bool,
 	}
 
 	var trashed []struct{ ID, Name string }
-	if err := env.rbdRead(ctx, &trashed, "trash", "ls", env.ceph.CachePool); err != nil {
+	if err := env.rbdRead(ctx, &trashed, "trash", "ls", "--all", env.ceph.CachePool); err != nil {
 		return false, err
 	}
 
