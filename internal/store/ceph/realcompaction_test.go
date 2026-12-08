@@ -8,11 +8,13 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/junioryono/billet/internal/config"
+	"github.com/junioryono/billet/internal/realsandbox"
 )
 
 // A COMPACTION HOLDS WHAT ITS SOURCE HOLDS, AND IT IS THE ONE COMMAND THAT DOES. A
@@ -24,15 +26,23 @@ import (
 // one, with the host's default ceph.conf and two keyrings: admin's, which the bare
 // rbd commands here use, and billet's own user's for the compaction.
 func TestACompactionHoldsWhatItsSourceHolds(t *testing.T) {
-	pool := os.Getenv("BILLET_CEPH_TEST_POOL")
+	// NEVER PRODUCTION'S CLUSTER OR POOLS (#1701): its pool on the cluster BILLET_CEPH_CONF
+	// names, refused before anything is made.
+	cluster := realsandbox.Ceph(t, realsandbox.CephVars{Conf: realsandbox.StoreCeph.Conf,
+		CachePool: "BILLET_CEPH_TEST_POOL"})
+
+	pool := cluster.CachePool
 	if pool == "" {
 		t.Skip("BILLET_CEPH_TEST_POOL is unset; this test writes to a real Ceph pool and is opt-in")
 	}
 
+	// admin is the cluster the bare rbd commands reach, as admin by Ceph's own default.
+	admin := realsandbox.CephArgs(config.CephConfig{ConfPath: cluster.ConfPath})
+
 	rbd := func(args ...string) string {
 		t.Helper()
 
-		out, err := exec.CommandContext(t.Context(), "rbd", args...).CombinedOutput()
+		out, err := exec.CommandContext(t.Context(), "rbd", append(slices.Clone(admin), args...)...).CombinedOutput()
 		if err != nil {
 			t.Fatalf("rbd %v: %v: %s", args, err, out)
 		}
@@ -43,7 +53,7 @@ func TestACompactionHoldsWhatItsSourceHolds(t *testing.T) {
 		t.Helper()
 
 		var body bytes.Buffer
-		cmd := exec.CommandContext(t.Context(), "rbd", "export", "--no-progress", spec, "-")
+		cmd := exec.CommandContext(t.Context(), "rbd", append(slices.Clone(admin), "export", "--no-progress", spec, "-")...)
 		cmd.Stdout = &body
 		if err := cmd.Run(); err != nil {
 			t.Fatalf("rbd export %s: %v", spec, err)
@@ -91,7 +101,7 @@ func TestACompactionHoldsWhatItsSourceHolds(t *testing.T) {
 		// `rbd info` calls absent and only another `rbd rm` finishes.
 		for _, image := range []string{compacted, copied, child, parent} {
 			for _, args := range [][]string{{"snap", "purge", image}, {"rm", image}} {
-				out, err := exec.CommandContext(ctx, "rbd", args...).CombinedOutput()
+				out, err := exec.CommandContext(ctx, "rbd", append(slices.Clone(admin), args...)...).CombinedOutput()
 				if err != nil && !strings.Contains(string(out), "No such file or directory") {
 					t.Errorf("could not remove this test's image %s (rbd %v): %v: %s", image, args, err, out)
 				}
@@ -115,7 +125,7 @@ func TestACompactionHoldsWhatItsSourceHolds(t *testing.T) {
 	}
 
 	c, err := New(config.CephConfig{
-		User: config.DefaultCephUser, CachePool: pool, ImagePool: "billet-test-unused",
+		ConfPath: cluster.ConfPath, User: config.DefaultCephUser, CachePool: pool, ImagePool: "billet-test-unused",
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)

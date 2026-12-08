@@ -48,18 +48,10 @@ func TestRealGoldenIsHeldSharedFetchedRestoredAndReclaimed(t *testing.T) {
 
 	image := requiredEnv(t, "BILLET_TEST_GOLDEN_IMAGE",
 		"a golden image snapshot whose agent holds, written image@generation")
-	imagePool := requiredEnv(t, "BILLET_TEST_IMAGE_POOL", "the golden-image pool")
-	cachePool := requiredEnv(t, "BILLET_TEST_CACHE_POOL", "the per-job clone pool")
+	cephCfg := testCeph(t)
+	cachePool := cephCfg.CachePool
 	bridge := requiredEnv(t, "BILLET_TEST_BRIDGE", "the host bridge for the guest")
 	kernel := requiredEnv(t, "BILLET_TEST_KERNEL", "an uncompressed guest kernel")
-
-	cephCfg := config.CephConfig{
-		ConfPath: os.Getenv("BILLET_TEST_CEPH_CONF"), User: os.Getenv("BILLET_TEST_CEPH_USER"),
-		KeyringPath: os.Getenv("BILLET_TEST_CEPH_KEYRING"), ImagePool: imagePool, CachePool: cachePool,
-	}
-	if cephCfg.User == "" {
-		cephCfg.User = config.DefaultCephUser
-	}
 
 	client, err := ceph.New(cephCfg)
 	if err != nil {

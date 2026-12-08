@@ -75,10 +75,8 @@ func requireRealRootPool(t *testing.T) (*realRootPool, bool) {
 
 	env := &realRootPool{
 		image: os.Getenv("BILLET_TEST_GOLDEN_IMAGE"), kernel: os.Getenv("BILLET_TEST_KERNEL"),
-		cephCfg: config.CephConfig{
-			User: os.Getenv("BILLET_TEST_CEPH_USER"), KeyringPath: os.Getenv("BILLET_TEST_CEPH_KEYRING"),
-			ImagePool: os.Getenv("BILLET_TEST_IMAGE_POOL"), CachePool: os.Getenv("BILLET_TEST_CACHE_POOL"),
-		},
+		// NEVER PRODUCTION'S CLUSTER OR POOLS (#1701), refused before anything is made.
+		cephCfg: realsandbox.Ceph(t, realsandbox.TestCeph),
 	}
 
 	for name, value := range map[string]string{
@@ -235,10 +233,7 @@ func (env *realRootPool) launch(t *testing.T, p *firecracker.Provider) string {
 func (env *realRootPool) inStore(t *testing.T, name string) bool {
 	t.Helper()
 
-	args := []string{"--id", env.cephCfg.User, "info", env.cephCfg.CachePool + "/" + name}
-	if env.cephCfg.KeyringPath != "" {
-		args = append([]string{"--keyring", env.cephCfg.KeyringPath}, args...)
-	}
+	args := append(realsandbox.CephArgs(env.cephCfg), "info", env.cephCfg.CachePool+"/"+name)
 
 	out, err := exec.CommandContext(t.Context(), env.sandbox.RBD, args...).CombinedOutput()
 	if err == nil {
@@ -465,10 +460,7 @@ func (env *realRootPool) generationSize(t *testing.T) int64 {
 
 	image, _, _ := strings.Cut(env.image, "@")
 
-	args := []string{"--id", env.cephCfg.User, "--format", "json", "info", env.cephCfg.ImagePool + "/" + image}
-	if env.cephCfg.KeyringPath != "" {
-		args = append([]string{"--keyring", env.cephCfg.KeyringPath}, args...)
-	}
+	args := append(realsandbox.CephArgs(env.cephCfg), "--format", "json", "info", env.cephCfg.ImagePool+"/"+image)
 
 	out, err := exec.CommandContext(t.Context(), env.sandbox.RBD, args...).Output()
 	if err != nil {

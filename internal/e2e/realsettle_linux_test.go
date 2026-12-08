@@ -14,6 +14,7 @@ import (
 
 	"github.com/junioryono/billet/internal/agentauth"
 	"github.com/junioryono/billet/internal/provider"
+	"github.com/junioryono/billet/internal/realsandbox"
 	"github.com/junioryono/billet/internal/store/ceph"
 )
 
@@ -200,10 +201,7 @@ func (env realWorkspaceHost) cacheHolds(ctx context.Context, name string) (bool,
 
 // rbdRead runs rbd's args as the test's client on ctx and decodes its JSON into into.
 func (env realWorkspaceHost) rbdRead(ctx context.Context, into any, args ...string) error {
-	full := append([]string{"--id", env.ceph.User, "--format", "json"}, args...)
-	if env.ceph.KeyringPath != "" {
-		full = append([]string{"--keyring", env.ceph.KeyringPath}, full...)
-	}
+	full := append(append(realsandbox.CephArgs(env.ceph), "--format", "json"), args...)
 
 	out, err := exec.CommandContext(ctx, env.sandbox.RBD, full...).Output()
 	if err != nil {

@@ -15,6 +15,7 @@ import (
 	"github.com/junioryono/billet/internal/app"
 	"github.com/junioryono/billet/internal/config"
 	"github.com/junioryono/billet/internal/provider/firecracker"
+	"github.com/junioryono/billet/internal/realsandbox"
 )
 
 // A JOB'S ROOT IS DISCARDED WITHOUT WRITING BACK WHAT THE HOST CACHES FOR IT (#1554), through
@@ -128,10 +129,7 @@ func (env *realRootPool) mappedDevice(t *testing.T, name string) string {
 func (env *realRootPool) mappedDeviceOrEmpty(t *testing.T, name string) string {
 	t.Helper()
 
-	args := []string{"--id", env.cephCfg.User, "device", "list", "--format", "json"}
-	if env.cephCfg.KeyringPath != "" {
-		args = append([]string{"--keyring", env.cephCfg.KeyringPath}, args...)
-	}
+	args := append(realsandbox.CephArgs(env.cephCfg), "device", "list", "--format", "json")
 
 	out, err := exec.CommandContext(t.Context(), env.sandbox.RBD, args...).Output()
 	if err != nil {
