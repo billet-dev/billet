@@ -124,8 +124,11 @@ func TestGoldensRefusingForMixedReasonsFitNone(t *testing.T) {
 				}
 			}
 
-			if got := skipReason(answer); got != "" {
-				t.Errorf("%s: skipReason = %q, want not run", name, got)
+			// BESIDE NO ROOM, as the session too long is, it is still not run.
+			for _, err := range []error{answer, fmt.Errorf("%w: %w", answer, alloc.ErrNoCapacity)} {
+				if got := skipReason(err); got != "" {
+					t.Errorf("%s: skipReason(%v) = %q, want not run", name, err, got)
+				}
 			}
 		}
 	}
