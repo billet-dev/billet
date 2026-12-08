@@ -705,11 +705,18 @@
       - {name: a-restart-beside-a-changed-unit, answer: restart, unit_changed: true, predicted: drain, asked: true}
       - {name: a-keep-beside-a-network-that-needs-a-drain, answer: keep, network: true, predicted: drain, asked: true}
       - {name: a-keep-beside-a-planned-endpoint-migration, answer: keep, endpoint: true, predicted: drain, asked: true}
-      - {name: a-keep-beside-a-drain-request-left, answer: keep, request: true, predicted: drain, asked: true}
+      # A DRAIN REQUEST LEFT ON THE NODE'S STOP decides what kind a stop is, and starts
+      # none: alone, the converge withdraws it and stops nothing.
+      - {name: a-keep-beside-a-drain-request-left, answer: keep, request: true, predicted: no drain, asked: true}
+      - {name: a-changed-unit-on-a-node-that-hands-off-with-a-request-left, answer: keep, unit_changed: true, stop: handoff, request: true, predicted: drain, asked: true}
+      - {name: a-keep-beside-firecracker-not-installed, answer: keep, firecracker_present: false, predicted: drain, asked: true}
+      - {name: a-keep-beside-firecracker-links-changed, answer: keep, links_changed: true, predicted: drain, asked: true}
       - {name: a-keep-on-a-node-that-hands-off, answer: keep, stop: handoff, predicted: no drain, asked: true}
       # A NODE THIS CONVERGE WILL NOT RUN is drained only if it runs; the gate host
       # runs none, and a node prepared for `billet join` is not the role's to stop.
       - {name: a-node-that-will-not-run-and-is-not-running, should_run: false, predicted: no drain, asked: false}
+      - {name: a-node-that-will-not-run-and-is-running, should_run: false, active: active, predicted: drain, asked: false}
+      - {name: a-node-that-will-not-run-whose-state-is-unknown, should_run: false, active: unknown, predicted: could not tell, asked: false}
       - {name: a-node-prepared-for-a-join, should_run: false, prepare_only: true, predicted: no drain, asked: false}
   tasks:
     - name: Create the case directory
@@ -731,6 +738,23 @@
             dest: "{{ billet_gate_prediction_root.path }}/etc/billet.yaml"
             content: "node:\n  name: gate-node\n"
             mode: "0600"
+
+        - name: Create the scripted systemctl's directory
+          ansible.builtin.file:
+            path: "{{ billet_gate_prediction_root.path }}/bin"
+            state: directory
+            mode: "0755"
+
+        - name: Install the scripted systemctl, which answers is-active from the case
+          ansible.builtin.copy:
+            dest: "{{ billet_gate_prediction_root.path }}/bin/systemctl"
+            mode: "0755"
+            content: |
+              #!/bin/sh
+              [ "$1" = is-active ] || { echo "the scripted systemctl answers is-active alone, not $*" >&2; exit 2; }
+              state=$(cat '{{ billet_gate_prediction_root.path }}/is-active')
+              printf '%s\n' "$state"
+              [ "$state" = active ]
 
         - name: Install the scripted answerer
           ansible.builtin.copy:

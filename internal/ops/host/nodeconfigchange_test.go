@@ -516,3 +516,40 @@ func TestTheRolesDryRunSaysWhatTheConvergeDoesToTheNode(t *testing.T) {
 		t.Errorf("the prediction's import runs when %v, want in every dry run and nothing else", task["when"])
 	}
 }
+
+// A DRY RUN THAT DOES NOT REACH THE ORDINARY WORK SAYS IT CANNOT TELL (#1650): a retained
+// node's converge drains it for any configuration change, and no route but the ordinary
+// one is previewed, so retirement.yml says so in every dry run its route bypasses, never
+// nothing.
+func TestTheRolesDryRunOnARetirementRouteSaysItCannotTell(t *testing.T) {
+	raw, err := os.ReadFile("../../../ansible_collections/junioryono/billet/roles/host/tasks/retirement.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var tasks []map[string]any
+	if err := yaml.Unmarshal(raw, &tasks); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, task := range tasks {
+		debug, ok := task["ansible.builtin.debug"].(map[string]any)
+		if !ok {
+			continue
+		}
+
+		msg, _ := debug["msg"].(string)
+		if !strings.HasPrefix(strings.TrimSpace(msg), "Node predicted: could not tell.") {
+			continue
+		}
+
+		when, _ := task["when"].([]any)
+		if !slices.Equal(when, []any{"ansible_check_mode", "billet_retirement_bypass | bool"}) {
+			t.Errorf("retirement.yml says it cannot tell when %v, want in a dry run its route bypasses", task["when"])
+		}
+
+		return
+	}
+
+	t.Error("retirement.yml says nothing of the node's drain in a dry run its route bypasses")
+}

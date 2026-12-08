@@ -5,14 +5,15 @@
 # drain but on such a node, where a stop the converge does not ask to drain is a
 # restart. The words, weighed in this order:
 #   drain            a node this converge will not run, and that runs now, is
-#                    stopped with a drain; or the converge stops the node and asks
-#                    its stop to drain: a binary upgrade, billet's restart for the
-#                    rendering, a drain owed or a drain request left by an earlier
-#                    converge, a guest network that needs one, or a planned
-#                    endpoint migration; or it stops the node for a changed unit,
-#                    Firecracker or server environment, which drains unless the
-#                    node hands off;
-#   restart          that last stop, on a node that hands off;
+#                    stopped with a drain; or the converge stops the node: a binary
+#                    upgrade, billet's restart for the rendering, a drain owed, a
+#                    guest network that needs one, or a planned endpoint migration
+#                    (some of these hand off on a node configured to, which this
+#                    errs on the side of: drain); or it restarts the node for a
+#                    changed unit, Firecracker or server environment, which drains
+#                    unless the node hands off and no drain request is left on its
+#                    stop by an earlier converge;
+#   restart          that last restart, on a node that hands off with no request;
 #   could not tell   the binary upgrade could not be decided (a release a dry run
 #                    did not fetch), billet's word on the configuration could not
 #                    be had, or whether the node runs could not be read;
@@ -46,7 +47,6 @@
       {{ billet_binary_upgrade | default(false) | bool
          or billet_node_prediction_config == 'drain'
          or billet_node_drain_owed_dir | default('') | length > 0
-         or billet_node_prediction_request.stat.exists | default(false)
          or billet_network_requires_drain | default(false) | bool
          or billet_endpoint_planned | default(false) | bool }}
     billet_node_prediction_restarts: >-
@@ -64,14 +64,15 @@
       elif (billet_node_prediction_active.stdout | default('') | trim) in ['active', 'activating', 'deactivating', 'reloading'] %}drain{%
       else %}could not tell{% endif %}{%
       elif billet_node_prediction_drains | bool %}drain{%
-      elif billet_node_prediction_restarts | bool and not billet_node_prediction_hands_off | bool %}drain{%
+      elif billet_node_prediction_restarts | bool and (not billet_node_prediction_hands_off | bool
+                                                       or billet_node_prediction_request.stat.exists | default(false)) %}drain{%
       elif billet_node_prediction_unknown | bool %}could not tell{%
       elif billet_node_prediction_restarts | bool %}restart{%
       else %}no drain{% endif %}
   ansible.builtin.debug:
     msg: >-
       Node predicted: {{ billet_node_prediction }}.
-      {{ {'drain': 'The converge stops the node, and its stop drains, behind every running job.',
+      {{ {'drain': 'The converge stops the node, and its stop drains behind every running job (a binary upgrade or an endpoint migration on a node configured to hand off may hand off instead).',
           'restart': 'The converge restarts the node, whose configuration hands its compute to the next process, and does not ask its stop to drain.',
           'no drain': 'The converge neither stops nor drains the node.',
           'could not tell': 'Whether the converge stops or drains the node could not be told; a real run drains it unless billet answers keep then.'}[billet_node_prediction] }}

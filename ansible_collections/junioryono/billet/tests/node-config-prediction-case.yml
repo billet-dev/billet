@@ -16,6 +16,12 @@
     mode: "0644"
   when: billet_gate_prediction_case.request | default(false)
 
+- name: Answer is-active as the case says
+  ansible.builtin.copy:
+    dest: "{{ billet_gate_prediction_root.path }}/is-active"
+    content: "{{ billet_gate_prediction_case.active | default('inactive') }}\n"
+    mode: "0644"
+
 - name: Name the answer the case's answerer gives
   ansible.builtin.copy:
     dest: "{{ billet_gate_prediction_root.path }}/case"
@@ -30,6 +36,9 @@
       - hosts: localhost
         gather_facts: false
         connection: local
+        # A SCRIPTED systemctl, which answers is-active as the case says.
+        environment:
+          PATH: "{{ billet_gate_prediction_root.path }}/bin:{{ lookup('ansible.builtin.env', 'PATH') }}"
         tasks:
           - name: Set the converge's other inputs the case names
             ansible.builtin.set_fact:
@@ -50,6 +59,8 @@
               billet_node_drain_owed_dir: "{{ billet_gate_prediction_case.owed | default('') }}"
               billet_unit_templates_by_unit: {{ {'billet-node.service': {'changed': billet_gate_prediction_case.unit_changed | default(false)}} | to_json }}
               billet_binary_upgrade: {{ billet_gate_prediction_case.upgrade | default(false) | bool | lower }}
+              billet_firecracker_present: {{ billet_gate_prediction_case.firecracker_present | default(true) | bool | lower }}
+              billet_firecracker_links: {{ {'changed': billet_gate_prediction_case.links_changed | default(false)} | to_json }}
               billet_binary_decision_unknown: {{ billet_gate_prediction_case.upgrade_unknown | default(false) | bool | lower }}
 
           - name: Ask billet through the production task file
