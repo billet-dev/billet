@@ -2861,9 +2861,10 @@ func (m *authorityMemory) resolve(
 	for {
 		if entry.asking == nil {
 			if now.Before(entry.until) {
-				defer m.mu.Unlock()
+				authority := entry.authority
+				m.mu.Unlock()
 
-				return entry.authority
+				return authority
 			}
 
 			// THE READ IS NOT CANCELLED WITH THE REQUEST THAT STARTED IT, within
