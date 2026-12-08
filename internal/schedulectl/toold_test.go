@@ -145,3 +145,40 @@ func TestARunOfAScheduleSavedInTheDefaultIsRefused(t *testing.T) {
 			"workspace", run.State, run.Outcome, run.Reason, run.WorkspaceID)
 	}
 }
+
+// A RUN WHOSE GOLDEN NO HOST CAN RESTORE ANY MORE IS HELD WITHIN ITS WINDOW AND THEN ENDS golden_stale (#1678),
+// saying to rebuild it, never start_window_passed: its one host has room, and a fingerprint other than
+// the golden's, as a converge to another Firecracker leaves it.
+func TestARunWhoseGoldenIsStaleEndsGoldenStale(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t, schedule.EndDestroy, 0)
+
+	epoch, err := h.a.RegisterNode(t.Context(), alloc.NodeRegistration{
+		Name: host, Provider: config.ProviderFirecracker, VCPU: 8, Memory: 16 * config.GiB, WireMin: 12,
+		WireMax: nodeapi.Version, WireVersion: nodeapi.Version, RunsWorkspaces: true,
+		BuildsGoldens: true, SuspendsWorkspaces: true, GoldenStore: store,
+	})
+	if err == nil {
+		err = h.a.RecordNodeFingerprint(t.Context(), host, epoch, image, "sha256:another")
+	}
+
+	if err != nil {
+		t.Fatalf("register the host under another fingerprint: %v", err)
+	}
+
+	slot := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
+	h.clock.set(slot)
+	h.pass(t)
+
+	if run := h.only(t); run.State != schedule.RunFiring || run.WorkspaceID != "" {
+		t.Fatalf("within its window the run is %+v, want held firing with no workspace", run)
+	}
+
+	h.clock.set(slot.Add(20 * time.Minute))
+	h.pass(t)
+
+	if run := h.only(t); run.State != schedule.RunEnded || run.Reason != schedule.ReasonGoldenStale {
+		t.Errorf("past its window the run is %s/%s/%s, want ended golden_stale", run.State, run.Outcome, run.Reason)
+	}
+}

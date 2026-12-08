@@ -216,6 +216,13 @@ func workspaceRefusal(err error, repository string) error {
 		return api.ErrNoWorkspace
 	case errors.Is(err, alloc.ErrGoldenNotFound):
 		return refuse(http.StatusConflict, api.CodeConflict, "no such golden")
+	case errors.Is(err, alloc.ErrGoldenStale):
+		// A GOLDEN NO HOST CAN RESTORE ANY MORE is said apart: waiting makes no room, a rebuild
+		// does (#1678).
+		return refuse(http.StatusConflict, api.CodeConflict,
+			"the golden this workspace is made from was built under another Firecracker, host kernel, guest kernel "+
+				"or CPU than every host with room for it has now; an operator rebuilds it with "+
+				"`billet workspaces goldens build`")
 	case errors.Is(err, alloc.ErrNodeTooOld):
 		// ROOM ONLY ON HOSTS TOO OLD for what this workspace asks (a task) is said apart:
 		// waiting makes no room, an upgrade does (#519, #1321).

@@ -675,10 +675,16 @@ func (s *CacheService) sessionAuthorityFor(
 	if !ok || !authority.Provisional || !call.write || session.writeWaited {
 		return authority, ok
 	}
-	bound, err := s.awaitAuthority(ctx, session, authority, provisionalAuthority)
+	bound, err := s.awaitAuthority(ctx, session, authority, nil, provisionalAuthority)
 	// A CALLER THAT GAVE UP leaves the wait to the session's next save.
 	if ctx.Err() == nil {
 		session.writeWaited = true
+	}
+	// A WAIT THAT RAN OUT ON A PLANE THAT COULD NOT ANSWER IS SAID, as the wait
+	// for a read's is (keptOrAskedAuthority): it says nothing itself then.
+	if err != nil && ctx.Err() == nil {
+		s.log.Warn("could not ask whether this job may save to the Actions cache; its saves go to GitHub",
+			"instance", session.instance, "error", err)
 	}
 	if err != nil || !bound.Proven || bound.Provisional || !s.authorityIsTheSessions(session, bound) {
 		return authority, true
@@ -706,8 +712,15 @@ func (s *CacheService) keptOrAskedAuthority(
 	// one run, 2026-10-17), and setup-go restores about 20 s in. A call answered
 	// unproven then is spliced, and a restore is one call: its whole archive comes
 	// from GitHub over the site's line instead of from the site's store.
-	if err == nil && !session.bindingWaited && unboundAuthority(authority, session.leaseID) {
-		authority, err = s.awaitAuthority(ctx, session, authority, unboundAuthority)
+	//
+	// SO IS A PLANE THAT COULD NOT ANSWER: a could-not-tell, never a no. A
+	// restore whose first ask ran past its bound went to GitHub, which had never
+	// seen a key the site's store held, answered "Cache not found" 48 s after that
+	// key's save completed while seven other restores of it hit, and fetched 943 MB
+	// over the line (#1676, 2026-12-07). It is asked again until the wait's bound,
+	// and only a wait that runs out goes to GitHub.
+	if !session.bindingWaited && (err != nil || unboundAuthority(authority, session.leaseID)) {
+		authority, err = s.awaitAuthority(ctx, session, authority, err, unboundAuthority)
 	}
 	if err != nil {
 		s.log.Warn("could not ask what this job may do with the Actions cache; it goes to GitHub",
@@ -770,50 +783,63 @@ func unboundAuthority(authority dispatch.CacheAuthority, leaseID string) bool {
 	return !authority.Proven && authority.LeaseID == leaseID && authority.JobID == ""
 }
 
-// awaitAuthority asks again every actionsBindingPoll while waiting says the
-// answer is not the one wanted (unboundAuthority, for the job to be bound;
-// provisionalAuthority, for a bound answer a save can use), for at most
-// actionsBindingWait, and returns the last answer. A caller that gives up first
-// gets its context's error, which sends the call to GitHub as a failed ask does;
-// a plane that fails meanwhile ends the wait as running out of time does.
+// awaitAuthority asks again every actionsBindingPoll while the last ask failed
+// (failed, could-not-tell) or waiting says the answer is not the one wanted
+// (unboundAuthority, for the job to be bound; provisionalAuthority, for a bound
+// answer a save can use), for at most actionsBindingWait, and returns the last
+// answer. A wait that runs out on a failed ask returns its error, which sends
+// the call to GitHub; one that runs out on an answer returns it. A caller that
+// gives up first gets its context's error, which does the same.
 func (s *CacheService) awaitAuthority(
-	ctx context.Context, session *cacheSession, authority dispatch.CacheAuthority,
+	ctx context.Context, session *cacheSession, authority dispatch.CacheAuthority, failed error,
 	waiting func(dispatch.CacheAuthority, string) bool,
 ) (dispatch.CacheAuthority, error) {
 	started := time.Now()
 	waitCtx, cancel := context.WithTimeout(ctx, actionsBindingWait)
 	defer cancel()
 
-	poll := time.NewTicker(actionsBindingPoll)
+	delay := actionsBindingPoll
+	poll := time.NewTimer(delay)
 	defer poll.Stop()
 
-	for waiting(authority, session.leaseID) {
+	for failed != nil || waiting(authority, session.leaseID) {
 		select {
 		case <-waitCtx.Done():
 			if ctx.Err() != nil {
 				return authority, ctx.Err()
 			}
 			session.bindingWaited = true
-			s.log.Warn("the control plane did not learn this job in time; this Actions cache call goes to GitHub",
-				"instance", session.instance, "waited", time.Since(started).Round(time.Second))
+			// A WAIT THAT RAN OUT ON A FAILED ASK IS SAID ONCE, by the caller, with
+			// its error.
+			if failed == nil {
+				s.log.Warn("the control plane did not learn this job in time; this Actions cache call goes to "+
+					"GitHub", "instance", session.instance, "waited", time.Since(started).Round(time.Second))
+			}
 
-			return authority, nil
+			return authority, failed
 		case <-poll.C:
 		}
 
 		next, err := s.askActionsAuthority(waitCtx, session)
-		if err != nil {
-			if ctx.Err() != nil {
-				return authority, ctx.Err()
+		switch {
+		case err != nil && ctx.Err() != nil:
+			return authority, ctx.Err()
+		case err != nil:
+			// A PLANE THAT FAILS WHILE WAITED FOR IS ASKED AGAIN, as one that has
+			// not bound the job is: a could-not-tell holds the call, never ends it.
+			// BUT LESS OFTEN, the wait doubling to actionsFailedPollMax: a plane
+			// too slow to answer in two seconds is not helped by an ask a second
+			// from every job that met it. And an ask the wait's own bound cut says
+			// nothing of the plane, so the last real answer stands.
+			if waitCtx.Err() == nil {
+				failed = err
 			}
-			if waitCtx.Err() != nil {
-				continue
-			}
-			session.bindingWaited = true
-
-			return next, err
+			delay = min(2*delay, actionsFailedPollMax)
+		default:
+			authority, failed, delay = next, nil, actionsBindingPoll
 		}
-		authority = next
+
+		poll.Reset(delay)
 	}
 	session.bindingWaited = true
 	s.log.Info("waited for the control plane to learn this job before its first Actions cache call",
@@ -832,6 +858,10 @@ const (
 	// meanwhile.
 	actionsBindingWait = time.Minute
 	actionsBindingPoll = time.Second
+	// actionsFailedPollMax is the longest a wait goes between asks of a plane
+	// that could not answer, doubling from actionsBindingPoll: ten asks in a
+	// minute rather than sixty.
+	actionsFailedPollMax = 8 * time.Second
 )
 
 // actionsLimit is the largest archive a session's tier accepts.

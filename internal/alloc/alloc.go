@@ -103,6 +103,10 @@ var (
 	// on hosts below it (#1321): upgrading them is what changes it. Always beside
 	// ErrNoCapacity, so a caller that reads only that reads it as before.
 	ErrNodeTooOld = errors.New("alloc: room only on hosts older than the control plane")
+	// ErrGoldenStale is no capacity for a golden no host can restore any more (#1678): no host
+	// has its fingerprint, and one with another would have room for it, so rebuilding it, not
+	// waiting, is what places it. Always beside ErrNoCapacity, as ErrNodeTooOld is.
+	ErrGoldenStale = errors.New("alloc: the golden was built under a host build no host has now")
 	// ErrFenced means the caller's epoch is stale: this lease was reclaimed and
 	// handed to someone else. The caller must stop writing entirely.
 	ErrFenced = errors.New("alloc: lease was reclaimed by another holder")

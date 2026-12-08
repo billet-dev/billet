@@ -429,9 +429,43 @@ func TestASessionIsPlacedOnlyWhereItCanRun(t *testing.T) {
 			t.Fatalf("RecordNodeFingerprint: %v", err)
 		}
 
-		if _, _, err := a.CreateBrowserSession(t.Context(), aSessionRequest(app, g)); !errors.Is(err,
-			ErrNoCapacity) {
+		_, _, err = a.CreateBrowserSession(t.Context(), aSessionRequest(app, g))
+		if !errors.Is(err, ErrNoCapacity) {
 			t.Errorf("a session on a host at wire %d = %v, want ErrNoCapacity", BrowserPublicWireVersion-1, err)
+		}
+
+		// ITS FINGERPRINT IS THE GOLDEN'S, so the golden is not stale (the probe's own filters are
+		// TestABrowserGoldenIsStaleOnlyWhereARebuildPlacesIt's).
+		if err != nil && strings.Contains(err.Error(), "rebuild it") {
+			t.Errorf("a session on a host below the wire = %v, want its golden not called stale", err)
+		}
+	})
+
+	// A HOST WITH ROOM WHOSE FINGERPRINT, ASKED NOW, IS ANOTHER says its golden is stale (#1678).
+	t.Run("a host whose fingerprint is another", func(t *testing.T) {
+		a, epoch := newBrowserAllocator(t, nil)
+		g := publishedBrowserGolden(t, a, epoch)
+		app := newApp(t, a)
+
+		reg := testRegistration(wsHost, config.ProviderFirecracker)
+		reg.VCPU, reg.Memory = 8, 16*config.GiB
+		reg.WireMax, reg.WireVersion = BrowserPublicWireVersion, BrowserPublicWireVersion
+		reg.RunsWorkspaces, reg.BuildsGoldens, reg.GoldenStore, reg.RunsBrowsers = true, true, wsStore, true
+
+		next, err := a.RegisterNode(t.Context(), reg)
+		if err != nil {
+			t.Fatalf("RegisterNode: %v", err)
+		}
+
+		if err := a.RecordNodeFingerprint(t.Context(), wsHost, next, browserImage, "sha256:another"); err != nil {
+			t.Fatalf("RecordNodeFingerprint: %v", err)
+		}
+
+		_, _, err = a.CreateBrowserSession(t.Context(), aSessionRequest(app, g))
+		if !errors.Is(err, ErrGoldenStale) || !strings.Contains(err.Error(), "golden "+g.ID+" was built under "+
+			"another Firecracker") || !strings.Contains(err.Error(), "rebuild it") {
+			t.Errorf("a session where only another fingerprint has room = %v, want ErrNoCapacity saying the "+
+				"golden is to be rebuilt", err)
 		}
 	})
 
