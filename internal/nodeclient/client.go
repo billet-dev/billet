@@ -98,6 +98,10 @@ type Client struct {
 	// contractHeld and contractSaid are whether the last accepted registration held a guest
 	// contract to say, and said it at a wire that records it (#1555), under regMu.
 	contractHeld, contractSaid bool
+	// contractRefused is whether the controller refused the last accepted registration's
+	// first attempt for its guest contract, under regMu: it is not asked to again until an
+	// ordinary registration (GuestContractUnsaid).
+	contractRefused bool
 	// incarnation identifies THIS node process, for the whole of its life.
 	//
 	// Minted once, here, rather than per registration: a node that re-registers
@@ -786,14 +790,29 @@ func (c *Client) Register(ctx context.Context, reg Registration) error {
 		carries := c.carriesImagesTo(at, reg)
 		carriesContract := c.carriesContractTo(at, reg)
 		err := c.registerWith(ctx, at, reg, carries, carriesContract)
-		// A CONTROLLER THAT REFUSED THE IMAGES OR THE CONTRACT IS ASKED ONCE MORE WITHOUT
-		// THEM (#1544, #1555): a plane rolled back under a node that has not yet heard
-		// decodes strictly, and the refusal would stop the node undrained. Without them it
-		// is held from the work they boot until its next registration says them again.
-		if errors.Is(err, ErrRefused) && (carries || carriesContract) {
+		// A CONTROLLER THAT REFUSED THE CONTRACT OR THE IMAGES IS ASKED AGAIN WITHOUT THEM,
+		// the contract first (#1544, #1555): a plane rolled back under a node that has not
+		// yet heard decodes strictly, and the refusal would stop the node undrained. One
+		// rolled back below the contract alone still takes the images; without the images
+		// the node is held from the work they boot until its next registration says them.
+		refusedContract := false
+		if errors.Is(err, ErrRefused) && carriesContract {
+			refusedContract = true
+			err = c.registerWith(ctx, at, reg, carries, false)
+		}
+		if errors.Is(err, ErrRefused) && carries {
 			err = c.registerWith(ctx, at, reg, false, false)
 		}
 		if err == nil {
+			// A CONTRACT THIS CONTROLLER REFUSED IS NOT SAID AGAIN UNTIL AN ORDINARY
+			// REGISTRATION, or the loop would register twice on every turn without polling
+			// (GuestContractUnsaid): a node that has not said reads could-not-tell to the reap.
+			if refusedContract {
+				c.regMu.Lock()
+				c.contractRefused = true
+				c.regMu.Unlock()
+			}
+
 			return nil
 		}
 
@@ -934,6 +953,7 @@ func (c *Client) registerWith(ctx context.Context, at int, reg Registration, sen
 	// wire that records it is said by the next (GuestContractUnsaid).
 	c.contractHeld = reg.GuestContract != ""
 	c.contractSaid = res.Version >= nodeapi.VersionGuestContract && contract != ""
+	c.contractRefused = false
 	c.logIndexID = ""
 	if res.Version >= nodeapi.VersionJobLogs {
 		c.logIndexID = res.LogIndexID
@@ -991,7 +1011,8 @@ func (c *Client) GuestContractUnsaid() bool {
 	c.regMu.Lock()
 	defer c.regMu.Unlock()
 
-	return c.contractHeld && !c.contractSaid && c.wire.Load() >= nodeapi.VersionGuestContract
+	return c.contractHeld && !c.contractSaid && !c.contractRefused &&
+		c.wire.Load() >= nodeapi.VersionGuestContract
 }
 
 // GuestImagesAsked is which guest images the last accepted registration's answer asked

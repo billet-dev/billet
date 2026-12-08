@@ -2471,17 +2471,21 @@ var nodeContracts = func(ctx context.Context, cfg *config.Config) ([]alloc.NodeG
 }
 
 // judgeNodeContracts says, for a reap that gives up every image of the guest contracts
-// below below, what the ledger proves of each Firecracker node still in the fleet (one not
-// decommissioned), and refuses a removal it does not allow (#1555):
-//   - a node that said a contract below below refuses it, whatever the operator says, since
-//     that is proof the node would have no image to boot;
+// below below, what the ledger proves of each node, and refuses a removal it does not allow
+// (#1555):
+//   - a Firecracker node that said a contract below below refuses it, whatever the operator
+//     says, since that is proof the node would have no image to boot;
 //   - a node that said none (a build before the wire carried it, a registration that has not
-//     yet said it, a value that was not one), and every node when the ledger could not be
-//     read, is could-not-tell, which needs the operator's word, --no-node-runs-below below;
-//   - every other node is proved.
+//     yet said it, a value that was not one), one that said a contract at or above below but
+//     is not registered now (it may come back on another build), one decommissioned without
+//     proof, one of a backend billet does not know, a ledger listing no Firecracker node, and
+//     every node when the ledger could not be read, is could-not-tell, which needs the
+//     operator's word, --no-node-runs-below below;
+//   - every other Firecracker node is proved.
 //
-// A dry run says the same and refuses nothing. Docker, Tart, EC2 and CodeBuild nodes boot no
-// guest image of this store and are not asked.
+// A dry run says the same and refuses nothing. A node decommissioned on proof runs nothing,
+// and a Docker, Tart, EC2 or CodeBuild node boots no guest image of this store: each is said
+// and not asked.
 func judgeNodeContracts(
 	env cli.Env, nodes []alloc.NodeGuestContract, readErr error, below, word int, dryRun bool,
 ) error {
@@ -2493,14 +2497,35 @@ func judgeNodeContracts(
 		unsure = append(unsure, "every node")
 	}
 
+	judged := 0
+
 	for _, n := range nodes {
-		if readErr != nil || n.Decommissioned || n.Provider != config.ProviderFirecracker {
+		if readErr != nil {
+			break
+		}
+
+		switch {
+		case bootsNoStoreImage(n.Provider):
+			continue
+		case n.Decommissioned && n.DecommissionProven:
+			fmt.Fprintf(env.Stdout, "  gone    %s was decommissioned on proof that it runs nothing\n", n.Name)
+
 			continue
 		}
+
+		judged++
 
 		contract, err := strconv.Atoi(n.Contract)
 
 		switch {
+		case n.Decommissioned:
+			fmt.Fprintf(env.Stdout, "  unsure  %s was decommissioned without proof that it runs nothing\n", n.Name)
+
+			unsure = append(unsure, n.Name)
+		case n.Provider != config.ProviderFirecracker:
+			fmt.Fprintf(env.Stdout, "  unsure  %s has a backend billet does not know, %q\n", n.Name, n.Provider)
+
+			unsure = append(unsure, n.Name)
 		case n.Contract == "" || err != nil:
 			fmt.Fprintf(env.Stdout, "  unsaid  %s has not said the guest contract it speaks\n", n.Name)
 
@@ -2509,15 +2534,29 @@ func judgeNodeContracts(
 			fmt.Fprintf(env.Stdout, "  below   %s speaks guest contract %d\n", n.Name, contract)
 
 			harmed = append(harmed, n.Name)
+		case !n.Live:
+			fmt.Fprintf(env.Stdout, "  unsure  %s last said guest contract %d and is not registered now\n", n.Name,
+				contract)
+
+			unsure = append(unsure, n.Name)
 		default:
 			fmt.Fprintf(env.Stdout, "  proved  %s speaks guest contract %d\n", n.Name, contract)
 		}
 	}
 
+	// A LEDGER LISTING NO FIRECRACKER NODE IS NOT A FLEET THAT SPEAKS N: the reap runs on a
+	// Firecracker node, so it cannot be describing this deployment's fleet.
+	if readErr == nil && judged == 0 {
+		fmt.Fprintln(env.Stdout, "  unsure  the ledger lists no Firecracker node still in the fleet")
+
+		unsure = append(unsure, "no Firecracker node listed")
+	}
+
 	switch {
 	case len(harmed) > 0:
 		msg := fmt.Sprintf("%s still speak(s) a guest contract below %d and would have no image to boot; "+
-			"upgrade it, or decommission it, before giving those images up", strings.Join(harmed, ", "), below)
+			"upgrade it, or decommission it on proof (`billet nodes decommission` without --force), before "+
+			"giving those images up", strings.Join(harmed, ", "), below)
 		if dryRun {
 			fmt.Fprintf(env.Stdout, "a removal would be refused: %s\n", msg)
 
@@ -2529,11 +2568,11 @@ func judgeNodeContracts(
 		line := fmt.Sprintf("covered by --no-node-runs-below %d, the operator's word and not a proof: %s", below,
 			strings.Join(unsure, ", "))
 		fmt.Fprintln(env.Stdout, line)
-		// AND ON STANDARD ERROR, AT WARNING IN THE JOURNAL, the reap's only record of a word: a
-		// unit's stderr is the journal's when JOURNAL_STREAM is set, and journald reads a
-		// leading <4> as priority 4 (measured on systemd 255, 2026-12-08); run by hand it is a
-		// warning line.
-		if env.Stderr != nil {
+		// AND ON STANDARD ERROR, AT WARNING IN THE JOURNAL, the reap's only record of a word that
+		// removed something: a unit's stderr is the journal's when JOURNAL_STREAM is set, and
+		// journald reads a leading <4> as priority 4 (measured on systemd 255, 2026-12-08); run by
+		// hand it is a warning line. A dry run removes nothing and records nothing.
+		if env.Stderr != nil && !dryRun {
 			prefix := "warning: "
 			if env.Getenv != nil && env.Getenv("JOURNAL_STREAM") != "" {
 				prefix = "<4>billet images reap: "
@@ -2558,4 +2597,15 @@ func judgeNodeContracts(
 	}
 
 	return nil
+}
+
+// bootsNoStoreImage reports whether a node of kind boots no guest image of the Ceph store:
+// a known backend that is not Firecracker. An unknown kind is not one of them.
+func bootsNoStoreImage(kind config.ProviderKind) bool {
+	switch kind {
+	case config.ProviderDocker, config.ProviderTart, config.ProviderEC2, config.ProviderCodeBuild:
+		return true
+	default:
+		return false
+	}
 }

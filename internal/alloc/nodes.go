@@ -511,13 +511,17 @@ func (a *Allocator) RegisteredContribution(ctx context.Context) ([]Contribution,
 }
 
 // NodeGuestContract is what the ledger holds of one host's guest contract (#1555): its
-// provider, the contract its last registration said (empty when it said none), and whether
-// a person decommissioned it.
+// provider, the contract its last registration said (empty when it said none), whether its
+// process is registered now (a host that withdrew may come back on another build), and
+// whether a person decommissioned it and whether that was proved (an unproven one is billet
+// admitting it does not know what runs there).
 type NodeGuestContract struct {
-	Name           string
-	Provider       config.ProviderKind
-	Contract       string
-	Decommissioned bool
+	Name               string
+	Provider           config.ProviderKind
+	Contract           string
+	Live               bool
+	Decommissioned     bool
+	DecommissionProven bool
 }
 
 // NodeGuestContracts lists every host the deployment has recorded with the guest contract
@@ -533,10 +537,12 @@ func (a *Allocator) NodeGuestContracts(ctx context.Context) ([]NodeGuestContract
 
 		for _, row := range rows {
 			out = append(out, NodeGuestContract{
-				Name:           row.Name,
-				Provider:       config.ProviderKind(row.Provider),
-				Contract:       guestContract(row.GuestContract),
-				Decommissioned: row.DecommissionedAt != "",
+				Name:               row.Name,
+				Provider:           config.ProviderKind(row.Provider),
+				Contract:           guestContract(row.GuestContract),
+				Live:               row.Live == 1,
+				Decommissioned:     row.DecommissionedAt != "",
+				DecommissionProven: row.DecommissionProven == 1,
 			})
 		}
 

@@ -294,17 +294,22 @@ func TestTheReapCommandCarriesItsFlagsThrough(t *testing.T) {
 
 // A REMOVAL OF OLD CONTRACTS IS PROVED FROM THE LEDGER (#1555): a Firecracker node still in the
 // fleet that said a contract below the one given up refuses it, whatever the operator says;
-// one that said none, or a ledger that cannot be read, needs the operator's word for that
-// N; every other node is proved, and a decommissioned node or one of another backend is
-// not asked. A dry run says what a removal would meet and refuses nothing.
+// one that said none, one not registered now, one decommissioned without proof, one of an
+// unknown backend, a ledger listing no Firecracker node and a ledger that cannot be read
+// each need the operator's word for that N, and the word for another N covers none; every
+// other node is proved, and a node decommissioned on proof or one of a known other backend
+// is not asked. A dry run says what a removal would meet and refuses nothing.
 func TestARemovalOfOldContractsIsProvedFromTheLedger(t *testing.T) {
 	t.Parallel()
 
 	fc, docker := config.ProviderFirecracker, config.ProviderDocker
-	proved := []alloc.NodeGuestContract{{Name: "a", Provider: fc, Contract: "10"}, {Name: "b", Provider: fc, Contract: "11"},
-		{Name: "gone", Provider: fc, Contract: "3", Decommissioned: true}, {Name: "d", Provider: docker}}
-	unsaid := append(slices.Clone(proved), alloc.NodeGuestContract{Name: "old", Provider: fc})
-	harmed := append(slices.Clone(proved), alloc.NodeGuestContract{Name: "late", Provider: fc, Contract: "9"})
+	proved := []alloc.NodeGuestContract{{Name: "a", Provider: fc, Contract: "10", Live: true},
+		{Name: "b", Provider: fc, Contract: "11", Live: true},
+		{Name: "gone", Provider: fc, Contract: "3", Decommissioned: true, DecommissionProven: true},
+		{Name: "d", Provider: docker, Live: true}}
+	with := func(n alloc.NodeGuestContract) []alloc.NodeGuestContract { return append(slices.Clone(proved), n) }
+	unsaid := with(alloc.NodeGuestContract{Name: "old", Provider: fc, Live: true})
+	harmed := with(alloc.NodeGuestContract{Name: "late", Provider: fc, Contract: "9"})
 
 	for _, tc := range []struct {
 		name    string
@@ -326,6 +331,18 @@ func TestARemovalOfOldContractsIsProvedFromTheLedger(t *testing.T) {
 			[]string{"could not read the nodes' guest contracts: no ledger here"}},
 		{"no ledger, with the word", nil, errors.New("no ledger here"), 10, "",
 			[]string{"covered by --no-node-runs-below 10, the operator's word and not a proof: every node"}},
+		{"the word for another N", unsaid, nil, 9, "the ledger cannot prove what old speak(s)", nil},
+		{"a node not registered now", with(alloc.NodeGuestContract{Name: "away", Provider: fc, Contract: "10"}), nil, 0,
+			"the ledger cannot prove what away speak(s)",
+			[]string{"  unsure  away last said guest contract 10 and is not registered now"}},
+		{"a node decommissioned without proof", with(alloc.NodeGuestContract{Name: "forced", Provider: fc,
+			Contract: "9", Decommissioned: true}), nil, 0, "the ledger cannot prove what forced speak(s)",
+			[]string{"  unsure  forced was decommissioned without proof that it runs nothing"}},
+		{"a node of an unknown backend", with(alloc.NodeGuestContract{Name: "odd", Provider: "zfs", Live: true}), nil, 0,
+			"the ledger cannot prove what odd speak(s)", []string{"  unsure  odd has a backend billet does not know"}},
+		{"a ledger listing no Firecracker node", []alloc.NodeGuestContract{{Name: "d", Provider: docker, Live: true}}, nil,
+			0, "the ledger cannot prove what no Firecracker node listed speak(s)",
+			[]string{"  unsure  the ledger lists no Firecracker node still in the fleet"}},
 	} {
 		for _, dryRun := range []bool{false, true} {
 			var out bytes.Buffer
@@ -349,8 +366,13 @@ func TestARemovalOfOldContractsIsProvedFromTheLedger(t *testing.T) {
 				}
 			}
 
-			if strings.Contains(out.String(), "gone") || strings.Contains(out.String(), " d ") {
-				t.Errorf("%s: said a decommissioned or docker node:\n%s", tc.name, out.String())
+			if tc.readErr == nil && len(tc.nodes) > 2 &&
+				!strings.Contains(out.String(), "  gone    gone was decommissioned on proof that it runs nothing") {
+				t.Errorf("%s: said\n%s\nwant the node decommissioned on proof said gone", tc.name, out.String())
+			}
+
+			if strings.Contains(out.String(), " d ") {
+				t.Errorf("%s: asked a docker node:\n%s", tc.name, out.String())
 			}
 		}
 	}
@@ -389,7 +411,7 @@ func TestTheReapAsksTheLedgerBeforeItRemovesAContract(t *testing.T) {
 
 	fc := config.ProviderFirecracker
 
-	store, out, err := reap([]alloc.NodeGuestContract{{Name: "a", Provider: fc, Contract: "10"},
+	store, out, err := reap([]alloc.NodeGuestContract{{Name: "a", Provider: fc, Contract: "10", Live: true},
 		{Name: "late", Provider: fc, Contract: "9"}}, ceph.Retention{Keep: 3, ContractsBelow: 10}, 10)
 	if err == nil || !strings.Contains(err.Error(), "late still speak(s) a guest contract below 10") ||
 		store.called("Reap") {
@@ -397,7 +419,7 @@ func TestTheReapAsksTheLedgerBeforeItRemovesAContract(t *testing.T) {
 			"is asked", err, store.called("Reap"), out)
 	}
 
-	store, out, err = reap([]alloc.NodeGuestContract{{Name: "a", Provider: fc, Contract: "10"}},
+	store, out, err = reap([]alloc.NodeGuestContract{{Name: "a", Provider: fc, Contract: "10", Live: true}},
 		ceph.Retention{Keep: 3, ContractsBelow: 10}, 0)
 	if err != nil || !store.called("Reap") || store.retention.ContractsBelow != 10 ||
 		!strings.Contains(out, "  proved  a speaks guest contract 10") {
@@ -420,7 +442,8 @@ func TestAWordThatCoveredANodeIsAWarning(t *testing.T) {
 	t.Parallel()
 
 	fc := config.ProviderFirecracker
-	unsaid := []alloc.NodeGuestContract{{Name: "a", Provider: fc, Contract: "10"}, {Name: "old", Provider: fc}}
+	unsaid := []alloc.NodeGuestContract{{Name: "a", Provider: fc, Contract: "10", Live: true},
+		{Name: "old", Provider: fc, Live: true}}
 	want := "covered by --no-node-runs-below 10, the operator's word and not a proof: old\n"
 
 	for _, tc := range []struct {
@@ -451,5 +474,13 @@ func TestAWordThatCoveredANodeIsAWarning(t *testing.T) {
 		errs.Len() != 0 {
 		t.Errorf("a removal every node of which is proved = %v and said on standard error %q, want nothing", err,
 			errs.String())
+	}
+
+	// A DRY RUN REMOVES NOTHING, SO IT RECORDS NO WORD.
+	out.Reset()
+	if err := judgeNodeContracts(cli.Env{Stdout: &out, Stderr: &errs}, unsaid, nil, 10, 10, true); err != nil ||
+		errs.Len() != 0 || !strings.Contains(out.String(), want) {
+		t.Errorf("a dry run under the word = %v, said on standard error %q and on its output:\n%s\nwant the word "+
+			"said on its output alone", err, errs.String(), out.String())
 	}
 }

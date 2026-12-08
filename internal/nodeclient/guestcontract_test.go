@@ -82,22 +82,27 @@ func TestANodeOfAnOlderPlaneNeverSaysItsGuestContract(t *testing.T) {
 	}
 }
 
-// A PLANE THAT REFUSES THE GUEST CONTRACT IS ASKED AGAIN WITHOUT IT (#1555): one rolled back under
-// a node that has not heard decodes strictly, and its refusal would stop the node undrained.
+// A PLANE THAT REFUSES THE GUEST CONTRACT IS ASKED AGAIN WITHOUT IT, AND KEEPS THE IMAGES (#1555):
+// one rolled back under a node that has not heard decodes strictly, and its refusal would stop
+// the node undrained; one rolled back below the contract alone still takes the images; and the
+// node does not ask it again until an ordinary registration, or its loop would register twice
+// on every turn and never poll.
 func TestARegistrationRefusedForItsGuestContractIsSentAgainWithoutIt(t *testing.T) {
 	t.Parallel()
 
 	r := newImagesRig(t, false)
+	reg := imagesRegistration()
+	reg.GuestContract = "10"
 
 	for range 2 {
-		if err := r.c.Register(t.Context(), contractRegistration()); err != nil {
+		if err := r.c.Register(t.Context(), reg); err != nil {
 			t.Fatalf("Register: %v", err)
 		}
 	}
 
 	r.strictContract.Store(true)
 
-	if err := r.c.Register(t.Context(), contractRegistration()); err != nil {
+	if err := r.c.Register(t.Context(), reg); err != nil {
 		t.Fatalf("a registration refused for its guest contract was not accepted without it: %v", err)
 	}
 
@@ -108,6 +113,49 @@ func TestARegistrationRefusedForItsGuestContractIsSentAgainWithoutIt(t *testing.
 	}
 	if saidContract(regs[3].raw) {
 		t.Fatalf("the registration sent again still said the guest contract: %s", regs[3].raw)
+	}
+	if !regs[3].known || !strings.Contains(regs[3].raw, `"images":["ubuntu-2404-x64"]`) {
+		t.Fatalf("the registration sent again without the contract dropped the images too: %s", regs[3].raw)
+	}
+	if r.c.GuestContractUnsaid() {
+		t.Fatal("a contract the plane refused is still unsaid, which would register the node again on every turn")
+	}
+}
+
+// A CONTROLLER FAILED OVER TO IS NOT SENT THE GUEST CONTRACT (#1555): the wire the node knows is the
+// other controller's, and this one may be older, its strict decoder refusing the node.
+func TestAControllerFailedOverToIsNotSentTheGuestContract(t *testing.T) {
+	t.Parallel()
+
+	first, second := newImagesRig(t, false), newImagesRig(t, false)
+	second.strictContract.Store(true)
+
+	c, err := nodeclient.New(nodeclient.Options{Node: "n1", Targets: []nodeclient.Target{
+		{Base: first.srv.URL}, {Base: second.srv.URL},
+	}})
+	if err != nil {
+		t.Fatalf("new client: %v", err)
+	}
+
+	for range 2 {
+		if err := c.Register(t.Context(), contractRegistration()); err != nil {
+			t.Fatalf("Register with the first controller: %v", err)
+		}
+	}
+	if regs := first.registered(); len(regs) != 2 || !saidContract(regs[1].raw) {
+		t.Fatalf("the first controller saw %+v, want the contract said at the second registration", regs)
+	}
+
+	first.srv.Close()
+
+	if err := c.Register(t.Context(), contractRegistration()); err != nil {
+		t.Fatalf("Register with the controller failed over to: %v", err)
+	}
+	if got := second.refused.Load(); got != 0 {
+		t.Fatalf("the controller failed over to was sent the guest contract and refused it %d times", got)
+	}
+	if regs := second.registered(); len(regs) != 1 || saidContract(regs[0].raw) {
+		t.Fatalf("the controller failed over to saw %+v, want one registration saying nothing", regs)
 	}
 }
 

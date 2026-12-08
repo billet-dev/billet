@@ -389,22 +389,24 @@ func (q *Queries) ListLiveNodeNames(ctx context.Context) ([]string, error) {
 }
 
 const listNodeGuestContracts = `-- name: ListNodeGuestContracts :many
-SELECT name, provider, guest_contract, decommissioned_at
+SELECT name, provider, guest_contract, live, decommissioned_at, decommission_proven
   FROM nodes
  ORDER BY name
 `
 
 type ListNodeGuestContractsRow struct {
-	Name             string
-	Provider         string
-	GuestContract    string
-	DecommissionedAt string
+	Name               string
+	Provider           string
+	GuestContract      string
+	Live               int64
+	DecommissionedAt   string
+	DecommissionProven int64
 }
 
 // Each host's provider, the guest contract its last registration said (#1555; empty when
-// it said none), and whether it was decommissioned, for `billet images reap
-// --contracts-below`, which proves from it that no Firecracker host still in the fleet
-// speaks a contract below the one it gives up.
+// it said none), whether its process is registered now, and whether it was decommissioned
+// and on what proof, for `billet images reap --contracts-below`, which proves from it that
+// no Firecracker host still in the fleet speaks a contract below the one it gives up.
 func (q *Queries) ListNodeGuestContracts(ctx context.Context) ([]ListNodeGuestContractsRow, error) {
 	rows, err := q.db.QueryContext(ctx, listNodeGuestContracts)
 	if err != nil {
@@ -418,7 +420,9 @@ func (q *Queries) ListNodeGuestContracts(ctx context.Context) ([]ListNodeGuestCo
 			&i.Name,
 			&i.Provider,
 			&i.GuestContract,
+			&i.Live,
 			&i.DecommissionedAt,
+			&i.DecommissionProven,
 		); err != nil {
 			return nil, err
 		}
