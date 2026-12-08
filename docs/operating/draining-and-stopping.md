@@ -14,6 +14,16 @@ A seal stops new work being admitted. It takes effect at each listener's next po
 
 A host that is off, or negotiated a protocol too old to be asked, never answers and blocks the proof; `billet nodes decommission` is the escape ([Adding and removing nodes](nodes.md)).
 
+## Drain one host
+
+```bash
+billet drain --node ubuntu-01                # cordon it; says what it still holds; returns at once
+billet drain --node ubuntu-01 --wait         # cordon, then wait for its leases to go
+billet resume --node ubuntu-01               # place work on it again
+```
+
+A host's drain ([#1673](https://github.com/billet-dev/billet/issues/1673)) cordons that host and seals nothing else: nothing new is placed on it, for any kind of work, until `billet resume --node`. The ledger holds the cordon through every registration of the host's process, so a node restarted mid-drain is not placed on again, which the host role's drain request file (a stop that drains rather than hands over) cannot promise. It stops nothing and ends nothing running. With `--wait` it waits until no lease is left on the host; a lease closes only on its compute's proof, so that is the proof the host's jobs are gone. Workspaces, golden builds and browser sessions are named and never waited on, since only an explicit request ends one: a host still running one exits 3, cordoned but not drained. A timeout or an interrupt exits 2, with the host still cordoned. `billet status` lists every cordoned host. A decommission clears a host's cordon.
+
 ## Stop
 
 A SIGTERM to `billet node` is a drain. A SIGTERM to `billet server` is a **handoff** while the deployment admits work, and a drain once it is sealed:
