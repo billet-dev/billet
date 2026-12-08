@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -26,6 +27,9 @@ type session struct {
 	started []Started
 	stops   int
 	fail    error
+	// marker is the file Stop looks for, and markedAtStop whether it was there.
+	marker       string
+	markedAtStop []bool
 }
 
 func (s *session) Start(_ context.Context, st Started) error {
@@ -43,6 +47,9 @@ func (s *session) Stop(context.Context) error {
 
 	s.stops++
 
+	_, err := os.Stat(s.marker)
+	s.markedAtStop = append(s.markedAtStop, err == nil)
+
 	return nil
 }
 
@@ -57,6 +64,8 @@ type harness struct {
 	clock   time.Time
 	others  []int
 	mixFail error
+	procErr error
+	rmErr   error
 }
 
 func newHooks(t *testing.T) *harness {
@@ -66,8 +75,16 @@ func newHooks(t *testing.T) *harness {
 		clock: time.Unix(1_796_718_000, 0)}
 
 	h.a = NewAgent(h.k.source(), h.dir, h.s, nil)
+	h.s.marker = h.a.marker()
 	h.a.selfPID = 1
-	h.a.procs = func() ([]int, error) { return append([]int{1}, h.others...), nil }
+	h.a.procs = func() ([]int, error) { return append([]int{1}, h.others...), h.procErr }
+	h.a.remove = func(dir string) error {
+		if h.rmErr != nil {
+			return h.rmErr
+		}
+
+		return os.RemoveAll(dir)
+	}
 	h.a.now = func() time.Time { return h.clock }
 	h.a.wait, h.a.poll = short, tick
 	h.a.mix = func(b []byte) error {
@@ -173,7 +190,15 @@ func TestARunProvesItsForkThenStartsTheSession(t *testing.T) {
 	}
 
 	st := h.s.started[0]
-	if st.Digest != testDigest || st.MachineID != "000102030405060708090a0b0c0d0e0f" || st.Proof.Fork != restored()[1] {
+	drawn := make([]byte, 32)
+	for i := range drawn {
+		drawn[i] = byte(i)
+	}
+
+	nonce, _ := hex.DecodeString(testNonce) //nolint:errcheck // the constant is hex
+
+	if st.Digest != testDigest || st.Key != forkKey(drawn, nonce) || len(st.MachineID) != 32 ||
+		st.Proof.Fork != restored()[1] {
 		t.Errorf("started %+v", st)
 	}
 
@@ -269,7 +294,8 @@ func TestARunThatCannotProveStartsNothing(t *testing.T) {
 				t.Errorf("the marker was written: %v", err)
 			}
 
-			if code := h.call(t, "run", runBody(t, p)); code != http.StatusConflict || len(h.s.started) != 0 {
+			// ANSWERED AS IT WAS, and never proved again.
+			if code := h.call(t, "run", runBody(t, p)); code != http.StatusInternalServerError || len(h.s.started) != 0 {
 				t.Errorf("the same run again = %d, started %d", code, len(h.s.started))
 			}
 		})
@@ -424,6 +450,24 @@ func TestARunsPayloadIsReadStrictly(t *testing.T) {
 
 			return runBody(t, p)
 		},
+		"a key of another case": func(t *testing.T, _ *harness) string {
+			t.Helper()
+
+			return string(marshal(t, map[string]string{"runHookPayload": `{"DIGEST":"` + testDigest + `","nonce":"` +
+				testNonce + `","node_time_ns":1}`}))
+		},
+		"a key twice": func(t *testing.T, _ *harness) string {
+			t.Helper()
+
+			return string(marshal(t, map[string]string{"runHookPayload": `{"digest":"` + strings.Repeat("e", 64) +
+				`","digest":"` + testDigest + `","nonce":"` + testNonce + `","node_time_ns":1}`}))
+		},
+		"a time of another type": func(t *testing.T, _ *harness) string {
+			t.Helper()
+
+			return string(marshal(t, map[string]string{"runHookPayload": `{"digest":"` + testDigest + `","nonce":"` +
+				testNonce + `","node_time_ns":"1"}`}))
+		},
 		"too long": func(t *testing.T, h *harness) string {
 			t.Helper()
 
@@ -447,6 +491,181 @@ func TestARunsPayloadIsReadStrictly(t *testing.T) {
 				t.Errorf("a good run after a refused payload = %d", code)
 			}
 		})
+	}
+}
+
+// THE FORK'S OWN IS ITS DRAW'S AND THE NODE'S NONCE'S TOGETHER: the same kernel draw under
+// another nonce is another key and machine id, so a reseed missed still gives each fork its own.
+func TestTheForksOwnIsDerivedWithTheNonce(t *testing.T) {
+	t.Parallel()
+
+	started := func(nonce string) Started {
+		h := newHooks(t)
+		h.call(t, "ready", "")
+		h.restore()
+
+		p := h.payload()
+		p.Nonce = nonce
+
+		if code := h.call(t, "run", runBody(t, p)); code != http.StatusOK {
+			t.Fatalf("/run = %d", code)
+		}
+
+		return h.s.started[0]
+	}
+
+	a, b := started(testNonce), started(strings.Repeat("d", 64))
+	if a.Key == b.Key || a.MachineID == b.MachineID || a.Key == ([32]byte{}) {
+		t.Errorf("two nonces over one draw gave %x/%s and %x/%s", a.Key, a.MachineID, b.Key, b.MachineID)
+	}
+}
+
+// A START THAT FAILED IS ENDED: the marker removed before the session is stopped, the run
+// answered an error, and so again; a suspend after it stops nothing twice.
+func TestAStartThatFailedIsEnded(t *testing.T) {
+	t.Parallel()
+
+	h := newHooks(t)
+	h.s.fail = errors.New("the engine did not start")
+	h.call(t, "ready", "")
+	h.restore()
+
+	if code := h.call(t, "run", runBody(t, h.payload())); code != http.StatusInternalServerError {
+		t.Errorf("/run with a failed start = %d", code)
+	}
+
+	if h.s.stops != 1 || len(h.s.markedAtStop) != 1 || h.s.markedAtStop[0] {
+		t.Errorf("the failed start stopped %d times, marked %v at its stop", h.s.stops, h.s.markedAtStop)
+	}
+
+	if _, err := os.Stat(h.a.marker()); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a failed start left the marker: %v", err)
+	}
+
+	if code := h.call(t, "run", runBody(t, h.payload())); code != http.StatusInternalServerError {
+		t.Errorf("the failed run asked again = %d, want it answered as it was", code)
+	}
+
+	if code := h.call(t, "suspend", ""); code != http.StatusInternalServerError || h.s.stops != 1 {
+		t.Errorf("a suspend after a failed start = %d, stopped %d", code, h.s.stops)
+	}
+}
+
+// A SESSION'S END REMOVES ITS MARKER BEFORE IT STOPS IT, so nothing says a session runs once
+// its end began.
+func TestTheMarkerGoesBeforeTheSessionStops(t *testing.T) {
+	t.Parallel()
+
+	h := newHooks(t)
+	h.call(t, "ready", "")
+	h.restore()
+	h.call(t, "run", runBody(t, h.payload()))
+	h.call(t, "suspend", "")
+
+	if len(h.s.markedAtStop) != 1 || h.s.markedAtStop[0] {
+		t.Errorf("the session was stopped with its marker %v", h.s.markedAtStop)
+	}
+}
+
+// A REFUSED /READY LEAVES NO LOOK, an earlier one's included: the processes unlisted, the
+// fork's state not removed, the look not taken.
+func TestARefusedReadyLeavesNoLook(t *testing.T) {
+	t.Parallel()
+
+	for name, set := range map[string]func(h *harness){
+		"processes unlisted": func(h *harness) { h.procErr = errors.New("EACCES") },
+		"state not removed":  func(h *harness) { h.rmErr = errors.New("EBUSY") },
+		"look not taken":     func(h *harness) { h.k.genErr = errors.New("ENOENT") },
+	} {
+		h := newHooks(t)
+
+		if code := h.call(t, "ready", ""); code != http.StatusOK {
+			t.Fatalf("%s: the first /ready = %d", name, code)
+		}
+
+		set(h)
+
+		if code := h.call(t, "ready", ""); code != http.StatusInternalServerError || h.a.look != nil {
+			t.Errorf("%s: /ready = %d, look %+v", name, code, h.a.look)
+		}
+
+		h.k.genErr = nil
+		h.restore()
+
+		if code := h.call(t, "run", runBody(t, h.payload())); code != http.StatusConflict {
+			t.Errorf("%s: a run after the refused /ready = %d", name, code)
+		}
+	}
+}
+
+// A RUN THAT CANNOT PROVE WRITES NOTHING OF THE FORK'S and draws nothing: neither its
+// directory nor a draw from the kernel comes before the proof and the clock.
+func TestARefusedRunWritesAndDrawsNothing(t *testing.T) {
+	t.Parallel()
+
+	h := newHooks(t)
+	h.call(t, "ready", "")
+	h.k.records = captured
+
+	if code := h.call(t, "run", runBody(t, h.payload())); code != http.StatusInternalServerError {
+		t.Fatalf("/run = %d", code)
+	}
+
+	if _, err := os.Stat(h.dir); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a refused run made the fork's state: %v", err)
+	}
+
+	for _, e := range h.events {
+		if e == "draw" || strings.HasPrefix(e, "mix") {
+			t.Errorf("a refused run used the pool: %v", h.events)
+		}
+	}
+}
+
+// slowBody is a body that sends nothing until it is let go.
+type slowBody struct{ let chan struct{} }
+
+func (b slowBody) Read([]byte) (int, error) {
+	<-b.let
+
+	return 0, io.EOF
+}
+
+// A RUN'S BODY SENT SLOWLY HOLDS NOTHING: a suspend meanwhile is answered at once, and the run
+// then finds the session over.
+func TestASlowRunBodyHoldsNothing(t *testing.T) {
+	t.Parallel()
+
+	h := newHooks(t)
+	h.call(t, "ready", "")
+	h.restore()
+
+	body := slowBody{let: make(chan struct{})}
+	done := make(chan int)
+
+	go func() {
+		rec := httptest.NewRecorder()
+		h.a.Handler().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodPost, HooksPath+"run", body))
+		done <- rec.Code
+	}()
+
+	answered := make(chan int)
+
+	go func() { answered <- h.call(t, "suspend", "") }()
+
+	select {
+	case code := <-answered:
+		if code != http.StatusInternalServerError {
+			t.Errorf("/suspend = %d", code)
+		}
+	case <-time.After(10 * time.Second):
+		t.Error("/suspend waited on a run's body")
+	}
+
+	close(body.let)
+
+	if code := <-done; code != http.StatusConflict || len(h.s.started) != 0 {
+		t.Errorf("the slow run = %d, started %d", code, len(h.s.started))
 	}
 }
 
