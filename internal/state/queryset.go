@@ -303,6 +303,16 @@ type ReadOps interface {
 	ReadGoldenRebuild(ctx context.Context, repositoryID int64) (ledgerdb.GoldenRebuild, error)
 	ListGoldenRebuilds(ctx context.Context) ([]ledgerdb.GoldenRebuild, error)
 	CountBuildingGoldenRebuilds(ctx context.Context) (int64, error)
+	ReadGoldenRequest(ctx context.Context, id string) (ledgerdb.GoldenRequest, error)
+	ReadOpenGoldenRequest(ctx context.Context, repositoryID int64) ([]ledgerdb.GoldenRequest, error)
+	ReadLatestGoldenRequest(ctx context.Context, repositoryID int64) ([]ledgerdb.GoldenRequest, error)
+	ListGoldenRequests(ctx context.Context, arg ledgerdb.ListGoldenRequestsParams) ([]ledgerdb.GoldenRequest, error)
+	ListGoldenRequestsOfRequester(ctx context.Context, arg ledgerdb.ListGoldenRequestsOfRequesterParams) (
+		[]ledgerdb.GoldenRequest, error)
+	CountGoldenRequestsOfRequesterSince(ctx context.Context, arg ledgerdb.CountGoldenRequestsOfRequesterSinceParams) (
+		int64, error)
+	CountGoldenRequestsOfRepositorySince(ctx context.Context,
+		arg ledgerdb.CountGoldenRequestsOfRepositorySinceParams) (int64, error)
 	ListIdleWorkspaces(ctx context.Context, cutoff string) ([]ledgerdb.ListIdleWorkspacesRow, error)
 	ListNodeFingerprintsFor(ctx context.Context, image string) ([]ledgerdb.ListNodeFingerprintsForRow, error)
 	ListOpenWorkspaceComputeIDsOn(ctx context.Context, node string) ([]ledgerdb.ListOpenWorkspaceComputeIDsOnRow, error)
@@ -727,6 +737,9 @@ type WriteOps interface {
 	SettleGoldenRebuild(ctx context.Context, arg ledgerdb.SettleGoldenRebuildParams) (int64, error)
 	RefuseGoldenRebuild(ctx context.Context, arg ledgerdb.RefuseGoldenRebuildParams) (int64, error)
 	DropGoldenRebuild(ctx context.Context, arg ledgerdb.DropGoldenRebuildParams) (int64, error)
+	InsertGoldenRequest(ctx context.Context, arg ledgerdb.InsertGoldenRequestParams) error
+	StartGoldenRequest(ctx context.Context, arg ledgerdb.StartGoldenRequestParams) (int64, error)
+	CloseGoldenRequest(ctx context.Context, arg ledgerdb.CloseGoldenRequestParams) (int64, error)
 	RecordNodeWorkspaceCapability(ctx context.Context, arg ledgerdb.RecordNodeWorkspaceCapabilityParams) error
 	RecordWorkspaceActivity(ctx context.Context, arg ledgerdb.RecordWorkspaceActivityParams) (int64, error)
 	SetWorkspaceTokenRefusal(ctx context.Context, arg ledgerdb.SetWorkspaceTokenRefusalParams) (int64, error)

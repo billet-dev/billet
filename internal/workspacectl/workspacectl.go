@@ -1091,8 +1091,8 @@ func (c *Requests) newestGolden(ctx context.Context, repository string, reposito
 	case c.cfg.BaseImage == "":
 		return workspace.Golden{}, fmt.Errorf("%w: %w: %s; an operator builds one (billet workspaces goldens build "+
 			"--scope %s), or a base golden every repository without one starts from (billet workspaces goldens "+
-			"build --base, and server.workspaces.base_image)", alloc.ErrWorkspaceRefused, ErrNoGolden, repository,
-			repository)
+			"build --base, and server.workspaces.base_image); a writer of it may ask for one (billet ws golden "+
+			"request %s)", alloc.ErrWorkspaceRefused, ErrNoGolden, repository, repository, repository)
 	default:
 		return workspace.Golden{}, fmt.Errorf("%w: %w: %s, and no base golden of %s is published; an operator "+
 			"builds it (billet workspaces goldens build --base --image %s)", alloc.ErrWorkspaceRefused, ErrNoGolden,
