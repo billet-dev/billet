@@ -1,10 +1,12 @@
 package alloc
 
 import (
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/junioryono/billet/internal/config"
+	"github.com/junioryono/billet/internal/state"
 )
 
 // A NODE'S GUEST CONTRACT IS WHAT ITS LAST REGISTRATION SAID (#1555): recorded, overwritten by
@@ -79,7 +81,7 @@ func TestANodesGuestContractIsWhatItsLastRegistrationSaid(t *testing.T) {
 // AND A NODE DECOMMISSIONED ON PROOF IS LISTED DECOMMISSIONED AND NOT RELEASED (#1555): a person's
 // decommission revokes nothing, so the host rejoins on its next registration, and the reap
 // reads it as could-not-tell.
-func TestANodeDecommissionedOnProofIsListedProven(t *testing.T) {
+func TestANodeDecommissionedOnProofIsListedUnreleased(t *testing.T) {
 	t.Parallel()
 
 	a, clock := barrierAllocator(t)
@@ -119,7 +121,9 @@ func TestANodeDecommissionedOnProofIsListedProven(t *testing.T) {
 // gone: from the seal, which revokes its certificates first, through its source's release and
 // its being gone, every registration under it is refused, whatever its decommission record
 // says since (a close hands the record to another actor). A host whose release is only asked
-// for is not, since it still registers.
+// for is not, since it still registers, and no other node ever is. At every step each node's
+// listing agrees with PoolHostReleased, which registration asks, so the two copies of the
+// predicate cannot drift apart.
 func TestAPoolHostIsListedReleasedFromItsSealToItsEnd(t *testing.T) {
 	t.Parallel()
 
@@ -127,6 +131,14 @@ func TestAPoolHostIsListedReleasedFromItsSealToItsEnd(t *testing.T) {
 	a := poolAllocator(t, &now)
 	ctx := t.Context()
 	node := joinedPoolNode(t, a)
+
+	// A NODE NO POOL ORDER NAMES, beside the pool host: a listing whose predicate lost its
+	// tie to the node would read it released once any order is sealed.
+	if _, err := a.RegisterNode(ctx, NodeRegistration{
+		Name: "fc1", Provider: config.ProviderFirecracker, VCPU: 2, Memory: 8 * config.GiB, GuestContract: "9",
+	}); err != nil {
+		t.Fatalf("RegisterNode(fc1): %v", err)
+	}
 
 	released := func(when string) bool {
 		t.Helper()
@@ -136,13 +148,37 @@ func TestAPoolHostIsListedReleasedFromItsSealToItsEnd(t *testing.T) {
 			t.Fatalf("%s: NodeGuestContracts: %v", when, err)
 		}
 
+		found := false
+		for _, n := range nodes {
+			var asked bool
+			if err := a.db.View(ctx, func(q querier) error {
+				var err error
+				asked, err = state.ReadQueries(q).PoolHostReleased(ctx, n.Name)
+
+				return err
+			}); err != nil {
+				t.Fatalf("%s: PoolHostReleased(%s): %v", when, n.Name, err)
+			}
+
+			switch {
+			case n.Released != asked:
+				t.Fatalf("%s: %s is listed released %t, but registration asks %t", when, n.Name, n.Released, asked)
+			case n.Name == "fc1" && n.Released:
+				t.Fatalf("%s: a node no pool order names is listed released", when)
+			case n.Name == node:
+				found = true
+			}
+		}
+
+		if !found {
+			t.Fatalf("%s: %s is not listed among %+v", when, node, nodes)
+		}
+
 		for _, n := range nodes {
 			if n.Name == node {
 				return n.Released
 			}
 		}
-
-		t.Fatalf("%s: %s is not listed among %+v", when, node, nodes)
 
 		return false
 	}
@@ -187,5 +223,16 @@ func TestAPoolHostIsListedReleasedFromItsSealToItsEnd(t *testing.T) {
 			"decommission record to another actor")
 	}
 
-	refusedRegistration(t, a, node, "a registration after the host is gone")
+	// AND ITS REGISTRATION IS REFUSED, which is what makes it gone; the node beside it, which no
+	// order names, still registers.
+	if _, err := a.RegisterNode(ctx, NodeRegistration{
+		Name: node, Provider: config.ProviderFirecracker, VCPU: 2, Memory: 8 * config.GiB,
+	}); !errors.Is(err, ErrPoolHostReleased) {
+		t.Fatalf("a registration after the host is gone answered %v, want ErrPoolHostReleased", err)
+	}
+	if _, err := a.RegisterNode(ctx, NodeRegistration{
+		Name: "fc1", Provider: config.ProviderFirecracker, VCPU: 2, Memory: 8 * config.GiB, GuestContract: "9",
+	}); err != nil {
+		t.Fatalf("a node no order names could not register again: %v", err)
+	}
 }
