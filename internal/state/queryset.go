@@ -137,6 +137,7 @@ type ReadOps interface {
 	ListNodeRegistrations(ctx context.Context) ([]ledgerdb.ListNodeRegistrationsRow, error)
 	ReadNodeUpgradeClaim(ctx context.Context, name string) (ledgerdb.ReadNodeUpgradeClaimRow, error)
 	ListNodeWireVersions(ctx context.Context) ([]ledgerdb.ListNodeWireVersionsRow, error)
+	ListNodeGuestContracts(ctx context.Context) ([]ledgerdb.ListNodeGuestContractsRow, error)
 	ListOutstandingLeases(ctx context.Context) ([]ledgerdb.ListOutstandingLeasesRow, error)
 	ListOutstandingRemoteShapes(ctx context.Context) ([]ledgerdb.ListOutstandingRemoteShapesRow, error)
 	ListPendingCompletions(ctx context.Context, tier string) ([]ledgerdb.ListPendingCompletionsRow, error)

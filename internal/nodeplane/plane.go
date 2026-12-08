@@ -1567,6 +1567,23 @@ func negotiatedDigest(raw string, negotiated int) string {
 	return safeDigest(raw)
 }
 
+// negotiatedGuestContract takes a guest contract only from a pairing at
+// nodeapi.VersionGuestContract, and only digits (#1555). DROPPED RATHER THAN REFUSED, as the
+// digest is: below it the field is not one the pairing can mean, and the absence is a state
+// the reap reads correctly, could-not-tell. The ledger holds it to its shape again.
+func negotiatedGuestContract(raw string, negotiated int) string {
+	if negotiated < nodeapi.VersionGuestContract {
+		return ""
+	}
+
+	raw = strings.TrimSpace(raw)
+	if raw == "" || len(raw) > 6 || strings.Trim(raw, "0123456789") != "" {
+		return ""
+	}
+
+	return raw
+}
+
 // register performs the half of registration that MUTATES: the ledger epoch, the
 // supersession of whatever process held this name, and the inventory adoption.
 //
@@ -1624,6 +1641,7 @@ func (p *Plane) register(
 			CodeBuildRegion:  req.CodeBuildRegion,
 			Release:          safeRelease(req.Release),
 			Digest:           negotiatedDigest(req.InstalledDigest, negotiated),
+			GuestContract:    negotiatedGuestContract(req.GuestContract, negotiated),
 			Architectures:    negotiatedArchitectures(req.Architectures, negotiated),
 			MemoryGuard:      negotiatedMemoryGuard(req.MemoryGuard, negotiated),
 			WireMin:          nodeWire.Min,
