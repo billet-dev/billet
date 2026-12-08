@@ -18,6 +18,7 @@ import (
 	"github.com/junioryono/billet/internal/durablefile"
 	"github.com/junioryono/billet/internal/provider"
 	"github.com/junioryono/billet/internal/regularfile"
+	"github.com/junioryono/billet/internal/workspace"
 )
 
 // A suspended workspace's generation on its node (#514): under the node's generations
@@ -87,6 +88,9 @@ type generationRecord struct {
 	Unique *uniqueRecord `json:"unique"`
 	// MountedHome is the home the source's guest held (#513), by its non-secret identity.
 	MountedHome string `json:"mounted_home,omitempty"`
+	// Ended are the holders of the home the guest ended at the suspension's asking (#514 (d)), as
+	// it named them, which a suspension asked again answers again.
+	Ended *workspace.Holders `json:"ended,omitempty"`
 }
 
 // generationNameSet is the store's names of one suspension: the root's snapshot as it was
@@ -138,6 +142,10 @@ func (r generationRecord) check(owner string) error {
 		return fmt.Errorf("firecracker: generation %s's record names disks that are not its own", r.Generation)
 	}
 
+	if r.Ended != nil && (r.Ended.Empty() || r.Ended.Check() != nil) {
+		return fmt.Errorf("firecracker: generation %s's record names holders billet would not write", r.Generation)
+	}
+
 	host := r.Host
 	if host.Format != compatibilityFormat || host.CPU == "" || host.CPUFeatures == "" || host.HostKernel == "" ||
 		host.VMM == "" || host.GuestKernel == "" || host.StateDigest == "" || host.MemoryDigest == "" ||
@@ -169,7 +177,7 @@ func (r generationRecord) evidence(digest string) provider.GenerationEvidence {
 	return provider.GenerationEvidence{
 		Workspace: r.Workspace, Generation: r.Generation, Source: r.Source, Fingerprint: r.Host.Fingerprint,
 		Record: digest, State: r.Host.StateDigest, Memory: r.Host.MemoryDigest,
-		SystemSnap: r.RootSnap, VolumeSnap: r.VolumeSnap,
+		SystemSnap: r.RootSnap, VolumeSnap: r.VolumeSnap, Ended: r.Ended,
 	}
 }
 

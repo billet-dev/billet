@@ -17,6 +17,7 @@ import (
 	"github.com/junioryono/billet/internal/guestcheckout"
 	"github.com/junioryono/billet/internal/guesthold"
 	"github.com/junioryono/billet/internal/provider"
+	"github.com/junioryono/billet/internal/workspace"
 )
 
 // scratchMount is where a suspension's scratch is mounted inside its VMM's chroot (#514), a
@@ -378,7 +379,7 @@ func (p *Provider) capture514(ctx context.Context, suspensions WorkspaceSuspensi
 	// THE GUEST SETTLES ITS HOME AND FREEZES ITSELF, and answers suspended or refuses; a refusal
 	// is undone like every other step.
 	report, err := p.askBarrier(ctx, j, res, func(stream io.ReadWriter) (guestcheckout.Report, error) {
-		return guestcheckout.Suspend(stream, req.Generation, false)
+		return guestcheckout.Suspend(stream, req.Generation, req.EndHolders)
 	}, guestcheckout.SuspendBound)
 	if err != nil {
 		return abort(fmt.Errorf("the guest's barrier was not asked: %w", err))
@@ -386,9 +387,24 @@ func (p *Provider) capture514(ctx context.Context, suspensions WorkspaceSuspensi
 
 	if report.State != guestcheckout.Suspended {
 		// THE GUEST'S WORD IS NEVER QUOTED: its state from the closed set, and how many hold the
-		// home, which (d) carries apart.
-		return abort(fmt.Errorf("the guest answered %s, with %d processes holding its owner's home",
-			guestStateWord(report.State), len(report.Holders)+report.HoldersMore))
+		// home, the holders it named carried apart (#514 (d)).
+		cause := fmt.Errorf("the guest answered %s, with %d processes holding its owner's home",
+			guestStateWord(report.State), len(report.Holders)+report.HoldersMore)
+		if held := holdersOf(report); !held.Empty() {
+			cause = fmt.Errorf("%w: %w", cause, &provider.HoldersRefused{Holders: held})
+		}
+
+		return abort(cause)
+	}
+
+	// THE HOLDERS IT ENDED ARE RECORDED BEFORE ITS VMM IS PAUSED (#514 (d)): gone whatever becomes of
+	// the suspension, so an abort answers them as the record would.
+	if ended := holdersOf(report); !ended.Empty() {
+		res.Suspend.Ended = &ended
+
+		if err := p.writeResources(j, res); err != nil {
+			return abort(fmt.Errorf("record the holders its guest ended: %w", err))
+		}
 	}
 
 	crashAt(crashSuspendBarrier)
@@ -478,7 +494,7 @@ func (p *Provider) capture514(ctx context.Context, suspensions WorkspaceSuspensi
 		Format: generationRecordFormat, Deployment: p.owner, Workspace: workspace, Generation: req.Generation,
 		Source: lease, Host: host, RootSnap: names.rootSnap, Suspended: names.suspended, Volume: names.volume,
 		VolumeSnap: names.volumeSnap, RootStore: res.RootStore, RestoredFrom: shape.RestoredFrom,
-		Network: *res.Workspace, Unique: res.Unique, MountedHome: res.MountedHome,
+		Network: *res.Workspace, Unique: res.Unique, MountedHome: res.MountedHome, Ended: res.Suspend.Ended,
 	}
 
 	// THE POINT OF NO RETURN: a record durable is a suspension complete, whatever the jail says.
@@ -874,6 +890,12 @@ func (p *Provider) abortSuspend(ctx context.Context, suspensions WorkspaceSuspen
 			"again by the next ask: %w", j.id, generation, cause)
 	}
 
+	// THE HOLDERS IT ENDED ARE ANSWERED WITH ITS ABORT (#514 (d)): they are gone all the same.
+	var ended error
+	if res.Suspend != nil && res.Suspend.Ended != nil {
+		ended = &provider.HoldersEnded{Holders: *res.Suspend.Ended}
+	}
+
 	res.Suspend = nil
 
 	if err := p.writeResources(j, res); err != nil {
@@ -888,7 +910,29 @@ func (p *Provider) abortSuspend(ctx context.Context, suspensions WorkspaceSuspen
 			j.id, generation, err)
 	}
 
-	return fmt.Errorf("firecracker: %w: %s's suspension %s: %w", provider.ErrSuspendAborted, j.id, generation, cause)
+	aborted := fmt.Errorf("firecracker: %w: %s's suspension %s: %w", provider.ErrSuspendAborted, j.id, generation,
+		cause)
+	if ended != nil {
+		return errors.Join(aborted, ended)
+	}
+
+	return aborted
+}
+
+// holdersOf is the holders a guest's barrier named in report, as the plane reads them: none where
+// it named none, or named what workspace.Holders would not hold, which the guest's reader refuses
+// before this is asked.
+func holdersOf(report guestcheckout.Report) workspace.Holders {
+	h := workspace.Holders{More: report.HoldersMore}
+	for _, one := range report.Holders {
+		h.Named = append(h.Named, workspace.Holder{PID: one.PID, User: one.User, Command: one.Command, Path: one.Path})
+	}
+
+	if h.Check() != nil {
+		return workspace.Holders{}
+	}
+
+	return h
 }
 
 // askBarrier dials the guest's checkout service and asks it one barrier request within bound.

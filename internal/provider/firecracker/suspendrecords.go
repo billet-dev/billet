@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"github.com/junioryono/billet/internal/provider"
+	"github.com/junioryono/billet/internal/workspace"
 )
 
 // What a jail records of a suspension of its VMM, or of the resume that made it (#514), each
@@ -43,12 +44,20 @@ type suspendRecord struct {
 	Generation  string       `json:"generation"`
 	Phase       suspendPhase `json:"phase"`
 	Generations string       `json:"generations"`
+	// Ended are the holders of its owner's home its guest ended at its asking, recorded before
+	// its VMM is paused (#514 (d)): gone whatever becomes of the suspension, so an abort answers
+	// them as its record would.
+	Ended *workspace.Holders `json:"ended,omitempty"`
 }
 
 // check refuses a record a suspension would not write, or one of another workspace than res's.
 func (s suspendRecord) check(res resources) error {
 	if !isWorkspaceID(s.Workspace) || !isWorkspaceID(s.Generation) || !slices.Contains(suspendPhases, s.Phase) {
 		return errors.New("firecracker: a jail's record of a suspension is not one billet writes")
+	}
+
+	if s.Ended != nil && (s.Ended.Empty() || s.Ended.Check() != nil) {
+		return errors.New("firecracker: a jail's record of a suspension names holders billet would not write")
 	}
 
 	if res.Workspace == nil || res.Workspace.WorkspaceID != s.Workspace {

@@ -436,6 +436,10 @@ func TestASuspensionCapturesSealsAndRecordsBeforeItStops(t *testing.T) {
 		t.Errorf("the guest was asked %q, want its suspend alone", asked)
 	}
 
+	if ev.Ended != nil {
+		t.Errorf("a suspension that ended nothing answers it ended %+v", *ev.Ended)
+	}
+
 	if states := vmm.since(); !slices.Equal(states, []string{"Paused"}) {
 		t.Errorf("the VMM was moved to %q, want paused and never resumed", states)
 	}
@@ -557,6 +561,13 @@ func TestASuspensionTheGuestRefusesIsUndone(t *testing.T) {
 	if !strings.Contains(err.Error(), "2 processes holding") || strings.Contains(err.Error(), "vim") ||
 		strings.Contains(err.Error(), "/home/runner") {
 		t.Errorf("a refused suspension says %q, want how many hold the home and nothing the guest named", err)
+	}
+
+	// THE HOLDERS IT NAMED ARE CARRIED APART (#514 (d)), as the guest named them.
+	refused, ok := errors.AsType[*provider.HoldersRefused](err)
+	if !ok || len(refused.Holders.Named) != 2 || refused.Holders.Named[0].PID != 41 ||
+		refused.Holders.Named[1].Command != "bash" {
+		t.Errorf("a refused suspension carries %+v, want the two holders its guest named", refused)
 	}
 
 	if asked := guest.asked(); len(asked) != 2 || !strings.HasPrefix(asked[1], guestcheckout.RequestUnsuspend+" ") {
@@ -1675,6 +1686,75 @@ func TestASuspensionOnAnOldVMMIsRefusedUntouched(t *testing.T) {
 
 	if asked := guest.asked(); len(asked) != 0 || len(vmm.since()) != 0 {
 		t.Errorf("a refused suspension touched its guest: asked %q, moved %q", asked, vmm.since())
+	}
+
+	assertUndone(t, h)
+}
+
+// A SUSPENSION ITS OWNER ASKED TO END ITS HOLDERS ASKS ITS GUEST SO, AND ANSWERS WHOM IT ENDED (#514 (d)):
+// the guest is asked with its end-holders word, the holders it ended are its evidence's and its
+// record's, and a suspension asked again after it finished answers them again.
+func TestASuspensionAskedToEndItsHoldersAnswersWhomItEnded(t *testing.T) {
+	t.Parallel()
+
+	h, guest, _, _, _ := suspendTestHarness(t)
+	guest.suspendAnswer = guestcheckout.Report{State: guestcheckout.Suspended,
+		Holders: []guestcheckout.Holder{{PID: 41, User: "runner", Command: "vim", Path: "/home/runner/notes"}}}
+
+	req := provider.SuspendRequest{Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
+		EndHolders: true}
+
+	ev, teardown, err := h.p.SuspendWorkspace(t.Context(), req)
+	if err != nil || teardown != provider.TeardownStopped {
+		t.Fatalf("SuspendWorkspace = %v, %v", teardown, err)
+	}
+
+	want := guestcheckout.RequestSuspend + " " + theNextGeneration + " " + guestcheckout.RequestEndHolders
+	if asked := guest.asked(); len(asked) != 1 || asked[0] != want {
+		t.Errorf("the guest was asked %q, want %q", asked, want)
+	}
+
+	if ev.Ended == nil || len(ev.Ended.Named) != 1 || ev.Ended.Named[0].PID != 41 || ev.Ended.Named[0].Command != "vim" {
+		t.Fatalf("the suspension answers it ended %+v, want the holder its guest ended", ev.Ended)
+	}
+
+	_, rec, found, err := h.p.readGenerationRecord(theWorkspaceID, theNextGeneration)
+	if err != nil || !found || rec.Ended == nil || rec.Ended.Named[0].PID != 41 {
+		t.Fatalf("the generation's record = %+v, %t, %v; want the holder its guest ended", rec.Ended, found, err)
+	}
+
+	again, _, err := h.p.SuspendWorkspace(t.Context(), req)
+	if err != nil || again.Ended == nil || again.Ended.Named[0].PID != 41 {
+		t.Errorf("the suspension asked again answers %+v, %v; want the holder its guest ended", again.Ended, err)
+	}
+}
+
+// AND ONE THAT ENDED THEM AND THEN FAILED ANSWERS THEM WITH ITS ABORT (#514 (d)): they are gone, whether
+// or not the suspension is, and the jail recorded them before its VMM was paused.
+func TestASuspensionThatEndedItsHoldersAndFailedAnswersThem(t *testing.T) {
+	t.Parallel()
+
+	h, guest, vmm, _, _ := suspendTestHarness(t)
+	guest.suspendAnswer = guestcheckout.Report{State: guestcheckout.Suspended,
+		Holders: []guestcheckout.Holder{{PID: 41, User: "runner", Command: "vim", Path: "/home/runner/notes"}}}
+
+	vmm.v.mu.Lock()
+	vmm.v.losePauseAnswer = true
+	vmm.v.mu.Unlock()
+
+	_, _, err := h.p.SuspendWorkspace(t.Context(), provider.SuspendRequest{Instance: theInstance,
+		Generation: theNextGeneration, Sealer: hexSealer{}, EndHolders: true})
+	if !errors.Is(err, provider.ErrSuspendAborted) {
+		t.Fatalf("a suspension whose pause was refused = %v, want ErrSuspendAborted", err)
+	}
+
+	ended, ok := errors.AsType[*provider.HoldersEnded](err)
+	if !ok || len(ended.Holders.Named) != 1 || ended.Holders.Named[0].PID != 41 {
+		t.Errorf("an aborted suspension that ended its holders carries %+v, want the holder its guest ended", ended)
+	}
+
+	if strings.Contains(err.Error(), "vim") || strings.Contains(err.Error(), "/home/runner") {
+		t.Errorf("an aborted suspension says %q, which quotes its guest", err)
 	}
 
 	assertUndone(t, h)
