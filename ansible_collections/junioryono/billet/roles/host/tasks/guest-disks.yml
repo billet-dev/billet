@@ -56,14 +56,17 @@
       changed_when: false
 
     # ONE TRIGGER PER CLASS THE RULES NAME, each a change event, which runs no driver and
-    # touches no guest's data: billet's device-mapper devices by their name in sysfs, RBD and
-    # loop devices by their kernel name (the rule decides which loops are billet's), and the
-    # pool's data partition by the name its GPT gives it.
+    # touches no guest's data: billet's device-mapper devices by the DM_NAME device-mapper's
+    # rules record, RBD and loop devices by their kernel name (the rule decides which loops
+    # are billet's), and the pool's data partition by the name its GPT gives it. NEVER AN
+    # ATTRIBUTE KEY WITH A SLASH: udevadm 259 refuses `--attr-match=dm/name=...` ("dm/name is
+    # not a valid key name", Ubuntu 26.04, 2026-12-08), which 255 took, and v0.61.0's converge
+    # failed there; every argument below exits 0 on 255 and 259 (--dry-run, 2026-12-08).
     - name: Tell the devices the rules name of a change
       ansible.builtin.command:
         argv: "{{ ['udevadm', 'trigger', '--action=change', '--subsystem-match=block'] + item }}"
       loop:
-        - [--attr-match=dm/name=billet-*]
+        - [--sysname-match=dm-*, --property-match=DM_NAME=billet-*]
         - [--sysname-match=rbd*]
         - [--sysname-match=loop*]
         - [--property-match=PARTNAME=billet-thin-data]
