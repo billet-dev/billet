@@ -454,7 +454,7 @@ func (r *Rebuilds) ask(ctx context.Context, settings config.GoldenSettings, w wa
 	switch {
 	case err != nil && ctx.Err() != nil:
 		return ctx.Err()
-	case err != nil && (github.Undecided(err) || errors.Is(err, ErrReadElsewhere)):
+	case err != nil && AdmissionWaits(err):
 		r.waitUntil[row.RepositoryID] = now.Add(settings.Poll)
 		r.log.Info("a golden's rebuild waits: GitHub could not tell", "repository", g.Scope, "error", err)
 

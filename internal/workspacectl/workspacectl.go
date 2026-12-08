@@ -825,6 +825,42 @@ func (c *Requests) resolveNetwork(requested *workspace.Network, golden workspace
 // published.
 var ErrNoGolden = errors.New("workspacectl: no golden of the repository is published")
 
+// ErrNotAsked marks an admission refused because GitHub, through the workspaces App, did not answer
+// what it was asked: its own definite answer (a ref or a file it refuses, a repository the App
+// does not reach) or anything else, a local failure to ask it among them. AdmissionWaits says
+// which.
+var ErrNotAsked = errors.New("workspacectl: GitHub was not asked, or did not answer")
+
+// definiteAnswers are GitHub's answers an admission is refused on for good.
+var definiteAnswers = []error{github.ErrFileRefused, github.ErrRefNotFound, github.ErrRefRefused,
+	github.ErrNotCovered, github.ErrOutsideTarget, github.ErrNoWriteAccess}
+
+// AdmissionWaits says an admission's error is one to ask again rather than record as a refusal:
+// GitHub's could-not-tell, a rename between two reads, or a failure to ask GitHub that is not one
+// of its definite answers (a key file unreadable while it is replaced, say). Could-not-tell is
+// never recorded as no.
+func AdmissionWaits(err error) bool {
+	if err == nil {
+		return false
+	}
+
+	if github.Undecided(err) || errors.Is(err, ErrReadElsewhere) {
+		return true
+	}
+
+	if !errors.Is(err, ErrNotAsked) {
+		return false
+	}
+
+	for _, definite := range definiteAnswers {
+		if errors.Is(err, definite) {
+			return false
+		}
+	}
+
+	return true
+}
+
 // ErrReadElsewhere is a declaration read from another repository than the one named by id, a
 // rename between the two reads: refused, and answered again by asking again.
 var ErrReadElsewhere = errors.New("workspacectl: the declaration was read from another repository")
@@ -1391,8 +1427,8 @@ func AdmitGoldenBuild(ctx context.Context, cfg *config.WorkspacesConfig, access 
 
 	id, err := access.ResolveRepository(ctx, req.Scope)
 	if err != nil {
-		return alloc.GoldenBuildRequest{}, fmt.Errorf("%w: %s cannot be named by its id: %w",
-			alloc.ErrWorkspaceRefused, req.Scope, err)
+		return alloc.GoldenBuildRequest{}, fmt.Errorf("%w: %w: %s cannot be named by its id: %w",
+			alloc.ErrWorkspaceRefused, ErrNotAsked, req.Scope, err)
 	}
 
 	req.RepositoryID = id
@@ -1429,8 +1465,8 @@ func admitDeclaration(ctx context.Context, cfg *config.WorkspacesConfig, access 
 
 	file, err := access.ReadGoldenFile(ctx, req.Scope, ref)
 	if err != nil {
-		return alloc.GoldenBuildRequest{}, fmt.Errorf("%w: %s's %s could not be read: %w", alloc.ErrWorkspaceRefused,
-			req.Scope, goldenspec.Path, err)
+		return alloc.GoldenBuildRequest{}, fmt.Errorf("%w: %w: %s's %s could not be read: %w",
+			alloc.ErrWorkspaceRefused, ErrNotAsked, req.Scope, goldenspec.Path, err)
 	}
 
 	// THE REPOSITORY READ IS THE ONE NAMED: a rename between the two reads could give the
