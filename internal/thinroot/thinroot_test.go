@@ -3219,14 +3219,26 @@ func TestATrimsDiscardHoldsNoLock(t *testing.T) {
 
 	<-started
 
-	// WITHIN A BOUND FAR BELOW lockWait'S FIVE MINUTES: a lock held across the stalled discard
-	// would keep this launch waiting until it ran out.
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	defer cancel()
+	// WITHIN A BOUND FAR BELOW lockWait'S FIVE MINUTES, on a goroutine of its own: a lock held
+	// across the stalled discard keeps this launch waiting on the disk's mutex, which no
+	// context ends.
+	launched := make(chan error, 1)
 
-	if _, err := h.disk.CloneRootRecording(ctx, generation, nameB, 0, h.recorder(nameB)); err != nil {
+	go func() {
+		_, err := h.disk.CloneRootRecording(t.Context(), generation, nameB, 0, h.recorder(nameB))
+		launched <- err
+	}()
+
+	select {
+	case err := <-launched:
+		if err != nil {
+			close(release)
+			t.Fatalf("a launch while a discard stalled answered %v", err)
+		}
+	case <-time.After(30 * time.Second):
 		close(release)
-		t.Fatalf("a launch while a discard stalled answered %v", err)
+		<-launched
+		t.Fatal("a launch while a discard stalled waited for the volumes' lock")
 	}
 
 	if _, ok := h.store.recorded[nameB]; ok {
