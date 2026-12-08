@@ -1593,6 +1593,19 @@ linters:
             - golang.org/x/sys/unix$
             - github.com/junioryono/billet/internal/kmsg$
 
+        # A NODE REACHES A MICROVM'S ENGINE OVER ONE BRIDGE (ADR-057, #1031), whose guest's
+        # half and node's half are one package so they cannot disagree: the standard
+        # library, the one WebSocket implementation and the relay's multiplexer.
+        microvmbridge:
+          list-mode: strict
+          files:
+            - "${config-path}/internal/microvmbridge/**"
+            - "!$test"
+          allow:
+            - $gostd
+            - github.com/junioryono/billet/internal/websocket$
+            - github.com/junioryono/billet/internal/relay/mux$
+
         # THE KERNEL'S LOG, READ AND PARSED ONCE (#1493): the barrier in a guest, a Lambda
         # MicroVM's proof of a fork and the node's root pool all read it, so it carries nothing of either: the standard
         # library, and x/sys/unix for /dev/kmsg's reads.
