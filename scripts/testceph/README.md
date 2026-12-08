@@ -1,6 +1,6 @@
 # The shared test Ceph cluster
 
-Every real test on the reference host writes its images, caches and homes to one long-lived single-node Ceph 20 cluster of its own, never to production's (#1701). `internal/realsandbox.Ceph` refuses a test production's pool names, its ceph.conf by any path, and a cluster whose fsid a production ceph.conf names, so a test that is not pointed here fails before it makes anything. The cluster reads production once a generation, to import the verified image, and writes nothing there.
+Every real test on the reference host writes its images, caches and homes to one long-lived single-node Ceph 20 cluster of its own, never to production's (#1701). `internal/realsandbox.Ceph` refuses a test production's pool names, its ceph.conf by any path, and a cluster whose fsid a production ceph.conf names, so a test that is not pointed here fails before it makes anything. The cluster reads production once a generation, to import the verified image, and writes nothing there. It serves every session that runs a real test there, one after another and for as long as it stands, so nothing but each test's own cleanup keeps it clean: a test removes what it made by its exact name, and `testceph-sweep.sh` reports what one left, never removing it.
 
 ## What it is
 
