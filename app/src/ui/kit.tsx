@@ -1,5 +1,6 @@
 // The few pieces every screen is made of, in one place so they read alike, drawn with billet's
 // visual system (theme.ts).
+import { Link } from "expo-router";
 import { useEffect, useState, type ReactNode } from "react";
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 
@@ -113,6 +114,16 @@ export function ConfirmButton({
         }
       }}
     />
+  );
+}
+
+// BackLink is the way from a detail screen back to its list, which the frame's sidebar also offers
+// but a person reading the detail looks for above its title.
+export function BackLink({ href, children }: { href: "/jobs" | "/workspaces" | "/schedules"; children: string }) {
+  return (
+    <Link href={href} style={styles.back}>
+      {`‹ ${children}`}
+    </Link>
   );
 }
 
@@ -257,6 +268,7 @@ const styles = StyleSheet.create({
   buttonTextOn: { color: colors.accentInk },
   dangerText: { color: colors.bad },
   link: { fontSize: type.body, color: colors.accent, textDecorationLine: "underline" },
+  back: { fontSize: type.body, color: colors.muted },
   loading: { padding: space.xl, alignItems: "center" },
   refused: { padding: space.m, borderRadius: radius, borderWidth: 1, borderColor: colors.bad, backgroundColor: colors.badSoft, gap: space.s },
   refusedTitle: { fontSize: type.body, fontWeight: "600", color: colors.bad },

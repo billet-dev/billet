@@ -5,7 +5,18 @@ import { StyleSheet, Text, View } from "react-native";
 
 import { colors, type } from "./theme";
 
-export type StatusKind = "waiting" | "running" | "busy" | "ok" | "failed" | "cancelled" | "ended" | "paused" | "off" | "unknown";
+export type StatusKind =
+  | "waiting"
+  | "running"
+  | "busy"
+  | "ok"
+  | "failed"
+  | "cancelled"
+  | "ended"
+  | "paused"
+  | "attention"
+  | "off"
+  | "unknown";
 
 // tone is each kind's colour.
 const tone: Record<StatusKind, string> = {
@@ -17,6 +28,7 @@ const tone: Record<StatusKind, string> = {
   cancelled: colors.quiet,
   ended: colors.quiet,
   paused: colors.warn,
+  attention: colors.warn,
   off: colors.quiet,
   unknown: colors.quiet,
 };
@@ -82,6 +94,14 @@ function glyph(kind: StatusKind, c: string, cut: string) {
           <path d="M6.5 5.5 L6.5 10.5 M9.5 5.5 L9.5 10.5" style={{ fill: "none", stroke: c, strokeWidth: 1.75, strokeLinecap: "round" }} />
         </>
       );
+    case "attention":
+      return (
+        <>
+          {ring()}
+          <path d="M8 4.6 L8 8.7" style={{ fill: "none", stroke: c, strokeWidth: 1.9, strokeLinecap: "round" }} />
+          <circle cx={8} cy={11.2} r={1.05} style={{ fill: c }} />
+        </>
+      );
     case "off":
       return ring();
     case "unknown":
@@ -94,10 +114,18 @@ function glyph(kind: StatusKind, c: string, cut: string) {
   }
 }
 
-// StatusMark is a kind's mark, labelled for whoever cannot see it.
-export function StatusMark({ kind, label, size = 14 }: { kind: StatusKind; label: string; size?: number }) {
+// toneOf is a kind's colour, for a word that should carry it too.
+export function toneOf(kind: StatusKind): string {
+  return tone[kind];
+}
+
+// StatusMark is a kind's mark: labelled for whoever cannot see it where it stands alone, and
+// hidden from them beside the word it repeats (label omitted), so the state is heard once.
+export function StatusMark({ kind, label, size = 14 }: { kind: StatusKind; label?: string; size?: number }) {
+  const named = label === undefined ? { "aria-hidden": true } : { role: "img", "aria-label": label };
+
   return (
-    <svg width={size} height={size} viewBox="0 0 16 16" role="img" aria-label={label}>
+    <svg width={size} height={size} viewBox="0 0 16 16" {...named}>
       {glyph(kind, tone[kind], colors.page)}
     </svg>
   );
@@ -107,7 +135,7 @@ export function StatusMark({ kind, label, size = 14 }: { kind: StatusKind; label
 export function Status({ kind, word, strong }: { kind: StatusKind; word: string; strong?: boolean }) {
   return (
     <View style={styles.status}>
-      <StatusMark kind={kind} label={word} />
+      <StatusMark kind={kind} />
       <Text style={[styles.word, strong ? { color: tone[kind], fontWeight: "600" } : null]}>{word}</Text>
     </View>
   );
@@ -133,8 +161,12 @@ export function jobStatus(state: string, result: string): StatusKind {
   }
 }
 
-// workspaceStatus is a workspace's kind by its state.
-export function workspaceStatus(state: string): StatusKind {
+// workspaceStatus is a workspace's kind by its state as the API shows it, and whether a request
+// is carrying it from that state to another.
+export function workspaceStatus(state: string, moving = false): StatusKind {
+  if (moving && state === "running") {
+    return "busy";
+  }
   switch (state) {
     case "running":
       return "running";
@@ -148,7 +180,10 @@ export function workspaceStatus(state: string): StatusKind {
     case "destroyed":
       return "off";
     case "failed":
+    case "store_lost":
       return "failed";
+    case "needs_recovery":
+      return "attention";
     default:
       return "unknown";
   }

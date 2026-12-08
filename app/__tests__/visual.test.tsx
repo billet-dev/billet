@@ -1,10 +1,13 @@
 import { fireEvent, render, screen, within } from "@testing-library/react-native";
-import { View } from "react-native";
+import { readFileSync } from "fs";
+import { join } from "path";
+import { useState } from "react";
+import { Pressable, Text, View } from "react-native";
 
 import { rangeTop, RangeBar, share } from "../src/ui/charts";
-import { AppearanceSwitch, Nav } from "../src/ui/shell";
+import { AppearanceSwitch, Frame, Nav } from "../src/ui/shell";
 import { jobStatus, StatusMark, workspaceStatus, type StatusKind } from "../src/ui/status";
-import { appearanceKey, appearanceOf, chooseAppearance, readAppearance } from "../src/ui/theme";
+import { appearanceKey, appearanceOf, chooseAppearance, colors, readAppearance } from "../src/ui/theme";
 
 // marks are the SVG marks a render drew, as the renderer holds them: the testing library looks
 // only at React Native's own components, and a mark is the browser's own SVG.
@@ -15,7 +18,7 @@ const drawn = () => marks(screen.toJSON() as unknown as Drawn);
 
 describe("the status vocabulary", () => {
   it("gives each kind a shape of its own, so no two read alike without their colour", async () => {
-    const kinds: StatusKind[] = ["waiting", "running", "busy", "ok", "failed", "cancelled", "ended", "paused", "off", "unknown"];
+    const kinds: StatusKind[] = ["waiting", "running", "busy", "ok", "failed", "cancelled", "ended", "paused", "attention", "off", "unknown"];
     await render(
       <View>
         {kinds.map((k) => (
@@ -32,11 +35,36 @@ describe("the status vocabulary", () => {
     expect(shapes.size).toBe(kinds.length);
   });
 
-  it("labels each mark with its word", async () => {
-    await render(<StatusMark kind="failed" label="finished · failed" />);
-    const [mark] = drawn();
-    expect(mark?.props["aria-label"]).toBe("finished · failed");
-    expect(mark?.props.role).toBe("img");
+  it("labels a mark that stands alone, and hides one beside its word so the state is heard once", async () => {
+    await render(
+      <View>
+        <StatusMark kind="failed" label="finished · failed" />
+        <StatusMark kind="failed" />
+      </View>,
+    );
+    const [alone, beside] = drawn();
+    expect(alone?.props["aria-label"]).toBe("finished · failed");
+    expect(alone?.props.role).toBe("img");
+    expect(beside?.props["aria-hidden"]).toBe(true);
+    expect(beside?.props.role).toBeUndefined();
+    expect(beside?.props["aria-label"]).toBeUndefined();
+  });
+
+  it("draws each settled kind in its own colour: a success never red, a failure never green", async () => {
+    const fills = async (kind: StatusKind) => {
+      await render(
+        <View>
+          <StatusMark kind={kind} />
+        </View>,
+      );
+      return JSON.stringify(drawn()[0]);
+    };
+    expect(await fills("ok")).toContain(colors.ok);
+    expect(await fills("ok")).not.toContain(colors.bad);
+    expect(await fills("failed")).toContain(colors.bad);
+    expect(await fills("failed")).not.toContain(colors.ok);
+    expect(await fills("waiting")).toContain(colors.warn);
+    expect(await fills("running")).toContain(colors.accent);
   });
 
   it("reads a finished job's result, and any result it does not know as could-not-tell, never a success", () => {
@@ -54,10 +82,14 @@ describe("the status vocabulary", () => {
 
   it("reads a workspace's state", () => {
     expect(workspaceStatus("running")).toBe("running");
-    expect(["creating", "resuming", "suspending", "destroying"].map(workspaceStatus)).toEqual(["busy", "busy", "busy", "busy"]);
+    expect(["creating", "resuming", "suspending", "destroying"].map((state) => workspaceStatus(state))).toEqual(["busy", "busy", "busy", "busy"]);
     expect(workspaceStatus("suspended")).toBe("paused");
     expect(workspaceStatus("destroyed")).toBe("off");
     expect(workspaceStatus("failed")).toBe("failed");
+    expect(workspaceStatus("store_lost")).toBe("failed");
+    expect(workspaceStatus("needs_recovery")).toBe("attention");
+    expect(workspaceStatus("running", true)).toBe("busy");
+    expect(workspaceStatus("suspended", true)).toBe("paused");
     expect(workspaceStatus("")).toBe("unknown");
   });
 });
@@ -133,7 +165,9 @@ describe("the sidebar", () => {
       ["/jobs/stats", "Statistics"],
       ["/alerts", "Alerts"],
       ["/workspaces/ws-1", "Workspaces"],
+      ["/workspaces/new", "Workspaces"],
       ["/schedules/new", "Schedules"],
+      ["/schedules/0123", "Schedules"],
     ] as const;
     // ONE RENDER OF EVERY CASE SIDE BY SIDE: the renderer drops a router's links from the third
     // separate mount in one test on.
@@ -212,5 +246,86 @@ describe("a range chart", () => {
       [75, 0],
       [0, 75],
     ]);
+  });
+});
+
+// A screen that holds something a person typed: its count, and a button that adds to it.
+function Held() {
+  const [n, setN] = useState(0);
+
+  return (
+    <Pressable role="button" onPress={() => setN(n + 1)}>
+      <Text>{`held ${n}`}</Text>
+    </Pressable>
+  );
+}
+
+describe("the frame", () => {
+  it("keeps the screen it holds when the window crosses into the narrow layout and back", async () => {
+    const { rerender } = await render(
+      <Frame path="/jobs" wide>
+        <Held />
+      </Frame>,
+    );
+    await fireEvent.press(screen.getByText("held 0"));
+    expect(screen.getByText("held 1")).toBeTruthy();
+    await rerender(
+      <Frame path="/jobs" wide={false}>
+        <Held />
+      </Frame>,
+    );
+    expect(screen.getByText("held 1")).toBeTruthy();
+    await rerender(
+      <Frame path="/jobs" wide>
+        <Held />
+      </Frame>,
+    );
+    expect(screen.getByText("held 1")).toBeTruthy();
+  });
+
+  it("closes the narrow menu on any move, not only its own links", async () => {
+    const { rerender } = await render(
+      <Frame path="/jobs" wide={false}>
+        <Held />
+      </Frame>,
+    );
+    expect(screen.queryByText("Statistics")).toBeNull();
+    await fireEvent.press(screen.getByText("Menu"));
+    expect(screen.getByText("Statistics")).toBeTruthy();
+    await rerender(
+      <Frame path="/alerts" wide={false}>
+        <Held />
+      </Frame>,
+    );
+    expect(screen.queryByText("Statistics")).toBeNull();
+    expect(screen.getByText("Menu")).toBeTruthy();
+  });
+});
+
+const publicFile = (name: string) => readFileSync(join(__dirname, "..", "public", "assets", "billet", name), "utf8");
+
+describe("the stylesheet and the first paint", () => {
+  it("defines every colour the app names in the light set and both dark ones, the two dark sets alike", () => {
+    const css = publicFile("theme.css");
+    // THE BLOCKS THAT DEFINE COLOURS, not those that only use them (the page's, the focus ring's).
+    const sets = [...css.matchAll(/\{([^{}]*)\}/g)].map((m) => m[1]!).filter((b) => /--b-[a-z0-9-]+\s*:/.test(b));
+    const tokens = (block: string) =>
+      Object.fromEntries([...block.matchAll(/(--b-[a-z0-9-]+):\s*([^;]+);/g)].map((m) => [m[1]!, m[2]!.trim()]));
+    // The light set, the system's dark one and the chosen dark one.
+    expect(sets).toHaveLength(3);
+    const [light, systemDark, chosenDark] = sets.map(tokens);
+    const named = Object.values(colors).map((v) => v.replace(/^var\((--b-[a-z0-9-]+)\)$/, "$1"));
+    for (const name of named) {
+      expect([name, light![name] !== undefined, systemDark![name] !== undefined, chosenDark![name] !== undefined]).toEqual([name, true, true, true]);
+    }
+    expect(chosenDark).toEqual(systemDark);
+    expect(Object.keys(light!).sort()).toEqual(Object.keys(systemDark!).sort());
+  });
+
+  it("reads the choice the app keeps, under the same key, before the first paint", () => {
+    const js = publicFile("appearance.js");
+    expect(js).toContain(`"${appearanceKey}"`);
+    expect(js).toContain('chosen === "light" || chosen === "dark"');
+    expect(js).toContain('setAttribute("data-theme", chosen)');
   });
 });

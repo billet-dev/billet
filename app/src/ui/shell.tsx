@@ -2,7 +2,7 @@
 // their account and the appearance they chose at its foot; a top bar with a menu on a narrow
 // screen. Where each link goes and which one is current is decided by the path alone.
 import { Link } from "expo-router";
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Pressable, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 
 import { appearances, chooseAppearance, colors, readAppearance, radius, space, type, type Appearance } from "./theme";
@@ -131,40 +131,58 @@ function Foot({ path, onNavigate }: { path: string; onNavigate?: () => void }) {
   );
 }
 
-// Shell is the frame around every screen: the sidebar beside it on a wide window, a top bar with
-// a menu above it on a narrow one.
+// Shell is the frame around every screen, on the window's width.
 export function Shell({ path, children }: { path: string; children: ReactNode }) {
   const { width } = useWindowDimensions();
+
+  return (
+    <Frame path={path} wide={width >= wideFrom}>
+      {children}
+    </Frame>
+  );
+}
+
+// Frame is the sidebar beside the screen when wide, a top bar with a menu above it when not.
+// THE SCREEN KEEPS ONE PLACE IN BOTH, by its key, so a window crossing wideFrom (a resize, a
+// zoom, a tablet turned) never mounts it again and loses what it held: a form half typed, an open
+// terminal.
+export function Frame({ path, wide, children }: { path: string; wide: boolean; children: ReactNode }) {
   const [open, setOpen] = useState(false);
 
-  if (width >= wideFrom) {
-    return (
-      <View style={styles.frame}>
-        <View style={styles.side}>
+  // THE MENU CLOSES ON ANY MOVE, its own links', a link in a screen's or the browser's back.
+  useEffect(() => setOpen(false), [path]);
+
+  return (
+    <View style={wide ? styles.frame : styles.narrow}>
+      {wide ? (
+        <View key="side" style={styles.side}>
           <Wordmark />
           <Nav path={path} />
           <Foot path={path} />
         </View>
-        <View style={styles.main}>{children}</View>
-      </View>
-    );
-  }
-
-  return (
-    <View style={styles.narrow}>
-      <View style={styles.top}>
-        <Wordmark />
-        <Pressable role="button" aria-expanded={open} onPress={() => setOpen(!open)} style={styles.menu}>
-          <Text style={styles.linkText}>{open ? "Close" : "Menu"}</Text>
-        </Pressable>
-      </View>
-      {open ? (
-        <View style={styles.drawer}>
+      ) : (
+        <View key="top" style={styles.top}>
+          <Wordmark />
+          <Pressable
+            role="button"
+            aria-expanded={open}
+            aria-controls="billet-menu"
+            onPress={() => setOpen(!open)}
+            style={styles.menu}
+          >
+            <Text style={styles.linkText}>{open ? "Close" : "Menu"}</Text>
+          </Pressable>
+        </View>
+      )}
+      {!wide && open ? (
+        <View key="drawer" nativeID="billet-menu" style={styles.drawer}>
           <Nav path={path} onNavigate={() => setOpen(false)} />
           <Foot path={path} onNavigate={() => setOpen(false)} />
         </View>
       ) : null}
-      <View style={styles.main}>{children}</View>
+      <View key="main" style={styles.main}>
+        {children}
+      </View>
     </View>
   );
 }
@@ -189,7 +207,7 @@ const styles = StyleSheet.create({
   groupTitle: { fontSize: type.small, fontWeight: "600", color: colors.muted, paddingHorizontal: space.s, paddingBottom: space.xs },
   link: { paddingVertical: 7, paddingHorizontal: space.s, borderRadius: radius },
   linkHover: { backgroundColor: colors.quietSoft },
-  linkOn: { backgroundColor: colors.raise, borderWidth: 1, borderColor: colors.line, paddingVertical: 6, paddingHorizontal: 7 },
+  linkOn: { backgroundColor: colors.accentSoft },
   linkText: { fontSize: type.body, color: colors.text2 },
   linkTextOn: { color: colors.text, fontWeight: "600" },
   foot: { gap: space.m },

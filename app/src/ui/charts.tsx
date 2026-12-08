@@ -35,7 +35,7 @@ export function RangeBar({ range, top, tone = colors.accent, label }: { range: R
   return (
     <View style={styles.bar}>
       <svg width="100%" height={10} viewBox="0 0 100 10" preserveAspectRatio="none" role="img" aria-label={label}>
-        <rect x={0} y={3} width={100} height={4} rx={2} style={{ fill: colors.quietSoft }} />
+        <rect x={0} y={3} width={100} height={4} rx={2} style={{ fill: colors.line }} />
         <rect x={b} y={2} width={c - b} height={6} style={{ fill: tone, opacity: 0.28 }} />
         <rect x={a} y={2} width={b - a} height={6} style={{ fill: tone, opacity: 0.55 }} />
         <rect x={0} y={2} width={a} height={6} style={{ fill: tone }} />

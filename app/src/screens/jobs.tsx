@@ -173,7 +173,7 @@ function JobItem({ job }: { job: Job }) {
         <View style={styles.head}>
           <Text style={styles.name}>{job.job_name || "(no name recorded)"}</Text>
           <View style={styles.status}>
-            <StatusMark kind={jobStatus(job.state, job.result)} label={stateWord(job.state)} />
+            <StatusMark kind={jobStatus(job.state, job.result)} />
             <Text style={styles.state}>
               {stateWord(job.state)}
               {job.result ? ` · ${job.result}` : ""}

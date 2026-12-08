@@ -4,7 +4,7 @@ import { Pressable, StyleSheet, Text, View } from "react-native";
 
 import { Body, Button, colors, Row, Screen, Title } from "../ui/kit";
 import { StatusMark, workspaceStatus } from "../ui/status";
-import { branchOf, branchSaidByGuest, stateWord, type Workspace } from "../workspaces/words";
+import { branchOf, branchSaidByGuest, moving, stateWord, type Workspace } from "../workspaces/words";
 
 export function WorkspaceListView({
   workspaces,
@@ -34,7 +34,7 @@ export function WorkspaceListView({
             <View style={styles.head}>
               <Text style={styles.name}>{ws.name}</Text>
               <View style={styles.status}>
-                <StatusMark kind={workspaceStatus(ws.state)} label={stateWord(ws.state)} />
+                <StatusMark kind={workspaceStatus(ws.state, moving(ws))} />
                 <Text style={styles.state}>{stateWord(ws.state)}</Text>
               </View>
             </View>
