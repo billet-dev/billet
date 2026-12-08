@@ -80,3 +80,27 @@ func TestARegistrationThatWouldStrandAGenerationIsRefused(t *testing.T) {
 		t.Fatalf("a registration that would strand a generation was answered %v, want ErrRefused", err)
 	}
 }
+
+// contradictingRegistrar refuses every registration as the ledger refuses a node whose
+// registration says what its backend never does.
+type contradictingRegistrar struct {
+	countingRegistrar
+}
+
+func (contradictingRegistrar) RegisterNode(context.Context, alloc.NodeRegistration) (int64, error) {
+	return 0, fmt.Errorf("%w: node n1 runs lambda-microvm, but said it runs workspaces", alloc.ErrRegistrationContradicts)
+}
+
+// A REGISTRATION THAT CONTRADICTS ITS BACKEND IS REFUSED FOR GOOD (#1031): the same node and
+// configuration say it again, so it is ErrRefused, which stops the node, never an outage it
+// would retry forever.
+func TestARegistrationThatContradictsItsBackendIsRefused(t *testing.T) {
+	t.Parallel()
+
+	p := testPlane(t, WithRegistrar(contradictingRegistrar{}))
+
+	_, err := p.Register(t.Context(), registerAt(""))
+	if !errors.Is(err, ErrRefused) || !errors.Is(err, alloc.ErrRegistrationContradicts) {
+		t.Fatalf("a registration that contradicts its backend was answered %v, want ErrRefused", err)
+	}
+}

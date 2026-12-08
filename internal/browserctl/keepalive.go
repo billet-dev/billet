@@ -233,10 +233,11 @@ func skipReason(err error) browser.RunReason {
 	switch {
 	case errors.Is(err, alloc.ErrContextLocked), errors.Is(err, alloc.ErrContextNotReady):
 		return browser.RunLocked
-	case errors.Is(err, alloc.ErrAllowedHostsNotEnforced),
+	case errors.Is(err, alloc.ErrAllowedHostsNotEnforced), errors.Is(err, alloc.ErrSessionTooLong),
 		errors.Is(err, alloc.ErrGoldenStale) && !errors.Is(err, alloc.ErrNoCapacity):
-		// A LIST NO HOST ENFORCES (#1031), or every golden no host can restore any more (#1678), is no
-		// room a moment brings back: not run. One stale golden beside one wanting room is no room.
+		// A LIST NO HOST ENFORCES (#1031), a lifetime no host that could run it lets a session live
+		// (ADR-057), or every golden no host can restore any more (#1678), is no room a moment brings
+		// back: not run. One stale golden beside one wanting room is no room.
 		return ""
 	case errors.Is(err, alloc.ErrNoCapacity), errors.Is(err, ErrNoGolden):
 		return browser.RunNoCapacity

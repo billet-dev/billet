@@ -234,6 +234,9 @@ type NodeConfig struct {
 	// project, a fleet and a parameter path that look configured and are consulted
 	// by nothing.
 	CodeBuild *CodeBuildConfig `yaml:"codebuild,omitempty"`
+	// LambdaMicroVM is required when Provider is ProviderLambdaMicroVM, and refused for
+	// every other backend, which nothing else reads.
+	LambdaMicroVM *LambdaMicroVMConfig `yaml:"lambda_microvm,omitempty"`
 	// EBSS3 is the cache store of an AWS site: an ec2 node's, whose volumes it attaches
 	// to its jobs' instances, or a firecracker node's on EC2 (metal, or a nested-virtualisation type), which
 	// attaches them to its own instance and hands them to its guests (ADR-030). EBS carries block
@@ -655,6 +658,10 @@ func (c *Config) testOnlyNodeProvider() error {
 		return testOnlyProviderError("node.provider", c.Node.Provider)
 	}
 
+	if c.Node != nil && c.Node.Provider == ProviderLambdaMicroVM {
+		return lambdaMicroVMUnavailable("node.provider")
+	}
+
 	return nil
 }
 
@@ -996,6 +1003,7 @@ func (c *Config) validateNode() []error {
 	}
 
 	errs = append(errs, c.validateCodeBuildNode()...)
+	errs = append(errs, c.validateLambdaMicroVM()...)
 
 	return errs
 }

@@ -157,7 +157,14 @@ type contextHarness struct {
 func newContextHarness(t *testing.T) *contextHarness {
 	t.Helper()
 
-	h := newHarness(t)
+	return newContextHarnessOn(t, config.ProviderFirecracker)
+}
+
+// newContextHarnessOn is newContextHarness with its host, and so its golden, of provider.
+func newContextHarnessOn(t *testing.T, provider config.ProviderKind) *contextHarness {
+	t.Helper()
+
+	h := newHarnessOn(t, provider)
 	h.wire.answer[nodeapi.CommandBrowserSave] = aSavedProfile
 
 	if err := h.a.RegisterSealingKey(t.Context(), sealingKey, strings.Repeat("a", 64), "operator test"); err != nil {

@@ -1,0 +1,159 @@
+package config
+
+import (
+	"slices"
+	"strings"
+	"testing"
+)
+
+// lambdaMicroVMNode is a lambda-microvm node, complete: refused only as not yet available.
+const lambdaMicroVMNode = `node:
+  name: aws-mvm-1
+  server_addr: 127.0.0.1:7717
+  provider: lambda-microvm
+  state_dir: /var/lib/billet/node
+  max_vcpu: 16
+  max_memory: 32GiB
+  lambda_microvm:
+    region: us-west-2
+`
+
+func lambdaMicroVMConfig(t *testing.T, old, replacement string) string {
+	t.Helper()
+
+	body := strings.Replace(validConfig, firecrackerNode, lambdaMicroVMNode, 1)
+	if !strings.Contains(body, "provider: lambda-microvm") {
+		t.Fatal("the node block in validConfig has changed, so these cases patch nothing")
+	}
+
+	if old == "" {
+		return body
+	}
+
+	patched := strings.Replace(body, old, replacement, 1)
+	if patched == body {
+		t.Fatalf("substituting %q changed nothing; the fixture has drifted", old)
+	}
+
+	return patched
+}
+
+// A LAMBDA-MICROVM NODE IS REFUSED AS NOT YET AVAILABLE, and for nothing else when its block
+// is whole: the one refusal is what keeps a node that would serve nothing from a deployment
+// until its sessions can run (#1031).
+func TestALambdaMicroVMNodeIsRefusedOnlyAsNotYetAvailable(t *testing.T) {
+	t.Parallel()
+
+	_, err := Load(writeConfig(t, lambdaMicroVMConfig(t, "", "")))
+	if err == nil {
+		t.Fatal("a lambda-microvm node loaded")
+	}
+
+	lines := strings.Split(strings.TrimSpace(err.Error()), "\n")
+	if len(lines) != 1 || !strings.Contains(lines[0], `node.provider: provider "lambda-microvm" is not yet available`) {
+		t.Errorf("a whole lambda-microvm node was refused with %q, want only its unavailability", err)
+	}
+
+	var c Config
+	c.Node = &NodeConfig{Provider: ProviderLambdaMicroVM}
+
+	if err := c.ValidateNodeSection(); err == nil || !strings.Contains(err.Error(), "is not yet available") {
+		t.Errorf("the node section alone answered %v, want its unavailability", err)
+	}
+}
+
+// ITS BLOCK IS ITS OWN, AND ITS CAPACITY IS DECLARED: required with the provider, refused
+// without it, and held to a region and to the numbers there is no machine to detect.
+func TestALambdaMicroVMNodesBlockIsHeldToItsRules(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name, old, replacement, want string
+	}{
+		{"no block", "  lambda_microvm:\n    region: us-west-2\n", "", "node.lambda_microvm is required"},
+		{"no region", "    region: us-west-2\n", "    region: \"\"\n", "node.lambda_microvm.region is required"},
+		{"a region misspelled", "region: us-west-2", "region: uswest2", "does not look like an aws region"},
+		{"no vcpu", "  max_vcpu: 16\n", "", "node.max_vcpu is required when provider is lambda-microvm"},
+		{"no memory", "  max_memory: 32GiB\n", "", "node.max_memory is required when provider is lambda-microvm"},
+	} {
+		_, err := Load(writeConfig(t, lambdaMicroVMConfig(t, tc.old, tc.replacement)))
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: %v, want %q", tc.name, err, tc.want)
+		}
+	}
+
+	onFirecracker := strings.Replace(validConfig, firecrackerNode, firecrackerNode+"  lambda_microvm:\n    region: us-west-2\n", 1)
+
+	_, err := Load(writeConfig(t, onFirecracker))
+	if err == nil || !strings.Contains(err.Error(), "node.lambda_microvm is set but this node's provider is firecracker") {
+		t.Errorf("the block on a firecracker node answered %v", err)
+	}
+
+	if _, err := Load(writeConfig(t, validConfig)); err != nil {
+		t.Errorf("the fixture without the block answered %v", err)
+	}
+}
+
+// NO TIER NAMES IT, and no node policy does while it is not yet available.
+func TestNoTierOrNodePolicyNamesALambdaMicroVM(t *testing.T) {
+	t.Parallel()
+
+	tierErrs := Tier{Label: "browsers", Provider: ProviderLambdaMicroVM, VCPU: 1, Memory: GiB}.ProviderErrors("tiers[0]")
+	if !slices.ContainsFunc(tierErrs, func(err error) bool {
+		return strings.Contains(err.Error(), `provider "lambda-microvm" runs an application's browser sessions and no job`)
+	}) {
+		t.Errorf("a tier naming lambda-microvm answered %v", tierErrs)
+	}
+
+	if errs := (Tier{Label: "small", Provider: ProviderFirecracker, VCPU: 1, Memory: GiB}).ProviderErrors("tiers[0]"); slices.ContainsFunc(errs,
+		func(err error) bool { return strings.Contains(err.Error(), "no tier may name it") }) {
+		t.Errorf("a firecracker tier was refused as naming a backend that runs no job: %v", errs)
+	}
+
+	c := Config{Nodes: []NodePolicy{{Name: "aws-mvm-1", Provider: ProviderLambdaMicroVM}}}
+	if errs := c.validateNoTestOnlyBackend(); !slices.ContainsFunc(errs, func(err error) bool {
+		return strings.Contains(err.Error(), `nodes[0]: provider "lambda-microvm" is not yet available`)
+	}) {
+		t.Errorf("a node policy naming lambda-microvm answered %v", errs)
+	}
+}
+
+// WHAT EACH KIND ANSWERS: a lambda-microvm runs no job, buys no shape, runs nothing on its
+// host, and holds workspace computes; the backends that buy shapes are still ec2 and codebuild
+// alone, which the cost queries list (TestTheRemoteProviderListMatchesTheQueries).
+func TestEachProviderKindsAnswers(t *testing.T) {
+	t.Parallel()
+
+	type answers struct{ onHost, jobs, shapes, workspaces bool }
+
+	want := map[ProviderKind]answers{
+		ProviderFirecracker:   {onHost: true, jobs: true, workspaces: true},
+		ProviderTart:          {onHost: true, jobs: true, workspaces: true},
+		ProviderDocker:        {onHost: true, jobs: true, workspaces: true},
+		ProviderSimulated:     {onHost: true, jobs: true, workspaces: true},
+		ProviderEC2:           {jobs: true, shapes: true},
+		ProviderCodeBuild:     {jobs: true, shapes: true},
+		ProviderLambdaMicroVM: {workspaces: true},
+	}
+
+	if len(want) != len(allProviders) {
+		t.Fatalf("this table holds %d kinds and billet has %d", len(want), len(allProviders))
+	}
+
+	for _, p := range allProviders {
+		got := answers{p.RunsOnHost(), p.RunsJobs(), p.BuysShapes(), p.HoldsWorkspaceComputes()}
+		if got != want[p] {
+			t.Errorf("%s answers %+v, want %+v", p, got, want[p])
+		}
+	}
+
+	if got := RemoteProviders(); !slices.Equal(got, []ProviderKind{ProviderEC2, ProviderCodeBuild}) {
+		t.Errorf("RemoteProviders() = %v", got)
+	}
+
+	// AN UNKNOWN KIND RUNS JOBS AND BUYS SHAPES: the direction that charges a lease the shape.
+	if unknown := ProviderKind("future"); !unknown.RunsJobs() || !unknown.BuysShapes() || unknown.HoldsWorkspaceComputes() {
+		t.Errorf("an unknown kind answers jobs=%t shapes=%t workspaces=%t", unknown.RunsJobs(), unknown.BuysShapes(),
+			unknown.HoldsWorkspaceComputes())
+	}
+}
