@@ -24,13 +24,15 @@ func cephHealthScript(t *testing.T, stateDir string) string {
 
 	script := string(body)
 	for from, to := range map[string]string{
-		"{{ billet_alert_from | quote }}":            "from@example.com",
-		"{{ billet_alert_email | quote }}":           "to@example.com",
-		"{{ billet_ceph_wear_alert_percent | int }}": "80",
-		"state_dir=/var/lib/billet/health":           "state_dir='" + stateDir + "'",
-		"nvme_class=/sys/class/nvme":                 "nvme_class='" + filepath.Join(stateDir, "no-nvme") + "'",
-		cephHealthSingleCopyPools:                    "'billet-cache'",
-		cephHealthFallbackFile:                       "fallback_file='" + filepath.Join(stateDir, "node", "root-pool-fallback.json") + "'",
+		"{{ billet_alert_from | quote }}":              "from@example.com",
+		"{{ billet_alert_email | quote }}":             "to@example.com",
+		"{{ billet_ceph_wear_alert_percent | int }}":   "80",
+		"state_dir=/var/lib/billet/health":             "state_dir='" + stateDir + "'",
+		"nvme_class=/sys/class/nvme":                   "nvme_class='" + filepath.Join(stateDir, "no-nvme") + "'",
+		cephHealthSingleCopyPools:                      "'billet-cache'",
+		cephHealthFallbackFile:                         "fallback_file='" + filepath.Join(stateDir, "node", "root-pool-fallback.json") + "'",
+		cephHealthNodeBackupAlert:                      "node_backup_alert=no",
+		"node_backup_dir=/var/lib/billet/node-backups": "node_backup_dir='" + filepath.Join(stateDir, "node-backups") + "'",
 	} {
 		if !strings.Contains(script, from) {
 			t.Fatalf("the template no longer contains %q", from)
@@ -65,6 +67,10 @@ const cephHealthSingleCopyPools = "{{ (([billet_ceph_image_pool] if (billet_ceph
 // where no record is, and tests/ceph-wear-alert.yml runs the section itself.
 const cephHealthFallbackFile = "fallback_file={{ ((((billet_effective_config | default({}, true)).get('node') or {})" +
 	".get('state_dir') or '/var/lib/billet/node') ~ '/root-pool-fallback.json') | quote }}"
+
+// cephHealthNodeBackupAlert is the template's switch for a node host's backup alert
+// (#1696), off here: tests/ceph-wear-alert.yml runs the section itself.
+const cephHealthNodeBackupAlert = "node_backup_alert={{ (billet_node_backup_timer | default(false) | bool) | ternary('yes', 'no') }}"
 
 const (
 	healthOK       = "HEALTH_OK\n"

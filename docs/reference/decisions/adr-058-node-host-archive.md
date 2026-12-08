@@ -23,7 +23,7 @@ Accepted, 2026-12-06. Issue #1574, for [#707](https://github.com/billet-dev/bill
 ## Consequences
 
 - The reference node's operator page is [Losing a node's system drive](../../operating/losing-a-node-system-drive.md), with the order of restore, converge, the cluster's health, the images and `billet check`, and the measured time of each.
-- The backup stops the cluster's only monitor for well under a second once a day, between 02:00 and 05:00 UTC; new RBD maps and clones wait for it, and I/O already in flight does not.
+- The backup stops the cluster's only monitor for well under a second once a night, between 02:00 and 05:00 UTC; new RBD maps and clones wait for it, and I/O already in flight does not. Since #1696 its timer asks every half hour of that window and the backup skips while an archive under 20 hours old exists, because one calendar time a night skipped the night whenever the timer was started after it (measured on systemd 255, 2026-12-08).
 - The units are packaged and not enabled, and the host role enables the timer only under `billet_node_backup_timer`.
 - A root pool's drive that survives a system drive is wiped and made a pool again; the node's reclaim releases the old origins under its prefix, which no volume it records reads.
 - The measurement is [the restore record](../records/node-host-restore.md).
