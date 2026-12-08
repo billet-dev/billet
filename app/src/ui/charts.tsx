@@ -44,6 +44,55 @@ export function RangeBar({ range, top, tone = colors.accent, label }: { range: R
   );
 }
 
+// figure is a duration the API gave as a length to draw: a positive number, and nothing for a
+// null or one at or below zero.
+export function figure(ms: number | null | undefined): number {
+  return ms !== null && ms !== undefined && ms > 0 ? ms : 0;
+}
+
+// drawable says a job's bar can be drawn: its wait is recorded, since its run starts where its wait
+// ends. A wait a little below zero is recorded (GitHub's clock and billet's meet there) and drawn
+// as none.
+export function drawable(wait: number | null | undefined): boolean {
+  return wait !== null && wait !== undefined;
+}
+
+// spanTop is the longest wait and run together among the jobs whose bar is drawn, the end of the
+// scale their bars share.
+export function spanTop(spans: { wait: number | null | undefined; run: number | null | undefined }[]): number {
+  return spans.reduce((top, s) => (drawable(s.wait) ? Math.max(top, figure(s.wait) + figure(s.run)) : top), 0);
+}
+
+// WaitRunBar draws one job's wait and then its run, each as the API counted it, on a scale shared
+// with its neighbours: the wait thin in the waiting colour, the run thick in the job's own. A run
+// starts where its wait ends, so a wait not recorded draws no bar at all: a run drawn from the start
+// would read as a wait of none.
+export function WaitRunBar({
+  wait,
+  run,
+  top,
+  tone,
+}: {
+  wait: number | null | undefined;
+  run: number | null | undefined;
+  top: number;
+  tone: string;
+}) {
+  const waited = drawable(wait);
+  const w = waited ? share(figure(wait), top) : 0;
+  const r = waited ? Math.min(100 - w, share(figure(run), top)) : 0;
+
+  return (
+    <View style={styles.bar}>
+      <svg width="100%" height={8} viewBox="0 0 100 8" preserveAspectRatio="none" aria-hidden>
+        <rect x={0} y={3} width={100} height={2} rx={1} style={{ fill: colors.line }} />
+        {w > 0 ? <rect data-part="wait" x={0} y={2} width={w} height={4} style={{ fill: colors.warn }} /> : null}
+        {r > 0 ? <rect data-part="run" x={w} y={0.5} width={r} height={7} style={{ fill: tone }} /> : null}
+      </svg>
+    </View>
+  );
+}
+
 // RangeKey names the bar's three shades once, beside the charts it reads.
 export function RangeKey({ tone = colors.accent }: { tone?: string }) {
   const swatch = (opacity: number, word: string) => (

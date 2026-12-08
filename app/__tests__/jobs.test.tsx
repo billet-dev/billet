@@ -77,7 +77,18 @@ describe("the jobs list", () => {
     cp.stage(list, 200, { jobs: [aJob({ job_name: "e2e", state: "finished", result: "failed" })], next_cursor: "" });
     await render(<JobsScreen api={cp.api} ask={(c) => answer(c)} now={() => now} />);
     await screen.findByText("e2e");
-    const tree = JSON.stringify(screen.toJSON());
+    // THE JOB'S OWN ROW, since the legend beside the list draws a success's colour too.
+    const rows: unknown[] = [];
+    const walk = (n: unknown) => {
+      if (!n || typeof n !== "object") return;
+      if (Array.isArray(n)) return n.forEach(walk);
+      const node = n as { props: Record<string, unknown>; children: unknown };
+      if (node.props.role === "link" && String(node.props.href).startsWith("/jobs/0")) rows.push(node);
+      walk(node.children);
+    };
+    walk(screen.toJSON());
+    expect(rows).toHaveLength(1);
+    const tree = JSON.stringify(rows[0]);
     expect(tree).toContain('"type":"svg"');
     expect(tree).toContain("var(--b-bad)");
     expect(tree).not.toContain("var(--b-ok)");

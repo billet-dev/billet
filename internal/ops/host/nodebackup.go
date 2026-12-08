@@ -77,7 +77,21 @@ type nodeBackupOptions struct {
 	configPath string
 	out        string
 	noUpload   bool
+	// unlessNewerThan, when set, skips the run while the directory --out is made in holds
+	// an archive taken within it (#1696).
+	unlessNewerThan time.Duration
 }
+
+// nodeBackupStale is the age past which `billet check` warns of a node's host backup: a
+// day, and the night's window its timer runs in (slots from 02:00 to 04:30 UTC, each
+// spread by up to 25 minutes, so a night's run can come as late as 04:55), rounded up
+// (#1696).
+const nodeBackupStale = 27 * time.Hour
+
+// nodeBackupSkew is how far ahead of this host's clock an archive may be dated and still
+// be judged by its age; one dated later is could-not-tell (a clock stepped back, or a
+// manifest written elsewhere).
+const nodeBackupSkew = 5 * time.Minute
 
 // NodeBackup is `billet node backup`: an archive of this node's host, taken for the day
 // its only system drive dies (#1574).
@@ -87,6 +101,9 @@ func NodeBackup(ctx context.Context, env cli.Env, args []string) error {
 	out := flags.String("out", "", "the directory to write the archive to (created, must be empty)")
 	noUpload := flags.Bool("no-upload", false,
 		"write the archive and do NOT copy it to backup.s3, even though the config names one")
+	unlessNewerThan := flags.Duration("unless-newer-than", 0,
+		"do nothing while the directory --out is made in holds an archive taken within this long "+
+			"(the timer's slots ask every half hour of the night's window, and one run a night is the aim)")
 
 	if err := cli.Parse(flags, args); err != nil {
 		return err
@@ -96,8 +113,12 @@ func NodeBackup(ctx context.Context, env cli.Env, args []string) error {
 		return errors.New("billet node backup needs --out <dir>, a directory to write the archive to")
 	}
 
-	return runNodeBackup(ctx, env, nodeBackupOptions{configPath: *cfgPath, out: *out, noUpload: *noUpload},
-		defaultNodeDirs, execCommands{}, time.Now)
+	if *unlessNewerThan < 0 {
+		return errors.New("billet node backup: --unless-newer-than is a duration of zero or more")
+	}
+
+	return runNodeBackup(ctx, env, nodeBackupOptions{configPath: *cfgPath, out: *out, noUpload: *noUpload,
+		unlessNewerThan: *unlessNewerThan}, defaultNodeDirs, execCommands{}, time.Now)
 }
 
 func runNodeBackup(ctx context.Context, env cli.Env, o nodeBackupOptions, paths nodeDirs, cmd hostCommands,
@@ -126,6 +147,13 @@ func runNodeBackup(ctx context.Context, env cli.Env, o nodeBackupOptions, paths 
 	dest, err := filepath.Abs(o.out)
 	if err != nil {
 		return fmt.Errorf("resolve --out %s: %w", o.out, err)
+	}
+
+	// A RUN THIS NIGHT ALREADY TOOK, before the monitor is touched: the timer asks at every
+	// slot of the night's window so a host that boots or whose timer is started in it still
+	// gets one (#1696), and only the first that finds no recent archive runs.
+	if o.unlessNewerThan > 0 && nightAlreadyTaken(ctx, env, cfg, paths, dest, o.unlessNewerThan, now()) {
+		return nil
 	}
 
 	ceph, err := findCeph(paths)
@@ -680,20 +708,94 @@ func pruneNodeArchives(ctx context.Context, env cli.Env, store hostStore, dest s
 	}
 }
 
-// reportNodeBackupAge names the newest archive in the packaged node backup directory and
-// its age, on a host that has the directory, and warns past two missed daily runs: a
-// timer that stopped firing looks exactly like one that works. ADVISORY: it decides
-// nothing, and an archive it cannot read is not one that is missing.
-func reportNodeBackupAge(env cli.Env, dir string, now time.Time) {
-	entries, err := os.ReadDir(dir)
+// nightAlreadyTaken answers whether an archive beside dest makes this run needless: the
+// newest, taken within bound and not dated past this host's clock, verifies whole, and,
+// where the configuration names a bucket, the bucket holds it, asked as the prune asks
+// (an archive whose upload failed is kept and said, and nothing uploads it later). Every
+// could-not-tell (a directory or an archive that does not read, a bucket that does not
+// answer) is no: a backup too many inside the window costs a second of the monitor, one
+// too few costs the night.
+func nightAlreadyTaken(
+	ctx context.Context, env cli.Env, cfg *config.Config, paths nodeDirs, dest string, bound time.Duration,
+	now time.Time,
+) bool {
+	dir := filepath.Dir(dest)
 
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		return
+	name, at, err := newestNodeArchive(dir)
+
+	switch age := now.Sub(at); {
 	case err != nil:
-		fmt.Fprintf(env.Stdout, "node bkp UNCHECKED: %s: %v\n", dir, err)
+		fmt.Fprintf(env.Stdout, "backup   could not read the archives beside %s (%v); taking one\n", dest, err)
 
-		return
+		return false
+	case name == "" || age >= bound:
+		return false
+	case age < -nodeBackupSkew:
+		fmt.Fprintf(env.Stdout, "backup   newest archive %s is dated %s after this host's clock; taking one\n", name,
+			(-age).Round(time.Minute))
+
+		return false
+	}
+
+	// VERIFIED WHOLE, every group read against its digests, once a slot that skips.
+	a, err := hostarchive.Open(filepath.Join(dir, name))
+	if err != nil {
+		fmt.Fprintf(env.Stdout, "backup   newest archive %s does not verify (%v); taking one\n", name, err)
+
+		return false
+	}
+
+	store, configured, err := openNodeArchiveStore(cfg, paths)
+	if err != nil {
+		fmt.Fprintf(env.Stdout, "backup   could not ask the bucket whether it holds %s (%v); taking one\n", name, err)
+
+		return false
+	}
+
+	if configured {
+		s3, ok := store.(hostStore)
+		if !ok {
+			fmt.Fprintf(env.Stdout, "backup   the archive store cannot hold a node host's archives; taking one\n")
+
+			return false
+		}
+
+		held, err := a.HeldBy(ctx, s3, s3.HostPrefix(a.Manifest.Deployment, a.Manifest.Node)+a.Name())
+		if errors.Is(err, archivestore.ErrNoSuchObject) {
+			held, err = false, nil
+		}
+
+		switch {
+		case err != nil:
+			fmt.Fprintf(env.Stdout, "backup   could not ask the bucket whether it holds newest archive %s (%v); "+
+				"taking one\n", name, err)
+
+			return false
+		case !held:
+			fmt.Fprintf(env.Stdout, "backup   the bucket does not hold newest archive %s; taking one\n", name)
+
+			return false
+		}
+	}
+
+	fmt.Fprintf(env.Stdout, "skip     newest archive %s is %s old, within --unless-newer-than %s\n", name,
+		now.Sub(at).Round(time.Minute), bound)
+
+	return true
+}
+
+// newestNodeArchive names the newest archive under dir and when it was taken, by each
+// archive's own manifest; an archive whose manifest cannot be read is skipped, and a
+// directory that does not exist holds none. An error is a directory that could not be
+// read, which is could not tell, never none.
+func newestNodeArchive(dir string) (string, time.Time, error) {
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", time.Time{}, nil
+	}
+
+	if err != nil {
+		return "", time.Time{}, err
 	}
 
 	var (
@@ -717,12 +819,36 @@ func reportNodeBackupAge(env cli.Env, dir string, now time.Time) {
 		}
 	}
 
+	return newest, newestAt, nil
+}
+
+// reportNodeBackupAge names the newest archive in the packaged node backup directory and
+// its age, on a host that has the directory, and warns past a day and the night's window
+// (nodeBackupStale): a timer that stopped firing, or a host down for the whole window,
+// looks exactly like one that works. ADVISORY: it decides nothing, and an archive it
+// cannot read is not one that is missing.
+func reportNodeBackupAge(env cli.Env, dir string, now time.Time) {
+	if _, err := os.Stat(dir); errors.Is(err, fs.ErrNotExist) {
+		return
+	}
+
+	newest, newestAt, err := newestNodeArchive(dir)
+	if err != nil {
+		fmt.Fprintf(env.Stdout, "node bkp UNCHECKED: %s: %v\n", dir, err)
+
+		return
+	}
+
 	switch age := now.Sub(newestAt); {
 	case newest == "":
 		fmt.Fprintf(env.Stdout, "node bkp no archive under %s; the node's host has no backup\n", dir)
-	case age > localBackupStale:
-		fmt.Fprintf(env.Stdout, "node bkp newest archive %s is %s old, past two daily runs; "+
-			"billet-node-backup.timer may have stopped firing\n", newest, age.Round(time.Hour))
+	case age < -nodeBackupSkew:
+		fmt.Fprintf(env.Stdout, "node bkp UNCHECKED: newest archive %s is dated %s after this host's clock\n", newest,
+			(-age).Round(time.Minute))
+	case age > nodeBackupStale:
+		fmt.Fprintf(env.Stdout, "node bkp newest archive %s is %s old, past a day and the night's window; "+
+			"the host missed a night's backup, or billet-node-backup.timer stopped firing\n", newest,
+			age.Round(time.Minute))
 	default:
 		fmt.Fprintf(env.Stdout, "node bkp newest archive %s, %s old\n", newest, age.Round(time.Minute))
 	}
