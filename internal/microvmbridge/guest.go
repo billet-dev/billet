@@ -90,11 +90,18 @@ func (b *Bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// A PLACE TAKEN IS GIVEN BACK on every path, a panic's included, and only once the
-	// connection is closed: one closing still counts against the MicroVM's connections.
+	// connection is closed: one closing still counts against the MicroVM's connections, and
+	// net/http never closes a connection it handed over.
+	var conn *websocket.Conn
+
 	admitted := false
 
 	defer func() {
 		if !admitted {
+			if conn != nil {
+				conn.Drop()
+			}
+
 			b.unpend()
 		}
 
@@ -108,8 +115,13 @@ func (b *Bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	class, code := b.hello(ctx, conn)
 	if code != 0 {
-		conn.CloseBy(code, "refused", time.Now().Add(refuseClose))
+		conn.CloseBy(code, "", time.Now().Add(refuseClose))
 
+		return
+	}
+
+	// NOT READ, OR NOT WELCOMED: dropped with no code, as the deferred drop does.
+	if class == 0 {
 		return
 	}
 
@@ -181,15 +193,16 @@ func (b *Bridge) forget(class Class, session *mux.Session) {
 }
 
 // hello reads and judges a connection's hello and answers its welcome, within the hello's
-// wait: the class it was admitted as, or the code to close it with. A wait that ends closes
-// the connection with no code, which the node takes as could-not-tell, never as a refusal.
+// wait: the class it was admitted as, the code to close it with for a hello read whole and
+// judged, or neither, for a hello not read or a welcome not written, which closes with no
+// code: the node takes that as could-not-tell, never as a refusal.
 func (b *Bridge) hello(ctx context.Context, conn *websocket.Conn) (Class, int) {
 	ctx, cancel := context.WithTimeout(ctx, b.opts.helloWait())
 	defer cancel()
 
 	msg, err := conn.ReadMessage(ctx)
 	if err != nil {
-		return 0, CloseMalformed
+		return 0, 0
 	}
 
 	if len(msg) != helloSize || msg[0] != helloVersion {
@@ -207,7 +220,7 @@ func (b *Bridge) hello(ctx context.Context, conn *websocket.Conn) (Class, int) {
 	}
 
 	if err := conn.WriteMessage(ctx, []byte{welcome}); err != nil {
-		return 0, CloseMalformed
+		return 0, 0
 	}
 
 	return class, 0

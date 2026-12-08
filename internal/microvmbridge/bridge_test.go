@@ -127,6 +127,10 @@ func (g bridged) raw(t *testing.T, msgs ...[]byte) (int, int, time.Duration) {
 		}
 	}
 
+	// A BRIDGE THAT NEVER CLOSES fails the test within its bound rather than hanging it.
+	stop := time.AfterFunc(10*time.Second, func() { _ = stream.Close() })
+	defer stop.Stop()
+
 	got, err := io.ReadAll(stream)
 
 	return len(got), websocket.CloseCode(err), time.Since(began)
@@ -319,8 +323,14 @@ func TestADialTellsItsRefusals(t *testing.T) {
 func TestADialGoesOnlyToWSSAndFollowsNoRedirect(t *testing.T) {
 	t.Parallel()
 
-	if _, err := Dial(t.Context(), "ws://127.0.0.1:1"+Path, nil, nil, Interactive, secret, Options{}); err == nil {
-		t.Error("ws:// was dialled")
+	var plain atomic.Int32
+
+	open := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { plain.Add(1) }))
+	t.Cleanup(open.Close)
+
+	if _, err := Dial(t.Context(), "ws"+strings.TrimPrefix(open.URL, "http")+Path, nil, nil, Interactive, secret,
+		Options{}); err == nil || plain.Load() != 0 {
+		t.Errorf("ws:// was dialled: %v, %d requests", err, plain.Load())
 	}
 
 	var reached atomic.Bool
@@ -567,7 +577,8 @@ func TestTheNodePingsAtItsInterval(t *testing.T) {
 func TestCloseEndsEveryConnectionAtOnce(t *testing.T) {
 	t.Parallel()
 
-	g := serve(t, &engine{block: true}, Options{HelloWait: time.Minute})
+	e := &engine{block: true}
+	g := serve(t, e, Options{HelloWait: time.Minute})
 
 	bulk, err := g.dial(t, Bulk, secret)
 	if err != nil {
@@ -580,6 +591,13 @@ func TestCloseEndsEveryConnectionAtOnce(t *testing.T) {
 	}
 
 	go func() { _, _ = interactive.Open(t.Context(), []byte(StreamCDP)) }() //nolint:errcheck // the close ends it
+
+	// THE ENGINE'S DIAL HAS BEGUN, and blocks, before the close.
+	for began := time.Now(); e.count() == 0; time.Sleep(10 * time.Millisecond) {
+		if time.Since(began) > 10*time.Second {
+			t.Fatal("the engine was never dialled")
+		}
+	}
 
 	waiting, _, err := websocket.Dial(t.Context(), g.url, Subprotocol, nil, g.client) //nolint:bodyclose // the stream's Close ends it
 	if err != nil {
@@ -658,9 +676,35 @@ func TestOnlyTheBridgesPathAndSubprotocolAreAnswered(t *testing.T) {
 func TestTheBridgesServerIsBounded(t *testing.T) {
 	t.Parallel()
 
-	srv := NewBridge([sha256.Size]byte{}, (&engine{}).dial, Options{HelloWait: 3 * time.Second}).Server(":0")
+	srv := NewBridge([sha256.Size]byte{}, (&engine{}).dial, Options{HelloWait: 3 * time.Second}).Server("")
 	if srv.ReadHeaderTimeout != 3*time.Second || srv.IdleTimeout != 3*time.Second || srv.MaxHeaderBytes != 8<<10 {
 		t.Errorf("%+v", srv)
+	}
+
+	// NO CONNECTION KEPT ALIVE after an answer that is not an upgrade.
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	go func() { _ = srv.Serve(ln) }() //nolint:errcheck // the test's close ends it
+
+	t.Cleanup(func() { _ = srv.Close() })
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+ln.Addr().String()+"/", http.NoBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_ = resp.Body.Close()
+
+	if !resp.Close {
+		t.Error("the connection was kept alive")
 	}
 }
 
