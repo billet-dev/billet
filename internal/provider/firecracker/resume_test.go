@@ -710,8 +710,14 @@ func TestAResumeGivesItsGuestItsHomeBeforeItWakes(t *testing.T) {
 		r.receiver.mu.Unlock()
 
 		// ITS WAY OUT IS OPEN FOR THE PUSHES BEFORE THE WAKE, its home reached through it, though
-		// it is recorded released only once woken.
-		if res, err := resourcesOf(r.p.jailFor(theResumed)); err == nil && !res.Released && resumeOpened(res) {
+		// it is recorded released only once woken: the rules last put in force in its namespace
+		// open it, over a record that says so.
+		r.wsHost.mu.Lock()
+		scripts := slices.Clone(r.wsHost.insideScripts)
+		r.wsHost.mu.Unlock()
+
+		if res, err := resourcesOf(r.p.jailFor(theResumed)); err == nil && !res.Released && resumeOpened(res) &&
+			len(scripts) > 0 && wayOut(scripts[len(scripts)-1]) {
 			openedAtWake = true
 		}
 	}
@@ -732,7 +738,8 @@ func TestAResumeGivesItsGuestItsHomeBeforeItWakes(t *testing.T) {
 	}
 
 	if !openedAtWake {
-		t.Error("the guest was given its home with its network not recorded opened for its resume")
+		t.Error("the guest was given its home with its namespace's way out not open, or not recorded opened " +
+			"for its resume")
 	}
 
 	if res, err := resourcesOf(r.p.jailFor(theResumed)); err != nil || res.MountedHome != mountedHomeOf(home) {

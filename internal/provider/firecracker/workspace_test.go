@@ -525,6 +525,7 @@ func workspaceHarness(t *testing.T, opts ...egress.Option) (*harness, *workspace
 
 	w := &workspaceHost{aliases: map[string]string{}, kernel: k}
 	ns := &fakeNS{path: "/proc/4242/fd/9"}
+	h.wsHost = w
 
 	k.onScript = func(script string) {
 		if strings.Contains(script, "add chain inet billet_egress_routed job_"+theInstance) {
