@@ -42,28 +42,40 @@ func processes() ([]int, error) {
 	return pids, nil
 }
 
-// procShowsAll refuses a /proc that may hide a process, as this process's mountinfo says.
+// procShowsAll refuses a /proc that may hide a process: the mount /proc resolves to, named by
+// its mount id, as this process's mountinfo describes it.
 func procShowsAll() error {
+	var st unix.Statx_t
+	if err := unix.Statx(unix.AT_FDCWD, "/proc", 0, unix.STATX_MNT_ID, &st); err != nil {
+		return fmt.Errorf("the mount at /proc: %w", err)
+	}
+
+	if st.Mask&unix.STATX_MNT_ID == 0 {
+		return errors.New("the kernel named no mount for /proc")
+	}
+
 	f, err := os.Open("/proc/self/mountinfo")
 	if err != nil {
 		return err
 	}
 	defer f.Close()
 
-	return procMountShowsAll(f)
+	return procMountShowsAll(f, st.Mnt_id)
 }
 
-// procMountShowsAll judges the mount on top at /proc, the last mountinfo lists there (mounts
-// are listed in the order they were made): it must be procfs, with no super option naming
-// hidepid other than off or 0, nor subset.
-func procMountShowsAll(mountinfo io.Reader) error {
+// procMountShowsAll judges the mount id names, the one /proc resolves to (never the last
+// listed there: a mount moved keeps its place in the list): it must be procfs at /proc, with
+// no super option naming hidepid other than off or 0, nor subset.
+func procMountShowsAll(mountinfo io.Reader, id uint64) error {
 	var top []string
 
 	s := bufio.NewScanner(mountinfo)
 	for s.Scan() {
 		// mountinfo: id parent major:minor root mountpoint options ... - fstype source super.
 		before, after, ok := strings.Cut(s.Text(), " - ")
-		if fields := strings.Fields(before); ok && len(fields) >= 5 && fields[4] == "/proc" {
+		fields := strings.Fields(before)
+
+		if ok && len(fields) >= 5 && fields[0] == strconv.FormatUint(id, 10) && fields[4] == "/proc" {
 			top = strings.Fields(after)
 		}
 	}

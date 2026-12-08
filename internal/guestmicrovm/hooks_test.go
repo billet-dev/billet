@@ -15,6 +15,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/junioryono/billet/internal/kmsg"
 )
 
 const (
@@ -797,6 +799,68 @@ func TestAStalledRunBodyIsCutAtItsBound(t *testing.T) {
 
 	if !strings.Contains(string(answer), "400") || len(h.s.started) != 0 {
 		t.Errorf("a stalled body was answered %q, started %d", answer, len(h.s.started))
+	}
+}
+
+// A PROOF THE KERNEL DELIVERS PAST THE SERVER'S READ BOUND IS WAITED FOR, within its own: the
+// connection's context, which that bound ends once the body is read, does not end the proof.
+func TestAProofPastTheReadBoundIsWaitedFor(t *testing.T) {
+	t.Parallel()
+
+	h := newHooks(t)
+	h.call(t, "ready", "")
+	h.a.wait = bodyWait + 5*time.Second
+
+	deliverAt := time.Now().Add(bodyWait + time.Second)
+	h.k.records = func() []kmsg.Record {
+		if time.Now().Before(deliverAt) {
+			return captured()
+		}
+
+		h.k.gen.Store(2)
+
+		return append(captured(), restored()...)
+	}
+
+	srv := httptest.NewUnstartedServer(h.a.Handler())
+	srv.Config = h.a.Server("")
+	srv.Start()
+	t.Cleanup(srv.Close)
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL+HooksPath+"run",
+		strings.NewReader(runBody(t, h.payload())))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_ = resp.Body.Close() //nolint:errcheck // the status is the assertion
+
+	if resp.StatusCode != http.StatusOK || len(h.s.started) != 1 {
+		t.Errorf("a proof delivered past the read bound = %d, started %d", resp.StatusCode, len(h.s.started))
+	}
+}
+
+// A START THAT FAILED LEAVES NOTHING OF THE FORK'S: its machine id and marker are removed with
+// its state.
+func TestAFailedStartLeavesNoState(t *testing.T) {
+	t.Parallel()
+
+	h := newHooks(t)
+	h.s.fail = errors.New("the engine did not start")
+	h.call(t, "ready", "")
+	h.restore()
+
+	if code := h.call(t, "run", runBody(t, h.payload())); code != http.StatusInternalServerError {
+		t.Fatalf("/run with a failed start = %d", code)
+	}
+
+	if _, err := os.Stat(h.dir); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a failed start left the fork's state: %v", err)
 	}
 }
 

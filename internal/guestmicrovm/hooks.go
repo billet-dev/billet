@@ -272,7 +272,9 @@ func (a *Agent) run(w http.ResponseWriter, r *http.Request) {
 
 	a.ranWith, a.ranCode = payload.Digest, http.StatusInternalServerError
 
-	started, err := a.prove(r.Context(), look, payload)
+	// UNDER A CONTEXT THE CONNECTION CANNOT END: the server's read bound ends a request's
+	// own once its body is read, and the proof is bounded by its own wait.
+	started, err := a.prove(context.WithoutCancel(r.Context()), look, payload)
 	if err != nil {
 		// NOTHING OF THE FORK'S IS LEFT by a run that could not prove it.
 		a.refuse(w, a.ranCode, "run", errors.Join(err, a.remove(a.dir)))
@@ -288,7 +290,8 @@ func (a *Agent) run(w http.ResponseWriter, r *http.Request) {
 	if err := a.session.Start(ctx, started); err != nil {
 		// A START THAT FAILED IS ENDED HERE, whatever it began: the marker first, then the
 		// session stopped.
-		a.refuse(w, a.ranCode, "run", errors.Join(fmt.Errorf("start the session: %w", err), a.stop(r.Context())))
+		a.refuse(w, a.ranCode, "run", errors.Join(fmt.Errorf("start the session: %w", err), a.stop(r.Context()),
+			a.remove(a.dir)))
 
 		return
 	}
