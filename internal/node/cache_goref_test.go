@@ -858,9 +858,9 @@ func TestACouldNotTellDecidesNoGoKeyAfterTheWaitIsSpent(t *testing.T) {
 	service.SetAuthorityReader(plane)
 
 	session := service.sessionOf(instance)
-	session.mu.Lock()
+	session.authorityMu.Lock()
 	session.bindingWaited = true
-	session.mu.Unlock()
+	session.authorityMu.Unlock()
 
 	if code := putNaming(t, service, token, "first", "99"); code != http.StatusServiceUnavailable {
 		t.Fatalf("PUT on a could-not-tell = %d; want a miss", code)
@@ -872,8 +872,11 @@ func TestACouldNotTellDecidesNoGoKeyAfterTheWaitIsSpent(t *testing.T) {
 
 	// THE RETRY'S TIME, and the unproven answer's, passed.
 	session.mu.Lock()
-	session.goRefRetryAt, session.unprovenUntil = time.Time{}, time.Time{}
+	session.goRefRetryAt = time.Time{}
 	session.mu.Unlock()
+	session.authorityMu.Lock()
+	session.unprovenUntil = time.Time{}
+	session.authorityMu.Unlock()
 
 	if code := putNaming(t, service, token, "second", "99"); code != http.StatusOK {
 		t.Fatalf("PUT once the job is bound = %d", code)
@@ -943,9 +946,9 @@ func TestAGoKeyIsNotAskedAgainBeforeItsRetry(t *testing.T) {
 	service.SetAuthorityReader(failing)
 
 	session := service.sessionOf(instance)
-	session.mu.Lock()
+	session.authorityMu.Lock()
 	session.bindingWaited = true
-	session.mu.Unlock()
+	session.authorityMu.Unlock()
 
 	for i := range 3 {
 		if code := putObject(t, service, token, "object "+string(rune('a'+i))); code != http.StatusServiceUnavailable {
@@ -1023,9 +1026,9 @@ func TestAGoKeyThatCannotBeToldIsTheDefaultBranchsInTheEnd(t *testing.T) {
 	service.SetAuthorityReader(&fakeAuthority{err: errors.New("the control plane did not answer")})
 
 	session := service.sessionOf(instance)
-	session.mu.Lock()
+	session.authorityMu.Lock()
 	session.bindingWaited = true
-	session.mu.Unlock()
+	session.authorityMu.Unlock()
 
 	for i := range goRefTriesMax {
 		code := putObject(t, service, token, "object "+string(rune('a'+i)))
@@ -1041,6 +1044,13 @@ func TestAGoKeyThatCannotBeToldIsTheDefaultBranchsInTheEnd(t *testing.T) {
 
 	if !slices.Equal(storage.read, []string{goDefaultKey}) {
 		t.Fatalf("read %v; want the default branch's", storage.read)
+	}
+
+	// A PULL REQUEST'S JOB KEYED SO PUBLISHES NOTHING to the default branch's.
+	endSession(t, service, instance, pullAuthority(pr7Ref))
+
+	if len(storage.publishedKeys) != 0 {
+		t.Fatalf("a pull request's Go volume on the default branch's key published %v", storage.publishedKeys)
 	}
 }
 
@@ -1058,5 +1068,50 @@ func TestAGoVolumeWithNoPlaneToAskIsTheDefaultBranchs(t *testing.T) {
 
 	if !slices.Equal(storage.read, []string{goDefaultKey}) {
 		t.Fatalf("read %v; want the default branch's", storage.read)
+	}
+}
+
+// A GO KEY'S COULD-NOT-TELL STANDS NOTHING FOR THE JOB'S ACTIONS CACHE (#1720): with the
+// binding's wait spent, an unbound answer to a ref-scoped read is not the job's to keep, so
+// its next Actions cache call asks, and is served once the job is bound.
+func TestAGoKeysCouldNotTellStandsNothingForTheActionsCache(t *testing.T) {
+	t.Parallel()
+
+	storage := newRefStore(map[string]string{goDefaultKey: "g-main"})
+	service, _, token, instance, _ := goRefService(t, storage, pullAuthority(pr7Ref))
+	plane := &hintedPlane{run: 31, boundAfter: 1}
+	service.SetAuthorityReader(plane)
+
+	session := service.sessionOf(instance)
+	session.authorityMu.Lock()
+	session.bindingWaited = true
+	session.authorityMu.Unlock()
+
+	if code := putNaming(t, service, token, "an object", "99"); code != http.StatusServiceUnavailable {
+		t.Fatalf("PUT on a could-not-tell = %d; want a miss", code)
+	}
+
+	if _, disposition := service.actionsKeysForCall(t.Context(), session, authorityCall{}); disposition != "" {
+		t.Fatalf("the Actions cache call after it was %q; want it asked and served", disposition)
+	}
+}
+
+// AN ANSWER ABOUT ANOTHER LEASE DECIDES NO GO KEY (#1720): it names a job, but not this
+// session's, so it could not tell about this one.
+func TestAnAnswerAboutAnotherLeaseDecidesNoGoKey(t *testing.T) {
+	t.Parallel()
+
+	another := forkAuthority()
+	another.LeaseID = "another-lease"
+
+	storage := newRefStore(map[string]string{goDefaultKey: "g-main"})
+	service, _, token, instance, _ := goRefService(t, storage, another)
+
+	if code := putObject(t, service, token, "an object"); code != http.StatusServiceUnavailable {
+		t.Fatalf("PUT on another lease's answer = %d; want a miss", code)
+	}
+
+	if ref := service.sessionOf(instance).goRef.Load(); ref != nil {
+		t.Fatalf("another lease's answer decided the key %q", *ref)
 	}
 }

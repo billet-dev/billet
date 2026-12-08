@@ -599,8 +599,9 @@ var errGoRefDeciding = errors.New("the Go cache's key is still being decided")
 // the thousand and the volume's key is decided once, at its attach. Every other request
 // meanwhile is a miss, a put among them kept only in the guest's own cache. The answer
 // stands through an attach's backoff, so a volume attached after it is keyed as it said;
-// a request that gave up, or an answer that could not tell, decides nothing, and the
-// next request asks again once goRefRetry has passed.
+// a request that gave up decides nothing, and an answer that could not tell nothing until
+// goRefTriesMax have: the next request asks again once goRefRetry has passed, and after
+// the last the volume is the default branch's.
 func (s *CacheService) casRef(
 	ctx context.Context, session *cacheSession, kind config.CacheKind, run int64,
 ) (string, error) {

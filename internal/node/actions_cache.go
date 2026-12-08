@@ -709,11 +709,11 @@ func (s *CacheService) keptOrAskedAuthority(
 	if session.actionsAuthority != nil {
 		return *session.actionsAuthority, true
 	}
-	// THE UNPROVEN ANSWER THAT STANDS IS HANDED BACK, so a ref-scoped read can tell a
-	// definite no from a could-not-tell while it stands (#1720).
 	if s.authority == nil || session.leaseID == "" {
 		return dispatch.CacheAuthority{}, false
 	}
+	// THE UNPROVEN ANSWER THAT STANDS IS HANDED BACK, so a ref-scoped read can tell a
+	// definite no from a could-not-tell while it stands (#1720).
 	if s.now().Before(session.unprovenUntil) {
 		return session.unprovenAnswer, false
 	}
@@ -771,7 +771,12 @@ func (s *CacheService) keptOrAskedAuthority(
 		// AN UNPROVEN ANSWER STANDS A LITTLE WHILE: a job that cannot be proved
 		// (a fork's pull request, another repository's job) makes many cache calls,
 		// and each ask costs the control plane GitHub requests.
-		session.unprovenUntil, session.unprovenAnswer = s.now().Add(actionsUnprovenFor), authority
+		// A REF-SCOPED READ STANDS NO COULD-NOT-TELL for the job's Actions cache (#1720),
+		// which would take it without asking for the answer's thirty seconds, the binding
+		// arrived or not; an answer naming its job is the job's, and stands.
+		if !unboundStands || !unboundAuthority(authority, session.leaseID) {
+			session.unprovenUntil, session.unprovenAnswer = s.now().Add(actionsUnprovenFor), authority
+		}
 
 		return authority, false
 	}

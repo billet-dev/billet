@@ -191,8 +191,8 @@ func (s *CacheService) stickyRefReads(
 // sticky disk's or the Go build cache's. decided says the answer is definite: a ref
 // proved, a job proved on another ref, a run the plane says is never a pull request's
 // merge ref, or a bound job the plane could not prove; false is could-not-tell, which the
-// Go volume, keyed once a session, asks again about, and a sticky attach, which cannot
-// wait, reads as the default branch's for that attach alone. run is the run the guest says
+// Go volume, keyed once a session, asks again about, and a sticky attach, whose one wait
+// for the binding is spent, reads as the default branch's for that attach alone. run is the run the guest says
 // its job is in, which only says where the plane looks first (stickyRefReads).
 func (s *CacheService) provenPullRef(ctx context.Context, session *cacheSession, run int64) (string, bool) {
 	// NOTHING CAN BE PROVED where nothing is asked: a tier that does not scope by ref, a
@@ -207,7 +207,7 @@ func (s *CacheService) provenPullRef(ctx context.Context, session *cacheSession,
 	switch {
 	case ok && pullMergeRef.MatchString(authority.Ref):
 		return authority.Ref, true
-	case authority.NoPullRequest, authority.JobID != "":
+	case authority.LeaseID == session.leaseID && (authority.NoPullRequest || authority.JobID != ""):
 		return "", true
 	default:
 		return "", false
