@@ -210,7 +210,7 @@ func TestTheStatusNamesRefScopedStickyDisksByRepository(t *testing.T) {
 		t.Errorf("the status printed:\n%s\nwithout saying what bounds them", out.String())
 	}
 
-	_, section, _ := strings.Cut(out.String(), "ref-scoped sticky disks")
+	_, section, _ := strings.Cut(out.String(), "ref-scoped caches")
 	if section == "" || strings.Contains(section, "acme/cli") {
 		t.Errorf("the ref-scoped section named acme/cli, which has no ref keys, or is missing:\n%s", out.String())
 	}
@@ -237,7 +237,7 @@ func TestTheStatusNamesRefScopedStickyDisksByRepository(t *testing.T) {
 
 	reportKeyGenerations(t.Context(), &out, cfg, time.Now(), "")
 
-	if !strings.Contains(out.String(), "ref-scoped sticky disks: UNCHECKED: rbd du timed out") {
+	if !strings.Contains(out.String(), "ref-scoped caches: UNCHECKED: rbd du timed out") {
 		t.Errorf("an unread count printed:\n%s", out.String())
 	}
 }

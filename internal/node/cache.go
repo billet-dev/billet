@@ -2033,7 +2033,7 @@ func (s *CacheService) attach(w http.ResponseWriter, r *http.Request, session *c
 		return
 	}
 
-	refReads, ref, refProven := s.stickyRefReads(ctx, session, request.Architecture, request.Key, stickyRunHint(r))
+	refReads, ref, refProven := s.stickyRefReads(ctx, session, request.Architecture, request.Key, requestRunHint(r))
 
 	if err := lockCacheSession(ctx, session); err != nil {
 		http.Error(w, "cache unavailable", http.StatusServiceUnavailable)

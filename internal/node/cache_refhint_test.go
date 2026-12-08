@@ -220,8 +220,8 @@ func TestAStickyRunHintIsAPositiveDecimalOrNothing(t *testing.T) {
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/volumes", nil)
 		req.Header.Set("X-Billet-Run", value)
 
-		if got := stickyRunHint(req); got != want {
-			t.Errorf("stickyRunHint(%q) = %d; want %d", value, got, want)
+		if got := requestRunHint(req); got != want {
+			t.Errorf("requestRunHint(%q) = %d; want %d", value, got, want)
 		}
 	}
 }
