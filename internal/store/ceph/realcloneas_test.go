@@ -143,10 +143,12 @@ func realFilesystemUUID(t *testing.T, device string) string {
 	return strings.TrimSpace(string(out))
 }
 
-// realRemoveKeys removes what keys left in pool: the volumes handles names, and every image
-// whose metadata names one of keys' digests (each unmapped, its snapshots purged, children
-// before parents over a few passes), then each key's index records; and reads the pool back,
-// failing by name on what is still there.
+// realRemoveKeys removes what keys left in pool: the volumes handles names, in the pool or
+// in its trash, where the store moves a writable volume once it is snapshotted (measured on
+// the shared test cluster, 2026-12-08: a trashed clone kept its generation from removal),
+// and every image whose metadata names one of keys' digests (each unmapped, its snapshots
+// purged, children before parents over a few passes), then each key's index records; and
+// reads the pool and its trash back, failing by name on what is still there.
 func realRemoveKeys(ctx context.Context, t *testing.T, bin, pool string, c *Client, handles []string,
 	keys ...string,
 ) {
@@ -189,10 +191,39 @@ func realRemoveKeys(ctx context.Context, t *testing.T, bin, pool string, c *Clie
 		return mine, nil
 	}
 
+	// trashed is the trash's entries for the volumes handles names, by id.
+	trashed := func() (map[string]string, error) {
+		out, err := rbd("--format", "json", "trash", "ls", "--all", pool)
+		if err != nil {
+			return nil, err
+		}
+
+		var entries []struct{ ID, Name string }
+		if err := json.Unmarshal(out, &entries); err != nil {
+			return nil, err
+		}
+
+		mine := map[string]string{}
+		for _, e := range entries {
+			if slices.Contains(handles, pool+"/"+e.Name) {
+				mine[e.ID] = e.Name
+			}
+		}
+
+		return mine, nil
+	}
+
 	for range 5 {
+		// THE TRASHED CHILDREN FIRST, which keep their parents from removal.
+		if gone, err := trashed(); err == nil {
+			for id := range gone {
+				_, _ = rbd("trash", "rm", pool+"/"+id)
+			}
+		}
+
 		mine, err := theirs()
 		if err != nil || len(mine) == 0 {
-			break
+			continue
 		}
 
 		for _, name := range mine {
@@ -224,5 +255,10 @@ func realRemoveKeys(ctx context.Context, t *testing.T, bin, pool string, c *Clie
 	if err != nil || len(left) > 0 {
 		t.Errorf("cleanup: images of %v are left in %s, or could not be told: %v (%v)", keys, pool,
 			slices.Sorted(slices.Values(left)), err)
+	}
+
+	if inTrash, err := trashed(); err != nil || len(inTrash) > 0 {
+		t.Errorf("cleanup: volumes of %v are left in %s's trash, or could not be told: %v (%v)", keys, pool,
+			inTrash, err)
 	}
 }
