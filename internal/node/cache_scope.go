@@ -14,6 +14,7 @@ import (
 	"github.com/junioryono/billet/internal/config"
 	"github.com/junioryono/billet/internal/dispatch"
 	"github.com/junioryono/billet/internal/provider"
+	storecontract "github.com/junioryono/billet/internal/store"
 )
 
 // scopedNamespaceSuffix separates default-branch namespaces from every key a
@@ -211,6 +212,31 @@ func (s *CacheService) provenPullRef(ctx context.Context, session *cacheSession,
 		return "", true
 	default:
 		return "", false
+	}
+}
+
+// RefQuotaScope is the prefix every key of a repository's scope begins with under
+// namespace (#1720): what a ref quota is recorded for, and what the sweep that holds the
+// repository's ref keys to it reads them by.
+func RefQuotaScope(namespace, trust, owner, repository string) string {
+	return namespace + scopedNamespaceSuffix + "/" + trust + "/" + strings.ToLower(owner) + "/" +
+		strings.ToLower(repository) + "/"
+}
+
+// recordRefQuota records the session's repository's ref quota in the store, once one of
+// its ref keys is published (#1720), so whichever node sweeps the store holds the
+// repository's ref keys to it. A failure is said and costs nothing but the record, which
+// the next publication writes.
+func (s *CacheService) recordRefQuota(ctx context.Context, session *cacheSession) {
+	recorder, ok := s.store.(storecontract.RefQuotaRecorder)
+	if !ok || session.cache == nil || session.cache.RefQuota <= 0 || session.cache.Owner == "" {
+		return
+	}
+
+	scope := RefQuotaScope(s.namespace, session.trust.String(), session.cache.Owner, session.cache.Repository)
+	if err := recorder.RecordRefQuota(ctx, scope, int64(session.cache.RefQuota)); err != nil {
+		s.log.Warn("could not record a repository's quota for its pull requests' caches; the next "+
+			"publication records it", "instance", session.instance, "error", err)
 	}
 }
 

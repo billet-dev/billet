@@ -40,7 +40,7 @@ func TestUnansweredCountsFromAWireThatDoesNotCarryThemAreDropped(t *testing.T) {
 				t.Fatalf("build: %v", err)
 			}
 			req.Header.Set(nodeapi.HeaderIncarnation, incarnation)
-			resp, err := http.DefaultClient.Do(req)
+			resp, err := wireClient.Do(req)
 			if err != nil {
 				t.Fatalf("post %s: %v", path, err)
 			}

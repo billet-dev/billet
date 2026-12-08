@@ -275,7 +275,7 @@ func TestAnEvictionPassSweepsTheKernelMappingsFirst(t *testing.T) {
 		store.calls = append(store.calls, "mirrors")
 
 		return nil
-	}, sweeping, slog.New(logs))
+	}, sweeping, "", slog.New(logs))
 
 	if got := strings.Join(store.calls, ","); got != "sweep,evict,mirrors" {
 		t.Errorf("an eviction pass asked %s, want sweep,evict,mirrors", got)
@@ -307,7 +307,7 @@ func TestACancelledEvictionPassEndsAfterTheSweep(t *testing.T) {
 		store.calls = append(store.calls, "mirrors")
 
 		return nil
-	}, sweeping, slog.New(&logLines{}))
+	}, sweeping, "", slog.New(&logLines{}))
 
 	if got := strings.Join(store.calls, ","); got != "sweep" {
 		t.Errorf("a cancelled pass asked %s, want the sweep alone", got)
@@ -322,7 +322,7 @@ func TestACancelledEvictionPassEndsAfterTheSweep(t *testing.T) {
 		store.calls = append(store.calls, "mirrors")
 
 		return nil
-	}, sweeping, slog.New(&logLines{}))
+	}, sweeping, "", slog.New(&logLines{}))
 
 	if got := strings.Join(store.calls, ","); got != "sweep" {
 		t.Errorf("a pass cancelled during its sweep asked %s, want the sweep alone", got)
@@ -367,7 +367,7 @@ func TestAnEvictionPassSweepsTheAttachmentsFirst(t *testing.T) {
 		store.calls = append(store.calls, "mirrors")
 
 		return nil
-	}, sweeping, slog.New(logs))
+	}, sweeping, "", slog.New(logs))
 
 	if got := strings.Join(store.calls, ","); got != "attachments,evict,mirrors" {
 		t.Errorf("an eviction pass asked %s, want attachments,evict,mirrors", got)
@@ -385,7 +385,7 @@ func TestAnEvictionPassSweepsTheAttachmentsFirst(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	store = &attachmentRecorder{sweeping: sweeping}
-	evictPass(ctx, store, func(context.Context) error { return nil }, sweeping, slog.New(&logLines{}))
+	evictPass(ctx, store, func(context.Context) error { return nil }, sweeping, "", slog.New(&logLines{}))
 	if len(store.calls) != 0 {
 		t.Errorf("a cancelled pass asked %v, want nothing", store.calls)
 	}
@@ -402,7 +402,7 @@ func TestAnEvictionPassOfAStoreWithoutMappingsOnlyEvicts(t *testing.T) {
 		reaped++
 
 		return nil
-	}, make(chan struct{}), slog.New(&logLines{}))
+	}, make(chan struct{}), "", slog.New(&logLines{}))
 
 	if store.evicted != 1 || reaped != 1 {
 		t.Errorf("the store was evicted %d times and its mirrors reaped %d, want once each", store.evicted, reaped)
@@ -462,17 +462,23 @@ func TestTheNodeCacheRunsEvictPassAndItsStopWaitsForTheSweep(t *testing.T) {
 	passes := 0
 	ast.Inspect(start, func(n ast.Node) bool {
 		call, ok := n.(*ast.CallExpr)
-		if !ok || !isIdent(call.Fun, "evictPass") || len(call.Args) != 5 {
+		if !ok || !isIdent(call.Fun, "evictPass") || len(call.Args) != 6 {
 			return true
 		}
-		if isIdent(call.Args[0], "evictCtx") && isIdent(call.Args[1], "storage") && isIdent(call.Args[3], "sweeping") {
+		namespace, named := call.Args[4].(*ast.CallExpr)
+		if named {
+			selector, ok := namespace.Fun.(*ast.SelectorExpr)
+			named = ok && isIdent(selector.X, "service") && selector.Sel.Name == "Namespace"
+		}
+		if isIdent(call.Args[0], "evictCtx") && isIdent(call.Args[1], "storage") && isIdent(call.Args[3], "sweeping") &&
+			named {
 			passes++
 		}
 
 		return true
 	})
 	if passes != 1 {
-		t.Errorf("startNodeCache calls evictPass(evictCtx, storage, _, sweeping, _) %d times, want once", passes)
+		t.Errorf("startNodeCache calls evictPass(evictCtx, storage, _, sweeping, _, _) %d times, want once", passes)
 	}
 
 	// AND THE SUPERSEDED SWEEP, ON THE SAME CONTEXT AND STORE (#799).
