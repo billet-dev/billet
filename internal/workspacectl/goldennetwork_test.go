@@ -45,10 +45,19 @@ type countingAccess struct {
 	golden    github.GoldenFile
 	goldenErr error
 	refs      []string
+	// resolveErr, when set, is GitHub's answer to every resolution of a repository's id.
+	resolveErr error
 }
 
 func (a *countingAccess) ResolveRepository(context.Context, string) (int64, error) {
 	a.resolved.Add(1)
+
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	if a.resolveErr != nil {
+		return 0, a.resolveErr
+	}
 
 	return netRepoID, nil
 }

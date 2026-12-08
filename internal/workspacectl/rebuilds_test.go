@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"sync"
 	"testing"
@@ -890,7 +891,11 @@ func TestARebuildGitHubWasNotAskedAboutWaits(t *testing.T) {
 		"a repository not reached": {fmt.Errorf("%w: %w: %w", alloc.ErrWorkspaceRefused, ErrNotAsked,
 			github.ErrNotCovered), false},
 		"the configuration's no": {fmt.Errorf("%w: image x is not in golden_images", alloc.ErrWorkspaceRefused), false},
-		"none":                   {nil, false},
+		"GitHub's 451": {fmt.Errorf("%w: %w: %w", alloc.ErrWorkspaceRefused, ErrNotAsked,
+			&github.APIError{Status: http.StatusUnavailableForLegalReasons}), false},
+		"GitHub's 401": {fmt.Errorf("%w: %w: %w", alloc.ErrWorkspaceRefused, ErrNotAsked,
+			&github.APIError{Status: http.StatusUnauthorized}), true},
+		"none": {nil, false},
 	} {
 		if got := AdmissionWaits(tc.err); got != tc.waits {
 			t.Errorf("%s: AdmissionWaits = %v, want %v", name, got, tc.waits)
@@ -901,12 +906,12 @@ func TestARebuildGitHubWasNotAskedAboutWaits(t *testing.T) {
 	h.changes.answers(rebuildHead, false, "package-lock.json")
 
 	h.access.mu.Lock()
-	h.access.goldenErr = local
+	h.access.resolveErr = local
 	h.access.mu.Unlock()
 
 	h.pass(t)
 
 	if row := h.row(t); row.QueuedCommit != rebuildHead || row.LastOutcome != "" || row.FailedHead != "" {
-		t.Fatalf("a rebuild GitHub was not asked about is %+v, want still owed", row)
+		t.Fatalf("a rebuild whose repository could not be resolved is %+v, want still owed", row)
 	}
 }
