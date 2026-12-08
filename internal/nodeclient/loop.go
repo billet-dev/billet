@@ -2861,7 +2861,7 @@ func ServerCacheAuthority(a *nodeapi.CacheAuthority) dispatch.CacheAuthority {
 		LeaseID: a.LeaseID, JobID: a.JobID, RunID: a.RunID, Owner: a.Owner,
 		Repository: a.Repository, Event: a.Event, Ref: a.Ref, BaseRef: a.BaseRef,
 		DefaultRef: a.DefaultRef, Proven: a.Proven, WriteOwnRef: a.WriteOwnRef,
-		PublishDefault: a.PublishDefault, Provisional: a.Provisional,
+		PublishDefault: a.PublishDefault, Provisional: a.Provisional, NoPullRequest: a.NoPullRequest,
 	}
 }
 

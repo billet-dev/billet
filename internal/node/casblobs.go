@@ -128,17 +128,19 @@ func (s *CacheService) blobStore() storecontract.BlobStore {
 	return store
 }
 
-// attachBlobVolume is casVolume on a store of objects. Called with session.mu held.
+// attachBlobVolume is casVolume on a store of objects, keyed by ref and reading fallback
+// after its own key where they are given (#1720), all of it in its first record. Called
+// with session.mu held.
 func (s *CacheService) attachBlobVolume(
-	session *cacheSession, kind config.CacheKind, key string, answered time.Time,
+	session *cacheSession, kind config.CacheKind, key, ref, fallback string, answered time.Time,
 ) (*hostVolume, error) {
 	root := s.casMountPath(session, kind)
 	if err := os.MkdirAll(root, 0o700); err != nil {
 		return nil, fmt.Errorf("prepare the %s cache directory: %w", kind, err)
 	}
 	hv := &hostVolume{
-		Kind: kind, Volume: storecontract.Volume{Key: key}, Objects: true, Mounted: true,
-		allowedAt: allowedAt(s.now(), answered),
+		Kind: kind, Volume: storecontract.Volume{Key: key}, Objects: true, Mounted: true, Ref: ref,
+		Fallback: fallback, allowedAt: allowedAt(s.now(), answered),
 	}
 	session.hosts[kind] = hv
 	if err := s.persistSession(session); err != nil {

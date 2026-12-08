@@ -241,3 +241,32 @@ func TestTheStatusNamesRefScopedStickyDisksByRepository(t *testing.T) {
 		t.Errorf("an unread count printed:\n%s", out.String())
 	}
 }
+
+// A POOL HOLDING A GO CACHE'S REF KEY SAYS IT COULD NOT READ ITS REF SUMS (#1720) when the
+// node's namespace cannot be read, as one holding a sticky disk's does.
+//
+// Not parallel: it replaces the package's nodeCacheNamespace and openKeyGenerations.
+func TestAnUnreadNamespaceIsSaidForAGoRefKey(t *testing.T) {
+	savedNamespace, savedKeys := nodeCacheNamespace, openKeyGenerations
+	t.Cleanup(func() { nodeCacheNamespace, openKeyGenerations = savedNamespace, savedKeys })
+
+	nodeCacheNamespace = func(*config.Config) (string, error) {
+		return "", errors.New("this node has no deployment identity yet")
+	}
+
+	report := ceph.GenerationReport{Keys: []ceph.KeyGenerations{
+		{Key: "3f2a9c/home/rack-2.scoped/untrusted/acme/api/any/go-ref/" + strings.Repeat("d", 64), Generations: 1},
+	}}
+	openKeyGenerations = func(*config.CephConfig) (keyGenerationReader, error) {
+		return keyReader{report: report}, nil
+	}
+
+	var out bytes.Buffer
+
+	cfg := &config.Config{Node: &config.NodeConfig{Ceph: &config.CephConfig{CachePool: "billet-cache"}}}
+	reportKeyGenerations(t.Context(), &out, cfg, time.Now(), "")
+
+	if !strings.Contains(out.String(), "ref-scoped caches: UNCHECKED: this node's cache namespace") {
+		t.Fatalf("the status printed:\n%s\nwithout saying its ref sums could not be read", out.String())
+	}
+}

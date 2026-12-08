@@ -243,8 +243,8 @@ func hostPublishes(
 	return defaultAllowed
 }
 
-// authorisesRefPublication says a completed job may publish a ref-scoped sticky disk of
-// ref (#1720): the tier scopes them by ref, and GitHub's record of the job's run proves,
+// authorisesRefPublication says a completed job may publish a ref-scoped cache of ref, a
+// sticky disk or a Go volume (#1720): the tier scopes them by ref, and GitHub's record of the job's run proves,
 // for this session's lease and repository and not provisionally, that the job ran on that
 // pull request's merge ref and may write it.
 func authorisesRefPublication(session *cacheSession, authority dispatch.CacheAuthority, ref string) bool {

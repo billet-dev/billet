@@ -53,10 +53,19 @@ func DecideEarlyCacheAuthority(
 	case leaseID == "" || runnerName == "" || runID <= 0 || owner == "" || repository == "",
 		!ok || job.JobID <= 0 || job.Status != runStatusInProgress,
 		run.ID != runID, run.Event == "", defaultBranch == "",
-		!strings.EqualFold(run.Repository, full), !strings.EqualFold(run.HeadRepository, full):
-		// A fork's pull request has a head repository of its own, and is never
-		// proven, early or late.
+		!strings.EqualFold(run.Repository, full):
 		return unbound
+	}
+
+	// NO PULL REQUEST OF THE REPOSITORY'S, said as such (#1720): the job is this runner's
+	// and in progress in the run read, and a fork's pull request (its own head
+	// repository) or any event but a pull request is never proved a pull request's
+	// merge ref, early or late (refOf). What else is answered unbound could not tell.
+	notPull := unbound
+	notPull.NoPullRequest = true
+
+	if !strings.EqualFold(run.HeadRepository, full) {
+		return notPull
 	}
 
 	authority := dispatch.CacheAuthority{
@@ -79,13 +88,13 @@ func DecideEarlyCacheAuthority(
 		// read by every job, so a tag of its name is given nothing it would not have;
 		// any other branch waits for the binding.
 		if run.HeadBranch != defaultBranch {
-			return unbound
+			return notPull
 		}
 		authority.Ref = authority.DefaultRef
 	case defaultBranchReaders[run.Event]:
 		authority.Ref = authority.DefaultRef
 	default:
-		return unbound
+		return notPull
 	}
 
 	return authority

@@ -192,6 +192,13 @@ type cacheSession struct {
 	// casRetryAt is when a kind whose attach failed may be attached again, under
 	// mu; see casAttachBackoff.
 	casRetryAt map[config.CacheKind]time.Time
+	// goRef is the pull request's merge ref the session's Go volume is keyed by, nil until
+	// it is decided (#1720): asked once a session, since the volume's key is decided once,
+	// at its attach, whatever came between, and read without mu by every Go request after.
+	// goRefAsking says a request is asking, under mu. Never recorded, since an attached
+	// volume records its own.
+	goRef       atomic.Pointer[string]
+	goRefAsking bool
 	// pathID names the session's host mount points. It is not the bearer, which
 	// must never reach a mount table or a mount's argv; a session recorded by an
 	// older binary keeps its token here, so what it mounted is still found.

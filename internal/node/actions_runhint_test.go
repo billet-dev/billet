@@ -21,6 +21,10 @@ type hintedPlane struct {
 	boundAfter int
 	asked      int
 	hints      []int64
+	// definite are runs it read and found to be definitely no pull request (#1720),
+	// which it says as such unless it is old, a plane below VersionNoPullRequest.
+	definite map[int64]bool
+	old      bool
 }
 
 func (p *hintedPlane) CacheAuthority(ctx context.Context, leaseID string) (dispatch.CacheAuthority, error) {
@@ -41,7 +45,10 @@ func (p *hintedPlane) CacheAuthorityFor(_ context.Context, _ string, runHint int
 	case runHint == p.run:
 		return provisionalAnswer(), nil
 	default:
-		return unboundAnswer(), nil
+		answer := unboundAnswer()
+		answer.NoPullRequest = p.definite[runHint] && !p.old
+
+		return answer, nil
 	}
 }
 

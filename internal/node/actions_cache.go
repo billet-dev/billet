@@ -575,11 +575,12 @@ func (s *CacheService) actionsKeysFor(
 type authorityCall struct {
 	runHint int64
 	write   bool
-	// unboundStands takes the plane's definite unbound answer to a named run as it stands,
-	// unkept, rather than waiting for the job's binding: a sticky read (#1720), which only a
-	// pull request's early proof changes, so a job the plane cannot prove early (a fork's
-	// pull request, a branch's push) reads the default branch's at once, as it would on a
-	// tier that does not scope by ref.
+	// unboundStands takes the plane's answer that a named run is definitely no pull
+	// request (NoPullRequest) as it stands, unkept, rather than waiting for the job's
+	// binding: a ref-scoped cache's read (#1720), which only a pull request's proof
+	// changes, so a fork's pull request or a branch's push reads the default branch's at
+	// once, as it would on a tier that does not scope by ref. An unbound answer that could
+	// not tell, and every answer of a plane that never says, is waited past.
 	unboundStands bool
 }
 
@@ -726,12 +727,13 @@ func (s *CacheService) keptOrAskedAuthority(
 	// over the line (#1676, 2026-12-07). It is asked again until the wait's bound,
 	// and only a wait that runs out goes to GitHub.
 	//
-	// A NAMED RUN'S UNBOUND ANSWER STANDS where the caller says so, and is not kept, so
-	// the session's next call asks again: the plane looked at that run and could not
-	// prove the job from it. A plane that could not answer is still waited for.
+	// A NAMED RUN THAT IS DEFINITELY NO PULL REQUEST STANDS where the caller says so, and
+	// is not kept, so the session's next call asks again (#1720). Could-not-tell never
+	// stands: an unbound answer without it, and a plane that could not answer, are
+	// waited past.
 	_, hinted := s.authority.(HintedAuthorityReader)
 	if unboundStands && hinted && session.runHint > 0 && err == nil &&
-		unboundAuthority(authority, session.leaseID) {
+		unboundAuthority(authority, session.leaseID) && authority.NoPullRequest {
 		return dispatch.CacheAuthority{}, false
 	}
 	if !session.bindingWaited && (err != nil || unboundAuthority(authority, session.leaseID)) {

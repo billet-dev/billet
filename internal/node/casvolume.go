@@ -190,11 +190,7 @@ func (s *CacheService) casVolume(
 		fallback, key = key, s.goRefKey(session, ref)
 	}
 	if s.blobStore() != nil {
-		hv, err := s.attachBlobVolume(session, kind, key, answered)
-		if err == nil {
-			hv.Ref, hv.Fallback = refOf(fallback, ref), fallback
-			err = s.persistSession(session)
-		}
+		hv, err := s.attachBlobVolume(session, kind, key, refOf(fallback, ref), fallback, answered)
 		if err != nil {
 			backOff()
 		}
@@ -488,19 +484,19 @@ var _ reapi.Volume = (*casHandle)(nil)
 func (s *CacheService) openCASHandle(
 	ctx context.Context, session *cacheSession, kind config.CacheKind, write bool, run int64,
 ) (*casHandle, error) {
+	// BEFORE A TRANSFER'S SLOT, so the one request waiting for the plane's answer holds
+	// none of them.
+	ref, err := s.casRef(ctx, session, kind, run)
+	if err != nil {
+		return nil, err
+	}
+
 	select {
 	case session.casAdmit <- struct{}{}:
 	default:
 		return nil, reapi.ErrBusy
 	}
 	admitted := func() { <-session.casAdmit }
-
-	ref, err := s.casRef(ctx, session, kind, run)
-	if err != nil {
-		admitted()
-
-		return nil, err
-	}
 
 	if err := lockCacheSession(ctx, session); err != nil {
 		admitted()
@@ -593,10 +589,16 @@ func (s *CacheService) openCASHandle(
 	}, nil
 }
 
-// casRef is the pull request's merge ref a Go volume about to be attached is keyed by
-// (#1720), asked outside session.mu since the answer may wait for the job's binding, and
-// only while the session's volume of the kind is still to be attached: a build asks by
-// the thousand, and one attached already holds its key. "" for any other job or kind.
+// errGoRefDeciding is a Go request made while another of its session's asks whether the
+// job ran on a pull request: a miss, since its volume's key is not decided yet.
+var errGoRefDeciding = errors.New("the Go cache's key is still being decided")
+
+// casRef is the pull request's merge ref a Go volume is keyed by (#1720), "" for any
+// other job or kind: asked outside session.mu, since the answer may wait for the job's
+// binding, by one request at a time, every other one a miss meanwhile, and once a
+// session, since a build asks by the thousand and the volume's key is decided once, at
+// its attach. The answer stands through an attach's backoff, so a volume attached after
+// it is keyed as the answer said; a request that gave up decides nothing.
 func (s *CacheService) casRef(
 	ctx context.Context, session *cacheSession, kind config.CacheKind, run int64,
 ) (string, error) {
@@ -604,21 +606,48 @@ func (s *CacheService) casRef(
 		return "", nil
 	}
 
+	if ref := session.goRef.Load(); ref != nil {
+		return *ref, nil
+	}
+
 	if err := lockCacheSession(ctx, session); err != nil {
 		return "", err
 	}
 
-	retryAt, failed := session.casRetryAt[kind]
-	attaching := session.hosts[kind] == nil && !session.closed && (!failed || !s.now().Before(retryAt))
-	session.mu.Unlock()
+	switch ref := session.goRef.Load(); {
+	case ref != nil:
+		session.mu.Unlock()
 
-	if !attaching {
+		return *ref, nil
+	// ATTACHED BY A PROCESS BEFORE THIS ONE, its volume keyed as its record says.
+	case session.hosts[kind] != nil || session.closed:
+		session.mu.Unlock()
+
 		return "", nil
+	case session.goRefAsking:
+		session.mu.Unlock()
+
+		return "", errGoRefDeciding
 	}
 
-	ref, _ := s.provenPullRef(ctx, session, run)
+	session.goRefAsking = true
+	session.mu.Unlock()
 
-	return ref, nil
+	asked, _ := s.provenPullRef(ctx, session, run)
+
+	// NOT BOUND BY THE REQUEST'S CONTEXT, which may have ended: the flag is put back
+	// whatever became of it, and mu is held for moments.
+	session.mu.Lock()
+	defer session.mu.Unlock()
+
+	session.goRefAsking = false
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
+	session.goRef.Store(&asked)
+
+	return asked, nil
 }
 
 func (h *casHandle) path(table reapi.Table, digest string) (string, error) {
