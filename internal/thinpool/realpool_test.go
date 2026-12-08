@@ -518,14 +518,14 @@ func TestARealDiscardReachesOnlyTheDeviceProved(t *testing.T) {
 
 	before := used()
 
-	if err := discardBlocks(t.Context(), path, "7:4095", 8<<20, 4<<20); err == nil ||
+	if err := discardThrough(path, "7:4095", 8<<20, 4<<20); err == nil ||
 		!strings.Contains(err.Error(), "not 7:4095") {
 		t.Errorf("a discard asked of another device number answered %v", err)
 	}
 
 	// A REGULAR FILE'S st_rdev READS 0:0, so asked with 0:0 only the type check
 	// refuses it.
-	if err := discardBlocks(t.Context(), backing, "0:0", 8<<20, 4<<20); err == nil ||
+	if err := discardThrough(backing, "0:0", 8<<20, 4<<20); err == nil ||
 		!strings.Contains(err.Error(), "opened no block device") {
 		t.Errorf("a discard of a regular file answered %v", err)
 	}
@@ -534,7 +534,7 @@ func TestARealDiscardReachesOnlyTheDeviceProved(t *testing.T) {
 		t.Fatalf("refused discards freed %d bytes", before-got)
 	}
 
-	if err := discardBlocks(t.Context(), path, want, 8<<20, 4<<20); err != nil {
+	if err := discardThrough(path, want, 8<<20, 4<<20); err != nil {
 		t.Fatal(err)
 	}
 
@@ -553,5 +553,90 @@ func TestARealDiscardReachesOnlyTheDeviceProved(t *testing.T) {
 		if got := readAt(t, path, off, 64<<10); bytes.Equal(got, make([]byte, 64<<10)) {
 			t.Errorf("the 64 KiB at %d beside the discarded range read zeroes", off)
 		}
+	}
+}
+
+// discardThrough discards length bytes from offset of path through the host's opener, as a
+// chunk does: opened and proved want, discarded, let go.
+func discardThrough(path, want string, offset, length int64) error {
+	device, err := openDiscard(path, want)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = device.Close() }()
+
+	return device.Discard(offset, length)
+}
+
+// A DEVICE OPENED FOR A DISCARD IS HELD UNTIL IT IS LET GO, ON THE REAL KERNEL (#1502): its open
+// count reads 1 and device-mapper refuses its removal while the handle is open, and removes it
+// once closed. What a purge's chunk relies on to let the volumes' lock go before its discard.
+func TestARealDiscardHoldsItsDevice(t *testing.T) {
+	if os.Getenv("BILLET_REAL_THINPOOL") != "1" {
+		t.Skip("BILLET_REAL_THINPOOL=1 runs this against the host's device mapper")
+	}
+
+	if os.Geteuid() != 0 {
+		t.Skip("needs root")
+	}
+
+	dir := t.TempDir()
+	dev := loop(t, dir, "held", 64<<20, true)
+
+	sectors, err := execRunner(t.Context(), "blockdev", "--getsz", dev)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	name := fmt.Sprintf("billet-test-held-%d", os.Getpid())
+	if _, err := execRunner(t.Context(), "dmsetup", "create", name, "--table",
+		"0 "+strings.TrimSpace(string(sectors))+" linear "+dev+" 0"); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { cleanup(t, "dmsetup", "remove", "--retry", name) })
+
+	number, err := execRunner(t.Context(), "dmsetup", "info", "-c", "--noheadings", "-o", "major,minor", name)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	open := func() string {
+		t.Helper()
+
+		out, err := execRunner(t.Context(), "dmsetup", "info", "-c", "--noheadings", "-o", "open", name)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return strings.TrimSpace(string(out))
+	}
+
+	device, err := openDiscard("/dev/mapper/"+name, strings.TrimSpace(string(number)))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// LET GO BEFORE THE DEVICE'S REMOVAL ON A FAILURE (cleanups run last first), or the
+	// shared host keeps it and its loop device.
+	t.Cleanup(func() { _ = device.Close() })
+
+	if got := open(); got != "1" {
+		_ = device.Close()
+		t.Fatalf("a device held for a discard reads open count %s, want 1", got)
+	}
+
+	if _, err := execRunner(t.Context(), "dmsetup", "remove", "--retry", name); err == nil {
+		t.Fatal("device-mapper removed a device held for a discard")
+	}
+
+	if err := device.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// UDEV'S PROBE AFTER A WRITER'S CLOSE holds it a moment (measured, openSettle); --retry
+	// waits it out.
+	if _, err := execRunner(t.Context(), "dmsetup", "remove", "--retry", name); err != nil {
+		t.Fatalf("a device let go was not removed: %v", err)
 	}
 }
