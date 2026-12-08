@@ -54,8 +54,10 @@ type fakeAttach struct {
 	// to attach while they carried no mark there.
 	marks            guestMarks
 	unmarkedAttaches []string
-	// attachmentErr fails every Attachment, and attachedToErr every AttachedTo.
+	// attachmentErr fails every Attachment, and attachedToErr every AttachedTo;
+	// describedOne are the volumes Attachment was asked about, in order.
 	attachmentErr error
+	describedOne  []string
 	attachedToErr error
 }
 
@@ -136,6 +138,7 @@ func (f *fakeAttach) Attachment(ctx context.Context, id string) (volumeAttachmen
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.describedOne = append(f.describedOne, id)
 	if f.attachmentErr != nil {
 		return volumeAttachment{}, false, f.attachmentErr
 	}

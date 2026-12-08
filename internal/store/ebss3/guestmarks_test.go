@@ -279,6 +279,11 @@ func TestUnmarkedAttachmentsAreEC2sAttachedVolumesWithoutAMark(t *testing.T) {
 	if !slices.Equal(unmarked, []string{"vol-0bare"}) {
 		t.Fatalf("unmarked attachments are %v, want only vol-0bare", unmarked)
 	}
+	// ONE QUESTION A VOLUME THE LISTING NAMED UNMARKED, never one a volume of a host's
+	// worth of attachments.
+	if !slices.Equal(attach.describedOne, []string{"vol-0bare"}) {
+		t.Fatalf("EC2 was asked about %v, want only the unmarked volume", attach.describedOne)
+	}
 
 	attach.attachedToErr = errors.New("UnauthorizedOperation")
 	if _, err := unmarkedOn(t.Context(), attach, s.marks, testInstance); err == nil {
