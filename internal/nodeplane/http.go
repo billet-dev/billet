@@ -2660,7 +2660,7 @@ func (h *handler) cacheAuthority(w http.ResponseWriter, r *http.Request) {
 		}, h.log))
 		return
 	}
-	authority := h.authorities.resolve(r.Context(), leaseID, binding, time.Now(), func(
+	authority, decided := h.authorities.resolve(r.Context(), leaseID, binding, time.Now(), func(
 		ctx context.Context,
 	) (dispatch.CacheAuthority, bool) {
 		authority, err := server.ResolveCacheAuthority(ctx, evidence, leaseID, binding, nil)
@@ -2671,6 +2671,20 @@ func (h *handler) cacheAuthority(w http.ResponseWriter, r *http.Request) {
 
 		return authority, err == nil
 	}, h.log)
+	// A JOB WHOSE RECORD COULD NOT BE READ IS A COULD-NOT-TELL, never an
+	// answer: a 200 naming the job unproven sent its node's restore to GitHub at
+	// once, which has never seen a key only the site's store holds, and it was
+	// told "Cache not found" (#1679, as #1676). The node waits a could-not-tell
+	// out and asks again; one too old to wait goes to GitHub on it as it did on
+	// the unproven answer.
+	if !decided {
+		if r.Context().Err() == nil {
+			writeErr(w, http.StatusServiceUnavailable, "",
+				"GitHub's record of this job's run could not be read; ask again")
+		}
+
+		return
+	}
 	answer(authority)
 }
 
@@ -2833,6 +2847,7 @@ type authorityMemory struct {
 
 type rememberedAuthority struct {
 	authority dispatch.CacheAuthority
+	decided   bool
 	until     time.Time
 	// asking is closed when the question in flight is answered; nil when none
 	// is.
@@ -2842,7 +2857,7 @@ type rememberedAuthority struct {
 func (m *authorityMemory) resolve(
 	ctx context.Context, leaseID string, binding alloc.PoolRunner, now time.Time,
 	ask func(context.Context) (dispatch.CacheAuthority, bool), log *slog.Logger,
-) dispatch.CacheAuthority {
+) (dispatch.CacheAuthority, bool) {
 	key := leaseID + "\x00" + binding.JobID + "\x00" + strconv.FormatInt(binding.RunID, 10)
 	m.mu.Lock()
 	if m.entries == nil {
@@ -2861,10 +2876,10 @@ func (m *authorityMemory) resolve(
 	for {
 		if entry.asking == nil {
 			if now.Before(entry.until) {
-				authority := entry.authority
+				authority, decided := entry.authority, entry.decided
 				m.mu.Unlock()
 
-				return authority
+				return authority, decided
 			}
 
 			// THE READ IS NOT CANCELLED WITH THE REQUEST THAT STARTED IT, within
@@ -2887,7 +2902,7 @@ func (m *authorityMemory) resolve(
 		select {
 		case <-answered:
 		case <-ctx.Done():
-			return dispatch.CacheAuthority{LeaseID: leaseID}
+			return dispatch.CacheAuthority{LeaseID: leaseID}, false
 		}
 
 		m.mu.Lock()
@@ -2912,7 +2927,7 @@ func (m *authorityMemory) read(
 		}
 
 		m.mu.Lock()
-		entry.authority, entry.until = authority, now.Add(authorityUndecidedFor)
+		entry.authority, entry.decided, entry.until = authority, decided, now.Add(authorityUndecidedFor)
 		if decided {
 			entry.until = now.Add(authorityDecidedFor)
 		}

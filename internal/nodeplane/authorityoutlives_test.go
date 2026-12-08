@@ -46,7 +46,7 @@ func TestAReadOutlivesTheAskThatStartedIt(t *testing.T) {
 			memory.resolve(request, "l1", binding, now, read, log)
 			synctest.Wait()
 
-			if got := memory.resolve(t.Context(), "l1", binding, now.Add(time.Second), read, log); got != decided ||
+			if got, _ := memory.resolve(t.Context(), "l1", binding, now.Add(time.Second), read, log); got != decided ||
 				reads != 1 {
 				t.Errorf("the next ask was answered %+v after %d reads, want the decided %+v after one", got,
 					reads, decided)
@@ -128,7 +128,7 @@ func TestACallerIsNotHeldPastItsRequest(t *testing.T) {
 
 			close(release)
 			synctest.Wait()
-			if got := memory.resolve(t.Context(), "l1", binding, now.Add(time.Second), read, log); got != decided {
+			if got, _ := memory.resolve(t.Context(), "l1", binding, now.Add(time.Second), read, log); got != decided {
 				t.Errorf("the next ask was answered %+v, want the read's %+v", got, decided)
 			}
 		})

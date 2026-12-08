@@ -36,7 +36,10 @@ func TestAJobsAuthorityIsAskedOnceAndRemembered(t *testing.T) {
 		const callers = 8
 		answers := make(chan dispatch.CacheAuthority, callers)
 		for range callers {
-			go func() { answers <- memory.resolve(t.Context(), "l1", binding, now, decided, discard) }()
+			go func() {
+				answer, _ := memory.resolve(t.Context(), "l1", binding, now, decided, discard)
+				answers <- answer
+			}()
 		}
 		synctest.Wait()
 		if got := asked.Load(); got != 1 || len(answers) != 0 {
@@ -49,7 +52,7 @@ func TestAJobsAuthorityIsAskedOnceAndRemembered(t *testing.T) {
 				t.Errorf("a caller was answered %+v, want %+v", got, want)
 			}
 		}
-		if got := memory.resolve(t.Context(), "l1", binding, now.Add(authorityDecidedFor-time.Second), decided,
+		if got, _ := memory.resolve(t.Context(), "l1", binding, now.Add(authorityDecidedFor-time.Second), decided,
 			discard); got != want {
 			t.Errorf("the remembered answer was %+v, want %+v", got, want)
 		}
@@ -78,17 +81,19 @@ func TestAnotherJobIsAskedOnItsOwnWhileTheFirstIsInFlight(t *testing.T) {
 			}
 		}()
 		go func() {
-			firstDone <- memory.resolve(t.Context(), "l1", alloc.PoolRunner{JobID: "job-1", RunID: 31}, now,
+			answer, _ := memory.resolve(t.Context(), "l1", alloc.PoolRunner{JobID: "job-1", RunID: 31}, now,
 				func(context.Context) (dispatch.CacheAuthority, bool) {
 					<-release
 
 					return first, true
 				}, discard)
+			firstDone <- answer
 		}()
 		synctest.Wait()
 		go func() {
-			secondDone <- memory.resolve(t.Context(), "l1", alloc.PoolRunner{JobID: "job-2", RunID: 32}, now,
+			answer, _ := memory.resolve(t.Context(), "l1", alloc.PoolRunner{JobID: "job-2", RunID: 32}, now,
 				func(context.Context) (dispatch.CacheAuthority, bool) { return second, true }, discard)
+			secondDone <- answer
 		}()
 		synctest.Wait()
 		select {
@@ -121,8 +126,9 @@ func TestACouldNotTellAnswerIsAskedAgainSoon(t *testing.T) {
 		return unproven, false
 	}
 	for _, at := range []time.Duration{0, authorityUndecidedFor - time.Second, authorityUndecidedFor} {
-		if got := memory.resolve(t.Context(), "l2", binding, now.Add(at), couldNotTell, discard); got != unproven {
-			t.Fatalf("at %s the answer was %+v, want %+v", at, got, unproven)
+		got, decided := memory.resolve(t.Context(), "l2", binding, now.Add(at), couldNotTell, discard)
+		if got != unproven || decided {
+			t.Fatalf("at %s the answer was %+v, decided %v; want %+v, undecided", at, got, decided, unproven)
 		}
 	}
 	if asked.Load() != 2 {
@@ -142,17 +148,19 @@ func TestAPanickingQuestionReleasesItsWaiters(t *testing.T) {
 		release := make(chan struct{})
 		started := make(chan dispatch.CacheAuthority, 1)
 		go func() {
-			started <- memory.resolve(t.Context(), "l1", binding, now, func(context.Context) (dispatch.CacheAuthority, bool) {
+			answer, _ := memory.resolve(t.Context(), "l1", binding, now, func(context.Context) (dispatch.CacheAuthority, bool) {
 				<-release
 				panic("github client")
 			}, discard)
+			started <- answer
 		}()
 		synctest.Wait()
 		waiter := make(chan dispatch.CacheAuthority, 1)
 		go func() {
-			waiter <- memory.resolve(t.Context(), "l1", binding, now, func(context.Context) (dispatch.CacheAuthority, bool) {
+			answer, _ := memory.resolve(t.Context(), "l1", binding, now, func(context.Context) (dispatch.CacheAuthority, bool) {
 				return dispatch.CacheAuthority{Proven: true}, true
 			}, discard)
+			waiter <- answer
 		}()
 		synctest.Wait()
 		close(release)
