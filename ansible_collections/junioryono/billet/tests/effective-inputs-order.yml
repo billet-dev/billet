@@ -87,6 +87,10 @@
 
 # The ordinary tail stays shared: node-only and controller-plus-node inputs
 # select the same imports in the same order under their existing conditions.
+# guest-disks.yml (#1719) follows needrestart.yml: it installs the host's udev
+# rules for guest disks before account.yml and everything after it, which map
+# or attach the devices those rules keep from the host's probe, and touches no
+# billet service, so the upgrade transaction's order is unchanged around it.
 - name: Require the ordinary imports to retain their order
   ansible.builtin.assert:
     that:
@@ -94,7 +98,8 @@
         billet_gate_ordinary_imports ==
         ['effective-config.yml', 'service-account.yml', 'upgrade-inspect.yml', 'ledger-mount-name.yml',
          'upgrade-recover.yml', 'upgrade-fresh-converge.yml', 'validate-interpreted-inputs.yml', 'network-disable.yml',
-         'root-pool-check.yml', 'retirement-node-preflight.yml', 'needrestart.yml', 'registry-mirrors-fetch.yml',
+         'root-pool-check.yml', 'retirement-node-preflight.yml', 'needrestart.yml', 'guest-disks.yml',
+         'registry-mirrors-fetch.yml',
          'account.yml', 'service-account.yml', 'ledger-mount.yml', 'cache-tls.yml', 'firecracker.yml', 'network.yml',
          'registry-mirrors.yml', 'cephadm-logrotate.yml', 'ceph.yml', 'alerts.yml', 'ceph-osd-memory.yml',
          'images-refresh.yml', 'backup.yml', 'node-backup.yml', 'root-pool.yml', 'services.yml', 'uplink.yml']
