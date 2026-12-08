@@ -518,14 +518,14 @@ func TestARealDiscardReachesOnlyTheDeviceProved(t *testing.T) {
 
 	before := used()
 
-	if err := discardBlocks(t.Context(), path, "7:4095", 8<<20, 4<<20); err == nil ||
+	if err := discardThrough(path, "7:4095", 8<<20, 4<<20); err == nil ||
 		!strings.Contains(err.Error(), "not 7:4095") {
 		t.Errorf("a discard asked of another device number answered %v", err)
 	}
 
 	// A REGULAR FILE'S st_rdev READS 0:0, so asked with 0:0 only the type check
 	// refuses it.
-	if err := discardBlocks(t.Context(), backing, "0:0", 8<<20, 4<<20); err == nil ||
+	if err := discardThrough(backing, "0:0", 8<<20, 4<<20); err == nil ||
 		!strings.Contains(err.Error(), "opened no block device") {
 		t.Errorf("a discard of a regular file answered %v", err)
 	}
@@ -534,7 +534,7 @@ func TestARealDiscardReachesOnlyTheDeviceProved(t *testing.T) {
 		t.Fatalf("refused discards freed %d bytes", before-got)
 	}
 
-	if err := discardBlocks(t.Context(), path, want, 8<<20, 4<<20); err != nil {
+	if err := discardThrough(path, want, 8<<20, 4<<20); err != nil {
 		t.Fatal(err)
 	}
 
@@ -554,4 +554,16 @@ func TestARealDiscardReachesOnlyTheDeviceProved(t *testing.T) {
 			t.Errorf("the 64 KiB at %d beside the discarded range read zeroes", off)
 		}
 	}
+}
+
+// discardThrough discards length bytes from offset of path through the host's opener, as a
+// chunk does: opened and proved want, discarded, let go.
+func discardThrough(path, want string, offset, length int64) error {
+	device, err := openDiscard(path, want)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = device.Close() }()
+
+	return device.Discard(offset, length)
 }

@@ -3,7 +3,6 @@
 package thinpool
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"syscall"
@@ -14,22 +13,30 @@ import (
 // its argument names, a pair of offset and length, of the block device it is asked of.
 const blkDiscard = 0x1277
 
-// discardBlocks opens path, requires the open descriptor to be the block device want
-// (major:minor), and discards length bytes from offset through that descriptor, so the
-// device the discard reaches is the one proved, whatever the path names by then.
-func discardBlocks(ctx context.Context, path, want string, offset, length int64) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-
+// openDiscard opens path for a discard, requiring the descriptor to be the block device
+// want (major:minor), and holds it: the device a discard through it reaches is the one
+// proved, whatever the path names by then, and held open device-mapper refuses to remove
+// it (#1502).
+func openDiscard(path, want string) (DiscardHandle, error) {
 	f, err := openForDiscard(path, want)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer func() { _ = f.Close() }()
 
-	return discardOpened(f, path, offset, length)
+	return deviceHandle{f: f, path: path}, nil
 }
+
+// deviceHandle is a block device held open for a discard.
+type deviceHandle struct {
+	f    *os.File
+	path string
+}
+
+func (h deviceHandle) Discard(offset, length int64) error {
+	return discardOpened(h.f, h.path, offset, length)
+}
+
+func (h deviceHandle) Close() error { return h.f.Close() }
 
 // openForDiscard opens path and requires the open descriptor to be the block device want
 // (major:minor), the one a discard through it reaches whatever the path names by then. An

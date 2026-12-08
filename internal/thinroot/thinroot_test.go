@@ -1,6 +1,7 @@
 package thinroot
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -434,6 +435,57 @@ func (h *fakeHost) run(_ context.Context, bin string, args ...string) ([]byte, e
 // discard is the host's BLKDISCARD as the pool's Discarder: the device must exist and
 // be the number its name has (252:0, which the fake's dmsetup info answers), and each
 // discard is recorded as blkdiscard's arguments would have named it.
+// openDiscard is the host's open of a device for a discard, as the pool's DiscardOpener: the
+// device must exist and be want, and held open its open count reads one more, so a removal
+// of it is refused as device-mapper refuses an open device's (measured, #1502).
+func (h *fakeHost) openDiscard(path, want string) (thinpool.DiscardHandle, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	name := strings.TrimPrefix(path, "/dev/mapper/")
+	if _, ok := h.devices[name]; !ok {
+		return nil, errors.New("thinpool: open " + path + ": no such file or directory")
+	}
+
+	if want != "252:0" {
+		return nil, errors.New("thinpool: " + path + " opened device 252:0, not " + want)
+	}
+
+	if h.open == nil {
+		h.open = map[string]string{}
+	}
+
+	count, _ := strconv.Atoi(cmp.Or(h.open[name], "0"))
+	h.open[name] = strconv.Itoa(count + 1)
+
+	return &fakeDiscardHandle{h: h, name: name, path: path, want: want}, nil
+}
+
+// fakeDiscardHandle is a device the fake host holds open for a discard.
+type fakeDiscardHandle struct {
+	h                *fakeHost
+	name, path, want string
+	closed           bool
+}
+
+func (f *fakeDiscardHandle) Discard(offset, length int64) error {
+	return f.h.discard(context.Background(), f.path, f.want, offset, length)
+}
+
+func (f *fakeDiscardHandle) Close() error {
+	f.h.mu.Lock()
+	defer f.h.mu.Unlock()
+
+	if !f.closed {
+		f.closed = true
+
+		count, _ := strconv.Atoi(cmp.Or(f.h.open[f.name], "1"))
+		f.h.open[f.name] = strconv.Itoa(max(count-1, 0))
+	}
+
+	return nil
+}
+
 func (h *fakeHost) discard(_ context.Context, path, want string, offset, length int64) error {
 	if h.beforeTrim != nil {
 		h.beforeTrim(strings.TrimPrefix(path, "/dev/mapper/"))
@@ -492,7 +544,7 @@ func (h *harness) newDisk() *Disk {
 		h.t.Fatal(err)
 	}
 
-	disk, err := New(slog.New(slog.DiscardHandler), h.store, pool.WithDiscarder(h.host.discard), h.dir, testPrefix, 85)
+	disk, err := New(slog.New(slog.DiscardHandler), h.store, pool.WithDiscardOpener(h.host.openDiscard), h.dir, testPrefix, 85)
 	if err != nil {
 		h.t.Fatal(err)
 	}
@@ -1415,7 +1467,7 @@ func TestADegradedDiskKeepsItsCapacityAndWaitsForItsPool(t *testing.T) {
 			return nil, errors.New("thinpool: the drive is gone")
 		}
 
-		return pool.WithDiscarder(h.host.discard), nil
+		return pool.WithDiscardOpener(h.host.openDiscard), nil
 	}
 
 	disk := h.degraded(t, reopen)
@@ -3254,5 +3306,99 @@ func TestATrimsDiscardHoldsNoLock(t *testing.T) {
 
 	if _, ok := h.registry().Lookup(nameA); ok {
 		t.Fatal("the purge did not finish the volume once its discard returned")
+	}
+}
+
+// A LAUNCH OF THE NAME WHOSE EARLIER VOLUME IS BEING DISCARDED WAITS FOR THE DISCARD, without
+// the lock, then goes on (#1502): held open, the earlier volume's device cannot be removed, so
+// a launch that did not wait would be refused; the volume made after it is never trimmed.
+func TestALaunchOfItsNameWaitsForADiscardWithoutTheLock(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+
+	if _, err := h.disk.CloneRootRecording(t.Context(), generation, nameA, 0, h.recorder(nameA)); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := h.disk.DiscardRoot(t.Context(), nameA); err != nil {
+		t.Fatal(err)
+	}
+
+	started, release := make(chan struct{}), make(chan struct{})
+
+	var once sync.Once
+
+	h.host.beforeTrim = func(string) {
+		once.Do(func() {
+			close(started)
+			<-release
+		})
+	}
+
+	purged := make(chan error, 1)
+
+	go func() {
+		_, err := h.disk.PurgeTrash(t.Context())
+		purged <- err
+	}()
+
+	select {
+	case <-started:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the purge never reached its discard")
+	}
+
+	relaunched := make(chan error, 1)
+
+	go func() {
+		_, err := h.disk.CloneRootRecording(t.Context(), generation, nameA, 0, h.recorder(nameA))
+		relaunched <- err
+	}()
+
+	// WHILE THE DISCARD RUNS the relaunch waits: it neither fails on the held device nor
+	// removes it.
+	select {
+	case err := <-relaunched:
+		close(release)
+		t.Fatalf("a relaunch during its name's discard answered %v before the discard returned", err)
+	case <-time.After(500 * time.Millisecond):
+	}
+
+	h.host.mu.Lock()
+	_, held := h.host.devices[nameA]
+	h.host.mu.Unlock()
+
+	if !held {
+		close(release)
+		t.Fatal("the device whose blocks were being discarded was removed")
+	}
+
+	close(release)
+
+	select {
+	case err := <-relaunched:
+		if err != nil {
+			t.Fatalf("the relaunch once its name's discard returned: %v", err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the relaunch never went on once its name's discard returned")
+	}
+
+	if err := <-purged; err != nil {
+		t.Fatalf("the purge: %v", err)
+	}
+
+	v, ok := h.registry().Lookup(nameA)
+	if !ok || v.Discarded {
+		t.Fatalf("the relaunched volume is recorded %+v (%t), want it live", v, ok)
+	}
+
+	h.host.mu.Lock()
+	trims := slices.Clone(h.host.trims)
+	h.host.mu.Unlock()
+
+	if len(trims) != 1 {
+		t.Fatalf("the purge trimmed %v, want the earlier volume's one chunk and nothing of the new one", trims)
 	}
 }

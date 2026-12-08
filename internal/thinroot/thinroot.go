@@ -73,6 +73,13 @@ type Disk struct {
 	// made in the store instead.
 	fillLimit float64
 
+	// trims is each volume whose chunk this process discards with the lock let go (#1502),
+	// closed once the discard returns; registered under the lock, so a launch of the name
+	// that takes the lock after finds it and waits without the lock rather than fail on a
+	// device held open. Under trimsMu, never the lock's mutex.
+	trimsMu sync.Mutex
+	trims   map[string]chan struct{}
+
 	// named is the pool as configured, unproved, which a disk without its pool reads
 	// only through Active (its table over the configured devices) and Observe, to
 	// tell whether the guests already on it lost writes; never to make anything.
@@ -126,8 +133,8 @@ const (
 
 // trimBound bounds the checks before a chunk's discard, and trimYield is how long the
 // purge leaves the lock free between two chunks. The BLKDISCARD ioctl itself is not
-// interrupted by a context: a drive that stalls it holds the volumes' lock until the
-// kernel answers (#1502).
+// interrupted by a context, so it runs with the volumes' lock let go: a drive that stalls
+// it holds only the purge and a launch of that volume's name (#1502).
 const (
 	trimBound = 2 * time.Minute
 	trimYield = 50 * time.Millisecond
@@ -849,10 +856,11 @@ func (d *Disk) discardedOnPool(ctx context.Context) (*thinpool.Pool, []thinpool.
 	return d.pool, discarded, nil
 }
 
-// trim discards a discarded volume's blocks, DiscardChunk at a time, each under the
-// lock and only while the registry still names that volume discarded on that pool: a
-// launch of its name, which removes the record and makes a new volume under the same
-// name, waits for one chunk at most and is never trimmed. A trim that fails is said
+// trim discards a discarded volume's blocks, DiscardChunk at a time, each proved under
+// the lock and discarded with it let go (#1502), and only while the registry still names
+// that volume discarded on that pool: a launch of its name, which removes the record and
+// makes a new volume under the same name, waits for one chunk at most and is never
+// trimmed. A trim that fails is said
 // and stops no removal: it costs the drive's wear, never a guest's data. Only a pool
 // whose guests could not be marked is answered, as errUnmarked.
 func (d *Disk) trim(ctx context.Context, pool *thinpool.Pool, v thinpool.Volume, budget *time.Duration) error {
@@ -1076,7 +1084,8 @@ func (d *Disk) purgeLock(ctx context.Context, wait bool) (func(), error) {
 	}
 }
 
-// trimChunk is one chunk of trim, under the lock.
+// trimChunk is one chunk of trim: proved and its device opened under the lock, then
+// discarded through that device with the lock let go.
 func (d *Disk) trimChunk(
 	ctx context.Context, pool *thinpool.Pool, v thinpool.Volume, offset int64,
 ) (int64, bool, error) {
@@ -1084,6 +1093,8 @@ func (d *Disk) trimChunk(
 	if err != nil || trim == nil {
 		return next, done, err
 	}
+
+	defer d.trimDone(v.Name)
 
 	// THE DISCARD WITHOUT THE VOLUMES' LOCK (#1502): the ioctl takes no context, so a drive
 	// that stalls it would hold every launch that needs the lock, those falling back to the
@@ -1128,7 +1139,41 @@ func (d *Disk) prepareTrim(
 	// THE POOL JUDGED LAST, once the device is proved closed, right before its blocks
 	// go: an observation before the wait for the count could miss a pool that filled
 	// during it.
-	return pool.PrepareDiscard(ctx, v.ID, v.Name, offset, func() error { return d.beforeFreeing(ctx, pool, reg) })
+	trim, next, done, err := pool.PrepareDiscard(ctx, v.ID, v.Name, offset,
+		func() error { return d.beforeFreeing(ctx, pool, reg) })
+	if err != nil || trim == nil {
+		return trim, next, done, err
+	}
+
+	// REGISTERED UNDER THE LOCK, before it is let go, so a launch of the name that takes
+	// it next finds the discard (cloneOnPool).
+	d.trimsMu.Lock()
+	if d.trims == nil {
+		d.trims = map[string]chan struct{}{}
+	}
+	d.trims[v.Name] = make(chan struct{})
+	d.trimsMu.Unlock()
+
+	return trim, next, done, nil
+}
+
+// trimOf is the discard of name's chunk this process has in flight, nil for none.
+func (d *Disk) trimOf(name string) chan struct{} {
+	d.trimsMu.Lock()
+	defer d.trimsMu.Unlock()
+
+	return d.trims[name]
+}
+
+// trimDone ends name's discard, its device let go, waking a launch that waits for it.
+func (d *Disk) trimDone(name string) {
+	d.trimsMu.Lock()
+	defer d.trimsMu.Unlock()
+
+	if ch, ok := d.trims[name]; ok {
+		close(ch)
+		delete(d.trims, name)
+	}
 }
 
 // removeDiscarded removes one discarded volume and its record, and its origin if no
@@ -1305,7 +1350,26 @@ func (d *Disk) cloneOnPool(
 	if err != nil {
 		return "", "", err
 	}
-	defer unlock()
+
+	// A CHUNK OF THIS NAME'S EARLIER VOLUME BEING DISCARDED, with the lock let go (#1502):
+	// its device is held open, so its removal below would be refused; the launch waits for
+	// the discard without the lock, then takes it again and goes on.
+	for trimming := d.trimOf(name); trimming != nil; trimming = d.trimOf(name) {
+		unlock()
+
+		select {
+		case <-trimming:
+		case <-ctx.Done():
+			return "", "", fmt.Errorf("thinroot: waited for the discard of %s's earlier volume: %w", name,
+				context.Cause(ctx))
+		}
+
+		if unlock, err = d.lock(ctx); err != nil {
+			return "", "", err
+		}
+	}
+
+	defer func() { unlock() }()
 
 	reg, err := thinpool.OpenRegistry(d.dir)
 	if err != nil {
