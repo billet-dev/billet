@@ -1,0 +1,72 @@
+package alloc
+
+import (
+	"database/sql"
+	"slices"
+	"testing"
+	"time"
+)
+
+// A WINDOW'S JOBS ARE COUNTED BY REPOSITORY, TIER, RESULT AND WHETHER A LEASE'S END AND A
+// START ARE RECORDED, every repository's, over the jobs assigned in it; a job assigned
+// outside the window is not counted, and a window with more groups than one count reads
+// says so.
+func TestAWindowsJobsAreCountedByWhatTheirStateIsWordedFrom(t *testing.T) {
+	a, now, start := listFleet(t)
+	leases := assignListed(t, a, now, start, []listedJob{
+		{0, "small", "acme/api", ciMain},
+		{time.Minute, "small", "acme/api", ciMain},
+		{2 * time.Minute, "small", "acme/api", ciMain},
+		{3 * time.Minute, "large", "acme/api", ciMain},
+		{4 * time.Minute, "small", "acme/web", ciMain},
+		{5 * time.Minute, "small", "acme/web", ciMain},
+		{2 * time.Hour, "small", "acme/api", ciMain},
+	})
+
+	// THE COLUMNS THE STATE IS WORDED FROM, written as the ledger holds them: two finished
+	// jobs of one group, a failure on the other tier, a lease ended with no result, one
+	// running, and the rest waiting.
+	set := func(stmt, lease string) {
+		t.Helper()
+		if err := a.db.Tx(t.Context(), func(tx *sql.Tx) error {
+			_, err := tx.ExecContext(t.Context(), stmt, lease)
+
+			return err
+		}); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	for _, l := range leases[:2] {
+		set(`UPDATE job_history SET result = 'succeeded', started_at = '2026-11-29T09:10:00.000000000Z' WHERE lease_id = $1`, l.ID)
+	}
+	set(`UPDATE job_history SET result = 'failed', started_at = '2026-11-29T09:10:00.000000000Z' WHERE lease_id = $1`, leases[3].ID)
+	set(`UPDATE job_history SET conclusion = 'disrupted' WHERE lease_id = $1`, leases[2].ID)
+	set(`UPDATE job_history SET started_at = '2026-11-29T09:10:00.000000000Z' WHERE lease_id = $1`, leases[4].ID)
+
+	counts, partial, err := a.CountJobStates(t.Context(), start, start.Add(time.Hour))
+	if err != nil || partial {
+		t.Fatalf("CountJobStates: %v, partial %v", err, partial)
+	}
+
+	want := []JobStateCount{
+		{Repo: "acme/api", Tier: "large", Result: "failed", Started: true, Jobs: 1},
+		{Repo: "acme/api", Tier: "small", Result: "", Concluded: true, Jobs: 1},
+		{Repo: "acme/api", Tier: "small", Result: "succeeded", Started: true, Jobs: 2},
+		{Repo: "acme/web", Tier: "small", Result: "", Jobs: 1},
+		{Repo: "acme/web", Tier: "small", Result: "", Started: true, Jobs: 1},
+	}
+	if !slices.Equal(counts, want) {
+		t.Errorf("counts =\n%+v\nwant\n%+v", counts, want)
+	}
+
+	// ONE PAST THE BOUND IS READ, so a window of exactly the bound is whole and one over it
+	// is said to be partial.
+	whole, partial, err := a.countJobStates(t.Context(), start, start.Add(time.Hour), len(want))
+	if err != nil || partial || len(whole) != len(want) {
+		t.Errorf("a window of exactly the bound: %d groups, partial %v, %v; want whole", len(whole), partial, err)
+	}
+	cut, partial, err := a.countJobStates(t.Context(), start, start.Add(time.Hour), len(want)-1)
+	if err != nil || !partial || len(cut) != len(want)-1 {
+		t.Errorf("a window over the bound: %d groups, partial %v, %v; want the bound, partial", len(cut), partial, err)
+	}
+}

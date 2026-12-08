@@ -47,6 +47,36 @@ type fakeJobs struct {
 	// gate, when set, holds every Facts until it is closed; panics makes Facts panic.
 	gate   chan struct{}
 	panics bool
+	// counts are the groups Counts answers, countsPartial whether it says the window held
+	// more, countsErr its failure, countsPanics whether it panics, and countWindows every
+	// window it was asked for.
+	counts        []alloc.JobStateCount
+	countsPartial bool
+	countsErr     error
+	countsPanics  bool
+	countWindows  [][2]time.Time
+}
+
+func (f *fakeJobs) Counts(_ context.Context, from, until time.Time) ([]alloc.JobStateCount, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.countWindows = append(f.countWindows, [2]time.Time{from, until})
+	if f.countsPanics {
+		panic("a count that panicked")
+	}
+	if f.countsErr != nil {
+		return nil, false, f.countsErr
+	}
+
+	return slices.Clone(f.counts), f.countsPartial, nil
+}
+
+func (f *fakeJobs) countReads() [][2]time.Time {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return slices.Clone(f.countWindows)
 }
 
 func (f *fakeJobs) Facts(ctx context.Context, from, until time.Time) ([]alloc.JobFact, bool, error) {

@@ -373,12 +373,18 @@ const (
 // first, since a job GitHub finished is finished whatever its lease did after,
 // then the lease's end, then its start.
 func jobState(r *alloc.JobSummary) string {
+	return jobStateOf(r.Result, r.Conclusion != "", r.StartedAt != "")
+}
+
+// jobStateOf is the one rule a job's state is worded by, from GitHub's result, whether its
+// lease's end is recorded, and whether its start is.
+func jobStateOf(result string, concluded, started bool) string {
 	switch {
-	case r.Result != "":
+	case result != "":
 		return JobFinished
-	case r.Conclusion != "":
+	case concluded:
 		return JobEnded
-	case r.StartedAt != "":
+	case started:
 		return JobRunning
 	default:
 		return JobWaiting

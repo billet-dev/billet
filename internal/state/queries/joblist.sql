@@ -52,3 +52,28 @@ SELECT h.lease_id, h.tier, COALESCE(h.node, '') AS node, COALESCE(h.repo, '') AS
    AND (CAST(@tier AS TEXT) = '' OR h.tier = CAST(@tier AS TEXT))
  ORDER BY h.queued_at DESC, h.lease_id DESC
  LIMIT CAST(@max_rows AS BIGINT);
+
+-- name: CountJobStates :many
+-- How many jobs billet was assigned in [@since, @until), every repository's, by
+-- repository, tier, GitHub's result, and whether a lease's end and a start are
+-- recorded: the columns a job's state is worded from (internal/api's jobState),
+-- counted here and worded there, so there is one rule. At most @max_rows groups.
+--
+-- WINDOWED ON queued_at, as ListJobSummaries is, so a count and the list over
+-- the same window are over the same jobs. NOT BY WORKFLOW: a workflow's ref
+-- carries its branch, and a window of pull requests would be a group each.
+--
+-- THE REPOSITORY IS COMPARED IN GO, without case, by the caller that decides
+-- who may see each group, as the list compares it.
+SELECT COALESCE(h.repo, '') AS repo, h.tier, h.result,
+       CAST(CASE WHEN COALESCE(h.conclusion, '') = '' THEN 0 ELSE 1 END AS BIGINT) AS concluded,
+       CAST(CASE WHEN COALESCE(h.started_at, '') = '' THEN 0 ELSE 1 END AS BIGINT) AS started,
+       CAST(COUNT(*) AS BIGINT) AS jobs
+  FROM job_history h
+ WHERE h.queued_at >= CAST(@since AS TEXT)
+   AND h.queued_at < CAST(@until AS TEXT)
+ GROUP BY COALESCE(h.repo, ''), h.tier, h.result,
+          CASE WHEN COALESCE(h.conclusion, '') = '' THEN 0 ELSE 1 END,
+          CASE WHEN COALESCE(h.started_at, '') = '' THEN 0 ELSE 1 END
+ ORDER BY 1, 2, 3, 4, 5
+ LIMIT CAST(@max_rows AS BIGINT);

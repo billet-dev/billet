@@ -48,6 +48,10 @@ type Jobs interface {
 	// nothing of ctx but its end: one read is shared by every caller of the statistics, begun
 	// under whichever asked first.
 	Facts(ctx context.Context, from, until time.Time) ([]alloc.JobFact, bool, error)
+	// Counts is how many jobs were assigned in [from, until), every repository's, by what
+	// their state is worded from, and whether the window held more groups than one count
+	// reads (alloc.CountJobStates). It reads nothing of ctx but its end, as Facts.
+	Counts(ctx context.Context, from, until time.Time) ([]alloc.JobStateCount, bool, error)
 }
 
 // Route is one route of the API: its method and pattern, what it answers with,
@@ -97,6 +101,10 @@ func baseRoutes() []Route {
 			Summary: "How long the jobs the caller may see waited and ran, tier by tier, and the slowest " +
 				"workflows, over the jobs that started in a window", Response: JobStats{},
 			Parameters: statsParameters, Refusals: []int{http.StatusBadRequest, http.StatusTooManyRequests}},
+		{Method: http.MethodGet, Pattern: "/api/v1/jobs/counts", OperationID: "getJobCounts",
+			Summary: "How many of the jobs the caller may see were assigned in a window, by state and " +
+				"GitHub's result", Response: JobCounts{},
+			Parameters: countsParameters, Refusals: []int{http.StatusBadRequest, http.StatusTooManyRequests}},
 		{Method: http.MethodGet, Pattern: "/api/v1/jobs/{lease}/logs", OperationID: "getJobLog",
 			Summary:  "One job's log as the control plane's index holds it: its steps and the lines of each",
 			Response: JobLog{}, PathParameter: "lease",
@@ -331,7 +339,8 @@ type API struct {
 	// cursors seals the list's cursors under a key this process drew.
 	cursors cipher.AEAD
 	// stats is the statistics' one read of each window, shared by every caller.
-	stats *sharedStats
+	stats  *sharedStats
+	counts *sharedCounts
 	// logs is jobs' logs (#534), nil where the edge reads none.
 	logs *jobLogs
 	// terminals decides jobs' terminals (#533), nil where no tier offers one, and
@@ -398,7 +407,8 @@ func New(jobs Jobs, ws Workspaces, secrets Secrets, apps Applications, now func(
 	}
 
 	a := &API{jobs: jobs, workspaces: NewWorkspaceOps(ws), secrets: NewSecretOps(secrets, now), applications: apps,
-		now: now, cursors: aead, schedules: NewScheduleOps(nil, now), stats: newSharedStats(now)}
+		now: now, cursors: aead, schedules: NewScheduleOps(nil, now), stats: newSharedStats(now),
+		counts: newSharedCounts(now)}
 	for _, opt := range opts {
 		opt(a)
 	}
@@ -469,6 +479,7 @@ func (a *API) routes(grant *webauth.Grant, handle func(string, func(http.Respons
 	}
 	handle("GET /api/v1/jobs", jobs(func(w http.ResponseWriter, r *http.Request) { a.listJobs(w, r, grant) }))
 	handle("GET /api/v1/jobs/stats", jobs(func(w http.ResponseWriter, r *http.Request) { a.jobStats(w, r, grant) }))
+	handle("GET /api/v1/jobs/counts", jobs(func(w http.ResponseWriter, r *http.Request) { a.jobCounts(w, r, grant) }))
 	handle("GET /api/v1/jobs/{lease}/logs", jobs(func(w http.ResponseWriter, r *http.Request) {
 		a.jobLog(w, r, grant, r.PathValue("lease"))
 	}))
