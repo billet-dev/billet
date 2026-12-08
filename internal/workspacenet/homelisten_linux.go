@@ -17,6 +17,25 @@ import (
 // inside the namespace, bound to the guest's device and its gateway's HomePort, so only
 // that guest reaches it, and only once the namespace's rules admit it (Binding.Home).
 func (n *Namespace) ListenHome(ctx context.Context, device string, gateway netip.Addr) (net.Listener, error) {
+	return n.listenOnGateway(ctx, device, gateway, HomePort, "the guest's home")
+}
+
+// ListenService opens the listener a runner's fork reaches the node's guest-facing service
+// through (#939): made inside the namespace, bound to the guest's device and its gateway's
+// port, so only that guest reaches it, and only once the namespace's rules admit it
+// (Binding.Service).
+func (n *Namespace) ListenService(ctx context.Context, device string, gateway netip.Addr, port uint16,
+) (net.Listener, error) {
+	if port == 0 || port == HomePort {
+		return nil, fmt.Errorf("workspacenet: %d cannot be the guest's service port", port)
+	}
+
+	return n.listenOnGateway(ctx, device, gateway, port, "the guest's service")
+}
+
+func (n *Namespace) listenOnGateway(ctx context.Context, device string, gateway netip.Addr, port uint16,
+	what string,
+) (net.Listener, error) {
 	if !ifaceRe.MatchString(device) {
 		return nil, fmt.Errorf("workspacenet: %q cannot name a guest's device", device)
 	}
@@ -41,7 +60,7 @@ func (n *Namespace) ListenHome(ctx context.Context, device string, gateway netip
 		var err error
 
 		// THE SOCKET IS MADE ON THIS THREAD, IN THE NAMESPACE, and stays the namespace's.
-		ln, err = lc.Listen(ctx, "tcp4", net.JoinHostPort(gateway.String(), strconv.Itoa(HomePort)))
+		ln, err = lc.Listen(ctx, "tcp4", net.JoinHostPort(gateway.String(), strconv.Itoa(int(port))))
 
 		return err
 	})
@@ -51,7 +70,7 @@ func (n *Namespace) ListenHome(ctx context.Context, device string, gateway netip
 			_ = ln.Close()
 		}
 
-		return nil, fmt.Errorf("workspacenet: listen for the guest's home on %s: %w", device, err)
+		return nil, fmt.Errorf("workspacenet: listen for %s on %s: %w", what, device, err)
 	}
 
 	return ln, nil
