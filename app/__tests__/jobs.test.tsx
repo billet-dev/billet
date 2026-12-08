@@ -74,10 +74,12 @@ describe("the jobs list", () => {
     expect(q.get("limit")).toBe(String(pageSize));
     expect(q.has("repository") || q.has("cursor")).toBe(false);
 
-    expect(screen.getByText("Running")).toBeTruthy();
-    expect(screen.getByText("Lease ended, no result recorded")).toBeTruthy();
-    expect(screen.getByText("tier small · waited -1s · ran not recorded")).toBeTruthy();
-    expect(screen.getByText("tier small · waited not recorded · ran not recorded")).toBeTruthy();
+    // EACH ROW SAYS ITS STATE IN A WORD, and its wait and run as the API counted them, a dash where
+    // one is not recorded and a wait below zero with its sign.
+    expect(screen.getByText("running")).toBeTruthy();
+    expect(screen.getByText("no result")).toBeTruthy();
+    expect(screen.getByText(/wait -1s · run –/)).toBeTruthy();
+    expect(screen.getByText(/wait – · run –/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "More" })).toBeNull();
   });
 
@@ -103,24 +105,44 @@ describe("the jobs list", () => {
     expect(tree).not.toContain("var(--b-ok)");
   });
 
-  it("narrows the list by what was typed and chosen, and only once Show is pressed", async () => {
+  it("narrows the list as a field is submitted or left and as the days are pressed, asking nothing it already shows", async () => {
     const cp = aControlPlane();
     cp.stage(list, 200, { jobs: [], next_cursor: "" });
     await render(<JobsScreen api={cp.api} ask={(c) => answer(c)} now={() => now} />);
-    await screen.findByText("No job you may see was assigned in this window.");
+    await screen.findByText("No jobs you may see in this window.");
 
+    // TYPING ALONE ASKS NOTHING.
     await fireEvent.changeText(screen.getByLabelText("Repository"), " acme/web ");
     await fireEvent.changeText(screen.getByLabelText("Tier"), "large");
-    await fireEvent.press(screen.getByRole("button", { name: "30" }));
     expect(cp.asked).toHaveLength(1);
 
-    await fireEvent.press(screen.getByRole("button", { name: "Show" }));
+    await fireEvent(screen.getByLabelText("Tier"), "submitEditing");
     await settle();
+    expect(cp.asked).toHaveLength(2);
     const q = cp.asked[1]!.searchParams;
     expect(q.get("repository")).toBe("acme/web");
     expect(q.get("tier")).toBe("large");
     expect(q.has("workflow")).toBe(false);
-    expect(q.get("since")).toBe("2026-11-07T12:00:00Z");
+    expect(q.get("since")).toBe("2026-11-30T12:00:00Z");
+
+    // THE DAYS APPLY AS THEY ARE PRESSED, with the fields as they were applied.
+    await fireEvent.press(screen.getByRole("button", { name: "30d" }));
+    await settle();
+    expect(cp.asked).toHaveLength(3);
+    expect(cp.asked[2]!.searchParams.get("since")).toBe("2026-11-07T12:00:00Z");
+    expect(cp.asked[2]!.searchParams.get("repository")).toBe("acme/web");
+
+    // A FIELD LEFT AS IT WAS APPLIED ASKS NOTHING AGAIN.
+    await fireEvent(screen.getByLabelText("Repository"), "blur");
+    await settle();
+    expect(cp.asked).toHaveLength(3);
+
+    // CLEAR ASKS FOR EVERY JOB OF THE WINDOW AGAIN.
+    await fireEvent.press(screen.getByText("Clear"));
+    await settle();
+    expect(cp.asked).toHaveLength(4);
+    expect(cp.asked[3]!.searchParams.has("repository")).toBe(false);
+    expect(cp.asked[3]!.searchParams.get("since")).toBe("2026-11-30T12:00:00Z");
   });
 
   it("reads further by the cursor over the same window, and says a short page with a cursor may not be all", async () => {
@@ -136,12 +158,12 @@ describe("the jobs list", () => {
     });
     let t = now;
     await render(<JobsScreen api={cp.api} ask={(c) => answer(c)} now={() => t} />);
-    await screen.findByText("No job you may see was assigned in this window.");
+    await screen.findByText("No jobs you may see in this window.");
     await fireEvent.changeText(screen.getByLabelText("Repository"), "acme/web");
     await fireEvent.changeText(screen.getByLabelText("Tier"), "small");
-    await fireEvent.press(screen.getByRole("button", { name: "Show" }));
+    await fireEvent(screen.getByLabelText("Tier"), "submitEditing");
     await screen.findByText("first");
-    expect(screen.getByText("The control plane stopped looking before this page was full, so there may be more.")).toBeTruthy();
+    expect(screen.getByText("More may exist: the control plane stopped before this page filled.")).toBeTruthy();
 
     t = new Date("2026-12-08T00:00:00Z");
     await fireEvent.press(screen.getByRole("button", { name: "More" }));
@@ -183,7 +205,7 @@ describe("the jobs list", () => {
       next_cursor: "",
     });
     await fireEvent.changeText(screen.getByLabelText("Tier"), "large");
-    await fireEvent.press(screen.getByRole("button", { name: "Show" }));
+    await fireEvent(screen.getByLabelText("Tier"), "submitEditing");
     await screen.findByText("large one");
 
     const last = cp.asked[cp.asked.length - 1]!.searchParams;
@@ -215,7 +237,8 @@ describe("the jobs list", () => {
     expect(screen.getByText("Counting…")).toBeTruthy();
 
     release();
-    await screen.findByText("4 jobs assigned in the last 7 days");
+    await screen.findByText("4 jobs");
+    expect(screen.getByText("in 7d")).toBeTruthy();
     expect(screen.queryByText("Counting…")).toBeNull();
   });
 
@@ -227,7 +250,7 @@ describe("the jobs list", () => {
     await screen.findByText("job 0");
 
     expect(screen.getByRole("button", { name: "More" })).toBeTruthy();
-    expect(screen.queryByText("The control plane stopped looking before this page was full, so there may be more.")).toBeNull();
+    expect(screen.queryByText("More may exist: the control plane stopped before this page filled.")).toBeNull();
   });
 
   it("says a further page it could not read as could-not-tell, keeping what it read and asking it again", async () => {

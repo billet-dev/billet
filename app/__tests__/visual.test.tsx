@@ -122,21 +122,22 @@ function aPlace(stored: string | null, throws = false) {
 }
 
 describe("an appearance", () => {
-  it("is light or dark as kept, and the system's for anything else", () => {
+  it("is light or the system's as kept, and dark, the default, for anything else", () => {
     expect(appearanceOf("light")).toBe("light");
+    expect(appearanceOf("system")).toBe("system");
     expect(appearanceOf("dark")).toBe("dark");
-    expect(appearanceOf("Dark")).toBe("system");
-    expect(appearanceOf(null)).toBe("system");
-    expect(readAppearance(aPlace("dark"))).toBe("dark");
-    expect(readAppearance(aPlace(null, true))).toBe("system");
+    expect(appearanceOf("Light")).toBe("dark");
+    expect(appearanceOf(null)).toBe("dark");
+    expect(readAppearance(aPlace("system"))).toBe("system");
+    expect(readAppearance(aPlace(null, true))).toBe("dark");
   });
 
-  it("is kept and applied to the root at once, the system's by forgetting both", () => {
+  it("is kept and applied to the root at once, dark by forgetting both", () => {
     const p = aPlace(null);
-    chooseAppearance("dark", p);
-    expect(p.kept.get(appearanceKey)).toBe("dark");
-    expect(p.attrs.get("data-theme")).toBe("dark");
     chooseAppearance("system", p);
+    expect(p.kept.get(appearanceKey)).toBe("system");
+    expect(p.attrs.get("data-theme")).toBe("system");
+    chooseAppearance("dark", p);
     expect(p.kept.has(appearanceKey)).toBe(false);
     expect(p.attrs.has("data-theme")).toBe(false);
   });
@@ -149,11 +150,11 @@ describe("an appearance", () => {
 
   it("is chosen in the sidebar from three, the current one pressed", async () => {
     const chosen: string[] = [];
-    await render(<AppearanceSwitch value="system" onChoose={(a) => chosen.push(a)} />);
-    expect(screen.getByRole("button", { name: "System" }).props["aria-pressed"]).toBe(true);
-    expect(screen.getByRole("button", { name: "Dark" }).props["aria-pressed"]).toBe(false);
-    await fireEvent.press(screen.getByText("Dark"));
-    expect(chosen).toEqual(["dark"]);
+    await render(<AppearanceSwitch value="dark" onChoose={(a) => chosen.push(a)} />);
+    expect(screen.getByRole("button", { name: "Dark" }).props["aria-pressed"]).toBe(true);
+    expect(screen.getByRole("button", { name: "System" }).props["aria-pressed"]).toBe(false);
+    await fireEvent.press(screen.getByText("System"));
+    expect(chosen).toEqual(["system"]);
   });
 });
 
@@ -305,27 +306,31 @@ describe("the frame", () => {
 const publicFile = (name: string) => readFileSync(join(__dirname, "..", "public", "assets", "billet", name), "utf8");
 
 describe("the stylesheet and the first paint", () => {
-  it("defines every colour the app names in the light set and both dark ones, the two dark sets alike", () => {
+  it("defines every colour the app names in the dark set and both light ones, the two light sets alike", () => {
     const css = publicFile("theme.css");
     // THE BLOCKS THAT DEFINE COLOURS, not those that only use them (the page's, the focus ring's).
     const sets = [...css.matchAll(/\{([^{}]*)\}/g)].map((m) => m[1]!).filter((b) => /--b-[a-z0-9-]+\s*:/.test(b));
     const tokens = (block: string) =>
       Object.fromEntries([...block.matchAll(/(--b-[a-z0-9-]+):\s*([^;]+);/g)].map((m) => [m[1]!, m[2]!.trim()]));
-    // The light set, the system's dark one and the chosen dark one.
+    // The dark set, the default; the chosen light one; and the system's light one.
     expect(sets).toHaveLength(3);
-    const [light, systemDark, chosenDark] = sets.map(tokens);
+    const [dark, chosenLight, systemLight] = sets.map(tokens);
     const named = Object.values(colors).map((v) => v.replace(/^var\((--b-[a-z0-9-]+)\)$/, "$1"));
     for (const name of named) {
-      expect([name, light![name] !== undefined, systemDark![name] !== undefined, chosenDark![name] !== undefined]).toEqual([name, true, true, true]);
+      expect([name, dark![name] !== undefined, chosenLight![name] !== undefined, systemLight![name] !== undefined]).toEqual([name, true, true, true]);
     }
-    expect(chosenDark).toEqual(systemDark);
-    expect(Object.keys(light!).sort()).toEqual(Object.keys(systemDark!).sort());
+    expect(systemLight).toEqual(chosenLight);
+    expect(Object.keys(dark!).sort()).toEqual(Object.keys(chosenLight!).sort());
+    // DARK IS THE ROOT'S OWN, light only where the root says so.
+    expect(css).toMatch(/^:root \{\n  color-scheme: dark;/m);
+    expect(css).toContain(':root[data-theme="light"] {');
+    expect(css).toMatch(/@media \(prefers-color-scheme: light\) \{\n  :root\[data-theme="system"\] \{/);
   });
 
   it("reads the choice the app keeps, under the same key, before the first paint", () => {
     const js = publicFile("appearance.js");
     expect(js).toContain(`"${appearanceKey}"`);
-    expect(js).toContain('chosen === "light" || chosen === "dark"');
+    expect(js).toContain('chosen === "light" || chosen === "system"');
     expect(js).toContain('setAttribute("data-theme", chosen)');
   });
 });
