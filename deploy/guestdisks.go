@@ -34,8 +34,10 @@ func GuestDisksRuleLines(rule string) []string {
 // exists) and each shipped line it lacks whole, by its first clause. A rule masked by a
 // link to /dev/null lacks every line. A file that could not be read is an error, never a
 // rule that holds or one that lacks (#1719).
-func GuestDisksRuleInstalled(paths []string) (path string, missing []string, err error) {
+func GuestDisksRuleInstalled(paths []string) (string, []string, error) {
 	shipped := GuestDisksRuleLines(GuestDisksRules)
+
+	var missing []string
 
 	for _, path := range paths {
 		body, err := os.ReadFile(path)
