@@ -7,7 +7,6 @@ import (
 	"slices"
 
 	"github.com/junioryono/billet/internal/provider"
-	"github.com/junioryono/billet/internal/workspace"
 )
 
 // What a jail records of a suspension of its VMM, or of the resume that made it (#514), each
@@ -47,7 +46,7 @@ type suspendRecord struct {
 	// Ended are the holders of its owner's home its guest ended at its asking, recorded before
 	// its VMM is paused (#514 (d)): gone whatever becomes of the suspension, so an abort answers
 	// them as its record would.
-	Ended *workspace.Holders `json:"ended,omitempty"`
+	Ended *homeHolders `json:"ended,omitempty"`
 }
 
 // check refuses a record a suspension would not write, or one of another workspace than res's.

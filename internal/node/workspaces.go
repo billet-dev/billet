@@ -1389,8 +1389,19 @@ func (r *Runner) workspaceSuspend(ctx context.Context, cmd nodeapi.WorkspaceComm
 	// all before the VM is paused, which the backend's suspend asks and answers only once
 	// the guest said it.
 	ev, teardown, err := host.SuspendWorkspace(ctx, provider.SuspendRequest{
-		Instance: name, Generation: cmd.Generation, Sealer: sealer,
+		Instance: name, Generation: cmd.Generation, Sealer: sealer, EndHolders: cmd.EndHolders,
 	})
+
+	// THE HOLDERS ITS GUEST NAMED, apart from its error (#514 (d)): those it refused for, and those it
+	// ended, whether or not the suspend was carried out.
+	if refused, ok := errors.AsType[*provider.HoldersRefused](err); ok {
+		out.Holders = wireHolders(refused.Holders)
+	}
+
+	if ended, ok := errors.AsType[*provider.HoldersEnded](err); ok {
+		out.EndedHolders = wireHolders(ended.Holders)
+	}
+
 	if errors.Is(err, provider.ErrSuspendAborted) {
 		out.Aborted = true
 
@@ -1405,6 +1416,10 @@ func (r *Runner) workspaceSuspend(ctx context.Context, cmd nodeapi.WorkspaceComm
 	out.Generation = &wire
 	out.Stopped = teardown == provider.TeardownStopped
 
+	if ev.Ended != nil {
+		out.EndedHolders = wireHolders(*ev.Ended)
+	}
+
 	// A SUSPEND THAT ANSWERED IS A HOME SETTLED, whose barrier synced and unmounted it, when
 	// the compute had one: the command named it, or this node recorded giving it.
 	if r.hadHome(cmd) {
@@ -1412,6 +1427,21 @@ func (r *Runner) workspaceSuspend(ctx context.Context, cmd nodeapi.WorkspaceComm
 	}
 
 	return nil
+}
+
+// wireHolders is h as the wire carries it, nil for none.
+func wireHolders(h workspace.Holders) *nodeapi.WorkspaceHolders {
+	if h.Empty() {
+		return nil
+	}
+
+	out := &nodeapi.WorkspaceHolders{More: h.More}
+	for _, one := range h.Named {
+		out.Named = append(out.Named, nodeapi.WorkspaceHolder{PID: one.PID, User: one.User, Command: one.Command,
+			Path: one.Path})
+	}
+
+	return out
 }
 
 // hadHome is whether cmd's compute was given a home: the command names one, or this node

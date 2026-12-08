@@ -241,6 +241,9 @@ type WorkspaceCommand struct {
 	// everywhere but on the wire; a node keeps it only for the command.
 	GenerationKey   *Credential `json:"generation_key,omitempty"`
 	GenerationKeyID string      `json:"generation_key_id,omitempty"`
+	// EndHolders, from VersionSuspendHolders, asks a suspend to end the processes holding its
+	// owner's home rather than be refused for them (#514 (d)): its owner's asking alone.
+	EndHolders bool `json:"end_holders,omitempty"`
 	// View, ViewWorkspace and ViewSnap name a fork's source view, and Branch the
 	// branch the fork is left on.
 	View          string `json:"view,omitempty"`
@@ -1244,6 +1247,12 @@ type WorkspaceResult struct {
 	NotAttempted bool `json:"not_attempted,omitempty"`
 	// Aborted says a failed suspend was undone and the original VMM runs on.
 	Aborted bool `json:"aborted,omitempty"`
+	// Holders, from VersionSuspendHolders, are the processes holding its owner's home that a
+	// suspend's guest refused it for, and EndedHolders those it ended at its asking, whether or
+	// not the suspend was then carried out (#514 (d)): the guest's words, bounded as it answers
+	// them (workspace.Holders), shown labelled as its own and decided nothing from.
+	Holders      *WorkspaceHolders `json:"holders,omitempty"`
+	EndedHolders *WorkspaceHolders `json:"ended_holders,omitempty"`
 	// Absent says a golden is not published on the host (provider.ErrGoldenAbsent).
 	Absent bool `json:"absent,omitempty"`
 	// GoldenTooOld, from VersionScheduledRuns, says a failed launch's fork was refused while
@@ -1736,4 +1745,19 @@ func CheckAgentTask(conversation string, resume bool, prompt, mode string) error
 	}
 
 	return nil
+}
+
+// WorkspaceHolders are the processes holding a workspace's owner's home as its guest named them,
+// at most eight, and how many more it counted (#514 (d)).
+type WorkspaceHolders struct {
+	Named []WorkspaceHolder `json:"named,omitempty"`
+	More  int               `json:"more,omitempty"`
+}
+
+// WorkspaceHolder is one process holding a workspace's owner's home, as its guest named it.
+type WorkspaceHolder struct {
+	PID     int    `json:"pid"`
+	User    string `json:"user"`
+	Command string `json:"command"`
+	Path    string `json:"path"`
 }

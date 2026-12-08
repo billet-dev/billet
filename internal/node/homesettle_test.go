@@ -3,6 +3,7 @@ package node
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -223,6 +224,10 @@ type settlingSuspender struct {
 
 	syncErr, suspendErr error
 	acts                []string
+	// endHolders is what each suspend was asked of its holders, and ended what a suspend that
+	// answered says it ended.
+	endHolders []bool
+	ended      *workspace.Holders
 }
 
 func (h *settlingSuspender) note(act string) {
@@ -255,6 +260,10 @@ func (h *settlingSuspender) SuspendWorkspace(_ context.Context, req provider.Sus
 ) {
 	h.note("suspend")
 
+	h.mu.Lock()
+	h.endHolders = append(h.endHolders, req.EndHolders)
+	h.mu.Unlock()
+
 	if req.Sealer == nil {
 		return provider.GenerationEvidence{}, provider.TeardownRequested, errors.New("no sealer")
 	}
@@ -263,7 +272,7 @@ func (h *settlingSuspender) SuspendWorkspace(_ context.Context, req provider.Sus
 		return provider.GenerationEvidence{}, provider.TeardownRequested, h.suspendErr
 	}
 
-	return provider.GenerationEvidence{}, provider.TeardownStopped, nil
+	return provider.GenerationEvidence{Ended: h.ended}, provider.TeardownStopped, nil
 }
 
 // A SUSPEND'S HOME IS SETTLED BY ITS GUEST'S OWN BARRIER (#514, #1316): the node asks the
@@ -437,5 +446,78 @@ func TestNoGenerationIsSuspendedOrResumedWithoutItsKey(t *testing.T) {
 			!strings.Contains(res.Error, "only a suspend or a resume does") {
 			t.Errorf("a %s carrying a generation key answered OK %v (%s), want refused", kind, res.OK, res.Error)
 		}
+	}
+}
+
+// A SUSPEND CARRIES ITS OWNER'S ASKING TO END THE HOLDERS DOWN, AND THE HOLDERS ITS GUEST NAMED UP
+// (#514 (d)): the command's EndHolders reaches the backend; an aborted suspend answers those it was
+// refused for and those it ended, and one carried out those it ended, each as the guest named them.
+func TestASuspendCarriesItsHoldersBothWays(t *testing.T) {
+	t.Parallel()
+
+	held := workspace.Holders{Named: []workspace.Holder{{PID: 41, User: "runner", Command: "vim", Path: "/home/x"}}}
+	ended := workspace.Holders{Named: []workspace.Holder{{PID: 42, User: "runner", Command: "bash", Path: "/home/y"}}}
+
+	for name, tc := range map[string]struct {
+		end        bool
+		suspendErr error
+		ended      *workspace.Holders
+		wantHeld   int
+		wantEnded  int
+		aborted    bool
+	}{
+		"refused for its holders": {suspendErr: fmt.Errorf("%w: a suspension: %w", provider.ErrSuspendAborted,
+			&provider.HoldersRefused{Holders: held}), wantHeld: 41, aborted: true},
+		"ended them and aborted": {end: true, suspendErr: errors.Join(fmt.Errorf("%w: a suspension",
+			provider.ErrSuspendAborted), &provider.HoldersEnded{Holders: ended}), wantEnded: 42, aborted: true},
+		"ended them and suspended": {end: true, ended: &ended, wantEnded: 42},
+		"suspended":                {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			fake, compute := aWorkspaceVMM()
+			fake.kind = config.ProviderFirecracker
+			host := &settlingSuspender{suspendingHost: &suspendingHost{launchingHost: &launchingHost{fakeProvider: fake}},
+				suspendErr: tc.suspendErr, ended: tc.ended}
+
+			a, node := newAllocatorWithHost(t)
+			ledger := workspaceLedger{Allocator: a, open: map[string]workspace.Kind{compute: workspace.KindWorkspace}}
+			r := New(ledger, node, &fakeJIT{setID: 7}, host, nil, WithGenerationSealers(fakeGenerationSealers))
+
+			cmd := withGenerationKey(nodeapi.WorkspaceCommand{Compute: compute, Provider: config.ProviderFirecracker,
+				Workspace: strings.Repeat("b", workspace.IDLength), Generation: strings.Repeat("d", workspace.IDLength),
+				EndHolders: tc.end})
+
+			res := r.WorkspaceCommand(t.Context(), nodeapi.CommandWorkspaceSuspend, cmd, false)
+			if res.Workspace == nil || res.Workspace.Aborted != tc.aborted {
+				t.Fatalf("the suspend answered %+v (%s), want aborted %t", res.Workspace, res.Error, tc.aborted)
+			}
+
+			host.mu.Lock()
+			asked := slices.Clone(host.endHolders)
+			host.mu.Unlock()
+
+			if !slices.Equal(asked, []bool{tc.end}) {
+				t.Errorf("the backend was asked to end its holders %v, want %t", asked, tc.end)
+			}
+
+			pidOf := func(h *nodeapi.WorkspaceHolders) int {
+				if h == nil || len(h.Named) != 1 {
+					return 0
+				}
+
+				return h.Named[0].PID
+			}
+
+			if pidOf(res.Workspace.Holders) != tc.wantHeld || pidOf(res.Workspace.EndedHolders) != tc.wantEnded {
+				t.Errorf("the suspend answered holders %+v and ended %+v, want %d and %d", res.Workspace.Holders,
+					res.Workspace.EndedHolders, tc.wantHeld, tc.wantEnded)
+			}
+
+			if strings.Contains(res.Error, "vim") || strings.Contains(res.Error, "/home/") {
+				t.Errorf("the suspend's error %q quotes its guest", res.Error)
+			}
+		})
 	}
 }

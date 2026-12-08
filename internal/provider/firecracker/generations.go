@@ -18,7 +18,6 @@ import (
 	"github.com/junioryono/billet/internal/durablefile"
 	"github.com/junioryono/billet/internal/provider"
 	"github.com/junioryono/billet/internal/regularfile"
-	"github.com/junioryono/billet/internal/workspace"
 )
 
 // A suspended workspace's generation on its node (#514): under the node's generations
@@ -90,7 +89,7 @@ type generationRecord struct {
 	MountedHome string `json:"mounted_home,omitempty"`
 	// Ended are the holders of the home the guest ended at the suspension's asking (#514 (d)), as
 	// it named them, which a suspension asked again answers again.
-	Ended *workspace.Holders `json:"ended,omitempty"`
+	Ended *homeHolders `json:"ended,omitempty"`
 }
 
 // generationNameSet is the store's names of one suspension: the root's snapshot as it was

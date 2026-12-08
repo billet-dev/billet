@@ -17,7 +17,6 @@ import (
 	"github.com/junioryono/billet/internal/guestcheckout"
 	"github.com/junioryono/billet/internal/guesthold"
 	"github.com/junioryono/billet/internal/provider"
-	"github.com/junioryono/billet/internal/workspace"
 )
 
 // scratchMount is where a suspension's scratch is mounted inside its VMM's chroot (#514), a
@@ -917,22 +916,6 @@ func (p *Provider) abortSuspend(ctx context.Context, suspensions WorkspaceSuspen
 	}
 
 	return aborted
-}
-
-// holdersOf is the holders a guest's barrier named in report, as the plane reads them: none where
-// it named none, or named what workspace.Holders would not hold, which the guest's reader refuses
-// before this is asked.
-func holdersOf(report guestcheckout.Report) workspace.Holders {
-	h := workspace.Holders{More: report.HoldersMore}
-	for _, one := range report.Holders {
-		h.Named = append(h.Named, workspace.Holder{PID: one.PID, User: one.User, Command: one.Command, Path: one.Path})
-	}
-
-	if h.Check() != nil {
-		return workspace.Holders{}
-	}
-
-	return h
 }
 
 // askBarrier dials the guest's checkout service and asks it one barrier request within bound.
