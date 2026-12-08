@@ -125,10 +125,9 @@ func (h *fakeHost) run(_ context.Context, bin string, args ...string) ([]byte, e
 	return nil, errors.New("unexpected command")
 }
 
-// discard is the host's BLKDISCARD, recorded among the commands as blkdiscard would be,
-// with the device number it was asked to require of the descriptor it opens.
-// openDiscard is the host's open of a device for a discard: what it opens is recorded with
-// each discard through it, and a discard answers discardErr.
+// openDiscard is the host's open of a device for a discard: each discard through it is
+// recorded among the commands as blkdiscard would be, with the device number the open was
+// asked to require, and answers discardErr.
 func (h *fakeHost) openDiscard(path, want string) (DiscardHandle, error) {
 	return fakeDiscardHandle{h: h, path: path, want: want}, nil
 }

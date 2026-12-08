@@ -1102,9 +1102,10 @@ func (d *Disk) trimChunk(
 	// the lock, and held open it cannot be removed meanwhile (measured on kernel 7.0 with
 	// dmsetup 1.02.185 on 2026-12-07: a thin volume held by one write-only descriptor read
 	// open count 1, `dmsetup remove --retry` failed and left it, and once the descriptor
-	// closed it was removed): a launch of the same name finds it open and is refused, as a
-	// busy volume always was, and nothing else of the registry's touches a discarded volume
-	// but this purge.
+	// closed it was removed). A launch of the same name in this process found the trim
+	// registered (prepareTrim) and waits for trimDone without the lock; one in another
+	// process (a handover's) finds the volume open and is refused, as a busy volume always
+	// was. Nothing else of the registry's touches a discarded volume but this purge.
 	if err := trim.Discard(ctx); err != nil {
 		return offset, false, err
 	}
@@ -1369,7 +1370,7 @@ func (d *Disk) cloneOnPool(
 		}
 	}
 
-	defer func() { unlock() }()
+	defer unlock()
 
 	reg, err := thinpool.OpenRegistry(d.dir)
 	if err != nil {

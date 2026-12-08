@@ -432,9 +432,6 @@ func (h *fakeHost) run(_ context.Context, bin string, args ...string) ([]byte, e
 	return nil, fmt.Errorf("the fake host does not answer %s %v", bin, args)
 }
 
-// discard is the host's BLKDISCARD as the pool's Discarder: the device must exist and
-// be the number its name has (252:0, which the fake's dmsetup info answers), and each
-// discard is recorded as blkdiscard's arguments would have named it.
 // openDiscard is the host's open of a device for a discard, as the pool's DiscardOpener: the
 // device must exist and be want, and held open its open count reads one more, so a removal
 // of it is refused as device-mapper refuses an open device's (measured, #1502).
@@ -455,7 +452,11 @@ func (h *fakeHost) openDiscard(path, want string) (thinpool.DiscardHandle, error
 		h.open = map[string]string{}
 	}
 
-	count, _ := strconv.Atoi(cmp.Or(h.open[name], "0"))
+	count, err := strconv.Atoi(cmp.Or(h.open[name], "0"))
+	if err != nil {
+		return nil, fmt.Errorf("the fake host's open count of %s: %w", name, err)
+	}
+
 	h.open[name] = strconv.Itoa(count + 1)
 
 	return &fakeDiscardHandle{h: h, name: name, path: path, want: want}, nil
@@ -479,13 +480,20 @@ func (f *fakeDiscardHandle) Close() error {
 	if !f.closed {
 		f.closed = true
 
-		count, _ := strconv.Atoi(cmp.Or(f.h.open[f.name], "1"))
+		count, err := strconv.Atoi(cmp.Or(f.h.open[f.name], "1"))
+		if err != nil {
+			return fmt.Errorf("the fake host's open count of %s: %w", f.name, err)
+		}
+
 		f.h.open[f.name] = strconv.Itoa(max(count-1, 0))
 	}
 
 	return nil
 }
 
+// discard is the host's BLKDISCARD through a device held open: the device must exist and
+// be the number its name has (252:0, which the fake's dmsetup info answers), and each
+// discard is recorded as blkdiscard's arguments would have named it.
 func (h *fakeHost) discard(_ context.Context, path, want string, offset, length int64) error {
 	if h.beforeTrim != nil {
 		h.beforeTrim(strings.TrimPrefix(path, "/dev/mapper/"))
@@ -1678,8 +1686,11 @@ func TestATrimStopsAtALaunchOfItsName(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// AFTER THE FIRST CHUNK, the name is launched again: its record goes and a new
-	// volume is recorded under it, as cloneOnPool does with a record it finds.
+	// BETWEEN THE FIRST CHUNK AND THE NEXT, the record changes as a launch of the name
+	// changes it (cloneOnPool forgets the record it finds and reserves a new volume). It is
+	// written from the first chunk's discard, since a real launch waits for that discard
+	// and would do the same once it returned, before the next chunk is proved
+	// (TestALaunchOfItsNameWaitsForADiscardWithoutTheLock drives one).
 	h.host.onTrim = func(string) {
 		h.host.onTrim = nil
 
@@ -3372,6 +3383,26 @@ func TestALaunchOfItsNameWaitsForADiscardWithoutTheLock(t *testing.T) {
 	if !held {
 		close(release)
 		t.Fatal("the device whose blocks were being discarded was removed")
+	}
+
+	// AND THE WAITER HOLDS NO LOCK: a launch of another name, meanwhile, is made.
+	other := make(chan error, 1)
+
+	go func() {
+		_, err := h.disk.CloneRootRecording(t.Context(), generation, nameB, 0, h.recorder(nameB))
+		other <- err
+	}()
+
+	select {
+	case err := <-other:
+		if err != nil {
+			close(release)
+			t.Fatalf("a launch of another name while one waited answered %v", err)
+		}
+	case <-time.After(30 * time.Second):
+		close(release)
+		<-other
+		t.Fatal("a launch of another name waited behind the one waiting for its name's discard")
 	}
 
 	close(release)

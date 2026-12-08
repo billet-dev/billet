@@ -514,8 +514,9 @@ func (p *Pool) PrepareDiscard(
 		open = openDiscard
 	}
 
+	// The opener's error names the device and what failed of it.
 	if trim.device, err = open(trim.path, strings.TrimSpace(string(want))); err != nil {
-		return nil, offset, false, fmt.Errorf("thinpool: open %s to discard its blocks: %w", name, err)
+		return nil, offset, false, err
 	}
 
 	return trim, offset + trim.length, offset+trim.length >= size, nil

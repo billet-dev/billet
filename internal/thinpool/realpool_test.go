@@ -567,3 +567,72 @@ func discardThrough(path, want string, offset, length int64) error {
 
 	return device.Discard(offset, length)
 }
+
+// A DEVICE OPENED FOR A DISCARD IS HELD UNTIL IT IS LET GO, ON THE REAL KERNEL (#1502): its open
+// count reads 1 and device-mapper refuses its removal while the handle is open, and removes it
+// once closed. What a purge's chunk relies on to let the volumes' lock go before its discard.
+func TestARealDiscardHoldsItsDevice(t *testing.T) {
+	if os.Getenv("BILLET_REAL_THINPOOL") != "1" {
+		t.Skip("BILLET_REAL_THINPOOL=1 runs this against the host's device mapper")
+	}
+
+	if os.Geteuid() != 0 {
+		t.Skip("needs root")
+	}
+
+	dir := t.TempDir()
+	dev := loop(t, dir, "held", 64<<20, true)
+
+	sectors, err := execRunner(t.Context(), "blockdev", "--getsz", dev)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	name := fmt.Sprintf("billet-test-held-%d", os.Getpid())
+	if _, err := execRunner(t.Context(), "dmsetup", "create", name, "--table",
+		"0 "+strings.TrimSpace(string(sectors))+" linear "+dev+" 0"); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { cleanup(t, "dmsetup", "remove", "--retry", name) })
+
+	number, err := execRunner(t.Context(), "dmsetup", "info", "-c", "--noheadings", "-o", "major,minor", name)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	open := func() string {
+		t.Helper()
+
+		out, err := execRunner(t.Context(), "dmsetup", "info", "-c", "--noheadings", "-o", "open", name)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return strings.TrimSpace(string(out))
+	}
+
+	device, err := openDiscard("/dev/mapper/"+name, strings.TrimSpace(string(number)))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := open(); got != "1" {
+		_ = device.Close()
+		t.Fatalf("a device held for a discard reads open count %s, want 1", got)
+	}
+
+	if _, err := execRunner(t.Context(), "dmsetup", "remove", "--retry", name); err == nil {
+		t.Fatal("device-mapper removed a device held for a discard")
+	}
+
+	if err := device.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// UDEV'S PROBE AFTER A WRITER'S CLOSE holds it a moment (measured, openSettle); --retry
+	// waits it out.
+	if _, err := execRunner(t.Context(), "dmsetup", "remove", "--retry", name); err != nil {
+		t.Fatalf("a device let go was not removed: %v", err)
+	}
+}
