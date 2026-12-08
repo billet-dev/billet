@@ -161,8 +161,11 @@ func TestARunIsCheckedBeforeItIsSent(t *testing.T) {
 
 	for name, mutate := range map[string]func(*RunInput){
 		"no image":            func(in *RunInput) { in.Image = "" },
-		"a long image":        func(in *RunInput) { in.Image = strings.Repeat("i", 257) },
-		"an image not UTF-8":  func(in *RunInput) { in.Image = "billet\xff" },
+		"a long image":        func(in *RunInput) { in.Image = testImage + strings.Repeat("x", 257-len(testImage)) },
+		"an image not UTF-8":  func(in *RunInput) { in.Image = testImage + "\xff" },
+		"a version escaped":   func(in *RunInput) { in.ImageVersion = "3\u202e" },
+		"a version nbsp":      func(in *RunInput) { in.ImageVersion = "3\u00a0" },
+		"a connector escaped": func(in *RunInput) { in.Egress = []string{"arn:out\u202e"} },
 		"no version":          func(in *RunInput) { in.ImageVersion = "" },
 		"a long version":      func(in *RunInput) { in.ImageVersion = strings.Repeat("3", 2049) },
 		"a spaced version":    func(in *RunInput) { in.ImageVersion = "3 .0" },
@@ -365,6 +368,11 @@ func TestARefusalIsItsCodeAndNeverItsMessage(t *testing.T) {
 
 			if errors.Is(err, &APIError{Status: tc.status, Code: tc.code}) && tc.code != "" {
 				t.Errorf("a target with a status matched as a sentinel")
+			}
+
+			var nilTarget *APIError
+			if errors.Is(err, nilTarget) {
+				t.Errorf("a nil target matched")
 			}
 
 			if msg := err.Error(); strings.Contains(msg, "guest") || strings.Contains(msg, "secret") ||
@@ -593,6 +601,13 @@ func TestAFieldOutOfShapeIsDroppedOnlyAtTheEnd(t *testing.T) {
 				t.Errorf("a %s MicroVM's %s: %+v %v", state, name, m, err)
 			}
 		}
+	}
+
+	// The bounds themselves are in shape.
+	widest, _ := newTestClient(t, answering(strings.Replace(live, testImage, testImage+strings.Repeat("x", 2048-len(testImage)), 1)))
+
+	if m, err := widest.Get(t.Context(), testID); err != nil || len(m.ImageARN) != 2048 {
+		t.Errorf("a live MicroVM's 2048-byte image: %d %v", len(m.ImageARN), err)
 	}
 
 	// Another MicroVM's answer, out of shape too, names no id of this one's.
@@ -922,7 +937,7 @@ func TestAListingIsEveryPageOrAnError(t *testing.T) {
 		_, _ = io.WriteString(w, `{"items":[],"nextToken":"n`+r.URL.Query().Get("nextToken")+`"}`) //nolint:errcheck // the answer is the assertion
 	})
 
-	if all, err := endless.List(t.Context(), testImage, "3.0"); err == nil ||
+	if all, err := endless.List(t.Context(), testImage, "3.0"); !errors.Is(err, ErrListingTooLong) ||
 		!strings.Contains(err.Error(), "past 200 pages") || all != nil || n.Load() != maxPages {
 		t.Errorf("an endless listing: %d %v after %d", len(all), err, n.Load())
 	}
@@ -944,7 +959,8 @@ func TestAListingIsEveryPageOrAnError(t *testing.T) {
 	unasked, asked := newTestClient(t, answering(`{"items":[]}`))
 
 	for _, args := range [][2]string{{"billet-browser", "3.0"}, {"x" + testImage, "3.0"}, {testImage, ""},
-		{testImage, "3 .0"}} {
+		{testImage, "3 .0"}, {testImage + strings.Repeat("x", 257-len(testImage)), "3.0"},
+		{testImage, strings.Repeat("3", 2049)}, {testImage + "\u202e", "3.0"}, {testImage, "3\u00a0"}} {
 		if _, err := unasked.List(t.Context(), args[0], args[1]); err == nil {
 			t.Errorf("List(%q, %q) was asked", args[0], args[1])
 		}

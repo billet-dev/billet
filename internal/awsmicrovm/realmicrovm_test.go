@@ -83,6 +83,18 @@ func TestRealLambdaListsAnImageVersionAsItReadsEach(t *testing.T) {
 			got.StartedAt.Format(time.RFC3339), got.TerminatedAt.Format(time.RFC3339), got.StateReason)
 	}
 
+	// HOW LONG LAMBDA LISTS A TERMINATED MICROVM is not measured; the listing says.
+	var oldest time.Time
+
+	for _, m := range all {
+		if m.State == StateTerminated && !m.StartedAt.IsZero() && (oldest.IsZero() || m.StartedAt.Before(oldest)) {
+			oldest = m.StartedAt
+		}
+	}
+
+	t.Logf("oldest TERMINATED MicroVM listed started %s (%s ago)", oldest.Format(time.RFC3339),
+		time.Since(oldest).Round(time.Minute))
+
 	// A TIME THAT READS AS NONE everywhere is a timestamp's shape changed, not MicroVMs
 	// that never started: the version named is one MicroVMs ran.
 	if started == 0 {

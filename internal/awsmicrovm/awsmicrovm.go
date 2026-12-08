@@ -122,6 +122,12 @@ var ErrNotThisRun = errors.New("awsmicrovm: the run's answer is another run's")
 // its shape. It is could-not-tell, never a MicroVM's state.
 var ErrBadAnswer = errors.New("awsmicrovm: the answer is not what Lambda answers")
 
+// ErrListingTooLong is a listing past maxPages pages: an image version Lambda lists more
+// MicroVMs of, TERMINATED ones among them, than one listing reads. It is never a short
+// answer; how long Lambda keeps a TERMINATED MicroVM listed was not measured, and a
+// version that reaches it is one to replace with a new one.
+var ErrListingTooLong = errors.New("awsmicrovm: the listing runs past its bound")
+
 // APIError is a refusal Lambda answered: its status and its code, the latter only when
 // the service's model names it. Its message is never kept.
 type APIError struct {
@@ -143,7 +149,7 @@ func (e *APIError) Error() string {
 func (e *APIError) Is(target error) bool {
 	t, ok := target.(*APIError)
 
-	return ok && t.Status == 0 && t.Code != "" && t.Code == e.Code
+	return ok && t != nil && t.Status == 0 && t.Code != "" && t.Code == e.Code
 }
 
 // The refusals a caller decides from. ErrNotFound is AWS's answer and never proof a
@@ -208,7 +214,8 @@ type MicroVM struct {
 	// MaximumDuration is what its run asked.
 	MaximumDuration time.Duration
 	StartedAt       time.Time
-	// TerminatedAt is zero until it is TERMINATED.
+	// TerminatedAt is AWS's time, and decides nothing: only State TERMINATED proves the
+	// MicroVM's compute gone.
 	TerminatedAt time.Time
 	// StateReason is AWS's text, bounded, with control characters replaced. It is not
 	// known whether a hook's answer can reach it, so it is shown only as AWS's.
@@ -289,8 +296,7 @@ func (in RunInput) check() error {
 	switch {
 	case !imageARNRe.MatchString(in.Image) || len(in.Image) > 256 || !printable(in.Image):
 		return errors.New("awsmicrovm: a run names its image by its ARN, of at most 256 bytes")
-	case in.ImageVersion == "" || len(in.ImageVersion) > 2048 || !utf8.ValidString(in.ImageVersion) ||
-		strings.ContainsFunc(in.ImageVersion, isSpace):
+	case in.ImageVersion == "" || len(in.ImageVersion) > 2048 || !printable(in.ImageVersion):
 		return errors.New("awsmicrovm: a run names its image version")
 	case in.ClientToken == "" || len(in.ClientToken) > MaxClientToken || !utf8.ValidString(in.ClientToken):
 		return fmt.Errorf("awsmicrovm: a run carries a client token of 1 to %d bytes", MaxClientToken)
@@ -302,7 +308,7 @@ func (in RunInput) check() error {
 		return fmt.Errorf("awsmicrovm: a run's maximum duration is whole seconds from 1 s to %s", MaxDuration)
 	case len(in.Ingress) > 10 || len(in.Egress) > 10:
 		return errors.New("awsmicrovm: a run names at most ten connectors each way")
-	case slices.Contains(in.Ingress, "") || slices.Contains(in.Egress, ""):
+	case slices.ContainsFunc(in.Ingress, notConnector) || slices.ContainsFunc(in.Egress, notConnector):
 		return errors.New("awsmicrovm: a run names no empty connector")
 	}
 
@@ -323,9 +329,9 @@ func (in RunInput) check() error {
 	return nil
 }
 
-func isSpace(r rune) bool {
-	return r == ' ' || r == '\t' || r == '\n' || r == '\r' || r == '\v' || r == '\f'
-}
+// notConnector says s is no connector's ARN as a run may name it: empty, or not
+// printable.
+func notConnector(s string) bool { return s == "" || !printable(s) }
 
 // Token is a credential for one port of one MicroVM's endpoint, sent in the header
 // Header names. It redacts itself on every rendering path.
@@ -858,8 +864,8 @@ func (c *Client) Get(ctx context.Context, id string) (MicroVM, error) {
 // not measured: one repeated on a later page is kept once, as first listed, and a caller
 // never takes a MicroVM's absence from a listing as its end.
 func (c *Client) List(ctx context.Context, image, version string) ([]MicroVM, error) {
-	if !imageARNRe.MatchString(image) || len(image) > 256 || version == "" || len(version) > 2048 ||
-		strings.ContainsFunc(version, isSpace) {
+	if !imageARNRe.MatchString(image) || len(image) > 256 || !printable(image) || version == "" ||
+		len(version) > 2048 || !printable(version) {
 		return nil, errors.New("awsmicrovm: a listing names an image by its ARN and its version")
 	}
 
@@ -929,7 +935,7 @@ func (c *Client) List(ctx context.Context, image, version string) ([]MicroVM, er
 		next = token
 	}
 
-	return nil, fmt.Errorf("awsmicrovm: the MicroVMs of %s version %s run past %d pages", image, version, maxPages)
+	return nil, fmt.Errorf("%w: %s version %s lists past %d pages", ErrListingTooLong, image, version, maxPages)
 }
 
 // Terminate asks Lambda to end one MicroVM. Its answer says the request was taken,
