@@ -35,6 +35,10 @@ const runStatusInProgress = "in_progress"
 // name nothing in the guest chooses. A guest naming another run finds no job of
 // its runner there, and its lease is answered unbound, as it is today.
 //
+// AN UNBOUND ANSWER SAYS WHETHER IT IS DEFINITE (#1720): NoPullRequest is set only where
+// the run read can never prove a pull request's merge ref for the job, a fork's or any
+// event but a pull request's, and every other unbound answer could not tell.
+//
 // READS ONLY, AND PROVISIONAL. The refs are the run's own record's, as
 // DecideCacheAuthority reads them, with the fork and event rules unchanged; the
 // workflow ref that tells a reusable workflow from the run's own, and a tag from
@@ -53,10 +57,19 @@ func DecideEarlyCacheAuthority(
 	case leaseID == "" || runnerName == "" || runID <= 0 || owner == "" || repository == "",
 		!ok || job.JobID <= 0 || job.Status != runStatusInProgress,
 		run.ID != runID, run.Event == "", defaultBranch == "",
-		!strings.EqualFold(run.Repository, full), !strings.EqualFold(run.HeadRepository, full):
-		// A fork's pull request has a head repository of its own, and is never
-		// proven, early or late.
+		!strings.EqualFold(run.Repository, full):
 		return unbound
+	}
+
+	// NEVER A PULL REQUEST'S MERGE REF, said as such (#1720): the job is this runner's and
+	// in progress in the run read, and a fork's pull request (its own head repository),
+	// or any event but a pull request, is never proved one, early or late (jobRef). What
+	// else is answered unbound could not tell.
+	notPull := unbound
+	notPull.NoPullRequest = true
+
+	if !strings.EqualFold(run.HeadRepository, full) {
+		return notPull
 	}
 
 	authority := dispatch.CacheAuthority{
@@ -79,13 +92,13 @@ func DecideEarlyCacheAuthority(
 		// read by every job, so a tag of its name is given nothing it would not have;
 		// any other branch waits for the binding.
 		if run.HeadBranch != defaultBranch {
-			return unbound
+			return notPull
 		}
 		authority.Ref = authority.DefaultRef
 	case defaultBranchReaders[run.Event]:
 		authority.Ref = authority.DefaultRef
 	default:
-		return unbound
+		return notPull
 	}
 
 	return authority

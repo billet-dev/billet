@@ -20,14 +20,50 @@ func earlyJobs() map[string]RunJobState {
 		"billet-other": {JobID: 10, Status: "in_progress"}}
 }
 
-// decideEarly is the early answer's refs, or "unbound".
+// decideEarly is the early answer's refs, "no pull request" for an unproven answer that
+// says so (#1720), or "unbound" for one that could not tell.
 func decideEarly(run WorkflowRun, jobs map[string]RunJobState) string {
 	a := DecideEarlyCacheAuthority(earlyLease, "billet-"+earlyLease, 31, jobs, run, "acme", "api", "main")
-	if !a.Proven {
+	switch {
+	case a.Proven && a.NoPullRequest:
+		return "proven, and no pull request"
+	case a.NoPullRequest:
+		return "no pull request"
+	case !a.Proven:
 		return "unbound"
 	}
 
 	return a.Ref + " " + a.BaseRef
+}
+
+// A DEFINITE NO IS SAID ONLY OF THIS RUNNER'S JOB IN PROGRESS IN THE RUN READ (#1720): a
+// fork's run, a branch's push and an event that is no pull request are each answered as
+// could-not-tell when the runner is not in the run, its job is not running, or the record
+// is another run's.
+func TestNoPullRequestIsSaidOnlyOfThisRunnersJobInTheRun(t *testing.T) {
+	t.Parallel()
+
+	for name, definite := range map[string]func(*WorkflowRun){
+		"a fork's run":  func(r *WorkflowRun) { r.HeadRepository = "someone/api" },
+		"a branch push": func(r *WorkflowRun) { r.Event, r.PullRequests, r.HeadBranch = "push", nil, "release" },
+		"another event": func(r *WorkflowRun) { r.Event = "workflow_call" },
+	} {
+		for guard, fail := range map[string]func(*WorkflowRun, map[string]RunJobState){
+			"no job of this runner": func(_ *WorkflowRun, j map[string]RunJobState) { delete(j, "billet-"+earlyLease) },
+			"its job queued": func(_ *WorkflowRun, j map[string]RunJobState) {
+				j["billet-"+earlyLease] = RunJobState{JobID: 9, Status: "queued"}
+			},
+			"another run's record": func(r *WorkflowRun, _ map[string]RunJobState) { r.ID = 32 },
+		} {
+			run, jobs := earlyRun(), earlyJobs()
+			definite(&run)
+			fail(&run, jobs)
+
+			if got := decideEarly(run, jobs); got != "unbound" {
+				t.Errorf("%s with %s = %q; want unbound, not definite", name, guard, got)
+			}
+		}
+	}
 }
 
 // AN EARLY ANSWER IS PROVED BY GITHUB'S RECORD, READS ONLY: the lease's own runner
@@ -58,26 +94,27 @@ func TestAnEarlyAuthorityIsProvedByTheRunsRecordForReadsOnly(t *testing.T) {
 		}, want: "refs/heads/main "},
 		// A TAG'S PUSH RECORDS THE TAG'S NAME AS ITS HEAD BRANCH, so a push to any
 		// other branch waits for JobStarted, whose workflow ref tells them apart.
+		// AND IS SAID TO BE NO PULL REQUEST (#1720), which it never is.
 		{name: "a push to another branch, or a tag of its name", run: func(r *WorkflowRun) {
 			r.Event, r.PullRequests, r.HeadBranch = "push", nil, "release"
-		}, want: "unbound"},
+		}, want: "no pull request"},
 		{name: "a pull_request_target reads the default branch", run: func(r *WorkflowRun) {
 			r.Event = "pull_request_target"
 		}, want: "refs/heads/main "},
 		{name: "a fork's pull request", run: func(r *WorkflowRun) { r.HeadRepository = "someone/api" },
-			want: "unbound"},
+			want: "no pull request"},
 		{name: "another repository's run", run: func(r *WorkflowRun) {
 			r.Repository, r.HeadRepository = "acme/web", "acme/web"
 		}, want: "unbound"},
 		{name: "another run's record", run: func(r *WorkflowRun) { r.ID = 32 }, want: "unbound"},
 		{name: "an event that proves nothing", run: func(r *WorkflowRun) { r.Event = "workflow_call" },
-			want: "unbound"},
+			want: "no pull request"},
 		{name: "a pull request run naming two", run: func(r *WorkflowRun) {
 			r.PullRequests = append(r.PullRequests, RunPullRequest{Number: 8, Base: "main"})
 		}, want: "unbound"},
 		{name: "a push with no branch", run: func(r *WorkflowRun) {
 			r.Event, r.PullRequests, r.HeadBranch = "push", nil, ""
-		}, want: "unbound"},
+		}, want: "no pull request"},
 		{name: "no job of this lease's runner", jobs: func(j map[string]RunJobState) {
 			delete(j, "billet-"+earlyLease)
 		}, want: "unbound"},

@@ -119,7 +119,7 @@ func CacheKeyRepository(namespace, key string) (string, bool) {
 }
 
 // CacheKeyIsRef says a store key cacheKeyFor scoped under namespace is a pull request's
-// ref-scoped sticky disk's (#1720).
+// ref-scoped cache's (#1720): a sticky disk's or its Go build cache's.
 func CacheKeyIsRef(namespace, key string) bool {
 	if _, scoped := CacheKeyRepository(namespace, key); !scoped {
 		return false
@@ -128,7 +128,7 @@ func CacheKeyIsRef(namespace, key string) bool {
 	rest := strings.TrimPrefix(key, namespace+scopedNamespaceSuffix+"/")
 	parts := strings.SplitN(rest, "/", 6)
 
-	return len(parts) == 6 && parts[4] == string(stickyRefKind)
+	return len(parts) == 6 && (parts[4] == string(stickyRefKind) || parts[4] == string(goRefKind))
 }
 
 // defaultBranchScope reports whether a cache configuration scopes its caches by
@@ -141,8 +141,12 @@ func defaultBranchScope(spec *config.CacheSpec) bool {
 // under (#1720): never a guest's, since a guest's key always follows its kind.
 const stickyRefKind config.CacheKind = "sticky-ref"
 
-// pullMergeRef is a pull request's merge ref, the one ref a ref-scoped sticky disk
-// publishes under.
+// goRefKind is the store kind a pull request's ref-scoped Go build cache is keyed under
+// (#1720), its ref's digest after it.
+const goRefKind config.CacheKind = "go-ref"
+
+// pullMergeRef is a pull request's merge ref, the one ref a ref-scoped cache publishes
+// under.
 var pullMergeRef = regexp.MustCompile(`^refs/pull/[1-9]\d{0,9}/merge$`)
 
 // stickyRefKey is a ref-scoped session's sticky disk key for ref: under the scoped root,
@@ -172,22 +176,56 @@ func (s *CacheService) stickyRefKey(session *cacheSession, arch, ref, key string
 func (s *CacheService) stickyRefReads(
 	ctx context.Context, session *cacheSession, arch, key string, run int64,
 ) ([]string, string, bool) {
-	if sessionPolicy(session) != config.CachePublishRefScoped {
+	ref, _ := s.provenPullRef(ctx, session, run)
+	if ref == "" {
 		return nil, "", false
+	}
+
+	return []string{s.stickyRefKey(session, arch, ref, key),
+		s.cacheKeyFor(session, config.CacheSticky, arch, key)}, ref, true
+}
+
+// provenPullRef is the pull request's merge ref a ref-scoped session's job ran on, as the
+// plane proved it from GitHub's record of the run (#1720), "" for any other job or any
+// session whose tier does not scope by ref: the one rule a ref-scoped cache is read by, a
+// sticky disk's or the Go build cache's. decided says the answer is definite: a ref
+// proved, a job proved on another ref, a run the plane says is never a pull request's
+// merge ref, or a bound job the plane could not prove; false is could-not-tell, which the
+// Go volume, keyed once a session, asks again about, and a sticky attach, whose one wait
+// for the binding is spent, reads as the default branch's for that attach alone. run is the run the guest says
+// its job is in, which only says where the plane looks first (stickyRefReads).
+func (s *CacheService) provenPullRef(ctx context.Context, session *cacheSession, run int64) (string, bool) {
+	// NOTHING CAN BE PROVED where nothing is asked: a tier that does not scope by ref, a
+	// service with no plane to ask, or a session with no lease.
+	if sessionPolicy(session) != config.CachePublishRefScoped || s.authority == nil || session.leaseID == "" {
+		return "", true
 	}
 
 	authority, ok := s.sessionAuthorityFor(ctx, session, authorityCall{runHint: run, unboundStands: true})
-	if !ok || !pullMergeRef.MatchString(authority.Ref) {
-		return nil, "", false
-	}
 
-	return []string{s.stickyRefKey(session, arch, authority.Ref, key),
-		s.cacheKeyFor(session, config.CacheSticky, arch, key)}, authority.Ref, true
+	// A PROVED OR BOUND JOB NAMES ITS JOB, which an answer that could not tell never does.
+	switch {
+	case ok && pullMergeRef.MatchString(authority.Ref):
+		return authority.Ref, true
+	case authority.LeaseID == session.leaseID && (authority.NoPullRequest || authority.JobID != ""):
+		return "", true
+	default:
+		return "", false
+	}
 }
 
-// stickyRunHint is the run a sticky disk's attach says its job is in, by the header its
-// action sends (#1720): a positive decimal, or 0, which asks nothing of it.
-func stickyRunHint(r *http.Request) int64 {
+// goRefKey is a ref-scoped session's Go build cache key for ref: under the scoped root, its
+// own kind and the ref's digest.
+func (s *CacheService) goRefKey(session *cacheSession, ref string) string {
+	digest := sha256.Sum256([]byte(ref))
+
+	return s.cacheKeyFor(session, goRefKind, "", hex.EncodeToString(digest[:]))
+}
+
+// requestRunHint is the run a cache request says its job is in, by the header the
+// sticky-disk action and the Go build cache's helper send (#1720): a positive decimal,
+// or 0, which asks nothing of it.
+func requestRunHint(r *http.Request) int64 {
 	value := r.Header.Get("X-Billet-Run")
 	if value == "" || len(value) > 16 || value[0] == '0' ||
 		strings.TrimLeft(value, "0123456789") != "" {
@@ -202,8 +240,22 @@ func stickyRunHint(r *http.Request) int64 {
 	return run
 }
 
-// authorisesRefPublication says a completed job may publish a ref-scoped sticky disk of
-// ref (#1720): the tier scopes them by ref, and GitHub's record of the job's run proves,
+// hostPublishes says a succeeded job's content-addressed cache publishes: one keyed by a
+// pull request's ref (#1720) only for a job proved to write that ref, any other only as the
+// session's policy lets its default publish. A failed job's completion publishes nothing
+// and never asks.
+func hostPublishes(
+	session *cacheSession, hv *hostVolume, defaultAllowed bool, authority dispatch.CacheAuthority,
+) bool {
+	if hv.Ref != "" {
+		return authorisesRefPublication(session, authority, hv.Ref)
+	}
+
+	return defaultAllowed
+}
+
+// authorisesRefPublication says a completed job may publish a ref-scoped cache of ref, a
+// sticky disk or a Go volume (#1720): the tier scopes them by ref, and GitHub's record of the job's run proves,
 // for this session's lease and repository and not provisionally, that the job ran on that
 // pull request's merge ref and may write it.
 func authorisesRefPublication(session *cacheSession, authority dispatch.CacheAuthority, ref string) bool {

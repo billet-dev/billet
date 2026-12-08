@@ -25,7 +25,7 @@ func TestAnAttachSkipsTheNamesThisStoresAttachmentsHold(t *testing.T) {
 	t.Parallel()
 
 	now := time.Date(2026, 11, 13, 12, 0, 0, 0, time.UTC)
-	s, _, attach, _ := localTestStore(&now)
+	s, _, attach, _ := localTestStore(t, &now)
 
 	attachedHere(t, s, "vol-a")
 	attachedHere(t, s, "vol-b")
@@ -50,7 +50,7 @@ func TestANameThisStoreDoesNotKnowIsStillAskedAndPassed(t *testing.T) {
 	t.Parallel()
 
 	now := time.Date(2026, 11, 13, 12, 0, 0, 0, time.UTC)
-	s, _, attach, _ := localTestStore(&now)
+	s, _, attach, _ := localTestStore(t, &now)
 	attach.used["/dev/sdf"] = true
 
 	attachedHere(t, s, "vol-a")
@@ -69,7 +69,7 @@ func TestDetachesGoOneAtATime(t *testing.T) {
 
 	synctest.Test(t, func(t *testing.T) {
 		now := time.Date(2026, 11, 13, 12, 0, 0, 0, time.UTC)
-		s, _, attach, _ := localTestStore(&now)
+		s, _, attach, _ := localTestStore(t, &now)
 		attachedHere(t, s, "vol-a")
 		attachedHere(t, s, "vol-b")
 		gate := make(chan struct{})
@@ -118,7 +118,7 @@ func TestADetachWaitsForAnAttachStillWaitingForItsDevice(t *testing.T) {
 
 			synctest.Test(t, func(t *testing.T) {
 				now := time.Date(2026, 11, 13, 12, 0, 0, 0, time.UTC)
-				s, _, attach, disks := localTestStore(&now)
+				s, _, attach, disks := localTestStore(t, &now)
 				attachedHere(t, s, "vol-old")
 				attach.mu.Lock()
 				disks.hidden["vol-new"] = true
@@ -189,7 +189,7 @@ func TestADetachWaitsForEC2ToFinishTheStoresOtherDetaches(t *testing.T) {
 
 	synctest.Test(t, func(t *testing.T) {
 		now := time.Date(2026, 11, 13, 12, 0, 0, 0, time.UTC)
-		s, _, attach, _ := localTestStore(&now)
+		s, _, attach, _ := localTestStore(t, &now)
 		attachedHere(t, s, "vol-a")
 		attachedHere(t, s, "vol-b")
 		attach.holdDetaching = true
@@ -248,7 +248,7 @@ func TestADetachWhoseAnswerWasLostKeepsItsTurn(t *testing.T) {
 
 			synctest.Test(t, func(t *testing.T) {
 				now := time.Date(2026, 11, 13, 12, 0, 0, 0, time.UTC)
-				s, _, attach, _ := localTestStore(&now)
+				s, _, attach, _ := localTestStore(t, &now)
 				attachedHere(t, s, "vol-a")
 				attachedHere(t, s, "vol-b")
 				attach.holdDetaching = true
@@ -323,7 +323,7 @@ func TestARetriedDetachWaitsForTheOneAlreadyAsked(t *testing.T) {
 
 	synctest.Test(t, func(t *testing.T) {
 		now := time.Date(2026, 11, 13, 12, 0, 0, 0, time.UTC)
-		s, _, attach, _ := localTestStore(&now)
+		s, _, attach, _ := localTestStore(t, &now)
 		attachedHere(t, s, "vol-a")
 		attach.holdDetaching = true
 
@@ -385,7 +385,7 @@ func TestRememberedNamesAreCheckedAgainstEC2WhenAllAreTaken(t *testing.T) {
 	t.Parallel()
 
 	now := time.Date(2026, 11, 13, 12, 0, 0, 0, time.UTC)
-	s, _, attach, _ := localTestStore(&now)
+	s, _, attach, _ := localTestStore(t, &now)
 	for _, name := range attachmentPoints {
 		if !s.queue.reserve(name, "vol-long-gone") {
 			t.Fatalf("could not stage %s as held", name)

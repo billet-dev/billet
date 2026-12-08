@@ -504,6 +504,15 @@ func Generate(p Params) (string, bool, error) {
 		return "", false, err
 	}
 
+	// A FIRECRACKER NODE WITH AN EBS-S3 STORE RUNS ONLY WITH THE SERVICE PROFILE'S STATE
+	// DIRECTORY, beneath which the host's udev rule reads its cache volumes' marks (#1719),
+	// so no other profile writes a file its node would refuse at its start.
+	if p.Provider == config.ProviderFirecracker && p.Host.EBSS3 != nil && p.Profile != ProfileLocalService {
+		return "", false, fmt.Errorf("--ebs-s3-bucket on a firecracker node needs --profile %s: such a node "+
+			"keeps its state in %s, where the host's udev rule reads the marks of its cache volumes",
+			ProfileLocalService, config.FirecrackerEBSS3StateDir)
+	}
+
 	if err := checkTargetPlatform(p.GOOS); err != nil {
 		return "", false, err
 	}

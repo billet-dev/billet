@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"path/filepath"
 	"regexp"
 	"strings"
 )
@@ -112,6 +113,26 @@ func (c *Config) validateEBSS3Node() []error {
 	}
 
 	return errs
+}
+
+// FirecrackerEBSS3StateDir is the one node.state_dir a firecracker node with node.ebs_s3
+// may run with: the host's udev rule for guest disks reads the marks of its cache volumes
+// beneath it (ebss3.GuestVolumesDir), and every node unit already makes it writable.
+const FirecrackerEBSS3StateDir = "/var/lib/billet/node"
+
+// CheckFirecrackerEBSS3StateDir refuses a firecracker node with node.ebs_s3 whose
+// state_dir is not FirecrackerEBSS3StateDir (#1719). The node's start and `billet check`
+// ask it, never the parse: a command that only reads such a file (init iam, decommission)
+// needs nothing marked.
+func CheckFirecrackerEBSS3StateDir(n *NodeConfig) error {
+	if n == nil || n.Provider != ProviderFirecracker || n.EBSS3 == nil ||
+		filepath.Clean(n.StateDir) == FirecrackerEBSS3StateDir {
+		return nil
+	}
+
+	return fmt.Errorf("node.state_dir is %q, but a firecracker node with node.ebs_s3 runs with its state in %s: "+
+		"it marks each cache volume it attaches there for the host's udev rule, which reads that fixed path "+
+		"and cannot read this configuration", n.StateDir, FirecrackerEBSS3StateDir)
 }
 
 func CheckEBSS3(e EBSS3Config) []error {

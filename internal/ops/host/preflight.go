@@ -1235,7 +1235,7 @@ var iamEndpointOverride = ""
 // instance is how it learns which instance it is on: app.ThisInstance, or a test's.
 func checkMetalCacheStore(
 	ctx context.Context, env cli.Env, cfg *config.Config, bundle *wirecert.Bundle,
-	instance func(context.Context) (ebss3.Host, error),
+	instance func(context.Context) (ebss3.Host, error), unmarked unmarkedGuestVolumes,
 ) error {
 	host, err := instance(ctx)
 	if err != nil {
@@ -1250,7 +1250,15 @@ func checkMetalCacheStore(
 	fmt.Fprintf(env.Stdout, "cache    ebs-s3 volumes attach to this instance, %s in %s\n",
 		host.InstanceID, host.AvailabilityZone)
 
-	return probeCacheBucket(ctx, env, cfg, awscreds.Default(), bundle)
+	probeErr := probeCacheBucket(ctx, env, cfg, awscreds.Default(), bundle)
+
+	// JUDGED WHATEVER THE BUCKET SAID: what the host's udev reads of a guest's volume is
+	// not the bucket's to hide.
+	reportGuestVolumesMount(env, "/", ebss3.GuestVolumesDir)
+
+	owner := func() (string, error) { return app.AuthorizeOwner(cfg, bundle) }
+
+	return errors.Join(probeErr, checkGuestVolumeMarks(ctx, env, cfg, owner, host, unmarked))
 }
 
 // probeCacheBucket reads the site's ebs-s3 bucket under this deployment's own prefix,
