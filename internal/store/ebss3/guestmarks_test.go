@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/junioryono/billet/deploy"
 	"github.com/junioryono/billet/internal/config"
 )
 
@@ -317,9 +318,6 @@ func TestUnmarkedAttachmentsAreEC2sAttachedVolumesWithoutAMark(t *testing.T) {
 func TestAMarkIsNamedByTheVolumesSerial(t *testing.T) {
 	t.Parallel()
 
-	if ebsRuleLine == "" || !strings.HasPrefix(ebsRuleLine, `KERNEL=="nvme*"`) {
-		t.Fatalf("the shipped rule's EBS line is %q", ebsRuleLine)
-	}
 	if got := serialOf("vol-0037520decafda6ab"); got != "vol0037520decafda6ab" {
 		t.Fatalf("serialOf = %q", got)
 	}
@@ -597,12 +595,12 @@ func TestAFailedSessionsReadStillMarks(t *testing.T) {
 	}
 }
 
-// THE RULE UDEV READS IS THE FIRST THAT EXISTS, and reads the marks only on a line that is
-// not a comment; a mask reads nothing; one that cannot be read is an error, never no.
+// THE RULE UDEV READS IS THE FIRST THAT EXISTS, and reads the marks only when it is the shipped
+// rule whole: one with the EBS line commented, under another guard, or alone reads nothing; a
+// mask reads nothing; one that cannot be read is an error, never no.
 func TestRuleReadsMarksReadsTheRuleUdevReads(t *testing.T) {
 	t.Parallel()
 
-	line := ebsRuleLine + "\n"
 	dir := t.TempDir()
 	at := func(name, body string) string {
 		path := filepath.Join(dir, name)
@@ -612,14 +610,19 @@ func TestRuleReadsMarksReadsTheRuleUdevReads(t *testing.T) {
 
 		return path
 	}
-	reads, old, commented := at("reads", line), at("old", "KERNEL==\"rbd*\"\n"), at("commented", "  # "+line)
-	guarded := at("guarded", strings.Replace(line, `KERNEL=="nvme*"`, `KERNEL=="sd*"`, 1))
+	shipped := deploy.GuestDisksRules
+	if !strings.Contains(shipped, "test -e "+GuestVolumesDir+"/$$1") {
+		t.Fatal("the shipped rule reads no marks")
+	}
+	reads, old := at("reads", shipped), at("old", strings.Replace(shipped, `KERNEL=="nvme*"`, `# KERNEL=="nvme*"`, 1))
+	guarded := at("guarded", strings.Replace(shipped, `KERNEL=="nvme*"`, `KERNEL=="sd*"`, 1))
+	alone := at("alone", "KERNEL==\"nvme*\", PROGRAM==\"/bin/sh -c 'test -e "+GuestVolumesDir+"/$$1' x\"\n")
 	masked := filepath.Join(dir, "masked")
 	if err := os.Symlink(os.DevNull, masked); err != nil {
 		t.Fatal(err)
 	}
-	unreadable := filepath.Join(dir, "unreadable")
-	if err := os.Mkdir(unreadable, 0o755); err != nil {
+	unreadable := at("unreadable", shipped)
+	if err := os.Chmod(unreadable, 0o000); err != nil {
 		t.Fatal(err)
 	}
 	missing := filepath.Join(dir, "missing")
@@ -630,17 +633,20 @@ func TestRuleReadsMarksReadsTheRuleUdevReads(t *testing.T) {
 		path  string
 		err   bool
 	}{
-		"the first that exists reads":   {[]string{missing, reads, old}, true, reads, false},
-		"an earlier old one overrides":  {[]string{old, reads}, false, old, false},
-		"a commented line reads nought": {[]string{commented}, false, commented, false},
-		"a line under another guard":    {[]string{guarded}, false, guarded, false},
-		"the package's rule":            {[]string{"../../../deploy/billet-guest-disks.rules"}, true, "../../../deploy/billet-guest-disks.rules", false},
+		"the first that exists reads":     {[]string{missing, reads, old}, true, reads, false},
+		"an earlier old one overrides":    {[]string{old, reads}, false, old, false},
+		"a line under another guard":      {[]string{guarded}, false, guarded, false},
+		"the EBS line alone reads nought": {[]string{alone}, false, alone, false},
+		"a mask reads nothing":            {[]string{masked, reads}, false, masked, false},
+		"none at all":                     {[]string{missing}, false, "", false},
+		"one that cannot be read":         {[]string{unreadable, reads}, false, unreadable, true},
+		"the package's rule":              {[]string{"../../../deploy/billet-guest-disks.rules"}, true, "../../../deploy/billet-guest-disks.rules", false},
 		"the role's rule": {[]string{"../../../ansible_collections/junioryono/billet/roles/host/templates/guest-disks.rules.j2"},
 			true, "../../../ansible_collections/junioryono/billet/roles/host/templates/guest-disks.rules.j2", false},
-		"a mask reads nothing":    {[]string{masked, reads}, false, masked, false},
-		"none at all":             {[]string{missing}, false, "", false},
-		"one that cannot be read": {[]string{unreadable, reads}, false, unreadable, true},
 	} {
+		if name == "one that cannot be read" && os.Geteuid() == 0 {
+			continue
+		}
 		got, path, err := RuleReadsMarks(tc.paths)
 		if got != tc.want || path != tc.path || (err != nil) != tc.err {
 			t.Errorf("%s: RuleReadsMarks = %v, %q, %v; want %v, %q, error %v", name, got, path, err, tc.want, tc.path, tc.err)
@@ -654,7 +660,7 @@ func TestARuleJustWrittenIsNotYetBelieved(t *testing.T) {
 	t.Parallel()
 
 	path := filepath.Join(t.TempDir(), "rule")
-	if err := os.WriteFile(path, []byte(ebsRuleLine+"\n"), 0o644); err != nil {
+	if err := os.WriteFile(path, []byte(deploy.GuestDisksRules), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	info, err := os.Stat(path)
