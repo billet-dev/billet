@@ -561,6 +561,17 @@ if [ -n "${BILLET_GATE_ROLE:-}" ] && [ "${1:-}" != converge-guard ]; then
   esac
 fi
 
+# NO HOST THIS GATE RUNS ON IS SHAPED: `uplink check` answers as a runner without CAKE
+# and IFB does, before any backing run, so the role's uplink tasks take the path CI's
+# runner takes whatever kernel the gate runs on. billet-testenv can be shaped, and there
+# the role went on to start billet-uplink.service, which the gate's systemctl refuses
+# (2026-12-08).
+if [ "${1:-} ${2:-}" = 'uplink check' ]; then
+  printf 'backing=0 cmd=%s not-shapeable\n' "$cmd" >>"$priv"
+  echo "billet uplink check: this gate's host is never shaped; it answers as a host without CAKE and IFB" >&2
+  exit 1
+fi
+
 # A RETIREMENT SUBSTITUTION IS THE WHOLE CALL, BEFORE ANY BACKING RUN.
 # BILLET_GATE_RETIRE_ANSWERS=host:mode:host-invocation:fixture.json:exit,
 # several separated by semicolons. Fixtures are snapshots of HEAD, never
