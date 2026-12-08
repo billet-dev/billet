@@ -1,6 +1,7 @@
 package thinroot
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"slices"
@@ -134,7 +135,7 @@ func TestTheFallbackFixturesAreTheNodesRecords(t *testing.T) {
 			t.Fatalf("%s: %v (BILLET_UPDATE_FIXTURES=1 writes the fixtures)", name, err)
 		}
 
-		if string(committed) != string(written) {
+		if !bytes.Equal(committed, written) {
 			t.Errorf("%s: the fixture differs from the node's record:\n--- fixture\n%s\n--- node\n%s", name, committed,
 				written)
 		}
