@@ -509,3 +509,48 @@ func (a *Allocator) RegisteredContribution(ctx context.Context) ([]Contribution,
 
 	return out, err
 }
+
+// NodeGuestContract is what the ledger holds of one host's guest contract (#1555): its
+// provider, the contract its last registration said (empty when it said none), whether its
+// process is registered now (a host that withdrew may come back on another build), whether
+// it was decommissioned, and whether it is a pool host its source is taking back or took
+// (ADR-030): its pool order sealed, released or gone, under which every registration is refused
+// (PoolHostReleased) and whose certificates were revoked before the seal, so it can never
+// register again, whatever its decommission record says since. Any other decommissioned
+// host rejoins on its next registration.
+type NodeGuestContract struct {
+	Name           string
+	Provider       config.ProviderKind
+	Contract       string
+	Live           bool
+	Decommissioned bool
+	Released       bool
+}
+
+// NodeGuestContracts lists every host the deployment has recorded with the guest contract
+// its last registration said, for `billet images reap --contracts-below`.
+func (a *Allocator) NodeGuestContracts(ctx context.Context) ([]NodeGuestContract, error) {
+	var out []NodeGuestContract
+
+	err := a.db.View(ctx, func(q querier) error {
+		rows, err := state.ReadQueries(q).ListNodeGuestContracts(ctx)
+		if err != nil {
+			return fmt.Errorf("alloc: list the nodes' guest contracts: %w", err)
+		}
+
+		for _, row := range rows {
+			out = append(out, NodeGuestContract{
+				Name:           row.Name,
+				Provider:       config.ProviderKind(row.Provider),
+				Contract:       guestContract(row.GuestContract),
+				Live:           row.Live == 1,
+				Decommissioned: row.DecommissionedAt != "",
+				Released:       row.Released,
+			})
+		}
+
+		return nil
+	})
+
+	return out, err
+}

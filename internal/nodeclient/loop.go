@@ -208,7 +208,10 @@ type LoopOptions struct {
 	// ReadMemory what reads its host's memory and the launches it has in progress,
 	// false when it cannot tell; both nil for a node that is not guarded.
 	MemoryGuard *nodeapi.MemoryGuard
-	ReadMemory  func() (nodeapi.MemoryReportRequest, bool)
+	// GuestContract is the guest contract this node's build boots a Firecracker guest image
+	// by, or empty for a node of another backend (#1555). See Registration.
+	GuestContract string
+	ReadMemory    func() (nodeapi.MemoryReportRequest, bool)
 	// MemoryEvery is how often a guarded node reports its memory.
 	MemoryEvery time.Duration
 	// ReadUpgradeClaim reads what claims this node's host's upgrade root (#1256),
@@ -357,6 +360,9 @@ func (o LoopOptions) registration() Registration {
 		CodeBuildFleet: o.CodeBuildFleet,
 		// AND THE GUARD, which the plane overwrites with whatever the host last said.
 		MemoryGuard: o.MemoryGuard,
+		// AND THE GUEST CONTRACT, said on every registration at a wire that records it,
+		// which the plane overwrites with whatever the host last said (#1555).
+		GuestContract: o.GuestContract,
 		// AND THE PATH, on every re-registration for the same reason: the control
 		// plane overwrites it with whatever the host last said, so a reconnect that
 		// omitted it would take the path out of the sweep.
@@ -1890,7 +1896,10 @@ func serve(ctx context.Context, c *Client, compute Compute, log *slog.Logger, op
 		// line is maintenance the plane sends every thirty seconds, which would keep a node
 		// from ever being idle, and is joined in moments. Whatever is in flight is joined here,
 		// the relay channel still up, and what it failed with is the answer, not the gain.
-		if gained.Load() || imagesGained.Load() {
+		// AND A GUEST CONTRACT NOT YET SAID AT A WIRE THAT RECORDS IT (#1555): a first
+		// registration knows no wire and says none, and the reap reads a node that has not
+		// said as could-not-tell, so this one says it once the plane is known to take it.
+		if gained.Load() || imagesGained.Load() || (!draining && c.GuestContractUnsaid()) {
 			gainFound()
 
 			idle := len(launches.inFlight()) == 0 && len(destroys.held()) == 0

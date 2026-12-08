@@ -13,6 +13,20 @@ SELECT name, provider, site, live,
   FROM nodes
  ORDER BY name;
 
+-- name: ListNodeGuestContracts :many
+-- Each host's provider, the guest contract its last registration said (#1555; empty when
+-- it said none), whether its process is registered now, whether it was decommissioned, and
+-- whether its pool order is sealed, released or gone, PoolHostReleased's predicate, under
+-- which every registration is refused, for `billet images reap --contracts-below`, which
+-- proves from it that no Firecracker host still in the fleet speaks a contract below the one
+-- it gives up.
+SELECT n.name, n.provider, n.guest_contract, n.live, n.decommissioned_at,
+       EXISTS(SELECT 1 FROM pool_orders p
+               WHERE (p.node_name = n.name OR 'pool-' || p.order_id = n.name)
+                 AND p.state IN ('sealed', 'released', 'gone')) AS released
+  FROM nodes n
+ ORDER BY n.name;
+
 -- name: ListNodeWireVersions :many
 -- What each host's registration said about its build, and what was negotiated.
 --
@@ -360,11 +374,12 @@ INSERT INTO nodes
    (name, provider, site, total_vcpu, total_memory, ec2_shapes, last_seen_at, live,
     node_release, wire_min, wire_max, wire_version, node_digest, codebuild_fleet,
     codebuild_jit_path, codebuild_region, incarnation, highest_release, architectures,
-    memory_guard_min_available, memory_guard_max_full_centi, epoch, drained)
+    memory_guard_min_available, memory_guard_max_full_centi, guest_contract, epoch, drained)
 VALUES (@name, @provider, @site, @total_vcpu, @total_memory, @ec2_shapes, @last_seen_at, 1,
         @node_release, @wire_min, @wire_max, @wire_version, @node_digest,
         @codebuild_fleet, @codebuild_jit_path, @codebuild_region, @incarnation,
-        @highest_release, @architectures, @memory_guard_min_available, @memory_guard_max_full_centi, 1,
+        @highest_release, @architectures, @memory_guard_min_available, @memory_guard_max_full_centi,
+        @guest_contract, 1,
         CASE WHEN EXISTS (
             SELECT 1 FROM pool_orders p
              WHERE (p.node_name = @name OR 'pool-' || p.order_id = @name)
@@ -390,6 +405,9 @@ ON CONFLICT (name) DO UPDATE SET
    architectures   = excluded.architectures,
    memory_guard_min_available  = excluded.memory_guard_min_available,
    memory_guard_max_full_centi = excluded.memory_guard_max_full_centi,
+   -- OVERWRITTEN, NEVER KEPT (#1555): a node downgraded to a build that does not say its
+   -- guest contract reads as not said, never as the newer contract it spoke before.
+   guest_contract = excluded.guest_contract,
    epoch        = nodes.epoch + 1,
    decommissioned_at   = '',
    decommission_proven = 0,
