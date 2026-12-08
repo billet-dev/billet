@@ -359,24 +359,26 @@ func requireRealHost(t *testing.T) (realHost, bool) {
 func realDisk(t *testing.T) rbdDisk {
 	t.Helper()
 
-	pool := os.Getenv("BILLET_TEST_CACHE_POOL")
-	if pool == "" {
-		t.Skip("set BILLET_TEST_CACHE_POOL to the ceph pool per-job clones live in")
+	// NEVER PRODUCTION'S CLUSTER OR POOLS (#1701), refused before anything is made.
+	cluster := realsandbox.Ceph(t, realsandbox.TestCeph)
+	if cluster.CachePool == "" {
+		t.Skip("set BILLET_TEST_CACHE_POOL to a throwaway cluster's pool per-job clones live in")
 	}
 
-	images := os.Getenv("BILLET_TEST_IMAGE_POOL")
-	if images == "" {
-		t.Skip("set BILLET_TEST_IMAGE_POOL to the ceph pool golden images live in")
+	if cluster.ImagePool == "" {
+		t.Skip("set BILLET_TEST_IMAGE_POOL to a throwaway cluster's pool golden images live in")
 	}
 
-	return rbdDisk{bin: "rbd", images: images, cache: pool, id: os.Getenv("BILLET_TEST_CEPH_USER")}
+	return rbdDisk{bin: "rbd", images: cluster.ImagePool, cache: cluster.CachePool, cluster: cluster}
 }
 
 // rbdDisk is the smallest thing that satisfies RootDisk against a live cluster.
 type rbdDisk struct {
 	// bin is the rbd to run: a sandbox's, in the host's network namespace.
-	bin               string
-	images, cache, id string
+	bin           string
+	images, cache string
+	// cluster is the cluster and identity every call reaches, never production's (#1701).
+	cluster config.CephConfig
 	// loseSnapshotAnswer has a publication's snapshot taken and its answer lost (#1267).
 	loseSnapshotAnswer bool
 }
@@ -406,11 +408,7 @@ func (d rbdDisk) growthCapacity(t *testing.T, image string) config.ByteSize {
 }
 
 func (d rbdDisk) args(rest ...string) []string {
-	if d.id == "" {
-		return rest
-	}
-
-	return append([]string{"--id", d.id}, rest...)
+	return append(realsandbox.CephArgs(d.cluster), rest...)
 }
 
 // The real host test always names an explicit generation, which is what a resolver

@@ -33,6 +33,7 @@ import (
 	"github.com/junioryono/billet/internal/peercred"
 	"github.com/junioryono/billet/internal/provider"
 	"github.com/junioryono/billet/internal/provider/firecracker"
+	"github.com/junioryono/billet/internal/realsandbox"
 	"github.com/junioryono/billet/internal/relay"
 	"github.com/junioryono/billet/internal/relay/mux"
 	"github.com/junioryono/billet/internal/store/ceph"
@@ -92,14 +93,17 @@ func TestRealAgentHomeFromTwoGuests(t *testing.T) {
 	}
 
 	image := requiredEnv(t, "BILLET_TEST_GOLDEN_IMAGE", "a session image written image@generation")
-	cachePool := requiredEnv(t, "BILLET_TEST_CACHE_POOL", "the per-job clone pool")
-	imagePool := requiredEnv(t, "BILLET_TEST_IMAGE_POOL", "the golden-image pool")
+	cephCfg := testCeph(t)
 	bridge := requiredEnv(t, "BILLET_TEST_BRIDGE", "the session's own bridge")
 	kernel := requiredEnv(t, "BILLET_TEST_KERNEL", "a guest kernel with CEPH_FS")
 	hostAddr := requiredEnv(t, "BILLET_AGENTHOME_HOST_ADDR", "the host's address on the session bridge")
 	cluster := requiredEnv(t, "BILLET_AGENTHOME_CLUSTER", "the cluster's address as a prefix")
 	results := requiredEnv(t, "BILLET_AGENTHOME_OUT", "the results file")
-	homesConf := requiredEnv(t, "BILLET_TEST_CEPHFS_CONF", "the homes cluster's ceph.conf")
+	// NEVER PRODUCTION'S CLUSTER (#1701), refused before anything is made.
+	homesConf := realsandbox.Homes(t)
+	if homesConf == "" {
+		t.Skip("set BILLET_TEST_CEPHFS_CONF to the homes cluster's ceph.conf to run this")
+	}
 	guestNet, err := netip.ParsePrefix(requiredEnv(t, "BILLET_AGENTHOME_GUEST_NET", "the session bridge's prefix"))
 	// IPv4, the family a guest's lease is learned in and its stand-ins are dialled over.
 	if err != nil || !guestNet.Addr().Is4() {
@@ -229,14 +233,6 @@ func TestRealAgentHomeFromTwoGuests(t *testing.T) {
 	tokens := newStandInTokens()
 
 	// TWO GUESTS, each a job's VM held open by a command that never ends, with a terminal.
-	cephCfg := config.CephConfig{
-		ConfPath: os.Getenv("BILLET_TEST_CEPH_CONF"), User: os.Getenv("BILLET_TEST_CEPH_USER"),
-		KeyringPath: os.Getenv("BILLET_TEST_CEPH_KEYRING"), ImagePool: imagePool, CachePool: cachePool,
-	}
-	if cephCfg.User == "" {
-		cephCfg.User = config.DefaultCephUser
-	}
-
 	client, err := ceph.New(cephCfg)
 	if err != nil {
 		t.Fatalf("construct the Ceph client: %v", err)
@@ -362,11 +358,7 @@ func TestRealAgentHomeLeavesAProductionGuestsReachAlone(t *testing.T) {
 	image := requiredEnv(t, "BILLET_TEST_GOLDEN_IMAGE", "a session image written image@generation")
 	kernel := requiredEnv(t, "BILLET_TEST_KERNEL", "a guest kernel")
 
-	client, err := ceph.New(config.CephConfig{
-		ConfPath: os.Getenv("BILLET_TEST_CEPH_CONF"), User: os.Getenv("BILLET_TEST_CEPH_USER"),
-		KeyringPath: os.Getenv("BILLET_TEST_CEPH_KEYRING"), ImagePool: requiredEnv(t, "BILLET_TEST_IMAGE_POOL", "the image pool"),
-		CachePool: requiredEnv(t, "BILLET_TEST_CACHE_POOL", "the clone pool"),
-	})
+	client, err := ceph.New(testCeph(t))
 	if err != nil {
 		t.Fatalf("construct the Ceph client: %v", err)
 	}

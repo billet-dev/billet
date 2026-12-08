@@ -16,6 +16,7 @@ import (
 	"github.com/junioryono/billet/internal/config"
 	"github.com/junioryono/billet/internal/provider"
 	"github.com/junioryono/billet/internal/provider/firecracker"
+	"github.com/junioryono/billet/internal/realsandbox"
 	"github.com/junioryono/billet/internal/store/ceph"
 )
 
@@ -40,21 +41,9 @@ func TestRealCephGrowthBecomesFirecrackerGuestCapacity(t *testing.T) {
 
 	image := requiredEnv(t, "BILLET_TEST_GOLDEN_IMAGE",
 		"a golden image snapshot written image@generation")
-	imagePool := requiredEnv(t, "BILLET_TEST_IMAGE_POOL", "the golden-image pool")
-	cachePool := requiredEnv(t, "BILLET_TEST_CACHE_POOL", "the per-job clone pool")
+	cephCfg := testCeph(t)
 	bridge := requiredEnv(t, "BILLET_TEST_BRIDGE", "the host bridge for the guest")
 	kernel := requiredEnv(t, "BILLET_TEST_KERNEL", "an uncompressed guest kernel")
-
-	cephCfg := config.CephConfig{
-		ConfPath:    os.Getenv("BILLET_TEST_CEPH_CONF"),
-		User:        os.Getenv("BILLET_TEST_CEPH_USER"),
-		KeyringPath: os.Getenv("BILLET_TEST_CEPH_KEYRING"),
-		ImagePool:   imagePool,
-		CachePool:   cachePool,
-	}
-	if cephCfg.User == "" {
-		cephCfg.User = config.DefaultCephUser
-	}
 
 	client, err := ceph.New(cephCfg)
 	if err != nil {
@@ -110,6 +99,29 @@ func (d *recordingDisk) CloneRoot(
 	return device, err
 }
 
+// testCeph is the cluster and pools a real test here writes to, through realsandbox.Ceph,
+// which refuses production's (#1701), with billet's user where none is named; it skips
+// where either pool is not named.
+func testCeph(t *testing.T) config.CephConfig {
+	t.Helper()
+
+	cfg := realsandbox.Ceph(t, realsandbox.TestCeph)
+
+	for name, pool := range map[string]string{
+		realsandbox.TestCeph.ImagePool: cfg.ImagePool, realsandbox.TestCeph.CachePool: cfg.CachePool,
+	} {
+		if pool == "" {
+			t.Skipf("set %s to a throwaway cluster's pool to run this", name)
+		}
+	}
+
+	if cfg.User == "" {
+		cfg.User = config.DefaultCephUser
+	}
+
+	return cfg
+}
+
 func requiredEnv(t *testing.T, name, purpose string) string {
 	t.Helper()
 
@@ -143,18 +155,7 @@ func sourceCapacityPlusOneGiB(t *testing.T, cfg config.CephConfig, image string)
 }
 
 func cephArgs(cfg config.CephConfig, rest ...string) []string {
-	args := make([]string, 0, len(rest)+6)
-	if cfg.ConfPath != "" {
-		args = append(args, "--conf", cfg.ConfPath)
-	}
-	if cfg.User != "" {
-		args = append(args, "--id", cfg.User)
-	}
-	if cfg.KeyringPath != "" {
-		args = append(args, "--keyring", cfg.KeyringPath)
-	}
-
-	return append(args, rest...)
+	return append(realsandbox.CephArgs(cfg), rest...)
 }
 
 func ext4Size(t *testing.T, device string) int64 {

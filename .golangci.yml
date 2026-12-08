@@ -815,6 +815,9 @@ linters:
             - github.com/junioryono/billet/internal/kmsg$
             - github.com/junioryono/billet/internal/psi$
             - github.com/junioryono/billet/internal/regularfile$
+            # Its real tests' Ceph guard (#1701); realsandbox's own test refuses a
+            # production importer.
+            - github.com/junioryono/billet/internal/realsandbox$
             - github.com/junioryono/billet/internal/store/ceph$
             - github.com/junioryono/billet/internal/thinpool$
 

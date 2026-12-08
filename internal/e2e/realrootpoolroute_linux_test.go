@@ -16,6 +16,7 @@ import (
 	"github.com/junioryono/billet/internal/config"
 	"github.com/junioryono/billet/internal/provider"
 	"github.com/junioryono/billet/internal/provider/firecracker"
+	"github.com/junioryono/billet/internal/realsandbox"
 	"github.com/junioryono/billet/internal/thinpool"
 	"github.com/junioryono/billet/internal/thinroot"
 )
@@ -184,10 +185,7 @@ func (env *realRootPool) removeImage(t *testing.T, name string, trashed ...strin
 	defer cancel()
 
 	rbd := func(args ...string) ([]byte, error) {
-		full := append([]string{"--id", env.cephCfg.User}, args...)
-		if env.cephCfg.KeyringPath != "" {
-			full = append([]string{"--keyring", env.cephCfg.KeyringPath}, full...)
-		}
+		full := append(realsandbox.CephArgs(env.cephCfg), args...)
 
 		var stderr strings.Builder
 

@@ -18,6 +18,7 @@ import (
 	"testing"
 
 	"github.com/junioryono/billet/internal/config"
+	"github.com/junioryono/billet/internal/realsandbox"
 	"github.com/junioryono/billet/internal/store/ceph"
 	"github.com/junioryono/billet/internal/thinpool"
 )
@@ -35,11 +36,8 @@ func TestARealThinRoot(t *testing.T) {
 
 	ctx := t.Context()
 	bin := os.Getenv("BILLET_CEPH_RBD")
-	cfg := config.CephConfig{
-		User:      os.Getenv("BILLET_CEPH_USER"),
-		ImagePool: os.Getenv("BILLET_CEPH_IMAGE_POOL"),
-		CachePool: os.Getenv("BILLET_CEPH_CACHE_POOL"),
-	}
+	// NEVER PRODUCTION'S CLUSTER OR POOLS (#1701), refused before anything is made.
+	cfg := realsandbox.Ceph(t, realsandbox.StoreCeph)
 
 	run := func(name string, args ...string) string {
 		t.Helper()
@@ -51,7 +49,7 @@ func TestARealThinRoot(t *testing.T) {
 
 		return strings.TrimSpace(string(out))
 	}
-	rbd := func(args ...string) string { return run(bin, append([]string{"--id", cfg.User}, args...)...) }
+	rbd := func(args ...string) string { return run(bin, append(realsandbox.CephArgs(cfg), args...)...) }
 	cleanup := func(name string, args ...string) {
 		if out, err := exec.CommandContext(context.WithoutCancel(ctx), name, args...).CombinedOutput(); err != nil {
 			t.Logf("cleanup: %s %v: %v: %s", name, args, err, out)
@@ -68,8 +66,8 @@ func TestARealThinRoot(t *testing.T) {
 	generation := golden + "@g1"
 	rbd("create", cfg.ImagePool+"/"+golden, "--size", "256M")
 	t.Cleanup(func() {
-		cleanup(bin, "--id", cfg.User, "snap", "purge", cfg.ImagePool+"/"+golden)
-		cleanup(bin, "--id", cfg.User, "rm", cfg.ImagePool+"/"+golden)
+		cleanup(bin, append(realsandbox.CephArgs(cfg), "snap", "purge", cfg.ImagePool+"/"+golden)...)
+		cleanup(bin, append(realsandbox.CephArgs(cfg), "rm", cfg.ImagePool+"/"+golden)...)
 	})
 
 	marker := []byte(rand.Text())

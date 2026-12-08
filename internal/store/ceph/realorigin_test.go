@@ -14,7 +14,7 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/junioryono/billet/internal/realsandbox"
 )
 
 // AN ORIGIN ON A REAL CLUSTER: cloned once and mapped read-only, answered again
@@ -30,16 +30,13 @@ func TestARealOrigin(t *testing.T) {
 	}
 
 	bin := os.Getenv("BILLET_CEPH_RBD")
-	cfg := config.CephConfig{
-		User:      os.Getenv("BILLET_CEPH_USER"),
-		ImagePool: os.Getenv("BILLET_CEPH_IMAGE_POOL"),
-		CachePool: os.Getenv("BILLET_CEPH_CACHE_POOL"),
-	}
+	// NEVER PRODUCTION'S CLUSTER OR POOLS (#1701), refused before anything is made.
+	cfg := realsandbox.Ceph(t, realsandbox.StoreCeph)
 
 	rbd := func(args ...string) string {
 		t.Helper()
 
-		out, err := exec.CommandContext(t.Context(), bin, append([]string{"--id", cfg.User}, args...)...).CombinedOutput()
+		out, err := exec.CommandContext(t.Context(), bin, append(realsandbox.CephArgs(cfg), args...)...).CombinedOutput()
 		if err != nil {
 			t.Fatalf("rbd %v: %v: %s", args, err, out)
 		}
@@ -61,7 +58,7 @@ func TestARealOrigin(t *testing.T) {
 	t.Cleanup(func() {
 		ctx := context.WithoutCancel(t.Context())
 		for _, args := range [][]string{{"snap", "purge", cfg.ImagePool + "/" + golden}, {"rm", cfg.ImagePool + "/" + golden}} {
-			if out, err := exec.CommandContext(ctx, bin, append([]string{"--id", cfg.User}, args...)...).CombinedOutput(); err != nil {
+			if out, err := exec.CommandContext(ctx, bin, append(realsandbox.CephArgs(cfg), args...)...).CombinedOutput(); err != nil {
 				t.Logf("cleanup: rbd %v: %v: %s", args, err, out)
 			}
 		}
@@ -101,7 +98,7 @@ func TestARealOrigin(t *testing.T) {
 			t.Logf("cleanup: %v", err)
 		}
 
-		if out, err := exec.CommandContext(ctx, bin, "--id", cfg.User, "trash", "ls", cfg.CachePool).CombinedOutput(); err != nil ||
+		if out, err := exec.CommandContext(ctx, bin, append(realsandbox.CephArgs(cfg), "trash", "ls", cfg.CachePool)...).CombinedOutput(); err != nil ||
 			strings.Contains(string(out), origin) {
 			t.Errorf("the purge left the released origin in the trash: %v: %s", err, out)
 		}
