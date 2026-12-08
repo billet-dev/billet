@@ -2660,6 +2660,15 @@ func (h *handler) cacheAuthority(w http.ResponseWriter, r *http.Request) {
 		}, h.log))
 		return
 	}
+	// A JOB THE TIER'S SCOPE DOES NOT COVER IS ANSWERED UNPROVEN WITHOUT A READ:
+	// JobStarted named its repository, and no record of GitHub's changes what the
+	// scope then makes of it, so a read that failed would only hold its node a
+	// minute waiting for an answer already settled.
+	if identity := binding.Identity; identity.Owner != "" && (!strings.EqualFold(identity.Owner, spec.Owner) ||
+		!strings.EqualFold(identity.Repository, spec.Repository)) {
+		answer(unproven)
+		return
+	}
 	authority, decided := h.authorities.resolve(r.Context(), leaseID, binding, time.Now(), func(
 		ctx context.Context,
 	) (dispatch.CacheAuthority, bool) {
@@ -2669,7 +2678,10 @@ func (h *handler) cacheAuthority(w http.ResponseWriter, r *http.Request) {
 				"lease", leaseID, "error", err)
 		}
 
-		return authority, err == nil
+		// A READ GITHUB WILL REFUSE AGAIN IS A SETTLED NO (server.ErrRunRecordRefused),
+		// answered unproven as any job GitHub's record does not prove; anything else
+		// that failed may answer next time.
+		return authority, err == nil || errors.Is(err, server.ErrRunRecordRefused)
 	}, h.log)
 	// A JOB WHOSE RECORD COULD NOT BE READ IS A COULD-NOT-TELL, never an
 	// answer: a 200 naming the job unproven sent its node's restore to GitHub at

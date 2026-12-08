@@ -19,11 +19,11 @@ func (c *Client) WorkflowRun(
 ) (server.WorkflowRun, error) {
 	evidence, err := c.runEvidence()
 	if err != nil {
-		return server.WorkflowRun{}, err
+		return server.WorkflowRun{}, fmt.Errorf("scaleset: %w: %w", server.ErrRunRecordRefused, err)
 	}
 	run, err := evidence.WorkflowRun(ctx, owner, repository, runID)
 	if err != nil {
-		return server.WorkflowRun{}, fmt.Errorf("scaleset: %w", err)
+		return server.WorkflowRun{}, runRecordError(err)
 	}
 
 	out := server.WorkflowRun{
@@ -46,14 +46,31 @@ func (c *Client) WorkflowRun(
 func (c *Client) DefaultBranch(ctx context.Context, owner, repository string) (string, error) {
 	evidence, err := c.runEvidence()
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("scaleset: %w: %w", server.ErrRunRecordRefused, err)
 	}
 	branch, err := evidence.DefaultBranch(ctx, owner, repository)
 	if err != nil {
-		return "", fmt.Errorf("scaleset: %w", err)
+		return "", runRecordError(err)
 	}
 
 	return branch, nil
+}
+
+// runRecordError says which failures of a run record's read GitHub will give
+// again, whatever the wait (server.ErrRunRecordRefused): the App refused (401,
+// a 403 that is not a rate limit), not found or gone (404, 410), or moved (a
+// redirect, which the client does not follow). A rate limit, a 5xx, a transport
+// failure or a timeout may answer next time, and is left as it is.
+func runRecordError(err error) error {
+	answer, ok := errors.AsType[*billetgithub.APIError](err)
+	refused := ok && !answer.RateLimited && (answer.Status == http.StatusUnauthorized ||
+		answer.Status == http.StatusForbidden || answer.Status == http.StatusNotFound ||
+		answer.Status == http.StatusGone || (answer.Status >= 300 && answer.Status < 400))
+	if refused {
+		return fmt.Errorf("scaleset: %w: %w", server.ErrRunRecordRefused, err)
+	}
+
+	return fmt.Errorf("scaleset: %w", err)
 }
 
 var _ server.QueueTimes = (*Client)(nil)

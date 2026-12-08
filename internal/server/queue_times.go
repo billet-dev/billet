@@ -48,6 +48,13 @@ var (
 	// 401 or 403: an App without `actions: read`, a revoked key or a suspended
 	// App.
 	ErrQueueTimesRefused = errors.New("server: GitHub refused this App installation the job records")
+	// ErrRunRecordRefused is a read of a run's record GitHub will refuse again,
+	// whatever the wait: the App refused (401, or 403 that is not a rate limit),
+	// the run or repository not found or gone (404, 410), moved (a redirect), or
+	// no run evidence to read it with. A cache authority read refused so is a
+	// settled no, not a could-not-tell, so the job's calls go to GitHub at once
+	// rather than waiting a minute for an answer that will not come (#1679).
+	ErrRunRecordRefused = errors.New("server: GitHub refused this App installation the run's record")
 )
 
 const (
