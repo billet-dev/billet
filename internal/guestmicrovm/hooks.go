@@ -67,8 +67,8 @@ type Started struct {
 
 // Session is what /run starts once its fork is proved, and /suspend and /resume end: the
 // bridge, the engine and everything of the session's. Stop ends whatever Start began,
-// whether or not Start returned, and whatever it answered; each is called with a context
-// that bounds that call alone.
+// whether or not Start returned, and whatever it answered. Each is called with a context
+// that bounds that call alone, and must return by its deadline: the agent waits on it.
 type Session interface {
 	Start(ctx context.Context, s Started) error
 	Stop(ctx context.Context) error
@@ -135,7 +135,8 @@ func NewAgent(src Source, dir string, session Session, logger *slog.Logger) *Age
 // is small and whole, and its answer waits at most on a proof and a start.
 func (a *Agent) Server(addr string) *http.Server {
 	return &http.Server{Addr: addr, Handler: a.Handler(), ReadHeaderTimeout: bodyWait, ReadTimeout: bodyWait,
-		WriteTimeout: proofWait + 2*startWait + bodyWait, IdleTimeout: time.Minute, MaxHeaderBytes: 8 << 10}
+		WriteTimeout: proofWait + 2*startWait + bodyWait + 10*time.Second, IdleTimeout: time.Minute,
+		MaxHeaderBytes: 8 << 10}
 }
 
 // Handler serves the hooks.
@@ -232,9 +233,10 @@ func (a *Agent) validate(w http.ResponseWriter, _ *http.Request) {
 // run is /run: once, on the look /ready took, it proves the fork, derives the fork's own
 // with the node's nonce, and starts the session.
 func (a *Agent) run(w http.ResponseWriter, r *http.Request) {
-	// THE BODY IS READ BEFORE THE AGENT IS HELD, within its bound: a caller sending it
-	// slowly holds nothing, and /suspend is never kept waiting on it.
-	payload, err := readRun(w, r)
+	// THE BODY IS READ BEFORE THE AGENT IS HELD, within the server's bound (Agent.Server's
+	// ReadTimeout): a caller sending it slowly holds nothing, and /suspend is never kept
+	// waiting on it.
+	payload, err := readRun(r)
 
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -243,6 +245,11 @@ func (a *Agent) run(w http.ResponseWriter, r *http.Request) {
 	case a.phase == phaseRan && err == nil && payload.Digest == a.ranWith:
 		// THE SAME RUN ASKED AGAIN is answered as it was.
 		a.answer(w, a.ranCode, "run", errors.New("this run was answered so before"))
+
+		return
+	case a.phase == phaseRan && err != nil && a.ranWith == "":
+		// A REFUSED PAYLOAD AGAIN, after one that was, is answered as that was.
+		a.refuse(w, a.ranCode, "run", err)
 
 		return
 	case a.look == nil:
@@ -257,7 +264,8 @@ func (a *Agent) run(w http.ResponseWriter, r *http.Request) {
 	a.look, a.phase = nil, phaseRan
 
 	if err != nil {
-		a.refuse(w, http.StatusBadRequest, "run", err)
+		a.ranCode = http.StatusBadRequest
+		a.refuse(w, a.ranCode, "run", err)
 
 		return
 	}
@@ -266,7 +274,8 @@ func (a *Agent) run(w http.ResponseWriter, r *http.Request) {
 
 	started, err := a.prove(r.Context(), look, payload)
 	if err != nil {
-		a.refuse(w, a.ranCode, "run", err)
+		// NOTHING OF THE FORK'S IS LEFT by a run that could not prove it.
+		a.refuse(w, a.ranCode, "run", errors.Join(err, a.remove(a.dir)))
 
 		return
 	}
@@ -353,15 +362,11 @@ func forkKey(drawn, nonce []byte) [32]byte {
 	return k
 }
 
-// readRun reads /run's body, within its bound: Lambda's envelope (its microvmId and the
+// readRun reads /run's body: Lambda's envelope (its microvmId and the
 // run's payload as a string, measured 2026-12-08), and the payload in it strictly: one
 // object of the payload's three fields exactly, each once, a digest and a nonce of 32
 // bytes each in lower-case hex, and a time.
-func readRun(w http.ResponseWriter, r *http.Request) (RunPayload, error) {
-	// A DEADLINE ON THE READ ITSELF, where the server allows one; the server's ReadTimeout
-	// stands behind it.
-	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(bodyWait)) //nolint:errcheck // a recorder in a test has none; the server's bound holds
-
+func readRun(r *http.Request) (RunPayload, error) {
 	raw, err := io.ReadAll(io.LimitReader(r.Body, maxRunBody+1))
 	if err != nil {
 		return RunPayload{}, fmt.Errorf("read the run: %w", err)

@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strconv"
 	"strings"
@@ -41,8 +42,7 @@ func processes() ([]int, error) {
 	return pids, nil
 }
 
-// procShowsAll refuses a /proc mounted to hide processes: its super options naming hidepid
-// other than off or 0, or subset.
+// procShowsAll refuses a /proc that may hide a process, as this process's mountinfo says.
 func procShowsAll() error {
 	f, err := os.Open("/proc/self/mountinfo")
 	if err != nil {
@@ -50,31 +50,40 @@ func procShowsAll() error {
 	}
 	defer f.Close()
 
-	s := bufio.NewScanner(f)
+	return procMountShowsAll(f)
+}
+
+// procMountShowsAll judges the mount on top at /proc, the last mountinfo lists there (mounts
+// are listed in the order they were made): it must be procfs, with no super option naming
+// hidepid other than off or 0, nor subset.
+func procMountShowsAll(mountinfo io.Reader) error {
+	var top []string
+
+	s := bufio.NewScanner(mountinfo)
 	for s.Scan() {
 		// mountinfo: id parent major:minor root mountpoint options ... - fstype source super.
 		before, after, ok := strings.Cut(s.Text(), " - ")
-		fields, tail := strings.Fields(before), strings.Fields(after)
-
-		if !ok || len(fields) < 5 || fields[4] != "/proc" || len(tail) < 3 || tail[0] != "proc" {
-			continue
+		if fields := strings.Fields(before); ok && len(fields) >= 5 && fields[4] == "/proc" {
+			top = strings.Fields(after)
 		}
-
-		for _, opt := range strings.Split(tail[2], ",") {
-			name, value, _ := strings.Cut(opt, "=")
-			if (name == "hidepid" && value != "0" && value != "off") || name == "subset" {
-				return fmt.Errorf("/proc is mounted with %s, which can hide a process", opt)
-			}
-		}
-
-		return nil
 	}
 
 	if err := s.Err(); err != nil {
 		return err
 	}
 
-	return errors.New("/proc is not mounted as procfs")
+	if len(top) < 3 || top[0] != "proc" {
+		return errors.New("/proc is not procfs on top")
+	}
+
+	for _, opt := range strings.Split(top[2], ",") {
+		name, value, _ := strings.Cut(opt, "=")
+		if (name == "hidepid" && value != "0" && value != "off") || name == "subset" {
+			return fmt.Errorf("/proc is mounted with %s, which can hide a process", opt)
+		}
+	}
+
+	return nil
 }
 
 // mixIntoPool writes b to /dev/urandom, which mixes it into the kernel's input pool and

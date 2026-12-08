@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -290,13 +291,32 @@ func TestARunThatCannotProveStartsNothing(t *testing.T) {
 				t.Errorf("the session was started")
 			}
 
-			if _, err := os.Stat(filepath.Join(h.dir, "session")); !errors.Is(err, os.ErrNotExist) {
-				t.Errorf("the marker was written: %v", err)
+			// NOTHING OF THE FORK'S, AND NOTHING DRAWN.
+			if _, err := os.Stat(h.dir); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("the fork's state was made: %v", err)
 			}
 
-			// ANSWERED AS IT WAS, and never proved again.
+			for _, e := range h.events {
+				if e == "draw" {
+					t.Errorf("a refused run drew from the kernel: %v", h.events)
+				}
+			}
+
+			// THE LOOK IS SPENT, whatever follows: with the cause gone, the same run is answered
+			// as it was and another is refused, and neither proves again.
+			h.restore()
+			h.mixFail = nil
+			p.NodeTime = h.payload().NodeTime
+
 			if code := h.call(t, "run", runBody(t, p)); code != http.StatusInternalServerError || len(h.s.started) != 0 {
 				t.Errorf("the same run again = %d, started %d", code, len(h.s.started))
+			}
+
+			other := p
+			other.Digest = strings.Repeat("c", 64)
+
+			if code := h.call(t, "run", runBody(t, other)); code != http.StatusConflict || len(h.s.started) != 0 {
+				t.Errorf("another run after = %d, started %d", code, len(h.s.started))
 			}
 		})
 	}
@@ -339,6 +359,10 @@ func TestValidateNeverActsAsASession(t *testing.T) {
 		t.Errorf("a run after /validate = %d, started %d", code, len(h.s.started))
 	}
 
+	if code := h.call(t, "ready", ""); code != http.StatusConflict {
+		t.Errorf("/ready after /validate = %d", code)
+	}
+
 	ran := newHooks(t)
 	ran.call(t, "ready", "")
 	ran.restore()
@@ -377,6 +401,12 @@ func TestASuspendOrAResumeEndsTheSession(t *testing.T) {
 
 		if code := h.call(t, "resume", ""); code != http.StatusInternalServerError || h.s.stops != 1 {
 			t.Errorf("a resume after /%s = %d, the session stopped %d times", hook, code, h.s.stops)
+		}
+
+		for _, after := range []string{"ready", "validate"} {
+			if code := h.call(t, after, ""); code != http.StatusConflict {
+				t.Errorf("/%s after /%s = %d", after, hook, code)
+			}
 		}
 	}
 
@@ -471,9 +501,10 @@ func TestARunsPayloadIsReadStrictly(t *testing.T) {
 		"too long": func(t *testing.T, h *harness) string {
 			t.Helper()
 
-			// A GOOD PAYLOAD IN AN ENVELOPE PADDED PAST THE BOUND: only the bound refuses it.
-			return string(marshal(t, map[string]string{"runHookPayload": string(marshal(t, good(h))),
-				"pad": strings.Repeat("x", maxRunBody)}))
+			// A GOOD ENVELOPE PADDED PAST THE BOUND WITH SPACE: its first bytes are still one
+			// whole envelope, so only the bound refuses it.
+			return string(marshal(t, map[string]string{"runHookPayload": string(marshal(t, good(h)))})) +
+				strings.Repeat(" ", maxRunBody)
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -622,10 +653,15 @@ func TestARefusedRunWritesAndDrawsNothing(t *testing.T) {
 	}
 }
 
-// slowBody is a body that sends nothing until it is let go.
-type slowBody struct{ let chan struct{} }
+// slowBody is a body that sends nothing until it is let go, and says when it is first read.
+type slowBody struct {
+	let     chan struct{}
+	entered chan struct{}
+	once    *sync.Once
+}
 
 func (b slowBody) Read([]byte) (int, error) {
+	b.once.Do(func() { close(b.entered) })
 	<-b.let
 
 	return 0, io.EOF
@@ -640,7 +676,7 @@ func TestASlowRunBodyHoldsNothing(t *testing.T) {
 	h.call(t, "ready", "")
 	h.restore()
 
-	body := slowBody{let: make(chan struct{})}
+	body := slowBody{let: make(chan struct{}), entered: make(chan struct{}), once: &sync.Once{}}
 	done := make(chan int)
 
 	go func() {
@@ -648,6 +684,9 @@ func TestASlowRunBodyHoldsNothing(t *testing.T) {
 		h.a.Handler().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodPost, HooksPath+"run", body))
 		done <- rec.Code
 	}()
+
+	// THE RUN IS IN ITS BODY'S READ before the suspend is asked.
+	<-body.entered
 
 	answered := make(chan int)
 
@@ -666,6 +705,98 @@ func TestASlowRunBodyHoldsNothing(t *testing.T) {
 
 	if code := <-done; code != http.StatusConflict || len(h.s.started) != 0 {
 		t.Errorf("the slow run = %d, started %d", code, len(h.s.started))
+	}
+}
+
+// A RUN REFUSED AFTER IT BEGAN WRITING THE FORK'S STATE LEAVES NONE OF IT: its machine id
+// written and its marker refused (a directory in the marker's place), the fork's state is
+// removed whole.
+func TestARunRefusedMidWriteLeavesNoState(t *testing.T) {
+	t.Parallel()
+
+	h := newHooks(t)
+	h.call(t, "ready", "")
+	h.restore()
+
+	if err := os.MkdirAll(h.a.marker(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if code := h.call(t, "run", runBody(t, h.payload())); code != http.StatusInternalServerError ||
+		len(h.s.started) != 0 {
+		t.Fatalf("/run with its marker refused = %d, started %d", code, len(h.s.started))
+	}
+
+	if _, err := os.Stat(h.dir); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a run refused mid-write left the fork's state: %v", err)
+	}
+}
+
+// A REFUSED PAYLOAD ASKED AGAIN IS ANSWERED AS IT WAS, and a second refused payload too.
+func TestARefusedPayloadIsAnsweredAsItWas(t *testing.T) {
+	t.Parallel()
+
+	h := newHooks(t)
+	h.call(t, "ready", "")
+	h.restore()
+
+	for range 2 {
+		if code := h.call(t, "run", `{"runHookPayload":"{}"}`); code != http.StatusBadRequest {
+			t.Errorf("a refused payload = %d", code)
+		}
+	}
+}
+
+// THE FORK'S KEY IS ITS KERNEL DRAW'S TOO: two draws under one nonce are two keys.
+func TestTheForksKeyIsItsDrawsToo(t *testing.T) {
+	t.Parallel()
+
+	nonce := []byte("the node's nonce of thirty-two b")
+	a, b := forkKey(make([]byte, 32), nonce), forkKey(append(make([]byte, 31), 1), nonce)
+
+	if a == b {
+		t.Errorf("two draws under one nonce gave one key %x", a)
+	}
+}
+
+// A RUN'S BODY THAT STALLS IS CUT AT ITS BOUND by the server the agent's hooks are served on,
+// and the run refused, never waited on.
+func TestAStalledRunBodyIsCutAtItsBound(t *testing.T) {
+	t.Parallel()
+
+	h := newHooks(t)
+	h.call(t, "ready", "")
+	h.restore()
+
+	srv := httptest.NewUnstartedServer(h.a.Handler())
+	srv.Config = h.a.Server("")
+	srv.Start()
+	t.Cleanup(srv.Close)
+
+	conn, err := net.Dial("tcp", srv.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+
+	began := time.Now()
+
+	if _, err := io.WriteString(conn, "POST "+HooksPath+"run HTTP/1.1\r\nHost: x\r\nContent-Length: 200\r\n\r\n{"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := conn.SetReadDeadline(time.Now().Add(bodyWait + 10*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+
+	answer, _ := io.ReadAll(conn) //nolint:errcheck // what was answered before the close is the assertion
+
+	if elapsed := time.Since(began); elapsed > bodyWait+5*time.Second {
+		t.Errorf("a stalled body was waited on for %s", elapsed)
+	}
+
+	if !strings.Contains(string(answer), "400") || len(h.s.started) != 0 {
+		t.Errorf("a stalled body was answered %q, started %d", answer, len(h.s.started))
 	}
 }
 
