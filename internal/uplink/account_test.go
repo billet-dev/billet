@@ -238,3 +238,37 @@ func TestAWithheldCutIsInTheReport(t *testing.T) {
 		}
 	}
 }
+
+// A DELAY THE LINE SHOWS AS OFTEN WHILE THE HOST IS QUIET IS NOT CUT FOR either,
+// once it holds: four delayed rounds cut a download at its line when its delay
+// account says the delay is the host's or cannot tell, and are withheld when the
+// quiet rounds showed one as often.
+func TestADelayTheLineShowsWhileQuietIsNotCutFor(t *testing.T) {
+	t.Parallel()
+
+	for name, c := range map[string]struct {
+		delay account
+		cut   bool
+	}{
+		"as often while quiet": {account{Quiet: 4000, QuietHits: 40, Filling: 4000, FillingHits: 40}, false},
+		"the host's":           {account{Quiet: 4000, QuietHits: 4, Filling: 4000, FillingHits: 40}, true},
+		"nothing counted":      {account{}, true},
+	} {
+		ctl := atLine(400)
+		ctl.Down.Rate, ctl.Down.Limit, ctl.Down.delay = 400, 400, c.delay
+		ctl.Down.lastRaise = at(0)
+
+		cut := false
+		for n := range 4 {
+			cut = ctl.Step(moving(n, 5, 400, 40*time.Millisecond)) || cut
+		}
+
+		switch {
+		case c.cut && (!cut || ctl.Down.Rate >= 400):
+			t.Errorf("%s: a delay held four rounds left the download at %.1f, want it cut", name, ctl.Down.Rate)
+		case !c.cut && (cut || ctl.Withheld != CauseDelay):
+			t.Errorf("%s: the line's own delay moved the download to %.1f (withheld %v), want it withheld on delay",
+				name, ctl.Down.Rate, ctl.Withheld)
+		}
+	}
+}
