@@ -1,6 +1,7 @@
 package config
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -433,5 +434,79 @@ func TestOnlyATierAnOlderNodeWouldExceedNeedsACacheAwareNode(t *testing.T) {
 		if got := tc.tier.NeedsCacheAwareNode(); got != tc.want {
 			t.Errorf("%s: NeedsCacheAwareNode = %v, want %v", name, got, tc.want)
 		}
+	}
+}
+
+// A REF-SCOPED TIER'S REPOSITORY IS HELD TO A QUOTA, 50 GiB UNLESS IT SAYS (#1720); no other
+// tier has one, and none may name one; tiers of one repository must agree.
+func TestARefScopedTierHasAQuota(t *testing.T) {
+	t.Parallel()
+
+	const org = "  org: acme\n"
+	if !strings.Contains(validConfig, org) {
+		t.Fatal("the fixture's github block has changed, so this case patches nothing")
+	}
+
+	load := func(block string) (*Config, error) {
+		return Load(writeConfig(t, strings.Replace(untrustedCacheTier(block), org,
+			"  repository: acme/widgets\n", 1)))
+	}
+
+	cfg, err := load("    cache:\n      publish: ref-scoped\n")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+
+	if got := cfg.Tiers[0].EffectiveCache().RefQuota; got != DefaultRefQuota || DefaultRefQuota != 50*GiB {
+		t.Fatalf("a ref-scoped tier's quota = %s; want the default 50GiB", got)
+	}
+
+	cfg, err = load("    cache:\n      publish: ref-scoped\n      ref_quota: 20GiB\n")
+	if err != nil || cfg.Tiers[0].EffectiveCache().RefQuota != 20*GiB {
+		t.Fatalf("a ref-scoped tier naming 20GiB: %v; want it", err)
+	}
+
+	cfg, err = load("    cache:\n      publish: default-branch\n")
+	if err != nil || cfg.Tiers[0].EffectiveCache().RefQuota != 0 {
+		t.Fatalf("a default-branch tier: %v; want no quota", err)
+	}
+
+	if _, err := load("    cache:\n      publish: default-branch\n      ref_quota: 20GiB\n"); err == nil ||
+		!strings.Contains(err.Error(), "cache.ref_quota") {
+		t.Errorf("a quota under default-branch was accepted: %v", err)
+	}
+
+	// BELOW ZERO, which no file can say but a tier built in code can.
+	below := Tier{Label: "built", Cache: &TierCache{Publish: CachePublishRefScoped, RefQuota: -1}}
+	if errs := below.cachePolicyErrors("tier built"); !slices.ContainsFunc(errs, func(err error) bool {
+		return strings.Contains(err.Error(), "cache.ref_quota")
+	}) {
+		t.Errorf("a quota below zero was accepted: %v", errs)
+	}
+}
+
+// TIERS OF ONE REPOSITORY MUST AGREE ON ITS QUOTA (#1720): its refs are counted together.
+func TestTiersOfOneRepositoryAgreeOnItsQuota(t *testing.T) {
+	t.Parallel()
+
+	scope := &CacheScope{Owner: "acme", Repository: "api"}
+	tier := func(label string, quota ByteSize) Tier {
+		return Tier{Label: label, Cache: &TierCache{Publish: CachePublishRefScoped, RefQuota: quota}, CacheScope: scope}
+	}
+
+	agreeing := &Config{Tiers: []Tier{tier("a", 20*GiB), tier("b", 20*GiB)}}
+	if errs := agreeing.validateRefQuotas(); len(errs) != 0 {
+		t.Fatalf("agreeing tiers were refused: %v", errs)
+	}
+
+	// THE DEFAULT IS A QUOTA, so a tier naming none and one naming 50GiB agree.
+	defaulted := &Config{Tiers: []Tier{tier("a", 0), tier("b", 50*GiB)}}
+	if errs := defaulted.validateRefQuotas(); len(errs) != 0 {
+		t.Fatalf("a default and its value were refused: %v", errs)
+	}
+
+	disagreeing := &Config{Tiers: []Tier{tier("a", 20*GiB), tier("b", 30*GiB)}}
+	if errs := disagreeing.validateRefQuotas(); len(errs) != 1 || !strings.Contains(errs[0].Error(), "acme/api") {
+		t.Fatalf("disagreeing tiers: %v; want one refusal naming the repository", errs)
 	}
 }

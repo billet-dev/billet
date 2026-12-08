@@ -73,6 +73,9 @@ const (
 	DefaultGitCacheSize    = 50 * GiB
 	DefaultBazelCacheSize  = 50 * GiB
 	DefaultGoCacheSize     = 20 * GiB
+	// DefaultRefQuota is what a repository's pull requests' ref-scoped caches may hold
+	// together on a site where it is counted (#1720), when its tier names none.
+	DefaultRefQuota = 50 * GiB
 )
 
 // TierCache is one tier's cache configuration, `tiers[].cache`.
@@ -88,6 +91,9 @@ type TierCache struct {
 	Bazel       *CacheToggle  `yaml:"bazel,omitempty"`
 	Go          *GoCache      `yaml:"go,omitempty"`
 	Npm         *NpmCache     `yaml:"npm,omitempty"`
+	// RefQuota is what a repository's pull requests' ref-scoped caches may hold together
+	// (#1720), DefaultRefQuota when omitted; valid only under ref-scoped.
+	RefQuota ByteSize `yaml:"ref_quota,omitempty"`
 }
 
 // CacheToggle turns one cache on or off and bounds its size.
@@ -182,6 +188,10 @@ type CacheSpec struct {
 	// Npm is the node's npm registry cache. A bool, omitted when off, so a tier
 	// without it encodes as it did before the field existed.
 	Npm bool `json:"npm,omitempty"`
+	// RefQuota is what the repository's pull requests' ref-scoped caches may hold
+	// together (#1720): set under ref-scoped alone, and omitted otherwise, so any other
+	// tier encodes as it did before the field existed.
+	RefQuota ByteSize `json:"ref_quota,omitempty"`
 }
 
 // Setting is the effective setting of one kind.
@@ -283,6 +293,12 @@ func (t Tier) EffectiveCache() CacheSpec {
 		}
 		if c.Actions.MaxArchive > 0 {
 			spec.Actions.MaxSize = c.Actions.MaxArchive
+		}
+	}
+	if spec.Publish == CachePublishRefScoped {
+		spec.RefQuota = DefaultRefQuota
+		if c.RefQuota > 0 {
+			spec.RefQuota = c.RefQuota
 		}
 	}
 	if c.Go != nil {
@@ -537,6 +553,10 @@ func (t Tier) cachePolicyErrors(where string) []error {
 		if c.Go != nil && c.Go.TestResults && (c.Go.Enabled == nil || !*c.Go.Enabled) {
 			errs = append(errs, fmt.Errorf("%s: cache.go.test_results needs cache.go.enabled", where))
 		}
+		if c.RefQuota < 0 || c.RefQuota > 0 && c.Publish != CachePublishRefScoped {
+			errs = append(errs, fmt.Errorf("%s: cache.ref_quota %s needs cache.publish: %s and a size above "+
+				"zero", where, c.RefQuota, CachePublishRefScoped))
+		}
 		if c.Actions != nil && (c.Actions.MaxArchive < 0 || c.Actions.MaxArchive > ActionsArchiveLimit) {
 			errs = append(errs, fmt.Errorf("%s: cache.actions.max_archive %s is outside (0, %s]",
 				where, c.Actions.MaxArchive, ActionsArchiveLimit))
@@ -572,4 +592,42 @@ func CheckCacheScopeSegment(name string) error {
 	}
 
 	return nil
+}
+
+// validateRefQuotas refuses tiers of one repository that disagree on what its pull
+// requests' ref-scoped caches may hold together (#1720): one repository's refs are
+// counted together on a site, whichever tier ran them, so the quota is the repository's.
+func (c *Config) validateRefQuotas() []error {
+	type seen struct {
+		tier  string
+		quota ByteSize
+	}
+
+	first := map[string]seen{}
+
+	var errs []error
+
+	for _, t := range c.Tiers {
+		spec := t.EffectiveCache()
+		if spec.Publish != CachePublishRefScoped || t.CacheScope == nil {
+			continue
+		}
+
+		repository := strings.ToLower(t.CacheScope.Owner + "/" + t.CacheScope.Repository)
+
+		was, ok := first[repository]
+		if !ok {
+			first[repository] = seen{tier: t.Label, quota: spec.RefQuota}
+
+			continue
+		}
+
+		if was.quota != spec.RefQuota {
+			errs = append(errs, fmt.Errorf("tier %s: cache.ref_quota %s for %s differs from tier %s's %s; "+
+				"a repository's pull requests' caches are held to one quota, so its tiers must agree",
+				t.Label, spec.RefQuota, repository, was.tier, was.quota))
+		}
+	}
+
+	return errs
 }

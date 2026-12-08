@@ -260,6 +260,9 @@ func (s *CacheService) publishDeferred(
 			s.persistSession(session))
 	}
 	journal.Phase = phasePublished
+	if attachment.Ref != "" {
+		s.recordRefQuota(ctx, session)
+	}
 	s.log.Info("published a cache a proved job wrote", "instance", session.instance,
 		"slot", slot, "key", key, "generation", candidate.Generation,
 		"job", attachment.Intent.JobID, "ref", attachment.Ref)

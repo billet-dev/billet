@@ -29,6 +29,9 @@ type keyReader struct {
 	short      map[string]bool
 	unreadable int
 	bytesErr   error
+	// quotas is what RefQuotas answers, quotasErr its failure.
+	quotas    map[string]int64
+	quotasErr error
 }
 
 func (r keyReader) KeyGenerations(context.Context) (ceph.GenerationReport, error) {
@@ -240,4 +243,8 @@ func TestTheCacheStatusAsksForTheKeyGenerations(t *testing.T) {
 	}
 
 	t.Fatal("cachestatus.go has no cmdCacheStatus")
+}
+
+func (r keyReader) RefQuotas(context.Context) (map[string]int64, int, error) {
+	return r.quotas, 0, r.quotasErr
 }

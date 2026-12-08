@@ -364,7 +364,7 @@ func startNodeCache(
 			}
 		}
 		evict := func() {
-			evictPass(evictCtx, storage, service.ReapGitMirrors, sweeping, slog.Default())
+			evictPass(evictCtx, storage, service.ReapGitMirrors, sweeping, service.Namespace(), slog.Default())
 		}
 
 		// BEFORE THE FIRST PASS, which can run for a publication's whole window after a
@@ -652,7 +652,7 @@ type kernelMappingSweeper interface {
 // leaked mapping released here lets the same pass reclaim its volume once the
 // volume is old enough.
 func evictPass(ctx context.Context, storage cacheEvictor, reapGitMirrors func(context.Context) error,
-	sweeping chan struct{}, log *slog.Logger,
+	sweeping chan struct{}, namespace string, log *slog.Logger,
 ) {
 	if sweeper, ok := storage.(kernelMappingSweeper); ok {
 		sweeping <- struct{}{}
@@ -691,6 +691,10 @@ func evictPass(ctx context.Context, storage cacheEvictor, reapGitMirrors func(co
 	if ctx.Err() != nil {
 		return
 	}
+
+	// A REPOSITORY'S PULL REQUESTS' CACHES PAST ITS QUOTA ARE MARKED FIRST (#1720), so the
+	// full pass that follows removes them by the proofs it takes of everything it removes.
+	holdRefQuotas(ctx, storage, namespace, time.Now(), log)
 
 	if err := storage.Evict(ctx, cacheEvictionAge); err != nil && ctx.Err() == nil {
 		log.Warn("could not evict expired cache generations; will retry", "error", err)

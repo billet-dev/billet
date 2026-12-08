@@ -1115,3 +1115,45 @@ func TestAnAnswerAboutAnotherLeaseDecidesNoGoKey(t *testing.T) {
 		t.Fatalf("another lease's answer decided the key %q", *ref)
 	}
 }
+
+// A REF KEY'S PUBLICATION RECORDS ITS REPOSITORY'S QUOTA (#1720), a sticky disk's as a Go
+// volume's, under the repository's scope, so whichever node sweeps the store holds the
+// repository to it; a default-branch publication records none.
+func TestARefPublicationRecordsItsRepositorysQuota(t *testing.T) {
+	t.Parallel()
+
+	scope := "test-deployment.scoped/untrusted/acme/api/"
+
+	sticky := newRefStore(map[string]string{defaultKey: "g-main"})
+	service, _, instance := attachRefScoped(t, sticky, pullAuthority(pr7Ref))
+	endSession(t, service, instance, pullAuthority(pr7Ref))
+
+	if sticky.quotas[scope] != int64(50<<30) {
+		t.Fatalf("a sticky disk's publication recorded %v; want 50GiB for %s", sticky.quotas, scope)
+	}
+
+	goStore := newRefStore(map[string]string{goDefaultKey: "g-main"})
+	goService, _, token, goInstance, _ := goRefService(t, goStore, pullAuthority(pr7Ref))
+
+	if code := putObject(t, goService, token, "an object"); code != http.StatusOK {
+		t.Fatalf("PUT = %d", code)
+	}
+
+	endSession(t, goService, goInstance, pullAuthority(pr7Ref))
+
+	if goStore.quotas[scope] != int64(50<<30) {
+		t.Fatalf("a Go volume's publication recorded %v; want 50GiB for %s", goStore.quotas, scope)
+	}
+
+	push := pullAuthority("refs/heads/main")
+	push.Event, push.PublishDefault = "push", true
+
+	defaults := newRefStore(map[string]string{defaultKey: "g-main"})
+	pushService, _, pushInstance := attachRefScoped(t, defaults, push)
+	endSession(t, pushService, pushInstance, push)
+
+	if len(defaults.publishedKeys) == 0 || len(defaults.quotas) != 0 {
+		t.Fatalf("a default-branch publication of %v recorded quotas %v; want none", defaults.publishedKeys,
+			defaults.quotas)
+	}
+}

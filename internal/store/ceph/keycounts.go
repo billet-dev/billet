@@ -610,3 +610,124 @@ func (c *Client) supersededHold(ctx context.Context, handle string) (SupersededR
 
 	return ReasonSweep, ""
 }
+
+// refQuotaKey is the cache index's record of the quota a scope's ref keys are held to.
+func refQuotaKey(scope string) string { return cacheMetaPrefix + "refquota." + cacheDigest(scope) }
+
+// refQuota is a scope's quota as the index records it.
+type refQuota struct {
+	Scope string `json:"scope"`
+	Bytes int64  `json:"bytes"`
+}
+
+// RecordRefQuota records in the cache index that scope's ref keys are held to bytes
+// together (#1720), so whichever node sweeps the pool holds them to it; written only
+// where it differs from what is recorded. The scope is the caller's, a prefix of the keys.
+func (c *Client) RecordRefQuota(ctx context.Context, scope string, bytes int64) error {
+	if scope == "" || bytes <= 0 {
+		return fmt.Errorf("ceph: a ref quota needs a scope and a size above zero, not %q and %d", scope, bytes)
+	}
+
+	key := refQuotaKey(scope)
+
+	var recorded refQuota
+	if found, err := c.readJSON(ctx, key, &recorded); err != nil {
+		return err
+	} else if found && recorded == (refQuota{Scope: scope, Bytes: bytes}) {
+		return nil
+	}
+
+	return c.writeJSON(ctx, key, refQuota{Scope: scope, Bytes: bytes})
+}
+
+// RefQuotas is every scope's recorded quota (#1720), and how many records could not be
+// read, whose scopes cannot be told.
+func (c *Client) RefQuotas(ctx context.Context) (map[string]int64, int, error) {
+	metadata, err := c.cacheIndexMetadata(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	quotas := map[string]int64{}
+	unreadable := 0
+
+	for name, value := range metadata {
+		if !strings.HasPrefix(name, cacheMetaPrefix+"refquota.") {
+			continue
+		}
+
+		var q refQuota
+		if json.Unmarshal([]byte(value), &q) != nil || q.Scope == "" || q.Bytes <= 0 ||
+			name != refQuotaKey(q.Scope) {
+			unreadable++
+
+			continue
+		}
+
+		quotas[q.Scope] = q.Bytes
+	}
+
+	return quotas, unreadable, nil
+}
+
+// ExpireKeys marks keys taken past their repository's quota (#1720): each key's pointer
+// and every generation record of it, under the cache lock, so the full pass removes them
+// once unused for supersededGrace, by the proofs it takes of every generation it removes,
+// and keeps what a job's active record names. It answers the keys it marked; a key with no
+// pointer is passed over.
+func (c *Client) ExpireKeys(ctx context.Context, keys []string) ([]string, error) {
+	want := map[string]bool{}
+	for _, k := range keys {
+		if err := checkCacheKey(k); err != nil {
+			return nil, err
+		}
+
+		want[k] = true
+	}
+
+	var marked []string
+
+	err := c.withCacheLock(ctx, c.now(), func(time.Time) error {
+		metadata, err := c.cacheIndexMetadata(ctx)
+		if err != nil {
+			return err
+		}
+
+		hasPointer := map[string]bool{}
+
+		for name, value := range metadata {
+			pointer := strings.HasPrefix(name, cacheMetaPrefix+"pointer.")
+			if !pointer && !strings.HasPrefix(name, cacheMetaPrefix+"generation.") {
+				continue
+			}
+
+			var record cachePointer
+			if json.Unmarshal([]byte(value), &record) != nil || !want[record.Key] {
+				continue
+			}
+
+			if pointer {
+				hasPointer[record.Key] = true
+			}
+
+			if record.Expired {
+				continue
+			}
+
+			record.Expired = true
+			if err := c.writeJSON(ctx, name, record); err != nil {
+				return err
+			}
+		}
+
+		for _, k := range keys {
+			if hasPointer[k] {
+				marked = append(marked, k)
+			}
+		}
+
+		return nil
+	})
+
+	return marked, err
+}

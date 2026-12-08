@@ -317,6 +317,9 @@ type statusFake struct {
 	short      map[string]bool
 	unreadable int
 	bytesErr   error
+	// quotas is what RefQuotas answers, quotasErr its failure.
+	quotas    map[string]int64
+	quotasErr error
 }
 
 func (s statusFake) KeyGenerations(context.Context) (ceph.GenerationReport, error) {
@@ -530,4 +533,8 @@ func TestThePoolsDocumentNeedsANodeWithACachePool(t *testing.T) {
 		!strings.Contains(err.Error(), "keeps its caches in no Ceph cache pool") || out.Len() != 0 {
 		t.Errorf("reportPoolJSON = %v, said %q; want it refused before anything is read", err, out.String())
 	}
+}
+
+func (s statusFake) RefQuotas(context.Context) (map[string]int64, int, error) {
+	return s.quotas, 0, s.quotasErr
 }

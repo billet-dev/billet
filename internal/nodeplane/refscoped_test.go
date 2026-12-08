@@ -36,7 +36,7 @@ func TestARefScopedTierIsNotLaunchedOnAnOlderNode(t *testing.T) {
 			WithTierCatalog([]config.Tier{refScopedTier()}), WithRegistrar(&recordingRegistrar{}))
 
 		older := releasedNode()
-		older.Version = nodeapi.VersionNoPullRequest - 1
+		older.Version = nodeapi.VersionRefQuota - 1
 		if _, err := p.Register(t.Context(), older); err != nil {
 			t.Fatalf("register: %v", err)
 		}
@@ -57,7 +57,7 @@ func TestARefScopedTierIsNotLaunchedOnAnOlderNode(t *testing.T) {
 			WithTierCatalog([]config.Tier{refScopedTier()}), WithCommandTimeout(5*time.Second))
 
 		at := releasedNode()
-		at.Version, at.Incarnation = nodeapi.VersionNoPullRequest, ""
+		at.Version, at.Incarnation = nodeapi.VersionRefQuota, ""
 		if _, err := p.Register(t.Context(), at); err != nil {
 			t.Fatalf("register: %v", err)
 		}

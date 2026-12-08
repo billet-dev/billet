@@ -43,7 +43,8 @@ func TestThePoolsDocumentSumsRefScopedStickyDisks(t *testing.T) {
 
 	openPoolStatus = func(*config.Config) (poolStatusReader, error) {
 		return statusFake{report: report, reading: ceph.PoolReading{Fill: 0.5}, bytes: sizes,
-			short: map[string]bool{report.Keys[1].Key: true}}, nil
+			short:  map[string]bool{report.Keys[1].Key: true},
+			quotas: map[string]int64{namespace + ".scoped/untrusted/acme/api/": 50 << 30}}, nil
 	}
 	nodeCacheNamespace = func(*config.Config) (string, error) { return namespace, nil }
 
@@ -71,12 +72,12 @@ func TestThePoolsDocumentSumsRefScopedStickyDisks(t *testing.T) {
 	}
 
 	if api := got["acme/api"]; api.RefKeys != 2 || api.RefBytes == nil || *api.RefBytes != 4<<30 ||
-		!api.RefBytesAtLeast {
+		!api.RefBytesAtLeast || api.RefQuota == nil || *api.RefQuota != 50<<30 {
 		t.Errorf("acme/api = %+v; want 2 ref keys of at least 4 GiB, its default branch's not among them", api)
 	}
 
 	if web := got["acme/web"]; web.RefKeys != 1 || web.RefBytes == nil || *web.RefBytes != 512<<20 ||
-		web.RefBytesAtLeast {
+		web.RefBytesAtLeast || web.RefQuota != nil {
 		t.Errorf("acme/web = %+v; want 1 ref key of 512 MiB, whole", web)
 	}
 
@@ -167,7 +168,8 @@ func TestTheStatusNamesRefScopedStickyDisksByRepository(t *testing.T) {
 	cfg := &config.Config{Node: &config.NodeConfig{Ceph: &config.CephConfig{CachePool: "billet-cache"}}}
 
 	openKeyGenerations = func(*config.CephConfig) (keyGenerationReader, error) {
-		return keyReader{report: report, bytes: sizes, short: map[string]bool{report.Keys[1].Key: true}}, nil
+		return keyReader{report: report, bytes: sizes, short: map[string]bool{report.Keys[1].Key: true},
+			quotas: map[string]int64{namespace + ".scoped/untrusted/acme/api/": 50 << 30}}, nil
 	}
 
 	var out bytes.Buffer
@@ -183,7 +185,7 @@ func TestTheStatusNamesRefScopedStickyDisksByRepository(t *testing.T) {
 	}
 
 	lines := printed()
-	for _, want := range []string{"KEYS BYTES REPOSITORY", "2 at least 4.0 GiB acme/api", "1 512.0 MiB acme/web"} {
+	for _, want := range []string{"KEYS BYTES QUOTA REPOSITORY", "2 at least 4.0 GiB 50.0 GiB acme/api", "1 512.0 MiB - acme/web"} {
 		if !lines[want] {
 			t.Errorf("the status printed:\n%s\nwant the line %q", out.String(), want)
 		}
@@ -199,14 +201,14 @@ func TestTheStatusNamesRefScopedStickyDisksByRepository(t *testing.T) {
 	reportKeyGenerations(t.Context(), &out, cfg, time.Now(), "")
 
 	lines = printed()
-	for _, want := range []string{"2 at least 4.0 GiB acme/api", "1 at least 512.0 MiB acme/web",
+	for _, want := range []string{"2 at least 4.0 GiB - acme/api", "1 at least 512.0 MiB - acme/web",
 		"1 generation record(s) could not be read, so every sum is at least"} {
 		if !lines[want] {
 			t.Errorf("with a record unread the status printed:\n%s\nwant the line %q", out.String(), want)
 		}
 	}
 
-	if !strings.Contains(out.String(), "bounded by age and the pool's fill until a quota is") {
+	if !strings.Contains(out.String(), "bounded by age, the pool's fill and the repository's QUOTA") {
 		t.Errorf("the status printed:\n%s\nwithout saying what bounds them", out.String())
 	}
 
