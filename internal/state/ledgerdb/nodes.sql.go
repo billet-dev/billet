@@ -389,25 +389,29 @@ func (q *Queries) ListLiveNodeNames(ctx context.Context) ([]string, error) {
 }
 
 const listNodeGuestContracts = `-- name: ListNodeGuestContracts :many
-SELECT name, provider, guest_contract, live, decommissioned_at, decommission_proven, decommission_actor
-  FROM nodes
- ORDER BY name
+SELECT n.name, n.provider, n.guest_contract, n.live, n.decommissioned_at,
+       EXISTS(SELECT 1 FROM pool_orders p
+               WHERE (p.node_name = n.name OR 'pool-' || p.order_id = n.name)
+                 AND p.state IN ('sealed', 'released', 'gone')) AS released
+  FROM nodes n
+ ORDER BY n.name
 `
 
 type ListNodeGuestContractsRow struct {
-	Name               string
-	Provider           string
-	GuestContract      string
-	Live               int64
-	DecommissionedAt   string
-	DecommissionProven int64
-	DecommissionActor  string
+	Name             string
+	Provider         string
+	GuestContract    string
+	Live             int64
+	DecommissionedAt string
+	Released         bool
 }
 
 // Each host's provider, the guest contract its last registration said (#1555; empty when
-// it said none), whether its process is registered now, and whether it was decommissioned,
-// on what proof and by whom, for `billet images reap --contracts-below`, which proves from it that
-// no Firecracker host still in the fleet speaks a contract below the one it gives up.
+// it said none), whether its process is registered now, whether it was decommissioned, and
+// whether its pool order is sealed, released or gone, PoolHostReleased's predicate, under
+// which every registration is refused, for `billet images reap --contracts-below`, which
+// proves from it that no Firecracker host still in the fleet speaks a contract below the one
+// it gives up.
 func (q *Queries) ListNodeGuestContracts(ctx context.Context) ([]ListNodeGuestContractsRow, error) {
 	rows, err := q.db.QueryContext(ctx, listNodeGuestContracts)
 	if err != nil {
@@ -423,8 +427,7 @@ func (q *Queries) ListNodeGuestContracts(ctx context.Context) ([]ListNodeGuestCo
 			&i.GuestContract,
 			&i.Live,
 			&i.DecommissionedAt,
-			&i.DecommissionProven,
-			&i.DecommissionActor,
+			&i.Released,
 		); err != nil {
 			return nil, err
 		}

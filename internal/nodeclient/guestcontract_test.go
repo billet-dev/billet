@@ -131,6 +131,44 @@ func TestARegistrationRefusedForItsGuestContractIsSentAgainWithoutIt(t *testing.
 	if regs := r.registered(); len(regs) != 5 || !saidContract(regs[4].raw) {
 		t.Fatalf("a registration after the plane took the contract again did not say it: %+v", regs)
 	}
+	if r.c.GuestContractUnsaid() {
+		t.Fatal("a contract the plane took is still owed")
+	}
+}
+
+// A PLANE THAT REFUSES BOTH THE CONTRACT AND THE IMAGES IS ASKED A THIRD TIME WITH NEITHER (#1555),
+// and the contract is held back for that registration too, or the loop would register on
+// every turn and never poll.
+func TestARegistrationRefusedForTheContractAndTheImagesHoldsTheContractBack(t *testing.T) {
+	t.Parallel()
+
+	r := newImagesRig(t, false)
+	reg := imagesRegistration()
+	reg.GuestContract = "10"
+
+	for range 2 {
+		if err := r.c.Register(t.Context(), reg); err != nil {
+			t.Fatalf("Register: %v", err)
+		}
+	}
+
+	r.strict.Store(true)
+	r.strictContract.Store(true)
+
+	if err := r.c.Register(t.Context(), reg); err != nil {
+		t.Fatalf("a registration refused for its contract and its images was not accepted without both: %v", err)
+	}
+
+	regs := r.registered()
+	if r.refused.Load() != 2 || len(regs) != 5 {
+		t.Fatalf("%d refusals and %d registrations, want two refusals and a third attempt", r.refused.Load(), len(regs))
+	}
+	if last := regs[4]; saidContract(last.raw) || last.known {
+		t.Fatalf("the third attempt still carried the contract or the images: %s", last.raw)
+	}
+	if r.c.GuestContractUnsaid() {
+		t.Fatal("a contract the plane refused is owed again at once, which would register the node on every turn")
+	}
 }
 
 // A CONTROLLER FAILED OVER TO IS NOT SENT THE GUEST CONTRACT (#1555): the wire the node knows is the
@@ -250,5 +288,49 @@ func TestTheLoopSaysItsGuestContractOnceItsPlaneIsKnown(t *testing.T) {
 
 	if got := len(r.registered()); got != said {
 		t.Fatalf("a node that said its guest contract registered %d more times for nothing new", got-said)
+	}
+}
+
+// A REFUSED CONTRACT IS HELD BACK FOR ITS OWN REGISTRATION ALONE (#1555): a later registration that
+// says nothing, here with a controller failed over to, leaves the contract owed again, so the
+// loop says it once that controller's wire is known.
+func TestARefusedContractIsHeldBackForItsOwnRegistrationAlone(t *testing.T) {
+	t.Parallel()
+
+	first, second := newImagesRig(t, false), newImagesRig(t, false)
+
+	c, err := nodeclient.New(nodeclient.Options{Node: "n1", Targets: []nodeclient.Target{
+		{Base: first.srv.URL}, {Base: second.srv.URL},
+	}})
+	if err != nil {
+		t.Fatalf("new client: %v", err)
+	}
+
+	for range 2 {
+		if err := c.Register(t.Context(), contractRegistration()); err != nil {
+			t.Fatalf("Register with the first controller: %v", err)
+		}
+	}
+
+	first.strictContract.Store(true)
+
+	if err := c.Register(t.Context(), contractRegistration()); err != nil {
+		t.Fatalf("Register refused for the contract: %v", err)
+	}
+	if c.GuestContractUnsaid() {
+		t.Fatal("a contract the first controller refused is owed again at once")
+	}
+
+	first.srv.Close()
+
+	if err := c.Register(t.Context(), contractRegistration()); err != nil {
+		t.Fatalf("Register with the controller failed over to: %v", err)
+	}
+	if regs := second.registered(); len(regs) != 1 || saidContract(regs[0].raw) {
+		t.Fatalf("the controller failed over to saw %+v, want one registration saying nothing", regs)
+	}
+	if !c.GuestContractUnsaid() {
+		t.Fatal("after a registration that said nothing, the contract is not owed: the first controller's " +
+			"refusal outlived the registration it held back")
 	}
 }

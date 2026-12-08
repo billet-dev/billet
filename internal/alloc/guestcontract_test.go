@@ -1,12 +1,10 @@
 package alloc
 
 import (
-	"database/sql"
 	"testing"
 	"time"
 
 	"github.com/junioryono/billet/internal/config"
-	"github.com/junioryono/billet/internal/state"
 )
 
 // A NODE'S GUEST CONTRACT IS WHAT ITS LAST REGISTRATION SAID (#1555): recorded, overwritten by
@@ -69,8 +67,8 @@ func TestANodesGuestContractIsWhatItsLastRegistrationSaid(t *testing.T) {
 	if _, err := a.Decommission(t.Context(), DecommissionRequest{Node: "gone", Actor: "ops", Force: true}); err != nil {
 		t.Fatalf("Decommission: %v", err)
 	}
-	if got, ok := contractOf("gone"); !ok || !got.Decommissioned || got.DecommissionProven || got.Contract != "3" {
-		t.Fatalf("a node decommissioned by force is listed %+v (listed %t), want it decommissioned unproven with "+
+	if got, ok := contractOf("gone"); !ok || !got.Decommissioned || got.Released || got.Contract != "3" {
+		t.Fatalf("a node decommissioned by force is listed %+v (listed %t), want it decommissioned, not released, with "+
 			"contract 3", got, ok)
 	}
 	if got, _ := contractOf("fc1"); got.Decommissioned || !got.Live {
@@ -78,8 +76,9 @@ func TestANodesGuestContractIsWhatItsLastRegistrationSaid(t *testing.T) {
 	}
 }
 
-// AND A NODE DECOMMISSIONED ON PROOF IS LISTED AS PROVEN (#1555): the reap says it gone rather than
-// asking it, and a reader that never read the proof would make every decommission unproven.
+// AND A NODE DECOMMISSIONED ON PROOF IS LISTED DECOMMISSIONED AND NOT RELEASED (#1555): a person's
+// decommission revokes nothing, so the host rejoins on its next registration, and the reap
+// reads it as could-not-tell.
 func TestANodeDecommissionedOnProofIsListedProven(t *testing.T) {
 	t.Parallel()
 
@@ -104,8 +103,8 @@ func TestANodeDecommissionedOnProofIsListedProven(t *testing.T) {
 
 	for _, n := range nodes {
 		if n.Name == "host-a" {
-			if !n.Decommissioned || !n.DecommissionProven || n.Live || n.Released {
-				t.Fatalf("a node decommissioned on proof is listed %+v, want decommissioned, proven, not live and "+
+			if !n.Decommissioned || n.Live || n.Released {
+				t.Fatalf("a node decommissioned on proof is listed %+v, want decommissioned, not live and "+
 					"not released: a person's decommission rejoins on its next registration", n)
 			}
 
@@ -116,40 +115,77 @@ func TestANodeDecommissionedOnProofIsListedProven(t *testing.T) {
 	t.Fatalf("host-a is not listed among %+v", nodes)
 }
 
-// A POOL HOST ITS SOURCE RELEASED IS LISTED RELEASED (#1555), the one decommission the reap reads as
-// gone, since its certificates were revoked before the release was sealed.
-func TestAPoolHostItsSourceReleasedIsListedReleased(t *testing.T) {
+// A POOL HOST IS LISTED RELEASED FROM ITS SEAL TO ITS END (#1555), the one host the reap reads as
+// gone: from the seal, which revokes its certificates first, through its source's release and
+// its being gone, every registration under it is refused, whatever its decommission record
+// says since (a close hands the record to another actor). A host whose release is only asked
+// for is not, since it still registers.
+func TestAPoolHostIsListedReleasedFromItsSealToItsEnd(t *testing.T) {
 	t.Parallel()
 
-	a := newAllocator(t, Limits{MaxVCPU: 8, MaxMemory: 32 * config.GiB}, nil)
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	a := poolAllocator(t, &now)
+	ctx := t.Context()
+	node := joinedPoolNode(t, a)
 
-	if _, err := a.RegisterNode(t.Context(), NodeRegistration{
-		Name: "pooled", Provider: config.ProviderFirecracker, VCPU: 2, Memory: 8 * config.GiB, GuestContract: "9",
-	}); err != nil {
-		t.Fatalf("RegisterNode: %v", err)
-	}
+	released := func(when string) bool {
+		t.Helper()
 
-	if err := a.db.Tx(t.Context(), func(tx *sql.Tx) error {
-		return retireReleasedNodeTx(t.Context(), state.WriteQueries(tx), "pooled", time.Now())
-	}); err != nil {
-		t.Fatalf("retire the released node: %v", err)
-	}
-
-	nodes, err := a.NodeGuestContracts(t.Context())
-	if err != nil {
-		t.Fatalf("NodeGuestContracts: %v", err)
-	}
-
-	for _, n := range nodes {
-		switch {
-		case n.Name == "pooled" && (!n.Released || !n.Decommissioned || n.Contract != "9"):
-			t.Fatalf("a pool host its source released is listed %+v, want it released with its contract", n)
-		case n.Name != "pooled" && n.Released:
-			t.Fatalf("a host nobody released is listed released: %+v", n)
-		case n.Name == "pooled":
-			return
+		nodes, err := a.NodeGuestContracts(ctx)
+		if err != nil {
+			t.Fatalf("%s: NodeGuestContracts: %v", when, err)
 		}
+
+		for _, n := range nodes {
+			if n.Name == node {
+				return n.Released
+			}
+		}
+
+		t.Fatalf("%s: %s is not listed among %+v", when, node, nodes)
+
+		return false
 	}
 
-	t.Fatalf("pooled is not listed among %+v", nodes)
+	if released("joined") {
+		t.Fatal("a joined pool host is listed released")
+	}
+
+	now = now.Add(time.Second)
+	if _, err := a.RequestPoolRelease(ctx, "pa", "the pool shrinks"); err != nil {
+		t.Fatalf("RequestPoolRelease: %v", err)
+	}
+	if released("its release asked for") {
+		t.Fatal("a pool host whose release is only asked for is listed released, though it still registers")
+	}
+
+	now = now.Add(time.Hour)
+	if _, err := a.Reconcile(ctx, node, nil); err != nil {
+		t.Fatal(err)
+	}
+	decommissionOnProof(t, a, &now, requestBarrier(t, a), node)
+
+	if _, err := a.SealPoolRelease(ctx, "pa"); err != nil {
+		t.Fatalf("SealPoolRelease: %v", err)
+	}
+	if !released("sealed") {
+		t.Fatal("a sealed pool host is not listed released")
+	}
+
+	if err := a.PoolOrderReleased(ctx, "pa"); err != nil {
+		t.Fatal(err)
+	}
+	if !released("released") {
+		t.Fatal("a released pool host is not listed released")
+	}
+
+	if err := a.PoolOrderGone(ctx, "pa"); err != nil {
+		t.Fatal(err)
+	}
+	if !released("gone") {
+		t.Fatal("a pool host whose source said it is gone is not listed released, after its close handed its " +
+			"decommission record to another actor")
+	}
+
+	refusedRegistration(t, a, node, "a registration after the host is gone")
 }

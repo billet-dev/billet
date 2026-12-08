@@ -305,7 +305,7 @@ func TestARemovalOfOldContractsIsProvedFromTheLedger(t *testing.T) {
 	fc, docker := config.ProviderFirecracker, config.ProviderDocker
 	proved := []alloc.NodeGuestContract{{Name: "a", Provider: fc, Contract: "10", Live: true},
 		{Name: "b", Provider: fc, Contract: "11", Live: true},
-		{Name: "gone", Provider: fc, Contract: "3", Decommissioned: true, DecommissionProven: true, Released: true},
+		{Name: "gone", Provider: fc, Contract: "3", Decommissioned: true, Released: true},
 		{Name: "d", Provider: docker, Live: true}}
 	with := func(n alloc.NodeGuestContract) []alloc.NodeGuestContract { return append(slices.Clone(proved), n) }
 	unsaid := with(alloc.NodeGuestContract{Name: "old", Provider: fc, Live: true})
@@ -339,7 +339,7 @@ func TestARemovalOfOldContractsIsProvedFromTheLedger(t *testing.T) {
 			Contract: "9", Decommissioned: true}), nil, 0, "the ledger cannot prove what forced speak(s)",
 			[]string{"  unsure  forced is decommissioned, and would rejoin at whatever it speaks"}},
 		{"a node decommissioned on proof", with(alloc.NodeGuestContract{Name: "retired", Provider: fc,
-			Contract: "10", Decommissioned: true, DecommissionProven: true}), nil, 0,
+			Contract: "10", Decommissioned: true}), nil, 0,
 			"the ledger cannot prove what retired speak(s)",
 			[]string{"  unsure  retired is decommissioned, and would rejoin at whatever it speaks"}},
 		{"a ledger whose only Firecracker node was released", proved[2:3], nil, 0,
@@ -374,7 +374,7 @@ func TestARemovalOfOldContractsIsProvedFromTheLedger(t *testing.T) {
 			}
 
 			if slices.ContainsFunc(tc.nodes, func(n alloc.NodeGuestContract) bool { return n.Name == "gone" }) &&
-				!strings.Contains(out.String(), "  gone    gone was released to its source") {
+				!strings.Contains(out.String(), "  gone    gone is a pool host its source is taking back or took") {
 				t.Errorf("%s: said\n%s\nwant the released node said gone", tc.name, out.String())
 			}
 

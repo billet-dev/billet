@@ -68,8 +68,8 @@ func TestTheReapReadsTheNodesContractsFromTheLedger(t *testing.T) {
 		fc.Decommissioned {
 		t.Fatalf("the reap read %+v, want fc1 live at contract 10 beside d1 and fc2", nodes)
 	}
-	if fc := got["fc2"]; fc.Contract != "9" || !fc.Decommissioned || fc.DecommissionProven || fc.Released || fc.Live {
-		t.Fatalf("the reap read fc2 as %+v, want it decommissioned by force, unproven, at contract 9", fc)
+	if fc := got["fc2"]; fc.Contract != "9" || !fc.Decommissioned || fc.Released || fc.Live {
+		t.Fatalf("the reap read fc2 as %+v, want it decommissioned by force, not released, at contract 9", fc)
 	}
 
 	// AND A CONFIG NAMING NO CONTROL PLANE IS COULD-NOT-TELL, NEVER AN EMPTY FLEET.
