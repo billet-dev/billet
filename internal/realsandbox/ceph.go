@@ -93,7 +93,7 @@ func Ceph(t *testing.T, vars CephVars) config.CephConfig {
 		return v
 	}
 
-	cfg, overridden, err := cephConfig(vars, getenv, HostConfig, defaultCephConf, liveFSID)
+	cfg, overridden, err := cephConfig(vars, getenv, HostConfig, defaultCephConf, liveFSIDFor(t))
 	if err != nil {
 		t.Fatalf("realsandbox: %v", err)
 	}
@@ -126,7 +126,7 @@ func Homes(t *testing.T) string {
 		return v
 	}
 
-	cfg, overridden, err := cephConfig(HomesCeph, getenv, HostConfig, defaultCephConf, liveFSID)
+	cfg, overridden, err := cephConfig(HomesCeph, getenv, HostConfig, defaultCephConf, liveFSIDFor(t))
 	if err != nil {
 		t.Fatalf("realsandbox: %v", err)
 	}
@@ -217,12 +217,20 @@ const liveBound = 45 * time.Second
 // fsidShape is an fsid as Ceph prints one.
 var fsidShape = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
+// liveFSIDFor asks, within t, the cluster a conf reaches its fsid (liveFSID).
+func liveFSIDFor(t *testing.T) func(config.CephConfig) (string, error) {
+	t.Helper()
+
+	return func(cfg config.CephConfig) (string, error) { return liveFSID(t.Context(), cfg) }
+}
+
 // liveFSID asks the cluster cfg's conf reaches its fsid, as cfg's identity, through the ceph
 // command on PATH, within liveBound; anything but one fsid is an error.
-func liveFSID(cfg config.CephConfig) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), liveBound)
+func liveFSID(ctx context.Context, cfg config.CephConfig) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, liveBound)
 	defer cancel()
 
+	//nolint:gosec // the ceph command on PATH, with the test's own cluster's options from its environment
 	cmd := exec.CommandContext(ctx, "ceph", append(CephArgs(cfg), "--connect-timeout", "30", "fsid")...)
 
 	var stderr strings.Builder
