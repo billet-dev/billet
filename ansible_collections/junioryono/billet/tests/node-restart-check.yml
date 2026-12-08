@@ -688,6 +688,7 @@
       - {name: a-release-that-cannot-read-stdin, answer: older, predicted: could not tell, asked: true}
       - {name: a-release-without-the-verb, answer: absent, predicted: could not tell, asked: true}
       - {name: a-file-keep-is-not-a-stdin-keep, answer: filekeep, predicted: could not tell, asked: true}
+      - {name: a-keep-from-a-failed-call, answer: failedkeep, predicted: could not tell, asked: true}
       - {name: no-answerer, answerer: false, predicted: could not tell, asked: false}
       - {name: no-change, preview_changed: false, predicted: '', asked: false}
   tasks:
@@ -724,6 +725,7 @@
                 restart) cat '{{ playbook_dir }}/fixtures/node-config-change/restart-stdin.json' ;;
                 older) cat '{{ playbook_dir }}/fixtures/node-config-change/restart-unread.json' ;;
                 filekeep) cat '{{ playbook_dir }}/fixtures/node-config-change/keep.json' ;;
+                failedkeep) cat '{{ playbook_dir }}/fixtures/node-config-change/keep-stdin.json'; exit 1 ;;
                 *) echo 'billet: unknown command "config-change"' >&2; exit 2 ;;
               esac
 
