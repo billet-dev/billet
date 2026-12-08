@@ -6,12 +6,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"unsafe"
 
@@ -19,7 +22,7 @@ import (
 )
 
 // The test binary run again: narrowChild names what the child is asked to narrow to (nobody,
-// or an account the narrowing refuses) and narrowExec the copy of the test binary it execs as
+// or what the narrowing refuses) and narrowExec the copy of the test binary it execs as
 // narrowProbe, which reports what it holds and what the kernel let it do.
 const (
 	narrowChild = "BILLET_GUESTMICROVM_NARROW_CHILD"
@@ -28,7 +31,10 @@ const (
 )
 
 // nobody is the account the child narrows to, with a supplementary group of its own.
-var nobody = Credential{UID: 65534, GID: 65534, Groups: []uint32{65533}}
+var nobody = Credential{UID: 65534, GID: 65534, Groups: []uint32{65533}, ParentDeath: syscall.SIGKILL}
+
+// statusFields are the /proc status lines a child and its probe report.
+var statusFields = []string{"Uid:", "Gid:", "Groups:", "CapInh:", "CapPrm:", "CapEff:", "CapBnd:", "CapAmb:", "NoNewPrivs:", "Seccomp:"}
 
 // TestMain runs the test binary as the narrowed child or its probe when asked, and the tests
 // otherwise.
@@ -46,13 +52,14 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// narrowSelf narrows the child as asked, and prints whether the narrowing was refused before
-// anything was changed when it returns.
+// narrowSelf narrows the child as asked. When the narrowing returns, it prints whether it was
+// refused and what the child still holds, which a refusal must have left as it was.
 func narrowSelf(ask string) {
 	// AN AMBIENT CAPABILITY HELD BEFORE, and not kept, which the narrowed process must not hold.
 	err := raiseAmbient(unix.CAP_NET_RAW)
 
 	cred, keep := nobody, []uintptr{unix.CAP_NET_BIND_SERVICE}
+	cred.Groups = append([]uint32(nil), nobody.Groups...)
 
 	switch ask {
 	case "root":
@@ -60,14 +67,15 @@ func narrowSelf(ask string) {
 	case "root-group":
 		cred.GID = 0
 	case "root-groups":
-		cred.Groups = []uint32{65533, 0}
-	case "past":
-		last, lerr := lastCap()
-		if err == nil {
-			err = lerr
-		}
-
-		keep = append(keep, last+1)
+		cred.Groups = append(cred.Groups, 0)
+	case "unset-account":
+		cred.UID = math.MaxUint32
+	case "unset-group":
+		cred.GID = math.MaxUint32
+	case "unset-groups":
+		cred.Groups = append(cred.Groups, math.MaxUint32)
+	case "setuid":
+		keep = append(keep, unix.CAP_SETUID)
 	}
 
 	if err == nil {
@@ -76,7 +84,7 @@ func narrowSelf(ask string) {
 	}
 
 	fmt.Println("refused:", errors.Is(err, ErrNarrowRefused))
-	fmt.Fprintln(os.Stderr, "narrow:", err)
+	printStatus()
 	os.Exit(2)
 }
 
@@ -100,23 +108,38 @@ func raiseAmbient(c uintptr) error {
 	return unix.Prctl(unix.PR_CAP_AMBIENT, unix.PR_CAP_AMBIENT_RAISE, c, 0, 0)
 }
 
-// probe prints the narrowed process's /proc status lines the test reads, and what the kernel
-// answered what it tried.
-func probe() {
-	status, err := os.ReadFile("/proc/self/status")
+// printStatus prints this thread's /proc status lines the tests read.
+func printStatus() {
+	status, err := os.ReadFile("/proc/thread-self/status")
 	if err != nil {
 		fmt.Println("status:", err)
 	}
 
 	for _, line := range strings.Split(string(status), "\n") {
-		for _, field := range []string{"Uid:", "Gid:", "Groups:", "CapInh:", "CapPrm:", "CapEff:", "CapBnd:", "CapAmb:", "NoNewPrivs:", "Seccomp:"} {
+		for _, field := range statusFields {
 			if strings.HasPrefix(line, field) {
 				fmt.Println(strings.Join(strings.Fields(line), " "))
 			}
 		}
 	}
+}
 
-	// ADD_KEY AND IO_URING_SETUP NEED NO CAPABILITY: only the filter refuses them.
+// probe prints the narrowed process's /proc status lines, its securebits and parent's death
+// signal, and what the kernel answered what it tried.
+func probe() {
+	printStatus()
+
+	bits, err := unix.PrctlRetInt(unix.PR_GET_SECUREBITS, 0, 0, 0, 0)
+	fmt.Println("securebits:", bits, errno(err))
+
+	var sig int32
+
+	_, _, e := unix.RawSyscall(unix.SYS_PRCTL, unix.PR_GET_PDEATHSIG, uintptr(unsafe.Pointer(&sig)), 0)
+	runtime.KeepAlive(&sig)
+	fmt.Println("pdeathsig:", sig, errno(e))
+
+	// ADD_KEY, IO_URING_SETUP AND A NETFILTER NETLINK SOCKET NEED NO CAPABILITY: only the filter
+	// refuses them.
 	_, err = unix.AddKey("user", "billet-narrow-probe", []byte("x"), unix.KEY_SPEC_PROCESS_KEYRING)
 	fmt.Println("add_key:", errno(err))
 
@@ -129,6 +152,15 @@ func probe() {
 
 	runtime.KeepAlive(&params)
 	fmt.Println("io_uring_setup:", errno(e))
+
+	for name, protocol := range map[string]int{"netlink_netfilter:": unix.NETLINK_NETFILTER, "netlink_route:": unix.NETLINK_ROUTE} {
+		s, err := unix.Socket(unix.AF_NETLINK, unix.SOCK_RAW|unix.SOCK_CLOEXEC, protocol)
+		if err == nil {
+			_ = unix.Close(s)
+		}
+
+		fmt.Println(name, errno(err))
+	}
 
 	// ROOT'S FILES, which the account no longer owns. Opened for writing and closed, never
 	// written.
@@ -154,7 +186,7 @@ func bindLowPort() error {
 		return err
 	}
 
-	defer unix.Close(s) //nolint:errcheck // a socket only bound
+	defer func() { _ = unix.Close(s) }()
 
 	return unix.Bind(s, &unix.SockaddrInet4{Port: 1, Addr: [4]byte{127, 83, 1, 1}})
 }
@@ -186,15 +218,12 @@ func runNarrowed(t *testing.T, ask string) map[string]string {
 		t.Fatal(err)
 	}
 
-	dir, err := os.MkdirTemp("", "billet-narrow-")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-
-	if err := os.Chmod(dir, 0o755); err != nil { //nolint:gosec // nobody must reach the copy
-		t.Fatal(err)
+	// THE COPY'S DIRECTORY AND ITS PARENT, both made 0700, opened to nobody.
+	dir := t.TempDir()
+	for _, d := range []string{dir, filepath.Dir(dir)} {
+		if err := os.Chmod(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	copied := filepath.Join(dir, "probe")
@@ -224,9 +253,9 @@ func copyExecutable(from, to string) error {
 		return err
 	}
 
-	defer src.Close() //nolint:errcheck // read only
+	defer func() { _ = src.Close() }()
 
-	dst, err := os.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o755) //nolint:gosec // nobody must run the copy
+	dst, err := os.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o755)
 	if err != nil {
 		return err
 	}
@@ -240,16 +269,41 @@ func copyExecutable(from, to string) error {
 	return dst.Close()
 }
 
+// sysctl reads a sysctl's value, or "" for one this kernel does not have.
+func sysctl(t *testing.T, path string) string {
+	t.Helper()
+
+	raw, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return ""
+	}
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return strings.TrimSpace(string(raw))
+}
+
 // A NARROWED PROCESS HOLDS ONLY WHAT IT KEEPS, as its /proc says (#1583): it runs as the account
 // it was given, with the groups it was given; its bounding, permitted, effective, inheritable and
 // ambient sets are the one capability kept, which it can use, and an ambient one it held before
-// is gone; it has no new privileges and a seccomp filter, so a call the filter refuses, which
-// needs no capability, is refused, as loading a kernel module is; and root's control files are
-// not its own. Run as root, which holds every capability, as a guest built with ALL does
-// (measured 2026-12-08).
+// is gone; root's account grants nothing, locked; its parent's death still kills it; it has no
+// new privileges and a seccomp filter, so a call the filter refuses, which needs no capability,
+// is refused, as loading a kernel module is; and root's control files are not its own. Run as
+// root, which holds every capability, as a guest built with ALL does (measured 2026-12-08).
 func TestANarrowedProcessHoldsOnlyWhatItKeeps(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("run as root, which holds every capability, to narrow from all of them")
+	}
+
+	// A HOST WHOSE SYSCTLS ANSWER FOR THE FILTER OR THE CAPABILITY proves nothing.
+	if v := sysctl(t, "/proc/sys/kernel/io_uring_disabled"); v != "" && v != "0" {
+		t.Fatalf("io_uring_disabled is %s, which refuses io_uring without the filter", v)
+	}
+
+	if v := sysctl(t, "/proc/sys/net/ipv4/ip_unprivileged_port_start"); v != "1024" {
+		t.Fatalf("ip_unprivileged_port_start is %s, which lets port 1 be bound without the capability", v)
 	}
 
 	got := runNarrowed(t, "nobody")
@@ -258,8 +312,10 @@ func TestANarrowedProcessHoldsOnlyWhatItKeeps(t *testing.T) {
 	for key, want := range map[string]string{
 		"Uid:": "65534 65534 65534 65534", "Gid:": "65534 65534 65534 65534", "Groups:": "65533",
 		"CapBnd:": kept, "CapPrm:": kept, "CapEff:": kept, "CapInh:": kept, "CapAmb:": kept,
+		"securebits:": "3 ok", "pdeathsig:": strconv.Itoa(int(syscall.SIGKILL)) + " ok",
 		"NoNewPrivs:": "1", "Seccomp:": strconv.Itoa(unix.SECCOMP_MODE_FILTER),
 		"add_key:": unix.EPERM.Error(), "io_uring_setup:": unix.EPERM.Error(), "init_module:": unix.EPERM.Error(),
+		"netlink_netfilter:": unix.EPERM.Error(), "netlink_route:": "ok",
 		"/proc/sys/kernel/core_pattern:": unix.EACCES.Error(), "/proc/sysrq-trigger:": unix.EACCES.Error(),
 		"bind_low_port:": "ok",
 	} {
@@ -269,16 +325,39 @@ func TestANarrowedProcessHoldsOnlyWhatItKeeps(t *testing.T) {
 	}
 }
 
-// ROOT'S ACCOUNT, ITS GROUP, AND A CAPABILITY PAST THE KERNEL'S ARE REFUSED before anything is
-// changed, by the sentinel.
-func TestANarrowingToRootOrPastTheKernelIsRefused(t *testing.T) {
+// ROOT'S ACCOUNT OR GROUP, THE ID THAT MEANS NONE, AND A CAPABILITY THAT UNDOES THE NARROWING ARE
+// REFUSED, by the sentinel, with nothing changed: the child is still root with every capability,
+// the ambient one it raised, no new privileges and no filter.
+func TestANarrowingThatWouldNotHoldIsRefusedBeforeAnythingChanges(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("run as root, which could narrow to root")
 	}
 
-	for _, ask := range []string{"root", "root-group", "root-groups", "past"} {
-		if got := runNarrowed(t, ask); got["refused:"] != "true" || got["Uid:"] != "" {
-			t.Errorf("%s: %v, want refused before anything was changed", ask, got)
+	status, err := os.ReadFile("/proc/self/status")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var bounding string
+
+	for _, line := range strings.Split(string(status), "\n") {
+		if v, ok := strings.CutPrefix(line, "CapBnd:"); ok {
+			bounding = strings.TrimSpace(v)
+		}
+	}
+
+	raised := fmt.Sprintf("%016x", uint64(1)<<unix.CAP_NET_RAW)
+
+	for _, ask := range []string{"root", "root-group", "root-groups", "unset-account", "unset-group", "unset-groups", "setuid"} {
+		got := runNarrowed(t, ask)
+
+		for key, want := range map[string]string{
+			"refused:": "true", "Uid:": "0 0 0 0", "Gid:": "0 0 0 0", "CapBnd:": bounding, "CapAmb:": raised,
+			"NoNewPrivs:": "0", "Seccomp:": "0",
+		} {
+			if got[key] != want {
+				t.Errorf("%s: %s %q, want %q", ask, key, got[key], want)
+			}
 		}
 	}
 }
@@ -289,8 +368,11 @@ func TestTheFilterRefusesEachDeniedCallAndAllowsTheRest(t *testing.T) {
 	t.Parallel()
 
 	f := seccompFilter()
+	if len(f) > unix.BPF_MAXINSNS {
+		t.Fatalf("%d instructions, past the kernel's %d", len(f), unix.BPF_MAXINSNS)
+	}
 
-	run := func(callArch, call uint32) uint32 {
+	run := func(callArch, call, arg0, arg2 uint32) uint32 {
 		var acc uint32
 
 		for pc := 0; pc < len(f); pc++ {
@@ -298,7 +380,12 @@ func TestTheFilterRefusesEachDeniedCallAndAllowsTheRest(t *testing.T) {
 
 			switch ins.Code {
 			case unix.BPF_LD | unix.BPF_W | unix.BPF_ABS:
-				acc = map[uint32]uint32{0: call, 4: callArch}[ins.K]
+				v, ok := map[uint32]uint32{0: call, 4: callArch, 16: arg0, 32: arg2}[ins.K]
+				if !ok {
+					t.Fatalf("a load of offset %d, which the walk does not know", ins.K)
+				}
+
+				acc = v
 			case unix.BPF_JMP | unix.BPF_JEQ | unix.BPF_K:
 				if acc == ins.K {
 					pc += int(ins.Jt)
@@ -323,6 +410,8 @@ func TestTheFilterRefusesEachDeniedCallAndAllowsTheRest(t *testing.T) {
 		return 0
 	}
 
+	eperm := unix.SECCOMP_RET_ERRNO | uint32(unix.EPERM)
+
 	// EVERY CALL THE FILTER MUST REFUSE, named here apart from the list it is built from.
 	for name, call := range map[string]uintptr{
 		"init_module": unix.SYS_INIT_MODULE, "finit_module": unix.SYS_FINIT_MODULE,
@@ -333,27 +422,77 @@ func TestTheFilterRefusesEachDeniedCallAndAllowsTheRest(t *testing.T) {
 		"acct": unix.SYS_ACCT, "settimeofday": unix.SYS_SETTIMEOFDAY, "clock_settime": unix.SYS_CLOCK_SETTIME,
 		"clock_adjtime": unix.SYS_CLOCK_ADJTIME, "adjtimex": unix.SYS_ADJTIMEX,
 		"open_by_handle_at": unix.SYS_OPEN_BY_HANDLE_AT, "userfaultfd": unix.SYS_USERFAULTFD,
-		"quotactl": unix.SYS_QUOTACTL, "vhangup": unix.SYS_VHANGUP, "io_uring_setup": unix.SYS_IO_URING_SETUP,
-		"io_uring_enter": unix.SYS_IO_URING_ENTER, "io_uring_register": unix.SYS_IO_URING_REGISTER,
+		"quotactl": unix.SYS_QUOTACTL, "quotactl_fd": unix.SYS_QUOTACTL_FD, "vhangup": unix.SYS_VHANGUP,
+		"io_uring_setup": unix.SYS_IO_URING_SETUP, "io_uring_enter": unix.SYS_IO_URING_ENTER,
+		"io_uring_register": unix.SYS_IO_URING_REGISTER,
 	} {
-		if got := run(auditArch, uint32(call)); got != unix.SECCOMP_RET_ERRNO|uint32(unix.EPERM) {
+		if got := run(auditArch, uint32(call), 0, 0); got != eperm {
 			t.Errorf("%s (%d) answered %#x", name, call, got)
 		}
 	}
 
 	for _, call := range []uintptr{unix.SYS_READ, unix.SYS_UNSHARE, unix.SYS_CLONE, unix.SYS_PTRACE, unix.SYS_EXECVE} {
-		if got := run(auditArch, uint32(call)); got != unix.SECCOMP_RET_ALLOW {
+		if got := run(auditArch, uint32(call), 0, 0); got != unix.SECCOMP_RET_ALLOW {
 			t.Errorf("call %d answered %#x, want allowed", call, got)
 		}
 	}
 
-	if got := run(auditArch+1, unix.SYS_READ); got != unix.SECCOMP_RET_KILL_PROCESS {
+	// A SOCKET IS REFUSED ONLY FOR NETFILTER'S NETLINK, by its family and its protocol together.
+	for _, c := range []struct {
+		family, protocol, want uint32
+	}{
+		{unix.AF_NETLINK, unix.NETLINK_NETFILTER, eperm},
+		{unix.AF_NETLINK, unix.NETLINK_ROUTE, unix.SECCOMP_RET_ALLOW},
+		{unix.AF_INET, unix.NETLINK_NETFILTER, unix.SECCOMP_RET_ALLOW},
+	} {
+		if got := run(auditArch, unix.SYS_SOCKET, c.family, c.protocol); got != c.want {
+			t.Errorf("socket(%d, _, %d) answered %#x, want %#x", c.family, c.protocol, got, c.want)
+		}
+	}
+
+	if got := run(auditArch+1, unix.SYS_READ, 0, 0); got != unix.SECCOMP_RET_KILL_PROCESS {
 		t.Errorf("a call of another architecture answered %#x", got)
 	}
 
 	if x32Bit != 0 {
-		if got := run(auditArch, x32Bit|unix.SYS_READ); got != unix.SECCOMP_RET_KILL_PROCESS {
+		if got := run(auditArch, x32Bit|unix.SYS_READ, 0, 0); got != unix.SECCOMP_RET_KILL_PROCESS {
 			t.Errorf("an x32 call answered %#x", got)
+		}
+	}
+}
+
+// THE ACCOUNT READ BACK IS THE ONE ASKED FOR, or it is refused: the account, the group and each
+// group, whatever order the groups were given in. Read from this process as it is, root or not.
+func TestTheAccountReadBackIsTheOneAskedFor(t *testing.T) {
+	t.Parallel()
+
+	held, err := os.Getgroups()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cur := Credential{UID: uint32(os.Getuid()), GID: uint32(os.Getgid())}
+
+	for i := len(held) - 1; i >= 0; i-- {
+		cur.Groups = append(cur.Groups, uint32(held[i]))
+	}
+
+	if err := checkAccount(cur); err != nil {
+		t.Fatalf("this process's own account: %v", err)
+	}
+
+	for name, change := range map[string]func(*Credential){
+		"account": func(c *Credential) { c.UID++ },
+		"group":   func(c *Credential) { c.GID++ },
+		"groups":  func(c *Credential) { c.Groups = append(c.Groups, 54321) },
+		"a group": func(c *Credential) { c.Groups = append([]uint32{54321}, c.Groups[min(1, len(c.Groups)):]...) },
+	} {
+		c := cur
+		c.Groups = slices.Clone(cur.Groups)
+		change(&c)
+
+		if err := checkAccount(c); err == nil {
+			t.Errorf("%s changed: read back as the one asked for", name)
 		}
 	}
 }
