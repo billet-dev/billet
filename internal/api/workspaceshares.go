@@ -555,7 +555,8 @@ func granteeResponse(r *WorkspaceResponse) WorkspaceResponse {
 		RequestedAt: r.RequestedAt, Branch: r.Branch, RemovalGuarded: r.RemovalGuarded,
 		Ref: r.Ref, Clone: r.Clone, CheckoutBranch: r.CheckoutBranch,
 		IdleWarnedAt: r.IdleWarnedAt, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt, DestroyedAt: r.DestroyedAt,
-		Role: r.Role, Agent: r.Agent, Previews: r.Previews, GoldenBase: r.GoldenBase, Setup: r.Setup}
+		Role: r.Role, Agent: r.Agent, Previews: r.Previews, GoldenBase: r.GoldenBase, Setup: r.Setup,
+		NewerGolden: r.NewerGolden}
 }
 
 func shareResponse(s *workspace.Share) apiwire.WorkspaceShare {

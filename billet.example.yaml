@@ -1041,7 +1041,7 @@ node:
     # versioned filenames behind stable symlinks, so `firecracker --version`
     # always matches what is on disk — and note that the JAILER NAMES ITS CHROOT
     # AFTER THE RESOLVED PATH, so with the layout below every microVM lives under
-    # /srv/jailer/firecracker-v1.16.1/ rather than /srv/jailer/firecracker/.
+    # /srv/jailer/firecracker-v1.16.2/ rather than /srv/jailer/firecracker/.
     # `billet check` prints the directory it derives, because it is not the one
     # written here.
     #

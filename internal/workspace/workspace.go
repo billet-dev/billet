@@ -320,12 +320,12 @@ type Workspace struct {
 	// Request == RequestDestroy (GuardedRemoval).
 	RequestGuarded bool
 	// RequestEndHolders says a suspend request is its owner's asking that the processes holding
-	// its home be ended rather than the suspension refused for them (migration 132, #514 (d)). It
+	// its home be ended rather than the suspension refused for them (migration 133, #514 (d)). It
 	// means something only beside Request == RequestSuspend.
 	RequestEndHolders bool
 	// SuspendHolders are the holders of its home the last suspension was refused for, and
 	// SuspendEnded those the last suspension ended at its owner's asking, the guest's words, nil
-	// for none (migration 132, #514 (d)).
+	// for none (migration 133, #514 (d)).
 	SuspendHolders, SuspendEnded *Holders
 	// RemovalRefusal is why the last guarded removal was refused when it was carried out,
 	// empty when none was, or a removal was recorded since.
@@ -714,12 +714,16 @@ type Golden struct {
 	Application       string
 	ApplicationCommit string
 	ApplicationDigest string
-	RequestedBy       string
-	CreatedAt         string
-	PublishedAt       string
-	RetiredAt         string
-	RemovedAt         string
-	Detail            string
+	// Rebuild is the rebuild its declaration opted in to (#1588), goldenspec.Rebuild's
+	// canonical encoding, recorded with the application and never apart from it; empty for
+	// none.
+	Rebuild     string
+	RequestedBy string
+	CreatedAt   string
+	PublishedAt string
+	RetiredAt   string
+	RemovedAt   string
+	Detail      string
 }
 
 // GenerationEvidence is what a suspend captured, which the resume carries back and
@@ -766,7 +770,7 @@ type Generation struct {
 	ClaimedAt     string
 	Detail        string
 	// Ended are the holders of its home its suspension ended at its owner's asking (migration
-	// 132, #514 (d)), the guest's words, whether the suspension was carried out or undone; nil for
+	// 133, #514 (d)), the guest's words, whether the suspension was carried out or undone; nil for
 	// none.
 	Ended *Holders
 }

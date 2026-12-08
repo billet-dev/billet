@@ -170,7 +170,9 @@ func tools(ops *api.WorkspaceOps) []tool {
 			"coding agent is doing as its guest reports it (agent: whether its session is up and what its hooks " +
 			"last recorded; unknown, with why, when the guest could not be asked); and, for one restored from the " +
 			"deployment's base golden (golden_base), what became of its repository's setup as its guest reports it " +
-			"(setup: not asked, none declared, running, ran, or failed with its reason and step).",
+			"(setup: not asked, none declared, running, ran, or failed with its reason and step); and, when its " +
+			"repository has a golden newer than the one it was restored from, which a new workspace starts from, " +
+			"that golden (newer_golden).",
 			Annotations: &sdk.ToolAnnotations{Title: "Inspect a workspace", ReadOnlyHint: true,
 				OpenWorldHint: boolPtr(false)}},
 			func(ctx context.Context, g *webauth.Grant, in idArgs) (api.WorkspaceResponse, *api.Refusal) {

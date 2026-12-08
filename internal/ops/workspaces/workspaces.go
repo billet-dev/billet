@@ -434,9 +434,11 @@ func goldens(ctx context.Context, env cli.Env, args []string) error {
 		return retireGolden(ctx, env, args[1:])
 	case "cancel":
 		return cancelGolden(ctx, env, args[1:])
+	case "rebuilds":
+		return listRebuilds(ctx, env, args[1:])
 	}
 
-	return fmt.Errorf("unknown goldens command %q; try ls, show, build, cancel or retire", args[0])
+	return fmt.Errorf("unknown goldens command %q; try ls, show, build, cancel, retire or rebuilds", args[0])
 }
 
 func listGoldens(ctx context.Context, env cli.Env, args []string) error {
@@ -683,9 +685,19 @@ func printGolden(out io.Writer, g workspace.Golden) {
 		fmt.Fprintf(out, "  network:      %s\n", describeGoldenNetwork(g.Network))
 	}
 
+	if g.Kind == workspace.GoldenRepository && g.Application != "" {
+		fmt.Fprintf(out, "  rebuild:      %s\n", describeDeclaredRebuild(g.Rebuild))
+	}
+
 	if g.Detail != "" {
 		fmt.Fprintf(out, "  detail:       %s\n", g.Detail)
 	}
+}
+
+// describeDeclaredRebuild is a golden's recorded rebuild in words, as its declaration said it;
+// whether policy acts on it is billet workspaces goldens rebuilds' to say.
+func describeDeclaredRebuild(raw string) string {
+	return describeRebuild(raw, true) + " (server.workspaces.goldens.rebuild decides whether it is acted on)"
 }
 
 // describeGoldenNetwork is a golden's default network in words, or what its workspaces

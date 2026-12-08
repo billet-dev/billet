@@ -55,12 +55,23 @@ type GoldenBuildRequest struct {
 	Application       string
 	ApplicationCommit string
 	ApplicationDigest string
+	// Rebuild is the rebuild the application's declaration opted in to (#1588),
+	// goldenspec.Rebuild's canonical encoding; only with an application, and empty for none.
+	Rebuild string
 }
 
 // RequestGoldenBuild places and charges a golden-build compute and records the
 // golden building, in one transaction. The build is the one compute allowed to
 // publish this golden.
 func (a *Allocator) RequestGoldenBuild(ctx context.Context, req GoldenBuildRequest) (workspace.Golden, workspace.Compute, error) {
+	return a.requestGoldenBuild(ctx, req, nil)
+}
+
+// requestGoldenBuild is RequestGoldenBuild with within run in its transaction once the golden
+// and its builder are written, whose error takes both back.
+func (a *Allocator) requestGoldenBuild(ctx context.Context, req GoldenBuildRequest,
+	within func(tx *sql.Tx, golden workspace.Golden) error,
+) (workspace.Golden, workspace.Compute, error) {
 	if strings.TrimSpace(req.Image) == "" || strings.TrimSpace(req.Image) != req.Image {
 		return workspace.Golden{}, workspace.Compute{}, fmt.Errorf("%w: a golden names the image it boots, "+
 			"unpadded", ErrWorkspaceRefused)
@@ -246,7 +257,7 @@ func (a *Allocator) RequestGoldenBuild(ctx context.Context, req GoldenBuildReque
 			Provider: provider, BuilderCompute: computeID, Node: node, StoreID: chosen.store,
 			Snapshot: goldenID, State: workspace.GoldenBuilding, RequestedBy: req.RequestedBy, CreatedAt: now,
 			Network: network, Application: req.Application, ApplicationCommit: req.ApplicationCommit,
-			ApplicationDigest: req.ApplicationDigest,
+			ApplicationDigest: req.ApplicationDigest, Rebuild: req.Rebuild,
 		}
 
 		if err := q.InsertGolden(ctx, ledgerdb.InsertGoldenParams{
@@ -255,7 +266,7 @@ func (a *Allocator) RequestGoldenBuild(ctx context.Context, req GoldenBuildReque
 			Node: node, StoreID: golden.StoreID, Snapshot: golden.Snapshot, RequestedBy: golden.RequestedBy,
 			CreatedAt: now, RepositoryID: golden.RepositoryID, Kind: string(golden.Kind), Network: golden.Network,
 			Application: golden.Application, ApplicationCommit: golden.ApplicationCommit,
-			ApplicationDigest: golden.ApplicationDigest,
+			ApplicationDigest: golden.ApplicationDigest, Rebuild: golden.Rebuild,
 		}); err != nil {
 			return fmt.Errorf("alloc: record golden of %s: %w", req.Scope, err)
 		}
@@ -266,7 +277,15 @@ func (a *Allocator) RequestGoldenBuild(ctx context.Context, req GoldenBuildReque
 			Phase: workspace.PhasePlaced, CreatedAt: now,
 		}
 
-		return insertComputeTx(ctx, q, compute)
+		if err := insertComputeTx(ctx, q, compute); err != nil {
+			return err
+		}
+
+		if within == nil {
+			return nil
+		}
+
+		return within(tx, golden)
 	})
 	if err != nil {
 		return workspace.Golden{}, workspace.Compute{}, err
@@ -286,7 +305,20 @@ var digestRule = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 // digest it was read with; nil, none at all, is a golden of its image alone.
 func checkApplication(req GoldenBuildRequest) (*goldenspec.Spec, error) {
 	if req.Application == "" && req.ApplicationCommit == "" && req.ApplicationDigest == "" {
+		if req.Rebuild != "" {
+			return nil, fmt.Errorf("%w: a golden's rebuild is its declaration's, and it names none",
+				ErrWorkspaceRefused)
+		}
+
 		return nil, nil //nolint:nilnil // no application is a state, not an error
+	}
+
+	// A REBUILD RECORDED IS ONE THAT READS BACK, so the controller that reads it decides from
+	// what the declaration said and from nothing else.
+	if req.Rebuild != "" {
+		if _, err := goldenspec.DecodeRebuild([]byte(req.Rebuild)); err != nil {
+			return nil, fmt.Errorf("%w: the golden's rebuild: %w", ErrWorkspaceRefused, err)
+		}
 	}
 
 	spec, err := goldenspec.Decode([]byte(req.Application))
@@ -821,7 +853,7 @@ func goldenFrom(r ledgerdb.Golden) workspace.Golden {
 		RequestedBy: r.RequestedBy, CreatedAt: r.CreatedAt, PublishedAt: r.PublishedAt,
 		RetiredAt: r.RetiredAt, RemovedAt: r.RemovedAt, Detail: r.Detail, Network: r.Network,
 		Application: r.Application, ApplicationCommit: r.ApplicationCommit, ApplicationDigest: r.ApplicationDigest,
-		Components: components, BarrierRevision: int(r.BarrierRevision),
+		Rebuild: r.Rebuild, Components: components, BarrierRevision: int(r.BarrierRevision),
 		Evidence: workspace.GoldenEvidence{
 			Deployment: r.Deployment, Builder: r.BuilderCompute, Scope: r.Scope, Disk: r.Disk,
 			Fingerprint: r.Fingerprint, Record: r.RecordDigest, State: r.StateDigest, Memory: r.MemoryDigest,

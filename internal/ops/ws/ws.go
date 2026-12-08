@@ -19,6 +19,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -602,6 +603,9 @@ func printWorkspace(out io.Writer, ws apiwire.WorkspaceResponse, asJSON bool) er
 	if ws.Setup != nil {
 		fmt.Fprintf(out, "  setup:       %s\n", describeSetup(*ws.Setup))
 	}
+	if n := ws.NewerGolden; n != nil {
+		fmt.Fprintf(out, "  newer golden: %s\n", describeNewerGolden(ws.Repository, *n))
+	}
 	// AN MCP CLIENT'S TASK, ITS WORDS QUOTED, waiting for its owner (#1623).
 	if t := ws.WaitingTask; t != nil {
 		fmt.Fprintf(out, "  task:        %s, asked by %q (its own name) at %s, in %s: %q\n", t.State, t.AskedBy,
@@ -683,4 +687,31 @@ func printHolders(out io.Writer, what string, h *apiwire.WorkspaceHolders) {
 	if h.More > 0 {
 		fmt.Fprintf(out, "    and %d more\n", h.More)
 	}
+}
+
+// describeNewerGolden is the line a show says a repository's newer golden in: which, from
+// what commit, since when, and that only a new workspace starts from it.
+func describeNewerGolden(repository string, n apiwire.NewerGolden) string {
+	what := plainWord(n.ID)
+	if n.Commit != "" {
+		what += " (built at " + plainWord(n.Commit) + ")"
+	}
+
+	if n.ReplacesBase {
+		return fmt.Sprintf("%s has a golden of its own since %s, %s; this workspace started from the deployment's "+
+			"base golden, and a new one starts from it", repository, plainWord(n.PublishedAt), what)
+	}
+
+	return fmt.Sprintf("%s, published %s; this workspace was restored from an older one, and a new one starts "+
+		"from it", what, plainWord(n.PublishedAt))
+}
+
+// plainWord is an id, a commit or a time as written, or quoted when it holds anything else:
+// what the edge answered is printed to a terminal, and an escape never reaches it bare.
+func plainWord(s string) string {
+	if s != "" && strings.Trim(s, "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ:.-+") == "" {
+		return s
+	}
+
+	return strconv.Quote(s)
 }

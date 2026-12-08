@@ -129,7 +129,10 @@ type Controller struct {
 	publishing   map[string]*inflight
 	// tooOld is each firing run whose last start found room only on hosts older than the
 	// control plane (#1321), in memory: what its window's end is said as.
-	tooOld     map[string]bool
+	tooOld map[string]bool
+	// stale is each firing run whose last start found its golden one no host can restore any more
+	// (#1678), so its window's passing says so.
+	stale      map[string]bool
 	publishers sync.WaitGroup
 	// restarted is each running run whose agent this controller saw its guest's supervisor start
 	// again (#1391): the empty record of an attempt after a restart says nothing of whether the
@@ -207,7 +210,7 @@ func New(d Deps, opts ...Option) (*Controller, error) {
 	c := &Controller{alloc: d.Alloc, proofs: d.Proofs, removals: d.Removals, agents: d.Agents, branches: d.Branches,
 		prs: d.PullRequests, publishes: d.Publishes, settings: d.Settings, homes: d.Homes, log: log, now: time.Now, every: defaultInterval,
 		reads: map[string]time.Time{}, asked: map[string]time.Time{}, restarted: map[string]bool{},
-		publishAsked: map[string]time.Time{}, publishing: map[string]*inflight{}, tooOld: map[string]bool{}}
+		publishAsked: map[string]time.Time{}, publishing: map[string]*inflight{}, tooOld: map[string]bool{}, stale: map[string]bool{}}
 
 	for _, opt := range opts {
 		opt(c)
@@ -306,6 +309,12 @@ func (c *Controller) Pass(ctx context.Context) error {
 		for id := range c.tooOld {
 			if !open[id] {
 				delete(c.tooOld, id)
+			}
+		}
+
+		for id := range c.stale {
+			if !open[id] {
+				delete(c.stale, id)
 			}
 		}
 	}
@@ -434,6 +443,10 @@ func (c *Controller) windowPassed(run schedule.Run) schedule.Reason {
 		return schedule.ReasonNodeTooOld
 	}
 
+	if c.stale[run.ID] {
+		return schedule.ReasonGoldenStale
+	}
+
 	return schedule.ReasonStartWindowPassed
 }
 
@@ -515,7 +528,15 @@ func (c *Controller) start(ctx context.Context, run schedule.Run) error {
 		}
 
 		return c.close(ctx, run, schedule.OutcomeRefused, reason)
+	case errors.Is(err, alloc.ErrGoldenStale):
+		delete(c.tooOld, run.ID)
+		c.stale[run.ID] = true
+		c.log.Warn("a scheduled run's workspace is from a golden no host can restore any more (#1678); rebuild "+
+			"it; asked again next pass", "run", run.ID)
+
+		return nil
 	case errors.Is(err, alloc.ErrNodeTooOld):
+		delete(c.stale, run.ID)
 		c.tooOld[run.ID] = true
 		c.log.Warn("a scheduled run's workspace has room only on hosts older than the control plane; upgrade "+
 			"them; asked again next pass", "run", run.ID)
@@ -523,6 +544,7 @@ func (c *Controller) start(ctx context.Context, run schedule.Run) error {
 		return nil
 	case errors.Is(err, alloc.ErrNoCapacity):
 		delete(c.tooOld, run.ID)
+		delete(c.stale, run.ID)
 		c.log.Info("no room for a scheduled run's workspace now; asked again next pass", "run", run.ID)
 
 		return nil

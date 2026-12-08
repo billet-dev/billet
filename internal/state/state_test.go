@@ -1143,6 +1143,8 @@ func TestADatabaseWrittenByAnEarlierBilletUpgrades(t *testing.T) {
 			`ALTER TABLE workspaces DROP COLUMN suspend_ended_holders`,
 			`ALTER TABLE workspaces DROP COLUMN suspend_holders`,
 			`ALTER TABLE workspaces DROP COLUMN request_end_holders`,
+			`DROP TABLE golden_rebuilds`,
+			`ALTER TABLE goldens DROP COLUMN rebuild`,
 			`DROP TABLE workspace_task_requests`,
 			`ALTER TABLE browser_sessions DROP COLUMN allowed_hosts`,
 			`ALTER TABLE browser_contexts DROP COLUMN allowed_hosts`,

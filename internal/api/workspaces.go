@@ -389,6 +389,7 @@ func (o *WorkspaceOps) get(ctx context.Context, g *webauth.Grant, id string) (Wo
 
 	resp.Agent = agent
 	resp.GoldenBase, resp.Setup = fromBase, setup
+	resp.NewerGolden = o.newerOf(ctx, a.Workspace)
 
 	if again != nil {
 		return WorkspaceResponse{}, again
@@ -440,6 +441,27 @@ type SetupState = apiwire.SetupState
 // without it says neither.
 type SetupStateReader interface {
 	SetupState(ctx context.Context, ws workspace.Workspace) (fromBase bool, state *SetupState)
+}
+
+// NewerGolden is a repository's newest golden, newer than a workspace's (#1588).
+type NewerGolden = apiwire.NewerGolden
+
+// NewerGoldenReader is a backend that says a workspace's repository has a golden newer than
+// the one it was restored from (#1588), read from the ledger alone: nil when it has none, or
+// when that could not be read, so a show is never held by it. A backend without it says
+// nothing.
+type NewerGoldenReader interface {
+	NewerGolden(ctx context.Context, ws workspace.Workspace) *NewerGolden
+}
+
+// newerOf is ws's repository's newer golden for its show, or nil.
+func (o *WorkspaceOps) newerOf(ctx context.Context, ws workspace.Workspace) *NewerGolden {
+	reader, ok := o.ws.(NewerGoldenReader)
+	if !ok {
+		return nil
+	}
+
+	return reader.NewerGolden(ctx, ws)
 }
 
 // setupOf is whether ws came from the base golden and its setup's state for its show: the

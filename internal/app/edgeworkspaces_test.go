@@ -322,6 +322,8 @@ func TestARefusalIsWordedHere(t *testing.T) {
 		{"no room", fmt.Errorf("%w for a workspace", alloc.ErrNoCapacity), http.StatusConflict, "has room"},
 		{"room only on old hosts", fmt.Errorf("%w (%w) for a workspace", alloc.ErrNoCapacity, alloc.ErrNodeTooOld),
 			http.StatusConflict, "an operator upgrades them"},
+		{"a stale golden", fmt.Errorf("%w (%w) for a workspace", alloc.ErrNoCapacity, alloc.ErrGoldenStale),
+			http.StatusConflict, "an operator rebuilds it"},
 		{"stopped since its read", fmt.Errorf("%w: %w: workspace x is suspending", alloc.ErrWorkspaceRefused,
 			alloc.ErrRemovalUnread), http.StatusServiceUnavailable, "not running now"},
 		{"the ledger's own", fmt.Errorf("%w: workspace x is suspended, which does not take a suspend request",

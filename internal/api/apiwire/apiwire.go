@@ -139,6 +139,11 @@ type WorkspaceResponse struct {
 	// beside no golden_base, the golden it started from could not be read, so whether it is
 	// the base's is not told, and this says what its guest says of it.
 	Setup *SetupState `json:"setup,omitempty"`
+	// NewerGolden is its repository's newest golden when it is not the one this workspace was
+	// restored from (#1588): a new workspace starts from it, and this one keeps what it was
+	// restored from. Read when one workspace is shown; absent from a list, and when its golden
+	// is its repository's newest or could not be read.
+	NewerGolden *NewerGolden `json:"newer_golden,omitempty"`
 	// WaitingTask is a task an MCP client asked for its agent, waiting for its owner to confirm
 	// or discard it (#1623): shown when one workspace is shown, to its owner alone, and asked of
 	// the agent only once the owner confirms it outside MCP.
@@ -441,4 +446,18 @@ type ForkWorkspaceRequest struct {
 	Name string `json:"name"`
 	// Branch is the fork's new branch; empty is billet/<name>.
 	Branch string `json:"branch,omitempty"`
+}
+
+// NewerGolden is a repository's newest golden, newer than the one a workspace was restored
+// from (#1588).
+type NewerGolden struct {
+	// ID is the golden, and PublishedAt when it was published.
+	ID          string `json:"id"`
+	PublishedAt string `json:"published_at"`
+	// Commit is the commit its repository's declaration was read at, absent for a golden of
+	// its image alone.
+	Commit string `json:"commit,omitempty"`
+	// ReplacesBase says the workspace was restored from the deployment's base golden, and its
+	// repository has a golden of its own since.
+	ReplacesBase bool `json:"replaces_base,omitempty"`
 }

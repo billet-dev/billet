@@ -1,6 +1,6 @@
--- migration 132: workspace_suspend_holders
+-- migration 133: workspace_suspend_holders
 --
--- The twin of internal/state/migrations/0132_workspace_suspend_holders.sql; the reasoning is there.
+-- The twin of internal/state/migrations/0133_workspace_suspend_holders.sql; the reasoning is there.
 
 -- +billet:statement
 ALTER TABLE workspaces ADD COLUMN request_end_holders bigint NOT NULL DEFAULT 0 CHECK (request_end_holders IN (0,1));

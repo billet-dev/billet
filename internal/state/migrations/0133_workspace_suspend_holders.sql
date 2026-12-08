@@ -1,4 +1,4 @@
--- migration 132: workspace_suspend_holders
+-- migration 133: workspace_suspend_holders
 --
 -- A SUSPEND ITS OWNER ASKED TO END THE HOLDERS OF THE HOME, AND THE HOLDERS ITS GUEST NAMED
 -- (#514 (d)). A suspension is refused while processes hold its owner's home, unless its owner

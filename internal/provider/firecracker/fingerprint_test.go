@@ -238,7 +238,15 @@ func TestALinkMadeWhileAFileIsDigestedIsNotAChange(t *testing.T) {
 func TestARestoreRefusesASnapshotTakenWhereItCannotRun(t *testing.T) {
 	t.Parallel()
 
-	for _, tc := range []struct {
+	// A FIELD THAT DIFFERS TELLS ITS OPERATOR TO REBUILD (#1678), and another Firecracker is named.
+	const elsewhere = "rebuild it where it will run"
+
+	says := map[string]string{
+		"another CPU": elsewhere, "other CPU features": elsewhere, "another host kernel": elsewhere,
+		"another guest kernel": elsewhere, "another Firecracker build": "built under another Firecracker; rebuild it",
+	}
+
+	cases := []struct {
 		name  string
 		stage func(t *testing.T, h *harness, dir string) provider.SnapshotEvidence
 	}{
@@ -265,7 +273,22 @@ func TestARestoreRefusesASnapshotTakenWhereItCannotRun(t *testing.T) {
 		{"a record too large to be one", hostRecordAnd(func(raw []byte) []byte {
 			return append(raw, []byte(strings.Repeat(" ", maxCompatibilityRecord))...)
 		})},
-	} {
+	}
+
+	// EVERY WORD ASKED FOR NAMES A CASE, so renaming one cannot drop its assertion.
+	for name := range says {
+		if !slices.ContainsFunc(cases, func(c struct {
+			name  string
+			stage func(t *testing.T, h *harness, dir string) provider.SnapshotEvidence
+		},
+		) bool {
+			return c.name == name
+		}) {
+			t.Fatalf("the words for %q name no case", name)
+		}
+	}
+
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
@@ -277,6 +300,10 @@ func TestARestoreRefusesASnapshotTakenWhereItCannotRun(t *testing.T) {
 			_, vmm, err := h.restoreExpecting(t, "gold-1", tc.stage(t, h, dir))
 			if !errors.Is(err, errSnapshotIncompatible) {
 				t.Fatalf("Restore = %v, want errSnapshotIncompatible", err)
+			}
+
+			if want, ok := says[tc.name]; ok && !strings.Contains(err.Error(), want) {
+				t.Errorf("Restore = %v, want it to say %q", err, want)
 			}
 
 			assertNothingLoaded(t, h, vmm)

@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"net/netip"
 	"slices"
 	"strings"
@@ -825,6 +826,52 @@ func (c *Requests) resolveNetwork(requested *workspace.Network, golden workspace
 // published.
 var ErrNoGolden = errors.New("workspacectl: no golden of the repository is published")
 
+// ErrNotAsked marks an admission refused because GitHub, through the workspaces App, did not answer
+// what it was asked: its own definite answer (a ref or a file it refuses, a repository the App
+// does not reach) or anything else, a local failure to ask it among them. AdmissionWaits says
+// which.
+var ErrNotAsked = errors.New("workspacectl: read through the workspaces App")
+
+// definiteAnswers are GitHub's answers an admission is refused on for good.
+var definiteAnswers = []error{github.ErrFileRefused, github.ErrRefNotFound, github.ErrRefRefused,
+	github.ErrNotCovered, github.ErrOutsideTarget, github.ErrNoWriteAccess}
+
+// AdmissionWaits says an admission's error is one to ask again rather than record as a refusal:
+// GitHub's could-not-tell, a rename between two reads, or a failure to ask GitHub that is not one
+// of its definite answers (a key file unreadable while it is replaced, say). GitHub's own 4xx
+// answers are definite (a suspended installation's 403, a repository blocked, 451), but its 401,
+// which a credential not yet in place answers. Could-not-tell is never recorded as no.
+func AdmissionWaits(err error) bool {
+	if err == nil {
+		return false
+	}
+
+	if github.Undecided(err) || errors.Is(err, ErrReadElsewhere) {
+		return true
+	}
+
+	if !errors.Is(err, ErrNotAsked) {
+		return false
+	}
+
+	if answer, ok := errors.AsType[*github.APIError](err); ok && answer.Status >= 400 && answer.Status < 500 &&
+		answer.Status != http.StatusUnauthorized {
+		return false
+	}
+
+	for _, definite := range definiteAnswers {
+		if errors.Is(err, definite) {
+			return false
+		}
+	}
+
+	return true
+}
+
+// ErrReadElsewhere is a declaration read from another repository than the one named by id, a
+// rename between the two reads: refused, and answered again by asking again.
+var ErrReadElsewhere = errors.New("workspacectl: the declaration was read from another repository")
+
 // ErrNotTheOwner is a create whose owner's login GitHub resolves to somebody other
 // than the person who asked.
 var ErrNotTheOwner = errors.New("workspacectl: the owner's login names another GitHub user than the one asking")
@@ -1051,6 +1098,50 @@ func (c *Requests) newestGolden(ctx context.Context, repository string, reposito
 			"builds it (billet workspaces goldens build --base --image %s)", alloc.ErrWorkspaceRefused, ErrNoGolden,
 			repository, c.cfg.BaseImage, c.cfg.BaseImage)
 	}
+}
+
+// NewerGolden is ws's repository's newest golden of its own when ws was not restored from it
+// (#1588), with whether ws was restored from the deployment's base golden; nil when ws's golden
+// is its repository's newest, or its repository has none. A fork is its source's copy and
+// says what its source would.
+func (c *Requests) NewerGolden(ctx context.Context, ws workspace.Workspace) (*workspace.Golden, bool, error) {
+	if ws.GoldenID == "" || ws.RepositoryID <= 0 {
+		return nil, false, nil
+	}
+
+	published, err := c.alloc.PublishedGoldens(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+
+	var own newestOf
+
+	for i := range published {
+		g := &published[i]
+		if g.Kind == workspace.GoldenRepository && g.RepositoryID == ws.RepositoryID &&
+			strings.EqualFold(g.Scope, ws.Repository) {
+			if err := own.offer(g); err != nil {
+				return nil, false, err
+			}
+		}
+	}
+
+	if own.golden == nil || own.golden.ID == ws.GoldenID {
+		return nil, false, nil
+	}
+
+	from, err := c.alloc.Golden(ctx, ws.GoldenID)
+	if err != nil {
+		return nil, false, err
+	}
+
+	// A GOLDEN NEWER THAN THE NEWEST IS NOT OLDER: one published after it, retired since,
+	// is still what the workspace was restored from and the newest it could have been.
+	if from.Kind == workspace.GoldenRepository && from.PublishedAt >= own.golden.PublishedAt {
+		return nil, false, nil
+	}
+
+	return own.golden, from.Kind == workspace.GoldenBase, nil
 }
 
 // newestOf keeps the most recently published of the goldens it is offered.
@@ -1349,8 +1440,8 @@ func AdmitGoldenBuild(ctx context.Context, cfg *config.WorkspacesConfig, access 
 
 	id, err := access.ResolveRepository(ctx, req.Scope)
 	if err != nil {
-		return alloc.GoldenBuildRequest{}, fmt.Errorf("%w: %s cannot be named by its id: %w",
-			alloc.ErrWorkspaceRefused, req.Scope, err)
+		return alloc.GoldenBuildRequest{}, fmt.Errorf("%w: %w: %s cannot be named by its id: %w",
+			alloc.ErrWorkspaceRefused, ErrNotAsked, req.Scope, err)
 	}
 
 	req.RepositoryID = id
@@ -1358,7 +1449,7 @@ func AdmitGoldenBuild(ctx context.Context, cfg *config.WorkspacesConfig, access 
 	// A PLAIN BUILD IS ITS IMAGE ALONE, on the operator's explicit word: its declaration is
 	// not read, and it records no application and no default network but the request's.
 	if read.Plain {
-		req.Application, req.ApplicationCommit, req.ApplicationDigest = "", "", ""
+		req.Application, req.ApplicationCommit, req.ApplicationDigest, req.Rebuild = "", "", "", ""
 
 		return req, nil
 	}
@@ -1383,19 +1474,20 @@ func admitDeclaration(ctx context.Context, cfg *config.WorkspacesConfig, access 
 ) (alloc.GoldenBuildRequest, error) {
 	// WHAT A GOLDEN IS BUILT FROM IS WHAT WAS READ, never what the caller brought: a request
 	// naming an application of its own leaves with the repository's, or with none.
-	req.Application, req.ApplicationCommit, req.ApplicationDigest = "", "", ""
+	req.Application, req.ApplicationCommit, req.ApplicationDigest, req.Rebuild = "", "", "", ""
 
 	file, err := access.ReadGoldenFile(ctx, req.Scope, ref)
 	if err != nil {
-		return alloc.GoldenBuildRequest{}, fmt.Errorf("%w: %s's %s could not be read: %w", alloc.ErrWorkspaceRefused,
-			req.Scope, goldenspec.Path, err)
+		return alloc.GoldenBuildRequest{}, fmt.Errorf("%w: %w: %s's %s could not be read: %w",
+			alloc.ErrWorkspaceRefused, ErrNotAsked, req.Scope, goldenspec.Path, err)
 	}
 
 	// THE REPOSITORY READ IS THE ONE NAMED: a rename between the two reads could give the
 	// name to another.
 	if file.RepositoryID != req.RepositoryID {
-		return alloc.GoldenBuildRequest{}, fmt.Errorf("%w: %s's declaration was read from repository %d, and the "+
-			"golden is %d's; ask again", alloc.ErrWorkspaceRefused, req.Scope, file.RepositoryID, req.RepositoryID)
+		return alloc.GoldenBuildRequest{}, fmt.Errorf("%w: %w: %s's declaration was read from repository %d, and "+
+			"the golden is %d's; ask again", alloc.ErrWorkspaceRefused, ErrReadElsewhere, req.Scope, file.RepositoryID,
+			req.RepositoryID)
 	}
 
 	if !file.Found {
@@ -1461,6 +1553,17 @@ func admitDeclaration(ctx context.Context, cfg *config.WorkspacesConfig, access 
 
 	req.Application, req.ApplicationCommit = string(encoded), file.Commit
 	req.ApplicationDigest = goldenspec.FileDigest(file.Raw)
+
+	// THE OPT-IN TO A REBUILD IS RECORDED WITH WHAT IT WAS READ WITH (#1588), outside the
+	// declaration a node and a guest are handed.
+	if spec.Rebuild != nil {
+		rebuild, err := spec.Rebuild.Encode()
+		if err != nil {
+			return alloc.GoldenBuildRequest{}, fmt.Errorf("%w: %w", alloc.ErrWorkspaceRefused, err)
+		}
+
+		req.Rebuild = string(rebuild)
+	}
 
 	return req, nil
 }
