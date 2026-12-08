@@ -83,6 +83,7 @@ Each invariant below is one line here and stated in full, with the incident or m
 - **Only an explicit request suspends, resumes or destroys a workspace; idle time warns once and stops nothing.**
 - **A workspace is created or forked only after its owner is proved able to write, by GitHub's ids, which the row records (#512).**
 - **A generation is eligible only once its source is proved gone, and runs at most once: a claim is never undone.**
+- **A suspend that ends the holders of its home is its owner's asking alone, carried with its request and sent only at its wire, and what its guest named is recorded as the guest's words (#514 (d)).**
 - **A golden's evidence is accepted only from the node process that took its build, and it is published only once its builder is proved gone.**
 - **A golden's declaration is read at its ref and held to every rule before anything is recorded, and an application golden is never built or published of its image alone (#518).**
 - **A workspace is its owner's by GitHub's id, and what grants new access is proved again (#517, ADR-041).**
