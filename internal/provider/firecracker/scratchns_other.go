@@ -12,3 +12,5 @@ func mountInVMM(int, string, string, int, int) error { return errNoVMMNamespace 
 func unmountInVMM(int, string) error { return errNoVMMNamespace }
 
 func scratchMountedIn(string, string, string) error { return errNoVMMNamespace }
+
+func mountResumeScratch(string, string, int, int) error { return errNoVMMNamespace }

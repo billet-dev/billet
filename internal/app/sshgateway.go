@@ -286,6 +286,18 @@ func refused(format string, args ...any) error {
 	return fmt.Errorf("%w: %s", sshattach.ErrRefused, fmt.Sprintf(format, args...))
 }
 
+// The noes a browser's terminal tells apart from every other (#533), each still a definite no
+// to the gateway, which logs them all alike.
+var (
+	errTierNoTerminal = errors.New("its tier offers no terminal")
+	errVMNotRunning   = errors.New("its VM is not running")
+)
+
+// refusedAs is a definite no of kind, in words for the gateway's log.
+func refusedAs(kind error, format string, args ...any) error {
+	return fmt.Errorf("%w: %w: %s", sshattach.ErrRefused, kind, fmt.Sprintf(format, args...))
+}
+
 // Admit answers whose keys may open a terminal in the lease's VM.
 func (g *gatewayAuthority) Admit(ctx context.Context, leaseID string) (sshattach.Admission, error) {
 	lease, attempt, err := g.attempt(ctx, leaseID)
@@ -330,12 +342,34 @@ func (g *gatewayAuthority) Authorize(ctx context.Context, leaseID string, admiss
 		return refused("%s is not who triggered this job's run attempt", admission.Login)
 	}
 
+	return g.permit(ctx, leaseID, attempt)
+}
+
+// Triggered answers whether the GitHub person id may open a terminal in the lease's VM now,
+// as a browser signed in to billet asks it (#533): the run attempt's triggering user, by
+// GitHub's numeric id and never a login, with write access to its repository now. The
+// permission is read last, so asking it of anyone else reads no more than Admit does.
+func (g *gatewayAuthority) Triggered(ctx context.Context, leaseID string, id int64) error {
+	_, attempt, err := g.attempt(ctx, leaseID)
+	if err != nil {
+		return err
+	}
+
+	if id <= 0 || attempt.actor.ID != id {
+		return refused("GitHub user %d is not who triggered this job's run attempt", id)
+	}
+
+	return g.permit(ctx, leaseID, attempt)
+}
+
+// permit answers whether the attempt's triggering user may write to its repository now.
+func (g *gatewayAuthority) permit(ctx context.Context, leaseID string, attempt attemptAnswer) error {
 	owner, repository, login, records := attempt.owner, attempt.repository, attempt.actor.Login, attempt.records
 
 	// WRITE ACCESS NOW, whatever started the run: pull_request_target, issue_comment and
 	// workflow_run run the base repository's code for whoever triggered them, and an
 	// outside contributor typing into a trusted tier's VM is what attach refuses.
-	_, err = keptRead(ctx, g, g.permits, "permit/"+leaseID+"/"+login, maxAdmissions,
+	_, err := keptRead(ctx, g, g.permits, "permit/"+leaseID+"/"+login, maxAdmissions,
 		keepFor(admissionFor, couldNotTellFor),
 		func(ctx context.Context) (struct{}, error) {
 			if server.InReserve(records, g.now()) {
@@ -500,18 +534,18 @@ func attachableLease(ctx context.Context, cfg *config.Config, jobs gatewayLedger
 	switch {
 	// A LEASE THAT HAS ENDED READS AS NOT FOUND, so this is what a finished job gets too.
 	case errors.Is(err, alloc.ErrLeaseNotFound):
-		return nil, nil, refused("no job with this lease is running")
+		return nil, nil, refusedAs(errVMNotRunning, "no job with this lease is running")
 	case err != nil:
 		return nil, nil, fmt.Errorf("read the lease: %w", err)
 	}
 
 	tier, known := cfg.TierByLabel(lease.Tier)
 	if !known || !tier.SSHAttachable() {
-		return nil, nil, refused("tier %s does not set debug.ssh", lease.Tier)
+		return nil, nil, refusedAs(errTierNoTerminal, "tier %s does not set debug.ssh", lease.Tier)
 	}
 
 	if lease.Node == "" || !mayHoldVM(lease.Phase) {
-		return nil, nil, refused("the job's VM is not running: its lease is %s", lease.Phase)
+		return nil, nil, refusedAs(errVMNotRunning, "the job's VM is not running: its lease is %s", lease.Phase)
 	}
 
 	return lease, tier, nil

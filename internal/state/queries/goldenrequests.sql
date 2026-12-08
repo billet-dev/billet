@@ -1,5 +1,5 @@
 -- Golden requests: a person's request for a repository's first golden, which an operator, or
--- the operator's pre-approval, approves by building it (migration 132, #1588).
+-- the operator's pre-approval, approves by building it (migration 133, #1588).
 
 -- name: InsertGoldenRequest :exec
 INSERT INTO golden_requests

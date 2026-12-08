@@ -98,7 +98,7 @@ type InsertGoldenRequestParams struct {
 }
 
 // Golden requests: a person's request for a repository's first golden, which an operator, or
-// the operator's pre-approval, approves by building it (migration 132, #1588).
+// the operator's pre-approval, approves by building it (migration 133, #1588).
 func (q *Queries) InsertGoldenRequest(ctx context.Context, arg InsertGoldenRequestParams) error {
 	_, err := q.db.ExecContext(ctx, insertGoldenRequest,
 		arg.ID,

@@ -40,9 +40,11 @@ type MappingState string
 // The states. Only MappingUnaccounted is a mapping nothing accounts for; the
 // sweep turns each into MappingUnmapped, MappingHeld or MappingUnknown.
 const (
-	// MappingRootDisk is a guest's root disk, which its jail accounts for, or a
-	// node's origin clone (OriginPrefix), which the thin volumes reading it hold.
+	// MappingRootDisk is a guest's root disk, which its jail accounts for.
 	MappingRootDisk MappingState = "root disk"
+	// MappingOrigin is a node's origin clone (OriginPrefix), which the thin volumes
+	// of its root pool reading it hold: no guest's disk, and never swept.
+	MappingOrigin MappingState = "origin clone"
 	// MappingGeneration is a read-only map of a generation's snapshot, which a
 	// generation check holds under the host's generation-map lock.
 	MappingGeneration MappingState = "generation check"
@@ -170,6 +172,8 @@ func (c *Client) mappingState(d *mappedDevice, now time.Time, inSession func(str
 	switch {
 	case d.Pool != c.cfg.CachePool || d.Namespace != "":
 		return MappingOther
+	case head && strings.HasPrefix(d.Name, OriginPrefix):
+		return MappingOrigin
 	case head && strings.HasPrefix(d.Name, "billet-"):
 		return MappingRootDisk
 	case ok && kind == "g" && !head:

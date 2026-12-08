@@ -130,9 +130,15 @@ func (m *machine) write(file, value string) {
 	}
 }
 
-// label gives a partition the label blkid reads, and what else it finds there.
+// label gives a partition the label blkid reads, its partition UUID (a GPT partition has one,
+// which init makes anew), and what else it finds there.
 func (m *machine) label(part, label, more string) {
-	m.blkid[part] = "PART_ENTRY_NAME=" + label + "\n" + more
+	m.blkid[part] = "PART_ENTRY_NAME=" + label + "\nPART_ENTRY_UUID=" + partUUID(part) + "\n" + more
+}
+
+// partUUID is the partition UUID the machine gives part.
+func partUUID(part string) string {
+	return "0f6b2a90-0000-4000-8000-" + fmt.Sprintf("%012x", len(part)) + part
 }
 
 // hold makes holder (a device-mapper target named dmName) hold name.
@@ -307,9 +313,35 @@ func TestADriveGivenOverToThePoolIsDedicated(t *testing.T) {
 	}
 
 	want := Proved{Metadata: filepath.Join(m.dev, "nvme1n1p1"), Data: filepath.Join(m.dev, "nvme1n1p2"),
-		DiskSeq: readFile(t, filepath.Join(m.sys, "devices", "nvme1n1", "diskseq"))}
+		DiskSeq: readFile(t, filepath.Join(m.sys, "devices", "nvme1n1", "diskseq")), Identity: partUUID("nvme1n1p1")}
 	if proved != want {
-		t.Errorf("ProveDedicated answered %+v, want the kernel paths and the drive's diskseq %+v", proved, want)
+		t.Errorf("ProveDedicated answered %+v, want the kernel paths, the drive's diskseq and the metadata's "+
+			"partition UUID %+v", proved, want)
+	}
+}
+
+// A METADATA PARTITION WITH NO PARTITION UUID IS A POOL WHOSE IDENTITY CANNOT BE TOLD (#1496),
+// refused, so no registry is bound to a pool it cannot name; and Identity reads the one a
+// proof does.
+func TestAPoolIsNamedByItsMetadataPartitionUUID(t *testing.T) {
+	m := dedicatedDrive(t)
+	m.install()
+
+	pool := m.pool()
+
+	if id, err := Identity(t.Context(), m.run, pool.Metadata); err != nil || id != partUUID("nvme1n1p1") {
+		t.Fatalf("Identity answered %q, %v, want the metadata partition's UUID", id, err)
+	}
+
+	m.blkid["nvme1n1p1"] = "PART_ENTRY_NAME=" + MetadataLabel + "\n"
+
+	if _, err := ProveDedicated(t.Context(), m.run, pool); err == nil ||
+		!strings.Contains(err.Error(), "no partition UUID") {
+		t.Errorf("a pool whose metadata partition has no UUID was proved: %v", err)
+	}
+
+	if _, err := Identity(t.Context(), m.run, pool.Metadata); err == nil {
+		t.Error("the identity of a metadata partition with no UUID was answered")
 	}
 }
 

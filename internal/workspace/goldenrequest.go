@@ -31,7 +31,7 @@ func (s GoldenRequestState) Open() bool {
 const MaxGoldenRequestNote = 512
 
 // GoldenRequest is a person's request for a repository's first golden, as the ledger records it
-// (migration 132).
+// (migration 133).
 type GoldenRequest struct {
 	ID string
 	// RepositoryID and Scope are the repository by GitHub's id and its name when it was asked;

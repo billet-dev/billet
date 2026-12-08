@@ -30,7 +30,7 @@ const (
 	suspendMemoryFile = "memory"
 )
 
-// suspendWorkspace captures one generation of a running workspace (#514, provider.
+// SuspendWorkspace captures one generation of a running workspace (#514, provider.
 // WorkspaceSuspender's SuspendWorkspace, unexported until a resume lands, since the method set
 // alone makes a node say it suspends).
 //
@@ -47,7 +47,7 @@ const (
 // every step of the undo is proved; one that cannot be is could-not-tell. Asked again, a
 // suspension whose record is durable is finished, never captured twice, and one that is not is
 // undone.
-func (p *Provider) suspendWorkspace(ctx context.Context, req provider.SuspendRequest) (provider.GenerationEvidence,
+func (p *Provider) SuspendWorkspace(ctx context.Context, req provider.SuspendRequest) (provider.GenerationEvidence,
 	provider.Teardown, error,
 ) {
 	lease, ours := provider.LeaseOf(req.Instance)
@@ -75,7 +75,7 @@ func (p *Provider) suspendWorkspace(ctx context.Context, req provider.SuspendReq
 	return ev, provider.TeardownStopped, nil
 }
 
-// suspendLocked is suspendWorkspace's work under the lease's lock, to the record and the
+// suspendLocked is SuspendWorkspace's work under the lease's lock, to the record and the
 // root's rename.
 func (p *Provider) suspendLocked(ctx context.Context, req provider.SuspendRequest, lease string,
 ) (provider.GenerationEvidence, error) {
@@ -177,6 +177,11 @@ func (p *Provider) suspendLocked(ctx context.Context, req provider.SuspendReques
 			errors.New("a suspension asked again before its record was written"))
 	}
 
+	// NOT ON A VMM A SUSPENSION MAY NOT RUN ON, whatever its node said (firecracker#6100).
+	if err := p.SuspendReady(ctx); err != nil {
+		return provider.GenerationEvidence{}, fmt.Errorf("firecracker: %w: %w", provider.ErrSuspendAborted, err)
+	}
+
 	shape, err := p.admitSuspend(ctx, j, res, req.Instance)
 	if err != nil {
 		return provider.GenerationEvidence{}, err
@@ -259,6 +264,26 @@ func (p *Provider) admitSuspend(ctx context.Context, j jail, res resources, inst
 	case recordedAt(j, savedPauseFile) || recordedAt(j, savedStopFile):
 		// A REMOVAL IS UNDER WAY, whose VMM no suspension's undo may resume.
 		return guestShape{}, fmt.Errorf("firecracker: %w: %s is being removed", provider.ErrSuspendAborted, instance)
+	case res.ForkView != "" || res.ForkViewDevice != "":
+		// A VIEW IN SLOT 1 IS A DRIVE THE CAPTURE'S STATE WOULD NAME, which no resume gives back:
+		// a fork's copy of its view ends before its workspace is suspended.
+		return guestShape{}, fmt.Errorf("firecracker: %w: %s still holds the view it was forked from",
+			provider.ErrSuspendAborted, instance)
+	case res.ResumedFrom != nil && res.ResumedFrom.Woken:
+		// A WOKEN RESUME'S CLEANUP, NOT YET DONE, IS FINISHED FIRST: its guest runs, and what kept its
+		// suspension goes before this one is taken. One that fails is could-not-tell, asked again.
+		suspensions, ok := p.disk.(WorkspaceSuspensions)
+		if !ok {
+			return guestShape{}, fmt.Errorf("firecracker: %s records a resume, and this node's root disk keeps no "+
+				"suspension", instance)
+		}
+
+		if err := p.finishResumedLocked(ctx, j, &res, suspensions); err != nil {
+			return guestShape{}, fmt.Errorf("firecracker: finish %s's resume before it is suspended again: %w",
+				instance, err)
+		}
+
+		return p.admitSuspend(ctx, j, res, instance)
 	case res.ResumedFrom != nil:
 		// A RESUME'S RECORD IS LET GO OF BEFORE ITS VMM IS SUSPENDED AGAIN (releaseRoot keeps a root
 		// recording both).
@@ -434,6 +459,10 @@ func (p *Provider) capture514(ctx context.Context, suspensions WorkspaceSuspensi
 
 	host.Deployment, host.Builder = p.owner, lease
 	host.VCPUs, host.Memory, host.Image = shape.VCPUs, shape.Memory, shape.Image
+
+	// THE DRIVES ITS STATE NAMES: a fork's VMM has every cache slot its golden declared, which a
+	// resume's jail must hold again by the same paths.
+	host.DriveSlots = provider.MaxVolumes
 
 	if host.StateDigest, host.MemoryDigest, err = p.sealCapture(ctx, res, pid, workspace, req.Generation,
 		shape.Memory, req.Sealer); err != nil {

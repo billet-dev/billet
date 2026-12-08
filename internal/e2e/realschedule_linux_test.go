@@ -905,9 +905,12 @@ func realScheduledRun(t *testing.T, env realWorkspaceHost, rehearse bool) {
 	enteredAt := time.Now()
 
 	// WHAT THE REAL AGENT WAS STARTED WITH, judged in the guest from its one process's command
-	// line, which never leaves it: the prompt last after "--", the mode, the conversation.
+	// line, which never leaves it: the prompt last after "--", the mode, the conversation. THE
+	// PANE RUNS `billet guest agent exec`, which starts Claude Code as its child and gives the
+	// prompt to it alone (#1391), so the child's line is read, never the pane's own.
 	argv, status := shRun.run(t, agentTmux+"list-panes -t "+agentPane+" -F '#{pane_pid}' | head -n 1 | "+
-		"{ read -r pid && tr '\\0' '\\n' </proc/$pid/cmdline >/tmp/argv && n=$(wc -l </tmp/argv) && "+
+		"{ read -r pid && child=$(pgrep -o -P \"$pid\") && "+
+		"tr '\\0' '\\n' </proc/$child/cmdline >/tmp/argv && n=$(wc -l </tmp/argv) && "+
 		"last=$(tail -n 1 /tmp/argv) && dash=$(tail -n 2 /tmp/argv | head -n 1) && "+
 		"printf 'args=%s dashdash-before-last=%s prompt-last=%s session-id=%s permission-mode=%s\\n' \"$n\" "+
 		"\"$([ \"$dash\" = -- ] && echo yes || echo no)\" "+

@@ -456,6 +456,10 @@ var (
 	// it touched the workspace, or undone, its VMM proved running again behind nothing. The
 	// generation is unusable. Any other suspend error is could-not-tell.
 	ErrSuspendAborted = errors.New("the suspend failed and the workspace runs on")
+	// ErrResumeMayHaveRun is a resume ended after its guest was asked to wake: whatever its
+	// VMM's state now, the guest may have run its owner's work, so it is never answered as one
+	// that started nothing.
+	ErrResumeMayHaveRun = errors.New("the resumed guest may have run before its VMM was ended")
 )
 
 // WorkspaceHost is a backend that runs workspaces. Its absence, or a WorkspaceReady
@@ -573,9 +577,23 @@ type WorkspaceSuspender interface {
 
 	// RestoredReleased reports whether instance, a VMM this backend restored for a
 	// resume, was proved unique and released from its hold: false while it is still
-	// proving, or was never released; an error for could-not-tell.
+	// proving, or was never released; an error for could-not-tell. A VMM never restored
+	// is released. A backend may end a resume it finds held that none of its calls
+	// carries (one whose node died before its wake), answering false: the plane sends a
+	// resume once, and settles one whose answer was lost by whether its VMM runs.
 	RestoredReleased(ctx context.Context, instance string) (bool, error)
 }
+
+// SuspendGate is what a backend that suspends may also be, to say its host may not (#514). An error
+// wrapping ErrSuspendUnsupported is the host proved one that may not, and its node says it does not
+// suspend; any other error is could-not-tell, which changes nothing its node says, since every
+// suspension asks the gate again before it begins; nil is the host may.
+type SuspendGate interface {
+	SuspendReady(ctx context.Context) error
+}
+
+// ErrSuspendUnsupported is a host proved one a suspension may not run on (SuspendGate).
+var ErrSuspendUnsupported = errors.New("provider: this host may not suspend a workspace")
 
 // CheckJobOnly refuses a spec that is not a job, for a backend that runs nothing
 // else: a golden build or a workspace handed to one would start as a job with no

@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -380,6 +381,12 @@ func (v *fakeVMM) bodyPut(path string) (map[string]any, bool) {
 // fakeDisk stands in for the ceph store.
 type fakeDisk struct {
 	mu sync.Mutex
+
+	// dirtyVolume answers a checkout written since its suspension's snapshot (#514), and
+	// resumeLost renames a suspended disk to a resume's root and answers failure, as a rename
+	// whose answer was lost.
+	dirtyVolume bool
+	resumeLost  bool
 
 	// components is what each generation carries (#1230), none when unset; componentsErr
 	// fails reading it, componentsUnrecorded answers a ref naming no generation billet
@@ -1095,6 +1102,8 @@ type recordedRun struct {
 type harness struct {
 	p    *Provider
 	disk *fakeDisk
+	// vmmVersion is what the VMM's binary answers --version in a suspension's harness.
+	vmmVersion atomic.Pointer[string]
 	// cgroups is each jail's cgroup on the fake host, by jail id; none unless a test made one.
 	cgroups map[string]*fakeCgroup
 	// receiver is every guest's secrets' receiver in a checkout harness, which a
