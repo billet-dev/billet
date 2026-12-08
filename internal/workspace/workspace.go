@@ -1100,9 +1100,9 @@ func (c GoldenComponents) Read() ([]config.ImageComponent, bool, error) {
 	return slices.Clone(c.list), c.recorded, nil
 }
 
-// Recovering reports whether w is starting again on its old checkout (#1688): a recovery's
+// Recovering reports whether ws is starting again on its old checkout (#1688): a recovery's
 // start, which is never a fork's, carries no scheduled run's prompt again, and runs no setup of
 // its repository's over a checkout that holds one.
-func (w Workspace) Recovering() bool {
-	return w.State == StateCreating && w.RecoveredAt != ""
+func (ws *Workspace) Recovering() bool {
+	return ws.State == StateCreating && ws.RecoveredAt != ""
 }
