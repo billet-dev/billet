@@ -60,8 +60,8 @@ const (
 	maxAttempts = 3
 	// pageSize is the most ListMicrovms answers a page (the service's model).
 	pageSize = 50
-	// maxPages bounds a listing at 10,000 MicroVMs of one image version. A listing that
-	// runs past it is an error, never a short answer.
+	// maxPages bounds a listing at 200 pages, which hold 10,000 MicroVMs when every page
+	// is full. A listing that runs past it is an error, never a short answer.
 	maxPages = 200
 	// MaxPayload is the most a run hook's payload may hold (the service's model).
 	MaxPayload = 4096
@@ -122,10 +122,9 @@ var ErrNotThisRun = errors.New("awsmicrovm: the run's answer is another run's")
 // its shape. It is could-not-tell, never a MicroVM's state.
 var ErrBadAnswer = errors.New("awsmicrovm: the answer is not what Lambda answers")
 
-// ErrListingTooLong is a listing past maxPages pages: an image version Lambda lists more
-// MicroVMs of, TERMINATED ones among them, than one listing reads. It is never a short
-// answer; how long Lambda keeps a TERMINATED MicroVM listed was not measured, and a
-// version that reaches it is one to replace with a new one.
+// ErrListingTooLong is a listing that took more than maxPages pages. It is never a
+// short answer. Why one would (a version with that many MicroVMs listed, TERMINATED
+// ones among them, or pages Lambda answers short) was not measured.
 var ErrListingTooLong = errors.New("awsmicrovm: the listing runs past its bound")
 
 // APIError is a refusal Lambda answered: its status and its code, the latter only when
@@ -309,7 +308,7 @@ func (in RunInput) check() error {
 	case len(in.Ingress) > 10 || len(in.Egress) > 10:
 		return errors.New("awsmicrovm: a run names at most ten connectors each way")
 	case slices.ContainsFunc(in.Ingress, notConnector) || slices.ContainsFunc(in.Egress, notConnector):
-		return errors.New("awsmicrovm: a run names no empty connector")
+		return errors.New("awsmicrovm: a run names each connector by a printable ARN")
 	}
 
 	p := in.Idle

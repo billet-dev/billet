@@ -63,6 +63,8 @@ func TestRealLambdaListsAnImageVersionAsItReadsEach(t *testing.T) {
 
 	started := 0
 
+	var oldest time.Time
+
 	// AT MOST TWENTY are read one by one, so a version many MicroVMs ran fits the bound.
 	for _, m := range all[:min(len(all), 20)] {
 		if !m.StartedAt.IsZero() {
@@ -79,21 +81,23 @@ func TestRealLambdaListsAnImageVersionAsItReadsEach(t *testing.T) {
 			t.Errorf("listed %+v, read %+v", m, got)
 		}
 
+		// HOW LONG LAMBDA LISTS A TERMINATED MICROVM is not measured; its read says, from its
+		// end, which a listing's item does not carry.
+		if got.State == StateTerminated && !got.TerminatedAt.IsZero() &&
+			(oldest.IsZero() || got.TerminatedAt.Before(oldest)) {
+			oldest = got.TerminatedAt
+		}
+
 		t.Logf("%s %s endpoint=%s started=%s terminated=%s reason=%q", got.ID, got.State, got.Endpoint,
 			got.StartedAt.Format(time.RFC3339), got.TerminatedAt.Format(time.RFC3339), got.StateReason)
 	}
 
-	// HOW LONG LAMBDA LISTS A TERMINATED MICROVM is not measured; the listing says.
-	var oldest time.Time
-
-	for _, m := range all {
-		if m.State == StateTerminated && !m.StartedAt.IsZero() && (oldest.IsZero() || m.StartedAt.Before(oldest)) {
-			oldest = m.StartedAt
-		}
+	if oldest.IsZero() {
+		t.Logf("no TERMINATED MicroVM read has its end")
+	} else {
+		t.Logf("the oldest TERMINATED MicroVM listed and read ended %s (%s ago)", oldest.Format(time.RFC3339),
+			time.Since(oldest).Round(time.Minute))
 	}
-
-	t.Logf("oldest TERMINATED MicroVM listed started %s (%s ago)", oldest.Format(time.RFC3339),
-		time.Since(oldest).Round(time.Minute))
 
 	// A TIME THAT READS AS NONE everywhere is a timestamp's shape changed, not MicroVMs
 	// that never started: the version named is one MicroVMs ran.
