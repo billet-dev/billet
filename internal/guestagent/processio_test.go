@@ -3,6 +3,8 @@ package guestagent
 import (
 	"fmt"
 	"io/fs"
+	"strings"
+	"syscall"
 	"testing"
 	"testing/fstest"
 	"testing/synctest"
@@ -99,12 +101,12 @@ func TestARowIsItsOwnThreadsWhereTheNodeTakesThem(t *testing.T) {
 	p.thread(700, 5000, 650, 650) // +50
 	p.threadGone(701)             // what it did since the base goes with it
 	p.thread(702, 5002, 30, 30)   // new: all of it
-	p.thread(703, 5003, 0, 0)
+	p.thread(703, 5003, 10, 10)   // new: all of it
 	walkAt(threads, at(2*time.Second), false)
 	walkAt(whole, at(2*time.Second), false)
 
-	if got := rowsOf(t, threads)["Runner.Worker"]; got.ReadBytes != 80 || got.WriteBytes != 80 {
-		t.Errorf("by its threads, read %d and written %d; want 80 each, never the child it reaped", got.ReadBytes,
+	if got := rowsOf(t, threads)["Runner.Worker"]; got.ReadBytes != 90 || got.WriteBytes != 90 {
+		t.Errorf("by its threads, read %d and written %d; want 90 each, never the child it reaped", got.ReadBytes,
 			got.WriteBytes)
 	}
 
@@ -112,7 +114,8 @@ func TestARowIsItsOwnThreadsWhereTheNodeTakesThem(t *testing.T) {
 		t.Errorf("as a whole, written %d; want %d, the child it reaped included", got.WriteBytes, reaped+80)
 	}
 
-	// A TID REUSED by a thread that started later is a new thread, all of it counted.
+	// A TID REUSED by a thread that started later is a new thread, all of it counted,
+	// though it holds less than the one before it held.
 	threads.processes = nil
 	p.threadGone(703)
 	p.thread(703, 6000, 5, 5)
@@ -130,7 +133,7 @@ func TestAThreadsCountersThatGoBackSendNoSample(t *testing.T) {
 	p := newIOProc()
 	p.thread(700, 5000, 600, 600)
 
-	log, _ := discardLog()
+	log, said := discardLog()
 	c := newCollector(p.fs, log)
 	c.measureProcessIO(true)
 	walkAt(c, at(0), false)
@@ -138,8 +141,39 @@ func TestAThreadsCountersThatGoBackSendNoSample(t *testing.T) {
 	p.thread(700, 5000, 600, 500)
 	walkAt(c, at(2*time.Second), false)
 
-	if len(c.processes) != 0 {
-		t.Errorf("kept %d process samples after a thread's counters went back, want none", len(c.processes))
+	if len(c.processes) != 0 || !strings.Contains(said.String(), "a thread's counters went back") {
+		t.Errorf("kept %d process samples after a thread's counters went back, and said %q; want none, and why",
+			len(c.processes), said.String())
+	}
+}
+
+// A THREAD THAT EXITS WHILE ITS PROCESS IS READ is left out of the row, and the walk
+// is kept: the threads still there are what the process did.
+func TestAThreadThatExitsMidWalkIsLeftOut(t *testing.T) {
+	t.Parallel()
+
+	for _, gone := range []struct {
+		name string
+		err  error
+	}{{"700/task/701/stat", fs.ErrNotExist}, {"700/task/701/io", syscall.ESRCH}} {
+		p := newIOProc()
+		p.thread(700, 5000, 600, 600)
+		p.thread(701, 5001, 400, 400)
+
+		w := watch(t, p.fs)
+		log, _ := discardLog()
+		c := newCollector(w, log)
+		c.measureProcessIO(true)
+		walkAt(c, at(0), false)
+
+		p.thread(700, 5000, 650, 650)
+		p.thread(701, 5001, 440, 440)
+		w.fail[gone.name] = gone.err
+		walkAt(c, at(2*time.Second), false)
+
+		if got := rowsOf(t, c)["Runner.Worker"]; got.WriteBytes != 50 {
+			t.Errorf("%s gone: written %d; want 50, the thread still there", gone.name, got.WriteBytes)
+		}
 	}
 }
 

@@ -788,13 +788,14 @@ func TestADecodedBatchIsChargedAtLeastWhatItsTypesTake(t *testing.T) {
 
 	b := guestreport.Batch{
 		AgentVersion: "v1",
+		ProcessIO:    guestreport.ProcessIOThreads,
 		Samples:      make([]guestreport.Sample, 3),
 		Processes:    []guestreport.ProcessSample{{Rows: []guestreport.ProcessRow{{Name: "go"}, {Name: "node"}}}},
 		Steps:        []guestreport.StepMark{{Name: "Build"}},
 		Tests:        []guestreport.SuiteResult{{Name: "unit", Failed: []string{"TestA", "TestBB"}}},
 	}
 
-	want := 2*size(guestreport.Batch{}) + len("v1") + 3*size(guestreport.Sample{}) +
+	want := 2*size(guestreport.Batch{}) + len("v1") + len(guestreport.ProcessIOThreads) + 3*size(guestreport.Sample{}) +
 		size(guestreport.ProcessSample{}) + 2*size(guestreport.ProcessRow{}) + len("go") + len("node") +
 		size(guestreport.StepMark{}) + len("Build") +
 		size(guestreport.SuiteResult{}) + len("unit") + 2*size("") + len("TestA") + len("TestBB")

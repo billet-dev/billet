@@ -2,6 +2,7 @@ package guestagent
 
 import (
 	"bufio"
+	"context"
 	"io"
 	"os"
 	"os/exec"
@@ -60,7 +61,10 @@ func TestARealReapedChildIsInItsParentsWholeAndNotItsThreads(t *testing.T) {
 		t.Skip("not root: another account's /proc/<pid>/io cannot be read")
 	}
 
-	helper := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestIOParentHelper$", "-test.count=1")
+	// ITS CONTEXT OUTLIVES THE TEST'S, which is cancelled before the cleanup that
+	// closes the helper's stdin and waits for it.
+	helper := exec.CommandContext(context.WithoutCancel(t.Context()), os.Args[0], "-test.run=^TestIOParentHelper$",
+		"-test.count=1")
 	helper.Env = append(os.Environ(), "BILLET_IO_PARENT_DIR="+t.TempDir())
 	stdin, err := helper.StdinPipe()
 	if err != nil {

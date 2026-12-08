@@ -59,6 +59,10 @@ func TestAReportsRowsAllMeanOneThing(t *testing.T) {
 	if got := ReportSchema(reversed); got != SchemaBase {
 		t.Errorf("the schema of batches whose first measured the whole process is %d, want SchemaBase", got)
 	}
+	// AND A LATER ONE MEASURED OTHERWISE never decides it.
+	if got := ReportSchema([]Batch{batches[0], batches[2]}); got != SchemaThreadIO {
+		t.Errorf("the schema of batches whose first measured by threads is %d, want SchemaThreadIO", got)
+	}
 	if got := ReportSchema(nil); got != SchemaBase {
 		t.Errorf("the schema of no batches is %d, want SchemaBase", got)
 	}
