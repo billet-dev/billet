@@ -1246,7 +1246,13 @@ func checkMetalCacheStore(
 	fmt.Fprintf(env.Stdout, "cache    ebs-s3 volumes attach to this instance, %s in %s\n",
 		host.InstanceID, host.AvailabilityZone)
 
-	return probeCacheBucket(ctx, env, cfg, awscreds.Default(), bundle)
+	if err := probeCacheBucket(ctx, env, cfg, awscreds.Default(), bundle); err != nil {
+		return err
+	}
+
+	reportGuestVolumesMount(env, "/", ebss3.GuestVolumesDir)
+
+	return checkGuestVolumeMarks(ctx, env, cfg, bundle, host, unmarkedFromEC2)
 }
 
 // probeCacheBucket reads the site's ebs-s3 bucket under this deployment's own prefix,

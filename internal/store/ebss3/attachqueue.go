@@ -89,6 +89,33 @@ func (q *attachQueue) attachStarted(volume string) func() {
 	}
 }
 
+// inFlight reports whether an attach of volume is waiting for its device now.
+func (q *attachQueue) inFlight(volume string) bool {
+	if q == nil {
+		return false
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	return q.attaching[volume] > 0
+}
+
+// unlessAttaching runs do only while no attach of volume is waiting, holding the queue
+// so none starts meanwhile: an attach is counted before it marks its volume, so a mark
+// do removes is never one an attach just wrote.
+func (q *attachQueue) unlessAttaching(volume string, do func() error) error {
+	if q == nil {
+		return do()
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.attaching[volume] > 0 {
+		return nil
+	}
+
+	return do()
+}
+
 // staleNames is what reconcile may forget once EC2's listing is read: every name held
 // by a volume not being attached now, and the count of changes it was taken at.
 func (q *attachQueue) staleNames() (map[string]string, uint64) {

@@ -50,6 +50,13 @@ type fakeAttach struct {
 	detachUnsent bool
 	listingLags  bool
 	now          *time.Time
+	// marks is the store's mark directory, and unmarkedAttaches the volumes EC2 was asked
+	// to attach while they carried no mark there.
+	marks            guestMarks
+	unmarkedAttaches []string
+	// attachmentErr fails every Attachment, and attachedToErr every AttachedTo.
+	attachmentErr error
+	attachedToErr error
 }
 
 // finishDetaching ends a held detach: the volume is attached to nothing.
@@ -90,6 +97,11 @@ func (f *fakeAttach) AttachVolume(_ context.Context, id, instance, point string)
 	if f.attachErr != nil {
 		return f.attachErr
 	}
+	if f.marks.dir != "" {
+		if _, err := os.Stat(filepath.Join(f.marks.dir, serialOf(id))); err != nil {
+			f.unmarkedAttaches = append(f.unmarkedAttaches, id)
+		}
+	}
 	f.used[point] = true
 	f.on[id] = volumeAttachment{Instance: instance, State: "attached", Attached: *f.now}
 
@@ -124,6 +136,9 @@ func (f *fakeAttach) Attachment(ctx context.Context, id string) (volumeAttachmen
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.attachmentErr != nil {
+		return volumeAttachment{}, false, f.attachmentErr
+	}
 	if f.gone[id] {
 		return volumeAttachment{}, false, nil
 	}
@@ -175,6 +190,9 @@ func (f *fakeAttach) AwaitDetached(ctx context.Context, id string) error {
 func (f *fakeAttach) AttachedTo(_ context.Context, instance string) (map[string]time.Time, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.attachedToErr != nil {
+		return nil, f.attachedToErr
+	}
 	out := map[string]time.Time{}
 	for id, a := range f.on {
 		if a.Instance == instance {
@@ -197,6 +215,8 @@ type fakeDisks struct {
 	// verified are the devices Verify was asked about.
 	verified []string
 	verify   storecontract.Filesystem
+	// retriggered are the devices Retrigger was asked to have udev read again.
+	retriggered []string
 }
 
 func (d *fakeDisks) Find(volume string) (string, bool, error) {
@@ -220,13 +240,21 @@ func (d *fakeDisks) Unheld(device string) error {
 	return nil
 }
 
+func (d *fakeDisks) Retrigger(device string) error {
+	d.retriggered = append(d.retriggered, device)
+
+	return nil
+}
+
 func (d *fakeDisks) Verify(_ context.Context, device string) (storecontract.Filesystem, error) {
 	d.verified = append(d.verified, device)
 
 	return d.verify, nil
 }
 
-func localTestStore(now *time.Time, named ...string) (*Store, *fakeBlocks, *fakeAttach, *fakeDisks) {
+func localTestStore(t *testing.T, now *time.Time, named ...string) (*Store, *fakeBlocks, *fakeAttach, *fakeDisks) {
+	t.Helper()
+
 	s, blocks, _ := testStore(now)
 	attach := newFakeAttach(now)
 	disks := &fakeDisks{attach: attach, hidden: map[string]bool{}, held: map[string]bool{},
@@ -235,6 +263,8 @@ func localTestStore(now *time.Time, named ...string) (*Store, *fakeBlocks, *fake
 	s.queue = newAttachQueue()
 	s.attach = attach
 	s.disks = disks
+	s.marks = guestMarks{dir: filepath.Join(t.TempDir(), "guest-volumes")}
+	attach.marks = s.marks
 	s.sessions = func() (func(string) bool, error) {
 		return func(name string) bool { return slices.Contains(named, name) }, nil
 	}
@@ -248,7 +278,7 @@ func TestACreatedVolumeIsAttachedHereUnderAFreeName(t *testing.T) {
 	t.Parallel()
 
 	now := time.Date(2026, 11, 9, 12, 0, 0, 0, time.UTC)
-	s, _, attach, _ := localTestStore(&now)
+	s, _, attach, _ := localTestStore(t, &now)
 	attach.used["/dev/sdf"] = true
 
 	volume, err := s.Create(t.Context(), "sticky/a", 1<<30)
@@ -273,7 +303,7 @@ func TestTheNamesReachPastTwentyOneAttachments(t *testing.T) {
 	t.Parallel()
 
 	now := time.Date(2026, 11, 9, 12, 0, 0, 0, time.UTC)
-	s, _, attach, _ := localTestStore(&now)
+	s, _, attach, _ := localTestStore(t, &now)
 	for c := 'f'; c <= 'z'; c++ {
 		attach.used["/dev/sd"+string(c)] = true
 	}
@@ -294,7 +324,7 @@ func TestACloneIsAttachedHere(t *testing.T) {
 	t.Parallel()
 
 	now := time.Date(2026, 11, 9, 12, 0, 0, 0, time.UTC)
-	s, blocks, attach, _ := localTestStore(&now)
+	s, blocks, attach, _ := localTestStore(t, &now)
 	publishOne(t, s, "sticky/a")
 
 	clone, err := s.Clone(t.Context(), "sticky/a", "")
@@ -316,7 +346,7 @@ func TestARefusedAttachReleasesTheVolume(t *testing.T) {
 	t.Parallel()
 
 	now := time.Date(2026, 11, 9, 12, 0, 0, 0, time.UTC)
-	s, blocks, attach, _ := localTestStore(&now)
+	s, blocks, attach, _ := localTestStore(t, &now)
 	attach.attachErr = &awsAPIError{Code: "InvalidParameterValue", Status: 400,
 		message: "Value (/dev/sdf) for parameter device is invalid. /dev/sdf is not a valid EBS device name."}
 
@@ -341,7 +371,7 @@ func TestAVolumeThatNeverAppearsIsDetachedAndDeleted(t *testing.T) {
 	// THE WAIT'S OWN BOUND: no context deadline, so only deviceWait can end it.
 	synctest.Test(t, func(t *testing.T) {
 		now := time.Date(2026, 11, 9, 12, 0, 0, 0, time.UTC)
-		s, blocks, attach, disks := localTestStore(&now)
+		s, blocks, attach, disks := localTestStore(t, &now)
 		disks.hidden["vol-1"] = true
 
 		_, err := s.Create(t.Context(), "sticky/a", 1<<30)
@@ -360,7 +390,7 @@ func TestAnAttachWhoseCallerGaveUpIsStillReleased(t *testing.T) {
 
 	synctest.Test(t, func(t *testing.T) {
 		now := time.Date(2026, 11, 9, 12, 0, 0, 0, time.UTC)
-		s, blocks, attach, disks := localTestStore(&now)
+		s, blocks, attach, disks := localTestStore(t, &now)
 		disks.hidden["vol-1"] = true
 
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -381,7 +411,7 @@ func TestACleanupThatRanOutOfTimeStillDropsTheRecord(t *testing.T) {
 
 	synctest.Test(t, func(t *testing.T) {
 		now := time.Date(2026, 11, 9, 12, 0, 0, 0, time.UTC)
-		s, _, attach, disks := localTestStore(&now)
+		s, _, attach, disks := localTestStore(t, &now)
 		disks.hidden["vol-1"] = true
 		attach.awaitBlocks = true
 
@@ -413,7 +443,7 @@ func TestADiscardNeverDetachesAHeldDevice(t *testing.T) {
 	t.Parallel()
 
 	now := time.Date(2026, 11, 9, 12, 0, 0, 0, time.UTC)
-	s, blocks, attach, disks := localTestStore(&now)
+	s, blocks, attach, disks := localTestStore(t, &now)
 
 	volume, err := s.Create(t.Context(), "sticky/a", 1<<30)
 	if err != nil {
@@ -445,7 +475,7 @@ func TestASnapshotIsProvedHereAndDetachedFirst(t *testing.T) {
 	t.Parallel()
 
 	now := time.Date(2026, 11, 9, 12, 0, 0, 0, time.UTC)
-	s, blocks, attach, disks := localTestStore(&now)
+	s, blocks, attach, disks := localTestStore(t, &now)
 
 	volume, err := s.Create(t.Context(), "sticky/a", 1<<30)
 	if err != nil {
@@ -483,7 +513,7 @@ func TestASnapshotRetriedAfterItsDetachProvesTheVolumeAgain(t *testing.T) {
 	t.Parallel()
 
 	now := time.Date(2026, 11, 9, 12, 0, 0, 0, time.UTC)
-	s, blocks, attach, disks := localTestStore(&now)
+	s, blocks, attach, disks := localTestStore(t, &now)
 
 	volume, err := s.Create(t.Context(), "sticky/a", 1<<30)
 	if err != nil {
@@ -514,7 +544,7 @@ func TestASnapshotOfAnUncleanFilesystemIsRefused(t *testing.T) {
 	t.Parallel()
 
 	now := time.Date(2026, 11, 9, 12, 0, 0, 0, time.UTC)
-	s, blocks, attach, disks := localTestStore(&now)
+	s, blocks, attach, disks := localTestStore(t, &now)
 
 	volume, err := s.Create(t.Context(), "sticky/a", 1<<30)
 	if err != nil {
@@ -535,7 +565,7 @@ func TestADetachThatCannotFindTheDeviceIsRefused(t *testing.T) {
 	t.Parallel()
 
 	now := time.Date(2026, 11, 9, 12, 0, 0, 0, time.UTC)
-	s, blocks, attach, disks := localTestStore(&now)
+	s, blocks, attach, disks := localTestStore(t, &now)
 
 	volume, err := s.Create(t.Context(), "sticky/a", 1<<30)
 	if err != nil {
@@ -557,7 +587,7 @@ func TestASnapshotOfAHeldDeviceIsRefused(t *testing.T) {
 	t.Parallel()
 
 	now := time.Date(2026, 11, 9, 12, 0, 0, 0, time.UTC)
-	s, blocks, attach, disks := localTestStore(&now)
+	s, blocks, attach, disks := localTestStore(t, &now)
 
 	volume, err := s.Create(t.Context(), "sticky/a", 1<<30)
 	if err != nil {
@@ -578,7 +608,7 @@ func TestAVolumeOnAnotherInstanceIsLeftAlone(t *testing.T) {
 	t.Parallel()
 
 	now := time.Date(2026, 11, 9, 12, 0, 0, 0, time.UTC)
-	s, blocks, attach, _ := localTestStore(&now)
+	s, blocks, attach, _ := localTestStore(t, &now)
 	attach.on["vol-9"] = volumeAttachment{Instance: "i-0fffffffffffffff0", State: "attached"}
 
 	err := s.Discard(t.Context(), storecontract.Volume{Key: "sticky/a", Handle: "vol-9", Device: "/dev/nvme9n1"})
@@ -596,7 +626,7 @@ func TestMappedDeviceProvesOrSaysWhy(t *testing.T) {
 	t.Parallel()
 
 	now := time.Date(2026, 11, 9, 12, 0, 0, 0, time.UTC)
-	s, _, attach, disks := localTestStore(&now)
+	s, _, attach, disks := localTestStore(t, &now)
 
 	volume, err := s.Create(t.Context(), "sticky/a", 1<<30)
 	if err != nil {
@@ -641,7 +671,7 @@ func TestTheSweepTakesOnlyOldUnclaimedVolumes(t *testing.T) {
 	t.Parallel()
 
 	now := time.Date(2026, 11, 9, 12, 0, 0, 0, time.UTC)
-	s, blocks, attach, disks := localTestStore(&now, "vol-named")
+	s, blocks, attach, disks := localTestStore(t, &now, "vol-named")
 	old := now.Add(-time.Hour)
 	for _, id := range []string{"vol-named", "vol-orphan", "vol-held"} {
 		attach.on[id] = volumeAttachment{Instance: testInstance, State: "attached", Attached: old}

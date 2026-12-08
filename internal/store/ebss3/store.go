@@ -92,6 +92,8 @@ type Store struct {
 	sessions func() (func(name string) bool, error)
 	// queue orders this store's attaches and detaches on its own instance.
 	queue *attachQueue
+	// marks names each volume attached to its own instance for the host's udev rule.
+	marks guestMarks
 }
 
 var _ storecontract.Store = (*Store)(nil)
