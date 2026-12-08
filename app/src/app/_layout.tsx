@@ -1,43 +1,16 @@
-import { Link, Stack } from "expo-router";
-import { StyleSheet, Text, View } from "react-native";
+import { Stack, usePathname } from "expo-router";
 
-import { colors } from "../ui/kit";
+import { Shell } from "../ui/shell";
+import { colors } from "../ui/theme";
 
-function Nav() {
-  return (
-    <View style={styles.nav}>
-      <Link href="/workspaces" style={styles.link}>
-        Workspaces
-      </Link>
-      <Link href="/schedules" style={styles.link}>
-        Schedules
-      </Link>
-      <Link href="/jobs" style={styles.link}>
-        Jobs
-      </Link>
-      <Link href="/alerts" style={styles.link}>
-        Alerts
-      </Link>
-      <Link href="/account" style={styles.link}>
-        Account
-      </Link>
-    </View>
-  );
-}
-
+// The app's frame around every screen. The navigator keeps each screen it shows, so going back
+// to a list finds it as it was left; its own header is the shell's, and its background the page's.
 export default function Layout() {
+  const path = usePathname();
+
   return (
-    <Stack
-      screenOptions={{
-        headerTitle: () => <Text style={styles.title}>billet</Text>,
-        headerRight: () => <Nav />,
-      }}
-    />
+    <Shell path={path}>
+      <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: colors.page } }} />
+    </Shell>
   );
 }
-
-const styles = StyleSheet.create({
-  title: { fontSize: 18, fontWeight: "700", color: colors.text },
-  nav: { flexDirection: "row", gap: 16, paddingHorizontal: 12 },
-  link: { fontSize: 15, color: colors.accent },
-});

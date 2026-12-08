@@ -167,7 +167,10 @@ func TestTheEmbeddedAppReads(t *testing.T) {
 		}
 	}
 
-	if n := strings.Count(string(page), "<script"); n != strings.Count(string(page), `<script src="/_expo/`) {
+	// EVERY SCRIPT IS ONE OF THE EXPORT'S FILES: the bundle's, and the appearance applied before
+	// the first paint (public/assets/billet/appearance.js).
+	if n := strings.Count(string(page), "<script"); n != strings.Count(string(page), `<script src="/_expo/`)+
+		strings.Count(string(page), `<script src="/assets/`) {
 		t.Errorf("the page holds a script that is not one of the export's files:\n%s", page)
 	}
 

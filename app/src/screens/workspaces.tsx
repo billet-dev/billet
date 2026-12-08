@@ -3,6 +3,7 @@ import { Link } from "expo-router";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 
 import { Body, Button, colors, Row, Screen, Title } from "../ui/kit";
+import { StatusMark, workspaceStatus } from "../ui/status";
 import { branchOf, branchSaidByGuest, stateWord, type Workspace } from "../workspaces/words";
 
 export function WorkspaceListView({
@@ -32,7 +33,10 @@ export function WorkspaceListView({
           <Pressable role="link" style={styles.item}>
             <View style={styles.head}>
               <Text style={styles.name}>{ws.name}</Text>
-              <Text style={styles.state}>{stateWord(ws.state)}</Text>
+              <View style={styles.status}>
+                <StatusMark kind={workspaceStatus(ws.state)} label={stateWord(ws.state)} />
+                <Text style={styles.state}>{stateWord(ws.state)}</Text>
+              </View>
             </View>
             <Text style={styles.detail}>
               {ws.repository}
@@ -47,8 +51,9 @@ export function WorkspaceListView({
 }
 
 const styles = StyleSheet.create({
-  item: { padding: 12, borderWidth: 1, borderColor: colors.line, borderRadius: 6, gap: 4 },
+  item: { padding: 12, borderWidth: 1, borderColor: colors.line, borderRadius: 6, gap: 4, backgroundColor: colors.raise },
   head: { flexDirection: "row", justifyContent: "space-between", gap: 8 },
+  status: { flexDirection: "row", alignItems: "center", gap: 6 },
   name: { fontSize: 16, fontWeight: "600", color: colors.text },
   state: { fontSize: 14, color: colors.muted },
   detail: { fontSize: 13, color: colors.muted },
