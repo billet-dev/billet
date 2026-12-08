@@ -7,6 +7,7 @@ import { useState } from "react";
 import { defaultMode, modesSaid, permissionModes } from "../agent/modes";
 import type { Refusal } from "../api/client";
 import {
+  BackLink,
   Body,
   Button,
   Choice,
@@ -96,6 +97,7 @@ export function WorkspaceView({
 
   return (
     <Screen>
+      <BackLink href="/workspaces">Workspaces</BackLink>
       <Title>{ws.name}</Title>
       <Field label="State">
         {stateWord(ws.state)}

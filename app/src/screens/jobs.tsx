@@ -9,6 +9,7 @@ import type { Api } from "../api/client";
 import { Refusal } from "../api/client";
 import { durationWords, stateWord, windowOf, windows, workflowOf, refWords, type Job } from "../jobs/words";
 import { Body, Button, Choice, colors, Input, Loading, Refused, Row, Screen, Title } from "../ui/kit";
+import { jobStatus, StatusMark } from "../ui/status";
 import { useLoad } from "../ui/load";
 
 // pageSize is how many jobs one page asks for.
@@ -171,10 +172,13 @@ function JobItem({ job }: { job: Job }) {
       <Pressable role="link" style={styles.item}>
         <View style={styles.head}>
           <Text style={styles.name}>{job.job_name || "(no name recorded)"}</Text>
-          <Text style={styles.state}>
-            {stateWord(job.state)}
-            {job.result ? ` · ${job.result}` : ""}
-          </Text>
+          <View style={styles.status}>
+            <StatusMark kind={jobStatus(job.state, job.result)} />
+            <Text style={styles.state}>
+              {stateWord(job.state)}
+              {job.result ? ` · ${job.result}` : ""}
+            </Text>
+          </View>
         </View>
         <Text style={styles.detail}>
           {job.repository || "(no repository recorded)"}
@@ -192,8 +196,9 @@ function JobItem({ job }: { job: Job }) {
 const styles = StyleSheet.create({
   link: { fontSize: 15, color: colors.accent, textDecorationLine: "underline" },
   list: { gap: 8 },
-  item: { padding: 12, borderWidth: 1, borderColor: colors.line, borderRadius: 6, gap: 4 },
+  item: { padding: 12, borderWidth: 1, borderColor: colors.line, borderRadius: 6, gap: 4, backgroundColor: colors.raise },
   head: { flexDirection: "row", justifyContent: "space-between", gap: 8 },
+  status: { flexDirection: "row", alignItems: "center", gap: 6 },
   name: { fontSize: 16, fontWeight: "600", color: colors.text },
   state: { fontSize: 14, color: colors.muted },
   detail: { fontSize: 13, color: colors.muted },

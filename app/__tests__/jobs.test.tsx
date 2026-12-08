@@ -72,6 +72,17 @@ describe("the jobs list", () => {
     expect(screen.queryByRole("button", { name: "More" })).toBeNull();
   });
 
+  it("marks each job by its state and GitHub's result: a failure's mark for a failed job, never a success's", async () => {
+    const cp = aControlPlane();
+    cp.stage(list, 200, { jobs: [aJob({ job_name: "e2e", state: "finished", result: "failed" })], next_cursor: "" });
+    await render(<JobsScreen api={cp.api} ask={(c) => answer(c)} now={() => now} />);
+    await screen.findByText("e2e");
+    const tree = JSON.stringify(screen.toJSON());
+    expect(tree).toContain('"type":"svg"');
+    expect(tree).toContain("var(--b-bad)");
+    expect(tree).not.toContain("var(--b-ok)");
+  });
+
   it("narrows the list by what was typed and chosen, and only once Show is pressed", async () => {
     const cp = aControlPlane();
     cp.stage(list, 200, { jobs: [], next_cursor: "" });

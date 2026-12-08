@@ -9,6 +9,7 @@ import { StyleSheet, Text, View } from "react-native";
 import type { Api } from "../api/client";
 import type { components } from "../api/schema";
 import { durationWords } from "../jobs/words";
+import { RangeBar, RangeKey, rangeTop, type Range } from "../ui/charts";
 import { Body, Button, Choice, colors, Heading, Input, Loading, Refused, Row, Screen, Title } from "../ui/kit";
 import { useLoad } from "../ui/load";
 
@@ -86,9 +87,16 @@ export function coverWords(asked: Asked): string {
   return narrowed.length === 0 ? "the jobs you may see" : `the jobs you may see ${narrowed.join(" ")}`;
 }
 
+// rangeOf is a measure's percentiles as a chart draws them.
+function rangeOf(p: Percentiles): Range {
+  return { p50: p.p50_ms, p90: p.p90_ms, p99: p.p99_ms };
+}
+
 function StatsView({ stats, asked }: { stats: JobStats; asked: Asked }) {
   const tiers = stats.tiers ?? [];
   const workflows = stats.slowest_workflows ?? [];
+  // ONE SCALE FOR EVERY BAR ON THE SCREEN, so tiers and workflows compare at a glance.
+  const top = rangeTop([...tiers.flatMap((t) => [rangeOf(t.wait), rangeOf(t.run)]), ...workflows.map((w) => rangeOf(w.run))]);
 
   return (
     <>
@@ -98,9 +106,9 @@ function StatsView({ stats, asked }: { stats: JobStats; asked: Asked }) {
       ) : null}
 
       <Heading>By tier</Heading>
-      {tiers.length === 0 ? <Body muted>No job you may see started in this window.</Body> : null}
+      {tiers.length === 0 ? <Body muted>No job you may see started in this window.</Body> : <RangeKey />}
       {tiers.map((t) => (
-        <TierView key={t.tier} tier={t} />
+        <TierView key={t.tier} tier={t} top={top} />
       ))}
 
       <Heading>Slowest workflows, by their runs at p90</Heading>
@@ -109,7 +117,7 @@ function StatsView({ stats, asked }: { stats: JobStats; asked: Asked }) {
         <View key={w.workflow} style={styles.block}>
           <Text style={styles.name}>{w.workflow}</Text>
           <Text style={styles.detail}>{`${w.jobs} jobs`}</Text>
-          <PercentilesRow label="Ran" p={w.run} />
+          <PercentilesRow label="Ran" p={w.run} top={top} />
         </View>
       ))}
     </>
@@ -134,19 +142,19 @@ export function cpuWords(t: Pick<TierStats, "cpu_used" | "cpu_measured">): strin
   return `CPU used: ${Math.round(t.cpu_used * 100)}% of what was charged, over ${t.cpu_measured} measured jobs`;
 }
 
-function TierView({ tier }: { tier: TierStats }) {
+function TierView({ tier, top }: { tier: TierStats; top: number }) {
   return (
     <View style={styles.block}>
       <Text style={styles.name}>{tier.tier}</Text>
       <Text style={styles.detail}>{`${tier.jobs} jobs · ${vcpuWords(tier)}`}</Text>
       <Text style={styles.detail}>{cpuWords(tier)}</Text>
-      <PercentilesRow label="Waited" p={tier.wait} />
-      <PercentilesRow label="Ran" p={tier.run} />
+      <PercentilesRow label="Waited" p={tier.wait} top={top} tone={colors.warn} />
+      <PercentilesRow label="Ran" p={tier.run} top={top} />
     </View>
   );
 }
 
-function PercentilesRow({ label, p }: { label: string; p: Percentiles }) {
+function PercentilesRow({ label, p, top, tone }: { label: string; p: Percentiles; top: number; tone?: string }) {
   if (p.count === 0) {
     return <Text style={styles.detail}>{`${label}: not recorded for any of them`}</Text>;
   }
@@ -160,17 +168,26 @@ function PercentilesRow({ label, p }: { label: string; p: Percentiles }) {
     );
 
   return (
-    <Row>
-      <Text style={styles.detail}>{`${label} (${p.count}):`}</Text>
-      {at("p50", p.p50_ms, p.p50_lease)}
-      {at("p90", p.p90_ms, p.p90_lease)}
-      {at("p99", p.p99_ms, p.p99_lease)}
-    </Row>
+    <View style={styles.measure}>
+      <Row>
+        <Text style={styles.detail}>{`${label} (${p.count}):`}</Text>
+        {at("p50", p.p50_ms, p.p50_lease)}
+        {at("p90", p.p90_ms, p.p90_lease)}
+        {at("p99", p.p99_ms, p.p99_lease)}
+      </Row>
+      <RangeBar
+        range={rangeOf(p)}
+        top={top}
+        tone={tone}
+        label={`${label}: p50 ${durationWords(p.p50_ms)}, p90 ${durationWords(p.p90_ms)}, p99 ${durationWords(p.p99_ms)}`}
+      />
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  block: { padding: 12, borderWidth: 1, borderColor: colors.line, borderRadius: 6, gap: 4 },
+  block: { padding: 12, borderWidth: 1, borderColor: colors.line, borderRadius: 6, gap: 6, backgroundColor: colors.raise },
+  measure: { gap: 2 },
   name: { fontSize: 16, fontWeight: "600", color: colors.text },
   detail: { fontSize: 13, color: colors.muted },
   link: { fontSize: 13, color: colors.accent, textDecorationLine: "underline" },
