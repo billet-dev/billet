@@ -58,6 +58,18 @@ func drainNode(ctx context.Context, env cli.Env, cfgPath, node string, wait bool
 			return err
 		}
 
+		// WITHOUT --wait THE CORDON IS THE ANSWER, whatever the host holds: it says what is
+		// there and exits 0, as the deployment drain returns at once.
+		if !wait {
+			if held.Leases > 0 {
+				fmt.Fprintf(env.Stdout, "%s still holds %d lease(s); `billet drain --node %s --wait` waits for them.\n",
+					node, held.Leases, node)
+			}
+			printNodeComputes(env.Stdout, node, held.Computes)
+
+			return nil
+		}
+
 		if held.Leases == 0 {
 			if len(held.Computes) == 0 {
 				fmt.Fprintf(env.Stdout, "Drained: %s holds no lease and no workspace compute.\n", node)
@@ -70,14 +82,6 @@ func drainNode(ctx context.Context, env cli.Env, cfgPath, node string, wait bool
 			return &cli.ExitError{Code: exitHostHoldsWork, Msg: fmt.Sprintf("%s is cordoned and holds no lease, "+
 				"but %d workspace compute(s) still run there, which only an explicit request ends; it is not "+
 				"drained", node, len(held.Computes))}
-		}
-
-		if !wait {
-			fmt.Fprintf(env.Stdout, "%s still holds %d lease(s); `billet drain --node %s --wait` waits for them.\n",
-				node, held.Leases, node)
-			printNodeComputes(env.Stdout, node, held.Computes)
-
-			return nil
 		}
 
 		select {
