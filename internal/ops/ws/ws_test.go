@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -104,6 +105,10 @@ type fakeEdge struct {
 	// readRecovery why a start was ended.
 	readRemovalRefusal string
 	readRecovery       string
+	// readHolders is what a read answers its last suspension's refused holders with, and
+	// readEnded those it ended (#514 (d)); suspendBodies is each suspend's body as it came.
+	readHolders, readEnded *apiwire.WorkspaceHolders
+	suspendBodies          []string
 	// removalGuarded is whether a removal's answer says it is carried out only on a saved
 	// checkout.
 	removalGuarded bool
@@ -254,6 +259,7 @@ func newFakeEdge(t *testing.T) *fakeEdge {
 		id, poll, pad := e.answerID, e.pollID, e.padRead
 		readState, readStorage, readRequest := e.readState, e.readStorage, e.readRequest
 		removalRefusal, recovery := e.readRemovalRefusal, e.readRecovery
+		holders, ended := e.readHolders, e.readEnded
 		if len(e.readStates) > 0 {
 			readState = e.readStates[0]
 			if len(e.readStates) > 1 {
@@ -299,7 +305,7 @@ func newFakeEdge(t *testing.T) *fakeEdge {
 		}
 		writeJSON(w, http.StatusOK, apiwire.WorkspaceResponse{ID: id, Name: "feature-one", State: state,
 			Storage: readStorage, Request: readRequest, RemovalRefusal: removalRefusal, Recovery: recovery,
-			Agent: agent})
+			Agent: agent, SuspendHolders: holders, SuspendEnded: ended})
 	})
 	mux.HandleFunc("POST /api/v1/workspaces/{id}/agent/start", func(w http.ResponseWriter, r *http.Request) {
 		if !e.authorised(w, r) {
@@ -385,8 +391,15 @@ func newFakeEdge(t *testing.T) *fakeEdge {
 		if !e.authorised(w, r) {
 			return
 		}
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+
+			return
+		}
 		e.mu.Lock()
 		id := e.answerID
+		e.suspendBodies = append(e.suspendBodies, string(body))
 		e.mu.Unlock()
 		switch id {
 		case "":
@@ -395,7 +408,7 @@ func newFakeEdge(t *testing.T) *fakeEdge {
 			id = ""
 		}
 		writeJSON(w, http.StatusAccepted, apiwire.WorkspaceResponse{ID: id, Name: "feature-one", State: "running",
-			Request: "suspend"})
+			Request: "suspend", SuspendEndHolders: strings.Contains(string(body), `"end_holders":true`)})
 	})
 	mux.HandleFunc("PUT /api/v1/workspaces/{id}/shares", func(w http.ResponseWriter, r *http.Request) {
 		if !e.authorised(w, r) {
@@ -2945,5 +2958,83 @@ func TestARemovalRefusedBeforeItsAnswerIsSaidSo(t *testing.T) {
 	err := Run(t.Context(), env, []string{"rm", strings.Repeat("1", 32)})
 	if err == nil || !strings.Contains(err.Error(), "was not removed") || strings.Contains(out.String(), "Recorded") {
 		t.Fatalf("a removal refused before its answer: %v, %q", err, out.String())
+	}
+}
+
+// A SUSPEND ENDING THE HOLDERS OF ITS HOME SAYS SO, AND ONE WITHOUT SENDS NO BODY (#514 (d)): a plane that
+// takes none is asked as before; with --end-holders its body asks it, and what the plane recorded is
+// what is said.
+func TestASuspendSendsItsEndingOfItsHoldersOnlyWhenAsked(t *testing.T) {
+	t.Parallel()
+
+	e := newFakeEdge(t)
+	out := &syncBuffer{}
+	env := testEnv(t, out, nil)
+
+	if err := saveCredentials(configDir(t, env), &credentials{Server: e.srv.URL, LoginID: "one",
+		AccessToken: "bat_first", AccessExpiresAt: time.Now().Add(time.Hour), RefreshToken: "brt_first"}); err != nil {
+		t.Fatal(err)
+	}
+
+	id := strings.Repeat("1", 32)
+	if err := Run(t.Context(), env, []string{"suspend", id}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := Run(t.Context(), env, []string{"suspend", id, "--end-holders"}); err != nil {
+		t.Fatal(err)
+	}
+
+	e.mu.Lock()
+	bodies := slices.Clone(e.suspendBodies)
+	e.mu.Unlock()
+
+	if len(bodies) != 2 || bodies[0] != "" || bodies[1] != `{"end_holders":true}` {
+		t.Fatalf("the suspends were sent %q, want none and then end_holders", bodies)
+	}
+
+	if !strings.Contains(out.String(), "ending the processes holding your home first") {
+		t.Errorf("a suspend ending its holders said %q", out.String())
+	}
+}
+
+// A SUSPENSION REFUSED FOR ITS HOLDERS IS SAID SO TO ONE WAITING, NOT WAITED OUT (#514): the workspace
+// runs on, its request answered, and how many held its home is said; show names them, as the guest
+// did, and those a suspension ended.
+func TestASuspensionRefusedForItsHoldersIsSaidToOneWaiting(t *testing.T) {
+	t.Parallel()
+
+	held := &apiwire.WorkspaceHolders{Named: []apiwire.WorkspaceHolder{{PID: 41, User: "runner", Command: "vim",
+		Path: "/home/runner/notes"}}, More: 0}
+
+	e := newFakeEdge(t)
+	e.readHolders, e.readEnded = held, held
+	out := &syncBuffer{}
+	env := testEnv(t, out, nil)
+
+	if err := saveCredentials(configDir(t, env), &credentials{Server: e.srv.URL, LoginID: "one",
+		AccessToken: "bat_first", AccessExpiresAt: time.Now().Add(time.Hour), RefreshToken: "brt_first"}); err != nil {
+		t.Fatal(err)
+	}
+
+	id := strings.Repeat("1", 32)
+
+	err := Run(t.Context(), env, []string{"suspend", id, "--wait", "--timeout", "5s"})
+	if err == nil || !strings.Contains(err.Error(), "was not suspended") || !strings.Contains(err.Error(), "1 processes") ||
+		!strings.Contains(err.Error(), "--end-holders") {
+		t.Fatalf("a wait on a suspension refused for its holders = %v, want it said with the count", err)
+	}
+
+	out.Reset()
+
+	if err := Run(t.Context(), env, []string{"show", id}); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, want := range []string{"holding your home when its last suspension was refused", "ended by its last suspension",
+		"pid 41, runner, vim, /home/runner/notes", "as its guest named them"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("show says %q, want %q", out.String(), want)
+		}
 	}
 }

@@ -119,6 +119,10 @@ type (
 	idArgs struct {
 		ID string `json:"id" jsonschema:"the workspace's id, 32 lowercase hexadecimal digits"`
 	}
+	suspendArgs struct {
+		ID         string `json:"id" jsonschema:"the workspace's id, 32 lowercase hexadecimal digits"`
+		EndHolders bool   `json:"end_holders,omitempty" jsonschema:"true ends the processes holding your home rather than have the suspension refused for them"`
+	}
 	removeArgs struct {
 		ID      string `json:"id" jsonschema:"the workspace's id, 32 lowercase hexadecimal digits"`
 		Discard bool   `json:"discard,omitempty" jsonschema:"true removes it whatever its checkout holds that is nowhere else; without it, uncommitted changes, unpushed commits or a checkout that cannot be read refuse the removal"`
@@ -215,11 +219,13 @@ func tools(ops *api.WorkspaceOps) []tool {
 				return ops.Fork(ctx, g, in.ID, api.ForkWorkspaceRequest{Name: in.Name, Branch: in.Branch})
 			}),
 		add(sdk.Tool{Name: "suspend_workspace", Description: "Suspend one of your running workspaces: its " +
-			"memory and disks are kept and its compute released, until you resume it.",
-			Annotations: &sdk.ToolAnnotations{Title: "Suspend a workspace", DestructiveHint: boolPtr(false),
+			"memory and disks are kept and its compute released, until you resume it. It is refused while " +
+			"processes hold your home, which get_workspace's suspend_holders then names as its guest named them, " +
+			"unless end_holders is true, which ends them first; suspend_ended names those it ended.",
+			Annotations: &sdk.ToolAnnotations{Title: "Suspend a workspace", DestructiveHint: boolPtr(true),
 				IdempotentHint: true, OpenWorldHint: boolPtr(false)}},
-			func(ctx context.Context, g *webauth.Grant, in idArgs) (api.WorkspaceResponse, *api.Refusal) {
-				return ops.Suspend(ctx, g, in.ID)
+			func(ctx context.Context, g *webauth.Grant, in suspendArgs) (api.WorkspaceResponse, *api.Refusal) {
+				return ops.Suspend(ctx, g, in.ID, api.SuspendWorkspaceRequest{EndHolders: in.EndHolders})
 			}),
 		add(sdk.Tool{Name: "resume_workspace", Description: "Resume one of your suspended workspaces.",
 			Annotations: &sdk.ToolAnnotations{Title: "Resume a workspace", DestructiveHint: boolPtr(false),

@@ -67,8 +67,8 @@ type Workspaces interface {
 	Fork(ctx context.Context, owner WorkspaceOwner, sourceID, name, branch string) (workspace.Workspace, error)
 	// Resume records a resume, once the owner is proved.
 	Resume(ctx context.Context, id, by string) error
-	// Request records a suspend.
-	Request(ctx context.Context, id string, req workspace.Request, by string) error
+	// Suspend records a suspend, ending the holders of its home when endHolders (#514 (d)).
+	Suspend(ctx context.Context, id, by string, endHolders bool) error
 	// Remove records a removal, guarded when its owner asked it without discard: one
 	// carried out only once its guest, every write to its checkout held, reports the
 	// checkout saved (#1039).
@@ -159,14 +159,17 @@ const workspacesListed = 500
 // The workspace routes' bodies are apiwire's, a leaf billet's command line reads
 // too without linking the server.
 type (
-	WorkspaceResponse      = apiwire.WorkspaceResponse
-	WorkspaceList          = apiwire.WorkspaceList
-	CreateWorkspaceRequest = apiwire.CreateWorkspaceRequest
-	ForkWorkspaceRequest   = apiwire.ForkWorkspaceRequest
-	ShareRequest           = apiwire.ShareRequest
-	ShareResponse          = apiwire.ShareResponse
-	WorkspaceShare         = apiwire.WorkspaceShare
-	PreviewURL             = apiwire.PreviewURL
+	WorkspaceResponse       = apiwire.WorkspaceResponse
+	WorkspaceList           = apiwire.WorkspaceList
+	CreateWorkspaceRequest  = apiwire.CreateWorkspaceRequest
+	ForkWorkspaceRequest    = apiwire.ForkWorkspaceRequest
+	SuspendWorkspaceRequest = apiwire.SuspendWorkspaceRequest
+	WorkspaceHolders        = apiwire.WorkspaceHolders
+	WorkspaceHolder         = apiwire.WorkspaceHolder
+	ShareRequest            = apiwire.ShareRequest
+	ShareResponse           = apiwire.ShareResponse
+	WorkspaceShare          = apiwire.WorkspaceShare
+	PreviewURL              = apiwire.PreviewURL
 )
 
 // WorkspaceOps decides who may act on which workspace, and acts through the
@@ -649,13 +652,15 @@ func (o *WorkspaceOps) Fork(ctx context.Context, g *webauth.Grant, id string, re
 }
 
 // Suspend records a suspend of one of the grant's person's workspaces.
-func (o *WorkspaceOps) Suspend(ctx context.Context, g *webauth.Grant, id string) (WorkspaceResponse, *Refusal) {
-	return o.request(ctx, g, id, workspace.RequestSuspend)
+func (o *WorkspaceOps) Suspend(ctx context.Context, g *webauth.Grant, id string, req SuspendWorkspaceRequest) (
+	WorkspaceResponse, *Refusal,
+) {
+	return o.request(ctx, g, id, workspace.RequestSuspend, req.EndHolders)
 }
 
 // Resume records a resume of one of the grant's person's workspaces.
 func (o *WorkspaceOps) Resume(ctx context.Context, g *webauth.Grant, id string) (WorkspaceResponse, *Refusal) {
-	return o.request(ctx, g, id, workspace.RequestResume)
+	return o.request(ctx, g, id, workspace.RequestResume, false)
 }
 
 // Remove records a destroy of one of the person's workspaces. Unless discard, it is
@@ -828,6 +833,7 @@ func named(names []string, more int) string {
 // request records one explicit request for a workspace the person owns, and
 // answers the workspace as it then stands.
 func (o *WorkspaceOps) request(ctx context.Context, g *webauth.Grant, id string, req workspace.Request,
+	endHolders bool,
 ) (WorkspaceResponse, *Refusal) {
 	_, owner, refused := o.owned(ctx, g, id, string(req)+" it")
 	if refused != nil {
@@ -838,7 +844,7 @@ func (o *WorkspaceOps) request(ctx context.Context, g *webauth.Grant, id string,
 	if req == workspace.RequestResume {
 		err = o.ws.Resume(ctx, id, owner.Login)
 	} else {
-		err = o.ws.Request(ctx, id, req, owner.Login)
+		err = o.ws.Suspend(ctx, id, owner.Login, endHolders)
 	}
 	if err != nil {
 		return WorkspaceResponse{}, asRefusal(err)
@@ -862,6 +868,8 @@ func workspaceResponse(ws *workspace.Workspace) WorkspaceResponse {
 		TokenRefusal: ws.TokenRefusal.Describe(), SecretsRefusal: ws.SecretsRefusal.Describe(ws.GoldenID),
 		HomePersistRefusal: ws.HomePersistRefusal.Describe(ws.GoldenID),
 		RemovalRefusal:     ws.RemovalRefusal.Describe(), RemovalGuarded: ws.GuardedRemoval(),
+		SuspendEndHolders: ws.Request == workspace.RequestSuspend && ws.RequestEndHolders,
+		SuspendHolders:    holdersWords(ws.SuspendHolders), SuspendEnded: holdersWords(ws.SuspendEnded),
 		Ref: ws.Ref, Clone: string(ws.Clone),
 		CloneRefusal: ws.CloneRefusal.Describe(ws.Repository, ws.Ref, ws.GoldenID),
 		Conversation: ws.Conversation, ConversationResumed: ws.ConversationResumed,
@@ -869,6 +877,21 @@ func workspaceResponse(ws *workspace.Workspace) WorkspaceResponse {
 		HomeUnsettled: workspace.DescribeHomeUnsettled(ws.HomeUnsettled),
 		CreatedAt:     stamp(ws.CreatedAt), UpdatedAt: stamp(ws.UpdatedAt), DestroyedAt: stamp(ws.DestroyedAt),
 		Previews: []PreviewURL{}}
+}
+
+// holdersWords is h as the API answers it, the guest's words, nil for none.
+func holdersWords(h *workspace.Holders) *WorkspaceHolders {
+	if h == nil || h.Empty() {
+		return nil
+	}
+
+	out := &WorkspaceHolders{Named: []WorkspaceHolder{}, More: h.More}
+	for _, one := range h.Named {
+		out.Named = append(out.Named, WorkspaceHolder{PID: one.PID, User: one.User, Command: one.Command,
+			Path: one.Path})
+	}
+
+	return out
 }
 
 // stamp is a ledger time as RFC 3339 in UTC, or as the ledger wrote it when it does
@@ -994,6 +1017,45 @@ func (a *API) forkWorkspace(w http.ResponseWriter, r *http.Request, g *webauth.G
 	}
 
 	ws, refused := a.workspaces.Fork(r.Context(), g, r.PathValue("id"), req)
+	if refused != nil {
+		a.writeRefusal(w, refused)
+
+		return
+	}
+
+	WriteJSON(w, http.StatusAccepted, ws)
+}
+
+// suspendWorkspace records a suspend, its body optional: none at all is a suspend ending no holders,
+// and one given is one JSON object, read as strictly as every other route's, never null.
+func (a *API) suspendWorkspace(w http.ResponseWriter, r *http.Request, g *webauth.Grant) {
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		a.writeRefusal(w, &Refusal{http.StatusBadRequest, CodeBadRequest, "the body could not be read whole"})
+
+		return
+	}
+
+	var req SuspendWorkspaceRequest
+
+	if len(body) > 0 {
+		if bytes.Equal(bytes.TrimSpace(body), []byte("null")) {
+			a.writeRefusal(w, &Refusal{http.StatusBadRequest, CodeBadRequest,
+				"the body is one JSON object, or none at all"})
+
+			return
+		}
+
+		r.Body = io.NopCloser(bytes.NewReader(body))
+
+		if refused := readBody(r, &req); refused != nil {
+			a.writeRefusal(w, refused)
+
+			return
+		}
+	}
+
+	ws, refused := a.workspaces.Suspend(r.Context(), g, r.PathValue("id"), req)
 	if refused != nil {
 		a.writeRefusal(w, refused)
 
