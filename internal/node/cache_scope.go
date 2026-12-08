@@ -229,14 +229,15 @@ func requestRunHint(r *http.Request) int64 {
 	return run
 }
 
-// hostPublishes says a completed job's content-addressed cache publishes: one keyed by a
-// pull request's ref (#1720) only for a succeeded job proved to write that ref, any other
-// only as the session's policy lets its default publish.
+// hostPublishes says a succeeded job's content-addressed cache publishes: one keyed by a
+// pull request's ref (#1720) only for a job proved to write that ref, any other only as the
+// session's policy lets its default publish. A failed job's completion publishes nothing
+// and never asks.
 func hostPublishes(
-	session *cacheSession, hv *hostVolume, succeeded, defaultAllowed bool, authority dispatch.CacheAuthority,
+	session *cacheSession, hv *hostVolume, defaultAllowed bool, authority dispatch.CacheAuthority,
 ) bool {
 	if hv.Ref != "" {
-		return succeeded && authorisesRefPublication(session, authority, hv.Ref)
+		return authorisesRefPublication(session, authority, hv.Ref)
 	}
 
 	return defaultAllowed

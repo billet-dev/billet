@@ -148,9 +148,9 @@ func sessionPathID(token string) string {
 
 // casVolume is the session's mounted volume of one kind, attaching it on first
 // use. ref is the pull request's merge ref the job was proved to run on, asked before
-// session.mu by casRef, and "" for any other (#1720): a Go volume is then keyed by it,
-// read from its newest generation, else the default branch's. Called with session.mu
-// held.
+// session.mu by casRef for a Go volume alone, and "" for any other (#1720): the volume is
+// then keyed by it, read from its newest generation, else the default branch's. Called
+// with session.mu held.
 func (s *CacheService) casVolume(
 	ctx context.Context, session *cacheSession, kind config.CacheKind, ref string,
 ) (*hostVolume, error) {
@@ -186,7 +186,7 @@ func (s *CacheService) casVolume(
 	key := s.cacheKeyFor(session, kind, "", "")
 	// A PULL REQUEST'S OWN REF, then the default branch's (#1720).
 	fallback := ""
-	if ref != "" && kind == config.CacheGo {
+	if ref != "" {
 		fallback, key = key, s.goRefKey(session, ref)
 	}
 	if s.blobStore() != nil {

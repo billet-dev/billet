@@ -3,9 +3,11 @@ package node
 import (
 	"bytes"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/junioryono/billet/internal/config"
@@ -191,21 +193,37 @@ func TestOnlyAProvedPullRequestsGoCacheIsKeyedByItsRef(t *testing.T) {
 }
 
 // THE JOB IS ASKED ABOUT ONLY UNTIL ITS VOLUME IS ATTACHED (#1720): a build asks by the
-// thousand, and its volume, once attached, holds its key.
+// thousand, and its volume, once attached, holds its key. A named run the plane cannot prove
+// the job from is the answer no session keeps, so it is the one a request would ask again.
 func TestAGoCacheAsksAboutItsJobOnlyUntilItsVolumeIsAttached(t *testing.T) {
 	t.Parallel()
 
 	storage := newRefStore(map[string]string{goDefaultKey: "g-main"})
-	service, _, token, _, reader := goRefService(t, storage, pullAuthority(pr7Ref))
+	service, _, token, _, _ := goRefService(t, storage, pullAuthority(pr7Ref))
+	plane := &hintedPlane{run: 31}
+	service.SetAuthorityReader(plane)
 
 	for i := range 5 {
-		if code := putObject(t, service, token, "object "+string(rune('a'+i))); code != http.StatusOK {
-			t.Fatalf("PUT %d = %d", i, code)
+		body := "object " + string(rune('a'+i))
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPut, "/v1/cas/go/cas/"+digestOf(body),
+			strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("X-Billet-Run", "99")
+
+		response := httptest.NewRecorder()
+		service.ServeHTTP(response, req)
+
+		if response.Code != http.StatusOK {
+			t.Fatalf("PUT %d = %d", i, response.Code)
 		}
 	}
 
-	if reader.asked != 1 {
-		t.Fatalf("asked about the job %d times; want once", reader.asked)
+	if !slices.Equal(plane.hints, []int64{99}) {
+		t.Fatalf("asked about the job naming runs %v; want once", plane.hints)
+	}
+
+	if !slices.Equal(storage.read, []string{goDefaultKey}) {
+		t.Fatalf("read %v; want the default branch's alone", storage.read)
 	}
 }
 
@@ -352,5 +370,30 @@ func TestAPullRequestsBazelCacheIsNotScopedByRef(t *testing.T) {
 
 	if reader.asked != 0 {
 		t.Fatalf("a Bazel volume asked about its job %d times", reader.asked)
+	}
+}
+
+// ONLY A VOLUME CLONED ACROSS KEYS IS ITS KEY'S FIRST GENERATION (#1720): a volume of its own
+// key whose pointer went before its publication is not published in its place, as it was
+// not before.
+func TestAVolumeWhoseOwnKeyWentIsNotPublishedAsItsFirst(t *testing.T) {
+	t.Parallel()
+
+	storage := &fakeCacheStore{current: "g1"}
+	service, _, token, instance := casService(t, provider.TrustTrusted, goBazelCache(), storage)
+
+	if code := putObject(t, service, token, "an object"); code != http.StatusOK {
+		t.Fatalf("PUT = %d", code)
+	}
+
+	storage.current = ""
+	finish(t, service, instance)
+
+	if err := service.RetryClosed(t.Context()); err != nil {
+		t.Logf("RetryClosed: %v", err)
+	}
+
+	if storage.published != 0 {
+		t.Fatalf("a volume of g1, its key's pointer gone, was published %d times", storage.published)
 	}
 }
