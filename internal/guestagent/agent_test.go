@@ -470,6 +470,11 @@ func TestSIGTERMBeforeAHelloStillSendsTheFinalBatch(t *testing.T) {
 		if len(hellos) != 2 || len(posts) != 1 || !posts[0].final || posts[0].batch.Seq != 1 {
 			t.Fatalf("%d hellos and %d posts, want 2 and the final alone", len(hellos), len(posts))
 		}
+		// THE LAST WALK COMES AFTER THE NODE'S ANSWER, so it keeps a sample: a walk
+		// before the answer keeps none.
+		if len(posts[0].batch.Processes) == 0 {
+			t.Error("the final batch, the first the node answered, carries no process sample")
+		}
 	})
 }
 

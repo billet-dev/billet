@@ -27,9 +27,6 @@ const (
 	// the one query the agent's last batch adds.
 	guestBatchType = "application/vnd.billet.guest-batch"
 	guestFinal     = "final=1"
-	// guestSchema is the schema of the report this node writes (guestreport, codec
-	// 1), which a batch's later schemas add nothing to.
-	guestSchema = guestreport.SchemaBase
 )
 
 // The limits the node holds whatever a guest sends.
@@ -188,7 +185,7 @@ func (s *CacheService) guestHello(w http.ResponseWriter, session *cacheSession) 
 	}
 
 	limits := guestLimits{
-		Schemas:    []int{guestreport.SchemaBase, guestreport.SchemaCases},
+		Schemas:    []int{guestreport.SchemaBase, guestreport.SchemaCases, guestreport.SchemaThreadIO},
 		IntervalMS: guestreport.BatchInterval.Milliseconds(),
 		MaxBody:    guestreport.MaxBatchBytes,
 	}
@@ -460,7 +457,7 @@ func (s *CacheService) encodeGuestReport(ctx context.Context, report *alloc.Gues
 
 	s.encodeGuestTests(report, decoded)
 
-	merged, err := guestreport.Merge(decoded)
+	merged, schema, err := guestreport.MergeSchema(decoded)
 	if err != nil {
 		return err
 	}
@@ -470,7 +467,10 @@ func (s *CacheService) encodeGuestReport(ctx context.Context, report *alloc.Gues
 		return err
 	}
 
-	report.Data, report.Schema = data, guestSchema
+	// THE REPORT'S SCHEMA SAYS WHAT ITS PROCESS ROWS ARE: SchemaThreadIO where its
+	// batches measured each process from its own threads, SchemaBase otherwise
+	// (SchemaCases adds nothing to a report).
+	report.Data, report.Schema = data, schema
 	report.DroppedBytes += past
 
 	// THE LEDGER'S OWN RULE FOR A VERSION, asked of the version alone: one the
@@ -506,7 +506,7 @@ func (s *CacheService) encodeGuestTests(report *alloc.GuestReport, batches []gue
 // apart. A batch is charged twice its own, for its place in an array that grows
 // by doubling.
 const (
-	batchBytes         = 2 * (8 + 16 + 8 + 8 + 5*24 + 2*8)
+	batchBytes         = 2 * (8 + 16 + 8 + 8 + 5*24 + 2*8 + 16)
 	sampleBytes        = 10 * 8
 	processSampleBytes = 8 + 24 + 5*8 + 8
 	processRowBytes    = 16 + 5*8
@@ -520,7 +520,7 @@ const (
 // decodedSize is about what b holds in memory once decoded: its fixed fields and
 // its text, without the allocator's own overhead.
 func decodedSize(b *guestreport.Batch) int {
-	n := batchBytes + len(b.AgentVersion) + len(b.Samples)*sampleBytes
+	n := batchBytes + len(b.AgentVersion) + len(b.ProcessIO) + len(b.Samples)*sampleBytes
 
 	for _, p := range b.Processes {
 		n += processSampleBytes + len(p.Rows)*processRowBytes
