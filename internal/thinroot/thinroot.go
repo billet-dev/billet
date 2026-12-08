@@ -84,6 +84,13 @@ type Disk struct {
 	// host's. A test steers it to write the host role's fixtures (#1497).
 	now func() time.Time
 
+	// directLoops hands each launch on the pool a direct-I/O loop over its volume rather
+	// than the volume itself (#1498, thinpool.AttachDirectLoop), so the guest's buffered
+	// writes reach the pool merged into whole blocks; set once, before the first launch
+	// (WithDirectLoops). A volume's loops are detached before its discard and removal
+	// whatever it is set to, so a setting turned off leaves none behind.
+	directLoops bool
+
 	// named is the pool as configured, unproved, which a disk without its pool reads
 	// only through Active (its table over the configured devices) and Observe, to
 	// tell whether the guests already on it lost writes; never to make anything.
@@ -1143,6 +1150,10 @@ func (d *Disk) prepareTrim(
 	ctx, cancel := context.WithTimeout(ctx, trimBound)
 	defer cancel()
 
+	// ITS LOOPS LET GO FIRST, one a crash left included: a loop still attached holds the
+	// device open, which PrepareDiscard refuses.
+	d.detachLoops(ctx, pool, v.Name)
+
 	// THE POOL JUDGED LAST, once the device is proved closed, right before its blocks
 	// go: an observation before the wait for the count could miss a pool that filled
 	// during it.
@@ -1205,6 +1216,8 @@ func (d *Disk) removeDiscarded(ctx context.Context, pool *thinpool.Pool, v thinp
 
 	ctx, cancel := context.WithTimeout(ctx, removeBound)
 	defer cancel()
+
+	d.detachLoops(ctx, pool, v.Name)
 
 	// THE POOL JUDGED RIGHT BEFORE THE ID, which holds the volume's blocks, goes.
 	judge := func() error { return d.beforeFreeing(ctx, pool, reg) }
@@ -1496,7 +1509,50 @@ func (d *Disk) cloneOnPool(
 		}
 	}
 
-	return "/dev/mapper/" + name, "", nil
+	return d.deviceOf(ctx, name), "", nil
+}
+
+// WithDirectLoops makes every later launch on the pool a direct-I/O loop over its volume
+// (#1498); called once, before the disk's first launch.
+func (d *Disk) WithDirectLoops() *Disk {
+	d.directLoops = true
+
+	return d
+}
+
+// deviceOf is the device a launch of the volume name is handed: a direct-I/O loop over it
+// where the disk makes them, or the volume. A loop that cannot be made costs only the merge,
+// so the launch takes the volume and it is said; one left attached unproved holds the volume
+// open, which its discard detaches.
+func (d *Disk) deviceOf(ctx context.Context, name string) string {
+	device := "/dev/mapper/" + name
+	if !d.directLoops {
+		return device
+	}
+
+	loop, err := d.pool.AttachDirectLoop(ctx, name)
+	if err != nil {
+		d.log.Warn("could not attach a direct-I/O loop over a root disk, so its guest writes the volume itself",
+			"volume", name, "error", err)
+
+		return device
+	}
+
+	return loop
+}
+
+// detachLoops detaches the loops over the volume name before anything of it goes (#1498): a
+// loop still attached holds the volume open, so its discard and removal are refused, which
+// is the proof the loop is gone; this lets the last close's detach happen at once.
+func (d *Disk) detachLoops(ctx context.Context, pool *thinpool.Pool, name string) {
+	if pool == nil {
+		return
+	}
+
+	if err := pool.DetachLoops(ctx, name); err != nil {
+		d.log.Warn("a loop over a removed root disk could not be let go yet; its blocks stay until it is",
+			"volume", name, "error", err)
+	}
 }
 
 // originFor is the recorded origin of generation, made and recorded if there is none. A
@@ -1680,6 +1736,8 @@ func (d *Disk) discardRoot(ctx context.Context, name, recorded string) error {
 			return err
 		}
 
+		// ITS LOOPS ARE THE PURGE'S TO LET GO (#1498), before it trims or removes the volume:
+		// the mark touches nothing on the pool.
 		d.kickPurge(ctx)
 	}
 
@@ -1710,6 +1768,8 @@ func (d *Disk) discardRoot(ctx context.Context, name, recorded string) error {
 // then its record.
 func (d *Disk) removeVolume(ctx context.Context, reg *thinpool.Registry, volume thinpool.Volume) error {
 	pool := d.pool
+	d.detachLoops(ctx, pool, volume.Name)
+
 	if err := pool.RemoveVolumeJudged(ctx, volume.ID, volume.Name, func() error {
 		return d.beforeFreeing(ctx, pool, reg)
 	}); err != nil {
@@ -1725,6 +1785,8 @@ func (d *Disk) removeVolume(ctx context.Context, reg *thinpool.Registry, volume 
 // pool's events cannot be judged goes to the store rather than fail on its own volume.
 func (d *Disk) removeFresh(ctx context.Context, reg *thinpool.Registry, volume thinpool.Volume) error {
 	pool := d.pool
+	d.detachLoops(ctx, pool, volume.Name)
+
 	if err := pool.RemoveVolumeJudged(ctx, volume.ID, volume.Name, func() error {
 		status, err := pool.Observe(ctx)
 		if err != nil {

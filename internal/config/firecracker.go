@@ -135,6 +135,11 @@ type RootPoolConfig struct {
 	// node makes new root disks in the site's store instead, 1-99; 0 is
 	// DefaultRootPoolFillLimit.
 	FillLimitPercent int `yaml:"fill_limit_percent,omitempty"`
+	// DirectLoops hands each guest a loop device with direct I/O over its root's volume
+	// instead of the volume (#1498): the host's writeback reaches the pool merged into
+	// whole blocks rather than as 4 KiB writes the pool copies a block for. Off, the
+	// default, a guest is handed the volume as it always was.
+	DirectLoops bool `yaml:"direct_loops,omitempty"`
 }
 
 // DefaultRootPoolFillLimit is the fill past which a node makes new root disks in
