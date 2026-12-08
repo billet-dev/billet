@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/junioryono/billet/internal/alloc"
 	"github.com/junioryono/billet/internal/config"
@@ -637,8 +638,14 @@ func (c *Controller) suspend(ctx context.Context, ws workspace.Workspace) error 
 			return err
 		}
 
-		return c.alloc.AbortSuspendHeld(ctx, ws.ID, current.Epoch, gen.ID, true, res.Error,
-			holdersFrom(res.Workspace.Holders))
+		if err := c.alloc.AbortSuspendHeld(ctx, ws.ID, current.Epoch, gen.ID, true, res.Error,
+			holdersFrom(res.Workspace.Holders)); err != nil {
+			return err
+		}
+
+		c.noteSuspendRefused(ws, res.Workspace.AbortedFor)
+
+		return nil
 	}
 
 	if !res.OK || res.Workspace.Generation == nil {
@@ -1867,4 +1874,117 @@ func (c *Controller) firstLeftAlone(store, builder string) bool {
 	c.leftAlone[key] = true
 
 	return true
+}
+
+// agentRetryAfter is how long after a suspension its guest refused because the coding agent did
+// not end in time it is asked again (#1682): an agent whose start had just finished, the one
+// measured case, has ended by then.
+const agentRetryAfter = 30 * time.Second
+
+// agentRetry is a suspension asked again once: when, by whom and how its request was made, and
+// whether it was asked again already.
+type agentRetry struct {
+	due        time.Time
+	by         string
+	endHolders bool
+	asked      bool
+}
+
+// noteSuspendRefused asks ws's suspension again once, a little later, when its guest refused it for
+// the coding agent and no retry of it is held: a refusal of the retry itself asks nothing more, and
+// retrySuspends forgets the retry once it was answered either way.
+func (c *Controller) noteSuspendRefused(ws workspace.Workspace, why string) {
+	if why != nodeapi.AbortedForAgent {
+		return
+	}
+
+	c.retryMu.Lock()
+	defer c.retryMu.Unlock()
+
+	if _, held := c.agentRetries[ws.ID]; held {
+		return
+	}
+
+	if c.agentRetries == nil {
+		c.agentRetries = map[string]agentRetry{}
+	}
+
+	c.agentRetries[ws.ID] = agentRetry{due: c.now().Add(agentRetryAfter), by: ws.RequestedBy,
+		endHolders: ws.RequestEndHolders}
+	c.log.Info("a suspension was refused because its workspace's coding agent did not end in time; it is "+
+		"asked again once", "workspace", ws.ID, "after", agentRetryAfter)
+}
+
+// retrySuspends asks again each suspension due its one retry, while its workspace still runs with
+// no other request, and forgets each one that was answered or overtaken.
+func (c *Controller) retrySuspends(ctx context.Context) error {
+	c.retryMu.Lock()
+	ids := make([]string, 0, len(c.agentRetries))
+	for id := range c.agentRetries {
+		ids = append(ids, id)
+	}
+	c.retryMu.Unlock()
+
+	var errs []error
+
+	for _, id := range ids {
+		c.retryMu.Lock()
+		r, ok := c.agentRetries[id]
+		c.retryMu.Unlock()
+
+		if !ok {
+			continue
+		}
+
+		ws, err := c.alloc.Workspace(ctx, id)
+		if err != nil {
+			if errors.Is(err, alloc.ErrWorkspaceNotFound) {
+				c.forgetRetry(id)
+			} else {
+				errs = append(errs, err)
+			}
+
+			continue
+		}
+
+		switch {
+		case r.asked:
+			// ITS RETRY WAS ANSWERED once its request is gone: a refusal said so already, and a
+			// suspension carried out needs nothing more.
+			if ws.Request != workspace.RequestSuspend {
+				c.forgetRetry(id)
+			}
+		case ws.State != workspace.StateRunning || ws.Request != "":
+			// OVERTAKEN: its owner or an operator asked something else, or it is no longer running.
+			c.forgetRetry(id)
+		case c.now().Before(r.due):
+		default:
+			if err := c.alloc.RequestSuspend(ctx, id, r.by, r.endHolders); err != nil {
+				// A REFUSAL IS A WORKSPACE OVERTAKEN since it was read, and asks nothing again.
+				c.forgetRetry(id)
+
+				if !errors.Is(err, alloc.ErrWorkspaceRefused) {
+					errs = append(errs, fmt.Errorf("ask workspace %s's suspension again: %w", id, err))
+				}
+
+				continue
+			}
+
+			c.retryMu.Lock()
+			if cur, ok := c.agentRetries[id]; ok {
+				cur.asked = true
+				c.agentRetries[id] = cur
+			}
+			c.retryMu.Unlock()
+		}
+	}
+
+	return errors.Join(errs...)
+}
+
+// forgetRetry forgets id's retry.
+func (c *Controller) forgetRetry(id string) {
+	c.retryMu.Lock()
+	delete(c.agentRetries, id)
+	c.retryMu.Unlock()
 }

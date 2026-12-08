@@ -152,6 +152,12 @@ type Controller struct {
 	aloneMu   sync.Mutex
 	leftAlone map[string]bool
 
+	// agentRetries is each workspace whose suspension its guest refused because the coding agent
+	// did not end in time (#1682), asked again once a little later: this process's own, so a
+	// restart forgoes a retry, which refuses nothing.
+	retryMu      sync.Mutex
+	agentRetries map[string]agentRetry
+
 	wire       Wire
 	deployment string
 	log        *slog.Logger
@@ -1641,7 +1647,7 @@ func (c *Controller) Pass(ctx context.Context) error {
 	errs := []error{
 		c.renewTokens(ctx), c.renewHomes(ctx), c.goldens(ctx), c.fingerprints(ctx), c.workspaces(ctx),
 		c.computes(ctx), c.renewTokens(ctx), c.renewHomes(ctx), c.revokeHomes(ctx), c.clones(ctx), c.views(ctx),
-		c.idle(ctx), c.probeHomes(ctx),
+		c.idle(ctx), c.probeHomes(ctx), c.retrySuspends(ctx),
 	}
 
 	// THE SWEEP RUNS ON ITS OWN INTERVAL WHETHER OR NOT EVERY STORE ANSWERED, so a
