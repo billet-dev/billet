@@ -31,6 +31,7 @@ Each invariant below is one line here and stated in full, with the incident or m
 - **The role keeps needrestart away from billet's services.**
 - **cephadm.log has one rotation rule, ceph-common's.**
 - **The role holds each OSD's memory at a number the inventory states, never cephadm's autotune (#756).**
+- **The role links another Firecracker only once billet says no suspension on the node would be stranded (#514).**
 - **The role keeps LVM's scans off the RBD and NBD devices the host maps (#922).**
 - **The role never bootstraps a new Ceph cluster on a host whose drives hold a cluster's OSDs, or whose drives it could not read (#1574).**
 - **The role starts a restored cluster by its daemons, after catching its monitor's store up from the OSDs, and runs a node host's backup only when asked (#1574).**

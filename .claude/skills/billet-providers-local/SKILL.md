@@ -59,6 +59,7 @@ Each invariant below is one line here and stated in full, with the incident or m
 - **A suspension's guest barrier is journalled before every change, freezes all but one kept list, names or ends the home's holders, and releases only what it owns, its home proved mounted first (#514).**
 - **A teardown gives a root disk what its jail's suspension records say, and never the trash while it carries a suspension; a generation's record is written once and is what complete means (#514).**
 - **A suspension's capture is written only to its scratch, mounted by descriptor inside its VMM's mount namespace, and undone only on proof its record is not in place (#514).**
+- **A suspension a host change would strand is read from the node's own records and held at the role's relink of Firecracker, never at the guard (#514, ADR-059).**
 - **A resume spends its generation only after every proof that can refuse it, and wakes its guest only once it holds what it held (#514, `resume.go`).**
 - **The claims lock is waited for within its caller's context, never past it (#1266).**
 - **A capture names its generation, and records it in the builder's jail, before it asks for it (#1267).**
