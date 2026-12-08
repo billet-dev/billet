@@ -12,7 +12,7 @@ import (
 const closeGoldenRequest = `-- name: CloseGoldenRequest :execrows
 UPDATE golden_requests
    SET state = $1, decided_by = CASE WHEN decided_by = '' THEN $2 ELSE decided_by END,
-       decided_at = $3, detail = $4
+       decided_at = CASE WHEN decided_by = '' THEN $3 ELSE decided_at END, detail = $4
  WHERE id = $5 AND state = $6
 `
 
@@ -25,8 +25,8 @@ type CloseGoldenRequestParams struct {
 	FromState string
 }
 
-// A request moved from exactly the state it was read in to one that ends it; who decided it is
-// kept when its approval already said.
+// A request moved from exactly the state it was read in to one that ends it; who decided it, and
+// when, are kept when its approval already said.
 func (q *Queries) CloseGoldenRequest(ctx context.Context, arg CloseGoldenRequestParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, closeGoldenRequest,
 		arg.ToState,
@@ -44,7 +44,7 @@ func (q *Queries) CloseGoldenRequest(ctx context.Context, arg CloseGoldenRequest
 
 const countGoldenRequestsOfRepositorySince = `-- name: CountGoldenRequestsOfRepositorySince :one
 SELECT CAST(COUNT(*) AS BIGINT) FROM golden_requests
- WHERE repository_id = $1 AND requested_at >= $2
+ WHERE repository_id = $1 AND requested_at >= $2 AND state <> 'cancelled'
 `
 
 type CountGoldenRequestsOfRepositorySinceParams struct {
@@ -52,6 +52,8 @@ type CountGoldenRequestsOfRepositorySinceParams struct {
 	Since        string
 }
 
+// A repository's requests in a day, withdrawals left out: one writer's asks and cancels cannot
+// shut every other writer out, and their own count still holds them.
 func (q *Queries) CountGoldenRequestsOfRepositorySince(ctx context.Context, arg CountGoldenRequestsOfRepositorySinceParams) (int64, error) {
 	row := q.db.QueryRowContext(ctx, countGoldenRequestsOfRepositorySince, arg.RepositoryID, arg.Since)
 	var column_1 int64

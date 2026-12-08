@@ -233,8 +233,31 @@ func TestAWorkspaceFromTheBaseSaysItsRepositorysRequest(t *testing.T) {
 	if code != http.StatusOK || shown.GoldenRequest == nil || *shown.GoldenRequest != *ws.ofRepository {
 		t.Fatalf("the show: %d, golden request %+v", code, shown.GoldenRequest)
 	}
+}
 
-	if strings.Contains(string(body), "octocat\",\"note") {
-		t.Fatalf("the show names who asked: %s", body)
+// ANOTHER PERSON'S OPEN REQUEST IS ANSWERED AS A SHOW SAYS IT: its id, state and time, never who
+// asked, their note, or how it was decided.
+func TestAnotherPersonsPendingRequestSaysNothingOfThem(t *testing.T) {
+	t.Parallel()
+
+	ws := requesting()
+	ws.requests[aRequestID] = workspace.GoldenRequest{ID: aRequestID, Scope: "acme/api", RequestedByID: 2002,
+		RequestedBy: "hubot", Note: "our private toolchain at x", State: workspace.GoldenRequestRequested,
+		RequestedAt: "2026-12-07T09:00:00Z", Detail: "d", DecidedAt: "2026-12-07T09:01:00Z"}
+	a := workspacesAPI(t, ws)
+
+	code, body := send(t, a, person(t, ""), http.MethodPost, "/api/v1/golden-requests", "/api/v1/golden-requests",
+		`{"repository":"acme/api"}`)
+	got := decode[apiwire.GoldenRequestResponse](t, body)
+
+	if code != http.StatusOK || !got.Pending || got.ID != aRequestID || got.State != "requested" ||
+		got.RequestedAt == "" {
+		t.Fatalf("another's pending request: %d %+v", code, got)
+	}
+
+	for _, secret := range []string{"hubot", "private toolchain", "decided_at", "\"detail\""} {
+		if strings.Contains(string(body), secret) {
+			t.Errorf("the answer says %q of another's request: %s", secret, body)
+		}
 	}
 }

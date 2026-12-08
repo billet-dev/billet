@@ -90,7 +90,15 @@ func (o *WorkspaceOps) RequestGolden(ctx context.Context, g *webauth.Grant, req 
 		return GoldenRequestResponse{}, asRefusal(err)
 	}
 
-	return GoldenRequestResponse{GoldenRequest: goldenRequestOf(&r), Pending: pending}, nil
+	answer := goldenRequestOf(&r)
+
+	// ANOTHER PERSON'S OPEN REQUEST IS ANSWERED AS A SHOW SAYS IT: its id, state and when it was
+	// asked, never who asked, their words, or how it was decided.
+	if pending && r.RequestedByID != owner.ID {
+		answer = GoldenRequest{ID: r.ID, Repository: r.Scope, State: string(r.State), RequestedAt: r.RequestedAt}
+	}
+
+	return GoldenRequestResponse{GoldenRequest: answer, Pending: pending}, nil
 }
 
 // GoldenRequests is the caller's own requests, newest first.

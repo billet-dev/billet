@@ -462,7 +462,7 @@ func (r *Rebuilds) ask(ctx context.Context, settings config.GoldenSettings, w wa
 	switch {
 	case err != nil && ctx.Err() != nil:
 		return ctx.Err()
-	case err != nil && (github.Undecided(err) || errors.Is(err, ErrReadElsewhere)):
+	case err != nil && AdmissionWaits(err):
 		r.waitUntil[row.RepositoryID] = now.Add(settings.Poll)
 		r.log.Info("a golden's rebuild waits: GitHub could not tell", "repository", g.Scope, "error", err)
 
@@ -642,20 +642,24 @@ func (r *Rebuilds) requests(ctx context.Context, settings config.GoldenSettings)
 		switch {
 		case err != nil && ctx.Err() != nil:
 			return ctx.Err()
-		case err != nil && (github.Undecided(err) || errors.Is(err, ErrReadElsewhere) ||
-			errors.Is(err, alloc.ErrNoCapacity)):
+		case err != nil && (AdmissionWaits(err) || errors.Is(err, alloc.ErrNoCapacity)):
 			r.requestWaits[req.ID] = now.Add(settings.Poll)
 			r.log.Info("a pre-approved request for a first golden waits", "request", req.ID, "repository",
 				req.Scope, "reason", err)
 		case errors.Is(err, alloc.ErrHasGolden):
 			// SETTLED NEXT PASS, as answered by the golden published since it was asked.
 		case err != nil && errors.Is(err, alloc.ErrWorkspaceRefused):
-			if _, err := r.alloc.RefuseGoldenRequest(ctx, req.ID, "pre-approval", err.Error()); err != nil {
-				errs = append(errs, err)
+			refused, rerr := r.alloc.RefuseGoldenRequest(ctx, req.ID, "pre-approval", err.Error())
+			if rerr != nil {
+				errs = append(errs, rerr)
 			}
 
-			r.log.Warn("a pre-approved request for a first golden was refused", "request", req.ID,
-				"repository", req.Scope, "detail", err)
+			// ONLY A REFUSAL RECORDED IS SAID: one cancelled or approved meanwhile was refused by
+			// nobody.
+			if refused {
+				r.log.Warn("a pre-approved request for a first golden was refused", "request", req.ID,
+					"repository", req.Scope, "detail", err)
+			}
 		case err != nil:
 			r.requestWaits[req.ID] = now.Add(settings.Poll)
 			errs = append(errs, err)

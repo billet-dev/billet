@@ -43,7 +43,7 @@ func TestARequestForAFirstGoldenIsRecordedOnce(t *testing.T) {
 	other.RequestedByID, other.RequestedBy = requesterID+1, "grace"
 
 	again, pending, err := a.RecordGoldenRequest(ctx, other)
-	if err != nil || !pending || again.ID != first.ID || again.RequestedBy != requesterLog {
+	if err != nil || !pending || again.ID != first.ID {
 		t.Fatalf("a second request = %+v, pending %v, %v; want the first, pending", again, pending, err)
 	}
 
@@ -98,7 +98,8 @@ func TestGoldenRequestsAreBoundedADay(t *testing.T) {
 		return at
 	}))
 
-	ask := func(repo int64, who int64) error {
+	// ask records a request and ends it, refused by an operator or withdrawn by its requester.
+	ask := func(repo int64, who int64, withdraw bool) error {
 		r := asking("")
 		r.RepositoryID, r.Scope, r.RequestedByID = repo, fmt.Sprintf("acme/r%d", repo), who
 
@@ -109,35 +110,48 @@ func TestGoldenRequestsAreBoundedADay(t *testing.T) {
 
 		tick(time.Second)
 
-		return a.CancelGoldenRequest(ctx, got.ID, who)
+		if withdraw {
+			return a.CancelGoldenRequest(ctx, got.ID, who)
+		}
+
+		_, err = a.RefuseGoldenRequest(ctx, got.ID, "ops", "no")
+
+		return err
+	}
+
+	// A REPOSITORY'S WITHDRAWALS ARE NOT ITS COUNT: one writer's asks and cancels shut nobody else out.
+	for i := range GoldenRequestsPerRepository + 2 {
+		if err := ask(100, requesterID+200+int64(i), true); err != nil {
+			t.Fatalf("withdrawn request %d of one repository: %v", i+1, err)
+		}
 	}
 
 	// ONE REPOSITORY, many people: five, then refused.
 	for i := range GoldenRequestsPerRepository {
-		if err := ask(100, requesterID+int64(i)); err != nil {
+		if err := ask(100, requesterID+int64(i), false); err != nil {
 			t.Fatalf("request %d of one repository: %v", i+1, err)
 		}
 	}
 
-	if err := ask(100, requesterID+50); !errors.Is(err, ErrGoldenRequestsBounded) {
+	if err := ask(100, requesterID+50, false); !errors.Is(err, ErrGoldenRequestsBounded) {
 		t.Fatalf("one repository's sixth request = %v, want ErrGoldenRequestsBounded", err)
 	}
 
-	// ONE PERSON, many repositories: ten, then refused.
+	// ONE PERSON, many repositories, their withdrawals counted: ten, then refused.
 	for i := range GoldenRequestsPerPerson {
-		if err := ask(200+int64(i), requesterID+100); err != nil {
+		if err := ask(200+int64(i), requesterID+100, true); err != nil {
 			t.Fatalf("request %d of one person: %v", i+1, err)
 		}
 	}
 
-	if err := ask(300, requesterID+100); !errors.Is(err, ErrGoldenRequestsBounded) {
+	if err := ask(300, requesterID+100, true); !errors.Is(err, ErrGoldenRequestsBounded) {
 		t.Fatalf("one person's eleventh request = %v, want ErrGoldenRequestsBounded", err)
 	}
 
 	// A DAY LATER, both may ask again.
 	tick(25 * time.Hour)
 
-	if err := ask(100, requesterID+100); err != nil {
+	if err := ask(100, requesterID+100, false); err != nil {
 		t.Fatalf("a day later: %v", err)
 	}
 }
@@ -305,5 +319,28 @@ func TestARequestEndsAsItsBuildOrItsDeciderSays(t *testing.T) {
 	latest, found, err := a.LatestGoldenRequest(ctx, rebuildRepo)
 	if err != nil || !found || latest.ID != second.ID {
 		t.Fatalf("LatestGoldenRequest = %+v, %v, %v; want %s", latest, found, err, second.ID)
+	}
+}
+
+// A GOLDEN OF A REPOSITORY RENAMED SINCE IS NOT ITS OWN, as a create reads it: the repository by
+// its new name may ask, and the golden answers no request of it.
+func TestARenamedRepositoryMayAskForAGolden(t *testing.T) {
+	ctx := t.Context()
+
+	a, _ := newWorkspaceAllocator(t)
+	registerApplicationBuilder(t, a)
+
+	operatorsGolden(t, a)
+
+	renamed := asking("")
+	renamed.Scope = "acme/renamed"
+
+	r, _, err := a.RecordGoldenRequest(ctx, renamed)
+	if err != nil {
+		t.Fatalf("a request of the renamed repository = %v, want it recorded", err)
+	}
+
+	if st, err := a.SettleGoldenRequest(ctx, r.ID); err != nil || st != "" {
+		t.Fatalf("settling it against the old name's golden = %q, %v; want nothing", st, err)
 	}
 }

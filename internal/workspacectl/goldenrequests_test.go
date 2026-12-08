@@ -283,3 +283,52 @@ func TestARequestAnsweredMeanwhileIsNotBuiltAgain(t *testing.T) {
 		t.Fatalf("an answered request was admitted again: %d declaration reads", n-reads)
 	}
 }
+
+// A FAILURE TO ASK GITHUB IS NOT ITS NO: an admission that could not read the declaration, for a
+// reason GitHub never gave, waits; GitHub's definite answers are refused.
+func TestAnAdmissionGitHubWasNotAskedWaits(t *testing.T) {
+	t.Parallel()
+
+	local := errors.New("read the workspaces App's key: input/output error")
+
+	for name, tc := range map[string]struct {
+		err   error
+		waits bool
+	}{
+		"a local failure":        {fmt.Errorf("%w: %w: x: %w", alloc.ErrWorkspaceRefused, ErrNotAsked, local), true},
+		"could-not-tell":         {fmt.Errorf("%w: %w", alloc.ErrWorkspaceRefused, github.ErrTokenUnavailable), true},
+		"a rename between reads": {fmt.Errorf("%w: %w", alloc.ErrWorkspaceRefused, ErrReadElsewhere), true},
+		"a file GitHub refuses": {fmt.Errorf("%w: %w: %w", alloc.ErrWorkspaceRefused, ErrNotAsked,
+			github.ErrFileRefused), false},
+		"a repository not reached": {fmt.Errorf("%w: %w: %w", alloc.ErrWorkspaceRefused, ErrNotAsked,
+			github.ErrNotCovered), false},
+		"the configuration's no": {fmt.Errorf("%w: image x is not in golden_images", alloc.ErrWorkspaceRefused), false},
+		"none":                   {nil, false},
+	} {
+		if got := AdmissionWaits(tc.err); got != tc.waits {
+			t.Errorf("%s: AdmissionWaits = %v, want %v", name, got, tc.waits)
+		}
+	}
+
+	// THROUGH THE LOOP: a pre-approved request whose declaration could not be read stays requested.
+	h := newNetworkHarness(t, ceiling)
+	h.cfg.Goldens = &config.WorkspaceGoldensConfig{PreApproved: []config.GoldenPreApproval{
+		{Repository: netRepository, Image: netImage, VCPU: 2, Memory: 4 * config.GiB}}}
+
+	r, _, err := h.req.RequestGolden(t.Context(), asked(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	h.access.mu.Lock()
+	h.access.goldenErr = local
+	h.access.mu.Unlock()
+
+	if err := requestLoop(t, h).Pass(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := requestOf(t, h, r.ID); got.State != workspace.GoldenRequestRequested {
+		t.Fatalf("a request GitHub was not asked about is %s (%q), want still requested", got.State, got.Detail)
+	}
+}

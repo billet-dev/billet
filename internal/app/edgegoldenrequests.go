@@ -76,8 +76,12 @@ func (e *edgeWorkspaces) RepositoryGoldenRequest(ctx context.Context, ws workspa
 		return &api.RepositoryGoldenRequest{Requestable: true}
 	}
 
+	// ASKED AGAIN only after one that did not build: a built one's golden is the repository's.
+	requestable := r.State == workspace.GoldenRequestRefused || r.State == workspace.GoldenRequestFailed ||
+		r.State == workspace.GoldenRequestCancelled
+
 	return &api.RepositoryGoldenRequest{ID: r.ID, State: string(r.State), RequestedAt: r.RequestedAt,
-		Requestable: !r.State.Open()}
+		Requestable: requestable}
 }
 
 // goldenRequestRefusal is a request's error as the API answers it: the ledger's own refusals in

@@ -8,6 +8,7 @@ import (
 
 	"github.com/junioryono/billet/internal/alloc"
 	"github.com/junioryono/billet/internal/api"
+	"github.com/junioryono/billet/internal/config"
 	"github.com/junioryono/billet/internal/workspace"
 )
 
@@ -65,5 +66,23 @@ func TestAShowSaysItsRepositorysRequest(t *testing.T) {
 
 	if got := e.RepositoryGoldenRequest(t.Context(), ws); got == nil || got.State != "cancelled" || !got.Requestable {
 		t.Fatalf("with one withdrawn, a show says %+v, want it and requestable", got)
+	}
+
+	// A BUILT ONE IS NOT ASKED AGAIN: its golden is the repository's.
+	built, _, err := a.RecordGoldenRequest(t.Context(), workspace.GoldenRequest{RepositoryID: 7777,
+		Scope: "acme/web", RequestedByID: 1001, RequestedBy: "octocat"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	g := publishedGolden(t, ctl, a, alloc.GoldenBuildRequest{Scope: "acme/web", RepositoryID: 7777, Image: "img",
+		VCPU: 2, Memory: 4 * config.GiB, RequestedBy: "test"})
+
+	if st, err := a.SettleGoldenRequest(t.Context(), built.ID); err != nil || st != workspace.GoldenRequestBuilt {
+		t.Fatalf("settling against golden %s = %q, %v", g.ID, st, err)
+	}
+
+	if got := e.RepositoryGoldenRequest(t.Context(), ws); got == nil || got.State != "built" || got.Requestable {
+		t.Fatalf("with one built, a show says %+v, want it and not requestable", got)
 	}
 }

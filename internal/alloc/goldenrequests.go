@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -79,7 +80,7 @@ func (a *Allocator) RecordGoldenRequest(ctx context.Context, req workspace.Golde
 			return nil
 		}
 
-		if golden, err := publishedOwnGoldenTx(ctx, q, req.RepositoryID); err != nil {
+		if golden, err := publishedOwnGoldenTx(ctx, q, req.RepositoryID, req.Scope); err != nil {
 			return err
 		} else if golden != "" {
 			return fmt.Errorf("%w: %s has golden %s published; a workspace of it starts from that", ErrHasGolden,
@@ -133,16 +134,18 @@ func (a *Allocator) RecordGoldenRequest(ctx context.Context, req workspace.Golde
 	return out, pending, err
 }
 
-// publishedOwnGoldenTx is a published golden of the repository by GitHub's id, or empty for
-// none.
-func publishedOwnGoldenTx(ctx context.Context, q state.ReadOps, repositoryID int64) (string, error) {
+// publishedOwnGoldenTx is a published golden of the repository, by GitHub's id and its name as a
+// create matches one (workspacectl's newestGolden), or empty for none: a golden of a repository
+// renamed since is not one a workspace of it starts from, so it answers no request either.
+func publishedOwnGoldenTx(ctx context.Context, q state.ReadOps, repositoryID int64, scope string) (string, error) {
 	published, err := q.ListPublishedGoldens(ctx)
 	if err != nil {
 		return "", fmt.Errorf("alloc: list the published goldens: %w", err)
 	}
 
 	for i := range published {
-		if published[i].Kind == string(workspace.GoldenRepository) && published[i].RepositoryID == repositoryID {
+		if published[i].Kind == string(workspace.GoldenRepository) && published[i].RepositoryID == repositoryID &&
+			strings.EqualFold(published[i].Scope, scope) {
 			return published[i].ID, nil
 		}
 	}
@@ -279,7 +282,7 @@ func (a *Allocator) ApproveGoldenRequest(ctx context.Context, id string, req Gol
 
 		// A GOLDEN PUBLISHED SINCE, by an operator's own build say, answers the request: it is
 		// closed by the settle, never built a second time.
-		if other, err := publishedOwnGoldenTx(ctx, q, req.RepositoryID); err != nil {
+		if other, err := publishedOwnGoldenTx(ctx, q, req.RepositoryID, r.Scope); err != nil {
 			return err
 		} else if other != "" {
 			return fmt.Errorf("%w: %s has golden %s published since it was asked", ErrHasGolden, req.Scope, other)
@@ -357,7 +360,7 @@ func (a *Allocator) SettleGoldenRequest(ctx context.Context, id string) (workspa
 
 		switch from {
 		case workspace.GoldenRequestRequested:
-			other, err := publishedOwnGoldenTx(ctx, q, r.RepositoryID)
+			other, err := publishedOwnGoldenTx(ctx, q, r.RepositoryID, r.Scope)
 			if err != nil || other == "" {
 				return err
 			}
