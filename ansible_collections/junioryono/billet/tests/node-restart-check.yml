@@ -599,6 +599,10 @@
     billet_gate_verdict_cases:
       - {name: keep, raw: {rc: 0, stdout: "{{ billet_gate_keep }}\n"}, changed: false}
       - {name: restart, raw: {rc: 0, stdout: "{{ billet_gate_restart }}\n"}, changed: true}
+      # A RELEASE BEFORE #1650 ANSWERS KEEP IN ITS OWN WORDS, and a converge asks the billet
+      # installed; the dry run's keep, on stdin, is not the real run's.
+      - {name: an-earlier-release-keep, raw: {rc: 0, stdout: '{"schema":1,"verdict":"keep","why":"only [tiers nodes] changed, which no running node reads"}'}, changed: false}
+      - {name: a-stdin-keep, raw: {rc: 0, stdout: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/fixtures/node-config-change/keep-stdin.json') }}"}, changed: true}
       - {name: keep-from-a-failed-call, raw: {rc: 1, stdout: "{{ billet_gate_keep }}"}, changed: true}
       - {name: keep-truncated, raw: {rc: 0, stdout: "{{ billet_gate_keep[:-2] }}"}, changed: true}
       - {name: keep-then-more, raw: {rc: 0, stdout: "{{ billet_gate_keep }} {}"}, changed: true}
@@ -666,3 +670,117 @@
       ansible.builtin.file:
         path: "{{ billet_gate_verdict_root.path }}"
         state: absent
+
+# A DRY RUN PREDICTS WHAT THE CONVERGE DOES TO THE NODE (#1650): through a real
+# --check, the verdict task hands the rendering to the installed billet on its
+# standard input, writing nothing, and the prediction weighs its word with the
+# converge's other causes: drain, restart, no drain or could not tell. A release
+# that cannot read `-`, an answerer that does not know the verb, no answerer and
+# an upgrade not yet decided are could-not-tell, never no drain.
+- name: Prove a dry run predicts whether the converge drains the node
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    billet_gate_prediction_rendering: {node: {name: gate-node, provider: docker, max_vcpu: 7}}
+    billet_gate_prediction_cases:
+      - {name: keep, answer: keep, predicted: no drain, asked: true}
+      - {name: restart, answer: restart, predicted: drain, asked: true}
+      - {name: a-release-that-cannot-read-stdin, answer: older, predicted: could not tell, asked: true}
+      - {name: a-release-without-the-verb, answer: absent, predicted: could not tell, asked: true}
+      - {name: a-file-keep-is-not-a-stdin-keep, answer: filekeep, predicted: could not tell, asked: true}
+      - {name: a-keep-from-a-failed-call, answer: failedkeep, predicted: could not tell, asked: true}
+      - {name: no-answerer, answerer: false, predicted: could not tell, asked: false}
+      - {name: no-change, preview_changed: false, predicted: no drain, asked: false}
+      # THE CONVERGE'S OTHER CAUSES, which billet's keep for the configuration says
+      # nothing of (review of #1650): a drain owed, a changed unit, a binary upgrade,
+      # and one a dry run cannot decide.
+      - {name: a-keep-beside-a-drain-owed, answer: keep, owed: /var/lib/billet/node-drain-owed, predicted: drain, asked: true}
+      - {name: a-keep-beside-a-changed-unit, answer: keep, unit_changed: true, predicted: drain, asked: true}
+      - {name: a-keep-beside-a-changed-unit-on-a-node-that-hands-off, answer: keep, unit_changed: true, stop: handoff, predicted: restart, asked: true}
+      - {name: no-change-beside-a-changed-environment, preview_changed: false, environment: true, predicted: drain, asked: false}
+      - {name: a-keep-beside-a-binary-upgrade, answer: keep, upgrade: true, predicted: drain, asked: true}
+      - {name: a-keep-beside-an-undecided-upgrade, answer: keep, upgrade_unknown: true, predicted: could not tell, asked: true}
+      - {name: a-drain-owed-beside-an-undecided-upgrade, answer: keep, owed: /var/lib/billet/node-drain-owed, upgrade_unknown: true, predicted: drain, asked: true}
+      - {name: a-restart-beside-a-changed-unit, answer: restart, unit_changed: true, predicted: drain, asked: true}
+      - {name: a-keep-beside-a-network-that-needs-a-drain, answer: keep, network: true, predicted: drain, asked: true}
+      - {name: a-keep-beside-a-planned-endpoint-migration, answer: keep, endpoint: true, predicted: drain, asked: true}
+      # A DRAIN REQUEST LEFT ON THE NODE'S STOP decides what kind a stop is, and starts
+      # none: alone, the converge withdraws it and stops nothing.
+      - {name: a-keep-beside-a-drain-request-left, answer: keep, request: true, predicted: no drain, asked: true}
+      - {name: a-changed-unit-on-a-node-that-hands-off-with-a-request-left, answer: keep, unit_changed: true, stop: handoff, request: true, predicted: drain, asked: true}
+      - {name: a-keep-beside-firecracker-not-installed, answer: keep, firecracker_present: false, predicted: drain, asked: true}
+      - {name: a-keep-beside-firecracker-links-changed, answer: keep, links_changed: true, predicted: drain, asked: true}
+      - {name: a-keep-on-a-node-that-hands-off, answer: keep, stop: handoff, predicted: no drain, asked: true}
+      # A NODE THIS CONVERGE WILL NOT RUN is drained only if it runs; the gate host
+      # runs none, and a node prepared for `billet join` is not the role's to stop.
+      - {name: a-node-that-will-not-run-and-is-not-running, should_run: false, predicted: no drain, asked: false}
+      - {name: a-node-that-will-not-run-and-is-running, should_run: false, active: active, predicted: drain, asked: false}
+      - {name: a-node-that-will-not-run-whose-state-is-unknown, should_run: false, active: unknown, predicted: could not tell, asked: false}
+      - {name: a-node-prepared-for-a-join, should_run: false, prepare_only: true, predicted: no drain, asked: false}
+  tasks:
+    - name: Create the case directory
+      ansible.builtin.tempfile:
+        state: directory
+        suffix: -node-config-prediction
+      register: billet_gate_prediction_root
+
+    - name: Exercise the dry run's prediction
+      block:
+        - name: Create the configuration directory
+          ansible.builtin.file:
+            path: "{{ billet_gate_prediction_root.path }}/etc"
+            state: directory
+            mode: "0755"
+
+        - name: Install the configuration the node runs on
+          ansible.builtin.copy:
+            dest: "{{ billet_gate_prediction_root.path }}/etc/billet.yaml"
+            content: "node:\n  name: gate-node\n"
+            mode: "0600"
+
+        - name: Create the scripted systemctl's directory
+          ansible.builtin.file:
+            path: "{{ billet_gate_prediction_root.path }}/bin"
+            state: directory
+            mode: "0755"
+
+        - name: Install the scripted systemctl, which answers is-active from the case
+          ansible.builtin.copy:
+            dest: "{{ billet_gate_prediction_root.path }}/bin/systemctl"
+            mode: "0755"
+            content: |
+              #!/bin/sh
+              [ "$1" = is-active ] || { echo "the scripted systemctl answers is-active alone, not $*" >&2; exit 2; }
+              state=$(cat '{{ billet_gate_prediction_root.path }}/is-active')
+              printf '%s\n' "$state"
+              [ "$state" = active ]
+
+        - name: Install the scripted answerer
+          ansible.builtin.copy:
+            dest: "{{ billet_gate_prediction_root.path }}/billet"
+            mode: "0755"
+            content: |
+              #!/bin/sh
+              printf '%s\n' "$*" >>'{{ billet_gate_prediction_root.path }}/calls'
+              cat >'{{ billet_gate_prediction_root.path }}/asked-stdin'
+              case "$(cat '{{ billet_gate_prediction_root.path }}/case')" in
+                keep) cat '{{ playbook_dir }}/fixtures/node-config-change/keep-stdin.json' ;;
+                restart) cat '{{ playbook_dir }}/fixtures/node-config-change/restart-stdin.json' ;;
+                older) cat '{{ playbook_dir }}/fixtures/node-config-change/restart-unread.json' ;;
+                filekeep) cat '{{ playbook_dir }}/fixtures/node-config-change/keep.json' ;;
+                failedkeep) cat '{{ playbook_dir }}/fixtures/node-config-change/keep-stdin.json'; exit 1 ;;
+                *) echo 'billet: unknown command "config-change"' >&2; exit 2 ;;
+              esac
+
+        - name: Predict each case through the production task file
+          ansible.builtin.include_tasks: node-config-prediction-case.yml
+          loop: "{{ billet_gate_prediction_cases }}"
+          loop_control:
+            loop_var: billet_gate_prediction_case
+            label: "{{ billet_gate_prediction_case.name }}"
+      always:
+        - name: Remove the case directory
+          ansible.builtin.file:
+            path: "{{ billet_gate_prediction_root.path }}"
+            state: absent

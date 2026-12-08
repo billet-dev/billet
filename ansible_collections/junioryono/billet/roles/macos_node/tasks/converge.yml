@@ -261,10 +261,12 @@
     # must be the drain, not a failed converge and not a keep.
     - name: Drain the node unless billet answered keep
       vars:
-        billet_macos_node_keep_answer: '{"schema":1,"verdict":"keep","why":"only [tiers nodes] changed, which no running node reads"}'
+        billet_macos_node_keep_answers:
+          - '{"schema":1,"verdict":"keep","why":"only [tiers nodes backup] changed, which no running node reads"}'
+          - '{"schema":1,"verdict":"keep","why":"only [tiers nodes] changed, which no running node reads"}'
         billet_macos_node_keeps: >-
           {{ (billet_macos_node_verdict.rc | default(1)) == 0
-             and (billet_macos_node_verdict.stdout | default('') | trim) == billet_macos_node_keep_answer }}
+             and (billet_macos_node_verdict.stdout | default('') | trim) in billet_macos_node_keep_answers }}
       ansible.builtin.set_fact:
         billet_macos_node_drains: "{{ not (billet_macos_node_keeps | bool) }}"
   always:
