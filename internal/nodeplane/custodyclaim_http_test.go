@@ -346,7 +346,7 @@ func claimRaw(t *testing.T, base, incarnation string, leases ...string) (int, []
 		req.Header.Set(nodeapi.HeaderIncarnation, incarnation)
 	}
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := wireClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
