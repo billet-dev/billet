@@ -99,6 +99,8 @@ func TestARealTestIsRefusedProductionsCeph(t *testing.T) {
 			says: "names the fsid " + prodFSID + ", the production cluster"},
 		{name: "production's cluster by a copied conf, the host's node naming none", cfg: pools(copied, "r4images",
 			"r4cache"), prod: noHost, says: "names the fsid " + prodFSID + ", the production cluster " + defaultConf},
+		{name: "a relative conf", cfg: pools("r4/ceph.conf", "r4images", "r4cache"), prod: noHost,
+			says: `BILLET_TEST_CEPH_CONF="r4/ceph.conf" is not an absolute path`},
 		{name: "a conf naming no fsid", cfg: pools(noFSID, "r4images", "r4cache"), prod: noHost,
 			says: "names no fsid in its [global] section"},
 		{name: "a conf that is not there", cfg: pools(absent, "r4images", "r4cache"), prod: noHost,

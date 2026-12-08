@@ -34,15 +34,16 @@ for c in "fs subvolumegroup ls" "fs subvolume ls"; do
 	TC_HOMES_MGR="$TC_HOMES_MGR, allow command \"$c\" with vol_name=$TC_FS"
 done
 
-# tc_run runs a Ceph tool from the image against the cluster's own files; tc_ceph is the
-# ceph CLI as client.admin.
+# tc_run runs a Ceph tool from the image against the cluster's own files, which are also at
+# their host paths inside, as the conf's [client] keyring names them; tc_ceph is the ceph CLI
+# as client.admin.
 tc_run() {
-	docker run --rm --net=host -v "$TC_ROOT/etc:/etc/ceph" -v "$TC_ROOT/lib:/var/lib/ceph" \
+	docker run --rm --net=host -v "$TC_ROOT:$TC_ROOT" -v "$TC_ROOT/etc:/etc/ceph" -v "$TC_ROOT/lib:/var/lib/ceph" \
 		-v "$TC_ROOT/run:/var/run/ceph" -v "$TC_ROOT/log:/var/log/ceph" --entrypoint "$1" "$TC_IMAGE" "${@:2}"
 }
 tc_ceph() { tc_run ceph "$@"; }
 tc_daemon() {
-	docker run -d --restart unless-stopped --name "$TC_NAME-$1" --net=host -v "$TC_ROOT/etc:/etc/ceph" \
+	docker run -d --restart unless-stopped --name "$TC_NAME-$1" --net=host -v "$TC_ROOT:$TC_ROOT" -v "$TC_ROOT/etc:/etc/ceph" \
 		-v "$TC_ROOT/lib:/var/lib/ceph" -v "$TC_ROOT/run:/var/run/ceph" -v "$TC_ROOT/log:/var/log/ceph" \
 		--entrypoint "$2" "$TC_IMAGE" "${@:3}" >/dev/null
 }

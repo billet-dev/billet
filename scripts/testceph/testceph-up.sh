@@ -53,6 +53,10 @@ osd_objectstore = bluestore
 bluestore_block_create = true
 bluestore_block_size = $TC_OSD_BYTES
 osd_memory_target = 2147483648
+
+# A CLIENT GIVEN ONLY THIS CONF finds this cluster's keyrings, never the host's /etc/ceph.
+[client]
+keyring = $TC_ROOT/etc/ceph.\$name.keyring
 CONF
 
 tc_run ceph-authtool --create-keyring /etc/ceph/mon.keyring --gen-key -n mon. --cap mon 'allow *' >/dev/null

@@ -155,18 +155,7 @@ func sourceCapacityPlusOneGiB(t *testing.T, cfg config.CephConfig, image string)
 }
 
 func cephArgs(cfg config.CephConfig, rest ...string) []string {
-	args := make([]string, 0, len(rest)+6)
-	if cfg.ConfPath != "" {
-		args = append(args, "--conf", cfg.ConfPath)
-	}
-	if cfg.User != "" {
-		args = append(args, "--id", cfg.User)
-	}
-	if cfg.KeyringPath != "" {
-		args = append(args, "--keyring", cfg.KeyringPath)
-	}
-
-	return append(args, rest...)
+	return append(realsandbox.CephArgs(cfg), rest...)
 }
 
 func ext4Size(t *testing.T, device string) int64 {

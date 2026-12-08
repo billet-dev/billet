@@ -330,6 +330,12 @@ func refuseProduction(cfg config.CephConfig, vars CephVars, prod production,
 			vars.Conf, defaultCephConf, CephProductionOverride)
 	}
 
+	// AN ABSOLUTE PATH, which every process a test runs reads as the guard did, whatever its
+	// working directory.
+	if !filepath.IsAbs(conf) {
+		return fmt.Errorf("%s=%q is not an absolute path", vars.Conf, cfg.ConfPath)
+	}
+
 	for _, c := range prod.confs {
 		if sameConf(conf, c, stat) {
 			return fmt.Errorf("%s=%q reaches this host's production Ceph cluster (%s); a real test names a "+

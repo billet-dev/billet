@@ -51,6 +51,9 @@ for kv in "billet.arch.g1=amd64" "billet.verified.g1=2026-12-08T00:00:00Z" 'bill
 done
 if $T image-meta get "$TC_IMAGES/src" billet.arch.g0 >/dev/null 2>&1; then echo "g0's metadata was copied"; exit 1; fi
 
+echo "== a client given only the conf reaches the cluster as its admin"
+rbd -c "$TC_CONF" ls "$TC_IMAGES" | grep -x src >/dev/null || { echo "a client given only the conf did not reach it"; exit 1; }
+
 echo "== the next generation g2, by its difference $(date -u +%T)"
 $T bench --io-type write --io-size 4M --io-total 32M --io-pattern rand standin/src >/dev/null
 $T snap create standin/src@g2
