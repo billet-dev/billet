@@ -59,6 +59,13 @@ if $T image-meta get "$TC_IMAGES/src" billet.arch.g0 >/dev/null 2>&1; then echo 
 echo "== a client given only the conf reaches the cluster as its admin"
 rbd -c "$TC_CONF" ls "$TC_IMAGES" | grep -x src >/dev/null || { echo "a client given only the conf did not reach it"; exit 1; }
 
+echo "== the tests' identity reaches the test pools, and no other"
+B_ID="--id billet --keyring $TC_ROOT/etc/ceph.client.billet.keyring"
+rbd -c "$TC_CONF" $B_ID ls "$TC_IMAGES" | grep -x src >/dev/null || { echo "client.billet could not list the images"; exit 1; }
+if rbd -c "$TC_CONF" $B_ID create --size 1M "cephfs.$TC_FS.data/not-billets" 2>/dev/null; then
+	echo "client.billet wrote to a pool it has no caps on"; exit 1
+fi
+
 echo "== the next generation g2, by its difference $(date -u +%T)"
 $T bench --io-type write --io-size 4M --io-total 32M --io-pattern rand standin/src >/dev/null
 $T snap create standin/src@g2

@@ -11,9 +11,10 @@ Everything is under `/var/tmp/billet-testceph`: its ceph.conf (`etc/ceph.conf`, 
 | Image pool | `testimages` | the verified generation, imported; a test's own goldens |
 | Cache pool | `testcache` | every job's and workspace's clones and volumes |
 | Homes volume and group | `testhomes`, `testgrp` | workspace owners' homes |
+| Tests' identity | `client.billet` | production's node's caps on the test pools (`profile rbd`): billet refuses to authenticate as an administrator |
 | Homes identity | `client.billet-homes-testhomes-testgrp` | exactly billet's `ProvisioningCaps`, which `scripts/testceph_test.go` holds the scripts to |
 
-A real test is pointed here by `BILLET_TEST_CEPH_CONF=/var/tmp/billet-testceph/etc/ceph.conf`, `BILLET_TEST_IMAGE_POOL=testimages`, `BILLET_TEST_CACHE_POOL=testcache` and a user and keyring of the cluster's (`BILLET_TEST_CEPH_USER`, `BILLET_TEST_CEPH_KEYRING`), and its homes by `BILLET_TEST_CEPHFS_CONF`, `_FS=testhomes` and `_GROUP=testgrp`. The Ceph store's and the root pool's own real tests take the same cluster through `BILLET_CEPH_CONF` and its siblings.
+A real test is pointed here by `BILLET_TEST_CEPH_CONF=/var/tmp/billet-testceph/etc/ceph.conf`, `BILLET_TEST_IMAGE_POOL=testimages`, `BILLET_TEST_CACHE_POOL=testcache`, `BILLET_TEST_CEPH_USER=billet` and `BILLET_TEST_CEPH_KEYRING=/var/tmp/billet-testceph/etc/ceph.client.billet.keyring`, never admin, and its homes by `BILLET_TEST_CEPHFS_CONF`, `_FS=testhomes` and `_GROUP=testgrp`. The Ceph store's and the root pool's own real tests take the same cluster through `BILLET_CEPH_CONF` and its siblings.
 
 ## The scripts
 

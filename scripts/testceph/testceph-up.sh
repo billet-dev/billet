@@ -112,6 +112,14 @@ for pool in "$TC_IMAGES" "$TC_CACHE"; do
 	tc_run rbd pool init "$pool"
 done
 
+# THE TESTS' OWN IDENTITY, as production's node has one: billet refuses to authenticate as
+# an administrator, so a real test reaches the pools as client.billet, with production's
+# caps on the test pools.
+tc_ceph auth get-or-create client.billet mon "profile rbd" \
+	osd "profile rbd pool=$TC_IMAGES, profile rbd pool=$TC_CACHE" >/dev/null
+tc_ceph auth get client.billet -o /etc/ceph/ceph.client.billet.keyring >/dev/null
+chmod 0600 "$TC_ROOT/etc/ceph.client.billet.keyring"
+
 # THE HOMES VOLUME, as the host role makes it.
 tc_ceph fs volume create "$TC_FS" >/dev/null
 active=0
