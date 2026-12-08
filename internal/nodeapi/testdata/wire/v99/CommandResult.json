@@ -42,28 +42,6 @@
     "nothing_started": true,
     "not_attempted": true,
     "aborted": true,
-    "holders": {
-      "named": [
-        {
-          "pid": 1098140672,
-          "user": "CommandResult.workspace.holders.named[0].user",
-          "command": "CommandResult.workspace.holders.named[0].command",
-          "path": "CommandResult.workspace.holders.named[0].path"
-        }
-      ],
-      "more": 1744249926
-    },
-    "ended_holders": {
-      "named": [
-        {
-          "pid": 314730859,
-          "user": "CommandResult.workspace.ended_holders.named[0].user",
-          "command": "CommandResult.workspace.ended_holders.named[0].command",
-          "path": "CommandResult.workspace.ended_holders.named[0].path"
-        }
-      ],
-      "more": 586175018
-    },
     "absent": true,
     "golden_too_old": true,
     "golden_revision": 1200859975,

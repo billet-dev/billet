@@ -81,6 +81,58 @@
       become: "{{ billet_ending_become | default(true) | bool }}"
       when: billet_node_config_candidate.path | default('') | length > 0
 
+# A DRY RUN ASKS BILLET ABOUT THE CONFIGURATION CHANGE TOO (#1650): it writes
+# nothing, so the rendering reaches billet on its standard input (`--candidate -`),
+# and asking only reads. Its answer is recorded, never said here: the converge's
+# restart of the node has other causes, which node-drain-prediction.yml weighs
+# with it where the restart is decided. drain is billet's restart for that very
+# candidate (the answer says it judged one read from stdin), no drain its exact
+# keep for one, and anything else could not tell: no answerer, a release that
+# cannot read `-`, a candidate or an installed file that could not be read or
+# loaded, a failed call. Measured on 2026-12-07: a dry run skipped the verdict,
+# said nothing of a drain, and the real run drained the node.
+- name: Ask billet, in a dry run, whether the node reads what changes
+  when:
+    - ansible_check_mode
+    - billet_config_preview.changed | default(false) | bool
+    - billet_node_should_run
+  block:
+    - name: Ask the installed billet, on its standard input, for the node's verdict
+      when: billet_exclusion_answerer | default('') | length > 0
+      vars:
+        billet_config_document: "{{ billet_effective_config }}"
+      ansible.builtin.command:
+        argv:
+          - "{{ billet_exclusion_answerer }}"
+          - node
+          - config-change
+          - --installed
+          - "{{ billet_ordinary_config_path }}"
+          - --candidate
+          - "-"
+          - --json
+        stdin: "{{ lookup('ansible.builtin.template', 'billet.yaml.j2') }}"
+        stdin_add_newline: false
+      register: billet_node_config_prediction_raw
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      # THE RENDERING IS ITS STANDARD INPUT, which -vvv would print whole.
+      no_log: true
+      become: "{{ billet_ending_become | default(true) | bool }}"
+
+    - name: Record billet's word on the configuration change
+      vars:
+        billet_node_config_stdin_keep: '{"schema":1,"verdict":"keep","why":"only [tiers nodes backup] changed, which no running node reads","candidate":"stdin"}'
+        billet_node_config_answer: "{{ billet_node_config_prediction_raw.stdout | default('') | trim }}"
+        billet_node_config_answered: "{{ (billet_node_config_prediction_raw.rc | default(1)) == 0 }}"
+      ansible.builtin.set_fact:
+        billet_node_config_prediction: >-
+          {{ 'no drain' if (billet_node_config_answered | bool and billet_node_config_answer == billet_node_config_stdin_keep)
+             else ('drain' if (billet_node_config_answered | bool
+                               and billet_node_config_answer is match('^[{]"schema":1,"verdict":"restart","why":".*","candidate":"stdin"[}]$'))
+             else 'could not tell') }}
+
 - name: Report a configuration change the node does not read
   ansible.builtin.debug:
     msg: >-

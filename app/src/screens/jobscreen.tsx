@@ -7,7 +7,7 @@ import type { ReactNode } from "react";
 
 import type { Api } from "../api/client";
 import { durationWords, refWords, runUrl, when, workflowOf, type JobRecord } from "../jobs/words";
-import { Body, Field, Heading, Loading, OutLink, Refused, Screen, Title } from "../ui/kit";
+import { BackLink, Body, Field, Heading, Loading, OutLink, Refused, Screen, Title } from "../ui/kit";
 import { useLoad } from "../ui/load";
 import { usePoll } from "../ui/poll";
 import { JobLogView } from "./joblog";
@@ -80,6 +80,7 @@ export function JobView({ rec, log, terminal }: { rec: JobRecord; log?: ReactNod
 
   return (
     <Screen>
+      <BackLink href="/jobs">Jobs</BackLink>
       <Title>{rec.job_name || "(no name recorded)"}</Title>
       <Field label="GitHub's result">{rec.result || "none recorded yet"}</Field>
       {recorded("Its lease ended", rec.conclusion)}

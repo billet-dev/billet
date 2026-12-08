@@ -230,6 +230,42 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/golden-requests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The caller's own requests for a repository's first golden, newest first */
+        get: operations["listGoldenRequests"];
+        put?: never;
+        /** Ask for the first golden of a repository the caller may write that has none of its own; an operator approves it by building it, or builds it as it is asked where server.workspaces.goldens pre-approves the repository. A second request while one is open answers that one, pending */
+        post: operations["requestGolden"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/golden-requests/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One of the caller's own requests for a repository's first golden */
+        get: operations["getGoldenRequest"];
+        put?: never;
+        post?: never;
+        /** Withdraw one of the caller's own requests for a first golden while it is not yet decided */
+        delete: operations["cancelGoldenRequest"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/jobs": {
         parameters: {
             query?: never;
@@ -239,6 +275,23 @@ export interface paths {
         };
         /** The jobs the caller may see, newest assignment first */
         get: operations["listJobs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/jobs/counts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** How many of the jobs the caller may see were assigned in a window, by state and GitHub's result */
+        get: operations["getJobCounts"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1025,6 +1078,22 @@ export interface components {
             /** @description Type is session.started, session.ended, session.failed, session.idle_timeout, context.saved, context.save_failed, context.deleted, context.needs_sign_in, live_view.opened or webhook.test. */
             type: string;
         };
+        /** @description JobCounts is how many of the jobs the caller may see were assigned in a window, by their state and GitHub's result. A job is counted once, in the state the list says it is in; nothing of a job the caller may not see is counted. */
+        "api.JobCounts": {
+            /**
+             * Format: int64
+             * @description Jobs is how many jobs are counted, every state together.
+             */
+            jobs: number;
+            /** @description Partial says the window held more jobs than one read takes, every repository's together, so its oldest may not be counted: every count is then at most the true one. */
+            partial: boolean;
+            since: string;
+            /** @description States are the counts, one a state and result, most first; a state and result no job is in is not listed. */
+            states: components["schemas"]["api.StateCount"][] | null;
+            until: string;
+            /** @description Window is the window asked for, and Since and Until its ends, RFC 3339 in UTC: the moment the read it was answered from was made, which every caller shares for a minute. */
+            window: string;
+        };
         /** @description JobList is one page of the jobs the caller may see. */
         "api.JobList": {
             jobs: components["schemas"]["api.JobSummary"][] | null;
@@ -1088,6 +1157,9 @@ export interface components {
             conclusion: string;
             disruption: string;
             finished_at: string;
+            head_branch: string;
+            /** @description HeadSHA and HeadBranch are the commit and the branch GitHub records the run at; empty until recorded. */
+            head_sha: string;
             job_name: string;
             lease: string;
             /**
@@ -1323,6 +1395,13 @@ export interface components {
              */
             ttl_s?: number;
         };
+        /** @description StateCount is how many jobs are in one state with one GitHub result: State is one of the list's words (waiting, running, finished, ended) and Result GitHub's, empty unless finished. */
+        "api.StateCount": {
+            /** Format: int64 */
+            jobs: number;
+            result: string;
+            state: string;
+        };
         /** @description TierStats is one tier's figures. */
         "api.TierStats": {
             /** Format: int64 */
@@ -1428,6 +1507,50 @@ export interface components {
             request: string;
             workspace: string;
         };
+        /** @description GoldenRequest is a person's request for a repository's first golden (#1588), as its requester reads it. */
+        "apiwire.GoldenRequest": {
+            decided_at?: string;
+            /** @description Detail is why it ended as it did: an operator's reason for a refusal, or its golden's end. */
+            detail?: string;
+            /** @description Golden is the golden its approval is building, or built. */
+            golden?: string;
+            id: string;
+            note?: string;
+            repository: string;
+            requested_at: string;
+            /** @description RequestedBy is the requester's GitHub login when it was asked, and Note their own words. */
+            requested_by: string;
+            /** @description State is requested (not yet decided), building (approved, its golden building), built, failed, refused or cancelled. */
+            state: string;
+        };
+        /** @description GoldenRequestBody asks for a repository's first golden. */
+        "apiwire.GoldenRequestBody": {
+            /** @description Note is the caller's own words to the operator who decides it, at most 512 bytes. */
+            note?: string;
+            /** @description Repository is owner/name, one the caller may write and that has no golden of its own. */
+            repository: string;
+        };
+        /** @description GoldenRequestList is a person's requests, newest first. */
+        "apiwire.GoldenRequestList": {
+            requests: components["schemas"]["apiwire.GoldenRequest"][] | null;
+        };
+        /** @description GoldenRequestResponse is a request recorded, or, Pending, the one already open for its repository, answered as it is. */
+        "apiwire.GoldenRequestResponse": {
+            decided_at?: string;
+            /** @description Detail is why it ended as it did: an operator's reason for a refusal, or its golden's end. */
+            detail?: string;
+            /** @description Golden is the golden its approval is building, or built. */
+            golden?: string;
+            id: string;
+            note?: string;
+            pending?: boolean;
+            repository: string;
+            requested_at: string;
+            /** @description RequestedBy is the requester's GitHub login when it was asked, and Note their own words. */
+            requested_by: string;
+            /** @description State is requested (not yet decided), building (approved, its golden building), built, failed, refused or cancelled. */
+            state: string;
+        };
         /** @description NewerGolden is a repository's newest golden, newer than the one a workspace was restored from (#1588). */
         "apiwire.NewerGolden": {
             /** @description Commit is the commit its repository's declaration was read at, absent for a golden of its image alone. */
@@ -1443,6 +1566,13 @@ export interface components {
             /** Format: int64 */
             port: number;
             url: string;
+        };
+        /** @description RepositoryGoldenRequest is what a workspace restored from the deployment's base golden says of its repository's request for a first golden: the open one, else the newest, by its id, state and when it was asked; or, with none, that one may be asked. Never who asked. */
+        "apiwire.RepositoryGoldenRequest": {
+            id?: string;
+            requestable?: boolean;
+            requested_at?: string;
+            state?: string;
         };
         /** @description RunList is one schedule's runs, newest first. */
         "apiwire.RunList": {
@@ -1665,6 +1795,8 @@ export interface components {
             golden: string;
             /** @description GoldenBase says it was restored from the deployment's base golden (#1588), its repository having no golden of its own: it cloned its repository and runs its setup in its own guest. Never a fork's, which is its source's copy and runs no setup. */
             golden_base?: boolean;
+            /** @description GoldenRequest is, for a workspace restored from the deployment's base golden, its repository's request for a first golden (#1588), or that one may be asked; read when one workspace is shown, from the ledger alone, never naming who asked. */
+            golden_request?: components["schemas"]["apiwire.RepositoryGoldenRequest"] | null;
             /** @description HomePersistRefusal says why its home persists none of the directories the deployment's homes keep (server.workspaces.homes.persist), so a tool's sign-in in it stays in it: its node, or its golden, naming the golden to rebuild, predates them (#1339). Empty is no refusal recorded: its start named them to a guest that reads them, none are kept, or its start's answer was lost and asked again. It is never evidence that each was linked, which is its guest's word, in its own log. */
             home_persist_refusal: string;
             /** @description HomeUnsettled is why its last stop did not write its owner's home back, in words, empty when it did or nothing was asked (#1316): the home may lack its guest's latest writes, its agent's conversation among them, and a resume of that conversation says so. */
@@ -3856,6 +3988,318 @@ export interface operations {
             };
         };
     };
+    listGoldenRequests: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The caller's own requests for a repository's first golden, newest first */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["apiwire.GoldenRequestList"];
+                };
+            };
+            /** @description the request is not one this route understands */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request carries no authentication the control plane accepts */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request is not allowed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description this control plane does not offer what was asked */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description who the caller is, what they may see, or what they asked for could not be read just now */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+        };
+    };
+    requestGolden: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["apiwire.GoldenRequestBody"];
+            };
+        };
+        responses: {
+            /** @description Ask for the first golden of a repository the caller may write that has none of its own; an operator approves it by building it, or builds it as it is asked where server.workspaces.goldens pre-approves the repository. A second request while one is open answers that one, pending */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["apiwire.GoldenRequestResponse"];
+                };
+            };
+            /** @description the request is not one this route understands */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request carries no authentication the control plane accepts */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request is not allowed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description what was asked conflicts with where the thing it names is, or with what the control plane holds */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description this control plane does not offer what was asked */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description who the caller is, what they may see, or what they asked for could not be read just now */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+        };
+    };
+    getGoldenRequest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One of the caller's own requests for a repository's first golden */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["apiwire.GoldenRequest"];
+                };
+            };
+            /** @description the request is not one this route understands */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request carries no authentication the control plane accepts */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request is not allowed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description nothing the caller may see is there */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description this control plane does not offer what was asked */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description who the caller is, what they may see, or what they asked for could not be read just now */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+        };
+    };
+    cancelGoldenRequest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Withdraw one of the caller's own requests for a first golden while it is not yet decided */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["apiwire.GoldenRequest"];
+                };
+            };
+            /** @description the request is not one this route understands */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request carries no authentication the control plane accepts */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request is not allowed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description nothing the caller may see is there */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description what was asked conflicts with where the thing it names is, or with what the control plane holds */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description this control plane does not offer what was asked */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description who the caller is, what they may see, or what they asked for could not be read just now */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+        };
+    };
     listJobs: {
         parameters: {
             query?: {
@@ -3909,6 +4353,77 @@ export interface operations {
             };
             /** @description the request is not allowed */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description who the caller is, what they may see, or what they asked for could not be read just now */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+        };
+    };
+    getJobCounts: {
+        parameters: {
+            query?: {
+                /** @description the jobs assigned in the last 24h, 7d or 30d; default 7d */
+                window?: string;
+                /** @description only this repository, owner/name, compared without case */
+                repository?: string;
+                /** @description only this tier */
+                tier?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description How many of the jobs the caller may see were assigned in a window, by state and GitHub's result */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.JobCounts"];
+                };
+            };
+            /** @description the request is not one this route understands */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request carries no authentication the control plane accepts */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request is not allowed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };

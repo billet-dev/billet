@@ -318,7 +318,7 @@ func TestARefusalIsWordedHere(t *testing.T) {
 		{"unanswered", fmt.Errorf("%w: %w: %s", alloc.ErrWorkspaceRefused, workspacectl.ErrNotProved, quoted),
 			http.StatusServiceUnavailable, "could not be asked"},
 		{"no golden", fmt.Errorf("%w: %w", alloc.ErrWorkspaceRefused, workspacectl.ErrNoGolden),
-			http.StatusConflict, "no published golden of acme/web"},
+			http.StatusConflict, "billet ws golden request acme/web"},
 		{"no room", fmt.Errorf("%w for a workspace", alloc.ErrNoCapacity), http.StatusConflict, "has room"},
 		{"room only on old hosts", fmt.Errorf("%w (%w) for a workspace", alloc.ErrNoCapacity, alloc.ErrNodeTooOld),
 			http.StatusConflict, "an operator upgrades them"},

@@ -436,9 +436,12 @@ func goldens(ctx context.Context, env cli.Env, args []string) error {
 		return cancelGolden(ctx, env, args[1:])
 	case "rebuilds":
 		return listRebuilds(ctx, env, args[1:])
+	case "requests":
+		return goldenRequests(ctx, env, args[1:])
 	}
 
-	return fmt.Errorf("unknown goldens command %q; try ls, show, build, cancel, retire or rebuilds", args[0])
+	return fmt.Errorf("unknown goldens command %q; try ls, show, build, cancel, retire, rebuilds or requests",
+		args[0])
 }
 
 func listGoldens(ctx context.Context, env cli.Env, args []string) error {

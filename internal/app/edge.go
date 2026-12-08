@@ -696,6 +696,12 @@ func (j *edgeJobs) List(ctx context.Context, f alloc.JobFilter, after alloc.JobC
 	return j.a.ListJobs(ctx, f, after, limit)
 }
 
+// Counts is how many jobs were assigned in a window, by what their state is worded
+// from, for the jobs' counts.
+func (j *edgeJobs) Counts(ctx context.Context, from, until time.Time) ([]alloc.JobStateCount, bool, error) {
+	return j.a.CountJobStates(ctx, from, until)
+}
+
 // Facts is every job that started in a window, for the statistics.
 func (j *edgeJobs) Facts(ctx context.Context, from, until time.Time) ([]alloc.JobFact, bool, error) {
 	return j.a.JobFacts(ctx, from, until)

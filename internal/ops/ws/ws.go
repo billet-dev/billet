@@ -33,7 +33,7 @@ import (
 func Run(ctx context.Context, env cli.Env, args []string) error {
 	if len(args) == 0 {
 		return errors.New("usage: billet ws login|logout|ls|show|new|fork|suspend|resume|rm|attach|share|unshare|" +
-			"schedule|agent; `billet ws <command> -h` says more")
+			"schedule|agent|golden; `billet ws <command> -h` says more")
 	}
 
 	switch args[0] {
@@ -65,10 +65,12 @@ func Run(ctx context.Context, env cli.Env, args []string) error {
 		return schedule(ctx, env, args[1:])
 	case "agent":
 		return agentCmd(ctx, env, args[1:])
+	case "golden":
+		return goldenCmd(ctx, env, args[1:])
 	}
 
 	return fmt.Errorf("unknown ws command %q; try login, logout, ls, show, new, fork, suspend, resume, rm, attach, "+
-		"share, unshare, schedule or agent", args[0])
+		"share, unshare, schedule, agent or golden", args[0])
 }
 
 // common is the flags every command after login takes.
@@ -605,6 +607,9 @@ func printWorkspace(out io.Writer, ws apiwire.WorkspaceResponse, asJSON bool) er
 	}
 	if n := ws.NewerGolden; n != nil {
 		fmt.Fprintf(out, "  newer golden: %s\n", describeNewerGolden(ws.Repository, *n))
+	}
+	if r := ws.GoldenRequest; r != nil {
+		fmt.Fprintf(out, "  golden request: %s\n", describeGoldenRequest(ws.Repository, *r))
 	}
 	// AN MCP CLIENT'S TASK, ITS WORDS QUOTED, waiting for its owner (#1623).
 	if t := ws.WaitingTask; t != nil {

@@ -42,7 +42,7 @@ func TestASuspendEndingItsHoldersIsTakenOnlyWhereTheWireCarriesIt(t *testing.T) 
 
 	// BELOW THE WIRE: refused before it is recorded.
 	if err := a.RequestSuspend(ctx, ws.ID, "octocat", true); !errors.Is(err, ErrHostCannot) ||
-		!strings.Contains(err.Error(), "below the 99") {
+		!strings.Contains(err.Error(), "below the 100") {
 		t.Fatalf("a suspend ending its holders on a host below wire %d = %v, want refused for its wire",
 			SuspendHoldersWireVersion, err)
 	}

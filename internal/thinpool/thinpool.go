@@ -39,6 +39,9 @@ type Pool struct {
 
 	run  Runner
 	open DiscardOpener
+	// sysBlock is where the kernel's block devices are listed, /sys/block when empty; a test
+	// points it elsewhere (WithSysBlock).
+	sysBlock string
 	// bound is the attachment the pool was proved on, which every change asks again (#1496);
 	// nil for a pool never bound.
 	bound *attachment

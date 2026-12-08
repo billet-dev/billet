@@ -142,6 +142,14 @@ func TestAStartsRefusalIsTheAPIsWord(t *testing.T) {
 		t.Errorf("a start under a list no node enforces = %v, want ErrAllowedHostsNotEnforced", err)
 	}
 
+	// A LIFETIME NO HOST THAT COULD RUN THE SESSION LETS IT LIVE (ADR-057) IS THE REQUEST'S TO MEND,
+	// never no room to try again.
+	var tooLong *api.BrowserRefusal
+	if err := startRefusal(fmt.Errorf("browserctl: %w", alloc.ErrSessionTooLong)); !errors.As(err, &tooLong) ||
+		!strings.Contains(tooLong.Reason, "ask for a shorter lifetime") || errors.Is(err, api.ErrNoBrowserRoom) {
+		t.Errorf("a start whose lifetime no host lets a session live = %v, want a refusal asking a shorter one", err)
+	}
+
 	if err := startRefusal(fmt.Errorf("browserctl: %w", alloc.ErrAllowedHostsConflict)); !errors.Is(err,
 		api.ErrAllowedHostsConflict) || errors.As(err, &r) {
 		t.Errorf("a start under two lists naming nothing in common = %v, want ErrAllowedHostsConflict", err)

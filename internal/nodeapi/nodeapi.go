@@ -188,7 +188,7 @@ const (
 	MinVersion = 12
 
 	// Version is the newest wire this build speaks, and the one it prefers.
-	Version = 99
+	Version = 100
 
 	// VersionNodeRelease is the version from which a registration names the
 	// node's release.
@@ -1309,6 +1309,20 @@ const (
 	// MinVersion does not move.
 	VersionWorkspaceSetup = 98
 
+	// VersionGuestContract is the version from which a registration says the guest
+	// contract the node's build boots a Firecracker guest image by
+	// (RegisterRequest.GuestContract, firecracker.GuestContract, #1555), which the plane
+	// records with the node and `billet images reap --contracts-below` reads to prove that
+	// no node still speaks a contract whose images it gives up.
+	//
+	// REPORTED, NOT REFUSED: a contract decides only what that reap may remove, and a node
+	// that does not say one is could-not-tell to it. Below it the plane records none
+	// (negotiatedGuestContract). A node says it only to a plane it has already negotiated
+	// it with, as it says its guest images, since an older plane's strict decoder refuses
+	// the field and so the node; a first registration says none, and the node registers
+	// again once its plane's wire is known. MinVersion does not move.
+	VersionGuestContract = 99
+
 	// VersionSuspendHolders is the version from which a suspend may ask its node to end the
 	// processes holding its owner's home rather than be refused for them (WorkspaceCommand.
 	// EndHolders, #514 (d)), and from which a suspend's answer names the holders its guest refused
@@ -1320,7 +1334,7 @@ const (
 	// sends the holders only on a registration that negotiated it, a plane below it refusing the
 	// whole answer, so below it the plane hears only how many held the home, in its error.
 	// MinVersion does not move.
-	VersionSuspendHolders = 99
+	VersionSuspendHolders = 100
 )
 
 // UpgradeClaimEvery is how often a node reports its host's upgrade claim: often
@@ -1492,9 +1506,13 @@ type RegisterRequest struct {
 	// EMPTY IS ORDINARY. A host installed from a package, built from source, or
 	// upgraded before this existed sends none, and a rollout converges such a host
 	// on its version while recording that no manifest proved it.
-	InstalledDigest string              `json:"installed_digest,omitempty"`
-	Node            string              `json:"node"`
-	Provider        config.ProviderKind `json:"provider"`
+	InstalledDigest string `json:"installed_digest,omitempty"`
+	// GuestContract is the guest contract the node's build boots a Firecracker guest image
+	// by (VersionGuestContract), or empty for a node that is not a Firecracker one or does
+	// not say.
+	GuestContract string              `json:"guest_contract,omitempty"`
+	Node          string              `json:"node"`
+	Provider      config.ProviderKind `json:"provider"`
 	// GuestOS is what this host can boot. Placement already checks it at Bind;
 	// sending it lets the server refuse an obviously wrong pairing at
 	// registration instead of at the first launch.

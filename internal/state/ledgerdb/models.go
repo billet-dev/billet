@@ -308,6 +308,26 @@ type GoldenRebuild struct {
 	FailedHead     string
 }
 
+type GoldenRequest struct {
+	ID             string
+	RepositoryID   int64
+	Scope          string
+	OrganisationID int64
+	RequestedByID  int64
+	RequestedBy    string
+	Note           string
+	State          string
+	RequestedAt    string
+	Image          string
+	Vcpu           int64
+	Memory         int64
+	Network        string
+	GoldenID       string
+	DecidedBy      string
+	DecidedAt      string
+	Detail         string
+}
+
 type IssuedCert struct {
 	Serial   string
 	Node     string

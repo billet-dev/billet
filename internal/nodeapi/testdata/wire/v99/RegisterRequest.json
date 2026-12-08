@@ -3,6 +3,7 @@
   "min_version": 1365648989,
   "release": "RegisterRequest.release",
   "installed_digest": "RegisterRequest.installed_digest",
+  "guest_contract": "RegisterRequest.guest_contract",
   "node": "RegisterRequest.node",
   "provider": "RegisterRequest.provider",
   "guest_os": [

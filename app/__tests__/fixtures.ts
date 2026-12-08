@@ -15,6 +15,8 @@ export function aJob(over: Partial<Job> = {}): Job {
     job_name: "build",
     run_id: 4242,
     run_attempt: 1,
+    head_sha: "",
+    head_branch: "",
     state: "finished",
     wait_ms: 2000,
     run_ms: 300_000,

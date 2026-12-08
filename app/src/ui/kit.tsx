@@ -1,21 +1,16 @@
-// The few pieces every screen is made of, in one place so they read alike.
+// The few pieces every screen is made of, in one place so they read alike, drawn with billet's
+// visual system (theme.ts).
+import { Link } from "expo-router";
 import { useEffect, useState, type ReactNode } from "react";
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 
 import type { Refusal } from "../api/client";
+import { colors, radius, space, type } from "./theme";
+
+export { colors } from "./theme";
 
 // armedFor is how long a ConfirmButton waits for its second press.
 export const armedFor = 5000;
-
-export const colors = {
-  text: "#1f2328",
-  muted: "#59636e",
-  line: "#d1d9e0",
-  accent: "#0969da",
-  danger: "#d1242f",
-  page: "#ffffff",
-  panel: "#f6f8fa",
-};
 
 export function Screen({ children }: { children: ReactNode }) {
   return (
@@ -76,7 +71,7 @@ export function Button({
       disabled={disabled}
       style={[styles.button, kind === "primary" && styles.primary, kind === "danger" && styles.danger, disabled && styles.disabled]}
     >
-      <Text style={[styles.buttonText, kind !== "plain" && styles.buttonTextOn]}>{title}</Text>
+      <Text style={[styles.buttonText, kind === "primary" && styles.buttonTextOn, kind === "danger" && styles.dangerText]}>{title}</Text>
     </Pressable>
   );
 }
@@ -119,6 +114,16 @@ export function ConfirmButton({
         }
       }}
     />
+  );
+}
+
+// BackLink is the way from a detail screen back to its list, which the frame's sidebar also offers
+// but a person reading the detail looks for above its title.
+export function BackLink({ href, children }: { href: "/jobs" | "/workspaces" | "/schedules"; children: string }) {
+  return (
+    <Link href={href} style={styles.back}>
+      {`‹ ${children}`}
+    </Link>
   );
 }
 
@@ -168,6 +173,7 @@ export function Input({
         value={value}
         onChangeText={onChange}
         placeholder={placeholder}
+        placeholderTextColor={colors.muted}
         autoCapitalize="none"
         autoCorrect={false}
         multiline={multiline}
@@ -218,7 +224,7 @@ export function Row({ children }: { children: ReactNode }) {
 export function Loading() {
   return (
     <View style={styles.loading}>
-      <ActivityIndicator accessibilityLabel="Loading" />
+      <ActivityIndicator accessibilityLabel="Loading" color={colors.accent} />
     </View>
   );
 }
@@ -237,37 +243,47 @@ export function Refused({ refusal, retry }: { refusal: Refusal; retry?: () => vo
 
 const styles = StyleSheet.create({
   page: { flex: 1, backgroundColor: colors.page },
-  content: { padding: 16, alignItems: "center" },
-  column: { width: "100%", maxWidth: 880, gap: 12 },
-  title: { fontSize: 24, fontWeight: "600", color: colors.text },
-  heading: { fontSize: 18, fontWeight: "600", color: colors.text, marginTop: 8 },
-  body: { fontSize: 15, lineHeight: 22, color: colors.text },
+  content: { paddingVertical: space.xl, paddingHorizontal: space.xl, alignItems: "center" },
+  column: { width: "100%", maxWidth: 1120, gap: space.m },
+  title: { fontSize: type.title, lineHeight: 28, fontWeight: "600", color: colors.text, letterSpacing: -0.2 },
+  heading: { fontSize: type.lead, fontWeight: "600", color: colors.text, marginTop: space.m },
+  body: { fontSize: type.body, lineHeight: 21, color: colors.text },
   muted: { color: colors.muted },
-  field: { flexDirection: "row", flexWrap: "wrap", gap: 8, paddingVertical: 4 },
-  label: { width: 160, fontSize: 14, color: colors.muted },
-  value: { flex: 1, minWidth: 200, fontSize: 14, color: colors.text },
+  field: { flexDirection: "row", flexWrap: "wrap", gap: space.s, paddingVertical: 5, borderBottomWidth: 1, borderBottomColor: colors.line },
+  label: { width: 168, fontSize: 13, color: colors.muted },
+  value: { flex: 1, minWidth: 200, fontSize: type.body, color: colors.text },
   button: {
     alignSelf: "flex-start",
-    paddingVertical: 8,
+    paddingVertical: 7,
     paddingHorizontal: 14,
-    borderRadius: 6,
+    borderRadius: radius,
     borderWidth: 1,
-    borderColor: colors.line,
-    backgroundColor: colors.panel,
+    borderColor: colors.lineStrong,
+    backgroundColor: colors.raise,
   },
   primary: { backgroundColor: colors.accent, borderColor: colors.accent },
-  danger: { backgroundColor: colors.danger, borderColor: colors.danger },
+  danger: { backgroundColor: colors.badSoft, borderColor: colors.bad },
   disabled: { opacity: 0.5 },
-  buttonText: { fontSize: 14, fontWeight: "500", color: colors.text },
-  buttonTextOn: { color: "#ffffff" },
-  link: { fontSize: 15, color: colors.accent, textDecorationLine: "underline" },
-  loading: { padding: 24, alignItems: "center" },
-  refused: { padding: 12, borderRadius: 6, borderWidth: 1, borderColor: colors.danger, gap: 8 },
-  refusedTitle: { fontSize: 15, fontWeight: "600", color: colors.danger },
-  input: { gap: 4 },
-  textField: { borderWidth: 1, borderColor: colors.line, borderRadius: 6, padding: 8, fontSize: 15, color: colors.text },
+  buttonText: { fontSize: type.body, fontWeight: "500", color: colors.text },
+  buttonTextOn: { color: colors.accentInk },
+  dangerText: { color: colors.bad },
+  link: { fontSize: type.body, color: colors.accent, textDecorationLine: "underline" },
+  back: { fontSize: type.body, color: colors.muted },
+  loading: { padding: space.xl, alignItems: "center" },
+  refused: { padding: space.m, borderRadius: radius, borderWidth: 1, borderColor: colors.bad, backgroundColor: colors.badSoft, gap: space.s },
+  refusedTitle: { fontSize: type.body, fontWeight: "600", color: colors.bad },
+  input: { gap: space.xs },
+  textField: {
+    borderWidth: 1,
+    borderColor: colors.lineStrong,
+    borderRadius: radius,
+    padding: space.s,
+    fontSize: type.body,
+    color: colors.text,
+    backgroundColor: colors.raise,
+  },
   multiline: { minHeight: 120, textAlignVertical: "top" },
-  row: { flexDirection: "row", flexWrap: "wrap", gap: 8, alignItems: "center" },
-  option: { paddingVertical: 6, paddingHorizontal: 10, borderRadius: 6, borderWidth: 1, borderColor: colors.line },
+  row: { flexDirection: "row", flexWrap: "wrap", gap: space.s, alignItems: "center" },
+  option: { paddingVertical: 5, paddingHorizontal: 10, borderRadius: radius, borderWidth: 1, borderColor: colors.lineStrong, backgroundColor: colors.raise },
   optionOn: { backgroundColor: colors.accent, borderColor: colors.accent },
 });

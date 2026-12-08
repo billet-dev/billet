@@ -127,3 +127,27 @@ func TestADigestFromAPairingTooOldToHaveOneIsIgnored(t *testing.T) {
 		t.Errorf("a registration at the newest wire lost its digest: %q", got)
 	}
 }
+
+// A GUEST CONTRACT IS TAKEN ONLY FROM A PAIRING AT VersionGuestContract, AND ONLY DIGITS
+// (#1555): below it the field is not one the pairing can mean, and anything that is not a
+// small number is not a contract. Either becomes nothing, which the reap reads as a node
+// that has not said, could-not-tell; never a contract the node did not claim.
+func TestAGuestContractIsTakenOnlyFromAPairingThatHasOne(t *testing.T) {
+	t.Parallel()
+
+	for negotiated := nodeapi.MinVersion; negotiated < nodeapi.VersionGuestContract; negotiated++ {
+		if got := negotiatedGuestContract("10", negotiated); got != "" {
+			t.Errorf("a registration negotiated at wire %d supplied guest contract %q", negotiated, got)
+		}
+	}
+
+	for _, tc := range []struct{ in, want string }{
+		{"10", "10"}, {" 10 ", "10"}, {"1", "1"}, {"", ""}, {"ten", ""}, {"10a", ""}, {"-1", ""},
+		{"1.5", ""}, {"1234567", ""}, {"10\n11", ""},
+	} {
+		if got := negotiatedGuestContract(tc.in, nodeapi.VersionGuestContract); got != tc.want {
+			t.Errorf("negotiatedGuestContract(%q) at wire %d = %q, want %q", tc.in, nodeapi.VersionGuestContract,
+				got, tc.want)
+		}
+	}
+}

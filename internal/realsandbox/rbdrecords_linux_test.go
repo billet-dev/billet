@@ -723,11 +723,18 @@ func TestTheTeardownRefusesWhatItCannotRead(t *testing.T) {
 			t.Helper()
 			hookFile(t, dir, "call.000000000009.AbCd0009.done", "0\n")
 		}},
-		"a pid record cut short": {swept: true, says: "recorded calls are not read", spoil: func(t *testing.T, dir string) {
-			t.Helper()
-			hookFile(t, dir, "call.000000000003.AbCd0003", "--id\x00billet\x00info\x00cache/billet-a\x00")
-			hookFile(t, dir, "call.000000000003.AbCd0003.pid", "12")
-		}},
+		"a pid record cut short": {swept: true, says: "recorded calls are not read (call.000000000003.AbCd0003)",
+			spoil: func(t *testing.T, dir string) {
+				t.Helper()
+				hookFile(t, dir, "call.000000000003.AbCd0003", "--id\x00billet\x00info\x00cache/billet-a\x00")
+				hookFile(t, dir, "call.000000000003.AbCd0003.pid", "12")
+			}},
+		"a shape the grammar lacks, named by its arguments (#1664)": {swept: true,
+			says: `call.000000000003.AbCd0003: rbd "--id" "billet" "sparsify" "cache/billet-a"`,
+			spoil: func(t *testing.T, dir string) {
+				t.Helper()
+				writeRecord(t, dir, 3, []string{"--id", "billet", "sparsify", "cache/billet-a"}, 0, 0, 0)
+			}},
 		"an intent cut short": {swept: true, says: "recorded calls are not read", spoil: func(t *testing.T, dir string) {
 			t.Helper()
 			hookFile(t, dir, "call.000000000003.AbCd0003", "--id\x00billet\x00device\x00ma")

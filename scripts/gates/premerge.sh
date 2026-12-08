@@ -14,7 +14,8 @@
 #   - no-mutants, fmt-check.sh, build.sh and cross.sh (every platform a node runs on);
 #   - go vet ./... for darwin/arm64 and linux/amd64, and go mod tidy -diff;
 #   - scripts/verify-changed.sh against BASE: the changed packages' tests, vet and
-#     lint, and everything else the check while working selects;
+#     lint, and everything else the check while working selects, its
+#     timing-sensitive packages last and under the heavy lock (below);
 #   - lint.sh (golangci-lint over the module, for the host and each of darwin/arm64
 #     and linux/amd64 it is not) and lint-custom.sh (billetlint -forksafe
 #     -parallelshared -rawsql ./... for darwin/arm64 and linux/amd64, and the
@@ -46,15 +47,25 @@
 # repository (a worktree's .git file, whose directory did not travel) is refused.
 # GIT_DIR is never exported: the tests run in an ordinary checkout.
 #
-# IN A GATE SLOT, NEVER THE HEAVY LOCK: nothing here runs -race, a mutation, a benchmark
-# or a measurement, which are what /srv/billet/heavy.lock is for, so the run takes one
-# of the host's gate slots (/srv/billet/gate-slot.1 to .4, PREMERGE_SLOTS naming others,
-# space-separated) and runs under nice -n 10. Without slots or flock (a developer's own
-# machine), it takes the lock every repository's gate shares (scripts/with-check-lock.sh).
+# IN A GATE SLOT, NEVER UNDER THE HEAVY LOCK: nothing here runs -race, a mutation, a
+# benchmark or a measurement, which are what /srv/billet/heavy.lock is for, so the run
+# takes one of the host's gate slots (/srv/billet/gate-slot.1 to .4, PREMERGE_SLOTS
+# naming others, space-separated) and runs under nice -n 10. Without slots or flock (a
+# developer's own machine), it takes the lock every repository's gate shares
+# (scripts/with-check-lock.sh).
+#
+# BUT ITS TIMING-SENSITIVE PACKAGES UNDER IT: a changed package scripts/verify-heavy.tsv
+# lists (one that starts real containers, or whose wall-clock bounds missed under
+# load) is tested last, by verify-changed.sh, under PREMERGE_HEAVY_LOCK
+# (/srv/billet/heavy.lock where /srv/billet is; set it empty for none), waited for at
+# most PREMERGE_HEAVY_WAIT seconds (1800) while the run keeps its slot; past that they
+# are not tested, and the run fails. A run started under the heavy lock would wait on
+# itself for the whole bound, so never start one there.
 #
 # Exit status: 0 when every step passed, 1 when one failed, 2 when nothing could be
 # checked (no BASE, a .git this gate cannot use, a BASE it cannot fetch, a gate slot
-# that could not be taken, every slot busy past PREMERGE_WAIT, a repository it did
+# that could not be taken, every slot busy past PREMERGE_WAIT, a PREMERGE_HEAVY_WAIT
+# that is not a number of seconds, a repository it did
 # not make that is shallow, or too little room to build in; see ROOM TO BUILD IN).
 set -uo pipefail
 
@@ -64,6 +75,9 @@ here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
 # THIS CHECKOUT'S GIT AND NO OTHER: an inherited repository, index or work tree would
 # point every git call below, and every test, somewhere else.
 unset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY
+# AND THE HEAVY LOCK ONLY AS THIS RUN NAMES IT: a VERIFY_HEAVY_LOCK of the caller's would
+# otherwise reach verify past an empty PREMERGE_HEAVY_LOCK.
+unset VERIFY_HEAVY_LOCK VERIFY_HEAVY_WAIT
 
 say() {
 	printf 'premerge: %s\n' "$*"
@@ -85,6 +99,16 @@ esac
 if [ "${#base}" -ne 40 ]; then
 	cannot_tell "BASE must be a full commit id, 40 lowercase hex digits: $base"
 fi
+
+# THE HEAVY LOCK verify-changed.sh tests the timing-sensitive packages under, read
+# before anything else so a bound that is no number is refused before a slot is taken.
+if [ -z "${PREMERGE_HEAVY_LOCK+set}" ] && [ -d /srv/billet ]; then
+	PREMERGE_HEAVY_LOCK=/srv/billet/heavy.lock
+fi
+heavy_wait=${PREMERGE_HEAVY_WAIT:-1800}
+case "$heavy_wait" in *[!0-9]* | ??????????*) cannot_tell "PREMERGE_HEAVY_WAIT is a number of seconds, at most nine digits: $heavy_wait" ;; esac
+heavy_env=()
+[ -z "${PREMERGE_HEAVY_LOCK-}" ] || heavy_env=(VERIFY_HEAVY_LOCK="$PREMERGE_HEAVY_LOCK" VERIFY_HEAVY_WAIT="$heavy_wait")
 
 # ROOM TO BUILD IN, read before the gate writes anything, slot and marks included, so a
 # disk too full for them is still made room on. billet-testenv's disk filled (484 of
@@ -515,7 +539,7 @@ fi
 app_path=()
 [ -z "$node_bin" ] || app_path=(PATH="$node_bin:$PATH")
 step "the changed packages" env VERIFY_BASE="$base" VERIFY_REQUIRE_APP=1 ${app_path[@]+"${app_path[@]}"} \
-	"$gates_root/scripts/verify-changed.sh"
+	${heavy_env[@]+"${heavy_env[@]}"} "$gates_root/scripts/verify-changed.sh"
 if [ "$pinned" -eq 1 ]; then
 	step lint "$here/lint.sh"
 	step sqlc sqlc diff

@@ -19,6 +19,7 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/junioryono/billet/internal/alloc"
@@ -145,6 +146,11 @@ func NewRequests(a *alloc.Allocator, cfg *config.WorkspacesConfig, opts ...Optio
 // Controller is the workspace and golden controller.
 type Controller struct {
 	*Requests
+
+	// leftAlone is every golden family, by store and builder, this process said it left alone
+	// because another deployment owns it, so it is said once, never every pass.
+	aloneMu   sync.Mutex
+	leftAlone map[string]bool
 
 	wire       Wire
 	deployment string
@@ -1091,8 +1097,8 @@ func (c *Requests) newestGolden(ctx context.Context, repository string, reposito
 	case c.cfg.BaseImage == "":
 		return workspace.Golden{}, fmt.Errorf("%w: %w: %s; an operator builds one (billet workspaces goldens build "+
 			"--scope %s), or a base golden every repository without one starts from (billet workspaces goldens "+
-			"build --base, and server.workspaces.base_image)", alloc.ErrWorkspaceRefused, ErrNoGolden, repository,
-			repository)
+			"build --base, and server.workspaces.base_image); a writer of it may ask for one (billet ws golden "+
+			"request %s)", alloc.ErrWorkspaceRefused, ErrNoGolden, repository, repository, repository)
 	default:
 		return workspace.Golden{}, fmt.Errorf("%w: %w: %s, and no base golden of %s is published; an operator "+
 			"builds it (billet workspaces goldens build --base --image %s)", alloc.ErrWorkspaceRefused, ErrNoGolden,

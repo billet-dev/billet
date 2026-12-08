@@ -63,6 +63,10 @@ type JobSummary struct {
 	// RunID is the workflow run of the job that started; zero while none is known.
 	RunID      int64 `json:"run_id"`
 	RunAttempt int64 `json:"run_attempt"`
+	// HeadSHA and HeadBranch are the commit and the branch GitHub records the run
+	// at; empty until recorded.
+	HeadSHA    string `json:"head_sha"`
+	HeadBranch string `json:"head_branch"`
 	// State is where the job is, in one of four words read from what the ledger
 	// recorded of it: waiting (assigned to billet, not yet started), running
 	// (started, with no result yet), finished (GitHub's result is recorded, in
@@ -373,12 +377,18 @@ const (
 // first, since a job GitHub finished is finished whatever its lease did after,
 // then the lease's end, then its start.
 func jobState(r *alloc.JobSummary) string {
+	return jobStateOf(r.Result, r.Conclusion != "", r.StartedAt != "")
+}
+
+// jobStateOf is the one rule a job's state is worded by, from GitHub's result, whether its
+// lease's end is recorded, and whether its start is.
+func jobStateOf(result string, concluded, started bool) string {
 	switch {
-	case r.Result != "":
+	case result != "":
 		return JobFinished
-	case r.Conclusion != "":
+	case concluded:
 		return JobEnded
-	case r.StartedAt != "":
+	case started:
 		return JobRunning
 	default:
 		return JobWaiting
@@ -397,7 +407,8 @@ func millis(d time.Duration, ok bool) *int64 {
 
 func summaryOf(r *alloc.JobSummary) JobSummary {
 	s := JobSummary{Lease: r.LeaseID, Tier: r.Tier, Node: r.Node, Repository: r.Repo, WorkflowRef: r.WorkflowRef,
-		JobName: r.JobName, RunID: r.GitHubRunID, RunAttempt: r.RunAttempt, State: jobState(r),
+		JobName: r.JobName, RunID: r.GitHubRunID, RunAttempt: r.RunAttempt, HeadSHA: r.HeadSHA,
+		HeadBranch: r.HeadBranch, State: jobState(r),
 		WaitMillis: millis(r.Wait()), RunMillis: millis(r.Duration()), Result: r.Result,
 		Conclusion: r.Conclusion, Disruption: r.Disruption, QueuedAt: r.QueuedAt, AssignedAt: r.AssignedAt,
 		StartedAt: r.StartedAt, FinishedAt: r.FinishedAt, ResultAt: r.ResultAt, VCPU: r.VCPU, MemoryBytes: r.Memory,

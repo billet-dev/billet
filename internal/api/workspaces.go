@@ -391,6 +391,10 @@ func (o *WorkspaceOps) get(ctx context.Context, g *webauth.Grant, id string) (Wo
 	resp.GoldenBase, resp.Setup = fromBase, setup
 	resp.NewerGolden = o.newerOf(ctx, a.Workspace)
 
+	if fromBase {
+		resp.GoldenRequest = o.repositoryRequestOf(ctx, a.Workspace)
+	}
+
 	if again != nil {
 		return WorkspaceResponse{}, again
 	}

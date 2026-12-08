@@ -223,3 +223,4 @@ d38275055b4b #978 made the archive carry one key per App and leave a target shar
 a550c70db81a The guest's billet moved to /usr/libexec/billet, root's alone, because GitHub's template makes /opt every account's; the sentence now names the new path and links from /opt/billet/bin.
 9fe62eb7a47a moved whole to billet-providers-local/references/tart.md (#514), less the closing parenthesis that belonged to the overview it was cut from
 f9356c587e98 #519 added the app family, so the families are eleven and the sentence names `app`; billet-checks-and-lint says it now.
+80180c05fe0d #1031 added lambda-microvm and RunsJobs, BuysShapes and HoldsWorkspaceComputes beside RunsOnHost, so the sentence lists the seven kinds with lambda-microvm's four answers; billet-config/references/blocks.md says it now.

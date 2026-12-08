@@ -166,6 +166,11 @@ var (
 	// that node resolves it, so it is a refusal; upgrading it, or ending the workspaces
 	// there first, does.
 	ErrWorkspacesHeld = errors.New("alloc: the host holds workspaces, and this node's billet does not know them")
+	// ErrRegistrationContradicts means a node's registration says what its own backend never
+	// does: a node whose guests run elsewhere (lambda-microvm) running, suspending or forking
+	// workspaces, or holding its purchases to a reading of a host its guests do not run on. The
+	// same node and configuration say it again, so it is a refusal, never an outage.
+	ErrRegistrationContradicts = errors.New("alloc: the node's registration contradicts its backend")
 	// ErrSuspensionsHeld means a node's registration would strand a generation it holds (#514):
 	// it withdrew suspending (a wire below the one that seals a generation, or running
 	// workspaces without saying it suspends), or moved to another backend, site or store than a
@@ -1517,7 +1522,7 @@ func (a *Allocator) MarkDeregistered(ctx context.Context, leaseID string) error 
 // IT SERVES EVERY REMOTE BACKEND, and it used to demand `ec2` by name. A codebuild
 // lease reaching a fallback compute type would have been refused here — so the
 // launch would fail rather than resize, which loses the fallback the ordered list
-// exists for. Keyed on RunsOnHost for the same reason the registration branch is:
+// exists for. Keyed on BuysShapes for the same reason the registration branch is:
 // a host-backed lease has no shape to resize, because its capacity IS the machine.
 func (a *Allocator) Resize(
 	ctx context.Context, leaseID string, epoch int64, instanceType string,
@@ -1551,7 +1556,7 @@ func (a *Allocator) ResizeLeaving(
 				"launching", ErrBadTransition, leaseID, lease.Phase)
 		}
 
-		if lease.Provider.RunsOnHost() || !lease.Provider.Valid() || lease.Node == "" {
+		if !lease.Provider.BuysShapes() || !lease.Provider.Valid() || lease.Node == "" {
 			return fmt.Errorf("%w: lease %s is on %q, not a bound node of a backend that buys "+
 				"shapes", ErrWrongProvider, leaseID, lease.Provider)
 		}
@@ -2338,10 +2343,16 @@ type NodeRegistration struct {
 	// it does is let a rollout tell a host that installed the manifest it decided
 	// on from one that installed something else — where before there was only a
 	// version string the two would have shared.
-	Digest      string
-	WireMin     int
-	WireMax     int
-	WireVersion int
+	Digest string
+	// GuestContract is the guest contract this node's build boots a Firecracker guest image
+	// by (#1555), digits alone, or empty when it did not say (a registration below
+	// nodeapi.VersionGuestContract, or a value that was not one). OVERWRITTEN ON EVERY
+	// REGISTRATION, so a node downgraded to a build that does not say it reads as not
+	// said: `billet images reap --contracts-below` reads not said as could-not-tell.
+	GuestContract string
+	WireMin       int
+	WireMax       int
+	WireVersion   int
 	// RunsWorkspaces and BuildsGoldens are what the node said it can do with
 	// workspaces (nodeapi.VersionWorkspaces), and GoldenStore the store its goldens
 	// share through (provider.GoldenStore). A claim, as every field here is: it
@@ -2556,25 +2567,49 @@ func (a *Allocator) RegisterNode(ctx context.Context, reg NodeRegistration) (int
 
 	// A REMOTE BACKEND DECLARES WHAT IT MAY BUY; A HOST-BACKED ONE IS THE MACHINE.
 	//
-	// Keyed on RunsOnHost rather than on `== ec2`, so a second remote backend is
+	// Keyed on BuysShapes rather than on `== ec2`, so a second remote backend is
 	// covered without anybody remembering — which is the same reason RunsOnHost is
-	// an allowlist. Getting this wrong in the permissive direction is the
-	// expensive one: a codebuild node whose shapes were refused registers with no
-	// catalogue, placement then cannot charge the shape it buys, and the lease is
-	// charged the smaller TIER request instead. That is an overcommit on a machine
-	// nobody can inspect.
+	// an allowlist and RunsJobs a denylist. Getting this wrong in the permissive
+	// direction is the expensive one: a codebuild node whose shapes were refused
+	// registers with no catalogue, placement then cannot charge the shape it buys,
+	// and the lease is charged the smaller TIER request instead. That is an
+	// overcommit on a machine nobody can inspect. A lambda-microvm node runs no job,
+	// so it buys no shape and its capacity is what it declares.
 	switch {
-	case !kind.RunsOnHost():
+	case kind.BuysShapes():
 		if errs := config.CheckRemoteShapes(kind, shapes); len(errs) > 0 {
 			return 0, fmt.Errorf("alloc: node %s reported an invalid %s shape catalogue: %w",
 				name, kind, errors.Join(errs...))
 		}
 
-	default:
+	case kind.RunsOnHost():
 		if len(shapes) > 0 {
 			return 0, fmt.Errorf("alloc: node %s runs %s, which runs work on the host itself, "+
 				"but reported a purchasable shape catalogue", name, kind)
 		}
+
+	default:
+		if len(shapes) > 0 {
+			return 0, fmt.Errorf("alloc: node %s runs %s, which runs no job and so buys no shape for one, "+
+				"but reported a purchasable shape catalogue", name, kind)
+		}
+	}
+
+	// A WORKSPACE RUNS ONLY ON A HOST THAT RUNS ITS GUESTS. A node of a backend whose
+	// guests run elsewhere (lambda-microvm, ADR-057) holds an application's browser
+	// sessions and builds their goldens, and nothing of a workspace: said, its node would
+	// be placed a workspace, a fork or a resume its provider never runs.
+	if !kind.RunsOnHost() && (reg.RunsWorkspaces || reg.SaidRunsWorkspaces || reg.SuspendsWorkspaces ||
+		reg.ForksWorkspaces) {
+		return 0, fmt.Errorf("%w: node %s runs %s, whose guests do not run on the host, but said it runs, "+
+			"suspends or forks workspaces", ErrRegistrationContradicts, name, kind)
+	}
+
+	// NOR IS A HOST'S MEMORY ITS GUESTS' where they run elsewhere: a guard would cap its room at
+	// a reading of a machine none of them is on.
+	if !kind.RunsOnHost() && reg.MemoryGuard != (NodeMemoryGuard{}) {
+		return 0, fmt.Errorf("%w: node %s runs %s, whose guests do not run on the host, but holds its "+
+			"purchases to a memory guard", ErrRegistrationContradicts, name, kind)
 	}
 
 	// A FLEET IS A CODEBUILD FACT AND NOTHING ELSE'S. Accepting one from another
@@ -3006,6 +3041,7 @@ func (a *Allocator) RegisterNode(ctx context.Context, reg NodeRegistration) (int
 			WireMax:                 int64(max(reg.WireMax, 0)),
 			WireVersion:             int64(max(reg.WireVersion, 0)),
 			NodeDigest:              strings.TrimSpace(reg.Digest),
+			GuestContract:           guestContract(reg.GuestContract),
 			CodebuildFleet:          fleet,
 			Incarnation:             strings.TrimSpace(reg.Incarnation),
 			// OVERWRITTEN ON EVERY REGISTRATION, like the release: the answer to
@@ -4385,4 +4421,21 @@ func refuseIfSealed(ctx context.Context, tx *sql.Tx) error {
 	}
 
 	return nil
+}
+
+// guestContract is a registration's guest contract as the ledger records it: a positive
+// whole number of at most six digits, in decimal without leading zeros, or empty, which is
+// not said.
+func guestContract(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || len(raw) > 6 || strings.Trim(raw, "0123456789") != "" {
+		return ""
+	}
+
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 1 {
+		return ""
+	}
+
+	return strconv.Itoa(n)
 }

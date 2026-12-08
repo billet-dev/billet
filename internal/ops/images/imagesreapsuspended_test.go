@@ -26,7 +26,7 @@ func TestAReapKeepsWhatASuspendedWorkspaceResumesFrom(t *testing.T) {
 		var out bytes.Buffer
 
 		err := runImagesReap(t.Context(), cli.Env{Stdout: &out, Stderr: &out}, store, newReapFixture(t).cfg,
-			"ubuntu-2404-x64", t.TempDir(), ceph.Retention{Keep: 3}, false)
+			"ubuntu-2404-x64", t.TempDir(), ceph.Retention{Keep: 3}, 0, false)
 
 		return out.String(), err
 	}

@@ -1727,8 +1727,13 @@ func (c *Controller) reclaimSweep(ctx context.Context) error {
 		for _, d := range res.Workspace.Disks {
 			switch {
 			case d.Deployment != c.deployment:
-				c.log.Warn("left a golden family alone: this deployment does not own it, or its owner cannot "+
-					"be read", "store", n.Store, "builder", d.Builder, "deployment", d.Deployment)
+				// SAID ONCE A FAMILY IN THIS PROCESS: it is left alone on every pass, and a store
+				// another deployment shares holds its families for as long as that deployment runs.
+				if c.firstLeftAlone(n.Store, d.Builder) {
+					c.log.Warn("left a golden family alone: this deployment does not own it, or its owner "+
+						"cannot be read; said once for this family", "store", n.Store, "builder", d.Builder,
+						"deployment", d.Deployment)
+				}
 			case named[d.Builder]:
 			default:
 				reclaim = append(reclaim, d.Builder)
@@ -1842,4 +1847,24 @@ func holdersFrom(wire *nodeapi.WorkspaceHolders) *workspace.Holders {
 	}
 
 	return &h
+}
+
+// firstLeftAlone reports whether the golden family builder in store is left alone for the first
+// time in this process, recording that it was.
+func (c *Controller) firstLeftAlone(store, builder string) bool {
+	c.aloneMu.Lock()
+	defer c.aloneMu.Unlock()
+
+	key := store + "\x00" + builder
+	if c.leftAlone[key] {
+		return false
+	}
+
+	if c.leftAlone == nil {
+		c.leftAlone = map[string]bool{}
+	}
+
+	c.leftAlone[key] = true
+
+	return true
 }

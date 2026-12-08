@@ -344,7 +344,8 @@ func TestTheNodeBackupUnitRunsAsRootInItsWindow(t *testing.T) {
 		"\nStateDirectory=billet/node-backups\n",
 		"\nStateDirectoryMode=0700\n",
 		"\nEnvironmentFile=-/etc/billet/backup.env\n",
-		"/usr/bin/billet node backup --config /etc/billet/billet.yaml --out /var/lib/billet/node-backups/",
+		"/usr/bin/billet node backup --config /etc/billet/billet.yaml --unless-newer-than 4h --out " +
+			"/var/lib/billet/node-backups/",
 	} {
 		if !strings.Contains(deploy.NodeBackupUnit, want) {
 			t.Errorf("%s does not carry %q", deploy.NodeBackupUnitName, strings.TrimSpace(want))
@@ -356,8 +357,10 @@ func TestTheNodeBackupUnitRunsAsRootInItsWindow(t *testing.T) {
 	}
 
 	for _, want := range []string{
-		"\nOnCalendar=*-*-* 02:00:00 UTC\n",
-		"\nRandomizedDelaySec=3h\n",
+		// A SLOT EVERY HALF HOUR FROM 02:00 TO 04:30, its spread ending before 05:00, so a
+		// timer started anywhere in the window still has a slot that night (#1696).
+		"\nOnCalendar=*-*-* 02..04:00,30:00 UTC\n",
+		"\nRandomizedDelaySec=25min\n",
 		"\nPersistent=false\n",
 		"\nUnit=" + deploy.NodeBackupUnitName + "\n",
 		"\nWantedBy=timers.target\n",

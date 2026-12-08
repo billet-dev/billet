@@ -222,8 +222,6 @@ Command.workspace.generation_key pointer
 Command.workspace.generation_key string
 Command.workspace.generation_key_id tag omitempty
 Command.workspace.generation_key_id string
-Command.workspace.end_holders tag omitempty
-Command.workspace.end_holders bool
 Command.workspace.view tag omitempty
 Command.workspace.view string
 Command.workspace.view_workspace tag omitempty

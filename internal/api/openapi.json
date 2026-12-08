@@ -983,6 +983,50 @@
         ],
         "type": "object"
       },
+      "api.JobCounts": {
+        "additionalProperties": false,
+        "description": "JobCounts is how many of the jobs the caller may see were assigned in a window, by their state and GitHub's result. A job is counted once, in the state the list says it is in; nothing of a job the caller may not see is counted.",
+        "properties": {
+          "jobs": {
+            "description": "Jobs is how many jobs are counted, every state together.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "partial": {
+            "description": "Partial says the window held more jobs than one read takes, every repository's together, so its oldest may not be counted: every count is then at most the true one.",
+            "type": "boolean"
+          },
+          "since": {
+            "type": "string"
+          },
+          "states": {
+            "description": "States are the counts, one a state and result, most first; a state and result no job is in is not listed.",
+            "items": {
+              "$ref": "#/components/schemas/api.StateCount"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "until": {
+            "type": "string"
+          },
+          "window": {
+            "description": "Window is the window asked for, and Since and Until its ends, RFC 3339 in UTC: the moment the read it was answered from was made, which every caller shares for a minute.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "jobs",
+          "partial",
+          "since",
+          "states",
+          "until",
+          "window"
+        ],
+        "type": "object"
+      },
       "api.JobList": {
         "additionalProperties": false,
         "description": "JobList is one page of the jobs the caller may see.",
@@ -1216,6 +1260,13 @@
           "finished_at": {
             "type": "string"
           },
+          "head_branch": {
+            "type": "string"
+          },
+          "head_sha": {
+            "description": "HeadSHA and HeadBranch are the commit and the branch GitHub records the run at; empty until recorded.",
+            "type": "string"
+          },
           "job_name": {
             "type": "string"
           },
@@ -1311,6 +1362,8 @@
           "conclusion",
           "disruption",
           "finished_at",
+          "head_branch",
+          "head_sha",
           "job_name",
           "lease",
           "memory_bytes",
@@ -1952,6 +2005,28 @@
         ],
         "type": "object"
       },
+      "api.StateCount": {
+        "additionalProperties": false,
+        "description": "StateCount is how many jobs are in one state with one GitHub result: State is one of the list's words (waiting, running, finished, ended) and Result GitHub's, empty unless finished.",
+        "properties": {
+          "jobs": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "result": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "jobs",
+          "result",
+          "state"
+        ],
+        "type": "object"
+      },
       "api.TierStats": {
         "additionalProperties": false,
         "description": "TierStats is one tier's figures.",
@@ -2286,6 +2361,136 @@
         ],
         "type": "object"
       },
+      "apiwire.GoldenRequest": {
+        "additionalProperties": false,
+        "description": "GoldenRequest is a person's request for a repository's first golden (#1588), as its requester reads it.",
+        "properties": {
+          "decided_at": {
+            "type": "string"
+          },
+          "detail": {
+            "description": "Detail is why it ended as it did: an operator's reason for a refusal, or its golden's end.",
+            "type": "string"
+          },
+          "golden": {
+            "description": "Golden is the golden its approval is building, or built.",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          },
+          "repository": {
+            "type": "string"
+          },
+          "requested_at": {
+            "type": "string"
+          },
+          "requested_by": {
+            "description": "RequestedBy is the requester's GitHub login when it was asked, and Note their own words.",
+            "type": "string"
+          },
+          "state": {
+            "description": "State is requested (not yet decided), building (approved, its golden building), built, failed, refused or cancelled.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "repository",
+          "requested_at",
+          "requested_by",
+          "state"
+        ],
+        "type": "object"
+      },
+      "apiwire.GoldenRequestBody": {
+        "additionalProperties": false,
+        "description": "GoldenRequestBody asks for a repository's first golden.",
+        "properties": {
+          "note": {
+            "description": "Note is the caller's own words to the operator who decides it, at most 512 bytes.",
+            "type": "string"
+          },
+          "repository": {
+            "description": "Repository is owner/name, one the caller may write and that has no golden of its own.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repository"
+        ],
+        "type": "object"
+      },
+      "apiwire.GoldenRequestList": {
+        "additionalProperties": false,
+        "description": "GoldenRequestList is a person's requests, newest first.",
+        "properties": {
+          "requests": {
+            "items": {
+              "$ref": "#/components/schemas/apiwire.GoldenRequest"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "requests"
+        ],
+        "type": "object"
+      },
+      "apiwire.GoldenRequestResponse": {
+        "additionalProperties": false,
+        "description": "GoldenRequestResponse is a request recorded, or, Pending, the one already open for its repository, answered as it is.",
+        "properties": {
+          "decided_at": {
+            "type": "string"
+          },
+          "detail": {
+            "description": "Detail is why it ended as it did: an operator's reason for a refusal, or its golden's end.",
+            "type": "string"
+          },
+          "golden": {
+            "description": "Golden is the golden its approval is building, or built.",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          },
+          "pending": {
+            "type": "boolean"
+          },
+          "repository": {
+            "type": "string"
+          },
+          "requested_at": {
+            "type": "string"
+          },
+          "requested_by": {
+            "description": "RequestedBy is the requester's GitHub login when it was asked, and Note their own words.",
+            "type": "string"
+          },
+          "state": {
+            "description": "State is requested (not yet decided), building (approved, its golden building), built, failed, refused or cancelled.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "repository",
+          "requested_at",
+          "requested_by",
+          "state"
+        ],
+        "type": "object"
+      },
       "apiwire.NewerGolden": {
         "additionalProperties": false,
         "description": "NewerGolden is a repository's newest golden, newer than the one a workspace was restored from (#1588).",
@@ -2328,6 +2533,25 @@
           "port",
           "url"
         ],
+        "type": "object"
+      },
+      "apiwire.RepositoryGoldenRequest": {
+        "additionalProperties": false,
+        "description": "RepositoryGoldenRequest is what a workspace restored from the deployment's base golden says of its repository's request for a first golden: the open one, else the newest, by its id, state and when it was asked; or, with none, that one may be asked. Never who asked.",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "requestable": {
+            "type": "boolean"
+          },
+          "requested_at": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "apiwire.RunList": {
@@ -3047,6 +3271,17 @@
           "golden_base": {
             "description": "GoldenBase says it was restored from the deployment's base golden (#1588), its repository having no golden of its own: it cloned its repository and runs its setup in its own guest. Never a fork's, which is its source's copy and runs no setup.",
             "type": "boolean"
+          },
+          "golden_request": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/apiwire.RepositoryGoldenRequest"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "GoldenRequest is, for a workspace restored from the deployment's base golden, its repository's request for a first golden (#1588), or that one may be asked; read when one workspace is shown, from the ledger alone, never naming who asked."
           },
           "home_persist_refusal": {
             "description": "HomePersistRefusal says why its home persists none of the directories the deployment's homes keep (server.workspaces.homes.persist), so a tool's sign-in in it stays in it: its node, or its golden, naming the golden to rebuild, predates them (#1339). Empty is no refusal recorded: its start named them to a guest that reads them, none are kept, or its start's answer was lost and asked again. It is never evidence that each was linked, which is its guest's word, in its own log.",
@@ -7290,6 +7525,354 @@
         "summary": "The application's events after a place in its stream, in order: what its webhook is sent"
       }
     },
+    "/api/v1/golden-requests": {
+      "get": {
+        "operationId": "listGoldenRequests",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/apiwire.GoldenRequestList"
+                }
+              }
+            },
+            "description": "The caller's own requests for a repository's first golden, newest first"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request is not one this route understands"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request carries no authentication the control plane accepts"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request is not allowed"
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "this control plane does not offer what was asked"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "who the caller is, what they may see, or what they asked for could not be read just now"
+          }
+        },
+        "summary": "The caller's own requests for a repository's first golden, newest first"
+      },
+      "post": {
+        "operationId": "requestGolden",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/apiwire.GoldenRequestBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/apiwire.GoldenRequestResponse"
+                }
+              }
+            },
+            "description": "Ask for the first golden of a repository the caller may write that has none of its own; an operator approves it by building it, or builds it as it is asked where server.workspaces.goldens pre-approves the repository. A second request while one is open answers that one, pending"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request is not one this route understands"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request carries no authentication the control plane accepts"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request is not allowed"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "what was asked conflicts with where the thing it names is, or with what the control plane holds"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "this control plane does not offer what was asked"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "who the caller is, what they may see, or what they asked for could not be read just now"
+          }
+        },
+        "summary": "Ask for the first golden of a repository the caller may write that has none of its own; an operator approves it by building it, or builds it as it is asked where server.workspaces.goldens pre-approves the repository. A second request while one is open answers that one, pending"
+      }
+    },
+    "/api/v1/golden-requests/{id}": {
+      "delete": {
+        "operationId": "cancelGoldenRequest",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/apiwire.GoldenRequest"
+                }
+              }
+            },
+            "description": "Withdraw one of the caller's own requests for a first golden while it is not yet decided"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request is not one this route understands"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request carries no authentication the control plane accepts"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request is not allowed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "nothing the caller may see is there"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "what was asked conflicts with where the thing it names is, or with what the control plane holds"
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "this control plane does not offer what was asked"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "who the caller is, what they may see, or what they asked for could not be read just now"
+          }
+        },
+        "summary": "Withdraw one of the caller's own requests for a first golden while it is not yet decided"
+      },
+      "get": {
+        "operationId": "getGoldenRequest",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/apiwire.GoldenRequest"
+                }
+              }
+            },
+            "description": "One of the caller's own requests for a repository's first golden"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request is not one this route understands"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request carries no authentication the control plane accepts"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request is not allowed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "nothing the caller may see is there"
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "this control plane does not offer what was asked"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "who the caller is, what they may see, or what they asked for could not be read just now"
+          }
+        },
+        "summary": "One of the caller's own requests for a repository's first golden"
+      }
+    },
     "/api/v1/jobs": {
       "get": {
         "operationId": "listJobs",
@@ -7414,6 +7997,103 @@
           }
         },
         "summary": "The jobs the caller may see, newest assignment first"
+      }
+    },
+    "/api/v1/jobs/counts": {
+      "get": {
+        "operationId": "getJobCounts",
+        "parameters": [
+          {
+            "description": "the jobs assigned in the last 24h, 7d or 30d; default 7d",
+            "in": "query",
+            "name": "window",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "only this repository, owner/name, compared without case",
+            "in": "query",
+            "name": "repository",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "only this tier",
+            "in": "query",
+            "name": "tier",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.JobCounts"
+                }
+              }
+            },
+            "description": "How many of the jobs the caller may see were assigned in a window, by state and GitHub's result"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request is not one this route understands"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request carries no authentication the control plane accepts"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request is not allowed"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "who the caller is, what they may see, or what they asked for could not be read just now"
+          }
+        },
+        "summary": "How many of the jobs the caller may see were assigned in a window, by state and GitHub's result"
       }
     },
     "/api/v1/jobs/stats": {

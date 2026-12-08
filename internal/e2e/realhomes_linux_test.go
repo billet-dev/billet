@@ -9,9 +9,11 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -27,6 +29,7 @@ import (
 	"github.com/junioryono/billet/internal/node"
 	"github.com/junioryono/billet/internal/provider"
 	"github.com/junioryono/billet/internal/provider/firecracker"
+	"github.com/junioryono/billet/internal/realsandbox"
 	"github.com/junioryono/billet/internal/relay"
 	"github.com/junioryono/billet/internal/relay/mux"
 	"github.com/junioryono/billet/internal/relayterm"
@@ -62,7 +65,8 @@ type realHomes struct {
 func requireRealHomes(t *testing.T) realHomes {
 	t.Helper()
 
-	conf := os.Getenv("BILLET_TEST_CEPHFS_CONF")
+	// NEVER PRODUCTION'S CLUSTER (#1701), refused before anything is made.
+	conf := realsandbox.Homes(t)
 	if conf == "" {
 		t.Skip("set BILLET_TEST_CEPHFS_CONF and the rest of the homes' variables to run this")
 	}
@@ -298,36 +302,7 @@ func TestRealFirecrackerWorkspacesMountTheirOwnersHomesAndNoOneElses(t *testing.
 
 		// settled is each compute whose VMM is proved gone and whose key is revoked: an owner's
 		// home is removed only once every compute of theirs is.
-		settled := map[string]bool{}
-
-		for _, c := range computes {
-			if current != nil {
-				if _, err := current.Destroy(ctx, provider.InstanceName(c)); err != nil {
-					t.Logf("cleanup: destroy %s: %v", c, err)
-				}
-
-				// ITS KEY REVOKED ONLY ONCE ITS VMM IS PROVED GONE, by the provider's own answer
-				// that it is not there, as its node would; one its node already revoked answers
-				// absent.
-				_, found, err := current.Find(ctx, provider.InstanceName(c))
-				if owner, ok := given[c]; ok && provisioner != nil && err == nil && !found {
-					if err := provisioner.Revoke(ctx, owner, c); err != nil {
-						t.Logf("cleanup: revoke %s's key: %v", c, err)
-					} else {
-						settled[c] = true
-					}
-				} else if ok {
-					t.Logf("cleanup: %s's key is left, its VMM not proved gone (found %v, %v)", c, found, err)
-				}
-			}
-
-			env.purgeTrashed(t, ctx, provider.InstanceName(c))
-		}
-
-		for _, v := range volumes {
-			env.tidy(t, ctx, "rm", env.ceph.CachePool+"/"+v)
-			env.purgeTrashed(t, ctx, v)
-		}
+		settled := env.settleComputes(t, ctx, current, provisioner, computes, volumes, given)
 
 		// THE OWNERS' HOMES, made for this test, removed with the admin's keyring once every
 		// VMM of theirs is gone: the conversations and any login a hold made in them go too.
@@ -350,9 +325,12 @@ func TestRealFirecrackerWorkspacesMountTheirOwnersHomesAndNoOneElses(t *testing.
 					continue
 				}
 
-				out, err := exec.CommandContext(ctx, "ceph", "--conf", homes.cfg.ConfPath, "--keyring",
+				homeCtx, cancelHome := settleContext(t)
+				out, err := exec.CommandContext(homeCtx, "ceph", "--conf", homes.cfg.ConfPath, "--keyring",
 					homes.adminKeyring, "fs", "subvolume", "rm", homes.cfg.FS, name, "--group_name",
 					homes.cfg.Group, "--force").CombinedOutput()
+				cancelHome()
+
 				if err != nil {
 					t.Errorf("cleanup: remove the home %s: %v: %s", name, err, bytes.TrimSpace(out))
 				}
@@ -876,6 +854,10 @@ func holdTerminal(t *testing.T, p provider.Provider, instance string, hold time.
 
 	t.Logf("holding %s for the owner's /login in the agent's session (detach with ctrl-b d to end it)", hold)
 
+	// THE TERMINAL IS THE AGENT'S ALONE WHILE IT IS HELD: the stack's logs go aside, to the file
+	// BILLET_TEST_HOLD_LOG names, and the test says how many there were once the hold ends.
+	defer setLogsAside(t, os.Getenv("BILLET_TEST_HOLD_LOG"))()
+
 	in := ownerKeys().hold()
 	defer in.end()
 
@@ -1032,4 +1014,42 @@ func homeDataPool(t *testing.T, _ *ceph.Homes) string {
 // stack's deployment.
 func withNodeHomes(build func(t *testing.T, deployment string) map[string]node.HomeAttacher) stackOpt {
 	return func(c *stackConfig) { c.homes = build }
+}
+
+// setLogsAside sends the stack's logs, and the process's default logger's, to path (or a file
+// of the test's own where none is named) until the answer is called, which says how many lines
+// went there.
+func setLogsAside(t *testing.T, path string) func() {
+	t.Helper()
+
+	if path == "" {
+		path = filepath.Join(t.TempDir(), "hold-stack.log")
+	}
+
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Logf("the stack's logs stay on the terminal during the hold: %v", err)
+
+		return func() {}
+	}
+
+	logsAside.mu.Lock()
+	logsAside.w, logsAside.lines = f, 0
+	logsAside.mu.Unlock()
+
+	before := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logsAside, nil)))
+
+	return func() {
+		slog.SetDefault(before)
+
+		logsAside.mu.Lock()
+		lines := logsAside.lines
+		logsAside.w = nil
+		logsAside.mu.Unlock()
+
+		_ = f.Close()
+
+		t.Logf("the stack's %d log lines during the hold went to %s", lines, path)
+	}
 }

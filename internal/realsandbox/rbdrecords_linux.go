@@ -179,8 +179,10 @@ func readRecordedCalls(dir string) ([]recordedCall, []string, error) {
 		case recordName.MatchString(name):
 			c, problem := readRecordedCall(dir, name)
 			if problem != "" {
+				// NAMED BY ITS RECORD ALONE: its problem is said where it is found, and its
+				// arguments would read as a shape the grammar lacks.
 				problems = append(problems, problem)
-				c.call = rbdCall{}
+				c.call, c.args = rbdCall{}, nil
 			}
 
 			calls = append(calls, c)
@@ -215,7 +217,7 @@ func readRecordedCall(dir, name string) (recordedCall, string) {
 		return c, name + ": its arguments were not written whole"
 	}
 
-	c.call = parseRBDCall(args)
+	c.call, c.args = parseRBDCall(args), args
 
 	switch line, err := readRecord(dir, name+".pid", 64); {
 	case errors.Is(err, os.ErrNotExist):

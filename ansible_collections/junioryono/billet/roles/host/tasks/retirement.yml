@@ -155,6 +155,20 @@
       Retirement route {{ billet_retirement_route }}: {{ billet_retirement_why }}
       {{ 'Check mode reports this route without retirement mutations or recovery.' if ansible_check_mode else '' }}
 
+# A DRY RUN THAT DOES NOT REACH THE ORDINARY WORK STILL SAYS WHAT IT CAN OF THE NODE
+# (#1650): a retained node's converge skips billet's verdict and drains the node for any
+# configuration change, and no route but the ordinary one is previewed here, so the
+# dry run cannot tell, and says so rather than nothing.
+- name: Say that a dry run cannot predict the node's drain on this route
+  ansible.builtin.debug:
+    msg: >-
+      Node predicted: could not tell. This host's retirement route ({{ billet_retirement_route }}) is not
+      previewed by a dry run; a real run that converges a retained node drains it for any configuration change.
+  changed_when: true
+  when:
+    - ansible_check_mode
+    - billet_retirement_bypass | bool
+
 # AN INSTALLED CONFIGURATION BILLET DOES NOT LOAD reads to the classifier as one
 # that names no ledger, and its words are about the row it could not read; the
 # cause, and its fix, are said plainly beside them (#1560).

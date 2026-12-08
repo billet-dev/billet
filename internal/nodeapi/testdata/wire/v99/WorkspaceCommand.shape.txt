@@ -52,8 +52,6 @@ WorkspaceCommand.generation_key pointer
 WorkspaceCommand.generation_key string
 WorkspaceCommand.generation_key_id tag omitempty
 WorkspaceCommand.generation_key_id string
-WorkspaceCommand.end_holders tag omitempty
-WorkspaceCommand.end_holders bool
 WorkspaceCommand.view tag omitempty
 WorkspaceCommand.view string
 WorkspaceCommand.view_workspace tag omitempty

@@ -62,17 +62,15 @@ func requireRealWorkspaceHost(t *testing.T) (realWorkspaceHost, bool) {
 	env := realWorkspaceHost{
 		image: os.Getenv("BILLET_TEST_GOLDEN_IMAGE"), kernel: os.Getenv("BILLET_TEST_KERNEL"),
 		pool: os.Getenv("BILLET_TEST_WORKSPACE_NETWORK"),
-		ceph: config.CephConfig{
-			User: os.Getenv("BILLET_TEST_CEPH_USER"), KeyringPath: os.Getenv("BILLET_TEST_CEPH_KEYRING"),
-			ImagePool: os.Getenv("BILLET_TEST_IMAGE_POOL"), CachePool: os.Getenv("BILLET_TEST_CACHE_POOL"),
-		},
+		// NEVER PRODUCTION'S CLUSTER OR POOLS (#1701), refused before anything is made.
+		ceph:  realsandbox.Ceph(t, realsandbox.TestCeph),
 		built: &atomic.Pointer[egress.Host]{},
 	}
 
 	for name, value := range map[string]string{
 		"BILLET_TEST_GOLDEN_IMAGE": env.image, "BILLET_TEST_KERNEL": env.kernel,
-		"BILLET_TEST_WORKSPACE_NETWORK": env.pool, "BILLET_TEST_IMAGE_POOL": env.ceph.ImagePool,
-		"BILLET_TEST_CACHE_POOL": env.ceph.CachePool,
+		"BILLET_TEST_WORKSPACE_NETWORK": env.pool, realsandbox.TestCeph.ImagePool: env.ceph.ImagePool,
+		realsandbox.TestCeph.CachePool: env.ceph.CachePool,
 	} {
 		if value == "" {
 			t.Skipf("set %s to run this on a prepared Firecracker host", name)
@@ -142,10 +140,7 @@ func (env realWorkspaceHost) build(t *testing.T, deployment string) provider.Pro
 func (env realWorkspaceHost) rbdJSON(t *testing.T, into any, args ...string) {
 	t.Helper()
 
-	full := append([]string{"--id", env.ceph.User, "--format", "json"}, args...)
-	if env.ceph.KeyringPath != "" {
-		full = append([]string{"--keyring", env.ceph.KeyringPath}, full...)
-	}
+	full := append(append(realsandbox.CephArgs(env.ceph), "--format", "json"), args...)
 
 	out, err := exec.CommandContext(t.Context(), env.sandbox.RBD, full...).Output()
 	if err != nil {
@@ -193,10 +188,7 @@ func (env realWorkspaceHost) tidy(t *testing.T, ctx context.Context, args ...str
 
 	// NEVER BLOCKLISTING THE HOST'S KERNEL CLIENT, which the node's own guests share: a
 	// lock a cleanup breaks is broken without it, as the store's own commands do.
-	full := append([]string{"--id", env.ceph.User, "--rbd_blocklist_on_break_lock", "false"}, args...)
-	if env.ceph.KeyringPath != "" {
-		full = append([]string{"--keyring", env.ceph.KeyringPath}, full...)
-	}
+	full := append(append(realsandbox.CephArgs(env.ceph), "--rbd_blocklist_on_break_lock", "false"), args...)
 
 	if out, err := exec.CommandContext(ctx, env.sandbox.RBD, full...).CombinedOutput(); err != nil {
 		t.Logf("cleanup: rbd %v: %v (%s)", args, err, bytes.TrimSpace(out[max(0, len(out)-200):]))
@@ -204,14 +196,12 @@ func (env realWorkspaceHost) tidy(t *testing.T, ctx context.Context, args ...str
 }
 
 // purgeTrashed deletes what the cache pool's trash holds under name, which a discard
-// moved there and a node's purge would delete in its own time.
+// moved there and a node's purge would delete in its own time, or an rm that failed midway
+// left there (read with --all, which lists that too).
 func (env realWorkspaceHost) purgeTrashed(t *testing.T, ctx context.Context, name string) {
 	t.Helper()
 
-	full := []string{"--id", env.ceph.User, "--format", "json", "trash", "ls", env.ceph.CachePool}
-	if env.ceph.KeyringPath != "" {
-		full = append([]string{"--keyring", env.ceph.KeyringPath}, full...)
-	}
+	full := append(realsandbox.CephArgs(env.ceph), "--format", "json", "trash", "ls", "--all", env.ceph.CachePool)
 
 	out, err := exec.CommandContext(ctx, env.sandbox.RBD, full...).Output()
 	if err != nil {

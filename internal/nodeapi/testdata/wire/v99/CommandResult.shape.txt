@@ -54,26 +54,6 @@ CommandResult.workspace.not_attempted tag omitempty
 CommandResult.workspace.not_attempted bool
 CommandResult.workspace.aborted tag omitempty
 CommandResult.workspace.aborted bool
-CommandResult.workspace.holders tag omitempty
-CommandResult.workspace.holders pointer
-CommandResult.workspace.holders.named tag omitempty
-CommandResult.workspace.holders.named slice
-CommandResult.workspace.holders.named[].pid int
-CommandResult.workspace.holders.named[].user string
-CommandResult.workspace.holders.named[].command string
-CommandResult.workspace.holders.named[].path string
-CommandResult.workspace.holders.more tag omitempty
-CommandResult.workspace.holders.more int
-CommandResult.workspace.ended_holders tag omitempty
-CommandResult.workspace.ended_holders pointer
-CommandResult.workspace.ended_holders.named tag omitempty
-CommandResult.workspace.ended_holders.named slice
-CommandResult.workspace.ended_holders.named[].pid int
-CommandResult.workspace.ended_holders.named[].user string
-CommandResult.workspace.ended_holders.named[].command string
-CommandResult.workspace.ended_holders.named[].path string
-CommandResult.workspace.ended_holders.more tag omitempty
-CommandResult.workspace.ended_holders.more int
 CommandResult.workspace.absent tag omitempty
 CommandResult.workspace.absent bool
 CommandResult.workspace.golden_too_old tag omitempty

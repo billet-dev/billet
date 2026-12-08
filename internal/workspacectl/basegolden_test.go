@@ -121,7 +121,8 @@ func TestARepositoryWithNoGoldenStartsFromTheBase(t *testing.T) {
 
 	_, err := h.create(t, "nothing-yet", "", nil)
 	if !errors.Is(err, ErrNoGolden) || !strings.Contains(err.Error(), "--base") ||
-		!strings.Contains(err.Error(), "server.workspaces.base_image") {
+		!strings.Contains(err.Error(), "server.workspaces.base_image") ||
+		!strings.Contains(err.Error(), "billet ws golden request "+netRepository) {
 		t.Fatalf("a create with no golden and no base named: %v", err)
 	}
 

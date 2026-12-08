@@ -15,6 +15,9 @@ type Target struct {
 	// CgroupDir is the job's own cgroup-v2 directory, created for this job, so
 	// its counters start at zero when the job does.
 	CgroupDir string
+	// stack is what the job's reads found below another block device, which a
+	// Monitor keeps for the job's life; nil remembers nothing past one read.
+	stack *stackMemory
 	// PID is the job's process: the VMM, whose threads split guest time from
 	// its own (VCPUThreadPrefix); a container's init, whose network namespace
 	// is the job's (NetNamespace); or, with Process, the whole job. Zero means
@@ -95,18 +98,16 @@ type Reader struct {
 	// sets it to answer a file that changes between two reads, as io.stat does
 	// under writeback.
 	ReadFile func(name string) ([]byte, error)
+	// LoopBacking answers the MAJ:MIN of the block device a loop's backing file,
+	// a path on the host, is or is on, or "" for a file on a tmpfs or a ramfs;
+	// nil means stat(2) under Root. A test sets it, since a fake tree holds no
+	// device node.
+	LoopBacking func(path string) (string, error)
 }
 
 func (r Reader) path(p string) string { return filepath.Join(r.Root, p) }
 
-func (r Reader) read(p string) (string, error) {
-	readFile := r.ReadFile
-	if readFile == nil {
-		readFile = os.ReadFile
-	}
-	b, err := readFile(r.path(p))
-	return string(b), err
-}
+func (r Reader) read(p string) (string, error) { return r.readAt(r.path(p)) }
 
 // Read takes one sample of a job's counters. It never fails as a whole: each
 // group reports its own verdict, because a host without the memory controller
@@ -199,7 +200,8 @@ func (s *Sample) readMemory(r Reader, t Target) {
 	s.MemoryCurrent, s.MemoryPeak, s.OOMKills, s.MemoryOK, s.OOMOK = cur, peak, ev["oom_kill"], true, true
 }
 
-// readIO reads the bytes the job's cgroup read and wrote.
+// readIO reads the bytes the job's cgroup read and wrote, each counted once, at the
+// top of the stack of block devices it went through (countedDevices).
 //
 // WRITTEN INCLUDES WHAT IS STILL DIRTY IN THE HOST'S PAGE CACHE. A microVM's
 // disk writes, O_DIRECT in the guest included, land in the host's page cache
@@ -210,7 +212,11 @@ func (s *Sample) readMemory(r Reader, t Target) {
 // counts each byte once: measured on ubuntu-01 on 2026-10-09, a 512 MiB
 // buffered write to a krbd device read 512 MiB in the sum at every point,
 // 28 s in file_dirty and then in io.stat. Without memory.stat the written
-// figure would be a lower bound, so the group is not measured.
+// figure would be a lower bound, so the group is not measured. That holds for a
+// device with nothing beneath it, as a krbd device is: a stacked one's writeback
+// is charged again at each layer below it, which is why only the top is counted,
+// and every top device the cgroup wrote to is counted, the host's own included,
+// since file_dirty is the whole cgroup's.
 //
 // EXACT TO WITHIN ONE WRITEBACK BATCH, not exact: the kernel clears a page's
 // dirty flag a moment before it submits the page's IO, so a read that lands in
@@ -218,14 +224,37 @@ func (s *Sample) readMemory(r Reader, t Target) {
 // the next sample; only a last sample that lands there keeps the gap.
 // Firecracker's own per-drive write counter would be exact.
 func (s *Sample) readIO(r Reader, t Target) {
+	stacks := map[string][]string{}
+	devicesOf := func() ([]ioDevice, error) {
+		raw, err := r.read(filepath.Join(t.CgroupDir, "io.stat"))
+		if err != nil {
+			return nil, err
+		}
+
+		return parseIOStat(raw)
+	}
+	// THE STACK IS WALKED BEFORE THE PASSES, so a pass's two reads of io.stat and
+	// its read of the dirty bytes stay as close as they were; a pass walks only a
+	// device that appeared since.
+	devices, err := devicesOf()
+	if err != nil {
+		return
+	}
+	if _, err := r.countedDevices(devices, stacks, t.stack); err != nil {
+		return
+	}
 	rb, written, bounded, ok := coherentWritten(
 		func() (int64, int64, error) {
-			raw, err := r.read(filepath.Join(t.CgroupDir, "io.stat"))
+			devices, err := devicesOf()
+			if err != nil {
+				return 0, 0, err
+			}
+			counted, err := r.countedDevices(devices, stacks, t.stack)
 			if err != nil {
 				return 0, 0, err
 			}
 
-			return parseIOStat(raw)
+			return sumIOStat(devices, counted)
 		},
 		func() (int64, error) {
 			raw, err := r.read(filepath.Join(t.CgroupDir, "memory.stat"))

@@ -696,7 +696,7 @@ func TestGuestProcessesArePlacedInTheStepTheyEndedIn(t *testing.T) {
 			sample(9_000, "early"), sample(10_000, "p1", "p2", "p3", "p4", "p5", "p6", "p7"),
 			sample(19_999, "p1"), sample(20_000, "late"),
 		}}
-	got := guestSteps(r, []github.JobStep{{Number: 4, Name: "a"}}, "")
+	got := guestSteps(r, []github.JobStep{{Number: 4, Name: "a"}}, "", guestreport.SchemaBase)
 	if len(got.Procs) != 3 {
 		t.Fatalf("groups = %+v", got.Procs)
 	}
@@ -721,23 +721,23 @@ func TestGuestProcessesArePlacedInTheStepTheyEndedIn(t *testing.T) {
 	// MARKS DROPPED PAST THE BOUND leave the last group's end open: its processes
 	// may belong to the steps those marks began.
 	r.Dropped.Steps = 3
-	if last := guestSteps(r, nil, "").Procs[2]; !strings.HasSuffix(last.Name, ", and whatever came after it: 3 "+
+	if last := guestSteps(r, nil, "", guestreport.SchemaBase).Procs[2]; !strings.HasSuffix(last.Name, ", and whatever came after it: 3 "+
 		"later marks were left out past the report's bound") {
 		t.Errorf("the last group after dropped marks is named %q", last.Name)
 	}
-	if first := guestSteps(r, nil, "").Procs[1]; strings.Contains(first.Name, "whatever came after") {
+	if first := guestSteps(r, nil, "", guestreport.SchemaBase).Procs[1]; strings.Contains(first.Name, "whatever came after") {
 		t.Errorf("a group before the last is named %q", first.Name)
 	}
 	r.Dropped.Steps = 0
 
 	r.Steps = nil
-	whole := guestSteps(r, nil, "")
+	whole := guestSteps(r, nil, "", guestreport.SchemaBase)
 	if whole.MarksWhy == "" || len(whole.Procs) != 1 || whole.Procs[0].Label != "whole" {
 		t.Errorf("with no marks: %+v", whole)
 	}
 	r.Steps = []guestreport.StepMark{{Name: "a", AtSeconds: 10}, {Name: "b", AtSeconds: 10}}
 	r.Processes = nil
-	if got := guestSteps(r, nil, ""); got.ProcsWhy == "" || len(got.Procs) != 0 {
+	if got := guestSteps(r, nil, "", guestreport.SchemaBase); got.ProcsWhy == "" || len(got.Procs) != 0 {
 		t.Errorf("with no process samples: %+v", got)
 	}
 }
@@ -749,7 +749,7 @@ func TestAMarkWithNoProcessSampleSaysSo(t *testing.T) {
 	r := &guestreport.Report{TicksPerSecond: 100, Stride: 1,
 		Steps:     []guestreport.StepMark{{Name: "a", AtSeconds: 10}, {Name: "b", AtSeconds: 10}},
 		Processes: []guestreport.ProcessSample{{AtMillis: 11_000}}}
-	got := guestSteps(r, nil, "").Procs
+	got := guestSteps(r, nil, "", guestreport.SchemaBase).Procs
 	if len(got) != 2 || got[0].Samples != "no process sample ended inside it" || got[0].Rest != "" {
 		t.Errorf("groups = %+v", got)
 	}
@@ -1140,5 +1140,37 @@ func TestALostMarkQualifiesWhereProcessesArePlaced(t *testing.T) {
 	whole := jobrecord.JudgeGuest(recorded(exampleGuest(t)))
 	if note := guestViewOf(whole, nil, jobSteps{none: "none"}).Steps.ProcsNote; strings.Contains(note, "lost") {
 		t.Errorf("a report holding every batch qualifies its groups: %q", note)
+	}
+}
+
+// A PROCESS ROW'S READ AND WRITTEN ARE SAID FOR WHAT THEY ARE, by the report's schema
+// (#1718): an older agent's take in every child the process reaped, a thread-measuring
+// one's are the process's own threads'.
+func TestAProcessRowsIOIsSaidForWhatItIs(t *testing.T) {
+	t.Parallel()
+
+	r := &guestreport.Report{TicksPerSecond: 100, Stride: 1, Processes: []guestreport.ProcessSample{{
+		AtMillis: 1_760_086_800_000,
+		Rows: []guestreport.ProcessRow{{Name: "Runner.Worker",
+			ProcessUsage: guestreport.ProcessUsage{Procs: 1, CPUTicks: 5, WriteBytes: 17 << 30}}},
+	}}}
+
+	for schema, says := range map[int]string{
+		guestreport.SchemaBase:     "into which the kernel adds every child it reaps",
+		guestreport.SchemaCases:    "into which the kernel adds every child it reaps",
+		guestreport.SchemaThreadIO: "its own live threads'",
+	} {
+		note := guestSteps(r, nil, "", schema).ProcsNote
+		if !strings.Contains(note, says) || !strings.Contains(note, "counted written when its page is dirtied") {
+			t.Errorf("schema %d: the processes note says %q, want it to say %q", schema, note, says)
+		}
+
+		// AND THE RECORD'S OWN SCHEMA IS WHAT DECIDES IT, from the row the ledger holds.
+		var row alloc.RecordedGuestReport
+		row.AgentVersion, row.Schema = "v", schema
+		g := &jobrecord.Guest{Readable: true, Report: r, Row: row}
+		if note := guestViewOf(g, nil, jobSteps{}).Steps.ProcsNote; !strings.Contains(note, says) {
+			t.Errorf("schema %d recorded: the processes note says %q, want it to say %q", schema, note, says)
+		}
 	}
 }

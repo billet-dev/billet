@@ -98,6 +98,9 @@ func referenceVM(t *testing.T) (tree, Target) {
 	tr.write(refCgroup+"/memory.events", "low 0\nhigh 0\nmax 0\noom 1\noom_kill 1\noom_group_kill 0\n")
 	tr.write(refCgroup+"/io.stat", "251:16 rbytes=1048576 wbytes=4194304 rios=10 wios=40 dbytes=0 dios=0\n"+
 		"251:32 rbytes=2097152 wbytes=0 rios=5 wios=0 dbytes=0 dios=0\n")
+	// ITS TWO DEVICES ARE KRBD's, with nothing beneath them.
+	tr.blockDevice("251:16", "rbd1")
+	tr.blockDevice("251:32", "rbd2")
 	// 2 MiB written by the guest and not yet written back by the host.
 	tr.write(refCgroup+"/memory.stat", "anon 4096\nfile 8388608\nfile_dirty 2097152\nfile_writeback 0\n")
 	for tid, stat := range refThreads {
@@ -230,8 +233,12 @@ func TestWrittenIsReadCoherentlyAcrossWriteback(t *testing.T) {
 			t.Errorf("%s: io.stat that went %v answered %d written", name, reads, w)
 		}
 	}
-	if _, _, err := parseIOStat("8:0 rbytes=0 wbytes=9223372036854775807\n8:16 rbytes=0 wbytes=1\n"); err == nil {
-		t.Error("io.stat devices summing past an int64 parsed")
+	devices, err := parseIOStat("8:0 rbytes=0 wbytes=9223372036854775807\n8:16 rbytes=0 wbytes=1\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := sumIOStat(devices, func(string) bool { return true }); err == nil {
+		t.Error("io.stat devices summing past an int64 summed")
 	}
 }
 

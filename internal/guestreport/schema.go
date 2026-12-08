@@ -23,7 +23,16 @@ type Batch struct {
 	// CasesDropped counts what the agent left out of Cases before it sent them, past
 	// a batch's bounds: without it a job that lost whole suites reads as complete.
 	CasesDropped DroppedCases `json:"cases_dropped,omitzero"`
+	// ProcessIO is ProcessIOThreads where the agent measured its process rows' reads
+	// and writes from each process's own live threads (SchemaThreadIO), which it does
+	// only for a node that offered that schema; empty, the whole process's, its
+	// reaped children's included.
+	ProcessIO string `json:"process_io,omitempty"`
 }
+
+// ProcessIOThreads is Batch.ProcessIO for rows measured from each process's own
+// live threads.
+const ProcessIOThreads = "threads"
 
 // Sample is the guest's totals at one instant, every SampleInterval. Every field but
 // the three memory levels is a counter since the guest booted, so the difference of

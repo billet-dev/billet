@@ -96,42 +96,102 @@ func parseNetDev(data, device string) ([4]int64, error) {
 	return out, nil
 }
 
-// parseIOStat sums rbytes and wbytes over every device in a cgroup's io.stat
-// ("MAJ:MIN rbytes=N wbytes=N rios=N wios=N dbytes=N dios=N" per line).
-func parseIOStat(data string) (int64, int64, error) {
-	var readBytes, writeBytes int64
+// ioDevice is one line of a cgroup's io.stat: the device by its MAJ:MIN and the
+// bytes the cgroup read from and wrote to it.
+type ioDevice struct {
+	dev           string
+	read, written int64
+}
+
+// parseIOStat reads a cgroup's io.stat ("MAJ:MIN rbytes=N wbytes=N rios=N wios=N
+// dbytes=N dios=N" per line), one ioDevice a line. A device named twice is refused:
+// which devices are counted is decided by name. A line the kernel names no MAJ:MIN
+// ("(unknown)", a disk with no device number of its own, such as a hidden NVMe
+// multipath path, which carries no bytes of its own) is left out while every value
+// on it is zero, and refused otherwise, since what it is cannot be told.
+func parseIOStat(data string) ([]ioDevice, error) {
+	var out []ioDevice
 	for line := range strings.SplitSeq(data, "\n") {
 		fields := strings.Fields(line)
 		if len(fields) == 0 {
 			continue
 		}
+		dev := ioDevice{dev: fields[0]}
+		zero := true
 		for _, field := range fields[1:] {
 			key, value, ok := strings.Cut(field, "=")
 			if !ok {
-				return 0, 0, fmt.Errorf("usage: io.stat field %q has no value", field)
+				return nil, fmt.Errorf("usage: io.stat field %q has no value", field)
 			}
-			if key != "rbytes" && key != "wbytes" {
+			// THE COUNTERS ALONE: a policy appends keys of its own (iocost's cost.*
+			// are decimals), which say nothing of bytes.
+			switch key {
+			case "rbytes", "wbytes", "rios", "wios", "dbytes", "dios":
+			default:
 				continue
 			}
 			n, err := strconv.ParseInt(value, 10, 64)
 			if err != nil {
-				return 0, 0, fmt.Errorf("usage: io.stat %s: %w", key, err)
+				return nil, fmt.Errorf("usage: io.stat %s: %w", key, err)
 			}
 			if n < 0 {
-				return 0, 0, fmt.Errorf("usage: io.stat %s is negative", key)
+				return nil, fmt.Errorf("usage: io.stat %s is negative", key)
 			}
-			total := &writeBytes
-			if key == "rbytes" {
-				total = &readBytes
+			zero = zero && n == 0
+			switch key {
+			case "rbytes":
+				dev.read = n
+			case "wbytes":
+				dev.written = n
 			}
-			if *total > math.MaxInt64-n {
-				return 0, 0, fmt.Errorf("usage: io.stat %s sums past an int64", key)
-			}
-			*total += n
 		}
+		if !majMin(dev.dev) {
+			if zero {
+				continue
+			}
+			return nil, fmt.Errorf("usage: io.stat names a device %q that is not MAJ:MIN, with bytes on it", dev.dev)
+		}
+		for _, d := range out {
+			if d.dev == dev.dev {
+				return nil, fmt.Errorf("usage: io.stat names %s twice", dev.dev)
+			}
+		}
+		out = append(out, dev)
+	}
+
+	return out, nil
+}
+
+// sumIOStat sums the bytes of the devices counted names, refusing a sum past an
+// int64.
+func sumIOStat(devices []ioDevice, counted func(dev string) bool) (int64, int64, error) {
+	var readBytes, writeBytes int64
+	for _, d := range devices {
+		if !counted(d.dev) {
+			continue
+		}
+		if readBytes > math.MaxInt64-d.read || writeBytes > math.MaxInt64-d.written {
+			return 0, 0, errors.New("usage: io.stat sums past an int64")
+		}
+		readBytes += d.read
+		writeBytes += d.written
 	}
 
 	return readBytes, writeBytes, nil
+}
+
+// decimal says s is a run of ASCII digits.
+func decimal(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, c := range s {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+
+	return true
 }
 
 // parsePressure reads the total stall time, in microseconds, from a PSI file

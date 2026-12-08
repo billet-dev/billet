@@ -12,9 +12,13 @@ import (
 	"github.com/junioryono/billet/internal/guestreport"
 )
 
-// maxProcesses bounds the processes one walk reads. A guest holding more is one
-// whose processes the agent could not tell, rather than one it reads partly.
-const maxProcesses = 1 << 15
+// maxProcesses bounds the processes one walk reads, and maxProcessThreads one
+// process's threads. A guest holding more is one whose processes the agent could
+// not tell, rather than one it reads partly.
+const (
+	maxProcesses      = 1 << 15
+	maxProcessThreads = 1 << 14
+)
 
 // The device and interface whose totals a Sample carries: a Firecracker guest's
 // root disk and its one network interface.
@@ -30,10 +34,43 @@ type procKey struct {
 	start uint64
 }
 
-// procCounters is what one process had used by one walk.
+// procCounters is what one process had used by one walk: its CPU, the reads and
+// writes of the whole process (its reaped children's folded in by the kernel), and
+// each live thread's own.
 type procCounters struct {
 	cpu, read, written int64
+	threads            map[threadKey]ioBytesRead
 }
+
+// threadKey names one thread across walks: a tid the kernel reuses starts at
+// another time.
+type threadKey struct {
+	tid   int
+	start uint64
+}
+
+// ioBytesRead is one thread's own read_bytes and write_bytes.
+type ioBytesRead struct {
+	read, written int64
+}
+
+// processIO is how a process row's reads and writes are measured, which the node's
+// answer to the hello decides (guestreport.SchemaThreadIO) and which every process
+// sample of the agent's shares.
+type processIO int
+
+const (
+	// ioUnknown is before the node answered: a walk keeps its base and no sample,
+	// so no row is sent measured one way in a batch that says the other.
+	ioUnknown processIO = iota
+	// ioWhole is /proc/<pid>/io: the kernel adds every child the process reaps into
+	// it, so a parent repeats what its exited descendants did.
+	ioWhole
+	// ioThreads is the sum of the process's live threads' own
+	// /proc/<pid>/task/<tid>/io, which takes in no child: what a thread that
+	// exited between two walks did since the first is in no row.
+	ioThreads
+)
 
 // collector reads the guest's totals and processes from a /proc tree and holds
 // what it read until the sender cuts a batch. What it holds is bounded by one
@@ -58,6 +95,10 @@ type collector struct {
 	baseBusy int64
 	haveBase bool
 
+	// processIO is how the rows' reads and writes are measured, ioUnknown until the
+	// node said (measureProcessIO).
+	processIO processIO
+
 	// agentCPU is the agent's own CPU, once haveAgentCPU says it was read.
 	agentCPU     int64
 	haveAgentCPU bool
@@ -77,6 +118,20 @@ func room(bound int, final bool) int {
 
 func newCollector(proc fs.FS, log *limitedLog) *collector {
 	return &collector{proc: proc, log: log, clock: time.Now}
+}
+
+// measureProcessIO says how the node takes process rows' reads and writes, once:
+// from each process's own threads, or the whole process's as every node before
+// SchemaThreadIO took them. Both bases are kept from the first walk on, so the
+// sample after it is measured from the last walk either way.
+func (c *collector) measureProcessIO(threads bool) {
+	if c.processIO != ioUnknown {
+		return
+	}
+	c.processIO = ioWhole
+	if threads {
+		c.processIO = ioThreads
+	}
 }
 
 // sample reads the guest's totals at now and keeps them, unless the pending
@@ -209,6 +264,13 @@ func (c *collector) walkProcesses(final bool) {
 		return
 	}
 
+	// UNTIL THE NODE HAS SAID how it takes a row's reads and writes, no sample is
+	// kept, since none could be sent in a batch that says how it was made, and the
+	// first base stays, so the first sample after the answer covers the time since.
+	if c.processIO == ioUnknown {
+		return
+	}
+
 	kept, other, err := guestreport.Fold(rows)
 	if err != nil {
 		c.log.printf("processes", "the guest's processes did not fold into a sample: %v", err)
@@ -266,6 +328,10 @@ func (c *collector) walk() (map[procKey]procCounters, []guestreport.ProcessRow, 
 				counters.cpu-prev.cpu, counters.read-prev.read, counters.written-prev.written
 		}
 
+		if c.processIO == ioThreads {
+			row.ReadBytes, row.WriteBytes = threadsSince(prev.threads, counters.threads)
+		}
+
 		sum += row.CPUTicks
 		rows = append(rows, row)
 	}
@@ -309,7 +375,16 @@ func (c *collector) readProcess(pid int) (procKey, procCounters, guestreport.Pro
 		return procKey{}, procCounters{}, guestreport.ProcessRow{}, err
 	}
 
-	counters := procCounters{cpu: st.cpu, read: read, written: written}
+	// THE THREADS ARE READ unless the node takes the whole process's: before it has
+	// said, they are the base the first sample after its answer is measured from.
+	var threads map[threadKey]ioBytesRead
+	if c.processIO != ioWhole {
+		if threads, err = c.readThreads(dir); err != nil {
+			return procKey{}, procCounters{}, guestreport.ProcessRow{}, err
+		}
+	}
+
+	counters := procCounters{cpu: st.cpu, read: read, written: written, threads: threads}
 
 	return procKey{pid: pid, start: st.start}, counters, guestreport.ProcessRow{
 		Name: textOrMark(guestreport.Clean(st.comm, guestreport.MaxNameBytes)),
@@ -317,6 +392,131 @@ func (c *collector) readProcess(pid int) (procKey, procCounters, guestreport.Pro
 			Procs: 1, CPUTicks: st.cpu, RSSBytes: rss, ReadBytes: read, WriteBytes: written,
 		},
 	}, nil
+}
+
+// readThreads is each live thread's own reads and writes, by its tid and start. A
+// thread that exited while it was read is left out; the process gone is errGone.
+func (c *collector) readThreads(dir string) (map[threadKey]ioBytesRead, error) {
+	tids, err := c.list(dir+"/task", maxProcessThreads)
+	if err != nil {
+		return nil, err
+	}
+
+	threads := make(map[threadKey]ioBytesRead, len(tids))
+
+	for _, tid := range tids {
+		task := dir + "/task/" + strconv.Itoa(tid)
+
+		statData, err := readProc(c.proc, task+"/stat", processFileLimit)
+		if errors.Is(err, errGone) {
+			continue
+		}
+
+		if err != nil {
+			return nil, err
+		}
+
+		st, err := parsePIDStat(statData)
+		if err != nil {
+			return nil, err
+		}
+
+		ioData, err := readProc(c.proc, task+"/io", processFileLimit)
+		if errors.Is(err, errGone) {
+			continue
+		}
+
+		if err != nil {
+			return nil, err
+		}
+
+		read, written, err := ioBytes(ioData)
+		if err != nil {
+			return nil, err
+		}
+
+		threads[threadKey{tid: tid, start: st.start}] = ioBytesRead{read: read, written: written}
+	}
+
+	return threads, nil
+}
+
+// threadsSince is what a process's live threads read and wrote since the base: a
+// thread the base held, since it; one it did not, all of it, since a thread's own
+// counters start at zero. A thread gone since the base takes what it did since
+// then with it.
+//
+// A THREAD WHOSE COUNTERS FELL is another task under the same tid and start: a
+// thread that execs from beside its leader takes the leader's pid and start time
+// and keeps its own counters (de_thread), and the old leader's go with it. Where
+// they fell it counts nothing this interval, and its counters now are its base for
+// the next, which loses one interval of one thread, as a thread gone does; failing
+// the walk would stop every process sample of the guest for as long as that process
+// lived. Where they did not, it counts their rise over the old leader's, which is
+// wrong by at most what the execing thread had done before the base.
+func threadsSince(base, now map[threadKey]ioBytesRead) (int64, int64) {
+	var read, written int64
+
+	for key, n := range now {
+		b := base[key]
+		if n.read < b.read || n.written < b.written {
+			continue
+		}
+
+		read, written = add(read, n.read-b.read), add(written, n.written-b.written)
+	}
+
+	return read, written
+}
+
+// add is a+b held at guestreport.MaxValue, the largest a report carries.
+func add(a, b int64) int64 {
+	if a > guestreport.MaxValue-b {
+		return guestreport.MaxValue
+	}
+
+	return a + b
+}
+
+// list names the numbered entries of a /proc directory, at most limit of them; the
+// directory gone is errGone.
+func (c *collector) list(name string, limit int) ([]int, error) {
+	dir, err := c.proc.Open(name)
+	if err != nil {
+		return nil, procError(err)
+	}
+	defer dir.Close()
+
+	lister, ok := dir.(fs.ReadDirFile)
+	if !ok {
+		return nil, fmt.Errorf("%w: %s cannot be listed", errCouldNotTell, name)
+	}
+
+	var out []int
+
+	for {
+		entries, err := lister.ReadDir(256)
+		for _, e := range entries {
+			n, parseErr := strconv.Atoi(e.Name())
+			if parseErr != nil || n <= 0 || !e.IsDir() {
+				continue
+			}
+
+			if len(out) == limit {
+				return nil, fmt.Errorf("%w: more than %d entries in %s", errCouldNotTell, limit, name)
+			}
+
+			out = append(out, n)
+		}
+
+		if errors.Is(err, io.EOF) || (err == nil && len(entries) == 0) {
+			return out, nil
+		}
+
+		if err != nil {
+			return nil, procError(err)
+		}
+	}
 }
 
 // pids lists the processes in the tree, at most maxProcesses of them.

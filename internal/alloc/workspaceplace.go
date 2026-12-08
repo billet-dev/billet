@@ -109,7 +109,7 @@ const SuspendsWireVersion = 83
 // SuspendHoldersWireVersion is the oldest wire a suspend asking to end the holders of its home is
 // placed and sent at (nodeapi.VersionSuspendHolders, mirrored and held equal by the wire's tests,
 // #514 (d)): a node below it would suspend without ending them, and be refused for them.
-const SuspendHoldersWireVersion = 99
+const SuspendHoldersWireVersion = 100
 
 // SaidSuspendsWireVersion is the oldest wire at which a node's saying it suspends meant it
 // forks too (nodeapi.VersionWorkspaceSuspends, mirrored and held equal by the wire's
@@ -347,10 +347,10 @@ func (a *Allocator) placeWorkspaceCompute(
 	for _, n := range free.rows {
 		c, known := caps[n.name]
 
-		// ONLY A HOST THAT RUNS WORK ON ITSELF, at a wire that carries the commands, and
-		// that the caller's rule admits: a remote backend buys shapes, and no workspace
-		// backend is one.
-		if !known || n.wire < WorkspacesWireVersion || !n.provider.RunsOnHost() || !keep(n, c) {
+		// ONLY A HOST THAT HOLDS WORKSPACE COMPUTES, at a wire that carries the commands, and
+		// that the caller's rule admits: a backend that buys a shape per job holds none, and
+		// lambda-microvm holds browser sessions against what it declares.
+		if !known || n.wire < WorkspacesWireVersion || !n.provider.HoldsWorkspaceComputes() || !keep(n, c) {
 			continue
 		}
 

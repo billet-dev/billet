@@ -3,6 +3,8 @@ RegisterRequest.min_version int
 RegisterRequest.release string
 RegisterRequest.installed_digest tag omitempty
 RegisterRequest.installed_digest string
+RegisterRequest.guest_contract tag omitempty
+RegisterRequest.guest_contract string
 RegisterRequest.node string
 RegisterRequest.provider string
 RegisterRequest.guest_os tag omitempty
