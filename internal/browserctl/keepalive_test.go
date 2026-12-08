@@ -296,12 +296,36 @@ func TestAKeepAliveProbeThatNeverAnswersEndsUnknown(t *testing.T) {
 	}
 }
 
+// outlastSlots gives h a controller whose sessions are still open at the keep-alive's slot, its
+// whole interval away: with the default idle timeout, start bound and lifetime they would be due
+// for release by then, and the pass hands their release to its host workers beside the
+// keep-alive's firing (#1597), so whether they still stand when the slot fires would be a race
+// the tests do not mean to stage. In a deployment either answer is right.
+func outlastSlots(t *testing.T, h *contextHarness) {
+	t.Helper()
+
+	cfg := &config.BrowsersConfig{GoldenImages: []string{image}, StartTimeout: "24h", Lifetime: "24h",
+		IdleTimeout: "24h", MaxIdleTimeout: "24h",
+		Contexts: &config.BrowserContextsConfig{Store: config.BrowserContextStore{Directory: "/unused"},
+			SaveTimeout: "2m", KeepAlive: &config.BrowserKeepAliveConfig{}}}
+
+	c, err := New(h.a, h.wire, cfg, nil, WithClock(h.clock), WithAbsence(time.Minute, 2*time.Minute),
+		WithProfiles(h.profiles))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	h.c = c
+}
+
 // A SLOT WHOSE CONTEXT IS HELD BY ITS WRITER IS SKIPPED, recorded with why, and the next is
-// counted from it; nothing is started beside the writer.
+// counted from it; nothing is started beside the writer. The writer is still open at the slot
+// (outlastSlots), so the context is held when the slot fires, whatever the pass's workers do first.
 func TestAKeepAliveSkipsASlotItsContextsWriterHolds(t *testing.T) {
 	t.Parallel()
 
 	h := newKeepAliveHarness(t)
+	outlastSlots(t, h)
 
 	if _, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID, ContextID: h.context.ID,
 		Persist: true}); err != nil {
@@ -374,22 +398,9 @@ func TestAKeepAliveSlotAQuotaRefusedIsTriedAgainSoon(t *testing.T) {
 
 	h := newKeepAliveHarness(t)
 
-	// THE SESSIONS THAT TAKE THE QUOTA ARE STILL OPEN AT THE SLOT, its whole interval away: with the
-	// default start bound and lifetime they would be due for release by then, and the pass hands
-	// their release to its host workers beside the keep-alive's firing (#1597), so whether the
-	// quota is still taken when the slot fires would be a race the test does not mean to stage.
-	// In a deployment either answer is right; the test is of the quota's.
-	cfg := &config.BrowsersConfig{GoldenImages: []string{image}, StartTimeout: "24h", Lifetime: "24h",
-		Contexts: &config.BrowserContextsConfig{Store: config.BrowserContextStore{Directory: "/unused"},
-			SaveTimeout: "2m", KeepAlive: &config.BrowserKeepAliveConfig{}}}
-
-	c, err := New(h.a, h.wire, cfg, nil, WithClock(h.clock), WithAbsence(time.Minute, 2*time.Minute),
-		WithProfiles(h.profiles))
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-
-	h.c = c
+	// THE SESSIONS THAT TAKE THE QUOTA ARE STILL OPEN AT THE SLOT (outlastSlots): the test is of the
+	// quota's.
+	outlastSlots(t, h)
 
 	for range 3 {
 		if _, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID}); err != nil {
