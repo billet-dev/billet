@@ -3,6 +3,7 @@ package scripts_test
 import (
 	"bufio"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -88,7 +89,8 @@ func TestEveryTimingSensitivePackageExists(t *testing.T) {
 // heavyProbeTest is a fixture package's test that appends to HEAVY_LOG its package's
 // name and whether the lock HEAVY_PROBE names was held while it ran, as a shared flock -n
 // says (so two probes running side by side never see each other), and fails when
-// HEAVY_FAIL names its package or when it inherited verify's own VERIFY_HEAVY_LOCK.
+// HEAVY_FAIL names its package or when it inherited verify's own VERIFY_HEAVY_LOCK or
+// VERIFY_HEAVY_WAIT.
 func heavyProbeTest(pkg string) string {
 	return "package " + pkg + `
 
@@ -101,8 +103,10 @@ import (
 )
 
 func TestProbe(t *testing.T) {
-	if lock, ok := os.LookupEnv("VERIFY_HEAVY_LOCK"); ok {
-		t.Fatalf("fixture: ` + pkg + ` inherited VERIFY_HEAVY_LOCK=%s", lock)
+	for _, name := range []string{"VERIFY_HEAVY_LOCK", "VERIFY_HEAVY_WAIT"} {
+		if value, ok := os.LookupEnv(name); ok {
+			t.Fatalf("fixture: ` + pkg + ` inherited %s=%s", name, value)
+		}
 	}
 	held := false
 	err := exec.Command("flock", "-s", "-n", "-E", "75", os.Getenv("HEAVY_PROBE"), "true").Run()
@@ -327,7 +331,9 @@ func TestVerifyTestsTheTimingSensitivePackagesUnderTheirLock(t *testing.T) {
 			}
 		}
 
-		cmd := verifyCommand(t, dir, bin, "VERIFY_HEAVY_LOCK="+lock, "VERIFY_HEAVY_WAIT=600", "HEAVY_PROBE="+lock,
+		// A WAIT WELL INSIDE THE PACKAGE'S TIMEOUT, so a verify that never says it is
+		// waiting fails this case rather than the whole package's run.
+		cmd := verifyCommand(t, dir, bin, "VERIFY_HEAVY_LOCK="+lock, "VERIFY_HEAVY_WAIT=120", "HEAVY_PROBE="+lock,
 			"HEAVY_LOG="+log)
 
 		reader, writer, err := os.Pipe()
@@ -352,9 +358,23 @@ func TestVerifyTestsTheTimingSensitivePackagesUnderTheirLock(t *testing.T) {
 		for lines.Scan() {
 			out.WriteString(lines.Text() + "\n")
 
-			if strings.Contains(lines.Text(), "is held; waiting for it, at most 600 s") {
+			if strings.Contains(lines.Text(), "is held; waiting for it, at most 120 s") {
 				release()
 			}
+		}
+
+		// WHATEVER THE SCANNER LEFT is read to the end, so verify never blocks on a full
+		// pipe, and a read that failed is said.
+		if err := lines.Err(); err != nil {
+			t.Errorf("read verify's output: %v", err)
+		}
+
+		if _, err := io.Copy(io.Discard, reader); err != nil {
+			t.Errorf("drain verify's output: %v", err)
+		}
+
+		if err := reader.Close(); err != nil {
+			t.Error(err)
 		}
 
 		code := 0
@@ -371,7 +391,7 @@ func TestVerifyTestsTheTimingSensitivePackagesUnderTheirLock(t *testing.T) {
 			t.Fatalf("verify never said it was waiting for the held lock\n%s", out.String())
 		}
 
-		wantVerify(t, out.String(), code, 0, "$ flock -o -w 600 -E 75 "+lock+" go test -p 2 ./h\n",
+		wantVerify(t, out.String(), code, 0, "$ flock -o -w 120 -E 75 "+lock+" go test -p 2 ./h\n",
 			"every check that ran passed")
 
 		if got, want := probed(t, log), "b held=true,h held=true"; got != want {
