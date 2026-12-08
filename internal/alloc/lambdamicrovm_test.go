@@ -79,10 +79,17 @@ func TestALambdaMicroVMNodeHoldsNothingOfAWorkspace(t *testing.T) {
 		reg.WireMax, reg.WireVersion = BrowserHostsWireVersion, BrowserHostsWireVersion
 		set(&reg)
 
-		if _, err := a.RegisterNode(t.Context(), reg); err == nil ||
+		if _, err := a.RegisterNode(t.Context(), reg); !errors.Is(err, ErrRegistrationContradicts) ||
 			!strings.Contains(err.Error(), "said it runs, suspends or forks workspaces") {
 			t.Errorf("a lambda-microvm node that %s workspaces registered: %v", name, err)
 		}
+	}
+
+	guarded := testRegistration("guarded", config.ProviderLambdaMicroVM)
+	guarded.MemoryGuard = NodeMemoryGuard{MinAvailable: config.GiB}
+
+	if _, err := a.RegisterNode(t.Context(), guarded); !errors.Is(err, ErrRegistrationContradicts) {
+		t.Errorf("a lambda-microvm node with a memory guard registered: %v", err)
 	}
 
 	for _, req := range []GoldenBuildRequest{

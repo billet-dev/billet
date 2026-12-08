@@ -166,6 +166,11 @@ var (
 	// that node resolves it, so it is a refusal; upgrading it, or ending the workspaces
 	// there first, does.
 	ErrWorkspacesHeld = errors.New("alloc: the host holds workspaces, and this node's billet does not know them")
+	// ErrRegistrationContradicts means a node's registration says what its own backend never
+	// does: a node whose guests run elsewhere (lambda-microvm) running, suspending or forking
+	// workspaces, or holding its purchases to a reading of a host its guests do not run on. The
+	// same node and configuration say it again, so it is a refusal, never an outage.
+	ErrRegistrationContradicts = errors.New("alloc: the node's registration contradicts its backend")
 	// ErrSuspensionsHeld means a node's registration would strand a generation it holds (#514):
 	// it withdrew suspending (a wire below the one that seals a generation, or running
 	// workspaces without saying it suspends), or moved to another backend, site or store than a
@@ -2596,8 +2601,15 @@ func (a *Allocator) RegisterNode(ctx context.Context, reg NodeRegistration) (int
 	// be placed a workspace, a fork or a resume its provider never runs.
 	if !kind.RunsOnHost() && (reg.RunsWorkspaces || reg.SaidRunsWorkspaces || reg.SuspendsWorkspaces ||
 		reg.ForksWorkspaces) {
-		return 0, fmt.Errorf("alloc: node %s runs %s, whose guests do not run on the host, but said it runs, "+
-			"suspends or forks workspaces", name, kind)
+		return 0, fmt.Errorf("%w: node %s runs %s, whose guests do not run on the host, but said it runs, "+
+			"suspends or forks workspaces", ErrRegistrationContradicts, name, kind)
+	}
+
+	// NOR IS A HOST'S MEMORY ITS GUESTS' where they run elsewhere: a guard would cap its room at
+	// a reading of a machine none of them is on.
+	if !kind.RunsOnHost() && reg.MemoryGuard != (NodeMemoryGuard{}) {
+		return 0, fmt.Errorf("%w: node %s runs %s, whose guests do not run on the host, but holds its "+
+			"purchases to a memory guard", ErrRegistrationContradicts, name, kind)
 	}
 
 	// A FLEET IS A CODEBUILD FACT AND NOTHING ELSE'S. Accepting one from another

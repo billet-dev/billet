@@ -4,10 +4,36 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/junioryono/billet/internal/alloc"
 	"github.com/junioryono/billet/internal/browser"
+	"github.com/junioryono/billet/internal/config"
 )
+
+// A START WHOSE EVERY GOLDEN'S HOST LETS NO SESSION LIVE THAT LONG IS REFUSED AS TOO LONG, never no
+// room (ADR-057): a fresh start, and a context's walk, on a lambda-microvm golden alone; and at a
+// lifetime that fits, each is started.
+func TestAStartTooLongForAMicroVMIsRefusedAsTooLong(t *testing.T) {
+	t.Parallel()
+
+	h := newContextHarnessOn(t, config.ProviderLambdaMicroVM)
+
+	for name, req := range map[string]StartRequest{
+		"a fresh start":   {ApplicationID: h.app.ID, Lifetime: 8 * time.Hour},
+		"a context start": {ApplicationID: h.app.ID, ContextID: h.context.ID, Persist: true, Lifetime: 8 * time.Hour},
+	} {
+		_, err := h.c.Start(t.Context(), req)
+		if !errors.Is(err, alloc.ErrSessionTooLong) || errors.Is(err, alloc.ErrNoCapacity) {
+			t.Errorf("%s past a MicroVM's life = %v, want ErrSessionTooLong, never no room", name, err)
+		}
+	}
+
+	if _, err := h.c.Start(t.Context(), StartRequest{ApplicationID: h.app.ID, ContextID: h.context.ID, Persist: true,
+		Lifetime: time.Hour}); err != nil {
+		t.Errorf("a context start of an hour on a lambda-microvm golden = %v", err)
+	}
+}
 
 // A SESSION NO HOST LETS LIVE THAT LONG IS REFUSED ONLY WHEN EVERY GOLDEN SAYS SO (ADR-057), and
 // then as the request's to mend, never as no room, which a keep-alive would try again soon.
