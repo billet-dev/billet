@@ -136,6 +136,10 @@ type WorkspaceResponse struct {
 	// restored from. Read when one workspace is shown; absent from a list, and when its golden
 	// is its repository's newest or could not be read.
 	NewerGolden *NewerGolden `json:"newer_golden,omitempty"`
+	// GoldenRequest is, for a workspace restored from the deployment's base golden, its
+	// repository's request for a first golden (#1588), or that one may be asked; read when one
+	// workspace is shown, from the ledger alone, never naming who asked.
+	GoldenRequest *RepositoryGoldenRequest `json:"golden_request,omitempty"`
 	// WaitingTask is a task an MCP client asked for its agent, waiting for its owner to confirm
 	// or discard it (#1623): shown when one workspace is shown, to its owner alone, and asked of
 	// the agent only once the owner confirms it outside MCP.
@@ -430,4 +434,53 @@ type NewerGolden struct {
 	// ReplacesBase says the workspace was restored from the deployment's base golden, and its
 	// repository has a golden of its own since.
 	ReplacesBase bool `json:"replaces_base,omitempty"`
+}
+
+// GoldenRequest is a person's request for a repository's first golden (#1588), as its requester
+// reads it.
+type GoldenRequest struct {
+	ID         string `json:"id"`
+	Repository string `json:"repository"`
+	// RequestedBy is the requester's GitHub login when it was asked, and Note their own words.
+	RequestedBy string `json:"requested_by"`
+	Note        string `json:"note,omitempty"`
+	// State is requested (not yet decided), building (approved, its golden building), built,
+	// failed, refused or cancelled.
+	State       string `json:"state"`
+	RequestedAt string `json:"requested_at"`
+	// Golden is the golden its approval is building, or built.
+	Golden    string `json:"golden,omitempty"`
+	DecidedAt string `json:"decided_at,omitempty"`
+	// Detail is why it ended as it did: an operator's reason for a refusal, or its golden's end.
+	Detail string `json:"detail,omitempty"`
+}
+
+// GoldenRequestBody asks for a repository's first golden.
+type GoldenRequestBody struct {
+	// Repository is owner/name, one the caller may write and that has no golden of its own.
+	Repository string `json:"repository"`
+	// Note is the caller's own words to the operator who decides it, at most 512 bytes.
+	Note string `json:"note,omitempty"`
+}
+
+// GoldenRequestResponse is a request recorded, or, Pending, the one already open for its
+// repository, answered as it is.
+type GoldenRequestResponse struct {
+	GoldenRequest
+	Pending bool `json:"pending,omitempty"`
+}
+
+// GoldenRequestList is a person's requests, newest first.
+type GoldenRequestList struct {
+	Requests []GoldenRequest `json:"requests"`
+}
+
+// RepositoryGoldenRequest is what a workspace restored from the deployment's base golden says of
+// its repository's request for a first golden: the open one, else the newest, by its id, state and
+// when it was asked; or, with none, that one may be asked. Never who asked.
+type RepositoryGoldenRequest struct {
+	ID          string `json:"id,omitempty"`
+	State       string `json:"state,omitempty"`
+	RequestedAt string `json:"requested_at,omitempty"`
+	Requestable bool   `json:"requestable,omitempty"`
 }

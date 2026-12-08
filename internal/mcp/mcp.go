@@ -119,6 +119,10 @@ type (
 	idArgs struct {
 		ID string `json:"id" jsonschema:"the workspace's id, 32 lowercase hexadecimal digits"`
 	}
+	requestGoldenArgs struct {
+		Repository string `json:"repository" jsonschema:"the repository, owner/name, one you may write that has no golden of its own"`
+		Note       string `json:"note,omitempty" jsonschema:"your words to the operator who decides it, at most 512 bytes"`
+	}
 	removeArgs struct {
 		ID      string `json:"id" jsonschema:"the workspace's id, 32 lowercase hexadecimal digits"`
 		Discard bool   `json:"discard,omitempty" jsonschema:"true removes it whatever its checkout holds that is nowhere else; without it, uncommitted changes, unpushed commits or a checkout that cannot be read refuse the removal"`
@@ -166,9 +170,10 @@ func tools(ops *api.WorkspaceOps) []tool {
 			"coding agent is doing as its guest reports it (agent: whether its session is up and what its hooks " +
 			"last recorded; unknown, with why, when the guest could not be asked); and, for one restored from the " +
 			"deployment's base golden (golden_base), what became of its repository's setup as its guest reports it " +
-			"(setup: not asked, none declared, running, ran, or failed with its reason and step); and, when its " +
-			"repository has a golden newer than the one it was restored from, which a new workspace starts from, " +
-			"that golden (newer_golden).",
+			"(setup: not asked, none declared, running, ran, or failed with its reason and step), and its " +
+			"repository's request for a golden of its own (golden_request), or that one may be asked " +
+			"(request_golden); and, when its repository has a golden newer than the one it was restored from, which " +
+			"a new workspace starts from, that golden (newer_golden).",
 			Annotations: &sdk.ToolAnnotations{Title: "Inspect a workspace", ReadOnlyHint: true,
 				OpenWorldHint: boolPtr(false)}},
 			func(ctx context.Context, g *webauth.Grant, in idArgs) (api.WorkspaceResponse, *api.Refusal) {
@@ -239,6 +244,19 @@ func tools(ops *api.WorkspaceOps) []tool {
 				IdempotentHint: true, OpenWorldHint: boolPtr(false)}},
 			func(ctx context.Context, g *webauth.Grant, in removeArgs) (api.WorkspaceResponse, *api.Refusal) {
 				return ops.Remove(ctx, g, in.ID, in.Discard)
+			}),
+		add(sdk.Tool{Name: "request_golden", Description: "Ask for the first golden of a repository you may " +
+			"write that has none of its own (its workspaces start from the deployment's base golden meanwhile): " +
+			"an operator approves it by building it, or the deployment builds it as it is asked where it " +
+			"pre-approves the repository. It grants nothing: the golden is built from the repository's own " +
+			".billet/golden.yaml at its default branch, as its operator's build would be. A second request while " +
+			"one is open answers that one, pending; get_workspace's golden_request shows where it is.",
+			Annotations: &sdk.ToolAnnotations{Title: "Request a repository's golden", DestructiveHint: boolPtr(false),
+				IdempotentHint: true, OpenWorldHint: boolPtr(false)}},
+			func(ctx context.Context, g *webauth.Grant, in requestGoldenArgs) (api.GoldenRequestResponse,
+				*api.Refusal,
+			) {
+				return ops.RequestGolden(ctx, g, api.GoldenRequestBody{Repository: in.Repository, Note: in.Note})
 			}),
 		add(sdk.Tool{Name: "share_workspace", Description: "Share one of your workspaces with a person by their " +
 			"GitHub login, or with everyone who may write its repository, as viewer (the workspace and its " +
