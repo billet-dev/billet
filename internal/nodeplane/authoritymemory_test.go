@@ -2,6 +2,8 @@ package nodeplane
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"sync/atomic"
 	"testing"
@@ -10,6 +12,7 @@ import (
 
 	"github.com/junioryono/billet/internal/alloc"
 	"github.com/junioryono/billet/internal/dispatch"
+	"github.com/junioryono/billet/internal/server"
 )
 
 // GITHUB IS ASKED ONCE ABOUT A JOB WHOSE ANSWER IT DECIDED, however many of the
@@ -26,17 +29,20 @@ func TestAJobsAuthorityIsAskedOnceAndRemembered(t *testing.T) {
 		binding := alloc.PoolRunner{JobID: "job-1", RunID: 31}
 		want := dispatch.CacheAuthority{LeaseID: "l1", JobID: "job-1", RunID: 31, Proven: true, WriteOwnRef: true}
 		release := make(chan struct{})
-		decided := func(context.Context) (dispatch.CacheAuthority, bool) {
+		decided := func(context.Context) (dispatch.CacheAuthority, answerStanding) {
 			asked.Add(1)
 			<-release
 
-			return want, true
+			return want, answerDecided
 		}
 
 		const callers = 8
 		answers := make(chan dispatch.CacheAuthority, callers)
 		for range callers {
-			go func() { answers <- memory.resolve(t.Context(), "l1", binding, now, decided, discard) }()
+			go func() {
+				answer, _ := memory.resolve(t.Context(), "l1", binding, now, decided, discard)
+				answers <- answer
+			}()
 		}
 		synctest.Wait()
 		if got := asked.Load(); got != 1 || len(answers) != 0 {
@@ -49,7 +55,7 @@ func TestAJobsAuthorityIsAskedOnceAndRemembered(t *testing.T) {
 				t.Errorf("a caller was answered %+v, want %+v", got, want)
 			}
 		}
-		if got := memory.resolve(t.Context(), "l1", binding, now.Add(authorityDecidedFor-time.Second), decided,
+		if got, _ := memory.resolve(t.Context(), "l1", binding, now.Add(authorityDecidedFor-time.Second), decided,
 			discard); got != want {
 			t.Errorf("the remembered answer was %+v, want %+v", got, want)
 		}
@@ -78,17 +84,19 @@ func TestAnotherJobIsAskedOnItsOwnWhileTheFirstIsInFlight(t *testing.T) {
 			}
 		}()
 		go func() {
-			firstDone <- memory.resolve(t.Context(), "l1", alloc.PoolRunner{JobID: "job-1", RunID: 31}, now,
-				func(context.Context) (dispatch.CacheAuthority, bool) {
+			answer, _ := memory.resolve(t.Context(), "l1", alloc.PoolRunner{JobID: "job-1", RunID: 31}, now,
+				func(context.Context) (dispatch.CacheAuthority, answerStanding) {
 					<-release
 
-					return first, true
+					return first, answerDecided
 				}, discard)
+			firstDone <- answer
 		}()
 		synctest.Wait()
 		go func() {
-			secondDone <- memory.resolve(t.Context(), "l1", alloc.PoolRunner{JobID: "job-2", RunID: 32}, now,
-				func(context.Context) (dispatch.CacheAuthority, bool) { return second, true }, discard)
+			answer, _ := memory.resolve(t.Context(), "l1", alloc.PoolRunner{JobID: "job-2", RunID: 32}, now,
+				func(context.Context) (dispatch.CacheAuthority, answerStanding) { return second, answerDecided }, discard)
+			secondDone <- answer
 		}()
 		synctest.Wait()
 		select {
@@ -115,14 +123,15 @@ func TestACouldNotTellAnswerIsAskedAgainSoon(t *testing.T) {
 	binding := alloc.PoolRunner{JobID: "job-1", RunID: 31}
 	var asked atomic.Int64
 	unproven := dispatch.CacheAuthority{LeaseID: "l2", JobID: "job-1", RunID: 31}
-	couldNotTell := func(context.Context) (dispatch.CacheAuthority, bool) {
+	couldNotTell := func(context.Context) (dispatch.CacheAuthority, answerStanding) {
 		asked.Add(1)
 
-		return unproven, false
+		return unproven, answerUndecided
 	}
 	for _, at := range []time.Duration{0, authorityUndecidedFor - time.Second, authorityUndecidedFor} {
-		if got := memory.resolve(t.Context(), "l2", binding, now.Add(at), couldNotTell, discard); got != unproven {
-			t.Fatalf("at %s the answer was %+v, want %+v", at, got, unproven)
+		got, decided := memory.resolve(t.Context(), "l2", binding, now.Add(at), couldNotTell, discard)
+		if got != unproven || decided {
+			t.Fatalf("at %s the answer was %+v, decided %v; want %+v, undecided", at, got, decided, unproven)
 		}
 	}
 	if asked.Load() != 2 {
@@ -142,17 +151,19 @@ func TestAPanickingQuestionReleasesItsWaiters(t *testing.T) {
 		release := make(chan struct{})
 		started := make(chan dispatch.CacheAuthority, 1)
 		go func() {
-			started <- memory.resolve(t.Context(), "l1", binding, now, func(context.Context) (dispatch.CacheAuthority, bool) {
+			answer, _ := memory.resolve(t.Context(), "l1", binding, now, func(context.Context) (dispatch.CacheAuthority, answerStanding) {
 				<-release
 				panic("github client")
 			}, discard)
+			started <- answer
 		}()
 		synctest.Wait()
 		waiter := make(chan dispatch.CacheAuthority, 1)
 		go func() {
-			waiter <- memory.resolve(t.Context(), "l1", binding, now, func(context.Context) (dispatch.CacheAuthority, bool) {
-				return dispatch.CacheAuthority{Proven: true}, true
+			answer, _ := memory.resolve(t.Context(), "l1", binding, now, func(context.Context) (dispatch.CacheAuthority, answerStanding) {
+				return dispatch.CacheAuthority{Proven: true}, answerDecided
 			}, discard)
+			waiter <- answer
 		}()
 		synctest.Wait()
 		close(release)
@@ -166,3 +177,53 @@ func TestAPanickingQuestionReleasesItsWaiters(t *testing.T) {
 
 // discard is a logger for the memory's reads that says nothing.
 var discard = slog.New(slog.DiscardHandler)
+
+// A REFUSED ANSWER IS HANDED OUT, BUT KEPT ONLY AS BRIEFLY AS A COULD-NOT-TELL:
+// GitHub's 404 or 401 may yet be catching up, and kept for authorityDecidedFor a
+// refusal it took back would splice the job's calls for ten minutes.
+func TestARefusedAnswerIsHandedOutButAskedAgainSoon(t *testing.T) {
+	t.Parallel()
+
+	var memory authorityMemory
+	now := time.Now()
+	binding := alloc.PoolRunner{JobID: "job-1", RunID: 31}
+	var asked atomic.Int64
+	unproven := dispatch.CacheAuthority{LeaseID: "l3", JobID: "job-1", RunID: 31}
+	refused := func(context.Context) (dispatch.CacheAuthority, answerStanding) {
+		asked.Add(1)
+
+		return unproven, answerRefused
+	}
+	for _, at := range []time.Duration{0, authorityUndecidedFor - time.Second, authorityUndecidedFor} {
+		got, decided := memory.resolve(t.Context(), "l3", binding, now.Add(at), refused, discard)
+		if got != unproven || !decided {
+			t.Fatalf("at %s the answer was %+v, decided %v; want %+v, handed out as an answer", at, got,
+				decided, unproven)
+		}
+	}
+	if asked.Load() != 2 {
+		t.Fatalf("a refused answer was asked %d times across %v, want twice: kept only its brief while",
+			asked.Load(), authorityUndecidedFor)
+	}
+}
+
+// A READ'S ERROR DECIDES HOW ITS ANSWER STANDS: none, decided; GitHub's refusal,
+// handed out as a no and kept briefly; anything else, a could-not-tell.
+func TestAReadsErrorDecidesHowItsAnswerStands(t *testing.T) {
+	t.Parallel()
+
+	for _, c := range []struct {
+		name string
+		err  error
+		want answerStanding
+	}{
+		{"read", nil, answerDecided},
+		{"refused", fmt.Errorf("scaleset: %w: HTTP 404", server.ErrRunRecordRefused), answerRefused},
+		{"GitHub down", errors.New("scaleset: HTTP 502"), answerUndecided},
+		{"timed out", context.DeadlineExceeded, answerUndecided},
+	} {
+		if got := standingOf(c.err); got != c.want {
+			t.Errorf("%s: stands %d, want %d", c.name, got, c.want)
+		}
+	}
+}
