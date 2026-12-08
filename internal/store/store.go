@@ -63,6 +63,13 @@ func (v Volume) LeaseKey() string {
 	return v.Key
 }
 
+// RefQuotaRecorder is a store that holds a repository's pull requests' ref keys to a quota
+// (#1720), recorded where whichever node sweeps the store finds it: the Ceph store. scope
+// is a prefix of the keys it covers, the caller's to choose.
+type RefQuotaRecorder interface {
+	RecordRefQuota(ctx context.Context, scope string, bytes int64) error
+}
+
 // CrossKeyCloner clones one key's generation into a writable volume of another key
 // (#1720): a pull request's first job reads the default branch's generation and
 // publishes under its own ref. The volume's Key is target, its Source

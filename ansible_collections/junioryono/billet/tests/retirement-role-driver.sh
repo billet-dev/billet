@@ -1,8 +1,23 @@
 #!/usr/bin/env bash
 # Called only inside ns_case after its overlays, wrappers and environment exist.
-set -euo pipefail
+set -Eeuo pipefail
 case_dir=$1
 play=$2
+# EVERY STEP THAT FAILS SAYS WHICH IT WAS, with what the observer and the guard's recovery
+# left: a case whose play ended clean and whose driver then stopped otherwise reads only as
+# a play that failed at no task.
+step_failed() {
+  local status=$1 line=$2 command=$3 what
+  printf 'retirement-role-driver: line %s failed (exit %s): %s\n' "$line" "$status" "$command"
+  for what in recovery-out watch-error; do
+    if [ -s "$case_dir/$what" ]; then
+      printf -- '--- %s\n' "$what"
+      cat "$case_dir/$what"
+      printf '\n'
+    fi
+  done
+}
+trap 'step_failed "$?" "$LINENO" "$BASH_COMMAND"' ERR
 helper=$BILLET_GATE_ROLE_HELPER
 observer=${helper%/*}/retirement-role-observe.py
 read -r scenario variant <"$case_dir/role-case"
@@ -32,7 +47,8 @@ finish_watch() {
   touch "$case_dir/watch-stop"
   wait "$watch_pid"
 }
-trap 'touch "$case_dir/watch-stop"; wait "$watch_pid"' EXIT
+# THE ERR TRAP IS LET GO FIRST: a failure already said which step it was.
+trap 'trap - ERR; touch "$case_dir/watch-stop"; wait "$watch_pid"' EXIT
 for _ in $(seq 1 100); do
   [ ! -f "$case_dir/watch-ready" ] || break
   kill -0 "$watch_pid"

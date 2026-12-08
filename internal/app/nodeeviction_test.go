@@ -68,6 +68,9 @@ var _ supersededEvictor = (*ceph.Client)(nil)
 // AND IT EVICTS UNDER PRESSURE, for the same reason.
 var _ pressureEvictor = (*ceph.Client)(nil)
 
+// THE STORE HOLDS REPOSITORIES TO THEIR QUOTAS (#1720), as the eviction pass asks of it.
+var _ refQuotaHolder = (*ceph.Client)(nil)
+
 // A PASS AND A SWEEP NEVER OVERLAP, AND A STOP ENDS THE LOOP AT AN IN-FLIGHT SWEEP:
 // a sweep due while the first pass runs waits for it, and once the context ends
 // the loop returns as soon as the sweep in hand does, starting nothing more.

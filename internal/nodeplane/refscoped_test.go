@@ -36,7 +36,7 @@ func TestARefScopedTierIsNotLaunchedOnAnOlderNode(t *testing.T) {
 			WithTierCatalog([]config.Tier{refScopedTier()}), WithRegistrar(&recordingRegistrar{}))
 
 		older := releasedNode()
-		older.Version = nodeapi.VersionNoPullRequest - 1
+		older.Version = nodeapi.VersionRefQuota - 1
 		if _, err := p.Register(t.Context(), older); err != nil {
 			t.Fatalf("register: %v", err)
 		}
@@ -57,7 +57,7 @@ func TestARefScopedTierIsNotLaunchedOnAnOlderNode(t *testing.T) {
 			WithTierCatalog([]config.Tier{refScopedTier()}), WithCommandTimeout(5*time.Second))
 
 		at := releasedNode()
-		at.Version, at.Incarnation = nodeapi.VersionNoPullRequest, ""
+		at.Version, at.Incarnation = nodeapi.VersionRefQuota, ""
 		if _, err := p.Register(t.Context(), at); err != nil {
 			t.Fatalf("register: %v", err)
 		}
@@ -72,8 +72,9 @@ func TestARefScopedTierIsNotLaunchedOnAnOlderNode(t *testing.T) {
 			t.Fatalf("poll = %+v, %t, %v; want the launch", cmd, took, err)
 		}
 
-		if cmd.Tier == nil || cmd.Tier.Cache == nil || cmd.Tier.Cache.Publish != config.CachePublishRefScoped {
-			t.Fatalf("the launch's tier = %+v; want its cache ref-scoped", cmd.Tier)
+		if cmd.Tier == nil || cmd.Tier.Cache == nil || cmd.Tier.Cache.Publish != config.CachePublishRefScoped ||
+			cmd.Tier.Cache.RefQuota != config.DefaultRefQuota {
+			t.Fatalf("the launch's tier = %+v; want its cache ref-scoped, its repository's quota with it", cmd.Tier)
 		}
 
 		if err := p.Result("n1", "", nodeapi.CommandResult{ID: cmd.ID, OK: true}); err != nil {

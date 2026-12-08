@@ -45,7 +45,7 @@ func TestAResumedDirectionIsWhereItWasLeft(t *testing.T) {
 		"a limit that is below nothing": {learnedRate{Max: 400, Rate: 120, Limit: -3}, 400, 25, 0, 120, 0},
 	} {
 		d := Direction{Max: c.ceiling, Rate: c.rate, Limit: c.limit}
-		c.learned.resume(&d, DefaultParams().Near)
+		c.learned.resume(&d, DefaultParams().Near, DefaultParams(), 0)
 
 		if d.Rate != c.wantRate || d.Limit != c.wantLm || d.Max != c.ceiling {
 			t.Errorf("%s: resumed at %.2f with the line at %.2f under %.0f, want %.2f with it at %.2f under %.0f",
