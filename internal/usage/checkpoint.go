@@ -52,9 +52,24 @@ type Checkpoint struct {
 	// Series is the job's points so far, SeriesCodecGaps, which also holds the
 	// wall time of the first.
 	Series []byte `json:"series"`
+	// Stack is what the job's reads found below another block device, carried so
+	// an edge that went before the handover adds nothing after it; nil from a
+	// billet before it, and the next process remembers from its own first read.
+	Stack *CarriedStack `json:"stack,omitempty"`
 
 	timeline Timeline
 }
+
+// CarriedStack is a job's stackMemory as a checkpoint holds it: devices by
+// MAJ:MIN, at most maxCarriedDevices of each.
+type CarriedStack struct {
+	Below  []string `json:"below"`
+	Backed []string `json:"backed,omitempty"`
+}
+
+// maxCarriedDevices bounds a carried stack: a job's devices below another are its
+// layers, a handful, and a checkpoint is bounded as a whole.
+const maxCarriedDevices = 256
 
 // Checkpoint is what the sampler knows of a job, for the next node process to
 // continue its series from, or false for a job it does not measure or has
@@ -86,6 +101,9 @@ func (m *Monitor) Checkpoint(key string) (Checkpoint, bool) {
 	c.Seen.CPU, c.Seen.Memory, c.Seen.OOM, c.Seen.IO = j.seen.cpu, j.seen.memory, j.seen.oom, j.seen.io
 	c.Seen.Net, c.Seen.Threads, c.Seen.Pressure = j.seen.net, j.seen.threads, j.seen.pressure
 	c.Seen.ProcessEnergy = j.seen.processEnergy
+	c.Stack = j.target.stack.carried()
+	// THE MEMORY TRAVELS AS Stack, never inside the target the job still reads with.
+	c.Target.stack = nil
 
 	return c, true
 }
@@ -120,6 +138,16 @@ func ReadCheckpoint(data []byte) (Checkpoint, error) {
 	}
 	if len(tl.Points) == 0 {
 		return Checkpoint{}, errors.New("usage: the checkpoint's series holds no samples")
+	}
+	if c.Stack != nil {
+		if len(c.Stack.Below) > maxCarriedDevices || len(c.Stack.Backed) > maxCarriedDevices {
+			return Checkpoint{}, errors.New("usage: the checkpoint's stack names more devices than a job has")
+		}
+		for _, dev := range append(append([]string{}, c.Stack.Below...), c.Stack.Backed...) {
+			if !majMin(dev) {
+				return Checkpoint{}, fmt.Errorf("usage: the checkpoint's stack names %q, not MAJ:MIN", dev)
+			}
+		}
 	}
 	c.timeline = tl
 
@@ -161,6 +189,9 @@ func (c Checkpoint) continues(target Target, interval time.Duration, byProcess b
 // interval before it, as any late first read does. A device the series named
 // is kept to, since found's is cleared before the comparison.
 func (c Checkpoint) sameCompute(target Target) bool {
+	// THE STACK IS THE SAMPLER'S, never the compute's, and a checkpoint carries it
+	// beside its target.
+	target.stack = nil
 	if c.Target == target {
 		return true
 	}
@@ -202,7 +233,11 @@ func (m *Monitor) Resume(key string, target Target, vcpus int, from *Checkpoint)
 	if from != nil {
 		why = from.continues(target, m.opts.Interval, j.byProcess)
 	}
+	// AN ADOPTED JOB REMEMBERS ITS STACK as a started one does, from the
+	// checkpoint's where it continues one.
+	j.target.stack = &stackMemory{}
 	if from != nil && why == nil {
+		j.target.stack.carry(from.Stack)
 		j.first, j.points, j.samples = from.timeline.First, from.timeline.Points, from.Samples
 		j.latest, j.peakMemory = from.Latest, from.PeakMemory
 		j.energyActive, j.energyIdle, j.processEnergyAt = from.EnergyActive, from.EnergyIdle, from.ProcessEnergyAt

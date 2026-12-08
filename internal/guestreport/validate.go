@@ -38,6 +38,10 @@ func validateBatch(b *Batch) error {
 		return err
 	}
 
+	if b.ProcessIO != "" && b.ProcessIO != ProcessIOThreads {
+		return refuse(ErrMalformed, "process_io")
+	}
+
 	if err := checkValue(b.CasesDropped.Suites, "cases_dropped.suites"); err != nil {
 		return err
 	}

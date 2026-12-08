@@ -438,6 +438,8 @@ func TestARootPoolIsTwoDevicesAndALimitThatLeavesRoom(t *testing.T) {
 		"one device for both":    func(p *RootPoolConfig) { p.Data = p.Metadata },
 		"a zero limit":           func(p *RootPoolConfig) { p.FillLimitPercent = -1 },
 		"a full limit":           func(p *RootPoolConfig) { p.FillLimitPercent = 100 },
+		// REFUSED UNTIL THE HOST EXCLUDES ITS LOOPS FROM LVM AND MD (#1719).
+		"direct loops": func(p *RootPoolConfig) { p.DirectLoops = true },
 	} {
 		pool := good
 		pool.FillLimitPercent = DefaultRootPoolFillLimit

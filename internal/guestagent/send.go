@@ -64,6 +64,9 @@ type limits struct {
 	maxBody  int
 	// cases says the node takes a batch's test cases (guestreport.SchemaCases).
 	cases bool
+	// threadIO says the node takes process rows measured from each process's own
+	// threads (guestreport.SchemaThreadIO).
+	threadIO bool
 	// logs is what the node offers for this job's step logs, nil where it keeps none:
 	// a node that does not, or this job's tier does not.
 	logs *logLimits
@@ -184,6 +187,7 @@ func readLimits(body []byte) (limits, verdict) {
 		interval: time.Duration(*a.IntervalMS) * time.Millisecond,
 		maxBody:  int(min(*a.MaxBody, guestreport.MaxBatchBytes)),
 		cases:    slices.Contains(a.Schemas, guestreport.SchemaCases),
+		threadIO: slices.Contains(a.Schemas, guestreport.SchemaThreadIO),
 		logs:     a.Logs.limits(),
 	}, accepted
 }

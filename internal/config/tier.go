@@ -486,6 +486,13 @@ func (t Tier) ProviderErrors(where string) []error {
 		}
 
 		seen[p] = struct{}{}
+
+		// A BACKEND THAT RUNS NO JOB is no tier's: a tier naming it would be placed on a
+		// node that never takes one, and wait forever.
+		if !p.RunsJobs() {
+			errs = append(errs, fmt.Errorf("%s: provider %q runs an application's browser sessions and "+
+				"no job, so no tier may name it", where, p))
+		}
 	}
 
 	return errs

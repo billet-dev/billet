@@ -110,7 +110,7 @@ func TestTheProcTreeRefusesWhatIsNotAFileOrADirectory(t *testing.T) {
 	}
 
 	log, logged := discardLog()
-	c := newCollector(ProcFS(root), log)
+	c := wholeCollector(ProcFS(root), log)
 
 	done := make(chan struct{})
 
@@ -141,7 +141,7 @@ func TestTheProcTreeRefusesWhatIsNotAFileOrADirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	c = newCollector(ProcFS(filepath.Join(root, "again")), log)
+	c = wholeCollector(ProcFS(filepath.Join(root, "again")), log)
 	sampleAt(c, at(0), false)
 	walkAt(c, at(0), false)
 	walkAt(c, at(2*time.Second), false)

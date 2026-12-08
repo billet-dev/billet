@@ -1,0 +1,244 @@
+package thinpool
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// loopHost stands in for the kernel's loop devices: a volume's minor by its name, and each
+// loop as /sys/block/loop<n>/loop/{backing_file,dio} under sys, made by losetup's attach and
+// taken by its detach unless the loop is held open (its detach then deferred, as the
+// kernel's autoclear defers it).
+type loopHost struct {
+	t      *testing.T
+	sys    string
+	minors map[string]string // dm name -> minor
+	held   map[string]bool   // loop name -> held open
+	dio    string            // what an attached loop's dio reads, "1" when empty
+	// backing, when set, is what an attached loop's backing_file reads instead of the volume.
+	backing string
+	// attachErr fails an attach, after it attached when attachedAnyway.
+	attachErr      error
+	attachedAnyway bool
+	detachErr      error
+	calls          []string
+	next           int
+}
+
+func newLoopHost(t *testing.T) *loopHost {
+	t.Helper()
+
+	return &loopHost{t: t, sys: t.TempDir(), minors: map[string]string{"billet-a": "7", "billet-b": "8"},
+		held: map[string]bool{}}
+}
+
+func (h *loopHost) attach(backing string) string {
+	h.t.Helper()
+
+	loop := fmt.Sprintf("loop%d", h.next)
+	h.next++
+
+	dir := filepath.Join(h.sys, loop, "loop")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		h.t.Fatal(err)
+	}
+
+	dio := h.dio
+	if dio == "" {
+		dio = "1"
+	}
+
+	for attr, v := range map[string]string{"backing_file": backing, "dio": dio} {
+		if err := os.WriteFile(filepath.Join(dir, attr), []byte(v+"\n"), 0o644); err != nil {
+			h.t.Fatal(err)
+		}
+	}
+
+	return loop
+}
+
+func (h *loopHost) run(_ context.Context, bin string, args ...string) ([]byte, error) {
+	h.calls = append(h.calls, bin+" "+strings.Join(args, " "))
+
+	switch {
+	case bin == "dmsetup" && args[0] == "info":
+		minor, ok := h.minors[args[len(args)-1]]
+		if !ok {
+			return nil, errors.New("Device does not exist.")
+		}
+
+		return []byte(minor + "\n"), nil
+	case bin == "losetup" && args[0] == "--find":
+		name := strings.TrimPrefix(args[len(args)-1], "/dev/mapper/")
+		backing := "/dev/dm-" + h.minors[name]
+		if h.backing != "" {
+			backing = h.backing
+		}
+
+		if h.attachErr != nil {
+			if h.attachedAnyway {
+				h.attach(backing)
+			}
+
+			return nil, h.attachErr
+		}
+
+		return []byte("/dev/" + h.attach(backing) + "\n"), nil
+	case bin == "losetup" && args[0] == "-d":
+		if h.detachErr != nil {
+			return nil, h.detachErr
+		}
+
+		loop := strings.TrimPrefix(args[1], "/dev/")
+		if !h.held[loop] {
+			if err := os.RemoveAll(filepath.Join(h.sys, loop)); err != nil {
+				h.t.Fatal(err)
+			}
+		}
+
+		return nil, nil
+	}
+
+	return nil, errors.New("unexpected command " + bin)
+}
+
+func (h *loopHost) pool(t *testing.T) *Pool {
+	t.Helper()
+
+	p, err := New("billet-roots", "/dev/meta", "/dev/data", h.run)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return p.WithSysBlock(h.sys)
+}
+
+func (h *loopHost) loops() []string {
+	h.t.Helper()
+
+	entries, err := os.ReadDir(h.sys)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+
+	return names
+}
+
+// A DIRECT-I/O LOOP IS HANDED OUT ONLY ONCE IT IS PROVED (#1498): over the volume's own device,
+// with direct I/O; one that is not, or whose attach failed after it attached, is detached
+// again and none is answered; and a volume that does not exist gets none.
+func TestADirectLoopIsHandedOutOnlyOnceItIsProved(t *testing.T) {
+	t.Parallel()
+
+	h := newLoopHost(t)
+	loop, err := h.pool(t).AttachDirectLoop(t.Context(), "billet-a")
+	if err != nil || loop != "/dev/loop0" {
+		t.Fatalf("AttachDirectLoop = %q, %v; want /dev/loop0", loop, err)
+	}
+	if !slices.Contains(h.calls, "losetup --find --show --direct-io=on /dev/mapper/billet-a") {
+		t.Fatalf("the attach asked %v, want a direct-I/O loop over the volume", h.calls)
+	}
+
+	for name, spoil := range map[string]func(*loopHost){
+		"over another device":       func(h *loopHost) { h.backing = "/dev/dm-9" },
+		"without direct I/O":        func(h *loopHost) { h.dio = "0" },
+		"attached, then refused":    func(h *loopHost) { h.attachErr, h.attachedAnyway = errors.New("ioctl failed"), true },
+		"refused, nothing attached": func(h *loopHost) { h.attachErr = errors.New("no free loop") },
+	} {
+		h := newLoopHost(t)
+		spoil(h)
+
+		loop, err := h.pool(t).AttachDirectLoop(t.Context(), "billet-a")
+		if err == nil || loop != "" {
+			t.Errorf("%s: AttachDirectLoop = %q, %v; want no loop and an error", name, loop, err)
+		}
+		if left := h.loops(); len(left) != 0 {
+			t.Errorf("%s: left %v attached, want none", name, left)
+		}
+	}
+
+	h = newLoopHost(t)
+	if loop, err := h.pool(t).AttachDirectLoop(t.Context(), "billet-gone"); err == nil || loop != "" {
+		t.Fatalf("a volume that does not exist got %q, %v; want no loop and an error", loop, err)
+	}
+
+	// NEITHER THE POOL'S OWN DEVICE NOR A NAME BILLET DOES NOT MAKE, for either.
+	for _, name := range []string{"billet-roots", "Billet A", ""} {
+		h := newLoopHost(t)
+		h.minors[name] = "3"
+
+		if loop, err := h.pool(t).AttachDirectLoop(t.Context(), name); err == nil || loop != "" || len(h.calls) != 0 {
+			t.Errorf("a loop over %q: %q, %v, ran %v; want none asked", name, loop, err, h.calls)
+		}
+
+		if err := h.pool(t).DetachLoops(t.Context(), name); err == nil || len(h.calls) != 0 {
+			t.Errorf("the loops over %q: %v, ran %v; want none asked", name, err, h.calls)
+		}
+	}
+}
+
+// A VOLUME'S LOOPS ARE DETACHED, AND ONLY ITS OWN, AND NONE IS SAID GONE WHILE IT IS HELD
+// (#1498): every loop over the volume is detached and the next listing proves it; another
+// volume's loop is left; a loop still held open is ErrLoopHeld; a volume that does not exist
+// has none; and a listing that cannot be read is an error, never none.
+func TestAVolumesLoopsAreDetachedAndProvedGone(t *testing.T) {
+	t.Parallel()
+
+	h := newLoopHost(t)
+	mine1, mine2, theirs := h.attach("/dev/dm-7"), h.attach("/dev/dm-7"),
+		h.attach("/dev/dm-8")
+
+	if err := h.pool(t).DetachLoops(t.Context(), "billet-a"); err != nil {
+		t.Fatalf("DetachLoops: %v", err)
+	}
+	if left := h.loops(); !slices.Equal(left, []string{theirs}) {
+		t.Fatalf("after the detach %v are attached, want only %s; detached %s and %s", left, theirs, mine1, mine2)
+	}
+
+	held := h.attach("/dev/dm-7")
+	h.held[held] = true
+
+	if err := h.pool(t).DetachLoops(t.Context(), "billet-a"); !errors.Is(err, ErrLoopHeld) {
+		t.Fatalf("a loop held open answered %v, want ErrLoopHeld", err)
+	}
+	if !slices.Contains(h.calls, "losetup -d /dev/"+held) {
+		t.Fatalf("the held loop was not asked to detach: %v", h.calls)
+	}
+
+	if err := h.pool(t).DetachLoops(t.Context(), "billet-gone"); err != nil {
+		t.Fatalf("a volume that does not exist answered %v, want none", err)
+	}
+
+	h = newLoopHost(t)
+	h.attach("/dev/dm-7")
+	if err := h.pool(t).WithSysBlock(filepath.Join(h.sys, "absent")).DetachLoops(t.Context(), "billet-a"); err == nil {
+		t.Fatal("a listing that could not be read answered none")
+	}
+
+	// A LOOP WHOSE BACKING CANNOT BE READ IS NOT ONE THAT IS NOT OVER IT.
+	h = newLoopHost(t)
+	if err := os.MkdirAll(filepath.Join(h.sys, "loop9", "loop", "backing_file"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.pool(t).DetachLoops(t.Context(), "billet-a"); err == nil {
+		t.Fatal("a loop whose backing could not be read was read as none over the volume")
+	}
+
+	h = newLoopHost(t)
+	h.attach("/dev/dm-7")
+	h.detachErr = errors.New("losetup: permission denied")
+	if err := h.pool(t).DetachLoops(t.Context(), "billet-a"); err == nil || !errors.Is(err, ErrLoopHeld) {
+		t.Fatalf("a detach that failed answered %v, want its error and the loop still held", err)
+	}
+}

@@ -343,6 +343,9 @@ func (m *Monitor) begin(key string, j *job) {
 // pending, which is known and never attributed.
 func (m *Monitor) Start(key string, target Target, vcpus int) {
 	now := m.opts.Now()
+	// ITS OWN MEMORY OF ITS BLOCK DEVICE STACK, so a device once found below another
+	// is never counted again when the edge between them goes.
+	target.stack = &stackMemory{}
 	j := &job{target: target, vcpus: vcpus, first: now, pending: true,
 		byProcess: target.Process && m.opts.Meter == nil}
 	j.points = append(j.points, j.point(now))
