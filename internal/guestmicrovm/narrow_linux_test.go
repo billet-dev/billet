@@ -31,7 +31,8 @@ const (
 )
 
 // nobody is the account the child narrows to, with a supplementary group of its own.
-var nobody = Credential{UID: 65534, GID: 65534, Groups: []uint32{65533}, ParentDeath: syscall.SIGKILL}
+// The groups are given out of order, which the kernel sorts.
+var nobody = Credential{UID: 65534, GID: 65534, Groups: []uint32{65533, 65532}, ParentDeath: syscall.SIGKILL}
 
 // statusFields are the /proc status lines a child and its probe report.
 var statusFields = []string{"Uid:", "Gid:", "Groups:", "CapInh:", "CapPrm:", "CapEff:", "CapBnd:", "CapAmb:", "NoNewPrivs:", "Seccomp:"}
@@ -58,8 +59,9 @@ func narrowSelf(ask string) {
 	// AN AMBIENT CAPABILITY HELD BEFORE, and not kept, which the narrowed process must not hold.
 	err := raiseAmbient(unix.CAP_NET_RAW)
 
-	cred, keep := nobody, []uintptr{unix.CAP_NET_BIND_SERVICE}
+	cred, keep, path := nobody, []uintptr{unix.CAP_NET_BIND_SERVICE}, os.Getenv(narrowExec)
 	cred.Groups = append([]uint32(nil), nobody.Groups...)
+	cred.Parent = os.Getppid()
 
 	switch ask {
 	case "root":
@@ -76,11 +78,19 @@ func narrowSelf(ask string) {
 		cred.Groups = append(cred.Groups, math.MaxUint32)
 	case "setuid":
 		keep = append(keep, unix.CAP_SETUID)
+	case "no-parent":
+		cred.Parent = 0
+	case "bad-exec":
+		path = filepath.Join(filepath.Dir(path), "absent")
+	case "bad-signal":
+		cred.ParentDeath = 65
+	case "wrong-parent":
+		cred.Parent = os.Getpid()
 	}
 
 	if err == nil {
 		env := append(os.Environ(), narrowProbe+"=1")
-		err = NarrowAndExec(cred, keep, os.Getenv(narrowExec), []string{"probe"}, env)
+		err = NarrowAndExec(cred, keep, path, []string{"probe"}, env, os.Stderr)
 	}
 
 	fmt.Println("refused:", errors.Is(err, ErrNarrowRefused))
@@ -153,7 +163,9 @@ func probe() {
 	runtime.KeepAlive(&params)
 	fmt.Println("io_uring_setup:", errno(e))
 
-	for name, protocol := range map[string]int{"netlink_netfilter:": unix.NETLINK_NETFILTER, "netlink_route:": unix.NETLINK_ROUTE} {
+	for name, protocol := range map[string]int{
+		"netlink_netfilter:": unix.NETLINK_NETFILTER, "netlink_xfrm:": unix.NETLINK_XFRM, "netlink_route:": unix.NETLINK_ROUTE,
+	} {
 		s, err := unix.Socket(unix.AF_NETLINK, unix.SOCK_RAW|unix.SOCK_CLOEXEC, protocol)
 		if err == nil {
 			_ = unix.Close(s)
@@ -208,9 +220,17 @@ func errno(err error) string {
 	return fmt.Sprint(err)
 }
 
+// narrowed is what a child asked to narrow printed, by key, its exit status and its standard
+// error.
+type narrowed struct {
+	printed map[string]string
+	status  int
+	stderr  string
+}
+
 // runNarrowed runs the test binary as a child asked to narrow as ask, exec'ing a copy of it in a
-// directory any account can read, and answers what it printed by key.
-func runNarrowed(t *testing.T, ask string) map[string]string {
+// directory any account can read.
+func runNarrowed(t *testing.T, ask string) narrowed {
 	t.Helper()
 
 	self, err := os.Executable()
@@ -234,14 +254,31 @@ func runNarrowed(t *testing.T, ask string) map[string]string {
 	cmd := exec.CommandContext(t.Context(), self)
 	cmd.Env = append(os.Environ(), narrowChild+"="+ask, narrowExec+"="+copied)
 
-	out, err := cmd.Output()
-	t.Logf("the child asked %q ended %v:\n%s", ask, err, out)
+	var stderr strings.Builder
 
-	got := map[string]string{}
+	cmd.Stderr = &stderr
+
+	out, err := cmd.Output()
+	t.Logf("the child asked %q ended %v:\n%s%s", ask, err, out, stderr.String())
+
+	got := narrowed{printed: map[string]string{}, stderr: stderr.String()}
+
+	var exit *exec.ExitError
+
+	switch {
+	case errors.As(err, &exit):
+		got.status = exit.ExitCode()
+	case err != nil:
+		t.Fatal(err)
+	}
 
 	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		if line == "" {
+			continue
+		}
+
 		key, value, _ := strings.Cut(line, " ")
-		got[key] = value
+		got.printed[key] = value
 	}
 
 	return got
@@ -306,16 +343,21 @@ func TestANarrowedProcessHoldsOnlyWhatItKeeps(t *testing.T) {
 		t.Fatalf("ip_unprivileged_port_start is %s, which lets port 1 be bound without the capability", v)
 	}
 
-	got := runNarrowed(t, "nobody")
+	child := runNarrowed(t, "nobody")
+	if child.status != 0 {
+		t.Fatalf("the probe ended %d", child.status)
+	}
+
+	got := child.printed
 	kept := fmt.Sprintf("%016x", uint64(1)<<unix.CAP_NET_BIND_SERVICE)
 
 	for key, want := range map[string]string{
-		"Uid:": "65534 65534 65534 65534", "Gid:": "65534 65534 65534 65534", "Groups:": "65533",
+		"Uid:": "65534 65534 65534 65534", "Gid:": "65534 65534 65534 65534", "Groups:": "65532 65533",
 		"CapBnd:": kept, "CapPrm:": kept, "CapEff:": kept, "CapInh:": kept, "CapAmb:": kept,
 		"securebits:": "3 ok", "pdeathsig:": strconv.Itoa(int(syscall.SIGKILL)) + " ok",
 		"NoNewPrivs:": "1", "Seccomp:": strconv.Itoa(unix.SECCOMP_MODE_FILTER),
 		"add_key:": unix.EPERM.Error(), "io_uring_setup:": unix.EPERM.Error(), "init_module:": unix.EPERM.Error(),
-		"netlink_netfilter:": unix.EPERM.Error(), "netlink_route:": "ok",
+		"netlink_netfilter:": unix.EPERM.Error(), "netlink_xfrm:": unix.EPERM.Error(), "netlink_route:": "ok",
 		"/proc/sys/kernel/core_pattern:": unix.EACCES.Error(), "/proc/sysrq-trigger:": unix.EACCES.Error(),
 		"bind_low_port:": "ok",
 	} {
@@ -348,8 +390,15 @@ func TestANarrowingThatWouldNotHoldIsRefusedBeforeAnythingChanges(t *testing.T) 
 
 	raised := fmt.Sprintf("%016x", uint64(1)<<unix.CAP_NET_RAW)
 
-	for _, ask := range []string{"root", "root-group", "root-groups", "unset-account", "unset-group", "unset-groups", "setuid"} {
-		got := runNarrowed(t, ask)
+	for _, ask := range []string{
+		"root", "root-group", "root-groups", "unset-account", "unset-group", "unset-groups", "setuid", "no-parent",
+	} {
+		child := runNarrowed(t, ask)
+		if child.status != 2 {
+			t.Errorf("%s: the child ended %d, want 2, its own exit after the narrowing returned", ask, child.status)
+		}
+
+		got := child.printed
 
 		for key, want := range map[string]string{
 			"refused:": "true", "Uid:": "0 0 0 0", "Gid:": "0 0 0 0", "CapBnd:": bounding, "CapAmb:": raised,
@@ -358,6 +407,27 @@ func TestANarrowingThatWouldNotHoldIsRefusedBeforeAnythingChanges(t *testing.T) 
 			if got[key] != want {
 				t.Errorf("%s: %s %q, want %q", ask, key, got[key], want)
 			}
+		}
+	}
+}
+
+// A NARROWING THAT FAILS PAST ITS FIRST CHANGE ENDS THE PROCESS, 127, with what failed on the
+// writer it was given, and never returns: an exec of nothing, a parent's death signal the kernel
+// refuses, and a parent that is not the one named.
+func TestANarrowingThatFailsAfterAChangeEndsTheProcess(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("run as root, which a narrowing changes")
+	}
+
+	for _, ask := range []string{"bad-exec", "bad-signal", "wrong-parent"} {
+		child := runNarrowed(t, ask)
+
+		if child.status != 127 || !strings.HasPrefix(child.stderr, "narrow:") {
+			t.Errorf("%s: ended %d with %q, want 127 with what failed", ask, child.status, child.stderr)
+		}
+
+		if _, returned := child.printed["refused:"]; returned {
+			t.Errorf("%s: the narrowing returned", ask)
 		}
 	}
 }
@@ -437,13 +507,20 @@ func TestTheFilterRefusesEachDeniedCallAndAllowsTheRest(t *testing.T) {
 		}
 	}
 
-	// A SOCKET IS REFUSED ONLY FOR NETFILTER'S NETLINK, by its family and its protocol together.
+	// A SOCKET IS REFUSED ONLY AS A PACKET SOCKET OR NETFILTER'S OR XFRM'S NETLINK, the netlink ones
+	// by their family and their protocol together.
 	for _, c := range []struct {
 		family, protocol, want uint32
 	}{
 		{unix.AF_NETLINK, unix.NETLINK_NETFILTER, eperm},
+		{unix.AF_NETLINK, unix.NETLINK_XFRM, eperm},
+		{unix.AF_PACKET, 0, eperm},
+		{unix.AF_PACKET, unix.NETLINK_ROUTE, eperm},
 		{unix.AF_NETLINK, unix.NETLINK_ROUTE, unix.SECCOMP_RET_ALLOW},
 		{unix.AF_INET, unix.NETLINK_NETFILTER, unix.SECCOMP_RET_ALLOW},
+		// A FAMILY THAT IS A DENIED CALL'S NUMBER: the call's number loaded again, never the
+		// family, before the denied calls are compared.
+		{unix.SYS_KEYCTL, 0, unix.SECCOMP_RET_ALLOW},
 	} {
 		if got := run(auditArch, unix.SYS_SOCKET, c.family, c.protocol); got != c.want {
 			t.Errorf("socket(%d, _, %d) answered %#x, want %#x", c.family, c.protocol, got, c.want)

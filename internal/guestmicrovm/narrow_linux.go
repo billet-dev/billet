@@ -5,6 +5,7 @@ package guestmicrovm
 import (
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"runtime"
@@ -40,23 +41,30 @@ var keepable = []uintptr{unix.CAP_NET_BIND_SERVICE}
 
 // The securebits set before the account changes (linux/securebits.h, which x/sys does not
 // spell): the permitted set kept across the change, and root's account never again granting a
-// capability at an exec, locked.
+// capability at an exec, locked in this user namespace (a new one starts from the default, its
+// capabilities its own).
 const (
 	secbitNoroot       = 1 << 0
 	secbitNorootLocked = 1 << 1
 	secbitKeepCaps     = 1 << 4
 )
 
-// Credential is the account a narrowed process runs as, and the signal it is sent when the
-// process that started it ends (zero for none), which a change of account clears and the
-// narrowing sets again. Never root's account or group: a uid 0 holding no capability still owns
-// root's files, among them /proc/sys/kernel/core_pattern, whose pipe the kernel runs as root with
-// every capability (measured 2026-12-08: a narrowed uid 0 opened it and /proc/sysrq-trigger for
-// writing). Groups such as disk or kmem are the caller's to leave out.
+// Credential is the account a narrowed process runs as, and the signal it is sent when its
+// parent ends (zero for none), which a change of account clears and the narrowing sets again
+// once Parent, the pid of the process that started it, is proved still its parent. The kernel
+// sends that signal when the thread that forked the process ends, so a parent in Go forks it from
+// a thread it keeps locked for as long as the process runs, and sets the same signal at the fork
+// (SysProcAttr.Pdeathsig), so a parent that ends before the narrowing is answered too.
+//
+// Never root's account or group: a uid 0 holding no capability still owns root's files, among
+// them /proc/sys/kernel/core_pattern, whose pipe the kernel runs as root with every capability
+// (measured 2026-12-08: a narrowed uid 0 opened it and /proc/sysrq-trigger for writing). Groups
+// such as disk or kmem are the caller's to leave out.
 type Credential struct {
 	UID, GID    uint32
 	Groups      []uint32
 	ParentDeath syscall.Signal
+	Parent      int
 }
 
 // ErrNarrowRefused is a narrowing refused before anything was changed.
@@ -64,16 +72,16 @@ var ErrNarrowRefused = errors.New("narrowing refused")
 
 // NarrowAndExec execs path as cred, holding only the capabilities in keep: every other one gone
 // from its bounding, permitted, effective, inheritable and ambient sets, root's account granting
-// nothing at an exec, no new privileges, and a seccomp filter that refuses deniedSyscalls and a
-// netfilter netlink socket and kills a call of another architecture. It returns only
+// nothing at an exec, no new privileges, and a seccomp filter (seccompFilter). It returns only
 // ErrNarrowRefused, before anything is changed; a failure after that, the exec's included, is
-// written to standard error and ends the process with status 127, since its other threads are
-// still what it was.
+// written to report and ends the process with status 127, since its other threads are still what
+// it was. Report must not block (a file, or a pipe its reader drains), since a process blocked
+// there is half narrowed.
 //
 // ONE THREAD: credentials, capabilities, securebits and a seccomp filter are a thread's, and
 // execve gives the new program the calling thread's, so every step and the exec run on the thread
 // this locks; the other threads end at the exec.
-func NarrowAndExec(cred Credential, keep []uintptr, path string, argv, env []string) error {
+func NarrowAndExec(cred Credential, keep []uintptr, path string, argv, env []string, report io.Writer) error {
 	if err := refuseNarrowing(cred, keep); err != nil {
 		return err
 	}
@@ -86,12 +94,12 @@ func NarrowAndExec(cred Credential, keep []uintptr, path string, argv, env []str
 	runtime.LockOSThread()
 
 	if err := narrowThread(cred, keep, last); err != nil {
-		fmt.Fprintln(os.Stderr, "narrow:", err)
+		_, _ = fmt.Fprintln(report, "narrow:", err)
 		unix.Exit(127)
 	}
 
 	err = unix.Exec(path, argv, env)
-	fmt.Fprintln(os.Stderr, "narrow: exec:", err)
+	_, _ = fmt.Fprintln(report, "narrow: exec:", err)
 	unix.Exit(127)
 
 	return nil
@@ -108,6 +116,10 @@ func refuseNarrowing(cred Credential, keep []uintptr) error {
 		}
 	}
 
+	if cred.ParentDeath != 0 && cred.Parent <= 1 {
+		return fmt.Errorf("%w: a parent's death signal with no parent named", ErrNarrowRefused)
+	}
+
 	for _, c := range keep {
 		if !slices.Contains(keepable, c) {
 			return fmt.Errorf("%w: capability %d is not one a narrowed process may keep", ErrNarrowRefused, c)
@@ -119,8 +131,6 @@ func refuseNarrowing(cred Credential, keep []uintptr) error {
 
 // narrowThread narrows the calling, locked thread, short of its exec.
 func narrowThread(cred Credential, keep []uintptr, last uintptr) error {
-	ppid := unix.Getppid()
-
 	// THE BOUNDING SET AND THE SECUREBITS FIRST, while CAP_SETPCAP is still held.
 	for c := uintptr(0); c <= last; c++ {
 		if slices.Contains(keep, c) {
@@ -163,15 +173,14 @@ func narrowThread(cred Credential, keep []uintptr, last uintptr) error {
 	}
 
 	// THE PARENT'S DEATH AGAIN, which the change of account cleared, then the parent asked
-	// whether it is still the one that started this process: one that ended in between sent
-	// nothing.
+	// whether it is still the one named: one that ended before sent nothing.
 	if cred.ParentDeath != 0 {
 		if err := unix.Prctl(unix.PR_SET_PDEATHSIG, uintptr(cred.ParentDeath), 0, 0, 0); err != nil {
 			return fmt.Errorf("set the parent's death signal: %w", err)
 		}
 
-		if unix.Getppid() != ppid {
-			return errors.New("the process that started this one ended")
+		if ppid := unix.Getppid(); ppid != cred.Parent {
+			return fmt.Errorf("the parent is %d, not %d", ppid, cred.Parent)
 		}
 	}
 
@@ -276,8 +285,10 @@ func lastCap() (uintptr, error) {
 }
 
 // seccompFilter is the filter: a call of another architecture (and, on x86_64, of x32) kills
-// the process; a netfilter netlink socket, which a user namespace would otherwise give an
-// account with no capability, and a denied call answer EPERM; anything else is allowed.
+// the process; a packet socket, a netfilter or xfrm netlink socket (which a user namespace would
+// otherwise give an account with no capability) and a denied call answer EPERM; anything else is
+// allowed. Traffic control, over NETLINK_ROUTE, stays reachable in a user namespace: Chrome
+// needs that protocol, and its sandbox the namespace.
 func seccompFilter() []unix.SockFilter {
 	const (
 		ldW   = unix.BPF_LD | unix.BPF_W | unix.BPF_ABS
@@ -306,11 +317,13 @@ func seccompFilter() []unix.SockFilter {
 	}
 
 	f = append(f,
-		unix.SockFilter{Code: jeq, Jt: 0, Jf: 6, K: unix.SYS_SOCKET},
+		unix.SockFilter{Code: jeq, Jt: 0, Jf: 8, K: unix.SYS_SOCKET},
 		unix.SockFilter{Code: ldW, K: arg0},
-		unix.SockFilter{Code: jeq, Jt: 0, Jf: 3, K: unix.AF_NETLINK},
+		unix.SockFilter{Code: jeq, Jt: 4, Jf: 0, K: unix.AF_PACKET},
+		unix.SockFilter{Code: jeq, Jt: 0, Jf: 4, K: unix.AF_NETLINK},
 		unix.SockFilter{Code: ldW, K: arg2},
-		unix.SockFilter{Code: jeq, Jt: 0, Jf: 1, K: unix.NETLINK_NETFILTER},
+		unix.SockFilter{Code: jeq, Jt: 1, Jf: 0, K: unix.NETLINK_NETFILTER},
+		unix.SockFilter{Code: jeq, Jt: 0, Jf: 1, K: unix.NETLINK_XFRM},
 		unix.SockFilter{Code: ret, K: eperm},
 		unix.SockFilter{Code: ldW, K: nr},
 	)
