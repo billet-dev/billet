@@ -20,19 +20,24 @@ func Read(bound time.Duration) (Log, error) {
 	}
 	defer unix.Close(fd)
 
+	return readLog(func(buf []byte) (int, error) { return unix.Read(fd, buf) }, bound, time.Now)
+}
+
+// readLog is Read's loop over read, one record a call, as /dev/kmsg answers.
+func readLog(read func([]byte) (int, error), bound time.Duration, now func() time.Time) (Log, error) {
 	var log Log
 
 	buf := make([]byte, 8192)
-	began := time.Now()
+	began := now()
 
 	for {
 		// A LOG THAT DOES NOT END is not read to its end: every read counts, a record of
 		// another facility's and an overwritten one among them, and so does what passed.
-		if time.Since(began) > bound {
+		if now().Sub(began) > bound {
 			return log, errors.New("the kernel's log did not end")
 		}
 
-		n, err := unix.Read(fd, buf)
+		n, err := read(buf)
 
 		switch {
 		case errors.Is(err, unix.EAGAIN):
@@ -51,6 +56,10 @@ func Read(bound time.Duration) (Log, error) {
 
 		r, kernel, ok := parse(buf[:n])
 		if !ok {
+			// A RECORD THIS PARSER CANNOT READ is a record the read does not hold: what it
+			// says of what follows the first read is could-not-tell, never whole.
+			log.Lost = log.Read || log.Lost
+
 			continue
 		}
 

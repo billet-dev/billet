@@ -68,11 +68,12 @@ type Binding struct {
 	PreviewPorts []uint16
 	// Held keeps the guest from everything beyond its namespace, its resolver among it:
 	// a restored fork before it is proved unique and released runs its golden's services,
-	// and nothing of them reaches anywhere (#938, #1070). Its DHCP and the node's
-	// connections to its preview ports are inside the namespace, and are unchanged.
+	// and nothing of them reaches anywhere (#938, #1070); a resume's guest, held at its
+	// barrier, is let out once its resume opens it for what it hands it (#514). Its DHCP and
+	// the node's connections to its preview ports are inside the namespace, and are unchanged.
 	Held bool
 	// Home admits the guest's NFS to its gateway's HomePort, where the node's tunnel to its
-	// owner's EFS home listens (#1178), and only once it is released: a held fork's
+	// owner's EFS home listens (#1178), and only once it is not Held: a held fork's
 	// golden services reach no home.
 	Home bool
 }
