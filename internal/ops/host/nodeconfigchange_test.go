@@ -538,13 +538,13 @@ func TestTheRolesDryRunOnARetirementRouteSaysItCannotTell(t *testing.T) {
 			continue
 		}
 
-		msg, _ := debug["msg"].(string)
-		if !strings.HasPrefix(strings.TrimSpace(msg), "Node predicted: could not tell.") {
+		msg, ok := debug["msg"].(string)
+		if !ok || !strings.HasPrefix(strings.TrimSpace(msg), "Node predicted: could not tell.") {
 			continue
 		}
 
-		when, _ := task["when"].([]any)
-		if !slices.Equal(when, []any{"ansible_check_mode", "billet_retirement_bypass | bool"}) {
+		when, ok := task["when"].([]any)
+		if !ok || !slices.Equal(when, []any{"ansible_check_mode", "billet_retirement_bypass | bool"}) {
 			t.Errorf("retirement.yml says it cannot tell when %v, want in a dry run its route bypasses", task["when"])
 		}
 
