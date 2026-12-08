@@ -1,8 +1,8 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react-native";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react-native";
 
 import { answer, newApi } from "../src/api/client";
 import { durationWords, runUrl, stateWord, windowOf, workflowOf } from "../src/jobs/words";
-import { JobScreen } from "../src/screens/jobscreen";
+import { caseTime, JobScreen } from "../src/screens/jobscreen";
 import { JobsScreen, pageSize } from "../src/screens/jobs";
 import { aJob, aJobRecord } from "./fixtures";
 
@@ -315,13 +315,102 @@ describe("a job's page", () => {
     expect(screen.getByRole("link", { name: "Run 4242, attempt 2 on GitHub" }).props.href).toBe(
       "https://github.com/acme/web/actions/runs/4242/attempts/2",
     );
+    expect(screen.getByText("GitHub's result: failed")).toBeTruthy();
+    // ITS MARK IS THE RESULT'S, the failure's, beside its name.
+    expect(JSON.stringify(screen.toJSON())).toContain('"type":"svg","props":{"width":18');
+    expect(screen.getByText("Its host recorded no usage for this job.")).toBeTruthy();
+    expect(screen.getByText("No report from its VM was recorded.")).toBeTruthy();
+    // THE TESTS ARE A TAB OF THEIR OWN, marked with how many failed, in the failure's colour.
+    expect(screen.queryByText("failed: b fails (1s)")).toBeNull();
+    const tab = screen.getByTestId("tab-tests");
+    const count = within(tab).getByText("1");
+    expect(screen.getByRole("tab", { name: "Tests, 1 failed or errored, by its VM's report" })).toBe(tab);
+    expect(JSON.stringify(count.props.style)).toContain("var(--b-bad)");
+
+    await fireEvent.press(tab);
     expect(screen.getByText("Reported by the job's own VM. billet does not act on it.")).toBeTruthy();
+    expect(screen.getByText("3 tests in 1 suite: 1 failed, 0 errored, 1 skipped")).toBeTruthy();
     expect(screen.getByText("3 tests, 1 failed, 0 errored, 1 skipped")).toBeTruthy();
     expect(screen.getByText("failed: b fails (1s)")).toBeTruthy();
     expect(screen.queryByText(/a passes/)).toBeNull();
     expect(screen.getByText("Left out past the bounds: 0 suites and 2 cases.")).toBeTruthy();
-    expect(screen.getByText("Its host recorded no usage for this job.")).toBeTruthy();
-    expect(screen.getByText("No report from its VM was recorded.")).toBeTruthy();
+    expect(screen.queryByText("No report from its VM was recorded.")).toBeNull();
+    expect(caseTime(812)).toBe("812 ms");
+    expect(caseTime(1500)).toBe("1s");
+  });
+
+  it("counts the cases that failed and those that errored, and lists the failing suites first", async () => {
+    const cp = aControlPlane();
+    cp.stage(one, 200, aJobRecord({
+      tests: {
+        notice: "Reported by the job's own VM.",
+        results: {
+          suites: [
+            { name: "passing", tests: 4, failures: 0, errors: 0, skipped: 0, complete: true, cases: [] },
+            { name: "erroring", tests: 5, failures: 1, errors: 2, skipped: 0, complete: true, cases: [] },
+          ],
+          dropped: { suites: 0, cases: 0 },
+        },
+      },
+    }));
+    await render(<JobScreen lease={lease} api={cp.api} ask={(c) => answer(c)} />);
+    await screen.findByText("build");
+
+    expect(within(screen.getByTestId("tab-tests")).getByText("3")).toBeTruthy();
+    await fireEvent.press(screen.getByTestId("tab-tests"));
+    const tree = JSON.stringify(screen.toJSON());
+    expect(tree.indexOf('"erroring"')).toBeGreaterThan(-1);
+    expect(tree.indexOf('"erroring"')).toBeLessThan(tree.indexOf('"passing"'));
+  });
+
+  it("marks the tests' tab with no count where none failed, or where its bounds left out a suite that may have", async () => {
+    const suite = { name: "unit", tests: 4, failures: 0, errors: 0, skipped: 0, complete: true, cases: [] };
+    for (const dropped of [0, 2]) {
+      const cp = aControlPlane();
+      cp.stage(one, 200, aJobRecord({ tests: { notice: "n", results: { suites: [suite], dropped: { suites: dropped, cases: 0 } } } }));
+      await render(<JobScreen lease={lease} api={cp.api} ask={(c) => answer(c)} />);
+      await screen.findByText("build");
+
+      expect(within(screen.getByTestId("tab-tests")).queryByText(/^\d+$/)).toBeNull();
+      await fireEvent.press(screen.getByTestId("tab-tests"));
+      expect(screen.getByText(`4 tests in 1 suite${dropped ? " listed" : ""}: 0 failed, 0 errored, 0 skipped`)).toBeTruthy();
+    }
+  });
+
+  it("marks the tests' tab with at least what failed where its bounds left suites out", async () => {
+    const suite = { name: "unit", tests: 4, failures: 2, errors: 0, skipped: 0, complete: true, cases: [] };
+    const cp = aControlPlane();
+    cp.stage(one, 200, aJobRecord({ tests: { notice: "n", results: { suites: [suite], dropped: { suites: 1, cases: 0 } } } }));
+    await render(<JobScreen lease={lease} api={cp.api} ask={(c) => answer(c)} />);
+    await screen.findByText("build");
+
+    const tab = screen.getByTestId("tab-tests");
+    expect(within(tab).getByText("2+")).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "Tests, at least 2 failed or errored, by its VM's report" })).toBe(tab);
+  });
+
+  it("reads its log only once its tab is first shown", async () => {
+    const cp = aControlPlane();
+    cp.stage(one, 200, aJobRecord());
+    cp.stage((u) => u.pathname === `/api/v1/jobs/${lease}/logs`, 200, { notice: "n", cut: false, incomplete: false, steps: [] });
+    await render(<JobScreen lease={lease} api={cp.api} ask={(c) => answer(c)} />);
+    await screen.findByText("build");
+    const logs = () => cp.asked.filter((u) => u.pathname.endsWith("/logs"));
+    expect(logs()).toHaveLength(0);
+
+    await fireEvent.press(screen.getByTestId("tab-log"));
+    await screen.findByText("No line of this job's log is held here.");
+    expect(logs()).toHaveLength(1);
+  });
+
+  it("marks the job by GitHub's result alone, and says none while there is none", async () => {
+    const cp = aControlPlane();
+    cp.stage(one, 200, aJobRecord({ result: "", conclusion: "" }));
+    await render(<JobScreen lease={lease} api={cp.api} ask={(c) => answer(c)} />);
+    await screen.findByText("build");
+
+    expect(screen.getByText("No result from GitHub yet")).toBeTruthy();
+    expect(JSON.stringify(screen.toJSON())).not.toContain('"type":"svg","props":{"width":18');
   });
 
   it("says why there are no tests, and its VM's report as its VM's", async () => {
@@ -332,9 +421,12 @@ describe("a job's page", () => {
     await render(<JobScreen lease={lease} api={cp.api} ask={(c) => answer(c)} />);
     await screen.findByText("build");
 
-    expect(screen.getByText("no test cases recorded")).toBeTruthy();
     expect(screen.getByText("its VM never reported")).toBeTruthy();
     expect(screen.getByText("the agent never said hello")).toBeTruthy();
+    // WITH NO RESULTS, the tests' tab is marked with no count.
+    expect(within(screen.getByTestId("tab-tests")).queryByText(/^\d+$/)).toBeNull();
+    await fireEvent.press(screen.getByTestId("tab-tests"));
+    expect(screen.getByText("no test cases recorded")).toBeTruthy();
   });
 
   it("says a report deleted past the retention as deleted, never as never sent", async () => {

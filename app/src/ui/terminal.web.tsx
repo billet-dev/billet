@@ -21,6 +21,7 @@ import "@xterm/xterm/css/xterm.css";
 import { useEffect, useRef } from "react";
 
 import { bindTerminal } from "../terminal/bind";
+import { fitWhenShown } from "../terminal/fit";
 import { attachURL, type Ending } from "../terminal/session";
 
 export const terminalOffered = true;
@@ -72,7 +73,8 @@ export function Terminal({ path, onEnded }: { path: string; onEnded: (ending: En
     fit.fit();
 
     const unbind = bindTerminal(term, attachURL(window.location, path), (ending) => ended.current(ending));
-    const watcher = new ResizeObserver(() => fit.fit());
+    // NEVER WHILE HIDDEN: a terminal kept mounted under another tab has no size.
+    const watcher = new ResizeObserver(() => fitWhenShown(element, fit));
     watcher.observe(element);
     term.focus();
 
