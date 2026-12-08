@@ -137,19 +137,23 @@ func TestAThreadThatTookItsLeadersPlaceCountsFromThen(t *testing.T) {
 	p := newIOProc()
 	p.thread(700, 5000, 600, 600)
 	p.thread(701, 5001, 100, 100)
+	p.thread(702, 5002, 10, 10)
 
 	log, _ := discardLog()
 	c := newCollector(p.fs, log)
 	c.measureProcessIO(true)
 	walkAt(c, at(0), false)
 
-	// THE EXEC: thread 701 is the process's thread 700 now, with its own counters.
+	// THE EXEC: thread 701 is the process's thread 700 now, with its own counters,
+	// and thread 702 goes on writing beside it.
 	p.threadGone(701)
 	p.thread(700, 5000, 120, 120)
+	p.thread(702, 5002, 50, 50)
 	walkAt(c, at(2*time.Second), false)
 
-	if got, ok := rowsOf(t, c)["Runner.Worker"]; !ok || got.WriteBytes != 0 {
-		t.Fatalf("after the exec, written %d (row %v); want 0, and the walk kept", got.WriteBytes, ok)
+	if got, ok := rowsOf(t, c)["Runner.Worker"]; !ok || got.WriteBytes != 40 {
+		t.Fatalf("after the exec, written %d (row %v); want 40, thread 702's, and the walk kept", got.WriteBytes,
+			ok)
 	}
 
 	c.processes = nil
@@ -317,6 +321,44 @@ func TestANodeRolledBackSinceItsHelloStillGetsTheRest(t *testing.T) {
 		}
 		if !strings.Contains(log.String(), "no process rows are sent from now on") {
 			t.Errorf("the agent did not say why its process rows stopped:\n%s", log.String())
+		}
+	})
+}
+
+// A NODE ROLLED BACK BEFORE THE FINAL BATCH, the first the agent sends, refuses it for
+// its process rows, and it is sent once more without them, so the job's test results
+// still arrive.
+func TestAFinalBatchANodeRolledBackRefusesIsSentWithoutItsProcessRows(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		node := newFakeNode(t)
+		node.schemas = "[1,2,3]"
+		node.rolledBack = true
+		var log syncBuffer
+		r := start(t, testConfig(t, node, &log))
+
+		time.Sleep(5 * time.Second)
+		synctest.Wait()
+
+		if _, err := r.stop(); err != nil {
+			t.Fatal(err)
+		}
+
+		_, posts := node.snapshot()
+		if len(posts) != 2 {
+			t.Fatalf("%d batches were posted, want the final one twice", len(posts))
+		}
+		first, again := posts[0], posts[1]
+		if !first.final || first.status != http.StatusBadRequest || first.batch.ProcessIO == "" {
+			t.Fatalf("the first post is final %t, answered %d, measured %q; want the final batch refused for its "+
+				"measure", first.final, first.status, first.batch.ProcessIO)
+		}
+		if !again.final || again.status != http.StatusNoContent || again.batch.ProcessIO != "" ||
+			len(again.batch.Processes) != 0 || len(again.batch.Tests) == 0 {
+			t.Errorf("the resend is final %t, answered %d, measured %q, with %d process samples and %d suites; "+
+				"want it accepted without process rows and with the tests", again.final, again.status,
+				again.batch.ProcessIO, len(again.batch.Processes), len(again.batch.Tests))
 		}
 	})
 }
