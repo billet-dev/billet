@@ -899,7 +899,10 @@ func (c *Controller) step(d *Direction, moving, other float64, quiet bool, v ver
 	// none cuts nothing, so its band is never read.
 	d.band = c.bandOf(d, moving, quiet)
 	if len(o.Probes) > 0 {
-		d.loss = d.loss.counted(c.Params, d.band, lossHit(o.Sample))
+		// THE LOSS A CUT IS TAKEN ON, the rule's dropping line with a probe lost
+		// now: one reflector dropping a reply alone is not it, and a loss spread
+		// across the reflectors over the window's rounds is.
+		d.loss = d.loss.counted(c.Params, d.band, v.onLoss)
 		d.delay = d.delay.counted(c.Params, d.band, v.delayed)
 	}
 

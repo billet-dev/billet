@@ -213,21 +213,29 @@ func TestAnAccountCountsItsBandsAndHalvesAtItsHalfLife(t *testing.T) {
 	}
 }
 
-// A LOSS IS ONE ACROSS THE REFLECTORS: a round that lost one of three is not a
-// hit, which one reflector dropping its replies would otherwise raise in every
-// band alike, and one that lost two of three is.
-func TestALossHitIsAcrossTheReflectors(t *testing.T) {
+// A LOSS IS COUNTED AS THE CUT READS IT, the rule's dropping line: one reflector
+// losing a probe once is no hit, which one reflector dropping its replies would
+// otherwise raise in every band alike; a loss spread across the reflectors over
+// two rounds, each round losing one of three, is, as the cut it would cause is.
+func TestALossIsCountedAsTheCutReadsIt(t *testing.T) {
 	t.Parallel()
 
-	for _, c := range []struct {
-		s   Sample
-		hit bool
+	for name, c := range map[string]struct {
+		rounds []Sample
+		hits   float64
 	}{
-		{of3(time.Millisecond, true), false}, {of3(time.Millisecond, true, "a"), false},
-		{of3(0, false, "a", "b"), true}, {Sample{}, false},
+		"one stray loss":            {[]Sample{of3(time.Millisecond, true, "a")}, 0},
+		"one reflector, two rounds": {[]Sample{of3(time.Millisecond, true, "a"), of3(time.Millisecond, true, "a")}, 0},
+		"two reflectors, two rounds": {[]Sample{of3(time.Millisecond, true, "a"),
+			of3(time.Millisecond, true, "b")}, 1},
 	} {
-		if got := lossHit(c.s); got != c.hit {
-			t.Errorf("a round losing %d of %d is a hit %t, want %t", c.s.Lost(), len(c.s.Probes), got, c.hit)
+		ctl := newController()
+		for n, s := range c.rounds {
+			ctl.Step(probed(n, 5, 5, s))
+		}
+
+		if got := ctl.Down.loss.QuietHits; math.Abs(got-c.hits) > 0.01 {
+			t.Errorf("%s while the host is quiet counted %.2f quiet hits, want %.0f", name, got, c.hits)
 		}
 	}
 }

@@ -5,8 +5,8 @@ import (
 	"time"
 )
 
-// account is how often a signal, a loss across the reflectors or a delay past
-// Bloat, showed in the rounds this host was quiet in, those one direction was
+// account is how often a signal, the loss rule's dropping line (verdict.onLoss)
+// or a delay past Bloat, showed in the rounds this host was quiet in, those one direction was
 // busy in at or under the line it found, and those it probed past it in, each
 // count halving every Params.AccountHalfLife of rounds. It says whether a
 // signal no longer than an access line's own blip is this host's to cut for
@@ -178,13 +178,6 @@ func span(window []bool) int {
 	}
 
 	return last - first
-}
-
-// lossHit is whether a round lost probes from a strict majority of the
-// reflectors it counted: the loss the rule cuts for, which one reflector that
-// drops its replies now and then is not.
-func lossHit(s Sample) bool {
-	return len(s.Probes) > 0 && 2*s.Lost() > len(s.Probes)
 }
 
 // valid is whether a recorded account is one this shaper could have written:
