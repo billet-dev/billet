@@ -17,20 +17,28 @@ import (
 	"github.com/junioryono/billet/internal/store/ceph"
 )
 
-// settleBounds are how long a real workspace test's cleanup keeps asking: each checkout's
-// removal, every home key's revoke together, and the pause between two asks.
+// settleBounds are how long a real workspace test's cleanup keeps asking, each on time of its
+// own rather than what the cleanup's earlier steps left: a checkout's removal, a home key's
+// revoke, a home's removal, and the pause between two asks.
 const (
 	settleVolumeWithin = time.Minute
-	settleRevokeWithin = 2 * time.Minute
+	settleRevokeWithin = time.Minute
+	settleHomeWithin   = time.Minute
 	settleRetryAfter   = 5 * time.Second
 )
+
+// settleContext is a bound of d of a cleanup's own, from the test's values but not its end,
+// which comes before any cleanup runs.
+func settleContext(t *testing.T, d time.Duration) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(t.Context()), d)
+}
 
 // settleComputes is a real workspace test's cleanup of what it launched (#1663): each
 // compute destroyed; the checkout volumes[i] beside computes[i] removed from the cache pool
 // by its exact name once that compute's VMM is proved gone, whatever its home key's revoke
 // answers, since the pool is the deployment's own and the key is the homes cluster's; and
 // then each home key a compute was given revoked, a revoke that fails asked again within
-// one bound for them all. Whatever it leaves it fails the test with, by name. It returns
+// its own bound. Whatever it leaves it fails the test with, by name. It returns
 // the computes whose keys are proved revoked, from which a caller decides whether a home
 // may go. p must be built for the deployment that launched the computes: Find answers a
 // jail of another deployment's as not found.
@@ -61,12 +69,24 @@ func (env realWorkspaceHost) settleComputes(t *testing.T, ctx context.Context, p
 		env.purgeTrashed(t, ctx, provider.InstanceName(c))
 	}
 
-	// THE CHECKOUTS BEFORE ANY REVOKE: a revoke that keeps failing spends the cleanup's
-	// time, and what is left in the deployment's pool is what must not be.
+	// A CHECKOUT ONCE EVERY COMPUTE BESIDE ITS NAME IS PROVED GONE, before any revoke: what is
+	// left in the deployment's pool is what must not be.
+	usedBy := map[string][]string{}
 	for i, v := range volumes {
-		if !gone[computes[i]] {
-			t.Errorf("cleanup: the checkout %s/%s is left: its compute %s is not proved gone",
-				env.ceph.CachePool, v, computes[i])
+		usedBy[v] = append(usedBy[v], computes[i])
+	}
+
+	for _, v := range volumes {
+		users, seen := usedBy[v]
+		if !seen {
+			continue
+		}
+
+		delete(usedBy, v)
+
+		if live := slices.DeleteFunc(slices.Clone(users), func(c string) bool { return gone[c] }); len(live) > 0 {
+			t.Errorf("cleanup: the checkout %s/%s is left: its computes %v are not proved gone",
+				env.ceph.CachePool, v, live)
 
 			continue
 		}
@@ -75,9 +95,6 @@ func (env realWorkspaceHost) settleComputes(t *testing.T, ctx context.Context, p
 	}
 
 	revoked := map[string]bool{}
-
-	revokeCtx, cancel := context.WithTimeout(ctx, settleRevokeWithin)
-	defer cancel()
 
 	for _, c := range computes {
 		o, given := owners[c]
@@ -91,18 +108,20 @@ func (env realWorkspaceHost) settleComputes(t *testing.T, ctx context.Context, p
 			continue
 		}
 
-		revoked[c] = revokeWithin(t, revokeCtx, homes, o, c)
+		revoked[c] = revokeWithin(t, homes, o, c)
 	}
 
 	return revoked
 }
 
 // revokeWithin revokes compute's key to owner's home, asking again after any failure until
-// it is proved revoked or ctx ends, and fails the test naming the key if it never is.
-func revokeWithin(t *testing.T, ctx context.Context, homes *ceph.Homes, owner agentauth.Owner,
-	compute string,
-) bool {
+// it is proved revoked or settleRevokeWithin passes, and fails the test naming the key if it
+// never is.
+func revokeWithin(t *testing.T, homes *ceph.Homes, owner agentauth.Owner, compute string) bool {
 	t.Helper()
+
+	ctx, cancel := settleContext(t, settleRevokeWithin)
+	defer cancel()
 
 	for attempt := 1; ; attempt++ {
 		err := homes.Revoke(ctx, owner, compute)
@@ -134,7 +153,7 @@ func revokeWithin(t *testing.T, ctx context.Context, homes *ceph.Homes, owner ag
 func (env realWorkspaceHost) removeVolume(t *testing.T, volume string) {
 	t.Helper()
 
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), settleVolumeWithin)
+	ctx, cancel := settleContext(t, settleVolumeWithin)
 	defer cancel()
 
 	for {

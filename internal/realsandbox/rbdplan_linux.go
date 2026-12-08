@@ -240,25 +240,27 @@ func withheld(args []string, i int, a string) string {
 		}
 	}
 
-	// A MAP OPTION'S VALUE in every spelling rbd takes: after -o or --options, or joined to
-	// either (-oVALUE, --options=VALUE).
+	// A MAP OPTION'S VALUE in every spelling rbd takes: joined to its option (-oVALUE,
+	// --options=VALUE, and any other a parser may take), whatever came before it, or after -o
+	// or --options.
 	prefix := ""
 
 	switch {
-	case i > 0 && (args[i-1] == "-o" || args[i-1] == "--options"):
 	case strings.HasPrefix(a, "--options="):
 		prefix, a = "--options=", strings.TrimPrefix(a, "--options=")
 	case strings.HasPrefix(a, "-o") && a != "-o":
 		prefix, a = "-o", strings.TrimPrefix(a, "-o")
+	case i > 0 && (args[i-1] == "-o" || args[i-1] == "--options"):
 	default:
 		return a
 	}
 
+	// ANY ITEM NAMING A SECRET, wherever in it: withholding too much costs nothing.
 	items := strings.Split(a, ",")
 	for j, item := range items {
 		for _, o := range rbdSecretMapOptions {
-			if strings.HasPrefix(item, o) {
-				items[j] = o + "<withheld>"
+			if at := strings.Index(item, o); at >= 0 {
+				items[j] = item[:at+len(o)] + "<withheld>"
 			}
 		}
 	}

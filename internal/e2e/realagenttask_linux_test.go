@@ -120,9 +120,12 @@ func (ts *taskStack) tearDown(t *testing.T) func() {
 				continue
 			}
 
-			out, err := exec.CommandContext(ctx, "ceph", "--conf", ts.homes.cfg.ConfPath, "--keyring",
+			homeCtx, cancelHome := settleContext(t, settleHomeWithin)
+			out, err := exec.CommandContext(homeCtx, "ceph", "--conf", ts.homes.cfg.ConfPath, "--keyring",
 				ts.homes.adminKeyring, "fs", "subvolume", "rm", ts.homes.cfg.FS, ts.provisioner.Name(o),
 				"--group_name", ts.homes.cfg.Group, "--force").CombinedOutput()
+			cancelHome()
+
 			if err != nil {
 				t.Errorf("cleanup: remove the home: %v: %s", err, bytes.TrimSpace(out))
 			}

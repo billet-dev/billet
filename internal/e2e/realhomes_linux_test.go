@@ -321,9 +321,12 @@ func TestRealFirecrackerWorkspacesMountTheirOwnersHomesAndNoOneElses(t *testing.
 					continue
 				}
 
-				out, err := exec.CommandContext(ctx, "ceph", "--conf", homes.cfg.ConfPath, "--keyring",
+				homeCtx, cancelHome := settleContext(t, settleHomeWithin)
+				out, err := exec.CommandContext(homeCtx, "ceph", "--conf", homes.cfg.ConfPath, "--keyring",
 					homes.adminKeyring, "fs", "subvolume", "rm", homes.cfg.FS, name, "--group_name",
 					homes.cfg.Group, "--force").CombinedOutput()
+				cancelHome()
+
 				if err != nil {
 					t.Errorf("cleanup: remove the home %s: %v: %s", name, err, bytes.TrimSpace(out))
 				}

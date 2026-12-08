@@ -227,6 +227,14 @@ func TestACallNotReadIsNamedByItsArguments(t *testing.T) {
 			not:  []string{"AQLONG"},
 		},
 		{
+			name: "a joined map option after its own option, and the parser's other spellings",
+			args: []string{"device", "map", "--exclusive", "-o", "-osecret=AQA", "--options", "--options=key=AQB",
+				"-o=secret=AQC", "-options=secret=AQD", "cache/b"},
+			want: []string{`"-osecret=<withheld>"`, `"--options=key=<withheld>"`, `"-o=secret=<withheld>"`,
+				`"-options=secret=<withheld>"`},
+			not: []string{"AQA", "AQB", "AQC", "AQD"},
+		},
+		{
 			name: "a secret's word outside an option's value, quoted as recorded",
 			args: []string{"--unknown", "image-meta", "set", "cache/a", "k", "key=v,secret=w"},
 			want: []string{`"key=v,secret=w"`},
