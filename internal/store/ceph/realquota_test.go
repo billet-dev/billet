@@ -51,6 +51,15 @@ func TestARealQuotaTakesOnlyTheKeyItMarked(t *testing.T) {
 
 	var handles []string
 
+	rbd := func(ctx context.Context, args ...string) ([]byte, error) {
+		return exec.CommandContext(ctx, bin, append(realsandbox.CephArgs(c.cfg), args...)...).CombinedOutput()
+	}
+
+	// THE CACHE INDEX, if this test makes it, is removed once nothing is recorded in it, and one
+	// it found is left as it was but for the test's own records.
+	_, indexErr := rbd(t.Context(), "info", c.cacheIndex())
+	madeIndex := indexErr != nil
+
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 5*time.Minute)
 		defer cancel()
@@ -65,16 +74,34 @@ func TestARealQuotaTakesOnlyTheKeyItMarked(t *testing.T) {
 		}
 
 		realRemoveKeys(ctx, t, bin, cfg.CachePool, c, handles, taken, kept)
+
+		if !madeIndex {
+			return
+		}
+
+		out, err := rbd(ctx, "--format", "json", "image-meta", "list", c.cacheIndex())
+		if err != nil {
+			t.Errorf("cleanup: list the cache index this test made: %v: %s", err, out)
+
+			return
+		}
+
+		// NO RECORD AT ALL IS NO OUTPUT AT ALL, not a JSON object (rbd 20.2.0, 2026-12-08).
+		var records map[string]string
+		if strings.TrimSpace(string(out)) != "" {
+			err = json.Unmarshal(out, &records)
+		}
+
+		if err != nil || len(records) > 0 {
+			t.Logf("cleanup: the cache index this test made holds %d records of others, or could not be read (%v); left", len(records), err)
+
+			return
+		}
+
+		if out, err := rbd(ctx, "rm", c.cacheIndex()); err != nil {
+			t.Errorf("cleanup: remove the cache index this test made: %v: %s", err, out)
+		}
 	})
-
-	if err := c.RecordRefQuota(t.Context(), scope, 1<<30); err != nil {
-		t.Fatalf("RecordRefQuota: %v", err)
-	}
-
-	quotas, _, err := c.RefQuotas(t.Context())
-	if err != nil || quotas[scope] != 1<<30 {
-		t.Fatalf("RefQuotas = %v, %v; want the scope's 1GiB", quotas, err)
-	}
 
 	generations := map[string]string{}
 
@@ -91,6 +118,16 @@ func TestARealQuotaTakesOnlyTheKeyItMarked(t *testing.T) {
 		}
 
 		generations[key] = realPublish(t, c, volume, "")
+	}
+
+	// THE QUOTA, recorded once a publication is, as a node records it.
+	if err := c.RecordRefQuota(t.Context(), scope, 1<<30); err != nil {
+		t.Fatalf("RecordRefQuota: %v", err)
+	}
+
+	quotas, _, err := c.RefQuotas(t.Context())
+	if err != nil || quotas[scope] != 1<<30 {
+		t.Fatalf("RefQuotas = %v, %v; want the scope's 1GiB", quotas, err)
 	}
 
 	// THE POOL'S DU, timed, as every eviction pass on a site with a quota runs it.
