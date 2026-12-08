@@ -4,13 +4,15 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"os"
+	"strings"
 	"testing"
 )
 
 // A NODE THAT ASKS FOR DIRECT LOOPS IS GIVEN THEM, AND ONLY THEN (#1498): openRootPool calls the
 // disk's WithDirectLoops under node.firecracker.root_pool.direct_loops and nowhere else, read
-// from its source since a node cannot be started on a pool here. While #1719 is open the
-// config refuses the setting, so this is the wiring the exclusion's change turns on.
+// from its source since a node cannot be started on a pool here; and only under the proof of
+// the host's guest-disks rules (#1719), which TestDirectLoopsAreMadeOnlyOnProofOfTheRules holds.
 func TestTheDirectLoopsSettingIsWhatGivesTheDiskItsLoops(t *testing.T) {
 	t.Parallel()
 
@@ -57,5 +59,13 @@ func TestTheDirectLoopsSettingIsWhatGivesTheDiskItsLoops(t *testing.T) {
 	if calls != 1 || guarded != 1 {
 		t.Fatalf("rootpool.go calls WithDirectLoops %d times, %d of them in openRootPool under the "+
 			"DirectLoops setting; want one, under it", calls, guarded)
+	}
+
+	src, err := os.ReadFile("rootpool.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(src), "\t\tif directLoopsProved(slog.Default(), deploy.GuestDisksRuleFiles()) {\n\t\t\tdisk.WithDirectLoops()") {
+		t.Fatal("openRootPool gives the disk its loops without the rules' proof")
 	}
 }

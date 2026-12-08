@@ -106,3 +106,45 @@ func TestTheNodeSaysItsGuestDisksRulesAtItsStart(t *testing.T) {
 			run, call, next)
 	}
 }
+
+// DIRECT LOOPS ARE MADE ONLY ON PROOF OF THE RULES (#1719): both rules the shipped ones admit
+// them; either missing, or one that could not be read, keeps the volumes, said at error level.
+func TestDirectLoopsAreMadeOnlyOnProofOfTheRules(t *testing.T) {
+	t.Parallel()
+
+	whole, dmMissing := t.TempDir(), t.TempDir()
+	for _, dir := range []string{whole, dmMissing} {
+		if err := os.WriteFile(filepath.Join(dir, "59-billet-guest-disks.rules"), []byte(deploy.GuestDisksRules), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(whole, "12-billet-guest-disks-dm.rules"), []byte(deploy.GuestDisksDMRules), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	logs := &logLines{}
+	if !directLoopsProved(slog.New(logs), guestDisksFiles(whole)) || len(logs.lines) != 0 {
+		t.Fatalf("the shipped rules did not admit direct loops quietly: %v", logs.lines)
+	}
+
+	logs = &logLines{}
+	if directLoopsProved(slog.New(logs), guestDisksFiles(dmMissing)) {
+		t.Fatal("a host without the 12 rule was given direct loops")
+	}
+	if line := logs.find("ERROR node.firecracker.root_pool.direct_loops is set"); !strings.Contains(line, "rule=12-billet-guest-disks-dm.rules") {
+		t.Fatalf("the refusal was not said, naming the rule: %v", logs.lines)
+	}
+
+	if os.Geteuid() != 0 {
+		unreadable := t.TempDir()
+		for name, body := range map[string]string{"59-billet-guest-disks.rules": deploy.GuestDisksRules,
+			"12-billet-guest-disks-dm.rules": deploy.GuestDisksDMRules} {
+			if err := os.WriteFile(filepath.Join(unreadable, name), []byte(body), 0o000); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if directLoopsProved(slog.New(&logLines{}), guestDisksFiles(unreadable)) {
+			t.Fatal("rules that could not be read admitted direct loops")
+		}
+	}
+}

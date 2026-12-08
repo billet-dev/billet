@@ -76,3 +76,25 @@ func logGuestDisksRules(cfg *config.Config, log *slog.Logger, files []deploy.Gue
 		}
 	}
 }
+
+// directLoopsProved reports whether the node may hand guests direct-I/O loops over their
+// roots: only while every guest-disks rule the host's udev reads is the one this billet
+// ships, whose loop line keeps a loop over a billet volume from blkid and LVM's and md's
+// activation. Anything else, could-not-tell included, keeps the volumes handed straight,
+// as the setting's being off would, and says why at error level.
+func directLoopsProved(log *slog.Logger, files []deploy.GuestDisksRuleFile) bool {
+	for _, file := range files {
+		path, differences, err := deploy.JudgeGuestDisksRule(file)
+		if err != nil || len(differences) > 0 {
+			log.Error("node.firecracker.root_pool.direct_loops is set, and this node hands its guests their "+
+				"volumes instead of loops: the host's guest-disks rules are not proved the ones this billet ships, "+
+				"and a loop over a guest's root without them lets the host's LVM activate what the guest wrote",
+				"rule", file.Name, "file", path, "differences", differences, "error", err,
+				"remedy", deploy.GuestDisksRemedy(path))
+
+			return false
+		}
+	}
+
+	return true
+}
