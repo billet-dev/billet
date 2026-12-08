@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -14,6 +15,9 @@ import (
 type recordedCall struct {
 	name string
 	call rbdCall
+	// args are its arguments as the wrapper recorded them whole, nil where they were not,
+	// kept only to name a call the plan cannot read.
+	args []string
 	// pid and start are the rbd's own, recorded before it ran; ran says they were.
 	pid   int
 	start uint64
@@ -85,7 +89,7 @@ func planUnmaps(calls []recordedCall) unmapPlan {
 
 		switch {
 		case !c.call.understood:
-			unread = append(unread, c.name)
+			unread = append(unread, describeUnread(*c))
 		case c.call.removed != "":
 			taken[c.call.removed] = true
 		case c.call.unmapped != "":
@@ -176,4 +180,80 @@ func planUnmaps(calls []recordedCall) unmapPlan {
 	}
 
 	return plan
+}
+
+// A refusal quotes at most unreadArgs of an unread call's arguments, each cut to
+// unreadArgLen bytes, so a call is one look from its cause and no record fills the log.
+const (
+	unreadArgs   = 24
+	unreadArgLen = 96
+)
+
+// rbdSecretOptions are the options rbd takes a secret by, and rbdSecretMapOptions the
+// kernel map options that carry one: no shape billet gives has either, and a refusal
+// withholds their values all the same.
+var (
+	rbdSecretOptions    = []string{"--key", "--secret"}
+	rbdSecretMapOptions = []string{"secret=", "key="}
+)
+
+// describeUnread names a call the plan cannot read by its record and, where they were
+// recorded whole, its arguments as given (#1664): quoted, bounded, and with any secret's
+// value withheld.
+func describeUnread(c recordedCall) string {
+	if c.args == nil {
+		return c.name
+	}
+
+	shown := make([]string, 0, min(len(c.args), unreadArgs)+1)
+
+	for i, a := range c.args {
+		if i == unreadArgs {
+			shown = append(shown, fmt.Sprintf("and %d more", len(c.args)-i))
+
+			break
+		}
+
+		shown = append(shown, strconv.Quote(cutArg(withheld(c.args, i, a))))
+	}
+
+	return c.name + ": rbd " + strings.Join(shown, " ")
+}
+
+// withheld is the argument a at i of args with any secret it carries withheld: the value
+// after a secret's option or in its --option=value spelling, and a kernel map option's.
+func withheld(args []string, i int, a string) string {
+	if i > 0 && slices.Contains(rbdSecretOptions, args[i-1]) {
+		return "<withheld>"
+	}
+
+	for _, o := range rbdSecretOptions {
+		if strings.HasPrefix(a, o+"=") {
+			return o + "=<withheld>"
+		}
+	}
+
+	if i == 0 || (args[i-1] != "-o" && args[i-1] != "--options") {
+		return a
+	}
+
+	items := strings.Split(a, ",")
+	for j, item := range items {
+		for _, o := range rbdSecretMapOptions {
+			if strings.HasPrefix(item, o) {
+				items[j] = o + "<withheld>"
+			}
+		}
+	}
+
+	return strings.Join(items, ",")
+}
+
+// cutArg is a at most unreadArgLen bytes, saying where it was cut.
+func cutArg(a string) string {
+	if len(a) <= unreadArgLen {
+		return a
+	}
+
+	return a[:unreadArgLen] + "..."
 }

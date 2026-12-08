@@ -158,3 +158,79 @@ func TestACallNotReadRefusesEveryUnmap(t *testing.T) {
 		}
 	}
 }
+
+// A CALL NOT READ IS NAMED BY WHAT IT ASKED (#1664): its arguments as recorded, quoted and
+// bounded, with a secret's value withheld wherever rbd takes one, so the refusal says which
+// shape the grammar lacks.
+func TestACallNotReadIsNamedByItsArguments(t *testing.T) {
+	t.Parallel()
+
+	long := strings.Repeat("x", 200)
+
+	for _, tc := range []struct {
+		name string
+		args []string
+		want []string
+		not  []string
+	}{
+		{
+			name: "an unknown verb",
+			args: []string{"--id", "billet", "sparsify", "cache/billet-a"},
+			want: []string{`call.07: rbd "--id" "billet" "sparsify" "cache/billet-a"`},
+		},
+		{
+			name: "a secret's option",
+			args: []string{"--id", "billet", "--key", "AQSECRET", "--secret=AQOTHER", "ls", "cache"},
+			want: []string{`"--key" "<withheld>" "--secret=<withheld>" "ls"`},
+			not:  []string{"AQSECRET", "AQOTHER"},
+		},
+		{
+			name: "a kernel map option's secret",
+			args: []string{"device", "map", "--exclusive", "-o", "osd_request_timeout=300,secret=AQMAP,key=AQK", "cache/b"},
+			want: []string{`"osd_request_timeout=300,secret=<withheld>,key=<withheld>"`},
+			not:  []string{"AQMAP", "AQK"},
+		},
+		{
+			name: "a long argument",
+			args: []string{"--unknown", "image-meta", "set", "cache/a", "k", long},
+			want: []string{`"` + strings.Repeat("x", unreadArgLen) + `..."`},
+			not:  []string{strings.Repeat("x", unreadArgLen+1)},
+		},
+		{
+			name: "more arguments than are shown",
+			args: slices.Repeat([]string{"a"}, unreadArgs+3),
+			want: []string{`"a" and 3 more`},
+		},
+		{
+			name: "a control byte",
+			args: []string{"sparsify", "cache\n\x1b[2Jx"},
+			want: []string{`"cache\n\x1b[2Jx"`},
+			not:  []string{"\n", "\x1b"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			if parseRBDCall(tc.args).understood {
+				t.Fatalf("%q is read, so it says nothing of a call not read", tc.args)
+			}
+
+			plan := planUnmaps([]recordedCall{
+				endedCall("call.01", rbdCall{created: "cache/billet-a"}),
+				{name: "call.07", args: tc.args, call: parseRBDCall(tc.args)},
+			})
+
+			for _, w := range tc.want {
+				if !strings.Contains(plan.refused, w) {
+					t.Errorf("refused %q, want it to say %q", plan.refused, w)
+				}
+			}
+
+			for _, n := range tc.not {
+				if strings.Contains(plan.refused, n) {
+					t.Errorf("refused %q quotes %q", plan.refused, n)
+				}
+			}
+		})
+	}
+}

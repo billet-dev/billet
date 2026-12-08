@@ -92,8 +92,9 @@ func newTaskStack(t *testing.T, env realWorkspaceHost, homes realHomes, images [
 	return ts
 }
 
-// tearDown is the run's cleanup: every VMM destroyed and its home key revoked once proved gone,
-// every checkout once its VMM is, the owner's home once every VMM of theirs is, and the goldens.
+// tearDown is the run's cleanup: every VMM destroyed, every checkout once its VMM is proved gone
+// and then its home key revoked (settleComputes), the owner's home once every VMM of theirs is
+// gone with its key revoked, and the goldens.
 func (ts *taskStack) tearDown(t *testing.T) func() {
 	t.Helper()
 
@@ -101,37 +102,7 @@ func (ts *taskStack) tearDown(t *testing.T) func() {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 5*time.Minute)
 		defer cancel()
 
-		settled := map[string]bool{}
-
-		for _, c := range ts.computes {
-			if ts.current != nil {
-				if _, err := ts.current.Destroy(ctx, provider.InstanceName(c)); err != nil {
-					t.Logf("cleanup: destroy %s: %v", c, err)
-				}
-
-				_, found, err := ts.current.Find(ctx, provider.InstanceName(c))
-				if o, ok := ts.owners[c]; ok && ts.provisioner != nil && err == nil && !found {
-					if err := ts.provisioner.Revoke(ctx, o, c); err != nil {
-						t.Logf("cleanup: revoke %s's key: %v", c, err)
-					} else {
-						settled[c] = true
-					}
-				}
-			}
-
-			ts.env.purgeTrashed(t, ctx, provider.InstanceName(c))
-		}
-
-		for i, v := range ts.volumes {
-			if !settled[ts.computes[i]] {
-				t.Errorf("cleanup: the checkout %s is left: its compute %s is not proved gone", v, ts.computes[i])
-
-				continue
-			}
-
-			ts.env.tidy(t, ctx, "rm", ts.env.ceph.CachePool+"/"+v)
-			ts.env.purgeTrashed(t, ctx, v)
-		}
+		settled := ts.env.settleComputes(t, ctx, ts.current, ts.provisioner, ts.computes, ts.volumes, ts.owners)
 
 		homesLeft := map[agentauth.Owner]bool{}
 		for c, o := range ts.owners {

@@ -633,37 +633,7 @@ func realScheduledRun(t *testing.T, env realWorkspaceHost, rehearse bool) {
 		// token, revoked last.
 		endMinted(t, ctx, live, opened, branch)
 
-		settled := map[string]bool{}
-
-		for _, c := range computes {
-			if current != nil {
-				if _, err := current.Destroy(ctx, provider.InstanceName(c)); err != nil {
-					t.Logf("cleanup: destroy %s: %v", c, err)
-				}
-
-				_, found, err := current.Find(ctx, provider.InstanceName(c))
-				if o, ok := given[c]; ok && provisioner != nil && err == nil && !found {
-					if err := provisioner.Revoke(ctx, o, c); err != nil {
-						t.Logf("cleanup: revoke %s's key: %v", c, err)
-					} else {
-						settled[c] = true
-					}
-				}
-			}
-
-			env.purgeTrashed(t, ctx, provider.InstanceName(c))
-		}
-
-		for i, v := range volumes {
-			if !settled[computes[i]] {
-				t.Errorf("cleanup: the checkout %s is left: its compute %s is not proved gone", v, computes[i])
-
-				continue
-			}
-
-			env.tidy(t, ctx, "rm", env.ceph.CachePool+"/"+v)
-			env.purgeTrashed(t, ctx, v)
-		}
+		settled := env.settleComputes(t, ctx, current, provisioner, computes, volumes, given)
 
 		// A HOME IS MADE ONLY FOR A COMPUTE: a run that launched none left none.
 		if provisioner != nil && len(computes) > 0 {

@@ -298,36 +298,7 @@ func TestRealFirecrackerWorkspacesMountTheirOwnersHomesAndNoOneElses(t *testing.
 
 		// settled is each compute whose VMM is proved gone and whose key is revoked: an owner's
 		// home is removed only once every compute of theirs is.
-		settled := map[string]bool{}
-
-		for _, c := range computes {
-			if current != nil {
-				if _, err := current.Destroy(ctx, provider.InstanceName(c)); err != nil {
-					t.Logf("cleanup: destroy %s: %v", c, err)
-				}
-
-				// ITS KEY REVOKED ONLY ONCE ITS VMM IS PROVED GONE, by the provider's own answer
-				// that it is not there, as its node would; one its node already revoked answers
-				// absent.
-				_, found, err := current.Find(ctx, provider.InstanceName(c))
-				if owner, ok := given[c]; ok && provisioner != nil && err == nil && !found {
-					if err := provisioner.Revoke(ctx, owner, c); err != nil {
-						t.Logf("cleanup: revoke %s's key: %v", c, err)
-					} else {
-						settled[c] = true
-					}
-				} else if ok {
-					t.Logf("cleanup: %s's key is left, its VMM not proved gone (found %v, %v)", c, found, err)
-				}
-			}
-
-			env.purgeTrashed(t, ctx, provider.InstanceName(c))
-		}
-
-		for _, v := range volumes {
-			env.tidy(t, ctx, "rm", env.ceph.CachePool+"/"+v)
-			env.purgeTrashed(t, ctx, v)
-		}
+		settled := env.settleComputes(t, ctx, current, provisioner, computes, volumes, given)
 
 		// THE OWNERS' HOMES, made for this test, removed with the admin's keyring once every
 		// VMM of theirs is gone: the conversations and any login a hold made in them go too.

@@ -1,0 +1,206 @@
+//go:build linux
+
+package e2e
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os/exec"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/junioryono/billet/internal/agentauth"
+	"github.com/junioryono/billet/internal/provider"
+	"github.com/junioryono/billet/internal/store/ceph"
+)
+
+// settleBounds are how long a real workspace test's cleanup keeps asking: a checkout's
+// removal and a home key's revoke each, and the pause between two asks.
+const (
+	settleVolumeWithin = time.Minute
+	settleRevokeWithin = 2 * time.Minute
+	settleRetryAfter   = 5 * time.Second
+)
+
+// settleComputes is a real workspace test's cleanup of what it launched (#1663): each
+// compute destroyed; the checkout volumes[i] beside computes[i] removed from the cache pool
+// by its exact name once that compute's VMM is proved gone, whatever its home key's revoke
+// answers, since the pool is the deployment's own and the key is the homes cluster's; and
+// then each home key a compute was given revoked, a revoke that fails asked again within
+// its bound. Whatever it leaves it fails the test with, by name. It returns the computes
+// whose keys are proved revoked, from which a caller decides whether a home may go.
+func (env realWorkspaceHost) settleComputes(t *testing.T, ctx context.Context, p provider.Provider,
+	homes *ceph.Homes, computes, volumes []string, owners map[string]agentauth.Owner,
+) map[string]bool {
+	t.Helper()
+
+	gone := map[string]bool{}
+
+	for _, c := range computes {
+		if p != nil {
+			if _, err := p.Destroy(ctx, provider.InstanceName(c)); err != nil {
+				t.Logf("cleanup: destroy %s: %v", c, err)
+			}
+
+			_, found, err := p.Find(ctx, provider.InstanceName(c))
+			gone[c] = err == nil && !found
+		}
+
+		env.purgeTrashed(t, ctx, provider.InstanceName(c))
+	}
+
+	// THE CHECKOUTS BEFORE ANY REVOKE: a revoke that keeps failing spends the cleanup's
+	// time, and what is left in the deployment's pool is what must not be.
+	for i, v := range volumes {
+		if !gone[computes[i]] {
+			t.Errorf("cleanup: the checkout %s/%s is left: its compute %s is not proved gone",
+				env.ceph.CachePool, v, computes[i])
+
+			continue
+		}
+
+		env.removeVolume(t, ctx, v)
+	}
+
+	revoked := map[string]bool{}
+
+	for _, c := range computes {
+		o, given := owners[c]
+		if !given || homes == nil {
+			continue
+		}
+
+		if !gone[c] {
+			t.Errorf("cleanup: %s's key to the home %s is left: its compute is not proved gone", c, homes.Name(o))
+
+			continue
+		}
+
+		revoked[c] = revokeWithin(t, ctx, homes, o, c)
+	}
+
+	return revoked
+}
+
+// revokeWithin revokes compute's key to owner's home, asking again after any failure until
+// it is proved revoked or settleRevokeWithin passes, and fails the test naming the key if
+// it never is.
+func revokeWithin(t *testing.T, ctx context.Context, homes *ceph.Homes, owner agentauth.Owner,
+	compute string,
+) bool {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(ctx, settleRevokeWithin)
+	defer cancel()
+
+	for attempt := 1; ; attempt++ {
+		err := homes.Revoke(ctx, owner, compute)
+		if err == nil {
+			if attempt > 1 {
+				t.Logf("cleanup: %s's key revoked at attempt %d", compute, attempt)
+			}
+
+			return true
+		}
+
+		t.Logf("cleanup: revoke %s's key, attempt %d: %v", compute, attempt, err)
+
+		if !pause(ctx, settleRetryAfter) {
+			t.Errorf("cleanup: %s's key to the home %s is left (client.%s): %v", compute,
+				homes.Name(owner), homes.Entity(homes.Name(owner), compute), err)
+
+			return false
+		}
+	}
+}
+
+// removeVolume removes the checkout volume from the cache pool and its trash by its exact
+// name, and asks again until the pool and its trash are read without it or
+// settleVolumeWithin passes; it fails the test naming the volume if it is still there or
+// could not be read.
+func (env realWorkspaceHost) removeVolume(t *testing.T, ctx context.Context, volume string) {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(ctx, settleVolumeWithin)
+	defer cancel()
+
+	for {
+		env.tidy(t, ctx, "rm", env.ceph.CachePool+"/"+volume)
+		env.purgeTrashed(t, ctx, volume)
+
+		held, err := env.cacheHolds(ctx, volume)
+		if err == nil && !held {
+			return
+		}
+
+		if !pause(ctx, settleRetryAfter) {
+			if err != nil {
+				t.Errorf("cleanup: could not tell whether the checkout %s/%s is left: %v", env.ceph.CachePool,
+					volume, err)
+			} else {
+				t.Errorf("cleanup: the checkout %s/%s is left: the cache pool or its trash still lists it",
+					env.ceph.CachePool, volume)
+			}
+
+			return
+		}
+	}
+}
+
+// cacheHolds reports whether the cache pool or its trash lists name, read as the test's
+// client; an error is could-not-tell.
+func (env realWorkspaceHost) cacheHolds(ctx context.Context, name string) (bool, error) {
+	var images []string
+	if err := env.rbdRead(ctx, &images, "ls", env.ceph.CachePool); err != nil {
+		return false, err
+	}
+
+	var trashed []struct{ ID, Name string }
+	if err := env.rbdRead(ctx, &trashed, "trash", "ls", env.ceph.CachePool); err != nil {
+		return false, err
+	}
+
+	return slices.Contains(images, name) || slices.ContainsFunc(trashed, func(e struct{ ID, Name string }) bool {
+		return e.Name == name
+	}), nil
+}
+
+// rbdRead runs rbd's args as the test's client on ctx and decodes its JSON into into.
+func (env realWorkspaceHost) rbdRead(ctx context.Context, into any, args ...string) error {
+	full := append([]string{"--id", env.ceph.User, "--format", "json"}, args...)
+	if env.ceph.KeyringPath != "" {
+		full = append([]string{"--keyring", env.ceph.KeyringPath}, full...)
+	}
+
+	out, err := exec.CommandContext(ctx, env.sandbox.RBD, full...).Output()
+	if err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			return fmt.Errorf("rbd %v: %w (%s)", args, err, exit.Stderr[max(0, len(exit.Stderr)-200):])
+		}
+
+		return fmt.Errorf("rbd %v: %w", args, err)
+	}
+
+	if err := json.Unmarshal(out, into); err != nil {
+		return fmt.Errorf("decode rbd %v: %w", args, err)
+	}
+
+	return nil
+}
+
+// pause waits d, reporting false if ctx ends first.
+func pause(ctx context.Context, d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
+}

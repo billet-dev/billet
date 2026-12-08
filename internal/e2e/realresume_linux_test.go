@@ -83,38 +83,7 @@ func TestRealFirecrackerAConversationIsResumedInANewWorkspace(t *testing.T) {
 			t.Errorf("cleanup: the run's sign-in may still be live; revoke its session at claude.ai")
 		}
 
-		settled := map[string]bool{}
-
-		for _, c := range computes {
-			if current != nil {
-				if _, err := current.Destroy(ctx, provider.InstanceName(c)); err != nil {
-					t.Logf("cleanup: destroy %s: %v", c, err)
-				}
-
-				_, found, err := current.Find(ctx, provider.InstanceName(c))
-				if owner, ok := given[c]; ok && provisioner != nil && err == nil && !found {
-					if err := provisioner.Revoke(ctx, owner, c); err != nil {
-						t.Logf("cleanup: revoke %s's key: %v", c, err)
-					} else {
-						settled[c] = true
-					}
-				}
-			}
-
-			env.purgeTrashed(t, ctx, provider.InstanceName(c))
-		}
-
-		// A CHECKOUT ONLY ONCE ITS COMPUTE IS PROVED GONE, never one a VMM may still use.
-		for i, v := range volumes {
-			if !settled[computes[i]] {
-				t.Errorf("cleanup: the checkout %s is left: its compute %s is not proved gone", v, computes[i])
-
-				continue
-			}
-
-			env.tidy(t, ctx, "rm", env.ceph.CachePool+"/"+v)
-			env.purgeTrashed(t, ctx, v)
-		}
+		settled := env.settleComputes(t, ctx, current, provisioner, computes, volumes, given)
 
 		// THE OWNER'S HOME, AND THE CONVERSATION AND LOGIN IN IT, once every VMM of theirs
 		// is gone and its key revoked.

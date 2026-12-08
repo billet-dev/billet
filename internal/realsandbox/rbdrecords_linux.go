@@ -215,7 +215,7 @@ func readRecordedCall(dir, name string) (recordedCall, string) {
 		return c, name + ": its arguments were not written whole"
 	}
 
-	c.call = parseRBDCall(args)
+	c.call, c.args = parseRBDCall(args), args
 
 	switch line, err := readRecord(dir, name+".pid", 64); {
 	case errors.Is(err, os.ErrNotExist):
