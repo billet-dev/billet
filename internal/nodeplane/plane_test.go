@@ -2014,7 +2014,7 @@ func TestAnOwnerRecordedAfterAuthorizationDoesNotSkipTheLedger(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set(nodeapi.HeaderIncarnation, intruder+"-1")
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := wireClient.Do(req)
 	if err != nil {
 		t.Fatalf("release: %v", err)
 	}

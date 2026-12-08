@@ -57,7 +57,7 @@ func TestAnUnknownCacheTokenIsRefusedAtTheWire(t *testing.T) {
 	}
 	req.Header.Set(nodeapi.HeaderIncarnation, c.Incarnation())
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := wireClient.Do(req)
 	if err != nil {
 		t.Fatalf("post: %v", err)
 	}

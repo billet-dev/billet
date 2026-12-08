@@ -33,7 +33,7 @@ func registerAnswer(t *testing.T, base string, version int) (nodeapi.RegisterRes
 
 	req.Header.Set(nodeapi.HeaderIncarnation, "inc-1")
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := wireClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}

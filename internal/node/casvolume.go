@@ -1073,6 +1073,10 @@ func (s *CacheService) releaseCASVolume(
 	if err := s.persistSession(session); err != nil {
 		return false, err
 	}
+	// ONCE THE PUBLICATION IS RECORDED, so a slow store delays nothing it settles.
+	if hv.Ref != "" {
+		s.recordRefQuota(ctx, session)
+	}
 	if consumed {
 		return true, nil
 	}

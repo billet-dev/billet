@@ -172,31 +172,49 @@ func TestAHealthCheckReachesTheGuestsLoopbackAlone(t *testing.T) {
 func TestACommandTheStackRunsEndsAtItsBound(t *testing.T) {
 	t.Parallel()
 
-	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 
 	dir := t.TempDir()
-	started := time.Now()
+	ran := make(chan error, 1)
 
-	_, err := runBounded(ctx, dir, nil, "/bin/sh", "-c",
-		`trap "" TERM; sleep 300 & echo $! >grandchild; wait`)
-	if err == nil {
-		t.Fatal("a command past its bound answered no error")
-	}
+	// THE PID WRITTEN BEFORE THE BOUND IS REACHED, renamed into place whole, so the bound
+	// ends a command whose grandchild runs, however slowly the shell got there.
+	go func() {
+		_, err := runBounded(ctx, dir, nil, "/bin/sh", "-c",
+			`trap "" TERM; sleep 300 & echo $! >grandchild.tmp && mv grandchild.tmp grandchild; wait`)
+		ran <- err
+	}()
 
-	// AT ONCE, NOT AFTER THE WAIT'S OWN DELAY, which would end it without its group.
-	if took := time.Since(started); took > 3*time.Second {
-		t.Errorf("a command past its bound held the build %s", took)
-	}
+	var raw []byte
 
-	raw, err := os.ReadFile(filepath.Join(dir, "grandchild"))
-	if err != nil {
-		t.Fatal(err)
+	for began := time.Now(); ; time.Sleep(10 * time.Millisecond) {
+		var err error
+		if raw, err = os.ReadFile(filepath.Join(dir, "grandchild")); err == nil {
+			break
+		}
+
+		if time.Since(began) > 30*time.Second {
+			t.Fatalf("the command never started its grandchild: %v", err)
+		}
 	}
 
 	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
 	if err != nil {
 		t.Fatal(err)
+	}
+
+	cancel()
+
+	ended := time.Now()
+
+	if err := <-ran; err == nil {
+		t.Fatal("a command past its bound answered no error")
+	}
+
+	// AT ONCE, NOT AFTER THE WAIT'S OWN DELAY, which would end it without its group.
+	if took := time.Since(ended); took > 3*time.Second {
+		t.Errorf("a command past its bound held the build %s", took)
 	}
 
 	// AND ITS GROUP WITH IT: the child it started is gone too.

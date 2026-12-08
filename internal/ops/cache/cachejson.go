@@ -20,6 +20,7 @@ import (
 type poolStatusReader interface {
 	KeyGenerations(ctx context.Context) (ceph.GenerationReport, error)
 	KeyBytes(ctx context.Context, keys []string) (ceph.KeyByteCount, error)
+	RefQuotas(ctx context.Context) (map[string]int64, int, error)
 	PoolFill(ctx context.Context) (ceph.PoolReading, error)
 	FillTarget() float64
 	Threshold(reading ceph.PoolReading) float64
@@ -70,6 +71,7 @@ type poolStatus struct {
 	// how many generation records could not be read, which makes every ref_bytes at least.
 	RefBytesUnread   string      `json:"ref_bytes_unread,omitempty"`
 	RefRecordsUnread int         `json:"ref_records_unread,omitempty"`
+	RefQuotasUnread  string      `json:"ref_quotas_unread,omitempty"`
 	Keys             []keyStatus `json:"keys"`
 }
 
@@ -93,10 +95,13 @@ type repositoryStatus struct {
 	LastUsed    *time.Time `json:"last_used,omitempty"`
 	// RefKeys is how many of its keys are pull requests' ref-scoped sticky disks, and
 	// RefBytes what the pool holds for them (#1720): bounded by age and the pool's fill
-	// until a quota is; at least so many where RefBytesAtLeast says a count fell short.
+	// and its quota; at least so many where RefBytesAtLeast says a count fell short.
 	RefKeys         int    `json:"ref_keys,omitempty"`
 	RefBytes        *int64 `json:"ref_bytes,omitempty"`
 	RefBytesAtLeast bool   `json:"ref_bytes_at_least,omitempty"`
+	// RefQuota is the quota recorded for the repository's pull requests' caches (#1720), none
+	// where none is recorded or the records could not be read (RefQuotasUnread).
+	RefQuota *int64 `json:"ref_quota,omitempty"`
 }
 
 type keyStatus struct {
@@ -215,12 +220,21 @@ func reportPoolJSON(ctx context.Context, w io.Writer, cfg *config.Config) error 
 
 		status.RefRecordsUnread = count.Unreadable
 
+		quotas, quotasErr := refQuotasByRepository(ctx, client, namespace)
+		if quotasErr != nil {
+			status.RefQuotasUnread = quotasErr.Error()
+		}
+
 		for name, ref := range sumRefBytes(grouped, count) {
 			sum := byRepository[name]
 			sum.RefKeys = ref.keys
 
 			if err == nil {
 				sum.RefBytes, sum.RefBytesAtLeast = &ref.bytes, ref.atLeast
+			}
+
+			if quota, ok := quotas[name]; ok {
+				sum.RefQuota = &quota
 			}
 		}
 	}

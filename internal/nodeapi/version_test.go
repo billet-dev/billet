@@ -172,10 +172,10 @@ func TestBarrierVersionsAgree(t *testing.T) {
 		t.Errorf("nodeapi.VersionCacheAuthority = %d, alloc.CacheAuthorityWireVersion = %d",
 			VersionCacheAuthority, alloc.CacheAuthorityWireVersion)
 	}
-	if VersionNoPullRequest != alloc.RefScopedCachesWireVersion {
-		t.Errorf("nodeapi.VersionNoPullRequest = %d, alloc.RefScopedCachesWireVersion = %d: a host between the "+
+	if VersionRefQuota != alloc.RefScopedCachesWireVersion {
+		t.Errorf("nodeapi.VersionRefQuota = %d, alloc.RefScopedCachesWireVersion = %d: a host between the "+
 			"two would be placed a ref-scoped tier's job the plane then refuses to send it",
-			VersionNoPullRequest, alloc.RefScopedCachesWireVersion)
+			VersionRefQuota, alloc.RefScopedCachesWireVersion)
 	}
 	if VersionEgress != alloc.EgressWireVersion {
 		t.Errorf("nodeapi.VersionEgress = %d, alloc.EgressWireVersion = %d", VersionEgress, alloc.EgressWireVersion)
