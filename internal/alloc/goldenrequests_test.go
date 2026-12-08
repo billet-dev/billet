@@ -433,3 +433,79 @@ func TestARequestAtItsBoundsIsTaken(t *testing.T) {
 			pending, err)
 	}
 }
+
+// AN OPEN REQUEST ASKED UNDER A REPOSITORY'S OLD NAME IS WITHDRAWN BY AN ASK UNDER ITS NEW ONE, never
+// left to answer it; one building is the one pending whatever its name.
+func TestARequestUnderAnOldNameGivesWayToTheNewName(t *testing.T) {
+	ctx := t.Context()
+
+	a, _ := newWorkspaceAllocator(t)
+	registerApplicationBuilder(t, a)
+
+	old, _, err := a.RecordGoldenRequest(ctx, asking(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	renamed := asking("")
+	renamed.Scope = "acme/renamed"
+
+	fresh, pending, err := a.RecordGoldenRequest(ctx, renamed)
+	if err != nil || pending || fresh.ID == old.ID || fresh.Scope != "acme/renamed" {
+		t.Fatalf("an ask under the new name = %+v, %v, %v; want recorded afresh", fresh, pending, err)
+	}
+
+	got, err := a.GoldenRequest(ctx, old.ID)
+	if err != nil || got.State != workspace.GoldenRequestCancelled || !strings.Contains(got.Detail, "acme/renamed") {
+		t.Fatalf("the old name's request is %+v, %v; want withdrawn naming the new name", got, err)
+	}
+
+	// ONE BUILDING IS THE ONE PENDING, whatever name it was asked under.
+	building := rebuildRequest(t, appCommit)
+	building.Scope = "acme/renamed"
+
+	if _, err := a.ApproveGoldenRequest(ctx, fresh.ID, building, "ops"); err != nil {
+		t.Fatal(err)
+	}
+
+	if again, pending, err := a.RecordGoldenRequest(ctx, asking("")); err != nil || !pending || again.ID != fresh.ID {
+		t.Fatalf("an ask under another name while one builds = %+v, %v, %v; want it pending", again, pending, err)
+	}
+}
+
+// A REPOSITORY'S OWN GOLDEN IS MATCHED BY ITS NAME WITHOUT CASE, as GitHub names it; and an approval
+// of a renamed repository's request is not answered by the old name's golden.
+func TestAnOwnGoldenIsMatchedWithoutCase(t *testing.T) {
+	ctx := t.Context()
+
+	a, _ := newWorkspaceAllocator(t)
+	registerApplicationBuilder(t, a)
+
+	operatorsGolden(t, a)
+
+	upper := asking("")
+	upper.Scope = "ACME/Test"
+
+	if _, _, err := a.RecordGoldenRequest(ctx, upper); !errors.Is(err, ErrHasGolden) {
+		t.Fatalf("a request of the same repository in another case = %v, want ErrHasGolden", err)
+	}
+
+	if has, err := a.HasOwnGolden(ctx, rebuildRepo, "ACME/TEST"); err != nil || !has {
+		t.Fatalf("HasOwnGolden in another case = %v, %v", has, err)
+	}
+
+	renamed := asking("")
+	renamed.Scope = "acme/renamed"
+
+	r, _, err := a.RecordGoldenRequest(ctx, renamed)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	build := rebuildRequest(t, appCommit)
+	build.Scope = "acme/renamed"
+
+	if _, err := a.ApproveGoldenRequest(ctx, r.ID, build, "ops"); err != nil {
+		t.Fatalf("approving the renamed repository's request beside the old name's golden = %v", err)
+	}
+}

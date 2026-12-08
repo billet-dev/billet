@@ -76,9 +76,19 @@ func (e *edgeWorkspaces) RepositoryGoldenRequest(ctx context.Context, ws workspa
 		return &api.RepositoryGoldenRequest{Requestable: true}
 	}
 
-	// ASKED AGAIN only after one that did not build: a built one's golden is the repository's.
+	// ASKED AGAIN after one that did not build, or after one whose golden is no longer the
+	// repository's own (retired since, or the repository renamed): as the ledger would take it.
 	requestable := r.State == workspace.GoldenRequestRefused || r.State == workspace.GoldenRequestFailed ||
 		r.State == workspace.GoldenRequestCancelled
+
+	if r.State == workspace.GoldenRequestBuilt {
+		has, err := e.a.HasOwnGolden(ctx, ws.RepositoryID, ws.Repository)
+		if err != nil {
+			return nil
+		}
+
+		requestable = !has
+	}
 
 	return &api.RepositoryGoldenRequest{ID: r.ID, State: string(r.State), RequestedAt: r.RequestedAt,
 		Requestable: requestable}

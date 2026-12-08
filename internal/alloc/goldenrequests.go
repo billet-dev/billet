@@ -74,6 +74,21 @@ func (a *Allocator) RecordGoldenRequest(ctx context.Context, req workspace.Golde
 			return fmt.Errorf("alloc: read repository %d's open golden request: %w", req.RepositoryID, err)
 		}
 
+		// AN OPEN REQUEST ASKED UNDER THE REPOSITORY'S OLD NAME, never approved, answers no ask of
+		// its new one: nothing under that name can build it, so it is withdrawn, saying why, and the
+		// ask is recorded afresh. One building, or asked under this name, is the one pending.
+		if len(open) > 0 && open[0].State == string(workspace.GoldenRequestRequested) &&
+			!strings.EqualFold(open[0].Scope, req.Scope) {
+			if _, err := q.CloseGoldenRequest(ctx, ledgerdb.CloseGoldenRequestParams{ID: open[0].ID,
+				FromState: open[0].State, ToState: string(workspace.GoldenRequestCancelled), DecidedBy: "billet",
+				DecidedAt: ts(a.now()), Detail: boundDetail(fmt.Sprintf("its repository is %s now, and was asked "+
+					"for again under that name", req.Scope))}); err != nil {
+				return fmt.Errorf("alloc: withdraw request %s of %s's old name: %w", open[0].ID, req.Scope, err)
+			}
+
+			open = nil
+		}
+
 		if len(open) > 0 {
 			out, pending = goldenRequestFrom(&open[0]), true
 
@@ -151,6 +166,21 @@ func publishedOwnGoldenTx(ctx context.Context, q state.ReadOps, repositoryID int
 	}
 
 	return "", nil
+}
+
+// HasOwnGolden says a repository, by GitHub's id and its name as a create matches it, has a
+// published golden of its own now.
+func (a *Allocator) HasOwnGolden(ctx context.Context, repositoryID int64, scope string) (bool, error) {
+	var has bool
+
+	err := a.db.View(ctx, func(tx querier) error {
+		golden, err := publishedOwnGoldenTx(ctx, state.ReadQueries(tx), repositoryID, scope)
+		has = golden != ""
+
+		return err
+	})
+
+	return has, err
 }
 
 // GoldenRequest is one request by its id.

@@ -159,8 +159,8 @@ func TestAPersonAsksForARepositorysFirstGolden(t *testing.T) {
 	code, body = send(t, a, person(t, ""), http.MethodPost, "/api/v1/golden-requests", "/api/v1/golden-requests",
 		`{"repository":"acme/api"}`)
 	if again := decode[apiwire.GoldenRequestResponse](t, body); code != http.StatusOK || !again.Pending ||
-		again.ID != aRequestID {
-		t.Fatalf("a second request: %d %+v", code, again)
+		again.ID != aRequestID || again.Note != "our CI image" || again.RequestedBy != "octocat" {
+		t.Fatalf("a second request of the requester's own: %d %+v; want it whole", code, again)
 	}
 
 	code, body = send(t, a, person(t, ""), http.MethodGet, "/api/v1/golden-requests", "/api/v1/golden-requests", "")

@@ -86,6 +86,15 @@ func TestAShowSaysItsRepositorysRequest(t *testing.T) {
 	if got := e.RepositoryGoldenRequest(t.Context(), ws); got == nil || got.State != "built" || got.Requestable {
 		t.Fatalf("with one built, a show says %+v, want it and not requestable", got)
 	}
+
+	// ITS GOLDEN RETIRED, the repository may ask again.
+	if err := a.RetireGolden(t.Context(), g.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := e.RepositoryGoldenRequest(t.Context(), ws); got == nil || got.State != "built" || !got.Requestable {
+		t.Fatalf("with its golden retired, a show says %+v, want it requestable", got)
+	}
 }
 
 // EVERY READ AND WITHDRAWAL OF A REQUEST IS ITS REQUESTER'S ALONE, through the edge's own methods on
