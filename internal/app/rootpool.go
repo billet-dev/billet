@@ -171,6 +171,11 @@ func openRootPool(
 		return nil, err
 	}
 
+	// A DIRECT-I/O LOOP OVER EACH LAUNCH'S VOLUME, where the node asks for it (#1498).
+	if rp.DirectLoops {
+		disk.WithDirectLoops()
+	}
+
 	reclaimed, err := disk.Reclaim(ctx)
 	if err != nil {
 		slog.Default().Warn("could not reclaim every root pool origin no volume reads; the next start will try "+
