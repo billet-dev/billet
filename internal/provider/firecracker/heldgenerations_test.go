@@ -357,8 +357,13 @@ func TestASuspensionIsInFlightOnlyWhileAJailRecordsIt(t *testing.T) {
 	writeFile(t, filepath.Join(base, "firecracker-v1.16.1", "not-billets", "billet-resources"), "not json")
 	writeFile(t, filepath.Join(base, "other", provider.InstanceName(otherSuspension), "billet-resources"), "not json")
 
+	// A JAIL MID-LAUNCH, its directory made and no record yet, is not suspending.
+	if err := os.MkdirAll(filepath.Join(base, "firecracker-v1.16.2", provider.InstanceName(otherWorkspace)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
 	inFlight, err := SuspensionsInFlight(base)
-	if err != nil || len(inFlight) != 1 || !inFlight[theWorkspaceID+"/"+theSuspension] {
+	if err != nil || len(inFlight) != 1 || inFlight[theWorkspaceID+"/"+theSuspension] != provider.InstanceName(thirdSuspension) {
 		t.Fatalf("in flight = %v, %v, want the one suspension a jail records", inFlight, err)
 	}
 
@@ -371,7 +376,8 @@ func TestASuspensionIsInFlightOnlyWhileAJailRecordsIt(t *testing.T) {
 	writeFile(t, filepath.Join(dir, otherWorkspace, otherSuspension, ".state.sealed.partial"), "x")
 	writeFile(t, filepath.Join(dir, otherWorkspace, otherSuspension, "ended.json"), "{}")
 
-	if held, err := HeldGenerations(dir, inFlight); err == nil || !strings.Contains(err.Error(), "is being captured") {
+	if held, err := HeldGenerations(dir, inFlight); err == nil || !strings.Contains(err.Error(), "is being captured") ||
+		!strings.Contains(err.Error(), theWorkspaceID) || !strings.Contains(err.Error(), provider.InstanceName(thirdSuspension)) {
 		t.Errorf("a suspension a jail records with no record yet = %v, %v, want could-not-tell", held, err)
 	}
 
@@ -390,10 +396,52 @@ func TestASuspensionIsInFlightOnlyWhileAJailRecordsIt(t *testing.T) {
 		t.Errorf("a complete suspension a jail still records = %v, %v, want it held by its record", held, err)
 	}
 
-	writeFile(t, filepath.Join(base, "firecracker-v1.16.2", provider.InstanceName(otherSuspension), "billet-resources"),
-		"not json")
+	for name, record := range map[string]string{
+		"a record that is not JSON":                    "not json",
+		"a field this billet does not write":           `{"a_later_field":1}`,
+		"a suspension billet would not write":          `{"suspend":{}}`,
+		"a suspension of a phase billet does not know": `{"suspend":{"workspace":"` + theWorkspaceID + `","generation":"` + theSuspension + `","phase":"later"}}`,
+	} {
+		bad := t.TempDir()
+		writeFile(t, filepath.Join(bad, "firecracker-v1.16.2", provider.InstanceName(otherSuspension), "billet-resources"),
+			record)
 
-	if inFlight, err := SuspensionsInFlight(base); err == nil {
-		t.Errorf("a jail whose record cannot be read = %v and no error, want could-not-tell", inFlight)
+		if inFlight, err := SuspensionsInFlight(bad); err == nil {
+			t.Errorf("%s = %v and no error, want could-not-tell", name, inFlight)
+		}
+	}
+
+	// A FILE WHERE THE JAILER MAKES DIRECTORIES is not read: no exec dir and no jail is a file.
+	files := t.TempDir()
+	writeFile(t, filepath.Join(files, "firecracker-v1.16.2"), "not json")
+	writeFile(t, filepath.Join(files, "firecracker-v1.16.1", provider.InstanceName(otherSuspension)), "not json")
+
+	if inFlight, err := SuspensionsInFlight(files); err != nil || len(inFlight) != 0 {
+		t.Errorf("files where the jailer makes directories = %v, %v, want none", inFlight, err)
+	}
+
+	// STRANDEDBYVMM READS THE JAILS IT IS GIVEN: an empty generation a jail records is could-not-tell,
+	// not a node with nothing held.
+	vmm := filepath.Join(t.TempDir(), "firecracker")
+	writeFile(t, vmm, "a build")
+
+	if err := os.MkdirAll(filepath.Join(dir, theWorkspaceID, theNextGeneration), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	writeJail(t, base, "firecracker-v1.16.1", provider.InstanceName(thirdSuspension), resources{
+		Suspend: &suspendRecord{Workspace: theWorkspaceID, Generation: theNextGeneration, Phase: suspendBegun}})
+
+	if drift, err := StrandedByVMM(dir, base, vmm); err == nil || !strings.Contains(err.Error(), "is being captured") {
+		t.Errorf("StrandedByVMM over a capture its jail records = %+v, %v, want could-not-tell", drift, err)
+	}
+
+	// AND SO DOES HELDDRIFT, from its own chroot base.
+	h := newHarness(t)
+	h.p.generationsDir = dir
+	h.p.cfg.ChrootBase = base
+
+	if drift, err := h.p.HeldDrift(); err == nil || !strings.Contains(err.Error(), "is being captured") {
+		t.Errorf("HeldDrift over a capture its jail records = %+v, %v, want could-not-tell", drift, err)
 	}
 }

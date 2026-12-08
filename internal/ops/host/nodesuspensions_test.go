@@ -224,3 +224,35 @@ func TestBilletCheckSaysWhichSuspensionsCannotResumeHere(t *testing.T) {
 		}
 	}
 }
+
+// THE VERB READS ITS NODE'S JAILS WHERE ITS CONFIGURATION PUTS THEM (#514 (e)): a Firecracker node whose
+// chroot base holds a jail recording a suspension still being captured, its generation's directory
+// still empty, is unknown, never clear.
+func TestNodeSuspensionsReadsTheJailsUnderItsChrootBase(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	base := filepath.Join(dir, "jailer")
+	body := strings.Replace(changeTestConfig(dir), "  provider: docker\n", "  provider: firecracker\n  firecracker:\n"+
+		"    kernel_image: /var/lib/billet/vmlinux\n    bridge: br0\n    chroot_base: "+base+"\n  ceph:\n"+
+		"    image_pool: billet-images\n    cache_pool: billet-cache\n", 1)
+	body = strings.Replace(body, "    provider: docker\n", "    provider: firecracker\n", 1)
+	body = strings.Replace(body, "    image: ubuntu:24.04\n", "    image: ubuntu-2404-x64@verified\n", 1)
+
+	cfg := filepath.Join(dir, "billet.yaml")
+	mustOK(t, os.WriteFile(cfg, []byte(body), 0o600))
+
+	vmm := filepath.Join(dir, "firecracker-v1.16.2")
+	mustOK(t, os.WriteFile(vmm, []byte("the new build"), 0o600))
+	mustOK(t, os.MkdirAll(filepath.Join(dir, "node", "generations", heldWorkspace, heldGeneration), 0o700))
+
+	jail := filepath.Join(base, "firecracker-v1.16.1", "billet-"+heldWorkspace)
+	mustOK(t, os.MkdirAll(jail, 0o700))
+	mustOK(t, os.WriteFile(filepath.Join(jail, "billet-resources"), []byte(`{"suspend":{"workspace":"`+
+		heldWorkspace+`","generation":"`+heldGeneration+`","phase":"begun","generations":""}}`), 0o600))
+
+	answer, printed := runSuspensions(t, "--config", cfg, "--firecracker", vmm)
+	if answer.Verdict != suspensionsUnknown || !strings.Contains(answer.Why, "is being captured") {
+		t.Errorf("a capture its jail records answered %s", printed)
+	}
+}

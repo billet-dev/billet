@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/junioryono/billet/internal/provider"
@@ -32,11 +33,11 @@ type HeldGeneration struct {
 
 // HeldGenerations reads the generations dir holds, the node's own records, for the suspensions a
 // change of the host's VMM or kernel would strand. A directory that is not there holds none. Every
-// record or claim that cannot be read whole, and every suspension inFlight names that has no record
-// yet, is an error, never a generation not held: what holds a host back is could-not-tell as much as
+// record or claim that cannot be read whole, and every suspension inFlight names (by its jail) that has
+// no record yet, is an error, never a generation not held: what holds a host back is could-not-tell as much as
 // a record read (#514 (e)). A generation's directory with no record that no jail names is what a
 // suspension undone or torn down left, and holds nothing.
-func HeldGenerations(dir string, inFlight map[string]bool) ([]HeldGeneration, error) {
+func HeldGenerations(dir string, inFlight map[string]string) ([]HeldGeneration, error) {
 	workspaces, err := os.ReadDir(dir)
 
 	switch {
@@ -81,15 +82,16 @@ func HeldGenerations(dir string, inFlight map[string]bool) ([]HeldGeneration, er
 }
 
 // heldAt reads one generation's directory: held when its record is durable and its claim, if any, has
-// not woken its guest. Without a record, a suspension a jail still records (inFlight) may yet write
-// one under the build the node runs now, so it is could-not-tell; any other holds nothing.
-func heldAt(dir, workspace, generation string, inFlight bool) (HeldGeneration, bool, error) {
+// not woken its guest. Without a record, a suspension a jail still records (jailID, "" for none) may
+// yet write one under the build the node runs now, so it is could-not-tell; any other holds nothing.
+func heldAt(dir, workspace, generation, jailID string) (HeldGeneration, bool, error) {
 	raw, err := regularfile.ReadFile(filepath.Join(dir, generationRecordFile), maxGenerationRecord,
 		regularfile.Options{NoFollow: true})
 
 	switch {
-	case errors.Is(err, fs.ErrNotExist) && inFlight:
-		return HeldGeneration{}, false, fmt.Errorf("firecracker: generation %s is being captured", generation)
+	case errors.Is(err, fs.ErrNotExist) && jailID != "":
+		return HeldGeneration{}, false, fmt.Errorf("firecracker: workspace %s's suspension %s is being captured "+
+			"or undone by %s, whose jail records it", workspace, generation, jailID)
 	case errors.Is(err, fs.ErrNotExist):
 		return HeldGeneration{}, false, nil
 	case err != nil:
@@ -154,6 +156,9 @@ func (p *Provider) HeldDrift() (HeldDrift, error) {
 		return HeldDrift{}, nil
 	}
 
+	// THE JAILS BEFORE THE GENERATIONS: read the other way, a suspension that completed and was torn
+	// down between the two reads would be seen with no record and then with no jail, and held by
+	// neither.
 	inFlight, err := SuspensionsInFlight(p.cfg.ChrootBase)
 	if err != nil {
 		return HeldDrift{}, err
@@ -189,6 +194,7 @@ func (p *Provider) HeldDrift() (HeldDrift, error) {
 // jail unread, a suspension still being captured, or a binary that cannot be read whole, is an error:
 // could-not-tell, never none stranded.
 func StrandedByVMM(dir, chrootBase, vmm string) (HeldDrift, error) {
+	// THE JAILS BEFORE THE GENERATIONS, as HeldDrift reads them.
 	inFlight, err := SuspensionsInFlight(chrootBase)
 	if err != nil {
 		return HeldDrift{}, err
@@ -219,27 +225,29 @@ func StrandedByVMM(dir, chrootBase, vmm string) (HeldDrift, error) {
 	return drift, nil
 }
 
-// SuspensionsInFlight names, as "<workspace>/<generation>", every suspension a jail under chrootBase
-// records: a suspension records itself in its VMM's jail just after it makes its generation's
-// directory, and that jail goes only once its VMM is proved gone, so a suspension still being captured
-// is named here even before its directory holds anything, and one undone or torn down is not. No base,
-// or a base that is not there, has no jails; a jail billet names whose record cannot be read is an
-// error.
-func SuspensionsInFlight(chrootBase string) (map[string]bool, error) {
+// SuspensionsInFlight names, as "<workspace>/<generation>" to the jail that records it, every suspension a
+// jail under chrootBase records: a suspension records itself in its VMM's jail just after it makes its
+// generation's directory, and that jail goes only once its VMM is proved gone, so a suspension still
+// being captured is named here even before its directory holds anything, and one undone or torn down is
+// not. No base, or a base that is not there, has no jails; a jail with no record yet (mid-launch) is not
+// suspending. A record that cannot be read whole, as this release writes it (strictly, so a later
+// release's record a rollback leaves is could-not-tell, never "not suspending"), or that names a
+// suspension billet would not write, is an error.
+func SuspensionsInFlight(chrootBase string) (map[string]string, error) {
 	if chrootBase == "" {
-		return map[string]bool{}, nil
+		return map[string]string{}, nil
 	}
 
 	execs, err := os.ReadDir(chrootBase)
 
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		return map[string]bool{}, nil
+		return map[string]string{}, nil
 	case err != nil:
 		return nil, fmt.Errorf("firecracker: list the chroot base %s: %w", chrootBase, err)
 	}
 
-	inFlight := map[string]bool{}
+	inFlight := map[string]string{}
 
 	for _, exec := range execs {
 		// THE JAILER'S OWN RULE bounds this to directories it made, as execDirs reads them.
@@ -257,16 +265,51 @@ func SuspensionsInFlight(chrootBase string) (map[string]bool, error) {
 				continue
 			}
 
-			res, err := resourcesOf(jail{base: chrootBase, execName: exec.Name(), id: entry.Name()})
+			s, suspending, err := jailSuspension(jail{base: chrootBase, execName: exec.Name(), id: entry.Name()})
 			if err != nil {
 				return nil, err
 			}
 
-			if res.Suspend != nil {
-				inFlight[res.Suspend.Workspace+"/"+res.Suspend.Generation] = true
+			if suspending {
+				inFlight[s.Workspace+"/"+s.Generation] = entry.Name()
 			}
 		}
 	}
 
 	return inFlight, nil
+}
+
+// jailSuspension reads the suspension j records, strictly and bounded, and whether it records one: a
+// jail with no record yet records none.
+func jailSuspension(j jail) (suspendRecord, bool, error) {
+	raw, err := regularfile.ReadFile(j.resourceFile(), maxGenerationRecord, regularfile.Options{NoFollow: true})
+
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return suspendRecord{}, false, nil
+	case err != nil:
+		return suspendRecord{}, false, fmt.Errorf("firecracker: read what %s was allocated: %w", j.id, err)
+	}
+
+	var res resources
+
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+
+	if err := dec.Decode(&res); err != nil || !atEnd(dec) {
+		return suspendRecord{}, false, fmt.Errorf("firecracker: %s does not hold a resource record this billet "+
+			"writes", j.resourceFile())
+	}
+
+	s := res.Suspend
+	if s == nil {
+		return suspendRecord{}, false, nil
+	}
+
+	if !isWorkspaceID(s.Workspace) || !isWorkspaceID(s.Generation) || !slices.Contains(suspendPhases, s.Phase) {
+		return suspendRecord{}, false, fmt.Errorf("firecracker: %s's record of a suspension is not one billet "+
+			"writes", j.id)
+	}
+
+	return *s, true, nil
 }
