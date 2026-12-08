@@ -565,6 +565,18 @@ func (p *Provider) deliverResumedLocked(ctx context.Context, j jail, res *resour
 	workspace := src.rec.Workspace
 	deliveries := src.deliveries
 
+	// ITS WAY OUT OPENED, RECORDED FIRST (#514): its rules are held until its record says it is
+	// released or opened, and a resume records it released only once it is woken, so an open read
+	// from the record alone would put the held rules in force again and its home, reached through
+	// them, would never mount.
+	if !res.ResumedFrom.Opened {
+		res.ResumedFrom.Opened = true
+
+		if err := p.writeResources(j, *res); err != nil {
+			return fmt.Errorf("firecracker: record that %s's network is opened for its resume: %w", j.id, err)
+		}
+	}
+
 	if err := p.openWorkspaceNetwork(ctx, j.id); err != nil {
 		return err
 	}

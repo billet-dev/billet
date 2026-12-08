@@ -64,8 +64,15 @@ func (s suspendRecord) check(res resources) error {
 type resumedRecord struct {
 	Workspace  string `json:"workspace"`
 	Generation string `json:"generation"`
-	// Waking is its guest's wake asked, recorded before it is: past it the guest may have run its
-	// owner's work. Woken is the wake answered.
+	// Opened is its namespace's way out opened for what its resume hands its guest (its home is
+	// reached through it), recorded before it is, so every later application of its rules, a
+	// recovery's included, keeps it open. Its guest is held at its barrier until its wake, every
+	// unit frozen but the barrier's kept list; what PID 1 starts meanwhile (an elapsed timer, an
+	// activation) is not frozen, and reaches what its egress list admits from here, as it would
+	// from its wake. Its egress list is in force throughout, and a preview or a dial still waits
+	// for its release. Waking is its guest's wake asked, recorded before it is: past it the guest
+	// may have run its owner's work. Woken is the wake answered.
+	Opened bool `json:"opened,omitempty"`
 	Waking bool `json:"waking,omitempty"`
 	Woken  bool `json:"woken,omitempty"`
 }
