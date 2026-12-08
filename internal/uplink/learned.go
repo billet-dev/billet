@@ -58,11 +58,25 @@ func thisNIC(iface string) nic {
 const learnedFormat = 1
 
 // learnedRate is one direction's rate, the ceiling it was learned under, and its
-// Limit, zero when no cut had found the line.
+// Limit, zero when no cut had found the line; and how often a loss and a delay
+// showed while it filled its line and while it was quiet (account), which a run
+// would otherwise take hours to learn again, cutting for the line's own loss
+// until it had. Absent in a record from before them, which resumes them as
+// nothing counted, could-not-tell; and a shaper from before them reads the rest
+// of a record that has them, so neither way changes the format.
 type learnedRate struct {
-	Max   float64 `json:"max_mbit"`
-	Rate  float64 `json:"rate_mbit"`
-	Limit float64 `json:"limit_mbit,omitempty"`
+	Max   float64  `json:"max_mbit"`
+	Rate  float64  `json:"rate_mbit"`
+	Limit float64  `json:"limit_mbit,omitempty"`
+	Loss  *account `json:"loss,omitempty"`
+	Delay *account `json:"delay,omitempty"`
+}
+
+// learnedOf is what a run records of d, with rate the rate CAKE holds.
+func learnedOf(d Direction, rate float64) learnedRate {
+	loss, delay := d.loss, d.delay
+
+	return learnedRate{Max: d.Max, Rate: rate, Limit: d.Limit, Loss: &loss, Delay: &delay}
 }
 
 // LearnedFile is where the rates are kept: under the unit's StateDirectory,
@@ -184,7 +198,7 @@ func (l learned) resumes(at nic) (bool, string) {
 // line recorded a rate over it, and resumed there it would overrun the line
 // from its first round until the loss showed; from Near the rate creeps back as
 // any rate near its line does.
-func (r learnedRate) resume(d *Direction, near float64) {
+func (r learnedRate) resume(d *Direction, near float64, p Params, age time.Duration) {
 	if usable(r.Rate) {
 		d.Rate = clamp(r.Rate, d.Max)
 	}
@@ -192,6 +206,18 @@ func (r learnedRate) resume(d *Direction, near float64) {
 	if usable(r.Limit) {
 		d.Limit = r.Limit
 		d.Rate = clamp(min(d.Rate, near*r.Limit), d.Max)
+	}
+
+	// AN ACCOUNT THIS SHAPER COULD NOT HAVE WRITTEN IS NOTHING COUNTED, which
+	// cuts for every signal as a run that has counted nothing does; and ONE IS
+	// AGED BY THE TIME THE SHAPER WAS DOWN, so a line that changed while it was
+	// off a month is not judged by what it did then.
+	if r.Loss != nil && r.Loss.valid() {
+		d.loss = r.Loss.aged(p, age)
+	}
+
+	if r.Delay != nil && r.Delay.valid() {
+		d.delay = r.Delay.aged(p, age)
 	}
 }
 
@@ -227,8 +253,10 @@ func resumeLearned(log *slog.Logger, ctl *Controller, at nic) {
 		return
 	}
 
-	l.Up.resume(&ctl.Up, ctl.Params.Near)
-	l.Down.resume(&ctl.Down, ctl.Params.Near)
+	// A RECORD FROM AHEAD OF THIS CLOCK is aged by nothing, never made younger.
+	age := max(0, time.Since(l.At))
+	l.Up.resume(&ctl.Up, ctl.Params.Near, ctl.Params, age)
+	l.Down.resume(&ctl.Down, ctl.Params.Near, ctl.Params, age)
 
 	log.Info("resuming the rates an earlier run learned, and where it found the line full",
 		"up_mbit", round(ctl.Up.Rate), "down_mbit", round(ctl.Down.Rate),
