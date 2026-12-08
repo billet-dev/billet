@@ -27,39 +27,11 @@ var errThreadNotHome = errors.New("a thread that joined a VMM's mount namespace 
 // beneath the VMM's root following no link, so nothing in the jail, which the VMM's account owns,
 // can point the mount at another device or another place.
 func mountInVMM(pid int, device, target string, uid, gid int) error {
-	fs, err := unix.Fsopen("ext4", unix.FSOPEN_CLOEXEC)
+	mnt, err := scratchMountOf(device, uid, gid)
 	if err != nil {
-		return fmt.Errorf("open an ext4 filesystem context: %w", err)
-	}
-	defer unix.Close(fs)
-
-	if err := unix.FsconfigSetString(fs, "source", device); err != nil {
-		return fmt.Errorf("name %s as the filesystem's source: %w", device, err)
-	}
-
-	if err := unix.FsconfigCreate(fs); err != nil {
-		return fmt.Errorf("make the filesystem on %s: %w", device, err)
-	}
-
-	mnt, err := unix.Fsmount(fs, unix.FSMOUNT_CLOEXEC,
-		unix.MOUNT_ATTR_NOSUID|unix.MOUNT_ATTR_NODEV|unix.MOUNT_ATTR_NOEXEC|unix.MOUNT_ATTR_NOSYMFOLLOW)
-	if err != nil {
-		return fmt.Errorf("mount the filesystem on %s: %w", device, err)
+		return err
 	}
 	defer unix.Close(mnt)
-
-	// ITS ROOT THE VMM'S ACCOUNT'S, through the mount's own descriptor, before it is anywhere.
-	root, err := unix.Openat(mnt, ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
-	if err != nil {
-		return fmt.Errorf("open the filesystem's root: %w", err)
-	}
-
-	chownErr := unix.Fchown(root, uid, gid)
-	unix.Close(root)
-
-	if chownErr != nil {
-		return fmt.Errorf("give the filesystem's root to the VMM's account: %w", chownErr)
-	}
 
 	return inVMMNamespace(pid, func() error {
 		at, err := openBeneathRoot(target, unix.O_PATH|unix.O_DIRECTORY)
@@ -74,6 +46,74 @@ func mountInVMM(pid int, device, target string, uid, gid int) error {
 
 		return nil
 	})
+}
+
+// mountResumeScratch mounts device on the host at target, a directory a resume's jail made
+// before its VMM starts (#514), so the jailer copies it into the VMM's namespace with the host's
+// mounts; its root given to uid and gid. By descriptor, as mountInVMM, the target opened
+// following no link.
+func mountResumeScratch(device, target string, uid, gid int) error {
+	mnt, err := scratchMountOf(device, uid, gid)
+	if err != nil {
+		return err
+	}
+	defer unix.Close(mnt)
+
+	at, err := unix.Open(target, unix.O_PATH|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return fmt.Errorf("open the resume's mount point %s: %w", target, err)
+	}
+	defer unix.Close(at)
+
+	if err := unix.MoveMount(mnt, "", at, "", unix.MOVE_MOUNT_F_EMPTY_PATH|unix.MOVE_MOUNT_T_EMPTY_PATH); err != nil {
+		return fmt.Errorf("attach the resume's scratch at %s: %w", target, err)
+	}
+
+	return nil
+}
+
+// scratchMountOf makes device's ext4 a detached mount of its own (nosuid, nodev, noexec,
+// nosymfollow), its root given to uid and gid through the mount's own descriptor, and answers
+// the mount's descriptor, which the caller attaches and closes.
+func scratchMountOf(device string, uid, gid int) (int, error) {
+	fs, err := unix.Fsopen("ext4", unix.FSOPEN_CLOEXEC)
+	if err != nil {
+		return -1, fmt.Errorf("open an ext4 filesystem context: %w", err)
+	}
+	defer unix.Close(fs)
+
+	if err := unix.FsconfigSetString(fs, "source", device); err != nil {
+		return -1, fmt.Errorf("name %s as the filesystem's source: %w", device, err)
+	}
+
+	if err := unix.FsconfigCreate(fs); err != nil {
+		return -1, fmt.Errorf("make the filesystem on %s: %w", device, err)
+	}
+
+	mnt, err := unix.Fsmount(fs, unix.FSMOUNT_CLOEXEC,
+		unix.MOUNT_ATTR_NOSUID|unix.MOUNT_ATTR_NODEV|unix.MOUNT_ATTR_NOEXEC|unix.MOUNT_ATTR_NOSYMFOLLOW)
+	if err != nil {
+		return -1, fmt.Errorf("mount the filesystem on %s: %w", device, err)
+	}
+
+	// ITS ROOT THE VMM'S ACCOUNT'S, through the mount's own descriptor, before it is anywhere.
+	root, err := unix.Openat(mnt, ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		unix.Close(mnt)
+
+		return -1, fmt.Errorf("open the filesystem's root: %w", err)
+	}
+
+	chownErr := unix.Fchown(root, uid, gid)
+	unix.Close(root)
+
+	if chownErr != nil {
+		unix.Close(mnt)
+
+		return -1, fmt.Errorf("give the filesystem's root to the VMM's account: %w", chownErr)
+	}
+
+	return mnt, nil
 }
 
 // unmountInVMM unmounts target inside the mount namespace of the VMM pid, never lazily: a target

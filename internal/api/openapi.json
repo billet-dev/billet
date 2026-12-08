@@ -1332,6 +1332,20 @@
         ],
         "type": "object"
       },
+      "api.JobTerminal": {
+        "additionalProperties": false,
+        "description": "JobTerminal is what the preflight answers: where the terminal is opened.",
+        "properties": {
+          "attach": {
+            "description": "Attach is the path of the WebSocket the terminal is opened on, at the edge's own origin, upgraded with the billet.attach.v1 subprotocol.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "attach"
+        ],
+        "type": "object"
+      },
       "api.KeepAliveProbeBody": {
         "additionalProperties": false,
         "description": "KeepAliveProbeBody is a signed-in probe: a page and two CSS selectors, each of which only one of the two states shows. An answer needs one of them present and the other absent; anything else is unknown, which is tried again and never told.",
@@ -7702,6 +7716,114 @@
           }
         },
         "summary": "Lines of one job's log, read from the node that ran it"
+      }
+    },
+    "/api/v1/jobs/{lease}/terminal": {
+      "get": {
+        "operationId": "getJobTerminal",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "lease",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.JobTerminal"
+                }
+              }
+            },
+            "description": "Whether you may open a terminal in a running job's VM now, as the person who triggered its run, and where"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request is not one this route understands"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request carries no authentication the control plane accepts"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request is not allowed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "nothing the caller may see is there"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "what was asked conflicts with where the thing it names is, or with what the control plane holds"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "this control plane does not offer what was asked"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "who the caller is, what they may see, or what they asked for could not be read just now"
+          }
+        },
+        "summary": "Whether you may open a terminal in a running job's VM now, as the person who triggered its run, and where"
       }
     },
     "/api/v1/schedules": {

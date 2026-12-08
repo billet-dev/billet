@@ -52,6 +52,15 @@ type scratchRecord struct {
 // lease id.
 const scratchMapperPrefix = "billet-scratch-"
 
+// A resume's scratch is a second one beside a suspension's (#514): a resumed VMM's memory is
+// mapped from the file it was loaded from for as long as the VMM runs, so a later suspension of
+// it captures onto a scratch of its own. Its file and mapping end in resumeScratchSuffix, and it
+// is mounted on the host, before the jailer copies the host's mounts, at resumeMount in the jail.
+const (
+	resumeScratchSuffix = "-resume"
+	resumeMount         = "billet-resume"
+)
+
 // scratchFor is the scratch of instance, by the names it is made under.
 func (p *Provider) scratchFor(instance string) (scratchRecord, error) {
 	if p.scratchDir == "" {
@@ -79,6 +88,23 @@ func (p *Provider) scratchFor(instance string) (scratchRecord, error) {
 	return scratchRecord{
 		File:   filepath.Join(dir, lease+".img"),
 		Mapper: scratchMapperPrefix + lease,
+	}, nil
+}
+
+// resumeScratchFor is the scratch a resume of instance into j loads its generation from, by
+// the names it is made under and the place in j it is mounted.
+func (p *Provider) resumeScratchFor(instance string, j jail) (scratchRecord, error) {
+	s, err := p.scratchFor(instance)
+	if err != nil {
+		return scratchRecord{}, err
+	}
+
+	lease := strings.TrimSuffix(filepath.Base(s.File), ".img")
+
+	return scratchRecord{
+		File:   filepath.Join(filepath.Dir(s.File), lease+resumeScratchSuffix+".img"),
+		Mapper: s.Mapper + resumeScratchSuffix,
+		Mount:  filepath.Join(j.root(), resumeMount),
 	}, nil
 }
 
@@ -110,6 +136,23 @@ func (s scratchRecord) check(instance string) error {
 	if !filepath.IsAbs(s.File) || filepath.Clean(s.File) != s.File || filepath.Base(s.File) != lease+".img" ||
 		s.Mapper != scratchMapperPrefix+lease || s.Mount != "" {
 		return fmt.Errorf("firecracker: %s's record names a scratch that is not its own", instance)
+	}
+
+	return nil
+}
+
+// checkResume refuses a record that is not the scratch a resume of instance into j made, by
+// the same rules as check, its mount the one place in j a resume's is.
+func (s scratchRecord) checkResume(instance string, j jail) error {
+	lease, ours := provider.LeaseOf(instance)
+	if !ours || !isWorkspaceID(lease) {
+		return fmt.Errorf("firecracker: %s names no compute a scratch is made for", bounded(instance))
+	}
+
+	if !filepath.IsAbs(s.File) || filepath.Clean(s.File) != s.File ||
+		filepath.Base(s.File) != lease+resumeScratchSuffix+".img" ||
+		s.Mapper != scratchMapperPrefix+lease+resumeScratchSuffix || s.Mount != filepath.Join(j.root(), resumeMount) {
+		return fmt.Errorf("firecracker: %s's record names a resume's scratch that is not its own", instance)
 	}
 
 	return nil
@@ -361,7 +404,7 @@ func (p *Provider) mapScratch(ctx context.Context, s scratchRecord, loop string,
 // removal, which is asked again.
 func (p *Provider) removeScratch(ctx context.Context, s scratchRecord) error {
 	if s.Mount != "" {
-		if err := unmountScratch(s.Mount); err != nil {
+		if err := p.unmountHost(s.Mount); err != nil {
 			return err
 		}
 	}
