@@ -604,6 +604,10 @@ func isNotEmpty(err error) bool {
 // to the fields it knew: a node rolled back reads the record it wrote, and only this goes unread.
 const generationEndedFile = "ended.json"
 
+// maxEndedFile bounds ended.json's read: eight holders, each three names of workspace.MaxHolderName
+// bytes that JSON may write six bytes a byte, and their pids and keys, well within.
+const maxEndedFile = 64 << 10
+
 // writeGenerationEnded keeps ended in workspace's generation's directory, durably, before its record
 // is written, so a suspension asked again after its record answers them too.
 func (p *Provider) writeGenerationEnded(workspace, generation string, ended homeHolders) error {
@@ -635,7 +639,7 @@ func (p *Provider) generationEnded(workspace, generation string) *homeHolders {
 		return nil
 	}
 
-	raw, err := regularfile.ReadFile(filepath.Join(dir, generationEndedFile), 4096, regularfile.Options{NoFollow: true})
+	raw, err := regularfile.ReadFile(filepath.Join(dir, generationEndedFile), maxEndedFile, regularfile.Options{NoFollow: true})
 	if err != nil {
 		return nil
 	}

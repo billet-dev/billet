@@ -1848,3 +1848,35 @@ func TestAJailRecordNamingHoldersBilletWouldNotWriteIsRefused(t *testing.T) {
 		}
 	}
 }
+
+// THE HOLDERS A SUSPENSION ENDED ARE ANSWERED WHOLE AT THEIR BOUNDS (#514 (d)): eight, each name as long as
+// a guest may write it and escaped by JSON at every byte, answered by the suspension and by one asked
+// again once its jail is gone.
+func TestASuspensionAnswersTheHoldersItEndedWholeAtTheirBounds(t *testing.T) {
+	t.Parallel()
+
+	h, guest, _, _, _ := suspendTestHarness(t)
+
+	long := strings.Repeat("<", guestcheckout.MaxName)
+	ended := make([]guestcheckout.Holder, guestcheckout.MaxHolders)
+
+	for i := range ended {
+		ended[i] = guestcheckout.Holder{PID: 41 + i, User: long, Command: long, Path: long}
+	}
+
+	guest.suspendAnswer = guestcheckout.Report{State: guestcheckout.Suspended, Holders: ended, HoldersMore: 2}
+
+	req := provider.SuspendRequest{Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
+		EndHolders: true}
+
+	ev, _, err := h.p.SuspendWorkspace(t.Context(), req)
+	if err != nil || ev.Ended == nil || ev.Ended.Count() != guestcheckout.MaxHolders+2 {
+		t.Fatalf("the suspension answers %v, ended %+v; want all eight and two more", err, ev.Ended)
+	}
+
+	again, err := h.p.suspendedBefore(theNextGeneration, theLease)
+	if err != nil || again.Ended == nil || again.Ended.Count() != guestcheckout.MaxHolders+2 {
+		t.Errorf("asked again once its jail is gone, it answers %v, ended %v; want all eight and two more", err,
+			again.Ended != nil)
+	}
+}
