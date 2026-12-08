@@ -148,7 +148,7 @@ func TestTheRoleGoesOnOnlyOnBilletsClear(t *testing.T) {
 	raw, err := os.ReadFile("../../../ansible_collections/junioryono/billet/roles/host/tasks/firecracker-suspensions.yml")
 	mustOK(t, err)
 
-	for _, want := range []string{"get('schema') == " + "1", "get('verdict') != '" + suspensionsClear + "'",
+	for _, want := range []string{"get('schema') == " + "1", "get('verdict') == '" + suspensionsClear + "')",
 		"in ['" + suspensionsClear + "', '" + suspensionsStranded + "', '" + suspensionsUnknown + "']",
 		"'unexpected argument \"suspensions\"'"} {
 		if !strings.Contains(string(raw), want) {
