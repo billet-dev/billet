@@ -223,6 +223,7 @@ func TestTheSweepUnmapsOnlyAWritableVolumeNoSessionNamesSeenTwice(t *testing.T) 
 		row("11", "billet-images", imagePool, "-"),
 		row("12", "billet-images", "billet-74d15afc85a9a2152d8137eeda6229f2", "-"),
 		`{"id":"13","pool":"billet-cache","namespace":"ci","name":"`+namespaced+`","snap":"-","device":"/dev/rbd13"}`,
+		row("14", "billet-cache", "billet-origin-098017fd455153dd-4c5a75dd2df13446a0403005", "-"),
 	), naming(live), nil, false)
 	rig.busy["billet-cache/"+held] = true
 
@@ -285,14 +286,16 @@ func TestTheSweepUnmapsOnlyAWritableVolumeNoSessionNamesSeenTwice(t *testing.T) 
 		"/dev/rbd11 billet-images//" + imagePool + "@-":                       MappingOther,
 		"/dev/rbd12 billet-images//billet-74d15afc85a9a2152d8137eeda6229f2@-": MappingOther,
 		"/dev/rbd13 billet-cache/ci/" + namespaced + "@-":                     MappingOther,
+		// A ROOT POOL'S ORIGIN CLONE, which its thin volumes read: no guest's disk.
+		"/dev/rbd14 billet-cache//billet-origin-098017fd455153dd-4c5a75dd2df13446a0403005@-": MappingOrigin,
 	} {
 		if states[spec] != want {
 			t.Errorf("%s: %q, want %q", spec, states[spec], want)
 		}
 	}
 
-	if len(report.Mappings) != 13 {
-		t.Errorf("the report holds %d mappings, want the 13 in billet's pools and none of another pool's",
+	if len(report.Mappings) != 14 {
+		t.Errorf("the report holds %d mappings, want the 14 in billet's pools and none of another pool's",
 			len(report.Mappings))
 	}
 }

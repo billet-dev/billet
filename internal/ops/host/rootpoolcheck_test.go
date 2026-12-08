@@ -444,3 +444,44 @@ func newRegistryVolumes(t *testing.T, dir string, names ...string) {
 		}
 	}
 }
+
+// THE ORIGINS KEPT FOR ANOTHER STORE ARE SAID, AS A WARNING NAMING EACH AND ITS STORE (#1503):
+// none kept says nothing, and a record that cannot be read is said so, never as none.
+func TestTheRootPoolCheckSaysTheOriginsKeptForAnotherStore(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	cfg := &config.Config{Node: &config.NodeConfig{StateDir: dir, Firecracker: pooledConfig.Node.Firecracker}}
+
+	write := func(record string) {
+		t.Helper()
+
+		if err := os.WriteFile(filepath.Join(dir, "thin-origin-stores.json"), []byte(record), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	write(`{"origins":[{"name":"billet-origin-a-g0","generation":"ubuntu@g0","store":"ceph:other/billet-cache"},` +
+		`{"name":"billet-origin-a-g1","generation":"ubuntu@g1","store":""}]}`)
+
+	if out, err := checkPool(t, cfg, true, &fakeRootPool{active: true, status: healthyPool}); err != nil ||
+		!strings.Contains(out, "WARNING: 2 origin(s) kept for a store that is not this node's") ||
+		!strings.Contains(out, "billet-origin-a-g0 in ceph:other/billet-cache") ||
+		!strings.Contains(out, "billet-origin-a-g1 in a store that could not be told") {
+		t.Errorf("a record of two kept origins answered %v and printed %q", err, out)
+	}
+
+	write(`{"origins":[]}`)
+
+	if out, err := checkPool(t, cfg, true, &fakeRootPool{active: true, status: healthyPool}); err != nil ||
+		strings.Contains(out, "kept") {
+		t.Errorf("a record of no kept origin answered %v and printed %q", err, out)
+	}
+
+	write("{")
+
+	if out, err := checkPool(t, cfg, true, &fakeRootPool{active: true, status: healthyPool}); err != nil ||
+		!strings.Contains(out, "whether origins are kept for another store cannot be told") {
+		t.Errorf("a record that is not one answered %v and printed %q", err, out)
+	}
+}

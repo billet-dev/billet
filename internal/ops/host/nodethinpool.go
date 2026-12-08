@@ -30,13 +30,77 @@ func NodeThinPool(ctx context.Context, env cli.Env, args []string) error {
 				return thinpool.Inspect(ctx, thinpool.Exec, disk)
 			})
 		case "recorded":
-			return nodeThinPoolRecorded(env, args[1:])
+			return nodeThinPoolRecorded(ctx, env, args[1:])
 		case "abandon":
 			return nodeThinPoolAbandon(ctx, env, args[1:], app.AbandonRootPool)
+		case "forget-origin":
+			return nodeThinPoolForgetOrigin(ctx, env, args[1:])
 		}
 	}
 
-	return errors.New("billet node thin-pool: the subcommand is init, inspect, recorded or abandon")
+	return errors.New("billet node thin-pool: the subcommand is init, inspect, recorded, abandon or forget-origin")
+}
+
+// nodeThinPoolForgetOrigin forgets one origin kept for another store (#1503): what a node
+// configured with that store would release, which a person forgets once it is removed there
+// or the store is gone for good. Under the node's state directory's lock, the node proved
+// stopped and drained, it drops billet's record alone, releases nothing anywhere, and says
+// the store and the name, so the origin can be removed there by hand while that store is.
+func nodeThinPoolForgetOrigin(ctx context.Context, env cli.Env, args []string) error {
+	flags := cli.NewFlagSet("billet node thin-pool forget-origin", env.Stdout)
+	cfgPath := cli.AddConfigFlag(flags)
+
+	name, err := cli.ParseWithName(flags, args)
+	if err != nil {
+		return err
+	}
+
+	if name == "" {
+		return errors.New("billet node thin-pool forget-origin: name the one origin to forget, as `billet check` " +
+			"or abandon names it")
+	}
+
+	cfg, err := config.Load(*cfgPath)
+	if err != nil {
+		return err
+	}
+
+	if cfg.Node == nil {
+		return errors.New("billet node thin-pool forget-origin: a root pool is a node's, and this config has no " +
+			"node section")
+	}
+
+	lock, err := state.LockNodeStateDir(cfg.Node.StateDir)
+	if err != nil {
+		return fmt.Errorf("billet node thin-pool forget-origin: %w", err)
+	}
+
+	defer func() {
+		if err := lock.Release(); err != nil {
+			fmt.Fprintf(env.Stderr, "billet: release the node state directory's lock: %v\n", err)
+		}
+	}()
+
+	// STOPPED AND DRAINED, as its own ending record says: no launch keeps or makes an origin.
+	if j := nodeEndings().JudgeStop(ctx, cfg, "", true); j.Verdict != nodeending.Proved {
+		return fmt.Errorf("billet node thin-pool forget-origin: the node is not proved stopped and drained (%s): %s; "+
+			"drain it and stop it first (`billet drain`, then `systemctl stop %s`)", j.Answer, j.Why, nodeUnit)
+	}
+
+	forgot, err := thinroot.ForgetOrigin(ctx, cfg.Node.StateDir, name)
+	if err != nil {
+		return fmt.Errorf("billet node thin-pool forget-origin: %w", err)
+	}
+
+	store := forgot.Store
+	if store == "" {
+		store = "a store that could not be told"
+	}
+
+	_, err = fmt.Fprintf(env.Stdout, "Forgot origin %s of %s, kept for %s. Nothing was released: if the origin is "+
+		"still there, remove it there by hand while that store is.\n", forgot.Name, forgot.Generation, store)
+
+	return err
 }
 
 // nodeThinPoolAbandon ends the root pool of a node whose drive is gone for good (#1579),
@@ -101,6 +165,17 @@ func nodeThinPoolAbandon(ctx context.Context, env cli.Env, args []string,
 
 	for _, o := range done.Unrecorded {
 		fmt.Fprintf(env.Stdout, "released origin %s, which the registry did not record\n", o)
+	}
+
+	// KEPT FOR ANOTHER STORE (#1503): named with the store each is in, so a person can remove
+	// one there by hand before forgetting it.
+	for _, o := range done.Kept {
+		store := o.Store
+		if store == "" {
+			store = "a store that could not be told"
+		}
+
+		fmt.Fprintf(env.Stdout, "kept origin %s of %s, which is in %s\n", o.Name, o.Generation, store)
 	}
 
 	if err != nil {
@@ -168,7 +243,7 @@ type recordedVolumes struct {
 // records none; one that cannot be read is an error, never none, since a role removing a
 // node's pool asks this first (#707). It reads without the registry's lock, which the
 // registry's durable installs allow.
-func nodeThinPoolRecorded(env cli.Env, args []string) error {
+func nodeThinPoolRecorded(ctx context.Context, env cli.Env, args []string) error {
 	flags := cli.NewFlagSet("billet node thin-pool recorded", env.Stdout)
 	stateDir := flags.String("state-dir", "", "the node's state directory, node.state_dir (required)")
 
@@ -195,7 +270,14 @@ func nodeThinPoolRecorded(env cli.Env, args []string) error {
 		}
 	}
 
-	got.Origins = len(reg.Origins())
+	// AND EVERY ORIGIN OWED A RELEASE THE REGISTRY NO LONGER NAMES (#1503), kept for another
+	// store: one still pins its generation there, so a pool holding one is not ended.
+	kept, err := thinroot.KeptOrigins(ctx, *stateDir)
+	if err != nil {
+		return fmt.Errorf("billet node thin-pool recorded: %w", err)
+	}
+
+	got.Origins = len(reg.Origins()) + len(kept)
 
 	return writeJSONLine(env, got)
 }
