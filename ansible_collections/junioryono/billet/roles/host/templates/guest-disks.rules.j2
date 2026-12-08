@@ -1,27 +1,40 @@
 # What a guest writes is never read by the host's udev (#1719).
 #
-# A job's root disk on the root pool (a dm-thin volume billet names billet-*), a loop with
-# direct I/O over one, and an RBD device (a cache volume or a workspace's) hold what a guest
-# wrote. Probed by blkid, a guest would choose the host's /dev/disk/by-uuid and by-label links
-# (measured on 2026-12-08: an ext4 a guest wrote took its UUID's link), and LVM and md would
-# read and activate metadata it chose (a volume group written into a root was activated through
-# a loop over it). So none of these devices is probed, linked or activated: blkid never runs on
-# them, and LVM's, md's and udisks' rules pass them by.
+# A job's root disk on the root pool (a dm-thin volume billet names billet-*), the pool's data
+# partition its blocks sit in, a loop with direct I/O over a root, and an RBD device (a cache
+# volume, a workspace's, an origin) hold bytes a guest chose. Probed by blkid, a guest would
+# choose the host's /dev/disk/by-uuid and by-label links (measured on 2026-12-08: an ext4 a guest
+# wrote took its UUID's link), and md and LVM would assemble or activate metadata it wrote (an md
+# superblock written into a root's volume was assembled as an array on the host; a volume group
+# was activated through a loop over the volume). So none of these devices is probed, linked or
+# activated: blkid never runs on them, and LVM's, md's, bcache's and udisks' rules pass them by.
+# What a device was made into before the rule (an array already assembled) stays until it is
+# stopped; the rule decides only the events after it.
 #
-# Ordered after lvm2's 55-dm.rules, which sets DM_NAME, and before 60-persistent-storage*.rules,
-# which run blkid.
+# Ordered after lvm2's 55-dm.rules and before 60-persistent-storage*.rules, which run blkid; a
+# layout whose dm rules probe earlier (10-dm and 13-dm-disk) is covered by
+# 12-billet-guest-disks-dm.rules, which sets the same flags for billet's dm devices first.
 
 ACTION=="remove", GOTO="billet_guest_disks_end"
 SUBSYSTEM!="block", GOTO="billet_guest_disks_end"
 
-# A device-mapper device billet named: a root disk's volume, the pool, or an origin's.
-KERNEL=="dm-*", ENV{DM_NAME}=="billet-*", ENV{DM_UDEV_DISABLE_DISK_RULES_FLAG}="1", ENV{DM_UDEV_DISABLE_OTHER_RULES_FLAG}="1", ENV{UDISKS_IGNORE}="1", GOTO="billet_guest_disks_end"
+# An RBD device, and any partition a guest's table made on one: every RBD device on a billet node
+# is billet's. First, so a guest's partition named like the pool's is decided here. Unwatched, so a
+# writer's close re-reads no partition table a guest wrote.
+KERNEL=="rbd*", ENV{UDEV_DISABLE_PERSISTENT_STORAGE_RULES_FLAG}="1", ENV{DM_UDEV_DISABLE_OTHER_RULES_FLAG}="1", ENV{UDISKS_IGNORE}="1", OPTIONS:="nowatch", GOTO="billet_guest_disks_end"
 
-# An RBD device, and its partitions: every RBD device on a billet node is billet's.
-KERNEL=="rbd*", ENV{UDEV_DISABLE_PERSISTENT_STORAGE_RULES_FLAG}="1", ENV{DM_UDEV_DISABLE_OTHER_RULES_FLAG}="1", ENV{UDISKS_IGNORE}="1", GOTO="billet_guest_disks_end"
+# A device-mapper device billet named (a root disk's volume, the pool, an origin's), by its name
+# in sysfs, which does not wait on DM_NAME.
+KERNEL=="dm-*", ATTR{dm/name}=="billet-*", ENV{DM_UDEV_DISABLE_DISK_RULES_FLAG}="1", ENV{DM_UDEV_DISABLE_OTHER_RULES_FLAG}="1", ENV{UDISKS_IGNORE}="1", GOTO="billet_guest_disks_end"
 
-# A loop over a device-mapper device billet named, read through the kernel's own record of its
-# backing (/dev/dm-<n>) and that device's name.
-KERNEL=="loop*", ATTR{loop/backing_file}=="/dev/dm-*", PROGRAM=="/bin/sh -c 'cat /sys/block/$${1##*/}/dm/name' billet-guest-disks $attr{loop/backing_file}", RESULT=="billet-*", ENV{UDEV_DISABLE_PERSISTENT_STORAGE_RULES_FLAG}="1", ENV{DM_UDEV_DISABLE_OTHER_RULES_FLAG}="1", ENV{UDISKS_IGNORE}="1"
+# A loop over a device-mapper device billet named, and its partitions: the kernel's own record of
+# its backing (/dev/dm-<n>, read on the loop for a partition too) and that device's name.
+KERNEL=="loop*", ATTRS{loop/backing_file}=="/dev/dm-*", PROGRAM=="/bin/sh -c 'cat /sys/block/$${1##*/}/dm/name' billet-guest-disks $attr{loop/backing_file}", RESULT=="billet-*", ENV{UDEV_DISABLE_PERSISTENT_STORAGE_RULES_FLAG}="1", ENV{DM_UDEV_DISABLE_OTHER_RULES_FLAG}="1", ENV{UDISKS_IGNORE}="1", OPTIONS:="nowatch", GOTO="billet_guest_disks_end"
+
+# The root pool's data partition, by the name the host drive's GPT gives it (the kernel's
+# PARTNAME, never a guest's bytes): a guest's blocks sit at any of its offsets. Its by-partlabel
+# link, which the node's configuration names, is made here, since the persistent-storage rules
+# that would make it do not run.
+ENV{DEVTYPE}=="partition", ENV{PARTNAME}=="billet-thin-data", ENV{UDEV_DISABLE_PERSISTENT_STORAGE_RULES_FLAG}="1", ENV{DM_UDEV_DISABLE_OTHER_RULES_FLAG}="1", ENV{UDISKS_IGNORE}="1", SYMLINK+="disk/by-partlabel/billet-thin-data"
 
 LABEL="billet_guest_disks_end"

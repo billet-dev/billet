@@ -137,6 +137,8 @@ nfpms:
       # next event, and a device made since obeys it at once.
       - src: deploy/billet-guest-disks.rules
         dst: /usr/lib/udev/rules.d/59-billet-guest-disks.rules
+      - src: deploy/billet-guest-disks-dm.rules
+        dst: /usr/lib/udev/rules.d/12-billet-guest-disks-dm.rules
 
       # THE HOST LOCK DIRECTORY, made at every boot and by postinstall now. No
       # unit's stop removes it under a lock another process holds (#175): the

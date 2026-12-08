@@ -1,44 +1,52 @@
 ---
 # WHAT A GUEST WRITES IS NEVER READ BY THE HOST'S UDEV (#1719). A job's root disk on the root
-# pool, a loop over one and an RBD device hold what a guest wrote, and udev's rules would probe
-# them with blkid: a guest would choose the host's /dev/disk/by-uuid and by-label links, and LVM
-# and md would read and assemble metadata it wrote (measured on billet-testenv on 2026-12-08: an
-# md superblock written into a root's volume was assembled as an array on the host). The rule is
-# the package's bytes (deploy/billet-guest-disks.rules, which deploy's Go tests compare),
-# rendered on every Linux host. Once it changes, udev reads it again and every device it names
-# is told of a change, so what a guest's write made of a device before (its links, an LVM or md
-# activation's claim on it) is undone by its own rules.
+# pool, the pool's data partition its blocks sit in, a loop over a root and an RBD device hold
+# what a guest wrote, and udev's rules would probe them with blkid: a guest would choose the
+# host's /dev/disk/by-uuid and by-label links, and md and LVM would assemble or activate metadata
+# it wrote (measured on billet-testenv on 2026-12-08: an md superblock written into a root's
+# volume, or at the start of the pool's data partition, was assembled as an array on the host).
+# The rules are the package's bytes (deploy/billet-guest-disks*.rules, which deploy's Go tests
+# compare), rendered on every Linux host.
+#
+# ON EVERY CONVERGE udev reads them again and every device they name is told of a change, so a
+# link a guest's write made before is dropped even when a converge that wrote the rules failed
+# before its replay. A change event does not stop an array or a volume group already made of a
+# device; the rules decide only the events after them.
 
 - name: Keep the host's udev from reading what guests write
   ansible.builtin.template:
-    src: guest-disks.rules.j2
-    dest: /etc/udev/rules.d/59-billet-guest-disks.rules
+    src: "{{ item.src }}"
+    dest: "{{ item.dest }}"
     owner: root
     group: root
     mode: "0644"
-  register: billet_guest_disks_rule
+  loop:
+    - {src: guest-disks-dm.rules.j2, dest: /etc/udev/rules.d/12-billet-guest-disks-dm.rules}
+    - {src: guest-disks.rules.j2, dest: /etc/udev/rules.d/59-billet-guest-disks.rules}
   become: true
 
-- name: Read the guest-disks rule again and apply it to the devices it names
-  when: billet_guest_disks_rule.changed
+- name: Read the guest-disks rules again and apply them to the devices they name
+  when: not ansible_check_mode
   become: true
   block:
     - name: Reload udev's rules
       ansible.builtin.command:
         argv: [udevadm, control, --reload]
-      changed_when: true
+      changed_when: false
 
-    # ONE TRIGGER PER CLASS THE RULE NAMES, each a change event, which runs no driver and
-    # touches no guest's data: billet's device-mapper devices by their name, RBD devices and
-    # loop devices by their kernel name (the rule decides which loops are billet's).
-    - name: Tell the devices the rule names of a change
+    # ONE TRIGGER PER CLASS THE RULES NAME, each a change event, which runs no driver and
+    # touches no guest's data: billet's device-mapper devices by their name in sysfs, RBD and
+    # loop devices by their kernel name (the rule decides which loops are billet's), and the
+    # pool's data partition by the name its GPT gives it.
+    - name: Tell the devices the rules name of a change
       ansible.builtin.command:
         argv: "{{ ['udevadm', 'trigger', '--action=change', '--subsystem-match=block'] + item }}"
       loop:
-        - [--property-match=DM_NAME=billet-*]
+        - [--attr-match=dm/name=billet-*]
         - [--sysname-match=rbd*]
         - [--sysname-match=loop*]
-      changed_when: true
+        - [--property-match=PARTNAME=billet-thin-data]
+      changed_when: false
 
     - name: Wait for udev to finish those events
       ansible.builtin.command:

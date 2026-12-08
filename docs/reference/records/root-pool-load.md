@@ -98,7 +98,8 @@ Measured on billet-testenv (systemd 255, lvm2 2.03.16, mdadm 4.3) with device-ma
 | an ext4 with a UUID and label of its choosing | `/dev/disk/by-uuid/<its uuid>` and `/dev/disk/by-label/<its label>` links to its volume, and to a loop over it |
 | an md superblock | an md array assembled on the host from the bare volume |
 | an LVM volume group | seen by `pvs`; activated through a loop over the volume |
+| an md superblock at the start of the pool's data partition (a GPT partition labelled `billet-thin-data`) | an md array assembled on the add event a boot's coldplug sends |
 
 On the reference node at 11:05 UTC every mapped RBD device carried blkid's filesystem UUID and a `by-uuid` link, and `/etc/fstab` mounts `/boot/efi` by `/dev/disk/by-uuid/82C2-E35C`: a guest that wrote a FAT filesystem of that volume ID would hold a link of that name, which a remount, a `mount -a` or a package script's unmount and mount of `/boot/efi` would resolve. `/` is named by md's own array UUID, the kernel's `root=` is resolved in the initramfs before billet runs, and swap is a file. At 11:17 UTC the node held no md array but its own `md0`.
 
-With the rule installed, none of the three was made, on a change event, an add event (the boot's coldplug), a loop's attach, add and change, or a fresh guest write; `pvs` still read the volume group, which #1719's LVM filter closes.
+With the rule installed, none of them was made, and the data partition kept its `by-partlabel` link, on a change event, an add event (the boot's coldplug), a loop's attach, add and change, or a fresh guest write; `pvs` still read the volume group, which #1719's LVM filter closes.

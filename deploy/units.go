@@ -140,9 +140,17 @@ const (
 //go:embed billet-guest-disks.rules
 var GuestDisksRules string
 
+// GuestDisksDMRules sets the same flags for billet's device-mapper devices early, for a layout
+// whose device-mapper rules run blkid before 59 (lvm2's own 10-dm.rules and 13-dm-disk.rules).
+//
+//go:embed billet-guest-disks-dm.rules
+var GuestDisksDMRules string
+
 const (
-	GuestDisksRulesPath     = "/usr/lib/udev/rules.d/59-billet-guest-disks.rules"
-	GuestDisksRulesRolePath = "/etc/udev/rules.d/59-billet-guest-disks.rules"
+	GuestDisksRulesPath       = "/usr/lib/udev/rules.d/59-billet-guest-disks.rules"
+	GuestDisksRulesRolePath   = "/etc/udev/rules.d/59-billet-guest-disks.rules"
+	GuestDisksDMRulesPath     = "/usr/lib/udev/rules.d/12-billet-guest-disks-dm.rules"
+	GuestDisksDMRulesRolePath = "/etc/udev/rules.d/12-billet-guest-disks-dm.rules"
 )
 
 // NeedrestartDropIn is the needrestart configuration the package installs at
