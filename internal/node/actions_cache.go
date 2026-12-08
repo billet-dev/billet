@@ -747,9 +747,6 @@ func (s *CacheService) keptOrAskedAuthority(
 			return unboundAuthority(a, leaseID) && !stands(a, nil)
 		}
 		authority, err = s.awaitAuthority(ctx, session, authority, err, waiting)
-		if stands(authority, err) {
-			return authority, false
-		}
 	}
 	if err != nil {
 		s.log.Warn("could not ask what this job may do with the Actions cache; it goes to GitHub",

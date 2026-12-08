@@ -200,10 +200,11 @@ func (s *CacheService) provenPullRef(ctx context.Context, session *cacheSession,
 
 	authority, ok := s.sessionAuthorityFor(ctx, session, authorityCall{runHint: run, unboundStands: true})
 
+	// A PROVED OR BOUND JOB NAMES ITS JOB, which an answer that could not tell never does.
 	switch {
 	case ok && pullMergeRef.MatchString(authority.Ref):
 		return authority.Ref, true
-	case ok, authority.NoPullRequest, authority.JobID != "":
+	case authority.NoPullRequest, authority.JobID != "":
 		return "", true
 	default:
 		return "", false

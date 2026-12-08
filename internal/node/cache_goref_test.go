@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -927,5 +928,32 @@ func TestAGoRequestWhoseCacheIsOffAsksNothing(t *testing.T) {
 
 	if len(plane.hints) != 0 {
 		t.Fatalf("a request whose cache is off asked about runs %v", plane.hints)
+	}
+}
+
+// A GO KEY THE PLANE COULD NOT ANSWER FOR IS NOT ASKED AGAIN BY EVERY REQUEST (#1720): a
+// build asks by the thousand, and a plane that failed sets no unproven answer to stand a
+// while, so the key's own retry is all that spares it.
+func TestAGoKeyIsNotAskedAgainBeforeItsRetry(t *testing.T) {
+	t.Parallel()
+
+	storage := newRefStore(map[string]string{goDefaultKey: "g-main"})
+	service, _, token, instance, _ := goRefService(t, storage, pullAuthority(pr7Ref))
+	failing := &fakeAuthority{err: errors.New("the control plane did not answer")}
+	service.SetAuthorityReader(failing)
+
+	session := service.sessionOf(instance)
+	session.mu.Lock()
+	session.bindingWaited = true
+	session.mu.Unlock()
+
+	for i := range 3 {
+		if code := putObject(t, service, token, "object "+string(rune('a'+i))); code != http.StatusServiceUnavailable {
+			t.Fatalf("PUT %d with no answer = %d; want a miss", i, code)
+		}
+	}
+
+	if failing.asked != 1 {
+		t.Fatalf("asked %d times before the retry; want once", failing.asked)
 	}
 }
