@@ -181,6 +181,9 @@ type ReadOps interface {
 	ListPoolServingHosts(ctx context.Context) ([]ledgerdb.ListPoolServingHostsRow, error)
 	PoolHostReleased(ctx context.Context, name string) (bool, error)
 	CountNodeHoldings(ctx context.Context, node string) (ledgerdb.CountNodeHoldingsRow, error)
+	ReadNodeCordon(ctx context.Context, name string) (ledgerdb.ReadNodeCordonRow, error)
+	ListCordonedNodes(ctx context.Context) ([]ledgerdb.ListCordonedNodesRow, error)
+	ListNodeOpenComputes(ctx context.Context, node string) ([]ledgerdb.ListNodeOpenComputesRow, error)
 	ReadJobConclusion(ctx context.Context, leaseID string) (sql.NullString, error)
 	ReadJobFailureReason(ctx context.Context, leaseID string) (string, error)
 	ReadJobNode(ctx context.Context, leaseID string) (sql.NullString, error)
@@ -565,6 +568,8 @@ type WriteOps interface {
 	MarkLeaseDeregistered(ctx context.Context, id string) error
 	MarkLeaseFailure(ctx context.Context, arg ledgerdb.MarkLeaseFailureParams) error
 	MarkNodeDraining(ctx context.Context, arg ledgerdb.MarkNodeDrainingParams) (int64, error)
+	CordonNode(ctx context.Context, arg ledgerdb.CordonNodeParams) (int64, error)
+	UncordonNode(ctx context.Context, name string) (int64, error)
 	MarkNodeNotLive(ctx context.Context, arg ledgerdb.MarkNodeNotLiveParams) error
 	MarkPoolRunnerBusy(ctx context.Context, arg ledgerdb.MarkPoolRunnerBusyParams) error
 	MarkPoolRunnerRetired(ctx context.Context, arg ledgerdb.MarkPoolRunnerRetiredParams) error

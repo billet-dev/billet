@@ -108,10 +108,12 @@ SELECT CAST((SELECT COUNT(*) FROM leases
 -- decommission_proven RECORDS WHETHER ANYTHING PROVED IT WAS IDLE, and a forced
 -- exclusion writes 0 rather than being omitted: an exclusion that cannot be told
 -- from a proof is the whole membership rule defeated. `drained = 1` is what both
--- placement queries and the floor arithmetic already read.
+-- placement queries and the floor arithmetic already read. A cordon goes with the
+-- membership (#1673): a host that registers again afterwards is a new member.
 UPDATE nodes
    SET decommissioned_at = @decommissioned_at, decommission_proven = @decommission_proven,
-       decommission_actor = @decommission_actor, drained = 1, live = 0
+       decommission_actor = @decommission_actor, drained = 1, live = 0,
+       cordoned_at = '', cordon_actor = ''
  WHERE name = @name;
 
 -- name: ListPlaceableNodes :many
@@ -369,7 +371,9 @@ SELECT name FROM nodes
 -- EXCEPT A POOL HOST BEING RELEASED (ADR-030): a release asked for, or sealed, is the
 -- control plane's own one-way decision, not an assertion the machine can contradict,
 -- and a registration that was in flight when the seal committed would otherwise put
--- a host the source is about to take back into placement.
+-- a host the source is about to take back into placement. AND EXCEPT A HOST AN OPERATOR
+-- CORDONED (#1673), which only `billet resume --node` puts back: its cordon is kept, not
+-- cleared like a decommission, since the machine answering contradicts nothing of it.
 INSERT INTO nodes
    (name, provider, site, total_vcpu, total_memory, ec2_shapes, last_seen_at, live,
     node_release, wire_min, wire_max, wire_version, node_digest, codebuild_fleet,
@@ -412,7 +416,7 @@ ON CONFLICT (name) DO UPDATE SET
    decommissioned_at   = '',
    decommission_proven = 0,
    decommission_actor  = '',
-   drained             = CASE WHEN EXISTS (
+   drained             = CASE WHEN nodes.cordoned_at != '' OR EXISTS (
        SELECT 1 FROM pool_orders p
         WHERE (p.node_name = excluded.name OR 'pool-' || p.order_id = excluded.name)
           AND (p.release_requested_at != '' OR p.state IN ('sealed', 'released', 'gone'))) THEN 1 ELSE 0 END
@@ -550,3 +554,47 @@ SELECT w.node AS host, w.id, w.memory, CAST(1 AS BIGINT) AS workspace
   FROM workspace_computes w
   JOIN nodes n ON n.name = w.node
  WHERE w.phase NOT IN ('gone','refused') AND n.memory_guard_min_available > 0;
+
+-- name: CordonNode :execrows
+-- An operator's cordon of one host (#1673): out of placement for every lease kind through
+-- `drained`, which every placement read honours, kept by every registration until `billet
+-- resume --node` clears it. Written once: a host already cordoned keeps its first cordon's
+-- time and actor, so a drain asked again does not move when the host was cordoned. Zero
+-- rows is a host never registered or decommissioned, which the caller tells apart.
+UPDATE nodes
+   SET cordoned_at  = CASE WHEN cordoned_at = '' THEN @cordoned_at ELSE cordoned_at END,
+       cordon_actor = CASE WHEN cordoned_at = '' THEN @cordon_actor ELSE cordon_actor END,
+       drained      = 1
+ WHERE name = @name AND decommissioned_at = '';
+
+-- name: UncordonNode :execrows
+-- Clear an operator's cordon (#1673), and with it `drained`, as the host's next
+-- registration would: kept set only for a pool host whose release is asked for or sealed
+-- (ADR-030). A draining process's own mark (MarkNodeDraining) goes too, and its next
+-- refused launch sets it again. Zero rows is a host not cordoned.
+UPDATE nodes
+   SET cordoned_at  = '',
+       cordon_actor = '',
+       drained      = CASE WHEN EXISTS (
+           SELECT 1 FROM pool_orders p
+            WHERE (p.node_name = nodes.name OR 'pool-' || p.order_id = nodes.name)
+              AND (p.release_requested_at != '' OR p.state IN ('sealed', 'released', 'gone'))) THEN 1 ELSE 0 END
+ WHERE name = @name AND cordoned_at != '';
+
+-- name: ReadNodeCordon :one
+-- One host's cordon and membership, for `billet drain --node` and `billet resume --node`:
+-- sql.ErrNoRows is a host never registered.
+SELECT live, decommissioned_at, cordoned_at, cordon_actor FROM nodes WHERE name = @name;
+
+-- name: ListCordonedNodes :many
+-- Every host an operator cordoned, for `billet status`.
+SELECT name, live, cordoned_at, cordon_actor FROM nodes WHERE cordoned_at != '' ORDER BY name;
+
+-- name: ListNodeOpenComputes :many
+-- Every workspace compute still charged to one host, by kind (a workspace's VMM, a golden's
+-- build, a browser session): what a drain of the host names rather than waits on, since
+-- only an explicit request ends one (#1673).
+SELECT id, kind, workspace_id, golden_id, phase
+  FROM workspace_computes
+ WHERE node = @node AND phase NOT IN ('gone', 'refused')
+ ORDER BY id;

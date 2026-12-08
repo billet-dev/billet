@@ -1,0 +1,138 @@
+package alloc
+
+import (
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/junioryono/billet/internal/config"
+)
+
+// AN OPERATOR'S CORDON TAKES A HOST OUT OF PLACEMENT AND KEEPS IT OUT THROUGH EVERY
+// REGISTRATION, until resume puts it back (#1673). The assertion is the tier's headroom,
+// which is what placement reads, not the column; the host stays live for the work it has.
+func TestACordonSurvivesRegistrationUntilResume(t *testing.T) {
+	now := time.Now().UTC()
+	a, _ := withdrawingFleet(t, &now)
+
+	if headroom(t, a, "small") == 0 {
+		t.Fatal("the tier advertises nothing before the cordon, so this proves nothing")
+	}
+
+	if err := a.CordonNode(t.Context(), "epyc-1", "ops@example"); err != nil {
+		t.Fatalf("CordonNode: %v", err)
+	}
+	if got := headroom(t, a, "small"); got != 0 {
+		t.Errorf("headroom on a cordoned host = %d, want 0", got)
+	}
+	if !nodeLive(t, a, "epyc-1") {
+		t.Error("a cordon took the host out of contact; its running work still needs it")
+	}
+
+	// A PROCESS RESTARTING MID-DRAIN registers again, and is still not placed on.
+	mustRegister(t, a, NodeRegistration{
+		Name: "epyc-1", Provider: config.ProviderDocker, VCPU: 16, Memory: 64 * config.GiB, Incarnation: "p2",
+	})
+	if got := headroom(t, a, "small"); got != 0 {
+		t.Errorf("a cordoned host that registered again is placed on (headroom %d)", got)
+	}
+
+	state, err := a.NodeDrainState(t.Context(), "epyc-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !state.Cordoned || state.CordonActor != "ops@example" || state.CordonedAt == "" {
+		t.Fatalf("the cordon reads %+v, want it held by ops@example", state)
+	}
+	first := state.CordonedAt
+
+	// A DRAIN ASKED AGAIN KEEPS THE FIRST CORDON.
+	now = now.Add(time.Hour)
+	if err := a.CordonNode(t.Context(), "epyc-1", "someone-else"); err != nil {
+		t.Fatal(err)
+	}
+	if state, err := a.NodeDrainState(t.Context(), "epyc-1"); err != nil || state.CordonedAt != first ||
+		state.CordonActor != "ops@example" {
+		t.Fatalf("a second cordon moved the first: %+v, %v", state, err)
+	}
+
+	cordoned, err := a.CordonedNodes(t.Context())
+	if err != nil || len(cordoned) != 1 || cordoned[0].Name != "epyc-1" {
+		t.Fatalf("the cordoned hosts are %+v, %v", cordoned, err)
+	}
+
+	cleared, err := a.UncordonNode(t.Context(), "epyc-1")
+	if err != nil || !cleared {
+		t.Fatalf("UncordonNode answered %v, %v", cleared, err)
+	}
+	if headroom(t, a, "small") == 0 {
+		t.Error("a resumed host is still not placed on")
+	}
+	if cleared, err := a.UncordonNode(t.Context(), "epyc-1"); err != nil || cleared {
+		t.Fatalf("resuming a host not cordoned answered %v, %v", cleared, err)
+	}
+	if cordoned, err := a.CordonedNodes(t.Context()); err != nil || len(cordoned) != 0 {
+		t.Fatalf("a resumed host is still listed cordoned: %+v, %v", cordoned, err)
+	}
+}
+
+// A HOST NEVER REGISTERED, OR DECOMMISSIONED, CANNOT BE CORDONED; A DECOMMISSION CLEARS A
+// CORDON, so a host that registers again afterwards is placed on as a new member.
+func TestACordonNeedsAMemberAndADecommissionClearsIt(t *testing.T) {
+	now := time.Now().UTC()
+	a, _ := withdrawingFleet(t, &now)
+
+	if err := a.CordonNode(t.Context(), "nobody", "ops"); !errors.Is(err, ErrNodeNotCordonable) {
+		t.Fatalf("cordoning a host never registered answered %v", err)
+	}
+
+	if err := a.CordonNode(t.Context(), "epyc-1", "ops"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Decommission(t.Context(), DecommissionRequest{Node: "epyc-1", Force: true, Actor: "ops"}); err != nil {
+		t.Fatalf("Decommission: %v", err)
+	}
+	if err := a.CordonNode(t.Context(), "epyc-1", "ops"); !errors.Is(err, ErrNodeNotCordonable) {
+		t.Fatalf("cordoning a decommissioned host answered %v", err)
+	}
+
+	mustRegister(t, a, NodeRegistration{
+		Name: "epyc-1", Provider: config.ProviderDocker, VCPU: 16, Memory: 64 * config.GiB, Incarnation: "p3",
+	})
+	if headroom(t, a, "small") == 0 {
+		t.Error("a host registered again after its decommission kept the cordon it had before")
+	}
+}
+
+// A HOST'S DRAIN STATE COUNTS ITS OUTSTANDING LEASES, AND IS EMPTY ONLY WITH NONE.
+func TestANodesDrainStateCountsWhatItHolds(t *testing.T) {
+	now := time.Now().UTC()
+	a, _ := withdrawingFleet(t, &now)
+
+	state, err := a.NodeDrainState(t.Context(), "epyc-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !state.Empty() || state.Leases != 0 || state.Cordoned {
+		t.Fatalf("an idle host reads %+v, want empty and not cordoned", state)
+	}
+
+	if leases, err := a.Escrow(t.Context(), "small", 1); err != nil || len(leases) != 1 {
+		t.Fatalf("Escrow: %v, %v", leases, err)
+	}
+	state, err = a.NodeDrainState(t.Context(), "epyc-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.Empty() || state.Leases != 1 {
+		t.Fatalf("a host holding a lease reads %+v, want one lease and not empty", state)
+	}
+
+	if _, err := a.NodeDrainState(t.Context(), "nobody"); err == nil {
+		t.Fatal("the drain state of a host never registered answered nothing wrong")
+	}
+
+	if (NodeDrain{Computes: []NodeCompute{{ID: "c1", Kind: "workspace"}}}).Empty() {
+		t.Fatal("a host holding a workspace compute and no lease reads empty")
+	}
+}

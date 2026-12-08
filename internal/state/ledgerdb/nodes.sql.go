@@ -10,6 +10,33 @@ import (
 	"database/sql"
 )
 
+const cordonNode = `-- name: CordonNode :execrows
+UPDATE nodes
+   SET cordoned_at  = CASE WHEN cordoned_at = '' THEN $1 ELSE cordoned_at END,
+       cordon_actor = CASE WHEN cordoned_at = '' THEN $2 ELSE cordon_actor END,
+       drained      = 1
+ WHERE name = $3 AND decommissioned_at = ''
+`
+
+type CordonNodeParams struct {
+	CordonedAt  string
+	CordonActor string
+	Name        string
+}
+
+// An operator's cordon of one host (#1673): out of placement for every lease kind through
+// `drained`, which every placement read honours, kept by every registration until `billet
+// resume --node` clears it. Written once: a host already cordoned keeps its first cordon's
+// time and actor, so a drain asked again does not move when the host was cordoned. Zero
+// rows is a host never registered or decommissioned, which the caller tells apart.
+func (q *Queries) CordonNode(ctx context.Context, arg CordonNodeParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, cordonNode, arg.CordonedAt, arg.CordonActor, arg.Name)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const countLiveWorkOnNode = `-- name: CountLiveWorkOnNode :one
 SELECT CAST((SELECT COUNT(*) FROM leases
               WHERE COALESCE(node, target_node) = CAST($1 AS TEXT)
@@ -102,7 +129,8 @@ func (q *Queries) CountOutstandingLeasesOnNode(ctx context.Context, node string)
 const decommissionNode = `-- name: DecommissionNode :exec
 UPDATE nodes
    SET decommissioned_at = $1, decommission_proven = $2,
-       decommission_actor = $3, drained = 1, live = 0
+       decommission_actor = $3, drained = 1, live = 0,
+       cordoned_at = '', cordon_actor = ''
  WHERE name = $4
 `
 
@@ -118,7 +146,8 @@ type DecommissionNodeParams struct {
 // decommission_proven RECORDS WHETHER ANYTHING PROVED IT WAS IDLE, and a forced
 // exclusion writes 0 rather than being omitted: an exclusion that cannot be told
 // from a proof is the whole membership rule defeated. `drained = 1` is what both
-// placement queries and the floor arithmetic already read.
+// placement queries and the floor arithmetic already read. A cordon goes with the
+// membership (#1673): a host that registers again afterwards is a new member.
 func (q *Queries) DecommissionNode(ctx context.Context, arg DecommissionNodeParams) error {
 	_, err := q.db.ExecContext(ctx, decommissionNode,
 		arg.DecommissionedAt,
@@ -307,6 +336,46 @@ func (q *Queries) ListContributingNodes(ctx context.Context) ([]ListContributing
 	return items, nil
 }
 
+const listCordonedNodes = `-- name: ListCordonedNodes :many
+SELECT name, live, cordoned_at, cordon_actor FROM nodes WHERE cordoned_at != '' ORDER BY name
+`
+
+type ListCordonedNodesRow struct {
+	Name        string
+	Live        int64
+	CordonedAt  string
+	CordonActor string
+}
+
+// Every host an operator cordoned, for `billet status`.
+func (q *Queries) ListCordonedNodes(ctx context.Context) ([]ListCordonedNodesRow, error) {
+	rows, err := q.db.QueryContext(ctx, listCordonedNodes)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListCordonedNodesRow
+	for rows.Next() {
+		var i ListCordonedNodesRow
+		if err := rows.Scan(
+			&i.Name,
+			&i.Live,
+			&i.CordonedAt,
+			&i.CordonActor,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listGuardedCharges = `-- name: ListGuardedCharges :many
 SELECT COALESCE(l.node, l.target_node, '') AS host, l.id, l.memory, CAST(0 AS BIGINT) AS workspace
   FROM leases l
@@ -428,6 +497,53 @@ func (q *Queries) ListNodeGuestContracts(ctx context.Context) ([]ListNodeGuestCo
 			&i.Live,
 			&i.DecommissionedAt,
 			&i.Released,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listNodeOpenComputes = `-- name: ListNodeOpenComputes :many
+SELECT id, kind, workspace_id, golden_id, phase
+  FROM workspace_computes
+ WHERE node = $1 AND phase NOT IN ('gone', 'refused')
+ ORDER BY id
+`
+
+type ListNodeOpenComputesRow struct {
+	ID          string
+	Kind        string
+	WorkspaceID string
+	GoldenID    string
+	Phase       string
+}
+
+// Every workspace compute still charged to one host, by kind (a workspace's VMM, a golden's
+// build, a browser session): what a drain of the host names rather than waits on, since
+// only an explicit request ends one (#1673).
+func (q *Queries) ListNodeOpenComputes(ctx context.Context, node string) ([]ListNodeOpenComputesRow, error) {
+	rows, err := q.db.QueryContext(ctx, listNodeOpenComputes, node)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListNodeOpenComputesRow
+	for rows.Next() {
+		var i ListNodeOpenComputesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Kind,
+			&i.WorkspaceID,
+			&i.GoldenID,
+			&i.Phase,
 		); err != nil {
 			return nil, err
 		}
@@ -923,6 +1039,31 @@ func (q *Queries) ReadNodeCapacity(ctx context.Context, name string) (ReadNodeCa
 	return i, err
 }
 
+const readNodeCordon = `-- name: ReadNodeCordon :one
+SELECT live, decommissioned_at, cordoned_at, cordon_actor FROM nodes WHERE name = $1
+`
+
+type ReadNodeCordonRow struct {
+	Live             int64
+	DecommissionedAt string
+	CordonedAt       string
+	CordonActor      string
+}
+
+// One host's cordon and membership, for `billet drain --node` and `billet resume --node`:
+// sql.ErrNoRows is a host never registered.
+func (q *Queries) ReadNodeCordon(ctx context.Context, name string) (ReadNodeCordonRow, error) {
+	row := q.db.QueryRowContext(ctx, readNodeCordon, name)
+	var i ReadNodeCordonRow
+	err := row.Scan(
+		&i.Live,
+		&i.DecommissionedAt,
+		&i.CordonedAt,
+		&i.CordonActor,
+	)
+	return i, err
+}
+
 const readNodeEpoch = `-- name: ReadNodeEpoch :one
 SELECT epoch FROM nodes WHERE name = $1
 `
@@ -1156,6 +1297,29 @@ func (q *Queries) RecordNodeUpgradeClaim(ctx context.Context, arg RecordNodeUpgr
 	return result.RowsAffected()
 }
 
+const uncordonNode = `-- name: UncordonNode :execrows
+UPDATE nodes
+   SET cordoned_at  = '',
+       cordon_actor = '',
+       drained      = CASE WHEN EXISTS (
+           SELECT 1 FROM pool_orders p
+            WHERE (p.node_name = nodes.name OR 'pool-' || p.order_id = nodes.name)
+              AND (p.release_requested_at != '' OR p.state IN ('sealed', 'released', 'gone'))) THEN 1 ELSE 0 END
+ WHERE name = $1 AND cordoned_at != ''
+`
+
+// Clear an operator's cordon (#1673), and with it `drained`, as the host's next
+// registration would: kept set only for a pool host whose release is asked for or sealed
+// (ADR-030). A draining process's own mark (MarkNodeDraining) goes too, and its next
+// refused launch sets it again. Zero rows is a host not cordoned.
+func (q *Queries) UncordonNode(ctx context.Context, name string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, uncordonNode, name)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const undoPoolRetirement = `-- name: UndoPoolRetirement :execrows
 UPDATE nodes SET decommissioned_at = '', decommission_proven = 0, decommission_actor = ''
  WHERE name = $1 AND decommission_actor = $2
@@ -1221,7 +1385,7 @@ ON CONFLICT (name) DO UPDATE SET
    decommissioned_at   = '',
    decommission_proven = 0,
    decommission_actor  = '',
-   drained             = CASE WHEN EXISTS (
+   drained             = CASE WHEN nodes.cordoned_at != '' OR EXISTS (
        SELECT 1 FROM pool_orders p
         WHERE (p.node_name = excluded.name OR 'pool-' || p.order_id = excluded.name)
           AND (p.release_requested_at != '' OR p.state IN ('sealed', 'released', 'gone'))) THEN 1 ELSE 0 END
@@ -1267,7 +1431,9 @@ type UpsertNodeRegistrationParams struct {
 // EXCEPT A POOL HOST BEING RELEASED (ADR-030): a release asked for, or sealed, is the
 // control plane's own one-way decision, not an assertion the machine can contradict,
 // and a registration that was in flight when the seal committed would otherwise put
-// a host the source is about to take back into placement.
+// a host the source is about to take back into placement. AND EXCEPT A HOST AN OPERATOR
+// CORDONED (#1673), which only `billet resume --node` puts back: its cordon is kept, not
+// cleared like a decommission, since the machine answering contradicts nothing of it.
 func (q *Queries) UpsertNodeRegistration(ctx context.Context, arg UpsertNodeRegistrationParams) (int64, error) {
 	row := q.db.QueryRowContext(ctx, upsertNodeRegistration,
 		arg.Name,
