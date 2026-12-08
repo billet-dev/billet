@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // A DIRECT-I/O LOOP OVER A VOLUME (#1498). Firecracker opens a job's root without O_DIRECT,
@@ -123,7 +124,11 @@ func (p *Pool) DetachLoops(ctx context.Context, name string) error {
 		}
 	}
 
-	left, err := p.loopsOver(minor)
+	// A LOOP LET GO AT ITS LAST CLOSE LEAVES THE LISTING A MOMENT AFTER (its autoclear's
+	// teardown is asynchronous: measured on kernel 7.0 on 2026-12-08, a loop read as still
+	// attached right after its last close), so the listing is read again for at most
+	// openSettle, as closed waits for an open count.
+	left, err := p.loopsLeft(ctx, minor)
 	if err != nil {
 		return errors.Join(append(errs, err)...)
 	}
@@ -133,6 +138,27 @@ func (p *Pool) DetachLoops(ctx context.Context, name string) error {
 	}
 
 	return errors.Join(errs...)
+}
+
+// loopsLeft is loopsOver read until it lists none or openSettle has passed, every openPoll.
+func (p *Pool) loopsLeft(ctx context.Context, minor string) ([]string, error) {
+	deadline := time.Now().Add(openSettle)
+
+	for {
+		left, err := p.loopsOver(minor)
+		if err != nil || len(left) == 0 || time.Now().After(deadline) {
+			return left, err
+		}
+
+		timer := time.NewTimer(openPoll)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+
+			return nil, fmt.Errorf("thinpool: read whether a loop is still over the volume: %w", ctx.Err())
+		case <-timer.C:
+		}
+	}
 }
 
 // minorOf is the device-mapper minor of name, or false for a device that does not exist.

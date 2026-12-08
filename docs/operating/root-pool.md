@@ -25,6 +25,12 @@ node:
 
 A node's start activates the pool and never makes one. Only a job's own root disk is made on the pool: a golden build, a restore from a golden, a workspace and its views, a browser session and a completion root keep their disks in Ceph, which alone can capture, publish or keep them, so a pool node serves everything a Ceph node does ([ADR-033](../reference/decisions/adr-033-root-disks-on-a-local-thin-pool.md)'s amendment of 2026-12-05).
 
+## Whole blocks: `direct_loops`
+
+Firecracker opens a job's root without direct I/O, so the guest's writes reach the pool through the host's page cache, and the host's writeback sends a thin volume 4 KiB writes, which device-mapper never merges. The pool's blocks are 64 KiB, and a first write to a block that covers only part of it makes the pool copy the whole block from the generation's origin (or zero it beyond the origin's end) before the write lands: about twice the drive writes the data needs. On the reference node on 2026-12-08 every live root wrote 8.0 sectors per write, the pool's data device wrote 2.0 times what the volumes wrote, and the difference was read from the origin, over Ceph ([the record](../reference/records/root-pool-load.md)).
+
+`direct_loops: true` hands each guest a loop device with direct I/O over its root's volume instead of the volume. The loop's queue merges the writeback's 4 KiB writes, and its direct I/O writes the volume in whole blocks, which the pool takes without a copy: a sequential stream reached the pool at 1.00 its size through the loop against 2.00 straight (billet-testenv, kernel 7.0, 2026-12-08). Random 4 KiB writes, each its own block, gain nothing either way. The loop is part of the root: made over the volume when the launch's root is, and let go before any of the volume's blocks are discarded or the volume is removed, by the purge, which finds a volume's loops in the kernel's own listing, so a loop a node's crash left is found by the next one. A loop still held open (its guest's VMM still running) holds the volume open, and the volume stays whole until it is let go. Turning the setting off makes no new loops and still lets the old ones go.
+
 ## Rolling it out with the host role
 
 The host role gives a node its pool when the inventory names the drive, and never otherwise:

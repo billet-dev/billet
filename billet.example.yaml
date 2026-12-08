@@ -1024,10 +1024,17 @@ node:
     # an RBD clone in the cache pool instead, and counted; running guests keep
     # room to write (docs/operating/root-pool.md).
     #
+    # direct_loops hands each guest a loop device with direct I/O over its
+    # root's volume rather than the volume: Firecracker writes a root through the
+    # host's page cache, whose writeback sends the pool 4 KiB writes it copies a
+    # whole 64 KiB block from the origin for; the loop merges them into whole
+    # blocks first (#1498). Off by default.
+    #
     # root_pool:
     #   metadata: /dev/disk/by-partlabel/billet-thin-metadata
     #   data: /dev/disk/by-partlabel/billet-thin-data
     #   fill_limit_percent: 85
+    #   direct_loops: false
 
     # A WORKSPACE'S CHECKOUT VOLUME (ADR-017, #976): the size its own volume in the
     # site's Ceph cache pool is created at on the workspace's first launch, 1 GiB to
