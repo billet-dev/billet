@@ -36,7 +36,7 @@ func TestARefScopedTierIsNotLaunchedOnAnOlderNode(t *testing.T) {
 			WithTierCatalog([]config.Tier{refScopedTier()}), WithRegistrar(&recordingRegistrar{}))
 
 		older := releasedNode()
-		older.Version = nodeapi.VersionRefScopedCaches - 1
+		older.Version = nodeapi.VersionNoPullRequest - 1
 		if _, err := p.Register(t.Context(), older); err != nil {
 			t.Fatalf("register: %v", err)
 		}
@@ -45,7 +45,7 @@ func TestARefScopedTierIsNotLaunchedOnAnOlderNode(t *testing.T) {
 		defer cancel()
 
 		err := p.NewRunner().Launch(ctx, testLease(), dispatch.Job{RequestID: 7})
-		if !errors.Is(err, ErrNoNode) || !strings.Contains(err.Error(), "scopes its sticky disks by ref") {
+		if !errors.Is(err, ErrNoNode) || !strings.Contains(err.Error(), "scopes its sticky disks and Go build cache by ref") {
 			t.Fatalf("launch = %v, want ErrNoNode naming the ref-scoped caches", err)
 		}
 	})
@@ -57,7 +57,7 @@ func TestARefScopedTierIsNotLaunchedOnAnOlderNode(t *testing.T) {
 			WithTierCatalog([]config.Tier{refScopedTier()}), WithCommandTimeout(5*time.Second))
 
 		at := releasedNode()
-		at.Version, at.Incarnation = nodeapi.VersionRefScopedCaches, ""
+		at.Version, at.Incarnation = nodeapi.VersionNoPullRequest, ""
 		if _, err := p.Register(t.Context(), at); err != nil {
 			t.Fatalf("register: %v", err)
 		}

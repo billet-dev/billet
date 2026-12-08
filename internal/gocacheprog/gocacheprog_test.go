@@ -662,3 +662,34 @@ func TestAHitOnARecentlyUsedFileLeavesItsTime(t *testing.T) {
 		t.Errorf("a file used within the hour had its time rewritten: %v", err)
 	}
 }
+
+// THE HELPER NAMES ITS RUN IN A HEADER, NEVER A PATH OR A BODY (#1720), so the node can ask
+// whether the job ran on a pull request before it is bound, and a node that does not read
+// it ignores it; a helper with no run names none.
+func TestTheHelperNamesItsRunInAHeader(t *testing.T) {
+	t.Parallel()
+
+	for run, want := range map[int64]string{31: "31", 0: ""} {
+		var (
+			mu    sync.Mutex
+			named []string
+		)
+
+		node := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			named = append(named, strings.Join(r.Header.Values("X-Billet-Run"), ","))
+			mu.Unlock()
+			http.NotFound(w, r)
+		}))
+		t.Cleanup(node.Close)
+
+		exchange(t, Config{Dir: t.TempDir(), Endpoint: node.URL, Token: "token", Run: run},
+			request{ID: 1, Command: "get", ActionID: bytes.Repeat([]byte{1}, 32)}, request{ID: 2, Command: "close"})
+
+		mu.Lock()
+		if len(named) == 0 || slices.ContainsFunc(named, func(n string) bool { return n != want }) {
+			t.Errorf("run %d named %q; want %q on every request", run, named, want)
+		}
+		mu.Unlock()
+	}
+}

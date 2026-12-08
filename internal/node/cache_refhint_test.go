@@ -62,19 +62,16 @@ func TestAStickyAttachNamingItsRunReadsItsOwnRefAtOnce(t *testing.T) {
 	})
 }
 
-// A STICKY ATTACH NAMING A RUN THE PLANE CANNOT PROVE IT FROM READS THE DEFAULT BRANCH'S AT
-// ONCE (#1720): the plane answers nothing for a run that is not this lease's runner's
-// (nodeplane's TestAnUnboundLeaseIsAnsweredForReadsFromTheRunItNames: nothing of it is
-// read), nor for a fork's pull request or a branch's push, so the attach reads as it would
-// on a tier that does not scope by ref, without waiting for the binding, and never the named
-// run's ref. Nothing is kept: the session's next call asks again, and may wait.
-func TestAStickyAttachNamingAnUnprovableRunReadsTheDefaultAtOnce(t *testing.T) {
+// A STICKY ATTACH NAMING A RUN THE PLANE SAYS IS NO PULL REQUEST READS THE DEFAULT BRANCH'S
+// AT ONCE (#1720): a fork's pull request or a branch's push is never proved a pull request's
+// ref, so the attach reads as it would on a tier that does not scope by ref, without
+// waiting for the binding. Nothing is kept: the session's next call asks again.
+func TestAStickyAttachNamingARunThatIsNoPullRequestReadsTheDefaultAtOnce(t *testing.T) {
 	t.Parallel()
 
 	synctest.Test(t, func(t *testing.T) {
-		plane := &hintedPlane{run: 31, boundAfter: 4}
-		storage := newRefStore(map[string]string{defaultKey: "g-main", refKey(pr7Ref): "g-pr7",
-			refKey(pr8Ref): "g-pr8"})
+		plane := &hintedPlane{run: 31, boundAfter: 4, definite: map[int64]bool{99: true}}
+		storage := newRefStore(map[string]string{defaultKey: "g-main", refKey(pr7Ref): "g-pr7"})
 		service, token, instance := scopedService(t, provider.TrustUntrusted, refScopedCache(), &fakeAuthority{},
 			storage)
 		service.SetAuthorityReader(plane)
@@ -102,6 +99,52 @@ func TestAStickyAttachNamingAnUnprovableRunReadsTheDefaultAtOnce(t *testing.T) {
 				session.actionsAuthority, session.unprovenUntil, session.bindingWaited)
 		}
 	})
+}
+
+// A STICKY ATTACH WHOSE RUN THE PLANE COULD NOT TELL ABOUT WAITS FOR THE BINDING (#1720): a
+// run that is not this lease's runner's, a job GitHub has not listed in progress yet, or a
+// read that failed is answered unbound without saying it is no pull request, which never
+// stands for a no; and so is every unbound answer of a plane older than
+// VersionNoPullRequest, which never says. The attach waits for the binding and reads the ref
+// the bound job proves, never the named run's (nodeplane's
+// TestAnUnboundLeaseIsAnsweredForReadsFromTheRunItNames: nothing of another run is read).
+func TestAStickyAttachWhoseRunCouldNotBeToldWaitsForTheBinding(t *testing.T) {
+	t.Parallel()
+
+	for name, plane := range map[string]*hintedPlane{
+		"a plane that could not tell": {run: 31, boundAfter: 4},
+		"an older plane, of a run that is no pull request": {run: 31, boundAfter: 4,
+			definite: map[int64]bool{99: true}, old: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				storage := newRefStore(map[string]string{defaultKey: "g-main", refKey(pr7Ref): "g-pr7",
+					refKey(pr8Ref): "g-pr8"})
+				service, token, _ := scopedService(t, provider.TrustUntrusted, refScopedCache(), &fakeAuthority{},
+					storage)
+				service.SetAuthorityReader(plane)
+
+				start := time.Now()
+				if got := stickyAttach(t, service, token, "99"); got.Code != http.StatusCreated {
+					t.Fatalf("attach = %d: %s", got.Code, got.Body.String())
+				}
+
+				if waited := time.Since(start); waited == 0 || waited >= actionsBindingWait {
+					t.Fatalf("the attach waited %v; want the polls until the job was bound", waited)
+				}
+
+				if len(plane.hints) == 0 || plane.hints[0] != 99 {
+					t.Fatalf("the plane was named runs %v; want the attach's 99 first", plane.hints)
+				}
+
+				if !slices.Equal(storage.read, []string{refKey(pr7Ref)}) {
+					t.Fatalf("read %v; want the bound job's own ref alone", storage.read)
+				}
+			})
+		})
+	}
 }
 
 // A STICKY ATTACH NAMING NO RUN WAITS FOR THE BINDING (#1720): an action pinned before it
@@ -220,8 +263,8 @@ func TestAStickyRunHintIsAPositiveDecimalOrNothing(t *testing.T) {
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/volumes", nil)
 		req.Header.Set("X-Billet-Run", value)
 
-		if got := stickyRunHint(req); got != want {
-			t.Errorf("stickyRunHint(%q) = %d; want %d", value, got, want)
+		if got := requestRunHint(req); got != want {
+			t.Errorf("requestRunHint(%q) = %d; want %d", value, got, want)
 		}
 	}
 }

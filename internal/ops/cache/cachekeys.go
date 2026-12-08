@@ -84,7 +84,7 @@ func reportKeyGenerations(ctx context.Context, w io.Writer, cfg *config.Config, 
 	printSupersededReasons(w, why, reasons)
 }
 
-// printRefBytes names what the pool holds of pull requests' ref-scoped sticky disks, by
+// printRefBytes names what the pool holds of pull requests' ref-scoped caches, by
 // repository (#1720), which only age and the pool's fill bound until a quota does. Nothing
 // is said where there are none; a read it cannot make is said.
 func printRefBytes(ctx context.Context, w io.Writer, cfg *config.Config, client keyGenerationReader,
@@ -94,9 +94,9 @@ func printRefBytes(ctx context.Context, w io.Writer, cfg *config.Config, client 
 	if err != nil {
 		// SAID ONLY WHERE A KEY MAY BE ONE, by its spelling: a pool with none has none to tell.
 		if slices.ContainsFunc(report.Keys, func(k ceph.KeyGenerations) bool {
-			return strings.Contains(k.Key, "/sticky-ref/")
+			return strings.Contains(k.Key, "/sticky-ref/") || strings.Contains(k.Key, "/go-ref/")
 		}) {
-			fmt.Fprintf(w, "\npull requests' ref-scoped sticky disks: UNCHECKED: this node's cache namespace: %v\n",
+			fmt.Fprintf(w, "\npull requests' ref-scoped caches: UNCHECKED: this node's cache namespace: %v\n",
 				err)
 		}
 
@@ -122,12 +122,13 @@ func printRefBytes(ctx context.Context, w io.Writer, cfg *config.Config, client 
 
 	count, err := client.KeyBytes(ctx, all)
 	if err != nil {
-		fmt.Fprintf(w, "\npull requests' ref-scoped sticky disks: UNCHECKED: %v\n", err)
+		fmt.Fprintf(w, "\npull requests' ref-scoped caches: UNCHECKED: %v\n", err)
 
 		return
 	}
 
-	fmt.Fprintln(w, "\npull requests' ref-scoped sticky disks, bounded by age and the pool's fill until a quota is; "+
+	fmt.Fprintln(w, "\npull requests' ref-scoped caches (sticky disks and Go), bounded by age and the pool's fill "+
+		"until a quota is; "+
 		"BYTES is what their generations and the writes each was published from hold, over the generation each "+
 		"was first cloned from, which it keeps:")
 
