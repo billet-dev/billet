@@ -399,41 +399,64 @@
           fi
           printf 'step "%s": %s\n' "$1" "${got}"
       }
+      # FROM NO STATE: the crashing judge above read as could-not-tell here too, and
+      # the runs after it, with no record, left a state saying nothing seen or mailed.
+      rm -f "${root}/at80/rootpool.last"
       : >"${MAILLOG}"; : >"${MAILLOG}.body"
       fbstep "no record mails nothing" 0 ''
       cp "${fixtures}/first.json" "${record}"
-      fbstep "an episode's first launch in the store is mailed" 1 '2026-12-07T10:00:00Z '
+      fbstep "an episode's first launch in the store is mailed" 1 '2026-12-07T10:00:00Z 2026-12-07T10:00:00Z '
       grep -q 'made 1 root disk(s) in the site.s store since 2026-12-07T10:00:00Z, because its root pool was full' "${MAILLOG}.body"
       grep -qx 'billet root pool on node-1: root disks made in the site.s store since 2026-12-07T10:00:00Z' "${MAILLOG}"
       cp "${fixtures}/episode.json" "${record}"
-      fbstep "and not again while it lasts" 1 '2026-12-07T10:00:00Z '
+      fbstep "and not again while it lasts" 1 '2026-12-07T10:00:00Z 2026-12-07T10:00:00Z '
       rm -f "${record}"
-      fbstep "a launch the pool took clears it, mailing nothing" 1 ''
+      fbstep "a launch the pool took ends it, mailing nothing and keeping what was mailed" 1 ' 2026-12-07T10:00:00Z '
+      cp "${fixtures}/soon.json" "${record}"
+      fbstep "another episode within a day of the one mailed is not mailed" 1 '2026-12-07T13:00:00Z 2026-12-07T10:00:00Z '
+      rm -f "${record}"
+      fbstep "and ends" 1 ' 2026-12-07T10:00:00Z '
       cp "${fixtures}/next.json" "${record}"
-      fbstep "the next episode is mailed" 2 '2026-12-08T08:00:00.123456789Z '
+      fbstep "an episode a day after the one mailed is mailed" 2 '2026-12-08T12:00:00.123456789Z 2026-12-08T12:00:00.123456789Z '
       printf '{"reason":' >"${record}"
-      fbstep "a record that cannot be read is mailed as that" 3 'unreadable '
+      fbstep "a record that cannot be read is mailed as that" 3 'unreadable 2026-12-08T12:00:00.123456789Z '
       grep -q 'cannot be told' "${MAILLOG}.body"
-      fbstep "and not again" 3 'unreadable '
+      fbstep "and not again" 3 'unreadable 2026-12-08T12:00:00.123456789Z '
       rm -f "${record}"; ln -s "${fixtures}/next.json" "${record}"
-      fbstep "a link is no record the node wrote" 3 'unreadable '
-      rm -f "${record}"; sed 's/"count": 1/"count": 0/' "${fixtures}/next.json" >"${record}"
-      fbstep "nor a count of none" 3 'unreadable '
-      sed 's/"last": "2026-12-08T08:00:00.123456789Z"/"last": "2026-12-08T07:59:59.9Z"/' "${fixtures}/next.json" >"${record}"
-      fbstep "nor a last launch before its first" 3 'unreadable '
+      fbstep "a link is no record the node wrote" 3 'unreadable 2026-12-08T12:00:00.123456789Z '
+      rm -f "${record}"; mkdir "${record}"
+      fbstep "nor a directory" 3 'unreadable 2026-12-08T12:00:00.123456789Z '
+      rmdir "${record}"; mkfifo "${record}"
+      fbstep "nor a FIFO, which nothing waits on" 3 'unreadable 2026-12-08T12:00:00.123456789Z '
+      rm -f "${record}"; : >"${record}"
+      fbstep "nor an empty file" 3 'unreadable 2026-12-08T12:00:00.123456789Z '
+      sed 's/"count": 1/"count": 0/' "${fixtures}/next.json" >"${record}"
+      fbstep "nor a count of none" 3 'unreadable 2026-12-08T12:00:00.123456789Z '
+      sed 's/"count": 1/"count": "1"/' "${fixtures}/next.json" >"${record}"
+      fbstep "nor a count that is a string" 3 'unreadable 2026-12-08T12:00:00.123456789Z '
+      sed 's/"reason": "unreadable"/"reason": "busy"/' "${fixtures}/next.json" >"${record}"
+      fbstep "nor a reason the node does not write" 3 'unreadable 2026-12-08T12:00:00.123456789Z '
+      sed 's/"last": "2026-12-08T12:00:00.123456789Z"/"last": "2026-12-08T11:59:59.9Z"/' "${fixtures}/next.json" >"${record}"
+      fbstep "nor a last launch before its first" 3 'unreadable 2026-12-08T12:00:00.123456789Z '
+      sed 's/2026-12-08T/2026-02-30T/g' "${fixtures}/next.json" >"${record}"
+      fbstep "nor a date that is none" 3 'unreadable 2026-12-08T12:00:00.123456789Z '
       sed 's/Z"/+00:00"/g' "${fixtures}/next.json" >"${record}"
-      fbstep "nor a time the node does not write" 3 'unreadable '
-      cp "${fixtures}/first.json" "${record}"
+      fbstep "nor a time the node does not write" 3 'unreadable 2026-12-08T12:00:00.123456789Z '
+      cp "${fixtures}/next.json" "${record}"
+      fbstep "the episode mailed before is not mailed again once it reads" 3 '2026-12-08T12:00:00.123456789Z 2026-12-08T12:00:00.123456789Z '
+      rm -f "${record}"
+      fbstep "and it ends" 3 ' 2026-12-08T12:00:00.123456789Z '
+      cp "${fixtures}/later.json" "${record}"
       touch "${LOCAL}/rootpoolmailfail"
       if sh "${root}/at80.sh" 2>"${LOCAL}/rootpool.err"; then echo 'a run whose root pool mail failed succeeded' >&2; exit 1; fi
       grep -q 'the next run sends it again' "${LOCAL}/rootpool.err"
-      if [ "$(fallbacks)" != 3 ] || [ "$(fallback_state)" != 'unreadable ' ]; then
+      if [ "$(fallbacks)" != 3 ] || [ "$(fallback_state)" != ' 2026-12-08T12:00:00.123456789Z ' ]; then
           echo "a failed root pool mail published [$(fallback_state)] with $(fallbacks) mails" >&2; exit 1
       fi
       rm -f "${LOCAL}/rootpoolmailfail"
-      fbstep "so the next run mails it" 4 '2026-12-07T10:00:00Z '
+      fbstep "so the next run mails it" 4 '2026-12-10T09:00:00Z 2026-12-10T09:00:00Z '
       rm -f "${record}"
-      fbstep "and a launch on the pool clears it" 4 ''
+      fbstep "and a launch on the pool ends it" 4 ' 2026-12-10T09:00:00Z '
       rm -rf "${root}/class/nvme1"
       : >"${MAILLOG}"; : >"${LOCAL}/calls"
       printf '%s\n' "${ok}" >"${HEALTH}"; printf '%s\n' "${worn}" >"${DEVICES}"

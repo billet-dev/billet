@@ -14,9 +14,10 @@ var fallbackFixtures = filepath.Join("..", "..", "ansible_collections", "juniory
 	"root-pool-fallback")
 
 // THE HOST ROLE'S ALERT READS THE RECORD AS THE NODE WRITES IT: each fixture is the record
-// recordFallback writes for an episode, at a steered clock, and the committed file is
-// compared with it on every run (BILLET_UPDATE_FIXTURES=1 rewrites them). The role's
-// scenario reads nothing written by hand.
+// recordFallback writes for a run of launches, at a steered clock, with endFallback where
+// a launch on the pool ended an episode, and the committed file is compared with it on
+// every run (BILLET_UPDATE_FIXTURES=1 rewrites them). The role's scenario reads nothing
+// written by hand.
 func TestTheFallbackFixturesAreTheNodesRecords(t *testing.T) {
 	t.Parallel()
 
@@ -31,10 +32,14 @@ func TestTheFallbackFixturesAreTheNodesRecords(t *testing.T) {
 		return v
 	}
 
+	// A launch made in the store at a time for a reason; a reason of "" is a launch the
+	// pool took, which ends the episode (endFallback).
 	type launch struct {
 		at     string
 		reason string
 	}
+
+	const ended = ""
 
 	episodes := map[string][]launch{
 		// The first launch the pool could not take.
@@ -45,8 +50,25 @@ func TestTheFallbackFixturesAreTheNodesRecords(t *testing.T) {
 			{"2026-12-07T10:05:00.25Z", FallbackFull},
 			{"2026-12-07T11:30:00Z", FallbackUnavailable},
 		},
-		// Another episode, begun after a launch the pool took ended the first.
-		"next": {{"2026-12-08T08:00:00.123456789Z", FallbackUnreadable}},
+		// Another episode, begun within a day of the first, once a launch the pool took
+		// ended it.
+		"soon": {
+			{"2026-12-07T10:00:00Z", FallbackFull},
+			{"2026-12-07T12:59:00Z", ended},
+			{"2026-12-07T13:00:00Z", FallbackFull},
+		},
+		// Another, more than a day after the first.
+		"next": {
+			{"2026-12-07T10:00:00Z", FallbackFull},
+			{"2026-12-08T11:00:00Z", ended},
+			{"2026-12-08T12:00:00.123456789Z", FallbackUnreadable},
+		},
+		// And another, more than a day after that.
+		"later": {
+			{"2026-12-08T12:00:00.123456789Z", FallbackUnreadable},
+			{"2026-12-10T08:00:00Z", ended},
+			{"2026-12-10T09:00:00Z", FallbackFull},
+		},
 	}
 
 	var names []string
@@ -58,16 +80,34 @@ func TestTheFallbackFixturesAreTheNodesRecords(t *testing.T) {
 
 		d := &Disk{dir: t.TempDir(), now: func() time.Time { return clock }}
 
+		count, since := 0, ""
+
 		for _, l := range launches {
 			clock = at(l.at)
+
+			if l.reason == ended {
+				if err := d.endFallback(); err != nil {
+					t.Fatal(err)
+				}
+
+				count, since = 0, ""
+
+				continue
+			}
+
 			if err := d.recordFallback(l.reason); err != nil {
 				t.Fatal(err)
+			}
+
+			count++
+			if since == "" {
+				since = l.at
 			}
 		}
 
 		f, ok, err := ReadFallback(d.dir)
-		if err != nil || !ok || f.Count != len(launches) || !f.Since.Equal(at(launches[0].at)) {
-			t.Fatalf("%s: the node reads back %+v, %t, %v", name, f, ok, err)
+		if err != nil || !ok || f.Count != count || !f.Since.Equal(at(since)) {
+			t.Fatalf("%s: the node reads back %+v, %t, %v; want %d since %s", name, f, ok, err, count, since)
 		}
 
 		written, err := os.ReadFile(fallbackPath(d.dir))
