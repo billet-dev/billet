@@ -40,6 +40,10 @@
     billet_endpoint_rendering: ""
     billet_endpoint_planned: false
     billet_node_config_prediction: ""
+    # UNASKED, which every reader reads as its own default (#1699): a play that skips
+    # the verdict never reads an earlier play's. Null, never a boolean, since a reader's
+    # default is the change itself, a drain or the restart, and no one value is each.
+    billet_node_config_changed: null
     billet_binary_decision_unknown: false
     billet_endpoint_migrated: false
     billet_node_drain_requested_here: false

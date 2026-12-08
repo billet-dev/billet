@@ -39,7 +39,7 @@ func FirecrackerOptions(cfg *config.Config) []firecracker.Option {
 	// the node's state directory, root's alone.
 	if cfg.Node.StateDir != "" {
 		opts = append(opts,
-			firecracker.WithGenerations(filepath.Join(cfg.Node.StateDir, "generations")),
+			firecracker.WithGenerations(firecracker.GenerationsDir(cfg.Node.StateDir)),
 			firecracker.WithScratch(filepath.Join(cfg.Node.StateDir, "scratch")))
 	}
 

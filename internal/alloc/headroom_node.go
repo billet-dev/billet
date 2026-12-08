@@ -85,6 +85,25 @@ func (n nodeRow) bootsImageFor(t config.Tier) bool {
 // equal), because nodeapi imports this package.
 const CacheAuthorityWireVersion = 23
 
+// RefScopedCachesWireVersion is the oldest wire a node knows a tier's `cache.publish:
+// ref-scoped` on (#1720), mirrored from nodeapi.VersionRefScopedCaches as
+// CacheAuthorityWireVersion is.
+const RefScopedCachesWireVersion = 101
+
+// cacheWireFloor is the oldest wire a host may be on to honour a tier's cache block: none
+// for a tier that configures nothing, ref-scoped's for one that scopes by ref, the cache
+// authority's for any other.
+func cacheWireFloor(t config.Tier) int {
+	switch {
+	case !t.NeedsCacheAwareNode():
+		return 0
+	case t.EffectiveCache().Publish.Effective() == config.CachePublishRefScoped:
+		return RefScopedCachesWireVersion
+	default:
+		return CacheAuthorityWireVersion
+	}
+}
+
 // EgressWireVersion is the oldest wire a node can honour a tier's allowlist on,
 // mirrored from nodeapi.VersionEgress as CacheAuthorityWireVersion is.
 const EgressWireVersion = 40
@@ -128,12 +147,7 @@ func (a *Allocator) eligibleNodes(ctx context.Context, tx querier, t config.Tier
 // its guest, and the one that honours its cache block. Every placement path asks it, so a
 // Windows tier is never charged to a host the plane will refuse to send it to.
 func wireFloor(t config.Tier) int {
-	floor := guestWireFloor(t)
-	if t.NeedsCacheAwareNode() {
-		floor = max(floor, CacheAuthorityWireVersion)
-	}
-
-	return floor
+	return max(guestWireFloor(t), cacheWireFloor(t))
 }
 
 // WaitsForCacheAwareHost reports whether a tier is placed nowhere only because
@@ -147,7 +161,7 @@ func (a *Allocator) WaitsForCacheAwareHost(ctx context.Context, t config.Tier) (
 		return false, nil
 	}
 
-	return a.waitsForWire(ctx, t, CacheAuthorityWireVersion)
+	return a.waitsForWire(ctx, t, cacheWireFloor(t))
 }
 
 // WaitsForWindowsHost reports the same of a Windows tier: every host it could
