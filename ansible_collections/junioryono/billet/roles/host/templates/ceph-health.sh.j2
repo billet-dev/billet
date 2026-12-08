@@ -445,39 +445,45 @@ sys.exit(0 if complete else 4)
     trap - EXIT HUP INT TERM
 fi
 
-# A ROOT POOL'S EPISODE OF LAUNCHES MADE IN THE STORE IS MAILED, AT MOST ONE EPISODE A DAY
+# A ROOT POOL'S EPISODE OF LAUNCHES MADE IN THE STORE IS MAILED, AT MOST ONE MAIL A DAY
 # (junioryono/billet#1497). A node whose root pool cannot take a launch makes it in the
 # site's store and records the episode in its state directory (the reason, the first and
 # the last, how many), which billet check and the node's metrics show and nothing mailed:
 # a pool past its fill limit for days, its writes back on the OSDs, was seen only by
 # someone who looked. An episode is named by when it began. The node ends it at the next
 # launch the pool takes, so a pool at its limit begins a new one at almost every run; an
-# episode is therefore mailed when it begins only if none was mailed in the day before
-# it, and the episode mailed is remembered through the gaps between them. A record that
-# is there and cannot be read is could-not-tell, never none: mailed once as that, and
-# kept as that until it reads, or goes. Only the record's absence, as opening it says
-# (ENOENT), is none. The record's shape is the node's own (internal/thinroot), held by
-# the fixtures its Go test writes.
+# episode not yet mailed is therefore mailed once a day has passed since the last mail,
+# so a pool that hovers is mailed once a day and one that sticks within a day, and the
+# episode mailed and when are remembered through the gaps between episodes. A record that
+# is there and cannot be read is could-not-tell, never none: mailed at once, once until it
+# reads or goes. Only the record's absence, as opening it says (ENOENT), is none. The
+# record's shape is the node's own (internal/thinroot), held by the fixtures its Go test
+# writes.
 fallback_file={{ ((((billet_effective_config | default({}, true)).get('node') or {}).get('state_dir') or '/var/lib/billet/node') ~ '/root-pool-fallback.json') | quote }}
 fallback_state=${state_dir}/rootpool.last
-fallback_marker='# billet root pool fallback: the episode seen, then the episode last mailed'
+fallback_marker='# billet root pool fallback: the episode seen, the episode last mailed, and when (unix seconds)'
 fallback_mail_failed=""
 fallback_dir=$(mktemp -d "${state_dir}/.rootpool.XXXXXXXX")
 trap 'rm -rf "${fallback_dir}"' EXIT
 trap 'rm -rf "${fallback_dir}"; exit 1' HUP INT TERM
-# The state's lines: the episode seen (a time, unreadable, or nothing) and the episode
-# last mailed (a time, or nothing); a line of any other shape is nothing.
+# The state, read only under this version's marker: the episode seen (a time,
+# unreadable, or nothing), the episode last mailed (a time, or nothing) and when that
+# mail went (unix seconds, or nothing); a line of any other shape is nothing.
 fallback_seen=""
 fallback_mailed=""
-if test -f "${fallback_state}" && ! test -L "${fallback_state}"; then
+fallback_at=""
+if test -f "${fallback_state}" && ! test -L "${fallback_state}" &&
+    [ "$(sed -n 1p "${fallback_state}")" = "${fallback_marker}" ]; then
     fallback_seen=$(sed -n '2{/^[0-9A-Za-z:.+-]\{1,\}$/p;}' "${fallback_state}")
     fallback_mailed=$(sed -n '3{/^[0-9][0-9A-Za-z:.+-]*$/p;}' "${fallback_state}")
+    fallback_at=$(sed -n '4{/^[0-9]\{1,12\}$/p;}' "${fallback_state}")
 fi
+fallback_now=$(date -u +%s)
 # THE RECORD IS OPENED, NEVER STATTED FIRST: only the open's ENOENT is none (exit 5); a
 # link, anything but a regular file (a FIFO opened without blocking), a read that
 # fails, a record past 4 MiB or one that is not the node's shape is could-not-tell.
-# Written: seen (this episode's time), mail (yes or no), mailed (the episode last
-# mailed after this run), body.
+# Written: seen (this episode's time), mail (yes or no), mailed and at (the episode last
+# mailed and when, after this run), body.
 fallback_status=0
 python3 -c '
 import datetime
@@ -487,7 +493,7 @@ import re
 import stat
 import sys
 
-path, out, mailed = sys.argv[1], sys.argv[2], sys.argv[3]
+path, out, mailed, at, now = sys.argv[1:6]
 try:
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
 except FileNotFoundError:
@@ -498,7 +504,14 @@ with os.fdopen(fd, "rb") as f:
     data = f.read((4 << 20) + 1)
 if len(data) > 4 << 20:
     sys.exit(3)
-record = json.loads(data)
+
+
+def refuse(_):
+    raise ValueError("not JSON as the node writes it")
+
+
+# UTF-8 AND JSON AS GO READS THEM: no byte order mark, no other encoding, no NaN.
+record = json.loads(data.decode("utf-8"), parse_constant=refuse)
 if not isinstance(record, dict):
     sys.exit(3)
 reason, since, last, count = record["reason"], record["since"], record["last"], record["count"]
@@ -523,68 +536,67 @@ def moment(stamp):
 first, then = moment(since), moment(last)
 if first == (datetime.datetime(1, 1, 1), 0) or then < first:
     sys.exit(3)
-# AT MOST ONE EPISODE MAILED A DAY: one begun within a day of the episode last mailed
-# is seen and not mailed, and that one stays the episode last mailed.
-mail = "yes"
-if mailed:
-    try:
-        before = moment(mailed)
-    except (SystemExit, ValueError):
-        before = None
-    if before is not None and (since == mailed or datetime.timedelta(0) <= first[0] - before[0] < datetime.timedelta(days=1)):
-        mail = "no"
+# AN EPISODE NOT YET MAILED IS MAILED ONCE A DAY HAS PASSED SINCE THE LAST MAIL, either
+# way round, so a clock stepped back holds no more than a day.
+mail = "no"
+if since != mailed and (not at or abs(int(now) - int(at)) >= 86400):
+    mail, mailed, at = "yes", since, now
 for name, text in (
     ("seen", since),
     ("mail", mail),
-    ("mailed", since if mail == "yes" else mailed),
+    ("mailed", mailed),
+    ("at", at),
     (
         "body",
         "This node has made %d root disk(s) in the site'"'"'s store since %s, because its root pool was %s "
         "(the last at %s); their writes go to the OSDs until the pool takes a launch again.\n"
         "billet check on the node says the same, and docs/operating/root-pool.md says what each reason means. "
-        "Another episode within a day of this one is not mailed.\n" % (count, since, reason, last),
+        "No other episode is mailed within a day of this mail.\n" % (count, since, reason, last),
     ),
 ):
     with open(os.path.join(out, name), "w", encoding="ascii") as f:
         f.write(text + ("" if text.endswith("\n") else "\n"))
-' "${fallback_file}" "${fallback_dir}" "${fallback_mailed}" 2>/dev/null || fallback_status=$?
+' "${fallback_file}" "${fallback_dir}" "${fallback_mailed}" "${fallback_at}" "${fallback_now}" 2>/dev/null || fallback_status=$?
+fallback_mail=no
+fallback_next=${fallback_mailed}
+fallback_next_at=${fallback_at}
 case "${fallback_status}" in
 0)
     fallback_key=$(sed -n 1p "${fallback_dir}/seen")
     fallback_mail=$(sed -n 1p "${fallback_dir}/mail")
     fallback_next=$(sed -n 1p "${fallback_dir}/mailed")
+    fallback_next_at=$(sed -n 1p "${fallback_dir}/at")
     ;;
 5)
     fallback_key=""
     fallback_mail=no
     fallback_next=${fallback_mailed}
+    fallback_next_at=${fallback_at}
     ;;
 *)
     fallback_key=unreadable
-    fallback_mail=no
-    if [ "${fallback_seen}" != unreadable ]; then
-        fallback_mail=yes
-    fi
-    fallback_next=${fallback_mailed}
-    printf '%s\n' "Whether this node is making its root disks in the site's store cannot be told: ${fallback_file} is there and cannot be read as the node's record." >"${fallback_dir}/body"
     ;;
 esac
-# A KEY IS A TIME OR unreadable, nothing that could end a line or glob; anything else
-# is could-not-tell.
+# A KEY IS A TIME OR unreadable, AND A MAIL'S TIME A NUMBER, nothing that could end a line
+# or glob; anything else is could-not-tell.
 case "${fallback_key}${fallback_next}" in
-*[!0-9A-Za-z:.+-]*)
-    fallback_key=unreadable
-    fallback_next=${fallback_mailed}
-    fallback_mail=no
-    if [ "${fallback_seen}" != unreadable ]; then
-        fallback_mail=yes
-        printf '%s\n' "Whether this node is making its root disks in the site's store cannot be told: ${fallback_file} is there and cannot be read as the node's record." >"${fallback_dir}/body"
-    fi
-    ;;
+*[!0-9A-Za-z:.+-]*) fallback_key=unreadable ;;
 esac
-if [ "${fallback_key}" != "${fallback_seen}" ] || [ "${fallback_next}" != "${fallback_mailed}" ]; then
+case "${fallback_next_at:-0}" in
+*[!0-9]*) fallback_key=unreadable ;;
+esac
+# COULD-NOT-TELL IS MAILED AT ONCE, once until the record reads or goes (the state
+# changes only when it begins), and leaves the episode mailed and when as they were.
+if [ "${fallback_key}" = unreadable ]; then
+    fallback_mail=yes
+    fallback_next=${fallback_mailed}
+    fallback_next_at=${fallback_at}
+    printf '%s\n' "Whether this node is making its root disks in the site's store cannot be told: ${fallback_file} could not be read, or judged, as the node's record." >"${fallback_dir}/body"
+fi
+if [ "${fallback_key}" != "${fallback_seen}" ] || [ "${fallback_next}" != "${fallback_mailed}" ] ||
+    [ "${fallback_next_at}" != "${fallback_at}" ]; then
     # STAGED, AND PUBLISHED ONLY ONCE ITS MAIL WENT, so a mail that failed is sent again.
-    printf '%s\n%s\n%s\n' "${fallback_marker}" "${fallback_key}" "${fallback_next}" >"${fallback_dir}/rootpool.last"
+    printf '%s\n%s\n%s\n%s\n' "${fallback_marker}" "${fallback_key}" "${fallback_next}" "${fallback_next_at}" >"${fallback_dir}/rootpool.last"
     if [ "${fallback_mail}" = yes ]; then
         if [ "${fallback_key}" = unreadable ]; then
             fallback_subject="billet root pool on $(hostname): whether root disks go to the store cannot be told"

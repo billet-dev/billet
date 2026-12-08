@@ -93,11 +93,13 @@
           cat >>"${MAILLOG}.body"
       }
       hostname() { printf 'node-1\n'; }
+      # THE RUN'S TIME, unix seconds, as a step writes it to LOCAL/now.
+      date() { if [ -e "${LOCAL}/now" ]; then cat "${LOCAL}/now"; else command date "$@"; fi; }
       script_pid=$$
       # A JUDGE THAT CRASHES AFTER WRITING what a judge writes, so only the run's own
       # refusal keeps it from being mailed and published.
       python3() {
-          if [ -e "${LOCAL}/crash" ]; then
+          if [ -e "${LOCAL}/crash" ] && case "${4##*/}" in .wear.*) true ;; *) false ;; esac; then
               # WHAT THE HEALTH HAD PUBLISHED when the judge began.
               cat "${4%/*}/ceph.last" >"${LOCAL}/crashed"
               printf 'CRASHED\n' >"$4/now"; : >"$4/healthy"; printf 'CRASHED\n' >"$4/body"
@@ -378,8 +380,8 @@
       grep -q 'LOCALFOUR on local /dev/nvme1 reports it is failing (critical warning 0x04)' "${MAILLOG}.body"
       if [ "$(stat -c %a "${root}/at80/wear.last")" != 600 ]; then echo 'the wear state is not private' >&2; exit 1; fi
       # A ROOT POOL'S EPISODE OF LAUNCHES MADE IN THE STORE, from the node's own records:
-      # fbstep NAME WANT_MAILS WANT_STATE runs the script and checks the root pool mails and
-      # the episode it recorded as mailed.
+      # fbstep NAME NOW WANT_MAILS WANT_STATE runs the script at the unix time NOW and checks
+      # the root pool mails and its state (the episode seen, the episode mailed, when).
       rm -rf "${root}/class/nvme0" "${root}/class/nvme1"
       printf '%s\n' "${ok}" >"${HEALTH}"; printf '%s\n' "${fresh}" >"${DEVICES}"
       mkdir -p "${root}/node"
@@ -387,10 +389,11 @@
       fallbacks() { grep -c 'billet root pool' "${MAILLOG}" 2>/dev/null || true; }
       fallback_state() { sed 1d "${root}/at80/rootpool.last" 2>/dev/null | tr '\n' ' '; }
       fbstep() {
+          printf '%s\n' "$2" >"${LOCAL}/now"
           sh "${root}/at80.sh"
           got="mails=$(fallbacks) state=[$(fallback_state)]"
-          if [ "${got}" != "mails=$2 state=[$3]" ]; then
-              printf 'step "%s": got %s, want mails=%s state=[%s]\n' "$1" "${got}" "$2" "$3" >&2
+          if [ "${got}" != "mails=$3 state=[$4]" ]; then
+              printf 'step "%s": got %s, want mails=%s state=[%s]\n' "$1" "${got}" "$3" "$4" >&2
               exit 1
           fi
           if ls -a "${root}/at80" | grep -Eq '^\.rootpool\.'; then
@@ -399,64 +402,77 @@
           fi
           printf 'step "%s": %s\n' "$1" "${got}"
       }
-      # FROM NO STATE: the crashing judge above read as could-not-tell here too, and
-      # the runs after it, with no record, left a state saying nothing seen or mailed.
+      # FROM NO STATE, which earlier hours left saying nothing seen or mailed.
       rm -f "${root}/at80/rootpool.last"
       : >"${MAILLOG}"; : >"${MAILLOG}.body"
-      fbstep "no record mails nothing" 0 ''
+      fbstep "no record mails nothing" 1796637600 0 ''
       cp "${fixtures}/first.json" "${record}"
-      fbstep "an episode's first launch in the store is mailed" 1 '2026-12-07T10:00:00Z 2026-12-07T10:00:00Z '
+      fbstep "an episode's first launch in the store is mailed" 1796637660 1 '2026-12-07T10:00:00Z 2026-12-07T10:00:00Z 1796637660 '
       grep -q 'made 1 root disk(s) in the site.s store since 2026-12-07T10:00:00Z, because its root pool was full' "${MAILLOG}.body"
       grep -qx 'billet root pool on node-1: root disks made in the site.s store since 2026-12-07T10:00:00Z' "${MAILLOG}"
+      # AND BOUNDED, as every mail is.
+      if ! grep -q "^-k 10 120 mail -r from@example.com -s billet root pool on node-1" "${LOCAL}/timeouts"; then
+          echo 'no root pool mail ran bounded' >&2; exit 1
+      fi
       cp "${fixtures}/episode.json" "${record}"
-      fbstep "and not again while it lasts" 1 '2026-12-07T10:00:00Z 2026-12-07T10:00:00Z '
+      fbstep "and not again while it lasts" 1796643000 1 '2026-12-07T10:00:00Z 2026-12-07T10:00:00Z 1796637660 '
       rm -f "${record}"
-      fbstep "a launch the pool took ends it, mailing nothing and keeping what was mailed" 1 ' 2026-12-07T10:00:00Z '
+      fbstep "a launch the pool took ends it, keeping the mail it had" 1796648340 1 ' 2026-12-07T10:00:00Z 1796637660 '
       cp "${fixtures}/soon.json" "${record}"
-      fbstep "another episode within a day of the one mailed is not mailed" 1 '2026-12-07T13:00:00Z 2026-12-07T10:00:00Z '
-      rm -f "${record}"
-      fbstep "and ends" 1 ' 2026-12-07T10:00:00Z '
-      cp "${fixtures}/next.json" "${record}"
-      fbstep "an episode a day after the one mailed is mailed" 2 '2026-12-08T12:00:00.123456789Z 2026-12-08T12:00:00.123456789Z '
+      fbstep "another episode within a day of the mail is held" 1796648460 1 '2026-12-07T13:00:00Z 2026-12-07T10:00:00Z 1796637660 '
+      fbstep "and still a minute short of a day" 1796724000 1 '2026-12-07T13:00:00Z 2026-12-07T10:00:00Z 1796637660 '
+      fbstep "and mailed a day after the mail, still going" 1796724060 2 '2026-12-07T13:00:00Z 2026-12-07T13:00:00Z 1796724060 '
       printf '{"reason":' >"${record}"
-      fbstep "a record that cannot be read is mailed as that" 3 'unreadable 2026-12-08T12:00:00.123456789Z '
+      fbstep "a record that cannot be read is mailed at once" 1796724300 3 'unreadable 2026-12-07T13:00:00Z 1796724060 '
       grep -q 'cannot be told' "${MAILLOG}.body"
-      fbstep "and not again" 3 'unreadable 2026-12-08T12:00:00.123456789Z '
-      rm -f "${record}"; ln -s "${fixtures}/next.json" "${record}"
-      fbstep "a link is no record the node wrote" 3 'unreadable 2026-12-08T12:00:00.123456789Z '
-      rm -f "${record}"; mkdir "${record}"
-      fbstep "nor a directory" 3 'unreadable 2026-12-08T12:00:00.123456789Z '
-      rmdir "${record}"; mkfifo "${record}"
-      fbstep "nor a FIFO, which nothing waits on" 3 'unreadable 2026-12-08T12:00:00.123456789Z '
-      rm -f "${record}"; : >"${record}"
-      fbstep "nor an empty file" 3 'unreadable 2026-12-08T12:00:00.123456789Z '
-      sed 's/"count": 1/"count": 0/' "${fixtures}/next.json" >"${record}"
-      fbstep "nor a count of none" 3 'unreadable 2026-12-08T12:00:00.123456789Z '
-      sed 's/"count": 1/"count": "1"/' "${fixtures}/next.json" >"${record}"
-      fbstep "nor a count that is a string" 3 'unreadable 2026-12-08T12:00:00.123456789Z '
-      sed 's/"reason": "unreadable"/"reason": "busy"/' "${fixtures}/next.json" >"${record}"
-      fbstep "nor a reason the node does not write" 3 'unreadable 2026-12-08T12:00:00.123456789Z '
-      sed 's/"last": "2026-12-08T12:00:00.123456789Z"/"last": "2026-12-08T11:59:59.9Z"/' "${fixtures}/next.json" >"${record}"
-      fbstep "nor a last launch before its first" 3 'unreadable 2026-12-08T12:00:00.123456789Z '
-      sed 's/2026-12-08T/2026-02-30T/g' "${fixtures}/next.json" >"${record}"
-      fbstep "nor a date that is none" 3 'unreadable 2026-12-08T12:00:00.123456789Z '
-      sed 's/Z"/+00:00"/g' "${fixtures}/next.json" >"${record}"
-      fbstep "nor a time the node does not write" 3 'unreadable 2026-12-08T12:00:00.123456789Z '
-      cp "${fixtures}/next.json" "${record}"
-      fbstep "the episode mailed before is not mailed again once it reads" 3 '2026-12-08T12:00:00.123456789Z 2026-12-08T12:00:00.123456789Z '
+      fbstep "and not again" 1796724300 3 'unreadable 2026-12-07T13:00:00Z 1796724060 '
+      unread() { fbstep "$1" 1796724300 3 'unreadable 2026-12-07T13:00:00Z 1796724060 '; }
+      rm -f "${record}"; ln -s "${fixtures}/next.json" "${record}"; unread "a link is no record the node wrote"
+      rm -f "${record}"; mkdir "${record}"; unread "nor a directory"
+      rmdir "${record}"; mkfifo "${record}"; unread "nor a FIFO, which nothing waits on"
+      rm -f "${record}"; : >"${record}"; unread "nor an empty file"
+      printf '[]\n' >"${record}"; unread "nor a list"
+      { cat "${fixtures}/next.json"; head -c 4194304 /dev/zero | tr '\0' ' '; } >"${record}"; unread "nor a record past 4 MiB"
+      { printf '\357\273\277'; cat "${fixtures}/next.json"; } >"${record}"; unread "nor one behind a byte order mark"
+      sed '1s/{/{"x": NaN,/' "${fixtures}/next.json" >"${record}"; unread "nor one holding a NaN"
+      sed 's/"count": 1/"count": 0/' "${fixtures}/next.json" >"${record}"; unread "nor a count of none"
+      sed 's/"count": 1/"count": 9223372036854775808/' "${fixtures}/next.json" >"${record}"; unread "nor a count past int64"
+      sed 's/"count": 1/"count": "1"/' "${fixtures}/next.json" >"${record}"; unread "nor a count that is a string"
+      sed 's/"reason": "unreadable"/"reason": "busy"/' "${fixtures}/next.json" >"${record}"; unread "nor a reason the node does not write"
+      sed 's/"last": "2026-12-08T12:00:00.123456789Z"/"last": "2026-12-08T11:59:59.9Z"/' "${fixtures}/next.json" >"${record}"; unread "nor a last launch before its first"
+      sed 's/2026-12-08T/2026-02-30T/g' "${fixtures}/next.json" >"${record}"; unread "nor a date that is none"
+      sed 's/2026-12-08T12:00:00.123456789Z/0001-01-01T00:00:00Z/g' "${fixtures}/next.json" >"${record}"; unread "nor the zero time"
+      sed 's/Z"/+00:00"/g' "${fixtures}/next.json" >"${record}"; unread "nor a time the node does not write"
+      cp "${fixtures}/soon.json" "${record}"
+      fbstep "the episode mailed is not mailed again once it reads" 1796814000 3 '2026-12-07T13:00:00Z 2026-12-07T13:00:00Z 1796724060 '
+      printf '{' >"${record}"
+      fbstep "a record unreadable again is mailed again" 1796814000 4 'unreadable 2026-12-07T13:00:00Z 1796724060 '
       rm -f "${record}"
-      fbstep "and it ends" 3 ' 2026-12-08T12:00:00.123456789Z '
+      fbstep "and going from unreadable to none mails nothing" 1796814000 4 ' 2026-12-07T13:00:00Z 1796724060 '
+      cp "${fixtures}/next.json" "${record}"
+      fbstep "an episode more than a day after the mail is mailed" 1796814300 5 '2026-12-08T12:00:00.123456789Z 2026-12-08T12:00:00.123456789Z 1796814300 '
+      rm -f "${record}"
+      fbstep "and ends" 1796814600 5 ' 2026-12-08T12:00:00.123456789Z 1796814300 '
       cp "${fixtures}/later.json" "${record}"
+      printf '%s\n' 1796904000 >"${LOCAL}/now"
       touch "${LOCAL}/rootpoolmailfail"
       if sh "${root}/at80.sh" 2>"${LOCAL}/rootpool.err"; then echo 'a run whose root pool mail failed succeeded' >&2; exit 1; fi
-      grep -q 'the next run sends it again' "${LOCAL}/rootpool.err"
-      if [ "$(fallbacks)" != 3 ] || [ "$(fallback_state)" != ' 2026-12-08T12:00:00.123456789Z ' ]; then
+      grep -q 'root pool.s store fallback mail could not be sent; the next run sends it again' "${LOCAL}/rootpool.err"
+      if [ "$(fallbacks)" != 5 ] || [ "$(fallback_state)" != ' 2026-12-08T12:00:00.123456789Z 1796814300 ' ]; then
           echo "a failed root pool mail published [$(fallback_state)] with $(fallbacks) mails" >&2; exit 1
       fi
       rm -f "${LOCAL}/rootpoolmailfail"
-      fbstep "so the next run mails it" 4 '2026-12-10T09:00:00Z 2026-12-10T09:00:00Z '
+      fbstep "so the next run mails it" 1796904300 6 '2026-12-10T09:00:00Z 2026-12-10T09:00:00Z 1796904300 '
       rm -f "${record}"
-      fbstep "and a launch on the pool ends it" 4 ' 2026-12-10T09:00:00Z '
+      fbstep "and a launch on the pool ends it" 1796904600 6 ' 2026-12-10T09:00:00Z 1796904300 '
+      rm -f "${LOCAL}/now"
+      # A STATE ANOTHER VERSION WROTE is read as none, its lines read as this one's would
+      # say the episode was mailed: it is mailed again once.
+      printf '# billet root pool fallback: the episode seen, then the episode last mailed\n2026-12-10T09:00:00Z\n2026-12-10T09:00:00Z\n' >"${root}/at80/rootpool.last"
+      cp "${fixtures}/later.json" "${record}"
+      fbstep "a state under another marker is none" 1796904600 7 '2026-12-10T09:00:00Z 2026-12-10T09:00:00Z 1796904600 '
+      rm -f "${record}"
+      fbstep "and a launch on the pool ends that" 1796904600 7 ' 2026-12-10T09:00:00Z 1796904600 '
       rm -rf "${root}/class/nvme1"
       : >"${MAILLOG}"; : >"${LOCAL}/calls"
       printf '%s\n' "${ok}" >"${HEALTH}"; printf '%s\n' "${worn}" >"${DEVICES}"
