@@ -160,12 +160,8 @@ func countsFor(g *webauth.Grant, q statsQuery, read windowRead[[]alloc.JobStateC
 			continue
 		}
 
-		state := jobStateOf(c.Result, c.Concluded, c.Started)
-		result := ""
-		if state == JobFinished {
-			result = c.Result
-		}
-		byState[[2]string{state, result}] += c.Jobs
+		// A RESULT IS ONLY A FINISHED JOB'S: by the one rule, a job with a result is finished.
+		byState[[2]string{jobStateOf(c.Result, c.Concluded, c.Started), c.Result}] += c.Jobs
 		out.Jobs += c.Jobs
 	}
 

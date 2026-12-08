@@ -9,6 +9,77 @@ import (
 	"context"
 )
 
+const countJobStates = `-- name: CountJobStates :many
+SELECT COALESCE(h.repo, '') AS repo, h.tier, h.result,
+       CAST(CASE WHEN COALESCE(h.conclusion, '') = '' THEN 0 ELSE 1 END AS BIGINT) AS concluded,
+       CAST(CASE WHEN COALESCE(h.started_at, '') = '' THEN 0 ELSE 1 END AS BIGINT) AS started,
+       CAST(COUNT(*) AS BIGINT) AS jobs
+  FROM job_history h
+ WHERE h.queued_at >= CAST($1 AS TEXT)
+   AND h.queued_at < CAST($2 AS TEXT)
+ GROUP BY COALESCE(h.repo, ''), h.tier, h.result,
+          CASE WHEN COALESCE(h.conclusion, '') = '' THEN 0 ELSE 1 END,
+          CASE WHEN COALESCE(h.started_at, '') = '' THEN 0 ELSE 1 END
+ ORDER BY 1, 2, 3, 4, 5
+ LIMIT CAST($3 AS BIGINT)
+`
+
+type CountJobStatesParams struct {
+	Since   string
+	Until   string
+	MaxRows int64
+}
+
+type CountJobStatesRow struct {
+	Repo      string
+	Tier      string
+	Result    string
+	Concluded int64
+	Started   int64
+	Jobs      int64
+}
+
+// How many jobs billet was assigned in [@since, @until), every repository's, by
+// repository, tier, GitHub's result, and whether a lease's end and a start are
+// recorded: the columns a job's state is worded from (internal/api's jobState),
+// counted here and worded there, so there is one rule. At most @max_rows groups.
+//
+// WINDOWED ON queued_at, as ListJobSummaries is, so a count and the list over
+// the same window are over the same jobs. NOT BY WORKFLOW: a workflow's ref
+// carries its branch, and a window of pull requests would be a group each.
+//
+// THE REPOSITORY IS COMPARED IN GO, without case, by the caller that decides
+// who may see each group, as the list compares it.
+func (q *Queries) CountJobStates(ctx context.Context, arg CountJobStatesParams) ([]CountJobStatesRow, error) {
+	rows, err := q.db.QueryContext(ctx, countJobStates, arg.Since, arg.Until, arg.MaxRows)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []CountJobStatesRow
+	for rows.Next() {
+		var i CountJobStatesRow
+		if err := rows.Scan(
+			&i.Repo,
+			&i.Tier,
+			&i.Result,
+			&i.Concluded,
+			&i.Started,
+			&i.Jobs,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listJobSummaries = `-- name: ListJobSummaries :many
 
 SELECT h.lease_id, h.tier, COALESCE(h.node, '') AS node, COALESCE(h.repo, '') AS repo,

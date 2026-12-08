@@ -9,14 +9,18 @@ import { aJob, aJobRecord } from "./fixtures";
 const now = new Date("2026-12-07T12:00:00.250Z");
 
 // A control plane that answers what a test stages for a path and its query, and says what it was
-// asked, in order.
+// asked, in order. The counts the list reads beside it are kept apart, in counted, and answered
+// none unless a test stages them.
 function aControlPlane() {
   const asked: URL[] = [];
-  const staged: { match: (u: URL) => boolean; status: number; body: unknown; held?: Promise<void> }[] = [];
+  const counted: URL[] = [];
+  const staged: { match: (u: URL) => boolean; status: number; body: unknown; held?: Promise<void> }[] = [
+    { match: counts, status: 200, body: { window: "7d", since: "", until: "", partial: false, jobs: 0, states: [] } },
+  ];
 
   const fetchImpl = (async (req: Request) => {
     const url = new URL(req.url);
-    asked.push(url);
+    (counts(url) ? counted : asked).push(url);
     const hit = [...staged].reverse().find((s) => s.match(url));
     const out = hit ?? { status: 404, body: { error: { code: "not_found", message: "nothing staged" } } };
     if (hit?.held) {
@@ -28,6 +32,7 @@ function aControlPlane() {
 
   return {
     asked,
+    counted,
     stage: (match: (u: URL) => boolean, status: number, body: unknown) => staged.push({ match, status, body }),
     // hold stages an answer that is sent only once its release is called.
     hold: (match: (u: URL) => boolean, status: number, body: unknown) => {
@@ -44,6 +49,10 @@ function aControlPlane() {
 }
 
 const list = (u: URL) => u.pathname === "/api/v1/jobs";
+// counts is declared as a function so the control plane above may name it before this line runs.
+function counts(u: URL) {
+  return u.pathname === "/api/v1/jobs/counts";
+}
 const settle = () => act(async () => {});
 
 describe("the jobs list", () => {
@@ -182,7 +191,9 @@ describe("the jobs list", () => {
     expect(last.has("cursor")).toBe(false);
 
     release();
-    await waitFor(() => expect(answered).toBe(3));
+    // THE LIST'S THREE ANSWERS, beside each of the counts read with its two loads.
+    await waitFor(() => expect(answered).toBe(3 + cp.counted.length));
+    expect(cp.counted).toHaveLength(2);
     await settle();
     expect(screen.queryByText("stale")).toBeNull();
     expect(screen.queryByText("Could not tell")).toBeNull();

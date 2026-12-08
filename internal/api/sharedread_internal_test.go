@@ -35,7 +35,7 @@ func TestASharedReadEndsAtItsOwnBound(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := newSharedRead[int](time.Now, time.Minute, 5*time.Minute, 30, 4, 30*time.Second)
 		begun := time.Now()
-		_, err := s.read(context.Background(), "7d", time.Hour,
+		_, err := s.read(t.Context(), "7d", time.Hour,
 			func(ctx context.Context, _, _ time.Time) (int, bool, error) {
 				<-ctx.Done()
 

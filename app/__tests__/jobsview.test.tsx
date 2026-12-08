@@ -2,15 +2,27 @@ import { act, fireEvent, render, screen } from "@testing-library/react-native";
 import { View } from "react-native";
 
 import { answer, newApi } from "../src/api/client";
-import { JobsScreen, runsOf, runWords, shortSha } from "../src/screens/jobs";
+import { countsByKind, JobsScreen, runsOf, runWords, shortSha } from "../src/screens/jobs";
 import { figure, spanTop, WaitRunBar } from "../src/ui/charts";
 import { aJob } from "./fixtures";
 
 const now = new Date("2026-12-07T12:00:00Z");
 
-function aControlPlane(body: unknown) {
-  const fetchImpl = (async () =>
-    new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } })) as unknown as typeof fetch;
+const noCounts = { window: "7d", since: "", until: "", partial: false, jobs: 0, states: [] };
+
+// aControlPlane answers the list with body, and the counts beside it with counts (none by
+// default, or a status and a body), saying in counted each counts request it was asked.
+function aControlPlane(body: unknown, counts: { status: number; body: unknown } = { status: 200, body: noCounts }, counted: URL[] = []) {
+  const fetchImpl = (async (req: Request) => {
+    const url = new URL(req.url);
+    if (url.pathname === "/api/v1/jobs/counts") {
+      counted.push(url);
+
+      return new Response(JSON.stringify(counts.body), { status: counts.status, headers: { "Content-Type": "application/json" } });
+    }
+
+    return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+  }) as unknown as typeof fetch;
 
   return newApi("https://billet.example.com", fetchImpl);
 }
@@ -191,5 +203,74 @@ describe("a job's wait and run, drawn", () => {
     await act(async () => {});
     expect(screen.getByText("Run 42, attempt 1")).toBeTruthy();
     expect(screen.getByText(/Grouped from the jobs loaded here/)).toBeTruthy();
+  });
+});
+
+describe("the jobs' counts", () => {
+  const someCounts = {
+    window: "7d",
+    since: "2026-11-30T12:00:00Z",
+    until: "2026-12-07T12:00:00Z",
+    partial: false,
+    jobs: 12,
+    states: [
+      { state: "finished", result: "succeeded", jobs: 6 },
+      { state: "waiting", result: "", jobs: 2 },
+      { state: "finished", result: "failed", jobs: 2 },
+      { state: "finished", result: "canceled", jobs: 1 },
+      { state: "finished", result: "skipped", jobs: 1 },
+    ],
+  };
+
+  it("sums the API's states by the list's marks, what needs a look first, a result it does not know never a success", () => {
+    expect(countsByKind(someCounts)).toEqual([
+      ["failed", 2],
+      ["waiting", 2],
+      ["ok", 6],
+      ["cancelled", 1],
+      ["unknown", 1],
+    ]);
+    expect(countsByKind({ ...someCounts, states: null })).toEqual([]);
+  });
+
+  it("are asked for the list's repository, tier and window, and said in words beside the list", async () => {
+    const counted: URL[] = [];
+    const api = aControlPlane({ jobs: [aJob({ lease: lease(1), job_name: "test" })], next_cursor: "" }, { status: 200, body: someCounts }, counted);
+    await render(<JobsScreen api={api} ask={(c) => answer(c)} now={() => now} />);
+    await screen.findByText("12 jobs assigned in the last 7 days");
+    expect(screen.getByText("2 failed")).toBeTruthy();
+    expect(screen.getByText("6 succeeded")).toBeTruthy();
+    expect(screen.getByText("1 with a result not known")).toBeTruthy();
+    expect(screen.queryByText(/At least/)).toBeNull();
+    expect(screen.queryByText(/every workflow/)).toBeNull();
+    expect(counted.map((u) => u.search)).toEqual(["?window=7d"]);
+
+    await fireEvent.changeText(screen.getByLabelText("Repository"), "acme/web");
+    await fireEvent.changeText(screen.getByLabelText("Workflow"), "acme/web/.github/workflows/ci.yml");
+    await fireEvent.changeText(screen.getByLabelText("Tier"), "large");
+    await fireEvent.press(screen.getByRole("button", { name: "1" }));
+    await fireEvent.press(screen.getByRole("button", { name: "Show" }));
+    await screen.findByText("12 jobs assigned in the last day");
+    expect(counted.map((u) => u.search)[1]).toBe("?window=24h&repository=acme%2Fweb&tier=large");
+    expect(screen.getByText(/Counts are of every workflow; the list below is narrowed to one\./)).toBeTruthy();
+  });
+
+  it("say a count over more than one read takes as at least what it says", async () => {
+    const api = aControlPlane({ jobs: [], next_cursor: "" }, { status: 200, body: { ...someCounts, partial: true } });
+    await render(<JobsScreen api={api} ask={(c) => answer(c)} now={() => now} />);
+    await screen.findByText("At least 12 jobs assigned in the last 7 days");
+    expect(screen.getByText(/each is at least what it says/)).toBeTruthy();
+  });
+
+  it("that could not be read are said as could-not-tell, and the list is shown all the same", async () => {
+    const api = aControlPlane(
+      { jobs: [aJob({ lease: lease(1), job_name: "test" })], next_cursor: "" },
+      { status: 503, body: { error: { code: "unavailable", message: "the jobs could not be read; try again" } } },
+    );
+    await render(<JobsScreen api={api} ask={(c) => answer(c)} now={() => now} />);
+    await screen.findByText("test");
+    expect(await screen.findByText("Could not tell")).toBeTruthy();
+    expect(screen.getByText("the jobs could not be read; try again")).toBeTruthy();
+    expect(screen.queryByText(/jobs assigned in/)).toBeNull();
   });
 });

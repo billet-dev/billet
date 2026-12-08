@@ -7,7 +7,7 @@ import { Pressable, StyleSheet, Text, useWindowDimensions, View } from "react-na
 
 import type { Api } from "../api/client";
 import { Refusal } from "../api/client";
-import { durationWords, refWords, runUrl, stateWord, windowOf, windows, workflowOf, type Job } from "../jobs/words";
+import { durationWords, refWords, runUrl, stateWord, when, windowOf, windows, workflowOf, type Job } from "../jobs/words";
 import { spanTop, WaitRunBar } from "../ui/charts";
 import { Body, Button, Choice, colors, Input, Loading, OutLink, Refused, Row, Screen, Title } from "../ui/kit";
 import { useLoad } from "../ui/load";
@@ -75,6 +75,24 @@ export function JobsScreen({ api, ask, now = () => new Date() }: { api: Api; ask
 
     return { jobs: page.jobs ?? [], cursor: page.next_cursor, short: (page.jobs ?? []).length < pageSize };
   }, [asked]);
+
+  // THE COUNTS OF THE SAME JOBS, read beside the list and never in its way: a count that cannot
+  // be read is said under the filters, and the list is shown whatever became of it.
+  const [counts, recount] = useLoad(
+    () =>
+      ask(
+        api.GET("/api/v1/jobs/counts", {
+          params: {
+            query: {
+              window: countsWindow[asked.filters.days] ?? "7d",
+              ...(asked.filters.repository ? { repository: asked.filters.repository } : {}),
+              ...(asked.filters.tier ? { tier: asked.filters.tier } : {}),
+            },
+          },
+        }),
+      ),
+    [asked],
+  );
 
   const apply = () => {
     const filters = { ...draft, repository: draft.repository.trim(), workflow: draft.workflow.trim(), tier: draft.tier.trim() };
@@ -154,6 +172,10 @@ export function JobsScreen({ api, ask, now = () => new Date() }: { api: Api; ask
         </View>
       </View>
 
+      {counts.state === "ok" ? (
+        <CountsStrip counts={counts.value} days={asked.filters.days} byWorkflow={asked.filters.workflow !== ""} />
+      ) : null}
+      {counts.state === "refused" ? <Refused refusal={counts.refusal} retry={recount} /> : null}
       {first.state === "loading" ? <Loading /> : null}
       {first.state === "refused" ? <Refused refusal={first.refusal} retry={reload} /> : null}
       {pages ? <JobListView pages={pages} view={view} onView={setView} /> : null}
@@ -162,6 +184,53 @@ export function JobsScreen({ api, ask, now = () => new Date() }: { api: Api; ask
         <Button title={moreBusy ? "Reading…" : "More"} disabled={moreBusy} onPress={loadMore} />
       ) : null}
     </Screen>
+  );
+}
+
+// countsWindow is the counts' window for the days the list was asked over.
+export const countsWindow: Record<string, string> = { "1": "24h", "7": "7d", "30": "30d" };
+
+// countOrder is the order a count's kinds are said in: what needs a look first.
+const countOrder: StatusKind[] = ["failed", "running", "waiting", "ok", "cancelled", "ended", "unknown"];
+
+export type Counts = { since: string; until: string; partial: boolean; jobs: number; states: { state: string; result: string; jobs: number }[] | null };
+
+// countsByKind is a count's jobs by the mark the list gives each, in countOrder; a kind no job
+// is in is left out.
+export function countsByKind(c: Counts): [StatusKind, number][] {
+  const by = new Map<StatusKind, number>();
+  for (const s of c.states ?? []) {
+    const k = jobStatus(s.state, s.result);
+    by.set(k, (by.get(k) ?? 0) + s.jobs);
+  }
+  const order = [...countOrder, ...[...by.keys()].filter((k) => !countOrder.includes(k))];
+
+  return order.filter((k) => by.has(k)).map((k) => [k, by.get(k)!]);
+}
+
+function CountsStrip({ counts, days, byWorkflow }: { counts: Counts; days: string; byWorkflow: boolean }) {
+  const kinds = countsByKind(counts);
+  const span = days === "1" ? "the last day" : `the last ${days} days`;
+
+  return (
+    <View style={styles.countsStrip}>
+      <View style={styles.countsLine}>
+        <Text style={styles.countsTotal}>
+          {`${counts.partial ? "At least " : ""}${counts.jobs} ${counts.jobs === 1 ? "job" : "jobs"} assigned in ${span}`}
+        </Text>
+        {kinds.map(([k, n]) => (
+          <View key={k} style={styles.count}>
+            <StatusMark kind={k} />
+            <Text style={styles.detail}>{`${n} ${countWords[k]}`}</Text>
+          </View>
+        ))}
+      </View>
+      <Text style={styles.detail}>
+        {`Counted as of ${when(counts.until)}, shared for a minute.`}
+        {counts.partial ? " The window held more than one count reads, so each is at least what it says." : ""}
+        {byWorkflow ? " Counts are of every workflow; the list below is narrowed to one." : ""}
+      </Text>
+    </View>
   );
 }
 
@@ -433,4 +502,7 @@ const styles = StyleSheet.create({
   groupTitle: { gap: 2 },
   counts: { flexDirection: "row", flexWrap: "wrap", gap: space.m, alignItems: "center" },
   count: { flexDirection: "row", gap: 4, alignItems: "center" },
+  countsStrip: { gap: 4 },
+  countsLine: { flexDirection: "row", flexWrap: "wrap", gap: space.m, alignItems: "center" },
+  countsTotal: { fontSize: type.body, fontWeight: "600", color: colors.text },
 });
