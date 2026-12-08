@@ -28,6 +28,7 @@ import (
 	"github.com/junioryono/billet/internal/node"
 	"github.com/junioryono/billet/internal/nodeapi"
 	"github.com/junioryono/billet/internal/provider"
+	"github.com/junioryono/billet/internal/realsandbox"
 	"github.com/junioryono/billet/internal/regularfile"
 	"github.com/junioryono/billet/internal/workspace"
 	"github.com/junioryono/billet/internal/workspacectl"
@@ -550,10 +551,7 @@ func TestRealFirecrackerAGuestMountsItsEFSHomeThroughItsNode(t *testing.T) {
 
 		// NOTHING OF THE RUN LEFT IN THE POOL, or the test says so: listed on a context of its
 		// own, since the test's is cancelled by now.
-		args := []string{"--id", env.ceph.User, "--format", "json", "ls", env.ceph.CachePool}
-		if env.ceph.KeyringPath != "" {
-			args = append([]string{"--keyring", env.ceph.KeyringPath}, args...)
-		}
+		args := append(realsandbox.CephArgs(env.ceph), "--format", "json", "ls", env.ceph.CachePool)
 
 		listed, err := exec.CommandContext(ctx, env.sandbox.RBD, args...).Output()
 

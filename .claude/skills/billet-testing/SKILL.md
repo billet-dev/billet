@@ -47,6 +47,7 @@ Each invariant below is one line here and stated in full, with the incident or m
 - **A test that changes routes and sysctls runs in a network namespace that is thrown away.**
 - **A test that enters a namespace makes its sockets on the thread that entered it, puts that thread back, and remounts sysfs when it reads devices.**
 - **A real Firecracker test on a shared host runs itself in a sandbox, never beside the node (#1254, #1257).**
+- **A real test writes only to a throwaway Ceph cluster, never production's (#1663, #1701).**
 - **PostgreSQL is tested against a real server or not at all.**
 - **Coverage is a signal, not a goal.**
 - **A benchmark measures the ledger the run exercises, and a change to the hot paths shows its numbers before and after.**

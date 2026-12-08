@@ -618,7 +618,8 @@ func returnsFalse(fn *ast.FuncDecl, ret *ast.ReturnStmt) bool {
 
 // quietCall says a call's function, as written, is known to leave the host alone: the test's
 // own skips, logs and temporary directory, reads of the environment, a file's status and an
-// executable's path, pure packages' functions, a builtin, or a configuration's normalisation.
+// executable's path, pure packages' functions, a builtin, a configuration's normalisation, or
+// the Ceph guard.
 // pkgs are the names the package's files import by, which tell a package's function from a
 // method.
 func quietCall(c string, pkgs map[string]bool) bool {
@@ -636,7 +637,10 @@ func quietCall(c string, pkgs map[string]bool) bool {
 			"strings.HasPrefix", "strings.HasSuffix", "strings.Contains", "strings.Split", "strings.TrimPrefix",
 			"fmt.Sprintf", "fmt.Sprint", "fmt.Errorf", "errors.Is", "errors.New", "filepath.Join", "strconv.Atoi",
 			"strconv.Itoa", "netip.MustParseAddr", "netip.MustParsePrefix", "netip.ParseAddr", "netip.ParsePrefix",
-			"slices.Contains", "time.Now", "time.Since", "config.DefaultHomesUser"}, c)
+			"slices.Contains", "time.Now", "time.Since", "config.DefaultHomesUser",
+			// THE CEPH GUARD reads the environment and the host's configuration and asks a
+			// cluster its fsid, changing nothing of the host's (#1701).
+			"realsandbox.Ceph", "realsandbox.Homes"}, c)
 	case pkg == "t" || pkg == "tb":
 		return slices.Contains([]string{"Helper", "Skip", "Skipf", "SkipNow", "Log", "Logf", "Fatal", "Fatalf",
 			"Error", "Errorf", "Name", "TempDir", "Context", "Setenv", "Deadline", "Failed", "Skipped"}, name)

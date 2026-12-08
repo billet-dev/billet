@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/junioryono/billet/internal/config"
+	"github.com/junioryono/billet/internal/realsandbox"
 )
 
 // A CLONE IN THE TRASH CARRYING A CAPTURE GENERATION, ON A REAL CLUSTER (#1282), through the client
@@ -41,13 +42,13 @@ func TestARealTrashedClonesGenerationIsSettledByAClaim(t *testing.T) {
 	}
 
 	bin := os.Getenv("BILLET_CEPH_RBD")
-	cfg := config.CephConfig{User: os.Getenv("BILLET_CEPH_USER"), CachePool: os.Getenv("BILLET_CEPH_CACHE_POOL"),
-		ImagePool: os.Getenv("BILLET_CEPH_IMAGE_POOL")}
+	// NEVER PRODUCTION'S CLUSTER OR POOLS (#1701), refused before anything is made.
+	cfg := realsandbox.Ceph(t, realsandbox.StoreCeph)
 
 	must := func(args ...string) string {
 		t.Helper()
 
-		out, err := realRBD(t.Context(), bin, cfg.User, args...)
+		out, err := realRBD(t.Context(), bin, cfg, args...)
 		if err != nil {
 			t.Fatalf("rbd %v: %v: %s", args, err, out)
 		}
@@ -107,7 +108,7 @@ func TestARealTrashedClonesGenerationIsSettledByAClaim(t *testing.T) {
 
 		if listed {
 			// GONE SINCE THE LISTING, to the live node's purge, is gone too.
-			out, err := realRBD(t.Context(), bin, cfg.User, "--format", "json", "snap", "ls", "--all", "-p",
+			out, err := realRBD(t.Context(), bin, cfg, "--format", "json", "snap", "ls", "--all", "-p",
 				cfg.CachePool, "--image-id", id)
 
 			var left []claimSnapshot
@@ -129,7 +130,7 @@ func TestARealTrashedClonesGenerationIsSettledByAClaim(t *testing.T) {
 
 		// DELETED BY ITS ID, by this test or, first, by the live node's purge: gone either way, on
 		// the trash's listing.
-		_, rmErr := realRBD(t.Context(), bin, cfg.User, "trash", "rm", cfg.CachePool+"/"+id)
+		_, rmErr := realRBD(t.Context(), bin, cfg, "trash", "rm", cfg.CachePool+"/"+id)
 		if slices.ContainsFunc(realTrashEntries(t.Context(), t, bin, cfg), func(e cacheTrashImage) bool {
 			return e.ID == id
 		}) {
@@ -193,7 +194,7 @@ func TestARealTrashedClonesGenerationIsSettledByAClaim(t *testing.T) {
 func realTrashEntries(ctx context.Context, t *testing.T, bin string, cfg config.CephConfig) []cacheTrashImage {
 	t.Helper()
 
-	out, err := realRBD(ctx, bin, cfg.User, "--format", "json", "trash", "ls", cfg.CachePool)
+	out, err := realRBD(ctx, bin, cfg, "--format", "json", "trash", "ls", cfg.CachePool)
 	if err != nil {
 		t.Fatalf("list the trash: %v", err)
 	}
@@ -215,7 +216,7 @@ func realRemoveByID(t *testing.T, bin string, cfg config.CephConfig, id string, 
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 3*time.Minute)
 	defer cancel()
 
-	rbd := func(args ...string) ([]byte, error) { return realRBD(ctx, bin, cfg.User, args...) }
+	rbd := func(args ...string) ([]byte, error) { return realRBD(ctx, bin, cfg, args...) }
 
 	for _, e := range realTrashEntries(ctx, t, bin, cfg) {
 		if e.ID == id && slices.Contains(names, e.Name) {
