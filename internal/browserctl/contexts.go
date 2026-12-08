@@ -241,11 +241,9 @@ func (r *Requests) contextStartOnce(ctx context.Context, req StartRequest, c bro
 		return browser.Session{}, ErrNoGolden
 	}
 
-	if permanent := permanentAnswer(tried); permanent != nil {
-		return browser.Session{}, permanent
-	}
-
-	return browser.Session{}, errors.Join(tried...)
+	// THE FRESH START'S ANSWER, one function for both walks (#1726): the walk ended on the last
+	// golden's want of room.
+	return browser.Session{}, walkAnswer(tried[len(tried)-1], tried)
 }
 
 // contextChoices is the identity a session off its context's pin asks, learning: the
