@@ -32,7 +32,7 @@
 #     postgres-profile) when the collection, deploy/, ci.yml, internal/ops/host or the
 #     scripts that run them changed against BASE; and when its host role or its tests
 #     did, CI's host-lifecycle retirement shards parity-basic, parity-negative,
-#     parity-network and resume, side by side under the heavy lock, and host-upgrade-order
+#     parity-network and resume, one after another under the heavy lock, and host-upgrade-order
 #     (THE HOST ROLE'S SHARDS).
 # golangci-lint and sqlc are held to their pins: either one at another version fails
 # the run, and neither lint.sh nor sqlc diff is then asked for a verdict.
@@ -576,7 +576,7 @@ fi
 # collection's pin where the scenarios look for it (PREMERGE_ANSIBLE_COLLECTIONS, by
 # default the user's and the system's: billet-testenv keeps one under
 # /usr/share/ansible/collections for every account); either missing fails the run,
-# naming it. The shards run under PREMERGE_HEAVY_LOCK, waited for at most
+# naming it. Each shard runs under PREMERGE_HEAVY_LOCK, waited for at most
 # PREMERGE_HEAVY_WAIT, since each builds billet and starts plays case after case.
 host_role_shards() {
 	if [ -z "$hostrole_diff$hostrole_new" ]; then
@@ -607,31 +607,27 @@ host_role_shards() {
 		return 0
 	fi
 
-	# SIDE BY SIDE, AS CI'S GROUPS RUN THEM, under one hold of the heavy lock: one after
-	# another they took 1239, 748, 1756 and 644 seconds on billet-testenv (2026-12-08),
-	# about 74 minutes added to the run. Each writes into a log of its own, said whole
-	# after all of them, one step each; a shard whose run could not start is a failure.
-	local shard shards_dir
-	if ! shards_dir=$(mktemp -d "${TMPDIR:-/tmp}/premerge-shards.XXXXXX"); then
-		failed+=("the collection's retirement shards")
-		return 0
-	fi
+	# ONE AFTER ANOTHER, each under the heavy lock: side by side on one host, two of the
+	# four failed with every task of their plays passed, where one after another all four
+	# pass (2026-12-08). They took 1239, 748, 1756 and 644 seconds there, about 74
+	# minutes, and the run says so before it starts them, so a quiet hour is not taken
+	# for a hung gate.
+	say "the host role or the collection's tests changed: running CI's host-lifecycle retirement shards (parity-basic, parity-negative, parity-network, resume) one after another, which took about 74 minutes on billet-testenv"
 
-	heavy "$here/run-shards.sh" "$shards_dir" "$here/scenario.sh" parity-basic parity-negative parity-network resume
-
+	local shard report
 	for shard in parity-basic parity-negative parity-network resume; do
-		step "the collection's retirement $shard" shard_said "$shards_dir" "$shard"
+		if ! report=$(mktemp "${TMPDIR:-/tmp}/premerge-retirement-$shard.XXXXXX"); then
+			failed+=("the collection's retirement $shard")
+			continue
+		fi
+
+		step "the collection's retirement $shard" heavy env -u RUNNER_NAME BILLET_GATE_REQUIRE_ROOT=1 \
+			BILLET_GATE_ONLY=retirement BILLET_GATE_SKIP=retirement-request BILLET_RETIREMENT_SHARD="$shard" \
+			BILLET_RETIREMENT_REPORT="$report" "$here/scenario.sh" converge-guard-check
+		rm -f "$report"
 	done
-	rm -rf "$shards_dir"
 
 	step "the collection's host-upgrade-order" "$here/scenario.sh" host-upgrade-order
-}
-
-# shard_said prints what a shard run by run-shards.sh wrote, and answers its status: a
-# shard with no status was never run, or never finished, and fails.
-shard_said() { # dir shard
-	cat "$1/$2.log" 2>/dev/null
-	[ -f "$1/$2.status" ] && [ "$(cat "$1/$2.status")" = 0 ]
 }
 
 # heavy runs a command under PREMERGE_HEAVY_LOCK, waited for at most PREMERGE_HEAVY_WAIT
