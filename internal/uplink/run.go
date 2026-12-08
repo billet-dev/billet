@@ -261,8 +261,8 @@ func rememberer(log *slog.Logger, ctl *Controller, at nic) func(upMbit, downMbit
 		err := writeLearned(learned{Format: learnedFormat, Iface: at.iface, Index: at.index, Addr: addr,
 			Boot: at.boot,
 			At:   time.Now(),
-			Up:   learnedRate{Max: ctl.Up.Max, Rate: upMbit, Limit: ctl.Up.Limit},
-			Down: learnedRate{Max: ctl.Down.Max, Rate: downMbit, Limit: ctl.Down.Limit}})
+			Up:   learnedOf(ctl.Up, upMbit),
+			Down: learnedOf(ctl.Down, downMbit)})
 		if err != nil && !told {
 			told = true
 			log.Warn("could not record the rates for the next run to resume; it will start as one with nothing "+

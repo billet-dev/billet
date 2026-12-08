@@ -58,11 +58,25 @@ func thisNIC(iface string) nic {
 const learnedFormat = 1
 
 // learnedRate is one direction's rate, the ceiling it was learned under, and its
-// Limit, zero when no cut had found the line.
+// Limit, zero when no cut had found the line; and how often a loss and a delay
+// showed while it filled its line and while it was quiet (account), which a run
+// would otherwise take hours to learn again, cutting for the line's own loss
+// until it had. Absent in a record from before them, which resumes them as
+// nothing counted, could-not-tell; and a shaper from before them reads the rest
+// of a record that has them, so neither way changes the format.
 type learnedRate struct {
-	Max   float64 `json:"max_mbit"`
-	Rate  float64 `json:"rate_mbit"`
-	Limit float64 `json:"limit_mbit,omitempty"`
+	Max   float64  `json:"max_mbit"`
+	Rate  float64  `json:"rate_mbit"`
+	Limit float64  `json:"limit_mbit,omitempty"`
+	Loss  *account `json:"loss,omitempty"`
+	Delay *account `json:"delay,omitempty"`
+}
+
+// learnedOf is what a run records of d, with rate the rate CAKE holds.
+func learnedOf(d Direction, rate float64) learnedRate {
+	loss, delay := d.loss, d.delay
+
+	return learnedRate{Max: d.Max, Rate: rate, Limit: d.Limit, Loss: &loss, Delay: &delay}
 }
 
 // LearnedFile is where the rates are kept: under the unit's StateDirectory,
@@ -192,6 +206,16 @@ func (r learnedRate) resume(d *Direction, near float64) {
 	if usable(r.Limit) {
 		d.Limit = r.Limit
 		d.Rate = clamp(min(d.Rate, near*r.Limit), d.Max)
+	}
+
+	// AN ACCOUNT THIS SHAPER COULD NOT HAVE WRITTEN IS NOTHING COUNTED, which
+	// cuts for every signal as a run that has counted nothing does.
+	if r.Loss != nil && r.Loss.valid() {
+		d.loss = *r.Loss
+	}
+
+	if r.Delay != nil && r.Delay.valid() {
+		d.delay = *r.Delay
 	}
 }
 

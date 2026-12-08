@@ -167,6 +167,19 @@ type Params struct {
 	ProbeEvery time.Duration
 	// PeakWindow is how long a direction's peak throughput is remembered.
 	PeakWindow time.Duration
+	// Correlation, AccountHalfLife, QuietNeed and QuietHits decide whether a
+	// signal is this host's (account.caused): it is, and cuts, unless the rounds a
+	// direction was quiet in show it at least a Correlation-th as often as those
+	// it filled its line in, over a record that halves every AccountHalfLife of
+	// rounds, once it holds QuietNeed of quiet rounds and QuietHits of them that
+	// showed it. Short of that it cannot tell, and cuts as it always did.
+	Correlation     float64
+	AccountHalfLife time.Duration
+	QuietNeed       time.Duration
+	QuietHits       float64
+	// Persist is how long a delay must hold, in rounds in a row, before it is a
+	// queue a cut may be taken on: past the widest blip an access line shows.
+	Persist time.Duration
 }
 
 // DefaultParams are cake-autorate's defaults where they carry over (a window
@@ -196,6 +209,12 @@ func DefaultParams() Params {
 		ProbeRaise: 1.02,
 		ProbeEvery: 10 * time.Second,
 		PeakWindow: time.Minute,
+
+		Correlation:     2,
+		AccountHalfLife: 6 * time.Hour,
+		QuietNeed:       30 * time.Minute,
+		QuietHits:       3,
+		Persist:         time.Second,
 	}
 }
 
@@ -260,6 +279,28 @@ const (
 	CauseDelayAndLoss
 )
 
+// with is c and o together: a delay and a loss are both.
+func (c Cause) with(o Cause) Cause {
+	delay := c == CauseDelay || c == CauseDelayAndLoss || o == CauseDelay || o == CauseDelayAndLoss
+	loss := c == CauseLoss || c == CauseDelayAndLoss || o == CauseLoss || o == CauseDelayAndLoss
+
+	return causeOf(delay, loss)
+}
+
+// causeOf is the cause of a cut on delay, loss or both.
+func causeOf(delay, loss bool) Cause {
+	switch {
+	case delay && loss:
+		return CauseDelayAndLoss
+	case loss:
+		return CauseLoss
+	case delay:
+		return CauseDelay
+	}
+
+	return CauseNone
+}
+
 func (c Cause) String() string {
 	switch c {
 	case CauseDelay:
@@ -303,6 +344,15 @@ type Direction struct {
 	cutGateway    measured
 	cutTally      tally
 	futile        int
+	// loss and delay are how often each signal showed while this direction filled
+	// its line and while it was quiet (account), which says whether it is this
+	// host's to cut for; lastCause is what this direction's last cut was taken on.
+	loss, delay account
+	lastCause   Cause
+	// withheld is what this direction's step would have cut on but for the
+	// accounts and Persist: a signal shown no more often while it fills its line
+	// than while it is quiet, or a delay that did not hold.
+	withheld Cause
 }
 
 // measured is one source's delay at a cut, and whether that source measured
@@ -424,8 +474,10 @@ type Controller struct {
 	Up     Direction
 	Down   Direction
 	// Cause is what the last step's cut was taken on, CauseNone when it cut
-	// nothing.
-	Cause Cause
+	// nothing; Withheld is what it would have cut on but did not, the signal
+	// being no more this host's than the line's own (account) or a delay that
+	// did not hold (Params.Persist).
+	Cause, Withheld Cause
 	// cutStall is the confirmed gateway stall the last step's cut was taken
 	// beside, for its log; not known when there was none.
 	cutStall measured
@@ -529,12 +581,18 @@ type verdict struct {
 	dropping bool
 	// gateway is what this round's gateway reading said.
 	gateway gatewayRound
-	cut     float64
+	// delayed is this round's own delay, the reflectors' past Bloat or a
+	// confirmed gateway stall, which a direction's delay account counts; held
+	// is whether the delay has shown in the last Params.Persist of rounds in a
+	// row, without which no cut is taken on it; delayCut is the cut a delay
+	// alone calls for.
+	delayed, held bool
+	delayCut      float64
 }
 
 // Step applies one observation and reports whether either rate changed.
 func (c *Controller) Step(o Observation) bool {
-	c.Cause, c.cutStall = CauseNone, measured{}
+	c.Cause, c.Withheld, c.cutStall = CauseNone, CauseNone, measured{}
 
 	if o.Interval <= 0 {
 		return false
@@ -603,15 +661,17 @@ func (c *Controller) Step(o Observation) bool {
 	// losses seen after it.
 	if upCut || downCut {
 		c.recent, c.reflectorRecent, c.losses = nil, nil, nil
+	}
 
-		switch {
-		case v.onDelay && v.onLoss:
-			c.Cause = CauseDelayAndLoss
-		case v.onLoss:
-			c.Cause = CauseLoss
-		default:
-			c.Cause = CauseDelay
+	for _, d := range []struct {
+		dir *Direction
+		cut bool
+	}{{&c.Up, upCut}, {&c.Down, downCut}} {
+		if d.cut {
+			c.Cause = c.Cause.with(d.dir.lastCause)
 		}
+
+		c.Withheld = c.Withheld.with(d.dir.withheld)
 	}
 
 	return upChanged || downChanged
@@ -679,7 +739,9 @@ func (c *Controller) judge(o Observation, g gatewayRound) verdict {
 		tally:    tallyOf(c.losses),
 		dropping: dropping,
 		gateway:  g,
-		cut:      1,
+		delayed:  reflectors || g.confirmed,
+		held:     lastAll(c.recent, p.persistRounds()),
+		delayCut: 1,
 	}
 	v.clear = o.DelayKnown && !v.refused
 	v.cleared = v.clear && !stillDelayed
@@ -687,11 +749,7 @@ func (c *Controller) judge(o Observation, g gatewayRound) verdict {
 
 	if v.onDelay {
 		queue, _ := o.queue(g)
-		v.cut = c.cutFactor(queue)
-	}
-
-	if v.onLoss {
-		v.cut = min(v.cut, p.DeepCut)
+		v.delayCut = c.cutFactor(queue)
 	}
 
 	return v
@@ -805,6 +863,16 @@ func (c *Controller) cutFactor(delay time.Duration) float64 {
 // round that counted none is a could-not-tell, and settles nothing.
 func (c *Controller) step(d *Direction, moving, other float64, v verdict, o Observation) (bool, bool) {
 	before := d.Rate
+	d.withheld = CauseNone
+
+	// EVERY ROUND THAT COUNTED A REFLECTOR IS COUNTED, in the band the rate and
+	// line it was judged against put it in, before it is judged: the round that
+	// shows a signal is one of the rounds that say whose it is.
+	if len(o.Probes) > 0 {
+		b := c.bandOf(d, moving)
+		d.loss.count(c.Params, b, o.Lost() > 0)
+		d.delay.count(c.Params, b, v.delayed)
+	}
 
 	_, cut := c.move(d, moving, other, v, o)
 	if len(o.Probes) > 0 {
@@ -881,6 +949,21 @@ func (c *Controller) move(d *Direction, moving, other float64, v verdict, o Obse
 			return false, false
 		}
 
+		// ONLY WHAT THIS HOST CAUSES IS CUT FOR (account): a loss or a delay that
+		// shows no more often while this direction fills its line than while it is
+		// quiet is the line's own, and a delay that did not hold Persist is no
+		// longer than the blips an access line shows on its own. Withheld here,
+		// past every other rule, so what is withheld is a cut that would have been
+		// taken; and before the futility count, which only a cut taken moves.
+		onDelay := v.onDelay && v.held && d.delay.caused(p)
+		onLoss := v.onLoss && d.loss.caused(p)
+
+		if !onDelay && !onLoss {
+			d.withheld = causeOf(v.onDelay, v.onLoss)
+
+			return false, false
+		}
+
 		// A CUT WHOSE EFFECT COULD NOT BE JUDGED, no source measured both then and
 		// now, still counts toward the latch, so sources that take turns cannot
 		// cut a host to the floor; but it is not proof that a cut failed.
@@ -905,8 +988,12 @@ func (c *Controller) move(d *Direction, moving, other float64, v verdict, o Obse
 		// A CUT THAT FOLLOWS ONE PROVED NOT TO HAVE HELPED IS THE DEEPEST: a gentle
 		// cut that left the queue alone may only have been too gentle for a queue
 		// that is this host's, and the latch would leave it full for good.
-		cut := v.cut
-		if failed {
+		cut := 1.0
+		if onDelay {
+			cut = v.delayCut
+		}
+
+		if onLoss || failed {
 			cut = min(cut, p.DeepCut)
 		}
 
@@ -930,7 +1017,7 @@ func (c *Controller) move(d *Direction, moving, other float64, v verdict, o Obse
 		}
 
 		d.Rate = clamp(min(d.Rate, moving)*cut, d.Max)
-		d.lastCut, d.cutSince, d.episode = o.At, true, true
+		d.lastCut, d.cutSince, d.episode, d.lastCause = o.At, true, true, causeOf(onDelay, onLoss)
 		// WHAT FLOWED IS THE LINE, FOUND FULL: the rate climbs back to near it
 		// quickly and past it only slowly, so a gateway that drops rather than
 		// queues is overrun seldom and briefly rather than at every climb. BUT
