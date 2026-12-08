@@ -130,6 +130,17 @@ async function credentials() {
   return { endpoint: endpoint.trim(), token: cacheToken.trim() };
 }
 
+// The run GitHub's GITHUB_RUN_ID names, or undefined: only where the node asks GitHub
+// first whether this job ran on a pull request, which the control plane proves against
+// this job's own runner before anything is read by it (#1720). It rides in a header, which
+// a node that does not read it ignores, where a field of the body would be refused.
+function runHint(env = process.env) {
+  const value = String(env.GITHUB_RUN_ID || "");
+  if (!/^[1-9][0-9]{0,15}$/.test(value)) return undefined;
+  const run = Number(value);
+  return Number.isSafeInteger(run) ? run : undefined;
+}
+
 async function cacheCall(endpoint, token, path, body, timeout = 120000) {
   const url = new URL(path, endpoint.endsWith("/") ? endpoint : `${endpoint}/`);
   const encoded = body === undefined ? undefined : JSON.stringify(body);
@@ -137,6 +148,7 @@ async function cacheCall(endpoint, token, path, body, timeout = 120000) {
     method: "POST",
     headers: {
       Authorization: `Bearer ${token}`,
+      ...(runHint() === undefined ? {} : { "X-Billet-Run": String(runHint()) }),
       ...(encoded === undefined ? {} : { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(encoded) }),
     },
     timeout,
@@ -144,4 +156,4 @@ async function cacheCall(endpoint, token, path, body, timeout = 120000) {
   return JSON.parse(response);
 }
 
-module.exports = { cacheCall, credentials, output, run, saveState, systemCABundles, warning };
+module.exports = { cacheCall, credentials, output, run, runHint, saveState, systemCABundles, warning };

@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/junioryono/billet/internal/alloc"
+	"github.com/junioryono/billet/internal/config"
 	"github.com/junioryono/billet/internal/dispatch"
 )
 
@@ -308,5 +309,45 @@ func TestTheDefaultBranchWritersAreGitHubsOwn(t *testing.T) {
 		if !defaultBranchWriters[event] {
 			t.Errorf("%s is missing from the writers", event)
 		}
+	}
+}
+
+// A TIER'S POLICY DECIDES WHETHER ITS JOBS ARE PROVED AT ALL (#1720): ref-scoped keeps a
+// proved authority as default-branch does, an off tier proves nothing, and another
+// repository's job is never proved for a tier's namespace, whatever its policy.
+func TestTheScopedAuthorityKeepsAProofOnlyWhereThePolicyAsksForOne(t *testing.T) {
+	t.Parallel()
+
+	proved := dispatch.CacheAuthority{Owner: "acme", Repository: "api", Proven: true, WriteOwnRef: true,
+		PublishDefault: true, Ref: "refs/pull/7/merge"}
+
+	for _, tc := range []struct {
+		name   string
+		spec   config.CacheSpec
+		proved bool
+	}{
+		{"ref-scoped", config.CacheSpec{Publish: config.CachePublishRefScoped, Owner: "acme", Repository: "api"}, true},
+		{"default-branch", config.CacheSpec{Publish: config.CachePublishDefaultBranch, Owner: "Acme", Repository: "API"},
+			true},
+		{"off", config.CacheSpec{Publish: config.CachePublishOff, Owner: "acme", Repository: "api"}, false},
+		{"trusted-only", config.CacheSpec{Publish: config.CachePublishTrustedOnly, Owner: "acme", Repository: "api"},
+			false},
+		{"ref-scoped, another repository", config.CacheSpec{Publish: config.CachePublishRefScoped, Owner: "acme",
+			Repository: "web"}, false},
+		{"ref-scoped, another owner", config.CacheSpec{Publish: config.CachePublishRefScoped, Owner: "other",
+			Repository: "api"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			got := ScopedCacheAuthority(tc.spec, proved)
+			if got.Proven != tc.proved || got.WriteOwnRef != tc.proved || got.PublishDefault != tc.proved {
+				t.Fatalf("scoped = %+v; want proved %v", got, tc.proved)
+			}
+
+			if got.Ref != proved.Ref {
+				t.Fatalf("scoped changed the ref to %q", got.Ref)
+			}
+		})
 	}
 }

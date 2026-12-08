@@ -1,8 +1,14 @@
 package node
 
 import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/http"
+	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/junioryono/billet/internal/config"
@@ -60,7 +66,7 @@ func (s *CacheService) cacheKeyFor(session *cacheSession, kind config.CacheKind,
 	rest string,
 ) string {
 	legacyKind := kind == config.CacheDocker || kind == config.CacheSticky
-	if legacyKind && sessionPolicy(session) != config.CachePublishDefaultBranch {
+	if legacyKind && !sessionPolicy(session).ByProof() {
 		if kind == config.CacheDocker {
 			return DockerStoreKey(s.namespace, arch)
 		}
@@ -112,10 +118,101 @@ func CacheKeyRepository(namespace, key string) (string, bool) {
 	return owner + "/" + repository, true
 }
 
+// CacheKeyIsRef says a store key cacheKeyFor scoped under namespace is a pull request's
+// ref-scoped sticky disk's (#1720).
+func CacheKeyIsRef(namespace, key string) bool {
+	if _, scoped := CacheKeyRepository(namespace, key); !scoped {
+		return false
+	}
+
+	rest := strings.TrimPrefix(key, namespace+scopedNamespaceSuffix+"/")
+	parts := strings.SplitN(rest, "/", 6)
+
+	return len(parts) == 6 && parts[4] == string(stickyRefKind)
+}
+
 // defaultBranchScope reports whether a cache configuration scopes its caches by
 // the job's proven ref rather than a static workflow.
 func defaultBranchScope(spec *config.CacheSpec) bool {
-	return spec != nil && spec.Publish.Effective() == config.CachePublishDefaultBranch
+	return spec != nil && spec.Publish.ByProof()
+}
+
+// stickyRefKind is the store kind a pull request's ref-scoped sticky disks are keyed
+// under (#1720): never a guest's, since a guest's key always follows its kind.
+const stickyRefKind config.CacheKind = "sticky-ref"
+
+// pullMergeRef is a pull request's merge ref, the one ref a ref-scoped sticky disk
+// publishes under.
+var pullMergeRef = regexp.MustCompile(`^refs/pull/[1-9]\d{0,9}/merge$`)
+
+// stickyRefKey is a ref-scoped session's sticky disk key for ref: under the scoped root,
+// its own kind, the ref's digest and the guest's key.
+func (s *CacheService) stickyRefKey(session *cacheSession, arch, ref, key string) string {
+	digest := sha256.Sum256([]byte(ref))
+
+	return s.cacheKeyFor(session, stickyRefKind, arch, hex.EncodeToString(digest[:])+"/"+key)
+}
+
+// stickyRefReads is where a ref-scoped session's sticky disk key is read from, in order
+// (#1720): its own pull request's ref, then the default branch's; and its own ref. Only a
+// pull request's merge ref publishes a ref-scoped disk, so a base branch's ref has none to
+// read, and a pull request into another branch reads the default branch's. proven is false, and nothing
+// else is answered, unless the tier scopes sticky disks by ref and GitHub's record of
+// the job's run, as the plane proved it, names a pull request's merge ref for this
+// session's lease and repository, which sessionAuthorityFor answers only once proven: an
+// unproven job reads the default branch's, as before. A provisional answer, given before
+// the job was bound, is enough to read by.
+//
+// run is the run the job's sticky-disk action says it is in, the guest's word, which only
+// says where the plane looks before the job is bound; the plane answers for it only once
+// GitHub's record of that run names this lease's runner, so a run of another pull request
+// reads nothing of its. A run the plane cannot prove the job from (a fork's pull request,
+// a branch's push, a run that is not the job's) reads the default branch's at once rather
+// than waiting for the binding; an attach that names no run, from an older action, waits.
+func (s *CacheService) stickyRefReads(
+	ctx context.Context, session *cacheSession, arch, key string, run int64,
+) ([]string, string, bool) {
+	if sessionPolicy(session) != config.CachePublishRefScoped {
+		return nil, "", false
+	}
+
+	authority, ok := s.sessionAuthorityFor(ctx, session, authorityCall{runHint: run, unboundStands: true})
+	if !ok || !pullMergeRef.MatchString(authority.Ref) {
+		return nil, "", false
+	}
+
+	return []string{s.stickyRefKey(session, arch, authority.Ref, key),
+		s.cacheKeyFor(session, config.CacheSticky, arch, key)}, authority.Ref, true
+}
+
+// stickyRunHint is the run a sticky disk's attach says its job is in, by the header its
+// action sends (#1720): a positive decimal, or 0, which asks nothing of it.
+func stickyRunHint(r *http.Request) int64 {
+	value := r.Header.Get("X-Billet-Run")
+	if value == "" || len(value) > 16 || value[0] == '0' ||
+		strings.TrimLeft(value, "0123456789") != "" {
+		return 0
+	}
+
+	run, err := strconv.ParseInt(value, 10, 64)
+	if err != nil {
+		return 0
+	}
+
+	return run
+}
+
+// authorisesRefPublication says a completed job may publish a ref-scoped sticky disk of
+// ref (#1720): the tier scopes them by ref, and GitHub's record of the job's run proves,
+// for this session's lease and repository and not provisionally, that the job ran on that
+// pull request's merge ref and may write it.
+func authorisesRefPublication(session *cacheSession, authority dispatch.CacheAuthority, ref string) bool {
+	return sessionPolicy(session) == config.CachePublishRefScoped &&
+		session.leaseID != "" && authority.LeaseID == session.leaseID &&
+		authority.Proven && !authority.Provisional && authority.WriteOwnRef &&
+		pullMergeRef.MatchString(ref) && authority.Ref == ref &&
+		strings.EqualFold(authority.Owner, session.cache.Owner) &&
+		strings.EqualFold(authority.Repository, session.cache.Repository)
 }
 
 // cacheOwner and cacheRepository are the scope a session's kill switch is
@@ -144,11 +241,23 @@ func publicationAllowed(session *cacheSession, succeeded bool, authority dispatc
 	switch sessionPolicy(session) {
 	case config.CachePublishTrustedOnly:
 		return succeeded && session.trust == provider.TrustTrusted
-	case config.CachePublishDefaultBranch:
+	case config.CachePublishDefaultBranch, config.CachePublishRefScoped:
 		return succeeded && authorisesPublication(session, authority)
 	default:
 		return false
 	}
+}
+
+// attachmentPublishes says a succeeded job's sticky disk attachment publishes: one keyed by
+// a ref (#1720) only for a job proved to write that ref, any other only as the session's
+// policy lets its default publish. A failed job's completion publishes nothing and never
+// asks.
+func attachmentPublishes(session *cacheSession, attachment *cacheAttachment, authority dispatch.CacheAuthority) bool {
+	if attachment.Ref != "" {
+		return authorisesRefPublication(session, authority, attachment.Ref)
+	}
+
+	return publicationAllowed(session, true, authority)
 }
 
 // validateSessionCache refuses a cache configuration a session cannot be
@@ -160,7 +269,7 @@ func validateSessionCache(spec *config.CacheSpec) error {
 	if !spec.Publish.Valid() {
 		return fmt.Errorf("node: unknown cache publication policy %q", spec.Publish)
 	}
-	if spec.Publish.Effective() != config.CachePublishDefaultBranch {
+	if !spec.Publish.ByProof() {
 		return nil
 	}
 
@@ -177,7 +286,7 @@ func validateSessionCache(spec *config.CacheSpec) error {
 // on the same request, or for another repository in the same organization
 // pool, publishes nothing.
 func authorisesPublication(session *cacheSession, authority dispatch.CacheAuthority) bool {
-	return sessionPolicy(session) == config.CachePublishDefaultBranch &&
+	return sessionPolicy(session).ByProof() &&
 		session.leaseID != "" && authority.LeaseID == session.leaseID &&
 		authority.Proven && authority.PublishDefault &&
 		strings.EqualFold(authority.Owner, session.cache.Owner) &&

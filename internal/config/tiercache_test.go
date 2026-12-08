@@ -108,6 +108,70 @@ func TestTheDefaultPublicationFollowsTrust(t *testing.T) {
 	}
 }
 
+// A REF-SCOPED TIER IS A DEFAULT-BRANCH ONE AND MORE (#1720): accepted where its repository
+// is named, scoped by it, asking for run evidence and serving the Actions cache as
+// default-branch does; and never anyone's default.
+func TestARefScopedTierIsAcceptedWhereDefaultBranchIs(t *testing.T) {
+	t.Parallel()
+
+	body := untrustedCacheTier("    cache_scope:\n      owner: acme\n      repository: api\n" +
+		"    cache:\n      publish: ref-scoped\n      actions: {enabled: true}\n")
+
+	cfg, err := Load(writeConfig(t, body))
+	if err != nil {
+		t.Fatalf("Load refused an untrusted ref-scoped tier: %v", err)
+	}
+
+	spec := cfg.Tiers[0].EffectiveCache()
+	if spec.Publish != CachePublishRefScoped || !spec.Publish.ByProof() || spec.Owner != "acme" ||
+		spec.Repository != "api" || !spec.Actions.Enabled {
+		t.Fatalf("effective cache = %+v", spec)
+	}
+
+	if !cfg.NeedsRunEvidence() || !cfg.Tiers[0].NeedsCacheAwareNode() {
+		t.Error("a ref-scoped tier did not ask for run evidence and a cache-aware node")
+	}
+
+	scope := &CacheScope{Owner: "acme", Repository: "api"}
+	for _, trust := range []WorkloadTrust{WorkloadUntrusted, WorkloadTrusted} {
+		if got := (Tier{Provider: ProviderFirecracker, GuestOS: GuestLinux, Trust: trust,
+			CacheScope: scope}).EffectiveCache().Publish; got == CachePublishRefScoped {
+			t.Errorf("a %s tier naming no policy is ref-scoped", trust)
+		}
+	}
+
+	if CachePublishTrustedOnly.ByProof() || CachePublishOff.ByProof() || !CachePublishDefaultBranch.ByProof() {
+		t.Error("ByProof is not exactly default-branch and ref-scoped")
+	}
+}
+
+// A REF-SCOPED TIER UNDER A REPOSITORY TARGET IS SCOPED BY IT AND GETS WHAT DEFAULT-BRANCH
+// GETS (#1720): the target's repository as its namespace, and the Actions, Go and Bazel
+// caches on without naming them, since it can publish them.
+func TestARefScopedTierUnderARepositoryTargetGetsEveryCache(t *testing.T) {
+	t.Parallel()
+
+	const org = "  org: acme\n"
+	if !strings.Contains(validConfig, org) {
+		t.Fatal("the fixture's github block has changed, so this case patches nothing")
+	}
+
+	body := strings.Replace(untrustedCacheTier("    cache:\n      publish: ref-scoped\n"), org,
+		"  repository: acme/widgets\n", 1)
+
+	cfg, err := Load(writeConfig(t, body))
+	if err != nil {
+		t.Fatalf("Load refused a ref-scoped tier under a repository target: %v", err)
+	}
+
+	spec := cfg.Tiers[0].EffectiveCache()
+	if spec.Publish != CachePublishRefScoped || spec.Owner != "acme" || spec.Repository != "widgets" ||
+		!spec.Actions.Enabled || !spec.Go.Enabled || !spec.Bazel.Enabled {
+		t.Fatalf("effective cache = %+v; want ref-scoped, scoped by acme/widgets, with the Actions, Go and Bazel "+
+			"caches on", spec)
+	}
+}
+
 // AN UNTRUSTED POOL MAY PUBLISH FROM ITS DEFAULT BRANCH, with every cache, once
 // it names the repository its namespace belongs to.
 func TestAnUntrustedDefaultBranchTierIsAccepted(t *testing.T) {
@@ -144,6 +208,9 @@ func TestTheCacheBlockRefusesWhatItCannotHonour(t *testing.T) {
 		},
 		"default-branch with no repository": {
 			block: "    cache:\n      publish: default-branch\n", want: "needs a static repository",
+		},
+		"ref-scoped with no repository": {
+			block: "    cache:\n      publish: ref-scoped\n", want: "cache.publish: ref-scoped needs a static repository",
 		},
 		"an untrusted trusted-only Actions cache": {
 			block: scope + "    cache:\n      publish: trusted-only\n      actions: {enabled: true}\n",

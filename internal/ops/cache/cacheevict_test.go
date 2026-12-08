@@ -311,10 +311,35 @@ type statusFake struct {
 	report     ceph.GenerationReport
 	reading    ceph.PoolReading
 	readingErr error
+	// bytes is what KeyBytes answers for each key, short the keys it says are short,
+	// unreadable how many records it could not read, and bytesErr its failure.
+	bytes      map[string]int64
+	short      map[string]bool
+	unreadable int
+	bytesErr   error
 }
 
 func (s statusFake) KeyGenerations(context.Context) (ceph.GenerationReport, error) {
 	return s.report, nil
+}
+
+func (s statusFake) KeyBytes(_ context.Context, keys []string) (ceph.KeyByteCount, error) {
+	if s.bytesErr != nil {
+		return ceph.KeyByteCount{}, s.bytesErr
+	}
+
+	out := ceph.KeyByteCount{Bytes: map[string]int64{}, Short: map[string]bool{}, Unreadable: s.unreadable}
+	for _, k := range keys {
+		if b, ok := s.bytes[k]; ok {
+			out.Bytes[k] = b
+		}
+
+		if s.short[k] {
+			out.Short[k] = true
+		}
+	}
+
+	return out, nil
 }
 
 func (s statusFake) PoolFill(context.Context) (ceph.PoolReading, error) {

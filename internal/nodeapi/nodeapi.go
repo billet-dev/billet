@@ -188,7 +188,7 @@ const (
 	MinVersion = 12
 
 	// Version is the newest wire this build speaks, and the one it prefers.
-	Version = 100
+	Version = 101
 
 	// VersionNodeRelease is the version from which a registration names the
 	// node's release.
@@ -1335,6 +1335,14 @@ const (
 	// whole answer, so below it the plane hears only how many held the home, in its error.
 	// MinVersion does not move.
 	VersionSuspendHolders = 100
+
+	// VersionRefScopedCaches is the version from which a node knows a tier's
+	// `cache.publish: ref-scoped` (#1720): a pull request's sticky disks read its own
+	// ref's generation, then the default branch's, and publish under its own ref
+	// alone. REFUSED BELOW IT, never reported: an older node refuses a publish policy
+	// it does not know, so the plane places a ref-scoped tier's job on no node below
+	// it and says so. Nothing in a body changes; MinVersion does not move.
+	VersionRefScopedCaches = 101
 )
 
 // UpgradeClaimEvery is how often a node reports its host's upgrade claim: often
