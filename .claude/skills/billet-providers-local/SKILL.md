@@ -43,6 +43,7 @@ Each invariant below is one line here and stated in full, with the incident or m
 - **A workspace is a fork in a network namespace of its own, made before its VMM and unmade only after it (#510, `workspace.go`).**
 - **A root disk on a thin pool is a volume over a per-node read-only origin clone, recorded before it is made and removed only once its table proves it the pool's (ADR-033).**
 - **A root pool's registry is bound to its pool, and an origin is released only in the store it was made in (#1496, #1503).**
+- **A guest's root on the pool may be a direct-I/O loop over its volume, found by the kernel's listing and let go before anything of the volume goes (#1498), and refused until the host excludes its loops from LVM and md (#1719).**
 - **A frame to a link-local MAC never reaches the bridge's prerouting hook, so no rule there sees it.**
 - **A killed VMM that is its root device's last closer waits for the device's write-back, so a job's own root is held open by the node and discarded forced (#1554).**
 - **Replacing a drive writes its device back before the VMM answers, so a detach flushes first.**

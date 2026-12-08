@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"net/netip"
 	"path/filepath"
@@ -135,6 +136,11 @@ type RootPoolConfig struct {
 	// node makes new root disks in the site's store instead, 1-99; 0 is
 	// DefaultRootPoolFillLimit.
 	FillLimitPercent int `yaml:"fill_limit_percent,omitempty"`
+	// DirectLoops hands each guest a loop device with direct I/O over its root's volume
+	// instead of the volume (#1498): the host's writeback reaches the pool merged into
+	// whole blocks rather than as 4 KiB writes the pool copies a block for. Off, the
+	// default, a guest is handed the volume as it always was.
+	DirectLoops bool `yaml:"direct_loops,omitempty"`
 }
 
 // DefaultRootPoolFillLimit is the fill past which a node makes new root disks in
@@ -364,6 +370,15 @@ func checkRootPool(p RootPoolConfig) []error {
 	if p.FillLimitPercent < 1 || p.FillLimitPercent > 99 {
 		errs = append(errs, fmt.Errorf("node.firecracker.root_pool.fill_limit_percent is %d; expected "+
 			"1-99, so the guests already running keep room to write", p.FillLimitPercent))
+	}
+
+	// REFUSED UNTIL THE HOST EXCLUDES ITS LOOPS (#1719): measured on 2026-12-08, the host's
+	// LVM activates a volume group a guest wrote into its root as soon as a loop is attached
+	// over the volume, so an untrusted job could make device-mapper devices on the host and
+	// hold its volume from the purge.
+	if p.DirectLoops {
+		errs = append(errs, errors.New("node.firecracker.root_pool.direct_loops is refused until the host keeps its "+
+			"LVM and md from scanning what a guest writes to its root (#1719)"))
 	}
 
 	return errs
