@@ -137,6 +137,49 @@ func TestAListNoHostEnforcesIsNeverNoCapacityToAKeepAlive(t *testing.T) {
 	if got := skipReason(alloc.ErrNoCapacity); got != browser.RunNoCapacity {
 		t.Errorf("skipReason(no room) = %q, want %q", got, browser.RunNoCapacity)
 	}
+
+	// NOR GOLDENS NO HOST CAN RESTORE ANY MORE (#1678), which a rebuild, not a moment, changes; one
+	// stale golden beside one wanting room is no room.
+	stale := fmt.Errorf("%w (%w)", alloc.ErrNoCapacity, alloc.ErrGoldenStale)
+	if got := skipReason(staleByAll([]error{stale})); got != "" {
+		t.Errorf("skipReason(every golden stale) = %q, want not run", got)
+	}
+
+	if got := skipReason(errors.Join(stale, fmt.Errorf("%w for golden g2", alloc.ErrNoCapacity))); got !=
+		browser.RunNoCapacity {
+		t.Errorf("skipReason(one golden stale beside one wanting room) = %q, want %q", got, browser.RunNoCapacity)
+	}
+}
+
+// A SESSION'S GOLDENS ARE STALE ONLY WHEN EVERY ONE TRIED IS (#1678), or, a listed session's, each is
+// that or unenforced with one stale among them: an answer that is never no room, which a keep-alive or
+// a caller would try again. One golden tried for room alone, or none tried, is not stale.
+func TestASessionsGoldensAreStaleOnlyWhenEveryOneTriedIs(t *testing.T) {
+	t.Parallel()
+
+	stale := fmt.Errorf("%w (%w) for golden g1", alloc.ErrNoCapacity, alloc.ErrGoldenStale)
+	unenforced := fmt.Errorf("%w for golden g2: %w", alloc.ErrNoCapacity, alloc.ErrNoEnforcingHost)
+	room := fmt.Errorf("%w for golden g3", alloc.ErrNoCapacity)
+
+	for name, c := range map[string]struct {
+		tried []error
+		stale bool
+	}{
+		"every golden stale":            {[]error{stale, stale}, true},
+		"stale beside unenforced":       {[]error{stale, unenforced}, true},
+		"stale beside one wanting room": {[]error{stale, room}, false},
+		"every golden unenforced":       {[]error{unenforced}, false},
+		"none tried":                    {nil, false},
+	} {
+		got := staleByAll(c.tried)
+		if (got != nil) != c.stale {
+			t.Errorf("%s: staleByAll = %v, want stale %t", name, got, c.stale)
+		}
+
+		if got != nil && (!errors.Is(got, alloc.ErrGoldenStale) || errors.Is(got, alloc.ErrNoCapacity)) {
+			t.Errorf("%s: staleByAll = %v, want ErrGoldenStale and never no room", name, got)
+		}
+	}
 }
 
 // A CONTEXT'S START ON ITS PIN, AND ITS KEEP-ALIVE, ARE NOT ENFORCED WHEN THE PIN'S GOLDEN SAYS SO

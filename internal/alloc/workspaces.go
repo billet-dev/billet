@@ -397,7 +397,7 @@ func (a *Allocator) createWorkspaceTx(ctx context.Context, tx *sql.Tx, req Creat
 			return err
 		}
 
-		matching, err := goldenFingerprintHosts(ctx, q, golden)
+		matching, other, err := goldenFingerprintHosts(ctx, q, golden)
 		if err != nil {
 			return err
 		}
@@ -415,13 +415,18 @@ func (a *Allocator) createWorkspaceTx(ctx context.Context, tx *sql.Tx, req Creat
 			present[cp.Node] = workspace.CopyState(cp.State) == workspace.CopyPresent
 		}
 
-		fits := func(minWire int) func(n nodeRow, c workspaceCaps) bool {
+		// fitsAs says a host whose fingerprint fingerprinted admits may run it, room aside.
+		fitsAs := func(minWire int, fingerprinted func(node string) bool) func(n nodeRow, c workspaceCaps) bool {
 			return func(n nodeRow, c workspaceCaps) bool {
 				return c.runs && n.wire >= max(WorkspaceWireVersion, minWire) &&
 					n.provider == golden.Provider &&
-					c.store == golden.StoreID && matching[n.name] && (golden.Shared || present[n.name]) &&
+					c.store == golden.StoreID && fingerprinted(n.name) && (golden.Shared || present[n.name]) &&
 					(req.ForkedFrom == "" || c.forks) && a.guestAdmits(c)
 			}
+		}
+
+		fits := func(minWire int) func(n nodeRow, c workspaceCaps) bool {
+			return fitsAs(minWire, func(node string) bool { return matching[node] })
 		}
 
 		node, site, cost, ok, err := a.placeWorkspaceCompute(ctx, tx, golden.VCPU, golden.Memory, fits(minWire))
@@ -439,6 +444,20 @@ func (a *Allocator) createWorkspaceTx(ctx context.Context, tx *sql.Tx, req Creat
 					return fmt.Errorf("%w (%w) for a workspace of golden %s: the hosts with room are below wire "+
 						"%d; upgrade them", ErrNoCapacity, ErrNodeTooOld, golden.ID, minWire)
 				}
+			}
+
+			// A GOLDEN NO HOST CAN RESTORE ANY MORE is said apart: rebuilding it, not waiting, is
+			// what places it.
+			// A HOST OF ITS STORE THAT COULD RESTORE IT, its wire and its own address aside (which change),
+			// is one waiting may yet place it on.
+			could := func(n nodeRow, c workspaceCaps) bool {
+				return c.runs && n.provider == golden.Provider && c.store == golden.StoreID &&
+					(golden.Shared || present[n.name]) && (req.ForkedFrom == "" || c.forks)
+			}
+
+			if a.goldenStale(ctx, tx, golden, other, could, fitsAs(minWire, func(string) bool { return true })) {
+				return fmt.Errorf("%w (%w) for a workspace of golden %s: %s", ErrNoCapacity, ErrGoldenStale,
+					golden.ID, staleGoldenWords(golden))
 			}
 
 			return fmt.Errorf("%w for a workspace of golden %s: no host that runs workspaces on its "+
@@ -505,21 +524,67 @@ func (a *Allocator) createWorkspaceTx(ctx context.Context, tx *sql.Tx, req Creat
 }
 
 // goldenFingerprintHosts is the hosts whose fingerprint for the golden's image, asked
-// under their current registration, is the golden's.
-func goldenFingerprintHosts(ctx context.Context, q state.ReadOps, golden workspace.Golden) (map[string]bool, error) {
+// under their current registration, is the golden's, and those whose fingerprint, asked
+// the same way, is another: a host not asked yet is in neither.
+func goldenFingerprintHosts(ctx context.Context, q state.ReadOps, golden workspace.Golden) (
+	map[string]bool, map[string]bool, error,
+) {
 	rows, err := q.ListNodeFingerprintsFor(ctx, golden.Image)
 	if err != nil {
-		return nil, fmt.Errorf("alloc: read the hosts' fingerprints for %s: %w", golden.Image, err)
+		return nil, nil, fmt.Errorf("alloc: read the hosts' fingerprints for %s: %w", golden.Image, err)
 	}
 
-	out := make(map[string]bool, len(rows))
+	matching, other := make(map[string]bool, len(rows)), map[string]bool{}
 	for _, row := range rows {
 		if golden.Evidence.Fingerprint != "" && row.Fingerprint == golden.Evidence.Fingerprint {
-			out[row.Node] = true
+			matching[row.Node] = true
+		} else if row.Fingerprint != "" {
+			other[row.Node] = true
 		}
 	}
 
-	return out, nil
+	return matching, other, nil
+}
+
+// staleGoldenWords is what a placement refused for want of its golden's fingerprint says, when no
+// host has that fingerprint and a host asked under its current registration would have taken it but
+// for that alone: its golden was captured under a host build none of them has now, which a converge
+// to another Firecracker makes of every golden (#1678), and waiting will not change it.
+func staleGoldenWords(golden workspace.Golden) string {
+	return fmt.Sprintf("golden %s was built under another Firecracker, host kernel, guest kernel or CPU than "+
+		"every host that would have room for it now has (a converge to another Firecracker is one); rebuild it",
+		golden.ID)
+}
+
+// goldenStale says whether a placement refused for room is a stale golden's: every live placeable
+// host that could restore it, its fingerprint, its room, its wire and its own address aside (could),
+// was asked its fingerprint under its current registration and answered another, and one of them
+// would place it (places, which holds it to its wire and its address too). A host of the golden's own
+// fingerprint, or one not asked yet, is one waiting may yet place it on, whatever its wire or address
+// say now, so it is not stale; nor is it when the probe fails.
+func (a *Allocator) goldenStale(ctx context.Context, tx querier, golden workspace.Golden,
+	other map[string]bool, could, places func(n nodeRow, c workspaceCaps) bool,
+) bool {
+	waiting := false
+
+	if _, _, _, placed, err := a.placeWorkspaceCompute(ctx, tx, golden.VCPU, golden.Memory,
+		func(n nodeRow, c workspaceCaps) bool {
+			if !could(n, c) {
+				return false
+			}
+
+			if !other[n.name] {
+				waiting = true
+
+				return false
+			}
+
+			return places(n, c)
+		}); err == nil {
+		return placed && !waiting
+	}
+
+	return false
 }
 
 // ForkWorkspace records a fork of a running workspace: a new workspace of the same

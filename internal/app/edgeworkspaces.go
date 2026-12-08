@@ -210,11 +210,19 @@ func workspaceRefusal(err error, repository string) error {
 	case errors.Is(err, workspacectl.ErrNoGolden):
 		return refuse(http.StatusConflict, api.CodeConflict, "no published golden of "+repository+" is the one asked "+
 			"for, and no base golden is published for a repository without one; an operator builds either with "+
-			"`billet workspaces goldens build` (--base for the deployment's base)")
+			"`billet workspaces goldens build` (--base for the deployment's base), and you may ask for its golden "+
+			"with `billet ws golden request "+repository+"`")
 	case errors.Is(err, alloc.ErrWorkspaceNotFound):
 		return api.ErrNoWorkspace
 	case errors.Is(err, alloc.ErrGoldenNotFound):
 		return refuse(http.StatusConflict, api.CodeConflict, "no such golden")
+	case errors.Is(err, alloc.ErrGoldenStale):
+		// A GOLDEN NO HOST CAN RESTORE ANY MORE is said apart: waiting makes no room, a rebuild
+		// does (#1678).
+		return refuse(http.StatusConflict, api.CodeConflict,
+			"the golden this workspace is made from was built under another Firecracker, host kernel, guest kernel "+
+				"or CPU than every host with room for it has now; an operator rebuilds it with "+
+				"`billet workspaces goldens build`")
 	case errors.Is(err, alloc.ErrNodeTooOld):
 		// ROOM ONLY ON HOSTS TOO OLD for what this workspace asks (a task) is said apart:
 		// waiting makes no room, an upgrade does (#519, #1321).

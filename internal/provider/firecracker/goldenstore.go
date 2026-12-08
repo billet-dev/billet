@@ -536,7 +536,8 @@ func (p *Provider) checkFetchedHost(ctx context.Context, record compatibility, p
 	}
 
 	if diff := record.mismatch(host); diff != "" {
-		return fmt.Errorf("firecracker: %w: %s differs in %s", errSnapshotIncompatible, path, diff)
+		return fmt.Errorf("firecracker: %w: %s differs in %s; %s", errSnapshotIncompatible, path, diff,
+			record.rebuildWords(host))
 	}
 
 	// BEFORE ANYTHING IS COPIED: a golden of another count of drive slots is refused by

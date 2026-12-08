@@ -163,6 +163,7 @@ func TestEveryShapeTheStoreGivesIsRead(t *testing.T) {
 		// THE REAL TESTS' OWN CALLS, beside the store's (internal/e2e's real*_linux_test.go and
 		// the firecracker provider's realfirecracker_test.go).
 		"trash ls --format json cache",
+		"--format json trash ls --all cache",
 		"--rbd_blocklist_on_break_lock false rm cache/v",
 		"--rbd_blocklist_on_break_lock false trash rm cache/" + h,
 		"--rbd_blocklist_on_break_lock false snap purge cache/g",

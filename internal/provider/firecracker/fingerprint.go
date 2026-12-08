@@ -231,6 +231,17 @@ func (c compatibility) mismatch(host compatibility) string {
 	return ""
 }
 
+// rebuildWords is what a golden refused for its record tells its operator to do: a golden built
+// under another Firecracker restores on no host converged past it (#1678), so it is built again.
+func (c compatibility) rebuildWords(host compatibility) string {
+	if c.CPU == host.CPU && c.CPUFeatures == host.CPUFeatures && c.HostKernel == host.HostKernel &&
+		c.VMM != host.VMM {
+		return "it was built under another Firecracker; rebuild it"
+	}
+
+	return "it was built on a host this one does not match; rebuild it where it will run"
+}
+
 // hostCompatibility is this host's record for a guest whose kernel has that digest.
 func (p *Provider) hostCompatibility(guestKernel string) (compatibility, error) {
 	cpu, features, err := cpuIdentity(p.cpuinfoPath)

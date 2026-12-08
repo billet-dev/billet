@@ -203,6 +203,25 @@ func baseRoutes() []Route {
 				{Name: "writers", Description: "true revokes the share with everyone who may write its repository"}},
 			Refusals: []int{http.StatusBadRequest, http.StatusNotFound, http.StatusConflict,
 				http.StatusNotImplemented}},
+		{Method: http.MethodPost, Pattern: "/api/v1/golden-requests", OperationID: "requestGolden",
+			Summary: "Ask for the first golden of a repository the caller may write that has none of its own; an " +
+				"operator approves it by building it, or builds it as it is asked where server.workspaces.goldens " +
+				"pre-approves the repository. A second request while one is open answers that one, pending",
+			Response: GoldenRequestResponse{}, Request: GoldenRequestBody{},
+			Refusals: []int{http.StatusBadRequest, http.StatusForbidden, http.StatusConflict,
+				http.StatusNotImplemented, http.StatusTooManyRequests, http.StatusServiceUnavailable}},
+		{Method: http.MethodGet, Pattern: "/api/v1/golden-requests", OperationID: "listGoldenRequests",
+			Summary:  "The caller's own requests for a repository's first golden, newest first",
+			Response: GoldenRequestList{}, Refusals: []int{http.StatusNotImplemented,
+				http.StatusServiceUnavailable}},
+		{Method: http.MethodGet, Pattern: "/api/v1/golden-requests/{id}", OperationID: "getGoldenRequest",
+			Summary: "One of the caller's own requests for a repository's first golden", Response: GoldenRequest{},
+			PathParameter: "id", Refusals: []int{http.StatusNotFound, http.StatusNotImplemented,
+				http.StatusServiceUnavailable}},
+		{Method: http.MethodDelete, Pattern: "/api/v1/golden-requests/{id}", OperationID: "cancelGoldenRequest",
+			Summary:  "Withdraw one of the caller's own requests for a first golden while it is not yet decided",
+			Response: GoldenRequest{}, PathParameter: "id", Refusals: []int{http.StatusNotFound,
+				http.StatusConflict, http.StatusNotImplemented, http.StatusServiceUnavailable}},
 		{Method: http.MethodGet, Pattern: "/api/v1/schedules", OperationID: "listSchedules",
 			Summary: "The caller's own schedules, by name", Response: ScheduleList{},
 			Parameters: []Parameter{{Name: "all", Description: "true includes deleted schedules"}},
@@ -481,6 +500,10 @@ func (a *API) routes(grant *webauth.Grant, handle func(string, func(http.Respons
 	handle("POST /api/v1/workspaces/{id}/tasks/{task}/discard", person(on(a.discardTask)))
 	handle("PUT /api/v1/workspaces/{id}/shares", person(on(a.shareWorkspace)))
 	handle("DELETE /api/v1/workspaces/{id}/shares", person(on(a.unshareWorkspace)))
+	handle("POST /api/v1/golden-requests", person(on(a.requestGolden)))
+	handle("GET /api/v1/golden-requests", person(on(a.listGoldenRequests)))
+	handle("GET /api/v1/golden-requests/{id}", person(on(a.getGoldenRequest)))
+	handle("DELETE /api/v1/golden-requests/{id}", person(on(a.cancelGoldenRequest)))
 	handle("GET /api/v1/schedules", person(on(a.listSchedules)))
 	handle("POST /api/v1/schedules", person(on(a.createSchedule)))
 	handle("GET /api/v1/schedules/{id}", person(on(a.getSchedule)))

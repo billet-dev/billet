@@ -204,11 +204,12 @@ func (env realWorkspaceHost) tidy(t *testing.T, ctx context.Context, args ...str
 }
 
 // purgeTrashed deletes what the cache pool's trash holds under name, which a discard
-// moved there and a node's purge would delete in its own time.
+// moved there and a node's purge would delete in its own time, or an rm that failed midway
+// left there (read with --all, which lists that too).
 func (env realWorkspaceHost) purgeTrashed(t *testing.T, ctx context.Context, name string) {
 	t.Helper()
 
-	full := []string{"--id", env.ceph.User, "--format", "json", "trash", "ls", env.ceph.CachePool}
+	full := []string{"--id", env.ceph.User, "--format", "json", "trash", "ls", "--all", env.ceph.CachePool}
 	if env.ceph.KeyringPath != "" {
 		full = append([]string{"--keyring", env.ceph.KeyringPath}, full...)
 	}

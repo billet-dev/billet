@@ -116,7 +116,16 @@ func BindPool(ctx context.Context, dir, identity string) error {
 // forgetPoolIdentity removes the record of which pool the registry describes, durably, once
 // an abandon has forgotten everything it described, so the next pool init makes binds anew.
 func forgetPoolIdentity(dir string) error {
-	if err := os.Remove(filepath.Join(dir, poolIdentityFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	// REMOVED THROUGH A ROOT AT THE STATE DIRECTORY, by its constant name: the removal
+	// cannot leave the directory, whatever the path the operator named reaches.
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return fmt.Errorf("thinroot: open the state directory to forget which pool the volume registry described: %w",
+			err)
+	}
+	defer root.Close()
+
+	if err := root.Remove(poolIdentityFile); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("thinroot: forget which pool the volume registry described: %w", err)
 	}
 

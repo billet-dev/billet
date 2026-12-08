@@ -1377,6 +1377,11 @@ func TestAFetchRefusesAnythingButTheGoldenItsEvidenceNames(t *testing.T) {
 				t.Fatalf("FetchGolden = %v, want %v", err, tc.want)
 			}
 
+			// A GOLDEN OF ANOTHER HOST TELLS ITS OPERATOR TO REBUILD IT (#1678).
+			if tc.name == "a host this one is not" && !strings.Contains(err.Error(), "rebuild it where it will run") {
+				t.Errorf("FetchGolden = %v, want it to say to rebuild it", err)
+			}
+
 			if copied := slices.Contains(to.disk.calledStore(), "fetch "+theBuilder); copied != tc.copied {
 				t.Errorf("the refused fetch copied the files: %t, want %t", copied, tc.copied)
 			}
