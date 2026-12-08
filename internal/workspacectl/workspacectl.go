@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"net/netip"
 	"slices"
 	"strings"
@@ -829,7 +830,7 @@ var ErrNoGolden = errors.New("workspacectl: no golden of the repository is publi
 // what it was asked: its own definite answer (a ref or a file it refuses, a repository the App
 // does not reach) or anything else, a local failure to ask it among them. AdmissionWaits says
 // which.
-var ErrNotAsked = errors.New("workspacectl: GitHub was not asked, or did not answer")
+var ErrNotAsked = errors.New("workspacectl: read through the workspaces App")
 
 // definiteAnswers are GitHub's answers an admission is refused on for good.
 var definiteAnswers = []error{github.ErrFileRefused, github.ErrRefNotFound, github.ErrRefRefused,
@@ -837,8 +838,9 @@ var definiteAnswers = []error{github.ErrFileRefused, github.ErrRefNotFound, gith
 
 // AdmissionWaits says an admission's error is one to ask again rather than record as a refusal:
 // GitHub's could-not-tell, a rename between two reads, or a failure to ask GitHub that is not one
-// of its definite answers (a key file unreadable while it is replaced, say). Could-not-tell is
-// never recorded as no.
+// of its definite answers (a key file unreadable while it is replaced, say). GitHub's own 4xx
+// answers are definite (a suspended installation's 403, a repository blocked, 451), but its 401,
+// which a credential not yet in place answers. Could-not-tell is never recorded as no.
 func AdmissionWaits(err error) bool {
 	if err == nil {
 		return false
@@ -849,6 +851,11 @@ func AdmissionWaits(err error) bool {
 	}
 
 	if !errors.Is(err, ErrNotAsked) {
+		return false
+	}
+
+	if answer, ok := errors.AsType[*github.APIError](err); ok && answer.Status >= 400 && answer.Status < 500 &&
+		answer.Status != http.StatusUnauthorized {
 		return false
 	}
 
