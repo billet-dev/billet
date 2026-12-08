@@ -2,6 +2,7 @@ package websocket_test
 
 import (
 	"bytes"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -230,5 +231,57 @@ func TestTheSubprotocolTakenIsBilletsSpelling(t *testing.T) {
 	if got := resp.Header.Get("Sec-WebSocket-Protocol"); resp.StatusCode != http.StatusSwitchingProtocols ||
 		got != "billet.test" {
 		t.Errorf("the server answered %d taking %q, want 101 and billet's spelling", resp.StatusCode, got)
+	}
+}
+
+// A SERVER'S STREAM READS MESSAGES AS ONE STREAM, holding none to MessageLimit: a message
+// larger than it crosses whole, so what reads the stream bounds its own frames.
+func TestAServersStreamReadsAMessagePastTheLimitWhole(t *testing.T) {
+	t.Parallel()
+
+	big := bytes.Repeat([]byte{7}, 2*websocket.MessageLimit)
+	read := make(chan []byte, 1)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, "billet.test")
+		if err != nil {
+			read <- nil
+
+			return
+		}
+
+		stream := conn.Stream(r.Context())
+		defer func() { _ = stream.Close() }()
+
+		got := make([]byte, len(big))
+		if _, err := io.ReadFull(stream, got); err != nil {
+			read <- nil
+
+			return
+		}
+
+		read <- got
+	}))
+	t.Cleanup(srv.Close)
+
+	stream, _, err := websocket.Dial( //nolint:bodyclose // an upgrade's body is the connection, which the stream's Close ends
+		t.Context(), "ws"+strings.TrimPrefix(srv.URL, "http"), "billet.test", nil,
+		srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = stream.Close() }()
+
+	if _, err := stream.Write(big); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case got := <-read:
+		if !bytes.Equal(got, big) {
+			t.Fatalf("the server's stream read %d of %d bytes", len(got), len(big))
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the server's stream never read the message")
 	}
 }

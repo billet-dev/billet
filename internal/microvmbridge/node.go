@@ -2,24 +2,40 @@ package microvmbridge
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/junioryono/billet/internal/relay/mux"
 	"github.com/junioryono/billet/internal/websocket"
 )
 
-// Dial is the node's half: one connection of class to the bridge at url (the MicroVM's
-// endpoint and Path), header carrying the endpoint's token, admitted on secret. It answers
-// the connection's multiplexer, on which the node opens streams by their Stream, once the
-// bridge welcomed it; ErrRefused when the bridge closed it with CloseRefused, and any other
-// failure as could-not-tell. ctx bounds the dial and, after it, the connection's life.
+// Dial is the node's half: one connection of class to the bridge at url (wss://, the
+// MicroVM's endpoint and Path), header carrying the endpoint's token, admitted on secret.
+// It answers the connection's multiplexer, on which the node opens streams by their Stream,
+// once the bridge welcomed it: ErrRefused for a secret the bridge refused, ErrMalformed for
+// a hello it does not read, and any other failure as could-not-tell. A redirect is never
+// followed, since the token and the secret would go with it. ctx bounds the dial and, after
+// it, the connection's life.
 func Dial(ctx context.Context, url string, header http.Header, client *http.Client, class Class,
 	secret [SecretSize]byte, opts Options,
 ) (*mux.Session, error) {
-	stream, resp, err := websocket.Dial(ctx, url, Subprotocol, header, client)
+	if !strings.HasPrefix(url, "wss://") {
+		return nil, errors.New("microvmbridge: the bridge is reached over wss:// only")
+	}
+
+	held := &http.Client{}
+	if client != nil {
+		copied := *client
+		held = &copied
+	}
+
+	held.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
+	stream, resp, err := websocket.Dial(ctx, url, Subprotocol, header, held)
 	if err != nil {
 		if resp != nil {
 			_ = resp.Body.Close()
@@ -35,7 +51,9 @@ func Dial(ctx context.Context, url string, header http.Header, client *http.Clie
 	hello = append(hello, secret[:]...)
 
 	if err := welcomed(ctx, stream, hello, opts.helloWait()); err != nil {
-		_ = stream.Close()
+		// CLOSED BEHIND THE ANSWER: a close's handshake with a bridge that stopped
+		// answering waits out its own bound, which the caller should not.
+		go func() { _ = stream.Close() }()
 
 		return nil, err
 	}
@@ -75,15 +93,16 @@ func welcomed(ctx context.Context, stream io.ReadWriteCloser, hello []byte, wait
 
 	select {
 	case err := <-answered:
-		if websocket.CloseCode(err) == CloseRefused {
+		switch {
+		case err == nil:
+			return nil
+		case websocket.CloseCode(err) == CloseRefused:
 			return ErrRefused
-		}
-
-		if err != nil {
+		case websocket.CloseCode(err) == CloseMalformed:
+			return ErrMalformed
+		default:
 			return fmt.Errorf("microvmbridge: the hello: %w", err)
 		}
-
-		return nil
 	case <-timer.C:
 		return fmt.Errorf("microvmbridge: no welcome within %s", wait)
 	case <-ctx.Done():

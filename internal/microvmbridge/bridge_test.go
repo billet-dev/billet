@@ -3,6 +3,7 @@ package microvmbridge
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"io"
 	"net"
@@ -10,6 +11,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,22 +22,30 @@ import (
 var secret = [SecretSize]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32}
 
 // engine is a stand-in for the engine's ports: each stream it is dialled for answers with
-// its own name and then echoes what it is sent.
+// its own name and then echoes what it is sent; with block, a dial waits for its context.
 type engine struct {
 	mu     sync.Mutex
 	dialed []Stream
 	refuse error
+	block  bool
 }
 
-func (e *engine) dial(_ context.Context, s Stream) (io.ReadWriteCloser, error) {
+func (e *engine) dial(ctx context.Context, s Stream) (io.ReadWriteCloser, error) {
 	e.mu.Lock()
-	defer e.mu.Unlock()
+	e.dialed = append(e.dialed, s)
+	refuse, block := e.refuse, e.block
+	e.mu.Unlock()
 
-	if e.refuse != nil {
-		return nil, e.refuse
+	if block {
+		<-ctx.Done()
+
+		return nil, ctx.Err()
 	}
 
-	e.dialed = append(e.dialed, s)
+	if refuse != nil {
+		return nil, refuse
+	}
+
 	near, far := net.Pipe()
 
 	go func() {
@@ -45,21 +55,34 @@ func (e *engine) dial(_ context.Context, s Stream) (io.ReadWriteCloser, error) {
 			return
 		}
 
-		_, _ = io.Copy(far, far)
+		_, _ = io.Copy(far, far) //nolint:errcheck // an echo ends when its stream does
 	}()
 
 	return near, nil
 }
 
-// serve runs a bridge for secret behind a test server, closed when the test ends.
-func serve(t *testing.T, e *engine, opts Options) (*Bridge, string) {
+func (e *engine) count() int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	return len(e.dialed)
+}
+
+// bridged is a bridge for secret behind a TLS test server, closed when the test ends.
+type bridged struct {
+	b      *Bridge
+	url    string
+	client *http.Client
+}
+
+func serve(t *testing.T, e *engine, opts Options) bridged {
 	t.Helper()
 
 	b := NewBridge(sha256.Sum256(secret[:]), e.dial, opts)
-	srv := httptest.NewServer(b)
+	srv := httptest.NewTLSServer(b)
 
 	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 10*time.Second)
 		defer cancel()
 
 		if err := b.Close(ctx); err != nil {
@@ -69,26 +92,51 @@ func serve(t *testing.T, e *engine, opts Options) (*Bridge, string) {
 		srv.Close()
 	})
 
-	return b, "ws" + strings.TrimPrefix(srv.URL, "http") + Path
+	return bridged{b: b, url: "wss" + strings.TrimPrefix(srv.URL, "https") + Path, client: srv.Client()}
 }
 
-func dial(t *testing.T, url string, class Class, key [SecretSize]byte, opts Options) (*mux.Session, error) {
+func (g bridged) dial(t *testing.T, class Class, key [SecretSize]byte) (*mux.Session, error) {
 	t.Helper()
 
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
+	return Dial(t.Context(), g.url, nil, g.client, class, key, Options{})
+}
 
-	return Dial(ctx, url, nil, nil, class, key, opts)
+// raw dials the bridge as a bare WebSocket, sends each of msgs as a message of its own (nil
+// for nothing), and answers how many
+// bytes it was sent before the bridge closed it, the code it closed with, and how long that
+// took.
+func (g bridged) raw(t *testing.T, msgs ...[]byte) (int, int, time.Duration) {
+	t.Helper()
+
+	began := time.Now()
+
+	stream, _, err := websocket.Dial(t.Context(), g.url, Subprotocol, nil, g.client) //nolint:bodyclose // an upgrade's body is the connection, which the stream's Close ends
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer func() { _ = stream.Close() }()
+
+	for _, msg := range msgs {
+		if msg == nil {
+			continue
+		}
+
+		if _, err := stream.Write(msg); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	got, err := io.ReadAll(stream)
+
+	return len(got), websocket.CloseCode(err), time.Since(began)
 }
 
 // roundTrip opens s on session and answers what the engine's port first said and echoed.
 func roundTrip(t *testing.T, session *mux.Session, s Stream) (string, error) {
 	t.Helper()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	st, err := session.Open(ctx, []byte(s))
+	st, err := session.Open(t.Context(), []byte(s))
 	if err != nil {
 		return "", err
 	}
@@ -107,6 +155,21 @@ func roundTrip(t *testing.T, session *mux.Session, s Stream) (string, error) {
 	return string(got), nil
 }
 
+func helloWith(version byte, class Class, key []byte) []byte {
+	return append([]byte{version, byte(class)}, key...)
+}
+
+// openFrame is a multiplexer's open of stream 1 for s, as a node that skipped its welcome
+// would send it.
+func openFrame(s Stream) []byte {
+	f := make([]byte, 9, 9+len(s))
+	f[0] = 1
+	binary.BigEndian.PutUint32(f[1:], 1)
+	binary.BigEndian.PutUint32(f[5:], uint32(len(s)))
+
+	return append(f, s...)
+}
+
 // A CONNECTION ADMITTED ON THE SECRET CARRIES THE STREAMS ITS CLASS CARRIES to the engine's
 // ports, and refuses the others: the interactive one control and CDP, the bulk one the view
 // and the input.
@@ -114,13 +177,13 @@ func TestAnAdmittedConnectionCarriesItsClassesStreams(t *testing.T) {
 	t.Parallel()
 
 	e := &engine{}
-	_, url := serve(t, e, Options{})
+	g := serve(t, e, Options{})
 
 	for class, streams := range map[Class][2][]Stream{
 		Interactive: {{StreamControl, StreamCDP}, {StreamView, StreamInput, "profile"}},
 		Bulk:        {{StreamView, StreamInput}, {StreamControl, StreamCDP, ""}},
 	} {
-		session, err := dial(t, url, class, secret, Options{})
+		session, err := g.dial(t, class, secret)
 		if err != nil {
 			t.Fatalf("%s: %v", class, err)
 		}
@@ -134,91 +197,149 @@ func TestAnAdmittedConnectionCarriesItsClassesStreams(t *testing.T) {
 		for _, s := range streams[1] {
 			_, err := roundTrip(t, session, s)
 
-			var refusal *mux.Refusal
-			if !errors.As(err, &refusal) || refusal.Code != RefuseNotCarried {
+			refusal, ok := errors.AsType[*mux.Refusal](err)
+			if !ok || refusal.Code != RefuseNotCarried {
 				t.Errorf("%s %q: %v, want refused %s", class, s, err, RefuseNotCarried)
 			}
 		}
 	}
 
-	e.mu.Lock()
-	defer e.mu.Unlock()
-
-	if len(e.dialed) != 4 {
-		t.Errorf("the engine was dialled for %v, want each carried stream once", e.dialed)
+	if n := e.count(); n != 4 {
+		t.Errorf("the engine was dialled %d times, want each carried stream once", n)
 	}
 }
 
-// A WRONG SECRET IS REFUSED, as ErrRefused, and reaches nothing of the engine's.
-func TestAWrongSecretIsRefused(t *testing.T) {
+// A WRONG SECRET IS REFUSED BEFORE ANYTHING IS ANSWERED: closed 4403 with not a byte sent, so
+// an open sent straight after it reaches nothing of the engine's, and Dial says ErrRefused.
+func TestAWrongSecretIsRefusedBeforeAnythingIsAnswered(t *testing.T) {
 	t.Parallel()
 
 	e := &engine{}
-	_, url := serve(t, e, Options{})
+	g := serve(t, e, Options{})
 
 	wrong := secret
 	wrong[31] ^= 1
 
-	if _, err := dial(t, url, Interactive, wrong, Options{}); !errors.Is(err, ErrRefused) {
-		t.Fatalf("%v, want ErrRefused", err)
+	sent, code, _ := g.raw(t, helloWith(helloVersion, Interactive, wrong[:]), openFrame(StreamCDP))
+	if sent != 0 || code != CloseRefused {
+		t.Errorf("sent %d bytes, closed %d; want none, %d", sent, code, CloseRefused)
 	}
 
-	e.mu.Lock()
-	defer e.mu.Unlock()
+	if _, err := g.dial(t, Interactive, wrong); !errors.Is(err, ErrRefused) {
+		t.Errorf("Dial: %v, want ErrRefused", err)
+	}
 
-	if len(e.dialed) != 0 {
-		t.Errorf("the engine was dialled for %v", e.dialed)
+	if n := e.count(); n != 0 {
+		t.Errorf("the engine was dialled %d times", n)
 	}
 }
 
-// helloOf dials url as a raw WebSocket, sends msg as its first message, and answers the code
-// the bridge closed it with.
-func helloOf(t *testing.T, url string, msg []byte) int {
-	t.Helper()
-
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	stream, _, err := websocket.Dial(ctx, url, Subprotocol, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	defer func() { _ = stream.Close() }()
-
-	if msg != nil {
-		if _, err := stream.Write(msg); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	_, err = io.ReadAll(stream)
-
-	return websocket.CloseCode(err)
-}
-
-// A HELLO THAT IS NOT EXACTLY ONE IS REFUSED, by CloseRefused: a version or class the bridge
-// does not know, a secret short or long, and none within the hello's wait.
-func TestAHelloThatIsNotExactlyOneIsRefused(t *testing.T) {
+// A HELLO THE BRIDGE DOES NOT READ IS CLOSED 4400, judged at once (the hello's wait is far
+// longer than the test lets it take) and with not a byte sent: another version, a class it
+// does not know, another size.
+func TestAHelloTheBridgeDoesNotReadIsClosedMalformed(t *testing.T) {
 	t.Parallel()
 
-	_, url := serve(t, &engine{}, Options{HelloWait: 200 * time.Millisecond})
-
-	good := append([]byte{helloVersion, byte(Interactive)}, secret[:]...)
+	g := serve(t, &engine{}, Options{HelloWait: time.Minute})
+	good := helloWith(helloVersion, Interactive, secret[:])
 
 	for name, msg := range map[string][]byte{
-		"version":  append([]byte{2, byte(Interactive)}, secret[:]...),
-		"class 0":  append([]byte{helloVersion, 0}, secret[:]...),
-		"class 3":  append([]byte{helloVersion, 3}, secret[:]...),
+		"version":  helloWith(2, Interactive, secret[:]),
+		"class 0":  helloWith(helloVersion, 0, secret[:]),
+		"class 3":  helloWith(helloVersion, 3, secret[:]),
 		"short":    good[:len(good)-1],
+		"long":     append(append([]byte(nil), good...), 0),
 		"empty":    {},
 		"one byte": {helloVersion},
-		"long":     append(append([]byte(nil), good...), 0),
-		"no hello": nil,
 	} {
-		if code := helloOf(t, url, msg); code != CloseRefused {
-			t.Errorf("%s: closed %d, want %d", name, code, CloseRefused)
+		sent, code, took := g.raw(t, msg)
+		if sent != 0 || code != CloseMalformed || took > 10*time.Second {
+			t.Errorf("%s: sent %d, closed %d after %s; want none, %d at once", name, sent, code, took, CloseMalformed)
 		}
+	}
+}
+
+// A HELLO THAT NEVER COMES ENDS ITS CONNECTION WITHIN THE WAIT, with no code of a refusal, so
+// a node whose hello was only slow takes it as could-not-tell.
+func TestAHelloThatNeverComesIsNotARefusal(t *testing.T) {
+	t.Parallel()
+
+	g := serve(t, &engine{}, Options{HelloWait: 200 * time.Millisecond})
+
+	sent, code, took := g.raw(t, nil)
+	if sent != 0 || code == CloseRefused || code == CloseMalformed || took > 5*time.Second {
+		t.Errorf("sent %d, closed %d after %s", sent, code, took)
+	}
+}
+
+// A DIAL TELLS A REFUSAL FROM A HELLO NOT READ FROM ANYTHING ELSE: a server closing 4403 is
+// ErrRefused, 4400 ErrMalformed, and one answering anything but the welcome could-not-tell.
+func TestADialTellsItsRefusals(t *testing.T) {
+	t.Parallel()
+
+	for _, c := range []struct {
+		answer func(context.Context, *websocket.Conn)
+		want   error
+	}{
+		{func(_ context.Context, c *websocket.Conn) { c.Close(CloseRefused, "") }, ErrRefused},
+		{func(_ context.Context, c *websocket.Conn) { c.Close(CloseMalformed, "") }, ErrMalformed},
+		{func(ctx context.Context, c *websocket.Conn) {
+			if err := c.WriteMessage(ctx, []byte{welcome + 1}); err == nil {
+				c.Close(websocket.CloseNormal, "")
+			}
+		}, nil},
+	} {
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			conn, err := websocket.Accept(w, r, Subprotocol)
+			if err != nil {
+				return
+			}
+
+			if _, err := conn.ReadMessage(r.Context()); err == nil {
+				c.answer(r.Context(), conn)
+			}
+		}))
+
+		_, err := Dial(t.Context(), "wss"+strings.TrimPrefix(srv.URL, "https")+Path, nil, srv.Client(), Interactive,
+			secret, Options{})
+
+		switch {
+		case c.want != nil && !errors.Is(err, c.want):
+			t.Errorf("%v, want %v", err, c.want)
+		case c.want == nil && (err == nil || errors.Is(err, ErrRefused) || errors.Is(err, ErrMalformed)):
+			t.Errorf("%v, want could-not-tell", err)
+		}
+
+		srv.Close()
+	}
+}
+
+// A DIAL GOES ONLY TO wss://, AND FOLLOWS NO REDIRECT, since the token and the secret would go
+// with it.
+func TestADialGoesOnlyToWSSAndFollowsNoRedirect(t *testing.T) {
+	t.Parallel()
+
+	if _, err := Dial(t.Context(), "ws://127.0.0.1:1"+Path, nil, nil, Interactive, secret, Options{}); err == nil {
+		t.Error("ws:// was dialled")
+	}
+
+	var reached atomic.Bool
+
+	target := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached.Store(true) }))
+	t.Cleanup(target.Close)
+
+	moved := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+Path, http.StatusFound)
+	}))
+	t.Cleanup(moved.Close)
+
+	if _, err := Dial(t.Context(), "wss"+strings.TrimPrefix(moved.URL, "https")+Path, nil, moved.Client(), Interactive,
+		secret, Options{}); err == nil {
+		t.Error("a redirect was answered as a bridge")
+	}
+
+	if reached.Load() {
+		t.Error("the redirect was followed")
 	}
 }
 
@@ -227,15 +348,12 @@ func TestAHelloThatIsNotExactlyOneIsRefused(t *testing.T) {
 func TestOnlyMaxPendingConnectionsWaitToBeAdmitted(t *testing.T) {
 	t.Parallel()
 
-	_, url := serve(t, &engine{}, Options{})
-
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+	g := serve(t, &engine{}, Options{})
 
 	var held []*websocket.Stream
 
 	for range MaxPending {
-		stream, _, err := websocket.Dial(ctx, url, Subprotocol, nil, nil)
+		stream, _, err := websocket.Dial(t.Context(), g.url, Subprotocol, nil, g.client) //nolint:bodyclose // the stream's Close ends it
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -243,15 +361,23 @@ func TestOnlyMaxPendingConnectionsWaitToBeAdmitted(t *testing.T) {
 		held = append(held, stream)
 	}
 
-	_, resp, err := websocket.Dial(ctx, url, Subprotocol, nil, nil)
+	defer func() {
+		for _, s := range held {
+			_ = s.Close()
+		}
+	}()
+
+	_, resp, err := websocket.Dial(t.Context(), g.url, Subprotocol, nil, g.client)
+	if resp != nil {
+		_ = resp.Body.Close()
+	}
+
 	if err == nil || resp == nil || resp.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("a third waiting: %v, %v; want 503", resp, err)
 	}
 
-	_ = resp.Body.Close()
-
 	// ONE ADMITTED frees its place.
-	if _, err := held[0].Write(append([]byte{helloVersion, byte(Interactive)}, secret[:]...)); err != nil {
+	if _, err := held[0].Write(helloWith(helloVersion, Interactive, secret[:])); err != nil {
 		t.Fatal(err)
 	}
 
@@ -260,51 +386,54 @@ func TestOnlyMaxPendingConnectionsWaitToBeAdmitted(t *testing.T) {
 		t.Fatalf("the welcome: %v %v", got, err)
 	}
 
-	if _, err := dial(t, url, Bulk, secret, Options{}); err != nil {
+	if _, err := g.dial(t, Bulk, secret); err != nil {
 		t.Errorf("once one was admitted: %v", err)
-	}
-
-	for _, s := range held {
-		_ = s.Close()
 	}
 }
 
-// A NEWER CONNECTION OF A CLASS REPLACES THE OLDER, which ends; the other class's is kept.
+func ended(t *testing.T, s *mux.Session, name string) {
+	t.Helper()
+
+	select {
+	case <-s.Done():
+	case <-time.After(10 * time.Second):
+		t.Fatalf("the %s connection is still open", name)
+	}
+}
+
+// A NEWER CONNECTION OF A CLASS REPLACES THE OLDER, which ends, and stays the live one when
+// the older has gone, so a newer still replaces it; the other class's is kept.
 func TestANewerConnectionReplacesTheOlderOfItsClass(t *testing.T) {
 	t.Parallel()
 
-	_, url := serve(t, &engine{}, Options{})
+	g := serve(t, &engine{}, Options{})
 
-	first, err := dial(t, url, Interactive, secret, Options{})
+	var interactive []*mux.Session
+
+	bulk, err := g.dial(t, Bulk, secret)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	bulk, err := dial(t, url, Bulk, secret, Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	second, err := dial(t, url, Interactive, secret, Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	select {
-	case <-first.Done():
-	case <-time.After(10 * time.Second):
-		t.Fatal("the older interactive connection is still open")
-	}
-
-	for name, s := range map[string]*mux.Session{"newer interactive": second, "bulk": bulk} {
-		stream := StreamCDP
-		if s == bulk {
-			stream = StreamView
+	for i := range 3 {
+		s, err := g.dial(t, Interactive, secret)
+		if err != nil {
+			t.Fatal(err)
 		}
 
-		if _, err := roundTrip(t, s, stream); err != nil {
-			t.Errorf("the %s connection: %v", name, err)
+		interactive = append(interactive, s)
+
+		if i > 0 {
+			ended(t, interactive[i-1], "older interactive")
 		}
+	}
+
+	if _, err := roundTrip(t, interactive[2], StreamCDP); err != nil {
+		t.Errorf("the newest interactive connection: %v", err)
+	}
+
+	if _, err := roundTrip(t, bulk, StreamView); err != nil {
+		t.Errorf("the bulk connection: %v", err)
 	}
 }
 
@@ -320,92 +449,175 @@ func TestTheEnginesRefusalReachesTheNodeAndNothingElseOfAFailure(t *testing.T) {
 		{&mux.Refusal{Code: "not-started"}, "not-started"},
 		{errors.New("dial unix /run/billet/engine/cdp: secret path"), mux.RefuseUnavailable},
 	} {
-		_, url := serve(t, &engine{refuse: c.failure}, Options{})
+		g := serve(t, &engine{refuse: c.failure}, Options{})
 
-		session, err := dial(t, url, Interactive, secret, Options{})
+		session, err := g.dial(t, Interactive, secret)
 		if err != nil {
 			t.Fatal(err)
 		}
 
 		_, err = roundTrip(t, session, StreamCDP)
 
-		var refusal *mux.Refusal
-		if !errors.As(err, &refusal) || refusal.Code != c.code || strings.Contains(err.Error(), "secret path") {
+		refusal, ok := errors.AsType[*mux.Refusal](err)
+		if !ok || refusal.Code != c.code || strings.Contains(err.Error(), "secret path") {
 			t.Errorf("%v: answered %v, want refused %s", c.failure, err, c.code)
 		}
 	}
 }
 
-// A CONNECTION THAT CARRIES NOTHING STAYS OPEN on its pings, which are frames of its own, past
-// the time either side would end it on hearing nothing.
-func TestAnIdleConnectionStaysOpenOnItsPings(t *testing.T) {
+// pings reads frames from stream for d and answers how many were pings.
+func pings(stream io.Reader, d time.Duration) int {
+	n := 0
+	end := time.Now().Add(d)
+
+	for time.Now().Before(end) {
+		var head [9]byte
+		if _, err := io.ReadFull(stream, head[:]); err != nil {
+			return n
+		}
+
+		if _, err := io.CopyN(io.Discard, stream, int64(binary.BigEndian.Uint32(head[5:]))); err != nil {
+			return n
+		}
+
+		if head[0] == 8 {
+			n++
+		}
+	}
+
+	return n
+}
+
+// THE BRIDGE PINGS AT ITS PingEvery, as a frame of its own on a connection that carries
+// nothing else, read here by a bare node that answers none of them.
+func TestTheBridgePingsAtItsInterval(t *testing.T) {
 	t.Parallel()
 
-	opts := Options{PingEvery: 50 * time.Millisecond, DeadAfter: 300 * time.Millisecond}
-	_, url := serve(t, &engine{}, opts)
+	opts := Options{PingEvery: 50 * time.Millisecond, DeadAfter: 10 * time.Second}
+	g := serve(t, &engine{}, opts)
 
-	session, err := dial(t, url, Interactive, secret, opts)
+	stream, _, err := websocket.Dial(t.Context(), g.url, Subprotocol, nil, g.client) //nolint:bodyclose // the stream's Close ends it
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	select {
-	case <-session.Done():
-		t.Fatalf("an idle connection ended: %v", session.Err())
-	case <-time.After(4 * opts.DeadAfter):
-	}
+	defer func() { _ = stream.Close() }()
 
-	if _, err := roundTrip(t, session, StreamControl); err != nil {
-		t.Errorf("after idling: %v", err)
-	}
-}
-
-// CLOSE ENDS EVERY CONNECTION AND REFUSES ANY OTHER, and returns once each has ended.
-func TestCloseEndsEveryConnectionAndRefusesAnother(t *testing.T) {
-	t.Parallel()
-
-	b, url := serve(t, &engine{}, Options{})
-
-	var sessions []*mux.Session
-
-	for _, class := range []Class{Interactive, Bulk} {
-		s, err := dial(t, url, class, secret, Options{})
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		sessions = append(sessions, s)
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	if err := b.Close(ctx); err != nil {
+	if _, err := stream.Write(helloWith(helloVersion, Interactive, secret[:])); err != nil {
 		t.Fatal(err)
 	}
 
-	for _, s := range sessions {
-		select {
-		case <-s.Done():
-		case <-time.After(10 * time.Second):
-			t.Fatal("a connection outlived the bridge's close")
-		}
+	var got [1]byte
+	if _, err := io.ReadFull(stream, got[:]); err != nil {
+		t.Fatal(err)
 	}
 
-	_, resp, err := websocket.Dial(ctx, url, Subprotocol, nil, nil)
+	if n := pings(stream, time.Second); n < 5 {
+		t.Errorf("%d pings in a second at one every %s", n, opts.PingEvery)
+	}
+}
+
+// THE NODE PINGS AT ITS PingEvery too, read here by a bare bridge.
+func TestTheNodePingsAtItsInterval(t *testing.T) {
+	t.Parallel()
+
+	counted := make(chan int, 1)
+
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, Subprotocol)
+		if err != nil {
+			counted <- -1
+
+			return
+		}
+
+		if _, err := conn.ReadMessage(r.Context()); err != nil {
+			counted <- -1
+
+			return
+		}
+
+		if err := conn.WriteMessage(r.Context(), []byte{welcome}); err != nil {
+			counted <- -1
+
+			return
+		}
+
+		counted <- pings(conn.Stream(r.Context()), time.Second)
+	}))
+	t.Cleanup(srv.Close)
+
+	opts := Options{PingEvery: 50 * time.Millisecond, DeadAfter: 10 * time.Second}
+
+	session, err := Dial(t.Context(), "wss"+strings.TrimPrefix(srv.URL, "https")+Path, nil, srv.Client(), Interactive,
+		secret, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer func() { _ = session.Close() }()
+
+	if n := <-counted; n < 5 {
+		t.Errorf("%d pings in a second at one every %s", n, opts.PingEvery)
+	}
+}
+
+// CLOSE ENDS EVERY CONNECTION AT ONCE, a live one, one waiting for its hello and one whose
+// stream waits on the engine, refuses any other, and returns once each has ended.
+func TestCloseEndsEveryConnectionAtOnce(t *testing.T) {
+	t.Parallel()
+
+	g := serve(t, &engine{block: true}, Options{HelloWait: time.Minute})
+
+	bulk, err := g.dial(t, Bulk, secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	interactive, err := g.dial(t, Interactive, secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	go func() { _, _ = interactive.Open(t.Context(), []byte(StreamCDP)) }() //nolint:errcheck // the close ends it
+
+	waiting, _, err := websocket.Dial(t.Context(), g.url, Subprotocol, nil, g.client) //nolint:bodyclose // the stream's Close ends it
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer func() { _ = waiting.Close() }()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+
+	if err := g.b.Close(ctx); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	ended(t, bulk, "bulk")
+	ended(t, interactive, "interactive")
+
+	if _, err := io.ReadAll(waiting); err == nil {
+		t.Error("the connection waiting for its hello was not ended")
+	}
+
+	_, resp, err := websocket.Dial(t.Context(), g.url, Subprotocol, nil, g.client)
+	if resp != nil {
+		_ = resp.Body.Close()
+	}
+
 	if err == nil || resp == nil || resp.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("after close: %v, %v; want 503", resp, err)
 	}
-
-	_ = resp.Body.Close()
 }
 
 // ONLY THE BRIDGE'S PATH, AS A WEBSOCKET OF ITS SUBPROTOCOL, is answered.
 func TestOnlyTheBridgesPathAndSubprotocolAreAnswered(t *testing.T) {
 	t.Parallel()
 
-	_, url := serve(t, &engine{}, Options{})
-	base := "http" + strings.TrimPrefix(strings.TrimSuffix(url, Path), "ws")
+	g := serve(t, &engine{}, Options{})
+	base := "https" + strings.TrimPrefix(strings.TrimSuffix(g.url, Path), "wss")
 
 	for _, c := range []struct {
 		path string
@@ -415,12 +627,12 @@ func TestOnlyTheBridgesPathAndSubprotocolAreAnswered(t *testing.T) {
 		{Path + "/x", http.StatusNotFound},
 		{Path, http.StatusBadRequest},
 	} {
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, base+c.path, nil)
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, base+c.path, http.NoBody)
 		if err != nil {
 			t.Fatal(err)
 		}
 
-		resp, err := http.DefaultClient.Do(req)
+		resp, err := g.client.Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -432,39 +644,23 @@ func TestOnlyTheBridgesPathAndSubprotocolAreAnswered(t *testing.T) {
 		}
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	if _, resp, err := websocket.Dial(ctx, url, "another", nil, nil); err == nil {
-		t.Error("another subprotocol was admitted")
-	} else if resp != nil {
+	_, resp, err := websocket.Dial(t.Context(), g.url, "another", nil, g.client)
+	if resp != nil {
 		_ = resp.Body.Close()
+	}
+
+	if err == nil {
+		t.Error("another subprotocol was admitted")
 	}
 }
 
-// A DIAL TAKES ONLY THE BRIDGE'S WELCOME as admitted: a server answering its hello with
-// anything else is could-not-tell, never ErrRefused and never a connection.
-func TestADialTakesOnlyTheWelcome(t *testing.T) {
+// THE BRIDGE'S SERVER bounds a request's headers and an idle connection by the hello's wait.
+func TestTheBridgesServerIsBounded(t *testing.T) {
 	t.Parallel()
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		conn, err := websocket.Accept(w, r, Subprotocol)
-		if err != nil {
-			return
-		}
-
-		if _, err := conn.ReadMessage(r.Context()); err != nil {
-			return
-		}
-
-		_ = conn.WriteMessage(r.Context(), []byte{welcome + 1})
-		conn.Close(1000, "")
-	}))
-	t.Cleanup(srv.Close)
-
-	_, err := dial(t, "ws"+strings.TrimPrefix(srv.URL, "http")+Path, Interactive, secret, Options{})
-	if err == nil || errors.Is(err, ErrRefused) {
-		t.Fatalf("%v, want could-not-tell", err)
+	srv := NewBridge([sha256.Size]byte{}, (&engine{}).dial, Options{HelloWait: 3 * time.Second}).Server(":0")
+	if srv.ReadHeaderTimeout != 3*time.Second || srv.IdleTimeout != 3*time.Second || srv.MaxHeaderBytes != 8<<10 {
+		t.Errorf("%+v", srv)
 	}
 }
 
@@ -485,5 +681,68 @@ func TestTheDefaultsAreWhatTheEndpointKeeps(t *testing.T) {
 	set := Options{PingEvery: time.Second, DeadAfter: 2 * time.Second, HelloWait: 3 * time.Second}
 	if m := set.mux(); m.PingEvery != time.Second || m.DeadAfter != 2*time.Second || set.helloWait() != 3*time.Second {
 		t.Errorf("what was set was not kept: %+v", m)
+	}
+}
+
+// AN ADMITTED CONNECTION GIVES ITS PLACE BACK ONCE: once it has ended, still only MaxPending
+// connections wait to be admitted.
+func TestAnAdmittedConnectionGivesItsPlaceBackOnce(t *testing.T) {
+	t.Parallel()
+
+	g := serve(t, &engine{}, Options{})
+
+	for range 2 {
+		s, err := g.dial(t, Interactive, secret)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		_ = s.Close()
+		ended(t, s, "closed")
+	}
+
+	// THE BRIDGE'S SIDE ENDED TOO, every connection forgotten.
+	deadline := time.Now().Add(10 * time.Second)
+
+	for {
+		g.b.mu.Lock()
+		left := len(g.b.ends)
+		g.b.mu.Unlock()
+
+		if left == 0 {
+			break
+		}
+
+		if time.Now().After(deadline) {
+			t.Fatalf("%d connections still held", left)
+		}
+
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	var held []*websocket.Stream
+
+	defer func() {
+		for _, s := range held {
+			_ = s.Close()
+		}
+	}()
+
+	for range MaxPending {
+		stream, _, err := websocket.Dial(t.Context(), g.url, Subprotocol, nil, g.client) //nolint:bodyclose // the stream's Close ends it
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		held = append(held, stream)
+	}
+
+	_, resp, err := websocket.Dial(t.Context(), g.url, Subprotocol, nil, g.client)
+	if resp != nil {
+		_ = resp.Body.Close()
+	}
+
+	if err == nil || resp == nil || resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("a connection past MaxPending: %v, %v; want 503", resp, err)
 	}
 }

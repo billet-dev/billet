@@ -174,8 +174,9 @@ func (c *Conn) ReadMessage(ctx context.Context) ([]byte, error) {
 }
 
 // Stream is the connection as a byte stream from here on, as a client's Stream is: each
-// Write one binary message, and a Read reading messages as one stream, each held to
-// MessageLimit. ctx bounds the stream; closing it closes the connection.
+// Write one binary message, and a Read reading messages as one stream with no bound on a
+// message, so whatever reads it bounds its own frames, as relay/mux does. ctx bounds the
+// stream; closing it closes the connection.
 func (c *Conn) Stream(ctx context.Context) io.ReadWriteCloser {
 	return ws.NetConn(ctx, c.conn, ws.MessageBinary)
 }

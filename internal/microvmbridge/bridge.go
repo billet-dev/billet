@@ -104,11 +104,22 @@ const (
 	RefuseNotCarried = "not-carried"
 )
 
-// CloseRefused is the close a bridge answers a hello it did not admit with.
-const CloseRefused = 4403
+// The closes a bridge answers a hello it did not admit with. A hello that never came is
+// closed with no code at all, which a dial takes as could-not-tell.
+const (
+	// CloseRefused is a hello with a wrong secret.
+	CloseRefused = 4403
+	// CloseMalformed is a hello the bridge does not read: another version, a class it does
+	// not know, or another size.
+	CloseMalformed = 4400
+)
 
-// ErrRefused is a hello the bridge did not admit: a wrong secret, version or class.
-var ErrRefused = errors.New("microvmbridge: the bridge refused the connection")
+// ErrRefused is a hello the bridge refused for its secret, and ErrMalformed one it did not
+// read, as a bridge of another version would not.
+var (
+	ErrRefused   = errors.New("microvmbridge: the bridge refused the connection's secret")
+	ErrMalformed = errors.New("microvmbridge: the bridge does not read this hello")
+)
 
 // Options bounds a connection. Zero fields take PingEvery, DeadAfter and HelloWait.
 type Options struct {
@@ -118,15 +129,17 @@ type Options struct {
 }
 
 func (o Options) mux() mux.Options {
-	if o.PingEvery <= 0 {
-		o.PingEvery = PingEvery
+	ping, dead := o.PingEvery, o.DeadAfter
+
+	if ping <= 0 {
+		ping = PingEvery
 	}
 
-	if o.DeadAfter <= 0 {
-		o.DeadAfter = DeadAfter
+	if dead <= 0 {
+		dead = DeadAfter
 	}
 
-	return mux.Options{PingEvery: o.PingEvery, DeadAfter: o.DeadAfter, MaxStreams: o.MaxStreams}
+	return mux.Options{PingEvery: ping, DeadAfter: dead, MaxStreams: o.MaxStreams}
 }
 
 func (o Options) helloWait() time.Duration {
