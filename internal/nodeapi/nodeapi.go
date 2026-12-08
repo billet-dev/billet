@@ -188,7 +188,7 @@ const (
 	MinVersion = 12
 
 	// Version is the newest wire this build speaks, and the one it prefers.
-	Version = 103
+	Version = 104
 
 	// VersionNodeRelease is the version from which a registration names the
 	// node's release.
@@ -1366,7 +1366,21 @@ const (
 	// (alloc.RefScopedCachesWireVersion, Runner.Launch): REFUSED below it. MinVersion does
 	// not move.
 	VersionRefQuota = 103
+
+	// VersionSuspendAgentBusy is the version from which an aborted suspend's answer says its
+	// guest refused it because the coding agent did not end within its bound
+	// (WorkspaceResult.AbortedFor, AbortedForAgent, #1682), which the plane asks again once, a
+	// little later, since an agent whose start had just finished ends by then.
+	//
+	// REPORTED, NOT REFUSED: a node says it only to a plane at it, since a plane below it would
+	// refuse the whole answer, and below it the plane reads the abort it also is and asks
+	// nothing again, as before. MinVersion does not move.
+	VersionSuspendAgentBusy = 104
 )
+
+// AbortedForAgent is an aborted suspend its guest refused because the coding agent did not end
+// within its bound (#1682): the one reason WorkspaceResult.AbortedFor names.
+const AbortedForAgent = "agent"
 
 // UpgradeClaimEvery is how often a node reports its host's upgrade claim: often
 // enough that a claim an operator's resume released stops refusing a retry within
