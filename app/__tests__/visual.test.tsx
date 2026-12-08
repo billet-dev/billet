@@ -153,6 +153,25 @@ describe("the sidebar", () => {
       expect(within(on[0]!).getByText(current)).toBeTruthy();
     });
   });
+
+  it("takes a path as under a link only at a whole segment of it", async () => {
+    await render(
+      <View>
+        <View testID="/jobsx">
+          <Nav path="/jobsx" />
+        </View>
+        <View testID="/alerts-old">
+          <Nav path="/alerts-old" />
+        </View>
+      </View>,
+    );
+    for (const path of ["/jobsx", "/alerts-old"]) {
+      const on = within(screen.getByTestId(path))
+        .queryAllByRole("link")
+        .filter((l) => l.props["aria-current"] === "page");
+      expect([path, on.length]).toEqual([path, 0]);
+    }
+  });
 });
 
 describe("a range chart", () => {
@@ -177,6 +196,21 @@ describe("a range chart", () => {
       [50, 50],
       [25, 25],
       [0, 25],
+    ]);
+  });
+
+  it("never draws a range backwards, a p90 the data puts below its p50 drawn at the p50", async () => {
+    await render(
+      <View>
+        <RangeBar range={{ p50: 3000, p90: 1000, p99: 4000 }} top={4000} label="odd" />
+      </View>,
+    );
+    const [bar] = drawn();
+    const widths = (bar?.children ?? []).slice(1).map((r: Drawn) => [r.props.x, r.props.width]);
+    expect(widths).toEqual([
+      [75, 25],
+      [75, 0],
+      [0, 75],
     ]);
   });
 });
