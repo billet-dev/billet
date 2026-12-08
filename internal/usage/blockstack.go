@@ -57,7 +57,7 @@ func (r Reader) countedDevices(devices []ioDevice, cache map[string][]string) (f
 
 // below is what one block device, by MAJ:MIN, is directly made of.
 func (r Reader) below(dev string) ([]string, error) {
-	entry, err := filepath.EvalSymlinks(r.path(filepath.Join("/sys/dev/block", dev)))
+	entry, err := filepath.EvalSymlinks(r.path("/sys/dev/block/" + dev))
 	if err != nil {
 		return nil, fmt.Errorf("usage: block device %s: %w", dev, err)
 	}
@@ -83,7 +83,7 @@ func (r Reader) below(dev string) ([]string, error) {
 		if strings.ContainsAny(s.Name(), "/") || s.Name() == "." || s.Name() == ".." {
 			return nil, fmt.Errorf("usage: block device %s names a slave %q", dev, s.Name())
 		}
-		lowerDev, err := r.devFile(r.path(filepath.Join("/sys/class/block", s.Name(), "dev")))
+		lowerDev, err := r.devFile(r.path("/sys/class/block/" + s.Name() + "/dev"))
 		if err != nil {
 			return nil, err
 		}

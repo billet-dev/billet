@@ -1,6 +1,7 @@
 package usage
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -35,13 +36,7 @@ func TestARealStackedWriteIsCountedOnce(t *testing.T) {
 		return strings.TrimSpace(string(out))
 	}
 
-	// ON THE HOST'S DISK, never a tmpfs, so the bottom of the stack is a partition.
-	dir, err := os.MkdirTemp("/var/tmp", "billet-usage-stack-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	backing := filepath.Join(dir, "backing")
+	backing := filepath.Join(t.TempDir(), "backing")
 	const size = 256 << 20
 	if err := os.WriteFile(backing, nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -50,13 +45,23 @@ func TestARealStackedWriteIsCountedOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// UNDONE IN REVERSE, each said if it fails: a device left behind is the host's. Its
+	// context outlives the test's, which is cancelled before cleanups run.
+	undo := func(name string, args ...string) {
+		t.Cleanup(func() {
+			if out, err := exec.CommandContext(context.WithoutCancel(t.Context()), name, args...).CombinedOutput(); err != nil {
+				t.Errorf("%s %s: %v\n%s", name, strings.Join(args, " "), err, out)
+			}
+		})
+	}
+
 	lower := run("losetup", "--find", "--show", backing)
-	t.Cleanup(func() { _ = exec.Command("losetup", "-d", lower).Run() })
+	undo("losetup", "-d", lower)
 	name := fmt.Sprintf("billet-usage-stack-%d", os.Getpid())
 	run("dmsetup", "create", name, "--table", fmt.Sprintf("0 %d linear %s 0", size/512, lower))
-	t.Cleanup(func() { _ = exec.Command("dmsetup", "remove", "--retry", name).Run() })
+	undo("dmsetup", "remove", "--retry", name)
 	top := run("losetup", "--find", "--show", "--direct-io=on", "/dev/mapper/"+name)
-	t.Cleanup(func() { _ = exec.Command("losetup", "-d", top).Run() })
+	undo("losetup", "-d", top)
 
 	cgroup := "/sys/fs/cgroup/" + name
 	if err := os.Mkdir(cgroup, 0o755); err != nil {

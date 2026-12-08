@@ -158,46 +158,48 @@ func TestAStackWhoseTopLeftCountsTheLayerBelowOnce(t *testing.T) {
 func TestAStackThatCannotBeReadMeasuresNoIO(t *testing.T) {
 	t.Parallel()
 
-	for name, spoil := range map[string]func(tr tree) func(string) (string, error){
-		"a listed device gone from sysfs": func(tr tree) func(string) (string, error) {
-			tr.remove("/sys/dev/block/252:9")
-			return nil
-		},
-		"a slave gone from sysfs": func(tr tree) func(string) (string, error) {
-			tr.remove("/sys/class/block/dm-2")
-			return nil
-		},
-		"a slave whose dev is not MAJ:MIN": func(tr tree) func(string) (string, error) {
+	for _, c := range []struct {
+		name  string
+		spoil func(tr tree)
+		// backing, where set, answers a loop's backing in the fixture's place.
+		backing func(string) (string, error)
+	}{
+		{name: "a listed device gone from sysfs", spoil: func(tr tree) { tr.remove("/sys/dev/block/252:9") }},
+		{name: "a slave gone from sysfs", spoil: func(tr tree) { tr.remove("/sys/class/block/dm-2") }},
+		{name: "a slave whose dev is not MAJ:MIN", spoil: func(tr tree) {
 			tr.write("/sys/devices/virtual/block/dm-2/dev", "dm-2\n")
-			return nil
-		},
-		"a partition's disk that cannot be read": func(tr tree) func(string) (string, error) {
+		}},
+		{name: "a partition's disk that cannot be read", spoil: func(tr tree) {
 			tr.remove("/sys/devices/virtual/block/nvme1n1/dev")
-			return nil
-		},
-		"a loop whose backing file was deleted": func(tr tree) func(string) (string, error) {
-			tr.write("/sys/devices/virtual/block/loop3/loop/backing_file", "/dev/dm-9 (deleted)\n")
+		}},
+		{
+			name: "a loop whose backing file was deleted",
+			spoil: func(tr tree) {
+				tr.write("/sys/devices/virtual/block/loop3/loop/backing_file", "/dev/dm-9 (deleted)\n")
+			},
 			// ANY PATH ANSWERED, so only the refusal of a deleted file can refuse it.
-			return func(string) (string, error) { return "252:9", nil }
+			backing: func(string) (string, error) { return "252:9", nil },
 		},
-		"a loop whose backing file cannot be read": func(tr tree) func(string) (string, error) {
-			return func(string) (string, error) { return "", errors.New("fixture: stat failed") }
+		{
+			name:    "a loop whose backing file cannot be read",
+			spoil:   func(tree) {},
+			backing: func(string) (string, error) { return "", errors.New("fixture: stat failed") },
 		},
-		"a device io.stat names twice": func(tr tree) func(string) (string, error) {
+		{name: "a device io.stat names twice", spoil: func(tr tree) {
 			raw, err := os.ReadFile(filepath.Join(tr.root, refCgroup, "io.stat"))
 			if err != nil {
 				tr.t.Fatal(err)
 			}
 			tr.write(refCgroup+"/io.stat", string(raw)+"251:336 rbytes=0 wbytes=1 rios=0 wios=1 dbytes=0 dios=0\n")
-			return nil
-		},
+		}},
 	} {
 		tr, target, backing := ubuntu01Stack(t, true)
-		if spoilt := spoil(tr); spoilt != nil {
-			backing = spoilt
+		c.spoil(tr)
+		if c.backing != nil {
+			backing = c.backing
 		}
 		if s := (Reader{Root: tr.root, LoopBacking: backing}).Read(target); s.IOOK || s.DiskWrite != 0 {
-			t.Errorf("%s: written %d (ok %v); want io unmeasured", name, s.DiskWrite, s.IOOK)
+			t.Errorf("%s: written %d (ok %v); want io unmeasured", c.name, s.DiskWrite, s.IOOK)
 		}
 	}
 }
