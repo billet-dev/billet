@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 )
@@ -48,6 +49,50 @@ type stackMemory struct {
 	// backed are the loops whose backing a read of the job's found, so whatever
 	// was beneath them is in below.
 	backed map[string]bool
+}
+
+// carried is memory as a checkpoint holds it, or nil for none or nothing in it.
+func (memory *stackMemory) carried() *CarriedStack {
+	if memory == nil {
+		return nil
+	}
+	memory.mu.Lock()
+	defer memory.mu.Unlock()
+	if len(memory.below) == 0 && len(memory.backed) == 0 {
+		return nil
+	}
+	c := &CarriedStack{Below: []string{}}
+	for dev := range memory.below {
+		c.Below = append(c.Below, dev)
+	}
+	for dev := range memory.backed {
+		c.Backed = append(c.Backed, dev)
+	}
+	slices.Sort(c.Below)
+	slices.Sort(c.Backed)
+
+	return c
+}
+
+// carry takes in what a checkpoint carried.
+func (memory *stackMemory) carry(c *CarriedStack) {
+	if c == nil {
+		return
+	}
+	memory.mu.Lock()
+	defer memory.mu.Unlock()
+	if memory.below == nil {
+		memory.below = map[string]bool{}
+	}
+	if memory.backed == nil {
+		memory.backed = map[string]bool{}
+	}
+	for _, dev := range c.Below {
+		memory.below[dev] = true
+	}
+	for _, dev := range c.Backed {
+		memory.backed[dev] = true
+	}
 }
 
 // errLoopDetached is a loop device with no backing file: detached, or never bound.

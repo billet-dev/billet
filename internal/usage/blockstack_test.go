@@ -1,9 +1,12 @@
 package usage
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -315,10 +318,95 @@ func TestAnUnboundLoopWithNoBytesIsNothingBelow(t *testing.T) {
 	}
 }
 
+// cutAndGrow cuts the thin volume's edge to the pool, as a table reloaded without it
+// would, and has the Ceph volume, a top, write grown more: what a read after the cut
+// must add, and nothing else.
+func cutAndGrow(tr tree, grown int64) {
+	tr.t.Helper()
+	tr.remove("/sys/devices/virtual/block/dm-9/slaves/dm-2")
+	raw, err := os.ReadFile(filepath.Join(tr.root, refCgroup, "io.stat"))
+	if err != nil {
+		tr.t.Fatal(err)
+	}
+	from := fmt.Sprintf("251:336 rbytes=1048576 wbytes=%d ", cephWritten)
+	to := fmt.Sprintf("251:336 rbytes=1048576 wbytes=%d ", cephWritten+grown)
+	if !strings.Contains(string(raw), from) {
+		tr.t.Fatal("the fixture's io.stat has no Ceph volume line to grow")
+	}
+	tr.write(refCgroup+"/io.stat", strings.Replace(string(raw), from, to, 1))
+}
+
 // A MONITOR'S JOB REMEMBERS ITS STACK: an edge that goes between two of its samples
 // leaves the lower device below, so the job's maximum never takes the pool's whole
-// history on top of the thin volume's.
+// history on top of the thin volume's, and what a top wrote after it is counted.
+// Whether the job was started, adopted from a checkpoint (which carries what its
+// earlier process found), or adopted without one.
 func TestAMonitorsJobRemembersItsStack(t *testing.T) {
+	t.Parallel()
+
+	const grown = 1 << 20
+	want := int64(thinVolumeWritten + hostRootWritten + cephWritten + grown)
+
+	for _, how := range []string{"started", "resumed from a checkpoint", "resumed without one"} {
+		tr, target, _ := ubuntu01Stack(t, false)
+		now := time.Unix(1_800_000_000, 0)
+		clock := func() time.Time { return now }
+		m := runMonitor(t, tr.root, Options{Interval: time.Second, Now: clock})
+		m.Tick()
+		m.Start("vm", target, 2)
+		now = now.Add(time.Second)
+		m.Tick()
+
+		switch how {
+		case "resumed from a checkpoint":
+			c, ok := m.Checkpoint("vm")
+			if !ok || c.Stack == nil || !slices.Contains(c.Stack.Below, "252:2") {
+				t.Fatalf("%s: the checkpoint carried %+v (ok %v); want the pool below", how, c.Stack, ok)
+			}
+			data, err := json.Marshal(c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// THE EDGE GOES BETWEEN THE TWO PROCESSES, which only the carried stack knows.
+			cutAndGrow(tr, grown)
+			from, err := ReadCheckpoint(data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			m = runMonitor(t, tr.root, Options{Interval: time.Second, Now: clock})
+			m.Tick()
+			if err := m.Resume("vm", target, 2, &from); err != nil {
+				t.Fatalf("%s: %v", how, err)
+			}
+		case "resumed without one":
+			m = runMonitor(t, tr.root, Options{Interval: time.Second, Now: clock})
+			m.Tick()
+			if err := m.Resume("vm", target, 2, nil); err != nil {
+				t.Fatalf("%s: %v", how, err)
+			}
+			now = now.Add(time.Second)
+			m.Tick()
+			cutAndGrow(tr, grown)
+		default:
+			cutAndGrow(tr, grown)
+		}
+		now = now.Add(time.Second)
+		m.Tick()
+
+		s, ok := m.Final("vm")
+		if !ok {
+			t.Fatalf("%s: Final found no job", how)
+		}
+		if !s.Measured.IO || s.Latest.DiskWrite != want {
+			t.Errorf("%s: written %d (measured %v) after the volume's edge to the pool went; want %d, the "+
+				"Ceph volume's growth and nothing of the pool's", how, s.Latest.DiskWrite, s.Measured.IO, want)
+		}
+	}
+}
+
+// A CHECKPOINT'S STACK IS DEVICES: a name that is not MAJ:MIN, or more devices than
+// a job has, refuses the checkpoint.
+func TestACheckpointsStackIsDevices(t *testing.T) {
 	t.Parallel()
 
 	tr, target, _ := ubuntu01Stack(t, false)
@@ -328,17 +416,28 @@ func TestAMonitorsJobRemembersItsStack(t *testing.T) {
 	m.Start("vm", target, 2)
 	now = now.Add(time.Second)
 	m.Tick()
-	tr.remove("/sys/devices/virtual/block/dm-9/slaves/dm-2")
-	now = now.Add(time.Second)
-	m.Tick()
-
-	s, ok := m.Final("vm")
+	c, ok := m.Checkpoint("vm")
 	if !ok {
-		t.Fatal("Final found no job")
+		t.Fatal("no checkpoint")
 	}
-	if want := int64(thinVolumeWritten + hostRootWritten + cephWritten); !s.Measured.IO || s.Latest.DiskWrite != want {
-		t.Errorf("written %d (measured %v) after the volume's edge to the pool went; want %d", s.Latest.DiskWrite,
-			s.Measured.IO, want)
+	many := make([]string, maxCarriedDevices+1)
+	for i := range many {
+		many[i] = fmt.Sprintf("252:%d", i)
+	}
+	for name, stack := range map[string]*CarriedStack{
+		"a name":          {Below: []string{"dm-2"}},
+		"a loop's name":   {Below: []string{"252:2"}, Backed: []string{"loop3"}},
+		"too many below":  {Below: many},
+		"too many backed": {Below: []string{}, Backed: many},
+	} {
+		c.Stack = stack
+		data, err := json.Marshal(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ReadCheckpoint(data); err == nil {
+			t.Errorf("%s: a checkpoint carrying %v was read", name, stack)
+		}
 	}
 }
 
@@ -368,5 +467,18 @@ func TestADeviceThatAppearsMidSampleIsWalked(t *testing.T) {
 	s := Reader{Root: tr.root, LoopBacking: backing, ReadFile: readFile}.Read(target)
 	if s.IOOK || reads < 2 {
 		t.Errorf("written %d (ok %v) over %d reads of io.stat; want io unmeasured", s.DiskWrite, s.IOOK, reads)
+	}
+}
+
+// THE STACK IS NO PART OF THE COMPUTE: a target carrying a job's memory is the same
+// compute as the checkpoint's, which carries it beside the target.
+func TestAStackIsNoPartOfTheCompute(t *testing.T) {
+	t.Parallel()
+
+	target := Target{CgroupDir: refCgroup, PID: 7, PIDStart: 70}
+	remembering := target
+	remembering.stack = &stackMemory{below: map[string]bool{"252:2": true}}
+	if !(Checkpoint{Target: target}).sameCompute(remembering) {
+		t.Error("a target carrying its job's stack memory was taken for another compute")
 	}
 }
