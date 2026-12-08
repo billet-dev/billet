@@ -237,6 +237,20 @@ func printWorkspace(out io.Writer, ws workspace.Workspace, computes []workspace.
 	}
 }
 
+// guestWord is a word a workspace's guest gave, as a terminal is shown it (#1686): as it is when
+// every rune of it is graphic, and quoted with each other rune escaped otherwise, so a
+// bidirectional control (U+202E, U+2066 to U+2069 and the like, which the guest's rule lets
+// through) never reorders the line it is printed on.
+func guestWord(s string) string {
+	for _, r := range s {
+		if !strconv.IsGraphic(r) {
+			return strconv.QuoteToGraphic(s)
+		}
+	}
+
+	return s
+}
+
 // printHolders says the processes holding a workspace's owner's home, as its guest named them, under
 // what: nothing for none. The guest's words, each held printable by the ledger's reader.
 func printHolders(out io.Writer, what string, h *workspace.Holders) {
@@ -247,7 +261,8 @@ func printHolders(out io.Writer, what string, h *workspace.Holders) {
 	fmt.Fprintf(out, "  holders:     %d %s (as its guest named them):\n", h.Count(), what)
 
 	for _, one := range h.Named {
-		fmt.Fprintf(out, "    pid %d, %s, %s, %s\n", one.PID, one.User, one.Command, one.Path)
+		fmt.Fprintf(out, "    pid %d, %s, %s, %s\n", one.PID, guestWord(one.User), guestWord(one.Command),
+			guestWord(one.Path))
 	}
 
 	if h.More > 0 {
