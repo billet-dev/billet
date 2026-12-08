@@ -2,6 +2,7 @@ package uplink
 
 import (
 	"encoding/json"
+	"log/slog"
 	"math"
 	"testing"
 	"time"
@@ -175,6 +176,65 @@ func TestARunResumesTheAccountsItRecorded(t *testing.T) {
 
 		if resumed.loss != (account{}) {
 			t.Errorf("%s: resumed the loss account as %+v, want nothing counted", name, resumed.loss)
+		}
+	}
+}
+
+// A WITHHELD CUT IS IN THE REPORT, through the run's own step: a download at its
+// line loses two of three probes in two rounds, which the run cuts for when it
+// has counted nothing, and withholds when the quiet rounds lost probes as
+// often; the report says which, the rounds withheld, and whose each direction's
+// loss is taken to be.
+func TestAWithheldCutIsInTheReport(t *testing.T) {
+	t.Parallel()
+
+	line := account{Quiet: 4000, QuietHits: 12, Filling: 4000, FillingHits: 12, Probing: 4000, ProbingHits: 12}
+
+	for _, c := range []struct {
+		loss  account
+		cuts  int
+		whose string
+	}{
+		{line, 0, "line"},
+		{account{}, 1, "unknown"},
+	} {
+		prober := &fakeProber{reflectors: three, rtt: func(n int) map[string]time.Duration {
+			answered := idle()
+			if n == 50 || n == 51 {
+				delete(answered, "8.8.8.8")
+				delete(answered, "9.9.9.9")
+			}
+
+			return answered
+		}}
+
+		r := newRig(t, prober, 200)
+		r.controller.Down.Rate, r.controller.Down.Limit, r.controller.Down.loss = 200, 200, c.loss
+		// NO PROBE STARTS: the download stays at its line, judged as rounds there are.
+		r.controller.Down.lastRaise = r.clock.Add(time.Hour)
+
+		r.run(reportRounds)
+
+		reports := r.reports()
+		if len(reports) != 1 {
+			t.Fatalf("%d reports after %v", len(reports), reportEvery)
+		}
+
+		a := attrs(reports[0])
+		withheld := a["withheld_rounds"].Int64()
+
+		if got := a["cuts"].Int64(); got != int64(c.cuts) || len(r.cuts()) != c.cuts || (c.cuts == 0) != (withheld > 0) {
+			t.Errorf("a loss with the account %+v: %d cuts reported, %d logged and %d rounds withheld, want %d cuts "+
+				"and rounds withheld only without one", c.loss, got, len(r.cuts()), withheld, c.cuts)
+		}
+
+		group := map[string]slog.Value{}
+		for _, g := range a["down_loss"].Group() {
+			group[g.Key] = g.Value
+		}
+
+		if got := group["whose"].String(); got != c.whose {
+			t.Errorf("a loss with the account %+v is reported as the %s's, want the %s's", c.loss, got, c.whose)
 		}
 	}
 }

@@ -45,6 +45,18 @@
 // DeepCut, as TCP's halving and BBR's 0.7 are: a dropping line says the queue
 // has already overflowed, and gives no measure of by how much.
 //
+// BUT ONLY WHAT THIS HOST CAUSES IS CUT FOR (account.go). An access line drops
+// and spikes on its own: on the reference node a round lost a probe as often
+// with the host quiet as busy, and in one hour each of its five cuts followed a
+// one-second loss or spike at the provider's first hops that a Mac behind the
+// same gateway saw too, while the node moved a third of its line (2026-12-08).
+// So each direction counts how often a loss, and a delay, showed in the rounds
+// it was quiet in, the rounds it held its line, and those it probed past it;
+// a signal shown in rounds like this one no more than Correlation times as
+// often as in quiet ones is the line's own, and withheld. Too few quiet rounds
+// to tell is the shaper as it was: the signal cuts. And a delay is a queue only
+// once its readings span Persist, first to last.
+//
 // A round whose delay was not measured, because most of the reflectors went
 // unanswered, is never read as the reflectors' delay: it counts as neither
 // delayed nor clear by them, so it never raises a rate and cuts only by the loss
