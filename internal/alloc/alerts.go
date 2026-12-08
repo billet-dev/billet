@@ -615,3 +615,128 @@ func alertNoticeCounts(ctx context.Context, q state.ReadOps) ([]AlertNoticeCount
 
 	return out, nil
 }
+
+// RecentAlertNotice is one notice a rule owed a destination, with the repository of the job it
+// is about, empty where the ledger holds no job for its lease.
+type RecentAlertNotice struct {
+	Rule, LeaseID, Condition, State, Repo string
+	CreatedAt, SettledAt                  time.Time
+}
+
+// alertReaderPage is how many notice rows one read of the outbox takes.
+const alertReaderPage = 500
+
+// ReaderAlerts is what a person reading the alerts is given: each rule's mute, and the rows (one
+// a destination) of the newest notices admit says they may see, at most notices of them, each
+// whole. It reads the outbox newest first a page at a time, admitting each row by the
+// repository of its job, and stops at the first row older than the last notice it kept once it
+// holds notices of them: what another repository holds bounds nothing of a person's. It reads
+// the whole outbox for a person who sees few notices, which retention bounds (settled rows a
+// few days, and what is still owed).
+//
+// EACH NOTICE'S ROWS COME FROM ONE STATEMENT. A View on PostgreSQL is READ COMMITTED, so two
+// pages are two snapshots, and the prune, which forgets a notice whole, could fall between
+// them. A full page therefore leaves its last time to the next, which reads it whole: one
+// notice's rows share a time, so a statement reads all of them or none. A page whose every row
+// has one time goes on past it, which only a notice with more destinations than a page holds,
+// or that many notices at one nanosecond, can make.
+func (a *Allocator) ReaderAlerts(ctx context.Context, admit func(repo string) bool, notices int,
+) ([]AlertRuleState, []RecentAlertNotice, error) {
+	return a.readerAlerts(ctx, admit, notices, alertReaderPage)
+}
+
+func (a *Allocator) readerAlerts(ctx context.Context, admit func(repo string) bool, notices, page int,
+) ([]AlertRuleState, []RecentAlertNotice, error) {
+	var (
+		rules []AlertRuleState
+		out   []RecentAlertNotice
+	)
+
+	err := a.db.View(ctx, func(q querier) error {
+		reads := state.ReadQueries(q)
+		rules, out = nil, nil
+
+		rows, err := reads.ListAlertRules(ctx)
+		if err != nil {
+			return fmt.Errorf("alloc: read the alert rules: %w", err)
+		}
+		for i := range rows {
+			rules = append(rules, AlertRuleState{Name: rows[i].Name, FirstSeen: parseStamp(rows[i].FirstSeenAt),
+				MutedUntil: parseStamp(rows[i].MutedUntil), MutedBy: rows[i].MutedBy})
+		}
+
+		if notices < 1 || page < 1 {
+			return nil
+		}
+
+		type key struct{ rule, lease, condition string }
+		kept := map[key]bool{}
+		last := ""
+		params := ledgerdb.ListAlertNoticesPageParams{Upto: "9999-12-31T23:59:59.999999999Z", MaxRows: int64(page)}
+
+		for {
+			recent, err := reads.ListAlertNoticesPage(ctx, params)
+			if err != nil {
+				return fmt.Errorf("alloc: read the recent notices: %w", err)
+			}
+
+			recent, more := alertPage(recent, page, &params)
+
+			for i := range recent {
+				r := &recent[i]
+				if r.Repo == "" || !admit(r.Repo) {
+					continue
+				}
+
+				k := key{r.RuleName, r.LeaseID, r.AlertCondition}
+				if !kept[k] {
+					// WHOLE NOTICES ONLY: past the last one kept, a row of another at its time is
+					// skipped, and an older row ends the read.
+					if len(kept) >= notices {
+						if r.CreatedAt != last {
+							return nil
+						}
+
+						continue
+					}
+					kept[k], last = true, r.CreatedAt
+				}
+
+				out = append(out, RecentAlertNotice{Rule: r.RuleName, LeaseID: r.LeaseID, Condition: r.AlertCondition,
+					State: r.State, Repo: r.Repo, CreatedAt: parseStamp(r.CreatedAt), SettledAt: parseStamp(r.SettledAt)})
+			}
+
+			if !more {
+				return nil
+			}
+		}
+	})
+
+	return rules, out, err
+}
+
+// alertPage is what of one page of the pass is read, and where the next page starts, which
+// params is moved to; more says there is one. A FULL PAGE LEAVES THE ROWS AT ITS LAST TIME TO
+// THE NEXT, which reads them in one statement, unless every row it holds has that time.
+func alertPage(recent []ledgerdb.ListAlertNoticesPageRow, page int, params *ledgerdb.ListAlertNoticesPageParams,
+) ([]ledgerdb.ListAlertNoticesPageRow, bool) {
+	if len(recent) == 0 || len(recent) < page {
+		return recent, false
+	}
+
+	end := recent[len(recent)-1]
+	if recent[0].CreatedAt == end.CreatedAt {
+		params.Upto, params.AfterCreated, params.AfterID = end.CreatedAt, end.CreatedAt, end.ID
+
+		return recent, true
+	}
+
+	n := len(recent)
+	for recent[n-1].CreatedAt == end.CreatedAt {
+		n--
+	}
+
+	params.Upto, params.AfterCreated, params.AfterID = end.CreatedAt, "", ""
+
+	return recent[:n], true
+}
