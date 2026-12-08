@@ -214,6 +214,8 @@ func cmdNode(ctx context.Context, env cli.Env, lc *cli.Lifecycle, args []string)
 			return host.NodeEnding(ctx, env, args[1:])
 		case "config-change":
 			return host.NodeConfigChange(ctx, env, args[1:])
+		case "suspensions":
+			return host.NodeSuspensions(ctx, env, args[1:])
 		case "thin-pool":
 			return host.NodeThinPool(ctx, env, args[1:])
 		case "backup":

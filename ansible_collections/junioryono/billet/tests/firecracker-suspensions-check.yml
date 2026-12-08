@@ -1,0 +1,54 @@
+---
+# THE FIRECRACKER RELINK'S HOLD (#514) against a scripted billet. Each case lays out a link
+# directory and a node state directory under a temporary root of its own, then drives the
+# production task file (firecracker-suspensions.yml) through include_role: a converge that
+# links the build already linked asks nothing; one with no generations, or an empty
+# directory, asks nothing and goes on; one with records goes on only on billet's clear
+# (`billet node suspensions`, answered from the fixtures the Go test wrote) and is held on a
+# stranded or unknown answer, an older billet's refusal of the verb, an answer that is not
+# billet's, no executable to ask, and a directory it cannot read; and
+# billet_converge_allow_suspended lets a held case go on, saying so.
+- name: Prove a Firecracker that strands a suspended workspace is held
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    billet_gate_cases:
+      - {name: same-build, linked: current, records: entry, answer: stranded, asked: false, fails: false}
+      - {name: no-directory, linked: old, records: none, answer: stranded, asked: false, fails: false}
+      - {name: empty-directory, linked: old, records: empty, answer: stranded, asked: false, fails: false}
+      - {name: clear, linked: old, records: entry, answer: clear, asked: true, fails: false}
+      - {name: first-link-clear, linked: absent, records: entry, answer: clear, asked: true, fails: false}
+      - name: stranded
+        linked: old
+        records: entry
+        answer: stranded
+        asked: true
+        fails: true
+        says: workspaces 0123456789abcdef0123456789abcdef captured under another Firecracker build
+      - name: stranded-allowed
+        linked: old
+        records: entry
+        answer: stranded
+        allow: true
+        asked: true
+        fails: false
+        reports: true
+      - {name: unknown, linked: old, records: entry, answer: unknown, asked: true, fails: true, says: "record is not one billet writes"}
+      - {name: older-billet, linked: old, records: entry, answer: older, asked: true, fails: true, says: "predates `billet node suspensions`"}
+      - {name: not-billets, linked: old, records: entry, answer: garbage, asked: true, fails: true, says: "billet gave no answer it writes"}
+      - {name: no-answerer, linked: old, records: entry, answer: clear, answerer: false, asked: false, fails: true, says: "no billet executable answers"}
+      - {name: unreadable-directory, linked: old, records: unreadable, answer: unknown, asked: true, fails: true, says: "record is not one billet writes"}
+  tasks:
+    - name: Read whether this run is root, which reads any directory
+      ansible.builtin.command: id -u
+      register: billet_gate_uid
+      changed_when: false
+
+    - name: Run every case
+      ansible.builtin.include_tasks: firecracker-suspensions-case.yml
+      loop: "{{ billet_gate_cases }}"
+      loop_control:
+        loop_var: billet_gate_case
+        label: "{{ billet_gate_case.name }}"
+      when: billet_gate_case.records != 'unreadable' or billet_gate_uid.stdout != '0'

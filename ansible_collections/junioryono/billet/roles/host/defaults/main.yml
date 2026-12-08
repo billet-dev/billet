@@ -131,6 +131,11 @@ billet_firecracker_checksums:
   x86_64: 32e3cdcd4081f91fe2b024a266f57dcb3b4e5fec5033e0cb22467ad7f7820bda
   aarch64: 751365040ca3dde7616c5a1d97cc1304674fae469ce02993104eab22f5961950
 billet_firecracker_stage: /var/cache/billet-provision
+# A FIRECRACKER THAT STRANDS A SUSPENDED WORKSPACE (#514) IS HELD: the role refuses to link
+# another build onto a node whose own records hold a suspension captured under the one it
+# runs, or that it cannot read, since a resume on another build refuses it for good. Set
+# true to link it anyway; the workspaces it strands are then only removed.
+billet_converge_allow_suspended: false
 
 # THE SITE'S PULL-THROUGH MIRRORS (#543), one Distribution per upstream on every
 # Firecracker host, which the role names in that node's configuration. On by

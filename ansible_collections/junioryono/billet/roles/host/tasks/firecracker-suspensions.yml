@@ -1,0 +1,128 @@
+---
+# A SUSPENDED WORKSPACE RESUMES ONLY UNDER THE FIRECRACKER BUILD IT WAS CAPTURED UNDER
+# (junioryono/billet#514): its generation's record names the binary's digest, and a resume on
+# another refuses it for good. So before this role links another Firecracker onto PATH, it
+# asks billet whether the node's own records hold a suspension the new build would strand,
+# and refuses the converge unless the inventory says to go on
+# (billet_converge_allow_suspended). Every other converge proceeds: the hold is here, where
+# the VMM changes, and nowhere else.
+#
+# WHAT IS ASKED: `billet node suspensions`, which reads the generations under the node's
+# state directory, never the control plane, and answers clear only when it proved none is
+# stranded. Without a generations directory, or with an empty one, nothing can be stranded
+# and nothing is asked. With records there, anything but billet's clear holds: an answer
+# that is not billet's, no executable to ask, or a release older than the verb, which says
+# `unexpected argument "suspensions"` and holds because it cannot tell.
+- name: Read the Firecracker the node runs now
+  ansible.builtin.stat:
+    path: "{{ billet_firecracker_link_dir | default('/usr/local/bin') }}/firecracker"
+    follow: false
+    get_checksum: false
+  register: billet_firecracker_linked
+  check_mode: false
+
+- name: Decide whether this converge changes the node's Firecracker
+  ansible.builtin.set_fact:
+    billet_firecracker_relinks: >-
+      {{ not (billet_firecracker_linked.stat.islnk | default(false))
+         or billet_firecracker_linked.stat.lnk_source | default('') != (billet_firecracker_link_dir | default('/usr/local/bin')) ~ '/firecracker-' ~ billet_firecracker_version }}
+    billet_suspensions_dir: >-
+      {{ (billet_candidate_node_state_dir
+          | default(billet_effective_config.get('node', {}).get('state_dir', '/var/lib/billet/node'))) ~ '/generations' }}
+
+- name: Read the node's generations directory
+  ansible.builtin.stat:
+    path: "{{ billet_suspensions_dir }}"
+    follow: false
+    get_checksum: false
+  register: billet_suspensions_stat
+  become: "{{ billet_suspensions_become | default(true) | bool }}"
+  check_mode: false
+  when: billet_firecracker_relinks | bool
+
+# AN UNREADABLE DIRECTORY IS NOT AN EMPTY ONE: find skips a path it cannot read and lists
+# nothing, so a directory that is there and was skipped counts as holding records.
+- name: Look for suspended workspaces' generations on this node
+  ansible.builtin.find:
+    paths: "{{ billet_suspensions_dir }}"
+    file_type: any
+    hidden: true
+  register: billet_suspensions_found
+  become: "{{ billet_suspensions_become | default(true) | bool }}"
+  check_mode: false
+  when:
+    - billet_firecracker_relinks | bool
+    - billet_suspensions_stat.stat.exists | default(false)
+
+- name: Decide whether the node holds generations
+  ansible.builtin.set_fact:
+    billet_suspensions_records: >-
+      {{ billet_firecracker_relinks | bool
+         and (billet_suspensions_stat.stat.exists | default(false))
+         and (not (billet_suspensions_stat.stat.isdir | default(false))
+              or billet_suspensions_found.files | default([]) | length > 0
+              or billet_suspensions_found.skipped_paths | default({}) | length > 0) }}
+
+- name: Ask billet whether the new Firecracker strands a suspension
+  ansible.builtin.command:
+    argv:
+      - "{{ billet_exclusion_answerer }}"
+      - node
+      - suspensions
+      - --config
+      - "{{ billet_ordinary_config_path }}"
+      - --firecracker
+      - "{{ billet_firecracker_link_dir | default('/usr/local/bin') }}/firecracker-{{ billet_firecracker_version }}"
+      - --json
+  register: billet_suspensions_raw
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  become: "{{ billet_suspensions_become | default(true) | bool }}"
+  when:
+    - billet_suspensions_records | bool
+    - billet_exclusion_answerer | default('') | length > 0
+
+- name: Read billet's answer about the node's suspensions
+  vars:
+    billet_suspensions_parsed: >-
+      {{ (billet_suspensions_raw.stdout | default('') | from_json)
+         if (billet_suspensions_raw.rc | default(1) == 0
+             and (billet_suspensions_raw.stdout | default('') | trim).startswith('{'))
+         else {} }}
+  ansible.builtin.set_fact:
+    billet_suspensions_held: >-
+      {{ billet_suspensions_records | bool
+         and not (billet_suspensions_parsed.get('schema') == 1 and billet_suspensions_parsed.get('verdict') == 'clear') }}
+    billet_suspensions_why: >-
+      {{ ('billet ' ~ billet_exclusion_answerer ~ ' predates `billet node suspensions` and cannot tell')
+           if 'unexpected argument "suspensions"' in (billet_suspensions_raw.stderr | default(''))
+         else ('no billet executable answers for this converge')
+           if billet_exclusion_answerer | default('') | length == 0
+         else ('workspaces ' ~ (billet_suspensions_parsed.get('stranded', []) | map(attribute='workspace') | join(', '))
+               ~ ' captured under another Firecracker build')
+           if billet_suspensions_parsed.get('verdict') == 'stranded'
+         else (billet_suspensions_parsed.get('why') | default('billet gave no answer it writes', true)) }}
+
+- name: Refuse a Firecracker that strands a suspended workspace
+  ansible.builtin.fail:
+    msg: >-
+      Linking Firecracker {{ billet_firecracker_version }} onto this node would strand its
+      suspended workspaces, which resume only under the build they were captured under
+      ({{ billet_suspensions_why }}; the records are under {{ billet_suspensions_dir }}). Ask
+      their owners to resume them before this converge, or remove them, then converge again;
+      or set billet_converge_allow_suspended: true to link it anyway, after which those
+      workspaces cannot resume and are only removed.
+  when:
+    - billet_suspensions_held | bool
+    - not (billet_converge_allow_suspended | default(false) | bool)
+
+- name: Report a Firecracker linked over suspended workspaces the inventory allowed
+  ansible.builtin.debug:
+    msg: >-
+      billet_converge_allow_suspended is set, so Firecracker {{ billet_firecracker_version }}
+      is linked although it strands this node's suspended workspaces
+      ({{ billet_suspensions_why }}); they cannot resume and are only removed.
+  when:
+    - billet_suspensions_held | bool
+    - billet_converge_allow_suspended | default(false) | bool
