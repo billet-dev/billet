@@ -27,6 +27,19 @@ func HoldStatsComputing(a *API) (release func()) {
 	}
 }
 
+// HoldCountsComputing takes every place the counts count in, until release is called.
+func HoldCountsComputing(a *API) (release func()) {
+	for range cap(a.counts.computing) {
+		a.counts.computing <- struct{}{}
+	}
+
+	return func() {
+		for range cap(a.counts.computing) {
+			<-a.counts.computing
+		}
+	}
+}
+
 // GranteeResponse is granteeResponse, for the external tests that place every answer field.
 var GranteeResponse = granteeResponse
 

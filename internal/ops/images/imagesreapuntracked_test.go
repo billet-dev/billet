@@ -374,7 +374,7 @@ func TestARemovalOfOldContractsIsProvedFromTheLedger(t *testing.T) {
 			}
 
 			if slices.ContainsFunc(tc.nodes, func(n alloc.NodeGuestContract) bool { return n.Name == "gone" }) &&
-				!strings.Contains(out.String(), "  gone    gone is a pool host its source is taking back or took") {
+				!strings.Contains(out.String(), "  gone    gone is a pool host whose order is sealed, released or closed") {
 				t.Errorf("%s: said\n%s\nwant the released node said gone", tc.name, out.String())
 			}
 
