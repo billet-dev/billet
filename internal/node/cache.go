@@ -1952,6 +1952,10 @@ func validCacheArchitecture(architecture string) bool {
 	return true
 }
 
+// Namespace is the namespace the service's keys are under, which the store's sweeps read
+// them by.
+func (s *CacheService) Namespace() string { return s.namespace }
+
 func (s *CacheService) authenticate(r *http.Request) (*cacheSession, bool) {
 	value := r.Header.Get("Authorization")
 	token, ok := strings.CutPrefix(value, "Bearer ")

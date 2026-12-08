@@ -23,6 +23,7 @@ const keyGenerationsShown = 10
 type keyGenerationReader interface {
 	KeyGenerations(ctx context.Context) (ceph.GenerationReport, error)
 	KeyBytes(ctx context.Context, keys []string) (ceph.KeyByteCount, error)
+	RefQuotas(ctx context.Context) (map[string]int64, int, error)
 	SupersededReasons(ctx context.Context, key string) ([]ceph.GenerationReason, error)
 }
 
@@ -127,8 +128,8 @@ func printRefBytes(ctx context.Context, w io.Writer, cfg *config.Config, client 
 		return
 	}
 
-	fmt.Fprintln(w, "\npull requests' ref-scoped caches (sticky disks and Go), bounded by age and the pool's fill "+
-		"until a quota is; "+
+	fmt.Fprintln(w, "\npull requests' ref-scoped caches (sticky disks and Go), bounded by age, the pool's fill "+
+		"and the repository's QUOTA; "+
 		"BYTES is what their generations and the writes each was published from hold, over the generation each "+
 		"was first cloned from, which it keeps:")
 
@@ -136,10 +137,15 @@ func printRefBytes(ctx context.Context, w io.Writer, cfg *config.Config, client 
 		fmt.Fprintf(w, "  %d generation record(s) could not be read, so every sum is at least\n", count.Unreadable)
 	}
 
+	quotas, quotasErr := refQuotasByRepository(ctx, client, namespace)
+	if quotasErr != nil {
+		fmt.Fprintf(w, "  QUOTA UNCHECKED: %v\n", quotasErr)
+	}
+
 	sums := sumRefBytes(byRepository, count)
 
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "  KEYS\tBYTES\tREPOSITORY")
+	fmt.Fprintln(tw, "  KEYS\tBYTES\tQUOTA\tREPOSITORY")
 
 	for _, name := range slices.Sorted(maps.Keys(sums)) {
 		sum := sums[name]
@@ -149,7 +155,12 @@ func printRefBytes(ctx context.Context, w io.Writer, cfg *config.Config, client 
 			shown = "at least " + shown
 		}
 
-		fmt.Fprintf(tw, "  %d\t%s\t%s\n", sum.keys, shown, name)
+		quota := "-"
+		if q, ok := quotas[name]; ok {
+			quota = humanize.Bytes(q)
+		}
+
+		fmt.Fprintf(tw, "  %d\t%s\t%s\t%s\n", sum.keys, shown, quota, name)
 	}
 
 	_ = tw.Flush()
@@ -258,4 +269,34 @@ func printKeyGenerations(w io.Writer, report ceph.GenerationReport, pool string,
 		"reads each image's own use, which --why shows). HELD: named by a job's active "+
 		"record. The rest wait for a later generation of their lineage, or the next sweep: "+
 		"`billet cache status --why KEY` says which.")
+}
+
+// refQuotaReader is what the status reads a repository's quota from.
+type refQuotaReader interface {
+	RefQuotas(ctx context.Context) (map[string]int64, int, error)
+}
+
+// refQuotasByRepository is each repository's recorded quota for its pull requests'
+// caches under namespace (#1720), by the repository's name; a record that could not be
+// read makes every quota unread, since its repository cannot be told.
+func refQuotasByRepository(ctx context.Context, client refQuotaReader, namespace string) (map[string]int64, error) {
+	quotas, unreadable, err := client.RefQuotas(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	if unreadable > 0 {
+		return nil, fmt.Errorf("%d quota record(s) could not be read", unreadable)
+	}
+
+	byRepository := map[string]int64{}
+
+	for scope, quota := range quotas {
+		// THE SCOPE IS A KEY'S PREFIX, its trust, owner and repository: a key under it names them.
+		if name, ok := node.CacheKeyRepository(namespace, scope+"any/sticky-ref"); ok {
+			byRepository[name] = quota
+		}
+	}
+
+	return byRepository, nil
 }

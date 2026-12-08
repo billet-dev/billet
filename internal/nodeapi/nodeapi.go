@@ -188,7 +188,7 @@ const (
 	MinVersion = 12
 
 	// Version is the newest wire this build speaks, and the one it prefers.
-	Version = 102
+	Version = 103
 
 	// VersionNodeRelease is the version from which a registration names the
 	// node's release.
@@ -1357,6 +1357,15 @@ const (
 	// and Runner.Launch, which VersionRefScopedCaches held before): REFUSED below it.
 	// MinVersion does not move.
 	VersionNoPullRequest = 102
+
+	// VersionRefQuota is the version from which a launch's cache spec says what a
+	// repository's pull requests' ref-scoped caches may hold together (config.CacheSpec's
+	// RefQuota, #1720), which the node records in its site's store where the sweep that
+	// holds them to it reads it. A node below it would ignore the quota and record none, so
+	// a ref-scoped tier, which always has one, is placed and launched only at it
+	// (alloc.RefScopedCachesWireVersion, Runner.Launch): REFUSED below it. MinVersion does
+	// not move.
+	VersionRefQuota = 103
 )
 
 // UpgradeClaimEvery is how often a node reports its host's upgrade claim: often
