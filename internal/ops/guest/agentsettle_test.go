@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -260,6 +261,12 @@ func TestASettleReadsTheEndOfTheAttemptThatRuns(t *testing.T) {
 	}
 
 	unlock()
+
+	// THE START LOCK FREE AGAIN BEFORE ANYTHING IS ASKED OF IT: a parallel test's fork while it was
+	// held holds a duplicate of its descriptor until that child's exec, which under -race and
+	// coverage outlasted the unlock (main, 2026-12-08), and a lock still held is rightly a start
+	// under way.
+	awaitStartLockFree(t, st.c.attempt)
 
 	// ANOTHER ATTEMPT SINCE: the old end is not its own.
 	now := started(t, st.c)
@@ -643,5 +650,34 @@ func TestASettlesRestartWaitsBesideItsStartsBound(t *testing.T) {
 	if !strings.Contains(body, "if early.Settle {\n\t\tbound += agentEndWait") ||
 		!strings.Contains(body, "context.WithTimeout(ctx, bound)") {
 		t.Error("a settle's restart spends its exit's wait out of its start's own bound")
+	}
+}
+
+// awaitStartLockFree waits, at most ten seconds, until the start lock beside attempt can be taken
+// and is let go of at once: no descriptor anywhere, a forked child's included, holds it.
+func awaitStartLockFree(t *testing.T, attempt string) {
+	t.Helper()
+
+	deadline := time.Now().Add(10 * time.Second)
+
+	for {
+		f, err := os.OpenFile(attempt+".lock", os.O_RDWR|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0o600)
+		if err != nil {
+			t.Fatalf("open the start lock: %v", err)
+		}
+
+		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		_ = f.Close()
+
+		switch {
+		case err == nil:
+			return
+		case !errors.Is(err, syscall.EWOULDBLOCK):
+			t.Fatalf("ask the start lock: %v", err)
+		case time.Now().After(deadline):
+			t.Fatal("the start lock was still held ten seconds after its unlock")
+		}
+
+		time.Sleep(10 * time.Millisecond)
 	}
 }
