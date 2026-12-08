@@ -191,9 +191,10 @@ func TestTheMarksAreJudgedOnEC2sWord(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			var asked string
+			var asked bool
+			var askedFor string
 			unmarked := func(_ context.Context, _ *config.Config, owner string, _ ebss3.Host) ([]string, error) {
-				asked = owner
+				asked, askedFor = true, owner
 
 				return []string{"vol-0bare"}, nil
 			}
@@ -202,8 +203,8 @@ func TestTheMarksAreJudgedOnEC2sWord(t *testing.T) {
 			var out bytes.Buffer
 			env := cli.Env{Stdout: &out, Stderr: io.Discard, Stdin: strings.NewReader(""), Getenv: os.Getenv}
 			err := checkGuestVolumeMarks(t.Context(), env, cfg, owner, host, unmarked)
-			if (asked != "") != tc.asked || (tc.asked && asked != tc.owner) {
-				t.Fatalf("EC2 was asked for owner %q, want asked: %v", asked, tc.asked)
+			if asked != tc.asked || (tc.asked && askedFor != tc.owner) {
+				t.Fatalf("EC2 was asked (%v) for owner %q, want asked: %v", asked, askedFor, tc.asked)
 			}
 			if (err != nil) != tc.fails {
 				t.Fatalf("the check answered %v, want a failure: %v", err, tc.fails)
