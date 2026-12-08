@@ -44,6 +44,44 @@ export function RangeBar({ range, top, tone = colors.accent, label }: { range: R
   );
 }
 
+// figure is a duration the API gave as a figure to draw: a positive number, never a null or a
+// negative one, which is drawn as nothing and said in words.
+export function figure(ms: number | null | undefined): number {
+  return ms !== null && ms !== undefined && ms > 0 ? ms : 0;
+}
+
+// spanTop is the longest wait and run together among jobs, the end of the scale their bars share.
+export function spanTop(spans: { wait: number | null | undefined; run: number | null | undefined }[]): number {
+  return spans.reduce((top, s) => Math.max(top, figure(s.wait) + figure(s.run)), 0);
+}
+
+// WaitRunBar draws one job's wait and then its run, each as the API counted it, on a scale shared
+// with its neighbours: the wait in the waiting colour, the run in the job's own.
+export function WaitRunBar({
+  wait,
+  run,
+  top,
+  tone,
+}: {
+  wait: number | null | undefined;
+  run: number | null | undefined;
+  top: number;
+  tone: string;
+}) {
+  const w = share(figure(wait), top);
+  const r = Math.min(100 - w, share(figure(run), top));
+
+  return (
+    <View style={styles.bar}>
+      <svg width="100%" height={8} viewBox="0 0 100 8" preserveAspectRatio="none" aria-hidden>
+        <rect x={0} y={2.5} width={100} height={3} rx={1.5} style={{ fill: colors.line }} />
+        <rect x={0} y={1} width={w} height={6} style={{ fill: colors.warn }} />
+        <rect x={w} y={1} width={r} height={6} style={{ fill: tone }} />
+      </svg>
+    </View>
+  );
+}
+
 // RangeKey names the bar's three shades once, beside the charts it reads.
 export function RangeKey({ tone = colors.accent }: { tone?: string }) {
   const swatch = (opacity: number, word: string) => (

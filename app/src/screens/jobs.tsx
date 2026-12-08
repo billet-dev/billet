@@ -3,14 +3,16 @@
 // never in a page, and a page the API could not read is said as could-not-tell, never as none.
 import { Link } from "expo-router";
 import { useRef, useState } from "react";
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { Pressable, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 
 import type { Api } from "../api/client";
 import { Refusal } from "../api/client";
-import { durationWords, stateWord, windowOf, windows, workflowOf, refWords, type Job } from "../jobs/words";
-import { Body, Button, Choice, colors, Input, Loading, Refused, Row, Screen, Title } from "../ui/kit";
-import { jobStatus, StatusMark } from "../ui/status";
+import { durationWords, refWords, runUrl, stateWord, windowOf, windows, workflowOf, type Job } from "../jobs/words";
+import { spanTop, WaitRunBar } from "../ui/charts";
+import { Body, Button, Choice, colors, Input, Loading, OutLink, Refused, Row, Screen, Title } from "../ui/kit";
 import { useLoad } from "../ui/load";
+import { jobStatus, StatusMark, toneOf, type StatusKind } from "../ui/status";
+import { radius, space, type } from "../ui/theme";
 
 // pageSize is how many jobs one page asks for.
 export const pageSize = 50;
@@ -108,34 +110,48 @@ export function JobsScreen({ api, ask, now = () => new Date() }: { api: Api; ask
 
   return (
     <Screen>
-      <Title>Jobs</Title>
-      <Link href="/jobs/stats" style={styles.link}>
-        How long jobs waited and ran, by tier
-      </Link>
-      <Input label="Repository" value={draft.repository} onChange={(v) => setDraft({ ...draft, repository: v })} placeholder="owner/name" />
-      <Input
-        label="Workflow"
-        value={draft.workflow}
-        onChange={(v) => setDraft({ ...draft, workflow: v })}
-        placeholder="owner/name/.github/workflows/ci.yml, @ref for one ref"
-      />
-      <Input label="Tier" value={draft.tier} onChange={(v) => setDraft({ ...draft, tier: v })} />
-      <Choice
-        label="Assigned in the last (days)"
-        options={windows}
-        chosen={[draft.days]}
-        onChoose={(days) => setDraft({ ...draft, days })}
-      />
-      <Row>
-        <Button title="Show" kind="primary" onPress={apply} />
-        <Button
-          title="Clear"
-          onPress={() => {
-            setDraft(noFilters);
-            setAsked({ filters: noFilters, ...windowOf(Number(noFilters.days), now()) });
-          }}
-        />
-      </Row>
+      <View style={styles.header}>
+        <Title>Jobs</Title>
+        <Link href="/jobs/stats" style={styles.link}>
+          How long jobs waited and ran, by tier
+        </Link>
+      </View>
+      <View style={styles.filters}>
+        <View style={styles.filterRow}>
+          <View style={styles.filter}>
+            <Input label="Repository" value={draft.repository} onChange={(v) => setDraft({ ...draft, repository: v })} placeholder="owner/name" />
+          </View>
+          <View style={[styles.filter, styles.wide]}>
+            <Input
+              label="Workflow"
+              value={draft.workflow}
+              onChange={(v) => setDraft({ ...draft, workflow: v })}
+              placeholder="owner/name/.github/workflows/ci.yml, @ref for one ref"
+            />
+          </View>
+          <View style={styles.filter}>
+            <Input label="Tier" value={draft.tier} onChange={(v) => setDraft({ ...draft, tier: v })} />
+          </View>
+        </View>
+        <View style={styles.filterRow}>
+          <Choice
+            label="Assigned in the last (days)"
+            options={windows}
+            chosen={[draft.days]}
+            onChoose={(days) => setDraft({ ...draft, days })}
+          />
+          <Row>
+            <Button title="Show" kind="primary" onPress={apply} />
+            <Button
+              title="Clear"
+              onPress={() => {
+                setDraft(noFilters);
+                setAsked({ filters: noFilters, ...windowOf(Number(noFilters.days), now()) });
+              }}
+            />
+          </Row>
+        </View>
+      </View>
 
       {first.state === "loading" ? <Loading /> : null}
       {first.state === "refused" ? <Refused refusal={first.refusal} retry={reload} /> : null}
@@ -148,15 +164,77 @@ export function JobsScreen({ api, ask, now = () => new Date() }: { api: Api; ask
   );
 }
 
+// stackFrom is the narrowest list a row is laid out across rather than stacked in.
+const stackFrom = 760;
+
+// A Run is the jobs of the list that ran in one attempt of one workflow run, in the list's order;
+// a job not yet started at GitHub has no run, and is a group of its own.
+export interface Run {
+  key: string;
+  repository: string;
+  run: number;
+  attempt: number;
+  jobs: Job[];
+}
+
+// runsOf groups the loaded jobs by the run attempt they ran in, each group where its newest job
+// is: never two jobs no run is known for, whose run of 0 says nothing they share.
+export function runsOf(jobs: Job[]): Run[] {
+  const out: Run[] = [];
+  const at = new Map<string, Run>();
+  for (const job of jobs) {
+    if (job.run_id <= 0) {
+      out.push({ key: `lease:${job.lease}`, repository: job.repository, run: 0, attempt: 0, jobs: [job] });
+      continue;
+    }
+    const key = `${job.repository.toLowerCase()}#${job.run_id}#${job.run_attempt}`;
+    const run = at.get(key);
+    if (run) {
+      run.jobs.push(job);
+    } else {
+      const made = { key, repository: job.repository, run: job.run_id, attempt: job.run_attempt, jobs: [job] };
+      at.set(key, made);
+      out.push(made);
+    }
+  }
+
+  return out;
+}
+
+const views = ["Jobs", "By run"] as const;
+
 function JobListView({ pages }: { pages: Pages }) {
+  const [view, setView] = useState<(typeof views)[number]>("Jobs");
+  const { width } = useWindowDimensions();
+  const stacked = width < stackFrom;
+  // ONE SCALE FOR EVERY BAR LOADED, so a long wait stands out against its neighbours.
+  const top = spanTop(pages.jobs.map((j) => ({ wait: j.wait_ms, run: j.run_ms })));
+
   return (
     <View style={styles.list}>
       {pages.jobs.length === 0 && pages.cursor === "" ? (
         <Body muted>No job you may see was assigned in this window.</Body>
       ) : null}
-      {pages.jobs.map((job) => (
-        <JobItem key={job.lease} job={job} />
-      ))}
+      {pages.jobs.length > 0 ? (
+        <View style={styles.toolbar}>
+          <Choice label="Show" options={views} chosen={[view]} onChoose={(v) => setView(v as (typeof views)[number])} />
+          <Legend />
+        </View>
+      ) : null}
+      {view === "Jobs" ? (
+        <View style={styles.table}>
+          {pages.jobs.map((job) => (
+            <JobRow key={job.lease} job={job} top={top} stacked={stacked} />
+          ))}
+        </View>
+      ) : (
+        <>
+          <Body muted>Grouped from the jobs loaded here, each run attempt once; More loads further jobs into their runs.</Body>
+          {runsOf(pages.jobs).map((run) => (
+            <RunGroup key={run.key} run={run} top={top} stacked={stacked} />
+          ))}
+        </>
+      )}
       {pages.short && pages.cursor !== "" ? (
         <Body muted>The control plane stopped looking before this page was full, so there may be more.</Body>
       ) : null}
@@ -164,42 +242,153 @@ function JobListView({ pages }: { pages: Pages }) {
   );
 }
 
-function JobItem({ job }: { job: Job }) {
+function Legend() {
+  const swatch = (tone: string, word: string) => (
+    <View style={styles.legendItem}>
+      <svg width={12} height={6} viewBox="0 0 12 6" aria-hidden>
+        <rect x={0} y={0} width={12} height={6} rx={1} style={{ fill: tone }} />
+      </svg>
+      <Text style={styles.muted}>{word}</Text>
+    </View>
+  );
+
+  return (
+    <View style={styles.legend}>
+      {swatch(colors.warn, "waited")}
+      {swatch(colors.text2, "ran, in its state's colour")}
+    </View>
+  );
+}
+
+// shortSha is a commit as people read it; none where none is recorded.
+export function shortSha(sha: string | undefined): string {
+  return (sha ?? "").slice(0, 7);
+}
+
+function JobRow({ job, top, stacked }: { job: Job; top: number; stacked: boolean }) {
   const workflow = workflowOf(job.workflow_ref);
+  const kind: StatusKind = jobStatus(job.state, job.result);
+  const where = [job.head_branch, shortSha(job.head_sha)].filter((w) => w !== "").join(" · ");
+  const state = (
+    <Text style={[styles.state, { color: toneOf(kind) }]}>
+      {stateWord(job.state)}
+      {job.result ? ` · ${job.result}` : ""}
+    </Text>
+  );
 
   return (
     <Link href={{ pathname: "/jobs/[lease]", params: { lease: job.lease } }} asChild>
-      <Pressable role="link" style={styles.item}>
-        <View style={styles.head}>
-          <Text style={styles.name}>{job.job_name || "(no name recorded)"}</Text>
-          <View style={styles.status}>
-            <StatusMark kind={jobStatus(job.state, job.result)} />
-            <Text style={styles.state}>
-              {stateWord(job.state)}
-              {job.result ? ` · ${job.result}` : ""}
-            </Text>
+      <Pressable role="link" style={StyleSheet.flatten([styles.row, stacked ? styles.rowStacked : null])}>
+        <View style={styles.cellName}>
+          <View style={styles.nameLine}>
+            <StatusMark kind={kind} />
+            <Text style={styles.name}>{job.job_name || "(no name recorded)"}</Text>
+            {stacked ? <View style={styles.stateBeside}>{state}</View> : null}
           </View>
+          <Text style={styles.detail}>
+            {workflow.file || "(no workflow recorded)"}
+            {workflow.ref ? ` @ ${refWords(workflow.ref)}` : ""}
+          </Text>
         </View>
-        <Text style={styles.detail}>
-          {job.repository || "(no repository recorded)"}
-          {workflow.file ? ` · ${workflow.file}` : ""}
-          {workflow.ref ? ` @ ${refWords(workflow.ref)}` : ""}
-        </Text>
-        <Text style={styles.detail}>
-          {`tier ${job.tier} · waited ${durationWords(job.wait_ms)} · ran ${durationWords(job.run_ms)}`}
-        </Text>
+        <View style={styles.cellWhere}>
+          <Text style={styles.repo}>{job.repository || "(no repository recorded)"}</Text>
+          {where ? <Text style={styles.mono}>{where}</Text> : null}
+        </View>
+        <View style={styles.cellTime}>
+          <WaitRunBar wait={job.wait_ms} run={job.run_ms} top={top} tone={toneOf(kind)} />
+          <Text style={styles.detail}>{`tier ${job.tier} · waited ${durationWords(job.wait_ms)} · ran ${durationWords(job.run_ms)}`}</Text>
+        </View>
+        {stacked ? null : <View style={styles.cellState}>{state}</View>}
       </Pressable>
     </Link>
   );
 }
 
+function RunGroup({ run, top, stacked }: { run: Run; top: number; stacked: boolean }) {
+  const first = run.jobs[0]!;
+  const workflow = workflowOf(first.workflow_ref);
+  const url = runUrl(run.repository, run.run, run.attempt);
+  const counts = new Map<StatusKind, number>();
+  for (const job of run.jobs) {
+    const k = jobStatus(job.state, job.result);
+    counts.set(k, (counts.get(k) ?? 0) + 1);
+  }
+  const where = [first.head_branch, shortSha(first.head_sha)].filter((w) => w !== "").join(" · ");
+
+  return (
+    <View style={styles.group}>
+      <View style={styles.groupHead}>
+        <View style={styles.groupTitle}>
+          <Text style={styles.name}>{run.run > 0 ? workflow.file || "(no workflow recorded)" : "Not yet started at GitHub"}</Text>
+          <Text style={styles.detail}>
+            {run.repository || "(no repository recorded)"}
+            {where ? ` · ${where}` : ""}
+          </Text>
+        </View>
+        <View style={styles.counts}>
+          {[...counts.entries()].map(([k, n]) => (
+            <View key={k} style={styles.count}>
+              <StatusMark kind={k} label={`${n} ${k}`} />
+              <Text style={styles.detail}>{n}</Text>
+            </View>
+          ))}
+          {url ? <OutLink href={url}>{`Run ${run.run}${run.attempt > 0 ? `, attempt ${run.attempt}` : ""}`}</OutLink> : null}
+        </View>
+      </View>
+      <View style={styles.table}>
+        {run.jobs.map((job) => (
+          <JobRow key={job.lease} job={job} top={top} stacked={stacked} />
+        ))}
+      </View>
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
-  link: { fontSize: 15, color: colors.accent, textDecorationLine: "underline" },
-  list: { gap: 8 },
-  item: { padding: 12, borderWidth: 1, borderColor: colors.line, borderRadius: 6, gap: 4, backgroundColor: colors.raise },
-  head: { flexDirection: "row", justifyContent: "space-between", gap: 8 },
-  status: { flexDirection: "row", alignItems: "center", gap: 6 },
-  name: { fontSize: 16, fontWeight: "600", color: colors.text },
-  state: { fontSize: 14, color: colors.muted },
-  detail: { fontSize: 13, color: colors.muted },
+  header: { flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", alignItems: "baseline", gap: space.s },
+  link: { fontSize: type.body, color: colors.accent, textDecorationLine: "underline" },
+  filters: {
+    gap: space.m,
+    padding: space.m,
+    borderWidth: 1,
+    borderColor: colors.line,
+    borderRadius: radius,
+    backgroundColor: colors.panel,
+  },
+  filterRow: { flexDirection: "row", flexWrap: "wrap", gap: space.m, alignItems: "flex-end", justifyContent: "space-between" },
+  filter: { flexGrow: 1, flexBasis: 180, minWidth: 160 },
+  wide: { flexGrow: 2, flexBasis: 320 },
+  list: { gap: space.m },
+  toolbar: { flexDirection: "row", flexWrap: "wrap", gap: space.m, alignItems: "flex-end", justifyContent: "space-between" },
+  legend: { flexDirection: "row", gap: space.m, alignItems: "center" },
+  legendItem: { flexDirection: "row", gap: 6, alignItems: "center" },
+  table: { borderWidth: 1, borderColor: colors.line, borderRadius: radius, overflow: "hidden", backgroundColor: colors.raise },
+  row: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.l,
+    paddingVertical: 10,
+    paddingHorizontal: space.m,
+    borderTopWidth: 1,
+    borderTopColor: colors.line,
+    marginTop: -1,
+  },
+  rowStacked: { flexDirection: "column", alignItems: "stretch", gap: 6 },
+  cellName: { flex: 3, minWidth: 0, gap: 2 },
+  nameLine: { flexDirection: "row", alignItems: "center", gap: space.s },
+  cellWhere: { flex: 2, minWidth: 0, gap: 2 },
+  cellTime: { flex: 3, minWidth: 0, gap: 2 },
+  cellState: { flex: 1.4, minWidth: 0, alignItems: "flex-end" },
+  stateBeside: { flex: 1, alignItems: "flex-end" },
+  name: { fontSize: type.body, fontWeight: "600", color: colors.text },
+  repo: { fontSize: 13, color: colors.text2 },
+  mono: { fontSize: type.small, color: colors.muted, fontFamily: type.mono },
+  state: { fontSize: 13, fontWeight: "500", textAlign: "right" },
+  detail: { fontSize: type.small, color: colors.muted },
+  muted: { fontSize: type.small, color: colors.muted },
+  group: { gap: space.s },
+  groupHead: { flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", alignItems: "flex-end", gap: space.s },
+  groupTitle: { gap: 2 },
+  counts: { flexDirection: "row", flexWrap: "wrap", gap: space.m, alignItems: "center" },
+  count: { flexDirection: "row", gap: 4, alignItems: "center" },
 });
