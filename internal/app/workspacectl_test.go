@@ -1,8 +1,10 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -447,6 +449,15 @@ func controllerOnLedger(
 ) (*workspacectl.Controller, *alloc.Allocator, *scriptedWire, *state.DB, string) {
 	t.Helper()
 
+	return controllerLogging(t, cfg, nil, opts...)
+}
+
+// controllerLogging is controllerOnLedger whose controller logs to log, the default where nil.
+func controllerLogging(
+	t *testing.T, cfg *config.WorkspacesConfig, log *slog.Logger, opts ...workspacectl.Option,
+) (*workspacectl.Controller, *alloc.Allocator, *scriptedWire, *state.DB, string) {
+	t.Helper()
+
 	dir := ledgertest.Dir(t)
 
 	db, err := state.Open(t.Context(), dir)
@@ -475,7 +486,7 @@ func controllerOnLedger(
 	// test of a running workspace a test of the absence grace.
 	wire := &scriptedWire{epoch: epoch, incarnation: "inc-1", found: true, running: true}
 
-	ctl, err := workspacectl.New(a, wire, cfg, ctlDeployment, nil, append([]workspacectl.Option{workspacectl.WithInterval(time.Hour, time.Nanosecond),
+	ctl, err := workspacectl.New(a, wire, cfg, ctlDeployment, log, append([]workspacectl.Option{workspacectl.WithInterval(time.Hour, time.Nanosecond),
 		workspacectl.WithWriteAccess(grantedAccess{}), workspacectl.WithGenerationKeys(fixedGenerationKeys{})}, opts...)...)
 	if err != nil {
 		t.Fatalf("workspacectl.New: %v", err)
@@ -531,6 +542,68 @@ func TestTheReclaimSweepRemovesOnlyFamiliesNothingHereNames(t *testing.T) {
 		t.Fatalf("the sweep reclaimed %v, want exactly [[%s]]: a family a golden names, another "+
 			"deployment's and one whose owner cannot be read are never removed", got, orphan)
 	}
+}
+
+// A FAMILY LEFT ALONE IS SAID ONCE IN A PROCESS, never every pass (#1321's Run 4, 2026-12-08): a
+// store another deployment shares holds its families for as long as that deployment runs, and a
+// warning a pass buried every other line of the log.
+func TestAFamilyLeftAloneIsSaidOnce(t *testing.T) {
+	t.Parallel()
+
+	var out syncBuffer
+
+	ctl, _, wire, _, _ := controllerLogging(t, &config.WorkspacesConfig{GoldenImages: []string{"img"},
+		Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{}}}},
+		slog.New(slog.NewTextHandler(&out, nil)))
+
+	foreign, other := strings.Repeat("c", 32), strings.Repeat("e", 32)
+
+	wire.mu.Lock()
+	wire.disks = []nodeapi.GoldenDisk{{Builder: foreign, Deployment: "another-deployment"}}
+	wire.mu.Unlock()
+
+	for range 3 {
+		if err := ctl.Pass(t.Context()); err != nil {
+			t.Logf("the pass reported: %v", err)
+		}
+	}
+
+	if n := strings.Count(out.String(), "builder="+foreign); n != 1 {
+		t.Errorf("a family left alone over three passes was said %d times, want once:\n%s", n, out.String())
+	}
+
+	// ANOTHER FAMILY IS ITS OWN: said once too.
+	wire.mu.Lock()
+	wire.disks = append(wire.disks, nodeapi.GoldenDisk{Builder: other, Deployment: "another-deployment"})
+	wire.mu.Unlock()
+
+	if err := ctl.Pass(t.Context()); err != nil {
+		t.Logf("the pass reported: %v", err)
+	}
+
+	if n, m := strings.Count(out.String(), "builder="+foreign), strings.Count(out.String(), "builder="+other); n != 1 || m != 1 {
+		t.Errorf("after a second family the first was said %d times and the second %d, want once each", n, m)
+	}
+}
+
+// syncBuffer is a buffer a logger writes to from the controller's goroutines.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	return b.buf.String()
 }
 
 // NOTHING IS STOPPED WITHOUT A REQUEST: a running workspace passed over many times is
