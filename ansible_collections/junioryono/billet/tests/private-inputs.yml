@@ -28,3 +28,56 @@
       loop_control:
         loop_var: billet_gate_ledger_case
         label: "{{ billet_gate_ledger_case.name }}"
+
+# AN UNASKED VERDICT IS EACH READER'S OWN DEFAULT, never a stale one or a recorded
+# keep turned into a change (#1699). The production readers hold the very expressions
+# this play evaluates, and each is evaluated unasked (the reset's null), with a
+# recorded keep and with a recorded change, against a change and against none.
+- name: The node configuration verdict's readers read an unasked verdict as their own default
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    billet_gate_role: "{{ playbook_dir }}/../roles/host"
+    billet_gate_unasked_true: "([billet_node_config_changed | default(none), true] | reject('none') | first) | bool"
+    billet_gate_unasked_preview: >-
+      ([billet_node_config_changed | default(none), billet_config_preview.changed | default(false)] | reject('none') | first) | bool
+    billet_gate_unasked_install: >-
+      ([billet_node_config_changed | default(none), billet_config_install.changed | default(false)] | reject('none') | first) | bool
+  tasks:
+    - name: Hold the production readers to the expressions evaluated here
+      vars:
+        billet_gate_account: "{{ lookup('ansible.builtin.file', billet_gate_role + '/tasks/account.yml') | regex_replace('\\s+', ' ') }}"
+        billet_gate_services: "{{ lookup('ansible.builtin.file', billet_gate_role + '/tasks/services.yml') | regex_replace('\\s+', ' ') }}"
+        billet_gate_restart: "{{ lookup('ansible.builtin.file', billet_gate_role + '/tasks/node-restart.yml') | regex_replace('\\s+', ' ') }}"
+        billet_gate_reset: "{{ lookup('ansible.builtin.file', billet_gate_role + '/tasks/reset-private.yml') }}"
+        billet_gate_case: "{{ lookup('ansible.builtin.file', playbook_dir + '/node-config-unasked-case.yml') | regex_replace('\\s+', ' ') }}"
+      ansible.builtin.assert:
+        that:
+          - billet_gate_account.count(billet_gate_unasked_true) == 1
+          - billet_gate_account.count(billet_gate_unasked_preview) == 1
+          - billet_gate_services.count(billet_gate_unasked_true) == 2
+          - billet_gate_restart.count(billet_gate_unasked_install) == 1
+          - billet_gate_account.count('billet_node_config_changed') == 2
+          - billet_gate_services.count('billet_node_config_changed') == 2
+          - billet_gate_restart.count('billet_node_config_changed') == 1
+          - "'billet_node_config_changed: null' in billet_gate_reset"
+          - billet_gate_case.count(billet_gate_unasked_true) == 1
+          - billet_gate_case.count(billet_gate_unasked_preview) == 1
+          - billet_gate_case.count(billet_gate_unasked_install) == 1
+        fail_msg: >-
+          A reader of billet_node_config_changed no longer reads it as this gate evaluates,
+          or the reset no longer leaves it unasked; change the gate with it.
+
+    - name: Read every reader with the verdict unasked, kept and changed
+      ansible.builtin.include_tasks: node-config-unasked-case.yml
+      loop:
+        - {name: unasked, verdict: null, change: true}
+        - {name: unasked, verdict: null, change: false}
+        - {name: kept, verdict: false, change: true}
+        - {name: kept, verdict: false, change: false}
+        - {name: changed, verdict: true, change: true}
+        - {name: changed, verdict: true, change: false}
+      loop_control:
+        loop_var: billet_gate_verdict
+        label: "{{ billet_gate_verdict.name }}, a change {{ billet_gate_verdict.change }}"

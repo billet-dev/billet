@@ -4,16 +4,17 @@ Every real test on the reference host writes its images, caches and homes to one
 
 ## What it is
 
-Everything is under `/var/tmp/billet-testceph`: its ceph.conf (`etc/ceph.conf`, naming its fsid in `[global]`), its keyrings, and one BlueStore OSD on a sparse file of 150 GiB (`lib/osd/ceph-0/block`). Its monitor, manager, OSD and MDS are containers named `billet-testceph-mon`, `-mgr`, `-osd` and `-mds`, from `quay.io/ceph/ceph:v20.2.0`, on host networking bound to `10.253.40.1` on the bridge `btestceph0` (`10.253.40.0/24`), each restarted unless stopped. It holds:
+Everything is under `/var/tmp/billet-testceph`: its ceph.conf (`etc/ceph.conf`, naming its fsid in `[global]`), its keyrings, and one BlueStore OSD on a sparse file of 150 GiB (`lib/osd/ceph-0/block`). Its monitor, manager, OSD and MDS are containers named `billet-testceph-mon`, `-mgr`, `-osd` and `-mds`, from `quay.io/ceph/ceph:v20.2.0`, on host networking bound to `10.253.40.1` on the bridge `btestceph0` (`10.253.40.0/24`), each restarted unless stopped. Its client floor is mimic, as production's is, so its clones are clone v2: billet clones unprotected snapshots, which clone v1 refuses (`billet-storage-and-cache`'s stores reference). It holds:
 
 | What | Name | For |
 |---|---|---|
 | Image pool | `testimages` | the verified generation, imported; a test's own goldens |
 | Cache pool | `testcache` | every job's and workspace's clones and volumes |
 | Homes volume and group | `testhomes`, `testgrp` | workspace owners' homes |
+| Tests' identity | `client.billet` | production's node's caps on the test pools (`profile rbd`): billet refuses to authenticate as an administrator |
 | Homes identity | `client.billet-homes-testhomes-testgrp` | exactly billet's `ProvisioningCaps`, which `scripts/testceph_test.go` holds the scripts to |
 
-A real test is pointed here by `BILLET_TEST_CEPH_CONF=/var/tmp/billet-testceph/etc/ceph.conf`, `BILLET_TEST_IMAGE_POOL=testimages`, `BILLET_TEST_CACHE_POOL=testcache` and a user and keyring of the cluster's (`BILLET_TEST_CEPH_USER`, `BILLET_TEST_CEPH_KEYRING`), and its homes by `BILLET_TEST_CEPHFS_CONF`, `_FS=testhomes` and `_GROUP=testgrp`. The Ceph store's and the root pool's own real tests take the same cluster through `BILLET_CEPH_CONF` and its siblings.
+A real test is pointed here by `BILLET_TEST_CEPH_CONF=/var/tmp/billet-testceph/etc/ceph.conf`, `BILLET_TEST_IMAGE_POOL=testimages`, `BILLET_TEST_CACHE_POOL=testcache`, `BILLET_TEST_CEPH_USER=billet` and `BILLET_TEST_CEPH_KEYRING=/var/tmp/billet-testceph/etc/ceph.client.billet.keyring`, never admin, and its homes by `BILLET_TEST_CEPHFS_CONF`, `_FS=testhomes` and `_GROUP=testgrp`. The Ceph store's and the root pool's own real tests take the same cluster through `BILLET_CEPH_CONF` and its siblings.
 
 ## The scripts
 

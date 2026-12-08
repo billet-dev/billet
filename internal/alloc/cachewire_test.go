@@ -61,6 +61,49 @@ func TestACacheConfiguredTierIsPlacedOnlyWhereItCanBeHonoured(t *testing.T) {
 	}
 }
 
+// A REF-SCOPED TIER IS PLACED ONLY ON A HOST AT ITS WIRE (#1720), never one between the
+// cache authority's and it, which the plane would refuse to send it to; and it waits,
+// saying so, while that is every host it has.
+func TestARefScopedTierIsPlacedOnlyAtItsWire(t *testing.T) {
+	t.Parallel()
+
+	scoped := tier("scoped", 2, 4*config.GiB)
+	scoped.Trust = config.WorkloadUntrusted
+	scoped.CacheScope = &config.CacheScope{Owner: "acme", Repository: "api"}
+	scoped.Cache = &config.TierCache{Publish: config.CachePublishRefScoped}
+
+	a := newBareAllocator(t, Limits{MaxVCPU: 64, MaxMemory: 128 * config.GiB}, []config.Tier{scoped})
+
+	below := testRegistration("below-host", config.ProviderFirecracker)
+	below.WireMin, below.WireVersion, below.WireMax = 12, RefScopedCachesWireVersion-1, RefScopedCachesWireVersion-1
+	if _, err := a.RegisterNode(t.Context(), below); err != nil {
+		t.Fatalf("RegisterNode(below): %v", err)
+	}
+
+	if got := headroom(t, a, "scoped"); got != 0 {
+		t.Fatalf("ref-scoped headroom on a host one wire below = %d, want 0", got)
+	}
+
+	if waits, err := a.WaitsForCacheAwareHost(t.Context(), scoped); err != nil || !waits {
+		t.Fatalf("on a host one wire below, the tier waits = %v, %v; want it waiting", waits, err)
+	}
+
+	at := testRegistration("at-host", config.ProviderFirecracker)
+	at.WireMin, at.WireVersion, at.WireMax = 12, RefScopedCachesWireVersion, RefScopedCachesWireVersion
+	if _, err := a.RegisterNode(t.Context(), at); err != nil {
+		t.Fatalf("RegisterNode(at): %v", err)
+	}
+
+	if waits, err := a.WaitsForCacheAwareHost(t.Context(), scoped); err != nil || waits {
+		t.Fatalf("with a host at the wire, the tier waits = %v, %v", waits, err)
+	}
+
+	leases, err := a.Escrow(t.Context(), "scoped", 1)
+	if err != nil || len(leases) != 1 || leases[0].TargetNode != "at-host" {
+		t.Fatalf("Escrow = %+v, %v; want one lease on at-host", leases, err)
+	}
+}
+
 // A HOST TOO SMALL FOR ONE RUNNER DOES NOT END THE WAIT: a tier whose only
 // host on the version cannot hold it is still waiting for one that can.
 func TestAnUndersizedCurrentHostDoesNotEndTheWait(t *testing.T) {

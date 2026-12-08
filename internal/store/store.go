@@ -47,6 +47,30 @@ type Volume struct {
 	// remotely attached volume. A host-mapped backend verifies the device itself;
 	// a remote EBS backend has no block path on the orchestrator and requires this.
 	Filesystem Filesystem
+	// Source is the key whose Generation a CloneAs cloned, whose active lease protects
+	// it, when that is not Key, the key the volume is snapshotted and published under
+	// (#1720). Empty for a volume of its own key's.
+	Source string
+}
+
+// LeaseKey is the key whose active lease protects the volume's generation: Source,
+// where a CloneAs cloned another key's, else Key.
+func (v Volume) LeaseKey() string {
+	if v.Source != "" {
+		return v.Source
+	}
+
+	return v.Key
+}
+
+// CrossKeyCloner clones one key's generation into a writable volume of another key
+// (#1720): a pull request's first job reads the default branch's generation and
+// publishes under its own ref. The volume's Key is target, its Source
+// source and its Generation source's generation cloned, which its active lease, held
+// under source, keeps from eviction until the volume is snapshotted or discarded.
+// Optional: a store without it starts a ref cold.
+type CrossKeyCloner interface {
+	CloneAs(ctx context.Context, source, generation, target string) (Volume, error)
 }
 
 // ActiveLease prevents eviction while a job can still read a generation.
@@ -61,6 +85,11 @@ type Candidate struct {
 	Generation string
 	Handle     string
 	Filesystem Filesystem
+	// OwnBytes is what the writes of the volume it was made from hold in its store, as
+	// the store counted them as it made it, the generation the volume was cloned from not
+	// among them; nil where the store did not count them. A report's, never a
+	// decision's (#1720).
+	OwnBytes *int64 `json:",omitempty"`
 }
 
 // Filesystem is the metadata proved immediately before a candidate is published.

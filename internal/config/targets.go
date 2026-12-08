@@ -917,7 +917,7 @@ func TierTargetPolicyErrors(where string, t Tier, target GitHubTarget) []error {
 		}
 
 		if cache := t.EffectiveCache(); cache.Actions.Enabled &&
-			cache.Publish != CachePublishDefaultBranch {
+			!cache.Publish.ByProof() {
 			errs = append(errs, fmt.Errorf("%s: the Actions cache under repository target %q "+
 				"needs cache.publish: default-branch, because a trusted-only Actions cache "+
 				"requires a trusted pool, and a repository-scoped tier cannot be one",

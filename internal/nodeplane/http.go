@@ -2630,7 +2630,7 @@ func (h *handler) cacheAuthority(w http.ResponseWriter, r *http.Request) {
 	// registration is minted, and names a job only once JobStarted has.
 	jobBound := bindingErr == nil && binding.JobID != ""
 	runHint := cacheRunHint(r)
-	if spec.Publish != config.CachePublishDefaultBranch || (!jobBound && runHint <= 0) {
+	if !spec.Publish.ByProof() || (!jobBound && runHint <= 0) {
 		answer(unproven)
 		return
 	}

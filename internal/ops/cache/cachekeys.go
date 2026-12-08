@@ -4,10 +4,15 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
+	"slices"
+	"strings"
 	"text/tabwriter"
 	"time"
 
 	"github.com/junioryono/billet/internal/config"
+	"github.com/junioryono/billet/internal/humanize"
+	"github.com/junioryono/billet/internal/node"
 	"github.com/junioryono/billet/internal/store/ceph"
 )
 
@@ -17,6 +22,7 @@ const keyGenerationsShown = 10
 // keyGenerationReader is what printKeyGenerations reads: the Ceph store, or a test's.
 type keyGenerationReader interface {
 	KeyGenerations(ctx context.Context) (ceph.GenerationReport, error)
+	KeyBytes(ctx context.Context, keys []string) (ceph.KeyByteCount, error)
 	SupersededReasons(ctx context.Context, key string) ([]ceph.GenerationReason, error)
 }
 
@@ -62,6 +68,7 @@ func reportKeyGenerations(ctx context.Context, w io.Writer, cfg *config.Config, 
 	}
 
 	printKeyGenerations(w, report, cfg.Node.Ceph.CachePool, now)
+	printRefBytes(ctx, w, cfg, client, report)
 
 	if why == "" {
 		return
@@ -75,6 +82,103 @@ func reportKeyGenerations(ctx context.Context, w io.Writer, cfg *config.Config, 
 	}
 
 	printSupersededReasons(w, why, reasons)
+}
+
+// printRefBytes names what the pool holds of pull requests' ref-scoped sticky disks, by
+// repository (#1720), which only age and the pool's fill bound until a quota does. Nothing
+// is said where there are none; a read it cannot make is said.
+func printRefBytes(ctx context.Context, w io.Writer, cfg *config.Config, client keyGenerationReader,
+	report ceph.GenerationReport,
+) {
+	namespace, err := nodeCacheNamespace(cfg)
+	if err != nil {
+		// SAID ONLY WHERE A KEY MAY BE ONE, by its spelling: a pool with none has none to tell.
+		if slices.ContainsFunc(report.Keys, func(k ceph.KeyGenerations) bool {
+			return strings.Contains(k.Key, "/sticky-ref/")
+		}) {
+			fmt.Fprintf(w, "\npull requests' ref-scoped sticky disks: UNCHECKED: this node's cache namespace: %v\n",
+				err)
+		}
+
+		return
+	}
+
+	byRepository := map[string][]string{}
+	for _, k := range report.Keys {
+		if node.CacheKeyIsRef(namespace, k.Key) {
+			name, _ := node.CacheKeyRepository(namespace, k.Key)
+			byRepository[name] = append(byRepository[name], k.Key)
+		}
+	}
+
+	if len(byRepository) == 0 {
+		return
+	}
+
+	var all []string
+	for _, keys := range byRepository {
+		all = append(all, keys...)
+	}
+
+	count, err := client.KeyBytes(ctx, all)
+	if err != nil {
+		fmt.Fprintf(w, "\npull requests' ref-scoped sticky disks: UNCHECKED: %v\n", err)
+
+		return
+	}
+
+	fmt.Fprintln(w, "\npull requests' ref-scoped sticky disks, bounded by age and the pool's fill until a quota is; "+
+		"BYTES is what their generations and the writes each was published from hold, over the generation each "+
+		"was first cloned from, which it keeps:")
+
+	if count.Unreadable > 0 {
+		fmt.Fprintf(w, "  %d generation record(s) could not be read, so every sum is at least\n", count.Unreadable)
+	}
+
+	sums := sumRefBytes(byRepository, count)
+
+	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(tw, "  KEYS\tBYTES\tREPOSITORY")
+
+	for _, name := range slices.Sorted(maps.Keys(sums)) {
+		sum := sums[name]
+
+		shown := humanize.Bytes(sum.bytes)
+		if sum.atLeast {
+			shown = "at least " + shown
+		}
+
+		fmt.Fprintf(tw, "  %d\t%s\t%s\n", sum.keys, shown, name)
+	}
+
+	_ = tw.Flush()
+}
+
+// refByteSum is one repository's pull requests' ref-scoped sticky disks: how many keys,
+// and what the pool holds for them, at least so many where a count fell short.
+type refByteSum struct {
+	keys    int
+	bytes   int64
+	atLeast bool
+}
+
+// sumRefBytes sums count by the repositories its keys are grouped under, for the text
+// status and the JSON one alike: a record that could not be read, whose key cannot be
+// told, makes every sum at least.
+func sumRefBytes(byRepository map[string][]string, count ceph.KeyByteCount) map[string]refByteSum {
+	sums := make(map[string]refByteSum, len(byRepository))
+
+	for name, keys := range byRepository {
+		sum := refByteSum{keys: len(keys), atLeast: count.Unreadable > 0}
+		for _, k := range keys {
+			sum.bytes += count.Bytes[k]
+			sum.atLeast = sum.atLeast || count.Short[k]
+		}
+
+		sums[name] = sum
+	}
+
+	return sums
 }
 
 // printSupersededReasons names each superseded generation of key and what keeps it.
