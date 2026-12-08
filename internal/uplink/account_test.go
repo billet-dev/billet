@@ -371,7 +371,6 @@ func TestACutKeepsOnlyTheLossItWasTakenOn(t *testing.T) {
 		// COULD NOT TELL, the loss cuts a round before the delay fills its window.
 		"the loss could not tell": {account{}, CauseLoss, true},
 	} {
-		c := c
 		ctl := atLine(400)
 		ctl.Down.Rate, ctl.Down.Limit, ctl.Down.loss = 400, 400, c.loss
 		ctl.Down.lastRaise = at(0)
