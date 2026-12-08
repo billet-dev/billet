@@ -102,6 +102,8 @@ var wireTypes = map[string]any{
 	"WorkspaceCapability":           WorkspaceCapability{},
 	"SnapshotEvidence":              SnapshotEvidence{},
 	"GenerationEvidence":            GenerationEvidence{},
+	"WorkspaceHolders":              WorkspaceHolders{},
+	"WorkspaceHolder":               WorkspaceHolder{},
 	"GoldenDisk":                    GoldenDisk{},
 	"WorkspaceNetwork":              WorkspaceNetwork{},
 	"WorkspaceDelivery":             WorkspaceDelivery{},
@@ -1312,7 +1314,7 @@ func TestEveryTopLevelBodyHasADirection(t *testing.T) {
 		"SecretEntry", "SecretSetIdentity", "BrowserProfile", "BrowserSaved", "ProfileTransfer", "HomeDelivery",
 		"HomeOwner", "EFSHomeDelivery", "CephHomeDelivery", "HomeBackend", "WorkspaceClone", "CloneOutcome", "HomeProbe",
 		"HomeProbeTarget", "GoldenApplication", "GoldenHold", "PushedToken", "ClearedToken",
-		"BrowserProbe", "BrowserProbed", "AgentTask"}
+		"BrowserProbe", "BrowserProbed", "AgentTask", "WorkspaceHolders", "WorkspaceHolder"}
 
 	for _, name := range nested {
 		if directionOf(name) != insideOther {

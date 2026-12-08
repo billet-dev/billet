@@ -350,14 +350,16 @@ func fork(ctx context.Context, env cli.Env, args []string) error {
 
 func suspend(ctx context.Context, env cli.Env, args []string) error {
 	fs := cli.NewFlagSet("billet ws suspend", env.Stdout)
+	endHolders := fs.Bool("end-holders", false, "end the processes holding your home rather than have the "+
+		"suspension refused for them")
 
-	return request(ctx, env, fs, args, "suspend", workspace.StateSuspended, nil)
+	return request(ctx, env, fs, args, "suspend", workspace.StateSuspended, nil, endHolders)
 }
 
 func resume(ctx context.Context, env cli.Env, args []string) error {
 	fs := cli.NewFlagSet("billet ws resume", env.Stdout)
 
-	return request(ctx, env, fs, args, "resume", workspace.StateRunning, nil)
+	return request(ctx, env, fs, args, "resume", workspace.StateRunning, nil, nil)
 }
 
 func remove(ctx context.Context, env cli.Env, args []string) error {
@@ -365,13 +367,14 @@ func remove(ctx context.Context, env cli.Env, args []string) error {
 	discard := fs.Bool("discard", false, "remove it whatever its checkout holds that is nowhere else: uncommitted "+
 		"changes, commits not on the remote, or a checkout that cannot be read")
 
-	return request(ctx, env, fs, args, "rm", workspace.StateDestroyed, discard)
+	return request(ctx, env, fs, args, "rm", workspace.StateDestroyed, discard, nil)
 }
 
 // request is suspend, resume or rm: one explicit request for a workspace, and with
-// --wait the state it leads to.
+// --wait the state it leads to. A suspend ending the holders of its home sends its body; any
+// other sends none.
 func request(ctx context.Context, env cli.Env, fs *flag.FlagSet, args []string, verb string,
-	want workspace.State, discard *bool,
+	want workspace.State, discard, endHolders *bool,
 ) error {
 	c := addCommon(fs)
 	addWait(fs, &c)
@@ -394,8 +397,13 @@ func request(ctx context.Context, env cli.Env, fs *flag.FlagSet, args []string, 
 		}
 	}
 
+	var body any
+	if endHolders != nil && *endHolders {
+		body = apiwire.SuspendWorkspaceRequest{EndHolders: true}
+	}
+
 	var ws apiwire.WorkspaceResponse
-	if err := cl.do(ctx, method, path, nil, &ws); err != nil {
+	if err := cl.do(ctx, method, path, body, &ws); err != nil {
 		return err
 	}
 	// AN ANSWER FOR ANOTHER WORKSPACE, OR NONE, is not this request's.
@@ -412,6 +420,11 @@ func request(ctx context.Context, env cli.Env, fs *flag.FlagSet, args []string, 
 	words := map[string]string{"suspend": "Recorded a suspend of %s (%s); the control plane carries it out.",
 		"resume": "Recorded a resume of %s (%s); the control plane carries it out.",
 		"rm":     "Recorded the removal of %s (%s); the control plane destroys it."}[verb]
+	if verb == "suspend" && ws.SuspendEndHolders {
+		words = "Recorded a suspend of %s (%s), ending the processes holding your home first; the control plane " +
+			"carries it out."
+	}
+
 	if verb == "rm" && ws.RemovalGuarded {
 		// THE READ IS ASKED AGAIN WHEN IT IS CARRIED OUT, its writes held (#1039): what the
 		// control plane recorded says so, never the flag this command was given.
@@ -471,6 +484,17 @@ func (c *client) await(ctx context.Context, id string, want workspace.State, tim
 			return ws, nil
 		case ws.State == workspace.StoreLostState:
 			return ws, fmt.Errorf("workspace %s is %s (%s), not %s", id, ws.State, ws.Storage, want)
+		case want == workspace.StateSuspended && state == workspace.StateRunning && ws.Request == "":
+			// REFUSED WHEN IT WAS CARRIED OUT, AND UNDONE (#514): the workspace runs on, and what held its
+			// home, if anything, is its guest's word.
+			why := "the suspension was refused and undone; it runs on"
+			if ws.SuspendHolders != nil {
+				why = fmt.Sprintf("%d processes hold your home (`billet ws show %s` names them, as its guest "+
+					"did); suspend it again with --end-holders to end them", len(ws.SuspendHolders.Named)+
+					ws.SuspendHolders.More, id)
+			}
+
+			return ws, fmt.Errorf("workspace %s was not suspended: %s", id, why)
 		case want == workspace.StateDestroyed && ws.Request == "" && ws.RemovalRefusal != "":
 			// REFUSED WHEN IT WAS CARRIED OUT (#1039): the checkout changed, or could not be
 			// read, after the removal was accepted, and the workspace goes on.
@@ -553,6 +577,11 @@ func printWorkspace(out io.Writer, ws apiwire.WorkspaceResponse, asJSON bool) er
 	if ws.RemovalRefusal != "" {
 		fmt.Fprintf(out, "  removal:     %s\n", ws.RemovalRefusal)
 	}
+	if ws.SuspendEndHolders {
+		fmt.Fprintf(out, "  suspend:     ends the processes holding your home first\n")
+	}
+	printHolders(out, "holding your home when its last suspension was refused", ws.SuspendHolders)
+	printHolders(out, "ended by its last suspension, at your asking", ws.SuspendEnded)
 	if ws.Conversation != "" {
 		verb := "a new one"
 		if ws.ConversationResumed {
@@ -645,6 +674,24 @@ func dash(s string) string {
 	}
 
 	return s
+}
+
+// printHolders says the processes holding a workspace's home, as its guest named them, under what:
+// nothing for none. The guest's words, each held printable by the control plane.
+func printHolders(out io.Writer, what string, h *apiwire.WorkspaceHolders) {
+	if h == nil {
+		return
+	}
+
+	fmt.Fprintf(out, "  holders:     %d %s (as its guest named them):\n", len(h.Named)+h.More, what)
+
+	for _, one := range h.Named {
+		fmt.Fprintf(out, "    pid %d, %s, %s, %s\n", one.PID, one.User, one.Command, one.Path)
+	}
+
+	if h.More > 0 {
+		fmt.Fprintf(out, "    and %d more\n", h.More)
+	}
 }
 
 // describeNewerGolden is the line a show says a repository's newer golden in: which, from

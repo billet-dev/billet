@@ -28,6 +28,8 @@ type backend struct {
 	block   chan struct{}
 	blocked chan struct{}
 	removed []string
+	// endHolders is what each suspend asked of the holders of its home.
+	endHolders []bool
 	// unread, when set, is every checkout read failing.
 	unread bool
 	// shares is each workspace's shares, by its id.
@@ -94,6 +96,14 @@ func (b *backend) Fork(context.Context, api.WorkspaceOwner, string, string, stri
 }
 
 func (b *backend) Resume(context.Context, string, string) error { return nil }
+
+func (b *backend) Suspend(_ context.Context, id, by string, endHolders bool) error {
+	b.mu.Lock()
+	b.endHolders = append(b.endHolders, endHolders)
+	b.mu.Unlock()
+
+	return b.Request(context.Background(), id, workspace.RequestSuspend, by)
+}
 
 func (b *backend) Request(_ context.Context, id string, req workspace.Request, _ string) error {
 	b.mu.Lock()
@@ -316,8 +326,8 @@ func TestTheToolsSayWhatTheyDo(t *testing.T) {
 	readOnly := map[string]bool{"list_workspaces": true, "get_workspace": true, "list_schedules": true,
 		"get_schedule": true, "list_schedule_runs": true, "get_schedule_run": true}
 	destructives := map[string]bool{"remove_workspace": true, "share_workspace": true, "unshare_workspace": true,
-		"start_workspace_agent": true,
-		"delete_schedule":       true, "create_schedule": true,
+		"start_workspace_agent": true, "suspend_workspace": true,
+		"delete_schedule": true, "create_schedule": true,
 		"update_schedule": true}
 
 	for _, name := range []string{"list_workspaces", "get_workspace", "create_workspace", "fork_workspace",
@@ -577,5 +587,28 @@ func TestMCPNeverSetsAScheduleToBypassPermissions(t *testing.T) {
 			t.Errorf("%s: %s answered %q (error %t), want refused for its mode %t", name, c.tool, textOf(res),
 				res.IsError, c.refused)
 		}
+	}
+}
+
+// SUSPEND PASSES END_HOLDERS ON (#514 (d)), and without it asks none.
+func TestSuspendPassesEndHoldersOn(t *testing.T) {
+	t.Parallel()
+
+	b := newBackend()
+	srv := edge(t, Handler(api.NewWorkspaceOps(b), api.NewScheduleOps(nil, time.Now), "test"), grants{"me": token(t, "1001")})
+	me := session(t, srv, "me", "", nil)
+
+	for _, args := range []map[string]any{{"id": mine}, {"id": mine, "end_holders": true}} {
+		if res := call(t, me, "suspend_workspace", args); res.IsError {
+			t.Fatalf("a suspend %v: %+v", args, res)
+		}
+	}
+
+	b.mu.Lock()
+	asked := slices.Clone(b.endHolders)
+	b.mu.Unlock()
+
+	if !slices.Equal(asked, []bool{false, true}) {
+		t.Errorf("the suspends asked to end their holders %v, want false then true", asked)
 	}
 }

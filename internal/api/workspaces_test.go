@@ -28,8 +28,10 @@ type fakeWorkspaces struct {
 	actErr   error
 	created  []string
 	requests []string
-	resumes  int
-	ownerIDs []int64
+	// endHolders is what each suspend asked of the holders of its home.
+	endHolders []bool
+	resumes    int
+	ownerIDs   []int64
 	// guards are whether each removal recorded was guarded.
 	guards []bool
 	// checkout is what every checkout holds, checkoutErr a read that fails, and
@@ -182,6 +184,15 @@ func (f *fakeWorkspaces) Request(_ context.Context, id string, req workspace.Req
 	f.rows[id] = ws
 
 	return nil
+}
+
+// Suspend records a suspend request, and whether it ends the holders of its home.
+func (f *fakeWorkspaces) Suspend(ctx context.Context, id, by string, endHolders bool) error {
+	f.mu.Lock()
+	f.endHolders = append(f.endHolders, endHolders)
+	f.mu.Unlock()
+
+	return f.Request(ctx, id, workspace.RequestSuspend, by)
 }
 
 // Remove records a removal as a destroy request, and whether it was guarded.
@@ -433,6 +444,53 @@ func TestRequestsAreRecordedForThePerson(t *testing.T) {
 		`{"name":"feature-two"}`)
 	if code != http.StatusAccepted || ws.created[len(ws.created)-1] != "fork "+wsID(1)+" feature-two" {
 		t.Errorf("a fork: %d %v", code, ws.created)
+	}
+}
+
+// A SUSPEND'S BODY IS OPTIONAL, AND STRICT WHEN GIVEN (#514 (d)): none at all, or one not asking, is a
+// suspend ending no holders; end_holders asks it; null, a member the route does not read, or a second
+// value is refused before the backend is asked.
+func TestASuspendsBodyIsOptionalAndStrict(t *testing.T) {
+	t.Parallel()
+
+	ws := backend()
+	a := workspacesAPI(t, ws)
+	me := person(t, "")
+	path := "/api/v1/workspaces/" + wsID(1) + "/suspend"
+
+	for body, want := range map[string]bool{``: false, `{}`: false, `{"end_holders":false}`: false,
+		`{"end_holders":true}`: true} {
+		ws.mu.Lock()
+		ws.endHolders = nil
+		ws.mu.Unlock()
+
+		code, answer := send(t, a, me, http.MethodPost, "/api/v1/workspaces/{id}/suspend", path, body)
+
+		ws.mu.Lock()
+		asked := slices.Clone(ws.endHolders)
+		ws.mu.Unlock()
+
+		if code != http.StatusAccepted || !slices.Equal(asked, []bool{want}) {
+			t.Errorf("a suspend with body %q: %d %s, the backend asked to end its holders %v, want %t", body, code,
+				answer, asked, want)
+		}
+	}
+
+	for _, bad := range []string{`null`, `{"end_holders":true,"extra":1}`, `{"end_holders":"yes"}`,
+		`{"end_holders":true}{}`, `[]`} {
+		ws.mu.Lock()
+		ws.endHolders = nil
+		ws.mu.Unlock()
+
+		code, _ := send(t, a, me, http.MethodPost, "/api/v1/workspaces/{id}/suspend", path, bad)
+
+		ws.mu.Lock()
+		asked := len(ws.endHolders)
+		ws.mu.Unlock()
+
+		if code != http.StatusBadRequest || asked != 0 {
+			t.Errorf("a suspend with body %q: %d, the backend asked %d times, want refused before it", bad, code, asked)
+		}
 	}
 }
 
@@ -836,5 +894,39 @@ func TestAWorkspaceOnALostStoreIsNeverShownDestroyed(t *testing.T) {
 
 	if got.State != "destroyed" || got.Storage != "its checkout discarded" {
 		t.Errorf("a workspace destroyed on a discard is shown %q, %q", got.State, got.Storage)
+	}
+}
+
+// A WORKSPACE'S ANSWER NAMES ITS HOLDERS AS ITS GUEST DID, EACH IN ITS OWN FIELD (#514 (d)): those its last
+// suspension was refused for, those it ended with how many more, and whether its outstanding suspend
+// ends them.
+func TestAWorkspacesAnswerNamesItsHolders(t *testing.T) {
+	t.Parallel()
+
+	ws := backend()
+	held := workspace.Holders{Named: []workspace.Holder{{PID: 41, User: "runner", Command: "vim", Path: "/home/a"}}}
+	ended := workspace.Holders{Named: []workspace.Holder{{PID: 42, User: "runner", Command: "bash", Path: "/home/b"}},
+		More: 3}
+
+	ws.mu.Lock()
+	row := ws.rows[wsID(1)]
+	row.Request, row.RequestEndHolders, row.SuspendHolders, row.SuspendEnded = workspace.RequestSuspend, true, &held,
+		&ended
+	ws.rows[wsID(1)] = row
+	ws.mu.Unlock()
+
+	a := workspacesAPI(t, ws)
+
+	code, body := send(t, a, person(t, ""), http.MethodGet, "/api/v1/workspaces/{id}", "/api/v1/workspaces/"+wsID(1), "")
+
+	var got api.WorkspaceResponse
+	if err := json.Unmarshal(body, &got); err != nil || code != http.StatusOK {
+		t.Fatalf("a read: %d %s", code, body)
+	}
+
+	if !got.SuspendEndHolders || got.SuspendHolders == nil || got.SuspendHolders.Named[0].PID != 41 ||
+		got.SuspendEnded == nil || got.SuspendEnded.Named[0].PID != 42 || got.SuspendEnded.More != 3 ||
+		got.SuspendEnded.Named[0].Command != "bash" {
+		t.Errorf("the answer names %+v, %+v, ending %t", got.SuspendHolders, got.SuspendEnded, got.SuspendEndHolders)
 	}
 }
