@@ -42,6 +42,7 @@ ansible_collections/junioryono/billet/tests/fixtures/guard-prepare/	internal/ops
 ansible_collections/junioryono/billet/tests/fixtures/guard-prepare/dry-run-guard.json	internal/ops/host
 ansible_collections/junioryono/billet/tests/fixtures/guard-status/	internal/ops/host
 ansible_collections/junioryono/billet/tests/fixtures/guard-status/malformed-record.json	internal/ops/host
+ansible_collections/junioryono/billet/tests/fixtures/root-pool-fallback/	internal/thinroot
 ansible_collections/junioryono/billet/tests/gate-binaries.sh	scripts
 ansible_collections/junioryono/billet/tests/node-prepare-check.sh	scripts
 app/src/api/	internal/edge
