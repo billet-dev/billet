@@ -287,8 +287,8 @@ func (in RunInput) MarshalJSON() ([]byte, error) { return json.Marshal(in.String
 
 func (in RunInput) check() error {
 	switch {
-	case in.Image == "" || len(in.Image) > 256 || !utf8.ValidString(in.Image):
-		return errors.New("awsmicrovm: a run names an image of 1 to 256 bytes")
+	case !imageARNRe.MatchString(in.Image) || len(in.Image) > 256 || !printable(in.Image):
+		return errors.New("awsmicrovm: a run names its image by its ARN, of at most 256 bytes")
 	case in.ImageVersion == "" || len(in.ImageVersion) > 2048 || !utf8.ValidString(in.ImageVersion) ||
 		strings.ContainsFunc(in.ImageVersion, isSpace):
 		return errors.New("awsmicrovm: a run names its image version")
@@ -577,8 +577,9 @@ func transportClass(err error) string {
 // isA says whether err's chain holds a T, calling nothing of it.
 func isA[T error](err error) bool {
 	found, ok := errors.AsType[T](err)
+	_ = found // only whether it was found is read
 
-	return ok && any(found) != nil
+	return ok
 }
 
 // errorCode is a refusal's code: the x-amzn-ErrorType header's, up to its colon
@@ -603,6 +604,8 @@ func errorCode(h http.Header, body []byte) string {
 			if i := strings.LastIndexByte(code, '#'); i >= 0 {
 				code = code[i+1:]
 			}
+
+			code, _, _ = strings.Cut(code, ":")
 		}
 	}
 
@@ -682,13 +685,13 @@ func (c *Client) vm(w wireVM) (MicroVM, error) {
 	m := MicroVM{ID: id, State: State(state), StartedAt: w.timeAt("startedAt"), TerminatedAt: w.timeAt("terminatedAt")}
 	whole := true
 
-	if s, ok := w.text("imageArn"); !ok || (s != "" && (!imageARNRe.MatchString(s) || len(s) > 2048)) {
+	if s, ok := w.text("imageArn"); !ok || (s != "" && (!imageARNRe.MatchString(s) || len(s) > 2048 || !printable(s))) {
 		whole = false
 	} else {
 		m.ImageARN = s
 	}
 
-	if s, ok := w.text("imageVersion"); !ok || len(s) > 2048 || strings.ContainsFunc(s, isSpace) {
+	if s, ok := w.text("imageVersion"); !ok || len(s) > 2048 || !printable(s) {
 		whole = false
 	} else {
 		m.ImageVersion = s
@@ -724,6 +727,14 @@ func (c *Client) vm(w wireVM) (MicroVM, error) {
 	return m, nil
 }
 
+// printable says s is valid UTF-8 of printable runes and no space: an image's ARN or a
+// version as a caller may print it.
+func printable(s string) bool {
+	return utf8.ValidString(s) && !strings.ContainsFunc(s, func(r rune) bool {
+		return !unicode.IsPrint(r) || unicode.IsSpace(r)
+	})
+}
+
 // bounded is s with every rune that is not printable (controls, C1's among them, bidi
 // overrides, line separators) replaced by a space, and cut on a rune's boundary.
 func bounded(s string, most int) string {
@@ -751,12 +762,13 @@ func bounded(s string, most int) string {
 // the same run (AWS's documentation; not measured): a caller records the token before
 // it asks. ANY ERROR ONCE IT WAS SENT IS COULD-NOT-TELL, never "not run" (ErrConflict
 // among them, which could be the same token's run still in flight): the caller asks
-// again with the same token, bounding how often it does so on ErrValidation, which a
-// run as it is would answer again. ErrInvalidRun is the one error that says it was
-// never sent. Every error with an answer keeps the id it named, when it named one: the
-// MicroVM may be running. ErrNotThisRun (an answer naming another image, version or
-// maximum than was asked) is never adopted as this run, nor terminated on that alone:
-// the id is a MicroVM to look up.
+// again with the same token, bounding how often it does so on ErrValidation,
+// ErrBadAnswer and ErrNotThisRun, which the same token answers again. ErrInvalidRun is
+// the one error that says it was never sent. Every error with an answer keeps the id it
+// named, when it named one: the MicroVM may be running, and what is done with it is the
+// caller's rule. ErrNotThisRun (an answer naming another image, version or maximum than
+// was asked, in whatever shape) is said before the answer's shape is judged, and is
+// never adopted as this run, nor terminated on that alone.
 func (c *Client) Run(ctx context.Context, in RunInput) (MicroVM, error) {
 	if err := in.check(); err != nil {
 		return MicroVM{}, fmt.Errorf("%w: %w", ErrInvalidRun, err)
@@ -786,27 +798,29 @@ func (c *Client) Run(ctx context.Context, in RunInput) (MicroVM, error) {
 		return MicroVM{}, err
 	}
 
-	m, err := c.vm(w)
-	if err != nil {
-		return m, err
+	// THE ANSWER IS HELD TO THE RUN ASKED before its shape is judged: an image, a version
+	// or a maximum it names that is not the run's, in whatever shape or type, is another
+	// run's.
+	if id, ok := w.text("microvmId"); ok && ValidID(id) {
+		names := func(key, want string) bool {
+			var v string
+
+			present, ok := w.field(key, &v)
+
+			return present && (!ok || (v != "" && v != want))
+		}
+
+		var d float64
+
+		present, ok := w.field("maximumDurationInSeconds", &d)
+
+		if names("imageArn", in.Image) || names("imageVersion", in.ImageVersion) ||
+			(present && (!ok || d != in.MaximumDuration.Seconds())) {
+			return MicroVM{ID: id}, ErrNotThisRun
+		}
 	}
 
-	// THE ANSWER IS HELD TO THE RUN ASKED, on what it says, which a MicroVM ending is
-	// read without: an image, a version or a maximum it names that is not the run's, in
-	// whatever shape, is another run's.
-	image, _ := w.text("imageArn")
-	version, _ := w.text("imageVersion")
-
-	var d float64
-
-	present, _ := w.field("maximumDurationInSeconds", &d)
-
-	if (image != "" && imageARNRe.MatchString(in.Image) && image != in.Image) ||
-		(version != "" && version != in.ImageVersion) || (present && d != in.MaximumDuration.Seconds()) {
-		return MicroVM{ID: m.ID}, ErrNotThisRun
-	}
-
-	return m, nil
+	return c.vm(w)
 }
 
 func nonNil(s []string) []string {
@@ -862,23 +876,27 @@ func (c *Client) List(ctx context.Context, image, version string) ([]MicroVM, er
 			q.Set("nextToken", next)
 		}
 
-		var page struct {
-			Items     *[]wireVM `json:"items"`
-			NextToken *string   `json:"nextToken"`
-		}
-
-		if err := c.call(ctx, http.MethodGet, "/microvms", q, nil, &page); err != nil {
+		// THE PAGE IS READ BY ITS EXACT KEYS, as each MicroVM is: a decoder that matched
+		// keys by case would let a "NextToken":null end the listing short.
+		var raw wireVM
+		if err := c.call(ctx, http.MethodGet, "/microvms", q, nil, &raw); err != nil {
 			return nil, err
 		}
 
-		if page.Items == nil || len(*page.Items) > pageSize {
+		var items []wireVM
+		if present, ok := raw.field("items", &items); !present || !ok || len(items) > pageSize {
+			return nil, ErrBadAnswer
+		}
+
+		token, ok := raw.text("nextToken")
+		if !ok {
 			return nil, ErrBadAnswer
 		}
 
 		onPage := map[string]bool{}
 		added := 0
 
-		for _, w := range *page.Items {
+		for _, w := range items {
 			m, err := c.vm(w)
 			if err != nil {
 				return nil, err
@@ -897,18 +915,18 @@ func (c *Client) List(ctx context.Context, image, version string) ([]MicroVM, er
 			}
 		}
 
-		if page.NextToken == nil || *page.NextToken == "" {
+		if token == "" {
 			return all, nil
 		}
 
 		// A PAGER THAT DOES NOT ADVANCE: a page of only what was listed already, with more
 		// to come, is no listing a churn makes.
-		if tokens[*page.NextToken] || (len(*page.Items) > 0 && added == 0) {
+		if tokens[token] || (len(items) > 0 && added == 0) {
 			return nil, ErrBadAnswer
 		}
 
-		tokens[*page.NextToken] = true
-		next = *page.NextToken
+		tokens[token] = true
+		next = token
 	}
 
 	return nil, fmt.Errorf("awsmicrovm: the MicroVMs of %s version %s run past %d pages", image, version, maxPages)
