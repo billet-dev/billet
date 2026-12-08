@@ -2509,7 +2509,7 @@ func judgeNodeContracts(
 		case bootsNoStoreImage(n.Provider):
 			continue
 		case n.Released:
-			fmt.Fprintf(env.Stdout, "  gone    %s is a pool host its source is taking back or took\n", n.Name)
+			fmt.Fprintf(env.Stdout, "  gone    %s is a pool host whose order is sealed, released or closed\n", n.Name)
 
 			continue
 		}
