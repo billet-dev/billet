@@ -253,7 +253,8 @@ func resumeLearned(log *slog.Logger, ctl *Controller, at nic) {
 		return
 	}
 
-	age := time.Since(l.At)
+	// A RECORD FROM AHEAD OF THIS CLOCK is aged by nothing, never made younger.
+	age := max(0, time.Since(l.At))
 	l.Up.resume(&ctl.Up, ctl.Params.Near, ctl.Params, age)
 	l.Down.resume(&ctl.Down, ctl.Params.Near, ctl.Params, age)
 

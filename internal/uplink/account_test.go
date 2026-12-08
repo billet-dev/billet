@@ -152,9 +152,9 @@ func TestADelayTheLineShowsWhileQuietIsNotCutFor(t *testing.T) {
 
 // AN ACCOUNT COUNTS ITS BANDS AND FORGETS AT ITS HALF-LIFE: a round is quiet
 // only while the host moves under MinBlame each way, so a download moving a few
-// Mbit/s beside a busy upload is not, probing past the line or with none found
-// at nine tenths of it, and busy otherwise; every count halves over
-// AccountHalfLife of rounds.
+// Mbit/s beside a busy upload is not, and is in no band, since it is never
+// blamed; probing past the line or with none found at nine tenths of it, and
+// busy otherwise; every count halves over AccountHalfLife of rounds.
 func TestAnAccountCountsItsBandsAndHalvesAtItsHalfLife(t *testing.T) {
 	t.Parallel()
 
@@ -165,7 +165,7 @@ func TestAnAccountCountsItsBandsAndHalvesAtItsHalfLife(t *testing.T) {
 		quiet               bool
 		want                band
 	}{
-		{80, 80, 5, true, bandQuiet}, {80, 80, 5, false, bandBusy}, {80, 80, 40, false, bandBusy},
+		{80, 80, 5, true, bandQuiet}, {80, 80, 5, false, bandNone}, {80, 80, 40, false, bandBusy},
 		{80, 80, 72, false, bandBusy}, {100, 80, 72, false, bandProbing}, {100, 80, 71, false, bandBusy},
 		{100, 0, 90, false, bandProbing}, {100, 0, 89, false, bandBusy}, {100, 80, 90, true, bandQuiet},
 	} {
@@ -371,6 +371,7 @@ func TestACutKeepsOnlyTheLossItWasTakenOn(t *testing.T) {
 		// COULD NOT TELL, the loss cuts a round before the delay fills its window.
 		"the loss could not tell": {account{}, CauseLoss, true},
 	} {
+		c := c
 		ctl := atLine(400)
 		ctl.Down.Rate, ctl.Down.Limit, ctl.Down.loss = 400, 400, c.loss
 		ctl.Down.lastRaise = at(0)
@@ -389,6 +390,78 @@ func TestACutKeepsOnlyTheLossItWasTakenOn(t *testing.T) {
 		if cause != c.cause || (ctl.Down.cutTally != nil) != c.kept {
 			t.Errorf("%s: a delay beside a blip of loss cut on %v keeping loss evidence %t, want %v and %t",
 				name, cause, ctl.Down.cutTally != nil, c.cause, c.kept)
+		}
+	}
+}
+
+// A CUT KEEPS ONLY THE DELAY IT WAS TAKEN ON AS ITS EVIDENCE too: a loss that
+// cuts beside a delay the account withholds keeps no delay to judge the next
+// cut by, and one taken on both keeps it.
+func TestACutKeepsOnlyTheDelayItWasTakenOn(t *testing.T) {
+	t.Parallel()
+
+	for name, c := range map[string]struct {
+		delay account
+		kept  bool
+	}{
+		"the delay the line's own": {lineAccount, false},
+		"the delay could not tell": {account{}, true},
+	} {
+		ctl := atLine(400)
+		ctl.Down.Rate, ctl.Down.Limit, ctl.Down.delay = 400, 400, c.delay
+		ctl.Down.lastRaise = at(0)
+
+		cut := false
+		for n, lost := range []string{"", "a", "b"} {
+			if ctl.Step(probed(n, 5, 400, of3(40*time.Millisecond, true, lost))) && ctl.Cause != CauseNone {
+				cut = true
+
+				break
+			}
+		}
+
+		if !cut || ctl.Down.cutReflectors.known != c.kept {
+			t.Errorf("%s: a loss beside a delay cut %t keeping delay evidence %t, want a cut keeping %t", name, cut,
+				ctl.Down.cutReflectors.known, c.kept)
+		}
+	}
+}
+
+// A BLIP THAT RECURS IS NO BLIP: a loss the account calls the line's own is
+// withheld once, and the same short loss seconds later, within Recur, is cut
+// for; a blip minutes later is withheld again.
+func TestABlipThatRecursIsCutFor(t *testing.T) {
+	t.Parallel()
+
+	for name, c := range map[string]struct {
+		gap  int
+		cuts bool
+	}{
+		"four seconds later": {8, true},
+		"a minute later":     {120, false},
+	} {
+		ctl := newController()
+		ctl.Down.Rate, ctl.Down.Limit, ctl.Down.loss = 80, 80, lineAccount
+		ctl.Down.lastRaise = at(0).Add(time.Hour)
+
+		blip := func(from int) bool {
+			ctl.Step(probed(from, 5, 76, of3(time.Millisecond, true)))
+			ctl.Step(probed(from+1, 5, 76, of3(0, false, "a", "b")))
+
+			return ctl.Step(probed(from+2, 5, 76, of3(0, false, "a", "b"))) && ctl.Cause != CauseNone
+		}
+
+		if blip(0) || ctl.Withheld != CauseLoss {
+			t.Fatalf("%s: the first blip cut %v, want it withheld", name, ctl.Cause)
+		}
+
+		// CLEAR ROUNDS BETWEEN, so the window holds no loss of the first.
+		for n := 3; n < 3+c.gap; n++ {
+			ctl.Step(probed(n, 5, 76, of3(time.Millisecond, true)))
+		}
+
+		if got := blip(3 + c.gap); got != c.cuts {
+			t.Errorf("%s: a second blip cut %t (withheld %v), want %t", name, got, ctl.Withheld, c.cuts)
 		}
 	}
 }

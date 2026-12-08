@@ -109,13 +109,13 @@ func (r *lineReport) log(ctx context.Context, log *slog.Logger, at time.Time, ap
 	*r = lineReport{from: at}
 }
 
-// whose says whose a signal no longer than a blip in a busy direction's round
+// whose says whose a signal no longer than a blip in a busy round at the line
 // is taken to be (account): "host" when it is cut for, from the rounds that
 // show so, "line" when the quiet rounds show it as often, and "unknown" while
 // there are too few of them to say, cut for as always; with how often it
 // showed while the direction was busy, probed past its line and the host was
-// quiet, in percent of those rounds. A probe's rounds are judged against the
-// probes'.
+// quiet, in percent of those rounds. A probing round is judged against the
+// probing ones, which the verdict here does not say.
 func whose(key string, p Params, a account) slog.Attr {
 	verdict := "unknown"
 

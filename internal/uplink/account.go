@@ -6,8 +6,9 @@ import (
 )
 
 // account is how often a signal, the loss rule's dropping line (verdict.onLoss)
-// or a delay past Bloat, showed in the rounds this host was quiet in, those one direction was
-// busy in at or under the line it found, and those it probed past it in, each
+// or a delay past Bloat, showed in the rounds this host was quiet in, those one
+// direction could be blamed in at or under the line it found, and those it
+// probed past it in, each
 // count halving every Params.AccountHalfLife of rounds. It says whether a
 // signal no longer than an access line's own blip is this host's to cut for
 // (caused, withheld).
@@ -38,10 +39,14 @@ import (
 // rounds at the line, many and clear, outweighed the probes' overrun, and the
 // loss read as the line's own.
 //
-// AND NOTHING LONGER THAN A BLIP IS WITHHELD (Params.Blip): a mean over hours
-// cannot see a line that shrank under the one found, a neighbour's traffic
-// sharing it, or an overrun gentle enough to dilute in it, and each of those
-// lasts as long as the traffic does, where the line's own blips lasted a second.
+// AND NOTHING LONGER THAN A BLIP IS WITHHELD (Params.Blip), NOR ONE THAT RECURS
+// (Params.Recur): a mean over hours cannot see a line that shrank under the one
+// found, a neighbour's traffic sharing it, or an overrun gentle enough to dilute
+// in it, and each of those lasts as long as the traffic does, or comes back in
+// bursts seconds apart, where the line's own blips lasted a second and came
+// minutes apart. The span is read from rounds that lost any probe, so one
+// reflector that drops its replies now and then keeps a span long and withholds
+// nothing: the could-not-tell side.
 type account struct {
 	Quiet       float64 `json:"quiet_rounds"`
 	QuietHits   float64 `json:"quiet_hits"`
@@ -55,7 +60,8 @@ type account struct {
 type band int
 
 const (
-	bandQuiet band = iota
+	bandNone band = iota
+	bandQuiet
 	bandBusy
 	bandProbing
 )
@@ -63,8 +69,10 @@ const (
 // bandOf is the band a direction moving moving is in: QUIET while the host
 // moves under MinBlame each way (quiet); PROBING at ProbeFull of the lower of
 // its rate and its line or more with the rate past the line, or with no line
-// found, where an overrun happens; BUSY otherwise, every round a cut may be
-// taken in but a probe's.
+// found, where an overrun happens; BUSY in any other round the direction could
+// be blamed in (MinBlame and Busy of its peak); and NONE otherwise, a direction
+// carrying a trickle beside the host's other traffic, which is never cut and
+// would otherwise draw the busy share toward the quiet one.
 func (c *Controller) bandOf(d *Direction, moving float64, quiet bool) band {
 	p := c.Params
 
@@ -76,6 +84,8 @@ func (c *Controller) bandOf(d *Direction, moving float64, quiet bool) band {
 	switch {
 	case quiet:
 		return bandQuiet
+	case moving < p.MinBlame || moving < p.Busy*d.peak:
+		return bandNone
 	case moving >= p.ProbeFull*line && (d.Limit <= 0 || d.Rate > d.Limit):
 		return bandProbing
 	}

@@ -50,20 +50,24 @@ func TestTheLinesOwnBlipsAreNotCutForOnceTheQuietRoundsShowThem(t *testing.T) {
 			"what is being withheld", runs["before"].lossCuts)
 	}
 
-	// UNDER A FIFTH, NOT NONE: a blip whose lost probes stretch past a second, a
-	// stray loss a round or two after it, lasts longer than a blip and is cut for
-	// whatever the account says (Params.Blip). In this model that is about four
-	// of the five dozen; with no bound on what is withheld it was six cuts.
-	if after := runs["after"].lossCuts; after*5 > runs["before"].lossCuts {
+	// UNDER HALF, NOT NONE: until the quiet rounds have shown ten losses the
+	// shaper cannot tell and cuts, and a blip whose lost probes stretch past a
+	// second lasts longer than a blip and is cut for whatever the account says
+	// (Params.Blip). In this model that left 18 of 54 (2026-12-08).
+	if after := runs["after"].lossCuts; after*2 > runs["before"].lossCuts {
 		t.Errorf("with the accounts the shaper still cut %d times on loss for the line's own blips, against %d; "+
-			"want under a fifth", after, runs["before"].lossCuts)
+			"want under half", after, runs["before"].lossCuts)
 	}
 
 	if runs["after"].withheld == 0 {
 		t.Error("with the accounts no round was withheld, so nothing above is the gate's doing")
 	}
 
-	_ = limits
+	// AND THE LINE IS LEFT WHERE IT WAS FOUND, no lower than the shaper's as it was.
+	if limits["after"] < limits["before"] {
+		t.Errorf("the line ended at %.1f with the accounts, under the %.1f it ended at without them",
+			limits["after"], limits["before"])
+	}
 }
 
 // AN OVERRUN OF A LINE THAT DROPS IS STILL FOUND AND HELD BESIDE THE LINE'S OWN
@@ -162,9 +166,9 @@ func TestALineThatShrinksUnderTheOneFoundIsCutTo(t *testing.T) {
 			"%.1f%%, the line found at %.1f", to, time.Duration(cutAt)*Tick, 100*after.busyOverrunShare(),
 			100*after.carriedShare(), ctl.Down.Limit)
 
-		// THE 300 IS OVERRUN AT ONCE, and a cut needs the loss to last past a blip
-		// and the rule's own rounds; the 475 only once a probe passes it.
-		if within := 20 * time.Second; cutAt < 0 || time.Duration(cutAt)*Tick > within {
+		// WITHIN TEN SECONDS: a cut needs the loss to last past a blip and the rule's
+		// own rounds. Both took 3.5 s in this model (2026-12-08).
+		if within := 10 * time.Second; cutAt < 0 || time.Duration(cutAt)*Tick > within {
 			t.Errorf("a line shrunk from 500 to %.0f under accounts calling its loss the line's own was not cut "+
 				"under within %v (after %v)", to, within, time.Duration(cutAt)*Tick)
 		}
@@ -173,5 +177,46 @@ func TestALineThatShrinksUnderTheOneFoundIsCutTo(t *testing.T) {
 			t.Errorf("after shrinking to %.0f the line was overrun in %.2f%% of the busy rounds, want at most 10%%",
 				to, 100*share)
 		}
+	}
+}
+
+// AN OVERRUN THAT LOSES IN SHORT BURSTS IS CUT FOR, each burst as short as a
+// blip: a download held at a line found at 500 with accounts that call every
+// loss the line's own, on a line that shrank to 300, loses everything for one
+// second in every four while it overruns, as a sawtooth into a gateway that
+// drops would. Withheld burst by burst, it would overrun the line for minutes;
+// the second burst, within Recur of the first, is cut for.
+func TestAnOverrunInShortBurstsIsCutFor(t *testing.T) {
+	t.Parallel()
+
+	ctl := newRunController(1000, Options{Params: DefaultParams()})
+	ctl.Down.Rate, ctl.Down.Limit = 450, 500
+	ctl.Down.loss = account{Quiet: 40000, QuietHits: 400, Busy: 40000, BusyHits: 400, Probing: 40000,
+		ProbingHits: 400}
+
+	delays := &Delays{}
+	reflectors := []string{"a", "b", "c"}
+	idle := map[string]time.Duration{"a": 7 * time.Millisecond, "b": 9 * time.Millisecond, "c": 12 * time.Millisecond}
+
+	cutAt := -1
+	for n := 0; n < 2*minute && cutAt < 0; n++ {
+		answered := map[string]time.Duration{}
+		burst := ctl.Down.Rate > 300 && n%8 < 2
+
+		for _, r := range reflectors {
+			if !burst {
+				answered[r] = idle[r]
+			}
+		}
+
+		if ctl.Step(probed(n, 1, min(ctl.Down.Rate, 300), delays.Observe(reflectors, answered))) &&
+			ctl.Cause != CauseNone {
+			cutAt = n
+		}
+	}
+
+	if cutAt < 0 || time.Duration(cutAt)*Tick > 10*time.Second {
+		t.Errorf("an overrun losing one second in four under accounts calling loss the line's own was cut at "+
+			"round %d, want within ten seconds", cutAt)
 	}
 }
