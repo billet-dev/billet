@@ -32,9 +32,14 @@ func atHoldersWire(t *testing.T, a *alloc.Allocator, wire *scriptedWire) {
 	wire.mu.Unlock()
 }
 
+// holder is a guest's holders, the first at pid: all eight named, and three more counted.
 func holder(pid int) *nodeapi.WorkspaceHolders {
-	return &nodeapi.WorkspaceHolders{Named: []nodeapi.WorkspaceHolder{{PID: pid, User: "runner", Command: "vim",
-		Path: "/home/x"}}}
+	h := &nodeapi.WorkspaceHolders{More: 3}
+	for i := range workspace.MaxHolders {
+		h.Named = append(h.Named, nodeapi.WorkspaceHolder{PID: pid + i, User: "runner", Command: "vim", Path: "/home/x"})
+	}
+
+	return h
 }
 
 // A SUSPEND CARRIES ITS OWNER'S ASKING TO END THE HOLDERS OF ITS HOME TO ITS NODE, AND RECORDS WHAT
@@ -94,6 +99,10 @@ func TestASuspendCarriesItsHoldersBetweenItsRequestAndItsNode(t *testing.T) {
 			heldPID := 0
 			if got.SuspendHolders != nil {
 				heldPID = got.SuspendHolders.Named[0].PID
+
+				if got.SuspendHolders.Count() != workspace.MaxHolders+3 {
+					t.Errorf("recorded %d holders, want all eight named and three more", got.SuspendHolders.Count())
+				}
 			}
 
 			gens, err := a.Generations(t.Context(), ws.ID)
@@ -104,6 +113,10 @@ func TestASuspendCarriesItsHoldersBetweenItsRequestAndItsNode(t *testing.T) {
 			endedPID := 0
 			if gens[0].Ended != nil {
 				endedPID = gens[0].Ended.Named[0].PID
+
+				if gens[0].Ended.Count() != workspace.MaxHolders+3 {
+					t.Errorf("recorded %d ended, want all eight named and three more", gens[0].Ended.Count())
+				}
 			}
 
 			if heldPID != tc.wantHeld || endedPID != tc.wantEnded {
@@ -194,5 +207,26 @@ func TestASuspendEndingItsHoldersIsSentOnlyAtItsWire(t *testing.T) {
 				t.Errorf("the suspend's generation is %s, want invalid only for an undone suspend", gens[0].State)
 			}
 		})
+	}
+}
+
+// THE EDGE ASKS THE LEDGER THE SUSPEND ITS OWNER ASKED (#514 (d)): ending the holders of its home when it said so.
+func TestTheEdgeAsksASuspendEndingItsHolders(t *testing.T) {
+	t.Parallel()
+
+	ctl, a, wire := controllerOver(t)
+	ws := runningWorkspace(t, ctl, a)
+
+	sealable(t, a)
+	atHoldersWire(t, a, wire)
+
+	edge := edgeOver(t, a, grantedAccess{})
+	if err := edge.Suspend(t.Context(), ws.ID, "octocat", true); err != nil {
+		t.Fatalf("a suspend ending its holders through the edge: %v", err)
+	}
+
+	if got, err := a.Workspace(t.Context(), ws.ID); err != nil || got.Request != workspace.RequestSuspend ||
+		!got.RequestEndHolders {
+		t.Errorf("the ledger records %q, ending its holders %t (%v)", got.Request, got.RequestEndHolders, err)
 	}
 }

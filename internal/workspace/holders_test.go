@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -9,7 +10,7 @@ import (
 func someHolders(n int) []Holder {
 	out := make([]Holder, n)
 	for i := range out {
-		out[i] = Holder{PID: 100 + i, User: "runner", Command: "vim", Path: "/home/runner/notes.txt"}
+		out[i] = Holder{PID: 100 + i, User: "runner", Command: "vim " + string(rune('a'+i)), Path: "/home/runner/notes.txt"}
 	}
 
 	return out
@@ -39,6 +40,9 @@ func TestHoldersAreHeldToTheGuestsBounds(t *testing.T) {
 		"a name of invalid UTF-8":         {Holders{Named: []Holder{{PID: 1, User: "u\xff", Command: "c", Path: "/p"}}}, false},
 		"a name at its bound":             {Holders{Named: []Holder{{PID: 1, User: "u", Command: "c", Path: strings.Repeat("p", MaxHolderName)}}}, true},
 		"a C1 control character in UTF-8": {Holders{Named: []Holder{{PID: 1, User: "u", Command: "c\u0085", Path: "/p"}}}, false},
+		"a DEL":                           {Holders{Named: []Holder{{PID: 1, User: "u", Command: "c\x7f", Path: "/p"}}}, false},
+		"the largest pid":                 {Holders{Named: []Holder{{PID: maxHolderPID, User: "u", Command: "c", Path: "/p"}}}, true},
+		"the most counted":                {Holders{Named: someHolders(MaxHolders), More: MaxHoldersMore}, true},
 	} {
 		err := c.h.Check()
 		if (err == nil) != c.ok || (err != nil && !errors.Is(err, ErrHolders)) {
@@ -67,7 +71,7 @@ func TestHoldersAreHeldToTheGuestsBounds(t *testing.T) {
 		}
 
 		back, err := DecodeHolders(raw)
-		if err != nil || back.Count() != c.h.Count() || len(back.Named) != len(c.h.Named) {
+		if err != nil || back.Count() != c.h.Count() || !slices.Equal(back.Named, c.h.Named) {
 			t.Errorf("%s: DecodeHolders(%q) = %+v, %v; want %+v", name, raw, back, err, c.h)
 		}
 	}

@@ -195,7 +195,7 @@ func printWorkspace(out io.Writer, ws workspace.Workspace, computes []workspace.
 	}
 
 	printHolders(out, "holding its owner's home when its last suspension was refused", ws.SuspendHolders)
-	printHolders(out, "ended by its last suspension, at its owner's asking", ws.SuspendEnded)
+	printHolders(out, "ended by its last suspension, as it asked", ws.SuspendEnded)
 
 	if ws.ForkedFrom != "" {
 		fmt.Fprintf(out, "  forked from: %s, on branch %s\n", ws.ForkedFrom, ws.Branch)

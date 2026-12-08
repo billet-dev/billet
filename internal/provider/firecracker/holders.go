@@ -25,3 +25,6 @@ func holdersOf(report guestcheckout.Report) homeHolders {
 
 	return h
 }
+
+// decodeHomeHolders reads holders as workspace.Holders.Encode wrote them.
+func decodeHomeHolders(s string) (homeHolders, error) { return workspace.DecodeHolders(s) }

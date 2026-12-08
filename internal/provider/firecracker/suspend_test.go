@@ -21,6 +21,7 @@ import (
 
 	"github.com/junioryono/billet/internal/guestcheckout"
 	"github.com/junioryono/billet/internal/provider"
+	"github.com/junioryono/billet/internal/workspace"
 )
 
 // barrierGuest is a guest's checkout service that answers a suspension's barrier as a test
@@ -1718,9 +1719,14 @@ func TestASuspensionAskedToEndItsHoldersAnswersWhomItEnded(t *testing.T) {
 		t.Fatalf("the suspension answers it ended %+v, want the holder its guest ended", ev.Ended)
 	}
 
-	_, rec, found, err := h.p.readGenerationRecord(theWorkspaceID, theNextGeneration)
-	if err != nil || !found || rec.Ended == nil || rec.Ended.Named[0].PID != 41 {
-		t.Fatalf("the generation's record = %+v, %t, %v; want the holder its guest ended", rec.Ended, found, err)
+	// KEPT APART FROM THE RECORD, whose strict reader an earlier billet holds to the fields it knew.
+	raw, _, found, err := h.p.readGenerationRecord(theWorkspaceID, theNextGeneration)
+	if err != nil || !found || strings.Contains(string(raw), "vim") {
+		t.Fatalf("the generation's record = %s, %t, %v; want one naming no holder", raw, found, err)
+	}
+
+	if kept := h.p.generationEnded(theWorkspaceID, theNextGeneration); kept == nil || kept.Named[0].PID != 41 {
+		t.Fatalf("the generation keeps it ended %+v, want the holder its guest ended", kept)
 	}
 
 	again, _, err := h.p.SuspendWorkspace(t.Context(), req)
@@ -1758,4 +1764,87 @@ func TestASuspensionThatEndedItsHoldersAndFailedAnswersThem(t *testing.T) {
 	}
 
 	assertUndone(t, h)
+}
+
+// HOLDERS A GUEST NAMES WHEN NOBODY ASKED IT TO END THEM ARE NONE IT ENDED (#514 (d)): a suspension that did
+// not ask answers it ended nothing, whatever its guest said.
+func TestASuspensionThatDidNotAskEndedNoHolders(t *testing.T) {
+	t.Parallel()
+
+	h, guest, _, _, _ := suspendTestHarness(t)
+	guest.suspendAnswer = guestcheckout.Report{State: guestcheckout.Suspended,
+		Holders: []guestcheckout.Holder{{PID: 41, User: "runner", Command: "vim", Path: "/home/runner/notes"}}}
+
+	ev, _, err := h.p.SuspendWorkspace(t.Context(), provider.SuspendRequest{Instance: theInstance,
+		Generation: theNextGeneration, Sealer: hexSealer{}})
+	if err != nil || ev.Ended != nil {
+		t.Errorf("a suspension that did not ask answers %v, ended %+v; want nothing ended", err, ev.Ended)
+	}
+}
+
+// AN UNDO THAT CANNOT BE PROVED STILL ANSWERS THE HOLDERS ITS GUEST ENDED, AND SO DOES THE UNDO ASKED AGAIN
+// (#514 (d)): they are gone whatever the undo proves, and the jail keeps them until it is proved.
+func TestAnUnprovedUndoAnswersTheHoldersItsGuestEnded(t *testing.T) {
+	t.Parallel()
+
+	h, guest, vmm, _, _ := suspendTestHarness(t)
+	guest.suspendAnswer = guestcheckout.Report{State: guestcheckout.Suspended,
+		Holders: []guestcheckout.Holder{{PID: 41, User: "runner", Command: "vim", Path: "/home/runner/notes"}}}
+
+	vmm.v.mu.Lock()
+	vmm.v.losePauseAnswer = true
+	vmm.v.mu.Unlock()
+
+	h.disk.mu.Lock()
+	h.disk.suspensionFails = map[string]error{"unsnapshot ": errors.New("ceph: timed out")}
+	h.disk.mu.Unlock()
+
+	req := provider.SuspendRequest{Instance: theInstance, Generation: theNextGeneration, Sealer: hexSealer{},
+		EndHolders: true}
+
+	_, _, err := h.p.SuspendWorkspace(t.Context(), req)
+	if err == nil || errors.Is(err, provider.ErrSuspendAborted) {
+		t.Fatalf("a suspension whose undo failed = %v, want could-not-tell", err)
+	}
+
+	if ended, ok := errors.AsType[*provider.HoldersEnded](err); !ok || ended.Holders.Named[0].PID != 41 {
+		t.Errorf("an unproved undo carries %+v, want the holder its guest ended", ended)
+	}
+
+	h.disk.mu.Lock()
+	h.disk.suspensionFails = nil
+	h.disk.mu.Unlock()
+
+	_, _, err = h.p.SuspendWorkspace(t.Context(), req)
+	if !errors.Is(err, provider.ErrSuspendAborted) {
+		t.Fatalf("the undo asked again = %v, want ErrSuspendAborted", err)
+	}
+
+	if ended, ok := errors.AsType[*provider.HoldersEnded](err); !ok || ended.Holders.Named[0].PID != 41 {
+		t.Errorf("the undo asked again carries %+v, want the holder its guest ended", ended)
+	}
+}
+
+// A JAIL'S RECORD OF A SUSPENSION NAMING HOLDERS BILLET WOULD NOT WRITE IS NOT ITS RECORD (#514 (d)).
+func TestAJailRecordNamingHoldersBilletWouldNotWriteIsRefused(t *testing.T) {
+	t.Parallel()
+
+	res := resources{Workspace: &workspaceRecord{WorkspaceID: theWorkspaceID}}
+	ok := suspendRecord{Workspace: theWorkspaceID, Generation: theNextGeneration, Phase: suspendBegun}
+
+	if err := ok.check(res); err != nil {
+		t.Fatalf("a record naming no holders = %v", err)
+	}
+
+	for name, ended := range map[string]*homeHolders{
+		"none named":    {},
+		"a pid of none": {Named: []workspace.Holder{{PID: 0, User: "u", Command: "c", Path: "/p"}}},
+	} {
+		bad := ok
+		bad.Ended = ended
+
+		if err := bad.check(res); err == nil {
+			t.Errorf("a record ending %s was taken as one billet writes", name)
+		}
+	}
 }

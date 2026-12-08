@@ -588,3 +588,26 @@ func TestMCPNeverSetsAScheduleToBypassPermissions(t *testing.T) {
 		}
 	}
 }
+
+// SUSPEND PASSES END_HOLDERS ON (#514 (d)), and without it asks none.
+func TestSuspendPassesEndHoldersOn(t *testing.T) {
+	t.Parallel()
+
+	b := newBackend()
+	srv := edge(t, Handler(api.NewWorkspaceOps(b), api.NewScheduleOps(nil, time.Now), "test"), grants{"me": token(t, "1001")})
+	me := session(t, srv, "me", "", nil)
+
+	for _, args := range []map[string]any{{"id": mine}, {"id": mine, "end_holders": true}} {
+		if res := call(t, me, "suspend_workspace", args); res.IsError {
+			t.Fatalf("a suspend %v: %+v", args, res)
+		}
+	}
+
+	b.mu.Lock()
+	asked := slices.Clone(b.endHolders)
+	b.mu.Unlock()
+
+	if !slices.Equal(asked, []bool{false, true}) {
+		t.Errorf("the suspends asked to end their holders %v, want false then true", asked)
+	}
+}

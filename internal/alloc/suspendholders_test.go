@@ -41,10 +41,27 @@ func TestASuspendEndingItsHoldersIsTakenOnlyWhereTheWireCarriesIt(t *testing.T) 
 	ws, _ := runningWorkspace(t, a, g, "holders")
 
 	// BELOW THE WIRE: refused before it is recorded.
-	if err := a.RequestSuspend(ctx, ws.ID, "octocat", true); !errors.Is(err, ErrWorkspaceRefused) {
-		t.Fatalf("a suspend ending its holders on a host below wire %d = %v, want refused",
+	if err := a.RequestSuspend(ctx, ws.ID, "octocat", true); !errors.Is(err, ErrHostCannot) ||
+		!strings.Contains(err.Error(), "below the 99") {
+		t.Fatalf("a suspend ending its holders on a host below wire %d = %v, want refused for its wire",
 			SuspendHoldersWireVersion, err)
 	}
+
+	// A PLAIN SUSPEND OUTSTANDING IS NOT MADE ONE ENDING ITS HOLDERS by asking again.
+	if err := a.RequestWorkspace(ctx, ws.ID, workspace.RequestSuspend, "octocat"); err != nil {
+		t.Fatalf("a plain suspend = %v", err)
+	}
+
+	if err := a.RequestSuspend(ctx, ws.ID, "octocat", true); !errors.Is(err, ErrWorkspaceRefused) ||
+		!strings.Contains(err.Error(), "does not end the holders") {
+		t.Errorf("a suspend ending its holders asked while a plain one is outstanding = %v, want refused", err)
+	}
+
+	if err := a.RequestRemoval(ctx, ws.ID, "octocat", false); err != nil {
+		t.Fatalf("clear the plain suspend: %v", err)
+	}
+
+	ws, _ = runningWorkspace(t, a, g, "holders-2")
 
 	if got := wsOf(t, a, ws.ID); got.Request != workspace.RequestNone || got.RequestEndHolders {
 		t.Fatalf("a refused suspend left request %q, ending its holders %t", got.Request, got.RequestEndHolders)
@@ -85,6 +102,27 @@ func TestASuspendEndingItsHoldersIsTakenOnlyWhereTheWireCarriesIt(t *testing.T) 
 		ErrWorkspaceRefused) {
 		t.Errorf("a destroy ending its holders = %v, want refused", err)
 	}
+
+	// A HOST THAT REGISTERED BELOW THE WIRE SINCE IS ASKED NOTHING: BeginSuspend holds it there again.
+	below := testRegistration(wsHost, config.ProviderFirecracker)
+	below.VCPU, below.Memory = 8, 16*config.GiB
+	below.WireMax, below.WireVersion = SuspendHoldersWireVersion-1, SuspendHoldersWireVersion-1
+	below.RunsWorkspaces, below.BuildsGoldens, below.GoldenStore = true, true, wsStore
+	below.SuspendsWorkspaces = true
+
+	if _, err := a.RegisterNode(ctx, below); err != nil {
+		t.Fatalf("RegisterNode: %v", err)
+	}
+
+	if _, err := a.BeginSuspend(ctx, ws.ID, before.Epoch); !errors.Is(err, ErrHostCannot) {
+		t.Fatalf("a suspend ending its holders begun on a host below its wire = %v, want refused", err)
+	}
+
+	if gens, err := a.Generations(ctx, ws.ID); err != nil || len(gens) != 0 {
+		t.Fatalf("a refused begin opened %d generations (%v)", len(gens), err)
+	}
+
+	atHoldersWire(t, a)
 
 	// ITS REFUSAL'S HOLDERS ARE RECORDED, AND THE FLAG GOES WITH THE REQUEST.
 	gen, err := a.BeginSuspend(ctx, ws.ID, before.Epoch)
@@ -156,20 +194,25 @@ func TestASuspensionsHoldersAreRecordedOnceAndForgottenWhenTheyNoLongerSay(t *te
 		t.Errorf("an abort naming no holders left the last refusal's %+v", *got)
 	}
 
-	// HOLDERS PAST THEIR BOUNDS ARE RECORDED AS NONE.
+	// HOLDERS PAST THEIR BOUNDS ARE RECORDED AS NONE, over a refusal's that named some.
 	third := suspend()
-	tooMany := workspace.Holders{Named: make([]workspace.Holder, workspace.MaxHolders+1)}
 
-	if err := a.AbortSuspendHeld(ctx, ws.ID, wsOf(t, a, ws.ID).Epoch, third.ID, true, "refused", &tooMany); err != nil {
+	if err := a.AbortSuspendHeld(ctx, ws.ID, wsOf(t, a, ws.ID).Epoch, third.ID, true, "refused", &held); err != nil {
+		t.Fatalf("AbortSuspendHeld: %v", err)
+	}
+
+	thirdAgain := suspend()
+	tooMany := workspace.Holders{Named: make([]workspace.Holder, workspace.MaxHolders+1)}
+	for i := range tooMany.Named {
+		tooMany.Named[i] = heldBy(50 + i).Named[0]
+	}
+
+	if err := a.AbortSuspendHeld(ctx, ws.ID, wsOf(t, a, ws.ID).Epoch, thirdAgain.ID, true, "refused", &tooMany); err != nil {
 		t.Fatalf("AbortSuspendHeld: %v", err)
 	}
 
 	if got := wsOf(t, a, ws.ID).SuspendHolders; got != nil {
-		t.Errorf("holders past their bounds were recorded: %+v", *got)
-	}
-
-	if err := a.AbortSuspendHeld(ctx, ws.ID, wsOf(t, a, ws.ID).Epoch, third.ID, true, "refused", &held); err != nil {
-		t.Fatalf("AbortSuspendHeld: %v", err)
+		t.Errorf("holders past their bounds were recorded, or the last refusal's kept: %+v", *got)
 	}
 
 	// ENDED, RECORDED ONCE; AND A SUSPENSION CARRIED OUT FORGETS THE LAST REFUSAL'S.

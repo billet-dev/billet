@@ -109,6 +109,8 @@ type fakeEdge struct {
 	// readEnded those it ended (#514 (d)); suspendBodies is each suspend's body as it came.
 	readHolders, readEnded *apiwire.WorkspaceHolders
 	suspendBodies          []string
+	// suspendEnds is what a suspend's answer says of ending its holders, whatever its body asked.
+	suspendEnds bool
 	// removalGuarded is whether a removal's answer says it is carried out only on a saved
 	// checkout.
 	removalGuarded bool
@@ -407,8 +409,11 @@ func newFakeEdge(t *testing.T) *fakeEdge {
 		case "none":
 			id = ""
 		}
+		e.mu.Lock()
+		ends := e.suspendEnds
+		e.mu.Unlock()
 		writeJSON(w, http.StatusAccepted, apiwire.WorkspaceResponse{ID: id, Name: "feature-one", State: "running",
-			Request: "suspend", SuspendEndHolders: strings.Contains(string(body), `"end_holders":true`)})
+			Request: "suspend", SuspendEndHolders: ends})
 	})
 	mux.HandleFunc("PUT /api/v1/workspaces/{id}/shares", func(w http.ResponseWriter, r *http.Request) {
 		if !e.authorised(w, r) {
@@ -2981,6 +2986,18 @@ func TestASuspendSendsItsEndingOfItsHoldersOnlyWhenAsked(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// WHAT IS SAID IS WHAT THE PLANE RECORDED, never the flag given: a plain answer to a plain ask says
+	// nothing of ending.
+	if strings.Contains(out.String(), "ending") {
+		t.Errorf("a plain suspend said %q", out.String())
+	}
+
+	out.Reset()
+
+	e.mu.Lock()
+	e.suspendEnds = true
+	e.mu.Unlock()
+
 	if err := Run(t.Context(), env, []string{"suspend", id, "--end-holders"}); err != nil {
 		t.Fatal(err)
 	}
@@ -2996,6 +3013,21 @@ func TestASuspendSendsItsEndingOfItsHoldersOnlyWhenAsked(t *testing.T) {
 	if !strings.Contains(out.String(), "ending the processes holding your home first") {
 		t.Errorf("a suspend ending its holders said %q", out.String())
 	}
+
+	// AND A PLANE THAT RECORDED NONE IS BELIEVED over the flag this command was given.
+	out.Reset()
+
+	e.mu.Lock()
+	e.suspendEnds = false
+	e.mu.Unlock()
+
+	if err := Run(t.Context(), env, []string{"suspend", id, "--end-holders"}); err != nil {
+		t.Fatal(err)
+	}
+
+	if strings.Contains(out.String(), "ending") {
+		t.Errorf("a suspend whose plane recorded no ending said %q", out.String())
+	}
 }
 
 // A SUSPENSION REFUSED FOR ITS HOLDERS IS SAID SO TO ONE WAITING, NOT WAITED OUT (#514): the workspace
@@ -3004,11 +3036,19 @@ func TestASuspendSendsItsEndingOfItsHoldersOnlyWhenAsked(t *testing.T) {
 func TestASuspensionRefusedForItsHoldersIsSaidToOneWaiting(t *testing.T) {
 	t.Parallel()
 
+	// ALL EIGHT NAMED, THE FIRST VIM, AND TWO MORE COUNTED.
 	held := &apiwire.WorkspaceHolders{Named: []apiwire.WorkspaceHolder{{PID: 41, User: "runner", Command: "vim",
-		Path: "/home/runner/notes"}}, More: 0}
+		Path: "/home/runner/notes"}}, More: 2}
+	for i := 1; i < 8; i++ {
+		held.Named = append(held.Named, apiwire.WorkspaceHolder{PID: 41 + i, User: "runner", Command: "sh",
+			Path: "/home/runner"})
+	}
+
+	ended := &apiwire.WorkspaceHolders{Named: []apiwire.WorkspaceHolder{{PID: 99, User: "runner", Command: "bash",
+		Path: "/home/runner/x"}}}
 
 	e := newFakeEdge(t)
-	e.readHolders, e.readEnded = held, held
+	e.readHolders, e.readEnded = held, ended
 	out := &syncBuffer{}
 	env := testEnv(t, out, nil)
 
@@ -3020,7 +3060,7 @@ func TestASuspensionRefusedForItsHoldersIsSaidToOneWaiting(t *testing.T) {
 	id := strings.Repeat("1", 32)
 
 	err := Run(t.Context(), env, []string{"suspend", id, "--wait", "--timeout", "5s"})
-	if err == nil || !strings.Contains(err.Error(), "was not suspended") || !strings.Contains(err.Error(), "1 processes") ||
+	if err == nil || !strings.Contains(err.Error(), "was not suspended") || !strings.Contains(err.Error(), "10 processes") ||
 		!strings.Contains(err.Error(), "--end-holders") {
 		t.Fatalf("a wait on a suspension refused for its holders = %v, want it said with the count", err)
 	}
@@ -3031,10 +3071,52 @@ func TestASuspensionRefusedForItsHoldersIsSaidToOneWaiting(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, want := range []string{"holding your home when its last suspension was refused", "ended by its last suspension",
-		"pid 41, runner, vim, /home/runner/notes", "as its guest named them"} {
-		if !strings.Contains(out.String(), want) {
-			t.Errorf("show says %q, want %q", out.String(), want)
-		}
+	shown := out.String()
+	refused, endedAt := strings.Index(shown, "when its last suspension was refused"), strings.Index(shown, "ended by its last suspension")
+
+	if refused < 0 || endedAt < refused || !strings.Contains(shown[refused:endedAt], "pid 41, runner, vim, /home/runner/notes") ||
+		!strings.Contains(shown[refused:endedAt], "and 2 more") || !strings.Contains(shown[endedAt:], "pid 99, runner, bash") ||
+		!strings.Contains(shown, "10 holding your home") || !strings.Contains(shown, "as its guest named them") {
+		t.Errorf("show says %q, want each list under its own label, counted whole", shown)
+	}
+}
+
+// A SUSPENSION STILL ASKED IS WAITED ON (#514): one reading running with its request outstanding is not
+// yet refused, and the wait goes on to suspended.
+func TestASuspensionStillAskedIsWaitedOn(t *testing.T) {
+	t.Parallel()
+
+	e := newFakeEdge(t)
+	e.readStates = []string{string(workspace.StateRunning), string(workspace.StateRunning), string(workspace.StateSuspended)}
+	e.readRequest = "suspend"
+	out := &syncBuffer{}
+	env := testEnv(t, out, nil)
+
+	if err := saveCredentials(configDir(t, env), &credentials{Server: e.srv.URL, LoginID: "one",
+		AccessToken: "bat_first", AccessExpiresAt: time.Now().Add(time.Hour), RefreshToken: "brt_first"}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := Run(t.Context(), env, []string{"suspend", strings.Repeat("1", 32), "--wait", "--timeout", "30s"}); err != nil {
+		t.Errorf("a suspension still asked, then suspended: %v", err)
+	}
+}
+
+// A SUSPENSION REFUSED FOR NO HOLDERS IS SAID SO TO ONE WAITING (#514).
+func TestASuspensionRefusedForNoHoldersIsSaidSo(t *testing.T) {
+	t.Parallel()
+
+	e := newFakeEdge(t)
+	out := &syncBuffer{}
+	env := testEnv(t, out, nil)
+
+	if err := saveCredentials(configDir(t, env), &credentials{Server: e.srv.URL, LoginID: "one",
+		AccessToken: "bat_first", AccessExpiresAt: time.Now().Add(time.Hour), RefreshToken: "brt_first"}); err != nil {
+		t.Fatal(err)
+	}
+
+	err := Run(t.Context(), env, []string{"suspend", strings.Repeat("1", 32), "--wait", "--timeout", "5s"})
+	if err == nil || !strings.Contains(err.Error(), "the suspension was refused and undone; it runs on") {
+		t.Errorf("a wait on a suspension refused for no holders = %v", err)
 	}
 }

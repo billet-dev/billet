@@ -242,7 +242,7 @@ type WorkspaceCommand struct {
 	GenerationKey   *Credential `json:"generation_key,omitempty"`
 	GenerationKeyID string      `json:"generation_key_id,omitempty"`
 	// EndHolders, from VersionSuspendHolders, asks a suspend to end the processes holding its
-	// owner's home rather than be refused for them (#514 (d)): its owner's asking alone.
+	// owner's home rather than be refused for them (#514 (d)): its owner's asking, or an operator's.
 	EndHolders bool `json:"end_holders,omitempty"`
 	// View, ViewWorkspace and ViewSnap name a fork's source view, and Branch the
 	// branch the fork is left on.

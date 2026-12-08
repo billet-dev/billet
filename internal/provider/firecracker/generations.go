@@ -87,9 +87,6 @@ type generationRecord struct {
 	Unique *uniqueRecord `json:"unique"`
 	// MountedHome is the home the source's guest held (#513), by its non-secret identity.
 	MountedHome string `json:"mounted_home,omitempty"`
-	// Ended are the holders of the home the guest ended at the suspension's asking (#514 (d)), as
-	// it named them, which a suspension asked again answers again.
-	Ended *homeHolders `json:"ended,omitempty"`
 }
 
 // generationNameSet is the store's names of one suspension: the root's snapshot as it was
@@ -141,10 +138,6 @@ func (r generationRecord) check(owner string) error {
 		return fmt.Errorf("firecracker: generation %s's record names disks that are not its own", r.Generation)
 	}
 
-	if r.Ended != nil && (r.Ended.Empty() || r.Ended.Check() != nil) {
-		return fmt.Errorf("firecracker: generation %s's record names holders billet would not write", r.Generation)
-	}
-
 	host := r.Host
 	if host.Format != compatibilityFormat || host.CPU == "" || host.CPUFeatures == "" || host.HostKernel == "" ||
 		host.VMM == "" || host.GuestKernel == "" || host.StateDigest == "" || host.MemoryDigest == "" ||
@@ -176,7 +169,7 @@ func (r generationRecord) evidence(digest string) provider.GenerationEvidence {
 	return provider.GenerationEvidence{
 		Workspace: r.Workspace, Generation: r.Generation, Source: r.Source, Fingerprint: r.Host.Fingerprint,
 		Record: digest, State: r.Host.StateDigest, Memory: r.Host.MemoryDigest,
-		SystemSnap: r.RootSnap, VolumeSnap: r.VolumeSnap, Ended: r.Ended,
+		SystemSnap: r.RootSnap, VolumeSnap: r.VolumeSnap,
 	}
 }
 
@@ -604,4 +597,53 @@ func (p *Provider) discardGenerationFiles(workspace, generation string) error {
 // isNotEmpty reports a removal refused because the directory holds something.
 func isNotEmpty(err error) bool {
 	return errors.Is(err, unix.ENOTEMPTY) || errors.Is(err, unix.EEXIST)
+}
+
+// generationEndedFile is where a generation keeps the holders of its owner's home its suspension
+// ended at its asking (#514 (d)), apart from its record, whose strict reader an earlier billet holds
+// to the fields it knew: a node rolled back reads the record it wrote, and only this goes unread.
+const generationEndedFile = "ended.json"
+
+// writeGenerationEnded keeps ended in workspace's generation's directory, durably, before its record
+// is written, so a suspension asked again after its record answers them too.
+func (p *Provider) writeGenerationEnded(workspace, generation string, ended homeHolders) error {
+	dir, err := p.generationDir(workspace, generation)
+	if err != nil {
+		return err
+	}
+
+	raw, err := ended.Encode()
+	if err != nil {
+		return fmt.Errorf("firecracker: generation %s's ended holders: %w", generation, err)
+	}
+
+	_, err = (durablefile.Installer{}).Install(dir, generationEndedFile, 0o600, func(w io.Writer) error {
+		_, err := io.WriteString(w, raw)
+
+		return err
+	})
+
+	return err
+}
+
+// generationEnded is the holders workspace's generation's suspension ended, nil for none, or for a
+// file that cannot be read whole: the guest's words, which decide nothing, so one unread is none
+// answered.
+func (p *Provider) generationEnded(workspace, generation string) *homeHolders {
+	dir, err := p.generationDir(workspace, generation)
+	if err != nil {
+		return nil
+	}
+
+	raw, err := regularfile.ReadFile(filepath.Join(dir, generationEndedFile), 4096, regularfile.Options{NoFollow: true})
+	if err != nil {
+		return nil
+	}
+
+	h, err := decodeHomeHolders(string(raw))
+	if err != nil || h.Empty() {
+		return nil
+	}
+
+	return &h
 }

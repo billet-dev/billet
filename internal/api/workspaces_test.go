@@ -896,3 +896,37 @@ func TestAWorkspaceOnALostStoreIsNeverShownDestroyed(t *testing.T) {
 		t.Errorf("a workspace destroyed on a discard is shown %q, %q", got.State, got.Storage)
 	}
 }
+
+// A WORKSPACE'S ANSWER NAMES ITS HOLDERS AS ITS GUEST DID, EACH IN ITS OWN FIELD (#514 (d)): those its last
+// suspension was refused for, those it ended with how many more, and whether its outstanding suspend
+// ends them.
+func TestAWorkspacesAnswerNamesItsHolders(t *testing.T) {
+	t.Parallel()
+
+	ws := backend()
+	held := workspace.Holders{Named: []workspace.Holder{{PID: 41, User: "runner", Command: "vim", Path: "/home/a"}}}
+	ended := workspace.Holders{Named: []workspace.Holder{{PID: 42, User: "runner", Command: "bash", Path: "/home/b"}},
+		More: 3}
+
+	ws.mu.Lock()
+	row := ws.rows[wsID(1)]
+	row.Request, row.RequestEndHolders, row.SuspendHolders, row.SuspendEnded = workspace.RequestSuspend, true, &held,
+		&ended
+	ws.rows[wsID(1)] = row
+	ws.mu.Unlock()
+
+	a := workspacesAPI(t, ws)
+
+	code, body := send(t, a, person(t, ""), http.MethodGet, "/api/v1/workspaces/{id}", "/api/v1/workspaces/"+wsID(1), "")
+
+	var got api.WorkspaceResponse
+	if err := json.Unmarshal(body, &got); err != nil || code != http.StatusOK {
+		t.Fatalf("a read: %d %s", code, body)
+	}
+
+	if !got.SuspendEndHolders || got.SuspendHolders == nil || got.SuspendHolders.Named[0].PID != 41 ||
+		got.SuspendEnded == nil || got.SuspendEnded.Named[0].PID != 42 || got.SuspendEnded.More != 3 ||
+		got.SuspendEnded.Named[0].Command != "bash" {
+		t.Errorf("the answer names %+v, %+v, ending %t", got.SuspendHolders, got.SuspendEnded, got.SuspendEndHolders)
+	}
+}
