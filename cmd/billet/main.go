@@ -305,7 +305,7 @@ func cmdNode(ctx context.Context, env cli.Env, lc *cli.Lifecycle, args []string)
 	served, err := app.ServeMetrics(ctx, "node", cfg.Node.Metrics,
 		n.UsageMetrics(), n.KernelMappingMetrics(), n.GitMetrics(), n.PowerMetrics(), n.CacheBreakerMetrics(),
 		n.RootPoolMetrics(), n.RootDiskFallbackMetrics(), n.RootPoolEventsMetrics(), n.EgressMetrics(),
-		n.DriveWearMetrics())
+		n.DriveWearMetrics(), n.GuestDisksMetrics())
 	if err != nil {
 		return err
 	}

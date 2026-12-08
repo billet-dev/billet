@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/junioryono/billet/deploy"
 	"github.com/junioryono/billet/internal/alloc"
 	"github.com/junioryono/billet/internal/awscreds"
 	"github.com/junioryono/billet/internal/awssig"
@@ -349,6 +350,9 @@ type NodeHost struct {
 // control plane until ctx ends and the node has drained or handed over.
 func (n *Node) Run(ctx context.Context, host NodeHost) error {
 	cfg, p := n.cfg, n.provider
+
+	// SAID AT EVERY START, refusing nothing (#1719).
+	logGuestDisksRules(cfg, slog.Default(), deploy.GuestDisksRuleFiles())
 
 	handOver, err := cfg.Node.HandsOverOnStop()
 	if err != nil {
