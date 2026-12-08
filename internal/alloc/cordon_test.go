@@ -76,9 +76,11 @@ func TestACordonSurvivesRegistrationUntilResume(t *testing.T) {
 	}
 }
 
-// A HOST NEVER REGISTERED, OR DECOMMISSIONED, CANNOT BE CORDONED; A DECOMMISSION CLEARS A
-// CORDON, so a host that registers again afterwards is placed on as a new member.
-func TestACordonNeedsAMemberAndADecommissionClearsIt(t *testing.T) {
+// A HOST NEVER REGISTERED, OR DECOMMISSIONED, CANNOT BE CORDONED; A FORCED DECOMMISSION KEEPS
+// A CORDON, so a host only briefly unreachable that registers again is still not placed on
+// until resume (#1673). A proved decommission's clearing is the query's CASE on
+// decommission_proven, which a force cannot reach here.
+func TestACordonNeedsAMemberAndSurvivesAForcedDecommission(t *testing.T) {
 	now := time.Now().UTC()
 	a, _ := withdrawingFleet(t, &now)
 
@@ -99,8 +101,15 @@ func TestACordonNeedsAMemberAndADecommissionClearsIt(t *testing.T) {
 	mustRegister(t, a, NodeRegistration{
 		Name: "epyc-1", Provider: config.ProviderDocker, VCPU: 16, Memory: 64 * config.GiB, Incarnation: "p3",
 	})
+	if got := headroom(t, a, "small"); got != 0 {
+		t.Errorf("a host registered again after a forced decommission lost its cordon (headroom %d)", got)
+	}
+
+	if cleared, err := a.UncordonNode(t.Context(), "epyc-1"); err != nil || !cleared {
+		t.Fatalf("resuming it answered %v, %v", cleared, err)
+	}
 	if headroom(t, a, "small") == 0 {
-		t.Error("a host registered again after its decommission kept the cordon it had before")
+		t.Error("the host resumed after a forced decommission is still not placed on")
 	}
 }
 

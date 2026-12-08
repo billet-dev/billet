@@ -130,7 +130,8 @@ const decommissionNode = `-- name: DecommissionNode :exec
 UPDATE nodes
    SET decommissioned_at = $1, decommission_proven = $2,
        decommission_actor = $3, drained = 1, live = 0,
-       cordoned_at = '', cordon_actor = ''
+       cordoned_at  = CASE WHEN $2 = 1 THEN '' ELSE cordoned_at END,
+       cordon_actor = CASE WHEN $2 = 1 THEN '' ELSE cordon_actor END
  WHERE name = $4
 `
 
@@ -146,8 +147,10 @@ type DecommissionNodeParams struct {
 // decommission_proven RECORDS WHETHER ANYTHING PROVED IT WAS IDLE, and a forced
 // exclusion writes 0 rather than being omitted: an exclusion that cannot be told
 // from a proof is the whole membership rule defeated. `drained = 1` is what both
-// placement queries and the floor arithmetic already read. A cordon goes with the
-// membership (#1673): a host that registers again afterwards is a new member.
+// placement queries and the floor arithmetic already read. A cordon goes with a
+// PROVED decommission's membership (#1673), a host that registers again afterwards a new
+// member; a forced one keeps it, so a host only briefly unreachable is not placed on again
+// without the operator's `billet resume --node`.
 func (q *Queries) DecommissionNode(ctx context.Context, arg DecommissionNodeParams) error {
 	_, err := q.db.ExecContext(ctx, decommissionNode,
 		arg.DecommissionedAt,
