@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/junioryono/billet/internal/alloc"
@@ -100,143 +99,17 @@ type Percentiles struct {
 	P99Lease  string `json:"p99_lease"`
 }
 
-// statsRead is one read of a window: every job that started in it, every repository's,
-// never changed once read, since every caller counts from it at once. readAt is when it was
-// read on the clock's own reading, which a step of the wall clock does not move.
-type statsRead struct {
-	facts   []alloc.JobFact
-	partial bool
-	since   time.Time
-	until   time.Time
-	readAt  time.Time
-}
+// statsRead is one read of the statistics' window: every job that started in it, every
+// repository's.
+type statsRead = windowRead[[]alloc.JobFact]
 
-// sharedStats reads each window once for every caller, at most once a minute: a window
-// is up to 200,000 rows, and any signed-in browser may ask for one. A read in flight is
-// joined by every caller that asks for its window meanwhile; one that failed is kept by
-// nobody, and one nobody asked for in statsKept is let go. At most statsComputing requests
-// count from a read at once.
-type sharedStats struct {
-	now       func() time.Time
-	mu        sync.Mutex
-	held      map[string]statsRead
-	flying    map[string]*statsCall
-	people    perPerson
-	computing chan struct{}
-}
-
-// statsCall is one read in flight: done is closed once read or err is set.
-type statsCall struct {
-	done chan struct{}
-	read statsRead
-	err  error
-}
+// sharedStats is the statistics' shared read: a window is up to 200,000 rows, and any
+// signed-in browser may ask for one.
+type sharedStats = sharedRead[[]alloc.JobFact]
 
 func newSharedStats(now func() time.Time) *sharedStats {
-	return &sharedStats{now: now, held: map[string]statsRead{}, flying: map[string]*statsCall{},
-		people:    perPerson{now: now, span: time.Minute, limit: statsPerMinute},
-		computing: make(chan struct{}, statsComputing)}
-}
-
-// fresh answers window's read while it is under a minute old, letting go of every read that
-// is past statsKept; an age below zero is a clock that went back, and is not fresh. Called
-// with mu held.
-func (s *sharedStats) fresh(window string) (statsRead, bool) {
-	now := s.now()
-	for k, r := range s.held {
-		if age := now.Sub(r.readAt); age < 0 || age >= statsKept {
-			delete(s.held, k)
-		}
-	}
-
-	r, ok := s.held[window]
-	if !ok || now.Sub(r.readAt) >= statsShared {
-		return statsRead{}, false
-	}
-
-	return r, true
-}
-
-// errStatsPanic is a read that panicked, answered as could-not-tell.
-var errStatsPanic = errors.New("api: the statistics' read panicked")
-
-// read is window's read: from the last minute, the one in flight, or one begun now. All
-// three are decided under one lock, so a caller never begins a second read beside one that
-// is in flight or was just kept. A caller leaves at its own context; the read runs under a
-// bound of its own, never one caller's, so one that gives up fails nobody else.
-func (s *sharedStats) read(ctx context.Context, jobs Jobs, window string, span time.Duration) (statsRead, error) {
-	s.mu.Lock()
-	if r, ok := s.fresh(window); ok {
-		s.mu.Unlock()
-
-		return r, nil
-	}
-
-	c, flying := s.flying[window]
-	if !flying {
-		c = &statsCall{done: make(chan struct{})}
-		s.flying[window] = c
-
-		// NOT ENDED BY THE CALLER THAT BEGAN IT: the read is every caller's, and ends at its own
-		// bound. Jobs.Facts reads nothing of a context but its end, so the values the beginning
-		// caller's context carries (its grant among them) decide nothing of it.
-		go s.run(context.WithoutCancel(ctx), c, jobs, window, span)
-	}
-	s.mu.Unlock()
-
-	select {
-	case <-ctx.Done():
-		return statsRead{}, ctx.Err()
-	case <-c.done:
-		return c.read, c.err
-	}
-}
-
-// run makes one read for c, keeps it when it succeeded, and then tells every caller waiting
-// on it. A panic in the read is recovered here, and answered as could-not-tell: nothing
-// above this goroutine would recover it.
-func (s *sharedStats) run(ctx context.Context, c *statsCall, jobs Jobs, window string, span time.Duration) {
-	defer func() {
-		if p := recover(); p != nil {
-			c.read, c.err = statsRead{}, errStatsPanic
-		}
-
-		s.mu.Lock()
-		delete(s.flying, window)
-		if c.err == nil {
-			s.held[window] = c.read
-			// LET GO OF IT ONCE NOBODY CAN BE SERVED IT, whether or not anybody asks again: an
-			// idle dashboard must not keep a window's 200,000 rows in the controller.
-			readAt := c.read.readAt
-			time.AfterFunc(statsKept, func() {
-				s.mu.Lock()
-				defer s.mu.Unlock()
-
-				if r, ok := s.held[window]; ok && r.readAt.Equal(readAt) {
-					delete(s.held, window)
-				}
-			})
-		}
-		s.mu.Unlock()
-
-		close(c.done)
-	}()
-
-	ctx, cancel := context.WithTimeout(ctx, statsReadBudget)
-	defer cancel()
-
-	readAt := s.now()
-	until := readAt.UTC()
-	since := until.Add(-span)
-
-	facts, partial, err := jobs.Facts(ctx, since, until)
-	if err != nil {
-		c.err = err
-
-		return
-	}
-
-	c.read = statsRead{facts: facts, partial: partial, since: since, until: until, readAt: readAt}
+	return newSharedRead[[]alloc.JobFact](now, statsShared, statsKept, statsPerMinute, statsComputing,
+		statsReadBudget)
 }
 
 var (
@@ -308,7 +181,12 @@ func (a *API) jobStats(w http.ResponseWriter, r *http.Request, g *webauth.Grant)
 		return
 	}
 
-	read, err := a.stats.read(r.Context(), a.jobs, q.window, q.span)
+	// A CLOSURE, never the method value: a.jobs is read inside the shared read's goroutine,
+	// whose recover answers a panic in it as could-not-tell.
+	read, err := a.stats.read(r.Context(), q.window, q.span,
+		func(ctx context.Context, since, until time.Time) ([]alloc.JobFact, bool, error) {
+			return a.jobs.Facts(ctx, since, until)
+		})
 	switch {
 	case r.Context().Err() != nil:
 		return
@@ -340,8 +218,8 @@ func (a *API) statsFor(g *webauth.Grant, q statsQuery, read statsRead) JobStats 
 	// than copy it.
 	scope := g.Scope()
 	var seen []*alloc.JobFact
-	for i := range read.facts {
-		f := &read.facts[i]
+	for i := range read.value {
+		f := &read.value[i]
 		if scope.Sees(f.Repo) && (q.repository == "" || strings.EqualFold(f.Repo, q.repository)) &&
 			(q.tier == "" || f.Tier == q.tier) {
 			seen = append(seen, f)
