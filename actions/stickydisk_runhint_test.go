@@ -40,7 +40,9 @@ func TestTheStickyDiskNamesItsRunInAHeader(t *testing.T) {
 		mu.Unlock()
 
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"slot":1,"device":"/dev/test","cold":true}`))
+		if _, err := w.Write([]byte(`{"slot":1,"device":"/dev/test","cold":true}`)); err != nil {
+			t.Errorf("answer the attach: %v", err)
+		}
 	}))
 	defer server.Close()
 

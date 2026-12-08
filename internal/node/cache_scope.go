@@ -143,7 +143,7 @@ const stickyRefKind config.CacheKind = "sticky-ref"
 
 // pullMergeRef is a pull request's merge ref, the one ref a ref-scoped sticky disk
 // publishes under.
-var pullMergeRef = regexp.MustCompile(`^refs/pull/[1-9][0-9]{0,9}/merge$`)
+var pullMergeRef = regexp.MustCompile(`^refs/pull/[1-9]\d{0,9}/merge$`)
 
 // stickyRefKey is a ref-scoped session's sticky disk key for ref: under the scoped root,
 // its own kind, the ref's digest and the guest's key.

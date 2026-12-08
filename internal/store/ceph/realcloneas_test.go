@@ -3,6 +3,7 @@
 package ceph
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -205,6 +206,14 @@ func realRemoveKeys(ctx context.Context, t *testing.T, bin, pool string, c *Clie
 		return exec.CommandContext(ctx, bin, append(realsandbox.CephArgs(c.cfg), args...)...).CombinedOutput()
 	}
 
+	// try is one removal of many, each tried again on the next pass; what is left is
+	// failed by name below.
+	try := func(args ...string) {
+		if out, err := rbd(args...); err != nil {
+			t.Logf("cleanup: rbd %s: %v: %s", strings.Join(args, " "), err, bytes.TrimSpace(out))
+		}
+	}
+
 	theirs := func() ([]string, error) {
 		out, err := rbd("--format", "json", "ls", pool)
 		if err != nil {
@@ -259,7 +268,7 @@ func realRemoveKeys(ctx context.Context, t *testing.T, bin, pool string, c *Clie
 		// THE TRASHED CHILDREN FIRST, which keep their parents from removal.
 		if gone, err := trashed(); err == nil {
 			for id := range gone {
-				_, _ = rbd("trash", "rm", pool+"/"+id)
+				try("trash", "rm", pool+"/"+id)
 			}
 		}
 
@@ -270,9 +279,9 @@ func realRemoveKeys(ctx context.Context, t *testing.T, bin, pool string, c *Clie
 
 		for _, name := range mine {
 			image := pool + "/" + name
-			_, _ = rbd("device", "unmap", image)
-			_, _ = rbd("--rbd_blocklist_on_break_lock", "false", "snap", "purge", image)
-			_, _ = rbd("--rbd_blocklist_on_break_lock", "false", "rm", image)
+			try("device", "unmap", image)
+			try("--rbd_blocklist_on_break_lock", "false", "snap", "purge", image)
+			try("--rbd_blocklist_on_break_lock", "false", "rm", image)
 		}
 	}
 
