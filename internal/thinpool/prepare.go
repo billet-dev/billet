@@ -2,10 +2,13 @@ package thinpool
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // The partition labels a prepared drive carries; udev links each under
@@ -97,6 +100,20 @@ func PrepareDrive(ctx context.Context, run Runner, name string) (Prepared, error
 		return Prepared{}, fmt.Errorf("thinpool: wait for udev to see %s's partitions: %w", disk, err)
 	}
 
+	// THE KERNEL READS THE TABLE ITSELF, so each partition carries its name in its uevent
+	// (PARTNAME), which billet-guest-disks.rules keeps the data partition from udev's probe by
+	// (#1719): parted tells the kernel of its partitions through BLKPG, which carries no name
+	// (measured on kernel 7.0 on 2026-12-06), and systemd 259 re-reads a GPT drive's table
+	// without asking the kernel to, so until the drive's next attach the rule would miss it.
+	// Asked again while udev, which probes a drive whose table was just written, holds it.
+	if err := rereadTable(ctx, run, node); err != nil {
+		return Prepared{}, fmt.Errorf("thinpool: have the kernel read %s's partition table: %w", disk, err)
+	}
+
+	if _, err := run(ctx, "udevadm", "settle"); err != nil {
+		return Prepared{}, fmt.Errorf("thinpool: wait for udev to see %s's partitions: %w", disk, err)
+	}
+
 	parts, err := partitions(disk)
 	if err != nil {
 		return Prepared{}, err
@@ -126,6 +143,17 @@ func PrepareDrive(ctx context.Context, run Runner, name string) (Prepared, error
 		part, ok := byLabel[want.label]
 		if !ok {
 			return Prepared{}, fmt.Errorf("thinpool: no partition of %s carries the label %s", disk, want.label)
+		}
+
+		// AND THE KERNEL NAMES IT SO, which is what the guest-disks rule matches (#1719).
+		name, err := partName(disk, part)
+		if err != nil {
+			return Prepared{}, err
+		}
+
+		if name != want.label {
+			return Prepared{}, fmt.Errorf("thinpool: the kernel names %s's partition %s %q, not %s, so the host's "+
+				"udev would read what guests write to it (#1719)", disk, part, name, want.label)
 		}
 
 		// THE LINK MUST NAME THIS PARTITION: another drive carrying the label would
@@ -168,4 +196,51 @@ func SameAttachment(drive, seq string) error {
 	}
 
 	return nil
+}
+
+// rereadAttempts and rereadPause bound rereadTable: udev probes a drive whose table was just
+// written, and a re-read while it holds the drive answers busy.
+var (
+	rereadAttempts = 25
+	rereadPause    = 200 * time.Millisecond
+)
+
+// rereadTable has the kernel read node's partition table itself (BLKRRPART), asked again while
+// it answers anything else, for at most rereadAttempts tries.
+func rereadTable(ctx context.Context, run Runner, node string) error {
+	var err error
+
+	for range rereadAttempts {
+		if _, err = run(ctx, "blockdev", "--rereadpt", node); err == nil {
+			return nil
+		}
+
+		timer := time.NewTimer(rereadPause)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+
+			return errors.Join(err, ctx.Err())
+		case <-timer.C:
+		}
+	}
+
+	return err
+}
+
+// partName is the name the kernel gives disk's partition part (PARTNAME in its uevent), or
+// empty for one it gives none. A uevent that cannot be read is an error.
+func partName(disk, part string) (string, error) {
+	raw, err := os.ReadFile(filepath.Join(sysfsRoot, "class", "block", disk, part, "uevent"))
+	if err != nil {
+		return "", fmt.Errorf("thinpool: read the kernel's name for %s: %w", part, err)
+	}
+
+	for _, line := range strings.Split(string(raw), "\n") {
+		if name, ok := strings.CutPrefix(line, "PARTNAME="); ok {
+			return name, nil
+		}
+	}
+
+	return "", nil
 }

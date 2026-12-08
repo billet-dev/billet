@@ -40,6 +40,40 @@ type machine struct {
 	nolog      map[string]bool
 	// unopened is a device blkid could not open: its log starts and no probe ends.
 	unopened map[string]bool
+	// rereadBusy is how many re-reads of a drive's table answer busy first, and nameless keeps
+	// a re-read from naming the partitions, as a kernel that never read the table would.
+	rereadBusy int
+	nameless   bool
+}
+
+// rereadTable is the kernel reading disk's table itself: each partition's uevent carries the
+// name its GPT gives it (parted's BLKPG gave it none).
+func (m *machine) rereadTable(disk string) error {
+	if m.rereadBusy > 0 {
+		m.rereadBusy--
+
+		return errors.New("BLKRRPART: Device or resource busy")
+	}
+
+	if m.nameless {
+		return nil
+	}
+
+	entries, err := os.ReadDir(filepath.Join(m.sys, "devices", disk))
+	if err != nil {
+		return err
+	}
+
+	for _, e := range entries {
+		label, ok := strings.CutPrefix(strings.SplitN(m.blkid[e.Name()], "\n", 2)[0], "PART_ENTRY_NAME=")
+		if !ok {
+			continue
+		}
+
+		m.write(filepath.Join(m.sys, "devices", disk, e.Name(), "uevent"), "PARTNAME="+label+"\n")
+	}
+
+	return nil
 }
 
 func newMachine(t *testing.T) *machine {
@@ -96,7 +130,8 @@ func (m *machine) device(dir, name string, partition bool) {
 	number := fmt.Sprintf("259:%d", m.minor)
 	files := map[string]string{"dev": number, "size": "1024"}
 	if partition {
-		files["partition"] = "1"
+		// NAMELESS, as a partition parted adds through BLKPG is, until a re-read names it.
+		files["partition"], files["uevent"] = "1", "DEVTYPE=partition"
 	} else {
 		files["diskseq"] = strconv.Itoa(100 + m.minor)
 	}
@@ -166,6 +201,10 @@ func (m *machine) run(_ context.Context, bin string, args ...string) ([]byte, er
 
 	switch bin {
 	case "blockdev":
+		if args[0] == "--rereadpt" {
+			return nil, m.rereadTable(filepath.Base(args[1]))
+		}
+
 		return []byte(strconv.FormatInt(m.size, 10) + "\n"), nil
 	case "udevadm":
 		return nil, nil
@@ -518,6 +557,43 @@ func TestPreparingADriveGivesItTwoLabelledPartitions(t *testing.T) {
 		" mklabel gpt mkpart billet-thin-metadata 1MiB 16385MiB mkpart billet-thin-data 16385MiB 100%"
 	if !strings.Contains(strings.Join(m.ran, "\n"), cmd) {
 		t.Errorf("the drive was partitioned with\n%s\nnot\n%s", strings.Join(m.ran, "\n"), cmd)
+	}
+}
+
+// A PREPARED DRIVE'S PARTITIONS ARE NAMED BY THE KERNEL, which the guest-disks rule keeps the data
+// partition from udev's probe by (#1719): parted's partitions carry no name, so the kernel is asked
+// to read the table itself, again while it answers busy, before anything is read of them; and a
+// drive whose partitions the kernel still names nothing is refused, never handed to a pool the
+// rule would miss.
+func TestAPreparedDrivesPartitionsAreNamedByTheKernel(t *testing.T) {
+	m := newMachine(t)
+	m.disk("nvme2n1")
+	m.size = 4 << 40
+	m.rereadBusy = 2
+	m.install()
+
+	if _, err := PrepareDrive(t.Context(), m.run, "nvme2n1"); err != nil {
+		t.Fatalf("PrepareDrive with the re-read busy twice: %v", err)
+	}
+
+	ran := strings.Join(m.ran, "\n")
+	parted := strings.Index(ran, "parted --script")
+	reread := strings.LastIndex(ran, "blockdev --rereadpt "+filepath.Join(m.dev, "nvme2n1"))
+	probe := strings.Index(ran, "2>&1 sh "+filepath.Join(m.dev, "nvme2n1p"))
+
+	if parted < 0 || reread < parted || probe < reread || strings.Count(ran, "blockdev --rereadpt") != 3 {
+		t.Fatalf("the preparation ran\n%s\nwant the table re-read after the partitioning, asked again while busy, "+
+			"before the partitions were read", ran)
+	}
+
+	m = newMachine(t)
+	m.disk("nvme2n1")
+	m.size = 4 << 40
+	m.nameless = true
+	m.install()
+
+	if _, err := PrepareDrive(t.Context(), m.run, "nvme2n1"); err == nil || !strings.Contains(err.Error(), "#1719") {
+		t.Fatalf("a drive whose partitions the kernel names nothing answered %v, want a refusal", err)
 	}
 }
 

@@ -80,7 +80,7 @@ func TestEveryClassOfGuestDiskIsKeptFromTheProbe(t *testing.T) {
 		"rbd":            `KERNEL=="rbd*"`,
 		"device-mapper":  `KERNEL=="dm-*", ATTR{dm/name}=="billet-*"`,
 		"loop":           `KERNEL=="loop*", ATTRS{loop/backing_file}=="/dev/dm-*"`,
-		"data partition": `ENV{DEVTYPE}=="partition", ENV{PARTNAME}=="billet-thin-data"`,
+		"data partition": `KERNEL!="rbd*|nbd*|dm-*", ENV{DEVTYPE}=="partition", ENV{PARTNAME}=="billet-thin-data"`,
 	}
 
 	lines := map[string]int{}
@@ -119,10 +119,52 @@ func TestEveryClassOfGuestDiskIsKeptFromTheProbe(t *testing.T) {
 		}
 	}
 
-	// THE POOL'S DATA PARTITION KEEPS THE LINK THE NODE'S CONFIGURATION NAMES IT BY, which the
-	// persistent-storage rules the flag turns off would have made.
-	if !strings.Contains(deploy.GuestDisksRules, `SYMLINK+="disk/by-partlabel/billet-thin-data"`) {
-		t.Error("the rule takes the data partition's by-partlabel link away")
+	// AND EACH CLASS'S LINE CARRIES WHAT ITS CLASS NEEDS (#1719): the rbd line first, so a guest's
+	// partition named like the pool's is decided there; the rbd, dm and loop lines ending the rules
+	// for their device; rbd and loops unwatched, since a watch re-reads a guest's partition table;
+	// the dm line's own probe flag; udisks told off every one; the data partition never a guest
+	// table's partition, and keeping the link the node's configuration names it by.
+	line := map[string]string{}
+	order := map[string]int{}
+
+	for i, l := range strings.Split(deploy.GuestDisksRules, "\n") {
+		for class, match := range classes {
+			if strings.HasPrefix(l, match) || strings.HasPrefix(l, `KERNEL!="rbd*|nbd*|dm-*", `+match) {
+				line[class], order[class] = l, i
+			}
+		}
+	}
+
+	if order["rbd"] >= order["data partition"] {
+		t.Error("the rbd line does not come before the data partition's")
+	}
+
+	for class, needs := range map[string][]string{
+		"rbd":            {`GOTO="billet_guest_disks_end"`, `OPTIONS:="nowatch"`, `ENV{UDEV_DISABLE_PERSISTENT_STORAGE_RULES_FLAG}="1"`},
+		"device-mapper":  {`GOTO="billet_guest_disks_end"`, `ENV{DM_UDEV_DISABLE_DISK_RULES_FLAG}="1"`},
+		"loop":           {`GOTO="billet_guest_disks_end"`, `OPTIONS:="nowatch"`, `ENV{UDEV_DISABLE_PERSISTENT_STORAGE_RULES_FLAG}="1"`},
+		"data partition": {`KERNEL!="rbd*|nbd*|dm-*"`, `SYMLINK+="disk/by-partlabel/billet-thin-data"`, `ENV{UDEV_DISABLE_PERSISTENT_STORAGE_RULES_FLAG}="1"`},
+	} {
+		for _, need := range append(needs, `ENV{UDISKS_IGNORE}="1"`) {
+			if !strings.Contains(line[class], need) {
+				t.Errorf("the %s line lacks %s: %s", class, need, line[class])
+			}
+		}
+	}
+
+	// AND THE ROLE REPLAYS A CHANGE TO EVERY CLASS.
+	tasks, err := os.ReadFile("../ansible_collections/junioryono/billet/roles/host/tasks/guest-disks.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for class, trigger := range map[string]string{
+		"rbd": "[--sysname-match=rbd*]", "device-mapper": "[--attr-match=dm/name=billet-*]",
+		"loop": "[--sysname-match=loop*]", "data partition": "[--property-match=PARTNAME=billet-thin-data]",
+	} {
+		if !strings.Contains(string(tasks), trigger) {
+			t.Errorf("the role replays no change to the %s class (%s)", class, trigger)
+		}
 	}
 
 	// AND THE EARLY RULE SETS THE SAME FLAGS FOR BILLET'S DEVICE-MAPPER DEVICES.
