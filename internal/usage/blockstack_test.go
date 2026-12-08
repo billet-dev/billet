@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // blockDevice lays a whole block device out as sysfs does: its directory with its
@@ -93,6 +94,7 @@ func ubuntu01Stack(t *testing.T, loop bool) (tree, Target, func(string) (string,
 		"252:9 rbytes=4194304 wbytes=9145487360 rios=16 wios=8000 dbytes=0 dios=0\n"
 	if loop {
 		tr.write("/sys/devices/virtual/block/loop3/loop/backing_file", "/dev/dm-9\n")
+		tr.write("/sys/devices/virtual/block/loop3/loop/dio", "1\n")
 		stat += "7:3 rbytes=4194304 wbytes=9145487360 rios=16 wios=8000 dbytes=0 dios=0\n"
 	}
 	tr.write(refCgroup+"/io.stat", stat)
@@ -185,6 +187,18 @@ func TestAStackThatCannotBeReadMeasuresNoIO(t *testing.T) {
 			spoil:   func(tree) {},
 			backing: func(string) (string, error) { return "", errors.New("fixture: stat failed") },
 		},
+		// A BUFFERED LOOP'S WRITES ARE DIRTY in its backing's cache too, which
+		// file_dirty would count beside the loop's own line.
+		{name: "a loop that is not direct-io", spoil: func(tr tree) {
+			tr.write("/sys/devices/virtual/block/loop3/loop/dio", "0\n")
+		}},
+		{name: "a loop whose dio cannot be read", spoil: func(tr tree) {
+			tr.remove("/sys/devices/virtual/block/loop3/loop/dio")
+		}},
+		// A LOOP WITH BYTES AND NO BACKING was backed by something whose total stands.
+		{name: "a detached loop with bytes, read by a reader that remembers nothing", spoil: func(tr tree) {
+			tr.remove("/sys/devices/virtual/block/loop3/loop/backing_file")
+		}},
 		{name: "a device io.stat names twice", spoil: func(tr tree) {
 			raw, err := os.ReadFile(filepath.Join(tr.root, refCgroup, "io.stat"))
 			if err != nil {
@@ -213,13 +227,14 @@ func TestALoopsBackingIsBeneathIt(t *testing.T) {
 		name, backing string
 		want          int64
 	}{
-		{"a file on a tmpfs", "0:45", 2 << 20},
+		{"a file on a tmpfs", "", 2 << 20},
 		{"a file on md0", "9:0", 1 << 20},
 	} {
 		tr := newTree(t)
 		tr.blockDevice("7:0", "loop0")
 		tr.blockDevice("9:0", "md0")
 		tr.write("/sys/devices/virtual/block/loop0/loop/backing_file", "/var/lib/billet/a file\n")
+		tr.write("/sys/devices/virtual/block/loop0/loop/dio", "1\n")
 		tr.write(refCgroup+"/io.stat", "7:0 rbytes=0 wbytes=1048576 rios=0 wios=1 dbytes=0 dios=0\n"+
 			"9:0 rbytes=0 wbytes=1048576 rios=0 wios=1 dbytes=0 dios=0\n")
 		tr.write(refCgroup+"/memory.stat", "file_dirty 0\n")
@@ -234,19 +249,124 @@ func TestALoopsBackingIsBeneathIt(t *testing.T) {
 	}
 }
 
-// io.stat IS READ BY DEVICE: a line naming no MAJ:MIN, or one device twice, is
-// refused rather than summed.
+// io.stat IS READ BY DEVICE: a line naming no MAJ:MIN with anything on it, or one
+// device twice, is refused rather than summed; one with nothing on it is left out;
+// a policy's keys of its own are no counters.
 func TestIOStatIsReadByDevice(t *testing.T) {
 	t.Parallel()
 
-	got, err := parseIOStat("8:0 rbytes=1 wbytes=2 rios=1 wios=1 dbytes=0 dios=0\n\n8:16 rbytes=3 wbytes=4\n")
+	got, err := parseIOStat("8:0 rbytes=1 wbytes=2 rios=1 wios=1 dbytes=0 dios=0 cost.vrate=100.00 cost.usage=3\n\n" +
+		"(unknown) rbytes=0 wbytes=0 rios=0 wios=0 dbytes=0 dios=0\n8:16 rbytes=3 wbytes=4\n")
 	if err != nil || len(got) != 2 || got[0] != (ioDevice{"8:0", 1, 2}) || got[1] != (ioDevice{"8:16", 3, 4}) {
 		t.Errorf("parsed %+v, %v", got, err)
 	}
 	for _, bad := range []string{"sda rbytes=1 wbytes=1\n", "8: rbytes=1\n", "8:0 rbytes=1\n8:0 wbytes=1\n",
-		"8:0 rbytes=-1\n", "8:0 wbytes\n"} {
+		"8:0 rbytes=-1\n", "8:0 wbytes\n", "(unknown) rbytes=0 wbytes=0 rios=0 wios=1 dbytes=0 dios=0\n"} {
 		if _, err := parseIOStat(bad); err == nil {
 			t.Errorf("io.stat %q parsed", bad)
 		}
+	}
+}
+
+// AN EDGE THAT GOES LEAVES ITS LOWER DEVICE BELOW, for the job's life: a loop
+// detached, or an md member gone, leaves both ends' totals in io.stat, and the lower
+// read as a top would add its whole history to the job's maximum.
+func TestAnEdgeThatGoesLeavesItsLowerDeviceBelow(t *testing.T) {
+	t.Parallel()
+
+	for name, cut := range map[string]func(tr tree){
+		"the loop detached": func(tr tree) {
+			tr.remove("/sys/devices/virtual/block/loop3/loop/backing_file")
+			tr.remove("/sys/devices/virtual/block/loop3/loop/dio")
+		},
+		"md0's member gone": func(tr tree) { tr.remove("/sys/devices/virtual/block/md0/slaves/nvme2n1p2") },
+		"the thin volume's table reloaded without the pool": func(tr tree) {
+			tr.remove("/sys/devices/virtual/block/dm-9/slaves/dm-2")
+		},
+	} {
+		tr, target, backing := ubuntu01Stack(t, true)
+		target.stack = &stackMemory{}
+		r := Reader{Root: tr.root, LoopBacking: backing}
+		want := int64(thinVolumeWritten + hostRootWritten + cephWritten)
+		if s := r.Read(target); !s.IOOK || s.DiskWrite != want {
+			t.Fatalf("%s: before, written %d (ok %v); want %d", name, s.DiskWrite, s.IOOK, want)
+		}
+		cut(tr)
+		if s := r.Read(target); !s.IOOK || s.DiskWrite != want {
+			t.Errorf("%s: after, written %d (ok %v); want %d, the edge's lower device kept below", name,
+				s.DiskWrite, s.IOOK, want)
+		}
+	}
+}
+
+// A LOOP THAT NEVER CARRIED A BYTE needs no backing: a loop device the cgroup listed
+// once, unbound, is nothing below anything.
+func TestAnUnboundLoopWithNoBytesIsNothingBelow(t *testing.T) {
+	t.Parallel()
+
+	tr := newTree(t)
+	tr.blockDevice("7:9", "loop9")
+	tr.blockDevice("251:16", "rbd1")
+	tr.write(refCgroup+"/io.stat", "7:9 rbytes=0 wbytes=0 rios=0 wios=0 dbytes=0 dios=0\n"+
+		"251:16 rbytes=0 wbytes=4096 rios=0 wios=1 dbytes=0 dios=0\n")
+	tr.write(refCgroup+"/memory.stat", "file_dirty 0\n")
+	if s := (Reader{Root: tr.root}).Read(Target{CgroupDir: refCgroup}); !s.IOOK || s.DiskWrite != 4096 {
+		t.Errorf("written %d (ok %v); want 4096", s.DiskWrite, s.IOOK)
+	}
+}
+
+// A MONITOR'S JOB REMEMBERS ITS STACK: an edge that goes between two of its samples
+// leaves the lower device below, so the job's maximum never takes the pool's whole
+// history on top of the thin volume's.
+func TestAMonitorsJobRemembersItsStack(t *testing.T) {
+	t.Parallel()
+
+	tr, target, _ := ubuntu01Stack(t, false)
+	now := time.Unix(1_800_000_000, 0)
+	m := runMonitor(t, tr.root, Options{Interval: time.Second, Now: func() time.Time { return now }})
+	m.Tick()
+	m.Start("vm", target, 2)
+	now = now.Add(time.Second)
+	m.Tick()
+	tr.remove("/sys/devices/virtual/block/dm-9/slaves/dm-2")
+	now = now.Add(time.Second)
+	m.Tick()
+
+	s, ok := m.Final("vm")
+	if !ok {
+		t.Fatal("Final found no job")
+	}
+	if want := int64(thinVolumeWritten + hostRootWritten + cephWritten); !s.Measured.IO || s.Latest.DiskWrite != want {
+		t.Errorf("written %d (measured %v) after the volume's edge to the pool went; want %d", s.Latest.DiskWrite,
+			s.Measured.IO, want)
+	}
+}
+
+// A DEVICE THAT APPEARS BETWEEN A SAMPLE'S READS is walked like the rest, and a stack
+// that cannot be read then is could-not-tell too.
+func TestADeviceThatAppearsMidSampleIsWalked(t *testing.T) {
+	t.Parallel()
+
+	tr, target, backing := ubuntu01Stack(t, false)
+	stat := filepath.Join(tr.root, refCgroup, "io.stat")
+	base, err := os.ReadFile(stat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reads := 0
+	readFile := func(name string) ([]byte, error) {
+		if name != stat {
+			return os.ReadFile(name)
+		}
+		reads++
+		if reads == 1 {
+			return base, nil
+		}
+		// A DEVICE SYSFS DOES NOT KNOW, from the second read on.
+		return append(append([]byte{}, base...), "252:77 rbytes=0 wbytes=4096 rios=0 wios=1 dbytes=0 dios=0\n"...), nil
+	}
+	s := Reader{Root: tr.root, LoopBacking: backing, ReadFile: readFile}.Read(target)
+	if s.IOOK || reads < 2 {
+		t.Errorf("written %d (ok %v) over %d reads of io.stat; want io unmeasured", s.DiskWrite, s.IOOK, reads)
 	}
 }

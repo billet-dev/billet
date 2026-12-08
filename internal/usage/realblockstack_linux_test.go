@@ -12,11 +12,11 @@ import (
 )
 
 // A REAL STACK IS COUNTED ONCE: a direct-io loop (as node.firecracker.root_pool's
-// direct_loops attaches one) over a dm-linear device over a loop over a file on the
-// host's disk, written through by a process in a cgroup of its own. The kernel
-// charges the write at the top loop, the dm device, the lower loop and the disk the
-// file is on (a partition, which io.stat names by its disk), and the reader counts it
-// once. Root alone, and only where BILLET_TEST_USAGE_STACK=1 asks: it makes loop and
+// direct_loops attaches one) over a dm-linear device over a direct-io loop over a
+// file in the test's temporary directory, written through by a process in a cgroup
+// of its own. The kernel charges the write at the top loop, the dm device, the lower
+// loop and, where the file is on a disk, that disk (by its whole disk where the
+// filesystem is on a partition), and the reader counts it once. Root alone, and only where BILLET_TEST_USAGE_STACK=1 asks: it makes loop and
 // dm devices and a cgroup, and removes them by name.
 func TestARealStackedWriteIsCountedOnce(t *testing.T) {
 	if os.Getenv("BILLET_TEST_USAGE_STACK") != "1" {
@@ -55,7 +55,7 @@ func TestARealStackedWriteIsCountedOnce(t *testing.T) {
 		})
 	}
 
-	lower := run("losetup", "--find", "--show", backing)
+	lower := run("losetup", "--find", "--show", "--direct-io=on", backing)
 	undo("losetup", "-d", lower)
 	name := fmt.Sprintf("billet-usage-stack-%d", os.Getpid())
 	run("dmsetup", "create", name, "--table", fmt.Sprintf("0 %d linear %s 0", size/512, lower))

@@ -15,6 +15,9 @@ type Target struct {
 	// CgroupDir is the job's own cgroup-v2 directory, created for this job, so
 	// its counters start at zero when the job does.
 	CgroupDir string
+	// stack is what the job's reads found below another block device, which a
+	// Monitor keeps for the job's life; nil remembers nothing past one read.
+	stack *stackMemory
 	// PID is the job's process: the VMM, whose threads split guest time from
 	// its own (VCPUThreadPrefix); a container's init, whose network namespace
 	// is the job's (NetNamespace); or, with Process, the whole job. Zero means
@@ -96,8 +99,9 @@ type Reader struct {
 	// under writeback.
 	ReadFile func(name string) ([]byte, error)
 	// LoopBacking answers the MAJ:MIN of the block device a loop's backing file,
-	// a path on the host, is or is on; nil means stat(2) under Root. A test sets
-	// it, since a fake tree holds no device node.
+	// a path on the host, is or is on, or "" for a file on a tmpfs or a ramfs;
+	// nil means stat(2) under Root. A test sets it, since a fake tree holds no
+	// device node.
 	LoopBacking func(path string) (string, error)
 }
 
@@ -221,17 +225,31 @@ func (s *Sample) readMemory(r Reader, t Target) {
 // Firecracker's own per-drive write counter would be exact.
 func (s *Sample) readIO(r Reader, t Target) {
 	stacks := map[string][]string{}
+	devicesOf := func() ([]ioDevice, error) {
+		raw, err := r.read(filepath.Join(t.CgroupDir, "io.stat"))
+		if err != nil {
+			return nil, err
+		}
+
+		return parseIOStat(raw)
+	}
+	// THE STACK IS WALKED BEFORE THE PASSES, so a pass's two reads of io.stat and
+	// its read of the dirty bytes stay as close as they were; a pass walks only a
+	// device that appeared since.
+	devices, err := devicesOf()
+	if err != nil {
+		return
+	}
+	if _, err := r.countedDevices(devices, stacks, t.stack); err != nil {
+		return
+	}
 	rb, written, bounded, ok := coherentWritten(
 		func() (int64, int64, error) {
-			raw, err := r.read(filepath.Join(t.CgroupDir, "io.stat"))
+			devices, err := devicesOf()
 			if err != nil {
 				return 0, 0, err
 			}
-			devices, err := parseIOStat(raw)
-			if err != nil {
-				return 0, 0, err
-			}
-			counted, err := r.countedDevices(devices, stacks)
+			counted, err := r.countedDevices(devices, stacks, t.stack)
 			if err != nil {
 				return 0, 0, err
 			}

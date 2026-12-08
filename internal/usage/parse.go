@@ -104,8 +104,11 @@ type ioDevice struct {
 }
 
 // parseIOStat reads a cgroup's io.stat ("MAJ:MIN rbytes=N wbytes=N rios=N wios=N
-// dbytes=N dios=N" per line), one ioDevice a line. A device named twice, or with no
-// MAJ:MIN, is refused: which devices are counted is decided by name.
+// dbytes=N dios=N" per line), one ioDevice a line. A device named twice is refused:
+// which devices are counted is decided by name. A line the kernel names no MAJ:MIN
+// ("(unknown)", a disk with no device number of its own, such as a hidden NVMe
+// multipath path, which carries no bytes of its own) is left out while every value
+// on it is zero, and refused otherwise, since what it is cannot be told.
 func parseIOStat(data string) ([]ioDevice, error) {
 	var out []ioDevice
 	for line := range strings.SplitSeq(data, "\n") {
@@ -114,21 +117,17 @@ func parseIOStat(data string) ([]ioDevice, error) {
 			continue
 		}
 		dev := ioDevice{dev: fields[0]}
-		major, minor, ok := strings.Cut(dev.dev, ":")
-		if !ok || !decimal(major) || !decimal(minor) {
-			return nil, fmt.Errorf("usage: io.stat names a device %q that is not MAJ:MIN", dev.dev)
-		}
-		for _, d := range out {
-			if d.dev == dev.dev {
-				return nil, fmt.Errorf("usage: io.stat names %s twice", dev.dev)
-			}
-		}
+		zero := true
 		for _, field := range fields[1:] {
 			key, value, ok := strings.Cut(field, "=")
 			if !ok {
 				return nil, fmt.Errorf("usage: io.stat field %q has no value", field)
 			}
-			if key != "rbytes" && key != "wbytes" {
+			// THE COUNTERS ALONE: a policy appends keys of its own (iocost's cost.*
+			// are decimals), which say nothing of bytes.
+			switch key {
+			case "rbytes", "wbytes", "rios", "wios", "dbytes", "dios":
+			default:
 				continue
 			}
 			n, err := strconv.ParseInt(value, 10, 64)
@@ -138,10 +137,23 @@ func parseIOStat(data string) ([]ioDevice, error) {
 			if n < 0 {
 				return nil, fmt.Errorf("usage: io.stat %s is negative", key)
 			}
-			if key == "rbytes" {
+			zero = zero && n == 0
+			switch key {
+			case "rbytes":
 				dev.read = n
-			} else {
+			case "wbytes":
 				dev.written = n
+			}
+		}
+		if !majMin(dev.dev) {
+			if zero {
+				continue
+			}
+			return nil, fmt.Errorf("usage: io.stat names a device %q that is not MAJ:MIN, with bytes on it", dev.dev)
+		}
+		for _, d := range out {
+			if d.dev == dev.dev {
+				return nil, fmt.Errorf("usage: io.stat names %s twice", dev.dev)
 			}
 		}
 		out = append(out, dev)
