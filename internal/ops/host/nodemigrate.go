@@ -343,7 +343,8 @@ func migrateEndpoint(ctx context.Context, env cli.Env, m migrateMode) (any, *end
 
 	// (14) THE START under the unit's own start bound.
 	startCtx, cancelStart := context.WithTimeout(ctx, deploy.UnitStartTimeout+lifecycleDeadlineMargin)
-	_, startErr := lifeops.NewConverger(insp).StartAndProve(startCtx, nodeUnit)
+	_, startErr := lifeops.NewConverger(insp, lifeops.WithStabilityWait(endpointStabilityWait)).
+		StartAndProve(startCtx, nodeUnit)
 	cancelStart()
 
 	if startErr != nil {

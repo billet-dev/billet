@@ -578,7 +578,8 @@ func repairUnderLock(ctx context.Context, m repairMode, insp *lifeops.Inspector,
 	// failed may have left a process running, so what systemd says now names
 	// the state.
 	startCtx, cancelStart := context.WithTimeout(ctx, deploy.UnitStartTimeout+lifecycleDeadlineMargin)
-	_, startErr := lifeops.NewConverger(insp).StartAndProve(startCtx, nodeUnit)
+	_, startErr := lifeops.NewConverger(insp, lifeops.WithStabilityWait(endpointStabilityWait)).
+		StartAndProve(startCtx, nodeUnit)
 	cancelStart()
 
 	if startErr != nil {
