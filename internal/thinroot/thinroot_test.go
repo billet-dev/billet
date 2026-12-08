@@ -285,6 +285,20 @@ type fakeHost struct {
 	// and onEvents runs as it is read, under the host's lock. klog is the kernel's log,
 	// its records after klogFirst (whatever their facility) and klogLost a record
 	// overwritten during the read; klogErr what reading it answers.
+	// sys, when set, is the kernel's /sys/block for the host's loop devices (#1498): an
+	// attach makes loop<n> over a volume's /dev/dm-<minor>, which holds the volume open
+	// (open counted in loopOpen) until a detach takes it; a loop in loopHeld is held
+	// open by something else (its VMM), so its detach only defers its teardown to the last
+	// close (loopAutoclear), as the kernel's autoclear does, which closeLoop makes. Each
+	// volume's minor is its order of creation; loopAttachErr fails every attach.
+	sys           string
+	loopNext      int
+	loopHeld      map[string]bool
+	loopAutoclear map[string]bool
+	loopOpen      map[string]int
+	minors        map[string]int
+	loopAttachErr error
+
 	events    uint64
 	eventsErr error
 	onEvents  func()
@@ -355,6 +369,10 @@ func (h *fakeHost) run(_ context.Context, bin string, args ...string) ([]byte, e
 	defer h.mu.Unlock()
 
 	h.calls = append(h.calls, bin+" "+strings.Join(args, " "))
+
+	if out, err, ok := h.runLoop(bin, args); ok {
+		return out, err
+	}
 
 	switch {
 	case bin == "dmsetup" && args[0] == "message" && strings.HasPrefix(args[3], "create_thin "):
@@ -591,6 +609,10 @@ func (h *harness) newDisk() *Disk {
 		"/dev/disk/by-partlabel/billet-thin-data", h.host.run)
 	if err != nil {
 		h.t.Fatal(err)
+	}
+
+	if h.host.sys != "" {
+		pool = pool.WithSysBlock(h.host.sys)
 	}
 
 	disk, err := New(slog.New(slog.DiscardHandler), h.store, pool.WithDiscardOpener(h.host.openDiscard), h.dir, testPrefix, 85)
@@ -3476,5 +3498,147 @@ func TestALaunchOfItsNameWaitsForADiscardWithoutTheLock(t *testing.T) {
 
 	if len(trims) != 1 {
 		t.Fatalf("the purge trimmed %v, want the earlier volume's one chunk and nothing of the new one", trims)
+	}
+}
+
+// runLoop answers the commands of the host's loop devices, and a volume's minor, while sys is
+// set; ok false leaves a command to run. Called under h.mu.
+func (h *fakeHost) runLoop(bin string, args []string) ([]byte, error, bool) {
+	if h.sys == "" {
+		return nil, nil, false
+	}
+
+	h.loopMaps()
+
+	minor := func(name string) (int, bool) {
+		if _, ok := h.devices[name]; !ok {
+			return 0, false
+		}
+
+		if _, ok := h.minors[name]; !ok {
+			h.minors[name] = len(h.minors) + 10
+		}
+
+		return h.minors[name], true
+	}
+
+	switch {
+	case bin == "dmsetup" && args[0] == "remove" && h.loopOpen[args[len(args)-1]] > 0:
+		// THE KERNEL REFUSES TO REMOVE A DEVICE HELD OPEN, as a loop over it holds it.
+		return nil, errors.New("device-mapper: remove ioctl on " + args[len(args)-1] +
+			" failed: Device or resource busy"), true
+	case bin == "dmsetup" && args[0] == "info" && args[len(args)-2] == "minor":
+		m, ok := minor(args[len(args)-1])
+		if !ok {
+			return nil, errors.New("Device does not exist."), true
+		}
+
+		return []byte(strconv.Itoa(m) + "\n"), nil, true
+	case bin == "dmsetup" && args[0] == "info" && args[len(args)-2] == "open":
+		name := args[len(args)-1]
+		count := h.loopOpen[name]
+
+		if c, ok := h.open[name]; ok {
+			n, err := strconv.Atoi(c)
+			if err != nil {
+				return nil, err, true
+			}
+
+			count += n
+		}
+
+		return []byte(strconv.Itoa(count) + "\n"), nil, true
+	case bin == "losetup" && args[0] == "--find":
+		if h.loopAttachErr != nil {
+			return nil, h.loopAttachErr, true
+		}
+
+		name := strings.TrimPrefix(args[len(args)-1], "/dev/mapper/")
+
+		m, ok := minor(name)
+		if !ok {
+			return nil, errors.New("losetup: " + args[len(args)-1] + ": failed to set up loop device"), true
+		}
+
+		loop := "loop" + strconv.Itoa(h.loopNext)
+		h.loopNext++
+
+		dir := filepath.Join(h.sys, loop, "loop")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return nil, err, true
+		}
+
+		for attr, v := range map[string]string{"backing_file": "/dev/dm-" + strconv.Itoa(m), "dio": "1"} {
+			if err := os.WriteFile(filepath.Join(dir, attr), []byte(v+"\n"), 0o644); err != nil {
+				return nil, err, true
+			}
+		}
+
+		h.loopOpen[name]++
+
+		return []byte("/dev/" + loop + "\n"), nil, true
+	case bin == "losetup" && args[0] == "-d":
+		loop := strings.TrimPrefix(args[1], "/dev/")
+		if h.loopHeld[loop] {
+			h.loopAutoclear[loop] = true
+
+			return nil, nil, true
+		}
+
+		return nil, h.tearDownLoop(loop), true
+	}
+
+	return nil, nil, false
+}
+
+// loopMaps makes the loop model's maps once. Called under h.mu.
+func (h *fakeHost) loopMaps() {
+	if h.minors == nil {
+		h.minors, h.loopHeld, h.loopAutoclear, h.loopOpen = map[string]int{}, map[string]bool{}, map[string]bool{},
+			map[string]int{}
+	}
+}
+
+// tearDownLoop takes loop and its hold on its volume. Called under h.mu.
+func (h *fakeHost) tearDownLoop(loop string) error {
+	backing, err := os.ReadFile(filepath.Join(h.sys, loop, "loop", "backing_file"))
+	if err != nil {
+		return err
+	}
+
+	for name, m := range h.minors {
+		if strings.TrimSpace(string(backing)) == "/dev/dm-"+strconv.Itoa(m) {
+			h.loopOpen[name]--
+		}
+	}
+
+	return os.RemoveAll(filepath.Join(h.sys, loop))
+}
+
+// holdLoop has something hold loop open, as its VMM does.
+func (h *fakeHost) holdLoop(loop string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	h.loopMaps()
+	h.loopHeld[loop] = true
+}
+
+// closeLoop is loop's last close (its VMM's exit): a loop whose detach was deferred to it
+// goes, and any other stays attached.
+func (h *fakeHost) closeLoop(t *testing.T, loop string) {
+	t.Helper()
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	delete(h.loopHeld, loop)
+
+	if h.loopAutoclear[loop] {
+		delete(h.loopAutoclear, loop)
+
+		if err := h.tearDownLoop(loop); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
