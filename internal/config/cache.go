@@ -19,9 +19,26 @@ const (
 	// write there, into a namespace scoped by the pool's trust and repository.
 	// Every other job reads and discards.
 	CachePublishDefaultBranch CachePublish = "default-branch"
+	// CachePublishRefScoped is default-branch, and a pull request's sticky disks
+	// besides: a job GitHub proves ran on a pull request's merge ref publishes them
+	// under that ref alone, and every job reads its own ref's, then its base's, then
+	// the default branch's, as the Actions cache scopes its entries (#1720). Never a
+	// default; valid only where default-branch is.
+	CachePublishRefScoped CachePublish = "ref-scoped"
 	// CachePublishOff publishes nothing.
 	CachePublishOff CachePublish = "off"
 )
+
+// ByProof says p publishes only what GitHub's record of a job's run proves it may:
+// default-branch, and ref-scoped, which is default-branch and more.
+func (p CachePublish) ByProof() bool {
+	switch p.Effective() {
+	case CachePublishDefaultBranch, CachePublishRefScoped:
+		return true
+	default:
+		return false
+	}
+}
 
 // Effective is the policy an omitted value means.
 func (p CachePublish) Effective() CachePublish {
@@ -35,7 +52,7 @@ func (p CachePublish) Effective() CachePublish {
 // Valid reports whether p is one billet understands.
 func (p CachePublish) Valid() bool {
 	switch p.Effective() {
-	case CachePublishTrustedOnly, CachePublishDefaultBranch, CachePublishOff:
+	case CachePublishTrustedOnly, CachePublishDefaultBranch, CachePublishRefScoped, CachePublishOff:
 		return true
 	default:
 		return false
@@ -208,7 +225,7 @@ func (s CacheSpec) Setting(kind CacheKind) CacheSetting {
 func (t Tier) NeedsCacheAwareNode() bool {
 	s := t.EffectiveCache()
 
-	return s.Publish == CachePublishDefaultBranch ||
+	return s.Publish.ByProof() ||
 		t.Trust.Effective() == WorkloadTrusted && s.Publish != CachePublishTrustedOnly ||
 		s.Docker != (CacheSetting{Enabled: true, MaxSize: DefaultDockerCacheSize}) ||
 		s.StickyDisks != (CacheSetting{Enabled: true, MaxSize: DefaultStickyDiskSize}) ||
@@ -284,7 +301,7 @@ func (t Tier) EffectiveCache() CacheSpec {
 	if c.Npm != nil && c.Npm.Enabled != nil {
 		spec.Npm = *c.Npm.Enabled
 	}
-	if spec.Publish == CachePublishDefaultBranch && t.CacheScope != nil {
+	if spec.Publish.ByProof() && t.CacheScope != nil {
 		spec.Owner, spec.Repository = t.CacheScope.Owner, t.CacheScope.Repository
 	}
 	spec.KeepLogs = t.Logs != nil && t.Logs.Keep
@@ -331,10 +348,10 @@ func (t Tier) defaultPublish(publish CachePublish) CachePublish {
 // can ever be written: a trusted pool under trusted-only, or any pool from its
 // default branch.
 func (t Tier) publishesContent(publish CachePublish) bool {
-	switch publish {
-	case CachePublishDefaultBranch:
+	switch {
+	case publish.ByProof():
 		return true
-	case CachePublishTrustedOnly:
+	case publish == CachePublishTrustedOnly:
 		return t.Trust.Effective() == WorkloadTrusted
 	default:
 		return false
@@ -354,7 +371,7 @@ func (t Tier) actionsByDefault(publish CachePublish) bool {
 		return false
 	}
 	switch {
-	case publish == CachePublishDefaultBranch:
+	case publish.ByProof():
 		return true
 	case publish == CachePublishTrustedOnly && t.Trust.Effective() == WorkloadTrusted:
 		return t.CacheScope.WorkflowRef != "" && slices.Contains(t.Workflows, t.CacheScope.WorkflowRef)
@@ -410,7 +427,7 @@ func toggle(t *CacheToggle, enabled bool, size ByteSize) CacheSetting {
 // NeedsRunEvidence reports whether any tier publishes from a default branch.
 func (c *Config) NeedsRunEvidence() bool {
 	for i := range c.Tiers {
-		if c.Tiers[i].EffectiveCache().Publish == CachePublishDefaultBranch {
+		if c.Tiers[i].EffectiveCache().Publish.ByProof() {
 			return true
 		}
 	}
@@ -427,7 +444,7 @@ func (c *Config) TargetNeedsRunEvidence(name string) bool {
 	for i := range c.Tiers {
 		target, ok := c.TierTarget(&c.Tiers[i])
 		if ok && target.Name == name &&
-			c.Tiers[i].EffectiveCache().Publish == CachePublishDefaultBranch {
+			c.Tiers[i].EffectiveCache().Publish.ByProof() {
 			return true
 		}
 	}
@@ -473,7 +490,7 @@ func (c *Config) materializeCacheScope() {
 		if t.Cache != nil {
 			publish = t.Cache.Publish
 		}
-		if publish.Effective() != CachePublishDefaultBranch &&
+		if !publish.ByProof() &&
 			(publish != "" || t.Trust.Effective() != WorkloadUntrusted) {
 			continue
 		}
@@ -492,8 +509,8 @@ func (t Tier) cachePolicyErrors(where string) []error {
 	c := t.Cache
 	if c != nil {
 		if !c.Publish.Valid() {
-			errs = append(errs, fmt.Errorf("%s: cache.publish %q is not one of [%s %s %s]", where,
-				c.Publish, CachePublishTrustedOnly, CachePublishDefaultBranch, CachePublishOff))
+			errs = append(errs, fmt.Errorf("%s: cache.publish %q is not one of [%s %s %s %s]", where,
+				c.Publish, CachePublishTrustedOnly, CachePublishDefaultBranch, CachePublishRefScoped, CachePublishOff))
 		}
 		if c.Actions != nil && t.Intercept {
 			errs = append(errs, fmt.Errorf("%s: intercept and cache.actions both configure the "+
@@ -528,11 +545,12 @@ func (t Tier) cachePolicyErrors(where string) []error {
 	}
 
 	spec := t.EffectiveCache()
-	if spec.Publish == CachePublishDefaultBranch && !t.inventoryOnly &&
+	if spec.Publish.ByProof() && !t.inventoryOnly &&
 		(t.CacheScope == nil || t.CacheScope.Owner == "" || t.CacheScope.Repository == "") {
-		errs = append(errs, fmt.Errorf("%s: cache.publish: default-branch needs a static "+
+		errs = append(errs, fmt.Errorf("%s: cache.publish: %s needs a static "+
 			"repository, a repository target or cache_scope.owner and cache_scope.repository, "+
-			"because a pooled runner's caches are attached before GitHub chooses its job", where))
+			"because a pooled runner's caches are attached before GitHub chooses its job", where,
+			spec.Publish.Effective()))
 	}
 
 	return errs

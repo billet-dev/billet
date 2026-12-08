@@ -378,18 +378,65 @@ func (s *CacheService) cloneOrCreate(
 	return volume, cold, err
 }
 
+// cloneRefOrCreate is a ref-scoped job's sticky disk (#1720): own's newest generation,
+// else the first of from's cloned into own, else a fresh volume of own, the only one it
+// answers cold for. A store that cannot clone across keys starts own cold.
+func (s *CacheService) cloneRefOrCreate(
+	ctx context.Context, session, own string, from []string, ceiling, size int64,
+) (storecontract.Volume, bool, error) {
+	volume, cold, err := s.cloneWithin(ctx, session, own, ceiling)
+	if err != nil || !cold {
+		return volume, cold, err
+	}
+
+	if cross, ok := s.store.(storecontract.CrossKeyCloner); ok {
+		for _, source := range from {
+			volume, cold, err = s.cloneWithinBy(ctx, session, own, ceiling, func() (storecontract.Volume, error) {
+				return cross.CloneAs(ctx, source, "", own)
+			})
+			if err != nil || !cold {
+				return volume, cold, err
+			}
+		}
+	}
+
+	volume, err = s.handOver(session, "a new volume", func() (storecontract.Volume, error) {
+		return s.store.Create(ctx, own, size)
+	})
+
+	return volume, true, err
+}
+
+// expectedGeneration is the generation of its own key a volume's publication expects to
+// replace: the one it was cloned from, or, for a volume a CloneAs cloned from another key,
+// which it was only because its own had none, nothing.
+func expectedGeneration(volume storecontract.Volume) string {
+	if volume.Source != "" {
+		return ""
+	}
+
+	return volume.Generation
+}
+
 // cloneWithin clones a key's current generation, or reports a cold cache.
+func (s *CacheService) cloneWithin(
+	ctx context.Context, session, key string, ceiling int64,
+) (storecontract.Volume, bool, error) {
+	return s.cloneWithinBy(ctx, session, key, ceiling, func() (storecontract.Volume, error) {
+		return s.store.Clone(ctx, key, "")
+	})
+}
+
+// cloneWithinBy is cloneWithin by clone, which makes a clone for key.
 //
 // A GENERATION LARGER THAN THE CEILING IS NOT HANDED OUT: its clone is
 // discarded and the job starts cold at its own size, so lowering a tier's
 // max_size re-seeds its caches rather than leaving them at the old size. A store
 // that cannot say how large a clone is keeps it.
-func (s *CacheService) cloneWithin(
-	ctx context.Context, session, key string, ceiling int64,
+func (s *CacheService) cloneWithinBy(
+	ctx context.Context, session, key string, ceiling int64, clone func() (storecontract.Volume, error),
 ) (storecontract.Volume, bool, error) {
-	volume, err := s.handOver(session, "a clone", func() (storecontract.Volume, error) {
-		return s.store.Clone(ctx, key, "")
-	})
+	volume, err := s.handOver(session, "a clone", clone)
 	if errors.Is(err, storecontract.ErrMiss) {
 		return storecontract.Volume{}, true, nil
 	}
@@ -581,7 +628,7 @@ var errActionsPublicationUnknown = errors.New("the cache kill switch could not b
 func (s *CacheService) actionsPublicationErr(ctx context.Context, session *cacheSession) error {
 	var answer policyAnswer
 	switch {
-	case sessionPolicy(session) == config.CachePublishDefaultBranch:
+	case sessionPolicy(session).ByProof():
 		answer = s.kindPolicy(ctx, config.CacheActions, session.cache.Owner, session.cache.Repository)
 	case s.actionRule == nil:
 		answer = policyUnknown
@@ -645,7 +692,12 @@ func (s *CacheService) SettleCompleted(
 		return nil
 	}
 
-	if !publicationAllowed(session, succeeded, authority) {
+	// A PULL REQUEST'S OWN REF publishes its ref-scoped sticky disks and nothing else
+	// (#1720): the content-addressed caches and the Docker store publish only as the
+	// default branch may.
+	defaultAllowed := publicationAllowed(session, succeeded, authority)
+	refAllowed := succeeded && authorisesRefPublication(session, authority, authority.Ref)
+	if !defaultAllowed && !refAllowed {
 		s.log.Info("a completed job's caches will not publish", "instance", instance,
 			"policy", sessionPolicy(session), "succeeded", succeeded, "proven", authority.Proven,
 			"publish_default", authority.PublishDefault, "event", authority.Event, "ref", authority.Ref)
@@ -661,7 +713,7 @@ func (s *CacheService) SettleCompleted(
 	// THE CONTENT-ADDRESSED CACHES PUBLISH UNDER EITHER POLICY, always from the
 	// cache loop after the compute is gone.
 	for _, hv := range session.hosts {
-		if hv.Dirty {
+		if hv.Dirty && defaultAllowed {
 			hv.Intent = intent
 		}
 	}
@@ -675,14 +727,15 @@ func (s *CacheService) SettleCompleted(
 		return s.SettleDocker(ctx, instance, succeeded)
 	}
 	for _, attachment := range session.slots {
-		if attachment != nil && !attachment.Docker && attachment.Deferred && attachment.Ready {
+		if attachment != nil && !attachment.Docker && attachment.Deferred && attachment.Ready &&
+			attachmentPublishes(session, attachment, succeeded, authority) {
 			attachment.Intent = intent
 		}
 	}
 	err := s.persistSession(session)
 	docker := session.slots[0] != nil && session.slots[0].Docker
 	session.mu.Unlock()
-	if err != nil || !docker {
+	if err != nil || !docker || !defaultAllowed {
 		return err
 	}
 

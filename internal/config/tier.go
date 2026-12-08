@@ -316,7 +316,7 @@ func (t Tier) PoolPolicyErrors(where string) []error {
 	// A TRUSTED-ONLY ACTIONS CACHE IS SCOPED BY A STATIC WORKFLOW, the one the
 	// runner group admits; a default-branch one is scoped by the ref GitHub
 	// proves for each job, so an untrusted pool may have it too.
-	legacyActions := cache.Actions.Enabled && cache.Publish != CachePublishDefaultBranch
+	legacyActions := cache.Actions.Enabled && !cache.Publish.ByProof()
 	if trust == WorkloadUntrusted && legacyActions {
 		errs = append(errs, fmt.Errorf("%s: an untrusted pool can enable the Actions cache "+
 			"only with cache.publish: default-branch", where))

@@ -581,7 +581,7 @@ type authorityCall struct {
 func (s *CacheService) actionsKeysForCall(
 	ctx context.Context, session *cacheSession, call authorityCall,
 ) (actionsKeys, alloc.ActionsCache) {
-	if sessionPolicy(session) != config.CachePublishDefaultBranch {
+	if !sessionPolicy(session).ByProof() {
 		// Untrusted work never writes a generation that trusted work can read.
 		if session.trust != provider.TrustTrusted || s.actionRule == nil {
 			return actionsKeys{}, alloc.ActionsCacheSpliced
