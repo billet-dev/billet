@@ -38,7 +38,7 @@ describe("the jobs list's runs", () => {
     ]);
     expect(runs.map((r) => r.attempt)).toEqual([1, 0]);
     expect(runWords(7, 1)).toBe("Run 7, attempt 1");
-    expect(runWords(7, 0)).toBe("Run 7, attempt not recorded");
+    expect(runWords(7, 0)).toBe("Run 7, attempts not recorded yet");
   });
 
   it("never groups two jobs no run is known for: a run of 0 says nothing they share", () => {
@@ -55,6 +55,9 @@ describe("a job's wait and run, drawn", () => {
     expect(figure(undefined)).toBe(0);
     expect(figure(-1000)).toBe(0);
     expect(spanTop([{ wait: 1000, run: 4000 }, { wait: -5000, run: null }, { wait: 2000, run: 1000 }])).toBe(5000);
+    // A job whose bar is not drawn sets nothing of the scale.
+    expect(spanTop([{ wait: null, run: 600000 }, { wait: 1000, run: 4000 }])).toBe(5000);
+    expect(spanTop([{ wait: undefined, run: 600000 }])).toBe(0);
     expect(shortSha("4f2a91c0d1e2")).toBe("4f2a91c");
     expect(shortSha(undefined)).toBe("");
   });
@@ -100,9 +103,21 @@ describe("a job's wait and run, drawn", () => {
     ]);
   });
 
+  it("draws a wait a little below zero, where two clocks meet, as none, and the run from the start", async () => {
+    expect(await parts(<WaitRunBar wait={-1000} run={4000} top={4000} tone="var(--b-ok)" />)).toEqual([
+      { part: "run", x: 0, width: 100, fill: "var(--b-ok)" },
+    ]);
+  });
+
+  it("draws nothing of a run not recorded", async () => {
+    expect(await parts(<WaitRunBar wait={0} run={null} top={4000} tone="var(--b-ok)" />)).toEqual([]);
+    expect(await parts(<WaitRunBar wait={1000} run={null} top={4000} tone="var(--b-ok)" />)).toEqual([
+      { part: "wait", x: 0, width: 25, fill: "var(--b-warn)" },
+    ]);
+  });
+
   it("draws no bar where the wait is not recorded, since a run from the start would read as no wait", async () => {
     expect(await parts(<WaitRunBar wait={null} run={4000} top={4000} tone="var(--b-ok)" />)).toEqual([]);
-    expect(await parts(<WaitRunBar wait={-1000} run={4000} top={4000} tone="var(--b-ok)" />)).toEqual([]);
     expect(await parts(<WaitRunBar wait={undefined} run={4000} top={4000} tone="var(--b-ok)" />)).toEqual([]);
   });
 
@@ -112,6 +127,7 @@ describe("a job's wait and run, drawn", () => {
         aJob({ lease: lease(1), job_name: "e2e", run_id: 9, run_attempt: 2, state: "finished", result: "failed" }),
         aJob({ lease: lease(2), job_name: "unit", run_id: 9, run_attempt: 2, head_branch: "main", head_sha: "a71be03ff" }),
         aJob({ lease: lease(3), job_name: "lint", run_id: 0, run_attempt: 0, state: "waiting", result: "" }),
+        aJob({ lease: lease(4), job_name: "pack", run_id: 9, run_attempt: 0, state: "running", result: "" }),
       ],
       next_cursor: "",
     });
@@ -125,7 +141,23 @@ describe("a job's wait and run, drawn", () => {
     expect(screen.getByText("1 waiting")).toBeTruthy();
     expect(screen.getByText("No run recorded")).toBeTruthy();
     expect(screen.getByText("bars to 5m 2s, the longest loaded")).toBeTruthy();
+    // Each run's link, by its attempt or none.
+    const links = screen.getAllByRole("link").map((l) => [String(l.props.children), String(l.props.href)]);
+    expect(links).toContainEqual(["Run 9, attempt 2", "https://github.com/acme/web/actions/runs/9/attempts/2"]);
+    expect(links).toContainEqual(["Run 9, attempts not recorded yet", "https://github.com/acme/web/actions/runs/9"]);
+    // A count is heard once, in its words, never again as its mark's label.
+    expect(screen.queryAllByLabelText(/^\d+ /)).toHaveLength(0);
     expect(screen.queryByText(/Not yet started/)).toBeNull();
+  });
+
+  it("says no scale where no job's bar is drawn", async () => {
+    const api = aControlPlane({
+      jobs: [aJob({ lease: lease(1), job_name: "test", wait_ms: null, run_ms: 5000 })],
+      next_cursor: "",
+    });
+    await render(<JobsScreen api={api} ask={(c) => answer(c)} now={() => now} />);
+    await screen.findByText("test");
+    expect(screen.queryByText(/^bars to/)).toBeNull();
   });
 
   it("keeps the list by run when the list is read again", async () => {

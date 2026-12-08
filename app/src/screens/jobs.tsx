@@ -168,8 +168,6 @@ export function JobsScreen({ api, ask, now = () => new Date() }: { api: Api; ask
 // stackFrom is the narrowest list a row is laid out across rather than stacked in.
 const stackFrom = 760;
 
-// A Run is the jobs of the list that ran in one attempt of one workflow run, in the list's order;
-// a job not yet started at GitHub has no run, and is a group of its own.
 // countWords is how a run's count of each kind is said.
 const countWords: Record<StatusKind, string> = {
   waiting: "waiting",
@@ -178,18 +176,22 @@ const countWords: Record<StatusKind, string> = {
   ok: "succeeded",
   failed: "failed",
   cancelled: "cancelled",
-  ended: "ended with no result",
+  ended: "ended, no result recorded",
   paused: "paused",
   attention: "needing attention",
   off: "off",
-  unknown: "could not tell",
+  unknown: "with a result not known",
 };
 
-// runWords names a run and its attempt, an attempt not recorded said so, never read as the first.
+// runWords names a run and its attempt. Jobs whose attempt is not recorded are one group, which
+// may hold more than one attempt, and is never read as the first.
 export function runWords(run: number, attempt: number): string {
-  return `Run ${run}, ${attempt > 0 ? `attempt ${attempt}` : "attempt not recorded"}`;
+  return `Run ${run}, ${attempt > 0 ? `attempt ${attempt}` : "attempts not recorded yet"}`;
 }
 
+// A Run is the jobs of the list that ran in one attempt of one workflow run, in the list's order,
+// or those of one run whose attempt GitHub's record has not given yet; a job with no run recorded
+// is a group of its own.
 export interface Run {
   key: string;
   repository: string;
@@ -250,7 +252,11 @@ function JobListView({ pages, view, onView }: { pages: Pages; view: ListView; on
         </View>
       ) : (
         <>
-          <Body muted>Grouped from the jobs loaded here, each run attempt once, and apart where GitHub's record of the attempt is not read yet; More loads further jobs into their runs.</Body>
+          {pages.jobs.length > 0 ? (
+            <Body muted>
+              Grouped from the jobs loaded here, each run attempt once, and those whose attempt GitHub's record has not given yet apart; More loads further jobs into their runs.
+            </Body>
+          ) : null}
           {runsOf(pages.jobs).map((run) => (
             <RunGroup key={run.key} run={run} top={top} stacked={stacked} />
           ))}
@@ -266,7 +272,7 @@ function JobListView({ pages, view, onView }: { pages: Pages; view: ListView; on
 function Legend({ top }: { top: number }) {
   const swatch = (parts: { tone: string; tall: boolean }[], word: string) => (
     <View style={styles.legendItem}>
-      <svg width={6 + 10 * parts.length} height={8} viewBox={`0 0 ${6 + 10 * parts.length} 8`} aria-hidden>
+      <svg width={12 * parts.length - 2} height={8} viewBox={`0 0 ${12 * parts.length - 2} 8`} aria-hidden>
         {parts.map((p, i) => (
           <rect key={i} x={i * 12} y={p.tall ? 0.5 : 2} width={10} height={p.tall ? 7 : 4} style={{ fill: p.tone }} />
         ))}
@@ -407,10 +413,12 @@ const styles = StyleSheet.create({
     marginTop: -1,
   },
   rowStacked: { flexDirection: "column", alignItems: "stretch", gap: 6 },
-  cellName: { flex: 3, minWidth: 0, gap: 2 },
+  // LONGHANDS ONLY, never flex: a stacked row's cells override them, and a shorthand beside its
+  // longhands in one inline style is left behind when the row widens again.
+  cellName: { flexGrow: 3, flexShrink: 1, flexBasis: 0, minWidth: 0, gap: 2 },
   nameLine: { flexDirection: "row", alignItems: "center", gap: space.s },
-  cellWhere: { flex: 2, minWidth: 0, gap: 2 },
-  cellTime: { flex: 3, minWidth: 0, gap: 2 },
+  cellWhere: { flexGrow: 2, flexShrink: 1, flexBasis: 0, minWidth: 0, gap: 2 },
+  cellTime: { flexGrow: 3, flexShrink: 1, flexBasis: 0, minWidth: 0, gap: 2 },
   cellState: { flex: 1.4, minWidth: 0, alignItems: "flex-end" },
   stateBeside: { flex: 1, alignItems: "flex-end" },
   cellStacked: { flexGrow: 0, flexShrink: 0, flexBasis: "auto" },
