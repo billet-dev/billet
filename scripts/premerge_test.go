@@ -114,7 +114,7 @@ func premergeFixture(t *testing.T, before ...func(root string)) (root, remote, b
 		executables["scripts/gates/"+step+".sh"] = premergeStand(step)
 	}
 
-	root = gateFixture(t, []string{"premerge.sh"}, true, executables)
+	root = gateFixture(t, []string{"premerge.sh", "run-shards.sh"}, true, executables)
 	hookWrite(t, root, "a.txt", "one\n")
 	hookWrite(t, root, "gone.txt", "going\n")
 	hookWrite(t, root, "docs/index.rst", "Fixture\n=======\n")
@@ -269,9 +269,12 @@ if [ -n "${BILLET_RETIREMENT_SHARD-}" ]; then
 	fi
 	shard=" shard=$BILLET_RETIREMENT_SHARD heavy=$held"
 	[ "${BILLET_GATE_ONLY-}" = retirement ] && [ "${BILLET_GATE_SKIP-}" = retirement-request ] &&
-		[ "${BILLET_GATE_REQUIRE_ROOT-}" = 1 ] && [ -f "${BILLET_RETIREMENT_REPORT-}" ] || shard="$shard env=wrong"
+		[ "${BILLET_GATE_REQUIRE_ROOT-}" = 1 ] && [ -d "$(dirname "${BILLET_RETIREMENT_REPORT:-/nonexistent/x}")" ] || shard="$shard env=wrong"
 fi
-{ printf %s "scenario$shard"; ` + recordArgv + `; } >> "$STEPS"
+# ONE WRITE OF THE WHOLE LINE: the shards run side by side, and a line written in
+# pieces would interleave with another's.
+line="scenario$shard$(for a; do printf ' [%s]' "$a"; done)"
+printf '%s\n' "$line" >> "$STEPS"
 [ "${FAIL-}" != scenario ]
 `
 
@@ -964,7 +967,8 @@ func TestThePreMergeGateRunsTheCollectionsStaticChecks(t *testing.T) {
 			t.Errorf("%s: exit %d, want %d saying %q\n%s", name, code, tc.code, tc.says, out)
 		}
 
-		if want := premergeSteps(base, tc.path, false, tc.runs); !slices.Equal(steps, want) {
+		// THE SHARDS RUN SIDE BY SIDE, so they record in no order of their own.
+		if want := premergeSteps(base, tc.path, false, tc.runs); !slices.Equal(shardsSorted(steps), want) {
 			t.Errorf("%s: premerge.sh ran\n%q\nwant\n%q\n%s", name, steps, want, out)
 		}
 
@@ -1005,4 +1009,29 @@ func appendChange(t *testing.T, root, path string) {
 	if err := f.Close(); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// shardsSorted is steps with the retirement shards' lines, which run side by side and
+// so record in any order, sorted where they stand.
+func shardsSorted(steps []string) []string {
+	out := slices.Clone(steps)
+
+	var at []int
+
+	var shards []string
+
+	for i, step := range out {
+		if strings.HasPrefix(step, "scenario shard=") {
+			at = append(at, i)
+			shards = append(shards, step)
+		}
+	}
+
+	slices.Sort(shards)
+
+	for k, i := range at {
+		out[i] = shards[k]
+	}
+
+	return out
 }
