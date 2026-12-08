@@ -599,6 +599,10 @@
     billet_gate_verdict_cases:
       - {name: keep, raw: {rc: 0, stdout: "{{ billet_gate_keep }}\n"}, changed: false}
       - {name: restart, raw: {rc: 0, stdout: "{{ billet_gate_restart }}\n"}, changed: true}
+      # A RELEASE BEFORE #1650 ANSWERS KEEP IN ITS OWN WORDS, and a converge asks the billet
+      # installed; the dry run's keep, on stdin, is not the real run's.
+      - {name: an-earlier-release-keep, raw: {rc: 0, stdout: '{"schema":1,"verdict":"keep","why":"only [tiers nodes] changed, which no running node reads"}'}, changed: false}
+      - {name: a-stdin-keep, raw: {rc: 0, stdout: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/fixtures/node-config-change/keep-stdin.json') }}"}, changed: true}
       - {name: keep-from-a-failed-call, raw: {rc: 1, stdout: "{{ billet_gate_keep }}"}, changed: true}
       - {name: keep-truncated, raw: {rc: 0, stdout: "{{ billet_gate_keep[:-2] }}"}, changed: true}
       - {name: keep-then-more, raw: {rc: 0, stdout: "{{ billet_gate_keep }} {}"}, changed: true}
@@ -666,3 +670,71 @@
       ansible.builtin.file:
         path: "{{ billet_gate_verdict_root.path }}"
         state: absent
+
+# A DRY RUN PREDICTS THE NODE'S DRAIN (#1650): through a real --check, the verdict
+# task hands the rendering to the installed billet on its standard input and says
+# drain, no drain or could not tell, from billet's word for that candidate; and
+# writes nothing. A release that cannot read `-`, an answerer that does not know
+# the verb and no answerer at all are could-not-tell, never no drain.
+- name: Prove a dry run predicts whether the converge drains the node
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    billet_gate_prediction_rendering: {node: {name: gate-node, provider: docker, max_vcpu: 7}}
+    billet_gate_prediction_cases:
+      - {name: keep, answer: keep, predicted: no drain, asked: true}
+      - {name: restart, answer: restart, predicted: drain, asked: true}
+      - {name: a-release-that-cannot-read-stdin, answer: older, predicted: could not tell, asked: true}
+      - {name: a-release-without-the-verb, answer: absent, predicted: could not tell, asked: true}
+      - {name: a-file-keep-is-not-a-stdin-keep, answer: filekeep, predicted: could not tell, asked: true}
+      - {name: no-answerer, answerer: false, predicted: could not tell, asked: false}
+      - {name: no-change, preview_changed: false, predicted: '', asked: false}
+  tasks:
+    - name: Create the case directory
+      ansible.builtin.tempfile:
+        state: directory
+        suffix: -node-config-prediction
+      register: billet_gate_prediction_root
+
+    - name: Exercise the dry run's prediction
+      block:
+        - name: Create the configuration directory
+          ansible.builtin.file:
+            path: "{{ billet_gate_prediction_root.path }}/etc"
+            state: directory
+            mode: "0755"
+
+        - name: Install the configuration the node runs on
+          ansible.builtin.copy:
+            dest: "{{ billet_gate_prediction_root.path }}/etc/billet.yaml"
+            content: "node:\n  name: gate-node\n"
+            mode: "0600"
+
+        - name: Install the scripted answerer
+          ansible.builtin.copy:
+            dest: "{{ billet_gate_prediction_root.path }}/billet"
+            mode: "0755"
+            content: |
+              #!/bin/sh
+              printf '%s\n' "$*" >>'{{ billet_gate_prediction_root.path }}/calls'
+              cat >'{{ billet_gate_prediction_root.path }}/asked-stdin'
+              case "$(cat '{{ billet_gate_prediction_root.path }}/case')" in
+                keep) cat '{{ playbook_dir }}/fixtures/node-config-change/keep-stdin.json' ;;
+                restart) cat '{{ playbook_dir }}/fixtures/node-config-change/restart-stdin.json' ;;
+                older) cat '{{ playbook_dir }}/fixtures/node-config-change/restart-unread.json' ;;
+                filekeep) cat '{{ playbook_dir }}/fixtures/node-config-change/keep.json' ;;
+                *) echo 'billet: unknown command "config-change"' >&2; exit 2 ;;
+              esac
+
+        - name: Predict each case through the production task file
+          ansible.builtin.include_tasks: node-config-prediction-case.yml
+          loop: "{{ billet_gate_prediction_cases }}"
+          loop_control:
+            loop_var: billet_gate_prediction_case
+            label: "{{ billet_gate_prediction_case.name }}"
+      always:
+        - name: Remove the case directory
+          ansible.builtin.file:
+            path: "{{ billet_gate_prediction_root.path }}"
+            state: absent

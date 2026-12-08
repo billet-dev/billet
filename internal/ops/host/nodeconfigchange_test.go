@@ -3,8 +3,13 @@ package host
 import (
 	"bytes"
 	"encoding/json"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -126,6 +131,9 @@ tiers:
     image: ubuntu:24.04
 `
 	broken := strings.Replace(base, "max_vcpu: 8", "max_vcpu: eight", 1)
+	// THE BLOCK THE MEASURED CONVERGE ADDED (#1650), read only by the commands that
+	// back the host up.
+	backupAdded := base + "backup:\n  s3:\n    bucket: billet-archives\n    region: us-east-1\n"
 	// ONE BOOLEAN TO YAML, TWO NAMES TO billet: the untyped documents agree
 	// and the loaded configurations do not.
 	trueName := strings.Replace(base, "name: fc-1", "name: true", 1)
@@ -137,6 +145,7 @@ tiers:
 		{"identical", base, base, configChangeKeep, ""},
 		{"another provider's tier added", base, tartTier, configChangeKeep, "tiers"},
 		{"a nodes: entry added", base, nodesPolicy, configChangeKeep, "nodes"},
+		{"a backup block added", base, backupAdded, configChangeKeep, "backup"},
 		{"keys reordered", base, reordered, configChangeKeep, ""},
 		{"a comment added", base, commented, configChangeKeep, ""},
 		{"the node block changed", base, nodeChanged, configChangeRestart, "[node]"},
@@ -192,6 +201,66 @@ func TestNodeConfigChangeRestartsWhenAFileCannotBeRead(t *testing.T) {
 	}
 }
 
+// runConfigChangeStdin is runConfigChangeRaw with the candidate on standard
+// input, as a dry run of the host role asks (#1650).
+func runConfigChangeStdin(t *testing.T, installed, candidate string) (configChangeAnswer, string) {
+	t.Helper()
+
+	a := filepath.Join(t.TempDir(), "installed.yaml")
+	mustOK(t, os.WriteFile(a, []byte(installed), 0o600))
+
+	var out bytes.Buffer
+	env := cli.Env{Stdin: strings.NewReader(candidate), Stdout: &out, Stderr: &out, Getenv: os.Getenv}
+	if err := NodeConfigChange(t.Context(), env, []string{"--installed", a, "--candidate", "-", "--json"}); err != nil {
+		t.Fatalf("config-change: %v\n%s", err, out.String())
+	}
+
+	var answer configChangeAnswer
+	if err := json.Unmarshal(out.Bytes(), &answer); err != nil {
+		t.Fatalf("the answer is not JSON: %v\n%s", err, out.String())
+	}
+
+	return answer, out.String()
+}
+
+// A CANDIDATE ON STANDARD INPUT IS JUDGED AS A FILE IS, AND THE ANSWER SAYS IT WAS
+// READ THERE (#1650): a dry run writes nothing, so it hands the rendering to billet
+// on stdin, and a release before this one, which cannot read "-", answers a
+// restart without the candidate member, which the role reads as could-not-tell
+// rather than a drain predicted. One past the bound, and an empty input, are the
+// restart.
+//
+// Mutations: reading the file "-" rather than stdin turns the keep into restart;
+// dropping the member makes every stdin answer the file's.
+func TestNodeConfigChangeReadsACandidateOnStandardInput(t *testing.T) {
+	dir := t.TempDir()
+	base := changeTestConfig(dir)
+
+	for _, c := range []struct {
+		name, candidate, verdict, why string
+	}{
+		{"a tiers-only change", base + "nodes:\n  - name: mac-1\n    provider: tart\n    guest_os: [macos]\n", configChangeKeep, ""},
+		{"a node change", strings.Replace(base, "max_vcpu: 8", "max_vcpu: 6", 1), configChangeRestart, "[node]"},
+		{"nothing", "", configChangeRestart, "the candidate configuration"},
+		{"past the bound", base + "# " + strings.Repeat("x", configChangeLimit) + "\n", configChangeRestart, "larger than"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			got, printed := runConfigChangeStdin(t, base, c.candidate)
+			if got.Verdict != c.verdict || got.Candidate != "stdin" {
+				t.Fatalf("answered %s, want %q with candidate stdin", printed, c.verdict)
+			}
+			if c.why != "" && !strings.Contains(got.Why, c.why) {
+				t.Errorf("why %q does not say %q", got.Why, c.why)
+			}
+		})
+	}
+
+	// A FILE'S ANSWER IS AS IT ALWAYS WAS, with no member a role compares it without.
+	if _, printed := runConfigChangeRaw(t, base, base); strings.Contains(printed, "candidate") {
+		t.Errorf("a file's answer names the candidate: %s", printed)
+	}
+}
+
 // THE FIXTURES THE ROLES' SCENARIO TESTS ANSWER FROM, the bytes the command
 // itself printed (BILLET_UPDATE_FIXTURES=1 rewrites them): re-encoding the
 // decoded answer would let a change to how it prints pass here and fail on
@@ -202,20 +271,37 @@ func TestNodeConfigChangeFixtures(t *testing.T) {
 	}
 }
 
-// configChangeOutputs is what the command prints for a keep and a restart.
+// configChangeOutputs is what the command prints for a keep and a restart, with the
+// candidate in a file and on standard input, and for a candidate it cannot read,
+// which is what a release before #1650 answers a dry run's "-".
 func configChangeOutputs(t *testing.T) map[string]string {
 	t.Helper()
 
 	dir := t.TempDir()
 	base := changeTestConfig(dir)
+	keep := base + "nodes:\n  - name: mac-1\n    provider: tart\n    guest_os: [macos]\n"
+	restart := strings.Replace(base, "max_vcpu: 8", "max_vcpu: 6", 1)
 
 	out := map[string]string{}
-	for name, candidate := range map[string]string{
-		"keep":    base + "nodes:\n  - name: mac-1\n    provider: tart\n    guest_os: [macos]\n",
-		"restart": strings.Replace(base, "max_vcpu: 8", "max_vcpu: 6", 1),
-	} {
+	for name, candidate := range map[string]string{"keep": keep, "restart": restart} {
 		_, out[name] = runConfigChangeRaw(t, base, candidate)
+		_, out[name+"-stdin"] = runConfigChangeStdin(t, base, candidate)
 	}
+
+	installed := filepath.Join(dir, "installed.yaml")
+	mustOK(t, os.WriteFile(installed, []byte(base), 0o600))
+
+	var unread bytes.Buffer
+	env := cli.Env{Stdout: &unread, Stderr: &unread, Getenv: os.Getenv}
+	if err := NodeConfigChange(t.Context(), env, []string{
+		"--installed", installed, "--candidate", filepath.Join(dir, "-"), "--json",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// THE PATH IS THIS TEST'S, so the fixture names none: an older release names
+	// the "-" it could not open, and the role reads either as could-not-tell.
+	out["restart-unread"] = strings.ReplaceAll(unread.String(), dir+"/", "")
 
 	return out
 }
@@ -224,8 +310,15 @@ func configChangeOutputs(t *testing.T) map[string]string {
 // command's own output: both roles compare the answer whole (a pattern let a
 // half-formed reason through as keep), so a reworded keep would read as
 // restart on every host until they follow it, and this fails first.
+//
+// A release before #1650 answers keep in its own words, which set backup: aside
+// nowhere; the roles keep a node on that exact line too, since a converge asks the
+// billet installed, which may be one of those.
 func TestTheRolesKeepOnlyOnBilletsExactKeep(t *testing.T) {
-	keep := strings.TrimSpace(configChangeOutputs(t)["keep"])
+	outputs := configChangeOutputs(t)
+	keep := strings.TrimSpace(outputs["keep"])
+
+	const earlierKeep = `{"schema":1,"verdict":"keep","why":"only [tiers nodes] changed, which no running node reads"}`
 
 	for _, path := range []string{
 		"../../../ansible_collections/junioryono/billet/roles/host/tasks/node-config-answer.yml",
@@ -235,8 +328,114 @@ func TestTheRolesKeepOnlyOnBilletsExactKeep(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(string(raw), "_keep_answer: '"+keep+"'") {
-			t.Errorf("%s does not compare the answer with billet's exact keep %s", path, keep)
+		for _, want := range []string{keep, earlierKeep} {
+			if !strings.Contains(string(raw), "- '"+want+"'") {
+				t.Errorf("%s does not keep the node on billet's exact keep %s", path, want)
+			}
 		}
+	}
+
+	// A DRY RUN'S PREDICTION keeps only on the keep a candidate on stdin is answered.
+	stdinKeep := strings.TrimSpace(outputs["keep-stdin"])
+
+	raw, err := os.ReadFile("../../../ansible_collections/junioryono/billet/roles/host/tasks/node-config-verdict.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "billet_node_config_stdin_keep: '"+stdinKeep+"'") {
+		t.Errorf("the dry run's prediction does not compare with billet's exact keep %s", stdinKeep)
+	}
+}
+
+// NO RUNNING NODE READS backup: (#1650), so a change to it is set aside with tiers
+// and nodes. Every selector named Backup in billet's production Go is listed here
+// by its file and the function (or var) it is in, each a command that is not the
+// running node or a field of another type; a new one fails until someone decides
+// whether the node reads it, and a reader the node reached would make
+// nodeIgnores wrong.
+func TestNoRunningNodeReadsTheBackupBlock(t *testing.T) {
+	want := []string{
+		// Fields of other types that share the name: the IAM generator's input, the
+		// role journal's inputs, a retirement's facts.
+		"internal/awspolicy/awspolicy.go: func Build",
+		"internal/ops/host/rolejournal.go: func parseRoleJournal",
+		"internal/ops/host/serverretiretransition.go: func observeRetireFacts",
+		"internal/retirement/table.go: func Decide",
+		// This command, which sets it aside.
+		"internal/ops/host/nodeconfigchange.go: func readNodeView",
+		// `local offsite` and `local backup`'s upload, each a command of its own.
+		"internal/ops/host/localoffsite.go: var openArchiveStore",
+		// billet check's report of the newest archive's age.
+		"internal/ops/host/localoffsite.go: func reportBackupAge",
+		// `billet node backup` and `billet node restore`, the backup unit's process.
+		"internal/ops/host/nodecreds.go: var openNodeArchiveStore",
+		// `billet server retire`'s check of the configuration a retired host keeps.
+		"internal/ops/host/serverretirecheck.go: func observeRetireNodeConfig",
+	}
+
+	root := filepath.Join("..", "..", "..")
+
+	var got []string
+
+	for _, top := range []string{"cmd", "internal"} {
+		err := filepath.WalkDir(filepath.Join(root, top), func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.IsDir() && d.Name() == "testdata" {
+				return filepath.SkipDir
+			}
+			rel, err := filepath.Rel(root, path)
+			if err != nil {
+				return err
+			}
+			if d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") ||
+				strings.HasPrefix(filepath.ToSlash(rel), "internal/config/") {
+				return nil
+			}
+
+			file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
+			if err != nil {
+				return err
+			}
+
+			for _, decl := range file.Decls {
+				var where string
+
+				switch d := decl.(type) {
+				case *ast.FuncDecl:
+					where = "func " + d.Name.Name
+				case *ast.GenDecl:
+					for _, spec := range d.Specs {
+						if v, ok := spec.(*ast.ValueSpec); ok && len(v.Names) > 0 {
+							where = d.Tok.String() + " " + v.Names[0].Name
+						}
+					}
+				}
+
+				ast.Inspect(decl, func(n ast.Node) bool {
+					if sel, ok := n.(*ast.SelectorExpr); ok && sel.Sel.Name == "Backup" {
+						if entry := filepath.ToSlash(rel) + ": " + where; !slices.Contains(got, entry) {
+							got = append(got, entry)
+						}
+					}
+
+					return true
+				})
+			}
+
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	slices.Sort(got)
+	slices.Sort(want)
+
+	if !slices.Equal(got, want) {
+		t.Errorf("the readers of a Backup field are\n%s\nwant\n%s\n(decide whether the running node reads a new "+
+			"one: if it does, backup: leaves nodeIgnores)", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }

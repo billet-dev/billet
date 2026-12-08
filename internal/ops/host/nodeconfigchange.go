@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"reflect"
 	"slices"
 
@@ -32,13 +33,26 @@ const (
 // reads. The catalogue reaches a node in each launch command, and the policy in
 // nodes: is the control plane's; the images refresh reads tiers on its own
 // schedule from the file, so a change to either needs no node restart (#183).
-var nodeIgnores = []string{"tiers", "nodes"}
+// backup: is read only by the commands that back a host up and restore it,
+// each a process of its own (`billet node backup|restore`, `local offsite`,
+// `billet check`), never by the running node, which
+// TestNoRunningNodeReadsTheBackupBlock holds (#1650).
+var nodeIgnores = []string{"tiers", "nodes", "backup"}
+
+// stdinCandidate is --candidate's value for a candidate read from standard input,
+// which a dry run of the host role passes rather than write a file (#1650); the
+// answer then says so, so a release that could not read it is told apart from one
+// that did.
+const stdinCandidate = "-"
 
 // configChangeAnswer is what the command prints.
 type configChangeAnswer struct {
 	Schema  int    `json:"schema"`
 	Verdict string `json:"verdict"`
 	Why     string `json:"why"`
+	// Candidate is "stdin" for a candidate read from standard input, and absent
+	// for one read from a file, whose answer is as it always was.
+	Candidate string `json:"candidate,omitempty"`
 }
 
 // NodeConfigChange is `billet node config-change`: whether a node running on
@@ -58,7 +72,8 @@ type configChangeAnswer struct {
 func NodeConfigChange(_ context.Context, env cli.Env, args []string) error {
 	flags := cli.NewFlagSet("billet node config-change", env.Stdout)
 	installed := flags.String("installed", "", "the configuration the running node started on (required)")
-	candidate := flags.String("candidate", "", "the configuration about to replace it (required)")
+	candidate := flags.String("candidate", "",
+		"the configuration about to replace it (required); - reads it from standard input")
 	asJSON := flags.Bool("json", false, "print the answer as JSON (the only form)")
 
 	if err := cli.Parse(flags, args); err != nil {
@@ -72,9 +87,14 @@ func NodeConfigChange(_ context.Context, env cli.Env, args []string) error {
 		return errors.New("billet node config-change: --installed and --candidate are both required")
 	}
 
-	verdict, why := judgeNodeConfigChange(*installed, *candidate)
+	answer := configChangeAnswer{Schema: configChangeSchema}
+	if *candidate == stdinCandidate {
+		answer.Candidate = "stdin"
+	}
 
-	out, err := json.Marshal(configChangeAnswer{Schema: configChangeSchema, Verdict: verdict, Why: why})
+	answer.Verdict, answer.Why = judgeNodeConfigChange(*installed, *candidate, env.Stdin)
+
+	out, err := json.Marshal(answer)
 	if err != nil {
 		return fmt.Errorf("billet node config-change: %w", err)
 	}
@@ -84,14 +104,23 @@ func NodeConfigChange(_ context.Context, env cli.Env, args []string) error {
 	return err
 }
 
-// judgeNodeConfigChange decides the verdict and says why.
-func judgeNodeConfigChange(installedPath, candidatePath string) (string, string) {
-	installed, err := readNodeView(installedPath)
+// judgeNodeConfigChange decides the verdict and says why; a candidate path of -
+// is read from stdin.
+func judgeNodeConfigChange(installedPath, candidatePath string, stdin io.Reader) (string, string) {
+	installed, err := readNodeView(installedPath, nil)
 	if err != nil {
 		return configChangeRestart, fmt.Sprintf("the installed configuration: %v", err)
 	}
 
-	candidate, err := readNodeView(candidatePath)
+	var from io.Reader
+	if candidatePath == stdinCandidate {
+		from = stdin
+		if from == nil {
+			from = eofReader{}
+		}
+	}
+
+	candidate, err := readNodeView(candidatePath, from)
 	if err != nil {
 		return configChangeRestart, fmt.Sprintf("the candidate configuration: %v", err)
 	}
@@ -123,10 +152,25 @@ type nodeView struct {
 	server bool
 }
 
-// readNodeView reads a configuration, proves it loads, and keeps its document
-// without the keys a node does not read.
-func readNodeView(path string) (nodeView, error) {
-	raw, err := regularfile.ReadFile(path, configChangeLimit, regularfile.Options{})
+// readNodeView reads a configuration, from the file at path or, given one, from
+// stdin, proves it loads, and keeps its document without the keys a node does not
+// read.
+func readNodeView(path string, stdin io.Reader) (nodeView, error) {
+	var (
+		raw []byte
+		err error
+	)
+
+	if stdin != nil {
+		// BOUNDED AS A FILE IS: one byte past the bound is refused, never cut.
+		raw, err = io.ReadAll(io.LimitReader(stdin, configChangeLimit+1))
+		if err == nil && len(raw) > configChangeLimit {
+			err = fmt.Errorf("standard input is larger than %d bytes", configChangeLimit)
+		}
+	} else {
+		raw, err = regularfile.ReadFile(path, configChangeLimit, regularfile.Options{})
+	}
+
 	if err != nil {
 		return nodeView{}, err
 	}
@@ -146,7 +190,7 @@ func readNodeView(path string) (nodeView, error) {
 	}
 
 	loaded := *cfg
-	loaded.Tiers, loaded.Nodes = nil, nil
+	loaded.Tiers, loaded.Nodes, loaded.Backup = nil, nil, nil
 
 	return nodeView{doc: doc, loaded: loaded, server: cfg.Server != nil}, nil
 }
@@ -171,3 +215,8 @@ func changedKeys(a, b map[string]any) []string {
 
 	return out
 }
+
+// eofReader is a standard input that holds nothing.
+type eofReader struct{}
+
+func (eofReader) Read([]byte) (int, error) { return 0, io.EOF }
