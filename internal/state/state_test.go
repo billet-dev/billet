@@ -1140,6 +1140,7 @@ func TestADatabaseWrittenByAnEarlierBilletUpgrades(t *testing.T) {
 	if err := db.Tx(t.Context(), func(tx *sql.Tx) error {
 		for _, stmt := range []string{
 			`ALTER TABLE workspace_generations DROP COLUMN ended_holders`,
+			`ALTER TABLE workspaces DROP COLUMN suspend_ended_holders`,
 			`ALTER TABLE workspaces DROP COLUMN suspend_holders`,
 			`ALTER TABLE workspaces DROP COLUMN request_end_holders`,
 			`DROP TABLE workspace_task_requests`,

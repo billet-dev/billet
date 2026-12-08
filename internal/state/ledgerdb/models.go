@@ -546,6 +546,7 @@ type Workspace struct {
 	HomePersistRefusal  string
 	RequestEndHolders   int64
 	SuspendHolders      string
+	SuspendEndedHolders string
 }
 
 type WorkspaceCompute struct {

@@ -110,6 +110,16 @@ func TestASuspendCarriesItsHoldersBetweenItsRequestAndItsNode(t *testing.T) {
 				t.Errorf("recorded holders %d and ended %d, want %d and %d", heldPID, endedPID, tc.wantHeld,
 					tc.wantEnded)
 			}
+
+			// THE WORKSPACE SHOWS WHAT ITS LAST SUSPENSION ENDED, AS ITS GENERATION RECORDS IT.
+			shownPID := 0
+			if got.SuspendEnded != nil {
+				shownPID = got.SuspendEnded.Named[0].PID
+			}
+
+			if shownPID != tc.wantEnded {
+				t.Errorf("the workspace shows its last suspension ended %d, want %d", shownPID, tc.wantEnded)
+			}
 		})
 	}
 }

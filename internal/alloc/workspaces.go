@@ -1427,9 +1427,9 @@ func (a *Allocator) CompleteGeneration(ctx context.Context, id string, ev worksp
 		}
 
 		// A SUSPENSION CARRIED OUT WAS REFUSED FOR NO HOLDERS (#514 (d)): the last refusal's are
-		// forgotten.
+		// forgotten, and the holders it ended are its own.
 		if _, err := q.SetWorkspaceSuspendHolders(ctx, ledgerdb.SetWorkspaceSuspendHoldersParams{
-			ID: g.WorkspaceID, SuspendHolders: "",
+			ID: g.WorkspaceID, SuspendHolders: "", SuspendEndedHolders: endedOf(g),
 		}); err != nil {
 			return fmt.Errorf("alloc: forget workspace %s's last suspension's holders: %w", g.WorkspaceID, err)
 		}
@@ -1469,6 +1469,20 @@ func (a *Allocator) RecordGenerationEnded(ctx context.Context, id string, ended 
 	})
 }
 
+// endedOf is g's ended holders as the ledger records them, "" for none.
+func endedOf(g workspace.Generation) string {
+	if g.Ended == nil {
+		return ""
+	}
+
+	raw, err := g.Ended.Encode()
+	if err != nil {
+		return ""
+	}
+
+	return raw
+}
+
 // suspendWire is the oldest wire a suspend is placed and sent at: a sealed one's, and, when it
 // ends the holders of its home, the wire that carries that (#514 (d)).
 func suspendWire(endHolders bool) int64 {
@@ -1503,12 +1517,6 @@ func (a *Allocator) AbortSuspendHeld(ctx context.Context, id string, epoch int64
 	return a.db.Tx(ctx, func(tx *sql.Tx) error {
 		q := state.WriteQueries(tx)
 
-		if _, err := q.SetWorkspaceSuspendHolders(ctx, ledgerdb.SetWorkspaceSuspendHoldersParams{
-			ID: id, SuspendHolders: raw,
-		}); err != nil {
-			return fmt.Errorf("alloc: record what held workspace %s's home: %w", id, err)
-		}
-
 		g, err := readGenerationTx(ctx, q, genID)
 		if err != nil {
 			return err
@@ -1516,6 +1524,12 @@ func (a *Allocator) AbortSuspendHeld(ctx context.Context, id string, epoch int64
 
 		if g.WorkspaceID != id {
 			return fmt.Errorf("%w: generation %s is not %s's", ErrWorkspaceRefused, genID, id)
+		}
+
+		if _, err := q.SetWorkspaceSuspendHolders(ctx, ledgerdb.SetWorkspaceSuspendHoldersParams{
+			ID: id, SuspendHolders: raw, SuspendEndedHolders: endedOf(g),
+		}); err != nil {
+			return fmt.Errorf("alloc: record what held workspace %s's home: %w", id, err)
 		}
 
 		if g.State == workspace.GenerationWriting || g.State == workspace.GenerationComplete {
@@ -2730,6 +2744,7 @@ func workspaceFrom(r ledgerdb.Workspace) workspace.Workspace {
 		RequestGuarded:    r.RequestGuarded == 1,
 		RequestEndHolders: r.RequestEndHolders == 1,
 		SuspendHolders:    holdersFrom(r.SuspendHolders),
+		SuspendEnded:      holdersFrom(r.SuspendEndedHolders),
 		RemovalRefusal:    workspace.RemovalRefusal(r.RemovalRefusal),
 		Ref:               r.Ref, Clone: workspace.CloneState(r.CloneState),
 		CloneRefusal: workspace.CloneRefusal(r.CloneRefusal),

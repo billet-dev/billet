@@ -11,5 +11,9 @@ ALTER TABLE workspaces ADD COLUMN suspend_holders text NOT NULL DEFAULT '';
 -- +billet:end
 
 -- +billet:statement
+ALTER TABLE workspaces ADD COLUMN suspend_ended_holders text NOT NULL DEFAULT '';
+-- +billet:end
+
+-- +billet:statement
 ALTER TABLE workspace_generations ADD COLUMN ended_holders text NOT NULL DEFAULT '';
 -- +billet:end

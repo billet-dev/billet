@@ -199,7 +199,12 @@ func TestASuspensionsHoldersAreRecordedOnceAndForgottenWhenTheyNoLongerSay(t *te
 		t.Errorf("the generation records it ended %+v (%v), want the first answer's", gen.Ended, err)
 	}
 
-	if got := wsOf(t, a, ws.ID).SuspendHolders; got != nil {
-		t.Errorf("a suspension carried out left the last refusal's holders %+v", *got)
+	done := wsOf(t, a, ws.ID)
+	if done.SuspendHolders != nil {
+		t.Errorf("a suspension carried out left the last refusal's holders %+v", *done.SuspendHolders)
+	}
+
+	if done.SuspendEnded == nil || done.SuspendEnded.Named[0].PID != 42 {
+		t.Errorf("a suspension carried out shows it ended %+v, want its generation's", done.SuspendEnded)
 	}
 }

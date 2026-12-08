@@ -323,9 +323,10 @@ type Workspace struct {
 	// its home be ended rather than the suspension refused for them (migration 131, #514 (d)). It
 	// means something only beside Request == RequestSuspend.
 	RequestEndHolders bool
-	// SuspendHolders are the holders of its home the last suspension was refused for, the guest's
-	// words, nil when it was refused for none or a suspension was carried out since.
-	SuspendHolders *Holders
+	// SuspendHolders are the holders of its home the last suspension was refused for, and
+	// SuspendEnded those the last suspension ended at its owner's asking, the guest's words, nil
+	// for none (migration 131, #514 (d)).
+	SuspendHolders, SuspendEnded *Holders
 	// RemovalRefusal is why the last guarded removal was refused when it was carried out,
 	// empty when none was, or a removal was recorded since.
 	RemovalRefusal RemovalRefusal

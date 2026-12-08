@@ -18,6 +18,7 @@ const newestMigration = 131
 // undoWorkspaceSuspendHolders is what migration 131 added, taken back with its record.
 var undoWorkspaceSuspendHolders = []string{
 	`ALTER TABLE workspace_generations DROP COLUMN ended_holders`,
+	`ALTER TABLE workspaces DROP COLUMN suspend_ended_holders`,
 	`ALTER TABLE workspaces DROP COLUMN suspend_holders`,
 	`ALTER TABLE workspaces DROP COLUMN request_end_holders`,
 	`DELETE FROM schema_migrations WHERE version = 131`,
