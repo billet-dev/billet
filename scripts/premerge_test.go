@@ -65,6 +65,8 @@ func premergeTools() map[string]string {
 		// in its place), and fails where FAKE_ANSIBLE_FAIL is set.
 		"bin/ansible-playbook": "#!/bin/sh\n[ -z \"${FAKE_ANSIBLE_FAIL-}\" ] || exit 1\n[ \"$1\" = --version ] && " +
 			"{ echo \"ansible-playbook [core ${FAKE_ANSIBLE_PIN:-2.21.2}]\"; echo '  config file = None'; exit 0; }\nexit 1\n",
+		// sudo answers -n true, and fails where FAKE_SUDO_FAIL is set.
+		"bin/sudo": "#!/bin/sh\n[ -z \"${FAKE_SUDO_FAIL-}\" ] || exit 1\n[ \"$*\" = \"-n true\" ]\n",
 		// find fails a removal where FAKE_FIND_FAIL is set, and is the host's otherwise.
 		"bin/find": "#!/bin/sh\ncase \" $* \" in *\" -delete \"*) [ -z \"${FAKE_FIND_FAIL-}\" ] || exit 1 ;; esac\n" +
 			"exec /usr/bin/find \"$@\"\n",
@@ -106,7 +108,7 @@ func premergeFixture(t *testing.T, before ...func(root string)) (root, remote, b
 	executables["scripts/verify-changed.sh"] = premergeVerify
 	executables["scripts/check-no-mutants.py"] = "import os\nopen(os.environ['STEPS'], 'a').write('no-mutants\\n')\n"
 	executables["scripts/check-retirement-shards.py"] = "import os\nopen(os.environ['STEPS'], 'a').write('shards\\n')\n"
-	executables["scripts/gates/scenario.sh"] = premergeStand("scenario")
+	executables["scripts/gates/scenario.sh"] = premergeScenario
 
 	for _, step := range []string{"fmt-check", "build", "cross", "lint", "lint-custom", "docs"} {
 		executables["scripts/gates/"+step+".sh"] = premergeStand(step)
@@ -117,6 +119,7 @@ func premergeFixture(t *testing.T, before ...func(root string)) (root, remote, b
 	hookWrite(t, root, "gone.txt", "going\n")
 	hookWrite(t, root, "docs/index.rst", "Fixture\n=======\n")
 	hookWrite(t, root, "ansible_collections/junioryono/billet/tests/ansible-core-version", "2.21.2\n")
+	hookWrite(t, root, "ansible_collections/junioryono/billet/tests/ansible-posix-version", "2.2.2\n")
 
 	for _, f := range before {
 		f(root)
@@ -164,7 +167,14 @@ func runPremerge(t *testing.T, root, remote string, args []string, extra ...stri
 	}
 
 	steps := filepath.Join(t.TempDir(), "steps")
+
+	// ANSIBLE.POSIX AT ITS PIN, where the run is told to look.
+	collections := t.TempDir()
+	hookWrite(t, collections, "ansible_collections/ansible/posix/MANIFEST.json",
+		`{"collection_info": {"namespace": "ansible", "name": "posix", "version": "2.2.2"}}`)
+
 	env := append([]string{"STEPS=" + steps, "PREMERGE_REMOTE=" + remote, "PREMERGE_SLOTS=" + slots,
+		"PREMERGE_ANSIBLE_COLLECTIONS=" + filepath.Join(t.TempDir(), "none") + ":" + collections,
 		"PREMERGE_HEAVY_LOCK=" + filepath.Join(locks, "heavy.lock"),
 		"PROBE_LOCK=" + probe, "XDG_CACHE_HOME=" + cache, "CI=true", "GOCACHE=" + filepath.Join(cache, "go-build"),
 		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1"}, extra...)
@@ -228,24 +238,53 @@ func premergeSteps(base, changed string, docs bool, collection collectionChecks)
 		steps = append(steps, "shards")
 	}
 
-	if collection == everyCheck {
+	if collection >= everyCheck {
 		for _, scenario := range []string{"retirement-node-shape", "unit-parity", "fetch-retry-check",
 			"ledger-mount-render", "postgres-profile"} {
 			steps = append(steps, "scenario"+argv(scenario))
 		}
 	}
 
+	if collection == hostRoleShards {
+		for _, shard := range []string{"parity-basic", "parity-negative", "parity-network", "resume"} {
+			steps = append(steps, "scenario shard="+shard+" heavy=yes"+argv("converge-guard-check"))
+		}
+
+		steps = append(steps, "scenario"+argv("host-upgrade-order"))
+	}
+
 	return steps
 }
 
+// premergeScenario is the scenario.sh stand-in: it records its arguments, and for a
+// retirement shard the shard and whether the run's heavy lock was held while it ran.
+const premergeScenario = `#!/bin/sh
+shard=
+if [ -n "${BILLET_RETIREMENT_SHARD-}" ]; then
+	held=no
+	if command -v flock >/dev/null 2>&1; then
+		flock -n -E 75 "$PREMERGE_HEAVY_LOCK" true; [ $? -eq 75 ] && held=yes
+	else
+		held=yes
+	fi
+	shard=" shard=$BILLET_RETIREMENT_SHARD heavy=$held"
+	[ "${BILLET_GATE_ONLY-}" = retirement ] && [ "${BILLET_GATE_SKIP-}" = retirement-request ] &&
+		[ "${BILLET_GATE_REQUIRE_ROOT-}" = 1 ] && [ -f "${BILLET_RETIREMENT_REPORT-}" ] || shard="$shard env=wrong"
+fi
+{ printf %s "scenario$shard"; ` + recordArgv + `; } >> "$STEPS"
+[ "${FAIL-}" != scenario ]
+`
+
 // collectionChecks is which of the Ansible collection's checks a run makes: none, the
-// retirement shards alone (ansible-core off its pin), or every one.
+// retirement shards alone (ansible-core off its pin), every static one, or those and
+// the host role's host-lifecycle shards.
 type collectionChecks int
 
 const (
 	noCheck collectionChecks = iota
 	shardsOnly
 	everyCheck
+	hostRoleShards
 )
 
 // A TREE RSYNC'D WITHOUT .git GETS A REPOSITORY OF THE GATE'S OWN, its HEAD and index
@@ -873,8 +912,10 @@ func TestThePreMergeGateRunsTheCollectionsStaticChecks(t *testing.T) {
 		code      int
 		runs      collectionChecks
 		says      string
+		// failure is the failure the run names when it fails, the pin's by default.
+		failure string
 	}{
-		"a role's template":     {path: "ansible_collections/junioryono/billet/roles/host/templates/x.j2", runs: everyCheck},
+		"a role's template":     {path: "ansible_collections/junioryono/billet/roles/host/templates/x.j2", runs: hostRoleShards},
 		"a packaged unit":       {path: "deploy/billet-node.service", runs: everyCheck},
 		"the workflow":          {path: ".github/workflows/ci.yml", runs: everyCheck},
 		"the shards' script":    {path: "scripts/check-retirement-shards.py", runs: everyCheck},
@@ -888,6 +929,21 @@ func TestThePreMergeGateRunsTheCollectionsStaticChecks(t *testing.T) {
 		"a pin that cannot be read": {path: "ansible_collections/junioryono/billet/tests/ansible-core-version", pin: new(""),
 			code: 1, runs: shardsOnly,
 			says: "ansible-core is not the collection's pinned (unread) ()"},
+		// THE HOST ROLE'S SHARDS: its tasks, and the collection's tests, run them; a role
+		// other than the host's, and the rest of the collection, do not.
+		"the host role's tasks": {path: "ansible_collections/junioryono/billet/roles/host/tasks/main.yml",
+			runs: hostRoleShards},
+		"a scenario": {path: "ansible_collections/junioryono/billet/tests/x-check.yml", runs: hostRoleShards},
+		"another role's task": {path: "ansible_collections/junioryono/billet/roles/ssh_access/tasks/main.yml",
+			runs: everyCheck, says: "neither the host role nor the collection's tests changed"},
+		"no ansible.posix": {path: "ansible_collections/junioryono/billet/roles/host/tasks/main.yml",
+			env: "PREMERGE_ANSIBLE_COLLECTIONS=/nonexistent", code: 1, runs: everyCheck,
+			says:    "ansible.posix is not the collection's pinned 2.2.2 (none found)",
+			failure: "ansible.posix at its pin"},
+		"no sudo": {path: "ansible_collections/junioryono/billet/roles/host/tasks/main.yml",
+			env: "FAKE_SUDO_FAIL=1", code: 1, runs: everyCheck,
+			says:    "sudo -n is refused here, which the host-lifecycle retirement shards need",
+			failure: "sudo for the host-lifecycle shards"},
 	} {
 		root, remote, base := premergeFixture(t)
 
@@ -912,8 +968,13 @@ func TestThePreMergeGateRunsTheCollectionsStaticChecks(t *testing.T) {
 			t.Errorf("%s: premerge.sh ran\n%q\nwant\n%q\n%s", name, steps, want, out)
 		}
 
-		if tc.code == 1 && !strings.Contains(out, "premerge:   ansible-core at its pin") {
-			t.Errorf("%s: the run's failures do not name the pin:\n%s", name, out)
+		failure := tc.failure
+		if failure == "" {
+			failure = "ansible-core at its pin"
+		}
+
+		if tc.code == 1 && !strings.Contains(out, "premerge:   "+failure) {
+			t.Errorf("%s: the run's failures do not name %q:\n%s", name, failure, out)
 		}
 	}
 }

@@ -30,7 +30,10 @@
 #   - the Ansible collection's checks that converge nothing (the retirement shards,
 #     retirement-node-shape, unit-parity, fetch-retry-check, ledger-mount-render,
 #     postgres-profile) when the collection, deploy/, ci.yml, internal/ops/host or the
-#     scripts that run them changed against BASE.
+#     scripts that run them changed against BASE; and when its host role or its tests
+#     did, CI's host-lifecycle retirement shards parity-basic, parity-negative,
+#     parity-network and resume, each under the heavy lock, and host-upgrade-order
+#     (THE HOST ROLE'S SHARDS).
 # golangci-lint and sqlc are held to their pins: either one at another version fails
 # the run, and neither lint.sh nor sqlc diff is then asked for a verdict.
 # CI runs more (the race suite, PostgreSQL, the rehearsals, terraform); this is the
@@ -403,6 +406,14 @@ if ! collection_diff=$(git diff --name-only --no-renames "$base" -- "${collectio
 	cannot_tell "could not read what changed of the Ansible collection's checks' inputs against $base"
 fi
 
+# WHETHER THE HOST ROLE OR THE COLLECTION'S TESTS CHANGED, which the host-lifecycle
+# shards below converge (THE HOST ROLE'S SHARDS). Read with its status, as docs/ is.
+hostrole_inputs=(ansible_collections/junioryono/billet/roles/host ansible_collections/junioryono/billet/tests)
+if ! hostrole_diff=$(git diff --name-only --no-renames "$base" -- "${hostrole_inputs[@]}") ||
+	! hostrole_new=$(git ls-files --others --exclude-standard -- "${hostrole_inputs[@]}"); then
+	cannot_tell "could not read what changed of the host role and the collection's tests against $base"
+fi
+
 # WHETHER WHAT THE APP IS BUILT FROM CHANGED: the app but for its Go (the package that
 # embeds the export, a Go package's to check), the API's document its types are written
 # from, the pin of the Node it is built with, and its gate. verify-changed.sh's app case
@@ -554,6 +565,73 @@ if [ -n "$docs_diff$docs_new" ]; then
 else
 	say "docs/ did not change against $base; the docs build is not run"
 fi
+# THE HOST ROLE'S SHARDS, as CI's host-lifecycle groups run them, when the host role or
+# the collection's tests changed: the retirement shards parity-basic, parity-negative,
+# parity-network and resume (converge-guard-check, which builds billet from this tree and
+# runs each case in a mount namespace of its own over tmpfs overlays of /usr/bin and
+# /var/lib, and proves after that it changed nothing of the host's), and
+# host-upgrade-order, which reads the role's task files and converges nothing. Two
+# changes to the role broke them on main on 2026-12-08 (#1736, #1742), with this gate
+# green, and held a release. The shards need sudo -n, and ansible.posix at the
+# collection's pin where the scenarios look for it (PREMERGE_ANSIBLE_COLLECTIONS, by
+# default the user's and the system's: billet-testenv keeps one under
+# /usr/share/ansible/collections for every account); either missing fails the run,
+# naming it. Each shard runs under PREMERGE_HEAVY_LOCK, waited for at most
+# PREMERGE_HEAVY_WAIT, since it builds billet and starts plays case after case.
+host_role_shards() {
+	if [ -z "$hostrole_diff$hostrole_new" ]; then
+		say "neither the host role nor the collection's tests changed against $base; its host-lifecycle shards are not run"
+		return 0
+	fi
+
+	local posix_pin posix_found="" dir manifest
+	posix_pin=$(cat ansible_collections/junioryono/billet/tests/ansible-posix-version 2>/dev/null)
+	local IFS=:
+	for dir in ${PREMERGE_ANSIBLE_COLLECTIONS:-$HOME/.ansible/collections:/usr/share/ansible/collections}; do
+		manifest=$dir/ansible_collections/ansible/posix/MANIFEST.json
+		[ -f "$manifest" ] || continue
+		posix_found=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["collection_info"]["version"])' 			"$manifest" 2>/dev/null) || posix_found="(unread at $dir)"
+		break
+	done
+	unset IFS
+
+	if [ -z "$posix_pin" ] || [ "$posix_found" != "$posix_pin" ]; then
+		say "ansible.posix is not the collection's pinned ${posix_pin:-(unread)} (${posix_found:-none found}); its host-lifecycle shards are not run"
+		failed+=("ansible.posix at its pin")
+		return 0
+	fi
+
+	if ! sudo -n true 2>/dev/null; then
+		say "sudo -n is refused here, which the host-lifecycle retirement shards need; they are not run"
+		failed+=("sudo for the host-lifecycle shards")
+		return 0
+	fi
+
+	local shard report
+	for shard in parity-basic parity-negative parity-network resume; do
+		report=$(mktemp "${TMPDIR:-/tmp}/premerge-retirement-$shard.XXXXXX") || {
+			failed+=("the collection's retirement $shard")
+			continue
+		}
+		step "the collection's retirement $shard" heavy env -u RUNNER_NAME BILLET_GATE_REQUIRE_ROOT=1 \
+			BILLET_GATE_ONLY=retirement BILLET_GATE_SKIP=retirement-request BILLET_RETIREMENT_SHARD="$shard" \
+			BILLET_RETIREMENT_REPORT="$report" "$here/scenario.sh" converge-guard-check
+		rm -f "$report"
+	done
+
+	step "the collection's host-upgrade-order" "$here/scenario.sh" host-upgrade-order
+}
+
+# heavy runs a command under PREMERGE_HEAVY_LOCK, waited for at most PREMERGE_HEAVY_WAIT
+# seconds; without the lock or flock, as it is.
+heavy() {
+	if [ -n "${PREMERGE_HEAVY_LOCK-}" ] && command -v flock >/dev/null 2>&1; then
+		flock -w "$heavy_wait" -o "$PREMERGE_HEAVY_LOCK" "$@"
+	else
+		"$@"
+	fi
+}
+
 # THE COLLECTION'S CHECKS THAT CONVERGE NOTHING, as CI's host-lifecycle groups run them
 # (#1607's role template went in without its retained-drift row, and main's
 # retained_drift.py failed): the retirement shards' coverage, which needs no Ansible;
@@ -578,6 +656,7 @@ if [ -n "$collection_diff$collection_new" ]; then
 		for scenario in retirement-node-shape unit-parity fetch-retry-check ledger-mount-render postgres-profile; do
 			step "the collection's $scenario" "$here/scenario.sh" "$scenario"
 		done
+		host_role_shards
 	fi
 else
 	say "nothing the Ansible collection's checks read changed against $base; they are not run"
