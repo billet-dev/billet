@@ -1300,11 +1300,9 @@ func (p *Plane) checkRegistration(req nodeapi.RegisterRequest) (int, nodeapi.Ran
 			ErrRefused, req.Node, req.Deployment, p.deployment)
 	}
 
-	// REFUSED HERE, PERMANENTLY, rather than by the ledger. The allocator rejects
-	// a contribution of nothing as well, but an error from the registrar is
-	// treated as an OUTAGE and answered 503, so the node retries — a node whose
-	// config offers no capacity would retry forever, every backoff, with nothing
-	// in the loop ever saying why.
+	// REFUSED HERE, PERMANENTLY, before the registration begins. The allocator
+	// refuses a contribution of nothing as well, as a contradiction; refused
+	// here, the incumbent's inventory is never cleared for it.
 	if req.VCPU <= 0 || req.Memory <= 0 {
 		return 0, nodeWire, fmt.Errorf(
 			"%w: node %q contributes %d vcpu and %s of memory; a host that offers nothing "+
@@ -1365,9 +1363,8 @@ func (p *Plane) checkRegistration(req nodeapi.RegisterRequest) (int, nodeapi.Ran
 	}
 
 	// AN ARCHITECTURE REPORT PLACEMENT COULD BE MISLED BY IS REFUSED HERE,
-	// PERMANENTLY, rather than by the ledger, whose errors this plane answers as an
-	// outage the node retries forever. The same rule runs again where the row is
-	// written, because that half is exported.
+	// PERMANENTLY, before the registration begins. The same rule runs again where
+	// the row is written, as a contradiction, because that half is exported.
 	if err := config.CheckNodeArchitectures(req.Provider,
 		negotiatedArchitectures(req.Architectures, negotiated), req.EC2Shapes); err != nil {
 		return 0, nodeWire, fmt.Errorf("%w: node %q: %w", ErrRefused, req.Node, err)
@@ -1682,11 +1679,13 @@ func (p *Plane) register(
 		// ONE LEDGER ERROR IS A VERDICT AND THE REST ARE OUTAGES, and collapsing the
 		// two is the mistake this branch exists to avoid in both directions.
 		//
-		// A fleet another live node already draws on cannot be resolved by anything
-		// on the refused machine: the same node with the same config will be refused
-		// forever, and reporting it as an outage sends that node into a retry loop
-		// whose log says the database is unwell. So it is wrapped in ErrRefused,
-		// which stops the node with the operator's actual next step.
+		// A fleet another live node already draws on, a released pool host, held
+		// workspaces or suspensions, or a registration that contradicts its backend
+		// or itself (#1727) cannot be resolved by anything on the refused machine:
+		// the same node with the same config will be refused forever, and reporting
+		// it as an outage sends that node into a retry loop whose log says the
+		// database is unwell. So it is wrapped in ErrRefused, which stops the node
+		// with the operator's actual next step.
 		//
 		// Everything else stays UNWRAPPED, deliberately. A ledger that cannot write
 		// is an outage rather than a judgement — the same registration succeeds once
