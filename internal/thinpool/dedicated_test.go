@@ -44,11 +44,16 @@ type machine struct {
 	// a re-read from naming the partitions, as a kernel that never read the table would.
 	rereadBusy int
 	nameless   bool
+	rereadErr  error
 }
 
 // rereadTable is the kernel reading disk's table itself: each partition's uevent carries the
 // name its GPT gives it (parted's BLKPG gave it none).
 func (m *machine) rereadTable(disk string) error {
+	if m.rereadErr != nil {
+		return m.rereadErr
+	}
+
 	if m.rereadBusy > 0 {
 		m.rereadBusy--
 
@@ -169,6 +174,19 @@ func (m *machine) write(file, value string) {
 // which init makes anew), and what else it finds there.
 func (m *machine) label(part, label, more string) {
 	m.blkid[part] = "PART_ENTRY_NAME=" + label + "\nPART_ENTRY_UUID=" + partUUID(part) + "\n" + more
+}
+
+// named is the kernel naming disk's partition part (PARTNAME in its uevent), as it does a
+// partition it read from the drive's table; an empty name is none.
+func (m *machine) named(disk, part, name string) {
+	m.t.Helper()
+
+	uevent := "DEVTYPE=partition\n"
+	if name != "" {
+		uevent += "PARTNAME=" + name + "\n"
+	}
+
+	m.write(filepath.Join(m.sys, "devices", disk, part, "uevent"), uevent)
 }
 
 // partUUID is the partition UUID the machine gives part.
@@ -332,6 +350,8 @@ func dedicatedDrive(t *testing.T) *machine {
 	m.blkid["nvme1n1"] = "DEVNAME=/dev/nvme1n1\nPTTYPE=gpt\n"
 	m.label("nvme1n1p1", MetadataLabel, "")
 	m.label("nvme1n1p2", DataLabel, "TYPE=ext4\n")
+	m.named("nvme1n1", "nvme1n1p1", MetadataLabel)
+	m.named("nvme1n1", "nvme1n1p2", DataLabel)
 	m.hold("nvme1n1p1", "dm-0", "billet-roots")
 	m.hold("nvme1n1p2", "dm-0", "billet-roots")
 	m.blkid["nvme0n1p2"] = "TYPE=ext4\n"
@@ -419,7 +439,10 @@ func TestADriveThatIsNotThePoolsAloneIsRefused(t *testing.T) {
 		"blkid printing no probe log":          func(m *machine) { m.nolog["nvme1n1"] = true },
 		"an OSD on the data":                   func(m *machine) { m.label("nvme1n1p2", DataLabel, "TYPE=ceph_bluestore\n") },
 		"an LVM group on the data":             func(m *machine) { m.label("nvme1n1p2", DataLabel, "TYPE=LVM2_member\n") },
-		"no diskseq":                           func(m *machine) { m.remove(filepath.Join(m.sys, "devices", "nvme1n1", "diskseq")) },
+		// A PARTITION THE KERNEL NAMES NOTHING, as parted's BLKPG leaves it (#1719): the guest-disks
+		// rule would miss it, so the drive is no pool a node runs on.
+		"the data the kernel names nothing": func(m *machine) { m.named("nvme1n1", "nvme1n1p2", "") },
+		"no diskseq":                        func(m *machine) { m.remove(filepath.Join(m.sys, "devices", "nvme1n1", "diskseq")) },
 		// AN UNREADABLE PARTITION MARKER COULD BE A PARTITION, so the listing refuses.
 		"a partition marker that cannot be read": func(m *machine) {
 			dir := filepath.Join(m.sys, "devices", "nvme1n1", "nvme1n1p3")
@@ -566,6 +589,10 @@ func TestPreparingADriveGivesItTwoLabelledPartitions(t *testing.T) {
 // drive whose partitions the kernel still names nothing is refused, never handed to a pool the
 // rule would miss.
 func TestAPreparedDrivesPartitionsAreNamedByTheKernel(t *testing.T) {
+	pause := rereadPause
+	rereadPause = 0
+	t.Cleanup(func() { rereadPause = pause })
+
 	m := newMachine(t)
 	m.disk("nvme2n1")
 	m.size = 4 << 40
@@ -581,7 +608,10 @@ func TestAPreparedDrivesPartitionsAreNamedByTheKernel(t *testing.T) {
 	reread := strings.LastIndex(ran, "blockdev --rereadpt "+filepath.Join(m.dev, "nvme2n1"))
 	probe := strings.Index(ran, "2>&1 sh "+filepath.Join(m.dev, "nvme2n1p"))
 
-	if parted < 0 || reread < parted || probe < reread || strings.Count(ran, "blockdev --rereadpt") != 3 {
+	settle := strings.Index(ran[max(reread, 0):], "udevadm settle")
+
+	if parted < 0 || reread < parted || probe < reread || settle < 0 || reread+settle > probe ||
+		strings.Count(ran, "blockdev --rereadpt") != 3 {
 		t.Fatalf("the preparation ran\n%s\nwant the table re-read after the partitioning, asked again while busy, "+
 			"before the partitions were read", ran)
 	}
@@ -594,6 +624,19 @@ func TestAPreparedDrivesPartitionsAreNamedByTheKernel(t *testing.T) {
 
 	if _, err := PrepareDrive(t.Context(), m.run, "nvme2n1"); err == nil || !strings.Contains(err.Error(), "#1719") {
 		t.Fatalf("a drive whose partitions the kernel names nothing answered %v, want a refusal", err)
+	}
+
+	// A RE-READ REFUSED FOR ANOTHER REASON FAILS AT ONCE, never asked again.
+	m = newMachine(t)
+	m.disk("nvme2n1")
+	m.size = 4 << 40
+	m.rereadErr = errors.New("BLKRRPART: Invalid argument")
+	m.install()
+
+	if _, err := PrepareDrive(t.Context(), m.run, "nvme2n1"); err == nil ||
+		strings.Count(strings.Join(m.ran, "\n"), "blockdev --rereadpt") != 1 {
+		t.Fatalf("a re-read refused as invalid answered %v after %d tries, want a failure after one", err,
+			strings.Count(strings.Join(m.ran, "\n"), "blockdev --rereadpt"))
 	}
 }
 

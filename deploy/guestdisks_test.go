@@ -129,7 +129,7 @@ func TestEveryClassOfGuestDiskIsKeptFromTheProbe(t *testing.T) {
 
 	for i, l := range strings.Split(deploy.GuestDisksRules, "\n") {
 		for class, match := range classes {
-			if strings.HasPrefix(l, match) || strings.HasPrefix(l, `KERNEL!="rbd*|nbd*|dm-*", `+match) {
+			if strings.HasPrefix(l, match) {
 				line[class], order[class] = l, i
 			}
 		}

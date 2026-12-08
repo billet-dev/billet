@@ -107,7 +107,8 @@ func PrepareDrive(ctx context.Context, run Runner, name string) (Prepared, error
 	// without asking the kernel to, so until the drive's next attach the rule would miss it.
 	// Asked again while udev, which probes a drive whose table was just written, holds it.
 	if err := rereadTable(ctx, run, node); err != nil {
-		return Prepared{}, fmt.Errorf("thinpool: have the kernel read %s's partition table: %w", disk, err)
+		return Prepared{}, fmt.Errorf("thinpool: have the kernel read %s's partition table: %w; %s is partitioned "+
+			"now, so wipe it (wipefs --all) before preparing it again", disk, err, disk)
 	}
 
 	if _, err := run(ctx, "udevadm", "settle"); err != nil {
@@ -153,7 +154,8 @@ func PrepareDrive(ctx context.Context, run Runner, name string) (Prepared, error
 
 		if name != want.label {
 			return Prepared{}, fmt.Errorf("thinpool: the kernel names %s's partition %s %q, not %s, so the host's "+
-				"udev would read what guests write to it (#1719)", disk, part, name, want.label)
+				"udev would read what guests write to it (#1719); %s is partitioned now, so wipe it (wipefs --all) "+
+				"before preparing it again", disk, part, name, want.label, disk)
 		}
 
 		// THE LINK MUST NAME THIS PARTITION: another drive carrying the label would
@@ -198,21 +200,27 @@ func SameAttachment(drive, seq string) error {
 	return nil
 }
 
-// rereadAttempts and rereadPause bound rereadTable: udev probes a drive whose table was just
-// written, and a re-read while it holds the drive answers busy.
+// rereadAttempts and rereadPause bound rereadTable: something that opens a drive whose table was
+// just written (udisksd's probe) makes a re-read answer busy for as long as it holds a
+// partition. A guess, five seconds, not a measurement: a re-read refused that long fails the
+// preparation, which says so.
 var (
 	rereadAttempts = 25
 	rereadPause    = 200 * time.Millisecond
 )
 
 // rereadTable has the kernel read node's partition table itself (BLKRRPART), asked again while
-// it answers anything else, for at most rereadAttempts tries.
+// it answers busy, for at most rereadAttempts tries; any other answer fails at once.
 func rereadTable(ctx context.Context, run Runner, node string) error {
 	var err error
 
 	for range rereadAttempts {
 		if _, err = run(ctx, "blockdev", "--rereadpt", node); err == nil {
 			return nil
+		}
+
+		if !strings.Contains(strings.ToLower(err.Error()), "busy") {
+			return err
 		}
 
 		timer := time.NewTimer(rereadPause)
