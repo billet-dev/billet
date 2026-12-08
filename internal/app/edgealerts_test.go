@@ -103,7 +103,7 @@ func TestTheServedAlertsShowOnlyTheNoticesOfJobsAPersonMaySee(t *testing.T) {
 		On: config.AlertConditions{Failed: true}}}}
 
 	_, served, _, err := edgeOptions(cfg, a, nil, Steering{}, func(string) string { return "" },
-		slog.New(slog.DiscardHandler))
+		slog.New(slog.DiscardHandler), nil)
 	if err != nil {
 		t.Fatalf("edgeOptions: %v", err)
 	}
