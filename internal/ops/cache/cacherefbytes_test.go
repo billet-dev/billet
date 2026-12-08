@@ -83,6 +83,32 @@ func TestThePoolsDocumentSumsRefScopedStickyDisks(t *testing.T) {
 	if cli := got["acme/cli"]; cli.Keys != 1 || cli.RefKeys != 0 || cli.RefBytes != nil {
 		t.Errorf("acme/cli = %+v; want its key and no ref keys or bytes", cli)
 	}
+
+	// A RECORD THAT COULD NOT BE READ makes every sum at least, and is counted.
+	openPoolStatus = func(*config.Config) (poolStatusReader, error) {
+		return statusFake{report: report, reading: ceph.PoolReading{Fill: 0.5}, bytes: sizes, unreadable: 2}, nil
+	}
+
+	out.Reset()
+
+	if err := reportPoolJSON(t.Context(), &out, cfg); err != nil {
+		t.Fatalf("reportPoolJSON: %v", err)
+	}
+
+	doc = poolStatus{}
+	if err := json.Unmarshal(out.Bytes(), &doc); err != nil {
+		t.Fatalf("decode: %v\n%s", err, out.String())
+	}
+
+	if doc.RefRecordsUnread != 2 {
+		t.Errorf("ref_records_unread = %d; want 2", doc.RefRecordsUnread)
+	}
+
+	for _, r := range doc.Repositories {
+		if r.RefKeys > 0 && (r.RefBytes == nil || !r.RefBytesAtLeast) {
+			t.Errorf("with records unread, %+v was given a whole sum", r)
+		}
+	}
 }
 
 // A REF-SCOPED BYTE COUNT THAT CANNOT BE READ IS SAID, AND NO REPOSITORY IS GIVEN A NUMBER:

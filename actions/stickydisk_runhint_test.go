@@ -1,6 +1,7 @@
 package actions_test
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -28,12 +29,14 @@ func TestTheStickyDiskNamesItsRunInAHeader(t *testing.T) {
 	)
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body := make([]byte, 4096)
-		n, _ := r.Body.Read(body)
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read the attach: %v", err)
+		}
 
 		mu.Lock()
 		named = append(named, strings.Join(r.Header.Values("X-Billet-Run"), ","))
-		bodies = append(bodies, string(body[:n]))
+		bodies = append(bodies, string(body))
 		mu.Unlock()
 
 		w.Header().Set("Content-Type", "application/json")
@@ -79,8 +82,8 @@ lib.cacheCall(process.argv[2], "token", "/v1/volumes", { key: "k" }).then(
 			t.Errorf("GITHUB_RUN_ID=%q named %q; want %q", tc.run, named, tc.want)
 		}
 
-		if len(bodies) == 1 && strings.Contains(bodies[0], "run") {
-			t.Errorf("GITHUB_RUN_ID=%q put the run in the body: %s", tc.run, bodies[0])
+		if len(bodies) != 1 || bodies[0] != `{"key":"k"}` {
+			t.Errorf("GITHUB_RUN_ID=%q sent the body %q; want the call's own alone", tc.run, bodies)
 		}
 		mu.Unlock()
 	}

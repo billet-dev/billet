@@ -176,9 +176,10 @@ type cacheSession struct {
 	// bindingWaited is whether a call has already waited out the plane's
 	// binding of the job, under authorityMu, so it is waited for only once.
 	bindingWaited bool
-	// runHint is the run the job's own Actions token names, read from its first
-	// cache call that carried one and never trusted: it only tells the control
-	// plane where to look (#948). Under authorityMu.
+	// runHint is the run the job's own Actions token names, or its sticky-disk
+	// attach's header (#1720), read from the first call that carried one and never
+	// trusted: it only tells the control plane where to look (#948). Under
+	// authorityMu.
 	runHint int64
 	// writeWaited is whether a save holding only a provisional authority has
 	// already waited for one that can grant a write, under authorityMu, so it is
@@ -2017,8 +2018,14 @@ func (s *CacheService) attach(w http.ResponseWriter, r *http.Request, session *c
 		return
 	}
 
-	full := !slices.Contains(session.slots[:], nil)
+	closed, full := session.closed, !slices.Contains(session.slots[:], nil)
 	session.mu.Unlock()
+
+	if closed {
+		http.Error(w, "cache session has ended", http.StatusGone)
+
+		return
+	}
 
 	if full {
 		http.Error(w, "this job already attached five cache volumes", http.StatusConflict)

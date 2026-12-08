@@ -575,6 +575,12 @@ func (s *CacheService) actionsKeysFor(
 type authorityCall struct {
 	runHint int64
 	write   bool
+	// unboundStands takes the plane's definite unbound answer to a named run as it stands,
+	// unkept, rather than waiting for the job's binding: a sticky read (#1720), which only a
+	// pull request's early proof changes, so a job the plane cannot prove early (a fork's
+	// pull request, a branch's push) reads the default branch's at once, as it would on a
+	// tier that does not scope by ref.
+	unboundStands bool
 }
 
 // actionsKeysForCall is actionsKeysFor for one call.
@@ -671,7 +677,7 @@ func (s *CacheService) sessionAuthorityFor(
 		session.runHint = call.runHint
 	}
 
-	authority, ok := s.keptOrAskedAuthority(ctx, session)
+	authority, ok := s.keptOrAskedAuthority(ctx, session, call.unboundStands)
 	if !ok || !authority.Provisional || !call.write || session.writeWaited {
 		return authority, ok
 	}
@@ -697,7 +703,7 @@ func (s *CacheService) sessionAuthorityFor(
 // keptOrAskedAuthority is the session's kept authority, or the plane's answer,
 // waited for once if the job is not bound yet. Under authorityMu.
 func (s *CacheService) keptOrAskedAuthority(
-	ctx context.Context, session *cacheSession,
+	ctx context.Context, session *cacheSession, unboundStands bool,
 ) (dispatch.CacheAuthority, bool) {
 	if session.actionsAuthority != nil {
 		return *session.actionsAuthority, true
@@ -719,6 +725,15 @@ func (s *CacheService) keptOrAskedAuthority(
 	// key's save completed while seven other restores of it hit, and fetched 943 MB
 	// over the line (#1676, 2026-12-07). It is asked again until the wait's bound,
 	// and only a wait that runs out goes to GitHub.
+	//
+	// A NAMED RUN'S UNBOUND ANSWER STANDS where the caller says so, and is not kept, so
+	// the session's next call asks again: the plane looked at that run and could not
+	// prove the job from it. A plane that could not answer is still waited for.
+	_, hinted := s.authority.(HintedAuthorityReader)
+	if unboundStands && hinted && session.runHint > 0 && err == nil &&
+		unboundAuthority(authority, session.leaseID) {
+		return dispatch.CacheAuthority{}, false
+	}
 	if !session.bindingWaited && (err != nil || unboundAuthority(authority, session.leaseID)) {
 		authority, err = s.awaitAuthority(ctx, session, authority, err, unboundAuthority)
 	}
@@ -812,8 +827,8 @@ func (s *CacheService) awaitAuthority(
 			// A WAIT THAT RAN OUT ON A FAILED ASK IS SAID ONCE, by the caller, with
 			// its error.
 			if failed == nil {
-				s.log.Warn("the control plane did not learn this job in time; this Actions cache call goes to "+
-					"GitHub", "instance", session.instance, "waited", time.Since(started).Round(time.Second))
+				s.log.Warn("the control plane did not learn this job in time; this cache call reads as an "+
+					"unproven job's (an Actions cache call goes to GitHub)", "instance", session.instance, "waited", time.Since(started).Round(time.Second))
 			}
 
 			return authority, failed
@@ -842,7 +857,7 @@ func (s *CacheService) awaitAuthority(
 		poll.Reset(delay)
 	}
 	session.bindingWaited = true
-	s.log.Info("waited for the control plane to learn this job before its first Actions cache call",
+	s.log.Info("waited for the control plane to learn this job before its first cache call",
 		"instance", session.instance, "waited", time.Since(started).Round(time.Second),
 		"proven", authority.Proven, "provisional", authority.Provisional)
 

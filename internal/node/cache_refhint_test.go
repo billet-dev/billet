@@ -62,18 +62,21 @@ func TestAStickyAttachNamingItsRunReadsItsOwnRefAtOnce(t *testing.T) {
 	})
 }
 
-// A STICKY ATTACH NAMING ANOTHER RUN IS ANSWERED FROM THE BINDING (#1720): the plane answers
-// nothing for a run that is not this lease's runner's (nodeplane's
-// TestAnUnboundLeaseIsAnsweredForReadsFromTheRunItNames: nothing of it is read), so the
-// attach waits for the job's binding and reads the ref that proves, never the named run's.
-func TestAStickyAttachNamingAnotherRunIsAnsweredFromTheBinding(t *testing.T) {
+// A STICKY ATTACH NAMING A RUN THE PLANE CANNOT PROVE IT FROM READS THE DEFAULT BRANCH'S AT
+// ONCE (#1720): the plane answers nothing for a run that is not this lease's runner's
+// (nodeplane's TestAnUnboundLeaseIsAnsweredForReadsFromTheRunItNames: nothing of it is
+// read), nor for a fork's pull request or a branch's push, so the attach reads as it would
+// on a tier that does not scope by ref, without waiting for the binding, and never the named
+// run's ref. Nothing is kept: the session's next call asks again, and may wait.
+func TestAStickyAttachNamingAnUnprovableRunReadsTheDefaultAtOnce(t *testing.T) {
 	t.Parallel()
 
 	synctest.Test(t, func(t *testing.T) {
 		plane := &hintedPlane{run: 31, boundAfter: 4}
 		storage := newRefStore(map[string]string{defaultKey: "g-main", refKey(pr7Ref): "g-pr7",
 			refKey(pr8Ref): "g-pr8"})
-		service, token, _ := scopedService(t, provider.TrustUntrusted, refScopedCache(), &fakeAuthority{}, storage)
+		service, token, instance := scopedService(t, provider.TrustUntrusted, refScopedCache(), &fakeAuthority{},
+			storage)
 		service.SetAuthorityReader(plane)
 
 		start := time.Now()
@@ -81,22 +84,54 @@ func TestAStickyAttachNamingAnotherRunIsAnsweredFromTheBinding(t *testing.T) {
 			t.Fatalf("attach = %d: %s", got.Code, got.Body.String())
 		}
 
-		if waited := time.Since(start); waited == 0 || waited >= actionsBindingWait {
-			t.Fatalf("the attach waited %v; want the polls until the job was bound", waited)
+		if waited := time.Since(start); waited != 0 {
+			t.Fatalf("the attach waited %v; want none", waited)
 		}
 
-		if len(plane.hints) == 0 || plane.hints[0] != 99 {
-			t.Fatalf("the plane was named runs %v; want the attach's 99 first", plane.hints)
+		if !slices.Equal(plane.hints, []int64{99}) {
+			t.Fatalf("the plane was named runs %v; want the attach's 99 once", plane.hints)
 		}
 
-		if !slices.Equal(storage.read, []string{refKey(pr7Ref)}) {
-			t.Fatalf("read %v; want the bound job's own ref alone", storage.read)
+		if !slices.Equal(storage.read, []string{defaultKey}) {
+			t.Fatalf("read %v; want the default branch's alone", storage.read)
+		}
+
+		session := service.sessionOf(instance)
+		if session.actionsAuthority != nil || !session.unprovenUntil.IsZero() || session.bindingWaited {
+			t.Fatalf("the session kept %+v, unproven until %v, waited %v; want nothing kept",
+				session.actionsAuthority, session.unprovenUntil, session.bindingWaited)
 		}
 	})
 }
 
-// A REFUSED ATTACH NEVER WAITS FOR THE BINDING: sticky disks off for the job are refused
-// before the plane is asked anything.
+// A STICKY ATTACH NAMING NO RUN WAITS FOR THE BINDING (#1720): an action pinned before it
+// named its run gets the binding's answer, its own pull request's ref.
+func TestAStickyAttachNamingNoRunWaitsForTheBinding(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		plane := &hintedPlane{run: 31, boundAfter: 4}
+		storage := newRefStore(map[string]string{defaultKey: "g-main", refKey(pr7Ref): "g-pr7"})
+		service, token, _ := scopedService(t, provider.TrustUntrusted, refScopedCache(), &fakeAuthority{}, storage)
+		service.SetAuthorityReader(plane)
+
+		start := time.Now()
+		if got := stickyAttach(t, service, token, ""); got.Code != http.StatusCreated {
+			t.Fatalf("attach = %d: %s", got.Code, got.Body.String())
+		}
+
+		if waited := time.Since(start); waited == 0 || waited >= actionsBindingWait {
+			t.Fatalf("the attach waited %v; want the polls until the job was bound", waited)
+		}
+
+		if !slices.Equal(storage.read, []string{refKey(pr7Ref)}) {
+			t.Fatalf("read %v; want the bound job's own ref", storage.read)
+		}
+	})
+}
+
+// A REFUSED ATTACH NEVER WAITS FOR THE BINDING: sticky disks off for the job, or a set of
+// slots already full, are refused before the plane is asked anything.
 func TestARefusedStickyAttachAsksThePlaneNothing(t *testing.T) {
 	t.Parallel()
 
@@ -115,6 +150,63 @@ func TestARefusedStickyAttachAsksThePlaneNothing(t *testing.T) {
 	if len(plane.hints) != 0 {
 		t.Fatalf("a refused attach asked the plane about runs %v", plane.hints)
 	}
+
+	// FULL: every slot holds a volume already.
+	full, fullToken, instance := scopedService(t, provider.TrustUntrusted, refScopedCache(), &fakeAuthority{},
+		newRefStore(map[string]string{defaultKey: "g-main"}))
+	full.SetAuthorityReader(plane)
+
+	session := full.sessionOf(instance)
+	session.mu.Lock()
+	for i := range session.slots {
+		session.slots[i] = &cacheAttachment{}
+	}
+	session.mu.Unlock()
+
+	if got := stickyAttach(t, full, fullToken, "31"); got.Code != http.StatusConflict {
+		t.Fatalf("attach to a full set = %d: %s; want refused", got.Code, got.Body.String())
+	}
+
+	if len(plane.hints) != 0 {
+		t.Fatalf("an attach to a full set asked the plane about runs %v", plane.hints)
+	}
+
+	// ENDED, which says so before it says the set is full, as it always has.
+	session.mu.Lock()
+	session.closed = true
+	session.mu.Unlock()
+
+	if got := stickyAttach(t, full, fullToken, "31"); got.Code != http.StatusGone {
+		t.Fatalf("attach to an ended session = %d: %s; want gone", got.Code, got.Body.String())
+	}
+
+	if len(plane.hints) != 0 {
+		t.Fatalf("an attach to an ended session asked the plane about runs %v", plane.hints)
+	}
+}
+
+// AN ACTIONS CACHE CALL STILL WAITS FOR THE BINDING when the run it names cannot prove the
+// job (#1720): only a sticky read takes that answer as it stands, since a save to a branch's
+// own scope needs the bound answer the wait brings.
+func TestAnActionsCallNamingAnUnprovableRunStillWaits(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		plane := &hintedPlane{run: 31, boundAfter: 4}
+		service, session := defaultBranchActions(t, nil, &fakeCacheStore{})
+		service.SetAuthorityReader(plane)
+
+		start := time.Now()
+		keys, disposition := service.actionsKeysForCall(t.Context(), session, authorityCall{runHint: 99})
+
+		if waited := time.Since(start); waited == 0 || waited >= actionsBindingWait {
+			t.Fatalf("the call waited %v; want the polls until the job was bound", waited)
+		}
+
+		if disposition != "" || keys.read == nil {
+			t.Fatalf("the call was %q; want served from the bound answer", disposition)
+		}
+	})
 }
 
 // THE HINT IS A POSITIVE DECIMAL OR NOTHING.

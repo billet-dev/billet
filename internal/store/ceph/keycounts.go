@@ -73,8 +73,8 @@ type duListing struct {
 	} `json:"images"`
 }
 
-// KeyBytes counts what the pool holds for each of keys from one read of the index and
-// one `rbd du` of the pool, whatever it holds (#1720).
+// KeyBytes counts what the pool holds for each of keys from one read of the index, one
+// listing of the pool and one `rbd du` of it, whatever it holds (#1720).
 func (c *Client) KeyBytes(ctx context.Context, keys []string) (KeyByteCount, error) {
 	count := KeyByteCount{Bytes: map[string]int64{}, Short: map[string]bool{}}
 	if len(keys) == 0 {
@@ -120,6 +120,16 @@ func (c *Client) KeyBytes(ctx context.Context, keys []string) (KeyByteCount, err
 		byImage[image] = append(byImage[image], generation{key: record.Key, own: record.OwnBytes})
 	}
 
+	images, err := c.cacheImages(ctx)
+	if err != nil {
+		return KeyByteCount{}, err
+	}
+
+	present := make(map[string]bool, len(images))
+	for _, name := range images {
+		present[name] = true
+	}
+
 	out, err := c.rbdCmd(ctx, true, "du", "-p", c.cfg.CachePool)
 	if err != nil {
 		return KeyByteCount{}, fmt.Errorf("ceph: read the cache pool's usage: %w", err)
@@ -141,15 +151,19 @@ func (c *Client) KeyBytes(ctx context.Context, keys []string) (KeyByteCount, err
 	for image, generations := range byImage {
 		// A GENERATION WHOSE IMAGE IS GONE holds nothing: eviction removes the image
 		// before its record.
-		if !listed[image] {
+		if !present[image] {
 			continue
 		}
 
 		for _, g := range generations {
 			count.Bytes[g.key] += held[image]
-			if g.own == nil {
+			// ONE RBD DU PASSED OVER, as it does an image it cannot open, saying so only on
+			// its standard error, is could-not-tell, never nothing.
+			if g.own == nil || !listed[image] {
 				count.Short[g.key] = true
-			} else {
+			}
+
+			if g.own != nil {
 				count.Bytes[g.key] += *g.own
 			}
 		}
@@ -158,9 +172,17 @@ func (c *Client) KeyBytes(ctx context.Context, keys []string) (KeyByteCount, err
 	return count, nil
 }
 
+// ownBytesBound bounds the count of a writer's own bytes, which costs its publication
+// that long at most: with its object map valid rbd du reads that map alone.
+const ownBytesBound = 5 * time.Second
+
 // ownBytes is what an image holds itself, by rbd's count, its clone parent's not among
-// it; nil when rbd could not say, which publishes all the same (#1720).
+// it; nil when rbd could not say within ownBytesBound, which publishes all the same
+// (#1720).
 func (c *Client) ownBytes(ctx context.Context, handle string) *int64 {
+	ctx, cancel := context.WithTimeout(ctx, ownBytesBound)
+	defer cancel()
+
 	out, err := c.rbdCmd(ctx, true, "du", handle)
 	if err != nil {
 		return nil

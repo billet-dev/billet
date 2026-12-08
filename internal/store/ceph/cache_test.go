@@ -125,7 +125,7 @@ type cacheFake struct {
 	cephStatus string
 	// usage is what `rbd du` of the pool answers each image holds, by its name in the pool,
 	// and writes what `rbd du` of one image answers it holds, by its handle; one it does not
-	// name is an error, as rbd's could be.
+	// name, or that is not an image any more, is an error, as rbd's is.
 	usage  map[string]int64
 	writes map[string]int64
 }
@@ -767,7 +767,7 @@ func (f *cacheFake) image(verb string, tail, all []string) ([]byte, error) {
 		if !slices.Contains(tail, "-p") {
 			handle := tail[len(tail)-1]
 			written, ok := f.writes[handle]
-			if !ok {
+			if !ok || !f.images[handle] {
 				return nil, cacheExitError{code: 2, message: "rbd: du failed"}
 			}
 

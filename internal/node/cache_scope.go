@@ -166,7 +166,9 @@ func (s *CacheService) stickyRefKey(session *cacheSession, arch, ref, key string
 // run is the run the job's sticky-disk action says it is in, the guest's word, which only
 // says where the plane looks before the job is bound; the plane answers for it only once
 // GitHub's record of that run names this lease's runner, so a run of another pull request
-// reads nothing of its.
+// reads nothing of its. A run the plane cannot prove the job from (a fork's pull request,
+// a branch's push, a run that is not the job's) reads the default branch's at once rather
+// than waiting for the binding; an attach that names no run, from an older action, waits.
 func (s *CacheService) stickyRefReads(
 	ctx context.Context, session *cacheSession, arch, key string, run int64,
 ) ([]string, string, bool) {
@@ -174,7 +176,7 @@ func (s *CacheService) stickyRefReads(
 		return nil, "", false
 	}
 
-	authority, ok := s.sessionAuthorityFor(ctx, session, authorityCall{runHint: run})
+	authority, ok := s.sessionAuthorityFor(ctx, session, authorityCall{runHint: run, unboundStands: true})
 	if !ok || !pullMergeRef.MatchString(authority.Ref) {
 		return nil, "", false
 	}

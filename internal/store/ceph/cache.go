@@ -727,9 +727,8 @@ func (c *Client) snapshotNamedAt(
 	}
 
 	handle := c.cfg.CachePool + "/" + candidateName
-	// WHAT THE WRITER HOLDS, counted while it is still an image rbd can name: its
-	// generation is a clone of it, and it goes to the trash below.
-	ownBytes := c.ownBytes(ctx, volume.Handle)
+	// A COMPACTED GENERATION HOLDS ALL ITS BYTES ITSELF, and keeps no writer.
+	ownBytes := new(int64)
 	if depth >= maxCacheCloneDepth {
 		if err := c.compactCacheCandidate(ctx, stage, handle, generation); err != nil {
 			return storecontract.Candidate{}, c.cleanupSnapshotFailure(
@@ -737,9 +736,12 @@ func (c *Client) snapshotNamedAt(
 			)
 		}
 		depth = 0
-		// A COMPACTED GENERATION HOLDS ALL ITS BYTES ITSELF, and keeps no writer.
-		ownBytes = new(int64)
 	} else {
+		// WHAT THE WRITER HOLDS, counted while it is still an image rbd can name and its
+		// staging snapshot still a user snapshot rbd du reads: its generation is a clone
+		// of it, and it goes to the trash below.
+		ownBytes = c.ownBytes(ctx, volume.Handle)
+
 		if _, err := c.rbdCmd(ctx, false, "clone", stage, handle, "--image-feature", cacheImageFeatures); err != nil {
 			err = nameTaken(err)
 

@@ -201,6 +201,15 @@ func TestAKeysBytesAreItsGenerationsAndTheirWriters(t *testing.T) {
 		t.Fatalf("KeyBytes = %+v; want only the keys asked about, one short", count)
 	}
 
+	// AN IMAGE RBD DU PASSED OVER, as it does one it cannot open, is short, never nothing.
+	delete(f.usage, image(second.Handle))
+
+	passed, err := c.KeyBytes(t.Context(), []string{ref})
+	if err != nil || !passed.Short[ref] || passed.Bytes[ref] != 2<<30+100<<20+1<<30 {
+		t.Fatalf("with an image du passed over, KeyBytes = %+v, %v; want short, its writers' bytes counted",
+			passed, err)
+	}
+
 	// A COMPACTED GENERATION holds what it has itself, and keeps no writer.
 	compacted := candidateVolume(t, c, f, true)
 	f.writes[compacted.Handle] = 7 << 30
