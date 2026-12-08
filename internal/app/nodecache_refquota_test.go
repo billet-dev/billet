@@ -18,6 +18,7 @@ type quotaHolder struct {
 	report  ceph.GenerationReport
 	count   ceph.KeyByteCount
 	expired [][]string
+	marks   []ceph.QuotaMark
 	scopes  [][]string
 	unread  int
 }
@@ -50,6 +51,7 @@ func (q *quotaHolder) KeyBytes(_ context.Context, keys []string) (ceph.KeyByteCo
 func (q *quotaHolder) SetQuotaMarks(_ context.Context, scopes []string, take []ceph.QuotaMark,
 ) ([]string, error) {
 	q.scopes = append(q.scopes, slices.Clone(scopes))
+	q.marks = append(q.marks, take...)
 
 	keys := []string{}
 	for _, m := range take {
@@ -88,12 +90,12 @@ func TestARepositoryPastItsQuotaLosesItsLeastRecentlyUsedCaches(t *testing.T) {
 			quotaNamespace + ".scoped/untrusted/acme/web/": 10 << 30,
 		},
 		report: ceph.GenerationReport{Keys: []ceph.KeyGenerations{
-			{Key: newest, LastUsed: now.Add(-3 * time.Hour)},
-			{Key: recent, LastUsed: now.Add(-10 * time.Minute)},
-			{Key: older, LastUsed: now.Add(-5 * time.Hour)},
-			{Key: oldest, LastUsed: now.Add(-9 * time.Hour)},
-			{Key: defaultBranch, LastUsed: now.Add(-48 * time.Hour)},
-			{Key: other, LastUsed: now.Add(-48 * time.Hour)},
+			{Key: newest, Current: "billet-cache/cache-g-1-x", LastUsed: now.Add(-3 * time.Hour)},
+			{Key: recent, Current: "billet-cache/cache-g-1-x", LastUsed: now.Add(-10 * time.Minute)},
+			{Key: older, Current: "billet-cache/cache-g-1-x", LastUsed: now.Add(-5 * time.Hour)},
+			{Key: oldest, Current: "billet-cache/cache-g-1-x", LastUsed: now.Add(-9 * time.Hour)},
+			{Key: defaultBranch, Current: "billet-cache/cache-g-1-x", LastUsed: now.Add(-48 * time.Hour)},
+			{Key: other, Current: "billet-cache/cache-g-1-x", LastUsed: now.Add(-48 * time.Hour)},
 		}},
 		count: ceph.KeyByteCount{Bytes: map[string]int64{
 			oldest: 4 << 30, older: 4 << 30, recent: 4 << 30, newest: 4 << 30, other: 9 << 30,
@@ -106,6 +108,12 @@ func TestARepositoryPastItsQuotaLosesItsLeastRecentlyUsedCaches(t *testing.T) {
 	// used within the hour is never reached.
 	if want := [][]string{{oldest, older}}; !slices.EqualFunc(holder.expired, want, slices.Equal) {
 		t.Fatalf("took %v; want %v", holder.expired, want)
+	}
+
+	// EACH AS THE PLAN READ IT, which the store marks it only if still so.
+	if want := []ceph.QuotaMark{{Key: oldest, LastUsed: now.Add(-9 * time.Hour)},
+		{Key: older, LastUsed: now.Add(-5 * time.Hour)}}; !slices.Equal(holder.marks, want) {
+		t.Fatalf("marked %+v; want %+v", holder.marks, want)
 	}
 }
 
@@ -134,7 +142,7 @@ func TestAnAtLeastCountTakesOnlyPastItsQuota(t *testing.T) {
 			holder := &quotaHolder{
 				quotas: map[string]int64{scope: 10 << 30},
 				report: ceph.GenerationReport{Keys: []ceph.KeyGenerations{
-					{Key: a, LastUsed: now.Add(-5 * time.Hour)}, {Key: b, LastUsed: now.Add(-4 * time.Hour)},
+					{Key: a, Current: "billet-cache/cache-g-1-x", LastUsed: now.Add(-5 * time.Hour)}, {Key: b, Current: "billet-cache/cache-g-1-x", LastUsed: now.Add(-4 * time.Hour)},
 				}},
 				count: ceph.KeyByteCount{Bytes: map[string]int64{a: tc.bytes, b: tc.bytes},
 					Short: map[string]bool{a: tc.unreadable == 0}, Unreadable: tc.unreadable},
@@ -165,7 +173,7 @@ func TestNoRecordedQuotaTakesNothing(t *testing.T) {
 
 	holder := &quotaHolder{
 		quotas: map[string]int64{quotaNamespace + ".scoped/untrusted/acme/web/": 1},
-		report: ceph.GenerationReport{Keys: []ceph.KeyGenerations{{Key: key, LastUsed: now.Add(-48 * time.Hour)}}},
+		report: ceph.GenerationReport{Keys: []ceph.KeyGenerations{{Key: key, Current: "billet-cache/cache-g-1-x", LastUsed: now.Add(-48 * time.Hour)}}},
 		count:  ceph.KeyByteCount{Bytes: map[string]int64{key: 100 << 30}},
 	}
 
@@ -189,7 +197,7 @@ func TestACacheUsedWithinTheHourIsNeverTaken(t *testing.T) {
 	holder := &quotaHolder{
 		quotas: map[string]int64{quotaNamespace + ".scoped/untrusted/acme/api/": 2 << 30},
 		report: ceph.GenerationReport{Keys: []ceph.KeyGenerations{
-			{Key: idle, LastUsed: now.Add(-9 * time.Hour)}, {Key: recent, LastUsed: now.Add(-10 * time.Minute)},
+			{Key: idle, Current: "billet-cache/cache-g-1-x", LastUsed: now.Add(-9 * time.Hour)}, {Key: recent, Current: "billet-cache/cache-g-1-x", LastUsed: now.Add(-10 * time.Minute)},
 		}},
 		count: ceph.KeyByteCount{Bytes: map[string]int64{idle: 4 << 30, recent: 8 << 30}},
 	}
@@ -230,7 +238,7 @@ func TestTheEvictionPassHoldsQuotasBeforeItsFullPass(t *testing.T) {
 
 	store := &evictingHolder{quotaHolder: &quotaHolder{
 		quotas: map[string]int64{quotaNamespace + ".scoped/untrusted/acme/api/": 1 << 30},
-		report: ceph.GenerationReport{Keys: []ceph.KeyGenerations{{Key: key, LastUsed: now.Add(-9 * time.Hour)}}},
+		report: ceph.GenerationReport{Keys: []ceph.KeyGenerations{{Key: key, Current: "billet-cache/cache-g-1-x", LastUsed: now.Add(-9 * time.Hour)}}},
 		count:  ceph.KeyByteCount{Bytes: map[string]int64{key: 4 << 30}},
 	}}
 
@@ -242,29 +250,32 @@ func TestTheEvictionPassHoldsQuotasBeforeItsFullPass(t *testing.T) {
 	}
 }
 
-// EVERY PASS SETS THE MARKS OF EVERY SCOPE WITH A QUOTA (#1720), those within theirs too, so a
-// mark an earlier pass made is withdrawn once its repository is back within its quota; and
-// a key with nothing counted is never taken, freeing nothing.
+// EVERY PASS SETS THE MARKS OF EVERY SCOPE OF ITS DEPLOYMENT'S WITH A QUOTA (#1720), those
+// within theirs too, so a mark an earlier pass made is withdrawn once its repository is back
+// within its quota, and never another deployment's sharing the pool; a key with nothing
+// counted is never taken, freeing nothing, nor one with no pointer, which is going already.
 func TestEveryPassSetsTheMarksOfEveryScope(t *testing.T) {
 	t.Parallel()
 
 	now := time.Now()
 	counted, uncounted := refKeyOf("acme/api", "a"), refKeyOf("acme/api", "b")
+	going := refKeyOf("acme/api", "c")
 	within := quotaNamespace + ".scoped/untrusted/acme/web/"
 	api := quotaNamespace + ".scoped/untrusted/acme/api/"
 
 	holder := &quotaHolder{
-		quotas: map[string]int64{api: 1 << 30, within: 100 << 30},
+		quotas: map[string]int64{api: 1 << 30, within: 100 << 30, "another/site.scoped/untrusted/acme/api/": 1 << 30},
 		report: ceph.GenerationReport{Keys: []ceph.KeyGenerations{
-			{Key: uncounted, LastUsed: now.Add(-9 * time.Hour)}, {Key: counted, LastUsed: now.Add(-5 * time.Hour)},
+			{Key: going, LastUsed: now.Add(-20 * time.Hour)},
+			{Key: uncounted, Current: "billet-cache/cache-g-1-x", LastUsed: now.Add(-9 * time.Hour)}, {Key: counted, Current: "billet-cache/cache-g-1-x", LastUsed: now.Add(-5 * time.Hour)},
 		}},
-		count: ceph.KeyByteCount{Bytes: map[string]int64{counted: 4 << 30}},
+		count: ceph.KeyByteCount{Bytes: map[string]int64{counted: 4 << 30, going: 4 << 30}},
 	}
 
 	holdRefQuotas(t.Context(), holder, quotaNamespace, now, slog.New(slog.DiscardHandler))
 
 	if want := [][]string{{api, within}}; !slices.EqualFunc(holder.scopes, want, slices.Equal) {
-		t.Fatalf("set the marks of %v; want every scope with a quota, once", holder.scopes)
+		t.Fatalf("set the marks of %v; want every scope of this deployment's with a quota, once", holder.scopes)
 	}
 
 	if want := [][]string{{counted}}; !slices.EqualFunc(holder.expired, want, slices.Equal) {

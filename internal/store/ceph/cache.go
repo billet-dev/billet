@@ -71,7 +71,7 @@ type cachePointer struct {
 	// OwnBytes is the candidate's, recorded on its generation: what its writer holds in
 	// the trash, which nothing can count once it is there (#1720).
 	OwnBytes *int64 `json:"own_bytes,omitempty"`
-	// Expired says its key was taken past its repository's quota (#1720, ExpireKeys): the
+	// Expired says its key was taken past its repository's quota (#1720, SetQuotaMarks): the
 	// full pass removes it once unused for supersededGrace, as it would one past its
 	// retention, and a use of it clears the mark.
 	Expired bool `json:"expired,omitempty"`
@@ -797,7 +797,8 @@ func (c *Client) snapshotNamedAt(
 			// lock, so the expected pointer remains protected through the bounded
 			// Snapshot-to-PublishCAS handoff even after a long-running job.
 			if ok && pointer.Generation == volume.Generation {
-				pointer.UsedAt = lockedAt.UTC()
+				// A USE CLEARS A QUOTA'S MARK (#1720), a long job's whose publication may yet fail.
+				pointer.UsedAt, pointer.Expired = lockedAt.UTC(), false
 				if pointer.RetentionHours == 0 {
 					pointer.RetentionHours = retentionHours(volume.Key)
 				}
@@ -2717,7 +2718,7 @@ func (c *Client) evictGenerations(
 	lastUsed := map[string]time.Time{}
 	pointerKeys := map[string][]string{}
 	pointers := map[string][]cachePointer{}
-	// expired are the generations a record of which a quota marked (ExpireKeys).
+	// expired are the generations a record of which a quota marked (SetQuotaMarks).
 	expired := map[string]bool{}
 
 	for key, value := range metadata {

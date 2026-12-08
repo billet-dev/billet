@@ -115,6 +115,14 @@ func planRefQuotas(ctx context.Context, holder refQuotaHolder, namespace string,
 		return refQuotaPlan{}, err
 	}
 
+	// THIS DEPLOYMENT'S SCOPES ALONE, since a pool may be shared, and another's marks are its
+	// own passes' to set.
+	for scope := range quotas {
+		if _, ours := node.CacheKeyRepository(namespace, scope+"any/sticky-ref"); !ours {
+			delete(quotas, scope)
+		}
+	}
+
 	plan := refQuotaPlan{scopes: slices.Sorted(maps.Keys(quotas)), unreadable: unreadable}
 	if len(quotas) == 0 {
 		return plan, nil
@@ -187,8 +195,9 @@ func planRefQuotas(ctx context.Context, holder refQuotaHolder, namespace string,
 				break
 			}
 
-			// NOTHING COUNTED IS NOTHING FREED, and a key used within the hour may be cloned yet.
-			if now.Sub(k.LastUsed) < refQuotaIdle || count.Bytes[k.Key] == 0 {
+			// NOTHING COUNTED IS NOTHING FREED, a key used within the hour may be cloned yet, and
+			// one with no pointer is going already, its bytes counted as left until they are.
+			if now.Sub(k.LastUsed) < refQuotaIdle || count.Bytes[k.Key] == 0 || k.Current == "" {
 				continue
 			}
 

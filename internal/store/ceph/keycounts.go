@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -678,12 +679,15 @@ type QuotaMark struct {
 }
 
 // SetQuotaMarks makes the quota marks of the keys under scopes exactly take (#1720), under the
-// cache lock: a key of take is marked, its pointer and the generation record its pointer
-// names, only where it was not used since the plan read it nor within supersededGrace; every
-// other mark under scopes is withdrawn, so a repository back within its quota, or a key used
-// since, keeps what it holds. The full pass removes a marked key's generation once unused for
-// supersededGrace, by the proofs it takes of every generation it removes, and keeps what a
-// job's active record names. It answers the keys it left marked, and writes only what changes.
+// cache lock: a key of take is marked, its pointer and every generation record of it, so the
+// lineage its pointer kept goes with it, only where neither its pointer nor its current
+// generation was used since the plan read it nor within supersededGrace, and no job's live
+// active record names its current generation; every other mark under scopes is withdrawn,
+// so a repository back within its quota, or a key used since, keeps what it holds. A key
+// with no pointer keeps its marks, since a quota's removal is under way. The full pass and
+// the superseded sweep remove a marked generation once unused for supersededGrace, by the
+// proofs they take of every generation they remove. It answers the keys it left marked, and
+// writes only what changes, for at most quotaMarkBudget: the next pass finishes the rest.
 func (c *Client) SetQuotaMarks(ctx context.Context, scopes []string, take []QuotaMark) ([]string, error) {
 	wanted := map[string]time.Time{}
 	for _, m := range take {
@@ -698,75 +702,90 @@ func (c *Client) SetQuotaMarks(ctx context.Context, scopes []string, take []Quot
 		return slices.ContainsFunc(scopes, func(scope string) bool { return scope != "" && strings.HasPrefix(key, scope) })
 	}
 
+	type record struct {
+		name   string
+		record cachePointer
+	}
+
 	var marked []string
 
 	err := c.withCacheLock(ctx, c.now(), func(now time.Time) error {
+		started := c.now()
+
 		metadata, err := c.cacheIndexMetadata(ctx)
 		if err != nil {
 			return err
 		}
 
-		// THE POINTERS FIRST: a key is marked by its pointer, and its current generation's
-		// record with it.
-		current := map[string]string{}
+		held := map[string]bool{}
+		pointers := map[string]record{}
+		generations := map[string][]record{}
 
 		for name, value := range metadata {
-			if !strings.HasPrefix(name, cacheMetaPrefix+"pointer.") {
-				continue
-			}
-
-			var pointer cachePointer
-			if json.Unmarshal([]byte(value), &pointer) != nil || !inScope(pointer.Key) {
-				continue
-			}
-
-			lastUsed, ok := wanted[pointer.Key]
-			mark := ok && !pointer.UsedAt.After(lastUsed) && now.Sub(pointer.UsedAt) >= supersededGrace
-			if mark {
-				current[pointer.Key] = pointer.Generation
-				marked = append(marked, pointer.Key)
-			}
-
-			if pointer.Expired == mark {
-				continue
-			}
-
-			pointer.Expired = mark
-			if err := c.writeJSON(ctx, name, pointer); err != nil {
-				return err
+			switch {
+			case strings.HasPrefix(name, cacheMetaPrefix+"active."):
+				var active cacheActive
+				if json.Unmarshal([]byte(value), &active) == nil && now.Before(active.Expires) {
+					held[active.Handle] = true
+				}
+			case strings.HasPrefix(name, cacheMetaPrefix+"pointer."):
+				var pointer cachePointer
+				if json.Unmarshal([]byte(value), &pointer) == nil && inScope(pointer.Key) {
+					pointers[pointer.Key] = record{name: name, record: pointer}
+				}
+			case strings.HasPrefix(name, cacheMetaPrefix+"generation."):
+				var generation cachePointer
+				if json.Unmarshal([]byte(value), &generation) == nil && inScope(generation.Key) {
+					generations[generation.Key] = append(generations[generation.Key], record{name: name, record: generation})
+				}
 			}
 		}
 
-		for name, value := range metadata {
-			if !strings.HasPrefix(name, cacheMetaPrefix+"generation.") {
-				continue
+		for _, key := range slices.Sorted(maps.Keys(pointers)) {
+			pointer := pointers[key]
+
+			// ITS LAST USE IS ITS POINTER'S OR ITS CURRENT GENERATION'S, which a clone by name
+			// refreshes alone.
+			used := pointer.record.UsedAt
+			for _, g := range generations[key] {
+				if g.record.Generation == pointer.record.Generation && g.record.UsedAt.After(used) {
+					used = g.record.UsedAt
+				}
 			}
 
-			var record cachePointer
-			if json.Unmarshal([]byte(value), &record) != nil || !inScope(record.Key) {
-				continue
+			lastUsed, ok := wanted[key]
+			mark := ok && !used.After(lastUsed) && now.Sub(used) >= supersededGrace && !held[pointer.record.Handle]
+
+			for _, r := range append([]record{pointer}, generations[key]...) {
+				if r.record.Expired == mark {
+					continue
+				}
+
+				// WITHIN ITS BUDGET, every writer waiting on this lock; the next pass finishes it.
+				if c.now().Sub(started) >= quotaMarkBudget {
+					return nil
+				}
+
+				r.record.Expired = mark
+				if err := c.writeJSON(ctx, r.name, r.record); err != nil {
+					return err
+				}
 			}
 
-			generation, ok := current[record.Key]
-			mark := ok && record.Generation == generation
-
-			if record.Expired == mark {
-				continue
-			}
-
-			record.Expired = mark
-			if err := c.writeJSON(ctx, name, record); err != nil {
-				return err
+			if mark {
+				marked = append(marked, key)
 			}
 		}
 
 		return nil
 	})
 
-	slices.Sort(marked)
-
 	return marked, err
 }
+
+// quotaMarkBudget bounds how long one SetQuotaMarks holds the cache lock, which every writer
+// waits on for at most cacheLockWaitLimit.
+const quotaMarkBudget = time.Minute
 
 // duBound bounds one `rbd du` of the whole cache pool, which reads every image's object map
 // and so takes longer the more the pool holds than the store's bound on one command.

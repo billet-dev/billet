@@ -59,6 +59,11 @@ func TestARealQuotaTakesOnlyTheKeyItMarked(t *testing.T) {
 			t.Errorf("remove the quota record: %v", err)
 		}
 
+		var left refQuota
+		if found, err := c.readJSON(ctx, refQuotaKey(scope), &left); err != nil || found {
+			t.Errorf("the quota record read back: found %v, %v; want it gone", found, err)
+		}
+
 		realRemoveKeys(ctx, t, bin, cfg.CachePool, c, handles, taken, kept)
 	})
 
@@ -108,6 +113,13 @@ func TestARealQuotaTakesOnlyTheKeyItMarked(t *testing.T) {
 	marked, err := c.SetQuotaMarks(t.Context(), []string{scope}, []QuotaMark{{Key: taken, LastUsed: idle}})
 	if err != nil || !slices.Equal(marked, []string{taken}) {
 		t.Fatalf("SetQuotaMarks = %v, %v; want the taken key alone", marked, err)
+	}
+
+	for _, record := range []string{pointerKey(taken), generationKey(taken, generations[taken])} {
+		var read cachePointer
+		if found, err := c.readJSON(t.Context(), record, &read); err != nil || !found || !read.Expired {
+			t.Fatalf("record %s read back = %+v, found %v, %v; want it marked", record, read, found, err)
+		}
 	}
 
 	var keptPointer cachePointer
