@@ -696,11 +696,21 @@
       # nothing of (review of #1650): a drain owed, a changed unit, a binary upgrade,
       # and one a dry run cannot decide.
       - {name: a-keep-beside-a-drain-owed, answer: keep, owed: /var/lib/billet/node-drain-owed, predicted: drain, asked: true}
-      - {name: a-keep-beside-a-changed-unit, answer: keep, unit_changed: true, predicted: restart, asked: true}
-      - {name: no-change-beside-a-changed-unit, preview_changed: false, unit_changed: true, predicted: restart, asked: false}
-      - {name: a-keep-beside-a-binary-upgrade, answer: keep, upgrade: true, candidate_on_target: true, predicted: drain, asked: true}
-      - {name: a-keep-beside-an-undecided-upgrade, answer: keep, candidate_on_target: false, predicted: could not tell, asked: true}
+      - {name: a-keep-beside-a-changed-unit, answer: keep, unit_changed: true, predicted: drain, asked: true}
+      - {name: a-keep-beside-a-changed-unit-on-a-node-that-hands-off, answer: keep, unit_changed: true, stop: handoff, predicted: restart, asked: true}
+      - {name: no-change-beside-a-changed-environment, preview_changed: false, environment: true, predicted: drain, asked: false}
+      - {name: a-keep-beside-a-binary-upgrade, answer: keep, upgrade: true, predicted: drain, asked: true}
+      - {name: a-keep-beside-an-undecided-upgrade, answer: keep, upgrade_unknown: true, predicted: could not tell, asked: true}
+      - {name: a-drain-owed-beside-an-undecided-upgrade, answer: keep, owed: /var/lib/billet/node-drain-owed, upgrade_unknown: true, predicted: drain, asked: true}
       - {name: a-restart-beside-a-changed-unit, answer: restart, unit_changed: true, predicted: drain, asked: true}
+      - {name: a-keep-beside-a-network-that-needs-a-drain, answer: keep, network: true, predicted: drain, asked: true}
+      - {name: a-keep-beside-a-planned-endpoint-migration, answer: keep, endpoint: true, predicted: drain, asked: true}
+      - {name: a-keep-beside-a-drain-request-left, answer: keep, request: true, predicted: drain, asked: true}
+      - {name: a-keep-on-a-node-that-hands-off, answer: keep, stop: handoff, predicted: no drain, asked: true}
+      # A NODE THIS CONVERGE WILL NOT RUN is drained only if it runs; the gate host
+      # runs none, and a node prepared for `billet join` is not the role's to stop.
+      - {name: a-node-that-will-not-run-and-is-not-running, should_run: false, predicted: no drain, asked: false}
+      - {name: a-node-prepared-for-a-join, should_run: false, prepare_only: true, predicted: no drain, asked: false}
   tasks:
     - name: Create the case directory
       ansible.builtin.tempfile:

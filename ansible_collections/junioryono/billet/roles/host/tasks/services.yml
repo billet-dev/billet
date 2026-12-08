@@ -1021,9 +1021,7 @@
 
 - name: Predict, in a dry run, what the converge does to the node
   ansible.builtin.import_tasks: node-drain-prediction.yml
-  when:
-    - ansible_check_mode
-    - billet_node_should_run
+  when: ansible_check_mode
 
 # THE ENDPOINT MIGRATION, in place of the ordinary restart: the command judges
 # afresh whether the running node dials the installed endpoint and, when it

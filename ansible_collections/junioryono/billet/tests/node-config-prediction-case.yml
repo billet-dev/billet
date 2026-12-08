@@ -7,7 +7,14 @@
   ansible.builtin.file:
     path: "{{ billet_gate_prediction_root.path }}/{{ item }}"
     state: absent
-  loop: [calls, asked-stdin]
+  loop: [calls, asked-stdin, drain-request]
+
+- name: Leave a drain request on the node's stop where the case says
+  ansible.builtin.copy:
+    dest: "{{ billet_gate_prediction_root.path }}/drain-request"
+    content: "drain\n"
+    mode: "0644"
+  when: billet_gate_prediction_case.request | default(false)
 
 - name: Name the answer the case's answerer gives
   ansible.builtin.copy:
@@ -29,14 +36,21 @@
               billet_ending_become: false
               billet_config_preview:
                 changed: {{ billet_gate_prediction_case.preview_changed | default(true) | bool | lower }}
-              billet_node_should_run: true
+              billet_node_should_run: {{ billet_gate_prediction_case.should_run | default(true) | bool | lower }}
+              billet_node_prepare_only: {{ billet_gate_prediction_case.prepare_only | default(false) | bool | lower }}
+              billet_network_requires_drain: {{ billet_gate_prediction_case.network | default(false) | bool | lower }}
+              billet_endpoint_planned: {{ billet_gate_prediction_case.endpoint | default(false) | bool | lower }}
+              billet_previous_config: {{ {'node': {'stop': billet_gate_prediction_case.stop | default('')}} | to_json }}
+              billet_node_drain_request: "{{ billet_gate_prediction_root.path }}/drain-request"
+              billet_server_environment: {{ {'BILLET_X': '1'} if billet_gate_prediction_case.environment | default(false) else {} }}
+              billet_server_environment_install: {{ {'changed': billet_gate_prediction_case.environment | default(false)} | to_json }}
               billet_exclusion_answerer: "{{ (billet_gate_prediction_root.path ~ '/billet') if billet_gate_prediction_case.answerer | default(true) else '' }}"
               billet_ordinary_config_path: "{{ billet_gate_prediction_root.path }}/etc/billet.yaml"
               billet_effective_config: {{ billet_gate_prediction_rendering | to_json }}
               billet_node_drain_owed_dir: "{{ billet_gate_prediction_case.owed | default('') }}"
               billet_unit_templates_by_unit: {{ {'billet-node.service': {'changed': billet_gate_prediction_case.unit_changed | default(false)}} | to_json }}
               billet_binary_upgrade: {{ billet_gate_prediction_case.upgrade | default(false) | bool | lower }}
-              billet_candidate_on_target: {{ billet_gate_prediction_case.candidate_on_target | default(true) | bool | lower }}
+              billet_binary_decision_unknown: {{ billet_gate_prediction_case.upgrade_unknown | default(false) | bool | lower }}
 
           - name: Ask billet through the production task file
             ansible.builtin.include_role:

@@ -478,9 +478,10 @@ func TestNoRunningNodeReadsTheBackupBlock(t *testing.T) {
 }
 
 // THE ROLE SAYS ITS PREDICTION WHERE IT DECIDES THE RESTART (#1650): services.yml
-// imports node-drain-prediction.yml in a dry run, before the ordinary restart's
-// import, so the scenario that drives the prediction file drives what a converge
-// runs. A prediction no task imports would say nothing in a dry run.
+// imports node-drain-prediction.yml in every dry run, a node that will not run
+// included, before the endpoint migration and the ordinary restart, so the
+// scenario that drives the prediction file drives what a converge runs. A
+// prediction no task imports, or one gated on more, would say nothing.
 func TestTheRolesDryRunSaysWhatTheConvergeDoesToTheNode(t *testing.T) {
 	raw, err := os.ReadFile("../../../ansible_collections/junioryono/billet/roles/host/tasks/services.yml")
 	if err != nil {
@@ -503,15 +504,15 @@ func TestTheRolesDryRunSaysWhatTheConvergeDoesToTheNode(t *testing.T) {
 	}
 
 	predict, task := at("node-drain-prediction.yml")
+	migrate, _ := at("endpoint-migration.yml")
 	restart, _ := at("node-restart.yml")
 
-	if predict < 0 || restart < 0 || predict > restart {
-		t.Fatalf("services.yml imports the prediction at %d and the restart at %d, want the prediction first", predict,
-			restart)
+	if predict < 0 || migrate < 0 || restart < 0 || predict > migrate || predict > restart {
+		t.Fatalf("services.yml imports the prediction at %d, the endpoint migration at %d and the restart at %d, "+
+			"want the prediction first", predict, migrate, restart)
 	}
 
-	when, ok := task["when"].([]any)
-	if !ok || !slices.Contains(when, any("ansible_check_mode")) {
-		t.Errorf("the prediction's import runs when %v, want only in a dry run", task["when"])
+	if task["when"] != "ansible_check_mode" {
+		t.Errorf("the prediction's import runs when %v, want in every dry run and nothing else", task["when"])
 	}
 }
