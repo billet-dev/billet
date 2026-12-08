@@ -177,6 +177,78 @@ func (q *Queries) ListAlertMarks(ctx context.Context, since string) ([]ListAlert
 	return items, nil
 }
 
+const listAlertNoticesPage = `-- name: ListAlertNoticesPage :many
+SELECT o.id, o.rule_name, o.lease_id, o.alert_condition, o.state, o.created_at, o.settled_at,
+       COALESCE(h.repo, '') AS repo
+  FROM alert_outbox o
+  LEFT JOIN job_history h ON h.lease_id = o.lease_id
+ WHERE o.created_at <= CAST($1 AS TEXT)
+   AND NOT (o.created_at = CAST($2 AS TEXT) AND o.id >= CAST($3 AS TEXT))
+ ORDER BY o.created_at DESC, o.id DESC
+ LIMIT CAST($4 AS BIGINT)
+`
+
+type ListAlertNoticesPageParams struct {
+	Upto         string
+	AfterCreated string
+	AfterID      string
+	MaxRows      int64
+}
+
+type ListAlertNoticesPageRow struct {
+	ID             string
+	RuleName       string
+	LeaseID        string
+	AlertCondition string
+	State          string
+	CreatedAt      string
+	SettledAt      string
+	Repo           string
+}
+
+// One page of the outbox's notice rows (one a destination), newest first, at or before @upto
+// and after the cursor (@after_created, @after_id), the last row of the page before; the
+// first page passes a time past every row's as @upto and an empty cursor. Each row carries
+// the repository of the job it is about, which the control plane's API admits it by, empty
+// for a lease the ledger holds no job for. THE CURSOR IS A RANGE, NOT AN OR, so
+// alert_outbox_created_idx is scanned from the cursor down.
+func (q *Queries) ListAlertNoticesPage(ctx context.Context, arg ListAlertNoticesPageParams) ([]ListAlertNoticesPageRow, error) {
+	rows, err := q.db.QueryContext(ctx, listAlertNoticesPage,
+		arg.Upto,
+		arg.AfterCreated,
+		arg.AfterID,
+		arg.MaxRows,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListAlertNoticesPageRow
+	for rows.Next() {
+		var i ListAlertNoticesPageRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.RuleName,
+			&i.LeaseID,
+			&i.AlertCondition,
+			&i.State,
+			&i.CreatedAt,
+			&i.SettledAt,
+			&i.Repo,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listAlertRules = `-- name: ListAlertRules :many
 SELECT name, first_seen_at, muted_until, muted_by FROM alert_rules ORDER BY name
 `
@@ -673,10 +745,18 @@ func (q *Queries) PruneAlertMarks(ctx context.Context, before string) error {
 }
 
 const pruneAlertNotices = `-- name: PruneAlertNotices :exec
-DELETE FROM alert_outbox WHERE state != 'pending' AND settled_at < $1
+DELETE FROM alert_outbox AS d
+ WHERE d.state != 'pending' AND d.settled_at < $1
+   AND NOT EXISTS (
+       SELECT 1 FROM alert_outbox s
+        WHERE s.rule_name = d.rule_name AND s.lease_id = d.lease_id AND s.alert_condition = d.alert_condition
+          AND (s.state = 'pending' OR s.settled_at >= $1))
 `
 
-// Forget settled notices. One still owed is kept: it has not been given up on.
+// Forget settled notices. One still owed is kept: it has not been given up on. A notice is
+// one row a destination, and is forgotten whole, once every destination's row is settled
+// before @before: forgetting one destination's row and keeping another's would leave the
+// notice said in a state only some of its destinations held.
 func (q *Queries) PruneAlertNotices(ctx context.Context, before string) error {
 	_, err := q.db.ExecContext(ctx, pruneAlertNotices, before)
 	return err

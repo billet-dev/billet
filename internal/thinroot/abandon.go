@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"slices"
+	"strings"
 
 	"github.com/junioryono/billet/internal/thinpool"
 )
@@ -24,15 +26,21 @@ type Abandoned struct {
 	Volumes []string
 	// Fallback is whether a record of launches made in the store was removed.
 	Fallback bool
+	// Kept is the origins owed a release in a store that is not this node's (#1503), which
+	// keep the pool from being ended until a node with that store releases them or an
+	// operator forgets them.
+	Kept []OriginRecord
 }
 
 // Abandon ends a root pool whose drive is gone for good (#1579), on a node that is
 // stopped and drained. Under the volumes' lock gone proves the drive gone; then every
-// origin the registry records, and every one under the node's prefix it does not name,
-// is released in the store, each answered; only once every release is answered are the
-// root disks' records, the origins' and the record of launches made in the store
-// forgotten, durably, the volumes' first, since an origin's record is refused while a
-// volume names it.
+// origin the node made that its store holds now (the registry's, the ones owed a release,
+// and the ones under its prefix nothing records) is released there, each answered; only
+// once every release is answered are the root disks' records, the origins' and the record
+// of launches made in the store forgotten, durably, the volumes' first, since an origin's
+// record is refused while a volume names it. An origin of another store, or of one that
+// cannot be told, is never released here (#1503): it is kept, owed its release, and the
+// pool is not ended while one is (ErrOriginsElsewhere).
 //
 // ANYTHING NOT ANSWERED FORGETS NOTHING: a release that fails, a listing that fails, a
 // drive not proved gone. Run again, it releases what is left, since a release is
@@ -81,9 +89,35 @@ func Abandon(ctx context.Context, log *slog.Logger, store Store, dir, prefix str
 			ErrUndiscarded, len(live), live)
 	}
 
+	// WHERE EACH ORIGIN IS, ASKED BEFORE ANYTHING IS RELEASED (#1503): one this node's store
+	// holds is released there; one of another store, or of one that cannot be told, is never
+	// released by name here, where it is not, and stays owed its release. A record, a store's
+	// id or a listing that cannot be read forgets nothing.
+	records, err := readOriginStores(dir)
+	if err != nil {
+		return Abandoned{}, err
+	}
+
+	now, err := store.StoreID(ctx)
+	if err != nil {
+		return Abandoned{}, fmt.Errorf("thinroot: name this node's store, so nothing was released: %w", err)
+	}
+
+	listed, err := store.Origins(ctx, prefix)
+	if err != nil {
+		return Abandoned{}, fmt.Errorf("thinroot: list the origins under %s, so nothing was released: %w", prefix, err)
+	}
+
+	here := func(name string) bool {
+		r, ok := records[name]
+
+		return (ok && r.Store == now) || ((!ok || r.Store == "") && slices.Contains(listed, name))
+	}
+
 	var (
 		done     Abandoned
 		failures []error
+		release  []string
 	)
 
 	recorded := map[string]bool{}
@@ -91,18 +125,27 @@ func Abandon(ctx context.Context, log *slog.Logger, store Store, dir, prefix str
 	for _, o := range reg.Origins() {
 		recorded[o.Name] = true
 
-		if err := store.ReleaseOrigin(ctx, o.Name); err != nil {
-			failures = append(failures, fmt.Errorf("release origin %s: %w", o.Name, err))
+		if here(o.Name) {
+			release = append(release, o.Name)
+		}
+	}
+
+	for _, r := range keptOrigins(reg, records) {
+		recorded[r.Name] = true
+
+		if here(r.Name) {
+			release = append(release, r.Name)
+		}
+	}
+
+	for _, name := range release {
+		if err := store.ReleaseOrigin(ctx, name); err != nil {
+			failures = append(failures, fmt.Errorf("release origin %s: %w", name, err))
 
 			continue
 		}
 
-		done.Origins = append(done.Origins, o.Name)
-	}
-
-	listed, err := store.Origins(ctx, prefix)
-	if err != nil {
-		failures = append(failures, fmt.Errorf("list the origins under %s: %w", prefix, err))
+		done.Origins = append(done.Origins, name)
 	}
 
 	for _, name := range listed {
@@ -124,6 +167,18 @@ func Abandon(ctx context.Context, log *slog.Logger, store Store, dir, prefix str
 			errors.Join(failures...))
 	}
 
+	// AND THE RELEASES ANSWERED IN THE STORE ASKED: a configuration replaced meanwhile may
+	// have sent them elsewhere.
+	after, err := store.StoreID(ctx)
+	if err == nil && after != now {
+		err = fmt.Errorf("it is %s now, not %s", after, now)
+	}
+
+	if err != nil {
+		return done, fmt.Errorf("thinroot: this node's store could not be named again, or changed, while its "+
+			"origins were released, so nothing was forgotten; abandon again: %w", err)
+	}
+
 	// AND STILL GONE, after the store's calls, before anything is forgotten.
 	if err := gone(ctx); err != nil {
 		return done, fmt.Errorf("thinroot: the origins are released and nothing was forgotten: %w", err)
@@ -137,10 +192,51 @@ func Abandon(ctx context.Context, log *slog.Logger, store Store, dir, prefix str
 		done.Volumes = append(done.Volumes, v.Name)
 	}
 
+	// AN ORIGIN RELEASED IS FORGOTTEN, ITS RECORD WITH IT; one of another store is kept,
+	// its record written before the registry forgets it.
+	released := map[string]bool{}
+	for _, name := range done.Origins {
+		released[name] = true
+	}
+
 	for _, o := range reg.Origins() {
+		if !released[o.Name] {
+			r := records[o.Name]
+			records[o.Name] = OriginRecord{Name: o.Name, Generation: o.Generation, Store: r.Store}
+
+			if err := writeOriginStores(dir, records); err != nil {
+				return done, fmt.Errorf("thinroot: keep origin %s: %w", o.Name, err)
+			}
+		}
+
 		if err := reg.ForgetOrigin(o.Name); err != nil {
 			return done, fmt.Errorf("thinroot: forget origin %s: %w", o.Name, err)
 		}
+	}
+
+	for name := range released {
+		delete(records, name)
+	}
+
+	if err := writeOriginStores(dir, records); err != nil {
+		return done, fmt.Errorf("thinroot: forget the released origins' records: %w", err)
+	}
+
+	// KEPT FOR ANOTHER STORE, THE POOL IS NOT ENDED: the node's start refuses while they are
+	// owed, and abandon again finishes once a node with that store released them or an
+	// operator forgot them.
+	if kept := keptOrigins(reg, records); len(kept) > 0 {
+		names := make([]string, 0, len(kept))
+		for _, r := range kept {
+			names = append(names, r.Name+" in "+displayStore(r.Store))
+		}
+
+		done.Kept = kept
+
+		return done, fmt.Errorf("%w: %d origin(s) are owed a release in a store that is not this node's (%s); "+
+			"release them from a node configured with that store, or, once you have removed them there by hand or "+
+			"know the store is gone, `billet node thin-pool forget-origin <name>`, then abandon again",
+			ErrOriginsElsewhere, len(kept), strings.Join(names, ", "))
 	}
 
 	// THE RECORD OF LAUNCHES MADE IN THE STORE IS THE POOL'S TOO, readable or not.
@@ -150,6 +246,12 @@ func Abandon(ctx context.Context, log *slog.Logger, store Store, dir, prefix str
 	}
 
 	done.Fallback = statErr == nil
+
+	// AND WHICH POOL THE REGISTRY DESCRIBED (#1496), last, everything it described forgotten:
+	// the next pool `thin-pool init` makes binds anew.
+	if err := forgetPoolIdentity(dir); err != nil {
+		return done, err
+	}
 
 	return done, nil
 }

@@ -29,6 +29,7 @@ func TestTheCheckNamesTheMappingsNoJobHolds(t *testing.T) {
 
 	report := ceph.MappingReport{Mappings: []ceph.KernelMapping{
 		{Pool: "billet-cache", Name: "billet-c5dd400d12e011d8c985f37afbe4e0ca", State: ceph.MappingRootDisk},
+		{Pool: "billet-cache", Name: "billet-origin-098017fd455153dd-4c5a75dd2df13446a0403005", State: ceph.MappingOrigin},
 		{Pool: "billet-cache", Name: "cache-v-1792178999-f11661bb00919aa6541bada0", State: ceph.MappingInSession},
 		{Pool: "billet-cache", Name: "cache-v-1791016000-000000000000000000000001", State: ceph.MappingUnaccounted},
 		{Pool: "billet-cache", Name: "cache-v-1791016000-000000000000000000000002", State: ceph.MappingUnaccounted},
@@ -37,8 +38,9 @@ func TestTheCheckNamesTheMappingsNoJobHolds(t *testing.T) {
 	out := mappingCheckOutput(report, nil)
 
 	for _, want := range []string{
-		"4 kernel mapping(s) here",
+		"5 kernel mapping(s) here",
 		"1 guest root disk(s)",
+		"1 origin clone(s) the root pool's volumes read",
 		"1 cache volume(s) a cache session names",
 		"2 cache volume(s) no cache session names",
 		"billet-cache/cache-v-1791016000-000000000000000000000001",

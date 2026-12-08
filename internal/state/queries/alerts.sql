@@ -154,13 +154,37 @@ SELECT rule_name, destination, lease_id, alert_condition, last_error, settled_at
  ORDER BY settled_at DESC, id
  LIMIT CAST(@max_rows AS BIGINT);
 
+-- name: ListAlertNoticesPage :many
+-- One page of the outbox's notice rows (one a destination), newest first, at or before @upto
+-- and after the cursor (@after_created, @after_id), the last row of the page before; the
+-- first page passes a time past every row's as @upto and an empty cursor. Each row carries
+-- the repository of the job it is about, which the control plane's API admits it by, empty
+-- for a lease the ledger holds no job for. THE CURSOR IS A RANGE, NOT AN OR, so
+-- alert_outbox_created_idx is scanned from the cursor down.
+SELECT o.id, o.rule_name, o.lease_id, o.alert_condition, o.state, o.created_at, o.settled_at,
+       COALESCE(h.repo, '') AS repo
+  FROM alert_outbox o
+  LEFT JOIN job_history h ON h.lease_id = o.lease_id
+ WHERE o.created_at <= CAST(@upto AS TEXT)
+   AND NOT (o.created_at = CAST(@after_created AS TEXT) AND o.id >= CAST(@after_id AS TEXT))
+ ORDER BY o.created_at DESC, o.id DESC
+ LIMIT CAST(@max_rows AS BIGINT);
+
 -- name: PruneAlertMarks :exec
 -- Forget judgements older than any job the loop still reads.
 DELETE FROM alert_marks WHERE decided_at < @before;
 
 -- name: PruneAlertNotices :exec
--- Forget settled notices. One still owed is kept: it has not been given up on.
-DELETE FROM alert_outbox WHERE state != 'pending' AND settled_at < @before;
+-- Forget settled notices. One still owed is kept: it has not been given up on. A notice is
+-- one row a destination, and is forgotten whole, once every destination's row is settled
+-- before @before: forgetting one destination's row and keeping another's would leave the
+-- notice said in a state only some of its destinations held.
+DELETE FROM alert_outbox AS d
+ WHERE d.state != 'pending' AND d.settled_at < @before
+   AND NOT EXISTS (
+       SELECT 1 FROM alert_outbox s
+        WHERE s.rule_name = d.rule_name AND s.lease_id = d.lease_id AND s.alert_condition = d.alert_condition
+          AND (s.state = 'pending' OR s.settled_at >= @before));
 
 -- name: PruneAlertStreaks :exec
 -- Forget a job nobody has run in a long while; a streak of that age says nothing. A
