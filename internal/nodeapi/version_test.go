@@ -252,6 +252,11 @@ func TestBarrierVersionsAgree(t *testing.T) {
 			"two would be placed a build naming registries it refuses unread", VersionBuildRegistries,
 			alloc.RegistriesGoldenWireVersion)
 	}
+	if VersionSuspendHolders != alloc.SuspendHoldersWireVersion {
+		t.Errorf("nodeapi.VersionSuspendHolders = %d, alloc.SuspendHoldersWireVersion = %d: a host between the two "+
+			"would be asked a suspend ending its holders it reads as one that does not", VersionSuspendHolders,
+			alloc.SuspendHoldersWireVersion)
+	}
 	if VersionWorkspaceSetup != alloc.BaseWorkspaceWireVersion {
 		t.Errorf("nodeapi.VersionWorkspaceSetup = %d, alloc.BaseWorkspaceWireVersion = %d: a host between the two "+
 			"would be placed a create from the base golden whose setup it drops unread", VersionWorkspaceSetup,

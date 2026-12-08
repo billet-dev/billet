@@ -16,6 +16,28 @@
       ]
     },
     "aborted": true,
+    "holders": {
+      "named": [
+        {
+          "pid": 1532331712,
+          "user": "WorkspaceResult.holders.named[0].user",
+          "command": "WorkspaceResult.holders.named[0].command",
+          "path": "WorkspaceResult.holders.named[0].path"
+        }
+      ],
+      "more": 1194718222
+    },
+    "ended_holders": {
+      "named": [
+        {
+          "pid": 403428860,
+          "user": "WorkspaceResult.ended_holders.named[0].user",
+          "command": "WorkspaceResult.ended_holders.named[0].command",
+          "path": "WorkspaceResult.ended_holders.named[0].path"
+        }
+      ],
+      "more": 1101924977
+    },
     "golden_revision": 1940221660,
     "evidence": {
       "deployment": "WorkspaceResult.evidence.deployment",
@@ -104,6 +126,28 @@
       "refused": [
         "WorkspaceResult.hold.refused[0]"
       ]
+    },
+    "holders": {
+      "named": [
+        {
+          "pid": 1532331712,
+          "user": "WorkspaceResult.holders.named[0].user",
+          "command": "WorkspaceResult.holders.named[0].command",
+          "path": "WorkspaceResult.holders.named[0].path"
+        }
+      ],
+      "more": 1194718222
+    },
+    "ended_holders": {
+      "named": [
+        {
+          "pid": 403428860,
+          "user": "WorkspaceResult.ended_holders.named[0].user",
+          "command": "WorkspaceResult.ended_holders.named[0].command",
+          "path": "WorkspaceResult.ended_holders.named[0].path"
+        }
+      ],
+      "more": 1101924977
     },
     "absent": true,
     "golden_revision": 1940221660,
@@ -195,6 +239,28 @@
         "WorkspaceResult.hold.refused[0]"
       ]
     },
+    "holders": {
+      "named": [
+        {
+          "pid": 1532331712,
+          "user": "WorkspaceResult.holders.named[0].user",
+          "command": "WorkspaceResult.holders.named[0].command",
+          "path": "WorkspaceResult.holders.named[0].path"
+        }
+      ],
+      "more": 1194718222
+    },
+    "ended_holders": {
+      "named": [
+        {
+          "pid": 403428860,
+          "user": "WorkspaceResult.ended_holders.named[0].user",
+          "command": "WorkspaceResult.ended_holders.named[0].command",
+          "path": "WorkspaceResult.ended_holders.named[0].path"
+        }
+      ],
+      "more": 1101924977
+    },
     "golden_revision": 1940221660,
     "evidence": {
       "deployment": "WorkspaceResult.evidence.deployment",
@@ -284,6 +350,28 @@
       "refused": [
         "WorkspaceResult.hold.refused[0]"
       ]
+    },
+    "holders": {
+      "named": [
+        {
+          "pid": 1532331712,
+          "user": "WorkspaceResult.holders.named[0].user",
+          "command": "WorkspaceResult.holders.named[0].command",
+          "path": "WorkspaceResult.holders.named[0].path"
+        }
+      ],
+      "more": 1194718222
+    },
+    "ended_holders": {
+      "named": [
+        {
+          "pid": 403428860,
+          "user": "WorkspaceResult.ended_holders.named[0].user",
+          "command": "WorkspaceResult.ended_holders.named[0].command",
+          "path": "WorkspaceResult.ended_holders.named[0].path"
+        }
+      ],
+      "more": 1101924977
     },
     "golden_revision": 1940221660,
     "evidence": {
@@ -375,6 +463,28 @@
         "WorkspaceResult.hold.refused[0]"
       ]
     },
+    "holders": {
+      "named": [
+        {
+          "pid": 1532331712,
+          "user": "WorkspaceResult.holders.named[0].user",
+          "command": "WorkspaceResult.holders.named[0].command",
+          "path": "WorkspaceResult.holders.named[0].path"
+        }
+      ],
+      "more": 1194718222
+    },
+    "ended_holders": {
+      "named": [
+        {
+          "pid": 403428860,
+          "user": "WorkspaceResult.ended_holders.named[0].user",
+          "command": "WorkspaceResult.ended_holders.named[0].command",
+          "path": "WorkspaceResult.ended_holders.named[0].path"
+        }
+      ],
+      "more": 1101924977
+    },
     "golden_revision": 1940221660,
     "evidence": {
       "deployment": "WorkspaceResult.evidence.deployment",
@@ -464,6 +574,28 @@
       "refused": [
         "WorkspaceResult.hold.refused[0]"
       ]
+    },
+    "holders": {
+      "named": [
+        {
+          "pid": 1532331712,
+          "user": "WorkspaceResult.holders.named[0].user",
+          "command": "WorkspaceResult.holders.named[0].command",
+          "path": "WorkspaceResult.holders.named[0].path"
+        }
+      ],
+      "more": 1194718222
+    },
+    "ended_holders": {
+      "named": [
+        {
+          "pid": 403428860,
+          "user": "WorkspaceResult.ended_holders.named[0].user",
+          "command": "WorkspaceResult.ended_holders.named[0].command",
+          "path": "WorkspaceResult.ended_holders.named[0].path"
+        }
+      ],
+      "more": 1101924977
     },
     "golden_revision": 1940221660,
     "evidence": {
@@ -555,6 +687,28 @@
         "WorkspaceResult.hold.refused[0]"
       ]
     },
+    "holders": {
+      "named": [
+        {
+          "pid": 1532331712,
+          "user": "WorkspaceResult.holders.named[0].user",
+          "command": "WorkspaceResult.holders.named[0].command",
+          "path": "WorkspaceResult.holders.named[0].path"
+        }
+      ],
+      "more": 1194718222
+    },
+    "ended_holders": {
+      "named": [
+        {
+          "pid": 403428860,
+          "user": "WorkspaceResult.ended_holders.named[0].user",
+          "command": "WorkspaceResult.ended_holders.named[0].command",
+          "path": "WorkspaceResult.ended_holders.named[0].path"
+        }
+      ],
+      "more": 1101924977
+    },
     "golden_revision": 1940221660,
     "evidence": {
       "deployment": "WorkspaceResult.evidence.deployment",
@@ -644,6 +798,28 @@
       "refused": [
         "WorkspaceResult.hold.refused[0]"
       ]
+    },
+    "holders": {
+      "named": [
+        {
+          "pid": 1532331712,
+          "user": "WorkspaceResult.holders.named[0].user",
+          "command": "WorkspaceResult.holders.named[0].command",
+          "path": "WorkspaceResult.holders.named[0].path"
+        }
+      ],
+      "more": 1194718222
+    },
+    "ended_holders": {
+      "named": [
+        {
+          "pid": 403428860,
+          "user": "WorkspaceResult.ended_holders.named[0].user",
+          "command": "WorkspaceResult.ended_holders.named[0].command",
+          "path": "WorkspaceResult.ended_holders.named[0].path"
+        }
+      ],
+      "more": 1101924977
     },
     "golden_revision": 1940221660,
     "evidence": {
@@ -735,6 +911,28 @@
         "WorkspaceResult.hold.refused[0]"
       ]
     },
+    "holders": {
+      "named": [
+        {
+          "pid": 1532331712,
+          "user": "WorkspaceResult.holders.named[0].user",
+          "command": "WorkspaceResult.holders.named[0].command",
+          "path": "WorkspaceResult.holders.named[0].path"
+        }
+      ],
+      "more": 1194718222
+    },
+    "ended_holders": {
+      "named": [
+        {
+          "pid": 403428860,
+          "user": "WorkspaceResult.ended_holders.named[0].user",
+          "command": "WorkspaceResult.ended_holders.named[0].command",
+          "path": "WorkspaceResult.ended_holders.named[0].path"
+        }
+      ],
+      "more": 1101924977
+    },
     "golden_revision": 1940221660,
     "evidence": {
       "deployment": "WorkspaceResult.evidence.deployment",
@@ -825,6 +1023,28 @@
         "WorkspaceResult.hold.refused[0]"
       ]
     },
+    "holders": {
+      "named": [
+        {
+          "pid": 1532331712,
+          "user": "WorkspaceResult.holders.named[0].user",
+          "command": "WorkspaceResult.holders.named[0].command",
+          "path": "WorkspaceResult.holders.named[0].path"
+        }
+      ],
+      "more": 1194718222
+    },
+    "ended_holders": {
+      "named": [
+        {
+          "pid": 403428860,
+          "user": "WorkspaceResult.ended_holders.named[0].user",
+          "command": "WorkspaceResult.ended_holders.named[0].command",
+          "path": "WorkspaceResult.ended_holders.named[0].path"
+        }
+      ],
+      "more": 1101924977
+    },
     "golden_revision": 1940221660,
     "found": true,
     "evidence": {
@@ -914,6 +1134,28 @@
       "refused": [
         "WorkspaceResult.hold.refused[0]"
       ]
+    },
+    "holders": {
+      "named": [
+        {
+          "pid": 1532331712,
+          "user": "WorkspaceResult.holders.named[0].user",
+          "command": "WorkspaceResult.holders.named[0].command",
+          "path": "WorkspaceResult.holders.named[0].path"
+        }
+      ],
+      "more": 1194718222
+    },
+    "ended_holders": {
+      "named": [
+        {
+          "pid": 403428860,
+          "user": "WorkspaceResult.ended_holders.named[0].user",
+          "command": "WorkspaceResult.ended_holders.named[0].command",
+          "path": "WorkspaceResult.ended_holders.named[0].path"
+        }
+      ],
+      "more": 1101924977
     },
     "golden_too_old": true,
     "golden_revision": 1940221660,
@@ -1006,6 +1248,28 @@
       ],
       "refused_incomplete": true
     },
+    "holders": {
+      "named": [
+        {
+          "pid": 1532331712,
+          "user": "WorkspaceResult.holders.named[0].user",
+          "command": "WorkspaceResult.holders.named[0].command",
+          "path": "WorkspaceResult.holders.named[0].path"
+        }
+      ],
+      "more": 1194718222
+    },
+    "ended_holders": {
+      "named": [
+        {
+          "pid": 403428860,
+          "user": "WorkspaceResult.ended_holders.named[0].user",
+          "command": "WorkspaceResult.ended_holders.named[0].command",
+          "path": "WorkspaceResult.ended_holders.named[0].path"
+        }
+      ],
+      "more": 1101924977
+    },
     "golden_revision": 1940221660,
     "evidence": {
       "deployment": "WorkspaceResult.evidence.deployment",
@@ -1096,6 +1360,28 @@
         "WorkspaceResult.hold.refused[0]"
       ]
     },
+    "holders": {
+      "named": [
+        {
+          "pid": 1532331712,
+          "user": "WorkspaceResult.holders.named[0].user",
+          "command": "WorkspaceResult.holders.named[0].command",
+          "path": "WorkspaceResult.holders.named[0].path"
+        }
+      ],
+      "more": 1194718222
+    },
+    "ended_holders": {
+      "named": [
+        {
+          "pid": 403428860,
+          "user": "WorkspaceResult.ended_holders.named[0].user",
+          "command": "WorkspaceResult.ended_holders.named[0].command",
+          "path": "WorkspaceResult.ended_holders.named[0].path"
+        }
+      ],
+      "more": 1101924977
+    },
     "golden_revision": 1940221660,
     "evidence": {
       "deployment": "WorkspaceResult.evidence.deployment",
@@ -1184,6 +1470,28 @@
       "refused": [
         "WorkspaceResult.hold.refused[0]"
       ]
+    },
+    "holders": {
+      "named": [
+        {
+          "pid": 1532331712,
+          "user": "WorkspaceResult.holders.named[0].user",
+          "command": "WorkspaceResult.holders.named[0].command",
+          "path": "WorkspaceResult.holders.named[0].path"
+        }
+      ],
+      "more": 1194718222
+    },
+    "ended_holders": {
+      "named": [
+        {
+          "pid": 403428860,
+          "user": "WorkspaceResult.ended_holders.named[0].user",
+          "command": "WorkspaceResult.ended_holders.named[0].command",
+          "path": "WorkspaceResult.ended_holders.named[0].path"
+        }
+      ],
+      "more": 1101924977
     },
     "golden_revision": 1940221660,
     "evidence": {
@@ -1274,6 +1582,28 @@
       "refused": [
         "WorkspaceResult.hold.refused[0]"
       ]
+    },
+    "holders": {
+      "named": [
+        {
+          "pid": 1532331712,
+          "user": "WorkspaceResult.holders.named[0].user",
+          "command": "WorkspaceResult.holders.named[0].command",
+          "path": "WorkspaceResult.holders.named[0].path"
+        }
+      ],
+      "more": 1194718222
+    },
+    "ended_holders": {
+      "named": [
+        {
+          "pid": 403428860,
+          "user": "WorkspaceResult.ended_holders.named[0].user",
+          "command": "WorkspaceResult.ended_holders.named[0].command",
+          "path": "WorkspaceResult.ended_holders.named[0].path"
+        }
+      ],
+      "more": 1101924977
     },
     "golden_revision": 1940221660,
     "evidence": {
@@ -1366,6 +1696,28 @@
       ]
     },
     "not_attempted": true,
+    "holders": {
+      "named": [
+        {
+          "pid": 1532331712,
+          "user": "WorkspaceResult.holders.named[0].user",
+          "command": "WorkspaceResult.holders.named[0].command",
+          "path": "WorkspaceResult.holders.named[0].path"
+        }
+      ],
+      "more": 1194718222
+    },
+    "ended_holders": {
+      "named": [
+        {
+          "pid": 403428860,
+          "user": "WorkspaceResult.ended_holders.named[0].user",
+          "command": "WorkspaceResult.ended_holders.named[0].command",
+          "path": "WorkspaceResult.ended_holders.named[0].path"
+        }
+      ],
+      "more": 1101924977
+    },
     "golden_revision": 1940221660,
     "evidence": {
       "deployment": "WorkspaceResult.evidence.deployment",
@@ -1456,6 +1808,28 @@
       ]
     },
     "nothing_started": true,
+    "holders": {
+      "named": [
+        {
+          "pid": 1532331712,
+          "user": "WorkspaceResult.holders.named[0].user",
+          "command": "WorkspaceResult.holders.named[0].command",
+          "path": "WorkspaceResult.holders.named[0].path"
+        }
+      ],
+      "more": 1194718222
+    },
+    "ended_holders": {
+      "named": [
+        {
+          "pid": 403428860,
+          "user": "WorkspaceResult.ended_holders.named[0].user",
+          "command": "WorkspaceResult.ended_holders.named[0].command",
+          "path": "WorkspaceResult.ended_holders.named[0].path"
+        }
+      ],
+      "more": 1101924977
+    },
     "golden_revision": 1940221660,
     "evidence": {
       "deployment": "WorkspaceResult.evidence.deployment",
@@ -1544,6 +1918,28 @@
       "refused": [
         "WorkspaceResult.hold.refused[0]"
       ]
+    },
+    "holders": {
+      "named": [
+        {
+          "pid": 1532331712,
+          "user": "WorkspaceResult.holders.named[0].user",
+          "command": "WorkspaceResult.holders.named[0].command",
+          "path": "WorkspaceResult.holders.named[0].path"
+        }
+      ],
+      "more": 1194718222
+    },
+    "ended_holders": {
+      "named": [
+        {
+          "pid": 403428860,
+          "user": "WorkspaceResult.ended_holders.named[0].user",
+          "command": "WorkspaceResult.ended_holders.named[0].command",
+          "path": "WorkspaceResult.ended_holders.named[0].path"
+        }
+      ],
+      "more": 1101924977
     },
     "golden_revision": 1940221660,
     "evidence": {
@@ -1635,6 +2031,28 @@
         "WorkspaceResult.hold.refused[0]"
       ]
     },
+    "holders": {
+      "named": [
+        {
+          "pid": 1532331712,
+          "user": "WorkspaceResult.holders.named[0].user",
+          "command": "WorkspaceResult.holders.named[0].command",
+          "path": "WorkspaceResult.holders.named[0].path"
+        }
+      ],
+      "more": 1194718222
+    },
+    "ended_holders": {
+      "named": [
+        {
+          "pid": 403428860,
+          "user": "WorkspaceResult.ended_holders.named[0].user",
+          "command": "WorkspaceResult.ended_holders.named[0].command",
+          "path": "WorkspaceResult.ended_holders.named[0].path"
+        }
+      ],
+      "more": 1101924977
+    },
     "golden_revision": 1940221660,
     "running": true,
     "evidence": {
@@ -1725,6 +2143,28 @@
         "WorkspaceResult.hold.refused[0]"
       ]
     },
+    "holders": {
+      "named": [
+        {
+          "pid": 1532331712,
+          "user": "WorkspaceResult.holders.named[0].user",
+          "command": "WorkspaceResult.holders.named[0].command",
+          "path": "WorkspaceResult.holders.named[0].path"
+        }
+      ],
+      "more": 1194718222
+    },
+    "ended_holders": {
+      "named": [
+        {
+          "pid": 403428860,
+          "user": "WorkspaceResult.ended_holders.named[0].user",
+          "command": "WorkspaceResult.ended_holders.named[0].command",
+          "path": "WorkspaceResult.ended_holders.named[0].path"
+        }
+      ],
+      "more": 1101924977
+    },
     "golden_revision": 1940221660,
     "evidence": {
       "deployment": "WorkspaceResult.evidence.deployment",
@@ -1814,6 +2254,28 @@
       "refused": [
         "WorkspaceResult.hold.refused[0]"
       ]
+    },
+    "holders": {
+      "named": [
+        {
+          "pid": 1532331712,
+          "user": "WorkspaceResult.holders.named[0].user",
+          "command": "WorkspaceResult.holders.named[0].command",
+          "path": "WorkspaceResult.holders.named[0].path"
+        }
+      ],
+      "more": 1194718222
+    },
+    "ended_holders": {
+      "named": [
+        {
+          "pid": 403428860,
+          "user": "WorkspaceResult.ended_holders.named[0].user",
+          "command": "WorkspaceResult.ended_holders.named[0].command",
+          "path": "WorkspaceResult.ended_holders.named[0].path"
+        }
+      ],
+      "more": 1101924977
     },
     "golden_revision": 1940221660,
     "evidence": {
@@ -1906,6 +2368,28 @@
       ]
     },
     "stopped": true,
+    "holders": {
+      "named": [
+        {
+          "pid": 1532331712,
+          "user": "WorkspaceResult.holders.named[0].user",
+          "command": "WorkspaceResult.holders.named[0].command",
+          "path": "WorkspaceResult.holders.named[0].path"
+        }
+      ],
+      "more": 1194718222
+    },
+    "ended_holders": {
+      "named": [
+        {
+          "pid": 403428860,
+          "user": "WorkspaceResult.ended_holders.named[0].user",
+          "command": "WorkspaceResult.ended_holders.named[0].command",
+          "path": "WorkspaceResult.ended_holders.named[0].path"
+        }
+      ],
+      "more": 1101924977
+    },
     "golden_revision": 1940221660,
     "evidence": {
       "deployment": "WorkspaceResult.evidence.deployment",
@@ -1994,6 +2478,28 @@
       "refused": [
         "WorkspaceResult.hold.refused[0]"
       ]
+    },
+    "holders": {
+      "named": [
+        {
+          "pid": 1532331712,
+          "user": "WorkspaceResult.holders.named[0].user",
+          "command": "WorkspaceResult.holders.named[0].command",
+          "path": "WorkspaceResult.holders.named[0].path"
+        }
+      ],
+      "more": 1194718222
+    },
+    "ended_holders": {
+      "named": [
+        {
+          "pid": 403428860,
+          "user": "WorkspaceResult.ended_holders.named[0].user",
+          "command": "WorkspaceResult.ended_holders.named[0].command",
+          "path": "WorkspaceResult.ended_holders.named[0].path"
+        }
+      ],
+      "more": 1101924977
     },
     "golden_revision": 1940221660,
     "evidence": {

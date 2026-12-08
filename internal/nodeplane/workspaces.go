@@ -266,6 +266,13 @@ func (p *Plane) WorkspaceCommand(
 	switch kind {
 	case nodeapi.CommandWorkspaceSuspend, nodeapi.CommandWorkspaceResume:
 		pend.minWire = max(pend.minWire, nodeapi.VersionSealedSuspends)
+
+		// A SUSPEND ENDING THE HOLDERS OF ITS HOME ONLY TO A PROCESS THAT ENDS THEM
+		// (VersionSuspendHolders, #514 (d)): an older one would drop the asking unread and be
+		// refused for them, whichever caller forgot to say so.
+		if body.EndHolders {
+			pend.minWire = max(pend.minWire, nodeapi.VersionSuspendHolders)
+		}
 	case nodeapi.CommandWorkspaceFork, nodeapi.CommandWorkspaceView, nodeapi.CommandWorkspaceReleaseView:
 		pend.minWire = max(pend.minWire, nodeapi.VersionWorkspaceSuspends)
 	}

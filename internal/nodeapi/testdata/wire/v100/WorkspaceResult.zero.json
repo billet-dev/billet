@@ -11,6 +11,26 @@
       ""
     ]
   },
+  "holders": {
+    "named": [
+      {
+        "pid": 0,
+        "user": "",
+        "command": "",
+        "path": ""
+      }
+    ]
+  },
+  "ended_holders": {
+    "named": [
+      {
+        "pid": 0,
+        "user": "",
+        "command": "",
+        "path": ""
+      }
+    ]
+  },
   "evidence": {
     "deployment": "",
     "builder": "",

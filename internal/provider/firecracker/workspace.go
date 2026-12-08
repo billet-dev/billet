@@ -776,14 +776,15 @@ func (p *Provider) attachWorkspaceEgress(ctx context.Context, spec provider.Spec
 
 // applyNamespaceRules puts the namespace's rules in force and proves it from the
 // kernel's listing of them: HELD, the guest reaching nothing beyond its namespace, until
-// its record says its fork was proved unique and released (#938, #1070), so a restored
-// fork's golden services reach nothing in the seconds its barrier takes, and every
-// caller, a launch, its release and a recovery, puts the same rules in force.
+// its record says its fork was proved unique and released (#938, #1070), or a resume's
+// opened (#514), so a restored fork's golden services reach nothing in the seconds its
+// barrier takes, and every caller, a launch, its release and a recovery, puts the same rules
+// in force.
 func (p *Provider) applyNamespaceRules(ctx context.Context, j jail, res resources, n workspaceNetwork,
 	in []string,
 ) error {
 	binding := n.bindingFor(res.Tap)
-	binding.Held = !res.Released || !res.Unique.proved()
+	binding.Held = (!res.Released && !resumeOpened(res)) || !res.Unique.proved()
 
 	script, err := workspacenet.NamespaceScript(binding)
 	if err != nil {
@@ -1098,8 +1099,12 @@ func (p *Provider) provedFork(instance string) error {
 	return nil
 }
 
+// resumeOpened is whether res is a resume whose guest's way out its resume opened for what it hands
+// it, before its wake records it released (#514).
+func resumeOpened(res resources) bool { return res.ResumedFrom != nil && res.ResumedFrom.Opened }
+
 // openWorkspaceNetwork puts a released fork's namespace rules in force as its record now
-// says, which opens its way out: called once its release is recorded.
+// says, which opens its way out: called once its release is recorded, or a resume's opening.
 func (p *Provider) openWorkspaceNetwork(ctx context.Context, name string) error {
 	j, res, n, err := p.workspaceJail(name)
 	if err != nil {

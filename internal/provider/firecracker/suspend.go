@@ -158,8 +158,8 @@ func (p *Provider) suspendLocked(ctx context.Context, req provider.SuspendReques
 		}
 
 		if err != nil {
-			return provider.GenerationEvidence{}, fmt.Errorf("firecracker: whether %s's suspension %s is complete "+
-				"could not be told: %w", req.Instance, s.Generation, err)
+			return provider.GenerationEvidence{}, withEnded(fmt.Errorf("firecracker: whether %s's suspension %s is "+
+				"complete could not be told: %w", req.Instance, s.Generation, err), s.Ended)
 		}
 
 		if complete {
@@ -168,9 +168,9 @@ func (p *Provider) suspendLocked(ctx context.Context, req provider.SuspendReques
 
 		// A VMM A REMOVAL HAS MARKED IS NEVER RESUMED: its removal is asked again and settles it.
 		if recordedAt(j, savedPauseFile) || recordedAt(j, savedStopFile) {
-			return provider.GenerationEvidence{}, fmt.Errorf("firecracker: %s's suspension %s was never recorded, "+
-				"and a removal has marked its VMM, so nothing is undone while the removal is asked again",
-				req.Instance, s.Generation)
+			return provider.GenerationEvidence{}, withEnded(fmt.Errorf("firecracker: %s's suspension %s was never "+
+				"recorded, and a removal has marked its VMM, so nothing is undone while the removal is asked again",
+				req.Instance, s.Generation), s.Ended)
 		}
 
 		return provider.GenerationEvidence{}, p.abortSuspend(ctx, suspensions, j, res, workspace, s.Generation,
@@ -365,10 +365,18 @@ func (p *Provider) roomToSuspend(memory int64) error {
 func (p *Provider) capture514(ctx context.Context, suspensions WorkspaceSuspensions, j jail, res resources,
 	shape guestShape, host compatibility, workspace string, req provider.SuspendRequest, lease string,
 ) (provider.GenerationEvidence, error) {
+	// endedNow are the holders its guest ended, once it said so, carried into an abort whatever its
+	// jail could record of them.
+	var endedNow *homeHolders
+
 	abort := func(cause error) (provider.GenerationEvidence, error) {
 		current, err := claimedResources(j, res)
 		if err != nil {
-			return provider.GenerationEvidence{}, errors.Join(cause, err)
+			return provider.GenerationEvidence{}, withEnded(errors.Join(cause, err), endedNow)
+		}
+
+		if endedNow != nil && current.Suspend != nil && current.Suspend.Ended == nil {
+			current.Suspend.Ended = endedNow
 		}
 
 		return provider.GenerationEvidence{}, p.abortSuspend(ctx, suspensions, j, current, workspace,
@@ -378,7 +386,7 @@ func (p *Provider) capture514(ctx context.Context, suspensions WorkspaceSuspensi
 	// THE GUEST SETTLES ITS HOME AND FREEZES ITSELF, and answers suspended or refuses; a refusal
 	// is undone like every other step.
 	report, err := p.askBarrier(ctx, j, res, func(stream io.ReadWriter) (guestcheckout.Report, error) {
-		return guestcheckout.Suspend(stream, req.Generation, false)
+		return guestcheckout.Suspend(stream, req.Generation, req.EndHolders)
 	}, guestcheckout.SuspendBound)
 	if err != nil {
 		return abort(fmt.Errorf("the guest's barrier was not asked: %w", err))
@@ -386,9 +394,30 @@ func (p *Provider) capture514(ctx context.Context, suspensions WorkspaceSuspensi
 
 	if report.State != guestcheckout.Suspended {
 		// THE GUEST'S WORD IS NEVER QUOTED: its state from the closed set, and how many hold the
-		// home, which (d) carries apart.
-		return abort(fmt.Errorf("the guest answered %s, with %d processes holding its owner's home",
-			guestStateWord(report.State), len(report.Holders)+report.HoldersMore))
+		// home, the holders it named carried apart (#514 (d)).
+		cause := fmt.Errorf("the guest answered %s, with %d processes holding its owner's home",
+			guestStateWord(report.State), len(report.Holders)+report.HoldersMore)
+		if held := holdersOf(report); !held.Empty() {
+			cause = fmt.Errorf("%w: %w", cause, &provider.HoldersRefused{Holders: held})
+		}
+
+		return abort(cause)
+	}
+
+	// THE HOLDERS IT ENDED ARE RECORDED BEFORE ITS VMM IS PAUSED (#514 (d)): gone whatever becomes of
+	// the suspension, so an abort answers them as the record would. Only a suspension that asked
+	// ends any: holders a guest names otherwise are none it ended.
+	if ended := holdersOf(report); req.EndHolders && !ended.Empty() {
+		endedNow = &ended
+		res.Suspend.Ended = &ended
+
+		if err := p.writeResources(j, res); err != nil {
+			return abort(fmt.Errorf("record the holders its guest ended: %w", err))
+		}
+
+		if err := p.writeGenerationEnded(workspace, req.Generation, ended); err != nil {
+			return abort(fmt.Errorf("keep the holders its guest ended: %w", err))
+		}
 	}
 
 	crashAt(crashSuspendBarrier)
@@ -540,7 +569,13 @@ func (p *Provider) finishSuspension(ctx context.Context, suspensions WorkspaceSu
 
 	crashAt(crashSuspendRenamed)
 
-	return rec.evidence(recordDigestOf(raw)), nil
+	// WHAT ITS JAIL RECORDED IT ENDED FIRST, the file beside its record otherwise.
+	ev := rec.evidence(recordDigestOf(raw))
+	if ev.Ended = p.generationEnded(workspace, generation); res.Suspend != nil && res.Suspend.Ended != nil {
+		ev.Ended = res.Suspend.Ended
+	}
+
+	return ev, nil
 }
 
 // suspendedBefore answers a suspend of a compute whose jail is gone: the generation's record,
@@ -586,7 +621,10 @@ func (p *Provider) suspendedBefore(generation, lease string) (provider.Generatio
 			"is not its: %w", provider.InstanceName(lease), generation, errors.Join(err, errors.New("not its")))
 	}
 
-	return rec.evidence(recordDigestOf(raw)), nil
+	ev := rec.evidence(recordDigestOf(raw))
+	ev.Ended = p.generationEnded(workspace, generation)
+
+	return ev, nil
 }
 
 // mountScratchForCapture makes the scratch, its names recorded first, and mounts it by
@@ -766,6 +804,30 @@ func (p *Provider) sealFile(ctx context.Context, root int, dir, from, name, fiel
 func (p *Provider) abortSuspend(ctx context.Context, suspensions WorkspaceSuspensions, j jail, res resources,
 	workspace, generation string, cause error,
 ) error {
+	// THE HOLDERS IT ENDED GO WITH EVERY ANSWER (#514 (d)): they are gone whatever this undo proves.
+	var ended *homeHolders
+	if res.Suspend != nil {
+		ended = res.Suspend.Ended
+	}
+
+	err := p.undoSuspend(ctx, suspensions, j, res, workspace, generation, cause)
+
+	return withEnded(err, ended)
+}
+
+// withEnded is err carrying the holders a suspension ended (provider.HoldersEnded), err alone for none.
+func withEnded(err error, ended *homeHolders) error {
+	if err == nil || ended == nil || ended.Empty() {
+		return err
+	}
+
+	return errors.Join(err, &provider.HoldersEnded{Holders: *ended})
+}
+
+// undoSuspend is abortSuspend's undo.
+func (p *Provider) undoSuspend(ctx context.Context, suspensions WorkspaceSuspensions, j jail, res resources,
+	workspace, generation string, cause error,
+) error {
 	// ON A CONTEXT OF ITS OWN, bounded: the usual reason a suspend fails is its caller's
 	// context ending, and an undo asked on that would undo nothing.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), guestcheckout.SuspendBound+p.bootWait)
@@ -881,8 +943,9 @@ func (p *Provider) abortSuspend(ctx context.Context, suspensions WorkspaceSuspen
 			generation, err)
 	}
 
-	// ABORTED ONLY ONCE NOTHING OF IT IS LEFT; a directory left is could-not-tell, and empty, since
-	// its removal takes what it holds before it, it refuses no suspension asked again as it.
+	// ABORTED ONLY ONCE NOTHING OF IT IS LEFT; a directory left is could-not-tell. One left holding the
+	// holders its guest ended (ended.json) refuses the same generation asked again as one written
+	// before, and that refusal is an abort: the holders were answered with this error already.
 	if err := p.discardGenerationFiles(workspace, generation); err != nil {
 		return fmt.Errorf("firecracker: %s's suspension %s was undone, and its generation's directory is left: %w",
 			j.id, generation, err)

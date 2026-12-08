@@ -191,6 +191,7 @@
     },
     "generation_key": "Command.workspace.generation_key",
     "generation_key_id": "Command.workspace.generation_key_id",
+    "end_holders": true,
     "view": "Command.workspace.view",
     "view_workspace": "Command.workspace.view_workspace",
     "view_snap": "Command.workspace.view_snap",

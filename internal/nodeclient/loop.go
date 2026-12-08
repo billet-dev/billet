@@ -2570,6 +2570,12 @@ func execute(
 				out.Workspace.ForkRefused = ""
 			}
 
+			// THE HOLDERS OF A HOME ONLY ON THE WIRE THAT CARRIES THEM (#514 (d)): a plane below it
+			// would refuse the whole answer, and hears how many held the home in its error.
+			if out.Workspace != nil && negotiated < nodeapi.VersionSuspendHolders {
+				out.Workspace.Holders, out.Workspace.EndedHolders = nil, nil
+			}
+
 			// WHAT A BUILD'S RESOLVER REFUSED, ONLY ON THE WIRE THAT CARRIES IT (#1513): a plane
 			// below it would refuse the whole answer, and fails the build without the names.
 			if out.Workspace != nil && out.Workspace.Hold != nil && negotiated < nodeapi.VersionBuildRegistries {
