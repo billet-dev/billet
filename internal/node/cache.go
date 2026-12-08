@@ -173,6 +173,8 @@ type cacheSession struct {
 	// unprovenUntil is when an unproven answer stops standing, under
 	// authorityMu, so a job that cannot be proved asks at most that often.
 	unprovenUntil time.Time
+	// unprovenAnswer is the answer unprovenUntil stands for, under authorityMu.
+	unprovenAnswer dispatch.CacheAuthority
 	// bindingWaited is whether a call has already waited out the plane's
 	// binding of the job, under authorityMu, so it is waited for only once.
 	bindingWaited bool
@@ -192,6 +194,17 @@ type cacheSession struct {
 	// casRetryAt is when a kind whose attach failed may be attached again, under
 	// mu; see casAttachBackoff.
 	casRetryAt map[config.CacheKind]time.Time
+	// goRef is the pull request's merge ref the session's Go volume is keyed by, nil until
+	// it is decided (#1720): asked once a session, since the volume's key is decided once,
+	// at its attach, whatever came between, and read without mu by every Go request after.
+	// goRefAsking says a request is asking, under mu. Never recorded, since an attached
+	// volume records its own.
+	goRef       atomic.Pointer[string]
+	goRefAsking bool
+	// goRefRetryAt is when a Go volume's ref is asked again after an answer that could not
+	// tell, and goRefTries how many have, under mu.
+	goRefRetryAt time.Time
+	goRefTries   int
 	// pathID names the session's host mount points. It is not the bearer, which
 	// must never reach a mount table or a mount's argv; a session recorded by an
 	// older binary keeps its token here, so what it mounted is still found.
@@ -2033,7 +2046,7 @@ func (s *CacheService) attach(w http.ResponseWriter, r *http.Request, session *c
 		return
 	}
 
-	refReads, ref, refProven := s.stickyRefReads(ctx, session, request.Architecture, request.Key, stickyRunHint(r))
+	refReads, ref, refProven := s.stickyRefReads(ctx, session, request.Architecture, request.Key, requestRunHint(r))
 
 	if err := lockCacheSession(ctx, session); err != nil {
 		http.Error(w, "cache unavailable", http.StatusServiceUnavailable)

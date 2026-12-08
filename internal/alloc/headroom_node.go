@@ -86,9 +86,9 @@ func (n nodeRow) bootsImageFor(t config.Tier) bool {
 const CacheAuthorityWireVersion = 23
 
 // RefScopedCachesWireVersion is the oldest wire a node knows a tier's `cache.publish:
-// ref-scoped` on (#1720), mirrored from nodeapi.VersionRefScopedCaches as
+// ref-scoped` on as it is meant (#1720), mirrored from nodeapi.VersionNoPullRequest as
 // CacheAuthorityWireVersion is.
-const RefScopedCachesWireVersion = 101
+const RefScopedCachesWireVersion = 102
 
 // cacheWireFloor is the oldest wire a host may be on to honour a tier's cache block: none
 // for a tier that configures nothing, ref-scoped's for one that scopes by ref, the cache

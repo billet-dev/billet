@@ -48,6 +48,10 @@ type Config struct {
 	// Either empty means a local cache only.
 	Endpoint string
 	Token    string
+	// Run is the run GitHub says this job is in (GITHUB_RUN_ID), 0 for none: it only
+	// tells the node where to ask first whether the job ran on a pull request, whose
+	// own ref a ref-scoped tier keeps its Go cache under (#1720).
+	Run int64
 	// Client carries the node requests; nil uses a client with a timeout.
 	Client *http.Client
 	// Log receives one line per condition worth knowing about.
@@ -482,6 +486,9 @@ func (h *helper) call(ctx context.Context, method, path string, body []byte) ([]
 		return nil, false
 	}
 	req.Header.Set("Authorization", "Bearer "+h.cfg.Token)
+	if h.cfg.Run > 0 {
+		req.Header.Set("X-Billet-Run", strconv.FormatInt(h.cfg.Run, 10))
+	}
 	resp, err := h.cfg.Client.Do(req)
 	if err != nil {
 		h.disable("the node cache is unreachable")

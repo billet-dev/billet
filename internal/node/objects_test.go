@@ -1156,7 +1156,7 @@ func TestAnEntrysSizeComesFromTheListing(t *testing.T) {
 
 	objectCAS(t, service, "asker")
 	session := service.sessionOf(provider.InstanceName("asker"))
-	handle, err := service.openCASHandle(t.Context(), session, config.CacheGo, false)
+	handle, err := service.openCASHandle(t.Context(), session, config.CacheGo, false, 0)
 	if err != nil {
 		t.Fatalf("openCASHandle: %v", err)
 	}
@@ -1288,7 +1288,7 @@ func TestAnEntryIsOnlySaidToBeThereIfItCanBeRead(t *testing.T) {
 			}
 			clearReadCache(t, service)
 			objectCAS(t, service, "asker")
-			handle, err := service.openCASHandle(t.Context(), service.sessionOf(provider.InstanceName("asker")), config.CacheGo, false)
+			handle, err := service.openCASHandle(t.Context(), service.sessionOf(provider.InstanceName("asker")), config.CacheGo, false, 0)
 			if err != nil {
 				t.Fatalf("openCASHandle: %v", err)
 			}
@@ -1323,7 +1323,7 @@ func TestAFullDiskDoesNotHideWhatTheReadCacheHolds(t *testing.T) {
 		t.Fatalf("GET = %d", got.Code)
 	}
 	service.casFill = -1
-	handle, err := service.openCASHandle(t.Context(), service.sessionOf(provider.InstanceName("reader")), config.CacheGo, false)
+	handle, err := service.openCASHandle(t.Context(), service.sessionOf(provider.InstanceName("reader")), config.CacheGo, false, 0)
 	if err != nil {
 		t.Fatalf("openCASHandle: %v", err)
 	}
@@ -1537,7 +1537,7 @@ func TestAListingACancelledClientCutShortIsNotHeldAgainstTheSession(t *testing.T
 	session := service.sessionOf(provider.InstanceName("asker"))
 	ask := func(ctx context.Context) error {
 		t.Helper()
-		handle, err := service.openCASHandle(t.Context(), session, config.CacheGo, false)
+		handle, err := service.openCASHandle(t.Context(), session, config.CacheGo, false, 0)
 		if err != nil {
 			t.Fatalf("openCASHandle: %v", err)
 		}
@@ -1574,7 +1574,7 @@ func TestAListingACancelledClientCutShortIsNotHeldAgainstTheSession(t *testing.T
 		t.Fatal("no session")
 	}
 	second := service.sessionOf(provider.InstanceName("other"))
-	handle, err := service.openCASHandle(t.Context(), second, config.CacheGo, false)
+	handle, err := service.openCASHandle(t.Context(), second, config.CacheGo, false, 0)
 	if err != nil {
 		t.Fatalf("openCASHandle: %v", err)
 	}
@@ -1609,7 +1609,7 @@ func TestAnEntryForgottenBesideReadersIsNotARace(t *testing.T) {
 	clearReadCache(t, service)
 
 	objectCAS(t, service, "asker")
-	handle, err := service.openCASHandle(t.Context(), service.sessionOf(provider.InstanceName("asker")), config.CacheGo, false)
+	handle, err := service.openCASHandle(t.Context(), service.sessionOf(provider.InstanceName("asker")), config.CacheGo, false, 0)
 	if err != nil {
 		t.Fatalf("openCASHandle: %v", err)
 	}
@@ -2109,7 +2109,7 @@ func TestAnObjectPastWhatIsLeftIsNotReadToTheEnd(t *testing.T) {
 	if code := putObject(t, service, credentials.Token, spent); code != http.StatusOK {
 		t.Fatalf("the first PUT = %d", code)
 	}
-	handle, err := service.openCASHandle(t.Context(), service.sessionOf(instance), config.CacheGo, true)
+	handle, err := service.openCASHandle(t.Context(), service.sessionOf(instance), config.CacheGo, true, 0)
 	if err != nil {
 		t.Fatalf("openCASHandle: %v", err)
 	}
@@ -2135,7 +2135,7 @@ func TestWritersOfOneEntryCountWhatIsThere(t *testing.T) {
 	if code := putObject(t, service, token, "first"); code != http.StatusOK {
 		t.Fatalf("PUT = %d", code)
 	}
-	handle, err := service.openCASHandle(t.Context(), service.sessionOf(instance), config.CacheGo, true)
+	handle, err := service.openCASHandle(t.Context(), service.sessionOf(instance), config.CacheGo, true, 0)
 	if err != nil {
 		t.Fatalf("openCASHandle: %v", err)
 	}

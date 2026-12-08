@@ -25,8 +25,29 @@
     - {src: guest-disks.rules.j2, dest: /etc/udev/rules.d/59-billet-guest-disks.rules}
   become: true
 
-- name: Read the guest-disks rules again and apply them to the devices they name
+# ONLY WHERE UDEVD ANSWERS, asked over its own control socket: a container a scenario
+# converges runs none, and a control socket there may exist with nothing listening
+# ("Connection refused", CI's runner on 2026-12-08), so the socket's presence says nothing.
+# udevd reads the rules when it starts. Where it answers, every step below fails the
+# converge as before.
+- name: Ask whether udevd answers here
+  ansible.builtin.command:
+    argv: [udevadm, control, --ping, --timeout=30]
+  register: billet_udevd_ping
+  changed_when: false
+  failed_when: false
   when: not ansible_check_mode
+  become: true
+
+- name: Say the guest-disks rules wait for udevd
+  ansible.builtin.debug:
+    msg: >-
+      udevd did not answer here ({{ billet_udevd_ping.stderr | default(billet_udevd_ping.msg | default('')) }}),
+      so no device was told of the guest-disks rules; udevd reads them when it starts
+  when: not ansible_check_mode and billet_udevd_ping.rc | default(1) != 0
+
+- name: Read the guest-disks rules again and apply them to the devices they name
+  when: not ansible_check_mode and billet_udevd_ping.rc | default(1) == 0
   become: true
   block:
     - name: Reload udev's rules
