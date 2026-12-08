@@ -120,6 +120,17 @@ func TestARegistrationRefusedForItsGuestContractIsSentAgainWithoutIt(t *testing.
 	if r.c.GuestContractUnsaid() {
 		t.Fatal("a contract the plane refused is still unsaid, which would register the node again on every turn")
 	}
+
+	// AND ONCE THE PLANE TAKES IT, the next ordinary registration says it again.
+	r.strictContract.Store(false)
+
+	if err := r.c.Register(t.Context(), reg); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+
+	if regs := r.registered(); len(regs) != 5 || !saidContract(regs[4].raw) {
+		t.Fatalf("a registration after the plane took the contract again did not say it: %+v", regs)
+	}
 }
 
 // A CONTROLLER FAILED OVER TO IS NOT SENT THE GUEST CONTRACT (#1555): the wire the node knows is the

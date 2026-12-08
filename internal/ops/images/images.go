@@ -2473,19 +2473,20 @@ var nodeContracts = func(ctx context.Context, cfg *config.Config) ([]alloc.NodeG
 // judgeNodeContracts says, for a reap that gives up every image of the guest contracts
 // below below, what the ledger proves of each node, and refuses a removal it does not allow
 // (#1555):
-//   - a Firecracker node that said a contract below below refuses it, whatever the operator
-//     says, since that is proof the node would have no image to boot;
+//   - a Firecracker node not decommissioned that said a contract below below refuses it,
+//     whatever the operator says, since that is proof the node would have no image to boot;
 //   - a node that said none (a build before the wire carried it, a registration that has not
 //     yet said it, a value that was not one), one that said a contract at or above below but
-//     is not registered now (it may come back on another build), one decommissioned without
-//     proof, one of a backend billet does not know, a ledger listing no Firecracker node, and
-//     every node when the ledger could not be read, is could-not-tell, which needs the
-//     operator's word, --no-node-runs-below below;
+//     is not registered now (it may come back on another build), one decommissioned (on proof
+//     or not, since a decommissioned host rejoins on its next registration, and a dead host
+//     can only be decommissioned by force), one of a backend billet does not know, a ledger
+//     listing no Firecracker node, and every node when the ledger could not be read, is
+//     could-not-tell, which needs the operator's word, --no-node-runs-below below;
 //   - every other Firecracker node is proved.
 //
-// A dry run says the same and refuses nothing. A node decommissioned on proof runs nothing,
-// and a Docker, Tart, EC2 or CodeBuild node boots no guest image of this store: each is said
-// and not asked.
+// A dry run says the same and refuses nothing. A pool host its source released can never
+// register again, and a Docker, Tart, EC2 or CodeBuild node boots no guest image of this
+// store: each is said and not asked.
 func judgeNodeContracts(
 	env cli.Env, nodes []alloc.NodeGuestContract, readErr error, below, word int, dryRun bool,
 ) error {
@@ -2507,8 +2508,8 @@ func judgeNodeContracts(
 		switch {
 		case bootsNoStoreImage(n.Provider):
 			continue
-		case n.Decommissioned && n.DecommissionProven:
-			fmt.Fprintf(env.Stdout, "  gone    %s was decommissioned on proof that it runs nothing\n", n.Name)
+		case n.Released:
+			fmt.Fprintf(env.Stdout, "  gone    %s was released to its source\n", n.Name)
 
 			continue
 		}
@@ -2519,7 +2520,8 @@ func judgeNodeContracts(
 
 		switch {
 		case n.Decommissioned:
-			fmt.Fprintf(env.Stdout, "  unsure  %s was decommissioned without proof that it runs nothing\n", n.Name)
+			fmt.Fprintf(env.Stdout, "  unsure  %s is decommissioned, and would rejoin at whatever it speaks if it "+
+				"registered again\n", n.Name)
 
 			unsure = append(unsure, n.Name)
 		case n.Provider != config.ProviderFirecracker:
@@ -2555,8 +2557,8 @@ func judgeNodeContracts(
 	switch {
 	case len(harmed) > 0:
 		msg := fmt.Sprintf("%s still speak(s) a guest contract below %d and would have no image to boot; "+
-			"upgrade it, or decommission it on proof (`billet nodes decommission` without --force), before "+
-			"giving those images up", strings.Join(harmed, ", "), below)
+			"upgrade it first, or, for a host that will not come back, decommission it and give "+
+			"--no-node-runs-below %d", strings.Join(harmed, ", "), below, below)
 		if dryRun {
 			fmt.Fprintf(env.Stdout, "a removal would be refused: %s\n", msg)
 
@@ -2581,9 +2583,9 @@ func judgeNodeContracts(
 			fmt.Fprintln(env.Stderr, prefix+line)
 		}
 	case len(unsure) > 0:
-		msg := fmt.Sprintf("the ledger cannot prove what %s speak(s); a node registers its guest contract from "+
-			"wire %d, so upgrading it and letting it register says it, or --no-node-runs-below %d is your word "+
-			"that it runs no billet whose contract is below %d", strings.Join(unsure, ", "),
+		msg := fmt.Sprintf("the ledger cannot prove what %s speak(s), each for the reason said above (a node "+
+			"says its guest contract from wire %d at its registration); --no-node-runs-below %d is your word "+
+			"that none runs a billet whose contract is below %d", strings.Join(unsure, ", "),
 			nodeapi.VersionGuestContract, below, below)
 		if dryRun {
 			fmt.Fprintf(env.Stdout, "a removal would be refused: %s\n", msg)

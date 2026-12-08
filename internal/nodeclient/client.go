@@ -789,30 +789,26 @@ func (c *Client) Register(ctx context.Context, reg Registration) error {
 		// request answered unregistered meanwhile clears the wire this reads.
 		carries := c.carriesImagesTo(at, reg)
 		carriesContract := c.carriesContractTo(at, reg)
-		err := c.registerWith(ctx, at, reg, carries, carriesContract)
+		err := c.registerWith(ctx, at, reg, carries, carriesContract, false)
 		// A CONTROLLER THAT REFUSED THE CONTRACT OR THE IMAGES IS ASKED AGAIN WITHOUT THEM,
 		// the contract first (#1544, #1555): a plane rolled back under a node that has not
 		// yet heard decodes strictly, and the refusal would stop the node undrained. One
 		// rolled back below the contract alone still takes the images; without the images
 		// the node is held from the work they boot until its next registration says them.
+		//
+		// A CONTRACT THIS CONTROLLER REFUSED IS NOT SAID AGAIN UNTIL AN ORDINARY REGISTRATION,
+		// or the loop would register twice on every turn without polling (GuestContractUnsaid):
+		// a node that has not said reads could-not-tell to the reap. Recorded with the
+		// registration the retry's acceptance publishes, under the same lock.
 		refusedContract := false
 		if errors.Is(err, ErrRefused) && carriesContract {
 			refusedContract = true
-			err = c.registerWith(ctx, at, reg, carries, false)
+			err = c.registerWith(ctx, at, reg, carries, false, true)
 		}
 		if errors.Is(err, ErrRefused) && carries {
-			err = c.registerWith(ctx, at, reg, false, false)
+			err = c.registerWith(ctx, at, reg, false, false, refusedContract)
 		}
 		if err == nil {
-			// A CONTRACT THIS CONTROLLER REFUSED IS NOT SAID AGAIN UNTIL AN ORDINARY
-			// REGISTRATION, or the loop would register twice on every turn without polling
-			// (GuestContractUnsaid): a node that has not said reads could-not-tell to the reap.
-			if refusedContract {
-				c.regMu.Lock()
-				c.contractRefused = true
-				c.regMu.Unlock()
-			}
-
 			return nil
 		}
 
@@ -829,8 +825,11 @@ func (c *Client) Register(ctx context.Context, reg Registration) error {
 // registerWith registers with the controller at index at, and on its
 // acceptance makes it the one every later request goes to. sendsImages is whether it says
 // reg's guest images, which Register decides (carriesImagesTo), and sendsContract whether it
-// says reg's guest contract (carriesContractTo).
-func (c *Client) registerWith(ctx context.Context, at int, reg Registration, sendsImages, sendsContract bool) error {
+// says reg's guest contract (carriesContractTo); contractRefused is whether this attempt
+// follows one this controller refused while it said the contract.
+func (c *Client) registerWith(
+	ctx context.Context, at int, reg Registration, sendsImages, sendsContract, contractRefused bool,
+) error {
 	var res nodeapi.RegisterResponse
 
 	// THE IMAGES ONLY ON A WIRE ALREADY NEGOTIATED AT THEIR VERSION: a first
@@ -953,7 +952,7 @@ func (c *Client) registerWith(ctx context.Context, at int, reg Registration, sen
 	// wire that records it is said by the next (GuestContractUnsaid).
 	c.contractHeld = reg.GuestContract != ""
 	c.contractSaid = res.Version >= nodeapi.VersionGuestContract && contract != ""
-	c.contractRefused = false
+	c.contractRefused = contractRefused
 	c.logIndexID = ""
 	if res.Version >= nodeapi.VersionJobLogs {
 		c.logIndexID = res.LogIndexID

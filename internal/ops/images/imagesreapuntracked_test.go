@@ -305,7 +305,7 @@ func TestARemovalOfOldContractsIsProvedFromTheLedger(t *testing.T) {
 	fc, docker := config.ProviderFirecracker, config.ProviderDocker
 	proved := []alloc.NodeGuestContract{{Name: "a", Provider: fc, Contract: "10", Live: true},
 		{Name: "b", Provider: fc, Contract: "11", Live: true},
-		{Name: "gone", Provider: fc, Contract: "3", Decommissioned: true, DecommissionProven: true},
+		{Name: "gone", Provider: fc, Contract: "3", Decommissioned: true, DecommissionProven: true, Released: true},
 		{Name: "d", Provider: docker, Live: true}}
 	with := func(n alloc.NodeGuestContract) []alloc.NodeGuestContract { return append(slices.Clone(proved), n) }
 	unsaid := with(alloc.NodeGuestContract{Name: "old", Provider: fc, Live: true})
@@ -335,9 +335,16 @@ func TestARemovalOfOldContractsIsProvedFromTheLedger(t *testing.T) {
 		{"a node not registered now", with(alloc.NodeGuestContract{Name: "away", Provider: fc, Contract: "10"}), nil, 0,
 			"the ledger cannot prove what away speak(s)",
 			[]string{"  unsure  away last said guest contract 10 and is not registered now"}},
-		{"a node decommissioned without proof", with(alloc.NodeGuestContract{Name: "forced", Provider: fc,
+		{"a node decommissioned by force, below", with(alloc.NodeGuestContract{Name: "forced", Provider: fc,
 			Contract: "9", Decommissioned: true}), nil, 0, "the ledger cannot prove what forced speak(s)",
-			[]string{"  unsure  forced was decommissioned without proof that it runs nothing"}},
+			[]string{"  unsure  forced is decommissioned, and would rejoin at whatever it speaks"}},
+		{"a node decommissioned on proof", with(alloc.NodeGuestContract{Name: "retired", Provider: fc,
+			Contract: "10", Decommissioned: true, DecommissionProven: true}), nil, 0,
+			"the ledger cannot prove what retired speak(s)",
+			[]string{"  unsure  retired is decommissioned, and would rejoin at whatever it speaks"}},
+		{"a ledger whose only Firecracker node was released", proved[2:3], nil, 0,
+			"the ledger cannot prove what no Firecracker node listed speak(s)",
+			[]string{"  unsure  the ledger lists no Firecracker node still in the fleet"}},
 		{"a node of an unknown backend", with(alloc.NodeGuestContract{Name: "odd", Provider: "zfs", Live: true}), nil, 0,
 			"the ledger cannot prove what odd speak(s)", []string{"  unsure  odd has a backend billet does not know"}},
 		{"a ledger listing no Firecracker node", []alloc.NodeGuestContract{{Name: "d", Provider: docker, Live: true}}, nil,
@@ -366,9 +373,9 @@ func TestARemovalOfOldContractsIsProvedFromTheLedger(t *testing.T) {
 				}
 			}
 
-			if tc.readErr == nil && len(tc.nodes) > 2 &&
-				!strings.Contains(out.String(), "  gone    gone was decommissioned on proof that it runs nothing") {
-				t.Errorf("%s: said\n%s\nwant the node decommissioned on proof said gone", tc.name, out.String())
+			if slices.ContainsFunc(tc.nodes, func(n alloc.NodeGuestContract) bool { return n.Name == "gone" }) &&
+				!strings.Contains(out.String(), "  gone    gone was released to its source") {
+				t.Errorf("%s: said\n%s\nwant the released node said gone", tc.name, out.String())
 			}
 
 			if strings.Contains(out.String(), " d ") {

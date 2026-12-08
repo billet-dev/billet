@@ -15,10 +15,10 @@ SELECT name, provider, site, live,
 
 -- name: ListNodeGuestContracts :many
 -- Each host's provider, the guest contract its last registration said (#1555; empty when
--- it said none), whether its process is registered now, and whether it was decommissioned
--- and on what proof, for `billet images reap --contracts-below`, which proves from it that
+-- it said none), whether its process is registered now, and whether it was decommissioned,
+-- on what proof and by whom, for `billet images reap --contracts-below`, which proves from it that
 -- no Firecracker host still in the fleet speaks a contract below the one it gives up.
-SELECT name, provider, guest_contract, live, decommissioned_at, decommission_proven
+SELECT name, provider, guest_contract, live, decommissioned_at, decommission_proven, decommission_actor
   FROM nodes
  ORDER BY name;
 

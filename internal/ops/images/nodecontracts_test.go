@@ -36,6 +36,16 @@ func TestTheReapReadsTheNodesContractsFromTheLedger(t *testing.T) {
 		}
 	}
 
+	// A DECOMMISSION BY FORCE, which the reap reads as could-not-tell.
+	if _, err := a.RegisterNode(t.Context(), alloc.NodeRegistration{
+		Name: "fc2", Provider: config.ProviderFirecracker, VCPU: 2, Memory: 8 * config.GiB, GuestContract: "9",
+	}); err != nil {
+		t.Fatalf("RegisterNode(fc2): %v", err)
+	}
+	if _, err := a.Decommission(t.Context(), alloc.DecommissionRequest{Node: "fc2", Actor: "ops", Force: true}); err != nil {
+		t.Fatalf("Decommission(fc2): %v", err)
+	}
+
 	if err := db.Close(); err != nil {
 		t.Fatalf("close the ledger: %v", err)
 	}
@@ -54,9 +64,12 @@ func TestTheReapReadsTheNodesContractsFromTheLedger(t *testing.T) {
 		got[n.Name] = n
 	}
 
-	if fc := got["fc1"]; len(nodes) != 2 || fc.Contract != "10" || fc.Provider != config.ProviderFirecracker || !fc.Live ||
+	if fc := got["fc1"]; len(nodes) != 3 || fc.Contract != "10" || fc.Provider != config.ProviderFirecracker || !fc.Live ||
 		fc.Decommissioned {
-		t.Fatalf("the reap read %+v, want fc1 live at contract 10 beside d1", nodes)
+		t.Fatalf("the reap read %+v, want fc1 live at contract 10 beside d1 and fc2", nodes)
+	}
+	if fc := got["fc2"]; fc.Contract != "9" || !fc.Decommissioned || fc.DecommissionProven || fc.Released || fc.Live {
+		t.Fatalf("the reap read fc2 as %+v, want it decommissioned by force, unproven, at contract 9", fc)
 	}
 
 	// AND A CONFIG NAMING NO CONTROL PLANE IS COULD-NOT-TELL, NEVER AN EMPTY FLEET.

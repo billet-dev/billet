@@ -512,9 +512,11 @@ func (a *Allocator) RegisteredContribution(ctx context.Context) ([]Contribution,
 
 // NodeGuestContract is what the ledger holds of one host's guest contract (#1555): its
 // provider, the contract its last registration said (empty when it said none), whether its
-// process is registered now (a host that withdrew may come back on another build), and
-// whether a person decommissioned it and whether that was proved (an unproven one is billet
-// admitting it does not know what runs there).
+// process is registered now (a host that withdrew may come back on another build), whether
+// it was decommissioned and whether that was proved (an unproven one is billet admitting it
+// does not know what runs there), and whether it was a pool host its source released
+// (ADR-030), whose certificates were revoked before the release was sealed, so it can never
+// register again. Any other decommissioned host rejoins on its next registration.
 type NodeGuestContract struct {
 	Name               string
 	Provider           config.ProviderKind
@@ -522,6 +524,7 @@ type NodeGuestContract struct {
 	Live               bool
 	Decommissioned     bool
 	DecommissionProven bool
+	Released           bool
 }
 
 // NodeGuestContracts lists every host the deployment has recorded with the guest contract
@@ -543,6 +546,8 @@ func (a *Allocator) NodeGuestContracts(ctx context.Context) ([]NodeGuestContract
 				Live:               row.Live == 1,
 				Decommissioned:     row.DecommissionedAt != "",
 				DecommissionProven: row.DecommissionProven == 1,
+				Released: row.DecommissionedAt != "" && row.DecommissionProven == 1 &&
+					row.DecommissionActor == poolReleaseActor,
 			})
 		}
 
