@@ -597,3 +597,26 @@
           deliberate one this gate documents. Read the assertion that failed: either the change
           is intended and this list needs updating with it, or one of the two provisioning paths
           has drifted from the other.
+
+    # THE NODE BACKUP'S SLOTS ONLY ON A BILLET THAT TAKES --unless-newer-than (#1696): the
+    # role renders them as the package ships them when the installed billet answers for the
+    # flag (the default above), and otherwise the one-slot units an older billet ran on,
+    # never the slots without the flag (a backup at every one) nor the flag without them.
+    - name: The node backup's one-slot units are rendered for a billet without the flag
+      vars:
+        billet_gate_one_slot_timer: "{{ lookup('ansible.builtin.template', billet_role_templates + '/billet-node-backup.timer.j2',
+          template_vars={'billet_node_backup_slots': false}) }}"
+        billet_gate_one_slot_service: "{{ lookup('ansible.builtin.template', billet_role_templates + '/billet-node-backup.service.j2',
+          template_vars={'billet_node_backup_slots': false}) }}"
+      ansible.builtin.assert:
+        that:
+          - billet_gate_one_slot_timer | regex_findall('(?m)^OnCalendar=(.*)$') == ['*-*-* 02:00:00 UTC']
+          - billet_gate_one_slot_timer | regex_findall('(?m)^RandomizedDelaySec=(.*)$') == ['3h']
+          - billet_gate_one_slot_timer | regex_findall('(?m)^Persistent=(.*)$') == ['false']
+          - "'--unless-newer-than' not in billet_gate_one_slot_service"
+          - billet_gate_one_slot_service | regex_findall('(?m)^ExecStart=.*billet node backup --config /etc/billet/billet.yaml --out ') | length == 1
+          - role_scheduled['billet-node-backup.timer'] | regex_findall('(?m)^OnCalendar=(.*)$') == ['*-*-* 02..04:00,30:00 UTC']
+          - "'--unless-newer-than 4h' in role_scheduled['billet-node-backup.service']"
+        fail_msg: >-
+          The node backup's units must ask at every slot with --unless-newer-than, or once a night
+          without it, and never the slots without the flag nor the flag without the slots.

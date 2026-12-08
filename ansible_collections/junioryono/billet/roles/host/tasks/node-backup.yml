@@ -10,6 +10,51 @@
 # AWS_SECRET_ACCESS_KEY), installed root's and 0600 at /etc/billet/backup.env, which
 # the unit reads and no archive ever carries; never shown in a diff or a log.
 
+# THE SLOTS ONLY ONCE EVERY BILLET THE UNIT MAY RUN TAKES --unless-newer-than (#1696): the
+# units are rendered before this converge's binary transaction, and the slots without the
+# flag would back up at every one, each stopping the monitor, while the flag on a billet
+# that does not know it fails every run. So the installed billet is asked, and, when this
+# converge replaces it, the candidate too (a downgrade installs one without the flag; the
+# candidate is asked, as account.yml asks it, rather than its version assumed); each is
+# read-only and bounded. Until both answer for the flag (an older release, no billet yet,
+# an upgrade a dry run does not stage, an install that failed or rolled back) the one-slot
+# units stay, and the converge after the upgrade renders the slots.
+- name: Ask the installed billet whether its node backup takes --unless-newer-than
+  ansible.builtin.command:
+    argv: [timeout, -k, "10", "60", /usr/bin/billet, node, backup, --help]
+  register: billet_node_backup_help
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  become: true
+  when: billet_enable_node | bool
+
+- name: Ask the candidate this converge installs whether its node backup takes --unless-newer-than
+  ansible.builtin.command:
+    argv: [timeout, -k, "10", "60", "{{ billet_upgrade_recovery_dir }}/billet.candidate", node, backup, --help]
+  register: billet_node_backup_candidate_help
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  become: true
+  when:
+    - billet_enable_node | bool
+    - billet_binary_upgrade | default(false) | bool
+    - not billet_interrupted_upgrade | default(false) | bool
+    - not ansible_check_mode
+
+- name: Note whether the node host backup may ask at every slot of the night
+  vars:
+    billet_node_backup_installed_takes: >-
+      {{ '-unless-newer-than' in ((billet_node_backup_help.stdout | default('')) ~ (billet_node_backup_help.stderr | default(''))) }}
+    billet_node_backup_candidate_takes: >-
+      {{ '-unless-newer-than' in ((billet_node_backup_candidate_help.stdout | default('')) ~ (billet_node_backup_candidate_help.stderr | default(''))) }}
+  ansible.builtin.set_fact:
+    billet_node_backup_slots: >-
+      {{ billet_node_backup_installed_takes | bool
+         and (not (billet_binary_upgrade | default(false) | bool) or billet_node_backup_candidate_takes | bool) }}
+  when: billet_enable_node | bool
+
 - name: Install the node host backup units
   ansible.builtin.template:
     src: "{{ item }}.j2"
@@ -20,6 +65,7 @@
   loop:
     - billet-node-backup.service
     - billet-node-backup.timer
+  register: billet_node_backup_units
   become: true
   notify: Reload systemd
   when: billet_enable_node | bool
@@ -50,6 +96,21 @@
   become: true
   when: billet_enable_node | bool
 
+# THE ARCHIVES' DIRECTORY BEFORE THE TIMER, so the health alert, which mails a missing one
+# as no backup, has it from the converge that turns the timer on (#1696); the service's
+# StateDirectory= keeps it root's and 0700.
+- name: Make the node host backup's directory
+  ansible.builtin.file:
+    path: /var/lib/billet/node-backups
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+  become: true
+  when:
+    - billet_enable_node | bool
+    - billet_node_backup_timer | bool
+
 # THE TIMER, NOT THE SERVICE: a oneshot enabled directly runs at every boot and then
 # never again.
 - name: Enable or disable the node host backup timer
@@ -63,6 +124,20 @@
     - not ansible_check_mode
     - billet_node_backup_timer | bool or billet_node_backup_timer_wanted.stat.exists
   notify: billet unit files changed
+
+# A CHANGED SCHEDULE TAKES EFFECT NOW: the timer is started again on its new units, as a
+# start is what was measured to arm its next slot (#1696), never left to what a reload does
+# to a timer already armed.
+- name: Start the node host backup timer again on its changed units
+  ansible.builtin.systemd_service:
+    name: billet-node-backup.timer
+    state: restarted
+  become: true
+  when:
+    - billet_enable_node | bool
+    - billet_node_backup_timer | bool
+    - not ansible_check_mode
+    - billet_node_backup_units.changed | default(false)
 
 - name: Inspect the node host backup timer on a host whose node is not enabled
   ansible.builtin.stat:
