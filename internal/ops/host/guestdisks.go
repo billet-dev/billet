@@ -119,7 +119,7 @@ func guestNamedLinks(devDisk, sysBlock, marks string) ([]string, error) {
 			}
 			guest, err := guestDisk(sysBlock, marks, filepath.Base(target), dir)
 			if err != nil {
-				return nil, fmt.Errorf("%s: %w", filepath.Join("/dev/disk", dir, entry.Name()), err)
+				return nil, fmt.Errorf("/dev/disk/%s/%s: %w", dir, entry.Name(), err)
 			}
 			if guest {
 				out = append(out, "/dev/disk/"+dir+"/"+entry.Name())
@@ -194,15 +194,31 @@ func guestDisk(sysBlock, marks, name, dir string) (bool, error) {
 		if !strings.HasPrefix(trimmed, "vol") || marks == "" {
 			return false, nil
 		}
-		_, err = os.Lstat(filepath.Join(marks, trimmed))
-		if errors.Is(err, fs.ErrNotExist) {
-			return false, nil
-		}
 
-		return err == nil, err
+		return markedVolume(marks, trimmed)
 	}
 
 	return false, nil
+}
+
+// markedVolume reports whether marks holds a mark named serial, read through the marks'
+// own root so a serial, which the device reports, never names a file outside it.
+func markedVolume(marks, serial string) (bool, error) {
+	dir, err := os.OpenRoot(marks)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer dir.Close()
+
+	_, err = dir.Lstat(serial)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+
+	return err == nil, err
 }
 
 func billetDM(sysBlock, name string) (bool, error) {
