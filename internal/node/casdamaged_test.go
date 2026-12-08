@@ -39,7 +39,7 @@ func testADamagedGenerationStartsOver(t *testing.T, damageErr error) {
 	volumes.damaged = map[string]bool{"/dev/rbd8": true}
 	session := service.sessionOf(instance)
 	session.mu.Lock()
-	hv, err := service.casVolume(t.Context(), session, config.CacheGo)
+	hv, err := service.casVolume(t.Context(), session, config.CacheGo, "")
 	session.mu.Unlock()
 	if err != nil {
 		t.Fatalf("casVolume over a damaged generation: %v", err)
@@ -102,7 +102,7 @@ func TestAGenerationIsKeptUnlessTheStoreProvesItDamaged(t *testing.T) {
 			}
 			session := service.sessionOf(instance)
 			session.mu.Lock()
-			_, err := service.casVolume(t.Context(), session, config.CacheGo)
+			_, err := service.casVolume(t.Context(), session, config.CacheGo, "")
 			hv := session.hosts[config.CacheGo]
 			session.mu.Unlock()
 			if err == nil || !strings.Contains(err.Error(), "probably corrupted filesystem") {

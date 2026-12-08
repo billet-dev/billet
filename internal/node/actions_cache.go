@@ -575,11 +575,12 @@ func (s *CacheService) actionsKeysFor(
 type authorityCall struct {
 	runHint int64
 	write   bool
-	// unboundStands takes the plane's definite unbound answer to a named run as it stands,
-	// unkept, rather than waiting for the job's binding: a sticky read (#1720), which only a
-	// pull request's early proof changes, so a job the plane cannot prove early (a fork's
-	// pull request, a branch's push) reads the default branch's at once, as it would on a
-	// tier that does not scope by ref.
+	// unboundStands takes the plane's answer that a named run is definitely no pull
+	// request (NoPullRequest) as it stands, unkept, rather than waiting for the job's
+	// binding: a ref-scoped cache's read (#1720), which only a pull request's proof
+	// changes, so a fork's pull request or a branch's push reads the default branch's at
+	// once, as it would on a tier that does not scope by ref. An unbound answer that could
+	// not tell, and every answer of a plane that never says, is waited past.
 	unboundStands bool
 }
 
@@ -708,8 +709,13 @@ func (s *CacheService) keptOrAskedAuthority(
 	if session.actionsAuthority != nil {
 		return *session.actionsAuthority, true
 	}
-	if s.authority == nil || session.leaseID == "" || s.now().Before(session.unprovenUntil) {
+	if s.authority == nil || session.leaseID == "" {
 		return dispatch.CacheAuthority{}, false
+	}
+	// THE UNPROVEN ANSWER THAT STANDS IS HANDED BACK, so a ref-scoped read can tell a
+	// definite no from a could-not-tell while it stands (#1720).
+	if s.now().Before(session.unprovenUntil) {
+		return session.unprovenAnswer, false
 	}
 	authority, err := s.askActionsAuthority(ctx, session)
 	// A JOB THE PLANE HAS NOT BOUND YET IS WAITED FOR, once per session. The
@@ -726,16 +732,34 @@ func (s *CacheService) keptOrAskedAuthority(
 	// over the line (#1676, 2026-12-07). It is asked again until the wait's bound,
 	// and only a wait that runs out goes to GitHub.
 	//
-	// A NAMED RUN'S UNBOUND ANSWER STANDS where the caller says so, and is not kept, so
-	// the session's next call asks again: the plane looked at that run and could not
-	// prove the job from it. A plane that could not answer is still waited for.
+	// A NAMED RUN THAT IS DEFINITELY NO PULL REQUEST STANDS where the caller says so, and
+	// is not kept, so the session's next call asks again (#1720). Could-not-tell never
+	// stands: an unbound answer without it, and a plane that could not answer, are
+	// waited past.
+	// NOT OK EITHER WAY, and handed back, so a ref-scoped read can tell this definite no
+	// from a could-not-tell (provenPullRef); every other caller reads only ok.
 	_, hinted := s.authority.(HintedAuthorityReader)
-	if unboundStands && hinted && session.runHint > 0 && err == nil &&
-		unboundAuthority(authority, session.leaseID) {
-		return dispatch.CacheAuthority{}, false
+	stands := func(a dispatch.CacheAuthority, err error) bool {
+		return unboundStands && hinted && session.runHint > 0 && err == nil &&
+			unboundAuthority(a, session.leaseID) && a.NoPullRequest
+	}
+	if stands(authority, err) {
+		return authority, false
 	}
 	if !session.bindingWaited && (err != nil || unboundAuthority(authority, session.leaseID)) {
-		authority, err = s.awaitAuthority(ctx, session, authority, err, unboundAuthority)
+		// A WAIT FOR A REF-SCOPED READ ENDS ON A DEFINITE NO, as its first answer would have,
+		// AND IS NOT THE JOB'S WAIT FOR ITS BINDING, nor an unproven answer to stand: the
+		// job was never bound, and its Actions cache calls still wait for that.
+		waiting := func(a dispatch.CacheAuthority, leaseID string) bool {
+			return unboundAuthority(a, leaseID) && !stands(a, nil)
+		}
+		waited := session.bindingWaited
+		authority, err = s.awaitAuthority(ctx, session, authority, err, waiting)
+		if stands(authority, err) {
+			session.bindingWaited = waited
+
+			return authority, false
+		}
 	}
 	if err != nil {
 		s.log.Warn("could not ask what this job may do with the Actions cache; it goes to GitHub",
@@ -747,9 +771,14 @@ func (s *CacheService) keptOrAskedAuthority(
 		// AN UNPROVEN ANSWER STANDS A LITTLE WHILE: a job that cannot be proved
 		// (a fork's pull request, another repository's job) makes many cache calls,
 		// and each ask costs the control plane GitHub requests.
-		session.unprovenUntil = s.now().Add(actionsUnprovenFor)
+		// A REF-SCOPED READ STANDS NO COULD-NOT-TELL for the job's Actions cache (#1720),
+		// which would take it without asking for the answer's thirty seconds, the binding
+		// arrived or not; an answer naming its job is the job's, and stands.
+		if !unboundStands || !unboundAuthority(authority, session.leaseID) {
+			session.unprovenUntil, session.unprovenAnswer = s.now().Add(actionsUnprovenFor), authority
+		}
 
-		return dispatch.CacheAuthority{}, false
+		return authority, false
 	}
 	session.actionsAuthority = &authority
 

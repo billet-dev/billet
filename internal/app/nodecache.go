@@ -193,6 +193,9 @@ func nodeCacheStore(
 		// stay on the host's own Ceph, and the caches go where a shrinking pool cannot
 		// take them, on volumes this node attaches to its own instance.
 		if cfg.Node.EBSS3 != nil {
+			if err := config.CheckFirecrackerEBSS3StateDir(cfg.Node); err != nil {
+				return nil, fmt.Errorf("billet: %w", err)
+			}
 			host, err := instance(ctx)
 			if err != nil {
 				return nil, fmt.Errorf("billet: a Firecracker node.ebs_s3 attaches its cache volumes to "+
@@ -681,8 +684,9 @@ func evictPass(ctx context.Context, storage cacheEvictor, reapGitMirrors func(co
 				"session names", "volumes", removed)
 		}
 		if err != nil && ctx.Err() == nil {
-			log.Warn("kept cache volumes attached to this instance that no cache session names, "+
-				"never detaching one that is held; will retry", "error", err)
+			log.Warn("the sweep of the cache volumes attached to this instance did not finish: it marks "+
+				"them for the host's udev rule and detaches those no cache session names, never one "+
+				"that is held; will retry", "error", err)
 		}
 	}
 

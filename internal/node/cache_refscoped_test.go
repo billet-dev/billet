@@ -25,6 +25,8 @@ type refStore struct {
 	// read is every key a Clone was asked of; clonedAs every CloneAs, source>target;
 	// publishedKeys every key a publication was asked of, and won every key one moved.
 	read, clonedAs, publishedKeys, won []string
+	// devices are the devices successive Clones are mapped on, /dev/rbd8 once they run out.
+	devices []string
 }
 
 func newRefStore(generations map[string]string) *refStore {
@@ -50,7 +52,12 @@ func (r *refStore) Clone(_ context.Context, key, _ string) (storecontract.Volume
 
 	r.cloned++
 
-	return storecontract.Volume{Key: key, Generation: g, Handle: "clone", Device: "/dev/rbd8",
+	device := "/dev/rbd8"
+	if len(r.devices) > 0 {
+		device, r.devices = r.devices[0], r.devices[1:]
+	}
+
+	return storecontract.Volume{Key: key, Generation: g, Handle: "clone", Device: device,
 		Lease: storecontract.ActiveLease{ID: "active", Expires: time.Now().Add(time.Hour)}}, nil
 }
 

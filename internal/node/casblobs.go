@@ -78,6 +78,37 @@ func (i *blobIndex) forget(ref storecontract.BlobRef) {
 	delete(i.refs, ref)
 }
 
+// list is what was read, in no order.
+func (u *blobUses) list() []storecontract.BlobRef {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+
+	refs := make([]storecontract.BlobRef, 0, len(u.refs))
+	for ref := range u.refs {
+		refs = append(refs, ref)
+	}
+
+	return refs
+}
+
+// indexOf and readsOf are what a volume holds of key: its fallback's for its Fallback,
+// its own for anything else.
+func (hv *hostVolume) indexOf(key string) *blobIndex {
+	if hv.Fallback != "" && key == hv.Fallback {
+		return &hv.fallbackIndex
+	}
+
+	return &hv.index
+}
+
+func (hv *hostVolume) readsOf(key string) *blobUses {
+	if hv.Fallback != "" && key == hv.Fallback {
+		return &hv.fallbackReads
+	}
+
+	return &hv.reads
+}
+
 func (u *blobUses) add(ref storecontract.BlobRef) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
@@ -97,17 +128,19 @@ func (s *CacheService) blobStore() storecontract.BlobStore {
 	return store
 }
 
-// attachBlobVolume is casVolume on a store of objects. Called with session.mu held.
+// attachBlobVolume is casVolume on a store of objects, keyed by ref and reading fallback
+// after its own key where they are given (#1720), all of it in its first record. Called
+// with session.mu held.
 func (s *CacheService) attachBlobVolume(
-	session *cacheSession, kind config.CacheKind, key string, answered time.Time,
+	session *cacheSession, kind config.CacheKind, key, ref, fallback string, answered time.Time,
 ) (*hostVolume, error) {
 	root := s.casMountPath(session, kind)
 	if err := os.MkdirAll(root, 0o700); err != nil {
 		return nil, fmt.Errorf("prepare the %s cache directory: %w", kind, err)
 	}
 	hv := &hostVolume{
-		Kind: kind, Volume: storecontract.Volume{Key: key}, Objects: true, Mounted: true,
-		allowedAt: allowedAt(s.now(), answered),
+		Kind: kind, Volume: storecontract.Volume{Key: key}, Objects: true, Mounted: true, Ref: ref,
+		Fallback: fallback, allowedAt: allowedAt(s.now(), answered),
 	}
 	session.hosts[kind] = hv
 	if err := s.persistSession(session); err != nil {
@@ -126,27 +159,28 @@ func (s *CacheService) attachBlobVolume(
 // THE LISTING DOES NOT LEAVE THE LOCK, because a read that finds an entry gone takes it
 // out, and transfers run side by side: a map read beside that write ends the process.
 func (s *CacheService) listedSize(
-	ctx context.Context, hv *hostVolume, ref storecontract.BlobRef,
+	ctx context.Context, hv *hostVolume, key string, ref storecontract.BlobRef,
 ) (int64, bool, error) {
-	hv.index.mu.Lock()
-	defer hv.index.mu.Unlock()
-	if hv.index.refs == nil {
-		if s.now().Before(hv.index.retry) {
+	index := hv.indexOf(key)
+	index.mu.Lock()
+	defer index.mu.Unlock()
+	if index.refs == nil {
+		if s.now().Before(index.retry) {
 			return 0, false, errCASBackoff
 		}
-		refs, err := s.blobStore().ListBlobs(ctx, hv.Volume.Key)
+		refs, err := s.blobStore().ListBlobs(ctx, key)
 		if err != nil {
 			// NOT FOR A CLIENT THAT HUNG UP, which says nothing of the store, and would cost
 			// the rest of its session a minute of misses.
 			if ctx.Err() == nil {
-				hv.index.retry = s.now().Add(casIndexRetry)
+				index.retry = s.now().Add(casIndexRetry)
 			}
 
 			return 0, false, err
 		}
-		hv.index.refs = refs
+		index.refs = refs
 	}
-	size, ok := hv.index.refs[ref]
+	size, ok := index.refs[ref]
 
 	return size, ok, nil
 }
@@ -160,22 +194,35 @@ func (s *CacheService) casCachePath(key string, table reapi.Table, digest string
 		string(table), digest[:2], digest)
 }
 
-// listedBlob is what the key's listing says of one entry. Not being listed and not
-// being able to list are both a miss: a cache that cannot be read must never fail a
-// build.
-func (h *casHandle) listedBlob(table reapi.Table, digest string) (storecontract.BlobRef, int64, bool) {
+// listedBlob is what the key's listing says of one entry, and the key it is listed
+// under: the volume's own, else, for a pull request's own ref, its default branch's
+// (#1720). Not being listed and not being able to list are both a miss: a cache that
+// cannot be read must never fail a build.
+func (h *casHandle) listedBlob(table reapi.Table, digest string) (storecontract.BlobRef, int64, string, bool) {
 	ref := storecontract.BlobRef{Table: storecontract.BlobTable(table), Digest: digest}
-	size, ok, err := h.s.listedSize(h.ctx, h.hv, ref)
-	if err != nil {
-		if !errors.Is(err, errCASBackoff) {
-			h.s.log.Warn("could not list a content-addressed cache; its reads are misses for now",
-				"instance", h.session.instance, "kind", h.hv.Kind, "error", err)
+
+	var failed error
+	for _, key := range []string{h.hv.Volume.Key, h.hv.Fallback} {
+		if key == "" {
+			continue
 		}
 
-		return ref, 0, false
+		size, ok, err := h.s.listedSize(h.ctx, h.hv, key, ref)
+		if err == nil && ok {
+			return ref, size, key, true
+		}
+
+		if err != nil && !errors.Is(err, errCASBackoff) {
+			failed = errors.Join(failed, err)
+		}
 	}
 
-	return ref, size, ok
+	if failed != nil {
+		h.s.log.Warn("could not list a content-addressed cache; its reads are misses for now",
+			"instance", h.session.instance, "kind", h.hv.Kind, "error", failed)
+	}
+
+	return ref, 0, "", false
 }
 
 // blobSize answers Size from the listing, for an entry not in the session's directory.
@@ -186,17 +233,17 @@ func (h *casHandle) listedBlob(table reapi.Table, digest string) (storecontract.
 // read cache fill. An eviction after the listing is the one thing this cannot see, and a
 // later job's listing corrects it.
 func (h *casHandle) blobSize(table reapi.Table, digest string) (int64, error) {
-	ref, size, ok := h.listedBlob(table, digest)
+	ref, size, key, ok := h.listedBlob(table, digest)
 	if !ok || size > h.readLimit(table) {
 		return 0, fs.ErrNotExist
 	}
-	if _, err := os.Lstat(h.s.casCachePath(h.hv.Volume.Key, table, digest)); err != nil {
+	if _, err := os.Lstat(h.s.casCachePath(key, table, digest)); err != nil {
 		if h.s.readCacheFull() != nil {
 			return 0, fs.ErrNotExist
 		}
 	}
 	h.hv.hit.Store(true)
-	h.hv.reads.add(ref)
+	h.hv.readsOf(key).add(ref)
 
 	return size, nil
 }
@@ -204,18 +251,18 @@ func (h *casHandle) blobSize(table reapi.Table, digest string) (int64, error) {
 // openBlob answers a read the session's own directory cannot, from the read cache
 // or the store. An entry neither holds, and every failure, is a miss.
 func (h *casHandle) openBlob(table reapi.Table, digest string) (*os.File, error) {
-	ref, _, ok := h.listedBlob(table, digest)
+	ref, _, key, ok := h.listedBlob(table, digest)
 	if !ok {
 		return nil, fs.ErrNotExist
 	}
 
-	path := h.s.casCachePath(h.hv.Volume.Key, table, digest)
+	path := h.s.casCachePath(key, table, digest)
 	file, err := openRegular(path)
 	if err != nil {
-		if err := h.fillCache(table, ref, path); err != nil {
+		if err := h.fillCache(table, key, ref, path); err != nil {
 			// WHAT THE LISTING SAID IS DISPROVED, so no one is told it is there again.
 			if errors.Is(err, storecontract.ErrMiss) {
-				h.hv.index.forget(ref)
+				h.hv.indexOf(key).forget(ref)
 			}
 			// A FULL DISK IS NOT WORTH A LINE PER READ, and the reaper is on its way.
 			if !errors.Is(err, storecontract.ErrMiss) && !errors.Is(err, reapi.ErrFull) {
@@ -234,19 +281,19 @@ func (h *casHandle) openBlob(table reapi.Table, digest string) (*os.File, error)
 		h.s.log.Debug("could not mark a cached entry used", "error", err)
 	}
 	h.hv.hit.Store(true)
-	h.hv.reads.add(ref)
+	h.hv.readsOf(key).add(ref)
 
 	return file, nil
 }
 
-// fillCache fetches one entry into the read cache, whole or not at all.
-func (h *casHandle) fillCache(table reapi.Table, ref storecontract.BlobRef, path string) error {
+// fillCache fetches one entry of key into the read cache, whole or not at all.
+func (h *casHandle) fillCache(table reapi.Table, key string, ref storecontract.BlobRef, path string) error {
 	// ASKED BEFORE THE REQUEST, which would otherwise be paid for and thrown away.
 	if err := h.s.readCacheFull(); err != nil {
 		return err
 	}
 
-	body, err := h.s.blobStore().ReadBlob(h.ctx, h.hv.Volume.Key, ref)
+	body, err := h.s.blobStore().ReadBlob(h.ctx, key, ref)
 	if err != nil {
 		return err
 	}
@@ -378,6 +425,14 @@ func (s *CacheService) releaseBlobVolume(
 	if len(used) > 0 {
 		if err := s.blobStore().RecordBlobUse(ctx, hv.Volume.Key,
 			session.pathID+"/"+string(hv.Kind), used); err != nil {
+			s.log.Warn("could not record what a job used of a content-addressed cache; "+
+				"it may be evicted early", "instance", session.instance, "kind", hv.Kind, "error", err)
+		}
+	}
+	// WHAT IT READ OF ITS DEFAULT BRANCH'S counts there, as any job's reads do (#1720).
+	if fallbackUsed := hv.fallbackReads.list(); hv.Fallback != "" && len(fallbackUsed) > 0 {
+		if err := s.blobStore().RecordBlobUse(ctx, hv.Fallback,
+			session.pathID+"/"+string(hv.Kind), fallbackUsed); err != nil {
 			s.log.Warn("could not record what a job used of a content-addressed cache; "+
 				"it may be evicted early", "instance", session.instance, "kind", hv.Kind, "error", err)
 		}

@@ -80,6 +80,7 @@ func TestEveryClassOfGuestDiskIsKeptFromTheProbe(t *testing.T) {
 		"rbd":            `KERNEL=="rbd*"`,
 		"device-mapper":  `KERNEL=="dm-*", ATTR{dm/name}=="billet-*"`,
 		"loop":           `KERNEL=="loop*", ATTRS{loop/backing_file}=="/dev/dm-*"`,
+		"ebs":            `KERNEL=="nvme*", ATTRS{serial}=="vol*", PROGRAM=="/bin/sh -c 'test -e /var/lib/billet/node/guest-volumes/$$1' billet-guest-disks $attr{serial}"`,
 		"data partition": `KERNEL!="rbd*|nbd*|dm-*", ENV{DEVTYPE}=="partition", ENV{PARTNAME}=="billet-thin-data"`,
 	}
 
@@ -135,14 +136,17 @@ func TestEveryClassOfGuestDiskIsKeptFromTheProbe(t *testing.T) {
 		}
 	}
 
-	if order["rbd"] >= order["data partition"] {
-		t.Error("the rbd line does not come before the data partition's")
+	for _, first := range []string{"rbd", "ebs"} {
+		if order[first] >= order["data partition"] {
+			t.Errorf("the %s line does not come before the data partition's", first)
+		}
 	}
 
 	for class, needs := range map[string][]string{
 		"rbd":            {`GOTO="billet_guest_disks_end"`, `OPTIONS:="nowatch"`, `ENV{UDEV_DISABLE_PERSISTENT_STORAGE_RULES_FLAG}="1"`},
 		"device-mapper":  {`GOTO="billet_guest_disks_end"`, `ENV{DM_UDEV_DISABLE_DISK_RULES_FLAG}="1"`},
 		"loop":           {`GOTO="billet_guest_disks_end"`, `OPTIONS:="nowatch"`, `ENV{UDEV_DISABLE_PERSISTENT_STORAGE_RULES_FLAG}="1"`},
+		"ebs":            {`GOTO="billet_guest_disks_end"`, `OPTIONS:="nowatch"`, `ENV{UDEV_DISABLE_PERSISTENT_STORAGE_RULES_FLAG}="1"`},
 		"data partition": {`KERNEL!="rbd*|nbd*|dm-*"`, `SYMLINK+="disk/by-partlabel/billet-thin-data"`, `ENV{UDEV_DISABLE_PERSISTENT_STORAGE_RULES_FLAG}="1"`},
 	} {
 		for _, need := range append(needs, `ENV{UDISKS_IGNORE}="1"`) {
@@ -152,7 +156,8 @@ func TestEveryClassOfGuestDiskIsKeptFromTheProbe(t *testing.T) {
 		}
 	}
 
-	// AND THE ROLE REPLAYS A CHANGE TO EVERY CLASS.
+	// AND THE ROLE REPLAYS A CHANGE TO EVERY CLASS; an EBS volume's replay, by its marked
+	// serial, is TestTheRoleReplaysOnlyTheEBSVolumesANodeMarked's.
 	tasks, err := os.ReadFile("../ansible_collections/junioryono/billet/roles/host/tasks/guest-disks.yml")
 	if err != nil {
 		t.Fatal(err)

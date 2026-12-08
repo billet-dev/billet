@@ -692,8 +692,8 @@ func (s *CacheService) SettleCompleted(
 		return nil
 	}
 
-	// A PULL REQUEST'S OWN REF publishes its ref-scoped sticky disks and nothing else
-	// (#1720): the content-addressed caches and the Docker store publish only as the
+	// A PULL REQUEST'S OWN REF publishes its ref-scoped sticky disks and Go cache and
+	// nothing else (#1720): every other cache, and the Docker store, publishes only as the
 	// default branch may.
 	defaultAllowed := publicationAllowed(session, succeeded, authority)
 	refAllowed := succeeded && authorisesRefPublication(session, authority, authority.Ref)
@@ -714,7 +714,7 @@ func (s *CacheService) SettleCompleted(
 	// THE CONTENT-ADDRESSED CACHES PUBLISH UNDER EITHER POLICY, always from the
 	// cache loop after the compute is gone.
 	for _, hv := range session.hosts {
-		if hv.Dirty && defaultAllowed {
+		if hv.Dirty && hostPublishes(session, hv, defaultAllowed, authority) {
 			hv.Intent = intent
 		}
 	}

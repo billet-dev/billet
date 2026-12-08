@@ -50,7 +50,7 @@ func TestTheMetalCacheCheckRefusesWhatTheStoreWould(t *testing.T) {
 
 			var out bytes.Buffer
 			env := cli.Env{Stdout: &out, Stderr: io.Discard, Stdin: strings.NewReader(""), Getenv: os.Getenv}
-			err := checkMetalCacheStore(t.Context(), env, cfg, nil, tc.instance)
+			err := checkMetalCacheStore(t.Context(), env, cfg, nil, tc.instance, unmarkedFromEC2)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("the check answered %v; want a refusal saying %q", err, tc.want)
 			}

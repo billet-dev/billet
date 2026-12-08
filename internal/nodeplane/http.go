@@ -2818,7 +2818,9 @@ func (m *earlyAuthorities) resolve(
 			// after it may be up to a second short.
 			entry.next = now.Add(time.Since(started).Truncate(time.Second) + earlyRetryAfter)
 			answer := unbound
-			if err == nil && authority.Proven && authority.Provisional && authority.JobID != "" {
+			// A PROOF, OR A DEFINITE NO PULL REQUEST (#1720), is the run's for good, and kept.
+			if err == nil && (authority.Proven && authority.Provisional && authority.JobID != "" ||
+				authority.NoPullRequest) {
 				entry.proved = &authority
 				answer = authority
 			}

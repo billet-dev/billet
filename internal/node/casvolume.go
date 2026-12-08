@@ -1,6 +1,7 @@
 package node
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -98,12 +99,21 @@ type hostVolume struct {
 	// place of. Its volume replaces that generation and no other: anything
 	// published since, another fresh start's included, is merged into.
 	Supersedes string `json:"supersedes,omitempty"`
+	// Ref is the pull request's merge ref the volume is keyed by (#1720), which a
+	// completion must prove it may write before it publishes; "" for any other.
+	Ref string `json:"ref,omitempty"`
+	// Fallback is the key a store of objects reads after the volume's own, a ref's
+	// default branch's, which nothing this session does writes (#1720).
+	Fallback string `json:"fallback,omitempty"`
 	// Objects says this volume is a directory on the node's own disk over a store
 	// that keeps entries as objects (casblobs.go). Volume then names only the key.
 	Objects bool `json:"objects,omitempty"`
-	// index and reads are what the store held and what this session read of it.
-	index blobIndex
-	reads blobUses
+	// index and reads are what the store held and what this session read of it, and
+	// fallbackIndex and fallbackReads the same of Fallback's key.
+	index         blobIndex
+	reads         blobUses
+	fallbackIndex blobIndex
+	fallbackReads blobUses
 	// written bounds what one job adds to a store with no volume to fill, and allowance
 	// is held while a stored object is installed and counted. Nothing is waited for
 	// under it, so it comes after every other lock here.
@@ -137,9 +147,12 @@ func sessionPathID(token string) string {
 }
 
 // casVolume is the session's mounted volume of one kind, attaching it on first
-// use. Called with session.mu held.
+// use. ref is the pull request's merge ref the job was proved to run on, asked before
+// session.mu by casRef for a Go volume alone, and "" for any other (#1720): the volume is
+// then keyed by it, read from its newest generation, else the default branch's. Called
+// with session.mu held.
 func (s *CacheService) casVolume(
-	ctx context.Context, session *cacheSession, kind config.CacheKind,
+	ctx context.Context, session *cacheSession, kind config.CacheKind, ref string,
 ) (*hostVolume, error) {
 	if hv := session.hosts[kind]; hv != nil {
 		if !hv.Mounted || hv.lost {
@@ -171,18 +184,28 @@ func (s *CacheService) casVolume(
 
 	ceiling := volumeCeiling(setting)
 	key := s.cacheKeyFor(session, kind, "", "")
+	// A PULL REQUEST'S OWN REF, then the default branch's (#1720).
+	fallback := ""
+	if ref != "" {
+		fallback, key = key, s.goRefKey(session, ref)
+	}
 	if s.blobStore() != nil {
-		hv, err := s.attachBlobVolume(session, kind, key, answered)
+		hv, err := s.attachBlobVolume(session, kind, key, refOf(fallback, ref), fallback, answered)
 		if err != nil {
 			backOff()
 		}
 
 		return hv, err
 	}
-	volume, cold, err := s.acquireVolume(ctx, session, cacheWorkLimit,
-		func(acquireCtx context.Context) (storecontract.Volume, bool, error) {
-			return s.cloneOrCreate(acquireCtx, session.instance, key, ceiling, ceiling)
-		})
+	acquire := func(acquireCtx context.Context) (storecontract.Volume, bool, error) {
+		return s.cloneOrCreate(acquireCtx, session.instance, key, ceiling, ceiling)
+	}
+	if fallback != "" {
+		acquire = func(acquireCtx context.Context) (storecontract.Volume, bool, error) {
+			return s.cloneRefOrCreate(acquireCtx, session.instance, key, []string{fallback}, ceiling, ceiling)
+		}
+	}
+	volume, cold, err := s.acquireVolume(ctx, session, cacheWorkLimit, acquire)
 	// Nothing was asked, so there is nothing to back off from when the store comes back.
 	if errors.Is(err, errStoreOpen) {
 		return nil, err
@@ -195,7 +218,8 @@ func (s *CacheService) casVolume(
 
 	// DURABLE BEFORE IT IS MOUNTED, so a crash between the two leaves a record
 	// restart cleanup can find.
-	hv := &hostVolume{Kind: kind, Volume: volume, allowedAt: allowedAt(s.now(), answered)}
+	hv := &hostVolume{Kind: kind, Volume: volume, Ref: refOf(fallback, ref),
+		allowedAt: allowedAt(s.now(), answered)}
 	session.hosts[kind] = hv
 	if err := s.persistSession(session); err != nil {
 		delete(session.hosts, kind)
@@ -221,7 +245,8 @@ func (s *CacheService) casVolume(
 		// Before this, one damaged Go generation refused every job's clone and
 		// every merge into it from 2026-10-05 to 2026-10-13, and nothing
 		// replaced it.
-		damaged, checkErr := s.generationDamaged(ctx, key, volume.Generation)
+		// A CLONE ACROSS KEYS IS OF ITS SOURCE'S GENERATION, so its source is asked.
+		damaged, checkErr := s.generationDamaged(ctx, cmp.Or(volume.Source, key), volume.Generation)
 		if !damaged {
 			return nil, errors.Join(mountErr, checkErr)
 		}
@@ -249,6 +274,16 @@ func (s *CacheService) casVolume(
 	}
 
 	return hv, nil
+}
+
+// refOf is the ref a volume is keyed by: ref where a fallback says the volume is the ref's
+// own, else none.
+func refOf(fallback, ref string) string {
+	if fallback == "" {
+		return ""
+	}
+
+	return ref
 }
 
 // generationDamaged asks the site's store whether a published generation's own
@@ -349,7 +384,7 @@ func (s *CacheService) serveCAS(
 	}
 	defer cancel()
 
-	handle, err := s.openCASHandle(ctx, session, kind, r.Method == http.MethodPut)
+	handle, err := s.openCASHandle(ctx, session, kind, r.Method == http.MethodPut, requestRunHint(r))
 	switch {
 	case errors.Is(err, reapi.ErrBusy):
 		http.Error(w, err.Error(), http.StatusTooManyRequests)
@@ -447,8 +482,15 @@ var _ reapi.Volume = (*casHandle)(nil)
 // the volume holds something to publish; a transfer never takes that lock once
 // it holds the volume.
 func (s *CacheService) openCASHandle(
-	ctx context.Context, session *cacheSession, kind config.CacheKind, write bool,
+	ctx context.Context, session *cacheSession, kind config.CacheKind, write bool, run int64,
 ) (*casHandle, error) {
+	// BEFORE A TRANSFER'S SLOT, so the one request waiting for the plane's answer holds
+	// none of them.
+	ref, err := s.casRef(ctx, session, kind, run)
+	if err != nil {
+		return nil, err
+	}
+
 	select {
 	case session.casAdmit <- struct{}{}:
 	default:
@@ -484,7 +526,7 @@ func (s *CacheService) openCASHandle(
 
 		return nil, errStoreOpen
 	}
-	hv, err := s.casVolume(ctx, session, kind)
+	hv, err := s.casVolume(ctx, session, kind, ref)
 	if err == nil && s.now().Sub(hv.allowedAt) >= casPolicyAge {
 		// THE KILL SWITCH IS ASKED AGAIN WHILE THE VOLUME IS IN USE, not only
 		// when it is attached, so disabling a cache stops a running job's use of
@@ -546,6 +588,96 @@ func (s *CacheService) openCASHandle(
 		},
 	}, nil
 }
+
+// errGoRefDeciding is a Go request made while another of its session's asks whether the
+// job ran on a pull request: a miss, since its volume's key is not decided yet.
+var errGoRefDeciding = errors.New("the Go cache's key is still being decided")
+
+// casRef is the pull request's merge ref a Go volume is keyed by (#1720), "" for any
+// other job or kind: asked outside session.mu, since the answer may wait for the job's
+// binding, by one request at a time, and decided once a session, since a build asks by
+// the thousand and the volume's key is decided once, at its attach. Every other request
+// meanwhile is a miss, a put among them kept only in the guest's own cache. The answer
+// stands through an attach's backoff, so a volume attached after it is keyed as it said;
+// a request that gave up decides nothing, and an answer that could not tell nothing until
+// goRefTriesMax have: the next request asks again once goRefRetry has passed, and after
+// the last the volume is the default branch's.
+func (s *CacheService) casRef(
+	ctx context.Context, session *cacheSession, kind config.CacheKind, run int64,
+) (string, error) {
+	if kind != config.CacheGo || sessionPolicy(session) != config.CachePublishRefScoped ||
+		!sessionSetting(session, kind).Enabled {
+		return "", nil
+	}
+
+	if ref := session.goRef.Load(); ref != nil {
+		return *ref, nil
+	}
+
+	if err := lockCacheSession(ctx, session); err != nil {
+		return "", err
+	}
+
+	switch ref := session.goRef.Load(); {
+	case ref != nil:
+		session.mu.Unlock()
+
+		return *ref, nil
+	// ATTACHED BY A PROCESS BEFORE THIS ONE, its volume keyed as its record says.
+	case session.hosts[kind] != nil || session.closed:
+		session.mu.Unlock()
+
+		return "", nil
+	case session.goRefAsking, s.now().Before(session.goRefRetryAt):
+		session.mu.Unlock()
+
+		return "", errGoRefDeciding
+	}
+
+	session.goRefAsking = true
+	session.mu.Unlock()
+
+	asked, decided := s.provenPullRef(ctx, session, run)
+
+	// NOT BOUND BY THE REQUEST'S CONTEXT, which may have ended: the flag is put back
+	// whatever became of it, and mu is held for moments.
+	session.mu.Lock()
+	defer session.mu.Unlock()
+
+	session.goRefAsking = false
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
+	// COULD-NOT-TELL KEYS NOTHING FOR GOOD: the volume is not attached on it, and the
+	// plane is asked again once goRefRetry has passed, not by every request meanwhile.
+	// BUT NOT FOREVER: a cache that cannot be read must never cost a build its cache, so
+	// after goRefTriesMax such answers the volume is the default branch's, which publishes
+	// only on the default branch's proof, and the pull request its own ref's none.
+	if !decided {
+		session.goRefTries++
+		if session.goRefTries < goRefTriesMax {
+			session.goRefRetryAt = s.now().Add(goRefRetry)
+
+			return "", errGoRefDeciding
+		}
+
+		s.log.Info("the control plane could not tell whether this job ran on a pull request; its Go "+
+			"cache reads the default branch's", "instance", session.instance, "asked", session.goRefTries)
+	}
+
+	session.goRef.Store(&asked)
+
+	return asked, nil
+}
+
+// goRefRetry is how soon a Go volume's ref is asked again after an answer that could not
+// tell (#1720): a build asks by the thousand, and each would otherwise be an ask; and
+// goRefTriesMax how many such answers it takes before the volume is the default branch's.
+const (
+	goRefRetry    = 30 * time.Second
+	goRefTriesMax = 3
+)
 
 func (h *casHandle) path(table reapi.Table, digest string) (string, error) {
 	if (table != reapi.TableAC && table != reapi.TableCAS) || !validDigest(digest) {
@@ -1044,7 +1176,11 @@ func (s *CacheService) mergeCASVolume(
 	if currentErr != nil && !errors.Is(currentErr, storecontract.ErrMiss) {
 		return "", false, release(currentErr)
 	}
-	if current == hv.Volume.Generation || (hv.Supersedes != "" && current == hv.Supersedes) {
+	// A VOLUME CLONED ACROSS KEYS WHOSE OWN KEY STILL HOLDS NOTHING IS ITS KEY'S FIRST
+	// GENERATION (#1720): there is nothing of its own key to merge into, and the
+	// generation it was cloned from is another key's.
+	first := hv.Volume.Source != "" && current == ""
+	if first || current == hv.Volume.Generation || (hv.Supersedes != "" && current == hv.Supersedes) {
 		candidate, err := snapshot(hv.Volume)
 		if err != nil {
 			return "", false, release(fmt.Errorf("snapshot: %w", err))
@@ -1221,7 +1357,7 @@ func (s *CacheService) openRemoteAPIVolume(ctx context.Context, write bool) (rea
 	if !ok || session == nil {
 		return nil, reapi.ErrEnded
 	}
-	handle, err := s.openCASHandle(ctx, session, config.CacheBazel, write)
+	handle, err := s.openCASHandle(ctx, session, config.CacheBazel, write, 0)
 	if err != nil {
 		return nil, err
 	}

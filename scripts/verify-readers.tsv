@@ -148,3 +148,5 @@ ansible_collections/junioryono/billet/roles/host/tasks/guest-disks.yml	deploy
 ansible_collections/junioryono/billet/roles/host/templates/guest-disks.rules.j2	deploy
 ansible_collections/junioryono/billet/roles/host/templates/guest-disks-dm.rules.j2	deploy
 ansible_collections/junioryono/billet/roles/host/templates/	deploy
+ansible_collections/junioryono/billet/roles/host/templates/guest-disks.rules.j2	internal/store/ebss3
+deploy/billet-guest-disks.rules	internal/store/ebss3
