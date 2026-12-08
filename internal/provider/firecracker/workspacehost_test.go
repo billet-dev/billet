@@ -744,17 +744,16 @@ func TestAWorkspaceIsReadyOnlyWhereEverythingItNeedsIs(t *testing.T) {
 	}
 }
 
-// THIS BACKEND TAKES VIEWS AND FORKS (#1150) AND SUSPENDS AND RESUMES NOTHING YET (#514),
-// so it is a WorkspaceForker and no WorkspaceSuspender: its node says it forks and never
-// that it suspends, and no suspend is ever placed here (#1070). The day it suspends, it
-// answers RestoredReleased too, which that interface carries, and this test changes with it.
-func TestThisBackendForksAndIsNoWorkspaceSuspender(t *testing.T) {
+// THIS BACKEND TAKES VIEWS AND FORKS (#1150) AND SUSPENDS AND RESUMES (#514), so it is a
+// WorkspaceForker and a WorkspaceSuspender: its node says it forks and that it suspends, and
+// answers RestoredReleased, which that interface carries.
+func TestThisBackendForksAndSuspends(t *testing.T) {
 	t.Parallel()
 
 	h, _ := checkoutHarness(t)
 
-	if _, suspends := any(h.p).(provider.WorkspaceSuspender); suspends {
-		t.Error("the Firecracker provider is a WorkspaceSuspender before it suspends anything (#514)")
+	if _, suspends := any(h.p).(provider.WorkspaceSuspender); !suspends {
+		t.Error("the Firecracker provider is no WorkspaceSuspender (#514)")
 	}
 
 	if _, forks := any(h.p).(provider.WorkspaceForker); !forks {

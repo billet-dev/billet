@@ -296,25 +296,33 @@ func (r *Runner) alreadyStarted(ctx context.Context, name string) (bool, error) 
 	}
 }
 
-// resumeStarted reports whether a resume asked again finds the fork it started
-// released: running and released is started; absent is not; running and not yet
-// released, or not running, is neither, and the resume is asked again.
-func (r *Runner) resumeStarted(ctx context.Context, host provider.WorkspaceSuspender, name string) (bool, error) {
-	started, err := r.alreadyStarted(ctx, name)
-	if err != nil || !started {
-		return false, err
-	}
-
-	released, err := host.RestoredReleased(ctx, name)
+// resumeStarted reports whether a resume asked again finds the VMM it started released:
+// running and released is started. Anything else is not, and is asked of the backend's
+// resume again (#514): absent, it starts one; running and not yet released, it finishes the
+// one it started; not running, it ends it, its disk given back, and says nothing started.
+// Never started twice: the backend's claim on its generation is what refuses a second.
+//
+// Its second answer is whether a VMM of it is on this host, whatever it is doing: one found may
+// hold its guest, so nothing before the backend is asked answers it nothing started.
+func (r *Runner) resumeStarted(ctx context.Context, host provider.WorkspaceSuspender, name string,
+) (bool, bool, error) {
+	inst, found, err := r.provider.Find(ctx, name)
 
 	switch {
 	case err != nil:
-		return false, fmt.Errorf("ask whether %s was released: %w", name, err)
-	case !released:
-		return false, fmt.Errorf("%s runs and is not yet proved unique and released", name)
-	default:
-		return true, nil
+		return false, false, fmt.Errorf("find %s: %w", name, err)
+	case !found:
+		return false, false, nil
+	case !inst.Running:
+		return false, true, nil
 	}
+
+	released, err := host.RestoredReleased(ctx, name)
+	if err != nil {
+		return false, true, fmt.Errorf("ask whether %s was released: %w", name, err)
+	}
+
+	return released, true, nil
 }
 
 // ownAddressLearned refuses a routed guest's start on a node that learns its own public address
@@ -1251,10 +1259,10 @@ func (r *Runner) workspaceResume(ctx context.Context, cmd nodeapi.WorkspaceComma
 		return err
 	}
 
-	// A RESUME ASKED AGAIN IS STARTED ONLY ONCE ITS FORK WAS RELEASED, never because its
-	// VMM runs: a restored fork runs before it is proved unique, and one that is never
-	// proved is never released (#938).
-	started, err := r.resumeStarted(ctx, host, name)
+	// A RESUME ASKED AGAIN IS STARTED ONLY ONCE ITS VMM WAS RELEASED, never because it runs:
+	// a resumed guest runs held at its barrier before it is woken (#514), as a restored fork
+	// runs before it is proved unique (#938). One not released is asked of the backend again.
+	started, found, err := r.resumeStarted(ctx, host, name)
 	if err != nil {
 		return err
 	}
@@ -1271,8 +1279,12 @@ func (r *Runner) workspaceResume(ctx context.Context, cmd nodeapi.WorkspaceComma
 		return r.handOver(ctx, name, cmd.Workspace, deliveries, out)
 	}
 
+	// A VMM FOUND, NOT YET RELEASED, MAY HOLD ITS GUEST (#514): nothing below answers it nothing
+	// started, and only the backend, asked again, finishes or ends it.
+	nothing := !found
+
 	if err := host.WorkspaceReady(ctx); err != nil {
-		out.NothingStarted, out.NotAttempted = true, true
+		out.NothingStarted, out.NotAttempted = nothing, nothing
 
 		return err
 	}
@@ -1280,13 +1292,13 @@ func (r *Runner) workspaceResume(ctx context.Context, cmd nodeapi.WorkspaceComma
 	// A RESUME REFUSED FOR AN ADDRESS NOT YET LEARNED WOULD SEND ITS WORKSPACE TO RECOVERY, so it
 	// is answered not attempted before anything is claimed (#1511).
 	if err := ownAddressLearned(r.provider); err != nil {
-		out.NothingStarted, out.NotAttempted = true, true
+		out.NothingStarted, out.NotAttempted = nothing, nothing
 
 		return err
 	}
 
 	if cmd.GenerationEvidence == nil {
-		out.NothingStarted = true
+		out.NothingStarted = nothing
 
 		return errors.New("a resume names the generation it runs, and the command names none")
 	}
@@ -1299,6 +1311,11 @@ func (r *Runner) workspaceResume(ctx context.Context, cmd nodeapi.WorkspaceComma
 	// most once, so nothing is claimed for one whose home cannot be attached.
 	attached, err := r.attachStartHome(ctx, cmd.Compute, home)
 	if err != nil {
+		// NOR IS THE HOME'S KEY REVOKED FOR A VMM FOUND, whose guest may hold it.
+		if found {
+			return fmt.Errorf("attach the home of %s, found on this host: %w", name, err)
+		}
+
 		out.NothingStarted = true
 
 		return r.homeNotAttached(ctx, cmd.Compute, err, out)
@@ -1306,7 +1323,7 @@ func (r *Runner) workspaceResume(ctx context.Context, cmd nodeapi.WorkspaceComma
 
 	spec, err := workspaceSpec(name, cmd, deliveries, attached, nil)
 	if err != nil {
-		out.NothingStarted = true
+		out.NothingStarted = nothing
 
 		return err
 	}
@@ -1318,6 +1335,18 @@ func (r *Runner) workspaceResume(ctx context.Context, cmd nodeapi.WorkspaceComma
 		// resume answered nothing started is sent to recovery, where this one is asked again.
 		if !errors.Is(err, egress.ErrOwnAddressUnlearned) && ownAddressLearned(r.provider) == nil {
 			out.NothingStarted = r.nothingStarted(ctx, name)
+		}
+
+		// A RESUME ENDED AFTER ITS GUEST WAS ASKED TO WAKE MAY HAVE RUN (#514): never nothing started,
+		// so the plane finds its VMM gone and stops it, as a resume whose answer was lost.
+		if errors.Is(err, provider.ErrResumeMayHaveRun) {
+			out.NothingStarted = false
+		}
+
+		// A HOST THAT CANNOT HOLD THE RESUME NOW (#514), its generation unclaimed, is asked again rather
+		// than send its workspace to recovery, as one whose host is not ready for any workspace is.
+		if errors.Is(err, provider.ErrWorkspaceNotReady) && out.NothingStarted {
+			out.NotAttempted = true
 		}
 
 		return fmt.Errorf("resume workspace %s: %w", cmd.Workspace, err)
@@ -1708,7 +1737,8 @@ func (r *Runner) workspaceClone(ctx context.Context, cmd nodeapi.WorkspaceComman
 }
 
 // workspaceFind answers whether a workspace compute's instance exists, and touches
-// nothing. A provider that cannot tell answers an error, never an absence.
+// nothing but what its backend's RestoredReleased ends: a resume held unwoken that no call
+// carries (#514). A provider that cannot tell answers an error, never an absence.
 func (r *Runner) workspaceFind(ctx context.Context, cmd nodeapi.WorkspaceCommand, out *nodeapi.WorkspaceResult) error {
 	name, err := instanceOf(cmd.Compute)
 	if err != nil {

@@ -30,6 +30,7 @@ func cephHealthScript(t *testing.T, stateDir string) string {
 		"state_dir=/var/lib/billet/health":           "state_dir='" + stateDir + "'",
 		"nvme_class=/sys/class/nvme":                 "nvme_class='" + filepath.Join(stateDir, "no-nvme") + "'",
 		cephHealthSingleCopyPools:                    "'billet-cache'",
+		cephHealthFallbackFile:                       "fallback_file='" + filepath.Join(stateDir, "node", "root-pool-fallback.json") + "'",
 	} {
 		if !strings.Contains(script, from) {
 			t.Fatalf("the template no longer contains %q", from)
@@ -58,6 +59,12 @@ hostname() { printf 'node-1\n'; }
 // chose to keep in one copy; the tests render it as the cache pool alone.
 const cephHealthSingleCopyPools = "{{ (([billet_ceph_image_pool] if (billet_ceph_pool_size | int) == 1 else []) + " +
 	"([billet_ceph_cache_pool] if (billet_ceph_cache_pool_size | int) == 1 else [])) | join(' ') | quote }}"
+
+// cephHealthFallbackFile is the template's record of a root pool's launches made in the
+// store (#1497), under the node's state directory; the tests put it under their own,
+// where no record is, and tests/ceph-wear-alert.yml runs the section itself.
+const cephHealthFallbackFile = "fallback_file={{ ((((billet_effective_config | default({}, true)).get('node') or {})" +
+	".get('state_dir') or '/var/lib/billet/node') ~ '/root-pool-fallback.json') | quote }}"
 
 const (
 	healthOK       = "HEALTH_OK\n"

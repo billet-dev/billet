@@ -14,7 +14,7 @@ import (
 // success only once path is proved no mount point (on its parent's device), and one still
 // held fails, asked again.
 func unmountScratch(path string) error {
-	err := unix.Unmount(path, 0)
+	err := unix.Unmount(path, unix.UMOUNT_NOFOLLOW)
 
 	switch {
 	case err == nil, errors.Is(err, unix.ENOENT):

@@ -160,6 +160,21 @@ func (b *attachSessions) Began(leaseID string) {
 	b.sessions[leaseID]++
 }
 
+// BeganWithin counts a terminal in unless the lease's VM already holds limit open, of every
+// kind, and says whether it did.
+func (b *attachSessions) BeganWithin(leaseID string, limit int) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	if b.sessions[leaseID] >= limit {
+		return false
+	}
+
+	b.sessions[leaseID]++
+
+	return true
+}
+
 // ShellExited notes that a session's shell ended. THE OPERATOR COMMAND'S WORD USUALLY
 // ARRIVES AFTER THE SESSION HAS GONE: the guest closes behind its exit frame, and that close
 // beats the command's new connection here. So with no session left this ends the hold

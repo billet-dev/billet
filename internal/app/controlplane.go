@@ -472,6 +472,8 @@ type ServingWire struct {
 	servedBy *Controller
 	// SSHGatewayAddr is where the SSH gateway listens, empty with none (#744).
 	SSHGatewayAddr string
+	// book is every terminal open in a job's VM, which the edge's count in too (#533).
+	book *attachSessions
 }
 
 // Plane is the node plane this wire serves: who is registered, and the runner
@@ -622,7 +624,7 @@ func (c *Controller) ServeWire(ctx context.Context, fleet FleetForgotten, adopte
 		})
 	}
 
-	served := &ServingWire{ServedWire: wire, nodes: nodes, resizes: resizes, servedBy: c}
+	served := &ServingWire{ServedWire: wire, nodes: nodes, resizes: resizes, servedBy: c, book: book}
 	if gateway != nil {
 		served.SSHGatewayAddr = gateway.listener.Addr().String()
 	}
