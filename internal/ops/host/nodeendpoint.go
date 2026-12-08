@@ -103,6 +103,13 @@ const (
 // a variable so a test can shorten it.
 var endpointPoll = time.Second
 
+// endpointStabilityWait is how long a node the migration or the repair started must
+// keep its process before the start is proved (lifeops.DefaultStabilityWait); a
+// variable so a test, whose systemctl is a stand-in that answers at once, does not
+// wait out six real seconds for every start. Zero or less is the default, as
+// lifeops.WithStabilityWait reads it, never no wait.
+var endpointStabilityWait = lifeops.DefaultStabilityWait
+
 // endpointRefusal is the answer of a refusal (exit 2) or of something that
 // could not be examined (exit 3), with the state the host was left in.
 type endpointRefusal struct {

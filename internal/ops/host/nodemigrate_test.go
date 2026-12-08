@@ -125,6 +125,14 @@ exit 1
 
 	t.Cleanup(func() { endpointPoll = prevPoll })
 
+	// A STAND-IN systemctl ANSWERS AT ONCE, and a start it reports is as stable at 50 ms
+	// as at the six seconds a real node is given; a start that does not hold is a
+	// stand-in's changed answer, never time passing (#1708).
+	prevStability := endpointStabilityWait
+	endpointStabilityWait = 50 * time.Millisecond
+
+	t.Cleanup(func() { endpointStabilityWait = prevStability })
+
 	// A STAND-IN systemctl IS NEVER WHAT THE PROPERTY TIMEOUT IS FOR, and a loaded
 	// machine took past its thirty seconds to run one (a receipt test failed at
 	// 53 s on "the deadline ended it", #188). No fake here hangs a read.
