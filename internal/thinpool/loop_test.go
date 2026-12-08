@@ -38,7 +38,7 @@ func newLoopHost(t *testing.T) *loopHost {
 		held: map[string]bool{}}
 }
 
-func (h *loopHost) attach(name, backing string) string {
+func (h *loopHost) attach(backing string) string {
 	h.t.Helper()
 
 	loop := fmt.Sprintf("loop%d", h.next)
@@ -83,13 +83,13 @@ func (h *loopHost) run(_ context.Context, bin string, args ...string) ([]byte, e
 
 		if h.attachErr != nil {
 			if h.attachedAnyway {
-				h.attach(name, backing)
+				h.attach(backing)
 			}
 
 			return nil, h.attachErr
 		}
 
-		return []byte("/dev/" + h.attach(name, backing) + "\n"), nil
+		return []byte("/dev/" + h.attach(backing) + "\n"), nil
 	case bin == "losetup" && args[0] == "-d":
 		if h.detachErr != nil {
 			return nil, h.detachErr
@@ -196,8 +196,8 @@ func TestAVolumesLoopsAreDetachedAndProvedGone(t *testing.T) {
 	t.Parallel()
 
 	h := newLoopHost(t)
-	mine1, mine2, theirs := h.attach("billet-a", "/dev/dm-7"), h.attach("billet-a", "/dev/dm-7"),
-		h.attach("billet-b", "/dev/dm-8")
+	mine1, mine2, theirs := h.attach("/dev/dm-7"), h.attach("/dev/dm-7"),
+		h.attach("/dev/dm-8")
 
 	if err := h.pool(t).DetachLoops(t.Context(), "billet-a"); err != nil {
 		t.Fatalf("DetachLoops: %v", err)
@@ -206,7 +206,7 @@ func TestAVolumesLoopsAreDetachedAndProvedGone(t *testing.T) {
 		t.Fatalf("after the detach %v are attached, want only %s; detached %s and %s", left, theirs, mine1, mine2)
 	}
 
-	held := h.attach("billet-a", "/dev/dm-7")
+	held := h.attach("/dev/dm-7")
 	h.held[held] = true
 
 	if err := h.pool(t).DetachLoops(t.Context(), "billet-a"); !errors.Is(err, ErrLoopHeld) {
@@ -221,7 +221,7 @@ func TestAVolumesLoopsAreDetachedAndProvedGone(t *testing.T) {
 	}
 
 	h = newLoopHost(t)
-	h.attach("billet-a", "/dev/dm-7")
+	h.attach("/dev/dm-7")
 	if err := h.pool(t).WithSysBlock(filepath.Join(h.sys, "absent")).DetachLoops(t.Context(), "billet-a"); err == nil {
 		t.Fatal("a listing that could not be read answered none")
 	}
@@ -236,7 +236,7 @@ func TestAVolumesLoopsAreDetachedAndProvedGone(t *testing.T) {
 	}
 
 	h = newLoopHost(t)
-	h.attach("billet-a", "/dev/dm-7")
+	h.attach("/dev/dm-7")
 	h.detachErr = errors.New("losetup: permission denied")
 	if err := h.pool(t).DetachLoops(t.Context(), "billet-a"); err == nil || !errors.Is(err, ErrLoopHeld) {
 		t.Fatalf("a detach that failed answered %v, want its error and the loop still held", err)
