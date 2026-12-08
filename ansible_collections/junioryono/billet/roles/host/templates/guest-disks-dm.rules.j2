@@ -1,0 +1,10 @@
+# What a guest writes to a device-mapper device billet named is never probed (#1719): the same
+# flags 59-billet-guest-disks.rules sets, set again here for a layout whose device-mapper rules
+# run blkid early (lvm2's own 10-dm.rules and 13-dm-disk.rules), by the device's name in sysfs.
+
+ACTION=="remove", GOTO="billet_guest_disks_dm_end"
+SUBSYSTEM!="block", GOTO="billet_guest_disks_dm_end"
+
+KERNEL=="dm-*", ATTR{dm/name}=="billet-*", ENV{DM_UDEV_DISABLE_DISK_RULES_FLAG}="1", ENV{DM_UDEV_DISABLE_OTHER_RULES_FLAG}="1", ENV{UDISKS_IGNORE}="1"
+
+LABEL="billet_guest_disks_dm_end"
