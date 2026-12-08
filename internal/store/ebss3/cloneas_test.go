@@ -3,6 +3,7 @@ package ebss3
 import (
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -100,9 +101,16 @@ func TestACrossKeyCloneNeedsTwoKeysAndASource(t *testing.T) {
 
 	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
 	s, _, _ := testStore(&now)
+	publishOneGeneration(t, s, "acme/api/sticky/deps")
 
-	if _, err := s.CloneAs(t.Context(), "acme/api/sticky/deps", "", "acme/api/sticky/deps"); err == nil {
-		t.Fatal("a cross-key clone into its own key was made")
+	if _, err := s.CloneAs(t.Context(), "acme/api/sticky/deps", "", "acme/api/sticky/deps"); err == nil ||
+		errors.Is(err, storecontract.ErrMiss) || !strings.Contains(err.Error(), "into itself") {
+		t.Fatalf("a cross-key clone of a published key into itself: %v; want it refused as such", err)
+	}
+
+	if _, err := s.CloneAs(t.Context(), "acme/api/sticky/deps", "", ""); err == nil ||
+		errors.Is(err, storecontract.ErrMiss) {
+		t.Fatalf("a cross-key clone into a key the store refuses: %v; want it refused", err)
 	}
 
 	if _, err := s.CloneAs(t.Context(), "acme/api/sticky/none", "", "acme/api/sticky-ref/0a1b/none"); !errors.Is(

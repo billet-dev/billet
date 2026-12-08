@@ -770,6 +770,8 @@ func (s Store) Clone(
 	}, nil
 }
 
+var _ storecontract.CrossKeyCloner = Store{}
+
 func (s Store) bindActiveVolume(
 	ctx context.Context,
 	key, leaseID, generation, volume string,

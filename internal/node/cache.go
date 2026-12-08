@@ -1997,6 +1997,13 @@ func (s *CacheService) attach(w http.ResponseWriter, r *http.Request, session *c
 		return
 	}
 
+	// A PULL REQUEST'S OWN REF, where the tier scopes sticky disks by ref and GitHub's
+	// record of the run proves it (#1720): its newest generation, else the default
+	// branch's, cloned into its own ref; anything unproven reads as before. ASKED BEFORE
+	// THE SESSION'S LOCK, since the answer may wait for the job's binding, which nothing
+	// else of the session should.
+	refReads, ref, refProven := s.stickyRefReads(ctx, session, request.Architecture, request.Key)
+
 	if err := lockCacheSession(ctx, session); err != nil {
 		http.Error(w, "cache unavailable", http.StatusServiceUnavailable)
 
@@ -2047,14 +2054,10 @@ func (s *CacheService) attach(w http.ResponseWriter, r *http.Request, session *c
 		return s.cloneOrCreate(acquireCtx, session.instance, key, ceiling, size)
 	}
 
-	// A PULL REQUEST'S OWN REF, where the tier scopes sticky disks by ref and GitHub's
-	// record of the run proves it (#1720): its newest generation, else its base's, else
-	// the default branch's, cloned into its own ref. Anything unproven reads as before.
-	ref := ""
-	if reads, own, proven := s.stickyRefReads(ctx, session, request.Architecture, request.Key); proven {
-		key, ref = reads[0], own
+	if refProven {
+		key = refReads[0]
 		acquire = func(acquireCtx context.Context) (storecontract.Volume, bool, error) {
-			return s.cloneRefOrCreate(acquireCtx, session.instance, reads[0], reads[1:], ceiling, size)
+			return s.cloneRefOrCreate(acquireCtx, session.instance, refReads[0], refReads[1:], ceiling, size)
 		}
 	}
 

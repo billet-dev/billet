@@ -43,9 +43,24 @@ func (e *earlyJIT) DefaultBranch(context.Context, string, string) (string, error
 // from that: a question naming no run is answered unbound as before, a lease answers
 // for the first run it named and no other, and once JobStarted has bound the job the
 // run named is not read at all. The lease starts as every minted runner does, with
-// its row recorded and no job on it.
+// its row recorded and no job on it. So under ref-scoped (#1720), which is default-branch
+// and more.
 func TestAnUnboundLeaseIsAnsweredForReadsFromTheRunItNames(t *testing.T) {
 	t.Parallel()
+
+	for _, publish := range []config.CachePublish{config.CachePublishDefaultBranch, config.CachePublishRefScoped} {
+		t.Run(string(publish), func(t *testing.T) {
+			t.Parallel()
+
+			answeredForReadsFromTheRunItNames(t, publish)
+		})
+	}
+}
+
+// answeredForReadsFromTheRunItNames is TestAnUnboundLeaseIsAnsweredForReadsFromTheRunItNames
+// for a tier publishing under publish.
+func answeredForReadsFromTheRunItNames(t *testing.T, publish config.CachePublish) {
+	t.Helper()
 
 	store := &fakeStore{lease: &alloc.Lease{
 		ID: "l1", Tier: "billet-2vcpu", Node: "n1", Epoch: 1, RequestID: 7,
@@ -54,7 +69,7 @@ func TestAnUnboundLeaseIsAnsweredForReadsFromTheRunItNames(t *testing.T) {
 	p := nodeplane.New(log, deployment, time.Minute, nodeplane.WithTierCatalog([]config.Tier{{
 		Label: "billet-2vcpu", Provider: config.ProviderFirecracker, GuestOS: config.GuestLinux,
 		VCPU: 2, Memory: 8 * config.GiB, Image: "ubuntu-2404-x64",
-		Cache:      &config.TierCache{Publish: config.CachePublishDefaultBranch},
+		Cache:      &config.TierCache{Publish: publish},
 		CacheScope: &config.CacheScope{Owner: "acme", Repository: "api"},
 	}}))
 	jit := &earlyJIT{targetJIT: &targetJIT{}}

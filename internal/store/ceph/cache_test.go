@@ -761,9 +761,11 @@ func (f *cacheFake) image(verb string, tail, all []string) ([]byte, error) {
 			UsedSize int64  `json:"used_size"`
 		}
 
+		// AS RBD ANSWERS: a row for each snapshot of an image and one for its head, which
+		// a key's bytes are the sum of.
 		images := []entry{}
 		for name, used := range f.usage {
-			images = append(images, entry{Name: name, UsedSize: used})
+			images = append(images, entry{Name: name, UsedSize: used / 2}, entry{Name: name, UsedSize: used - used/2})
 		}
 
 		return json.Marshal(map[string]any{"images": images})

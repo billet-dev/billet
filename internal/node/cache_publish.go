@@ -728,7 +728,7 @@ func (s *CacheService) SettleCompleted(
 	}
 	for _, attachment := range session.slots {
 		if attachment != nil && !attachment.Docker && attachment.Deferred && attachment.Ready &&
-			attachmentPublishes(session, attachment, succeeded, authority) {
+			attachmentPublishes(session, attachment, authority) {
 			attachment.Intent = intent
 		}
 	}

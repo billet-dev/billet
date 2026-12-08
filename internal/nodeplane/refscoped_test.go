@@ -55,7 +55,12 @@ func TestARefScopedTierIsNotLaunchedOnAnOlderNode(t *testing.T) {
 
 		p := New(slog.New(slog.DiscardHandler), deployment, time.Minute,
 			WithTierCatalog([]config.Tier{refScopedTier()}), WithCommandTimeout(5*time.Second))
-		register(t, p, "n1", config.ProviderDocker)
+
+		at := releasedNode()
+		at.Version, at.Incarnation = nodeapi.VersionRefScopedCaches, ""
+		if _, err := p.Register(t.Context(), at); err != nil {
+			t.Fatalf("register: %v", err)
+		}
 
 		launched := make(chan error, 1)
 		go func() {

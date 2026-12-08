@@ -103,6 +103,16 @@ func TestARealCrossKeyClonePublishesUnderItsTarget(t *testing.T) {
 	if current, err := c.Current(t.Context(), base); err != nil || current != baseGeneration {
 		t.Fatalf("base's Current = %q, %v; want it untouched, %s", current, err, baseGeneration)
 	}
+
+	// WHAT THE POOL HOLDS FOR EACH, by a real `rbd du`: the base's whole filesystem, and the
+	// target's own writes over it, which a fresh ext4's journal replay may make some of.
+	bytes, unreadable, err := c.KeyBytes(t.Context(), []string{base, target})
+	if err != nil || unreadable != 0 || bytes[base] <= 0 {
+		t.Fatalf("KeyBytes = %v, %d unreadable, %v; want the base's bytes counted", bytes, unreadable, err)
+	}
+
+	t.Logf("MEASURED: the pool holds %d bytes for the base and %d for the target's clone of it", bytes[base],
+		bytes[target])
 }
 
 // realPublish snapshots volume and publishes it under its key, expecting expected, and

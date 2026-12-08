@@ -311,8 +311,9 @@ type statusFake struct {
 	report     ceph.GenerationReport
 	reading    ceph.PoolReading
 	readingErr error
-	// bytes is what KeyBytes answers for each key.
-	bytes map[string]int64
+	// bytes is what KeyBytes answers for each key, bytesErr its failure.
+	bytes    map[string]int64
+	bytesErr error
 }
 
 func (s statusFake) KeyGenerations(context.Context) (ceph.GenerationReport, error) {
@@ -320,6 +321,10 @@ func (s statusFake) KeyGenerations(context.Context) (ceph.GenerationReport, erro
 }
 
 func (s statusFake) KeyBytes(_ context.Context, keys []string) (map[string]int64, int, error) {
+	if s.bytesErr != nil {
+		return nil, 0, s.bytesErr
+	}
+
 	out := map[string]int64{}
 	for _, k := range keys {
 		if b, ok := s.bytes[k]; ok {

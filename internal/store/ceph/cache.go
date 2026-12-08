@@ -1382,6 +1382,8 @@ func (c *Client) CloneAs(ctx context.Context, source, generation, target string)
 	return volume, nil
 }
 
+var _ storecontract.CrossKeyCloner = (*Client)(nil)
+
 func (c *Client) cleanupCloneFailure(
 	ctx context.Context,
 	leaseID, handle string,

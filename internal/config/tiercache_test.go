@@ -145,6 +145,33 @@ func TestARefScopedTierIsAcceptedWhereDefaultBranchIs(t *testing.T) {
 	}
 }
 
+// A REF-SCOPED TIER UNDER A REPOSITORY TARGET IS SCOPED BY IT AND GETS WHAT DEFAULT-BRANCH
+// GETS (#1720): the target's repository as its namespace, and the Actions, Go and Bazel
+// caches on without naming them, since it can publish them.
+func TestARefScopedTierUnderARepositoryTargetGetsEveryCache(t *testing.T) {
+	t.Parallel()
+
+	const org = "  org: acme\n"
+	if !strings.Contains(validConfig, org) {
+		t.Fatal("the fixture's github block has changed, so this case patches nothing")
+	}
+
+	body := strings.Replace(untrustedCacheTier("    cache:\n      publish: ref-scoped\n"), org,
+		"  repository: acme/widgets\n", 1)
+
+	cfg, err := Load(writeConfig(t, body))
+	if err != nil {
+		t.Fatalf("Load refused a ref-scoped tier under a repository target: %v", err)
+	}
+
+	spec := cfg.Tiers[0].EffectiveCache()
+	if spec.Publish != CachePublishRefScoped || spec.Owner != "acme" || spec.Repository != "widgets" ||
+		!spec.Actions.Enabled || !spec.Go.Enabled || !spec.Bazel.Enabled {
+		t.Fatalf("effective cache = %+v; want ref-scoped, scoped by acme/widgets, with the Actions, Go and Bazel "+
+			"caches on", spec)
+	}
+}
+
 // AN UNTRUSTED POOL MAY PUBLISH FROM ITS DEFAULT BRANCH, with every cache, once
 // it names the repository its namespace belongs to.
 func TestAnUntrustedDefaultBranchTierIsAccepted(t *testing.T) {

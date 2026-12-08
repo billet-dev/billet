@@ -152,8 +152,9 @@ func (s *CacheService) stickyRefKey(session *cacheSession, arch, ref, key string
 }
 
 // stickyRefReads is where a ref-scoped session's sticky disk key is read from, in order
-// (#1720): its own pull request's ref, its base branch's, then the default branch's,
-// as the Actions cache scopes its entries; and its own ref. proven is false, and nothing
+// (#1720): its own pull request's ref, then the default branch's; and its own ref. Only a
+// pull request's merge ref publishes a ref-scoped disk, so a base branch's ref has none to
+// read, and a pull request into another branch reads the default branch's. proven is false, and nothing
 // else is answered, unless the tier scopes sticky disks by ref and GitHub's record of
 // the job's run, as the plane proved it, names a pull request's merge ref for this
 // session's lease and repository, which sessionAuthorityFor answers only once proven: an
@@ -171,12 +172,8 @@ func (s *CacheService) stickyRefReads(
 		return nil, "", false
 	}
 
-	reads := []string{s.stickyRefKey(session, arch, authority.Ref, key)}
-	if authority.BaseRef != "" && authority.BaseRef != authority.DefaultRef {
-		reads = append(reads, s.stickyRefKey(session, arch, authority.BaseRef, key))
-	}
-
-	return append(reads, s.cacheKeyFor(session, config.CacheSticky, arch, key)), authority.Ref, true
+	return []string{s.stickyRefKey(session, arch, authority.Ref, key),
+		s.cacheKeyFor(session, config.CacheSticky, arch, key)}, authority.Ref, true
 }
 
 // authorisesRefPublication says a completed job may publish a ref-scoped sticky disk of
@@ -225,17 +222,16 @@ func publicationAllowed(session *cacheSession, succeeded bool, authority dispatc
 	}
 }
 
-// attachmentPublishes says a completed job's sticky disk attachment publishes: one keyed
-// by a ref (#1720) only for a job proved to write that ref, any other only as the session's
-// policy lets its default publish.
-func attachmentPublishes(
-	session *cacheSession, attachment *cacheAttachment, succeeded bool, authority dispatch.CacheAuthority,
-) bool {
+// attachmentPublishes says a succeeded job's sticky disk attachment publishes: one keyed by
+// a ref (#1720) only for a job proved to write that ref, any other only as the session's
+// policy lets its default publish. A failed job's completion publishes nothing and never
+// asks.
+func attachmentPublishes(session *cacheSession, attachment *cacheAttachment, authority dispatch.CacheAuthority) bool {
 	if attachment.Ref != "" {
-		return succeeded && authorisesRefPublication(session, authority, attachment.Ref)
+		return authorisesRefPublication(session, authority, attachment.Ref)
 	}
 
-	return publicationAllowed(session, succeeded, authority)
+	return publicationAllowed(session, true, authority)
 }
 
 // validateSessionCache refuses a cache configuration a session cannot be

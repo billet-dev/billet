@@ -6,6 +6,7 @@ import (
 	"io"
 	"maps"
 	"slices"
+	"strings"
 	"text/tabwriter"
 	"time"
 
@@ -91,6 +92,14 @@ func printRefBytes(ctx context.Context, w io.Writer, cfg *config.Config, client 
 ) {
 	namespace, err := nodeCacheNamespace(cfg)
 	if err != nil {
+		// SAID ONLY WHERE A KEY MAY BE ONE, by its spelling: a pool with none has none to tell.
+		if slices.ContainsFunc(report.Keys, func(k ceph.KeyGenerations) bool {
+			return strings.Contains(k.Key, "/sticky-ref/")
+		}) {
+			fmt.Fprintf(w, "\npull requests' ref-scoped sticky disks: UNCHECKED: this node's cache namespace: %v\n",
+				err)
+		}
+
 		return
 	}
 
@@ -118,7 +127,8 @@ func printRefBytes(ctx context.Context, w io.Writer, cfg *config.Config, client 
 		return
 	}
 
-	fmt.Fprintln(w, "\npull requests' ref-scoped sticky disks, bounded by age and the pool's fill until a quota is:")
+	fmt.Fprintln(w, "\npull requests' ref-scoped sticky disks, bounded by age and the pool's fill until a quota is; "+
+		"BYTES is their own writes, each over the generation it was cloned from, which it keeps:")
 
 	if unreadable > 0 {
 		fmt.Fprintf(w, "  %d pointer record(s) could not be read, so these sums may be low\n", unreadable)

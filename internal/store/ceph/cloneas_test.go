@@ -107,6 +107,10 @@ func TestEvictionPreservesTheSourceOfALiveCrossKeyClone(t *testing.T) {
 
 	f.metadata[c.cacheIndex()][pointerKey(base)] = string(encoded)
 
+	// THE IMAGE'S OWN USE TOO, which eviction reads first: only the clone's active record,
+	// held under the base, is left to keep it.
+	f.metadata[pointer.Handle][cacheMetaPrefix+"used_at"] = pointer.UsedAt.Format(time.RFC3339Nano)
+
 	if err := c.Evict(t.Context(), 7*24*time.Hour); err != nil {
 		t.Fatalf("Evict: %v", err)
 	}
@@ -122,9 +126,16 @@ func TestACrossKeyCloneNeedsTwoKeysAndASource(t *testing.T) {
 	t.Parallel()
 
 	c := cacheClient(t, newCacheFake())
+	publishOne(t, c, "acme/api/sticky/deps")
 
-	if _, err := c.CloneAs(t.Context(), "acme/api/sticky/deps", "", "acme/api/sticky/deps"); err == nil {
-		t.Fatal("a cross-key clone into its own key was made")
+	if _, err := c.CloneAs(t.Context(), "acme/api/sticky/deps", "", "acme/api/sticky/deps"); err == nil ||
+		errors.Is(err, storecontract.ErrMiss) || !strings.Contains(err.Error(), "into itself") {
+		t.Fatalf("a cross-key clone of a published key into itself: %v; want it refused as such", err)
+	}
+
+	if _, err := c.CloneAs(t.Context(), "acme/api/sticky/deps", "", ""); err == nil ||
+		errors.Is(err, storecontract.ErrMiss) {
+		t.Fatalf("a cross-key clone into a key the store refuses: %v; want it refused", err)
 	}
 
 	if _, err := c.CloneAs(t.Context(), "acme/api/sticky/none", "", "acme/api/sticky-ref/0a1b/none"); !errors.Is(
@@ -160,10 +171,12 @@ func TestAKeysBytesAreItsPointersImage(t *testing.T) {
 		strings.TrimPrefix(pointer.Handle, c.cfg.CachePool+"/"):      3 << 30,
 		strings.TrimPrefix(otherPointer.Handle, c.cfg.CachePool+"/"): 9 << 30,
 	}
+	// A RECORD THAT DOES NOT READ is counted, never taken for none.
+	f.metadata[c.cacheIndex()][cacheMetaPrefix+"pointer.unreadable"] = "{not json"
 
 	bytes, unreadable, err := c.KeyBytes(t.Context(), []string{ref, "acme/api/sticky-ref/none/deps"})
-	if err != nil || unreadable != 0 {
-		t.Fatalf("KeyBytes: %v, %d unreadable", err, unreadable)
+	if err != nil || unreadable != 1 {
+		t.Fatalf("KeyBytes: %v, %d unreadable; want one", err, unreadable)
 	}
 
 	if len(bytes) != 1 || bytes[ref] != 3<<30 {

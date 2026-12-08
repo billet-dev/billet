@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -278,9 +279,23 @@ func TestARefsDiskPublishesOnlyForThatRefProvedAndBound(t *testing.T) {
 	readOnly := pullAuthority(pr7Ref)
 	readOnly.WriteOwnRef = false
 
+	// UNPROVEN, AND ANOTHER LEASE'S, OWNER'S OR REPOSITORY'S, each claiming its write.
+	unproven := pullAuthority(pr7Ref)
+	unproven.Proven = false
+
+	anotherLease := pullAuthority(pr7Ref)
+	anotherLease.LeaseID = "other"
+
+	anotherOwner := pullAuthority(pr7Ref)
+	anotherOwner.Owner = "other"
+
+	anotherRepository := pullAuthority(pr7Ref)
+	anotherRepository.Repository = "web"
+
 	for name, completion := range map[string]dispatch.CacheAuthority{
 		"a provisional answer": provisional, "a provisional answer claiming a write": claiming,
-		"another pull request": other, "a ref it may not write": readOnly,
+		"another pull request": other, "a ref it may not write": readOnly, "an unproven answer": unproven,
+		"another lease's": anotherLease, "another owner's": anotherOwner, "another repository's": anotherRepository,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -294,6 +309,94 @@ func TestARefsDiskPublishesOnlyForThatRefProvedAndBound(t *testing.T) {
 				t.Fatalf("published %v; want nothing", storage.publishedKeys)
 			}
 		})
+	}
+}
+
+// A FAILED JOB PUBLISHES NOTHING (#1720), whatever its authority proves.
+func TestAFailedPullRequestJobPublishesNothing(t *testing.T) {
+	t.Parallel()
+
+	storage := newRefStore(map[string]string{defaultKey: "g-main"})
+	service, _, instance := attachRefScoped(t, storage, pullAuthority(pr7Ref))
+
+	if err := service.SettleCompleted(t.Context(), instance, false, pullAuthority(pr7Ref)); err != nil {
+		t.Fatalf("SettleCompleted: %v", err)
+	}
+
+	if err := service.Close(t.Context(), instance); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	if err := service.RetryClosed(t.Context()); err != nil {
+		t.Fatalf("RetryClosed: %v", err)
+	}
+
+	if len(storage.publishedKeys) != 0 {
+		t.Fatalf("a failed job published %v", storage.publishedKeys)
+	}
+}
+
+// A PULL REQUEST INTO ANOTHER BRANCH READS ITS OWN REF, THEN THE DEFAULT BRANCH'S (#1720):
+// only a pull request's merge ref publishes a ref-scoped disk, so its base branch's ref has
+// none to read and is not asked.
+func TestAPullRequestIntoAnotherBranchReadsItsOwnRefThenTheDefault(t *testing.T) {
+	t.Parallel()
+
+	release := pullAuthority(pr7Ref)
+	release.BaseRef = "refs/heads/release"
+
+	storage := newRefStore(map[string]string{})
+	attachRefScoped(t, storage, release)
+
+	if want := []string{refKey(pr7Ref), defaultKey}; !slices.Equal(storage.read, want) {
+		t.Fatalf("read %v; want %v", storage.read, want)
+	}
+}
+
+// A PROVISIONAL ANSWER IS ENOUGH TO READ BY (#1720): a job whose binding has not reached the
+// plane reads its own ref's generation, before its completion's bound answer may publish.
+func TestAProvisionalAnswerReadsItsOwnRef(t *testing.T) {
+	t.Parallel()
+
+	provisional := pullAuthority(pr7Ref)
+	provisional.Provisional, provisional.WriteOwnRef = true, false
+
+	storage := newRefStore(map[string]string{defaultKey: "g-main", refKey(pr7Ref): "g-pr7"})
+	service, _, instance := attachRefScoped(t, storage, provisional)
+
+	if !slices.Equal(storage.read, []string{refKey(pr7Ref)}) {
+		t.Fatalf("read %v; want its own ref's", storage.read)
+	}
+
+	endSession(t, service, instance, pullAuthority(pr7Ref))
+
+	if !slices.Equal(storage.publishedKeys, []string{refKey(pr7Ref)}) {
+		t.Fatalf("published %v; want its own ref's, on the bound answer", storage.publishedKeys)
+	}
+}
+
+// A REF'S DISK OUTLIVES ITS NODE'S RESTART (#1720): the ref it is keyed by is recorded with
+// it, so the next process publishes it under that ref as this one would have.
+func TestARefsDiskIsPublishedByTheNextProcess(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	storage := newRefStore(map[string]string{defaultKey: "g-main"})
+
+	first, token, instance := scopedServiceIn(t, dir, provider.TrustUntrusted, refScopedCache(), storage)
+	first.SetAuthorityReader(&fakeAuthority{authority: pullAuthority(pr7Ref)})
+	attachAndCommit(t, first, token)
+
+	second, err := NewCacheService("http://172.20.0.1:7718", "test-deployment", dir,
+		storage, &fakeVolumeAttacher{}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatalf("the next process: %v", err)
+	}
+
+	endSession(t, second, instance, pullAuthority(pr7Ref))
+
+	if !slices.Equal(storage.publishedKeys, []string{refKey(pr7Ref)}) {
+		t.Fatalf("the next process published %v; want its own ref's", storage.publishedKeys)
 	}
 }
 
@@ -319,8 +422,64 @@ func TestAStoreWithoutCrossKeyClonesStartsARefCold(t *testing.T) {
 			inner.read, inner.clonedAs)
 	}
 
-	if err := service.SettleCompleted(t.Context(), instance, true, pullAuthority(pr7Ref)); err != nil {
-		t.Fatalf("SettleCompleted: %v", err)
+	committed := cacheRequest(t, service, token, "/v1/volumes/0/commit", map[string]any{
+		"filesystem": map[string]any{"type": "ext4", "uuid": "fs-1", "clean": true},
+	})
+	if committed.Code != http.StatusOK {
+		t.Fatalf("commit status = %d: %s", committed.Code, committed.Body.String())
+	}
+
+	endSession(t, service, instance, pullAuthority(pr7Ref))
+
+	if !slices.Equal(inner.publishedKeys, []string{refKey(pr7Ref)}) || !slices.Equal(inner.publishExpected, []string{""}) {
+		t.Fatalf("published %v expecting %v; want its own ref's, expecting nothing", inner.publishedKeys,
+			inner.publishExpected)
+	}
+}
+
+// A PULL REQUEST'S OWN AUTHORITY PUBLISHES NOTHING ELSE (#1720): under ref-scoped, its
+// completion gives no intent to the Docker store or to a content-addressed cache's volume,
+// which the default branch reads, as a default-branch job's completion does.
+func TestAPullRequestsAuthorityPublishesNoDockerStoreOrContentCache(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		authority dispatch.CacheAuthority
+		docker    bool
+		intended  bool
+	}{
+		"a pull request's, the Go cache":     {authority: pullAuthority(pr7Ref)},
+		"a pull request's, the Docker store": {authority: pullAuthority(pr7Ref), docker: true},
+		"the default branch's, the Go cache": {authority: publishingAuthority(), intended: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			service, _, instance := scopedService(t, provider.TrustUntrusted, refScopedCache(),
+				&fakeAuthority{authority: tc.authority}, newRefStore(map[string]string{}))
+
+			session := service.sessionOf(instance)
+			host := &hostVolume{Kind: config.CacheGo, Dirty: true}
+			session.hosts[config.CacheGo] = host
+
+			var docker *cacheAttachment
+			if tc.docker {
+				docker = &cacheAttachment{Docker: true, Ready: true}
+				session.slots[0] = docker
+			}
+
+			if err := service.SettleCompleted(t.Context(), instance, true, tc.authority); err != nil {
+				t.Fatalf("SettleCompleted: %v", err)
+			}
+
+			if (host.Intent != nil) != tc.intended {
+				t.Fatalf("the Go cache's intent = %+v; want one %t", host.Intent, tc.intended)
+			}
+
+			if docker != nil && docker.Intent != nil {
+				t.Fatalf("the Docker store was given an intent: %+v", docker.Intent)
+			}
+		})
 	}
 }
 
