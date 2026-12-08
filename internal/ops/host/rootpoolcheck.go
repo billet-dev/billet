@@ -154,6 +154,34 @@ func reportRootDiskFallback(ctx context.Context, env cli.Env, stateDir string) {
 	}
 
 	reportUnaccountedEvents(env, stateDir)
+	reportKeptOrigins(ctx, env, stateDir)
+}
+
+// reportKeptOrigins says how many origins this node keeps for a store that is not its own
+// (#1503), each pinning its generation there until a node with that store releases it or an
+// operator forgets it: a warning. A record that cannot be read is said so, never as none.
+func reportKeptOrigins(ctx context.Context, env cli.Env, stateDir string) {
+	kept, err := thinroot.KeptOrigins(ctx, stateDir)
+
+	switch {
+	case err != nil:
+		fmt.Fprintf(env.Stdout, "rootpool whether origins are kept for another store cannot be told: %v\n", err)
+	case len(kept) > 0:
+		names := make([]string, 0, len(kept))
+		for _, o := range kept {
+			store := o.Store
+			if store == "" {
+				store = "a store that could not be told"
+			}
+
+			names = append(names, o.Name+" in "+store)
+		}
+
+		fmt.Fprintf(env.Stdout, "rootpool WARNING: %d origin(s) kept for a store that is not this node's, each "+
+			"pinning its generation there (%s); a node configured with that store releases them, or `billet node "+
+			"thin-pool forget-origin <name>` forgets one once it is removed there\n", len(kept),
+			strings.Join(names, ", "))
+	}
 }
 
 // reportUnaccountedEvents says how many times the pool raised device-mapper events the

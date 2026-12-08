@@ -53,7 +53,7 @@ func TestTheMappingGaugeCountsEachStateAgainstTheSessionsOfThatScrape(t *testing
 	t.Parallel()
 
 	reader := &fakeMappings{report: mappingsIn(map[ceph.MappingState]int{
-		ceph.MappingRootDisk: 6, ceph.MappingGeneration: 5, ceph.MappingInSession: 4,
+		ceph.MappingRootDisk: 6, ceph.MappingOrigin: 7, ceph.MappingGeneration: 5, ceph.MappingInSession: 4,
 		ceph.MappingRecent: 3, ceph.MappingUnaccounted: 2, ceph.MappingOther: 1,
 	})}
 	reads := 0
@@ -73,7 +73,7 @@ func TestTheMappingGaugeCountsEachStateAgainstTheSessionsOfThatScrape(t *testing
 	}
 
 	for label, want := range map[string]float64{
-		"root_disk": 6, "generation": 5, "session": 4, "recent": 3, "unaccounted": 2, "other": 1,
+		"root_disk": 6, "origin": 7, "generation": 5, "session": 4, "recent": 3, "unaccounted": 2, "other": 1,
 	} {
 		if got, ok := value(t, snap, familyNodeRBDMappings, label); !ok || got != want {
 			t.Errorf("%s{state=%q} = %v (present %v), want %v", familyNodeRBDMappings, label, got, ok, want)

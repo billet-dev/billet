@@ -16,7 +16,7 @@ const familyNodeRBDMappings = "billet_node_rbd_mappings"
 var nodeMappingFamilies = []metrics.Family{
 	{Name: familyNodeRBDMappings, Labels: []string{"state"},
 		Help: "This host's kernel mappings of images in the site's Ceph pools, by what accounts for each: " +
-			"root_disk (a guest's root disk), generation (a read-only generation check), session (a cache " +
+			"root_disk (a guest's root disk), origin (a root pool's origin clone, which its thin volumes read), generation (a read-only generation check), session (a cache " +
 			"volume a cache session names), recent (a cache volume named too recently to judge), unaccounted " +
 			"(a cache volume named long ago that no cache session of this node names, which the node's eviction " +
 			"pass unmaps when the volume records this node as its mapper and the kernel does not hold it; a second " +
@@ -30,6 +30,7 @@ var mappingStateLabels = []struct {
 	label string
 }{
 	{ceph.MappingRootDisk, "root_disk"},
+	{ceph.MappingOrigin, "origin"},
 	{ceph.MappingGeneration, "generation"},
 	{ceph.MappingInSession, "session"},
 	{ceph.MappingRecent, "recent"},
