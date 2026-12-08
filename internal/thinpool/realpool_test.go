@@ -617,6 +617,10 @@ func TestARealDiscardHoldsItsDevice(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// LET GO BEFORE THE DEVICE'S REMOVAL ON A FAILURE (cleanups run last first), or the
+	// shared host keeps it and its loop device.
+	t.Cleanup(func() { _ = device.Close() })
+
 	if got := open(); got != "1" {
 		_ = device.Close()
 		t.Fatalf("a device held for a discard reads open count %s, want 1", got)

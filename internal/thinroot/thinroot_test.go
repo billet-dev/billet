@@ -3401,8 +3401,12 @@ func TestALaunchOfItsNameWaitsForADiscardWithoutTheLock(t *testing.T) {
 		}
 	case <-time.After(30 * time.Second):
 		close(release)
-		<-other
 		t.Fatal("a launch of another name waited behind the one waiting for its name's discard")
+	}
+
+	if _, ok := h.store.recorded[nameB]; ok {
+		close(release)
+		t.Fatal("the launch of another name while one waited was made in the store")
 	}
 
 	close(release)
