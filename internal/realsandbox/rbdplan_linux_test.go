@@ -221,6 +221,17 @@ func TestACallNotReadIsNamedByItsArguments(t *testing.T) {
 			not:  []string{"AQJOINED", "AQEQ"},
 		},
 		{
+			name: "a kernel map option's secret after --options",
+			args: []string{"device", "map", "--exclusive", "--options", "ro,secret=AQLONG", "cache/b"},
+			want: []string{`"--options" "ro,secret=<withheld>"`},
+			not:  []string{"AQLONG"},
+		},
+		{
+			name: "a secret's word outside an option's value, quoted as recorded",
+			args: []string{"--unknown", "image-meta", "set", "cache/a", "k", "key=v,secret=w"},
+			want: []string{`"key=v,secret=w"`},
+		},
+		{
 			name: "a secret's option joined to its value",
 			args: []string{"--key=AQJ", "ls", "cache"},
 			want: []string{`"--key=<withheld>"`},
@@ -235,7 +246,7 @@ func TestACallNotReadIsNamedByItsArguments(t *testing.T) {
 		{
 			name: "more arguments than are shown",
 			args: slices.Repeat([]string{"a"}, unreadArgs+3),
-			want: []string{`"a" and 3 more`},
+			want: []string{`"a" and 3 more)`, strings.Repeat(`"a" `, unreadArgs) + "and 3 more"},
 		},
 		{
 			name: "a control byte",
