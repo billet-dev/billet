@@ -324,7 +324,7 @@ describe("a job's page", () => {
     expect(screen.queryByText("failed: b fails (1s)")).toBeNull();
     const tab = screen.getByTestId("tab-tests");
     const count = within(tab).getByText("1");
-    expect(count.props["aria-label"]).toBe("1 failed or errored, by its VM's report");
+    expect(screen.getByRole("tab", { name: "Tests, 1 failed or errored, by its VM's report" })).toBe(tab);
     expect(JSON.stringify(count.props.style)).toContain("var(--b-bad)");
 
     await fireEvent.press(tab);
@@ -375,6 +375,32 @@ describe("a job's page", () => {
       await fireEvent.press(screen.getByTestId("tab-tests"));
       expect(screen.getByText(`4 tests in 1 suite${dropped ? " listed" : ""}: 0 failed, 0 errored, 0 skipped`)).toBeTruthy();
     }
+  });
+
+  it("marks the tests' tab with at least what failed where its bounds left suites out", async () => {
+    const suite = { name: "unit", tests: 4, failures: 2, errors: 0, skipped: 0, complete: true, cases: [] };
+    const cp = aControlPlane();
+    cp.stage(one, 200, aJobRecord({ tests: { notice: "n", results: { suites: [suite], dropped: { suites: 1, cases: 0 } } } }));
+    await render(<JobScreen lease={lease} api={cp.api} ask={(c) => answer(c)} />);
+    await screen.findByText("build");
+
+    const tab = screen.getByTestId("tab-tests");
+    expect(within(tab).getByText("2+")).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "Tests, at least 2 failed or errored, by its VM's report" })).toBe(tab);
+  });
+
+  it("reads its log only once its tab is first shown", async () => {
+    const cp = aControlPlane();
+    cp.stage(one, 200, aJobRecord());
+    cp.stage((u) => u.pathname === `/api/v1/jobs/${lease}/logs`, 200, { notice: "n", cut: false, incomplete: false, steps: [] });
+    await render(<JobScreen lease={lease} api={cp.api} ask={(c) => answer(c)} />);
+    await screen.findByText("build");
+    const logs = () => cp.asked.filter((u) => u.pathname.endsWith("/logs"));
+    expect(logs()).toHaveLength(0);
+
+    await fireEvent.press(screen.getByTestId("tab-log"));
+    await screen.findByText("No line of this job's log is held here.");
+    expect(logs()).toHaveLength(1);
   });
 
   it("marks the job by GitHub's result alone, and says none while there is none", async () => {

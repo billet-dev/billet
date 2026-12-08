@@ -3,7 +3,7 @@
 // did to it, what its host measured, and what its own VM reported, which is shown under the
 // guest's own label and decides nothing. A lease the person may not see is answered by the API
 // as one that does not exist, and said in its words.
-import { useState, type ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
 import { StyleSheet, Text, View } from "react-native";
 
 import type { Api } from "../api/client";
@@ -12,7 +12,7 @@ import { BackLink, Body, colors, Field, Heading, Loading, OutLink, Refused, Scre
 import { useLoad } from "../ui/load";
 import { usePoll } from "../ui/poll";
 import { jobStatus, StatusMark, toneOf } from "../ui/status";
-import { Tabs, type Tab } from "../ui/tabs";
+import { tabIds, Tabs, type Tab } from "../ui/tabs";
 import { space, type } from "../ui/theme";
 import { JobLogView } from "./joblog";
 import { JobTerminalView } from "./jobterminal";
@@ -82,17 +82,17 @@ function mayHoldVM(rec: JobRecord): boolean {
 export type Part = "overview" | "log" | "tests" | "terminal";
 
 // testsCount is how many of the job's test cases failed or errored by its VM's report, the count
-// its tab is marked with. None where none did, where it reported no results, and where its bounds
-// left suites out and none listed failed: a suite left out may have, so "none failed" would be
-// could-not-tell said as no.
-export function testsCount(tests: JobRecord["tests"]): number | null {
+// its tab is marked with, and whether that is at least the true count: where its bounds left
+// suites out, one left out may have failed too. None where none listed did, or where it reported
+// no results: "none failed" with suites left out would be could-not-tell said as no.
+export function testsCount(tests: JobRecord["tests"]): { n: number; atLeast: boolean } | null {
   const suites = tests.results?.suites;
   if (!tests.results || !suites) {
     return null;
   }
   const failing = suites.reduce((n, s) => n + s.failures + s.errors, 0);
 
-  return failing > 0 ? failing : null;
+  return failing > 0 ? { n: failing, atLeast: tests.results.dropped.suites > 0 } : null;
 }
 
 export function JobView({ rec, log, terminal, initial = "overview" }: { rec: JobRecord; log?: ReactNode; terminal?: ReactNode; initial?: Part }) {
@@ -118,13 +118,26 @@ export function JobView({ rec, log, terminal, initial = "overview" }: { rec: Job
   tabs.push({
     key: "tests",
     title: "Tests",
-    ...(tests !== null ? { count: { n: tests, tone: colors.bad, label: `${tests} failed or errored, by its VM's report` } } : {}),
+    ...(tests !== null
+      ? {
+          count: {
+            n: tests.n,
+            shown: tests.atLeast ? `${tests.n}+` : String(tests.n),
+            tone: colors.bad,
+            label: `${tests.atLeast ? "at least " : ""}${tests.n} failed or errored, by its VM's report`,
+          },
+        }
+      : {}),
   });
-  if (terminal && mayHoldVM(rec)) {
+  // THE TERMINAL'S TAB STAYS WHILE IT IS SHOWN, once the lease ended too, so what the shell last
+  // showed is not taken from under the person reading it; it goes once they leave it.
+  if (terminal && (mayHoldVM(rec) || part === "terminal")) {
     tabs.push({ key: "terminal", title: "Terminal" });
   }
-  // A TAB THE PAGE NO LONGER OFFERS (a terminal once the lease ended) shows the overview.
+  // A TAB THE PAGE NO LONGER OFFERS shows the overview.
   const shown: Part = tabs.some((t) => t.key === part) ? part : "overview";
+  const mounted = new Set(tabs.filter((t) => t.key === shown || seen.has(t.key)).map((t) => t.key));
+  const prefix = useId();
 
   const facts = [
     rec.repository || "(no repository recorded)",
@@ -148,11 +161,11 @@ export function JobView({ rec, log, terminal, initial = "overview" }: { rec: Job
         {run ? <OutLink href={run}>{`Run ${rec.github_run_id}${rec.run_attempt > 0 ? `, attempt ${rec.run_attempt}` : ""} on GitHub`}</OutLink> : null}
       </View>
 
-      <Tabs label="This job" tabs={tabs} current={shown} onChoose={choose} />
+      <Tabs label="This job" tabs={tabs} current={shown} onChoose={choose} prefix={prefix} panels={mounted} />
 
       {tabs.map((t) =>
-        t.key === shown || seen.has(t.key) ? (
-          <TabPanel key={t.key} tab={t.key} shown={t.key === shown}>
+        mounted.has(t.key) ? (
+          <TabPanel key={t.key} name={t.key} ids={tabIds(prefix, t.key)} shown={t.key === shown}>
             {t.key === "overview" ? <OverviewView rec={rec} /> : null}
             {t.key === "log" ? log : null}
             {t.key === "tests" ? <TestsView tests={rec.tests} /> : null}
@@ -166,9 +179,9 @@ export function JobView({ rec, log, terminal, initial = "overview" }: { rec: Job
 
 // TabPanel is one tab's content, labelled by its tab, hidden rather than unmounted while another
 // is shown.
-function TabPanel({ tab, shown, children }: { tab: Part; shown: boolean; children: ReactNode }) {
+function TabPanel({ name, ids, shown, children }: { name: Part; ids: { tab: string; panel: string }; shown: boolean; children: ReactNode }) {
   return (
-    <View role="tabpanel" aria-labelledby={`tab-${tab}`} nativeID={`panel-${tab}`} style={shown ? styles.panel : styles.hidden}>
+    <View role="tabpanel" id={ids.panel} aria-labelledby={ids.tab} testID={`panel-${name}`} style={shown ? styles.panel : styles.hidden}>
       {children}
     </View>
   );

@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from "@testing-library/react-native";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react-native";
 
 import { answer, newApi } from "../src/api/client";
 import { plainText } from "../src/jobs/words";
@@ -297,6 +297,7 @@ describe("a job's log, by its bar and its search", () => {
 
 describe("a job's log, closed while it reads", () => {
   it("drops the answer to a read of a step closed since, and shows nothing below a closed step", async () => {
+    let delivered = 0;
     let release = () => {};
     const held = new Promise<void>((r) => {
       release = r;
@@ -305,6 +306,7 @@ describe("a job's log, closed while it reads", () => {
       const url = new URL(req.url);
       if (url.pathname.endsWith("/lines")) {
         await held;
+        delivered++;
 
         return new Response(JSON.stringify(someLines(0, 4)), { status: 200, headers: { "Content-Type": "application/json" } });
       }
@@ -317,9 +319,12 @@ describe("a job's log, closed while it reads", () => {
     await fireEvent.press(screen.getByTestId("segment-0", { includeHiddenElements: true }));
     await fireEvent.press(screen.getByTestId("segment-0", { includeHiddenElements: true }));
     release();
+    // THE LATE ANSWER HAS LANDED before anything is looked at.
+    await waitFor(() => expect(delivered).toBe(1));
     await act(async () => {});
 
     expect(screen.queryByText("2  line 2")).toBeNull();
+    expect(screen.queryByText("2  line 2", { includeHiddenElements: true })).toBeNull();
     expect(screen.getByRole("button", { name: "The runner's own setup or cleanup (4 lines)" }).props["aria-pressed"]).toBe(false);
   });
 });
@@ -331,6 +336,8 @@ describe("a job's log, opened again while it reads", () => {
       release = r;
     });
     let reads = 0;
+    let lateAsked = false;
+    let late = 0;
     const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
     const fetchImpl = (async (req: Request) => {
       const url = new URL(req.url);
@@ -339,8 +346,10 @@ describe("a job's log, opened again while it reads", () => {
       }
       reads++;
       if (reads === 1) {
+        lateAsked = true;
         // THE FIRST READ ANSWERS LATE, and refuses: its step was closed and opened since.
         await held;
+        late++;
 
         return json(503, { error: { code: "unavailable", message: "the node could not be asked" } });
       }
@@ -357,8 +366,11 @@ describe("a job's log, opened again while it reads", () => {
     await screen.findByText("2  line 2");
 
     release();
+    // THE LATE ANSWER HAS LANDED before anything is looked at.
+    await waitFor(() => expect(late).toBe(1));
     await act(async () => {});
     expect(reads).toBe(2);
+    expect(lateAsked).toBe(true);
     expect(screen.queryByText("the node could not be asked")).toBeNull();
     expect(screen.getByText("2  line 2")).toBeTruthy();
   });
@@ -371,6 +383,8 @@ describe("a job's log, opened again while it reads, its late lines", () => {
       release = r;
     });
     let reads = 0;
+    let lateAsked = false;
+    let late = 0;
     const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
     const fetchImpl = (async (req: Request) => {
       const url = new URL(req.url);
@@ -379,8 +393,10 @@ describe("a job's log, opened again while it reads, its late lines", () => {
       }
       reads++;
       if (reads === 1) {
+        lateAsked = true;
         // THE FIRST READ ANSWERS LATE, with lines of its own: its step was closed and opened since.
         await held;
+        late++;
 
         return json(200, { ...someLines(0, 4), lines: [{ line: 0, at_ms: null, text: "stale" }] });
       }
@@ -397,8 +413,11 @@ describe("a job's log, opened again while it reads, its late lines", () => {
     await screen.findByText("2  line 2");
 
     release();
+    // THE LATE ANSWER HAS LANDED before anything is looked at.
+    await waitFor(() => expect(late).toBe(1));
     await act(async () => {});
     expect(reads).toBe(2);
+    expect(lateAsked).toBe(true);
     expect(screen.queryByText("0  stale")).toBeNull();
     expect(screen.getByText("2  line 2")).toBeTruthy();
   });
