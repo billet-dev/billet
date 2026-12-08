@@ -89,6 +89,9 @@ const (
 	// ReasonNodeTooOld is a run whose workspace found room only on hosts older than the
 	// control plane, which carry no scheduled run as it does (#1321): upgrade them.
 	ReasonNodeTooOld Reason = "node_too_old"
+	// ReasonGoldenStale is a run whose workspace's golden no host could restore any more (#1678): built
+	// under a Firecracker, host kernel, guest kernel or CPU no host has now. An operator rebuilds it.
+	ReasonGoldenStale Reason = "golden_stale"
 	// ReasonModeUnsaved is a run of a schedule saved in the default permission mode, which no
 	// schedule is saved in any more (#1321): its owner saves it in auto, acceptEdits or
 	// bypassPermissions, never billet in their stead.
@@ -205,7 +208,8 @@ var closed = struct {
 	reasons: []Reason{ReasonOverlap, ReasonConcurrentRuns, ReasonRunsPerDay, ReasonNoHome, ReasonNoWriteAccess,
 		ReasonGitHubUnanswered, ReasonNoCapacity, ReasonNoGolden, ReasonWorkspaceCap, ReasonStartWindowPassed,
 		ReasonStartTimeout, ReasonWorkspaceFailed, ReasonAgentNotStarted, ReasonAgentExited, ReasonScheduleDeleted,
-		ReasonSchedulePaused, ReasonGoldenNetwork, ReasonGoldenTooOld, ReasonNodeTooOld, ReasonModeUnsaved},
+		ReasonSchedulePaused, ReasonGoldenNetwork, ReasonGoldenTooOld, ReasonNodeTooOld, ReasonModeUnsaved,
+		ReasonGoldenStale},
 	policies: []EndPolicy{EndDestroy, EndKeepHours, EndKeep},
 	modes:    []PermissionMode{PermissionDefault, PermissionAcceptEdits, PermissionAuto, PermissionBypass},
 	agents:   []Agent{AgentClaudeCode},

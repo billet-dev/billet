@@ -182,7 +182,7 @@ func (a *Allocator) createSessionTx(ctx context.Context, tx *sql.Tx, req Browser
 				ErrBrowserRefused, golden.ID)
 		}
 
-		matching, err := goldenFingerprintHosts(ctx, q, golden)
+		matching, other, err := goldenFingerprintHosts(ctx, q, golden)
 		if err != nil {
 			return err
 		}
@@ -221,16 +221,35 @@ func (a *Allocator) createSessionTx(ctx context.Context, tx *sql.Tx, req Browser
 		// golden alone (ErrNoEnforcingHost), so its caller tries an older golden before it answers.
 		enforcing := false
 
+		// couldOn says a host of fingerprints could run this golden, room, its own address and its
+		// wire aside.
+		couldOn := func(fingerprinted func(node string) bool, n nodeRow, c workspaceCaps) bool {
+			return c.browsers && a.browserSiteOffered(n.site) && n.provider == golden.Provider &&
+				c.store == golden.StoreID && fingerprinted(n.name) && (golden.Shared || present[n.name])
+		}
+
 		node, site, cost, ok, err := a.placeWorkspaceCompute(ctx, tx, golden.VCPU, golden.Memory,
 			func(n nodeRow, c workspaceCaps) bool {
-				could := c.browsers && a.browserSiteOffered(n.site) && n.provider == golden.Provider &&
-					c.store == golden.StoreID && matching[n.name] && (golden.Shared || present[n.name])
+				could := couldOn(func(node string) bool { return matching[node] }, n, c)
 				enforcing = enforcing || (could && n.wire >= BrowserHostsWireVersion)
 
 				return could && a.guestAdmits(c) && n.wire >= minWire
 			})
 		if err != nil {
 			return err
+		}
+
+		// A GOLDEN NO HOST CAN RESTORE ANY MORE is said apart, as a workspace's is, and before a
+		// listed session's want of a host that enforces its list: a stale golden is one no host of
+		// its fingerprint could run, whatever wire it is at.
+		anyFingerprint := func(string) bool { return true }
+		if !ok && a.goldenStale(ctx, tx, golden, other, func(n nodeRow, c workspaceCaps) bool {
+			return couldOn(anyFingerprint, n, c)
+		}, func(n nodeRow, c workspaceCaps) bool {
+			return couldOn(anyFingerprint, n, c) && a.guestAdmits(c) && n.wire >= minWire
+		}) {
+			return fmt.Errorf("%w (%w) for a browser session of golden %s: %s", ErrNoCapacity, ErrGoldenStale,
+				golden.ID, staleGoldenWords(golden))
 		}
 
 		if !ok && hosts != nil && !enforcing {
