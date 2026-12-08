@@ -417,8 +417,9 @@ func (a *agent) withoutThreadIO(head *outgoing) *outgoing {
 	}
 
 	a.noProcessRows = true
-	a.log.always("the node refused a batch of process rows measured by threads; it is sent again without them, " +
-		"and no process rows are sent from now on")
+	a.log.always("the node refused a batch of process rows measured by threads, as a node rolled back since " +
+		"its hello does (or one that could not read the batch); it is sent again without them, and no process " +
+		"rows are sent from now on")
 
 	b := head.batch
 	b.Processes, b.ProcessIO = nil, ""
@@ -466,7 +467,9 @@ func (a *agent) cut(tests []guestreport.SuiteResult, cases junitCases, casesBy t
 		Cases:          cases.suites,
 		CasesDropped:   cases.dropped,
 	}
-	if a.col.processIO == ioThreads {
+	// MARKED ONLY WITH SOMETHING MEASURED: a batch of no process samples measured
+	// nothing, and the node takes it whatever it says.
+	if a.col.processIO == ioThreads && len(b.Processes) > 0 {
 		b.ProcessIO = guestreport.ProcessIOThreads
 	}
 	if a.noProcessRows {

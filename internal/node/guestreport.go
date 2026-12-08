@@ -457,7 +457,7 @@ func (s *CacheService) encodeGuestReport(ctx context.Context, report *alloc.Gues
 
 	s.encodeGuestTests(report, decoded)
 
-	merged, err := guestreport.Merge(decoded)
+	merged, schema, err := guestreport.MergeSchema(decoded)
 	if err != nil {
 		return err
 	}
@@ -470,7 +470,7 @@ func (s *CacheService) encodeGuestReport(ctx context.Context, report *alloc.Gues
 	// THE REPORT'S SCHEMA SAYS WHAT ITS PROCESS ROWS ARE: SchemaThreadIO where its
 	// batches measured each process from its own threads, SchemaBase otherwise
 	// (SchemaCases adds nothing to a report).
-	report.Data, report.Schema = data, guestreport.ReportSchema(decoded)
+	report.Data, report.Schema = data, schema
 	report.DroppedBytes += past
 
 	// THE LEDGER'S OWN RULE FOR A VERSION, asked of the version alone: one the

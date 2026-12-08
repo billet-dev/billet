@@ -19,8 +19,21 @@ import (
 // are dropped and counted. The report is at full resolution: encode it through
 // Downsample.
 func Merge(batches []Batch) (Report, error) {
+	r, _, err := MergeSchema(batches)
+
+	return r, err
+}
+
+// MergeSchema is Merge, and the schema of the report it makes, which the node
+// records beside it: SchemaThreadIO where the first batch of process samples it kept
+// measured them by threads (Batch.ProcessIO), SchemaBase otherwise. Every batch of
+// process samples it keeps was measured the same way; one that carries none measured
+// nothing, and is kept whatever it says, so an agent's resend without its process
+// rows (to a node rolled back since its hello, or past a budget its rows spent) is
+// never refused for it.
+func MergeSchema(batches []Batch) (Report, int, error) {
 	if len(batches) == 0 {
-		return Report{}, refuse(ErrNoBatches, "")
+		return Report{}, 0, refuse(ErrNoBatches, "")
 	}
 
 	var m merger
@@ -31,7 +44,7 @@ func Merge(batches []Batch) (Report, error) {
 	for i := range batches {
 		b := &batches[i]
 		if err := validateBatch(b); err != nil {
-			return Report{}, err
+			return Report{}, 0, err
 		}
 
 		j, seen := index[b.Seq]
@@ -50,7 +63,6 @@ func Merge(batches []Batch) (Report, error) {
 
 	first := distinct[0]
 	m.r.AgentVersion, m.r.TicksPerSecond = first.AgentVersion, first.TicksPerSecond
-	m.processIO = first.ProcessIO
 	m.r.FirstSeq, m.r.LastSeq = first.Seq, distinct[len(distinct)-1].Seq
 	m.r.Stride = 1
 
@@ -66,9 +78,17 @@ func Merge(batches []Batch) (Report, error) {
 		}
 
 		m.keep(b)
+		if !m.measured && len(b.Processes) > 0 {
+			m.processIO, m.measured = b.ProcessIO, true
+		}
 	}
 
-	return m.r, nil
+	schema := SchemaBase
+	if m.measured && m.processIO == ProcessIOThreads {
+		schema = SchemaThreadIO
+	}
+
+	return m.r, schema, nil
 }
 
 // merger is a Report being merged, and what it has seen that the report may not
@@ -78,9 +98,11 @@ type merger struct {
 	r        Report
 	lastStep int64
 	names    int
-	// processIO is how the first batch measured its processes, which every batch
-	// kept shares, so a report's rows all mean one thing.
+	// processIO is how the first kept batch of process samples measured them, once
+	// measured says there was one; every batch of process samples kept shares it, so
+	// a report's rows all mean one thing.
 	processIO string
+	measured  bool
 }
 
 // account counts the numbers between two received ones as missing.
@@ -101,7 +123,7 @@ func (m *merger) account(prev, next uint64) {
 func (m *merger) follows(b *Batch) bool {
 	r := &m.r
 	if b.AgentVersion != r.AgentVersion || b.TicksPerSecond != r.TicksPerSecond ||
-		b.AgentCPUTicks < r.AgentCPUTicks || b.ProcessIO != m.processIO {
+		b.AgentCPUTicks < r.AgentCPUTicks || len(b.Processes) > 0 && m.measured && b.ProcessIO != m.processIO {
 		return false
 	}
 
@@ -163,22 +185,4 @@ func (m *merger) keep(b *Batch) {
 		m.names += len(t.Failed)
 		r.Tests = append(r.Tests, t)
 	}
-}
-
-// ReportSchema is the schema of the report Merge makes of batches, which the node
-// records beside it: SchemaThreadIO where the first of them in sequence, which every
-// batch Merge keeps agrees with, measured its processes from their own threads, and
-// SchemaBase otherwise.
-func ReportSchema(batches []Batch) int {
-	var first *Batch
-	for i := range batches {
-		if first == nil || batches[i].Seq < first.Seq {
-			first = &batches[i]
-		}
-	}
-	if first != nil && first.ProcessIO == ProcessIOThreads {
-		return SchemaThreadIO
-	}
-
-	return SchemaBase
 }

@@ -253,9 +253,13 @@ func TestBatchesAreMarkedByThreadsOnlyForANodeThatOffersIt(t *testing.T) {
 			}
 			rows := 0
 			for _, p := range posts {
-				if p.batch.ProcessIO != tc.want {
+				want := tc.want
+				if len(p.batch.Processes) == 0 {
+					want = "" // a batch of no process samples measured nothing
+				}
+				if p.batch.ProcessIO != want {
 					t.Errorf("offered %s: batch %d says its processes were measured %q, want %q", tc.schemas,
-						p.batch.Seq, p.batch.ProcessIO, tc.want)
+						p.batch.Seq, p.batch.ProcessIO, want)
 				}
 				for _, s := range p.batch.Processes {
 					for _, r := range s.Rows {

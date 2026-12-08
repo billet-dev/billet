@@ -375,7 +375,8 @@ func guestSteps(r *guestreport.Report, listed []github.JobStep, caveat string, s
 		return out
 	}
 	interval := guestreport.ProcessInterval * time.Duration(r.Stride)
-	out.ProcsNote = fmt.Sprintf("Each process sample covers the %s before it and is placed in the step it "+
+	out.ProcsNote = fmt.Sprintf("Each process sample covers the %s before it (the first after the agent "+
+		"heard from the node, everything since its first walk) and is placed in the step it "+
 		"ended in, so a step's edges blur by that much. A process is named by its comm, never its arguments; "+
 		"the busiest %d names of each are shown and the rest summed. %s", interval, guestTopProcesses,
 		processIONote(schema))

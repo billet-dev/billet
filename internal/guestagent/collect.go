@@ -448,10 +448,12 @@ func (c *collector) readThreads(dir string) (map[threadKey]ioBytesRead, error) {
 //
 // A THREAD WHOSE COUNTERS FELL is another task under the same tid and start: a
 // thread that execs from beside its leader takes the leader's pid and start time
-// and keeps its own counters (de_thread), and the old leader's go with it. It
-// counts nothing this interval, and its counters now are its base for the next,
-// which loses one interval of one thread, as a thread gone does; failing the walk
-// would stop every process sample of the guest for as long as that process lived.
+// and keeps its own counters (de_thread), and the old leader's go with it. Where
+// they fell it counts nothing this interval, and its counters now are its base for
+// the next, which loses one interval of one thread, as a thread gone does; failing
+// the walk would stop every process sample of the guest for as long as that process
+// lived. Where they did not, it counts their rise over the old leader's, which is
+// wrong by at most what the execing thread had done before the base.
 func threadsSince(base, now map[threadKey]ioBytesRead) (int64, int64) {
 	var read, written int64
 

@@ -29,41 +29,56 @@ func TestABatchSaysHowItsProcessesWereMeasured(t *testing.T) {
 	}
 }
 
-// A REPORT'S ROWS ALL MEAN ONE THING: a batch measured otherwise than the first is
-// refused from the merge, and the report's schema is the first batch's.
+// A REPORT'S ROWS ALL MEAN ONE THING: a batch of process samples measured otherwise
+// than the first kept one is refused from the merge, and the report's schema is how
+// that first one measured them. A batch with no process samples measured nothing and
+// is kept whatever it says: an agent's resend stripped of its rows, to a node rolled
+// back since its hello or past its budget, never costs the batch.
 func TestAReportsRowsAllMeanOneThing(t *testing.T) {
 	t.Parallel()
 
-	var batches []Batch
-	for seq := uint64(1); seq <= 4; seq++ {
+	measured := func(seq uint64, io string, rows bool) Batch {
 		b := batchAt(seq)
-		b.ProcessIO = ProcessIOThreads
-		batches = append(batches, b)
-	}
-	batches[2].ProcessIO = ""
+		b.ProcessIO = io
+		if !rows {
+			b.Processes = nil
+		}
 
-	r, err := Merge(batches)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if r.Refused != 1 || r.Batches != 3 {
-		t.Errorf("kept %d and refused %d; want the one measured otherwise refused", r.Batches, r.Refused)
-	}
-	if got := ReportSchema(batches); got != SchemaThreadIO {
-		t.Errorf("the report's schema is %d, want SchemaThreadIO", got)
+		return b
 	}
 
-	// THE FIRST IN SEQUENCE DECIDES, whatever order they came in.
-	reversed := []Batch{batches[3], batches[1], batches[0]}
-	reversed[2].ProcessIO = ""
-	if got := ReportSchema(reversed); got != SchemaBase {
-		t.Errorf("the schema of batches whose first measured the whole process is %d, want SchemaBase", got)
-	}
-	// AND A LATER ONE MEASURED OTHERWISE never decides it.
-	if got := ReportSchema([]Batch{batches[0], batches[2]}); got != SchemaThreadIO {
-		t.Errorf("the schema of batches whose first measured by threads is %d, want SchemaThreadIO", got)
-	}
-	if got := ReportSchema(nil); got != SchemaBase {
-		t.Errorf("the schema of no batches is %d, want SchemaBase", got)
+	for _, c := range []struct {
+		name    string
+		batches []Batch
+		refused int64
+		schema  int
+	}{
+		{"one measured otherwise among threads", []Batch{measured(1, ProcessIOThreads, true),
+			measured(2, ProcessIOThreads, true), measured(3, "", true), measured(4, ProcessIOThreads, true)},
+			1, SchemaThreadIO},
+		{"a final resend stripped of its rows", []Batch{measured(1, ProcessIOThreads, true),
+			measured(2, ProcessIOThreads, true), measured(3, "", false)}, 0, SchemaThreadIO},
+		{"a first batch with no rows says nothing", []Batch{measured(1, "", false),
+			measured(2, ProcessIOThreads, true), measured(3, ProcessIOThreads, true)}, 0, SchemaThreadIO},
+		{"the first rows whole, then threads", []Batch{measured(1, "", true),
+			measured(2, ProcessIOThreads, true)}, 1, SchemaBase},
+		{"no rows at all", []Batch{measured(1, "", false), measured(2, "", false)}, 0, SchemaBase},
+		{"whole throughout", []Batch{measured(1, "", true), measured(2, "", true)}, 0, SchemaBase},
+		// THE ORDER RECEIVED DOES NOT DECIDE IT: the lowest number does.
+		{"threads, received last", []Batch{measured(3, ProcessIOThreads, true), measured(2, ProcessIOThreads, true),
+			measured(1, ProcessIOThreads, true)}, 0, SchemaThreadIO},
+	} {
+		r, schema, err := MergeSchema(c.batches)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if r.Refused != c.refused || schema != c.schema {
+			t.Errorf("%s: refused %d with schema %d; want %d refused and schema %d", c.name, r.Refused, schema,
+				c.refused, c.schema)
+		}
+		if merged, err := Merge(c.batches); err != nil || merged.Refused != r.Refused || merged.Batches != r.Batches {
+			t.Errorf("%s: Merge kept %d and refused %d (%v); want what MergeSchema did", c.name, merged.Batches,
+				merged.Refused, err)
+		}
 	}
 }
