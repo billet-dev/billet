@@ -781,3 +781,51 @@ func TestAForksGoObjectsReadTheDefaultAndUploadNothing(t *testing.T) {
 		t.Fatalf("the store holds keys %v; want the default branch's alone", len(storage.blobs))
 	}
 }
+
+// A GO REQUEST THAT GAVE UP DECIDES NOTHING (#1720): a guest that hung up while the plane was
+// asked leaves the key to the next request, which asks again and is keyed as its answer says.
+func TestAGoRequestThatGaveUpDecidesNothing(t *testing.T) {
+	t.Parallel()
+
+	storage := newRefStore(map[string]string{goDefaultKey: "g-main"})
+	service, _, token, instance, _ := goRefService(t, storage, pullAuthority(pr7Ref))
+	gate := &gatedAuthority{asked: make(chan struct{}, 1), release: make(chan struct{})}
+	service.SetAuthorityReader(gate)
+
+	ctx, hangUp := context.WithCancel(t.Context())
+	done := make(chan int, 1)
+
+	go func() {
+		body := "an object"
+		req := httptest.NewRequestWithContext(ctx, http.MethodPut, "/v1/cas/go/cas/"+digestOf(body),
+			strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+
+		response := httptest.NewRecorder()
+		service.ServeHTTP(response, req)
+		done <- response.Code
+	}()
+
+	select {
+	case <-gate.asked:
+	case <-time.After(time.Minute):
+		t.Fatal("the plane was never asked")
+	}
+
+	hangUp()
+	<-done
+
+	if ref := service.sessionOf(instance).goRef.Load(); ref != nil {
+		t.Fatalf("a request that gave up decided the key's ref %q", *ref)
+	}
+
+	service.SetAuthorityReader(&fakeAuthority{authority: pullAuthority(pr7Ref)})
+
+	if code := putObject(t, service, token, "the next object"); code != http.StatusOK {
+		t.Fatalf("the next PUT = %d", code)
+	}
+
+	if want := []string{goRefKeyOf(t, nil, "", pr7Ref), goDefaultKey}; !slices.Equal(storage.read, want) {
+		t.Fatalf("read %v; want %v, keyed by the next request's answer", storage.read, want)
+	}
+}
