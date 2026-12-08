@@ -1551,6 +1551,19 @@ mount -t overlay overlay -o "lowerdir=/usr/bin,upperdir=$MNT/ub-upper,workdir=$M
 mount -t overlay overlay -o "lowerdir=/var/lib,upperdir=$MNT/vl-upper,workdir=$MNT/vl-work" /var/lib || exit 92
 mount -t overlay overlay -o "lowerdir=/etc,upperdir=$MNT/etc-upper,workdir=$MNT/etc-work" /etc || exit 93
 mount -t overlay overlay -o "lowerdir=/run,upperdir=$MNT/run-upper,workdir=$MNT/run-work" /run || exit 95
+# THE HOST'S RUNTIME UNIT DIRECTORIES, FROZEN AS THEY ARE NOW: the /run overlay's lower is the
+# host's live /run, so a unit the host's systemd makes while a case runs (a container's
+# transient scope, which Docker asks for at every start) shows through it, made where no
+# watch on the overlay sees it, and the retirement observer's audit refuses it as a directory
+# that existed unwatched. Each is a copy on this case's tmpfs, which nothing outside the
+# namespace writes. (Seen on a shared host as r25-stable-control's failure after its first
+# pass, under other sessions' containers, 2026-12-08.)
+for unit_dir in /run/systemd/system /run/systemd/system.control /run/systemd/transient \
+  /run/systemd/generator.early /run/systemd/generator /run/systemd/generator.late; do
+  [ -d "$unit_dir" ] || continue
+  mkdir -p "$MNT/frozen$unit_dir" && cp -a "$unit_dir/." "$MNT/frozen$unit_dir/" &&
+    mount --bind "$MNT/frozen$unit_dir" "$unit_dir" || exit 97
+done
 rm -rf /etc/billet
 cp "$BINS"/billet-v* "$MNT/bin/" && chmod 0755 "$MNT/bin"/* && chown root:root "$MNT/bin"/*
 rm -f /usr/bin/billet
