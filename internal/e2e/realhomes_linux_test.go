@@ -9,9 +9,11 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -850,6 +852,10 @@ func holdTerminal(t *testing.T, p provider.Provider, instance string, hold time.
 
 	t.Logf("holding %s for the owner's /login in the agent's session (detach with ctrl-b d to end it)", hold)
 
+	// THE TERMINAL IS THE AGENT'S ALONE WHILE IT IS HELD: the stack's logs go aside, to the file
+	// BILLET_TEST_HOLD_LOG names, and the test says how many there were once the hold ends.
+	defer setLogsAside(t, os.Getenv("BILLET_TEST_HOLD_LOG"))()
+
 	in := ownerKeys().hold()
 	defer in.end()
 
@@ -1006,4 +1012,42 @@ func homeDataPool(t *testing.T, _ *ceph.Homes) string {
 // stack's deployment.
 func withNodeHomes(build func(t *testing.T, deployment string) map[string]node.HomeAttacher) stackOpt {
 	return func(c *stackConfig) { c.homes = build }
+}
+
+// setLogsAside sends the stack's logs, and the process's default logger's, to path (or a file
+// of the test's own where none is named) until the answer is called, which says how many lines
+// went there.
+func setLogsAside(t *testing.T, path string) func() {
+	t.Helper()
+
+	if path == "" {
+		path = filepath.Join(t.TempDir(), "hold-stack.log")
+	}
+
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Logf("the stack's logs stay on the terminal during the hold: %v", err)
+
+		return func() {}
+	}
+
+	logsAside.mu.Lock()
+	logsAside.w, logsAside.lines = f, 0
+	logsAside.mu.Unlock()
+
+	before := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logsAside, nil)))
+
+	return func() {
+		slog.SetDefault(before)
+
+		logsAside.mu.Lock()
+		lines := logsAside.lines
+		logsAside.w = nil
+		logsAside.mu.Unlock()
+
+		_ = f.Close()
+
+		t.Logf("the stack's %d log lines during the hold went to %s", lines, path)
+	}
 }

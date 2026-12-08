@@ -1508,7 +1508,47 @@ func testLogger(t *testing.T) *slog.Logger {
 type testWriter struct{ t *testing.T }
 
 func (w testWriter) Write(p []byte) (int, error) {
+	if logsAside.write(p) {
+		return len(p), nil
+	}
+
 	w.t.Logf("%s", p)
+
+	return len(p), nil
+}
+
+// logsAside is where the stack's logs go while an owner's terminal is held for their sign-in:
+// the stack's own logger and the process's default one both write to that terminal, and a
+// line a second buried the agent's screen (#1321's Run 4, 2026-12-08).
+var logsAside asideLog
+
+type asideLog struct {
+	mu    sync.Mutex
+	w     io.Writer
+	lines int
+}
+
+// write writes p aside and answers true while logs are set aside, and false otherwise.
+func (a *asideLog) write(p []byte) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	if a.w == nil {
+		return false
+	}
+
+	if _, err := a.w.Write(p); err == nil {
+		a.lines++
+	}
+
+	return true
+}
+
+// Write is the process's default logger's output while its lines are set aside.
+func (a *asideLog) Write(p []byte) (int, error) {
+	if !a.write(p) {
+		return os.Stderr.Write(p)
+	}
 
 	return len(p), nil
 }
