@@ -156,9 +156,8 @@ func TestEveryClassOfGuestDiskIsKeptFromTheProbe(t *testing.T) {
 		}
 	}
 
-	// AND THE ROLE REPLAYS A CHANGE TO EVERY CLASS BUT EBS: a node marks only what it
-	// attaches with the rule installed beside it, and its sweep has udev read a volume again
-	// when it marks one attached before (internal/store/ebss3).
+	// AND THE ROLE REPLAYS A CHANGE TO EVERY CLASS; an EBS volume's replay, by its marked
+	// serial, is TestTheRoleReplaysOnlyTheEBSVolumesANodeMarked's.
 	tasks, err := os.ReadFile("../ansible_collections/junioryono/billet/roles/host/tasks/guest-disks.yml")
 	if err != nil {
 		t.Fatal(err)

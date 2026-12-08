@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/junioryono/billet/deploy"
 	"github.com/junioryono/billet/internal/app"
 	"github.com/junioryono/billet/internal/awscreds"
 	"github.com/junioryono/billet/internal/cli"
@@ -79,41 +78,40 @@ func judgeGuestVolumeMarks(env cli.Env, owner string, volumes []string, err erro
 	return nil
 }
 
-// guestDisksRulePaths are where the guest-disks rule is installed, the one udev reads
-// first: a file in /etc/udev/rules.d overrides the one of the same name in /usr/lib.
-var guestDisksRulePaths = []string{deploy.GuestDisksRulesRolePath, deploy.GuestDisksRulesPath}
+// guestDisksRulePaths are where the host's udev reads the guest-disks rule, in its order.
+var guestDisksRulePaths = ebss3.GuestDisksRulePaths
 
-// checkGuestDisksRule fails a node whose host's udev has no rule keeping its marked cache
-// volumes from the probe: the rule udev reads (the first of paths that exists) must name
-// GuestVolumesDir. A host upgraded by a rollout alone keeps the rule it had, which a
-// converge or the package installs (#1719). A file that could not be read is said as
-// could-not-tell.
-func checkGuestDisksRule(env cli.Env, paths []string) error {
-	for _, path := range paths {
-		body, err := os.ReadFile(path)
-
-		switch {
-		case errors.Is(err, fs.ErrNotExist):
-			continue
-		case err != nil:
-			fmt.Fprintf(env.Stdout, "cache    could not tell whether the host's udev keeps cache volumes from "+
-				"its probe: %v\n", err)
-
-			return nil
-		case !strings.Contains(string(body), "test -e "+ebss3.GuestVolumesDir+"/$$1"):
-			return fmt.Errorf("node.ebs_s3: %s does not keep the cache volumes this node marks in %s from the "+
-				"host's udev, so it reads what their guests wrote as its own; install this release's package "+
-				"or converge the host role, which a rollout alone does not do", path, ebss3.GuestVolumesDir)
-		}
-
-		fmt.Fprintf(env.Stdout, "cache    %s keeps the cache volumes this node marks from the host's udev\n", path)
-
-		return nil
+// checkMetalLocal judges what a Firecracker node with node.ebs_s3 keeps of its cache
+// volumes on its own host, reading no network, so it runs in maintenance too: the one
+// state_dir it may run with, and the udev rule (the first of rulePaths that exists, as udev
+// reads it) that keeps the volumes it marks from the host's probe (#1719). A host upgraded
+// by a rollout alone keeps the rule it had, which a converge or the package installs.
+func checkMetalLocal(env cli.Env, cfg *config.Config, rulePaths []string) error {
+	if err := config.CheckFirecrackerEBSS3StateDir(cfg.Node); err != nil {
+		return err
 	}
 
-	return fmt.Errorf("node.ebs_s3: no udev rule keeps the cache volumes this node attaches from the host's "+
-		"probe (%s), so it reads what their guests wrote as its own; install this release's package or "+
-		"converge the host role, which a rollout alone does not do", strings.Join(paths, ", "))
+	reads, path, err := ebss3.RuleReadsMarks(rulePaths)
+
+	switch {
+	case err != nil:
+		fmt.Fprintf(env.Stdout, "cache    could not tell whether the host's udev keeps cache volumes from "+
+			"its probe: %v\n", err)
+
+		return nil
+	case path == "":
+		return fmt.Errorf("node.ebs_s3: no udev rule keeps the cache volumes this node attaches from the host's "+
+			"probe (%s), so it reads what their guests wrote as its own; install this release's package or "+
+			"converge the host role, which a rollout alone does not do", strings.Join(rulePaths, ", "))
+	case !reads:
+		return fmt.Errorf("node.ebs_s3: %s does not keep the cache volumes this node marks in %s from the "+
+			"host's udev, so it reads what their guests wrote as its own; install this release's package "+
+			"or converge the host role, which a rollout alone does not do", path, ebss3.GuestVolumesDir)
+	}
+
+	fmt.Fprintf(env.Stdout, "cache    %s keeps the cache volumes this node marks from the host's udev\n", path)
+
+	return nil
 }
 
 // reportGuestVolumesMount warns when the marks are on another mount than the root's: one

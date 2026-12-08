@@ -30,6 +30,42 @@ import (
 // alone still marks.
 const GuestVolumesDir = config.FirecrackerEBSS3StateDir + "/guest-volumes"
 
+// GuestDisksRulePaths are where the guest-disks rule may be installed, in the order udev
+// reads a file name: /etc's overrides /run's, which overrides the package's in /usr/lib.
+var GuestDisksRulePaths = []string{
+	"/etc/udev/rules.d/59-billet-guest-disks.rules",
+	"/run/udev/rules.d/59-billet-guest-disks.rules",
+	"/usr/lib/udev/rules.d/59-billet-guest-disks.rules",
+}
+
+// RuleReadsMarks reports whether the guest-disks rule udev reads (the first of paths that
+// exists) reads GuestVolumesDir on a line that is not a comment, and which file that is. A
+// file masked by a link to /dev/null reads nothing; none at all reads nothing; one that
+// could not be read is an error, never no.
+func RuleReadsMarks(paths []string) (bool, string, error) {
+	for _, path := range paths {
+		body, err := os.ReadFile(path)
+
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			continue
+		case err != nil:
+			return false, path, err
+		}
+
+		for line := range strings.Lines(string(body)) {
+			line = strings.TrimSpace(line)
+			if !strings.HasPrefix(line, "#") && strings.Contains(line, "test -e "+GuestVolumesDir+"/$$1") {
+				return true, path, nil
+			}
+		}
+
+		return false, path, nil
+	}
+
+	return false, "", nil
+}
+
 // guestMarks marks the cache volumes a store attaches, in dir. The zero value marks
 // nothing and refuses every write, so a store built without a directory never writes
 // into its working directory.

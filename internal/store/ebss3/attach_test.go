@@ -218,8 +218,12 @@ type fakeDisks struct {
 	// verified are the devices Verify was asked about.
 	verified []string
 	verify   storecontract.Filesystem
-	// retriggered are the devices Retrigger was asked to have udev read again.
-	retriggered []string
+	// retriggered are the devices Retrigger was asked to have udev read again, and
+	// retriggerErr fails each; present volumes are found as a device whatever EC2 says, as
+	// one whose hot-unplug trails EC2's word.
+	retriggered  []string
+	retriggerErr error
+	present      map[string]bool
 }
 
 func (d *fakeDisks) Find(volume string) (string, bool, error) {
@@ -228,6 +232,9 @@ func (d *fakeDisks) Find(volume string) (string, bool, error) {
 	}
 	d.attach.mu.Lock()
 	defer d.attach.mu.Unlock()
+	if d.present[volume] {
+		return "/dev/nvme-" + volume, true, nil
+	}
 	if a, ok := d.attach.on[volume]; !ok || a.Instance != testInstance || d.hidden[volume] {
 		return "", false, nil
 	}
@@ -246,7 +253,7 @@ func (d *fakeDisks) Unheld(device string) error {
 func (d *fakeDisks) Retrigger(device string) error {
 	d.retriggered = append(d.retriggered, device)
 
-	return nil
+	return d.retriggerErr
 }
 
 func (d *fakeDisks) Verify(_ context.Context, device string) (storecontract.Filesystem, error) {
@@ -260,13 +267,14 @@ func localTestStore(t *testing.T, now *time.Time, named ...string) (*Store, *fak
 
 	s, blocks, _ := testStore(now)
 	attach := newFakeAttach(now)
-	disks := &fakeDisks{attach: attach, hidden: map[string]bool{}, held: map[string]bool{},
+	disks := &fakeDisks{attach: attach, hidden: map[string]bool{}, held: map[string]bool{}, present: map[string]bool{},
 		verify: storecontract.Filesystem{Type: "ext4", UUID: "host-uuid", Clean: true}}
 	s.host = &Host{InstanceID: testInstance, AvailabilityZone: "us-west-2a"}
 	s.queue = newAttachQueue()
 	s.attach = attach
 	s.disks = disks
 	s.marks = guestMarks{dir: filepath.Join(t.TempDir(), "guest-volumes")}
+	s.rule = func() (bool, error) { return true, nil }
 	attach.marks = s.marks
 	s.sessions = func() (func(string) bool, error) {
 		return func(name string) bool { return slices.Contains(named, name) }, nil

@@ -117,6 +117,11 @@ func NewAttached(
 	store.disks = sysDisks{root: "/sys/block"}
 	store.sessions = sessions
 	store.marks = guestMarks{dir: GuestVolumesDir}
+	store.rule = func() (bool, error) {
+		reads, _, err := RuleReadsMarks(GuestDisksRulePaths)
+
+		return reads, err
+	}
 
 	return store, nil
 }
@@ -386,11 +391,12 @@ func (s Store) awaitDetached(ctx context.Context, volume string) error {
 }
 
 // unmarkDetached removes the mark of a volume whose detach this store asked for and saw
-// finish. A mark left by a failed removal only keeps udev off a serial no device here
-// reports, and the sweep removes it once EC2 says again the volume is not on this
-// instance, so the detach that proved it stands.
+// finish, once the kernel shows its device gone, unless an attach of it has begun since.
+// A mark kept (its device still unplugging, or a failed removal) only keeps udev off a
+// serial no device here will report, and the sweep removes it once EC2 and the kernel say
+// again the volume is not here, so the detach that proved it stands.
 func (s Store) unmarkDetached(volume string) {
-	_ = s.marks.unmark(volume)
+	_ = s.queue.unlessAttaching(volume, func() error { return s.unmarkGone(volume, time.Time{}) })
 }
 
 // releaseLocal is a failed attach's cleanup: the volume off this instance, if it got
@@ -465,13 +471,16 @@ func (s Store) SweepAttachments(ctx context.Context) ([]string, error) {
 		return nil, fmt.Errorf("ebs-s3: list the cache volumes attached to this instance: %w", err)
 	}
 
+	// THE MARKS FIRST, which no session decides.
+	errs := []error{s.reconcileMarks(ctx, attached)}
+
 	named, err := s.sessions()
 	if err != nil {
-		return nil, fmt.Errorf("ebs-s3: read which volumes this node's cache sessions hold: %w", err)
+		return nil, errors.Join(append(errs,
+			fmt.Errorf("ebs-s3: read which volumes this node's cache sessions hold: %w", err))...)
 	}
 
 	var removed []string
-	errs := []error{s.reconcileMarks(ctx, attached)}
 	now := s.now()
 	for volume, since := range attached {
 		if named(volume) || since.IsZero() || now.Sub(since) < unclaimedAttachmentAge {
@@ -494,12 +503,14 @@ func (s Store) SweepAttachments(ctx context.Context) ([]string, error) {
 }
 
 // reconcileMarks marks every volume of this store's EC2 says is attached here and that
-// carries no mark, and asks udev to read it again under the mark: a volume attached
-// before its node marked what it attached. It removes a mark only on all three of EC2's
-// answer for that volume that it is on no device of this instance, no attach of it in
-// flight, and the mark older than unclaimedAttachmentAge, since a mark is written before
-// its volume is attached and an attachment may not be listed yet. Anything it could not
-// tell keeps the mark.
+// carries no mark, and has udev read each listed volume again under its mark once in this
+// process, newly marked or marked before the host had the rule (a binary a rollout brought
+// ahead of its rule), and only once the installed rule reads the marks: without it a change
+// event has udev probe what the guest writes now. It removes a mark only on EC2's answer
+// for that volume that it is not on this instance, the kernel's that no device here is it,
+// no attach of it in flight, and the mark older than unclaimedAttachmentAge, since a mark is
+// written before its volume is attached and an attachment may not be listed yet. Anything it
+// could not tell keeps the mark, and is said.
 func (s Store) reconcileMarks(ctx context.Context, attached map[string]time.Time) error {
 	marked, err := s.marks.marked()
 	if err != nil {
@@ -508,20 +519,26 @@ func (s Store) reconcileMarks(ctx context.Context, attached map[string]time.Time
 
 	var errs []error
 
-	// A PROCESS'S FIRST PASS has udev read every attached volume again, marked or not: one
-	// marked while the host had no rule yet (a binary that arrived before its rule) was
-	// probed then, and a mark already there sends no event of its own.
-	replay := s.queue.firstReconcile()
+	ruled, ruleErr := s.rule()
+	switch {
+	case ruleErr != nil:
+		errs = append(errs, fmt.Errorf("ebs-s3: could not tell whether the host's udev rule reads the cache "+
+			"volumes' marks, so none was read again: %w", ruleErr))
+	case !ruled && len(attached) > 0:
+		errs = append(errs, errors.New("ebs-s3: the host's udev rule does not read the cache volumes' marks, "+
+			"so none was read again; install this release's package or converge the host role"))
+	}
 
 	for volume := range attached {
-		if _, ok := marked[volume]; ok && !replay {
-			continue
-		} else if !ok {
+		if _, ok := marked[volume]; !ok {
 			if err := s.marks.mark(volume); err != nil {
 				errs = append(errs, err)
 
 				continue
 			}
+		}
+		if ruleErr != nil || !ruled || !s.queue.needsReplay(volume) {
+			continue
 		}
 		device, found, err := s.disks.Find(volume)
 		switch {
@@ -532,6 +549,8 @@ func (s Store) reconcileMarks(ctx context.Context, attached map[string]time.Time
 			if err := s.disks.Retrigger(device); err != nil {
 				errs = append(errs, fmt.Errorf("ebs-s3: have udev read cache volume %s (%s) under its "+
 					"mark: %w", volume, device, err))
+			} else {
+				s.queue.replayed(volume)
 			}
 		}
 	}
@@ -543,15 +562,38 @@ func (s Store) reconcileMarks(ctx context.Context, attached map[string]time.Time
 			continue
 		}
 		attachment, found, err := s.attach.Attachment(ctx, volume)
-		if err != nil || (found && attachment.Instance == s.host.InstanceID) {
+		switch {
+		case err != nil:
+			errs = append(errs, fmt.Errorf("ebs-s3: ask where cache volume %s is attached before removing its "+
+				"mark: %w", volume, err))
+
+			continue
+		case found && attachment.Instance == s.host.InstanceID:
 			continue
 		}
-		if err := s.queue.unlessAttaching(volume, func() error { return s.marks.unmarkStale(volume, at) }); err != nil {
+		if err := s.queue.unlessAttaching(volume, func() error { return s.unmarkGone(volume, at) }); err != nil {
 			errs = append(errs, err)
 		}
 	}
 
 	return errors.Join(errs...)
+}
+
+// unmarkGone removes volume's mark, the one read at at (or any, when at is zero), once
+// this host's kernel shows no device with its serial; a device still here, or a read that
+// failed, keeps it.
+func (s Store) unmarkGone(volume string, at time.Time) error {
+	_, found, err := s.disks.Find(volume)
+	switch {
+	case err != nil:
+		return fmt.Errorf("ebs-s3: find cache volume %s before removing its mark: %w", volume, err)
+	case found:
+		return nil
+	case at.IsZero():
+		return s.marks.unmark(volume)
+	default:
+		return s.marks.unmarkStale(volume, at)
+	}
 }
 
 // sysDisks reads this host's block devices from sysfs.

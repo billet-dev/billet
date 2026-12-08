@@ -1,6 +1,7 @@
 package deploy_test
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -119,5 +120,23 @@ func TestTheRoleReplaysOnlyTheEBSVolumesANodeMarked(t *testing.T) {
 
 	if err := run(true); err == nil {
 		t.Fatal("a trigger that failed passed the task")
+	}
+
+	// A HOST WITH NO NVME DISK AT ALL replays nothing and passes: the glob that matches
+	// nothing is read as no disk, under set -eu.
+	empty := filepath.Join(dir, "empty")
+	if err := os.Mkdir(empty, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(calls); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), "sh", "-c", script, "billet-guest-disks")
+	cmd.Env = []string{"PATH=" + bin + ":/usr/bin:/bin", "BILLET_SYS_BLOCK=" + empty, "BILLET_GUEST_VOLUMES=" + marks}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("a host with no NVMe disk failed the task: %v: %s", err, out)
+	}
+	if _, err := os.Stat(calls); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a host with no NVMe disk asked udevadm something: %v", err)
 	}
 }

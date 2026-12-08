@@ -2,14 +2,18 @@ package host
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/junioryono/billet/deploy"
 	"github.com/junioryono/billet/internal/cli"
+	"github.com/junioryono/billet/internal/config"
 	"github.com/junioryono/billet/internal/store/ebss3"
 )
 
@@ -72,46 +76,64 @@ func TestTheMarksOnTheRootsMountAreNotWarnedAbout(t *testing.T) {
 	}
 }
 
-// THE RULE UDEV READS MUST NAME THE MARKS (#1719): the /etc file overrides the package's of
-// the same name, so one there without the EBS line fails even beside a package's that has
-// it; no rule at all fails; one that could not be read is could-not-tell.
-func TestTheCheckFailsWithoutTheRuleThatReadsTheMarks(t *testing.T) {
+// THE RULE UDEV READS MUST READ THE MARKS (#1719): /etc's file overrides /run's, which
+// overrides the package's of the same name, so one earlier without the EBS line fails even
+// beside a later one that has it; a line commented out reads nothing; a mask reads nothing;
+// no rule at all fails; one that could not be read is could-not-tell; and a state_dir the
+// rule reads no marks beneath fails first.
+func TestTheLocalCheckFailsWithoutTheRuleThatReadsTheMarks(t *testing.T) {
 	t.Parallel()
 
-	line := "PROGRAM==\"/bin/sh -c 'test -e " + ebss3.GuestVolumesDir + "/$$1' billet-guest-disks $attr{serial}\"\n"
+	line := "KERNEL==\"nvme*\", PROGRAM==\"/bin/sh -c 'test -e " + ebss3.GuestVolumesDir + "/$$1' x $attr{serial}\"\n"
 	for name, tc := range map[string]struct {
-		etc, lib string
-		fails    bool
-		says     string
+		etc, run, lib string
+		stateDir      string
+		fails         bool
+		says          string
 	}{
 		"the package's rule":         {lib: line, says: "keeps the cache volumes"},
-		"the role's rule":            {etc: line, lib: "", says: "keeps the cache volumes"},
+		"the role's rule":            {etc: line, says: "keeps the cache volumes"},
 		"an older rule in /etc":      {etc: "KERNEL==\"rbd*\"\n", lib: line, fails: true, says: "a rollout alone"},
+		"an older rule in /run":      {run: "KERNEL==\"rbd*\"\n", lib: line, fails: true, says: "a rollout alone"},
+		"the line commented out":     {lib: "# " + line, fails: true, says: "a rollout alone"},
+		"a rule masked":              {etc: "\x00mask", lib: line, fails: true, says: "a rollout alone"},
 		"no rule":                    {fails: true, says: "no udev rule"},
-		"a rule that cannot be read": {etc: "\x00dir", says: "could not tell"},
+		"a rule that cannot be read": {etc: "\x00dir", lib: line, says: "could not tell"},
+		"another state_dir":          {lib: line, stateDir: "/srv/billet/node", fails: true, says: "node.state_dir"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
 			dir := t.TempDir()
-			etc, lib := filepath.Join(dir, "etc.rules"), filepath.Join(dir, "lib.rules")
-			for path, body := range map[string]string{etc: tc.etc, lib: tc.lib} {
+			paths := []string{filepath.Join(dir, "etc.rules"), filepath.Join(dir, "run.rules"), filepath.Join(dir, "lib.rules")}
+			for i, body := range []string{tc.etc, tc.run, tc.lib} {
 				switch body {
 				case "":
 				case "\x00dir":
-					if err := os.Mkdir(path, 0o755); err != nil {
+					if err := os.Mkdir(paths[i], 0o755); err != nil {
+						t.Fatal(err)
+					}
+				case "\x00mask":
+					if err := os.Symlink(os.DevNull, paths[i]); err != nil {
 						t.Fatal(err)
 					}
 				default:
-					if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+					if err := os.WriteFile(paths[i], []byte(body), 0o644); err != nil {
 						t.Fatal(err)
 					}
 				}
 			}
 
+			stateDir := config.FirecrackerEBSS3StateDir
+			if tc.stateDir != "" {
+				stateDir = tc.stateDir
+			}
+			cfg := &config.Config{Node: &config.NodeConfig{Provider: config.ProviderFirecracker, StateDir: stateDir,
+				EBSS3: &config.EBSS3Config{Region: "us-west-2", AvailabilityZone: "us-west-2a", Bucket: "b"}}}
+
 			var out bytes.Buffer
 			env := cli.Env{Stdout: &out, Stderr: io.Discard, Stdin: strings.NewReader(""), Getenv: os.Getenv}
-			err := checkGuestDisksRule(env, []string{etc, lib})
+			err := checkMetalLocal(env, cfg, paths)
 			if (err != nil) != tc.fails {
 				t.Fatalf("the check answered %v, want a failure: %v", err, tc.fails)
 			}
@@ -123,5 +145,49 @@ func TestTheCheckFailsWithoutTheRuleThatReadsTheMarks(t *testing.T) {
 				t.Fatalf("the check said %q, want %q", said, tc.says)
 			}
 		})
+	}
+}
+
+// THE STORE'S RULE PATHS ARE WHERE THE PACKAGE AND THE ROLE INSTALL IT, in udev's order.
+func TestTheRulePathsAreWhereTheRuleIsInstalled(t *testing.T) {
+	t.Parallel()
+
+	want := []string{deploy.GuestDisksRulesRolePath, "/run/udev/rules.d/59-billet-guest-disks.rules",
+		deploy.GuestDisksRulesPath}
+	if !slices.Equal(ebss3.GuestDisksRulePaths, want) {
+		t.Fatalf("the store reads the rule at %v, want %v", ebss3.GuestDisksRulePaths, want)
+	}
+}
+
+// THE METAL CHECK JUDGES THE MARKS ON EC2'S WORD, through the answer it is handed: an
+// unmarked volume EC2 lists fails it.
+func TestTheMetalCheckJudgesTheMarks(t *testing.T) {
+	t.Parallel()
+
+	cfg := &config.Config{Node: &config.NodeConfig{Provider: config.ProviderFirecracker,
+		StateDir: config.FirecrackerEBSS3StateDir, Site: "metal",
+		EBSS3: &config.EBSS3Config{Region: "us-west-2", AvailabilityZone: "us-west-2a", Bucket: "billet-cache-example"}}}
+	here := func(context.Context) (ebss3.Host, error) {
+		return ebss3.Host{InstanceID: "i-0123456789abcdef0", AvailabilityZone: "us-west-2a"}, nil
+	}
+
+	var asked bool
+	unmarked := func(context.Context, *config.Config, string, ebss3.Host) ([]string, error) {
+		asked = true
+
+		return []string{"vol-0bare"}, nil
+	}
+
+	var out bytes.Buffer
+	env := cli.Env{Stdout: &out, Stderr: io.Discard, Stdin: strings.NewReader(""), Getenv: os.Getenv}
+	err := checkMetalCacheStore(t.Context(), env, cfg, nil, here, unmarked)
+	switch {
+	case strings.Contains(out.String(), "not judged"):
+		// NO IDENTITY ON THIS TEST'S HOST: the marks are not judged, and EC2 is not asked.
+		if asked || err != nil {
+			t.Fatalf("with no identity the check asked EC2 (%v) or failed: %v", asked, err)
+		}
+	case err == nil || !strings.Contains(err.Error(), "vol-0bare"):
+		t.Fatalf("an unmarked volume EC2 lists answered %v", err)
 	}
 }

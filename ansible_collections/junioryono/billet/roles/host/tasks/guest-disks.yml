@@ -1,7 +1,7 @@
 ---
 # WHAT A GUEST WRITES IS NEVER READ BY THE HOST'S UDEV (#1719). A job's root disk on the root
-# pool, the pool's data partition its blocks sit in, a loop over a root and an RBD device hold
-# what a guest wrote, and udev's rules would probe them with blkid: a guest would choose the
+# pool, the pool's data partition its blocks sit in, a loop over a root, an RBD device and an EBS
+# cache volume a node on EC2 marked hold what a guest wrote, and udev's rules would probe them with blkid: a guest would choose the
 # host's /dev/disk/by-uuid and by-label links, and md and LVM would assemble or activate metadata
 # it wrote (measured on billet-testenv on 2026-12-08: an md superblock written into a root's
 # volume, or at the start of the pool's data partition, was assembled as an array on the host).

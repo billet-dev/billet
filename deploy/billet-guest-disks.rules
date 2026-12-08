@@ -37,7 +37,9 @@ KERNEL=="loop*", ATTRS{loop/backing_file}=="/dev/dm-*", PROGRAM=="/bin/sh -c 'ca
 # asked EC2 to attach it (the instance's own root is an EBS volume too, so the serial alone says
 # nothing). The serial is the controller's, never a guest's bytes; matched on a real EBS disk and
 # its partition, and not without a mark, on 2026-12-08. Before the data partition's line, so a
-# guest's partition named like the pool's is decided here. Unwatched, as an RBD device is.
+# guest's partition named like the pool's is decided here. Unwatched, as an RBD device is. A
+# serial the shell could split or expand makes the test fail, which reads as unmarked: the
+# failure is the probe's, never a guest's device kept from it.
 KERNEL=="nvme*", ATTRS{serial}=="vol*", PROGRAM=="/bin/sh -c 'test -e /var/lib/billet/node/guest-volumes/$$1' billet-guest-disks $attr{serial}", ENV{UDEV_DISABLE_PERSISTENT_STORAGE_RULES_FLAG}="1", ENV{DM_UDEV_DISABLE_OTHER_RULES_FLAG}="1", ENV{UDISKS_IGNORE}="1", OPTIONS:="nowatch", GOTO="billet_guest_disks_end"
 
 # The root pool's data partition, by the name the host drive's GPT gives it (the kernel's

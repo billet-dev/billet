@@ -163,7 +163,10 @@ func TestHostInputsOnAnotherBackendAreRefused(t *testing.T) {
 func TestAMetalHostIsGivenItsSitesEBSStore(t *testing.T) {
 	t.Parallel()
 
+	// THE SERVICE PROFILE A POOL HOST'S JOIN GENERATES WITH: its node keeps its state in
+	// /var/lib/billet/node, the one directory a firecracker node with ebs-s3 runs with.
 	p := firecrackerParams()
+	p.Profile = initconfig.ProfileLocalService
 	p.Host = initconfig.HostInputs{
 		CacheListen:        "10.240.0.1:7718",
 		CacheGuestEndpoint: "http://10.240.0.1:7718",
@@ -205,11 +208,23 @@ func TestAnIncompleteEBSStoreIsRefused(t *testing.T) {
 	}
 	if _, _, err := initconfig.Generate(func() initconfig.Params {
 		p := firecrackerParams()
+		p.Profile = initconfig.ProfileLocalService
 		p.Host = complete
 
 		return p
 	}()); err != nil {
 		t.Fatalf("the complete inputs were refused: %v", err)
+	}
+
+	// AND THE LOCAL PROFILE, whose node state directory is the user's, is refused by the
+	// flag rather than written into a file its node would refuse (#1719).
+	if _, _, err := initconfig.Generate(func() initconfig.Params {
+		p := firecrackerParams()
+		p.Host = complete
+
+		return p
+	}()); err == nil || !strings.Contains(err.Error(), "--profile local-service") {
+		t.Fatalf("an ebs-s3 store under the local profile answered %v", err)
 	}
 
 	for name, tc := range map[string]struct {

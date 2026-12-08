@@ -180,28 +180,45 @@ func TestTheSweepRemovesAMarkOnlyOnProof(t *testing.T) {
 		}
 	})
 
-	t.Run("a mark EC2 cannot answer for is kept", func(t *testing.T) {
+	t.Run("a mark EC2 cannot answer for is kept, and said", func(t *testing.T) {
 		t.Parallel()
 		now := now
 		s, _, attach, _ := localTestStore(t, &now)
 		markAt(t, s, "vol-0unknown", old)
 		attach.attachmentErr = errors.New("RequestLimitExceeded")
 
-		if _, err := s.SweepAttachments(t.Context()); err != nil {
-			t.Fatal(err)
+		if _, err := s.SweepAttachments(t.Context()); err == nil || !strings.Contains(err.Error(), "RequestLimitExceeded") {
+			t.Fatalf("the sweep answered %v, want EC2's failure said", err)
 		}
 		if !markExists(t, s, "vol-0unknown") {
 			t.Fatal("a mark was removed on an answer EC2 never gave")
 		}
 	})
 
+	t.Run("a mark whose device is still here is kept", func(t *testing.T) {
+		t.Parallel()
+		now := now
+		s, _, _, disks := localTestStore(t, &now)
+		markAt(t, s, "vol-0unplugging", old)
+		disks.present["vol-0unplugging"] = true
+
+		if _, err := s.SweepAttachments(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if !markExists(t, s, "vol-0unplugging") {
+			t.Fatal("the mark of a volume the kernel still shows was removed on EC2's word alone")
+		}
+	})
+
 	t.Run("a mark of a volume EC2 says is here is kept", func(t *testing.T) {
 		t.Parallel()
 		now := now
-		s, _, attach, _ := localTestStore(t, &now)
+		s, _, attach, disks := localTestStore(t, &now)
 		markAt(t, s, "vol-0lagging", old)
-		// LISTED NOWHERE, AS A LISTING READ TOO SOON, but attached here by its own record.
+		// LISTED NOWHERE, AS A LISTING READ TOO SOON, but attached here by its own record,
+		// and its device not here yet, so EC2's word alone keeps the mark.
 		attach.on["vol-0lagging"] = volumeAttachment{Instance: testInstance, State: "attaching"}
+		disks.hidden["vol-0lagging"] = true
 		s.attach = laggingListing{attach}
 
 		if _, err := s.SweepAttachments(t.Context()); err != nil {
@@ -406,8 +423,8 @@ func TestAFailedAttachsCleanupKeepsTheMark(t *testing.T) {
 	}
 }
 
-// A PROCESS'S FIRST SWEEP HAS UDEV READ EVERY MARKED ATTACHED VOLUME AGAIN, since one marked
-// while the host had no rule was probed then; later sweeps read again only what they mark.
+// A PROCESS HAS UDEV READ EVERY MARKED ATTACHED VOLUME AGAIN ONCE, since one marked while
+// the host had no rule was probed then; a volume read again is not read again.
 func TestAProcesssFirstSweepReplaysEveryMarkedVolume(t *testing.T) {
 	t.Parallel()
 
@@ -465,4 +482,148 @@ func (l listingAlso) AttachedTo(ctx context.Context, instance string) (map[strin
 	out[l.extra] = time.Time{}
 
 	return out, nil
+}
+
+// A DETACH SEEN TO FINISH KEEPS THE MARK WHILE THE KERNEL STILL SHOWS THE DEVICE, whose
+// hot-unplug may trail EC2's word; the sweep removes it once both say it is gone.
+func TestADetachedVolumesMarkWaitsForItsDeviceToGo(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	s, _, _, disks := localTestStore(t, &now)
+
+	volume, err := s.Create(t.Context(), "sticky/a", 1<<30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	disks.present[volume.Handle] = true
+
+	if err := s.Discard(t.Context(), volume); err != nil {
+		t.Fatal(err)
+	}
+	if !markExists(t, s, volume.Handle) {
+		t.Fatal("a volume whose device is still here lost its mark")
+	}
+}
+
+// WITHOUT A RULE THAT READS THE MARKS, NOTHING IS READ AGAIN: a change event would have udev
+// probe what the guest writes now. The volume is still marked, the sweep says why, and once
+// the rule is there the volume is read again.
+func TestNoVolumeIsReadAgainWithoutTheRule(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	s, _, attach, disks := localTestStore(t, &now, "vol-0held")
+	attach.on["vol-0held"] = volumeAttachment{Instance: testInstance, State: "attached", Attached: now.Add(-time.Hour)}
+
+	for name, rule := range map[string]func() (bool, error){
+		"no rule":                    func() (bool, error) { return false, nil },
+		"a rule that cannot be read": func() (bool, error) { return false, errors.New("permission denied") },
+	} {
+		s.rule = rule
+		if _, err := s.SweepAttachments(t.Context()); err == nil || !strings.Contains(err.Error(), "none was read again") {
+			t.Fatalf("%s: the sweep answered %v, want it to say no volume was read again", name, err)
+		}
+		if len(disks.retriggered) != 0 {
+			t.Fatalf("%s: udev was made to read %v again with no rule reading the marks", name, disks.retriggered)
+		}
+		if !markExists(t, s, "vol-0held") {
+			t.Fatalf("%s: an attached volume was left unmarked", name)
+		}
+	}
+
+	s.rule = func() (bool, error) { return true, nil }
+	if _, err := s.SweepAttachments(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(disks.retriggered, []string{"/dev/nvme-vol-0held"}) {
+		t.Fatalf("once the rule was there, udev read %v again, want the marked volume", disks.retriggered)
+	}
+}
+
+// A REPLAY THAT FAILED IS ASKED AGAIN by the next sweep; one that was carried out is not.
+func TestAFailedReplayIsAskedAgain(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	s, _, attach, disks := localTestStore(t, &now, "vol-0held")
+	attach.on["vol-0held"] = volumeAttachment{Instance: testInstance, State: "attached", Attached: now.Add(-time.Hour)}
+	disks.retriggerErr = errors.New("write uevent: permission denied")
+
+	if _, err := s.SweepAttachments(t.Context()); err == nil {
+		t.Fatal("a replay that failed was not said")
+	}
+	disks.retriggerErr, disks.retriggered = nil, nil
+	for pass, want := range [][]string{{"/dev/nvme-vol-0held"}, nil} {
+		if _, err := s.SweepAttachments(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(disks.retriggered, want) {
+			t.Fatalf("sweep %d after the failure read %v again, want %v", pass+1, disks.retriggered, want)
+		}
+		disks.retriggered = nil
+	}
+}
+
+// THE MARKS ARE RECONCILED WHATEVER THE SESSIONS' READ SAID, which they do not depend on.
+func TestAFailedSessionsReadStillMarks(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	s, _, attach, _ := localTestStore(t, &now)
+	attach.on["vol-0held"] = volumeAttachment{Instance: testInstance, State: "attached", Attached: now.Add(-time.Hour)}
+	s.sessions = func() (func(string) bool, error) { return nil, errors.New("ledger closed") }
+
+	if _, err := s.SweepAttachments(t.Context()); err == nil || !strings.Contains(err.Error(), "ledger closed") {
+		t.Fatalf("the sweep answered %v, want the sessions' failure said", err)
+	}
+	if !markExists(t, s, "vol-0held") {
+		t.Fatal("a sessions read that failed left an attached volume unmarked")
+	}
+}
+
+// THE RULE UDEV READS IS THE FIRST THAT EXISTS, and reads the marks only on a line that is
+// not a comment; a mask reads nothing; one that cannot be read is an error, never no.
+func TestRuleReadsMarksReadsTheRuleUdevReads(t *testing.T) {
+	t.Parallel()
+
+	line := "PROGRAM==\"/bin/sh -c 'test -e " + GuestVolumesDir + "/$$1' x $attr{serial}\"\n"
+	dir := t.TempDir()
+	at := func(name, body string) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		return path
+	}
+	reads, old, commented := at("reads", line), at("old", "KERNEL==\"rbd*\"\n"), at("commented", "  # "+line)
+	masked := filepath.Join(dir, "masked")
+	if err := os.Symlink(os.DevNull, masked); err != nil {
+		t.Fatal(err)
+	}
+	unreadable := filepath.Join(dir, "unreadable")
+	if err := os.Mkdir(unreadable, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	missing := filepath.Join(dir, "missing")
+
+	for name, tc := range map[string]struct {
+		paths []string
+		want  bool
+		path  string
+		err   bool
+	}{
+		"the first that exists reads":   {[]string{missing, reads, old}, true, reads, false},
+		"an earlier old one overrides":  {[]string{old, reads}, false, old, false},
+		"a commented line reads nought": {[]string{commented}, false, commented, false},
+		"a mask reads nothing":          {[]string{masked, reads}, false, masked, false},
+		"none at all":                   {[]string{missing}, false, "", false},
+		"one that cannot be read":       {[]string{unreadable, reads}, false, unreadable, true},
+	} {
+		got, path, err := RuleReadsMarks(tc.paths)
+		if got != tc.want || path != tc.path || (err != nil) != tc.err {
+			t.Errorf("%s: RuleReadsMarks = %v, %q, %v; want %v, %q, error %v", name, got, path, err, tc.want, tc.path, tc.err)
+		}
+	}
 }

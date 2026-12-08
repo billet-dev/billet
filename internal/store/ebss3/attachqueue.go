@@ -58,12 +58,12 @@ type attachQueue struct {
 	detach chan struct{}
 	yield  time.Duration
 	poll   time.Duration
-	// reconciled is set once a sweep has reconciled this process's marks.
-	reconciled bool
+	// replays are the volumes udev was made to read again under their marks.
+	replays map[string]bool
 }
 
 func newAttachQueue() *attachQueue {
-	return &attachQueue{attaching: map[string]int{}, names: map[string]string{},
+	return &attachQueue{attaching: map[string]int{}, names: map[string]string{}, replays: map[string]bool{},
 		detach: make(chan struct{}, 1), yield: detachYield, poll: detachYieldPoll}
 }
 
@@ -91,18 +91,25 @@ func (q *attachQueue) attachStarted(volume string) func() {
 	}
 }
 
-// firstReconcile answers true once, to the first sweep that reconciles this process's
-// marks.
-func (q *attachQueue) firstReconcile() bool {
+// needsReplay reports whether udev has not yet been made to read volume again in this
+// process; replayed records that it has.
+func (q *attachQueue) needsReplay(volume string) bool {
 	if q == nil {
 		return false
 	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	first := !q.reconciled
-	q.reconciled = true
 
-	return first
+	return !q.replays[volume]
+}
+
+func (q *attachQueue) replayed(volume string) {
+	if q == nil {
+		return
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.replays[volume] = true
 }
 
 // unlessAttaching runs do only while no attach of volume is waiting, holding the queue
