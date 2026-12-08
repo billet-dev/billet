@@ -3,6 +3,7 @@ package browserctl
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -84,5 +85,73 @@ func TestASessionTooLongIsRefusedOnlyWhenEveryGoldenSaysSo(t *testing.T) {
 	if err := walkAnswer(room, []error{past, room}); errors.Is(err, alloc.ErrSessionTooLong) ||
 		!errors.Is(err, alloc.ErrNoCapacity) {
 		t.Errorf("a walk one golden of which wanted room = %v, want no room", err)
+	}
+}
+
+// GOLDENS REFUSING FOR DIFFERENT REASONS NO MOMENT CHANGES ARE NO GOLDEN THAT FITS (#1726), never
+// the no room each wrapped: every pair of reasons and all three, in either order, answer
+// ErrNoGoldenFits wrapping each reason met and nothing else, which a keep-alive does not run; a
+// shared reason keeps its own answer, stale beside a list no host enforces stays stale, and one
+// golden wanting room is still no room.
+func TestGoldensRefusingForMixedReasonsFitNone(t *testing.T) {
+	t.Parallel()
+
+	stale := fmt.Errorf("%w (%w)", alloc.ErrNoCapacity, alloc.ErrGoldenStale)
+	enforced := fmt.Errorf("%w for golden g2: %w", alloc.ErrNoCapacity, alloc.ErrNoEnforcingHost)
+	past := fmt.Errorf("%w for golden g3: %w", alloc.ErrNoCapacity, alloc.ErrPastBackendLife)
+	room := fmt.Errorf("%w for golden g4: no host has room", alloc.ErrNoCapacity)
+
+	reasons := map[error]error{stale: alloc.ErrGoldenStale, enforced: alloc.ErrNoEnforcingHost,
+		past: alloc.ErrPastBackendLife}
+
+	for name, tried := range map[string][]error{
+		"stale and too long":              {stale, past},
+		"too long and stale":              {past, stale},
+		"not enforced and too long":       {enforced, past},
+		"too long and not enforced":       {past, enforced},
+		"all three":                       {stale, enforced, past},
+		"all three, too long first":       {past, enforced, stale},
+		"stale, too long and stale again": {stale, past, stale},
+	} {
+		for _, answer := range []error{walkAnswer(tried[len(tried)-1], tried), permanentAnswer(tried)} {
+			if !errors.Is(answer, ErrNoGoldenFits) || errors.Is(answer, alloc.ErrNoCapacity) {
+				t.Errorf("%s: %v, want ErrNoGoldenFits and never no room", name, answer)
+			}
+
+			for _, err := range []error{stale, enforced, past} {
+				if met := slices.Contains(tried, err); errors.Is(answer, reasons[err]) != met {
+					t.Errorf("%s: %v wraps %v: %t, want %t", name, answer, reasons[err], !met, met)
+				}
+			}
+
+			if got := skipReason(answer); got != "" {
+				t.Errorf("%s: skipReason = %q, want not run", name, got)
+			}
+		}
+	}
+
+	// A SHARED REASON IS ITS OWN ANSWER, and stale beside a list no host enforces stays stale.
+	for name, c := range map[string]struct {
+		tried []error
+		want  error
+	}{
+		"every golden stale":         {[]error{stale, stale}, alloc.ErrGoldenStale},
+		"every golden too long":      {[]error{past, past}, alloc.ErrSessionTooLong},
+		"every list unenforced":      {[]error{enforced, enforced}, alloc.ErrAllowedHostsNotEnforced},
+		"stale beside an unenforced": {[]error{stale, enforced}, alloc.ErrGoldenStale},
+	} {
+		if answer := permanentAnswer(c.tried); !errors.Is(answer, c.want) || errors.Is(answer, ErrNoGoldenFits) {
+			t.Errorf("%s: %v, want %v and never ErrNoGoldenFits", name, answer, c.want)
+		}
+	}
+
+	// ONE GOLDEN WANTING ROOM IS NO ROOM, whatever the others said, and none tried is no answer.
+	if answer := walkAnswer(room, []error{stale, past, room}); errors.Is(answer, ErrNoGoldenFits) ||
+		!errors.Is(answer, alloc.ErrNoCapacity) {
+		t.Errorf("a walk one golden of which wanted room = %v, want no room", answer)
+	}
+
+	if answer := permanentAnswer(nil); answer != nil {
+		t.Errorf("no golden tried = %v, want nil", answer)
 	}
 }

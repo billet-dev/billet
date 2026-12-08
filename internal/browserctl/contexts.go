@@ -241,16 +241,8 @@ func (r *Requests) contextStartOnce(ctx context.Context, req StartRequest, c bro
 		return browser.Session{}, ErrNoGolden
 	}
 
-	if stale := staleByAll(tried); stale != nil {
-		return browser.Session{}, stale
-	}
-
-	if notEnforced := enforcedByNone(tried); notEnforced != nil {
-		return browser.Session{}, notEnforced
-	}
-
-	if tooLong := lastsPastAll(tried); tooLong != nil {
-		return browser.Session{}, tooLong
+	if permanent := permanentAnswer(tried); permanent != nil {
+		return browser.Session{}, permanent
 	}
 
 	return browser.Session{}, errors.Join(tried...)
