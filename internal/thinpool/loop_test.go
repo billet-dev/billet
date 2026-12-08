@@ -172,6 +172,20 @@ func TestADirectLoopIsHandedOutOnlyOnceItIsProved(t *testing.T) {
 	if loop, err := h.pool(t).AttachDirectLoop(t.Context(), "billet-gone"); err == nil || loop != "" {
 		t.Fatalf("a volume that does not exist got %q, %v; want no loop and an error", loop, err)
 	}
+
+	// NEITHER THE POOL'S OWN DEVICE NOR A NAME BILLET DOES NOT MAKE, for either.
+	for _, name := range []string{"billet-roots", "Billet A", ""} {
+		h := newLoopHost(t)
+		h.minors[name] = "3"
+
+		if loop, err := h.pool(t).AttachDirectLoop(t.Context(), name); err == nil || loop != "" || len(h.calls) != 0 {
+			t.Errorf("a loop over %q: %q, %v, ran %v; want none asked", name, loop, err, h.calls)
+		}
+
+		if err := h.pool(t).DetachLoops(t.Context(), name); err == nil || len(h.calls) != 0 {
+			t.Errorf("the loops over %q: %v, ran %v; want none asked", name, err, h.calls)
+		}
+	}
 }
 
 // A VOLUME'S LOOPS ARE DETACHED, AND ONLY ITS OWN, AND NONE IS SAID GONE WHILE IT IS HELD

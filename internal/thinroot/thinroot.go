@@ -1784,9 +1784,9 @@ func (d *Disk) removeVolume(ctx context.Context, reg *thinpool.Registry, volume 
 // gives the pool no room back that could end an episode unseen, and a launch whose
 // pool's events cannot be judged goes to the store rather than fail on its own volume.
 func (d *Disk) removeFresh(ctx context.Context, reg *thinpool.Registry, volume thinpool.Volume) error {
+	// NO LOOP TO LET GO: a launch's loop is attached only once its volume is made and room
+	// for it judged, after the last of this function's callers.
 	pool := d.pool
-	d.detachLoops(ctx, pool, volume.Name)
-
 	if err := pool.RemoveVolumeJudged(ctx, volume.ID, volume.Name, func() error {
 		status, err := pool.Observe(ctx)
 		if err != nil {

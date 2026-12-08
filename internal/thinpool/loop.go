@@ -42,6 +42,10 @@ func (p *Pool) WithSysBlock(dir string) *Pool {
 // I/O is direct. A loop attached and not proved is detached again; an error leaves no loop
 // over the volume, or says one could not be let go.
 func (p *Pool) AttachDirectLoop(ctx context.Context, name string) (string, error) {
+	if !validName(name) || name == p.Name {
+		return "", fmt.Errorf("thinpool: %q is not a volume name billet makes", name)
+	}
+
 	minor, ok, err := p.minorOf(ctx, name)
 	switch {
 	case err != nil:
@@ -50,10 +54,14 @@ func (p *Pool) AttachDirectLoop(ctx context.Context, name string) (string, error
 		return "", fmt.Errorf("thinpool: %s does not exist, so no loop is attached over it", name)
 	}
 
+	// A LOOP THE KERNEL ATTACHED IS LET GO EVEN WHEN THE LAUNCH WAS CANCELLED, as removeFresh
+	// lets its volume go: the purge would find it, but only once the volume is discarded.
+	cleanup := context.WithoutCancel(ctx)
+
 	out, err := p.run(ctx, "losetup", "--find", "--show", "--direct-io=on", "/dev/mapper/"+name)
 	if err != nil {
 		return "", errors.Join(fmt.Errorf("thinpool: attach a direct-I/O loop over %s: %w", name, err),
-			p.DetachLoops(ctx, name))
+			p.DetachLoops(cleanup, name))
 	}
 
 	loop := strings.TrimSpace(string(out))
@@ -61,12 +69,12 @@ func (p *Pool) AttachDirectLoop(ctx context.Context, name string) (string, error
 		// THE LOOP ANSWERED IS DETACHED BY ITS NAME TOO: one whose backing does not read as
 		// this volume is not among the volume's loops, and would be left attached.
 		if base := strings.TrimPrefix(loop, "/dev/"); base != loop && loopName(base) {
-			if _, detachErr := p.run(ctx, "losetup", "-d", loop); detachErr != nil {
+			if _, detachErr := p.run(cleanup, "losetup", "-d", loop); detachErr != nil {
 				err = errors.Join(err, fmt.Errorf("thinpool: detach %s: %w", loop, detachErr))
 			}
 		}
 
-		return "", errors.Join(err, p.DetachLoops(ctx, name))
+		return "", errors.Join(err, p.DetachLoops(cleanup, name))
 	}
 
 	return loop, nil
@@ -106,6 +114,10 @@ func (p *Pool) provedLoop(loop, minor string) error {
 // is ErrLoopHeld (its detach is deferred to its last close), and a listing that cannot be
 // read is an error, never none.
 func (p *Pool) DetachLoops(ctx context.Context, name string) error {
+	if !validName(name) || name == p.Name {
+		return fmt.Errorf("thinpool: %q is not a volume name billet makes", name)
+	}
+
 	minor, ok, err := p.minorOf(ctx, name)
 	if err != nil || !ok {
 		return err
