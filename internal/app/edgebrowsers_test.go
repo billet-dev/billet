@@ -18,6 +18,7 @@ import (
 	"github.com/junioryono/billet/internal/api"
 	"github.com/junioryono/billet/internal/application"
 	"github.com/junioryono/billet/internal/browser"
+	"github.com/junioryono/billet/internal/browserctl"
 	"github.com/junioryono/billet/internal/config"
 	"github.com/junioryono/billet/internal/edge"
 	"github.com/junioryono/billet/internal/nodeapi"
@@ -122,6 +123,16 @@ func TestAStartsRefusalIsTheAPIsWord(t *testing.T) {
 	if err := startRefusal(required); !errors.Is(err, api.ErrBrowserRefused) ||
 		!strings.Contains(err.Error(), "name one in allowed_hosts") {
 		t.Errorf("a start under the requirement = %v, want a refusal of the request saying to name a list", err)
+	}
+
+	// GOLDENS REFUSING FOR MIXED REASONS NO RETRY CHANGES ARE THE REQUEST'S TO HEAR (#1726): each
+	// reason in words, never the stale golden's answer its wrapped reason would match, nor no room.
+	fits := fmt.Errorf("%w: %w: golden g1 stale, golden g2 past its life", browserctl.ErrNoGoldenFits,
+		errors.Join(alloc.ErrGoldenStale, alloc.ErrPastBackendLife))
+	if err := startRefusal(fits); !errors.As(err, &r) || errors.Is(err, api.ErrBrowserGoldenStale) ||
+		errors.Is(err, api.ErrNoBrowserRoom) || !strings.Contains(r.Reason, "an operator rebuilds") ||
+		!strings.Contains(r.Reason, "a shorter lifetime mends") || strings.Contains(r.Reason, "allowed hosts") {
+		t.Errorf("a start every golden of which refused for mixed reasons = %v, want a refusal naming each", err)
 	}
 
 	// GOLDENS NO HOST CAN RESTORE ANY MORE ARE A REBUILD'S, never no room (#1678); one still beside no

@@ -77,7 +77,7 @@
 - name: Note whether the node's stop must have drained
   ansible.builtin.set_fact:
     billet_node_restart_drain: >-
-      {{ billet_node_config_changed | default(billet_config_install.changed | default(false)) | bool
+      {{ ([billet_node_config_changed | default(none), billet_config_install.changed | default(false)] | reject('none') | first) | bool
          or billet_node_restart_drain_request.stat.exists
          or billet_node_drain_owed_dir | default('') | length > 0 }}
 

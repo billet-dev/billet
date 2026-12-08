@@ -1,0 +1,1 @@
+{"schema":1,"verdict":"stranded","held":1,"stranded":[{"workspace":"0123456789abcdef0123456789abcdef","generation":"5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a","why":"the Firecracker build: the snapshot's is \"sha256:old\", /var/lib/billet/firecracker-v1.16.2's is sha256:a8cb2a184d1346449b557cd334809b2af9b25d378955a0de50bd2f91bb1a3665"}]}

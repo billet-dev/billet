@@ -68,6 +68,9 @@ type cachePointer struct {
 	WriterID       string                     `json:"writer_id,omitempty"`
 	Fence          storecontract.FencingToken `json:"fence,omitempty"`
 	Previous       string                     `json:"previous,omitempty"`
+	// OwnBytes is the candidate's, recorded on its generation: what its writer holds in
+	// the trash, which nothing can count once it is there (#1720).
+	OwnBytes *int64 `json:"own_bytes,omitempty"`
 }
 
 // Match finds the exact key or the newest pointer under the first restore prefix.
@@ -724,6 +727,8 @@ func (c *Client) snapshotNamedAt(
 	}
 
 	handle := c.cfg.CachePool + "/" + candidateName
+	// A COMPACTED GENERATION HOLDS ALL ITS BYTES ITSELF, and keeps no writer.
+	ownBytes := new(int64)
 	if depth >= maxCacheCloneDepth {
 		if err := c.compactCacheCandidate(ctx, stage, handle, generation); err != nil {
 			return storecontract.Candidate{}, c.cleanupSnapshotFailure(
@@ -732,6 +737,11 @@ func (c *Client) snapshotNamedAt(
 		}
 		depth = 0
 	} else {
+		// WHAT THE WRITER HOLDS, counted while it is still an image rbd can name and its
+		// staging snapshot still a user snapshot rbd du reads: its generation is a clone
+		// of it, and it goes to the trash below.
+		ownBytes = c.ownBytes(ctx, volume.Handle)
+
 		if _, err := c.rbdCmd(ctx, false, "clone", stage, handle, "--image-feature", cacheImageFeatures); err != nil {
 			err = nameTaken(err)
 
@@ -796,7 +806,7 @@ func (c *Client) snapshotNamedAt(
 	}
 
 	return storecontract.Candidate{
-		Key: volume.Key, Generation: generation, Handle: handle, Filesystem: filesystem,
+		Key: volume.Key, Generation: generation, Handle: handle, Filesystem: filesystem, OwnBytes: ownBytes,
 	}, nil
 }
 
@@ -1202,6 +1212,7 @@ func (c *Client) publishCASAt(
 			WriterID:       lease.ID,
 			Fence:          fence,
 			Previous:       expected,
+			OwnBytes:       candidate.OwnBytes,
 		}
 		// THE GENERATION RECORD FIRST, THE POINTER LAST. A failure before the
 		// pointer is an orphan candidate GC can remove; a pointer written first and
@@ -1360,6 +1371,30 @@ func (c *Client) Clone(
 	}, nil
 }
 
+// CloneAs clones source's generation (its newest where generation is empty) into a
+// writable volume published under target (#1720): Clone's, its active lease held under
+// source, which a candidate of it, recorded under target's key, does not need.
+func (c *Client) CloneAs(ctx context.Context, source, generation, target string) (storecontract.Volume, error) {
+	if err := checkCacheKey(target); err != nil {
+		return storecontract.Volume{}, err
+	}
+
+	if source == target {
+		return storecontract.Volume{}, fmt.Errorf("ceph: a cross-key clone of %q into itself is a Clone", source)
+	}
+
+	volume, err := c.Clone(ctx, source, generation)
+	if err != nil {
+		return storecontract.Volume{}, err
+	}
+
+	volume.Key, volume.Source = target, source
+
+	return volume, nil
+}
+
+var _ storecontract.CrossKeyCloner = (*Client)(nil)
+
 func (c *Client) cleanupCloneFailure(
 	ctx context.Context,
 	leaseID, handle string,
@@ -1405,7 +1440,7 @@ func (c *Client) RenewActive(
 			return err
 		}
 
-		if !ok || active.Key != volume.Key || active.Generation != volume.Generation {
+		if !ok || active.Key != volume.LeaseKey() || active.Generation != volume.Generation {
 			return fmt.Errorf("%w: active cache lease no longer names this volume", storecontract.ErrConflict)
 		}
 
