@@ -128,8 +128,10 @@ const (
 // on machines that are not the host, so it checks only the shape of what is named,
 // and the node's start and `billet check` judge the drive itself (ADR-033).
 type RootPoolConfig struct {
-	// Metadata and Data are the pool's devices, by a stable path under /dev (a
-	// /dev/disk/by-partlabel or by-id name, which survives a renumbering).
+	// Metadata and Data are the pool's devices, by a stable path under /dev: the
+	// /dev/disk/by-partlabel names `billet node thin-pool init` gives them. The data
+	// partition keeps no other /dev/disk name, which the host's udev rule for guest disks
+	// withholds (#1719), so a by-id or by-partuuid name for it would not resolve.
 	Metadata string `yaml:"metadata"`
 	Data     string `yaml:"data"`
 	// FillLimitPercent is how full the pool's data or metadata may be before the
