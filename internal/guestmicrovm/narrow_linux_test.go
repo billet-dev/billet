@@ -31,6 +31,9 @@ const (
 )
 
 // nobody is the account the child narrows to, with a supplementary group of its own.
+// switchTo is the account a child narrowed with a switch may become.
+const switchTo = 65532
+
 // The groups are given out of order, which the kernel sorts.
 var nobody = Credential{UID: 65534, GID: 65534, Groups: []uint32{65533, 65532}, ParentDeath: syscall.SIGKILL}
 
@@ -43,6 +46,12 @@ func TestMain(m *testing.M) {
 	switch {
 	// THE PROBE FIRST: it carries the child's variable too, and a narrowed process cannot
 	// narrow again.
+	case os.Getenv(narrowProbe) == "switch":
+		probeSwitch()
+		os.Exit(0)
+	case os.Getenv(narrowProbe) == "switched":
+		probeSwitched()
+		os.Exit(0)
 	case os.Getenv(narrowProbe) != "":
 		probe()
 		os.Exit(0)
@@ -78,6 +87,23 @@ func narrowSelf(ask string) {
 		cred.Groups = append(cred.Groups, math.MaxUint32)
 	case "setuid":
 		keep = append(keep, unix.CAP_SETUID)
+	case "switch":
+		cred.Switch = &Account{UID: switchTo, GID: switchTo}
+		keep = append(keep, unix.CAP_SETUID, unix.CAP_SETGID, unix.CAP_KILL)
+	case "switch-root":
+		cred.Switch = &Account{UID: 0, GID: switchTo}
+		keep = append(keep, unix.CAP_SETUID)
+	case "switch-root-group":
+		cred.Switch = &Account{UID: switchTo, GID: 0}
+		keep = append(keep, unix.CAP_SETGID)
+	case "switch-unset":
+		cred.Switch = &Account{UID: math.MaxUint32, GID: switchTo}
+	case "switch-chown":
+		cred.Switch = &Account{UID: switchTo, GID: switchTo}
+		keep = append(keep, unix.CAP_CHOWN)
+	case "switch-fowner":
+		cred.Switch = &Account{UID: switchTo, GID: switchTo}
+		keep = append(keep, unix.CAP_FOWNER)
 	case "no-parent":
 		cred.Parent = 0
 	case "bad-exec":
@@ -96,7 +122,7 @@ func narrowSelf(ask string) {
 			report = nil
 		}
 
-		env := append(os.Environ(), narrowProbe+"=1")
+		env := append(os.Environ(), narrowProbe+"="+ask)
 		err = NarrowAndExec(cred, keep, path, []string{"probe"}, env, report)
 	}
 
@@ -126,7 +152,10 @@ func raiseAmbient(c uintptr) error {
 }
 
 // printStatus prints this thread's /proc status lines the tests read.
-func printStatus() {
+func printStatus() { printStatusAs("") }
+
+// printStatusAs prints this thread's /proc status lines the tests read, each under prefix.
+func printStatusAs(prefix string) {
 	status, err := os.ReadFile("/proc/thread-self/status")
 	if err != nil {
 		fmt.Println("status:", err)
@@ -135,7 +164,7 @@ func printStatus() {
 	for _, line := range strings.Split(string(status), "\n") {
 		for _, field := range statusFields {
 			if strings.HasPrefix(line, field) {
-				fmt.Println(strings.Join(strings.Fields(line), " "))
+				fmt.Println(prefix + strings.Join(strings.Fields(line), " "))
 			}
 		}
 	}
@@ -383,7 +412,8 @@ func TestANarrowingThatWouldNotHoldIsRefusedBeforeAnythingChanges(t *testing.T) 
 
 	for _, ask := range []string{
 		"root", "root-group", "root-groups", "unset-account", "unset-group", "unset-groups", "setuid", "no-parent",
-		"bad-signal", "negative-signal", "no-report",
+		"bad-signal", "negative-signal", "no-report", "switch-root", "switch-root-group", "switch-unset",
+		"switch-chown", "switch-fowner",
 	} {
 		child := runNarrowed(t, ask)
 		if child.status != 2 {
@@ -429,48 +459,12 @@ func TestANarrowingThatFailsAfterAChangeEndsTheProcess(t *testing.T) {
 func TestTheFilterRefusesEachDeniedCallAndAllowsTheRest(t *testing.T) {
 	t.Parallel()
 
-	f := seccompFilter()
+	f := seccompFilter(nobody)
 	if len(f) > unix.BPF_MAXINSNS {
 		t.Fatalf("%d instructions, past the kernel's %d", len(f), unix.BPF_MAXINSNS)
 	}
 
-	run := func(callArch, call, arg0, arg2 uint32) uint32 {
-		var acc uint32
-
-		for pc := 0; pc < len(f); pc++ {
-			ins := f[pc]
-
-			switch ins.Code {
-			case unix.BPF_LD | unix.BPF_W | unix.BPF_ABS:
-				v, ok := map[uint32]uint32{0: call, 4: callArch, 16: arg0, 32: arg2}[ins.K]
-				if !ok {
-					t.Fatalf("a load of offset %d, which the walk does not know", ins.K)
-				}
-
-				acc = v
-			case unix.BPF_JMP | unix.BPF_JEQ | unix.BPF_K:
-				if acc == ins.K {
-					pc += int(ins.Jt)
-				} else {
-					pc += int(ins.Jf)
-				}
-			case unix.BPF_JMP | unix.BPF_JGE | unix.BPF_K:
-				if acc >= ins.K {
-					pc += int(ins.Jt)
-				} else {
-					pc += int(ins.Jf)
-				}
-			case unix.BPF_RET | unix.BPF_K:
-				return ins.K
-			default:
-				t.Fatalf("an instruction the walk does not know: %+v", ins)
-			}
-		}
-
-		t.Fatal("the filter ran off its end")
-
-		return 0
-	}
+	run := func(callArch, call uint32, args ...uint32) uint32 { return walkFilter(t, f, callArch, call, args...) }
 
 	eperm := unix.SECCOMP_RET_ERRNO | uint32(unix.EPERM)
 
@@ -488,13 +482,13 @@ func TestTheFilterRefusesEachDeniedCallAndAllowsTheRest(t *testing.T) {
 		"io_uring_setup": unix.SYS_IO_URING_SETUP, "io_uring_enter": unix.SYS_IO_URING_ENTER,
 		"io_uring_register": unix.SYS_IO_URING_REGISTER,
 	} {
-		if got := run(auditArch, uint32(call), 0, 0); got != eperm {
+		if got := run(auditArch, uint32(call)); got != eperm {
 			t.Errorf("%s (%d) answered %#x", name, call, got)
 		}
 	}
 
 	for _, call := range []uintptr{unix.SYS_READ, unix.SYS_UNSHARE, unix.SYS_CLONE, unix.SYS_PTRACE, unix.SYS_EXECVE} {
-		if got := run(auditArch, uint32(call), 0, 0); got != unix.SECCOMP_RET_ALLOW {
+		if got := run(auditArch, uint32(call)); got != unix.SECCOMP_RET_ALLOW {
 			t.Errorf("call %d answered %#x, want allowed", call, got)
 		}
 	}
@@ -516,17 +510,17 @@ func TestTheFilterRefusesEachDeniedCallAndAllowsTheRest(t *testing.T) {
 		{unix.SYS_KEYCTL, 0, unix.SECCOMP_RET_ALLOW},
 		{unix.AF_NETLINK, unix.SYS_KEYCTL, unix.SECCOMP_RET_ALLOW},
 	} {
-		if got := run(auditArch, unix.SYS_SOCKET, c.family, c.protocol); got != c.want {
+		if got := run(auditArch, unix.SYS_SOCKET, c.family, 0, c.protocol); got != c.want {
 			t.Errorf("socket(%d, _, %d) answered %#x, want %#x", c.family, c.protocol, got, c.want)
 		}
 	}
 
-	if got := run(auditArch+1, unix.SYS_READ, 0, 0); got != unix.SECCOMP_RET_KILL_PROCESS {
+	if got := run(auditArch+1, unix.SYS_READ); got != unix.SECCOMP_RET_KILL_PROCESS {
 		t.Errorf("a call of another architecture answered %#x", got)
 	}
 
 	if x32Bit != 0 {
-		if got := run(auditArch, x32Bit|unix.SYS_READ, 0, 0); got != unix.SECCOMP_RET_KILL_PROCESS {
+		if got := run(auditArch, x32Bit|unix.SYS_READ); got != unix.SECCOMP_RET_KILL_PROCESS {
 			t.Errorf("an x32 call answered %#x", got)
 		}
 	}
@@ -564,6 +558,231 @@ func TestTheAccountReadBackIsTheOneAskedFor(t *testing.T) {
 
 		if err := checkAccount(c); err == nil {
 			t.Errorf("%s changed: read back as the one asked for", name)
+		}
+	}
+}
+
+// walkFilter runs f as the kernel would for a call of callArch numbered call with args, and
+// answers what it returned.
+func walkFilter(t *testing.T, f []unix.SockFilter, callArch, call uint32, args ...uint32) uint32 {
+	t.Helper()
+
+	arg := func(i int) uint32 {
+		if i < len(args) {
+			return args[i]
+		}
+
+		return 0
+	}
+
+	var acc uint32
+
+	for pc := 0; pc < len(f); pc++ {
+		ins := f[pc]
+
+		switch ins.Code {
+		case unix.BPF_LD | unix.BPF_W | unix.BPF_ABS:
+			v, ok := map[uint32]uint32{0: call, 4: callArch, 16: arg(0), 24: arg(1), 32: arg(2)}[ins.K]
+			if !ok {
+				t.Fatalf("a load of offset %d, which the walk does not know", ins.K)
+			}
+
+			acc = v
+		case unix.BPF_JMP | unix.BPF_JEQ | unix.BPF_K:
+			if acc == ins.K {
+				pc += int(ins.Jt)
+			} else {
+				pc += int(ins.Jf)
+			}
+		case unix.BPF_JMP | unix.BPF_JGE | unix.BPF_K:
+			if acc >= ins.K {
+				pc += int(ins.Jt)
+			} else {
+				pc += int(ins.Jf)
+			}
+		case unix.BPF_RET | unix.BPF_K:
+			return ins.K
+		default:
+			t.Fatalf("an instruction the walk does not know: %+v", ins)
+		}
+	}
+
+	t.Fatal("the filter ran off its end")
+
+	return 0
+}
+
+// A CALL THAT SETS AN ACCOUNT OR A GROUP SETS ONLY THE PROCESS'S OWN, ITS SWITCH'S, OR NONE, in
+// every argument, whatever its others say, and setgroups an empty list alone; with no Switch,
+// only its own.
+func TestTheFilterHoldsEveryAccountSetToOwnOrSwitch(t *testing.T) {
+	t.Parallel()
+
+	// EVERY ACCOUNT AND GROUP A NUMBER OF ITS OWN, so a rule holding one to the other is seen.
+	const (
+		self, selfGroup, other, otherGroup, stranger = 65534, 65530, 65532, 65531, 65533
+		unset                                        = math.MaxUint32
+	)
+
+	eperm := unix.SECCOMP_RET_ERRNO | uint32(unix.EPERM)
+	switching := Credential{UID: self, GID: selfGroup, Switch: &Account{UID: other, GID: otherGroup}}
+
+	for name, cred := range map[string]Credential{"with a switch": switching, "without": {UID: self, GID: selfGroup}} {
+		f := seccompFilter(cred)
+		uids, gids := []uint32{self, unset}, []uint32{selfGroup, unset}
+
+		if cred.Switch != nil {
+			uids, gids = append(uids, other), append(gids, otherGroup)
+		}
+
+		for call, args := range map[string]struct {
+			nr      uintptr
+			args    int
+			allowed []uint32
+		}{
+			"setuid": {unix.SYS_SETUID, 1, uids}, "setreuid": {unix.SYS_SETREUID, 2, uids},
+			"setresuid": {unix.SYS_SETRESUID, 3, uids}, "setfsuid": {unix.SYS_SETFSUID, 1, uids},
+			"setgid": {unix.SYS_SETGID, 1, gids}, "setregid": {unix.SYS_SETREGID, 2, gids},
+			"setresgid": {unix.SYS_SETRESGID, 3, gids}, "setfsgid": {unix.SYS_SETFSGID, 1, gids},
+		} {
+			// EACH ARGUMENT ALONE CARRYING EACH ID, the others an id that passes.
+			for i := range args.args {
+				for _, id := range []uint32{0, self, selfGroup, other, otherGroup, stranger, unset} {
+					given := []uint32{args.allowed[0], args.allowed[0], args.allowed[0]}[:args.args]
+					given[i] = id
+
+					want := eperm
+					if slices.Contains(args.allowed, id) {
+						want = unix.SECCOMP_RET_ALLOW
+					}
+
+					if got := walkFilter(t, f, auditArch, uint32(args.nr), given...); got != want {
+						t.Errorf("%s: %s(%v) answered %#x, want %#x", name, call, given, got, want)
+					}
+				}
+			}
+		}
+
+		for size, want := range map[uint32]uint32{0: unix.SECCOMP_RET_ALLOW, 1: eperm, 2: eperm} {
+			if got := walkFilter(t, f, auditArch, unix.SYS_SETGROUPS, size); got != want {
+				t.Errorf("%s: setgroups of %d answered %#x, want %#x", name, size, got, want)
+			}
+		}
+
+		// A CALL IT DOES NOT NAME passes on as it would have, the number still loaded.
+		if got := walkFilter(t, f, auditArch, unix.SYS_KEYCTL, 0); got != eperm {
+			t.Errorf("%s: a denied call after the account's rule answered %#x", name, got)
+		}
+
+		if got := walkFilter(t, f, auditArch, unix.SYS_READ, 0); got != unix.SECCOMP_RET_ALLOW {
+			t.Errorf("%s: read answered %#x", name, got)
+		}
+	}
+}
+
+// setid makes one raw call that sets an account or a group on this thread, and answers its
+// errno's words.
+func setid(nr uintptr, args ...uintptr) string {
+	a := append(args, 0, 0, 0)
+	_, _, e := unix.RawSyscall(nr, a[0], a[1], a[2])
+
+	return errno(e)
+}
+
+// probeSwitch is a process narrowed with a switch, as the browser engine is: it prints what it
+// holds, which of the calls that set an account or a group the filter refused, then ends its
+// ambient set as the engine must before it starts anything, and starts the test binary again
+// as the switch account, printing what that process held, each line under "switched-".
+func probeSwitch() {
+	runtime.LockOSThread()
+	printStatus()
+
+	unset := uintptr(math.MaxUint32)
+	group := [1]uint32{0}
+
+	for name, got := range map[string]string{
+		"setuid_root:":       setid(unix.SYS_SETUID, 0),
+		"setresuid_root:":    setid(unix.SYS_SETRESUID, unset, 0, unset),
+		"setreuid_root:":     setid(unix.SYS_SETREUID, unset, 0),
+		"setresgid_root:":    setid(unix.SYS_SETRESGID, 0, unset, unset),
+		"setgid_root:":       setid(unix.SYS_SETGID, 0),
+		"setresuid_another:": setid(unix.SYS_SETRESUID, 65533, 65533, 65533),
+		"setgroups_root:":    setid(unix.SYS_SETGROUPS, 1, uintptr(unsafe.Pointer(&group[0]))),
+	} {
+		fmt.Println(name, got)
+	}
+
+	runtime.KeepAlive(&group)
+
+	if err := ShedForChildren(); err != nil {
+		fmt.Println("shed:", err)
+
+		return
+	}
+
+	printStatusAs("shed-")
+
+	self, err := os.Executable()
+	if err != nil {
+		fmt.Println("self:", err)
+
+		return
+	}
+
+	cmd := exec.Command(self) //nolint:noctx // the probe's child ends on its own
+	cmd.Env = append(os.Environ(), narrowProbe+"=switched")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: switchTo, Gid: switchTo, Groups: []uint32{}}}
+
+	out, err := cmd.Output()
+	fmt.Println("started:", errno(err))
+
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		fmt.Println("switched-" + line)
+	}
+}
+
+// probeSwitched is what the switching process started as the switch account: it prints what it
+// holds, and whether it could become the account that started it.
+func probeSwitched() {
+	runtime.LockOSThread()
+	printStatus()
+	fmt.Println("to_engine:", setid(unix.SYS_SETRESUID, uintptr(nobody.UID), uintptr(nobody.UID), uintptr(nobody.UID)))
+}
+
+// A PROCESS NARROWED WITH A SWITCH, as the browser engine is, holds the capabilities to become
+// that one account and end its processes and nothing else; the filter refuses every call that
+// would set root's account, group or groups, or any account but its own and its switch's;
+// and a process it starts as the switch account, once its ambient set is ended, holds nothing
+// and cannot become the account that started it, so Chrome never reaches the engine's.
+func TestANarrowedProcessSwitchesOnlyToItsSwitch(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("run as root, which holds every capability, to narrow from all of them")
+	}
+
+	if builtWithCgo {
+		t.Skip("build with CGO_ENABLED=0, as billet is: under cgo ShedForChildren cannot reach every thread")
+	}
+
+	got := runNarrowed(t, "switch")
+	kept := fmt.Sprintf("%016x", uint64(1)<<unix.CAP_NET_BIND_SERVICE|1<<unix.CAP_SETUID|1<<unix.CAP_SETGID|1<<unix.CAP_KILL)
+	none := "0000000000000000"
+	eperm := unix.EPERM.Error()
+
+	for key, want := range map[string]string{
+		"Uid:": "65534 65534 65534 65534", "CapPrm:": kept, "CapEff:": kept, "CapAmb:": kept, "CapBnd:": kept,
+		"Seccomp:":     strconv.Itoa(unix.SECCOMP_MODE_FILTER),
+		"setuid_root:": eperm, "setresuid_root:": eperm, "setreuid_root:": eperm, "setresgid_root:": eperm,
+		"setgid_root:": eperm, "setresuid_another:": eperm, "setgroups_root:": eperm,
+		"shed-CapPrm:": kept, "shed-CapEff:": kept, "shed-CapAmb:": none, "shed-CapInh:": none,
+		"started:":         "ok",
+		"switched-Uid:":    fmt.Sprintf("%d %d %d %d", switchTo, switchTo, switchTo, switchTo),
+		"switched-Gid:":    fmt.Sprintf("%d %d %d %d", switchTo, switchTo, switchTo, switchTo),
+		"switched-CapPrm:": none, "switched-CapEff:": none, "switched-CapAmb:": none, "switched-CapInh:": none,
+		"switched-NoNewPrivs:": "1", "switched-Seccomp:": strconv.Itoa(unix.SECCOMP_MODE_FILTER),
+		"switched-to_engine:": eperm,
+	} {
+		if got.printed[key] != want {
+			t.Errorf("%s %q, want %q", key, got.printed[key], want)
 		}
 	}
 }

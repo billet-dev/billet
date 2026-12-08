@@ -37,9 +37,16 @@ var deniedSyscalls = []uintptr{
 }
 
 // keepable are the capabilities a narrowed process may keep: none that undoes the narrowing
-// (CAP_SETUID back to root's account, CAP_SETGID to its group, CAP_SETPCAP, CAP_SYS_ADMIN,
-// CAP_SYS_MODULE, CAP_SYS_RAWIO and the rest).
+// (CAP_SETPCAP, CAP_SYS_ADMIN, CAP_SYS_MODULE, CAP_SYS_RAWIO, CAP_CHOWN, CAP_FOWNER and the
+// rest).
 var keepable = []uintptr{unix.CAP_NET_BIND_SERVICE}
+
+// keepableToSwitch are what a process narrowed with a Switch may keep beside keepable: to
+// become the one account it switches to (the browser engine starting Chrome as billet-browser,
+// ADR-057), and to end that account's processes. CAP_SETUID and CAP_SETGID are kept only
+// under the filter's rule that every id a call sets is the process's own, its Switch's, or
+// unchanged, so neither ever reaches root's.
+var keepableToSwitch = []uintptr{unix.CAP_SETUID, unix.CAP_SETGID, unix.CAP_KILL}
 
 // The securebits set before the account changes (linux/securebits.h, which x/sys does not
 // spell): the permitted set kept across the change, and root's account never again granting a
@@ -62,11 +69,21 @@ const (
 // them /proc/sys/kernel/core_pattern, whose pipe the kernel runs as root with every capability
 // (measured 2026-12-08: a narrowed uid 0 opened it and /proc/sysrq-trigger for writing). Groups
 // such as disk or kmem are the caller's to leave out.
+//
+// Switch, when set, is the one other account the process may become, and its children: every
+// call that sets an account, a group or the groups is held by the filter to the process's own
+// ids, Switch's, or unchanged, and the groups to none.
 type Credential struct {
 	UID, GID    uint32
 	Groups      []uint32
 	ParentDeath syscall.Signal
 	Parent      int
+	Switch      *Account
+}
+
+// Account is an account and its group.
+type Account struct {
+	UID, GID uint32
 }
 
 // ErrNarrowRefused is a narrowing refused before anything was changed.
@@ -118,7 +135,12 @@ func NarrowAndExec(cred Credential, keep []uintptr, path string, argv, env []str
 func refuseNarrowing(cred Credential, keep []uintptr) error {
 	unset := uint32(math.MaxUint32)
 
-	for _, id := range append([]uint32{cred.UID, cred.GID}, cred.Groups...) {
+	ids := append([]uint32{cred.UID, cred.GID}, cred.Groups...)
+	if cred.Switch != nil {
+		ids = append(ids, cred.Switch.UID, cred.Switch.GID)
+	}
+
+	for _, id := range ids {
 		if id == 0 || id == unset {
 			return fmt.Errorf("%w: account or group %d", ErrNarrowRefused, id)
 		}
@@ -133,7 +155,10 @@ func refuseNarrowing(cred Credential, keep []uintptr) error {
 	}
 
 	for _, c := range keep {
-		if !slices.Contains(keepable, c) {
+		switch {
+		case slices.Contains(keepable, c):
+		case cred.Switch != nil && slices.Contains(keepableToSwitch, c):
+		default:
 			return fmt.Errorf("%w: capability %d is not one a narrowed process may keep", ErrNarrowRefused, c)
 		}
 	}
@@ -200,7 +225,36 @@ func narrowThread(cred Credential, keep []uintptr, last uintptr) error {
 		return fmt.Errorf("set no new privileges: %w", err)
 	}
 
-	return installFilter(seccompFilter())
+	return installFilter(seccompFilter(cred))
+}
+
+// ShedForChildren ends every thread's ambient and inheritable sets, keeping its permitted and
+// effective ones: what a process narrowed with a Switch does before it starts anything, since a
+// change from one account that is not root's to another clears no capability, and a child
+// would carry the ambient set across its exec. Without it the switch account's processes (the
+// engine's Chrome) would hold CAP_SETUID, and could become the process's own account. Every
+// thread, since capabilities are a thread's: through syscall.AllThreadsSyscall, which answers
+// ENOTSUP in a binary built with cgo, as billet never is, so it fails closed there.
+func ShedForChildren() error {
+	hdr := unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}
+
+	var sets [2]unix.CapUserData
+
+	if err := unix.Capget(&hdr, &sets[0]); err != nil {
+		return fmt.Errorf("read the capabilities: %w", err)
+	}
+
+	// THE AMBIENT SET WITH IT, which the kernel keeps within the inheritable one.
+	sets[0].Inheritable, sets[1].Inheritable = 0, 0
+
+	if _, _, e := syscall.AllThreadsSyscall(unix.SYS_CAPSET, uintptr(unsafe.Pointer(&hdr)), uintptr(unsafe.Pointer(&sets[0])), 0); e != 0 {
+		return fmt.Errorf("end the inheritable set: %w", e)
+	}
+
+	runtime.KeepAlive(&hdr)
+	runtime.KeepAlive(&sets)
+
+	return nil
 }
 
 // switchAccount sets this thread's groups, group and account, the account last, since a thread
@@ -301,8 +355,10 @@ func lastCap() (uintptr, error) {
 // (which a user namespace would otherwise give an account with no capability) and a denied call
 // answer EPERM; anything else is allowed. In a user namespace, traffic control over NETLINK_ROUTE (which Chrome
 // needs, as its sandbox needs the namespace), x_tables through an ordinary socket's options, and
-// SOCK_PACKET's old packet socket with no ring or fanout stay reachable.
-func seccompFilter() []unix.SockFilter {
+// SOCK_PACKET's old packet socket with no ring or fanout stay reachable. A call that sets an
+// account or a group answers EPERM for any id but the process's own, its Switch's and the one
+// that leaves an id unchanged, and setgroups for any list but an empty one (setids).
+func seccompFilter(cred Credential) []unix.SockFilter {
 	const (
 		ldW   = unix.BPF_LD | unix.BPF_W | unix.BPF_ABS
 		jeq   = unix.BPF_JMP | unix.BPF_JEQ | unix.BPF_K
@@ -342,10 +398,72 @@ func seccompFilter() []unix.SockFilter {
 		unix.SockFilter{Code: ldW, K: nr},
 	)
 
+	f = append(f, setids(cred)...)
+
 	for _, call := range deniedSyscalls {
 		f = append(f, unix.SockFilter{Code: jeq, Jt: 0, Jf: 1, K: uint32(call)},
 			unix.SockFilter{Code: ret, K: eperm})
 	}
 
 	return append(f, unix.SockFilter{Code: ret, K: unix.SECCOMP_RET_ALLOW})
+}
+
+// setids is the filter's rule for the calls that set an account or a group, run with the call's
+// number loaded and leaving it loaded for a call it does not name: each id argument the
+// process's own, its Switch's, or unchanged (-1), else EPERM; setgroups an empty list alone,
+// since the filter cannot read a list. A call that passes is allowed.
+func setids(cred Credential) []unix.SockFilter {
+	const (
+		ldW   = unix.BPF_LD | unix.BPF_W | unix.BPF_ABS
+		jeq   = unix.BPF_JMP | unix.BPF_JEQ | unix.BPF_K
+		ret   = unix.BPF_RET | unix.BPF_K
+		eperm = unix.SECCOMP_RET_ERRNO | uint32(unix.EPERM)
+		allow = unix.SECCOMP_RET_ALLOW
+		// unset is the id a call leaves unchanged.
+		unset = math.MaxUint32
+	)
+
+	to := Account{UID: cred.UID, GID: cred.GID}
+	if cred.Switch != nil {
+		to = *cred.Switch
+	}
+
+	uids := [3]uint32{cred.UID, to.UID, unset}
+	gids := [3]uint32{cred.GID, to.GID, unset}
+
+	var f []unix.SockFilter
+
+	for _, c := range []struct {
+		nr   uintptr
+		args int
+		ids  [3]uint32
+	}{
+		{unix.SYS_SETUID, 1, uids}, {unix.SYS_SETREUID, 2, uids}, {unix.SYS_SETRESUID, 3, uids},
+		{unix.SYS_SETFSUID, 1, uids}, {unix.SYS_SETGID, 1, gids}, {unix.SYS_SETREGID, 2, gids},
+		{unix.SYS_SETRESGID, 3, gids}, {unix.SYS_SETFSGID, 1, gids},
+	} {
+		// A CALL'S BLOCK: its number, each argument's check (load, three ids that pass on to
+		// the next argument, else EPERM), and the allow its arguments reach.
+		f = append(f, unix.SockFilter{Code: jeq, Jt: 0, Jf: uint8(5*c.args + 1), K: uint32(c.nr)}) //nolint:gosec // a call's number fits
+
+		for arg := range c.args {
+			f = append(f,
+				unix.SockFilter{Code: ldW, K: uint32(16 + 8*arg)}, //nolint:gosec // an argument's offset fits
+				unix.SockFilter{Code: jeq, Jt: 3, Jf: 0, K: c.ids[0]},
+				unix.SockFilter{Code: jeq, Jt: 2, Jf: 0, K: c.ids[1]},
+				unix.SockFilter{Code: jeq, Jt: 1, Jf: 0, K: c.ids[2]},
+				unix.SockFilter{Code: ret, K: eperm},
+			)
+		}
+
+		f = append(f, unix.SockFilter{Code: ret, K: allow})
+	}
+
+	return append(f,
+		unix.SockFilter{Code: jeq, Jt: 0, Jf: 4, K: unix.SYS_SETGROUPS},
+		unix.SockFilter{Code: ldW, K: 16},
+		unix.SockFilter{Code: jeq, Jt: 1, Jf: 0, K: 0},
+		unix.SockFilter{Code: ret, K: eperm},
+		unix.SockFilter{Code: ret, K: allow},
+	)
 }
