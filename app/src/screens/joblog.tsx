@@ -3,15 +3,16 @@
 // WHAT THE JOB WROTE: shown as text under the API's own notice, never as markup, with the
 // terminal's escape sequences taken out so they do not show as noise. That the node no longer
 // keeps the lines, or cannot be asked, is said as the API says it, never as no lines.
-import { useState } from "react";
-import { StyleSheet, Text, View } from "react-native";
+import { useEffect, useState } from "react";
+import { Pressable, StyleSheet, Text, View } from "react-native";
 
 import type { Api } from "../api/client";
 import { Refusal } from "../api/client";
 import type { components } from "../api/schema";
 import { plainText } from "../jobs/words";
-import { Body, Button, colors, Loading, Refused } from "../ui/kit";
+import { Body, Button, colors, Input, Loading, Refused } from "../ui/kit";
 import { useLoad } from "../ui/load";
+import { radius, space, type } from "../ui/theme";
 
 type Ask = <T>(call: Promise<{ data?: T; error?: unknown; response: Response }>) => Promise<T>;
 
@@ -28,6 +29,20 @@ function asRefusal(err: unknown): Refusal {
 
 export function JobLogView({ lease, api, ask }: { lease: string; api: Api; ask: Ask }) {
   const [log, reload] = useLoad(() => ask(api.GET("/api/v1/jobs/{lease}/logs", { params: { path: { lease } } })), [lease]);
+  // open is the steps shown, by number, which the bar and each step's own button both change.
+  const [open, setOpen] = useState<ReadonlySet<number>>(new Set());
+  const [find, setFind] = useState("");
+  const toggle = (step: number) =>
+    setOpen((was) => {
+      const next = new Set(was);
+      if (next.has(step)) {
+        next.delete(step);
+      } else {
+        next.add(step);
+      }
+
+      return next;
+    });
 
   switch (log.state) {
     case "loading":
@@ -48,8 +63,15 @@ export function JobLogView({ lease, api, ask }: { lease: string; api: Api; ask: 
           {log.value.incomplete ? (
             <Body muted>The control plane holds only part of this log's lines, so a step may be missing or shown in part.</Body>
           ) : null}
+          {steps.length > 0 ? <StepBar steps={steps} open={open} onToggle={toggle} /> : null}
+          {steps.length > 0 ? (
+            <>
+              <Input label="Find in the lines read" value={find} onChange={setFind} placeholder="Open a step to read its lines" />
+              {find !== "" ? <Body muted>Only the lines of the steps opened are searched, and only those read so far.</Body> : null}
+            </>
+          ) : null}
           {steps.map((s) => (
-            <StepView key={s.step} lease={lease} step={s} api={api} ask={ask} />
+            <StepView key={s.step} lease={lease} step={s} api={api} ask={ask} open={open.has(s.step)} onToggle={() => toggle(s.step)} find={find} />
           ))}
           {log.value.cut ? <Body muted>The log holds more than one answer names; its last steps are left out.</Body> : null}
           <Button title="Read the steps again" onPress={reload} />
@@ -79,6 +101,48 @@ export function readsOf(s: Step): Range[] {
   return out;
 }
 
+// StepBar draws the steps side by side, each as wide as the lines it wrote against the job's, so a
+// step that wrote much stands out; pressing one opens or closes it. It says lines, never time: the
+// index holds no step's time, and the VM's own report of them is its own word. IT IS A PICTURE OF
+// THE STEPS' BUTTONS, hidden from assistive technology and the tab order, so a step is heard and
+// reached once, by its own button.
+export function StepBar({ steps, open, onToggle }: { steps: Step[]; open: ReadonlySet<number>; onToggle: (step: number) => void }) {
+  const total = steps.reduce((n, s) => n + Math.max(0, s.lines), 0);
+
+  return (
+    <View style={styles.barBox}>
+      <View style={styles.bar}>
+        {steps.map((s) => {
+          const on = open.has(s.step);
+
+          return (
+            <Pressable
+              key={s.step}
+              testID={`segment-${s.step}`}
+              aria-hidden
+              focusable={false}
+              onPress={() => onToggle(s.step)}
+              style={StyleSheet.flatten([
+                styles.segment,
+                { flexGrow: total > 0 ? Math.max(0, s.lines) : 1 },
+                on ? styles.segmentOn : null,
+              ])}
+            />
+          );
+        })}
+      </View>
+      <Text style={styles.barKey}>{`Each step as wide as the lines it wrote, of ${total} in all; press one to open it.`}</Text>
+    </View>
+  );
+}
+
+// matching is the lines that hold find, without case; every line when find is empty.
+export function matching(lines: Line[], find: string): Line[] {
+  const f = find.trim().toLowerCase();
+
+  return f === "" ? lines : lines.filter((l) => plainText(l.text).toLowerCase().includes(f));
+}
+
 // Shown is a step's lines read so far, the reads still to make, and what the node said.
 interface Shown {
   lines: Line[];
@@ -87,7 +151,23 @@ interface Shown {
   unreadable: number;
 }
 
-function StepView({ lease, step, api, ask }: { lease: string; step: Step; api: Api; ask: Ask }) {
+function StepView({
+  lease,
+  step,
+  api,
+  ask,
+  open,
+  onToggle,
+  find,
+}: {
+  lease: string;
+  step: Step;
+  api: Api;
+  ask: Ask;
+  open: boolean;
+  onToggle: () => void;
+  find: string;
+}) {
   const [shown, setShown] = useState<Shown | null>(null);
   const [busy, setBusy] = useState(false);
   const [refusal, setRefusal] = useState<Refusal | null>(null);
@@ -127,13 +207,26 @@ function StepView({ lease, step, api, ask }: { lease: string; step: Step; api: A
     );
   };
 
+  // OPENED BY ITS BUTTON OR THE BAR, its lines are read once; closed, what was read is let go.
+  useEffect(() => {
+    if (open && shown === null && !busy && refusal === null) {
+      read(readsOf(step), null);
+    }
+    if (!open && shown !== null) {
+      setShown(null);
+    }
+  }, [open]);
+
+  const lines = shown ? matching(shown.lines, find) : [];
+
   return (
     <View style={styles.step}>
-      <Button title={stepTitle(step)} pressed={shown !== null} disabled={busy} onPress={() => (shown ? setShown(null) : read(readsOf(step), null))} />
+      <Button title={stepTitle(step)} pressed={open} disabled={busy} onPress={onToggle} />
       {refusal ? <Refused refusal={refusal} retry={() => read(shown?.todo ?? readsOf(step), shown)} /> : null}
-      {shown && shown.lines.length > 0 ? (
+      {shown && find.trim() !== "" ? <Body muted>{`${lines.length} of the ${shown.lines.length} lines read hold it.`}</Body> : null}
+      {shown && lines.length > 0 ? (
         <View style={styles.lines}>
-          {shown.lines.map((l) => (
+          {lines.map((l) => (
             <Text key={l.line} selectable style={styles.line}>
               {`${l.line}  ${plainText(l.text)}`}
             </Text>
@@ -153,7 +246,12 @@ function StepView({ lease, step, api, ask }: { lease: string; step: Step; api: A
 }
 
 const styles = StyleSheet.create({
+  barBox: { gap: 4 },
+  bar: { flexDirection: "row", gap: 2, height: 14 },
+  segment: { flexBasis: 0, minWidth: 4, borderRadius: 2, backgroundColor: colors.line },
+  segmentOn: { backgroundColor: colors.accent },
+  barKey: { fontSize: type.small, color: colors.muted },
   step: { gap: 6 },
-  lines: { padding: 8, borderRadius: 6, backgroundColor: colors.panel },
+  lines: { padding: space.s, borderRadius: radius, backgroundColor: colors.panel },
   line: { fontFamily: "monospace", fontSize: 12, color: colors.text },
 });

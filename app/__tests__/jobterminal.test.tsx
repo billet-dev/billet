@@ -71,11 +71,23 @@ describe("a job's terminal", () => {
     const slot = <Text>the terminal's place</Text>;
     const running = aJobRecord({ conclusion: "", result: "" });
     await render(<JobView rec={running} terminal={slot} />);
-    expect(screen.getByText("A terminal in its VM")).toBeTruthy();
+    expect(screen.queryByText("the terminal's place")).toBeNull();
+    await fireEvent.press(screen.getByTestId("tab-terminal"));
+    expect(screen.getByText("the terminal's place")).toBeTruthy();
 
     for (const rec of [aJobRecord({ conclusion: "done" }), aJobRecord({ conclusion: "", started_at: "" })]) {
       await render(<JobView rec={rec} terminal={slot} />);
-      expect(screen.queryByText("A terminal in its VM")).toBeNull();
+      expect(screen.queryByTestId("tab-terminal")).toBeNull();
     }
+  });
+
+  it("shows the overview once the terminal's tab is no longer offered", async () => {
+    const slot = <Text>the terminal's place</Text>;
+    const { rerender } = await render(<JobView rec={aJobRecord({ conclusion: "", result: "" })} terminal={slot} initial="terminal" />);
+    expect(screen.getByText("the terminal's place")).toBeTruthy();
+
+    await rerender(<JobView rec={aJobRecord({ conclusion: "done" })} terminal={slot} initial="terminal" />);
+    expect(screen.queryByText("the terminal's place")).toBeNull();
+    expect(screen.getByText("Where it ran")).toBeTruthy();
   });
 });

@@ -2,7 +2,7 @@ import { fireEvent, render, screen } from "@testing-library/react-native";
 
 import { answer, newApi } from "../src/api/client";
 import { plainText } from "../src/jobs/words";
-import { JobLogView, maxLines, readsOf, stepTitle } from "../src/screens/joblog";
+import { JobLogView, matching, maxLines, readsOf, stepTitle } from "../src/screens/joblog";
 
 const lease = "0123456789abcdef0123456789abcdef";
 const notice = "What the job wrote to its log. A job can write anything there; billet does not act on it.";
@@ -231,5 +231,53 @@ describe("a job's log", () => {
       { first: maxLines, last: 2 * maxLines - 1 },
       { first: 2 * maxLines, last: 5000 },
     ]);
+  });
+});
+
+describe("a job's log, by its bar and its search", () => {
+  it("opens a step from the bar, as wide as the lines it wrote, and closes it again", async () => {
+    const cp = aControlPlane({ status: 200, body: someSteps });
+    cp.lines(0, 3, 200, someLines(0, 4));
+    await mount(cp);
+    await screen.findByText(notice);
+
+    const bar = JSON.stringify(screen.getByTestId("segment-1", { includeHiddenElements: true }));
+    expect(bar).toContain(`"flexGrow":${maxLines + 10}`);
+    expect(JSON.stringify(screen.getByTestId("segment-0", { includeHiddenElements: true }))).toContain('"flexGrow":4');
+    expect(screen.getByText(`Each step as wide as the lines it wrote, of ${maxLines + 14} in all; press one to open it.`)).toBeTruthy();
+
+    await fireEvent.press(screen.getByTestId("segment-0", { includeHiddenElements: true }));
+    await screen.findByText("2  line 2");
+    expect(cp.linesAsked()).toEqual(["0-3"]);
+    expect(screen.getByRole("button", { name: "The runner's own setup or cleanup (4 lines)" }).props["aria-pressed"]).toBe(true);
+
+    await fireEvent.press(screen.getByTestId("segment-0", { includeHiddenElements: true }));
+    expect(screen.queryByText("2  line 2")).toBeNull();
+
+    // EACH PART OPENS ITS OWN STEP, and its button says so while its lines are still unread: none
+    // is staged for this one, so its read is refused and nothing of it is shown.
+    await fireEvent.press(screen.getByTestId("segment-1", { includeHiddenElements: true }));
+    await screen.findByText("Refused");
+    expect(screen.getByRole("button", { name: `Run tests (${maxLines + 10} lines)` }).props["aria-pressed"]).toBe(true);
+    expect(screen.getByRole("button", { name: "The runner's own setup or cleanup (4 lines)" }).props["aria-pressed"]).toBe(false);
+    expect(cp.linesAsked()).toEqual(["0-3", `4-${4 + maxLines - 1}`]);
+  });
+
+  it("finds the lines read that hold what was typed, without case, and says how many", async () => {
+    const cp = aControlPlane({ status: 200, body: someSteps });
+    cp.lines(0, 3, 200, { ...someLines(0, 4), lines: ["setting up", "PASS a", "fail b", "Pass c"].map((text, i) => ({ line: i, at_ms: null, text })) });
+    await mount(cp);
+    await screen.findByText(notice);
+    await fireEvent.press(screen.getByRole("button", { name: "The runner's own setup or cleanup (4 lines)" }));
+    await screen.findByText("0  setting up");
+
+    await fireEvent.changeText(screen.getByLabelText("Find in the lines read"), "pass");
+    expect(screen.getByText("2 of the 4 lines read hold it.")).toBeTruthy();
+    expect(screen.getByText("1  PASS a")).toBeTruthy();
+    expect(screen.getByText("3  Pass c")).toBeTruthy();
+    expect(screen.queryByText("0  setting up")).toBeNull();
+    expect(screen.getByText("Only the lines of the steps opened are searched, and only those read so far.")).toBeTruthy();
+
+    expect(matching([{ line: 0, at_ms: null, text: "\u001b[31mERROR\u001b[0m x" }], "error x")).toHaveLength(1);
   });
 });
