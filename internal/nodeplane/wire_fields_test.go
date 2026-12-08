@@ -148,7 +148,7 @@ func TestARefusedRegistrationOverTheWireLeavesTheInventoryAlone(t *testing.T) {
 
 	req.Header.Set("Content-Type", "application/json")
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := wireClient.Do(req)
 	if err != nil {
 		t.Fatalf("post a malformed registration: %v", err)
 	}
@@ -221,7 +221,7 @@ func TestADigestFromAnOlderPairingNeverReachesTheLedger(t *testing.T) {
 
 			req.Header.Set("Content-Type", "application/json")
 
-			res, err := http.DefaultClient.Do(req)
+			res, err := wireClient.Do(req)
 			if err != nil {
 				t.Fatalf("register: %v", err)
 			}
@@ -286,7 +286,7 @@ func TestAGuestContractFromAnOlderPairingNeverReachesTheLedger(t *testing.T) {
 
 			req.Header.Set("Content-Type", "application/json")
 
-			res, err := http.DefaultClient.Do(req)
+			res, err := wireClient.Do(req)
 			if err != nil {
 				t.Fatalf("register: %v", err)
 			}
