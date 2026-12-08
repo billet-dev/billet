@@ -104,6 +104,21 @@ func ProveDedicated(ctx context.Context, run Runner, p *Pool) (Proved, error) {
 				part.label)
 		}
 
+		// AND THE KERNEL NAMES IT SO, which the host's udev rule for guest disks keeps the data
+		// partition from udev's probe by (#1719): a pool whose partitions the kernel added
+		// without names (parted's BLKPG, a drive not attached since) would have its data
+		// partition probed, so it is no pool a node runs on until the drive's table is read.
+		name, err := partName(drive, part.name)
+		if err != nil {
+			return Proved{}, err
+		}
+
+		if name != part.label {
+			return Proved{}, fmt.Errorf("thinpool: the kernel names %s %q, not %q, so the host's udev would read what "+
+				"guests write to it (#1719); have it read the drive's table (`blockdev --rereadpt /dev/%s`, with "+
+				"nothing on the drive open) or reattach the drive", part.name, name, part.label, drive)
+		}
+
 		if part.label == MetadataLabel && (fields["TYPE"] != "" || fields["PTTYPE"] != "") {
 			return Proved{}, fmt.Errorf("thinpool: the pool's metadata %s holds %s%s", part.name, fields["TYPE"],
 				fields["PTTYPE"])

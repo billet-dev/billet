@@ -144,3 +144,7 @@ terraform/modules/billet/variables.tf	internal/ops/setup
 terraform/modules/converge-aws-ssm/.terraform.lock.hcl	scripts
 terraform/modules/converge-cloudflare-warp/.terraform.lock.hcl	scripts
 terraform/modules/converge-cloudflare/.terraform.lock.hcl	scripts
+ansible_collections/junioryono/billet/roles/host/tasks/guest-disks.yml	deploy
+ansible_collections/junioryono/billet/roles/host/templates/guest-disks.rules.j2	deploy
+ansible_collections/junioryono/billet/roles/host/templates/guest-disks-dm.rules.j2	deploy
+ansible_collections/junioryono/billet/roles/host/templates/	deploy
