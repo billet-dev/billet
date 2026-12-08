@@ -61,7 +61,13 @@ func TestRealLambdaListsAnImageVersionAsItReadsEach(t *testing.T) {
 		t.Fatalf("%s %s listed no MicroVM: name a version one ran", image, version)
 	}
 
+	started := 0
+
 	for _, m := range all {
+		if !m.StartedAt.IsZero() {
+			started++
+		}
+
 		got, err := c.Get(ctx, m.ID)
 		if err != nil {
 			t.Fatalf("get %s, which was listed: %v", m.ID, err)
@@ -74,6 +80,12 @@ func TestRealLambdaListsAnImageVersionAsItReadsEach(t *testing.T) {
 
 		t.Logf("%s %s endpoint=%s started=%s terminated=%s reason=%q", got.ID, got.State, got.Endpoint,
 			got.StartedAt.Format(time.RFC3339), got.TerminatedAt.Format(time.RFC3339), got.StateReason)
+	}
+
+	// A TIME THAT READS AS NONE everywhere is a timestamp's shape changed, not MicroVMs
+	// that never started: the version named is one MicroVMs ran.
+	if started == 0 {
+		t.Errorf("no MicroVM of %s %s read a start", image, version)
 	}
 
 	t.Logf("%d MicroVMs of %s %s", len(all), image, version)

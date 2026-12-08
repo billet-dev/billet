@@ -111,14 +111,15 @@ var ErrBadID = errors.New("awsmicrovm: not a MicroVM id")
 // again as it is would be refused again.
 var ErrInvalidRun = errors.New("awsmicrovm: the run was not sent")
 
-// ErrNotThisRun is a run's answer naming another image version or another maximum than
-// the run asked: the client token named another run (a token used twice), so the
-// MicroVM it names is not this run's and is never adopted as it.
+// ErrNotThisRun is a run's answer naming another image, version or maximum than the
+// run asked: a token used twice, or a value Lambda wrote otherwise than it was sent
+// (not measured either way). The MicroVM it names, whose id is kept beside it, is never
+// adopted as this run, nor terminated on this alone.
 var ErrNotThisRun = errors.New("awsmicrovm: the run's answer is another run's")
 
-// ErrBadAnswer is a 2xx answer that is not what Lambda answers: not JSON, a required
-// field missing, a state the model does not name, an id or an endpoint not in Lambda's
-// shape. It is could-not-tell, never a MicroVM's state.
+// ErrBadAnswer is a 2xx answer that is not what Lambda answers: not JSON, an id or a
+// state missing or not in Lambda's shape, or a MicroVM not ending with any field out of
+// its shape. It is could-not-tell, never a MicroVM's state.
 var ErrBadAnswer = errors.New("awsmicrovm: the answer is not what Lambda answers")
 
 // APIError is a refusal Lambda answered: its status and its code, the latter only when
@@ -192,9 +193,10 @@ func (s State) known() bool {
 }
 
 // MicroVM is one MicroVM as Lambda answered it. Its id and its state are always there;
-// every other field is what Lambda answered, held to its shape, and is empty (or zero)
-// where the answer left it out or null: a listing never carries an endpoint or a
-// maximum, and whether a MicroVM that never ran carries one was not measured.
+// every other field is what Lambda answered, in its shape, and is empty (or zero) where
+// the answer left it out, wrote it null or empty, or, for a MicroVM ending or gone,
+// wrote it out of shape: a listing never carries an endpoint or a maximum, and whether
+// a MicroVM that never ran carries one was not measured.
 type MicroVM struct {
 	ID    string
 	State State
@@ -415,7 +417,7 @@ func ValidID(id string) bool { return idRe.MatchString(id) }
 // endpointRe is a MicroVM's endpoint host as Lambda answers it (measured 2026-12-05 and
 // 2026-12-08 in us-west-2: "<uuid>.lambda-microvm.us-west-2.on.aws"); the region is
 // matched by the caller. Only the aws partition was measured: elsewhere an endpoint in
-// another shape is refused, so a read there fails closed.
+// another shape makes a live MicroVM could-not-tell and is left empty on one ending.
 var endpointRe = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.lambda-microvm\.([a-z0-9-]+)\.on\.aws$`)
 
 // imageARNRe is an image's ARN as the service's model writes it, with a partition, a
@@ -537,29 +539,31 @@ func (c *Client) once(ctx context.Context, method, target string, payload []byte
 		return 0, nil, nil, errors.New("awsmicrovm: the answer could not be read: " + transportClass(err))
 	}
 
+	// A REFUSAL IS ITS STATUS FIRST, so one too long is still a throttle or a 5xx asked
+	// again, its code read from the header alone.
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if len(answer) > maxBody {
+			answer = nil
+		}
+
+		return resp.StatusCode, nil, &APIError{Status: resp.StatusCode, Code: errorCode(resp.Header, answer)}, nil
+	}
+
 	if len(answer) > maxBody {
 		return 0, nil, nil, fmt.Errorf("%w: it is over %d bytes", ErrBadAnswer, maxBody)
 	}
 
-	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		return resp.StatusCode, answer, nil, nil
-	}
-
-	return resp.StatusCode, nil, &APIError{Status: resp.StatusCode, Code: errorCode(resp.Header, answer)}, nil
+	return resp.StatusCode, answer, nil, nil
 }
 
 // transportClass says which kind of failure err is, from a closed set, quoting nothing of
 // it: its text carries the request's URL, whose query a page token wrote.
 func transportClass(err error) string {
-	dns, isDNS := errors.AsType[*net.DNSError](err)
-	cert, isCert := errors.AsType[*tls.CertificateVerificationError](err)
-	unknown, isUnknown := errors.AsType[x509.UnknownAuthorityError](err)
-	host, isHost := errors.AsType[x509.HostnameError](err)
-
 	switch {
-	case isDNS && dns != nil:
+	case isA[*net.DNSError](err):
 		return "the endpoint's name did not resolve"
-	case (isCert && cert != nil) || (isUnknown && unknown.Error() != "") || (isHost && host.Error() != ""):
+	case isA[*tls.CertificateVerificationError](err) || isA[x509.UnknownAuthorityError](err) ||
+		isA[x509.HostnameError](err):
 		return "the endpoint's certificate was not verified"
 	case errors.Is(err, syscall.ECONNREFUSED):
 		return "the connection was refused"
@@ -568,6 +572,13 @@ func transportClass(err error) string {
 	default:
 		return "a transport error"
 	}
+}
+
+// isA says whether err's chain holds a T, calling nothing of it.
+func isA[T error](err error) bool {
+	found, ok := errors.AsType[T](err)
+
+	return ok && any(found) != nil
 }
 
 // errorCode is a refusal's code: the x-amzn-ErrorType header's, up to its colon
@@ -603,72 +614,111 @@ func errorCode(h http.Header, body []byte) string {
 	return code
 }
 
-// epoch is a timestamp as Lambda writes one: seconds since the epoch, a fraction after
-// (measured 2026-12-08: 1.796718627299E9).
-type epoch float64
-
 // maxEpoch bounds a timestamp at the year 5138: past it, the seconds' conversion to an
 // integer is not one Go defines.
 const maxEpoch = 1e11
 
-// time is the timestamp, or zero for none, for zero, or for one out of range.
-func (e *epoch) time() time.Time {
-	if e == nil || *e <= 0 || *e >= maxEpoch {
+// wireVM is a MicroVM as a run, a read and a listing answer it, field by field, so a
+// field of a type the model does not give it is that field's fault alone, never a
+// refusal of the MicroVM's id and state; fields the model adds later are ignored.
+type wireVM map[string]json.RawMessage
+
+// field is one field of w: whether it is there (and not null), then whether it decoded
+// into v.
+func (w wireVM) field(key string, v any) (bool, bool) {
+	raw, there := w[key]
+	if !there || string(raw) == "null" {
+		return false, false
+	}
+
+	return true, json.Unmarshal(raw, v) == nil
+}
+
+// text is a string field, "" when it is absent, null or empty; ok is false only for one
+// that is there and not a string.
+func (w wireVM) text(key string) (string, bool) {
+	var s string
+
+	present, ok := w.field(key, &s)
+
+	return s, !present || ok
+}
+
+// timeAt is a timestamp field as Lambda writes one, seconds since the epoch with a
+// fraction (measured 2026-12-08: 1.796718627299E9), or zero for none, for a value of
+// another type or out of range: no decision rests on one.
+func (w wireVM) timeAt(key string) time.Time {
+	var e float64
+	if _, ok := w.field(key, &e); !ok || e <= 0 || e >= maxEpoch {
 		return time.Time{}
 	}
 
-	sec, frac := math.Modf(float64(*e))
+	sec, frac := math.Modf(e)
 
 	return time.Unix(int64(sec), int64(math.Round(frac*1e3))*int64(time.Millisecond)).UTC()
 }
 
-// wireVM is a MicroVM as a run, a read and a listing answer it; fields the model adds
-// later are ignored, and every one billet reads is checked.
-type wireVM struct {
-	ID              string  `json:"microvmId"`
-	State           State   `json:"state"`
-	Endpoint        *string `json:"endpoint"`
-	ImageARN        string  `json:"imageArn"`
-	ImageVersion    string  `json:"imageVersion"`
-	MaximumDuration *int64  `json:"maximumDurationInSeconds"`
-	StartedAt       *epoch  `json:"startedAt"`
-	TerminatedAt    *epoch  `json:"terminatedAt"`
-	StateReason     *string `json:"stateReason"`
-}
+// terminal says whether a state is one whose compute is ending or gone.
+func (s State) terminal() bool { return s == StateTerminating || s == StateTerminated }
 
-// vm is w held to what Lambda answers. ONLY ITS ID AND ITS STATE DECIDE whether it is
-// read, so a MicroVM is always read TERMINATED when Lambda says so, which is the one
-// proof its compute is gone. Every other field is kept only in its shape and is left
-// empty (or zero) otherwise, whether Lambda left it out, wrote it null or empty, or wrote
-// it in another shape: an endpoint outside Lambda's shape and region is never kept, so
-// no token is sent to it, and a caller dials only a non-empty one.
+// vm is w held to what Lambda answers. Its id and its state must be there and in shape,
+// or nothing is read. A MicroVM ending or gone (TERMINATING, TERMINATED) is then always
+// read, which is the one proof its compute is gone: a field out of its shape, of another
+// type, or in another region is left empty. A MicroVM that is not is read only whole:
+// a field out of its shape is could-not-tell, refused as ErrBadAnswer beside its id,
+// since its endpoint is where a token is sent and its version and maximum say which run
+// it is. A field absent, null or empty is empty either way.
 func (c *Client) vm(w wireVM) (MicroVM, error) {
-	if !ValidID(w.ID) || !w.State.known() {
+	id, ok := w.text("microvmId")
+	if !ok || !ValidID(id) {
 		return MicroVM{}, ErrBadAnswer
 	}
 
-	m := MicroVM{ID: w.ID, State: w.State, StartedAt: w.StartedAt.time(), TerminatedAt: w.TerminatedAt.time()}
-
-	if imageARNRe.MatchString(w.ImageARN) && len(w.ImageARN) <= 2048 {
-		m.ImageARN = w.ImageARN
+	state, ok := w.text("state")
+	if !ok || !State(state).known() {
+		return MicroVM{ID: id}, ErrBadAnswer
 	}
 
-	if len(w.ImageVersion) <= 2048 && !strings.ContainsFunc(w.ImageVersion, isSpace) {
-		m.ImageVersion = w.ImageVersion
+	m := MicroVM{ID: id, State: State(state), StartedAt: w.timeAt("startedAt"), TerminatedAt: w.timeAt("terminatedAt")}
+	whole := true
+
+	if s, ok := w.text("imageArn"); !ok || (s != "" && (!imageARNRe.MatchString(s) || len(s) > 2048)) {
+		whole = false
+	} else {
+		m.ImageARN = s
 	}
 
-	if d := w.MaximumDuration; d != nil && *d >= 1 && *d <= int64(MaxDuration/time.Second) {
-		m.MaximumDuration = time.Duration(*d) * time.Second
+	if s, ok := w.text("imageVersion"); !ok || len(s) > 2048 || strings.ContainsFunc(s, isSpace) {
+		whole = false
+	} else {
+		m.ImageVersion = s
 	}
 
-	if w.Endpoint != nil {
-		if sub := endpointRe.FindStringSubmatch(*w.Endpoint); len(sub) == 2 && sub[1] == c.region {
-			m.Endpoint = *w.Endpoint
+	var d float64
+	if present, ok := w.field("maximumDurationInSeconds", &d); present {
+		if !ok || d < 1 || d > MaxDuration.Seconds() || d != math.Trunc(d) {
+			whole = false
+		} else {
+			m.MaximumDuration = time.Duration(d) * time.Second
 		}
 	}
 
-	if w.StateReason != nil {
-		m.StateReason = bounded(*w.StateReason, 256)
+	if s, ok := w.text("endpoint"); !ok {
+		whole = false
+	} else if s != "" {
+		if sub := endpointRe.FindStringSubmatch(s); len(sub) == 2 && sub[1] == c.region {
+			m.Endpoint = s
+		} else {
+			whole = false
+		}
+	}
+
+	if s, ok := w.text("stateReason"); ok {
+		m.StateReason = bounded(s, 256)
+	}
+
+	if !whole && !m.State.terminal() {
+		return MicroVM{ID: id}, ErrBadAnswer
 	}
 
 	return m, nil
@@ -703,9 +753,10 @@ func bounded(s string, most int) string {
 // among them, which could be the same token's run still in flight): the caller asks
 // again with the same token, bounding how often it does so on ErrValidation, which a
 // run as it is would answer again. ErrInvalidRun is the one error that says it was
-// never sent. An answer refused for its shape keeps the id it named, when it named one,
-// beside the error; an answer naming another version or maximum is ErrNotThisRun and
-// keeps nothing, since it is another run's.
+// never sent. Every error with an answer keeps the id it named, when it named one: the
+// MicroVM may be running. ErrNotThisRun (an answer naming another image, version or
+// maximum than was asked) is never adopted as this run, nor terminated on that alone:
+// the id is a MicroVM to look up.
 func (c *Client) Run(ctx context.Context, in RunInput) (MicroVM, error) {
 	if err := in.check(); err != nil {
 		return MicroVM{}, fmt.Errorf("%w: %w", ErrInvalidRun, err)
@@ -737,16 +788,22 @@ func (c *Client) Run(ctx context.Context, in RunInput) (MicroVM, error) {
 
 	m, err := c.vm(w)
 	if err != nil {
-		if ValidID(w.ID) {
-			return MicroVM{ID: w.ID}, err
-		}
-
-		return MicroVM{}, err
+		return m, err
 	}
 
-	if (m.ImageVersion != "" && m.ImageVersion != in.ImageVersion) ||
-		(m.MaximumDuration != 0 && m.MaximumDuration != in.MaximumDuration) {
-		return MicroVM{}, ErrNotThisRun
+	// THE ANSWER IS HELD TO THE RUN ASKED, on what it says, which a MicroVM ending is
+	// read without: an image, a version or a maximum it names that is not the run's, in
+	// whatever shape, is another run's.
+	image, _ := w.text("imageArn")
+	version, _ := w.text("imageVersion")
+
+	var d float64
+
+	present, _ := w.field("maximumDurationInSeconds", &d)
+
+	if (image != "" && imageARNRe.MatchString(in.Image) && image != in.Image) ||
+		(version != "" && version != in.ImageVersion) || (present && d != in.MaximumDuration.Seconds()) {
+		return MicroVM{ID: m.ID}, ErrNotThisRun
 	}
 
 	return m, nil
@@ -772,7 +829,7 @@ func (c *Client) Get(ctx context.Context, id string) (MicroVM, error) {
 	}
 
 	m, err := c.vm(w)
-	if err == nil && m.ID != id {
+	if m.ID != id {
 		return MicroVM{}, ErrBadAnswer
 	}
 
@@ -781,11 +838,11 @@ func (c *Client) Get(ctx context.Context, id string) (MicroVM, error) {
 
 // List is every MicroVM of one image version, named by the image's ARN, that Lambda
 // lists, TERMINATED ones among them, or an error: an item of another image or version,
-// a page past its size, an id twice on one page, a page token again. Whether a listing
-// taken while MicroVMs start and end can skip one or repeat one across pages (how
-// Lambda's page token is kept) was not measured: one repeated on a later page is kept
-// once, as first listed, and a caller never takes a MicroVM's absence from a listing as
-// its end.
+// a page past its size, an id twice on one page, a page token again, or a page that
+// carries a token and lists nothing new. Whether a listing taken while MicroVMs start
+// and end can skip one or repeat one across pages (how Lambda's page token is kept) was
+// not measured: one repeated on a later page is kept once, as first listed, and a caller
+// never takes a MicroVM's absence from a listing as its end.
 func (c *Client) List(ctx context.Context, image, version string) ([]MicroVM, error) {
 	if !imageARNRe.MatchString(image) || len(image) > 256 || version == "" || len(version) > 2048 ||
 		strings.ContainsFunc(version, isSpace) {
@@ -819,6 +876,7 @@ func (c *Client) List(ctx context.Context, image, version string) ([]MicroVM, er
 		}
 
 		onPage := map[string]bool{}
+		added := 0
 
 		for _, w := range *page.Items {
 			m, err := c.vm(w)
@@ -835,6 +893,7 @@ func (c *Client) List(ctx context.Context, image, version string) ([]MicroVM, er
 			if !seen[m.ID] {
 				seen[m.ID] = true
 				all = append(all, m)
+				added++
 			}
 		}
 
@@ -842,7 +901,9 @@ func (c *Client) List(ctx context.Context, image, version string) ([]MicroVM, er
 			return all, nil
 		}
 
-		if tokens[*page.NextToken] {
+		// A PAGER THAT DOES NOT ADVANCE: a page of only what was listed already, with more
+		// to come, is no listing a churn makes.
+		if tokens[*page.NextToken] || (len(*page.Items) > 0 && added == 0) {
 			return nil, ErrBadAnswer
 		}
 

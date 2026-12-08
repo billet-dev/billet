@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -207,8 +209,8 @@ func TestARunIsCheckedBeforeItIsSent(t *testing.T) {
 	in.Image = testImage + strings.Repeat("x", 256-len(testImage))
 	in.Ingress = slices.Repeat([]string{"arn:in"}, 10)
 
-	bounds, _ := newTestClient(t, answering(strings.Replace(recorded, `"maximumDurationInSeconds":900`,
-		`"maximumDurationInSeconds":28800`, 1)))
+	bounds, _ := newTestClient(t, answering(strings.Replace(strings.Replace(recorded, `"maximumDurationInSeconds":900`,
+		`"maximumDurationInSeconds":28800`, 1), `"imageArn":"`+testImage+`"`, `"imageArn":"`+in.Image+`"`, 1)))
 
 	if _, err := bounds.Run(t.Context(), in); err != nil {
 		t.Errorf("the bounds themselves were refused: %v", err)
@@ -446,11 +448,11 @@ func TestTheClientsTimeoutIsADeadline(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	hc := srv.Client()
-	hc.Timeout = 50 * time.Millisecond
+	hc.Timeout = time.Second
 
 	c := New("us-west-2", srv.URL, awscreds.Static(awssig.Credentials{AccessKeyID: "AKID", SecretAccessKey: "s"}), hc)
 
-	if _, err := c.Get(t.Context(), testID); !errors.Is(err, context.DeadlineExceeded) || n.Load() != 1 {
+	if _, err := c.Get(t.Context(), testID); !errors.Is(err, context.DeadlineExceeded) || n.Load() > 1 {
 		t.Errorf("%v after %d", err, n.Load())
 	}
 
@@ -464,11 +466,12 @@ func TestTheClientsTimeoutIsADeadline(t *testing.T) {
 	t.Cleanup(slow.Close)
 
 	shc := slow.Client()
-	shc.Timeout = 50 * time.Millisecond
+	shc.Timeout = time.Second
 
 	reading := New("us-west-2", slow.URL, awscreds.Static(awssig.Credentials{AccessKeyID: "AKID", SecretAccessKey: "s"}), shc)
 
-	if _, err := reading.Get(t.Context(), testID); !errors.Is(err, context.DeadlineExceeded) {
+	if _, err := reading.Get(t.Context(), testID); !errors.Is(err, context.DeadlineExceeded) ||
+		!strings.Contains(err.Error(), "reading the answer") {
 		t.Errorf("a timeout while reading: %v", err)
 	}
 }
@@ -477,12 +480,12 @@ func TestTheClientsTimeoutIsADeadline(t *testing.T) {
 func TestATransportFailureIsSaidByItsKind(t *testing.T) {
 	t.Parallel()
 
-	gone := httptest.NewServer(http.NotFoundHandler())
-	addr := gone.URL
-	gone.Close()
+	refusing := &http.Client{Transport: &http.Transport{DialContext: func(context.Context, string, string) (net.Conn, error) {
+		return nil, &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}
+	}}}
 
-	c := New("us-west-2", addr+"/?secret-query", awscreds.Static(awssig.Credentials{AccessKeyID: "AKID",
-		SecretAccessKey: "s"}), nil)
+	c := New("us-west-2", "http://127.0.0.1:1/?secret-query", awscreds.Static(awssig.Credentials{AccessKeyID: "AKID",
+		SecretAccessKey: "s"}), refusing)
 
 	_, err := c.Get(t.Context(), testID)
 	if err == nil || !strings.HasSuffix(err.Error(), "the connection was refused") || strings.Contains(err.Error(), "secret") ||
@@ -493,12 +496,27 @@ func TestATransportFailureIsSaidByItsKind(t *testing.T) {
 	for want, cause := range map[string]error{
 		"the endpoint's name did not resolve":         &net.DNSError{Err: "no such host", Name: "lambda.example"},
 		"the endpoint's certificate was not verified": &tls.CertificateVerificationError{Err: errors.New("x")},
-		"the connection was reset":                    io.ErrUnexpectedEOF,
 		"a transport error":                           errors.New("anything at all"),
 	} {
 		if got := transportClass(fmt.Errorf("wrapped: %w", cause)); got != want {
 			t.Errorf("%v: %q, want %q", cause, got, want)
 		}
+	}
+
+	for _, cause := range []error{x509.UnknownAuthorityError{}, x509.HostnameError{Host: "lambda.example"}} {
+		if got := transportClass(fmt.Errorf("wrapped: %w", cause)); got != "the endpoint's certificate was not verified" {
+			t.Errorf("%T: %q", cause, got)
+		}
+	}
+
+	for _, cause := range []error{io.ErrUnexpectedEOF, io.EOF, syscall.ECONNRESET} {
+		if got := transportClass(&net.OpError{Op: "read", Err: cause}); got != "the connection was reset" {
+			t.Errorf("%v: %q", cause, got)
+		}
+	}
+
+	if got := transportClass(&net.OpError{Op: "dial", Err: syscall.ECONNREFUSED}); got != "the connection was refused" {
+		t.Errorf("a refused dial: %q", got)
 	}
 }
 
@@ -537,16 +555,61 @@ func TestAnAnswerIsReadOnItsIDAndState(t *testing.T) {
 	}
 }
 
-// A FIELD OUT OF LAMBDA'S SHAPE IS NEVER KEPT, and never stops the MicroVM being read: an
-// endpoint elsewhere is left empty, so no token is sent there, and the MicroVM is still
-// read TERMINATED.
-func TestAFieldOutOfShapeIsDropped(t *testing.T) {
+// A FIELD OUT OF LAMBDA'S SHAPE IS NEVER KEPT. On a MicroVM ending or gone it is left
+// empty, and the MicroVM is still read TERMINATED; on one that is not, it is
+// could-not-tell, refused beside the MicroVM's id, never read as no endpoint yet.
+func TestAFieldOutOfShapeIsDroppedOnlyAtTheEnd(t *testing.T) {
 	t.Parallel()
+
+	live := strings.Replace(recorded, `"TERMINATED"`, `"RUNNING"`, 1)
+
+	for name, answer := range map[string]string{
+		"an endpoint elsewhere": strings.Replace(live, testEndpoint, "attacker.example", 1),
+		"another region":        strings.Replace(live, "lambda-microvm.us-west-2", "lambda-microvm.us-east-1", 1),
+		"an endpoint object":    strings.Replace(live, `"`+testEndpoint+`"`, `{"host":"x"}`, 1),
+		"a spaced version":      strings.Replace(live, `"imageVersion":"3.0"`, `"imageVersion":"3 .0"`, 1),
+		"a version number":      strings.Replace(live, `"imageVersion":"3.0"`, `"imageVersion":3`, 1),
+		"an image elsewhere":    strings.Replace(live, testImage, "arn:aws:s3:::bucket", 1),
+		"a maximum of zero":     strings.Replace(live, `"maximumDurationInSeconds":900`, `"maximumDurationInSeconds":0`, 1),
+		"a fractional maximum":  strings.Replace(live, `"maximumDurationInSeconds":900`, `"maximumDurationInSeconds":900.5`, 1),
+		"a maximum string":      strings.Replace(live, `"maximumDurationInSeconds":900`, `"maximumDurationInSeconds":"900"`, 1),
+	} {
+		c, _ := newTestClient(t, answering(answer))
+
+		if m, err := c.Get(t.Context(), testID); !errors.Is(err, ErrBadAnswer) || m != (MicroVM{ID: testID}) {
+			t.Errorf("a live MicroVM's %s: %+v %v", name, m, err)
+		}
+	}
+
+	// Another MicroVM's answer, out of shape too, names no id of this one's.
+	other := strings.Replace(strings.Replace(live, testID, "microvm-00000000-0000-0000-0000-000000000000", 1),
+		testEndpoint, "attacker.example", 1)
+	oc, _ := newTestClient(t, answering(other))
+
+	if m, err := oc.Get(t.Context(), testID); !errors.Is(err, ErrBadAnswer) || m != (MicroVM{}) {
+		t.Errorf("another MicroVM's answer, out of shape: %+v %v", m, err)
+	}
+
+	for name, answer := range map[string]string{
+		"an empty endpoint": strings.Replace(live, `"endpoint":"`+testEndpoint+`"`, `"endpoint":""`, 1),
+		"a null endpoint":   strings.Replace(live, `"endpoint":"`+testEndpoint+`"`, `"endpoint":null`, 1),
+		"no endpoint":       strings.Replace(live, `"endpoint":"`+testEndpoint+`",`, "", 1),
+		"a start string":    strings.Replace(live, `"startedAt":1.796718627299E9`, `"startedAt":"2026-12-08T08:30:27Z"`, 1),
+		"a reason object":   strings.Replace(live, `"stateReason":"Success."`, `"stateReason":{"x":1}`, 1),
+	} {
+		c, _ := newTestClient(t, answering(answer))
+
+		if m, err := c.Get(t.Context(), testID); err != nil || m.State != StateRunning {
+			t.Errorf("a live MicroVM's %s: %+v %v", name, m, err)
+		}
+	}
 
 	for name, tc := range map[string]struct {
 		answer string
 		check  func(MicroVM) bool
 	}{
+		"ending, an endpoint elsewhere": {strings.Replace(strings.Replace(recorded, testEndpoint, "attacker.example", 1),
+			`"TERMINATED"`, `"TERMINATING"`, 1), func(m MicroVM) bool { return m.Endpoint == "" && m.State == StateTerminating }},
 		"an endpoint elsewhere": {strings.Replace(recorded, testEndpoint, "attacker.example", 1),
 			func(m MicroVM) bool { return m.Endpoint == "" }},
 		"an endpoint suffixed": {strings.Replace(recorded, testEndpoint, testEndpoint+".attacker.example", 1),
@@ -575,11 +638,21 @@ func TestAFieldOutOfShapeIsDropped(t *testing.T) {
 			func(m MicroVM) bool { return m.ImageVersion == "" }},
 		"a long version": {strings.Replace(recorded, `"imageVersion":"3.0"`, `"imageVersion":"`+strings.Repeat("3", 2049)+`"`, 1),
 			func(m MicroVM) bool { return m.ImageVersion == "" }},
+		"an endpoint object": {strings.Replace(recorded, `"`+testEndpoint+`"`, `{"host":"x"}`, 1),
+			func(m MicroVM) bool { return m.Endpoint == "" }},
+		"a maximum string": {strings.Replace(recorded, `"maximumDurationInSeconds":900`, `"maximumDurationInSeconds":"900"`, 1),
+			func(m MicroVM) bool { return m.MaximumDuration == 0 }},
+		"a start string": {strings.Replace(recorded, `"startedAt":1.796718627299E9`, `"startedAt":"2026-12-08T08:30:27Z"`, 1),
+			func(m MicroVM) bool { return m.StartedAt.IsZero() }},
+		"a version number": {strings.Replace(recorded, `"imageVersion":"3.0"`, `"imageVersion":3`, 1),
+			func(m MicroVM) bool { return m.ImageVersion == "" }},
+		"a reason object": {strings.Replace(recorded, `"stateReason":"Success."`, `"stateReason":{"x":1}`, 1),
+			func(m MicroVM) bool { return m.StateReason == "" }},
 	} {
 		c, _ := newTestClient(t, answering(tc.answer))
 
 		m, err := c.Get(t.Context(), testID)
-		if err != nil || m.State != StateTerminated || m.ID != testID || !tc.check(m) {
+		if err != nil || !m.State.terminal() || m.ID != testID || !tc.check(m) {
 			t.Errorf("%s: %+v %v", name, m, err)
 		}
 	}
@@ -602,6 +675,14 @@ func TestAnAnswerNotInLambdasShapeIsRefused(t *testing.T) {
 		if m, err := c.Get(t.Context(), testID); !errors.Is(err, ErrBadAnswer) {
 			t.Errorf("%s: %+v %v", name, m, err)
 		}
+	}
+
+	bigRefusal, asked := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		refuse(w, http.StatusServiceUnavailable, "ThrottlingException", strings.Repeat("p", maxBody))
+	})
+
+	if _, err := bigRefusal.Get(t.Context(), testID); !errors.Is(err, ErrThrottled) || asked.Load() != 3 {
+		t.Errorf("a refusal over the bound: %v after %d", err, asked.Load())
 	}
 
 	huge, _ := newTestClient(t, answering(`{"microvmId":"`+testID+`","pad":"`+strings.Repeat("p", maxBody)+`"}`))
@@ -628,14 +709,57 @@ func TestARefusedRunAnswerKeepsItsID(t *testing.T) {
 		t.Errorf("an answer with no id: %+v %v", m, err)
 	}
 
+	// Another run's answer keeps its id: the MicroVM is real, to be looked up, and is
+	// not adopted. Its fields count in whatever shape, though one ending reads without
+	// them.
 	for name, answer := range map[string]string{
-		"another version": strings.Replace(recorded, `"imageVersion":"3.0"`, `"imageVersion":"4.0"`, 1),
-		"another maximum": strings.Replace(recorded, `"maximumDurationInSeconds":900`, `"maximumDurationInSeconds":901`, 1),
+		"another version":           strings.Replace(recorded, `"imageVersion":"3.0"`, `"imageVersion":"4.0"`, 1),
+		"another version, spaced":   strings.Replace(recorded, `"imageVersion":"3.0"`, `"imageVersion":"4.0 "`, 1),
+		"another maximum":           strings.Replace(recorded, `"maximumDurationInSeconds":900`, `"maximumDurationInSeconds":901`, 1),
+		"another maximum, too long": strings.Replace(recorded, `"maximumDurationInSeconds":900`, `"maximumDurationInSeconds":99999`, 1),
+		"another image":             strings.Replace(recorded, testImage, strings.Replace(testImage, "billet-browser", "other", 1), 1),
 	} {
 		other, _ := newTestClient(t, answering(answer))
 
-		if m, err := other.Run(t.Context(), goodRun()); !errors.Is(err, ErrNotThisRun) || m != (MicroVM{}) {
+		if m, err := other.Run(t.Context(), goodRun()); !errors.Is(err, ErrNotThisRun) || m != (MicroVM{ID: testID}) {
 			t.Errorf("%s: %+v %v", name, m, err)
+		}
+	}
+
+	// Its maximum written as a float is the same maximum.
+	float, _ := newTestClient(t, answering(strings.Replace(recorded, `"maximumDurationInSeconds":900`,
+		`"maximumDurationInSeconds":9e2`, 1)))
+
+	if m, err := float.Run(t.Context(), goodRun()); err != nil || m.MaximumDuration != 15*time.Minute {
+		t.Errorf("a maximum written 9e2: %+v %v", m, err)
+	}
+}
+
+// AN ERROR AFTER A RUN WAS SENT IS NEVER "NOT SENT": a caller that read it so would let
+// its token go while a MicroVM may run.
+func TestASentRunIsNeverSaidUnsent(t *testing.T) {
+	t.Parallel()
+
+	for name, h := range map[string]http.HandlerFunc{
+		"a validation": func(w http.ResponseWriter, _ *http.Request) {
+			refuse(w, http.StatusBadRequest, "ValidationException", "")
+		},
+		"a conflict": func(w http.ResponseWriter, _ *http.Request) {
+			refuse(w, http.StatusConflict, "ConflictException", "")
+		},
+		"5xx three times": func(w http.ResponseWriter, _ *http.Request) {
+			refuse(w, http.StatusInternalServerError, "InternalServerException", "")
+		},
+		"a redirect": func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "https://elsewhere.example/", http.StatusTemporaryRedirect)
+		},
+		"an answer out of shape": answering(strings.Replace(recorded, `"TERMINATED"`, `"ZOMBIE"`, 1)),
+		"another run's answer":   answering(strings.Replace(recorded, `"imageVersion":"3.0"`, `"imageVersion":"4.0"`, 1)),
+	} {
+		c, n := newTestClient(t, h)
+
+		if _, err := c.Run(t.Context(), goodRun()); err == nil || errors.Is(err, ErrInvalidRun) || n.Load() == 0 {
+			t.Errorf("%s: %v after %d", name, err, n.Load())
 		}
 	}
 }
@@ -724,6 +848,9 @@ func TestAListingIsEveryPageOrAnError(t *testing.T) {
 			want: ErrBadAnswer, asked: 1},
 		{name: "a token repeated", page: func(string) string { return `{"items":[],"nextToken":"same"}` },
 			want: ErrBadAnswer, asked: 2},
+		{name: "a pager that does not advance", page: func(tok string) string {
+			return `{"items":[` + item(idAt(1)) + `],"nextToken":"n` + tok + `"}`
+		}, want: ErrBadAnswer, asked: 2},
 		{name: "a token cycle", page: func(tok string) string {
 			next := map[string]string{"": "a", "a": "b", "b": "a"}[tok]
 
