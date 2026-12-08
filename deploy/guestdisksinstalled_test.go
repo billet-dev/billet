@@ -45,8 +45,12 @@ func TestTheInstalledGuestDisksRuleIsJudgedWholeAndInOrder(t *testing.T) {
 	if err := os.Symlink(filepath.Join(dir, "nowhere"), dangling); err != nil {
 		t.Fatal(err)
 	}
-	unreadable := filepath.Join(dir, "unreadable")
-	if err := os.Mkdir(unreadable, 0o755); err != nil {
+	directory := filepath.Join(dir, "directory")
+	if err := os.Mkdir(directory, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	unreadable := at("unreadable", deploy.GuestDisksRules)
+	if err := os.Chmod(unreadable, 0o000); err != nil {
 		t.Fatal(err)
 	}
 	missing := filepath.Join(dir, "missing")
@@ -66,8 +70,12 @@ func TestTheInstalledGuestDisksRuleIsJudgedWholeAndInOrder(t *testing.T) {
 		"a mask":                       {[]string{masked, whole}, masked, false, `missing KERNEL=="rbd*"`, false},
 		"a dangling link shadows":      {[]string{dangling, whole}, dangling, false, `missing KERNEL=="rbd*"`, false},
 		"none installed":               {[]string{missing}, "", false, `missing KERNEL=="nvme*"`, false},
+		"a directory at the name":      {[]string{directory, whole}, directory, false, `missing KERNEL=="rbd*"`, false},
 		"a file that cannot be read":   {[]string{unreadable, whole}, unreadable, false, "", true},
 	} {
+		if name == "a file that cannot be read" && os.Geteuid() == 0 {
+			continue
+		}
 		path, differences, err := deploy.JudgeGuestDisksRule(deploy.GuestDisksRuleFile{
 			Name: "59", Shipped: deploy.GuestDisksRules, Search: tc.search,
 		})

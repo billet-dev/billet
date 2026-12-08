@@ -36,7 +36,10 @@ var GuestDisksRulePaths = deploy.GuestDisksRuleSearch()
 
 // RuleReadsMarks reports whether the guest-disks rule udev reads (the first of paths that
 // exists, deploy.JudgeGuestDisksRule) is the one this billet ships, whole and in order, so
-// that it reads GuestVolumesDir as shipped, and which file that is. A file masked or
+// that it reads GuestVolumesDir as shipped, and which file that is. A rule that differs in
+// any line counts as not reading the marks, even where its EBS line is intact: after a
+// rollout to a release whose rule changed, no volume is read again and the sweep says why
+// until a converge or the package installs this one. A file masked or
 // dangling reads nothing; none at all reads nothing; one that could not be read is an
 // error, never no.
 func RuleReadsMarks(paths []string) (bool, string, error) {

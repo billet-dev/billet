@@ -621,8 +621,8 @@ func TestRuleReadsMarksReadsTheRuleUdevReads(t *testing.T) {
 	if err := os.Symlink(os.DevNull, masked); err != nil {
 		t.Fatal(err)
 	}
-	unreadable := filepath.Join(dir, "unreadable")
-	if err := os.Mkdir(unreadable, 0o755); err != nil {
+	unreadable := at("unreadable", shipped)
+	if err := os.Chmod(unreadable, 0o000); err != nil {
 		t.Fatal(err)
 	}
 	missing := filepath.Join(dir, "missing")
@@ -644,6 +644,9 @@ func TestRuleReadsMarksReadsTheRuleUdevReads(t *testing.T) {
 		"the role's rule": {[]string{"../../../ansible_collections/junioryono/billet/roles/host/templates/guest-disks.rules.j2"},
 			true, "../../../ansible_collections/junioryono/billet/roles/host/templates/guest-disks.rules.j2", false},
 	} {
+		if name == "one that cannot be read" && os.Geteuid() == 0 {
+			continue
+		}
 		got, path, err := RuleReadsMarks(tc.paths)
 		if got != tc.want || path != tc.path || (err != nil) != tc.err {
 			t.Errorf("%s: RuleReadsMarks = %v, %q, %v; want %v, %q, error %v", name, got, path, err, tc.want, tc.path, tc.err)

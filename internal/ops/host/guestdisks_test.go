@@ -87,7 +87,7 @@ func newGuestDisksFixture(t *testing.T) guestDisksFixture {
 		}
 	}
 	f := guestDisksFixture{t: t, dir: dir, h: guestDisksHost{files: files, devDisk: filepath.Join(dir, "dev", "disk"),
-		sysBlock: filepath.Join(dir, "sys"), fstab: filepath.Join(dir, "fstab.d", "fstab")}}
+		sysBlock: filepath.Join(dir, "sys"), fstab: filepath.Join(dir, "fstab.d", "fstab"), marks: filepath.Join(dir, "marks")}}
 	f.write("fstab.d/fstab", "/dev/md0 / ext4 defaults 0 1\n")
 
 	return f
@@ -126,6 +126,16 @@ func (f guestDisksFixture) link(dir, name, target string) {
 	}
 }
 
+// partition makes sysfs's class entry for part, a link into disk's directory, with its uevent.
+func (f guestDisksFixture) partition(disk, part, uevent string) {
+	f.t.Helper()
+	f.write("sys/"+disk+"/"+part+"/partition", "1\n")
+	f.write("sys/"+disk+"/"+part+"/uevent", "DEVTYPE=partition\n"+uevent+"\n")
+	if err := os.Symlink(disk+"/"+part, filepath.Join(f.dir, "sys", part)); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
 func (f guestDisksFixture) check(maintenance bool) (string, error) {
 	env, out := guestDisksEnv()
 	err := checkGuestDisks(env, f.h, maintenance)
@@ -157,12 +167,12 @@ func TestTheGuestDisksRulesMustBeTheShippedOnes(t *testing.T) {
 			f.shipped()
 			f.write("usr/lib/udev/rules.d/59-billet-guest-disks.rules", "KERNEL==\"rbd*\", GOTO=\"billet_guest_disks_end\"\n"+deploy.GuestDisksRules)
 		}, true, `adds KERNEL=="rbd*"`},
-		"a rule that cannot be read": {func(f guestDisksFixture) {
+		"a directory at the rule's name": {func(f guestDisksFixture) {
 			f.shipped()
 			if err := os.Mkdir(filepath.Join(f.dir, "etc", "udev", "rules.d", "59-billet-guest-disks.rules"), 0o755); err != nil {
 				f.t.Fatal(err)
 			}
-		}, false, "could not tell"},
+		}, true, `missing KERNEL=="rbd*"`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -204,17 +214,31 @@ func TestALinkAGuestNamedFailsTheCheck(t *testing.T) {
 	f.dm("12", "billet-c845")
 	f.dm("3", "vg0-root")
 	// A PARTITION'S CLASS ENTRY IS A LINK INTO ITS DISK'S DIRECTORY, as sysfs makes it.
-	f.write("sys/dm-12/dm-12p1/partition", "1\n")
-	if err := os.Symlink("dm-12/dm-12p1", filepath.Join(f.dir, "sys", "dm-12p1")); err != nil {
-		t.Fatal(err)
-	}
+	f.partition("loop7", "loop7p1", "")
+	f.partition("rbd3", "rbd3p1", "")
+	f.partition("nvme1n1", "nvme1n1p2", "PARTNAME=billet-thin-data")
+	f.partition("nvme2n1", "nvme2n1p1", "PARTNAME=EFI")
+	f.partition("nvme4n1", "nvme4n1p1", "")
 	f.write("sys/loop7/loop/backing_file", "/dev/dm-12\n")
+	f.write("sys/loop8/loop/backing_file", "/dev/dm-12 (deleted)\n")
 	f.write("sys/loop1/loop/backing_file", "/srv/image.img\n")
+	f.write("sys/nvme4n1/device/serial", "vol0cache000  \n")
+	f.write("sys/nvme5n1/device/serial", "vol0root0000  \n")
+	f.write("marks/vol0cache000", "")
 	f.link("by-partlabel", "billet-thin-data", "nvme1n1p2")
+	f.link("by-partuuid", "pool-data", "nvme1n1p2")
 	f.link("by-uuid", "82C2-E35C", "nvme2n1p1")
 	f.link("by-uuid", "host-root", "dm-3")
 	f.link("by-uuid", "plain-loop", "loop1")
+	f.link("by-uuid", "ebs-root", "nvme5n1")
+	f.link("by-label", "pool", "dm-2")
 
+	if said, err := f.check(false); err == nil || !strings.Contains(err.Error(), "/dev/disk/by-label/pool") {
+		t.Fatalf("a label on billet-roots, a billet dm, passed: %v (said %q)", err, said)
+	}
+	if err := os.Remove(filepath.Join(f.dir, "dev", "disk", "by-label", "pool")); err != nil {
+		t.Fatal(err)
+	}
 	if said, err := f.check(false); err != nil {
 		t.Fatalf("a host with no guest-named link failed: %v (said %q)", err, said)
 	}
@@ -222,26 +246,51 @@ func TestALinkAGuestNamedFailsTheCheck(t *testing.T) {
 	f.link("by-uuid", "f47cca0c", "dm-12")
 	f.link("by-label", "guestlabel", "rbd3")
 	f.link("by-partuuid", "loopuuid", "loop7")
-	f.link("by-uuid", "partuuid", "dm-12p1")
+	f.link("by-uuid", "deletedbacking", "loop8")
+	f.link("by-uuid", "looppart", "loop7p1")
+	f.link("by-partlabel", "billet-thin-metadata", "rbd3p1")
+	f.link("by-uuid", "pooldata", "nvme1n1p2")
+	f.link("by-label", "ebscache", "nvme4n1p1")
 	_, err := f.check(false)
 	if err == nil {
 		t.Fatal("links a guest named failed nothing")
 	}
 	for _, want := range []string{"/dev/disk/by-uuid/f47cca0c", "/dev/disk/by-label/guestlabel",
-		"/dev/disk/by-partuuid/loopuuid", "/dev/disk/by-uuid/partuuid"} {
+		"/dev/disk/by-partuuid/loopuuid", "/dev/disk/by-uuid/deletedbacking", "/dev/disk/by-uuid/looppart",
+		"/dev/disk/by-partlabel/billet-thin-metadata", "/dev/disk/by-uuid/pooldata", "/dev/disk/by-label/ebscache"} {
 		if !strings.Contains(err.Error(), want) {
-			t.Errorf("the failure %q does not name %s", err, want)
+			t.Errorf("the failure does not name %s: %v", want, err)
 		}
 	}
-	for _, not := range []string{"82C2-E35C", "host-root", "plain-loop", "billet-thin-data"} {
-		if strings.Contains(err.Error(), not) {
-			t.Errorf("the failure %q names %s, which is not a guest's", err, not)
+	for _, not := range []string{"82C2-E35C", "host-root", "plain-loop", "by-partlabel/billet-thin-data,",
+		"by-partuuid/pool-data", "ebs-root"} {
+		if strings.Contains(err.Error()+",", not) {
+			t.Errorf("the failure names %s, which is not a guest's: %v", not, err)
 		}
 	}
 }
 
-// BILLET CHECK JUDGES THE GUEST DISKS BESIDE THE FIRECRACKER HOST'S OTHER CHECKS, joined so
-// neither hides the other, and with the maintenance probe's flag.
+// A LINK OR A DEVICE THAT COULD NOT BE READ IS COULD-NOT-TELL, never a host's disk.
+func TestALinkThatCannotBeJudgedIsCouldNotTell(t *testing.T) {
+	t.Parallel()
+
+	f := newGuestDisksFixture(t)
+	f.shipped()
+	// A DEVICE-MAPPER DEVICE WHOSE NAME CANNOT BE READ: dm/name is a directory.
+	if err := os.MkdirAll(filepath.Join(f.dir, "sys", "dm-9", "dm", "name"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f.link("by-uuid", "unknown", "dm-9")
+
+	said, err := f.check(false)
+	if err != nil || !strings.Contains(said, "could not tell whether a /dev/disk link leads to a guest's disk") {
+		t.Fatalf("an unreadable device answered %v, said %q", err, said)
+	}
+}
+
+// BILLET CHECK JUDGES THE GUEST DISKS BEFORE THE STORAGE, WHICH CAN RETURN EARLY, deferred
+// with the cache's verdict so nothing after it hides either, and with the maintenance probe's
+// flag.
 func TestTheCheckJudgesGuestDisksBesideTheFirecrackerHost(t *testing.T) {
 	t.Parallel()
 
@@ -249,13 +298,12 @@ func TestTheCheckJudgesGuestDisksBesideTheFirecrackerHost(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{
-		"disksErr := checkGuestDisks(env, thisGuestDisksHost(), opts.maintenanceProbe)",
-		"if err := errors.Join(disksErr, checkFirecrackerHost(ctx, env, cfg)); err != nil {",
-	} {
-		if !strings.Contains(string(src), want) {
-			t.Fatalf("check.go does not say %q", want)
-		}
+	body := string(src)
+	call := strings.Index(body, "cacheFailure = errors.Join(cacheFailure, checkGuestDisks(env, thisGuestDisksHost(), opts.maintenanceProbe))")
+	cluster := strings.Index(body, "if err := checkCephCluster(")
+	if call < 0 || cluster < 0 || call > cluster {
+		t.Fatalf("check.go does not defer the guest-disks verdict before the cluster can return (call %d, cluster %d)",
+			call, cluster)
 	}
 }
 

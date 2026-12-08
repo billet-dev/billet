@@ -37,13 +37,15 @@ func TestANodeSaysAndExportsItsGuestDisksRules(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(whole, "12-billet-guest-disks-dm.rules"), []byte(deploy.GuestDisksDMRules), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Mkdir(filepath.Join(unreadable, "12-billet-guest-disks-dm.rules"), 0o755); err != nil {
+	// UNREADABLE, NOT ABSENT: a file its mode keeps from this test's user.
+	if err := os.WriteFile(filepath.Join(unreadable, "12-billet-guest-disks-dm.rules"), []byte(deploy.GuestDisksDMRules), 0o000); err != nil {
 		t.Fatal(err)
 	}
 	dmLines := len(deploy.GuestDisksRuleLines(deploy.GuestDisksDMRules))
 	firecracker := &config.Config{Node: &config.NodeConfig{Provider: config.ProviderFirecracker}}
 	docker := &config.Config{Node: &config.NodeConfig{Provider: config.ProviderDocker}}
 
+	root := os.Geteuid() == 0
 	for name, tc := range map[string]struct {
 		cfg    *config.Config
 		dir    string
@@ -55,8 +57,13 @@ func TestANodeSaysAndExportsItsGuestDisksRules(t *testing.T) {
 		"the shipped rules":        {firecracker, whole, 0, false, false, ""},
 		"the 12 rule missing":      {firecracker, dmMissing, float64(dmLines), false, false, "ERROR this host's udev may read"},
 		"a rule unread":            {firecracker, unreadable, 0, true, true, "WARN could not tell"},
+		"a rule unread, as root":   {firecracker, unreadable, 0, false, false, ""},
 		"a node not Firecracker's": {docker, dmMissing, 0, true, false, ""},
 	} {
+		// ROOT READS A FILE WHATEVER ITS MODE, so the unreadable case is had only as another user.
+		if (name == "a rule unread" && root) || (name == "a rule unread, as root" && !root) {
+			continue
+		}
 		files := guestDisksFiles(tc.dir)
 		snapshot, err := guestDisksSnapshot(tc.cfg, files)
 		if (err != nil) != tc.failed {

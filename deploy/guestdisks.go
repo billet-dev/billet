@@ -8,6 +8,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"syscall"
 )
 
 // guestDisksRuleDirs are the directories udev reads rules from, in the order one file name
@@ -83,7 +84,7 @@ func JudgeGuestDisksRule(f GuestDisksRuleFile) (string, []string, error) {
 
 	for _, candidate := range f.Search {
 		if _, err := os.Lstat(candidate); err != nil {
-			if errors.Is(err, fs.ErrNotExist) {
+			if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
 				continue
 			}
 
@@ -91,8 +92,9 @@ func JudgeGuestDisksRule(f GuestDisksRuleFile) (string, []string, error) {
 		}
 
 		body, err := os.ReadFile(candidate)
-		if errors.Is(err, fs.ErrNotExist) {
-			// A DANGLING LINK, which udev's listing takes for the file and its parse then skips.
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.EISDIR) || errors.Is(err, syscall.ELOOP) {
+			// A DANGLING LINK, A DIRECTORY OR A LINK LOOP, which udev's listing takes for the
+			// file and its parse then skips: the rule is not in force, never could-not-tell.
 			body, err = nil, nil
 		}
 		if err != nil {

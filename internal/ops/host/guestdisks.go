@@ -6,11 +6,13 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/junioryono/billet/deploy"
 	"github.com/junioryono/billet/internal/cli"
 	"github.com/junioryono/billet/internal/config"
+	"github.com/junioryono/billet/internal/store/ebss3"
 )
 
 // guestDisksHost is where the guest-disks check reads this host: its rule files, its
@@ -20,11 +22,13 @@ type guestDisksHost struct {
 	devDisk  string
 	sysBlock string
 	fstab    string
+	// marks is where an EBS-attaching node marks its cache volumes; empty marks none.
+	marks string
 }
 
 func thisGuestDisksHost() guestDisksHost {
 	return guestDisksHost{files: deploy.GuestDisksRuleFiles(), devDisk: "/dev/disk", sysBlock: "/sys/class/block",
-		fstab: "/etc/fstab"}
+		fstab: "/etc/fstab", marks: ebss3.GuestVolumesDir}
 }
 
 // checkGuestDisks judges what guests write to billet's disks against the host's storage
@@ -58,15 +62,19 @@ func checkGuestDisks(env cli.Env, h guestDisksHost, maintenance bool) error {
 		}
 	}
 
-	links, err := guestNamedLinks(h.devDisk, h.sysBlock)
+	links, err := guestNamedLinks(h.devDisk, h.sysBlock, h.marks)
 
 	switch {
 	case err != nil:
 		fmt.Fprintf(env.Stdout, "disks    could not tell whether a /dev/disk link leads to a guest's disk: %v\n", err)
 	case len(links) > 0:
 		errs = append(errs, fmt.Errorf("guest disks: %s lead to guests' disks under names their bytes chose, made "+
-			"before the host's udev read them under billet's rule; `udevadm control --reload` and a change event "+
-			"to those devices (the host role's converge sends both) drop them", strings.Join(links, ", ")))
+			"before the host's udev read them under billet's rule; a converge of the host role drops them, as do "+
+			"`udevadm control --reload` and, each for its class, `udevadm trigger --action=change "+
+			"--subsystem-match=block` with `--sysname-match=dm-* --property-match=DM_NAME=billet-*`, "+
+			"`--sysname-match=rbd*`, `--sysname-match=loop*` and `--property-match=PARTNAME=billet-thin-data`, then "+
+			"`udevadm settle`; an md array or a volume group already assembled from one stays until it is stopped",
+			strings.Join(links, ", ")))
 	}
 
 	reportGuestNameableMounts(env, h.fstab)
@@ -89,10 +97,10 @@ func checkGuestDisks(env cli.Env, h guestDisksHost, maintenance bool) error {
 // filesystem's or a partition table's UUID or label.
 var guestChosenLinkDirs = []string{"by-uuid", "by-label", "by-partuuid", "by-partlabel"}
 
-// guestNamedLinks lists each link in those directories that leads to a guest's disk: an RBD
-// device, a device-mapper device billet named, a loop over one, or a partition of any of
-// them. The root pool's own partitions, named by the host drive's GPT, are not a guest's.
-func guestNamedLinks(devDisk, sysBlock string) ([]string, error) {
+// guestNamedLinks lists each link in those directories that leads to a guest's disk, judged
+// by where it leads, never by its name: a guest's table may name a partition as the pool's
+// are named. A link or a device that could not be read is an error, never a host's disk.
+func guestNamedLinks(devDisk, sysBlock, marks string) ([]string, error) {
 	var out []string
 
 	for _, dir := range guestChosenLinkDirs {
@@ -105,14 +113,15 @@ func guestNamedLinks(devDisk, sysBlock string) ([]string, error) {
 		}
 
 		for _, entry := range entries {
-			if dir == "by-partlabel" && strings.HasPrefix(entry.Name(), "billet-thin-") {
-				continue
-			}
 			target, err := os.Readlink(filepath.Join(devDisk, dir, entry.Name()))
 			if err != nil {
-				continue
+				return nil, err
 			}
-			if guestDisk(sysBlock, filepath.Base(target)) {
+			guest, err := guestDisk(sysBlock, marks, filepath.Base(target), dir)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", filepath.Join("/dev/disk", dir, entry.Name()), err)
+			}
+			if guest {
 				out = append(out, "/dev/disk/"+dir+"/"+entry.Name())
 			}
 		}
@@ -121,41 +130,109 @@ func guestNamedLinks(devDisk, sysBlock string) ([]string, error) {
 	return out, nil
 }
 
-// guestDisk reports whether the block device name is a guest's disk, or a partition of one.
-func guestDisk(sysBlock, name string) bool {
-	// A PARTITION'S DISK IS THE DIRECTORY ITS SYSFS ENTRY RESOLVES INTO, resolved before
-	// its parent is taken: a lexical ".." would name the class directory instead.
-	if _, err := os.Stat(filepath.Join(sysBlock, name, "partition")); err == nil {
-		if resolved, err := filepath.EvalSymlinks(filepath.Join(sysBlock, name)); err == nil {
-			name = filepath.Base(filepath.Dir(resolved))
+// guestDisk answers whether the block device name, linked from the /dev/disk directory dir,
+// carries a name a guest's bytes chose: an RBD device, a device-mapper device billet named,
+// a loop over one, an EBS cache volume its node marked in marks, or a partition of any of
+// them; and the pool's data partition, whose blocks are guests' at any offset, for a UUID or
+// a label read from them (its partuuid and partlabel are the host drive's GPT's).
+func guestDisk(sysBlock, marks, name, dir string) (bool, error) {
+	entry := filepath.Join(sysBlock, name)
+
+	_, err := os.Stat(filepath.Join(entry, "partition"))
+
+	switch {
+	case err == nil:
+		if dir == "by-uuid" || dir == "by-label" {
+			uevent, err := os.ReadFile(filepath.Join(entry, "uevent"))
+			if err != nil {
+				return false, err
+			}
+			if slicesContainsLine(string(uevent), "PARTNAME=billet-thin-data") {
+				return true, nil
+			}
 		}
+
+		// A PARTITION'S DISK IS THE DIRECTORY ITS SYSFS ENTRY RESOLVES INTO, resolved before
+		// its parent is taken: a lexical ".." would name the class directory instead.
+		resolved, err := filepath.EvalSymlinks(entry)
+		if err != nil {
+			return false, err
+		}
+		name = filepath.Base(filepath.Dir(resolved))
+	case !errors.Is(err, fs.ErrNotExist):
+		return false, err
 	}
 
 	switch {
 	case strings.HasPrefix(name, "rbd"):
-		return true
+		return true, nil
 	case strings.HasPrefix(name, "dm-"):
 		return billetDM(sysBlock, name)
 	case strings.HasPrefix(name, "loop"):
 		backing, err := os.ReadFile(filepath.Join(sysBlock, name, "loop", "backing_file"))
-		dm := filepath.Base(strings.TrimSpace(string(backing)))
+		if errors.Is(err, fs.ErrNotExist) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		dm := filepath.Base(strings.TrimSuffix(strings.TrimSpace(string(backing)), " (deleted)"))
+		if !strings.HasPrefix(dm, "dm-") {
+			return false, nil
+		}
 
-		return err == nil && strings.HasPrefix(dm, "dm-") && billetDM(sysBlock, dm)
+		return billetDM(sysBlock, dm)
+	case strings.HasPrefix(name, "nvme"):
+		serial, err := os.ReadFile(filepath.Join(sysBlock, name, "device", "serial"))
+		if errors.Is(err, fs.ErrNotExist) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		trimmed := strings.ReplaceAll(strings.TrimSpace(string(serial)), " ", "")
+		if !strings.HasPrefix(trimmed, "vol") || marks == "" {
+			return false, nil
+		}
+		_, err = os.Lstat(filepath.Join(marks, trimmed))
+		if errors.Is(err, fs.ErrNotExist) {
+			return false, nil
+		}
+
+		return err == nil, err
+	}
+
+	return false, nil
+}
+
+func billetDM(sysBlock, name string) (bool, error) {
+	dmName, err := os.ReadFile(filepath.Join(sysBlock, name, "dm", "name"))
+	if err != nil {
+		return false, err
+	}
+
+	return strings.HasPrefix(strings.TrimSpace(string(dmName)), "billet-"), nil
+}
+
+// slicesContainsLine reports whether text has line among its lines, each trimmed.
+func slicesContainsLine(text, line string) bool {
+	for l := range strings.Lines(text) {
+		if strings.TrimSpace(l) == line {
+			return true
+		}
 	}
 
 	return false
-}
-
-func billetDM(sysBlock, name string) bool {
-	dmName, err := os.ReadFile(filepath.Join(sysBlock, name, "dm", "name"))
-
-	return err == nil && strings.HasPrefix(strings.TrimSpace(string(dmName)), "billet-")
 }
 
 // PrintGuestDisksRule says, on a Firecracker node's host, whether each guest-disks rule the
 // host's udev reads is the shipped one: read from this host's own files, never from the
 // ledger, as the guard's line is. A host running no Firecracker node prints nothing.
 func PrintGuestDisksRule(env cli.Env, cfg *config.Config) {
+	if runtime.GOOS != "linux" {
+		return
+	}
+
 	printGuestDisksRule(env, cfg, deploy.GuestDisksRuleFiles())
 }
 
@@ -230,6 +307,7 @@ func reportGuestNameableMounts(env cli.Env, fstab string) {
 // `pvs`, `vgs` or an unscoped `vgchange -ay` scan every device and would list or activate a
 // volume group a guest wrote (#1719, #1760). Never a failure.
 func reportHostLVMScans(env cli.Env) {
-	fmt.Fprintf(env.Stdout, "disks    note: this host's LVM, asked directly, still reads guests' disks; name the "+
-		"volume group in every vgchange -ay here, never an unscoped one (#1760)\n")
+	fmt.Fprintf(env.Stdout, "disks    note: unless a devices file lists only this host's PVs, this host's LVM, "+
+		"asked directly, still reads guests' disks; name the volume group in every vgchange -ay here, never an "+
+		"unscoped one (#1760)\n")
 }

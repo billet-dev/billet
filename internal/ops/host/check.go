@@ -667,6 +667,14 @@ func runCheck(ctx context.Context, env cli.Env, opts checkOptions) (checkReport,
 			}
 		}
 
+		// WHAT GUESTS WRITE TO BILLET'S DISKS STAYS OUT OF THE HOST'S STORAGE TOOLS (#1719),
+		// judged before the storage, which can return early, and deferred with the cache's
+		// verdict so nothing after it hides either; said rather than failed in the upgrade's
+		// probe, which a rollout cannot satisfy.
+		if cfg.Node.Provider == config.ProviderFirecracker && cfg.Node.Firecracker != nil {
+			cacheFailure = errors.Join(cacheFailure, checkGuestDisks(env, thisGuestDisksHost(), opts.maintenanceProbe))
+		}
+
 		if cfg.Node.Ceph != nil {
 			// BEFORE THE CLUSTER, which can return early: whether LVM scans the mapped
 			// images is this host's own configuration, and may be what explains a
@@ -701,11 +709,7 @@ func runCheck(ctx context.Context, env cli.Env, opts checkOptions) (checkReport,
 		// of output acts on the first thing it names, and the shared fault is the more
 		// useful one to name first.
 		if cfg.Node.Provider == config.ProviderFirecracker && cfg.Node.Firecracker != nil {
-			// WHAT GUESTS WRITE TO BILLET'S DISKS STAYS OUT OF THE HOST'S STORAGE TOOLS (#1719),
-			// judged beside the host's other checks so neither hides the other, and said
-			// rather than failed in the upgrade's probe, which a rollout cannot satisfy.
-			disksErr := checkGuestDisks(env, thisGuestDisksHost(), opts.maintenanceProbe)
-			if err := errors.Join(disksErr, checkFirecrackerHost(ctx, env, cfg)); err != nil {
+			if err := checkFirecrackerHost(ctx, env, cfg); err != nil {
 				return report, errors.Join(cacheFailure, err)
 			}
 			// REPORTED, NEVER FATAL: a stale image is maintenance information, and
