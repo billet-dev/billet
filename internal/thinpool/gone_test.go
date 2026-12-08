@@ -165,3 +165,78 @@ func TestADrivesAbsenceIsProved(t *testing.T) {
 		t.Fatalf("a block class that could not be listed answered %v, want could-not-tell", err)
 	}
 }
+
+// ANOTHER POOL AT THE POOL'S DEVICES IS PROVED ONLY WHOLE (#1496): the metadata there labelled
+// the pool's and carrying another UUID, no listed partition carrying the recorded one (the old
+// drive still attached), and no pool loaded under the name; the same UUID, the old drive
+// listed or a pool loaded is ErrNotGone, and what cannot be read is could-not-tell.
+func TestAnotherPoolIsProvedAtThePoolsDevices(t *testing.T) {
+	m := dedicatedDrive(t)
+	m.install()
+
+	pool := m.pool()
+
+	noPool := errors.New("device-mapper: table ioctl on billet-roots failed: No such device or address")
+	loaded := noPool
+	run := func(ctx context.Context, bin string, args ...string) ([]byte, error) {
+		if bin == "dmsetup" {
+			return nil, loaded
+		}
+
+		return m.run(ctx, bin, args...)
+	}
+
+	// THE KERNEL'S UEVENTS, which name each partition's label.
+	uevent := func(part, label string) {
+		m.write(filepath.Join(m.sys, "class", "block", part, "uevent"), "DEVTYPE=partition\nPARTNAME="+label)
+	}
+
+	uevent("nvme1n1p1", MetadataLabel)
+	uevent("nvme1n1p2", DataLabel)
+
+	there := partUUID("nvme1n1p1")
+
+	if err := ProveAnotherPool(t.Context(), run, pool.Metadata, "uuid-old"); err != nil {
+		t.Fatalf("another pool at the devices, the old one nowhere and nothing loaded: %v", err)
+	}
+
+	if err := ProveAnotherPool(t.Context(), run, pool.Metadata, there); !errors.Is(err, ErrNotGone) {
+		t.Fatalf("the recorded pool at its own devices answered %v", err)
+	}
+
+	// AND SO IT IS WHEN THE KERNEL'S UEVENT DOES NOT NAME ITS LABEL: the configured partition's
+	// own identity refuses, whatever the listing finds.
+	uevent("nvme1n1p1", "")
+
+	if err := ProveAnotherPool(t.Context(), run, pool.Metadata, there); !errors.Is(err, ErrNotGone) {
+		t.Fatalf("the recorded pool at its own devices, its label unlisted, answered %v", err)
+	}
+
+	uevent("nvme1n1p1", MetadataLabel)
+
+	loaded = nil
+
+	if err := ProveAnotherPool(t.Context(), run, pool.Metadata, "uuid-old"); !errors.Is(err, ErrNotGone) {
+		t.Fatalf("a pool still loaded answered %v", err)
+	}
+
+	loaded = noPool
+
+	// THE OLD DRIVE STILL ATTACHED, its metadata labelled and carrying the recorded UUID.
+	m.blkid["nvme0n1p1"] = "PART_ENTRY_NAME=" + MetadataLabel + "\nPART_ENTRY_UUID=uuid-old\n"
+	uevent("nvme0n1p1", MetadataLabel)
+
+	if err := ProveAnotherPool(t.Context(), run, pool.Metadata, "uuid-old"); !errors.Is(err, ErrNotGone) {
+		t.Fatalf("the old drive still listed answered %v", err)
+	}
+
+	delete(m.blkid, "nvme0n1p1")
+	uevent("nvme0n1p1", "")
+
+	// A METADATA PARTITION NOT LABELLED THE POOL'S holds no pool's identity: could-not-tell.
+	m.blkid["nvme1n1p1"] = "PART_ENTRY_NAME=something-else\nPART_ENTRY_UUID=" + there + "\n"
+
+	if err := ProveAnotherPool(t.Context(), run, pool.Metadata, "uuid-old"); err == nil || errors.Is(err, ErrNotGone) {
+		t.Fatalf("a metadata partition not labelled the pool's answered %v, want could-not-tell", err)
+	}
+}

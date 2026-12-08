@@ -13,14 +13,21 @@ import (
 )
 
 // newestMigration is the version rewindNewest takes back off a ledger.
-const newestMigration = 131
+const newestMigration = 132
 
-// undoWorkspaceSuspendHolders is what migration 131 added, taken back with its record.
+// undoWorkspaceSuspendHolders is what migration 132 added, taken back with its record.
 var undoWorkspaceSuspendHolders = []string{
 	`ALTER TABLE workspace_generations DROP COLUMN ended_holders`,
 	`ALTER TABLE workspaces DROP COLUMN suspend_ended_holders`,
 	`ALTER TABLE workspaces DROP COLUMN suspend_holders`,
 	`ALTER TABLE workspaces DROP COLUMN request_end_holders`,
+	`DELETE FROM schema_migrations WHERE version = 132`,
+}
+
+// undoAlertOutboxReaderIndexes is what migration 131 added, taken back with its record.
+var undoAlertOutboxReaderIndexes = []string{
+	`DROP INDEX alert_outbox_notice_idx`,
+	`DROP INDEX alert_outbox_created_idx`,
 	`DELETE FROM schema_migrations WHERE version = 131`,
 }
 

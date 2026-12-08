@@ -109,6 +109,8 @@ type ReadOps interface {
 	ListDueAlertNotices(ctx context.Context, arg ledgerdb.ListDueAlertNoticesParams) ([]ledgerdb.ListDueAlertNoticesRow, error)
 	CountAlertNotices(ctx context.Context) ([]ledgerdb.CountAlertNoticesRow, error)
 	ListFailedAlertNotices(ctx context.Context, maxRows int64) ([]ledgerdb.ListFailedAlertNoticesRow, error)
+	ListAlertNoticesPage(ctx context.Context,
+		arg ledgerdb.ListAlertNoticesPageParams) ([]ledgerdb.ListAlertNoticesPageRow, error)
 	ListPendingAlertDestinations(ctx context.Context) ([]string, error)
 	ListBarrierRuns(ctx context.Context, barrierID string) ([]ledgerdb.ListBarrierRunsRow, error)
 	ListCacheBlocks(ctx context.Context) ([]ledgerdb.CacheBlock, error)

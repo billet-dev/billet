@@ -25,6 +25,7 @@ import (
 	"github.com/junioryono/billet/internal/mcp"
 	"github.com/junioryono/billet/internal/nodeplane"
 	"github.com/junioryono/billet/internal/oidc"
+	"github.com/junioryono/billet/internal/server"
 	"github.com/junioryono/billet/internal/version"
 	"github.com/junioryono/billet/internal/webauth"
 	"github.com/junioryono/billet/internal/workspace"
@@ -98,8 +99,13 @@ func (c *Controller) ServeEdge(ctx context.Context, wire *ServingWire) (*Serving
 		observer = cp.previewObserver
 	}
 
+	var book *attachSessions
+	if wire != nil {
+		book = wire.book
+	}
+
 	served, err := serveEdge(ctx, cp.cfg, cp.allocator, plane, cp.steering, os.Getenv, slog.Default(),
-		c.loops.Background, observer)
+		c.loops.Background, observer, edgeTerminals{targets: cp.targets, book: book})
 	if err != nil {
 		slog.Error("the edge is not served: sign-in and the API are unavailable until it is fixed and the "+
 			"control plane restarted", "error", err)
@@ -110,16 +116,35 @@ func (c *Controller) ServeEdge(ctx context.Context, wire *ServingWire) (*Serving
 	return served, nil
 }
 
+// edgeTerminals is what a job's terminal from a browser is reached through (#533): the
+// targets whose Apps read a run's record, and the book every terminal in a job's VM counts in,
+// nil where no node wire is served.
+type edgeTerminals struct {
+	targets []server.Target
+	book    *attachSessions
+}
+
 // serveEdge builds the edge from cfg over the allocator, binds it, and runs it
 // and its loops through background until their context ends.
 func serveEdge(ctx context.Context, cfg *config.Config, a *alloc.Allocator, plane *nodeplane.Plane,
 	steering Steering, getenv func(string) string, log *slog.Logger, background func(string, func(context.Context)),
-	observer edge.PreviewObserver,
+	observer edge.PreviewObserver, terminals edgeTerminals,
 ) (*ServingEdge, error) {
 	e := cfg.Server.Edge
 	bound := steering.EdgeListener
 
-	opts, served, workspaces, err := edgeOptions(cfg, a, plane, steering, getenv, log)
+	// A JOB'S TERMINAL FROM A BROWSER WHERE A TIER OFFERS ONE (#533): decided by an authority
+	// of the edge's own, the SSH gateway's whether or not its listener serves, whose reads end
+	// and are joined once the edge has stopped.
+	authorityStop := make(chan struct{})
+	authority := newJobTerminals(authorityStop, cfg, a, terminals.targets)
+
+	var decides api.JobTerminals
+	if authority != nil {
+		decides = jobTerminals{authority: authority}
+	}
+
+	opts, served, workspaces, err := edgeOptions(cfg, a, plane, steering, getenv, log, decides)
 	if err != nil {
 		return nil, err
 	}
@@ -153,6 +178,20 @@ func serveEdge(ctx context.Context, cfg *config.Config, a *alloc.Allocator, plan
 	// once the person is known to own the workspace.
 	opts.Attach = attach
 
+	// AND A JOB'S, ON THE API'S DECISION, which answers not offered without a node wire once the
+	// person is known to be the one its run's triggering user.
+	var jobAttach *edgeJobAttach
+
+	if authority != nil {
+		jobAttach = &edgeJobAttach{decide: served.JobTerminal, cfg: cfg, jobs: a, book: terminals.book, log: log,
+			base: ctx}
+		if plane != nil {
+			jobAttach.plane = plane
+		}
+
+		opts.JobAttach = jobAttach
+	}
+
 	cdp := edgeBrowserOptions(&opts, cfg, a, plane, log)
 
 	// THE USES IT COULD NOT RECORD, counted where a counter is attached.
@@ -179,6 +218,10 @@ func serveEdge(ctx context.Context, cfg *config.Config, a *alloc.Allocator, plan
 	// stopping rather than outliving the wait.
 	life, stop := context.WithCancel(ctx)
 	attach.base = life
+
+	if jobAttach != nil {
+		jobAttach.base = life
+	}
 
 	if cdp != nil {
 		cdp.base = life
@@ -239,6 +282,13 @@ func serveEdge(ctx context.Context, cfg *config.Config, a *alloc.Allocator, plan
 			defer cancelClosing()
 
 			srv.WaitAttaches(closing)
+
+			// THE AUTHORITY'S READS IN FLIGHT, ended and joined.
+			close(authorityStop)
+
+			if authority != nil {
+				authority.wait()
+			}
 		}()
 
 		if err := httpServer.Serve(limited); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -291,6 +341,7 @@ func edgeBrowserOptions(opts *edge.Options, cfg *config.Config, a *alloc.Allocat
 func edgeOptions(cfg *config.Config, a *alloc.Allocator, plane *nodeplane.Plane, steering Steering,
 	getenv func(string) string,
 	log *slog.Logger,
+	terminals api.JobTerminals,
 ) (edge.Options, *api.API, *edgeWorkspaces, error) {
 	e := cfg.Server.Edge
 	owners, repos := cfg.ServedScope()
@@ -370,6 +421,16 @@ func edgeOptions(cfg *config.Config, a *alloc.Allocator, plane *nodeplane.Plane,
 	// JOBS' LOGS WHERE THEY ARE KEPT AND THE NODE WIRE IS SERVED (#534, ADR-031): a log's text
 	// is on the node that ran its job, and only the plane can ask it.
 	if opt, ok := jobLogsOption(cfg, a, plane); ok {
+		apiOpts = append(apiOpts, opt)
+	}
+
+	// JOBS' TERMINALS WHERE A TIER OFFERS ONE (#533), decided by the SSH gateway's authority.
+	if terminals != nil {
+		apiOpts = append(apiOpts, api.WithJobTerminals(terminals))
+	}
+
+	// THE DEPLOYMENT'S ALERT RULES WHERE IT NAMES SOME (#537), read-only: a mute is an operator's.
+	if opt, ok := alertsOption(cfg, a); ok {
 		apiOpts = append(apiOpts, opt)
 	}
 

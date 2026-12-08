@@ -1226,6 +1226,18 @@ func (p *Provider) start(
 			p.unwindBeforeClone(ctx, j, res))
 	}
 
+	// AND IN THE ROOT RECORD, WHICH OUTLIVES THE JAIL (#1494), before any clone is asked for:
+	// a cleanup that finds the lifecycle record without its jail discards only there. A disk
+	// that names no store is discarded by name, as it always was.
+	root := rootRecord{kind: rootByName}
+	if res.RootStore != "" {
+		root = rootRecord{kind: rootStore, store: res.RootStore}
+	}
+
+	if err := p.recordRoot(spec.Name, root); err != nil {
+		return nil, errors.Join(err, p.unwindBeforeClone(ctx, j, res))
+	}
+
 	cloneStarted := time.Now()
 
 	var device string
@@ -1251,7 +1263,7 @@ func (p *Provider) start(
 				return err
 			}
 
-			return nil
+			return p.recordRoot(spec.Name, rootRecord{kind: rootStore, store: store})
 		}
 		unrecord := func() error {
 			if res.RootStore == first {
@@ -2754,6 +2766,10 @@ func (p *Provider) destroyGuardedBy(ctx context.Context, id string, guard func(j
 	// acting on live compute — and stopping at the first would leave a mapped block
 	// device behind because a network device would not go.
 	//
+	// THE ROOT RECORD SAYS SO BEFORE THE JAIL GOES (#1494): what it held of its store is let
+	// go of above, or was by a Destroy before this one.
+	p.markRootReleased(id)
+
 	// BUT NOT PAST A JAIL THAT WOULD NOT GO (#1284): it still names its uid and its tap, so
 	// its claims are kept for the Destroy that removes it.
 	if err := p.removeJailFn(j); err != nil {
@@ -3215,6 +3231,9 @@ func (p *Provider) unwindBeforeClone(ctx context.Context, j jail, res resources)
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), p.bootWait)
 	defer cancel()
 
+	// NO CLONE WAS ASKED FOR (#1494), so a cleanup after the jail asks no store about one.
+	p.markRootReleased(j.id)
+
 	if err := p.removeJailFn(j); err != nil {
 		return err
 	}
@@ -3357,6 +3376,10 @@ func (p *Provider) unwind(
 	if res.Checkout == "" && res.ForkView == "" {
 		p.markRootDiscarded(j, &res)
 	}
+
+	// ITS ROOT DISK IS LET GO OF ABOVE, WHATEVER ELSE IT NAMES (#1494), and the root record
+	// says so before the jail goes.
+	p.markRootReleased(spec.Name)
 
 	// A JAIL THAT WOULD NOT GO KEEPS ITS CLAIMS (#1284), for the Destroy that removes it.
 	if err := p.removeJailFn(j); err != nil {

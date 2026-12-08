@@ -71,6 +71,7 @@ func documentedRoutes(t *testing.T) []string {
 // the route tables name it by.
 var methodless = map[string][]string{
 	"/api/v1/workspaces/{id}/attach":               {"GET"},
+	"/api/v1/jobs/{lease}/attach":                  {"GET"},
 	"/api/v1/browser/sessions/{id}/cdp":            {"GET"},
 	"/api/v1/browser/sessions/{id}/view":           {"GET"},
 	"/.well-known/oauth-authorization-server":      {"GET"},
