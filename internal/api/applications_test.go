@@ -200,6 +200,7 @@ func TestAKeyIsNobodyOnAPersonsRoutes(t *testing.T) {
 		{http.MethodGet, "/api/v1/jobs", "/api/v1/jobs", ""},
 		{http.MethodGet, "/api/v1/jobs/{lease}", "/api/v1/jobs/" + lease(1), ""},
 		{http.MethodGet, "/api/v1/jobs/stats", "/api/v1/jobs/stats", ""},
+		{http.MethodGet, "/api/v1/alerts", "/api/v1/alerts", ""},
 		{http.MethodGet, "/api/v1/jobs/{lease}/logs", "/api/v1/jobs/" + lease(1) + "/logs", ""},
 		{http.MethodGet, "/api/v1/jobs/{lease}/logs/lines", "/api/v1/jobs/" + lease(1) + "/logs/lines?first=0&last=0", ""},
 		{http.MethodGet, "/api/v1/workspaces", "/api/v1/workspaces", ""},

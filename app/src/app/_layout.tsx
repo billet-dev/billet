@@ -15,6 +15,9 @@ function Nav() {
       <Link href="/jobs" style={styles.link}>
         Jobs
       </Link>
+      <Link href="/alerts" style={styles.link}>
+        Alerts
+      </Link>
       <Link href="/account" style={styles.link}>
         Account
       </Link>

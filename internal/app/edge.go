@@ -429,6 +429,11 @@ func edgeOptions(cfg *config.Config, a *alloc.Allocator, plane *nodeplane.Plane,
 		apiOpts = append(apiOpts, api.WithJobTerminals(terminals))
 	}
 
+	// THE DEPLOYMENT'S ALERT RULES WHERE IT NAMES SOME (#537), read-only: a mute is an operator's.
+	if opt, ok := alertsOption(cfg, a); ok {
+		apiOpts = append(apiOpts, opt)
+	}
+
 	served, err := api.New(&edgeJobs{a: a, priors: newPriorsCache(a)}, workspaces, newEdgeSecrets(cfg, a), apps,
 		time.Now, apiOpts...)
 	if err != nil {
