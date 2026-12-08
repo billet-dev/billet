@@ -226,6 +226,15 @@ func TestAVolumesLoopsAreDetachedAndProvedGone(t *testing.T) {
 		t.Fatal("a listing that could not be read answered none")
 	}
 
+	// A LOOP WHOSE BACKING CANNOT BE READ IS NOT ONE THAT IS NOT OVER IT.
+	h = newLoopHost(t)
+	if err := os.MkdirAll(filepath.Join(h.sys, "loop9", "loop", "backing_file"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.pool(t).DetachLoops(t.Context(), "billet-a"); err == nil {
+		t.Fatal("a loop whose backing could not be read was read as none over the volume")
+	}
+
 	h = newLoopHost(t)
 	h.attach("billet-a", "/dev/dm-7")
 	h.detachErr = errors.New("losetup: permission denied")

@@ -1217,7 +1217,8 @@ func (d *Disk) removeDiscarded(ctx context.Context, pool *thinpool.Pool, v thinp
 	ctx, cancel := context.WithTimeout(ctx, removeBound)
 	defer cancel()
 
-	d.detachLoops(ctx, pool, v.Name)
+	// ITS LOOPS WERE LET GO BY ITS TRIM (prepareTrim); one left anyway holds the volume open,
+	// which the removal's `dmsetup remove` is refused for, until the next pass.
 
 	// THE POOL JUDGED RIGHT BEFORE THE ID, which holds the volume's blocks, goes.
 	judge := func() error { return d.beforeFreeing(ctx, pool, reg) }

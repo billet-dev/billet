@@ -75,6 +75,43 @@ func TestALaunchsLoopIsLetGoBeforeAnythingOfItsVolume(t *testing.T) {
 	}
 }
 
+// A LOOP A CRASH LEFT OVER A DISCARDED VOLUME IS LET GO BY ITS TRIM (#1498): a node that died
+// with a launch's loop attached, its VMM since gone, leaves a loop nothing holds and nobody
+// asked to go; the purge lets it go before it trims, so the volume's blocks are discarded to
+// the drive rather than the volume removed untrimmed.
+func TestALoopACrashLeftIsLetGoByItsVolumesTrim(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+	h.host.sys = t.TempDir()
+	h.disk = h.newDisk().WithDirectLoops()
+
+	if device, err := h.disk.CloneRootRecording(t.Context(), generation, nameA, 0, h.recorder(nameA)); err != nil ||
+		device != "/dev/loop0" {
+		t.Fatalf("the launch was handed %q, %v", device, err)
+	}
+
+	if err := h.disk.DiscardRoot(t.Context(), nameA); err != nil {
+		t.Fatal(err)
+	}
+
+	h.disk = h.newDisk()
+
+	if _, err := h.disk.PurgeTrash(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	h.host.mu.Lock()
+	_, present := h.host.devices[nameA]
+	trimmed := slices.ContainsFunc(h.host.trims, func(s string) bool { return strings.Contains(s, nameA) })
+	h.host.mu.Unlock()
+
+	if present || !trimmed {
+		t.Fatalf("a discarded volume a crash left a loop over stayed (%t) or was removed untrimmed (%t)", present,
+			!trimmed)
+	}
+}
+
 // A LOOP A CRASH LEFT OVER A LAUNCH'S VOLUME IS LET GO BEFORE THE NAME IS LAUNCHED AGAIN (#1498):
 // the record of a launch a crash cut short, with no VMM holding its loop, is removed as ever,
 // its loop detached first, which the kernel's refusal to remove a device held open would
