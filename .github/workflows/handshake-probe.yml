@@ -30,6 +30,8 @@ permissions:
 
 jobs:
   probe:
+    # BILLET'S OWN RUNNERS, which this measures, from this repository alone.
+    if: github.repository == 'billet-dev/billet'
     runs-on: ${{ inputs.runner_label }}
     timeout-minutes: 360
     steps:
