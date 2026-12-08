@@ -239,7 +239,7 @@ func TestTheLimitsAreTheContractsAndAskingIsTheHello(t *testing.T) {
 			response.Header().Get("Content-Type"))
 	}
 	if got, want := strings.TrimSpace(response.Body.String()),
-		`{"schemas":[1,2],"interval_ms":10000,"max_body":65536}`; got != want {
+		`{"schemas":[1,2,3],"interval_ms":10000,"max_body":65536}`; got != want {
 		t.Errorf("the limits are %s, want %s", got, want)
 	}
 
@@ -788,13 +788,14 @@ func TestADecodedBatchIsChargedAtLeastWhatItsTypesTake(t *testing.T) {
 
 	b := guestreport.Batch{
 		AgentVersion: "v1",
+		ProcessIO:    guestreport.ProcessIOThreads,
 		Samples:      make([]guestreport.Sample, 3),
 		Processes:    []guestreport.ProcessSample{{Rows: []guestreport.ProcessRow{{Name: "go"}, {Name: "node"}}}},
 		Steps:        []guestreport.StepMark{{Name: "Build"}},
 		Tests:        []guestreport.SuiteResult{{Name: "unit", Failed: []string{"TestA", "TestBB"}}},
 	}
 
-	want := 2*size(guestreport.Batch{}) + len("v1") + 3*size(guestreport.Sample{}) +
+	want := 2*size(guestreport.Batch{}) + len("v1") + len(guestreport.ProcessIOThreads) + 3*size(guestreport.Sample{}) +
 		size(guestreport.ProcessSample{}) + 2*size(guestreport.ProcessRow{}) + len("go") + len("node") +
 		size(guestreport.StepMark{}) + len("Build") +
 		size(guestreport.SuiteResult{}) + len("unit") + 2*size("") + len("TestA") + len("TestBB")
@@ -1319,5 +1320,43 @@ func TestAGuestReportWithNoCasesNamesNoTests(t *testing.T) {
 	report := takeGuest(t, service, "billet-one")
 	if report.TestsCodec != 0 || report.Tests != nil {
 		t.Errorf("the report names tests %v under codec %d, want none", report.Tests, report.TestsCodec)
+	}
+}
+
+// A REPORT WHOSE BATCHES MEASURED THEIR PROCESSES BY THREADS IS RECORDED SO
+// (guestreport.SchemaThreadIO), and its readers label its rows by it.
+func TestAReportMeasuredByThreadsIsRecordedSo(t *testing.T) {
+	t.Parallel()
+
+	byThreads := func(seq uint64, step string) []byte {
+		t.Helper()
+
+		b, err := guestreport.DecodeBatch(guestBatch(t, seq, step))
+		if err != nil {
+			t.Fatal(err)
+		}
+		// A BATCH OF PROCESS SAMPLES: one of none measured nothing.
+		b.ProcessIO = guestreport.ProcessIOThreads
+		b.Processes = []guestreport.ProcessSample{{AtMillis: b.Samples[0].AtMillis,
+			Rows: []guestreport.ProcessRow{{Name: "go", ProcessUsage: guestreport.ProcessUsage{Procs: 1, CPUTicks: 3}}}}}
+		data, err := guestreport.EncodeBatch(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return data
+	}
+
+	service, clock, token, _ := guestService(t)
+	if got := postBatch(t, service, token, "", byThreads(1, "Build")).Code; got != http.StatusNoContent {
+		t.Fatalf("a batch answered %d, want 204", got)
+	}
+	clock.advance(10 * time.Second)
+	if got := postBatch(t, service, token, guestFinal, byThreads(2, "Test")).Code; got != http.StatusNoContent {
+		t.Fatalf("the final batch answered %d, want 204", got)
+	}
+
+	if report := takeGuest(t, service, "billet-one"); report.Schema != guestreport.SchemaThreadIO {
+		t.Errorf("the report's schema is %d, want %d", report.Schema, guestreport.SchemaThreadIO)
 	}
 }

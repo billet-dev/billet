@@ -352,6 +352,15 @@ func everyField(t *testing.T, v reflect.Value, path string) {
 		}
 	case reflect.String:
 		s := v.String()
+		// HOW A BATCH'S PROCESSES WERE MEASURED is one word, or none for the whole
+		// process's.
+		if strings.HasSuffix(path, ".ProcessIO") {
+			if s != "" && s != ProcessIOThreads {
+				t.Fatalf("accepted %s = %q", path, s)
+			}
+
+			return
+		}
 		if s == "" || len(s) > MaxFailedNameBytes || !utf8.ValidString(s) || strings.IndexFunc(s, unicode.IsControl) >= 0 {
 			t.Fatalf("accepted %s = %q", path, s)
 		}

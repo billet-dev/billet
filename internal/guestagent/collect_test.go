@@ -31,7 +31,7 @@ func TestASampleIsTheGuestTotalsAsProcReportsThem(t *testing.T) {
 	t.Parallel()
 
 	log, _ := discardLog()
-	c := newCollector(watch(t, os.DirFS("testdata/proc")), log)
+	c := wholeCollector(watch(t, os.DirFS("testdata/proc")), log)
 	sampleAt(c, at(0), false)
 
 	if len(c.samples) != 1 || c.samples[0] != fixtureSample {
@@ -84,7 +84,7 @@ func TestAFigureTheAgentCannotReadSendsNoSample(t *testing.T) {
 			tc.change(t, proc, w)
 
 			log, logged := discardLog()
-			c := newCollector(w, log)
+			c := wholeCollector(w, log)
 			sampleAt(c, at(0), false)
 
 			if len(c.samples) != tc.kept {
@@ -105,7 +105,7 @@ func TestASampleThatGoesBackIsNotSent(t *testing.T) {
 
 	proc := fixtureProc(t)
 	log, _ := discardLog()
-	c := newCollector(proc, log)
+	c := wholeCollector(proc, log)
 
 	sampleAt(c, at(time.Second), false)
 	sampleAt(c, at(time.Second), false) // the same instant
@@ -133,7 +133,7 @@ func TestPendingReadingsStopAtABatchsBound(t *testing.T) {
 	t.Parallel()
 
 	log, _ := discardLog()
-	c := newCollector(fixtureProc(t), log)
+	c := wholeCollector(fixtureProc(t), log)
 
 	for i := range guestreport.MaxBatchSamples + 6 {
 		sampleAt(c, at(time.Duration(i)*time.Second), false)
@@ -222,7 +222,7 @@ func TestTheWalkNeverOpensACmdlineOrAnEnviron(t *testing.T) {
 
 	w := watch(t, os.DirFS("testdata/proc"))
 	log, _ := discardLog()
-	c := newCollector(w, log)
+	c := wholeCollector(w, log)
 
 	walkAt(c, at(0), false)
 	walkAt(c, at(2*time.Second), false)
@@ -249,7 +249,7 @@ func TestAProcessSampleIsWhatEachNameDidSinceTheLastWalk(t *testing.T) {
 
 	proc := fixtureProc(t)
 	log, _ := discardLog()
-	c := newCollector(proc, log)
+	c := wholeCollector(proc, log)
 	walkAt(c, at(0), false)
 
 	if len(c.processes) != 0 {
@@ -312,7 +312,7 @@ func TestAnExitedProcessIsResidualAndARefusedOneIsCouldNotTell(t *testing.T) {
 	proc := fixtureProc(t)
 	w := watch(t, proc)
 	log, logged := discardLog()
-	c := newCollector(w, log)
+	c := wholeCollector(w, log)
 	walkAt(c, at(0), false)
 
 	set(t, proc, "812/stat", "812 ", 13, "1930") // +100
@@ -356,7 +356,7 @@ func TestOnlyAKernelThreadGoesWithoutVmRSS(t *testing.T) {
 
 	proc := fixtureProc(t)
 	log, _ := discardLog()
-	c := newCollector(proc, log)
+	c := wholeCollector(proc, log)
 	walkAt(c, at(0), false)
 	walkAt(c, at(2*time.Second), false)
 
@@ -381,7 +381,7 @@ func TestMoreProcessesThanTheBoundAreCouldNotTell(t *testing.T) {
 	}
 
 	log, logged := discardLog()
-	c := newCollector(proc, log)
+	c := wholeCollector(proc, log)
 
 	if _, err := c.pids(); err == nil || !strings.Contains(err.Error(), "more than") {
 		t.Fatalf("listing %d processes answered %v, want could-not-tell", maxProcesses+5, err)
@@ -400,7 +400,7 @@ func TestTheAgentsOwnCPUIsItsSelfStatAndNeverFalls(t *testing.T) {
 	proc := fixtureProc(t)
 	w := watch(t, proc)
 	log, _ := discardLog()
-	c := newCollector(w, log)
+	c := wholeCollector(w, log)
 
 	w.fail["self/stat"] = eacces
 	c.readAgentCPU()
