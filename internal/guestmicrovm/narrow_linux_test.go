@@ -89,8 +89,13 @@ func narrowSelf(ask string) {
 	}
 
 	if err == nil {
+		var report io.Writer = os.Stderr
+		if ask == "no-report" {
+			report = nil
+		}
+
 		env := append(os.Environ(), narrowProbe+"=1")
-		err = NarrowAndExec(cred, keep, path, []string{"probe"}, env, os.Stderr)
+		err = NarrowAndExec(cred, keep, path, []string{"probe"}, env, report)
 	}
 
 	fmt.Println("refused:", errors.Is(err, ErrNarrowRefused))
@@ -392,6 +397,7 @@ func TestANarrowingThatWouldNotHoldIsRefusedBeforeAnythingChanges(t *testing.T) 
 
 	for _, ask := range []string{
 		"root", "root-group", "root-groups", "unset-account", "unset-group", "unset-groups", "setuid", "no-parent",
+		"bad-signal", "no-report",
 	} {
 		child := runNarrowed(t, ask)
 		if child.status != 2 {
@@ -412,18 +418,18 @@ func TestANarrowingThatWouldNotHoldIsRefusedBeforeAnythingChanges(t *testing.T) 
 }
 
 // A NARROWING THAT FAILS PAST ITS FIRST CHANGE ENDS THE PROCESS, 127, with what failed on the
-// writer it was given, and never returns: an exec of nothing, a parent's death signal the kernel
-// refuses, and a parent that is not the one named.
+// writer it was given, and never returns: an exec of nothing, and a parent that is not the one
+// named.
 func TestANarrowingThatFailsAfterAChangeEndsTheProcess(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("run as root, which a narrowing changes")
 	}
 
-	for _, ask := range []string{"bad-exec", "bad-signal", "wrong-parent"} {
+	for ask, failed := range map[string]string{"bad-exec": "narrow: exec:", "wrong-parent": "narrow: the parent is"} {
 		child := runNarrowed(t, ask)
 
-		if child.status != 127 || !strings.HasPrefix(child.stderr, "narrow:") {
-			t.Errorf("%s: ended %d with %q, want 127 with what failed", ask, child.status, child.stderr)
+		if child.status != 127 || !strings.HasPrefix(child.stderr, failed) {
+			t.Errorf("%s: ended %d with %q, want 127 with %q", ask, child.status, child.stderr, failed)
 		}
 
 		if _, returned := child.printed["refused:"]; returned {
@@ -507,7 +513,7 @@ func TestTheFilterRefusesEachDeniedCallAndAllowsTheRest(t *testing.T) {
 		}
 	}
 
-	// A SOCKET IS REFUSED ONLY AS A PACKET SOCKET OR NETFILTER'S OR XFRM'S NETLINK, the netlink ones
+	// A SOCKET IS REFUSED ONLY AS A PACKET OR KEY SOCKET OR NETFILTER'S OR XFRM'S NETLINK, the netlink ones
 	// by their family and their protocol together.
 	for _, c := range []struct {
 		family, protocol, want uint32
@@ -515,12 +521,14 @@ func TestTheFilterRefusesEachDeniedCallAndAllowsTheRest(t *testing.T) {
 		{unix.AF_NETLINK, unix.NETLINK_NETFILTER, eperm},
 		{unix.AF_NETLINK, unix.NETLINK_XFRM, eperm},
 		{unix.AF_PACKET, 0, eperm},
-		{unix.AF_PACKET, unix.NETLINK_ROUTE, eperm},
+		{unix.AF_PACKET, 0x0300, eperm}, // htons(ETH_P_ALL)
+		{unix.AF_KEY, 2, eperm},         // PF_KEY_V2
 		{unix.AF_NETLINK, unix.NETLINK_ROUTE, unix.SECCOMP_RET_ALLOW},
 		{unix.AF_INET, unix.NETLINK_NETFILTER, unix.SECCOMP_RET_ALLOW},
 		// A FAMILY THAT IS A DENIED CALL'S NUMBER: the call's number loaded again, never the
 		// family, before the denied calls are compared.
 		{unix.SYS_KEYCTL, 0, unix.SECCOMP_RET_ALLOW},
+		{unix.AF_NETLINK, unix.SYS_KEYCTL, unix.SECCOMP_RET_ALLOW},
 	} {
 		if got := run(auditArch, unix.SYS_SOCKET, c.family, c.protocol); got != c.want {
 			t.Errorf("socket(%d, _, %d) answered %#x, want %#x", c.family, c.protocol, got, c.want)

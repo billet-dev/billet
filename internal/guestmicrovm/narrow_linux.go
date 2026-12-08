@@ -24,7 +24,8 @@ import (
 // exploits use that no capability guards (bpf, io_uring, userfaultfd). Unshare, chroot, clone and
 // ptrace stay: Chrome's sandbox takes its user-namespace path under ALL (measured 2026-12-07)
 // and its crash handler traces. The kernel's log is the agent's to restrict (dmesg_restrict);
-// denying syslog does not close /dev/kmsg.
+// denying syslog does not close /dev/kmsg. The MicroVM's kernel loads no module (measured
+// 2026-12-07), so a socket's family cannot load one either.
 var deniedSyscalls = []uintptr{
 	unix.SYS_INIT_MODULE, unix.SYS_FINIT_MODULE, unix.SYS_DELETE_MODULE, unix.SYS_KEXEC_LOAD,
 	unix.SYS_KEXEC_FILE_LOAD, unix.SYS_BPF, unix.SYS_PERF_EVENT_OPEN, unix.SYS_KEYCTL, unix.SYS_ADD_KEY,
@@ -82,6 +83,10 @@ var ErrNarrowRefused = errors.New("narrowing refused")
 // execve gives the new program the calling thread's, so every step and the exec run on the thread
 // this locks; the other threads end at the exec.
 func NarrowAndExec(cred Credential, keep []uintptr, path string, argv, env []string, report io.Writer) error {
+	if report == nil {
+		return fmt.Errorf("%w: no writer for a failure", ErrNarrowRefused)
+	}
+
 	if err := refuseNarrowing(cred, keep); err != nil {
 		return err
 	}
@@ -114,6 +119,10 @@ func refuseNarrowing(cred Credential, keep []uintptr) error {
 		if id == 0 || id == unset {
 			return fmt.Errorf("%w: account or group %d", ErrNarrowRefused, id)
 		}
+	}
+
+	if cred.ParentDeath < 0 || cred.ParentDeath > 64 {
+		return fmt.Errorf("%w: signal %d", ErrNarrowRefused, cred.ParentDeath)
 	}
 
 	if cred.ParentDeath != 0 && cred.Parent <= 1 {
@@ -285,10 +294,11 @@ func lastCap() (uintptr, error) {
 }
 
 // seccompFilter is the filter: a call of another architecture (and, on x86_64, of x32) kills
-// the process; a packet socket, a netfilter or xfrm netlink socket (which a user namespace would
-// otherwise give an account with no capability) and a denied call answer EPERM; anything else is
-// allowed. Traffic control, over NETLINK_ROUTE, stays reachable in a user namespace: Chrome
-// needs that protocol, and its sandbox the namespace.
+// the process; a packet or key socket, nf_tables' or xfrm's netlink socket (which a user
+// namespace would otherwise give an account with no capability) and a denied call answer EPERM;
+// anything else is allowed. In a user namespace, traffic control over NETLINK_ROUTE (which Chrome
+// needs, as its sandbox needs the namespace), x_tables through an ordinary socket's options, and
+// SOCK_PACKET's old packet socket with no ring or fanout stay reachable.
 func seccompFilter() []unix.SockFilter {
 	const (
 		ldW   = unix.BPF_LD | unix.BPF_W | unix.BPF_ABS
@@ -317,9 +327,10 @@ func seccompFilter() []unix.SockFilter {
 	}
 
 	f = append(f,
-		unix.SockFilter{Code: jeq, Jt: 0, Jf: 8, K: unix.SYS_SOCKET},
+		unix.SockFilter{Code: jeq, Jt: 0, Jf: 9, K: unix.SYS_SOCKET},
 		unix.SockFilter{Code: ldW, K: arg0},
-		unix.SockFilter{Code: jeq, Jt: 4, Jf: 0, K: unix.AF_PACKET},
+		unix.SockFilter{Code: jeq, Jt: 5, Jf: 0, K: unix.AF_PACKET},
+		unix.SockFilter{Code: jeq, Jt: 4, Jf: 0, K: unix.AF_KEY},
 		unix.SockFilter{Code: jeq, Jt: 0, Jf: 4, K: unix.AF_NETLINK},
 		unix.SockFilter{Code: ldW, K: arg2},
 		unix.SockFilter{Code: jeq, Jt: 1, Jf: 0, K: unix.NETLINK_NETFILTER},
