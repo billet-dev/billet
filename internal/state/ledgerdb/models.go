@@ -277,6 +277,7 @@ type Golden struct {
 	ApplicationDigest string
 	Components        sql.NullString
 	BarrierRevision   int64
+	Rebuild           string
 }
 
 type GoldenCopy struct {
@@ -284,6 +285,27 @@ type GoldenCopy struct {
 	Node      string
 	State     string
 	UpdatedAt string
+}
+
+type GoldenRebuild struct {
+	RepositoryID   int64
+	Scope          string
+	Head           string
+	HeadEtag       string
+	HeadSeenAt     string
+	PollDetail     string
+	QueuedCommit   string
+	QueuedReason   string
+	QueuedAt       string
+	QueuedAgainst  string
+	BuildingGolden string
+	Replaces       string
+	StartedAt      string
+	LastGolden     string
+	LastOutcome    string
+	LastDetail     string
+	LastAt         string
+	FailedHead     string
 }
 
 type IssuedCert struct {

@@ -2855,15 +2855,15 @@ func boolInt(b bool) int64 {
 	return 0
 }
 
-// boundDetail keeps a detail written to the ledger short. Never a guest's words: callers
-// pass billet's own.
+// boundDetail keeps a detail written to the ledger short, cut on a character's boundary so
+// PostgreSQL takes it as text. Never a guest's words: callers pass billet's own.
 func boundDetail(s string) string {
 	const limit = 512
 	if len(s) <= limit {
 		return s
 	}
 
-	return s[:limit]
+	return strings.ToValidUTF8(s[:limit], "")
 }
 
 // carries says the workspace is carrying out req already: asked and in a state

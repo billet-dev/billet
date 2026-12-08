@@ -101,6 +101,10 @@ const maxPolicyResponse = 1 << 20
 // token exchange the caller abandoned. Undecided reads it as could-not-tell.
 var errNoAnswer = errors.New("github: GitHub did not answer in full")
 
+// errResponseTooLarge is an answer longer than its read's bound, which errNoAnswer wraps: never
+// read, and one a caller may tell from any other failure.
+var errResponseTooLarge = errors.New("the response exceeds")
+
 // errNotSent marks a request that could not be built, which drew on no budget.
 var errNotSent = errors.New("github: the request was not sent")
 
@@ -216,6 +220,14 @@ func exchange(ctx context.Context, client *http.Client, request time.Duration, m
 func exchangeAccept(ctx context.Context, client *http.Client, request time.Duration, method, endpoint, bearer string,
 	sent []byte, accept string,
 ) (int, http.Header, []byte, error) {
+	return exchangeBounded(ctx, client, request, method, endpoint, bearer, sent, accept, nil, maxPolicyResponse)
+}
+
+// exchangeBounded is exchangeAccept with headers of its own beside the API's (a conditional
+// read's If-None-Match) and a body read up to limit bytes, past which it is no answer.
+func exchangeBounded(ctx context.Context, client *http.Client, request time.Duration, method, endpoint,
+	bearer string, sent []byte, accept string, extra http.Header, limit int,
+) (int, http.Header, []byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, request)
 	defer cancel()
 
@@ -232,6 +244,12 @@ func exchangeAccept(ctx context.Context, client *http.Client, request time.Durat
 	setAPIHeaders(req)
 	if accept != "" {
 		req.Header.Set("Accept", accept)
+	}
+
+	for name, values := range extra {
+		for _, v := range values {
+			req.Header.Add(name, v)
+		}
 	}
 
 	req.Header.Set("Authorization", "Bearer "+bearer)
@@ -254,7 +272,7 @@ func exchangeAccept(ctx context.Context, client *http.Client, request time.Durat
 	// WHAT ARRIVED IS RETURNED WITH THE ERROR when the body breaks off or runs over:
 	// never an answer to read, but a mint must find a token in it to revoke one that
 	// was issued. A caller that reads a body checks the error first.
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxPolicyResponse+1))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, int64(limit)+1))
 	if err != nil {
 		// A TRAILER THE CLIENT COULD NOT PARSE is quoted in its error, so the
 		// bearer is replaced here as in a transport error.
@@ -262,9 +280,9 @@ func exchangeAccept(ctx context.Context, client *http.Client, request time.Durat
 			withoutBearerText(err, bearer))
 	}
 
-	if len(body) > maxPolicyResponse {
-		return resp.StatusCode, resp.Header, body, fmt.Errorf("%w: the response exceeds %d bytes", errNoAnswer,
-			maxPolicyResponse)
+	if len(body) > limit {
+		return resp.StatusCode, resp.Header, body, fmt.Errorf("%w: %w %d bytes", errNoAnswer, errResponseTooLarge,
+			limit)
 	}
 
 	return resp.StatusCode, resp.Header, body, nil

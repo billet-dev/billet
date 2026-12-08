@@ -198,6 +198,9 @@ type Spec struct {
 	Start    Start              `json:"start"`
 	Services map[string]Service `json:"services"`
 	Network  *Network           `json:"network,omitempty"`
+	// Rebuild is the repository's opt-in to its golden's rebuild on change (#1588), nil for
+	// none: the control plane's alone, outside the canonical encoding (Rebuild.Encode).
+	Rebuild *Rebuild `json:"-"`
 }
 
 // ErrRefused is a declaration the rules refuse; the error it wraps says which rule.
@@ -211,6 +214,7 @@ type file struct {
 	Start    fileStart              `yaml:"start"`
 	Services map[string]fileService `yaml:"services"`
 	Network  *fileNetwork           `yaml:"network"`
+	Rebuild  yaml.Node              `yaml:"rebuild"`
 }
 
 type fileCompose struct {
@@ -434,6 +438,10 @@ func Parse(raw []byte) (Spec, error) {
 
 		s.Network = &Network{Egress: nonNil(f.Network.Egress), PreviewPorts: nonNilPorts(f.Network.PreviewPorts),
 			Level: level, PackageManagers: packages}
+	}
+
+	if s.Rebuild, err = parseRebuild(f.Rebuild); err != nil {
+		return Spec{}, err
 	}
 
 	if err := s.Check(); err != nil {
@@ -680,6 +688,10 @@ func (s Spec) Check() error {
 		if err := checkService(name, s.Services[name]); err != nil {
 			errs = append(errs, err)
 		}
+	}
+
+	if s.Rebuild != nil {
+		errs = append(errs, s.Rebuild.refusals()...)
 	}
 
 	// A FEW REFUSALS SAY WHAT IS WRONG; a thousand say nothing more and cost what they
