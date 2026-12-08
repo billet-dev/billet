@@ -1551,7 +1551,7 @@ func (a *Allocator) ResizeLeaving(
 				"launching", ErrBadTransition, leaseID, lease.Phase)
 		}
 
-		if lease.Provider.RunsOnHost() || !lease.Provider.Valid() || lease.Node == "" {
+		if !lease.Provider.BuysShapes() || !lease.Provider.Valid() || lease.Node == "" {
 			return fmt.Errorf("%w: lease %s is on %q, not a bound node of a backend that buys "+
 				"shapes", ErrWrongProvider, leaseID, lease.Provider)
 		}
@@ -2562,15 +2562,16 @@ func (a *Allocator) RegisterNode(ctx context.Context, reg NodeRegistration) (int
 
 	// A REMOTE BACKEND DECLARES WHAT IT MAY BUY; A HOST-BACKED ONE IS THE MACHINE.
 	//
-	// Keyed on RunsOnHost rather than on `== ec2`, so a second remote backend is
+	// Keyed on BuysShapes rather than on `== ec2`, so a second remote backend is
 	// covered without anybody remembering — which is the same reason RunsOnHost is
-	// an allowlist. Getting this wrong in the permissive direction is the
-	// expensive one: a codebuild node whose shapes were refused registers with no
-	// catalogue, placement then cannot charge the shape it buys, and the lease is
-	// charged the smaller TIER request instead. That is an overcommit on a machine
-	// nobody can inspect.
+	// an allowlist and RunsJobs a denylist. Getting this wrong in the permissive
+	// direction is the expensive one: a codebuild node whose shapes were refused
+	// registers with no catalogue, placement then cannot charge the shape it buys,
+	// and the lease is charged the smaller TIER request instead. That is an
+	// overcommit on a machine nobody can inspect. A lambda-microvm node runs no job,
+	// so it buys no shape and its capacity is what it declares.
 	switch {
-	case !kind.RunsOnHost():
+	case kind.BuysShapes():
 		if errs := config.CheckRemoteShapes(kind, shapes); len(errs) > 0 {
 			return 0, fmt.Errorf("alloc: node %s reported an invalid %s shape catalogue: %w",
 				name, kind, errors.Join(errs...))
@@ -2578,7 +2579,7 @@ func (a *Allocator) RegisterNode(ctx context.Context, reg NodeRegistration) (int
 
 	default:
 		if len(shapes) > 0 {
-			return 0, fmt.Errorf("alloc: node %s runs %s, which runs work on the host itself, "+
+			return 0, fmt.Errorf("alloc: node %s runs %s, which buys no shape for a job, "+
 				"but reported a purchasable shape catalogue", name, kind)
 		}
 	}

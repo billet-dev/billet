@@ -7,7 +7,7 @@ description: "Load when adding a compute backend under internal/provider: the co
 
 A checklist. The contract's rules are in `billet-providers-local` (`references/contract.md`), the AWS rules in `billet-providers-aws`, and the trust rules in `billet-security`.
 
-1. **The kind.** Add it to the closed set of `config.ProviderKind` in `internal/config`, with its validation (which blocks it requires or refuses). Decide `ProviderKind.RunsOnHost()`: a backend whose work runs somewhere else is charged the shape it buys, never the tier's request, and the predicate is what makes that true (`billet-capacity`, `references/leases.md`).
+1. **The kind.** Add it to the closed set of `config.ProviderKind` in `internal/config`, with its validation (which blocks it requires or refuses). Decide its four answers: `RunsOnHost()` (its guests run on this machine), `RunsJobs()` (a tier may name it; only `lambda-microvm` runs none), `BuysShapes()` (derived: a remote backend that runs jobs, charged the shape it buys, never the tier's request, `billet-capacity`, `references/leases.md`) and `HoldsWorkspaceComputes()` (charged workspaces, goldens or browser sessions against what it declares or detects); `TestEachProviderKindsAnswers` holds every kind's four.
 2. **The contract.** Implement `internal/provider`'s interface:
    - `Accepts(trust)` is answered before anything expensive;
    - `List` errors rather than answering short, because reconciliation frees every lease absent from it;

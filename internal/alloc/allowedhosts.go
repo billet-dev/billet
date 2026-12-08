@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/junioryono/billet/internal/application"
+	"github.com/junioryono/billet/internal/config"
 	"github.com/junioryono/billet/internal/state"
 	"github.com/junioryono/billet/internal/state/ledgerdb"
 )
@@ -237,6 +238,28 @@ func (a *Allocator) JudgeSessionAllowedHosts(ctx context.Context, req BrowserSes
 	})
 }
 
+// enforcesHosts says whether a node of provider enforces a browser session's list of allowed
+// hosts at its wire's step: a host that runs its guests itself does, on its own network rules
+// (#1031). A lambda-microvm node does not, until the deployment's gateway carries its sessions'
+// egress (ADR-057), so a listed session is never placed on one.
+func enforcesHosts(provider config.ProviderKind) bool { return provider.RunsOnHost() }
+
+// fitsBackendLife says whether req's session fits in what a node of provider lets one live: a
+// Lambda MicroVM lives at most eight hours, its suspended time counted (ADR-057), which a
+// session's lifetime shares with its start and, when it persists, its save.
+func fitsBackendLife(provider config.ProviderKind, req BrowserSessionRequest) bool {
+	if provider != config.ProviderLambdaMicroVM {
+		return true
+	}
+
+	life := req.Lifetime + req.StartWithin
+	if req.Persist {
+		life += req.SaveTimeout
+	}
+
+	return life <= config.LambdaMicroVMMaxLifetime
+}
+
 // allowedHostsEnforcedTx says whether any live host that runs browser sessions, at a site that
 // offers them, enforces a list of allowed hosts (BrowserHostsWireVersion), whatever room it has.
 func (a *Allocator) allowedHostsEnforcedTx(ctx context.Context, tx querier) (bool, error) {
@@ -251,7 +274,7 @@ func (a *Allocator) allowedHostsEnforcedTx(ctx context.Context, tx querier) (boo
 	}
 
 	for _, n := range nodes {
-		if c, ok := caps[n.name]; ok && c.browsers && n.wire >= BrowserHostsWireVersion && n.provider.RunsOnHost() &&
+		if c, ok := caps[n.name]; ok && c.browsers && n.wire >= BrowserHostsWireVersion && enforcesHosts(n.provider) &&
 			a.browserSiteOffered(n.site) {
 			return true, nil
 		}

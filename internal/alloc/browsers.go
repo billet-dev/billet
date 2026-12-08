@@ -12,6 +12,7 @@ import (
 	"github.com/junioryono/billet/internal/appevent"
 	"github.com/junioryono/billet/internal/application"
 	"github.com/junioryono/billet/internal/browser"
+	"github.com/junioryono/billet/internal/config"
 	"github.com/junioryono/billet/internal/state"
 	"github.com/junioryono/billet/internal/state/ledgerdb"
 	"github.com/junioryono/billet/internal/workspace"
@@ -228,12 +229,26 @@ func (a *Allocator) createSessionTx(ctx context.Context, tx *sql.Tx, req Browser
 				c.store == golden.StoreID && fingerprinted(n.name) && (golden.Shared || present[n.name])
 		}
 
+		// tooLong says a host that could run this golden would have, but for the session's lifetime
+		// with its bounds being past its backend's life.
+		tooLong := false
+
 		node, site, cost, ok, err := a.placeWorkspaceCompute(ctx, tx, golden.VCPU, golden.Memory,
 			func(n nodeRow, c workspaceCaps) bool {
 				could := couldOn(func(node string) bool { return matching[node] }, n, c)
-				enforcing = enforcing || (could && n.wire >= BrowserHostsWireVersion)
+				enforcing = enforcing || (could && enforcesHosts(n.provider) && n.wire >= BrowserHostsWireVersion)
 
-				return could && a.guestAdmits(c) && n.wire >= minWire
+				if !could || !a.guestAdmits(c) || n.wire < minWire || (hosts != nil && !enforcesHosts(n.provider)) {
+					return false
+				}
+
+				if !fitsBackendLife(n.provider, req) {
+					tooLong = true
+
+					return false
+				}
+
+				return true
 			})
 		if err != nil {
 			return err
@@ -250,6 +265,12 @@ func (a *Allocator) createSessionTx(ctx context.Context, tx *sql.Tx, req Browser
 		}) {
 			return fmt.Errorf("%w (%w) for a browser session of golden %s: %s", ErrNoCapacity, ErrGoldenStale,
 				golden.ID, staleGoldenWords(golden))
+		}
+
+		if !ok && tooLong {
+			return fmt.Errorf("%w for a browser session of golden %s: its lifetime of %s, with its start and "+
+				"save bounds, is past the %s a session on %s lives", ErrNoCapacity, golden.ID, req.Lifetime,
+				config.LambdaMicroVMMaxLifetime, config.ProviderLambdaMicroVM)
 		}
 
 		if !ok && hosts != nil && !enforcing {
