@@ -504,34 +504,42 @@
           printf 'step "%s": %s\n' "$1" "${got}"
       }
       taken=$(date -u -d 2026-12-08T02:07:00Z +%s)
+      # FROM NO STATE, which earlier hours, run with no backup directory, left saying none.
+      rm -f "${root}/at80/node-backup.last"
       : >"${MAILLOG}"; : >"${MAILLOG}.body"
-      nbstep "no backup directory mails nothing" $((taken + 3600)) 0 ''
+      nbstep "a missing backup directory is mailed as none" $((taken + 3600)) 1 'none '
+      nbstep "and not again" $((taken + 3600)) 1 'none '
+      mkdir -p "${nbdir}"
+      nbstep "an empty directory younger than a day and the window is quiet" $((taken + 3600)) 1 ' '
       archive 2026-12-08T02-07-00Z taken
-      nbstep "an archive five hours old mails nothing" $((taken + 5 * 3600)) 0 ''
-      nbstep "nor one a day and the window old" $((taken + 26 * 3600)) 0 ''
-      nbstep "one a minute past it is mailed" $((taken + 26 * 3600 + 60)) 1 'stale:2026-12-08T02-07-00Z '
-      grep -q 'newest backup, 2026-12-08T02-07-00Z, is 26.0 hours old' "${MAILLOG}.body"
+      nbstep "an archive five hours old mails nothing" $((taken + 5 * 3600)) 1 ' '
+      nbstep "nor one a day and the window old" $((taken + 27 * 3600)) 1 ' '
+      nbstep "one a minute past it is mailed" $((taken + 27 * 3600 + 60)) 2 'stale:2026-12-08T02-07-00Z '
+      grep -q 'newest backup, 2026-12-08T02-07-00Z, is 27.0 hours old' "${MAILLOG}.body"
       grep -qx "billet node backup on node-1: the newest archive is past a day and the night's window" "${MAILLOG}"
-      nbstep "and not again" $((taken + 30 * 3600)) 1 'stale:2026-12-08T02-07-00Z '
+      nbstep "and not again while it lasts" $((taken + 30 * 3600)) 2 'stale:2026-12-08T02-07-00Z '
       archive 2026-12-09T02-31-00Z next-night
-      nbstep "a fresh archive clears it" $((taken + 25 * 3600)) 1 ' '
-      nbstep "and its own staleness is mailed" $((taken + 52 * 3600)) 2 'stale:2026-12-09T02-31-00Z '
+      nbstep "a fresh archive clears it" $((taken + 25 * 3600)) 2 ' '
+      nbstep "and its own staleness is mailed" $((taken + 52 * 3600)) 3 'stale:2026-12-09T02-31-00Z '
       printf '{' >"${nbdir}/2026-12-09T02-31-00Z/manifest.json"
-      nbstep "an archive whose manifest does not read is none, so the older one is newest" $((taken + 52 * 3600)) 3 'stale:2026-12-08T02-07-00Z '
-      rm -rf "${nbdir}"; mkdir -p "${nbdir}"
-      nbstep "a directory with no archive is mailed as none" $((taken + 52 * 3600)) 4 'none '
+      nbstep "an archive whose manifest does not read is none, so the older one is newest" $((taken + 52 * 3600)) 4 'stale:2026-12-08T02-07-00Z '
+      archive 2026-12-09T02-31-00Z next-night
+      nbstep "an archive dated after the clock is could-not-tell" $((taken + 600)) 5 'future:2026-12-09T02-31-00Z '
+      grep -q 'is dated 24.2 hours after this host.s clock' "${MAILLOG}.body"
+      rm -rf "${nbdir}"; mkdir -p "${nbdir}"; touch -d 2026-12-01T00:00:00Z "${nbdir}"
+      nbstep "a directory past the age with no archive is mailed as none" $((taken + 52 * 3600)) 6 'none '
       rmdir "${nbdir}"; : >"${nbdir}"
-      nbstep "a directory that cannot be read is mailed as that" $((taken + 52 * 3600)) 5 'unreadable '
+      nbstep "a directory that cannot be read is mailed as that" $((taken + 52 * 3600)) 7 'unreadable '
       rm -f "${nbdir}"; archive 2026-12-08T02-07-00Z taken
       touch "${LOCAL}/nodebackupmailfail"
       printf '%s\n' $((taken + 30 * 3600)) >"${LOCAL}/now"
       if sh "${root}/at80.sh" 2>"${LOCAL}/nodebackup.err"; then echo 'a run whose node backup mail failed succeeded' >&2; exit 1; fi
       grep -q 'the node backup mail could not be sent; the next run sends it again' "${LOCAL}/nodebackup.err"
-      if [ "$(nbmails)" != 5 ] || [ "$(nbstate)" != 'unreadable ' ]; then
+      if [ "$(nbmails)" != 7 ] || [ "$(nbstate)" != 'unreadable ' ]; then
           echo "a failed node backup mail published [$(nbstate)] with $(nbmails) mails" >&2; exit 1
       fi
       rm -f "${LOCAL}/nodebackupmailfail"
-      nbstep "so the next run mails it" $((taken + 30 * 3600)) 6 'stale:2026-12-08T02-07-00Z '
+      nbstep "so the next run mails it" $((taken + 30 * 3600)) 8 'stale:2026-12-08T02-07-00Z '
       rm -rf "${nbdir}" "${LOCAL}/now"
       rm -rf "${root}/class/nvme1"
       : >"${MAILLOG}"; : >"${LOCAL}/calls"
@@ -561,7 +569,7 @@
           vars:
             billet_ceph_wear_alert_percent: "{{ item.percent }}"
             billet_effective_config: {node: {state_dir: "{{ billet_wear_root.path }}/node"}}
-            billet_node_backup_timer: true
+            billet_node_backup_timer: "{{ item.name == 'at80' }}"
           loop:
             - {name: at80, percent: 80}
             - {name: disabled, percent: 0}

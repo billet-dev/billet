@@ -621,21 +621,27 @@ trap - EXIT HUP INT TERM
 # billet check says so to whoever runs it, and this mails it. Each archive is read by its
 # own manifest (its created_at), never its directory's name or time. An episode is named
 # by the newest archive's directory, so a stale one is mailed once and again only for
-# another; an archive directory with no archive that reads, or one that cannot be read, is
-# mailed once as that; a fresh archive clears the state. On a host the role gives no node
+# another; an archive directory missing (the role makes it when it enables the timer), or
+# holding no archive that reads once it is past the same age, is mailed once as none; one
+# that cannot be read, or whose newest archive is dated past this host's clock, once as
+# could-not-tell; a fresh archive clears the state. On a host the role gives no node
 # backup, nothing is read.
 node_backup_alert={{ (billet_node_backup_timer | default(false) | bool) | ternary('yes', 'no') }}
 node_backup_dir=/var/lib/billet/node-backups
 node_backup_state=${state_dir}/node-backup.last
 node_backup_marker='# billet node host backup: the episode mailed'
 node_backup_mail_failed=""
-if [ "${node_backup_alert}" = yes ] && [ -e "${node_backup_dir}" ]; then
+if [ "${node_backup_alert}" = yes ]; then
     node_backup_run=$(mktemp -d "${state_dir}/.node-backup.XXXXXXXX")
     trap 'rm -rf "${node_backup_run}"' EXIT
     trap 'rm -rf "${node_backup_run}"; exit 1' HUP INT TERM
     node_backup_status=0
-    # Written: key (stale:<archive>, none, or nothing for a fresh one) and body. Exit 3 for
-    # an archive directory that cannot be read.
+    # Written: key (stale:<archive>, future:<archive>, none, or nothing for a fresh one) and
+    # body. Exit 3 for an archive directory that cannot be read.
+    if [ ! -e "${node_backup_dir}" ] && [ ! -L "${node_backup_dir}" ]; then
+        printf 'none\n' >"${node_backup_run}/key"
+        printf '%s\n' "This node host has no backup directory, ${node_backup_dir}, so it has no backup." >"${node_backup_run}/body"
+    else
     python3 -c '
 import datetime
 import json
@@ -644,10 +650,13 @@ import re
 import sys
 
 root, out, now = sys.argv[1], sys.argv[2], int(sys.argv[3])
-# A DAY AND THE NIGHT'"'"'S WINDOW, as billet check counts it (nodeBackupStale).
-stale = 26 * 3600
+# A DAY AND THE NIGHT'"'"'S WINDOW, as billet check counts it (nodeBackupStale), and how far
+# ahead of this host'"'"'s clock an archive may be dated (nodeBackupSkew).
+stale = 27 * 3600
+skew = 5 * 60
 try:
     names = sorted(os.listdir(root))
+    made = os.stat(root).st_mtime
 except OSError:
     sys.exit(3)
 stamp = re.compile(r"\A([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})\Z")
@@ -677,8 +686,16 @@ for name in names:
 # A NAME IS PRINTABLE ASCII OF A DIRECTORY NAME, so nothing in it ends a line or globs.
 if newest and not re.fullmatch(r"[0-9A-Za-z._:-]{1,128}", newest):
     sys.exit(3)
-if not newest:
+if not newest and now - made <= stale:
+    key, body = "", ""
+elif not newest:
     key, body = "none", "This node host'"'"'s backup directory %s holds no archive that reads.\n" % root
+elif newest_at - now > skew:
+    key = "future:" + newest
+    body = (
+        "Whether this node host has a recent backup cannot be told: its newest archive, %s, is dated %.1f hours "
+        "after this host'"'"'s clock.\n" % (newest, (newest_at - now) / 3600)
+    )
 elif now - newest_at > stale:
     hours = (now - newest_at) / 3600
     key = "stale:" + newest
@@ -693,6 +710,7 @@ for name, text in (("key", key), ("body", body)):
     with open(os.path.join(out, name), "w", encoding="ascii") as f:
         f.write(text + ("" if text.endswith("\n") else "\n"))
 ' "${node_backup_dir}" "${node_backup_run}" "$(date -u +%s)" 2>/dev/null || node_backup_status=$?
+    fi
     if [ "${node_backup_status}" = 0 ]; then
         node_backup_key=$(sed -n 1p "${node_backup_run}/key")
     else
@@ -717,6 +735,7 @@ for name, text in (("key", key), ("body", body)):
             case "${node_backup_key}" in
             stale:*) node_backup_subject="billet node backup on $(hostname): the newest archive is past a day and the night's window" ;;
             none) node_backup_subject="billet node backup on $(hostname): no archive" ;;
+            future:*) node_backup_subject="billet node backup on $(hostname): the newest archive is dated after this host's clock" ;;
             *) node_backup_subject="billet node backup on $(hostname): whether a recent archive exists cannot be told" ;;
             esac
             if ! timeout -k 10 120 mail -r {{ billet_alert_from | quote }} -s "${node_backup_subject}" {{ billet_alert_email | quote }} <"${node_backup_run}/body"; then

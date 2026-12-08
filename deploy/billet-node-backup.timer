@@ -10,9 +10,9 @@ Description=billet node host backup, nightly
 Documentation=https://billet.readthedocs.io/en/latest/operating/losing-a-node-system-drive.html
 
 [Timer]
-# A SLOT EVERY HALF HOUR OF THE WINDOW, and the service skips while an archive under 20 h
-# old is there (--unless-newer-than), so a host up at any time in the window backs up once
-# that night whatever started its timer. One calendar time a night did not: a timer
+# A SLOT EVERY HALF HOUR OF THE WINDOW, and the service skips while an archive under 4 h
+# old is there (--unless-newer-than), so a host up at any slot from 02:00 to 04:30 backs up
+# once that night whatever started its timer. One calendar time a night did not: a timer
 # started after it, by a boot or a converge's restart of the timer, next fires the night
 # after, whatever delay it draws (systemd 255, measured on 2026-12-08; #1696, whose host
 # missed 12-07's night after a 02:00 reboot and a converge at 04:26).
@@ -21,7 +21,7 @@ RandomizedDelaySec=25min
 
 # A MISSED NIGHT IS NOT CAUGHT UP OUTSIDE THE WINDOW, deliberately unlike the control
 # plane's backup: a catch-up would stop the monitor at whatever hour the host came back.
-# `billet check` warns once the newest archive is past a day and the window (26 h), and
+# `billet check` warns once the newest archive is past a day and the window (27 h), and
 # the host role's health alert mails it.
 Persistent=false
 

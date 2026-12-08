@@ -2,8 +2,6 @@ package host
 
 import (
 	"bytes"
-	"errors"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -12,12 +10,13 @@ import (
 	"time"
 
 	"github.com/junioryono/billet/internal/cli"
+	"github.com/junioryono/billet/internal/config"
 	"github.com/junioryono/billet/internal/hostarchive"
 )
 
 // THE CHECK SAYS HOW OLD THE NEWEST ARCHIVE IS, warns past a day and the night's window
-// (26 h, #1696), says when there is none, and says nothing on a host with no packaged
-// directory.
+// (27 h, #1696), cannot tell for one dated past this host's clock, says when there is none,
+// and says nothing on a host with no packaged directory.
 func TestTheCheckSaysHowOldTheNodeHostsBackupIs(t *testing.T) {
 	asRoot(t)
 
@@ -37,10 +36,12 @@ func TestTheCheckSaysHowOldTheNodeHostsBackupIs(t *testing.T) {
 		want string
 	}{
 		{"fresh", dir, taken.Add(5 * time.Hour), "node bkp newest archive one, 5h0m0s old\n"},
-		{"a day and the window", dir, taken.Add(26 * time.Hour), "node bkp newest archive one, 26h0m0s old\n"},
-		{"stale", dir, taken.Add(26*time.Hour + time.Minute), "node bkp newest archive one is 26h1m0s old, past " +
+		{"a day and the window", dir, taken.Add(27 * time.Hour), "node bkp newest archive one, 27h0m0s old\n"},
+		{"stale", dir, taken.Add(27*time.Hour + time.Minute), "node bkp newest archive one is 27h1m0s old, past " +
 			"a day and the night's window; the host missed a night's backup, or billet-node-backup.timer " +
 			"stopped firing\n"},
+		{"dated ahead of the clock", dir, taken.Add(-10 * time.Minute), "node bkp UNCHECKED: newest archive one " +
+			"is dated 10m0s after this host's clock\n"},
 		{"none", f.paths.etcCeph, taken, "node bkp no archive under " + f.paths.etcCeph +
 			"; the node's host has no backup\n"},
 		{"no directory", filepath.Join(f.root, "absent"), taken, ""},
@@ -83,8 +84,9 @@ func TestOnlyTheClustersUnitsAreTaken(t *testing.T) {
 
 // A RUN THE NIGHT ALREADY TOOK IS NOT TAKEN AGAIN (#1696): the timer asks at every slot of
 // the night's window, and --unless-newer-than skips while an archive within it is beside
-// --out, before the monitor is touched; past it, or with nothing beside --out that reads as
-// an archive, the run goes on.
+// --out, before the monitor is touched. It is no such archive, and the run goes on, past
+// the bound, dated past this host's clock, not verifying whole, or not held by the bucket
+// the configuration names; and a negative bound is refused.
 func TestANodeBackupUnlessNewerThanSkipsANightsSecondRun(t *testing.T) {
 	asRoot(t)
 
@@ -92,58 +94,130 @@ func TestANodeBackupUnlessNewerThanSkipsANightsSecondRun(t *testing.T) {
 	dir := filepath.Join(f.root, "node-backups")
 	taken := time.Date(2026, 12, 8, 2, 7, 0, 0, time.UTC)
 
-	if err := runNodeBackup(t.Context(), cli.Env{Stdout: &bytes.Buffer{}}, nodeBackupOptions{configPath: f.config,
-		out: filepath.Join(dir, "first"), noUpload: true}, f.paths, f.ceph, func() time.Time { return taken }); err != nil {
-		t.Fatal(err)
+	run := func(name string, at time.Time) string {
+		t.Helper()
+
+		var out bytes.Buffer
+
+		if err := runNodeBackup(t.Context(), cli.Env{Stdout: &out}, nodeBackupOptions{configPath: f.config,
+			out: filepath.Join(dir, name), noUpload: true, unlessNewerThan: 4 * time.Hour}, f.paths, f.ceph,
+			func() time.Time { return at }); err != nil {
+			t.Fatal(err)
+		}
+
+		return out.String()
 	}
+
+	took := func(name string) bool {
+		_, err := os.Stat(filepath.Join(dir, name))
+
+		return err == nil
+	}
+
+	run("first", taken)
 
 	f.ceph.calls = nil
 
-	var out bytes.Buffer
-
-	if err := runNodeBackup(t.Context(), cli.Env{Stdout: &out}, nodeBackupOptions{configPath: f.config,
-		out: filepath.Join(dir, "second"), noUpload: true, unlessNewerThan: 20 * time.Hour}, f.paths, f.ceph,
-		func() time.Time { return taken.Add(30 * time.Minute) }); err != nil {
-		t.Fatal(err)
+	if out := run("second", taken.Add(30*time.Minute)); out != "skip     newest archive first is 30m0s old, within "+
+		"--unless-newer-than 4h0m0s\n" || took("second") || len(f.ceph.calls) != 0 {
+		t.Errorf("a second run in the night said %q, took %t and asked %v", out, took("second"), f.ceph.calls)
 	}
 
-	if want := "skip     newest archive first is 30m0s old, within --unless-newer-than 20h0m0s\n"; out.String() != want {
-		t.Errorf("a second run in the night said %q, want %q", out.String(), want)
-	}
-
-	if _, err := os.Stat(filepath.Join(dir, "second")); !errors.Is(err, fs.ErrNotExist) || len(f.ceph.calls) != 0 {
-		t.Errorf("a skipped run wrote %v or asked %v", err, f.ceph.calls)
+	// DATED PAST THIS HOST'S CLOCK: could not tell, so the run goes on.
+	if out := run("behind", taken.Add(-time.Hour)); !took("behind") ||
+		!strings.Contains(out, "newest archive first is dated 1h0m0s after this host's clock; taking one") {
+		t.Errorf("a run behind its newest archive's date took %t and said %q", took("behind"), out)
 	}
 
 	// THE NEXT NIGHT, past the bound, the run is taken.
-	if err := runNodeBackup(t.Context(), cli.Env{Stdout: &bytes.Buffer{}}, nodeBackupOptions{configPath: f.config,
-		out: filepath.Join(dir, "next"), noUpload: true, unlessNewerThan: 20 * time.Hour}, f.paths, f.ceph,
-		func() time.Time { return taken.Add(24 * time.Hour) }); err != nil {
+	run("next", taken.Add(24*time.Hour))
+
+	if !took("next") {
+		t.Error("the next night's run took no archive")
+	}
+
+	// AN ARCHIVE THAT DOES NOT VERIFY is none: its group's first part made empty.
+	parts, err := filepath.Glob(filepath.Join(dir, "next", "*.tar.gz.000"))
+	if err != nil || len(parts) == 0 {
+		t.Fatalf("the archive's parts: %v %v", parts, err)
+	}
+
+	if err := os.Truncate(parts[0], 0); err != nil {
 		t.Fatal(err)
 	}
 
-	if _, err := hostarchive.ReadManifest(filepath.Join(dir, "next")); err != nil {
-		t.Errorf("the next night's run took no archive: %v", err)
+	if out := run("again", taken.Add(24*time.Hour+30*time.Minute)); !took("again") ||
+		!strings.Contains(out, "newest archive next does not verify") {
+		t.Errorf("a run beside an archive that does not verify took %t and said %q", took("again"), out)
 	}
 
-	// AN ARCHIVE WHOSE MANIFEST DOES NOT READ IS NONE: the run goes on.
-	other := filepath.Join(f.root, "other-backups")
-	if err := os.MkdirAll(filepath.Join(other, "broken"), 0o700); err != nil {
+	// A NEGATIVE BOUND IS NO BOUND, and refused.
+	if err := NodeBackup(t.Context(), cli.Env{Stdout: &bytes.Buffer{}}, []string{"--out", filepath.Join(dir, "x"),
+		"--unless-newer-than", "-1h"}); err == nil || !strings.Contains(err.Error(), "zero or more") {
+		t.Errorf("a negative bound answered %v", err)
+	}
+}
+
+// A NIGHT'S ARCHIVE THE BUCKET DOES NOT HOLD IS RETAKEN (#1696): where the configuration
+// names a bucket, a skip needs the bucket to hold the newest archive, asked as the prune
+// asks, since nothing uploads an archive whose upload failed; once the bucket holds it,
+// the next slot skips.
+func TestANodeBackupUnlessNewerThanNeedsTheBucketToHoldIt(t *testing.T) {
+	asRoot(t)
+
+	f := newCephHostFixture(t)
+	dir := filepath.Join(f.root, "node-backups")
+	taken := time.Date(2026, 12, 8, 2, 7, 0, 0, time.UTC)
+
+	body, err := os.ReadFile(f.config)
+	if err != nil {
 		t.Fatal(err)
 	}
 
-	if err := os.WriteFile(filepath.Join(other, "broken", hostarchive.EntryManifest), []byte("{"), 0o600); err != nil {
+	withBucket := filepath.Join(f.root, "with-bucket.yaml")
+	if err := os.WriteFile(withBucket, append(body, []byte("backup:\n  s3:\n    bucket: billet-backups\n"+
+		"    region: us-west-2\n")...), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
-	if err := runNodeBackup(t.Context(), cli.Env{Stdout: &bytes.Buffer{}}, nodeBackupOptions{configPath: f.config,
-		out: filepath.Join(other, "taken"), noUpload: true, unlessNewerThan: 20 * time.Hour}, f.paths, f.ceph,
-		func() time.Time { return taken }); err != nil {
-		t.Fatal(err)
+	store := &fakeHostStore{objects: map[string][]byte{}, when: map[string]time.Time{}}
+
+	saved := openNodeArchiveStore
+	openNodeArchiveStore = func(cfg *config.Config, _ nodeDirs) (archiveStore, bool, error) {
+		return store, cfg.Backup != nil, nil
 	}
 
-	if _, err := hostarchive.ReadManifest(filepath.Join(other, "taken")); err != nil {
-		t.Errorf("a run beside an unreadable archive took none: %v", err)
+	t.Cleanup(func() { openNodeArchiveStore = saved })
+
+	run := func(name string, at time.Time, noUpload bool) string {
+		t.Helper()
+
+		var out bytes.Buffer
+
+		if err := runNodeBackup(t.Context(), cli.Env{Stdout: &out}, nodeBackupOptions{configPath: withBucket,
+			out: filepath.Join(dir, name), noUpload: noUpload, unlessNewerThan: 4 * time.Hour}, f.paths, f.ceph,
+			func() time.Time { return at }); err != nil {
+			t.Fatal(err)
+		}
+
+		return out.String()
+	}
+
+	// TAKEN, NOT UPLOADED: the next slot asks the bucket, which does not hold it.
+	run("first", taken, true)
+
+	if out := run("second", taken.Add(30*time.Minute), false); !strings.Contains(out,
+		"the bucket does not hold newest archive first") {
+		t.Errorf("a slot after an archive the bucket does not hold said %q", out)
+	}
+
+	if _, err := os.Stat(filepath.Join(dir, "second")); err != nil {
+		t.Errorf("the slot took no archive: %v", err)
+	}
+
+	// NOW HELD: the next slot skips.
+	if out := run("third", taken.Add(time.Hour), false); !strings.HasPrefix(out, "skip     newest archive second") {
+		t.Errorf("a slot after an archive the bucket holds said %q", out)
 	}
 }
 
@@ -192,6 +266,12 @@ func TestTheNodeBackupFixturesAreTheCommandsManifests(t *testing.T) {
 		out = regexp.MustCompile(`"size": \d+`).ReplaceAllString(out, `"size": 0`)
 		out = regexp.MustCompile(`"deployment": "[0-9a-f]{32}"`).ReplaceAllString(out,
 			`"deployment": "00000000000000000000000000000000"`)
+
+		// AND WHO OWNS EACH FILE, AND ITS MODE, which the account and umask a test runs
+		// under decide.
+		out = regexp.MustCompile(`"(uid|gid)": \d+`).ReplaceAllString(out, `"$1": 0`)
+		out = regexp.MustCompile(`"(user|group)": "[^"]*"`).ReplaceAllString(out, `"$1": "root"`)
+		out = regexp.MustCompile(`"mode": \d+`).ReplaceAllString(out, `"mode": 0`)
 
 		compareFixture(t, "node-backup", name, out)
 	}

@@ -344,7 +344,7 @@ func TestTheNodeBackupUnitRunsAsRootInItsWindow(t *testing.T) {
 		"\nStateDirectory=billet/node-backups\n",
 		"\nStateDirectoryMode=0700\n",
 		"\nEnvironmentFile=-/etc/billet/backup.env\n",
-		"/usr/bin/billet node backup --config /etc/billet/billet.yaml --unless-newer-than 20h --out " +
+		"/usr/bin/billet node backup --config /etc/billet/billet.yaml --unless-newer-than 4h --out " +
 			"/var/lib/billet/node-backups/",
 	} {
 		if !strings.Contains(deploy.NodeBackupUnit, want) {
