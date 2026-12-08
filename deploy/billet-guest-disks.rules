@@ -1,0 +1,27 @@
+# What a guest writes is never read by the host's udev (#1719).
+#
+# A job's root disk on the root pool (a dm-thin volume billet names billet-*), a loop with
+# direct I/O over one, and an RBD device (a cache volume or a workspace's) hold what a guest
+# wrote. Probed by blkid, a guest would choose the host's /dev/disk/by-uuid and by-label links
+# (measured on 2026-12-08: an ext4 a guest wrote took its UUID's link), and LVM and md would
+# read and activate metadata it chose (a volume group written into a root was activated through
+# a loop over it). So none of these devices is probed, linked or activated: blkid never runs on
+# them, and LVM's, md's and udisks' rules pass them by.
+#
+# Ordered after lvm2's 55-dm.rules, which sets DM_NAME, and before 60-persistent-storage*.rules,
+# which run blkid.
+
+ACTION=="remove", GOTO="billet_guest_disks_end"
+SUBSYSTEM!="block", GOTO="billet_guest_disks_end"
+
+# A device-mapper device billet named: a root disk's volume, the pool, or an origin's.
+KERNEL=="dm-*", ENV{DM_NAME}=="billet-*", ENV{DM_UDEV_DISABLE_DISK_RULES_FLAG}="1", ENV{DM_UDEV_DISABLE_OTHER_RULES_FLAG}="1", ENV{UDISKS_IGNORE}="1", GOTO="billet_guest_disks_end"
+
+# An RBD device, and its partitions: every RBD device on a billet node is billet's.
+KERNEL=="rbd*", ENV{UDEV_DISABLE_PERSISTENT_STORAGE_RULES_FLAG}="1", ENV{DM_UDEV_DISABLE_OTHER_RULES_FLAG}="1", ENV{UDISKS_IGNORE}="1", GOTO="billet_guest_disks_end"
+
+# A loop over a device-mapper device billet named, read through the kernel's own record of its
+# backing (/dev/dm-<n>) and that device's name.
+KERNEL=="loop*", ATTR{loop/backing_file}=="/dev/dm-*", PROGRAM=="/bin/sh -c 'cat /sys/block/$${1##*/}/dm/name' billet-guest-disks $attr{loop/backing_file}", RESULT=="billet-*", ENV{UDEV_DISABLE_PERSISTENT_STORAGE_RULES_FLAG}="1", ENV{DM_UDEV_DISABLE_OTHER_RULES_FLAG}="1", ENV{UDISKS_IGNORE}="1"
+
+LABEL="billet_guest_disks_end"

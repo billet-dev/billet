@@ -132,6 +132,19 @@ const (
 	TmpfilesRolePath = "/etc/tmpfiles.d/billet.conf"
 )
 
+// GuestDisksRules is the udev rule the package installs at GuestDisksRulesPath (and the
+// Ansible host role renders byte for byte at GuestDisksRulesRolePath), so that what a guest
+// writes to its root disk, a loop over one or an RBD device is never probed by blkid, linked
+// under /dev/disk, or activated by LVM or md on the host (#1719).
+//
+//go:embed billet-guest-disks.rules
+var GuestDisksRules string
+
+const (
+	GuestDisksRulesPath     = "/usr/lib/udev/rules.d/59-billet-guest-disks.rules"
+	GuestDisksRulesRolePath = "/etc/udev/rules.d/59-billet-guest-disks.rules"
+)
+
 // NeedrestartDropIn is the needrestart configuration the package installs at
 // NeedrestartDropInPath (and the Ansible host role renders byte for byte), so
 // that an unattended library upgrade never restarts a billet service: a

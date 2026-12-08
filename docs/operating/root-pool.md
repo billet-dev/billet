@@ -33,6 +33,10 @@ Firecracker opens a job's root without direct I/O, so the guest's writes reach t
 
 **Refused for now** ([#1719](https://github.com/billet-dev/billet/issues/1719)): measured on 2026-12-08, the host's LVM activates a volume group a guest wrote into its root as soon as a loop is attached over the volume, so an untrusted job could make device-mapper devices on the host and keep its volume from the purge. The configuration refuses `direct_loops: true` until the host role and the node keep the host's LVM and md from scanning what guests write.
 
+## What a guest writes stays out of the host's storage tools
+
+A root disk, a loop over one and an RBD device hold what a guest wrote, and the host's udev would read them: blkid would give a filesystem a guest made `/dev/disk/by-uuid` and `by-label` links of the guest's choosing (on the reference node fstab mounts `/boot/efi` by such a name), and md and LVM would assemble or activate metadata a guest wrote (measured on 2026-12-08: an md superblock written into a root's volume was assembled as an array on the host). The package and the host role install `59-billet-guest-disks.rules`, which keeps every device billet names, every RBD device and every loop over a billet volume from blkid, the `/dev/disk` links, LVM's and md's activation and udisks ([#1719](https://github.com/billet-dev/billet/issues/1719)). The role reloads udev and replays a change event to those devices whenever the rule changes. `pvs` and other tools that scan devices themselves still read them until #1719's LVM filter lands.
+
 ## Rolling it out with the host role
 
 The host role gives a node its pool when the inventory names the drive, and never otherwise:

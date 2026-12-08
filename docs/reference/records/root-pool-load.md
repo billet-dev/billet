@@ -88,3 +88,17 @@ Firecracker opens a root without direct I/O, so its writes reach the volume as t
 | random 4 KiB | loop | 10.3 | 5.22 | 20.1 s | 45.0 s | 225 / 1 MiB |
 
 A job's volume writes what it maps, which is the sequential case; `node.firecracker.root_pool.direct_loops` hands each guest such a loop ([ADR-033](../decisions/adr-033-root-disks-on-a-local-thin-pool.md)'s amendment of 2026-12-08). What it does on the reference node, its factor, launch times, the host's memory and its CPU per job, is to be read in a canary before it is the default, once [#1719](https://github.com/billet-dev/billet/issues/1719) lets the setting be turned on. Two things to read apart in that canary: a root handed out as a loop is one the provider can tell its filesystem already fills (`ext4FillsDevice` asks only of a device directly under `/dev`), so such a launch skips a `resize2fs` the volume ran for nothing; and with loops each job's `io.stat` counts a root write at the loop, the volume, the pool and the drive until #1718's reader counts each stack once (measured on billet-testenv by #1718's own test, 2026-12-08).
+
+## 2026-12-08: what the host's udev made of what guests wrote
+
+Measured on billet-testenv (systemd 255, lvm2 2.03.16, mdadm 4.3) with device-mapper devices named as billet names root volumes, each holding what a guest would write, and read only on the reference node. Without `59-billet-guest-disks.rules` ([#1719](https://github.com/billet-dev/billet/issues/1719)):
+
+| What the guest wrote | What the host made of it |
+|---|---|
+| an ext4 with a UUID and label of its choosing | `/dev/disk/by-uuid/<its uuid>` and `/dev/disk/by-label/<its label>` links to its volume, and to a loop over it |
+| an md superblock | an md array assembled on the host from the bare volume |
+| an LVM volume group | seen by `pvs`; activated through a loop over the volume |
+
+On the reference node at 11:05 UTC every mapped RBD device carried blkid's filesystem UUID and a `by-uuid` link, and `/etc/fstab` mounts `/boot/efi` by `/dev/disk/by-uuid/82C2-E35C`: a guest that wrote a FAT filesystem of that volume ID would hold a link of that name, which a remount, a `mount -a` or a package script's unmount and mount of `/boot/efi` would resolve. `/` is named by md's own array UUID, the kernel's `root=` is resolved in the initramfs before billet runs, and swap is a file. At 11:17 UTC the node held no md array but its own `md0`.
+
+With the rule installed, none of the three was made, on a change event, an add event (the boot's coldplug), a loop's attach, add and change, or a fresh guest write; `pvs` still read the volume group, which #1719's LVM filter closes.
