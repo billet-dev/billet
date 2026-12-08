@@ -275,16 +275,8 @@ func (r *Requests) Start(ctx context.Context, req StartRequest) (browser.Session
 // reason is the answer, never the no room each wrapped.
 func walkAnswer(err error, tried []error) error {
 	if errors.Is(err, alloc.ErrNoCapacity) {
-		if stale := staleByAll(tried); stale != nil {
-			return stale
-		}
-
-		if notEnforced := enforcedByNone(tried); notEnforced != nil {
-			return notEnforced
-		}
-
-		if tooLong := lastsPastAll(tried); tooLong != nil {
-			return tooLong
+		if permanent := permanentAnswer(tried); permanent != nil {
+			return permanent
 		}
 	}
 
@@ -295,6 +287,63 @@ func walkAnswer(err error, tried []error) error {
 	}
 
 	return err
+}
+
+// ErrNoGoldenFits is a session's start whose every golden refused it for a reason no moment
+// changes, the reasons not all one (#1726): one stale and one too long, say. No retry starts
+// it, so it is never the no room each reason wrapped; it wraps each reason it met
+// (alloc.ErrGoldenStale, alloc.ErrNoEnforcingHost, alloc.ErrPastBackendLife) and nothing else.
+var ErrNoGoldenFits = errors.New("browserctl: no golden can run this session, each for a reason no retry changes")
+
+// permanentAnswer is a walk's answer when every golden it tried refused it for a reason no
+// moment changes: that reason when they share one, else ErrNoGoldenFits. nil when any golden
+// was tried for room alone, or none was tried.
+func permanentAnswer(tried []error) error {
+	if stale := staleByAll(tried); stale != nil {
+		return stale
+	}
+
+	if notEnforced := enforcedByNone(tried); notEnforced != nil {
+		return notEnforced
+	}
+
+	if tooLong := lastsPastAll(tried); tooLong != nil {
+		return tooLong
+	}
+
+	return fitsNone(tried)
+}
+
+// fitsNone is ErrNoGoldenFits when every golden tried answered one of the reasons no moment
+// changes, wrapping each reason it met once and keeping each golden's answer as words, never as
+// the no room it wrapped. nil when any golden was tried for room alone, or none was tried.
+func fitsNone(tried []error) error {
+	if len(tried) == 0 {
+		return nil
+	}
+
+	var met []error
+
+	for _, err := range tried {
+		var reason error
+
+		switch {
+		case errors.Is(err, alloc.ErrGoldenStale):
+			reason = alloc.ErrGoldenStale
+		case errors.Is(err, alloc.ErrNoEnforcingHost):
+			reason = alloc.ErrNoEnforcingHost
+		case errors.Is(err, alloc.ErrPastBackendLife):
+			reason = alloc.ErrPastBackendLife
+		default:
+			return nil
+		}
+
+		if !slices.Contains(met, reason) {
+			met = append(met, reason)
+		}
+	}
+
+	return fmt.Errorf("%w: %w: %s", ErrNoGoldenFits, errors.Join(met...), errors.Join(tried...).Error())
 }
 
 // staleByAll is a session's answer when every golden it tried is one no host can restore any more
