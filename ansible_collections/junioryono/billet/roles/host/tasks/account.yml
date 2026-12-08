@@ -573,7 +573,7 @@
     - billet_node_should_run
     - not ansible_check_mode
     - not billet_binary_upgrade | default(false)
-    - billet_node_config_changed | default(true) | bool
+    - ([billet_node_config_changed | default(none), true] | reject('none') | first) | bool
 
 # A NODE THIS CONVERGE CHANGES OR RENDERS AWAY OWES ITS DRAIN, recorded where
 # the record is before the configuration changes: once it names no node, only
@@ -590,7 +590,7 @@
   become: true
   when:
     - billet_previous_config.get('node') is mapping
-    - billet_effective_config.get('node') is not mapping or billet_node_config_changed | default(billet_config_preview.changed | default(false)) | bool
+    - billet_effective_config.get('node') is not mapping or ([billet_node_config_changed | default(none), billet_config_preview.changed | default(false)] | reject('none') | first) | bool
     - not ansible_check_mode
     - not billet_node_prepare_only | default(false) | bool
 
