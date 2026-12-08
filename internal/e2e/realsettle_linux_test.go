@@ -30,6 +30,8 @@ const (
 // settleContext is a bound of d of a cleanup's own, from the test's values but not its end,
 // which comes before any cleanup runs.
 func settleContext(t *testing.T, d time.Duration) (context.Context, context.CancelFunc) {
+	t.Helper()
+
 	return context.WithTimeout(context.WithoutCancel(t.Context()), d)
 }
 
