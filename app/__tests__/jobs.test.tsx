@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { answer, newApi } from "../src/api/client";
 import { durationWords, runUrl, stateWord, windowOf, workflowOf } from "../src/jobs/words";
 import { caseTime, JobScreen } from "../src/screens/jobscreen";
-import { JobsScreen, pageSize } from "../src/screens/jobs";
+import { JobsScreen, livePeriod, pageSize } from "../src/screens/jobs";
 import { aJob, aJobRecord } from "./fixtures";
 
 const now = new Date("2026-12-07T12:00:00.250Z");
@@ -132,17 +132,25 @@ describe("the jobs list", () => {
     expect(cp.asked[2]!.searchParams.get("since")).toBe("2026-11-07T12:00:00Z");
     expect(cp.asked[2]!.searchParams.get("repository")).toBe("acme/web");
 
+    // A FIELD LEFT CHANGED APPLIES IT.
+    await fireEvent.changeText(screen.getByLabelText("Workflow"), "acme/web/.github/workflows/ci.yml");
+    await fireEvent(screen.getByLabelText("Workflow"), "blur");
+    await settle();
+    expect(cp.asked).toHaveLength(4);
+    expect(cp.asked[3]!.searchParams.get("workflow")).toBe("acme/web/.github/workflows/ci.yml");
+
     // A FIELD LEFT AS IT WAS APPLIED ASKS NOTHING AGAIN.
     await fireEvent(screen.getByLabelText("Repository"), "blur");
     await settle();
-    expect(cp.asked).toHaveLength(3);
+    expect(cp.asked).toHaveLength(4);
 
     // CLEAR ASKS FOR EVERY JOB OF THE WINDOW AGAIN.
     await fireEvent.press(screen.getByText("Clear"));
     await settle();
-    expect(cp.asked).toHaveLength(4);
-    expect(cp.asked[3]!.searchParams.has("repository")).toBe(false);
-    expect(cp.asked[3]!.searchParams.get("since")).toBe("2026-11-30T12:00:00Z");
+    expect(cp.asked).toHaveLength(5);
+    expect(cp.asked[4]!.searchParams.has("repository")).toBe(false);
+    expect(cp.asked[4]!.searchParams.has("workflow")).toBe(false);
+    expect(cp.asked[4]!.searchParams.get("since")).toBe("2026-11-30T12:00:00Z");
   });
 
   it("reads further by the cursor over the same window, and says a short page with a cursor may not be all", async () => {
@@ -240,6 +248,62 @@ describe("the jobs list", () => {
     await screen.findByText("4 jobs");
     expect(screen.getByText("in 7d")).toBeTruthy();
     expect(screen.queryByText("Counting…")).toBeNull();
+  });
+
+  it("reads its newest page again every 30 s over the window moved on to now, and its counts every minute", async () => {
+    jest.useFakeTimers();
+    try {
+      let t = now;
+      const cp = aControlPlane();
+      cp.stage(list, 200, { jobs: [aJob({ job_name: "first" })], next_cursor: "" });
+      await render(<JobsScreen api={cp.api} ask={(c) => answer(c)} now={() => t} />);
+      await screen.findByText("first");
+      expect(screen.getByText("Live")).toBeTruthy();
+      expect(cp.asked).toHaveLength(1);
+      expect(cp.counted).toHaveLength(1);
+
+      t = new Date(now.getTime() + 30_000);
+      await act(async () => {
+        jest.advanceTimersByTime(livePeriod);
+      });
+      expect(cp.asked).toHaveLength(2);
+      expect(cp.asked[1]!.searchParams.get("until")).toBe("2026-12-07T12:00:30Z");
+      expect(cp.asked[1]!.searchParams.get("since")).toBe("2026-11-30T12:00:30Z");
+      expect(cp.counted).toHaveLength(1);
+
+      t = new Date(now.getTime() + 60_000);
+      await act(async () => {
+        jest.advanceTimersByTime(livePeriod);
+      });
+      expect(cp.asked).toHaveLength(3);
+      expect(cp.counted).toHaveLength(2);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("is no longer live once More has read an older page, so the newest never mixes with it", async () => {
+    jest.useFakeTimers();
+    try {
+      const full = Array.from({ length: pageSize }, (_, i) => aJob({ lease: i.toString(16).padStart(32, "0"), job_name: `job ${i}` }));
+      const cp = aControlPlane();
+      cp.stage(list, 200, { jobs: full, next_cursor: "c1" });
+      cp.stage((u) => list(u) && u.searchParams.get("cursor") === "c1", 200, { jobs: [aJob({ lease: "f".repeat(32), job_name: "older" })], next_cursor: "" });
+      await render(<JobsScreen api={cp.api} ask={(c) => answer(c)} now={() => now} />);
+      await screen.findByText("job 0");
+      await fireEvent.press(screen.getByRole("button", { name: "More" }));
+      await screen.findByText("older");
+      expect(cp.asked).toHaveLength(2);
+      expect(screen.queryByText("Live")).toBeNull();
+
+      await act(async () => {
+        jest.advanceTimersByTime(livePeriod * 3);
+      });
+      expect(cp.asked).toHaveLength(2);
+      expect(screen.getByText("older")).toBeTruthy();
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it("says nothing of more on a full page with a cursor, and offers More", async () => {

@@ -151,7 +151,7 @@ describe("a job's wait and run, drawn", () => {
     await screen.findByText("e2e");
     await fireEvent.press(screen.getByText("By run"));
     await act(async () => {});
-    expect(screen.getByText(/· main · a71be03$/)).toBeTruthy();
+    expect(screen.getByText(/· a71be03 · main$/)).toBeTruthy();
     expect(screen.getByText("1 failed")).toBeTruthy();
     expect(screen.getByText("1 succeeded")).toBeTruthy();
     expect(screen.getByText("1 waiting")).toBeTruthy();
@@ -202,11 +202,14 @@ describe("a job's wait and run, drawn", () => {
     });
     await render(<JobsScreen api={api} ask={(c) => answer(c)} now={() => now} />);
     await screen.findByText("test");
-    expect(screen.getAllByText(/fix\/cart · 9c01d7e/)).toHaveLength(2);
+    expect(screen.getAllByText(/9c01d7e · fix\/cart/)).toHaveLength(2);
     expect(screen.queryByText("Run 42, attempt 1")).toBeNull();
     await fireEvent.press(screen.getByText("By run"));
     await act(async () => {});
     expect(screen.getByText("Run 42, attempt 1")).toBeTruthy();
+    // WHAT THE GROUPS ARE IS SAID BEHIND ITS HINT, shown only when asked for.
+    expect(screen.queryByText(/Grouped from the jobs loaded here/)).toBeNull();
+    await fireEvent.press(screen.getByRole("button", { name: "About the runs" }));
     expect(screen.getByText(/Grouped from the jobs loaded here/)).toBeTruthy();
   });
 });
@@ -265,14 +268,16 @@ describe("the jobs' counts", () => {
     await fireEvent.changeText(screen.getByLabelText("Repository"), "acme/web");
     await fireEvent.changeText(screen.getByLabelText("Workflow"), "acme/web/.github/workflows/ci.yml");
     await fireEvent.changeText(screen.getByLabelText("Tier"), "large");
-    await fireEvent.press(screen.getByRole("button", { name: "1" }));
-    await fireEvent.press(screen.getByRole("button", { name: "Show" }));
+    // THE DAYS APPLY AT ONCE, with what was typed beside them.
+    await fireEvent.press(screen.getByRole("button", { name: "24h" }));
     await screen.findByText("3 jobs");
     expect(screen.getByText("in 30d")).toBeTruthy();
     expect(screen.getByText("3 failed")).toBeTruthy();
     expect(screen.queryByText("6 succeeded")).toBeNull();
-    expect(counted.map((u) => u.search)[1]).toBe("?window=24h&repository=acme%2Fweb&tier=large");
-    expect(screen.getByText(/Counts are of every workflow; the list below is narrowed to one\./)).toBeTruthy();
+    expect(counted.map((u) => u.search)).toEqual(["?window=7d", "?window=24h&repository=acme%2Fweb&tier=large"]);
+    expect(screen.getByText("all workflows")).toBeTruthy();
+    await fireEvent.press(screen.getByRole("button", { name: "About the counts" }));
+    expect(screen.getByText(/The counts are of every workflow; the list below is narrowed to one\./)).toBeTruthy();
   });
 
   it("say a count over more than one read takes as at least what it says", async () => {
@@ -280,7 +285,7 @@ describe("the jobs' counts", () => {
     await render(<JobsScreen api={api} ask={(c) => answer(c)} now={() => now} />);
     await screen.findByText("At least 12 jobs");
     await fireEvent.press(screen.getByRole("button", { name: "About the counts" }));
-    expect(screen.getByText(/each is at least what it says/)).toBeTruthy();
+    expect(screen.getByText(/each count is at least what it says/)).toBeTruthy();
   });
 
   it("that could not be read are said as could-not-tell, and the list is shown all the same", async () => {

@@ -5,6 +5,7 @@ import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
 
 import { rangeTop, RangeBar, share } from "../src/ui/charts";
+import { Hint } from "../src/ui/kit";
 import { AppearanceSwitch, Frame, Nav } from "../src/ui/shell";
 import { jobStatus, StatusMark, workspaceStatus, type StatusKind } from "../src/ui/status";
 import { appearanceKey, appearanceOf, chooseAppearance, colors, readAppearance } from "../src/ui/theme";
@@ -332,5 +333,26 @@ describe("the stylesheet and the first paint", () => {
     expect(js).toContain(`"${appearanceKey}"`);
     expect(js).toContain('chosen === "light" || chosen === "system"');
     expect(js).toContain('setAttribute("data-theme", chosen)');
+  });
+});
+
+describe("a hint", () => {
+  it("is shown while its mark is hovered and pinned by pressing it, and its mark is named for what it explains", async () => {
+    await render(<Hint about="the counts">Counted once a minute.</Hint>);
+    const mark = screen.getByRole("button", { name: "About the counts" });
+    expect(screen.getByRole("button", { name: "About the counts", expanded: false })).toBe(mark);
+    expect(screen.queryByText("Counted once a minute.")).toBeNull();
+
+    await fireEvent(mark, "hoverIn");
+    expect(screen.getByText("Counted once a minute.")).toBeTruthy();
+    await fireEvent(mark, "hoverOut");
+    expect(screen.queryByText("Counted once a minute.")).toBeNull();
+
+    await fireEvent.press(mark);
+    expect(screen.getByRole("button", { name: "About the counts", expanded: true })).toBeTruthy();
+    await fireEvent(screen.getByRole("button", { name: "About the counts" }), "hoverOut");
+    expect(screen.getByText("Counted once a minute.")).toBeTruthy();
+    await fireEvent.press(screen.getByRole("button", { name: "About the counts" }));
+    expect(screen.queryByText("Counted once a minute.")).toBeNull();
   });
 });

@@ -402,6 +402,12 @@ export function shortSha(sha: string | undefined): string {
   return (sha ?? "").slice(0, 7);
 }
 
+// commitWords is a commit and its branch as a row says them, the short commit first, so a long
+// branch is what a narrow column cuts, never the commit.
+export function commitWords(sha: string | undefined, branch: string | undefined): string {
+  return [shortSha(sha), branch ?? ""].filter((w) => w !== "").join(" · ");
+}
+
 // stateShort is a job's state as its row says it: GitHub's result once there is one, else where it
 // is, in one word.
 export function stateShort(job: Job): string {
@@ -438,7 +444,7 @@ function HeaderRow() {
 function JobRow({ job, top, stacked, now }: { job: Job; top: number; stacked: boolean; now: Date }) {
   const workflow = workflowOf(job.workflow_ref);
   const kind: StatusKind = jobStatus(job.state, job.result);
-  const where = [job.head_branch, shortSha(job.head_sha)].filter((w) => w !== "").join(" · ");
+  const where = commitWords(job.head_sha, job.head_branch);
   const name = job.job_name || "(no name recorded)";
   const file = workflow.file ? `${workflow.file}${workflow.ref ? ` @ ${refWords(workflow.ref)}` : ""}` : "";
   const ago = agoWords(job.queued_at, now);
@@ -508,7 +514,7 @@ function RunGroup({ run, top, stacked, now }: { run: Run; top: number; stacked: 
     const k = jobStatus(job.state, job.result);
     counts.set(k, (counts.get(k) ?? 0) + 1);
   }
-  const where = [branch, shortSha(sha)].filter((w) => w !== "").join(" · ");
+  const where = commitWords(sha, branch);
 
   return (
     <View style={styles.group}>
