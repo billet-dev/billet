@@ -15,7 +15,6 @@ import (
 	"github.com/junioryono/billet/internal/config"
 	"github.com/junioryono/billet/internal/regularfile"
 	"github.com/junioryono/billet/internal/store/ebss3"
-	"github.com/junioryono/billet/internal/wirecert"
 )
 
 // unmarkedGuestVolumes answers the cache volumes EC2 says are attached to host and are
@@ -37,10 +36,10 @@ func unmarkedFromEC2(ctx context.Context, cfg *config.Config, owner string, host
 // wrote (#1719); a volume EC2 does not list is never judged from the marks alone, and an
 // answer it could not read is said as could-not-tell, never as none.
 func checkGuestVolumeMarks(
-	ctx context.Context, env cli.Env, cfg *config.Config, bundle *wirecert.Bundle, host ebss3.Host,
+	ctx context.Context, env cli.Env, cfg *config.Config, ownerOf func() (string, error), host ebss3.Host,
 	unmarked unmarkedGuestVolumes,
 ) error {
-	owner, err := app.AuthorizeOwner(cfg, bundle)
+	owner, err := ownerOf()
 	if err != nil {
 		err = fmt.Errorf("resolve the deployment identity: %w", err)
 	}

@@ -202,6 +202,7 @@ func (q *attachQueue) forget(volume string) {
 	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	delete(q.replays, volume)
 	for name, holder := range q.names {
 		if holder == volume {
 			delete(q.names, name)

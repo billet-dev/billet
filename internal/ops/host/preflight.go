@@ -1252,7 +1252,9 @@ func checkMetalCacheStore(
 	// not the bucket's to hide.
 	reportGuestVolumesMount(env, "/", ebss3.GuestVolumesDir)
 
-	return errors.Join(probeErr, checkGuestVolumeMarks(ctx, env, cfg, bundle, host, unmarked))
+	owner := func() (string, error) { return app.AuthorizeOwner(cfg, bundle) }
+
+	return errors.Join(probeErr, checkGuestVolumeMarks(ctx, env, cfg, owner, host, unmarked))
 }
 
 // probeCacheBucket reads the site's ebs-s3 bucket under this deployment's own prefix,

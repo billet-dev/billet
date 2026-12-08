@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/junioryono/billet/deploy"
 	"github.com/junioryono/billet/internal/config"
 	"github.com/junioryono/billet/internal/durablefile"
 )
@@ -38,8 +39,21 @@ var GuestDisksRulePaths = []string{
 	"/usr/lib/udev/rules.d/59-billet-guest-disks.rules",
 }
 
+// ebsRuleLine is the shipped rule's line for a marked EBS volume, which an installed rule
+// must hold whole: a line edited, moved under another guard or left behind a GOTO that
+// skips it is not this one.
+var ebsRuleLine = func() string {
+	for line := range strings.Lines(deploy.GuestDisksRules) {
+		if strings.HasPrefix(line, `KERNEL=="nvme*"`) {
+			return strings.TrimSpace(line)
+		}
+	}
+
+	panic("ebs-s3: the shipped guest-disks rule has no line for an EBS volume")
+}()
+
 // RuleReadsMarks reports whether the guest-disks rule udev reads (the first of paths that
-// exists) reads GuestVolumesDir on a line that is not a comment, and which file that is. A
+// exists) holds the shipped line that reads GuestVolumesDir, and which file that is. A
 // file masked by a link to /dev/null reads nothing; none at all reads nothing; one that
 // could not be read is an error, never no.
 func RuleReadsMarks(paths []string) (bool, string, error) {
@@ -54,8 +68,7 @@ func RuleReadsMarks(paths []string) (bool, string, error) {
 		}
 
 		for line := range strings.Lines(string(body)) {
-			line = strings.TrimSpace(line)
-			if !strings.HasPrefix(line, "#") && strings.Contains(line, "test -e "+GuestVolumesDir+"/$$1") {
+			if strings.TrimSpace(line) == ebsRuleLine {
 				return true, path, nil
 			}
 		}
@@ -64,6 +77,32 @@ func RuleReadsMarks(paths []string) (bool, string, error) {
 	}
 
 	return false, "", nil
+}
+
+// guestDisksRuleSettle is how long the rule's file must have stood unchanged before a
+// change event is sent under it: udevd reads a changed rule at an event that comes after
+// its own check for one, which the package's install does not ask for, so an event sent
+// in the same second may still run the rules it replaced.
+const guestDisksRuleSettle = 10 * time.Second
+
+// ruleReadsMarksSettled is RuleReadsMarks for a change event about to be sent at now: a
+// rule that reads the marks but changed within guestDisksRuleSettle is could-not-tell.
+func ruleReadsMarksSettled(paths []string, now time.Time) (bool, error) {
+	reads, path, err := RuleReadsMarks(paths)
+	if err != nil || !reads {
+		return reads, err
+	}
+
+	info, err := os.Stat(path)
+	if err != nil {
+		return false, err
+	}
+	if age := now.Sub(info.ModTime()); age < guestDisksRuleSettle {
+		return false, fmt.Errorf("%s changed %s ago, sooner than udev is known to have read it", path,
+			age.Round(time.Second))
+	}
+
+	return true, nil
 }
 
 // guestMarks marks the cache volumes a store attaches, in dir. The zero value marks

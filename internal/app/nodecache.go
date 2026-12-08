@@ -684,8 +684,9 @@ func evictPass(ctx context.Context, storage cacheEvictor, reapGitMirrors func(co
 				"session names", "volumes", removed)
 		}
 		if err != nil && ctx.Err() == nil {
-			log.Warn("kept cache volumes attached to this instance that no cache session names, "+
-				"never detaching one that is held; will retry", "error", err)
+			log.Warn("the sweep of the cache volumes attached to this instance did not finish: it marks "+
+				"them for the host's udev rule and detaches those no cache session names, never one "+
+				"that is held; will retry", "error", err)
 		}
 	}
 

@@ -135,7 +135,7 @@ func TestTheSweepMarksAnAttachedVolumeWithoutAMark(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(disks.retriggered) != 0 {
-		t.Fatalf("a volume already marked was read again: %v", disks.retriggered)
+		t.Fatalf("a volume this process had udev read again was read again: %v", disks.retriggered)
 	}
 }
 
@@ -504,6 +504,18 @@ func TestADetachedVolumesMarkWaitsForItsDeviceToGo(t *testing.T) {
 	if !markExists(t, s, volume.Handle) {
 		t.Fatal("a volume whose device is still here lost its mark")
 	}
+
+	// ONCE THE DEVICE IS GONE, the sweep removes the mark EC2 and the kernel both say is stale.
+	delete(disks.present, volume.Handle)
+	if err := os.Chtimes(filepath.Join(s.marks.dir, serialOf(volume.Handle)), now.Add(-time.Hour), now.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SweepAttachments(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if markExists(t, s, volume.Handle) {
+		t.Fatal("the mark of a volume EC2 and the kernel both say is gone was kept")
+	}
 }
 
 // WITHOUT A RULE THAT READS THE MARKS, NOTHING IS READ AGAIN: a change event would have udev
@@ -587,7 +599,7 @@ func TestAFailedSessionsReadStillMarks(t *testing.T) {
 func TestRuleReadsMarksReadsTheRuleUdevReads(t *testing.T) {
 	t.Parallel()
 
-	line := "PROGRAM==\"/bin/sh -c 'test -e " + GuestVolumesDir + "/$$1' x $attr{serial}\"\n"
+	line := ebsRuleLine + "\n"
 	dir := t.TempDir()
 	at := func(name, body string) string {
 		path := filepath.Join(dir, name)
@@ -598,6 +610,7 @@ func TestRuleReadsMarksReadsTheRuleUdevReads(t *testing.T) {
 		return path
 	}
 	reads, old, commented := at("reads", line), at("old", "KERNEL==\"rbd*\"\n"), at("commented", "  # "+line)
+	guarded := at("guarded", strings.Replace(line, `KERNEL=="nvme*"`, `KERNEL=="sd*"`, 1))
 	masked := filepath.Join(dir, "masked")
 	if err := os.Symlink(os.DevNull, masked); err != nil {
 		t.Fatal(err)
@@ -617,13 +630,90 @@ func TestRuleReadsMarksReadsTheRuleUdevReads(t *testing.T) {
 		"the first that exists reads":   {[]string{missing, reads, old}, true, reads, false},
 		"an earlier old one overrides":  {[]string{old, reads}, false, old, false},
 		"a commented line reads nought": {[]string{commented}, false, commented, false},
-		"a mask reads nothing":          {[]string{masked, reads}, false, masked, false},
-		"none at all":                   {[]string{missing}, false, "", false},
-		"one that cannot be read":       {[]string{unreadable, reads}, false, unreadable, true},
+		"a line under another guard":    {[]string{guarded}, false, guarded, false},
+		"the package's rule":            {[]string{"../../../deploy/billet-guest-disks.rules"}, true, "../../../deploy/billet-guest-disks.rules", false},
+		"the role's rule": {[]string{"../../../ansible_collections/junioryono/billet/roles/host/templates/guest-disks.rules.j2"},
+			true, "../../../ansible_collections/junioryono/billet/roles/host/templates/guest-disks.rules.j2", false},
+		"a mask reads nothing":    {[]string{masked, reads}, false, masked, false},
+		"none at all":             {[]string{missing}, false, "", false},
+		"one that cannot be read": {[]string{unreadable, reads}, false, unreadable, true},
 	} {
 		got, path, err := RuleReadsMarks(tc.paths)
 		if got != tc.want || path != tc.path || (err != nil) != tc.err {
 			t.Errorf("%s: RuleReadsMarks = %v, %q, %v; want %v, %q, error %v", name, got, path, err, tc.want, tc.path, tc.err)
 		}
+	}
+}
+
+// A RULE THAT CHANGED A MOMENT AGO IS COULD-NOT-TELL: udevd may not have read it yet, and a
+// change event sent under the rules it replaced has udev probe what the guest writes.
+func TestARuleJustWrittenIsNotYetBelieved(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "rule")
+	if err := os.WriteFile(path, []byte(ebsRuleLine+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if reads, err := ruleReadsMarksSettled([]string{path}, info.ModTime().Add(time.Second)); reads || err == nil {
+		t.Fatalf("a rule written a second ago answered %v, %v", reads, err)
+	}
+	if reads, err := ruleReadsMarksSettled([]string{path}, info.ModTime().Add(guestDisksRuleSettle)); !reads || err != nil {
+		t.Fatalf("a rule standing since answered %v, %v", reads, err)
+	}
+}
+
+// A VOLUME ATTACHED UNDER A RULE THAT READS ITS MARK IS NOT READ AGAIN: its add event ran
+// under the rule already.
+func TestAVolumeAttachedUnderTheRuleIsNotReadAgain(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	s, _, attach, disks := localTestStore(t, &now)
+
+	volume, err := s.Create(t.Context(), "sticky/a", 1<<30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.sessions = func() (func(string) bool, error) {
+		return func(name string) bool { return name == volume.Handle }, nil
+	}
+	if _, err := s.SweepAttachments(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if len(disks.retriggered) != 0 {
+		t.Fatalf("a volume attached under the rule was read again: %v (%v)", disks.retriggered, attach.on)
+	}
+}
+
+// A MARK LIST THAT CANNOT BE READ STILL MARKS every volume EC2 lists here, and says why.
+func TestAMarkListThatCannotBeReadStillMarks(t *testing.T) {
+	t.Parallel()
+
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a directory whatever its mode")
+	}
+
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	s, _, attach, _ := localTestStore(t, &now, "vol-0held")
+	attach.on["vol-0held"] = volumeAttachment{Instance: testInstance, State: "attached", Attached: now.Add(-time.Hour)}
+	if err := os.MkdirAll(s.marks.dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// WRITABLE AND SEARCHABLE, NOT READABLE: a mark can be made and stat'd, never listed.
+	if err := os.Chmod(s.marks.dir, 0o300); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(s.marks.dir, 0o700) })
+
+	if _, err := s.SweepAttachments(t.Context()); err == nil {
+		t.Fatal("a mark list that could not be read was not said")
+	}
+	if _, err := os.Stat(filepath.Join(s.marks.dir, serialOf("vol-0held"))); err != nil {
+		t.Fatalf("a volume EC2 lists here was left unmarked: %v", err)
 	}
 }

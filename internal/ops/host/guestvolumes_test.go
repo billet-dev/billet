@@ -84,7 +84,14 @@ func TestTheMarksOnTheRootsMountAreNotWarnedAbout(t *testing.T) {
 func TestTheLocalCheckFailsWithoutTheRuleThatReadsTheMarks(t *testing.T) {
 	t.Parallel()
 
-	line := "KERNEL==\"nvme*\", PROGRAM==\"/bin/sh -c 'test -e " + ebss3.GuestVolumesDir + "/$$1' x $attr{serial}\"\n"
+	line := deploy.GuestDisksRules
+	var older []string
+	for l := range strings.Lines(line) {
+		if !strings.HasPrefix(l, `KERNEL=="nvme*"`) {
+			older = append(older, l)
+		}
+	}
+	commented := strings.Replace(line, `KERNEL=="nvme*"`, `# KERNEL=="nvme*"`, 1)
 	for name, tc := range map[string]struct {
 		etc, run, lib string
 		stateDir      string
@@ -93,9 +100,9 @@ func TestTheLocalCheckFailsWithoutTheRuleThatReadsTheMarks(t *testing.T) {
 	}{
 		"the package's rule":         {lib: line, says: "keeps the cache volumes"},
 		"the role's rule":            {etc: line, says: "keeps the cache volumes"},
-		"an older rule in /etc":      {etc: "KERNEL==\"rbd*\"\n", lib: line, fails: true, says: "a rollout alone"},
-		"an older rule in /run":      {run: "KERNEL==\"rbd*\"\n", lib: line, fails: true, says: "a rollout alone"},
-		"the line commented out":     {lib: "# " + line, fails: true, says: "a rollout alone"},
+		"an older rule in /etc":      {etc: strings.Join(older, ""), lib: line, fails: true, says: "a rollout alone"},
+		"an older rule in /run":      {run: strings.Join(older, ""), lib: line, fails: true, says: "a rollout alone"},
+		"the line commented out":     {lib: commented, fails: true, says: "a rollout alone"},
 		"a rule masked":              {etc: "\x00mask", lib: line, fails: true, says: "a rollout alone"},
 		"no rule":                    {fails: true, says: "no udev rule"},
 		"a rule that cannot be read": {etc: "\x00dir", lib: line, says: "could not tell"},
@@ -159,35 +166,55 @@ func TestTheRulePathsAreWhereTheRuleIsInstalled(t *testing.T) {
 	}
 }
 
-// THE METAL CHECK JUDGES THE MARKS ON EC2'S WORD, through the answer it is handed: an
-// unmarked volume EC2 lists fails it.
-func TestTheMetalCheckJudgesTheMarks(t *testing.T) {
+// THE MARKS ARE JUDGED ON EC2'S WORD FOR THE DEPLOYMENT'S OWN VOLUMES, through the owner
+// and the answer the check is handed: an unmarked volume EC2 lists fails it; with no
+// identity minted EC2 is not asked; an identity that could not be read is could-not-tell.
+func TestTheMarksAreJudgedOnEC2sWord(t *testing.T) {
 	t.Parallel()
 
 	cfg := &config.Config{Node: &config.NodeConfig{Provider: config.ProviderFirecracker,
 		StateDir: config.FirecrackerEBSS3StateDir, Site: "metal",
 		EBSS3: &config.EBSS3Config{Region: "us-west-2", AvailabilityZone: "us-west-2a", Bucket: "billet-cache-example"}}}
-	here := func(context.Context) (ebss3.Host, error) {
-		return ebss3.Host{InstanceID: "i-0123456789abcdef0", AvailabilityZone: "us-west-2a"}, nil
-	}
+	host := ebss3.Host{InstanceID: "i-0123456789abcdef0", AvailabilityZone: "us-west-2a"}
 
-	var asked bool
-	unmarked := func(context.Context, *config.Config, string, ebss3.Host) ([]string, error) {
-		asked = true
+	for name, tc := range map[string]struct {
+		owner    string
+		ownerErr error
+		asked    bool
+		fails    bool
+		says     string
+	}{
+		"an unmarked volume":  {owner: "example", asked: true, fails: true, says: "vol-0bare"},
+		"no identity yet":     {says: "not judged"},
+		"an unreadable owner": {ownerErr: errors.New("permission denied"), says: "could not tell"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		return []string{"vol-0bare"}, nil
-	}
+			var asked string
+			unmarked := func(_ context.Context, _ *config.Config, owner string, _ ebss3.Host) ([]string, error) {
+				asked = owner
 
-	var out bytes.Buffer
-	env := cli.Env{Stdout: &out, Stderr: io.Discard, Stdin: strings.NewReader(""), Getenv: os.Getenv}
-	err := checkMetalCacheStore(t.Context(), env, cfg, nil, here, unmarked)
-	switch {
-	case strings.Contains(out.String(), "not judged"):
-		// NO IDENTITY ON THIS TEST'S HOST: the marks are not judged, and EC2 is not asked.
-		if asked || err != nil {
-			t.Fatalf("with no identity the check asked EC2 (%v) or failed: %v", asked, err)
-		}
-	case err == nil || !strings.Contains(err.Error(), "vol-0bare"):
-		t.Fatalf("an unmarked volume EC2 lists answered %v", err)
+				return []string{"vol-0bare"}, nil
+			}
+			owner := func() (string, error) { return tc.owner, tc.ownerErr }
+
+			var out bytes.Buffer
+			env := cli.Env{Stdout: &out, Stderr: io.Discard, Stdin: strings.NewReader(""), Getenv: os.Getenv}
+			err := checkGuestVolumeMarks(t.Context(), env, cfg, owner, host, unmarked)
+			if (asked != "") != tc.asked || (tc.asked && asked != tc.owner) {
+				t.Fatalf("EC2 was asked for owner %q, want asked: %v", asked, tc.asked)
+			}
+			if (err != nil) != tc.fails {
+				t.Fatalf("the check answered %v, want a failure: %v", err, tc.fails)
+			}
+			said := out.String()
+			if err != nil {
+				said = err.Error()
+			}
+			if !strings.Contains(said, tc.says) {
+				t.Fatalf("the check said %q, want %q", said, tc.says)
+			}
+		})
 	}
 }

@@ -117,11 +117,7 @@ func NewAttached(
 	store.disks = sysDisks{root: "/sys/block"}
 	store.sessions = sessions
 	store.marks = guestMarks{dir: GuestVolumesDir}
-	store.rule = func() (bool, error) {
-		reads, _, err := RuleReadsMarks(GuestDisksRulePaths)
-
-		return reads, err
-	}
+	store.rule = func() (bool, error) { return ruleReadsMarksSettled(GuestDisksRulePaths, time.Now()) }
 
 	return store, nil
 }
@@ -165,6 +161,13 @@ func (s Store) attachLocal(ctx context.Context, volume string) (string, error) {
 	// is never attached. A mark whose attach never happens is the sweep's.
 	if err := s.marks.mark(volume); err != nil {
 		return "", err
+	}
+	// ITS ADD EVENT RUNS UNDER A RULE THAT READS THE MARK ALREADY, so a sweep has no need to
+	// have udev read it again.
+	if s.rule != nil {
+		if reads, err := s.rule(); err == nil && reads {
+			s.queue.replayed(volume)
+		}
 	}
 
 	attached, err := s.attachUnderAFreeName(ctx, volume)
@@ -512,9 +515,16 @@ func (s Store) SweepAttachments(ctx context.Context) ([]string, error) {
 // written before its volume is attached and an attachment may not be listed yet. Anything it
 // could not tell keeps the mark, and is said.
 func (s Store) reconcileMarks(ctx context.Context, attached map[string]time.Time) error {
+	// A MARK LIST THAT CANNOT BE READ STILL MARKS every volume listed here, which mark
+	// rewrites harmlessly; only the replays and the removals, which need it, wait.
 	marked, err := s.marks.marked()
 	if err != nil {
-		return err
+		errs := []error{err}
+		for volume := range attached {
+			errs = append(errs, s.marks.mark(volume))
+		}
+
+		return errors.Join(errs...)
 	}
 
 	var errs []error
