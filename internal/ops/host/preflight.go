@@ -641,6 +641,10 @@ func checkFirecrackerHost(ctx context.Context, env cli.Env, cfg *config.Config, 
 	// suspends nothing, and refuses a suspend before it touches the guest.
 	fmt.Fprintf(env.Stdout, "         %s\n", scratchSummary(p.ScratchReady()))
 
+	// THE SUSPENSIONS IT HOLDS (#514 (e)), SAID AND NEVER FATAL: one captured under another Firecracker,
+	// kernel or CPU cannot resume here, which the role refuses to cause where it links Firecracker.
+	fmt.Fprintf(env.Stdout, "         %s\n", heldSummary(p.HeldDrift()))
+
 	// SAID, BECAUSE THE CHECK IS NARROWER THAN IT LOOKS. Opening /dev/kvm says
 	// nothing about the jailer's ability to chroot, mknod or place a cgroup, all of
 	// which need root — and an operator who reads "ok" and then watches every
@@ -1335,4 +1339,31 @@ func scratchSummary(err error) string {
 	}
 
 	return "workspace suspensions: none here, " + said
+}
+
+// heldSummary says what the suspensions a node holds say of its host (#514 (e)): none, how many, and
+// which of them were captured on a host this one no longer is (its Firecracker, its kernel or its CPU),
+// which cannot resume here; could-not-tell is said as such, never as none.
+func heldSummary(drift firecracker.HeldDrift, err error) string {
+	switch {
+	case err != nil:
+		return fmt.Sprintf("WARNING: whether the suspended workspaces this node holds can resume here could not be "+
+			"told: %v", err)
+	case len(drift.Held) == 0:
+		return "suspended workspaces: none held here"
+	case len(drift.Stranded) == 0:
+		return fmt.Sprintf("suspended workspaces: %d held here, each captured under this host's Firecracker and "+
+			"kernel", len(drift.Held))
+	}
+
+	names := make([]string, 0, len(drift.Stranded))
+	for i := range drift.Stranded {
+		names = append(names, fmt.Sprintf("workspace %s (%s)", drift.Stranded[i].Workspace, drift.Why[i]))
+	}
+
+	return fmt.Sprintf("WARNING: suspended workspaces: %d held here, %d of them captured on a host this one no "+
+		"longer is (judged by the Firecracker its node takes at its next start), which cannot resume here: %s; "+
+		"their owners remove them, or the host goes back to the "+
+		"Firecracker, kernel and CPU they were captured under", len(drift.Held), len(drift.Stranded),
+		strings.Join(names, "; "))
 }

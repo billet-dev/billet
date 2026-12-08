@@ -71,6 +71,24 @@ func (e *edgeBrowsers) Start(ctx context.Context, req api.BrowserStart) (api.Bro
 	return sessionView(s), nil
 }
 
+// noGoldenFitsWords says why no golden can run a session, by each reason its goldens gave, in
+// the words the request's caller can act on or report.
+func noGoldenFitsWords(err error) string {
+	var reasons []string
+	if errors.Is(err, alloc.ErrGoldenStale) {
+		reasons = append(reasons, "one no host can restore any more, which an operator rebuilds")
+	}
+	if errors.Is(err, alloc.ErrNoEnforcingHost) {
+		reasons = append(reasons, "one no host that could run it holds to the session's allowed hosts")
+	}
+	if errors.Is(err, alloc.ErrPastBackendLife) {
+		reasons = append(reasons, "one no host that could run it lets a session live as long as this one's "+
+			"lifetime, which a shorter lifetime mends")
+	}
+
+	return "no golden can run this session, each for a reason no retry changes: " + strings.Join(reasons, "; ")
+}
+
 // startRefusal is a start's refusal in the API's words.
 func startRefusal(err error) error {
 	switch {
@@ -93,6 +111,10 @@ func startRefusal(err error) error {
 		}
 
 		return &api.ContextNotReady{}
+	// EVERY GOLDEN REFUSED FOR A REASON NO RETRY CHANGES, the reasons mixed (#1726): before the
+	// stale golden's answer, which its wrapped reason would otherwise match, and never no room.
+	case errors.Is(err, browserctl.ErrNoGoldenFits):
+		return &api.BrowserRefusal{Reason: noGoldenFitsWords(err)}
 	// A LIST'S ANSWER BEFORE ROOM'S (#1031): a start that tried a golden for room and then met a
 	// list no host enforces says the list, which no retry changes; and a deployment's requirement
 	// of one is the request's to mend, by naming one.

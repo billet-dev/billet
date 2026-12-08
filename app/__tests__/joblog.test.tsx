@@ -1,8 +1,8 @@
-import { fireEvent, render, screen } from "@testing-library/react-native";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react-native";
 
 import { answer, newApi } from "../src/api/client";
 import { plainText } from "../src/jobs/words";
-import { JobLogView, maxLines, readsOf, stepTitle } from "../src/screens/joblog";
+import { JobLogView, matching, maxLines, readsOf, stepTitle } from "../src/screens/joblog";
 
 const lease = "0123456789abcdef0123456789abcdef";
 const notice = "What the job wrote to its log. A job can write anything there; billet does not act on it.";
@@ -231,5 +231,194 @@ describe("a job's log", () => {
       { first: maxLines, last: 2 * maxLines - 1 },
       { first: 2 * maxLines, last: 5000 },
     ]);
+  });
+});
+
+describe("a job's log, by its bar and its search", () => {
+  it("opens a step from the bar, as wide as the lines it wrote, and closes it again", async () => {
+    const cp = aControlPlane({ status: 200, body: someSteps });
+    cp.lines(0, 3, 200, someLines(0, 4));
+    await mount(cp);
+    await screen.findByText(notice);
+
+    // THE BAR IS A PICTURE OF THE STEPS' BUTTONS, hidden from assistive technology and the tab
+    // order, so a step is heard and reached once.
+    expect(screen.queryByTestId("segment-0")).toBeNull();
+    const segment = screen.getByTestId("segment-0", { includeHiddenElements: true });
+    expect(segment.props["aria-hidden"]).toBe(true);
+    expect(segment.props.focusable).toBe(false);
+    const bar = JSON.stringify(screen.getByTestId("segment-1", { includeHiddenElements: true }));
+    expect(bar).toContain(`"flexGrow":${maxLines + 10}`);
+    expect(JSON.stringify(screen.getByTestId("segment-0", { includeHiddenElements: true }))).toContain('"flexGrow":4');
+    expect(screen.queryByText(`Each step as wide as the lines it wrote, of ${maxLines + 14} in all; press one to open it.`)).toBeNull();
+    expect(screen.getByText(`Each step as wide as the lines it wrote, of ${maxLines + 14} in all; press one to open it.`, { includeHiddenElements: true })).toBeTruthy();
+
+    await fireEvent.press(screen.getByTestId("segment-0", { includeHiddenElements: true }));
+    await screen.findByText("2  line 2");
+    expect(cp.linesAsked()).toEqual(["0-3"]);
+    expect(screen.getByRole("button", { name: "The runner's own setup or cleanup (4 lines)" }).props["aria-pressed"]).toBe(true);
+
+    await fireEvent.press(screen.getByTestId("segment-0", { includeHiddenElements: true }));
+    expect(screen.queryByText("2  line 2")).toBeNull();
+
+    // EACH PART OPENS ITS OWN STEP, and its button says so while its lines are still unread: none
+    // is staged for this one, so its read is refused and nothing of it is shown.
+    await fireEvent.press(screen.getByTestId("segment-1", { includeHiddenElements: true }));
+    await screen.findByText("Refused");
+    expect(screen.getByRole("button", { name: `Run tests (${maxLines + 10} lines)` }).props["aria-pressed"]).toBe(true);
+    expect(screen.getByRole("button", { name: "The runner's own setup or cleanup (4 lines)" }).props["aria-pressed"]).toBe(false);
+    expect(cp.linesAsked()).toEqual(["0-3", `4-${4 + maxLines - 1}`]);
+  });
+
+  it("finds the lines read that hold what was typed, without case, and says how many", async () => {
+    const cp = aControlPlane({ status: 200, body: someSteps });
+    cp.lines(0, 3, 200, { ...someLines(0, 4), lines: ["setting up", "PASS a", "fail b", "Pass c"].map((text, i) => ({ line: i, at_ms: null, text })) });
+    await mount(cp);
+    await screen.findByText(notice);
+    await fireEvent.press(screen.getByRole("button", { name: "The runner's own setup or cleanup (4 lines)" }));
+    await screen.findByText("0  setting up");
+
+    await fireEvent.changeText(screen.getByLabelText("Find in the lines read"), "pass");
+    expect(screen.getByText("2 of the 4 lines read hold it.")).toBeTruthy();
+    expect(screen.getByText("1  PASS a")).toBeTruthy();
+    expect(screen.getByText("3  Pass c")).toBeTruthy();
+    expect(screen.queryByText("0  setting up")).toBeNull();
+    expect(screen.getByText("Only the lines of the steps opened are searched, and only those read so far.")).toBeTruthy();
+
+    // ONLY SPACES SEARCH NOTHING, and say nothing of a search.
+    await fireEvent.changeText(screen.getByLabelText("Find in the lines read"), "   ");
+    expect(screen.getByText("0  setting up")).toBeTruthy();
+    expect(screen.queryByText(/lines read hold it/)).toBeNull();
+    expect(screen.queryByText("Only the lines of the steps opened are searched, and only those read so far.")).toBeNull();
+
+    expect(matching([{ line: 0, at_ms: null, text: "\u001b[31mERROR\u001b[0m x" }], "error x")).toHaveLength(1);
+  });
+});
+
+describe("a job's log, closed while it reads", () => {
+  it("drops the answer to a read of a step closed since, and shows nothing below a closed step", async () => {
+    let delivered = 0;
+    let release = () => {};
+    const held = new Promise<void>((r) => {
+      release = r;
+    });
+    const fetchImpl = (async (req: Request) => {
+      const url = new URL(req.url);
+      if (url.pathname.endsWith("/lines")) {
+        await held;
+        delivered++;
+
+        return new Response(JSON.stringify(someLines(0, 4)), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+
+      return new Response(JSON.stringify(someSteps), { status: 200, headers: { "Content-Type": "application/json" } });
+    }) as unknown as typeof fetch;
+    await render(<JobLogView lease={lease} api={newApi("https://billet.example.com", fetchImpl)} ask={(c) => answer(c)} />);
+    await screen.findByText(notice);
+
+    await fireEvent.press(screen.getByTestId("segment-0", { includeHiddenElements: true }));
+    await fireEvent.press(screen.getByTestId("segment-0", { includeHiddenElements: true }));
+    release();
+    // THE LATE ANSWER HAS LANDED before anything is looked at.
+    await waitFor(() => expect(delivered).toBe(1));
+    await act(async () => {});
+
+    expect(screen.queryByText("2  line 2")).toBeNull();
+    expect(screen.queryByText("2  line 2", { includeHiddenElements: true })).toBeNull();
+    expect(screen.getByRole("button", { name: "The runner's own setup or cleanup (4 lines)" }).props["aria-pressed"]).toBe(false);
+  });
+});
+
+describe("a job's log, opened again while it reads", () => {
+  it("drops the late answer to a read asked before the step was closed and opened again", async () => {
+    let release = () => {};
+    const held = new Promise<void>((r) => {
+      release = r;
+    });
+    let reads = 0;
+    let lateAsked = false;
+    let late = 0;
+    const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+    const fetchImpl = (async (req: Request) => {
+      const url = new URL(req.url);
+      if (!url.pathname.endsWith("/lines")) {
+        return json(200, someSteps);
+      }
+      reads++;
+      if (reads === 1) {
+        lateAsked = true;
+        // THE FIRST READ ANSWERS LATE, and refuses: its step was closed and opened since.
+        await held;
+        late++;
+
+        return json(503, { error: { code: "unavailable", message: "the node could not be asked" } });
+      }
+
+      return json(200, someLines(0, 4));
+    }) as unknown as typeof fetch;
+    await render(<JobLogView lease={lease} api={newApi("https://billet.example.com", fetchImpl)} ask={(c) => answer(c)} />);
+    await screen.findByText(notice);
+
+    const segment = () => screen.getByTestId("segment-0", { includeHiddenElements: true });
+    await fireEvent.press(segment());
+    await fireEvent.press(segment());
+    await fireEvent.press(segment());
+    await screen.findByText("2  line 2");
+
+    release();
+    // THE LATE ANSWER HAS LANDED before anything is looked at.
+    await waitFor(() => expect(late).toBe(1));
+    await act(async () => {});
+    expect(reads).toBe(2);
+    expect(lateAsked).toBe(true);
+    expect(screen.queryByText("the node could not be asked")).toBeNull();
+    expect(screen.getByText("2  line 2")).toBeTruthy();
+  });
+});
+
+describe("a job's log, opened again while it reads, its late lines", () => {
+  it("drops the late lines of a read asked before the step was closed and opened again", async () => {
+    let release = () => {};
+    const held = new Promise<void>((r) => {
+      release = r;
+    });
+    let reads = 0;
+    let lateAsked = false;
+    let late = 0;
+    const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+    const fetchImpl = (async (req: Request) => {
+      const url = new URL(req.url);
+      if (!url.pathname.endsWith("/lines")) {
+        return json(200, someSteps);
+      }
+      reads++;
+      if (reads === 1) {
+        lateAsked = true;
+        // THE FIRST READ ANSWERS LATE, with lines of its own: its step was closed and opened since.
+        await held;
+        late++;
+
+        return json(200, { ...someLines(0, 4), lines: [{ line: 0, at_ms: null, text: "stale" }] });
+      }
+
+      return json(200, someLines(0, 4));
+    }) as unknown as typeof fetch;
+    await render(<JobLogView lease={lease} api={newApi("https://billet.example.com", fetchImpl)} ask={(c) => answer(c)} />);
+    await screen.findByText(notice);
+
+    const segment = () => screen.getByTestId("segment-0", { includeHiddenElements: true });
+    await fireEvent.press(segment());
+    await fireEvent.press(segment());
+    await fireEvent.press(segment());
+    await screen.findByText("2  line 2");
+
+    release();
+    // THE LATE ANSWER HAS LANDED before anything is looked at.
+    await waitFor(() => expect(late).toBe(1));
+    await act(async () => {});
+    expect(reads).toBe(2);
+    expect(lateAsked).toBe(true);
+    expect(screen.queryByText("0  stale")).toBeNull();
+    expect(screen.getByText("2  line 2")).toBeTruthy();
   });
 });

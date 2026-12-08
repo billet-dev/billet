@@ -18,6 +18,14 @@ import (
 func (h *harness) publishNewerGolden(t *testing.T, copied bool) workspace.Golden {
 	t.Helper()
 
+	return h.publishNewerGoldenUnder(t, copied, fingerprint)
+}
+
+// publishNewerGoldenUnder is publishNewerGolden built under the Firecracker build fp: one no host
+// can restore where no host records fp.
+func (h *harness) publishNewerGoldenUnder(t *testing.T, copied bool, fp string) workspace.Golden {
+	t.Helper()
+
 	h.advance(time.Minute)
 
 	g, err := h.c.BuildGolden(t.Context(), image, 2, 4*config.GiB, "test")
@@ -37,7 +45,7 @@ func (h *harness) publishNewerGolden(t *testing.T, copied bool) workspace.Golden
 
 	if err == nil {
 		err = h.a.RecordGoldenEvidence(t.Context(), b.ID, next, holder, deployment, workspace.GoldenEvidence{
-			Deployment: deployment, Builder: b.ID, Scope: g.Scope, Disk: "golden@g4", Fingerprint: fingerprint,
+			Deployment: deployment, Builder: b.ID, Scope: g.Scope, Disk: "golden@g4", Fingerprint: fp,
 			Record: "sha256:r", State: "sha256:s", Memory: "sha256:m",
 		})
 	}

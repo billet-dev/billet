@@ -254,7 +254,7 @@ func ResolveCacheAuthority(
 // configuration may act on: a job of another repository than the tier's
 // namespace is not proven for it, whatever GitHub says about the job.
 func ScopedCacheAuthority(spec config.CacheSpec, authority dispatch.CacheAuthority) dispatch.CacheAuthority {
-	if spec.Publish != config.CachePublishDefaultBranch ||
+	if !spec.Publish.ByProof() ||
 		!strings.EqualFold(authority.Owner, spec.Owner) ||
 		!strings.EqualFold(authority.Repository, spec.Repository) {
 		authority.Proven, authority.WriteOwnRef, authority.PublishDefault = false, false, false
@@ -265,7 +265,7 @@ func ScopedCacheAuthority(spec config.CacheSpec, authority dispatch.CacheAuthori
 
 // completionCacheAuthority is the authority a completed job's destroy carries.
 func (l *Listener) completionCacheAuthority(ctx context.Context, job dispatch.Job, leaseID string) dispatch.CacheAuthority {
-	if l.cacheSpec.Publish != config.CachePublishDefaultBranch || l.runEvidence == nil ||
+	if !l.cacheSpec.Publish.ByProof() || l.runEvidence == nil ||
 		l.alloc == nil || leaseID == "" {
 		return dispatch.CacheAuthority{}
 	}

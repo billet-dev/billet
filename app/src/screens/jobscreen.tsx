@@ -3,13 +3,17 @@
 // did to it, what its host measured, and what its own VM reported, which is shown under the
 // guest's own label and decides nothing. A lease the person may not see is answered by the API
 // as one that does not exist, and said in its words.
-import type { ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
+import { StyleSheet, Text, View } from "react-native";
 
 import type { Api } from "../api/client";
 import { durationWords, refWords, runUrl, when, workflowOf, type JobRecord } from "../jobs/words";
-import { BackLink, Body, Field, Heading, Loading, OutLink, Refused, Screen, Title } from "../ui/kit";
+import { BackLink, Body, colors, Field, Heading, Loading, OutLink, Refused, Screen, Title } from "../ui/kit";
 import { useLoad } from "../ui/load";
 import { usePoll } from "../ui/poll";
+import { jobStatus, StatusMark, toneOf } from "../ui/status";
+import { tabIds, Tabs, type Tab } from "../ui/tabs";
+import { space, type } from "../ui/theme";
 import { JobLogView } from "./joblog";
 import { JobTerminalView } from "./jobterminal";
 
@@ -74,30 +78,127 @@ function mayHoldVM(rec: JobRecord): boolean {
   return rec.started_at !== "" && rec.conclusion === "";
 }
 
-export function JobView({ rec, log, terminal }: { rec: JobRecord; log?: ReactNode; terminal?: ReactNode }) {
+// Part is one tab of a job's page.
+export type Part = "overview" | "log" | "tests" | "terminal";
+
+// testsCount is how many of the job's test cases failed or errored by its VM's report, the count
+// its tab is marked with, and whether that is at least the true count: where its bounds left
+// suites out, one left out may have failed too. None where none listed did, or where it reported
+// no results: "none failed" with suites left out would be could-not-tell said as no.
+export function testsCount(tests: JobRecord["tests"]): { n: number; atLeast: boolean } | null {
+  const suites = tests.results?.suites;
+  if (!tests.results || !suites) {
+    return null;
+  }
+  const failing = suites.reduce((n, s) => n + s.failures + s.errors, 0);
+
+  return failing > 0 ? { n: failing, atLeast: tests.results.dropped.suites > 0 } : null;
+}
+
+export function JobView({ rec, log, terminal, initial = "overview" }: { rec: JobRecord; log?: ReactNode; terminal?: ReactNode; initial?: Part }) {
+  const [part, setPart] = useState<Part>(initial);
+  // KEPT ONCE SHOWN: a tab's panel stays mounted while another is shown, so leaving the terminal
+  // does not close its session, and leaving the log does not let go of what was read.
+  const [seen, setSeen] = useState<ReadonlySet<Part>>(() => new Set([initial]));
+  const choose = (k: Part) => {
+    setPart(k);
+    setSeen((was) => (was.has(k) ? was : new Set([...was, k])));
+  };
   const workflow = workflowOf(rec.workflow_ref);
   const run = runUrl(rec.repository, rec.github_run_id, rec.run_attempt);
+  // THE MARK IS GITHUB'S RESULT'S, and none while there is none: the record says no state of its
+  // own, and the page words none from its times.
+  const kind = rec.result !== "" ? jobStatus("finished", rec.result) : null;
+  const tests = testsCount(rec.tests);
+
+  const tabs: Tab<Part>[] = [{ key: "overview", title: "Overview" }];
+  if (log) {
+    tabs.push({ key: "log", title: "Log" });
+  }
+  tabs.push({
+    key: "tests",
+    title: "Tests",
+    ...(tests !== null
+      ? {
+          count: {
+            n: tests.n,
+            shown: tests.atLeast ? `${tests.n}+` : String(tests.n),
+            tone: colors.bad,
+            label: `${tests.atLeast ? "at least " : ""}${tests.n} failed or errored, by its VM's report`,
+          },
+        }
+      : {}),
+  });
+  // THE TERMINAL'S TAB STAYS WHILE IT IS SHOWN, once the lease ended too, so what the shell last
+  // showed is not taken from under the person reading it; it goes once they leave it.
+  if (terminal && (mayHoldVM(rec) || part === "terminal")) {
+    tabs.push({ key: "terminal", title: "Terminal" });
+  }
+  // A TAB THE PAGE NO LONGER OFFERS shows the overview.
+  const shown: Part = tabs.some((t) => t.key === part) ? part : "overview";
+  const mounted = new Set(tabs.filter((t) => t.key === shown || seen.has(t.key)).map((t) => t.key));
+  const prefix = useId();
+
+  const facts = [
+    rec.repository || "(no repository recorded)",
+    [rec.head_branch, rec.head_sha.slice(0, 7)].filter((w) => w !== "").join(" · "),
+    workflow.file ? `${workflow.file}${workflow.ref ? ` @ ${refWords(workflow.ref)}` : ""}` : "",
+    `tier ${rec.tier}`,
+  ].filter((w) => w !== "");
 
   return (
     <Screen>
       <BackLink href="/jobs">Jobs</BackLink>
-      <Title>{rec.job_name || "(no name recorded)"}</Title>
+      <View style={styles.titleLine}>
+        {kind ? <StatusMark kind={kind} size={18} /> : null}
+        <Title>{rec.job_name || "(no name recorded)"}</Title>
+      </View>
+      <View style={styles.facts}>
+        <Text style={[styles.result, kind ? { color: toneOf(kind) } : null]}>
+          {rec.result ? `GitHub's result: ${rec.result}` : rec.conclusion ? "Its lease ended with no result from GitHub recorded" : "No result from GitHub yet"}
+        </Text>
+        <Text style={styles.fact}>{facts.join("  ·  ")}</Text>
+        {run ? <OutLink href={run}>{`Run ${rec.github_run_id}${rec.run_attempt > 0 ? `, attempt ${rec.run_attempt}` : ""} on GitHub`}</OutLink> : null}
+      </View>
+
+      <Tabs label="This job" tabs={tabs} current={shown} onChoose={choose} prefix={prefix} panels={mounted} />
+
+      {tabs.map((t) =>
+        mounted.has(t.key) ? (
+          <TabPanel key={t.key} name={t.key} ids={tabIds(prefix, t.key)} shown={t.key === shown}>
+            {t.key === "overview" ? <OverviewView rec={rec} /> : null}
+            {t.key === "log" ? log : null}
+            {t.key === "tests" ? <TestsView tests={rec.tests} /> : null}
+            {t.key === "terminal" ? terminal : null}
+          </TabPanel>
+        ) : null,
+      )}
+    </Screen>
+  );
+}
+
+// TabPanel is one tab's content, labelled by its tab, hidden rather than unmounted while another
+// is shown.
+function TabPanel({ name, ids, shown, children }: { name: Part; ids: { tab: string; panel: string }; shown: boolean; children: ReactNode }) {
+  return (
+    <View role="tabpanel" id={ids.panel} aria-labelledby={ids.tab} testID={`panel-${name}`} style={shown ? styles.panel : styles.hidden}>
+      {children}
+    </View>
+  );
+}
+
+function OverviewView({ rec }: { rec: JobRecord }) {
+  return (
+    <>
+      <Heading>Its result</Heading>
       <Field label="GitHub's result">{rec.result || "none recorded yet"}</Field>
       {recorded("Its lease ended", rec.conclusion)}
       {recorded("Disrupted by billet", rec.disruption && `${rec.disruption}${rec.disrupted_at ? ` at ${when(rec.disrupted_at)}` : ""}`)}
       {recorded("Why billet failed its lease", rec.failure_reason)}
       {recorded("Re-run", rec.rerun_decision)}
-      <Field label="Repository">{rec.repository || "(not recorded)"}</Field>
-      {recorded("Workflow", workflow.file)}
-      {recorded("Ref", refWords(workflow.ref))}
       {recorded("Branch", rec.head_branch)}
       {recorded("Commit", rec.head_sha)}
       {recorded("Event", rec.event)}
-      {run ? (
-        <Field label="Run">
-          <OutLink href={run}>{`Run ${rec.github_run_id}${rec.run_attempt > 0 ? `, attempt ${rec.run_attempt}` : ""} on GitHub`}</OutLink>
-        </Field>
-      ) : null}
       <Field label="Lease">{rec.lease}</Field>
 
       <Heading>Where it ran</Heading>
@@ -117,26 +218,9 @@ export function JobView({ rec, log, terminal }: { rec: JobRecord; log?: ReactNod
       <Heading>Measured by its host</Heading>
       <UsageView rec={rec} />
 
-      {terminal && mayHoldVM(rec) ? (
-        <>
-          <Heading>A terminal in its VM</Heading>
-          {terminal}
-        </>
-      ) : null}
-
-      {log ? (
-        <>
-          <Heading>Its log</Heading>
-          {log}
-        </>
-      ) : null}
-
-      <Heading>Tests</Heading>
-      <TestsView tests={rec.tests} />
-
       <Heading>Its own VM's report</Heading>
       <GuestView guest={rec.guest} retiredAt={rec.detail_retired_at} />
-    </Screen>
+    </>
   );
 }
 
@@ -159,11 +243,19 @@ function UsageView({ rec }: { rec: JobRecord }) {
 }
 
 function TestsView({ tests }: { tests: JobRecord["tests"] }) {
-  const suites = tests.results?.suites ?? [];
+  // THE FAILING SUITES FIRST, each in the order its VM reported it.
+  const suites = [...(tests.results?.suites ?? [])].sort((a, b) => Number(b.failures + b.errors > 0) - Number(a.failures + a.errors > 0));
+  const sum = (k: "tests" | "failures" | "errors" | "skipped") => suites.reduce((n, s) => n + s[k], 0);
+  const dropped = (tests.results?.dropped.suites ?? 0) > 0;
 
   return (
     <>
       <Body muted>{tests.notice}</Body>
+      {suites.length > 0 ? (
+        <Text style={styles.result}>
+          {`${sum("tests")} tests in ${suites.length} ${suites.length === 1 ? "suite" : "suites"}${dropped ? " listed" : ""}: ${sum("failures")} failed, ${sum("errors")} errored, ${sum("skipped")} skipped`}
+        </Text>
+      ) : null}
       {tests.results === null ? <Body>{tests.why || "No test results were recorded."}</Body> : null}
       {tests.results !== null && suites.length === 0 ? <Body>Its VM reported no test suite.</Body> : null}
       {suites.map((s, i) => (
@@ -186,11 +278,17 @@ function SuiteView({ suite }: { suite: NonNullable<NonNullable<JobRecord["tests"
       </Field>
       {failing.map((c, i) => (
         <Body key={`${i}-${c.name}`}>
-          {`${c.status}: ${c.name}${c.duration_ms !== null && c.duration_ms !== undefined ? ` (${durationWords(c.duration_ms)})` : ""}`}
+          {`${c.status}: ${c.name}${c.duration_ms !== null && c.duration_ms !== undefined ? ` (${caseTime(c.duration_ms)})` : ""}`}
         </Body>
       ))}
     </>
   );
+}
+
+// caseTime is a test case's time as its VM reported it: under a second in milliseconds, which
+// durationWords would round to none.
+export function caseTime(ms: number): string {
+  return ms >= 0 && ms < 1000 ? `${Math.round(ms)} ms` : durationWords(ms);
 }
 
 const verdictWords: Record<string, string> = {
@@ -228,3 +326,12 @@ function GuestView({ guest, retiredAt }: { guest: JobRecord["guest"]; retiredAt:
     </>
   );
 }
+
+const styles = StyleSheet.create({
+  titleLine: { flexDirection: "row", alignItems: "center", gap: space.s },
+  facts: { gap: space.xs },
+  result: { fontSize: type.body, fontWeight: "600", color: colors.text },
+  fact: { fontSize: 13, color: colors.text2 },
+  panel: { gap: space.m },
+  hidden: { display: "none" },
+});

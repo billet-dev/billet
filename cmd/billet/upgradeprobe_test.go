@@ -40,3 +40,14 @@ func TestNodeHoldWithoutProbeIsRefused(t *testing.T) {
 		t.Fatalf("node hold without probe error = %v, want the refusal naming both flags", err)
 	}
 }
+
+// A NODE SUBCOMMAND THIS RELEASE DOES NOT KNOW IS REFUSED IN cli.Parse's WORDS AND STARTS NO NODE: the
+// host role reads `unexpected argument "suspensions"` from a release older than `billet node
+// suspensions` as one that cannot tell (#514), so the words are this path's, never another.
+func TestAnUnknownNodeSubcommandIsRefusedInTheWordsTheRoleReads(t *testing.T) {
+	err := cmdNode(t.Context(), processEnv(), cli.NewLifecycle(func() {}, os.Stderr),
+		[]string{"a-later-verb", "--json"})
+	if err == nil || !strings.Contains(err.Error(), `unexpected argument "a-later-verb"`) {
+		t.Fatalf("an unknown node subcommand = %v, want cli.Parse's unexpected argument", err)
+	}
+}

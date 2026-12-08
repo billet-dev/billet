@@ -167,10 +167,15 @@ var (
 	// there first, does.
 	ErrWorkspacesHeld = errors.New("alloc: the host holds workspaces, and this node's billet does not know them")
 	// ErrRegistrationContradicts means a node's registration says what its own backend never
-	// does: a node whose guests run elsewhere (lambda-microvm) running, suspending or forking
-	// workspaces, or holding its purchases to a reading of a host its guests do not run on. The
-	// same node and configuration say it again, so it is a refusal, never an outage.
-	ErrRegistrationContradicts = errors.New("alloc: the node's registration contradicts its backend")
+	// does, or what cannot be true of itself: a node whose guests run elsewhere (lambda-microvm)
+	// running, suspending or forking workspaces, or holding its purchases to a reading of a host
+	// its guests do not run on; no name or no provider; a provider billet does not implement (a
+	// node newer than its plane says it again until the plane is upgraded); no cores or no memory; a
+	// wire tuple no build has; a shape catalogue its backend refuses or never buys; a CodeBuild
+	// fleet or registration path from another backend, or one that is not one; architectures its
+	// backend cannot run (#1727). The same node and configuration say it again, so it is a
+	// refusal, never an outage.
+	ErrRegistrationContradicts = errors.New("alloc: the node's registration contradicts its backend or itself")
 	// ErrSuspensionsHeld means a node's registration would strand a generation it holds (#514):
 	// it withdrew suspending (a wire below the one that seals a generation, or running
 	// workspaces without saying it suspends), or moved to another backend, site or store than a
@@ -2489,7 +2494,7 @@ func checkWireTuple(name string, reg NodeRegistration) error {
 
 	if reg.WireMin <= 0 || reg.WireVersion < reg.WireMin || reg.WireMax < reg.WireVersion {
 		return fmt.Errorf(
-			"alloc: node %s reported protocol minimum %d, negotiated %d and newest %d; "+
+			"node %s reported protocol minimum %d, negotiated %d and newest %d; "+
 				"those cannot all be true of one build, and `billet status` decides from "+
 				"them whether an old protocol is safe to stop supporting",
 			name, reg.WireMin, reg.WireVersion, reg.WireMax)
@@ -2513,12 +2518,19 @@ func checkWireTuple(name string, reg NodeRegistration) error {
 func (a *Allocator) RegisterNode(ctx context.Context, reg NodeRegistration) (int64, error) {
 	name, kind := reg.Name, reg.Provider
 
+	// EVERY REFUSAL BEFORE THE LEDGER IS ASKED IS OF WHAT THE NODE SAID, which the same node,
+	// configuration and binary say again on every attempt (#1727): ErrRegistrationContradicts,
+	// which stops the node, never an outage it retries for ever.
+	refuse := func(format string, args ...any) error {
+		return fmt.Errorf("%w: "+format, append([]any{ErrRegistrationContradicts}, args...)...)
+	}
+
 	if name == "" {
-		return 0, errors.New("alloc: a node must have a name")
+		return 0, refuse("a node must have a name")
 	}
 
 	if kind == "" {
-		return 0, fmt.Errorf("alloc: node %s registered no provider, so nothing could be placed "+
+		return 0, refuse("node %s registered no provider, so nothing could be placed "+
 			"on it safely", name)
 	}
 
@@ -2530,10 +2542,10 @@ func (a *Allocator) RegisterNode(ctx context.Context, reg NodeRegistration) (int
 	// shape catalogue, be charged the shape it buys, and be exempted from the
 	// overcommit comparison — three decisions taken about a name nothing implements.
 	if !kind.Valid() {
-		return 0, fmt.Errorf("alloc: node %s registered provider %q, which this billet does not "+
+		return 0, refuse("node %s registered provider %q, which this billet does not "+
 			"implement; placement, shape accounting and the host-contribution rules are all "+
-			"decided from it, so a name billet cannot classify is refused rather than guessed at",
-			name, kind)
+			"decided from it, so a name billet cannot classify is refused rather than guessed at; if that "+
+			"node runs a newer billet, upgrade this control plane first", name, kind)
 	}
 
 	// A CONTRIBUTION OF NOTHING FAILS NOWHERE ELSE, which is why it fails here: a node
@@ -2541,12 +2553,12 @@ func (a *Allocator) RegisterNode(ctx context.Context, reg NodeRegistration) (int
 	// never chosen, so the tier it was meant to serve advertises nothing while the
 	// machine looks healthy.
 	if reg.VCPU <= 0 {
-		return 0, fmt.Errorf("alloc: node %s contributes %d vcpu; a host that offers no cores "+
+		return 0, refuse("node %s contributes %d vcpu; a host that offers no cores "+
 			"can never be given work", name, reg.VCPU)
 	}
 
 	if reg.Memory <= 0 {
-		return 0, fmt.Errorf("alloc: node %s contributes %s of memory; a host that offers none "+
+		return 0, refuse("node %s contributes %s of memory; a host that offers none "+
 			"can never be given work", name, reg.Memory)
 	}
 
@@ -2557,7 +2569,7 @@ func (a *Allocator) RegisterNode(ctx context.Context, reg NodeRegistration) (int
 	// safe to RETIRE — and `min=14, max=12, negotiated=13` reads as a converged
 	// host, which retires a protocol a live machine still needs.
 	if err := checkWireTuple(name, reg); err != nil {
-		return 0, err
+		return 0, refuse("%w", err)
 	}
 
 	shapes := slices.Clone(reg.EC2Shapes)
@@ -2578,19 +2590,19 @@ func (a *Allocator) RegisterNode(ctx context.Context, reg NodeRegistration) (int
 	switch {
 	case kind.BuysShapes():
 		if errs := config.CheckRemoteShapes(kind, shapes); len(errs) > 0 {
-			return 0, fmt.Errorf("alloc: node %s reported an invalid %s shape catalogue: %w",
+			return 0, refuse("node %s reported an invalid %s shape catalogue: %w",
 				name, kind, errors.Join(errs...))
 		}
 
 	case kind.RunsOnHost():
 		if len(shapes) > 0 {
-			return 0, fmt.Errorf("alloc: node %s runs %s, which runs work on the host itself, "+
+			return 0, refuse("node %s runs %s, which runs work on the host itself, "+
 				"but reported a purchasable shape catalogue", name, kind)
 		}
 
 	default:
 		if len(shapes) > 0 {
-			return 0, fmt.Errorf("alloc: node %s runs %s, which runs no job and so buys no shape for one, "+
+			return 0, refuse("node %s runs %s, which runs no job and so buys no shape for one, "+
 				"but reported a purchasable shape catalogue", name, kind)
 		}
 	}
@@ -2601,15 +2613,15 @@ func (a *Allocator) RegisterNode(ctx context.Context, reg NodeRegistration) (int
 	// be placed a workspace, a fork or a resume its provider never runs.
 	if !kind.RunsOnHost() && (reg.RunsWorkspaces || reg.SaidRunsWorkspaces || reg.SuspendsWorkspaces ||
 		reg.ForksWorkspaces) {
-		return 0, fmt.Errorf("%w: node %s runs %s, whose guests do not run on the host, but said it runs, "+
-			"suspends or forks workspaces", ErrRegistrationContradicts, name, kind)
+		return 0, refuse("node %s runs %s, whose guests do not run on the host, but said it runs, "+
+			"suspends or forks workspaces", name, kind)
 	}
 
 	// NOR IS A HOST'S MEMORY ITS GUESTS' where they run elsewhere: a guard would cap its room at
 	// a reading of a machine none of them is on.
 	if !kind.RunsOnHost() && reg.MemoryGuard != (NodeMemoryGuard{}) {
-		return 0, fmt.Errorf("%w: node %s runs %s, whose guests do not run on the host, but holds its "+
-			"purchases to a memory guard", ErrRegistrationContradicts, name, kind)
+		return 0, refuse("node %s runs %s, whose guests do not run on the host, but holds its "+
+			"purchases to a memory guard", name, kind)
 	}
 
 	// A FLEET IS A CODEBUILD FACT AND NOTHING ELSE'S. Accepting one from another
@@ -2618,7 +2630,7 @@ func (a *Allocator) RegisterNode(ctx context.Context, reg NodeRegistration) (int
 	// second node out of the fleet over a field its provider never reads.
 	fleet := strings.TrimSpace(reg.CodeBuildFleet)
 	if fleet != "" && kind != config.ProviderCodeBuild {
-		return 0, fmt.Errorf("alloc: node %s runs %s but reported a codebuild fleet; only a "+
+		return 0, refuse("node %s runs %s but reported a codebuild fleet; only a "+
 			"codebuild node draws on one", name, kind)
 	}
 
@@ -2635,19 +2647,19 @@ func (a *Allocator) RegisterNode(ctx context.Context, reg NodeRegistration) (int
 		// Nothing declared; ordinary for every other backend and for a codebuild
 		// node below the wire version that carries it.
 	case kind != config.ProviderCodeBuild:
-		return 0, fmt.Errorf("alloc: node %s runs %s but reported a codebuild registration path; "+
+		return 0, refuse("node %s runs %s but reported a codebuild registration path; "+
 			"only a codebuild node stages registrations", name, kind)
 	case jitPath == "" || region == "":
-		return 0, fmt.Errorf("alloc: node %s reported codebuild registration path %q in region %q; "+
+		return 0, refuse("node %s reported codebuild registration path %q in region %q; "+
 			"the two travel together, because a path without a region cannot be reached and a "+
 			"region without a path names nothing", name, jitPath, region)
 	default:
 		if err := config.CheckSSMParameterPath(jitPath); err != nil {
-			return 0, fmt.Errorf("alloc: node %s reported a codebuild registration path %w", name, err)
+			return 0, refuse("node %s reported a codebuild registration path %w", name, err)
 		}
 
 		if err := config.CheckCodeBuildRegion(region); err != nil {
-			return 0, fmt.Errorf("alloc: node %s reported a codebuild registration region: %w", name, err)
+			return 0, refuse("node %s reported a codebuild registration region: %w", name, err)
 		}
 	}
 
@@ -2659,7 +2671,7 @@ func (a *Allocator) RegisterNode(ctx context.Context, reg NodeRegistration) (int
 	// RE-APPLIED HERE BECAUSE THIS IS EXPORTED, as the shapes are: placement
 	// matches the list as written.
 	if err := config.CheckNodeArchitectures(kind, reg.Architectures, shapes); err != nil {
-		return 0, fmt.Errorf("alloc: node %s: %w", name, err)
+		return 0, refuse("node %s: %w", name, err)
 	}
 
 	var epoch int64

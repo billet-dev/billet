@@ -36,6 +36,7 @@
     billet_retirement_prepared_entry_binding: {stale: true}
     billet_retirement_prepared_closing_binding: {stale: true}
     billet_endpoint_rendering: old-rendering
+    billet_node_config_changed: false
     billet_endpoint_planned: true
     billet_endpoint_migrated: true
     billet_preparation_state_backend: postgres
@@ -105,6 +106,7 @@
       - billet_retirement_prepared_entry_binding == {}
       - billet_retirement_prepared_closing_binding == {}
       - billet_endpoint_rendering == ''
+      - billet_node_config_changed is none
       - billet_endpoint_planned is sameas false
       - billet_endpoint_migrated is sameas false
       - billet_preparation_state_backend == ''
