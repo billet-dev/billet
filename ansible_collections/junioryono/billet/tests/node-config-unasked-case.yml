@@ -1,0 +1,34 @@
+---
+# One verdict, the reset's null or a recorded false or true, read by each reader
+# against a configuration that changed or did not. The verdict and the changes are
+# facts, as the role sets them, which an earlier play's facts never outrank. The
+# readers are the production expressions, held to them by the play including this.
+- name: Set the verdict {{ billet_gate_verdict.name }} and a change {{ billet_gate_verdict.change }}
+  ansible.builtin.set_fact:
+    billet_node_config_changed: "{{ billet_gate_verdict.verdict }}"
+    billet_config_preview: {changed: "{{ billet_gate_verdict.change }}"}
+    billet_config_install: {changed: "{{ billet_gate_verdict.change }}"}
+
+- name: Read each reader of the verdict {{ billet_gate_verdict.name }}
+  vars:
+    billet_gate_read_true: "{{ ([billet_node_config_changed | default(none), true] | reject('none') | first) | bool }}"
+    billet_gate_read_preview: >-
+      {{ ([billet_node_config_changed | default(none), billet_config_preview.changed | default(false)] | reject('none') | first) | bool }}
+    billet_gate_read_install: >-
+      {{ ([billet_node_config_changed | default(none), billet_config_install.changed | default(false)] | reject('none') | first) | bool }}
+    billet_gate_expected_default: "{{ true if billet_gate_verdict.verdict is none else billet_gate_verdict.verdict }}"
+    billet_gate_expected_change: >-
+      {{ billet_gate_verdict.change if billet_gate_verdict.verdict is none else billet_gate_verdict.verdict }}
+  ansible.builtin.assert:
+    that:
+      - (billet_node_config_changed is none) == (billet_gate_verdict.verdict is none)
+      - (billet_gate_read_true | bool) == (billet_gate_expected_default | bool)
+      - (billet_gate_read_preview | bool) == (billet_gate_expected_change | bool)
+      - (billet_gate_read_install | bool) == (billet_gate_expected_change | bool)
+    fail_msg: >-
+      With the verdict {{ billet_gate_verdict.name }} and a change
+      {{ billet_gate_verdict.change }}, the readers read {{ billet_gate_read_true }},
+      {{ billet_gate_read_preview }} and {{ billet_gate_read_install }}; want
+      {{ billet_gate_expected_default }}, {{ billet_gate_expected_change }} and
+      {{ billet_gate_expected_change }}: each reader's own default unasked, the verdict
+      once recorded.
