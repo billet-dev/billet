@@ -647,7 +647,15 @@ func (a *Allocator) ForkWorkspace(ctx context.Context, sourceID, name, branch, b
 // owner or an operator. It is the only thing that may lead to a suspend, a resume or
 // a deletion (ADR-017): idle time never does.
 func (a *Allocator) RequestWorkspace(ctx context.Context, id string, req workspace.Request, by string) error {
-	return a.requestWorkspace(ctx, id, req, by, false)
+	return a.requestWorkspace(ctx, id, req, by, false, false)
+}
+
+// RequestSuspend records a suspend, asking, when endHolders, that the processes holding its
+// owner's home be ended rather than the suspension refused for them (#514 (d)): taken only on a
+// host at the wire that carries it, and, while a suspend is outstanding, asked again only the same
+// way, so the generation being written is asked of its node one way alone.
+func (a *Allocator) RequestSuspend(ctx context.Context, id, by string, endHolders bool) error {
+	return a.requestWorkspace(ctx, id, workspace.RequestSuspend, by, false, endHolders)
 }
 
 // RequestRemoval records a destroy, guarded when it is its owner's removal without
@@ -658,11 +666,11 @@ func (a *Allocator) RequestWorkspace(ctx context.Context, id string, req workspa
 // operator's, billet's own) outranks every other request, a guarded removal outstanding
 // among them; a guarded one asked while any removal is outstanding is that one.
 func (a *Allocator) RequestRemoval(ctx context.Context, id, by string, guarded bool) error {
-	return a.requestWorkspace(ctx, id, workspace.RequestDestroy, by, guarded)
+	return a.requestWorkspace(ctx, id, workspace.RequestDestroy, by, guarded, false)
 }
 
 func (a *Allocator) requestWorkspace(ctx context.Context, id string, req workspace.Request, by string,
-	guarded bool,
+	guarded, endHolders bool,
 ) error {
 	if req == workspace.RequestNone || !req.Valid() {
 		return fmt.Errorf("%w: %q is not a request", ErrWorkspaceRefused, req)
@@ -670,6 +678,10 @@ func (a *Allocator) requestWorkspace(ctx context.Context, id string, req workspa
 
 	if guarded && req != workspace.RequestDestroy {
 		return fmt.Errorf("%w: only a removal is guarded", ErrWorkspaceRefused)
+	}
+
+	if endHolders && req != workspace.RequestSuspend {
+		return fmt.Errorf("%w: only a suspend ends the holders of its home", ErrWorkspaceRefused)
 	}
 
 	if strings.TrimSpace(by) == "" {
@@ -693,6 +705,16 @@ func (a *Allocator) requestWorkspace(ctx context.Context, id string, req workspa
 		// lifts the guard.
 		upgrade := req == workspace.RequestDestroy && !guarded && ws.GuardedRemoval() &&
 			ws.State != workspace.StateDestroying
+
+		// A SUSPEND OUTSTANDING IS ASKED AGAIN ONLY THE SAME WAY (#514 (d)): the generation it is
+		// writing is asked of its node one way alone, so one asking otherwise is refused, never
+		// taken as the same act.
+		if req == workspace.RequestSuspend && ws.Request == workspace.RequestSuspend &&
+			ws.RequestEndHolders != endHolders {
+			return fmt.Errorf("%w: workspace %s has a suspend outstanding that %s the holders of its home; wait "+
+				"for it", ErrWorkspaceRefused, ws.ID, map[bool]string{true: "ends", false: "does not end"}[ws.RequestEndHolders])
+		}
+
 		if carries(ws, req) && !upgrade {
 			return nil
 		}
@@ -722,7 +744,7 @@ func (a *Allocator) requestWorkspace(ctx context.Context, id string, req workspa
 					return err
 				}
 
-				if err := hostSuspends(ctx, tx, c.Node, "suspend a workspace", max(SuspendsWireVersion, WorkspaceWireVersion)); err != nil {
+				if err := hostSuspends(ctx, tx, c.Node, "suspend a workspace", suspendWire(endHolders)); err != nil {
 					return err
 				}
 
@@ -752,7 +774,7 @@ func (a *Allocator) requestWorkspace(ctx context.Context, id string, req workspa
 
 		rows, err := q.RequestWorkspace(ctx, ledgerdb.RequestWorkspaceParams{
 			ID: ws.ID, Request: string(req), RequestedBy: by, RequestedAt: ts(a.now()),
-			RequestGuarded: boolInt(guarded),
+			RequestGuarded: boolInt(guarded), RequestEndHolders: boolInt(endHolders),
 		})
 		if err != nil {
 			return fmt.Errorf("alloc: record the %s request for %s: %w", req, ws.ID, err)
@@ -1319,7 +1341,7 @@ func (a *Allocator) BeginSuspend(ctx context.Context, id string, epoch int64) (w
 		// AND AGAIN WHERE THE GENERATION WOULD BE MADE, in its transaction: a host that
 		// registered since the request saying it no longer suspends is asked nothing; nor is one
 		// that could not resume it, below WorkspaceWireVersion (#1320).
-		if err := hostSuspends(ctx, tx, c.Node, "suspend a workspace", max(SuspendsWireVersion, WorkspaceWireVersion)); err != nil {
+		if err := hostSuspends(ctx, tx, c.Node, "suspend a workspace", suspendWire(ws.RequestEndHolders)); err != nil {
 			return err
 		}
 
@@ -1404,8 +1426,57 @@ func (a *Allocator) CompleteGeneration(ctx context.Context, id string, ev worksp
 				ErrEvidenceRefused, g.ID, g.State)
 		}
 
+		// A SUSPENSION CARRIED OUT WAS REFUSED FOR NO HOLDERS (#514 (d)): the last refusal's are
+		// forgotten.
+		if _, err := q.SetWorkspaceSuspendHolders(ctx, ledgerdb.SetWorkspaceSuspendHoldersParams{
+			ID: g.WorkspaceID, SuspendHolders: "",
+		}); err != nil {
+			return fmt.Errorf("alloc: forget workspace %s's last suspension's holders: %w", g.WorkspaceID, err)
+		}
+
 		return nil
 	})
+}
+
+// RecordGenerationEnded records the holders of its home generation id's suspension ended at its
+// owner's asking (#514 (d)), as its node said its guest named them: once, by the first answer that
+// names them, whether the suspension was carried out or undone. Holders past their bounds are
+// refused unrecorded.
+func (a *Allocator) RecordGenerationEnded(ctx context.Context, id string, ended workspace.Holders) error {
+	raw, err := ended.Encode()
+	if err != nil {
+		return fmt.Errorf("%w: generation %s's ended holders: %w", ErrEvidenceRefused, id, err)
+	}
+
+	if raw == "" {
+		return nil
+	}
+
+	return a.db.Tx(ctx, func(tx *sql.Tx) error {
+		q := state.WriteQueries(tx)
+
+		if _, err := readGenerationTx(ctx, q, id); err != nil {
+			return err
+		}
+
+		if _, err := q.SetWorkspaceGenerationEndedHolders(ctx, ledgerdb.SetWorkspaceGenerationEndedHoldersParams{
+			ID: id, EndedHolders: raw,
+		}); err != nil {
+			return fmt.Errorf("alloc: record generation %s's ended holders: %w", id, err)
+		}
+
+		return nil
+	})
+}
+
+// suspendWire is the oldest wire a suspend is placed and sent at: a sealed one's, and, when it
+// ends the holders of its home, the wire that carries that (#514 (d)).
+func suspendWire(endHolders bool) int64 {
+	if endHolders {
+		return max(SuspendsWireVersion, WorkspaceWireVersion, SuspendHoldersWireVersion)
+	}
+
+	return max(SuspendsWireVersion, WorkspaceWireVersion)
 }
 
 // AbortSuspend records a suspend that failed. The generation is made unloadable
@@ -1413,8 +1484,30 @@ func (a *Allocator) CompleteGeneration(ctx context.Context, id string, ev worksp
 // only when the node proved its original VMM resumed; otherwise it needs recovery,
 // its capacity still charged.
 func (a *Allocator) AbortSuspend(ctx context.Context, id string, epoch int64, genID string, resumed bool, detail string) error {
+	return a.AbortSuspendHeld(ctx, id, epoch, genID, resumed, detail, nil)
+}
+
+// AbortSuspendHeld is AbortSuspend recording the holders of its home its guest refused it for (#514
+// (d)), the guest's words, nil for none: every abort writes them, so they never outlive the
+// suspension they name. Holders past their bounds are recorded as none.
+func (a *Allocator) AbortSuspendHeld(ctx context.Context, id string, epoch int64, genID string, resumed bool,
+	detail string, held *workspace.Holders,
+) error {
+	raw := ""
+	if held != nil {
+		if encoded, err := held.Encode(); err == nil {
+			raw = encoded
+		}
+	}
+
 	return a.db.Tx(ctx, func(tx *sql.Tx) error {
 		q := state.WriteQueries(tx)
+
+		if _, err := q.SetWorkspaceSuspendHolders(ctx, ledgerdb.SetWorkspaceSuspendHoldersParams{
+			ID: id, SuspendHolders: raw,
+		}); err != nil {
+			return fmt.Errorf("alloc: record what held workspace %s's home: %w", id, err)
+		}
 
 		g, err := readGenerationTx(ctx, q, genID)
 		if err != nil {
@@ -2632,11 +2725,13 @@ func workspaceFrom(r ledgerdb.Workspace) workspace.Workspace {
 		ForkView: r.ForkView, Branch: r.Branch, Recovery: r.Recovery, LastActivityAt: r.LastActivityAt,
 		IdleWarnedAt: r.IdleWarnedAt, CreatedBy: r.CreatedBy, CreatedAt: r.CreatedAt,
 		UpdatedAt: r.UpdatedAt, DestroyedAt: r.DestroyedAt,
-		TokenRefusal:   workspace.TokenRefusal(r.TokenRefusal),
-		SecretsRefusal: workspace.SecretsRefusal(r.SecretsRefusal),
-		RequestGuarded: r.RequestGuarded == 1,
-		RemovalRefusal: workspace.RemovalRefusal(r.RemovalRefusal),
-		Ref:            r.Ref, Clone: workspace.CloneState(r.CloneState),
+		TokenRefusal:      workspace.TokenRefusal(r.TokenRefusal),
+		SecretsRefusal:    workspace.SecretsRefusal(r.SecretsRefusal),
+		RequestGuarded:    r.RequestGuarded == 1,
+		RequestEndHolders: r.RequestEndHolders == 1,
+		SuspendHolders:    holdersFrom(r.SuspendHolders),
+		RemovalRefusal:    workspace.RemovalRefusal(r.RemovalRefusal),
+		Ref:               r.Ref, Clone: workspace.CloneState(r.CloneState),
 		CloneRefusal: workspace.CloneRefusal(r.CloneRefusal),
 		Conversation: r.Conversation, ConversationResumed: r.ConversationResumed == 1,
 		CheckoutBranch: r.CheckoutBranch, ConversationHome: r.ConversationHome, ResumeHome: r.ResumeHome,
@@ -2761,11 +2856,23 @@ func computeFrom(r ledgerdb.WorkspaceCompute) workspace.Compute {
 	}
 }
 
+// holdersFrom is the holders the ledger recorded as raw, nil for none or for what is not holders
+// billet writes: the guest's words, shown and never decided from, so one unread is none shown.
+func holdersFrom(raw string) *workspace.Holders {
+	h, err := workspace.DecodeHolders(raw)
+	if err != nil || h.Empty() {
+		return nil
+	}
+
+	return &h
+}
+
 func generationFrom(r ledgerdb.WorkspaceGeneration) workspace.Generation {
 	return workspace.Generation{
 		ID: r.ID, WorkspaceID: r.WorkspaceID, SourceCompute: r.SourceCompute, Node: r.Node,
 		StoreID: r.StoreID, State: workspace.GenerationState(r.State), ClaimedBy: r.ClaimedBy,
 		CreatedAt: r.CreatedAt, CompletedAt: r.CompletedAt, ClaimedAt: r.ClaimedAt, Detail: r.Detail,
+		Ended: holdersFrom(r.EndedHolders),
 		Evidence: workspace.GenerationEvidence{
 			Workspace: r.WorkspaceID, Generation: r.ID, Source: r.SourceCompute,
 			Fingerprint: r.Fingerprint, Record: r.RecordDigest, State: r.StateDigest,

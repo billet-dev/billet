@@ -538,6 +538,28 @@ func (c *Controller) suspend(ctx context.Context, ws workspace.Workspace) error 
 		return nil
 	}
 
+	// A SUSPEND ENDING THE HOLDERS OF ITS HOME ONLY TO A PROCESS THAT CARRIES IT (#514 (d)): one
+	// below the wire would suspend without ending them and be refused for them. One this pass
+	// began was never asked, and is undone, the workspace running on; one begun before waits, since
+	// an earlier ask may have reached the node.
+	if ws.RequestEndHolders && target.Wire < nodeapi.VersionSuspendHolders {
+		if begun {
+			current, err := c.alloc.Workspace(ctx, ws.ID)
+			if err != nil {
+				return err
+			}
+
+			return c.alloc.AbortSuspend(ctx, ws.ID, current.Epoch, gen.ID, true,
+				fmt.Sprintf("its node speaks wire %d, below the %d a suspend ending the holders of its home is "+
+					"sent at", target.Wire, nodeapi.VersionSuspendHolders))
+		}
+
+		c.log.Warn("a suspend ending the holders of its home waits: its node no longer speaks the wire that "+
+			"carries it", "workspace", ws.ID, "compute", cmp.ID, "node", cmp.Node, "wire", target.Wire)
+
+		return nil
+	}
+
 	// ITS KEY ON THE COMMAND ALONE (#514), made outside any transaction, before anything is
 	// recorded of the suspend's home: a key that cannot be had now is a suspend asked again
 	// next pass, with the same generation.
@@ -584,6 +606,7 @@ func (c *Controller) suspend(ctx context.Context, ws workspace.Workspace) error 
 
 	body := nodeapi.WorkspaceCommand{
 		Compute: cmp.ID, Provider: cmp.Provider, Workspace: ws.ID, Generation: gen.ID, Home: sent,
+		EndHolders: ws.RequestEndHolders,
 	}
 
 	body.GenerationKeyID, body.GenerationKey = keyed.GenerationKeyID, keyed.GenerationKey
@@ -597,6 +620,14 @@ func (c *Controller) suspend(ctx context.Context, ws workspace.Workspace) error 
 	// WHAT THE NODE SAID IS RECORDED AND LOGGED BELOW, and never with the key it was sent.
 	res.Error = scrubbedCommand(res.Error, body)
 
+	// THE HOLDERS ITS GUEST ENDED ARE GONE, whatever became of the suspend (#514 (d)): recorded on
+	// its generation by the first answer naming them, before anything else is recorded of it.
+	if ended := holdersFrom(res.Workspace.EndedHolders); ended != nil {
+		if err := c.alloc.RecordGenerationEnded(ctx, gen.ID, *ended); err != nil {
+			return err
+		}
+	}
+
 	if res.Workspace.Aborted {
 		// AN ABORTED SUSPEND STOPPED NOTHING: what its home held before is what it holds.
 		c.keepHome(ctx, ws)
@@ -606,7 +637,8 @@ func (c *Controller) suspend(ctx context.Context, ws workspace.Workspace) error 
 			return err
 		}
 
-		return c.alloc.AbortSuspend(ctx, ws.ID, current.Epoch, gen.ID, true, res.Error)
+		return c.alloc.AbortSuspendHeld(ctx, ws.ID, current.Epoch, gen.ID, true, res.Error,
+			holdersFrom(res.Workspace.Holders))
 	}
 
 	if !res.OK || res.Workspace.Generation == nil {
@@ -1790,4 +1822,24 @@ func (c *Controller) taskOf(ctx context.Context, ws workspace.Workspace, kind no
 	task := agentTask{Prompt: prompt, Mode: string(mode)}
 
 	return task, nil
+}
+
+// holdersFrom is the holders a node said its guest named, nil for none or for any past the bounds
+// the guest answers within (workspace.Holders.Check): the guest's words, which a strict decoder
+// bounds no length of, held to them again before anything records them.
+func holdersFrom(wire *nodeapi.WorkspaceHolders) *workspace.Holders {
+	if wire == nil {
+		return nil
+	}
+
+	h := workspace.Holders{More: wire.More}
+	for _, one := range wire.Named {
+		h.Named = append(h.Named, workspace.Holder{PID: one.PID, User: one.User, Command: one.Command, Path: one.Path})
+	}
+
+	if h.Empty() || h.Check() != nil {
+		return nil
+	}
+
+	return &h
 }

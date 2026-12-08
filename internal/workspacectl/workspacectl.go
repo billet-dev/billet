@@ -1099,6 +1099,12 @@ func (c *Requests) Request(ctx context.Context, id string, req workspace.Request
 	return c.alloc.RequestWorkspace(ctx, id, req, by)
 }
 
+// Suspend records a suspend, asking, when endHolders, that the processes holding its owner's home
+// be ended rather than the suspension refused for them (#514 (d)).
+func (c *Requests) Suspend(ctx context.Context, id, by string, endHolders bool) error {
+	return c.alloc.RequestSuspend(ctx, id, by, endHolders)
+}
+
 // Remove records a removal, guarded when it is its owner's without discard (#1039): the
 // controller carries a guarded one out only once its guest, every write to its checkout
 // held, reports the checkout saved.

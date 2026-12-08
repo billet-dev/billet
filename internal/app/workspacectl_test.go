@@ -95,8 +95,11 @@ type scriptedWire struct {
 	// otherwise; and homeSilent answers nothing of it, as a node that asked nothing.
 	homeUnsettled string
 	homeSilent    bool
-	// suspendAborts answers every suspend aborted, its VMM running on.
-	suspendAborts bool
+	// suspendAborts answers every suspend aborted, its VMM running on, naming suspendHolders as
+	// the holders its guest refused it for; and endedHolders are the holders every suspend answers
+	// its guest ended (#514 (d)).
+	suspendAborts                bool
+	suspendHolders, endedHolders *nodeapi.WorkspaceHolders
 	// hold is what every golden_held answers (#518), nil for an answer that carries none,
 	// and heldHangs answers none until its asker gives up.
 	hold      *nodeapi.GoldenHold
@@ -305,8 +308,10 @@ func (w *scriptedWire) WorkspaceCommand(ctx context.Context, node string, kind n
 	case nodeapi.CommandWorkspaceFind:
 		res.Workspace.Found, res.Workspace.Running = w.found, w.running
 	case nodeapi.CommandWorkspaceSuspend:
+		res.Workspace.EndedHolders = w.endedHolders
+
 		if w.suspendAborts {
-			res.Workspace.Aborted = true
+			res.Workspace.Aborted, res.Workspace.Holders = true, w.suspendHolders
 
 			return nodeapi.CommandResult{Error: "the capture was undone", Workspace: res.Workspace}, incarnation, nil
 		}

@@ -319,6 +319,13 @@ type Workspace struct {
 	// checkout held, reports the checkout saved. It means something only beside
 	// Request == RequestDestroy (GuardedRemoval).
 	RequestGuarded bool
+	// RequestEndHolders says a suspend request is its owner's asking that the processes holding
+	// its home be ended rather than the suspension refused for them (migration 131, #514 (d)). It
+	// means something only beside Request == RequestSuspend.
+	RequestEndHolders bool
+	// SuspendHolders are the holders of its home the last suspension was refused for, the guest's
+	// words, nil when it was refused for none or a suspension was carried out since.
+	SuspendHolders *Holders
 	// RemovalRefusal is why the last guarded removal was refused when it was carried out,
 	// empty when none was, or a removal was recorded since.
 	RemovalRefusal RemovalRefusal
@@ -757,6 +764,10 @@ type Generation struct {
 	CompletedAt   string
 	ClaimedAt     string
 	Detail        string
+	// Ended are the holders of its home its suspension ended at its owner's asking (migration
+	// 131, #514 (d)), the guest's words, whether the suspension was carried out or undone; nil for
+	// none.
+	Ended *Holders
 }
 
 // View is the immutable view of a checkout a fork copies from.

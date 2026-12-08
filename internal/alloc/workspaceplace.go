@@ -106,6 +106,11 @@ const BaseWorkspaceWireVersion = 98
 // written in the clear (#514).
 const SuspendsWireVersion = 83
 
+// SuspendHoldersWireVersion is the oldest wire a suspend asking to end the holders of its home is
+// placed and sent at (nodeapi.VersionSuspendHolders, mirrored and held equal by the wire's tests,
+// #514 (d)): a node below it would suspend without ending them, and be refused for them.
+const SuspendHoldersWireVersion = 99
+
 // SaidSuspendsWireVersion is the oldest wire at which a node's saying it suspends meant it
 // forks too (nodeapi.VersionWorkspaceSuspends, mirrored and held equal by the wire's
 // tests): below the sealed wire such a node suspends nothing, and still forks.
