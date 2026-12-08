@@ -1335,7 +1335,10 @@ func TestAReportMeasuredByThreadsIsRecordedSo(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		// A BATCH OF PROCESS SAMPLES: one of none measured nothing.
 		b.ProcessIO = guestreport.ProcessIOThreads
+		b.Processes = []guestreport.ProcessSample{{AtMillis: b.Samples[0].AtMillis,
+			Rows: []guestreport.ProcessRow{{Name: "go", ProcessUsage: guestreport.ProcessUsage{Procs: 1, CPUTicks: 3}}}}}
 		data, err := guestreport.EncodeBatch(b)
 		if err != nil {
 			t.Fatal(err)
