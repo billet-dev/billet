@@ -84,6 +84,8 @@ func narrowSelf(ask string) {
 		path = filepath.Join(filepath.Dir(path), "absent")
 	case "bad-signal":
 		cred.ParentDeath = 65
+	case "negative-signal":
+		cred.ParentDeath = -1
 	case "wrong-parent":
 		cred.Parent = os.Getpid()
 	}
@@ -251,8 +253,13 @@ func runNarrowed(t *testing.T, ask string) narrowed {
 		}
 	}
 
+	data, err := os.ReadFile(self)
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	copied := filepath.Join(dir, "probe")
-	if err := copyExecutable(self, copied); err != nil {
+	if err := forkSafeWriteFile(copied, data, 0o755); err != nil {
 		t.Fatal(err)
 	}
 
@@ -287,28 +294,6 @@ func runNarrowed(t *testing.T, ask string) narrowed {
 	}
 
 	return got
-}
-
-func copyExecutable(from, to string) error {
-	src, err := os.Open(from)
-	if err != nil {
-		return err
-	}
-
-	defer func() { _ = src.Close() }()
-
-	dst, err := os.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o755)
-	if err != nil {
-		return err
-	}
-
-	if _, err := io.Copy(dst, src); err != nil {
-		_ = dst.Close()
-
-		return err
-	}
-
-	return dst.Close()
 }
 
 // sysctl reads a sysctl's value, or "" for one this kernel does not have.
@@ -372,9 +357,10 @@ func TestANarrowedProcessHoldsOnlyWhatItKeeps(t *testing.T) {
 	}
 }
 
-// ROOT'S ACCOUNT OR GROUP, THE ID THAT MEANS NONE, AND A CAPABILITY THAT UNDOES THE NARROWING ARE
-// REFUSED, by the sentinel, with nothing changed: the child is still root with every capability,
-// the ambient one it raised, no new privileges and no filter.
+// ROOT'S ACCOUNT OR GROUP, THE ID THAT MEANS NONE, A CAPABILITY THAT UNDOES THE NARROWING, A
+// PARENT'S DEATH SIGNAL THE KERNEL WOULD REFUSE OR WITH NO PARENT NAMED, AND NO WRITER FOR A
+// FAILURE ARE REFUSED, by the sentinel, with nothing changed: the child is still root with every
+// capability, the ambient one it raised, no new privileges and no filter.
 func TestANarrowingThatWouldNotHoldIsRefusedBeforeAnythingChanges(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("run as root, which could narrow to root")
@@ -397,7 +383,7 @@ func TestANarrowingThatWouldNotHoldIsRefusedBeforeAnythingChanges(t *testing.T) 
 
 	for _, ask := range []string{
 		"root", "root-group", "root-groups", "unset-account", "unset-group", "unset-groups", "setuid", "no-parent",
-		"bad-signal", "no-report",
+		"bad-signal", "negative-signal", "no-report",
 	} {
 		child := runNarrowed(t, ask)
 		if child.status != 2 {

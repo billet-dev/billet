@@ -24,8 +24,9 @@ import (
 // exploits use that no capability guards (bpf, io_uring, userfaultfd). Unshare, chroot, clone and
 // ptrace stay: Chrome's sandbox takes its user-namespace path under ALL (measured 2026-12-07)
 // and its crash handler traces. The kernel's log is the agent's to restrict (dmesg_restrict);
-// denying syslog does not close /dev/kmsg. The MicroVM's kernel loads no module (measured
-// 2026-12-07), so a socket's family cannot load one either.
+// denying syslog does not close /dev/kmsg. The x86_64 MicroVM's kernel loads no module
+// (measured 2026-12-07: "function not implemented"), so a socket's family cannot load one
+// either; an arm64 image is measured for the same before one ships.
 var deniedSyscalls = []uintptr{
 	unix.SYS_INIT_MODULE, unix.SYS_FINIT_MODULE, unix.SYS_DELETE_MODULE, unix.SYS_KEXEC_LOAD,
 	unix.SYS_KEXEC_FILE_LOAD, unix.SYS_BPF, unix.SYS_PERF_EVENT_OPEN, unix.SYS_KEYCTL, unix.SYS_ADD_KEY,
@@ -74,7 +75,8 @@ var ErrNarrowRefused = errors.New("narrowing refused")
 // NarrowAndExec execs path as cred, holding only the capabilities in keep: every other one gone
 // from its bounding, permitted, effective, inheritable and ambient sets, root's account granting
 // nothing at an exec, no new privileges, and a seccomp filter (seccompFilter). It returns only
-// ErrNarrowRefused, before anything is changed; a failure after that, the exec's included, is
+// ErrNarrowRefused (refuseNarrowing's refusals, a nil report, an unreadable last capability),
+// before anything is changed; a failure after that, the exec's included, is
 // written to report and ends the process with status 127, since its other threads are still what
 // it was. Report must not block (a file, or a pipe its reader drains), since a process blocked
 // there is half narrowed.
@@ -111,7 +113,8 @@ func NarrowAndExec(cred Credential, keep []uintptr, path string, argv, env []str
 }
 
 // refuseNarrowing refuses root's account or group, the id that means none (which setresuid and
-// setresgid read as "leave unchanged"), and a capability outside keepable.
+// setresgid read as "leave unchanged"), a parent's death signal the kernel would refuse or with
+// no parent named, and a capability outside keepable.
 func refuseNarrowing(cred Credential, keep []uintptr) error {
 	unset := uint32(math.MaxUint32)
 
@@ -294,9 +297,9 @@ func lastCap() (uintptr, error) {
 }
 
 // seccompFilter is the filter: a call of another architecture (and, on x86_64, of x32) kills
-// the process; a packet or key socket, nf_tables' or xfrm's netlink socket (which a user
-// namespace would otherwise give an account with no capability) and a denied call answer EPERM;
-// anything else is allowed. In a user namespace, traffic control over NETLINK_ROUTE (which Chrome
+// the process; an AF_PACKET or AF_KEY socket, netfilter's (nfnetlink) or xfrm's netlink socket
+// (which a user namespace would otherwise give an account with no capability) and a denied call
+// answer EPERM; anything else is allowed. In a user namespace, traffic control over NETLINK_ROUTE (which Chrome
 // needs, as its sandbox needs the namespace), x_tables through an ordinary socket's options, and
 // SOCK_PACKET's old packet socket with no ring or fanout stay reachable.
 func seccompFilter() []unix.SockFilter {
