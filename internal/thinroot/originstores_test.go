@@ -248,8 +248,8 @@ func TestAnOriginMadeWhileTheStoreMovedRecordsNone(t *testing.T) {
 	}
 	h.store.mu.Unlock()
 
-	// THE MAP FAILS TOO, since the origin was made where the configuration no longer points: the
-	// launch fails, which is all a caller sees of it.
+	// WHETHER THE LAUNCH IS MADE IS NOT WHAT IS HELD: the fake moves only the store's id, so its
+	// map succeeds; the record is what this test reads.
 	_, _ = h.disk.CloneRootRecording(t.Context(), generation, nameA, 0, nil)
 
 	records, err := readOriginStores(h.dir)
@@ -384,5 +384,67 @@ func TestAnAbandonKeepsTheOriginsOfAnotherStore(t *testing.T) {
 	done, err = Abandon(t.Context(), quietLog(), store, dir, testPrefix, gone)
 	if err != nil || !done.Fallback {
 		t.Fatalf("abandoning again once nothing is kept answered %+v, %v", done, err)
+	}
+}
+
+// A RELAUNCH OVER A STALE RECORD, ITS STORE MOVED SINCE, KEEPS THE OLD ORIGIN WHOLE (#1503): the
+// stale volume removed, the old origin kept with its generation and store and a new one made,
+// the stale record's origin asked about again afterwards changes nothing, and the record of
+// origins' stores still reads.
+func TestARelaunchOverAStaleRecordKeepsTheOldOriginWhole(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+
+	if _, err := h.disk.CloneRootRecording(t.Context(), generation, nameA, 0, h.recorder(nameA)); err != nil {
+		t.Fatal(err)
+	}
+
+	old := h.registry().Origins()[0].Name
+
+	h.store.moveStore(otherStore)
+
+	if _, err := h.disk.CloneRootRecording(t.Context(), generation, nameA, 0, h.recorder(nameA)); err != nil {
+		t.Fatalf("the relaunch over the stale record: %v", err)
+	}
+
+	kept, err := KeptOrigins(t.Context(), h.dir)
+	if err != nil {
+		t.Fatalf("the record of origins' stores no longer reads: %v", err)
+	}
+
+	if len(kept) != 1 || kept[0] != (OriginRecord{old, generation, theStore}) {
+		t.Fatalf("the origins kept are %+v, want %s of %s in %s", kept, old, generation, theStore)
+	}
+
+	if slices.Contains(h.store.released, old) {
+		t.Fatalf("the old origin was released in a store it was not made in: %v", h.store.released)
+	}
+}
+
+// A RECORD NO READER WOULD TAKE IS NEVER WRITTEN (#1503): an origin with no generation, or none
+// named, refuses the write and leaves the record there as it was.
+func TestARecordNoReaderTakesIsNotWritten(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+
+	good := map[string]OriginRecord{"billet-origin-a": {"billet-origin-a", generation, theStore}}
+	if err := writeOriginStores(dir, good); err != nil {
+		t.Fatal(err)
+	}
+
+	for name, bad := range map[string]map[string]OriginRecord{
+		"no generation": {"billet-origin-a": {"billet-origin-a", "", theStore}},
+		"no name":       {"billet-origin-a": {"", generation, theStore}},
+		"another name":  {"billet-origin-a": {"billet-origin-b", generation, theStore}},
+	} {
+		if err := writeOriginStores(dir, bad); err == nil {
+			t.Errorf("a record of %s was written", name)
+		}
+	}
+
+	if records, err := readOriginStores(dir); err != nil || records["billet-origin-a"] != good["billet-origin-a"] {
+		t.Fatalf("the record reads %+v, %v, want it as it was", records, err)
 	}
 }

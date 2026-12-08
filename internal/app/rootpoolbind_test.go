@@ -4,6 +4,8 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"go/types"
+	"strings"
 	"testing"
 )
 
@@ -31,8 +33,11 @@ func TestAPoolIsBoundBeforeItIsActivated(t *testing.T) {
 		t.Fatal("rootpool.go has no provePool")
 	}
 
-	// THE ORDER OF THE CALLS, by position: each selector call's package or receiver and name.
+	// THE ORDER OF THE CALLS, by position: each selector call's package or receiver and name,
+	// and what each was asked of.
 	var calls []string
+
+	args := map[string]string{}
 
 	ast.Inspect(prove.Body, func(n ast.Node) bool {
 		call, ok := n.(*ast.CallExpr)
@@ -42,12 +47,34 @@ func TestAPoolIsBoundBeforeItIsActivated(t *testing.T) {
 
 		if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
 			if x, ok := sel.X.(*ast.Ident); ok {
-				calls = append(calls, x.Name+"."+sel.Sel.Name)
+				name := x.Name + "." + sel.Sel.Name
+				calls = append(calls, name)
+
+				var rendered []string
+				for _, a := range call.Args {
+					rendered = append(rendered, types.ExprString(a))
+				}
+
+				args[name] = strings.Join(rendered, ", ")
 			}
 		}
 
 		return true
 	})
+
+	// AND ASKED OF WHAT WAS PROVED: the state directory's registry bound to the proof's identity,
+	// and the handle to the second proof's attachment.
+	if args["thinroot.BindPool"] != "ctx, stateDir, proved.Identity" || args["pool.Bind"] != "again" {
+		t.Fatalf("provePool binds the registry with (%s) and the handle with (%s), want (ctx, stateDir, "+
+			"proved.Identity) and (again)", args["thinroot.BindPool"], args["pool.Bind"])
+	}
+
+	// EACH BIND'S ERROR REFUSES THE POOL: its call is an if statement's init whose body returns.
+	for _, name := range []string{"thinroot.BindPool", "pool.Bind"} {
+		if !returnsOnError(prove.Body, name) {
+			t.Fatalf("provePool does not return %s's error", name)
+		}
+	}
 
 	index := func(name string) int {
 		for i, c := range calls {
@@ -75,4 +102,33 @@ func TestAPoolIsBoundBeforeItIsActivated(t *testing.T) {
 	if attach := index("pool.Bind"); attach < 0 || attach < activate || attach < again {
 		t.Fatalf("provePool calls %v, want pool.Bind after pool.Activate and the proof after it", calls)
 	}
+}
+
+// returnsOnError reports whether body holds `if err := <name>(...); err != nil { return ... }`.
+func returnsOnError(body *ast.BlockStmt, name string) bool {
+	found := false
+
+	ast.Inspect(body, func(n ast.Node) bool {
+		stmt, ok := n.(*ast.IfStmt)
+		if !ok || stmt.Init == nil || len(stmt.Body.List) == 0 {
+			return true
+		}
+
+		assign, ok := stmt.Init.(*ast.AssignStmt)
+		if !ok || len(assign.Rhs) != 1 {
+			return true
+		}
+
+		call, ok := assign.Rhs[0].(*ast.CallExpr)
+		if !ok || types.ExprString(call.Fun) != name {
+			return true
+		}
+
+		_, returns := stmt.Body.List[len(stmt.Body.List)-1].(*ast.ReturnStmt)
+		found = found || (returns && types.ExprString(stmt.Cond) == "err != nil")
+
+		return true
+	})
+
+	return found
 }

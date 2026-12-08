@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -73,7 +74,7 @@ func BindPool(ctx context.Context, dir, identity string) error {
 		return fmt.Errorf("thinroot: the state directory %q is not absolute", dir)
 	}
 
-	d := &Disk{dir: dir}
+	d := &Disk{dir: dir, log: slog.Default()}
 
 	unlock, err := d.lock(ctx)
 	if err != nil {

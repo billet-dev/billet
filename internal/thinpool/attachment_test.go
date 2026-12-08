@@ -34,16 +34,21 @@ func TestABoundPoolRefusesAChangeOnceItsAttachmentMoved(t *testing.T) {
 		t.Fatalf("a pool never bound was asked: %v", err)
 	}
 
-	if err := pool.Bind(); err != nil {
+	diskseq := filepath.Join(m.sys, "devices", "nvme1n1", "diskseq")
+	was := readFile(t, diskseq)
+
+	// A DRIVE ATTACHED AGAIN SINCE IT WAS PROVED is never bound.
+	if err := pool.Bind(Proved{DiskSeq: "1"}); !errors.Is(err, ErrMoved) {
+		t.Fatalf("binding a pool whose drive was attached again since its proof answered %v", err)
+	}
+
+	if err := pool.Bind(Proved{DiskSeq: was}); err != nil {
 		t.Fatal(err)
 	}
 
 	if err := pool.Bound(); err != nil {
 		t.Fatalf("a pool on the attachment it was bound to answered %v", err)
 	}
-
-	diskseq := filepath.Join(m.sys, "devices", "nvme1n1", "diskseq")
-	was := readFile(t, diskseq)
 
 	m.write(diskseq, "999")
 

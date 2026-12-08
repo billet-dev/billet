@@ -234,8 +234,10 @@ var ErrPoolFull = errors.New("thinroot: the root pool is too full for another ro
 // errUnreadable is a launch whose pool's fill could not be read.
 var errUnreadable = errors.New("thinroot: how full the root pool is cannot be told")
 
-// errPoolAbsent is a launch on a disk whose pool could not be proved or activated.
-var errPoolAbsent = errors.New("thinroot: the root pool could not be proved and activated at the node's start")
+// errPoolAbsent is a launch the pool cannot take though it has room: a pool that could not be
+// proved or activated, one no longer on the drive it was proved on (#1496), or a generation
+// whose origin is in another store and still read (#1503). Its reason is unavailable.
+var errPoolAbsent = errors.New("thinroot: the root pool cannot take a root disk now")
 
 // roomForAnother refuses a launch the pool has no room for, or whose room cannot be
 // told.
@@ -1315,15 +1317,22 @@ func (d *Disk) cloneOnPool(
 		}
 	}
 
-	if err := d.roomForAnother(ctx, reg); err != nil {
+	// THE POOL STILL ON THE ATTACHMENT IT WAS PROVED ON, before its status is read or anything
+	// recorded (#1496): a reading of whatever device now carries its name could mark every
+	// volume as having lost writes. One that moved, or that cannot be told, takes no launch,
+	// which is made in the store, and is said: only the node's next start proves it again.
+	if err := d.pool.Bound(); err != nil {
+		if errors.Is(err, thinpool.ErrMoved) {
+			d.log.Error("the root pool is no longer on the drive it was proved on; root disks are made in the "+
+				"site's store until the node is restarted and proves it again", "error", err)
+		}
+
+		err = fmt.Errorf("%w: %w", errPoolAbsent, err)
+
 		return "", reasonFor(err), err
 	}
 
-	// THE POOL STILL ON THE ATTACHMENT IT WAS PROVED ON, before anything is recorded (#1496):
-	// one that moved, or that cannot be told, takes no launch, which is made in the store.
-	if err := d.pool.Bound(); err != nil {
-		err = fmt.Errorf("%w: %w", errPoolAbsent, err)
-
+	if err := d.roomForAnother(ctx, reg); err != nil {
 		return "", reasonFor(err), err
 	}
 

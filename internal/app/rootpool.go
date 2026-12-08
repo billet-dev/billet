@@ -126,7 +126,8 @@ func refuseAbandonedPool(ctx context.Context, dir string) error {
 		"the pool in node.firecracker.root_pool again, drain the node, and take the pool away once `billet node "+
 		"thin-pool recorded --state-dir %s` records none (a failed drive keeps them until it is replaced, or until "+
 		"`billet node thin-pool abandon` ends a pool whose drive is gone for good, as the root pool's documentation "+
-		"says)", dir, volumes, origins, dir)
+		"says); an origin kept for another store, which `billet check` names, goes once a node with that store "+
+		"releases it or `billet node thin-pool forget-origin` forgets it", dir, volumes, origins, dir)
 }
 
 // openRootPool proves the pool's drive is its alone, activates the pool (never
@@ -225,14 +226,15 @@ func provePool(ctx context.Context, rp *config.RootPoolConfig, run thinpool.Runn
 		return nil, fmt.Errorf("billet: node.firecracker.root_pool: %w", err)
 	}
 
-	if again, err := thinpool.ProveDedicated(ctx, run, pool); err != nil || again != proved {
+	again, err := thinpool.ProveDedicated(ctx, run, pool)
+	if err != nil || again != proved {
 		return nil, fmt.Errorf("billet: node.firecracker.root_pool changed while it was activated (%+v, then %+v): %w",
 			proved, again, err)
 	}
 
 	// AND BOUND TO THAT ATTACHMENT (#1496): the node addresses the pool by name from here on,
 	// so every change asks again that it is still on what was proved.
-	if err := pool.Bind(); err != nil {
+	if err := pool.Bind(again); err != nil {
 		return nil, fmt.Errorf("billet: node.firecracker.root_pool: %w", err)
 	}
 

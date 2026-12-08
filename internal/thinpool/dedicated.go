@@ -161,6 +161,12 @@ func Identity(ctx context.Context, run Runner, metadata string) (string, error) 
 		return "", err
 	}
 
+	// A POOL'S METADATA, or no pool's identity at all.
+	if fields["PART_ENTRY_NAME"] != MetadataLabel {
+		return "", fmt.Errorf("thinpool: %s is labelled %q, not %q, so it holds no pool's metadata", name,
+			fields["PART_ENTRY_NAME"], MetadataLabel)
+	}
+
 	if fields["PART_ENTRY_UUID"] == "" {
 		return "", fmt.Errorf("thinpool: %s has no partition UUID, so which pool it is cannot be told", name)
 	}

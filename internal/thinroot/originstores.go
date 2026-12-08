@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -90,10 +91,17 @@ func readOriginStores(dir string) (map[string]OriginRecord, error) {
 	return records, nil
 }
 
-// writeOriginStores installs records durably, by name.
+// writeOriginStores installs records durably, by name, refusing what readOriginStores would:
+// a record no reader takes would stop every origin's making and release until a person
+// fixed it.
 func writeOriginStores(dir string, records map[string]OriginRecord) error {
 	list := make([]OriginRecord, 0, len(records))
-	for _, r := range records {
+	for name, r := range records {
+		if r.Name == "" || r.Generation == "" || r.Name != name {
+			return fmt.Errorf("thinroot: an origin record %+v names no origin or no generation, so it is not written",
+				r)
+		}
+
 		list = append(list, r)
 	}
 
@@ -273,6 +281,13 @@ func (d *Disk) releaseUnread(ctx context.Context, reg *thinpool.Registry, origin
 		return false, nil
 	}
 
+	// ONLY AN ORIGIN THE REGISTRY NAMES: one it no longer names was kept or released already,
+	// and its record, if any, says so whole (its generation among it); asked again here, it
+	// would be kept over that record with none.
+	if _, named := generationOf(reg, origin); !named {
+		return false, nil
+	}
+
 	records, err := readOriginStores(d.dir)
 	if err != nil {
 		return false, err
@@ -416,7 +431,7 @@ func ForgetOrigin(ctx context.Context, dir, name string) (OriginRecord, error) {
 		return OriginRecord{}, fmt.Errorf("thinroot: the state directory %q is not absolute", dir)
 	}
 
-	d := &Disk{dir: dir}
+	d := &Disk{dir: dir, log: slog.Default()}
 
 	unlock, err := d.lock(ctx)
 	if err != nil {

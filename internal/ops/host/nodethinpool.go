@@ -97,8 +97,8 @@ func nodeThinPoolForgetOrigin(ctx context.Context, env cli.Env, args []string) e
 		store = "a store that could not be told"
 	}
 
-	_, err = fmt.Fprintf(env.Stdout, "Forgot origin %s of %s, kept for %s. Nothing was released: while that store "+
-		"is, remove the origin there by hand.\n", forgot.Name, forgot.Generation, store)
+	_, err = fmt.Fprintf(env.Stdout, "Forgot origin %s of %s, kept for %s. Nothing was released: if the origin is "+
+		"still there, remove it there by hand while that store is.\n", forgot.Name, forgot.Generation, store)
 
 	return err
 }

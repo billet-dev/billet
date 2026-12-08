@@ -48,12 +48,18 @@ func (p *Pool) attachmentNow() (attachment, error) {
 }
 
 // Bind records the attachment the pool is on now, once it is proved and active, so every
-// change after it is made only while the pool is still there (Bound). The node's start binds
-// the pool it activated; a pool never bound is never checked.
-func (p *Pool) Bind() error {
+// change after it is made only while the pool is still there (Bound); the drive's attachment
+// must be the one proved, so a drive attached again between the proof and the bind is never
+// bound. The node's start binds the pool it activated; a pool never bound is never checked.
+func (p *Pool) Bind(proved Proved) error {
 	a, err := p.attachmentNow()
 	if err != nil {
 		return fmt.Errorf("thinpool: read the attachment %s was proved on: %w", p.Name, err)
+	}
+
+	if a.diskSeq != proved.DiskSeq {
+		return fmt.Errorf("%w: %s's drive was proved at diskseq %s and is at %s now", ErrMoved, p.Name,
+			proved.DiskSeq, a.diskSeq)
 	}
 
 	p.bound = &a
