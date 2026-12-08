@@ -55,7 +55,7 @@ func TestThinPoolInitRunsNothingUntilTheDriveIsConfirmed(t *testing.T) {
 	}
 
 	if err := NodeThinPool(t.Context(), cli.Env{Stdout: &bytes.Buffer{}}, []string{"format"}); err == nil ||
-		!strings.Contains(err.Error(), "init, inspect, recorded or abandon") {
+		!strings.Contains(err.Error(), "init, inspect, recorded, abandon or forget-origin") {
 		t.Errorf("an unknown subcommand answered %v", err)
 	}
 }
@@ -114,6 +114,23 @@ func TestThinPoolRecordedCountsTheRegistry(t *testing.T) {
 
 	compareFixture(t, "node-thin-pool-recorded", "some", out)
 	fixtureSetIs(t, "node-thin-pool-recorded", []string{"none", "some"})
+
+	// AN ORIGIN KEPT FOR ANOTHER STORE (#1503) IS AMONG THE ORIGINS, though the registry no
+	// longer names it: it pins its generation there, so the role keeps the pool; and a record
+	// of them that cannot be read is could-not-tell.
+	kept := t.TempDir()
+	mustOK(t, os.WriteFile(filepath.Join(kept, "thin-origin-stores.json"), []byte(`{"origins":[{"name":`+
+		`"billet-origin-a-g0","generation":"ubuntu@g0","store":"ceph:other/billet-cache"}]}`), 0o600))
+
+	if out, err := recorded(t, kept); err != nil || out != `{"volumes":0,"discarded":0,"origins":1}`+"\n" {
+		t.Errorf("recorded over one origin kept for another store = %q, %v", out, err)
+	}
+
+	mustOK(t, os.WriteFile(filepath.Join(kept, "thin-origin-stores.json"), []byte("{"), 0o600))
+
+	if out, err := recorded(t, kept); err == nil || out != "" {
+		t.Errorf("recorded over an unreadable record of origins' stores = %v and printed %q", err, out)
+	}
 
 	broken := t.TempDir()
 	mustOK(t, os.WriteFile(filepath.Join(broken, "thin-volumes.json"), []byte("{not json"), 0o600))

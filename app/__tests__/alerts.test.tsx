@@ -1,0 +1,94 @@
+import { fireEvent, render, screen } from "@testing-library/react-native";
+
+import { answer, newApi } from "../src/api/client";
+import { AlertsScreen, conditionWords, matchWords, type Alerts } from "../src/screens/alerts";
+
+const lease = "0123456789abcdef0123456789abcdef";
+const none = { failed: false, cancelled: false, disrupted: false, stranded: false, running_longer_than: "", waited_longer_than: "" };
+
+function someAlerts(over: Partial<Alerts> = {}): Alerts {
+  return {
+    rules: [
+      {
+        name: "deploys",
+        conditions: { ...none, failed: true, waited_longer_than: "10m" },
+        in_a_row: 2,
+        cooldown: "1h",
+        match: { repository: "acme/api", workflow: "deploy.yml", job: "", step: "", branch: "", tier: "" },
+        muted_until: "2026-12-07T13:00:00Z",
+      },
+      { name: "everything slow", conditions: { ...none, running_longer_than: "2h" }, in_a_row: 1, cooldown: "", match: null, muted_until: "" },
+    ],
+    notices: [{ rule: "deploys", lease, condition: "failed", state: "failed", at: "2026-12-07T11:00:00Z", settled_at: "2026-12-07T11:01:00Z" }],
+    ...over,
+  };
+}
+
+function aControlPlane(status: number, body: unknown) {
+  const asked: URL[] = [];
+  let out = { status, body };
+  const fetchImpl = (async (req: Request) => {
+    asked.push(new URL(req.url));
+
+    return new Response(JSON.stringify(out.body), { status: out.status, headers: { "Content-Type": "application/json" } });
+  }) as unknown as typeof fetch;
+
+  return {
+    asked,
+    answer: (s: number, b: unknown) => {
+      out = { status: s, body: b };
+    },
+    api: newApi("https://billet.example.com", fetchImpl),
+  };
+}
+
+describe("the alerts", () => {
+  it("shows every rule by what it fires on, its match only where the API gives it, and the notices of jobs you may see", async () => {
+    const cp = aControlPlane(200, someAlerts());
+    await render(<AlertsScreen api={cp.api} ask={(c) => answer(c)} />);
+    await screen.findByText("deploys");
+
+    expect(cp.asked.map((u) => u.pathname + u.search)).toEqual(["/api/v1/alerts"]);
+    expect(screen.getByText("When a job fails, or a job waits longer than 10m.")).toBeTruthy();
+    expect(screen.getByText("Jobs of repository acme/api, workflow deploy.yml.")).toBeTruthy();
+    expect(screen.getByText("Only after 2 in a row.")).toBeTruthy();
+    expect(screen.getByText(/^Muted until /)).toBeTruthy();
+    expect(screen.getByText("Its match is not shown: it can name repositories you may not see.")).toBeTruthy();
+    expect(screen.getByText("deploys: failed")).toBeTruthy();
+    expect(screen.getByText(/· not sent$/)).toBeTruthy();
+    expect(screen.getByText("The job").props.href).toBe(`/jobs/${lease}`);
+  });
+
+  it("says none of the newest notices is about a job you may see, never that there were none", async () => {
+    const cp = aControlPlane(200, someAlerts({ notices: [], rules: [] }));
+    await render(<AlertsScreen api={cp.api} ask={(c) => answer(c)} />);
+    await screen.findByText("No notice about a job you may see is kept.");
+    expect(screen.getByText("The deployment names no rule.")).toBeTruthy();
+  });
+
+  it("says a control plane with no rules in its own words, and alerts it could not read as could-not-tell", async () => {
+    const off = aControlPlane(501, { error: { code: "not_offered", message: "this control plane has no alert rules" } });
+    await render(<AlertsScreen api={off.api} ask={(c) => answer(c)} />);
+    await screen.findByText("this control plane has no alert rules");
+    expect(screen.queryByText("Refused")).toBeNull();
+    await screen.unmount();
+
+    const down = aControlPlane(503, { error: { code: "unavailable", message: "the alerts could not be read; try again" } });
+    await render(<AlertsScreen api={down.api} ask={(c) => answer(c)} />);
+    await screen.findByText("Could not tell");
+    down.answer(200, someAlerts());
+    await fireEvent.press(screen.getByRole("button", { name: "Try again" }));
+    await screen.findByText("deploys");
+  });
+
+  it("words conditions and matches", () => {
+    expect(conditionWords(none)).toBe("nothing");
+    expect(conditionWords({ ...none, cancelled: true, disrupted: true, stranded: true })).toBe(
+      "a job is cancelled, or billet disrupts a job, or a job is stranded",
+    );
+    expect(matchWords({ name: "x", conditions: none, in_a_row: 1, cooldown: "", muted_until: "",
+      match: { repository: "", workflow: "", job: "", step: "", branch: "", tier: "large" } })).toBe("Jobs of tier large.");
+    expect(matchWords({ name: "x", conditions: none, in_a_row: 1, cooldown: "", muted_until: "",
+      match: { repository: "", workflow: "", job: "", step: "", branch: "", tier: "" } })).toBe("Every job.");
+  });
+});
