@@ -87,6 +87,9 @@
     - not billet_firecracker_present
     - not ansible_check_mode
 
+- name: Hold a Firecracker that strands a suspended workspace
+  ansible.builtin.import_tasks: firecracker-suspensions.yml
+
 - name: Link the selected Firecracker version onto PATH
   ansible.builtin.file:
     src: "/usr/local/bin/{{ item }}-{{ billet_firecracker_version }}"
