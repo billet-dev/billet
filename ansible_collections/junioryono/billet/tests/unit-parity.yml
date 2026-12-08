@@ -532,12 +532,17 @@
           - packaged_server | regex_findall('(?m)^ReadWritePaths=') | length == 0
           - role_server_steady | regex_findall('(?m)^ReadWritePaths=(.*)$') | map('trim') | list
             == ['"/var/lib/billet/server"']
-          - packaged_node | regex_findall('(?m)^StateDirectory=(.*)$') | map('trim') | list == ['billet/node']
-          - role_node_steady | regex_findall('(?m)^StateDirectory=') | length == 0
+          # The node's EBS cache volume marks (#1719) are a StateDirectory on
+          # both paths: the udev rule reads them at a fixed path, so the role
+          # declares that one directory as the package does.
+          - packaged_node | regex_findall('(?m)^StateDirectory=(.*)$') | map('trim') | list
+            == ['billet/node billet-guest-volumes']
+          - role_node_steady | regex_findall('(?m)^StateDirectory=(.*)$') | map('trim') | list
+            == ['billet-guest-volumes']
           - packaged_server | regex_findall('(?m)^StateDirectoryMode=(.*)$') | map('trim') | list == ['0700']
           - packaged_node | regex_findall('(?m)^StateDirectoryMode=(.*)$') | map('trim') | list == ['0700']
           - role_server_steady | regex_findall('(?m)^StateDirectoryMode=') | length == 0
-          - role_node_steady | regex_findall('(?m)^StateDirectoryMode=') | length == 0
+          - role_node_steady | regex_findall('(?m)^StateDirectoryMode=(.*)$') | map('trim') | list == ['0700']
           # The node's writable paths differ by the same one directory: the
           # role grants its state dir by path where the package gets it from
           # StateDirectory.

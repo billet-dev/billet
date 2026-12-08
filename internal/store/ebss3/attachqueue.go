@@ -89,17 +89,6 @@ func (q *attachQueue) attachStarted(volume string) func() {
 	}
 }
 
-// inFlight reports whether an attach of volume is waiting for its device now.
-func (q *attachQueue) inFlight(volume string) bool {
-	if q == nil {
-		return false
-	}
-	q.mu.Lock()
-	defer q.mu.Unlock()
-
-	return q.attaching[volume] > 0
-}
-
 // unlessAttaching runs do only while no attach of volume is waiting, holding the queue
 // so none starts meanwhile: an attach is counted before it marks its volume, so a mark
 // do removes is never one an attach just wrote.

@@ -530,7 +530,7 @@ func (s Store) reconcileMarks(ctx context.Context, attached map[string]time.Time
 	now := s.now()
 
 	for volume, at := range marked {
-		if _, ok := attached[volume]; ok || s.queue.inFlight(volume) || now.Sub(at) < unclaimedAttachmentAge {
+		if _, ok := attached[volume]; ok || now.Sub(at) < unclaimedAttachmentAge {
 			continue
 		}
 		attachment, found, err := s.attach.Attachment(ctx, volume)
