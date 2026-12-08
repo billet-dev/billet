@@ -102,6 +102,8 @@ func (m *Monitor) Checkpoint(key string) (Checkpoint, bool) {
 	c.Seen.Net, c.Seen.Threads, c.Seen.Pressure = j.seen.net, j.seen.threads, j.seen.pressure
 	c.Seen.ProcessEnergy = j.seen.processEnergy
 	c.Stack = j.target.stack.carried()
+	// THE MEMORY TRAVELS AS Stack, never inside the target the job still reads with.
+	c.Target.stack = nil
 
 	return c, true
 }
