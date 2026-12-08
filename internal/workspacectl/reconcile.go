@@ -468,6 +468,8 @@ func (c *Controller) workspaces(ctx context.Context) error {
 		}
 	}
 
+	c.pruneRecoveries(open)
+
 	return errors.Join(errs...)
 }
 
@@ -1031,7 +1033,7 @@ func (c *Controller) compute(ctx context.Context, cmp workspace.Compute) error {
 	// THE PROCESS READ NOW DECIDES THE START, as it decides what the start carries: one that
 	// went older since the check above holds the start for the next pass to judge, before
 	// anything is minted for it.
-	if resumesConversation(ws) && ws.State == workspace.StateCreating && target.Wire < ResumeWire {
+	if c.resumesConversation(ws) && ws.State == workspace.StateCreating && target.Wire < ResumeWire {
 		return nil
 	}
 
@@ -1199,9 +1201,9 @@ func (c *Controller) compute(ctx context.Context, cmp workspace.Compute) error {
 	// ITS CONVERSATION (#1037), beside its name, which the node requires with it: begun
 	// under billet's id, or resumed, by a launch or a fork, whose guest starts its agent. A
 	// suspended workspace's resume restores the agent it ran, and is told nothing of it.
-	if target.Wire >= nodeapi.VersionHomes && ws.Conversation != "" && ws.Name != "" &&
-		kind != nodeapi.CommandWorkspaceResume {
-		body.AgentConversation, body.AgentResume = ws.Conversation, resumesConversation(ws)
+	if conversation := c.startConversation(ws); target.Wire >= nodeapi.VersionHomes && conversation != "" &&
+		ws.Name != "" && kind != nodeapi.CommandWorkspaceResume {
+		body.AgentConversation, body.AgentResume = conversation, c.resumesConversation(ws)
 	}
 
 	// A CREATE'S CLONE (#1150), asked only of a process that carries one and only beside a
@@ -1230,7 +1232,7 @@ func (c *Controller) compute(ctx context.Context, cmp workspace.Compute) error {
 	// one at VersionWorkspacePublic, read again at its dispatch: one that registered older since
 	// the checks above takes nothing.
 	minWire := 0
-	if resumesConversation(ws) && ws.State == workspace.StateCreating {
+	if c.resumesConversation(ws) && ws.State == workspace.StateCreating {
 		minWire = ResumeWire
 	}
 
@@ -2036,9 +2038,28 @@ func (c *Controller) forgetRetry(id string) {
 }
 
 // resumesConversation says whether ws's start resumes its agent's conversation rather than
-// beginning it: one its create resumed, and a recovery's (#1688) of one kept in its owner's home,
-// which outlived the system disk the recovery gave up. One kept on that disk is gone, and is
+// beginning it: one its create resumed, and a recovery's (#1688) of one kept in its owner's home
+// as the deployment gives it now, settled when its VMM last stopped, which outlived the system disk
+// the recovery gave up.
+func (c *Controller) resumesConversation(ws workspace.Workspace) bool {
+	return ws.ConversationResumed || ws.Recovering() && c.recoveryResumes(ws)
+}
+
+// recoveryResumes says whether a recovery of ws resumes the conversation its home kept: only one
+// kept in the home the deployment gives its workspaces now, and settled, since a recovery asks no
+// consent to resume one whose home was left unsettled, as a create resuming it does.
+func (c *Controller) recoveryResumes(ws workspace.Workspace) bool {
+	return ws.ConversationHome != "" && ws.ConversationHome == configuredHome(homesOf(c.cfg)) && ws.HomeUnsettled == ""
+}
+
+// startConversation is the conversation ws's start names to its agent: its own, but none for a
+// recovery of one kept in a home it may not resume (#1688), which would otherwise be begun again
+// over the one that home holds. One kept on the system disk the recovery gave up is gone, and is
 // begun again under its id.
-func resumesConversation(ws workspace.Workspace) bool {
-	return ws.ConversationResumed || ws.Recovering() && ws.ConversationHome != ""
+func (c *Controller) startConversation(ws workspace.Workspace) string {
+	if ws.Recovering() && ws.ConversationHome != "" && !c.recoveryResumes(ws) {
+		return ""
+	}
+
+	return ws.Conversation
 }

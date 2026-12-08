@@ -1,6 +1,8 @@
 package app
 
 import (
+	"errors"
+	"strings"
 	"testing"
 
 	"github.com/junioryono/billet/internal/alloc"
@@ -101,5 +103,79 @@ func TestARecoveryWhoseStartEndedIsAnswered(t *testing.T) {
 
 	if n := wire.count(nodeapi.CommandWorkspaceLaunch); n != asked {
 		t.Errorf("%d more launches after the recovery was answered, want none", n-asked)
+	}
+}
+
+// A RECOVERY IS BEGUN ONLY WHERE IT IS OUTSTANDING AND EVERY VMM IS PROVED GONE (#1688), each refused
+// on its own: a workspace that needs recovery with none asked, and one whose VMM is still charged.
+func TestARecoveryIsBegunOnlyOnItsProof(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	_, a, _, ws := recoveryNeeded(t, nodeapi.VersionDiscardKeepVolume)
+
+	if _, err := a.BeginRecover(ctx, ws.ID, ws.Epoch, ws.GoldenID, ""); !errors.Is(err, alloc.ErrWorkspaceRefused) ||
+		!strings.Contains(err.Error(), "with no recovery outstanding") {
+		t.Errorf("a begin with no recovery asked: %v, want refused for that", err)
+	}
+
+	ctl2, a2, _ := controllerOver(t)
+	running := runningWorkspace(t, ctl2, a2)
+
+	read, err := a2.Workspace(ctx, running.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a2.MoveWorkspace(ctx, alloc.WorkspaceChange{ID: running.ID, Epoch: read.Epoch,
+		To: workspace.StateNeedsRecovery}); err != nil {
+		t.Fatalf("MoveWorkspace: %v", err)
+	}
+
+	if err := a2.RequestRecover(ctx, running.ID, "octocat"); err != nil {
+		t.Fatalf("RequestRecover: %v", err)
+	}
+
+	asked, err := a2.Workspace(ctx, running.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := a2.BeginRecover(ctx, running.ID, asked.Epoch, asked.GoldenID, ""); !errors.Is(err,
+		alloc.ErrWorkspaceRefused) || !strings.Contains(err.Error(), "is not proved gone") {
+		t.Errorf("a begin with its VMM still charged: %v, want refused for that", err)
+	}
+}
+
+// A RECOVERY WAITING CANNOT CARRY OUT IS ANSWERED, SAYING WHY (#1688): with no golden of its repository
+// published in the store its checkout is in, the request is answered and the workspace needs recovery,
+// its reason saying so, and nothing is launched.
+func TestARecoveryWithNoGoldenIsAnsweredWithItsReason(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	ctl, a, wire, ws := recoveryNeeded(t, nodeapi.VersionDiscardKeepVolume)
+
+	if err := a.RetireGolden(ctx, ws.GoldenID); err != nil {
+		t.Fatalf("RetireGolden: %v", err)
+	}
+
+	launches := wire.count(nodeapi.CommandWorkspaceLaunch)
+
+	if err := a.RequestRecover(ctx, ws.ID, "octocat"); err != nil {
+		t.Fatalf("RequestRecover: %v", err)
+	}
+
+	passes(t, ctl, 4)
+
+	got, err := a.Workspace(ctx, ws.ID)
+	if err != nil || got.State != workspace.StateNeedsRecovery || got.Request != workspace.RequestNone ||
+		!strings.Contains(got.Recovery, "no golden of") {
+		t.Fatalf("a recovery with no golden left the workspace %s asking %q, needing recovery for %q (%v); want it "+
+			"answered with its reason", got.State, got.Request, got.Recovery, err)
+	}
+
+	if n := wire.count(nodeapi.CommandWorkspaceLaunch) - launches; n != 0 {
+		t.Errorf("a recovery with no golden launched %d times", n)
 	}
 }

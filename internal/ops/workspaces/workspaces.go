@@ -177,7 +177,7 @@ func printWorkspace(out io.Writer, ws workspace.Workspace, computes []workspace.
 
 	if ws.RecoveredAt != "" {
 		fmt.Fprintf(out, "  recovered:   at %s, onto its old checkout; its memory, its system disk and its "+
-			"suspensions were given up, and a base golden's setup was not run over the checkout it kept\n",
+			"suspensions were given up; a base golden's setup is not run over a checkout it kept\n",
 			ws.RecoveredAt)
 	}
 

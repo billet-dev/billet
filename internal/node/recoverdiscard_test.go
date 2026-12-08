@@ -15,14 +15,16 @@ import (
 type keepingHost struct {
 	*discardingHost
 
-	generations []string
+	generations       []string
+	workspace, volume string
 }
 
-func (h *keepingHost) DiscardGenerations(_ context.Context, _, _ string, generations []string) error {
+func (h *keepingHost) DiscardGenerations(_ context.Context, workspace, volume string, generations []string) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
 	h.generations = append(h.generations, generations...)
+	h.workspace, h.volume = workspace, volume
 
 	return nil
 }
@@ -54,7 +56,8 @@ func TestADiscardKeepingItsCheckoutNeverDiscardsIt(t *testing.T) {
 		t.Fatalf("a discard keeping its checkout: %v", err)
 	}
 
-	if keeper.discarded != 0 || !slices.Equal(keeper.generations, cmd.Generations) {
+	if keeper.discarded != 0 || !slices.Equal(keeper.generations, cmd.Generations) ||
+		keeper.workspace != cmd.Workspace || keeper.volume != cmd.Volume {
 		t.Errorf("the checkout was discarded %d times and the generations %q, want none and %q", keeper.discarded,
 			keeper.generations, cmd.Generations)
 	}

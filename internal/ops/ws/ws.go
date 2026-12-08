@@ -621,9 +621,10 @@ func printWorkspace(out io.Writer, ws apiwire.WorkspaceResponse, asJSON bool) er
 			"suspensions were given up\n", ws.RecoveredAt)
 	}
 	switch {
-	case ws.GoldenBase && ws.RecoveredAt != "":
+	case ws.GoldenBase && ws.RecoveredAt != "" && ws.Clone != string(workspace.ClonePending):
 		// A RECOVERY RUNS NO SETUP OVER THE CHECKOUT IT KEPT (#1688): the owner is told, never left
-		// guessing why its stack is not up.
+		// guessing why its stack is not up. One whose first clone never ran clones and sets up as
+		// a create does.
 		fmt.Fprintf(out, "  golden:      the deployment's base golden, since %s has none of its own; its recovery "+
 			"kept its checkout, so its setup was not run and its stack was not started\n", ws.Repository)
 	case ws.GoldenBase:

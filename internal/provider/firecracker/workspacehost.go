@@ -1031,7 +1031,10 @@ func (p *Provider) DiscardWorkspace(ctx context.Context, workspace, volume strin
 }
 
 // DiscardGenerations removes each of workspace's generations named on this node as DiscardWorkspace
-// does, its checkout kept (#1688): a recovery's, which starts the workspace again on it.
+// does, its checkout kept (#1688): a recovery's, which starts the workspace again on it. THIS HOST'S
+// MAPPINGS OF THE CHECKOUT GO TOO, never forced, as a discard's do: every VMM of the workspace is
+// proved gone, and a mapping a timed-out map left here would refuse the recovery's own map of it on
+// another host for ever.
 func (p *Provider) DiscardGenerations(ctx context.Context, workspace, volume string, generations []string) error {
 	if !isWorkspaceID(workspace) || volume != workspaceVolumePrefix+workspace {
 		return fmt.Errorf("firecracker: workspace %s's volume is not %s", bounded(workspace), bounded(volume))
@@ -1044,13 +1047,27 @@ func (p *Provider) DiscardGenerations(ctx context.Context, workspace, volume str
 		}
 	}
 
+	volumes, err := p.workspaceVolumes()
+	if err != nil {
+		return err
+	}
+
 	unlock, err := p.lockCheckout(ctx, volume)
 	if err != nil {
 		return err
 	}
 	defer unlock()
 
-	return p.discardGenerations(ctx, workspace, volume, generations)
+	if err := p.discardGenerations(ctx, workspace, volume, generations); err != nil {
+		return err
+	}
+
+	if err := volumes.UnmapWorkspaceVolume(ctx, volume, p.owner); err != nil {
+		return fmt.Errorf("firecracker: let go of workspace %s's volume after its generations' discard: %w",
+			workspace, err)
+	}
+
+	return nil
 }
 
 // discardGenerations removes each of workspace's generations on this node, its disks first and

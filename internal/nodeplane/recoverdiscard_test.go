@@ -82,4 +82,19 @@ func TestADiscardKeepingItsCheckoutIsHandedOnlyToAProcessAtItsWire(t *testing.T)
 	if res := <-answered; !res.OK {
 		t.Fatalf("the discard answered %+v", res)
 	}
+
+	// ONE QUEUED FOR A PROCESS AT THE WIRE IS NEVER HANDED TO AN OLDER ONE THAT REPLACED IT before it
+	// was taken.
+	answered = send()
+
+	register("older", nodeapi.VersionDiscardKeepVolume-1)
+
+	if cmd, took, err := p.Poll(t.Context(), "n1", "older"); err != nil || took {
+		t.Fatalf("an older process that replaced the one at the wire was handed %s, %t, %v", cmd.Kind, took, err)
+	}
+
+	if res := <-answered; res.OK ||
+		!strings.Contains(res.Error, "this command needs "+strconv.Itoa(nodeapi.VersionDiscardKeepVolume)) {
+		t.Fatalf("a discard queued before an older process replaced its node answered %+v, want its wire named", res)
+	}
 }

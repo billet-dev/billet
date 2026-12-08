@@ -1076,6 +1076,14 @@ func (c *Requests) Fork(ctx context.Context, sourceID, name, branch, by string) 
 // the workspace clones its repository and runs its setup; else none, refused naming how
 // either is made.
 func (c *Requests) newestGolden(ctx context.Context, repository string, repositoryID int64) (workspace.Golden, error) {
+	return c.newestGoldenIn(ctx, repository, repositoryID, "")
+}
+
+// newestGoldenIn is newestGolden among the goldens of store alone, any store's where it is empty:
+// a recovery's, whose checkout is in one store (#1688).
+func (c *Requests) newestGoldenIn(ctx context.Context, repository string, repositoryID int64, store string) (
+	workspace.Golden, error,
+) {
 	published, err := c.alloc.PublishedGoldens(ctx)
 	if err != nil {
 		return workspace.Golden{}, err
@@ -1085,6 +1093,9 @@ func (c *Requests) newestGolden(ctx context.Context, repository string, reposito
 
 	for i := range published {
 		g := &published[i]
+		if store != "" && g.StoreID != store {
+			continue
+		}
 
 		switch {
 		case g.Kind == workspace.GoldenRepository && g.RepositoryID == repositoryID &&

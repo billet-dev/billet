@@ -48,8 +48,9 @@ func recoveryNeeded(t *testing.T, wire int) (*workspacectl.Controller, *alloc.Al
 	passes(t, ctl, 4)
 
 	got, err := a.Workspace(ctx, ws.ID)
-	if err != nil || got.State != workspace.StateNeedsRecovery {
-		t.Fatalf("the workspace is %s (%v), want needs_recovery", got.State, err)
+	if err != nil || got.State != workspace.StateNeedsRecovery || got.Request != workspace.RequestResume {
+		t.Fatalf("the workspace is %s asking %q (%v), want needs_recovery with its resume left on it", got.State,
+			got.Request, err)
 	}
 
 	return ctl, a, w, got
@@ -72,9 +73,10 @@ func TestARecoveryStartsTheWorkspaceAgainOnItsOldCheckout(t *testing.T) {
 	}
 
 	got := settleTo(t, ctl, ws.ID, a, workspace.StateRunning)
-	if got.State != workspace.StateRunning || got.Request != workspace.RequestNone || got.RecoveredAt == "" {
-		t.Fatalf("the recovered workspace is %s asking %q, recovered at %q; want running, answered and recorded",
-			got.State, got.Request, got.RecoveredAt)
+	if got.State != workspace.StateRunning || got.Request != workspace.RequestNone || got.RecoveredAt == "" ||
+		got.Recovery != "" {
+		t.Fatalf("the recovered workspace is %s asking %q, recovered at %q, needing recovery for %q; want running, "+
+			"answered, recorded and its recovery's reason cleared", got.State, got.Request, got.RecoveredAt, got.Recovery)
 	}
 
 	if got.VolumeHolder != got.CurrentCompute || got.CurrentCompute == ws.CurrentCompute {
@@ -106,8 +108,8 @@ func TestARecoveryStartsTheWorkspaceAgainOnItsOldCheckout(t *testing.T) {
 		t.Fatalf("the workspace has %d generations (%v)", len(gens), err)
 	}
 
-	if discard < 0 || launch < discard || !kept.KeepVolume || kept.Volume != ws.Volume ||
-		len(kept.Generations) != len(gens) || floor < nodeapi.VersionDiscardKeepVolume {
+	if discard < 0 || launch < discard || !kept.KeepVolume || kept.Volume != ws.Volume || kept.Workspace != ws.ID ||
+		kept.Store != ctlStore || len(kept.Generations) != len(gens) || floor < nodeapi.VersionDiscardKeepVolume {
 		t.Fatalf("the discard was asked at %d (%+v, floor %d) and the launch at %d; want its generations discarded, "+
 			"its checkout kept, before the launch", discard, kept, floor, launch)
 	}
@@ -116,8 +118,11 @@ func TestARecoveryStartsTheWorkspaceAgainOnItsOldCheckout(t *testing.T) {
 		t.Errorf("the recovery was launched %d times, want once", n)
 	}
 
-	if sent := lastStart(t, wire, nodeapi.CommandWorkspaceLaunch); sent.Volume != ws.Volume {
-		t.Errorf("the recovery launched on volume %q, want its old %q", sent.Volume, ws.Volume)
+	// A LAUNCH, NEVER A FORK, ON ITS OLD VOLUME, CLONING NOTHING OVER A CHECKOUT ITS FIRST CLONE FILLED.
+	if sent := lastStart(t, wire, nodeapi.CommandWorkspaceLaunch); sent.Volume != ws.Volume ||
+		(ws.Clone != workspace.ClonePending && sent.Clone != nil) {
+		t.Errorf("the recovery launched on volume %q cloning %+v, want its old %q and no clone", sent.Volume, sent.Clone,
+			ws.Volume)
 	}
 
 	// ITS SUSPENSIONS ARE GIVEN UP: none is ever resumed.
@@ -218,11 +223,11 @@ func TestARecoveryBeginsOnce(t *testing.T) {
 		t.Fatalf("Workspace: %v", err)
 	}
 
-	if _, err := a.BeginRecover(ctx, ws.ID, asked.Epoch, asked.GoldenID); err != nil {
+	if _, err := a.BeginRecover(ctx, ws.ID, asked.Epoch, asked.GoldenID, ""); err != nil {
 		t.Fatalf("BeginRecover: %v", err)
 	}
 
-	if _, err := a.BeginRecover(ctx, ws.ID, asked.Epoch, asked.GoldenID); !errors.Is(err, alloc.ErrFenced) &&
+	if _, err := a.BeginRecover(ctx, ws.ID, asked.Epoch, asked.GoldenID, ""); !errors.Is(err, alloc.ErrFenced) &&
 		!errors.Is(err, alloc.ErrWorkspaceRefused) {
 		t.Fatalf("a second BeginRecover: %v, want fenced or refused", err)
 	}
@@ -256,6 +261,30 @@ func TestARecoveryIsAskedOnlyOfOneThatNeedsIt(t *testing.T) {
 
 	if err := a.RequestRecover(ctx, ws.ID, "octocat"); !errors.Is(err, alloc.ErrWorkspaceRefused) {
 		t.Errorf("a recovery of a running workspace: %v, want refused", err)
+	}
+
+	// A SUSPEND LEFT ON ONE THAT NEEDS RECOVERY IS ANSWERED BY ITS RECOVERY, as a resume is.
+	ctl3, a3, _ := controllerOver(t)
+	left := runningWorkspace(t, ctl3, a3)
+
+	sealable(t, a3)
+
+	if err := a3.RequestSuspend(ctx, left.ID, "octocat", false); err != nil {
+		t.Fatalf("RequestSuspend: %v", err)
+	}
+
+	read, err := a3.Workspace(ctx, left.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a3.MoveWorkspace(ctx, alloc.WorkspaceChange{ID: left.ID, Epoch: read.Epoch,
+		To: workspace.StateNeedsRecovery}); err != nil {
+		t.Fatalf("MoveWorkspace: %v", err)
+	}
+
+	if err := a3.RequestRecover(ctx, left.ID, "octocat"); err != nil {
+		t.Errorf("a recovery over a suspend left on it: %v, want it answered and the recovery recorded", err)
 	}
 
 	_, a2, _, needs := recoveryNeeded(t, nodeapi.VersionDiscardKeepVolume)

@@ -436,6 +436,7 @@ func TestRequestsAreRecordedForThePerson(t *testing.T) {
 	for _, tc := range []struct{ method, pattern, path, want string }{
 		{http.MethodPost, "/api/v1/workspaces/{id}/suspend", "/suspend", "suspend " + wsID(1) + " octocat"},
 		{http.MethodPost, "/api/v1/workspaces/{id}/resume", "/resume", "resume " + wsID(1) + " octocat"},
+		{http.MethodPost, "/api/v1/workspaces/{id}/recover", "/recover", "recover " + wsID(1) + " octocat"},
 		{http.MethodDelete, "/api/v1/workspaces/{id}", "", "destroy " + wsID(1) + " octocat"},
 	} {
 		ws.requests = nil

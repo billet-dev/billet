@@ -12,10 +12,11 @@ import (
 )
 
 // recover carries ws's recovery one step further (#1688, ADR-017's fallback): every VMM it still
-// has is stopped on proof, its generations are discarded on their hosts with its checkout kept,
-// and only then is it begun, from its repository's newest golden, on a host of the store its
-// checkout is in. Whatever cannot be told holds it, its checkout where it is and its capacity
-// charged where it was.
+// has is stopped on proof, the generations it gives up are discarded on their hosts with its
+// checkout kept, and only then is it begun, from its repository's newest golden of the store its
+// checkout is in, on a host of that store. Whatever cannot be told, and room, hold it, its checkout
+// where it is and its capacity charged where it was; what waiting cannot change answers it, saying
+// why, so its owner decides again.
 func (c *Controller) recover(ctx context.Context, ws workspace.Workspace) error {
 	computes, err := c.alloc.WorkspaceComputesOf(ctx, ws.ID)
 	if err != nil {
@@ -45,6 +46,15 @@ func (c *Controller) recover(ctx context.Context, ws workspace.Workspace) error 
 		return errors.Join(errs...)
 	}
 
+	store := ""
+	if len(computes) > 0 {
+		store = computes[len(computes)-1].StoreID
+	}
+
+	if store == "" {
+		return c.refuseRecovery(ctx, ws, "its checkout is in no store this deployment recorded")
+	}
+
 	if !c.recoveryDiscarded(ws) {
 		done, err := c.discardForRecovery(ctx, ws)
 		if err != nil || !done {
@@ -54,39 +64,82 @@ func (c *Controller) recover(ctx context.Context, ws workspace.Workspace) error 
 		c.noteRecoveryDiscarded(ws)
 	}
 
-	golden, err := c.newestGolden(ctx, ws.Repository, ws.RepositoryID)
-	if err != nil {
-		c.log.Warn("a workspace's recovery waits for a golden to start it from", "workspace", ws.ID, "error", err)
-
-		return nil
+	golden, err := c.newestGoldenIn(ctx, ws.Repository, ws.RepositoryID, store)
+	if errors.Is(err, ErrNoGolden) {
+		return c.refuseRecovery(ctx, ws, "no golden of "+ws.Repository+", nor a base golden, is published in the store "+
+			"its checkout is in ("+store+"); build one, then recover it again")
 	}
 
-	if _, err := c.alloc.BeginRecover(ctx, ws.ID, ws.Epoch, golden.ID); err != nil {
-		// ROOM, OR A GOLDEN OF THE STORE ITS CHECKOUT IS IN, IS WAITED FOR, and said each pass.
-		if errors.Is(err, alloc.ErrNoCapacity) || errors.Is(err, alloc.ErrWorkspaceRefused) {
-			c.log.Warn("a workspace's recovery waits", "workspace", ws.ID, "golden", golden.ID, "error", err)
-
-			return nil
-		}
-
+	if err != nil {
 		return err
 	}
 
-	c.forgetRecoveryDiscarded(ws.ID)
+	baseImage := ""
+	if c.cfg != nil {
+		baseImage = c.cfg.BaseImage
+	}
 
-	return nil
+	_, err = c.alloc.BeginRecover(ctx, ws.ID, ws.Epoch, golden.ID, baseImage)
+
+	switch {
+	case err == nil:
+		c.forgetRecoveryDiscarded(ws.ID)
+
+		return nil
+	case errors.Is(err, alloc.ErrNoCapacity):
+		// ROOM IS WAITED FOR, and said each pass.
+		c.log.Warn("a workspace's recovery waits for room", "workspace", ws.ID, "golden", golden.ID, "error", err)
+
+		return nil
+	case errors.Is(err, alloc.ErrFenced):
+		// THE WORKSPACE MOVED SINCE IT WAS READ: the next pass reads it again.
+		return nil
+	case errors.Is(err, alloc.ErrWorkspaceRefused):
+		return c.refuseRecovery(ctx, ws, err.Error())
+	}
+
+	return err
 }
 
-// discardForRecovery discards ws's generations on the hosts that hold them, its checkout kept, so
-// none holds its host's Firecracker or its image generation once its workspace has moved on: one
-// whose host went away by an operator's decommission is discarded by another host of its store, as
-// a destroy's is. It answers false, asking nothing more, while any host cannot be asked: a host
-// below the wire that keeps a checkout is never asked, since it would discard it.
+// refuseRecovery answers ws's recovery, which waiting would not carry out, saying why, so its owner
+// decides again; its generations may be discarded already, and are invalid once a recovery begins.
+func (c *Controller) refuseRecovery(ctx context.Context, ws workspace.Workspace, why string) error {
+	c.forgetRecoveryDiscarded(ws.ID)
+	c.log.Warn("a workspace's recovery was refused", "workspace", ws.ID, "why", why)
+
+	return c.alloc.RefuseRecover(ctx, ws.ID, ws.Epoch, "its recovery was refused: "+why)
+}
+
+// recoveryGenerations are the generations a recovery gives up, which may hold their hosts: one
+// given up before, by an earlier recovery or an abort, or consumed by a resume, holds nothing a
+// recovery discards again.
+func recoveryGenerations(gens []workspace.Generation) []workspace.Generation {
+	var out []workspace.Generation
+
+	for idx := range gens {
+		switch gens[idx].State {
+		case workspace.GenerationWriting, workspace.GenerationComplete, workspace.GenerationEligible,
+			workspace.GenerationClaimed:
+			out = append(out, gens[idx])
+		}
+	}
+
+	return out
+}
+
+// discardForRecovery discards the generations ws's recovery gives up on the hosts that hold them,
+// its checkout kept, so none holds its host's Firecracker or its image generation once its
+// workspace has moved on: one whose host went away by an operator's decommission, or now registers
+// another store, is discarded by another host of its store, as a destroy's is. It answers false,
+// asking nothing more, while any host cannot be asked: a host below the wire that keeps a checkout
+// is never asked, since it would discard it.
 func (c *Controller) discardForRecovery(ctx context.Context, ws workspace.Workspace) (bool, error) {
-	gens, err := c.alloc.Generations(ctx, ws.ID)
+	all, err := c.alloc.Generations(ctx, ws.ID)
 	if err != nil {
 		return false, err
 	}
+
+	gens := recoveryGenerations(all)
 
 	byNode, stores := map[string][]string{}, map[string]string{}
 
@@ -100,15 +153,18 @@ func (c *Controller) discardForRecovery(ctx context.Context, ws workspace.Worksp
 		host := node
 
 		target, ok := c.wire.WorkspaceTargetOf(node)
+		moved, _ := c.nodeOnOtherStore(ctx, node, stores[node])
 
 		switch {
-		case !ok:
-			gone, err := c.alloc.NodeDecommissioned(ctx, node)
-			if err != nil || !gone {
-				c.log.Warn("a workspace's recovery waits for the host that holds its generations", "workspace",
-					ws.ID, "node", node)
+		case !ok || moved:
+			if !moved {
+				gone, err := c.alloc.NodeDecommissioned(ctx, node)
+				if err != nil || !gone {
+					c.log.Warn("a workspace's recovery waits for the host that holds its generations", "workspace",
+						ws.ID, "node", node)
 
-				return false, err
+					return false, err
+				}
 			}
 
 			other, ok := c.discardHost(ctx, stores[node], nodeapi.VersionDiscardKeepVolume)
@@ -165,9 +221,30 @@ func (c *Controller) noteRecoveryDiscarded(ws workspace.Workspace) {
 	c.recoveries[ws.ID] = ws.Epoch
 }
 
-// forgetRecoveryDiscarded forgets id's discard, once its recovery is begun.
+// forgetRecoveryDiscarded forgets id's discard, once its recovery is begun or answered.
 func (c *Controller) forgetRecoveryDiscarded(id string) {
 	c.recoverMu.Lock()
 	delete(c.recoveries, id)
 	c.recoverMu.Unlock()
+}
+
+// pruneRecoveries forgets the discard of every workspace no longer recovering among open, so one
+// removed or recovered elsewhere leaves nothing behind.
+func (c *Controller) pruneRecoveries(open []workspace.Workspace) {
+	recovering := map[string]bool{}
+
+	for idx := range open {
+		if open[idx].Request == workspace.RequestRecover {
+			recovering[open[idx].ID] = true
+		}
+	}
+
+	c.recoverMu.Lock()
+	defer c.recoverMu.Unlock()
+
+	for id := range c.recoveries {
+		if !recovering[id] {
+			delete(c.recoveries, id)
+		}
+	}
 }

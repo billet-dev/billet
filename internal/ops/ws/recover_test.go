@@ -28,6 +28,12 @@ func TestARecoveredWorkspaceSaysItsSetupWasNotRun(t *testing.T) {
 			want:  []string{"recovered:   at 2026-12-08T12:00:00Z"},
 			never: []string{"setup was not run"},
 		},
+		"recovered from the base golden before its first clone ran": {
+			ws: apiwire.WorkspaceResponse{ID: "w", Name: "n", Repository: "acme/web", GoldenBase: true, Clone: "pending",
+				RecoveredAt: "2026-12-08T12:00:00Z"},
+			want:  []string{"recovered:", "runs its setup"},
+			never: []string{"setup was not run"},
+		},
 		"from the base golden, never recovered": {
 			ws:    apiwire.WorkspaceResponse{ID: "w", Name: "n", Repository: "acme/web", GoldenBase: true},
 			want:  []string{"runs its setup"},

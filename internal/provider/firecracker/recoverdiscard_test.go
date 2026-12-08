@@ -38,17 +38,25 @@ func TestARecoverysDiscardKeepsTheCheckout(t *testing.T) {
 		t.Errorf("the generation's files are still there: %v", err)
 	}
 
-	if got := h.disk.calledVolumes(); len(got) != 0 {
-		t.Errorf("the checkout was touched: %q, want it kept", got)
+	// THIS HOST'S MAPPING OF THE CHECKOUT IS LET GO OF, AND THE CHECKOUT KEPT.
+	if got := h.disk.calledVolumes(); len(got) != 1 || !strings.HasPrefix(got[0], "unmap "+theCheckout+" ") {
+		t.Errorf("the checkout was asked %q, want only let go of here", got)
 	}
 
 	// ANOTHER VOLUME, OR SOMETHING NOT A GENERATION, IS REFUSED BEFORE ANYTHING IS TOUCHED.
+	asked, volumes := len(h.disk.calledSuspensions()), len(h.disk.calledVolumes())
+
 	if err := h.p.DiscardGenerations(t.Context(), theWorkspaceID, "workspace-other",
-		[]string{theSuspension}); err == nil {
-		t.Error("a discard naming another volume succeeded")
+		[]string{theSuspension}); err == nil || !strings.Contains(err.Error(), "volume is not") {
+		t.Errorf("a discard naming another volume: %v, want refused for its volume", err)
 	}
 
-	if err := h.p.DiscardGenerations(t.Context(), theWorkspaceID, theCheckout, []string{"../x"}); err == nil {
-		t.Error("a discard naming something not a generation succeeded")
+	if err := h.p.DiscardGenerations(t.Context(), theWorkspaceID, theCheckout, []string{"../x"}); err == nil ||
+		!strings.Contains(err.Error(), "which is not a generation") {
+		t.Errorf("a discard naming something not a generation: %v, want refused for it", err)
+	}
+
+	if len(h.disk.calledSuspensions()) != asked || len(h.disk.calledVolumes()) != volumes {
+		t.Errorf("a refused discard touched the store: %q %q", h.disk.calledSuspensions(), h.disk.calledVolumes())
 	}
 }

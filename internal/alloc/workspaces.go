@@ -1790,13 +1790,36 @@ func (a *Allocator) RequestRecover(ctx context.Context, id, by string) error {
 	return a.requestWorkspace(ctx, id, workspace.RequestRecover, by, false, false)
 }
 
+// RefuseRecover answers a recovery that waiting would not carry out (#1688), recording why, so its
+// owner decides again: only while the workspace still needs recovery with its recovery
+// outstanding, fenced on the epoch its refusal was read at.
+func (a *Allocator) RefuseRecover(ctx context.Context, id string, epoch int64, why string) error {
+	return a.db.Tx(ctx, func(tx *sql.Tx) error {
+		q := state.WriteQueries(tx)
+
+		ws, err := readWorkspaceTx(ctx, q, id)
+		if err != nil {
+			return err
+		}
+
+		if ws.State != workspace.StateNeedsRecovery || ws.Request != workspace.RequestRecover {
+			return nil
+		}
+
+		reason := boundDetail(why)
+
+		return a.moveWorkspaceTx(ctx, q, WorkspaceChange{ID: id, Epoch: epoch, To: workspace.StateNeedsRecovery,
+			Answers: workspace.RequestRecover, Recovery: &reason})
+	})
+}
+
 // BeginRecover answers a recovery (#1688, ADR-017's fallback): in one transaction, only while
 // the workspace still needs recovery with its recovery outstanding and every compute it ever had
 // proved gone, every generation it holds is made unusable, a compute is placed from golden, on a
 // host of the store its checkout is in, the checkout's holder moves to it, and the workspace is
 // creating again, recorded as a recovery, so its start restores golden and attaches its old
 // checkout. Its process memory, its old system disk and its suspensions are given up.
-func (a *Allocator) BeginRecover(ctx context.Context, id string, epoch int64, goldenID string) (
+func (a *Allocator) BeginRecover(ctx context.Context, id string, epoch int64, goldenID, baseImage string) (
 	workspace.Compute, error,
 ) {
 	var compute workspace.Compute
@@ -1861,6 +1884,14 @@ func (a *Allocator) BeginRecover(ctx context.Context, id string, epoch int64, go
 					ErrWorkspaceRefused, golden.ID, golden.RepositoryID, ws.ID, ws.RepositoryID)
 			}
 		case golden.Kind == workspace.GoldenBase:
+			// THE DEPLOYMENT'S BASE GOLDEN, as a create holds it (#1588): of the image the
+			// configuration names, scoped as its own, and no repository's.
+			if baseImage == "" || golden.Image != baseImage || golden.Scope != workspace.BaseScope(golden.Image) ||
+				golden.RepositoryID != 0 {
+				return fmt.Errorf("%w: golden %s is not the base golden of server.workspaces.base_image (%q)",
+					ErrWorkspaceRefused, golden.ID, baseImage)
+			}
+
 			minWire = max(minWire, BaseWorkspaceWireVersion)
 		default:
 			return fmt.Errorf("%w: golden %s is a %s golden, and a workspace starts only from a repository's or "+
