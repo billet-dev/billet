@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"slices"
 	"strings"
@@ -311,14 +312,63 @@ func TestAPassStoppedAtItsBudgetSaysSo(t *testing.T) {
 			{Key: key, Current: "billet-cache/cache-g-1-x", LastUsed: now.Add(-5 * time.Hour)},
 		}},
 		count:   ceph.KeyByteCount{Bytes: map[string]int64{key: 4 << 30}},
-		markErr: ceph.ErrQuotaMarkBudget,
+		markErr: errors.Join(ceph.ErrQuotaMarkBudget, nil),
 	}
 
 	var logs bytes.Buffer
 	holdRefQuotas(t.Context(), holder, quotaNamespace, now, slog.New(slog.NewTextHandler(&logs, nil)))
 
 	if !strings.Contains(logs.String(), "next pass sets the rest") || !strings.Contains(logs.String(), "level=INFO") ||
-		strings.Contains(logs.String(), "could not take") {
+		!strings.Contains(logs.String(), key) || strings.Contains(logs.String(), "could not take") {
 		t.Fatalf("the pass said:\n%s\nnot that it stopped at its budget", logs.String())
+	}
+}
+
+// A BUDGET'S STOP JOINED TO ANOTHER FAILURE IS A FAILURE (#1720), the lock's release among
+// them, said with what was marked.
+func TestABudgetStopJoinedToAFailureIsSaid(t *testing.T) {
+	t.Parallel()
+
+	now := time.Now()
+	key := refKeyOf("acme/api", "a")
+	holder := &quotaHolder{
+		quotas: map[string]int64{quotaNamespace + ".scoped/untrusted/acme/api/": 1 << 30},
+		report: ceph.GenerationReport{Keys: []ceph.KeyGenerations{
+			{Key: key, Current: "billet-cache/cache-g-1-x", LastUsed: now.Add(-5 * time.Hour)},
+		}},
+		count:   ceph.KeyByteCount{Bytes: map[string]int64{key: 4 << 30}},
+		markErr: errors.Join(ceph.ErrQuotaMarkBudget, errors.New("release the cache lock: refused")),
+	}
+
+	var logs bytes.Buffer
+	holdRefQuotas(t.Context(), holder, quotaNamespace, now, slog.New(slog.NewTextHandler(&logs, nil)))
+
+	if !strings.Contains(logs.String(), "level=WARN") || !strings.Contains(logs.String(), "release the cache lock") ||
+		!strings.Contains(logs.String(), key) {
+		t.Fatalf("the pass said:\n%s\nnot the failure joined to its budget's stop", logs.String())
+	}
+}
+
+// A REPOSITORY PAST ITS QUOTA WITH NOTHING LEFT TO TAKE SAYS WHAT IS GOING (#1720), its keys
+// with no pointer, removed already or soon.
+func TestNothingLeftToTakeSaysWhatIsGoing(t *testing.T) {
+	t.Parallel()
+
+	now := time.Now()
+	going, fresh := refKeyOf("acme/api", "a"), refKeyOf("acme/api", "b")
+	holder := &quotaHolder{
+		quotas: map[string]int64{quotaNamespace + ".scoped/untrusted/acme/api/": 1 << 30},
+		report: ceph.GenerationReport{Keys: []ceph.KeyGenerations{
+			{Key: going, LastUsed: now.Add(-5 * time.Hour)},
+			{Key: fresh, Current: "billet-cache/cache-g-1-x", LastUsed: now.Add(-10 * time.Minute)},
+		}},
+		count: ceph.KeyByteCount{Bytes: map[string]int64{going: 3 << 30, fresh: 1 << 30}},
+	}
+
+	var logs bytes.Buffer
+	holdRefQuotas(t.Context(), holder, quotaNamespace, now, slog.New(slog.NewTextHandler(&logs, nil)))
+
+	if !strings.Contains(logs.String(), "in use or going") || !strings.Contains(logs.String(), "going=3221225472") {
+		t.Fatalf("the pass said:\n%s\nwithout what is going", logs.String())
 	}
 }

@@ -685,7 +685,10 @@ type QuotaMark struct {
 // generation was used since the plan read it nor within supersededGrace, and no job's live
 // active record holds the key; every other mark under scopes is withdrawn,
 // so a repository back within its quota, or a key used since, keeps what it holds. A key
-// with no pointer keeps its marks, since a quota's removal is under way. The full pass and
+// with no pointer a mark of which stands has every generation record marked, since a quota's
+// removal is under way and an earlier mark may have been cut short; a first publication cut
+// short between its record and its pointer under such a key goes with it, as its retry
+// within publishWindow rewrites the record unmarked. The full pass and
 // the superseded sweep remove a marked generation once unused for supersededGrace, by the
 // proofs they take of every generation they remove. It answers the keys it left marked, and
 // writes only what changes, for at most quotaMarkBudget, a key at a time, answering

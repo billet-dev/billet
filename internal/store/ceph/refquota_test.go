@@ -521,11 +521,12 @@ func TestMarkingStopsAtItsBudgetBetweenKeys(t *testing.T) {
 		quotaGeneration(t, f, c, key, idle, i+1)
 	}
 
-	// THE BUDGET IS SPENT ONCE THE FIRST KEY'S POINTER IS MARKED, however often the clock is read.
+	// THE BUDGET IS SPENT ONCE THE FIRST KEY'S GENERATION RECORD IS MARKED, before its pointer,
+	// however often the clock is read: a check inside a key would leave it half marked.
 	base := time.Now()
 	c.clock = func() time.Time {
-		var pointer cachePointer
-		if json.Unmarshal([]byte(f.metadata[c.cacheIndex()][pointerKey(first)]), &pointer) == nil && pointer.Expired {
+		var record cachePointer
+		if json.Unmarshal([]byte(f.metadata[c.cacheIndex()][generationKey(first, "g1")]), &record) == nil && record.Expired {
 			return base.Add(2 * quotaMarkBudget)
 		}
 
@@ -580,6 +581,12 @@ func TestAPointerlessKeysStandingMarkTakesItsLineage(t *testing.T) {
 
 	f.metadata[c.cacheIndex()][generationKey(key, "g0")] = string(older)
 
+	// A POINTERLESS KEY NO MARK OF WHICH STANDS, a first publication cut short between its
+	// record and its pointer, which keeps its retention.
+	unmarked := "acme/api/sticky-ref/bb/npm"
+	quotaGeneration(t, f, c, unmarked, idle, 2)
+	delete(f.metadata[c.cacheIndex()], pointerKey(unmarked))
+
 	// THE NEWEST MARKED, ITS POINTER GONE, the older one never reached.
 	var newest cachePointer
 	if err := json.Unmarshal([]byte(f.metadata[c.cacheIndex()][generationKey(key, "g1")]), &newest); err != nil {
@@ -607,6 +614,15 @@ func TestAPointerlessKeysStandingMarkTakesItsLineage(t *testing.T) {
 
 	if !record.Expired {
 		t.Fatal("the older generation of a pointerless key whose newest is marked was left unmarked")
+	}
+
+	var cut cachePointer
+	if err := json.Unmarshal([]byte(f.metadata[c.cacheIndex()][generationKey(unmarked, "g2")]), &cut); err != nil {
+		t.Fatal(err)
+	}
+
+	if cut.Expired {
+		t.Fatal("a pointerless key no mark of which stood was marked")
 	}
 }
 
@@ -663,5 +679,33 @@ func TestAFailedMarkLeavesThePointerUnmarked(t *testing.T) {
 
 	if pointer.Expired {
 		t.Fatal("the pointer was marked over a generation record whose mark failed")
+	}
+}
+
+// A WITHDRAWAL CUT SHORT BY A FAILED WRITE NEVER LEAVES A MARKED POINTER OVER AN UNMARKED
+// LINEAGE (#1720): the pointer is withdrawn first, so a failed write leaves the key marked
+// whole, as it was.
+func TestAFailedWithdrawalLeavesTheLineageMarked(t *testing.T) {
+	t.Parallel()
+
+	f := newCacheFake()
+	c := cacheClient(t, f)
+	key := "acme/api/sticky-ref/aa/npm"
+	idle := time.Now().UTC().Add(-2 * time.Hour)
+	quotaGeneration(t, f, c, key, idle, 1)
+	markAll(t, f, c, key)
+	f.failMeta = pointerKey(key)
+
+	if _, err := c.SetQuotaMarks(t.Context(), []string{"acme/api/"}, nil); err == nil {
+		t.Fatal("SetQuotaMarks answered nil with its pointer's write failing")
+	}
+
+	var record cachePointer
+	if err := json.Unmarshal([]byte(f.metadata[c.cacheIndex()][generationKey(key, "g1")]), &record); err != nil {
+		t.Fatal(err)
+	}
+
+	if !record.Expired {
+		t.Fatal("a generation record was withdrawn under a pointer still marked")
 	}
 }

@@ -3,7 +3,6 @@ package app
 import (
 	"cmp"
 	"context"
-	"errors"
 	"log/slog"
 	"maps"
 	"slices"
@@ -95,7 +94,10 @@ func holdRefQuotas(ctx context.Context, storage any, namespace string, now time.
 	}
 
 	marked, err := holder.SetQuotaMarks(ctx, plan.scopes, take)
-	if errors.Is(err, ceph.ErrQuotaMarkBudget) {
+
+	// STOPPED AT ITS BUDGET ALONE is no failure; anything joined to it, such as the lock's
+	// release, is.
+	if onlyBudgetStop(err) {
 		log.Info("set some repositories' quota marks within the pass's budget; the next pass sets the rest",
 			"keys", marked)
 
@@ -105,7 +107,7 @@ func holdRefQuotas(ctx context.Context, storage any, namespace string, now time.
 	if err != nil {
 		if ctx.Err() == nil {
 			log.Warn("could not take repositories' pull requests' caches past their quotas; will retry",
-				"error", err)
+				"error", err, "keys", marked)
 		}
 
 		return
@@ -226,4 +228,25 @@ func planRefQuotas(ctx context.Context, holder refQuotaHolder, namespace string,
 	}
 
 	return plan, nil
+}
+
+// onlyBudgetStop says err is SetQuotaMarks' stop at its budget and nothing else, however it was
+// joined: the cache lock's release joins its own error, nil or not, to its work's.
+func onlyBudgetStop(err error) bool {
+	if err == ceph.ErrQuotaMarkBudget { //nolint:errorlint // the sentinel itself, never one wrapping it
+		return true
+	}
+
+	joined, ok := err.(interface{ Unwrap() []error }) //nolint:errorlint // a join's own parts, one level
+	if !ok || len(joined.Unwrap()) == 0 {
+		return false
+	}
+
+	for _, e := range joined.Unwrap() {
+		if !onlyBudgetStop(e) {
+			return false
+		}
+	}
+
+	return true
 }
