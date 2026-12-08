@@ -2,6 +2,7 @@ package ceph
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -424,8 +425,39 @@ func TestAQuotaRecordOfNoSizeIsUnreadable(t *testing.T) {
 	}
 }
 
+// markAll marks key's pointer and every generation record of it, as SetQuotaMarks does a key
+// it takes.
+func markAll(t *testing.T, f *cacheFake, c *Client, key string) {
+	t.Helper()
+
+	for name, value := range f.metadata[c.cacheIndex()] {
+		if !strings.HasPrefix(name, cacheMetaPrefix+"pointer.") && !strings.HasPrefix(name, cacheMetaPrefix+"generation.") {
+			continue
+		}
+
+		var record cachePointer
+		if err := json.Unmarshal([]byte(value), &record); err != nil {
+			t.Fatal(err)
+		}
+
+		if record.Key != key {
+			continue
+		}
+
+		record.Expired = true
+
+		encoded, err := json.Marshal(record)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		f.metadata[c.cacheIndex()][name] = string(encoded)
+	}
+}
+
 // A LONG JOB'S SNAPSHOT CLEARS A MARK MADE WHILE IT RAN (#1720), so a publication that then
-// fails does not leave the key it read marked, to go at once.
+// fails does not leave the key it read to go: neither pass takes it, its generation record's
+// mark standing under a pointer that no longer has one.
 func TestASnapshotClearsAQuotasMark(t *testing.T) {
 	t.Parallel()
 
@@ -439,23 +471,7 @@ func TestASnapshotClearsAQuotasMark(t *testing.T) {
 		t.Fatalf("Clone: %v", err)
 	}
 
-	var pointer cachePointer
-	if err := json.Unmarshal([]byte(f.metadata[c.cacheIndex()][pointerKey(key)]), &pointer); err != nil {
-		t.Fatal(err)
-	}
-
-	if pointer.Generation != first.Generation {
-		t.Fatalf("the pointer names %s; want %s", pointer.Generation, first.Generation)
-	}
-
-	pointer.Expired = true
-
-	encoded, err := json.Marshal(pointer)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	f.metadata[c.cacheIndex()][pointerKey(key)] = string(encoded)
+	markAll(t, f, c, key)
 
 	if _, err := c.Snapshot(t.Context(), volume); err != nil {
 		t.Fatalf("Snapshot: %v", err)
@@ -466,14 +482,34 @@ func TestASnapshotClearsAQuotasMark(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if after.Expired {
-		t.Fatal("a snapshot of the key's current generation left its pointer marked")
+	if after.Expired || after.Generation != first.Generation {
+		t.Fatalf("the pointer after the snapshot = %+v; want %s's, unmarked", after, first.Generation)
+	}
+
+	// UNUSED SINCE FOR TWO HOURS by the image's own record, which the passes read.
+	f.metadata[first.Handle][cacheMetaPrefix+"used_at"] = time.Now().UTC().Add(-2 * time.Hour).Format(time.RFC3339Nano)
+
+	if err := c.EvictSuperseded(t.Context()); err != nil {
+		t.Fatalf("EvictSuperseded: %v", err)
+	}
+
+	if err := c.Evict(t.Context(), 7*24*time.Hour); err != nil {
+		t.Fatalf("Evict: %v", err)
+	}
+
+	if !f.images[first.Handle] {
+		t.Fatal("a pass removed the generation whose pointer a snapshot unmarked")
+	}
+
+	if _, present := f.metadata[c.cacheIndex()][pointerKey(key)]; !present {
+		t.Fatal("a pass removed the pointer a snapshot unmarked")
 	}
 }
 
-// MARKING STOPS AT ITS BUDGET (#1720), every writer waiting on the cache lock: what it did not
-// reach is left as it was for the next pass, and the call answers only what it marked.
-func TestMarkingStopsAtItsBudget(t *testing.T) {
+// MARKING STOPS AT ITS BUDGET, AND ONLY BETWEEN KEYS (#1720), every writer waiting on the cache
+// lock: a key it reached is marked whole, one it did not is left as it was for the next pass,
+// and it says it stopped.
+func TestMarkingStopsAtItsBudgetBetweenKeys(t *testing.T) {
 	t.Parallel()
 
 	f := newCacheFake()
@@ -485,32 +521,147 @@ func TestMarkingStopsAtItsBudget(t *testing.T) {
 		quotaGeneration(t, f, c, key, idle, i+1)
 	}
 
-	// EACH READING OF THE CLOCK half a budget on, so the second key's first write is past it.
-	var calls int
-
+	// THE BUDGET IS SPENT ONCE THE FIRST KEY'S POINTER IS MARKED, however often the clock is read.
 	base := time.Now()
 	c.clock = func() time.Time {
-		calls++
+		var pointer cachePointer
+		if json.Unmarshal([]byte(f.metadata[c.cacheIndex()][pointerKey(first)]), &pointer) == nil && pointer.Expired {
+			return base.Add(2 * quotaMarkBudget)
+		}
 
-		return base.Add(time.Duration(calls) * quotaMarkBudget / 3)
+		return base
 	}
 
 	marked, err := c.SetQuotaMarks(t.Context(), []string{"acme/api/"},
 		[]QuotaMark{{Key: first, LastUsed: idle}, {Key: second, LastUsed: idle}})
+	if !errors.Is(err, ErrQuotaMarkBudget) {
+		t.Fatalf("SetQuotaMarks: %v; want it to say it stopped at its budget", err)
+	}
+
+	if !slices.Equal(marked, []string{first}) {
+		t.Fatalf("marked %v; want the first key alone", marked)
+	}
+
+	expired := func(name string) bool {
+		var record cachePointer
+		if err := json.Unmarshal([]byte(f.metadata[c.cacheIndex()][name]), &record); err != nil {
+			t.Fatal(err)
+		}
+
+		return record.Expired
+	}
+
+	for name, want := range map[string]bool{
+		pointerKey(first): true, generationKey(first, "g1"): true,
+		pointerKey(second): false, generationKey(second, "g2"): false,
+	} {
+		if got := expired(name); got != want {
+			t.Errorf("record %s is marked %v; want %v", name, got, want)
+		}
+	}
+}
+
+// A KEY WITH NO POINTER A MARK OF WHICH STANDS IS MARKED WHOLE (#1720), should an earlier
+// pass's marks have been cut short, so its lineage goes rather than waiting out its retention.
+func TestAPointerlessKeysStandingMarkTakesItsLineage(t *testing.T) {
+	t.Parallel()
+
+	f := newCacheFake()
+	c := cacheClient(t, f)
+	key := "acme/api/sticky-ref/aa/npm"
+	idle := time.Now().UTC().Add(-2 * time.Hour)
+	quotaGeneration(t, f, c, key, idle, 1)
+
+	older, err := json.Marshal(cachePointer{Key: key, Generation: "g0", Handle: "billet-cache/cache-g-1-000000000000000000000000",
+		UsedAt: idle.Add(-time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	f.metadata[c.cacheIndex()][generationKey(key, "g0")] = string(older)
+
+	// THE NEWEST MARKED, ITS POINTER GONE, the older one never reached.
+	var newest cachePointer
+	if err := json.Unmarshal([]byte(f.metadata[c.cacheIndex()][generationKey(key, "g1")]), &newest); err != nil {
+		t.Fatal(err)
+	}
+
+	newest.Expired = true
+
+	encoded, err := json.Marshal(newest)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	f.metadata[c.cacheIndex()][generationKey(key, "g1")] = string(encoded)
+	delete(f.metadata[c.cacheIndex()], pointerKey(key))
+
+	if _, err := c.SetQuotaMarks(t.Context(), []string{"acme/api/"}, nil); err != nil {
+		t.Fatalf("SetQuotaMarks: %v", err)
+	}
+
+	var record cachePointer
+	if err := json.Unmarshal([]byte(f.metadata[c.cacheIndex()][generationKey(key, "g0")]), &record); err != nil {
+		t.Fatal(err)
+	}
+
+	if !record.Expired {
+		t.Fatal("the older generation of a pointerless key whose newest is marked was left unmarked")
+	}
+}
+
+// A JOB HOLDING AN OLDER GENERATION OF A KEY HOLDS THE KEY (#1720): its publication expects the
+// key's pointer, which a mark would have the full pass remove.
+func TestAJobHoldingAnOlderGenerationHoldsItsKey(t *testing.T) {
+	t.Parallel()
+
+	f := newCacheFake()
+	c := cacheClient(t, f)
+	key := "acme/api/sticky-ref/aa/npm"
+	idle := time.Now().UTC().Add(-2 * time.Hour)
+	quotaGeneration(t, f, c, key, idle, 1)
+
+	active, err := json.Marshal(cacheActive{Key: key, Handle: "billet-cache/cache-g-1-000000000000000000000000", Generation: "g0",
+		Expires: time.Now().Add(time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	f.metadata[c.cacheIndex()][activeKey("a-older")] = string(active)
+
+	marked, err := c.SetQuotaMarks(t.Context(), []string{"acme/api/"}, []QuotaMark{{Key: key, LastUsed: idle}})
 	if err != nil {
 		t.Fatalf("SetQuotaMarks: %v", err)
 	}
 
-	if slices.Contains(marked, second) {
-		t.Fatalf("marked %v past its budget", marked)
+	if len(marked) != 0 {
+		t.Fatalf("marked %v while a job held an older generation of it", marked)
+	}
+}
+
+// A MARK CUT SHORT BY A FAILED WRITE NEVER LEAVES A MARKED POINTER OVER AN UNMARKED LINEAGE
+// (#1720): the generation records are marked first, so the pointer, still unmarked, keeps its
+// generation and its key for the next pass.
+func TestAFailedMarkLeavesThePointerUnmarked(t *testing.T) {
+	t.Parallel()
+
+	f := newCacheFake()
+	c := cacheClient(t, f)
+	key := "acme/api/sticky-ref/aa/npm"
+	idle := time.Now().UTC().Add(-2 * time.Hour)
+	quotaGeneration(t, f, c, key, idle, 1)
+	f.failMeta = generationKey(key, "g1")
+
+	if _, err := c.SetQuotaMarks(t.Context(), []string{"acme/api/"}, []QuotaMark{{Key: key, LastUsed: idle}}); err == nil {
+		t.Fatal("SetQuotaMarks answered nil with its generation record's write failing")
 	}
 
 	var pointer cachePointer
-	if err := json.Unmarshal([]byte(f.metadata[c.cacheIndex()][pointerKey(second)]), &pointer); err != nil {
+	if err := json.Unmarshal([]byte(f.metadata[c.cacheIndex()][pointerKey(key)]), &pointer); err != nil {
 		t.Fatal(err)
 	}
 
 	if pointer.Expired {
-		t.Fatal("a key past the budget was marked")
+		t.Fatal("the pointer was marked over a generation record whose mark failed")
 	}
 }

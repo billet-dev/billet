@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -682,12 +683,13 @@ type QuotaMark struct {
 // cache lock: a key of take is marked, its pointer and every generation record of it, so the
 // lineage its pointer kept goes with it, only where neither its pointer nor its current
 // generation was used since the plan read it nor within supersededGrace, and no job's live
-// active record names its current generation; every other mark under scopes is withdrawn,
+// active record holds the key; every other mark under scopes is withdrawn,
 // so a repository back within its quota, or a key used since, keeps what it holds. A key
 // with no pointer keeps its marks, since a quota's removal is under way. The full pass and
 // the superseded sweep remove a marked generation once unused for supersededGrace, by the
 // proofs they take of every generation they remove. It answers the keys it left marked, and
-// writes only what changes, for at most quotaMarkBudget: the next pass finishes the rest.
+// writes only what changes, for at most quotaMarkBudget, a key at a time, answering
+// ErrQuotaMarkBudget with what it marked once it stops there.
 func (c *Client) SetQuotaMarks(ctx context.Context, scopes []string, take []QuotaMark) ([]string, error) {
 	wanted := map[string]time.Time{}
 	for _, m := range take {
@@ -725,8 +727,10 @@ func (c *Client) SetQuotaMarks(ctx context.Context, scopes []string, take []Quot
 			switch {
 			case strings.HasPrefix(name, cacheMetaPrefix+"active."):
 				var active cacheActive
+				// A JOB HOLDS ITS KEY, whichever generation it cloned: its publication expects
+				// the key's pointer, which a mark would have the pass remove.
 				if json.Unmarshal([]byte(value), &active) == nil && now.Before(active.Expires) {
-					held[active.Handle] = true
+					held[active.Key] = true
 				}
 			case strings.HasPrefix(name, cacheMetaPrefix+"pointer."):
 				var pointer cachePointer
@@ -741,8 +745,48 @@ func (c *Client) SetQuotaMarks(ctx context.Context, scopes []string, take []Quot
 			}
 		}
 
-		for _, key := range slices.Sorted(maps.Keys(pointers)) {
-			pointer := pointers[key]
+		write := func(r record, mark bool) error {
+			if r.record.Expired == mark {
+				return nil
+			}
+
+			r.record.Expired = mark
+
+			return c.writeJSON(ctx, r.name, r.record)
+		}
+
+		keys := slices.Collect(maps.Keys(pointers))
+		for key := range generations {
+			if _, ok := pointers[key]; !ok {
+				keys = append(keys, key)
+			}
+		}
+
+		slices.Sort(keys)
+
+		for _, key := range keys {
+			// WITHIN ITS BUDGET, every writer waiting on this lock, and between keys alone, so a
+			// key is never left half marked by it; the next pass finishes the rest.
+			if c.now().Sub(started) >= quotaMarkBudget {
+				return ErrQuotaMarkBudget
+			}
+
+			pointer, hasPointer := pointers[key]
+			if !hasPointer {
+				// A KEY WITH NO POINTER A MARK OF WHICH STANDS IS GOING, and its whole lineage
+				// with it, should a mark have been cut short.
+				if !slices.ContainsFunc(generations[key], func(r record) bool { return r.record.Expired }) {
+					continue
+				}
+
+				for _, r := range generations[key] {
+					if err := write(r, true); err != nil {
+						return err
+					}
+				}
+
+				continue
+			}
 
 			// ITS LAST USE IS ITS POINTER'S OR ITS CURRENT GENERATION'S, which a clone by name
 			// refreshes alone.
@@ -754,20 +798,18 @@ func (c *Client) SetQuotaMarks(ctx context.Context, scopes []string, take []Quot
 			}
 
 			lastUsed, ok := wanted[key]
-			mark := ok && !used.After(lastUsed) && now.Sub(used) >= supersededGrace && !held[pointer.record.Handle]
+			mark := ok && !used.After(lastUsed) && now.Sub(used) >= supersededGrace && !held[key]
 
-			for _, r := range append([]record{pointer}, generations[key]...) {
-				if r.record.Expired == mark {
-					continue
-				}
+			// THE POINTER LAST WHEN MARKING AND FIRST WHEN WITHDRAWING, so a write that fails
+			// leaves the pointer unmarked, which keeps its generation and its key in the next
+			// pass, never a marked pointer the full pass removes ahead of a lineage left unmarked.
+			order := append(slices.Clone(generations[key]), pointer)
+			if !mark {
+				order = append([]record{pointer}, generations[key]...)
+			}
 
-				// WITHIN ITS BUDGET, every writer waiting on this lock; the next pass finishes it.
-				if c.now().Sub(started) >= quotaMarkBudget {
-					return nil
-				}
-
-				r.record.Expired = mark
-				if err := c.writeJSON(ctx, r.name, r.record); err != nil {
+			for _, r := range order {
+				if err := write(r, mark); err != nil {
 					return err
 				}
 			}
@@ -786,6 +828,10 @@ func (c *Client) SetQuotaMarks(ctx context.Context, scopes []string, take []Quot
 // quotaMarkBudget bounds how long one SetQuotaMarks holds the cache lock, which every writer
 // waits on for at most cacheLockWaitLimit.
 const quotaMarkBudget = time.Minute
+
+// ErrQuotaMarkBudget says SetQuotaMarks stopped at its budget, what it answers marked and
+// the next pass the rest.
+var ErrQuotaMarkBudget = errors.New("ceph: stopped setting quota marks at their budget; the next pass sets the rest")
 
 // duBound bounds one `rbd du` of the whole cache pool, which reads every image's object map
 // and so takes longer the more the pool holds than the store's bound on one command.

@@ -21,6 +21,7 @@ type quotaHolder struct {
 	marks   []ceph.QuotaMark
 	scopes  [][]string
 	unread  int
+	markErr error
 }
 
 func (q *quotaHolder) RefQuotas(context.Context) (map[string]int64, int, error) {
@@ -62,7 +63,7 @@ func (q *quotaHolder) SetQuotaMarks(_ context.Context, scopes []string, take []c
 		q.expired = append(q.expired, keys)
 	}
 
-	return keys, nil
+	return keys, q.markErr
 }
 
 const quotaNamespace = "dep/site"
@@ -294,5 +295,30 @@ func TestUnreadQuotaRecordsAreSaid(t *testing.T) {
 
 	if !strings.Contains(logs.String(), "could not be read") || !strings.Contains(logs.String(), "unreadable=2") {
 		t.Fatalf("the pass said:\n%s\nwithout the quota records it could not read", logs.String())
+	}
+}
+
+// A PASS THAT STOPPED AT ITS BUDGET SAYS SO, AND WHAT IT MARKED (#1720), rather than that it
+// could not take anything.
+func TestAPassStoppedAtItsBudgetSaysSo(t *testing.T) {
+	t.Parallel()
+
+	now := time.Now()
+	key := refKeyOf("acme/api", "a")
+	holder := &quotaHolder{
+		quotas: map[string]int64{quotaNamespace + ".scoped/untrusted/acme/api/": 1 << 30},
+		report: ceph.GenerationReport{Keys: []ceph.KeyGenerations{
+			{Key: key, Current: "billet-cache/cache-g-1-x", LastUsed: now.Add(-5 * time.Hour)},
+		}},
+		count:   ceph.KeyByteCount{Bytes: map[string]int64{key: 4 << 30}},
+		markErr: ceph.ErrQuotaMarkBudget,
+	}
+
+	var logs bytes.Buffer
+	holdRefQuotas(t.Context(), holder, quotaNamespace, now, slog.New(slog.NewTextHandler(&logs, nil)))
+
+	if !strings.Contains(logs.String(), "next pass sets the rest") || !strings.Contains(logs.String(), "level=INFO") ||
+		strings.Contains(logs.String(), "could not take") {
+		t.Fatalf("the pass said:\n%s\nnot that it stopped at its budget", logs.String())
 	}
 }

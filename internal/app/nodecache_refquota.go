@@ -3,6 +3,7 @@ package app
 import (
 	"cmp"
 	"context"
+	"errors"
 	"log/slog"
 	"maps"
 	"slices"
@@ -35,6 +36,8 @@ type refQuotaTaking struct {
 	take          []ceph.QuotaMark
 	couldNotTell  string
 	stillOverHeld bool
+	// going is what keys with no pointer hold, removed already or soon.
+	going int64
 }
 
 // refQuotaPlan is a pass's decision for every scope with a recorded quota.
@@ -84,14 +87,21 @@ func holdRefQuotas(ctx context.Context, storage any, namespace string, now time.
 			log.Info("could not tell whether a repository's pull requests' caches are within its quota",
 				"scope", t.scope, "quota", t.quota, "at_least", t.bytes, "reason", t.couldNotTell)
 		case len(t.take) == 0 && t.stillOverHeld:
-			log.Warn("a repository's pull requests' caches are past its quota, and every one is in use",
-				"scope", t.scope, "quota", t.quota, "bytes", t.bytes)
+			log.Warn("a repository's pull requests' caches are past its quota, and every one is in use or going",
+				"scope", t.scope, "quota", t.quota, "bytes", t.bytes, "going", t.going)
 		}
 
 		take = append(take, t.take...)
 	}
 
 	marked, err := holder.SetQuotaMarks(ctx, plan.scopes, take)
+	if errors.Is(err, ceph.ErrQuotaMarkBudget) {
+		log.Info("set some repositories' quota marks within the pass's budget; the next pass sets the rest",
+			"keys", marked)
+
+		return
+	}
+
 	if err != nil {
 		if ctx.Err() == nil {
 			log.Warn("could not take repositories' pull requests' caches past their quotas; will retry",
@@ -197,7 +207,13 @@ func planRefQuotas(ctx context.Context, holder refQuotaHolder, namespace string,
 
 			// NOTHING COUNTED IS NOTHING FREED, a key used within the hour may be cloned yet, and
 			// one with no pointer is going already, its bytes counted as left until they are.
-			if now.Sub(k.LastUsed) < refQuotaIdle || count.Bytes[k.Key] == 0 || k.Current == "" {
+			if k.Current == "" {
+				t.going += count.Bytes[k.Key]
+
+				continue
+			}
+
+			if now.Sub(k.LastUsed) < refQuotaIdle || count.Bytes[k.Key] == 0 {
 				continue
 			}
 
