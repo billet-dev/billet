@@ -378,7 +378,7 @@ func TestAnEvictionPassSweepsTheAttachmentsFirst(t *testing.T) {
 	if line := logs.find("INFO detached and deleted"); !strings.Contains(line, "vol-orphan") {
 		t.Errorf("the removed volume was not named: %q", line)
 	}
-	if line := logs.find("WARN kept cache volumes"); !strings.Contains(line, "vol-held") {
+	if line := logs.find("WARN the sweep of the cache volumes"); !strings.Contains(line, "vol-held") {
 		t.Errorf("the kept volume was not warned about: %q", line)
 	}
 

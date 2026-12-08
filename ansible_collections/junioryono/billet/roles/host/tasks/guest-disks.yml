@@ -1,7 +1,7 @@
 ---
 # WHAT A GUEST WRITES IS NEVER READ BY THE HOST'S UDEV (#1719). A job's root disk on the root
-# pool, the pool's data partition its blocks sit in, a loop over a root and an RBD device hold
-# what a guest wrote, and udev's rules would probe them with blkid: a guest would choose the
+# pool, the pool's data partition its blocks sit in, a loop over a root, an RBD device and an EBS
+# cache volume a node on EC2 marked hold what a guest wrote, and udev's rules would probe them with blkid: a guest would choose the
 # host's /dev/disk/by-uuid and by-label links, and md and LVM would assemble or activate metadata
 # it wrote (measured on billet-testenv on 2026-12-08: an md superblock written into a root's
 # volume, or at the start of the pool's data partition, was assembled as an array on the host).
@@ -67,6 +67,28 @@
         - [--sysname-match=rbd*]
         - [--sysname-match=loop*]
         - [--property-match=PARTNAME=billet-thin-data]
+      changed_when: false
+
+    # AN EBS CACHE VOLUME ONLY WHERE ITS NODE MARKED IT: an NVMe disk whose serial (the
+    # controller's, never a guest's bytes) is a file in the node's marks, and its partitions,
+    # through --parent-match. A node marks a volume before it attaches it, so a mark written
+    # while the host had no rule yet is replayed here once the rule is in place; the
+    # instance's own EBS root carries no mark and is told nothing.
+    - name: Tell the EBS cache volumes a node marked of a change
+      ansible.builtin.command:
+        argv:
+          - sh
+          - -c
+          - |
+            set -eu
+            for disk in "${BILLET_SYS_BLOCK:-/sys/block}"/nvme*; do
+              [ -r "$disk/device/serial" ] || continue
+              serial=$(tr -d ' ' < "$disk/device/serial")
+              case "$serial" in vol?*) ;; *) continue ;; esac
+              [ -e "${BILLET_GUEST_VOLUMES:-/var/lib/billet/node/guest-volumes}/$serial" ] || continue
+              udevadm trigger --action=change --subsystem-match=block --parent-match="$disk"
+            done
+          - billet-guest-disks
       changed_when: false
 
     - name: Wait for udev to finish those events

@@ -518,6 +518,7 @@ A maintenance window bounds when a rollout may **begin**. It never stops one —
 | An EC2 AMI or a CodeBuild image | nothing; `billet ami build` remains an operator's step |
 | The published Actions | the ref you write: `@v0` moves with each release |
 | The Terraform modules | nothing; a `?ref=` in your repository is yours to move |
+| The host's udev rules for guest disks (`59-billet-guest-disks.rules`, `12-billet-guest-disks-dm.rules`) and every other file the package or the host role installs beside the binary | the package or a converge of the host role, never a rollout: a host's transaction replaces the binary alone, so a host a rollout moved to a release that changed them keeps the rules it had until it is converged or its package is installed ([#1719](https://github.com/billet-dev/billet/issues/1719)); `billet check` fails on a Firecracker node with `node.ebs_s3` whose rule does not read its cache volumes' marks |
 
 ## The consumer paths
 
