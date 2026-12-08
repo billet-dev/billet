@@ -94,7 +94,7 @@ func TestRealFirecrackerAConversationIsResumedInANewWorkspace(t *testing.T) {
 			}
 
 			if all {
-				homeCtx, cancelHome := settleContext(t, settleHomeWithin)
+				homeCtx, cancelHome := settleContext(t)
 				out, err := exec.CommandContext(homeCtx, "ceph", "--conf", homes.cfg.ConfPath, "--keyring",
 					homes.adminKeyring, "fs", "subvolume", "rm", homes.cfg.FS, provisioner.Name(octocat),
 					"--group_name", homes.cfg.Group, "--force").CombinedOutput()

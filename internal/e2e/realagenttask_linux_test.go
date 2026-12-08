@@ -120,7 +120,7 @@ func (ts *taskStack) tearDown(t *testing.T) func() {
 				continue
 			}
 
-			homeCtx, cancelHome := settleContext(t, settleHomeWithin)
+			homeCtx, cancelHome := settleContext(t)
 			out, err := exec.CommandContext(homeCtx, "ceph", "--conf", ts.homes.cfg.ConfPath, "--keyring",
 				ts.homes.adminKeyring, "fs", "subvolume", "rm", ts.homes.cfg.FS, ts.provisioner.Name(o),
 				"--group_name", ts.homes.cfg.Group, "--force").CombinedOutput()

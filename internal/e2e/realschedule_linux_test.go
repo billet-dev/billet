@@ -643,7 +643,7 @@ func realScheduledRun(t *testing.T, env realWorkspaceHost, rehearse bool) {
 			}
 
 			if all {
-				homeCtx, cancelHome := settleContext(t, settleHomeWithin)
+				homeCtx, cancelHome := settleContext(t)
 				out, err := exec.CommandContext(homeCtx, "ceph", "--conf", homes.cfg.ConfPath, "--keyring",
 					homes.adminKeyring, "fs", "subvolume", "rm", homes.cfg.FS, provisioner.Name(homeOwner),
 					"--group_name", homes.cfg.Group, "--force").CombinedOutput()

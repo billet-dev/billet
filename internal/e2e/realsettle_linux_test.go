@@ -17,22 +17,20 @@ import (
 	"github.com/junioryono/billet/internal/store/ceph"
 )
 
-// settleBounds are how long a real workspace test's cleanup keeps asking, each on time of its
-// own rather than what the cleanup's earlier steps left: a checkout's removal, a home key's
-// revoke, a home's removal, and the pause between two asks.
+// settleWithin is how long a real workspace test's cleanup keeps asking for each of a
+// checkout's removal, a home key's revoke and a home's removal, on time of its own rather than
+// what the cleanup's earlier steps left; settleRetryAfter is the pause between two asks.
 const (
-	settleVolumeWithin = time.Minute
-	settleRevokeWithin = time.Minute
-	settleHomeWithin   = time.Minute
-	settleRetryAfter   = 5 * time.Second
+	settleWithin     = time.Minute
+	settleRetryAfter = 5 * time.Second
 )
 
-// settleContext is a bound of d of a cleanup's own, from the test's values but not its end,
-// which comes before any cleanup runs.
-func settleContext(t *testing.T, d time.Duration) (context.Context, context.CancelFunc) {
+// settleContext is settleWithin of a cleanup step's own, from the test's values but not its
+// end, which comes before any cleanup runs.
+func settleContext(t *testing.T) (context.Context, context.CancelFunc) {
 	t.Helper()
 
-	return context.WithTimeout(context.WithoutCancel(t.Context()), d)
+	return context.WithTimeout(context.WithoutCancel(t.Context()), settleWithin)
 }
 
 // settleComputes is a real workspace test's cleanup of what it launched (#1663): each
@@ -117,12 +115,12 @@ func (env realWorkspaceHost) settleComputes(t *testing.T, ctx context.Context, p
 }
 
 // revokeWithin revokes compute's key to owner's home, asking again after any failure until
-// it is proved revoked or settleRevokeWithin passes, and fails the test naming the key if it
+// it is proved revoked or settleWithin passes, and fails the test naming the key if it
 // never is.
 func revokeWithin(t *testing.T, homes *ceph.Homes, owner agentauth.Owner, compute string) bool {
 	t.Helper()
 
-	ctx, cancel := settleContext(t, settleRevokeWithin)
+	ctx, cancel := settleContext(t)
 	defer cancel()
 
 	for attempt := 1; ; attempt++ {
@@ -148,14 +146,14 @@ func revokeWithin(t *testing.T, homes *ceph.Homes, owner agentauth.Owner, comput
 
 // removeVolume removes the checkout volume from the cache pool and its trash by its exact
 // name, and asks again until the pool and its trash are read without it or
-// settleVolumeWithin passes; it fails the test naming the volume if it is still there or
+// settleWithin passes; it fails the test naming the volume if it is still there or
 // could not be read. Its time is its own, never what the cleanup's earlier steps left: it
 // is reached only once the volume's VMM is proved gone, and a checkout left in the
 // deployment's pool is what the cleanup exists to prevent.
 func (env realWorkspaceHost) removeVolume(t *testing.T, volume string) {
 	t.Helper()
 
-	ctx, cancel := settleContext(t, settleVolumeWithin)
+	ctx, cancel := settleContext(t)
 	defer cancel()
 
 	for {

@@ -321,7 +321,7 @@ func TestRealFirecrackerWorkspacesMountTheirOwnersHomesAndNoOneElses(t *testing.
 					continue
 				}
 
-				homeCtx, cancelHome := settleContext(t, settleHomeWithin)
+				homeCtx, cancelHome := settleContext(t)
 				out, err := exec.CommandContext(homeCtx, "ceph", "--conf", homes.cfg.ConfPath, "--keyring",
 					homes.adminKeyring, "fs", "subvolume", "rm", homes.cfg.FS, name, "--group_name",
 					homes.cfg.Group, "--force").CombinedOutput()
