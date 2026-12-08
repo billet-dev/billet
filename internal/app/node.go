@@ -350,6 +350,9 @@ type NodeHost struct {
 func (n *Node) Run(ctx context.Context, host NodeHost) error {
 	cfg, p := n.cfg, n.provider
 
+	// SAID AT EVERY START, refusing nothing (#1719).
+	logGuestDisksRule(cfg, slog.Default(), guestDisksRulePaths)
+
 	handOver, err := cfg.Node.HandsOverOnStop()
 	if err != nil {
 		return err

@@ -31,12 +31,8 @@ import (
 const GuestVolumesDir = config.FirecrackerEBSS3StateDir + "/guest-volumes"
 
 // GuestDisksRulePaths are where the guest-disks rule may be installed, in the order udev
-// reads a file name: /etc's overrides /run's, which overrides the package's in /usr/lib.
-var GuestDisksRulePaths = []string{
-	"/etc/udev/rules.d/59-billet-guest-disks.rules",
-	"/run/udev/rules.d/59-billet-guest-disks.rules",
-	"/usr/lib/udev/rules.d/59-billet-guest-disks.rules",
-}
+// reads a file name (deploy.GuestDisksRuleSearch).
+var GuestDisksRulePaths = deploy.GuestDisksRuleSearch
 
 // ebsRuleLine is the shipped rule's line for a marked EBS volume, which an installed rule
 // must hold whole: a line edited, moved under another guard or left behind a GOTO that

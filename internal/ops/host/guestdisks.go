@@ -1,29 +1,14 @@
 package host
 
 import (
-	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"strings"
 
 	"github.com/junioryono/billet/deploy"
 	"github.com/junioryono/billet/internal/cli"
+	"github.com/junioryono/billet/internal/config"
 )
-
-// guestDisksRuleLines are the lines of the shipped guest-disks rule that decide something:
-// every one that is neither blank nor a comment, trimmed.
-func guestDisksRuleLines(rule string) []string {
-	var out []string
-	for line := range strings.Lines(rule) {
-		line = strings.TrimSpace(line)
-		if line != "" && !strings.HasPrefix(line, "#") {
-			out = append(out, line)
-		}
-	}
-
-	return out
-}
 
 // checkGuestDisksRule fails a Firecracker node whose host's udev reads a guest-disks rule
 // (the first of paths that exists, as udev reads a file name) lacking any line this billet
@@ -32,50 +17,54 @@ func guestDisksRuleLines(rule string) []string {
 // alone upgraded keeps the rule it had, which a converge or the package replaces. A rule
 // that could not be read is said as could-not-tell.
 func checkGuestDisksRule(env cli.Env, paths []string) error {
-	shipped := guestDisksRuleLines(deploy.GuestDisksRules)
+	path, missing, err := deploy.GuestDisksRuleInstalled(paths)
 
-	for _, path := range paths {
-		body, err := os.ReadFile(path)
-
-		switch {
-		case errors.Is(err, fs.ErrNotExist):
-			continue
-		case err != nil:
-			fmt.Fprintf(env.Stdout, "disks    could not tell whether the host's udev keeps guests' disks from its "+
-				"probe: %v\n", err)
-
-			return nil
-		}
-
-		have := map[string]bool{}
-		for _, line := range guestDisksRuleLines(string(body)) {
-			have[line] = true
-		}
-
-		var missing []string
-		for _, line := range shipped {
-			if !have[line] {
-				lead, _, _ := strings.Cut(line, ",")
-				missing = append(missing, lead)
-			}
-		}
-
-		if len(missing) > 0 {
-			return fmt.Errorf("guest disks: %s, the rule the host's udev reads, lacks %d of this billet's lines "+
-				"(%s), so the host's udev reads what guests write to those disks as its own (blkid's /dev/disk "+
-				"links, LVM, md); install this release's package or converge the host role, which a rollout "+
-				"alone does not do", path, len(missing), strings.Join(missing, "; "))
-		}
-
-		fmt.Fprintf(env.Stdout, "disks    %s keeps guests' disks from the host's udev\n", path)
+	switch {
+	case err != nil:
+		fmt.Fprintf(env.Stdout, "disks    could not tell whether the host's udev keeps guests' disks from its "+
+			"probe: %v\n", err)
 
 		return nil
+	case path == "":
+		return fmt.Errorf("guest disks: no udev rule keeps guests' disks from the host's probe (%s), so the "+
+			"host's udev reads what guests write as its own (blkid's /dev/disk links, LVM, md); install this "+
+			"release's package or converge the host role, which a rollout alone does not do",
+			strings.Join(paths, ", "))
+	case len(missing) > 0:
+		return fmt.Errorf("guest disks: %s, the rule the host's udev reads, lacks %d of this billet's lines "+
+			"(%s), so the host's udev reads what guests write to those disks as its own (blkid's /dev/disk "+
+			"links, LVM, md); install this release's package or converge the host role, which a rollout "+
+			"alone does not do", path, len(missing), strings.Join(missing, "; "))
 	}
 
-	return fmt.Errorf("guest disks: no udev rule keeps guests' disks from the host's probe (%s), so the "+
-		"host's udev reads what guests write as its own (blkid's /dev/disk links, LVM, md); install this "+
-		"release's package or converge the host role, which a rollout alone does not do",
-		strings.Join(paths, ", "))
+	fmt.Fprintf(env.Stdout, "disks    %s keeps guests' disks from the host's udev\n", path)
+
+	return nil
+}
+
+// PrintGuestDisksRule says, on a Firecracker node's host, whether the guest-disks rule the
+// host's udev reads holds every line this billet ships: read from this host's own files,
+// never from the ledger, as the guard's line is. A host running no Firecracker node prints
+// nothing.
+func PrintGuestDisksRule(env cli.Env, cfg *config.Config) {
+	if cfg == nil || cfg.Node == nil || cfg.Node.Provider != config.ProviderFirecracker {
+		return
+	}
+
+	path, missing, err := deploy.GuestDisksRuleInstalled(guestDisksRulePaths)
+
+	switch {
+	case err != nil:
+		fmt.Fprintf(env.Stdout, "guest disks: could not tell whether this host's udev keeps them from its probe: %v\n", err)
+	case path == "":
+		fmt.Fprintf(env.Stdout, "guest disks: NO udev rule keeps them from this host's probe; converge the host "+
+			"role or install the package (billet check says more)\n")
+	case len(missing) > 0:
+		fmt.Fprintf(env.Stdout, "guest disks: %s LACKS %d of this billet's lines; converge the host role or "+
+			"install the package (billet check says more)\n", path, len(missing))
+	default:
+		fmt.Fprintf(env.Stdout, "guest disks: kept from this host's udev by %s\n", path)
+	}
 }
 
 // guestNameablePrefixes are the fstab sources a guest could name if the guest-disks rule

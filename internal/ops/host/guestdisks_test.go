@@ -10,6 +10,7 @@ import (
 
 	"github.com/junioryono/billet/deploy"
 	"github.com/junioryono/billet/internal/cli"
+	"github.com/junioryono/billet/internal/config"
 )
 
 func guestDisksEnv() (cli.Env, *bytes.Buffer) {
@@ -158,5 +159,33 @@ func TestTheFirecrackerCheckAsksAboutGuestDisks(t *testing.T) {
 			t.Fatalf("checkFirecrackerHost calls %s out of order", call)
 		}
 		last = at
+	}
+}
+
+// BILLET STATUS SAYS, ON A FIRECRACKER NODE'S HOST, WHETHER ITS UDEV KEEPS GUESTS' DISKS,
+// and nothing on another host.
+func TestStatusSaysWhetherThisHostsUdevKeepsGuestsDisks(t *testing.T) {
+	t.Parallel()
+
+	env, out := guestDisksEnv()
+	PrintGuestDisksRule(env, &config.Config{Node: &config.NodeConfig{Provider: config.ProviderDocker}})
+	PrintGuestDisksRule(env, &config.Config{})
+	PrintGuestDisksRule(env, nil)
+	if out.Len() != 0 {
+		t.Fatalf("a host running no Firecracker node said %q", out.String())
+	}
+
+	env, out = guestDisksEnv()
+	PrintGuestDisksRule(env, &config.Config{Node: &config.NodeConfig{Provider: config.ProviderFirecracker}})
+	if !strings.HasPrefix(out.String(), "guest disks: ") {
+		t.Fatalf("a Firecracker node's host said %q", out.String())
+	}
+
+	src, err := os.ReadFile("../../../cmd/billet/status.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(src), "host.PrintGuestDisksRule(env, cfg)") {
+		t.Fatal("billet status does not print the guest-disks line")
 	}
 }
