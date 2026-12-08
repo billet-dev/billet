@@ -173,13 +173,15 @@ func openRootPool(
 	}
 
 	// A DIRECT-I/O LOOP OVER EACH LAUNCH'S VOLUME, where the node asks for it (#1498), and
-	// only on proof that the host's udev keeps a loop over a guest's root from its probe,
-	// LVM and md (#1719): measured on 2026-12-08, the host's LVM activated a volume group a
-	// guest wrote into its root as soon as a loop was attached over the volume without it.
+	// only on proof, asked before each loop, that the host's udev keeps a loop over a guest's
+	// root from its probe, LVM and md (#1719): measured on 2026-12-08, the host's LVM
+	// activated a volume group a guest wrote into its root as soon as a loop was attached
+	// over the volume without it.
 	if rp.DirectLoops {
-		if directLoopsProved(slog.Default(), deploy.GuestDisksRuleFiles()) {
-			disk.WithDirectLoops()
-		}
+		// ASKED ONCE NOW, so its answer is said at the start, and again before every loop.
+		proved := newDirectLoopsGate(slog.Default(), deploy.GuestDisksRuleFiles)
+		proved()
+		disk.WithDirectLoops(proved)
 	}
 
 	reclaimed, err := disk.Reclaim(ctx)

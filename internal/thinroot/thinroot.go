@@ -84,12 +84,14 @@ type Disk struct {
 	// host's. A test steers it to write the host role's fixtures (#1497).
 	now func() time.Time
 
-	// directLoops hands each launch on the pool a direct-I/O loop over its volume rather
-	// than the volume itself (#1498, thinpool.AttachDirectLoop), so the guest's buffered
-	// writes reach the pool merged into whole blocks; set once, before the first launch
-	// (WithDirectLoops). A volume's loops are detached before its discard and removal
-	// whatever it is set to, so a setting turned off leaves none behind.
-	directLoops bool
+	// directLoops, when set, hands each launch on the pool a direct-I/O loop over its volume
+	// rather than the volume itself (#1498, thinpool.AttachDirectLoop), so the guest's
+	// buffered writes reach the pool merged into whole blocks, each time it answers true
+	// before the loop is made (the host's proof it keeps the loop from its storage tools,
+	// #1719); set once, before the first launch (WithDirectLoops). A volume's loops are
+	// detached before its discard and removal whatever it is set to, so a setting turned
+	// off leaves none behind.
+	directLoops func() bool
 
 	// named is the pool as configured, unproved, which a disk without its pool reads
 	// only through Active (its table over the configured devices) and Observe, to
@@ -1513,10 +1515,12 @@ func (d *Disk) cloneOnPool(
 	return d.deviceOf(ctx, name), "", nil
 }
 
-// WithDirectLoops makes every later launch on the pool a direct-I/O loop over its volume
-// (#1498); called once, before the disk's first launch.
-func (d *Disk) WithDirectLoops() *Disk {
-	d.directLoops = true
+// WithDirectLoops makes every later launch on the pool for which proved answers true a
+// direct-I/O loop over its volume (#1498); proved is asked before each loop is made, and a
+// launch it answers false for is handed its volume. Called once, before the disk's first
+// launch.
+func (d *Disk) WithDirectLoops(proved func() bool) *Disk {
+	d.directLoops = proved
 
 	return d
 }
@@ -1527,7 +1531,7 @@ func (d *Disk) WithDirectLoops() *Disk {
 // open, which its discard detaches.
 func (d *Disk) deviceOf(ctx context.Context, name string) string {
 	device := "/dev/mapper/" + name
-	if !d.directLoops {
+	if d.directLoops == nil || !d.directLoops() {
 		return device
 	}
 
