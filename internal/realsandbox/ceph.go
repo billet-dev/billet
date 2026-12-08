@@ -19,8 +19,9 @@ type CephVars struct {
 	Conf, User, Keyring, ImagePool, CachePool string
 }
 
-// The two families of real tests' Ceph environment: the e2e, integration and provider
-// tests', and the Ceph store's and the root pool's own.
+// The families of real tests' Ceph environment: the e2e, integration and provider tests',
+// the Ceph store's and the root pool's own, and the store's compaction test's one pool on
+// the store's cluster.
 var (
 	TestCeph = CephVars{
 		Conf: "BILLET_TEST_CEPH_CONF", User: "BILLET_TEST_CEPH_USER", Keyring: "BILLET_TEST_CEPH_KEYRING",
@@ -30,6 +31,7 @@ var (
 		Conf: "BILLET_CEPH_CONF", User: "BILLET_CEPH_USER", Keyring: "BILLET_CEPH_KEYRING",
 		ImagePool: "BILLET_CEPH_IMAGE_POOL", CachePool: "BILLET_CEPH_CACHE_POOL",
 	}
+	CompactionCeph = CephVars{Conf: "BILLET_CEPH_CONF", CachePool: "BILLET_CEPH_TEST_POOL"}
 )
 
 // CephProductionOverride, set to 1, is the one way a real test writes to production's
@@ -43,6 +45,10 @@ const HostConfig = "/etc/billet/billet.yaml"
 // productionPools are the pool names billet's own deployments give, refused on any cluster.
 var productionPools = []string{"billet-images", "billet-cache"}
 
+// ProductionPools are the pool names billet's own deployments give, which a real test's
+// cluster never names.
+func ProductionPools() []string { return slices.Clone(productionPools) }
+
 // defaultCephConf is the ceph.conf Ceph's own search finds, which an empty path means.
 const defaultCephConf = "/etc/ceph/ceph.conf"
 
@@ -53,38 +59,61 @@ const defaultCephConf = "/etc/ceph/ceph.conf"
 // (/etc/ceph/ceph.conf, which an empty path means), by any path; and when its cluster's
 // fsid is one a production ceph.conf here names, or could not be told: a test's ceph.conf
 // names its cluster's fsid, so a pool renamed or a conf copied to another path is still
-// known for production's. A cluster with no pool named is
-// answered as it is, for the caller to skip.
+// known for production's. A cluster with no pool named is answered as it is, for the caller
+// to skip.
 func Ceph(t *testing.T, vars CephVars) config.CephConfig {
 	t.Helper()
 
-	cfg := config.CephConfig{
-		ConfPath: os.Getenv(vars.Conf), User: os.Getenv(vars.User), KeyringPath: os.Getenv(vars.Keyring),
-		ImagePool: os.Getenv(vars.ImagePool), CachePool: os.Getenv(vars.CachePool),
-	}
-
-	if cfg.ImagePool == "" && cfg.CachePool == "" {
-		return cfg
-	}
-
-	if os.Getenv(CephProductionOverride) == "1" {
-		t.Logf("realsandbox: %s=1, so this test writes to the cluster %q's pools %q and %q, whoever's they are",
-			CephProductionOverride, confShown(cfg.ConfPath), cfg.ImagePool, cfg.CachePool)
-
-		return cfg
-	}
-
-	host, err := readHostCeph(HostConfig)
+	cfg, overridden, err := cephConfig(vars, os.Getenv, HostConfig, defaultCephConf)
 	if err != nil {
-		t.Fatalf("realsandbox: could not tell which Ceph cluster and pools this host's node uses, so none is "+
-			"written to: %v", err)
-	}
-
-	if err := refuseProduction(cfg, vars, productionOf(host, defaultCephConf), os.Stat, confFSID); err != nil {
 		t.Fatalf("realsandbox: %v", err)
 	}
 
+	if overridden {
+		t.Logf("realsandbox: %s=1, so this test writes to the cluster %q's pools %q and %q, whoever's they are",
+			CephProductionOverride, confShown(cfg.ConfPath), cfg.ImagePool, cfg.CachePool)
+	}
+
 	return cfg
+}
+
+// cephConfig is Ceph's decision, from getenv, the host's configuration at hostConfig and the
+// default ceph.conf: the cluster vars name and whether the override let it through, or why
+// it is refused. A cluster with no pool named is answered unjudged.
+func cephConfig(vars CephVars, getenv func(string) string, hostConfig, defaultConf string) (
+	config.CephConfig, bool, error,
+) {
+	named := func(name string) string {
+		if name == "" {
+			return ""
+		}
+
+		return getenv(name)
+	}
+
+	cfg := config.CephConfig{
+		ConfPath: named(vars.Conf), User: named(vars.User), KeyringPath: named(vars.Keyring),
+		ImagePool: named(vars.ImagePool), CachePool: named(vars.CachePool),
+	}
+
+	switch {
+	case cfg.ImagePool == "" && cfg.CachePool == "":
+		return cfg, false, nil
+	case getenv(CephProductionOverride) == "1":
+		return cfg, true, nil
+	}
+
+	host, err := readHostCeph(hostConfig)
+	if err != nil {
+		return config.CephConfig{}, false, fmt.Errorf("could not tell which Ceph cluster and pools this host's "+
+			"node uses, so none is written to: %w", err)
+	}
+
+	if err := refuseProduction(cfg, vars, productionOf(host, defaultConf), os.Stat, confFSID); err != nil {
+		return config.CephConfig{}, false, err
+	}
+
+	return cfg, false, nil
 }
 
 // CephArgs are the options that reach cfg's cluster as cfg's identity, for a test's own rbd
@@ -207,7 +236,7 @@ func refuseProduction(cfg config.CephConfig, vars CephVars, prod production,
 		case theirs == "":
 			return fmt.Errorf("the production ceph.conf %s names no fsid, so whether %s=%q reaches its cluster "+
 				"could not be told; %s=1 says it may", c, vars.Conf, cfg.ConfPath, CephProductionOverride)
-		case strings.EqualFold(theirs, id):
+		case theirs == id:
 			return fmt.Errorf("%s=%q names the fsid %s, the production cluster %s reaches; a real test names "+
 				"a throwaway cluster's ceph.conf, or %s=1 says it may not", vars.Conf, cfg.ConfPath, id, c,
 				CephProductionOverride)

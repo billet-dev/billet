@@ -11,7 +11,7 @@ import (
 )
 
 const (
-	prodFSID      = "11111111-2222-3333-4444-555555555555"
+	prodFSID      = "1a2b3c4d-5e6f-4a1b-8c2d-3e4f5a6b7c8d"
 	throwawayFSID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
 )
 
@@ -47,6 +47,9 @@ func TestARealTestIsRefusedProductionsCeph(t *testing.T) {
 	copied := filepath.Join(dir, "copied.conf")
 	linked := filepath.Join(dir, "linked.conf")
 	noFSID := filepath.Join(dir, "nofsid.conf")
+	absent := filepath.Join(dir, "absent.conf")
+	gone := filepath.Join(dir, "gone.conf")
+	unreadable := filepath.Join(dir, "unreadable.conf")
 
 	writeConf(t, defaultConf, prodFSID)
 	writeConf(t, hostConf, prodFSID)
@@ -55,6 +58,10 @@ func TestARealTestIsRefusedProductionsCeph(t *testing.T) {
 	writeConf(t, noFSID, "")
 
 	if err := os.Symlink(hostConf, linked); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Mkdir(unreadable, 0o700); err != nil {
 		t.Fatal(err)
 	}
 
@@ -78,8 +85,10 @@ func TestARealTestIsRefusedProductionsCeph(t *testing.T) {
 			prod: noHost, says: "BILLET_TEST_IMAGE_POOL=billet-images is a production pool's name"},
 		{name: "billet's cache pool's name", cfg: pools(throwaway, "r4images", "billet-cache"), prod: noHost,
 			says: "BILLET_TEST_CACHE_POOL=billet-cache is a production pool's name"},
-		{name: "the host's node's pool", cfg: pools(throwaway, "r4images", "site-cache"), prod: withHost,
+		{name: "the host's node's cache pool", cfg: pools(throwaway, "r4images", "site-cache"), prod: withHost,
 			says: "BILLET_TEST_CACHE_POOL=site-cache is a production pool's name"},
+		{name: "the host's node's image pool", cfg: pools(throwaway, "site-images", "r4cache"), prod: withHost,
+			says: "BILLET_TEST_IMAGE_POOL=site-images is a production pool's name"},
 		{name: "Ceph's default cluster, unnamed", cfg: pools("", "r4images", "r4cache"), prod: noHost,
 			says: "BILLET_TEST_CEPH_CONF is not set, so Ceph's default ceph.conf (/etc/ceph/ceph.conf)"},
 		{name: "the host's node's cluster", cfg: pools(hostConf, "r4images", "r4cache"), prod: withHost,
@@ -92,12 +101,18 @@ func TestARealTestIsRefusedProductionsCeph(t *testing.T) {
 			"r4cache"), prod: noHost, says: "names the fsid " + prodFSID + ", the production cluster " + defaultConf},
 		{name: "a conf naming no fsid", cfg: pools(noFSID, "r4images", "r4cache"), prod: noHost,
 			says: "names no fsid in its [global] section"},
-		{name: "a conf that is not there", cfg: pools(filepath.Join(dir, "absent.conf"), "r4images", "r4cache"),
-			prod: noHost, says: "which cluster it reaches could not be told"},
+		{name: "a conf that is not there", cfg: pools(absent, "r4images", "r4cache"), prod: noHost,
+			says: `BILLET_TEST_CEPH_CONF="` + absent + `": which cluster it reaches could not be told: open`},
 		{name: "a production conf naming no fsid", cfg: pools(throwaway, "r4images", "r4cache"),
 			prod: production{confs: []string{noFSID}}, says: "the production ceph.conf " + noFSID + " names no fsid"},
 		{name: "a production conf that is not there", cfg: pools(throwaway, "r4images", "r4cache"),
-			prod: production{confs: []string{filepath.Join(dir, "gone.conf")}}},
+			prod: production{confs: []string{gone}}},
+		{name: "production's cluster by a copied conf, the first production conf not there",
+			cfg: pools(copied, "r4images", "r4cache"), prod: production{confs: []string{gone, hostConf}},
+			says: "names the fsid " + prodFSID + ", the production cluster " + hostConf},
+		{name: "a production conf that cannot be read", cfg: pools(throwaway, "r4images", "r4cache"),
+			prod: production{confs: []string{gone, unreadable}},
+			says: "the production ceph.conf " + unreadable + " could not be read"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -180,8 +195,8 @@ func TestTheHostsCephIsReadOrCouldNotTell(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := readHostCeph(unreadable); err == nil {
-		t.Error("a configuration that cannot be read was answered")
+	if _, err := readHostCeph(unreadable); err == nil || !strings.Contains(err.Error(), "read "+unreadable) {
+		t.Errorf("a configuration that cannot be read: %v, want it refused as unread", err)
 	}
 
 	broken := filepath.Join(dir, "broken.yaml")
@@ -191,6 +206,15 @@ func TestTheHostsCephIsReadOrCouldNotTell(t *testing.T) {
 
 	if _, err := readHostCeph(broken); err == nil {
 		t.Error("a configuration that does not parse was answered")
+	}
+
+	noNode := filepath.Join(dir, "server.yaml")
+	if err := os.WriteFile(noNode, []byte("tiers: []\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if host, err := readHostCeph(noNode); err != nil || host != nil {
+		t.Errorf("a configuration naming no node.ceph: %+v, %v; want nothing named", host, err)
 	}
 
 	named := filepath.Join(dir, "billet.yaml")
@@ -246,5 +270,107 @@ func TestAConfStatCannotReadIsJudgedByName(t *testing.T) {
 
 	if !sameConf("/etc/ceph//ceph.conf", "/etc/ceph/ceph.conf", failing) {
 		t.Error("one path, spelled twice, was judged two")
+	}
+}
+
+// CEPH'S DECISION FROM THE ENVIRONMENT AND THE HOST (#1701): a cluster with no pool named is
+// answered unjudged, for its caller to skip; one with a pool named is judged, through the
+// host's own node.ceph, unless the override says it may write anywhere; and a host whose
+// configuration could not be read refuses it.
+func TestCephDecidesFromTheEnvironmentAndTheHost(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	defaultConf := filepath.Join(dir, "etc", "ceph.conf")
+	throwaway := filepath.Join(dir, "r4", "ceph.conf")
+
+	writeConf(t, defaultConf, prodFSID)
+	writeConf(t, throwaway, throwawayFSID)
+
+	hostNamed := filepath.Join(dir, "billet.yaml")
+	if err := os.WriteFile(hostNamed, []byte("node:\n  ceph:\n    image_pool: site-images\n"+
+		"    cache_pool: site-cache\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	hostUnreadable := filepath.Join(dir, "unreadable.yaml")
+	if err := os.Mkdir(hostUnreadable, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	hostAbsent := filepath.Join(dir, "absent.yaml")
+
+	env := func(vars map[string]string) func(string) string {
+		return func(name string) string { return vars[name] }
+	}
+
+	ours := map[string]string{TestCeph.Conf: throwaway, TestCeph.ImagePool: "r4images",
+		TestCeph.CachePool: "r4cache", TestCeph.User: "admin"}
+
+	with := func(extra map[string]string) map[string]string {
+		m := map[string]string{}
+		for k, v := range ours {
+			m[k] = v
+		}
+
+		for k, v := range extra {
+			m[k] = v
+		}
+
+		return m
+	}
+
+	for _, tc := range []struct {
+		name       string
+		vars       CephVars
+		env        map[string]string
+		host       string
+		overridden bool
+		says       string
+	}{
+		{name: "no pool named, unjudged", vars: TestCeph, env: map[string]string{}, host: hostUnreadable},
+		{name: "a throwaway cluster", vars: TestCeph, env: ours, host: hostAbsent},
+		{name: "a throwaway cluster on a host whose node names its own", vars: TestCeph, env: ours, host: hostNamed},
+		{name: "one pool named is judged", vars: CompactionCeph,
+			env:  map[string]string{CompactionCeph.Conf: throwaway, CompactionCeph.CachePool: "billet-cache"},
+			host: hostAbsent, says: "BILLET_CEPH_TEST_POOL=billet-cache is a production pool's name"},
+		{name: "the host's node's pool", vars: TestCeph, env: with(map[string]string{TestCeph.CachePool: "site-cache"}),
+			host: hostNamed, says: "BILLET_TEST_CACHE_POOL=site-cache is a production pool's name"},
+		{name: "the default cluster", vars: TestCeph, env: with(map[string]string{TestCeph.Conf: defaultConf}),
+			host: hostAbsent, says: "reaches this host's production Ceph cluster (" + defaultConf + ")"},
+		{name: "a host that cannot be read", vars: TestCeph, env: ours, host: hostUnreadable,
+			says: "could not tell which Ceph cluster and pools this host's node uses"},
+		{name: "the override", vars: TestCeph,
+			env:  with(map[string]string{TestCeph.CachePool: "billet-cache", CephProductionOverride: "1"}),
+			host: hostUnreadable, overridden: true},
+		{name: "an override not 1", vars: TestCeph,
+			env:  with(map[string]string{TestCeph.CachePool: "billet-cache", CephProductionOverride: "yes"}),
+			host: hostAbsent, says: "BILLET_TEST_CACHE_POOL=billet-cache is a production pool's name"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			cfg, overridden, err := cephConfig(tc.vars, env(tc.env), tc.host, defaultConf)
+
+			switch {
+			case tc.says == "" && err != nil:
+				t.Fatalf("refused: %v", err)
+			case tc.says != "" && err == nil:
+				t.Fatalf("answered %+v, want it refused saying %q", cfg, tc.says)
+			case tc.says != "" && !strings.Contains(err.Error(), tc.says):
+				t.Fatalf("refused %q, want it saying %q", err, tc.says)
+			case tc.says != "":
+				return
+			}
+
+			if overridden != tc.overridden {
+				t.Errorf("overridden %t, want %t", overridden, tc.overridden)
+			}
+
+			if cfg.ImagePool != tc.env[tc.vars.ImagePool] || cfg.CachePool != tc.env[tc.vars.CachePool] ||
+				cfg.ConfPath != tc.env[tc.vars.Conf] {
+				t.Errorf("answered %+v, not what the environment names", cfg)
+			}
+		})
 	}
 }

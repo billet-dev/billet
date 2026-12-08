@@ -5,7 +5,8 @@
 # first, a repeat that imports nothing, the sweep, and the teardown, whatever failed.
 set -uo pipefail
 D=$(cd "$(dirname "$0")" && pwd)
-export TC_ROOT=/var/tmp/billet-testceph-rehearse TC_BRIDGE=btestcephr TC_NET=10.253.41.0/24 TC_ADDR=10.253.41.1
+export TC_NAME=billet-testceph-rehearse TC_BRIDGE=btestcephr TC_NET=10.253.41.0/24 TC_ADDR=10.253.41.1
+export TC_ROOT=/var/tmp/$TC_NAME
 export TC_OSD_BYTES=$((20 << 30))
 . "$D/testceph-env.sh"
 
@@ -18,27 +19,37 @@ for tool in rbd ceph; do
 	chmod +x "$B/$tool"
 done
 export PATH=$B:$PATH
-export TC_PROD_CONF=$TC_CONF TC_PROD_KEYRING=$TC_ADMIN_KEYRING TC_PROD_POOL=standin
+# THE STAND-IN PRODUCTION is a pool of the rehearsal's own cluster, reached by a copy of its
+# conf, since the import refuses a production conf that is the test cluster's.
+export TC_PROD_CONF=$TC_ROOT/standin.conf TC_PROD_KEYRING=$TC_ADMIN_KEYRING TC_PROD_POOL=standin
 
-trap 'bash "$D/testceph-down.sh"; rm -rf "$B"' EXIT
+trap 'rm -rf -- "$B"' EXIT
 
 T="rbd -c $TC_CONF --keyring $TC_ADMIN_KEYRING --id admin"
 
 echo "== up $(date -u +%T)"
+# ITS OWN CLUSTER'S TEARDOWN ONLY ONCE IT MADE ONE: a refused bring-up leaves whatever is there.
 bash "$D/testceph-up.sh" || exit 1
+trap 'bash "$D/testceph-down.sh"; rm -rf -- "$B"' EXIT
 
 echo "== the stand-in production generation g1 $(date -u +%T)"
+cp "$TC_CONF" "$TC_PROD_CONF"
 tc_ceph osd pool create standin 8 >/dev/null && tc_run rbd pool init standin
 # RANDOM BYTES, which a sparse import cannot skip, so the growth measured is the data's.
 dd if=/dev/urandom of="$TC_ROOT/src.img" bs=4M count=24 status=none && truncate -s 2G "$TC_ROOT/src.img"
 $T import --no-progress "$TC_ROOT/src.img" standin/src && rm -f "$TC_ROOT/src.img"
 $T snap create standin/src@g1
 $T image-meta set standin/src billet.arch.g1 amd64
+$T image-meta set standin/src billet.components.g1 '{"a": 1}' 
 $T image-meta set standin/src billet.verified.g1 2026-12-08T00:00:00Z
 $T image-meta set standin/src billet.arch.g0 stale
 
 bash "$D/testceph-import.sh" src g1 || exit 1
 $T image-meta list "$TC_IMAGES/src"
+for kv in "billet.arch.g1=amd64" "billet.verified.g1=2026-12-08T00:00:00Z" 'billet.components.g1={"a": 1}'; do
+	[ "$($T image-meta get "$TC_IMAGES/src" "${kv%%=*}")" = "${kv#*=}" ] || { echo "${kv%%=*} was not copied"; exit 1; }
+done
+if $T image-meta get "$TC_IMAGES/src" billet.arch.g0 >/dev/null 2>&1; then echo "g0's metadata was copied"; exit 1; fi
 
 echo "== the next generation g2, by its difference $(date -u +%T)"
 $T bench --io-type write --io-size 4M --io-total 32M --io-pattern rand standin/src >/dev/null
@@ -53,11 +64,18 @@ echo "== the same generation again"
 bash "$D/testceph-import.sh" src g2 || exit 1
 
 echo "== the two images hold the same bytes at g2"
-a=$($T export --no-progress standin/src@g2 - | sha256sum)
-b=$($T export --no-progress "$TC_IMAGES/src@g2" - | sha256sum)
+a=$($T export --no-progress standin/src@g2 - | sha256sum) || { echo "export standin failed"; exit 1; }
+b=$($T export --no-progress "$TC_IMAGES/src@g2" - | sha256sum) || { echo "export the test image failed"; exit 1; }
 [ "$a" = "$b" ] && echo "same: $a" || { echo "DIFFER: $a vs $b"; exit 1; }
 
 echo "== the sweep finds the image named src"
-bash "$D/testceph-sweep.sh" src; echo "sweep exit $?"
-bash "$D/testceph-sweep.sh" nothing-of-ours; echo "sweep exit $?"
+bash "$D/testceph-sweep.sh" src
+[ $? = 1 ] || { echo "the sweep did not find the image named src"; exit 1; }
+bash "$D/testceph-sweep.sh" nothing-of-ours || { echo "the sweep found something of nothing-of-ours"; exit 1; }
+
+echo "== a second cluster's names never reach this one"
+if TC_NAME=billet-testceph TC_ROOT=/var/tmp/billet-testceph-rehearse bash "$D/testceph-down.sh" 2>/dev/null; then
+	echo "a TC_ROOT not TC_NAME's own was taken down"; exit 1
+fi
+if TC_BRIDGE=eth0 bash "$D/testceph-down.sh" 2>/dev/null; then echo "TC_BRIDGE=eth0 was taken down"; exit 1; fi
 echo "== rehearsed $(date -u +%T)"

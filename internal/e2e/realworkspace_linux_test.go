@@ -69,8 +69,8 @@ func requireRealWorkspaceHost(t *testing.T) (realWorkspaceHost, bool) {
 
 	for name, value := range map[string]string{
 		"BILLET_TEST_GOLDEN_IMAGE": env.image, "BILLET_TEST_KERNEL": env.kernel,
-		"BILLET_TEST_WORKSPACE_NETWORK": env.pool, "BILLET_TEST_IMAGE_POOL": env.ceph.ImagePool,
-		"BILLET_TEST_CACHE_POOL": env.ceph.CachePool,
+		"BILLET_TEST_WORKSPACE_NETWORK": env.pool, realsandbox.TestCeph.ImagePool: env.ceph.ImagePool,
+		realsandbox.TestCeph.CachePool: env.ceph.CachePool,
 	} {
 		if value == "" {
 			t.Skipf("set %s to run this on a prepared Firecracker host", name)

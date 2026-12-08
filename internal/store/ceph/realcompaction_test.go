@@ -28,8 +28,7 @@ import (
 func TestACompactionHoldsWhatItsSourceHolds(t *testing.T) {
 	// NEVER PRODUCTION'S CLUSTER OR POOLS (#1701): its pool on the cluster BILLET_CEPH_CONF
 	// names, refused before anything is made.
-	cluster := realsandbox.Ceph(t, realsandbox.CephVars{Conf: realsandbox.StoreCeph.Conf,
-		CachePool: "BILLET_CEPH_TEST_POOL"})
+	cluster := realsandbox.Ceph(t, realsandbox.CompactionCeph)
 
 	pool := cluster.CachePool
 	if pool == "" {

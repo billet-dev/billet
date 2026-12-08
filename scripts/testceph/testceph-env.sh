@@ -1,9 +1,11 @@
 # The shared test Ceph cluster's names (#1701), sourced by every testceph script: one
 # long-lived single-node Ceph 20 cluster on the reference host that every real test writes to,
-# never production's. Everything it holds is under ROOT, its daemons are containers named
-# billet-testceph-*, and its monitor binds ADDR on a bridge of its own.
+# never production's. Everything it holds is under TC_ROOT, its daemons are containers named
+# TC_NAME-*, and its monitor binds TC_ADDR on a bridge of its own. A rehearsal names another
+# TC_NAME, TC_ROOT and TC_BRIDGE, so nothing it does reaches this cluster.
 TC_IMAGE=${TC_IMAGE:-quay.io/ceph/ceph:v20.2.0}
-TC_ROOT=${TC_ROOT:-/var/tmp/billet-testceph}
+TC_NAME=${TC_NAME:-billet-testceph}
+TC_ROOT=${TC_ROOT:-/var/tmp/$TC_NAME}
 TC_BRIDGE=${TC_BRIDGE:-btestceph0}
 TC_NET=${TC_NET:-10.253.40.0/24}
 TC_ADDR=${TC_ADDR:-10.253.40.1}
@@ -40,10 +42,19 @@ tc_run() {
 }
 tc_ceph() { tc_run ceph "$@"; }
 tc_daemon() {
-	docker run -d --restart unless-stopped --name "billet-testceph-$1" --net=host -v "$TC_ROOT/etc:/etc/ceph" \
+	docker run -d --restart unless-stopped --name "$TC_NAME-$1" --net=host -v "$TC_ROOT/etc:/etc/ceph" \
 		-v "$TC_ROOT/lib:/var/lib/ceph" -v "$TC_ROOT/run:/var/run/ceph" -v "$TC_ROOT/log:/var/log/ceph" \
 		--entrypoint "$2" "$TC_IMAGE" "${@:3}" >/dev/null
 }
+
+# tc_names refuses names that could reach anything but a test cluster's own: a TC_NAME other
+# than billet-testceph[-word], a TC_ROOT other than /var/tmp/TC_NAME, a bridge not btestceph*.
+tc_names() {
+	[[ "$TC_NAME" =~ ^billet-testceph(-[a-z0-9]+)?$ ]] || { echo "TC_NAME=$TC_NAME is no test cluster's" >&2; return 1; }
+	[ "$TC_ROOT" = "/var/tmp/$TC_NAME" ] || { echo "TC_ROOT=$TC_ROOT is not /var/tmp/$TC_NAME" >&2; return 1; }
+	[[ "$TC_BRIDGE" =~ ^btestceph[a-z0-9]*$ ]] || { echo "TC_BRIDGE=$TC_BRIDGE is no test cluster's" >&2; return 1; }
+}
+tc_names || exit 1
 
 # tc_bridge makes the cluster's bridge and address, once: after a reboot, before its
 # daemons can bind.

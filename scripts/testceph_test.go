@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/junioryono/billet/internal/config"
+	"github.com/junioryono/billet/internal/realsandbox"
 	"github.com/junioryono/billet/internal/store/ceph"
 )
 
@@ -74,8 +75,46 @@ func TestTheTestCephClusterGrantsBilletsCaps(t *testing.T) {
 	}
 
 	for _, pool := range got[5:] {
-		if pool == "" || slices.Contains([]string{"billet-images", "billet-cache"}, pool) {
+		if pool == "" || slices.Contains(realsandbox.ProductionPools(), pool) {
 			t.Errorf("the pool %q is no throwaway cluster's own", pool)
 		}
+	}
+}
+
+// WHAT testceph-up.sh GRANTS AND MAKES IS WHAT THE NAMES SAY (#1701): the homes identity is
+// made once, with the caps testceph-env.sh holds to billet's and nothing more, no other auth
+// command names it, and the RBD pools it makes are the names', never a literal.
+func TestTheTestCephClusterIsMadeFromItsNames(t *testing.T) {
+	t.Parallel()
+
+	raw, err := os.ReadFile(filepath.Join("testceph", "testceph-up.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var grants, pools []string
+
+	for line := range strings.Lines(string(raw)) {
+		line = strings.TrimSpace(line)
+
+		switch {
+		case strings.HasPrefix(line, "#"):
+		case strings.Contains(line, " auth ") && strings.Contains(line, "TC_HOMES_USER"):
+			grants = append(grants, line)
+		case strings.HasPrefix(line, "for pool in "):
+			pools = append(pools, line)
+		}
+	}
+
+	wantGrant := `tc_ceph auth get-or-create "client.$TC_HOMES_USER" mon "$TC_HOMES_MON" mgr "$TC_HOMES_MGR" >/dev/null`
+	wantGet := `tc_ceph auth get "client.$TC_HOMES_USER" -o "/etc/ceph/ceph.client.$TC_HOMES_USER.keyring" >/dev/null`
+
+	if !slices.Equal(grants, []string{wantGrant, wantGet}) {
+		t.Errorf("testceph-up.sh's auth commands naming the homes identity:\n%s\nwant only:\n%s\n%s",
+			strings.Join(grants, "\n"), wantGrant, wantGet)
+	}
+
+	if !slices.Contains(pools, `for pool in "$TC_IMAGES" "$TC_CACHE"; do`) {
+		t.Errorf("testceph-up.sh does not make the pools its names give: %q", pools)
 	}
 }

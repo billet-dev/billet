@@ -81,7 +81,7 @@ func requireRealRootPool(t *testing.T) (*realRootPool, bool) {
 
 	for name, value := range map[string]string{
 		"BILLET_TEST_GOLDEN_IMAGE": env.image, "BILLET_TEST_KERNEL": env.kernel,
-		"BILLET_TEST_IMAGE_POOL": env.cephCfg.ImagePool, "BILLET_TEST_CACHE_POOL": env.cephCfg.CachePool,
+		realsandbox.TestCeph.ImagePool: env.cephCfg.ImagePool, realsandbox.TestCeph.CachePool: env.cephCfg.CachePool,
 	} {
 		if value == "" {
 			t.Skipf("set %s to run this on a prepared Firecracker host", name)

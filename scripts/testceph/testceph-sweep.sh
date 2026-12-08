@@ -13,24 +13,32 @@ pat=${pat%|}
 T="rbd -c $TC_CONF --keyring $TC_ADMIN_KEYRING --id admin"
 left=0
 
+# found records a find without lowering a could-not-tell already recorded.
+found() { [ "$left" = 2 ] || left=1; }
+
 for pool in "$TC_IMAGES" "$TC_CACHE"; do
 	if ! images=$($T ls "$pool"); then
 		echo "could not list $pool" >&2
 		left=2
 		continue
 	fi
-	for img in $(echo "$images" | grep -E "$pat"); do echo "image $pool/$img"; left=1; done
+	for img in $(echo "$images" | grep -E "$pat"); do echo "image $pool/$img"; found; done
 	if ! trashed=$($T trash ls --all "$pool"); then
 		echo "could not list $pool's trash" >&2
 		left=2
 		continue
 	fi
-	echo "$trashed" | grep -E "$pat" | sed "s|^|trash $pool: |" && left=1
+	if echo "$trashed" | grep -E "$pat" | sed "s|^|trash $pool: |" | grep .; then found; fi
 done
 
-$T device list 2>/dev/null | grep -E "$pat" | sed 's/^/mapped: /' && left=1
-tc_ceph auth ls 2>/dev/null | grep -E "^client\.${TC_ENTITY_PREFIX}" | grep -E "$pat" && left=1
-tc_ceph fs subvolume ls "$TC_FS" --group_name "$TC_GROUP" 2>/dev/null | grep -E "$pat" && left=1
+for listing in "device list" "auth ls" "subvolumes"; do
+	case $listing in
+	"device list") out=$($T device list) ;;
+	"auth ls") out=$(tc_ceph auth ls) ;;
+	subvolumes) out=$(tc_ceph fs subvolume ls "$TC_FS" --group_name "$TC_GROUP") ;;
+	esac || { echo "could not list $listing" >&2; left=2; continue; }
+	if echo "$out" | grep -E "$pat"; then found; fi
+done
 
-[ "$left" = 0 ] && echo "clean: nothing named for $* is left in billet-testceph"
+[ "$left" = 0 ] && echo "clean: nothing named for $* is left in $TC_NAME"
 exit "$left"

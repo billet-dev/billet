@@ -12,12 +12,22 @@ set -euo pipefail
 . "$(dirname "$0")/testceph-env.sh"
 
 [ -e "$TC_ROOT" ] && { echo "$TC_ROOT is already there; nothing is made" >&2; exit 1; }
+
+# ROOM FOR THE OSD'S FILE AND A MARGIN on the filesystem it shares with the host: its full
+# ratios are the file's, never the host's.
+avail=$(df -B1 --output=avail "$(dirname "$TC_ROOT")" | tail -1 | tr -d ' ')
+if [ "$avail" -lt $((TC_OSD_BYTES + (50 << 30))) ]; then
+	echo "$(dirname "$TC_ROOT") has $avail bytes free; the OSD's file needs $TC_OSD_BYTES and 50 GiB more" >&2
+	exit 1
+fi
 if ip -4 -br addr | grep -v "^$TC_BRIDGE " | grep -qF "${TC_NET%.*/*}."; then
 	echo "$TC_NET is used by another interface here; nothing is made" >&2
 	exit 1
 fi
-docker ps -a --format '{{.Names}}' | grep -q '^billet-testceph-' &&
-	{ echo "a billet-testceph container is already there; nothing is made" >&2; exit 1; }
+if docker ps -a --format '{{.Names}}' | grep "^$TC_NAME-" >/dev/null; then
+	echo "a $TC_NAME container is already there; nothing is made" >&2
+	exit 1
+fi
 
 tc_bridge
 
@@ -71,10 +81,12 @@ tc_ceph auth get-or-create mds.a mon 'allow profile mds' mgr 'allow profile mds'
 	-o /var/lib/ceph/mds/ceph-a/keyring
 tc_daemon mds ceph-mds -f -i a
 
+up=0
 for _ in $(seq 120); do
-	tc_ceph osd stat 2>/dev/null | grep -q '1 up' && break
+	if tc_ceph osd stat 2>/dev/null | grep '1 up' >/dev/null; then up=1; break; fi
 	sleep 1
 done
+[ "$up" = 1 ] || { echo "the OSD is not up within two minutes" >&2; exit 1; }
 
 # THE RBD POOLS the real tests' images and caches live in.
 for pool in "$TC_IMAGES" "$TC_CACHE"; do
@@ -83,11 +95,13 @@ for pool in "$TC_IMAGES" "$TC_CACHE"; do
 done
 
 # THE HOMES VOLUME, as the host role makes it.
-tc_ceph fs volume create "$TC_FS" >/dev/null 2>&1 || true
+tc_ceph fs volume create "$TC_FS" >/dev/null
+active=0
 for _ in $(seq 120); do
-	tc_ceph fs status "$TC_FS" 2>/dev/null | grep -q active && break
+	if tc_ceph fs status "$TC_FS" 2>/dev/null | grep active >/dev/null; then active=1; break; fi
 	sleep 1
 done
+[ "$active" = 1 ] || { echo "the volume $TC_FS has no active MDS within two minutes" >&2; exit 1; }
 for pool in "cephfs.$TC_FS.data" "cephfs.$TC_FS.meta"; do
 	tc_ceph osd pool application set "$pool" cephfs billet_homes "$TC_GROUP" >/dev/null
 done
