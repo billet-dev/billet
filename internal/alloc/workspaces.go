@@ -62,7 +62,7 @@ var workspaceTransitions = map[workspace.State][]workspace.State{
 	workspace.StateResuming: {workspace.StateRunning, workspace.StateDestroying,
 		workspace.StateNeedsRecovery},
 	workspace.StateDestroying:    {workspace.StateDestroyed},
-	workspace.StateNeedsRecovery: {workspace.StateDestroying},
+	workspace.StateNeedsRecovery: {workspace.StateDestroying, workspace.StateCreating},
 	workspace.StateDestroyed:     nil,
 	workspace.StateFailed:        nil,
 }
@@ -397,72 +397,9 @@ func (a *Allocator) createWorkspaceTx(ctx context.Context, tx *sql.Tx, req Creat
 			return err
 		}
 
-		matching, other, err := goldenFingerprintHosts(ctx, q, golden)
+		node, site, cost, err := a.placeFromGolden(ctx, tx, q, golden, minWire, req.ForkedFrom != "")
 		if err != nil {
 			return err
-		}
-
-		// A GOLDEN NOT SHARED THROUGH ITS STORE IS RESTORED ONLY WHERE A COPY IS: a host
-		// of the same store that cannot fetch it would hold the workspace's charge in
-		// creating for good.
-		copies, err := q.ListGoldenCopies(ctx, golden.ID)
-		if err != nil {
-			return fmt.Errorf("alloc: list golden %s's copies: %w", golden.ID, err)
-		}
-
-		present := map[string]bool{}
-		for _, cp := range copies {
-			present[cp.Node] = workspace.CopyState(cp.State) == workspace.CopyPresent
-		}
-
-		// fitsAs says a host whose fingerprint fingerprinted admits may run it, room aside.
-		fitsAs := func(minWire int, fingerprinted func(node string) bool) func(n nodeRow, c workspaceCaps) bool {
-			return func(n nodeRow, c workspaceCaps) bool {
-				return c.runs && n.wire >= max(WorkspaceWireVersion, minWire) &&
-					n.provider == golden.Provider &&
-					c.store == golden.StoreID && fingerprinted(n.name) && (golden.Shared || present[n.name]) &&
-					(req.ForkedFrom == "" || c.forks) && a.guestAdmits(c)
-			}
-		}
-
-		fits := func(minWire int) func(n nodeRow, c workspaceCaps) bool {
-			return fitsAs(minWire, func(node string) bool { return matching[node] })
-		}
-
-		node, site, cost, ok, err := a.placeWorkspaceCompute(ctx, tx, golden.VCPU, golden.Memory, fits(minWire))
-		if err != nil {
-			return err
-		}
-
-		if !ok {
-			// ROOM ONLY ON HOSTS BELOW THE WIRE IT NEEDS is said apart (#1321): upgrading them,
-			// not waiting, is what makes room. The wire is the most the workspace needs, its
-			// caller's or a create from the base golden's (#1588).
-			if minWire > WorkspaceWireVersion {
-				if _, _, _, older, err := a.placeWorkspaceCompute(ctx, tx, golden.VCPU, golden.Memory,
-					fits(WorkspaceWireVersion)); err == nil && older {
-					return fmt.Errorf("%w (%w) for a workspace of golden %s: the hosts with room are below wire "+
-						"%d; upgrade them", ErrNoCapacity, ErrNodeTooOld, golden.ID, minWire)
-				}
-			}
-
-			// A GOLDEN NO HOST CAN RESTORE ANY MORE is said apart: rebuilding it, not waiting, is
-			// what places it.
-			// A HOST OF ITS STORE THAT COULD RESTORE IT, its wire and its own address aside (which change),
-			// is one waiting may yet place it on.
-			could := func(n nodeRow, c workspaceCaps) bool {
-				return c.runs && n.provider == golden.Provider && c.store == golden.StoreID &&
-					(golden.Shared || present[n.name]) && (req.ForkedFrom == "" || c.forks)
-			}
-
-			if a.goldenStale(ctx, tx, golden, other, could, fitsAs(minWire, func(string) bool { return true })) {
-				return fmt.Errorf("%w (%w) for a workspace of golden %s: %s", ErrNoCapacity, ErrGoldenStale,
-					golden.ID, staleGoldenWords(golden))
-			}
-
-			return fmt.Errorf("%w for a workspace of golden %s: no host that runs workspaces on its "+
-				"store, with its fingerprint%s, has %d vCPU and %s free", ErrNoCapacity, golden.ID,
-				a.guestWords(), golden.VCPU, golden.Memory)
 		}
 
 		wsID, err := newLeaseID()
@@ -521,6 +458,84 @@ func (a *Allocator) createWorkspaceTx(ctx context.Context, tx *sql.Tx, req Creat
 	}()
 
 	return ws, compute, err
+}
+
+// placeFromGolden places a workspace compute restored from golden: on a host of its store and
+// provider whose fingerprint is its, holding a copy where its store does not share it, at minWire
+// or later, one that forks where fork, with room; and says why none was, in a create's words. A
+// create and a recovery (#1688) are placed by it alike.
+func (a *Allocator) placeFromGolden(ctx context.Context, tx *sql.Tx, q state.WriteOps, golden workspace.Golden,
+	minWire int, fork bool,
+) (string, string, placementCost, error) {
+	matching, other, err := goldenFingerprintHosts(ctx, q, golden)
+	if err != nil {
+		return "", "", placementCost{}, err
+	}
+
+	// A GOLDEN NOT SHARED THROUGH ITS STORE IS RESTORED ONLY WHERE A COPY IS: a host
+	// of the same store that cannot fetch it would hold the workspace's charge in
+	// creating for good.
+	copies, err := q.ListGoldenCopies(ctx, golden.ID)
+	if err != nil {
+		return "", "", placementCost{}, fmt.Errorf("alloc: list golden %s's copies: %w", golden.ID, err)
+	}
+
+	present := map[string]bool{}
+	for _, cp := range copies {
+		present[cp.Node] = workspace.CopyState(cp.State) == workspace.CopyPresent
+	}
+
+	// fitsAs says a host whose fingerprint fingerprinted admits may run it, room aside.
+	fitsAs := func(minWire int, fingerprinted func(node string) bool) func(n nodeRow, c workspaceCaps) bool {
+		return func(n nodeRow, c workspaceCaps) bool {
+			return c.runs && n.wire >= max(WorkspaceWireVersion, minWire) &&
+				n.provider == golden.Provider &&
+				c.store == golden.StoreID && fingerprinted(n.name) && (golden.Shared || present[n.name]) &&
+				(!fork || c.forks) && a.guestAdmits(c)
+		}
+	}
+
+	fits := func(minWire int) func(n nodeRow, c workspaceCaps) bool {
+		return fitsAs(minWire, func(node string) bool { return matching[node] })
+	}
+
+	node, site, cost, ok, err := a.placeWorkspaceCompute(ctx, tx, golden.VCPU, golden.Memory, fits(minWire))
+	if err != nil {
+		return "", "", placementCost{}, err
+	}
+
+	if !ok {
+		// ROOM ONLY ON HOSTS BELOW THE WIRE IT NEEDS is said apart (#1321): upgrading them,
+		// not waiting, is what makes room. The wire is the most the workspace needs, its
+		// caller's or a create from the base golden's (#1588).
+		if minWire > WorkspaceWireVersion {
+			if _, _, _, older, err := a.placeWorkspaceCompute(ctx, tx, golden.VCPU, golden.Memory,
+				fits(WorkspaceWireVersion)); err == nil && older {
+				return "", "", placementCost{}, fmt.Errorf("%w (%w) for a workspace of golden %s: the hosts with room are below wire "+
+					"%d; upgrade them", ErrNoCapacity, ErrNodeTooOld, golden.ID, minWire)
+			}
+		}
+
+		// A GOLDEN NO HOST CAN RESTORE ANY MORE is said apart: rebuilding it, not waiting, is
+		// what places it.
+		// A HOST OF ITS STORE THAT COULD RESTORE IT, its wire and its own address aside (which change),
+		// is one waiting may yet place it on.
+		could := func(n nodeRow, c workspaceCaps) bool {
+			return c.runs && n.provider == golden.Provider && c.store == golden.StoreID &&
+				(golden.Shared || present[n.name]) && (!fork || c.forks)
+		}
+
+		if a.goldenStale(ctx, tx, golden, other, could, fitsAs(minWire, func(string) bool { return true })) {
+			return "", "", placementCost{}, fmt.Errorf("%w (%w) for a workspace of golden %s: %s", ErrNoCapacity, ErrGoldenStale,
+				golden.ID, staleGoldenWords(golden))
+		}
+
+		return "", "", placementCost{}, fmt.Errorf("%w for a workspace of golden %s: no host that runs workspaces on its "+
+			"store, with its fingerprint%s, has %d vCPU and %s free", ErrNoCapacity, golden.ID,
+			a.guestWords(), golden.VCPU, golden.Memory)
+	}
+
+	return node, site, cost, nil
 }
 
 // goldenFingerprintHosts is the hosts whose fingerprint for the golden's image, asked
@@ -819,6 +834,8 @@ func (a *Allocator) requestWorkspace(ctx context.Context, id string, req workspa
 			}
 		case workspace.RequestResume:
 			allowed = ws.State == workspace.StateSuspended
+		case workspace.RequestRecover:
+			allowed = ws.State == workspace.StateNeedsRecovery
 		case workspace.RequestDestroy:
 			allowed = !ws.State.Terminal()
 		}
@@ -829,8 +846,13 @@ func (a *Allocator) requestWorkspace(ctx context.Context, id string, req workspa
 		}
 
 		// A DESTROY OUTRANKS ANY OTHER REQUEST: deleting is always allowed, and an
-		// outstanding suspend or resume would otherwise hold it out.
-		if req == workspace.RequestDestroy && ws.Request != workspace.RequestNone &&
+		// outstanding suspend or resume would otherwise hold it out. A RECOVERY ANSWERS THE
+		// SUSPEND OR RESUME ITS WORKSPACE WAS LEFT WITH (#1688): one that needs recovery carries
+		// neither out any more, and only a removal outstanding holds a recovery out.
+		stale := req == workspace.RequestRecover &&
+			(ws.Request == workspace.RequestSuspend || ws.Request == workspace.RequestResume)
+
+		if stale || req == workspace.RequestDestroy && ws.Request != workspace.RequestNone &&
 			ws.Request != workspace.RequestDestroy {
 			if _, err := q.SetWorkspaceState(ctx, setStateParams(ws, ws.State, a.now())); err != nil {
 				return fmt.Errorf("alloc: clear the earlier request of %s: %w", ws.ID, err)
@@ -1291,6 +1313,16 @@ func (a *Allocator) afterComputeEndedTx(ctx context.Context, q state.WriteOps, c
 			To: workspace.StateSuspended, CurrentCompute: &none, VolumeHolder: &eligible,
 			Answers: workspace.RequestSuspend})
 
+	case ws.Recovering() && c.Phase == workspace.PhaseRefused:
+		// A RECOVERY'S START THAT PROVABLY NEVER STARTED (#1688) leaves the workspace needing
+		// recovery, its checkout kept: it is no first start, whose volume held nothing of a
+		// guest's. Its request is answered, so it is asked again only by its owner.
+		reason := "its recovery never started: " + boundDetail(c.Detail)
+
+		return a.moveWorkspaceTx(ctx, q, WorkspaceChange{ID: ws.ID, Epoch: ws.Epoch,
+			To: workspace.StateNeedsRecovery, CurrentCompute: &none, Recovery: &reason,
+			Answers: workspace.RequestRecover})
+
 	case ws.State == workspace.StateCreating && c.Phase == workspace.PhaseRefused:
 		// A RESTORE THAT PROVABLY NEVER STARTED leaves a workspace that never ran, and
 		// may have left its volume: it is destroyed, its storage discarded on its host
@@ -1305,10 +1337,13 @@ func (a *Allocator) afterComputeEndedTx(ctx context.Context, q state.WriteOps, c
 		// A RUNNING WORKSPACE WHOSE VMM ENDED WITHOUT A SUSPENSION IS NOT SUSPENDED,
 		// and a resume whose VMM ended after it may have run cannot run its
 		// generation again: either needs a person's decision.
+		// A RECOVERY'S START THAT ENDED is answered (#1688), so it is never asked again of
+		// itself: its owner decides again.
 		reason := fmt.Sprintf("its compute %s ended while it was %s", c.ID, ws.State)
 
 		return a.moveWorkspaceTx(ctx, q, WorkspaceChange{ID: ws.ID, Epoch: ws.Epoch,
-			To: workspace.StateNeedsRecovery, CurrentCompute: &none, Recovery: &reason})
+			To: workspace.StateNeedsRecovery, CurrentCompute: &none, Recovery: &reason,
+			Answers: workspace.RequestRecover})
 	}
 
 	return nil
@@ -1748,6 +1783,154 @@ func (a *Allocator) BeginResume(ctx context.Context, id string, epoch int64) (wo
 	return compute, gen, err
 }
 
+// RequestRecover records its owner's or an operator's recovery of a workspace that needs recovery
+// (#1688, ADR-017's fallback): carried out by BeginRecover once every VMM it had is proved gone and
+// its generations are discarded on their hosts.
+func (a *Allocator) RequestRecover(ctx context.Context, id, by string) error {
+	return a.requestWorkspace(ctx, id, workspace.RequestRecover, by, false, false)
+}
+
+// BeginRecover answers a recovery (#1688, ADR-017's fallback): in one transaction, only while
+// the workspace still needs recovery with its recovery outstanding and every compute it ever had
+// proved gone, every generation it holds is made unusable, a compute is placed from golden, on a
+// host of the store its checkout is in, the checkout's holder moves to it, and the workspace is
+// creating again, recorded as a recovery, so its start restores golden and attaches its old
+// checkout. Its process memory, its old system disk and its suspensions are given up.
+func (a *Allocator) BeginRecover(ctx context.Context, id string, epoch int64, goldenID string) (
+	workspace.Compute, error,
+) {
+	var compute workspace.Compute
+
+	err := a.db.Tx(ctx, func(tx *sql.Tx) error {
+		if err := refuseIfSealed(ctx, tx); err != nil {
+			return err
+		}
+
+		q := state.WriteQueries(tx)
+
+		ws, err := readWorkspaceTx(ctx, q, id)
+		if err != nil {
+			return err
+		}
+
+		switch {
+		case ws.Epoch != epoch:
+			return fmt.Errorf("%w: workspace %s is at epoch %d, not %d", ErrFenced, ws.ID, ws.Epoch, epoch)
+		case ws.State != workspace.StateNeedsRecovery || ws.Request != workspace.RequestRecover:
+			return fmt.Errorf("%w: workspace %s is %s, with no recovery outstanding", ErrWorkspaceRefused, ws.ID,
+				ws.ShownState())
+		}
+
+		rows, err := q.ListWorkspaceComputesOf(ctx, ws.ID)
+		if err != nil {
+			return fmt.Errorf("alloc: list the computes of %s: %w", ws.ID, err)
+		}
+
+		// EVERY VMM IT HAD IS PROVED GONE before its checkout's holder moves: two VMMs never
+		// reach one volume.
+		store := ""
+
+		for idx := range rows {
+			c := computeFrom(rows[idx])
+			if c.Phase.Charged() {
+				return fmt.Errorf("%w: workspace %s's compute %s is not proved gone", ErrWorkspaceRefused, ws.ID, c.ID)
+			}
+
+			store = c.StoreID
+		}
+
+		golden, err := readGoldenTx(ctx, q, goldenID)
+		if err != nil {
+			return err
+		}
+
+		minWire := WorkspaceWireVersion
+
+		switch {
+		case store == "":
+			return fmt.Errorf("%w: workspace %s never had a compute, so its checkout is in no store",
+				ErrWorkspaceRefused, ws.ID)
+		case golden.State != workspace.GoldenPublished:
+			return fmt.Errorf("%w: golden %s is %s, not published", ErrWorkspaceRefused, golden.ID, golden.State)
+		case golden.StoreID != store:
+			return fmt.Errorf("%w: golden %s is in store %s, and workspace %s's checkout is in %s",
+				ErrWorkspaceRefused, golden.ID, golden.StoreID, ws.ID, store)
+		case golden.Kind == workspace.GoldenRepository:
+			if golden.RepositoryID <= 0 || golden.RepositoryID != ws.RepositoryID {
+				return fmt.Errorf("%w: golden %s was built for repository %d, and workspace %s is of repository %d",
+					ErrWorkspaceRefused, golden.ID, golden.RepositoryID, ws.ID, ws.RepositoryID)
+			}
+		case golden.Kind == workspace.GoldenBase:
+			minWire = max(minWire, BaseWorkspaceWireVersion)
+		default:
+			return fmt.Errorf("%w: golden %s is a %s golden, and a workspace starts only from a repository's or "+
+				"the deployment's base", ErrWorkspaceRefused, golden.ID, golden.Kind)
+		}
+
+		// ITS SUSPENSIONS ARE GIVEN UP, whatever they were: none is resumed once its checkout
+		// moved on (ADR-017).
+		gens, err := q.ListWorkspaceGenerations(ctx, ws.ID)
+		if err != nil {
+			return fmt.Errorf("alloc: read the generations of %s: %w", ws.ID, err)
+		}
+
+		for idx := range gens {
+			g := &gens[idx]
+
+			switch workspace.GenerationState(g.State) {
+			case workspace.GenerationWriting, workspace.GenerationComplete, workspace.GenerationEligible,
+				workspace.GenerationClaimed:
+				if _, err := q.SetWorkspaceGenerationState(ctx, ledgerdb.SetWorkspaceGenerationStateParams{
+					ID: g.ID, FromState: g.State, ToState: string(workspace.GenerationInvalid),
+					Detail: "given up by its workspace's recovery",
+				}); err != nil {
+					return fmt.Errorf("alloc: give up generation %s: %w", g.ID, err)
+				}
+			}
+		}
+
+		node, site, cost, err := a.placeFromGolden(ctx, tx, q, golden, minWire, false)
+		if err != nil {
+			return err
+		}
+
+		computeID, err := newLeaseID()
+		if err != nil {
+			return err
+		}
+
+		now := ts(a.now())
+
+		written, err := q.RecoverWorkspace(ctx, ledgerdb.RecoverWorkspaceParams{
+			ID: ws.ID, Epoch: ws.Epoch, GoldenID: golden.ID, RecoveredAt: now,
+		})
+		if err != nil {
+			return fmt.Errorf("alloc: record workspace %s's recovery: %w", ws.ID, err)
+		}
+
+		if written == 0 {
+			return fmt.Errorf("%w: workspace %s moved while its recovery was recorded", ErrFenced, ws.ID)
+		}
+
+		compute = workspace.Compute{
+			ID: computeID, Kind: workspace.KindWorkspace, WorkspaceID: ws.ID, GoldenID: golden.ID,
+			Node: node, Site: site, Provider: golden.Provider, StoreID: golden.StoreID,
+			VCPU: cost.vcpu, Memory: cost.memory, Phase: workspace.PhasePlaced, CreatedAt: now,
+		}
+
+		if err := insertComputeTx(ctx, q, compute); err != nil {
+			return err
+		}
+
+		none := ""
+
+		return a.moveWorkspaceTx(ctx, q, WorkspaceChange{ID: ws.ID, Epoch: ws.Epoch, To: workspace.StateCreating,
+			CurrentCompute: &computeID, VolumeHolder: &computeID, Recovery: &none})
+	})
+
+	return compute, err
+}
+
 // FinishStart records that a workspace's compute runs what it was started for: a
 // create's or a fork's restore, or a resume, whose claimed generation is then
 // consumed. It answers the request a resume carried.
@@ -1782,8 +1965,14 @@ func (a *Allocator) FinishStart(ctx context.Context, id string, epoch int64, com
 			}
 		}
 
+		// A START ANSWERS THE RESUME OR THE RECOVERY IT CARRIED OUT, whichever it was.
+		answers := workspace.RequestResume
+		if ws.Request == workspace.RequestRecover {
+			answers = workspace.RequestRecover
+		}
+
 		if err := a.moveWorkspaceTx(ctx, q, WorkspaceChange{ID: ws.ID, Epoch: epoch, To: workspace.StateRunning,
-			Answers: workspace.RequestResume}); err != nil {
+			Answers: answers}); err != nil {
 			return err
 		}
 
@@ -2817,6 +3006,7 @@ func workspaceFrom(r ledgerdb.Workspace) workspace.Workspace {
 		CheckoutBranch: r.CheckoutBranch, ConversationHome: r.ConversationHome, ResumeHome: r.ResumeHome,
 		HomeUnsettled:      r.HomeUnsettled,
 		HomePersistRefusal: workspace.HomePersistRefusal(r.HomePersistRefusal),
+		RecoveredAt:        r.RecoveredAt,
 	}
 }
 
@@ -2996,6 +3186,8 @@ func carries(ws workspace.Workspace, req workspace.Request) bool {
 		return ws.Request == req && (ws.State == workspace.StateRunning || ws.State == workspace.StateSuspending)
 	case workspace.RequestResume:
 		return ws.Request == req && (ws.State == workspace.StateSuspended || ws.State == workspace.StateResuming)
+	case workspace.RequestRecover:
+		return ws.Request == req && (ws.State == workspace.StateNeedsRecovery || ws.Recovering())
 	case workspace.RequestDestroy:
 		return !ws.State.Terminal() && (ws.Request == req || ws.State == workspace.StateDestroying)
 	default:

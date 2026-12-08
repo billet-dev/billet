@@ -88,6 +88,11 @@ type WorkspaceResponse struct {
 	// then carried out or undone (#514 (d)): THE GUEST'S WORDS, as it named them, null for none.
 	SuspendHolders *WorkspaceHolders `json:"suspend_holders"`
 	SuspendEnded   *WorkspaceHolders `json:"suspend_ended"`
+	// RecoveredAt is when its last recovery was begun (#1688), empty for one never recovered: one
+	// started again from a current golden on its old checkout, its process memory, its old system
+	// disk and its suspensions given up, and, restored from the base golden, its repository's
+	// setup not run over the checkout it kept.
+	RecoveredAt string `json:"recovered_at,omitempty"`
 	// Ref is the ref its checkout was asked to be cloned at, empty for the repository's
 	// default branch; Clone is what became of that clone (pending, cloned or refused,
 	// empty when none was asked, as for a fork), and CloneRefusal why a refused one was,

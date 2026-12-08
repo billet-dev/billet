@@ -3326,6 +3326,10 @@
             },
             "type": "array"
           },
+          "recovered_at": {
+            "description": "RecoveredAt is when its last recovery was begun (#1688), empty for one never recovered: one started again from a current golden on its old checkout, its process memory, its old system disk and its suspensions given up, and, restored from the base golden, its repository's setup not run over the checkout it kept.",
+            "type": "string"
+          },
           "recovery": {
             "description": "Recovery says why a workspace needs recovery, which only an operator gives it.",
             "type": "string"
@@ -10774,6 +10778,114 @@
           }
         },
         "summary": "Record a fork of one of the caller's running workspaces"
+      }
+    },
+    "/api/v1/workspaces/{id}/recover": {
+      "post": {
+        "operationId": "recoverWorkspace",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/apiwire.WorkspaceResponse"
+                }
+              }
+            },
+            "description": "Record a request to recover one of the caller's workspaces that needs recovery: started again from a current golden on its old checkout, its process memory, its old system disk and its suspensions given up"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request is not one this route understands"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request carries no authentication the control plane accepts"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request is not allowed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "nothing the caller may see is there"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "what was asked conflicts with where the thing it names is, or with what the control plane holds"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "this control plane does not offer what was asked"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "who the caller is, what they may see, or what they asked for could not be read just now"
+          }
+        },
+        "summary": "Record a request to recover one of the caller's workspaces that needs recovery: started again from a current golden on its old checkout, its process memory, its old system disk and its suspensions given up"
       }
     },
     "/api/v1/workspaces/{id}/resume": {

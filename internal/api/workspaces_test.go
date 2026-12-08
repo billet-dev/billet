@@ -168,6 +168,14 @@ func (f *fakeWorkspaces) Resume(_ context.Context, id, by string) error {
 	return f.actErr
 }
 
+func (f *fakeWorkspaces) Recover(_ context.Context, id, by string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.requests = append(f.requests, "recover "+id+" "+by)
+
+	return f.actErr
+}
+
 func (f *fakeWorkspaces) Request(_ context.Context, id string, req workspace.Request, by string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()

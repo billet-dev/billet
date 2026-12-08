@@ -22,7 +22,7 @@ SELECT id, owner, organisation, repository, name, golden_id, volume, volume_hold
        updated_at, destroyed_at, owner_id, organisation_id, repository_id, network, token_refusal,
        secrets_refusal, request_guarded, removal_refusal, ref, clone_state, clone_refusal,
        conversation, conversation_resumed, checkout_branch, conversation_home, resume_home, home_unsettled,
-       home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders
+       home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at
   FROM workspaces WHERE id = @id;
 
 -- name: ListWorkspaces :many
@@ -34,7 +34,7 @@ SELECT id, owner, organisation, repository, name, golden_id, volume, volume_hold
        updated_at, destroyed_at, owner_id, organisation_id, repository_id, network, token_refusal,
        secrets_refusal, request_guarded, removal_refusal, ref, clone_state, clone_refusal,
        conversation, conversation_resumed, checkout_branch, conversation_home, resume_home, home_unsettled,
-       home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders
+       home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at
   FROM workspaces
  WHERE (CAST(@include_ended AS BIGINT) = 1 OR state NOT IN ('destroyed', 'failed'))
  ORDER BY created_at DESC, id
@@ -50,7 +50,7 @@ SELECT id, owner, organisation, repository, name, golden_id, volume, volume_hold
        updated_at, destroyed_at, owner_id, organisation_id, repository_id, network, token_refusal,
        secrets_refusal, request_guarded, removal_refusal, ref, clone_state, clone_refusal,
        conversation, conversation_resumed, checkout_branch, conversation_home, resume_home, home_unsettled,
-       home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders
+       home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at
   FROM workspaces
  WHERE owner_id = @owner_id AND owner_id > 0
    AND (CAST(@include_ended AS BIGINT) = 1 OR state NOT IN ('destroyed', 'failed'))
@@ -66,7 +66,7 @@ SELECT id, owner, organisation, repository, name, golden_id, volume, volume_hold
        updated_at, destroyed_at, owner_id, organisation_id, repository_id, network, token_refusal,
        secrets_refusal, request_guarded, removal_refusal, ref, clone_state, clone_refusal,
        conversation, conversation_resumed, checkout_branch, conversation_home, resume_home, home_unsettled,
-       home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders
+       home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at
   FROM workspaces
  WHERE state NOT IN ('destroyed', 'failed')
  ORDER BY created_at, id;
@@ -155,7 +155,7 @@ SELECT id, owner, organisation, repository, name, golden_id, volume, volume_hold
        updated_at, destroyed_at, owner_id, organisation_id, repository_id, network, token_refusal,
        secrets_refusal, request_guarded, removal_refusal, ref, clone_state, clone_refusal,
        conversation, conversation_resumed, checkout_branch, conversation_home, resume_home, home_unsettled,
-       home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders
+       home_persist_refusal, request_end_holders, suspend_holders, suspend_ended_holders, recovered_at
   FROM workspaces
  WHERE owner_id = @owner_id AND owner_id > 0 AND conversation = @conversation AND conversation <> ''
    AND (CAST(@kept_only AS BIGINT) = 0 OR conversation_home <> '')
@@ -176,6 +176,13 @@ UPDATE workspaces
        updated_at = @requested_at, epoch = epoch + 1
  WHERE id = @id AND state NOT IN ('destroyed', 'failed')
    AND (request = '' OR (request = @request AND request_end_holders = @request_end_holders));
+
+-- name: RecoverWorkspace :execrows
+-- A recovery begun (#1688): the golden its start restores and when it was begun, written only on
+-- the row its writer read and only while it needs recovery, in the transaction that moves it to
+-- creating, which moves its epoch.
+UPDATE workspaces SET golden_id = @golden_id, recovered_at = @recovered_at
+ WHERE id = @id AND epoch = @epoch AND state = 'needs_recovery';
 
 -- name: SetWorkspaceSuspendHolders :execrows
 -- The holders of its home the last suspension was refused for, and those it ended at its owner's

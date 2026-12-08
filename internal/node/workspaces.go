@@ -1825,6 +1825,18 @@ func (r *Runner) workspaceDiscard(ctx context.Context, cmd nodeapi.WorkspaceComm
 		return err
 	}
 
+	// A DISCARD KEEPING ITS CHECKOUT (#1688) DISCARDS ITS GENERATIONS ALONE, on a backend that
+	// can, or nothing: the checkout is what a recovery starts the workspace on again.
+	if cmd.KeepVolume {
+		keeper, err := capability[provider.WorkspaceGenerationDiscarder](r.provider,
+			"discard a workspace's generations and keep its checkout")
+		if err != nil {
+			return err
+		}
+
+		return keeper.DiscardGenerations(ctx, cmd.Workspace, cmd.Volume, cmd.Generations)
+	}
+
 	return host.DiscardWorkspace(ctx, cmd.Workspace, cmd.Volume, cmd.Generations)
 }
 

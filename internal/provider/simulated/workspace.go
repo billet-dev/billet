@@ -837,6 +837,26 @@ func (p *Provider) DiscardWorkspace(_ context.Context, _, volume string, generat
 	return nil
 }
 
+var _ provider.WorkspaceGenerationDiscarder = (*Provider)(nil)
+
+// DiscardGenerations removes a workspace's generations named, its volume kept (#1688).
+func (p *Provider) DiscardGenerations(_ context.Context, _, volume string, generations []string) error {
+	p.host.mu.Lock()
+	defer p.host.mu.Unlock()
+
+	if v, ok := p.host.volumes[volume]; ok && v.owner != p.owner {
+		return fmt.Errorf("simulated: volume %s belongs to another deployment", volume)
+	}
+
+	for _, gen := range generations {
+		if g, ok := p.host.generations[gen]; ok && g.owner == p.owner {
+			delete(p.host.generations, gen)
+		}
+	}
+
+	return nil
+}
+
 // WriteVolumeFile writes a file into a workspace's volume, as an agent in it would:
 // the harness's way to put a checkout somewhere a suspend, a resume and a fork
 // must carry.

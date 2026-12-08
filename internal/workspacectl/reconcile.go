@@ -431,6 +431,10 @@ func (c *Controller) workspaces(ctx context.Context) error {
 		case ws.State == workspace.StateRunning && ws.Request == workspace.RequestSuspend,
 			ws.State == workspace.StateSuspending:
 			err = c.suspend(ctx, *ws)
+		case ws.State == workspace.StateNeedsRecovery && ws.Request == workspace.RequestRecover:
+			// ITS OWNER'S RECOVERY (#1688): its VMMs proved gone, its generations discarded, then
+			// started again on its old checkout.
+			err = c.recover(ctx, *ws)
 		case ws.State == workspace.StateSuspended && ws.Request == workspace.RequestResume:
 			// BEFORE THE GENERATION IS CLAIMED, which spends it: a resume the configuration
 			// would refuse waits, its suspension still eligible, until the configuration
@@ -999,7 +1003,9 @@ func (c *Controller) compute(ctx context.Context, cmp workspace.Compute) error {
 		body.Snapshot, body.Golden = g.Snapshot, goldenEvidence(g)
 		fromBase = g.Kind == workspace.GoldenBase
 
-		if ws.ForkedFrom != "" {
+		// A RECOVERED FORK STARTS AS ANY LAUNCH (#1688): its checkout is its own already, and the
+		// view it was copied from is long gone.
+		if ws.ForkedFrom != "" && !ws.Recovering() {
 			view, ready, err := c.forkView(ctx, ws)
 			if err != nil || !ready {
 				return err
@@ -1025,7 +1031,7 @@ func (c *Controller) compute(ctx context.Context, cmp workspace.Compute) error {
 	// THE PROCESS READ NOW DECIDES THE START, as it decides what the start carries: one that
 	// went older since the check above holds the start for the next pass to judge, before
 	// anything is minted for it.
-	if ws.ConversationResumed && ws.State == workspace.StateCreating && target.Wire < ResumeWire {
+	if resumesConversation(ws) && ws.State == workspace.StateCreating && target.Wire < ResumeWire {
 		return nil
 	}
 
@@ -1123,7 +1129,7 @@ func (c *Controller) compute(ctx context.Context, cmp workspace.Compute) error {
 	// A RESUMED CONVERSATION IS NEVER CONTINUED BESIDE NOTHING OF ITS REPOSITORY: a create
 	// that resumes one is cloned only beside a token, so one GitHub refused its owner is
 	// ended, saying why.
-	if ws.ConversationResumed && ws.State == workspace.StateCreating && !proved {
+	if ws.ConversationResumed && ws.State == workspace.StateCreating && !ws.Recovering() && !proved {
 		return c.resumeWithoutClone(ctx, ws, cmp)
 	}
 
@@ -1195,7 +1201,7 @@ func (c *Controller) compute(ctx context.Context, cmp workspace.Compute) error {
 	// suspended workspace's resume restores the agent it ran, and is told nothing of it.
 	if target.Wire >= nodeapi.VersionHomes && ws.Conversation != "" && ws.Name != "" &&
 		kind != nodeapi.CommandWorkspaceResume {
-		body.AgentConversation, body.AgentResume = ws.Conversation, ws.ConversationResumed
+		body.AgentConversation, body.AgentResume = ws.Conversation, resumesConversation(ws)
 	}
 
 	// A CREATE'S CLONE (#1150), asked only of a process that carries one and only beside a
@@ -1224,7 +1230,7 @@ func (c *Controller) compute(ctx context.Context, cmp workspace.Compute) error {
 	// one at VersionWorkspacePublic, read again at its dispatch: one that registered older since
 	// the checks above takes nothing.
 	minWire := 0
-	if ws.ConversationResumed && ws.State == workspace.StateCreating {
+	if resumesConversation(ws) && ws.State == workspace.StateCreating {
 		minWire = ResumeWire
 	}
 
@@ -1822,7 +1828,8 @@ func taskBesideToken(task agentTask, proved bool, phase workspace.Phase) (agentT
 func (c *Controller) taskOf(ctx context.Context, ws workspace.Workspace, kind nodeapi.CommandKind) (agentTask,
 	error,
 ) {
-	if kind != nodeapi.CommandWorkspaceLaunch || ws.State != workspace.StateCreating || ws.ConversationResumed {
+	if kind != nodeapi.CommandWorkspaceLaunch || ws.State != workspace.StateCreating || ws.ConversationResumed ||
+		ws.Recovering() {
 		return agentTask{}, nil
 	}
 
@@ -2026,4 +2033,12 @@ func (c *Controller) forgetRetry(id string) {
 	c.retryMu.Lock()
 	delete(c.agentRetries, id)
 	c.retryMu.Unlock()
+}
+
+// resumesConversation says whether ws's start resumes its agent's conversation rather than
+// beginning it: one its create resumed, and a recovery's (#1688) of one kept in its owner's home,
+// which outlived the system disk the recovery gave up. One kept on that disk is gone, and is
+// begun again under its id.
+func resumesConversation(ws workspace.Workspace) bool {
+	return ws.ConversationResumed || ws.Recovering() && ws.ConversationHome != ""
 }

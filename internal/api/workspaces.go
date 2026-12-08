@@ -67,6 +67,9 @@ type Workspaces interface {
 	Fork(ctx context.Context, owner WorkspaceOwner, sourceID, name, branch string) (workspace.Workspace, error)
 	// Resume records a resume, once the owner is proved.
 	Resume(ctx context.Context, id, by string) error
+	// Recover records a recovery of a workspace that needs recovery, once the owner is proved
+	// (#1688).
+	Recover(ctx context.Context, id, by string) error
 	// Suspend records a suspend, ending the holders of its home when endHolders (#514 (d)).
 	Suspend(ctx context.Context, id, by string, endHolders bool) error
 	// Remove records a removal, guarded when its owner asked it without discard: one
@@ -689,6 +692,12 @@ func (o *WorkspaceOps) Resume(ctx context.Context, g *webauth.Grant, id string) 
 	return o.request(ctx, g, id, workspace.RequestResume, false)
 }
 
+// Recover records a recovery of one of the grant's person's workspaces that needs recovery
+// (#1688): started again from a current golden on its old checkout.
+func (o *WorkspaceOps) Recover(ctx context.Context, g *webauth.Grant, id string) (WorkspaceResponse, *Refusal) {
+	return o.request(ctx, g, id, workspace.RequestRecover, false)
+}
+
 // Remove records a destroy of one of the person's workspaces. Unless discard, it is
 // refused while the checkout holds work that is nowhere else, or while what it
 // holds cannot be read: a removed workspace's disks are gone (the owner's decision
@@ -867,9 +876,13 @@ func (o *WorkspaceOps) request(ctx context.Context, g *webauth.Grant, id string,
 	}
 
 	var err error
-	if req == workspace.RequestResume {
+
+	switch req {
+	case workspace.RequestResume:
 		err = o.ws.Resume(ctx, id, owner.Login)
-	} else {
+	case workspace.RequestRecover:
+		err = o.ws.Recover(ctx, id, owner.Login)
+	default:
 		err = o.ws.Suspend(ctx, id, owner.Login, endHolders)
 	}
 	if err != nil {
@@ -896,7 +909,8 @@ func workspaceResponse(ws *workspace.Workspace) WorkspaceResponse {
 		RemovalRefusal:     ws.RemovalRefusal.Describe(), RemovalGuarded: ws.GuardedRemoval(),
 		SuspendEndHolders: ws.Request == workspace.RequestSuspend && ws.RequestEndHolders,
 		SuspendHolders:    holdersWords(ws.SuspendHolders), SuspendEnded: holdersWords(ws.SuspendEnded),
-		Ref: ws.Ref, Clone: string(ws.Clone),
+		RecoveredAt: stamp(ws.RecoveredAt),
+		Ref:         ws.Ref, Clone: string(ws.Clone),
 		CloneRefusal: ws.CloneRefusal.Describe(ws.Repository, ws.Ref, ws.GoldenID),
 		Conversation: ws.Conversation, ConversationResumed: ws.ConversationResumed,
 		ConversationInHome: ws.ConversationHome != "", CheckoutBranch: ws.CheckoutBranch,

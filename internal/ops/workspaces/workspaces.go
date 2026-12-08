@@ -45,6 +45,8 @@ func Run(ctx context.Context, env cli.Env, args []string) error {
 		return suspend(ctx, env, args[1:])
 	case "resume":
 		return resume(ctx, env, args[1:])
+	case "recover":
+		return recoverWorkspace(ctx, env, args[1:])
 	case "force-gone":
 		return forceGone(ctx, env, args[1:])
 	case "forget-store":
@@ -57,8 +59,8 @@ func Run(ctx context.Context, env cli.Env, args []string) error {
 		return unshare(ctx, env, args[1:])
 	}
 
-	return fmt.Errorf("unknown workspaces command %q; try ls, show, suspend, resume, destroy, force-gone, "+
-		"forget-store, goldens, secrets or unshare", args[0])
+	return fmt.Errorf("unknown workspaces command %q; try ls, show, suspend, resume, recover, destroy, "+
+		"force-gone, forget-store, goldens, secrets or unshare", args[0])
 }
 
 func list(ctx context.Context, env cli.Env, args []string) error {
@@ -171,6 +173,12 @@ func printWorkspace(out io.Writer, ws workspace.Workspace, computes []workspace.
 
 	if ws.Recovery != "" {
 		fmt.Fprintf(out, "  recovery:    %s\n", ws.Recovery)
+	}
+
+	if ws.RecoveredAt != "" {
+		fmt.Fprintf(out, "  recovered:   at %s, onto its old checkout; its memory, its system disk and its "+
+			"suspensions were given up, and a base golden's setup was not run over the checkout it kept\n",
+			ws.RecoveredAt)
 	}
 
 	if why := ws.TokenRefusal.Describe(); why != "" {
@@ -314,6 +322,23 @@ func resume(ctx context.Context, env cli.Env, args []string) error {
 	}
 
 	return request(ctx, env, *cfgPath, id, workspace.RequestResume, *by)
+}
+
+// recoverWorkspace is `billet workspaces recover` (#1688): an operator's recovery of a workspace
+// that needs recovery, started again from a current golden on its old checkout, its process memory,
+// its old system disk and its suspensions given up. An operator's needs no owner proved, as an
+// operator's resume does not.
+func recoverWorkspace(ctx context.Context, env cli.Env, args []string) error {
+	fs := cli.NewFlagSet("billet workspaces recover", env.Stdout)
+	cfgPath := cli.AddConfigFlag(fs)
+	by := fs.String("by", "", "who is asking, recorded with the request")
+
+	id, err := oneID(fs, args, "billet workspaces recover <workspace> [--by NAME]")
+	if err != nil {
+		return err
+	}
+
+	return request(ctx, env, *cfgPath, id, workspace.RequestRecover, *by)
 }
 
 func destroy(ctx context.Context, env cli.Env, args []string) error {

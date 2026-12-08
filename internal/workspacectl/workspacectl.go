@@ -158,6 +158,11 @@ type Controller struct {
 	retryMu      sync.Mutex
 	agentRetries map[string]agentRetry
 
+	// recoveries is each workspace whose generations this process discarded for its recovery
+	// (#1688), by the epoch it was at, so a recovery waiting for room asks no discard again.
+	recoverMu  sync.Mutex
+	recoveries map[string]int64
+
 	wire       Wire
 	deployment string
 	log        *slog.Logger
@@ -1238,6 +1243,27 @@ func (c *Requests) Resume(ctx context.Context, id, by string) error {
 	}
 
 	return c.alloc.RequestWorkspace(ctx, id, workspace.RequestResume, by)
+}
+
+// Recover records its owner's recovery of a workspace that needs recovery (#1688, ADR-017's
+// fallback) once its owner is proved, by the ids it recorded, still able to write: a recovery
+// starts it again, minting its guest a fresh repository token, as a resume does. A workspace from
+// before the ids were recorded cannot be proved, and an operator recovers it.
+func (c *Requests) Recover(ctx context.Context, id, by string) error {
+	if c.cfg == nil {
+		return ErrNotConfigured
+	}
+
+	ws, err := c.alloc.Workspace(ctx, id)
+	if err != nil {
+		return err
+	}
+
+	if err := c.ProveOwner(ctx, ws, "recover"); err != nil {
+		return err
+	}
+
+	return c.alloc.RequestRecover(ctx, id, by)
 }
 
 // ProveOwner proves ws's owner, by the ids it recorded, still able to write to its

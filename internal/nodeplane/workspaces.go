@@ -275,6 +275,13 @@ func (p *Plane) WorkspaceCommand(
 		}
 	case nodeapi.CommandWorkspaceFork, nodeapi.CommandWorkspaceView, nodeapi.CommandWorkspaceReleaseView:
 		pend.minWire = max(pend.minWire, nodeapi.VersionWorkspaceSuspends)
+	case nodeapi.CommandWorkspaceDiscard:
+		// A DISCARD KEEPING ITS CHECKOUT ONLY TO A PROCESS THAT KEEPS IT (VersionDiscardKeepVolume,
+		// #1688): an older one would drop the asking unread and discard the checkout a recovery
+		// starts on, whichever caller forgot to say so.
+		if body.KeepVolume {
+			pend.minWire = max(pend.minWire, nodeapi.VersionDiscardKeepVolume)
+		}
 	}
 
 	// AND A VIEW, A RELEASE OR A FORK ONLY TO A PROCESS THAT SAID IT FORKS (#1150): a host
