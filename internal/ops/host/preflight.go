@@ -1242,17 +1242,21 @@ func checkMetalCacheStore(
 	if err := ebss3.CheckHost(*cfg.Node.EBSS3, host); err != nil {
 		return err
 	}
+	if err := config.CheckFirecrackerEBSS3StateDir(cfg.Node); err != nil {
+		return err
+	}
 
 	fmt.Fprintf(env.Stdout, "cache    ebs-s3 volumes attach to this instance, %s in %s\n",
 		host.InstanceID, host.AvailabilityZone)
 
-	if err := probeCacheBucket(ctx, env, cfg, awscreds.Default(), bundle); err != nil {
-		return err
-	}
+	probeErr := probeCacheBucket(ctx, env, cfg, awscreds.Default(), bundle)
 
+	// JUDGED WHATEVER THE BUCKET SAID: what the host's udev reads of a guest's volume is
+	// not the bucket's to hide.
 	reportGuestVolumesMount(env, "/", ebss3.GuestVolumesDir)
 
-	return checkGuestVolumeMarks(ctx, env, cfg, bundle, host, unmarkedFromEC2)
+	return errors.Join(probeErr, checkGuestDisksRule(env, guestDisksRulePaths),
+		checkGuestVolumeMarks(ctx, env, cfg, bundle, host, unmarkedFromEC2))
 }
 
 // probeCacheBucket reads the site's ebs-s3 bucket under this deployment's own prefix,

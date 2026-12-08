@@ -19,7 +19,6 @@ import (
 	opsimages "github.com/junioryono/billet/internal/ops/images"
 	"github.com/junioryono/billet/internal/retirement"
 	"github.com/junioryono/billet/internal/state"
-	"github.com/junioryono/billet/internal/store/ebss3"
 	"github.com/junioryono/billet/internal/unitpath"
 )
 
@@ -218,12 +217,6 @@ func nodePaths(_ cli.Env, cfg *config.Config, cfgPath string) []unitpath.Need {
 	if cfg.Node.Provider == config.ProviderFirecracker && cfg.Node.Firecracker != nil {
 		needs = append(needs, unitpath.Need{Path: cfg.Node.Firecracker.ChrootBase, Access: unitpath.Write, Create: true, Mode: 0o700,
 			Why: "the jailer's chroot base, where every guest runs"})
-
-		if cfg.Node.EBSS3 != nil {
-			needs = append(needs, unitpath.Need{Path: ebss3.GuestVolumesDir, Access: unitpath.Write,
-				Create: true, Mode: 0o700,
-				Why: "where the node marks each cache volume it attaches for the host's udev rule"})
-		}
 	}
 
 	return unitpath.Unique(needs)

@@ -258,8 +258,11 @@ func (s Store) detachLocal(ctx context.Context, volume string) error {
 		return fmt.Errorf("ebs-s3: ask where cache volume %s is attached: %w", volume, err)
 	}
 	if !found || attachment.Instance == "" {
+		// THE MARK STAYS: one read saying the volume is attached to nothing may be a
+		// listing that lags an attach EC2 took but never answered, as a failed attach's
+		// cleanup finds it; only a detach this store saw finish removes it, and the
+		// sweep the rest.
 		s.queue.forget(volume)
-		s.unmarkDetached(volume)
 
 		return nil
 	}
@@ -382,10 +385,10 @@ func (s Store) awaitDetached(ctx context.Context, volume string) error {
 	return nil
 }
 
-// unmarkDetached removes the mark of a volume EC2 proved attached to nothing. A mark
-// left by a failed removal only keeps udev off a serial no device here reports, and the
-// sweep removes it once EC2 says again the volume is not on this instance, so the
-// detach that proved it stands.
+// unmarkDetached removes the mark of a volume whose detach this store asked for and saw
+// finish. A mark left by a failed removal only keeps udev off a serial no device here
+// reports, and the sweep removes it once EC2 says again the volume is not on this
+// instance, so the detach that proved it stands.
 func (s Store) unmarkDetached(volume string) {
 	_ = s.marks.unmark(volume)
 }
@@ -505,14 +508,20 @@ func (s Store) reconcileMarks(ctx context.Context, attached map[string]time.Time
 
 	var errs []error
 
-	for volume := range attached {
-		if _, ok := marked[volume]; ok {
-			continue
-		}
-		if err := s.marks.mark(volume); err != nil {
-			errs = append(errs, err)
+	// A PROCESS'S FIRST PASS has udev read every attached volume again, marked or not: one
+	// marked while the host had no rule yet (a binary that arrived before its rule) was
+	// probed then, and a mark already there sends no event of its own.
+	replay := s.queue.firstReconcile()
 
+	for volume := range attached {
+		if _, ok := marked[volume]; ok && !replay {
 			continue
+		} else if !ok {
+			if err := s.marks.mark(volume); err != nil {
+				errs = append(errs, err)
+
+				continue
+			}
 		}
 		device, found, err := s.disks.Find(volume)
 		switch {

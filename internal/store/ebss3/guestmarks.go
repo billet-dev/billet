@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/junioryono/billet/internal/config"
 	"github.com/junioryono/billet/internal/durablefile"
 )
 
@@ -23,9 +24,11 @@ import (
 // EBS volume too, so nothing but billet's word tells them apart. On persistent storage,
 // never /run, because an attachment outlives a reboot and udev probes it at the boot's
 // coldplug, before the node runs; at a fixed path, since a udev rule cannot read the
-// node's configuration; and the node unit's StateDirectory, which systemd makes
-// writable under ProtectSystem=strict.
-const GuestVolumesDir = "/var/lib/billet-guest-volumes"
+// node's configuration; and under the one state directory such a node may have
+// (config.FirecrackerEBSS3StateDir), which every node unit, old or new, packaged or the
+// role's, makes writable under ProtectSystem=strict, so a rollout that replaces the binary
+// alone still marks.
+const GuestVolumesDir = config.FirecrackerEBSS3StateDir + "/guest-volumes"
 
 // guestMarks marks the cache volumes a store attaches, in dir. The zero value marks
 // nothing and refuses every write, so a store built without a directory never writes
@@ -96,7 +99,9 @@ func (g guestMarks) unmark(volume string) error {
 }
 
 // unmarkStale removes volume's mark only if it is still the one marked at: an attach
-// that marked the volume again since replaced it, and keeps it.
+// that marked the volume again since replaced it, and keeps it. The caller's queue lock
+// orders it against this process's attaches alone; one node process runs a host's store,
+// under its deployment lock.
 func (g guestMarks) unmarkStale(volume string, at time.Time) error {
 	if g.dir == "" {
 		return errNoMarksDir
@@ -181,8 +186,25 @@ func unmarkedOn(ctx context.Context, api attachAPI, marks guestMarks, instance s
 
 	var unmarked []string
 
+	// A DETACH FINISHING BETWEEN THE TWO READS removes its mark after the listing named
+	// the volume, so each one the listing names unmarked is asked of EC2 again and its
+	// mark read again: only a volume still attached here and still unmarked is one.
 	for volume := range attached {
-		if _, ok := marked[volume]; !ok {
+		if _, ok := marked[volume]; ok {
+			continue
+		}
+		attachment, found, err := api.Attachment(ctx, volume)
+		if err != nil {
+			return nil, fmt.Errorf("ebs-s3: ask where cache volume %s is attached: %w", volume, err)
+		}
+		if !found || attachment.Instance != instance {
+			continue
+		}
+		again, err := marks.marked()
+		if err != nil {
+			return nil, err
+		}
+		if _, ok := again[volume]; !ok {
 			unmarked = append(unmarked, volume)
 		}
 	}

@@ -33,12 +33,12 @@ KERNEL=="dm-*", ATTR{dm/name}=="billet-*", ENV{DM_UDEV_DISABLE_DISK_RULES_FLAG}=
 KERNEL=="loop*", ATTRS{loop/backing_file}=="/dev/dm-*", PROGRAM=="/bin/sh -c 'cat /sys/block/$${1##*/}/dm/name' billet-guest-disks $attr{loop/backing_file}", RESULT=="billet-*", ENV{UDEV_DISABLE_PERSISTENT_STORAGE_RULES_FLAG}="1", ENV{DM_UDEV_DISABLE_OTHER_RULES_FLAG}="1", ENV{UDISKS_IGNORE}="1", OPTIONS:="nowatch", GOTO="billet_guest_disks_end"
 
 # An EBS cache volume a Firecracker node on EC2 attached to itself, and its partitions: an NVMe
-# device whose serial is a volume's id the node marked in /var/lib/billet-guest-volumes before it
+# device whose serial is a volume's id the node marked in /var/lib/billet/node/guest-volumes before it
 # asked EC2 to attach it (the instance's own root is an EBS volume too, so the serial alone says
 # nothing). The serial is the controller's, never a guest's bytes; matched on a real EBS disk and
 # its partition, and not without a mark, on 2026-12-08. Before the data partition's line, so a
 # guest's partition named like the pool's is decided here. Unwatched, as an RBD device is.
-KERNEL=="nvme*", ATTRS{serial}=="vol*", PROGRAM=="/bin/sh -c 'test -e /var/lib/billet-guest-volumes/$$1' billet-guest-disks $attr{serial}", ENV{UDEV_DISABLE_PERSISTENT_STORAGE_RULES_FLAG}="1", ENV{DM_UDEV_DISABLE_OTHER_RULES_FLAG}="1", ENV{UDISKS_IGNORE}="1", OPTIONS:="nowatch", GOTO="billet_guest_disks_end"
+KERNEL=="nvme*", ATTRS{serial}=="vol*", PROGRAM=="/bin/sh -c 'test -e /var/lib/billet/node/guest-volumes/$$1' billet-guest-disks $attr{serial}", ENV{UDEV_DISABLE_PERSISTENT_STORAGE_RULES_FLAG}="1", ENV{DM_UDEV_DISABLE_OTHER_RULES_FLAG}="1", ENV{UDISKS_IGNORE}="1", OPTIONS:="nowatch", GOTO="billet_guest_disks_end"
 
 # The root pool's data partition, by the name the host drive's GPT gives it (the kernel's
 # PARTNAME, never a guest's bytes): a guest's blocks sit at any of its offsets. Its by-partlabel

@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/junioryono/billet/internal/config"
 )
 
 func markExists(t *testing.T, s *Store, volume string) bool {
@@ -355,18 +357,15 @@ func TestSysDisksRetriggerReachesTheDiskAndItsPartitions(t *testing.T) {
 	}
 }
 
-// THE RULE READS THE DIRECTORY THE STORE MARKS IN, and the node's units make it, or a
-// mark keeps nothing from the host's udev.
-func TestTheRuleAndTheUnitsNameTheMarkDirectory(t *testing.T) {
+// THE RULE READS THE DIRECTORY THE STORE MARKS IN, beneath the state directory such a
+// node must have, or a mark keeps nothing from the host's udev.
+func TestTheRuleNamesTheMarkDirectory(t *testing.T) {
 	t.Parallel()
 
 	for _, tc := range []struct{ path, want string }{
 		{"../../../deploy/billet-guest-disks.rules", "test -e " + GuestVolumesDir + "/$$1"},
 		{"../../../ansible_collections/junioryono/billet/roles/host/templates/guest-disks.rules.j2",
 			"test -e " + GuestVolumesDir + "/$$1"},
-		{"../../../deploy/billet-node.service", "StateDirectory=billet/node " + filepath.Base(GuestVolumesDir) + "\n"},
-		{"../../../ansible_collections/junioryono/billet/roles/host/templates/billet-node.service.j2",
-			"\nStateDirectory=" + filepath.Base(GuestVolumesDir) + "\n"},
 	} {
 		body, err := os.ReadFile(tc.path)
 		if err != nil {
@@ -376,7 +375,89 @@ func TestTheRuleAndTheUnitsNameTheMarkDirectory(t *testing.T) {
 			t.Errorf("%s does not say %q", tc.path, tc.want)
 		}
 	}
-	if filepath.Dir(GuestVolumesDir) != "/var/lib" {
-		t.Errorf("%s is not a StateDirectory systemd makes", GuestVolumesDir)
+	if filepath.Dir(GuestVolumesDir) != config.FirecrackerEBSS3StateDir {
+		t.Errorf("%s is not beneath the state directory such a node must have", GuestVolumesDir)
 	}
+}
+
+// A FAILED ATTACH'S CLEANUP KEEPS THE MARK: its one read saying the volume is attached to
+// nothing may lag an attach EC2 took but never answered, which would then land unmarked.
+func TestAFailedAttachsCleanupKeepsTheMark(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	s, _, attach, _ := localTestStore(t, &now)
+	attach.attachErr = &awsAPIError{Code: "InternalError", Status: 500, message: "We encountered an internal error"}
+
+	if _, err := s.Create(t.Context(), "sticky/a", 1<<30); err == nil {
+		t.Fatal("an attach EC2 failed was handed over")
+	}
+	marked, err := s.marks.marked()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(marked) != 1 {
+		t.Fatalf("a failed attach's cleanup left marks %v, want the one it wrote kept for the sweep", marked)
+	}
+}
+
+// A PROCESS'S FIRST SWEEP HAS UDEV READ EVERY MARKED ATTACHED VOLUME AGAIN, since one marked
+// while the host had no rule was probed then; later sweeps read again only what they mark.
+func TestAProcesssFirstSweepReplaysEveryMarkedVolume(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	s, _, attach, disks := localTestStore(t, &now, "vol-0held")
+	attach.on["vol-0held"] = volumeAttachment{Instance: testInstance, State: "attached", Attached: now.Add(-time.Hour)}
+	markAt(t, s, "vol-0held", now.Add(-time.Hour))
+
+	for pass, want := range [][]string{{"/dev/nvme-vol-0held"}, nil} {
+		disks.retriggered = nil
+		if _, err := s.SweepAttachments(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(disks.retriggered, want) {
+			t.Fatalf("sweep %d had udev read %v again, want %v", pass+1, disks.retriggered, want)
+		}
+	}
+}
+
+// BILLET CHECK ASKS EC2 AGAIN BEFORE IT NAMES A VOLUME: one the listing named whose detach
+// finished, its mark gone, between the listing and the marks' read is not attached here.
+func TestAVolumeDetachedBetweenTheReadsIsNotUnmarked(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	s, _, attach, _ := localTestStore(t, &now)
+	attach.on["vol-0here"] = volumeAttachment{Instance: testInstance, State: "attached"}
+
+	unmarked, err := unmarkedOn(t.Context(), listingAlso{attach, "vol-0leaving"}, s.marks, testInstance)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(unmarked, []string{"vol-0here"}) {
+		t.Fatalf("unmarked attachments are %v, want only the one EC2 still says is here", unmarked)
+	}
+
+	attach.attachmentErr = errors.New("RequestLimitExceeded")
+	if _, err := unmarkedOn(t.Context(), listingAlso{attach, "vol-0leaving"}, s.marks, testInstance); err == nil {
+		t.Fatal("a volume EC2 could not be asked about again was answered for")
+	}
+}
+
+// listingAlso lists one more volume attached than EC2 describes, as a listing read before
+// its detach finished.
+type listingAlso struct {
+	*fakeAttach
+	extra string
+}
+
+func (l listingAlso) AttachedTo(ctx context.Context, instance string) (map[string]time.Time, error) {
+	out, err := l.fakeAttach.AttachedTo(ctx, instance)
+	if err != nil {
+		return nil, err
+	}
+	out[l.extra] = time.Time{}
+
+	return out, nil
 }

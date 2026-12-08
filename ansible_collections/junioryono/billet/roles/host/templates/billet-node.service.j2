@@ -53,12 +53,6 @@ EnvironmentFile={{ '-' if environment_file.ignore_errors else '' }}{{ environmen
 StateDirectory=billet/node
 StateDirectoryMode=0700
 {% endif %}
-# billet-guest-volumes holds the node's mark of each EBS cache volume it attaches to its own
-# instance, which the host's udev rule for guest disks reads at a fixed path (#1719): a
-# StateDirectory, so systemd makes it root's at 0700 and writable under
-# ProtectSystem=strict, on every node, and a node with none to mark leaves it empty.
-StateDirectory=billet-guest-volumes
-StateDirectoryMode=0700
 ExecStart=/usr/bin/billet node --config /etc/billet/billet.yaml{{ (' --upgrade-probe' ~ (' --upgrade-probe-hold' if billet_systemd_upgrade_probe_hold | default(false) else '')) if billet_systemd_upgrade_probe | default(false) else '' }}
 TimeoutStartSec=120
 # billet/registration holds the node's registration record (root-owned, written

@@ -193,6 +193,9 @@ func nodeCacheStore(
 		// stay on the host's own Ceph, and the caches go where a shrinking pool cannot
 		// take them, on volumes this node attaches to its own instance.
 		if cfg.Node.EBSS3 != nil {
+			if err := config.CheckFirecrackerEBSS3StateDir(cfg.Node); err != nil {
+				return nil, fmt.Errorf("billet: %w", err)
+			}
 			host, err := instance(ctx)
 			if err != nil {
 				return nil, fmt.Errorf("billet: a Firecracker node.ebs_s3 attaches its cache volumes to "+

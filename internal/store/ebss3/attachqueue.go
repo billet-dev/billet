@@ -58,6 +58,8 @@ type attachQueue struct {
 	detach chan struct{}
 	yield  time.Duration
 	poll   time.Duration
+	// reconciled is set once a sweep has reconciled this process's marks.
+	reconciled bool
 }
 
 func newAttachQueue() *attachQueue {
@@ -87,6 +89,20 @@ func (q *attachQueue) attachStarted(volume string) func() {
 			q.mu.Unlock()
 		})
 	}
+}
+
+// firstReconcile answers true once, to the first sweep that reconciles this process's
+// marks.
+func (q *attachQueue) firstReconcile() bool {
+	if q == nil {
+		return false
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	first := !q.reconciled
+	q.reconciled = true
+
+	return first
 }
 
 // unlessAttaching runs do only while no attach of volume is waiting, holding the queue

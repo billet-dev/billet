@@ -68,9 +68,7 @@ func TestRetainedNodePathsAdmitPackagedAndRoleDirectoryValues(t *testing.T) {
 				t.Fatal(err)
 			}
 			// Project the actual directory declarations into fake loaded values.
-			// The real-systemd sequence renders the entire Jinja template. A
-			// directive given on several lines is one list, as systemd loads it.
-			projected := map[string]bool{}
+			// The real-systemd sequence renders the entire Jinja template.
 			for _, line := range strings.Split(string(body), "\n") {
 				key, value, ok := strings.Cut(line, "=")
 				if !ok {
@@ -88,17 +86,11 @@ func TestRetainedNodePathsAdmitPackagedAndRoleDirectoryValues(t *testing.T) {
 					if strings.Contains(value, "{{") {
 						t.Fatalf("%s carries an expression this control cannot project: %s", key, value)
 					}
-					value = strings.ReplaceAll(value, "\"", "")
-					if projected[key] {
-						value = node[key] + " " + value
-					}
-					node[key], projected[key] = value, true
+					node[key] = strings.ReplaceAll(value, "\"", "")
 				}
 			}
 			if !slices.Contains(strings.Fields(node["ReadWritePaths"]), "/run/billet/locks") ||
-				node["RuntimeDirectory"] != "billet/registration" ||
-				(!role && !slices.Contains(strings.Fields(node["StateDirectory"]), "billet/node")) ||
-				!slices.Contains(strings.Fields(node["StateDirectory"]), "billet-guest-volumes") {
+				node["RuntimeDirectory"] != "billet/registration" || (!role && node["StateDirectory"] != "billet/node") {
 				t.Fatal("control lost the source's real directory values")
 			}
 			node["PrivateTmp"] = "yes"

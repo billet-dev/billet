@@ -48,6 +48,28 @@
         - [--property-match=PARTNAME=billet-thin-data]
       changed_when: false
 
+    # AN EBS CACHE VOLUME ONLY WHERE ITS NODE MARKED IT: an NVMe disk whose serial (the
+    # controller's, never a guest's bytes) is a file in the node's marks, and its partitions,
+    # through --parent-match. A node marks a volume before it attaches it, so a mark written
+    # while the host had no rule yet is replayed here once the rule is in place; the
+    # instance's own EBS root carries no mark and is told nothing.
+    - name: Tell the EBS cache volumes a node marked of a change
+      ansible.builtin.command:
+        argv:
+          - sh
+          - -c
+          - |
+            set -eu
+            for disk in "${BILLET_SYS_BLOCK:-/sys/block}"/nvme*; do
+              [ -r "$disk/device/serial" ] || continue
+              serial=$(tr -d ' ' < "$disk/device/serial")
+              case "$serial" in vol?*) ;; *) continue ;; esac
+              [ -e "${BILLET_GUEST_VOLUMES:-/var/lib/billet/node/guest-volumes}/$serial" ] || continue
+              udevadm trigger --action=change --subsystem-match=block --parent-match="$disk"
+            done
+          - billet-guest-disks
+      changed_when: false
+
     - name: Wait for udev to finish those events
       ansible.builtin.command:
         argv: [udevadm, settle, --timeout=120]
