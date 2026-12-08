@@ -79,6 +79,15 @@ jobs:
           CI_EVENT: ${{ github.event_name }}
         run: scripts/ci-scope.sh >>"$GITHUB_OUTPUT"
   test:
+    # FIVE SHARDS ON A HOSTED RUNNER'S FOUR CORES, where the whole suite under -race
+    # and coverage took 69 minutes and internal/state alone passed its 35-minute
+    # package timeout (2026-12-08). Split by what each package took there: the two
+    # slowest alone, the next two together, the next five, and the rest.
+    name: test (${{ matrix.shard }})
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [state, ops-host, alloc-e2e, fleet, rest]
     runs-on: ubuntu-24.04
     # id-token only for the coverage upload's OIDC proof (the Codecov step below).
     permissions:
@@ -102,8 +111,7 @@ jobs:
     # Raise it again when the suite grows; do not trim tests to fit it. Over the
     # 36 runs to 2026-11-28 it took 30.9 minutes at the median, 34.2 at p90 and
     # 36.2 at most, under four minutes from the edge, so it is 50.
-    # TRIAL ONLY: 100, to measure the whole suite on a 4-vCPU hosted runner.
-    timeout-minutes: 100
+    timeout-minutes: 50
 
     # NO DATABASE SERVICE HERE. The suites gated on BILLET_TEST_POSTGRES_DSN
     # (internal/state's backend tests, the capacity suite's ledger conformance,
@@ -169,26 +177,30 @@ jobs:
           path: |
             ~/.cache/go-build
             ~/go/pkg/mod
-          key: go-race-cover-${{ hashFiles('go.sum') }}-${{ github.job }}--${{ steps.race-day.outputs.day }}
+          key: go-race-cover-${{ hashFiles('go.sum') }}-${{ github.job }}-${{ matrix.shard }}--${{ steps.race-day.outputs.day }}
           restore-keys: |
-            go-race-cover-${{ hashFiles('go.sum') }}-${{ github.job }}--
+            go-race-cover-${{ hashFiles('go.sum') }}-${{ github.job }}-${{ matrix.shard }}--
             go-race-cover-${{ hashFiles('go.sum') }}-
 
       # AN INTERRUPTED MUTATION RUN CANNOT BE COMMITTED: a `.bak` beside a
       # tracked file means the run left the ORIGINAL holding a mutant, which
       # compiles and mostly passes, so every other gate would be happy to say so.
       - name: Refuse a mutant an interrupted mutation run left behind
+        if: matrix.shard == 'rest'
         run: python3 scripts/check-no-mutants.py
 
       - name: Verify modules are tidy
+        if: matrix.shard == 'rest'
         run: |
           go mod tidy
           git diff --exit-code go.mod go.sum
 
       - name: Build
+        if: matrix.shard == 'rest'
         run: go build ./...
 
       - name: Vet
+        if: matrix.shard == 'rest'
         run: go vet ./...
 
       # moby's check-config.sh, which the kernel gate runs for real on Linux,
@@ -306,6 +318,24 @@ jobs:
             exit 1
           fi
           pkgs=$(printf '%s\n' "$all" | grep -Fvx "$replay")
+          # THE SHARD'S PACKAGES, each named once; rest is every package no other
+          # shard names, so a new package is tested there rather than nowhere.
+          b=github.com/junioryono/billet
+          state="$b/internal/state"
+          opshost="$b/internal/ops/host"
+          allocE2E="$b/internal/alloc $b/internal/e2e"
+          fleet="$b/internal/ops/fleetops $b/internal/app $b/internal/server $b/internal/deployarchive $b/scripts"
+          case "${{ matrix.shard }}" in
+            state) pkgs=$state ;;
+            ops-host) pkgs=$opshost ;;
+            alloc-e2e) pkgs=$allocE2E ;;
+            fleet) pkgs=$fleet ;;
+            rest) pkgs=$(printf '%s\n' $pkgs | grep -Fvx -f <(printf '%s\n' $state $opshost $allocE2E $fleet)) ;;
+            *) echo "::error::no shard ${{ matrix.shard }}"; exit 1 ;;
+          esac
+          for p in $pkgs; do
+            printf '%s\n' "$all" | grep -Fx "$p" >/dev/null || { echo "::error::$p is not a package of this module"; exit 1; }
+          done
           # shellcheck disable=SC2086 # one package an argument
           go test -race -count=1 -timeout 35m -vet=off -coverprofile=coverage.out -covermode=atomic -json $pkgs \
             | tee test-output.json \
