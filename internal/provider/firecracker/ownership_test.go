@@ -714,8 +714,11 @@ func TestListReconcilesALifecycleRecordWhoseJailWasNeverCreated(t *testing.T) {
 	if _, err := os.Stat(h.p.lifecycleFile(theInstance)); !os.IsNotExist(err) {
 		t.Fatalf("List left an interrupted launch permanently reserved: %v", err)
 	}
-	if got := h.disk.discards(); len(got) != 1 || got[0] != theInstance {
-		t.Fatalf("List did not conservatively reconcile the interrupted launch disk: %v", got)
+	// ITS ROOT RECORD SAYS NO ROOT DISK WAS ASKED FOR (#1494), so none is discarded and no store
+	// asked; a record without one is discarded by name (TestListReconcilesTheOwnerOnlyPredecessorCrashState).
+	if discards, asked := rootDiscards(h); discards != 0 || asked != 0 {
+		t.Fatalf("List discarded the root disk a reservation never asked for %d times and asked its store %d "+
+			"times", discards, asked)
 	}
 }
 
@@ -739,6 +742,10 @@ func TestListReconcilesTheOwnerOnlyPredecessorCrashState(t *testing.T) {
 	}
 	if _, err := os.Stat(h.p.lifecycleFile(theInstance)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("List left the predecessor's interrupted launch reserved: %v", err)
+	}
+	// NO ROOT RECORD, so the disk is discarded by name, as before root records (#1494).
+	if got := h.disk.discards(); len(got) != 1 || got[0] != theInstance {
+		t.Fatalf("List did not conservatively reconcile the predecessor's interrupted launch disk: %v", got)
 	}
 }
 
