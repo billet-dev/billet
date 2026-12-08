@@ -57,6 +57,7 @@ func printKernelMappings(env cli.Env, report ceph.MappingReport, err error) {
 		what  string
 	}{
 		{ceph.MappingRootDisk, "guest root disk(s)"},
+		{ceph.MappingOrigin, "origin clone(s) the root pool's volumes read"},
 		{ceph.MappingInSession, "cache volume(s) a cache session names"},
 		{ceph.MappingRecent, "cache volume(s) named too recently to judge"},
 		{ceph.MappingGeneration, "generation check(s)"},

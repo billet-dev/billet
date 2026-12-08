@@ -60,12 +60,26 @@ func TestANodeIsNotStartedWithoutAPoolItsRegistryRecordsOn(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// AN ORIGIN KEPT FOR ANOTHER STORE (#1503), which the registry no longer names, and a record
+	// of them that cannot be read.
+	stores := func(record string) string {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "thin-origin-stores.json"), []byte(record), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		return dir
+	}
+
 	for _, c := range []struct {
 		name, dir, want string
 	}{
 		{"a root disk and its origin", recorded(t, true), "still records 1 root disk(s) and 1 origin(s)"},
 		{"an origin alone", recorded(t, false), "still records 0 root disk(s) and 1 origin(s)"},
 		{"a registry that cannot be read", unreadable, "could not be told"},
+		{"an origin kept for another store", stores(`{"origins":[{"name":"billet-origin-a-g0","generation":` +
+			`"ubuntu@g0","store":"ceph:other/billet-cache"}]}`), "still records 0 root disk(s) and 1 origin(s)"},
+		{"a record of origins' stores that cannot be read", stores("{"), "still owes origins a release could not be told"},
 	} {
 		before := entries(t, c.dir)
 
