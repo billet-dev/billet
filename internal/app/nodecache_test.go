@@ -115,13 +115,14 @@ func noInstance(t *testing.T) func(context.Context) (ebss3.Host, error) {
 
 // A FIRECRACKER NODE WITH NODE.EBS_S3 IS HANDED THE STORE THAT ATTACHES TO ITS OWN
 // INSTANCE, the one the eviction pass sweeps attachments of and maps nothing into the
-// kernel, behind the ebs-s3 breaker; and a node that cannot say which instance it is, or
-// is in another zone, has no store at all.
+// kernel, behind the ebs-s3 breaker; and a node that cannot say which instance it is, is
+// in another zone, or keeps its state anywhere but where the host's udev rule reads its
+// marks, has no store at all. Building the store writes nothing under its state directory.
 func TestAMetalFirecrackerNodesCacheStoreAttachesToItsOwnInstance(t *testing.T) {
 	t.Parallel()
 
 	cfg := &config.Config{Node: &config.NodeConfig{
-		Provider: config.ProviderFirecracker, Site: "aws-us-west-2a", StateDir: t.TempDir(),
+		Provider: config.ProviderFirecracker, Site: "aws-us-west-2a", StateDir: config.FirecrackerEBSS3StateDir,
 		Ceph: &config.CephConfig{User: "billet", ImagePool: "billet-images", CachePool: "billet-cache"},
 		EBSS3: &config.EBSS3Config{Region: "us-west-2", AvailabilityZone: "us-west-2a",
 			Bucket: "billet-cache-example", Prefix: "billet-cache"},
@@ -160,6 +161,13 @@ func TestAMetalFirecrackerNodesCacheStoreAttachesToItsOwnInstance(t *testing.T) 
 	if _, err := nodeCacheStore(t.Context(), cfg, "test-deployment", elsewhere); err == nil ||
 		!strings.Contains(err.Error(), "us-west-2b") {
 		t.Errorf("a node in another zone answered %v", err)
+	}
+
+	moved := *cfg.Node
+	moved.StateDir = t.TempDir()
+	if _, err := nodeCacheStore(t.Context(), &config.Config{Node: &moved}, "test-deployment", here); err == nil ||
+		!strings.Contains(err.Error(), "node.state_dir") {
+		t.Errorf("a node keeping its state where the host's udev rule reads no marks answered %v", err)
 	}
 }
 
