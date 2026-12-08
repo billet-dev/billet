@@ -390,7 +390,8 @@
       fallback_state() { sed 1d "${root}/at80/rootpool.last" 2>/dev/null | tr '\n' ' '; }
       fbstep() {
           printf '%s\n' "$2" >"${LOCAL}/now"
-          sh "${root}/at80.sh"
+          # BOUNDED, so a run that waited on the FIFO step's record fails it, never hangs.
+          timeout 60 sh "${root}/at80.sh"
           got="mails=$(fallbacks) state=[$(fallback_state)]"
           if [ "${got}" != "mails=$3 state=[$4]" ]; then
               printf 'step "%s": got %s, want mails=%s state=[%s]\n' "$1" "${got}" "$3" "$4" >&2
@@ -465,14 +466,20 @@
       fbstep "so the next run mails it" 1796904300 6 '2026-12-10T09:00:00Z 2026-12-10T09:00:00Z 1796904300 '
       rm -f "${record}"
       fbstep "and a launch on the pool ends it" 1796904600 6 ' 2026-12-10T09:00:00Z 1796904300 '
-      rm -f "${LOCAL}/now"
+      # A CLOCK STEPPED BACK: within a day of the mail an episode is held, and a day or
+      # more before it, it is mailed, the mail's time the run's.
+      cp "${fixtures}/soon.json" "${record}"
+      fbstep "a clock stepped back an hour holds a new episode" 1796900700 6 '2026-12-07T13:00:00Z 2026-12-10T09:00:00Z 1796904300 '
+      fbstep "and one stepped back a day mails it" 1796817900 7 '2026-12-07T13:00:00Z 2026-12-07T13:00:00Z 1796817900 '
+      rm -f "${record}"
+      fbstep "which ends" 1796817900 7 ' 2026-12-07T13:00:00Z 1796817900 '
       # A STATE ANOTHER VERSION WROTE is read as none, its lines read as this one's would
       # say the episode was mailed: it is mailed again once.
       printf '# billet root pool fallback: the episode seen, then the episode last mailed\n2026-12-10T09:00:00Z\n2026-12-10T09:00:00Z\n' >"${root}/at80/rootpool.last"
       cp "${fixtures}/later.json" "${record}"
-      fbstep "a state under another marker is none" 1796904600 7 '2026-12-10T09:00:00Z 2026-12-10T09:00:00Z 1796904600 '
+      fbstep "a state under another marker is none" 1796904600 8 '2026-12-10T09:00:00Z 2026-12-10T09:00:00Z 1796904600 '
       rm -f "${record}"
-      fbstep "and a launch on the pool ends that" 1796904600 7 ' 2026-12-10T09:00:00Z 1796904600 '
+      fbstep "and a launch on the pool ends that" 1796904600 8 ' 2026-12-10T09:00:00Z 1796904600 '
       rm -rf "${root}/class/nvme1"
       : >"${MAILLOG}"; : >"${LOCAL}/calls"
       printf '%s\n' "${ok}" >"${HEALTH}"; printf '%s\n' "${worn}" >"${DEVICES}"

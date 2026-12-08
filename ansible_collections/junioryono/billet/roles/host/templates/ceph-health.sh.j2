@@ -537,7 +537,8 @@ first, then = moment(since), moment(last)
 if first == (datetime.datetime(1, 1, 1), 0) or then < first:
     sys.exit(3)
 # AN EPISODE NOT YET MAILED IS MAILED ONCE A DAY HAS PASSED SINCE THE LAST MAIL, either
-# way round, so a clock stepped back holds no more than a day.
+# way round: a clock stepped back by a day or more mails at once, and one stepped back by
+# less holds the next episode for the step and a day at most.
 mail = "no"
 if since != mailed and (not at or abs(int(now) - int(at)) >= 86400):
     mail, mailed, at = "yes", since, now
