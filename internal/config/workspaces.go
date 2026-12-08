@@ -40,6 +40,9 @@ type WorkspacesConfig struct {
 	// Schedules is the calendar scheduled workspaces fire on and what one owner's
 	// schedules may hold (#1321); absent, its defaults. See workspaceschedules.go.
 	Schedules *WorkspaceSchedulesConfig `yaml:"schedules,omitempty"`
+	// Goldens is whether a repository's golden is rebuilt when its default branch changes
+	// what it was built from, and how often (#1588); absent, never. See workspacegoldens.go.
+	Goldens *WorkspaceGoldensConfig `yaml:"goldens,omitempty"`
 }
 
 // DefaultWorkspaceIdleWarning is how long a workspace goes unused before its owner
@@ -169,6 +172,8 @@ func (c *Config) validateWorkspaces() []error {
 		errs = append(errs, fmt.Errorf("server.workspaces.base_image %q is not one of server.workspaces.golden_images",
 			w.BaseImage))
 	}
+
+	errs = append(errs, validateWorkspaceGoldens(w.Goldens)...)
 
 	return append(errs, validateWorkspaceSchedules(w.Schedules)...)
 }

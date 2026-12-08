@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -36,18 +37,32 @@ type Pool struct {
 	// Metadata and Data are the pool's devices.
 	Metadata, Data string
 
-	run     Runner
-	discard Discarder
+	run  Runner
+	open DiscardOpener
+	// bound is the attachment the pool was proved on, which every change asks again (#1496);
+	// nil for a pool never bound.
+	bound *attachment
 }
 
-// Discarder discards length bytes from offset of the block device at path once the
-// device it opens is want (major:minor), through that open descriptor.
-type Discarder func(ctx context.Context, path, want string, offset, length int64) error
+// DiscardHandle is a block device opened for a discard and held open: what is discarded
+// through it is the device it was proved, and held open device-mapper refuses to remove it
+// (#1502).
+type DiscardHandle interface {
+	// Discard discards length bytes from offset (BLKDISCARD).
+	Discard(offset, length int64) error
+	// Close lets the device go.
+	Close() error
+}
 
-// WithDiscarder answers the pool with its blocks discarded through d rather than the
-// host's BLKDISCARD; a test stands the host in with it, as with the Runner.
-func (p *Pool) WithDiscarder(d Discarder) *Pool {
-	p.discard = d
+// DiscardOpener opens the block device at path for a discard, requiring the descriptor it
+// holds to be the device want (major:minor). The host's is openDiscard; a test stands the
+// host in with its own, as with the Runner, through WithDiscardOpener.
+type DiscardOpener func(path, want string) (DiscardHandle, error)
+
+// WithDiscardOpener answers the pool with its discards' devices opened through o rather than
+// the host's; the pool opens and holds them as it holds the host's.
+func (p *Pool) WithDiscardOpener(o DiscardOpener) *Pool {
+	p.open = o
 
 	return p
 }
@@ -65,7 +80,7 @@ func New(name, metadata, data string, run Runner) (*Pool, error) {
 		return nil, errors.New("thinpool: no runner")
 	}
 
-	return &Pool{Name: name, Metadata: metadata, Data: data, run: run, discard: discardBlocks}, nil
+	return &Pool{Name: name, Metadata: metadata, Data: data, run: run}, nil
 }
 
 // validName is a device-mapper name of billet's: lower-case letters, digits and
@@ -226,6 +241,11 @@ func (p *Pool) CreateVolume(ctx context.Context, id uint32, name, origin string,
 		return errors.New("thinpool: a volume needs a size")
 	}
 
+	// ONLY ON THE ATTACHMENT IT WAS PROVED ON (#1496).
+	if err := p.Bound(); err != nil {
+		return err
+	}
+
 	if _, err := p.run(ctx, "dmsetup", "message", p.Device(), "0", fmt.Sprintf("create_thin %d", id)); err != nil {
 		return fmt.Errorf("thinpool: create thin id %d in %s: %w", id, p.Name, err)
 	}
@@ -332,6 +352,12 @@ func (p *Pool) RemoveVolumeJudged(ctx context.Context, id uint32, name string, b
 		return fmt.Errorf("thinpool: %q is not a volume name billet makes", name)
 	}
 
+	// ONLY ON THE ATTACHMENT IT WAS PROVED ON (#1496): an id deleted from another pool is
+	// one that pool holds.
+	if err := p.Bound(); err != nil {
+		return err
+	}
+
 	present, err := p.ownsDevice(ctx, id, name)
 	if err != nil {
 		return err
@@ -380,9 +406,11 @@ const DiscardChunk int64 = 4 << 30
 // by one reader.
 //
 // THE NAME IS BILLET'S: a device-mapper name of billet's prefix is made, removed or
-// renamed only by billet, under the volumes' lock the caller holds, so the number the
-// name has after the checks is the device they read; the descriptor's number makes a
-// discard of any other device impossible whatever the path names.
+// renamed only by billet, under the volumes' lock the caller holds while it prepares, so
+// the number the name has after the checks is the device they read, and the device is
+// opened then (PrepareDiscard); held open, it cannot be removed, so a caller that lets
+// its lock go before the discard (#1502) still discards that device, whose descriptor's
+// number makes a discard of any other impossible whatever the path names.
 //
 // THE DEVICE DISCARDED IS THE ONE PROVED: the discard opens /dev/mapper/<name> and
 // requires the descriptor it holds to be the device of that name by number, read
@@ -393,53 +421,124 @@ const DiscardChunk int64 = 4 << 30
 func (p *Pool) DiscardFrom(
 	ctx context.Context, id uint32, name string, offset int64, before func() error,
 ) (int64, bool, error) {
+	trim, next, done, err := p.PrepareDiscard(ctx, id, name, offset, before)
+	if err != nil || trim == nil {
+		return next, done, err
+	}
+
+	if err := trim.Discard(ctx); err != nil {
+		return offset, false, err
+	}
+
+	return next, done, nil
+}
+
+// Trim is one chunk of a volume's blocks PrepareDiscard proved and holds open, discarded by
+// Discard: the open descriptor keeps device-mapper from removing the device meanwhile, so a
+// caller may let its lock go before the discard, which a stalled drive can hold for as long
+// as the kernel takes (#1502).
+type Trim struct {
+	path           string
+	offset, length int64
+
+	// device is the device held open, nil once closed.
+	device DiscardHandle
+}
+
+// Discard discards the chunk, through the descriptor PrepareDiscard proved, and closes it.
+// Its context is asked before and not during: the ioctl takes none.
+func (t *Trim) Discard(ctx context.Context) error {
+	defer t.Close()
+
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	if t.device == nil {
+		return fmt.Errorf("thinpool: %s's chunk is closed, so nothing is discarded", filepath.Base(t.path))
+	}
+
+	if err := t.device.Discard(t.offset, t.length); err != nil {
+		return fmt.Errorf("thinpool: discard the blocks of %s: %w", filepath.Base(t.path), err)
+	}
+
+	return nil
+}
+
+// Close lets the device go without discarding anything; a Trim discarded is closed already.
+func (t *Trim) Close() {
+	if t.device != nil {
+		_ = t.device.Close()
+		t.device = nil
+	}
+}
+
+// PrepareDiscard proves the next DiscardChunk of the volume name's blocks from offset (thin
+// id of this pool, closed by everything else, the pool judged by before) and opens its
+// device, under the caller's lock, as DiscardFrom does; it answers the chunk, the offset
+// after it and whether that is the volume's end. A volume not there, or with nothing from
+// offset, answers no chunk and its end. The caller discards the chunk (Trim.Discard), with
+// its lock let go if it wants, or closes it.
+func (p *Pool) PrepareDiscard(
+	ctx context.Context, id uint32, name string, offset int64, before func() error,
+) (*Trim, int64, bool, error) {
 	if !validName(name) || name == p.Name {
-		return offset, false, fmt.Errorf("thinpool: %q is not a volume name billet makes", name)
+		return nil, offset, false, fmt.Errorf("thinpool: %q is not a volume name billet makes", name)
 	}
 
 	if offset < 0 || offset%512 != 0 {
-		return offset, false, fmt.Errorf("thinpool: %d is no sector offset", offset)
+		return nil, offset, false, fmt.Errorf("thinpool: %d is no sector offset", offset)
+	}
+
+	// ONLY ON THE ATTACHMENT IT WAS PROVED ON (#1496).
+	if err := p.Bound(); err != nil {
+		return nil, offset, false, err
 	}
 
 	present, sectors, err := p.ownedLength(ctx, id, name)
 	if err != nil {
-		return offset, false, err
+		return nil, offset, false, err
 	}
 
 	size := sectors * 512
 	if !present || offset >= size {
-		return size, true, nil
+		return nil, size, true, nil
 	}
 
 	if err := p.closed(ctx, name); err != nil {
-		return offset, false, err
+		return nil, offset, false, err
 	}
 
 	if before != nil {
 		if err := before(); err != nil {
-			return offset, false, err
+			return nil, offset, false, err
 		}
 	}
 
 	// THE DEVICE BY THE NUMBER ITS NAME HAS NOW, read last; the discard reaches it
-	// through the descriptor it opens, which it requires to be that device, so a path
-	// that names another by then discards nothing.
+	// through the descriptor opened here, which must be that device, so a path that
+	// names another by then discards nothing.
 	want, err := p.run(ctx, "dmsetup", "info", "-c", "--noheadings", "-o", "major,minor", name)
 	if err != nil {
-		return offset, false, fmt.Errorf("thinpool: read the device number of %s: %w", name, err)
+		return nil, offset, false, fmt.Errorf("thinpool: read the device number of %s: %w", name, err)
 	}
 
-	discard := p.discard
-	if discard == nil {
-		discard = discardBlocks
+	trim := &Trim{path: "/dev/mapper/" + name, offset: offset, length: min(DiscardChunk, size-offset)}
+
+	// OPENED NOW, UNDER THE CALLER'S LOCK, for every pool, the host's and a test's alike: the
+	// device proved is the one held, and held open it cannot be removed until the discard
+	// is done, which is what lets the caller let its lock go before it.
+	open := p.open
+	if open == nil {
+		open = openDiscard
 	}
 
-	length := min(DiscardChunk, size-offset)
-	if err := discard(ctx, "/dev/mapper/"+name, strings.TrimSpace(string(want)), offset, length); err != nil {
-		return offset, false, fmt.Errorf("thinpool: discard the blocks of %s: %w", name, err)
+	// The opener's error names the device and what failed of it.
+	if trim.device, err = open(trim.path, strings.TrimSpace(string(want))); err != nil {
+		return nil, offset, false, err
 	}
 
-	return offset + length, offset+length >= size, nil
+	return trim, offset + trim.length, offset+trim.length >= size, nil
 }
 
 // Holds answers whether the device name is thin id of this pool, by its table and the

@@ -44,14 +44,19 @@ type fakeAttach struct {
 	opened  int
 	ended   int
 	aborted int
-	guest   net.Conn
-	life    context.Context
-	move    context.CancelFunc
+	// ids are what each Open was asked for, and told each Exited and End, in their order.
+	ids   []string
+	told  []string
+	guest net.Conn
+	life  context.Context
+	move  context.CancelFunc
 }
 
-func (f *fakeAttach) Open(context.Context, *webauth.Grant, string) (*Attachment, *api.Refusal) {
+func (f *fakeAttach) Open(_ context.Context, _ *webauth.Grant, id string) (*Attachment, *api.Refusal) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+
+	f.ids = append(f.ids, id)
 
 	if f.refused != nil {
 		return nil, f.refused
@@ -84,7 +89,13 @@ func (f *fakeAttach) Open(context.Context, *webauth.Grant, string) (*Attachment,
 		defer f.mu.Unlock()
 
 		f.ended++
+		f.told = append(f.told, "end")
 		move()
+	}, Exited: func() {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+
+		f.told = append(f.told, "exited")
 	}, Abort: func() {
 		f.mu.Lock()
 		f.aborted++
@@ -555,7 +566,7 @@ func TestAnAttachsCauseIsAskedInOrder(t *testing.T) {
 
 		s := &Server{base: base}
 
-		if code, _ := s.attachClose(g, &Attachment{Life: life}, &tc.cause); code != tc.code {
+		if code, _ := s.attachClose(g, &Attachment{Life: life}, &tc.cause, workspaceTerminal); code != tc.code {
 			t.Errorf("%s: closed with %d, want %d", name, code, tc.code)
 		}
 	}

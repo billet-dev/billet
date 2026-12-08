@@ -407,7 +407,8 @@ func (p *Provider) checkCompatibility(dir *os.File, kernel string, spec provider
 	}
 
 	if diff := record.mismatch(host); diff != "" {
-		return fmt.Errorf("firecracker: %w: %s differs in %s", errSnapshotIncompatible, dir.Name(), diff)
+		return fmt.Errorf("firecracker: %w: %s differs in %s; %s", errSnapshotIncompatible, dir.Name(), diff,
+			record.rebuildWords(host))
 	}
 
 	// THE DRIVES THE STATE FILE NAMES, which the fork's jail must hold and its caches

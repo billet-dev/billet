@@ -125,14 +125,26 @@ func (h *fakeHost) run(_ context.Context, bin string, args ...string) ([]byte, e
 	return nil, errors.New("unexpected command")
 }
 
-// discard is the host's BLKDISCARD, recorded among the commands as blkdiscard would be,
-// with the device number it was asked to require of the descriptor it opens.
-func (h *fakeHost) discard(_ context.Context, path, want string, offset, length int64) error {
-	h.calls = append(h.calls, []string{"blkdiscard", "--offset", strconv.FormatInt(offset, 10), "--length",
-		strconv.FormatInt(length, 10), path, "want", want})
-
-	return h.discardErr
+// openDiscard is the host's open of a device for a discard: each discard through it is
+// recorded among the commands as blkdiscard would be, with the device number the open was
+// asked to require, and answers discardErr.
+func (h *fakeHost) openDiscard(path, want string) (DiscardHandle, error) {
+	return fakeDiscardHandle{h: h, path: path, want: want}, nil
 }
+
+type fakeDiscardHandle struct {
+	h          *fakeHost
+	path, want string
+}
+
+func (f fakeDiscardHandle) Discard(offset, length int64) error {
+	f.h.calls = append(f.h.calls, []string{"blkdiscard", "--offset", strconv.FormatInt(offset, 10), "--length",
+		strconv.FormatInt(length, 10), f.path, "want", f.want})
+
+	return f.h.discardErr
+}
+
+func (fakeDiscardHandle) Close() error { return nil }
 
 func (h *fakeHost) commands() string {
 	var lines []string
@@ -185,7 +197,7 @@ func testPool(t *testing.T, h *fakeHost) *Pool {
 		t.Fatal(err)
 	}
 
-	return p.WithDiscarder(h.discard)
+	return p.WithDiscardOpener(h.openDiscard)
 }
 
 func TestNewRefusesWhatItCannotUseSafely(t *testing.T) {
@@ -1066,4 +1078,54 @@ func TestARemovalsJudgementComesRightBeforeTheID(t *testing.T) {
 	}); err == nil || strings.Contains(h.commands(), "delete 7") {
 		t.Errorf("a refusing judgement answered %v:\n%s", err, h.commands())
 	}
+}
+
+// A DISCARD HOLDS ITS DEVICE FROM ITS PROOF TO ITS END, through the pool's opener, whichever
+// opener it is (#1502): prepared, the device is open; discarded or closed, it is let go.
+func TestADiscardHoldsItsDeviceFromItsProof(t *testing.T) {
+	t.Parallel()
+
+	h := newFakeHost()
+	h.devices["billet-root-a"] = "0 20971520 thin /dev/mapper/billet-roots 7 /dev/rbd3"
+
+	var open int
+
+	p := testPool(t, h).WithDiscardOpener(func(path, want string) (DiscardHandle, error) {
+		open++
+
+		return countedHandle{fakeDiscardHandle{h: h, path: path, want: want}, &open}, nil
+	})
+
+	trim, _, _, err := p.PrepareDiscard(t.Context(), 7, "billet-root-a", 0, nil)
+	if err != nil || trim == nil || open != 1 {
+		t.Fatalf("PrepareDiscard answered %v, %v, with %d device(s) open, want one held", trim, err, open)
+	}
+
+	if err := trim.Discard(t.Context()); err != nil || open != 0 {
+		t.Fatalf("the discard answered %v, with %d device(s) still open", err, open)
+	}
+
+	trim, _, _, err = p.PrepareDiscard(t.Context(), 7, "billet-root-a", 0, nil)
+	if err != nil || open != 1 {
+		t.Fatalf("PrepareDiscard again answered %v with %d open", err, open)
+	}
+
+	trim.Close()
+	trim.Close()
+
+	if open != 0 {
+		t.Fatalf("a chunk closed twice left %d device(s) open", open)
+	}
+}
+
+// countedHandle counts its device as open until it is closed.
+type countedHandle struct {
+	fakeDiscardHandle
+	open *int
+}
+
+func (c countedHandle) Close() error {
+	*c.open--
+
+	return nil
 }

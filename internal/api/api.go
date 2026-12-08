@@ -107,6 +107,15 @@ func baseRoutes() []Route {
 			PathParameter: "lease", Parameters: logLinesParameters,
 			Refusals: []int{http.StatusBadRequest, http.StatusNotFound, http.StatusTooManyRequests,
 				http.StatusNotImplemented}},
+		{Method: http.MethodGet, Pattern: "/api/v1/jobs/{lease}/terminal", OperationID: "getJobTerminal",
+			Summary: "Whether you may open a terminal in a running job's VM now, as the person who triggered " +
+				"its run, and where", Response: JobTerminal{}, PathParameter: "lease",
+			Refusals: []int{http.StatusBadRequest, http.StatusNotFound, http.StatusConflict,
+				http.StatusTooManyRequests, http.StatusNotImplemented}},
+		{Method: http.MethodGet, Pattern: "/api/v1/alerts", OperationID: "getAlerts",
+			Summary: "The deployment's alert rules and the newest notices about jobs the caller may see; " +
+				"read-only", Response: AlertsResponse{},
+			Refusals: []int{http.StatusBadRequest, http.StatusTooManyRequests, http.StatusNotImplemented}},
 		{Method: http.MethodGet, Pattern: "/api/v1/jobs/{lease}", OperationID: "getJob", Summary: "One job's record",
 			Response: jobrecord.Record{}, PathParameter: "lease", Withheld: jobrecord.WithheldFromReaders,
 			Refusals: []int{http.StatusNotFound}},
@@ -306,6 +315,12 @@ type API struct {
 	stats *sharedStats
 	// logs is jobs' logs (#534), nil where the edge reads none.
 	logs *jobLogs
+	// terminals decides jobs' terminals (#533), nil where no tier offers one, and
+	// terminalAsks bounds a person's preflights.
+	terminals    JobTerminals
+	terminalAsks perPerson
+	// alerts is the deployment's alert rules (#537), nil where it names none.
+	alerts *alertsReader
 }
 
 // Option configures the API.
@@ -441,6 +456,10 @@ func (a *API) routes(grant *webauth.Grant, handle func(string, func(http.Respons
 	handle("GET /api/v1/jobs/{lease}/logs/lines", jobs(func(w http.ResponseWriter, r *http.Request) {
 		a.jobLogLines(w, r, grant, r.PathValue("lease"))
 	}))
+	handle("GET /api/v1/jobs/{lease}/terminal", jobs(func(w http.ResponseWriter, r *http.Request) {
+		a.jobTerminal(w, r, grant, r.PathValue("lease"))
+	}))
+	handle("GET /api/v1/alerts", jobs(func(w http.ResponseWriter, r *http.Request) { a.alertsRead(w, r, grant) }))
 	handle("GET /api/v1/jobs/{lease}", jobs(func(w http.ResponseWriter, r *http.Request) {
 		a.job(w, r, grant, r.PathValue("lease"))
 	}))

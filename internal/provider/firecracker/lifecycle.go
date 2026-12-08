@@ -290,11 +290,21 @@ func (p *Provider) authorizeLifecycle(id string, j jail, found bool) (bool, erro
 
 // writeLifecycleOwner installs one canonical owner record and makes its complete
 // path durable before any allocation or teardown is allowed to proceed.
+//
+// A RESERVATION, so its root record says no root disk was asked for, bound to the record
+// before the record's name is there (#1494): no crash leaves this binary's reservation
+// without one, and a cleanup of it asks no store.
 func (p *Provider) writeLifecycleOwner(id string) error {
-	return p.writeLifecycleRecord(id, p.execName)
+	return p.writeLifecycle(id, p.execName, true)
 }
 
+// writeLifecycleRecord installs a lifecycle record for id's jail, which exists: whatever
+// root disk it holds is its jail's to name, so no root record is written for it.
 func (p *Provider) writeLifecycleRecord(id, execName string) error {
+	return p.writeLifecycle(id, execName, false)
+}
+
+func (p *Provider) writeLifecycle(id, execName string, reservation bool) error {
 	if err := validateLifecycleExecName(execName); err != nil {
 		return err
 	}
@@ -307,6 +317,9 @@ func (p *Provider) writeLifecycleRecord(id, execName string) error {
 	// The owner file is the authority older binaries understand. With it absent,
 	// an executable sidecar can only be residue from a crash before publication or
 	// from a rollback binary that completed teardown without knowing the sidecar.
+	// A root record left the same way is removed by a reservation's bind before it
+	// writes its own; a record written for a jail leaves one alone, since its link is
+	// another inode's and reads as absent (#1494).
 	if err := p.removeLifecycleExec(id); err != nil {
 		return err
 	}
@@ -314,9 +327,18 @@ func (p *Provider) writeLifecycleRecord(id, execName string) error {
 		return err
 	}
 
+	var bind func(string) error
+	if reservation {
+		bind = func(staged string) error { return p.bindRootRecord(id, staged) }
+	}
+
 	err := p.publishLifecycleFile(
-		p.lifecycleDir(), p.lifecycleFile(id), "."+id+"-", p.owner+"\n", "authority", id,
+		p.lifecycleDir(), p.lifecycleFile(id), "."+id+"-", p.owner+"\n", "authority", id, bind,
 	)
+	// A RESERVATION'S ROOT RECORD STAYS on a failure: a lifecycle record whose removal was
+	// never flushed (a crash undoes it) or failed is one with no root disk, which its bound
+	// none says, and one never published leaves a record the next reservation's bind, or a
+	// List's sweep, removes.
 	if err != nil {
 		return errors.Join(err, p.removeLifecycleExec(id))
 	}
@@ -330,7 +352,7 @@ func (p *Provider) writeLifecycleExec(id, execName string) error {
 	}
 
 	return p.publishLifecycleFile(
-		p.lifecycleExecDir(), p.lifecycleExecFile(id), "."+id+"-", execName+"\n", "executable", id,
+		p.lifecycleExecDir(), p.lifecycleExecFile(id), "."+id+"-", execName+"\n", "executable", id, nil,
 	)
 }
 
@@ -345,7 +367,12 @@ func (p *Provider) ensureLifecycleExec(id, execName string) error {
 	return p.writeLifecycleExec(id, execName)
 }
 
-func (p *Provider) publishLifecycleFile(dir, path, prefix, contents, kind, id string) error {
+// publishLifecycleFile installs contents at path, a file in dir, by a link of a synced staged
+// file, and syncs dir and its ancestors. bind, when given, runs on the staged file before it
+// is linked, so what it makes of that inode is there before the name is.
+func (p *Provider) publishLifecycleFile(dir, path, prefix, contents, kind, id string,
+	bind func(staged string) error,
+) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("firecracker: create the lifecycle %s directory %s: %w", kind, dir, err)
 	}
@@ -368,6 +395,11 @@ func (p *Provider) publishLifecycleFile(dir, path, prefix, contents, kind, id st
 	}
 	if err := staged.Close(); err != nil {
 		return fmt.Errorf("firecracker: close lifecycle %s for %s: %w", kind, id, err)
+	}
+	if bind != nil {
+		if err := bind(staged.Name()); err != nil {
+			return err
+		}
 	}
 	if err := os.Link(staged.Name(), path); err != nil {
 		return fmt.Errorf("firecracker: publish lifecycle %s for %s: %w", kind, id, err)
@@ -394,7 +426,7 @@ func (p *Provider) releaseLifecycle(id string) error {
 		return fmt.Errorf("firecracker: sync released lifecycle authority for %s: %w", id, err)
 	}
 
-	return p.removeLifecycleExec(id)
+	return errors.Join(p.removeLifecycleExec(id), p.forgetRoot(id))
 }
 
 func (p *Provider) removeLifecycleExec(id string) error {
@@ -475,7 +507,23 @@ func (p *Provider) cleanupLifecycleOnly(ctx context.Context, id string) error {
 		failures = append(failures, err)
 	}
 
-	if err := p.discardWith(ctx, id, failures); err != nil {
+	// WHAT BECAME OF ITS ROOT DISK (#1494): its jail, which named the store the disk was made in,
+	// is gone, so its root record says, and a record that cannot be read, or a store not proved
+	// this node's, keeps the disk and the lifecycle record for a person rather than discard by
+	// name in whatever store the node has now. Only those: what this cleanup let go of above
+	// was never the store's, and its rules come off once its tap and veth are gone.
+	root, err := p.lifecycleRootOf(id)
+	if err == nil {
+		err = p.discardLifecycleRoot(ctx, id, root, failures)
+	} else {
+		err = rootKeptOr(failures, err)
+	}
+
+	if err != nil {
+		if len(failures) == 0 && (errors.Is(err, errRootUnread) || errors.Is(err, errRootKept)) {
+			p.detachEgress(ctx, id)
+		}
+
 		return err
 	}
 
@@ -507,6 +555,8 @@ func (p *Provider) removeLegacyCgroups(id string) error {
 // reconcileLifecycleOnly removes records left by a process that exited before it
 // could create a durable jail, or after it had completely unwound one.
 func (p *Provider) reconcileLifecycleOnly(ctx context.Context, jails map[string]struct{}) error {
+	p.sweepRootRecords()
+
 	entries, err := os.ReadDir(p.lifecycleDir())
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -545,6 +595,16 @@ func (p *Provider) reconcileLifecycleOnly(ctx context.Context, jails map[string]
 			}
 		}
 		if err := p.cleanupLifecycleOnly(ctx, id); err != nil {
+			// A ROOT RECORD THAT CANNOT BE READ, OR A STORE NOT PROVED THIS NODE'S, keeps the
+			// record for a person as an unreadable one is kept above: it is no inventory, and
+			// failing here would fail every List on the host for as long as it stays (#1494).
+			if errors.Is(err, errRootUnread) || errors.Is(err, errRootKept) {
+				p.log.Warn("kept an interrupted launch's record whose root disk could not be placed; a Destroy "+
+					"of it, or a person, decides", "runner", id, "error", err)
+
+				continue
+			}
+
 			return fmt.Errorf("firecracker: reconcile interrupted lifecycle %s: %w", id, err)
 		}
 	}

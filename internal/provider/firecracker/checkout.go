@@ -464,22 +464,10 @@ func (p *Provider) resumePaused(ctx context.Context, j jail, api *vmmAPI) error 
 // resumeKeeping resumes j's VMM if it answers paused, and keeps its intent whatever it
 // answers: a pause whose delivery is unknown may land after this.
 func (p *Provider) resumeKeeping(ctx context.Context, j jail, api *vmmAPI) error {
-	ctx = context.WithoutCancel(ctx)
-
-	info, err := api.info(ctx)
-
-	switch {
-	case err != nil:
-		return fmt.Errorf("firecracker: %s may have been paused for a removal, and did not say its state: %w", j.id, err)
-	case info.ID != j.id:
-		return fmt.Errorf("firecracker: the vmm answering for %s calls itself %s", j.id, bounded(info.ID))
-	case info.State != statePaused:
-		return nil
-	}
-
-	if err := api.patch(ctx, "/vm", map[string]string{"state": stateResumed}); err != nil {
-		return fmt.Errorf("firecracker: %s was paused for a removal not carried out, and could not be resumed: %w",
-			j.id, err)
+	// ONLY A VMM KNOWN PAUSED IS RESUMED, AND PROVED RUNNING AFTER (resumeProved): another's is
+	// never resumed, and one running needs nothing.
+	if err := p.resumeProved(ctx, j, api); err != nil {
+		return fmt.Errorf("firecracker: %s may have been paused for a removal: %w", j.id, err)
 	}
 
 	return nil

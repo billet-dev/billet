@@ -85,22 +85,26 @@ func TestABalloonOnlyWhereTheNodeAsks(t *testing.T) {
 func TestFreePageReportingNeedsAVMMThatTakesIt(t *testing.T) {
 	t.Parallel()
 
+	// EACH REFUSAL SAYS WHY: too old, unreadable, or not answered.
+	const tooOld, unread, unanswered = "needs Firecracker v1.14.0", "cannot read", "would not report"
+
 	for _, c := range []struct {
 		version string
 		err     error
 		ok      bool
+		says    string
 	}{
 		{version: "Firecracker v1.16.1\n", ok: true},
 		{version: "Firecracker v1.14.0\n\nsomething else\n", ok: true},
 		{version: "Firecracker v2.0.0\n", ok: true},
 		{version: "Firecracker v1.15.0-rc.1\n", ok: true},
-		{version: "Firecracker v1.14.0-rc.1\n"},
-		{version: "Firecracker v1.14.0-dev\n"},
-		{version: "Firecracker v1.13.2\n"},
-		{version: "Firecracker v0.99.9\n"},
-		{version: "Firecracker\n"},
-		{version: ""},
-		{err: errors.New("exec: no such file or directory")},
+		{version: "Firecracker v1.14.0-rc.1\n", says: tooOld},
+		{version: "Firecracker v1.14.0-dev\n", says: tooOld},
+		{version: "Firecracker v1.13.2\n", says: tooOld},
+		{version: "Firecracker v0.99.9\n", says: tooOld},
+		{version: "Firecracker\n", says: unread},
+		{version: "", says: unread},
+		{err: errors.New("exec: no such file or directory"), says: unanswered},
 	} {
 		h := newHarness(t, withPageReporting(c.version, c.err))
 
@@ -109,8 +113,10 @@ func TestFreePageReportingNeedsAVMMThatTakesIt(t *testing.T) {
 			t.Errorf("%q: refused: %v", c.version, err)
 		}
 
-		if !c.ok && (err == nil || !strings.Contains(err.Error(), "free_page_reporting")) {
-			t.Errorf("%q (%v): accepted, or refused without naming the setting: %v", c.version, c.err, err)
+		if !c.ok && (err == nil || !strings.Contains(err.Error(), "free_page_reporting") ||
+			!strings.Contains(err.Error(), c.says)) {
+			t.Errorf("%q (%v): accepted, or refused without naming the setting and %q: %v", c.version, c.err,
+				c.says, err)
 		}
 
 		// A BINARY THAT WOULD NOT ANSWER IS REFUSED FOR THAT, not for an empty line.

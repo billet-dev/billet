@@ -111,6 +111,7 @@ type keptApp struct {
 var (
 	_ workspacectl.WriteAccess   = (*WorkspaceAccess)(nil)
 	_ workspacectl.GranteeAccess = (*WorkspaceAccess)(nil)
+	_ workspacectl.RebuildAccess = (*WorkspaceAccess)(nil)
 )
 
 // NewWorkspaceAccess is the workspaces Apps cfg declares, read when asked.
@@ -142,6 +143,20 @@ func (a *WorkspaceAccess) ReadGoldenFile(ctx context.Context, repository, ref st
 	}
 
 	return tokens.ReadGoldenFile(ctx, repository, ref, goldenspec.Path)
+}
+
+// ChangesSince reads what changed on a repository's default branch since base, by its id, on
+// GitHub's tag etag, through the workspaces App serving it, with a build token minted for the
+// read and revoked after it (#1588).
+func (a *WorkspaceAccess) ChangesSince(ctx context.Context, repository string, repositoryID int64, base,
+	etag string,
+) (github.HeadChanges, error) {
+	tokens, err := a.tokensFor(repository)
+	if err != nil {
+		return github.HeadChanges{}, err
+	}
+
+	return tokens.ChangesSince(ctx, repository, repositoryID, base, etag)
 }
 
 // ProveNewOwner resolves a new workspace's owner, organisation and repository to

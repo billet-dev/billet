@@ -2,6 +2,7 @@ package nodeplane
 
 import (
 	"context"
+	"log/slog"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -35,7 +36,7 @@ func TestAJobsAuthorityIsAskedOnceAndRemembered(t *testing.T) {
 		const callers = 8
 		answers := make(chan dispatch.CacheAuthority, callers)
 		for range callers {
-			go func() { answers <- memory.resolve(t.Context(), "l1", binding, now, decided) }()
+			go func() { answers <- memory.resolve(t.Context(), "l1", binding, now, decided, discard) }()
 		}
 		synctest.Wait()
 		if got := asked.Load(); got != 1 || len(answers) != 0 {
@@ -48,7 +49,8 @@ func TestAJobsAuthorityIsAskedOnceAndRemembered(t *testing.T) {
 				t.Errorf("a caller was answered %+v, want %+v", got, want)
 			}
 		}
-		if got := memory.resolve(t.Context(), "l1", binding, now.Add(authorityDecidedFor-time.Second), decided); got != want {
+		if got := memory.resolve(t.Context(), "l1", binding, now.Add(authorityDecidedFor-time.Second), decided,
+			discard); got != want {
 			t.Errorf("the remembered answer was %+v, want %+v", got, want)
 		}
 		if asked.Load() != 1 {
@@ -81,12 +83,12 @@ func TestAnotherJobIsAskedOnItsOwnWhileTheFirstIsInFlight(t *testing.T) {
 					<-release
 
 					return first, true
-				})
+				}, discard)
 		}()
 		synctest.Wait()
 		go func() {
 			secondDone <- memory.resolve(t.Context(), "l1", alloc.PoolRunner{JobID: "job-2", RunID: 32}, now,
-				func(context.Context) (dispatch.CacheAuthority, bool) { return second, true })
+				func(context.Context) (dispatch.CacheAuthority, bool) { return second, true }, discard)
 		}()
 		synctest.Wait()
 		select {
@@ -119,7 +121,7 @@ func TestACouldNotTellAnswerIsAskedAgainSoon(t *testing.T) {
 		return unproven, false
 	}
 	for _, at := range []time.Duration{0, authorityUndecidedFor - time.Second, authorityUndecidedFor} {
-		if got := memory.resolve(t.Context(), "l2", binding, now.Add(at), couldNotTell); got != unproven {
+		if got := memory.resolve(t.Context(), "l2", binding, now.Add(at), couldNotTell, discard); got != unproven {
 			t.Fatalf("at %s the answer was %+v, want %+v", at, got, unproven)
 		}
 	}
@@ -128,7 +130,8 @@ func TestACouldNotTellAnswerIsAskedAgainSoon(t *testing.T) {
 	}
 }
 
-// A QUESTION THAT PANICS STILL ANSWERS ITS WAITERS, with nothing proven.
+// A QUESTION THAT PANICS STILL ANSWERS ITS CALLERS, with nothing proven, and is
+// recovered where it runs, off any request, rather than ending the plane.
 func TestAPanickingQuestionReleasesItsWaiters(t *testing.T) {
 	t.Parallel()
 
@@ -137,28 +140,29 @@ func TestAPanickingQuestionReleasesItsWaiters(t *testing.T) {
 		now := time.Now()
 		binding := alloc.PoolRunner{JobID: "job-1", RunID: 31}
 		release := make(chan struct{})
+		started := make(chan dispatch.CacheAuthority, 1)
 		go func() {
-			defer func() {
-				if recover() == nil {
-					t.Error("the question did not panic")
-				}
-			}()
-			memory.resolve(t.Context(), "l1", binding, now, func(context.Context) (dispatch.CacheAuthority, bool) {
+			started <- memory.resolve(t.Context(), "l1", binding, now, func(context.Context) (dispatch.CacheAuthority, bool) {
 				<-release
 				panic("github client")
-			})
+			}, discard)
 		}()
 		synctest.Wait()
 		waiter := make(chan dispatch.CacheAuthority, 1)
 		go func() {
 			waiter <- memory.resolve(t.Context(), "l1", binding, now, func(context.Context) (dispatch.CacheAuthority, bool) {
 				return dispatch.CacheAuthority{Proven: true}, true
-			})
+			}, discard)
 		}()
 		synctest.Wait()
 		close(release)
-		if got := <-waiter; got.Proven {
-			t.Errorf("a waiter behind a panicked question was answered %+v, want nothing proven", got)
+		for name, answers := range map[string]chan dispatch.CacheAuthority{"the starter": started, "a waiter": waiter} {
+			if got := <-answers; got.Proven {
+				t.Errorf("%s behind a panicked question was answered %+v, want nothing proven", name, got)
+			}
 		}
 	})
 }
+
+// discard is a logger for the memory's reads that says nothing.
+var discard = slog.New(slog.DiscardHandler)

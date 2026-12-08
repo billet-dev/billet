@@ -262,6 +262,10 @@ func (r *Requests) Start(ctx context.Context, req StartRequest) (browser.Session
 	// EVERY GOLDEN TRIED IS SAID: a refusal of an older one after a newer one found no
 	// room answers both.
 	if err != nil {
+		if stale := staleByAll(tried); errors.Is(err, alloc.ErrNoCapacity) && stale != nil {
+			return browser.Session{}, stale
+		}
+
 		if notEnforced := enforcedByNone(tried); errors.Is(err, alloc.ErrNoCapacity) && notEnforced != nil {
 			return browser.Session{}, notEnforced
 		}
@@ -278,6 +282,31 @@ func (r *Requests) Start(ctx context.Context, req StartRequest) (browser.Session
 	r.wake()
 
 	return s, nil
+}
+
+// staleByAll is a session's answer when every golden it tried is one no host can restore any more
+// (alloc.ErrGoldenStale, #1678), or, for a listed session, that or one no host that could run it
+// enforces its list, with one stale among them: an operator rebuilds the goldens, and no retry
+// changes it. Kept as words, never as the no room each wrapped, which a keep-alive would read as a
+// reason to try again soon. nil when any golden was tried for room alone, or none was tried.
+func staleByAll(tried []error) error {
+	stale := false
+
+	for _, err := range tried {
+		switch {
+		case errors.Is(err, alloc.ErrGoldenStale):
+			stale = true
+		case errors.Is(err, alloc.ErrNoEnforcingHost):
+		default:
+			return nil
+		}
+	}
+
+	if !stale {
+		return nil
+	}
+
+	return fmt.Errorf("%w: %s", alloc.ErrGoldenStale, errors.Join(tried...).Error())
 }
 
 // enforcedByNone is a listed session's answer when every golden it tried answered that no host that
