@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"testing"
@@ -180,5 +181,44 @@ func TestANodeSaysItRefusesItsOwnAddressOnlyWhenItHoldsOne(t *testing.T) {
 		if c == nil || !c.Runs || c.OwnAddress != tc.want {
 			t.Errorf("%s says %+v, want it to run workspaces and say %q of its own address", name, c, tc.want)
 		}
+	}
+}
+
+// gated is the simulated backend behind a suspend gate that answers err.
+type gated struct {
+	*simulated.Provider
+	err error
+}
+
+func (g gated) SuspendReady(context.Context) error { return g.err }
+
+// A NODE WHOSE HOST MAY NOT SUSPEND SAYS IT DOES NOT (#514): a backend's gate that refuses its host
+// keeps its node from saying it suspends, and one that admits it changes nothing.
+func TestANodeWhoseHostMayNotSuspendSaysItDoesNot(t *testing.T) {
+	t.Parallel()
+
+	log := slog.New(slog.DiscardHandler)
+
+	p, err := simulated.New("deployment-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// FORKING IS SAID APART BY A NODE THAT DOES NOT SUSPEND, so one whose gate refuses says it forks.
+	refused := fmt.Errorf("%w: Firecracker v1.16.1", provider.ErrSuspendUnsupported)
+	if c := NodeWorkspaceCapability(t.Context(), gated{p, refused}, log); c == nil || !c.Runs || c.Suspends ||
+		!c.Forks {
+		t.Errorf("a node whose gate refuses says %+v, want it to run and fork and not suspend", c)
+	}
+
+	// A GATE THAT COULD NOT TELL CHANGES NOTHING: a node holding generations that said it does not
+	// suspend would be refused its registration, and each suspension asks the gate again.
+	if c := NodeWorkspaceCapability(t.Context(), gated{p, errors.New("firecracker --version: timed out")}, log); c == nil ||
+		!c.Runs || !c.Suspends {
+		t.Errorf("a node whose gate could not tell says %+v, want it to suspend as before", c)
+	}
+
+	if c := NodeWorkspaceCapability(t.Context(), gated{p, nil}, log); c == nil || !c.Runs || !c.Suspends || c.Forks {
+		t.Errorf("a node whose gate admits says %+v, want it to suspend, its forking left to its suspending", c)
 	}
 }

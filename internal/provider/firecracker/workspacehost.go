@@ -1062,7 +1062,7 @@ func (p *Provider) discardGenerations(ctx context.Context, workspace, volume str
 	return nil
 }
 
-// NO SUSPEND OR RESUME YET (#514): this backend is no provider.WorkspaceSuspender, so its node
-// never says it suspends and none is ever placed here; its teardowns and its discard already
-// honour a suspension's records and disks. Resuming will mean answering RestoredReleased from
-// the jail's record, as a launch's restore is proved and released (#938).
+// THIS BACKEND SUSPENDS AND RESUMES A WORKSPACE ON THE SAME NODE (#514): SuspendWorkspace
+// (suspend.go) and ResumeWorkspace and RestoredReleased (resume.go), so its node says it
+// suspends; its teardowns and its discard honour a suspension's records and disks.
+var _ provider.WorkspaceSuspender = (*Provider)(nil)
