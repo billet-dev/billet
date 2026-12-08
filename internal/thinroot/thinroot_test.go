@@ -226,6 +226,9 @@ type fakeHost struct {
 	open   map[string]string
 	trims  []string
 	onTrim func(name string)
+	// beforeTrim runs as a discard begins, outside the host's lock, as a drive that stalls
+	// the ioctl does.
+	beforeTrim func(name string)
 	// onRemove runs as a device is removed, onDelete as an id is deleted.
 	onRemove func(name string)
 	onDelete func(id uint32)
@@ -432,6 +435,10 @@ func (h *fakeHost) run(_ context.Context, bin string, args ...string) ([]byte, e
 // be the number its name has (252:0, which the fake's dmsetup info answers), and each
 // discard is recorded as blkdiscard's arguments would have named it.
 func (h *fakeHost) discard(_ context.Context, path, want string, offset, length int64) error {
+	if h.beforeTrim != nil {
+		h.beforeTrim(strings.TrimPrefix(path, "/dev/mapper/"))
+	}
+
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
@@ -1562,9 +1569,10 @@ func TestATrimThatFailsStopsNoRemoval(t *testing.T) {
 	}
 }
 
-// A TRIM IS CUT INTO CHUNKS, EACH UNDER THE LOCK AND ONLY WHILE THE VOLUME IS STILL THE
-// ONE DISCARDED: a launch of its name between two chunks, which removes the record and
-// makes a new volume under the name, is never trimmed (#707).
+// A TRIM IS CUT INTO CHUNKS, EACH PROVED UNDER THE LOCK AND ONLY WHILE THE VOLUME IS STILL
+// THE ONE DISCARDED, AND DISCARDED WITH THE LOCK LET GO (#1502): a launch of its name between
+// two chunks, which removes the record and makes a new volume under the name, is never
+// trimmed (#707).
 func TestATrimStopsAtALaunchOfItsName(t *testing.T) {
 	t.Parallel()
 
@@ -1579,7 +1587,7 @@ func TestATrimStopsAtALaunchOfItsName(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// EACH CHUNK UNDER THE VOLUMES' LOCK, which another process cannot take meanwhile.
+	// EACH CHUNK'S DISCARD WITH THE VOLUMES' LOCK FREE, which another process can take meanwhile.
 	var unlocked []string
 
 	h.host.onTrim = func(string) {
@@ -1600,8 +1608,8 @@ func TestATrimStopsAtALaunchOfItsName(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if len(unlocked) != 0 {
-		t.Errorf("chunks were trimmed with the volumes' lock free: %v", unlocked)
+	if len(unlocked) != 5 {
+		t.Errorf("of five chunks, %d were discarded with the volumes' lock free: %v", len(unlocked), unlocked)
 	}
 
 	if len(h.host.trims) != 5 || !strings.HasPrefix(h.host.trims[4], nameA+" --offset 17179869184 --length 4294967296") {
@@ -3172,5 +3180,67 @@ func TestADiskFromNewPurgesOnADiscardPacedByTheHostsIO(t *testing.T) {
 	if !disk.autoPurge || disk.ioPressure == nil || disk.pause == nil {
 		t.Errorf("a disk from New purges on a discard %v, reads IO pressure %v, pauses %v; want all",
 			disk.autoPurge, disk.ioPressure != nil, disk.pause != nil)
+	}
+}
+
+// A TRIM'S DISCARD HOLDS NO LOCK (#1502): while a drive stalls a purge's discard, a launch of
+// another name takes the volumes' lock and is made on the pool; once the discard returns, the
+// purge finishes.
+func TestATrimsDiscardHoldsNoLock(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+
+	if _, err := h.disk.CloneRootRecording(t.Context(), generation, nameA, 0, h.recorder(nameA)); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := h.disk.DiscardRoot(t.Context(), nameA); err != nil {
+		t.Fatal(err)
+	}
+
+	started, release := make(chan struct{}), make(chan struct{})
+
+	var once sync.Once
+
+	h.host.beforeTrim = func(string) {
+		once.Do(func() {
+			close(started)
+			<-release
+		})
+	}
+
+	purged := make(chan error, 1)
+
+	go func() {
+		_, err := h.disk.PurgeTrash(t.Context())
+		purged <- err
+	}()
+
+	<-started
+
+	// WITHIN A BOUND FAR BELOW lockWait'S FIVE MINUTES: a lock held across the stalled discard
+	// would keep this launch waiting until it ran out.
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+
+	if _, err := h.disk.CloneRootRecording(ctx, generation, nameB, 0, h.recorder(nameB)); err != nil {
+		close(release)
+		t.Fatalf("a launch while a discard stalled answered %v", err)
+	}
+
+	if _, ok := h.store.recorded[nameB]; ok {
+		close(release)
+		t.Fatalf("the launch while a discard stalled was made in the store")
+	}
+
+	close(release)
+
+	if err := <-purged; err != nil {
+		t.Fatalf("the purge after its discard returned: %v", err)
+	}
+
+	if _, ok := h.registry().Lookup(nameA); ok {
+		t.Fatal("the purge did not finish the volume once its discard returned")
 	}
 }

@@ -22,27 +22,50 @@ func discardBlocks(ctx context.Context, path, want string, offset, length int64)
 		return err
 	}
 
+	f, err := openForDiscard(path, want)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+
+	return discardOpened(f, path, offset, length)
+}
+
+// openForDiscard opens path and requires the open descriptor to be the block device want
+// (major:minor), the one a discard through it reaches whatever the path names by then. An
+// open descriptor also keeps device-mapper from removing the device (#1502).
+func openForDiscard(path, want string) (*os.File, error) {
 	// NONBLOCKING, so no FIFO at the path holds the volumes' lock; the type is
 	// checked on the descriptor after.
 	f, err := os.OpenFile(path, os.O_WRONLY|syscall.O_CLOEXEC|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return fmt.Errorf("thinpool: open %s to discard its blocks: %w", path, err)
+		return nil, fmt.Errorf("thinpool: open %s to discard its blocks: %w", path, err)
 	}
-	defer func() { _ = f.Close() }()
 
 	var st syscall.Stat_t
 	if err := syscall.Fstat(int(f.Fd()), &st); err != nil {
-		return fmt.Errorf("thinpool: read the device %s opened: %w", path, err)
+		_ = f.Close()
+
+		return nil, fmt.Errorf("thinpool: read the device %s opened: %w", path, err)
 	}
 
 	if st.Mode&syscall.S_IFMT != syscall.S_IFBLK {
-		return fmt.Errorf("thinpool: %s opened no block device, so nothing is discarded", path)
+		_ = f.Close()
+
+		return nil, fmt.Errorf("thinpool: %s opened no block device, so nothing is discarded", path)
 	}
 
 	if got := numberOf(st.Rdev); got != want {
-		return fmt.Errorf("thinpool: %s opened device %s, not %s, so nothing is discarded", path, got, want)
+		_ = f.Close()
+
+		return nil, fmt.Errorf("thinpool: %s opened device %s, not %s, so nothing is discarded", path, got, want)
 	}
 
+	return f, nil
+}
+
+// discardOpened discards length bytes from offset of the block device f is open on.
+func discardOpened(f *os.File, path string, offset, length int64) error {
 	span := [2]uint64{uint64(offset), uint64(length)}
 
 	_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, f.Fd(), blkDiscard, uintptr(unsafe.Pointer(&span[0])))

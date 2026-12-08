@@ -1080,19 +1080,46 @@ func (d *Disk) purgeLock(ctx context.Context, wait bool) (func(), error) {
 func (d *Disk) trimChunk(
 	ctx context.Context, pool *thinpool.Pool, v thinpool.Volume, offset int64,
 ) (int64, bool, error) {
+	trim, next, done, err := d.prepareTrim(ctx, pool, v, offset)
+	if err != nil || trim == nil {
+		return next, done, err
+	}
+
+	// THE DISCARD WITHOUT THE VOLUMES' LOCK (#1502): the ioctl takes no context, so a drive
+	// that stalls it would hold every launch that needs the lock, those falling back to the
+	// store among them, until the kernel answered. The device was proved and opened under
+	// the lock, and held open it cannot be removed meanwhile (measured on kernel 7.0 with
+	// dmsetup 1.02.185 on 2026-12-07: a thin volume held by one write-only descriptor read
+	// open count 1, `dmsetup remove --retry` failed and left it, and once the descriptor
+	// closed it was removed): a launch of the same name finds it open and is refused, as a
+	// busy volume always was, and nothing else of the registry's touches a discarded volume
+	// but this purge.
+	if err := trim.Discard(ctx); err != nil {
+		return offset, false, err
+	}
+
+	return next, done, nil
+}
+
+// prepareTrim proves the next chunk of v's blocks and opens its device, under the volumes'
+// lock, for trimChunk to discard once the lock is let go: no chunk for a volume no longer
+// the discarded one recorded, or on a pool the disk no longer has.
+func (d *Disk) prepareTrim(
+	ctx context.Context, pool *thinpool.Pool, v thinpool.Volume, offset int64,
+) (*thinpool.Trim, int64, bool, error) {
 	unlock, err := d.lock(ctx)
 	if err != nil {
-		return offset, false, err
+		return nil, offset, false, err
 	}
 	defer unlock()
 
 	reg, err := thinpool.OpenRegistry(d.dir)
 	if err != nil {
-		return offset, false, err
+		return nil, offset, false, err
 	}
 
 	if now, ok := reg.Lookup(v.Name); !ok || !now.Discarded || now.ID != v.ID || d.pool != pool {
-		return offset, true, nil
+		return nil, offset, true, nil
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, trimBound)
@@ -1101,7 +1128,7 @@ func (d *Disk) trimChunk(
 	// THE POOL JUDGED LAST, once the device is proved closed, right before its blocks
 	// go: an observation before the wait for the count could miss a pool that filled
 	// during it.
-	return pool.DiscardFrom(ctx, v.ID, v.Name, offset, func() error { return d.beforeFreeing(ctx, pool, reg) })
+	return pool.PrepareDiscard(ctx, v.ID, v.Name, offset, func() error { return d.beforeFreeing(ctx, pool, reg) })
 }
 
 // removeDiscarded removes one discarded volume and its record, and its origin if no
