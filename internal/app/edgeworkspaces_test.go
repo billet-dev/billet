@@ -242,10 +242,10 @@ func TestTheEdgeProvesAResumeAndNotAStop(t *testing.T) {
 	refused := edgeOver(t, a, refusingAccess{err: fmt.Errorf("wrapped: %w", github.ErrNoWriteAccess)})
 	sealable(t, a)
 
-	if err := refused.Request(t.Context(), ws.ID, workspace.RequestSuspend, "octocat"); err != nil {
+	if err := refused.Suspend(t.Context(), ws.ID, "octocat", false); err != nil {
 		t.Fatalf("a suspend by an owner who lost access: %v", err)
 	}
-	if err := refused.Request(t.Context(), ws.ID, workspace.RequestDestroy, "octocat"); err != nil {
+	if err := refused.Remove(t.Context(), ws.ID, "octocat", false); err != nil {
 		t.Fatalf("a destroy by an owner who lost access: %v", err)
 	}
 

@@ -190,6 +190,13 @@ func printWorkspace(out io.Writer, ws workspace.Workspace, computes []workspace.
 		fmt.Fprintf(out, "  checkout:    %s\n", line)
 	}
 
+	if ws.Request == workspace.RequestSuspend && ws.RequestEndHolders {
+		fmt.Fprintf(out, "  suspend:     ends the processes holding its owner's home first\n")
+	}
+
+	printHolders(out, "holding its owner's home when its last suspension was refused", ws.SuspendHolders)
+	printHolders(out, "ended by its last suspension, as it asked", ws.SuspendEnded)
+
 	if ws.ForkedFrom != "" {
 		fmt.Fprintf(out, "  forked from: %s, on branch %s\n", ws.ForkedFrom, ws.Branch)
 	}
@@ -230,17 +237,55 @@ func printWorkspace(out io.Writer, ws workspace.Workspace, computes []workspace.
 	}
 }
 
+// printHolders says the processes holding a workspace's owner's home, as its guest named them, under
+// what: nothing for none. The guest's words, each held printable by the ledger's reader.
+func printHolders(out io.Writer, what string, h *workspace.Holders) {
+	if h == nil {
+		return
+	}
+
+	fmt.Fprintf(out, "  holders:     %d %s (as its guest named them):\n", h.Count(), what)
+
+	for _, one := range h.Named {
+		fmt.Fprintf(out, "    pid %d, %s, %s, %s\n", one.PID, one.User, one.Command, one.Path)
+	}
+
+	if h.More > 0 {
+		fmt.Fprintf(out, "    and %d more\n", h.More)
+	}
+}
+
 func suspend(ctx context.Context, env cli.Env, args []string) error {
 	fs := cli.NewFlagSet("billet workspaces suspend", env.Stdout)
 	cfgPath := cli.AddConfigFlag(fs)
 	by := fs.String("by", "", "who is asking, recorded with the request")
+	endHolders := fs.Bool("end-holders", false, "end the processes holding the owner's home rather than have the "+
+		"suspension refused for them")
 
-	id, err := oneID(fs, args, "billet workspaces suspend <workspace> [--by NAME]")
+	id, err := oneID(fs, args, "billet workspaces suspend <workspace> [--by NAME] [--end-holders]")
 	if err != nil {
 		return err
 	}
 
-	return request(ctx, env, *cfgPath, id, workspace.RequestSuspend, *by)
+	if !*endHolders {
+		return request(ctx, env, *cfgPath, id, workspace.RequestSuspend, *by)
+	}
+
+	a, _, closeDB, err := app.OpenOperator(ctx, *cfgPath)
+	if err != nil {
+		return err
+	}
+	defer closeDB()
+
+	if err := a.RequestSuspend(ctx, id, operatorName(*by), true); err != nil {
+		return err
+	}
+
+	fmt.Fprintf(env.Stdout, "Recorded a suspend request for workspace %s, ending the processes holding its "+
+		"owner's home first. The control plane carries it out; `billet workspaces show %s` says where it got.\n",
+		id, id)
+
+	return nil
 }
 
 func resume(ctx context.Context, env cli.Env, args []string) error {

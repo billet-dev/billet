@@ -167,8 +167,8 @@ func (e *edgeWorkspaces) SetCheckoutBranch(ctx context.Context, id, branch strin
 	return e.a.SetCheckoutBranch(ctx, id, branch)
 }
 
-func (e *edgeWorkspaces) Request(ctx context.Context, id string, req workspace.Request, by string) error {
-	return workspaceRefusal(e.req.Request(ctx, id, req, by), "")
+func (e *edgeWorkspaces) Suspend(ctx context.Context, id, by string, endHolders bool) error {
+	return workspaceRefusal(e.req.Suspend(ctx, id, by, endHolders), "")
 }
 
 func (e *edgeWorkspaces) Remove(ctx context.Context, id, by string, guarded bool) error {

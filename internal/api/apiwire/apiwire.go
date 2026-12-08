@@ -80,6 +80,14 @@ type WorkspaceResponse struct {
 	// (#1039). False for a removal asked with discard, or of a workspace with nothing to
 	// lose.
 	RemovalGuarded bool `json:"removal_guarded"`
+	// SuspendEndHolders says the suspend Request names ends the processes holding its owner's home
+	// rather than be refused for them (#514 (d)). False beside any other request.
+	SuspendEndHolders bool `json:"suspend_end_holders"`
+	// SuspendHolders are the processes holding its owner's home its last suspension was refused
+	// for, and SuspendEnded those its last suspension ended at its owner's asking, whether it was
+	// then carried out or undone (#514 (d)): THE GUEST'S WORDS, as it named them, null for none.
+	SuspendHolders *WorkspaceHolders `json:"suspend_holders"`
+	SuspendEnded   *WorkspaceHolders `json:"suspend_ended"`
 	// Ref is the ref its checkout was asked to be cloned at, empty for the repository's
 	// default branch; Clone is what became of that clone (pending, cloned or refused,
 	// empty when none was asked, as for a fork), and CloneRefusal why a refused one was,
@@ -413,6 +421,28 @@ type CreateWorkspaceRequest struct {
 	// PermissionMode is how the agent asks for a tool's permission while it runs the task:
 	// auto (the default), acceptEdits or bypassPermissions; only beside Prompt.
 	PermissionMode string `json:"permission_mode,omitempty"`
+}
+
+// SuspendWorkspaceRequest asks for a suspend; a suspend with no body is one with none of it.
+type SuspendWorkspaceRequest struct {
+	// EndHolders ends the processes holding the workspace's home rather than have the suspension
+	// refused for them (#514 (d)).
+	EndHolders bool `json:"end_holders,omitempty"`
+}
+
+// WorkspaceHolders are the processes holding a workspace's owner's home as its guest named them,
+// at most eight, and how many more it counted: the guest's words (#514 (d)).
+type WorkspaceHolders struct {
+	Named []WorkspaceHolder `json:"named"`
+	More  int               `json:"more"`
+}
+
+// WorkspaceHolder is one process holding a workspace's owner's home, as its guest named it.
+type WorkspaceHolder struct {
+	PID     int    `json:"pid"`
+	User    string `json:"user"`
+	Command string `json:"command"`
+	Path    string `json:"path"`
 }
 
 // ForkWorkspaceRequest asks for a fork of a running workspace.

@@ -231,3 +231,37 @@ func TestAHomeThatPersistsNothingIsSaidOnlyOnTheWireThatCarriesIt(t *testing.T) 
 		t.Errorf("at the persisted directories' wire answered %+v (%s), want it said", at.Workspace, at.Error)
 	}
 }
+
+// holdingCompute answers every workspace command as a suspend aborted, naming holders.
+type holdingCompute struct{ workspaceCompute }
+
+func (h *holdingCompute) WorkspaceCommand(context.Context, nodeapi.CommandKind, nodeapi.WorkspaceCommand,
+	bool,
+) nodeapi.CommandResult {
+	named := []nodeapi.WorkspaceHolder{{PID: 41, User: "runner", Command: "vim", Path: "/home/x"}}
+
+	return nodeapi.CommandResult{Error: "the suspend failed and the workspace runs on: 1 processes hold its home",
+		Workspace: &nodeapi.WorkspaceResult{Aborted: true, Holders: &nodeapi.WorkspaceHolders{Named: named},
+			EndedHolders: &nodeapi.WorkspaceHolders{Named: named}}}
+}
+
+// THE HOLDERS OF A HOME ARE NAMED ONLY ON THE WIRE THAT CARRIES THEM (#514 (d)): a plane below it would
+// refuse the whole answer, so it hears only the error, which counts them; at it, the holders.
+func TestAHomesHoldersAreNamedOnlyOnTheWireThatCarriesThem(t *testing.T) {
+	t.Parallel()
+
+	cmd := nodeapi.Command{ID: "s1", Kind: nodeapi.CommandWorkspaceSuspend,
+		Workspace: &nodeapi.WorkspaceCommand{Compute: strings.Repeat("a", 32)}}
+
+	below := execute(t.Context(), &holdingCompute{}, cmd, false, nodeapi.VersionSuspendHolders-1)
+	if below.Workspace == nil || !below.Workspace.Aborted || below.Workspace.Holders != nil ||
+		below.Workspace.EndedHolders != nil || !strings.Contains(below.Error, "1 processes hold") {
+		t.Errorf("below the holders' wire answered %+v (%s), want aborted with the count alone", below.Workspace,
+			below.Error)
+	}
+
+	at := execute(t.Context(), &holdingCompute{}, cmd, false, nodeapi.VersionSuspendHolders)
+	if at.Workspace == nil || at.Workspace.Holders == nil || at.Workspace.EndedHolders == nil {
+		t.Errorf("at the holders' wire answered %+v, want the holders", at.Workspace)
+	}
+}
