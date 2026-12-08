@@ -1216,6 +1216,13 @@
           "finished_at": {
             "type": "string"
           },
+          "head_branch": {
+            "type": "string"
+          },
+          "head_sha": {
+            "description": "HeadSHA and HeadBranch are the commit and the branch GitHub records the run at; empty until recorded.",
+            "type": "string"
+          },
           "job_name": {
             "type": "string"
           },
@@ -1311,6 +1318,8 @@
           "conclusion",
           "disruption",
           "finished_at",
+          "head_branch",
+          "head_sha",
           "job_name",
           "lease",
           "memory_bytes",

@@ -1124,6 +1124,9 @@ export interface components {
             conclusion: string;
             disruption: string;
             finished_at: string;
+            head_branch: string;
+            /** @description HeadSHA and HeadBranch are the commit and the branch GitHub records the run at; empty until recorded. */
+            head_sha: string;
             job_name: string;
             lease: string;
             /**
