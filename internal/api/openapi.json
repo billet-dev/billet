@@ -3102,6 +3102,17 @@
         ],
         "type": "object"
       },
+      "apiwire.SuspendWorkspaceRequest": {
+        "additionalProperties": false,
+        "description": "SuspendWorkspaceRequest asks for a suspend; a suspend with no body is one with none of it.",
+        "properties": {
+          "end_holders": {
+            "description": "EndHolders ends the processes holding the workspace's home rather than have the suspension refused for them (#514 (d)).",
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
       "apiwire.WaitingTask": {
         "additionalProperties": false,
         "description": "WaitingTask is a task an MCP client asked for a workspace's agent, not yet asked of it (#1623): its words, the name the client gave itself (its own claim, never verified), when it asked, and whether it waits for its owner or is being delivered. A task its owner confirms on a creating workspace rides its first launch and is continued after a crash; one confirmed on a running workspace is its agent's next turn, and is not.",
@@ -3132,6 +3143,56 @@
           "permission_mode",
           "prompt",
           "state"
+        ],
+        "type": "object"
+      },
+      "apiwire.WorkspaceHolder": {
+        "additionalProperties": false,
+        "description": "WorkspaceHolder is one process holding a workspace's owner's home, as its guest named it.",
+        "properties": {
+          "command": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "pid": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "user": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "command",
+          "path",
+          "pid",
+          "user"
+        ],
+        "type": "object"
+      },
+      "apiwire.WorkspaceHolders": {
+        "additionalProperties": false,
+        "description": "WorkspaceHolders are the processes holding a workspace's owner's home as its guest named them, at most eight, and how many more it counted: the guest's words (#514 (d)).",
+        "properties": {
+          "more": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "named": {
+            "items": {
+              "$ref": "#/components/schemas/apiwire.WorkspaceHolder"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "more",
+          "named"
         ],
         "type": "object"
       },
@@ -3332,6 +3393,31 @@
             "description": "Storage says what a destroyed workspace's checkout was settled on: discarded, none ever made, or the discard not performed because its store was acknowledged lost; empty for one not destroyed, or destroyed before it was recorded.",
             "type": "string"
           },
+          "suspend_end_holders": {
+            "description": "SuspendEndHolders says the suspend Request names ends the processes holding its owner's home rather than be refused for them (#514 (d)). False beside any other request.",
+            "type": "boolean"
+          },
+          "suspend_ended": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/apiwire.WorkspaceHolders"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "suspend_holders": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/apiwire.WorkspaceHolders"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "SuspendHolders are the processes holding its owner's home its last suspension was refused for, and SuspendEnded those its last suspension ended at its owner's asking, whether it was then carried out or undone (#514 (d)): THE GUEST'S WORDS, as it named them, null for none."
+          },
           "token_refusal": {
             "description": "TokenRefusal says why its running VMM has no repository token, so a push from it fails: GitHub refused its owner, or nothing can prove them (#1001). Empty when none was refused.",
             "type": "string"
@@ -3383,6 +3469,9 @@
           "secrets_refusal",
           "state",
           "storage",
+          "suspend_end_holders",
+          "suspend_ended",
+          "suspend_holders",
           "token_refusal",
           "updated_at"
         ],
@@ -11049,6 +11138,16 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/apiwire.SuspendWorkspaceRequest"
+              }
+            }
+          },
+          "required": false
+        },
         "responses": {
           "202": {
             "content": {
@@ -11058,7 +11157,7 @@
                 }
               }
             },
-            "description": "Record a request to suspend one of the caller's workspaces"
+            "description": "Record a request to suspend one of the caller's workspaces; with end_holders, the processes holding its home are ended rather than the suspension refused for them"
           },
           "400": {
             "content": {
@@ -11141,7 +11240,7 @@
             "description": "who the caller is, what they may see, or what they asked for could not be read just now"
           }
         },
-        "summary": "Record a request to suspend one of the caller's workspaces"
+        "summary": "Record a request to suspend one of the caller's workspaces; with end_holders, the processes holding its home are ended rather than the suspension refused for them"
       }
     },
     "/api/v1/workspaces/{id}/tasks/{task}/confirm": {

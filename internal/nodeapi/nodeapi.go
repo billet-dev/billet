@@ -188,7 +188,7 @@ const (
 	MinVersion = 12
 
 	// Version is the newest wire this build speaks, and the one it prefers.
-	Version = 99
+	Version = 100
 
 	// VersionNodeRelease is the version from which a registration names the
 	// node's release.
@@ -1322,6 +1322,19 @@ const (
 	// the field and so the node; a first registration says none, and the node registers
 	// again once its plane's wire is known. MinVersion does not move.
 	VersionGuestContract = 99
+
+	// VersionSuspendHolders is the version from which a suspend may ask its node to end the
+	// processes holding its owner's home rather than be refused for them (WorkspaceCommand.
+	// EndHolders, #514 (d)), and from which a suspend's answer names the holders its guest refused
+	// it for and those it ended (WorkspaceResult.Holders and EndedHolders), the guest's words.
+	//
+	// REFUSED one way, REPORTED the other: a node below it would read a suspend asking to end the
+	// holders as one that does not, and its guest would refuse it, so the plane sends that suspend
+	// only to a process at it (alloc.SuspendHoldersWireVersion) and refuses it otherwise; and a node
+	// sends the holders only on a registration that negotiated it, a plane below it refusing the
+	// whole answer, so below it the plane hears only how many held the home, in its error.
+	// MinVersion does not move.
+	VersionSuspendHolders = 100
 )
 
 // UpgradeClaimEvery is how often a node reports its host's upgrade claim: often

@@ -592,6 +592,13 @@
       ansible.builtin.import_tasks: needrestart.yml
       when: not billet_retirement_node_ordinary | bool
 
+    # BEFORE THE NODE STARTS ANY GUEST, and on every converge, so a rule changed by a
+    # release is read again and applied to the devices it names (#1719). Not on the
+    # retained route, whose writes are admitted one destination at a time.
+    - name: Keep the host's udev from reading what guests write
+      ansible.builtin.import_tasks: guest-disks.yml
+      when: not billet_retirement_node_ordinary | bool
+
     # BEFORE ANYTHING BELOW STOPS THE NODE, and never on the retained route, whose
     # writes are admitted one destination at a time.
     - name: Fetch the registry mirrors' release

@@ -153,9 +153,11 @@ func baseRoutes() []Route {
 			Refusals: []int{http.StatusNotFound, http.StatusConflict, http.StatusNotImplemented,
 				http.StatusTooManyRequests}},
 		{Method: http.MethodPost, Pattern: "/api/v1/workspaces/{id}/suspend", OperationID: "suspendWorkspace",
-			Summary: "Record a request to suspend one of the caller's workspaces", Response: WorkspaceResponse{},
-			PathParameter: "id", Status: http.StatusAccepted,
-			Refusals: []int{http.StatusNotFound, http.StatusConflict, http.StatusNotImplemented,
+			Summary: "Record a request to suspend one of the caller's workspaces; with end_holders, the processes " +
+				"holding its home are ended rather than the suspension refused for them",
+			Response: WorkspaceResponse{}, PathParameter: "id", Status: http.StatusAccepted,
+			Request: SuspendWorkspaceRequest{}, RequestOptional: true,
+			Refusals: []int{http.StatusBadRequest, http.StatusNotFound, http.StatusConflict, http.StatusNotImplemented,
 				http.StatusTooManyRequests}},
 		{Method: http.MethodPost, Pattern: "/api/v1/workspaces/{id}/resume", OperationID: "resumeWorkspace",
 			Summary:  "Record a request to resume one of the caller's suspended workspaces",
@@ -503,7 +505,7 @@ func (a *API) routes(grant *webauth.Grant, handle func(string, func(http.Respons
 	handle("GET /api/v1/workspaces/{id}", person(on(a.getWorkspace)))
 	handle("DELETE /api/v1/workspaces/{id}", person(on(a.removeWorkspace)))
 	handle("POST /api/v1/workspaces/{id}/fork", person(on(a.forkWorkspace)))
-	handle("POST /api/v1/workspaces/{id}/suspend", person(on(a.requestWorkspace(ops.Suspend))))
+	handle("POST /api/v1/workspaces/{id}/suspend", person(on(a.suspendWorkspace)))
 	handle("POST /api/v1/workspaces/{id}/resume", person(on(a.requestWorkspace(ops.Resume))))
 	handle("POST /api/v1/workspaces/{id}/agent/start", person(on(a.startAgent)))
 	handle("POST /api/v1/workspaces/{id}/agent/task", person(on(a.giveTask)))

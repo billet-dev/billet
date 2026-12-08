@@ -598,3 +598,56 @@ func (p *Provider) discardGenerationFiles(workspace, generation string) error {
 func isNotEmpty(err error) bool {
 	return errors.Is(err, unix.ENOTEMPTY) || errors.Is(err, unix.EEXIST)
 }
+
+// generationEndedFile is where a generation keeps the holders of its owner's home its suspension
+// ended at its asking (#514 (d)), apart from its record, whose strict reader an earlier billet holds
+// to the fields it knew: a node rolled back reads the record it wrote, and only this goes unread.
+const generationEndedFile = "ended.json"
+
+// maxEndedFile bounds ended.json's read: eight holders, each three names of workspace.MaxHolderName
+// bytes that JSON may write six bytes a byte, and their pids and keys, well within.
+const maxEndedFile = 64 << 10
+
+// writeGenerationEnded keeps ended in workspace's generation's directory, durably, before its record
+// is written, so a suspension asked again after its record answers them too.
+func (p *Provider) writeGenerationEnded(workspace, generation string, ended homeHolders) error {
+	dir, err := p.generationDir(workspace, generation)
+	if err != nil {
+		return err
+	}
+
+	raw, err := ended.Encode()
+	if err != nil {
+		return fmt.Errorf("firecracker: generation %s's ended holders: %w", generation, err)
+	}
+
+	_, err = (durablefile.Installer{}).Install(dir, generationEndedFile, 0o600, func(w io.Writer) error {
+		_, err := io.WriteString(w, raw)
+
+		return err
+	})
+
+	return err
+}
+
+// generationEnded is the holders workspace's generation's suspension ended, nil for none, or for a
+// file that cannot be read whole: the guest's words, which decide nothing, so one unread is none
+// answered.
+func (p *Provider) generationEnded(workspace, generation string) *homeHolders {
+	dir, err := p.generationDir(workspace, generation)
+	if err != nil {
+		return nil
+	}
+
+	raw, err := regularfile.ReadFile(filepath.Join(dir, generationEndedFile), maxEndedFile, regularfile.Options{NoFollow: true})
+	if err != nil {
+		return nil
+	}
+
+	h, err := decodeHomeHolders(string(raw))
+	if err != nil || h.Empty() {
+		return nil
+	}
+
+	return &h
+}

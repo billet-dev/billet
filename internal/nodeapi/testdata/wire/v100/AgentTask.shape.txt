@@ -1,0 +1,4 @@
+AgentTask.prompt string
+AgentTask.mode string
+AgentTask.interrupt tag omitempty
+AgentTask.interrupt bool

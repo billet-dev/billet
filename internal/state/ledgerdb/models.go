@@ -586,6 +586,9 @@ type Workspace struct {
 	ResumeHome          string
 	HomeUnsettled       string
 	HomePersistRefusal  string
+	RequestEndHolders   int64
+	SuspendHolders      string
+	SuspendEndedHolders string
 }
 
 type WorkspaceCompute struct {
@@ -643,6 +646,7 @@ type WorkspaceGeneration struct {
 	CompletedAt   string
 	ClaimedAt     string
 	Detail        string
+	EndedHolders  string
 }
 
 type WorkspaceSchedule struct {
