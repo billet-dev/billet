@@ -13,9 +13,10 @@
   gather_facts: false
   vars:
     billet_gate_cases:
-      # BILLET'S ANSWER DECIDES WHENEVER IT GIVES ONE, whatever the link or the role's look says.
+      # WITH RECORDS, ONLY BILLET'S CLEAR GOES ON, whatever the link says; without any, nothing is
+      # asked, so an answer billet would give a configuration it refuses never holds a host.
       - {name: clear, linked: old, records: entry, answer: clear, asked: true, fails: false}
-      - {name: clear-with-no-directory, linked: old, records: none, answer: none, asked: true, fails: false}
+      - {name: clear-with-no-directory, linked: old, records: none, answer: none, asked: false, fails: false}
       - {name: first-link-clear, linked: absent, records: entry, answer: clear, asked: true, fails: false}
       - name: stranded
         linked: old
@@ -29,17 +30,18 @@
       - {name: linked-but-not-restarted, linked: current, records: entry, answer: stranded, asked: true, fails: true, says: "captured under another Firecracker build"}
       - {name: stranded-allowed, linked: old, records: entry, answer: stranded, allow: true, asked: true, fails: false, reports: true}
       - {name: unknown, linked: old, records: entry, answer: unknown, asked: true, fails: true, says: "record is not one billet writes"}
-      - {name: unknown-whatever-the-look, linked: old, records: none, answer: unknown, asked: true, fails: true, says: "record is not one billet writes"}
-      # WITHOUT BILLET'S ANSWER THE ROLE'S OWN LOOK DECIDES: none or empty goes on, anything else holds.
-      - {name: older-billet-no-directory, linked: old, records: none, answer: older, asked: true, fails: false}
-      - {name: older-billet-empty-directory, linked: old, records: empty, answer: older, asked: true, fails: false}
+      - {name: unknown-asked-of-nothing, linked: old, records: none, answer: unknown, asked: false, fails: false}
+      # NO RECORDS BY THE ROLE'S OWN LOOK (none or empty) GOES ON AND ASKS NOTHING; anything else
+      # that is not billet's clear holds.
+      - {name: older-billet-no-directory, linked: old, records: none, answer: older, asked: false, fails: false}
+      - {name: older-billet-empty-directory, linked: old, records: empty, answer: older, asked: false, fails: false}
       - {name: older-billet, linked: old, records: entry, answer: older, asked: true, fails: true, says: "predates `billet node suspensions`"}
       - {name: not-billets, linked: old, records: entry, answer: garbage, asked: true, fails: true, says: "billet gave no answer it writes"}
-      - {name: not-billets-no-directory, linked: old, records: none, answer: garbage, asked: true, fails: false}
+      - {name: not-billets-no-directory, linked: old, records: none, answer: garbage, asked: false, fails: false}
       - {name: another-schema, linked: old, records: entry, answer: schema2, asked: true, fails: true, says: "billet gave no answer it writes"}
       - {name: clear-but-failed, linked: old, records: entry, answer: clearfailed, asked: true, fails: true, says: "billet gave no answer it writes: it failed"}
       - {name: timed-out, linked: old, records: entry, answer: timeout, asked: true, fails: true, says: "did not answer within 180 seconds"}
-      - {name: timed-out-no-directory, linked: old, records: none, answer: timeout, asked: true, fails: false}
+      - {name: timed-out-no-directory, linked: old, records: none, answer: timeout, asked: false, fails: false}
       - {name: half-an-answer-allowed, linked: old, records: entry, answer: half, allow: true, asked: true, fails: false, reports: true}
       - {name: no-answerer, linked: old, records: entry, answer: clear, answerer: false, asked: false, fails: true, says: "no billet executable answers"}
       - {name: no-answerer-no-directory, linked: old, records: none, answer: clear, answerer: false, asked: false, fails: false}
