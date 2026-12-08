@@ -11,44 +11,58 @@ import (
 	"github.com/junioryono/billet/internal/config"
 )
 
-// A FIRECRACKER NODE SAYS AT ITS START, AT ERROR LEVEL, A RULE THAT LACKS A SHIPPED LINE,
-// AND EXPORTS HOW MANY IT LACKS (#1719): 0 for the shipped rule, every line for none; a node
-// that is not Firecracker's says and exports nothing; a rule that could not be read is a
-// warning and a read that fails, never 0.
-func TestANodeSaysAndExportsItsGuestDisksRule(t *testing.T) {
+// guestDisksFiles are both shipped rules, each searched at one path of dir.
+func guestDisksFiles(dir string) []deploy.GuestDisksRuleFile {
+	files := deploy.GuestDisksRuleFiles()
+	for i := range files {
+		files[i].Search = []string{filepath.Join(dir, files[i].Name)}
+	}
+
+	return files
+}
+
+// A FIRECRACKER NODE SAYS AT ITS START, AT ERROR LEVEL, A RULE THAT IS NOT THE SHIPPED ONE,
+// AND EXPORTS HOW FAR BOTH RULES ARE FROM IT (#1719): 0 for the shipped rules; the 12 rule
+// missing counts; a node that is not Firecracker's says and exports nothing; a rule that
+// could not be read is a warning and a read that fails, never 0.
+func TestANodeSaysAndExportsItsGuestDisksRules(t *testing.T) {
 	t.Parallel()
 
-	shipped := len(deploy.GuestDisksRuleLines(deploy.GuestDisksRules))
-	dir := t.TempDir()
-	whole := filepath.Join(dir, "whole")
-	if err := os.WriteFile(whole, []byte(deploy.GuestDisksRules), 0o644); err != nil {
+	whole, dmMissing, unreadable := t.TempDir(), t.TempDir(), t.TempDir()
+	for _, dir := range []string{whole, dmMissing, unreadable} {
+		if err := os.WriteFile(filepath.Join(dir, "59-billet-guest-disks.rules"), []byte(deploy.GuestDisksRules), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(whole, "12-billet-guest-disks-dm.rules"), []byte(deploy.GuestDisksDMRules), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	unreadable := filepath.Join(dir, "unreadable")
-	if err := os.Mkdir(unreadable, 0o755); err != nil {
+	if err := os.Mkdir(filepath.Join(unreadable, "12-billet-guest-disks-dm.rules"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	dmLines := len(deploy.GuestDisksRuleLines(deploy.GuestDisksDMRules))
 	firecracker := &config.Config{Node: &config.NodeConfig{Provider: config.ProviderFirecracker}}
 	docker := &config.Config{Node: &config.NodeConfig{Provider: config.ProviderDocker}}
 
 	for name, tc := range map[string]struct {
 		cfg    *config.Config
-		paths  []string
+		dir    string
 		value  float64
 		none   bool
 		failed bool
 		log    string
 	}{
-		"the shipped rule":         {firecracker, []string{whole}, 0, false, false, ""},
-		"no rule":                  {firecracker, []string{filepath.Join(dir, "missing")}, float64(shipped), false, false, "ERROR this host's udev reads"},
-		"a rule unread":            {firecracker, []string{unreadable}, 0, true, true, "WARN could not tell"},
-		"a node not Firecracker's": {docker, []string{filepath.Join(dir, "missing")}, 0, true, false, ""},
+		"the shipped rules":        {firecracker, whole, 0, false, false, ""},
+		"the 12 rule missing":      {firecracker, dmMissing, float64(dmLines), false, false, "ERROR this host's udev may read"},
+		"a rule unread":            {firecracker, unreadable, 0, true, true, "WARN could not tell"},
+		"a node not Firecracker's": {docker, dmMissing, 0, true, false, ""},
 	} {
-		snapshot, err := guestDisksSnapshot(tc.cfg, tc.paths)
+		files := guestDisksFiles(tc.dir)
+		snapshot, err := guestDisksSnapshot(tc.cfg, files)
 		if (err != nil) != tc.failed {
 			t.Errorf("%s: the read answered %v, want a failure: %v", name, err, tc.failed)
 		}
-		samples, ok := snapshot[familyNodeGuestDisksRuleMissing]
+		samples, ok := snapshot[familyNodeGuestDisksRuleDifferences]
 		switch {
 		case tc.none && ok:
 			t.Errorf("%s: exported %v, want nothing", name, samples)
@@ -57,18 +71,19 @@ func TestANodeSaysAndExportsItsGuestDisksRule(t *testing.T) {
 		}
 
 		logs := &logLines{}
-		logGuestDisksRule(tc.cfg, slog.New(logs), tc.paths)
+		logGuestDisksRules(tc.cfg, slog.New(logs), files)
 		switch {
 		case tc.log == "" && len(logs.lines) != 0:
 			t.Errorf("%s: logged %v, want nothing", name, logs.lines)
-		case tc.log != "" && !strings.Contains(logs.find(tc.log), "rule="):
-			t.Errorf("%s: logged %v, want %q naming the rule", name, logs.lines, tc.log)
+		case tc.log != "" && !strings.Contains(logs.find(tc.log), "rule=12-billet-guest-disks-dm.rules"):
+			t.Errorf("%s: logged %v, want %q naming the 12 rule", name, logs.lines, tc.log)
 		}
 	}
 }
 
-// THE NODE SAYS IT AT THE START OF ITS RUN, before anything else touches the host.
-func TestTheNodeSaysItsGuestDisksRuleAtItsStart(t *testing.T) {
+// THE NODE SAYS IT AT THE START OF ITS RUN, unconditionally, before anything else touches
+// the host.
+func TestTheNodeSaysItsGuestDisksRulesAtItsStart(t *testing.T) {
 	t.Parallel()
 
 	src, err := os.ReadFile("node.go")
@@ -77,9 +92,10 @@ func TestTheNodeSaysItsGuestDisksRuleAtItsStart(t *testing.T) {
 	}
 	body := string(src)
 	run := strings.Index(body, "func (n *Node) Run(")
-	call := strings.Index(body, "logGuestDisksRule(cfg, slog.Default(), guestDisksRulePaths)")
+	call := strings.Index(body, "\n\tlogGuestDisksRules(cfg, slog.Default(), deploy.GuestDisksRuleFiles())\n")
 	next := strings.Index(body, "handOver, err := cfg.Node.HandsOverOnStop()")
 	if run < 0 || call < run || next < call {
-		t.Fatalf("Node.Run does not say its guest-disks rule first (run %d, call %d, next %d)", run, call, next)
+		t.Fatalf("Node.Run does not say its guest-disks rules first, at its top level (run %d, call %d, next %d)",
+			run, call, next)
 	}
 }

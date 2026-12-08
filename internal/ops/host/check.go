@@ -685,7 +685,7 @@ func runCheck(ctx context.Context, env cli.Env, opts checkOptions) (checkReport,
 		if cfg.Node.Provider == config.ProviderFirecracker && cfg.Node.EBSS3 != nil {
 			// WHAT THE HOST KEEPS OF ITS CACHE VOLUMES reads no network, so maintenance
 			// skips none of it.
-			if err := checkMetalLocal(env, cfg, guestDisksRulePaths); err != nil {
+			if err := checkMetalLocal(cfg); err != nil {
 				return report, errors.Join(cacheFailure, err)
 			}
 			if !skipNetworkProbes {
@@ -701,7 +701,11 @@ func runCheck(ctx context.Context, env cli.Env, opts checkOptions) (checkReport,
 		// of output acts on the first thing it names, and the shared fault is the more
 		// useful one to name first.
 		if cfg.Node.Provider == config.ProviderFirecracker && cfg.Node.Firecracker != nil {
-			if err := checkFirecrackerHost(ctx, env, cfg); err != nil {
+			// WHAT GUESTS WRITE TO BILLET'S DISKS STAYS OUT OF THE HOST'S STORAGE TOOLS (#1719),
+			// judged beside the host's other checks so neither hides the other, and said
+			// rather than failed in the upgrade's probe, which a rollout cannot satisfy.
+			disksErr := checkGuestDisks(env, thisGuestDisksHost(), opts.maintenanceProbe)
+			if err := errors.Join(disksErr, checkFirecrackerHost(ctx, env, cfg)); err != nil {
 				return report, errors.Join(cacheFailure, err)
 			}
 			// REPORTED, NEVER FATAL: a stale image is maintenance information, and

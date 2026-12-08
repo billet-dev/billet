@@ -656,14 +656,6 @@ func checkFirecrackerHost(ctx context.Context, env cli.Env, cfg *config.Config, 
 		return err
 	}
 
-	// WHAT GUESTS WRITE TO BILLET'S DISKS STAYS OUT OF THE HOST'S STORAGE TOOLS (#1719): its
-	// RBD devices, and its root pool's volumes where it has one.
-	if err := checkGuestDisksRule(env, guestDisksRulePaths); err != nil {
-		return err
-	}
-	reportGuestNameableMounts(env, "/etc/fstab")
-	reportHostLVMScans(env)
-
 	return checkRootPool(ctx, env, cfg, thinpool.Exec, isRoot(), hostRootPoolOps)
 }
 
