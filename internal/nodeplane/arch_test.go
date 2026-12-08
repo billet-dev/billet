@@ -47,7 +47,7 @@ func TestArchitecturesAreRecordedOnlyFromTheWireThatCarriesThem(t *testing.T) {
 }
 
 // AND A REPORT PLACEMENT COULD BE MISLED BY IS REFUSED PERMANENTLY, before the
-// ledger, whose errors the node would retry as an outage forever.
+// registration begins and the ledger is asked.
 func TestAnArchitectureReportPlacementCouldBeMisledByIsRefusedBeforeTheLedger(t *testing.T) {
 	t.Parallel()
 

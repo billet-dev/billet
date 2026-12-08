@@ -169,7 +169,8 @@ var (
 	// ErrRegistrationContradicts means a node's registration says what its own backend never
 	// does, or what cannot be true of itself: a node whose guests run elsewhere (lambda-microvm)
 	// running, suspending or forking workspaces, or holding its purchases to a reading of a host
-	// its guests do not run on; a provider billet does not implement; no cores or no memory; a
+	// its guests do not run on; no name or no provider; a provider billet does not implement (a
+	// node newer than its plane says it again until the plane is upgraded); no cores or no memory; a
 	// wire tuple no build has; a shape catalogue its backend refuses or never buys; a CodeBuild
 	// fleet or registration path from another backend, or one that is not one; architectures its
 	// backend cannot run (#1727). The same node and configuration say it again, so it is a
@@ -2493,7 +2494,7 @@ func checkWireTuple(name string, reg NodeRegistration) error {
 
 	if reg.WireMin <= 0 || reg.WireVersion < reg.WireMin || reg.WireMax < reg.WireVersion {
 		return fmt.Errorf(
-			"alloc: node %s reported protocol minimum %d, negotiated %d and newest %d; "+
+			"node %s reported protocol minimum %d, negotiated %d and newest %d; "+
 				"those cannot all be true of one build, and `billet status` decides from "+
 				"them whether an old protocol is safe to stop supporting",
 			name, reg.WireMin, reg.WireVersion, reg.WireMax)
@@ -2543,8 +2544,8 @@ func (a *Allocator) RegisterNode(ctx context.Context, reg NodeRegistration) (int
 	if !kind.Valid() {
 		return 0, refuse("node %s registered provider %q, which this billet does not "+
 			"implement; placement, shape accounting and the host-contribution rules are all "+
-			"decided from it, so a name billet cannot classify is refused rather than guessed at",
-			name, kind)
+			"decided from it, so a name billet cannot classify is refused rather than guessed at; if that "+
+			"node runs a newer billet, upgrade this control plane first", name, kind)
 	}
 
 	// A CONTRIBUTION OF NOTHING FAILS NOWHERE ELSE, which is why it fails here: a node
@@ -2670,7 +2671,7 @@ func (a *Allocator) RegisterNode(ctx context.Context, reg NodeRegistration) (int
 	// RE-APPLIED HERE BECAUSE THIS IS EXPORTED, as the shapes are: placement
 	// matches the list as written.
 	if err := config.CheckNodeArchitectures(kind, reg.Architectures, shapes); err != nil {
-		return 0, fmt.Errorf("%w: node %s: %w", ErrRegistrationContradicts, name, err)
+		return 0, refuse("node %s: %w", name, err)
 	}
 
 	var epoch int64
