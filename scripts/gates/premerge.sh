@@ -14,9 +14,8 @@
 #   - no-mutants, fmt-check.sh, build.sh and cross.sh (every platform a node runs on);
 #   - go vet ./... for darwin/arm64 and linux/amd64, and go mod tidy -diff;
 #   - scripts/verify-changed.sh against BASE: the changed packages' tests, vet and
-#     lint, and everything else the check while working selects, the
-#     timing-sensitive packages under the heavy lock (BUT ITS TIMING-SENSITIVE
-#     PACKAGES UNDER IT, below);
+#     lint, and everything else the check while working selects, its
+#     timing-sensitive packages last and under the heavy lock (below);
 #   - lint.sh (golangci-lint over the module, for the host and each of darwin/arm64
 #     and linux/amd64 it is not) and lint-custom.sh (billetlint -forksafe
 #     -parallelshared -rawsql ./... for darwin/arm64 and linux/amd64, and the
@@ -76,6 +75,9 @@ here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
 # THIS CHECKOUT'S GIT AND NO OTHER: an inherited repository, index or work tree would
 # point every git call below, and every test, somewhere else.
 unset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY
+# AND THE HEAVY LOCK ONLY AS THIS RUN NAMES IT: a VERIFY_HEAVY_LOCK of the caller's would
+# otherwise reach verify past an empty PREMERGE_HEAVY_LOCK.
+unset VERIFY_HEAVY_LOCK VERIFY_HEAVY_WAIT
 
 say() {
 	printf 'premerge: %s\n' "$*"

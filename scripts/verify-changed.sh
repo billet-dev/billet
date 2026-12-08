@@ -190,14 +190,16 @@ fail() {
 # of scripts/verify-heavy.tsv is a package's directory, a tab and why it is there. A
 # list that cannot be read leaves them tested with the rest and fails the run, since
 # what was tested outside the lock is not what was asked.
+# READ ONCE, AND NO TEST INHERITS THEM: scripts' own tests run this script again, in
+# fixtures with no list of their own.
 heavy_lock=${VERIFY_HEAVY_LOCK-}
+heavy_wait=${VERIFY_HEAVY_WAIT:-1800}
+unset VERIFY_HEAVY_LOCK VERIFY_HEAVY_WAIT
 heavy_list=scripts/verify-heavy.tsv
 heavy_dirs=()
 heavy_pkgs=()
-heavy_wait=
 read_heavy_list() {
 	local text line
-	heavy_wait=${VERIFY_HEAVY_WAIT:-1800}
 	case "$heavy_wait" in
 	'' | *[!0-9]* | ??????????*)
 		say "VERIFY_HEAVY_WAIT is a number of seconds, at most nine digits: $heavy_wait"
@@ -214,7 +216,7 @@ read_heavy_list() {
 	fi
 	if ! text=$(awk -F '\t' '
 		/^[ \t]*(#|$)/ { next }
-		NF != 2 || $1 == "" || $2 == "" || $1 ~ /^(\.|\/)|\/$/ { print "line " FNR " is not a package directory, a tab and a reason" > "/dev/stderr"; bad = 1; next }
+		NF != 2 || $1 == "" || $2 ~ /^ *$/ || $1 ~ /^(\.|\/)|\/$| |\/\/|\/\.\.?(\/|$)/ { print "line " FNR " is not a package directory, a tab and a reason" > "/dev/stderr"; bad = 1; next }
 		{ print $1 }
 		END { exit bad }' "$heavy_list"); then
 		say "$heavy_list could not be read, so which changed packages are timing-sensitive is not known"
@@ -231,7 +233,9 @@ read_heavy_list() {
 		heavy_dirs+=("$line")
 	done
 }
-if [ -n "$heavy_lock" ]; then
+if [ "$select_only" -eq 1 ]; then
+	heavy_lock=
+elif [ -n "$heavy_lock" ]; then
 	read_heavy_list
 fi
 
@@ -1089,30 +1093,6 @@ for m in ${modules[@]+"${modules[@]}"}; do
 	fi
 done
 
-# THE TIMING-SENSITIVE PACKAGES, LAST AND UNDER THEIR LOCK: a real Docker run or a
-# wall-clock bound that held alone missed under another session's load
-# (TestAGeneratedDockerConfigLaunchesAnAllowedJob twice, at a load of about 8, then
-# passed under the heavy lock, 2026-12-07). Everything else has its verdict before the
-# wait begins. flock -o keeps the lock's descriptor from the tests (#1129), and a wait
-# past its bound tests none of them and fails: what was not tested never passes.
-if [ "${#heavy_pkgs[@]}" -gt 0 ]; then
-	say "timing-sensitive ($heavy_list), so tested under $heavy_lock: ${heavy_pkgs[*]}"
-	printf 'verify: $ flock -o -w %s %s go test -p 2 %s\n' "$heavy_wait" "$heavy_lock" "${heavy_pkgs[*]}"
-	flock -o -n -E 75 "$heavy_lock" go test -p 2 "${heavy_pkgs[@]}"
-	status=$?
-	if [ "$status" -eq 75 ]; then
-		say "$heavy_lock is held; waiting for it, at most $heavy_wait s"
-		flock -o -w "$heavy_wait" -E 75 "$heavy_lock" go test -p 2 "${heavy_pkgs[@]}"
-		status=$?
-	fi
-	if [ "$status" -eq 75 ]; then
-		say "$heavy_lock was held past $heavy_wait s (VERIFY_HEAVY_WAIT), so ${heavy_pkgs[*]} were NOT tested"
-		fail "go test of the timing-sensitive packages (not tested: $heavy_lock held past $heavy_wait s)"
-	elif [ "$status" -ne 0 ]; then
-		fail "go test of the timing-sensitive packages, under $heavy_lock"
-	fi
-fi
-
 if [ "${#docs_files[@]}" -gt 0 ]; then
 	say "docs/ changed (${#docs_files[@]} files); CI's docs job builds them with scripts/gates/docs.sh (Sphinx, warnings as errors)"
 	if command -v sphinx-build >/dev/null 2>&1; then
@@ -1151,6 +1131,39 @@ if [ "${#tf_files[@]}" -gt 0 ]; then
 		run "terraform fmt" terraform fmt -check "${existing[@]}"
 	else
 		say "terraform is not on PATH, so terraform fmt was NOT checked here"
+	fi
+fi
+
+# THE TIMING-SENSITIVE PACKAGES, LAST AND UNDER THEIR LOCK: a real Docker run or a
+# wall-clock bound that held alone missed under another session's load
+# (TestAGeneratedDockerConfigLaunchesAnAllowedJob twice, at a load of about 8, then
+# passed under the heavy lock, 2026-12-07). Every other check here has its verdict
+# before the wait begins. flock -o keeps the lock's descriptor from the tests (#1129).
+# The tests mark a file of this run's own the moment they hold the lock, so only a run
+# that began is read as theirs: 75 without the mark is the lock held past the wait,
+# which tests none of them and fails, and any other status without it is flock's own.
+heavy_attempt() {
+	printf 'verify: $ flock -o %s -E 75 %s go test -p 2 %s\n' "$*" "$heavy_lock" "${heavy_pkgs[*]}"
+	flock -o "$@" -E 75 "$heavy_lock" sh -c ': >"$1" && shift && exec "$@"' sh "$work/heavy-began" \
+		go test -p 2 "${heavy_pkgs[@]}"
+}
+if [ "${#heavy_pkgs[@]}" -gt 0 ]; then
+	say "timing-sensitive ($heavy_list), so tested under $heavy_lock: ${heavy_pkgs[*]}"
+	heavy_attempt -n
+	status=$?
+	if [ "$status" -eq 75 ] && [ ! -e "$work/heavy-began" ]; then
+		say "$heavy_lock is held; waiting for it, at most $heavy_wait s"
+		heavy_attempt -w "$heavy_wait"
+		status=$?
+	fi
+	if [ -e "$work/heavy-began" ]; then
+		[ "$status" -eq 0 ] || fail "go test of the timing-sensitive packages, under $heavy_lock"
+	elif [ "$status" -eq 75 ]; then
+		say "$heavy_lock was held past $heavy_wait s (VERIFY_HEAVY_WAIT), so ${heavy_pkgs[*]} were NOT tested"
+		fail "go test of the timing-sensitive packages (not tested: $heavy_lock held past $heavy_wait s)"
+	else
+		say "flock could not take $heavy_lock ($status), so ${heavy_pkgs[*]} were NOT tested"
+		fail "go test of the timing-sensitive packages (not tested: $heavy_lock could not be taken)"
 	fi
 fi
 

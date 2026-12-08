@@ -510,7 +510,9 @@ func TestThePreMergeGateHandsVerifyTheHeavyLock(t *testing.T) {
 	}{
 		{"the default wait", []string{"PREMERGE_HEAVY_LOCK=" + lock}, "heavy=" + lock + " wait=1800"},
 		{"a wait of its own", []string{"PREMERGE_HEAVY_LOCK=" + lock, "PREMERGE_HEAVY_WAIT=60"}, "heavy=" + lock + " wait=60"},
-		{"no lock", []string{"PREMERGE_HEAVY_LOCK=", "PREMERGE_HEAVY_WAIT=60"}, "heavy= wait="},
+		// A CALLER'S OWN VERIFY_HEAVY_LOCK never reaches verify past an empty one.
+		{"no lock", []string{"PREMERGE_HEAVY_LOCK=", "PREMERGE_HEAVY_WAIT=60", "VERIFY_HEAVY_LOCK=" + lock,
+			"VERIFY_HEAVY_WAIT=5"}, "heavy= wait="},
 	} {
 		record := filepath.Join(t.TempDir(), "heavy")
 
