@@ -479,3 +479,41 @@ func TestALostReadKeepsTheLastMeasurement(t *testing.T) {
 		t.Error("a forgotten job was still summarised")
 	}
 }
+
+// THINNING KEEPS EVERY TOTAL AND EVERY GAP: at most the bound, the last point the
+// series' own, and an interval the sampler did not see carried by the point kept
+// after it; a series within the bound, or a bound of one, is as it was.
+func TestThinKeepsEveryTotalAndEveryGap(t *testing.T) {
+	points := make([]Point, 1000)
+	for i := range points {
+		points[i] = Point{OffsetMillis: int64(i) * 1000, CPUUsage: int64(i) * 7, DiskWrite: int64(i) * 11}
+	}
+	points[501].Gap = GapSlowRead
+
+	thin := Thin(points, 100)
+	if len(thin) > 100 || len(thin) < 50 {
+		t.Fatalf("%d points thinned to %d; want at most 100", len(points), len(thin))
+	}
+	if last := thin[len(thin)-1]; last != points[len(points)-1] {
+		t.Errorf("last = %+v; want the series' own last %+v", last, points[len(points)-1])
+	}
+	marked := 0
+	for _, p := range thin {
+		if p.Gap == GapSlowRead {
+			marked++
+		}
+		if p.Gap != GapNone && p.Gap != GapSlowRead {
+			t.Errorf("a point carries %v", p.Gap)
+		}
+	}
+	if marked != 1 {
+		t.Errorf("%d points carry the slow read; want one", marked)
+	}
+
+	if got := Thin(points[:100], 100); len(got) != 100 {
+		t.Errorf("a series within the bound became %d points", len(got))
+	}
+	if got := Thin(points, 1); len(got) != len(points) {
+		t.Errorf("a bound of one thinned the series to %d points", len(got))
+	}
+}
