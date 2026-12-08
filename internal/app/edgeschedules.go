@@ -79,7 +79,7 @@ func (e *edgeSchedules) Create(ctx context.Context, owner api.WorkspaceOwner, re
 		Repository: req.Repository, RepositoryID: proved.Repository, Name: req.Name, Ref: req.Ref,
 		GoldenID: req.GoldenID, Prompt: req.Prompt, Agent: req.Agent, PermissionMode: req.PermissionMode,
 		TimeLimit: req.TimeLimit, End: req.End, KeepHours: req.KeepHours, Rule: req.Rule,
-		Timezone: e.settings.Timezone, CreatedBy: strings.ToLower(owner.Login), Paused: req.Paused,
+		Timezone: e.settings.Timezone, CreatedBy: strings.ToLower(owner.Login), Paused: req.Paused, By: req.By,
 	}, e.quotas())
 }
 
@@ -96,12 +96,12 @@ func (e *edgeSchedules) SchedulesOf(ctx context.Context, ownerID int64, includeD
 	return e.a.SchedulesOf(ctx, ownerID, includeDeleted, schedulesListed)
 }
 
-func (e *edgeSchedules) Edit(ctx context.Context, id string, epoch int64,
+func (e *edgeSchedules) Edit(ctx context.Context, id string, epoch int64, by schedule.Attribution,
 	edit func(*schedule.Schedule) error,
 ) (schedule.Schedule, error) {
 	// A RULE WRITTEN AGAIN IS READ IN THE DEPLOYMENT'S TIMEZONE NOW, which an operator may have
 	// changed since the schedule was made.
-	return e.a.EditSchedule(ctx, id, epoch, func(s *schedule.Schedule) error {
+	return e.a.EditSchedule(ctx, id, epoch, by, func(s *schedule.Schedule) error {
 		before := s.Rule
 		if err := edit(s); err != nil {
 			return err

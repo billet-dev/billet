@@ -840,7 +840,7 @@ func realScheduledRun(t *testing.T, env realWorkspaceHost, rehearse bool) {
 		Agent: schedule.AgentClaudeCode, PermissionMode: schedule.PermissionAuto, TimeLimit: 20 * time.Minute,
 		End:      schedule.EndDestroy,
 		Rule:     schedule.Rule{Interval: 1, Unit: schedule.UnitDay, Days: schedule.AllDays, At: 9 * 60},
-		Timezone: "UTC", CreatedBy: live.Writer,
+		Timezone: "UTC", CreatedBy: live.Writer, By: cliHand,
 	}, schedule.Quotas{Schedules: 10, ConcurrentRuns: 2, RunsPerDay: 24})
 	if err != nil {
 		t.Fatalf("CreateSchedule: %v", err)

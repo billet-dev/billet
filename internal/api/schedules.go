@@ -40,6 +40,9 @@ type ScheduleCreate struct {
 	Rule                                    schedule.Rule
 	// Paused records it paused, awaiting its owner's confirmation (CreatePaused, #1321).
 	Paused bool
+	// By is the grant that makes it (#1656), set from the caller's grant once the request is
+	// parsed, never from the request.
+	By schedule.Attribution
 }
 
 // Schedules is where the API acts on schedules (#1321): the ledger and the proof of the
@@ -51,7 +54,9 @@ type Schedules interface {
 	Create(ctx context.Context, owner WorkspaceOwner, req ScheduleCreate) (schedule.Schedule, error)
 	Schedule(ctx context.Context, id string) (schedule.Schedule, error)
 	SchedulesOf(ctx context.Context, ownerID int64, includeDeleted bool) ([]schedule.Schedule, error)
-	Edit(ctx context.Context, id string, epoch int64, edit func(*schedule.Schedule) error) (schedule.Schedule, error)
+	// Edit changes the schedule, recording by as the grant that last changed it (#1656).
+	Edit(ctx context.Context, id string, epoch int64, by schedule.Attribution,
+		edit func(*schedule.Schedule) error) (schedule.Schedule, error)
 	// RunNow fires the schedule now, refused by guard, when set, as the schedule stands in
 	// the firing's own transaction.
 	RunNow(ctx context.Context, id string, guard func(schedule.Schedule) error) (schedule.Run, error)
@@ -236,6 +241,8 @@ func (o *ScheduleOps) create(ctx context.Context, g *webauth.Grant, req Schedule
 		return ScheduleResponse{}, &Refusal{http.StatusBadRequest, CodeBadRequest, err.Error()}
 	}
 
+	create.By = attributionOf(g)
+
 	if decide != nil {
 		if r := decide(&create); r != nil {
 			return ScheduleResponse{}, r
@@ -294,7 +301,7 @@ func (o *ScheduleOps) EditGuarded(ctx context.Context, g *webauth.Grant, id stri
 
 	now := o.now()
 
-	after, err := o.s.Edit(ctx, s.ID, s.Epoch, func(s *schedule.Schedule) error {
+	after, err := o.s.Edit(ctx, s.ID, s.Epoch, attributionOf(g), func(s *schedule.Schedule) error {
 		edit := edit
 		if guard != nil {
 			if r := guard(stateOf(*s), &edit); r != nil {
@@ -326,7 +333,7 @@ func (o *ScheduleOps) Delete(ctx context.Context, g *webauth.Grant, id string) (
 
 	now := o.now()
 
-	after, err := o.s.Edit(ctx, s.ID, s.Epoch, func(s *schedule.Schedule) error {
+	after, err := o.s.Edit(ctx, s.ID, s.Epoch, attributionOf(g), func(s *schedule.Schedule) error {
 		s.DeletedAt = now
 
 		return nil
@@ -443,7 +450,8 @@ func (o *ScheduleOps) response(ctx context.Context, s *schedule.Schedule) Schedu
 		Agent: string(s.Agent), PermissionMode: string(s.PermissionMode), TimeLimit: s.TimeLimit.String(),
 		End: string(s.End), KeepHours: s.KeepHours, Rule: wireRule(s.Rule), Description: s.Rule.Describe(),
 		Timezone: s.Timezone, Paused: s.Paused(), Deleted: s.Deleted(), CreatedAt: stampAt(s.CreatedAt),
-		UpdatedAt: stampAt(s.UpdatedAt),
+		UpdatedAt: stampAt(s.UpdatedAt), MadeBy: wireAttribution(s.MadeBy, "made"),
+		ChangedBy: wireAttribution(s.ChangedBy, "changed"),
 	}
 
 	if s.PermissionMode == schedule.PermissionDefault {
@@ -470,6 +478,43 @@ func (o *ScheduleOps) response(ctx context.Context, s *schedule.Schedule) Schedu
 	}
 
 	return out
+}
+
+// attributionOf is g as a schedule records the grant that made or changed it (#1656).
+func attributionOf(g *webauth.Grant) schedule.Attribution {
+	return schedule.Attribution{Client: g.Client(), OwnHand: g.OwnHand()}
+}
+
+// wireAttribution is billet's record a as the owner reads it, act ("made" or "changed") naming
+// what it records: the client, whether it was their own hand, and those in words.
+func wireAttribution(a schedule.Attribution, act string) apiwire.ScheduleAttribution {
+	if !a.Recorded() {
+		return apiwire.ScheduleAttribution{Description: "not recorded: the schedule was " + act +
+			" before billet recorded which grant acts on a schedule"}
+	}
+
+	through := "another client's token"
+
+	switch a.Client {
+	case webauth.CLIClientID:
+		through = "billet's command line"
+	case webauth.ClientSession:
+		through = "a browser session"
+	case webauth.ClientIssuer:
+		through = "an issuer's token"
+	case webauth.ClientApplication:
+		through = "an application's key"
+	}
+
+	hand := ", not your own hand"
+	if a.OwnHand {
+		hand = ", your own hand"
+	}
+
+	ownHand := a.OwnHand
+
+	return apiwire.ScheduleAttribution{Recorded: true, Client: a.Client, OwnHand: &ownHand,
+		Description: "through " + through + hand}
 }
 
 // sessionURL is where a run's agent's Remote Control session is listed: the owner's

@@ -57,6 +57,9 @@ type ScheduleRequest struct {
 	// Timezone is the IANA zone the rule's days and time are read in, the deployment's.
 	Timezone  string
 	CreatedBy string
+	// By is the grant that makes it (#1656), recorded as what made it and what last changed it:
+	// its caller's, never anything its request says.
+	By schedule.Attribution
 	// Paused records it paused in the transaction that records it, so it fires nothing until
 	// it is resumed: what a schedule awaiting its owner's confirmation is (#1321).
 	Paused bool
@@ -75,7 +78,12 @@ func (a *Allocator) CreateSchedule(ctx context.Context, req ScheduleRequest, quo
 		Name: req.Name, Ref: req.Ref, GoldenID: req.GoldenID, Prompt: req.Prompt, Agent: req.Agent,
 		PermissionMode: req.PermissionMode, TimeLimit: req.TimeLimit, End: req.End, KeepHours: req.KeepHours,
 		Rule: req.Rule, Anchor: now, Timezone: req.Timezone, CreatedBy: req.CreatedBy, CreatedAt: now,
-		UpdatedAt: now,
+		UpdatedAt: now, MadeBy: req.By, ChangedBy: req.By,
+	}
+
+	// A SCHEDULE IS MADE ONLY BY A GRANT BILLET RECORDS (#1656).
+	if err := req.By.Check(); err != nil {
+		return schedule.Schedule{}, fmt.Errorf("alloc: schedule %s: %w", req.Name, err)
 	}
 
 	if err := checkSchedule(&s); err != nil {
@@ -126,13 +134,19 @@ func (a *Allocator) CreateSchedule(ctx context.Context, req ScheduleRequest, quo
 	return s, nil
 }
 
-// EditSchedule changes a schedule in one transaction, fenced on the epoch the caller read:
-// edit sees it as the ledger holds it. What names it (its owner, repository and name) does
-// not change; a changed rule or timezone anchors it again now, so its intervals count
-// from the edit; a deleted schedule is not changed.
-func (a *Allocator) EditSchedule(ctx context.Context, id string, epoch int64,
+// EditSchedule changes a schedule in one transaction, fenced on the epoch the caller read, by the
+// grant by, recorded as what last changed it (#1656): edit sees it as the ledger holds it. What
+// names it (its owner, repository and name) and what made it do not change; a changed rule or
+// timezone anchors it again now, so its intervals count from the edit; a deleted schedule is not
+// changed.
+func (a *Allocator) EditSchedule(ctx context.Context, id string, epoch int64, by schedule.Attribution,
 	edit func(s *schedule.Schedule) error,
 ) (schedule.Schedule, error) {
+	// A SCHEDULE IS CHANGED ONLY BY A GRANT BILLET RECORDS (#1656).
+	if err := by.Check(); err != nil {
+		return schedule.Schedule{}, fmt.Errorf("alloc: schedule %s: %w", id, err)
+	}
+
 	var out schedule.Schedule
 
 	err := a.db.Tx(ctx, func(tx *sql.Tx) error {
@@ -158,9 +172,13 @@ func (a *Allocator) EditSchedule(ctx context.Context, id string, epoch int64,
 
 		if s.ID != before.ID || s.OwnerID != before.OwnerID || s.OrganisationID != before.OrganisationID ||
 			s.RepositoryID != before.RepositoryID || s.Repository != before.Repository || s.Name != before.Name ||
-			s.Owner != before.Owner || s.Organisation != before.Organisation || s.Agent != before.Agent {
-			return fmt.Errorf("%w: a schedule's owner, repository, name and agent do not change", ErrScheduleRefused)
+			s.Owner != before.Owner || s.Organisation != before.Organisation || s.Agent != before.Agent ||
+			s.MadeBy != before.MadeBy || s.ChangedBy != before.ChangedBy {
+			return fmt.Errorf("%w: a schedule's owner, repository, name, agent and attribution do not change",
+				ErrScheduleRefused)
 		}
+
+		s.ChangedBy = by
 
 		if err := checkSchedule(&s); err != nil {
 			return fmt.Errorf("%w: %w", ErrScheduleRefused, err)
@@ -889,7 +907,7 @@ func insertScheduleTx(ctx context.Context, q state.WriteOps, s *schedule.Schedul
 		RuleUnit: string(s.Rule.Unit), RuleDays: int64(s.Rule.Days), RulePosition: string(s.Rule.Position),
 		RuleKind: string(s.Rule.Kind), RuleAt: int64(s.Rule.At), Anchor: ts(s.Anchor), Timezone: s.Timezone,
 		NextSlot: stampOrEmpty(s.NextSlot), PausedAt: stampOrEmpty(s.PausedAt), CreatedBy: s.CreatedBy,
-		CreatedAt: ts(s.CreatedAt),
+		CreatedAt: ts(s.CreatedAt), MadeByClient: s.MadeBy.Client, MadeOwnHand: boolInt(s.MadeBy.OwnHand),
 	}); err != nil {
 		return fmt.Errorf("alloc: record schedule %s: %w", s.Name, err)
 	}
@@ -906,7 +924,8 @@ func setScheduleTx(ctx context.Context, q state.WriteOps, s *schedule.Schedule) 
 		RuleUnit: string(s.Rule.Unit), RuleDays: int64(s.Rule.Days), RulePosition: string(s.Rule.Position),
 		RuleKind: string(s.Rule.Kind), RuleAt: int64(s.Rule.At), Anchor: ts(s.Anchor), Timezone: s.Timezone,
 		NextSlot: stampOrEmpty(s.NextSlot), PausedAt: stampOrEmpty(s.PausedAt),
-		DeletedAt: stampOrEmpty(s.DeletedAt), UpdatedAt: ts(s.UpdatedAt),
+		DeletedAt: stampOrEmpty(s.DeletedAt), UpdatedAt: ts(s.UpdatedAt), ChangedByClient: s.ChangedBy.Client,
+		ChangedOwnHand: boolInt(s.ChangedBy.OwnHand),
 	})
 	if err != nil {
 		return fmt.Errorf("alloc: write schedule %s: %w", s.Name, err)
@@ -1049,9 +1068,21 @@ func scheduleFrom(r *ledgerdb.WorkspaceSchedule) (schedule.Schedule, error) {
 		Anchor: p.at("anchor", r.Anchor), Timezone: r.Timezone, NextSlot: p.at("next slot", r.NextSlot),
 		PausedAt: p.at("pause", r.PausedAt), DeletedAt: p.at("deletion", r.DeletedAt), CreatedBy: r.CreatedBy,
 		CreatedAt: p.at("creation", r.CreatedAt), UpdatedAt: p.at("update", r.UpdatedAt), Epoch: r.Epoch,
+		MadeBy:    attributionFrom(r.MadeByClient, r.MadeOwnHand),
+		ChangedBy: attributionFrom(r.ChangedByClient, r.ChangedOwnHand),
 	}
 
 	return s, p.err
+}
+
+// attributionFrom is a recorded grant as the ledger holds it, none where no client is recorded,
+// whatever its own_hand reads.
+func attributionFrom(client string, ownHand int64) schedule.Attribution {
+	if client == "" {
+		return schedule.Attribution{}
+	}
+
+	return schedule.Attribution{Client: client, OwnHand: ownHand == 1}
 }
 
 func runFrom(r *ledgerdb.WorkspaceScheduleRun) (schedule.Run, error) {

@@ -22,6 +22,8 @@ const s: Schedule = {
   next_run_in: "in 14 hours",
   created_at: "2026-12-06T10:00:00Z",
   updated_at: "2026-12-06T10:00:00Z",
+  made_by: { recorded: true, client: "billet-cli", own_hand: true, description: "through billet's command line, your own hand" },
+  changed_by: { recorded: true, client: "session", own_hand: true, description: "through a browser session, your own hand" },
 };
 
 const run: Run = {
@@ -54,6 +56,18 @@ describe("a schedule's screen", () => {
     expect(screen.getByText("The default permission mode asks before most tools.")).toBeTruthy();
     expect(screen.getByText("keep 6 hours")).toBeTruthy();
     expect(screen.getByText("It has not run yet.")).toBeTruthy();
+  });
+
+  it("says which grant made it and last changed it, as billet's record (#1656)", async () => {
+    const unrecorded: Schedule = {
+      ...s,
+      made_by: { recorded: false, description: "not recorded: the schedule was made before billet recorded it" },
+    };
+
+    await render(<ScheduleView schedule={unrecorded} runs={[]} busy="" refusal={null} actions={actions()} />);
+
+    expect(screen.getByText("not recorded: the schedule was made before billet recorded it (billet's record)")).toBeTruthy();
+    expect(screen.getByText("through a browser session, your own hand (billet's record)")).toBeTruthy();
   });
 
   it("says why a paused schedule in auto waits for its owner", async () => {

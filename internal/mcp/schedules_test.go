@@ -64,7 +64,8 @@ func (b *schedulesBackend) SchedulesOf(context.Context, int64, bool) ([]schedule
 	return nil, nil
 }
 
-func (b *schedulesBackend) Edit(_ context.Context, id string, _ int64, edit func(*schedule.Schedule) error) (
+func (b *schedulesBackend) Edit(_ context.Context, id string, _ int64, _ schedule.Attribution,
+	edit func(*schedule.Schedule) error) (
 	schedule.Schedule, error,
 ) {
 	b.mu.Lock()

@@ -14,6 +14,9 @@ import (
 	"github.com/junioryono/billet/internal/workspacectl"
 )
 
+// cliDecider is the owner deciding a task through billet's command line, their own hand (#1656).
+var cliDecider = api.Decider{By: "octocat", Client: "billet-cli", OwnHand: true}
+
 // A CONFIRM ON A RUNNING WORKSPACE IS RECORDED AS ITS GUEST ANSWERED, ONCE (#1623): accepted, it is
 // delivered under the start its guest named; a definite refusal leaves it waiting, for its owner to
 // confirm again once it may be given; an answer lost leaves it unknown, never confirmed again; and
@@ -56,7 +59,7 @@ func TestAConfirmIsRecordedAsItsGuestAnswered(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			got, err := e.ConfirmTask(t.Context(), ws, req.ID, true, "octocat")
+			got, err := e.ConfirmTask(t.Context(), ws, req.ID, true, cliDecider)
 			if (err != nil) != tc.refused {
 				t.Fatalf("confirmed %+v (%v)", got, err)
 			}
@@ -71,13 +74,19 @@ func TestAConfirmIsRecordedAsItsGuestAnswered(t *testing.T) {
 				t.Fatalf("the task is %+v (%v), want %s", after, err, tc.want)
 			}
 
+			// SETTLED WITH THE GRANT THAT CONFIRMED IT, whatever its guest answered (#1656).
+			if after.DecidedBy != "octocat" || after.DecidedByClient != "billet-cli" || !after.DecidedOwnHand {
+				t.Errorf("settled as decided by %q through %q, own hand %t", after.DecidedBy, after.DecidedByClient,
+					after.DecidedOwnHand)
+			}
+
 			if tc.want == workspace.TaskDelivered && (after.StartRequest != strings.Repeat("5e", 16) ||
 				got.Request != after.StartRequest) {
 				t.Errorf("delivered under %q, answered %q", after.StartRequest, got.Request)
 			}
 
 			// ONLY A TASK STILL WAITING IS CONFIRMED AGAIN.
-			if _, err := e.ConfirmTask(t.Context(), ws, req.ID, false, "octocat"); (err == nil) ||
+			if _, err := e.ConfirmTask(t.Context(), ws, req.ID, false, cliDecider); (err == nil) ||
 				(tc.want == workspace.TaskWaiting) != (len(asked) == 2) {
 				t.Errorf("a second confirm: %v, asked %d times", err, len(asked))
 			}
@@ -120,7 +129,7 @@ func TestAConfirmItsFirstLaunchCannotCarryWaits(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := e.ConfirmTask(t.Context(), creating, req.ID, false, "octocat"); !errors.Is(err,
+	if _, err := e.ConfirmTask(t.Context(), creating, req.ID, false, cliDecider); !errors.Is(err,
 		refuseTaskNotRideable) {
 		t.Errorf("a confirm its first launch cannot carry: %v", err)
 	}
@@ -134,16 +143,26 @@ func TestAConfirmItsFirstLaunchCannotCarryWaits(t *testing.T) {
 		t.Errorf("a refused ride wrote the launch's task: found %t (%v)", found, err)
 	}
 
-	if _, err := e.ConfirmTask(t.Context(), running, req.ID, false, "octocat"); !errors.Is(err,
+	if _, err := e.ConfirmTask(t.Context(), running, req.ID, false, cliDecider); !errors.Is(err,
 		refuseTaskNotWaiting) {
 		t.Errorf("another workspace's task: %v", err)
 	}
 
-	if _, err := e.DiscardTask(t.Context(), creating, req.ID, "octocat"); err != nil {
+	connector := api.Decider{By: "octocat", Client: "billet-reg-connector"}
+
+	discarded, err := e.DiscardTask(t.Context(), creating, req.ID, connector)
+	if err != nil {
 		t.Fatal(err)
 	}
 
-	if _, err := e.ConfirmTask(t.Context(), creating, req.ID, false, "octocat"); !errors.Is(err,
+	// DISCARDED BY THE GRANT THAT DISCARDED IT, as answered and as the ledger holds it (#1656).
+	if read, err := a.TaskRequest(t.Context(), req.ID); err != nil || read.DecidedByClient != connector.Client ||
+		read.DecidedOwnHand || discarded.DecidedByClient != connector.Client || discarded.DecidedOwnHand {
+		t.Errorf("a discard reads through %q (%v), answered through %q", read.DecidedByClient, err,
+			discarded.DecidedByClient)
+	}
+
+	if _, err := e.ConfirmTask(t.Context(), creating, req.ID, false, cliDecider); !errors.Is(err,
 		refuseTaskNotWaiting) {
 		t.Errorf("a discarded task: %v", err)
 	}
@@ -219,7 +238,7 @@ func TestAConfirmWaitsForAScheduledRun(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := e.ConfirmTask(t.Context(), held, req.ID, false, "octocat"); !errors.Is(err, refuseTaskScheduled) {
+	if _, err := e.ConfirmTask(t.Context(), held, req.ID, false, cliDecider); !errors.Is(err, refuseTaskScheduled) {
 		t.Errorf("a confirm into a scheduled run's workspace (%s): %v, want refused", held.State, err)
 	}
 

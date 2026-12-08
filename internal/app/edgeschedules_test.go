@@ -13,6 +13,10 @@ import (
 	"github.com/junioryono/billet/internal/workspacectl"
 )
 
+// cliHand is billet's own command line, its person's own hand, as a schedule records the grant
+// that made or changed it (#1656).
+var cliHand = schedule.Attribution{Client: "billet-cli", OwnHand: true}
+
 // A RULE WRITTEN AGAIN IS READ IN THE DEPLOYMENT'S TIMEZONE NOW (#1321): an edit of its rule
 // records the zone server.workspaces.schedules names now, and an edit that leaves the rule
 // keeps the zone it was written in.
@@ -38,7 +42,7 @@ func TestAnEditedRuleIsReadInTheDeploymentsTimezoneNow(t *testing.T) {
 		RepositoryID: 7777, Name: "nightly", Prompt: "Fix the flaky test.", Agent: schedule.AgentClaudeCode,
 		PermissionMode: schedule.PermissionDefault, TimeLimit: time.Hour, End: schedule.EndDestroy,
 		Rule:     schedule.Rule{Interval: 1, Unit: schedule.UnitDay, Days: schedule.AllDays, At: 9 * 60},
-		Timezone: "UTC", CreatedBy: "octocat",
+		Timezone: "UTC", CreatedBy: "octocat", By: cliHand,
 	}, schedule.Quotas{Schedules: 10, ConcurrentRuns: 2, RunsPerDay: 24})
 	if err != nil {
 		t.Fatalf("CreateSchedule: %v", err)
@@ -46,7 +50,7 @@ func TestAnEditedRuleIsReadInTheDeploymentsTimezoneNow(t *testing.T) {
 
 	e := &edgeSchedules{a: a, settings: config.ScheduleSettings{Timezone: "Europe/London"}}
 
-	kept, err := e.Edit(ctx, s.ID, s.Epoch, func(s *schedule.Schedule) error {
+	kept, err := e.Edit(ctx, s.ID, s.Epoch, cliHand, func(s *schedule.Schedule) error {
 		s.Prompt = "Fix every flaky test."
 
 		return nil
@@ -56,7 +60,7 @@ func TestAnEditedRuleIsReadInTheDeploymentsTimezoneNow(t *testing.T) {
 			err)
 	}
 
-	moved, err := e.Edit(ctx, s.ID, kept.Epoch, func(s *schedule.Schedule) error {
+	moved, err := e.Edit(ctx, s.ID, kept.Epoch, cliHand, func(s *schedule.Schedule) error {
 		s.Rule.At = 10 * 60
 
 		return nil
@@ -95,19 +99,31 @@ func TestAScheduleAskedPausedIsRecordedPaused(t *testing.T) {
 	e := &edgeSchedules{a: a, req: req, settings: config.ScheduleSettings{Timezone: "UTC", MaxPerOwner: 10,
 		ConcurrentRuns: 2, RunsPerDay: 24}}
 
+	// EACH BY THE GRANT ITS CALLER HANDED, which the ledger records as what made it (#1656).
+	by := map[bool]schedule.Attribution{
+		true:  {Client: "billet-reg-connector", OwnHand: false},
+		false: {Client: "billet-cli", OwnHand: true},
+	}
+
 	for name, paused := range map[string]bool{"asked-paused": true, "not-asked": false} {
 		s, err := e.Create(ctx, api.WorkspaceOwner{ID: provedOctocat.User, Login: "octocat"}, api.ScheduleCreate{
 			Name: name, Repository: "acme/test", Prompt: "Fix it.", Agent: schedule.AgentClaudeCode,
 			PermissionMode: schedule.PermissionAuto, TimeLimit: time.Hour, End: schedule.EndDestroy,
 			Rule:   schedule.Rule{Interval: 1, Unit: schedule.UnitDay, Days: schedule.AllDays, At: 9 * 60},
-			Paused: paused,
+			Paused: paused, By: by[paused],
 		})
 		if err != nil {
 			t.Fatalf("%s: Create: %v", name, err)
 		}
 
-		if got, err := a.Schedule(ctx, s.ID); err != nil || got.Paused() != paused {
+		got, err := a.Schedule(ctx, s.ID)
+		if err != nil || got.Paused() != paused {
 			t.Errorf("%s: the ledger holds the schedule paused %t (%v), want %t", name, got.Paused(), err, paused)
+		}
+
+		if got.MadeBy != by[paused] || got.ChangedBy != by[paused] {
+			t.Errorf("%s: the ledger records it made by %+v and changed by %+v; want %+v for both", name,
+				got.MadeBy, got.ChangedBy, by[paused])
 		}
 	}
 }

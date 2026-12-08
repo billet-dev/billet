@@ -13,6 +13,10 @@ import (
 	"github.com/junioryono/billet/internal/workspace"
 )
 
+// cliHand is billet's own command line, its person's own hand, as a schedule records the grant
+// that made or changed it (#1656).
+var cliHand = schedule.Attribution{Client: "billet-cli", OwnHand: true}
+
 // A SCHEDULED RUN, THROUGH THE WHOLE STACK (#1321), through the real edge, wire, node and
 // controllers, from the CLI:
 //   - a schedule is recorded for its owner, its rule read back as the editor reads it;
@@ -162,7 +166,7 @@ func TestAScheduledRunOpensAWorkspaceAskedItsPrompt(t *testing.T) {
 		Owner: sched.Owner, Organisation: sched.Organisation, OwnerID: sched.OwnerID,
 		OrganisationID: sched.OrganisationID, Repository: sched.Repository, RepositoryID: sched.RepositoryID,
 		Name: "old", Prompt: "Say hello.", Agent: schedule.AgentClaudeCode, PermissionMode: schedule.PermissionDefault,
-		TimeLimit: time.Hour, End: schedule.EndDestroy, Rule: sched.Rule, Timezone: "UTC", CreatedBy: sched.Owner,
+		TimeLimit: time.Hour, End: schedule.EndDestroy, Rule: sched.Rule, Timezone: "UTC", CreatedBy: sched.Owner, By: cliHand,
 	}, schedule.Quotas{Schedules: 10, ConcurrentRuns: 2, RunsPerDay: 24})
 	if err != nil {
 		t.Fatalf("record a schedule saved in the default before: %v", err)
