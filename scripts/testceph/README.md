@@ -1,0 +1,31 @@
+# The shared test Ceph cluster
+
+Every real test on the reference host writes its images, caches and homes to one long-lived single-node Ceph 20 cluster of its own, never to production's (#1701). `internal/realsandbox.Ceph` refuses a test production's pool names, its ceph.conf by any path, and a cluster whose fsid a production ceph.conf names, so a test that is not pointed here fails before it makes anything. The cluster reads production once a generation, to import the verified image, and writes nothing there.
+
+## What it is
+
+Everything is under `/var/tmp/billet-testceph`: its ceph.conf (`etc/ceph.conf`, naming its fsid in `[global]`), its keyrings, and one BlueStore OSD on a sparse file of 150 GiB (`lib/osd/ceph-0/block`). Its monitor, manager, OSD and MDS are containers named `billet-testceph-mon`, `-mgr`, `-osd` and `-mds`, from `quay.io/ceph/ceph:v20.2.0`, on host networking bound to `10.253.40.1` on the bridge `btestceph0` (`10.253.40.0/24`), each restarted unless stopped. It holds:
+
+| What | Name | For |
+|---|---|---|
+| Image pool | `testimages` | the verified generation, imported; a test's own goldens |
+| Cache pool | `testcache` | every job's and workspace's clones and volumes |
+| Homes volume and group | `testhomes`, `testgrp` | workspace owners' homes |
+| Homes identity | `client.billet-homes-testhomes-testgrp` | exactly billet's `ProvisioningCaps`, which `scripts/testceph_test.go` holds the scripts to |
+
+A real test is pointed here by `BILLET_TEST_CEPH_CONF=/var/tmp/billet-testceph/etc/ceph.conf`, `BILLET_TEST_IMAGE_POOL=testimages`, `BILLET_TEST_CACHE_POOL=testcache` and a user and keyring of the cluster's (`BILLET_TEST_CEPH_USER`, `BILLET_TEST_CEPH_KEYRING`), and its homes by `BILLET_TEST_CEPHFS_CONF`, `_FS=testhomes` and `_GROUP=testgrp`. The Ceph store's and the root pool's own real tests take the same cluster through `BILLET_CEPH_CONF` and its siblings.
+
+## The scripts
+
+All run as root on the reference host, under its lock, by hand; `rehearse.sh` runs them on any other host with Docker, a cluster of its own under rehearsal names, and is how a change to them is tried first.
+
+- `testceph-up.sh` makes the cluster once: its bridge, daemons, pools, homes volume, group and identity, then a settle wait. A young cluster's first subvolume work outlasted a test's revoke bound (#1663, and #1321's Run 4), so it repeats whole create, authorize, deauthorize and remove rounds on a throwaway subvolume, printing each round's milliseconds, until one takes under 5 s, and fails if none does within ten minutes. It refuses where anything of the cluster's is already there.
+- `testceph-start.sh` starts it again after a reboot: the bridge, which does not outlive one, then its containers, which cannot bind before it is back.
+- `testceph-import.sh IMAGE GENERATION` imports production's verified generation as `testimages/IMAGE@GENERATION`, with every image-metadata key production keeps for that generation, reading production at idle I/O priority (`nice -n 19 ionice -c3`). The first import is whole and sparse (`rbd export | rbd import --sparse-size 4096`); a later one is the difference from the generation the test image holds (`rbd export-diff --from-snap | rbd import-diff`), which needs that generation still in production. Only the newest generation is kept: an older snapshot and its metadata are removed once the new one is in, unless a clone of it is left, which it names. It says what the OSD holds more by its own count, what its file and the cluster's directory grew by on the disk, and what the filesystem's used grew by, which other writers move too.
+- `testceph-sweep.sh PREFIX...` says what of a run is left: images in both pools and their trash, mappings, homes keys and subvolumes whose names hold a prefix. It removes nothing; a test removes its own leftovers, and this reports what it did not.
+- `testceph-fsid-probe.sh` measures what production's monitors answer a client whose ceph.conf names their fsid, another, or none, by a read alone.
+- `testceph-down.sh` removes the cluster by exact name. Never while a test uses it.
+
+## Measured
+
+A fresh OSD's file has about 420 MB allocated by its mkfs, and the OSD places its first data there, so a small import grows the OSD's count but not its file (2026-12-08, `rehearse.sh` on billet-testenv: 257 MiB of random bytes, the file's allocation unchanged). The import says both.

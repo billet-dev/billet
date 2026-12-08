@@ -1,0 +1,63 @@
+#!/bin/bash
+# Rehearses the testceph scripts on billet-testenv, never on the reference host: a cluster of
+# their own under rehearsal names and a 20 GiB OSD, a stand-in "production" pool in it, a
+# whole import of one generation, an import of the next one's difference that removes the
+# first, a repeat that imports nothing, the sweep, and the teardown, whatever failed.
+set -uo pipefail
+D=$(cd "$(dirname "$0")" && pwd)
+export TC_ROOT=/var/tmp/billet-testceph-rehearse TC_BRIDGE=btestcephr TC_NET=10.253.41.0/24 TC_ADDR=10.253.41.1
+export TC_OSD_BYTES=$((20 << 30))
+. "$D/testceph-env.sh"
+
+# THE HOST HAS NO CEPH CLIENT: rbd and ceph run from the image, the cluster's files at the
+# same paths inside.
+B=$(mktemp -d)
+for tool in rbd ceph; do
+	printf '#!/bin/sh\nexec docker run --rm -i --net=host -v %s:%s --entrypoint %s %s "$@"\n' \
+		"$TC_ROOT" "$TC_ROOT" "$tool" "$TC_IMAGE" >"$B/$tool"
+	chmod +x "$B/$tool"
+done
+export PATH=$B:$PATH
+export TC_PROD_CONF=$TC_CONF TC_PROD_KEYRING=$TC_ADMIN_KEYRING TC_PROD_POOL=standin
+
+trap 'bash "$D/testceph-down.sh"; rm -rf "$B"' EXIT
+
+T="rbd -c $TC_CONF --keyring $TC_ADMIN_KEYRING --id admin"
+
+echo "== up $(date -u +%T)"
+bash "$D/testceph-up.sh" || exit 1
+
+echo "== the stand-in production generation g1 $(date -u +%T)"
+tc_ceph osd pool create standin 8 >/dev/null && tc_run rbd pool init standin
+# RANDOM BYTES, which a sparse import cannot skip, so the growth measured is the data's.
+dd if=/dev/urandom of="$TC_ROOT/src.img" bs=4M count=24 status=none && truncate -s 2G "$TC_ROOT/src.img"
+$T import --no-progress "$TC_ROOT/src.img" standin/src && rm -f "$TC_ROOT/src.img"
+$T snap create standin/src@g1
+$T image-meta set standin/src billet.arch.g1 amd64
+$T image-meta set standin/src billet.verified.g1 2026-12-08T00:00:00Z
+$T image-meta set standin/src billet.arch.g0 stale
+
+bash "$D/testceph-import.sh" src g1 || exit 1
+$T image-meta list "$TC_IMAGES/src"
+
+echo "== the next generation g2, by its difference $(date -u +%T)"
+$T bench --io-type write --io-size 4M --io-total 32M --io-pattern rand standin/src >/dev/null
+$T snap create standin/src@g2
+$T image-meta set standin/src billet.arch.g2 amd64
+bash "$D/testceph-import.sh" src g2 || exit 1
+$T snap ls "$TC_IMAGES/src"
+$T image-meta list "$TC_IMAGES/src"
+$T image-meta list --format json "$TC_IMAGES/src" | grep -q '\.g1"' && { echo "g1's metadata is left"; exit 1; }
+
+echo "== the same generation again"
+bash "$D/testceph-import.sh" src g2 || exit 1
+
+echo "== the two images hold the same bytes at g2"
+a=$($T export --no-progress standin/src@g2 - | sha256sum)
+b=$($T export --no-progress "$TC_IMAGES/src@g2" - | sha256sum)
+[ "$a" = "$b" ] && echo "same: $a" || { echo "DIFFER: $a vs $b"; exit 1; }
+
+echo "== the sweep finds the image named src"
+bash "$D/testceph-sweep.sh" src; echo "sweep exit $?"
+bash "$D/testceph-sweep.sh" nothing-of-ours; echo "sweep exit $?"
+echo "== rehearsed $(date -u +%T)"

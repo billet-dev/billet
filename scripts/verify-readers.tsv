@@ -120,6 +120,7 @@ scripts/runner-images/plan.json	internal/provider/firecracker
 scripts/runner-images/replacements/	scripts/mknotices
 scripts/runner-images/replacements/LICENSE	scripts/mknotices
 scripts/runner-images/upstream/	scripts/mknotices
+scripts/testceph/	scripts
 sqlc.yaml	scripts
 terraform/modules/billet/	internal/tfclass
 terraform/modules/billet/.terraform.lock.hcl	scripts
