@@ -173,6 +173,13 @@ func (c *Conn) ReadMessage(ctx context.Context) ([]byte, error) {
 	return p, nil
 }
 
+// Stream is the connection as a byte stream from here on, as a client's Stream is: each
+// Write one binary message, and a Read reading messages as one stream, each held to
+// MessageLimit. ctx bounds the stream; closing it closes the connection.
+func (c *Conn) Stream(ctx context.Context) io.ReadWriteCloser {
+	return ws.NetConn(ctx, c.conn, ws.MessageBinary)
+}
+
 // WriteMessage writes p as one binary message.
 func (c *Conn) WriteMessage(ctx context.Context, p []byte) error {
 	return c.conn.Write(ctx, ws.MessageBinary, p)
