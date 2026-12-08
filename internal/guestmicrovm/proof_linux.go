@@ -56,8 +56,33 @@ func sysgenid() (uint32, error) {
 	return binary.LittleEndian.Uint32(page[:4]), nil
 }
 
-// cpuModel is the first processor's model name in /proc/cpuinfo.
+// midrPath is an arm64 processor's identification register, which its /proc/cpuinfo
+// names no model by.
+const midrPath = "/sys/devices/system/cpu/cpu0/regs/identification/midr_el1"
+
+// cpuModel is the first processor's model name in /proc/cpuinfo, or on arm64, which names
+// none there, its identification register.
 func cpuModel() (string, error) {
+	model, err := cpuInfoModel()
+	if err == nil || !errors.Is(err, errNoModel) {
+		return model, err
+	}
+
+	midr, rerr := os.ReadFile(midrPath)
+	if rerr != nil {
+		return "", errors.Join(err, rerr)
+	}
+
+	if m := strings.TrimSpace(string(midr)); m != "" {
+		return "midr_el1 " + m, nil
+	}
+
+	return "", err
+}
+
+var errNoModel = errors.New("/proc/cpuinfo names no model")
+
+func cpuInfoModel() (string, error) {
 	f, err := os.Open("/proc/cpuinfo")
 	if err != nil {
 		return "", err
@@ -76,5 +101,5 @@ func cpuModel() (string, error) {
 		return "", err
 	}
 
-	return "", errors.New("/proc/cpuinfo names no model")
+	return "", errNoModel
 }

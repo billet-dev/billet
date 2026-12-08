@@ -10,9 +10,11 @@
 // and reads two things the guest cannot write: Amazon's system generation counter
 // (/dev/sysgenid's page, which a restore adds one to, measured 2026-12-08), and the
 // kernel's own log, where a restore's reseed of the random number generator is one
-// record of the kernel's facility (measured: exactly one, before `/run`). A process in
-// the guest, root's included, writes neither: the page is mapped read-only, and a record
-// a process writes to /dev/kmsg is never the kernel's facility (internal/kmsg).
+// record of the kernel's facility (measured: exactly one, before `/run`). A record a
+// process writes to /dev/kmsg, root's included, is never the kernel's facility
+// (internal/kmsg); the counter's page is mapped read-only, and whether Amazon's driver
+// offers a process any way to move the counter was not measured, which is why the proof
+// requires the kernel's reseed beside it and never the counter alone.
 //
 // EVERY FAILURE REFUSES. A value missing or unreadable, a log with a gap since the look,
 // a count other than one, a snapshot other than the look's: each is could-not-tell or no,
@@ -82,6 +84,12 @@ func TakeLook(src Source) (Look, error) {
 		return Look{}, fmt.Errorf("%w: the generation counter: %w", ErrCouldNotTell, err)
 	}
 
+	// A COUNTER READ AS ZERO IS NONE READ: the lineage a MicroVM starts from is itself a
+	// restore (1 at every look measured), and a zero is what a missing page reads.
+	if gen == 0 {
+		return Look{}, fmt.Errorf("%w: the generation counter reads 0", ErrCouldNotTell)
+	}
+
 	log, err := src.Log()
 	if err != nil {
 		return Look{}, fmt.Errorf("%w: the kernel's log: %w", ErrCouldNotTell, err)
@@ -109,10 +117,12 @@ func errEmpty(s string) error {
 	return nil
 }
 
-// snapshot names the snapshot a MicroVM runs from: its CPU's model, and the kernel's own
-// records up to seq, each by its sequence number, its time and its message. Two
-// MicroVMs of one snapshot share every record up to its look; two snapshots (one a CPU
-// generation) do not (their boots logged apart, measured 2026-12-08).
+// snapshot names the snapshot a MicroVM runs from: its CPU's model, the look's last
+// record, and the kernel's own records up to it, each by its sequence number, its time
+// and its message. Two MicroVMs of one snapshot share every record up to its look; two
+// snapshots of CPU generations do not (their boots logged apart, measured 2026-12-08).
+// Two image versions on one CPU generation may share it (their boot ids did): the node
+// names a snapshot by its image version beside it.
 func snapshot(records []kmsg.Record, seq uint64, cpu string) string {
 	h := sha256.New()
 
@@ -125,6 +135,9 @@ func snapshot(records []kmsg.Record, seq uint64, cpu string) string {
 	}
 
 	field([]byte(cpu))
+
+	binary.BigEndian.PutUint64(n[:], seq)
+	h.Write(n[:])
 
 	for _, r := range records {
 		if r.Seq > seq {
@@ -179,9 +192,15 @@ func proveOnce(src Source, look Look) (Proof, bool, error) {
 		return Proof{}, false, fmt.Errorf("%w: the generation counter: %w", ErrCouldNotTell, err)
 	}
 
-	// THE COUNTER, AS A RESTORE MOVES IT: one past the look. As at the look is no fork
-	// yet, which a moment may change; anything else is not one fork, which none does.
-	forked := gen == look.Generation+1
+	if gen == 0 {
+		return Proof{}, false, fmt.Errorf("%w: the generation counter reads 0", ErrCouldNotTell)
+	}
+
+	// THE COUNTER, AS A RESTORE MOVES IT: one past the look, counted past 32 bits so a
+	// look at the counter's last value never makes a zero one past it. As at the look is
+	// no fork yet, which a moment may change; anything else is not one fork, which none
+	// does.
+	forked := uint64(gen) == uint64(look.Generation)+1
 
 	if gen != look.Generation && !forked {
 		return Proof{}, false, fmt.Errorf("%w: the generation counter reads %d, and %d at the look", ErrNotOneFork,

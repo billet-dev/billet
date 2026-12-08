@@ -3,6 +3,7 @@ package guestmicrovm
 import (
 	"context"
 	"errors"
+	"math"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -41,6 +42,7 @@ type kernel struct {
 	gen     atomic.Uint32
 	records func() []kmsg.Record
 	lost    bool
+	unread  bool
 	first   uint64
 	cpu     string
 	genErr  error
@@ -57,7 +59,7 @@ func (k *kernel) source() Source {
 
 			rs := k.records()
 
-			return kmsg.Log{Records: rs, First: k.first, Last: rs[len(rs)-1].Seq, Read: true, Lost: k.lost}, nil
+			return kmsg.Log{Records: rs, First: k.first, Last: rs[len(rs)-1].Seq, Read: !k.unread, Lost: k.lost}, nil
 		},
 		CPU: func() (string, error) { return k.cpu, nil },
 	}
@@ -128,6 +130,7 @@ func TestEveryFailureCaseIsRefused(t *testing.T) {
 		set  func(k *kernel)
 		want error
 	}{
+		{name: "the log unread", set: func(k *kernel) { k.unread = true }, want: ErrCouldNotTell},
 		{name: "a fork between the look and the capture, leaving one reseed too many", set: func(k *kernel) {
 			k.records = func() []kmsg.Record {
 				return append(captured(), kmsg.Record{Seq: 402, Micros: 22990000, Message: kmsg.ForkReseed},
@@ -135,7 +138,7 @@ func TestEveryFailureCaseIsRefused(t *testing.T) {
 			}
 		}, want: ErrNotOneFork},
 		{name: "the counter two past the look", set: func(k *kernel) { k.gen.Store(3) }, want: ErrNotOneFork},
-		{name: "the counter read as zero", set: func(k *kernel) { k.gen.Store(0) }, want: ErrNotOneFork},
+		{name: "the counter read as zero", set: func(k *kernel) { k.gen.Store(0) }, want: ErrCouldNotTell},
 		{name: "only the lineage's inherited reseed", set: func(k *kernel) { k.records = captured }, want: ErrNoFork},
 		{name: "a fork signal seen with no reseed logged", set: func(k *kernel) {
 			k.records = func() []kmsg.Record { return append(captured(), restored()[0]) }
@@ -163,9 +166,21 @@ func TestEveryFailureCaseIsRefused(t *testing.T) {
 			k := restoredKernel()
 			tc.set(k)
 
-			p, err := Prove(t.Context(), k.source(), look, short, tick)
+			// WHAT NO MOMENT CHANGES IS ANSWERED AT ONCE: only no fork yet is waited for.
+			wait := time.Hour
+			if errors.Is(tc.want, ErrNoFork) {
+				wait = short
+			}
+
+			began := time.Now()
+
+			p, err := Prove(t.Context(), k.source(), look, wait, tick)
 			if !errors.Is(err, tc.want) || p != (Proof{}) {
 				t.Errorf("Prove = %+v, %v; want %v", p, err, tc.want)
+			}
+
+			if time.Since(began) > 30*time.Second {
+				t.Errorf("Prove waited %s for a refusal no moment changes", time.Since(began))
 			}
 
 			for _, other := range []error{ErrCouldNotTell, ErrNoFork, ErrNotOneFork, ErrOtherSnapshot} {
@@ -285,6 +300,7 @@ func TestALookIsTakenOnlyWhole(t *testing.T) {
 		"no CPU":     func(k *kernel) { k.cpu = "" },
 		"no counter": func(k *kernel) { k.genErr = errors.New("ENOENT") },
 		"no log":     func(k *kernel) { k.logErr = errors.New("EPERM") },
+		"unread":     func(k *kernel) { k.unread = true },
 	} {
 		k := atLook()
 		set(k)
@@ -306,7 +322,41 @@ func TestALookIsTakenOnlyWhole(t *testing.T) {
 	rs := captured()
 	rs[1].Message = "random: crng init done "
 
-	if snapshot(rs, la.Seq, cpuIceLake) == la.Snapshot || !slices.Equal(captured()[:1], rs[:1]) {
-		t.Error("a record up to the look changed and the snapshot's name did not")
+	if snapshot(rs, la.Seq, cpuIceLake) == la.Snapshot {
+		t.Error("a record's message up to the look changed and the snapshot's name did not")
+	}
+
+	renumbered := captured()
+	renumbered[1].Seq = 74
+
+	if snapshot(renumbered, la.Seq, cpuIceLake) == la.Snapshot || !slices.Equal(captured()[2:], renumbered[2:]) {
+		t.Error("a record's number up to the look changed and the snapshot's name did not")
+	}
+
+	if snapshot(captured(), la.Seq+1, cpuIceLake) == la.Snapshot {
+		t.Error("the look's last record changed and the snapshot's name did not")
+	}
+}
+
+// THE COUNTER IS COUNTED PAST 32 BITS: a look at its last value never takes a zero for the
+// one past it, and a look at zero is none.
+func TestTheCounterIsCountedPastItsWidth(t *testing.T) {
+	t.Parallel()
+
+	look := takeLook(t)
+	look.Generation = math.MaxUint32
+
+	k := restoredKernel()
+	k.gen.Store(0)
+
+	if p, err := Prove(t.Context(), k.source(), look, short, tick); err == nil || p != (Proof{}) {
+		t.Errorf("a counter at zero after a look at its last value = %+v, %v", p, err)
+	}
+
+	zero := atLook()
+	zero.gen.Store(0)
+
+	if l, err := TakeLook(zero.source()); !errors.Is(err, ErrCouldNotTell) || l != (Look{}) {
+		t.Errorf("a look at a counter of zero = %+v, %v", l, err)
 	}
 }
