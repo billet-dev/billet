@@ -375,8 +375,7 @@ func guestSteps(r *guestreport.Report, listed []github.JobStep, caveat string, s
 		return out
 	}
 	interval := guestreport.ProcessInterval * time.Duration(r.Stride)
-	out.ProcsNote = fmt.Sprintf("Each process sample covers the %s before it (the first after the agent "+
-		"heard from the node, everything since its first walk) and is placed in the step it "+
+	out.ProcsNote = fmt.Sprintf("Each process sample covers the %s before it and is placed in the step it "+
 		"ended in, so a step's edges blur by that much. A process is named by its comm, never its arguments; "+
 		"the busiest %d names of each are shown and the rest summed. %s", interval, guestTopProcesses,
 		processIONote(schema))
@@ -430,7 +429,8 @@ func processIONote(schema int) string {
 	const dirtied = "a byte is counted written when its page is dirtied, a file deleted before it reached " +
 		"the disk included."
 	if schema == guestreport.SchemaThreadIO {
-		return "A process's read and written are its own live threads' (/proc/<pid>/task/<tid>/io), " +
+		return "The first sample after the agent heard from the node covers everything since its first " +
+			"walk. A process's read and written are its own live threads' (/proc/<pid>/task/<tid>/io), " +
 			"never its children's, and what a thread or a process did after the sample before it and " +
 			"before it exited is in no row, so the rows fall short of the guest's disk counters by every " +
 			"process shorter than a sample (each compiler a build starts, say); " + dirtied

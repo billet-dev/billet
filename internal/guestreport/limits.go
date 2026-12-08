@@ -11,9 +11,10 @@ const Codec = 1
 // hello names it, because a node that does not know it refuses the whole batch over
 // the one field, and that batch is the one carrying the job's test results.
 //
-// SchemaThreadIO is a batch whose process rows' reads and writes are the processes'
-// own live threads' (Batch.ProcessIO), and a report every one of whose batches of
-// process samples is (MergeSchema), which the node records as the report's schema. An agent measures
+// SchemaThreadIO is a batch whose process rows' reads and writes are the
+// processes' own live threads' (Batch.ProcessIO), and a report every one of whose
+// batches of process samples is (MergeSchema), which the node records as the
+// report's schema. An agent measures
 // so only for a node that offers it, and otherwise as SchemaBase does: a process's
 // /proc/<pid>/io, which the kernel adds every child it reaps into, so a parent's row
 // repeats everything its exited descendants read and wrote (#1718). Either way a row

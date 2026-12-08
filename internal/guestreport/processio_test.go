@@ -37,6 +37,15 @@ func TestABatchSaysHowItsProcessesWereMeasured(t *testing.T) {
 func TestAReportsRowsAllMeanOneThing(t *testing.T) {
 	t.Parallel()
 
+	// goesBack is b with its samples before the batch before it, which Merge refuses.
+	goesBack := func(b Batch) Batch {
+		for i := range b.Samples {
+			b.Samples[i].AtMillis -= 60_000
+		}
+
+		return b
+	}
+
 	measured := func(seq uint64, io string, rows bool) Batch {
 		b := batchAt(seq)
 		b.ProcessIO = io
@@ -63,6 +72,10 @@ func TestAReportsRowsAllMeanOneThing(t *testing.T) {
 		{"the first rows whole, then threads", []Batch{measured(1, "", true),
 			measured(2, ProcessIOThreads, true)}, 1, SchemaBase},
 		{"no rows at all", []Batch{measured(1, "", false), measured(2, "", false)}, 0, SchemaBase},
+		// THE FIRST KEPT ONE DECIDES: a first batch of samples refused (its samples
+		// go back) decides nothing.
+		{"the first rows refused", []Batch{measured(1, "", false), goesBack(measured(2, ProcessIOThreads, true)),
+			measured(3, "", true)}, 1, SchemaBase},
 		{"whole throughout", []Batch{measured(1, "", true), measured(2, "", true)}, 0, SchemaBase},
 		// THE ORDER RECEIVED DOES NOT DECIDE IT: the lowest number does.
 		{"threads, received last", []Batch{measured(3, ProcessIOThreads, true), measured(2, ProcessIOThreads, true),
