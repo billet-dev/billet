@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -84,5 +85,77 @@ func TestAShowSaysItsRepositorysRequest(t *testing.T) {
 
 	if got := e.RepositoryGoldenRequest(t.Context(), ws); got == nil || got.State != "built" || got.Requestable {
 		t.Fatalf("with one built, a show says %+v, want it and not requestable", got)
+	}
+}
+
+// EVERY READ AND WITHDRAWAL OF A REQUEST IS ITS REQUESTER'S ALONE, through the edge's own methods on
+// a real ledger: another person's request is not found, read or withdrawn, a person's list holds
+// theirs alone, and a sign-in naming another than GitHub proved asks nothing.
+func TestARequestIsItsRequestersAloneAtTheEdge(t *testing.T) {
+	t.Parallel()
+
+	ctl, a, _, _ := baseController(t)
+	e := &edgeWorkspaces{a: a, req: ctl.Requests}
+	octocat := api.WorkspaceOwner{Login: "octocat", ID: provedOctocat.User}
+
+	mine, pending, err := e.RequestGolden(t.Context(), octocat, "acme/test", "ours")
+	if err != nil || pending || mine.RequestedByID != provedOctocat.User {
+		t.Fatalf("RequestGolden = %+v, %v, %v", mine, pending, err)
+	}
+
+	theirs, _, err := a.RecordGoldenRequest(t.Context(), workspace.GoldenRequest{RepositoryID: 8888,
+		Scope: "acme/other", RequestedByID: 2002, RequestedBy: "hubot"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	refusedAs := func(err error) int {
+		r, ok := errors.AsType[*api.Refusal](err)
+		if !ok {
+			return 0
+		}
+
+		return r.Status
+	}
+
+	if _, err := e.GoldenRequestOf(t.Context(), theirs.ID, octocat.ID); refusedAs(err) != http.StatusNotFound {
+		t.Fatalf("reading another's request = %v, want 404", err)
+	}
+
+	if err := e.CancelGoldenRequest(t.Context(), theirs.ID, octocat.ID); refusedAs(err) != http.StatusNotFound {
+		t.Fatalf("withdrawing another's request = %v, want 404", err)
+	}
+
+	if got, _ := a.GoldenRequest(t.Context(), theirs.ID); got.State != workspace.GoldenRequestRequested {
+		t.Fatalf("another's request is %s after a refused withdrawal", got.State)
+	}
+
+	list, err := e.GoldenRequestsOf(t.Context(), octocat.ID, 10)
+	if err != nil || len(list) != 1 || list[0].ID != mine.ID {
+		t.Fatalf("octocat's list is %+v, %v; want theirs alone", list, err)
+	}
+
+	impostor := api.WorkspaceOwner{Login: "octocat", ID: provedOctocat.User + 1}
+	if _, _, err := e.RequestGolden(t.Context(), impostor, "acme/test", ""); refusedAs(err) != http.StatusForbidden {
+		t.Fatalf("a sign-in naming another = %v, want 403", err)
+	}
+}
+
+// A SHOW SAYS NOTHING OF A REQUEST IT COULD NOT READ, never that one may be asked.
+func TestAShowSaysNothingOfARequestItCouldNotRead(t *testing.T) {
+	t.Parallel()
+
+	ctl, a, _, _ := baseController(t)
+	e := &edgeWorkspaces{a: a, req: ctl.Requests}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	if got := e.RepositoryGoldenRequest(ctx, workspace.Workspace{RepositoryID: 7777}); got != nil {
+		t.Fatalf("a read that failed says %+v, want nothing", got)
+	}
+
+	if got := e.RepositoryGoldenRequest(t.Context(), workspace.Workspace{}); got != nil {
+		t.Fatalf("a workspace with no repository id says %+v, want nothing", got)
 	}
 }

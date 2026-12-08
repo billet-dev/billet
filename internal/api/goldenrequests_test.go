@@ -24,8 +24,12 @@ type requestingWorkspaces struct {
 	requests map[string]workspace.GoldenRequest
 	asked    []api.WorkspaceOwner
 	refusal  error
-	// ofRepository is what a show says of its repository's request.
+	// ofRepository is what a show says of its repository's request, and notBase a backend whose
+	// workspaces are not from the base golden.
 	ofRepository *api.RepositoryGoldenRequest
+	notBase      bool
+	// reads and cancels count the backend's reads and withdrawals of one request.
+	reads, cancels int
 }
 
 func (r *requestingWorkspaces) RequestGolden(_ context.Context, owner api.WorkspaceOwner, repository, note string,
@@ -39,8 +43,8 @@ func (r *requestingWorkspaces) RequestGolden(_ context.Context, owner api.Worksp
 		return workspace.GoldenRequest{}, false, r.refusal
 	}
 
-	for _, got := range r.requests {
-		if got.Scope == repository && got.State.Open() {
+	for id := range r.requests {
+		if got := r.requests[id]; got.Scope == repository && got.State.Open() {
 			return got, true, nil
 		}
 	}
@@ -60,9 +64,9 @@ func (r *requestingWorkspaces) GoldenRequestsOf(_ context.Context, ownerID int64
 
 	var out []workspace.GoldenRequest
 
-	for _, got := range r.requests {
-		if got.RequestedByID == ownerID {
-			out = append(out, got)
+	for id := range r.requests {
+		if r.requests[id].RequestedByID == ownerID {
+			out = append(out, r.requests[id])
 		}
 	}
 
@@ -74,6 +78,8 @@ func (r *requestingWorkspaces) GoldenRequestOf(_ context.Context, id string, own
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
+	r.reads++
+
 	got, ok := r.requests[id]
 	if !ok || got.RequestedByID != ownerID {
 		return workspace.GoldenRequest{}, &api.Refusal{Status: http.StatusNotFound, Code: api.CodeNotFound,
@@ -84,6 +90,10 @@ func (r *requestingWorkspaces) GoldenRequestOf(_ context.Context, id string, own
 }
 
 func (r *requestingWorkspaces) CancelGoldenRequest(ctx context.Context, id string, ownerID int64) error {
+	r.mu.Lock()
+	r.cancels++
+	r.mu.Unlock()
+
 	got, err := r.GoldenRequestOf(ctx, id, ownerID)
 	if err != nil {
 		return err
@@ -99,7 +109,7 @@ func (r *requestingWorkspaces) CancelGoldenRequest(ctx context.Context, id strin
 }
 
 func (r *requestingWorkspaces) SetupState(context.Context, workspace.Workspace) (bool, *api.SetupState) {
-	return true, nil
+	return !r.notBase, nil
 }
 
 func (r *requestingWorkspaces) RepositoryGoldenRequest(context.Context, workspace.Workspace,
@@ -170,9 +180,18 @@ func TestAPersonAsksForARepositorysFirstGolden(t *testing.T) {
 		t.Fatalf("a withdrawal: %d %+v", code, got)
 	}
 
-	if code, _ := send(t, a, person(t, ""), http.MethodGet, "/api/v1/golden-requests/{id}",
-		"/api/v1/golden-requests/not-an-id", ""); code != http.StatusNotFound {
-		t.Fatalf("a malformed id: %d, want 404", code)
+	// A MALFORMED ID IS NO REQUEST, and the backend is asked nothing of it.
+	ws.reads, ws.cancels = 0, 0
+
+	for _, method := range []string{http.MethodGet, http.MethodDelete} {
+		if code, _ := send(t, a, person(t, ""), method, "/api/v1/golden-requests/{id}",
+			"/api/v1/golden-requests/not-an-id", ""); code != http.StatusNotFound {
+			t.Fatalf("%s of a malformed id: %d, want 404", method, code)
+		}
+	}
+
+	if ws.reads != 0 || ws.cancels != 0 {
+		t.Fatalf("a malformed id was asked of the backend: %d reads, %d withdrawals", ws.reads, ws.cancels)
 	}
 }
 
@@ -259,5 +278,21 @@ func TestAnotherPersonsPendingRequestSaysNothingOfThem(t *testing.T) {
 		if strings.Contains(string(body), secret) {
 			t.Errorf("the answer says %q of another's request: %s", secret, body)
 		}
+	}
+}
+
+// A WORKSPACE NOT FROM THE BASE GOLDEN SAYS NOTHING OF REQUESTS: its repository has a golden.
+func TestAWorkspaceOfItsOwnGoldenSaysNoRequest(t *testing.T) {
+	t.Parallel()
+
+	ws := requesting()
+	ws.notBase = true
+	ws.ofRepository = &api.RepositoryGoldenRequest{Requestable: true}
+	a := workspacesAPI(t, ws)
+
+	code, body := send(t, a, person(t, ""), http.MethodGet, "/api/v1/workspaces/{id}", "/api/v1/workspaces/"+wsID(1),
+		"")
+	if code != http.StatusOK || strings.Contains(string(body), "golden_request") {
+		t.Fatalf("a workspace of its own golden: %d %s", code, body)
 	}
 }

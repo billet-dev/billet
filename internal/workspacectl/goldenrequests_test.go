@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/junioryono/billet/internal/alloc"
 	"github.com/junioryono/billet/internal/config"
@@ -58,6 +59,14 @@ func TestAWritersRequestForAFirstGoldenIsRecorded(t *testing.T) {
 		t.Fatalf("recorded %+v", r)
 	}
 
+	h.access.mu.Lock()
+	proof := h.access.provedAsked
+	h.access.mu.Unlock()
+
+	if proof != [3]string{"octocat", "acme", netRepository} {
+		t.Fatalf("GitHub was asked to prove %v", proof)
+	}
+
 	again, pending, err := h.req.RequestGolden(t.Context(), asked(""))
 	if err != nil || !pending || again.ID != r.ID {
 		t.Fatalf("a second request = %+v, %v, %v; want the first, pending", again, pending, err)
@@ -86,9 +95,20 @@ func TestAWritersRequestForAFirstGoldenIsRecorded(t *testing.T) {
 		t.Fatalf("GoldenRequests = %d, %v; want the cancelled one alone", len(all), err)
 	}
 
+	// A REPOSITORY OUTSIDE ITS ORGANISATION IS REFUSED BEFORE GITHUB IS ASKED.
+	h.access.mu.Lock()
+	h.access.proveErr = nil
+	h.access.mu.Unlock()
+
+	proofs := h.access.proved.Load()
+
 	if _, _, err := h.req.RequestGolden(t.Context(), GoldenAsk{Owner: "octocat", Organisation: "acme",
-		Repository: "other/test"}); !errors.Is(err, alloc.ErrWorkspaceRefused) {
-		t.Fatalf("a repository outside its organisation = %v, want refused", err)
+		Repository: "other/test"}); !errors.Is(err, alloc.ErrWorkspaceRefused) || errors.Is(err, ErrNotProved) {
+		t.Fatalf("a repository outside its organisation = %v, want refused before a proof", err)
+	}
+
+	if n := h.access.proved.Load(); n != proofs {
+		t.Fatalf("GitHub was asked %d proofs of a repository outside its organisation", n-proofs)
 	}
 
 	if _, err := h.req.GoldenRequestOfRequester(t.Context(), r.ID, 583232); !errors.Is(err,
@@ -199,7 +219,12 @@ func TestAPreApprovedRequestGitHubCouldNotAdmitWaits(t *testing.T) {
 	h.access.goldenErr = fmt.Errorf("%w: the token source did not answer", github.ErrTokenUnavailable)
 	h.access.mu.Unlock()
 
-	loop := requestLoop(t, h)
+	now := time.Now()
+	loop, err := NewRebuilds(h.a, h.cfg, &changesAccess{countingAccess: h.access}, nil,
+		WithRebuildClock(func() time.Time { return now }))
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	for range 3 {
 		if err := loop.Pass(t.Context()); err != nil {
@@ -213,6 +238,25 @@ func TestAPreApprovedRequestGitHubCouldNotAdmitWaits(t *testing.T) {
 
 	if n := h.access.read.Load(); n != 1 {
 		t.Fatalf("the declaration was read %d times inside a poll, want once", n)
+	}
+
+	// A POLL LATER, GitHub answering, it is approved.
+	h.access.mu.Lock()
+	h.access.goldenErr = nil
+	h.access.mu.Unlock()
+
+	now = now.Add(5*time.Minute + time.Second)
+
+	if err := loop.Pass(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := requestOf(t, h, r.ID); got.State != workspace.GoldenRequestBuilding {
+		t.Fatalf("a poll later, the request is %s, want building", got.State)
+	}
+
+	if n := h.access.read.Load(); n != 2 {
+		t.Fatalf("the declaration was read %d times, want twice", n)
 	}
 }
 
@@ -229,26 +273,31 @@ func TestAnOperatorApprovesARequestByItsBuild(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// AN IMAGE NOT ALLOWED IS REFUSED BY ADMISSION, the request left as it was.
+	if _, err := ApproveGoldenRequest(t.Context(), h.cfg, h.access, h.a, r.ID, alloc.GoldenBuildRequest{
+		Image: "another@verified", VCPU: 2, Memory: 4 * config.GiB}, "ops"); !errors.Is(err,
+		alloc.ErrWorkspaceRefused) || !strings.Contains(err.Error(), "golden_images") {
+		t.Fatalf("approving with an image not allowed = %v, want refused naming golden_images", err)
+	}
+
+	if got := requestOf(t, h, r.ID); got.State != workspace.GoldenRequestRequested {
+		t.Fatalf("a refused approval left the request %s", got.State)
+	}
+
 	g, err := ApproveGoldenRequest(t.Context(), h.cfg, h.access, h.a, r.ID, alloc.GoldenBuildRequest{Image: netImage,
-		VCPU: 2, Memory: 4 * config.GiB}, "ops")
+		VCPU: 2, Memory: 4 * config.GiB, Network: &workspace.Network{Allow: []string{"api.example.com"}}}, "ops")
 	if err != nil {
 		t.Fatalf("ApproveGoldenRequest: %v", err)
 	}
 
 	if got := requestOf(t, h, r.ID); got.State != workspace.GoldenRequestBuilding || got.GoldenID != g.ID ||
-		got.DecidedBy != "ops" {
+		got.DecidedBy != "ops" || got.Memory != 4*config.GiB || !strings.Contains(got.Network, "api.example.com") {
 		t.Fatalf("the approved request is %+v", got)
 	}
 
 	if _, err := ApproveGoldenRequest(t.Context(), h.cfg, h.access, h.a, r.ID, alloc.GoldenBuildRequest{
 		Image: netImage, VCPU: 2, Memory: 4 * config.GiB}, "ops"); !errors.Is(err, alloc.ErrWorkspaceRefused) {
 		t.Fatalf("approving again = %v, want refused", err)
-	}
-
-	if _, err := ApproveGoldenRequest(t.Context(), h.cfg, h.access, h.a, r.ID, alloc.GoldenBuildRequest{
-		Image: "another@verified", VCPU: 2, Memory: 4 * config.GiB}, "ops"); !errors.Is(err,
-		alloc.ErrWorkspaceRefused) {
-		t.Fatalf("approving with an image not allowed = %v, want refused", err)
 	}
 }
 

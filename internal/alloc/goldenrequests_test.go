@@ -68,6 +68,7 @@ func TestARequestForAFirstGoldenIsRecordedOnce(t *testing.T) {
 		"no requester":     func() workspace.GoldenRequest { r := asking(""); r.RequestedByID = 0; return r }(),
 		"a bad name":       func() workspace.GoldenRequest { r := asking(""); r.Scope = "acme"; return r }(),
 		"a note too long":  asking(strings.Repeat("x", workspace.MaxGoldenRequestNote+1)),
+		"no login":         func() workspace.GoldenRequest { r := asking(""); r.RequestedBy = ""; return r }(),
 		"a note not UTF-8": asking("\xff"),
 	} {
 		if _, _, err := a.RecordGoldenRequest(ctx, req); !errors.Is(err, ErrWorkspaceRefused) {
@@ -148,8 +149,19 @@ func TestGoldenRequestsAreBoundedADay(t *testing.T) {
 		t.Fatalf("one person's eleventh request = %v, want ErrGoldenRequestsBounded", err)
 	}
 
+	// THE WINDOW IS A DAY: 23 hours later, both are still bounded.
+	tick(23 * time.Hour)
+
+	if err := ask(100, requesterID+60, false); !errors.Is(err, ErrGoldenRequestsBounded) {
+		t.Fatalf("a repository 23 hours later = %v, want still bounded", err)
+	}
+
+	if err := ask(301, requesterID+100, true); !errors.Is(err, ErrGoldenRequestsBounded) {
+		t.Fatalf("a person 23 hours later = %v, want still bounded", err)
+	}
+
 	// A DAY LATER, both may ask again.
-	tick(25 * time.Hour)
+	tick(2 * time.Hour)
 
 	if err := ask(100, requesterID+100, false); err != nil {
 		t.Fatalf("a day later: %v", err)
@@ -204,15 +216,49 @@ func TestAnApprovalIsItsBuildDecidedOnce(t *testing.T) {
 		t.Fatalf("approving again recorded %d goldens", after-before)
 	}
 
-	// SETTLED BY ITS GOLDEN: building while it builds, built once it publishes.
+	// SETTLED BY ITS GOLDEN: nothing while it builds or publishes, built once it is published,
+	// keeping who approved it and when.
 	if st, err := a.SettleGoldenRequest(ctx, r.ID); err != nil || st != "" {
 		t.Fatalf("settling while it builds = %q, %v", st, err)
 	}
 
-	builtAndPublished(t, a, g)
+	b, err := a.WorkspaceCompute(ctx, g.BuilderCompute)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	epoch, err := a.MarkComputeLaunching(ctx, b.ID, b.Epoch, wsHolder)
+	if err == nil {
+		epoch, err = a.MarkComputeRunning(ctx, b.ID, epoch)
+	}
+
+	if err == nil {
+		err = a.RecordGoldenEvidence(ctx, b.ID, epoch, wsHolder, wsDeployment, evidenceFor(g, b.ID))
+	}
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if st, err := a.SettleGoldenRequest(ctx, r.ID); err != nil || st != "" {
+		t.Fatalf("settling while it publishes = %q, %v", st, err)
+	}
+
+	if err := a.MarkComputeGone(ctx, b.ID, epoch, workspace.ProofTeardownStopped, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.PublishGolden(ctx, g.ID); err != nil {
+		t.Fatal(err)
+	}
 
 	if st, err := a.SettleGoldenRequest(ctx, r.ID); err != nil || st != workspace.GoldenRequestBuilt {
 		t.Fatalf("settling once published = %q, %v", st, err)
+	}
+
+	if settled, err := a.GoldenRequest(ctx, r.ID); err != nil || settled.DecidedBy != "ops" ||
+		settled.DecidedAt != got.DecidedAt {
+		t.Fatalf("the settled request is %+v, %v; want it decided by ops at %s", settled, err, got.DecidedAt)
 	}
 
 	// A REPOSITORY WITH A GOLDEN NOW: a new request of it is refused, and an approval of an
@@ -252,7 +298,7 @@ func TestARequestAnsweredByAnotherGoldenIsSettledBuilt(t *testing.T) {
 		t.Fatalf("settling = %q, %v; want built", st, err)
 	}
 
-	if got, _ := a.GoldenRequest(ctx, r.ID); !strings.Contains(got.Detail, g.ID) {
+	if got, err := a.GoldenRequest(ctx, r.ID); err != nil || !strings.Contains(got.Detail, g.ID) {
 		t.Fatalf("the settled request says %q, want it naming %s", got.Detail, g.ID)
 	}
 }
@@ -264,6 +310,14 @@ func TestARequestEndsAsItsBuildOrItsDeciderSays(t *testing.T) {
 
 	a, _ := newWorkspaceAllocator(t)
 	registerApplicationBuilder(t, a)
+
+	// ANOTHER PERSON'S REQUEST, of another repository, which no list of the requester's holds.
+	elsewhere := asking("")
+	elsewhere.RepositoryID, elsewhere.Scope, elsewhere.RequestedByID = rebuildRepo+1, "acme/other", requesterID+1
+
+	if _, _, err := a.RecordGoldenRequest(ctx, elsewhere); err != nil {
+		t.Fatal(err)
+	}
 
 	r, _, err := a.RecordGoldenRequest(ctx, asking(""))
 	if err != nil {
@@ -316,6 +370,12 @@ func TestARequestEndsAsItsBuildOrItsDeciderSays(t *testing.T) {
 		t.Fatalf("GoldenRequestsOf = %d, %v; want two", len(mine), err)
 	}
 
+	for _, m := range mine {
+		if m.RequestedByID != requesterID {
+			t.Fatalf("the requester's list holds another's request: %+v", m)
+		}
+	}
+
 	latest, found, err := a.LatestGoldenRequest(ctx, rebuildRepo)
 	if err != nil || !found || latest.ID != second.ID {
 		t.Fatalf("LatestGoldenRequest = %+v, %v, %v; want %s", latest, found, err, second.ID)
@@ -342,5 +402,34 @@ func TestARenamedRepositoryMayAskForAGolden(t *testing.T) {
 
 	if st, err := a.SettleGoldenRequest(ctx, r.ID); err != nil || st != "" {
 		t.Fatalf("settling it against the old name's golden = %q, %v; want nothing", st, err)
+	}
+}
+
+// A NOTE AT ITS BOUND IS TAKEN; AND A REPOSITORY'S OPEN REQUEST IS ANSWERED TO A PERSON PAST THEIR
+// BOUND, since it records nothing.
+func TestARequestAtItsBoundsIsTaken(t *testing.T) {
+	ctx := t.Context()
+
+	a, _ := newWorkspaceAllocator(t)
+
+	if _, _, err := a.RecordGoldenRequest(ctx, asking(strings.Repeat("x", workspace.MaxGoldenRequestNote))); err != nil {
+		t.Fatalf("a note at its bound = %v", err)
+	}
+
+	busy := asking("")
+	busy.RequestedByID = requesterID + 7
+
+	for i := range GoldenRequestsPerPerson {
+		r := busy
+		r.RepositoryID, r.Scope = 500+int64(i), fmt.Sprintf("acme/b%d", i)
+
+		if _, _, err := a.RecordGoldenRequest(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if _, pending, err := a.RecordGoldenRequest(ctx, busy); err != nil || !pending {
+		t.Fatalf("a person past their bound asking of a repository with one open = %v, %v; want it pending",
+			pending, err)
 	}
 }

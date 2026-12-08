@@ -118,3 +118,19 @@ func TestAPreApprovalIsHeldToTheWorkspacesItBuilds(t *testing.T) {
 		t.Errorf("a repository named twice: %v", errs)
 	}
 }
+
+// A PRE-APPROVAL IS READ FROM billet.yaml under its key.
+func TestAPreApprovalLoadsFromTheFile(t *testing.T) {
+	t.Parallel()
+
+	cfg, err := Load(writeConfig(t, workspacesYAML(goodWorkspaces+"goldens:\n  pre_approved:\n"+
+		"    - {repository: acme/*, image: acme-web@verified, vcpu: 2, memory: 4GiB}\n")))
+	if err != nil {
+		t.Fatalf("a good pre-approval was refused: %v", err)
+	}
+
+	got, ok := cfg.Server.Workspaces.PreApprovalFor("acme/web")
+	if !ok || got.VCPU != 2 || got.Memory != 4*GiB {
+		t.Fatalf("PreApprovalFor = %+v, %v", got, ok)
+	}
+}

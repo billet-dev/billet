@@ -356,7 +356,12 @@ func (a *Allocator) SettleGoldenRequest(ctx context.Context, id string) (workspa
 			return fmt.Errorf("alloc: read golden request %s: %w", id, err)
 		}
 
-		from, to, detail := workspace.GoldenRequestState(r.State), workspace.GoldenRequestState(""), ""
+		from := workspace.GoldenRequestState(r.State)
+
+		var (
+			to     workspace.GoldenRequestState
+			detail string
+		)
 
 		switch from {
 		case workspace.GoldenRequestRequested:
