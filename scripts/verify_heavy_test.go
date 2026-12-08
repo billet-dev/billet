@@ -78,7 +78,8 @@ func TestEveryTimingSensitivePackageExists(t *testing.T) {
 }
 
 // heavyProbeTest is a fixture package's test that appends to HEAVY_LOG its package's
-// name and whether the lock HEAVY_PROBE names was held while it ran, as flock -n says.
+// name and whether the lock HEAVY_PROBE names was held while it ran, as flock -n says,
+// and fails when HEAVY_FAIL names its package.
 func heavyProbeTest(pkg string) string {
 	return "package " + pkg + `
 
@@ -106,6 +107,9 @@ func TestProbe(t *testing.T) {
 	defer log.Close()
 	if _, err := fmt.Fprintf(log, "` + pkg + ` held=%v\n", held); err != nil {
 		t.Fatal(err)
+	}
+	if os.Getenv("HEAVY_FAIL") == "` + pkg + `" {
+		t.Fatal("fixture: ` + pkg + ` failed under the lock")
 	}
 }
 `
@@ -170,6 +174,19 @@ func TestVerifyTestsTheTimingSensitivePackagesUnderTheirLock(t *testing.T) {
 		code, out := runVerify(t, dir, bin, "VERIFY_HEAVY_LOCK="+lock, "HEAVY_PROBE="+lock, "HEAVY_LOG="+log)
 		wantVerify(t, out, code, 0, "$ go test -p 2 ./b\n", "timing-sensitive (scripts/verify-heavy.tsv), so tested under "+lock+": ./h",
 			"$ flock -o -w 1800 "+lock+" go test -p 2 ./h\n", "every check that ran passed")
+
+		if got, want := probed(t, log), "b held=false,h held=true"; got != want {
+			t.Errorf("the probes said %q, want %q\n%s", got, want, out)
+		}
+	})
+
+	t.Run("a test that fails under the lock fails the run", func(t *testing.T) {
+		t.Parallel()
+
+		dir, bin, lock, log := fixture(t, heavyList)
+		code, out := runVerify(t, dir, bin, "VERIFY_HEAVY_LOCK="+lock, "HEAVY_PROBE="+lock, "HEAVY_LOG="+log, "HEAVY_FAIL=h")
+		wantVerify(t, out, code, 1, "fixture: h failed under the lock",
+			"FAILED: go test of the timing-sensitive packages, under "+lock)
 
 		if got, want := probed(t, log), "b held=false,h held=true"; got != want {
 			t.Errorf("the probes said %q, want %q\n%s", got, want, out)
