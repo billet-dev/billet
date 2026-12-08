@@ -424,7 +424,7 @@ footer { margin-top: 2.5rem; color: var(--muted); font-size: .85em; }
 </table>
 </div>
 <h3>Processes by step</h3>
-<p class="note">Each process sample covers the 2s before it and is placed in the step it ended in, so a step&#39;s edges blur by that much. A process is named by its comm, never its arguments; the busiest 5 names of each are shown and the rest summed. A process&#39;s read and written are its /proc/&lt;pid&gt;/io, into which the kernel adds every child it reaps, so a parent such as Runner.Worker also shows, when each step ends, everything that step&#39;s processes read and wrote, which their own rows showed while they ran (an agent that measured before #1718); counted written when a page is dirtied, a file deleted before it reached the disk included, so the rows can add up past the guest&#39;s disk counters.</p>
+<p class="note">Each process sample covers the 2s before it and is placed in the step it ended in, so a step&#39;s edges blur by that much. A process is named by its comm, never its arguments; the busiest 5 names of each are shown and the rest summed. A process&#39;s read and written are its /proc/&lt;pid&gt;/io, into which the kernel adds every child it reaps, so a parent such as Runner.Worker also shows, when each step ends, everything that step&#39;s processes read and wrote, which their own rows showed while they ran, and the rows add up past the guest&#39;s disk counters (an agent or a node from before #1718); a byte is counted written when its page is dirtied, a file deleted before it reached the disk included.</p>
 <div class="scroll">
 <table>
 <thead><tr><th>Process</th><th>Most at once</th><th>CPU</th><th>Peak RSS</th><th>Read</th><th>Written</th></tr></thead>

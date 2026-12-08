@@ -258,11 +258,16 @@ func (c *collector) walkProcesses(final bool) {
 		return
 	}
 
-	// UNTIL THE NODE HAS SAID how it takes a row's reads and writes, a walk is only a
-	// base: a sample kept now could not be sent in a batch that says how it was made.
-	if !c.haveBase || c.processIO == ioUnknown {
+	if !c.haveBase {
 		c.base, c.baseBusy, c.haveBase, c.lastProcAt = current, busy, true, at
 
+		return
+	}
+
+	// UNTIL THE NODE HAS SAID how it takes a row's reads and writes, no sample is
+	// kept, since none could be sent in a batch that says how it was made, and the
+	// first base stays, so the first sample after the answer covers the time since.
+	if c.processIO == ioUnknown {
 		return
 	}
 
@@ -324,9 +329,7 @@ func (c *collector) walk() (map[procKey]procCounters, []guestreport.ProcessRow, 
 		}
 
 		if c.processIO == ioThreads {
-			if row.ReadBytes, row.WriteBytes, err = threadsSince(prev.threads, counters.threads); err != nil {
-				return nil, nil, 0, err
-			}
+			row.ReadBytes, row.WriteBytes = threadsSince(prev.threads, counters.threads)
 		}
 
 		sum += row.CPUTicks
@@ -442,19 +445,26 @@ func (c *collector) readThreads(dir string) (map[threadKey]ioBytesRead, error) {
 // thread the base held, since it; one it did not, all of it, since a thread's own
 // counters start at zero. A thread gone since the base takes what it did since
 // then with it.
-func threadsSince(base, now map[threadKey]ioBytesRead) (int64, int64, error) {
+//
+// A THREAD WHOSE COUNTERS FELL is another task under the same tid and start: a
+// thread that execs from beside its leader takes the leader's pid and start time
+// and keeps its own counters (de_thread), and the old leader's go with it. It
+// counts nothing this interval, and its counters now are its base for the next,
+// which loses one interval of one thread, as a thread gone does; failing the walk
+// would stop every process sample of the guest for as long as that process lived.
+func threadsSince(base, now map[threadKey]ioBytesRead) (int64, int64) {
 	var read, written int64
 
 	for key, n := range now {
 		b := base[key]
 		if n.read < b.read || n.written < b.written {
-			return 0, 0, fmt.Errorf("%w: a thread's counters went back", errCouldNotTell)
+			continue
 		}
 
 		read, written = add(read, n.read-b.read), add(written, n.written-b.written)
 	}
 
-	return read, written, nil
+	return read, written
 }
 
 // add is a+b held at guestreport.MaxValue, the largest a report carries.

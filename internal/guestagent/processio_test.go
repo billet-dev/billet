@@ -3,6 +3,7 @@ package guestagent
 import (
 	"fmt"
 	"io/fs"
+	"net/http"
 	"strings"
 	"syscall"
 	"testing"
@@ -126,24 +127,37 @@ func TestARowIsItsOwnThreadsWhereTheNodeTakesThem(t *testing.T) {
 	}
 }
 
-// A THREAD'S COUNTERS THAT GO BACK are could-not-tell: no sample, and the base stays.
-func TestAThreadsCountersThatGoBackSendNoSample(t *testing.T) {
+// A THREAD WHOSE COUNTERS FELL IS ANOTHER TASK under the same tid and start: a thread
+// that execs from beside its leader takes the leader's pid and start time and keeps
+// its own counters. It counts nothing for the interval, the walk goes on, and its
+// counters then are its base.
+func TestAThreadThatTookItsLeadersPlaceCountsFromThen(t *testing.T) {
 	t.Parallel()
 
 	p := newIOProc()
 	p.thread(700, 5000, 600, 600)
+	p.thread(701, 5001, 100, 100)
 
-	log, said := discardLog()
+	log, _ := discardLog()
 	c := newCollector(p.fs, log)
 	c.measureProcessIO(true)
 	walkAt(c, at(0), false)
 
-	p.thread(700, 5000, 600, 500)
+	// THE EXEC: thread 701 is the process's thread 700 now, with its own counters.
+	p.threadGone(701)
+	p.thread(700, 5000, 120, 120)
 	walkAt(c, at(2*time.Second), false)
 
-	if len(c.processes) != 0 || !strings.Contains(said.String(), "a thread's counters went back") {
-		t.Errorf("kept %d process samples after a thread's counters went back, and said %q; want none, and why",
-			len(c.processes), said.String())
+	if got, ok := rowsOf(t, c)["Runner.Worker"]; !ok || got.WriteBytes != 0 {
+		t.Fatalf("after the exec, written %d (row %v); want 0, and the walk kept", got.WriteBytes, ok)
+	}
+
+	c.processes = nil
+	p.thread(700, 5000, 150, 150)
+	walkAt(c, at(4*time.Second), false)
+
+	if got := rowsOf(t, c)["Runner.Worker"]; got.WriteBytes != 30 {
+		t.Errorf("the interval after, written %d; want 30, since the exec's", got.WriteBytes)
 	}
 }
 
@@ -177,8 +191,9 @@ func TestAThreadThatExitsMidWalkIsLeftOut(t *testing.T) {
 	}
 }
 
-// UNTIL THE NODE HAS SAID how it takes a row's reads and writes, a walk keeps only its
-// base, and the first walk after the answer is measured from the last one before it.
+// UNTIL THE NODE HAS SAID how it takes a row's reads and writes, a walk keeps no
+// sample and the first base stays, so the first walk after the answer covers
+// everything since it.
 func TestAWalkBeforeTheNodeAnswersKeepsOnlyItsBase(t *testing.T) {
 	t.Parallel()
 
@@ -200,8 +215,8 @@ func TestAWalkBeforeTheNodeAnswersKeepsOnlyItsBase(t *testing.T) {
 	p.thread(700, 5000, 230, 230)
 	walkAt(c, at(4*time.Second), false)
 
-	if got := rowsOf(t, c)["Runner.Worker"]; got.WriteBytes != 30 {
-		t.Errorf("written %d after the answer; want 30, since the walk before it", got.WriteBytes)
+	if got := rowsOf(t, c)["Runner.Worker"]; got.WriteBytes != 130 {
+		t.Errorf("written %d after the answer; want 130, since the first walk", got.WriteBytes)
 	}
 }
 
@@ -232,12 +247,76 @@ func TestBatchesAreMarkedByThreadsOnlyForANodeThatOffersIt(t *testing.T) {
 			if len(posts) == 0 {
 				t.Fatalf("offered %s: no batch was sent", tc.schemas)
 			}
+			rows := 0
 			for _, p := range posts {
 				if p.batch.ProcessIO != tc.want {
 					t.Errorf("offered %s: batch %d says its processes were measured %q, want %q", tc.schemas,
 						p.batch.Seq, p.batch.ProcessIO, tc.want)
 				}
+				for _, s := range p.batch.Processes {
+					for _, r := range s.Rows {
+						if r.Name == "Runner.Worker" {
+							rows++
+						}
+					}
+				}
+			}
+			// THE FIXTURE'S Runner.Worker HAS A THREAD, so it is a row whichever way
+			// it is measured.
+			if rows == 0 {
+				t.Errorf("offered %s: no batch carried a row for Runner.Worker", tc.schemas)
 			}
 		})
 	}
+}
+
+// A NODE ROLLED BACK SINCE ITS HELLO refuses every batch that says how its processes
+// were measured: the refused batch is sent again without its process rows, no later
+// batch carries any, and the job's steps and test results still arrive.
+func TestANodeRolledBackSinceItsHelloStillGetsTheRest(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		node := newFakeNode(t)
+		node.schemas = "[1,2,3]"
+		node.rolledBack = true
+		var log syncBuffer
+		r := start(t, testConfig(t, node, &log))
+
+		time.Sleep(35 * time.Second)
+		synctest.Wait()
+
+		if _, err := r.stop(); err != nil {
+			t.Fatal(err)
+		}
+
+		_, posts := node.snapshot()
+		if len(posts) < 3 {
+			t.Fatalf("%d batches were posted, want at least 3", len(posts))
+		}
+		if posts[0].status != http.StatusBadRequest || posts[0].batch.ProcessIO == "" {
+			t.Fatalf("the first post answered %d and said %q; want it refused for its measure", posts[0].status,
+				posts[0].batch.ProcessIO)
+		}
+		if posts[1].batch.Seq != posts[0].batch.Seq || posts[1].batch.ProcessIO != "" ||
+			len(posts[1].batch.Processes) != 0 || posts[1].status != http.StatusNoContent {
+			t.Errorf("the second post is batch %d, measured %q, with %d process samples, answered %d; want the "+
+				"first again without its process rows, accepted", posts[1].batch.Seq, posts[1].batch.ProcessIO,
+				len(posts[1].batch.Processes), posts[1].status)
+		}
+		for _, p := range posts[2:] {
+			if p.batch.ProcessIO != "" || len(p.batch.Processes) != 0 || p.status != http.StatusNoContent {
+				t.Errorf("batch %d is measured %q with %d process samples, answered %d; want none, accepted",
+					p.batch.Seq, p.batch.ProcessIO, len(p.batch.Processes), p.status)
+			}
+		}
+		final := posts[len(posts)-1]
+		if !final.final || len(final.batch.Tests) == 0 {
+			t.Errorf("the final batch is final %t with %d suites; want the test results", final.final,
+				len(final.batch.Tests))
+		}
+		if !strings.Contains(log.String(), "no process rows are sent from now on") {
+			t.Errorf("the agent did not say why its process rows stopped:\n%s", log.String())
+		}
+	})
 }

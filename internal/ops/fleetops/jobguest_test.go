@@ -1161,8 +1161,16 @@ func TestAProcessRowsIOIsSaidForWhatItIs(t *testing.T) {
 		guestreport.SchemaThreadIO: "its own live threads'",
 	} {
 		note := guestSteps(r, nil, "", schema).ProcsNote
-		if !strings.Contains(note, says) || !strings.Contains(note, "counted written when a page is dirtied") {
+		if !strings.Contains(note, says) || !strings.Contains(note, "counted written when its page is dirtied") {
 			t.Errorf("schema %d: the processes note says %q, want it to say %q", schema, note, says)
+		}
+
+		// AND THE RECORD'S OWN SCHEMA IS WHAT DECIDES IT, from the row the ledger holds.
+		var row alloc.RecordedGuestReport
+		row.AgentVersion, row.Schema = "v", schema
+		g := &jobrecord.Guest{Readable: true, Report: r, Row: row}
+		if note := guestViewOf(g, nil, jobSteps{}).Steps.ProcsNote; !strings.Contains(note, says) {
+			t.Errorf("schema %d recorded: the processes note says %q, want it to say %q", schema, note, says)
 		}
 	}
 }

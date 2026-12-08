@@ -145,8 +145,11 @@ type agent struct {
 	// head is the batch cut and not yet accepted, resent as it is. A new batch
 	// is cut only when there is none, so at most one batch is ever unsent and
 	// what has not been cut waits, bounded, in the collector.
-	head     *outgoing
-	inflight bool
+	head *outgoing
+	// noProcessRows is set once the node refused a batch of process rows measured
+	// by threads, which a node rolled back since the hello does (withoutThreadIO).
+	noProcessRows bool
+	inflight      bool
 	// cancelInflight cancels the request in flight, which the final flush does
 	// so that nothing it started is sent after the final batch.
 	cancelInflight context.CancelFunc
@@ -390,7 +393,7 @@ func (a *agent) answer(r result, now time.Time) (time.Time, bool) {
 		// the interval.
 		due = later(due, now.Add(r.wait))
 	case refused:
-		a.head = nil
+		a.head = a.withoutThreadIO(a.head)
 	case stop:
 		a.log.always("the node stopped taking this guest's reports; nothing more is sent")
 
@@ -400,6 +403,32 @@ func (a *agent) answer(r result, now time.Time) (time.Time, bool) {
 	}
 
 	return due, true
+}
+
+// withoutThreadIO is a refused batch measured by threads once more without its
+// process rows and the field that says how they were measured, or nil for any other
+// refused batch, which is dropped as it was. A node that offered SchemaThreadIO and
+// refuses such a batch may have been rolled back since the hello (a guest's session
+// outlives a node's restart), and then refuses every batch naming the field, steps
+// and test results with it; so from then on the agent sends no process rows.
+func (a *agent) withoutThreadIO(head *outgoing) *outgoing {
+	if head == nil || head.batch.ProcessIO == "" {
+		return nil
+	}
+
+	a.noProcessRows = true
+	a.log.always("the node refused a batch of process rows measured by threads; it is sent again without them, " +
+		"and no process rows are sent from now on")
+
+	b := head.batch
+	b.Processes, b.ProcessIO = nil, ""
+
+	body, err := fit(&b, a.lim.maxBody, time.Time{})
+	if err != nil {
+		return nil
+	}
+
+	return &outgoing{seq: head.seq, body: body, batch: b}
 }
 
 // period is how often the agent sends: the node's interval, and never more often
@@ -440,6 +469,9 @@ func (a *agent) cut(tests []guestreport.SuiteResult, cases junitCases, casesBy t
 	if a.col.processIO == ioThreads {
 		b.ProcessIO = guestreport.ProcessIOThreads
 	}
+	if a.noProcessRows {
+		b.Processes, b.ProcessIO = nil, ""
+	}
 
 	body, err := fit(&b, a.lim.maxBody, casesBy)
 	if err != nil {
@@ -468,12 +500,8 @@ func (a *agent) final(ctx context.Context) {
 		return
 	}
 
-	a.col.sample(true)
-	a.col.walkProcesses(true)
-	a.steps.poll()
-
-	tests, cases := collectJUnit(a.junitRoots, time.Now, a.log)
-
+	// THE LIMITS BEFORE THE LAST WALK: a walk before the node has said how it takes
+	// a process's reads and writes keeps no sample.
 	if a.lim == nil {
 		lim, v := a.node.hello(fctx)
 		if v != accepted {
@@ -485,6 +513,12 @@ func (a *agent) final(ctx context.Context) {
 		a.lim = &lim
 		a.col.measureProcessIO(a.lim.threadIO)
 	}
+
+	a.col.sample(true)
+	a.col.walkProcesses(true)
+	a.steps.poll()
+
+	tests, cases := collectJUnit(a.junitRoots, time.Now, a.log)
 
 	// ONLY TO A NODE THAT SAID IT KNOWS THEM: one that does not refuses the whole
 	// batch, the job's suite counts with it.
@@ -511,8 +545,15 @@ func (a *agent) sendFinal(fctx context.Context, b outgoing) {
 	//
 	// NEITHER FIELD OF SCHEMA 2, the count included: a node that does not know them
 	// refuses a batch for naming either, and with no cases there is no row to count for.
-	if (v == refused || v == stop) && namesSchemaCases(&b.batch) {
+	//
+	// AND NO PROCESS ROWS MEASURED BY THREADS, the field that says so included, for
+	// the same reason: SchemaThreadIO is a node's from the hello on, and one rolled
+	// back since refuses the field.
+	if (v == refused || v == stop) && (namesSchemaCases(&b.batch) || b.batch.ProcessIO != "") {
 		b.batch.Cases, b.batch.CasesDropped = nil, guestreport.DroppedCases{}
+		if b.batch.ProcessIO != "" {
+			b.batch.Processes, b.batch.ProcessIO = nil, ""
+		}
 
 		if body, err := fit(&b.batch, a.lim.maxBody, time.Time{}); err == nil {
 			v, _ = a.node.report(fctx, body, true)

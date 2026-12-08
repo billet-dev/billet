@@ -424,21 +424,21 @@ func guestSteps(r *guestreport.Report, listed []github.JobStep, caveat string, s
 
 // processIONote says what a process row's read and written are, by the report's
 // schema (#1718). Either way a byte is counted written when its page is dirtied, a
-// file deleted before it reached the disk included, so the rows can add up past the
-// guest's own disk counters.
+// file deleted before it reached the disk included.
 func processIONote(schema int) string {
-	const dirtied = "counted written when a page is dirtied, a file deleted before it reached the disk " +
-		"included, so the rows can add up past the guest's disk counters."
+	const dirtied = "a byte is counted written when its page is dirtied, a file deleted before it reached " +
+		"the disk included."
 	if schema == guestreport.SchemaThreadIO {
 		return "A process's read and written are its own live threads' (/proc/<pid>/task/<tid>/io), " +
-			"never its children's, and what a thread or a process that exited between two samples did " +
-			"since the first is in no row; " + dirtied
+			"never its children's, and what a thread or a process did after the sample before it and " +
+			"before it exited is in no row, so the rows fall short of the guest's disk counters by every " +
+			"process shorter than a sample (each compiler a build starts, say); " + dirtied
 	}
 
 	return "A process's read and written are its /proc/<pid>/io, into which the kernel adds every child " +
 		"it reaps, so a parent such as Runner.Worker also shows, when each step ends, everything that " +
-		"step's processes read and wrote, which their own rows showed while they ran (an agent that " +
-		"measured before #1718); " + dirtied
+		"step's processes read and wrote, which their own rows showed while they ran, and the rows add up " +
+		"past the guest's disk counters (an agent or a node from before #1718); " + dirtied
 }
 
 // placementCaveat is what qualifies where processes are placed, or "" when the
