@@ -1,6 +1,7 @@
 package thinroot
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -63,6 +64,43 @@ type fakeStore struct {
 	unrecorded []string
 	// originPath, when set, is the device every origin maps as, for a real pool's test.
 	originPath string
+	// id is the store's id, "ceph:fake/billet-cache" when empty; elsewhere is another store's
+	// origins, set aside by moveStore, which nothing here maps, lists or releases; and
+	// onStoreID runs at each StoreID, with how many were asked, under the fake's lock.
+	id        string
+	elsewhere map[string]map[string]string
+	onStoreID func(asked int)
+}
+
+// moveStore stands the node's configuration moved to another store, id: the origins of the
+// one it had are set aside as that store's, and id's own become the ones there.
+func (s *fakeStore) moveStore(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.elsewhere == nil {
+		s.elsewhere = map[string]map[string]string{}
+	}
+
+	s.elsewhere[cmp.Or(s.id, "ceph:fake/billet-cache")] = s.origins
+	s.origins = s.elsewhere[id]
+
+	if s.origins == nil {
+		s.origins = map[string]string{}
+	}
+
+	delete(s.elsewhere, id)
+	s.id = id
+}
+
+// heldElsewhere reports whether the store id, which is not the node's now, holds origin.
+func (s *fakeStore) heldElsewhere(id, origin string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	_, ok := s.elsewhere[id][origin]
+
+	return ok
 }
 
 func (s *fakeStore) CloneRoot(_ context.Context, image, name string, _ config.ByteSize) (string, error) {
@@ -192,11 +230,15 @@ func (s *fakeStore) StoreID(context.Context) (string, error) {
 
 	s.storeIDs++
 
+	if s.onStoreID != nil {
+		s.onStoreID(s.storeIDs)
+	}
+
 	if s.storeIDErr != nil {
 		return "", s.storeIDErr
 	}
 
-	return "ceph:fake/billet-cache", nil
+	return cmp.Or(s.id, "ceph:fake/billet-cache"), nil
 }
 
 func (s *fakeStore) RemoveRootGeneration(_ context.Context, name, generation string) error {
