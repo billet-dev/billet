@@ -23,8 +23,8 @@ type JobStateCount struct {
 
 // CountJobStates counts the jobs billet was assigned in [from, until), every
 // repository's, by what their state is worded from, over as many jobs as the statistics
-// read. The bool is true when the window held more, in which case its oldest are left
-// out, so every count is at most the true one.
+// read, and one more. The bool is true when the window held more than they read, in which
+// case its oldest may be left out, so every count is at most the true one.
 func (a *Allocator) CountJobStates(ctx context.Context, from, until time.Time) ([]JobStateCount, bool, error) {
 	return a.countJobStates(ctx, from, until, jobWaitsLimit)
 }

@@ -241,7 +241,8 @@ describe("the jobs' counts", () => {
 
   it("are asked for the list's repository, tier and window, and said in words beside the list", async () => {
     const counted: URL[] = [];
-    const aDay = { ...someCounts, window: "24h", jobs: 3, states: [{ state: "finished", result: "failed", jobs: 3 }] };
+    // THE ANSWER'S WINDOW, not the one asked for, names the span: a day is asked, thirty days answered.
+    const aDay = { ...someCounts, window: "30d", jobs: 3, states: [{ state: "finished", result: "failed", jobs: 3 }] };
     const api = aControlPlane(
       { jobs: [aJob({ lease: lease(1), job_name: "test" })], next_cursor: "" },
       [
@@ -264,7 +265,7 @@ describe("the jobs' counts", () => {
     await fireEvent.changeText(screen.getByLabelText("Tier"), "large");
     await fireEvent.press(screen.getByRole("button", { name: "1" }));
     await fireEvent.press(screen.getByRole("button", { name: "Show" }));
-    await screen.findByText("3 jobs assigned in the last day");
+    await screen.findByText("3 jobs assigned in the last 30 days");
     expect(screen.getByText("3 failed")).toBeTruthy();
     expect(screen.queryByText("6 succeeded")).toBeNull();
     expect(counted.map((u) => u.search)[1]).toBe("?window=24h&repository=acme%2Fweb&tier=large");

@@ -17,7 +17,7 @@ SELECT w.repo, w.tier, w.result, w.concluded, w.started, CAST(COUNT(*) AS BIGINT
           FROM job_history h
          WHERE h.queued_at >= CAST($1 AS TEXT)
            AND h.queued_at < CAST($2 AS TEXT)
-         ORDER BY h.queued_at DESC
+         ORDER BY h.queued_at DESC, h.lease_id DESC
          LIMIT CAST($3 AS BIGINT)) w
  GROUP BY w.repo, w.tier, w.result, w.concluded, w.started
  ORDER BY w.repo, w.tier, w.result, w.concluded, w.started

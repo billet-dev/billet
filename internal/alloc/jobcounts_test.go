@@ -9,8 +9,8 @@ import (
 
 // A WINDOW'S JOBS ARE COUNTED BY REPOSITORY, TIER, RESULT AND WHETHER A LEASE'S END AND A
 // START ARE RECORDED, every repository's, over the jobs assigned in it; a job assigned
-// outside the window is not counted, and a window with more groups than one count reads
-// says so.
+// outside the window is not counted, and a window with more jobs than one count reads says
+// so.
 func TestAWindowsJobsAreCountedByWhatTheirStateIsWordedFrom(t *testing.T) {
 	a, now, start := listFleet(t)
 	leases := assignListed(t, a, now, start, []listedJob{
@@ -67,24 +67,33 @@ func TestAWindowsJobsAreCountedByWhatTheirStateIsWordedFrom(t *testing.T) {
 		t.Errorf("counts =\n%+v\nwant\n%+v", counts, want)
 	}
 
-	// THE BOUND IS ON JOBS, NEWEST FIRST: a window of exactly the bound is whole, and one over it
-	// says partial and counts one job past the bound, the window's oldest left out.
+	// THE BOUND IS ON JOBS, NEWEST FIRST: a window of exactly the bound is whole; one of a job
+	// more is partial, since it held more than the bound, though that one job is counted; and one
+	// of more still counts one job past the bound, the window's oldest left out.
 	const jobs = 8
 	whole, partial, err := a.countJobStates(t.Context(), start, start.Add(time.Hour), jobs)
 	if err != nil || partial || sumOf(whole) != jobs {
 		t.Errorf("a window of exactly the bound: %d jobs, partial %v, %v; want all %d, whole", sumOf(whole), partial,
 			err, jobs)
 	}
-	cut, partial, err := a.countJobStates(t.Context(), start, start.Add(time.Hour), jobs-2)
-	if err != nil || !partial || sumOf(cut) != jobs-1 {
-		t.Errorf("a window over the bound: %d jobs, partial %v, %v; want the bound and one, partial", sumOf(cut),
-			partial, err)
+	justOver, partial, err := a.countJobStates(t.Context(), start, start.Add(time.Hour), jobs-1)
+	if err != nil || !partial || sumOf(justOver) != jobs {
+		t.Errorf("a window of one job over the bound: %d jobs, partial %v, %v; want all %d, partial",
+			sumOf(justOver), partial, err, jobs)
 	}
+	cut, partial, err := a.countJobStates(t.Context(), start, start.Add(time.Hour), jobs-2)
 	// The window's oldest job, the first of the two that succeeded, is the one left out.
-	for _, c := range cut {
-		if c.Repo == "acme/api" && c.Tier == "small" && c.Result == "succeeded" && c.Jobs != 1 {
-			t.Errorf("the cut counted %+v; want the newer of the two that succeeded alone", c)
-		}
+	wantCut := []JobStateCount{
+		{Repo: "", Tier: "small", Result: "", Jobs: 1},
+		{Repo: "acme/api", Tier: "large", Result: "failed", Started: true, Jobs: 1},
+		{Repo: "acme/api", Tier: "small", Result: "", Concluded: true, Jobs: 1},
+		{Repo: "acme/api", Tier: "small", Result: "succeeded", Started: true, Jobs: 1},
+		{Repo: "acme/web", Tier: "small", Result: "", Jobs: 2},
+		{Repo: "acme/web", Tier: "small", Result: "", Started: true, Jobs: 1},
+	}
+	if err != nil || !partial || !slices.Equal(cut, wantCut) {
+		t.Errorf("a window over the bound: partial %v, %v, counts\n%+v\nwant the newest seven\n%+v", partial, err,
+			cut, wantCut)
 	}
 }
 

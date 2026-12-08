@@ -41,7 +41,7 @@ type JobCounts struct {
 	Since  string `json:"since"`
 	Until  string `json:"until"`
 	// Partial says the window held more jobs than one read takes, every repository's
-	// together, so its oldest are not counted: every count is then at most the true one.
+	// together, so its oldest may not be counted: every count is then at most the true one.
 	Partial bool `json:"partial"`
 	// Jobs is how many jobs are counted, every state together.
 	Jobs int64 `json:"jobs"`
