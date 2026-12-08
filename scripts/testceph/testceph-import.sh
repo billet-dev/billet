@@ -8,6 +8,8 @@
 # kept: an older snapshot is removed once the new one is in, unless something is cloned from
 # it, which is said. Says what the OSD's file and its filesystem grew by.
 set -euo pipefail
+# NO GLOB in the names the loops split.
+set -f
 . "$(dirname "$0")/testceph-env.sh"
 
 SRC=${1:?the verified production image}
@@ -38,6 +40,7 @@ $P info "$PROD_POOL/$SRC@$SRCGEN" >/dev/null
 if ! $T info "$TC_IMAGES/$SRC" >/dev/null 2>&1; then
 	need=$($P du --format json "$PROD_POOL/$SRC@$SRCGEN" | python3 -c 'import json,sys; print(max(i["used_size"] for i in json.load(sys.stdin)["images"]))')
 	avail=$(df -B1 --output=avail "$TC_ROOT" | tail -1 | tr -d ' ')
+	[[ "$need" =~ ^[0-9]+$ && "$avail" =~ ^[0-9]+$ ]] || { echo "the room needed or free could not be read" >&2; exit 1; }
 	[ "$avail" -gt $((need + (50 << 30))) ] ||
 		{ echo "the host has $avail bytes free; the import needs $need and 50 GiB more" >&2; exit 1; }
 fi

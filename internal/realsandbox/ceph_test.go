@@ -365,6 +365,10 @@ func TestCephDecidesFromTheEnvironmentAndTheHost(t *testing.T) {
 			host: hostAbsent, says: "CEPH_ARGS is set"},
 		{name: "CEPH_CONF set", vars: TestCeph, env: with(map[string]string{"CEPH_CONF": defaultConf}),
 			host: hostAbsent, says: "CEPH_CONF is set"},
+		{name: "CEPH_KEYRING set", vars: TestCeph, env: with(map[string]string{"CEPH_KEYRING": "/etc/ceph/k"}),
+			host: hostAbsent, says: "CEPH_KEYRING is set"},
+		{name: "CEPH_CLUSTER set", vars: TestCeph, env: with(map[string]string{"CEPH_CLUSTER": "prod"}),
+			host: hostAbsent, says: "CEPH_CLUSTER is set"},
 		{name: "an override not 1", vars: TestCeph,
 			env:  with(map[string]string{TestCeph.CachePool: "billet-cache", CephProductionOverride: "yes"}),
 			host: hostAbsent, says: "BILLET_TEST_CACHE_POOL=billet-cache is a production pool's name"},
@@ -372,11 +376,25 @@ func TestCephDecidesFromTheEnvironmentAndTheHost(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			live := tc.live
-			if live == nil {
+			var asked []config.CephConfig
+
+			live := func(c config.CephConfig) (string, error) {
+				asked = append(asked, c)
+				if tc.live != nil {
+					return tc.live(c)
+				}
+
 				// AN HONEST CLUSTER answers the fsid its conf names.
-				live = func(c config.CephConfig) (string, error) { return confFSID(c.ConfPath) }
+				return confFSID(c.ConfPath)
 			}
+
+			t.Cleanup(func() {
+				// THE CLUSTER ASKED IS THE ONE ANSWERED, as the identity answered, once.
+				if tc.says == "" && !tc.overridden && tc.env[tc.vars.Conf] != "" &&
+					(len(asked) != 1 || asked[0] != cfgOf(tc.vars, tc.env)) {
+					t.Errorf("asked %+v, want once the cluster the environment names", asked)
+				}
+			})
 
 			cfg, overridden, err := cephConfig(tc.vars, env(tc.env), tc.host, defaultConf, live)
 
@@ -401,4 +419,18 @@ func TestCephDecidesFromTheEnvironmentAndTheHost(t *testing.T) {
 			}
 		})
 	}
+}
+
+// cfgOf is the cluster env names for vars, as cephConfig reads it.
+func cfgOf(vars CephVars, env map[string]string) config.CephConfig {
+	get := func(name string) string {
+		if name == "" {
+			return ""
+		}
+
+		return env[name]
+	}
+
+	return config.CephConfig{ConfPath: get(vars.Conf), User: get(vars.User), KeyringPath: get(vars.Keyring),
+		ImagePool: get(vars.ImagePool), CachePool: get(vars.CachePool)}
 }

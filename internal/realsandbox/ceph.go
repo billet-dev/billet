@@ -76,14 +76,29 @@ const defaultCephConf = "/etc/ceph/ceph.conf"
 // known for production's; and the cluster the conf reaches is asked its fsid, as the test's
 // own identity, which must answer and answer the one its conf names, since a conf's fsid is
 // only what it says. Ceph's own environment (CEPH_ARGS, CEPH_CONF, CEPH_KEYRING,
-// CEPH_CLUSTER), which would reach another cluster than the conf names, is refused. A cluster
-// with no pool named is answered as it is, for the caller to skip.
+// CEPH_CLUSTER), which would reach another cluster than the conf names, is refused. The user
+// is billet's default where none is named, as the store's own client defaults it, so the
+// cluster is asked as the identity the test then uses. A test with nothing named is skipped
+// here, so no cluster leaves the guard unjudged.
 func Ceph(t *testing.T, vars CephVars) config.CephConfig {
 	t.Helper()
 
-	cfg, overridden, err := cephConfig(vars, os.Getenv, HostConfig, defaultCephConf, liveFSID)
+	getenv := func(name string) string {
+		v := os.Getenv(name)
+		if name == vars.User && v == "" {
+			v = config.DefaultCephUser
+		}
+
+		return v
+	}
+
+	cfg, overridden, err := cephConfig(vars, getenv, HostConfig, defaultCephConf, liveFSID)
 	if err != nil {
 		t.Fatalf("realsandbox: %v", err)
+	}
+
+	if cfg.ConfPath == "" && cfg.ImagePool == "" && cfg.CachePool == "" {
+		t.Skipf("set %s and its pools to a throwaway cluster's to run this", vars.Conf)
 	}
 
 	if overridden {
@@ -94,8 +109,8 @@ func Ceph(t *testing.T, vars CephVars) config.CephConfig {
 	return cfg
 }
 
-// Homes is the ceph.conf of the CephFS cluster the homes tests write to, "" where none is
-// named, held to what Ceph holds a cluster to (#1701): never production's by its path or its
+// Homes is the ceph.conf of the CephFS cluster the homes tests write to, the test skipped where
+// none is named, held to what Ceph holds a cluster to (#1701): never production's by its path or its
 // fsid, and asked its fsid as the homes' provisioning identity (billet's default user for the
 // volume and group where none is named).
 func Homes(t *testing.T) string {
@@ -113,6 +128,10 @@ func Homes(t *testing.T) string {
 	cfg, overridden, err := cephConfig(HomesCeph, getenv, HostConfig, defaultCephConf, liveFSID)
 	if err != nil {
 		t.Fatalf("realsandbox: %v", err)
+	}
+
+	if cfg.ConfPath == "" {
+		t.Skipf("set %s and the rest of the homes' variables to a throwaway cluster's to run this", HomesCeph.Conf)
 	}
 
 	if overridden {

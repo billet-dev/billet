@@ -28,9 +28,14 @@ trap 'rm -rf -- "$B"' EXIT
 T="rbd -c $TC_CONF --keyring $TC_ADMIN_KEYRING --id admin"
 
 echo "== up $(date -u +%T)"
-# ITS OWN CLUSTER'S TEARDOWN ONLY ONCE IT MADE ONE: a refused bring-up leaves whatever is there.
-bash "$D/testceph-up.sh" || exit 1
+# ITS OWN CLUSTER'S TEARDOWN once nothing of that name was there before, so whatever a failed
+# bring-up made goes, and nothing it did not make.
+if [ -e "$TC_ROOT" ] || docker ps -a --format '{{.Names}}' | grep "^$TC_NAME-" >/dev/null; then
+	echo "something of $TC_NAME is already here; nothing is rehearsed"
+	exit 1
+fi
 trap 'bash "$D/testceph-down.sh"; rm -rf -- "$B"' EXIT
+bash "$D/testceph-up.sh" || exit 1
 
 echo "== the stand-in production generation g1 $(date -u +%T)"
 cp "$TC_CONF" "$TC_PROD_CONF"
@@ -61,7 +66,8 @@ $T image-meta set standin/src billet.arch.g2 amd64
 bash "$D/testceph-import.sh" src g2 || exit 1
 $T snap ls "$TC_IMAGES/src"
 $T image-meta list "$TC_IMAGES/src"
-$T image-meta list --format json "$TC_IMAGES/src" | grep -q '\.g1"' && { echo "g1's metadata is left"; exit 1; }
+meta=$($T image-meta list --format json "$TC_IMAGES/src") || { echo "the metadata could not be listed"; exit 1; }
+if echo "$meta" | grep '\.g1"' >/dev/null; then echo "g1's metadata is left"; exit 1; fi
 
 echo "== the same generation again"
 bash "$D/testceph-import.sh" src g2 || exit 1
@@ -77,7 +83,7 @@ bash "$D/testceph-sweep.sh" src
 bash "$D/testceph-sweep.sh" nothing-of-ours || { echo "the sweep found something of nothing-of-ours"; exit 1; }
 
 echo "== a second cluster's names never reach this one"
-if TC_NAME=billet-testceph TC_ROOT=/var/tmp/billet-testceph-rehearse bash "$D/testceph-down.sh" 2>/dev/null; then
+if TC_NAME=billet-testceph-other TC_ROOT=/var/tmp/billet-testceph-rehearse bash "$D/testceph-down.sh" 2>/dev/null; then
 	echo "a TC_ROOT not TC_NAME's own was taken down"; exit 1
 fi
 if TC_BRIDGE=eth0 bash "$D/testceph-down.sh" 2>/dev/null; then echo "TC_BRIDGE=eth0 was taken down"; exit 1; fi

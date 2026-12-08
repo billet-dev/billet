@@ -16,11 +16,13 @@ set -euo pipefail
 # ROOM FOR THE OSD'S FILE AND A MARGIN on the filesystem it shares with the host: its full
 # ratios are the file's, never the host's.
 avail=$(df -B1 --output=avail "$(dirname "$TC_ROOT")" | tail -1 | tr -d ' ')
+[[ "$avail" =~ ^[0-9]+$ ]] || { echo "the free space of $(dirname "$TC_ROOT") could not be read" >&2; exit 1; }
 if [ "$avail" -lt $((TC_OSD_BYTES + (50 << 30))) ]; then
 	echo "$(dirname "$TC_ROOT") has $avail bytes free; the OSD's file needs $TC_OSD_BYTES and 50 GiB more" >&2
 	exit 1
 fi
-if ip -4 -br addr | grep -v "^$TC_BRIDGE " | grep -qF "${TC_NET%.*/*}."; then
+if ! addrs=$(ip -4 -br addr); then echo "the host's addresses could not be read" >&2; exit 1; fi
+if echo "$addrs" | grep -v "^$TC_BRIDGE " | grep -F "${TC_NET%.*/*}." >/dev/null; then
 	echo "$TC_NET is used by another interface here; nothing is made" >&2
 	exit 1
 fi
@@ -68,7 +70,12 @@ install -d -m 0755 "$TC_ROOT/lib/mon/ceph-a" "$TC_ROOT/lib/mgr/ceph-x" "$TC_ROOT
 tc_run ceph-mon --mkfs -i a --monmap /etc/ceph/monmap --keyring /etc/ceph/mon.keyring
 tc_daemon mon ceph-mon -f -i a --public-addr "$TC_ADDR"
 
-for _ in $(seq 60); do tc_ceph -s >/dev/null 2>&1 && break; sleep 1; done
+mon=0
+for _ in $(seq 60); do
+	if tc_ceph -s >/dev/null 2>&1; then mon=1; break; fi
+	sleep 1
+done
+[ "$mon" = 1 ] || { echo "the monitor does not answer within a minute" >&2; exit 1; }
 tc_ceph mon enable-msgr2 >/dev/null 2>&1 || true
 
 tc_ceph auth get-or-create mgr.x mon 'allow profile mgr' osd 'allow *' mds 'allow *' -o /var/lib/ceph/mgr/ceph-x/keyring

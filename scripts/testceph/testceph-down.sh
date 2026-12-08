@@ -1,26 +1,36 @@
 #!/bin/bash
 # Removes the shared test Ceph cluster (#1701) by exact name: its containers, its files under
 # TC_ROOT and its bridge, names testceph-env.sh holds to a test cluster's. Refuses while the
-# host maps any of its images, and leaves its files while a container of it is still there.
+# kernel maps any image of its cluster (each mapping's cluster_fsid in sysfs, read with no
+# daemon of it running, production's own mappings told apart by theirs), and when it cannot
+# tell; leaves its files while a container of it is still there or docker cannot say.
 # Whatever is already gone is passed over. Never run while a test uses it.
 set -uo pipefail
 . "$(dirname "$0")/testceph-env.sh"
 
-if [ -f "$TC_CONF" ] && docker ps --format '{{.Names}}' | grep -qx "$TC_NAME-mon"; then
-	if ! mapped=$(rbd -c "$TC_CONF" --keyring "$TC_ADMIN_KEYRING" --id admin device list 2>/dev/null); then
-		echo "could not tell whether the host maps any of $TC_NAME's images; nothing is removed" >&2
-		exit 1
-	fi
-	if [ -n "$mapped" ]; then
-		echo "the host maps $TC_NAME's images; unmap them first, nothing is removed:" >&2
-		echo "$mapped" >&2
-		exit 1
-	fi
+if [ -f "$TC_CONF" ]; then
+	fsid=$(sed -n 's/^[[:space:]]*fsid[[:space:]]*=[[:space:]]*//p' "$TC_CONF" | head -1)
+	[ -n "$fsid" ] || { echo "$TC_CONF names no fsid, so its mappings cannot be told; nothing is removed" >&2; exit 1; }
+	for dev in /sys/bus/rbd/devices/*; do
+		[ -e "$dev" ] || continue
+		if ! theirs=$(cat "$dev/cluster_fsid"); then
+			echo "could not read $dev's cluster; nothing is removed" >&2
+			exit 1
+		fi
+		if [ "$theirs" = "$fsid" ]; then
+			echo "rbd$(basename "$dev") maps $(cat "$dev/pool")/$(cat "$dev/name") of $TC_NAME; unmap it first, nothing is removed" >&2
+			exit 1
+		fi
+	done
 fi
 
 for c in "$TC_NAME-mds" "$TC_NAME-osd" "$TC_NAME-mgr" "$TC_NAME-mon"; do
 	docker rm -f "$c" >/dev/null 2>&1
-	if docker ps -a --format '{{.Names}}' | grep -qx "$c"; then
+	if ! names=$(docker ps -a --format '{{.Names}}'); then
+		echo "docker could not list its containers; $TC_ROOT is left" >&2
+		exit 1
+	fi
+	if echo "$names" | grep -x "$c" >/dev/null; then
 		echo "$c is still there; $TC_ROOT is left" >&2
 		exit 1
 	fi

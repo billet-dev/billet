@@ -24,14 +24,19 @@ func guardedCephVars() []string {
 	return slices.Compact(slices.Sorted(slices.Values(nonEmpty(guarded))))
 }
 
-// guardedFields are the CephVars fields that name a cluster or a pool.
-var guardedFields = []string{"Conf", "ImagePool", "CachePool"}
+// guardedFields are the CephVars fields that name a cluster or a pool, and cephFamilies the
+// families realsandbox gives.
+var (
+	guardedFields = []string{"Conf", "ImagePool", "CachePool"}
+	cephFamilies  = []string{"TestCeph", "StoreCeph", "CompactionCeph", "HomesCeph"}
+)
 
-// cephReads is each Go file under root, but the file allowed (relative to root), that names
-// a guarded variable: an exact string literal of its name, in any call or none (a helper's
-// argument, a constant, a map's key), or a family's field (TestCeph.CachePool) handed to a
-// Getenv or LookupEnv, as "path: names NAME". A mention inside a longer message is no read.
-func cephReads(root, allowed string, guarded []string) ([]string, error) {
+// cephReads is each Go file under root, but the files allowed (relative to root), that names
+// a guarded variable: an exact string literal of its name in any call or none (a helper's
+// argument, a constant, a map's key) or one expanding it ($NAME, ${NAME}), a family's field
+// (TestCeph.CachePool) anywhere but as a map's key, or a CephVars of its own. A mention inside
+// a longer message is no read.
+func cephReads(root string, allowed []string, guarded []string) ([]string, error) {
 	var found []string
 
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
@@ -48,7 +53,7 @@ func cephReads(root, allowed string, guarded []string) ([]string, error) {
 		case d.IsDir() && path != root && (strings.HasPrefix(d.Name(), ".") || d.Name() == "node_modules" ||
 			d.Name() == "testdata"):
 			return filepath.SkipDir
-		case d.IsDir() || !strings.HasSuffix(path, ".go") || rel == allowed:
+		case d.IsDir() || !strings.HasSuffix(path, ".go") || slices.Contains(allowed, rel):
 			return nil
 		}
 
@@ -57,6 +62,17 @@ func cephReads(root, allowed string, guarded []string) ([]string, error) {
 			return err
 		}
 
+		// A FAMILY'S FIELD AS A MAP'S KEY is a name in a message, never a read.
+		keys := map[ast.Node]bool{}
+
+		ast.Inspect(file, func(n ast.Node) bool {
+			if kv, ok := n.(*ast.KeyValueExpr); ok {
+				keys[kv.Key] = true
+			}
+
+			return true
+		})
+
 		ast.Inspect(file, func(n ast.Node) bool {
 			switch n := n.(type) {
 			case *ast.BasicLit:
@@ -64,21 +80,27 @@ func cephReads(root, allowed string, guarded []string) ([]string, error) {
 					return true
 				}
 
-				if name, err := strconv.Unquote(n.Value); err == nil && slices.Contains(guarded, name) {
-					found = append(found, rel+": names "+name)
-				}
-			case *ast.CallExpr:
-				fun, ok := n.Fun.(*ast.SelectorExpr)
-				if !ok || (fun.Sel.Name != "Getenv" && fun.Sel.Name != "LookupEnv") || len(n.Args) == 0 {
+				value, err := strconv.Unquote(n.Value)
+				if err != nil {
 					return true
 				}
 
-				if arg, ok := n.Args[0].(*ast.SelectorExpr); ok && slices.Contains(guardedFields, arg.Sel.Name) {
-					if family, ok := arg.X.(*ast.SelectorExpr); ok &&
-						(family.Sel.Name == "TestCeph" || family.Sel.Name == "StoreCeph" ||
-							family.Sel.Name == "CompactionCeph" || family.Sel.Name == "HomesCeph") {
-						found = append(found, rel+": reads "+family.Sel.Name+"."+arg.Sel.Name)
+				for _, name := range guarded {
+					if value == name || strings.Contains(value, "$"+name) || strings.Contains(value, "${"+name+"}") {
+						found = append(found, rel+": names "+name)
 					}
+				}
+			case *ast.SelectorExpr:
+				family, ok := n.X.(*ast.SelectorExpr)
+				if !ok || !slices.Contains(guardedFields, n.Sel.Name) || keys[n] ||
+					!slices.Contains(cephFamilies, family.Sel.Name) {
+					return true
+				}
+
+				found = append(found, rel+": reads "+family.Sel.Name+"."+n.Sel.Name)
+			case *ast.CompositeLit:
+				if sel, ok := n.Type.(*ast.SelectorExpr); ok && sel.Sel.Name == "CephVars" {
+					found = append(found, rel+": makes a CephVars")
 				}
 			}
 
@@ -116,7 +138,9 @@ func TestEveryRealTestReachesCephThroughTheGuard(t *testing.T) {
 	t.Parallel()
 
 	root := moduleRoot(t)
-	allowed := filepath.Join("internal", "realsandbox", "ceph.go")
+	// THE GUARD, AND THIS WALK, whose plants name what it finds.
+	allowed := []string{filepath.Join("internal", "realsandbox", "ceph.go"),
+		filepath.Join("internal", "realsandbox", "cephuse_test.go")}
 
 	// THE WALK REACHES THE REAL TESTS: each of these names a variable outside the guard
 	// literally, in a directory the walk must visit.
@@ -159,6 +183,10 @@ func TestTheCephWalkFindsARead(t *testing.T) {
 		"a/helper.go":  `_ = requiredEnv(t, "BILLET_TEST_IMAGE_POOL", "the image pool")`,
 		"a/const.go":   `const v = "BILLET_CEPH_TEST_POOL"; _ = v`,
 		"a/field.go":   `_ = os.Getenv(realsandbox.TestCeph.CachePool)`,
+		"a/passed.go":  `_ = requiredEnv(t, realsandbox.StoreCeph.Conf, "the cluster")`,
+		"a/expand.go":  `_ = os.ExpandEnv("rbd -c ${BILLET_TEST_CEPH_CONF} ls")`,
+		"a/family.go":  `_ = realsandbox.CephVars{Conf: x}`,
+		"b/key.go":     `_ = map[string]string{realsandbox.TestCeph.ImagePool: pool}`,
 		"b/other.go":   `_ = os.Getenv("BILLET_TEST_KERNEL")`,
 		"b/message.go": `t.Skip("set BILLET_TEST_IMAGE_POOL to a pool")`,
 		"b/user.go":    `_ = os.Getenv(realsandbox.TestCeph.User)`,
@@ -174,7 +202,7 @@ func TestTheCephWalkFindsARead(t *testing.T) {
 		}
 	}
 
-	found, err := cephReads(root, filepath.Join("g", "guard.go"), guardedCephVars())
+	found, err := cephReads(root, []string{filepath.Join("g", "guard.go")}, guardedCephVars())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,9 +211,12 @@ func TestTheCephWalkFindsARead(t *testing.T) {
 
 	want := []string{
 		filepath.Join("a", "const.go") + ": names BILLET_CEPH_TEST_POOL",
+		filepath.Join("a", "expand.go") + ": names BILLET_TEST_CEPH_CONF",
+		filepath.Join("a", "family.go") + ": makes a CephVars",
 		filepath.Join("a", "field.go") + ": reads TestCeph.CachePool",
 		filepath.Join("a", "helper.go") + ": names BILLET_TEST_IMAGE_POOL",
 		filepath.Join("a", "looks.go") + ": names BILLET_CEPH_CONF",
+		filepath.Join("a", "passed.go") + ": reads StoreCeph.Conf",
 		filepath.Join("a", "reads.go") + ": names BILLET_TEST_CACHE_POOL",
 	}
 	if !slices.Equal(found, want) {
