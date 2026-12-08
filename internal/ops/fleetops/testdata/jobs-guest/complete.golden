@@ -95,7 +95,7 @@ mark 1     "Run actions/checkout@v5" at 2026-10-09T12:00:03Z on the guest's cloc
 mark 2     "Build" at 2026-10-09T12:00:18Z on the guest's clock, step 3, GitHub's start 2026-10-09T12:00:19Z, mark minus GitHub's start -1s
 mark 3     "Test" at 2026-10-09T12:01:30Z on the guest's clock, step 4, GitHub's start 2026-10-09T12:01:31Z, mark minus GitHub's start -1s
 mark 4     "Post Run actions/checkout@v5" at 2026-10-09T12:02:46Z on the guest's clock, step 5, GitHub's start 2026-10-09T12:02:47Z, mark minus GitHub's start -1s
-processes  Each process sample covers the 2s before it and is placed in the step it ended in, so a step's edges blur by that much. A process is named by its comm, never its arguments; the busiest 5 names of each are shown and the rest summed.
+processes  Each process sample covers the 2s before it and is placed in the step it ended in, so a step's edges blur by that much. A process is named by its comm, never its arguments; the busiest 5 names of each are shown and the rest summed. A process's read and written are its /proc/<pid>/io, into which the kernel adds every child it reaps, so a parent such as Runner.Worker also shows, when each step ends, everything that step's processes read and wrote, which their own rows showed while they ran, and the rows add up past the guest's disk counters (an agent or a node from before #1718); a byte is counted written when its page is dirtied, a file deleted before it reached the disk included.
 before     the first mark, 1 process sample, ending 2026-10-09T12:00:01.750Z to 2026-10-09T12:00:01.750Z on the guest's clock
              "Runner.Worker" x1: cpu 0.4s, peak rss 180.0 MiB, read 0 B, written 1.0 MiB
              "bash" x1: cpu 0.1s, peak rss 4.0 MiB, read 0 B, written 0 B
@@ -201,7 +201,7 @@ tests      no test cases recorded (the agent found none, the node or its VM's im
 </table>
 </div>
 <h3>Processes by step</h3>
-<p class="note">Each process sample covers the 2s before it and is placed in the step it ended in, so a step&#39;s edges blur by that much. A process is named by its comm, never its arguments; the busiest 5 names of each are shown and the rest summed.</p>
+<p class="note">Each process sample covers the 2s before it and is placed in the step it ended in, so a step&#39;s edges blur by that much. A process is named by its comm, never its arguments; the busiest 5 names of each are shown and the rest summed. A process&#39;s read and written are its /proc/&lt;pid&gt;/io, into which the kernel adds every child it reaps, so a parent such as Runner.Worker also shows, when each step ends, everything that step&#39;s processes read and wrote, which their own rows showed while they ran, and the rows add up past the guest&#39;s disk counters (an agent or a node from before #1718); a byte is counted written when its page is dirtied, a file deleted before it reached the disk included.</p>
 <div class="scroll">
 <table>
 <thead><tr><th>Process</th><th>Most at once</th><th>CPU</th><th>Peak RSS</th><th>Read</th><th>Written</th></tr></thead>

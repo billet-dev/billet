@@ -195,6 +195,10 @@ func (r *Requests) contextStartOnce(ctx context.Context, req StartRequest, c bro
 			return browser.Session{}, notEnforced
 		}
 
+		if tooLong := lastsPastAll([]error{err}); err != nil && tooLong != nil {
+			return browser.Session{}, tooLong
+		}
+
 		return s, err
 	}
 
@@ -243,6 +247,10 @@ func (r *Requests) contextStartOnce(ctx context.Context, req StartRequest, c bro
 
 	if notEnforced := enforcedByNone(tried); notEnforced != nil {
 		return browser.Session{}, notEnforced
+	}
+
+	if tooLong := lastsPastAll(tried); tooLong != nil {
+		return browser.Session{}, tooLong
 	}
 
 	return browser.Session{}, errors.Join(tried...)

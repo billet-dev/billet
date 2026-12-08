@@ -49,11 +49,19 @@ const (
 	// never constructs it; it is in the closed set only so the ledger and the node
 	// wire can register a simulated host in a test.
 	ProviderSimulated ProviderKind = "simulated"
+	// ProviderLambdaMicroVM runs an application's browser sessions, each in an AWS
+	// Lambda MicroVM of its own (ADR-057), and no job: a tier never names it. Its
+	// sessions run in a region rather than on this host, so its capacity is what the
+	// node declares (its share of the account's MicroVM memory quota), and it buys no
+	// shape. Until its sessions can prove their fork and reach only the deployment's
+	// gateway (#1031), a configuration naming it is refused; the ledger and the wire
+	// take it, so a test registers one.
+	ProviderLambdaMicroVM ProviderKind = "lambda-microvm"
 )
 
 var allProviders = []ProviderKind{
 	ProviderFirecracker, ProviderTart, ProviderEC2, ProviderCodeBuild, ProviderDocker,
-	ProviderSimulated,
+	ProviderSimulated, ProviderLambdaMicroVM,
 }
 
 // Valid reports whether this is a known provider. Exported because alloc.New
@@ -92,11 +100,34 @@ func (p ProviderKind) RunsOnHost() bool {
 	switch p {
 	case ProviderDocker, ProviderFirecracker, ProviderTart, ProviderSimulated:
 		return true
-	case ProviderEC2, ProviderCodeBuild:
+	case ProviderEC2, ProviderCodeBuild, ProviderLambdaMicroVM:
 		return false
 	default:
 		return false
 	}
+}
+
+// RunsJobs reports whether this backend runs GitHub's jobs, which a tier may name it
+// for. Only lambda-microvm runs none: its compute is an application's browser sessions.
+//
+// A DENYLIST, so a backend nobody adds here runs jobs, and a remote one that runs jobs
+// buys shapes (BuysShapes): the direction that charges a lease the shape it buys
+// rather than the smaller tier request.
+func (p ProviderKind) RunsJobs() bool { return p != ProviderLambdaMicroVM }
+
+// BuysShapes reports whether this backend's job buys a shape from an ordered catalogue
+// somewhere other than this host, which its node registers and a lease is charged.
+// Every backend that runs jobs and not on the host does.
+func (p ProviderKind) BuysShapes() bool { return !p.RunsOnHost() && p.RunsJobs() }
+
+// HoldsWorkspaceComputes reports whether this backend's node may be charged workspace
+// computes (a workspace's VMM, a golden build, a browser session) against what it
+// declares or detects. A backend that runs work on the host does, and so does
+// lambda-microvm, whose browser sessions are workspace computes of the kind
+// browser_session charged to the node that started them; a backend that buys a shape
+// per job does not.
+func (p ProviderKind) HoldsWorkspaceComputes() bool {
+	return p.RunsOnHost() || p == ProviderLambdaMicroVM
 }
 
 // ShapeField names the configuration key holding a remote backend's ordered
@@ -109,18 +140,18 @@ func (p ProviderKind) RunsOnHost() bool {
 // shapes came out of. Two copies of that mapping is a diagnostic naming
 // `node.ec2.instance_types` at an operator whose file says
 // `node.codebuild.compute_types`.
-// RemoteProviders is every backend whose compute runs somewhere other than the
-// node's own machine.
+// RemoteProviders is every backend whose jobs buy a shape somewhere other than the
+// node's own machine: the backends whose cost the shape reports read.
 //
-// DERIVED FROM RunsOnHost RATHER THAN LISTED, so a third remote backend is included
-// by the same allowlist that already decides how it is charged. A second hand-written
+// DERIVED FROM BuysShapes RATHER THAN LISTED, so a third remote backend is included
+// by the same rule that already decides how it is charged. A second hand-written
 // list is how `billet status` came to report the cost exposure of an ec2 fleet and
 // nothing at all for a codebuild one, which reads as a fleet that costs nothing.
 func RemoteProviders() []ProviderKind {
 	out := make([]ProviderKind, 0, len(allProviders))
 
 	for _, p := range allProviders {
-		if !p.RunsOnHost() {
+		if p.BuysShapes() {
 			out = append(out, p)
 		}
 	}

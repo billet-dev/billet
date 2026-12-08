@@ -201,8 +201,11 @@ func (a *Allocator) requestGoldenBuild(ctx context.Context, req GoldenBuildReque
 				// (server.browsers.sites): one built elsewhere is kept in a store no session there
 				// restores from. ONLY ON A HOST THAT REFUSES ITS OWN ADDRESS where that is required
 				// (#1511), as everything a person or a repository drives there is.
+				// ONLY A BROWSER GOLDEN WHERE THE GUESTS RUN ELSEWHERE (lambda-microvm,
+				// ADR-057): its node runs sessions and no workspace.
 				return c.builds && c.store != "" && c.wire >= minWire && a.ownAddressAdmits(c) &&
-					(req.Kind != workspace.GoldenBrowser || a.browserSiteOffered(n.site))
+					(req.Kind != workspace.GoldenBrowser || a.browserSiteOffered(n.site)) &&
+					(n.provider.RunsOnHost() || req.Kind == workspace.GoldenBrowser)
 			})
 		if err != nil {
 			return err

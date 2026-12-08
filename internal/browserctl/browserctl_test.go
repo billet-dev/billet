@@ -167,6 +167,8 @@ type harness struct {
 	mu     sync.Mutex
 	// db is the ledger, for a test that writes what billet would not.
 	db *state.DB
+	// provider is its host's backend, and so its golden's.
+	provider config.ProviderKind
 }
 
 func (h *harness) clock() time.Time {
@@ -196,7 +198,14 @@ func newHarness(t *testing.T) *harness {
 func newHarnessWith(t *testing.T, opts ...alloc.Option) *harness {
 	t.Helper()
 
-	h := &harness{now: time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC), wire: &fakeWire{answer: map[nodeapi.CommandKind]func(nodeapi.WorkspaceCommand) nodeapi.CommandResult{
+	return newHarnessOn(t, config.ProviderFirecracker, opts...)
+}
+
+// newHarnessOn is newHarnessWith with its host, and so its golden, of provider.
+func newHarnessOn(t *testing.T, provider config.ProviderKind, opts ...alloc.Option) *harness {
+	t.Helper()
+
+	h := &harness{provider: provider, now: time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC), wire: &fakeWire{answer: map[nodeapi.CommandKind]func(nodeapi.WorkspaceCommand) nodeapi.CommandResult{
 		nodeapi.CommandBrowserLaunch:    aStartedBrowser,
 		nodeapi.CommandWorkspaceDestroy: stoppedNow,
 		nodeapi.CommandWorkspaceFind: func(nodeapi.WorkspaceCommand) nodeapi.CommandResult {
@@ -220,7 +229,7 @@ func newHarnessWith(t *testing.T, opts ...alloc.Option) *harness {
 	h.a, h.db = a, db
 
 	epoch, err := a.RegisterNode(t.Context(), alloc.NodeRegistration{
-		Name: host, Provider: config.ProviderFirecracker, VCPU: 8, Memory: 16 * config.GiB, WireMin: 12,
+		Name: host, Provider: provider, VCPU: 8, Memory: 16 * config.GiB, WireMin: 12,
 		WireMax: nodeapi.Version, WireVersion: nodeapi.Version, RunsBrowsers: true, BuildsGoldens: true,
 		GoldenStore: store,
 	})
@@ -1918,7 +1927,7 @@ func (h *harness) registerAt(t *testing.T, wire int) {
 	t.Helper()
 
 	epoch, err := h.a.RegisterNode(t.Context(), alloc.NodeRegistration{
-		Name: host, Provider: config.ProviderFirecracker, VCPU: 8, Memory: 16 * config.GiB, WireMin: 12,
+		Name: host, Provider: h.provider, VCPU: 8, Memory: 16 * config.GiB, WireMin: 12,
 		WireMax: wire, WireVersion: wire, RunsBrowsers: true, BuildsGoldens: true, GoldenStore: store,
 	})
 	if err == nil {
