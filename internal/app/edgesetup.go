@@ -52,7 +52,22 @@ func parseSetup(stream io.Reader) api.SetupState {
 		Seconds: rec.Seconds}
 }
 
-var _ api.SetupStateReader = (*edgeWorkspaces)(nil)
+var (
+	_ api.SetupStateReader  = (*edgeWorkspaces)(nil)
+	_ api.NewerGoldenReader = (*edgeWorkspaces)(nil)
+)
+
+// NewerGolden is ws's repository's newest golden when ws was not restored from it (#1588),
+// from the ledger alone; nil when there is none or it could not be read.
+func (e *edgeWorkspaces) NewerGolden(ctx context.Context, ws workspace.Workspace) *api.NewerGolden {
+	g, fromBase, err := e.req.NewerGolden(ctx, ws)
+	if err != nil || g == nil {
+		return nil
+	}
+
+	return &api.NewerGolden{ID: g.ID, PublishedAt: g.PublishedAt, Commit: g.ApplicationCommit,
+		ReplacesBase: fromBase}
+}
 
 // SetupState says whether ws was restored from the deployment's base golden, and, for one
 // that runs, what became of its repository's setup, as its guest reports it (#1588). A golden

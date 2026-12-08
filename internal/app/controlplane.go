@@ -103,6 +103,8 @@ type Steering struct {
 	Browsers []browserctl.Option
 	// Schedules are options for the schedule controller (#1321).
 	Schedules []schedulectl.Option
+	// Rebuilds are options for the goldens' rebuild loop (#1588).
+	Rebuilds []workspacectl.RebuildOption
 }
 
 // ControlPlane is a control plane opened and not yet this deployment's
@@ -800,6 +802,17 @@ func (c *Controller) Schedule(
 		}
 
 		c.loops.Background("schedules", schedules.Run)
+
+		// AND THE GOLDENS' REBUILDS (#1588), on a loop of their own: only the controller
+		// asks a rebuild, since its row's move is the one record that it was asked, and a
+		// GitHub slow to answer a poll holds no workspace's command.
+		rebuilds, err := workspacectl.NewRebuilds(cp.allocator, cp.cfg.Server.Workspaces, NewWorkspaceAccess(cp.cfg),
+			slog.Default(), cp.steering.Rebuilds...)
+		if err != nil {
+			return nil, err
+		}
+
+		c.loops.Background("golden rebuilds", rebuilds.Run)
 	}
 
 	// THE REMOTE PLANE DRIVES ALL COMPUTE, and it is the only thing that can. A

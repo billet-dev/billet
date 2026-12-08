@@ -627,6 +627,9 @@ type stackConfig struct {
 	// writeAccess, when set, replaces grantedWriteAccess as what proves a workspace's
 	// owner and mints its repository token.
 	writeAccess workspacectl.WriteAccess
+	// rebuilds are options for the goldens' rebuild loop (#1588); a writeAccess that also reads
+	// what changed on a default branch is the loop's GitHub too.
+	rebuilds []workspacectl.RebuildOption
 	// workspaceOpts are the workspace controller's options after every other, so one of
 	// them replaces what the configuration built (a backend's homes among them).
 	workspaceOpts []workspacectl.Option
@@ -652,6 +655,11 @@ func withLeaseTTL(d time.Duration) stackOpt { return func(c *stackConfig) { c.le
 // withWriteAccess proves the stack's workspace owners, and mints their tokens, with access.
 func withWriteAccess(access workspacectl.WriteAccess) stackOpt {
 	return func(c *stackConfig) { c.writeAccess = access }
+}
+
+// withRebuilds steers the goldens' rebuild loop (#1588).
+func withRebuilds(opts ...workspacectl.RebuildOption) stackOpt {
+	return func(c *stackConfig) { c.rebuilds = append(c.rebuilds, opts...) }
 }
 
 // secondTarget is a repository target beside the harness's organization.
@@ -987,6 +995,13 @@ func newStackIn(t *testing.T, dir string, p *plane, opts ...stackOpt) *stack {
 		// scale-set API alone, so the owner's write access is granted here, and its
 		// proof is internal/github's and app's to test (#512).
 		workspacectl.WithWriteAccess(grantedWriteAccess{}))
+	if access, ok := sc.writeAccess.(workspacectl.RebuildAccess); ok && access != nil {
+		steering.Rebuilds = append(steering.Rebuilds, workspacectl.WithRebuildAccess(access))
+	}
+
+	steering.Rebuilds = append(steering.Rebuilds, workspacectl.WithRebuildInterval(100*time.Millisecond))
+	steering.Rebuilds = append(steering.Rebuilds, sc.rebuilds...)
+
 	if sc.writeAccess != nil {
 		steering.Workspaces = append(steering.Workspaces, workspacectl.WithWriteAccess(sc.writeAccess))
 	}

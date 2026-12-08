@@ -2286,6 +2286,32 @@
         ],
         "type": "object"
       },
+      "apiwire.NewerGolden": {
+        "additionalProperties": false,
+        "description": "NewerGolden is a repository's newest golden, newer than the one a workspace was restored from (#1588).",
+        "properties": {
+          "commit": {
+            "description": "Commit is the commit its repository's declaration was read at, absent for a golden of its image alone.",
+            "type": "string"
+          },
+          "id": {
+            "description": "ID is the golden, and PublishedAt when it was published.",
+            "type": "string"
+          },
+          "published_at": {
+            "type": "string"
+          },
+          "replaces_base": {
+            "description": "ReplacesBase says the workspace was restored from the deployment's base golden, and its repository has a golden of its own since.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "published_at"
+        ],
+        "type": "object"
+      },
       "apiwire.PreviewURL": {
         "additionalProperties": false,
         "description": "PreviewURL is one preview port's URL.",
@@ -2978,6 +3004,17 @@
           },
           "name": {
             "type": "string"
+          },
+          "newer_golden": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/apiwire.NewerGolden"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "NewerGolden is its repository's newest golden when it is not the one this workspace was restored from (#1588): a new workspace starts from it, and this one keeps what it was restored from. Read when one workspace is shown; absent from a list, and when its golden is its repository's newest or could not be read."
           },
           "organisation": {
             "type": "string"
