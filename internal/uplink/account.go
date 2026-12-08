@@ -79,9 +79,9 @@ func (c *Controller) bandOf(d *Direction, moving float64) band {
 	return bandNone
 }
 
-// count ages the account by one round and adds the round, in band b, showing
-// the signal or not.
-func (a *account) count(p Params, b band, hit bool) {
+// counted is the account aged by one round, with the round, in band b,
+// showing the signal or not, added.
+func (a account) counted(p Params, b band, hit bool) account {
 	if half := float64(p.AccountHalfLife / Tick); half > 0 {
 		f := math.Exp2(-1 / half)
 		a.Quiet, a.QuietHits, a.Filling, a.FillingHits = a.Quiet*f, a.QuietHits*f, a.Filling*f, a.FillingHits*f
@@ -101,6 +101,8 @@ func (a *account) count(p Params, b band, hit bool) {
 	case bandProbing:
 		a.Probing, a.ProbingHits = a.Probing+1, a.ProbingHits+h
 	}
+
+	return a
 }
 
 // caused is whether the signal, in a round of band b, is this host's to cut

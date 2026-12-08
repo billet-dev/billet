@@ -113,10 +113,10 @@ func TestAnAccountCountsItsBandsAndHalvesAtItsHalfLife(t *testing.T) {
 	p := c.Params
 
 	var a account
-	a.count(p, bandQuiet, true)
-	a.count(p, bandFilling, false)
-	a.count(p, bandProbing, true)
-	a.count(p, bandNone, true)
+	a = a.counted(p, bandQuiet, true)
+	a = a.counted(p, bandFilling, false)
+	a = a.counted(p, bandProbing, true)
+	a = a.counted(p, bandNone, true)
 
 	if a.Quiet == 0 || a.QuietHits == 0 || a.Filling == 0 || a.FillingHits != 0 || a.Probing == 0 ||
 		a.ProbingHits == 0 || a.QuietHits > 1 || a.ProbingHits > 1 {
@@ -125,7 +125,7 @@ func TestAnAccountCountsItsBandsAndHalvesAtItsHalfLife(t *testing.T) {
 
 	before := a.Quiet
 	for range int(p.AccountHalfLife / Tick) {
-		a.count(p, bandNone, false)
+		a = a.counted(p, bandNone, false)
 	}
 
 	if got := a.Quiet / before; math.Abs(got-0.5) > 0.001 {

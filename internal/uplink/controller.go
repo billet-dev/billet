@@ -891,8 +891,8 @@ func (c *Controller) step(d *Direction, moving, other float64, v verdict, o Obse
 	d.band = bandNone
 	if len(o.Probes) > 0 {
 		d.band = c.bandOf(d, moving)
-		d.loss.count(c.Params, d.band, o.Lost() > 0)
-		d.delay.count(c.Params, d.band, v.delayed)
+		d.loss = d.loss.counted(c.Params, d.band, o.Lost() > 0)
+		d.delay = d.delay.counted(c.Params, d.band, v.delayed)
 	}
 
 	_, cut := c.move(d, moving, other, v, o)
