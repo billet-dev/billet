@@ -33,6 +33,7 @@ Each invariant below is one line here and stated in full, with the incident or m
 - **Concurrency tests use the scheduler under test.**
 - **A test about time runs in a `testing/synctest` bubble, and nothing in the bubble waits on a real socket.**
 - **Off the bubble, a wall-clock bound is a failure guard, never a condition.**
+- **A package whose tests start containers on the host's Docker, or whose wall-clock bounds failed when starved of CPU, is listed in `scripts/verify-heavy.tsv`, and the pre-merge gate tests it under the heavy lock.**
 - **A stand-in must stay alive and be observable.**
 - **Structural tests assert order and call graphs where a unit test cannot reach the call site.**
 

@@ -4,7 +4,8 @@ import { Pressable, StyleSheet, Text, View } from "react-native";
 
 import type { Refusal } from "../api/client";
 import type { Run, Schedule } from "../schedules/form";
-import { Body, Button, colors, ConfirmButton, Field, Heading, Loading, OutLink, Refused, Row, Screen, Title } from "../ui/kit";
+import {
+  BackLink, Body, Button, colors, ConfirmButton, Field, Heading, Loading, OutLink, Refused, Row, Screen, Title } from "../ui/kit";
 
 function when(rfc3339: string | undefined): string {
   if (!rfc3339) {
@@ -116,6 +117,7 @@ export function ScheduleView({
 }) {
   return (
     <Screen>
+      <BackLink href="/schedules">Schedules</BackLink>
       <Title>{s.name}</Title>
       <Field label="Repository">{s.repository}</Field>
       {s.ref ? <Field label="Ref">{s.ref}</Field> : null}

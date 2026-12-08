@@ -45,6 +45,7 @@ ansible_collections/junioryono/billet/tests/fixtures/guard-status/malformed-reco
 ansible_collections/junioryono/billet/tests/fixtures/root-pool-fallback/	internal/thinroot
 ansible_collections/junioryono/billet/tests/gate-binaries.sh	scripts
 ansible_collections/junioryono/billet/tests/node-prepare-check.sh	scripts
+app/bundled.json	scripts/mknotices
 app/package.json	internal/edge
 app/src/api/	internal/edge
 app/src/ui/terminal.web.tsx	internal/edge

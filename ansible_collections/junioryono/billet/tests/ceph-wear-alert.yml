@@ -88,6 +88,7 @@
               ;;
           "billet drive wear"*) if [ -e "${LOCAL}/wearmailfail" ]; then cat >/dev/null; return 75; fi ;;
           "billet root pool"*) if [ -e "${LOCAL}/rootpoolmailfail" ]; then cat >/dev/null; return 1; fi ;;
+          "billet node backup"*) if [ -e "${LOCAL}/nodebackupmailfail" ]; then cat >/dev/null; return 1; fi ;;
           esac
           printf '%s\n' "${subject}" >>"${MAILLOG}"
           cat >>"${MAILLOG}.body"
@@ -480,6 +481,73 @@
       fbstep "a state under another marker is none" 1796904600 8 '2026-12-10T09:00:00Z 2026-12-10T09:00:00Z 1796904600 '
       rm -f "${record}"
       fbstep "and a launch on the pool ends that" 1796904600 8 ' 2026-12-10T09:00:00Z 1796904600 '
+      # A NODE HOST'S BACKUP PAST A DAY AND THE NIGHT'S WINDOW (#1696), from the command's own
+      # manifests: nbstep NAME NOW WANT_MAILS WANT_STATE runs the script at the unix time NOW
+      # and checks the node backup mails and the episode it recorded as mailed.
+      nbdir=${root}/node-backups
+      nbfixtures=${fixtures%/*}/node-backup
+      nbmails() { grep -c 'billet node backup' "${MAILLOG}" 2>/dev/null || true; }
+      nbstate() { sed 1d "${root}/at80/node-backup.last" 2>/dev/null | tr '\n' ' '; }
+      archive() { mkdir -p "${nbdir}/$1"; cp "${nbfixtures}/$2.json" "${nbdir}/$1/manifest.json"; }
+      nbstep() {
+          printf '%s\n' "$2" >"${LOCAL}/now"
+          timeout 60 sh "${root}/at80.sh"
+          got="mails=$(nbmails) state=[$(nbstate)]"
+          if [ "${got}" != "mails=$3 state=[$4]" ]; then
+              printf 'step "%s": got %s, want mails=%s state=[%s]\n' "$1" "${got}" "$3" "$4" >&2
+              exit 1
+          fi
+          if ls -a "${root}/at80" | grep -Eq '^\.node-backup\.'; then
+              printf 'step "%s" left a file of its run behind\n' "$1" >&2
+              exit 1
+          fi
+          printf 'step "%s": %s\n' "$1" "${got}"
+      }
+      taken=$(date -u -d 2026-12-08T02:07:00Z +%s)
+      enabled=${root}/node-backup-enabled
+      # FROM NO STATE, which earlier hours, run with the timer not enabled, left as it was.
+      rm -f "${root}/at80/node-backup.last" "${enabled}"
+      : >"${MAILLOG}"; : >"${MAILLOG}.body"
+      nbstep "a host whose timer is not enabled is quiet" $((taken + 3600)) 0 ''
+      # ENABLED AN HOUR BEFORE THE FIRST ARCHIVE, as systemd makes the link.
+      ln -s /dev/null "${enabled}"; touch -h -d "@$((taken - 3600))" "${enabled}"
+      nbstep "a missing directory within a day and the window of the enabling is quiet" $((taken + 3600)) 0 ''
+      nbstep "and past it is mailed as none" $((taken + 27 * 3600)) 1 'none '
+      grep -q 'This node host has no backup:' "${MAILLOG}.body"
+      nbstep "and not again" $((taken + 27 * 3600)) 1 'none '
+      archive 2026-12-08T02-07-00Z taken
+      nbstep "an archive five hours old clears it" $((taken + 5 * 3600)) 1 ' '
+      nbstep "nor one a day and the window old" $((taken + 27 * 3600)) 1 ' '
+      nbstep "one a minute past it is mailed" $((taken + 27 * 3600 + 60)) 2 'stale:2026-12-08T02-07-00Z '
+      grep -q 'newest backup, 2026-12-08T02-07-00Z, is 27.0 hours old' "${MAILLOG}.body"
+      grep -qx "billet node backup on node-1: the newest archive is past a day and the night's window" "${MAILLOG}"
+      nbstep "and not again while it lasts" $((taken + 30 * 3600)) 2 'stale:2026-12-08T02-07-00Z '
+      archive 2026-12-09T02-31-00Z next-night
+      nbstep "a fresh archive clears it" $((taken + 25 * 3600)) 2 ' '
+      nbstep "and its own staleness is mailed" $((taken + 52 * 3600)) 3 'stale:2026-12-09T02-31-00Z '
+      printf '{' >"${nbdir}/2026-12-09T02-31-00Z/manifest.json"
+      nbstep "an archive whose manifest does not read is none, so the older one is newest" $((taken + 52 * 3600)) 4 'stale:2026-12-08T02-07-00Z '
+      archive 2026-12-09T02-31-00Z next-night
+      nbstep "an archive dated after the clock is could-not-tell" $((taken + 600)) 5 'future:2026-12-09T02-31-00Z '
+      grep -q 'is dated 24.2 hours after this host.s clock' "${MAILLOG}.body"
+      # A FAILING RUN MAKES AND REMOVES ITS DIRECTORY, so the directory's own time is fresh;
+      # the grace is the enabling's, long past.
+      rm -rf "${nbdir}"; mkdir -p "${nbdir}"; touch -d "@$((taken + 52 * 3600 - 600))" "${nbdir}"
+      nbstep "an empty directory made just now, long after the enabling, is mailed as none" $((taken + 52 * 3600)) 6 'none '
+      rmdir "${nbdir}"; : >"${nbdir}"
+      nbstep "a directory that cannot be read is mailed as that" $((taken + 52 * 3600)) 7 'unreadable '
+      rm -f "${nbdir}"; archive 2026-12-08T02-07-00Z taken
+      touch "${LOCAL}/nodebackupmailfail"
+      printf '%s\n' $((taken + 30 * 3600)) >"${LOCAL}/now"
+      if sh "${root}/at80.sh" 2>"${LOCAL}/nodebackup.err"; then echo 'a run whose node backup mail failed succeeded' >&2; exit 1; fi
+      grep -q 'the node backup mail could not be sent; the next run sends it again' "${LOCAL}/nodebackup.err"
+      if [ "$(nbmails)" != 7 ] || [ "$(nbstate)" != 'unreadable ' ]; then
+          echo "a failed node backup mail published [$(nbstate)] with $(nbmails) mails" >&2; exit 1
+      fi
+      rm -f "${LOCAL}/nodebackupmailfail"
+      nbstep "so the next run mails it" $((taken + 30 * 3600)) 8 'stale:2026-12-08T02-07-00Z '
+      rm -f "${enabled}"
+      rm -rf "${nbdir}" "${LOCAL}/now"
       rm -rf "${root}/class/nvme1"
       : >"${MAILLOG}"; : >"${LOCAL}/calls"
       printf '%s\n' "${ok}" >"${HEALTH}"; printf '%s\n' "${worn}" >"${DEVICES}"
@@ -501,12 +569,16 @@
           ansible.builtin.copy:
             content: "{{ billet_wear_stubs ~ (lookup('ansible.builtin.template', playbook_dir + '/../roles/host/templates/ceph-health.sh.j2')
               | replace('state_dir=/var/lib/billet/health', 'state_dir=' ~ ((billet_wear_root.path ~ '/' ~ item.name) | quote))
-              | replace('nvme_class=/sys/class/nvme', 'nvme_class=' ~ ((billet_wear_root.path ~ '/class') | quote))) }}"
+              | replace('nvme_class=/sys/class/nvme', 'nvme_class=' ~ ((billet_wear_root.path ~ '/class') | quote))
+              | replace('node_backup_dir=/var/lib/billet/node-backups', 'node_backup_dir=' ~ ((billet_wear_root.path ~ '/node-backups') | quote))
+              | replace('node_backup_enabled=/etc/systemd/system/timers.target.wants/billet-node-backup.timer', 'node_backup_enabled=' ~ ((billet_wear_root.path ~ '/node-backup-enabled') | quote))) }}"
             dest: "{{ billet_wear_root.path }}/{{ item.name }}.sh"
             mode: '0700'
           vars:
             billet_ceph_wear_alert_percent: "{{ item.percent }}"
             billet_effective_config: {node: {state_dir: "{{ billet_wear_root.path }}/node"}}
+            billet_node_backup_timer: "{{ item.name == 'at80' }}"
+            billet_enable_node: "{{ item.name == 'at80' }}"
           loop:
             - {name: at80, percent: 80}
             - {name: disabled, percent: 0}

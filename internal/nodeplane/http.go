@@ -2660,17 +2660,40 @@ func (h *handler) cacheAuthority(w http.ResponseWriter, r *http.Request) {
 		}, h.log))
 		return
 	}
-	authority := h.authorities.resolve(r.Context(), leaseID, binding, time.Now(), func(
+	// A JOB THE TIER'S SCOPE DOES NOT COVER IS ANSWERED UNPROVEN WITHOUT A READ:
+	// JobStarted named its repository, and no record of GitHub's changes what the
+	// scope then makes of it, so a read that failed would only hold its node a
+	// minute waiting for an answer already settled.
+	if identity := binding.Identity; identity.Owner != "" && (!strings.EqualFold(identity.Owner, spec.Owner) ||
+		!strings.EqualFold(identity.Repository, spec.Repository)) {
+		answer(unproven)
+		return
+	}
+	authority, decided := h.authorities.resolve(r.Context(), leaseID, binding, time.Now(), func(
 		ctx context.Context,
-	) (dispatch.CacheAuthority, bool) {
+	) (dispatch.CacheAuthority, answerStanding) {
 		authority, err := server.ResolveCacheAuthority(ctx, evidence, leaseID, binding, nil)
 		if err != nil {
 			h.log.Warn("could not read GitHub's record of a running job; its caches stay read-only",
 				"lease", leaseID, "error", err)
 		}
 
-		return authority, err == nil
+		return authority, standingOf(err)
 	}, h.log)
+	// A JOB WHOSE RECORD COULD NOT BE READ IS A COULD-NOT-TELL, never an
+	// answer: a 200 naming the job unproven sent its node's restore to GitHub at
+	// once, which has never seen a key only the site's store holds, and it was
+	// told "Cache not found" (#1679, as #1676). The node waits a could-not-tell
+	// out and asks again; one too old to wait goes to GitHub on it as it did on
+	// the unproven answer.
+	if !decided {
+		if r.Context().Err() == nil {
+			writeErr(w, http.StatusServiceUnavailable, "",
+				"GitHub's record of this job's run could not be read; ask again")
+		}
+
+		return
+	}
 	answer(authority)
 }
 
@@ -2815,6 +2838,35 @@ func (m *earlyAuthorities) resolve(
 	}
 }
 
+// answerStanding is how an answer about a running job stands: undecided, kept
+// briefly and never handed out as an answer; decided, kept authorityDecidedFor;
+// or refused, handed out as a no but kept only as briefly as undecided, since
+// GitHub's refusal may yet change.
+type answerStanding int
+
+const (
+	answerUndecided answerStanding = iota
+	answerDecided
+	answerRefused
+)
+
+// standingOf is how a read of GitHub's record that ended with err stands. A
+// read GitHub refused is a no, answered unproven as any job GitHub's record does
+// not prove (server.ErrRunRecordRefused), but kept only as briefly as a
+// could-not-tell: a 404 or a 401 classed as settled that was GitHub catching up
+// would otherwise splice the job's calls for ten minutes. Anything else that
+// failed may answer next time.
+func standingOf(err error) answerStanding {
+	switch {
+	case err == nil:
+		return answerDecided
+	case errors.Is(err, server.ErrRunRecordRefused):
+		return answerRefused
+	default:
+		return answerUndecided
+	}
+}
+
 // How long an answer about a running job stands. A decided one describes a
 // run whose branch, event and workflow do not change; could-not-tell is kept
 // only briefly, so a GitHub blip does not hold a job read-only for long.
@@ -2833,6 +2885,7 @@ type authorityMemory struct {
 
 type rememberedAuthority struct {
 	authority dispatch.CacheAuthority
+	decided   bool
 	until     time.Time
 	// asking is closed when the question in flight is answered; nil when none
 	// is.
@@ -2841,8 +2894,8 @@ type rememberedAuthority struct {
 
 func (m *authorityMemory) resolve(
 	ctx context.Context, leaseID string, binding alloc.PoolRunner, now time.Time,
-	ask func(context.Context) (dispatch.CacheAuthority, bool), log *slog.Logger,
-) dispatch.CacheAuthority {
+	ask func(context.Context) (dispatch.CacheAuthority, answerStanding), log *slog.Logger,
+) (dispatch.CacheAuthority, bool) {
 	key := leaseID + "\x00" + binding.JobID + "\x00" + strconv.FormatInt(binding.RunID, 10)
 	m.mu.Lock()
 	if m.entries == nil {
@@ -2861,10 +2914,10 @@ func (m *authorityMemory) resolve(
 	for {
 		if entry.asking == nil {
 			if now.Before(entry.until) {
-				authority := entry.authority
+				authority, decided := entry.authority, entry.decided
 				m.mu.Unlock()
 
-				return authority
+				return authority, decided
 			}
 
 			// THE READ IS NOT CANCELLED WITH THE REQUEST THAT STARTED IT, within
@@ -2887,7 +2940,7 @@ func (m *authorityMemory) resolve(
 		select {
 		case <-answered:
 		case <-ctx.Done():
-			return dispatch.CacheAuthority{LeaseID: leaseID}
+			return dispatch.CacheAuthority{LeaseID: leaseID}, false
 		}
 
 		m.mu.Lock()
@@ -2898,22 +2951,23 @@ func (m *authorityMemory) resolve(
 // caller waiting on it and the next to come.
 func (m *authorityMemory) read(
 	ctx context.Context, entry *rememberedAuthority, now time.Time,
-	ask func(context.Context) (dispatch.CacheAuthority, bool), log *slog.Logger,
+	ask func(context.Context) (dispatch.CacheAuthority, answerStanding), log *slog.Logger,
 ) {
 	// ANSWERED WHATEVER ask DOES, a panic included, or every waiter on this key
 	// would wait forever; and a panic here, off any request, is recovered and
 	// said rather than ending the control plane.
-	authority, decided := dispatch.CacheAuthority{}, false
+	authority, standing := dispatch.CacheAuthority{}, answerUndecided
 	defer func() {
 		if r := recover(); r != nil {
-			authority, decided = dispatch.CacheAuthority{}, false
+			authority, standing = dispatch.CacheAuthority{}, answerUndecided
 			log.Error("reading GitHub's record of a running job panicked; its caches stay read-only",
 				"panic", r)
 		}
 
 		m.mu.Lock()
-		entry.authority, entry.until = authority, now.Add(authorityUndecidedFor)
-		if decided {
+		entry.authority, entry.decided, entry.until = authority, standing != answerUndecided,
+			now.Add(authorityUndecidedFor)
+		if standing == answerDecided {
 			entry.until = now.Add(authorityDecidedFor)
 		}
 		close(entry.asking)
@@ -2921,7 +2975,7 @@ func (m *authorityMemory) read(
 		m.mu.Unlock()
 	}()
 
-	authority, decided = ask(ctx)
+	authority, standing = ask(ctx)
 }
 
 // nodeapiAuthority is WireCacheAuthority that never answers nil, for a

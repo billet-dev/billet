@@ -199,7 +199,7 @@ func TestAJobSummaryCarriesWhatTheListShows(t *testing.T) {
 	// The first job's runner started a job of run 4242, not the 9000 it was
 	// assigned; the second has no start recorded, so no run is known.
 	if err := a.RecordJobIdentity(t.Context(), leases[0].ID, HistoryJob{JobID: "job-" + leases[0].ID,
-		RunID: 4242, QueuedAt: start.Add(-90 * time.Second)}); err != nil {
+		RunID: 4242, QueuedAt: start.Add(-90 * time.Second), HeadSHA: "4f2a91c", HeadBranch: "main"}); err != nil {
 		t.Fatalf("RecordJobIdentity: %v", err)
 	}
 	if err := a.RecordLeaseUsage(t.Context(), leases[0].ID, leases[0].Epoch, measuredUsage(), nil); err != nil {
@@ -236,6 +236,11 @@ func TestAJobSummaryCarriesWhatTheListShows(t *testing.T) {
 	}
 	if unstarted.Usage != nil {
 		t.Errorf("a job with no report has usage %+v", unstarted.Usage)
+	}
+	if started.HeadSHA != "4f2a91c" || started.HeadBranch != "main" || unstarted.HeadSHA != "" ||
+		unstarted.HeadBranch != "" {
+		t.Errorf("commits %q %q and branches %q %q; want the recorded one and none", started.HeadSHA,
+			unstarted.HeadSHA, started.HeadBranch, unstarted.HeadBranch)
 	}
 	if c := started.Cursor(); c.QueuedAt != ts(start) || c.LeaseID != leases[0].ID || c.Zero() {
 		t.Errorf("cursor = %+v", c)

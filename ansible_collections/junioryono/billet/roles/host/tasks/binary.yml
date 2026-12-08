@@ -374,6 +374,15 @@
     - not ansible_check_mode
     - billet_release_unpack | default('') | length > 0
 
+# A DRY RUN THAT DOES NOT FETCH CANNOT DECIDE THE UPGRADE, which its prediction of the
+# node's drain says (node-drain-prediction.yml, #1650).
+- name: Record that a dry run could not decide the binary upgrade
+  ansible.builtin.set_fact:
+    billet_binary_decision_unknown: true
+  when:
+    - ansible_check_mode
+    - not billet_release_candidate_stat.stat.exists
+
 - name: Report that a dry run does not fetch
   ansible.builtin.debug:
     msg: >-

@@ -283,6 +283,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/jobs/counts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** How many of the jobs the caller may see were assigned in a window, by state and GitHub's result */
+        get: operations["getJobCounts"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/jobs/stats": {
         parameters: {
             query?: never;
@@ -1061,6 +1078,22 @@ export interface components {
             /** @description Type is session.started, session.ended, session.failed, session.idle_timeout, context.saved, context.save_failed, context.deleted, context.needs_sign_in, live_view.opened or webhook.test. */
             type: string;
         };
+        /** @description JobCounts is how many of the jobs the caller may see were assigned in a window, by their state and GitHub's result. A job is counted once, in the state the list says it is in; nothing of a job the caller may not see is counted. */
+        "api.JobCounts": {
+            /**
+             * Format: int64
+             * @description Jobs is how many jobs are counted, every state together.
+             */
+            jobs: number;
+            /** @description Partial says the window held more jobs than one read takes, every repository's together, so its oldest may not be counted: every count is then at most the true one. */
+            partial: boolean;
+            since: string;
+            /** @description States are the counts, one a state and result, most first; a state and result no job is in is not listed. */
+            states: components["schemas"]["api.StateCount"][] | null;
+            until: string;
+            /** @description Window is the window asked for, and Since and Until its ends, RFC 3339 in UTC: the moment the read it was answered from was made, which every caller shares for a minute. */
+            window: string;
+        };
         /** @description JobList is one page of the jobs the caller may see. */
         "api.JobList": {
             jobs: components["schemas"]["api.JobSummary"][] | null;
@@ -1124,6 +1157,9 @@ export interface components {
             conclusion: string;
             disruption: string;
             finished_at: string;
+            head_branch: string;
+            /** @description HeadSHA and HeadBranch are the commit and the branch GitHub records the run at; empty until recorded. */
+            head_sha: string;
             job_name: string;
             lease: string;
             /**
@@ -1358,6 +1394,13 @@ export interface components {
              * @description TTLSeconds is how long the token may open views for: zero is ten minutes, and it is at least 30 seconds and at most an hour. A view already open ends with the token's revocation, its key's, or the session's end, never with this.
              */
             ttl_s?: number;
+        };
+        /** @description StateCount is how many jobs are in one state with one GitHub result: State is one of the list's words (waiting, running, finished, ended) and Result GitHub's, empty unless finished. */
+        "api.StateCount": {
+            /** Format: int64 */
+            jobs: number;
+            result: string;
+            state: string;
         };
         /** @description TierStats is one tier's figures. */
         "api.TierStats": {
@@ -4286,6 +4329,77 @@ export interface operations {
             };
             /** @description the request is not allowed */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description who the caller is, what they may see, or what they asked for could not be read just now */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+        };
+    };
+    getJobCounts: {
+        parameters: {
+            query?: {
+                /** @description the jobs assigned in the last 24h, 7d or 30d; default 7d */
+                window?: string;
+                /** @description only this repository, owner/name, compared without case */
+                repository?: string;
+                /** @description only this tier */
+                tier?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description How many of the jobs the caller may see were assigned in a window, by state and GitHub's result */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.JobCounts"];
+                };
+            };
+            /** @description the request is not one this route understands */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request carries no authentication the control plane accepts */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request is not allowed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };

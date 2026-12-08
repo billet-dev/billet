@@ -239,3 +239,68 @@ func TestADigestFromAnOlderPairingNeverReachesTheLedger(t *testing.T) {
 		})
 	}
 }
+
+// A GUEST CONTRACT FROM AN OLDER PAIRING NEVER REACHES THE LEDGER (#1555), driven through
+// registration for TestADigestFromAnOlderPairingNeverReachesTheLedger's reason: a plane that
+// recorded the field unchanged would pass a test of negotiatedGuestContract alone. The body is
+// hand-built, since no billet client sends the field below its version.
+func TestAGuestContractFromAnOlderPairingNeverReachesTheLedger(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name    string
+		version int
+		said    string
+		want    string
+	}{
+		{"a pairing older than the field", nodeapi.VersionGuestContract - 1, "10", ""},
+		{"the pairing that introduced it", nodeapi.VersionGuestContract, "10", "10"},
+		{"a value that is not a contract", nodeapi.VersionGuestContract, "ten", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			reg := &fakeRegistrar{}
+			_, base := serve(t, &fakeStore{}, nodeplane.WithRegistrar(reg))
+
+			body, err := json.Marshal(nodeapi.RegisterRequest{
+				Version:       tc.version,
+				MinVersion:    nodeapi.MinVersion,
+				Release:       "v0.4.0",
+				GuestContract: tc.said,
+				Node:          "n1",
+				Provider:      config.ProviderDocker,
+				Deployment:    deployment,
+				VCPU:          8,
+				Memory:        32 * config.GiB,
+			})
+			if err != nil {
+				t.Fatalf("render the registration: %v", err)
+			}
+
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost,
+				base+"/v1/register", bytes.NewReader(body))
+			if err != nil {
+				t.Fatalf("build the request: %v", err)
+			}
+
+			req.Header.Set("Content-Type", "application/json")
+
+			res, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatalf("register: %v", err)
+			}
+
+			defer func() { _ = res.Body.Close() }()
+
+			if res.StatusCode != http.StatusOK {
+				t.Fatalf("the registration was refused with %d", res.StatusCode)
+			}
+
+			if got := reg.lastRegistration().GuestContract; got != tc.want {
+				t.Errorf("a registration declaring wire %d and contract %q put %q in the ledger, want %q",
+					tc.version, tc.said, got, tc.want)
+			}
+		})
+	}
+}

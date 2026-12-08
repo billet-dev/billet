@@ -9,10 +9,86 @@ import (
 	"context"
 )
 
+const countJobStates = `-- name: CountJobStates :many
+SELECT w.repo, w.tier, w.result, w.concluded, w.started, CAST(COUNT(*) AS BIGINT) AS jobs
+  FROM (SELECT COALESCE(h.repo, '') AS repo, h.tier, h.result,
+               CAST(CASE WHEN COALESCE(h.conclusion, '') = '' THEN 0 ELSE 1 END AS BIGINT) AS concluded,
+               CAST(CASE WHEN COALESCE(h.started_at, '') = '' THEN 0 ELSE 1 END AS BIGINT) AS started
+          FROM job_history h
+         WHERE h.queued_at >= CAST($1 AS TEXT)
+           AND h.queued_at < CAST($2 AS TEXT)
+         ORDER BY h.queued_at DESC, h.lease_id DESC
+         LIMIT CAST($3 AS BIGINT)) w
+ GROUP BY w.repo, w.tier, w.result, w.concluded, w.started
+ ORDER BY w.repo, w.tier, w.result, w.concluded, w.started
+`
+
+type CountJobStatesParams struct {
+	Since   string
+	Until   string
+	MaxRows int64
+}
+
+type CountJobStatesRow struct {
+	Repo      string
+	Tier      string
+	Result    string
+	Concluded int64
+	Started   int64
+	Jobs      int64
+}
+
+// How many of the newest @max_rows jobs billet was assigned in [@since, @until),
+// every repository's, there are by repository, tier, GitHub's result, and
+// whether a lease's end and a start are recorded: the columns a job's state is
+// worded from (internal/api's jobStateOf), counted here and worded there, so
+// there is one rule. The caller asks for one row past its bound, so the groups'
+// sum says whether the window held more.
+//
+// BOUNDED BY ROWS, NEWEST FIRST, as ListJobFacts is: a 30-day window of a busy
+// deployment is read no further than the statistics read it, and what a bound
+// leaves out is the window's oldest jobs, whichever repository's they are.
+//
+// WINDOWED ON queued_at, as ListJobSummaries is, and NOT BY WORKFLOW: a
+// workflow's ref carries its branch, and a window of pull requests would be a
+// group each.
+//
+// THE REPOSITORY IS COMPARED IN GO, without case, by the caller that decides
+// who may see each group, as the list compares it.
+func (q *Queries) CountJobStates(ctx context.Context, arg CountJobStatesParams) ([]CountJobStatesRow, error) {
+	rows, err := q.db.QueryContext(ctx, countJobStates, arg.Since, arg.Until, arg.MaxRows)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []CountJobStatesRow
+	for rows.Next() {
+		var i CountJobStatesRow
+		if err := rows.Scan(
+			&i.Repo,
+			&i.Tier,
+			&i.Result,
+			&i.Concluded,
+			&i.Started,
+			&i.Jobs,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listJobSummaries = `-- name: ListJobSummaries :many
 
 SELECT h.lease_id, h.tier, COALESCE(h.node, '') AS node, COALESCE(h.repo, '') AS repo,
-       h.workflow_ref, h.job_name, h.github_run_id, h.run_attempt, h.result,
+       h.workflow_ref, h.job_name, h.github_run_id, h.run_attempt, h.head_sha, h.head_branch, h.result,
        COALESCE(h.conclusion, '') AS conclusion, h.disruption, h.queued_at,
        COALESCE(h.assigned_at, '') AS assigned_at, COALESCE(h.started_at, '') AS started_at,
        COALESCE(h.finished_at, '') AS finished_at, h.result_at, h.github_queued_at, h.vcpu, h.memory,
@@ -54,6 +130,8 @@ type ListJobSummariesRow struct {
 	JobName         string
 	GithubRunID     int64
 	RunAttempt      int64
+	HeadSha         string
+	HeadBranch      string
 	Result          string
 	Conclusion      string
 	Disruption      string
@@ -110,6 +188,9 @@ type ListJobSummariesRow struct {
 //
 // has_usage SAYS WHETHER A REPORT EXISTS, as ListJobFacts' does: a zero here is
 // both a report that measured zero and no report at all.
+//
+// head_sha AND head_branch ARE GITHUB'S RECORD of the run that started, empty
+// until the queue-time sweep reads it.
 func (q *Queries) ListJobSummaries(ctx context.Context, arg ListJobSummariesParams) ([]ListJobSummariesRow, error) {
 	rows, err := q.db.QueryContext(ctx, listJobSummaries,
 		arg.Since,
@@ -136,6 +217,8 @@ func (q *Queries) ListJobSummaries(ctx context.Context, arg ListJobSummariesPara
 			&i.JobName,
 			&i.GithubRunID,
 			&i.RunAttempt,
+			&i.HeadSha,
+			&i.HeadBranch,
 			&i.Result,
 			&i.Conclusion,
 			&i.Disruption,

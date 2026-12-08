@@ -19,6 +19,7 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/junioryono/billet/internal/alloc"
@@ -145,6 +146,11 @@ func NewRequests(a *alloc.Allocator, cfg *config.WorkspacesConfig, opts ...Optio
 // Controller is the workspace and golden controller.
 type Controller struct {
 	*Requests
+
+	// leftAlone is every golden family, by store and builder, this process said it left alone
+	// because another deployment owns it, so it is said once, never every pass.
+	aloneMu   sync.Mutex
+	leftAlone map[string]bool
 
 	wire       Wire
 	deployment string

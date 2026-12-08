@@ -47,6 +47,36 @@ type fakeJobs struct {
 	// gate, when set, holds every Facts until it is closed; panics makes Facts panic.
 	gate   chan struct{}
 	panics bool
+	// counts are the groups Counts answers, countsPartial whether it says the window held
+	// more, countsErr its failure, countsPanics whether it panics, and countWindows every
+	// window it was asked for.
+	counts        []alloc.JobStateCount
+	countsPartial bool
+	countsErr     error
+	countsPanics  bool
+	countWindows  [][2]time.Time
+}
+
+func (f *fakeJobs) Counts(_ context.Context, from, until time.Time) ([]alloc.JobStateCount, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.countWindows = append(f.countWindows, [2]time.Time{from, until})
+	if f.countsPanics {
+		panic("a count that panicked")
+	}
+	if f.countsErr != nil {
+		return nil, false, f.countsErr
+	}
+
+	return slices.Clone(f.counts), f.countsPartial, nil
+}
+
+func (f *fakeJobs) countReads() [][2]time.Time {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return slices.Clone(f.countWindows)
 }
 
 func (f *fakeJobs) Facts(ctx context.Context, from, until time.Time) ([]alloc.JobFact, bool, error) {
@@ -313,6 +343,26 @@ func TestTheSessionRouteNamesTheGitHubPersonItCountsAs(t *testing.T) {
 		if s.GitHubLogin != tc.login || s.GitHubID != tc.id || s.Linked != tc.linked {
 			t.Errorf("%s: session = %+v; want GitHub %q (%d), linked %v", name, s, tc.login, tc.id, tc.linked)
 		}
+	}
+}
+
+// A JOB IN THE LIST SAYS THE BRANCH AND THE COMMIT ITS RUN WAS AT, as GitHub records them,
+// and nothing where none is recorded.
+func TestAJobInTheListSaysItsBranchAndCommit(t *testing.T) {
+	t.Parallel()
+
+	at := row(1, "acme/api", 1)
+	at.HeadSHA, at.HeadBranch = "4f2a91c", "fix/cart"
+	jobs := &fakeJobs{rows: []alloc.JobSummary{at, row(2, "acme/api", 2)}}
+	code, body := get(t, newAPI(t, jobs), grantFor(t, "acme/api"), "/api/v1/jobs", "/api/v1/jobs")
+
+	var got api.JobList
+	if err := json.Unmarshal(body, &got); code != http.StatusOK || err != nil || len(got.Jobs) != 2 {
+		t.Fatalf("%d %s", code, body)
+	}
+	if got.Jobs[0].HeadSHA != "4f2a91c" || got.Jobs[0].HeadBranch != "fix/cart" || got.Jobs[1].HeadSHA != "" ||
+		got.Jobs[1].HeadBranch != "" {
+		t.Errorf("jobs = %+v; want the recorded branch and commit, and none", got.Jobs)
 	}
 }
 

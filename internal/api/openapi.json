@@ -983,6 +983,50 @@
         ],
         "type": "object"
       },
+      "api.JobCounts": {
+        "additionalProperties": false,
+        "description": "JobCounts is how many of the jobs the caller may see were assigned in a window, by their state and GitHub's result. A job is counted once, in the state the list says it is in; nothing of a job the caller may not see is counted.",
+        "properties": {
+          "jobs": {
+            "description": "Jobs is how many jobs are counted, every state together.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "partial": {
+            "description": "Partial says the window held more jobs than one read takes, every repository's together, so its oldest may not be counted: every count is then at most the true one.",
+            "type": "boolean"
+          },
+          "since": {
+            "type": "string"
+          },
+          "states": {
+            "description": "States are the counts, one a state and result, most first; a state and result no job is in is not listed.",
+            "items": {
+              "$ref": "#/components/schemas/api.StateCount"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "until": {
+            "type": "string"
+          },
+          "window": {
+            "description": "Window is the window asked for, and Since and Until its ends, RFC 3339 in UTC: the moment the read it was answered from was made, which every caller shares for a minute.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "jobs",
+          "partial",
+          "since",
+          "states",
+          "until",
+          "window"
+        ],
+        "type": "object"
+      },
       "api.JobList": {
         "additionalProperties": false,
         "description": "JobList is one page of the jobs the caller may see.",
@@ -1216,6 +1260,13 @@
           "finished_at": {
             "type": "string"
           },
+          "head_branch": {
+            "type": "string"
+          },
+          "head_sha": {
+            "description": "HeadSHA and HeadBranch are the commit and the branch GitHub records the run at; empty until recorded.",
+            "type": "string"
+          },
           "job_name": {
             "type": "string"
           },
@@ -1311,6 +1362,8 @@
           "conclusion",
           "disruption",
           "finished_at",
+          "head_branch",
+          "head_sha",
           "job_name",
           "lease",
           "memory_bytes",
@@ -1949,6 +2002,28 @@
         },
         "required": [
           "mode"
+        ],
+        "type": "object"
+      },
+      "api.StateCount": {
+        "additionalProperties": false,
+        "description": "StateCount is how many jobs are in one state with one GitHub result: State is one of the list's words (waiting, running, finished, ended) and Result GitHub's, empty unless finished.",
+        "properties": {
+          "jobs": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "result": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "jobs",
+          "result",
+          "state"
         ],
         "type": "object"
       },
@@ -7833,6 +7908,103 @@
           }
         },
         "summary": "The jobs the caller may see, newest assignment first"
+      }
+    },
+    "/api/v1/jobs/counts": {
+      "get": {
+        "operationId": "getJobCounts",
+        "parameters": [
+          {
+            "description": "the jobs assigned in the last 24h, 7d or 30d; default 7d",
+            "in": "query",
+            "name": "window",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "only this repository, owner/name, compared without case",
+            "in": "query",
+            "name": "repository",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "only this tier",
+            "in": "query",
+            "name": "tier",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.JobCounts"
+                }
+              }
+            },
+            "description": "How many of the jobs the caller may see were assigned in a window, by state and GitHub's result"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request is not one this route understands"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request carries no authentication the control plane accepts"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "the request is not allowed"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": ""
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/api.ErrorResponse"
+                }
+              }
+            },
+            "description": "who the caller is, what they may see, or what they asked for could not be read just now"
+          }
+        },
+        "summary": "How many of the jobs the caller may see were assigned in a window, by state and GitHub's result"
       }
     },
     "/api/v1/jobs/stats": {
