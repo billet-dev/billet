@@ -316,8 +316,6 @@ func TestTheSessionRouteNamesTheGitHubPersonItCountsAs(t *testing.T) {
 	}
 }
 
-// A LIST SHOWS ONLY THE REPOSITORIES THE CALLER MAY SEE, never a job whose
-// repository was not recorded, newest first.
 // A JOB IN THE LIST SAYS THE BRANCH AND THE COMMIT ITS RUN WAS AT, as GitHub records them,
 // and nothing where none is recorded.
 func TestAJobInTheListSaysItsBranchAndCommit(t *testing.T) {
@@ -338,6 +336,8 @@ func TestAJobInTheListSaysItsBranchAndCommit(t *testing.T) {
 	}
 }
 
+// A LIST SHOWS ONLY THE REPOSITORIES THE CALLER MAY SEE, never a job whose
+// repository was not recorded, newest first.
 func TestAListShowsOnlyWhatTheCallerMaySee(t *testing.T) {
 	t.Parallel()
 

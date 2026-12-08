@@ -49,6 +49,7 @@ export function JobsScreen({ api, ask, now = () => new Date() }: { api: Api; ask
     ...windowOf(Number(noFilters.days), now()),
   }));
   const [more, setMore] = useState<Pages | null>(null);
+  const [view, setView] = useState<ListView>("Jobs");
   const [moreBusy, setMoreBusy] = useState(false);
   const [moreRefusal, setMoreRefusal] = useState<Refusal | null>(null);
   // generation counts the list's loads from its first page, so an answer to More asked of an
@@ -155,7 +156,7 @@ export function JobsScreen({ api, ask, now = () => new Date() }: { api: Api; ask
 
       {first.state === "loading" ? <Loading /> : null}
       {first.state === "refused" ? <Refused refusal={first.refusal} retry={reload} /> : null}
-      {pages ? <JobListView pages={pages} /> : null}
+      {pages ? <JobListView pages={pages} view={view} onView={setView} /> : null}
       {moreRefusal ? <Refused refusal={moreRefusal} retry={loadMore} /> : null}
       {pages && pages.cursor !== "" ? (
         <Button title={moreBusy ? "Reading…" : "More"} disabled={moreBusy} onPress={loadMore} />
@@ -169,6 +170,26 @@ const stackFrom = 760;
 
 // A Run is the jobs of the list that ran in one attempt of one workflow run, in the list's order;
 // a job not yet started at GitHub has no run, and is a group of its own.
+// countWords is how a run's count of each kind is said.
+const countWords: Record<StatusKind, string> = {
+  waiting: "waiting",
+  running: "running",
+  busy: "busy",
+  ok: "succeeded",
+  failed: "failed",
+  cancelled: "cancelled",
+  ended: "ended with no result",
+  paused: "paused",
+  attention: "needing attention",
+  off: "off",
+  unknown: "could not tell",
+};
+
+// runWords names a run and its attempt, an attempt not recorded said so, never read as the first.
+export function runWords(run: number, attempt: number): string {
+  return `Run ${run}, ${attempt > 0 ? `attempt ${attempt}` : "attempt not recorded"}`;
+}
+
 export interface Run {
   key: string;
   repository: string;
@@ -202,9 +223,9 @@ export function runsOf(jobs: Job[]): Run[] {
 }
 
 const views = ["Jobs", "By run"] as const;
+type ListView = (typeof views)[number];
 
-function JobListView({ pages }: { pages: Pages }) {
-  const [view, setView] = useState<(typeof views)[number]>("Jobs");
+function JobListView({ pages, view, onView }: { pages: Pages; view: ListView; onView: (v: ListView) => void }) {
   const { width } = useWindowDimensions();
   const stacked = width < stackFrom;
   // ONE SCALE FOR EVERY BAR LOADED, so a long wait stands out against its neighbours.
@@ -217,8 +238,8 @@ function JobListView({ pages }: { pages: Pages }) {
       ) : null}
       {pages.jobs.length > 0 ? (
         <View style={styles.toolbar}>
-          <Choice label="Show" options={views} chosen={[view]} onChoose={(v) => setView(v as (typeof views)[number])} />
-          <Legend />
+          <Choice label="View" options={views} chosen={[view]} onChoose={(v) => onView(v as ListView)} />
+          <Legend top={top} />
         </View>
       ) : null}
       {view === "Jobs" ? (
@@ -229,7 +250,7 @@ function JobListView({ pages }: { pages: Pages }) {
         </View>
       ) : (
         <>
-          <Body muted>Grouped from the jobs loaded here, each run attempt once; More loads further jobs into their runs.</Body>
+          <Body muted>Grouped from the jobs loaded here, each run attempt once, and apart where GitHub's record of the attempt is not read yet; More loads further jobs into their runs.</Body>
           {runsOf(pages.jobs).map((run) => (
             <RunGroup key={run.key} run={run} top={top} stacked={stacked} />
           ))}
@@ -242,11 +263,13 @@ function JobListView({ pages }: { pages: Pages }) {
   );
 }
 
-function Legend() {
-  const swatch = (tone: string, word: string) => (
+function Legend({ top }: { top: number }) {
+  const swatch = (parts: { tone: string; tall: boolean }[], word: string) => (
     <View style={styles.legendItem}>
-      <svg width={12} height={6} viewBox="0 0 12 6" aria-hidden>
-        <rect x={0} y={0} width={12} height={6} rx={1} style={{ fill: tone }} />
+      <svg width={6 + 10 * parts.length} height={8} viewBox={`0 0 ${6 + 10 * parts.length} 8`} aria-hidden>
+        {parts.map((p, i) => (
+          <rect key={i} x={i * 12} y={p.tall ? 0.5 : 2} width={10} height={p.tall ? 7 : 4} style={{ fill: p.tone }} />
+        ))}
       </svg>
       <Text style={styles.muted}>{word}</Text>
     </View>
@@ -254,8 +277,15 @@ function Legend() {
 
   return (
     <View style={styles.legend}>
-      {swatch(colors.warn, "waited")}
-      {swatch(colors.text2, "ran, in its state's colour")}
+      {swatch([{ tone: colors.warn, tall: false }], "waited")}
+      {swatch(
+        [
+          { tone: colors.ok, tall: true },
+          { tone: colors.bad, tall: true },
+        ],
+        "ran, in its state's colour",
+      )}
+      {top > 0 ? <Text style={styles.muted}>{`bars to ${durationWords(top)}, the longest loaded`}</Text> : null}
     </View>
   );
 }
@@ -279,7 +309,7 @@ function JobRow({ job, top, stacked }: { job: Job; top: number; stacked: boolean
   return (
     <Link href={{ pathname: "/jobs/[lease]", params: { lease: job.lease } }} asChild>
       <Pressable role="link" style={StyleSheet.flatten([styles.row, stacked ? styles.rowStacked : null])}>
-        <View style={styles.cellName}>
+        <View style={StyleSheet.flatten([styles.cellName, stacked ? styles.cellStacked : null])}>
           <View style={styles.nameLine}>
             <StatusMark kind={kind} />
             <Text style={styles.name}>{job.job_name || "(no name recorded)"}</Text>
@@ -290,11 +320,11 @@ function JobRow({ job, top, stacked }: { job: Job; top: number; stacked: boolean
             {workflow.ref ? ` @ ${refWords(workflow.ref)}` : ""}
           </Text>
         </View>
-        <View style={styles.cellWhere}>
+        <View style={StyleSheet.flatten([styles.cellWhere, stacked ? styles.cellStacked : null])}>
           <Text style={styles.repo}>{job.repository || "(no repository recorded)"}</Text>
           {where ? <Text style={styles.mono}>{where}</Text> : null}
         </View>
-        <View style={styles.cellTime}>
+        <View style={StyleSheet.flatten([styles.cellTime, stacked ? styles.cellStacked : null])}>
           <WaitRunBar wait={job.wait_ms} run={job.run_ms} top={top} tone={toneOf(kind)} />
           <Text style={styles.detail}>{`tier ${job.tier} · waited ${durationWords(job.wait_ms)} · ran ${durationWords(job.run_ms)}`}</Text>
         </View>
@@ -307,19 +337,22 @@ function JobRow({ job, top, stacked }: { job: Job; top: number; stacked: boolean
 function RunGroup({ run, top, stacked }: { run: Run; top: number; stacked: boolean }) {
   const first = run.jobs[0]!;
   const workflow = workflowOf(first.workflow_ref);
+  // THE FIRST JOB THAT HAS EACH, since a run's newest job may not have GitHub's record yet.
+  const branch = run.jobs.find((j) => j.head_branch)?.head_branch ?? "";
+  const sha = run.jobs.find((j) => j.head_sha)?.head_sha ?? "";
   const url = runUrl(run.repository, run.run, run.attempt);
   const counts = new Map<StatusKind, number>();
   for (const job of run.jobs) {
     const k = jobStatus(job.state, job.result);
     counts.set(k, (counts.get(k) ?? 0) + 1);
   }
-  const where = [first.head_branch, shortSha(first.head_sha)].filter((w) => w !== "").join(" · ");
+  const where = [branch, shortSha(sha)].filter((w) => w !== "").join(" · ");
 
   return (
     <View style={styles.group}>
       <View style={styles.groupHead}>
         <View style={styles.groupTitle}>
-          <Text style={styles.name}>{run.run > 0 ? workflow.file || "(no workflow recorded)" : "Not yet started at GitHub"}</Text>
+          <Text style={styles.name}>{run.run > 0 ? workflow.file || "(no workflow recorded)" : "No run recorded"}</Text>
           <Text style={styles.detail}>
             {run.repository || "(no repository recorded)"}
             {where ? ` · ${where}` : ""}
@@ -328,11 +361,11 @@ function RunGroup({ run, top, stacked }: { run: Run; top: number; stacked: boole
         <View style={styles.counts}>
           {[...counts.entries()].map(([k, n]) => (
             <View key={k} style={styles.count}>
-              <StatusMark kind={k} label={`${n} ${k}`} />
-              <Text style={styles.detail}>{n}</Text>
+              <StatusMark kind={k} />
+              <Text style={styles.detail}>{`${n} ${countWords[k]}`}</Text>
             </View>
           ))}
-          {url ? <OutLink href={url}>{`Run ${run.run}${run.attempt > 0 ? `, attempt ${run.attempt}` : ""}`}</OutLink> : null}
+          {url ? <OutLink href={url}>{runWords(run.run, run.attempt)}</OutLink> : null}
         </View>
       </View>
       <View style={styles.table}>
@@ -360,7 +393,7 @@ const styles = StyleSheet.create({
   wide: { flexGrow: 2, flexBasis: 320 },
   list: { gap: space.m },
   toolbar: { flexDirection: "row", flexWrap: "wrap", gap: space.m, alignItems: "flex-end", justifyContent: "space-between" },
-  legend: { flexDirection: "row", gap: space.m, alignItems: "center" },
+  legend: { flexDirection: "row", flexWrap: "wrap", gap: space.m, alignItems: "center", flexShrink: 1 },
   legendItem: { flexDirection: "row", gap: 6, alignItems: "center" },
   table: { borderWidth: 1, borderColor: colors.line, borderRadius: radius, overflow: "hidden", backgroundColor: colors.raise },
   row: {
@@ -380,6 +413,7 @@ const styles = StyleSheet.create({
   cellTime: { flex: 3, minWidth: 0, gap: 2 },
   cellState: { flex: 1.4, minWidth: 0, alignItems: "flex-end" },
   stateBeside: { flex: 1, alignItems: "flex-end" },
+  cellStacked: { flexGrow: 0, flexShrink: 0, flexBasis: "auto" },
   name: { fontSize: type.body, fontWeight: "600", color: colors.text },
   repo: { fontSize: 13, color: colors.text2 },
   mono: { fontSize: type.small, color: colors.muted, fontFamily: type.mono },

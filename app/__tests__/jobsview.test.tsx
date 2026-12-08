@@ -1,8 +1,9 @@
 import { act, fireEvent, render, screen } from "@testing-library/react-native";
+import { View } from "react-native";
 
 import { answer, newApi } from "../src/api/client";
-import { JobsScreen, runsOf, shortSha } from "../src/screens/jobs";
-import { figure, spanTop } from "../src/ui/charts";
+import { JobsScreen, runsOf, runWords, shortSha } from "../src/screens/jobs";
+import { figure, spanTop, WaitRunBar } from "../src/ui/charts";
 import { aJob } from "./fixtures";
 
 const now = new Date("2026-12-07T12:00:00Z");
@@ -30,6 +31,16 @@ describe("the jobs list's runs", () => {
     expect(runs.map((r) => r.jobs.map((j) => j.job_name).join(""))).toEqual(["ace", "b", "d", "f"]);
   });
 
+  it("keeps jobs whose attempt is not recorded apart from a recorded attempt, and says so", () => {
+    const runs = runsOf([
+      aJob({ lease: lease(1), run_id: 7, run_attempt: 1, job_name: "a" }),
+      aJob({ lease: lease(2), run_id: 7, run_attempt: 0, job_name: "b" }),
+    ]);
+    expect(runs.map((r) => r.attempt)).toEqual([1, 0]);
+    expect(runWords(7, 1)).toBe("Run 7, attempt 1");
+    expect(runWords(7, 0)).toBe("Run 7, attempt not recorded");
+  });
+
   it("never groups two jobs no run is known for: a run of 0 says nothing they share", () => {
     const runs = runsOf([aJob({ lease: lease(1), run_id: 0 }), aJob({ lease: lease(2), run_id: 0 })]);
     expect(runs.map((r) => r.jobs.length)).toEqual([1, 1]);
@@ -46,6 +57,90 @@ describe("a job's wait and run, drawn", () => {
     expect(spanTop([{ wait: 1000, run: 4000 }, { wait: -5000, run: null }, { wait: 2000, run: 1000 }])).toBe(5000);
     expect(shortSha("4f2a91c0d1e2")).toBe("4f2a91c");
     expect(shortSha(undefined)).toBe("");
+  });
+
+  // parts is each drawn segment of a bar: its name, where it starts, how wide and its fill.
+  async function parts(el: React.ReactElement) {
+    await render(<View testID="bar">{el}</View>);
+    const out: { part: string; x: number; width: number; fill: string }[] = [];
+    const walk = (n: unknown) => {
+      if (!n || typeof n !== "object") return;
+      if (Array.isArray(n)) return n.forEach(walk);
+      const node = n as { type: string; props: Record<string, unknown>; children: unknown };
+      if (node.type === "rect" && node.props["data-part"]) {
+        out.push({
+          part: String(node.props["data-part"]),
+          x: Number(node.props.x),
+          width: Number(node.props.width),
+          fill: String((node.props.style as { fill: string }).fill),
+        });
+      }
+      walk(node.children);
+    };
+    walk(screen.toJSON());
+
+    return out;
+  }
+
+  it("draws a wait and then a run on the shared scale, the run in its job's colour", async () => {
+    expect(await parts(<WaitRunBar wait={1000} run={3000} top={4000} tone="var(--b-bad)" />)).toEqual([
+      { part: "wait", x: 0, width: 25, fill: "var(--b-warn)" },
+      { part: "run", x: 25, width: 75, fill: "var(--b-bad)" },
+    ]);
+  });
+
+  it("never draws a run past the end of the bar", async () => {
+    const drawn = await parts(<WaitRunBar wait={3000} run={3000} top={4000} tone="var(--b-ok)" />);
+    expect(drawn.find((p) => p.part === "run")?.width).toBe(25);
+  });
+
+  it("draws a recorded wait of none as a run from the start", async () => {
+    expect(await parts(<WaitRunBar wait={0} run={4000} top={4000} tone="var(--b-ok)" />)).toEqual([
+      { part: "run", x: 0, width: 100, fill: "var(--b-ok)" },
+    ]);
+  });
+
+  it("draws no bar where the wait is not recorded, since a run from the start would read as no wait", async () => {
+    expect(await parts(<WaitRunBar wait={null} run={4000} top={4000} tone="var(--b-ok)" />)).toEqual([]);
+    expect(await parts(<WaitRunBar wait={-1000} run={4000} top={4000} tone="var(--b-ok)" />)).toEqual([]);
+    expect(await parts(<WaitRunBar wait={undefined} run={4000} top={4000} tone="var(--b-ok)" />)).toEqual([]);
+  });
+
+  it("names a run by GitHub's record found on any of its jobs, says its counts in words, and its absence plainly", async () => {
+    const api = aControlPlane({
+      jobs: [
+        aJob({ lease: lease(1), job_name: "e2e", run_id: 9, run_attempt: 2, state: "finished", result: "failed" }),
+        aJob({ lease: lease(2), job_name: "unit", run_id: 9, run_attempt: 2, head_branch: "main", head_sha: "a71be03ff" }),
+        aJob({ lease: lease(3), job_name: "lint", run_id: 0, run_attempt: 0, state: "waiting", result: "" }),
+      ],
+      next_cursor: "",
+    });
+    await render(<JobsScreen api={api} ask={(c) => answer(c)} now={() => now} />);
+    await screen.findByText("e2e");
+    await fireEvent.press(screen.getByText("By run"));
+    await act(async () => {});
+    expect(screen.getByText(/· main · a71be03$/)).toBeTruthy();
+    expect(screen.getByText("1 failed")).toBeTruthy();
+    expect(screen.getByText("1 succeeded")).toBeTruthy();
+    expect(screen.getByText("1 waiting")).toBeTruthy();
+    expect(screen.getByText("No run recorded")).toBeTruthy();
+    expect(screen.getByText("bars to 5m 2s, the longest loaded")).toBeTruthy();
+    expect(screen.queryByText(/Not yet started/)).toBeNull();
+  });
+
+  it("keeps the list by run when the list is read again", async () => {
+    const api = aControlPlane({
+      jobs: [aJob({ lease: lease(1), job_name: "test", run_id: 42, run_attempt: 1 })],
+      next_cursor: "",
+    });
+    await render(<JobsScreen api={api} ask={(c) => answer(c)} now={() => now} />);
+    await screen.findByText("test");
+    await fireEvent.press(screen.getByText("By run"));
+    await act(async () => {});
+    await fireEvent.press(screen.getByText("Show"));
+    await screen.findByText("test");
+    await act(async () => {});
+    expect(screen.getByText("Run 42, attempt 1")).toBeTruthy();
   });
 
   it("shows each job's branch and commit, and offers the list by run", async () => {

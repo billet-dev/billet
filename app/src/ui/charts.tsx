@@ -56,7 +56,9 @@ export function spanTop(spans: { wait: number | null | undefined; run: number | 
 }
 
 // WaitRunBar draws one job's wait and then its run, each as the API counted it, on a scale shared
-// with its neighbours: the wait in the waiting colour, the run in the job's own.
+// with its neighbours: the wait thin in the waiting colour, the run thick in the job's own. A run
+// starts where its wait ends, so a wait not recorded (null, or below zero across two clocks) draws
+// no bar at all: a run drawn from the start would read as a wait of none.
 export function WaitRunBar({
   wait,
   run,
@@ -68,15 +70,16 @@ export function WaitRunBar({
   top: number;
   tone: string;
 }) {
-  const w = share(figure(wait), top);
-  const r = Math.min(100 - w, share(figure(run), top));
+  const waited = wait !== null && wait !== undefined && wait >= 0;
+  const w = waited ? share(figure(wait), top) : 0;
+  const r = waited ? Math.min(100 - w, share(figure(run), top)) : 0;
 
   return (
     <View style={styles.bar}>
       <svg width="100%" height={8} viewBox="0 0 100 8" preserveAspectRatio="none" aria-hidden>
-        <rect x={0} y={2.5} width={100} height={3} rx={1.5} style={{ fill: colors.line }} />
-        <rect x={0} y={1} width={w} height={6} style={{ fill: colors.warn }} />
-        <rect x={w} y={1} width={r} height={6} style={{ fill: tone }} />
+        <rect x={0} y={3} width={100} height={2} rx={1} style={{ fill: colors.line }} />
+        {w > 0 ? <rect data-part="wait" x={0} y={2} width={w} height={4} style={{ fill: colors.warn }} /> : null}
+        {r > 0 ? <rect data-part="run" x={w} y={0.5} width={r} height={7} style={{ fill: tone }} /> : null}
       </svg>
     </View>
   );
