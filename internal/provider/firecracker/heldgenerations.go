@@ -30,8 +30,8 @@ type HeldGeneration struct {
 
 // HeldGenerations reads the generations dir holds, the node's own records, for the suspensions a
 // change of the host's VMM or kernel would strand. A directory that is not there holds none. Every
-// record or claim that cannot be read whole is an error, never a generation not held: what holds a
-// host back is could-not-tell as much as a record read (#514 (e)).
+// record or claim that cannot be read whole, and every capture still in flight, is an error, never a
+// generation not held: what holds a host back is could-not-tell as much as a record read (#514 (e)).
 func HeldGenerations(dir string) ([]HeldGeneration, error) {
 	workspaces, err := os.ReadDir(dir)
 
@@ -76,14 +76,25 @@ func HeldGenerations(dir string) ([]HeldGeneration, error) {
 }
 
 // heldAt reads one generation's directory: held when its record is durable and its claim, if any, has
-// not woken its guest. A directory without a record is a suspension never complete, which holds
-// nothing.
+// not woken its guest. An empty directory without a record holds nothing; one holding anything else
+// is a capture or its undo in flight, whose record may yet land under the build the node runs now, so
+// it is could-not-tell.
 func heldAt(dir, workspace, generation string) (HeldGeneration, bool, error) {
 	raw, err := regularfile.ReadFile(filepath.Join(dir, generationRecordFile), maxGenerationRecord,
 		regularfile.Options{NoFollow: true})
 
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return HeldGeneration{}, false, fmt.Errorf("firecracker: read generation %s: %w", generation, err)
+		}
+
+		if len(entries) > 0 {
+			return HeldGeneration{}, false, fmt.Errorf("firecracker: generation %s is being captured or undone",
+				generation)
+		}
+
 		return HeldGeneration{}, false, nil
 	case err != nil:
 		return HeldGeneration{}, false, fmt.Errorf("firecracker: read generation %s's record: %w", generation, err)
@@ -94,7 +105,8 @@ func heldAt(dir, workspace, generation string) (HeldGeneration, bool, error) {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 
-	if err := dec.Decode(&rec); err != nil || !atEnd(dec) || rec.Workspace != workspace || rec.Generation != generation {
+	if err := dec.Decode(&rec); err != nil || !atEnd(dec) || rec.Format != generationRecordFormat ||
+		rec.Workspace != workspace || rec.Generation != generation {
 		return HeldGeneration{}, false, fmt.Errorf("firecracker: generation %s's record is not one billet writes",
 			generation)
 	}
@@ -137,9 +149,10 @@ type HeldDrift struct {
 	Why []string
 }
 
-// HeldDrift reads the suspensions this node holds and judges each as a resume's admission does, against
-// this host's compatibility record for its guest kernel. A record unread, or a host whose binary, kernel
-// or CPU cannot be read, is an error: could-not-tell, never none stranded.
+// HeldDrift reads the suspensions this node holds and judges each by the host fields a resume's
+// admission compares (the CPU and its features, the host kernel and the Firecracker build), never its
+// guest kernel, which a resume resolves from its image when it runs. A record unread, or a host whose
+// binary, kernel or CPU cannot be read, is an error: could-not-tell, never none stranded.
 func (p *Provider) HeldDrift() (HeldDrift, error) {
 	if p.generationsDir == "" {
 		return HeldDrift{}, nil

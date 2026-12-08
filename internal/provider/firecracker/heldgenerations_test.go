@@ -54,12 +54,20 @@ const (
 
 // A NODE HOLDS A SUSPENSION FROM ITS DURABLE RECORD UNTIL ITS RESUME WOKE ITS GUEST, AND COULD-NOT-TELL
 // IS NEVER NONE (#514 (e)): a record with no claim, or a claim short of woken, holds; a woken claim or
-// a directory with no record holds nothing; anything the reader cannot read whole is an error.
+// an empty directory with no record holds nothing; anything the reader cannot read whole, and a capture
+// in flight, is an error.
 func TestANodeHoldsASuspensionUntilItsResumeWokeItsGuest(t *testing.T) {
 	t.Parallel()
 
 	if held, err := HeldGenerations(filepath.Join(t.TempDir(), "absent")); err != nil || len(held) != 0 {
 		t.Fatalf("no generations directory = %v, %v, want none held", held, err)
+	}
+
+	notADir := filepath.Join(t.TempDir(), "generations")
+	writeFile(t, notADir, "x")
+
+	if held, err := HeldGenerations(notADir); err == nil {
+		t.Fatalf("a generations path that cannot be listed = %v and no error, want could-not-tell", held)
 	}
 
 	dir := t.TempDir()
@@ -93,51 +101,121 @@ func TestANodeHoldsASuspensionUntilItsResumeWokeItsGuest(t *testing.T) {
 		t.Errorf("held %v, want %v", got, want)
 	}
 
-	for name, spoil := range map[string]func(t *testing.T, dir string){
-		"a record not billet's": func(t *testing.T, dir string) {
+	// EACH SPOIL BREAKS EXACTLY ONE THING beside a whole record of the same names, so each guard is
+	// the only one that refuses it, named by its words.
+	whole := func(t *testing.T, dir string) string {
+		t.Helper()
+		writeHeld(t, dir, theWorkspaceID, theSuspension, host, nil)
+
+		return filepath.Join(dir, theWorkspaceID, theSuspension)
+	}
+
+	record := func(workspace, generation, tail string) string {
+		return `{"format":1,"workspace":"` + workspace + `","generation":"` + generation + `","host":{}` + tail
+	}
+
+	for name, tc := range map[string]struct {
+		spoil func(t *testing.T, dir string)
+		says  string
+	}{
+		"a record with a field billet does not write": {func(t *testing.T, dir string) {
 			t.Helper()
-			writeFile(t, filepath.Join(dir, theWorkspaceID, theSuspension, generationRecordFile), `{"format":1,"x":1}`)
-		},
-		"a record naming another": func(t *testing.T, dir string) {
+			writeFile(t, filepath.Join(whole(t, dir), generationRecordFile), record(theWorkspaceID, theSuspension,
+				`,"extra":1}`))
+		}, "record is not one billet writes"},
+		"a record of another format": {func(t *testing.T, dir string) {
 			t.Helper()
-			writeHeld(t, dir, theWorkspaceID, theSuspension, host, nil)
-			raw, err := os.ReadFile(filepath.Join(dir, theWorkspaceID, theSuspension, generationRecordFile))
-			if err != nil {
+			writeFile(t, filepath.Join(whole(t, dir), generationRecordFile), strings.Replace(
+				record(theWorkspaceID, theSuspension, `}`), `"format":1`, `"format":2`, 1))
+		}, "record is not one billet writes"},
+		"a capture in flight": {func(t *testing.T, dir string) {
+			t.Helper()
+			whole(t, dir)
+			writeFile(t, filepath.Join(dir, otherWorkspace, otherSuspension, "state.sealed"), "x")
+		}, "is being captured or undone"},
+		"a record naming another workspace": {func(t *testing.T, dir string) {
+			t.Helper()
+			writeFile(t, filepath.Join(whole(t, dir), generationRecordFile), record(otherWorkspace, theSuspension, `}`))
+		}, "record is not one billet writes"},
+		"a record naming another generation": {func(t *testing.T, dir string) {
+			t.Helper()
+			writeFile(t, filepath.Join(whole(t, dir), generationRecordFile), record(theWorkspaceID, otherSuspension, `}`))
+		}, "record is not one billet writes"},
+		"a record with something after it": {func(t *testing.T, dir string) {
+			t.Helper()
+			writeFile(t, filepath.Join(whole(t, dir), generationRecordFile), record(theWorkspaceID, theSuspension,
+				`}]`))
+		}, "record is not one billet writes"},
+		"a claim with a field billet does not write": {func(t *testing.T, dir string) {
+			t.Helper()
+			writeFile(t, filepath.Join(whole(t, dir), generationClaimFile), `{"instance":"`+
+				provider.InstanceName(thirdSuspension)+`","phase":"woken","extra":1}`)
+		}, "claim is not one billet writes"},
+		"a claim with something after it": {func(t *testing.T, dir string) {
+			t.Helper()
+			writeFile(t, filepath.Join(whole(t, dir), generationClaimFile), `{"instance":"`+
+				provider.InstanceName(thirdSuspension)+`","phase":"woken"}]`)
+		}, "claim is not one billet writes"},
+		"a claim of a phase billet does not write": {func(t *testing.T, dir string) {
+			t.Helper()
+			writeFile(t, filepath.Join(whole(t, dir), generationClaimFile), `{"instance":"`+
+				provider.InstanceName(thirdSuspension)+`","phase":"done"}`)
+		}, "claim is not one billet writes"},
+		"a stray file": {func(t *testing.T, dir string) {
+			t.Helper()
+			whole(t, dir)
+			writeFile(t, filepath.Join(dir, theSuspension), "x")
+		}, "which billet does not write"},
+		"a directory not named as a workspace": {func(t *testing.T, dir string) {
+			t.Helper()
+			whole(t, dir)
+			if err := os.MkdirAll(filepath.Join(dir, "lost+found"), 0o700); err != nil {
 				t.Fatal(err)
 			}
-			writeFile(t, filepath.Join(dir, theWorkspaceID, otherSuspension, generationRecordFile), string(raw))
-		},
-		"a claim not billet's": func(t *testing.T, dir string) {
+		}, "which billet does not write"},
+		"a stray file among a workspace's generations": {func(t *testing.T, dir string) {
 			t.Helper()
-			writeHeld(t, dir, theWorkspaceID, theSuspension, host, nil)
-			writeFile(t, filepath.Join(dir, theWorkspaceID, theSuspension, generationClaimFile),
-				`{"instance":"x","phase":"woken"}`)
-		},
-		"a stray file": func(t *testing.T, dir string) {
+			writeFile(t, filepath.Join(filepath.Dir(whole(t, dir)), otherSuspension), "x")
+		}, "which billet does not write"},
+		"a directory among a workspace's generations not named as one": {func(t *testing.T, dir string) {
 			t.Helper()
-			writeFile(t, filepath.Join(dir, "notes.txt"), "x")
-		},
-		"a record that is a link": func(t *testing.T, dir string) {
+			if err := os.MkdirAll(filepath.Join(filepath.Dir(whole(t, dir)), "tmp"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}, "which billet does not write"},
+		"a record that is a link": {func(t *testing.T, dir string) {
 			t.Helper()
-			writeHeld(t, dir, otherWorkspace, theSuspension, host, nil)
+			// THE LINK'S TARGET IS A WHOLE RECORD OF THESE VERY NAMES, outside the directory, so only
+			// the refusal to follow a link refuses it.
+			elsewhere := t.TempDir()
+			writeHeld(t, elsewhere, theWorkspaceID, theSuspension, host, nil)
 			gen := filepath.Join(dir, theWorkspaceID, theSuspension)
 			if err := os.MkdirAll(gen, 0o700); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.Symlink(filepath.Join(dir, otherWorkspace, theSuspension, generationRecordFile),
+			if err := os.Symlink(filepath.Join(elsewhere, theWorkspaceID, theSuspension, generationRecordFile),
 				filepath.Join(gen, generationRecordFile)); err != nil {
 				t.Fatal(err)
 			}
-		},
+		}, "read generation " + theSuspension + "'s record"},
+		"a claim that is a link": {func(t *testing.T, dir string) {
+			t.Helper()
+			elsewhere := filepath.Join(t.TempDir(), generationClaimFile)
+			writeFile(t, elsewhere, `{"instance":"`+provider.InstanceName(thirdSuspension)+`","phase":"woken"}`)
+			if err := os.Symlink(elsewhere, filepath.Join(whole(t, dir), generationClaimFile)); err != nil {
+				t.Fatal(err)
+			}
+		}, "read generation " + theSuspension + "'s claim"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
 			dir := t.TempDir()
-			spoil(t, dir)
+			tc.spoil(t, dir)
 
-			if held, err := HeldGenerations(dir); err == nil {
-				t.Errorf("held %v and no error, want could-not-tell", held)
+			held, err := HeldGenerations(dir)
+			if err == nil || !strings.Contains(err.Error(), tc.says) {
+				t.Errorf("held %v, error %v, want could-not-tell saying %q", held, err, tc.says)
 			}
 		})
 	}
@@ -219,8 +297,29 @@ func TestAHeldSuspensionIsStrandedByTheHostARestoreWouldRefuse(t *testing.T) {
 	writeHeld(t, h.p.generationsDir, otherWorkspace, theSuspension, before, nil)
 
 	drift, err := h.p.HeldDrift()
-	if err != nil || len(drift.Stranded) != 1 || drift.Stranded[0].Workspace != otherWorkspace ||
+	if err != nil || len(drift.Held) != 2 || len(drift.Stranded) != 1 || drift.Stranded[0].Workspace != otherWorkspace ||
 		!strings.Contains(drift.Why[0], "the host kernel") {
 		t.Fatalf("one captured under another kernel = %+v, %v, want it stranded by the host kernel", drift, err)
+	}
+
+	// EVERY FIELD A RESUME'S ADMISSION READS, NOT THE KERNEL ALONE: one differing only in its Firecracker
+	// build, and one only in its CPU.
+	for name, differ := range map[string]func(c *compatibility){
+		"the Firecracker build": func(c *compatibility) { c.VMM = "sha256:another" },
+		"the CPU":               func(c *compatibility) { c.CPU = "AuthenticAMD 25/1/1 0x1" },
+	} {
+		dir := t.TempDir()
+		h.p.generationsDir = dir
+
+		other := here
+		differ(&other)
+		writeHeld(t, dir, theWorkspaceID, theSuspension, here, nil)
+		writeHeld(t, dir, otherWorkspace, theSuspension, other, nil)
+
+		drift, err := h.p.HeldDrift()
+		if err != nil || len(drift.Held) != 2 || len(drift.Stranded) != 1 || drift.Stranded[0].Workspace != otherWorkspace ||
+			!strings.Contains(drift.Why[0], name) {
+			t.Errorf("one differing in %s = %+v, %v, want it alone stranded by it", name, drift, err)
+		}
 	}
 }

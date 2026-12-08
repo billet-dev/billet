@@ -45,8 +45,9 @@ func TestBilletCheckSaysWhatAScratchLacks(t *testing.T) {
 }
 
 // THE FIRECRACKER CHECK SAYS ITS OWN PROVIDER'S READINESS (#514): checkFirecrackerHost prints
-// scratchSummary of the provider's ScratchReady, its argument the call itself, never another
-// error. A structural test, because the check needs a real Firecracker host to reach the line.
+// scratchSummary of the provider's ScratchReady and heldSummary of its HeldDrift, each argument the
+// call itself, never another error. A structural test, because the check needs a real Firecracker
+// host to reach the lines.
 func TestTheFirecrackerCheckSaysItsProvidersScratch(t *testing.T) {
 	t.Parallel()
 
@@ -67,7 +68,7 @@ func TestTheFirecrackerCheckSaysItsProvidersScratch(t *testing.T) {
 		t.Fatal("checkFirecrackerHost is gone from preflight.go; this guard is checking nothing")
 	}
 
-	said := false
+	said := map[string]bool{}
 
 	ast.Inspect(check, func(n ast.Node) bool {
 		call, ok := n.(*ast.CallExpr)
@@ -75,7 +76,8 @@ func TestTheFirecrackerCheckSaysItsProvidersScratch(t *testing.T) {
 			return true
 		}
 
-		if id, ok := call.Fun.(*ast.Ident); !ok || id.Name != "scratchSummary" {
+		id, ok := call.Fun.(*ast.Ident)
+		if !ok {
 			return true
 		}
 
@@ -84,14 +86,16 @@ func TestTheFirecrackerCheckSaysItsProvidersScratch(t *testing.T) {
 			return true
 		}
 
-		if sel, ok := inner.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "ScratchReady" && len(inner.Args) == 0 {
-			said = true
+		if sel, ok := inner.Fun.(*ast.SelectorExpr); ok && len(inner.Args) == 0 {
+			said[id.Name+"("+sel.Sel.Name+")"] = true
 		}
 
 		return true
 	})
 
-	if !said {
-		t.Error("checkFirecrackerHost does not say scratchSummary of its provider's ScratchReady")
+	for _, want := range []string{"scratchSummary(ScratchReady)", "heldSummary(HeldDrift)"} {
+		if !said[want] {
+			t.Errorf("checkFirecrackerHost does not say %s of its provider", want)
+		}
 	}
 }

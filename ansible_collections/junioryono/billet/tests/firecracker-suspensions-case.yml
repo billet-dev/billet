@@ -36,7 +36,14 @@
         path: "{{ billet_gate_dir }}/node/generations"
         state: directory
         mode: "0700"
-      when: billet_gate_case.records != 'none'
+      when: billet_gate_case.records not in ['none', 'file']
+
+    - name: Make the generations path a file
+      ansible.builtin.copy:
+        dest: "{{ billet_gate_dir }}/node/generations"
+        content: "x\n"
+        mode: "0600"
+      when: billet_gate_case.records == 'file'
 
     - name: Make a workspace's generations
       ansible.builtin.file:
@@ -61,6 +68,9 @@
           case '{{ billet_gate_case.answer }}' in
             older) echo 'unexpected argument "suspensions"' >&2; exit 2 ;;
             garbage) echo 'not an answer' ;;
+            schema2) echo '{"schema":2,"verdict":"clear","held":0}' ;;
+            clearfailed) cat '{{ playbook_dir }}/fixtures/node-suspensions/clear.json'; echo 'it failed' >&2; exit 1 ;;
+            half) echo '{"schema":1,"verdict":' ;;
             *) cat '{{ playbook_dir }}/fixtures/node-suspensions/{{ billet_gate_case.answer }}.json' ;;
           esac
 
@@ -109,6 +119,10 @@
           - >-
             (billet_suspensions_held | default(false) | bool) ==
             (billet_gate_case.fails or billet_gate_case.reports | default(false))
+          - >-
+            billet_gate_case.fails or
+            ((billet_suspensions_reported | default({'skipped': true})) is not skipped) ==
+            (billet_gate_case.reports | default(false))
         fail_msg: >-
           {{ billet_gate_case.name }}: failed {{ billet_gate_failed }} ({{ billet_gate_message }}), want
           {{ billet_gate_case.fails }}; asked {{ billet_gate_asked }}, want
@@ -120,6 +134,7 @@
         path: "{{ billet_gate_root.path }}/node/generations"
         mode: "0700"
       failed_when: false
+      when: billet_gate_case.records == 'unreadable'
 
     - name: Remove the case's root
       ansible.builtin.file:
@@ -130,3 +145,5 @@
       ansible.builtin.set_fact:
         billet_suspensions_held: false
         billet_suspensions_records: false
+        billet_suspensions_reported: {skipped: true}
+        billet_suspensions_parsed: {}

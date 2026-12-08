@@ -43,9 +43,10 @@ type strandedSuspension struct {
 //
 // THE ANSWER IS clear ONLY WHEN IT IS PROVED: the configuration loads, and every generation under its
 // node's state directory was read whole and was captured under that very build, or it holds none.
-// Anything unread is unknown, never clear. The host role asks it before it links another Firecracker
-// onto PATH, and refuses a stranded or unknown answer unless the inventory says to go on; it reads the
-// node's own records, never the plane, so a host whose control plane is down is still answered.
+// Anything unread, and a capture still in flight, is unknown, never clear. The host role asks it on every
+// converge of a Firecracker host, before it links Firecracker onto PATH, and refuses a stranded or unknown
+// answer unless the inventory says to go on; it reads the node's own records, never the plane, so a host
+// whose control plane is down is still answered.
 func NodeSuspensions(_ context.Context, env cli.Env, args []string) error {
 	flags := cli.NewFlagSet("billet node suspensions", env.Stdout)
 	cfgPath := cli.AddConfigFlag(flags)

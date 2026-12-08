@@ -1,12 +1,11 @@
 ---
 # THE FIRECRACKER RELINK'S HOLD (#514) against a scripted billet. Each case lays out a link
 # directory and a node state directory under a temporary root of its own, then drives the
-# production task file (firecracker-suspensions.yml) through include_role: a converge that
-# links the build already linked asks nothing; one with no generations, or an empty
-# directory, asks nothing and goes on; one with records goes on only on billet's clear
-# (`billet node suspensions`, answered from the fixtures the Go test wrote) and is held on a
-# stranded or unknown answer, an older billet's refusal of the verb, an answer that is not
-# billet's, no executable to ask, and a directory it cannot read; and
+# production task file (firecracker-suspensions.yml) through include_role. Billet's answer
+# (`billet node suspensions`, answered from the fixtures the Go test wrote) decides whenever
+# it gives one, the link already moved included, since the node takes a new build only at its
+# restart; without it (an older billet, no executable, an answer that is not billet's) the
+# role's own look decides, going on only with no generations directory or an empty one; and
 # billet_converge_allow_suspended lets a held case go on, saying so.
 - name: Prove a Firecracker that strands a suspended workspace is held
   hosts: localhost
@@ -14,10 +13,9 @@
   gather_facts: false
   vars:
     billet_gate_cases:
-      - {name: same-build, linked: current, records: entry, answer: stranded, asked: false, fails: false}
-      - {name: no-directory, linked: old, records: none, answer: stranded, asked: false, fails: false}
-      - {name: empty-directory, linked: old, records: empty, answer: stranded, asked: false, fails: false}
+      # BILLET'S ANSWER DECIDES WHENEVER IT GIVES ONE, whatever the link or the role's look says.
       - {name: clear, linked: old, records: entry, answer: clear, asked: true, fails: false}
+      - {name: clear-with-no-directory, linked: old, records: none, answer: none, asked: true, fails: false}
       - {name: first-link-clear, linked: absent, records: entry, answer: clear, asked: true, fails: false}
       - name: stranded
         linked: old
@@ -26,19 +24,25 @@
         asked: true
         fails: true
         says: workspaces 0123456789abcdef0123456789abcdef captured under another Firecracker build
-      - name: stranded-allowed
-        linked: old
-        records: entry
-        answer: stranded
-        allow: true
-        asked: true
-        fails: false
-        reports: true
+      # A RELINK WHOSE RESTART NEVER RAN: the link is already the build, the node still runs the
+      # old one, and what it suspended since is stranded by its restart.
+      - {name: linked-but-not-restarted, linked: current, records: entry, answer: stranded, asked: true, fails: true, says: "captured under another Firecracker build"}
+      - {name: stranded-allowed, linked: old, records: entry, answer: stranded, allow: true, asked: true, fails: false, reports: true}
       - {name: unknown, linked: old, records: entry, answer: unknown, asked: true, fails: true, says: "record is not one billet writes"}
+      - {name: unknown-whatever-the-look, linked: old, records: none, answer: unknown, asked: true, fails: true, says: "record is not one billet writes"}
+      # WITHOUT BILLET'S ANSWER THE ROLE'S OWN LOOK DECIDES: none or empty goes on, anything else holds.
+      - {name: older-billet-no-directory, linked: old, records: none, answer: older, asked: true, fails: false}
+      - {name: older-billet-empty-directory, linked: old, records: empty, answer: older, asked: true, fails: false}
       - {name: older-billet, linked: old, records: entry, answer: older, asked: true, fails: true, says: "predates `billet node suspensions`"}
       - {name: not-billets, linked: old, records: entry, answer: garbage, asked: true, fails: true, says: "billet gave no answer it writes"}
+      - {name: not-billets-no-directory, linked: old, records: none, answer: garbage, asked: true, fails: false}
+      - {name: another-schema, linked: old, records: entry, answer: schema2, asked: true, fails: true, says: "billet gave no answer it writes"}
+      - {name: clear-but-failed, linked: old, records: entry, answer: clearfailed, asked: true, fails: true, says: "billet gave no answer it writes: it failed"}
+      - {name: half-an-answer-allowed, linked: old, records: entry, answer: half, allow: true, asked: true, fails: false, reports: true}
       - {name: no-answerer, linked: old, records: entry, answer: clear, answerer: false, asked: false, fails: true, says: "no billet executable answers"}
-      - {name: unreadable-directory, linked: old, records: unreadable, answer: unknown, asked: true, fails: true, says: "record is not one billet writes"}
+      - {name: no-answerer-no-directory, linked: old, records: none, answer: clear, answerer: false, asked: false, fails: false}
+      - {name: unreadable-directory, linked: old, records: unreadable, answer: older, asked: true, fails: true, says: "predates"}
+      - {name: generations-a-file, linked: old, records: file, answer: older, asked: true, fails: true, says: "predates"}
   tasks:
     - name: Read whether this run is root, which reads any directory
       ansible.builtin.command: id -u

@@ -642,7 +642,7 @@ func checkFirecrackerHost(ctx context.Context, env cli.Env, cfg *config.Config, 
 	fmt.Fprintf(env.Stdout, "         %s\n", scratchSummary(p.ScratchReady()))
 
 	// THE SUSPENSIONS IT HOLDS (#514 (e)), SAID AND NEVER FATAL: one captured under another Firecracker,
-	// kernel or CPU cannot resume here, which the role's relink of the VMM refuses to cause.
+	// kernel or CPU cannot resume here, which the role refuses to cause where it links Firecracker.
 	fmt.Fprintf(env.Stdout, "         %s\n", heldSummary(p.HeldDrift()))
 
 	// SAID, BECAUSE THE CHECK IS NARROWER THAN IT LOOKS. Opening /dev/kvm says

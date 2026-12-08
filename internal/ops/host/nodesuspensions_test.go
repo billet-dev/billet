@@ -67,7 +67,7 @@ func suspensionsOutputs(t *testing.T) map[string]string {
 		mustOK(t, os.WriteFile(cfg, []byte(changeTestConfig(dir)), 0o600))
 
 		vmm := filepath.Join(dir, "firecracker-v1.16.2")
-		mustOK(t, os.WriteFile(vmm, []byte("the new build"), 0o755))
+		mustOK(t, os.WriteFile(vmm, []byte("the new build"), 0o600))
 
 		sum := sha256.Sum256([]byte("the new build"))
 
@@ -142,13 +142,14 @@ func TestNodeSuspensionsFixtures(t *testing.T) {
 	}
 }
 
-// THE ROLE GOES ON ONLY ON BILLET'S EXACT CLEAR: it reads the schema and the verdict, and this fails
-// first if either is renamed.
+// THE ROLE GOES ON ONLY ON BILLET'S EXACT CLEAR: it reads the schema and the closed set of verdicts, and
+// this fails first if any is renamed.
 func TestTheRoleGoesOnOnlyOnBilletsClear(t *testing.T) {
 	raw, err := os.ReadFile("../../../ansible_collections/junioryono/billet/roles/host/tasks/firecracker-suspensions.yml")
 	mustOK(t, err)
 
-	for _, want := range []string{"get('schema') == " + "1", "get('verdict') == '" + suspensionsClear + "'",
+	for _, want := range []string{"get('schema') == " + "1", "get('verdict') != '" + suspensionsClear + "'",
+		"in ['" + suspensionsClear + "', '" + suspensionsStranded + "', '" + suspensionsUnknown + "']",
 		"'unexpected argument \"suspensions\"'"} {
 		if !strings.Contains(string(raw), want) {
 			t.Errorf("the role does not read %s", want)
@@ -157,6 +158,26 @@ func TestTheRoleGoesOnOnlyOnBilletsClear(t *testing.T) {
 
 	if suspensionsSchema != 1 {
 		t.Errorf("the schema moved to %d; the role reads 1", suspensionsSchema)
+	}
+
+	// THE ROLE SPELLS THE NODE'S GENERATIONS DIRECTORY ITSELF, and a spelling apart from the node's
+	// would find no records and go on.
+	if !strings.Contains(string(raw), "~ '/"+filepath.Base(firecracker.GenerationsDir("/x"))+"' }}") {
+		t.Errorf("the role does not look in the node's generations directory, %s", firecracker.GenerationsDir("<state_dir>"))
+	}
+}
+
+// THE HOLD RUNS BEFORE THE RELINK IT HOLDS: once the link is in place the role sees no change and
+// never asks, so the import must come before "Link the selected Firecracker version onto PATH".
+func TestTheRoleAsksBeforeItLinksAnotherFirecracker(t *testing.T) {
+	raw, err := os.ReadFile("../../../ansible_collections/junioryono/billet/roles/host/tasks/firecracker.yml")
+	mustOK(t, err)
+
+	hold := bytes.Index(raw, []byte("import_tasks: firecracker-suspensions.yml"))
+	link := bytes.Index(raw, []byte("- name: Link the selected Firecracker version onto PATH"))
+
+	if hold < 0 || link < 0 || hold > link {
+		t.Errorf("firecracker.yml imports the hold at %d and links at %d, want the hold first", hold, link)
 	}
 }
 
