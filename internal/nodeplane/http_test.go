@@ -1493,7 +1493,7 @@ func postRaw(t *testing.T, url, body string) (int, error) {
 
 	req.Header.Set("Content-Type", "application/json")
 
-	res, err := http.DefaultClient.Do(req)
+	res, err := wireClient.Do(req)
 	if err != nil {
 		return 0, err
 	}
@@ -1930,7 +1930,7 @@ func TestAnUnreadableLoopbackRegistrationDiscardsEveryProof(t *testing.T) {
 		t.Fatalf("build: %v", err)
 	}
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := wireClient.Do(req)
 	if err != nil {
 		t.Fatalf("register: %v", err)
 	}
@@ -2044,7 +2044,7 @@ func TestAWrongMethodLoopbackRegistrationDiscardsEveryProof(t *testing.T) {
 		t.Fatalf("build: %v", err)
 	}
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := wireClient.Do(req)
 	if err != nil {
 		t.Fatalf("register: %v", err)
 	}
@@ -2089,7 +2089,7 @@ func TestAFailedFleetWideDiscardRefusesTheRegistrationRetryably(t *testing.T) {
 		t.Fatalf("build: %v", err)
 	}
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := wireClient.Do(req)
 	if err != nil {
 		t.Fatalf("register: %v", err)
 	}
