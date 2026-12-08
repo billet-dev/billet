@@ -204,6 +204,16 @@ func TestAnotherPoolIsProvedAtThePoolsDevices(t *testing.T) {
 		t.Fatalf("the recorded pool at its own devices answered %v", err)
 	}
 
+	// AND SO IT IS WHEN THE KERNEL'S UEVENT DOES NOT NAME ITS LABEL: the configured partition's
+	// own identity refuses, whatever the listing finds.
+	uevent("nvme1n1p1", "")
+
+	if err := ProveAnotherPool(t.Context(), run, pool.Metadata, there); !errors.Is(err, ErrNotGone) {
+		t.Fatalf("the recorded pool at its own devices, its label unlisted, answered %v", err)
+	}
+
+	uevent("nvme1n1p1", MetadataLabel)
+
 	loaded = nil
 
 	if err := ProveAnotherPool(t.Context(), run, pool.Metadata, "uuid-old"); !errors.Is(err, ErrNotGone) {
