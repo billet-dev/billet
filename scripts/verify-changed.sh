@@ -40,7 +40,13 @@
 #     checkout without the file is a failure. A listing that fails or names a
 #     package error is could-not-tell. go test runs without -race, with the
 #     ordinary test cache, at -p 2 and GOMAXPROCS=4: -race made internal/alloc
-#     21 times slower (23 s against 491 s, measured 2026-10-15);
+#     21 times slower (23 s against 491 s, measured 2026-10-15). Where
+#     VERIFY_HEAVY_LOCK names a lock, as premerge.sh does on billet-testenv, the
+#     changed packages scripts/verify-heavy.tsv lists as timing-sensitive are
+#     tested after everything else, in a go test of their own under flock -o on
+#     that lock, waited for at most VERIFY_HEAVY_WAIT seconds (1800); a wait past
+#     it tests none of them and fails, never passes, and a list that cannot be read
+#     fails too;
 #   - the tree's indexes, scripts' tests that read the whole tree, by name and
 #     uncached, when any Go file changed or any path is gone;
 #   - cmd/billet's two CLI-reference tests, by name, when a Go file that is not a
@@ -179,6 +185,55 @@ failed=()
 fail() {
 	failed+=("$1")
 }
+
+# THE TIMING-SENSITIVE PACKAGES, read only where a lock is named for them: each line
+# of scripts/verify-heavy.tsv is a package's directory, a tab and why it is there. A
+# list that cannot be read leaves them tested with the rest and fails the run, since
+# what was tested outside the lock is not what was asked.
+heavy_lock=${VERIFY_HEAVY_LOCK-}
+heavy_list=scripts/verify-heavy.tsv
+heavy_dirs=()
+heavy_pkgs=()
+heavy_wait=
+read_heavy_list() {
+	local text line
+	heavy_wait=${VERIFY_HEAVY_WAIT:-1800}
+	case "$heavy_wait" in
+	'' | *[!0-9]* | ??????????*)
+		say "VERIFY_HEAVY_WAIT is a number of seconds, at most nine digits: $heavy_wait"
+		heavy_lock=
+		fail "the timing-sensitive packages' lock (VERIFY_HEAVY_WAIT)"
+		return 0
+		;;
+	esac
+	if ! command -v flock >/dev/null 2>&1; then
+		say "VERIFY_HEAVY_LOCK names $heavy_lock, and flock is not here to take it"
+		heavy_lock=
+		fail "the timing-sensitive packages' lock (no flock)"
+		return 0
+	fi
+	if ! text=$(awk -F '\t' '
+		/^[ \t]*(#|$)/ { next }
+		NF != 2 || $1 == "" || $2 == "" || $1 ~ /^(\.|\/)|\/$/ { print "line " FNR " is not a package directory, a tab and a reason" > "/dev/stderr"; bad = 1; next }
+		{ print $1 }
+		END { exit bad }' "$heavy_list"); then
+		say "$heavy_list could not be read, so which changed packages are timing-sensitive is not known"
+		heavy_lock=
+		fail "$heavy_list (unreadable)"
+		return 0
+	fi
+	while [ -n "$text" ]; do
+		line=${text%%$'\n'*}
+		case "$text" in
+		*$'\n'*) text=${text#*$'\n'} ;;
+		*) text= ;;
+		esac
+		heavy_dirs+=("$line")
+	done
+}
+if [ -n "$heavy_lock" ]; then
+	read_heavy_list
+fi
 
 # run DESCRIPTION COMMAND [ARG...] prints the command, runs it and records a
 # failure under DESCRIPTION.
@@ -800,7 +855,7 @@ fi
 # would be answered from a result cached before it.
 if [ "$indexes_due" -eq 1 ]; then
 	run "the tree's indexes" go test -count=1 \
-		-run '^(TestCIScopeReplayRuleCoversTheReplayClosure|TestEveryFuzzTargetIsSearchedNightly|TestTheRepositorysReadersAreSelected|TestEveryDeclaredReaderExists|TestEveryTestAGateRunsByNameIsDeclared)$' ./scripts
+		-run '^(TestCIScopeReplayRuleCoversTheReplayClosure|TestEveryFuzzTargetIsSearchedNightly|TestTheRepositorysReadersAreSelected|TestEveryDeclaredReaderExists|TestEveryTestAGateRunsByNameIsDeclared|TestEveryTimingSensitivePackageExists)$' ./scripts
 fi
 
 # THE CLI REFERENCE, BY NAME, when a command family or the command line changed and
@@ -958,7 +1013,17 @@ for m in ${modules[@]+"${modules[@]}"}; do
 		if ! (cd "$m" && printf 'verify: $ go vet %s\n' "${pkgs[*]}" && go vet "${pkgs[@]}"); then
 			fail "$label: go vet"
 		fi
-		if ! (cd "$m" && printf 'verify: $ go test -p 2 %s\n' "${pkgs[*]}" && go test -p 2 "${pkgs[@]}"); then
+		# THE TIMING-SENSITIVE ONES ARE SET ASIDE for the lock, the root module's alone.
+		tested=()
+		for pkg in "${pkgs[@]}"; do
+			if [ -n "$heavy_lock" ] && [ "$m" = . ] && contains "${pkg#./}" ${heavy_dirs[@]+"${heavy_dirs[@]}"}; then
+				heavy_pkgs+=("$pkg")
+			else
+				tested+=("$pkg")
+			fi
+		done
+		if [ "${#tested[@]}" -gt 0 ] &&
+			! (cd "$m" && printf 'verify: $ go test -p 2 %s\n' "${tested[*]}" && go test -p 2 "${tested[@]}"); then
 			fail "$label: go test"
 		fi
 	fi
@@ -1023,6 +1088,30 @@ for m in ${modules[@]+"${modules[@]}"}; do
 		fail "billetlint (could not build tools/lint)"
 	fi
 done
+
+# THE TIMING-SENSITIVE PACKAGES, LAST AND UNDER THEIR LOCK: a real Docker run or a
+# wall-clock bound that held alone missed under another session's load
+# (TestAGeneratedDockerConfigLaunchesAnAllowedJob twice, at a load of about 8, then
+# passed under the heavy lock, 2026-12-07). Everything else has its verdict before the
+# wait begins. flock -o keeps the lock's descriptor from the tests (#1129), and a wait
+# past its bound tests none of them and fails: what was not tested never passes.
+if [ "${#heavy_pkgs[@]}" -gt 0 ]; then
+	say "timing-sensitive ($heavy_list), so tested under $heavy_lock: ${heavy_pkgs[*]}"
+	printf 'verify: $ flock -o -w %s %s go test -p 2 %s\n' "$heavy_wait" "$heavy_lock" "${heavy_pkgs[*]}"
+	flock -o -n -E 75 "$heavy_lock" go test -p 2 "${heavy_pkgs[@]}"
+	status=$?
+	if [ "$status" -eq 75 ]; then
+		say "$heavy_lock is held; waiting for it, at most $heavy_wait s"
+		flock -o -w "$heavy_wait" -E 75 "$heavy_lock" go test -p 2 "${heavy_pkgs[@]}"
+		status=$?
+	fi
+	if [ "$status" -eq 75 ]; then
+		say "$heavy_lock was held past $heavy_wait s (VERIFY_HEAVY_WAIT), so ${heavy_pkgs[*]} were NOT tested"
+		fail "go test of the timing-sensitive packages (not tested: $heavy_lock held past $heavy_wait s)"
+	elif [ "$status" -ne 0 ]; then
+		fail "go test of the timing-sensitive packages, under $heavy_lock"
+	fi
+fi
 
 if [ "${#docs_files[@]}" -gt 0 ]; then
 	say "docs/ changed (${#docs_files[@]} files); CI's docs job builds them with scripts/gates/docs.sh (Sphinx, warnings as errors)"

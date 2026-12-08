@@ -26,7 +26,9 @@ func premergeStand(name string) string {
 
 // premergeVerify is the verify-changed.sh stand-in: it records the base it was handed,
 // whether the gate's lock was held while it ran, and the paths git says differ from
-// the base, tracked and untracked, as the real one reads them.
+// the base, tracked and untracked, as the real one reads them; and, in HEAVY_RECORD
+// where it is set, the lock and the wait it was handed for the timing-sensitive
+// packages.
 const premergeVerify = `#!/bin/sh
 held=no
 if command -v flock >/dev/null 2>&1; then
@@ -38,6 +40,7 @@ b=$(git merge-base "$VERIFY_BASE" HEAD) || { echo "verify: no merge base with HE
 [ -z "${APP_LOG-}" ] || printf 'node=%s require=%s\n' "$(node --version 2>/dev/null)" "${VERIFY_REQUIRE_APP-}" >> "$APP_LOG"
 cache=none
 [ -d "${GOLANGCI_LINT_CACHE-}" ] && cache=private && printf '%s\n' "$GOLANGCI_LINT_CACHE" > "$STEPS.cache"
+[ -z "${HEAVY_RECORD-}" ] || printf 'heavy=%s wait=%s\n' "${VERIFY_HEAVY_LOCK-}" "${VERIFY_HEAVY_WAIT-}" > "$HEAVY_RECORD"
 {
 	printf 'verify base=%s held=%s inherited=%s%s cache=%s changed=' "$VERIFY_BASE" "$held" "${PREMERGE_LOCKED-}" \
 		"${PREMERGE_MARK-}" "$cache"
@@ -162,6 +165,7 @@ func runPremerge(t *testing.T, root, remote string, args []string, extra ...stri
 
 	steps := filepath.Join(t.TempDir(), "steps")
 	env := append([]string{"STEPS=" + steps, "PREMERGE_REMOTE=" + remote, "PREMERGE_SLOTS=" + slots,
+		"PREMERGE_HEAVY_LOCK=" + filepath.Join(locks, "heavy.lock"),
 		"PROBE_LOCK=" + probe, "XDG_CACHE_HOME=" + cache, "CI=true", "GOCACHE=" + filepath.Join(cache, "go-build"),
 		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1"}, extra...)
 
@@ -486,6 +490,52 @@ func TestThePreMergeGateMakesItsOwnShallowRepositoryWhole(t *testing.T) {
 
 	if parent := strings.TrimSpace(gitOut(t, root, "rev-parse", next+"^")); parent != base {
 		t.Errorf("the base's parent reads as %s, want %s", parent, base)
+	}
+}
+
+// THE TIMING-SENSITIVE PACKAGES' LOCK IS HANDED TO VERIFY: the heavy lock and its
+// wait, 1800 s unless PREMERGE_HEAVY_WAIT says otherwise; none where
+// PREMERGE_HEAVY_LOCK is empty; and a wait that is no number of seconds is refused
+// before anything runs.
+func TestThePreMergeGateHandsVerifyTheHeavyLock(t *testing.T) {
+	t.Parallel()
+
+	root, remote, base := premergeFixture(t)
+	lock := filepath.Join(t.TempDir(), "heavy.lock")
+
+	for _, c := range []struct {
+		name string
+		env  []string
+		want string
+	}{
+		{"the default wait", []string{"PREMERGE_HEAVY_LOCK=" + lock}, "heavy=" + lock + " wait=1800"},
+		{"a wait of its own", []string{"PREMERGE_HEAVY_LOCK=" + lock, "PREMERGE_HEAVY_WAIT=60"}, "heavy=" + lock + " wait=60"},
+		{"no lock", []string{"PREMERGE_HEAVY_LOCK=", "PREMERGE_HEAVY_WAIT=60"}, "heavy= wait="},
+	} {
+		record := filepath.Join(t.TempDir(), "heavy")
+
+		code, out, steps := runPremerge(t, root, remote, []string{base}, append(c.env, "HEAVY_RECORD="+record)...)
+		if code != 0 {
+			t.Fatalf("%s: premerge.sh exited %d\n%s", c.name, code, out)
+		}
+
+		if want := premergeSteps(base, "", false, noCheck); !slices.Equal(steps, want) {
+			t.Errorf("%s: premerge.sh ran\n%q\nwant\n%q\n%s", c.name, steps, want, out)
+		}
+
+		body, err := os.ReadFile(record)
+		if err != nil {
+			t.Fatalf("%s: verify recorded nothing of the heavy lock: %v\n%s", c.name, err, out)
+		}
+
+		if got := strings.TrimSpace(string(body)); got != c.want {
+			t.Errorf("%s: verify was handed %q, want %q", c.name, got, c.want)
+		}
+	}
+
+	code, out, steps := runPremerge(t, root, remote, []string{base}, "PREMERGE_HEAVY_LOCK="+lock, "PREMERGE_HEAVY_WAIT=soon")
+	if code != 2 || !strings.Contains(out, "PREMERGE_HEAVY_WAIT is a number of seconds") || len(steps) > 0 {
+		t.Errorf("PREMERGE_HEAVY_WAIT=soon gave exit %d, steps %q, want 2 saying so and nothing run\n%s", code, steps, out)
 	}
 }
 

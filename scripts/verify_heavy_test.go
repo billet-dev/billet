@@ -1,0 +1,263 @@
+package scripts_test
+
+import (
+	"bufio"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// EVERY TIMING-SENSITIVE PACKAGE EXISTS, and holds tests: verify-changed.sh sets a
+// changed package aside for the heavy lock only by the directory scripts/verify-heavy.tsv
+// names, so a package renamed or moved would be tested in a gate slot again with
+// nothing to say so.
+func TestEveryTimingSensitivePackageExists(t *testing.T) {
+	t.Parallel()
+
+	f, err := os.Open("verify-heavy.tsv")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = f.Close() })
+
+	seen := map[string]int{}
+	n := 0
+	scan := bufio.NewScanner(f)
+
+	for scan.Scan() {
+		n++
+		line := scan.Text()
+
+		if trimmed := strings.TrimSpace(line); trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+
+		dir, why, ok := strings.Cut(line, "\t")
+		if !ok || dir == "" || strings.TrimSpace(why) == "" || strings.Contains(why, "\t") {
+			t.Errorf("verify-heavy.tsv line %d is not a package directory, a tab and a reason: %q", n, line)
+
+			continue
+		}
+
+		if filepath.IsAbs(dir) || strings.HasPrefix(dir, ".") || strings.HasSuffix(dir, "/") || filepath.Clean(dir) != dir {
+			t.Errorf("verify-heavy.tsv line %d names %q, not a directory as the go tool names it back (no ./, no trailing /)", n, dir)
+
+			continue
+		}
+
+		if first, ok := seen[dir]; ok {
+			t.Errorf("verify-heavy.tsv names %s on lines %d and %d", dir, first, n)
+		}
+
+		seen[dir] = n
+
+		tests, err := filepath.Glob(filepath.Join("..", filepath.FromSlash(dir), "*_test.go"))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if len(tests) == 0 {
+			t.Errorf("verify-heavy.tsv line %d names %s, which holds no test file; a package moved or renamed would be tested outside the lock", n, dir)
+		}
+	}
+
+	if err := scan.Err(); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(seen) == 0 {
+		t.Error("verify-heavy.tsv names no package, so premerge.sh tests nothing under the heavy lock")
+	}
+}
+
+// heavyProbeTest is a fixture package's test that appends to HEAVY_LOG its package's
+// name and whether the lock HEAVY_PROBE names was held while it ran, as flock -n says.
+func heavyProbeTest(pkg string) string {
+	return "package " + pkg + `
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"testing"
+)
+
+func TestProbe(t *testing.T) {
+	held := false
+	err := exec.Command("flock", "-n", "-E", "75", os.Getenv("HEAVY_PROBE"), "true").Run()
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 75 {
+		held = true
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	log, err := os.OpenFile(os.Getenv("HEAVY_LOG"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer log.Close()
+	if _, err := fmt.Fprintf(log, "` + pkg + ` held=%v\n", held); err != nil {
+		t.Fatal(err)
+	}
+}
+`
+}
+
+// THE TIMING-SENSITIVE PACKAGES ARE TESTED UNDER THEIR LOCK, AND ONLY THEY: where
+// VERIFY_HEAVY_LOCK names a lock, a changed package scripts/verify-heavy.tsv lists is
+// tested last under it, every other one outside it as before; a lock held past
+// VERIFY_HEAVY_WAIT tests none of them and fails; and a list that cannot be read
+// fails, with every package tested as if there were none. Linux alone: the lock is
+// flock's.
+func TestVerifyTestsTheTimingSensitivePackagesUnderTheirLock(t *testing.T) {
+	t.Parallel()
+
+	if !lookPath("flock") {
+		t.Skip("the timing-sensitive packages' lock is taken with flock, which this host does not have")
+	}
+
+	// fixture is a checkout whose base holds list as scripts/verify-heavy.tsv (none when
+	// it is empty), and whose change is the packages b and h, each probing the lock.
+	fixture := func(t *testing.T, list string) (dir, bin, lock, log string) {
+		t.Helper()
+
+		dir, bin = verifyFixture(t)
+		if list != "" {
+			hookWrite(t, dir, "scripts/verify-heavy.tsv", list)
+		}
+		hookGit(t, dir, "add", ".")
+		hookGit(t, dir, "commit", "-q", "--allow-empty", "-m", "the list")
+		hookGit(t, dir, "update-ref", "refs/remotes/origin/main", "HEAD")
+
+		for _, pkg := range []string{"b", "h"} {
+			hookWrite(t, dir, pkg+"/"+pkg+".go", "package "+pkg+"\n")
+			hookWrite(t, dir, pkg+"/"+pkg+"_test.go", heavyProbeTest(pkg))
+		}
+
+		locks := t.TempDir()
+
+		return dir, bin, filepath.Join(locks, "heavy.lock"), filepath.Join(locks, "log")
+	}
+
+	const heavyList = "# fixture\n\nh\tprobes the lock\n"
+
+	probed := func(t *testing.T, log string) string {
+		t.Helper()
+
+		body, err := os.ReadFile(log)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+
+		lines := strings.Split(strings.TrimSpace(string(body)), "\n")
+		slices.Sort(lines)
+
+		return strings.Join(lines, ",")
+	}
+
+	t.Run("a free lock is taken for the listed package alone", func(t *testing.T) {
+		t.Parallel()
+
+		dir, bin, lock, log := fixture(t, heavyList)
+		code, out := runVerify(t, dir, bin, "VERIFY_HEAVY_LOCK="+lock, "HEAVY_PROBE="+lock, "HEAVY_LOG="+log)
+		wantVerify(t, out, code, 0, "$ go test -p 2 ./b\n", "timing-sensitive (scripts/verify-heavy.tsv), so tested under "+lock+": ./h",
+			"$ flock -o -w 1800 "+lock+" go test -p 2 ./h\n", "every check that ran passed")
+
+		if got, want := probed(t, log), "b held=false,h held=true"; got != want {
+			t.Errorf("the probes said %q, want %q\n%s", got, want, out)
+		}
+	})
+
+	t.Run("without a lock named, the list is not read and every package is tested together", func(t *testing.T) {
+		t.Parallel()
+
+		dir, bin, lock, log := fixture(t, "not a list\n")
+
+		code, out := runVerify(t, dir, bin, "HEAVY_PROBE="+lock, "HEAVY_LOG="+log)
+		wantVerify(t, out, code, 0, "$ go test -p 2 ./b ./h\n")
+
+		if strings.Contains(out, "timing-sensitive") {
+			t.Errorf("a run with no lock named set a package aside for one:\n%s", out)
+		}
+
+		if got, want := probed(t, log), "b held=false,h held=false"; got != want {
+			t.Errorf("the probes said %q, want %q\n%s", got, want, out)
+		}
+	})
+
+	t.Run("a lock held past the wait tests none of them, and fails", func(t *testing.T) {
+		t.Parallel()
+
+		dir, bin, lock, log := fixture(t, heavyList)
+
+		holder := exec.CommandContext(holderContext(t), "flock", lock, "sleep", "600")
+		inGroup(holder)
+
+		if err := holder.Start(); err != nil {
+			t.Fatal(err)
+		}
+
+		t.Cleanup(func() {
+			if err := syscall.Kill(-holder.Process.Pid, syscall.SIGKILL); err != nil {
+				t.Errorf("end the lock's holder: %v", err)
+			}
+
+			if err := holder.Wait(); err == nil {
+				t.Error("the lock's holder ended on its own before the test ended it")
+			}
+		})
+
+		for deadline := time.Now().Add(10 * time.Second); !lockHeld(t, lock); time.Sleep(20 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal("the lock's holder took no lock within 10s")
+			}
+		}
+
+		code, out := runVerify(t, dir, bin, "VERIFY_HEAVY_LOCK="+lock, "VERIFY_HEAVY_WAIT=1", "HEAVY_PROBE="+lock,
+			"HEAVY_LOG="+log)
+		wantVerify(t, out, code, 1, "is held; waiting for it, at most 1 s", "so ./h were NOT tested",
+			"FAILED: go test of the timing-sensitive packages (not tested: "+lock+" held past 1 s)")
+
+		if got, want := probed(t, log), "b held=true"; got != want {
+			t.Errorf("the probes said %q, want %q (b outside the lock, which the holder has, and h not at all)\n%s",
+				got, want, out)
+		}
+	})
+
+	t.Run("a list that cannot be read fails, and every package is still tested", func(t *testing.T) {
+		t.Parallel()
+
+		for name, list := range map[string]string{
+			"missing":        "",
+			"one field":      "h\n",
+			"a ./ directory": "./h\twhy\n",
+			"a trailing /":   "h/\twhy\n",
+		} {
+			dir, bin, lock, log := fixture(t, list)
+
+			code, out := runVerify(t, dir, bin, "VERIFY_HEAVY_LOCK="+lock, "HEAVY_PROBE="+lock, "HEAVY_LOG="+log)
+			wantVerify(t, out, code, 1, "$ go test -p 2 ./b ./h\n", "FAILED: scripts/verify-heavy.tsv (unreadable)")
+
+			if got, want := probed(t, log), "b held=false,h held=false"; got != want {
+				t.Errorf("%s: the probes said %q, want %q\n%s", name, got, want, out)
+			}
+		}
+	})
+
+	t.Run("a wait that is not a number of seconds fails", func(t *testing.T) {
+		t.Parallel()
+
+		dir, bin, lock, log := fixture(t, heavyList)
+		code, out := runVerify(t, dir, bin, "VERIFY_HEAVY_LOCK="+lock, "VERIFY_HEAVY_WAIT=soon", "HEAVY_PROBE="+lock,
+			"HEAVY_LOG="+log)
+		wantVerify(t, out, code, 1, "VERIFY_HEAVY_WAIT is a number of seconds", "$ go test -p 2 ./b ./h\n")
+	})
+}
