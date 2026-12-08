@@ -1,0 +1,21 @@
+-- migration 134: node_guest_contract
+--
+-- The guest contract each host's billet speaks (#1555): the contract its Firecracker
+-- provider boots a guest image by, firecracker.GuestContract, which a node says at
+-- registration from wire 99. `billet images reap --contracts-below N` gives up every image
+-- of the contracts below N, and a node still speaking one would then have nothing to
+-- boot; with this, the reap proves that no Firecracker node registered and not retired
+-- speaks one below N, rather than taking the operator's word for it.
+--
+-- EMPTY MEANS THE HOST HAS NOT SAID, never a contract of zero: every row from before
+-- this migration, a node whose registration negotiated a wire below 99, and one whose
+-- value was not one. A registration always overwrites it, so a node downgraded to a
+-- build that does not say it reads as not said, never as the newer contract it spoke
+-- before. The reap reads not said as could-not-tell.
+--
+-- Everything between the markers below is PUBLISHED BYTES; the prose is not.
+-- Reformat one tab and every ledger that applied this migration refuses to open.
+
+-- +billet:statement
+ALTER TABLE nodes ADD COLUMN guest_contract TEXT NOT NULL DEFAULT ''
+-- +billet:end

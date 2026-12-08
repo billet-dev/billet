@@ -2,6 +2,7 @@ package images
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"flag"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/junioryono/billet/internal/alloc"
 	"github.com/junioryono/billet/internal/cli"
 	"github.com/junioryono/billet/internal/config"
 	"github.com/junioryono/billet/internal/provider/firecracker"
@@ -82,7 +84,7 @@ func TestGivingUpOldContractsSaysWhatANodeLoses(t *testing.T) {
 
 		var out bytes.Buffer
 		err := runImagesReap(t.Context(), cli.Env{Stdout: &out, Stderr: &out}, f.store, f.cfg, "ubuntu-2404-x64",
-			f.kernelDir, ceph.Retention{Keep: 3, ContractsBelow: 10}, dryRun)
+			f.kernelDir, ceph.Retention{Keep: 3, ContractsBelow: 10}, 10, dryRun)
 		if err != nil {
 			t.Fatalf("dry run %t: %v", dryRun, err)
 		}
@@ -100,11 +102,10 @@ func TestGivingUpOldContractsSaysWhatANodeLoses(t *testing.T) {
 			}
 		}
 
-		// HOW TO SAY THE WORD, AND HOW TO CHECK IT, ON A DRY RUN ALONE.
-		hint := "to remove them, run it again without --dry-run and with --no-node-runs-below 10, which says " +
-			"that no node of the deployment runs a billet whose guest contract is below 10"
-		if strings.Contains(out.String(), hint) != dryRun || dryRun && !strings.Contains(out.String(), "billet status") {
-			t.Errorf("dry run %t said:\n%s\nwant the word and its check said on a dry run alone", dryRun, out.String())
+		// THIS CONFIG OPENS NO LEDGER, so what the nodes speak cannot be proved (#1555): the word
+		// covers it, and the reap says so.
+		if want := "covered by --no-node-runs-below 10, the operator's word and not a proof: every node"; !strings.Contains(out.String(), want) {
+			t.Errorf("dry run %t said:\n%s\nwant %q", dryRun, out.String(), want)
 		}
 
 		if strings.Contains(out.String(), "(guest contract 10,") || strings.Contains(out.String(), "contract(s) 10") {
@@ -123,7 +124,7 @@ func TestGivingUpOldContractsSaysWhatANodeLoses(t *testing.T) {
 
 	var out bytes.Buffer
 	if err := runImagesReap(t.Context(), cli.Env{Stdout: &out, Stderr: &out}, f.store, f.cfg, "ubuntu-2404-x64",
-		f.kernelDir, ceph.Retention{Keep: 0}, true); err != nil {
+		f.kernelDir, ceph.Retention{Keep: 0}, 0, true); err != nil {
 		t.Fatalf("runImagesReap: %v", err)
 	}
 	if strings.Contains(out.String(), "guest contract") || strings.Contains(out.String(), "gives up") {
@@ -186,7 +187,6 @@ func TestTheReapsFlagsAreRefusedBeforeAnythingIsRead(t *testing.T) {
 			firecracker.GuestContract},
 		{cfgPath, "--contracts-below -1", "--contracts-below -1 is not a contract"},
 		// THE OPERATOR'S WORD FOR THE SAME N, before anything is removed.
-		{cfgPath, "--contracts-below 9", "say --no-node-runs-below 9 too"},
 		{cfgPath, "--contracts-below 9 --no-node-runs-below 8", "--no-node-runs-below 8 is not the --contracts-below 9"},
 		{cfgPath, "--no-node-runs-below 9", "--no-node-runs-below 9 says nothing without --contracts-below 9"},
 	} {
@@ -289,5 +289,167 @@ func TestTheReapCommandCarriesItsFlagsThrough(t *testing.T) {
 		firecracker.GuestContract {
 		t.Errorf("--contracts-below %s = %v, the reap handed %+v, said:\n%s", firecracker.GuestContract, err,
 			store.retention, out)
+	}
+}
+
+// A REMOVAL OF OLD CONTRACTS IS PROVED FROM THE LEDGER (#1555): a Firecracker node still in the
+// fleet that said a contract below the one given up refuses it, whatever the operator says;
+// one that said none, or a ledger that cannot be read, needs the operator's word for that
+// N; every other node is proved, and a decommissioned node or one of another backend is
+// not asked. A dry run says what a removal would meet and refuses nothing.
+func TestARemovalOfOldContractsIsProvedFromTheLedger(t *testing.T) {
+	t.Parallel()
+
+	fc, docker := config.ProviderFirecracker, config.ProviderDocker
+	proved := []alloc.NodeGuestContract{{Name: "a", Provider: fc, Contract: "10"}, {Name: "b", Provider: fc, Contract: "11"},
+		{Name: "gone", Provider: fc, Contract: "3", Decommissioned: true}, {Name: "d", Provider: docker}}
+	unsaid := append(slices.Clone(proved), alloc.NodeGuestContract{Name: "old", Provider: fc})
+	harmed := append(slices.Clone(proved), alloc.NodeGuestContract{Name: "late", Provider: fc, Contract: "9"})
+
+	for _, tc := range []struct {
+		name    string
+		nodes   []alloc.NodeGuestContract
+		readErr error
+		word    int
+		refused string
+		said    []string
+	}{
+		{"every node proved", proved, nil, 0, "", []string{"  proved  a speaks guest contract 10",
+			"  proved  b speaks guest contract 11", "every Firecracker node still in the fleet speaks guest contract 10"}},
+		{"a node that has not said, without the word", unsaid, nil, 0, "the ledger cannot prove what old speak(s)",
+			[]string{"  unsaid  old has not said the guest contract it speaks"}},
+		{"a node that has not said, with the word", unsaid, nil, 10, "",
+			[]string{"covered by --no-node-runs-below 10, the operator's word and not a proof: old"}},
+		{"a node below, with the word", harmed, nil, 10, "late still speak(s) a guest contract below 10",
+			[]string{"  below   late speaks guest contract 9"}},
+		{"no ledger, without the word", nil, errors.New("no ledger here"), 0, "the ledger cannot prove what every node",
+			[]string{"could not read the nodes' guest contracts: no ledger here"}},
+		{"no ledger, with the word", nil, errors.New("no ledger here"), 10, "",
+			[]string{"covered by --no-node-runs-below 10, the operator's word and not a proof: every node"}},
+	} {
+		for _, dryRun := range []bool{false, true} {
+			var out bytes.Buffer
+
+			err := judgeNodeContracts(cli.Env{Stdout: &out}, tc.nodes, tc.readErr, 10, tc.word, dryRun)
+
+			switch {
+			case dryRun && err != nil:
+				t.Errorf("%s, dry run: refused %v, want a dry run to refuse nothing", tc.name, err)
+			case dryRun && tc.refused != "" && !strings.Contains(out.String(), "a removal would be refused: "+tc.refused):
+				t.Errorf("%s, dry run: said\n%s\nwant what a removal would meet", tc.name, out.String())
+			case !dryRun && tc.refused == "" && err != nil:
+				t.Errorf("%s: refused %v, want the removal let through", tc.name, err)
+			case !dryRun && tc.refused != "" && (err == nil || !strings.Contains(err.Error(), tc.refused)):
+				t.Errorf("%s: answered %v, want a refusal saying %q", tc.name, err, tc.refused)
+			}
+
+			for _, want := range tc.said {
+				if !strings.Contains(out.String(), want) {
+					t.Errorf("%s, dry run %t: said\n%s\nwant %q", tc.name, dryRun, out.String(), want)
+				}
+			}
+
+			if strings.Contains(out.String(), "gone") || strings.Contains(out.String(), " d ") {
+				t.Errorf("%s: said a decommissioned or docker node:\n%s", tc.name, out.String())
+			}
+		}
+	}
+}
+
+// THE REAP ASKS THE LEDGER BEFORE IT REMOVES ANYTHING (#1555): a node still speaking a contract
+// below the one given up stops the removal before the store is asked, even with the
+// operator's word; a fleet every node of which is proved lets it through without the word;
+// and an ordinary reap, which gives no contract up, never reads the ledger.
+//
+// Not parallel: it replaces the package's nodeContracts.
+func TestTheReapAsksTheLedgerBeforeItRemovesAContract(t *testing.T) {
+	saved := nodeContracts
+	t.Cleanup(func() { nodeContracts = saved })
+
+	var asked int
+
+	reap := func(nodes []alloc.NodeGuestContract, retention ceph.Retention, word int) (*fakeReapStore, string, error) {
+		nodeContracts = func(context.Context, *config.Config) ([]alloc.NodeGuestContract, error) {
+			asked++
+
+			return nodes, nil
+		}
+
+		f := newReapFixture(t)
+		f.store.generations = []ceph.Generation{{Name: "g20261204000000"}, {Name: "g20260821000000"}}
+		f.store.verified = map[string]bool{"g20261204000000": true, "g20260821000000": true}
+		f.store.contracts = map[string]string{"g20261204000000": "10", "g20260821000000": "9"}
+
+		var out bytes.Buffer
+		err := runImagesReap(t.Context(), cli.Env{Stdout: &out, Stderr: &out}, f.store, f.cfg, "ubuntu-2404-x64",
+			f.kernelDir, retention, word, false)
+
+		return f.store, out.String(), err
+	}
+
+	fc := config.ProviderFirecracker
+
+	store, out, err := reap([]alloc.NodeGuestContract{{Name: "a", Provider: fc, Contract: "10"},
+		{Name: "late", Provider: fc, Contract: "9"}}, ceph.Retention{Keep: 3, ContractsBelow: 10}, 10)
+	if err == nil || !strings.Contains(err.Error(), "late still speak(s) a guest contract below 10") ||
+		store.called("Reap") {
+		t.Errorf("a reap with a node below = %v, the store reaped %t, said:\n%s\nwant refused before the store "+
+			"is asked", err, store.called("Reap"), out)
+	}
+
+	store, out, err = reap([]alloc.NodeGuestContract{{Name: "a", Provider: fc, Contract: "10"}},
+		ceph.Retention{Keep: 3, ContractsBelow: 10}, 0)
+	if err != nil || !store.called("Reap") || store.retention.ContractsBelow != 10 ||
+		!strings.Contains(out, "  proved  a speaks guest contract 10") {
+		t.Errorf("a reap with every node proved = %v, the store reaped %t with %+v, said:\n%s\nwant the "+
+			"removal without the word", err, store.called("Reap"), store.retention, out)
+	}
+
+	before := asked
+
+	if _, out, err = reap(nil, ceph.Retention{Keep: 3}, 0); err != nil || asked != before {
+		t.Errorf("an ordinary reap = %v and read the ledger %d times, said:\n%s\nwant no read", err,
+			asked-before, out)
+	}
+}
+
+// A REMOVAL UNDER THE OPERATOR'S WORD SAYS SO ON STANDARD ERROR TOO, at warning (#1555): by hand
+// a warning line, and in a unit's journal a line journald records at priority 4; a removal
+// every node of which is proved says nothing there.
+func TestAWordThatCoveredANodeIsAWarning(t *testing.T) {
+	t.Parallel()
+
+	fc := config.ProviderFirecracker
+	unsaid := []alloc.NodeGuestContract{{Name: "a", Provider: fc, Contract: "10"}, {Name: "old", Provider: fc}}
+	want := "covered by --no-node-runs-below 10, the operator's word and not a proof: old\n"
+
+	for _, tc := range []struct {
+		name, journal, prefix string
+	}{
+		{"by hand", "", "warning: "},
+		{"in a unit", "10:90785504", "<4>billet images reap: "},
+	} {
+		var out, errs bytes.Buffer
+
+		env := cli.Env{Stdout: &out, Stderr: &errs, Getenv: func(k string) string {
+			if k == "JOURNAL_STREAM" {
+				return tc.journal
+			}
+
+			return ""
+		}}
+		if err := judgeNodeContracts(env, unsaid, nil, 10, 10, false); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if errs.String() != tc.prefix+want {
+			t.Errorf("%s: standard error said %q, want %q", tc.name, errs.String(), tc.prefix+want)
+		}
+	}
+
+	var out, errs bytes.Buffer
+	if err := judgeNodeContracts(cli.Env{Stdout: &out, Stderr: &errs}, unsaid[:1], nil, 10, 10, false); err != nil ||
+		errs.Len() != 0 {
+		t.Errorf("a removal every node of which is proved = %v and said on standard error %q, want nothing", err,
+			errs.String())
 	}
 }

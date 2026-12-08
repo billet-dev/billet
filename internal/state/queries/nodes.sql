@@ -13,6 +13,15 @@ SELECT name, provider, site, live,
   FROM nodes
  ORDER BY name;
 
+-- name: ListNodeGuestContracts :many
+-- Each host's provider, the guest contract its last registration said (#1555; empty when
+-- it said none), and whether it was decommissioned, for `billet images reap
+-- --contracts-below`, which proves from it that no Firecracker host still in the fleet
+-- speaks a contract below the one it gives up.
+SELECT name, provider, guest_contract, decommissioned_at
+  FROM nodes
+ ORDER BY name;
+
 -- name: ListNodeWireVersions :many
 -- What each host's registration said about its build, and what was negotiated.
 --
@@ -360,11 +369,12 @@ INSERT INTO nodes
    (name, provider, site, total_vcpu, total_memory, ec2_shapes, last_seen_at, live,
     node_release, wire_min, wire_max, wire_version, node_digest, codebuild_fleet,
     codebuild_jit_path, codebuild_region, incarnation, highest_release, architectures,
-    memory_guard_min_available, memory_guard_max_full_centi, epoch, drained)
+    memory_guard_min_available, memory_guard_max_full_centi, guest_contract, epoch, drained)
 VALUES (@name, @provider, @site, @total_vcpu, @total_memory, @ec2_shapes, @last_seen_at, 1,
         @node_release, @wire_min, @wire_max, @wire_version, @node_digest,
         @codebuild_fleet, @codebuild_jit_path, @codebuild_region, @incarnation,
-        @highest_release, @architectures, @memory_guard_min_available, @memory_guard_max_full_centi, 1,
+        @highest_release, @architectures, @memory_guard_min_available, @memory_guard_max_full_centi,
+        @guest_contract, 1,
         CASE WHEN EXISTS (
             SELECT 1 FROM pool_orders p
              WHERE (p.node_name = @name OR 'pool-' || p.order_id = @name)
@@ -390,6 +400,9 @@ ON CONFLICT (name) DO UPDATE SET
    architectures   = excluded.architectures,
    memory_guard_min_available  = excluded.memory_guard_min_available,
    memory_guard_max_full_centi = excluded.memory_guard_max_full_centi,
+   -- OVERWRITTEN, NEVER KEPT (#1555): a node downgraded to a build that does not say its
+   -- guest contract reads as not said, never as the newer contract it spoke before.
+   guest_contract = excluded.guest_contract,
    epoch        = nodes.epoch + 1,
    decommissioned_at   = '',
    decommission_proven = 0,

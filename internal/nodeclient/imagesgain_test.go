@@ -41,6 +41,9 @@ type imagesRig struct {
 
 	strict  atomic.Bool
 	refused atomic.Int32
+	// strictContract, while set, refuses a registration carrying a guest contract as an
+	// older plane's decoder does (#1555), counted in refused.
+	strictContract atomic.Bool
 
 	mu    sync.Mutex
 	seen  []saidImages
@@ -91,7 +94,8 @@ func newImagesRigOf(t *testing.T, older bool, image string) *imagesRig {
 		r.mu.Unlock()
 		req.Body = io.NopCloser(bytes.NewReader(body))
 
-		if r.strict.Load() && (bytes.Contains(body, []byte(`"images_known"`)) || bytes.Contains(body, []byte(`"images"`))) {
+		if r.strict.Load() && (bytes.Contains(body, []byte(`"images_known"`)) || bytes.Contains(body, []byte(`"images"`))) ||
+			r.strictContract.Load() && bytes.Contains(body, []byte(`"guest_contract"`)) {
 			r.refused.Add(1)
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusBadRequest)

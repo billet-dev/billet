@@ -64,7 +64,7 @@ Each invariant below is one line here and stated in full, with the incident or m
 - **A Docker tier runs the published image as a container its node makes and proves, never one billet publishes (ADR-037).**
 - **The AMI is the same build on the other backend (ADR-022).**
 - **A Windows AMI runs the steps of GitHub's windows-2025 template that `differences-windows.tsv` leaves in, and answers to its own contract (ADR-026).**
-- **What keeps an image's old generations is each guest contract's rollbacks, and giving them up is an operator's choice (#1525).**
+- **What keeps an image's old generations is each guest contract's rollbacks, and giving them up is proved from the ledger, the operator's word only for what it cannot prove (#1525, #1555).**
 
 ### The runner-release deadline: [references/runner-deadline.md](references/runner-deadline.md)
 

@@ -18,11 +18,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/junioryono/billet/internal/alloc"
 	"github.com/junioryono/billet/internal/app"
 	"github.com/junioryono/billet/internal/cli"
 	"github.com/junioryono/billet/internal/config"
 	"github.com/junioryono/billet/internal/deploymentid"
 	"github.com/junioryono/billet/internal/humanize"
+	"github.com/junioryono/billet/internal/nodeapi"
 	"github.com/junioryono/billet/internal/provider"
 	"github.com/junioryono/billet/internal/provider/firecracker"
 	"github.com/junioryono/billet/internal/provider/tart"
@@ -1774,8 +1776,9 @@ func cmdImagesReap(ctx context.Context, env cli.Env, args []string) error {
 			"node speaking such a contract, one not yet upgraded or one downgraded, has an image to boot; at most "+
 			"the current contract, "+firecracker.GuestContract)
 	noNodeRunsBelow := fs.Int("no-node-runs-below", 0,
-		"with --contracts-below N and without --dry-run, N again: the operator's word that no node of the "+
-			"deployment runs a billet whose guest contract is below N, which billet cannot check")
+		"with --contracts-below N, N again: the operator's word, for the nodes whose guest contract the "+
+			"ledger cannot prove (one that has not said it, or no ledger this config opens), that none runs "+
+			"a billet whose contract is below N; never for a node that said one below N")
 
 	rest, err := cli.ParseWithName(fs, args)
 	if err != nil {
@@ -1835,7 +1838,7 @@ func cmdImagesReap(ctx context.Context, env cli.Env, args []string) error {
 	}
 
 	return runImagesReap(ctx, env, store, cfg, image, dir, ceph.Retention{Keep: *keep, ContractsBelow: *contractsBelow},
-		*dryRun)
+		*noNodeRunsBelow, *dryRun)
 }
 
 // reapFlags are the flags checkReapFlags judges.
@@ -1848,12 +1851,8 @@ type reapFlags struct {
 // checkReapFlags refuses, before anything is read, what the untracked and the
 // contracts' reaps are not asked with: each other, a docker node, a config naming no
 // tier (whose pins they keep), for --untracked the generation reap's own flags, which
-// it would ignore, and for a --contracts-below that removes, anything but the
-// operator's word for the same N.
-//
-// THE WORD AND NOT A PROOF: nodes do not report the guest contract they speak, so the
-// reap cannot prove that none speaks one below N, and a node still on one loses its
-// image.
+// it would ignore, and an operator's word for an N other than the --contracts-below it
+// vouches for. Whether a removal needs the word is the proof's (judgeNodeContracts).
 func checkReapFlags(fs *flag.FlagSet, cfg *config.Config, f reapFlags) error {
 	untracked, contractsBelow := f.untracked, f.contractsBelow
 	switch {
@@ -1889,10 +1888,6 @@ func checkReapFlags(fs *flag.FlagSet, cfg *config.Config, f reapFlags) error {
 	case len(cfg.Tiers) == 0:
 		return errors.New("billet images reap: this config names no tier, so what a tier pins cannot be " +
 			"told; run it with the config that names the deployment's tiers")
-	case contractsBelow != 0 && !f.dryRun && f.noNodeRunsBelow != contractsBelow:
-		return fmt.Errorf("billet images reap: --contracts-below %d removes every image of the contracts below "+
-			"it, and a node still running one of them would have none; say --no-node-runs-below %d too, your "+
-			"word that no node does, once --dry-run has said how to check", contractsBelow, contractsBelow)
 	}
 
 	return nil
@@ -1952,6 +1947,7 @@ func runImagesReap(
 	cfg *config.Config,
 	image, kernelDir string,
 	keep ceph.Retention,
+	word int,
 	dryRun bool,
 ) error {
 	// A DRY RUN TAKES NO LOCK. It deletes nothing, so there is nothing to exclude,
@@ -2046,15 +2042,13 @@ func runImagesReap(
 	if len(givenUp) > 0 {
 		contracts := slices.Sorted(maps.Keys(givenUp))
 		fmt.Fprintf(env.Stdout, "\nthis gives up every image of guest contract(s) %s: a node that speaks any of "+
-			"them, one not yet upgraded or one downgraded, will have no image to boot, and billet cannot tell "+
-			"whether one does\n", strings.Join(contracts, ", "))
+			"them, one not yet upgraded or one downgraded, will have no image to boot\n", strings.Join(contracts, ", "))
 
-		if dryRun {
-			fmt.Fprintf(env.Stdout, "to remove them, run it again without --dry-run and with --no-node-runs-below "+
-				"%d, which says that no node of the deployment runs a billet whose guest contract is below %d; "+
-				"check it first: `billet status` on the control plane says which billet version each node runs, "+
-				"and a release's guest contract is in its manifest (`billet release inspect`)\n",
-				keep.ContractsBelow, keep.ContractsBelow)
+		// PROVED FROM THE LEDGER BEFORE ANYTHING GOES (#1555), the same judgement for a dry
+		// run as for the removal.
+		nodes, readErr := nodeContracts(ctx, cfg)
+		if err := judgeNodeContracts(env, nodes, readErr, keep.ContractsBelow, word, dryRun); err != nil {
+			return err
 		}
 	}
 
@@ -2453,4 +2447,115 @@ func shortAge(d time.Duration) string {
 	default:
 		return fmt.Sprintf("%dd ago", int(d.Hours()/24))
 	}
+}
+
+// nodeContracts reads every host's guest contract from the ledger cfg opens (#1555),
+// read-only; an error is a ledger that could not be opened or read, could-not-tell.
+var nodeContracts = func(ctx context.Context, cfg *config.Config) ([]alloc.NodeGuestContract, error) {
+	if cfg.Server == nil {
+		return nil, errors.New("this config names no control plane, so no ledger here says what the nodes speak")
+	}
+
+	db, err := app.OpenLedger(ctx, cfg, app.LedgerInspect)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = db.Close() }()
+
+	a, err := app.NewAllocator(cfg, db)
+	if err != nil {
+		return nil, err
+	}
+
+	return a.NodeGuestContracts(ctx)
+}
+
+// judgeNodeContracts says, for a reap that gives up every image of the guest contracts
+// below below, what the ledger proves of each Firecracker node still in the fleet (one not
+// decommissioned), and refuses a removal it does not allow (#1555):
+//   - a node that said a contract below below refuses it, whatever the operator says, since
+//     that is proof the node would have no image to boot;
+//   - a node that said none (a build before the wire carried it, a registration that has not
+//     yet said it, a value that was not one), and every node when the ledger could not be
+//     read, is could-not-tell, which needs the operator's word, --no-node-runs-below below;
+//   - every other node is proved.
+//
+// A dry run says the same and refuses nothing. Docker, Tart, EC2 and CodeBuild nodes boot no
+// guest image of this store and are not asked.
+func judgeNodeContracts(
+	env cli.Env, nodes []alloc.NodeGuestContract, readErr error, below, word int, dryRun bool,
+) error {
+	var unsure, harmed []string
+
+	if readErr != nil {
+		fmt.Fprintf(env.Stdout, "  could not read the nodes' guest contracts: %v\n", readErr)
+
+		unsure = append(unsure, "every node")
+	}
+
+	for _, n := range nodes {
+		if readErr != nil || n.Decommissioned || n.Provider != config.ProviderFirecracker {
+			continue
+		}
+
+		contract, err := strconv.Atoi(n.Contract)
+
+		switch {
+		case n.Contract == "" || err != nil:
+			fmt.Fprintf(env.Stdout, "  unsaid  %s has not said the guest contract it speaks\n", n.Name)
+
+			unsure = append(unsure, n.Name)
+		case contract < below:
+			fmt.Fprintf(env.Stdout, "  below   %s speaks guest contract %d\n", n.Name, contract)
+
+			harmed = append(harmed, n.Name)
+		default:
+			fmt.Fprintf(env.Stdout, "  proved  %s speaks guest contract %d\n", n.Name, contract)
+		}
+	}
+
+	switch {
+	case len(harmed) > 0:
+		msg := fmt.Sprintf("%s still speak(s) a guest contract below %d and would have no image to boot; "+
+			"upgrade it, or decommission it, before giving those images up", strings.Join(harmed, ", "), below)
+		if dryRun {
+			fmt.Fprintf(env.Stdout, "a removal would be refused: %s\n", msg)
+
+			return nil
+		}
+
+		return fmt.Errorf("billet images reap: %s", msg)
+	case len(unsure) > 0 && word == below:
+		line := fmt.Sprintf("covered by --no-node-runs-below %d, the operator's word and not a proof: %s", below,
+			strings.Join(unsure, ", "))
+		fmt.Fprintln(env.Stdout, line)
+		// AND ON STANDARD ERROR, AT WARNING IN THE JOURNAL, the reap's only record of a word: a
+		// unit's stderr is the journal's when JOURNAL_STREAM is set, and journald reads a
+		// leading <4> as priority 4 (measured on systemd 255, 2026-12-08); run by hand it is a
+		// warning line.
+		if env.Stderr != nil {
+			prefix := "warning: "
+			if env.Getenv != nil && env.Getenv("JOURNAL_STREAM") != "" {
+				prefix = "<4>billet images reap: "
+			}
+
+			fmt.Fprintln(env.Stderr, prefix+line)
+		}
+	case len(unsure) > 0:
+		msg := fmt.Sprintf("the ledger cannot prove what %s speak(s); a node registers its guest contract from "+
+			"wire %d, so upgrading it and letting it register says it, or --no-node-runs-below %d is your word "+
+			"that it runs no billet whose contract is below %d", strings.Join(unsure, ", "),
+			nodeapi.VersionGuestContract, below, below)
+		if dryRun {
+			fmt.Fprintf(env.Stdout, "a removal would be refused: %s\n", msg)
+
+			return nil
+		}
+
+		return fmt.Errorf("billet images reap: %s", msg)
+	default:
+		fmt.Fprintf(env.Stdout, "every Firecracker node still in the fleet speaks guest contract %d or later\n", below)
+	}
+
+	return nil
 }

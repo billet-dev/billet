@@ -509,3 +509,39 @@ func (a *Allocator) RegisteredContribution(ctx context.Context) ([]Contribution,
 
 	return out, err
 }
+
+// NodeGuestContract is what the ledger holds of one host's guest contract (#1555): its
+// provider, the contract its last registration said (empty when it said none), and whether
+// a person decommissioned it.
+type NodeGuestContract struct {
+	Name           string
+	Provider       config.ProviderKind
+	Contract       string
+	Decommissioned bool
+}
+
+// NodeGuestContracts lists every host the deployment has recorded with the guest contract
+// its last registration said, for `billet images reap --contracts-below`.
+func (a *Allocator) NodeGuestContracts(ctx context.Context) ([]NodeGuestContract, error) {
+	var out []NodeGuestContract
+
+	err := a.db.View(ctx, func(q querier) error {
+		rows, err := state.ReadQueries(q).ListNodeGuestContracts(ctx)
+		if err != nil {
+			return fmt.Errorf("alloc: list the nodes' guest contracts: %w", err)
+		}
+
+		for _, row := range rows {
+			out = append(out, NodeGuestContract{
+				Name:           row.Name,
+				Provider:       config.ProviderKind(row.Provider),
+				Contract:       guestContract(row.GuestContract),
+				Decommissioned: row.DecommissionedAt != "",
+			})
+		}
+
+		return nil
+	})
+
+	return out, err
+}
