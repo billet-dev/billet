@@ -51,6 +51,10 @@ type fakeNode struct {
 	maxBody     int64
 	// schemas is what a hello's answer offers.
 	schemas string
+	// rolledBack refuses, 400, every batch that says how its processes were
+	// measured, as a node rolled back since its hello to one that does not know
+	// the field does.
+	rolledBack bool
 
 	hellos []time.Time
 	posts  []post
@@ -223,6 +227,8 @@ func (f *fakeNode) report(w http.ResponseWriter, req *http.Request) {
 	n := len(f.posts) + f.held
 
 	switch {
+	case f.rolledBack && batch.ProcessIO != "":
+		p.status = http.StatusBadRequest
 	case n < len(f.postScript):
 		r := f.postScript[n]
 		p.status = r.status

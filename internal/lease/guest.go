@@ -44,8 +44,9 @@ const MaxGuestSchema = 1<<16 - 1
 //
 // NEVER FOLDED INTO JobUsage, whose source is the host alone.
 type GuestReport struct {
-	// AgentVersion and Schema are what the agent said it is in its hello; empty
-	// and zero when it said nothing.
+	// AgentVersion is what the agent said it is in its hello, empty when it said
+	// nothing; Schema is the report's, which says how its process rows were
+	// measured (guestreport.SchemaThreadIO, or SchemaBase), zero when there is none.
 	AgentVersion string `json:"agent_version"`
 	Schema       int    `json:"schema"`
 	// Codec names how Data is encoded (GuestReportCodec), and Data is the
