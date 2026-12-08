@@ -616,8 +616,13 @@ func TestCloseEndsEveryConnectionAtOnce(t *testing.T) {
 	ended(t, bulk, "bulk")
 	ended(t, interactive, "interactive")
 
+	stop := time.AfterFunc(10*time.Second, func() { _ = waiting.Close() })
+	defer stop.Stop()
+
 	if _, err := io.ReadAll(waiting); err == nil {
 		t.Error("the connection waiting for its hello was not ended")
+	} else if code := websocket.CloseCode(err); code == CloseRefused || code == CloseMalformed {
+		t.Errorf("the connection waiting for its hello was closed %d, a refusal", code)
 	}
 
 	_, resp, err := websocket.Dial(t.Context(), g.url, Subprotocol, nil, g.client)
@@ -672,7 +677,8 @@ func TestOnlyTheBridgesPathAndSubprotocolAreAnswered(t *testing.T) {
 	}
 }
 
-// THE BRIDGE'S SERVER bounds a request's headers and an idle connection by the hello's wait.
+// THE BRIDGE'S SERVER is set to bound a request's headers and an idle connection by the hello's
+// wait, and keeps no connection alive after an answer that is not an upgrade.
 func TestTheBridgesServerIsBounded(t *testing.T) {
 	t.Parallel()
 
@@ -788,5 +794,45 @@ func TestAnAdmittedConnectionGivesItsPlaceBackOnce(t *testing.T) {
 
 	if err == nil || resp == nil || resp.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("a connection past MaxPending: %v, %v; want 503", resp, err)
+	}
+}
+
+// A HELLO NOT READ GETS NO CODE, whether its read failed or never began: judged here with a
+// context already ended, which ends the read before or after it takes the connection.
+func TestAHelloNotReadGetsNoCode(t *testing.T) {
+	t.Parallel()
+
+	b := NewBridge(sha256.Sum256(secret[:]), (&engine{}).dial, Options{})
+	codes := make(chan int, 1)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, Subprotocol)
+		if err != nil {
+			codes <- -1
+
+			return
+		}
+
+		defer conn.Drop()
+
+		ended, cancel := context.WithCancel(r.Context())
+		cancel()
+
+		_, code := b.hello(ended, conn)
+		codes <- code
+	}))
+	t.Cleanup(srv.Close)
+
+	for range 20 {
+		stream, _, err := websocket.Dial(t.Context(), "ws"+strings.TrimPrefix(srv.URL, "http"), Subprotocol, nil, nil) //nolint:bodyclose // the stream's Close ends it
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if code := <-codes; code != 0 {
+			t.Errorf("a hello not read was answered %d", code)
+		}
+
+		_ = stream.Close()
 	}
 }

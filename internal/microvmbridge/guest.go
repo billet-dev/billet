@@ -194,8 +194,9 @@ func (b *Bridge) forget(class Class, session *mux.Session) {
 
 // hello reads and judges a connection's hello and answers its welcome, within the hello's
 // wait: the class it was admitted as, the code to close it with for a hello read whole and
-// judged, or neither, for a hello not read or a welcome not written, which closes with no
-// code: the node takes that as could-not-tell, never as a refusal.
+// judged, or neither, for a hello not read (a text message among them, which no node
+// sends) or a welcome not written, which closes with no code: the node takes that as
+// could-not-tell, never as a refusal.
 func (b *Bridge) hello(ctx context.Context, conn *websocket.Conn) (Class, int) {
 	ctx, cancel := context.WithTimeout(ctx, b.opts.helloWait())
 	defer cancel()

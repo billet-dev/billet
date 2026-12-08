@@ -261,10 +261,11 @@ func (c *Conn) CloseBy(code int, reason string, deadline time.Time) {
 	<-done
 }
 
-// Drop closes the connection at once, with no close and no code: what a peer reads is
-// that the connection ended, never why.
+// Drop closes the connection with no close of its own and no code, so what a peer reads is
+// that the connection ended, never why: at once when no close has begun, and otherwise once
+// that close has ended.
 func (c *Conn) Drop() {
-	_ = c.conn.CloseNow()
+	_ = c.conn.CloseNow() //nolint:errcheck // a connection already closed answers so
 }
 
 // CloseWait is how long a close's handshake may take before the connection is closed
