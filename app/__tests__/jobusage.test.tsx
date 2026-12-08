@@ -2,7 +2,21 @@ import { fireEvent, render, screen } from "@testing-library/react-native";
 import { View } from "react-native";
 
 import { answer, newApi } from "../src/api/client";
-import { averageOf, levelSteps, measured, peakOf, rateSteps, rateWords, stepPath, unseenSpans, type UsagePoint, type UsageSeries } from "../src/jobs/series";
+import {
+  averageOf,
+  levelSteps,
+  measured,
+  peakOf,
+  rateSteps,
+  rateWords,
+  spanWords,
+  stepPath,
+  unseenAcross,
+  unseenSpans,
+  type UsagePoint,
+  type UsageSeries,
+} from "../src/jobs/series";
+import { durationWords } from "../src/jobs/words";
 import { JobView } from "../src/screens/jobscreen";
 import { JobUsageView, SeriesView } from "../src/screens/jobusage";
 import { aJobRecord } from "./fixtures";
@@ -50,6 +64,8 @@ describe("a job's series, drawn", () => {
     expect(unseenSpans(steps)).toEqual([{ from: 1000, to: 3000 }]);
   });
 
+  // THE CONTROL PLANE SETTLES A SERIES BEFORE IT ANSWERS IT (usage.Thin): this is the app's own guard
+  // against one that was not.
   it("takes a counter that fell, or an interval of no length, as unseen, never a rate below zero", () => {
     const steps = rateSteps([p(0, 500), p(1000, 100), p(1000, 200), p(2000, 300)], "cpu_us");
     expect(steps.map((s) => s.seen)).toEqual([false, false, true]);
@@ -77,6 +93,20 @@ describe("a job's series, drawn", () => {
     expect(d).toBe("M0,100L0,0L100,0L100,100ZM300,100L300,75L400,75L400,100Z");
     expect(stepPath([], 0, 2, 400, 100)).toBe("");
     expect(stepPath(rateSteps(aSeries().points!, "cpu_us"), 4000, 0, 400, 100)).toBe("");
+  });
+
+  it("is unseen across a chart where any of its lines did not see", () => {
+    const a = rateSteps([p(0, 0), p(1000, 1), p(2000, 2), p(3000, 3)], "cpu_us");
+    const b = rateSteps([p(0, 0), p(1000, 1), p(2000, 0), p(3000, 3)], "cpu_us");
+    expect(unseenAcross([a, b])).toEqual([{ from: 1000, to: 2000 }]);
+    expect(unseenAcross([a])).toEqual([]);
+  });
+
+  it("says a stretch below a second in milliseconds and below a minute to a tenth", () => {
+    expect(spanWords(250, durationWords)).toBe("250 ms");
+    expect(spanWords(1500, durationWords)).toBe("1.5s");
+    expect(spanWords(4000, durationWords)).toBe(durationWords(4000));
+    expect(spanWords(90_500, durationWords)).toBe(durationWords(90_500));
   });
 
   it("says rates and which groups the host measured", () => {
@@ -112,16 +142,22 @@ describe("a job's usage tab", () => {
       </View>,
     );
 
-    expect(screen.getByText(/Measured by its host every 1s from .+, over 4s: 4 samples\./)).toBeTruthy();
+    expect(screen.getByText(/Measured by its host every 1s from .+, over 4s: 4 points kept\./)).toBeTruthy();
     expect(screen.getByText(/Shaded stretches are ones the host did not see/)).toBeTruthy();
-    expect(screen.getByText(/used: peak 2\.00 cores, average 1\.25 cores$/)).toBeTruthy();
+    expect(screen.getByText(/used: peak 2\.00 cores, average 1\.25 cores over the time seen$/)).toBeTruthy();
+    // MEMORY IS A LEVEL: its highest is a sample's, never a peak.
+    expect(screen.getByText(/in use: highest sampled 300\.0 MiB, average .+ over the time seen$/)).toBeTruthy();
+    expect(screen.queryByText(/in use: peak/)).toBeNull();
+    expect(screen.getByText(/Its cgroup's CPU: its vCPUs and, for a microVM, the VMM's own threads/)).toBeTruthy();
+    expect(screen.getByText("From the guest's side, as the host counted its interface.")).toBeTruthy();
     expect(screen.getByText("- - 4 vCPU charged")).toBeTruthy();
     expect(screen.getByText("- - 1.0 GiB charged")).toBeTruthy();
     expect(screen.getByText(/Written is what the job asked of its devices.+not what reached the drive\./)).toBeTruthy();
     const drawn = parts();
     expect(drawn.filter((d) => d.part === "unseen")).toHaveLength(4);
     expect(drawn.filter((d) => d.part === "limit")).toHaveLength(2);
-    expect(drawn.find((d) => d.part === "used")!.d).toContain("Z");
+    // CPU UP TO 2 CORES, ITS TOP 4 vCPU WITH ROOM: 2 of 4.2 at 0 to 1 s, a break, 0.5 at 3 to 4 s.
+    expect(drawn.find((d) => d.part === "used")!.d).toBe("M0,72L0,37.71L150,37.71L150,72ZM450,72L450,63.43L600,63.43L600,72Z");
   });
 
   it("says a group its host did not measure as not measured, never as none", async () => {
@@ -134,6 +170,29 @@ describe("a job's usage tab", () => {
     expect(screen.queryByText(/written: peak/)).toBeNull();
     expect(screen.queryByText(/received: peak/)).toBeNull();
     expect(screen.getByText(/used: peak/)).toBeTruthy();
+  });
+
+  it("says a thinned series' rates as means over their stretch, never a sample's peak", async () => {
+    const points = Array.from({ length: 11 }, (_, i) => p(i * 10_000, i * 5_000_000, { memory_bytes: 1 << 30 }));
+    await render(
+      <View>
+        <SeriesView series={aSeries({ samples: 101, points })} vcpu={1} memoryBytes={2 << 30} />
+      </View>,
+    );
+    expect(screen.getByText(/101 points kept, drawn as 11, each about 10s with every total kept\./)).toBeTruthy();
+    expect(screen.getByText(/used: highest 10s mean 0\.50 cores, average 0\.50 cores$/)).toBeTruthy();
+  });
+
+  it("says a running job's series comes when it ends, and one that ended without one as the API says", async () => {
+    const none = aSeries({ unavailable: "no usage report was recorded", points: [], samples: 0, started_at: "" });
+    await render(
+      <View>
+        <SeriesView series={none} vcpu={4} memoryBytes={1} ended={false} />
+        <SeriesView series={none} vcpu={4} memoryBytes={1} ended />
+      </View>,
+    );
+    expect(screen.getByText("What its host measures reaches the control plane when the job ends; this reads it again then.")).toBeTruthy();
+    expect(screen.getByText("no usage report was recorded")).toBeTruthy();
   });
 
   it("says why there is no series, and draws nothing of one", async () => {
@@ -162,12 +221,40 @@ describe("a job's usage tab", () => {
     }) as unknown as typeof fetch;
     const api = newApi("https://billet.example.com", fetchImpl);
     const rec = aJobRecord();
-    await render(<JobView rec={rec} usage={<JobUsageView lease={rec.lease} api={api} ask={(c) => answer(c)} vcpu={2} memoryBytes={1} />} />);
+    await render(
+      <JobView rec={rec} usage={<JobUsageView lease={rec.lease} api={api} ask={(c) => answer(c)} vcpu={2} memoryBytes={1} reportedAt="" ended />} />,
+    );
     expect(asked).toHaveLength(0);
 
     await fireEvent.press(screen.getByTestId("tab-usage"));
     await screen.findByText("the job's usage could not be read; try again");
     expect(asked).toEqual([`/api/v1/jobs/${rec.lease}/usage`]);
     expect(screen.getByText("Could not tell")).toBeTruthy();
+  });
+});
+
+describe("a job's usage tab, as its job ends", () => {
+  it("reads the series again when the job's report has arrived", async () => {
+    let asked = 0;
+    const fetchImpl = (async () => {
+      asked++;
+      const body =
+        asked === 1
+          ? aSeries({ unavailable: "no usage report was recorded", points: [], samples: 0, started_at: "" })
+          : aSeries();
+
+      return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+    }) as unknown as typeof fetch;
+    const api = newApi("https://billet.example.com", fetchImpl);
+    const view = (reportedAt: string) => <JobUsageView lease="0123456789abcdef0123456789abcdef" api={api} ask={(c) => answer(c)} vcpu={4} memoryBytes={1 << 30} reportedAt={reportedAt} ended={false} />;
+
+    const { rerender } = await render(view(""));
+    await screen.findByText("What its host measures reaches the control plane when the job ends; this reads it again then.");
+    await rerender(view(""));
+    expect(asked).toBe(1);
+
+    await rerender(view("2026-12-08T09:05:00Z"));
+    await screen.findByText(/4 points kept/);
+    expect(asked).toBe(2);
   });
 });

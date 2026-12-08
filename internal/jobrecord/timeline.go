@@ -85,6 +85,18 @@ type SeriesPoint struct {
 	Gap            string
 }
 
+// readerWhy is why there is no series as a reader who is not an operator is told
+// it: the record's own reasons as they are, and a series that could not be read
+// back, of whatever cause, in one closed sentence, never the decoder's words.
+func readerWhy(why string, rec alloc.JobRecord) string {
+	switch why {
+	case "", "no usage report was recorded", "the usage report came with no series", DetailRetired(rec):
+		return why
+	default:
+		return "the usage series could not be read back"
+	}
+}
+
 // SeriesOf is a series from a timeline, or from why there is none.
 func SeriesOf(tl *usage.Timeline, why string, measured *alloc.RecordedUsage) Series {
 	out := Series{Unavailable: why}
@@ -140,7 +152,7 @@ func ReadSeries(ctx context.Context, a *alloc.Allocator, leaseID string, admit f
 			return "", err
 		}
 
-		out = SeriesOf(tl, why, measured)
+		out = SeriesOf(tl, readerWhy(why, rec), measured)
 
 		return rec.DetailRetiredAt, nil
 	}, nil)

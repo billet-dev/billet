@@ -101,6 +101,27 @@ export function unseenSpans(steps: Step[]): { from: number; to: number }[] {
   return out;
 }
 
+// unseenAcross are the stretches any of a chart's lines did not see: each line's steps are over
+// the same intervals, so an interval is seen only where every line saw it.
+export function unseenAcross(lines: Step[][]): { from: number; to: number }[] {
+  const first = lines[0] ?? [];
+
+  return unseenSpans(first.map((s, i) => ({ ...s, seen: lines.every((l) => l[i]?.seen ?? false) })));
+}
+
+// spanWords is a stretch of milliseconds in words, below a second in milliseconds and to a tenth of
+// a second below a minute, which durationWords would floor to whole seconds.
+export function spanWords(ms: number, durationWords: (ms: number) => string): string {
+  if (ms < 1000) {
+    return `${Math.round(ms)} ms`;
+  }
+  if (ms < 60_000 && ms % 1000 !== 0) {
+    return `${(ms / 1000).toFixed(1)}s`;
+  }
+
+  return durationWords(ms);
+}
+
 // peakOf is the highest seen value, and averageOf the seen values' mean weighted by their
 // intervals' lengths; null where nothing was seen, never a zero.
 export function peakOf(steps: Step[]): number | null {

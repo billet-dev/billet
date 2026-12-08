@@ -13,8 +13,9 @@ import {
   peakOf,
   rateSteps,
   rateWords,
+  spanWords,
   stepPath,
-  unseenSpans,
+  unseenAcross,
   type Step,
   type UsageSeries,
 } from "../jobs/series";
@@ -29,8 +30,28 @@ type Ask = <T>(call: Promise<{ data?: T; error?: unknown; response: Response }>)
 const w = 600;
 const h = 72;
 
-export function JobUsageView({ lease, api, ask, vcpu, memoryBytes }: { lease: string; api: Api; ask: Ask; vcpu: number; memoryBytes: number }) {
-  const [series, reload] = useLoad(() => ask(api.GET("/api/v1/jobs/{lease}/usage", { params: { path: { lease } } })), [lease]);
+// JobUsageView reads the job's series once its tab is first shown, and again when the record its
+// page reads again says a usage report has arrived (reportedAt), since a series reaches the
+// control plane with that report, at the job's end. ended says the job has ended, so a series not
+// there yet is said as one that comes when it ends only while it has not.
+export function JobUsageView({
+  lease,
+  api,
+  ask,
+  vcpu,
+  memoryBytes,
+  reportedAt,
+  ended,
+}: {
+  lease: string;
+  api: Api;
+  ask: Ask;
+  vcpu: number;
+  memoryBytes: number;
+  reportedAt: string;
+  ended: boolean;
+}) {
+  const [series, reload] = useLoad(() => ask(api.GET("/api/v1/jobs/{lease}/usage", { params: { path: { lease } } })), [lease, reportedAt]);
 
   switch (series.state) {
     case "loading":
@@ -38,25 +59,36 @@ export function JobUsageView({ lease, api, ask, vcpu, memoryBytes }: { lease: st
     case "refused":
       return <Refused refusal={series.refusal} retry={reload} />;
     case "ok":
-      return <SeriesView series={series.value} vcpu={vcpu} memoryBytes={memoryBytes} />;
+      return <SeriesView series={series.value} vcpu={vcpu} memoryBytes={memoryBytes} ended={ended || reportedAt !== ""} />;
   }
 }
 
-export function SeriesView({ series, vcpu, memoryBytes }: { series: UsageSeries; vcpu: number; memoryBytes: number }) {
+export function SeriesView({ series, vcpu, memoryBytes, ended = true }: { series: UsageSeries; vcpu: number; memoryBytes: number; ended?: boolean }) {
   const points = series.points ?? [];
   if (points.length < 2) {
-    return <Body muted>{series.unavailable || "Its host recorded too few samples to draw."}</Body>;
+    // A JOB THAT HAS NOT ENDED HAS NO REPORT YET, which is not one that never came.
+    return (
+      <Body muted>
+        {!ended && series.unavailable === "no usage report was recorded"
+          ? "What its host measures reaches the control plane when the job ends; this reads it again then."
+          : series.unavailable || "Its host recorded too few samples to draw."}
+      </Body>
+    );
   }
   const span = points[points.length - 1]!.offset_ms;
   const cpu = rateSteps(points, "cpu_us", 1_000_000);
   const memory = levelSteps(points);
-  const unseen = unseenSpans(cpu);
+  const unseen = unseenAcross([cpu]);
+  // THINNED, a step is a stretch of several samples, so its rate is that stretch's mean, never a
+  // sample's.
+  const thinned = points.length < series.samples;
+  const stretch = thinned ? spanWords(span / (points.length - 1), durationWords) : "";
 
   return (
     <View style={styles.charts}>
       <Body muted>
-        {`Measured by its host every ${durationWords(series.interval_ms)} from ${when(series.started_at)}, over ${durationWords(span)}: ${series.samples} samples`}
-        {points.length < series.samples ? `, drawn as ${points.length} points with every total kept.` : "."}
+        {`Measured by its host every ${spanWords(series.interval_ms, durationWords)} from ${when(series.started_at)}, over ${spanWords(span, durationWords)}: ${series.samples} points kept`}
+        {thinned ? `, drawn as ${points.length}, each about ${stretch} with every total kept.` : "."}
         {unseen.length > 0 ? " Shaded stretches are ones the host did not see; each holds only its own total." : ""}
       </Body>
 
@@ -67,15 +99,18 @@ export function SeriesView({ series, vcpu, memoryBytes }: { series: UsageSeries;
         limit={vcpu > 0 ? { value: vcpu, name: `${vcpu} vCPU charged` } : null}
         span={span}
         shown={measured(series, "cpu")}
+        stretch={stretch}
+        note="Its cgroup's CPU: its vCPUs and, for a microVM, the VMM's own threads, so it can sit above what was charged."
       />
       <Chart
         title="Memory"
         unit={bytesWords}
-        lines={[{ steps: memory, tone: colors.accent, name: "in use at each sample" }]}
+        lines={[{ steps: memory, tone: colors.accent, name: "in use" }]}
         limit={memoryBytes > 0 ? { value: memoryBytes, name: `${bytesWords(memoryBytes)} charged` } : null}
         span={span}
         shown={measured(series, "memory")}
-        note="The level at each sample, never the highest between two: its peak is the overview's."
+        level
+        note="Its cgroup's memory at each sample kept, which for a microVM holds the VMM and the host's page cache for it too: never the highest between two, which the overview's peak is."
       />
       <Chart
         title="Disk"
@@ -87,6 +122,7 @@ export function SeriesView({ series, vcpu, memoryBytes }: { series: UsageSeries;
         limit={null}
         span={span}
         shown={measured(series, "io")}
+        stretch={stretch}
         note="Written is what the job asked of its devices, each byte counted once at the top of its stack, and what was still in the host's page cache: not what reached the drive."
       />
       <Chart
@@ -99,7 +135,8 @@ export function SeriesView({ series, vcpu, memoryBytes }: { series: UsageSeries;
         limit={null}
         span={span}
         shown={measured(series, "net")}
-        note="As the guest's interface counted it."
+        stretch={stretch}
+        note="From the guest's side, as the host counted its interface."
       />
     </View>
   );
@@ -119,6 +156,8 @@ function Chart({
   span,
   shown,
   note,
+  stretch = "",
+  level = false,
 }: {
   title: string;
   unit: (v: number) => string;
@@ -127,6 +166,11 @@ function Chart({
   span: number;
   shown: boolean;
   note?: string;
+  // stretch is how long each drawn step is when the series was thinned, so a rate's peak is the
+  // highest mean over one; empty when every step is one interval.
+  stretch?: string;
+  // level says the line is a level sampled at each point, whose highest is a sample's, never a peak.
+  level?: boolean;
 }) {
   if (!shown) {
     return (
@@ -138,7 +182,8 @@ function Chart({
   }
   const peaks = lines.map((l) => peakOf(l.steps));
   const top = Math.max(limit?.value ?? 0, ...peaks.map((p) => p ?? 0)) * 1.05;
-  const unseen = unseenSpans(lines[0]!.steps);
+  const unseen = unseenAcross(lines.map((l) => l.steps));
+  const seenAll = unseen.length === 0;
   const x = (ms: number) => (span > 0 ? (ms / span) * w : 0);
   const limitY = limit && top > 0 ? h - (limit.value / top) * h : null;
 
@@ -151,10 +196,24 @@ function Chart({
             <rect key={i} data-part="unseen" x={x(u.from)} y={0} width={Math.max(1, x(u.to) - x(u.from))} height={h} style={{ fill: colors.quietSoft }} />
           ))}
           {lines.map((l) => (
-            <path key={l.name} data-part={l.name} d={stepPath(l.steps, span, top, w, h)} style={{ fill: l.tone, fillOpacity: 0.35, stroke: l.tone, strokeWidth: 1 }} />
+            <path
+              key={l.name}
+              data-part={l.name}
+              d={stepPath(l.steps, span, top, w, h)}
+              vectorEffect="non-scaling-stroke"
+              style={{ fill: l.tone, fillOpacity: 0.35, stroke: l.tone, strokeWidth: 1 }}
+            />
           ))}
           {limitY !== null ? (
-            <line data-part="limit" x1={0} x2={w} y1={limitY} y2={limitY} style={{ stroke: colors.muted, strokeWidth: 1, strokeDasharray: "4 3" }} />
+            <line
+              data-part="limit"
+              x1={0}
+              x2={w}
+              y1={limitY}
+              y2={limitY}
+              vectorEffect="non-scaling-stroke"
+              style={{ stroke: colors.muted, strokeWidth: 1, strokeDasharray: "4 3" }}
+            />
           ) : null}
         </svg>
       </View>
@@ -166,7 +225,7 @@ function Chart({
           return (
             <Text key={l.name} style={styles.figure}>
               <Text style={{ color: l.tone }}>■ </Text>
-              {`${l.name}: ${peak === null || peak === undefined ? "not seen" : `peak ${unit(peak)}, average ${unit(average ?? 0)}`}`}
+              {`${l.name}: ${peak === null || peak === undefined ? "not seen" : `${level ? "highest sampled" : stretch ? `highest ${stretch} mean` : "peak"} ${unit(peak)}, average ${unit(average ?? 0)}${seenAll ? "" : " over the time seen"}`}`}
             </Text>
           );
         })}

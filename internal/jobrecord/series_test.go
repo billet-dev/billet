@@ -60,3 +60,22 @@ func TestASeriesIsItsTimelineThinnedWithEveryTotalKept(t *testing.T) {
 		}
 	}
 }
+
+// A SERIES THAT COULD NOT BE READ BACK IS SAID IN ONE CLOSED SENTENCE to a reader
+// who is not an operator, never the decoder's words; the record's own reasons
+// are said as they are.
+func TestAReaderIsToldWhyInTheRecordsWordsAlone(t *testing.T) {
+	rec := alloc.JobRecord{DetailRetiredAt: "2026-12-01T00:00:00Z"}
+	for why, want := range map[string]string{
+		"":                                     "",
+		"no usage report was recorded":         "no usage report was recorded",
+		"the usage report came with no series": "the usage report came with no series",
+		DetailRetired(rec):                     DetailRetired(rec),
+		`the usage series could not be decoded: "flate: corrupt input before offset 12"`: "the usage series could not be read back",
+		"the series was recorded without its start on the host's clock":                  "the usage series could not be read back",
+	} {
+		if got := readerWhy(why, rec); got != want {
+			t.Errorf("readerWhy(%q) = %q; want %q", why, got, want)
+		}
+	}
+}

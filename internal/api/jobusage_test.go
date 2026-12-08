@@ -175,4 +175,13 @@ func TestAJobsUsageRefusesWhatItCannotAnswer(t *testing.T) {
 	if code != http.StatusTooManyRequests || codeOf(t, body) != api.CodeTooManyRequests {
 		t.Errorf("the sixty-first: %d %s; want 429", code, body)
 	}
+
+	// THE LIMIT IS A PERSON'S OWN: another person is still answered.
+	other := webauth.NewGrant(t.Context(), webauth.Principal{Kind: webauth.KindGitHub, Issuer: "github",
+		Subject: "hubot", SubjectID: "4242", SessionID: lease(998)}, webauth.NewScope(nil, []string{"acme/api"}),
+		now.Add(time.Hour))
+	t.Cleanup(other.End)
+	if code, body := get(t, a, other, usagePattern, usagePath(1)); code != http.StatusOK {
+		t.Errorf("another person past the first's limit: %d %s; want 200", code, body)
+	}
 }

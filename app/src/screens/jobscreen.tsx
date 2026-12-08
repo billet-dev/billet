@@ -46,7 +46,17 @@ export function JobScreen({ lease, api, ask }: { lease: string; api: Api; ask: A
         <JobView
           rec={rec.value}
           log={<JobLogView lease={lease} api={api} ask={ask} />}
-          usage={<JobUsageView lease={lease} api={api} ask={ask} vcpu={rec.value.vcpu} memoryBytes={rec.value.memory_bytes} />}
+          usage={
+            <JobUsageView
+              lease={lease}
+              api={api}
+              ask={ask}
+              vcpu={rec.value.vcpu}
+              memoryBytes={rec.value.memory_bytes}
+              reportedAt={rec.value.usage?.recorded_at ?? ""}
+              ended={rec.value.result !== "" || rec.value.conclusion !== ""}
+            />
+          }
           terminal={<JobTerminalView lease={lease} api={api} ask={ask} />}
         />
       );
