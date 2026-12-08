@@ -3,6 +3,7 @@
 package realsandbox
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -156,5 +157,135 @@ func TestACallNotReadRefusesEveryUnmap(t *testing.T) {
 		if _, ok := plan.unmap["cache/billet-a"]; !ok {
 			t.Errorf("an unread %s: the refused plan does not name what it leaves: %+v", unread, plan.unmap)
 		}
+	}
+}
+
+// MORE CALLS NOT READ THAN ARE NAMED are counted, and the first named (#1664).
+func TestOnlySomeCallsNotReadAreNamed(t *testing.T) {
+	t.Parallel()
+
+	var calls []recordedCall
+	for i := range 11 {
+		args := []string{"sparsify", fmt.Sprintf("cache/v%02d", i)}
+		calls = append(calls, recordedCall{name: fmt.Sprintf("call.%02d", i), args: args, call: parseRBDCall(args)})
+	}
+
+	refused := planUnmaps(calls).refused
+
+	for _, want := range []string{"11 recorded calls are not read", `call.07: rbd "sparsify" "cache/v07"`, "and 3 more"} {
+		if !strings.Contains(refused, want) {
+			t.Errorf("refused %q, want it to say %q", refused, want)
+		}
+	}
+
+	if strings.Contains(refused, "cache/v08") {
+		t.Errorf("refused %q names more than %d calls", refused, unreadCalls)
+	}
+}
+
+// A CALL NOT READ IS NAMED BY WHAT IT ASKED (#1664): its arguments as recorded, quoted and
+// bounded, with a secret's value withheld wherever rbd takes one, so the refusal says which
+// shape the grammar lacks.
+func TestACallNotReadIsNamedByItsArguments(t *testing.T) {
+	t.Parallel()
+
+	long := strings.Repeat("x", 200)
+
+	for _, tc := range []struct {
+		name string
+		args []string
+		want []string
+		not  []string
+	}{
+		{
+			name: "an unknown verb",
+			args: []string{"--id", "billet", "sparsify", "cache/billet-a"},
+			want: []string{`call.07: rbd "--id" "billet" "sparsify" "cache/billet-a"`},
+		},
+		{
+			name: "a secret's option",
+			args: []string{"--id", "billet", "--key", "AQSECRET", "--secret=AQOTHER", "ls", "cache"},
+			want: []string{`"--key" "<withheld>" "--secret=<withheld>" "ls"`},
+			not:  []string{"AQSECRET", "AQOTHER"},
+		},
+		{
+			name: "a kernel map option's secret",
+			args: []string{"device", "map", "--exclusive", "-o", "osd_request_timeout=300,secret=AQMAP,key=AQK", "cache/b"},
+			want: []string{`"osd_request_timeout=300,secret=<withheld>,key=<withheld>"`},
+			not:  []string{"AQMAP", "AQK"},
+		},
+		{
+			name: "a kernel map option's secret, joined to its option",
+			args: []string{"device", "map", "--exclusive", "-osecret=AQJOINED", "--options=key=AQEQ,ro", "cache/b"},
+			want: []string{`"-osecret=<withheld>"`, `"--options=key=<withheld>,ro"`},
+			not:  []string{"AQJOINED", "AQEQ"},
+		},
+		{
+			name: "a kernel map option's secret after --options",
+			args: []string{"device", "map", "--exclusive", "--options", "ro,secret=AQLONG", "cache/b"},
+			want: []string{`"--options" "ro,secret=<withheld>"`},
+			not:  []string{"AQLONG"},
+		},
+		{
+			name: "a joined map option after its own option, and the parser's other spellings",
+			args: []string{"device", "map", "--exclusive", "-o", "-osecret=AQA", "--options", "--options=key=AQB",
+				"-o=secret=AQC", "-options=secret=AQD", "cache/b"},
+			want: []string{`"-osecret=<withheld>"`, `"--options=key=<withheld>"`, `"-o=secret=<withheld>"`,
+				`"-options=secret=<withheld>"`},
+			not: []string{"AQA", "AQB", "AQC", "AQD"},
+		},
+		{
+			name: "a secret's word outside an option's value, quoted as recorded",
+			args: []string{"--unknown", "image-meta", "set", "cache/a", "k", "key=v,secret=w"},
+			want: []string{`"key=v,secret=w"`},
+		},
+		{
+			name: "a secret's option joined to its value",
+			args: []string{"--key=AQJ", "ls", "cache"},
+			want: []string{`"--key=<withheld>"`},
+			not:  []string{"AQJ"},
+		},
+		{
+			name: "a long argument",
+			args: []string{"--unknown", "image-meta", "set", "cache/a", "k", long},
+			want: []string{`"` + strings.Repeat("x", unreadArgLen) + `..."`},
+			not:  []string{strings.Repeat("x", unreadArgLen+1)},
+		},
+		{
+			name: "more arguments than are shown",
+			args: slices.Repeat([]string{"a"}, unreadArgs+3),
+			want: []string{`"a" and 3 more)`, strings.Repeat(`"a" `, unreadArgs) + "and 3 more"},
+		},
+		{
+			name: "a control byte",
+			args: []string{"sparsify", "cache\n\x1b[2Jx"},
+			want: []string{`"cache\n\x1b[2Jx"`},
+			not:  []string{"\n", "\x1b"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			if parseRBDCall(tc.args).understood {
+				t.Fatalf("%q is read, so it says nothing of a call not read", tc.args)
+			}
+
+			plan := planUnmaps([]recordedCall{
+				endedCall("call.01", rbdCall{created: "cache/billet-a"}),
+				{name: "call.07", args: tc.args, call: parseRBDCall(tc.args)},
+			})
+
+			for _, w := range tc.want {
+				if !strings.Contains(plan.refused, w) {
+					t.Errorf("refused %q, want it to say %q", plan.refused, w)
+				}
+			}
+
+			for _, n := range tc.not {
+				if strings.Contains(plan.refused, n) {
+					t.Errorf("refused %q quotes %q", plan.refused, n)
+				}
+			}
+		})
 	}
 }
