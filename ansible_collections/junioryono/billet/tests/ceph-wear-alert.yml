@@ -504,15 +504,19 @@
           printf 'step "%s": %s\n' "$1" "${got}"
       }
       taken=$(date -u -d 2026-12-08T02:07:00Z +%s)
-      # FROM NO STATE, which earlier hours, run with no backup directory, left saying none.
-      rm -f "${root}/at80/node-backup.last"
+      enabled=${root}/node-backup-enabled
+      # FROM NO STATE, which earlier hours, run with the timer not enabled, left as it was.
+      rm -f "${root}/at80/node-backup.last" "${enabled}"
       : >"${MAILLOG}"; : >"${MAILLOG}.body"
-      nbstep "a missing backup directory is mailed as none" $((taken + 3600)) 1 'none '
-      nbstep "and not again" $((taken + 3600)) 1 'none '
-      mkdir -p "${nbdir}"
-      nbstep "an empty directory younger than a day and the window is quiet" $((taken + 3600)) 1 ' '
+      nbstep "a host whose timer is not enabled is quiet" $((taken + 3600)) 0 ''
+      # ENABLED AN HOUR BEFORE THE FIRST ARCHIVE, as systemd makes the link.
+      ln -s /dev/null "${enabled}"; touch -h -d "@$((taken - 3600))" "${enabled}"
+      nbstep "a missing directory within a day and the window of the enabling is quiet" $((taken + 3600)) 0 ''
+      nbstep "and past it is mailed as none" $((taken + 27 * 3600)) 1 'none '
+      grep -q 'This node host has no backup:' "${MAILLOG}.body"
+      nbstep "and not again" $((taken + 27 * 3600)) 1 'none '
       archive 2026-12-08T02-07-00Z taken
-      nbstep "an archive five hours old mails nothing" $((taken + 5 * 3600)) 1 ' '
+      nbstep "an archive five hours old clears it" $((taken + 5 * 3600)) 1 ' '
       nbstep "nor one a day and the window old" $((taken + 27 * 3600)) 1 ' '
       nbstep "one a minute past it is mailed" $((taken + 27 * 3600 + 60)) 2 'stale:2026-12-08T02-07-00Z '
       grep -q 'newest backup, 2026-12-08T02-07-00Z, is 27.0 hours old' "${MAILLOG}.body"
@@ -526,8 +530,10 @@
       archive 2026-12-09T02-31-00Z next-night
       nbstep "an archive dated after the clock is could-not-tell" $((taken + 600)) 5 'future:2026-12-09T02-31-00Z '
       grep -q 'is dated 24.2 hours after this host.s clock' "${MAILLOG}.body"
-      rm -rf "${nbdir}"; mkdir -p "${nbdir}"; touch -d 2026-12-01T00:00:00Z "${nbdir}"
-      nbstep "a directory past the age with no archive is mailed as none" $((taken + 52 * 3600)) 6 'none '
+      # A FAILING RUN MAKES AND REMOVES ITS DIRECTORY, so the directory's own time is fresh;
+      # the grace is the enabling's, long past.
+      rm -rf "${nbdir}"; mkdir -p "${nbdir}"; touch -d "@$((taken + 52 * 3600 - 600))" "${nbdir}"
+      nbstep "an empty directory made just now, long after the enabling, is mailed as none" $((taken + 52 * 3600)) 6 'none '
       rmdir "${nbdir}"; : >"${nbdir}"
       nbstep "a directory that cannot be read is mailed as that" $((taken + 52 * 3600)) 7 'unreadable '
       rm -f "${nbdir}"; archive 2026-12-08T02-07-00Z taken
@@ -540,6 +546,7 @@
       fi
       rm -f "${LOCAL}/nodebackupmailfail"
       nbstep "so the next run mails it" $((taken + 30 * 3600)) 8 'stale:2026-12-08T02-07-00Z '
+      rm -f "${enabled}"
       rm -rf "${nbdir}" "${LOCAL}/now"
       rm -rf "${root}/class/nvme1"
       : >"${MAILLOG}"; : >"${LOCAL}/calls"
@@ -563,13 +570,15 @@
             content: "{{ billet_wear_stubs ~ (lookup('ansible.builtin.template', playbook_dir + '/../roles/host/templates/ceph-health.sh.j2')
               | replace('state_dir=/var/lib/billet/health', 'state_dir=' ~ ((billet_wear_root.path ~ '/' ~ item.name) | quote))
               | replace('nvme_class=/sys/class/nvme', 'nvme_class=' ~ ((billet_wear_root.path ~ '/class') | quote))
-              | replace('node_backup_dir=/var/lib/billet/node-backups', 'node_backup_dir=' ~ ((billet_wear_root.path ~ '/node-backups') | quote))) }}"
+              | replace('node_backup_dir=/var/lib/billet/node-backups', 'node_backup_dir=' ~ ((billet_wear_root.path ~ '/node-backups') | quote))
+              | replace('node_backup_enabled=/etc/systemd/system/timers.target.wants/billet-node-backup.timer', 'node_backup_enabled=' ~ ((billet_wear_root.path ~ '/node-backup-enabled') | quote))) }}"
             dest: "{{ billet_wear_root.path }}/{{ item.name }}.sh"
             mode: '0700'
           vars:
             billet_ceph_wear_alert_percent: "{{ item.percent }}"
             billet_effective_config: {node: {state_dir: "{{ billet_wear_root.path }}/node"}}
             billet_node_backup_timer: "{{ item.name == 'at80' }}"
+            billet_enable_node: "{{ item.name == 'at80' }}"
           loop:
             - {name: at80, percent: 80}
             - {name: disabled, percent: 0}

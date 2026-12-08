@@ -33,6 +33,8 @@ func cephHealthScript(t *testing.T, stateDir string) string {
 		cephHealthFallbackFile:                         "fallback_file='" + filepath.Join(stateDir, "node", "root-pool-fallback.json") + "'",
 		cephHealthNodeBackupAlert:                      "node_backup_alert=no",
 		"node_backup_dir=/var/lib/billet/node-backups": "node_backup_dir='" + filepath.Join(stateDir, "node-backups") + "'",
+		"node_backup_enabled=/etc/systemd/system/timers.target.wants/billet-node-backup.timer": "node_backup_enabled='" +
+			filepath.Join(stateDir, "node-backup-enabled") + "'",
 	} {
 		if !strings.Contains(script, from) {
 			t.Fatalf("the template no longer contains %q", from)
@@ -70,7 +72,8 @@ const cephHealthFallbackFile = "fallback_file={{ ((((billet_effective_config | d
 
 // cephHealthNodeBackupAlert is the template's switch for a node host's backup alert
 // (#1696), off here: tests/ceph-wear-alert.yml runs the section itself.
-const cephHealthNodeBackupAlert = "node_backup_alert={{ (billet_node_backup_timer | default(false) | bool) | ternary('yes', 'no') }}"
+const cephHealthNodeBackupAlert = "node_backup_alert={{ ((billet_enable_node | default(false) | bool) and " +
+	"(billet_node_backup_timer | default(false) | bool)) | ternary('yes', 'no') }}"
 
 const (
 	healthOK       = "HEALTH_OK\n"

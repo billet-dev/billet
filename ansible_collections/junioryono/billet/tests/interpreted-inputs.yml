@@ -99,7 +99,8 @@
                  | replace('state_dir=/var/lib/billet/health', 'state_dir=' ~ (billet_gate_health_root.path | quote))
                  | replace('nvme_class=/sys/class/nvme', 'nvme_class=' ~ ((billet_gate_health_root.path ~ '/no-nvme') | quote))
                  | regex_replace('(?m)^fallback_file=.*$', 'fallback_file=' ~ ((billet_gate_health_root.path ~ '/node/root-pool-fallback.json') | quote))
-                 | replace('node_backup_dir=/var/lib/billet/node-backups', 'node_backup_dir=' ~ ((billet_gate_health_root.path ~ '/node-backups') | quote)) }}
+                 | replace('node_backup_dir=/var/lib/billet/node-backups', 'node_backup_dir=' ~ ((billet_gate_health_root.path ~ '/node-backups') | quote))
+                 | replace('node_backup_enabled=/etc/systemd/system/timers.target.wants/billet-node-backup.timer', 'node_backup_enabled=' ~ ((billet_gate_health_root.path ~ '/node-backup-enabled') | quote)) }}
 
         # THE WITNESS REACHES ONLY ITS OWN DIRECTORY, or it is not run: it runs as whoever
         # runs the gate, on a gate's shared host as well as a throwaway runner, so a template
@@ -119,6 +120,7 @@
               - "'/var/lib/billet/node' not in billet_gate_health_written"
               - "('fallback_file=' ~ ((billet_gate_health_root.path ~ '/node/root-pool-fallback.json') | quote)) in billet_gate_health_written"
               - "('node_backup_dir=' ~ ((billet_gate_health_root.path ~ '/node-backups') | quote)) in billet_gate_health_written"
+              - "'/etc/systemd/system/timers.target.wants' not in billet_gate_health_written"
               - "('state_dir=' ~ (billet_gate_health_root.path | quote)) in billet_gate_health_written"
               - "('nvme_class=' ~ ((billet_gate_health_root.path ~ '/no-nvme') | quote)) in billet_gate_health_written"
               - "'sendmail' not in billet_gate_health_written"
@@ -216,7 +218,8 @@
                  | replace('state_dir=/var/lib/billet/health', 'state_dir=' ~ (billet_gate_health_root.path | quote))
                  | replace('nvme_class=/sys/class/nvme', 'nvme_class=' ~ ((billet_gate_health_root.path ~ '/no-nvme') | quote))
                  | regex_replace('(?m)^fallback_file=.*$', 'fallback_file=' ~ ((billet_gate_health_root.path ~ '/node/root-pool-fallback.json') | quote))
-                 | replace('node_backup_dir=/var/lib/billet/node-backups', 'node_backup_dir=' ~ ((billet_gate_health_root.path ~ '/node-backups') | quote)) }}
+                 | replace('node_backup_dir=/var/lib/billet/node-backups', 'node_backup_dir=' ~ ((billet_gate_health_root.path ~ '/node-backups') | quote))
+                 | replace('node_backup_enabled=/etc/systemd/system/timers.target.wants/billet-node-backup.timer', 'node_backup_enabled=' ~ ((billet_gate_health_root.path ~ '/node-backup-enabled') | quote)) }}
 
         # THE WITNESS REACHES ONLY ITS OWN DIRECTORY, or it is not run: it runs as whoever
         # runs the gate, on a gate's shared host as well as a throwaway runner, so a template
@@ -236,6 +239,7 @@
               - "'/var/lib/billet/node' not in billet_gate_health_written"
               - "('fallback_file=' ~ ((billet_gate_health_root.path ~ '/node/root-pool-fallback.json') | quote)) in billet_gate_health_written"
               - "('node_backup_dir=' ~ ((billet_gate_health_root.path ~ '/node-backups') | quote)) in billet_gate_health_written"
+              - "'/etc/systemd/system/timers.target.wants' not in billet_gate_health_written"
               - "('state_dir=' ~ (billet_gate_health_root.path | quote)) in billet_gate_health_written"
               - "('nvme_class=' ~ ((billet_gate_health_root.path ~ '/no-nvme') | quote)) in billet_gate_health_written"
               - "'sendmail' not in billet_gate_health_written"

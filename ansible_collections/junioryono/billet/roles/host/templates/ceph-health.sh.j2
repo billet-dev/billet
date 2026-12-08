@@ -621,27 +621,26 @@ trap - EXIT HUP INT TERM
 # billet check says so to whoever runs it, and this mails it. Each archive is read by its
 # own manifest (its created_at), never its directory's name or time. An episode is named
 # by the newest archive's directory, so a stale one is mailed once and again only for
-# another; an archive directory missing (the role makes it when it enables the timer), or
-# holding no archive that reads once it is past the same age, is mailed once as none; one
-# that cannot be read, or whose newest archive is dated past this host's clock, once as
-# could-not-tell; a fresh archive clears the state. On a host the role gives no node
-# backup, nothing is read.
-node_backup_alert={{ (billet_node_backup_timer | default(false) | bool) | ternary('yes', 'no') }}
+# another; an archive directory missing or holding no archive that reads is mailed once as
+# none, once the timer has been enabled past the same age (from its timers.target.wants link,
+# which systemd makes when it is enabled, so a failing run that makes and removes its
+# directory never restarts the grace); one that cannot be read, or whose newest archive is
+# dated past this host's clock, once as could-not-tell; a fresh archive clears the state.
+# On a host whose node or timer the role leaves off, or whose timer is not enabled, nothing
+# is read.
+node_backup_alert={{ ((billet_enable_node | default(false) | bool) and (billet_node_backup_timer | default(false) | bool)) | ternary('yes', 'no') }}
 node_backup_dir=/var/lib/billet/node-backups
+node_backup_enabled=/etc/systemd/system/timers.target.wants/billet-node-backup.timer
 node_backup_state=${state_dir}/node-backup.last
 node_backup_marker='# billet node host backup: the episode mailed'
 node_backup_mail_failed=""
-if [ "${node_backup_alert}" = yes ]; then
+if [ "${node_backup_alert}" = yes ] && { [ -e "${node_backup_enabled}" ] || [ -L "${node_backup_enabled}" ]; }; then
     node_backup_run=$(mktemp -d "${state_dir}/.node-backup.XXXXXXXX")
     trap 'rm -rf "${node_backup_run}"' EXIT
     trap 'rm -rf "${node_backup_run}"; exit 1' HUP INT TERM
     node_backup_status=0
     # Written: key (stale:<archive>, future:<archive>, none, or nothing for a fresh one) and
     # body. Exit 3 for an archive directory that cannot be read.
-    if [ ! -e "${node_backup_dir}" ] && [ ! -L "${node_backup_dir}" ]; then
-        printf 'none\n' >"${node_backup_run}/key"
-        printf '%s\n' "This node host has no backup directory, ${node_backup_dir}, so it has no backup." >"${node_backup_run}/body"
-    else
     python3 -c '
 import datetime
 import json
@@ -649,14 +648,19 @@ import os
 import re
 import sys
 
-root, out, now = sys.argv[1], sys.argv[2], int(sys.argv[3])
+root, out, now, enabled = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4]
 # A DAY AND THE NIGHT'"'"'S WINDOW, as billet check counts it (nodeBackupStale), and how far
 # ahead of this host'"'"'s clock an archive may be dated (nodeBackupSkew).
 stale = 27 * 3600
 skew = 5 * 60
 try:
+    made = os.lstat(enabled).st_mtime
+except OSError:
+    sys.exit(3)
+try:
     names = sorted(os.listdir(root))
-    made = os.stat(root).st_mtime
+except FileNotFoundError:
+    names = []
 except OSError:
     sys.exit(3)
 stamp = re.compile(r"\A([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})\Z")
@@ -689,7 +693,7 @@ if newest and not re.fullmatch(r"[0-9A-Za-z._:-]{1,128}", newest):
 if not newest and now - made <= stale:
     key, body = "", ""
 elif not newest:
-    key, body = "none", "This node host'"'"'s backup directory %s holds no archive that reads.\n" % root
+    key, body = "none", "This node host has no backup: %s holds no archive that reads, or is missing.\n" % root
 elif newest_at - now > skew:
     key = "future:" + newest
     body = (
@@ -709,8 +713,7 @@ else:
 for name, text in (("key", key), ("body", body)):
     with open(os.path.join(out, name), "w", encoding="ascii") as f:
         f.write(text + ("" if text.endswith("\n") else "\n"))
-' "${node_backup_dir}" "${node_backup_run}" "$(date -u +%s)" 2>/dev/null || node_backup_status=$?
-    fi
+' "${node_backup_dir}" "${node_backup_run}" "$(date -u +%s)" "${node_backup_enabled}" 2>/dev/null || node_backup_status=$?
     if [ "${node_backup_status}" = 0 ]; then
         node_backup_key=$(sed -n 1p "${node_backup_run}/key")
     else

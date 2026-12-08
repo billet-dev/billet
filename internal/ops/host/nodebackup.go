@@ -737,6 +737,7 @@ func nightAlreadyTaken(
 		return false
 	}
 
+	// VERIFIED WHOLE, every group read against its digests, once a slot that skips.
 	a, err := hostarchive.Open(filepath.Join(dir, name))
 	if err != nil {
 		fmt.Fprintf(env.Stdout, "backup   newest archive %s does not verify (%v); taking one\n", name, err)
@@ -760,8 +761,18 @@ func nightAlreadyTaken(
 		}
 
 		held, err := a.HeldBy(ctx, s3, s3.HostPrefix(a.Manifest.Deployment, a.Manifest.Node)+a.Name())
-		if err != nil || !held {
-			fmt.Fprintf(env.Stdout, "backup   the bucket does not hold newest archive %s (%v); taking one\n", name, err)
+		if errors.Is(err, archivestore.ErrNoSuchObject) {
+			held, err = false, nil
+		}
+
+		switch {
+		case err != nil:
+			fmt.Fprintf(env.Stdout, "backup   could not ask the bucket whether it holds newest archive %s (%v); "+
+				"taking one\n", name, err)
+
+			return false
+		case !held:
+			fmt.Fprintf(env.Stdout, "backup   the bucket does not hold newest archive %s; taking one\n", name)
 
 			return false
 		}
