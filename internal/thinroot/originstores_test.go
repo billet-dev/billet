@@ -250,7 +250,9 @@ func TestAnOriginMadeWhileTheStoreMovedRecordsNone(t *testing.T) {
 
 	// WHETHER THE LAUNCH IS MADE IS NOT WHAT IS HELD: the fake moves only the store's id, so its
 	// map succeeds; the record is what this test reads.
-	_, _ = h.disk.CloneRootRecording(t.Context(), generation, nameA, 0, nil)
+	if _, err := h.disk.CloneRootRecording(t.Context(), generation, nameA, 0, nil); err != nil {
+		t.Logf("the launch answered %v, which this test does not hold", err)
+	}
 
 	records, err := readOriginStores(h.dir)
 	if err != nil {
@@ -446,5 +448,31 @@ func TestARecordNoReaderTakesIsNotWritten(t *testing.T) {
 
 	if records, err := readOriginStores(dir); err != nil || records["billet-origin-a"] != good["billet-origin-a"] {
 		t.Fatalf("the record reads %+v, %v, want it as it was", records, err)
+	}
+}
+
+// AN ORIGIN THE REGISTRY NO LONGER NAMES IS NOT ASKED ABOUT AGAIN (#1503): it was kept or released
+// already, its record whole, so a release of it asks no store and changes nothing.
+func TestAnOriginTheRegistryForgotIsLeftAlone(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t)
+
+	const kept = testPrefix + "000000000000000000000055"
+
+	if err := writeOriginStores(h.dir, map[string]OriginRecord{kept: {kept, generation, otherStore}}); err != nil {
+		t.Fatal(err)
+	}
+
+	asked := h.store.storeIDs
+
+	released, err := h.disk.releaseUnread(t.Context(), h.registry(), kept)
+	if err != nil || released || h.store.storeIDs != asked || len(h.store.released) != 0 {
+		t.Fatalf("a release of an origin the registry forgot answered %t, %v, asked the store %d times and released %v",
+			released, err, h.store.storeIDs-asked, h.store.released)
+	}
+
+	if records, err := readOriginStores(h.dir); err != nil || records[kept] != (OriginRecord{kept, generation, otherStore}) {
+		t.Fatalf("its record reads %+v, %v, want it whole", records, err)
 	}
 }

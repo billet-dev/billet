@@ -329,8 +329,12 @@ func (d *Disk) releaseUnread(ctx context.Context, reg *thinpool.Registry, origin
 // its store, which places one recorded in no store.
 func (d *Disk) releaseKept(ctx context.Context, reg *thinpool.Registry, records map[string]OriginRecord,
 	now string, listed []string,
-) (released []string, kept []OriginRecord, err error) {
-	var failures []error
+) ([]string, []OriginRecord, error) {
+	var (
+		failures []error
+		released []string
+		kept     []OriginRecord
+	)
 
 	changed := false
 
