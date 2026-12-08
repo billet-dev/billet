@@ -59,14 +59,14 @@ const (
 func TestANodeHoldsASuspensionUntilItsResumeWokeItsGuest(t *testing.T) {
 	t.Parallel()
 
-	if held, err := HeldGenerations(filepath.Join(t.TempDir(), "absent")); err != nil || len(held) != 0 {
+	if held, err := HeldGenerations(filepath.Join(t.TempDir(), "absent"), nil); err != nil || len(held) != 0 {
 		t.Fatalf("no generations directory = %v, %v, want none held", held, err)
 	}
 
 	notADir := filepath.Join(t.TempDir(), "generations")
 	writeFile(t, notADir, "x")
 
-	if held, err := HeldGenerations(notADir); err == nil {
+	if held, err := HeldGenerations(notADir, nil); err == nil {
 		t.Fatalf("a generations path that cannot be listed = %v and no error, want could-not-tell", held)
 	}
 
@@ -82,7 +82,7 @@ func TestANodeHoldsASuspensionUntilItsResumeWokeItsGuest(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	held, err := HeldGenerations(dir)
+	held, err := HeldGenerations(dir, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,11 +128,6 @@ func TestANodeHoldsASuspensionUntilItsResumeWokeItsGuest(t *testing.T) {
 			writeFile(t, filepath.Join(whole(t, dir), generationRecordFile), strings.Replace(
 				record(theWorkspaceID, theSuspension, `}`), `"format":1`, `"format":2`, 1))
 		}, "record is not one billet writes"},
-		"a capture in flight": {func(t *testing.T, dir string) {
-			t.Helper()
-			whole(t, dir)
-			writeFile(t, filepath.Join(dir, otherWorkspace, otherSuspension, "state.sealed"), "x")
-		}, "is being captured or undone"},
 		"a record naming another workspace": {func(t *testing.T, dir string) {
 			t.Helper()
 			writeFile(t, filepath.Join(whole(t, dir), generationRecordFile), record(otherWorkspace, theSuspension, `}`))
@@ -213,7 +208,7 @@ func TestANodeHoldsASuspensionUntilItsResumeWokeItsGuest(t *testing.T) {
 			dir := t.TempDir()
 			tc.spoil(t, dir)
 
-			held, err := HeldGenerations(dir)
+			held, err := HeldGenerations(dir, nil)
 			if err == nil || !strings.Contains(err.Error(), tc.says) {
 				t.Errorf("held %v, error %v, want could-not-tell saying %q", held, err, tc.says)
 			}
@@ -246,19 +241,19 @@ func TestAnotherFirecrackerStrandsTheSuspensionsCapturedUnderAnother(t *testing.
 	sum := sha256.Sum256([]byte("the new build"))
 	digest := "sha256:" + hex.EncodeToString(sum[:])
 
-	if drift, err := StrandedByVMM(dir, vmm); err != nil || len(drift.Held) != 0 || len(drift.Stranded) != 0 {
+	if drift, err := StrandedByVMM(dir, "", vmm); err != nil || len(drift.Held) != 0 || len(drift.Stranded) != 0 {
 		t.Fatalf("nothing held = %+v, %v, want none", drift, err)
 	}
 
 	writeHeld(t, dir, theWorkspaceID, theSuspension, compatibility{VMM: digest}, nil)
 
-	if drift, err := StrandedByVMM(dir, vmm); err != nil || len(drift.Held) != 1 || len(drift.Stranded) != 0 {
+	if drift, err := StrandedByVMM(dir, "", vmm); err != nil || len(drift.Held) != 1 || len(drift.Stranded) != 0 {
 		t.Fatalf("one captured under this build = %+v, %v, want held and none stranded", drift, err)
 	}
 
 	writeHeld(t, dir, otherWorkspace, theSuspension, compatibility{VMM: "sha256:old"}, nil)
 
-	drift, err := StrandedByVMM(dir, vmm)
+	drift, err := StrandedByVMM(dir, "", vmm)
 	if err != nil || len(drift.Held) != 2 || len(drift.Stranded) != 1 || drift.Stranded[0].Workspace != otherWorkspace {
 		t.Fatalf("one under another build = %+v, %v, want it alone stranded", drift, err)
 	}
@@ -267,7 +262,7 @@ func TestAnotherFirecrackerStrandsTheSuspensionsCapturedUnderAnother(t *testing.
 		t.Errorf("why = %q, want both builds named", why)
 	}
 
-	if _, err := StrandedByVMM(dir, filepath.Join(t.TempDir(), "absent")); err == nil {
+	if _, err := StrandedByVMM(dir, "", filepath.Join(t.TempDir(), "absent")); err == nil {
 		t.Error("a binary that cannot be read judged, want could-not-tell")
 	}
 }
@@ -321,5 +316,84 @@ func TestAHeldSuspensionIsStrandedByTheHostARestoreWouldRefuse(t *testing.T) {
 			!strings.Contains(drift.Why[0], name) {
 			t.Errorf("one differing in %s = %+v, %v, want it alone stranded by it", name, drift, err)
 		}
+	}
+}
+
+// writeJail writes a jail's resource record under base, as a launch and a suspension leave it.
+func writeJail(t *testing.T, base, execName, id string, res resources) {
+	t.Helper()
+
+	raw, err := json.Marshal(res)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	writeFile(t, jail{base: base, execName: execName, id: id}.resourceFile(), string(raw))
+}
+
+// A SUSPENSION IS IN FLIGHT WHILE A JAIL RECORDS IT, AND ONLY THEN (#514 (e)): one still being captured
+// holds its host whatever its directory holds yet, an empty one included, and is could-not-tell; what an
+// undone or torn-down suspension left with no jail behind it holds nothing, so it never holds a host for
+// ever; a jail record that cannot be read is an error; a directory the jailer did not make, and a name
+// that is not billet's, are not read.
+func TestASuspensionIsInFlightOnlyWhileAJailRecordsIt(t *testing.T) {
+	t.Parallel()
+
+	base := t.TempDir()
+	dir := t.TempDir()
+	host := compatibility{VMM: "sha256:vmm"}
+
+	if inFlight, err := SuspensionsInFlight(""); err != nil || len(inFlight) != 0 {
+		t.Fatalf("no chroot base = %v, %v, want none", inFlight, err)
+	}
+
+	if inFlight, err := SuspensionsInFlight(filepath.Join(base, "absent")); err != nil || len(inFlight) != 0 {
+		t.Fatalf("a base that is not there = %v, %v, want none", inFlight, err)
+	}
+
+	writeJail(t, base, "firecracker-v1.16.1", provider.InstanceName(thirdSuspension), resources{
+		Suspend: &suspendRecord{Workspace: theWorkspaceID, Generation: theSuspension, Phase: suspendBegun}})
+	writeJail(t, base, "firecracker-v1.16.2", provider.InstanceName(otherSuspension), resources{})
+	writeFile(t, filepath.Join(base, "firecracker-v1.16.1", "not-billets", "billet-resources"), "not json")
+	writeFile(t, filepath.Join(base, "other", provider.InstanceName(otherSuspension), "billet-resources"), "not json")
+
+	inFlight, err := SuspensionsInFlight(base)
+	if err != nil || len(inFlight) != 1 || !inFlight[theWorkspaceID+"/"+theSuspension] {
+		t.Fatalf("in flight = %v, %v, want the one suspension a jail records", inFlight, err)
+	}
+
+	// IN FLIGHT AND EMPTY: the capture has written nothing yet, and still holds.
+	if err := os.MkdirAll(filepath.Join(dir, theWorkspaceID, theSuspension), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// LEFT BEHIND: a torn-down suspension's files, with no jail recording it.
+	writeFile(t, filepath.Join(dir, otherWorkspace, otherSuspension, ".state.sealed.partial"), "x")
+	writeFile(t, filepath.Join(dir, otherWorkspace, otherSuspension, "ended.json"), "{}")
+
+	if held, err := HeldGenerations(dir, inFlight); err == nil || !strings.Contains(err.Error(), "is being captured") {
+		t.Errorf("a suspension a jail records with no record yet = %v, %v, want could-not-tell", held, err)
+	}
+
+	if err := os.Remove(filepath.Join(dir, theWorkspaceID, theSuspension)); err != nil {
+		t.Fatal(err)
+	}
+
+	if held, err := HeldGenerations(dir, inFlight); err != nil || len(held) != 0 {
+		t.Errorf("what a torn-down suspension left = %v, %v, want none held", held, err)
+	}
+
+	// A COMPLETE ONE A JAIL STILL RECORDS IS JUDGED BY ITS RECORD.
+	writeHeld(t, dir, theWorkspaceID, theSuspension, host, nil)
+
+	if held, err := HeldGenerations(dir, inFlight); err != nil || len(held) != 1 {
+		t.Errorf("a complete suspension a jail still records = %v, %v, want it held by its record", held, err)
+	}
+
+	writeFile(t, filepath.Join(base, "firecracker-v1.16.2", provider.InstanceName(otherSuspension), "billet-resources"),
+		"not json")
+
+	if inFlight, err := SuspensionsInFlight(base); err == nil {
+		t.Errorf("a jail whose record cannot be read = %v and no error, want could-not-tell", inFlight)
 	}
 }

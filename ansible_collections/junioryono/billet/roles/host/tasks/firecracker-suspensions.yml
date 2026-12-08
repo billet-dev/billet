@@ -20,6 +20,9 @@
 #
 # A DRY RUN reports what a real converge would hold and fails nothing: it installs no
 # Firecracker, so billet has no candidate build to judge records against.
+#
+# The build asked about is the one the link task links, under /usr/local/bin;
+# billet_gate_suspensions_link_dir is the scenario's alone, never an inventory's.
 - name: Name the node's generations directory
   ansible.builtin.set_fact:
     billet_suspensions_dir: >-
@@ -70,7 +73,7 @@
       - --config
       - "{{ billet_ordinary_config_path }}"
       - --firecracker
-      - "{{ billet_firecracker_link_dir | default('/usr/local/bin') }}/firecracker-{{ billet_firecracker_version }}"
+      - "{{ billet_gate_suspensions_link_dir | default('/usr/local/bin') }}/firecracker-{{ billet_firecracker_version }}"
       - --json
     expand_argument_vars: false
   register: billet_suspensions_raw
@@ -117,6 +120,8 @@
            if 'unexpected argument "suspensions"' in (billet_suspensions_raw.stderr | default(''))
          else ('no billet executable answers for this converge')
            if billet_exclusion_answerer | default('') | length == 0
+         else ('billet did not answer within 180 seconds')
+           if billet_suspensions_raw.rc | default(0) == 124
          else ('billet gave no answer it writes'
                ~ ((': ' ~ billet_suspensions_stderr) if billet_suspensions_stderr | length > 0 else '')) }}
 
@@ -126,9 +131,10 @@
       Linking Firecracker {{ billet_firecracker_version }} as this node's build would strand
       its suspended workspaces, which resume only under the build they were captured under
       ({{ billet_suspensions_why }}; the records are under {{ billet_suspensions_dir }}).
-      Ask their owners to resume them before this converge, or remove them, then converge
-      again; or set billet_converge_allow_suspended: true to go on anyway, after which those
-      workspaces cannot resume and are only removed.
+      Ask their owners to resume them before this converge, or to remove them (one whose resume
+      already failed can only be removed), then converge again; or set
+      billet_converge_allow_suspended: true to go on anyway, after which those workspaces cannot
+      resume and are only removed.
   when:
     - billet_suspensions_held | bool
     - not (billet_converge_allow_suspended | default(false) | bool)

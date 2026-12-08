@@ -71,6 +71,7 @@
             schema2) echo '{"schema":2,"verdict":"clear","held":0}' ;;
             clearfailed) cat '{{ playbook_dir }}/fixtures/node-suspensions/clear.json'; echo 'it failed' >&2; exit 1 ;;
             half) echo '{"schema":1,"verdict":' ;;
+            timeout) exit 124 ;;
             *) cat '{{ playbook_dir }}/fixtures/node-suspensions/{{ billet_gate_case.answer }}.json' ;;
           esac
 
@@ -82,7 +83,7 @@
             tasks_from: firecracker-suspensions
           vars:
             billet_suspensions_become: false
-            billet_firecracker_link_dir: "{{ billet_gate_dir }}/bin"
+            billet_gate_suspensions_link_dir: "{{ billet_gate_dir }}/bin"
             billet_firecracker_version: v1.16.2
             billet_candidate_node_state_dir: "{{ billet_gate_dir }}/node"
             billet_ordinary_config_path: "{{ billet_gate_dir }}/billet.yaml"

@@ -92,7 +92,13 @@ func judgeSuspensions(cfgPath, vmm string) suspensionsAnswer {
 		return answer
 	}
 
-	drift, err := firecracker.StrandedByVMM(firecracker.GenerationsDir(cfg.Node.StateDir), vmm)
+	// A NODE OF ANOTHER PROVIDER RUNS NO JAIL, and its configuration names no chroot base.
+	chrootBase := ""
+	if fc := cfg.Node.Firecracker; fc != nil {
+		chrootBase = fc.ChrootBase
+	}
+
+	drift, err := firecracker.StrandedByVMM(firecracker.GenerationsDir(cfg.Node.StateDir), chrootBase, vmm)
 	answer.Held = len(drift.Held)
 
 	if err != nil {

@@ -1354,7 +1354,8 @@ func heldSummary(drift firecracker.HeldDrift, err error) string {
 	}
 
 	return fmt.Sprintf("WARNING: suspended workspaces: %d held here, %d of them captured on a host this one no "+
-		"longer is, which cannot resume here: %s; their owners remove them, or the host goes back to the "+
+		"longer is (judged by the Firecracker its node takes at its next start), which cannot resume here: %s; "+
+		"their owners remove them, or the host goes back to the "+
 		"Firecracker, kernel and CPU they were captured under", len(drift.Held), len(drift.Stranded),
 		strings.Join(names, "; "))
 }

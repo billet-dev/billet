@@ -38,6 +38,8 @@
       - {name: not-billets-no-directory, linked: old, records: none, answer: garbage, asked: true, fails: false}
       - {name: another-schema, linked: old, records: entry, answer: schema2, asked: true, fails: true, says: "billet gave no answer it writes"}
       - {name: clear-but-failed, linked: old, records: entry, answer: clearfailed, asked: true, fails: true, says: "billet gave no answer it writes: it failed"}
+      - {name: timed-out, linked: old, records: entry, answer: timeout, asked: true, fails: true, says: "did not answer within 180 seconds"}
+      - {name: timed-out-no-directory, linked: old, records: none, answer: timeout, asked: true, fails: false}
       - {name: half-an-answer-allowed, linked: old, records: entry, answer: half, allow: true, asked: true, fails: false, reports: true}
       - {name: no-answerer, linked: old, records: entry, answer: clear, answerer: false, asked: false, fails: true, says: "no billet executable answers"}
       - {name: no-answerer-no-directory, linked: old, records: none, answer: clear, answerer: false, asked: false, fails: false}

@@ -8,7 +8,9 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 
+	"github.com/junioryono/billet/internal/provider"
 	"github.com/junioryono/billet/internal/regularfile"
 )
 
@@ -30,9 +32,11 @@ type HeldGeneration struct {
 
 // HeldGenerations reads the generations dir holds, the node's own records, for the suspensions a
 // change of the host's VMM or kernel would strand. A directory that is not there holds none. Every
-// record or claim that cannot be read whole, and every capture still in flight, is an error, never a
-// generation not held: what holds a host back is could-not-tell as much as a record read (#514 (e)).
-func HeldGenerations(dir string) ([]HeldGeneration, error) {
+// record or claim that cannot be read whole, and every suspension inFlight names that has no record
+// yet, is an error, never a generation not held: what holds a host back is could-not-tell as much as
+// a record read (#514 (e)). A generation's directory with no record that no jail names is what a
+// suspension undone or torn down left, and holds nothing.
+func HeldGenerations(dir string, inFlight map[string]bool) ([]HeldGeneration, error) {
 	workspaces, err := os.ReadDir(dir)
 
 	switch {
@@ -61,7 +65,8 @@ func HeldGenerations(dir string) ([]HeldGeneration, error) {
 					ws.Name(), bounded(gen.Name()))
 			}
 
-			one, isHeld, err := heldAt(filepath.Join(dir, ws.Name(), gen.Name()), ws.Name(), gen.Name())
+			one, isHeld, err := heldAt(filepath.Join(dir, ws.Name(), gen.Name()), ws.Name(), gen.Name(),
+				inFlight[ws.Name()+"/"+gen.Name()])
 			if err != nil {
 				return nil, err
 			}
@@ -76,25 +81,16 @@ func HeldGenerations(dir string) ([]HeldGeneration, error) {
 }
 
 // heldAt reads one generation's directory: held when its record is durable and its claim, if any, has
-// not woken its guest. An empty directory without a record holds nothing; one holding anything else
-// is a capture or its undo in flight, whose record may yet land under the build the node runs now, so
-// it is could-not-tell.
-func heldAt(dir, workspace, generation string) (HeldGeneration, bool, error) {
+// not woken its guest. Without a record, a suspension a jail still records (inFlight) may yet write
+// one under the build the node runs now, so it is could-not-tell; any other holds nothing.
+func heldAt(dir, workspace, generation string, inFlight bool) (HeldGeneration, bool, error) {
 	raw, err := regularfile.ReadFile(filepath.Join(dir, generationRecordFile), maxGenerationRecord,
 		regularfile.Options{NoFollow: true})
 
 	switch {
+	case errors.Is(err, fs.ErrNotExist) && inFlight:
+		return HeldGeneration{}, false, fmt.Errorf("firecracker: generation %s is being captured", generation)
 	case errors.Is(err, fs.ErrNotExist):
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			return HeldGeneration{}, false, fmt.Errorf("firecracker: read generation %s: %w", generation, err)
-		}
-
-		if len(entries) > 0 {
-			return HeldGeneration{}, false, fmt.Errorf("firecracker: generation %s is being captured or undone",
-				generation)
-		}
-
 		return HeldGeneration{}, false, nil
 	case err != nil:
 		return HeldGeneration{}, false, fmt.Errorf("firecracker: read generation %s's record: %w", generation, err)
@@ -158,7 +154,12 @@ func (p *Provider) HeldDrift() (HeldDrift, error) {
 		return HeldDrift{}, nil
 	}
 
-	held, err := HeldGenerations(p.generationsDir)
+	inFlight, err := SuspensionsInFlight(p.cfg.ChrootBase)
+	if err != nil {
+		return HeldDrift{}, err
+	}
+
+	held, err := HeldGenerations(p.generationsDir, inFlight)
 	if err != nil || len(held) == 0 {
 		return HeldDrift{Held: held}, err
 	}
@@ -182,12 +183,18 @@ func (p *Provider) HeldDrift() (HeldDrift, error) {
 	return drift, nil
 }
 
-// StrandedByVMM reads the suspensions dir holds and names those a Firecracker binary at vmm would strand:
-// each captured under another build, which a resume on it refuses (#514 (e)). The role asks it before it
-// links another Firecracker onto a node's PATH. A record unread, or a binary that cannot be read whole,
-// is an error: could-not-tell, never none stranded.
-func StrandedByVMM(dir, vmm string) (HeldDrift, error) {
-	held, err := HeldGenerations(dir)
+// StrandedByVMM reads the suspensions dir holds, beside the jails under chrootBase, and names those a
+// Firecracker binary at vmm would strand: each captured under another build, which a resume on it
+// refuses (#514 (e)). The role asks it before it links Firecracker onto a node's PATH. A record or a
+// jail unread, a suspension still being captured, or a binary that cannot be read whole, is an error:
+// could-not-tell, never none stranded.
+func StrandedByVMM(dir, chrootBase, vmm string) (HeldDrift, error) {
+	inFlight, err := SuspensionsInFlight(chrootBase)
+	if err != nil {
+		return HeldDrift{}, err
+	}
+
+	held, err := HeldGenerations(dir, inFlight)
 	if err != nil || len(held) == 0 {
 		return HeldDrift{Held: held}, err
 	}
@@ -210,4 +217,56 @@ func StrandedByVMM(dir, vmm string) (HeldDrift, error) {
 	}
 
 	return drift, nil
+}
+
+// SuspensionsInFlight names, as "<workspace>/<generation>", every suspension a jail under chrootBase
+// records: a suspension records itself in its VMM's jail just after it makes its generation's
+// directory, and that jail goes only once its VMM is proved gone, so a suspension still being captured
+// is named here even before its directory holds anything, and one undone or torn down is not. No base,
+// or a base that is not there, has no jails; a jail billet names whose record cannot be read is an
+// error.
+func SuspensionsInFlight(chrootBase string) (map[string]bool, error) {
+	if chrootBase == "" {
+		return map[string]bool{}, nil
+	}
+
+	execs, err := os.ReadDir(chrootBase)
+
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return map[string]bool{}, nil
+	case err != nil:
+		return nil, fmt.Errorf("firecracker: list the chroot base %s: %w", chrootBase, err)
+	}
+
+	inFlight := map[string]bool{}
+
+	for _, exec := range execs {
+		// THE JAILER'S OWN RULE bounds this to directories it made, as execDirs reads them.
+		if !exec.IsDir() || !strings.Contains(exec.Name(), "firecracker") {
+			continue
+		}
+
+		jails, err := os.ReadDir(filepath.Join(chrootBase, exec.Name()))
+		if err != nil {
+			return nil, fmt.Errorf("firecracker: list the jails under %s: %w", exec.Name(), err)
+		}
+
+		for _, entry := range jails {
+			if _, ours := provider.LeaseOf(entry.Name()); !ours || !entry.IsDir() {
+				continue
+			}
+
+			res, err := resourcesOf(jail{base: chrootBase, execName: exec.Name(), id: entry.Name()})
+			if err != nil {
+				return nil, err
+			}
+
+			if res.Suspend != nil {
+				inFlight[res.Suspend.Workspace+"/"+res.Suspend.Generation] = true
+			}
+		}
+	}
+
+	return inFlight, nil
 }
