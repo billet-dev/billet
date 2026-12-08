@@ -18,6 +18,7 @@ import (
 	"github.com/junioryono/billet/internal/config"
 	"github.com/junioryono/billet/internal/guestclone"
 	"github.com/junioryono/billet/internal/guestsecrets"
+	"github.com/junioryono/billet/internal/workspace"
 )
 
 // WorkloadWorkspace is a workspace's VMM (ADR-017): restored from a golden or from
@@ -418,6 +419,10 @@ type GenerationEvidence struct {
 	Memory      string
 	SystemSnap  string
 	VolumeSnap  string
+	// Ended are the processes holding its owner's home its guest ended at the suspension's asking
+	// (SuspendRequest.EndHolders), as the guest named them; nil for none. Not evidence of the
+	// generation: no Missing reads it.
+	Ended *workspace.Holders
 }
 
 // Missing names the first empty field, or "" when none is.
@@ -525,6 +530,31 @@ type SuspendRequest struct {
 	Instance, Generation string
 	// Sealer seals the generation's memory and state as they are written (#514).
 	Sealer GenerationSealer
+	// EndHolders is its owner's asking that the processes holding its home be ended rather
+	// than the suspension refused for them (#514 (d)).
+	EndHolders bool
+}
+
+// HoldersRefused is a suspension its guest refused because processes hold its owner's home, as
+// the guest named them: the guest's word, carried apart from the error's text, which quotes none
+// of it.
+type HoldersRefused struct {
+	Holders workspace.Holders
+}
+
+func (e *HoldersRefused) Error() string {
+	return fmt.Sprintf("%d processes hold its owner's home", e.Holders.Count())
+}
+
+// HoldersEnded is the processes holding its owner's home that a suspension asked to end them
+// ended, as its guest named them, carried on an aborted suspension's error: they are gone, whether
+// or not the suspension was.
+type HoldersEnded struct {
+	Holders workspace.Holders
+}
+
+func (e *HoldersEnded) Error() string {
+	return fmt.Sprintf("%d processes holding its owner's home were ended at its asking", e.Holders.Count())
 }
 
 // GenerationSealer seals and opens one field (GenerationMemory, GenerationState) of a

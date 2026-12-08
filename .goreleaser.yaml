@@ -131,6 +131,15 @@ nfpms:
       - src: deploy/billet-rbd.conf
         dst: /usr/lib/modules-load.d/billet-rbd.conf
 
+      # WHAT A GUEST WRITES IS NEVER READ BY THE HOST'S UDEV (#1719): its root disk's
+      # volume, a loop over one and an RBD device are not probed by blkid, linked under
+      # /dev/disk, or activated by LVM or md. A rule, not a service: udev reads it at its
+      # next event, and a device made since obeys it at once.
+      - src: deploy/billet-guest-disks.rules
+        dst: /usr/lib/udev/rules.d/59-billet-guest-disks.rules
+      - src: deploy/billet-guest-disks-dm.rules
+        dst: /usr/lib/udev/rules.d/12-billet-guest-disks-dm.rules
+
       # THE HOST LOCK DIRECTORY, made at every boot and by postinstall now. No
       # unit's stop removes it under a lock another process holds (#175): the
       # node names it, and the image refresh declares it preserved.

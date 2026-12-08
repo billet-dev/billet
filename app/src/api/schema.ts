@@ -691,7 +691,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Record a request to suspend one of the caller's workspaces */
+        /** Record a request to suspend one of the caller's workspaces; with end_holders, the processes holding its home are ended rather than the suspension refused for them */
         post: operations["suspendWorkspace"];
         delete?: never;
         options?: never;
@@ -1741,6 +1741,11 @@ export interface components {
             restart: boolean;
             workspace: string;
         };
+        /** @description SuspendWorkspaceRequest asks for a suspend; a suspend with no body is one with none of it. */
+        "apiwire.SuspendWorkspaceRequest": {
+            /** @description EndHolders ends the processes holding the workspace's home rather than have the suspension refused for them (#514 (d)). */
+            end_holders?: boolean;
+        };
         /** @description WaitingTask is a task an MCP client asked for a workspace's agent, not yet asked of it (#1623): its words, the name the client gave itself (its own claim, never verified), when it asked, and whether it waits for its owner or is being delivered. A task its owner confirms on a creating workspace rides its first launch and is continued after a crash; one confirmed on a running workspace is its agent's next turn, and is not. */
         "apiwire.WaitingTask": {
             asked_at: string;
@@ -1749,6 +1754,20 @@ export interface components {
             permission_mode: string;
             prompt: string;
             state: string;
+        };
+        /** @description WorkspaceHolder is one process holding a workspace's owner's home, as its guest named it. */
+        "apiwire.WorkspaceHolder": {
+            command: string;
+            path: string;
+            /** Format: int64 */
+            pid: number;
+            user: string;
+        };
+        /** @description WorkspaceHolders are the processes holding a workspace's owner's home as its guest named them, at most eight, and how many more it counted: the guest's words (#514 (d)). */
+        "apiwire.WorkspaceHolders": {
+            /** Format: int64 */
+            more: number;
+            named: components["schemas"]["apiwire.WorkspaceHolder"][] | null;
         };
         /** @description WorkspaceList is one person's workspaces: their own, or those shared with them. */
         "apiwire.WorkspaceList": {
@@ -1819,6 +1838,11 @@ export interface components {
             state: string;
             /** @description Storage says what a destroyed workspace's checkout was settled on: discarded, none ever made, or the discard not performed because its store was acknowledged lost; empty for one not destroyed, or destroyed before it was recorded. */
             storage: string;
+            /** @description SuspendEndHolders says the suspend Request names ends the processes holding its owner's home rather than be refused for them (#514 (d)). False beside any other request. */
+            suspend_end_holders: boolean;
+            suspend_ended: components["schemas"]["apiwire.WorkspaceHolders"] | null;
+            /** @description SuspendHolders are the processes holding its owner's home its last suspension was refused for, and SuspendEnded those its last suspension ended at its owner's asking, whether it was then carried out or undone (#514 (d)): THE GUEST'S WORDS, as it named them, null for none. */
+            suspend_holders: components["schemas"]["apiwire.WorkspaceHolders"] | null;
             /** @description TokenRefusal says why its running VMM has no repository token, so a push from it fails: GitHub refused its owner, or nothing can prove them (#1001). Empty when none was refused. */
             token_refusal: string;
             updated_at: string;
@@ -6971,9 +6995,13 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["apiwire.SuspendWorkspaceRequest"];
+            };
+        };
         responses: {
-            /** @description Record a request to suspend one of the caller's workspaces */
+            /** @description Record a request to suspend one of the caller's workspaces; with end_holders, the processes holding its home are ended rather than the suspension refused for them */
             202: {
                 headers: {
                     [name: string]: unknown;
