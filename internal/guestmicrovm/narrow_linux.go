@@ -15,34 +15,66 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// deniedSyscalls are what no process the agent starts may call, whatever its capabilities: a
-// guest built with ALL holds every capability and no seccomp filter (measured 2026-12-08), and
-// these reach the kernel's own state, its log or its clock, or are exploit primitives no
-// browser, engine or forwarder uses. Unshare, chroot, clone and ptrace stay: Chrome's sandbox
-// and its crash handler use them.
+// deniedSyscalls are what no process the agent starts may call, whatever it holds: a guest
+// built with ALL holds every capability and no seccomp filter (measured 2026-12-08), and these
+// reach the kernel's own state, its log or its clock, or are the surfaces local exploits use and
+// no capability guards (io_uring, userfaultfd). Unshare, chroot, clone and ptrace stay: Chrome's
+// sandbox takes its user-namespace path under ALL (measured 2026-12-07) and its crash handler
+// traces.
 var deniedSyscalls = []uintptr{
 	unix.SYS_INIT_MODULE, unix.SYS_FINIT_MODULE, unix.SYS_DELETE_MODULE, unix.SYS_KEXEC_LOAD,
 	unix.SYS_KEXEC_FILE_LOAD, unix.SYS_BPF, unix.SYS_PERF_EVENT_OPEN, unix.SYS_KEYCTL, unix.SYS_ADD_KEY,
 	unix.SYS_REQUEST_KEY, unix.SYS_SWAPON, unix.SYS_SWAPOFF, unix.SYS_REBOOT, unix.SYS_SYSLOG, unix.SYS_ACCT,
 	unix.SYS_SETTIMEOFDAY, unix.SYS_CLOCK_SETTIME, unix.SYS_CLOCK_ADJTIME, unix.SYS_ADJTIMEX,
 	unix.SYS_OPEN_BY_HANDLE_AT, unix.SYS_USERFAULTFD, unix.SYS_QUOTACTL, unix.SYS_VHANGUP,
+	unix.SYS_IO_URING_SETUP, unix.SYS_IO_URING_ENTER, unix.SYS_IO_URING_REGISTER,
 }
 
-// NarrowAndExec execs path as a process narrowed to keep: every capability outside keep gone
-// from its bounding, permitted, effective, inheritable and ambient sets (one dropped from the
-// bounding set alone stays held by a process that does not exec), no new privileges, and a
-// seccomp filter that refuses deniedSyscalls and kills a call of another architecture. It
-// returns only an error: on success the process is path.
+// Credential is the account a narrowed process runs as. Never root's: a uid 0 holding no
+// capability still owns root's files, among them /proc/sys/kernel/core_pattern, whose pipe the
+// kernel runs as root with every capability (measured 2026-12-08: a narrowed uid 0 opened it
+// and /proc/sysrq-trigger for writing).
+type Credential struct {
+	UID, GID uint32
+	Groups   []uint32
+}
+
+// ErrNarrowRefused is a narrowing refused before anything was changed.
+var ErrNarrowRefused = errors.New("narrowing refused")
+
+// NarrowAndExec execs path as cred, holding only the capabilities in keep: every other one gone
+// from its bounding, permitted, effective, inheritable and ambient sets, no new privileges, and
+// a seccomp filter that refuses deniedSyscalls and kills a call of another architecture. It
+// returns only an error: on success the process is path. After an error past the refusals the
+// process is half narrowed and must exit.
 //
-// ONE THREAD: capabilities and a seccomp filter are a thread's, and execve gives the new
-// program the calling thread's, so every step and the exec run on the thread this locks.
-func NarrowAndExec(keep []uintptr, path string, argv, env []string) error {
-	runtime.LockOSThread()
+// ONE THREAD: credentials, capabilities and a seccomp filter are a thread's, and execve gives the
+// new program the calling thread's, so every step and the exec run on the thread this locks; the
+// other threads end at the exec.
+func NarrowAndExec(cred Credential, keep []uintptr, path string, argv, env []string) error {
+	if cred.UID == 0 || cred.GID == 0 || slices.Contains(cred.Groups, 0) {
+		return fmt.Errorf("%w: root's account or group", ErrNarrowRefused)
+	}
 
 	last, err := lastCap()
 	if err != nil {
 		return err
 	}
+
+	// NO EFFECTIVE SET: the exec of a file granting nothing, as an account that is not root's,
+	// takes its effective set from the ambient one.
+	var sets [2]unix.CapUserData
+
+	for _, c := range keep {
+		if c > last || c >= 64 {
+			return fmt.Errorf("%w: capability %d is past the kernel's last, %d", ErrNarrowRefused, c, last)
+		}
+
+		sets[c/32].Permitted |= 1 << (c % 32)
+		sets[c/32].Inheritable |= 1 << (c % 32)
+	}
+
+	runtime.LockOSThread()
 
 	// THE BOUNDING SET FIRST, while CAP_SETPCAP is still held.
 	for c := uintptr(0); c <= last; c++ {
@@ -55,38 +87,75 @@ func NarrowAndExec(keep []uintptr, path string, argv, env []string) error {
 		}
 	}
 
-	if err := unix.Prctl(unix.PR_CAP_AMBIENT, unix.PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0); err != nil {
-		return fmt.Errorf("clear the ambient set: %w", err)
+	// KEEPCAPS keeps the permitted set across the change of account, which empties the
+	// effective and ambient sets; the capset below narrows it to keep.
+	if err := unix.Prctl(unix.PR_SET_KEEPCAPS, 1, 0, 0, 0); err != nil {
+		return fmt.Errorf("keep capabilities across the account's change: %w", err)
 	}
 
-	var sets [2]unix.CapUserData
-
-	for _, c := range keep {
-		if c > last {
-			return fmt.Errorf("capability %d is past the kernel's last, %d", c, last)
-		}
-
-		sets[c/32].Effective |= 1 << (c % 32)
-		sets[c/32].Permitted |= 1 << (c % 32)
-		sets[c/32].Inheritable |= 1 << (c % 32)
+	if err := switchAccount(cred); err != nil {
+		return err
 	}
 
 	if err := unix.Capset(&unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}, &sets[0]); err != nil {
 		return fmt.Errorf("set the capabilities: %w", err)
 	}
 
+	// AMBIENT, so a capability kept survives the exec of a file that grants none.
+	for _, c := range keep {
+		if err := unix.Prctl(unix.PR_CAP_AMBIENT, unix.PR_CAP_AMBIENT_RAISE, c, 0, 0); err != nil {
+			return fmt.Errorf("raise capability %d in the ambient set: %w", c, err)
+		}
+	}
+
 	if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
 		return fmt.Errorf("set no new privileges: %w", err)
 	}
 
-	filter := seccompFilter()
-	prog := unix.SockFprog{Len: uint16(len(filter)), Filter: &filter[0]} //nolint:gosec // a filter of a few dozen instructions
-
-	if err := unix.Prctl(unix.PR_SET_SECCOMP, unix.SECCOMP_MODE_FILTER, uintptr(unsafe.Pointer(&prog)), 0, 0); err != nil {
-		return fmt.Errorf("install the seccomp filter: %w", err)
+	if err := installFilter(seccompFilter()); err != nil {
+		return err
 	}
 
 	return unix.Exec(path, argv, env)
+}
+
+// switchAccount sets this thread's groups, group and account, the account last, since a thread
+// that is no longer root can change neither of the others. The raw calls change this thread
+// alone, which is the one the exec runs on.
+func switchAccount(cred Credential) error {
+	groups := make([]uint32, len(cred.Groups)+1) // never empty, so its address is one
+
+	copy(groups, cred.Groups)
+
+	if _, _, e := unix.RawSyscall(unix.SYS_SETGROUPS, uintptr(len(cred.Groups)), uintptr(unsafe.Pointer(&groups[0])), 0); e != 0 {
+		return fmt.Errorf("set the groups: %w", e)
+	}
+
+	runtime.KeepAlive(groups)
+
+	if _, _, e := unix.RawSyscall(unix.SYS_SETRESGID, uintptr(cred.GID), uintptr(cred.GID), uintptr(cred.GID)); e != 0 {
+		return fmt.Errorf("set the group: %w", e)
+	}
+
+	if _, _, e := unix.RawSyscall(unix.SYS_SETRESUID, uintptr(cred.UID), uintptr(cred.UID), uintptr(cred.UID)); e != 0 {
+		return fmt.Errorf("set the account: %w", e)
+	}
+
+	return nil
+}
+
+// installFilter installs filter on this thread.
+func installFilter(filter []unix.SockFilter) error {
+	prog := unix.SockFprog{Len: uint16(len(filter)), Filter: &filter[0]} //nolint:gosec // a filter of a few dozen instructions
+
+	if _, _, e := unix.RawSyscall6(unix.SYS_PRCTL, unix.PR_SET_SECCOMP, unix.SECCOMP_MODE_FILTER, uintptr(unsafe.Pointer(&prog)), 0, 0, 0); e != 0 {
+		return fmt.Errorf("install the seccomp filter: %w", e)
+	}
+
+	runtime.KeepAlive(filter)
+	runtime.KeepAlive(&prog)
+
+	return nil
 }
 
 // lastCap is the kernel's last capability, which a bounding set is dropped up to.
@@ -99,10 +168,6 @@ func lastCap() (uintptr, error) {
 	n, err := strconv.ParseUint(strings.TrimSpace(string(raw)), 10, 8)
 	if err != nil {
 		return 0, fmt.Errorf("the kernel's last capability: %w", err)
-	}
-
-	if n < unix.CAP_LAST_CAP {
-		return 0, errors.New("the kernel's last capability is below the one billet knows of")
 	}
 
 	return uintptr(n), nil
