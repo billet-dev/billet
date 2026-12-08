@@ -1102,6 +1102,9 @@ type recordedRun struct {
 type harness struct {
 	p    *Provider
 	disk *fakeDisk
+	// wsHost is the workspace host a workspace harness's namespaces are made on, which records
+	// every ruleset put in force in them; nil outside one.
+	wsHost *workspaceHost
 	// vmmVersion is what the VMM's binary answers --version in a suspension's harness.
 	vmmVersion atomic.Pointer[string]
 	// cgroups is each jail's cgroup on the fake host, by jail id; none unless a test made one.
