@@ -257,7 +257,8 @@ func premergeSteps(base, changed string, docs bool, collection collectionChecks)
 }
 
 // premergeScenario is the scenario.sh stand-in: it records its arguments, and for a
-// retirement shard the shard and whether the run's heavy lock was held while it ran.
+// retirement shard the shard and whether the run's heavy lock was held while it ran;
+// it fails where FAIL is scenario, and for the shard FAIL_SHARD names.
 const premergeScenario = `#!/bin/sh
 shard=
 if [ -n "${BILLET_RETIREMENT_SHARD-}" ]; then
@@ -275,7 +276,7 @@ fi
 # pieces would interleave with another's.
 line="scenario$shard$(for a; do printf ' [%s]' "$a"; done)"
 printf '%s\n' "$line" >> "$STEPS"
-[ "${FAIL-}" != scenario ]
+[ "${FAIL-}" != scenario ] && { [ -z "${FAIL_SHARD-}" ] || [ "$FAIL_SHARD" != "${BILLET_RETIREMENT_SHARD-}" ]; }
 `
 
 // collectionChecks is which of the Ansible collection's checks a run makes: none, the
@@ -943,6 +944,9 @@ func TestThePreMergeGateRunsTheCollectionsStaticChecks(t *testing.T) {
 			env: "PREMERGE_ANSIBLE_COLLECTIONS=/nonexistent", code: 1, runs: everyCheck,
 			says:    "ansible.posix is not the collection's pinned 2.2.2 (none found)",
 			failure: "ansible.posix at its pin"},
+		"one shard failing": {path: "ansible_collections/junioryono/billet/roles/host/tasks/main.yml",
+			env: "FAIL_SHARD=parity-network", code: 1, runs: hostRoleShards,
+			failure: "the collection's retirement parity-network"},
 		"no sudo": {path: "ansible_collections/junioryono/billet/roles/host/tasks/main.yml",
 			env: "FAKE_SUDO_FAIL=1", code: 1, runs: everyCheck,
 			says:    "sudo -n is refused here, which the host-lifecycle retirement shards need",
