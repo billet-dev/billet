@@ -198,7 +198,10 @@ func TestARunProvesItsForkThenStartsTheSession(t *testing.T) {
 		drawn[i] = byte(i)
 	}
 
-	nonce, _ := hex.DecodeString(testNonce) //nolint:errcheck // the constant is hex
+	nonce, err := hex.DecodeString(testNonce)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	if st.Digest != testDigest || st.Key != forkKey(drawn, nonce) || len(st.MachineID) != 32 ||
 		st.Proof.Fork != restored()[1] {
@@ -775,7 +778,7 @@ func TestAStalledRunBodyIsCutAtItsBound(t *testing.T) {
 	srv.Start()
 	t.Cleanup(srv.Close)
 
-	conn, err := net.Dial("tcp", srv.Listener.Addr().String())
+	conn, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", srv.Listener.Addr().String())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -791,7 +794,10 @@ func TestAStalledRunBodyIsCutAtItsBound(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	answer, _ := io.ReadAll(conn) //nolint:errcheck // what was answered before the close is the assertion
+	// WHAT WAS ANSWERED BEFORE THE CLOSE is the assertion: the read ends at the close or the
+	// deadline, either of which is its error.
+	answer, err := io.ReadAll(conn)
+	t.Logf("the read ended with %v", err)
 
 	if elapsed := time.Since(began); elapsed > bodyWait+5*time.Second {
 		t.Errorf("a stalled body was waited on for %s", elapsed)
@@ -838,7 +844,7 @@ func TestAProofPastTheReadBoundIsWaitedFor(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_ = resp.Body.Close() //nolint:errcheck // the status is the assertion
+	_ = resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK || len(h.s.started) != 1 {
 		t.Errorf("a proof delivered past the read bound = %d, started %d", resp.StatusCode, len(h.s.started))
