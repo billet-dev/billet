@@ -993,7 +993,7 @@
             "type": "integer"
           },
           "partial": {
-            "description": "Partial says the window held more groups than one read takes, so some jobs are not counted: every count is then at most the true one.",
+            "description": "Partial says the window held more jobs than one read takes, every repository's together, so its oldest are not counted: every count is then at most the true one.",
             "type": "boolean"
           },
           "since": {

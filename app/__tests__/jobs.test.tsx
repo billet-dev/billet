@@ -206,6 +206,19 @@ describe("the jobs list", () => {
     expect(cp.asked[cp.asked.length - 1]!.searchParams.get("cursor")).toBe("c2");
   });
 
+  it("says the counts are being read until they are, and shows the list meanwhile", async () => {
+    const cp = aControlPlane();
+    cp.stage(list, 200, { jobs: [aJob({ job_name: "first" })], next_cursor: "" });
+    const release = cp.hold(counts, 200, { window: "7d", since: "", until: "", partial: false, jobs: 4, states: [{ state: "waiting", result: "", jobs: 4 }] });
+    await render(<JobsScreen api={cp.api} ask={(c) => answer(c)} now={() => now} />);
+    await screen.findByText("first");
+    expect(screen.getByText("Counting…")).toBeTruthy();
+
+    release();
+    await screen.findByText("4 jobs assigned in the last 7 days");
+    expect(screen.queryByText("Counting…")).toBeNull();
+  });
+
   it("says nothing of more on a full page with a cursor, and offers More", async () => {
     const cp = aControlPlane();
     const full = Array.from({ length: pageSize }, (_, i) => aJob({ lease: i.toString(16).padStart(32, "0"), job_name: `job ${i}` }));

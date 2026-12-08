@@ -40,8 +40,8 @@ type JobCounts struct {
 	Window string `json:"window"`
 	Since  string `json:"since"`
 	Until  string `json:"until"`
-	// Partial says the window held more groups than one read takes, so some jobs are not
-	// counted: every count is then at most the true one.
+	// Partial says the window held more jobs than one read takes, every repository's
+	// together, so its oldest are not counted: every count is then at most the true one.
 	Partial bool `json:"partial"`
 	// Jobs is how many jobs are counted, every state together.
 	Jobs int64 `json:"jobs"`
@@ -59,8 +59,12 @@ type StateCount struct {
 	Jobs   int64  `json:"jobs"`
 }
 
-var refuseCountsTooMany = &Refusal{http.StatusTooManyRequests, CodeTooManyRequests,
-	"too many requests for counts just now; try again in a minute"}
+var (
+	refuseCountsTooMany = &Refusal{http.StatusTooManyRequests, CodeTooManyRequests,
+		"too many requests for counts just now; try again in a minute"}
+	refuseCountsUnreadable = &Refusal{http.StatusServiceUnavailable, CodeUnavailable,
+		"the counts could not be read; try again"}
+)
 
 // jobCounts answers the counts of the jobs the grant sees.
 func (a *API) jobCounts(w http.ResponseWriter, r *http.Request, g *webauth.Grant) {
@@ -89,7 +93,7 @@ func (a *API) jobCounts(w http.ResponseWriter, r *http.Request, g *webauth.Grant
 	case r.Context().Err() != nil:
 		return
 	case err != nil:
-		a.writeRefusal(w, refuseStatsUnreadable)
+		a.writeRefusal(w, refuseCountsUnreadable)
 
 		return
 	}

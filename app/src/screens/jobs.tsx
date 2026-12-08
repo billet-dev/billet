@@ -76,15 +76,16 @@ export function JobsScreen({ api, ask, now = () => new Date() }: { api: Api; ask
     return { jobs: page.jobs ?? [], cursor: page.next_cursor, short: (page.jobs ?? []).length < pageSize };
   }, [asked]);
 
-  // THE COUNTS OF THE SAME JOBS, read beside the list and never in its way: a count that cannot
-  // be read is said under the filters, and the list is shown whatever became of it.
+  // THE COUNTS OF THE LIST'S REPOSITORY, TIER AND DAYS, read beside it and never in its way: a
+  // count that cannot be read is said under the filters, and the list is shown whatever became of
+  // it. Their window ends when the control plane read it, up to a minute before the list's.
   const [counts, recount] = useLoad(
     () =>
       ask(
         api.GET("/api/v1/jobs/counts", {
           params: {
             query: {
-              window: countsWindow[asked.filters.days] ?? "7d",
+              window: countsWindow[asked.filters.days as (typeof windows)[number]],
               ...(asked.filters.repository ? { repository: asked.filters.repository } : {}),
               ...(asked.filters.tier ? { tier: asked.filters.tier } : {}),
             },
@@ -173,8 +174,9 @@ export function JobsScreen({ api, ask, now = () => new Date() }: { api: Api; ask
       </View>
 
       {counts.state === "ok" ? (
-        <CountsStrip counts={counts.value} days={asked.filters.days} byWorkflow={asked.filters.workflow !== ""} />
+        <CountsStrip counts={counts.value} byWorkflow={asked.filters.workflow !== ""} />
       ) : null}
+      {counts.state === "loading" ? <Text style={styles.detail}>Counting…</Text> : null}
       {counts.state === "refused" ? <Refused refusal={counts.refusal} retry={recount} /> : null}
       {first.state === "loading" ? <Loading /> : null}
       {first.state === "refused" ? <Refused refusal={first.refusal} retry={reload} /> : null}
@@ -188,12 +190,26 @@ export function JobsScreen({ api, ask, now = () => new Date() }: { api: Api; ask
 }
 
 // countsWindow is the counts' window for the days the list was asked over.
-export const countsWindow: Record<string, string> = { "1": "24h", "7": "7d", "30": "30d" };
+export const countsWindow: Record<(typeof windows)[number], string> = { "1": "24h", "7": "7d", "30": "30d" };
+
+// spanWords is a counts' window in words, from the window the answer says it counted.
+export function spanWords(window: string): string {
+  switch (window) {
+    case "24h":
+      return "the last day";
+    case "7d":
+      return "the last 7 days";
+    case "30d":
+      return "the last 30 days";
+    default:
+      return `a window of ${window}`;
+  }
+}
 
 // countOrder is the order a count's kinds are said in: what needs a look first.
 const countOrder: StatusKind[] = ["failed", "running", "waiting", "ok", "cancelled", "ended", "unknown"];
 
-export type Counts = { since: string; until: string; partial: boolean; jobs: number; states: { state: string; result: string; jobs: number }[] | null };
+export type Counts = { window: string; since: string; until: string; partial: boolean; jobs: number; states: { state: string; result: string; jobs: number }[] | null };
 
 // countsByKind is a count's jobs by the mark the list gives each, in countOrder; a kind no job
 // is in is left out.
@@ -208,9 +224,9 @@ export function countsByKind(c: Counts): [StatusKind, number][] {
   return order.filter((k) => by.has(k)).map((k) => [k, by.get(k)!]);
 }
 
-function CountsStrip({ counts, days, byWorkflow }: { counts: Counts; days: string; byWorkflow: boolean }) {
+function CountsStrip({ counts, byWorkflow }: { counts: Counts; byWorkflow: boolean }) {
   const kinds = countsByKind(counts);
-  const span = days === "1" ? "the last day" : `the last ${days} days`;
+  const span = spanWords(counts.window);
 
   return (
     <View style={styles.countsStrip}>
@@ -227,7 +243,7 @@ function CountsStrip({ counts, days, byWorkflow }: { counts: Counts; days: strin
       </View>
       <Text style={styles.detail}>
         {`Counted as of ${when(counts.until)}, shared for a minute.`}
-        {counts.partial ? " The window held more than one count reads, so each is at least what it says." : ""}
+        {counts.partial ? " The window held more jobs than one count reads, so each is at least what it says." : ""}
         {byWorkflow ? " Counts are of every workflow; the list below is narrowed to one." : ""}
       </Text>
     </View>

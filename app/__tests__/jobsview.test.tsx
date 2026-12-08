@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react-native";
 import { View } from "react-native";
 
 import { answer, newApi } from "../src/api/client";
-import { countsByKind, JobsScreen, runsOf, runWords, shortSha } from "../src/screens/jobs";
+import { countsByKind, JobsScreen, runsOf, runWords, shortSha, spanWords } from "../src/screens/jobs";
 import { figure, spanTop, WaitRunBar } from "../src/ui/charts";
 import { aJob } from "./fixtures";
 
@@ -10,15 +10,19 @@ const now = new Date("2026-12-07T12:00:00Z");
 
 const noCounts = { window: "7d", since: "", until: "", partial: false, jobs: 0, states: [] };
 
+type Answer = { status: number; body: unknown };
+
 // aControlPlane answers the list with body, and the counts beside it with counts (none by
-// default, or a status and a body), saying in counted each counts request it was asked.
-function aControlPlane(body: unknown, counts: { status: number; body: unknown } = { status: 200, body: noCounts }, counted: URL[] = []) {
+// default; given several, each in turn, the last again), saying in counted each counts request.
+function aControlPlane(body: unknown, counts: Answer | Answer[] = { status: 200, body: noCounts }, counted: URL[] = []) {
+  const answers = Array.isArray(counts) ? counts : [counts];
   const fetchImpl = (async (req: Request) => {
     const url = new URL(req.url);
     if (url.pathname === "/api/v1/jobs/counts") {
       counted.push(url);
+      const a = answers[Math.min(counted.length, answers.length) - 1]!;
 
-      return new Response(JSON.stringify(counts.body), { status: counts.status, headers: { "Content-Type": "application/json" } });
+      return new Response(JSON.stringify(a.body), { status: a.status, headers: { "Content-Type": "application/json" } });
     }
 
     return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
@@ -231,11 +235,21 @@ describe("the jobs' counts", () => {
       ["unknown", 1],
     ]);
     expect(countsByKind({ ...someCounts, states: null })).toEqual([]);
+    // THE ANSWER'S WINDOW NAMES THE SPAN, never the request's.
+    expect(["24h", "7d", "30d", "90d"].map(spanWords)).toEqual(["the last day", "the last 7 days", "the last 30 days", "a window of 90d"]);
   });
 
   it("are asked for the list's repository, tier and window, and said in words beside the list", async () => {
     const counted: URL[] = [];
-    const api = aControlPlane({ jobs: [aJob({ lease: lease(1), job_name: "test" })], next_cursor: "" }, { status: 200, body: someCounts }, counted);
+    const aDay = { ...someCounts, window: "24h", jobs: 3, states: [{ state: "finished", result: "failed", jobs: 3 }] };
+    const api = aControlPlane(
+      { jobs: [aJob({ lease: lease(1), job_name: "test" })], next_cursor: "" },
+      [
+        { status: 200, body: someCounts },
+        { status: 200, body: aDay },
+      ],
+      counted,
+    );
     await render(<JobsScreen api={api} ask={(c) => answer(c)} now={() => now} />);
     await screen.findByText("12 jobs assigned in the last 7 days");
     expect(screen.getByText("2 failed")).toBeTruthy();
@@ -250,7 +264,9 @@ describe("the jobs' counts", () => {
     await fireEvent.changeText(screen.getByLabelText("Tier"), "large");
     await fireEvent.press(screen.getByRole("button", { name: "1" }));
     await fireEvent.press(screen.getByRole("button", { name: "Show" }));
-    await screen.findByText("12 jobs assigned in the last day");
+    await screen.findByText("3 jobs assigned in the last day");
+    expect(screen.getByText("3 failed")).toBeTruthy();
+    expect(screen.queryByText("6 succeeded")).toBeNull();
     expect(counted.map((u) => u.search)[1]).toBe("?window=24h&repository=acme%2Fweb&tier=large");
     expect(screen.getByText(/Counts are of every workflow; the list below is narrowed to one\./)).toBeTruthy();
   });

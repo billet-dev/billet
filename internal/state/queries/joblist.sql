@@ -57,26 +57,31 @@ SELECT h.lease_id, h.tier, COALESCE(h.node, '') AS node, COALESCE(h.repo, '') AS
  LIMIT CAST(@max_rows AS BIGINT);
 
 -- name: CountJobStates :many
--- How many jobs billet was assigned in [@since, @until), every repository's, by
--- repository, tier, GitHub's result, and whether a lease's end and a start are
--- recorded: the columns a job's state is worded from (internal/api's jobState),
--- counted here and worded there, so there is one rule. At most @max_rows groups.
+-- How many of the newest @max_rows jobs billet was assigned in [@since, @until),
+-- every repository's, there are by repository, tier, GitHub's result, and
+-- whether a lease's end and a start are recorded: the columns a job's state is
+-- worded from (internal/api's jobStateOf), counted here and worded there, so
+-- there is one rule. The caller asks for one row past its bound, so the groups'
+-- sum says whether the window held more.
 --
--- WINDOWED ON queued_at, as ListJobSummaries is, so a count and the list over
--- the same window are over the same jobs. NOT BY WORKFLOW: a workflow's ref
--- carries its branch, and a window of pull requests would be a group each.
+-- BOUNDED BY ROWS, NEWEST FIRST, as ListJobFacts is: a 30-day window of a busy
+-- deployment is read no further than the statistics read it, and what a bound
+-- leaves out is the window's oldest jobs, whichever repository's they are.
+--
+-- WINDOWED ON queued_at, as ListJobSummaries is, and NOT BY WORKFLOW: a
+-- workflow's ref carries its branch, and a window of pull requests would be a
+-- group each.
 --
 -- THE REPOSITORY IS COMPARED IN GO, without case, by the caller that decides
 -- who may see each group, as the list compares it.
-SELECT COALESCE(h.repo, '') AS repo, h.tier, h.result,
-       CAST(CASE WHEN COALESCE(h.conclusion, '') = '' THEN 0 ELSE 1 END AS BIGINT) AS concluded,
-       CAST(CASE WHEN COALESCE(h.started_at, '') = '' THEN 0 ELSE 1 END AS BIGINT) AS started,
-       CAST(COUNT(*) AS BIGINT) AS jobs
-  FROM job_history h
- WHERE h.queued_at >= CAST(@since AS TEXT)
-   AND h.queued_at < CAST(@until AS TEXT)
- GROUP BY COALESCE(h.repo, ''), h.tier, h.result,
-          CASE WHEN COALESCE(h.conclusion, '') = '' THEN 0 ELSE 1 END,
-          CASE WHEN COALESCE(h.started_at, '') = '' THEN 0 ELSE 1 END
- ORDER BY 1, 2, 3, 4, 5
- LIMIT CAST(@max_rows AS BIGINT);
+SELECT w.repo, w.tier, w.result, w.concluded, w.started, CAST(COUNT(*) AS BIGINT) AS jobs
+  FROM (SELECT COALESCE(h.repo, '') AS repo, h.tier, h.result,
+               CAST(CASE WHEN COALESCE(h.conclusion, '') = '' THEN 0 ELSE 1 END AS BIGINT) AS concluded,
+               CAST(CASE WHEN COALESCE(h.started_at, '') = '' THEN 0 ELSE 1 END AS BIGINT) AS started
+          FROM job_history h
+         WHERE h.queued_at >= CAST(@since AS TEXT)
+           AND h.queued_at < CAST(@until AS TEXT)
+         ORDER BY h.queued_at DESC
+         LIMIT CAST(@max_rows AS BIGINT)) w
+ GROUP BY w.repo, w.tier, w.result, w.concluded, w.started
+ ORDER BY w.repo, w.tier, w.result, w.concluded, w.started;

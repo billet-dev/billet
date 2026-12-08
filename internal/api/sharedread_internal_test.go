@@ -33,7 +33,7 @@ func TestASharedReadEndsAtItsOwnBound(t *testing.T) {
 	t.Parallel()
 
 	synctest.Test(t, func(t *testing.T) {
-		s := newSharedRead[int](time.Now, time.Minute, 5*time.Minute, 30, 4, 30*time.Second)
+		s := newSharedRead[int](time.Now, time.Minute, 5*time.Minute, 30, 4, 7*time.Second)
 		begun := time.Now()
 		_, err := s.read(t.Context(), "7d", time.Hour,
 			func(ctx context.Context, _, _ time.Time) (int, bool, error) {
@@ -41,8 +41,8 @@ func TestASharedReadEndsAtItsOwnBound(t *testing.T) {
 
 				return 0, false, ctx.Err()
 			})
-		if !errors.Is(err, context.DeadlineExceeded) || time.Since(begun) != 30*time.Second {
-			t.Errorf("a fetch that never answered ended with %v after %v; want its deadline at 30s", err,
+		if !errors.Is(err, context.DeadlineExceeded) || time.Since(begun) != 7*time.Second {
+			t.Errorf("a fetch that never answered ended with %v after %v; want its own deadline at 7s", err,
 				time.Since(begun))
 		}
 	})
@@ -58,7 +58,8 @@ func TestTheSharedReadsAreBoundedAsSaid(t *testing.T) {
 		t.Errorf("computing %d and %d at once; want 4 each", cap(stats.computing), cap(counts.computing))
 	}
 	if stats.people.limit != 30 || counts.people.limit != 30 || stats.budget != 30*time.Second ||
-		counts.budget != 30*time.Second || stats.shared != time.Minute || counts.kept != 5*time.Minute {
+		counts.budget != 30*time.Second || stats.shared != time.Minute || counts.shared != time.Minute ||
+		stats.kept != 5*time.Minute || counts.kept != 5*time.Minute {
 		t.Errorf("stats %+v, counts %+v; want 30 a minute, a 30s read, shared a minute, kept five", stats, counts)
 	}
 }

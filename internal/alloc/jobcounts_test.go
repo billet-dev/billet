@@ -20,7 +20,10 @@ func TestAWindowsJobsAreCountedByWhatTheirStateIsWordedFrom(t *testing.T) {
 		{3 * time.Minute, "large", "acme/api", ciMain},
 		{4 * time.Minute, "small", "acme/web", ciMain},
 		{5 * time.Minute, "small", "acme/web", ciMain},
+		{time.Hour, "small", "acme/api", ciMain},
 		{2 * time.Hour, "small", "acme/api", ciMain},
+		{10 * time.Minute, "small", "acme/web", ciMain},
+		{11 * time.Minute, "small", "acme/web", ciMain},
 	})
 
 	// THE COLUMNS THE STATE IS WORDED FROM, written as the ledger holds them: two finished
@@ -42,31 +45,54 @@ func TestAWindowsJobsAreCountedByWhatTheirStateIsWordedFrom(t *testing.T) {
 	set(`UPDATE job_history SET result = 'failed', started_at = '2026-11-29T09:10:00.000000000Z' WHERE lease_id = $1`, leases[3].ID)
 	set(`UPDATE job_history SET conclusion = 'disrupted' WHERE lease_id = $1`, leases[2].ID)
 	set(`UPDATE job_history SET started_at = '2026-11-29T09:10:00.000000000Z' WHERE lease_id = $1`, leases[4].ID)
+	// A REPOSITORY NOT RECORDED is counted as none, and an end recorded as empty is no end.
+	set(`UPDATE job_history SET repo = NULL WHERE lease_id = $1`, leases[8].ID)
+	set(`UPDATE job_history SET conclusion = '' WHERE lease_id = $1`, leases[9].ID)
 
 	counts, partial, err := a.CountJobStates(t.Context(), start, start.Add(time.Hour))
 	if err != nil || partial {
 		t.Fatalf("CountJobStates: %v, partial %v", err, partial)
 	}
 
+	// The job assigned at the window's end and the one after it are not counted.
 	want := []JobStateCount{
+		{Repo: "", Tier: "small", Result: "", Jobs: 1},
 		{Repo: "acme/api", Tier: "large", Result: "failed", Started: true, Jobs: 1},
 		{Repo: "acme/api", Tier: "small", Result: "", Concluded: true, Jobs: 1},
 		{Repo: "acme/api", Tier: "small", Result: "succeeded", Started: true, Jobs: 2},
-		{Repo: "acme/web", Tier: "small", Result: "", Jobs: 1},
+		{Repo: "acme/web", Tier: "small", Result: "", Jobs: 2},
 		{Repo: "acme/web", Tier: "small", Result: "", Started: true, Jobs: 1},
 	}
 	if !slices.Equal(counts, want) {
 		t.Errorf("counts =\n%+v\nwant\n%+v", counts, want)
 	}
 
-	// ONE PAST THE BOUND IS READ, so a window of exactly the bound is whole and one over it
-	// is said to be partial.
-	whole, partial, err := a.countJobStates(t.Context(), start, start.Add(time.Hour), len(want))
-	if err != nil || partial || len(whole) != len(want) {
-		t.Errorf("a window of exactly the bound: %d groups, partial %v, %v; want whole", len(whole), partial, err)
+	// THE BOUND IS ON JOBS, NEWEST FIRST: a window of exactly the bound is whole, and one over it
+	// says partial and counts one job past the bound, the window's oldest left out.
+	const jobs = 8
+	whole, partial, err := a.countJobStates(t.Context(), start, start.Add(time.Hour), jobs)
+	if err != nil || partial || sumOf(whole) != jobs {
+		t.Errorf("a window of exactly the bound: %d jobs, partial %v, %v; want all %d, whole", sumOf(whole), partial,
+			err, jobs)
 	}
-	cut, partial, err := a.countJobStates(t.Context(), start, start.Add(time.Hour), len(want)-1)
-	if err != nil || !partial || len(cut) != len(want)-1 {
-		t.Errorf("a window over the bound: %d groups, partial %v, %v; want the bound, partial", len(cut), partial, err)
+	cut, partial, err := a.countJobStates(t.Context(), start, start.Add(time.Hour), jobs-2)
+	if err != nil || !partial || sumOf(cut) != jobs-1 {
+		t.Errorf("a window over the bound: %d jobs, partial %v, %v; want the bound and one, partial", sumOf(cut),
+			partial, err)
 	}
+	// The window's oldest job, the first of the two that succeeded, is the one left out.
+	for _, c := range cut {
+		if c.Repo == "acme/api" && c.Tier == "small" && c.Result == "succeeded" && c.Jobs != 1 {
+			t.Errorf("the cut counted %+v; want the newer of the two that succeeded alone", c)
+		}
+	}
+}
+
+func sumOf(counts []JobStateCount) int64 {
+	var n int64
+	for _, c := range counts {
+		n += c.Jobs
+	}
+
+	return n
 }

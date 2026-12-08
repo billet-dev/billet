@@ -49,7 +49,7 @@ type Jobs interface {
 	// under whichever asked first.
 	Facts(ctx context.Context, from, until time.Time) ([]alloc.JobFact, bool, error)
 	// Counts is how many jobs were assigned in [from, until), every repository's, by what
-	// their state is worded from, and whether the window held more groups than one count
+	// their state is worded from, and whether the window held more jobs than one count
 	// reads (alloc.CountJobStates). It reads nothing of ctx but its end, as Facts.
 	Counts(ctx context.Context, from, until time.Time) ([]alloc.JobStateCount, bool, error)
 }

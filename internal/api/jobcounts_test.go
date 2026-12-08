@@ -1,12 +1,16 @@
 package api_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/junioryono/billet/internal/alloc"
@@ -93,17 +97,22 @@ func TestCountsAreOnlyWhatTheCallerMaySee(t *testing.T) {
 	}}
 	a, _ := statsAPI(t, jobs)
 
-	for target, want := range map[string]int64{
-		"":                                   3,
-		"?repository=acme/api":               3,
-		"?repository=Acme/API&tier=large":    2,
-		"?tier=small":                        1,
-		"?repository=acme/secret":            0,
-		"?repository=acme/secret&tier=small": 0,
+	for target, want := range map[string]string{
+		"":                                   "finished/failed=3",
+		"?repository=acme/api":               "finished/failed=3",
+		"?repository=Acme/API&tier=large":    "finished/failed=2",
+		"?tier=small":                        "finished/failed=1",
+		"?repository=acme/secret":            "",
+		"?repository=acme/secret&tier=small": "",
 	} {
 		c := countsAt(t, a, grantFor(t, "acme/api"), countsPath+target)
-		if c.Jobs != want {
-			t.Errorf("%q counted %d; want %d (%s)", target, c.Jobs, want, statesOf(c))
+		var sum int64
+		for _, s := range c.States {
+			sum += s.Jobs
+		}
+		if got := statesOf(c); got != want || sum != c.Jobs {
+			t.Errorf("%q counted %s (%d in all); want %q, its states summing to the whole", target, got, c.Jobs,
+				want)
 		}
 	}
 }
@@ -166,6 +175,7 @@ func TestCountsThatCouldNotBeReadAreAskedAgain(t *testing.T) {
 		a, _ := statsAPI(t, jobs)
 		code, body := get(t, a, grantFor(t, "acme/api"), countsPath, countsPath)
 		if code != http.StatusServiceUnavailable || codeOf(t, body) != api.CodeUnavailable ||
+			!strings.Contains(string(body), "the counts could not be read") ||
 			strings.Contains(string(body), "disk") || strings.Contains(string(body), "panic") {
 			t.Fatalf("%s: %d %s; want 503 could-not-tell, quoting nothing", name, code, body)
 		}
@@ -212,4 +222,50 @@ func TestCountsRefuseWhatTheyCannotAnswer(t *testing.T) {
 	if code, body := get(t, a, grantFor(t, "acme/api"), "/api/v1/jobs/stats", "/api/v1/jobs/stats"); code != http.StatusOK {
 		t.Errorf("statistics after the counts' limit: %d %s; want answered", code, body)
 	}
+}
+
+// FOUR REQUESTS COUNT FROM A READ AT ONCE: with every place taken, a fifth waits, one that gives
+// up while it waits is answered nothing, and the one that waited is answered once a place frees.
+func TestCountsCountAFewAtOnce(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		jobs := &fakeJobs{counts: []alloc.JobStateCount{group("acme/api", "small", "failed", false, true, 1)}}
+		a, err := api.New(jobs, nil, nil, nil, time.Now)
+		if err != nil {
+			t.Fatalf("api.New: %v", err)
+		}
+		release := api.HoldCountsComputing(a)
+
+		serve := func(ctx context.Context) *httptest.ResponseRecorder {
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequestWithContext(webauth.WithGrant(ctx, grantFor(t, "acme/api")),
+				http.MethodGet, countsPath, http.NoBody)
+			a.ServeHTTP(rec, req)
+
+			return rec
+		}
+
+		gone, cancel := context.WithCancel(t.Context())
+		var waited, abandoned *httptest.ResponseRecorder
+		var wg sync.WaitGroup
+		wg.Go(func() { waited = serve(t.Context()) })
+		wg.Go(func() { abandoned = serve(gone) })
+		synctest.Wait()
+
+		cancel()
+		synctest.Wait()
+		if abandoned == nil || abandoned.Body.Len() != 0 {
+			t.Fatalf("the caller that gave up while it waited was answered %v; want nothing", abandoned)
+		}
+		if waited != nil {
+			t.Fatalf("a request counted with every place taken: %d", waited.Code)
+		}
+
+		release()
+		wg.Wait()
+		if waited.Code != http.StatusOK {
+			t.Errorf("the request that waited was answered %d; want 200", waited.Code)
+		}
+	})
 }

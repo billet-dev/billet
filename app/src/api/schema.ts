@@ -1085,7 +1085,7 @@ export interface components {
              * @description Jobs is how many jobs are counted, every state together.
              */
             jobs: number;
-            /** @description Partial says the window held more groups than one read takes, so some jobs are not counted: every count is then at most the true one. */
+            /** @description Partial says the window held more jobs than one read takes, every repository's together, so its oldest are not counted: every count is then at most the true one. */
             partial: boolean;
             since: string;
             /** @description States are the counts, one a state and result, most first; a state and result no job is in is not listed. */
