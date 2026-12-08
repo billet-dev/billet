@@ -149,3 +149,66 @@ func TestNoRecordedQuotaTakesNothing(t *testing.T) {
 
 	holdRefQuotas(t.Context(), struct{}{}, quotaNamespace, now, slog.New(slog.DiscardHandler))
 }
+
+// A CACHE USED WITHIN THE HOUR IS NEVER TAKEN (#1720), even where what the others hold
+// leaves the repository past its quota: a job that read its pointer may be about to clone it.
+func TestACacheUsedWithinTheHourIsNeverTaken(t *testing.T) {
+	t.Parallel()
+
+	now := time.Now()
+	idle, recent := refKeyOf("acme/api", "a"), refKeyOf("acme/api", "b")
+
+	holder := &quotaHolder{
+		quotas: map[string]int64{quotaNamespace + ".scoped/untrusted/acme/api/": 2 << 30},
+		report: ceph.GenerationReport{Keys: []ceph.KeyGenerations{
+			{Key: idle, LastUsed: now.Add(-9 * time.Hour)}, {Key: recent, LastUsed: now.Add(-10 * time.Minute)},
+		}},
+		count: ceph.KeyByteCount{Bytes: map[string]int64{idle: 4 << 30, recent: 8 << 30}},
+	}
+
+	holdRefQuotas(t.Context(), holder, quotaNamespace, now, slog.New(slog.DiscardHandler))
+
+	if want := [][]string{{idle}}; !slices.EqualFunc(holder.expired, want, slices.Equal) {
+		t.Fatalf("took %v; want %v, the cache used within the hour kept", holder.expired, want)
+	}
+}
+
+// evictingHolder is a quotaHolder whose store also runs the full pass, saying in what order.
+type evictingHolder struct {
+	*quotaHolder
+	calls []string
+}
+
+func (e *evictingHolder) ExpireKeys(ctx context.Context, keys []string) ([]string, error) {
+	e.calls = append(e.calls, "expire")
+
+	return e.quotaHolder.ExpireKeys(ctx, keys)
+}
+
+func (e *evictingHolder) Evict(context.Context, time.Duration) error {
+	e.calls = append(e.calls, "evict")
+
+	return nil
+}
+
+// THE EVICTION PASS HOLDS REPOSITORIES TO THEIR QUOTAS BEFORE ITS FULL PASS (#1720), so the
+// keys it takes are removed by that pass's proofs in the same pass.
+func TestTheEvictionPassHoldsQuotasBeforeItsFullPass(t *testing.T) {
+	t.Parallel()
+
+	now := time.Now()
+	key := refKeyOf("acme/api", "a")
+
+	store := &evictingHolder{quotaHolder: &quotaHolder{
+		quotas: map[string]int64{quotaNamespace + ".scoped/untrusted/acme/api/": 1 << 30},
+		report: ceph.GenerationReport{Keys: []ceph.KeyGenerations{{Key: key, LastUsed: now.Add(-9 * time.Hour)}}},
+		count:  ceph.KeyByteCount{Bytes: map[string]int64{key: 4 << 30}},
+	}}
+
+	evictPass(t.Context(), store, func(context.Context) error { return nil }, make(chan struct{}), quotaNamespace,
+		slog.New(slog.DiscardHandler))
+
+	if want := []string{"expire", "evict"}; !slices.Equal(store.calls, want) {
+		t.Fatalf("the pass ran %v; want %v", store.calls, want)
+	}
+}

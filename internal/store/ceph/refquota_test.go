@@ -163,9 +163,17 @@ func TestARefQuotaIsRecordedInTheIndex(t *testing.T) {
 
 	f.metadata[c.cacheIndex()][cacheMetaPrefix+"refquota.unreadable"] = "{not json"
 
+	// A RECORD FILED UNDER ANOTHER SCOPE'S NAME is not that scope's quota.
+	misfiled, err := json.Marshal(refQuota{Scope: "dep/site.scoped/untrusted/acme/web/", Bytes: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	f.metadata[c.cacheIndex()][refQuotaKey("dep/site.scoped/untrusted/acme/cli/")] = string(misfiled)
+
 	quotas, unreadable, err := c.RefQuotas(t.Context())
-	if err != nil || unreadable != 1 || len(quotas) != 1 || quotas[scope] != 20<<30 {
-		t.Fatalf("RefQuotas = %v, %d unreadable, %v; want the lowered quota and one unreadable", quotas,
+	if err != nil || unreadable != 2 || len(quotas) != 1 || quotas[scope] != 20<<30 {
+		t.Fatalf("RefQuotas = %v, %d unreadable, %v; want the lowered quota and two unreadable", quotas,
 			unreadable, err)
 	}
 
