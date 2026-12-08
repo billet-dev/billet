@@ -387,7 +387,7 @@ func TestAStartWhileADrainIsAskedForIsOverADrain(t *testing.T) {
 		"billet_node_should_run",
 		"not ansible_check_mode",
 		"not billet_binary_upgrade | default(false)",
-		"billet_node_config_changed | default(true) | bool",
+		"([billet_node_config_changed | default(none), true] | reject('none') | first) | bool",
 	}, "\n")); got != want || account[request]["ansible.builtin.include_tasks"] != "request-node-drain.yml" {
 		t.Errorf("account.yml's drain request for a changed configuration is %v under %q, want request-node-drain.yml "+
 			"under %q", account[request]["ansible.builtin.include_tasks"], got, want)
@@ -540,7 +540,8 @@ func TestAnOwedDrainIsRecordedFirstAndForgottenOnlyOnceProved(t *testing.T) {
 		copied["dest"] != "{{ billet_node_drain_owed_path }}" || account[record]["register"] != "billet_node_drain_owed_write" ||
 		normalized(whenText(account[record])) != normalized(strings.Join([]string{
 			"billet_previous_config.get('node') is mapping",
-			"billet_effective_config.get('node') is not mapping or billet_node_config_changed | default(billet_config_preview.changed | default(false)) | bool",
+			"billet_effective_config.get('node') is not mapping or ([billet_node_config_changed | default(none), " +
+				"billet_config_preview.changed | default(false)] | reject('none') | first) | bool",
 			"not ansible_check_mode",
 			// A node prepared for `billet join` changes nothing of the join's config.
 			"not billet_node_prepare_only | default(false) | bool",
