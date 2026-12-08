@@ -12,37 +12,53 @@ import (
 
 // THE REFUSAL AND THE LISTING ARE ASKED OF LAMBDA, since a fake answers what its author
 // read and the service answers what it does: a refusal's code in a header, not in its
-// body (measured 2026-12-08), and a listing's paging and items. It only reads, so it
-// spends nothing.
+// body (measured 2026-12-08), and a listing's items. They only read, so they spend
+// nothing.
 //
 // SKIPPED WITHOUT A REGION. Set BILLET_MICROVM_TEST_REGION with credentials in the
-// environment that may call lambda:GetMicrovm and lambda:ListMicrovms; set
-// BILLET_MICROVM_TEST_IMAGE and BILLET_MICROVM_TEST_VERSION to list an image version
-// too.
-func TestRealLambdaAnswersInTheShapeTheClientReads(t *testing.T) {
+// environment that may call lambda:GetMicrovm and lambda:ListMicrovms, and for the
+// listing BILLET_MICROVM_TEST_IMAGE (an image's ARN) and BILLET_MICROVM_TEST_VERSION, a
+// version some MicroVM ran.
+func realClient(t *testing.T) (*Client, context.Context) {
+	t.Helper()
+
 	region := os.Getenv("BILLET_MICROVM_TEST_REGION")
 	if region == "" {
 		t.Skip("set BILLET_MICROVM_TEST_REGION")
 	}
 
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
-	defer cancel()
+	t.Cleanup(cancel)
 
-	c := New(region, "", awscreds.Default(), nil)
+	return New(region, "", awscreds.Default(), nil), ctx
+}
+
+func TestRealLambdaRefusesAMicroVMItDoesNotHold(t *testing.T) {
+	c, ctx := realClient(t)
 
 	_, err := c.Get(ctx, "microvm-00000000-0000-0000-0000-000000000000")
-	if !errors.Is(err, ErrNotFound) {
-		t.Fatalf("a MicroVM that does not exist: %v, want %v", err, ErrNotFound)
+
+	var apiErr *APIError
+	if !errors.Is(err, ErrNotFound) || !errors.As(err, &apiErr) || apiErr.Status != 404 {
+		t.Fatalf("a MicroVM that does not exist: %v, want a 404 %v", err, ErrNotFound)
 	}
+}
+
+func TestRealLambdaListsAnImageVersionAsItReadsEach(t *testing.T) {
+	c, ctx := realClient(t)
 
 	image, version := os.Getenv("BILLET_MICROVM_TEST_IMAGE"), os.Getenv("BILLET_MICROVM_TEST_VERSION")
 	if image == "" || version == "" {
-		return
+		t.Skip("set BILLET_MICROVM_TEST_IMAGE and BILLET_MICROVM_TEST_VERSION")
 	}
 
 	all, err := c.List(ctx, image, version)
 	if err != nil {
 		t.Fatalf("list %s %s: %v", image, version, err)
+	}
+
+	if len(all) == 0 {
+		t.Fatalf("%s %s listed no MicroVM: name a version one ran", image, version)
 	}
 
 	for _, m := range all {
@@ -51,7 +67,8 @@ func TestRealLambdaAnswersInTheShapeTheClientReads(t *testing.T) {
 			t.Fatalf("get %s, which was listed: %v", m.ID, err)
 		}
 
-		if got.ImageARN != m.ImageARN || got.ImageVersion != m.ImageVersion || !got.StartedAt.Equal(m.StartedAt) {
+		if m.ImageARN != image || m.ImageVersion != version || got.ImageARN != image || got.ImageVersion != version ||
+			!got.StartedAt.Equal(m.StartedAt) || got.StartedAt.IsZero() {
 			t.Errorf("listed %+v, read %+v", m, got)
 		}
 

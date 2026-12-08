@@ -30,9 +30,11 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/junioryono/billet/internal/awscreds"
 	"github.com/junioryono/billet/internal/awssig"
@@ -175,16 +177,19 @@ func (s State) known() bool {
 	return false
 }
 
-// MicroVM is one MicroVM as Lambda answered it.
+// MicroVM is one MicroVM as Lambda answered it. Its id and its state are always there;
+// every other field is what Lambda answered, held to its shape, and is empty (or zero)
+// where the answer left it out or null: a listing never carries an endpoint or a
+// maximum, and whether a MicroVM that never ran carries one was not measured.
 type MicroVM struct {
 	ID    string
 	State State
-	// Endpoint is the host its HTTPS endpoint is reached at, held to Lambda's shape;
-	// empty in a listing, which does not carry it.
+	// Endpoint is the host its HTTPS endpoint is reached at, held to Lambda's shape and
+	// the client's region. A caller dials only a non-empty one.
 	Endpoint     string
 	ImageARN     string
 	ImageVersion string
-	// MaximumDuration is what its run asked; zero in a listing.
+	// MaximumDuration is what its run asked.
 	MaximumDuration time.Duration
 	StartedAt       time.Time
 	// TerminatedAt is zero until it is TERMINATED.
@@ -194,19 +199,21 @@ type MicroVM struct {
 	StateReason string
 }
 
-// IdlePolicy is when Lambda may suspend an idle MicroVM. A session's run names one
-// whose idle bound is past its lifetime, so that Lambda never suspends a session for
-// idling (ADR-057); Lambda accepts an idle bound longer than the run (measured
-// 2026-12-08).
+// IdlePolicy is when Lambda may suspend an idle MicroVM. Every run names one whose idle
+// bound is at least its maximum duration and which never resumes on its own, so Lambda
+// never suspends a run for idling, nor resumes one, since a resumed MicroVM cannot prove
+// a fork (ADR-057); Lambda accepts an idle bound longer than the run (measured
+// 2026-12-08). What Lambda does with a run that names none was not measured.
 type IdlePolicy struct {
 	MaxIdle    time.Duration
 	Suspended  time.Duration
 	AutoResume bool
 }
 
-// RunInput is one run. ImageVersion and ClientToken are required by billet, never by
-// the service: a session runs the version its golden recorded, and a run is asked
-// again with its token after a lost answer.
+// RunInput is one run. ImageVersion, ClientToken and Idle are required by billet, never
+// by the service: a session runs the version its golden recorded, a run is asked again
+// with its token after a lost answer, and no run is left to Lambda's idle default.
+// It renders only its image and version: its payload and its token are never logged.
 type RunInput struct {
 	Image        string
 	ImageVersion string
@@ -220,28 +227,53 @@ type RunInput struct {
 	Idle            *IdlePolicy
 }
 
+// String names the run by its image and version alone.
+func (in RunInput) String() string {
+	return "awsmicrovm.RunInput{image=" + in.Image + " version=" + in.ImageVersion + "}"
+}
+
+// GoString covers %#v.
+func (in RunInput) GoString() string { return in.String() }
+
+// Format catches every verb.
+func (in RunInput) Format(f fmt.State, _ rune) { fmt.Fprint(f, in.String()) }
+
+// LogValue is the slog-safe rendering.
+func (in RunInput) LogValue() slog.Value { return slog.StringValue(in.String()) }
+
 func (in RunInput) check() error {
 	switch {
-	case in.Image == "" || len(in.Image) > 256:
+	case in.Image == "" || len(in.Image) > 256 || !utf8.ValidString(in.Image):
 		return errors.New("awsmicrovm: a run names an image of 1 to 256 bytes")
-	case in.ImageVersion == "" || len(in.ImageVersion) > 2048 || strings.ContainsFunc(in.ImageVersion, isSpace):
+	case in.ImageVersion == "" || len(in.ImageVersion) > 2048 || !utf8.ValidString(in.ImageVersion) ||
+		strings.ContainsFunc(in.ImageVersion, isSpace):
 		return errors.New("awsmicrovm: a run names its image version")
-	case in.ClientToken == "" || len(in.ClientToken) > MaxClientToken:
+	case in.ClientToken == "" || len(in.ClientToken) > MaxClientToken || !utf8.ValidString(in.ClientToken):
 		return fmt.Errorf("awsmicrovm: a run carries a client token of 1 to %d bytes", MaxClientToken)
-	case len(in.Payload) > MaxPayload:
-		return fmt.Errorf("awsmicrovm: a run hook's payload is at most %d bytes", MaxPayload)
+	case len(in.Payload) > MaxPayload || !utf8.ValidString(in.Payload):
+		// JSON would carry an invalid byte as U+FFFD, a payload other than the one asked.
+		return fmt.Errorf("awsmicrovm: a run hook's payload is at most %d bytes of UTF-8", MaxPayload)
 	case in.MaximumDuration < time.Second || in.MaximumDuration > MaxDuration ||
 		in.MaximumDuration%time.Second != 0:
 		return fmt.Errorf("awsmicrovm: a run's maximum duration is whole seconds from 1 s to %s", MaxDuration)
 	case len(in.Ingress) > 10 || len(in.Egress) > 10:
 		return errors.New("awsmicrovm: a run names at most ten connectors each way")
+	case slices.Contains(in.Ingress, "") || slices.Contains(in.Egress, ""):
+		return errors.New("awsmicrovm: a run names no empty connector")
 	}
 
-	if p := in.Idle; p != nil {
-		if p.MaxIdle < time.Minute || p.MaxIdle%time.Second != 0 || p.Suspended < 0 || p.Suspended%time.Second != 0 ||
-			p.MaxIdle.Seconds() > math.MaxInt32 || p.Suspended.Seconds() > math.MaxInt32 {
-			return errors.New("awsmicrovm: an idle policy is whole seconds, idling at least a minute")
-		}
+	p := in.Idle
+
+	switch {
+	case p == nil:
+		return errors.New("awsmicrovm: a run names its idle policy")
+	case p.AutoResume:
+		return errors.New("awsmicrovm: a run's idle policy never resumes it on its own")
+	case p.MaxIdle < in.MaximumDuration:
+		return errors.New("awsmicrovm: a run's idle bound is at least its maximum duration, so Lambda never suspends it")
+	case p.MaxIdle < time.Minute || p.MaxIdle%time.Second != 0 || p.Suspended < 0 || p.Suspended%time.Second != 0 ||
+		p.MaxIdle.Seconds() > math.MaxInt32 || p.Suspended.Seconds() > math.MaxInt32:
+		return errors.New("awsmicrovm: an idle policy is whole seconds, idling at least a minute")
 	}
 
 	return nil
@@ -340,7 +372,8 @@ func ValidID(id string) bool { return idRe.MatchString(id) }
 
 // endpointRe is a MicroVM's endpoint host as Lambda answers it (measured 2026-12-05 and
 // 2026-12-08 in us-west-2: "<uuid>.lambda-microvm.us-west-2.on.aws"); the region is
-// matched by the caller.
+// matched by the caller. Only the aws partition was measured: elsewhere an endpoint in
+// another shape is refused, so a read there fails closed.
 var endpointRe = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.lambda-microvm\.([a-z0-9-]+)\.on\.aws$`)
 
 // imageARNRe is an image's ARN as the service's model writes it, with a partition, a
@@ -412,9 +445,7 @@ func (c *Client) once(ctx context.Context, method, target string, payload []byte
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	// THE HOST IS THE CLIENT'S OWN ENDPOINT: a caller's values reach only the escaped
-	// path and the encoded query.
-	req, err := http.NewRequestWithContext(ctx, method, target, bytes.NewReader(payload)) //nolint:gosec // G704: the host is the client's endpoint, as above
+	req, err := http.NewRequestWithContext(ctx, method, target, bytes.NewReader(payload))
 	if err != nil {
 		return 0, nil, nil, fmt.Errorf("awsmicrovm: build the request: %w", err)
 	}
@@ -428,14 +459,21 @@ func (c *Client) once(ctx context.Context, method, target string, payload []byte
 		return 0, nil, nil, fmt.Errorf("awsmicrovm: sign: %w", err)
 	}
 
-	resp, err := c.http.Do(req) //nolint:gosec // G704: the host is the client's endpoint, as above
+	resp, err := c.http.Do(req)
 	if err != nil {
 		if errors.Is(err, ErrRedirected) {
 			return 0, nil, nil, ErrRedirected
 		}
 
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return 0, nil, nil, fmt.Errorf("awsmicrovm: %w", ctx.Err())
+			// The client's own timeout can fire before this context's, which then says
+			// nothing.
+			cause := ctx.Err()
+			if cause == nil {
+				cause = context.DeadlineExceeded
+			}
+
+			return 0, nil, nil, fmt.Errorf("awsmicrovm: %w", cause)
 		}
 
 		return 0, nil, nil, errors.New("awsmicrovm: the request failed before Lambda answered")
@@ -520,30 +558,64 @@ type wireVM struct {
 	StateReason     *string `json:"stateReason"`
 }
 
-// vm is w held to what Lambda answers; listed is a listing's item, which carries no
-// endpoint and no maximum.
-func (c *Client) vm(w wireVM, listed bool) (MicroVM, error) {
-	if !ValidID(w.ID) || !w.State.known() || !imageARNRe.MatchString(w.ImageARN) || w.ImageVersion == "" ||
-		len(w.ImageVersion) > 2048 || w.StartedAt == nil || w.StartedAt.time().IsZero() {
+// vm is w held to what Lambda answers. ONLY ITS ID AND ITS STATE DECIDE whether it is
+// read: a MicroVM whose answer leaves out a field the state does not need (an endpoint,
+// a start, a maximum) is still read TERMINATED, which is the one proof its compute is
+// gone. A field that is there is held to its shape, and an answer with one outside it
+// is refused whole.
+func (c *Client) vm(w wireVM) (MicroVM, error) {
+	if !ValidID(w.ID) || !w.State.known() {
 		return MicroVM{}, ErrBadAnswer
 	}
 
-	m := MicroVM{ID: w.ID, State: w.State, ImageARN: w.ImageARN, ImageVersion: w.ImageVersion,
-		StartedAt: w.StartedAt.time(), TerminatedAt: w.TerminatedAt.time()}
+	m := MicroVM{ID: w.ID, State: w.State}
 
-	if !listed {
-		if w.Endpoint == nil || w.MaximumDuration == nil || *w.MaximumDuration < 1 ||
-			*w.MaximumDuration > int64(MaxDuration/time.Second) {
+	if w.ImageARN != "" {
+		if !imageARNRe.MatchString(w.ImageARN) || len(w.ImageARN) > 2048 {
 			return MicroVM{}, ErrBadAnswer
 		}
 
+		m.ImageARN = w.ImageARN
+	}
+
+	if w.ImageVersion != "" {
+		if len(w.ImageVersion) > 2048 || strings.ContainsFunc(w.ImageVersion, isSpace) {
+			return MicroVM{}, ErrBadAnswer
+		}
+
+		m.ImageVersion = w.ImageVersion
+	}
+
+	for _, at := range []struct {
+		e   *epoch
+		out *time.Time
+	}{{w.StartedAt, &m.StartedAt}, {w.TerminatedAt, &m.TerminatedAt}} {
+		if at.e == nil {
+			continue
+		}
+
+		if at.e.time().IsZero() {
+			return MicroVM{}, ErrBadAnswer
+		}
+
+		*at.out = at.e.time()
+	}
+
+	if w.MaximumDuration != nil {
+		if *w.MaximumDuration < 1 || *w.MaximumDuration > int64(MaxDuration/time.Second) {
+			return MicroVM{}, ErrBadAnswer
+		}
+
+		m.MaximumDuration = time.Duration(*w.MaximumDuration) * time.Second
+	}
+
+	if w.Endpoint != nil {
 		sub := endpointRe.FindStringSubmatch(*w.Endpoint)
 		if len(sub) != 2 || sub[1] != c.region {
 			return MicroVM{}, ErrBadAnswer
 		}
 
 		m.Endpoint = *w.Endpoint
-		m.MaximumDuration = time.Duration(*w.MaximumDuration) * time.Second
 	}
 
 	if w.StateReason != nil {
@@ -571,7 +643,10 @@ func bounded(s string, most int) string {
 
 // Run asks for one MicroVM. Its client token makes asking again after a lost answer
 // the same run (AWS's documentation; not measured): a caller records the token before
-// it asks.
+// it asks. ANY ERROR ONCE IT WAS SENT IS COULD-NOT-TELL, never "not run" (ErrConflict
+// among them, which could be the same token's run still in flight): the caller asks
+// again with the same token. An answer refused for its shape keeps the id it named,
+// when it named one, beside the error.
 func (c *Client) Run(ctx context.Context, in RunInput) (MicroVM, error) {
 	if err := in.check(); err != nil {
 		return MicroVM{}, err
@@ -590,12 +665,10 @@ func (c *Client) Run(ctx context.Context, in RunInput) (MicroVM, error) {
 		body["runHookPayload"] = in.Payload
 	}
 
-	if p := in.Idle; p != nil {
-		body["idlePolicy"] = map[string]any{
-			"maxIdleDurationSeconds":   int64(p.MaxIdle / time.Second),
-			"suspendedDurationSeconds": int64(p.Suspended / time.Second),
-			"autoResumeEnabled":        p.AutoResume,
-		}
+	body["idlePolicy"] = map[string]any{
+		"maxIdleDurationSeconds":   int64(in.Idle.MaxIdle / time.Second),
+		"suspendedDurationSeconds": int64(in.Idle.Suspended / time.Second),
+		"autoResumeEnabled":        in.Idle.AutoResume,
 	}
 
 	var w wireVM
@@ -603,7 +676,12 @@ func (c *Client) Run(ctx context.Context, in RunInput) (MicroVM, error) {
 		return MicroVM{}, err
 	}
 
-	return c.vm(w, false)
+	m, err := c.vm(w)
+	if err != nil && ValidID(w.ID) {
+		return MicroVM{ID: w.ID}, err
+	}
+
+	return m, err
 }
 
 func nonNil(s []string) []string {
@@ -625,7 +703,7 @@ func (c *Client) Get(ctx context.Context, id string) (MicroVM, error) {
 		return MicroVM{}, err
 	}
 
-	m, err := c.vm(w, false)
+	m, err := c.vm(w)
 	if err == nil && m.ID != id {
 		return MicroVM{}, ErrBadAnswer
 	}
@@ -633,16 +711,21 @@ func (c *Client) Get(ctx context.Context, id string) (MicroVM, error) {
 	return m, err
 }
 
-// List is every MicroVM of one image version Lambda lists, TERMINATED ones among them,
-// or an error: never a short answer, since a caller frees what a listing lacks.
+// List is every MicroVM of one image version, named by the image's ARN, that Lambda
+// lists, TERMINATED ones among them, or an error: an item of another image or version,
+// a page past its size, an id twice, a page token again. Whether a listing taken while
+// MicroVMs start and end can skip one (how Lambda's page token is kept) was not
+// measured, so a caller never takes a MicroVM's absence from it as its end.
 func (c *Client) List(ctx context.Context, image, version string) ([]MicroVM, error) {
-	if image == "" || version == "" {
-		return nil, errors.New("awsmicrovm: a listing names an image and its version")
+	if !imageARNRe.MatchString(image) || len(image) > 256 || version == "" || len(version) > 2048 ||
+		strings.ContainsFunc(version, isSpace) {
+		return nil, errors.New("awsmicrovm: a listing names an image by its ARN and its version")
 	}
 
 	var all []MicroVM
 
 	seen := map[string]bool{}
+	tokens := map[string]bool{}
 	next := ""
 
 	for range maxPages {
@@ -666,12 +749,12 @@ func (c *Client) List(ctx context.Context, image, version string) ([]MicroVM, er
 		}
 
 		for _, w := range *page.Items {
-			m, err := c.vm(w, true)
+			m, err := c.vm(w)
 			if err != nil {
 				return nil, err
 			}
 
-			if seen[m.ID] {
+			if seen[m.ID] || m.ImageARN != image || m.ImageVersion != version {
 				return nil, ErrBadAnswer
 			}
 
@@ -683,10 +766,11 @@ func (c *Client) List(ctx context.Context, image, version string) ([]MicroVM, er
 			return all, nil
 		}
 
-		if *page.NextToken == next {
+		if tokens[*page.NextToken] {
 			return nil, ErrBadAnswer
 		}
 
+		tokens[*page.NextToken] = true
 		next = *page.NextToken
 	}
 
@@ -704,8 +788,8 @@ func (c *Client) Terminate(ctx context.Context, id string) error {
 }
 
 // AuthToken mints a token for one port of one MicroVM's endpoint, valid for ttl, which
-// is whole minutes. It never asks for a range or for every port: a token for one port
-// is refused on another (measured 2026-12-08).
+// is whole minutes and at most a MicroVM's whole life. It never asks for a range or for
+// every port: a token for one port is refused on another (measured 2026-12-08).
 func (c *Client) AuthToken(ctx context.Context, id string, port int, ttl time.Duration) (Token, error) {
 	if !ValidID(id) {
 		return Token{}, ErrBadID
@@ -715,8 +799,8 @@ func (c *Client) AuthToken(ctx context.Context, id string, port int, ttl time.Du
 		return Token{}, errors.New("awsmicrovm: a token is for one port from 1 to 65535")
 	}
 
-	if ttl < time.Minute || ttl%time.Minute != 0 || ttl.Minutes() > math.MaxInt32 {
-		return Token{}, errors.New("awsmicrovm: a token's lifetime is whole minutes, at least one")
+	if ttl < time.Minute || ttl%time.Minute != 0 || ttl > MaxDuration {
+		return Token{}, fmt.Errorf("awsmicrovm: a token's lifetime is whole minutes from one to %s", MaxDuration)
 	}
 
 	body := map[string]any{

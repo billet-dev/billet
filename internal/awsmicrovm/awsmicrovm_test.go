@@ -54,6 +54,13 @@ func newTestClient(t *testing.T, h http.HandlerFunc) (*Client, *atomic.Int32) {
 	return c, &n
 }
 
+// answering is a handler that writes body to every request.
+func answering(body string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, body) //nolint:errcheck // the client's reading is the assertion
+	}
+}
+
 func refuse(w http.ResponseWriter, status int, errType, message string) {
 	if errType != "" {
 		w.Header().Set("X-Amzn-Errortype", errType+":http://internal.amazon.com/coral/com.amazonaws.lambda.microvms/")
@@ -80,72 +87,101 @@ func goodRun() RunInput {
 		Idle: &IdlePolicy{MaxIdle: 8 * time.Hour, Suspended: 0, AutoResume: false}}
 }
 
-// A RUN SENDS EXACTLY WHAT IT WAS GIVEN, under its client token, and never a role.
+// A RUN SENDS EXACTLY WHAT IT WAS GIVEN, under its client token and an idle policy that
+// never suspends it, and never a role.
 func TestRunSendsItsInputAndReadsTheAnswer(t *testing.T) {
 	t.Parallel()
 
-	var sent map[string]any
+	for _, tc := range []struct {
+		name string
+		in   func() RunInput
+		want string
+	}{
+		{name: "every field", in: goodRun,
+			want: `{"clientToken":"tok-1","egressNetworkConnectors":["arn:out"],"idlePolicy":{"autoResumeEnabled":false,` +
+				`"maxIdleDurationSeconds":28800,"suspendedDurationSeconds":0},"imageIdentifier":"` + testImage + `",` +
+				`"imageVersion":"3.0","ingressNetworkConnectors":["arn:in"],"maximumDurationInSeconds":900,` +
+				`"runHookPayload":"digest"}`},
+		{name: "no connectors and no payload", in: func() RunInput {
+			in := goodRun()
+			in.Ingress, in.Egress, in.Payload = nil, nil, ""
 
-	c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != "/2025-09-09/microvms" {
-			t.Errorf("%s %s", r.Method, r.URL.Path)
-		}
+			return in
+		}, want: `{"clientToken":"tok-1","egressNetworkConnectors":[],"idlePolicy":{"autoResumeEnabled":false,` +
+			`"maxIdleDurationSeconds":28800,"suspendedDurationSeconds":0},"imageIdentifier":"` + testImage + `",` +
+			`"imageVersion":"3.0","ingressNetworkConnectors":[],"maximumDurationInSeconds":900}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 
-		if err := json.NewDecoder(r.Body).Decode(&sent); err != nil {
-			t.Errorf("the body is not JSON: %v", err)
-		}
+			var sent map[string]any
 
-		_, _ = io.WriteString(w, strings.Replace(recorded, `"TERMINATED"`, `"PENDING"`, 1)) //nolint:errcheck // the client's answer is the assertion
-	})
+			c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost || r.URL.Path != "/2025-09-09/microvms" {
+					t.Errorf("%s %s", r.Method, r.URL.Path)
+				}
 
-	m, err := c.Run(t.Context(), goodRun())
-	if err != nil {
-		t.Fatal(err)
-	}
+				if err := json.NewDecoder(r.Body).Decode(&sent); err != nil {
+					t.Errorf("the body is not JSON: %v", err)
+				}
 
-	want := map[string]any{
-		"imageIdentifier": testImage, "imageVersion": "3.0", "maximumDurationInSeconds": float64(900),
-		"clientToken": "tok-1", "ingressNetworkConnectors": []any{"arn:in"}, "egressNetworkConnectors": []any{"arn:out"},
-		"runHookPayload": "digest",
-		"idlePolicy": map[string]any{"maxIdleDurationSeconds": float64(28800), "suspendedDurationSeconds": float64(0),
-			"autoResumeEnabled": false},
-	}
+				_, _ = io.WriteString(w, strings.Replace(recorded, `"TERMINATED"`, `"PENDING"`, 1)) //nolint:errcheck // the client's answer is the assertion
+			})
 
-	got, exp := mustJSON(t, sent), mustJSON(t, want)
+			m, err := c.Run(t.Context(), tc.in())
+			if err != nil {
+				t.Fatal(err)
+			}
 
-	if !bytes.Equal(got, exp) {
-		t.Errorf("sent\n %s\nwant\n %s", got, exp)
-	}
+			if got := string(mustJSON(t, sent)); got != tc.want {
+				t.Errorf("sent\n %s\nwant\n %s", got, tc.want)
+			}
 
-	if m.ID != testID || m.State != StatePending || m.Endpoint != testEndpoint || m.MaximumDuration != 15*time.Minute ||
-		m.ImageVersion != "3.0" || m.StartedAt.UnixMilli() != 1796718627299 || m.TerminatedAt.UnixMilli() != 1796718631957 ||
-		m.StateReason != "Success." {
-		t.Errorf("read %+v", m)
+			if m.ID != testID || m.State != StatePending || m.Endpoint != testEndpoint ||
+				m.MaximumDuration != 15*time.Minute || m.ImageARN != testImage || m.ImageVersion != "3.0" ||
+				m.StartedAt.UnixMilli() != 1796718627299 || m.TerminatedAt.UnixMilli() != 1796718631957 ||
+				m.StateReason != "Success." {
+				t.Errorf("read %+v", m)
+			}
+		})
 	}
 }
 
 // A RUN THE SERVICE WOULD NOT TAKE, OR BILLET WOULD NOT ASK, IS REFUSED BEFORE IT IS
-// SENT: no version, no client token, a payload or a duration past the model's bounds.
+// SENT: no version, no client token, a payload or a duration past the model's bounds,
+// and an idle policy that would let Lambda suspend or resume it.
 func TestARunIsCheckedBeforeItIsSent(t *testing.T) {
 	t.Parallel()
 
-	c, n := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, recorded) //nolint:errcheck // nothing should reach here
-	})
+	c, n := newTestClient(t, answering(recorded))
 
 	for name, mutate := range map[string]func(*RunInput){
-		"no image":            func(in *RunInput) { in.Image = "" },
-		"no version":          func(in *RunInput) { in.ImageVersion = "" },
-		"a spaced version":    func(in *RunInput) { in.ImageVersion = "3 .0" },
-		"no client token":     func(in *RunInput) { in.ClientToken = "" },
-		"a long client token": func(in *RunInput) { in.ClientToken = strings.Repeat("t", MaxClientToken+1) },
-		"a long payload":      func(in *RunInput) { in.Payload = strings.Repeat("p", MaxPayload+1) },
-		"no duration":         func(in *RunInput) { in.MaximumDuration = 0 },
-		"past eight hours":    func(in *RunInput) { in.MaximumDuration = MaxDuration + time.Second },
-		"a fraction":          func(in *RunInput) { in.MaximumDuration = 90*time.Second + time.Millisecond },
-		"eleven connectors":   func(in *RunInput) { in.Egress = make([]string, 11) },
-		"a short idle":        func(in *RunInput) { in.Idle.MaxIdle = 59 * time.Second },
-		"a negative suspend":  func(in *RunInput) { in.Idle.Suspended = -time.Second },
+		"no image":               func(in *RunInput) { in.Image = "" },
+		"a long image":           func(in *RunInput) { in.Image = strings.Repeat("i", 257) },
+		"an image not UTF-8":     func(in *RunInput) { in.Image = "billet\xff" },
+		"no version":             func(in *RunInput) { in.ImageVersion = "" },
+		"a long version":         func(in *RunInput) { in.ImageVersion = strings.Repeat("3", 2049) },
+		"a spaced version":       func(in *RunInput) { in.ImageVersion = "3 .0" },
+		"no client token":        func(in *RunInput) { in.ClientToken = "" },
+		"a long client token":    func(in *RunInput) { in.ClientToken = strings.Repeat("t", MaxClientToken+1) },
+		"a token not UTF-8":      func(in *RunInput) { in.ClientToken = "tok\xff" },
+		"a long payload":         func(in *RunInput) { in.Payload = strings.Repeat("p", MaxPayload+1) },
+		"a payload not UTF-8":    func(in *RunInput) { in.Payload = "digest\xff" },
+		"no duration":            func(in *RunInput) { in.MaximumDuration = 0 },
+		"past eight hours":       func(in *RunInput) { in.MaximumDuration = MaxDuration + time.Second },
+		"a fraction":             func(in *RunInput) { in.MaximumDuration = 90*time.Second + time.Millisecond },
+		"eleven connectors in":   func(in *RunInput) { in.Ingress = slices.Repeat([]string{"arn:in"}, 11) },
+		"eleven connectors out":  func(in *RunInput) { in.Egress = slices.Repeat([]string{"arn:out"}, 11) },
+		"an empty connector in":  func(in *RunInput) { in.Ingress = []string{""} },
+		"an empty connector out": func(in *RunInput) { in.Egress = []string{"arn:out", ""} },
+		"no idle policy":         func(in *RunInput) { in.Idle = nil },
+		"an idle resume":         func(in *RunInput) { in.Idle.AutoResume = true },
+		"an idle bound short":    func(in *RunInput) { in.Idle.MaxIdle = in.MaximumDuration - time.Second },
+		"a short idle":           func(in *RunInput) { in.MaximumDuration, in.Idle.MaxIdle = time.Second, 59*time.Second },
+		"an idle fraction":       func(in *RunInput) { in.Idle.MaxIdle = 8*time.Hour + time.Millisecond },
+		"a negative suspend":     func(in *RunInput) { in.Idle.Suspended = -time.Second },
+		"a suspend fraction":     func(in *RunInput) { in.Idle.Suspended = time.Millisecond },
+		"an idle past int32":     func(in *RunInput) { in.Idle.MaxIdle = (1 << 31) * time.Second },
 	} {
 		in := goodRun()
 		mutate(&in)
@@ -161,11 +197,38 @@ func TestARunIsCheckedBeforeItIsSent(t *testing.T) {
 
 	in := goodRun()
 	in.MaximumDuration = MaxDuration
+	in.Idle.MaxIdle = MaxDuration
 	in.Payload = strings.Repeat("p", MaxPayload)
 	in.ClientToken = strings.Repeat("t", MaxClientToken)
+	in.Image = testImage + strings.Repeat("x", 256-len(testImage))
+	in.Ingress = slices.Repeat([]string{"arn:in"}, 10)
 
 	if _, err := c.Run(t.Context(), in); err != nil {
 		t.Errorf("the bounds themselves were refused: %v", err)
+	}
+}
+
+// A RUN'S INPUT NEVER RENDERS ITS PAYLOAD OR ITS TOKEN.
+func TestARunsInputRendersOnlyItsImage(t *testing.T) {
+	t.Parallel()
+
+	in := goodRun()
+	in.Payload, in.ClientToken = "payload-secret", "token-secret"
+
+	var logged bytes.Buffer
+
+	slog.New(slog.NewJSONHandler(&logged, nil)).Info("run", "in", in)
+
+	want := "awsmicrovm.RunInput{image=" + testImage + " version=3.0}"
+
+	for _, verb := range verbs {
+		if rendered := fmt.Sprintf(verb, in); rendered != want {
+			t.Errorf("%s rendered %q", verb, rendered)
+		}
+	}
+
+	if !strings.Contains(logged.String(), `"in":"`+want+`"`) || strings.Contains(logged.String(), "secret") {
+		t.Errorf("logged %s", logged.String())
 	}
 }
 
@@ -198,8 +261,15 @@ func TestAMalformedIDIsNeverAsked(t *testing.T) {
 	}
 }
 
+// verbs are the renderings a redacting value is held to.
+var verbs = []string{"%v", "%+v", "%#v", "%s"}
+
+var sentinels = []error{ErrNotFound, ErrConflict, ErrValidation, ErrAccessDenied, ErrQuota, ErrNoCapacity,
+	ErrThrottled, ErrInternalError}
+
 // A REFUSAL IS ITS STATUS AND ITS CODE, never its message; a code the model does not
-// name is said as unrecognized.
+// name is said as unrecognized, and only a throttle or a 5xx is asked again, three
+// times in all.
 func TestARefusalIsItsCodeAndNeverItsMessage(t *testing.T) {
 	t.Parallel()
 
@@ -218,10 +288,15 @@ func TestARefusalIsItsCodeAndNeverItsMessage(t *testing.T) {
 		{name: "the code in the body's type", status: 400,
 			body: `{"__type":"com.amazonaws.lambda#ValidationException","message":"secret-ish"}`, want: ErrValidation,
 			code: "ValidationException"},
+		{name: "the code in the body's code", status: 409, body: `{"code":"ConflictException","message":"m"}`,
+			want: ErrConflict, code: "ConflictException"},
 		{name: "an unknown code", status: 400, header: "PwnedException", code: ""},
-		{name: "a throttle, asked three times", status: 429, header: "ThrottlingException", want: ErrThrottled,
+		{name: "a throttle", status: 429, header: "ThrottlingException", want: ErrThrottled,
 			code: "ThrottlingException", retried: true},
-		{name: "no capacity, asked three times", status: 500, header: "InsufficientCapacityException",
+		{name: "a 429 without a code", status: 429, header: "", code: "", retried: true},
+		{name: "a throttle answered 400", status: 400, header: "ThrottlingException", want: ErrThrottled,
+			code: "ThrottlingException", retried: true},
+		{name: "no capacity", status: 500, header: "InsufficientCapacityException",
 			want: ErrNoCapacity, code: "InsufficientCapacityException", retried: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -245,12 +320,15 @@ func TestARefusalIsItsCodeAndNeverItsMessage(t *testing.T) {
 				t.Fatalf("err = %#v", err)
 			}
 
-			if tc.want != nil && !errors.Is(err, tc.want) {
-				t.Errorf("%v is not %v", err, tc.want)
+			for _, s := range sentinels {
+				want := tc.want != nil && s.Error() == tc.want.Error()
+				if errors.Is(err, s) != want {
+					t.Errorf("errors.Is(%v, %v) = %t", err, s, !want)
+				}
 			}
 
-			if tc.want == nil && (errors.Is(err, ErrNotFound) || errors.Is(err, &APIError{})) {
-				t.Errorf("an unknown code matched a sentinel")
+			if errors.Is(err, &APIError{Status: tc.status, Code: tc.code}) && tc.code != "" {
+				t.Errorf("a target with a status matched as a sentinel")
 			}
 
 			if msg := err.Error(); strings.Contains(msg, "guest") || strings.Contains(msg, "secret") ||
@@ -260,7 +338,7 @@ func TestARefusalIsItsCodeAndNeverItsMessage(t *testing.T) {
 
 			want := int32(1)
 			if tc.retried {
-				want = maxAttempts
+				want = 3
 			}
 
 			if got := n.Load(); got != want {
@@ -270,22 +348,15 @@ func TestARefusalIsItsCodeAndNeverItsMessage(t *testing.T) {
 	}
 }
 
-// A RETRY THAT SUCCEEDS IS THE ANSWER, and a redirect is never followed.
-func TestAThrottleIsAskedAgainAndARedirectIsRefused(t *testing.T) {
+// A RETRY WAITS A SECOND, THEN TWO, AND STOPS WHEN ITS CONTEXT ENDS; one that succeeds
+// is the answer, and a redirect is never followed.
+func TestARetryWaitsAndARedirectIsRefused(t *testing.T) {
 	t.Parallel()
-
-	c, n := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
-		refuse(w, http.StatusTooManyRequests, "ThrottlingException", "slow down")
-	})
-
-	c2, _ := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, recorded) //nolint:errcheck // the client's answer is the assertion
-	})
 
 	var calls atomic.Int32
 
-	c3, _ := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
-		if calls.Add(1) == 1 {
+	c, n := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		if calls.Add(1) < 3 {
 			refuse(w, http.StatusInternalServerError, "InternalServerException", "")
 
 			return
@@ -294,16 +365,35 @@ func TestAThrottleIsAskedAgainAndARedirectIsRefused(t *testing.T) {
 		_, _ = io.WriteString(w, recorded) //nolint:errcheck // the client's answer is the assertion
 	})
 
-	if _, err := c.Get(t.Context(), testID); !errors.Is(err, ErrThrottled) || n.Load() != maxAttempts {
-		t.Errorf("a throttle: %v after %d", err, n.Load())
+	var waits []time.Duration
+
+	c.sleep = func(_ context.Context, d time.Duration) error {
+		waits = append(waits, d)
+
+		return nil
 	}
 
-	if _, err := c2.Get(t.Context(), testID); err != nil {
-		t.Errorf("an answer: %v", err)
+	if m, err := c.Get(t.Context(), testID); err != nil || m.State != StateTerminated || n.Load() != 3 {
+		t.Errorf("two 500s then an answer: %+v %v after %d", m, err, n.Load())
 	}
 
-	if m, err := c3.Get(t.Context(), testID); err != nil || m.State != StateTerminated || calls.Load() != 2 {
-		t.Errorf("a 500 then an answer: %+v %v after %d", m, err, calls.Load())
+	if !slices.Equal(waits, []time.Duration{time.Second, 2 * time.Second}) {
+		t.Errorf("waited %v", waits)
+	}
+
+	stopped, asked := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		refuse(w, http.StatusTooManyRequests, "ThrottlingException", "")
+	})
+
+	ctx, cancel := context.WithCancel(t.Context())
+	stopped.sleep = func(ctx context.Context, _ time.Duration) error {
+		cancel()
+
+		return sleepCtx(ctx, time.Hour)
+	}
+
+	if _, err := stopped.Get(ctx, testID); !errors.Is(err, context.Canceled) || asked.Load() != 1 {
+		t.Errorf("a cancelled wait: %v after %d", err, asked.Load())
 	}
 
 	r, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
@@ -315,8 +405,58 @@ func TestAThrottleIsAskedAgainAndARedirectIsRefused(t *testing.T) {
 	}
 }
 
-// AN ANSWER NOT IN LAMBDA'S SHAPE IS COULD-NOT-TELL, never a MicroVM: above all an
-// endpoint elsewhere, since a token is sent there.
+// THE CLIENT'S OWN TIMEOUT IS A DEADLINE, said as one, and not asked again.
+func TestTheClientsTimeoutIsADeadline(t *testing.T) {
+	t.Parallel()
+
+	var n atomic.Int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		n.Add(1)
+		<-r.Context().Done()
+	}))
+	t.Cleanup(srv.Close)
+
+	hc := srv.Client()
+	hc.Timeout = 50 * time.Millisecond
+
+	c := New("us-west-2", srv.URL, awscreds.Static(awssig.Credentials{AccessKeyID: "AKID", SecretAccessKey: "s"}), hc)
+
+	if _, err := c.Get(t.Context(), testID); !errors.Is(err, context.DeadlineExceeded) || n.Load() != 1 {
+		t.Errorf("%v after %d", err, n.Load())
+	}
+}
+
+// AN ANSWER IS READ ON ITS ID AND ITS STATE: a MicroVM whose answer leaves out what its
+// state does not need is still read, since TERMINATED is the one proof it is gone.
+func TestAnAnswerIsReadOnItsIDAndState(t *testing.T) {
+	t.Parallel()
+
+	sparse := `{"microvmId":"` + testID + `","state":"TERMINATED","endpoint":null,"startedAt":null,` +
+		`"maximumDurationInSeconds":null,"imageArn":null,"imageVersion":null,"terminatedAt":null,"stateReason":null}`
+
+	c, _ := newTestClient(t, answering(sparse))
+
+	m, err := c.Get(t.Context(), testID)
+	if err != nil || m != (MicroVM{ID: testID, State: StateTerminated}) {
+		t.Errorf("a sparse TERMINATED answer: %+v %v", m, err)
+	}
+
+	long, _ := newTestClient(t, answering(strings.Replace(recorded, `"Success."`, `"`+strings.Repeat("r", 300)+`"`, 1)))
+
+	if m, err := long.Get(t.Context(), testID); err != nil || m.StateReason != strings.Repeat("r", 256)+"..." {
+		t.Errorf("a long reason: %q %v", m.StateReason, err)
+	}
+
+	ctl, _ := newTestClient(t, answering(strings.Replace(recorded, `"Success."`, `"line\nbreak\u0000\u007f"`, 1)))
+
+	if m, err := ctl.Get(t.Context(), testID); err != nil || m.StateReason != "line break  " {
+		t.Errorf("a reason with control characters: %q %v", m.StateReason, err)
+	}
+}
+
+// A FIELD THAT IS THERE IS HELD TO LAMBDA'S SHAPE, and an answer with one outside it is
+// could-not-tell: above all an endpoint elsewhere, since a token is sent there.
 func TestAnAnswerNotInLambdasShapeIsRefused(t *testing.T) {
 	t.Parallel()
 
@@ -325,43 +465,62 @@ func TestAnAnswerNotInLambdasShapeIsRefused(t *testing.T) {
 		"another region":        strings.Replace(recorded, "lambda-microvm.us-west-2", "lambda-microvm.us-east-1", 1),
 		"an endpoint elsewhere": strings.Replace(recorded, testEndpoint, "attacker.example", 1),
 		"an endpoint suffixed":  strings.Replace(recorded, testEndpoint, testEndpoint+".attacker.example", 1),
-		"no endpoint":           strings.Replace(recorded, `"endpoint":"`+testEndpoint+`",`, "", 1),
+		"an endpoint prefixed":  strings.Replace(recorded, testEndpoint, "attacker.example."+testEndpoint, 1),
 		"an unknown state":      strings.Replace(recorded, `"TERMINATED"`, `"ZOMBIE"`, 1),
+		"no state":              strings.Replace(recorded, `"state":"TERMINATED",`, "", 1),
 		"another id":            strings.Replace(recorded, testID, "microvm-00000000-0000-0000-0000-000000000000", 1),
 		"a malformed id":        strings.Replace(recorded, testID, "i-0123", 1),
-		"no start":              strings.Replace(recorded, `"startedAt":1.796718627299E9,`, "", 1),
-		"no maximum":            strings.Replace(recorded, `"maximumDurationInSeconds":900,`, "", 1),
+		"a start of zero":       strings.Replace(recorded, `"startedAt":1.796718627299E9`, `"startedAt":0`, 1),
+		"an end of zero":        strings.Replace(recorded, `"terminatedAt":1.796718631957E9`, `"terminatedAt":0`, 1),
+		"a maximum of zero":     strings.Replace(recorded, `"maximumDurationInSeconds":900`, `"maximumDurationInSeconds":0`, 1),
 		"a maximum past 8 h":    strings.Replace(recorded, `"maximumDurationInSeconds":900`, `"maximumDurationInSeconds":28801`, 1),
 		"an image elsewhere":    strings.Replace(recorded, testImage, "arn:aws:s3:::bucket", 1),
-		"no version":            strings.Replace(recorded, `"imageVersion":"3.0",`, "", 1),
+		"an image prefixed":     strings.Replace(recorded, testImage, "x"+testImage, 1),
+		"a spaced version":      strings.Replace(recorded, `"imageVersion":"3.0"`, `"imageVersion":"3 .0"`, 1),
+		"a long version":        strings.Replace(recorded, `"imageVersion":"3.0"`, `"imageVersion":"`+strings.Repeat("3", 2049)+`"`, 1),
 	} {
-		c, _ := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
-			_, _ = io.WriteString(w, answer) //nolint:errcheck // the client's answer is the assertion
-		})
+		c, _ := newTestClient(t, answering(answer))
 
 		if m, err := c.Get(t.Context(), testID); !errors.Is(err, ErrBadAnswer) {
 			t.Errorf("%s: %+v %v", name, m, err)
 		}
 	}
 
-	c, _ := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, strings.Replace(recorded, `"Success."`, `"line\nbreak\u0000"`, 1)) //nolint:errcheck // the client's answer is the assertion
-	})
+	huge, _ := newTestClient(t, answering(`{"microvmId":"`+testID+`","pad":"`+strings.Repeat("p", maxBody)+`"}`))
 
-	if m, err := c.Get(t.Context(), testID); err != nil || m.StateReason != "line break " {
-		t.Errorf("a reason with control characters: %q %v", m.StateReason, err)
+	if _, err := huge.Get(t.Context(), testID); err == nil || !strings.Contains(err.Error(), "over 1048576 bytes") {
+		t.Errorf("an answer over the bound: %v", err)
 	}
 }
 
-func item(id string) string {
-	return `{"imageArn":"` + testImage + `","imageVersion":"3.0","microvmId":"` + id +
+// A RUN'S ANSWER REFUSED FOR ITS SHAPE KEEPS THE ID IT NAMED: the run may be there.
+func TestARefusedRunAnswerKeepsItsID(t *testing.T) {
+	t.Parallel()
+
+	c, _ := newTestClient(t, answering(strings.Replace(recorded, testEndpoint, "attacker.example", 1)))
+
+	if m, err := c.Run(t.Context(), goodRun()); !errors.Is(err, ErrBadAnswer) || m != (MicroVM{ID: testID}) {
+		t.Errorf("%+v %v", m, err)
+	}
+
+	bad, _ := newTestClient(t, answering(strings.Replace(recorded, testID, "i-0123", 1)))
+
+	if m, err := bad.Run(t.Context(), goodRun()); !errors.Is(err, ErrBadAnswer) || m != (MicroVM{}) {
+		t.Errorf("an answer with no id: %+v %v", m, err)
+	}
+}
+
+func item(id string) string { return itemOf(id, testImage, "3.0") }
+
+func itemOf(id, image, version string) string {
+	return `{"imageArn":"` + image + `","imageVersion":"` + version + `","microvmId":"` + id +
 		`","peerGroupId":null,"startedAt":1.796718627299E9,"state":"RUNNING"}`
 }
 
 func idAt(i int) string { return fmt.Sprintf("microvm-%08x-0000-0000-0000-000000000000", i) }
 
-// A LISTING IS EVERY PAGE OR AN ERROR, never a short answer.
-func TestAListingIsEveryPageOrAnError(t *testing.T) {
+// A LISTING IS EVERY PAGE OF THE ONE IMAGE VERSION IT ASKED FOR.
+func TestAListingIsEveryPageOfItsImageVersion(t *testing.T) {
 	t.Parallel()
 
 	c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
@@ -390,7 +549,7 @@ func TestAListingIsEveryPageOrAnError(t *testing.T) {
 	for _, m := range all {
 		ids = append(ids, m.ID)
 
-		if m.Endpoint != "" || m.State != StateRunning {
+		if m.Endpoint != "" || m.State != StateRunning || m.ImageARN != testImage || m.ImageVersion != "3.0" {
 			t.Errorf("listed %+v", m)
 		}
 	}
@@ -398,21 +557,68 @@ func TestAListingIsEveryPageOrAnError(t *testing.T) {
 	if !slices.Equal(ids, []string{idAt(1), idAt(2), idAt(3)}) {
 		t.Errorf("listed %v", ids)
 	}
+}
 
-	for name, page := range map[string]func(token string) string{
-		"no items":           func(string) string { return `{"nextToken":null}` },
-		"a token repeated":   func(string) string { return `{"items":[],"nextToken":"same"}` },
-		"an id twice":        func(string) string { return `{"items":[` + item(idAt(1)) + `,` + item(idAt(1)) + `]}` },
-		"a bad item":         func(string) string { return `{"items":[` + item("i-0123") + `]}` },
-		"past the last page": func(tok string) string { return `{"items":[],"nextToken":"n` + tok + `"}` },
+// A LISTING IS NEVER SHORT: an item of another image or version, a page past its size,
+// an id twice, a page token again or a refused page is an error, never what was read.
+func TestAListingIsEveryPageOrAnError(t *testing.T) {
+	t.Parallel()
+
+	fifty := make([]string, 51)
+	for i := range fifty {
+		fifty[i] = item(idAt(i))
+	}
+
+	for _, tc := range []struct {
+		name  string
+		page  func(token string) string
+		want  error
+		asked int32
+	}{
+		{name: "no items", page: func(string) string { return `{"nextToken":null}` }, want: ErrBadAnswer, asked: 1},
+		{name: "a page of 51", page: func(string) string { return `{"items":[` + strings.Join(fifty, ",") + `]}` },
+			want: ErrBadAnswer, asked: 1},
+		{name: "another version", page: func(string) string { return `{"items":[` + itemOf(idAt(1), testImage, "4.0") + `]}` },
+			want: ErrBadAnswer, asked: 1},
+		{name: "another image", page: func(string) string {
+			return `{"items":[` + itemOf(idAt(1), strings.Replace(testImage, "billet-browser", "other", 1), "3.0") + `]}`
+		}, want: ErrBadAnswer, asked: 1},
+		{name: "an item with no image", page: func(string) string {
+			return `{"items":[{"microvmId":"` + idAt(1) + `","state":"RUNNING"}]}`
+		}, want: ErrBadAnswer, asked: 1},
+		{name: "an id twice", page: func(string) string { return `{"items":[` + item(idAt(1)) + `,` + item(idAt(1)) + `]}` },
+			want: ErrBadAnswer, asked: 1},
+		{name: "a bad item", page: func(string) string { return `{"items":[` + item("i-0123") + `]}` },
+			want: ErrBadAnswer, asked: 1},
+		{name: "a token repeated", page: func(string) string { return `{"items":[],"nextToken":"same"}` },
+			want: ErrBadAnswer, asked: 2},
+		{name: "a token cycle", page: func(tok string) string {
+			next := map[string]string{"": "a", "a": "b", "b": "a"}[tok]
+
+			return `{"items":[],"nextToken":"` + next + `"}`
+		}, want: ErrBadAnswer, asked: 3},
 	} {
-		c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
-			_, _ = io.WriteString(w, page(r.URL.Query().Get("nextToken"))) //nolint:errcheck // the answer is the assertion
-		})
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 
-		if all, err := c.List(t.Context(), testImage, "3.0"); err == nil {
-			t.Errorf("%s: listed %d", name, len(all))
-		}
+			c, n := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.WriteString(w, tc.page(r.URL.Query().Get("nextToken"))) //nolint:errcheck // the answer is the assertion
+			})
+
+			if all, err := c.List(t.Context(), testImage, "3.0"); !errors.Is(err, tc.want) || all != nil ||
+				n.Load() != tc.asked {
+				t.Errorf("listed %d: %v after %d", len(all), err, n.Load())
+			}
+		})
+	}
+
+	endless, n := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"items":[],"nextToken":"n`+r.URL.Query().Get("nextToken")+`"}`) //nolint:errcheck // the answer is the assertion
+	})
+
+	if all, err := endless.List(t.Context(), testImage, "3.0"); err == nil ||
+		!strings.Contains(err.Error(), "past 200 pages") || all != nil || n.Load() != maxPages {
+		t.Errorf("an endless listing: %d %v after %d", len(all), err, n.Load())
 	}
 
 	failing, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
@@ -427,6 +633,19 @@ func TestAListingIsEveryPageOrAnError(t *testing.T) {
 
 	if all, err := failing.List(t.Context(), testImage, "3.0"); !errors.Is(err, ErrAccessDenied) || all != nil {
 		t.Errorf("a refused second page: %v %v", all, err)
+	}
+
+	unasked, asked := newTestClient(t, answering(`{"items":[]}`))
+
+	for _, args := range [][2]string{{"billet-browser", "3.0"}, {"x" + testImage, "3.0"}, {testImage, ""},
+		{testImage, "3 .0"}} {
+		if _, err := unasked.List(t.Context(), args[0], args[1]); err == nil {
+			t.Errorf("List(%q, %q) was asked", args[0], args[1])
+		}
+	}
+
+	if asked.Load() != 0 {
+		t.Errorf("%d listings were sent", asked.Load())
 	}
 }
 
@@ -447,7 +666,7 @@ func TestTerminateDeletesTheMicroVM(t *testing.T) {
 	}
 }
 
-// A TOKEN IS FOR ONE PORT, AND IT IS NEVER RENDERED.
+// A TOKEN IS FOR ONE PORT, FOR AT MOST A MICROVM'S LIFE, AND IT IS NEVER RENDERED.
 func TestATokenIsForOnePortAndRedactsItself(t *testing.T) {
 	t.Parallel()
 
@@ -472,8 +691,7 @@ func TestATokenIsForOnePortAndRedactsItself(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got := mustJSON(t, sent)
-	if string(got) != `{"allowedPorts":[{"port":8443}],"expirationInMinutes":10}` {
+	if got := string(mustJSON(t, sent)); got != `{"allowedPorts":[{"port":8443}],"expirationInMinutes":10}` {
 		t.Errorf("sent %s", got)
 	}
 
@@ -481,23 +699,36 @@ func TestATokenIsForOnePortAndRedactsItself(t *testing.T) {
 		t.Errorf("revealed %q in %q", tok.Reveal(), tok.Header())
 	}
 
+	for _, verb := range append(slices.Clone(verbs), "%q", "%x") {
+		if rendered := fmt.Sprintf(verb, tok); rendered != "[redacted]" {
+			t.Errorf("%s rendered %q", verb, rendered)
+		}
+	}
+
+	if got := fmt.Sprintf("%v", struct{ T Token }{tok}); got != "{[redacted]}" {
+		t.Errorf("rendered in a struct %q", got)
+	}
+
+	if got := string(mustJSON(t, struct{ T Token }{tok})); got != `{"T":"[redacted]"}` {
+		t.Errorf("marshalled %s", got)
+	}
+
 	var logged bytes.Buffer
 
 	slog.New(slog.NewJSONHandler(&logged, nil)).Info("t", "token", tok)
 
-	asJSON := mustJSON(t, struct{ T Token }{tok})
+	if !strings.Contains(logged.String(), `"token":"[redacted]"`) {
+		t.Errorf("logged %s", logged.String())
+	}
 
-	for _, rendered := range []string{fmt.Sprintf("%v %+v %#v %s %q", tok, tok, tok, tok, tok),
-		fmt.Sprintf("%v", struct{ T Token }{tok}), logged.String(), string(asJSON)} {
-		if strings.Contains(rendered, "secret-token") {
-			t.Errorf("rendered %q", rendered)
-		}
+	if _, err := c.AuthToken(t.Context(), testID, 8443, MaxDuration); err != nil {
+		t.Errorf("a token for a MicroVM's whole life: %v", err)
 	}
 
 	for _, bad := range []struct {
 		port int
 		ttl  time.Duration
-	}{{0, time.Hour}, {65536, time.Hour}, {8080, 0}, {8080, 90 * time.Second}} {
+	}{{0, time.Hour}, {65536, time.Hour}, {8080, 0}, {8080, 90 * time.Second}, {8080, MaxDuration + time.Minute}} {
 		if _, err := c.AuthToken(t.Context(), testID, bad.port, bad.ttl); err == nil {
 			t.Errorf("a token for port %d for %s was asked", bad.port, bad.ttl)
 		}
@@ -508,10 +739,10 @@ func TestATokenIsForOnePortAndRedactsItself(t *testing.T) {
 		"another header":   `{"authToken":{"Authorization":"x"}}`,
 		"a token spaced":   `{"authToken":{"X-aws-proxy-auth":"a b"}}`,
 		"a token newlined": `{"authToken":{"X-aws-proxy-auth":"a\r\nX-Evil: 1"}}`,
+		"a token with DEL": `{"authToken":{"X-aws-proxy-auth":"a\u007fb"}}`,
+		"a token too long": `{"authToken":{"X-aws-proxy-auth":"` + strings.Repeat("t", 8193) + `"}}`,
 	} {
-		c, _ := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
-			_, _ = io.WriteString(w, answer) //nolint:errcheck // the answer is the assertion
-		})
+		c, _ := newTestClient(t, answering(answer))
 
 		if _, err := c.AuthToken(t.Context(), testID, 8080, time.Hour); !errors.Is(err, ErrBadAnswer) {
 			t.Errorf("%s: %v", name, err)
@@ -521,21 +752,14 @@ func TestATokenIsForOnePortAndRedactsItself(t *testing.T) {
 
 // THE GRANT IS WHAT IS CALLED, AND NEVER A SUSPEND OR A RESUME: no spare is offered, so
 // a node is never the one that suspends a session.
-func TestTheActionsAreWhatIsCalledAndNeverASuspend(t *testing.T) {
+func TestTheActionsAreWhatIsCalled(t *testing.T) {
 	t.Parallel()
 
-	got := IAMActions()
 	want := []string{"lambda:RunMicrovm", "lambda:GetMicrovm", "lambda:ListMicrovms", "lambda:TerminateMicrovm",
 		"lambda:CreateMicrovmAuthToken"}
 
-	if !slices.Equal(got, want) {
+	if got := IAMActions(); !slices.Equal(got, want) {
 		t.Errorf("IAMActions() = %v", got)
-	}
-
-	for _, a := range got {
-		if strings.Contains(a, "Suspend") || strings.Contains(a, "Resume") {
-			t.Errorf("%s is granted", a)
-		}
 	}
 
 	if Endpoint("us-west-2") != "https://lambda.us-west-2.amazonaws.com" {
@@ -543,15 +767,26 @@ func TestTheActionsAreWhatIsCalledAndNeverASuspend(t *testing.T) {
 	}
 }
 
-// THE CLIENT NEVER RENDERS ITS CREDENTIALS.
+// THE CLIENT RENDERS ONLY ITS ENDPOINT, never its credentials.
 func TestTheClientRendersOnlyItsEndpoint(t *testing.T) {
 	t.Parallel()
 
 	c := New("us-west-2", "", awscreds.Static(awssig.Credentials{AccessKeyID: "AKID", SecretAccessKey: "caller-secret"}), nil)
+	want := "awsmicrovm.Client{endpoint=https://lambda.us-west-2.amazonaws.com}"
 
-	for _, s := range []string{fmt.Sprintf("%v %#v %+v", c, c, *c)} {
-		if strings.Contains(s, "caller-secret") || !strings.Contains(s, "lambda.us-west-2.amazonaws.com") {
-			t.Errorf("rendered %q", s)
+	for _, verb := range verbs {
+		for _, v := range []any{c, *c} {
+			if rendered := fmt.Sprintf(verb, v); rendered != want {
+				t.Errorf("%s rendered %q", verb, rendered)
+			}
 		}
+	}
+
+	var logged bytes.Buffer
+
+	slog.New(slog.NewJSONHandler(&logged, nil)).Info("c", "client", *c)
+
+	if !strings.Contains(logged.String(), `"client":"`+want+`"`) {
+		t.Errorf("logged %s", logged.String())
 	}
 }
