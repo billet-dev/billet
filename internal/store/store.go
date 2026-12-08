@@ -47,6 +47,30 @@ type Volume struct {
 	// remotely attached volume. A host-mapped backend verifies the device itself;
 	// a remote EBS backend has no block path on the orchestrator and requires this.
 	Filesystem Filesystem
+	// Source is the key whose Generation a CloneAs cloned, whose active lease protects
+	// it, when that is not Key, the key the volume is snapshotted and published under
+	// (#1720). Empty for a volume of its own key's.
+	Source string
+}
+
+// LeaseKey is the key whose active lease protects the volume's generation: Source,
+// where a CloneAs cloned another key's, else Key.
+func (v Volume) LeaseKey() string {
+	if v.Source != "" {
+		return v.Source
+	}
+
+	return v.Key
+}
+
+// CrossKeyCloner clones one key's generation into a writable volume of another key
+// (#1720): a pull request's first job reads its base's or the default branch's
+// generation and publishes under its own ref. The volume's Key is target, its Source
+// source and its Generation source's generation cloned, which its active lease, held
+// under source, keeps from eviction until the volume is snapshotted or discarded.
+// Optional: a store without it starts a ref cold.
+type CrossKeyCloner interface {
+	CloneAs(ctx context.Context, source, generation, target string) (Volume, error)
 }
 
 // ActiveLease prevents eviction while a job can still read a generation.

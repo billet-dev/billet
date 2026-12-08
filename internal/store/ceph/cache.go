@@ -1360,6 +1360,28 @@ func (c *Client) Clone(
 	}, nil
 }
 
+// CloneAs clones source's generation (its newest where generation is empty) into a
+// writable volume published under target (#1720): Clone's, its active lease held under
+// source, which a candidate of it, recorded under target's key, does not need.
+func (c *Client) CloneAs(ctx context.Context, source, generation, target string) (storecontract.Volume, error) {
+	if err := checkCacheKey(target); err != nil {
+		return storecontract.Volume{}, err
+	}
+
+	if source == target {
+		return storecontract.Volume{}, fmt.Errorf("ceph: a cross-key clone of %q into itself is a Clone", source)
+	}
+
+	volume, err := c.Clone(ctx, source, generation)
+	if err != nil {
+		return storecontract.Volume{}, err
+	}
+
+	volume.Key, volume.Source = target, source
+
+	return volume, nil
+}
+
 func (c *Client) cleanupCloneFailure(
 	ctx context.Context,
 	leaseID, handle string,
@@ -1405,7 +1427,7 @@ func (c *Client) RenewActive(
 			return err
 		}
 
-		if !ok || active.Key != volume.Key || active.Generation != volume.Generation {
+		if !ok || active.Key != volume.LeaseKey() || active.Generation != volume.Generation {
 			return fmt.Errorf("%w: active cache lease no longer names this volume", storecontract.ErrConflict)
 		}
 

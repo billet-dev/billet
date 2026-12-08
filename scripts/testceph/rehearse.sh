@@ -72,6 +72,10 @@ if echo "$meta" | grep '\.g1"' >/dev/null; then echo "g1's metadata is left"; ex
 echo "== the same generation again"
 bash "$D/testceph-import.sh" src g2 || exit 1
 
+echo "== an unprotected snapshot clones, as clone v2 lets it"
+$T clone "$TC_IMAGES/src@g2" "$TC_CACHE/clone-v2-check" || { echo "an unprotected snapshot did not clone"; exit 1; }
+$T rm --no-progress "$TC_CACHE/clone-v2-check"
+
 echo "== the two images hold the same bytes at g2"
 a=$($T export --no-progress standin/src@g2 - | sha256sum) || { echo "export standin failed"; exit 1; }
 b=$($T export --no-progress "$TC_IMAGES/src@g2" - | sha256sum) || { echo "export the test image failed"; exit 1; }

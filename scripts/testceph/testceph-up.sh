@@ -78,6 +78,13 @@ done
 [ "$mon" = 1 ] || { echo "the monitor does not answer within a minute" >&2; exit 1; }
 tc_ceph mon enable-msgr2 >/dev/null 2>&1 || true
 
+# CLONE V2, as production's floor gives it: billet clones unprotected snapshots and an
+# origin reads a reaped one through the trash, which clone v1 refuses ("parent snapshot
+# must be protected", measured on this cluster's first bring-up, 2026-12-08).
+tc_ceph osd set-require-min-compat-client mimic >/dev/null
+[ "$(tc_ceph osd get-require-min-compat-client)" = mimic ] ||
+	{ echo "the cluster's client floor is not mimic, so its clones would be v1" >&2; exit 1; }
+
 tc_ceph auth get-or-create mgr.x mon 'allow profile mgr' osd 'allow *' mds 'allow *' -o /var/lib/ceph/mgr/ceph-x/keyring
 tc_daemon mgr ceph-mgr -f -i x
 

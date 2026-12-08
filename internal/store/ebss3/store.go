@@ -582,7 +582,7 @@ func (s Store) Snapshot(
 		return storecontract.Candidate{}, err
 	}
 	if volume.Lease.ID != "" {
-		if err := s.dropActive(ctx, volume.Key, volume.Lease.ID); err != nil {
+		if err := s.dropActive(ctx, volume.LeaseKey(), volume.Lease.ID); err != nil {
 			return storecontract.Candidate{}, err
 		}
 	}
@@ -801,7 +801,7 @@ func (s Store) RenewActive(
 		return errors.New("ebs-s3: an active cache renewal needs an identity and a future expiry")
 	}
 
-	return s.mutate(ctx, volume.Key, func(state *keyState) error {
+	return s.mutate(ctx, volume.LeaseKey(), func(state *keyState) error {
 		active, ok := state.Active[volume.Lease.ID]
 		if !ok || active.Generation != volume.Generation ||
 			(active.Volume != "" && active.Volume != volume.Handle) {
@@ -823,10 +823,10 @@ func (s Store) Discard(ctx context.Context, volume storecontract.Volume) error {
 	if !strings.HasPrefix(volume.Handle, "vol-") {
 		return errors.New("ebs-s3: refusing to discard something that is not an EBS volume")
 	}
-	if err := checkKey(volume.Key); err != nil {
+	if err := checkKey(volume.LeaseKey()); err != nil {
 		return err
 	}
-	if err := s.ensureState(ctx, volume.Key); err != nil {
+	if err := s.ensureState(ctx, volume.LeaseKey()); err != nil {
 		return err
 	}
 	if s.local() {
@@ -841,7 +841,29 @@ func (s Store) Discard(ctx context.Context, volume storecontract.Volume) error {
 		return nil
 	}
 
-	return s.dropActive(ctx, volume.Key, volume.Lease.ID)
+	return s.dropActive(ctx, volume.LeaseKey(), volume.Lease.ID)
+}
+
+// CloneAs clones source's generation (its newest where generation is empty) into a
+// writable volume published under target (#1720): Clone's, its active lease held in
+// source's state, which a candidate of it, recorded in target's, does not need.
+func (s Store) CloneAs(ctx context.Context, source, generation, target string) (storecontract.Volume, error) {
+	if err := checkKey(target); err != nil {
+		return storecontract.Volume{}, err
+	}
+
+	if source == target {
+		return storecontract.Volume{}, fmt.Errorf("ebs-s3: a cross-key clone of %q into itself is a Clone", source)
+	}
+
+	volume, err := s.Clone(ctx, source, generation)
+	if err != nil {
+		return storecontract.Volume{}, err
+	}
+
+	volume.Key, volume.Source = target, source
+
+	return volume, nil
 }
 
 func (s Store) dropActive(ctx context.Context, key, leaseID string) error {
