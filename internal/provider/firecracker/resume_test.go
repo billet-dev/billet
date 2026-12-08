@@ -701,12 +701,25 @@ func TestAResumeGivesItsGuestItsHomeBeforeItWakes(t *testing.T) {
 	r := newResumeHarness(t, func(res *resources) { res.MountedHome = held })
 
 	pushedAtWake := -1
+	openedAtWake := false
 
 	r.guest.mu.Lock()
 	r.guest.onWake = func() {
 		r.receiver.mu.Lock()
 		pushedAtWake = len(r.receiver.homes)
 		r.receiver.mu.Unlock()
+
+		// ITS WAY OUT IS OPEN FOR THE PUSHES BEFORE THE WAKE, its home reached through it, though
+		// it is recorded released only once woken: the rules last put in force in its namespace
+		// open it, over a record that says so.
+		r.wsHost.mu.Lock()
+		scripts := slices.Clone(r.wsHost.insideScripts)
+		r.wsHost.mu.Unlock()
+
+		if res, err := resourcesOf(r.p.jailFor(theResumed)); err == nil && !res.Released && resumeOpened(res) &&
+			len(scripts) > 0 && wayOut(scripts[len(scripts)-1]) {
+			openedAtWake = true
+		}
 	}
 	r.guest.mu.Unlock()
 
@@ -722,6 +735,11 @@ func TestAResumeGivesItsGuestItsHomeBeforeItWakes(t *testing.T) {
 
 	if pushedAtWake != 1 {
 		t.Errorf("the guest was woken with %d homes pushed, want its own pushed before", pushedAtWake)
+	}
+
+	if !openedAtWake {
+		t.Error("the guest was given its home with its namespace's way out not open, or not recorded opened " +
+			"for its resume")
 	}
 
 	if res, err := resourcesOf(r.p.jailFor(theResumed)); err != nil || res.MountedHome != mountedHomeOf(home) {

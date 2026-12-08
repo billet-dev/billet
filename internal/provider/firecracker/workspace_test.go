@@ -525,6 +525,7 @@ func workspaceHarness(t *testing.T, opts ...egress.Option) (*harness, *workspace
 
 	w := &workspaceHost{aliases: map[string]string{}, kernel: k}
 	ns := &fakeNS{path: "/proc/4242/fd/9"}
+	h.wsHost = w
 
 	k.onScript = func(script string) {
 		if strings.Contains(script, "add chain inet billet_egress_routed job_"+theInstance) {
@@ -1152,6 +1153,49 @@ func TestAForkReachesNothingBeyondItsNamespaceUntilReleased(t *testing.T) {
 		t.Errorf("the namespace's rules were applied %d times, the first open %t, the last open %t; want held, "+
 			"then open", len(scripts), len(scripts) > 0 && wayOut(scripts[0]),
 			len(scripts) > 0 && wayOut(scripts[len(scripts)-1]))
+	}
+}
+
+// A RESUME'S NAMESPACE IS OPENED FOR WHAT IT HANDS ITS GUEST BEFORE ITS WAKE, AND ONLY ONCE IT
+// RECORDS SO (#514): its rules are held until its record says released, which a resume says only once
+// woken, or opened, which it records before it pushes its guest's home, reached through its way out.
+func TestAResumesNamespaceIsOpenedOnlyOnceItsRecordSaysSo(t *testing.T) {
+	t.Parallel()
+
+	h, wsHost, _ := workspaceHarness(t)
+	want := publishWorkspaceGolden(t, h)
+
+	if _, err := restoreWorkspace(t, h, aWorkspaceSpec(t), want); err != nil {
+		t.Fatalf("Restore: %v", err)
+	}
+
+	j, res, n, err := h.p.workspaceJail(theInstance)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	args := []string{"--net=" + h.p.workspaces.get(theInstance).ns.Path(), "--"}
+
+	for _, tc := range []struct {
+		name   string
+		opened bool
+	}{{"a resume not yet opened", false}, {"a resume opened for its deliveries", true}} {
+		resuming := res
+		resuming.Released = false
+		resuming.ResumedFrom = &resumedRecord{Workspace: theWorkspaceID, Generation: theNextGeneration,
+			Opened: tc.opened}
+
+		if err := h.p.applyNamespaceRules(t.Context(), j, resuming, n, args); err != nil {
+			t.Fatalf("%s: apply its rules: %v", tc.name, err)
+		}
+
+		wsHost.mu.Lock()
+		last := wsHost.insideScripts[len(wsHost.insideScripts)-1]
+		wsHost.mu.Unlock()
+
+		if wayOut(last) != tc.opened {
+			t.Errorf("%s: its rules open a way out %t, want %t", tc.name, wayOut(last), tc.opened)
+		}
 	}
 }
 
