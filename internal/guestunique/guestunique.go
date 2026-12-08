@@ -44,7 +44,7 @@ const (
 	// RNG on a fork: random.c's add_vmfork_randomness, measured on the 6.1.155 guest
 	// kernel on ubuntu-01 on 2026-12-01 as the first record after the hold's, in every
 	// fork.
-	reseedMessage = "random: crng reseeded due to virtual machine fork"
+	reseedMessage = kmsg.ForkReseed
 	// reseedWait bounds waiting for that record. The notification arrives as the VMM
 	// resumes, before the node can even connect, so this only covers a log read racing
 	// the kernel.
