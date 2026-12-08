@@ -50,7 +50,41 @@ type Attachment struct {
 	// recheck proves two people through GitHub rather than one, so it holds two of the
 	// places every person's terminals share.
 	Shared bool
+	// Exited, when set, is told the guest's shell exited, before End, which the edge alone
+	// can say since it alone reads the frames: a job's terminal ends its VM's hold on it
+	// (ADR-038). It is not told of an exit read once forwarding had stopped for the
+	// authority, the binding or the edge, and is told of one whose client had gone.
+	Exited func()
 }
+
+// attachKind is what one attach route reaches: its source, the path value naming what it
+// opens, and its words for what it reached no longer being there.
+type attachKind struct {
+	source func(*Server) AttachSource
+	param  string
+	// moved is the 409 for a binding that ended while the terminal opened, unread the 503
+	// for a source that could not say why, and gone the close's reason for one that ended
+	// while it was open.
+	moved, unread, gone string
+	// recheckAtMost, when set, is the longest a terminal of this kind goes without being
+	// asked again, whatever the deployment's recheck.
+	recheckAtMost time.Duration
+}
+
+// jobAttachRecheck is the longest a job's terminal goes without being asked again: the SSH
+// gateway's own, so a terminal reached through either way in is held to the one rule.
+const jobAttachRecheck = 5 * time.Minute
+
+// The two kinds of terminal the edge opens: a workspace's (ADR-040), and a job's VM's for the
+// person who triggered its run (#533, ADR-038).
+var (
+	workspaceTerminal = attachKind{source: func(s *Server) AttachSource { return s.opts.Attach }, param: "id",
+		moved:  "the workspace moved while its terminal opened; try again",
+		unread: "the workspace could not be read; try again", gone: reasonMoved}
+	jobTerminal = attachKind{source: func(s *Server) AttachSource { return s.opts.JobAttach }, param: "lease",
+		moved: "the job's VM stopped while its terminal opened", unread: "the job could not be read; try again",
+		gone: reasonJobGone, recheckAtMost: jobAttachRecheck}
+)
 
 // The attach bounds: the attaches one person holds open, and every person's, taken
 // before anything is read.
@@ -90,6 +124,17 @@ func attachRecheckEvery(recheck time.Duration, shared bool) time.Duration {
 	return recheck
 }
 
+// recheckEvery is how often a terminal of this kind is asked again: attachRecheckEvery's, and
+// never less often than recheckAtMost where it is set.
+func (k attachKind) recheckEvery(recheck time.Duration, shared bool) time.Duration {
+	every := attachRecheckEvery(recheck, shared)
+	if k.recheckAtMost > 0 {
+		every = min(every, k.recheckAtMost)
+	}
+
+	return every
+}
+
 // WaitAttaches waits, until ctx ends, for every terminal being served to close: the
 // edge's stopping closes each with 1001, and a process that exits first would leave a
 // client no code.
@@ -113,6 +158,7 @@ const (
 	reasonExited    = "the shell exited"
 	reasonAuthEnded = "the authorisation ended"
 	reasonMoved     = "the workspace no longer runs where this terminal reached it"
+	reasonJobGone   = "the job's VM is no longer running"
 	reasonStopping  = "the control plane is stopping"
 	reasonRelayLost = "the relay to the workspace ended"
 	reasonNotAFrame = "a message that is not one frame this terminal reads"
@@ -157,9 +203,14 @@ func (s *Server) attachGate(next http.Handler) http.Handler {
 	})
 }
 
-// attach serves GET /api/v1/workspaces/{id}/attach, which attachGate and authenticated
-// have let through with its grant.
-func (s *Server) attach(w http.ResponseWriter, r *http.Request) {
+// attachTo serves an attach route of kind k, which attachGate and authenticated have let
+// through with its grant.
+func (s *Server) attachTo(k attachKind) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { s.attach(w, r, k) })
+}
+
+// attach serves GET /api/v1/workspaces/{id}/attach and GET /api/v1/jobs/{lease}/attach.
+func (s *Server) attach(w http.ResponseWriter, r *http.Request, k attachKind) {
 	grant, ok := webauth.GrantFrom(r.Context())
 	if !ok {
 		api.WriteError(w, http.StatusUnauthorized, api.CodeUnauthenticated, "this request was not authenticated")
@@ -176,7 +227,8 @@ func (s *Server) attach(w http.ResponseWriter, r *http.Request) {
 	}
 	defer release()
 
-	id := r.PathValue("id")
+	id := r.PathValue(k.param)
+	source := k.source(s)
 
 	// A SECOND PLACE, taken before the terminal opens where one is free, in case it is a
 	// collaborator's: its rechecks ask GitHub about the owner and the collaborator both,
@@ -196,7 +248,7 @@ func (s *Server) attach(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
-	att, refused := s.opts.Attach.Open(r.Context(), grant, id)
+	att, refused := source.Open(r.Context(), grant, id)
 	if refused != nil {
 		// A GRANT THAT ENDED WHILE THE TERMINAL OPENED is why it was refused, whatever the
 		// open that it cancelled answered, and so is the proxy's token the request came
@@ -228,8 +280,8 @@ func (s *Server) attach(w http.ResponseWriter, r *http.Request) {
 		// WHY THE BINDING ENDED, as the source answers it within its bound: a ledger that
 		// could not tell is 503, a workspace that stopped 409, and moved otherwise; and a
 		// grant that ended meanwhile is why, whatever the source said.
-		refused := s.askWithin(r.Context(), func(ctx context.Context) *api.Refusal {
-			return s.opts.Attach.Recheck(ctx, grant, id)
+		refused := s.askWithin(r.Context(), k, func(ctx context.Context) *api.Refusal {
+			return source.Recheck(ctx, grant, id)
 		})
 
 		switch {
@@ -238,7 +290,7 @@ func (s *Server) attach(w http.ResponseWriter, r *http.Request) {
 		case refused != nil:
 			api.WriteError(w, refused.Status, refused.Code, refused.Message)
 		default:
-			api.WriteError(w, http.StatusConflict, api.CodeConflict, "the workspace moved while its terminal opened; try again")
+			api.WriteError(w, http.StatusConflict, api.CodeConflict, k.moved)
 		}
 
 		return
@@ -280,7 +332,7 @@ func (s *Server) attach(w http.ResponseWriter, r *http.Request) {
 	}
 
 	session, _ := s.cookies.SessionToken(r)
-	s.relayAttach(r.Context(), conn, grant, session, id, att)
+	s.relayAttach(r.Context(), conn, grant, session, id, att, k)
 }
 
 // takeAttach holds a place for one more attach of g's person, by GitHub's numeric id,
@@ -344,7 +396,7 @@ const attachRecheckWait = 30 * time.Second
 // that says which (ADR-040), each cause asked in the order the ADR gives. session is the
 // session token the request was authenticated by, empty for a bearer token.
 func (s *Server) relayAttach(req context.Context, conn *websocket.Conn, g *webauth.Grant, session webauth.Secret,
-	id string, att *Attachment,
+	id string, att *Attachment, k attachKind,
 ) {
 	// THE AUTHORITY'S LIFE, the grant's and the binding's, which the rechecks run in and
 	// which the relay's own end does not end: a refusal that lands while the guest's last
@@ -411,6 +463,10 @@ func (s *Server) relayAttach(req context.Context, conn *websocket.Conn, g *webau
 				})
 				cancel()
 
+				if att.Exited != nil {
+					att.Exited()
+				}
+
 				last, stop := context.WithDeadline(wire, by)
 				_ = conn.WriteMessage(last, msg.Bytes()) //nolint:errcheck // the close that follows says how it ended
 
@@ -468,7 +524,7 @@ func (s *Server) relayAttach(req context.Context, conn *websocket.Conn, g *webau
 	wg.Go(func() {
 		// A TERMINAL ON A SHARE is asked again at least every five minutes, whatever the
 		// deployment's recheck, since it reaches the owner's sign-in and home for another.
-		tick := time.NewTicker(attachRecheckEvery(s.opts.Recheck, att.Shared))
+		tick := time.NewTicker(k.recheckEvery(s.opts.Recheck, att.Shared))
 		defer tick.Stop()
 
 		for {
@@ -478,7 +534,7 @@ func (s *Server) relayAttach(req context.Context, conn *websocket.Conn, g *webau
 			case <-tick.C:
 			}
 
-			moved, ended := s.recheckAttach(authority, g, session, id)
+			moved, ended := s.recheckAttach(authority, g, session, id, k)
 
 			// A RESULT THE AUTHORITY'S OWN END OUTRAN decides nothing: that end is asked
 			// first. One that lands after the relay ended is still heard, since the guest's
@@ -505,7 +561,7 @@ func (s *Server) relayAttach(req context.Context, conn *websocket.Conn, g *webau
 		end.set(func(e *attachEnd) { e.authEnded = true })
 	}
 
-	code, reason := s.attachClose(g, att, &end)
+	code, reason := s.attachClose(g, att, &end, k)
 	closeBy := time.Now().Add(s.closeWait())
 
 	end.set(func(e *attachEnd) { e.closeBy = closeBy })
@@ -538,7 +594,7 @@ func (s *Server) relayAttach(req context.Context, conn *websocket.Conn, g *webau
 			end.set(func(e *attachEnd) { e.authEnded = true })
 		}
 
-		code, reason = s.attachClose(g, att, &end)
+		code, reason = s.attachClose(g, att, &end, k)
 	}
 
 	// AN EXIT IS DELIVERED BEFORE THE CLOSE THAT FOLLOWS IT, both within the earlier of
@@ -612,7 +668,8 @@ func (s *Server) forwardingEnded(authority context.Context, g *webauth.Grant, at
 
 // askWithin is ask's answer within recheckWait, whether or not ask honours its context:
 // an answer at or past the bound is none, and none is could-not-tell (503).
-func (s *Server) askWithin(ctx context.Context, ask func(context.Context) *api.Refusal) *api.Refusal {
+func (s *Server) askWithin(ctx context.Context, k attachKind, ask func(context.Context) *api.Refusal,
+) *api.Refusal {
 	within, cancel := context.WithTimeout(ctx, s.attaches.recheckWait)
 	defer cancel()
 
@@ -620,8 +677,7 @@ func (s *Server) askWithin(ctx context.Context, ask func(context.Context) *api.R
 
 	go func() { got <- ask(within) }()
 
-	unknown := &api.Refusal{Status: http.StatusServiceUnavailable, Code: api.CodeUnavailable,
-		Message: "the workspace could not be read; try again"}
+	unknown := &api.Refusal{Status: http.StatusServiceUnavailable, Code: api.CodeUnavailable, Message: k.unread}
 
 	select {
 	case refused := <-got:
@@ -639,6 +695,7 @@ func (s *Server) askWithin(ctx context.Context, ask func(context.Context) *api.R
 // answering two causes: a workspace that no longer runs (moved), and everything else
 // that refuses, could-not-tell included (ended).
 func (s *Server) recheckAttach(ctx context.Context, g *webauth.Grant, session webauth.Secret, id string,
+	k attachKind,
 ) (bool, bool) {
 	check, cancel := context.WithTimeout(ctx, s.attaches.recheckWait)
 	defer cancel()
@@ -658,7 +715,7 @@ func (s *Server) recheckAttach(ctx context.Context, g *webauth.Grant, session we
 			}
 		}
 
-		refused := s.opts.Attach.Recheck(check, g, id)
+		refused := k.source(s).Recheck(check, g, id)
 
 		switch {
 		case refused == nil:
@@ -686,7 +743,7 @@ func (s *Server) recheckAttach(ctx context.Context, g *webauth.Grant, session we
 
 // attachClose is the code and reason a stream that ended is closed with, each cause
 // asked in ADR-040's order; 0 for a client that went away of its own accord.
-func (s *Server) attachClose(g *webauth.Grant, att *Attachment, end *attachEnd) (int, string) {
+func (s *Server) attachClose(g *webauth.Grant, att *Attachment, end *attachEnd, k attachKind) (int, string) {
 	end.mu.Lock()
 	defer end.mu.Unlock()
 
@@ -704,7 +761,7 @@ func (s *Server) attachClose(g *webauth.Grant, att *Attachment, end *attachEnd) 
 		// the workspace moving.
 		return websocket.CloseAuthorisationEnded, reasonAuthEnded
 	case end.moved || att.Life.Err() != nil:
-		return websocket.CloseMoved, reasonMoved
+		return websocket.CloseMoved, k.gone
 	case end.notFrame:
 		return websocket.CloseUnsupported, reasonNotAFrame
 	default:

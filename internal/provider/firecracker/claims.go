@@ -631,9 +631,12 @@ type resources struct {
 	// gives the root disk (releaseRoot).
 	Suspend     *suspendRecord `json:"suspend,omitempty"`
 	ResumedFrom *resumedRecord `json:"resumed_from,omitempty"`
-	// Scratch is the encrypted scratch a suspension's or a resume's files pass through, by its
-	// names, recorded before any part of it is made and removed by them once the VMM is gone.
-	Scratch *scratchRecord `json:"scratch,omitempty"`
+	// Scratch is the encrypted scratch a suspension's files pass through, and ResumeScratch the
+	// one a resume loaded its generation from, which its VMM maps its memory from for as long as
+	// it runs; each by its names, recorded before any part of it is made and removed by them once
+	// the VMM is gone.
+	Scratch       *scratchRecord `json:"scratch,omitempty"`
+	ResumeScratch *scratchRecord `json:"resume_scratch,omitempty"`
 }
 
 // pushedToken is a build token as its jail records it before it is pushed (#518).

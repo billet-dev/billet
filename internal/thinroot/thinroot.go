@@ -80,6 +80,10 @@ type Disk struct {
 	trimsMu sync.Mutex
 	trims   map[string]chan struct{}
 
+	// now is the clock the record of launches made in the store is dated by; nil is the
+	// host's. A test steers it to write the host role's fixtures (#1497).
+	now func() time.Time
+
 	// named is the pool as configured, unproved, which a disk without its pool reads
 	// only through Active (its table over the configured devices) and Observe, to
 	// tell whether the guests already on it lost writes; never to make anything.
@@ -1997,6 +2001,9 @@ func ReadFallback(dir string) (Fallback, bool, error) {
 // so the count and its start are never shown as fewer than they were.
 func (d *Disk) recordFallback(reason string) error {
 	now := time.Now().UTC()
+	if d.now != nil {
+		now = d.now().UTC()
+	}
 
 	f, ok, err := ReadFallback(d.dir)
 	if err != nil {

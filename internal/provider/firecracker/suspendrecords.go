@@ -64,7 +64,10 @@ func (s suspendRecord) check(res resources) error {
 type resumedRecord struct {
 	Workspace  string `json:"workspace"`
 	Generation string `json:"generation"`
-	Woken      bool   `json:"woken,omitempty"`
+	// Waking is its guest's wake asked, recorded before it is: past it the guest may have run its
+	// owner's work. Woken is the wake answered.
+	Waking bool `json:"waking,omitempty"`
+	Woken  bool `json:"woken,omitempty"`
 }
 
 // check refuses a record a resume would not write, or one of another workspace than res's.
@@ -135,6 +138,11 @@ func (p *Provider) releaseRoot(ctx context.Context, id string, res resources) er
 			return fmt.Errorf("firecracker: remove the suspension %s from workspace %s's checkout: %w", r.Generation,
 				r.Workspace, err)
 		}
+
+		// AND ITS SEALED FILES, which its guest, woken, never needs again.
+		if err := p.removeSealedFiles(r.Workspace, r.Generation); err != nil {
+			return err
+		}
 	}
 
 	if s := res.Suspend; s != nil {
@@ -191,16 +199,29 @@ func (p *Provider) releaseRoot(ctx context.Context, id string, res resources) er
 	return p.discardRootOf(ctx, id, res.RootStore)
 }
 
-// releaseScratch removes the scratch j's record names, by its names, once the VMM that had it
-// is proved gone; nothing recorded is nothing to do.
-func (p *Provider) releaseScratch(ctx context.Context, id string, res resources) error {
-	if res.Scratch == nil {
-		return nil
+// releaseScratch removes the scratches j's record names, a suspension's and a resume's, by
+// their names, once the VMM that had them is proved gone; nothing recorded is nothing to do. A
+// resume's is judged against j, the jail found, which an earlier VMM build's name may have made.
+func (p *Provider) releaseScratch(ctx context.Context, j jail, id string, res resources) error {
+	if res.Scratch != nil {
+		if err := res.Scratch.check(id); err != nil {
+			return err
+		}
+
+		if err := p.removeScratch(ctx, *res.Scratch); err != nil {
+			return err
+		}
 	}
 
-	if err := res.Scratch.check(id); err != nil {
-		return err
+	if res.ResumeScratch != nil {
+		if err := res.ResumeScratch.checkResume(id, j); err != nil {
+			return err
+		}
+
+		if err := p.removeScratch(ctx, *res.ResumeScratch); err != nil {
+			return err
+		}
 	}
 
-	return p.removeScratch(ctx, *res.Scratch)
+	return nil
 }
