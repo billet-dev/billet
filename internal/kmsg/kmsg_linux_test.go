@@ -33,7 +33,12 @@ func TestAReadReturnsTheKernelsOwnAndSaysWhatItLost(t *testing.T) {
 				return 0, err
 			}
 
-			return copy(buf, a.(string)), nil
+			s, ok := a.(string)
+			if !ok {
+				t.Fatalf("a replayed answer is neither a record nor an error: %T", a)
+			}
+
+			return copy(buf, s), nil
 		}
 	}
 
