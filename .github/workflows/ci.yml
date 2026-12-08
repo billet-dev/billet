@@ -55,7 +55,7 @@ jobs:
   # pull request whose paths cannot reach a family skips its jobs. A push, and
   # anything the script cannot establish, selects every family.
   changes:
-    runs-on: billet-1vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     outputs:
       schema: ${{ steps.scope.outputs.schema }}
       host_lifecycle: ${{ steps.scope.outputs.host_lifecycle }}
@@ -79,7 +79,7 @@ jobs:
           CI_EVENT: ${{ github.event_name }}
         run: scripts/ci-scope.sh >>"$GITHUB_OUTPUT"
   test:
-    runs-on: billet-16vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     # id-token only for the coverage upload's OIDC proof (the Codecov step below).
     permissions:
       contents: read
@@ -389,7 +389,7 @@ jobs:
   # test job leaves the package out (its Test step says how a rename is caught there).
   # Coverage is uploaded from every shard and job, and Codecov merges a commit's uploads.
   test-replay:
-    runs-on: billet-16vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     permissions:
       contents: read
       id-token: write
@@ -499,7 +499,7 @@ jobs:
   test-postgres:
     needs: changes
     if: needs.changes.outputs.postgres == 'true'
-    runs-on: billet-8vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     # 45: the command suite moved to test-postgres-command, so this job is the
     # ledger backend and the capacity suite with their own 20m bounds; the
     # sibling job's note applies here too -- raise it when the suite grows, do not
@@ -541,6 +541,15 @@ jobs:
     env:
       BILLET_TEST_POSTGRES_DSN: postgres://billet:billet@127.0.0.1:5432/billet?sslmode=disable
     steps:
+      # TRIAL ONLY (the hosted-runner trial, not for main): Docker Hub's anonymous pull
+      # limit as this runner's address sees it, after the service image was pulled.
+      - name: Read Docker Hub's pull limit for this runner
+        continue-on-error: true
+        run: |
+          token=$(curl -fsS "https://auth.docker.io/token?service=registry.docker.io&scope=repository:library/postgres:pull" | python3 -c 'import json, sys; print(json.load(sys.stdin)["token"])')
+          curl -fsS -I -H "Authorization: Bearer $token" \
+            -H 'Accept: application/vnd.oci.image.index.v1+json' \
+            https://registry-1.docker.io/v2/library/postgres/manifests/18-alpine | grep -i -E '^(ratelimit|docker-ratelimit)' || echo "no rate-limit header"
       - uses: actions/checkout@v6
       - uses: actions/setup-go@v6
         with:
@@ -650,7 +659,7 @@ jobs:
   test-postgres-command:
     needs: changes
     if: needs.changes.outputs.postgres_command == 'true'
-    runs-on: billet-8vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -776,7 +785,7 @@ jobs:
   test-postgres-retirement:
     needs: changes
     if: needs.changes.outputs.postgres_retirement == 'true'
-    runs-on: billet-8vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 75
     strategy:
       fail-fast: false
@@ -887,7 +896,7 @@ jobs:
   lint:
     needs: changes
     if: needs.changes.outputs.lint == 'true'
-    runs-on: billet-8vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     # golangci-lint alone may take fifteen minutes on a cold, loaded guest (see
     # run.timeout in .golangci.yml), and this job also runs the analyzers, every
     # cross build and sqlc diff.
@@ -972,7 +981,7 @@ jobs:
   # it is actually about, and `go install` fetches through proxy.golang.org,
   # which is a cache rather than a redirect to the same CDN.
   release-config:
-    runs-on: billet-2vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       # The whole history, for scripts/check-module-sources.sh: see the test job.
@@ -1013,7 +1022,7 @@ jobs:
   retirement-selection:
     needs: [changes, host-lifecycle]
     if: needs.changes.outputs.host_lifecycle == 'true'
-    runs-on: billet-1vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v6
@@ -1038,7 +1047,7 @@ jobs:
   gate-binaries:
     needs: changes
     if: needs.changes.outputs.host_lifecycle == 'true'
-    runs-on: billet-16vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
@@ -1103,7 +1112,7 @@ jobs:
     # or 1.9 GiB, policy took 22.6 minutes against 17.9, and the longest group,
     # retirement-parity-network, took 32.0 against 31.9. ci-usage reports each
     # group's use on every run, so a group that outgrows its runner shows there.
-    runs-on: billet-2vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     # The former retirement group reached 36 minutes before request coverage
     # on 46fcafa (2026-09-14). Partition its parser, routes, compatibility,
     # retained continuation, recovery and 3c settled callers. The 64 request
@@ -1601,7 +1610,7 @@ jobs:
   package-lifecycle:
     needs: changes
     if: needs.changes.outputs.package_lifecycle == 'true'
-    runs-on: billet-8vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     # The unit sandbox leg added about a minute to a job measured at 6m41s
     # with it (2026-10-21), well inside the thirty the package legs had.
     timeout-minutes: 30
@@ -1667,7 +1676,7 @@ jobs:
     # configured against a name that embeds the pin would silently stop being
     # satisfied on the next version bump.
     name: terraform (${{ matrix.label }})
-    runs-on: billet-2vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     # THE JOB IS BOUND BY THE NETWORK, not the CPU. On 2026-10-17, with the
     # pool's internet share shaped to 150 Mbit/s and every concurrent job pulling
     # through it, three attempts in a row were cancelled at 15 minutes with
@@ -1797,7 +1806,7 @@ jobs:
   terraform-consumer-floor:
     needs: changes
     if: needs.changes.outputs.terraform_consumer_floor == 'true'
-    runs-on: billet-1vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
@@ -1832,7 +1841,7 @@ jobs:
   terraform-lint:
     needs: changes
     if: needs.changes.outputs.terraform_lint == 'true'
-    runs-on: billet-1vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
@@ -1869,7 +1878,7 @@ jobs:
   app:
     needs: changes
     if: needs.changes.outputs.app == 'true'
-    runs-on: billet-2vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6
@@ -1896,7 +1905,7 @@ jobs:
   replay:
     needs: changes
     if: needs.changes.outputs.replay == 'true'
-    runs-on: billet-8vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6
@@ -1912,7 +1921,7 @@ jobs:
   # broken cross-reference or a page missing from the toctree fails here rather
   # than publishing.
   docs:
-    runs-on: billet-1vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
         with:
@@ -1933,7 +1942,7 @@ jobs:
   # owner, a copyright holder or a bot opened, pass at once, so the job costs only
   # a clone there.
   dco:
-    runs-on: billet-1vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
         with:
@@ -1967,7 +1976,7 @@ jobs:
   # required check blocks the merge with nothing saying why.
   verify-all-checks:
     name: Verify All Checks Passed
-    runs-on: billet-1vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     needs:
       [
         changes,
