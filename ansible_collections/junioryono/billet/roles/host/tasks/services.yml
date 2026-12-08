@@ -996,7 +996,7 @@
     - not ansible_check_mode
     - not billet_binary_upgrade | default(false)
     - billet_config_install.changed | default(false)
-    - billet_node_config_changed | default(true) | bool
+    - ([billet_node_config_changed | default(none), true] | reject('none') | first) | bool
 
 # THE LOCK DIRECTORY THE NODE UNIT REQUIRES, MADE AGAIN BEFORE ANY OF THE NODE
 # STARTS BELOW (#175): a stop earlier in this converge (guest networking's
@@ -1045,7 +1045,7 @@
     - not billet_binary_upgrade | default(false)
     - not billet_endpoint_migrated | default(false) | bool
     - >-
-      (billet_config_install.changed | default(false) and billet_node_config_changed | default(true) | bool) or
+      (billet_config_install.changed | default(false) and ([billet_node_config_changed | default(none), true] | reject('none') | first) | bool) or
       billet_firecracker_install.changed | default(false) or
       billet_firecracker_links.changed | default(false) or
       (billet_server_environment | default({}) | length > 0 and

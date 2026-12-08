@@ -1,0 +1,4 @@
+WorkspaceHolder.pid int
+WorkspaceHolder.user string
+WorkspaceHolder.command string
+WorkspaceHolder.path string

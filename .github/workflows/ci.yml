@@ -1281,6 +1281,12 @@ jobs:
         if: matrix.group == 'shape'
         run: scripts/gates/scenario.sh node-restart-check
 
+      # A Firecracker that strands a node's suspended workspace is held (#514): the
+      # relink's task file against a scripted billet answering from the Go test's fixtures.
+      - name: Prove a Firecracker that strands a suspension is held
+        if: matrix.group == 'shape'
+        run: scripts/gates/scenario.sh firecracker-suspensions-check
+
       # A rendering billet refuses never replaces the installed billet.yaml
       # (#1560): the role's install task files judged by this run's billet.
       - name: Prove a refused configuration never replaces the installed one

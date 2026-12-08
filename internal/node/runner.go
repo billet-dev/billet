@@ -2206,7 +2206,7 @@ func interceptsFor(tier *nodeapi.TierSpec, trust provider.TrustClass) bool {
 	if !tier.Intercept && (tier.Cache == nil || !tier.Cache.Actions.Enabled) {
 		return false
 	}
-	if tier.Cache != nil && tier.Cache.Publish.Effective() == config.CachePublishDefaultBranch {
+	if tier.Cache != nil && tier.Cache.Publish.ByProof() {
 		return true
 	}
 

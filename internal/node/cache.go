@@ -176,9 +176,10 @@ type cacheSession struct {
 	// bindingWaited is whether a call has already waited out the plane's
 	// binding of the job, under authorityMu, so it is waited for only once.
 	bindingWaited bool
-	// runHint is the run the job's own Actions token names, read from its first
-	// cache call that carried one and never trusted: it only tells the control
-	// plane where to look (#948). Under authorityMu.
+	// runHint is the run the job's own Actions token names, or its sticky-disk
+	// attach's header (#1720), read from the first call that carried one and never
+	// trusted: it only tells the control plane where to look (#948). Under
+	// authorityMu.
 	runHint int64
 	// writeWaited is whether a save holding only a provisional authority has
 	// already waited for one that can grant a write, under authorityMu, so it is
@@ -378,6 +379,11 @@ type cacheAttachment struct {
 	// detach: nothing publishes it after that, whatever becomes of the detach, which
 	// can fail having heard of lost writes it keeps for a detach that never comes.
 	Discarded bool `json:"discarded,omitempty"`
+	// Ref is the pull request's merge ref a ref-scoped sticky disk is keyed by, as
+	// GitHub's record of its run proved it (#1720): its completion publishes it only
+	// for a job proved to write that ref. Empty for every other attachment, which
+	// publishes as its policy's default.
+	Ref string `json:"ref,omitempty"`
 }
 
 // refused says nothing may publish the attachment: its writes were lost, or the
@@ -1992,6 +1998,43 @@ func (s *CacheService) attach(w http.ResponseWriter, r *http.Request, session *c
 		return
 	}
 
+	// A PULL REQUEST'S OWN REF, where the tier scopes sticky disks by ref and GitHub's
+	// record of the run proves it (#1720): its newest generation, else the default
+	// branch's, cloned into its own ref; anything unproven reads as before. ASKED BEFORE
+	// THE SESSION'S LOCK, since the answer may wait for the job's binding, which nothing
+	// else of the session should.
+	//
+	// THE CHEAP REFUSALS FIRST, so a refused attach never waits for the binding; each is
+	// made again under the lock.
+	if !sessionSetting(session, config.CacheSticky).Enabled {
+		http.Error(w, "sticky disks are off for this job", http.StatusForbidden)
+
+		return
+	}
+
+	if err := lockCacheSession(ctx, session); err != nil {
+		http.Error(w, "cache unavailable", http.StatusServiceUnavailable)
+
+		return
+	}
+
+	closed, full := session.closed, !slices.Contains(session.slots[:], nil)
+	session.mu.Unlock()
+
+	if closed {
+		http.Error(w, "cache session has ended", http.StatusGone)
+
+		return
+	}
+
+	if full {
+		http.Error(w, "this job already attached five cache volumes", http.StatusConflict)
+
+		return
+	}
+
+	refReads, ref, refProven := s.stickyRefReads(ctx, session, request.Architecture, request.Key, stickyRunHint(r))
+
 	if err := lockCacheSession(ctx, session); err != nil {
 		http.Error(w, "cache unavailable", http.StatusServiceUnavailable)
 
@@ -2038,10 +2081,18 @@ func (s *CacheService) attach(w http.ResponseWriter, r *http.Request, session *c
 
 	key := s.cacheKeyFor(session, config.CacheSticky, request.Architecture, request.Key)
 	ceiling, size := volumeCeiling(setting), request.SizeBytes
-	volume, cold, err := s.acquireVolume(ctx, session, cacheWorkLimit,
-		func(acquireCtx context.Context) (storecontract.Volume, bool, error) {
-			return s.cloneOrCreate(acquireCtx, session.instance, key, ceiling, size)
-		})
+	acquire := func(acquireCtx context.Context) (storecontract.Volume, bool, error) {
+		return s.cloneOrCreate(acquireCtx, session.instance, key, ceiling, size)
+	}
+
+	if refProven {
+		key = refReads[0]
+		acquire = func(acquireCtx context.Context) (storecontract.Volume, bool, error) {
+			return s.cloneRefOrCreate(acquireCtx, session.instance, refReads[0], refReads[1:], ceiling, size)
+		}
+	}
+
+	volume, cold, err := s.acquireVolume(ctx, session, cacheWorkLimit, acquire)
 	if errors.Is(err, errStoreOpen) {
 		noteBuildCache(session, config.CacheSticky, alloc.BuildCacheBypassed)
 		http.Error(w, "cache unavailable", http.StatusServiceUnavailable)
@@ -2057,7 +2108,7 @@ func (s *CacheService) attach(w http.ResponseWriter, r *http.Request, session *c
 		return
 	}
 
-	session.slots[slot] = &cacheAttachment{Volume: volume, Publication: request.Publication}
+	session.slots[slot] = &cacheAttachment{Volume: volume, Publication: request.Publication, Ref: ref}
 	if err := s.persistSession(session); err != nil {
 		discardErr := s.store.Discard(ctx, volume)
 		var retryErr error
@@ -2098,7 +2149,7 @@ func (s *CacheService) attach(w http.ResponseWriter, r *http.Request, session *c
 				clearErr = s.persistSession(session)
 				if clearErr != nil {
 					session.slots[slot] = &cacheAttachment{
-						Volume: volume, Publication: request.Publication, WritesLost: lost,
+						Volume: volume, Publication: request.Publication, WritesLost: lost, Ref: ref,
 					}
 				}
 			}
@@ -2200,7 +2251,7 @@ func (s *CacheService) commit(w http.ResponseWriter, r *http.Request, session *c
 	// completion's authority is what says. The guest's filesystem proof is kept
 	// and the clone stays unpublished until then; unauthorised, it is discarded
 	// when the session ends.
-	if sessionPolicy(session) == config.CachePublishDefaultBranch {
+	if sessionPolicy(session).ByProof() {
 		attachment.Deferred, attachment.Ready = true, attachment.Volume.Filesystem.Valid() == nil
 		if err := s.persistSession(session); err != nil {
 			s.nonFatalCommit(w, session, "record deferred write", err)
@@ -2535,7 +2586,7 @@ func (s *CacheService) publish(
 	if !allowed() {
 		return errPublicationRefused
 	}
-	err := s.store.PublishCAS(ctx, attachment.Volume.Key, attachment.Volume.Generation,
+	err := s.store.PublishCAS(ctx, attachment.Volume.Key, expectedGeneration(attachment.Volume),
 		candidate, lease, fence)
 	if attachment.Publication != publicationLWW || !errors.Is(err, storecontract.ErrConflict) {
 		return err
