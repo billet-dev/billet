@@ -109,10 +109,9 @@ func startRefusal(err error) error {
 	case errors.Is(err, alloc.ErrAllowedHosts):
 		return &api.BrowserRefusal{Reason: allowedHostsWords(err)}
 	case errors.Is(err, alloc.ErrGoldenStale) && !errors.Is(err, alloc.ErrNoCapacity):
-		// EVERY GOLDEN TRIED NO HOST CAN RESTORE ANY MORE (#1678): a rebuild, not a retry.
-		return &api.BrowserRefusal{Reason: "every browser golden this session could start from was built under " +
-			"another Firecracker, host kernel, guest kernel or CPU than every host that runs sessions has now; an " +
-			"operator rebuilds them with `billet workspaces goldens build`"}
+		// EVERY GOLDEN TRIED NO HOST CAN RESTORE ANY MORE (#1678): a rebuild, not a retry, and the
+		// deployment's state, never the request's, as a workspace's is.
+		return api.ErrBrowserGoldenStale
 	case errors.Is(err, browserctl.ErrNoGolden), errors.Is(err, alloc.ErrNoCapacity):
 		return fmt.Errorf("%w: %w", api.ErrNoBrowserRoom, err)
 	case errors.Is(err, alloc.ErrBrowserRefused):

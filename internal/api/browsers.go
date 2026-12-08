@@ -81,6 +81,9 @@ var (
 	// no host that runs browser sessions enforces (#1031): not offered, and no use asking again
 	// until one is upgraded.
 	ErrAllowedHostsNotEnforced = errors.New("api: no host enforces a list of allowed hosts")
+	// ErrBrowserGoldenStale is a session every browser golden of which no host can restore any more
+	// (#1678): built under a host build none has now, which a rebuild, not a retry, changes.
+	ErrBrowserGoldenStale = errors.New("api: every browser golden is one no host can restore any more")
 	// ErrAllowedHostsConflict is a session whose application's and context's lists name no
 	// host in common (#1031): their state, which no change to the request mends.
 	ErrAllowedHostsConflict = errors.New("api: the application's and the context's allowed hosts name no host " +
@@ -234,6 +237,10 @@ var (
 		"a list of allowed hosts it would be held to is not one billet wrote, so what it admits cannot be told: an " +
 			"application's is mended by its operator setting it again, a context's only by deleting the context; " +
 			"asking again will not change that until then"}
+	refuseBrowserGoldenStale = &Refusal{http.StatusConflict, CodeConflict,
+		"every browser golden this session could start from was built under another Firecracker, host kernel, " +
+			"guest kernel or CPU than every host that runs sessions has now; an operator rebuilds them with " +
+			"`billet workspaces goldens build`"}
 	refuseAllowedHostsNotEnforced = &Refusal{http.StatusNotImplemented, CodeNotOffered,
 		"a session with a list of allowed hosts is not offered: no host that could run its browser golden " +
 			"enforces one; asking again will not change that until such a host is upgraded or can run it"}
@@ -486,6 +493,8 @@ func browserRefusal(err error) *Refusal {
 		return refuseNoBrowserRoom
 	case errors.Is(err, ErrAllowedHostsNotEnforced):
 		return refuseAllowedHostsNotEnforced
+	case errors.Is(err, ErrBrowserGoldenStale):
+		return refuseBrowserGoldenStale
 	case errors.Is(err, ErrAllowedHostsUnreadable):
 		return refuseAllowedHostsUnreadable
 	case errors.Is(err, ErrNoApplication):
