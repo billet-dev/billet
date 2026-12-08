@@ -13,7 +13,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/junioryono/billet/internal/config"
+	"github.com/junioryono/billet/internal/realsandbox"
 )
 
 // A SUSPENSION ON A REAL CLUSTER (#514): a root disk cloned from a golden, mapped and written
@@ -32,15 +32,12 @@ func TestARealSuspension(t *testing.T) {
 	}
 
 	bin := os.Getenv("BILLET_CEPH_RBD")
-	cfg := config.CephConfig{
-		User:      os.Getenv("BILLET_CEPH_USER"),
-		ImagePool: os.Getenv("BILLET_CEPH_IMAGE_POOL"),
-		CachePool: os.Getenv("BILLET_CEPH_CACHE_POOL"),
-	}
+	// NEVER PRODUCTION'S CLUSTER OR POOLS (#1701), refused before anything is made.
+	cfg := realsandbox.Ceph(t, realsandbox.StoreCeph)
 
 	rbdOut := func(args ...string) (string, error) {
 		out, err := exec.CommandContext(context.WithoutCancel(t.Context()), bin,
-			append([]string{"--id", cfg.User}, args...)...).CombinedOutput()
+			append(realsandbox.CephArgs(cfg), args...)...).CombinedOutput()
 
 		return strings.TrimSpace(string(out)), err
 	}

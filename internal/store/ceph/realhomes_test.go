@@ -14,6 +14,7 @@ import (
 
 	"github.com/junioryono/billet/internal/agentauth"
 	"github.com/junioryono/billet/internal/config"
+	"github.com/junioryono/billet/internal/realsandbox"
 )
 
 // GUEST ROOT IN ONE OWNER'S HOME CANNOT READ ANOTHER'S, THROUGH THE FILESYSTEM OR
@@ -33,7 +34,8 @@ import (
 // both keys at the end; the subvolumes are left for the cluster's owner to remove,
 // because the provisioning identity cannot.
 func TestAnOwnersHomeIsClosedToAnotherOwner(t *testing.T) {
-	conf := os.Getenv("BILLET_TEST_CEPHFS_CONF")
+	// NEVER PRODUCTION'S CLUSTER (#1701), refused before anything is made.
+	conf := realsandbox.Homes(t)
 	if conf == "" {
 		t.Skip("BILLET_TEST_CEPHFS_CONF is unset; this test provisions homes on a real CephFS volume and is opt-in")
 	}

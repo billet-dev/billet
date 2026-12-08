@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/junioryono/billet/internal/config"
+	"github.com/junioryono/billet/internal/realsandbox"
 )
 
 // A CAPTURE'S GENERATION ON A REAL CLUSTER (#1267), through the client billet runs:
@@ -38,11 +39,11 @@ func TestARealCapturesGenerationIsRemovedByItsExactName(t *testing.T) {
 	}
 
 	bin := os.Getenv("BILLET_CEPH_RBD")
-	cfg := config.CephConfig{User: os.Getenv("BILLET_CEPH_USER"), CachePool: os.Getenv("BILLET_CEPH_CACHE_POOL"),
-		ImagePool: os.Getenv("BILLET_CEPH_IMAGE_POOL")}
+	// NEVER PRODUCTION'S CLUSTER OR POOLS (#1701), refused before anything is made.
+	cfg := realsandbox.Ceph(t, realsandbox.StoreCeph)
 
 	rbd := func(args ...string) (string, error) {
-		out, err := realRBD(t.Context(), bin, cfg.User, args...)
+		out, err := realRBD(t.Context(), bin, cfg, args...)
 
 		return strings.TrimSpace(string(out)), err
 	}
@@ -140,7 +141,7 @@ func realRemoveClone(ctx context.Context, t *testing.T, bin string, cfg config.C
 	t.Helper()
 
 	rbd := func(args ...string) ([]byte, error) {
-		return realRBD(ctx, bin, cfg.User, args...)
+		return realRBD(ctx, bin, cfg, args...)
 	}
 
 	image := cfg.CachePool + "/" + name
@@ -260,8 +261,8 @@ func realTrashID(t *testing.T, out, name string) string {
 // listing to a pipe that held its standard error too (`rbd trash ls --format json` of a
 // pool of 2,346 entries, 180,850 bytes; measured on the reference node, 2026-12-02), as
 // billet's own runner keeps them apart (execRunner).
-func realRBD(ctx context.Context, bin, user string, args ...string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, bin, append([]string{"--id", user}, args...)...)
+func realRBD(ctx context.Context, bin string, cfg config.CephConfig, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, bin, append(realsandbox.CephArgs(cfg), args...)...)
 
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
