@@ -1888,13 +1888,15 @@ func (c *Controller) firstLeftAlone(store, builder string) bool {
 const agentRetryAfter = 30 * time.Second
 
 // agentRetry is a suspension asked again once: the request it repeats (who asked it and whether it
-// ends the holders of its home), when it is due, the workspace's epoch once its refusal was
-// recorded, which anything asked of the workspace since moves, and whether it was asked.
+// ends the holders of its home), when it is due, the workspace's epoch and last use once its
+// refusal was recorded, which anything asked of it or done with it since moves (a request, an
+// agent's start, a task, a preview's use), and whether it was asked.
 type agentRetry struct {
 	due        time.Time
 	by         string
 	endHolders bool
 	epoch      int64
+	used       string
 	asked      bool
 }
 
@@ -1932,7 +1934,7 @@ func (c *Controller) noteSuspendRefused(ctx context.Context, ws workspace.Worksp
 	}
 
 	c.agentRetries[ws.ID] = agentRetry{due: c.now().Add(agentRetryAfter), by: ws.RequestedBy,
-		endHolders: ws.RequestEndHolders, epoch: after.Epoch}
+		endHolders: ws.RequestEndHolders, epoch: after.Epoch, used: after.LastActivityAt}
 	c.retryMu.Unlock()
 
 	c.log.Info("a suspension was refused because its workspace's coding agent did not end in time; it is "+
@@ -1980,9 +1982,10 @@ func (c *Controller) retrySuspends(ctx context.Context) error {
 			if ws.Request != workspace.RequestSuspend {
 				c.forgetRetry(id)
 			}
-		case ws.State != workspace.StateRunning || ws.Request != workspace.RequestNone || ws.Epoch != r.epoch:
-			// OVERTAKEN: something was asked of it since its refusal, its owner's word, which a retry
-			// of an older request never overrides; or it no longer runs.
+		case ws.State != workspace.StateRunning || ws.Request != workspace.RequestNone || ws.Epoch != r.epoch ||
+			ws.LastActivityAt != r.used:
+			// OVERTAKEN: something was asked of it or done with it since its refusal, its owner's
+			// word, which a retry of an older request never overrides; or it no longer runs.
 			c.forgetRetry(id)
 		case c.now().Before(r.due):
 		default:
@@ -1994,15 +1997,19 @@ func (c *Controller) retrySuspends(ctx context.Context) error {
 }
 
 // askRetry records r's request again on workspace id. A request the ledger refuses (its host out of
-// contact or below the wire, no sealing key, or the workspace overtaken in between) and a commit
-// that could not be told forgo the retry: it is never asked twice.
+// contact or below the wire, no sealing key, or the workspace overtaken in between) forgoes the
+// retry. A COMMIT THAT COULD NOT BE TOLD LEAVES IT ASKED: one that landed is a request whose refusal
+// is the retry's own, never retried again, and one that did not leaves no request, which forgets it.
 func (c *Controller) askRetry(ctx context.Context, id string, r agentRetry) {
 	if err := c.alloc.RequestSuspend(ctx, id, r.by, r.endHolders); err != nil {
-		c.forgetRetry(id)
 		c.log.Warn("a suspension refused because its workspace's coding agent did not end in time was not asked "+
 			"again", "workspace", id, "error", err)
 
-		return
+		if errors.Is(err, alloc.ErrWorkspaceRefused) {
+			c.forgetRetry(id)
+
+			return
+		}
 	}
 
 	c.retryMu.Lock()

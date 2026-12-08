@@ -44,10 +44,11 @@ func TestASuspensionRefusedForItsAgentIsAskedAgainOnce(t *testing.T) {
 	t.Parallel()
 
 	type world struct {
-		ctl  *workspacectl.Controller
-		a    *alloc.Allocator
-		wire *scriptedWire
-		ws   workspace.Workspace
+		ctl   *workspacectl.Controller
+		a     *alloc.Allocator
+		wire  *scriptedWire
+		ws    workspace.Workspace
+		clock *testClock
 	}
 
 	for name, tc := range map[string]struct {
@@ -88,12 +89,23 @@ func TestASuspensionRefusedForItsAgentIsAskedAgainOnce(t *testing.T) {
 			between: func(t *testing.T, w world) {
 				t.Helper()
 
+				// ITS THIRTY SECONDS ARE COUNTED FROM ITS OWN REFUSAL, never the earlier one's.
+				w.clock.advance(20 * time.Second)
+
 				if err := w.ctl.Suspend(t.Context(), w.ws.ID, "octocat", false); err != nil {
 					t.Fatalf("its owner's suspend: %v", err)
 				}
 
 				passes(t, w.ctl, 2)
 			}, wantAsked: 3, wantBy: "octocat", wantEnd: false, want: workspace.StateRunning},
+		"its owner's use of it": {why: nodeapi.AbortedForAgent,
+			between: func(t *testing.T, w world) {
+				t.Helper()
+
+				if err := w.a.RecordWorkspaceActivity(t.Context(), w.ws.ID, time.Now().Add(time.Hour)); err != nil {
+					t.Fatalf("its owner's use: %v", err)
+				}
+			}, wantAsked: 1, want: workspace.StateRunning},
 		"its owner's removal refused": {why: nodeapi.AbortedForAgent,
 			between: func(t *testing.T, w world) {
 				t.Helper()
@@ -148,7 +160,7 @@ func TestASuspensionRefusedForItsAgentIsAskedAgainOnce(t *testing.T) {
 			}
 
 			if tc.between != nil {
-				tc.between(t, world{ctl: ctl, a: a, wire: wire, ws: ws})
+				tc.between(t, world{ctl: ctl, a: a, wire: wire, ws: ws, clock: clock})
 			}
 
 			asked := wire.count(nodeapi.CommandWorkspaceSuspend)
