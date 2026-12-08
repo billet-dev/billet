@@ -316,6 +316,26 @@ func TestTheSessionRouteNamesTheGitHubPersonItCountsAs(t *testing.T) {
 	}
 }
 
+// A JOB IN THE LIST SAYS THE BRANCH AND THE COMMIT ITS RUN WAS AT, as GitHub records them,
+// and nothing where none is recorded.
+func TestAJobInTheListSaysItsBranchAndCommit(t *testing.T) {
+	t.Parallel()
+
+	at := row(1, "acme/api", 1)
+	at.HeadSHA, at.HeadBranch = "4f2a91c", "fix/cart"
+	jobs := &fakeJobs{rows: []alloc.JobSummary{at, row(2, "acme/api", 2)}}
+	code, body := get(t, newAPI(t, jobs), grantFor(t, "acme/api"), "/api/v1/jobs", "/api/v1/jobs")
+
+	var got api.JobList
+	if err := json.Unmarshal(body, &got); code != http.StatusOK || err != nil || len(got.Jobs) != 2 {
+		t.Fatalf("%d %s", code, body)
+	}
+	if got.Jobs[0].HeadSHA != "4f2a91c" || got.Jobs[0].HeadBranch != "fix/cart" || got.Jobs[1].HeadSHA != "" ||
+		got.Jobs[1].HeadBranch != "" {
+		t.Errorf("jobs = %+v; want the recorded branch and commit, and none", got.Jobs)
+	}
+}
+
 // A LIST SHOWS ONLY THE REPOSITORIES THE CALLER MAY SEE, never a job whose
 // repository was not recorded, newest first.
 func TestAListShowsOnlyWhatTheCallerMaySee(t *testing.T) {

@@ -48,14 +48,18 @@ type JobSummary struct {
 	// another repository's.
 	GitHubRunID int64
 	RunAttempt  int64
-	Result      string
-	Conclusion  string
-	Disruption  string
-	QueuedAt    string
-	AssignedAt  string
-	StartedAt   string
-	FinishedAt  string
-	ResultAt    string
+	// HeadSHA and HeadBranch are the commit and branch GitHub records the run at,
+	// empty until they are recorded.
+	HeadSHA    string
+	HeadBranch string
+	Result     string
+	Conclusion string
+	Disruption string
+	QueuedAt   string
+	AssignedAt string
+	StartedAt  string
+	FinishedAt string
+	ResultAt   string
 	// GitHubQueuedAt is when GitHub queued the job, on GitHub's clock; empty until
 	// it is recorded.
 	GitHubQueuedAt string
@@ -138,7 +142,8 @@ func (a *Allocator) ListJobs(ctx context.Context, f JobFilter, after JobCursor, 
 func jobSummaryOf(r *ledgerdb.ListJobSummariesRow) JobSummary {
 	s := JobSummary{
 		LeaseID: r.LeaseID, Tier: r.Tier, Node: r.Node, Repo: r.Repo, WorkflowRef: r.WorkflowRef,
-		JobName: r.JobName, GitHubRunID: r.GithubRunID, RunAttempt: r.RunAttempt, Result: r.Result,
+		JobName: r.JobName, GitHubRunID: r.GithubRunID, RunAttempt: r.RunAttempt, HeadSHA: r.HeadSha,
+		HeadBranch: r.HeadBranch, Result: r.Result,
 		Conclusion: r.Conclusion, Disruption: r.Disruption, QueuedAt: r.QueuedAt, AssignedAt: r.AssignedAt,
 		StartedAt: r.StartedAt, FinishedAt: r.FinishedAt, ResultAt: r.ResultAt, GitHubQueuedAt: r.GithubQueuedAt,
 		VCPU: r.Vcpu, Memory: r.Memory,
