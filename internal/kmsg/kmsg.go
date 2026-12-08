@@ -8,9 +8,16 @@ import (
 	"strings"
 )
 
-// Record is one record of the kernel's own log.
+// ForkReseed is the record the kernel logs when it reseeds its random number generator
+// on a VMGenID notification, a restore from a snapshot (drivers/char/random.c's
+// add_vmfork_randomness): what a fork's barrier counts.
+const ForkReseed = "random: crng reseeded due to virtual machine fork"
+
+// Record is one record of the kernel's own log: its sequence number, its time in
+// microseconds since boot as the kernel stamped it, and its message.
 type Record struct {
 	Seq     uint64
+	Micros  uint64
 	Message string
 }
 
@@ -64,9 +71,14 @@ func parse(raw []byte) (Record, bool, bool) {
 		return Record{}, false, false
 	}
 
+	micros, err := strconv.ParseUint(fields[2], 10, 64)
+	if err != nil {
+		return Record{}, false, false
+	}
+
 	message, _, _ := strings.Cut(rest, "\n")
 
 	// THE KERNEL'S OWN, facility 0: a process with /dev/kmsg open for writing can log a
 	// record with any message, under a facility of its own.
-	return Record{Seq: seq, Message: message}, priority>>3 == 0, true
+	return Record{Seq: seq, Micros: micros, Message: message}, priority>>3 == 0, true
 }

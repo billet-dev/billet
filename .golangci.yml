@@ -1581,6 +1581,18 @@ linters:
             - github.com/junioryono/billet/internal/guesthold$
             - github.com/junioryono/billet/internal/kmsg$
 
+        # A LAMBDA MICROVM'S AGENT PROVES ITS FORK INSIDE THE GUEST (ADR-057, #1583), from the
+        # kernel's own state: the standard library, x/sys/unix for the guest's kernel, and kmsg.
+        guestmicrovm:
+          list-mode: strict
+          files:
+            - "${config-path}/internal/guestmicrovm/**"
+            - "!$test"
+          allow:
+            - $gostd
+            - golang.org/x/sys/unix$
+            - github.com/junioryono/billet/internal/kmsg$
+
         # THE KERNEL'S LOG, READ AND PARSED ONCE (#1493): the barrier in a guest and the
         # node's root pool both read it, so it carries nothing of either: the standard
         # library, and x/sys/unix for /dev/kmsg's reads.

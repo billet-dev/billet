@@ -4,18 +4,18 @@ import (
 	"testing"
 )
 
-const reseedMessage = "random: crng reseeded due to virtual machine fork"
+const reseedMessage = ForkReseed
 
-// A RECORD OF THE KERNEL'S LOG is its sequence and its message alone: not its
+// A RECORD OF THE KERNEL'S LOG is its sequence, its time and its message alone: not its
 // dictionary, and a ';' in the message is the message's.
 func TestARecordOfTheKernelsLogIsItsSequenceAndMessage(t *testing.T) {
 	t.Parallel()
 
 	for raw, want := range map[string]Record{
-		"6,374,12345678,-;" + reseedMessage + "\n":                       {Seq: 374, Message: reseedMessage},
-		"6,375,12345679,-;a; b\n SUBSYSTEM=virtio\n DEVICE=+virtio:v0\n": {Seq: 375, Message: "a; b"},
-		"6,376,1,c,more;x\n": {Seq: 376, Message: "x"},
-		"0,377,1,-;y\n":      {Seq: 377, Message: "y"},
+		"6,374,12345678,-;" + reseedMessage + "\n":                       {Seq: 374, Micros: 12345678, Message: reseedMessage},
+		"6,375,12345679,-;a; b\n SUBSYSTEM=virtio\n DEVICE=+virtio:v0\n": {Seq: 375, Micros: 12345679, Message: "a; b"},
+		"6,376,1,c,more;x\n": {Seq: 376, Micros: 1, Message: "x"},
+		"0,377,1,-;y\n":      {Seq: 377, Micros: 1, Message: "y"},
 	} {
 		if got, ok := Parse([]byte(raw)); !ok || got != want {
 			t.Errorf("Parse(%q) = %+v, %v; want %+v", raw, got, ok, want)
@@ -25,7 +25,7 @@ func TestARecordOfTheKernelsLogIsItsSequenceAndMessage(t *testing.T) {
 	// A RECORD OF ANOTHER FACILITY'S, whatever it says, is not the kernel's: 14 is a
 	// user process's (facility 1, level 6).
 	for _, raw := range []string{"no header\n", "6,x,1,-;m\n", "6,1;m\n", "14,378,1,-;" + reseedMessage + "\n",
-		"x,379,1,-;m\n"} {
+		"x,379,1,-;m\n", "6,380,t,-;m\n"} {
 		if got, ok := Parse([]byte(raw)); ok {
 			t.Errorf("Parse(%q) = %+v, want no record", raw, got)
 		}
