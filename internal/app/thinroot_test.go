@@ -58,7 +58,7 @@ func TestARootPoolOnADriveNotProvedItsOwnIsNeverActivated(t *testing.T) {
 		return nil, nil
 	}
 
-	if _, err := provePool(t.Context(), cfg.Node.Firecracker.RootPool, run); err == nil ||
+	if _, err := provePool(t.Context(), cfg.Node.Firecracker.RootPool, run, cfg.Node.StateDir); err == nil ||
 		!strings.Contains(err.Error(), "not on a drive of its own") {
 		t.Fatalf("a pool on devices that do not exist was proved: %v", err)
 	}

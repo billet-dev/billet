@@ -42,6 +42,7 @@ Each invariant below is one line here and stated in full, with the incident or m
 - **A guest's tap is made, down, on no bridge and named as its jail's, before its policy goes on its name; it is bridged only after, and its rules come off only on proof it is gone (#1308).**
 - **A workspace is a fork in a network namespace of its own, made before its VMM and unmade only after it (#510, `workspace.go`).**
 - **A root disk on a thin pool is a volume over a per-node read-only origin clone, recorded before it is made and removed only once its table proves it the pool's (ADR-033).**
+- **A root pool's registry is bound to its pool, and an origin is released only in the store it was made in (#1496, #1503).**
 - **A frame to a link-local MAC never reaches the bridge's prerouting hook, so no rule there sees it.**
 - **A killed VMM that is its root device's last closer waits for the device's write-back, so a job's own root is held open by the node and discarded forced (#1554).**
 - **Replacing a drive writes its device back before the VMM answers, so a detach flushes first.**
@@ -62,6 +63,7 @@ Each invariant below is one line here and stated in full, with the incident or m
 - **A jail that would not go keeps its claims, and its removal takes what says whose it is last (#1284).**
 - **A VMM is stopped by its cgroup, which it cannot leave, and proved gone only by it (#1392).**
 - **A root disk is discarded only in the store its jail records it was made in (#1285).**
+- **A lease's root record outlives its jail, and a cleanup with no jail acts only on it (#1494).**
 - **One node process owns a network namespace's egress tables, and one that cannot take them touches nothing (#1197, ADR-049).**
 - **A real Firecracker test runs in a sandbox of its own and never makes a workspace's veth in the host's namespace (#1254, #1257).**
 
