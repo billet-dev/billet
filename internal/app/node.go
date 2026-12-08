@@ -515,6 +515,9 @@ func (n *Node) Run(ctx context.Context, host NodeHost) error {
 		// WHAT ITS MEMORY GUARD HOLDS IT TO, and how it reads its host (#754); none for
 		// a node that is not guarded.
 		MemoryGuard: NodeMemoryGuard(cfg),
+		// THE GUEST CONTRACT IT BOOTS IMAGES BY, a Firecracker node's alone (#1555), which
+		// `billet images reap --contracts-below` proves no node still speaks below.
+		GuestContract: NodeGuestContract(cfg),
 		ReadMemory: func() (nodeapi.MemoryReportRequest, bool) {
 			return nodeMemoryReading(runner, hostMeminfoPath, psi.MemoryPath, memorySampleBound)
 		},
@@ -1265,4 +1268,15 @@ func codeBuildRegion(cfg *config.Config) string {
 	}
 
 	return cfg.Node.CodeBuild.Region
+}
+
+// NodeGuestContract is the guest contract a node of cfg says at registration (#1555):
+// firecracker.GuestContract on a Firecracker node, which boots its guest images by it, and
+// nothing on any other, which boots none.
+func NodeGuestContract(cfg *config.Config) string {
+	if cfg.Node == nil || cfg.Node.Provider != config.ProviderFirecracker {
+		return ""
+	}
+
+	return firecracker.GuestContract
 }
