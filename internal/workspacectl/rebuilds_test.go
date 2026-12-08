@@ -870,3 +870,43 @@ func TestARebuildTheLedgerRefusesWaitsAPoll(t *testing.T) {
 		t.Fatalf("the declaration was read %d times more inside a poll", n-reads)
 	}
 }
+
+// A FAILURE TO ASK GITHUB IS NOT ITS NO: a rebuild whose declaration could not be read, for a
+// reason GitHub never gave, stays owed and waits a poll; GitHub's definite answers are refused.
+func TestARebuildGitHubWasNotAskedAboutWaits(t *testing.T) {
+	t.Parallel()
+
+	local := errors.New("read the workspaces App's key: input/output error")
+
+	for name, tc := range map[string]struct {
+		err   error
+		waits bool
+	}{
+		"a local failure":        {fmt.Errorf("%w: %w: x: %w", alloc.ErrWorkspaceRefused, ErrNotAsked, local), true},
+		"could-not-tell":         {fmt.Errorf("%w: %w", alloc.ErrWorkspaceRefused, github.ErrTokenUnavailable), true},
+		"a rename between reads": {fmt.Errorf("%w: %w", alloc.ErrWorkspaceRefused, ErrReadElsewhere), true},
+		"a file GitHub refuses": {fmt.Errorf("%w: %w: %w", alloc.ErrWorkspaceRefused, ErrNotAsked,
+			github.ErrFileRefused), false},
+		"a repository not reached": {fmt.Errorf("%w: %w: %w", alloc.ErrWorkspaceRefused, ErrNotAsked,
+			github.ErrNotCovered), false},
+		"the configuration's no": {fmt.Errorf("%w: image x is not in golden_images", alloc.ErrWorkspaceRefused), false},
+		"none":                   {nil, false},
+	} {
+		if got := AdmissionWaits(tc.err); got != tc.waits {
+			t.Errorf("%s: AdmissionWaits = %v, want %v", name, got, tc.waits)
+		}
+	}
+
+	h := newRebuildHarness(t, config.WorkspaceGoldensConfig{Rebuild: true})
+	h.changes.answers(rebuildHead, false, "package-lock.json")
+
+	h.access.mu.Lock()
+	h.access.goldenErr = local
+	h.access.mu.Unlock()
+
+	h.pass(t)
+
+	if row := h.row(t); row.QueuedCommit != rebuildHead || row.LastOutcome != "" || row.FailedHead != "" {
+		t.Fatalf("a rebuild GitHub was not asked about is %+v, want still owed", row)
+	}
+}
