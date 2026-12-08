@@ -574,7 +574,7 @@ func TestAWriteDuringReleaseDoesNotDeadlock(t *testing.T) {
 		t.Fatalf("PUT = %d", code)
 	}
 	session := service.sessionOf(instance)
-	handle, err := service.openCASHandle(t.Context(), session, config.CacheGo, true)
+	handle, err := service.openCASHandle(t.Context(), session, config.CacheGo, true, 0)
 	if err != nil {
 		t.Fatalf("openCASHandle: %v", err)
 	}
@@ -798,7 +798,7 @@ func TestAFullGenerationStartsOver(t *testing.T) {
 	session := service.sessionOf(instance)
 	service.casFill = 0
 	session.mu.Lock()
-	hv, err := service.casVolume(t.Context(), session, config.CacheGo)
+	hv, err := service.casVolume(t.Context(), session, config.CacheGo, "")
 	session.mu.Unlock()
 	if err != nil {
 		t.Fatalf("casVolume: %v", err)
@@ -832,7 +832,7 @@ func TestAFreshStartMergesIntoANewerPublication(t *testing.T) {
 	session := service.sessionOf(instance)
 	service.casFill = 0
 	session.mu.Lock()
-	hv, err := service.casVolume(t.Context(), session, config.CacheGo)
+	hv, err := service.casVolume(t.Context(), session, config.CacheGo, "")
 	session.mu.Unlock()
 	if err != nil || hv.Supersedes != "full" {
 		t.Fatalf("casVolume: %v, supersedes %q; want a fresh start in place of full", err, hv.Supersedes)

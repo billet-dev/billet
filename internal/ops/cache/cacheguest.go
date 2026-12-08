@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -46,8 +47,24 @@ func cmdCacheGoCacheProg(ctx context.Context, env cli.Env, args []string) error 
 		Dir:      dir,
 		Endpoint: env.Getenv(envCacheEndpoint),
 		Token:    env.Getenv(envCacheToken),
+		Run:      runID(env.Getenv("GITHUB_RUN_ID")),
 		Log:      env.Stderr,
 	}, env.Stdin, env.Stdout)
+}
+
+// runID is a run GitHub's GITHUB_RUN_ID names: a positive decimal of at most 16 digits,
+// as the node reads its header, or 0, which names none.
+func runID(value string) int64 {
+	if value == "" || len(value) > 16 || value[0] == '0' || strings.TrimLeft(value, "0123456789") != "" {
+		return 0
+	}
+
+	run, err := strconv.ParseInt(value, 10, 64)
+	if err != nil {
+		return 0
+	}
+
+	return run
 }
 
 // goCacheDir is where the helper keeps its local cache: BILLET_GOCACHE_DIR, or

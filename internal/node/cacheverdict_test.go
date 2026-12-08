@@ -303,7 +303,7 @@ func TestAnUnreadableKillSwitchMakesACacheUnavailableNotDisabled(t *testing.T) {
 			// THE GUEST IS REFUSED THE SAME WAY EITHER WAY, so its helper stops
 			// asking; only what is recorded differs.
 			service, session := switchedSession(t, config.CacheGo, answer.allowed, answer.err)
-			if _, err := service.openCASHandle(t.Context(), session, config.CacheGo, false); !errors.Is(err,
+			if _, err := service.openCASHandle(t.Context(), session, config.CacheGo, false, 0); !errors.Is(err,
 				reapi.ErrOff) {
 				t.Fatalf("openCASHandle answered %v, want reapi.ErrOff", err)
 			}

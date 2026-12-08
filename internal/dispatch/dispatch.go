@@ -160,4 +160,10 @@ type CacheAuthority struct {
 	// before JobStarted bound the job, and grants reads only: WriteOwnRef and
 	// PublishDefault are false, and a holder asks again before a write (#948).
 	Provisional bool
+	// NoPullRequest says an unproven answer is definite about one thing (#1720):
+	// GitHub's record of the run the job is in was read, the job is in progress in it
+	// on this lease's runner, and no pull request's merge ref is ever proved for it (a
+	// fork's run, or any event but a pull request, a pull request's review among them).
+	// Any other unproven answer could not tell, and is waited past.
+	NoPullRequest bool
 }
