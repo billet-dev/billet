@@ -38,6 +38,9 @@ type Pool struct {
 
 	run     Runner
 	discard Discarder
+	// bound is the attachment the pool was proved on, which every change asks again (#1496);
+	// nil for a pool never bound.
+	bound *attachment
 }
 
 // Discarder discards length bytes from offset of the block device at path once the
@@ -226,6 +229,11 @@ func (p *Pool) CreateVolume(ctx context.Context, id uint32, name, origin string,
 		return errors.New("thinpool: a volume needs a size")
 	}
 
+	// ONLY ON THE ATTACHMENT IT WAS PROVED ON (#1496).
+	if err := p.Bound(); err != nil {
+		return err
+	}
+
 	if _, err := p.run(ctx, "dmsetup", "message", p.Device(), "0", fmt.Sprintf("create_thin %d", id)); err != nil {
 		return fmt.Errorf("thinpool: create thin id %d in %s: %w", id, p.Name, err)
 	}
@@ -332,6 +340,12 @@ func (p *Pool) RemoveVolumeJudged(ctx context.Context, id uint32, name string, b
 		return fmt.Errorf("thinpool: %q is not a volume name billet makes", name)
 	}
 
+	// ONLY ON THE ATTACHMENT IT WAS PROVED ON (#1496): an id deleted from another pool is
+	// one that pool holds.
+	if err := p.Bound(); err != nil {
+		return err
+	}
+
 	present, err := p.ownsDevice(ctx, id, name)
 	if err != nil {
 		return err
@@ -399,6 +413,11 @@ func (p *Pool) DiscardFrom(
 
 	if offset < 0 || offset%512 != 0 {
 		return offset, false, fmt.Errorf("thinpool: %d is no sector offset", offset)
+	}
+
+	// ONLY ON THE ATTACHMENT IT WAS PROVED ON (#1496).
+	if err := p.Bound(); err != nil {
+		return offset, false, err
 	}
 
 	present, sectors, err := p.ownedLength(ctx, id, name)

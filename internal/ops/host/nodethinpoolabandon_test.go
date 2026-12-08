@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -108,4 +110,59 @@ func TestAnAbandonIsAskedOnlyOfAStoppedDrainedNodeItHolds(t *testing.T) {
 // slices1 says asked is exactly one ask, of deployment.
 func slices1(asked []string, deployment string) bool {
 	return len(asked) == 1 && asked[0] == deployment
+}
+
+// A FORGET IS ASKED ONLY OF A NODE THAT IS STOPPED AND DRAINED, OF ONE ORIGIN (#1503): a node
+// its own ending record does not prove stopped and drained forgets nothing; once it is, the
+// kept origin's record goes, its store said, and nothing is released.
+func TestAForgetOriginIsAskedOnlyOfAStoppedDrainedNode(t *testing.T) {
+	cfgPath := writeNodeMemoryConfig(t, "")
+
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const origin = "billet-origin-0123456789abcdef-000000000000000000000001"
+
+	mustOK(t, os.MkdirAll(cfg.Node.StateDir, 0o700))
+	mustOK(t, os.WriteFile(filepath.Join(cfg.Node.StateDir, "thin-origin-stores.json"), []byte(`{"origins":[{"name":"`+
+		origin+`","generation":"ubuntu@g0","store":"ceph:other/billet-cache"}]}`), 0o600))
+
+	run := func(args ...string) (string, error) {
+		var out bytes.Buffer
+
+		err := nodeThinPoolForgetOrigin(t.Context(), cli.Env{Stdout: &out, Stderr: io.Discard},
+			append([]string{"--config", cfgPath}, args...))
+
+		return out.String(), err
+	}
+
+	kept := func() int {
+		got, err := thinroot.KeptOrigins(t.Context(), cfg.Node.StateDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return len(got)
+	}
+
+	onLinuxWith(t, &stagedNodeEndings{verdict: nodeending.Unproved})
+
+	if _, err := run(origin); err == nil || !strings.Contains(err.Error(), "not proved stopped and drained") ||
+		kept() != 1 {
+		t.Fatalf("a node not proved stopped answered %v, and %d origin(s) are kept", err, kept())
+	}
+
+	onLinuxWith(t, &stagedNodeEndings{verdict: nodeending.Proved})
+
+	if _, err := run(); err == nil || !strings.Contains(err.Error(), "name the one origin") {
+		t.Fatalf("a forget naming no origin answered %v", err)
+	}
+
+	out, err := run(origin)
+	if err != nil || !strings.Contains(out, "ceph:other/billet-cache") || !strings.Contains(out, "Nothing was released") ||
+		kept() != 0 {
+		t.Fatalf("the forget answered %v and printed %q, with %d origin(s) kept", err, out, kept())
+	}
 }
