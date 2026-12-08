@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1155,5 +1156,47 @@ func TestARefPublicationRecordsItsRepositorysQuota(t *testing.T) {
 	if len(defaults.publishedKeys) == 0 || len(defaults.quotas) != 0 {
 		t.Fatalf("a default-branch publication of %v recorded quotas %v; want none", defaults.publishedKeys,
 			defaults.quotas)
+	}
+}
+
+// A REF PUBLICATION RECORDS THE SESSION'S OWN QUOTA UNDER ITS LOWERCASED SCOPE (#1720), as the
+// keys it holds are spelled; and a default-branch Go publication records none.
+func TestARefPublicationRecordsItsTiersQuotaUnderItsKeysSpelling(t *testing.T) {
+	t.Parallel()
+
+	enabled := true
+	spec := config.Tier{Cache: &config.TierCache{Publish: config.CachePublishRefScoped, RefQuota: 20 * config.GiB,
+		Go: &config.GoCache{Enabled: &enabled}},
+		CacheScope: &config.CacheScope{Owner: "Acme", Repository: "API"}}.EffectiveCache()
+
+	storage := newRefStore(map[string]string{goDefaultKey: "g-main"})
+	service, _, token, instance := casService(t, provider.TrustUntrusted, &spec, storage)
+	service.SetAuthorityReader(&fakeAuthority{authority: pullAuthority(pr7Ref)})
+
+	if code := putObject(t, service, token, "an object"); code != http.StatusOK {
+		t.Fatalf("PUT = %d", code)
+	}
+
+	endSession(t, service, instance, pullAuthority(pr7Ref))
+
+	if want := map[string]int64{"test-deployment.scoped/untrusted/acme/api/": int64(20 * config.GiB)}; !maps.Equal(
+		storage.quotas, want) {
+		t.Fatalf("recorded %v; want %v", storage.quotas, want)
+	}
+
+	push := pullAuthority("refs/heads/main")
+	push.Event, push.PublishDefault = "push", true
+
+	defaults := newRefStore(map[string]string{goDefaultKey: "g-main"})
+	goService, _, goToken, goInstance, _ := goRefService(t, defaults, push)
+
+	if code := putObject(t, goService, goToken, "an object"); code != http.StatusOK {
+		t.Fatalf("PUT = %d", code)
+	}
+
+	endSession(t, goService, goInstance, push)
+
+	if len(defaults.won) == 0 || len(defaults.quotas) != 0 {
+		t.Fatalf("a default-branch Go publication of %v recorded quotas %v; want none", defaults.won, defaults.quotas)
 	}
 }

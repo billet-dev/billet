@@ -260,14 +260,20 @@ func (s *CacheService) publishDeferred(
 			s.persistSession(session))
 	}
 	journal.Phase = phasePublished
-	if attachment.Ref != "" {
-		s.recordRefQuota(ctx, session)
-	}
 	s.log.Info("published a cache a proved job wrote", "instance", session.instance,
 		"slot", slot, "key", key, "generation", candidate.Generation,
 		"job", attachment.Intent.JobID, "ref", attachment.Ref)
 
-	return true, s.persistSession(session)
+	if err := s.persistSession(session); err != nil {
+		return true, err
+	}
+
+	// ONCE THE PUBLICATION IS RECORDED, so a slow store delays nothing it settles.
+	if attachment.Ref != "" {
+		s.recordRefQuota(ctx, session)
+	}
+
+	return true, nil
 }
 
 // stillAuthorised asks the kill switch again before anything is written.

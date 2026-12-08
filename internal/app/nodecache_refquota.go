@@ -19,7 +19,7 @@ type refQuotaHolder interface {
 	RefQuotas(ctx context.Context) (map[string]int64, int, error)
 	KeyGenerations(ctx context.Context) (ceph.GenerationReport, error)
 	KeyBytes(ctx context.Context, keys []string) (ceph.KeyByteCount, error)
-	ExpireKeys(ctx context.Context, keys []string) ([]string, error)
+	SetQuotaMarks(ctx context.Context, scopes []string, take []ceph.QuotaMark) ([]string, error)
 }
 
 // refQuotaIdle is how long a ref key must have gone unused before a quota takes it, the
@@ -32,23 +32,32 @@ const refQuotaIdle = time.Hour
 type refQuotaTaking struct {
 	scope         string
 	bytes, quota  int64
-	take          []string
+	take          []ceph.QuotaMark
 	couldNotTell  string
 	stillOverHeld bool
 }
 
+// refQuotaPlan is a pass's decision for every scope with a recorded quota.
+type refQuotaPlan struct {
+	scopes     []string
+	takings    []refQuotaTaking
+	unreadable int
+}
+
 // holdRefQuotas holds every scope's pull requests' ref keys to the quota recorded for it
 // (#1720): where what they hold is past it, it marks the keys used least long ago, none used
-// within refQuotaIdle, until what is left is within it, and the full pass that follows
-// removes them by the proofs it takes of every generation. A count that falls short of
-// whole is could-not-tell, and takes nothing unless even it is past the quota.
+// within refQuotaIdle, until what is left is within it, and withdraws every other mark of
+// every scope with a quota, so a repository back within its own keeps what it holds; the
+// full pass that follows removes the marked keys by the proofs it takes of every generation.
+// A count that falls short of whole is could-not-tell, and takes nothing unless even it is
+// past the quota.
 func holdRefQuotas(ctx context.Context, storage any, namespace string, now time.Time, log *slog.Logger) {
 	holder, ok := storage.(refQuotaHolder)
 	if !ok {
 		return
 	}
 
-	takings, err := planRefQuotas(ctx, holder, namespace, now)
+	plan, err := planRefQuotas(ctx, holder, namespace, now)
 	if err != nil {
 		if ctx.Err() == nil {
 			log.Warn("could not hold pull requests' caches to their repositories' quotas; will retry",
@@ -58,48 +67,62 @@ func holdRefQuotas(ctx context.Context, storage any, namespace string, now time.
 		return
 	}
 
-	for _, t := range takings {
+	if plan.unreadable > 0 {
+		log.Warn("some repositories' quotas for their pull requests' caches could not be read; those "+
+			"repositories are held to none this pass", "unreadable", plan.unreadable)
+	}
+
+	if len(plan.scopes) == 0 {
+		return
+	}
+
+	var take []ceph.QuotaMark
+
+	for _, t := range plan.takings {
 		switch {
 		case t.couldNotTell != "":
 			log.Info("could not tell whether a repository's pull requests' caches are within its quota",
 				"scope", t.scope, "quota", t.quota, "at_least", t.bytes, "reason", t.couldNotTell)
-
-			continue
-		case len(t.take) == 0:
-			if t.stillOverHeld {
-				log.Warn("a repository's pull requests' caches are past its quota, and every one is in use",
-					"scope", t.scope, "quota", t.quota, "bytes", t.bytes)
-			}
-
-			continue
+		case len(t.take) == 0 && t.stillOverHeld:
+			log.Warn("a repository's pull requests' caches are past its quota, and every one is in use",
+				"scope", t.scope, "quota", t.quota, "bytes", t.bytes)
 		}
 
-		marked, err := holder.ExpireKeys(ctx, t.take)
-		if err != nil {
-			if ctx.Err() == nil {
-				log.Warn("could not take a repository's pull requests' caches past its quota; will retry",
-					"scope", t.scope, "error", err)
-			}
+		take = append(take, t.take...)
+	}
 
-			continue
+	marked, err := holder.SetQuotaMarks(ctx, plan.scopes, take)
+	if err != nil {
+		if ctx.Err() == nil {
+			log.Warn("could not take repositories' pull requests' caches past their quotas; will retry",
+				"error", err)
 		}
 
-		log.Info("took a repository's pull requests' caches past its quota, least recently used first",
-			"scope", t.scope, "quota", t.quota, "bytes", t.bytes, "keys", marked, "still_over_held", t.stillOverHeld)
+		return
+	}
+
+	if len(marked) > 0 {
+		log.Info("took repositories' pull requests' caches past their quotas, least recently used first",
+			"keys", marked)
 	}
 }
 
 // planRefQuotas decides, for every scope with a recorded quota, which of its ref keys go.
 func planRefQuotas(ctx context.Context, holder refQuotaHolder, namespace string, now time.Time,
-) ([]refQuotaTaking, error) {
-	quotas, _, err := holder.RefQuotas(ctx)
-	if err != nil || len(quotas) == 0 {
-		return nil, err
+) (refQuotaPlan, error) {
+	quotas, unreadable, err := holder.RefQuotas(ctx)
+	if err != nil {
+		return refQuotaPlan{}, err
+	}
+
+	plan := refQuotaPlan{scopes: slices.Sorted(maps.Keys(quotas)), unreadable: unreadable}
+	if len(quotas) == 0 {
+		return plan, nil
 	}
 
 	report, err := holder.KeyGenerations(ctx)
 	if err != nil {
-		return nil, err
+		return refQuotaPlan{}, err
 	}
 
 	byScope := map[string][]ceph.KeyGenerations{}
@@ -121,15 +144,13 @@ func planRefQuotas(ctx context.Context, holder refQuotaHolder, namespace string,
 	}
 
 	if len(all) == 0 {
-		return nil, nil
+		return plan, nil
 	}
 
 	count, err := holder.KeyBytes(ctx, all)
 	if err != nil {
-		return nil, err
+		return refQuotaPlan{}, err
 	}
-
-	takings := make([]refQuotaTaking, 0, len(byScope))
 
 	for _, scope := range slices.Sorted(maps.Keys(byScope)) {
 		keys := byScope[scope]
@@ -145,7 +166,7 @@ func planRefQuotas(ctx context.Context, holder refQuotaHolder, namespace string,
 		if t.bytes <= t.quota {
 			if short {
 				t.couldNotTell = "some of its caches' bytes could not be counted"
-				takings = append(takings, t)
+				plan.takings = append(plan.takings, t)
 			}
 
 			continue
@@ -166,17 +187,18 @@ func planRefQuotas(ctx context.Context, holder refQuotaHolder, namespace string,
 				break
 			}
 
-			if now.Sub(k.LastUsed) < refQuotaIdle {
+			// NOTHING COUNTED IS NOTHING FREED, and a key used within the hour may be cloned yet.
+			if now.Sub(k.LastUsed) < refQuotaIdle || count.Bytes[k.Key] == 0 {
 				continue
 			}
 
-			t.take = append(t.take, k.Key)
+			t.take = append(t.take, ceph.QuotaMark{Key: k.Key, LastUsed: k.LastUsed})
 			left -= count.Bytes[k.Key]
 		}
 
 		t.stillOverHeld = left > t.quota
-		takings = append(takings, t)
+		plan.takings = append(plan.takings, t)
 	}
 
-	return takings, nil
+	return plan, nil
 }

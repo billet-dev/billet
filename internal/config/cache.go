@@ -74,8 +74,10 @@ const (
 	DefaultBazelCacheSize  = 50 * GiB
 	DefaultGoCacheSize     = 20 * GiB
 	// DefaultRefQuota is what a repository's pull requests' ref-scoped caches may hold
-	// together on a site where it is counted (#1720), when its tier names none.
+	// together on a site where it is counted (#1720), when its tier names none; MinRefQuota
+	// the least a tier may name, below which every cache idle for an hour would go.
 	DefaultRefQuota = 50 * GiB
+	MinRefQuota     = 1 * GiB
 )
 
 // TierCache is one tier's cache configuration, `tiers[].cache`.
@@ -553,9 +555,9 @@ func (t Tier) cachePolicyErrors(where string) []error {
 		if c.Go != nil && c.Go.TestResults && (c.Go.Enabled == nil || !*c.Go.Enabled) {
 			errs = append(errs, fmt.Errorf("%s: cache.go.test_results needs cache.go.enabled", where))
 		}
-		if c.RefQuota < 0 || c.RefQuota > 0 && c.Publish != CachePublishRefScoped {
-			errs = append(errs, fmt.Errorf("%s: cache.ref_quota %s needs cache.publish: %s and a size above "+
-				"zero", where, c.RefQuota, CachePublishRefScoped))
+		if c.RefQuota < 0 || c.RefQuota > 0 && (c.Publish != CachePublishRefScoped || c.RefQuota < MinRefQuota) {
+			errs = append(errs, fmt.Errorf("%s: cache.ref_quota %s needs cache.publish: %s and at least %s",
+				where, c.RefQuota, CachePublishRefScoped, MinRefQuota))
 		}
 		if c.Actions != nil && (c.Actions.MaxArchive < 0 || c.Actions.MaxArchive > ActionsArchiveLimit) {
 			errs = append(errs, fmt.Errorf("%s: cache.actions.max_archive %s is outside (0, %s]",

@@ -1068,13 +1068,14 @@ func (s *CacheService) releaseCASVolume(
 		return abandon("the merge failed: " + err.Error())
 	}
 	journal.Phase, journal.Consumed = phasePublished, consumed
-	if hv.Ref != "" {
-		s.recordRefQuota(ctx, session)
-	}
 	s.log.Info("published a content-addressed cache a job wrote", "instance", session.instance,
 		"kind", hv.Kind, "generation", merged)
 	if err := s.persistSession(session); err != nil {
 		return false, err
+	}
+	// ONCE THE PUBLICATION IS RECORDED, so a slow store delays nothing it settles.
+	if hv.Ref != "" {
+		s.recordRefQuota(ctx, session)
 	}
 	if consumed {
 		return true, nil

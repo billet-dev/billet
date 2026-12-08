@@ -130,7 +130,7 @@ func (c *Client) KeyBytes(ctx context.Context, keys []string) (KeyByteCount, err
 		present[name] = true
 	}
 
-	out, err := c.rbdCmd(ctx, true, "du", "-p", c.cfg.CachePool)
+	out, err := c.rbdOutputWithin(ctx, duBound, true, "du", "-p", c.cfg.CachePool)
 	if err != nil {
 		return KeyByteCount{}, fmt.Errorf("ceph: read the cache pool's usage: %w", err)
 	}
@@ -670,64 +670,104 @@ func (c *Client) RefQuotas(ctx context.Context) (map[string]int64, int, error) {
 	return quotas, unreadable, nil
 }
 
-// ExpireKeys marks keys taken past their repository's quota (#1720): each key's pointer
-// and every generation record of it, under the cache lock, so the full pass removes them
-// once unused for supersededGrace, by the proofs it takes of every generation it removes,
-// and keeps what a job's active record names. It answers the keys it marked; a key with no
-// pointer is passed over.
-func (c *Client) ExpireKeys(ctx context.Context, keys []string) ([]string, error) {
-	want := map[string]bool{}
-	for _, k := range keys {
-		if err := checkCacheKey(k); err != nil {
+// QuotaMark is a key a quota takes, as the plan that chose it read it: its last use, which
+// a use since makes the plan stale for it.
+type QuotaMark struct {
+	Key      string
+	LastUsed time.Time
+}
+
+// SetQuotaMarks makes the quota marks of the keys under scopes exactly take (#1720), under the
+// cache lock: a key of take is marked, its pointer and the generation record its pointer
+// names, only where it was not used since the plan read it nor within supersededGrace; every
+// other mark under scopes is withdrawn, so a repository back within its quota, or a key used
+// since, keeps what it holds. The full pass removes a marked key's generation once unused for
+// supersededGrace, by the proofs it takes of every generation it removes, and keeps what a
+// job's active record names. It answers the keys it left marked, and writes only what changes.
+func (c *Client) SetQuotaMarks(ctx context.Context, scopes []string, take []QuotaMark) ([]string, error) {
+	wanted := map[string]time.Time{}
+	for _, m := range take {
+		if err := checkCacheKey(m.Key); err != nil {
 			return nil, err
 		}
 
-		want[k] = true
+		wanted[m.Key] = m.LastUsed
+	}
+
+	inScope := func(key string) bool {
+		return slices.ContainsFunc(scopes, func(scope string) bool { return scope != "" && strings.HasPrefix(key, scope) })
 	}
 
 	var marked []string
 
-	err := c.withCacheLock(ctx, c.now(), func(time.Time) error {
+	err := c.withCacheLock(ctx, c.now(), func(now time.Time) error {
 		metadata, err := c.cacheIndexMetadata(ctx)
 		if err != nil {
 			return err
 		}
 
-		hasPointer := map[string]bool{}
+		// THE POINTERS FIRST: a key is marked by its pointer, and its current generation's
+		// record with it.
+		current := map[string]string{}
 
 		for name, value := range metadata {
-			pointer := strings.HasPrefix(name, cacheMetaPrefix+"pointer.")
-			if !pointer && !strings.HasPrefix(name, cacheMetaPrefix+"generation.") {
+			if !strings.HasPrefix(name, cacheMetaPrefix+"pointer.") {
 				continue
 			}
 
-			var record cachePointer
-			if json.Unmarshal([]byte(value), &record) != nil || !want[record.Key] {
+			var pointer cachePointer
+			if json.Unmarshal([]byte(value), &pointer) != nil || !inScope(pointer.Key) {
 				continue
 			}
 
-			if pointer {
-				hasPointer[record.Key] = true
+			lastUsed, ok := wanted[pointer.Key]
+			mark := ok && !pointer.UsedAt.After(lastUsed) && now.Sub(pointer.UsedAt) >= supersededGrace
+			if mark {
+				current[pointer.Key] = pointer.Generation
+				marked = append(marked, pointer.Key)
 			}
 
-			if record.Expired {
+			if pointer.Expired == mark {
 				continue
 			}
 
-			record.Expired = true
-			if err := c.writeJSON(ctx, name, record); err != nil {
+			pointer.Expired = mark
+			if err := c.writeJSON(ctx, name, pointer); err != nil {
 				return err
 			}
 		}
 
-		for _, k := range keys {
-			if hasPointer[k] {
-				marked = append(marked, k)
+		for name, value := range metadata {
+			if !strings.HasPrefix(name, cacheMetaPrefix+"generation.") {
+				continue
+			}
+
+			var record cachePointer
+			if json.Unmarshal([]byte(value), &record) != nil || !inScope(record.Key) {
+				continue
+			}
+
+			generation, ok := current[record.Key]
+			mark := ok && record.Generation == generation
+
+			if record.Expired == mark {
+				continue
+			}
+
+			record.Expired = mark
+			if err := c.writeJSON(ctx, name, record); err != nil {
+				return err
 			}
 		}
 
 		return nil
 	})
 
+	slices.Sort(marked)
+
 	return marked, err
 }
+
+// duBound bounds one `rbd du` of the whole cache pool, which reads every image's object map
+// and so takes longer the more the pool holds than the store's bound on one command.
+const duBound = 2 * time.Minute

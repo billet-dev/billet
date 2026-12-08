@@ -476,6 +476,16 @@ func TestARefScopedTierHasAQuota(t *testing.T) {
 		t.Errorf("a quota under default-branch was accepted: %v", err)
 	}
 
+	// BELOW ITS FLOOR, which would take every cache idle for an hour.
+	if _, err := load("    cache:\n      publish: ref-scoped\n      ref_quota: 512MiB\n"); err == nil ||
+		!strings.Contains(err.Error(), "at least 1.0GiB") && !strings.Contains(err.Error(), "cache.ref_quota") {
+		t.Errorf("a quota below 1GiB was accepted: %v", err)
+	}
+
+	if _, err := load("    cache:\n      publish: ref-scoped\n      ref_quota: 1GiB\n"); err != nil {
+		t.Errorf("a quota of 1GiB was refused: %v", err)
+	}
+
 	// BELOW ZERO, which no file can say but a tier built in code can.
 	below := Tier{Label: "built", Cache: &TierCache{Publish: CachePublishRefScoped, RefQuota: -1}}
 	if errs := below.cachePolicyErrors("tier built"); !slices.ContainsFunc(errs, func(err error) bool {
@@ -508,5 +518,47 @@ func TestTiersOfOneRepositoryAgreeOnItsQuota(t *testing.T) {
 	disagreeing := &Config{Tiers: []Tier{tier("a", 20*GiB), tier("b", 30*GiB)}}
 	if errs := disagreeing.validateRefQuotas(); len(errs) != 1 || !strings.Contains(errs[0].Error(), "acme/api") {
 		t.Fatalf("disagreeing tiers: %v; want one refusal naming the repository", errs)
+	}
+
+	// ONE REPOSITORY WHATEVER ITS SPELLING.
+	cased := &Config{Tiers: []Tier{tier("a", 20*GiB),
+		{Label: "b", Cache: &TierCache{Publish: CachePublishRefScoped, RefQuota: 30 * GiB},
+			CacheScope: &CacheScope{Owner: "Acme", Repository: "API"}}}}
+	if errs := cased.validateRefQuotas(); len(errs) != 1 {
+		t.Fatalf("tiers of Acme/API and acme/api disagreeing: %v; want one refusal", errs)
+	}
+
+	// A TIER OF ANOTHER POLICY HAS NO QUOTA TO DISAGREE WITH.
+	mixed := &Config{Tiers: []Tier{tier("a", 20*GiB),
+		{Label: "b", Cache: &TierCache{Publish: CachePublishDefaultBranch}, CacheScope: scope}}}
+	if errs := mixed.validateRefQuotas(); len(errs) != 0 {
+		t.Fatalf("a default-branch tier beside a ref-scoped one was refused: %v", errs)
+	}
+}
+
+// A FILE WHOSE TIERS DISAGREE ON A REPOSITORY'S QUOTA IS REFUSED (#1720), by Load itself.
+func TestAFileWhoseTiersDisagreeOnAQuotaIsRefused(t *testing.T) {
+	t.Parallel()
+
+	const org = "  org: acme\n"
+	if !strings.Contains(validConfig, org) {
+		t.Fatal("the fixture's github block has changed, so this case patches nothing")
+	}
+
+	body := strings.Replace(untrustedCacheTier("    cache:\n      publish: ref-scoped\n      ref_quota: 20GiB\n"),
+		org, "  repository: acme/widgets\n", 1)
+
+	cfg, err := Load(writeConfig(t, body))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+
+	second := cfg.Tiers[0]
+	second.Label += "-second"
+	second.Cache = &TierCache{Publish: CachePublishRefScoped, RefQuota: 30 * GiB}
+	cfg.Tiers = append(cfg.Tiers, second)
+
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "cache.ref_quota") {
+		t.Fatalf("Validate of tiers disagreeing on a quota: %v; want it refused", err)
 	}
 }

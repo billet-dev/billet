@@ -18,22 +18,47 @@ type quotaHolder struct {
 	report  ceph.GenerationReport
 	count   ceph.KeyByteCount
 	expired [][]string
+	scopes  [][]string
+	unread  int
 }
 
 func (q *quotaHolder) RefQuotas(context.Context) (map[string]int64, int, error) {
-	return q.quotas, 0, nil
+	return q.quotas, q.unread, nil
 }
 
 func (q *quotaHolder) KeyGenerations(context.Context) (ceph.GenerationReport, error) {
 	return q.report, nil
 }
 
-func (q *quotaHolder) KeyBytes(context.Context, []string) (ceph.KeyByteCount, error) {
-	return q.count, nil
+// KeyBytes answers for the keys asked alone, as the store does.
+func (q *quotaHolder) KeyBytes(_ context.Context, keys []string) (ceph.KeyByteCount, error) {
+	out := ceph.KeyByteCount{Bytes: map[string]int64{}, Short: map[string]bool{}, Unreadable: q.count.Unreadable}
+	for _, k := range keys {
+		if b, ok := q.count.Bytes[k]; ok {
+			out.Bytes[k] = b
+		}
+
+		if q.count.Short[k] {
+			out.Short[k] = true
+		}
+	}
+
+	return out, nil
 }
 
-func (q *quotaHolder) ExpireKeys(_ context.Context, keys []string) ([]string, error) {
-	q.expired = append(q.expired, slices.Clone(keys))
+// SetQuotaMarks records the keys a pass took, and the scopes it set, once a pass.
+func (q *quotaHolder) SetQuotaMarks(_ context.Context, scopes []string, take []ceph.QuotaMark,
+) ([]string, error) {
+	q.scopes = append(q.scopes, slices.Clone(scopes))
+
+	keys := []string{}
+	for _, m := range take {
+		keys = append(keys, m.Key)
+	}
+
+	if len(keys) > 0 {
+		q.expired = append(q.expired, keys)
+	}
 
 	return keys, nil
 }
@@ -77,8 +102,8 @@ func TestARepositoryPastItsQuotaLosesItsLeastRecentlyUsedCaches(t *testing.T) {
 
 	holdRefQuotas(t.Context(), holder, quotaNamespace, now, slog.New(slog.DiscardHandler))
 
-	// 16 GiB OVER 10: the oldest two go, the one used within the hour is passed over, and
-	// what is left (8 GiB) is within it.
+	// 16 GiB OVER 10: the oldest two go, and what is left (8 GiB) is within it, so the one
+	// used within the hour is never reached.
 	if want := [][]string{{oldest, older}}; !slices.EqualFunc(holder.expired, want, slices.Equal) {
 		t.Fatalf("took %v; want %v", holder.expired, want)
 	}
@@ -94,11 +119,14 @@ func TestAnAtLeastCountTakesOnlyPastItsQuota(t *testing.T) {
 	scope := quotaNamespace + ".scoped/untrusted/acme/api/"
 
 	for name, tc := range map[string]struct {
-		bytes int64
-		take  bool
+		bytes      int64
+		unreadable int
+		take       bool
 	}{
 		"at least, within": {bytes: 4 << 30, take: false},
 		"at least, past":   {bytes: 8 << 30, take: true},
+		// A RECORD THAT DID NOT READ makes every count at least, whoever's it was.
+		"records unread, within": {bytes: 4 << 30, unreadable: 1, take: false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -109,7 +137,7 @@ func TestAnAtLeastCountTakesOnlyPastItsQuota(t *testing.T) {
 					{Key: a, LastUsed: now.Add(-5 * time.Hour)}, {Key: b, LastUsed: now.Add(-4 * time.Hour)},
 				}},
 				count: ceph.KeyByteCount{Bytes: map[string]int64{a: tc.bytes, b: tc.bytes},
-					Short: map[string]bool{a: true}},
+					Short: map[string]bool{a: tc.unreadable == 0}, Unreadable: tc.unreadable},
 			}
 
 			var logs bytes.Buffer
@@ -179,10 +207,11 @@ type evictingHolder struct {
 	calls []string
 }
 
-func (e *evictingHolder) ExpireKeys(ctx context.Context, keys []string) ([]string, error) {
+func (e *evictingHolder) SetQuotaMarks(ctx context.Context, scopes []string, take []ceph.QuotaMark,
+) ([]string, error) {
 	e.calls = append(e.calls, "expire")
 
-	return e.quotaHolder.ExpireKeys(ctx, keys)
+	return e.quotaHolder.SetQuotaMarks(ctx, scopes, take)
 }
 
 func (e *evictingHolder) Evict(context.Context, time.Duration) error {
@@ -210,5 +239,49 @@ func TestTheEvictionPassHoldsQuotasBeforeItsFullPass(t *testing.T) {
 
 	if want := []string{"expire", "evict"}; !slices.Equal(store.calls, want) {
 		t.Fatalf("the pass ran %v; want %v", store.calls, want)
+	}
+}
+
+// EVERY PASS SETS THE MARKS OF EVERY SCOPE WITH A QUOTA (#1720), those within theirs too, so a
+// mark an earlier pass made is withdrawn once its repository is back within its quota; and
+// a key with nothing counted is never taken, freeing nothing.
+func TestEveryPassSetsTheMarksOfEveryScope(t *testing.T) {
+	t.Parallel()
+
+	now := time.Now()
+	counted, uncounted := refKeyOf("acme/api", "a"), refKeyOf("acme/api", "b")
+	within := quotaNamespace + ".scoped/untrusted/acme/web/"
+	api := quotaNamespace + ".scoped/untrusted/acme/api/"
+
+	holder := &quotaHolder{
+		quotas: map[string]int64{api: 1 << 30, within: 100 << 30},
+		report: ceph.GenerationReport{Keys: []ceph.KeyGenerations{
+			{Key: uncounted, LastUsed: now.Add(-9 * time.Hour)}, {Key: counted, LastUsed: now.Add(-5 * time.Hour)},
+		}},
+		count: ceph.KeyByteCount{Bytes: map[string]int64{counted: 4 << 30}},
+	}
+
+	holdRefQuotas(t.Context(), holder, quotaNamespace, now, slog.New(slog.DiscardHandler))
+
+	if want := [][]string{{api, within}}; !slices.EqualFunc(holder.scopes, want, slices.Equal) {
+		t.Fatalf("set the marks of %v; want every scope with a quota, once", holder.scopes)
+	}
+
+	if want := [][]string{{counted}}; !slices.EqualFunc(holder.expired, want, slices.Equal) {
+		t.Fatalf("took %v; want the counted key alone", holder.expired)
+	}
+}
+
+// QUOTA RECORDS THAT COULD NOT BE READ ARE SAID (#1720): their repositories are held to none.
+func TestUnreadQuotaRecordsAreSaid(t *testing.T) {
+	t.Parallel()
+
+	holder := &quotaHolder{quotas: map[string]int64{}, unread: 2}
+
+	var logs bytes.Buffer
+	holdRefQuotas(t.Context(), holder, quotaNamespace, time.Now(), slog.New(slog.NewTextHandler(&logs, nil)))
+
+	if !strings.Contains(logs.String(), "could not be read") || !strings.Contains(logs.String(), "unreadable=2") {
+		t.Fatalf("the pass said:\n%s\nwithout the quota records it could not read", logs.String())
 	}
 }

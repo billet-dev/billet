@@ -95,7 +95,7 @@ type repositoryStatus struct {
 	LastUsed    *time.Time `json:"last_used,omitempty"`
 	// RefKeys is how many of its keys are pull requests' ref-scoped sticky disks, and
 	// RefBytes what the pool holds for them (#1720): bounded by age and the pool's fill
-	// until a quota is; at least so many where RefBytesAtLeast says a count fell short.
+	// and its quota; at least so many where RefBytesAtLeast says a count fell short.
 	RefKeys         int    `json:"ref_keys,omitempty"`
 	RefBytes        *int64 `json:"ref_bytes,omitempty"`
 	RefBytesAtLeast bool   `json:"ref_bytes_at_least,omitempty"`

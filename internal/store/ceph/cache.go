@@ -217,6 +217,9 @@ func generationKey(key, generation string) string {
 
 func (c *Client) cacheIndex() string { return c.cfg.CachePool + "/" + cacheIndexName }
 
+// THE STORE HOLDS A REPOSITORY'S REF KEYS TO ITS QUOTA (#1720), as the node asks of it.
+var _ storecontract.RefQuotaRecorder = (*Client)(nil)
+
 // Current reports the generation named by the cache pointer.
 func (c *Client) Current(ctx context.Context, key string) (string, error) {
 	if err := checkCacheKey(key); err != nil {
@@ -1235,6 +1238,23 @@ func (c *Client) publishCASAt(
 	})
 }
 
+// unmarkCurrent clears a quota's mark from key's pointer where it names generation, which a
+// clone of that generation by name has just used (#1720): a merge's clone of a key's newest
+// generation is a use of the key as much as a clone of its current one is. Under the cache
+// lock.
+func (c *Client) unmarkCurrent(ctx context.Context, key, generation string) error {
+	var current cachePointer
+
+	found, err := c.readJSON(ctx, pointerKey(key), &current)
+	if err != nil || !found || !current.Expired || current.Generation != generation {
+		return err
+	}
+
+	current.Expired = false
+
+	return c.writeJSON(ctx, pointerKey(key), current)
+}
+
 // Clone maps a writable clone of a current or explicitly named generation.
 func (c *Client) Clone(
 	ctx context.Context,
@@ -1319,6 +1339,8 @@ func (c *Client) Clone(
 			if err := c.writeJSON(ctx, generationKey(key, pointer.Generation), pointer); err != nil {
 				return err
 			}
+		} else if err := c.unmarkCurrent(ctx, key, generation); err != nil {
+			return err
 		}
 
 		leaseID, err = cacheName("a", now)
@@ -2846,7 +2868,10 @@ func (c *Client) evictGenerations(
 			// AND AN ABANDONED CANDIDATE, which keeps every superseded generation of its
 			// lineage behind it, so the sweep that takes those takes it first.
 			// ITS AGE FIRST, which costs nothing, before the whole index is read.
-			if !superseded(handle) && (now.Sub(named) < abandonedCandidateAge || !unrecorded(handle)) {
+			// AND ONE A QUOTA TOOK (#1720), whose bytes would otherwise wait for the full
+			// pass's cursor to come round to it.
+			if !superseded(handle) && !expired[handle] &&
+				(now.Sub(named) < abandonedCandidateAge || !unrecorded(handle)) {
 				continue
 			}
 		case evictPressure:

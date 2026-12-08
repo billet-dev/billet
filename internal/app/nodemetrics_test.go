@@ -465,7 +465,13 @@ func TestTheNodeCacheRunsEvictPassAndItsStopWaitsForTheSweep(t *testing.T) {
 		if !ok || !isIdent(call.Fun, "evictPass") || len(call.Args) != 6 {
 			return true
 		}
-		if isIdent(call.Args[0], "evictCtx") && isIdent(call.Args[1], "storage") && isIdent(call.Args[3], "sweeping") {
+		namespace, named := call.Args[4].(*ast.CallExpr)
+		if named {
+			selector, ok := namespace.Fun.(*ast.SelectorExpr)
+			named = ok && isIdent(selector.X, "service") && selector.Sel.Name == "Namespace"
+		}
+		if isIdent(call.Args[0], "evictCtx") && isIdent(call.Args[1], "storage") && isIdent(call.Args[3], "sweeping") &&
+			named {
 			passes++
 		}
 

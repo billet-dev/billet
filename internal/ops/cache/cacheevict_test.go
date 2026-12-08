@@ -317,9 +317,11 @@ type statusFake struct {
 	short      map[string]bool
 	unreadable int
 	bytesErr   error
-	// quotas is what RefQuotas answers, quotasErr its failure.
-	quotas    map[string]int64
-	quotasErr error
+	// quotas is what RefQuotas answers, quotasUnread how many records it could not read,
+	// and quotasErr its failure.
+	quotas       map[string]int64
+	quotasUnread int
+	quotasErr    error
 }
 
 func (s statusFake) KeyGenerations(context.Context) (ceph.GenerationReport, error) {
@@ -536,5 +538,5 @@ func TestThePoolsDocumentNeedsANodeWithACachePool(t *testing.T) {
 }
 
 func (s statusFake) RefQuotas(context.Context) (map[string]int64, int, error) {
-	return s.quotas, 0, s.quotasErr
+	return s.quotas, s.quotasUnread, s.quotasErr
 }
