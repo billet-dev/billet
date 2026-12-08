@@ -10,9 +10,19 @@ const Codec = 1
 // The batch schemas. An agent sends SchemaCases only to a node whose answer to its
 // hello names it, because a node that does not know it refuses the whole batch over
 // the one field, and that batch is the one carrying the job's test results.
+//
+// SchemaThreadIO is a batch whose process rows' reads and writes are the processes'
+// own live threads' (Batch.ProcessIO), and a report every one of whose batches is
+// (ReportSchema), which the node records as the report's schema. An agent measures
+// so only for a node that offers it, and otherwise as SchemaBase does: a process's
+// /proc/<pid>/io, which the kernel adds every child it reaps into, so a parent's row
+// repeats everything its exited descendants read and wrote (#1718). Either way a row
+// is what the process caused to be read from or written to storage, a page counted
+// written when it is dirtied, a file deleted before writeback included.
 const (
-	SchemaBase  = 1
-	SchemaCases = 2
+	SchemaBase     = 1
+	SchemaCases    = 2
+	SchemaThreadIO = 3
 )
 
 // How often the agent samples and sends. The node does not enforce these; they are

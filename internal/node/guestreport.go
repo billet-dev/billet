@@ -27,9 +27,6 @@ const (
 	// the one query the agent's last batch adds.
 	guestBatchType = "application/vnd.billet.guest-batch"
 	guestFinal     = "final=1"
-	// guestSchema is the schema of the report this node writes (guestreport, codec
-	// 1), which a batch's later schemas add nothing to.
-	guestSchema = guestreport.SchemaBase
 )
 
 // The limits the node holds whatever a guest sends.
@@ -188,7 +185,7 @@ func (s *CacheService) guestHello(w http.ResponseWriter, session *cacheSession) 
 	}
 
 	limits := guestLimits{
-		Schemas:    []int{guestreport.SchemaBase, guestreport.SchemaCases},
+		Schemas:    []int{guestreport.SchemaBase, guestreport.SchemaCases, guestreport.SchemaThreadIO},
 		IntervalMS: guestreport.BatchInterval.Milliseconds(),
 		MaxBody:    guestreport.MaxBatchBytes,
 	}
@@ -470,7 +467,10 @@ func (s *CacheService) encodeGuestReport(ctx context.Context, report *alloc.Gues
 		return err
 	}
 
-	report.Data, report.Schema = data, guestSchema
+	// THE REPORT'S SCHEMA SAYS WHAT ITS PROCESS ROWS ARE: SchemaThreadIO where its
+	// batches measured each process from its own threads, SchemaBase otherwise
+	// (SchemaCases adds nothing to a report).
+	report.Data, report.Schema = data, guestreport.ReportSchema(decoded)
 	report.DroppedBytes += past
 
 	// THE LEDGER'S OWN RULE FOR A VERSION, asked of the version alone: one the

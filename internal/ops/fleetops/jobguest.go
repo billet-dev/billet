@@ -127,7 +127,7 @@ func guestViewOf(g *jobrecord.Guest, measured *alloc.RecordedUsage, steps jobSte
 	if steps.none == "" && steps.err == nil {
 		listed = steps.job.Steps
 	}
-	v.Steps = guestSteps(r, listed, placementCaveat(g.Row, r))
+	v.Steps = guestSteps(r, listed, placementCaveat(g.Row, r), g.Row.Schema)
 	v.Tests = guestTests(r, g.Row.FinalSeen, g.FinalKept)
 
 	return v
@@ -336,8 +336,9 @@ func guestAgent(row alloc.RecordedGuestReport, r *guestreport.Report) []pageFiel
 
 // guestSteps is the guest's step marks matched to GitHub's steps, and its
 // processes placed in the steps the marks begin. caveat qualifies the placement
-// when a batch the report lacks may have taken a mark with it.
-func guestSteps(r *guestreport.Report, listed []github.JobStep, caveat string) guestStepsView {
+// when a batch the report lacks may have taken a mark with it, and schema, the
+// report's, says what a process's reads and writes are.
+func guestSteps(r *guestreport.Report, listed []github.JobStep, caveat string, schema int) guestStepsView {
 	var out guestStepsView
 	matched := matchMarks(r.Steps, listed)
 
@@ -376,7 +377,8 @@ func guestSteps(r *guestreport.Report, listed []github.JobStep, caveat string) g
 	interval := guestreport.ProcessInterval * time.Duration(r.Stride)
 	out.ProcsNote = fmt.Sprintf("Each process sample covers the %s before it and is placed in the step it "+
 		"ended in, so a step's edges blur by that much. A process is named by its comm, never its arguments; "+
-		"the busiest %d names of each are shown and the rest summed.", interval, guestTopProcesses)
+		"the busiest %d names of each are shown and the rest summed. %s", interval, guestTopProcesses,
+		processIONote(schema))
 	// A MARK IS LOST WITH ITS BATCH, and the processes after it then fall to the
 	// mark before: no group can then be said to hold one step's alone.
 	if len(r.Steps) > 0 && caveat != "" {
@@ -418,6 +420,25 @@ func guestSteps(r *guestreport.Report, listed []github.JobStep, caveat string) g
 	}
 
 	return out
+}
+
+// processIONote says what a process row's read and written are, by the report's
+// schema (#1718). Either way a byte is counted written when its page is dirtied, a
+// file deleted before it reached the disk included, so the rows can add up past the
+// guest's own disk counters.
+func processIONote(schema int) string {
+	const dirtied = "counted written when a page is dirtied, a file deleted before it reached the disk " +
+		"included, so the rows can add up past the guest's disk counters."
+	if schema == guestreport.SchemaThreadIO {
+		return "A process's read and written are its own live threads' (/proc/<pid>/task/<tid>/io), " +
+			"never its children's, and what a thread or a process that exited between two samples did " +
+			"since the first is in no row; " + dirtied
+	}
+
+	return "A process's read and written are its /proc/<pid>/io, into which the kernel adds every child " +
+		"it reaps, so a parent such as Runner.Worker also shows, when each step ends, everything that " +
+		"step's processes read and wrote, which their own rows showed while they ran (an agent that " +
+		"measured before #1718); " + dirtied
 }
 
 // placementCaveat is what qualifies where processes are placed, or "" when the

@@ -365,6 +365,7 @@ func (a *agent) answer(r result, now time.Time) (time.Time, bool) {
 		switch r.verdict {
 		case accepted:
 			a.lim, a.backoff = &r.limits, 0
+			a.col.measureProcessIO(a.lim.threadIO)
 			// The first batch carries an interval of samples.
 			return later(now, a.started.Add(a.period())), true
 		case stop:
@@ -436,6 +437,9 @@ func (a *agent) cut(tests []guestreport.SuiteResult, cases junitCases, casesBy t
 		Cases:          cases.suites,
 		CasesDropped:   cases.dropped,
 	}
+	if a.col.processIO == ioThreads {
+		b.ProcessIO = guestreport.ProcessIOThreads
+	}
 
 	body, err := fit(&b, a.lim.maxBody, casesBy)
 	if err != nil {
@@ -479,6 +483,7 @@ func (a *agent) final(ctx context.Context) {
 		}
 
 		a.lim = &lim
+		a.col.measureProcessIO(a.lim.threadIO)
 	}
 
 	// ONLY TO A NODE THAT SAID IT KNOWS THEM: one that does not refuses the whole
