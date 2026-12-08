@@ -71,7 +71,6 @@ func (e *edgeBrowsers) Start(ctx context.Context, req api.BrowserStart) (api.Bro
 	return sessionView(s), nil
 }
 
-// startRefusal is a start's refusal in the API's words.
 // noGoldenFitsWords says why no golden can run a session, by each reason its goldens gave, in
 // the words the request's caller can act on or report.
 func noGoldenFitsWords(err error) string {
@@ -90,6 +89,7 @@ func noGoldenFitsWords(err error) string {
 	return "no golden can run this session, each for a reason no retry changes: " + strings.Join(reasons, "; ")
 }
 
+// startRefusal is a start's refusal in the API's words.
 func startRefusal(err error) error {
 	switch {
 	case errors.Is(err, browserctl.ErrNotConfigured):

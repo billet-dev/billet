@@ -158,3 +158,26 @@ func TestGoldensRefusingForMixedReasonsFitNone(t *testing.T) {
 		t.Errorf("no golden tried = %v, want nil", answer)
 	}
 }
+
+// A START WHOSE GOLDENS REFUSE IT FOR MIXED REASONS NO MOMENT CHANGES IS NO GOLDEN THAT FITS, through
+// each walk (#1726): on a lambda-microvm host, the newest golden built under a Firecracker build no
+// host has is stale and the older one is past the host's life, so a fresh start and a context's
+// start each answer ErrNoGoldenFits, wrapping both reasons and never no room.
+func TestAStartWhoseGoldensRefuseForMixedReasonsFitsNone(t *testing.T) {
+	t.Parallel()
+
+	h := newContextHarnessOn(t, config.ProviderLambdaMicroVM)
+	h.publishNewerGoldenUnder(t, true, "sha256:another")
+
+	for name, req := range map[string]StartRequest{
+		"a fresh start":   {ApplicationID: h.app.ID, Lifetime: 8 * time.Hour},
+		"a context start": {ApplicationID: h.app.ID, ContextID: h.context.ID, Persist: true, Lifetime: 8 * time.Hour},
+	} {
+		_, err := h.c.Start(t.Context(), req)
+		if !errors.Is(err, ErrNoGoldenFits) || !errors.Is(err, alloc.ErrGoldenStale) ||
+			!errors.Is(err, alloc.ErrPastBackendLife) || errors.Is(err, alloc.ErrNoCapacity) {
+			t.Errorf("%s on a stale golden and one past its life = %v, want ErrNoGoldenFits wrapping both, "+
+				"never no room", name, err)
+		}
+	}
+}

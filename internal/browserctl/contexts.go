@@ -185,18 +185,10 @@ func (r *Requests) contextStartOnce(ctx context.Context, req StartRequest, c bro
 			r.wake()
 		}
 
-		// ITS ONE GOLDEN NO HOST CAN RESTORE ANY MORE (#1678), OR NO ENFORCING HOST COULD RUN (#1031),
-		// is every golden it could start from.
-		if stale := staleByAll([]error{err}); err != nil && stale != nil {
-			return browser.Session{}, stale
-		}
-
-		if notEnforced := enforcedByNone([]error{err}); err != nil && notEnforced != nil {
-			return browser.Session{}, notEnforced
-		}
-
-		if tooLong := lastsPastAll([]error{err}); err != nil && tooLong != nil {
-			return browser.Session{}, tooLong
+		// ITS ONE GOLDEN NO HOST CAN RESTORE ANY MORE (#1678), NO ENFORCING HOST COULD RUN (#1031) OR
+		// NO HOST LETS LIVE THAT LONG (ADR-057) is every golden it could start from.
+		if permanent := permanentAnswer([]error{err}); err != nil && permanent != nil {
+			return browser.Session{}, permanent
 		}
 
 		return s, err
