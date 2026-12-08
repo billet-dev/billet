@@ -2,6 +2,7 @@ package uplink
 
 import (
 	"log/slog"
+	"math"
 	"math/rand/v2"
 	"testing"
 	"time"
@@ -15,11 +16,22 @@ import (
 // round trip alone, the shape of the reference site's (2026-10-14, a node
 // sending up to 888 Mbit/s raised it about 11 ms). Not overrun, each probe is
 // lost with quietShare, the reflectors' own noise.
+//
+// DEMAND, when set, is what the download wants each round, which it moves up
+// to CAKE's rate and the line's capacity; unset, it wants all it is let
+// through. BLIP is the chance a round starts an access line's own blip, two
+// rounds in which each probe is lost with blipShare whatever the host moves: the
+// one-second losses the reference site's provider showed at its first hops,
+// about once in three minutes, which no load of the host's caused (2026-12-08).
 type simLine struct {
 	capacity   func(round int) float64
+	demand     func(round int) float64
 	drops      bool
 	dropShare  float64
 	quietShare float64
+	blip       float64
+	blipShare  float64
+	blipLeft   int
 	rng        *rand.Rand
 	// window is what flowed in the last rateWindow's rounds, kept across drives
 	// as the stepper keeps it across ticks; restart empties it.
@@ -36,7 +48,14 @@ type simRun struct {
 	rounds, overran   int
 	carried, capacity float64
 	highest           float64
+	// busy is how many rounds the download wanted at least the line, and
+	// busyOverran how many of those overran it; lossCuts, delayCuts and
+	// withheld count the cuts taken on each and the rounds one was withheld in.
+	busy, busyOverran             int
+	lossCuts, delayCuts, withheld int
 }
+
+func (r simRun) busyOverrunShare() float64 { return float64(r.busyOverran) / float64(r.busy) }
 
 func (r simRun) overrunShare() float64 { return float64(r.overran) / float64(r.rounds) }
 func (r simRun) carriedShare() float64 { return r.carried / r.capacity }
@@ -55,14 +74,34 @@ func (l *simLine) drive(c *Controller, delays *Delays, from, to, tally int) simR
 
 	for n := from; n < to; n++ {
 		capacity := l.capacity(n)
-		overrun := c.Down.Rate > capacity
-		flowing := min(c.Down.Rate, capacity)
+		wanted := c.Down.Rate
+		demand := math.Inf(1)
+		if l.demand != nil {
+			demand = l.demand(n)
+			wanted = min(wanted, demand)
+		}
+
+		overrun := wanted > capacity
+		flowing := min(wanted, capacity)
+
+		if l.blipLeft == 0 && l.blip > 0 && l.rng.Float64() < l.blip {
+			l.blipLeft = 2
+		}
+
+		blipping := l.blipLeft > 0
+		if blipping {
+			l.blipLeft--
+		}
 
 		answered := map[string]time.Duration{}
 		for _, r := range reflectors {
 			share := l.quietShare
 			if overrun && l.drops {
 				share = l.dropShare
+			}
+
+			if blipping {
+				share = max(share, l.blipShare)
 			}
 
 			if l.rng.Float64() < share {
@@ -84,9 +123,31 @@ func (l *simLine) drive(c *Controller, delays *Delays, from, to, tally int) simR
 		c.Step(probed(n, 1, seen, delays.Observe(reflectors, answered)))
 
 		if n >= tally {
+			switch c.Cause {
+			case CauseLoss:
+				run.lossCuts++
+			case CauseDelay:
+				run.delayCuts++
+			case CauseDelayAndLoss:
+				run.lossCuts++
+				run.delayCuts++
+			}
+
+			if c.Withheld != CauseNone {
+				run.withheld++
+			}
+
+			if demand >= capacity {
+				run.busy++
+
+				if overrun {
+					run.busyOverran++
+				}
+			}
+
 			run.rounds++
 			run.carried += flowing
-			run.capacity += capacity
+			run.capacity += min(capacity, demand)
 			run.highest = max(run.highest, c.Down.Rate/capacity)
 
 			if overrun {

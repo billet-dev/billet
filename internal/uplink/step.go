@@ -127,8 +127,14 @@ func (s *stepper) tick(ctx context.Context) error {
 	}()
 
 	ctl := s.ctl
-	if !ctl.Step(Observation{At: at, Interval: interval, SentBits: sent, ReceivedBits: received,
-		Sample: sample, Gateway: gateway}) {
+	changed := ctl.Step(Observation{At: at, Interval: interval, SentBits: sent, ReceivedBits: received,
+		Sample: sample, Gateway: gateway})
+
+	if ctl.Withheld != CauseNone {
+		s.report.withheld++
+	}
+
+	if !changed {
 		return nil
 	}
 

@@ -3,6 +3,7 @@ package uplink
 import (
 	"context"
 	"log/slog"
+	"math"
 	"slices"
 	"time"
 )
@@ -25,7 +26,7 @@ type lineReport struct {
 	askedGateway                           bool
 	from                                   time.Time
 	rounds, delayed, lossy, stalled, blind int
-	cuts                                   int
+	cuts, withheld                         int
 	peak, total                            [2]float64
 	delays                                 []time.Duration
 }
@@ -94,8 +95,10 @@ func (r *lineReport) log(ctx context.Context, log *slog.Logger, at time.Time, ap
 		slog.Float64("up_peak_mbit", round(r.peak[0])), slog.Float64("down_peak_mbit", round(r.peak[1])),
 		slog.Float64("up_mean_mbit", round(mean(0))), slog.Float64("down_mean_mbit", round(mean(1))),
 		slog.Int("rounds", r.rounds), slog.Int("delayed_rounds", r.delayed), slog.Int("lossy_rounds", r.lossy),
-		slog.Int("blind_rounds", r.blind), slog.Int("cuts", r.cuts),
+		slog.Int("blind_rounds", r.blind), slog.Int("cuts", r.cuts), slog.Int("withheld_rounds", r.withheld),
 		r.percentile("delay_p50", 50), r.percentile("delay_p95", 95),
+		whose("up_loss", ctl.Params, ctl.Up.loss), whose("down_loss", ctl.Params, ctl.Down.loss),
+		whose("up_delay", ctl.Params, ctl.Up.delay), whose("down_delay", ctl.Params, ctl.Down.delay),
 	}
 	if r.askedGateway {
 		attrs = append(attrs, slog.Int("gateway_stalled_rounds", r.stalled))
@@ -104,6 +107,37 @@ func (r *lineReport) log(ctx context.Context, log *slog.Logger, at time.Time, ap
 	log.LogAttrs(ctx, slog.LevelInfo, "the line since the last report", attrs...)
 
 	*r = lineReport{from: at}
+}
+
+// whose says whose a signal no longer than a blip in a busy round at the line
+// is taken to be (account): "host" when it is cut for, from the rounds that
+// show so, "line" when the quiet rounds show it as often, and "unknown" while
+// there are too few of them to say, cut for as always; with how often it
+// showed while the direction was busy, probed past its line and the host was
+// quiet, in percent of those rounds. A probing round is judged against the
+// probing ones, which the verdict here does not say.
+func whose(key string, p Params, a account) slog.Attr {
+	verdict := "unknown"
+
+	switch {
+	case !a.quietKnown(p) || a.Busy <= 0:
+	case a.caused(p, bandBusy):
+		verdict = "host"
+	default:
+		verdict = "line"
+	}
+
+	pct := func(key string, hits, rounds float64) slog.Attr {
+		v := share(hits, rounds)
+		if math.IsNaN(v) {
+			return slog.String(key, "none")
+		}
+
+		return slog.Float64(key, math.Round(v*1e5)/1e3)
+	}
+
+	return slog.Group(key, slog.String("whose", verdict), pct("busy_pct", a.BusyHits, a.Busy),
+		pct("probing_pct", a.ProbingHits, a.Probing), pct("quiet_pct", a.QuietHits, a.Quiet))
 }
 
 // percentile is the reflectors' delay at the pth percentile of the rounds that
