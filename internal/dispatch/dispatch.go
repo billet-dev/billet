@@ -162,8 +162,8 @@ type CacheAuthority struct {
 	Provisional bool
 	// NoPullRequest says an unproven answer is definite about one thing (#1720):
 	// GitHub's record of the run the job is in was read, the job is in progress in it
-	// on this lease's runner, and the run is no pull request of the repository's (a
-	// fork's, or any event but a pull request), so no pull request's ref is ever
-	// proved for it. Any other unproven answer could not tell, and is waited past.
+	// on this lease's runner, and no pull request's merge ref is ever proved for it (a
+	// fork's run, or any event but a pull request, a pull request's review among them).
+	// Any other unproven answer could not tell, and is waited past.
 	NoPullRequest bool
 }

@@ -595,14 +595,17 @@ var errGoRefDeciding = errors.New("the Go cache's key is still being decided")
 
 // casRef is the pull request's merge ref a Go volume is keyed by (#1720), "" for any
 // other job or kind: asked outside session.mu, since the answer may wait for the job's
-// binding, by one request at a time, every other one a miss meanwhile, and once a
-// session, since a build asks by the thousand and the volume's key is decided once, at
-// its attach. The answer stands through an attach's backoff, so a volume attached after
-// it is keyed as the answer said; a request that gave up decides nothing.
+// binding, by one request at a time, and decided once a session, since a build asks by
+// the thousand and the volume's key is decided once, at its attach. Every other request
+// meanwhile is a miss, a put among them kept only in the guest's own cache. The answer
+// stands through an attach's backoff, so a volume attached after it is keyed as it said;
+// a request that gave up, or an answer that could not tell, decides nothing, and the
+// next request asks again once goRefRetry has passed.
 func (s *CacheService) casRef(
 	ctx context.Context, session *cacheSession, kind config.CacheKind, run int64,
 ) (string, error) {
-	if kind != config.CacheGo || sessionPolicy(session) != config.CachePublishRefScoped {
+	if kind != config.CacheGo || sessionPolicy(session) != config.CachePublishRefScoped ||
+		!sessionSetting(session, kind).Enabled {
 		return "", nil
 	}
 
@@ -624,7 +627,7 @@ func (s *CacheService) casRef(
 		session.mu.Unlock()
 
 		return "", nil
-	case session.goRefAsking:
+	case session.goRefAsking, s.now().Before(session.goRefRetryAt):
 		session.mu.Unlock()
 
 		return "", errGoRefDeciding
@@ -633,7 +636,7 @@ func (s *CacheService) casRef(
 	session.goRefAsking = true
 	session.mu.Unlock()
 
-	asked, _ := s.provenPullRef(ctx, session, run)
+	asked, decided := s.provenPullRef(ctx, session, run)
 
 	// NOT BOUND BY THE REQUEST'S CONTEXT, which may have ended: the flag is put back
 	// whatever became of it, and mu is held for moments.
@@ -645,10 +648,22 @@ func (s *CacheService) casRef(
 		return "", err
 	}
 
+	// COULD-NOT-TELL KEYS NOTHING FOR GOOD: the volume is not attached on it, and the
+	// plane is asked again once goRefRetry has passed, not by every request meanwhile.
+	if !decided {
+		session.goRefRetryAt = s.now().Add(goRefRetry)
+
+		return "", errGoRefDeciding
+	}
+
 	session.goRef.Store(&asked)
 
 	return asked, nil
 }
+
+// goRefRetry is how soon a Go volume's ref is asked again after an answer that could not
+// tell (#1720): a build asks by the thousand, and each would otherwise be an ask.
+const goRefRetry = 30 * time.Second
 
 func (h *casHandle) path(table reapi.Table, digest string) (string, error) {
 	if (table != reapi.TableAC && table != reapi.TableCAS) || !validDigest(digest) {

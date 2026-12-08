@@ -731,13 +731,25 @@ func (s *CacheService) keptOrAskedAuthority(
 	// is not kept, so the session's next call asks again (#1720). Could-not-tell never
 	// stands: an unbound answer without it, and a plane that could not answer, are
 	// waited past.
+	// NOT OK EITHER WAY, and handed back, so a ref-scoped read can tell this definite no
+	// from a could-not-tell (provenPullRef); every other caller reads only ok.
 	_, hinted := s.authority.(HintedAuthorityReader)
-	if unboundStands && hinted && session.runHint > 0 && err == nil &&
-		unboundAuthority(authority, session.leaseID) && authority.NoPullRequest {
-		return dispatch.CacheAuthority{}, false
+	stands := func(a dispatch.CacheAuthority, err error) bool {
+		return unboundStands && hinted && session.runHint > 0 && err == nil &&
+			unboundAuthority(a, session.leaseID) && a.NoPullRequest
+	}
+	if stands(authority, err) {
+		return authority, false
 	}
 	if !session.bindingWaited && (err != nil || unboundAuthority(authority, session.leaseID)) {
-		authority, err = s.awaitAuthority(ctx, session, authority, err, unboundAuthority)
+		// A WAIT FOR A REF-SCOPED READ ENDS ON A DEFINITE NO, as its first answer would have.
+		waiting := func(a dispatch.CacheAuthority, leaseID string) bool {
+			return unboundAuthority(a, leaseID) && !stands(a, nil)
+		}
+		authority, err = s.awaitAuthority(ctx, session, authority, err, waiting)
+		if stands(authority, err) {
+			return authority, false
+		}
 	}
 	if err != nil {
 		s.log.Warn("could not ask what this job may do with the Actions cache; it goes to GitHub",
@@ -751,7 +763,7 @@ func (s *CacheService) keptOrAskedAuthority(
 		// and each ask costs the control plane GitHub requests.
 		session.unprovenUntil = s.now().Add(actionsUnprovenFor)
 
-		return dispatch.CacheAuthority{}, false
+		return authority, false
 	}
 	session.actionsAuthority = &authority
 

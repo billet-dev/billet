@@ -829,3 +829,103 @@ func TestAGoRequestThatGaveUpDecidesNothing(t *testing.T) {
 		t.Fatalf("read %v; want %v, keyed by the next request's answer", storage.read, want)
 	}
 }
+
+// putNaming is a Go PUT naming run in its header, answering its status.
+func putNaming(t *testing.T, service *CacheService, token, body, run string) int {
+	t.Helper()
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPut, "/v1/cas/go/cas/"+digestOf(body),
+		strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("X-Billet-Run", run)
+
+	response := httptest.NewRecorder()
+	service.ServeHTTP(response, req)
+
+	return response.Code
+}
+
+// COULD-NOT-TELL DECIDES NO GO KEY EVEN AFTER THE BINDING'S WAIT IS SPENT (#1720): an answer
+// that could not tell, with no wait left to take, is a miss that keys nothing, and a later
+// ask that proves the pull request keys the volume by its ref.
+func TestACouldNotTellDecidesNoGoKeyAfterTheWaitIsSpent(t *testing.T) {
+	t.Parallel()
+
+	storage := newRefStore(map[string]string{goDefaultKey: "g-main"})
+	service, _, token, instance, _ := goRefService(t, storage, pullAuthority(pr7Ref))
+	plane := &hintedPlane{run: 31, boundAfter: 1}
+	service.SetAuthorityReader(plane)
+
+	session := service.sessionOf(instance)
+	session.mu.Lock()
+	session.bindingWaited = true
+	session.mu.Unlock()
+
+	if code := putNaming(t, service, token, "first", "99"); code != http.StatusServiceUnavailable {
+		t.Fatalf("PUT on a could-not-tell = %d; want a miss", code)
+	}
+
+	if ref := session.goRef.Load(); ref != nil || len(storage.read) != 0 {
+		t.Fatalf("a could-not-tell decided %v and read %v; want nothing decided or read", ref, storage.read)
+	}
+
+	// THE RETRY'S TIME, and the unproven answer's, passed.
+	session.mu.Lock()
+	session.goRefRetryAt, session.unprovenUntil = time.Time{}, time.Time{}
+	session.mu.Unlock()
+
+	if code := putNaming(t, service, token, "second", "99"); code != http.StatusOK {
+		t.Fatalf("PUT once the job is bound = %d", code)
+	}
+
+	if want := []string{goRefKeyOf(t, nil, "", pr7Ref), goDefaultKey}; !slices.Equal(storage.read, want) {
+		t.Fatalf("read %v; want %v, keyed by the bound pull request", storage.read, want)
+	}
+}
+
+// A WAIT FOR A GO KEY ENDS ON A DEFINITE NO (#1720): a run the plane could not tell about at
+// first, and then says is never a pull request's merge ref, is answered so at that poll,
+// not when the job is bound.
+func TestAGoKeysWaitEndsOnADefiniteNo(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		storage := newRefStore(map[string]string{goDefaultKey: "g-main"})
+		service, _, token, _, _ := goRefService(t, storage, pullAuthority(pr7Ref))
+		plane := &hintedPlane{run: 31, boundAfter: 10, definiteAfter: 2}
+		service.SetAuthorityReader(plane)
+
+		start := time.Now()
+		if code := putNaming(t, service, token, "an object", "99"); code != http.StatusOK {
+			t.Fatalf("PUT = %d", code)
+		}
+
+		if waited := time.Since(start); waited != 2*actionsBindingPoll {
+			t.Fatalf("waited %v; want the two polls until the plane said", waited)
+		}
+
+		if !slices.Equal(storage.read, []string{goDefaultKey}) {
+			t.Fatalf("read %v; want the default branch's alone", storage.read)
+		}
+	})
+}
+
+// A GO REQUEST WHOSE CACHE IS OFF ASKS NOTHING (#1720): it is refused as off, at once.
+func TestAGoRequestWhoseCacheIsOffAsksNothing(t *testing.T) {
+	t.Parallel()
+
+	spec := goRefScopedCache()
+	spec.Go.Enabled = false
+
+	service, _, token, _ := casService(t, provider.TrustUntrusted, spec, newRefStore(map[string]string{}))
+	plane := &hintedPlane{run: 31}
+	service.SetAuthorityReader(plane)
+
+	if code := putNaming(t, service, token, "an object", "31"); code != http.StatusForbidden {
+		t.Fatalf("PUT with the Go cache off = %d; want refused", code)
+	}
+
+	if len(plane.hints) != 0 {
+		t.Fatalf("a request whose cache is off asked about runs %v", plane.hints)
+	}
+}

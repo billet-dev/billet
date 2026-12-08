@@ -25,6 +25,8 @@ type hintedPlane struct {
 	// which it says as such unless it is old, a plane below VersionNoPullRequest.
 	definite map[int64]bool
 	old      bool
+	// definiteAfter makes every run definite once that many questions were asked.
+	definiteAfter int
 }
 
 func (p *hintedPlane) CacheAuthority(ctx context.Context, leaseID string) (dispatch.CacheAuthority, error) {
@@ -46,7 +48,7 @@ func (p *hintedPlane) CacheAuthorityFor(_ context.Context, _ string, runHint int
 		return provisionalAnswer(), nil
 	default:
 		answer := unboundAnswer()
-		answer.NoPullRequest = p.definite[runHint] && !p.old
+		answer.NoPullRequest = (p.definite[runHint] || p.definiteAfter > 0 && p.asked > p.definiteAfter) && !p.old
 
 		return answer, nil
 	}

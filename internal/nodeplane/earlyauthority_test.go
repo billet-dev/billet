@@ -103,7 +103,7 @@ func answeredForReadsFromTheRunItNames(t *testing.T, publish config.CachePublish
 
 	reads := jit.reads.Load()
 	if other, err := c.CacheAuthorityFor(t.Context(), "l1", 32); err != nil || other.JobID != "" ||
-		other.Proven || jit.reads.Load() != reads {
+		other.Proven || other.NoPullRequest || jit.reads.Load() != reads {
 		t.Fatalf("naming another run = %+v, err %v, after %d more reads; want unbound and nothing read",
 			other, err, jit.reads.Load()-reads)
 	}

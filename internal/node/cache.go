@@ -199,6 +199,9 @@ type cacheSession struct {
 	// volume records its own.
 	goRef       atomic.Pointer[string]
 	goRefAsking bool
+	// goRefRetryAt is when a Go volume's ref is asked again after an answer that could not
+	// tell, under mu.
+	goRefRetryAt time.Time
 	// pathID names the session's host mount points. It is not the bearer, which
 	// must never reach a mount table or a mount's argv; a session recorded by an
 	// older binary keeps its token here, so what it mounted is still found.

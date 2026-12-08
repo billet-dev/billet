@@ -1341,16 +1341,21 @@ const (
 	// ref's generation, then the default branch's, and publish under its own ref
 	// alone. REFUSED BELOW IT, never reported: an older node refuses a publish policy
 	// it does not know, so the plane places a ref-scoped tier's job on no node below
-	// it and says so. Nothing in a body changes; MinVersion does not move.
+	// it and says so. Nothing in a body changes; MinVersion does not move. From 102 a
+	// ref-scoped tier needs VersionNoPullRequest instead, since a node at 101 takes
+	// every unbound answer to a named run as no.
 	VersionRefScopedCaches = 101
 
 	// VersionNoPullRequest is the version from which the plane's early answer about a job
 	// may say its run is definitely no pull request of the repository's
 	// (CacheAuthority.NoPullRequest, #1720), the one unproven answer a node lets stand for
-	// a ref-scoped cache's read; any other it waits past for the job's binding. REPORTED
-	// both ways, never refused: a plane below it never sends one, so a node at it waits as
-	// it would without a hint, and a node below it ignores the field. MinVersion does not
-	// move.
+	// a ref-scoped cache's read; any other it waits past for the job's binding; and from
+	// which a node scopes a pull request's Go build cache by its ref. A plane below it
+	// never sends the field, so a node at it waits as it would without a hint. A node
+	// below it ignores the field and takes every unbound answer to a named run as no, so
+	// a ref-scoped tier is placed and launched only at it (alloc.RefScopedCachesWireVersion
+	// and Runner.Launch, which VersionRefScopedCaches held before): REFUSED below it.
+	// MinVersion does not move.
 	VersionNoPullRequest = 102
 )
 
@@ -2106,8 +2111,8 @@ type CacheAuthority struct {
 	Provisional bool `json:"provisional,omitempty"`
 	// NoPullRequest is VersionNoPullRequest's: an unproven answer that is definite
 	// the job's run is no pull request of the repository's. A plane below it never
-	// sends one, so its node waits past every unproven answer; a node below it
-	// ignores it, and waits as it did.
+	// sends one, so its node waits past every unproven answer; a node below it ignores
+	// it, and is given no ref-scoped tier's job.
 	NoPullRequest bool `json:"no_pull_request,omitempty"`
 }
 

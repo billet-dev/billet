@@ -35,6 +35,10 @@ const runStatusInProgress = "in_progress"
 // name nothing in the guest chooses. A guest naming another run finds no job of
 // its runner there, and its lease is answered unbound, as it is today.
 //
+// AN UNBOUND ANSWER SAYS WHETHER IT IS DEFINITE (#1720): NoPullRequest is set only where
+// the run read can never prove a pull request's merge ref for the job, a fork's or any
+// event but a pull request's, and every other unbound answer could not tell.
+//
 // READS ONLY, AND PROVISIONAL. The refs are the run's own record's, as
 // DecideCacheAuthority reads them, with the fork and event rules unchanged; the
 // workflow ref that tells a reusable workflow from the run's own, and a tag from
@@ -57,10 +61,10 @@ func DecideEarlyCacheAuthority(
 		return unbound
 	}
 
-	// NO PULL REQUEST OF THE REPOSITORY'S, said as such (#1720): the job is this runner's
-	// and in progress in the run read, and a fork's pull request (its own head
-	// repository) or any event but a pull request is never proved a pull request's
-	// merge ref, early or late (refOf). What else is answered unbound could not tell.
+	// NEVER A PULL REQUEST'S MERGE REF, said as such (#1720): the job is this runner's and
+	// in progress in the run read, and a fork's pull request (its own head repository),
+	// or any event but a pull request, is never proved one, early or late (jobRef). What
+	// else is answered unbound could not tell.
 	notPull := unbound
 	notPull.NoPullRequest = true
 

@@ -125,10 +125,10 @@ func (r *Runner) Launch(ctx context.Context, lease *alloc.Lease, job dispatch.Jo
 
 	// NOR A REF-SCOPED CACHE (#1720), whose policy an older node does not know.
 	refScoped := tier.EffectiveCache().Publish.Effective() == config.CachePublishRefScoped
-	if refScoped && wire < nodeapi.VersionRefScopedCaches {
+	if refScoped && wire < nodeapi.VersionNoPullRequest {
 		return fmt.Errorf("%w: tier %s scopes its sticky disks by ref, which node %s cannot honour: it "+
 			"speaks wire %d and that needs %d, so upgrade the node",
-			ErrNoNode, tier.Label, n.name, wire, nodeapi.VersionRefScopedCaches)
+			ErrNoNode, tier.Label, n.name, wire, nodeapi.VersionNoPullRequest)
 	}
 
 	// NOR IS AN ALLOWLIST: an older node would ignore it and run the job open.
@@ -184,7 +184,7 @@ func (r *Runner) Launch(ctx context.Context, lease *alloc.Lease, job dispatch.Jo
 	}
 
 	if refScoped {
-		pend.minWire = max(pend.minWire, nodeapi.VersionRefScopedCaches)
+		pend.minWire = max(pend.minWire, nodeapi.VersionNoPullRequest)
 	}
 
 	if guestCaches {
