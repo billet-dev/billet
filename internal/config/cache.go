@@ -609,7 +609,9 @@ func (c *Config) validateRefQuotas() []error {
 
 	var errs []error
 
-	for _, t := range c.Tiers {
+	for i := range c.Tiers {
+		t := &c.Tiers[i]
+
 		spec := t.EffectiveCache()
 		if spec.Publish != CachePublishRefScoped || t.CacheScope == nil {
 			continue

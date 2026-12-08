@@ -237,7 +237,7 @@ func onlyBudgetStop(err error) bool {
 		return true
 	}
 
-	joined, ok := err.(interface{ Unwrap() []error }) //nolint:errorlint // a join's own parts, one level
+	joined, ok := err.(interface{ Unwrap() []error })
 	if !ok || len(joined.Unwrap()) == 0 {
 		return false
 	}

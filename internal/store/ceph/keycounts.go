@@ -723,8 +723,8 @@ func (c *Client) SetQuotaMarks(ctx context.Context, scopes []string, take []Quot
 		}
 
 		held := map[string]bool{}
-		pointers := map[string]record{}
-		generations := map[string][]record{}
+		pointers := map[string]*record{}
+		generations := map[string][]*record{}
 
 		for name, value := range metadata {
 			switch {
@@ -738,17 +738,17 @@ func (c *Client) SetQuotaMarks(ctx context.Context, scopes []string, take []Quot
 			case strings.HasPrefix(name, cacheMetaPrefix+"pointer."):
 				var pointer cachePointer
 				if json.Unmarshal([]byte(value), &pointer) == nil && inScope(pointer.Key) {
-					pointers[pointer.Key] = record{name: name, record: pointer}
+					pointers[pointer.Key] = &record{name: name, record: pointer}
 				}
 			case strings.HasPrefix(name, cacheMetaPrefix+"generation."):
 				var generation cachePointer
 				if json.Unmarshal([]byte(value), &generation) == nil && inScope(generation.Key) {
-					generations[generation.Key] = append(generations[generation.Key], record{name: name, record: generation})
+					generations[generation.Key] = append(generations[generation.Key], &record{name: name, record: generation})
 				}
 			}
 		}
 
-		write := func(r record, mark bool) error {
+		write := func(r *record, mark bool) error {
 			if r.record.Expired == mark {
 				return nil
 			}
@@ -778,7 +778,7 @@ func (c *Client) SetQuotaMarks(ctx context.Context, scopes []string, take []Quot
 			if !hasPointer {
 				// A KEY WITH NO POINTER A MARK OF WHICH STANDS IS GOING, and its whole lineage
 				// with it, should a mark have been cut short.
-				if !slices.ContainsFunc(generations[key], func(r record) bool { return r.record.Expired }) {
+				if !slices.ContainsFunc(generations[key], func(r *record) bool { return r.record.Expired }) {
 					continue
 				}
 
@@ -808,7 +808,7 @@ func (c *Client) SetQuotaMarks(ctx context.Context, scopes []string, take []Quot
 			// pass, never a marked pointer the full pass removes ahead of a lineage left unmarked.
 			order := append(slices.Clone(generations[key]), pointer)
 			if !mark {
-				order = append([]record{pointer}, generations[key]...)
+				order = append([]*record{pointer}, generations[key]...)
 			}
 
 			for _, r := range order {

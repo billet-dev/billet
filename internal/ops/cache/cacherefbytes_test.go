@@ -12,10 +12,15 @@ import (
 	"github.com/junioryono/billet/internal/store/ceph"
 )
 
-// refStatusKeys are a namespace's keys: two pull requests' ref-scoped sticky disks of
+// refStatusNamespace is the namespace refStatusKeys are under.
+const refStatusNamespace = "3f2a9c/home/rack-2"
+
+// refStatusKeys are refStatusNamespace's keys: two pull requests' ref-scoped sticky disks of
 // acme/api, one of acme/web, a default branch's sticky disk of acme/api, which is none, and
 // acme/cli's, which has none at all.
-func refStatusKeys(namespace string) (ceph.GenerationReport, map[string]int64) {
+func refStatusKeys() (ceph.GenerationReport, map[string]int64) {
+	const namespace = refStatusNamespace
+
 	pr7 := namespace + ".scoped/untrusted/acme/api/amd64/sticky-ref/" + strings.Repeat("a", 64) + "/npm"
 	pr8 := namespace + ".scoped/untrusted/acme/api/amd64/sticky-ref/" + strings.Repeat("b", 64) + "/npm"
 	web := namespace + ".scoped/untrusted/acme/web/amd64/sticky-ref/" + strings.Repeat("c", 64) + "/deps"
@@ -38,8 +43,8 @@ func TestThePoolsDocumentSumsRefScopedStickyDisks(t *testing.T) {
 	savedStatus, savedNamespace := openPoolStatus, nodeCacheNamespace
 	t.Cleanup(func() { openPoolStatus, nodeCacheNamespace = savedStatus, savedNamespace })
 
-	const namespace = "3f2a9c/home/rack-2"
-	report, sizes := refStatusKeys(namespace)
+	const namespace = refStatusNamespace
+	report, sizes := refStatusKeys()
 
 	openPoolStatus = func(*config.Config) (poolStatusReader, error) {
 		return statusFake{report: report, reading: ceph.PoolReading{Fill: 0.5}, bytes: sizes,
@@ -120,8 +125,8 @@ func TestAnUnreadRefByteCountIsSaid(t *testing.T) {
 	savedStatus, savedNamespace := openPoolStatus, nodeCacheNamespace
 	t.Cleanup(func() { openPoolStatus, nodeCacheNamespace = savedStatus, savedNamespace })
 
-	const namespace = "3f2a9c/home/rack-2"
-	report, _ := refStatusKeys(namespace)
+	const namespace = refStatusNamespace
+	report, _ := refStatusKeys()
 
 	openPoolStatus = func(*config.Config) (poolStatusReader, error) {
 		return statusFake{report: report, reading: ceph.PoolReading{Fill: 0.5},
@@ -162,10 +167,10 @@ func TestTheStatusNamesRefScopedStickyDisksByRepository(t *testing.T) {
 	savedNamespace, savedKeys := nodeCacheNamespace, openKeyGenerations
 	t.Cleanup(func() { nodeCacheNamespace, openKeyGenerations = savedNamespace, savedKeys })
 
-	const namespace = "3f2a9c/home/rack-2"
+	const namespace = refStatusNamespace
 	nodeCacheNamespace = func(*config.Config) (string, error) { return namespace, nil }
 
-	report, sizes := refStatusKeys(namespace)
+	report, sizes := refStatusKeys()
 	cfg := &config.Config{Node: &config.NodeConfig{Ceph: &config.CephConfig{CachePool: "billet-cache"}}}
 
 	openKeyGenerations = func(*config.CephConfig) (keyGenerationReader, error) {
@@ -286,10 +291,10 @@ func TestAnUnreadQuotaIsSaid(t *testing.T) {
 		nodeCacheNamespace, openKeyGenerations, openPoolStatus = savedNamespace, savedKeys, savedStatus
 	})
 
-	const namespace = "3f2a9c/home/rack-2"
+	const namespace = refStatusNamespace
 	nodeCacheNamespace = func(*config.Config) (string, error) { return namespace, nil }
 
-	report, sizes := refStatusKeys(namespace)
+	report, sizes := refStatusKeys()
 	cfg := &config.Config{Node: &config.NodeConfig{Ceph: &config.CephConfig{CachePool: "billet-cache"}}}
 	quotas := map[string]int64{namespace + ".scoped/untrusted/acme/api/": 50 << 30}
 
