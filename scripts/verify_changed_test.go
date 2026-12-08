@@ -204,6 +204,31 @@ func TestSomethingElse(t *testing.T) { t.Fatal("cmd/billet was tested whole") }
 func runVerify(t *testing.T, dir, bin string, extraEnv ...string) (int, string) {
 	t.Helper()
 
+	cmd := verifyCommand(t, dir, bin, extraEnv...)
+
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+
+	err := cmd.Run()
+	if err == nil {
+		return 0, out.String()
+	}
+
+	if exit, ok := errors.AsType[*exec.ExitError](err); ok {
+		return exit.ExitCode(), out.String()
+	}
+
+	t.Fatalf("run %s: %v\n%s", cmd.Path, err, out.String())
+
+	return -1, ""
+}
+
+// verifyCommand is the script in dir, with the stand-ins first on PATH and nothing
+// of this run's VERIFY_, GOFLAGS, GOOS or GOARCH, ready to start.
+func verifyCommand(t *testing.T, dir, bin string, extraEnv ...string) *exec.Cmd {
+	t.Helper()
+
 	script, err := filepath.Abs("verify-changed.sh")
 	if err != nil {
 		t.Fatal(err)
@@ -226,22 +251,7 @@ func runVerify(t *testing.T, dir, bin string, extraEnv ...string) (int, string) 
 	env = append(env, extraEnv...)
 	cmd.Env = env
 
-	var out bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &out
-
-	err = cmd.Run()
-	if err == nil {
-		return 0, out.String()
-	}
-
-	if exit, ok := errors.AsType[*exec.ExitError](err); ok {
-		return exit.ExitCode(), out.String()
-	}
-
-	t.Fatalf("run %s: %v\n%s", script, err, out.String())
-
-	return -1, ""
+	return cmd
 }
 
 // recorded is what a stand-in was called with, one argument per line; empty when

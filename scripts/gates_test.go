@@ -90,7 +90,7 @@ func gateEnv(t *testing.T, bin string, extra ...string) []string {
 		// A RUN INSIDE A GATE (premerge.sh runs these tests) hands nothing of its own
 		// down: its slot, base and repository are its, never a fixture's.
 		if strings.HasPrefix(name, "BASH_FUNC_") || strings.HasPrefix(name, "PREMERGE_") ||
-			strings.HasPrefix(name, "GIT_") || setIn(env, name) {
+			strings.HasPrefix(name, "VERIFY_HEAVY_") || strings.HasPrefix(name, "GIT_") || setIn(env, name) {
 			continue
 		}
 
