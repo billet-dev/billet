@@ -36,18 +36,19 @@ func guestVolumesReplay(t *testing.T) string {
 
 	for _, task := range tasks {
 		for _, step := range task.Block {
-			if step.Name == "Tell the EBS cache volumes a node marked of a change" {
-				argv, _ := step.Command.Argv.([]any)
-				if len(argv) != 4 || argv[0] != "sh" || argv[1] != "-c" {
-					t.Fatalf("the replay is not one sh -c script: %q", step.Command.Argv)
-				}
-				script, ok := argv[2].(string)
-				if !ok {
-					t.Fatalf("the replay's script is %T, not text", argv[2])
-				}
-
-				return script
+			if step.Name != "Tell the EBS cache volumes a node marked of a change" {
+				continue
 			}
+			argv, ok := step.Command.Argv.([]any)
+			if !ok || len(argv) != 4 || argv[0] != "sh" || argv[1] != "-c" {
+				t.Fatalf("the replay is not one sh -c script: %q", step.Command.Argv)
+			}
+			script, ok := argv[2].(string)
+			if !ok {
+				t.Fatalf("the replay's script is %T, not text", argv[2])
+			}
+
+			return script
 		}
 	}
 

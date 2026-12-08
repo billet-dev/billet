@@ -317,6 +317,9 @@ func TestUnmarkedAttachmentsAreEC2sAttachedVolumesWithoutAMark(t *testing.T) {
 func TestAMarkIsNamedByTheVolumesSerial(t *testing.T) {
 	t.Parallel()
 
+	if ebsRuleLine == "" || !strings.HasPrefix(ebsRuleLine, `KERNEL=="nvme*"`) {
+		t.Fatalf("the shipped rule's EBS line is %q", ebsRuleLine)
+	}
 	if got := serialOf("vol-0037520decafda6ab"); got != "vol0037520decafda6ab" {
 		t.Fatalf("serialOf = %q", got)
 	}
@@ -708,7 +711,11 @@ func TestAMarkListThatCannotBeReadStillMarks(t *testing.T) {
 	if err := os.Chmod(s.marks.dir, 0o300); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.Chmod(s.marks.dir, 0o700) })
+	t.Cleanup(func() {
+		if err := os.Chmod(s.marks.dir, 0o700); err != nil {
+			t.Error(err)
+		}
+	})
 
 	if _, err := s.SweepAttachments(t.Context()); err == nil {
 		t.Fatal("a mark list that could not be read was not said")

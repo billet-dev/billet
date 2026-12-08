@@ -7,7 +7,6 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -42,6 +41,7 @@ var GuestDisksRulePaths = []string{
 // ebsRuleLine is the shipped rule's line for a marked EBS volume, which an installed rule
 // must hold whole: a line edited, moved under another guard or left behind a GOTO that
 // skips it is not this one.
+// Empty when the shipped rule has none, which RuleReadsMarks refuses and a test forbids.
 var ebsRuleLine = func() string {
 	for line := range strings.Lines(deploy.GuestDisksRules) {
 		if strings.HasPrefix(line, `KERNEL=="nvme*"`) {
@@ -49,7 +49,7 @@ var ebsRuleLine = func() string {
 		}
 	}
 
-	panic("ebs-s3: the shipped guest-disks rule has no line for an EBS volume")
+	return ""
 }()
 
 // RuleReadsMarks reports whether the guest-disks rule udev reads (the first of paths that
@@ -57,6 +57,10 @@ var ebsRuleLine = func() string {
 // file masked by a link to /dev/null reads nothing; none at all reads nothing; one that
 // could not be read is an error, never no.
 func RuleReadsMarks(paths []string) (bool, string, error) {
+	if ebsRuleLine == "" {
+		return false, "", errors.New("ebs-s3: this billet's guest-disks rule has no line for an EBS volume")
+	}
+
 	for _, path := range paths {
 		body, err := os.ReadFile(path)
 
@@ -155,7 +159,16 @@ func (g guestMarks) unmark(volume string) error {
 		return errNoMarksDir
 	}
 
-	err := os.Remove(filepath.Join(g.dir, serialOf(volume)))
+	dir, err := os.OpenRoot(g.dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("ebs-s3: open %s: %w", g.dir, err)
+	}
+	defer dir.Close()
+
+	err = dir.Remove(serialOf(volume))
 
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
@@ -182,7 +195,16 @@ func (g guestMarks) unmarkStale(volume string, at time.Time) error {
 		return errNoMarksDir
 	}
 
-	info, err := os.Lstat(filepath.Join(g.dir, serialOf(volume)))
+	dir, err := os.OpenRoot(g.dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("ebs-s3: open %s: %w", g.dir, err)
+	}
+	defer dir.Close()
+
+	info, err := dir.Lstat(serialOf(volume))
 
 	switch {
 	case errors.Is(err, fs.ErrNotExist):

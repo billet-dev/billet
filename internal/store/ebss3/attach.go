@@ -399,7 +399,8 @@ func (s Store) awaitDetached(ctx context.Context, volume string) error {
 // serial no device here will report, and the sweep removes it once EC2 and the kernel say
 // again the volume is not here, so the detach that proved it stands.
 func (s Store) unmarkDetached(volume string) {
-	_ = s.queue.unlessAttaching(volume, func() error { return s.unmarkGone(volume, time.Time{}) })
+	//nolint:errcheck // a mark kept only keeps udev off a serial no device here reports, and the sweep removes it
+	s.queue.unlessAttaching(volume, func() error { return s.unmarkGone(volume, time.Time{}) })
 }
 
 // releaseLocal is a failed attach's cleanup: the volume off this instance, if it got
@@ -519,7 +520,8 @@ func (s Store) reconcileMarks(ctx context.Context, attached map[string]time.Time
 	// rewrites harmlessly; only the replays and the removals, which need it, wait.
 	marked, err := s.marks.marked()
 	if err != nil {
-		errs := []error{err}
+		errs := make([]error, 0, 1+len(attached))
+		errs = append(errs, err)
 		for volume := range attached {
 			errs = append(errs, s.marks.mark(volume))
 		}
