@@ -56,17 +56,20 @@ func (c *Client) DefaultBranch(ctx context.Context, owner, repository string) (s
 	return branch, nil
 }
 
-// runRecordError says which failures of a run record's read GitHub will give
-// again, whatever the wait (server.ErrRunRecordRefused): the App refused (401,
-// a 403 that is not a rate limit), not found or gone (404, 410), or moved (a
-// redirect, which the client does not follow). A rate limit, a 5xx, a transport
-// failure or a timeout may answer next time, and is left as it is.
+// runRecordError says which failures of a run record's read GitHub refused
+// (server.ErrRunRecordRefused): the App refused (401, a 403 that is not a rate
+// limit), not found or gone (404, 410), moved for good (301, 308, which the
+// client does not follow), or no run evidence to read it with. A rate limit, a
+// 5xx, a temporary redirect, a transport failure or a timeout may answer next
+// time, and is left as it is. A refusal is a no that is not held long
+// (nodeplane's answerRefused): GitHub's 404 or 401 may yet be catching up.
 func runRecordError(err error) error {
 	answer, ok := errors.AsType[*billetgithub.APIError](err)
 	refused := ok && !answer.RateLimited && (answer.Status == http.StatusUnauthorized ||
 		answer.Status == http.StatusForbidden || answer.Status == http.StatusNotFound ||
-		answer.Status == http.StatusGone || (answer.Status >= 300 && answer.Status < 400))
-	if refused {
+		answer.Status == http.StatusGone || answer.Status == http.StatusMovedPermanently ||
+		answer.Status == http.StatusPermanentRedirect)
+	if refused || errors.Is(err, billetgithub.ErrRunEvidenceUnavailable) {
 		return fmt.Errorf("scaleset: %w: %w", server.ErrRunRecordRefused, err)
 	}
 

@@ -70,6 +70,15 @@ func TestABoundJobWhoseRecordCouldNotBeReadIsCouldNotTell(t *testing.T) {
 		{name: "a job the tier's scope does not cover", err: errors.New("github: 502 Bad Gateway"),
 			identity: alloc.JobIdentity{Owner: "acme", Repository: "web", Event: "pull_request",
 				WorkflowRef: "acme/web/.github/workflows/ci.yml@refs/pull/7/merge"}},
+		{name: "a job of another owner", err: errors.New("github: 502 Bad Gateway"),
+			identity: alloc.JobIdentity{Owner: "someone", Repository: "api", Event: "pull_request",
+				WorkflowRef: "someone/api/.github/workflows/ci.yml@refs/pull/7/merge"}},
+		// THE SCOPE IS GITHUB'S, WHICH IGNORES CASE: a job JobStarted named in other
+		// letters is in scope, and read.
+		{name: "a job in scope named in other letters", err: errors.New("github: 502 Bad Gateway"),
+			identity: alloc.JobIdentity{Owner: "Acme", Repository: "API", Event: "pull_request",
+				WorkflowRef: "Acme/API/.github/workflows/ci.yml@refs/pull/7/merge"},
+			couldNot: true, wantReads: 1},
 		{name: "a fork's pull request, read and decided", identity: ours, wantReads: 1,
 			run: server.WorkflowRun{ID: 31, Event: "pull_request", HeadBranch: "feature",
 				Repository: "acme/api", HeadRepository: "someone/api", Path: ".github/workflows/ci.yml",

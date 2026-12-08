@@ -34,14 +34,14 @@ func TestAReadOutlivesTheAskThatStartedIt(t *testing.T) {
 			reads := 0
 
 			request, giveUp := context.WithCancel(t.Context())
-			read := func(ctx context.Context) (dispatch.CacheAuthority, bool) {
+			read := func(ctx context.Context) (dispatch.CacheAuthority, answerStanding) {
 				reads++
 				giveUp()
 				if ctx.Err() != nil {
-					return dispatch.CacheAuthority{LeaseID: "l1", JobID: "job-1", RunID: 31}, false
+					return dispatch.CacheAuthority{LeaseID: "l1", JobID: "job-1", RunID: 31}, answerUndecided
 				}
 
-				return decided, true
+				return decided, answerDecided
 			}
 			memory.resolve(request, "l1", binding, now, read, log)
 			synctest.Wait()
@@ -102,10 +102,10 @@ func TestACallerIsNotHeldPastItsRequest(t *testing.T) {
 			binding := alloc.PoolRunner{JobID: "job-1", RunID: 31}
 			now := time.Now()
 			release := make(chan struct{})
-			read := func(context.Context) (dispatch.CacheAuthority, bool) {
+			read := func(context.Context) (dispatch.CacheAuthority, answerStanding) {
 				<-release
 
-				return decided, true
+				return decided, answerDecided
 			}
 
 			// THE STARTER AND A WAITER, each giving up after two seconds.
