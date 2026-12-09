@@ -317,6 +317,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/jobs/trends": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** How the jobs the caller may see that started in a window went over it, bucket by bucket: results, and wait and run at p50 and p90 */
+        get: operations["getJobTrends"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/jobs/{lease}": {
         parameters: {
             query?: never;
@@ -1216,6 +1233,23 @@ export interface components {
             /** @description Attach is the path of the WebSocket the terminal is opened on, at the edge's own origin, upgraded with the billet.attach.v1 subprotocol. */
             attach: string;
         };
+        /** @description JobTrends is how the jobs the caller may see that started in a window went over it, bucket by bucket: each bucket's jobs by GitHub's result, and how long they waited and ran at p50 and p90, counted from the statistics' own read of the window, so the two say the same of it. */
+        "api.JobTrends": {
+            /**
+             * Format: int64
+             * @description BucketMillis is each bucket's length; the first starts at Since.
+             */
+            bucket_ms: number;
+            buckets: components["schemas"]["api.TrendBucket"][] | null;
+            /** @description Partial says the window held more jobs than one read takes, so its oldest are left out. */
+            partial: boolean;
+            since: string;
+            /** @description Total is the whole window, as one bucket starting at Since. */
+            total: components["schemas"]["api.TrendBucket"];
+            until: string;
+            /** @description Window is the window asked for, and Since and Until its ends, RFC 3339 in UTC, the moment the read was made, shared with the statistics for a minute. */
+            window: string;
+        };
         /** @description JobUsageSeries is what one job's host measured it use over its run, sample by sample, as the job's usage report carried it. Every column but memory is cumulative from the first sample, so a rate is the difference of two points and a thinned series loses resolution but never a total. */
         "api.JobUsageSeries": {
             /**
@@ -1453,6 +1487,24 @@ export interface components {
             vcpu_jobs: number;
             /** @description Wait is from GitHub queueing a job to its start, over the jobs with both recorded; GitHub's clock and billet's meet there, so a wait can be a little below zero. */
             wait: components["schemas"]["api.Percentiles"];
+        };
+        /** @description TrendBucket is the jobs that started in one stretch of a window. Succeeded, Failed and Cancelled are GitHub's results; Other is a job with any other result, or none yet. A percentile is null where no job of the bucket recorded that figure, never a zero. */
+        "api.TrendBucket": {
+            /** Format: int64 */
+            cancelled: number;
+            /** Format: int64 */
+            failed: number;
+            /** Format: int64 */
+            jobs: number;
+            /** Format: int64 */
+            other: number;
+            run_p50_ms: number | null;
+            run_p90_ms: number | null;
+            start: string;
+            /** Format: int64 */
+            succeeded: number;
+            wait_p50_ms: number | null;
+            wait_p90_ms: number | null;
         };
         /** @description UsagePoint is one kept sample. Gap names why the sampler did not see the interval ending at it (several merged into one when it was thinned), empty when it saw it: across a gap, what the point holds is that interval's total alone. */
         "api.UsagePoint": {
@@ -4517,6 +4569,77 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["api.JobStats"];
+                };
+            };
+            /** @description the request is not one this route understands */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request carries no authentication the control plane accepts */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description the request is not allowed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+            /** @description who the caller is, what they may see, or what they asked for could not be read just now */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.ErrorResponse"];
+                };
+            };
+        };
+    };
+    getJobTrends: {
+        parameters: {
+            query?: {
+                /** @description the jobs that started in the last 24h, 7d or 30d; default 7d */
+                window?: string;
+                /** @description only this repository, owner/name, compared without case */
+                repository?: string;
+                /** @description only this tier */
+                tier?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description How the jobs the caller may see that started in a window went over it, bucket by bucket: results, and wait and run at p50 and p90 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["api.JobTrends"];
                 };
             };
             /** @description the request is not one this route understands */

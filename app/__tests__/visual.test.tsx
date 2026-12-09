@@ -172,6 +172,7 @@ describe("the sidebar", () => {
   it("marks the page a path is on, and only it", async () => {
     const cases = [
       ["/jobs", "Jobs"],
+      ["/", "Overview"],
       ["/jobs/0123456789abcdef0123456789abcdef", "Jobs"],
       ["/jobs/stats", "Statistics"],
       ["/alerts", "Alerts"],
@@ -194,7 +195,7 @@ describe("the sidebar", () => {
     cases.forEach(([path, current]) => {
       const links = within(screen.getByTestId(path)).queryAllByRole("link");
       const on = links.filter((l) => l.props["aria-current"] === "page");
-      expect([path, links.length, on.length]).toEqual([path, 5, 1]);
+      expect([path, links.length, on.length]).toEqual([path, 6, 1]);
       expect(within(on[0]!).getByText(current)).toBeTruthy();
     });
   });
