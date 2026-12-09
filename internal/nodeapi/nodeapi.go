@@ -188,7 +188,7 @@ const (
 	MinVersion = 12
 
 	// Version is the newest wire this build speaks, and the one it prefers.
-	Version = 107
+	Version = 108
 
 	// VersionNodeRelease is the version from which a registration names the
 	// node's release.
@@ -1415,6 +1415,16 @@ const (
 	// process at it (nodeplane's floor, and the controller's own check). MinVersion does not
 	// move.
 	VersionDiscardKeepVolume = 107
+
+	// VersionVMMEnded is the version from which a find's answer says the instance it found has
+	// ended, its process proved exited by its backend (WorkspaceResult.Ended, #1798): a
+	// workspace's VMM that died with its jail left, which its controller records as needing
+	// recovery and stops, releasing it only on its teardown's proof.
+	//
+	// REPORTED, NOT REFUSED: a node says it only to a plane at it, since a plane below it would
+	// refuse the whole answer, and the plane reads it only from a process at it; below it a dead
+	// VMM is read as found, as before. MinVersion does not move.
+	VersionVMMEnded = 108
 )
 
 // AbortedForAgent is an aborted suspend its guest refused because the coding agent did not end

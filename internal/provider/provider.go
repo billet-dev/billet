@@ -313,7 +313,9 @@ type Instance struct {
 	// Ended reports that the backend positively observed this instance's
 	// execution finish (its process exited), not merely that it is not executing
 	// now: paused, never started and unknown states leave it false. It lets a
-	// draining node stop waiting on the instance and authorises nothing else; the
+	// draining node stop waiting on the instance, and a workspace's controller
+	// record its workspace as needing recovery and stop it (#1798), whose
+	// teardown's own proof alone releases it; it authorises nothing else, and the
 	// zero value is not proof.
 	Ended bool
 }
