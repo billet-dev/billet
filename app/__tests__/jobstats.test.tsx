@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen } from "@testing-library/react-native";
 
 import { answer, newApi } from "../src/api/client";
+import { colors } from "../src/ui/theme";
 import {
   bucketNames,
   compareWords,
@@ -112,6 +113,12 @@ describe("the jobs' statistics", () => {
     expect(screen.getByText("+10%")).toBeTruthy();
     expect(screen.getByText("−3s")).toBeTruthy();
     expect(screen.getByText("+1m00s")).toBeTruthy();
+    // A LONGER TIME WORSE, a shorter better, a count neither.
+    const tone = (t: string) => [screen.getByText(t).props.style].flat().find((s: { color?: string }) => s?.color)?.color;
+    expect(tone("+1m00s")).toBe(colors.bad);
+    expect(tone("−3s")).toBe(colors.ok);
+    expect(tone("+10%")).toBe(colors.muted);
+    expect(screen.getByRole("link", { name: "small run p90 9m00s, +1m00s on the window before" })).toBeTruthy();
     // A TIER THAT RAN NONE BEFORE is new; one that ran only before is said apart.
     expect(screen.getByText("new")).toBeTruthy();
     expect(screen.getByText("Ran before, none now: gpu (3)")).toBeTruthy();
@@ -139,7 +146,19 @@ describe("the jobs' statistics", () => {
 
     const p99 = screen.getByRole("link", { name: "acme/web/.github/workflows/ci.yml run p99 10m00s" });
     expect(p99.props.href).toBe(`/jobs/${lease(10)}`);
-    expect(screen.getByRole("link", { name: "small wait p90 9s" }).props.href).toBe(`/jobs/${lease(9)}`);
+    expect(screen.getByRole("link", { name: "small wait p90 9s, −3s on the window before" }).props.href).toBe(`/jobs/${lease(9)}`);
+  });
+
+  it("asks again for a window before not read in time, keeping the figures shown", async () => {
+    const cp = aControlPlane(200, someStats({ before: { state: "not_in_time", since: "", until: "", tiers: [] } }));
+    await render(<JobStatsScreen api={cp.api} ask={(c) => answer(c)} />);
+    await screen.findByText("not compared yet");
+
+    cp.answer(200, someStats());
+    await fireEvent.press(screen.getByRole("button", { name: "Compare again" }));
+    await screen.findByText("+10%");
+    expect(cp.asked).toHaveLength(2);
+    expect(screen.queryByRole("button", { name: "Compare again" })).toBeNull();
   });
 
   it("shows no change where the windows do not compare, and says why", async () => {
@@ -172,6 +191,10 @@ describe("the jobs' statistics", () => {
     await fireEvent.press(screen.getByRole("button", { name: "30d" }));
     await act(async () => {});
     expect(Object.fromEntries(cp.asked[2]!.searchParams)).toEqual({ window: "30d", compare: "before", repository: "acme/web" });
+    // THE WINDOW SHOWN, pressed again, is not asked for again.
+    await fireEvent.press(screen.getByRole("button", { name: "30d" }));
+    await act(async () => {});
+    expect(cp.asked).toHaveLength(3);
     expect(screen.getByText(/ · in acme\/web$/)).toBeTruthy();
     expect(screen.getByText("partial")).toBeTruthy();
     expect(screen.getByText("No run of a job you may see is recorded in this window.")).toBeTruthy();
@@ -210,6 +233,8 @@ describe("the jobs' statistics", () => {
   it("words a change against the window before, and none where either figure is missing", () => {
     expect(countChange(11, 10)).toBe("+10%");
     expect(countChange(9, 10)).toBe("−10%");
+    expect(countChange(199, 200)).toBe("−1%");
+    expect(countChange(201, 200)).toBe("+1%");
     expect(countChange(10, 10)).toBe("same");
     expect(countChange(4, 0)).toBe("new");
     expect(countChange(0, 0)).toBe("same");

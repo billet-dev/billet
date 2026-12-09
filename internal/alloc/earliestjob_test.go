@@ -43,4 +43,21 @@ func TestEarliestJobStartIsTheEarliestRecordedStart(t *testing.T) {
 	if err != nil || !ok || !earliest.Equal(base) {
 		t.Errorf("earliest = %s (recorded %t, %v); want %s", earliest, ok, err, base)
 	}
+
+	// A STAMP THAT DOES NOT READ is could-not-tell, never a ledger that records nothing.
+	if err := a.db.Tx(t.Context(), func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(t.Context(), `INSERT INTO job_history
+			(lease_id, tier, repo, workflow_ref, job_name, run_id, github_run_id, run_attempt, result,
+			 result_at, disruption, queued_at, started_at, github_queued_at, vcpu, memory,
+			 price_micros_per_hour)
+			VALUES ('unreadable', 'small', 'acme/api', 'acme/api/.github/workflows/ci.yml@refs/heads/main', 'test',
+			        5, 6, 1, 'failed', 't', 'spot', 't', '0000-not-a-time', 't', 2, 8, 9)`)
+
+		return err
+	}); err != nil {
+		t.Fatalf("write the row: %v", err)
+	}
+	if earliest, ok, err := a.EarliestJobStart(t.Context()); err == nil || ok {
+		t.Errorf("an unreadable earliest stamp answered %s, recorded %t, %v; want an error", earliest, ok, err)
+	}
 }

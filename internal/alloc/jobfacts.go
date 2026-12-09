@@ -101,7 +101,13 @@ func (a *Allocator) EarliestJobStart(ctx context.Context) (time.Time, bool, erro
 		if err != nil {
 			return fmt.Errorf("alloc: read the earliest job start: %w", err)
 		}
-		earliest = parseStamp(s)
+		if s == "" {
+			return nil
+		}
+		// A STAMP THAT DOES NOT READ is could-not-tell, never a ledger that records nothing.
+		if earliest, err = time.Parse(time.RFC3339Nano, s); err != nil {
+			return fmt.Errorf("alloc: read the earliest job start %q: %w", s, err)
+		}
 
 		return nil
 	})

@@ -32,7 +32,7 @@ func TestStatisticsHistogramsCountEachMeasureByTheEdges(t *testing.T) {
 		fact(5, "acme/api", "small", 30*time.Second, 0),
 	}}
 	a, _ := statsAPI(t, jobs)
-	s := statsOf(t, http.StatusOK, mustGet(t, a, "acme/api", "/api/v1/jobs/stats"))
+	s := statsOf(t, http.StatusOK, mustGet(t, a, "/api/v1/jobs/stats"))
 
 	wantEdges := []int64{5000, 15000, 30000, 60000, 120000, 300000, 600000, 1800000, 3600000}
 	if !slices.Equal(s.HistogramEdgesMillis, wantEdges) {
@@ -60,7 +60,7 @@ func TestStatisticsThatDoNotCompareReadNothingBefore(t *testing.T) {
 
 	jobs := &fakeJobs{facts: []alloc.JobFact{fact(1, "acme/api", "small", time.Second, time.Minute)}}
 	a, _ := statsAPI(t, jobs)
-	s := statsOf(t, http.StatusOK, mustGet(t, a, "acme/api", "/api/v1/jobs/stats"))
+	s := statsOf(t, http.StatusOK, mustGet(t, a, "/api/v1/jobs/stats"))
 
 	if s.Before != nil || len(jobs.factReads()) != 1 || jobs.earliestCount() != 0 {
 		t.Errorf("before = %+v after %d reads and %d of the earliest start; want none of either",
@@ -73,20 +73,29 @@ func TestStatisticsThatDoNotCompareReadNothingBefore(t *testing.T) {
 func TestTheWindowBeforeIsTheSpanBeforeAndOnlyWhatTheCallerMaySee(t *testing.T) {
 	t.Parallel()
 
-	jobs := &fakeJobs{earliest: now.Add(-30 * 24 * time.Hour), facts: []alloc.JobFact{
-		fact(1, "acme/api", "small", time.Second, time.Minute),
-		fact(2, "acme/api", "small", 2*time.Second, 2*time.Minute),
-		fact(3, "acme/secret", "small", time.Hour, 5*time.Hour),
-		fact(4, "acme/secret", "large", time.Hour, 5*time.Hour),
+	week := 7 * 24 * time.Hour
+	jobs := &fakeJobs{earliest: now.Add(-30 * 24 * time.Hour), windowsBy: map[time.Time]fakeWindow{
+		now.UTC(): {facts: []alloc.JobFact{
+			fact(1, "acme/api", "small", time.Second, time.Minute),
+			fact(5, "acme/secret", "small", time.Hour, 5*time.Hour),
+		}},
+		now.Add(-week).UTC(): {facts: []alloc.JobFact{
+			fact(2, "acme/api", "small", 2*time.Second, 2*time.Minute),
+			fact(3, "acme/api", "small", 2*time.Second, 2*time.Minute),
+			fact(4, "acme/secret", "small", time.Hour, 5*time.Hour),
+			fact(6, "acme/secret", "large", time.Hour, 5*time.Hour),
+		}},
 	}}
 	a, _ := statsAPI(t, jobs)
-	s := statsOf(t, http.StatusOK, mustGet(t, a, "acme/api", comparePath))
+	s := statsOf(t, http.StatusOK, mustGet(t, a, comparePath))
+	if len(s.Tiers) != 1 || s.Tiers[0].Jobs != 1 {
+		t.Fatalf("this window's tiers = %+v; want small with acme/api's one job", s.Tiers)
+	}
 
 	b := s.Before
 	if b == nil || b.State != api.BeforeCompared {
 		t.Fatalf("before = %+v; want compared", b)
 	}
-	week := 7 * 24 * time.Hour
 	if b.Since != now.Add(-2*week).Format(time.RFC3339) || b.Until != now.Add(-week).Format(time.RFC3339) {
 		t.Errorf("before is %s to %s; want the week before this one", b.Since, b.Until)
 	}
@@ -102,9 +111,28 @@ func TestTheWindowBeforeIsTheSpanBeforeAndOnlyWhatTheCallerMaySee(t *testing.T) 
 	}
 
 	// NARROWED AS ASKED, the window before is narrowed alike.
-	s = statsOf(t, http.StatusOK, mustGet(t, a, "acme/api", comparePath+"&tier=large"))
+	s = statsOf(t, http.StatusOK, mustGet(t, a, comparePath+"&tier=large"))
 	if s.Before == nil || len(s.Before.Tiers) != 0 {
 		t.Errorf("before narrowed to large = %+v; want no tier", s.Before)
+	}
+}
+
+// EACH WINDOW'S BEFORE IS ITS OWN: a day's is the day before, read apart from a week's.
+func TestEachWindowsBeforeIsItsOwn(t *testing.T) {
+	t.Parallel()
+
+	jobs := &fakeJobs{earliest: now.Add(-30 * 24 * time.Hour),
+		facts: []alloc.JobFact{fact(1, "acme/api", "small", time.Second, time.Minute)}}
+	a, _ := statsAPI(t, jobs)
+	week := statsOf(t, http.StatusOK, mustGet(t, a, comparePath))
+	day := statsOf(t, http.StatusOK, mustGet(t, a, "/api/v1/jobs/stats?window=24h&compare=before"))
+
+	if week.Before == nil || week.Before.Since != now.Add(-14*24*time.Hour).Format(time.RFC3339) {
+		t.Errorf("the week's before = %+v; want from two weeks ago", week.Before)
+	}
+	if day.Before == nil || day.Before.Since != now.Add(-48*time.Hour).Format(time.RFC3339) ||
+		day.Before.Until != now.Add(-24*time.Hour).Format(time.RFC3339) {
+		t.Errorf("the day's before = %+v; want the day before", day.Before)
 	}
 }
 
@@ -120,6 +148,16 @@ func TestTheWindowBeforeSaysWhyItDoesNotCompare(t *testing.T) {
 		want string
 	}{
 		{"partial", &fakeJobs{partial: true, earliest: now.Add(-3 * week)}, api.BeforePartial},
+		{"this window partial", &fakeJobs{earliest: now.Add(-3 * week), windowsBy: map[time.Time]fakeWindow{
+			now.UTC(): {facts: []alloc.JobFact{fact(1, "acme/api", "small", time.Second, time.Minute)}, partial: true},
+		}}, api.BeforePartial},
+		{"the window before partial", &fakeJobs{earliest: now.Add(-3 * week), windowsBy: map[time.Time]fakeWindow{
+			now.Add(-week).UTC(): {partial: true},
+		}}, api.BeforePartial},
+		{"the window before failed", &fakeJobs{earliest: now.Add(-3 * week), windowsBy: map[time.Time]fakeWindow{
+			now.Add(-week).UTC(): {err: errors.New("the ledger is gone")},
+		}}, api.BeforeUnreadable},
+		{"the earliest start panicked", &fakeJobs{earliestPanics: true}, api.BeforeUnreadable},
 		{"no job recorded", &fakeJobs{}, api.BeforeUnrecorded},
 		{"recorded only since inside it", &fakeJobs{earliest: now.Add(-2*week + time.Second)}, api.BeforeUnrecorded},
 		{"recorded from its start", &fakeJobs{earliest: now.Add(-2 * week)}, api.BeforeCompared},
@@ -127,7 +165,7 @@ func TestTheWindowBeforeSaysWhyItDoesNotCompare(t *testing.T) {
 	} {
 		c.jobs.facts = []alloc.JobFact{fact(1, "acme/api", "small", time.Second, time.Minute)}
 		a, _ := statsAPI(t, c.jobs)
-		s := statsOf(t, http.StatusOK, mustGet(t, a, "acme/api", comparePath))
+		s := statsOf(t, http.StatusOK, mustGet(t, a, comparePath))
 		if s.Before == nil || s.Before.State != c.want {
 			t.Errorf("%s: before = %+v; want %s", c.name, s.Before, c.want)
 
@@ -159,7 +197,7 @@ func TestTheWindowBeforeNotReadInTimeIsSaidAndReadOn(t *testing.T) {
 		}
 
 		start := time.Now()
-		s := statsOf(t, http.StatusOK, mustGet(t, a, "acme/api", comparePath))
+		s := statsOf(t, http.StatusOK, mustGet(t, a, comparePath))
 		if s.Before == nil || s.Before.State != api.BeforeNotInTime || len(s.Tiers) != 1 {
 			t.Fatalf("before = %+v, tiers %+v; want not in time, and this window answered", s.Before, s.Tiers)
 		}
@@ -169,7 +207,7 @@ func TestTheWindowBeforeNotReadInTimeIsSaidAndReadOn(t *testing.T) {
 
 		close(gate)
 		synctest.Wait()
-		s = statsOf(t, http.StatusOK, mustGet(t, a, "acme/api", comparePath))
+		s = statsOf(t, http.StatusOK, mustGet(t, a, comparePath))
 		if s.Before == nil || s.Before.State != api.BeforeCompared || jobs.earliestCount() != 1 {
 			t.Errorf("then before = %+v after %d reads of the earliest; want the one read on, compared", s.Before,
 				jobs.earliestCount())
@@ -199,10 +237,15 @@ func TestACallerGoneWhileTheWindowBeforeIsReadIsAnsweredNothing(t *testing.T) {
 			a.ServeHTTP(rec, req)
 		})
 		synctest.Wait()
+		left := time.Now()
 		cancel()
 		wg.Wait()
 		if rec.Body.Len() != 0 {
 			t.Errorf("the caller that left was answered %d %s; want nothing", rec.Code, rec.Body)
+		}
+		// AT ONCE, never after the grace.
+		if took := time.Since(left); took != 0 {
+			t.Errorf("the handler returned %s after its caller left; want at once", took)
 		}
 	})
 }
@@ -218,10 +261,10 @@ func TestStatisticsRefuseACompareTheyDoNotTake(t *testing.T) {
 	}
 }
 
-func mustGet(t *testing.T, a *api.API, repo, target string) []byte {
+func mustGet(t *testing.T, a *api.API, target string) []byte {
 	t.Helper()
 
-	code, body := get(t, a, grantFor(t, repo), "/api/v1/jobs/stats", target)
+	code, body := get(t, a, grantFor(t, "acme/api"), "/api/v1/jobs/stats", target)
 	if code != http.StatusOK {
 		t.Fatalf("%s answered %d %s", target, code, body)
 	}

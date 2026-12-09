@@ -85,7 +85,7 @@ func (s *sharedRead[T]) read(ctx context.Context, window string, span time.Durat
 	return s.readBack(ctx, window, span, 0, fetch)
 }
 
-// readBack is read of a window that ends back before the moment it is read: the window
+// readBack reads a window that ends back before the moment it is read: the window
 // before a window, for one, whose key must be its own.
 func (s *sharedRead[T]) readBack(ctx context.Context, window string, span, back time.Duration,
 	fetch windowFetch[T],

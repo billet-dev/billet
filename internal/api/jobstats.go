@@ -92,9 +92,12 @@ const (
 )
 
 // StatsBefore is the window just before a statistics answer's, over the same jobs the caller
-// may see and asked for. Since and Until are its own ends: it is read apart, within a minute
+// may see and asked for. Since and Until are its own ends, empty where it was not read (this
+// window partial, the one before unreadable or not in time): it is read apart, within a minute
 // of the window it is before. Tiers are its tiers' figures, as the answer's, given only when
-// State is compared.
+// State is compared. The state is the deployment's, as Partial is: whether it recorded any job
+// before the window before began, or held more than one read takes in either window, says
+// nothing of any one repository.
 type StatsBefore struct {
 	// State is compared, partial, unrecorded, unreadable or not_in_time.
 	State string      `json:"state"`
@@ -297,10 +300,9 @@ func (a *API) jobStats(w http.ResponseWriter, r *http.Request, g *webauth.Grant)
 		return
 	}
 
-	// A FEW AT ONCE: each request walks the whole shared read, and a person may send all thirty
-	// of theirs together. A caller that has gone is answered nothing.
+	// NO WAIT WHERE IT CANNOT COMPARE: a partial window is said partial whatever the one before.
 	var got *beforeAnswer
-	if q.compare {
+	if q.compare && !read.partial {
 		grace := time.NewTimer(beforeGrace)
 		select {
 		case b := <-before:
@@ -316,6 +318,8 @@ func (a *API) jobStats(w http.ResponseWriter, r *http.Request, g *webauth.Grant)
 		grace.Stop()
 	}
 
+	// A FEW AT ONCE: each request walks the whole shared read, and a person may send all thirty
+	// of theirs together. A caller that has gone is answered nothing.
 	select {
 	case a.stats.computing <- struct{}{}:
 	case <-r.Context().Done():
@@ -342,6 +346,8 @@ func (a *API) jobStats(w http.ResponseWriter, r *http.Request, g *webauth.Grant)
 // windows compare, and otherwise which of the reasons they do not.
 func beforeOf(g *webauth.Grant, q statsQuery, read statsRead, got *beforeAnswer) *StatsBefore {
 	switch {
+	case read.partial:
+		return &StatsBefore{State: BeforePartial, Tiers: []TierStats{}}
 	case got == nil:
 		return &StatsBefore{State: BeforeNotInTime, Tiers: []TierStats{}}
 	case got.err != nil:
@@ -351,7 +357,7 @@ func beforeOf(g *webauth.Grant, q statsQuery, read statsRead, got *beforeAnswer)
 	b := got.read
 	out := &StatsBefore{Since: b.since.Format(time.RFC3339), Until: b.until.Format(time.RFC3339), Tiers: []TierStats{}}
 	switch {
-	case read.partial || b.partial:
+	case b.partial:
 		out.State = BeforePartial
 	case !b.value.recorded || b.value.earliest.After(b.since):
 		out.State = BeforeUnrecorded
@@ -360,7 +366,7 @@ func beforeOf(g *webauth.Grant, q statsQuery, read statsRead, got *beforeAnswer)
 		// THE CALLER'S AUTHORISATION FIRST, as for this window, by the same grant and query.
 		facts := windowRead[[]alloc.JobFact]{value: b.value.facts, partial: b.partial, since: b.since,
 			until: b.until, readAt: b.readAt}
-		out.Tiers = statsOf(q.window, facts, seenFacts(g, q, facts)).Tiers
+		out.Tiers = tiersOf(seenFacts(g, q, facts))
 	}
 
 	return out
@@ -398,20 +404,15 @@ func statsOf(window string, read statsRead, seen []*alloc.JobFact) JobStats {
 		out.HistogramEdgesMillis = append(out.HistogramEdgesMillis, e.Milliseconds())
 	}
 
-	byTier := map[string][]*alloc.JobFact{}
+	out.Tiers = tiersOf(seen)
+
 	byWorkflow := map[string][]*alloc.JobFact{}
 	for _, f := range seen {
-		byTier[f.Tier] = append(byTier[f.Tier], f)
 		// A WORKFLOW NOT RECORDED is no workflow to name.
 		if f.Workflow() != "" {
 			byWorkflow[f.Workflow()] = append(byWorkflow[f.Workflow()], f)
 		}
 	}
-
-	for tier, facts := range byTier {
-		out.Tiers = append(out.Tiers, tierStatsOf(tier, facts))
-	}
-	slices.SortFunc(out.Tiers, func(x, y TierStats) int { return cmp.Compare(x.Tier, y.Tier) })
 
 	for workflow, facts := range byWorkflow {
 		run := runsOf(facts)
@@ -427,6 +428,22 @@ func statsOf(window string, read statsRead, seen []*alloc.JobFact) JobStats {
 	if len(out.SlowestWorkflows) > slowestWorkflows {
 		out.SlowestWorkflows = out.SlowestWorkflows[:slowestWorkflows]
 	}
+
+	return out
+}
+
+// tiersOf is the figures of each tier of the jobs seen, by tier.
+func tiersOf(seen []*alloc.JobFact) []TierStats {
+	byTier := map[string][]*alloc.JobFact{}
+	for _, f := range seen {
+		byTier[f.Tier] = append(byTier[f.Tier], f)
+	}
+
+	out := make([]TierStats, 0, len(byTier))
+	for tier, facts := range byTier {
+		out = append(out, tierStatsOf(tier, facts))
+	}
+	slices.SortFunc(out, func(x, y TierStats) int { return cmp.Compare(x.Tier, y.Tier) })
 
 	return out
 }

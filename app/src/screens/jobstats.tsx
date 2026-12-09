@@ -6,7 +6,7 @@
 // zero.
 import { Link } from "expo-router";
 import { useState } from "react";
-import { ScrollView, StyleSheet, Text, View } from "react-native";
+import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 
 import type { Api } from "../api/client";
 import type { components } from "../api/schema";
@@ -39,7 +39,7 @@ export function JobStatsScreen({ api, ask }: { api: Api; ask: Ask }) {
 
   // THE FIGURES CARRY WHAT THEY WERE ASKED FOR, so the line saying what they are over is never
   // the next ask's while their own are still shown.
-  const [stats, reload] = useLoad(async () => {
+  const [stats, reload, refresh] = useLoad(async () => {
     const value = await ask(
       api.GET("/api/v1/jobs/stats", {
         params: {
@@ -88,12 +88,18 @@ export function JobStatsScreen({ api, ask }: { api: Api; ask: Ask }) {
           placeholder="owner/name"
         />
         <ToolbarField label="Tier" value={draft.tier} onChange={(tier) => setDraft({ ...draft, tier })} onApply={apply} placeholder="tier" width={120} />
-        <Chips label="Window" options={windowChoices} chosen={asked.window} onChoose={(window) => setAsked({ ...asked, window })} />
+        <Chips
+          label="Window"
+          options={windowChoices}
+          chosen={asked.window}
+          // THE WINDOW SHOWN is never asked for again.
+          onChoose={(window) => setAsked((a) => (a.window === window ? a : { ...a, window }))}
+        />
       </View>
 
       {stats.state === "loading" ? <Loading /> : null}
       {stats.state === "refused" ? <Refused refusal={stats.refusal} retry={reload} /> : null}
-      {stats.state === "ok" ? <StatsView stats={stats.value.value} asked={stats.value.asked} /> : null}
+      {stats.state === "ok" ? <StatsView stats={stats.value.value} asked={stats.value.asked} again={refresh} /> : null}
     </Screen>
   );
 }
@@ -157,12 +163,14 @@ export function countChange(now: number, before: number | undefined): string {
   if (before === 0) {
     return now === 0 ? "same" : "new";
   }
-  const pct = Math.round(((now - before) / before) * 100);
+  // ROUNDED BY ITS SIZE, a rise and a fall alike.
+  const share = ((now - before) / before) * 100;
+  const pct = Math.round(Math.abs(share));
   if (pct === 0) {
     return "same";
   }
 
-  return `${pct > 0 ? "+" : "−"}${Math.abs(pct)}%`;
+  return `${share > 0 ? "+" : "−"}${pct}%`;
 }
 
 // timeChange is a duration against the window before's, with its sign; empty where either
@@ -211,7 +219,7 @@ export function cpuWords(t: Pick<TierStats, "cpu_used" | "cpu_measured">): strin
   return t.cpu_used === null || t.cpu_used === undefined ? "not measured" : `${Math.round(t.cpu_used * 100)}%`;
 }
 
-function StatsView({ stats, asked }: { stats: JobStats; asked: Asked }) {
+function StatsView({ stats, asked, again }: { stats: JobStats; asked: Asked; again: () => void }) {
   const tiers = stats.tiers ?? [];
   const workflows = stats.slowest_workflows ?? [];
   const before = stats.before;
@@ -227,6 +235,11 @@ function StatsView({ stats, asked }: { stats: JobStats; asked: Asked }) {
         <Text style={styles.coverText}>{`${rangeWords(stats.since, stats.until)} · ${coverWords(asked)}`}</Text>
         <Text style={compared ? styles.coverText : styles.notCompared}>{cmp.short}</Text>
         <Hint about="the comparison">{cmp.long}</Hint>
+        {before?.state === "not_in_time" ? (
+          <Pressable role="button" onPress={again} style={styles.again}>
+            <Text style={styles.againText}>Compare again</Text>
+          </Pressable>
+        ) : null}
         {stats.partial ? (
           <>
             <Text style={styles.notCompared}>partial</Text>
@@ -338,7 +351,11 @@ function Figure({ label, ms, lease, change = "" }: { label: string; ms: number |
       {lease === "" ? (
         <Text style={styles.mutedFigure}>{shortDuration(ms)}</Text>
       ) : (
-        <Link href={{ pathname: "/jobs/[lease]", params: { lease } }} aria-label={`${label} ${shortDuration(ms)}`} style={styles.figureLink}>
+        <Link
+          href={{ pathname: "/jobs/[lease]", params: { lease } }}
+          aria-label={`${label} ${shortDuration(ms)}${change !== "" ? `, ${change} on the window before` : ""}`}
+          style={styles.figureLink}
+        >
           {shortDuration(ms)}
         </Link>
       )}
@@ -380,6 +397,8 @@ const styles = StyleSheet.create({
   cover: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.s, zIndex: 1 },
   coverText: { fontSize: type.small, color: colors.text2, fontFamily: type.mono },
   notCompared: { fontSize: type.small, fontWeight: "600", color: colors.warn },
+  again: { paddingHorizontal: space.s, paddingVertical: 2, borderWidth: 1, borderColor: colors.line, borderRadius: radius },
+  againText: { fontSize: type.small, color: colors.accent },
   section: { fontSize: type.body, fontWeight: "700", color: colors.text, marginTop: space.s },
   empty: { fontSize: type.small, color: colors.muted },
   tableScroll: { flexGrow: 1 },
