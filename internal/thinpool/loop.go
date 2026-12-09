@@ -129,25 +129,22 @@ func kernelLoopBacking(loop string) (string, bool, error) {
 }
 
 // detachOver lets go of loop only if it is still backed by dev, on the descriptor that read it
-// (#1837), within its bound, and answers whether it asked. A detach past its bound may still
+// (#1837), within its bound. A detach past its bound may still
 // let go of the loop later, which is safe: it holds the descriptor it read throughout, so it
 // lets go of nothing but the loop it proved over dev.
-func (p *Pool) detachOver(loop, dev string) (bool, error) {
+func (p *Pool) detachOver(loop, dev string) error {
 	detach := p.loopDetach
 	if detach == nil {
 		detach = func(loop, dev string) (bool, error) { return loopdev.DetachIfOver("/dev/"+loop, dev) }
 	}
 
-	var (
-		detached bool
-		err      error
-	)
+	var err error
 
-	if unread := hostLoopReads.within(p.loopKey(loop), p.readWithin(), func() { detached, err = detach(loop, dev) }); unread != nil {
-		return false, unread
+	if unread := hostLoopReads.within(p.loopKey(loop), p.readWithin(), func() { _, err = detach(loop, dev) }); unread != nil {
+		return unread
 	}
 
-	return detached, err
+	return err
 }
 
 // WithSysBlock answers the pool reading the kernel's block devices under dir rather than
@@ -223,7 +220,7 @@ func (p *Pool) AttachDirectLoop(ctx context.Context, name string) (string, error
 		// since its number may already be another launch's; the volume's listing finds it if
 		// it is the volume's.
 		if observed != "" && observed != loopdev.NoBacking {
-			if _, detachErr := p.detachOver(strings.TrimPrefix(loop, "/dev/"), observed); detachErr != nil {
+			if detachErr := p.detachOver(strings.TrimPrefix(loop, "/dev/"), observed); detachErr != nil {
 				err = errors.Join(err, fmt.Errorf("thinpool: detach %s: %w", loop, detachErr))
 			}
 		}
@@ -291,7 +288,7 @@ func (p *Pool) DetachLoops(ctx context.Context, name string) error {
 	// autoclear at its last close, may have its number taken by another launch's attach, which
 	// a detach by name would let go of; one no longer over the volume is not detached.
 	for _, loop := range loops {
-		if _, err := p.detachOver(loop, dev); err != nil && !errors.Is(err, errLoopSettling) {
+		if err := p.detachOver(loop, dev); err != nil && !errors.Is(err, errLoopSettling) {
 			errs = append(errs, fmt.Errorf("thinpool: detach %s from %s: %w", loop, name, err))
 		}
 	}

@@ -21,16 +21,16 @@ var ErrSettling = errors.New("loopdev: a loop device is being torn down")
 // of its own, and is named by the filesystem it is on.
 const NoBacking = "0:0"
 
-// detachOn lets go of a loop through clear only once read, its status on the descriptor clear
-// is issued on, names it over dev, and answers whether it asked: a loop over another device, over
+// detachOn lets go of a loop through clearFD only once read, its status on the descriptor
+// clearFD is issued on, names it over dev, and answers whether it asked: a loop over another device, over
 // nothing, or whose status could not be read is never let go.
-func detachOn(read func() (string, bool, error), clear func() error, dev string) (bool, error) {
+func detachOn(read func() (string, bool, error), clearFD func() error, dev string) (bool, error) {
 	backing, bound, err := read()
 	if err != nil || !bound || backing != dev {
 		return false, err
 	}
 
-	if err := clear(); err != nil {
+	if err := clearFD(); err != nil {
 		return false, err
 	}
 
