@@ -14,6 +14,10 @@ import (
 	"github.com/junioryono/billet/internal/workspace"
 )
 
+// cliHand is billet's own command line, its person's own hand, as a schedule records the grant
+// that made or changed it (#1656).
+var cliHand = schedule.Attribution{Client: "billet-cli", OwnHand: true}
+
 // scheduleClock is the allocator's clock, moved by a test.
 type scheduleClock struct{ at atomic.Pointer[time.Time] }
 
@@ -46,7 +50,7 @@ func scheduleRequest(name string) ScheduleRequest {
 		RepositoryID: 7777, Name: name, Prompt: "Fix the flaky test.", Agent: schedule.AgentClaudeCode,
 		PermissionMode: schedule.PermissionAcceptEdits, TimeLimit: time.Hour, End: schedule.EndDestroy,
 		Rule:     schedule.Rule{Interval: 1, Unit: schedule.UnitDay, Days: schedule.AllDays, At: 9 * 60},
-		Timezone: "UTC", CreatedBy: "octocat",
+		Timezone: "UTC", CreatedBy: "octocat", By: cliHand,
 	}
 }
 
@@ -384,7 +388,7 @@ func TestAPausedScheduleFiresNothingAndResumesFromNow(t *testing.T) {
 	a, clock, g, s := scheduled(t)
 	f := homed(t, a, g)
 
-	paused, err := a.EditSchedule(t.Context(), s.ID, s.Epoch, func(s *schedule.Schedule) error {
+	paused, err := a.EditSchedule(t.Context(), s.ID, s.Epoch, cliHand, func(s *schedule.Schedule) error {
 		s.PausedAt = clock.now()
 
 		return nil
@@ -399,7 +403,7 @@ func TestAPausedScheduleFiresNothingAndResumesFromNow(t *testing.T) {
 		t.Fatalf("a paused schedule fired (%t, %v)", fired, err)
 	}
 
-	resumed, err := a.EditSchedule(t.Context(), s.ID, paused.Epoch, func(s *schedule.Schedule) error {
+	resumed, err := a.EditSchedule(t.Context(), s.ID, paused.Epoch, cliHand, func(s *schedule.Schedule) error {
 		s.PausedAt = time.Time{}
 
 		return nil
@@ -687,7 +691,7 @@ func TestARunOfAStoppedScheduleStartsNothing(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			stopped, err := a.EditSchedule(t.Context(), s.ID, fired.Epoch, func(s *schedule.Schedule) error {
+			stopped, err := a.EditSchedule(t.Context(), s.ID, fired.Epoch, cliHand, func(s *schedule.Schedule) error {
 				stop(s)
 
 				return nil
@@ -807,7 +811,7 @@ func TestAnOwnersSchedulesAreHeldToTheirQuotaAndNames(t *testing.T) {
 		t.Errorf("a fourth schedule past a quota of three answered %v", err)
 	}
 
-	if _, err := a.EditSchedule(t.Context(), s.ID, s.Epoch, func(s *schedule.Schedule) error {
+	if _, err := a.EditSchedule(t.Context(), s.ID, s.Epoch, cliHand, func(s *schedule.Schedule) error {
 		s.Name = "renamed"
 
 		return nil
@@ -817,7 +821,7 @@ func TestAnOwnersSchedulesAreHeldToTheirQuotaAndNames(t *testing.T) {
 
 	clock.set(time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC))
 
-	edited, err := a.EditSchedule(t.Context(), s.ID, s.Epoch, func(s *schedule.Schedule) error {
+	edited, err := a.EditSchedule(t.Context(), s.ID, s.Epoch, cliHand, func(s *schedule.Schedule) error {
 		s.Rule = schedule.Rule{Interval: 2, Unit: schedule.UnitWeek, Days: schedule.Monday, At: 9 * 60}
 
 		return nil
@@ -828,7 +832,7 @@ func TestAnOwnersSchedulesAreHeldToTheirQuotaAndNames(t *testing.T) {
 			edited.Anchor, edited.NextSlot, err)
 	}
 
-	deleted, err := a.EditSchedule(t.Context(), s.ID, edited.Epoch, func(s *schedule.Schedule) error {
+	deleted, err := a.EditSchedule(t.Context(), s.ID, edited.Epoch, cliHand, func(s *schedule.Schedule) error {
 		s.DeletedAt = clock.now()
 
 		return nil

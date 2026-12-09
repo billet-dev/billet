@@ -810,7 +810,7 @@ export interface components {
         "api.AlertNotice": {
             at: string;
             condition: string;
-            /** @description HeldUntil is when the hold of the job's failed VM ends (its tier's debug.hold_on_failure), RFC 3339 in UTC, so the person who triggered its run can open a terminal in it meanwhile; empty for a VM not held. Whether this person may open one is the terminal's own to say. */
+            /** @description HeldUntil is when the hold of the job's failed VM ends (its tier's debug.hold_on_failure), RFC 3339 in UTC, on a tier that opens a terminal in a browser (debug.ssh), so the person who triggered its run can open one in it meanwhile; empty for a VM not held, or held on a tier that offers its operator alone a terminal. Whether this person may open one is the terminal's own to say. */
             held_until: string;
             lease: string;
             rule: string;
@@ -1796,6 +1796,16 @@ export interface components {
             workspace_id?: string;
             workspace_name?: string;
         };
+        /** @description ScheduleAttribution is billet's record of a grant that acted on a schedule (#1656). Recorded false is a schedule written before billet kept one: could-not-tell, its client and own hand absent, never a grant that was not its owner's own hand. */
+        "apiwire.ScheduleAttribution": {
+            /** @description Client is the client the grant acted through: a billet-minted token's client id (billet-cli for billet's own command line), session for a browser session, or issuer for an issuer's bearer token. */
+            client?: string;
+            /** @description Description is the record in words: "through billet's command line, your own hand". */
+            description: string;
+            /** @description OwnHand says the grant was its person's own hand: a browser session or billet's command line. */
+            own_hand?: boolean | null;
+            recorded: boolean;
+        };
         /** @description ScheduleEdit changes a schedule: each member given replaces the schedule's, each absent keeps it. Paused pauses or resumes it. */
         "apiwire.ScheduleEdit": {
             end?: string | null;
@@ -1830,6 +1840,7 @@ export interface components {
         /** @description ScheduleResponse is one of the caller's schedules. */
         "apiwire.ScheduleResponse": {
             agent: string;
+            changed_by: components["schemas"]["apiwire.ScheduleAttribution"];
             /** @description Confirmation is said beside a paused schedule in auto or acceptEdits: it runs nothing until its owner resumes it by their own hand (#1321, #1623). */
             confirmation?: string;
             created_at: string;
@@ -1843,6 +1854,8 @@ export interface components {
             id: string;
             /** Format: int64 */
             keep_hours?: number;
+            /** @description MadeBy and ChangedBy are billet's record of the grants that made the schedule and last changed it (#1656), shown labelled as billet's record. */
+            made_by: components["schemas"]["apiwire.ScheduleAttribution"];
             name: string;
             /** @description NextRunAt is the next slot, RFC 3339 in UTC, empty when paused; NextRunIn says how far it is in the editor's words, "in 14 hours". */
             next_run_at?: string;

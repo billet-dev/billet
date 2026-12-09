@@ -234,7 +234,7 @@ func TestJobsShowPutsAStepsDestinationsUnderIt(t *testing.T) {
 		t.Errorf("jobs show does not say once which clocks a step's destinations are on:\n%s", out.String())
 	}
 
-	row := stepRow(step, nil, measured)
+	row := stepRow(step, nil, measured, nil)
 	if !strings.HasPrefix(row.Destinations, "10.0.0.2 (sent 400 B") {
 		t.Errorf("the page's step row has destinations %q", row.Destinations)
 	}

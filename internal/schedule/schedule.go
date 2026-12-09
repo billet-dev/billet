@@ -1,6 +1,10 @@
 package schedule
 
-import "time"
+import (
+	"errors"
+	"fmt"
+	"time"
+)
 
 // Schedule is one schedule as the ledger holds it.
 type Schedule struct {
@@ -28,6 +32,45 @@ type Schedule struct {
 	CreatedBy               string
 	CreatedAt, UpdatedAt    time.Time
 	Epoch                   int64
+	// MadeBy and ChangedBy are the grants that made the schedule and last changed it (#1656),
+	// billet's record, unrecorded for a schedule written before billet kept one.
+	MadeBy, ChangedBy Attribution
+}
+
+// Attribution is billet's record of the grant that acted on a schedule (#1656): the client it
+// acted through (a billet-minted token's client id, "billet-cli" for billet's own command line,
+// "session" for a browser session, "issuer" for an issuer's bearer token, webauth.Grant.Client)
+// and whether it was its person's own hand (webauth.Grant.OwnHand). The zero value is no record,
+// a schedule written before billet kept one: could-not-tell, never a grant that was not its
+// owner's own hand.
+type Attribution struct {
+	Client  string
+	OwnHand bool
+}
+
+// Recorded says billet's record names the grant.
+func (a Attribution) Recorded() bool { return a.Client != "" }
+
+// MaxAttributionClient bounds a recorded client, a registered client's id among them.
+const MaxAttributionClient = 16 << 10
+
+// Check holds a to what billet records of a grant: a client named, within its bound, printable
+// ASCII as every client billet names is.
+func (a Attribution) Check() error {
+	switch {
+	case a.Client == "":
+		return errors.New("no grant is named")
+	case len(a.Client) > MaxAttributionClient:
+		return fmt.Errorf("the grant's client is longer than %d bytes", MaxAttributionClient)
+	}
+
+	for i := range len(a.Client) {
+		if c := a.Client[i]; c < 0x21 || c > 0x7e {
+			return errors.New("the grant's client is not printable ASCII")
+		}
+	}
+
+	return nil
 }
 
 // Paused says s fires nothing until it is resumed.

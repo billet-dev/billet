@@ -84,6 +84,26 @@ type ScheduleResponse struct {
 	GoldenNote string `json:"golden_note,omitempty"`
 	CreatedAt  string `json:"created_at"`
 	UpdatedAt  string `json:"updated_at"`
+	// MadeBy and ChangedBy are billet's record of the grants that made the schedule and last
+	// changed it (#1656), shown labelled as billet's record.
+	MadeBy    ScheduleAttribution `json:"made_by"`
+	ChangedBy ScheduleAttribution `json:"changed_by"`
+}
+
+// ScheduleAttribution is billet's record of a grant that acted on a schedule (#1656). Recorded
+// false is a schedule written before billet kept one: could-not-tell, its client and own hand
+// absent, never a grant that was not its owner's own hand.
+type ScheduleAttribution struct {
+	Recorded bool `json:"recorded"`
+	// Client is the client the grant acted through: a billet-minted token's client id
+	// (billet-cli for billet's own command line), session for a browser session, or issuer for
+	// an issuer's bearer token.
+	Client string `json:"client,omitempty"`
+	// OwnHand says the grant was its person's own hand: a browser session or billet's command
+	// line.
+	OwnHand *bool `json:"own_hand,omitempty"`
+	// Description is the record in words: "through billet's command line, your own hand".
+	Description string `json:"description"`
 }
 
 // ScheduleList is the caller's schedules, by name.
