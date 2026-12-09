@@ -10,9 +10,9 @@ import (
 	"github.com/junioryono/billet/internal/cli"
 )
 
-// THE HELPER COMMAND DOES ITS OPERATION AND SAYS A RESTORE'S REFUSAL BY ITS STATUS: `billet guest
-// browser helper DIR make NAME` makes the launch's tree, a restore of what is no pack exits 3,
-// and a call that is not one is refused.
+// THE HELPER COMMAND DOES ITS OPERATION AND SAYS A PACK'S REFUSAL BY ITS STATUS: `billet guest
+// browser helper DIR make NAME` makes the launch's tree, a restore of what is no pack and a pack
+// of a profile it may not carry each exit 3, and a call that is not one is refused.
 func TestTheBrowserHelperCommandDoesItsOperationAndSaysARefusalByItsStatus(t *testing.T) {
 	t.Parallel()
 

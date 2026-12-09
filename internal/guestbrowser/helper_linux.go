@@ -38,7 +38,7 @@ var errNoPortFile = errors.New("guestbrowser: a MicroVM's engine reads no DevToo
 // when no other process of the account does, proved before (the account ended) and after (its
 // leaf emptied, reaped and removed, and the account ended again): one left after voids its answer
 // (errHelperUnproved). An error past that is could-not-tell (ErrInternal), but for a restore's
-// pack refused as too large or invalid.
+// pack, or a pack's profile, refused as too large or invalid.
 func (e *Engine) runHelper(ctx context.Context, uid, gid uint32, op, name string, in io.Reader, out io.Writer) error {
 	if len(e.cfg.Helper) == 0 || e.cfg.BrowserDir == "" {
 		return fmt.Errorf("%w: %w", ErrInternal, errNoHelper)

@@ -178,6 +178,17 @@ func TestAMicroVMEnginesFileWorkIsTheHelpersAloneAndProved(t *testing.T) {
 		t.Errorf("a profile with a file linked twice: %v, want ErrPackInvalid", err)
 	}
 
+	// AND LEAVES NOTHING: no pack kept, under its name or its partial's.
+	if e.kept != nil {
+		t.Errorf("a refused save kept %+v", e.kept)
+	}
+
+	for _, name := range []string{savedPrefix + b.launch, savedPrefix + b.launch + partialSuffix} {
+		if _, err := os.Lstat(filepath.Join(e.cfg.State, name)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("a refused save left %s: %v", name, err)
+		}
+	}
+
 	if err := os.Remove(linked); err != nil {
 		t.Fatal(err)
 	}

@@ -527,10 +527,11 @@ func TestAMicroVMEngineReadsNoPortFile(t *testing.T) {
 	}
 }
 
-// A HELPER'S EXIT SAYS A PACK'S REFUSAL ONLY FOR A RESTORE: 3 and 4 from a restore are its pack
-// invalid and too large; from anything else, and a helper killed, are could-not-tell; and a
-// helper that cannot run at all is could-not-tell, never the pack's.
-func TestAHelpersExitSaysAPacksRefusalOnlyForARestore(t *testing.T) {
+// A HELPER'S EXIT SAYS A PACK'S REFUSAL ONLY FOR A RESTORE OR A PACK: 3 and 4 from either are a
+// pack invalid and too large; from anything else, and a helper killed, are could-not-tell; a
+// helper's own failure exits 1 whatever its operation; and a helper that cannot run at all is
+// could-not-tell, never the pack's.
+func TestAHelpersExitSaysAPacksRefusalOnlyForARestoreOrAPack(t *testing.T) {
 	t.Parallel()
 
 	exit := func(script string) error {
@@ -559,6 +560,20 @@ func TestAHelpersExitSaysAPacksRefusalOnlyForARestore(t *testing.T) {
 	for op, want := range map[string]int{HelperRestore: helperExitTooLarge, HelperPack: helperExitTooLarge, HelperMake: helperExitFailed} {
 		if got := HelperExitCode(op, ErrPackTooLarge); got != want {
 			t.Errorf("%s's exit for a pack too large: %d, want %d", op, got, want)
+		}
+	}
+
+	for _, c := range []struct {
+		err  error
+		want int
+	}{
+		{ErrPackInvalid, helperExitInvalid},
+		{errors.New("its own"), helperExitFailed},
+		{local(syscall.EIO), helperExitFailed},
+		{&os.PathError{Op: "open", Path: "profile", Err: os.ErrPermission}, helperExitFailed},
+	} {
+		if got := HelperExitCode(HelperPack, c.err); got != c.want {
+			t.Errorf("a pack's exit for %v: %d, want %d", c.err, got, c.want)
 		}
 	}
 

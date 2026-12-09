@@ -176,7 +176,7 @@ func HelperExitCode(op string, err error) int {
 		return 0
 	case op == HelperPack:
 		// A PROFILE PACK REFUSES, by its own bounds or a file it may not carry, says so;
-		// anything else (a profile it could not open, a pipe its engine closed) is its own.
+		// anything else (a profile it could not open, a disk) is its own.
 		switch {
 		case errors.Is(err, ErrPackTooLarge):
 			return helperExitTooLarge
