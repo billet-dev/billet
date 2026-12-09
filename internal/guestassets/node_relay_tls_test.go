@@ -52,32 +52,55 @@ func relayAuthority(t *testing.T) (string, tls.Certificate) {
 
 // startRelay runs the real entry point against upstream, with roots as the system's
 // trust, and returns the address it listens on.
+//
+// ITS LISTENER IS HANDED TO IT, AS SYSTEMD HANDS IT ONE IN THE GUEST (--systemd-socket),
+// so its port is never free for anything else to take (#1789). A port found free, let
+// go and bound by the relay a moment later was taken in that moment by another test
+// binary on a loaded CI runner: the client reached that process's listener, was closed
+// on at once, and the node was never dialled. A connection made before the relay
+// accepts waits in the listener's queue, so nothing waits for it to start.
 func startRelay(t *testing.T, upstream, roots string) string {
 	t.Helper()
 	python, err := exec.LookPath("python3")
 	if err != nil {
 		t.Skip("python3 is not installed on this development host")
 	}
+	shell, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("sh is not installed on this host")
+	}
 	script := filepath.Join(t.TempDir(), "actions_proxy.py")
 	if err := os.WriteFile(script, []byte(ActionsProxyScript), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	var config net.ListenConfig
-	probe, err := config.Listen(t.Context(), "tcp", "127.0.0.1:0")
+	bound, err := config.Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	address := probe.Addr().String()
-	if err := probe.Close(); err != nil {
+	listener, ok := bound.(*net.TCPListener)
+	if !ok {
+		t.Fatalf("a TCP listen answered %T", bound)
+	}
+	address := listener.Addr().String()
+	file, err := listener.File()
+	if err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
-	command := exec.CommandContext(ctx, python, script, "--mode", "node-relay",
-		"--listen", address, "--upstream", upstream)
+	// AN EXEC KEEPS THE PID, so LISTEN_PID names the relay, which refuses one that does not.
+	command := exec.CommandContext(ctx, shell, "-c", `LISTEN_PID=$$ LISTEN_FDS=1 exec "$0" "$@"`,
+		python, script, "--mode", "node-relay", "--systemd-socket", "--upstream", upstream)
 	command.Env = append(os.Environ(), "SSL_CERT_FILE="+roots)
-	if err := command.Start(); err != nil {
+	command.ExtraFiles = []*os.File{file}
+	started := command.Start()
+	// THE RELAY HOLDS ITS OWN COPY NOW; this process's are closed so it never accepts.
+	if err := errors.Join(file.Close(), listener.Close()); err != nil {
+		t.Errorf("close this process's copy of the relay's listener: %v", err)
+	}
+	if started != nil {
 		cancel()
-		t.Fatal(err)
+		t.Fatal(started)
 	}
 	t.Cleanup(func() {
 		cancel()
@@ -86,17 +109,8 @@ func startRelay(t *testing.T, upstream, roots string) string {
 			t.Logf("the relay ended: %v", err)
 		}
 	})
-	dialer := net.Dialer{Timeout: time.Second}
-	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
-		if conn, err := dialer.DialContext(t.Context(), "tcp", address); err == nil {
-			_ = conn.Close()
 
-			return address
-		}
-	}
-	t.Fatal("the relay never listened")
-
-	return ""
+	return address
 }
 
 // serveOne runs handle on the listener's first connection, and the test does not end
@@ -152,11 +166,9 @@ func dialRelay(t *testing.T, relay string) *net.TCPConn {
 // AN EC2 GUEST'S RELAY DOES THE TLS ITSELF (ADR-024), so everything in the guest keeps
 // speaking plain bytes to its bridge. What goes in comes out, both ways, and more of
 // it than one TLS record holds.
-//
-// NOT PARALLEL, nor is the test below, because startRelay names a free port and the
-// process binds it a moment later, and this package's other probes do the same: beside
-// each other, one test's client reached another's listener.
 func TestTheRelayCarriesBytesOverTLSToAnHTTPSNode(t *testing.T) {
+	t.Parallel()
+
 	ca, leaf := relayAuthority(t)
 	listener, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
 		Certificates: []tls.Certificate{leaf}, MinVersion: tls.VersionTLS13,
@@ -211,6 +223,8 @@ func TestTheRelayCarriesBytesOverTLSToAnHTTPSNode(t *testing.T) {
 // stops serving the client, and a request past one read then stalls against a node
 // waiting for the rest of it until the idle bound.
 func TestALargeRequestIsNotHeldUpByARecordWithNoData(t *testing.T) {
+	t.Parallel()
+
 	ca, leaf := relayAuthority(t)
 	listener, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
 		Certificates: []tls.Certificate{leaf}, MinVersion: tls.VersionTLS13,
@@ -252,6 +266,8 @@ func TestALargeRequestIsNotHeldUpByARecordWithNoData(t *testing.T) {
 // A CLIENT THAT HALF-CLOSES STILL GETS ITS ANSWER: shutting down a TLS socket ends the
 // session both ways, so the relay leaves that side to the idle bound.
 func TestAClientsHalfCloseDoesNotEndTheNodesAnswer(t *testing.T) {
+	t.Parallel()
+
 	ca, leaf := relayAuthority(t)
 	listener, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
 		Certificates: []tls.Certificate{leaf}, MinVersion: tls.VersionTLS13,
@@ -326,6 +342,8 @@ func (l *dropFirstListener) Accept() (net.Conn, error) {
 // THE REAL OPENSSL'S WORD FOR A NODE GOING AWAY MID-HANDSHAKE, because the relay retries
 // only what it recognises, and anything else it takes for final and hangs up on the client.
 func TestAHandshakeTheNodeDropsIsTriedAgain(t *testing.T) {
+	t.Parallel()
+
 	ca, leaf := relayAuthority(t)
 	var config net.ListenConfig
 	base, err := config.Listen(t.Context(), "tcp", "127.0.0.1:0")
@@ -363,6 +381,8 @@ func TestAHandshakeTheNodeDropsIsTriedAgain(t *testing.T) {
 // A NODE THE IMAGE'S ROOTS DO NOT VOUCH FOR GETS NOTHING: the bearer is the first thing
 // a client sends.
 func TestTheRelaySendsNothingToANodeItCannotVerify(t *testing.T) {
+	t.Parallel()
+
 	_, leaf := relayAuthority(t)
 	otherCA, _ := relayAuthority(t)
 	listener, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{

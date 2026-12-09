@@ -47,6 +47,23 @@ def free_port():
     s.close()
     return port
 
+# A RELAY'S OWN LISTENER IS BOUND BEFORE IT STARTS AND HANDED TO IT, as systemd hands it
+# one in the guest: a port found free and let go was taken by another test binary on a
+# loaded runner before the relay bound it (#1789). free_port is left for a node that is
+# meant to be away, which is what that port is.
+held = {}
+real_create_server = socket.create_server
+def create_server(address, **kwargs):
+    listener = held.pop(address, None)
+    return listener if listener is not None else real_create_server(address, **kwargs)
+socket.create_server = create_server
+
+def relay_listener():
+    listener = real_create_server(("127.0.0.1", 0))
+    port = listener.getsockname()[1]
+    held[("127.0.0.1", port)] = listener
+    return port
+
 # The real entry point, in a thread: signal handlers are a main-thread affair, and
 # the probe is the main thread.
 proxy.signal.signal = lambda *_: None
@@ -64,7 +81,7 @@ def observed_connect(address, timeout=None):
         raise
 proxy.socket.create_connection = observed_connect
 
-node_port, relay_port = free_port(), free_port()
+node_port, relay_port = free_port(), relay_listener()
 sys.argv = ["billet-actions-proxy", "--mode", "node-relay",
             "--listen", "127.0.0.1:%d" % relay_port,
             "--upstream", "http://127.0.0.1:%d" % node_port]
@@ -116,7 +133,7 @@ client.close()
 # is still away, so it cannot hold the relay's bound through an outage. Its own
 # relay, toward a node that is not there, with the one slot the bound allows.
 if hasattr(proxy.select, "POLLRDHUP"):
-    away_port, other_relay = free_port(), free_port()
+    away_port, other_relay = free_port(), relay_listener()
     sys.argv = ["billet-actions-proxy", "--mode", "node-relay",
                 "--listen", "127.0.0.1:%d" % other_relay,
                 "--upstream", "http://127.0.0.1:%d" % away_port]

@@ -341,29 +341,33 @@ def fake(answer):
     threading.Thread(target=serve, daemon=True).start()
     return server.getsockname()[1], seen
 
-def free_port():
-    probe = socket.socket()
-    probe.bind(("127.0.0.1", 0))
-    port = probe.getsockname()[1]
-    probe.close()
-    return port
-
 def through_main(extra):
     origin_port, origin_seen = fake(b"the-registry")
     node_port, node_seen = fake(b"HTTP/1.1 200 Connection Established\r\n\r\nthe-node")
-    listen = free_port()
-    launch = ("import importlib.util, sys\n"
+    # THE RELAY'S LISTENER IS BOUND IN ITS OWN PROCESS AND HANDED TO IT, as systemd hands it
+    # one in the guest, and its port said on the first line: a port found free and let go
+    # was taken by another test binary on a loaded runner before the relay bound it (#1789).
+    # Bound there rather than passed, because sudo closes what it is not told to keep.
+    launch = ("import importlib.util, os, socket, sys\n"
               "spec = importlib.util.spec_from_file_location('p', %r)\n"
               "p = importlib.util.module_from_spec(spec)\n"
               "spec.loader.exec_module(p)\n"
               "p.RESULTS_PORT = %d\n"
-              "sys.argv = ['billet-actions-proxy'] + %r\n"
+              "listener = socket.create_server(('127.0.0.1', 0))\n"
+              "os.dup2(listener.fileno(), p.SD_LISTEN_FDS_START)\n"
+              "os.environ['LISTEN_PID'] = str(os.getpid())\n"
+              "os.environ['LISTEN_FDS'] = '1'\n"
+              "print(listener.getsockname()[1], flush=True)\n"
+              "sys.argv = ['billet-actions-proxy', '--systemd-socket'] + %r\n"
               "p.main()\n") % (script, origin_port, [
-                  "--listen", "127.0.0.1:%d" % listen, "--upstream", "http://x:y@127.0.0.1:%d" % node_port,
+                  "--upstream", "http://x:y@127.0.0.1:%d" % node_port,
                   "--origin", "registry.npmjs.org", "--fallback-addr", "127.0.0.1"] + extra)
     relay = subprocess.Popen(other_namespace + [python, "-c", launch],
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     try:
+        said = relay.stdout.readline()
+        assert said.strip().isdigit(), "the relay never said where it listens: %r" % said
+        listen = int(said)
         client = None
         for _ in range(100):
             try:
