@@ -608,6 +608,11 @@ type resources struct {
 	// before the disk goes. Once the disk is published under its golden's name, no
 	// snapshot of these names is left on the clone's.
 	Captures []string `json:"captures,omitempty"`
+	// Capture is what the latest capture of this golden build asked for, recorded with its
+	// generation before the guest is paused (#1434): a capture asked again, or a hold asked
+	// while the guest a capture paused can answer nothing, holds a publication under its
+	// name to it, and answers the revision its guest said from here.
+	Capture *captureRecord `json:"capture,omitempty"`
 	// Released is a restore's guest released from the hold its golden was captured
 	// at, recorded once the release was answered: a VMM that runs proves only that its
 	// load was resumed, and a node that died between the two leaves its guest held.
@@ -643,6 +648,14 @@ type resources struct {
 type pushedToken struct {
 	Fingerprint string    `json:"fingerprint"`
 	ExpiresAt   time.Time `json:"expires_at"`
+}
+
+// captureRecord is a capture's snapshot name and scope, as its command asked them, and the
+// barrier revision its guest said at its hold (zero for none said).
+type captureRecord struct {
+	Snapshot string `json:"snapshot"`
+	Scope    string `json:"scope"`
+	Revision int    `json:"revision,omitempty"`
 }
 
 // applicationRecord is the application a golden build's guest was started to bring up, by
