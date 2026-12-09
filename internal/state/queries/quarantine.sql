@@ -24,6 +24,7 @@ SELECT l.id, l.tier, COALESCE(l.node, l.target_node, '') AS node, l.phase, l.vcp
   FROM leases l
   LEFT JOIN nodes n ON n.name = COALESCE(l.node, l.target_node)
  WHERE l.phase IN (@custody, @teardown, @quarantine)
+   AND l.phase NOT IN ('done','failed')
  ORDER BY l.held_at, l.id;
 
 -- name: ListRunningLeasesWithReplacedHolder :many
@@ -46,6 +47,7 @@ SELECT l.id, l.tier, COALESCE(l.node, l.target_node, '') AS node, l.phase, l.vcp
   FROM leases l
   JOIN nodes n ON n.name = COALESCE(l.node, l.target_node)
  WHERE l.phase IN (@launching, @online, @busy)
+   AND l.phase NOT IN ('done','failed')
    AND l.holder_incarnation <> '' AND n.incarnation <> ''
    AND n.incarnation <> l.holder_incarnation
  ORDER BY l.heartbeat_at, l.id;
@@ -57,7 +59,7 @@ SELECT l.id, l.tier, COALESCE(l.node, l.target_node, '') AS node, l.phase, l.vcp
 -- WHAT AN OPERATOR LOOKS AT WHEN CAPACITY IS MISSING: a quarantined lease is the
 -- one thing that shrinks a fleet without anything having failed.
 SELECT id, tier, COALESCE(node, target_node, '') AS node, vcpu, memory, heartbeat_at
-  FROM leases WHERE phase = @phase ORDER BY heartbeat_at;
+  FROM leases WHERE phase = @phase AND phase NOT IN ('done','failed') ORDER BY heartbeat_at;
 
 -- name: ListQuarantinedLeaseIDsOn :many
 -- The quarantined leases attributed to one host, optionally only those that
@@ -69,7 +71,7 @@ SELECT id, tier, COALESCE(node, target_node, '') AS node, vcpu, memory, heartbea
 -- exactly the one it must not destroy. A narrowing applied in one branch and
 -- forgotten in another is how that goes wrong.
 SELECT id FROM leases
- WHERE phase = @phase AND COALESCE(node, target_node) = CAST(@node AS TEXT)
+ WHERE phase = @phase AND phase NOT IN ('done','failed') AND COALESCE(node, target_node) = CAST(@node AS TEXT)
    AND (CAST(@settled AS TEXT) = '' OR expires_at < CAST(@settled AS TEXT));
 
 -- name: TerminalizeQuarantinedLease :exec
