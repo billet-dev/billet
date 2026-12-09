@@ -446,6 +446,65 @@ func TestASearchStopsAndSaysWhy(t *testing.T) {
 	}
 }
 
+// A SEARCH OF SOME LEASES READS THEIRS AND NO OTHER'S: another job's matches, enough to fill the
+// bound, reach no Visit, count toward no bound and make no search partial; the leases' own hits
+// come newest job first, across days; and an empty set searches nothing.
+func TestASearchOfSomeLeasesReadsNoOtherJobsRows(t *testing.T) {
+	t.Parallel()
+
+	x, dir := aLogIndex(t)
+	addLines(t, x, "mine-old", 0, logDay, 1, "Build", "marker mine old")
+	addLines(t, x, "theirs", 0, logDay, 1, "Build", "marker theirs", "marker theirs", "marker theirs", "marker theirs")
+	addLines(t, x, "mine-new", 0, logDay, 2, "Test", "nothing here", "marker mine new")
+	addLines(t, x, "theirs", 4, logDay.AddDate(0, 0, 1), 1, "Build", "marker theirs later")
+	addLines(t, x, "mine-new", 2, logDay.AddDate(0, 0, 1), 2, "Test", "marker mine next day")
+
+	match, err := BuildLogMatch([]string{"marker"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	run := func(leases map[string]bool, maxScan int) ([]LogHit, bool) {
+		var out []LogHit
+
+		partial, err := SearchLogIndex(t.Context(), dir, LogSearch{Match: match, Since: logDay.Add(-time.Hour),
+			MaxScan: maxScan, Leases: leases, Visit: func(h LogHit) bool {
+				out = append(out, h)
+
+				return true
+			}})
+		if err != nil {
+			t.Fatalf("SearchLogIndex: %v", err)
+		}
+
+		return out, partial
+	}
+
+	mine := map[string]bool{"mine-old": true, "mine-new": true}
+	got, partial := run(mine, 3)
+	type at struct {
+		lease string
+		line  int64
+	}
+	var where []at
+	for _, h := range got {
+		where = append(where, at{h.Lease, h.Line})
+	}
+	want := []at{{"mine-new", 2}, {"mine-new", 1}, {"mine-old", 0}}
+	if partial || !slices.Equal(where, want) {
+		t.Errorf("mine within a bound of 3 = %v (partial %t); want %v and whole, whatever theirs hold", where, partial, want)
+	}
+
+	// THE BOUND IS OF THE LEASES' OWN ROWS: one under them is partial, whatever theirs hold.
+	if got, partial := run(mine, 2); !partial || len(got) != 2 {
+		t.Errorf("mine within a bound of 2 = %d hits, partial %t; want 2 and partial", len(got), partial)
+	}
+
+	if got, partial := run(map[string]bool{}, 1); partial || len(got) != 0 {
+		t.Errorf("no lease found %d hits, partial %t; want none", len(got), partial)
+	}
+}
+
 // NO INDEX HERE IS NOT NO MATCHES, and an id survives a reopen, since a new one has every node
 // send everything again.
 func TestAnAbsentIndexAndAnIDAreWhatTheySay(t *testing.T) {

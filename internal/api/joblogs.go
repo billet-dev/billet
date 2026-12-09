@@ -51,6 +51,11 @@ type JobLogs interface {
 	// Lines is the job's lines from first to last, inclusive, as its node holds them, each
 	// line once and in order; ErrLogNodeAway for a node not connected.
 	Lines(ctx context.Context, lease string, admit func(repo string) bool, first, last int64) (JobLogLines, error)
+	// Search searches the index for spec's query in spec's leases' rows alone, newest first,
+	// within a bound and a budget of its own, which it says cut it: ErrLogQuery, wrapped with
+	// why, for a query the index cannot search, ErrLogIndexAbsent for no index, and any other
+	// error could-not-tell. Leases are the caller's to have admitted.
+	Search(ctx context.Context, spec LogSearchSpec) (LogSearchFound, error)
 }
 
 // LogChunk is one chunk of a job's log as the index holds it.
@@ -133,28 +138,39 @@ var (
 		"you have two reads of jobs' logs under way; try again when one has ended"}
 )
 
-// pool is some reads of the logs that run at once, and how many of them each person holds.
+// pool is some reads of the logs that run at once, and how many of them each person holds:
+// at most ofPerson, past which own is the refusal, and busy when none came free in time.
 type pool struct {
-	places chan struct{}
+	places    chan struct{}
+	ofPerson  int
+	own, busy *Refusal
 
 	mu   sync.Mutex
 	held map[string]int
 }
 
-func newPool(n int) *pool { return &pool{places: make(chan struct{}, n), held: map[string]int{}} }
+func newPool(n, ofPerson int, own, busy *Refusal) *pool {
+	return &pool{places: make(chan struct{}, n), ofPerson: ofPerson, own: own, busy: busy, held: map[string]int{}}
+}
 
 // jobLogs bounds what is asked of the logs: a person's reads a minute; the reads asking nodes
-// at once, and how many of those each person holds; and the reads of the index at once.
+// at once, and how many of those each person holds; the reads of the index at once; and the
+// searches across jobs, a person's a minute and at once, apart from every other read.
 type jobLogs struct {
-	logs    JobLogs
-	people  perPerson
-	asking  *pool
-	reading *pool
+	logs      JobLogs
+	people    perPerson
+	asking    *pool
+	reading   *pool
+	searches  perPerson
+	searching *pool
 }
 
 func newJobLogs(l JobLogs, now func() time.Time) *jobLogs {
 	return &jobLogs{logs: l, people: perPerson{now: now, span: time.Minute, limit: logsPerMinute},
-		asking: newPool(logsAskedAtOnce), reading: newPool(logsIndexAtOnce)}
+		asking:    newPool(logsAskedAtOnce, logsAskedOfPerson, refuseLogsOwnShare, refuseLogsBusy),
+		reading:   newPool(logsIndexAtOnce, logsAskedOfPerson, refuseLogsOwnShare, refuseLogsBusy),
+		searches:  perPerson{now: now, span: time.Minute, limit: logSearchPerMinute},
+		searching: newPool(logSearchAtOnce, logSearchOfPerson, refuseLogSearchOwnShare, refuseLogSearchBusy)}
 }
 
 // WithJobLogs reads jobs' logs from l (#534, ADR-031).
@@ -163,15 +179,15 @@ func WithJobLogs(l JobLogs) Option {
 }
 
 // take takes one of p's places for person, waiting at most logsPlaceWait for it, and at most
-// logsAskedOfPerson of them for one person; release gives it back. A nil release is no place,
+// ofPerson of them for one person; release gives it back. A nil release is no place,
 // with the refusal that says why: the person holds their share, or none came free in time,
 // or ctx ended (nil, for a caller that has gone).
 func (p *pool) take(ctx context.Context, person string) (func(), *Refusal) {
 	p.mu.Lock()
-	if p.held[person] >= logsAskedOfPerson {
+	if p.held[person] >= p.ofPerson {
 		p.mu.Unlock()
 
-		return nil, refuseLogsOwnShare
+		return nil, p.own
 	}
 	p.held[person]++
 	p.mu.Unlock()
@@ -195,7 +211,7 @@ func (p *pool) take(ctx context.Context, person string) (func(), *Refusal) {
 	case <-timer.C:
 		unhold()
 
-		return nil, refuseLogsBusy
+		return nil, p.busy
 	case <-ctx.Done():
 		unhold()
 

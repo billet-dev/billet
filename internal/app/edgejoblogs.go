@@ -3,11 +3,15 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/junioryono/billet/internal/alloc"
 	"github.com/junioryono/billet/internal/api"
 	"github.com/junioryono/billet/internal/config"
+	"github.com/junioryono/billet/internal/joblog"
 	"github.com/junioryono/billet/internal/jobrecord"
 	"github.com/junioryono/billet/internal/nodeapi"
 	"github.com/junioryono/billet/internal/nodeplane"
@@ -16,6 +20,12 @@ import (
 
 // maxLogChunks is the most of a job's chunks one read of the index answers.
 const maxLogChunks = 20_000
+
+// A search's own bounds across jobs: the rows of its leases' jobs it reads, and how long.
+const (
+	logSearchMaxScan = 1_000_000
+	logSearchBudget  = 15 * time.Second
+)
 
 // jobLogsOption is the API's reader of jobs' logs where this control plane keeps them, and
 // none elsewhere, so the API answers that it keeps none (501) rather than could-not-tell for
@@ -42,6 +52,8 @@ type edgeJobLogs struct {
 	jobs  *alloc.Allocator
 	dir   string
 	plane jobLogPlane
+	// searchBudget is how long a search reads the index, logSearchBudget where zero.
+	searchBudget time.Duration
 }
 
 // admitted is the job of lease, read afresh, once admit says its repository may be seen. A
@@ -138,4 +150,86 @@ func (l *edgeJobLogs) Lines(ctx context.Context, lease string, admit func(string
 	}
 
 	return out, nil
+}
+
+// Search searches the index for spec's query in spec's leases' rows alone (ADR-031), newest
+// first, counting each line once however many days hold it. ITS OWN BUDGET IS A CUT, its
+// caller's end is its caller's, and anything else the index met is could-not-tell.
+func (l *edgeJobLogs) Search(ctx context.Context, spec api.LogSearchSpec) (api.LogSearchFound, error) {
+	must, mustNot, err := state.ParseLogQuery(spec.Query)
+	if err != nil {
+		return api.LogSearchFound{}, logQueryRefused(err)
+	}
+
+	match, err := state.BuildLogMatch(must, mustNot)
+	if err != nil {
+		return api.LogSearchFound{}, logQueryRefused(err)
+	}
+
+	var level *joblog.Level
+	if spec.Level != "" {
+		lv, ok := joblog.ParseLevel(spec.Level)
+		if !ok {
+			return api.LogSearchFound{}, fmt.Errorf("%w: level %q", api.ErrLogQuery, spec.Level)
+		}
+		level = &lv
+	}
+
+	budget := l.searchBudget
+	if budget <= 0 {
+		budget = logSearchBudget
+	}
+
+	bounded, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
+
+	var found api.LogSearchFound
+	seen := map[string]bool{}
+
+	cut, err := state.SearchLogIndex(bounded, l.dir, state.LogSearch{Match: match, Since: spec.Since,
+		MaxScan: logSearchMaxScan, Leases: spec.Leases, Visit: func(h state.LogHit) bool {
+			// A LINE THE INDEX HELD FOR ANOTHER JOB is never one: the leases are the caller's.
+			if !spec.Leases[h.Lease] || h.ReceivedAt.Before(spec.Since) || (level != nil && h.Level != *level) {
+				return true
+			}
+
+			// A LINE IS IN TWO FILES WHEN A NODE RE-SHIPPED IT ON A LATER DAY.
+			key := h.Lease + "/" + strconv.FormatInt(h.Line, 10)
+			if seen[key] {
+				return true
+			}
+			seen[key] = true
+
+			found.Matches++
+			if len(found.Hits) < spec.MaxHits {
+				found.Hits = append(found.Hits, api.FoundLine{Lease: h.Lease, Line: h.Line, Level: h.Level.String(),
+					Step: h.Step, StepName: h.StepName, ReceivedAt: h.ReceivedAt})
+			}
+
+			return found.Matches < spec.MaxMatches
+		}})
+
+	switch {
+	case ctx.Err() != nil:
+		return api.LogSearchFound{}, ctx.Err()
+	case bounded.Err() != nil:
+		found.Cut = true
+	case errors.Is(err, state.ErrLogIndexAbsent):
+		return api.LogSearchFound{}, api.ErrLogIndexAbsent
+	case err != nil:
+		return api.LogSearchFound{}, err
+	default:
+		found.Cut = cut
+	}
+
+	return found, nil
+}
+
+// logQueryRefused is the index's refusal of a query in the API's words, with its own why.
+func logQueryRefused(err error) error {
+	if !errors.Is(err, state.ErrLogQuery) {
+		return err
+	}
+
+	return fmt.Errorf("%w: %s", api.ErrLogQuery, strings.TrimPrefix(err.Error(), state.ErrLogQuery.Error()+": "))
 }

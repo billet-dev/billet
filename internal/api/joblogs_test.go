@@ -34,6 +34,60 @@ type fakeLogs struct {
 	// read counts the reads past admission; asked the ranges Lines was asked.
 	read  int
 	asked [][2]int64
+	// indexed is every line the fake index holds, newest first; a search finds those of its
+	// leases and no other, with searchCut, or searchErr, and searches the specs it was given.
+	// textOf answers Lines by lease where set, else lines; awayOf, notHeldOf and errOf say a
+	// lease's node is away, keeps no log, or could not be read.
+	indexed    []api.FoundLine
+	searchCut  bool
+	searchErr  error
+	searchGate chan struct{}
+	searches   []api.LogSearchSpec
+	textOf     map[string]map[int64]string
+	awayOf     map[string]bool
+	notHeldOf  map[string]bool
+	errOf      map[string]bool
+	textGate   map[string]chan struct{}
+}
+
+func (f *fakeLogs) Search(ctx context.Context, spec api.LogSearchSpec) (api.LogSearchFound, error) {
+	f.mu.Lock()
+	f.searches = append(f.searches, spec)
+	gate := f.searchGate
+	f.mu.Unlock()
+	if gate != nil {
+		select {
+		case <-gate:
+		case <-ctx.Done():
+			return api.LogSearchFound{}, ctx.Err()
+		}
+	}
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.searchErr != nil {
+		return api.LogSearchFound{}, f.searchErr
+	}
+
+	found := api.LogSearchFound{Cut: f.searchCut}
+	for _, l := range f.indexed {
+		if !spec.Leases[l.Lease] {
+			continue
+		}
+		found.Matches++
+		if len(found.Hits) < spec.MaxHits {
+			found.Hits = append(found.Hits, l)
+		}
+	}
+
+	return found, nil
+}
+
+func (f *fakeLogs) searched() []api.LogSearchSpec {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return append([]api.LogSearchSpec(nil), f.searches...)
 }
 
 func (f *fakeLogs) admit(lease string, admit func(string) bool) error {
@@ -87,6 +141,24 @@ func (f *fakeLogs) Lines(ctx context.Context, lease string, admit func(string) b
 	f.read++
 	f.asked = append(f.asked, [2]int64{first, last})
 	gate, lines, err := f.gate, f.lines, f.err
+	if g, ok := f.textGate[lease]; ok {
+		gate = g
+	}
+	switch {
+	case f.awayOf[lease]:
+		err = api.ErrLogNodeAway
+	case f.errOf[lease]:
+		err = errors.New("the node answered nothing a reader can read")
+	case f.notHeldOf[lease]:
+		lines = api.JobLogLines{Held: false}
+	case f.textOf[lease] != nil:
+		lines = api.JobLogLines{Held: true}
+		for n := first; n <= last; n++ {
+			if t, ok := f.textOf[lease][n]; ok {
+				lines.Lines = append(lines.Lines, api.JobLogLine{Line: n, Text: t})
+			}
+		}
+	}
 	f.mu.Unlock()
 
 	if gate != nil {
