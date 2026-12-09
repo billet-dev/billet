@@ -28,7 +28,7 @@ func TestTheReaderPoolIsTheSizeTheOpenAskedFor(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			db, err := Open(t.Context(), t.TempDir(), tc.opts...)
+			db, err := Open(t.Context(), seededDir(t), tc.opts...)
 			if err != nil {
 				t.Fatalf("Open: %v", err)
 			}
@@ -47,7 +47,7 @@ func TestTheReaderPoolIsTheSizeTheOpenAskedFor(t *testing.T) {
 func TestAReaderJustReturnedIsKept(t *testing.T) {
 	t.Parallel()
 
-	db, err := Open(t.Context(), t.TempDir(), withReaderIdleTime(time.Hour))
+	db, err := Open(t.Context(), seededDir(t), withReaderIdleTime(time.Hour))
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -80,7 +80,7 @@ func TestAReaderJustReturnedIsKept(t *testing.T) {
 func TestAReaderNothingBorrowsIsClosed(t *testing.T) {
 	t.Parallel()
 
-	db, err := Open(t.Context(), t.TempDir(), withReaderIdleTime(50*time.Millisecond))
+	db, err := Open(t.Context(), seededDir(t), withReaderIdleTime(50*time.Millisecond))
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
