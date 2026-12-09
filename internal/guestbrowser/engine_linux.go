@@ -28,6 +28,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/junioryono/billet/internal/guestcgroup"
 	"github.com/junioryono/billet/internal/regularfile"
 )
 
@@ -95,6 +96,10 @@ type Engine struct {
 	// error is one that would not end, or could not be told. A unit test stands in for
 	// it, since its own account is no browser's.
 	accountEnded func(uid uint32) error
+	// reapOrphans reaps every child of the engine that has exited, in a MicroVM, where the
+	// engine is a child subreaper; a unit test stands in for it, since its own process has
+	// children of other tests.
+	reapOrphans func()
 
 	op       sync.Mutex
 	kept     *kept
@@ -122,7 +127,8 @@ func NewEngine(cfg Config) *Engine {
 		cfg.Log = slog.New(slog.DiscardHandler)
 	}
 
-	return &Engine{cfg: cfg, marker: UniqueMarker, hardened: HardenedMarker, accountEnded: endAccount}
+	return &Engine{cfg: cfg, marker: UniqueMarker, hardened: HardenedMarker, accountEnded: endAccount,
+		reapOrphans: reapExited}
 }
 
 // browser is one launch.
@@ -138,6 +144,10 @@ type browser struct {
 	home    string
 	chrome  *exec.Cmd
 	xvfb    *exec.Cmd
+	// cg is the launch's leaf of the delegated subtree, in a MicroVM: every process of the
+	// launch starts into it, and it is removed only once nothing of it runs. Nil elsewhere,
+	// and once removed.
+	cg      *guestcgroup.Launch
 	cdp     *cdpConn
 	hub     *hub
 	port    int
@@ -453,7 +463,7 @@ func (e *Engine) Start(ctx context.Context, id Identity, learn bool, hosts []str
 		return Started{}, err
 	}
 
-	if err := e.prepare(b, pack); err != nil {
+	if err := e.prepare(ctx, b, pack); err != nil {
 		return Started{}, err
 	}
 
@@ -464,7 +474,7 @@ func (e *Engine) Start(ctx context.Context, id Identity, learn bool, hosts []str
 		// A LAUNCH THAT FAILED IS REMOVED ONLY ONCE NOTHING OF IT RUNS. One whose processes
 		// could not be proved ended is kept, its handles with it, for the next start to end
 		// before it starts anything: a launch forgotten could not be reaped.
-		if !e.stopProcesses(b) {
+		if !e.stopProcesses(ctx, b) {
 			b.closedClean, b.saveAsked = false, false
 			e.keepPending(b)
 			e.cfg.Log.Warn("a launch that failed could not be proved ended, so it is kept")
@@ -610,7 +620,7 @@ func (e *Engine) admit(id Identity, learn bool, hosts []string) (*browser, Addit
 
 // prepare makes the launch's directory, its profile and a home of its own, and restores
 // pack into the profile.
-func (e *Engine) prepare(b *browser, pack io.Reader) error {
+func (e *Engine) prepare(ctx context.Context, b *browser, pack io.Reader) error {
 	uid, gid := b.uid, b.gid
 
 	if err := e.stateDir(); err != nil {
@@ -636,7 +646,7 @@ func (e *Engine) prepare(b *browser, pack io.Reader) error {
 
 	// A KEPT LAUNCH GOES ONLY ONCE ITS OWN PROCESSES ARE PROVED ENDED, by its own handles
 	// and its own account, whatever the account is now.
-	if e.pending != nil && !e.processesEnded(e.pending) {
+	if e.pending != nil && !e.processesEnded(ctx, e.pending) {
 		return ErrInternal
 	}
 
@@ -701,6 +711,12 @@ func (e *Engine) launch(ctx context.Context, b *browser, add Addition) (Started,
 	// THE ACCOUNT THE LAUNCH WAS PREPARED FOR, not looked up again: what owns its profile
 	// and what a stop ends is what runs.
 	cred := &syscall.Credential{Uid: b.uid, Gid: b.gid, Groups: []uint32{}}
+
+	if err := e.makeLeaf(b); err != nil {
+		e.cfg.Log.Warn("could not make the launch's cgroup", "error", ioClass(err))
+
+		return Started{}, ErrStartFailed
+	}
 
 	var (
 		display, xauth string
@@ -821,7 +837,7 @@ func (e *Engine) startDisplay(ctx context.Context, b *browser, cred *syscall.Cre
 	cmd.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=" + b.home}
 	cmd.Dir = b.home
 	cmd.ExtraFiles = []*os.File{w}
-	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: cred, Setpgid: true, Pdeathsig: syscall.SIGKILL}
+	cmd.SysProcAttr = e.attr(b, cred)
 
 	err = cmd.Start()
 	_ = w.Close()
@@ -886,7 +902,7 @@ func (e *Engine) startChrome(ctx context.Context, b *browser, add Addition, cred
 	cmd.Env = append(b.id.chromeEnv(b.home, display, xauth), add.Env...)
 	cmd.Dir = b.home
 	cmd.ExtraFiles = []*os.File{toChrome, fromChrome}
-	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: cred, Setpgid: true, Pdeathsig: syscall.SIGKILL}
+	cmd.SysProcAttr = e.attr(b, cred)
 
 	err = cmd.Start()
 	_ = toChrome.Close()
@@ -908,6 +924,90 @@ func (e *Engine) startChrome(ctx context.Context, b *browser, add Addition, cred
 	go b.observe(exited, watchLost)
 
 	return nil
+}
+
+// makeLeaf makes b's leaf of the delegated subtree, in a MicroVM; elsewhere it makes nothing.
+// The leaf is named for the launch, which no other launch shares.
+func (e *Engine) makeLeaf(b *browser) error {
+	if e.cfg.Launches == "" {
+		return nil
+	}
+
+	cg, err := guestcgroup.NewLaunch(e.cfg.Launches, b.launch)
+	if err != nil {
+		return err
+	}
+
+	b.cg = cg
+
+	return nil
+}
+
+// attr is how a process of b's launch is started as cred: in a group of its own, killed with
+// the engine. In a MicroVM it starts in a session of its own instead (as the browser account,
+// a session and a group asked together are refused, measured 2026-12-09), which is a group of
+// its own too, and into the launch's leaf, so it is never outside it for an instant.
+func (e *Engine) attr(b *browser, cred *syscall.Credential) *syscall.SysProcAttr {
+	if b.cg == nil {
+		return &syscall.SysProcAttr{Credential: cred, Setpgid: true, Pdeathsig: syscall.SIGKILL}
+	}
+
+	return &syscall.SysProcAttr{Credential: cred, Setsid: true, Pdeathsig: syscall.SIGKILL,
+		UseCgroupFD: true, CgroupFD: b.cg.FD()}
+}
+
+// leafEnded ends whatever still runs in b's leaf, reaps what that left the engine, and removes
+// the leaf, which the kernel refuses while anything of it runs: the proof nothing of the
+// launch does (ADR-057). Without a leaf it is true at once. A leaf not proved empty is kept
+// for a stop asked again. Its bound is its own, not the request's: a stop finishes what it
+// began even once the request that asked for it is gone.
+func (e *Engine) leafEnded(ctx context.Context, b *browser) bool {
+	if b.cg == nil {
+		return true
+	}
+
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), killBound)
+	defer cancel()
+
+	if err := b.cg.End(ctx); err != nil {
+		e.cfg.Log.Warn("the launch's cgroup could not be emptied", "error", ioClass(err))
+
+		return false
+	}
+
+	// WHAT THE LAUNCH LEFT IS REAPED before its leaf goes: a zombie runs nothing, but stays
+	// charged to the launches' pids.max until it is reaped (measured 2026-12-09), and its
+	// parent, once the launch's processes are gone, is the engine.
+	e.reapOrphans()
+
+	if err := b.cg.Remove(); err != nil {
+		e.cfg.Log.Warn("the launch's cgroup could not be removed", "error", ioClass(err))
+
+		return false
+	}
+
+	b.cg = nil
+
+	return true
+}
+
+// reapExited reaps every child of the process that has exited, and returns once none that
+// has is left. It is asked only once a launch's own Chrome and display are reaped, so what it
+// reaps is only what those left behind, which came to the engine as their subreaper: in a
+// MicroVM the engine's only children are the launch's.
+func reapExited() {
+	for {
+		var ws unix.WaitStatus
+
+		pid, err := unix.Wait4(-1, &ws, unix.WNOHANG, nil)
+		if errors.Is(err, unix.EINTR) {
+			continue
+		}
+
+		if err != nil || pid <= 0 {
+			return
+		}
+	}
 }
 
 // readPortFile reads Chrome's DevToolsActivePort, which names its loopback port and the
@@ -1446,7 +1546,7 @@ func (e *Engine) Stop(ctx context.Context, launch string, save bool) (*Saved, er
 	case b != nil && b.launch == launch:
 		return e.stopRunning(ctx, b, save)
 	case e.pending != nil && e.pending.launch == launch:
-		return e.retryPending(save)
+		return e.retryPending(ctx, save)
 	case e.kept != nil && e.kept.launch == launch:
 		// A KEPT PACK IS A SAVE THE FIRST STOP ASKED FOR: a stop asked again without one is
 		// not the same stop, and the pack, the node's only copy, stays.
@@ -1477,7 +1577,7 @@ func (e *Engine) stopRunning(ctx context.Context, b *browser, save bool) (*Saved
 	// still running could be writing the profile. One that could not be proved gone keeps
 	// the profile and the launch, and a stop of it asked again tries again; a clean
 	// profile is never lost to a cleanup that could not tell.
-	if !e.stopProcesses(b) {
+	if !e.stopProcesses(ctx, b) {
 		e.keepPending(b)
 		e.cfg.Log.Warn("a browser stopped but its account could not be proved empty, so its profile is kept")
 
@@ -1517,7 +1617,7 @@ func (e *Engine) stopRunning(ctx context.Context, b *browser, save bool) (*Saved
 // retryPending is a stop of the launch whose profile is kept, after a save that failed
 // or a cleanup that could not be proved: once nothing of the account runs, packed now,
 // or discarded without a save, or refused as unclean if Chrome did not close cleanly.
-func (e *Engine) retryPending(save bool) (*Saved, error) {
+func (e *Engine) retryPending(ctx context.Context, save bool) (*Saved, error) {
 	b := e.pending
 
 	// THE STOP ASKED AGAIN ASKS WHAT THE FIRST ASKED: a discard is never made a save, nor
@@ -1526,7 +1626,7 @@ func (e *Engine) retryPending(save bool) (*Saved, error) {
 		return nil, ErrRequestInvalid
 	}
 
-	if !e.processesEnded(b) {
+	if !e.processesEnded(ctx, b) {
 		e.cfg.Log.Warn("the launch's processes could still not be proved ended")
 
 		return nil, ErrInternal
@@ -1823,7 +1923,7 @@ func reapDisplay(b *browser) bool {
 // stopProcesses ends what a launch runs and reaps it: its viewers, its loops, Chrome if
 // it is still there, its display, and every other process of the browser account. It
 // answers whether none of the account's remains.
-func (e *Engine) stopProcesses(b *browser) bool {
+func (e *Engine) stopProcesses(ctx context.Context, b *browser) bool {
 	if b.hub != nil {
 		b.hub.close()
 	}
@@ -1842,13 +1942,13 @@ func (e *Engine) stopProcesses(b *browser) bool {
 	// logs after.
 	b.loops.Wait()
 
-	return e.processesEnded(b) && reaped
+	return e.processesEnded(ctx, b) && reaped
 }
 
 // processesEnded reaps what of the launch is still unreaped, Chrome and its display, and
 // ends every other process of the browser account, answering whether none remains: a
 // process that would not exit, or an account not proved empty, is no proof.
-func (e *Engine) processesEnded(b *browser) bool {
+func (e *Engine) processesEnded(ctx context.Context, b *browser) bool {
 	if ok, _ := reapChrome(b); !ok { //nolint:errcheck // only whether it was reaped is asked here
 		e.cfg.Log.Warn("Chrome did not exit when it was killed")
 
@@ -1858,6 +1958,10 @@ func (e *Engine) processesEnded(b *browser) bool {
 	if !reapDisplay(b) {
 		e.cfg.Log.Warn("the display did not exit when it was killed")
 
+		return false
+	}
+
+	if !e.leafEnded(ctx, b) {
 		return false
 	}
 
@@ -2080,7 +2184,7 @@ func (e *Engine) Shutdown(ctx context.Context) {
 
 	// A KEPT PROFILE GOES ONLY ONCE NOTHING OF THE ACCOUNT RUNS; otherwise the next
 	// engine's reclaim, which asks the same, removes it.
-	if e.pending != nil && e.processesEnded(e.pending) {
+	if e.pending != nil && e.processesEnded(ctx, e.pending) {
 		e.dropPending()
 	}
 
@@ -2126,6 +2230,19 @@ func (e *Engine) liveHub() *hub {
 // ServeOn serves the engine on ls until ctx ends or one of them fails, then ends any
 // browser without saving. What an earlier engine left is removed first.
 func ServeOn(ctx context.Context, e *Engine, ls Listeners) error {
+	// IN A MICROVM THE ENGINE REAPS what a launch leaves: the agent above it, PID 1, reaps only
+	// what it started, so a launch's orphans would otherwise stay zombies charged to the
+	// launches' pids.max until no launch could start (measured 2026-12-09).
+	if e.cfg.Launches != "" {
+		if err := unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0); err != nil {
+			for _, l := range []net.Listener{ls.Control, ls.CDP, ls.View, ls.Input} {
+				_ = l.Close()
+			}
+
+			return fmt.Errorf("guestbrowser: become the launches' subreaper: %w", err)
+		}
+	}
+
 	if err := e.reclaim(); err != nil {
 		for _, l := range []net.Listener{ls.Control, ls.CDP, ls.View, ls.Input} {
 			_ = l.Close()
