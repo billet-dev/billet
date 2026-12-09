@@ -168,3 +168,57 @@ func TestAShowSaysNothingOfARequestItCouldNotRead(t *testing.T) {
 		t.Fatalf("a workspace with no repository id says %+v, want nothing", got)
 	}
 }
+
+// THE EDGE READS A FAILED BUILD'S OUTPUT THROUGH GITHUB'S PROOF: the requester's read asks GitHub,
+// by the request's ids, once each time, and a refusal reads nothing.
+func TestTheEdgeReadsABuildsOutputThroughGitHubsProof(t *testing.T) {
+	t.Parallel()
+
+	ctl, a, _, access := baseController(t)
+	e := &edgeWorkspaces{a: a, req: ctl.Requests}
+
+	r, _, err := a.RecordGoldenRequest(t.Context(), workspace.GoldenRequest{RepositoryID: 7777, Scope: "acme/web",
+		OrganisationID: 4242, RequestedByID: 1001, RequestedBy: "octocat"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	g, err := a.ApproveGoldenRequest(t.Context(), r.ID, alloc.GoldenBuildRequest{Scope: "acme/web",
+		RepositoryID: 7777, Image: "img@g1", VCPU: 2, Memory: 4 * config.GiB, RequestedBy: "test"}, "ops")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.FailGoldenWithOutput(t.Context(), g.ID, workspace.GoldenBuilding, "its guest refused at its hold: build",
+		"npm ERR! missing script\n"); err != nil {
+		t.Fatal(err)
+	}
+
+	r, err = a.GoldenRequest(t.Context(), r.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	owner := api.WorkspaceOwner{ID: 1001, Login: "octocat"}
+
+	output, err := e.GoldenBuildOutput(t.Context(), owner, r)
+	proofs, repository, proved := access.proved()
+
+	if err != nil || output != "npm ERR! missing script\n" || proofs != 1 || repository != "acme/web" ||
+		proved != (alloc.ProvedOwner{User: 1001, Organisation: 4242, Repository: 7777}) {
+		t.Fatalf("the requester's read = %q, %v, GitHub asked %d times of %s as %+v; want the output, proved once by ids",
+			output, err, proofs, repository, proved)
+	}
+
+	access.mu.Lock()
+	access.err = errors.New("404 Not Found")
+	access.mu.Unlock()
+
+	if output, err := e.GoldenBuildOutput(t.Context(), owner, r); err == nil || output != "" {
+		t.Fatalf("a read GitHub refused = %q, %v, want nothing", output, err)
+	}
+
+	if proofs, _, _ := access.proved(); proofs != 2 {
+		t.Fatalf("GitHub was asked %d times, want once more", proofs)
+	}
+}

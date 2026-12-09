@@ -1533,9 +1533,10 @@ linters:
 
         # AN APPLICATION'S GOLDEN BUILD IN ITS GUEST (#518) is the guest's alone: the
         # standard library, the declaration's rules and its digest (goldenspec), the clone
-        # and the read of a commit (guestclone), the hold's closed reasons (guesthold), and
-        # durablefile's one ordering for the outcome it records. It opens no ledger and
-        # reaches nothing but through the steps it is handed.
+        # and the read of a commit (guestclone), the hold's closed reasons (guesthold),
+        # durablefile's one ordering for the outcome it records, and regularfile's one open of
+        # the transcript it keeps. It opens no ledger and reaches nothing but through the
+        # steps it is handed.
         guestgolden:
           list-mode: strict
           files:
@@ -1544,6 +1545,7 @@ linters:
           allow:
             - $gostd
             - github.com/junioryono/billet/internal/durablefile$
+            - github.com/junioryono/billet/internal/regularfile$
             - github.com/junioryono/billet/internal/goldenspec$
             - github.com/junioryono/billet/internal/guestclone$
             - github.com/junioryono/billet/internal/guesthold$

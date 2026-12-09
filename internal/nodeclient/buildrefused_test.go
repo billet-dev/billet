@@ -21,7 +21,34 @@ func (u *unfitBuildCompute) WorkspaceCommand(context.Context, nodeapi.CommandKin
 	return nodeapi.CommandResult{OK: true, Workspace: &nodeapi.WorkspaceResult{Hold: &nodeapi.GoldenHold{
 		State: nodeapi.HoldUnfit, Reason: nodeapi.UnfitBuild,
 		Refused: []string{"production.cloudfront.docker.com"}, RefusedIncomplete: true,
+		Output: "== running the warm-up\nnpm ERR! missing script: seed\n",
 	}}}
+}
+
+// WHAT AN UNFIT BUILD SAID IS SAID ONLY ON THE WIRE THAT CARRIES IT (VersionBuildOutput): a plane
+// below it would refuse the whole answer, so its hold is answered unfit without it; at it, with
+// it.
+func TestAnUnfitBuildsOutputIsSaidOnlyOnTheWireThatCarriesIt(t *testing.T) {
+	t.Parallel()
+
+	cmd := nodeapi.Command{ID: "g3", Kind: nodeapi.CommandGoldenHeld,
+		Workspace: &nodeapi.WorkspaceCommand{Compute: strings.Repeat("c", 32)}}
+
+	for wire, want := range map[int]string{
+		nodeapi.VersionBuildOutput - 1: "",
+		nodeapi.VersionBuildOutput:     "== running the warm-up\nnpm ERR! missing script: seed\n",
+	} {
+		res := execute(t.Context(), &unfitBuildCompute{}, cmd, false, wire)
+
+		switch {
+		case !res.OK || res.Workspace == nil || res.Workspace.Hold == nil:
+			t.Errorf("wire %d: answered %+v (%s), want the hold", wire, res.Workspace, res.Error)
+		case res.Workspace.Hold.State != nodeapi.HoldUnfit || res.Workspace.Hold.Reason != nodeapi.UnfitBuild:
+			t.Errorf("wire %d: the hold reads %+v, want unfit for its build", wire, *res.Workspace.Hold)
+		case res.Workspace.Hold.Output != want:
+			t.Errorf("wire %d: said %q, want %q", wire, res.Workspace.Hold.Output, want)
+		}
+	}
 }
 
 // WHAT A BUILD'S RESOLVER REFUSED IS SAID ONLY ON THE WIRE THAT CARRIES IT (#1513): a plane

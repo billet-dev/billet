@@ -1,0 +1,139 @@
+package guestgolden
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"path/filepath"
+	"sync"
+
+	"github.com/junioryono/billet/internal/durablefile"
+	"github.com/junioryono/billet/internal/regularfile"
+)
+
+// TranscriptPath is where a failed build's guest keeps what its build said: root's alone,
+// read by its hold, and never written for a build that built, so no golden carries one.
+const TranscriptPath = "/var/lib/billet/golden-build.log"
+
+// MaxTranscript bounds what a build keeps of what it said: its last bytes, which hold the
+// step it failed at and what that step said.
+const MaxTranscript = 64 << 10
+
+// Transcript is what a build said as it ran, its own steps and what the programs it ran wrote
+// to their error streams, the warm-up's output among them, keeping its last MaxTranscript
+// bytes. It is the guest's word, shown to whoever reads the golden's failure, and decides
+// nothing. A nil Transcript keeps nothing.
+type Transcript struct {
+	mu   sync.Mutex
+	buf  []byte
+	over bool
+}
+
+// Write appends p, keeping the transcript's last MaxTranscript bytes.
+func (t *Transcript) Write(p []byte) (int, error) {
+	if t == nil {
+		return len(p), nil
+	}
+
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	t.buf = append(t.buf, p...)
+
+	if extra := len(t.buf) - MaxTranscript; extra > 0 {
+		t.buf = append(t.buf[:0], t.buf[extra:]...)
+		t.over = true
+	}
+
+	return len(p), nil
+}
+
+// Step marks the start of one of the build's steps.
+func (t *Transcript) Step(format string, args ...any) {
+	_, _ = fmt.Fprintf(t, "== "+format+"\n", args...)
+}
+
+// Bytes is what the transcript keeps, marked where earlier bytes were let go.
+func (t *Transcript) Bytes() []byte {
+	if t == nil {
+		return nil
+	}
+
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	out := make([]byte, 0, len(t.buf)+32)
+	if t.over {
+		out = append(out, "== (earlier output let go)\n"...)
+	}
+
+	return append(out, t.buf...)
+}
+
+type transcriptKey struct{}
+
+// WithTranscript is ctx carrying t, which the build's steps write what they run to.
+func WithTranscript(ctx context.Context, t *Transcript) context.Context {
+	return context.WithValue(ctx, transcriptKey{}, t)
+}
+
+// TranscriptOf is the transcript ctx carries, nil for none.
+func TranscriptOf(ctx context.Context) *Transcript {
+	t, _ := ctx.Value(transcriptKey{}).(*Transcript) //nolint:errcheck // a type assertion, nil for none
+
+	return t
+}
+
+// WriteTranscript records t at path, root's alone, whole or not at all.
+func WriteTranscript(path string, t *Transcript) error {
+	dir := filepath.Dir(path)
+	if err := (durablefile.Installer{}).MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("guestgolden: make the transcript's directory: %w", err)
+	}
+
+	raw := t.Bytes()
+
+	_, err := durablefile.Installer{}.Install(dir, filepath.Base(path), 0o600, func(w io.Writer) error {
+		_, err := w.Write(raw)
+
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("guestgolden: record the transcript: %w", err)
+	}
+
+	return nil
+}
+
+// ReadTranscriptTail answers the last n bytes recorded at path, none for a path that does not
+// exist, and anything unread an error. BY regularfile'S ONE OPEN, following no link at the path:
+// a container left running by a failed build may hold the guest's /var/lib/billet, and a FIFO or
+// a link it put there would otherwise hold the hold's one connection at a time in open().
+func ReadTranscriptTail(path string, n int) ([]byte, error) {
+	f, info, err := regularfile.Open(path, regularfile.Options{NoFollow: true})
+
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, nil
+	case errors.Is(err, regularfile.ErrNotRegular):
+		return nil, errors.New("guestgolden: the transcript is not a regular file")
+	case err != nil:
+		return nil, fmt.Errorf("guestgolden: read the transcript: %w", err)
+	}
+	defer f.Close()
+
+	if size := info.Size(); size > int64(n) {
+		if _, err := f.Seek(size-int64(n), io.SeekStart); err != nil {
+			return nil, fmt.Errorf("guestgolden: read the transcript: %w", err)
+		}
+	}
+
+	raw, err := io.ReadAll(io.LimitReader(f, int64(n)))
+	if err != nil {
+		return nil, fmt.Errorf("guestgolden: read the transcript: %w", err)
+	}
+
+	return raw, nil
+}

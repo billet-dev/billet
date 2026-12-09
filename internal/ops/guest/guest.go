@@ -219,6 +219,8 @@ func hold(ctx context.Context, env cli.Env, args []string) error {
 	// gone and its store dropped, whatever the barrier would say, and claims only that record
 	// (#518); a plain build claims nothing.
 	if *application {
+		fork.Output = transcriptOutput(guestgolden.TranscriptPath, log)
+
 		asApplicationBuild(fork, secretsReceiverListens, func() (bool, error) {
 			return guestsecrets.Dropped(guestsecrets.DefaultRoot)
 		}, guestgolden.OutcomePath, *unrecorded, func() error {
