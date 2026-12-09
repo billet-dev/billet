@@ -143,6 +143,7 @@ func narrowSelf(ask string) {
 	}
 
 	fmt.Println("refused:", errors.Is(err, ErrNarrowRefused))
+	fmt.Println("why:", strings.ReplaceAll(fmt.Sprint(err), " ", "_"))
 	printStatus()
 	os.Exit(2)
 }
@@ -804,8 +805,7 @@ func probeSwitch() {
 	}
 }
 
-// nested starts the test binary in a new user namespace with uids and gids as its maps, as the
-// engine would to reach an id through a child namespace's maps, and answers how it ended.
+// nested1 is nested with one account's map and one group's.
 func nested1(uidInside, uidOutside, gidInside, gidOutside uint32) string {
 	return nested([]syscall.SysProcIDMap{idMap(uidInside, uidOutside)}, []syscall.SysProcIDMap{idMap(gidInside, gidOutside)})
 }
@@ -814,6 +814,8 @@ func idMap(inside, outside uint32) syscall.SysProcIDMap {
 	return syscall.SysProcIDMap{ContainerID: int(inside), HostID: int(outside), Size: 1}
 }
 
+// nested starts the test binary in a new user namespace with uids and gids as its maps, as the
+// engine would to reach an id through a child namespace's maps, and answers how it ended.
 func nested(uids, gids []syscall.SysProcIDMap) string {
 	self, err := os.Executable()
 	if err != nil {
@@ -897,8 +899,9 @@ func TestAnEngineInANamespaceDenyingSetgroupsIsRefused(t *testing.T) {
 	}
 
 	got := runNarrowed(t, "ns-deny-switch")
-	if got.printed["refused:"] != "true" || got.status != 2 {
-		t.Errorf("refused %q, ended %d; want refused, 2", got.printed["refused:"], got.status)
+	if got.printed["refused:"] != "true" || got.status != 2 || !strings.Contains(got.printed["why:"], "setgroups") {
+		t.Errorf("refused %q for %q, ended %d; want refused for setgroups, 2", got.printed["refused:"],
+			got.printed["why:"], got.status)
 	}
 }
 
@@ -989,11 +992,18 @@ func TestASwitchIsRefusedWhatItCouldNotNarrowTo(t *testing.T) {
 		cred Credential
 		keep []uintptr
 	}{
-		"groups beside a switch":       {Credential{UID: engine.UID, GID: engine.GID, Groups: []uint32{65527}, Switch: &browser}, toSwitch},
-		"NET_BIND beside a switch":     {switching, []uintptr{unix.CAP_NET_BIND_SERVICE}},
-		"a switch to the overflow id":  {Credential{UID: engine.UID, GID: engine.GID, Switch: &Account{UID: 65534, GID: browser.GID}}, toSwitch},
-		"an engine of the overflow id": {Credential{UID: engine.UID, GID: 65534, Switch: &browser}, toSwitch},
-		"SETUID with no switch":        {Credential{UID: engine.UID, GID: engine.GID}, []uintptr{unix.CAP_SETUID}},
+		"groups beside a switch":        {Credential{UID: engine.UID, GID: engine.GID, Groups: []uint32{65527}, Switch: &browser}, toSwitch},
+		"NET_BIND beside a switch":      {switching, []uintptr{unix.CAP_NET_BIND_SERVICE}},
+		"a switch to the overflow id":   {Credential{UID: engine.UID, GID: engine.GID, Switch: &Account{UID: 65534, GID: browser.GID}}, toSwitch},
+		"an engine of the overflow id":  {Credential{UID: engine.UID, GID: 65534, Switch: &browser}, toSwitch},
+		"SETUID with no switch":         {Credential{UID: engine.UID, GID: engine.GID}, []uintptr{unix.CAP_SETUID}},
+		"CHOWN beside a switch":         {switching, append(slices.Clone(toSwitch), unix.CAP_CHOWN)},
+		"FOWNER beside a switch":        {switching, append(slices.Clone(toSwitch), unix.CAP_FOWNER)},
+		"SETPCAP beside a switch":       {switching, append(slices.Clone(toSwitch), unix.CAP_SETPCAP)},
+		"a switch to root's account":    {Credential{UID: engine.UID, GID: engine.GID, Switch: &Account{UID: 0, GID: browser.GID}}, toSwitch},
+		"a switch to root's group":      {Credential{UID: engine.UID, GID: engine.GID, Switch: &Account{UID: browser.UID, GID: 0}}, toSwitch},
+		"a switch to the unset account": {Credential{UID: engine.UID, GID: engine.GID, Switch: &Account{UID: math.MaxUint32, GID: browser.GID}}, toSwitch},
+		"a switch to the unset group":   {Credential{UID: engine.UID, GID: engine.GID, Switch: &Account{UID: browser.UID, GID: math.MaxUint32}}, toSwitch},
 	} {
 		if err := refuseNarrowing(c.cred, c.keep); !errors.Is(err, ErrNarrowRefused) {
 			t.Errorf("%s: %v, want refused", name, err)

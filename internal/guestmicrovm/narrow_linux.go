@@ -242,7 +242,8 @@ var ErrNarrowRefused = errors.New("narrowing refused")
 // NarrowAndExec execs path as cred, holding only the capabilities in keep: every other one gone
 // from its bounding, permitted, effective, inheritable and ambient sets, root's account granting
 // nothing at an exec, no new privileges, and a seccomp filter (seccompFilter). It returns only
-// ErrNarrowRefused (refuseNarrowing's refusals, a nil report, an unreadable last capability),
+// ErrNarrowRefused (refuseNarrowing's refusals, a nil report, a Switch outside a namespace of
+// its two accounts alone (inNamespaceOf), an unreadable overflow id or last capability),
 // before anything is changed; a failure after that, the exec's included, is
 // written to report and ends the process with status 127, since its other threads are still what
 // it was. Report must not block (a file, or a pipe its reader drains), since a process blocked
@@ -287,7 +288,8 @@ func NarrowAndExec(cred Credential, keep []uintptr, path string, argv, env []str
 
 // refuseNarrowing refuses root's account or group, the id that means none (which setresuid and
 // setresgid read as "leave unchanged"), a parent's death signal the kernel would refuse or with
-// no parent named, and a capability outside keepable.
+// no parent named, and a capability outside keepable; and with a Switch, any groups, either
+// account the overflow id, and a capability outside keepableToSwitch.
 func refuseNarrowing(cred Credential, keep []uintptr) error {
 	unset := uint32(math.MaxUint32)
 
