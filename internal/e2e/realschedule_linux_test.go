@@ -1012,8 +1012,9 @@ func realScheduledRun(t *testing.T, env realWorkspaceHost, rehearse, slots bool)
 
 // realScheduleSlots is #1749's part of realScheduledRun: three schedules sharing a rule at the next
 // half hour at least five minutes away, fired by the schedule controller, never RunNow but for the
-// one held open over the slot. Every compute it starts is added to computes and volumes, which the
-// caller's cleanup settles.
+// one held open over the slot, fired four minutes before it. Every workspace any of their runs made
+// is added to computes and volumes, which the caller's cleanup settles, as soon as it is seen and
+// again by a sweep on the way out, however the test ends.
 func realScheduleSlots(t *testing.T, s *stack, live mintedTokens, owner alloc.ProvedOwner, prompt, nonce string,
 	computes, volumes *[]string, given map[string]agentauth.Owner, homeOwner agentauth.Owner,
 ) {
@@ -1031,6 +1032,43 @@ func realScheduleSlots(t *testing.T, s *stack, live mintedTokens, owner alloc.Pr
 	rule := schedule.Rule{Interval: 1, Unit: schedule.UnitDay, Days: schedule.AllDays,
 		At: slot.Hour()*60 + slot.Minute()}
 
+	var made []schedule.Schedule
+
+	// EVERY WORKSPACE A RUN MADE IS SETTLED, kept once, as soon as it is seen and by the sweep below.
+	kept := map[string]bool{}
+	keep := func(workspaceID string) {
+		t.Helper()
+
+		if workspaceID == "" || kept[workspaceID] {
+			return
+		}
+
+		ws := workspaceIn(t, s, workspaceID)
+		if ws.CurrentCompute == "" {
+			return
+		}
+
+		kept[workspaceID] = true
+		*computes = append(*computes, ws.CurrentCompute)
+		*volumes = append(*volumes, ws.Volume)
+		given[ws.CurrentCompute] = homeOwner
+	}
+
+	defer func() {
+		for _, sc := range made {
+			runs, err := s.alloc.ScheduleRuns(context.WithoutCancel(ctx), sc.ID, 20)
+			if err != nil {
+				t.Errorf("cleanup: read schedule %s's runs: %v", sc.Name, err)
+
+				continue
+			}
+
+			for _, r := range runs {
+				keep(r.WorkspaceID)
+			}
+		}
+	}()
+
 	create := func(name string, paused bool) schedule.Schedule {
 		t.Helper()
 
@@ -1044,6 +1082,8 @@ func realScheduleSlots(t *testing.T, s *stack, live mintedTokens, owner alloc.Pr
 		if err != nil {
 			t.Fatalf("CreateSchedule %s: %v", name, err)
 		}
+
+		made = append(made, sc)
 
 		if !sc.NextSlot.Equal(slot) {
 			t.Fatalf("schedule %s's next slot is %s, want the planned %s", name, sc.NextSlot, slot)
@@ -1059,11 +1099,26 @@ func realScheduleSlots(t *testing.T, s *stack, live mintedTokens, owner alloc.Pr
 	t.Logf("MEASURED: three schedules made at %s for the slot %s (%s away), nonce %s",
 		time.Now().UTC().Format(time.RFC3339), slot.Format(time.RFC3339), time.Until(slot).Round(time.Second), nonce)
 
-	// HELD OPEN OVER THE SLOT: the third schedule's run, asked by its owner's hand now.
+	// HELD OPEN OVER THE SLOT: the third schedule's run, asked by its owner's hand four minutes before
+	// it, so it is open when the slot falls (a run is open from the moment it is recorded), well inside
+	// the window its agent has to take its prompt, which with nobody signed in it never does.
+	if wait := time.Until(slot.Add(-4 * time.Minute)); wait > 0 {
+		t.Logf("waiting %s to fire the held run four minutes before the slot", wait.Round(time.Second))
+
+		select {
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		case <-time.After(wait):
+		}
+	}
+
 	held, err := s.alloc.RunNow(ctx, overlapped.ID, alloc.Firing{Grace: 15 * time.Minute, Homes: true, Quotas: quotas})
 	if err != nil || held.State != schedule.RunFiring || !held.Manual {
 		t.Fatalf("fire the held run: %+v, %v", held, err)
 	}
+
+	t.Logf("MEASURED: the held run fired by hand at %s, %s before the slot", held.CreatedAt.UTC().Format(time.RFC3339),
+		slot.Sub(held.CreatedAt).Round(time.Second))
 
 	runOf := func(id string) schedule.Run {
 		t.Helper()
@@ -1073,62 +1128,79 @@ func realScheduleSlots(t *testing.T, s *stack, live mintedTokens, owner alloc.Pr
 			t.Fatalf("read run %s: %v", id, err)
 		}
 
+		keep(got.WorkspaceID)
+
 		return got
 	}
 
-	keep := func(run schedule.Run) {
-		t.Helper()
+	// THE SLOT FIRES: THE PLANNED SCHEDULE'S RUN, AND THE OVERLAPPED SCHEDULE'S SKIPPED, in one pass.
+	var fired, skipped schedule.Run
 
-		*computes = append(*computes, run.ComputeID)
-		*volumes = append(*volumes, workspaceIn(t, s, run.WorkspaceID).Volume)
-		given[run.ComputeID] = homeOwner
-	}
-
-	waitUntilWithin(t, 10*time.Minute, "the held run's workspace to run", func() bool {
-		got := runOf(held.ID)
-		if got.State == schedule.RunEnded {
-			t.Fatalf("the held run ended before its workspace ran: %s/%s", got.Outcome, got.Reason)
-		}
-
-		if got.State == schedule.RunRunning {
-			held = got
-		}
-
-		return got.State == schedule.RunRunning
-	})
-
-	keep(held)
-
-	if time.Now().After(slot) {
-		t.Fatalf("the held run started only at %s, after the slot %s it was to be open over",
-			time.Now().UTC().Format(time.RFC3339), slot.Format(time.RFC3339))
-	}
-
-	// THE SLOT FIRES THE PLANNED SCHEDULE, BY THE SCHEDULE CONTROLLER.
-	var fired schedule.Run
-
-	waitUntilWithin(t, time.Until(slot)+10*time.Minute, "the planned slot to fire", func() bool {
+	waitUntilWithin(t, time.Until(slot)+10*time.Minute, "the slot to fire both due schedules", func() bool {
 		runs, err := s.alloc.ScheduleRuns(ctx, planned.ID, 10)
 		if err != nil {
 			t.Fatalf("read the planned schedule's runs: %v", err)
 		}
 
-		if len(runs) == 0 {
-			return false
+		over, err := s.alloc.ScheduleRuns(ctx, overlapped.ID, 10)
+		if err != nil {
+			t.Fatalf("read the overlapped schedule's runs: %v", err)
 		}
 
-		fired = runs[0]
+		for _, r := range over {
+			keep(r.WorkspaceID)
 
-		return true
+			if !r.Manual {
+				skipped = r
+			}
+		}
+
+		if len(runs) > 0 {
+			fired = runs[0]
+		}
+
+		return fired.ID != "" && skipped.ID != ""
 	})
 
-	t.Logf("MEASURED: the planned slot %s fired at %s (seen %s after it): %+v", slot.Format(time.RFC3339),
-		fired.CreatedAt.UTC().Format(time.RFC3339), time.Since(slot).Round(time.Second), fired)
+	t.Logf("MEASURED: the slot %s fired the planned run at %s and recorded the overlapped one at %s (seen %s "+
+		"after the slot)", slot.Format(time.RFC3339), fired.CreatedAt.UTC().Format(time.RFC3339),
+		skipped.CreatedAt.UTC().Format(time.RFC3339), time.Since(slot).Round(time.Second))
+	t.Logf("MEASURED: the planned run %+v", fired)
+	t.Logf("MEASURED: the overlapped slot's run %+v", skipped)
 
 	if !fired.Slot.Equal(slot) || fired.Manual || fired.State == schedule.RunEnded {
-		t.Fatalf("the planned slot fired %+v; want a run of the slot %s, not asked by hand, admitted", fired, slot)
+		t.Errorf("the planned slot fired %+v; want a run of the slot %s, not asked by hand, admitted", fired, slot)
 	}
 
+	if !skipped.Slot.Equal(slot) || skipped.State != schedule.RunEnded || skipped.Outcome != schedule.OutcomeSkipped ||
+		skipped.Reason != schedule.ReasonOverlap || skipped.WorkspaceID != "" {
+		t.Errorf("the overlapped slot was recorded %+v; want its slot %s skipped for the overlap, with no workspace",
+			skipped, slot)
+	}
+
+	// THE HELD RUN WAS OPEN WHEN THE SKIP WAS RECORDED, and is the overlapped schedule's only workspace.
+	if h := runOf(held.ID); !h.EndedAt.IsZero() && h.EndedAt.Before(skipped.CreatedAt) {
+		t.Errorf("the held run ended at %s, before the overlapped slot was recorded at %s", h.EndedAt, skipped.CreatedAt)
+	}
+
+	over, err := s.alloc.ScheduleRuns(ctx, overlapped.ID, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, r := range over {
+		if r.ID != held.ID && r.WorkspaceID != "" {
+			t.Errorf("the overlapped schedule has another run with a workspace: %+v", r)
+		}
+	}
+
+	// THE PAUSED SCHEDULE FIRED NOTHING.
+	if pausedRuns, err := s.alloc.ScheduleRuns(ctx, paused.ID, 10); err != nil || len(pausedRuns) != 0 {
+		t.Errorf("the paused schedule has %d runs (%v), want none: %+v", len(pausedRuns), err, pausedRuns)
+	}
+
+	// THE PLANNED RUN'S WORKSPACE RUNS, CREATED WITH ITS PROMPT, as the ledger records the task it was
+	// made with; and its agent's command line, read while it lives, says so too.
 	waitUntilWithin(t, 10*time.Minute, "the planned run's workspace to run", func() bool {
 		got := runOf(fired.ID)
 		if got.State == schedule.RunEnded {
@@ -1140,61 +1212,22 @@ func realScheduleSlots(t *testing.T, s *stack, live mintedTokens, owner alloc.Pr
 		return got.State == schedule.RunRunning
 	})
 
-	keep(fired)
+	task, mode, found, err := s.alloc.WorkspaceTask(ctx, fired.WorkspaceID)
+	if err != nil || !found || task != prompt || mode != schedule.PermissionAuto {
+		t.Errorf("the planned run's workspace was made with the task %q in %q (found %t, %v), want its prompt in auto",
+			task, mode, found, err)
+	}
 
-	// ITS WORKSPACE STARTED WITH ITS PROMPT: the guest's agent was started on it, as its one process's
-	// command line says while it lives (with nobody signed in it may already have exited, which is said).
 	sh := openHomeShell(t, s.provider, provider.InstanceName(fired.ComputeID))
 
 	argv, status := sh.run(t, agentTmux+"list-panes -t "+agentPane+" -F '#{pane_pid}' | head -n 1 | "+
 		"{ read -r pid && child=$(pgrep -o -P \"$pid\") && tr '\\0' '\\n' </proc/$child/cmdline >/tmp/argv && "+
 		"printf 'prompt-last=%s permission-mode=%s\\n' "+
 		"\"$(tail -n 1 /tmp/argv | grep -qF -- "+strconv.Quote(nonce)+" && echo yes || echo no)\" "+
-		"\"$(grep -A1 -x -- --permission-mode /tmp/argv | tail -n 1)\"; rm -f /tmp/argv; }")
+		"\"$(grep -A1 -x -- --permission-mode /tmp/argv | tail -n 1)\" && rm -f /tmp/argv || echo child=absent; }")
 	t.Logf("MEASURED: the planned run's agent's command line (%s): %s", status, argv)
 
-	if strings.Contains(argv, "prompt-last=no") {
-		t.Errorf("the planned run's agent was started without its prompt: %s", argv)
-	}
-
-	// THE PAUSED SCHEDULE FIRED NOTHING, AND THE OVERLAPPED SLOT WAS SKIPPED, with no workspace.
-	pausedRuns, err := s.alloc.ScheduleRuns(ctx, paused.ID, 10)
-	if err != nil || len(pausedRuns) != 0 {
-		t.Errorf("the paused schedule has %d runs (%v), want none: %+v", len(pausedRuns), err, pausedRuns)
-	}
-
-	waitUntilWithin(t, 5*time.Minute, "the overlapped slot to be recorded", func() bool {
-		runs, err := s.alloc.ScheduleRuns(ctx, overlapped.ID, 10)
-		if err != nil {
-			t.Fatalf("read the overlapped schedule's runs: %v", err)
-		}
-
-		return len(runs) >= 2
-	})
-
-	runs, err := s.alloc.ScheduleRuns(ctx, overlapped.ID, 10)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	var skipped schedule.Run
-
-	for _, r := range runs {
-		if !r.Manual {
-			skipped = r
-		}
-	}
-
-	t.Logf("MEASURED: the overlapped schedule's runs: %+v", runs)
-
-	if len(runs) != 2 || !skipped.Slot.Equal(slot) || skipped.State != schedule.RunEnded ||
-		skipped.Outcome != schedule.OutcomeSkipped || skipped.Reason != schedule.ReasonOverlap ||
-		skipped.WorkspaceID != "" {
-		t.Errorf("the overlapped slot was recorded %+v among %d runs; want its slot %s skipped for the overlap, "+
-			"with no workspace", skipped, len(runs), slot)
-	}
-
-	if got := runOf(held.ID); got.State != schedule.RunRunning || got.WorkspaceID != held.WorkspaceID {
-		t.Errorf("the held run is %s on %s, want still running on %s", got.State, got.WorkspaceID, held.WorkspaceID)
+	if !strings.Contains(argv, "prompt-last=yes") && !strings.Contains(argv, "child=absent") {
+		t.Errorf("the planned run's agent's command line reads %q, want its prompt last, or no agent left to read", argv)
 	}
 }
