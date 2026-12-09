@@ -530,9 +530,9 @@ func (a *Allocator) createWorkspaceTx(ctx context.Context, tx *sql.Tx, req Creat
 func goldenFingerprintHosts(ctx context.Context, q state.ReadOps, golden workspace.Golden) (
 	map[string]bool, map[string]bool, error,
 ) {
-	rows, err := q.ListNodeFingerprintsFor(ctx, golden.FingerprintKey())
+	rows, err := hostFingerprintsFor(ctx, q, &golden)
 	if err != nil {
-		return nil, nil, fmt.Errorf("alloc: read the hosts' fingerprints for %s: %w", golden.FingerprintKey(), err)
+		return nil, nil, err
 	}
 
 	matching, other := make(map[string]bool, len(rows)), map[string]bool{}
@@ -545,6 +545,19 @@ func goldenFingerprintHosts(ctx context.Context, q state.ReadOps, golden workspa
 	}
 
 	return matching, other, nil
+}
+
+// hostFingerprintsFor is every host's fingerprint for golden, asked under its current registration,
+// read under the golden's FingerprintKey (#1781): the one read placement and a resume each make.
+func hostFingerprintsFor(ctx context.Context, q state.ReadOps, golden *workspace.Golden) (
+	[]ledgerdb.ListNodeFingerprintsForRow, error,
+) {
+	rows, err := q.ListNodeFingerprintsFor(ctx, golden.FingerprintKey())
+	if err != nil {
+		return nil, fmt.Errorf("alloc: read the hosts' fingerprints for %s: %w", golden.FingerprintKey(), err)
+	}
+
+	return rows, nil
 }
 
 // staleGoldenWords is what a placement refused for want of its golden's fingerprint says, when no
@@ -1678,9 +1691,9 @@ func (a *Allocator) BeginResume(ctx context.Context, id string, epoch int64) (wo
 		// asked under its current registration, the generation's exactly. Checked
 		// before the claim, so a host reconfigured under a suspension leaves the
 		// generation eligible rather than claimed and unloadable.
-		fingerprints, err := q.ListNodeFingerprintsFor(ctx, golden.FingerprintKey())
+		fingerprints, err := hostFingerprintsFor(ctx, q, &golden)
 		if err != nil {
-			return fmt.Errorf("alloc: read the hosts' fingerprints for %s: %w", golden.FingerprintKey(), err)
+			return err
 		}
 
 		matches := false
