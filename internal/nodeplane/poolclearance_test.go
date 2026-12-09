@@ -2,6 +2,7 @@ package nodeplane
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"testing"
@@ -353,6 +354,14 @@ func TestACordonedHostIsAskedWhatItRunsUnderItsOwnID(t *testing.T) {
 		t.Fatalf("a cordoned host's answer was recorded against a pool release: %+v", got)
 	}
 
+	p.poolMu.Lock()
+	_, askedAbsent := p.poolAskedAt["cordon-not-connected"]
+	p.poolMu.Unlock()
+
+	if askedAbsent {
+		t.Fatal("a cordoned host not connected was claimed for an ask")
+	}
+
 	// INSIDE THE ROUND IT IS NOT ASKED AGAIN, and after it, a host listing compute is
 	// recorded as running.
 	p.scheduleClearanceAsks(t.Context())
@@ -372,5 +381,52 @@ func TestACordonedHostIsAskedWhatItRunsUnderItsOwnID(t *testing.T) {
 
 	if len(observed) != 2 || observed[1].Empty || !observed[1].Running {
 		t.Fatalf("a cordoned host listing an instance was recorded as %+v", observed)
+	}
+}
+
+// A ROUND THAT COULD NOT READ EITHER LIST FORGETS NOTHING (#1673): a key no list names is
+// forgotten only once both were read, so a failed read never makes a host due again early.
+func TestAClearanceRoundThatCouldNotReadAListForgetsNothing(t *testing.T) {
+	t.Parallel()
+
+	store := newBarrierStore()
+	store.hasBarrier = false
+	store.poolTargets = []alloc.PoolClearanceTarget{{Order: "o1", Node: barrierHostName}}
+	p, _ := barrierPlane(t, store)
+
+	p.scheduleClearanceAsks(t.Context())
+	answerPoolAsk(t, p, barrierHostName, "pool-release-o1", nil)
+	p.poolAsks.Wait()
+	untilPoolAskDone(t, p, "o1")
+
+	asked := func() bool {
+		p.poolMu.Lock()
+		defer p.poolMu.Unlock()
+
+		_, ok := p.poolAskedAt["o1"]
+
+		return ok
+	}
+	if !asked() {
+		t.Fatal("the order's ask was not counted, so this proves nothing")
+	}
+
+	store.mu.Lock()
+	store.poolTargets = nil
+	store.cordonErr = errors.New("the ledger is away")
+	store.mu.Unlock()
+
+	p.scheduleClearanceAsks(t.Context())
+	if !asked() {
+		t.Error("a round that could not read the cordons' list forgot the order's ask")
+	}
+
+	store.mu.Lock()
+	store.cordonErr = nil
+	store.mu.Unlock()
+
+	p.scheduleClearanceAsks(t.Context())
+	if asked() {
+		t.Error("a round that read both lists kept the ask of an order neither names")
 	}
 }

@@ -112,6 +112,11 @@ type NodeDrain struct {
 	// WireVersion is the wire the host registered at; below BarrierWireVersion it cannot
 	// be asked what it runs, so it is never proved.
 	WireVersion int64
+	// Suspended is every workspace whose suspension only this host resumes (a generation
+	// written, eligible or claimed here, the workspace not ended): nothing runs for it, so
+	// it never holds a drain, but a host decommissioned with one strands it, so the drain
+	// names it.
+	Suspended []string
 }
 
 // Drained reports whether the host is drained: the ledger holds nothing on it and the
@@ -144,9 +149,17 @@ func (a *Allocator) NodeDrainState(ctx context.Context, name string) (NodeDrain,
 			return fmt.Errorf("alloc: list the workspace computes on node %s: %w", name, err)
 		}
 
+		// THE SUSPENSIONS ONLY THIS HOST RESUMES, as a registration that stopped saying it
+		// suspends would strand them.
+		suspended, err := q.ListWorkspacesHoldingGenerationsOnNode(ctx,
+			ledgerdb.ListWorkspacesHoldingGenerationsOnNodeParams{Node: name, Withdrawn: 1})
+		if err != nil {
+			return fmt.Errorf("alloc: list the suspended workspaces node %s holds: %w", name, err)
+		}
+
 		out = NodeDrain{Live: row.Live == 1, Cordoned: row.CordonedAt != "", CordonedAt: row.CordonedAt,
 			CordonActor: row.CordonActor, Leases: holdings.Outstanding - holdings.Workspaces,
-			Proved: cordonClearanceProved(&row), WireVersion: row.WireVersion}
+			Proved: cordonClearanceProved(&row), WireVersion: row.WireVersion, Suspended: suspended}
 		for _, c := range computes {
 			out.Computes = append(out.Computes, NodeCompute{ID: c.ID, Kind: c.Kind, WorkspaceID: c.WorkspaceID,
 				GoldenID: c.GoldenID, Phase: c.Phase})

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 
 	"github.com/junioryono/billet/internal/alloc"
@@ -36,14 +37,18 @@ func drainNode(ctx context.Context, env cli.Env, cfgPath, node string, wait bool
 		return fmt.Errorf("capacity allocator: %w", err)
 	}
 
+	// A CORDON ASKED AGAIN KEEPS THE FIRST, and says whose it is: read before the cordon, so
+	// a drain asked again by the same operator says so too. A host this read cannot find is
+	// refused by the cordon itself.
+	before, beforeErr := a.NodeDrainState(ctx, node)
+
 	if err := a.CordonNode(ctx, node, Actor(env)); err != nil {
 		return err
 	}
 
-	// A CORDON ASKED AGAIN KEEPS THE FIRST, and says whose it is.
-	if kept, err := a.NodeDrainState(ctx, node); err == nil && kept.CordonActor != Actor(env) {
+	if beforeErr == nil && before.Cordoned {
 		fmt.Fprintf(env.Stdout, "%s was already cordoned by %s at %s; that cordon stands.\n", node,
-			kept.CordonActor, kept.CordonedAt)
+			before.CordonActor, before.CordonedAt)
 	}
 
 	fmt.Fprintf(env.Stdout, "Cordoned %s: nothing new is placed on it until `billet resume --node %s`, "+
@@ -60,18 +65,41 @@ func drainNode(ctx context.Context, env cli.Env, cfgPath, node string, wait bool
 	poll := time.NewTicker(drainPollInterval)
 	defer poll.Stop()
 
-	waitingOnProof := false
+	var (
+		held           alloc.NodeDrain
+		read           bool
+		waitingOnProof bool
+	)
+
+	// stopped is the answer of a wait that ended before the host was drained: why it is
+	// not, from the last read, and whether the timeout or an interrupt ended it.
+	stopped := func() error {
+		how := "stopped waiting (interrupted)"
+		if errors.Is(waitCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
+			how = "stopped waiting (--timeout)"
+		}
+
+		why := fmt.Sprintf("before %s was proved drained", node)
+		if read {
+			why = notDrainedWhy(node, held)
+		}
+
+		return &cli.ExitError{Code: 2, Msg: fmt.Sprintf("%s: %s; it remains cordoned", how, why)}
+	}
 
 	for {
-		held, err := a.NodeDrainState(waitCtx, node)
+		// THE READ IS NOT BOUNDED BY --timeout, so a deadline that passes in a read still
+		// answers why the host is not drained; an interrupt ends it.
+		next, err := a.NodeDrainState(ctx, node)
 		if err != nil {
-			if wait && waitCtx.Err() != nil {
-				return &cli.ExitError{Code: 2, Msg: fmt.Sprintf("stopped waiting before %s was proved drained; it "+
-					"remains cordoned", node)}
+			if wait && ctx.Err() != nil {
+				return stopped()
 			}
 
 			return err
 		}
+
+		held, read = next, true
 
 		// WITHOUT --wait THE CORDON IS THE ANSWER, whatever the host holds: it says what is
 		// there and exits 0, as the deployment drain returns at once.
@@ -81,12 +109,21 @@ func drainNode(ctx context.Context, env cli.Env, cfgPath, node string, wait bool
 					node, held.Leases, node)
 			}
 			printNodeComputes(env.Stdout, node, held.Computes)
+			printNodeSuspended(env.Stdout, node, held.Suspended)
 
 			return nil
 		}
 
+		// A CORDON CLEARED UNDER THE WAIT (a resume, or a proved decommission) is no drain,
+		// and nothing will prove it one.
+		if !held.Cordoned {
+			return &cli.ExitError{Code: 2, Msg: fmt.Sprintf("%s's cordon was cleared while this waited (`billet "+
+				"resume --node`, or a proved decommission); it is not drained", node)}
+		}
+
 		if held.Leases == 0 && len(held.Computes) > 0 {
 			printNodeComputes(env.Stdout, node, held.Computes)
+			printNodeSuspended(env.Stdout, node, held.Suspended)
 
 			return &cli.ExitError{Code: exitHostHoldsWork, Msg: fmt.Sprintf("%s is cordoned and holds no lease, "+
 				"but %d workspace compute(s) still run there, which only an explicit request ends; it is not "+
@@ -96,6 +133,7 @@ func drainNode(ctx context.Context, env cli.Env, cfgPath, node string, wait bool
 		if held.Drained() {
 			fmt.Fprintf(env.Stdout, "Drained: %s holds no lease and no workspace compute, and has said it runs "+
 				"nothing for %s without a break.\n", node, alloc.CordonProofSpan)
+			printNodeSuspended(env.Stdout, node, held.Suspended)
 
 			return nil
 		}
@@ -108,12 +146,7 @@ func drainNode(ctx context.Context, env cli.Env, cfgPath, node string, wait bool
 
 		select {
 		case <-waitCtx.Done():
-			if errors.Is(waitCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
-				return &cli.ExitError{Code: 2, Msg: notDrainedWhy(node, held) + "; it remains cordoned"}
-			}
-
-			return &cli.ExitError{Code: 2, Msg: fmt.Sprintf("stopped waiting before %s was proved drained; it "+
-				"remains cordoned", node)}
+			return stopped()
 		case <-poll.C:
 		}
 	}
@@ -135,6 +168,17 @@ func notDrainedWhy(node string, held alloc.NodeDrain) string {
 		return fmt.Sprintf("%s holds no lease, but has not yet said it runs nothing for %s without a break; "+
 			"could not tell whether it is drained", node, alloc.CordonProofSpan)
 	}
+}
+
+// printNodeSuspended names each workspace whose suspension only node resumes: it runs
+// nothing and holds no drain, but decommissioning the host strands it.
+func printNodeSuspended(w io.Writer, node string, suspended []string) {
+	if len(suspended) == 0 {
+		return
+	}
+
+	fmt.Fprintf(w, "  %s holds the suspension of %d workspace(s), which only it resumes; decommissioning it "+
+		"strands them: %s\n", node, len(suspended), strings.Join(suspended, ", "))
 }
 
 func printNodeComputes(w io.Writer, node string, computes []alloc.NodeCompute) {
@@ -190,7 +234,7 @@ func PrintCordoned(ctx context.Context, env cli.Env, a *alloc.Allocator) {
 	for _, c := range cordoned {
 		contact := ""
 		if !c.Live {
-			contact = " (not in contact, so it cannot be proved drained)"
+			contact = " (not in contact)"
 		}
 
 		fmt.Fprintf(env.Stdout, "cordoned: %s since %s by %s%s; nothing new is placed on it until `billet resume "+

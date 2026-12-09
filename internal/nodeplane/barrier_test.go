@@ -236,6 +236,8 @@ type barrierStore struct {
 	cordonTargets  []alloc.CordonClearanceTarget
 	cordonObserved []alloc.CordonClearanceObservation
 	cordonRecorded chan alloc.CordonClearanceObservation
+	// cordonErr, when set, is what CordonClearanceTargets answers.
+	cordonErr error
 }
 
 func newBarrierStore() *barrierStore {
@@ -380,6 +382,10 @@ func (s *barrierStore) RecordPoolClearance(_ context.Context, obs alloc.PoolClea
 func (s *barrierStore) CordonClearanceTargets(context.Context) ([]alloc.CordonClearanceTarget, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	if s.cordonErr != nil {
+		return nil, s.cordonErr
+	}
 
 	return slices.Clone(s.cordonTargets), nil
 }

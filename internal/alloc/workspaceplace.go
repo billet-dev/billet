@@ -270,8 +270,9 @@ func suspensionSealable(ctx context.Context, tx querier) error {
 // discard. floor is the wire what is asked needs: a suspend, the one a workspace resumes
 // at, since a generation is pinned to the host that made it.
 //
-// A HOST CORDONED, AND OUT FOR NOTHING ELSE, IS ASKED TOO (#1673): a suspend empties the
-// host its operator is draining, and refusing it would leave the owner only a removal.
+// A HOST CORDONED, AND OUT FOR NOTHING ELSE, IS ASKED TOO (#1673): a suspend ends a compute
+// on the host its operator is draining, and refusing it would leave the owner only a
+// removal. Its suspension stays there, which only that host resumes, and the drain names it.
 func hostSuspends(ctx context.Context, tx querier, node, what string, floor int64) error {
 	err := hostDoes(ctx, tx, node, what, floor, func(c workspaceCaps) bool { return c.suspends })
 	if err == nil || errors.Is(err, ErrHostCannot) {
@@ -295,8 +296,26 @@ func hostSuspends(ctx context.Context, tx querier, node, what string, floor int6
 // is never given a view, which would leave one nothing can release. floor is the one that
 // recovers the source's VMM, since the view starts nothing and the fork's own VMM is
 // placed at the workspace's wire wherever it goes.
+//
+// A HOST CORDONED IS REFUSED AS ONE, never as one out of contact: a view adds to the host
+// its operator is draining, until `billet resume --node` (#1673).
 func hostForks(ctx context.Context, tx querier, node, what string, floor int64) error {
-	return hostDoes(ctx, tx, node, what, floor, func(c workspaceCaps) bool { return c.forks })
+	err := hostDoes(ctx, tx, node, what, floor, func(c workspaceCaps) bool { return c.forks })
+	if err == nil || errors.Is(err, ErrHostCannot) {
+		return err
+	}
+
+	cordoned, rerr := readCordonedSuspendCaps(ctx, tx)
+	if rerr != nil {
+		return rerr
+	}
+
+	if _, ok := cordoned[node]; ok {
+		return fmt.Errorf("%w: host %s is cordoned by its operator, so nothing is added to it until `billet "+
+			"resume --node %s`, and a fork's view of its checkout would be", ErrWorkspaceRefused, node, node)
+	}
+
+	return err
 }
 
 // hostDoes refuses unless node is a host in contact whose capability can says it does

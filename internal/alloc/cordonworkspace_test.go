@@ -43,8 +43,8 @@ func TestACordonedHostTakesASuspendAndNoFork(t *testing.T) {
 
 	_, _, _, err = a.ForkWorkspace(ctx, ws.ID, "forked", "", "test", 0, octocatOnTest)
 	if !errors.Is(err, ErrWorkspaceRefused) || errors.Is(err, ErrHostCannot) ||
-		!strings.Contains(err.Error(), "not in contact") {
-		t.Fatalf("a fork of a workspace on a cordoned host = %v, want refused as a host that cannot say now", err)
+		!strings.Contains(err.Error(), "is cordoned by its operator") {
+		t.Fatalf("a fork of a workspace on a cordoned host = %v, want refused as a cordoned host", err)
 	}
 
 	// A CORDONED HOST THAT SAID IT DOES NOT SUSPEND IS STILL ErrHostCannot, never asked.
@@ -73,6 +73,16 @@ func TestACordonedHostTakesASuspendAndNoFork(t *testing.T) {
 
 	if _, err := a.BeginSuspend(ctx, ws.ID, asked.Epoch); err != nil {
 		t.Fatalf("BeginSuspend on a cordoned host = %v, want begun", err)
+	}
+
+	// THE SUSPENSION ONLY THIS HOST RESUMES IS NAMED BY ITS DRAIN, so a host decommissioned
+	// on a drained answer is not taken to hold nothing of it.
+	held, err := a.NodeDrainState(ctx, wsHost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(held.Suspended) != 1 || held.Suspended[0] != ws.ID {
+		t.Fatalf("the drain state names suspensions %v, want %s's", held.Suspended, ws.ID)
 	}
 }
 

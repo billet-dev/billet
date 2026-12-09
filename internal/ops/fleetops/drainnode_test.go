@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -199,9 +200,68 @@ func proveIdle(t *testing.T, a *alloc.Allocator, node string) {
 	}
 }
 
+// syncBuffer is a bytes.Buffer a command writes from one goroutine while a test reads it
+// from another.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	return b.buf.String()
+}
+
+// waitingDrain starts `drain --node node --wait` with a two-minute bound, writing to a buffer
+// the test reads as it runs.
+func waitingDrain(t *testing.T, cfgPath, node string) (*syncBuffer, <-chan error) {
+	t.Helper()
+
+	out := &syncBuffer{}
+	env := cli.Env{Stdout: out, Stderr: io.Discard, Stdin: strings.NewReader(""), Getenv: os.Getenv}
+	done := make(chan error, 1)
+
+	go func() {
+		done <- Drain(t.Context(), env, []string{"--config", cfgPath, "--node", node, "--wait", "--timeout", "2m"})
+	}()
+
+	return out, done
+}
+
+// untilSaid waits until out says want, failing if done answers first or a minute passes.
+func untilSaid(t *testing.T, out *syncBuffer, done <-chan error, want string) {
+	t.Helper()
+
+	deadline := time.Now().Add(time.Minute)
+
+	for !strings.Contains(out.String(), want) {
+		select {
+		case err := <-done:
+			t.Fatalf("the wait ended (%v) before it said %q; it said %q", err, want, out.String())
+		default:
+		}
+
+		if time.Now().After(deadline) {
+			t.Fatalf("the wait never said %q; it said %q", want, out.String())
+		}
+
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 // A HOST'S --wait WAITS OUT ITS LEASE AND THEN ITS PROOF, AND EXITS 0 ONLY AFTER BOTH (#1673):
-// while the lease is open it says nothing of drained; once it closes the wait says it waits on
-// the host's own word, and the host's proof ends it at 0. A repeat drain names the first cordon.
+// while the lease is open it does not end; once it closes the wait says it waits on the host's
+// own word and is still waiting, and only the host's proof ends it at 0. A repeat drain names
+// the first cordon.
 func TestADrainOfOneHostWaitsOutItsLeaseAndThenItsProof(t *testing.T) {
 	db, cfgPath := drainFixture(t)
 	cfg := loadFixtureConfig(t, cfgPath)
@@ -212,21 +272,26 @@ func TestADrainOfOneHostWaitsOutItsLeaseAndThenItsProof(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	env, out := captureEnv()
-	done := make(chan error, 1)
-	go func() {
-		done <- Drain(t.Context(), env, []string{"--config", cfgPath, "--node", "drain-host", "--wait", "--timeout", "2m"})
-	}()
+	out, done := waitingDrain(t, cfgPath, "drain-host")
+	untilSaid(t, out, done, "Cordoned drain-host")
 
-	select {
-	case err := <-done:
-		t.Fatalf("the wait ended with a lease still open: %v", err)
-	case <-time.After(drainPollInterval + time.Second):
+	if strings.Contains(out.String(), "No lease is left") {
+		t.Fatalf("the wait says no lease is left while one is open: %q", out.String())
 	}
 
 	if err := a.Release(t.Context(), lease.ID, lease.Epoch, alloc.PhaseFailed); err != nil {
 		t.Fatalf("Release: %v", err)
 	}
+
+	// ITS LEASE GONE, IT WAITS ON THE HOST, and has not ended on the ledger's word.
+	untilSaid(t, out, done, "No lease is left on drain-host")
+
+	select {
+	case err := <-done:
+		t.Fatalf("the wait ended (%v) on the ledger's word, before the host proved anything", err)
+	default:
+	}
+
 	proveIdle(t, a, "drain-host")
 
 	select {
@@ -249,8 +314,40 @@ func TestADrainOfOneHostWaitsOutItsLeaseAndThenItsProof(t *testing.T) {
 	}
 }
 
-// A HOST HOLDING ONLY A WORKSPACE COMPUTE EXITS 3 AND NAMES IT (#1673), whatever its proof:
-// only an explicit request ends one, so waiting would never end.
+// A CORDON CLEARED UNDER A WAIT ENDS IT AT 2, SAYING SO (#1673): nothing will prove a host
+// drained that is no longer cordoned, so waiting on would never end.
+func TestADrainOfOneHostWhoseCordonIsClearedUnderItExits2(t *testing.T) {
+	db, cfgPath := drainFixture(t)
+	cfg := loadFixtureConfig(t, cfgPath)
+	a := cordonFixtureAllocator(t, db, cfg)
+	if _, err := a.RegisterNode(t.Context(), alloc.NodeRegistration{
+		Name: "idle-host", Provider: config.ProviderDocker, VCPU: 4, Memory: 8 * config.GiB,
+		WireMin: 12, WireMax: alloc.BarrierWireVersion, WireVersion: alloc.BarrierWireVersion,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	out, done := waitingDrain(t, cfgPath, "idle-host")
+	untilSaid(t, out, done, "No lease is left on idle-host")
+
+	if cleared, err := a.UncordonNode(t.Context(), "idle-host"); err != nil || !cleared {
+		t.Fatalf("UncordonNode: %v, %v", cleared, err)
+	}
+
+	select {
+	case err := <-done:
+		if coded, ok := errors.AsType[*cli.ExitError](err); !ok || coded.Code != 2 ||
+			!strings.Contains(coded.Msg, "cordon was cleared while this waited") {
+			t.Fatalf("a wait whose cordon was cleared answered %v, want exit 2 saying so", err)
+		}
+	case <-time.After(time.Minute):
+		t.Fatal("a wait whose cordon was cleared did not end")
+	}
+}
+
+// A HOST HOLDING ONLY A WORKSPACE COMPUTE EXITS 3 AND NAMES IT (#1673): only an explicit
+// request ends one, so waiting would never end, and no answer of the host's is a proof while
+// the ledger holds one there.
 func TestADrainOfOneHostHoldingAComputeExits3AndNamesIt(t *testing.T) {
 	db, cfgPath := drainFixture(t)
 	cfg := loadFixtureConfig(t, cfgPath)

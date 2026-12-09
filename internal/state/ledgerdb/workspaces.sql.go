@@ -447,9 +447,9 @@ type ListCordonedWorkspaceNodesRow struct {
 
 // The hosts out of placement for an operator's cordon alone (#1673): in contact, not
 // decommissioned, and with no pool release asked for or sealed, so the cordon is the only
-// reason `drained` is set. A suspend may still be asked of one, since it ends a compute and
-// empties the host the cordon is waiting on; nothing that adds to it (a launch, a resume,
-// a fork's view) reads this. A node process draining under the cordon is not told apart,
+// reason `drained` is set. A suspend may still be asked of one, since it ends a compute the
+// cordon is waiting on (its suspension stays, which only this host resumes, and the drain
+// names); nothing that adds to it (a launch, a resume, a fork's view) reads this. A node process draining under the cordon is not told apart,
 // and needs not be: a draining process refuses only what starts (internal/node).
 func (q *Queries) ListCordonedWorkspaceNodes(ctx context.Context) ([]ListCordonedWorkspaceNodesRow, error) {
 	rows, err := q.db.QueryContext(ctx, listCordonedWorkspaceNodes)

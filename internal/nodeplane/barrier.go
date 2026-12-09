@@ -337,46 +337,36 @@ func (p *Plane) poolClearanceLoop(ctx context.Context) {
 	}
 }
 
-// scheduleClearanceAsks starts the asks of one round, of pool releases' nodes and of
-// cordoned hosts, under one fan-out, and forgets what it knew of a key nothing waits on,
-// once both lists were read.
-func (p *Plane) scheduleClearanceAsks(ctx context.Context) {
-	waiting := map[string]bool{}
-
-	pool := p.schedulePoolAsks(ctx, waiting)
-	cordons := p.scheduleCordonAsks(ctx, waiting)
-
-	if pool && cordons {
-		p.forgetPoolAsks(waiting)
-	}
+// clearanceAsk is one host a round may ask what it runs: under key, which its claim and its
+// last ask are counted by, for a pool release or a cordon.
+type clearanceAsk struct {
+	key  string
+	node string
+	ask  func(ctx context.Context, n *node)
 }
 
-// scheduleCordonAsks starts an ask of each cordoned host that is due, as schedulePoolAsks
-// does a release's node, keyed apart from every order, and reports whether it read the
-// list. Each runs on its own, so one host slow to answer holds up only its own drain.
-func (p *Plane) scheduleCordonAsks(ctx context.Context, waiting map[string]bool) bool {
-	targets, err := p.barriers.CordonClearanceTargets(ctx)
-	if err != nil {
-		if ctx.Err() == nil {
-			p.log.Warn("could not read which cordoned hosts a drain waits on", "error", err)
-		}
-
-		return false
-	}
+// scheduleClearanceAsks starts the asks of one round, of pool releases' nodes and of
+// cordoned hosts, as one list: each due (not asked within barrierRound, no ask of it still
+// out) while fewer than barrierFanOut are out in all, THE LONGEST UNASKED FIRST, never
+// asked before all, so neither kind's slow hosts take every slot round after round while
+// the other's wait. Each runs on its own, so one host slow to answer holds up only its own
+// release or drain. What it knew of a key nothing waits on is forgotten only once both
+// lists were read.
+func (p *Plane) scheduleClearanceAsks(ctx context.Context) {
+	asks, read := p.clearanceAsks(ctx)
 
 	p.poolMu.Lock()
 	asked := maps.Clone(p.poolAskedAt)
 	p.poolMu.Unlock()
-	slices.SortStableFunc(targets, func(x, y alloc.CordonClearanceTarget) int {
-		return asked[cordonClearanceID(x.Node)].Compare(asked[cordonClearanceID(y.Node)])
-	})
+	slices.SortStableFunc(asks, func(x, y clearanceAsk) int { return asked[x.key].Compare(asked[y.key]) })
 
-	for _, target := range targets {
-		key := cordonClearanceID(target.Node)
-		waiting[key] = true
+	waiting := make(map[string]bool, len(asks))
 
-		n := p.poolClearanceNode(target.Node)
-		if n == nil || !p.claimPoolAsk(key, time.Now()) {
+	for _, a := range asks {
+		waiting[a.key] = true
+
+		n := p.poolClearanceNode(a.node)
+		if n == nil || !p.claimPoolAsk(a.key, time.Now()) {
 			continue
 		}
 
@@ -384,13 +374,54 @@ func (p *Plane) scheduleCordonAsks(ctx context.Context, waiting map[string]bool)
 
 		go func() {
 			defer p.poolAsks.Done()
-			defer p.finishPoolAsk(key)
+			defer p.finishPoolAsk(a.key)
 
-			p.askCordonClearance(ctx, n, target)
+			a.ask(ctx, n)
 		}()
 	}
 
-	return true
+	if read {
+		p.forgetPoolAsks(waiting)
+	}
+}
+
+// clearanceAsks lists the hosts a round may ask, pool releases' and cordons', and whether
+// both lists were read.
+func (p *Plane) clearanceAsks(ctx context.Context) ([]clearanceAsk, bool) {
+	read := true
+
+	pool, err := p.barriers.PoolClearanceTargets(ctx)
+	if err != nil {
+		read = false
+
+		if ctx.Err() == nil {
+			p.log.Warn("could not read which pool releases wait on their nodes", "error", err)
+		}
+	}
+
+	cordons, err := p.barriers.CordonClearanceTargets(ctx)
+	if err != nil {
+		read = false
+
+		if ctx.Err() == nil {
+			p.log.Warn("could not read which cordoned hosts a drain waits on", "error", err)
+		}
+	}
+
+	asks := make([]clearanceAsk, 0, len(pool)+len(cordons))
+
+	for _, target := range pool {
+		asks = append(asks, clearanceAsk{key: target.Order, node: target.Node, ask: func(ctx context.Context, n *node) {
+			p.askPoolClearance(ctx, n, target)
+		}})
+	}
+
+	for _, target := range cordons {
+		asks = append(asks, clearanceAsk{key: cordonClearanceID(target.Node), node: target.Node,
+			ask: func(ctx context.Context, n *node) { p.askCordonClearance(ctx, n, target) }})
+	}
+
+	return asks, read
 }
 
 // askCordonClearance asks one cordoned host what it runs and records the answer.
@@ -417,50 +448,6 @@ func (p *Plane) askCordonClearance(ctx context.Context, n *node, target alloc.Co
 // cordonClearanceID is what a cordoned host's inventory asks under, which the node echoes,
 // and the key its asks are counted under beside the pool's orders, which never begin so.
 func cordonClearanceID(node string) string { return "cordon-" + node }
-
-// schedulePoolAsks starts an ask of each release's connected node that is due: not
-// asked within barrierRound, no ask of it still out, and fewer than barrierFanOut out in
-// all, and reports whether it read the list. Each runs on its own, so one node slow to
-// answer holds up only its own release.
-func (p *Plane) schedulePoolAsks(ctx context.Context, waiting map[string]bool) bool {
-	targets, err := p.barriers.PoolClearanceTargets(ctx)
-	if err != nil {
-		if ctx.Err() == nil {
-			p.log.Warn("could not read which pool releases wait on their nodes", "error", err)
-		}
-
-		return false
-	}
-
-	// THE LONGEST UNASKED FIRST, never asked before all: orders whose nodes keep failing
-	// slowly would otherwise take every slot round after round while another waited.
-	p.poolMu.Lock()
-	asked := maps.Clone(p.poolAskedAt)
-	p.poolMu.Unlock()
-	slices.SortStableFunc(targets, func(x, y alloc.PoolClearanceTarget) int {
-		return asked[x.Order].Compare(asked[y.Order])
-	})
-
-	for _, target := range targets {
-		waiting[target.Order] = true
-
-		n := p.poolClearanceNode(target.Node)
-		if n == nil || !p.claimPoolAsk(target.Order, time.Now()) {
-			continue
-		}
-
-		p.poolAsks.Add(1)
-
-		go func() {
-			defer p.poolAsks.Done()
-			defer p.finishPoolAsk(target.Order)
-
-			p.askPoolClearance(ctx, n, target)
-		}()
-	}
-
-	return true
-}
 
 // claimPoolAsk takes the right to ask order's node now, or says it is not due.
 func (p *Plane) claimPoolAsk(order string, now time.Time) bool {
