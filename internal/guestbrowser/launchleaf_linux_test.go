@@ -11,6 +11,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -59,8 +60,19 @@ func TestAMicroVMLaunchIsEndedWholeByItsLeaf(t *testing.T) {
 		leaves, _ := os.ReadDir(filepath.Join(dir, guestcgroup.Launches)) //nolint:errcheck // none, if it went
 
 		for _, l := range leaves {
-			_ = os.WriteFile(filepath.Join(dir, guestcgroup.Launches, l.Name(), "cgroup.kill"), []byte("1"), 0) //nolint:errcheck // a leaf already gone has nothing to kill
-			_ = os.Remove(filepath.Join(dir, guestcgroup.Launches, l.Name()))
+			leaf := filepath.Join(dir, guestcgroup.Launches, l.Name())
+			_ = os.WriteFile(filepath.Join(leaf, "cgroup.kill"), []byte("1"), 0) //nolint:errcheck // a leaf already gone has nothing to kill
+
+			for range 100 {
+				if events, err := os.ReadFile(filepath.Join(leaf, "cgroup.events")); err != nil ||
+					strings.Contains(string(events), "populated 0") {
+					break
+				}
+
+				time.Sleep(20 * time.Millisecond)
+			}
+
+			_ = os.Remove(leaf)
 		}
 
 		for _, d := range []string{guestcgroup.Launches, guestcgroup.EngineLeaf, ""} {
@@ -110,10 +122,28 @@ func TestAMicroVMLaunchIsEndedWholeByItsLeaf(t *testing.T) {
 	}
 
 	e := NewEngine(Config{Chrome: chrome, Xvfb: bin, State: t.TempDir(), Launches: dir})
-	b := &browser{id: validIdentity(), uid: 65532, gid: 65531, launch: launch, dir: work, home: home,
+	e.accountEnded = func(uint32) error { return nil }
+	b := &browser{id: validIdentity(), uid: testAccount, gid: testAccount, launch: launch, dir: work, home: home,
 		profile: profile, exited: make(chan struct{}), reaped: make(chan struct{}), attached: map[string]string{},
 		ready: map[string]bool{}, waiting: map[string]chan string{}, info: map[string]targetInfo{},
 		order: map[string]uint64{}}
+
+	// A MICROVM'S LAUNCH STARTS ITS PROCESSES in a session of their own, killed with the engine,
+	// cloned into the launch's own leaf.
+	probe := &browser{launch: "probe-" + launch[:8]}
+	if err := e.makeLeaf(probe); err != nil {
+		t.Fatal(err)
+	}
+
+	cred := &syscall.Credential{Uid: testAccount, Gid: testAccount}
+	if got := e.attr(probe, cred); !got.Setsid || got.Setpgid || got.Pdeathsig != syscall.SIGKILL || !got.UseCgroupFD ||
+		got.CgroupFD != probe.cg.FD() || got.Credential != cred {
+		t.Errorf("a MicroVM's launch starts as %+v", got)
+	}
+
+	if err := probe.cg.Remove(); err != nil {
+		t.Fatal(err)
+	}
 
 	if _, err := e.launch(t.Context(), b, Addition{}); !errors.Is(err, ErrStartFailed) {
 		t.Fatalf("a launch whose browser exited at once: %v, want ErrStartFailed", err)
@@ -192,7 +222,8 @@ func TestALeafNotProvedEmptyIsNoEnd(t *testing.T) {
 
 	e := NewEngine(Config{State: t.TempDir(), Launches: dir})
 	e.accountEnded = func(uint32) error { return nil }
-	b := &browser{uid: 65532, gid: 65531, launch: launch}
+	e.reapOrphans = func() {}
+	b := &browser{uid: testAccount, gid: testAccount, launch: launch}
 
 	if err := e.makeLeaf(b); err != nil {
 		t.Fatal(err)
@@ -239,7 +270,8 @@ func TestALeafThatCannotBeRemovedIsNoEnd(t *testing.T) {
 
 	e := NewEngine(Config{State: t.TempDir(), Launches: dir})
 	e.accountEnded = func(uint32) error { return nil }
-	b := &browser{uid: 65532, gid: 65531, launch: launch}
+	e.reapOrphans = func() {}
+	b := &browser{uid: testAccount, gid: testAccount, launch: launch}
 
 	if err := e.makeLeaf(b); err != nil {
 		t.Fatal(err)

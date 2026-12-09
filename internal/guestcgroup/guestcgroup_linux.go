@@ -294,6 +294,22 @@ func (l *Launch) Populated() (bool, error) {
 	return parsePopulated(string(raw))
 }
 
+// Pids is how many tasks the launch's leaf is charged for, as its pids.current says: a zombie not
+// yet reaped among them, which populated does not count. An error is could-not-tell, never none.
+func (l *Launch) Pids() (int, error) {
+	raw, err := l.root.ReadFile(l.name + "/pids.current")
+	if err != nil {
+		return 0, err
+	}
+
+	n, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+	if err != nil || n < 0 {
+		return 0, fmt.Errorf("guestcgroup: pids.current holds %q", raw)
+	}
+
+	return n, nil
+}
+
 // endPoll is how often End reads the leaf again while it is populated.
 const endPoll = 20 * time.Millisecond
 

@@ -97,8 +97,7 @@ type Engine struct {
 	// it, since its own account is no browser's.
 	accountEnded func(uid uint32) error
 	// reapOrphans reaps every child of the engine that has exited, in a MicroVM, where the
-	// engine is a child subreaper; a unit test stands in for it, since its own process has
-	// children of other tests.
+	// engine is a child subreaper; a test whose process is none stands in for it.
 	reapOrphans func()
 
 	op       sync.Mutex
@@ -944,9 +943,10 @@ func (e *Engine) makeLeaf(b *browser) error {
 }
 
 // attr is how a process of b's launch is started as cred: in a group of its own, killed with
-// the engine. In a MicroVM it starts in a session of its own instead (as the browser account,
-// a session and a group asked together are refused, measured 2026-12-09), which is a group of
-// its own too, and into the launch's leaf, so it is never outside it for an instant.
+// the engine. In a MicroVM it starts in a session of its own instead, so nothing of it shares
+// the engine's session or its terminal; a session's leader leads a group of its own too, which
+// signalGroup's kill reaches (a group asked as well is refused, as setpgid always is of a
+// session's leader). And it is cloned into the launch's leaf, so it is never outside it.
 func (e *Engine) attr(b *browser, cred *syscall.Credential) *syscall.SysProcAttr {
 	if b.cg == nil {
 		return &syscall.SysProcAttr{Credential: cred, Setpgid: true, Pdeathsig: syscall.SIGKILL}
@@ -956,11 +956,12 @@ func (e *Engine) attr(b *browser, cred *syscall.Credential) *syscall.SysProcAttr
 		UseCgroupFD: true, CgroupFD: b.cg.FD()}
 }
 
-// leafEnded ends whatever still runs in b's leaf, reaps what that left the engine, and removes
-// the leaf, which the kernel refuses while anything of it runs: the proof nothing of the
-// launch does (ADR-057). Without a leaf it is true at once. A leaf not proved empty is kept
-// for a stop asked again. Its bound is its own, not the request's: a stop finishes what it
-// began even once the request that asked for it is gone.
+// leafEnded ends whatever still runs in b's leaf, reaps what that left the engine until the leaf
+// is charged for nothing, and removes the leaf, which the kernel refuses while anything of it
+// runs (ADR-057): nothing of the launch runs, and nothing of it is left unreaped. Without a leaf
+// it is true at once. A leaf not proved so is kept for a stop asked again. Its bound is its
+// own, not the request's: a stop finishes what it began even once the request that asked for it
+// is gone.
 func (e *Engine) leafEnded(ctx context.Context, b *browser) bool {
 	if b.cg == nil {
 		return true
@@ -977,8 +978,14 @@ func (e *Engine) leafEnded(ctx context.Context, b *browser) bool {
 
 	// WHAT THE LAUNCH LEFT IS REAPED before its leaf goes: a zombie runs nothing, but stays
 	// charged to the launches' pids.max until it is reaped (measured 2026-12-09), and its
-	// parent, once the launch's processes are gone, is the engine.
-	e.reapOrphans()
+	// parent, once the launch's processes are gone, is the engine. A leaf reads unpopulated a
+	// moment before its last process can be waited for (the kernel leaves the cgroup before it
+	// notifies its parent), so the reap goes on until the leaf is charged for nothing.
+	if err := e.reapLeaf(ctx, b); err != nil {
+		e.cfg.Log.Warn("what the launch left could not be reaped", "error", ioClass(err))
+
+		return false
+	}
 
 	if err := b.cg.Remove(); err != nil {
 		e.cfg.Log.Warn("the launch's cgroup could not be removed", "error", ioClass(err))
@@ -991,10 +998,42 @@ func (e *Engine) leafEnded(ctx context.Context, b *browser) bool {
 	return true
 }
 
+// reapLeaf reaps until b's leaf is charged for no task, reading it again every endPoll, or
+// answers ctx's error.
+func (e *Engine) reapLeaf(ctx context.Context, b *browser) error {
+	wait := time.NewTimer(0)
+	defer wait.Stop()
+
+	for {
+		e.reapOrphans()
+
+		n, err := b.cg.Pids()
+		if err != nil {
+			return err
+		}
+
+		if n == 0 {
+			return nil
+		}
+
+		wait.Reset(endPoll)
+
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-wait.C:
+		}
+	}
+}
+
+// endPoll is how often a launch's leaf is read again while what it left is reaped.
+const endPoll = 20 * time.Millisecond
+
 // reapExited reaps every child of the process that has exited, and returns once none that
 // has is left. It is asked only once a launch's own Chrome and display are reaped, so what it
 // reaps is only what those left behind, which came to the engine as their subreaper: in a
-// MicroVM the engine's only children are the launch's.
+// MicroVM the process the engine runs in starts nothing but a launch's processes, which is
+// what makes a wait for any child safe there.
 func reapExited() {
 	for {
 		var ws unix.WaitStatus
