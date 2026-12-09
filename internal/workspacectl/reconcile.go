@@ -880,10 +880,10 @@ func (c *Controller) compute(ctx context.Context, cmp workspace.Compute) error {
 			return err
 		}
 
-		// A BUILDER PROVED ENDED BEFORE ITS CAPTURE (#1801) can never be captured, and nothing
-		// else times a build out: its golden fails, and the builder is stopped below, released
-		// only on its teardown's proof. A capture leaves its guest paused, never ended, so this
-		// fails no build its capture published; a publishing golden stops its builder itself.
+		// A BUILDER PROVED ENDED WHILE ITS GOLDEN BUILDS (#1801) can never be captured, and nothing
+		// else times a build out: its golden fails, and the builder is stopped here, released only
+		// on its teardown's proof. A capture leaves its guest paused, which is not ended; a
+		// publishing golden stops its builder itself.
 		if ended && g.State == workspace.GoldenBuilding && g.BuilderCompute == cmp.ID {
 			c.log.Warn("a golden's builder VMM ended by itself before it was captured, as its host proved; the build "+
 				"fails and its builder is stopped", "golden", g.ID, "builder", cmp.ID, "node", cmp.Node)

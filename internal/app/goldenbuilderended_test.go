@@ -63,32 +63,45 @@ func builderPasses(t *testing.T, ctl *workspacectl.Controller, wire *scriptedWir
 }
 
 // A GOLDEN BUILDER PROVED ENDED BEFORE ITS CAPTURE FAILS ITS BUILD (#1801), and is stopped and
-// released on its teardown's proof, rather than its golden building for ever on a capture that fails.
+// released on its teardown's proof, rather than its golden building for ever on a capture that fails;
+// failed at once, even while its stop is only requested and no teardown has proved anything.
 func TestAGoldenWhoseBuilderEndedFails(t *testing.T) {
 	t.Parallel()
 
-	ctx := t.Context()
-	ctl, a, wire := controllerOver(t)
-	g, b := runningBuilder(t, a)
+	for name, unproved := range map[string]bool{"its stop proved": false, "its stop only requested": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-	wire.mu.Lock()
-	wire.found, wire.running, wire.ended = true, false, true
-	wire.mu.Unlock()
+			ctx := t.Context()
+			ctl, a, wire := controllerOver(t)
+			g, b := runningBuilder(t, a)
 
-	destroys, _ := builderPasses(t, ctl, wire, 3)
+			wire.mu.Lock()
+			wire.found, wire.running, wire.ended = true, false, true
+			wire.stopUnproved = unproved
+			wire.mu.Unlock()
 
-	got, err := a.Golden(ctx, g.ID)
-	if err != nil || got.State != workspace.GoldenFailed || !strings.Contains(got.Detail, "ended by itself") {
-		t.Fatalf("a golden whose builder ended is %s (%q, %v), want failed for its builder's end", got.State,
-			got.Detail, err)
-	}
+			destroys, _ := builderPasses(t, ctl, wire, 3)
 
-	if destroys == 0 {
-		t.Error("the ended builder was never stopped")
-	}
+			got, err := a.Golden(ctx, g.ID)
+			if err != nil || got.State != workspace.GoldenFailed || !strings.Contains(got.Detail, "ended by itself") {
+				t.Fatalf("a golden whose builder ended is %s (%q, %v), want failed for its builder's end", got.State,
+					got.Detail, err)
+			}
 
-	if c, err := a.WorkspaceCompute(ctx, b.ID); err != nil || c.Phase != workspace.PhaseGone {
-		t.Errorf("the ended builder's compute is %s (%v), want released on its teardown's proof", c.Phase, err)
+			if destroys == 0 {
+				t.Error("the ended builder was never stopped")
+			}
+
+			want := workspace.PhaseGone
+			if unproved {
+				want = workspace.PhaseStopping
+			}
+
+			if c, err := a.WorkspaceCompute(ctx, b.ID); err != nil || c.Phase != want {
+				t.Errorf("the ended builder's compute is %s (%v), want %s", c.Phase, err, want)
+			}
+		})
 	}
 }
 
