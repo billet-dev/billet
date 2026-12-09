@@ -48,7 +48,7 @@ export function JobTerminalView({ lease, api, ask }: { lease: string; api: Api; 
         <>
           <Body muted>
             The person who triggered this job's run, with write access to its repository, can open a shell in its VM while it
-            runs, on a tier that offers one. What the VM sends is shown here and nowhere else.
+            runs, or while its tier holds its VM after it failed, on a tier that offers one. What the VM sends is shown here and nowhere else.
           </Body>
           <Button title="Open a terminal" onPress={open} />
         </>

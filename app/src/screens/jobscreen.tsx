@@ -27,7 +27,7 @@ function awaited(rec: JobRecord): boolean {
   return rec.result === "";
 }
 
-export function JobScreen({ lease, api, ask }: { lease: string; api: Api; ask: Ask }) {
+export function JobScreen({ lease, api, ask, initial }: { lease: string; api: Api; ask: Ask; initial?: Part }) {
   const [rec, reload] = useLoad(() => ask(api.GET("/api/v1/jobs/{lease}", { params: { path: { lease } } })), [lease]);
 
   usePoll(rec.state === "ok" && awaited(rec.value), reload, rec.state === "ok" && rec.value.conclusion !== "" ? 60_000 : 10_000);
@@ -58,6 +58,7 @@ export function JobScreen({ lease, api, ask }: { lease: string; api: Api; ask: A
             />
           }
           terminal={<JobTerminalView lease={lease} api={api} ask={ask} />}
+          initial={initial}
         />
       );
   }
@@ -80,6 +81,13 @@ function mayHoldVM(rec: JobRecord): boolean {
 
 // Part is one tab of a job's page.
 export type Part = "overview" | "log" | "usage" | "tests" | "terminal";
+
+const parts: readonly Part[] = ["overview", "log", "usage", "tests", "terminal"];
+
+// partOf is the tab a link names (?tab=terminal), or none for a word that names no tab.
+export function partOf(tab: string | string[] | undefined): Part | undefined {
+  return typeof tab === "string" && (parts as readonly string[]).includes(tab) ? (tab as Part) : undefined;
+}
 
 // testsCount is how many of the job's test cases failed or errored by its VM's report, the count
 // its tab is marked with, and whether that is at least the true count: where its bounds left

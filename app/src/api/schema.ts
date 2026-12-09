@@ -810,6 +810,8 @@ export interface components {
         "api.AlertNotice": {
             at: string;
             condition: string;
+            /** @description HeldUntil is when the hold of the job's failed VM ends (its tier's debug.hold_on_failure), RFC 3339 in UTC, on a tier that opens a terminal in a browser (debug.ssh), so the person who triggered its run can open one in it meanwhile; empty for a VM not held, or held on a tier that offers its operator alone a terminal. Whether this person may open one is the terminal's own to say. */
+            held_until: string;
             lease: string;
             rule: string;
             settled_at: string;
