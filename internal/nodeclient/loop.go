@@ -2602,10 +2602,22 @@ func execute(
 				out.Workspace.AbortedFor = ""
 			}
 
+			// AN INSTANCE PROVED ENDED ONLY ON THE WIRE THAT CARRIES IT (#1798): a plane below it would
+			// refuse the whole answer, and reads the instance as found, as before.
+			if out.Workspace != nil && negotiated < nodeapi.VersionVMMEnded {
+				out.Workspace.Ended = false
+			}
+
 			// WHAT A BUILD'S RESOLVER REFUSED, ONLY ON THE WIRE THAT CARRIES IT (#1513): a plane
 			// below it would refuse the whole answer, and fails the build without the names.
 			if out.Workspace != nil && out.Workspace.Hold != nil && negotiated < nodeapi.VersionBuildRegistries {
 				out.Workspace.Hold.Refused, out.Workspace.Hold.RefusedIncomplete = nil, false
+			}
+
+			// WHAT AN UNFIT BUILD SAID, ONLY ON THE WIRE THAT CARRIES IT: a plane below it would
+			// refuse the whole answer, and fails the build without it.
+			if out.Workspace != nil && out.Workspace.Hold != nil && negotiated < nodeapi.VersionBuildOutput {
+				out.Workspace.Hold.Output = ""
 			}
 
 			// WHAT BECAME OF A HOME'S SETTLEMENT ONLY ON THE WIRE THAT CARRIES IT (#1316): a plane

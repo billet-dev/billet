@@ -187,6 +187,9 @@ func Build(ctx context.Context, req Request, checkout string, steps Steps) Outco
 	ctx, cancel := context.WithTimeout(ctx, req.Timeout)
 	defer cancel()
 
+	t := TranscriptOf(ctx)
+	t.Step("waiting for the build's token")
+
 	// A RECEIVER THAT DID NOT START touched nothing, and drops nothing: its port may be
 	// another's, whose store is not this build's to empty.
 	stop, err := steps.Receive(ctx)
@@ -201,10 +204,15 @@ func Build(ctx context.Context, req Request, checkout string, steps Steps) Outco
 	if !awaitToken(ctx, req, steps) {
 		_ = release() //nolint:errcheck // the build fails for its token either way
 
+		t.Step("no token reached the build within its wait")
+
 		return Outcome{State: Failed, Reason: guesthold.RefusedToken}
 	}
 
+	t.Step("cloning %s at %s", req.Repository, req.Commit)
+
 	cloned := steps.Clone(ctx, guestclone.Request{Repository: req.Repository, Ref: req.Commit}, checkout)
+	t.Step("the clone ended %s", cloned.State)
 
 	if err := release(); err != nil {
 		return Outcome{State: Failed, Reason: guesthold.RefusedToken}
@@ -222,6 +230,8 @@ func Build(ctx context.Context, req Request, checkout string, steps Steps) Outco
 
 	commit := strings.ToLower(cloned.Commit)
 
+	t.Step("reading %s at the commit", goldenspec.Path)
+
 	raw, err := steps.ReadFile(ctx, checkout, commit, goldenspec.Path)
 
 	switch {
@@ -235,11 +245,15 @@ func Build(ctx context.Context, req Request, checkout string, steps Steps) Outco
 	// guest holds.
 	digest := goldenspec.FileDigest(raw)
 	if digest != req.Digest {
+		t.Step("the declaration at the commit is not the one admitted")
+
 		return Outcome{State: Failed, Reason: guesthold.RefusedBuild, Commit: commit, Digest: digest}
 	}
 
 	spec, err := goldenspec.Parse(raw)
 	if err != nil {
+		t.Step("the declaration does not parse: %v", err)
+
 		return Outcome{State: Failed, Reason: guesthold.RefusedBuild, Commit: commit, Digest: digest}
 	}
 

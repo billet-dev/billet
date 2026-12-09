@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/junioryono/billet/internal/config"
 	"github.com/junioryono/billet/internal/goldenspec"
@@ -491,6 +492,64 @@ func (a *Allocator) MarkGoldenShared(ctx context.Context, id string) error {
 // whose evidence was refused. Its builder is stopped and released on its own proof.
 func (a *Allocator) FailGolden(ctx context.Context, id string, from workspace.GoldenState, detail string) error {
 	return a.setGolden(ctx, id, from, workspace.GoldenFailed, boundDetail(detail))
+}
+
+// maxGoldenBuildOutput bounds what a golden keeps of what its unfit build said, as the ledger's
+// check holds it (migration 140).
+const maxGoldenBuildOutput = 8 << 10
+
+// FailGoldenWithOutput is FailGolden for a build unfit at its hold that said what it said,
+// keeping output beside the failure in the same transaction: the first kept, never replaced. It is
+// the build's guest's word, already made text and scrubbed by its caller, kept to its last
+// maxGoldenBuildOutput bytes, and nothing reads it but whoever is shown the golden's failure.
+func (a *Allocator) FailGoldenWithOutput(ctx context.Context, id string, from workspace.GoldenState, detail,
+	output string,
+) error {
+	return a.db.Tx(ctx, func(tx *sql.Tx) error {
+		q := state.WriteQueries(tx)
+
+		if err := setGoldenTx(ctx, q, a, id, from, workspace.GoldenFailed, boundDetail(detail)); err != nil {
+			return err
+		}
+
+		if output == "" {
+			return nil
+		}
+
+		for len(output) > maxGoldenBuildOutput {
+			_, size := utf8.DecodeRuneInString(output)
+			output = output[size:]
+		}
+
+		if err := q.InsertGoldenBuildOutput(ctx, ledgerdb.InsertGoldenBuildOutputParams{
+			GoldenID: id, Output: output, RecordedAt: ts(a.now()),
+		}); err != nil {
+			return fmt.Errorf("alloc: keep what golden %s's build said: %w", id, err)
+		}
+
+		return nil
+	})
+}
+
+// GoldenBuildOutput is what a golden's unfit build said and when it was kept, nothing for a
+// golden that kept none.
+func (a *Allocator) GoldenBuildOutput(ctx context.Context, id string) (string, string, error) {
+	var output, recordedAt string
+
+	err := a.db.View(ctx, func(tx querier) error {
+		rows, err := state.ReadQueries(tx).GetGoldenBuildOutput(ctx, id)
+		if err != nil {
+			return fmt.Errorf("alloc: read what golden %s's build said: %w", id, err)
+		}
+
+		if len(rows) > 0 {
+			output, recordedAt = rows[0].Output, rows[0].RecordedAt
+		}
+
+		return nil
+	})
+
+	return output, recordedAt, err
 }
 
 // RetireGolden stops new workspaces from starting from a golden. It removes nothing:

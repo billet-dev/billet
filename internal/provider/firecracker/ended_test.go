@@ -120,6 +120,12 @@ func TestListReportsEndedOnlyForAnExitedVMM(t *testing.T) {
 			if got := instances[0]; got.Ended != tc.want || got.Running {
 				t.Fatalf("listed %+v, want Ended %v and not Running", got, tc.want)
 			}
+
+			// AND THROUGH Find, which a workspace's controller asks (#1798): the same proof.
+			found, ok, err := h.p.Find(t.Context(), theInstance)
+			if err != nil || !ok || found.Ended != tc.want || found.Running {
+				t.Fatalf("found %+v, %t (%v), want Ended %v and not Running", found, ok, err, tc.want)
+			}
 		})
 	}
 }

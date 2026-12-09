@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/junioryono/billet/internal/config"
@@ -1278,6 +1279,11 @@ type WorkspaceResult struct {
 	// executing.
 	Found   bool `json:"found,omitempty"`
 	Running bool `json:"running,omitempty"`
+	// Ended, from VersionVMMEnded, says the instance found has ended, its process proved exited
+	// by its backend (provider.Instance.Ended, #1798), or, beside Aborted, that the suspend was
+	// refused because its VMM was proved ended (provider.ErrSuspendVMMEnded); false is not proof
+	// of anything.
+	Ended bool `json:"ended,omitempty"`
 	// Evidence is a capture's, and Generation a suspend's.
 	Evidence *SnapshotEvidence `json:"evidence,omitempty"`
 	// GoldenComponents, from VersionGoldenComponents, is a capture's: the image components
@@ -1581,6 +1587,64 @@ type GoldenHold struct {
 	// or the record itself was.
 	Refused           []string `json:"refused,omitempty"`
 	RefusedIncomplete bool     `json:"refused_incomplete,omitempty"`
+	// Output, from VersionBuildOutput, is what an unfit build said as it ran, as its guest
+	// answered it at its hold: the last MaxHoldOutput bytes of its transcript, text held to
+	// ValidOutput, the guest's own word, which nothing decides from.
+	Output string `json:"output,omitempty"`
+}
+
+// MaxHoldOutput bounds what golden_held carries of an unfit build's output: what its guest may
+// answer (guesthold.MaxOutput), as text.
+const MaxHoldOutput = 8 << 10
+
+// ValidOutput reports whether s is text an unfit build's output may be: valid UTF-8 within
+// MaxHoldOutput bytes, holding no control character but a newline and a tab, so nothing a
+// guest wrote moves a terminal it is shown on.
+func ValidOutput(s string) bool {
+	if len(s) > MaxHoldOutput || !utf8.ValidString(s) {
+		return false
+	}
+
+	for _, r := range s {
+		if outputControl(r) {
+			return false
+		}
+	}
+
+	return true
+}
+
+// outputControl reports whether r is a character an output may not hold: C0 but a newline and a
+// tab, DEL, C1, and the format characters (a bidirectional override, a zero width), which reorder
+// or hide what a line shows.
+func outputControl(r rune) bool {
+	return (r < 0x20 && r != '\n' && r != '\t') || (r >= 0x7f && r <= 0x9f) || unicode.Is(unicode.Cf, r)
+}
+
+// OutputText is raw, a guest's answer, as an unfit build's output may carry it: each byte that
+// is not valid UTF-8 and each control character ValidOutput refuses replaced by U+FFFD, and
+// then its last MaxHoldOutput bytes, cut at a character's start.
+func OutputText(raw []byte) string {
+	var b strings.Builder
+
+	for len(raw) > 0 {
+		r, size := utf8.DecodeRune(raw)
+		if outputControl(r) {
+			r = utf8.RuneError
+		}
+
+		b.WriteRune(r)
+		raw = raw[size:]
+	}
+
+	s := b.String()
+
+	for len(s) > MaxHoldOutput {
+		_, size := utf8.DecodeRuneInString(s)
+		s = s[size:]
+	}
+
+	return s
 }
 
 // MaxHoldRefused bounds the names golden_held says an unfit build's resolver refused: enough
@@ -1678,6 +1742,11 @@ func (h GoldenHold) Check() error {
 
 	if h.State != HoldUnfit && (len(h.Refused) > 0 || h.RefusedIncomplete) {
 		return errors.New("a golden build names what its resolver refused, and only an unfit one does")
+	}
+
+	// NOTHING OF IT IS QUOTED: the guest wrote it.
+	if h.Output != "" && (h.State != HoldUnfit || !ValidOutput(h.Output)) {
+		return errors.New("a golden build says what it said, and only an unfit one does, as text within its bound")
 	}
 
 	switch h.State {

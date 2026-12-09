@@ -15,6 +15,7 @@ import (
 var (
 	_ api.GoldenRequests                = (*edgeWorkspaces)(nil)
 	_ api.RepositoryGoldenRequestReader = (*edgeWorkspaces)(nil)
+	_ api.GoldenBuildOutputReader       = (*edgeWorkspaces)(nil)
 )
 
 // RequestGolden records a person's request for a repository's first golden once GitHub proves
@@ -51,6 +52,13 @@ func (e *edgeWorkspaces) GoldenRequestOf(ctx context.Context, id string, ownerID
 	r, err := e.req.GoldenRequestOfRequester(ctx, id, ownerID)
 
 	return r, goldenRequestRefusal(err, "")
+}
+
+// GoldenBuildOutput is what a person's own failed request's golden build said, once GitHub
+// proves again that they may write its repository.
+func (e *edgeWorkspaces) GoldenBuildOutput(ctx context.Context, owner api.WorkspaceOwner, r workspace.GoldenRequest,
+) (string, error) {
+	return e.req.GoldenBuildOutput(ctx, owner.ID, r)
 }
 
 // CancelGoldenRequest withdraws one of a person's own requests not yet decided.

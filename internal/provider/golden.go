@@ -357,6 +357,9 @@ type GoldenHold struct {
 	// Tokens is every token the backend recorded before it pushed one to the guest, taken or
 	// not: what a capture of the build must clear.
 	Tokens []PushedToken
+	// Output is what an unfit build's guest said its build said (guesthold.Output), at most
+	// guesthold.MaxOutput bytes as the guest wrote them: its own word, which decides nothing.
+	Output []byte
 }
 
 // ClearedToken is one token a capture clears (#518): by fingerprint, and whether the control
