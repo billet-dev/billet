@@ -248,7 +248,8 @@ func TestAWaitingResumesNoteIsItsOwnComputesAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if later, _ := a.Workspace(ctx, ws.ID); later.StartWaiting != "later" || later.StartWaitingSince != noted.StartWaitingSince {
+	if later, err := a.Workspace(ctx, ws.ID); err != nil || later.StartWaiting != "later" ||
+		later.StartWaitingSince != noted.StartWaitingSince {
 		t.Errorf("a later note recorded %q since %q, want its words since the first %q", later.StartWaiting,
 			later.StartWaitingSince, noted.StartWaitingSince)
 	}
@@ -271,7 +272,7 @@ func TestAWaitingResumesNoteIsItsOwnComputesAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if again, _ := a.Workspace(ctx, ws.ID); again.StartWaiting != noted.StartWaiting {
+	if again, err := a.Workspace(ctx, ws.ID); err != nil || again.StartWaiting != noted.StartWaiting {
 		t.Errorf("a note for another compute replaced it with %q", again.StartWaiting)
 	}
 }
