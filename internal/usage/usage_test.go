@@ -479,3 +479,97 @@ func TestALostReadKeepsTheLastMeasurement(t *testing.T) {
 		t.Error("a forgotten job was still summarised")
 	}
 }
+
+// THINNING KEEPS EVERY TOTAL AND EVERY GAP: at most the bound, the last point the
+// series' own, and an interval the sampler did not see carried by the point kept
+// after it; a series within the bound, or a bound of one, is as it was.
+func TestThinKeepsEveryTotalAndEveryGap(t *testing.T) {
+	points := make([]Point, 1000)
+	for i := range points {
+		points[i] = Point{OffsetMillis: int64(i) * 1000, CPUUsage: int64(i) * 7, DiskWrite: int64(i) * 11}
+	}
+	points[501].Gap = GapSlowRead
+
+	thin := Thin(points, 100)
+	if len(thin) > 100 || len(thin) < 50 {
+		t.Fatalf("%d points thinned to %d; want at most 100", len(points), len(thin))
+	}
+	if last := thin[len(thin)-1]; last != points[len(points)-1] {
+		t.Errorf("last = %+v; want the series' own last %+v", last, points[len(points)-1])
+	}
+	marked := 0
+	for _, p := range thin {
+		if p.Gap == GapSlowRead {
+			marked++
+		}
+		if p.Gap != GapNone && p.Gap != GapSlowRead {
+			t.Errorf("a point carries %v", p.Gap)
+		}
+	}
+	if marked != 1 {
+		t.Errorf("%d points carry the slow read; want one", marked)
+	}
+
+	if thin[0] != points[0] {
+		t.Errorf("first = %+v; want the series' own first", thin[0])
+	}
+	// THE GAP IS CARRIED BY THE FIRST POINT KEPT AT OR AFTER THE ONE IT WAS ON.
+	for i, p := range thin {
+		if p.OffsetMillis >= 501_000 {
+			if p.Gap != GapSlowRead || (i > 0 && thin[i-1].Gap != GapNone) {
+				t.Errorf("the slow read is on %+v, after %+v; want it on the first kept from 501 s", p, thin[i-1])
+			}
+
+			break
+		}
+	}
+
+	if got := Thin(points[:100], 100); len(got) != 100 || got[99] != points[99] {
+		t.Errorf("a series within the bound became %d points", len(got))
+	}
+	if got := Thin(points, 1); len(got) != len(points) {
+		t.Errorf("a bound of one thinned the series to %d points", len(got))
+	}
+
+	// TWO CAUSES THINNED INTO ONE POINT ARE SEVERAL.
+	two := append([]Point(nil), points...)
+	two[500].Gap, two[501].Gap = GapMissedTick, GapSlowRead
+	several := 0
+	for _, p := range Thin(two, 100) {
+		if p.Gap == GapSeveral {
+			several++
+		}
+	}
+	if several != 1 {
+		t.Errorf("%d points carry several causes; want the one both were thinned into", several)
+	}
+}
+
+// A SHORT SERIES IS SETTLED AS A LONG ONE IS: the interval a counter fell into
+// and the one after it, its catch-up, are marked, and two samples at one offset
+// are one, so none of them is drawn as usage.
+func TestThinSettlesAShortSeries(t *testing.T) {
+	points := []Point{{OffsetMillis: 0, CPUUsage: 500}, {OffsetMillis: 1000, CPUUsage: 100},
+		{OffsetMillis: 2000, CPUUsage: 900}, {OffsetMillis: 3000, CPUUsage: 1000},
+		{OffsetMillis: 3000, CPUUsage: 1100}, {OffsetMillis: 4000, CPUUsage: 1200}}
+
+	got := Thin(points, 720)
+	gaps := make([]GapCause, len(got))
+	for i, p := range got {
+		gaps[i] = p.Gap
+	}
+	want := []GapCause{GapNone, GapCounterFell, GapCounterFell, GapNone, GapNone}
+	if len(got) != len(want) {
+		t.Fatalf("%d points; want the two at 3 s collapsed into one, %d", len(got), len(want))
+	}
+	for i := range want {
+		if gaps[i] != want[i] {
+			t.Errorf("gaps = %v; want %v", gaps, want)
+
+			break
+		}
+	}
+	if got[3].CPUUsage != 1100 {
+		t.Errorf("the point at 3 s holds %d; want the later sample's 1100", got[3].CPUUsage)
+	}
+}

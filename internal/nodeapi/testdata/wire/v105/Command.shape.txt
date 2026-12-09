@@ -239,8 +239,6 @@ Command.workspace.branch string
 Command.workspace.generations tag omitempty
 Command.workspace.generations slice
 Command.workspace.generations[] string
-Command.workspace.keep_volume tag omitempty
-Command.workspace.keep_volume bool
 Command.workspace.store tag omitempty
 Command.workspace.store string
 Command.workspace.builders tag omitempty

@@ -127,7 +127,7 @@ func homesController(t *testing.T, renew time.Duration) (*workspacectl.Controlle
 	clock := &tokenClock{t: time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)}
 	homes := &fakeHomes{renew: renew, clock: clock}
 
-	ctl, a, wire, _, _ := controllerOnLedger(t, &config.WorkspacesConfig{GoldenImages: []string{"img"},
+	ctl, a, wire, _, _ := controllerOnLedger(t, &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
 		Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{}}}},
 		workspacectl.WithClock(clock.now), workspacectl.WithHomes(homes))
 
@@ -149,7 +149,7 @@ func createdWorkspace(t *testing.T, ctl *workspacectl.Controller, a *alloc.Alloc
 	ctx := t.Context()
 
 	g, b, err := a.RequestGoldenBuild(ctx, alloc.GoldenBuildRequest{
-		Scope: "acme/web", RepositoryID: 7777, Image: "img", VCPU: 2, Memory: 4 * config.GiB, RequestedBy: "test",
+		Scope: "acme/web", RepositoryID: 7777, Image: "img@g1", VCPU: 2, Memory: 4 * config.GiB, RequestedBy: "test",
 	})
 	if err != nil {
 		t.Fatalf("RequestGoldenBuild: %v", err)
@@ -397,7 +397,7 @@ func TestARenewalsRefusalQuotesNoCredential(t *testing.T) {
 func TestAStartWaitsWhenNothingMakesItsHome(t *testing.T) {
 	t.Parallel()
 
-	ctl, a, wire := controllerWith(t, &config.WorkspacesConfig{GoldenImages: []string{"img"},
+	ctl, a, wire := controllerWith(t, &config.WorkspacesConfig{GoldenImages: []string{"img@g1"},
 		Network: &config.WorkspaceNetwork{Egress: &config.TierEgress{Allow: []string{}}},
 		Homes:   &config.HomesConfig{Backend: config.HomesCephFS}})
 

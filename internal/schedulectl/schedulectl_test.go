@@ -23,7 +23,7 @@ import (
 const (
 	host        = "fc-1"
 	store       = "ceph:fsid/pool"
-	image       = "ubuntu-2404-x64@verified"
+	image       = "ubuntu-2404-x64@g20261206"
 	holder      = "incarnation-one"
 	deployment  = "deployment-under-test"
 	fingerprint = "sha256:fingerprint"

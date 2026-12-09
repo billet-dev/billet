@@ -27,7 +27,7 @@ import (
 const (
 	host        = "browser-host"
 	store       = "ceph:test-fsid/cache"
-	image       = "chrome@verified"
+	image       = "chrome@g20261206"
 	holder      = "incarnation-one"
 	fingerprint = "sha256:fingerprint"
 	deployment  = "deployment-under-test"

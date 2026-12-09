@@ -123,7 +123,7 @@ func (p *Provider) suspendLocked(ctx context.Context, req provider.SuspendReques
 		return provider.GenerationEvidence{}, err
 	}
 
-	if res.Workspace == nil || res.Browser != "" {
+	if !res.workspacesOwn() {
 		return provider.GenerationEvidence{}, fmt.Errorf("firecracker: %w: %w: %s", provider.ErrSuspendAborted,
 			provider.ErrNotWorkspace, req.Instance)
 	}

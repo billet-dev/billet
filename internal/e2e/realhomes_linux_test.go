@@ -407,7 +407,7 @@ func TestRealFirecrackerWorkspacesMountTheirOwnersHomesAndNoOneElses(t *testing.
 	})
 
 	waitUntilWithin(t, time.Minute, "the node's fingerprint", func() bool {
-		known, err := s.alloc.NodeFingerprints(t.Context(), golden.Image)
+		known, err := s.alloc.NodeFingerprints(t.Context(), golden.FingerprintKey())
 		if err != nil {
 			t.Fatalf("read fingerprints: %v", err)
 		}

@@ -733,6 +733,31 @@ type Golden struct {
 	Detail      string
 }
 
+// PinnedImage says the golden's image names one exact generation, `<name>@<generation>`,
+// which every golden of it was built from. An alias (`<name>@verified`, or a bare name)
+// moves as generations are published, so each golden of one was built from the generation
+// it named then, which only that golden's own record says.
+//
+// THE PROVIDER'S OWN RULE (firecracker's isAlias): whatever follows the first `@` names a
+// generation unless it is empty or `verified`.
+func (g *Golden) PinnedImage() bool {
+	_, generation, found := strings.Cut(g.Image, "@")
+
+	return found && generation != "" && generation != "verified"
+}
+
+// FingerprintKey is what hosts' fingerprints for the golden are recorded and read under: its
+// image where it is pinned, which every golden of it shares; else its image and its snapshot,
+// since a host's fingerprint for one golden of an alias is for the generation that golden's
+// record names, which another of the same alias may not (#1781).
+func (g *Golden) FingerprintKey() string {
+	if g.PinnedImage() {
+		return g.Image
+	}
+
+	return g.Image + "#" + g.Snapshot
+}
+
 // GenerationEvidence is what a suspend captured, which the resume carries back and
 // the node compares exactly. Every field is required.
 type GenerationEvidence struct {

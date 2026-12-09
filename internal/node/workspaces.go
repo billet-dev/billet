@@ -870,15 +870,34 @@ func (r *Runner) goldenReclaim(ctx context.Context, cmd nodeapi.WorkspaceCommand
 	return errors.Join(errs...)
 }
 
+// fingerprint answers this host's fingerprint for the command's image, or, where the command
+// names a golden (nodeapi.VersionGoldenFingerprint, #1781), for the exact generation that
+// golden's record names, never the image the command names.
 func (r *Runner) fingerprint(ctx context.Context, cmd nodeapi.WorkspaceCommand, out *nodeapi.WorkspaceResult) error {
-	fp, err := capability[provider.HostFingerprinter](r.provider, "fingerprint this host")
-	if err != nil {
-		return err
-	}
+	var got string
 
-	got, err := fp.Fingerprint(ctx, cmd.Image)
-	if err != nil {
-		return err
+	if cmd.Snapshot != "" {
+		fp, err := capability[provider.GoldenFingerprinter](r.provider, "fingerprint this host for a golden")
+		if err != nil {
+			return err
+		}
+
+		if err := r.goldenCall(cmd, out, func(want provider.SnapshotEvidence) error {
+			got, err = fp.GoldenFingerprint(ctx, cmd.Snapshot, want)
+
+			return err
+		}); err != nil {
+			return err
+		}
+	} else {
+		fp, err := capability[provider.HostFingerprinter](r.provider, "fingerprint this host")
+		if err != nil {
+			return err
+		}
+
+		if got, err = fp.Fingerprint(ctx, cmd.Image); err != nil {
+			return err
+		}
 	}
 
 	if got == "" {

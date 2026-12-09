@@ -10,6 +10,23 @@ import (
 	"database/sql"
 )
 
+const earliestJobStart = `-- name: EarliestJobStart :one
+SELECT CAST(COALESCE(MIN(started_at), '') AS TEXT) AS started_at
+  FROM job_history
+ WHERE started_at IS NOT NULL AND started_at <> ''
+`
+
+// The earliest start any job's history records, ” when it records none: the
+// statistics compare a window with the one before it only where the ledger was
+// recording then, since a deployment younger than that window saw none of its
+// jobs. Served by job_history_started_idx.
+func (q *Queries) EarliestJobStart(ctx context.Context) (string, error) {
+	row := q.db.QueryRowContext(ctx, earliestJobStart)
+	var started_at string
+	err := row.Scan(&started_at)
+	return started_at, err
+}
+
 const listJobDetailPage = `-- name: ListJobDetailPage :many
 SELECT h.lease_id, COALESCE(h.started_at, '') AS started_at,
        CAST(CASE WHEN s.lease_id IS NULL THEN 0 ELSE 1 END AS BIGINT) AS has_series,

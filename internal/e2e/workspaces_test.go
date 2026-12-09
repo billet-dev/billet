@@ -147,7 +147,7 @@ func buildGolden(t *testing.T, s *stack) workspace.Golden {
 
 	// AND ITS HOST'S FINGERPRINT, which a workspace of it is placed by.
 	waitUntil(t, "the node's fingerprint for "+got.Image, func() bool {
-		known, err := s.alloc.NodeFingerprints(t.Context(), got.Image)
+		known, err := s.alloc.NodeFingerprints(t.Context(), got.FingerprintKey())
 		if err != nil {
 			t.Fatalf("read fingerprints: %v", err)
 		}

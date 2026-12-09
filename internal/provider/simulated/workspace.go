@@ -31,6 +31,8 @@ type goldenRecord struct {
 	owner    string
 	evidence provider.SnapshotEvidence
 	shared   bool
+	// image is what its builder booted, which its fingerprint is for (#1781).
+	image string
 }
 
 // volumeRecord is a workspace's checkout volume. clone is what became of the clone its
@@ -127,6 +129,22 @@ func (p *Provider) Fingerprint(_ context.Context, image string) (string, error) 
 	return digest("simulated-host", image), nil
 }
 
+// GoldenFingerprint is this host's fingerprint for what the golden want names was built from
+// (#1781), as Fingerprint answers it for the image its builder booted.
+func (p *Provider) GoldenFingerprint(_ context.Context, snapshot string, want provider.SnapshotEvidence) (string,
+	error,
+) {
+	p.host.mu.Lock()
+	defer p.host.mu.Unlock()
+
+	g, err := p.golden(snapshot, want)
+	if err != nil {
+		return "", err
+	}
+
+	return digest("simulated-host", g.image), nil
+}
+
 // Capture publishes what a golden build's VMM would have captured, and answers its
 // evidence. Only a golden build of this deployment is captured.
 func (p *Provider) Capture(ctx context.Context, instance, snapshot, scope string) (provider.SnapshotEvidence, error) {
@@ -185,7 +203,7 @@ func (p *Provider) captureLocked(r *record, builder, snapshot, scope string) (pr
 		Memory:      digest("memory", builder, snapshot),
 	}
 
-	p.host.goldens[snapshot] = &goldenRecord{owner: p.owner, evidence: ev}
+	p.host.goldens[snapshot] = &goldenRecord{owner: p.owner, evidence: ev, image: r.image}
 
 	return ev, nil
 }
@@ -918,6 +936,7 @@ var (
 	_ provider.GoldenRemover         = (*Provider)(nil)
 	_ provider.GoldenReclaimer       = (*Provider)(nil)
 	_ provider.HostFingerprinter     = (*Provider)(nil)
+	_ provider.GoldenFingerprinter   = (*Provider)(nil)
 	_ provider.GoldenStore           = (*Provider)(nil)
 	_ provider.WorkspaceHost         = (*Provider)(nil)
 	_ provider.WorkspaceSuspender    = (*Provider)(nil)

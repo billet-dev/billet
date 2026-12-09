@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"log/slog"
+	"sync"
 
 	"github.com/junioryono/billet/deploy"
 	"github.com/junioryono/billet/internal/config"
@@ -74,5 +75,65 @@ func logGuestDisksRules(cfg *config.Config, log *slog.Logger, files []deploy.Gue
 				"/dev/disk links, LVM, md): its guest-disks rule is not this billet's", "rule", file.Name,
 				"file", path, "differences", differences, "remedy", deploy.GuestDisksRemedy(path))
 		}
+	}
+}
+
+// directLoopsVerdict is whether the node may hand guests direct-I/O loops over their roots,
+// and when not, which rule said so.
+type directLoopsVerdict struct {
+	ok          bool
+	rule, file  string
+	differences []string
+	err         error
+}
+
+// judgeDirectLoops: only while every guest-disks rule the host's udev reads is the one this
+// billet ships, whose loop line keeps a loop over a billet volume from blkid and LVM's and
+// md's activation. Anything else, could-not-tell included, is a no.
+func judgeDirectLoops(files []deploy.GuestDisksRuleFile) directLoopsVerdict {
+	for _, file := range files {
+		path, differences, err := deploy.JudgeGuestDisksRule(file)
+		if err != nil || len(differences) > 0 {
+			return directLoopsVerdict{rule: file.Name, file: path, differences: differences, err: err}
+		}
+	}
+
+	return directLoopsVerdict{ok: true}
+}
+
+// newDirectLoopsGate is the proof a node with direct_loops asks before each loop it makes
+// (thinroot's WithDirectLoops), judged afresh every time, so a rule removed or changed after
+// the node started stops the next loop. It says each change of its answer once: at error
+// level when guests are handed their volumes, at info level when loops are made again.
+func newDirectLoopsGate(log *slog.Logger, files func() []deploy.GuestDisksRuleFile) func() bool {
+	var mu sync.Mutex
+
+	said := 0 // 1 once a yes was said, 2 once a no was.
+
+	return func() bool {
+		v := judgeDirectLoops(files())
+
+		mu.Lock()
+		defer mu.Unlock()
+
+		state := 2
+		if v.ok {
+			state = 1
+		}
+		if state != said {
+			said = state
+			if v.ok {
+				log.Info("node.firecracker.root_pool.direct_loops is set and the host's guest-disks rules are " +
+					"the ones this billet ships, so its guests' roots are direct-I/O loops")
+			} else {
+				log.Error("node.firecracker.root_pool.direct_loops is set, and this node hands its guests their "+
+					"volumes instead of loops: the host's guest-disks rules are not proved the ones this billet ships, "+
+					"and a loop over a guest's root without them lets the host's LVM activate what the guest wrote",
+					"rule", v.rule, "file", v.file, "differences", v.differences, "error", v.err,
+					"remedy", deploy.GuestDisksRemedy(v.file))
+			}
+		}
+
+		return v.ok
 	}
 }

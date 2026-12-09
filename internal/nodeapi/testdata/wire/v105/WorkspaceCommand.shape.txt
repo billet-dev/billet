@@ -65,8 +65,6 @@ WorkspaceCommand.branch string
 WorkspaceCommand.generations tag omitempty
 WorkspaceCommand.generations slice
 WorkspaceCommand.generations[] string
-WorkspaceCommand.keep_volume tag omitempty
-WorkspaceCommand.keep_volume bool
 WorkspaceCommand.store tag omitempty
 WorkspaceCommand.store string
 WorkspaceCommand.builders tag omitempty

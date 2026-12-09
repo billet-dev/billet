@@ -188,7 +188,7 @@ const (
 	MinVersion = 12
 
 	// Version is the newest wire this build speaks, and the one it prefers.
-	Version = 105
+	Version = 106
 
 	// VersionNodeRelease is the version from which a registration names the
 	// node's release.
@@ -1377,6 +1377,18 @@ const (
 	// nothing again, as before. MinVersion does not move.
 	VersionSuspendAgentBusy = 104
 
+	// VersionGoldenFingerprint is the version from which a node_fingerprint command may name a
+	// golden (WorkspaceCommand.Snapshot and Golden, #1781): the node fingerprints the exact
+	// generation that golden's compatibility record names, its published copy here or the one its
+	// store shares, held to the evidence first, never the image the command names. What a golden
+	// of an alias image (`<name>@verified`) needs, since the alias moves and a host's fingerprint
+	// is for one generation's guest kernel.
+	//
+	// GATED BY THE PLANE: it asks a golden of an alias image only of a node at it, since a node
+	// below it would fingerprint the alias, which names no generation, and fail every pass. A
+	// pinned image is asked as before, of any node. MinVersion does not move.
+	VersionGoldenFingerprint = 105
+
 	// VersionDiscardKeepVolume is the version from which a workspace's discard may keep its
 	// checkout (WorkspaceCommand.KeepVolume, #1688): its generations named alone are
 	// discarded, a recovery's, before the workspace starts again on that checkout.
@@ -1385,7 +1397,7 @@ const (
 	// unread and discard the checkout the recovery keeps; the plane sends one only to a
 	// process at it (nodeplane's floor, and the controller's own check). MinVersion does not
 	// move.
-	VersionDiscardKeepVolume = 105
+	VersionDiscardKeepVolume = 106
 )
 
 // AbortedForAgent is an aborted suspend its guest refused because the coding agent did not end

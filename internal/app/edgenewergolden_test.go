@@ -19,10 +19,10 @@ func TestAShowSaysItsRepositorysNewerGolden(t *testing.T) {
 
 	own := func() workspace.Golden {
 		return publishedGolden(t, ctl, a, alloc.GoldenBuildRequest{Scope: "acme/web", RepositoryID: 7777,
-			Image: "img", VCPU: 2, Memory: 4 * config.GiB, RequestedBy: "test"})
+			Image: "img@g1", VCPU: 2, Memory: 4 * config.GiB, RequestedBy: "test"})
 	}
 
-	base := publishedGolden(t, ctl, a, alloc.GoldenBuildRequest{Kind: workspace.GoldenBase, Image: "img", VCPU: 2,
+	base := publishedGolden(t, ctl, a, alloc.GoldenBuildRequest{Kind: workspace.GoldenBase, Image: "img@g1", VCPU: 2,
 		Memory: 4 * config.GiB, RequestedBy: "test"})
 	first := own()
 

@@ -41,9 +41,10 @@ Each invariant below is one line here and stated in full, with the incident or m
 - **A fork is proved unique before it is released, never after (#938, 2026-12-01).**
 - **A guest's tap is made, down, on no bridge and named as its jail's, before its policy goes on its name; it is bridged only after, and its rules come off only on proof it is gone (#1308).**
 - **A workspace is a fork in a network namespace of its own, made before its VMM and unmade only after it (#510, `workspace.go`).**
+- **A tier's runner restored from a golden is a workspace's namespace without a workspace, and starts cold only on proof its fork was never released and is gone (#939, `runnerfork.go`).**
 - **A root disk on a thin pool is a volume over a per-node read-only origin clone, recorded before it is made and removed only once its table proves it the pool's (ADR-033).**
 - **A root pool's registry is bound to its pool, and an origin is released only in the store it was made in (#1496, #1503).**
-- **A guest's root on the pool may be a direct-I/O loop over its volume, found by the kernel's listing and let go before anything of the volume goes (#1498), and refused until the host excludes its loops from LVM and md (#1719).**
+- **A guest's root on the pool may be a direct-I/O loop over its volume, found by the kernel's listing and let go before anything of the volume goes (#1498), and made only while the host's guest-disks rules are proved the shipped ones (#1719).**
 - **What a guest writes is never read by the host's udev: no blkid, no /dev/disk link, no LVM or md activation (#1719).**
 - **An EBS cache volume is marked by its serial in `/var/lib/billet/node/guest-volumes` before EC2 is asked to attach it, and the mark goes only once a detach this store asked for is seen to finish (#1719).**
 - **A frame to a link-local MAC never reaches the bridge's prerouting hook, so no rule there sees it.**

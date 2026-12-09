@@ -102,6 +102,12 @@ type wireSettings struct {
 	resizer                nodeplane.Resizer
 	poolJoins              nodeplane.PoolJoins
 	logs                   nodeplane.LogIndexer
+	routes                 nodeplane.RouteObserver
+}
+
+// withRouteTimes has the operational wire tell routes how long each request took.
+func withRouteTimes(routes nodeplane.RouteObserver) wireOption {
+	return func(s *wireSettings) { s.routes = routes }
 }
 
 // withPoolJoins lets a pool's hosts join on their source's word (nodeplane.WithPoolJoins).
@@ -289,6 +295,7 @@ func ServeNodeWire(
 		Revocations: revocations,
 		Enrollments: enrollments,
 		CachePolicy: cachePolicy,
+		Routes:      limits.routes,
 		Resizer:     limits.resizer,
 		PoolJoins:   limits.poolJoins,
 		// A ROUTER IN FRONT OF THE LISTENERS IS EVERY ENROLLMENT'S PEER, so the peer

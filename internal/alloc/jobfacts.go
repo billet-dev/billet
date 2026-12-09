@@ -91,6 +91,30 @@ func (a *Allocator) JobFacts(ctx context.Context, from, until time.Time) ([]JobF
 	return a.jobFacts(ctx, from, until, jobWaitsLimit)
 }
 
+// EarliestJobStart is the earliest start any job's history records, and false when it
+// records none.
+func (a *Allocator) EarliestJobStart(ctx context.Context) (time.Time, bool, error) {
+	var earliest time.Time
+
+	err := a.db.View(ctx, func(q querier) error {
+		s, err := state.ReadQueries(q).EarliestJobStart(ctx)
+		if err != nil {
+			return fmt.Errorf("alloc: read the earliest job start: %w", err)
+		}
+		if s == "" {
+			return nil
+		}
+		// A STAMP THAT DOES NOT READ is could-not-tell, never a ledger that records nothing.
+		if earliest, err = time.Parse(time.RFC3339Nano, s); err != nil {
+			return fmt.Errorf("alloc: read the earliest job start %q: %w", s, err)
+		}
+
+		return nil
+	})
+
+	return earliest, err == nil && !earliest.IsZero(), err
+}
+
 func (a *Allocator) jobFacts(ctx context.Context, from, until time.Time, limit int) ([]JobFact, bool, error) {
 	var out []JobFact
 

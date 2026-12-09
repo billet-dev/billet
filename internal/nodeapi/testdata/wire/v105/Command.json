@@ -201,7 +201,6 @@
     "generations": [
       "Command.workspace.generations[0]"
     ],
-    "keep_volume": true,
     "store": "Command.workspace.store",
     "builders": [
       "Command.workspace.builders[0]"

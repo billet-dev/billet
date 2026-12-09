@@ -1732,7 +1732,12 @@ func (c *Controller) fingerprints(ctx context.Context) error {
 			}
 		}
 
-		known, err := c.alloc.NodeFingerprints(ctx, g.Image)
+		// A GOLDEN OF AN ALIAS IMAGE (`<name>@verified`) BY ITS OWN GENERATION (#1781): the alias
+		// moves, so each host is asked for the generation the golden's record names, under a key
+		// of its own, and only a host that can say it.
+		pinned, key := g.PinnedImage(), g.FingerprintKey()
+
+		known, err := c.alloc.NodeFingerprints(ctx, key)
 		if err != nil {
 			errs = append(errs, err)
 
@@ -1755,20 +1760,35 @@ func (c *Controller) fingerprints(ctx context.Context) error {
 				continue
 			}
 
+			// ONE THAT CAN READ THE GOLDEN'S RECORD: a node below the wire would fingerprint the
+			// alias, which names no generation, and one without the golden, where it is not shared,
+			// has no record to read.
+			if !pinned && (n.Wire < nodeapi.VersionGoldenFingerprint || !g.Shared && n.Name != g.Node) {
+				continue
+			}
+
 			target, ok := c.wire.WorkspaceTargetOf(n.Name)
 			if !ok {
 				continue
 			}
 
-			res, _, err := c.Ask(ctx, n.Name, nodeapi.CommandNodeFingerprint, nodeapi.WorkspaceCommand{Image: g.Image},
-				nodeplane.WorkspaceDispatch{Incarnation: target.Incarnation})
+			ask := nodeapi.WorkspaceCommand{Image: g.Image}
+			fence := nodeplane.WorkspaceDispatch{Incarnation: target.Incarnation}
+
+			// AND OF THE PROCESS THAT TAKES IT, not only the registration read above.
+			if !pinned {
+				ask.Snapshot, ask.Golden = g.Snapshot, goldenEvidence(*g)
+				fence.MinWire = nodeapi.VersionGoldenFingerprint
+			}
+
+			res, _, err := c.Ask(ctx, n.Name, nodeapi.CommandNodeFingerprint, ask, fence)
 			if err != nil || !res.OK {
 				errs = append(errs, fmt.Errorf("fingerprint %s for %s: %w", n.Name, g.Image, resultErr(res, err)))
 
 				continue
 			}
 
-			if err := c.alloc.RecordNodeFingerprint(ctx, n.Name, target.LedgerEpoch, g.Image,
+			if err := c.alloc.RecordNodeFingerprint(ctx, n.Name, target.LedgerEpoch, key,
 				res.Workspace.Fingerprint); err != nil {
 				errs = append(errs, err)
 			}
@@ -1813,6 +1833,12 @@ func (c *Controller) neededGoldens(ctx context.Context) ([]workspace.Golden, err
 		g, err := c.alloc.Golden(ctx, id)
 		if err != nil {
 			return nil, err
+		}
+
+		// NOT ONE REMOVED OR BEING REMOVED (#1781): nothing restores or resumes from it, since its
+		// computes and live generations hold its removal, and its record is gone or going.
+		if g.State == workspace.GoldenRemoving || g.State == workspace.GoldenRemoved {
+			continue
 		}
 
 		out = append(out, g)

@@ -2,15 +2,16 @@
 // cursor. Who may see which job is the API's: a job of a repository the person may not see is
 // never in a page, and a page the API could not read is said as could-not-tell, never as none.
 import { Link } from "expo-router";
-import { useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Pressable, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 
 import type { Api } from "../api/client";
 import { Refusal } from "../api/client";
-import { durationWords, refWords, runUrl, stateWord, when, windowOf, windows, workflowOf, type Job } from "../jobs/words";
+import { agoWords, durationWords, refWords, runUrl, shortDuration, when, windowOf, windows, workflowOf, type Job } from "../jobs/words";
 import { spanTop, WaitRunBar } from "../ui/charts";
-import { Body, Button, Choice, colors, Input, Loading, OutLink, Refused, Row, Screen, Title } from "../ui/kit";
+import { Body, Button, Chips, colors, Hint, Loading, OutLink, Refused, Screen, Title, ToolbarField } from "../ui/kit";
 import { useLoad } from "../ui/load";
+import { usePoll } from "../ui/poll";
 import { jobStatus, StatusMark, toneOf, type StatusKind } from "../ui/status";
 import { radius, space, type } from "../ui/theme";
 
@@ -40,9 +41,19 @@ interface Pages {
   jobs: Job[];
   cursor: string;
   short: boolean;
+  // window is what the first page was read over, which More reads further over.
+  window: { since: string; until: string };
 }
 
-export function JobsScreen({ api, ask, now = () => new Date() }: { api: Api; ask: Ask; now?: () => Date }) {
+// systemNow is the clock a list reads by when it is given none: one function, so a render never
+// makes a new one for the live read to restart on.
+const systemNow = () => new Date();
+
+export function JobsScreen({ api, ask, now = systemNow }: { api: Api; ask: Ask; now?: () => Date }) {
+  // THE CLOCK IN A REF: the live read takes it from here, so even a new clock each render never
+  // restarts the poll and lets a read start over one still unanswered.
+  const clock = useRef(now);
+  clock.current = now;
   const [draft, setDraft] = useState<Filters>(noFilters);
   const [asked, setAsked] = useState<{ filters: Filters; since: string; until: string }>(() => ({
     filters: noFilters,
@@ -56,30 +67,39 @@ export function JobsScreen({ api, ask, now = () => new Date() }: { api: Api; ask
   // earlier load (other filters, or a list read again) is dropped rather than appended to this one.
   const generation = useRef(0);
 
-  const query = (cursor: string) => ({
+  // THE WINDOW A PAGE IS READ OVER: the one asked for, moved on to now by each live read, so More
+  // reads further over the same window as the page it continues. Reset before the list's load
+  // runs on a new ask, since that load runs in an effect declared after this one.
+  const window = useRef({ since: asked.since, until: asked.until });
+  useEffect(() => {
+    window.current = { since: asked.since, until: asked.until };
+  }, [asked]);
+
+  const query = (cursor: string, over: { since: string; until: string }) => ({
     ...(asked.filters.repository ? { repository: asked.filters.repository } : {}),
     ...(asked.filters.workflow ? { workflow: asked.filters.workflow } : {}),
     ...(asked.filters.tier ? { tier: asked.filters.tier } : {}),
-    since: asked.since,
-    until: asked.until,
+    since: over.since,
+    until: over.until,
     limit: pageSize,
     ...(cursor ? { cursor } : {}),
   });
 
-  const [first, reload] = useLoad(async () => {
+  const [first, reload, refreshFirst] = useLoad(async () => {
     generation.current++;
     setMore(null);
     setMoreBusy(false);
     setMoreRefusal(null);
-    const page = await ask(api.GET("/api/v1/jobs", { params: { query: query("") } }));
+    const over = { ...window.current };
+    const page = await ask(api.GET("/api/v1/jobs", { params: { query: query("", over) } }));
 
-    return { jobs: page.jobs ?? [], cursor: page.next_cursor, short: (page.jobs ?? []).length < pageSize };
+    return { jobs: page.jobs ?? [], cursor: page.next_cursor, short: (page.jobs ?? []).length < pageSize, window: over };
   }, [asked]);
 
   // THE COUNTS OF THE LIST'S REPOSITORY, TIER AND DAYS, read beside it and never in its way: a
   // count that cannot be read is said under the filters, and the list is shown whatever became of
   // it. Their window ends when the control plane read it, up to a minute before the list's.
-  const [counts, recount] = useLoad(
+  const [counts, recount, refreshCounts] = useLoad(
     () =>
       ask(
         api.GET("/api/v1/jobs/counts", {
@@ -95,12 +115,39 @@ export function JobsScreen({ api, ask, now = () => new Date() }: { api: Api; ask
     [asked],
   );
 
-  const apply = () => {
-    const filters = { ...draft, repository: draft.repository.trim(), workflow: draft.workflow.trim(), tier: draft.tier.trim() };
+  // APPLIED AS IT IS GIVEN: a field when it is submitted or left, the days as they are pressed;
+  // filters the list already shows are not asked for again.
+  const applyFilters = (next: Filters) => {
+    const filters = { ...next, repository: next.repository.trim(), workflow: next.workflow.trim(), tier: next.tier.trim() };
+    if (
+      filters.repository === asked.filters.repository &&
+      filters.workflow === asked.filters.workflow &&
+      filters.tier === asked.filters.tier &&
+      filters.days === asked.filters.days
+    ) {
+      return;
+    }
     setAsked({ filters, ...windowOf(Number(filters.days), now()) });
   };
+  const apply = () => applyFilters(draft);
+  const filtered = asked.filters.repository !== "" || asked.filters.workflow !== "" || asked.filters.tier !== "";
 
   const pages: Pages | null = more ?? (first.state === "ok" ? first.value : null);
+
+  // LIVE WHILE IT SHOWS THE NEWEST PAGE ALONE: its first page read again every 30 s over the window
+  // moved on to now, and the counts every minute, as the control plane shares them; never a new read
+  // over one unanswered, never while the page is hidden, and not once More has read older pages,
+  // whose window the newest would no longer meet.
+  // NOR WHILE MORE IS READING, whose answer the newest page's read would drop.
+  const live = more === null && !moreBusy && first.state === "ok";
+  const refresh = useCallback(() => {
+    window.current = windowOf(Number(asked.filters.days), clock.current());
+
+    return refreshFirst();
+  }, [asked, refreshFirst]);
+  usePoll(live, refresh, livePeriod);
+  usePoll(counts.state === "ok", refreshCounts, countsPeriod);
+  const stale = first.state === "ok" ? first.stale : undefined;
 
   const loadMore = () => {
     if (!pages || pages.cursor === "") {
@@ -109,13 +156,13 @@ export function JobsScreen({ api, ask, now = () => new Date() }: { api: Api; ask
     const mine = generation.current;
     setMoreBusy(true);
     setMoreRefusal(null);
-    ask(api.GET("/api/v1/jobs", { params: { query: query(pages.cursor) } })).then(
+    ask(api.GET("/api/v1/jobs", { params: { query: query(pages.cursor, pages.window) } })).then(
       (page) => {
         if (mine !== generation.current) {
           return;
         }
         const jobs = page.jobs ?? [];
-        setMore({ jobs: [...pages.jobs, ...jobs], cursor: page.next_cursor, short: jobs.length < pageSize });
+        setMore({ jobs: [...pages.jobs, ...jobs], cursor: page.next_cursor, short: jobs.length < pageSize, window: pages.window });
         setMoreBusy(false);
       },
       (err: unknown) => {
@@ -132,55 +179,66 @@ export function JobsScreen({ api, ask, now = () => new Date() }: { api: Api; ask
     <Screen>
       <View style={styles.header}>
         <Title>Jobs</Title>
-        <Link href="/jobs/stats" style={styles.link}>
-          How long jobs waited and ran, by tier
-        </Link>
+        <View style={styles.headRight}>
+          {live && !stale ? (
+            <View style={styles.live}>
+              <View style={styles.liveDot} />
+              <Text style={styles.liveText}>Live</Text>
+              <Hint about="live" align="end">
+                The newest jobs are read again every 30 seconds while this page is shown, and the counts every minute. More stops it, since older pages would no longer meet the newest.
+              </Hint>
+            </View>
+          ) : null}
+          {live && stale ? (
+            <View style={styles.live}>
+              <View style={[styles.liveDot, styles.staleDot]} />
+              <Text style={[styles.liveText, styles.staleText]}>Not live</Text>
+              <Hint about="why it is not live" align="end">
+                {`The last read of the newest jobs failed, so what is shown is as it was; it is read again every 30 seconds. ${stale.message}`}
+              </Hint>
+            </View>
+          ) : null}
+          <Link href="/jobs/stats" style={styles.link}>
+            Statistics
+          </Link>
+        </View>
       </View>
-      <View style={styles.filters}>
-        <View style={styles.filterRow}>
-          <View style={styles.filter}>
-            <Input label="Repository" value={draft.repository} onChange={(v) => setDraft({ ...draft, repository: v })} placeholder="owner/name" />
-          </View>
-          <View style={[styles.filter, styles.wide]}>
-            <Input
-              label="Workflow"
-              value={draft.workflow}
-              onChange={(v) => setDraft({ ...draft, workflow: v })}
-              placeholder="owner/name/.github/workflows/ci.yml, @ref for one ref"
-            />
-          </View>
-          <View style={styles.filter}>
-            <Input label="Tier" value={draft.tier} onChange={(v) => setDraft({ ...draft, tier: v })} />
-          </View>
-        </View>
-        <View style={styles.filterRow}>
-          <Choice
-            label="Assigned in the last (days)"
-            options={windows}
-            chosen={[draft.days]}
-            onChoose={(days) => setDraft({ ...draft, days })}
-          />
-          <Row>
-            <Button title="Show" kind="primary" onPress={apply} />
-            <Button
-              title="Clear"
-              onPress={() => {
-                setDraft(noFilters);
-                setAsked({ filters: noFilters, ...windowOf(Number(noFilters.days), now()) });
-              }}
-            />
-          </Row>
-        </View>
+      <View style={styles.toolbar}>
+        <ToolbarField label="Repository" value={draft.repository} onChange={(v) => setDraft({ ...draft, repository: v })} onApply={apply} placeholder="owner/name" />
+        <ToolbarField label="Workflow" value={draft.workflow} onChange={(v) => setDraft({ ...draft, workflow: v })} onApply={apply} placeholder="workflow, @ref for one" width={240} />
+        <ToolbarField label="Tier" value={draft.tier} onChange={(v) => setDraft({ ...draft, tier: v })} onApply={apply} placeholder="tier" width={110} />
+        <Chips
+          label="Assigned in the last"
+          options={dayChoices}
+          chosen={draft.days}
+          onChoose={(days) => {
+            setDraft({ ...draft, days });
+            applyFilters({ ...draft, days });
+          }}
+        />
+        {filtered ? (
+          <Pressable
+            role="button"
+            onPress={() => {
+              // THE DAYS STAY: Clear clears what narrows the window, not the window.
+              setDraft({ ...noFilters, days: asked.filters.days });
+              applyFilters({ ...noFilters, days: asked.filters.days });
+            }}
+          >
+            <Text style={styles.link}>Clear</Text>
+          </Pressable>
+        ) : null}
+        <Hint about="the filters" align="end">
+          A repository is owner/name, compared without case. A workflow is owner/name/.github/workflows/file.yml, with @ref for one ref. A field applies when you press Enter or leave it; the days apply at once.
+        </Hint>
       </View>
 
-      {counts.state === "ok" ? (
-        <CountsStrip counts={counts.value} byWorkflow={asked.filters.workflow !== ""} />
-      ) : null}
-      {counts.state === "loading" ? <Text style={styles.detail}>Counting…</Text> : null}
+      {counts.state === "ok" ? <CountsStrip counts={counts.value} byWorkflow={asked.filters.workflow !== ""} /> : null}
+      {counts.state === "loading" ? <Text style={styles.muted}>Counting…</Text> : null}
       {counts.state === "refused" ? <Refused refusal={counts.refusal} retry={recount} /> : null}
       {first.state === "loading" ? <Loading /> : null}
       {first.state === "refused" ? <Refused refusal={first.refusal} retry={reload} /> : null}
-      {pages ? <JobListView pages={pages} view={view} onView={setView} /> : null}
+      {pages ? <JobListView pages={pages} view={view} onView={setView} now={now()} /> : null}
       {moreRefusal ? <Refused refusal={moreRefusal} retry={loadMore} /> : null}
       {pages && pages.cursor !== "" ? (
         <Button title={moreBusy ? "Reading…" : "More"} disabled={moreBusy} onPress={loadMore} />
@@ -189,22 +247,19 @@ export function JobsScreen({ api, ask, now = () => new Date() }: { api: Api; ask
   );
 }
 
+// livePeriod and countsPeriod are how often a live list reads its newest page and its counts.
+export const livePeriod = 30_000;
+export const countsPeriod = 60_000;
+
+// dayChoices are the windows a list is read over, as the chips say them.
+const dayChoices = [
+  { value: "1", title: "24h" },
+  { value: "7", title: "7d" },
+  { value: "30", title: "30d" },
+] as const;
+
 // countsWindow is the counts' window for the days the list was asked over.
 export const countsWindow: Record<(typeof windows)[number], string> = { "1": "24h", "7": "7d", "30": "30d" };
-
-// spanWords is a counts' window in words, from the window the answer says it counted.
-export function spanWords(window: string): string {
-  switch (window) {
-    case "24h":
-      return "the last day";
-    case "7d":
-      return "the last 7 days";
-    case "30d":
-      return "the last 30 days";
-    default:
-      return `a window of ${window}`;
-  }
-}
 
 // countOrder is the order a count's kinds are said in: what needs a look first.
 const countOrder: StatusKind[] = ["failed", "running", "waiting", "ok", "cancelled", "ended", "unknown"];
@@ -226,28 +281,28 @@ export function countsByKind(c: Counts): [StatusKind, number][] {
 
 function CountsStrip({ counts, byWorkflow }: { counts: Counts; byWorkflow: boolean }) {
   const kinds = countsByKind(counts);
-  const span = spanWords(counts.window);
 
   return (
-    <View style={styles.countsStrip}>
-      <View style={styles.countsLine}>
-        <Text style={styles.countsTotal}>
-          {`${counts.partial ? "At least " : ""}${counts.jobs} ${counts.jobs === 1 ? "job" : "jobs"} assigned in ${span}`}
-        </Text>
-        {kinds.map(([k, n]) => (
-          <View key={k} style={styles.count}>
-            <StatusMark kind={k} />
-            <Text style={styles.detail}>{`${n} ${countWords[k]}`}</Text>
-          </View>
-        ))}
-      </View>
-      <Text style={styles.detail}>
-        {`Counted as of ${when(counts.until)}, shared for a minute.`}
-        {counts.partial ? " The window held more jobs than one count reads, so each is at least what it says." : ""}
-        {byWorkflow ? " Counts are of every workflow; the list below is narrowed to one." : ""}
-      </Text>
+    <View style={styles.countsLine}>
+      <Text style={styles.countsTotal}>{`${counts.partial ? "At least " : ""}${counts.jobs} ${counts.jobs === 1 ? "job" : "jobs"}`}</Text>
+      <Text style={styles.muted}>{windowWords(counts.window)}</Text>
+      {kinds.map(([k, n]) => (
+        <View key={k} style={styles.count}>
+          <StatusMark kind={k} />
+          <Text style={styles.countText}>{`${n} ${countWords[k]}`}</Text>
+        </View>
+      ))}
+      {byWorkflow ? <Text style={styles.muted}>all workflows</Text> : null}
+      <Hint about="the counts" align="end">
+        {`The jobs you may see that were assigned in the window, counted as of ${when(counts.until)} and shared by everyone for a minute.${counts.partial ? " The window held more jobs than one count reads, so each count is at least what it says." : ""}${byWorkflow ? " The counts are of every workflow; the list below is narrowed to one." : ""}`}
+      </Hint>
     </View>
   );
+}
+
+// windowWords is a counts' window as a chip says it: 24h, 7d or 30d.
+export function windowWords(window: string): string {
+  return `in ${window}`;
 }
 
 // stackFrom is the narrowest list a row is laid out across rather than stacked in.
@@ -309,10 +364,13 @@ export function runsOf(jobs: Job[]): Run[] {
   return out;
 }
 
-const views = ["Jobs", "By run"] as const;
-type ListView = (typeof views)[number];
+const views = [
+  { value: "Jobs", title: "Jobs" },
+  { value: "By run", title: "By run" },
+] as const;
+type ListView = (typeof views)[number]["value"];
 
-function JobListView({ pages, view, onView }: { pages: Pages; view: ListView; onView: (v: ListView) => void }) {
+function JobListView({ pages, view, onView, now }: { pages: Pages; view: ListView; onView: (v: ListView) => void; now: Date }) {
   const { width } = useWindowDimensions();
   const stacked = width < stackFrom;
   // ONE SCALE FOR EVERY BAR LOADED, so a long wait stands out against its neighbours.
@@ -320,63 +378,44 @@ function JobListView({ pages, view, onView }: { pages: Pages; view: ListView; on
 
   return (
     <View style={styles.list}>
-      {pages.jobs.length === 0 && pages.cursor === "" ? (
-        <Body muted>No job you may see was assigned in this window.</Body>
-      ) : null}
+      {pages.jobs.length === 0 && pages.cursor === "" ? <Body muted>No jobs you may see in this window.</Body> : null}
       {pages.jobs.length > 0 ? (
-        <View style={styles.toolbar}>
-          <Choice label="View" options={views} chosen={[view]} onChoose={(v) => onView(v as ListView)} />
+        <View style={styles.listBar}>
+          <Chips label="View" options={views} chosen={view} onChoose={(v) => onView(v as ListView)} />
+          {view === "By run" ? (
+            <Hint about="the runs">
+              Grouped from the jobs loaded here, one group a run attempt, and those whose attempt GitHub's record has not given yet apart. More loads further jobs into their runs.
+            </Hint>
+          ) : null}
           <Legend top={top} />
         </View>
       ) : null}
       {view === "Jobs" ? (
         <View style={styles.table}>
+          {stacked ? null : <HeaderRow />}
           {pages.jobs.map((job) => (
-            <JobRow key={job.lease} job={job} top={top} stacked={stacked} />
+            <JobRow key={job.lease} job={job} top={top} stacked={stacked} now={now} />
           ))}
         </View>
       ) : (
-        <>
-          {pages.jobs.length > 0 ? (
-            <Body muted>
-              Grouped from the jobs loaded here, each run attempt once, and those whose attempt GitHub's record has not given yet apart; More loads further jobs into their runs.
-            </Body>
-          ) : null}
-          {runsOf(pages.jobs).map((run) => (
-            <RunGroup key={run.key} run={run} top={top} stacked={stacked} />
-          ))}
-        </>
+        runsOf(pages.jobs).map((run) => <RunGroup key={run.key} run={run} top={top} stacked={stacked} now={now} />)
       )}
-      {pages.short && pages.cursor !== "" ? (
-        <Body muted>The control plane stopped looking before this page was full, so there may be more.</Body>
-      ) : null}
+      {pages.short && pages.cursor !== "" ? <Body muted>More may exist: the control plane stopped before this page filled.</Body> : null}
     </View>
   );
 }
 
 function Legend({ top }: { top: number }) {
-  const swatch = (parts: { tone: string; tall: boolean }[], word: string) => (
-    <View style={styles.legendItem}>
-      <svg width={12 * parts.length - 2} height={8} viewBox={`0 0 ${12 * parts.length - 2} 8`} aria-hidden>
-        {parts.map((p, i) => (
-          <rect key={i} x={i * 12} y={p.tall ? 0.5 : 2} width={10} height={p.tall ? 7 : 4} style={{ fill: p.tone }} />
-        ))}
-      </svg>
-      <Text style={styles.muted}>{word}</Text>
-    </View>
-  );
-
   return (
     <View style={styles.legend}>
-      {swatch([{ tone: colors.warn, tall: false }], "waited")}
-      {swatch(
-        [
-          { tone: colors.ok, tall: true },
-          { tone: colors.bad, tall: true },
-        ],
-        "ran, in its state's colour",
-      )}
-      {top > 0 ? <Text style={styles.muted}>{`bars to ${durationWords(top)}, the longest loaded`}</Text> : null}
+      <View style={[styles.swatch, styles.swatchWait]} />
+      <Text style={styles.muted}>wait</Text>
+      <View style={[styles.swatch, styles.swatchRun]} />
+      <Text style={styles.muted}>run</Text>
+      {top > 0 ? <Text style={styles.mono}>{`scale ${shortDuration(top)}`}</Text> : null}
+      <Hint about="the bars" align="end">
+        {`Each bar is the job's wait, then its run in its state's colour, on one scale for every job loaded${top > 0 ? `: the longest loaded wait and run together, ${durationWords(top)}` : ""}. A wait or run not recorded draws no bar.`}
+      </Hint>
     </View>
   );
 }
@@ -386,46 +425,117 @@ export function shortSha(sha: string | undefined): string {
   return (sha ?? "").slice(0, 7);
 }
 
-function JobRow({ job, top, stacked }: { job: Job; top: number; stacked: boolean }) {
+// commitWords is a commit and its branch as a row says them, the short commit first, so a long
+// branch is what a narrow column cuts, never the commit.
+export function commitWords(sha: string | undefined, branch: string | undefined): string {
+  return [shortSha(sha), branch ?? ""].filter((w) => w !== "").join(" · ");
+}
+
+// stateShort is a job's state as its row says it: GitHub's result once there is one, else where it
+// is, in one word.
+export function stateShort(job: Job): string {
+  if (job.result) {
+    return job.result;
+  }
+  switch (job.state) {
+    case "waiting":
+      return "waiting";
+    case "running":
+      return "running";
+    case "ended":
+      return "no result";
+    default:
+      return job.state;
+  }
+}
+
+function HeaderRow() {
+  return (
+    <View style={[styles.row, styles.headerRow]}>
+      <Text style={[styles.head, styles.cellName]}>Job</Text>
+      <Text style={[styles.head, styles.cellRepo]}>Repository</Text>
+      <Text style={[styles.head, styles.cellCommit]}>Commit</Text>
+      <Text style={[styles.head, styles.cellBar]}> </Text>
+      <Text style={[styles.head, styles.cellNum]}>Wait</Text>
+      <Text style={[styles.head, styles.cellNum]}>Run</Text>
+      <Text style={[styles.head, styles.cellState]}>State</Text>
+      <Text style={[styles.head, styles.cellAgo]}>Ago</Text>
+    </View>
+  );
+}
+
+function JobRow({ job, top, stacked, now }: { job: Job; top: number; stacked: boolean; now: Date }) {
   const workflow = workflowOf(job.workflow_ref);
   const kind: StatusKind = jobStatus(job.state, job.result);
-  const where = [job.head_branch, shortSha(job.head_sha)].filter((w) => w !== "").join(" · ");
-  const state = (
-    <Text style={[styles.state, { color: toneOf(kind) }]}>
-      {stateWord(job.state)}
-      {job.result ? ` · ${job.result}` : ""}
-    </Text>
-  );
+  const where = commitWords(job.head_sha, job.head_branch);
+  const name = job.job_name || "(no name recorded)";
+  const file = workflow.file ? `${workflow.file}${workflow.ref ? ` @ ${refWords(workflow.ref)}` : ""}` : "";
+  const ago = agoWords(job.queued_at, now);
+  const label = [
+    name,
+    stateShort(job),
+    job.repository,
+    where,
+    `tier ${job.tier}`,
+    `wait ${shortDuration(job.wait_ms)}`,
+    `run ${shortDuration(job.run_ms)}`,
+    ago === "" ? "" : ago === "now" ? "assigned now" : `assigned ${ago} ago`,
+  ]
+    .filter((w) => w !== "")
+    .join(", ");
 
   return (
     <Link href={{ pathname: "/jobs/[lease]", params: { lease: job.lease } }} asChild>
-      <Pressable role="link" style={StyleSheet.flatten([styles.row, stacked ? styles.rowStacked : null])}>
-        <View style={StyleSheet.flatten([styles.cellName, stacked ? styles.cellStacked : null])}>
-          <View style={styles.nameLine}>
-            <StatusMark kind={kind} />
-            <Text style={styles.name}>{job.job_name || "(no name recorded)"}</Text>
-            {stacked ? <View style={styles.stateBeside}>{state}</View> : null}
-          </View>
-          <Text style={styles.detail}>
-            {workflow.file || "(no workflow recorded)"}
-            {workflow.ref ? ` @ ${refWords(workflow.ref)}` : ""}
-          </Text>
-        </View>
-        <View style={StyleSheet.flatten([styles.cellWhere, stacked ? styles.cellStacked : null])}>
-          <Text style={styles.repo}>{job.repository || "(no repository recorded)"}</Text>
-          {where ? <Text style={styles.mono}>{where}</Text> : null}
-        </View>
-        <View style={StyleSheet.flatten([styles.cellTime, stacked ? styles.cellStacked : null])}>
-          <WaitRunBar wait={job.wait_ms} run={job.run_ms} top={top} tone={toneOf(kind)} />
-          <Text style={styles.detail}>{`tier ${job.tier} · waited ${durationWords(job.wait_ms)} · ran ${durationWords(job.run_ms)}`}</Text>
-        </View>
-        {stacked ? null : <View style={styles.cellState}>{state}</View>}
+      <Pressable role="link" aria-label={label} style={StyleSheet.flatten([styles.row, stacked ? styles.rowStacked : null])}>
+        {stacked ? (
+          <>
+            <View style={styles.line}>
+              <StatusMark kind={kind} />
+              <Text numberOfLines={1} style={[styles.name, styles.grow]}>
+                {name}
+              </Text>
+              <Text style={[styles.stateText, { color: toneOf(kind) }]}>{stateShort(job)}</Text>
+            </View>
+            <Text numberOfLines={1} style={styles.muted}>
+              {[file, job.repository || "(no repository recorded)", where, `tier ${job.tier}`].filter((w) => w !== "").join(" · ")}
+            </Text>
+            <WaitRunBar wait={job.wait_ms} run={job.run_ms} top={top} tone={toneOf(kind)} />
+            <Text style={styles.mono}>{`wait ${shortDuration(job.wait_ms)} · run ${shortDuration(job.run_ms)}${ago === "" ? "" : ago === "now" ? " · now" : ` · ${ago} ago`}`}</Text>
+          </>
+        ) : (
+          <>
+            <View style={[styles.cellName, styles.line]}>
+              <StatusMark kind={kind} />
+              <Text numberOfLines={1} style={[styles.name, styles.nameHeld]}>
+                {name}
+              </Text>
+              <Text numberOfLines={1} style={[styles.muted, styles.shrink]}>
+                {[file, `tier ${job.tier}`].filter((w) => w !== "").join(" · ")}
+              </Text>
+            </View>
+            <Text numberOfLines={1} style={[styles.repo, styles.cellRepo]}>
+              {job.repository || "(no repository recorded)"}
+            </Text>
+            <Text numberOfLines={1} style={[styles.mono, styles.cellCommit]}>
+              {where}
+            </Text>
+            <View style={styles.cellBar}>
+              <WaitRunBar wait={job.wait_ms} run={job.run_ms} top={top} tone={toneOf(kind)} />
+            </View>
+            <Text style={[styles.monoNum, styles.cellNum]}>{shortDuration(job.wait_ms)}</Text>
+            <Text style={[styles.monoNum, styles.cellNum]}>{shortDuration(job.run_ms)}</Text>
+            <Text numberOfLines={1} style={[styles.stateText, styles.cellState, { color: toneOf(kind) }]}>
+              {stateShort(job)}
+            </Text>
+            <Text style={[styles.monoNum, styles.cellAgo]}>{ago}</Text>
+          </>
+        )}
       </Pressable>
     </Link>
   );
 }
 
-function RunGroup({ run, top, stacked }: { run: Run; top: number; stacked: boolean }) {
+function RunGroup({ run, top, stacked, now }: { run: Run; top: number; stacked: boolean; now: Date }) {
   const first = run.jobs[0]!;
   const workflow = workflowOf(first.workflow_ref);
   // THE FIRST JOB THAT HAS EACH, since a run's newest job may not have GitHub's record yet.
@@ -437,31 +547,26 @@ function RunGroup({ run, top, stacked }: { run: Run; top: number; stacked: boole
     const k = jobStatus(job.state, job.result);
     counts.set(k, (counts.get(k) ?? 0) + 1);
   }
-  const where = [branch, shortSha(sha)].filter((w) => w !== "").join(" · ");
+  const where = commitWords(sha, branch);
 
   return (
     <View style={styles.group}>
       <View style={styles.groupHead}>
-        <View style={styles.groupTitle}>
-          <Text style={styles.name}>{run.run > 0 ? workflow.file || "(no workflow recorded)" : "No run recorded"}</Text>
-          <Text style={styles.detail}>
-            {run.repository || "(no repository recorded)"}
-            {where ? ` · ${where}` : ""}
-          </Text>
-        </View>
+        <Text style={styles.name}>{run.run > 0 ? workflow.file || "(no workflow recorded)" : "No run recorded"}</Text>
+        <Text style={styles.muted}>{[run.repository || "(no repository recorded)", where].filter((w) => w !== "").join(" · ")}</Text>
         <View style={styles.counts}>
           {[...counts.entries()].map(([k, n]) => (
             <View key={k} style={styles.count}>
               <StatusMark kind={k} />
-              <Text style={styles.detail}>{`${n} ${countWords[k]}`}</Text>
+              <Text style={styles.countText}>{`${n} ${countWords[k]}`}</Text>
             </View>
           ))}
-          {url ? <OutLink href={url}>{runWords(run.run, run.attempt)}</OutLink> : null}
         </View>
+        {url ? <OutLink href={url}>{runWords(run.run, run.attempt)}</OutLink> : null}
       </View>
       <View style={styles.table}>
         {run.jobs.map((job) => (
-          <JobRow key={job.lease} job={job} top={top} stacked={stacked} />
+          <JobRow key={job.lease} job={job} top={top} stacked={stacked} now={now} />
         ))}
       </View>
     </View>
@@ -469,56 +574,62 @@ function RunGroup({ run, top, stacked }: { run: Run; top: number; stacked: boole
 }
 
 const styles = StyleSheet.create({
-  header: { flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", alignItems: "baseline", gap: space.s },
-  link: { fontSize: type.body, color: colors.accent, textDecorationLine: "underline" },
-  filters: {
-    gap: space.m,
-    padding: space.m,
-    borderWidth: 1,
-    borderColor: colors.line,
-    borderRadius: radius,
-    backgroundColor: colors.panel,
-  },
-  filterRow: { flexDirection: "row", flexWrap: "wrap", gap: space.m, alignItems: "flex-end", justifyContent: "space-between" },
-  filter: { flexGrow: 1, flexBasis: 180, minWidth: 160 },
-  wide: { flexGrow: 2, flexBasis: 320 },
+  // STACKED SO A HINT OPENS OVER WHAT FOLLOWS IT: each later row of the screen lower.
+  header: { flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: space.s, zIndex: 4 },
+  headRight: { flexDirection: "row", alignItems: "center", gap: space.l },
+  live: { flexDirection: "row", alignItems: "center", gap: 6 },
+  liveDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: colors.ok },
+  liveText: { fontSize: type.small, fontWeight: "600", color: colors.ok },
+  staleDot: { backgroundColor: colors.warn },
+  staleText: { color: colors.warn },
+  link: { fontSize: 13, color: colors.accent },
+  toolbar: { flexDirection: "row", flexWrap: "wrap", gap: space.s, alignItems: "center", zIndex: 3 },
   list: { gap: space.m },
-  toolbar: { flexDirection: "row", flexWrap: "wrap", gap: space.m, alignItems: "flex-end", justifyContent: "space-between" },
-  legend: { flexDirection: "row", flexWrap: "wrap", gap: space.m, alignItems: "center", flexShrink: 1 },
-  legendItem: { flexDirection: "row", gap: 6, alignItems: "center" },
+  listBar: { flexDirection: "row", flexWrap: "wrap", gap: space.m, alignItems: "center", justifyContent: "space-between", zIndex: 1 },
+  legend: { flexDirection: "row", flexWrap: "wrap", gap: 6, alignItems: "center" },
+  swatch: { width: 10, height: 6, borderRadius: 1 },
+  swatchWait: { backgroundColor: colors.warn },
+  swatchRun: { backgroundColor: colors.text2 },
   table: { borderWidth: 1, borderColor: colors.line, borderRadius: radius, overflow: "hidden", backgroundColor: colors.raise },
   row: {
     flexDirection: "row",
     alignItems: "center",
-    gap: space.l,
-    paddingVertical: 10,
+    gap: space.m,
+    minHeight: 34,
+    paddingVertical: 5,
     paddingHorizontal: space.m,
     borderTopWidth: 1,
     borderTopColor: colors.line,
     marginTop: -1,
   },
-  rowStacked: { flexDirection: "column", alignItems: "stretch", gap: 6 },
-  // LONGHANDS ONLY, never flex: a stacked row's cells override them, and a shorthand beside its
-  // longhands in one inline style is left behind when the row widens again.
-  cellName: { flexGrow: 3, flexShrink: 1, flexBasis: 0, minWidth: 0, gap: 2 },
-  nameLine: { flexDirection: "row", alignItems: "center", gap: space.s },
-  cellWhere: { flexGrow: 2, flexShrink: 1, flexBasis: 0, minWidth: 0, gap: 2 },
-  cellTime: { flexGrow: 3, flexShrink: 1, flexBasis: 0, minWidth: 0, gap: 2 },
-  cellState: { flex: 1.4, minWidth: 0, alignItems: "flex-end" },
-  stateBeside: { flex: 1, alignItems: "flex-end" },
-  cellStacked: { flexGrow: 0, flexShrink: 0, flexBasis: "auto" },
-  name: { fontSize: type.body, fontWeight: "600", color: colors.text },
+  headerRow: { minHeight: 28, backgroundColor: colors.panel },
+  head: { fontSize: 11, fontWeight: "600", color: colors.muted, letterSpacing: 0.4, textTransform: "uppercase" },
+  rowStacked: { flexDirection: "column", alignItems: "stretch", gap: 4, paddingVertical: 8 },
+  line: { flexDirection: "row", alignItems: "center", gap: space.s, minWidth: 0 },
+  grow: { flexGrow: 1, flexShrink: 1 },
+  shrink: { flexShrink: 1 },
+  // A JOB'S NAME KEEPS ITS WIDTH, up to most of its cell: what beside it gives way first.
+  nameHeld: { flexShrink: 0, maxWidth: "60%" },
+  // LONGHANDS ONLY, never flex: a shorthand beside its longhands in one inline style is left behind
+  // when a row's layout changes.
+  cellName: { flexGrow: 4, flexShrink: 1, flexBasis: 0, minWidth: 0 },
+  cellRepo: { flexGrow: 2, flexShrink: 1, flexBasis: 0, minWidth: 0 },
+  cellCommit: { flexGrow: 2, flexShrink: 1, flexBasis: 0, minWidth: 0 },
+  cellBar: { width: 96, flexShrink: 0 },
+  cellNum: { width: 58, flexShrink: 0, textAlign: "right" },
+  cellState: { width: 84, flexShrink: 0 },
+  cellAgo: { width: 36, flexShrink: 0, textAlign: "right" },
+  name: { fontSize: 13, fontWeight: "600", color: colors.text },
   repo: { fontSize: 13, color: colors.text2 },
   mono: { fontSize: type.small, color: colors.muted, fontFamily: type.mono },
-  state: { fontSize: 13, fontWeight: "500", textAlign: "right" },
-  detail: { fontSize: type.small, color: colors.muted },
+  monoNum: { fontSize: type.small, color: colors.text2, fontFamily: type.mono },
+  stateText: { fontSize: type.small, fontWeight: "600" },
   muted: { fontSize: type.small, color: colors.muted },
   group: { gap: space.s },
-  groupHead: { flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", alignItems: "flex-end", gap: space.s },
-  groupTitle: { gap: 2 },
+  groupHead: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.m },
   counts: { flexDirection: "row", flexWrap: "wrap", gap: space.m, alignItems: "center" },
   count: { flexDirection: "row", gap: 4, alignItems: "center" },
-  countsStrip: { gap: 4 },
-  countsLine: { flexDirection: "row", flexWrap: "wrap", gap: space.m, alignItems: "center" },
-  countsTotal: { fontSize: type.body, fontWeight: "600", color: colors.text },
+  countText: { fontSize: type.small, color: colors.text2 },
+  countsLine: { flexDirection: "row", flexWrap: "wrap", gap: space.m, alignItems: "center", zIndex: 2 },
+  countsTotal: { fontSize: type.body, fontWeight: "700", color: colors.text },
 });
