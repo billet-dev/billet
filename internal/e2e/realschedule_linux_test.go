@@ -567,7 +567,7 @@ func TestRealFirecrackerAScheduledRunOpensAPullRequest(t *testing.T) {
 		return
 	}
 
-	realScheduledRun(t, env, false)
+	realScheduledRun(t, env, false, false)
 }
 
 // A SCHEDULED RUN PUBLISHES WHAT ITS CHECKOUT HOLDS, REHEARSED WITH NOBODY SIGNED IN (#1321): the
@@ -583,13 +583,30 @@ func TestRealFirecrackerAScheduledRunPublishesWhatItsCheckoutHolds(t *testing.T)
 		return
 	}
 
-	realScheduledRun(t, env, true)
+	realScheduledRun(t, env, true, false)
+}
+
+// A SCHEDULE FIRES AT ITS PLANNED SLOT, A PAUSED ONE FIRES NOTHING, AND A SLOT FALLING WHILE ITS
+// SCHEDULE'S RUN IS OPEN IS SKIPPED (#1749), on a real host with nobody signed in. Three schedules
+// share a rule at the next half hour: the first is fired by the schedule controller at that slot,
+// never by RunNow, and its run starts its workspace with its prompt; the second is paused, and
+// fires nothing; the third is fired by its owner's hand before the slot, so its slot falls while
+// that run is open and is recorded skipped for the overlap, with no workspace of its own. That a
+// run ends in the pull request billet opens is #1321's Run 4, which RunNow fired; this proves the
+// slots. It waits up to half an hour for its slot, and needs what the rehearsal above needs.
+func TestRealFirecrackerASchedulesSlotsFireAsPlanned(t *testing.T) {
+	env, ok := requireRealWorkspaceHost(t)
+	if !ok {
+		return
+	}
+
+	realScheduledRun(t, env, true, true)
 }
 
 // realScheduledRun is a scheduled run on a real host, its agent's part played by the owner's
 // signed-in Claude Code, or, rehearsed, from the guest's terminal, inside the sandbox its test
-// entered.
-func realScheduledRun(t *testing.T, env realWorkspaceHost, rehearse bool) {
+// entered; or, with slots, three schedules' slots fired by the schedule controller.
+func realScheduledRun(t *testing.T, env realWorkspaceHost, rehearse, slots bool) {
 	t.Helper()
 
 	homes := requireRealHomes(t)
@@ -834,6 +851,12 @@ func realScheduledRun(t *testing.T, env realWorkspaceHost, rehearse bool) {
 		"whose only line is %s, and commit it. Do not push and do not open a pull request: that is done for you "+
 		"once you finish. When the commit is made, stop.", branch, nonce, nonce)
 
+	if slots {
+		realScheduleSlots(t, s, live, owner, prompt, nonce, &computes, &volumes, given, homeOwner)
+
+		return
+	}
+
 	sched, err := s.alloc.CreateSchedule(t.Context(), alloc.ScheduleRequest{
 		Owner: live.Writer, Organisation: live.Organisation, OwnerID: owner.User, OrganisationID: owner.Organisation,
 		Repository: live.Repository, RepositoryID: owner.Repository, Name: "nightly", Prompt: prompt,
@@ -984,5 +1007,194 @@ func realScheduledRun(t *testing.T, env realWorkspaceHost, rehearse bool) {
 	if ended.Removal != schedule.RemovalRequested && ended.Removal != schedule.RemovalRemoved &&
 		ended.Removal != schedule.RemovalRefused {
 		t.Errorf("the run's workspace's removal is %q, want its guarded removal asked", ended.Removal)
+	}
+}
+
+// realScheduleSlots is #1749's part of realScheduledRun: three schedules sharing a rule at the next
+// half hour at least five minutes away, fired by the schedule controller, never RunNow but for the
+// one held open over the slot. Every compute it starts is added to computes and volumes, which the
+// caller's cleanup settles.
+func realScheduleSlots(t *testing.T, s *stack, live mintedTokens, owner alloc.ProvedOwner, prompt, nonce string,
+	computes, volumes *[]string, given map[string]agentauth.Owner, homeOwner agentauth.Owner,
+) {
+	t.Helper()
+
+	ctx := t.Context()
+	quotas := schedule.Quotas{Schedules: 10, ConcurrentRuns: 3, RunsPerDay: 24}
+
+	// THE NEXT HALF HOUR AT LEAST FIVE MINUTES AWAY, as a rule names it in the deployment's timezone.
+	slot := time.Now().UTC().Truncate(30 * time.Minute).Add(30 * time.Minute)
+	if time.Until(slot) < 5*time.Minute {
+		slot = slot.Add(30 * time.Minute)
+	}
+
+	rule := schedule.Rule{Interval: 1, Unit: schedule.UnitDay, Days: schedule.AllDays,
+		At: slot.Hour()*60 + slot.Minute()}
+
+	create := func(name string, paused bool) schedule.Schedule {
+		t.Helper()
+
+		sc, err := s.alloc.CreateSchedule(ctx, alloc.ScheduleRequest{
+			Owner: live.Writer, Organisation: live.Organisation, OwnerID: owner.User,
+			OrganisationID: owner.Organisation, Repository: live.Repository, RepositoryID: owner.Repository,
+			Name: name, Prompt: prompt, Agent: schedule.AgentClaudeCode, PermissionMode: schedule.PermissionAuto,
+			TimeLimit: 20 * time.Minute, End: schedule.EndDestroy, Rule: rule, Timezone: "UTC", Paused: paused,
+			CreatedBy: live.Writer, By: cliHand,
+		}, quotas)
+		if err != nil {
+			t.Fatalf("CreateSchedule %s: %v", name, err)
+		}
+
+		if !sc.NextSlot.Equal(slot) {
+			t.Fatalf("schedule %s's next slot is %s, want the planned %s", name, sc.NextSlot, slot)
+		}
+
+		return sc
+	}
+
+	planned := create("planned", false)
+	paused := create("paused", true)
+	overlapped := create("overlapped", false)
+
+	t.Logf("MEASURED: three schedules made at %s for the slot %s (%s away), nonce %s",
+		time.Now().UTC().Format(time.RFC3339), slot.Format(time.RFC3339), time.Until(slot).Round(time.Second), nonce)
+
+	// HELD OPEN OVER THE SLOT: the third schedule's run, asked by its owner's hand now.
+	held, err := s.alloc.RunNow(ctx, overlapped.ID, alloc.Firing{Grace: 15 * time.Minute, Homes: true, Quotas: quotas})
+	if err != nil || held.State != schedule.RunFiring || !held.Manual {
+		t.Fatalf("fire the held run: %+v, %v", held, err)
+	}
+
+	runOf := func(id string) schedule.Run {
+		t.Helper()
+
+		got, err := s.alloc.ScheduleRun(ctx, id)
+		if err != nil {
+			t.Fatalf("read run %s: %v", id, err)
+		}
+
+		return got
+	}
+
+	keep := func(run schedule.Run) {
+		t.Helper()
+
+		*computes = append(*computes, run.ComputeID)
+		*volumes = append(*volumes, workspaceIn(t, s, run.WorkspaceID).Volume)
+		given[run.ComputeID] = homeOwner
+	}
+
+	waitUntilWithin(t, 10*time.Minute, "the held run's workspace to run", func() bool {
+		got := runOf(held.ID)
+		if got.State == schedule.RunEnded {
+			t.Fatalf("the held run ended before its workspace ran: %s/%s", got.Outcome, got.Reason)
+		}
+
+		if got.State == schedule.RunRunning {
+			held = got
+		}
+
+		return got.State == schedule.RunRunning
+	})
+
+	keep(held)
+
+	if time.Now().After(slot) {
+		t.Fatalf("the held run started only at %s, after the slot %s it was to be open over",
+			time.Now().UTC().Format(time.RFC3339), slot.Format(time.RFC3339))
+	}
+
+	// THE SLOT FIRES THE PLANNED SCHEDULE, BY THE SCHEDULE CONTROLLER.
+	var fired schedule.Run
+
+	waitUntilWithin(t, time.Until(slot)+10*time.Minute, "the planned slot to fire", func() bool {
+		runs, err := s.alloc.ScheduleRuns(ctx, planned.ID, 10)
+		if err != nil {
+			t.Fatalf("read the planned schedule's runs: %v", err)
+		}
+
+		if len(runs) == 0 {
+			return false
+		}
+
+		fired = runs[0]
+
+		return true
+	})
+
+	t.Logf("MEASURED: the planned slot %s fired at %s (seen %s after it): %+v", slot.Format(time.RFC3339),
+		fired.CreatedAt.UTC().Format(time.RFC3339), time.Since(slot).Round(time.Second), fired)
+
+	if !fired.Slot.Equal(slot) || fired.Manual || fired.State == schedule.RunEnded {
+		t.Fatalf("the planned slot fired %+v; want a run of the slot %s, not asked by hand, admitted", fired, slot)
+	}
+
+	waitUntilWithin(t, 10*time.Minute, "the planned run's workspace to run", func() bool {
+		got := runOf(fired.ID)
+		if got.State == schedule.RunEnded {
+			t.Fatalf("the planned run ended before its workspace ran: %s/%s", got.Outcome, got.Reason)
+		}
+
+		fired = got
+
+		return got.State == schedule.RunRunning
+	})
+
+	keep(fired)
+
+	// ITS WORKSPACE STARTED WITH ITS PROMPT: the guest's agent was started on it, as its one process's
+	// command line says while it lives (with nobody signed in it may already have exited, which is said).
+	sh := openHomeShell(t, s.provider, provider.InstanceName(fired.ComputeID))
+
+	argv, status := sh.run(t, agentTmux+"list-panes -t "+agentPane+" -F '#{pane_pid}' | head -n 1 | "+
+		"{ read -r pid && child=$(pgrep -o -P \"$pid\") && tr '\\0' '\\n' </proc/$child/cmdline >/tmp/argv && "+
+		"printf 'prompt-last=%s permission-mode=%s\\n' "+
+		"\"$(tail -n 1 /tmp/argv | grep -qF -- "+strconv.Quote(nonce)+" && echo yes || echo no)\" "+
+		"\"$(grep -A1 -x -- --permission-mode /tmp/argv | tail -n 1)\"; rm -f /tmp/argv; }")
+	t.Logf("MEASURED: the planned run's agent's command line (%s): %s", status, argv)
+
+	if strings.Contains(argv, "prompt-last=no") {
+		t.Errorf("the planned run's agent was started without its prompt: %s", argv)
+	}
+
+	// THE PAUSED SCHEDULE FIRED NOTHING, AND THE OVERLAPPED SLOT WAS SKIPPED, with no workspace.
+	pausedRuns, err := s.alloc.ScheduleRuns(ctx, paused.ID, 10)
+	if err != nil || len(pausedRuns) != 0 {
+		t.Errorf("the paused schedule has %d runs (%v), want none: %+v", len(pausedRuns), err, pausedRuns)
+	}
+
+	waitUntilWithin(t, 5*time.Minute, "the overlapped slot to be recorded", func() bool {
+		runs, err := s.alloc.ScheduleRuns(ctx, overlapped.ID, 10)
+		if err != nil {
+			t.Fatalf("read the overlapped schedule's runs: %v", err)
+		}
+
+		return len(runs) >= 2
+	})
+
+	runs, err := s.alloc.ScheduleRuns(ctx, overlapped.ID, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var skipped schedule.Run
+
+	for _, r := range runs {
+		if !r.Manual {
+			skipped = r
+		}
+	}
+
+	t.Logf("MEASURED: the overlapped schedule's runs: %+v", runs)
+
+	if len(runs) != 2 || !skipped.Slot.Equal(slot) || skipped.State != schedule.RunEnded ||
+		skipped.Outcome != schedule.OutcomeSkipped || skipped.Reason != schedule.ReasonOverlap ||
+		skipped.WorkspaceID != "" {
+		t.Errorf("the overlapped slot was recorded %+v among %d runs; want its slot %s skipped for the overlap, "+
+			"with no workspace", skipped, len(runs), slot)
+	}
+
+	if got := runOf(held.ID); got.State != schedule.RunRunning || got.WorkspaceID != held.WorkspaceID {
+		t.Errorf("the held run is %s on %s, want still running on %s", got.State, got.WorkspaceID, held.WorkspaceID)
 	}
 }
