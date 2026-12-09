@@ -241,6 +241,21 @@ func tools(ops *api.WorkspaceOps) []tool {
 			func(ctx context.Context, g *webauth.Grant, in idArgs) (api.WorkspaceResponse, *api.Refusal) {
 				return ops.Resume(ctx, g, in.ID)
 			}),
+		add(sdk.Tool{Name: "recover_workspace", Description: "Start again one of your workspaces that needs " +
+			"recovery (get_workspace's recovery says why: a suspension that can never resume, or a VM that ended), " +
+			"on its old checkout from a current golden. Its memory, its system disk and its suspensions are given " +
+			"up for good: its processes and everything outside its checkout are lost. It needs acknowledge_loss, " +
+			"which only the person whose workspace it is should give, and it is refused for a workspace that does " +
+			"not need recovery.",
+			Annotations: &sdk.ToolAnnotations{Title: "Recover a workspace", DestructiveHint: boolPtr(true),
+				IdempotentHint: true, OpenWorldHint: boolPtr(false)}},
+			func(ctx context.Context, g *webauth.Grant, in recoverArgs) (api.WorkspaceResponse, *api.Refusal) {
+				if !in.Ack {
+					return api.WorkspaceResponse{}, refuseRecoverUnacknowledged
+				}
+
+				return ops.Recover(ctx, g, in.ID)
+			}),
 		add(sdk.Tool{Name: "remove_workspace", Description: "Ask to remove one of your workspaces for good: its VM is " +
 			"stopped and its checkout discarded, and the workspace's state and storage say how its removal ended. " +
 			"Refused while the checkout holds uncommitted changes or commits not on the " +
