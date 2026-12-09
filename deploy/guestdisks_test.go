@@ -79,7 +79,7 @@ func TestEveryClassOfGuestDiskIsKeptFromTheProbe(t *testing.T) {
 	classes := map[string]string{
 		"rbd":            `KERNEL=="rbd*"`,
 		"device-mapper":  `KERNEL=="dm-*", ATTR{dm/name}=="billet-*"`,
-		"loop":           `KERNEL=="loop*", ATTRS{loop/backing_file}=="/dev/dm-*"`,
+		"loop":           `KERNEL=="loop*", ATTRS{loop/backing_file}=="/dev/dm-*|/dm-*"`,
 		"ebs":            `KERNEL=="nvme*", ATTRS{serial}=="vol*", PROGRAM=="/bin/sh -c 'test -e /var/lib/billet/node/guest-volumes/$$1' billet-guest-disks $attr{serial}"`,
 		"data partition": `KERNEL!="rbd*|nbd*|dm-*", ENV{DEVTYPE}=="partition", ENV{PARTNAME}=="billet-thin-data"`,
 	}

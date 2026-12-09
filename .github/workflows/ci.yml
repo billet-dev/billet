@@ -1608,9 +1608,9 @@ jobs:
           cd ../..
           go test -c -o "$RUNNER_TEMP/guestbrowser.test" ./internal/guestbrowser
           cd internal/guestbrowser
-          sudo env "PATH=/usr/bin:/bin:$PATH" "$RUNNER_TEMP/guestbrowser.test" -test.count=1 -test.v -test.run '^(TestAMicroVMLaunchIsEndedWholeByItsLeaf|TestALeafNotProvedEmptyIsNoEnd|TestALeafThatCannotBeRemovedIsNoEnd|TestALeafWhoseChargeCannotBeReadIsNoEnd)$' > "$RUNNER_TEMP/guestbrowser.out" 2>&1 || { cat "$RUNNER_TEMP/guestbrowser.out"; exit 1; }
+          sudo env "PATH=/usr/bin:/bin:$PATH" "$RUNNER_TEMP/guestbrowser.test" -test.count=1 -test.v -test.run '^(TestAMicroVMLaunchIsEndedWholeByItsLeaf|TestALeafNotProvedEmptyIsNoEnd|TestALeafThatCannotBeRemovedIsNoEnd|TestALeafWhoseChargeCannotBeReadIsNoEnd|TestAnEngineInItsAgentsNamespaceIsProved)$' > "$RUNNER_TEMP/guestbrowser.out" 2>&1 || { cat "$RUNNER_TEMP/guestbrowser.out"; exit 1; }
           cat "$RUNNER_TEMP/guestbrowser.out"
-          for t in TestAMicroVMLaunchIsEndedWholeByItsLeaf TestALeafNotProvedEmptyIsNoEnd TestALeafThatCannotBeRemovedIsNoEnd TestALeafWhoseChargeCannotBeReadIsNoEnd; do
+          for t in TestAMicroVMLaunchIsEndedWholeByItsLeaf TestALeafNotProvedEmptyIsNoEnd TestALeafThatCannotBeRemovedIsNoEnd TestALeafWhoseChargeCannotBeReadIsNoEnd TestAnEngineInItsAgentsNamespaceIsProved; do
             grep -q -- "^--- PASS: $t " "$RUNNER_TEMP/guestbrowser.out" || { echo "$t did not pass"; exit 1; }
           done
 

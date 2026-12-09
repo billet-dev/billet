@@ -1,0 +1,465 @@
+//go:build linux
+
+package guestbrowser
+
+import (
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"os/exec"
+	"os/user"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+
+	"github.com/junioryono/billet/internal/guestmicrovm"
+)
+
+// A MICROVM'S ENGINE'S NAMESPACE IS JUDGED EXACTLY: each map is two lines, the engine's own id
+// and the browser account's, each to itself, the two different, neither root's nor the overflow
+// id; the initial namespace's maps, or anything more or else, is not the namespace its agent
+// makes.
+func TestAMicroVMEnginesMapsAreJudgedExactly(t *testing.T) {
+	t.Parallel()
+
+	const (
+		uids = "     65530      65530          1\n     65532      65532          1\n"
+		gids = "     65529      65529          1\n     65531      65531          1\n"
+	)
+
+	self, browser, overflow := ids{65530, 65529}, ids{65532, 65531}, ids{65534, 65534}
+
+	if err := engineMaps(uids, gids, self, browser, overflow); err != nil {
+		t.Errorf("the agent's namespace: %v", err)
+	}
+
+	for why, c := range map[string]struct {
+		uids, gids    string
+		self, browser ids
+		overflow      ids
+	}{
+		"root":                         {uids, gids, ids{0, 65529}, browser, overflow},
+		"the initial namespace":        {"         0          0 4294967295\n", gids, self, browser, overflow},
+		"an empty map":                 {"", gids, self, browser, overflow},
+		"one line":                     {"     65530      65530          1\n", gids, self, browser, overflow},
+		"three lines":                  {uids + "     65533      65533          1\n", gids, self, browser, overflow},
+		"an id mapped elsewhere":       {"     65530      65530          1\n     65532      65533          1\n", gids, self, browser, overflow},
+		"a range":                      {"     65530      65530          1\n     65532      65532          2\n", gids, self, browser, overflow},
+		"root mapped":                  {"     65530      65530          1\n         0          0          1\n", gids, self, browser, overflow},
+		"root mapped in the gids only": {uids, "     65529      65529          1\n         0          0          1\n", self, browser, overflow},
+		"its own id unmapped":          {uids, gids, ids{65533, 65529}, browser, overflow},
+		"its group unmapped":           {uids, gids, ids{65530, 65533}, browser, overflow},
+		"the other not the browser's":  {"     65530      65530          1\n     65533      65533          1\n", gids, self, browser, overflow},
+		"itself as the browser":        {uids, gids, self, self, overflow},
+		"the overflow id mapped":       {"     65530      65530          1\n     65534      65534          1\n", gids, self, ids{65534, 65531}, overflow},
+		"the engine as the overflow":   {"     65534      65534          1\n     65532      65532          1\n", gids, ids{65534, 65529}, browser, overflow},
+		"an id not as written":         {"     65530      65530          1\n     065532     065532          1\n", gids, self, browser, overflow},
+		"a map that is not one":        {"x\ny\n", gids, self, browser, overflow},
+		"its group the browser's":      {uids, "     65531      65531          1\n     65529      65529          1\n", ids{65530, 65531}, browser, overflow},
+		"the overflow group mapped":    {uids, "     65529      65529          1\n     65533      65533          1\n", self, ids{65532, 65533}, ids{65534, 65533}},
+		"the group's map wrong":        {uids, "     65529      65529          1\n", self, browser, overflow},
+	} {
+		if err := engineMaps(c.uids, c.gids, c.self, c.browser, c.overflow); !errors.Is(err, errNotEngineNamespace) {
+			t.Errorf("%s: %v, want errNotEngineNamespace", why, err)
+		}
+	}
+}
+
+// AN ENGINE'S OWN DIRECTORY IS ITS ALONE: a directory its account owns that no other may write,
+// reached through no link, and never made; anything else refuses.
+func TestAnEnginesOwnDirectoryIsItsAlone(t *testing.T) {
+	t.Parallel()
+
+	self := uint32(os.Geteuid())
+	browser := ids{4242, 4242}
+	dir := t.TempDir()
+
+	if err := ownDir(dir, self, browser); err != nil {
+		t.Errorf("the engine's own directory: %v", err)
+	}
+
+	if err := ownDir(dir, self+1, browser); !errors.Is(err, errUntrustedDir) {
+		t.Errorf("another account's: %v, want errUntrustedDir", err)
+	}
+
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := ownDir(link, self, browser); !errors.Is(err, errUntrustedDir) {
+		t.Errorf("a link to it: %v, want errUntrustedDir", err)
+	}
+
+	inner := filepath.Join(dir, "inner")
+	if err := os.Mkdir(inner, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := ownDir(filepath.Join(link, "inner"), self, browser); !errors.Is(err, errUntrustedDir) {
+		t.Errorf("one through a link above it: %v, want errUntrustedDir", err)
+	}
+
+	for _, mode := range []os.FileMode{0o775, 0o757} {
+		writable := t.TempDir()
+		if err := os.Chmod(writable, mode); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := ownDir(writable, self, browser); !errors.Is(err, errUntrustedDir) {
+			t.Errorf("one with mode %o: %v, want errUntrustedDir", mode, err)
+		}
+	}
+
+	file := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := ownDir(file, self, browser); !errors.Is(err, errUntrustedDir) {
+		t.Errorf("a file: %v, want errUntrustedDir", err)
+	}
+
+	missing := filepath.Join(t.TempDir(), "missing")
+	if err := ownDir(missing, self, browser); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("one absent: %v, want it absent", err)
+	}
+
+	if _, err := os.Stat(missing); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("ownDir made %s: %v", missing, err)
+	}
+
+	if err := ownDir("relative", self, browser); err == nil {
+		t.Error("a relative path was taken as the engine's own")
+	}
+
+	if err := ownDir(dir+"/inner/..", self, browser); err == nil {
+		t.Error("an unclean path was taken as the engine's own")
+	}
+
+	// AN ANCESTOR THE BROWSER ACCOUNT COULD CHANGE: one it owns (the test's account here), and
+	// one any account may write without its sticky bit.
+	if err := ownDir(inner, self, ids{self, 4242}); !errors.Is(err, errUntrustedDir) {
+		t.Errorf("under a directory the browser account owns: %v, want errUntrustedDir", err)
+	}
+
+	open := t.TempDir()
+	if err := os.Chmod(open, 0o777); err != nil {
+		t.Fatal(err)
+	}
+
+	under := filepath.Join(open, "under")
+	if err := os.Mkdir(under, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := ownDir(under, self, browser); !errors.Is(err, errUntrustedDir) {
+		t.Errorf("under a directory any account may write: %v, want errUntrustedDir", err)
+	}
+
+	// ONE THE BROWSER ACCOUNT'S GROUP MAY WRITE, and the control, one it may only read.
+	group := t.TempDir()
+	member := filepath.Join(group, "member")
+
+	if err := os.Mkdir(member, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	byGroup := ids{4242, uint32(os.Getegid())}
+
+	if err := os.Chmod(group, 0o770); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := ownDir(member, self, byGroup); !errors.Is(err, errUntrustedDir) {
+		t.Errorf("under a directory the browser account's group may write: %v, want errUntrustedDir", err)
+	}
+
+	if err := os.Chmod(group, 0o750); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := ownDir(member, self, byGroup); err != nil {
+		t.Errorf("under a directory its group may only read: %v", err)
+	}
+}
+
+// A MICROVM'S ENGINE LEAVES ROOT'S PATHS AND THE BARRIER TO ITS AGENT, AND ONLY ONCE SERVEON
+// PROVED ITS NAMESPACE: a Chrome in a directory another account may write, which a Firecracker
+// guest's engine refuses, is no matter in a MicroVM, nor a missing marker or hardening proof; but
+// an engine whose namespace was not proved starts nothing, a Chrome absent is still said absent,
+// and a policy directory the agent did not make is refused and never made. Nothing is run.
+func TestAMicroVMEngineLeavesRootsPathsAndTheBarrierToItsAgent(t *testing.T) {
+	// AS ROOT the browser account could read the policy this test makes unreadable to it, and a
+	// launch would go on past where this test stops it.
+	if os.Geteuid() == 0 {
+		t.Skip("run as an account other than root")
+	}
+
+	e, marker, ran := testEngine(t)
+
+	// A CHROME ANOTHER ACCOUNT COULD REPLACE, proved taken and past the barrier.
+	open := t.TempDir()
+	if err := os.Chmod(open, 0o777); err != nil {
+		t.Fatal(err)
+	}
+
+	chrome := filepath.Join(open, "chrome")
+	if err := os.Link(e.cfg.Chrome, chrome); err != nil {
+		t.Fatal(err)
+	}
+
+	e.cfg.Chrome = chrome
+	if err := os.WriteFile(e.hardened, proofOf(chrome), 0o644); err != nil || os.WriteFile(marker, nil, 0o644) != nil {
+		t.Fatal(err)
+	}
+
+	digest, err := FontDigest([]string{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	id := validIdentity()
+	id.Fonts = digest
+
+	// THE POSITIVE CONTROL: a Firecracker guest's engine refuses that Chrome.
+	if _, err := e.Start(t.Context(), id, false, nil, nil); !errors.Is(err, ErrChromeAbsent) {
+		t.Fatalf("a Firecracker guest's engine: %v, want ErrChromeAbsent", err)
+	}
+
+	// A MICROVM'S ENGINE, NOT PROVED IN ITS NAMESPACE, starts nothing: not even its policy is
+	// written, which a proved one writes before it finds its account cannot read it here.
+	e.cfg.Launches = t.TempDir()
+
+	if _, err := e.Start(t.Context(), id, false, nil, nil); !errors.Is(err, ErrInternal) {
+		t.Errorf("unproved, Start = %v, want ErrInternal", err)
+	}
+
+	if entries, err := os.ReadDir(e.cfg.PolicyDir); err != nil || len(entries) != 0 {
+		t.Errorf("an unproved engine wrote its policy: %v, %v", entries, err)
+	}
+
+	nobody, ngroup, err := e.account()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// PROVED FOR ANOTHER BROWSER ACCOUNT than the one it now finds, by its uid or its group alone,
+	// it starts nothing either.
+	e.namespaced = true
+
+	for _, other := range []ids{{nobody + 1, ngroup}, {nobody, ngroup + 1}} {
+		e.browser = other
+
+		if _, err := e.Start(t.Context(), id, false, nil, nil); !errors.Is(err, ErrInternal) {
+			t.Errorf("proved for %v, Start = %v, want ErrInternal", other, err)
+		}
+
+		if entries, err := os.ReadDir(e.cfg.PolicyDir); err != nil || len(entries) != 0 {
+			t.Errorf("an engine proved for %v wrote its policy: %v, %v", other, entries, err)
+		}
+	}
+
+	e.browser = ids{nobody, ngroup}
+
+	if _, err := e.Start(t.Context(), id, false, nil, nil); !errors.Is(err, ErrInternal) {
+		t.Errorf("proved, with a policy its account cannot read, Start = %v, want ErrInternal", err)
+	}
+
+	if _, err := os.Stat(filepath.Join(e.cfg.PolicyDir, policyFile)); err != nil {
+		t.Errorf("a proved engine did not write its policy: %v", err)
+	}
+
+	e.cfg.PolicyDir = filepath.Join(t.TempDir(), "absent")
+
+	// PROVED, with no marker or hardening proof, it goes past the programs' paths and the
+	// fonts to the policy directory, which the agent did not make, and refuses there.
+	for _, p := range []string{marker, e.hardened} {
+		if err := os.Remove(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if _, err := e.Start(t.Context(), id, false, nil, nil); !errors.Is(err, ErrInternal) {
+		t.Errorf("with no policy directory, Start = %v, want ErrInternal", err)
+	}
+
+	if _, err := os.Stat(e.cfg.PolicyDir); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the engine made the policy directory: %v", err)
+	}
+
+	// A HEADFUL LAUNCH WITH NO DISPLAY TO RUN fails to start.
+	xvfb := e.cfg.Xvfb
+	e.cfg.Xvfb = filepath.Join(open, "no-xvfb")
+
+	if _, err := e.Start(t.Context(), id, false, nil, nil); !errors.Is(err, ErrStartFailed) {
+		t.Errorf("with no Xvfb, Start = %v, want ErrStartFailed", err)
+	}
+
+	e.cfg.Xvfb = xvfb
+
+	// A CHROME ABSENT, OR NO PROGRAM, IS STILL ABSENT; ONE NAMED BY A RELATIVE PATH IS NONE TOLD.
+	plain := filepath.Join(open, "plain")
+	if err := os.WriteFile(plain, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, c := range []string{filepath.Join(open, "missing"), plain} {
+		e.cfg.Chrome = c
+
+		if _, err := e.Start(t.Context(), id, false, nil, nil); !errors.Is(err, ErrChromeAbsent) {
+			t.Errorf("with %s, Start = %v, want ErrChromeAbsent", filepath.Base(c), err)
+		}
+	}
+
+	// ONE THAT CANNOT BE TOLD, under a directory the engine cannot search, or named relative, is
+	// could-not-tell, refused before any policy is written.
+	locked := filepath.Join(t.TempDir(), "locked")
+	if err := os.Mkdir(locked, 0o700); err != nil || os.Chmod(locked, 0) != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) }) //nolint:errcheck // so the test's directory can go
+
+	e.cfg.PolicyDir = t.TempDir()
+
+	for _, c := range []string{filepath.Join(locked, "chrome"), "chrome"} {
+		e.cfg.Chrome = c
+
+		if _, err := e.Start(t.Context(), id, false, nil, nil); !errors.Is(err, ErrInternal) {
+			t.Errorf("with %s, Start = %v, want ErrInternal", c, err)
+		}
+
+		if entries, err := os.ReadDir(e.cfg.PolicyDir); err != nil || len(entries) != 0 {
+			t.Errorf("with %s, the policy was written: %v, %v", c, entries, err)
+		}
+	}
+
+	notRun(t, ran, "in a MicroVM's engine")
+}
+
+// A MICROVM'S ENGINE OUTSIDE ITS AGENT'S NAMESPACE SERVES NOTHING: the test's process is in the
+// initial namespace, so ServeOn refuses, closes every listener it was handed, and proves nothing.
+func TestAMicroVMEngineOutsideItsNamespaceServesNothing(t *testing.T) {
+	t.Parallel()
+
+	var ls [4]net.Listener
+
+	for i := range ls {
+		l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		ls[i] = l
+		t.Cleanup(func() { _ = l.Close() })
+	}
+
+	e := NewEngine(Config{User: "billet-no-such-account", State: t.TempDir(), Launches: t.TempDir()})
+
+	err := ServeOn(t.Context(), e, Listeners{Control: ls[0], CDP: ls[1], View: ls[2], Input: ls[3]})
+	if !errors.Is(err, errNotEngineNamespace) {
+		t.Fatalf("ServeOn = %v, want errNotEngineNamespace", err)
+	}
+
+	if e.namespaced || e.stateOwner != 0 {
+		t.Errorf("a refused namespace was recorded: %v, %d", e.namespaced, e.stateOwner)
+	}
+
+	for i, l := range ls {
+		if _, err := l.Accept(); !errors.Is(err, net.ErrClosed) {
+			t.Errorf("listener %d: %v, want it closed", i, err)
+		}
+	}
+}
+
+// asNamespacedEngine makes the test binary an engine that proves its own namespace and prints
+// what it found.
+const asNamespacedEngine = "BILLET_GUESTBROWSER_NS_ENGINE"
+
+func TestMain(m *testing.M) {
+	if os.Getenv(asNamespacedEngine) != "" {
+		e := NewEngine(Config{User: "daemon", State: os.TempDir(), Launches: os.TempDir()})
+		err := e.proveNamespace()
+		fmt.Println(e.namespaced, e.stateOwner, errors.Is(err, errNotEngineNamespace), err == nil, e.browser.uid,
+			e.browser.gid)
+		os.Exit(0)
+	}
+
+	os.Exit(m.Run())
+}
+
+// AN ENGINE IN THE NAMESPACE ITS AGENT MAKES IS PROVED, AND ONLY THERE: as root, the test binary
+// is started as the engine's account in a user namespace mapping exactly it and the browser
+// account (here daemon's, as this host has it), each to itself, as the agent makes it with
+// guestmicrovm.NamespacedAttr, and ServeOn's proof records it, with its own account as its
+// state's owner and daemon's as the browser account; the same account in the initial namespace
+// is refused, and records nothing.
+func TestAnEngineInItsAgentsNamespaceIsProved(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("run as root, which maps the namespace")
+	}
+
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	copied := filepath.Join(t.TempDir(), "engine")
+	for _, d := range []string{filepath.Dir(copied), filepath.Dir(filepath.Dir(copied))} {
+		if err := os.Chmod(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	data, err := os.ReadFile(self)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := forkSafeWriteFile(copied, data, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	run := func(attr *syscall.SysProcAttr) string {
+		cmd := exec.CommandContext(t.Context(), copied)
+		cmd.Env = []string{asNamespacedEngine + "=1"}
+		cmd.SysProcAttr = attr
+
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("the engine: %v\n%s", err, out)
+		}
+
+		return strings.TrimSpace(string(out))
+	}
+
+	daemon, err := user.Lookup("daemon")
+	if err != nil {
+		t.Skipf("no daemon account to stand for the browser's: %v", err)
+	}
+
+	duid, dgid, err := parseIDs(daemon.Uid, daemon.Gid)
+	if err != nil {
+		t.Skipf("daemon's ids: %v", err)
+	}
+
+	// THE AGENT'S OWN NAMESPACE, as it makes it for the engine.
+	attr, err := guestmicrovm.NamespacedAttr(guestmicrovm.Account{UID: 65530, GID: 65529},
+		guestmicrovm.Account{UID: duid, GID: dgid})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	namespaced := run(attr)
+	if want := fmt.Sprintf("true 65530 false true %d %d", duid, dgid); namespaced != want {
+		t.Errorf("in its agent's namespace: %q, want it proved, its state its own", namespaced)
+	}
+
+	initial := run(&syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 65530, Gid: 65529, Groups: []uint32{}}})
+	if initial != "false 0 true false 0 0" {
+		t.Errorf("in the initial namespace: %q, want it refused", initial)
+	}
+}

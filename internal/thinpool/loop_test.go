@@ -1,6 +1,7 @@
 package thinpool
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -29,6 +30,12 @@ type loopHost struct {
 	detachErr      error
 	calls          []string
 	next           int
+	// settling is how many more reads of a loop's status answer it is being torn down, after
+	// which it is gone (when gone) or answers again.
+	settling map[string]int
+	gone     map[string]bool
+	// major is the device-mapper major the host's dmsetup answers, "252" when empty.
+	major string
 }
 
 func newLoopHost(t *testing.T) *loopHost {
@@ -73,7 +80,7 @@ func (h *loopHost) run(_ context.Context, bin string, args ...string) ([]byte, e
 			return nil, errors.New("Device does not exist.")
 		}
 
-		return []byte(minor + "\n"), nil
+		return []byte(cmp.Or(h.major, "252") + ":" + minor + "\n"), nil
 	case bin == "losetup" && args[0] == "--find":
 		name := strings.TrimPrefix(args[len(args)-1], "/dev/mapper/")
 		backing := "/dev/dm-" + h.minors[name]
@@ -116,7 +123,40 @@ func (h *loopHost) pool(t *testing.T) *Pool {
 		t.Fatal(err)
 	}
 
-	return p.WithSysBlock(h.sys)
+	return p.WithSysBlock(h.sys).WithLoopBacking(h.backingOf)
+}
+
+// backingOf is a loop's backing device number as the kernel's status answers it: the
+// device-mapper device a backing_file names, in either form the kernel prints (`/dev/dm-<n>`,
+// or `/dm-<n>` once the attaching namespace ended), any other backing a device of its own,
+// and an empty backing_file nothing.
+func (h *loopHost) backingOf(loop string) (string, bool, error) {
+	if n := h.settling[loop]; n > 0 {
+		h.settling[loop] = n - 1
+		if n == 1 && h.gone[loop] {
+			if err := os.RemoveAll(filepath.Join(h.sys, loop)); err != nil {
+				h.t.Fatal(err)
+			}
+		}
+
+		return "", false, fmt.Errorf("%w: open %s: no such device or address", errLoopSettling, loop)
+	}
+
+	b, err := os.ReadFile(filepath.Join(h.sys, loop, "loop", "backing_file"))
+	if err != nil {
+		return "", false, err
+	}
+
+	backing := strings.TrimSpace(string(b))
+	if backing == "" {
+		return "", false, nil
+	}
+
+	if base := filepath.Base(backing); strings.HasPrefix(base, "dm-") {
+		return "252:" + strings.TrimPrefix(base, "dm-"), true, nil
+	}
+
+	return "8:1", true, nil
 }
 
 func (h *loopHost) loops() []string {
@@ -240,5 +280,83 @@ func TestAVolumesLoopsAreDetachedAndProvedGone(t *testing.T) {
 	h.detachErr = errors.New("losetup: permission denied")
 	if err := h.pool(t).DetachLoops(t.Context(), "billet-a"); err == nil || !errors.Is(err, ErrLoopHeld) {
 		t.Fatalf("a detach that failed answered %v, want its error and the loop still held", err)
+	}
+}
+
+// A LOOP IS FOUND BY ITS BACKING DEVICE, WHATEVER PATH THE KERNEL PRINTS FOR IT (#1719): one a
+// node process attached reads `/dm-<n>` once that process's mount namespace ended at its
+// restart, and is still the volume's, detached by its purge and proved over it; a loop over
+// another device of the same minor's path form is not.
+func TestALoopIsFoundByItsBackingDeviceWhateverItsPathReads(t *testing.T) {
+	t.Parallel()
+
+	h := newLoopHost(t)
+	orphan := h.attach("/dm-7")
+	other := h.attach("/dm-8")
+
+	if err := h.pool(t).DetachLoops(t.Context(), "billet-a"); err != nil {
+		t.Fatalf("detaching a volume's loop whose backing reads /dm-7: %v", err)
+	}
+
+	if got := h.loops(); slices.Contains(got, orphan) || !slices.Contains(got, other) {
+		t.Fatalf("the loops left are %v, want %s detached and %s, another volume's, kept", got, orphan, other)
+	}
+
+	if err := h.pool(t).provedLoop("/dev/"+other, "252:8"); err != nil {
+		t.Errorf("a loop whose backing reads /dm-8 is not proved over device 252:8: %v", err)
+	}
+
+	if err := h.pool(t).provedLoop("/dev/"+other, "252:7"); err == nil {
+		t.Error("a loop over 252:8 was proved over 252:7")
+	}
+}
+
+// A LOOP BEING TORN DOWN IS WAITED OUT, NEVER DETACHED, AND PAST THE WAIT IS COULD-NOT-TELL
+// (#1719): its open answers ENXIO while its last close or deletion runs, which says nothing of
+// what it was over; one that goes within the wait lets the detach answer nil, and one that
+// does not leaves it an error, never none.
+func TestALoopBeingTornDownIsWaitedOutNeverReadAsNone(t *testing.T) {
+	t.Parallel()
+
+	h := newLoopHost(t)
+	h.settling, h.gone = map[string]int{}, map[string]bool{}
+	settling := h.attach("/dev/dm-8")
+	h.settling[settling], h.gone[settling] = 3, true
+
+	if err := h.pool(t).DetachLoops(t.Context(), "billet-a"); err != nil {
+		t.Fatalf("a loop that finished its teardown within the wait answered %v", err)
+	}
+
+	for _, c := range h.calls {
+		if strings.Contains(c, "losetup -d /dev/"+settling) {
+			t.Fatalf("a loop being torn down was detached: %v", h.calls)
+		}
+	}
+
+	h = newLoopHost(t)
+	h.settling = map[string]int{}
+	stuck := h.attach("/dev/dm-8")
+	h.settling[stuck] = 1 << 20
+
+	if err := h.pool(t).DetachLoops(t.Context(), "billet-a"); !errors.Is(err, errLoopSettling) {
+		t.Fatalf("a loop still being torn down past the wait answered %v, want could-not-tell", err)
+	}
+}
+
+// A LOOP OVER ANOTHER MAJOR OF THE SAME MINOR IS NOT THE VOLUME'S: the device number is compared
+// whole.
+func TestALoopOverAnotherMajorIsNotTheVolumes(t *testing.T) {
+	t.Parallel()
+
+	h := newLoopHost(t)
+	h.major = "253"
+	other := h.attach("/dev/dm-7")
+
+	if err := h.pool(t).DetachLoops(t.Context(), "billet-a"); err != nil {
+		t.Fatal(err)
+	}
+
+	if !slices.Contains(h.loops(), other) {
+		t.Fatalf("a loop over 252:7 was detached for a volume dmsetup numbers 253:7: %v", h.calls)
 	}
 }
