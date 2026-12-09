@@ -197,7 +197,7 @@ func (p *Provider) suspendLocked(ctx context.Context, req provider.SuspendReques
 		return provider.GenerationEvidence{}, err
 	}
 
-	// ITS ROOM HELD FOR AS LONG AS IT RUNS, beside every other suspension's (#1687).
+	// ITS ROOM HELD UNTIL ITS CAPTURE RETURNS, beside every other suspension's and resume's (#1687).
 	release, err := p.reserveRoom(shape.Memory)
 	if err != nil {
 		return provider.GenerationEvidence{}, fmt.Errorf("%w: %w", provider.ErrSuspendAborted, err)
@@ -264,7 +264,7 @@ func (p *Provider) suspendLocked(ctx context.Context, req provider.SuspendReques
 // admitSuspend refuses, before the guest is touched, a jail no suspension of billet's may
 // capture: a workspace's VMM not proved unique and released, whose barrier is older than
 // the one that suspends, with no checkout, whose root is not where its record says, or a host
-// without the scratch's tools or the room for it and the sealed files.
+// without the scratch's tools. Its room is held after (reserveRoom).
 func (p *Provider) admitSuspend(ctx context.Context, j jail, res resources, instance string) (guestShape, error) {
 	switch {
 	case !res.Unique.proved() || !res.Released:
@@ -337,10 +337,11 @@ func (p *Provider) admitSuspend(ctx context.Context, j jail, res resources, inst
 	return shape, nil
 }
 
-// roomReserved is the room the suspensions a process carries now hold, in its scratch directory and
-// its generations directory: each is admitted against what the filesystems have free less what the
-// others hold, so two at once never together need more than there is (#1687). Held for a
-// suspension's whole call; once it returns, what it wrote is what statfs reads.
+// roomReserved is the room the suspensions and resumes a process carries now hold, in its scratch
+// directory and its generations directory: each is admitted against what the filesystems have free
+// less what the others hold, so two at once never together need more than there is (#1687). Held
+// for a suspension's capture and a resume's start; once either returns, what it wrote is what
+// statfs reads.
 type roomReserved struct {
 	mu              sync.Mutex
 	scratch, sealed int64
@@ -351,9 +352,12 @@ type roomReserved struct {
 // filesystem: the plaintext and its sealed copy both exist until the scratch is removed. It
 // answers the release of what it holds, which its caller calls once the suspension returns.
 func (p *Provider) reserveRoom(memory int64) (func(), error) {
-	scratch := scratchSize(memory)
-	sealed := memory + maxCapturedState + scratchSlack
+	return p.reserve("a suspension", memory, scratchSize(memory), memory+maxCapturedState+scratchSlack)
+}
 
+// reserve holds scratch bytes in the scratch directory and sealed bytes in the generations
+// directory for what, of a guest of memory bytes, beside what every other in flight holds.
+func (p *Provider) reserve(what string, memory, scratch, sealed int64) (func(), error) {
 	for _, dir := range []string{p.scratchDir, p.generationsDir} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return nil, fmt.Errorf("firecracker: make %s: %w", dir, err)
@@ -386,14 +390,14 @@ func (p *Provider) reserveRoom(memory int64) (func(), error) {
 
 	switch {
 	case scratchDev == sealedDev && held(scratchFree, r.scratch+r.sealed) < uint64(scratch+sealed):
-		return nil, fmt.Errorf("firecracker: %s has %d bytes free, %d of them held by suspensions in flight, and a "+
-			"suspension of %d bytes of memory needs %d there for its scratch and its sealed files", p.scratchDir,
-			scratchFree, r.scratch+r.sealed, memory, scratch+sealed)
+		return nil, fmt.Errorf("firecracker: %s has %d bytes free, %d of them held by suspensions and resumes in "+
+			"flight, and %s of %d bytes of memory needs %d there", p.scratchDir, scratchFree, r.scratch+r.sealed,
+			what, memory, scratch+sealed)
 	case scratchDev != sealedDev && (held(scratchFree, r.scratch) < uint64(scratch) ||
 		held(sealedFree, r.sealed) < uint64(sealed)):
-		return nil, fmt.Errorf("firecracker: a suspension of %d bytes of memory needs %d free in %s and %d in %s, and "+
-			"they have %d and %d, of which suspensions in flight hold %d and %d", memory, scratch, p.scratchDir, sealed,
-			p.generationsDir, scratchFree, sealedFree, r.scratch, r.sealed)
+		return nil, fmt.Errorf("firecracker: %s of %d bytes of memory needs %d free in %s and %d in %s, and they have "+
+			"%d and %d, of which suspensions and resumes in flight hold %d and %d", what, memory, scratch, p.scratchDir,
+			sealed, p.generationsDir, scratchFree, sealedFree, r.scratch, r.sealed)
 	}
 
 	r.scratch, r.sealed = r.scratch+scratch, r.sealed+sealed

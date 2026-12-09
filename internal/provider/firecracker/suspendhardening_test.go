@@ -3,7 +3,7 @@ package firecracker
 import (
 	"errors"
 	"os"
-	"slices"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -155,8 +155,9 @@ func TestASuspensionHoldsItsRoomWhileItRuns(t *testing.T) {
 	}
 }
 
-// A RESUME RECORDS THE GENERATIONS DIRECTORY ITS SUSPENSION WAS READ FROM (#1687), and one read under
-// another is never let go of here: its jail is kept, and nothing of it is asked of the store.
+// A RESUME RECORDS THE GENERATIONS DIRECTORY ITS SUSPENSION WAS READ FROM (#1687), and the sealed files
+// of one read under another are never looked for here: what this node's directory holds of that
+// generation is not its, and its teardown goes on.
 func TestAResumeReadUnderAnotherGenerationsDirectoryIsKept(t *testing.T) {
 	t.Parallel()
 
@@ -180,26 +181,49 @@ func TestAResumeReadUnderAnotherGenerationsDirectoryIsKept(t *testing.T) {
 		t.Errorf("the resume recorded its generations under %q, want %q", named, r.p.generationsDir)
 	}
 
-	elsewhere := suspendedHarness(t, func(res *resources) {
-		res.ResumedFrom = &resumedRecord{Workspace: theWorkspaceID, Generation: theSuspension, Woken: true,
-			Generations: "/var/lib/billet-elsewhere/generations"}
-	})
+	for name, finish := range map[string]func(h *harness) error{
+		"its teardown": func(h *harness) error {
+			_, err := h.p.Destroy(t.Context(), theInstance)
 
-	if _, err := elsewhere.p.Destroy(t.Context(), theInstance); err == nil ||
-		!strings.Contains(err.Error(), "kept for a person") {
-		t.Errorf("a resume read under another generations directory = %v, want its jail kept", err)
-	}
+			return err
+		},
+		"its resume's end": func(h *harness) error {
+			j := h.p.jailFor(theInstance)
 
-	if _, err := os.Stat(elsewhere.p.jailFor(theInstance).dir()); err != nil {
-		t.Errorf("its jail was removed: %v", err)
-	}
+			res, err := resourcesOf(j)
+			if err != nil {
+				return err
+			}
 
-	if calls := elsewhere.disk.calledSuspensions(); len(calls) != 0 {
-		t.Errorf("the store was asked %q of a resume read elsewhere", calls)
-	}
+			return h.p.finishResumedLocked(t.Context(), j, &res, h.disk)
+		},
+	} {
+		elsewhere := suspendedHarness(t, func(res *resources) {
+			res.ResumedFrom = &resumedRecord{Workspace: theWorkspaceID, Generation: theSuspension, Woken: true,
+				Generations: "/var/lib/billet-elsewhere/generations"}
+		})
 
-	if slices.Contains(elsewhere.disk.discards(), theInstance) {
-		t.Error("its root was discarded")
+		// FILES OF THE SAME NAMES HERE ARE NOT ITS.
+		dir, err := elsewhere.p.prepareGenerationDir(theWorkspaceID, theSuspension)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if err := os.WriteFile(filepath.Join(dir, generationStateFile), []byte("sealed"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := finish(elsewhere); err != nil {
+			t.Errorf("%s of a resume read under another generations directory: %v", name, err)
+		}
+
+		if _, err := os.Stat(filepath.Join(dir, generationStateFile)); err != nil {
+			t.Errorf("%s removed this node's files of the same generation: %v", name, err)
+		}
+
+		if calls := strings.Join(elsewhere.disk.calledSuspensions(), ","); !strings.Contains(calls, "unresume ") {
+			t.Errorf("%s asked the store %q, want its snapshots let go of all the same", name, calls)
+		}
 	}
 
 	// AN EARLIER BILLET'S RECORD, NAMING NONE, IS THIS NODE'S.
@@ -209,5 +233,41 @@ func TestAResumeReadUnderAnotherGenerationsDirectoryIsKept(t *testing.T) {
 
 	if teardown, err := earlier.p.Destroy(t.Context(), theInstance); err != nil || teardown != provider.TeardownStopped {
 		t.Errorf("an earlier billet's woken resume = %v, %v; want let go of", teardown, err)
+	}
+}
+
+// A RESUME HOLDS ITS SCRATCH'S ROOM BESIDE EVERY SUSPENSION IN FLIGHT (#1687): one that would not fit
+// beside them is refused before its generation is claimed, and asked again once they return.
+func TestAResumeIsAdmittedAgainstTheRoomOthersHold(t *testing.T) {
+	t.Parallel()
+
+	r := newResumeHarness(t)
+
+	need := uint64(scratchSize(int64(aResumeSpec(t).Memory)))
+	r.p.freeBytes = room{r.p.scratchDir: {need + need/2, 1}, r.p.generationsDir: {need + need/2, 1}}.free
+
+	// A SUSPENSION IN FLIGHT HOLDS HALF ITS ROOM AND MORE.
+	held, err := r.p.reserve("a suspension", 0, int64(need/2)+1, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := r.p.ResumeWorkspace(t.Context(), aResumeSpec(t), r.ev, hexSealer{}); !errors.Is(err,
+		provider.ErrWorkspaceNotReady) || !strings.Contains(err.Error(), "in flight") {
+		t.Fatalf("a resume beside a suspension holding its room = %v, want not ready for it", err)
+	}
+
+	if _, claimed, err := r.p.readGenerationClaim(theWorkspaceID, theSuspension); claimed || err != nil {
+		t.Errorf("a resume refused for room claimed its generation: %t, %v", claimed, err)
+	}
+
+	held()
+
+	if _, err := r.p.ResumeWorkspace(t.Context(), aResumeSpec(t), r.ev, hexSealer{}); err != nil {
+		t.Fatalf("the resume asked again once the room was given back: %v", err)
+	}
+
+	if r.p.suspendRoom.scratch != 0 || r.p.suspendRoom.sealed != 0 {
+		t.Errorf("the resume left %d and %d bytes held", r.p.suspendRoom.scratch, r.p.suspendRoom.sealed)
 	}
 }

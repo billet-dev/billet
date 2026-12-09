@@ -117,6 +117,15 @@ func (p *Provider) ResumeWorkspace(
 		return nil, err
 	}
 
+	// ITS SCRATCH'S ROOM HELD UNTIL IT RETURNS, beside every suspension's and resume's in flight (#1687),
+	// before it is claimed: one refused for room is asked again.
+	release, err := p.reserve("a resume", src.rec.Host.Memory, scratchSize(src.rec.Host.Memory), 0)
+	if err != nil {
+		return nil, fmt.Errorf("firecracker: %w: generation %s is not resumed on this host: %w",
+			provider.ErrWorkspaceNotReady, want.Generation, err)
+	}
+	defer release()
+
 	if err := p.writeGenerationClaim(want.Workspace, want.Generation,
 		generationClaim{Instance: spec.Name, Phase: claimClaimed}); err != nil {
 		return nil, err
@@ -536,12 +545,6 @@ func (p *Provider) finishResumedLocked(ctx context.Context, j jail, res *resourc
 		return nil
 	}
 
-	// ITS SEALED FILES ARE LET GO OF ONLY WHERE THEY WERE READ (#1687): one read under another
-	// generations directory changes nothing.
-	if err := r.generationsHere(p.generationsDir); err != nil {
-		return err
-	}
-
 	if err := suspensions.RemoveResumedSnapshot(ctx, j.id, p.owner, r.Generation); err != nil {
 		return fmt.Errorf("remove the suspension %s from %s's root: %w", r.Generation, j.id, err)
 	}
@@ -552,7 +555,7 @@ func (p *Provider) finishResumedLocked(ctx context.Context, j jail, res *resourc
 	}
 
 	// THE SEALED FILES BEFORE THE RECORD THAT OWES THEM, so a removal that fails is asked again.
-	if err := p.removeSealedFiles(r.Workspace, r.Generation); err != nil {
+	if err := p.removeSealedFilesOf(*r); err != nil {
 		return err
 	}
 

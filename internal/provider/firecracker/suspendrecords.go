@@ -94,15 +94,20 @@ type resumedRecord struct {
 	Woken  bool `json:"woken,omitempty"`
 }
 
-// generationsHere refuses a resume whose suspension was read under another generations directory
-// than dir, this node's: its files are not there, and what dir says of them is nothing.
-func (r resumedRecord) generationsHere(dir string) error {
-	if r.Generations != "" && r.Generations != dir {
-		return fmt.Errorf("firecracker: its suspension %s was read under %s, and this node keeps generations under %s, "+
-			"so its sealed files are kept for a person to decide", r.Generation, bounded(r.Generations), dir)
+// removeSealedFilesOf lets go of r's woken resume's sealed files only where its suspension was read
+// (#1687): under another generations directory than this node's, they are not here, and what this
+// node's says of them is nothing, so they are left where they are, said so, and nothing else waits on
+// them. Sealed, under a key the workspace's destroy shreds. Empty, an earlier billet's, is this node's.
+func (p *Provider) removeSealedFilesOf(r resumedRecord) error {
+	if r.Generations != "" && r.Generations != p.generationsDir {
+		p.log.Warn("a woken resume's sealed files were read under another generations directory than this node's, "+
+			"and are left there", "workspace", r.Workspace, "generation", r.Generation, "read_under",
+			bounded(r.Generations), "generations", p.generationsDir)
+
+		return nil
 	}
 
-	return nil
+	return p.removeSealedFiles(r.Workspace, r.Generation)
 }
 
 // check refuses a record a resume would not write, or one of another workspace than res's.
@@ -162,12 +167,6 @@ func (p *Provider) releaseRoot(ctx context.Context, id string, res resources) er
 			return nil
 		}
 
-		// ITS SEALED FILES ARE LET GO OF ONLY WHERE THEY WERE READ (#1687), so one read under another
-		// generations directory changes nothing and keeps its jail.
-		if err := r.generationsHere(p.generationsDir); err != nil {
-			return err
-		}
-
 		// PROVED RUNNING, ITS SUSPENSION'S SNAPSHOTS GO BEFORE THE DISK: the trash keeps no
 		// image that has one.
 		if err := suspensions.RemoveResumedSnapshot(ctx, id, p.owner, r.Generation); err != nil {
@@ -181,7 +180,7 @@ func (p *Provider) releaseRoot(ctx context.Context, id string, res resources) er
 		}
 
 		// AND ITS SEALED FILES, which its guest, woken, never needs again.
-		if err := p.removeSealedFiles(r.Workspace, r.Generation); err != nil {
+		if err := p.removeSealedFilesOf(*r); err != nil {
 			return err
 		}
 	}

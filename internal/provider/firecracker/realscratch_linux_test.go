@@ -492,6 +492,17 @@ func TestARealScratchIsMountedInsideAPivotRootedNamespace(t *testing.T) {
 		t.Fatalf("mountInVMM at the jail's /%s: %v", scratchMount, err)
 	}
 
+	// THROUGH THE VIEW ITS PIDFD PINNED (#1687), the pivoted root's.
+	pinned, done, err := vmmRootOf(jailed.Process.Pid, startedHere)
+	if err != nil {
+		t.Fatalf("vmmRootOf of the pivot-rooted process: %v", err)
+	}
+	defer done()
+
+	if err := scratchMountedIn(pinned, "/"+scratchMount, p.scratchDevice(s)); err != nil {
+		t.Errorf("the scratch, as the pivot-rooted process sees it through its pinned view: %v", err)
+	}
+
 	if err := scratchMountedIn(view, "/"+scratchMount, p.scratchDevice(s)); err != nil {
 		t.Errorf("the scratch, as the pivot-rooted process sees it: %v", err)
 	}
