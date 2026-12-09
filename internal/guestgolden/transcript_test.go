@@ -27,13 +27,13 @@ func TestATranscriptKeepsItsLastBytes(t *testing.T) {
 
 	got := tr.Bytes()
 	if !bytes.HasPrefix(got, []byte("== (earlier output let go)\n")) {
-		t.Fatalf("a transcript past its bound begins %q, want it to say earlier output was let go", got[:40])
+		t.Fatalf("a transcript past its bound begins %q, want it to say earlier output was let go", got[:min(40, len(got))])
 	}
 
 	kept := bytes.TrimPrefix(got, []byte("== (earlier output let go)\n"))
 	if len(kept) != MaxTranscript || !bytes.HasSuffix(kept, []byte("== last\n")) || bytes.Contains(kept, []byte("first")) {
 		t.Fatalf("a transcript past its bound keeps %d bytes ending %q, want its last %d ending with the last step",
-			len(kept), kept[len(kept)-10:], MaxTranscript)
+			len(kept), kept[max(0, len(kept)-10):], MaxTranscript)
 	}
 
 	var none *Transcript
@@ -65,8 +65,12 @@ func TestATranscriptIsKeptAndItsTailRead(t *testing.T) {
 	}
 
 	info, err := os.Stat(path)
-	if err != nil || info.Mode().Perm() != 0o600 {
-		t.Fatalf("the transcript is %v (%v), want root's alone", info.Mode(), err)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("the transcript is %v, want root's alone", info.Mode())
 	}
 
 	if got, err := ReadTranscriptTail(path, 4); string(got) != "6789" || err != nil {
@@ -82,8 +86,8 @@ func TestATranscriptIsKeptAndItsTailRead(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := ReadTranscriptTail(notFile, 4); err == nil {
-		t.Fatal("a directory where the transcript belongs read as a transcript")
+	if _, err := ReadTranscriptTail(notFile, 4); err == nil || !strings.Contains(err.Error(), "not a regular file") {
+		t.Fatalf("a directory where the transcript belongs read as %v, want it refused as not a regular file", err)
 	}
 }
 
@@ -114,6 +118,19 @@ func TestABuildsTranscriptSaysWhereItFailed(t *testing.T) {
 			why: guesthold.RefusedTimedOut,
 			says: []string{"== waiting for every service to be healthy\n", "== the services as docker last said they were\n",
 				"   db (health check: compose): running (exit 0), starting\n"},
+			diagnosed: true,
+		},
+		"a one-shot that failed": {
+			mutate: func(g *stackGuest) { g.docker.made[2].ExitCode = 1 },
+			why:    guesthold.RefusedUnhealthy,
+			says: []string{"== the services as docker last said they were\n",
+				"   migrate (health check: exited): exited (exit 1), no healthcheck of its own\n"},
+			diagnosed: true,
+		},
+		"compose up that failed": {
+			mutate:    func(g *stackGuest) { g.docker.upErr = errors.New("pull access denied") },
+			why:       guesthold.RefusedBuild,
+			says:      []string{"== bringing the compose project up\n"},
 			diagnosed: true,
 		},
 		"a stack that came up": {

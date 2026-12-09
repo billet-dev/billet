@@ -868,12 +868,12 @@ func answerOutput(stream io.ReadWriter, fork *Fork) error {
 // output: one whose billet predates the question, or whose connection was cut.
 var ErrOutputUnanswered = errors.New("the guest's hold answered no output")
 
-// AskOutput reads a golden build's guest's "unfit" from stream and asks what its build said:
-// at most MaxOutput bytes, the guest's own word, which the caller decides nothing from. A
-// guest that answers "held" is held and says nothing (ErrNotHeld is never its answer: it has
-// nothing to say); one that ends the connection first is ErrOutputUnanswered; and an answer
-// past its bound or not one is an error, its bytes never read.
-func AskOutput(stream io.ReadWriter) ([]byte, error) {
+// askOutput reads a golden build's guest's "unfit" from stream and asks what its build said:
+// at most MaxOutput bytes, the guest's own word, which the caller decides nothing from. A guest
+// that answers anything but "unfit" says nothing; one that ends the connection first is
+// ErrOutputUnanswered; and an answer past its bound or not one is an error, its bytes never
+// read. Nodes ask on the claim's own connection (AskClaimOrOutput); this is the exchange alone.
+func askOutput(stream io.ReadWriter) ([]byte, error) {
 	r := bufio.NewReader(stream)
 
 	first, err := ReadLine(r)

@@ -32,6 +32,16 @@ func TestWhatAnUnfitBuildSaidIsKeptBesideItsFailure(t *testing.T) {
 		t.Fatalf("a golden still building kept %q at %q (%v), want none", output, at, err)
 	}
 
+	// A FAILURE THE LEDGER REFUSES KEEPS NOTHING: its output is written in the move's own
+	// transaction, so a golden not in the state named is neither failed nor given an output.
+	if err := a.FailGoldenWithOutput(ctx, g.ID, workspace.GoldenPublished, "refused", "kept by a refused move"); err == nil {
+		t.Fatal("a failure from a state the golden is not in was taken")
+	}
+
+	if output, _, err := a.GoldenBuildOutput(ctx, g.ID); output != "" || err != nil {
+		t.Fatalf("a refused failure kept %q (%v), want none", output, err)
+	}
+
 	said := "dropped" + strings.Repeat("é", maxGoldenBuildOutput)
 
 	if err := a.FailGoldenWithOutput(ctx, g.ID, workspace.GoldenBuilding, "its guest refused at its hold: build",

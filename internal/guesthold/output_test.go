@@ -87,7 +87,7 @@ func TestAnOlderGuestSaysNoOutput(t *testing.T) {
 		_, _ = io.WriteString(guest2, Unfit+" "+RefusedUnhealthy+"\n") //nolint:errcheck // the node reads the close
 	}()
 
-	if output, err := AskOutput(node2); !errors.Is(err, ErrOutputUnanswered) || output != nil {
+	if output, err := askOutput(node2); !errors.Is(err, ErrOutputUnanswered) || output != nil {
 		t.Fatalf("an older guest asked for its output: %q, %v, want ErrOutputUnanswered", output, err)
 	}
 }
@@ -98,11 +98,12 @@ func TestAnOutputThatIsNotOneIsRefused(t *testing.T) {
 	t.Parallel()
 
 	for name, header := range map[string]string{
-		"past its bound":  Output + " 8193",
-		"no number":       Output + " lots",
-		"a signed number": Output + " +5",
-		"a padded number": Output + " 05",
-		"another word":    "said 5",
+		"past its bound":    Output + " 8193",
+		"no number":         Output + " lots",
+		"a signed number":   Output + " +5",
+		"a padded number":   Output + " 05",
+		"a negative number": Output + " -1",
+		"another word":      "said 5",
 	} {
 		node, guest := net.Pipe()
 
@@ -120,9 +121,35 @@ func TestAnOutputThatIsNotOneIsRefused(t *testing.T) {
 			_, _ = io.WriteString(guest, header+"\nhello") //nolint:errcheck // the node refuses what it reads
 		}()
 
-		if output, err := AskOutput(node); !errors.Is(err, ErrNotHeld) || output != nil {
-			t.Errorf("%s: AskOutput = %q, %v, want it refused unread", name, output, err)
+		if output, err := askOutput(node); !errors.Is(err, ErrNotHeld) || output != nil {
+			t.Errorf("%s: askOutput = %q, %v, want it refused unread", name, output, err)
 		}
+
+		// AND ON THE CLAIM'S OWN CONNECTION, as a node asks it: no output, and the refusal whole.
+		node2, guest2 := net.Pipe()
+
+		go func() {
+			defer guest2.Close()
+
+			if _, err := io.WriteString(guest2, Unfit+" "+RefusedBuild+"\n"); err != nil {
+				return
+			}
+
+			if _, err := bufio.NewReader(guest2).ReadString('\n'); err != nil {
+				return
+			}
+
+			_, _ = io.WriteString(guest2, header+"\nhello") //nolint:errcheck // the node refuses what it reads
+		}()
+
+		_, _, _, output, err := AskClaimOrOutput(node2)
+
+		var refusal *RefusalError
+		if output != nil || !errors.As(err, &refusal) || refusal.Reason != RefusedBuild {
+			t.Errorf("%s: AskClaimOrOutput = %q, %v, want the refusal whole and no output", name, output, err)
+		}
+
+		_ = node2.Close()
 	}
 }
 

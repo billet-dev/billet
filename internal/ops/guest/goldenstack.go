@@ -73,6 +73,12 @@ const diagnoseLogLines = "50"
 // diagnoseStack writes to the build's transcript what the compose project holds once a step
 // after its start failed: every container compose knows, and each one's last lines.
 func diagnoseStack(ctx context.Context, compose goldenspec.Compose, checkout string) {
+	diagnoseWith(ctx, "/usr/bin/docker", compose, checkout)
+}
+
+// diagnoseWith is diagnoseStack asking the docker CLI at bin, on a bound of its own however the
+// build's ended, which a build past its timeout most needs.
+func diagnoseWith(ctx context.Context, bin string, compose goldenspec.Compose, checkout string) {
 	t := guestgolden.TranscriptOf(ctx)
 	if t == nil {
 		return
@@ -81,7 +87,7 @@ func diagnoseStack(ctx context.Context, compose goldenspec.Compose, checkout str
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), diagnoseTimeout)
 	defer cancel()
 
-	d := &dockerCLI{bin: "/usr/bin/docker", compose: compose, checkout: checkout}
+	d := &dockerCLI{bin: bin, compose: compose, checkout: checkout}
 
 	for _, ask := range [][]string{{"ps", "--all"}, {"logs", "--no-color", "--timestamps", "--tail", diagnoseLogLines}} {
 		t.Step("docker compose %s", strings.Join(ask, " "))

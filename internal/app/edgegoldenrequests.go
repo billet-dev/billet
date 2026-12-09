@@ -15,6 +15,7 @@ import (
 var (
 	_ api.GoldenRequests                = (*edgeWorkspaces)(nil)
 	_ api.RepositoryGoldenRequestReader = (*edgeWorkspaces)(nil)
+	_ api.GoldenBuildOutputReader       = (*edgeWorkspaces)(nil)
 )
 
 // RequestGolden records a person's request for a repository's first golden once GitHub proves
