@@ -860,11 +860,12 @@ func (p *Provider) undoSuspend(ctx context.Context, suspensions WorkspaceSuspens
 
 	var undo []error
 
-	// A VMM PROVED ENDED (#1800), by its own process as every teardown proves it, has no namespace
-	// holding the scratch's mount, no pause to resume and no guest to let go: its storage alone is
-	// undone, and the abort says its VMM ended, so its workspace needs recovery rather than a
-	// suspension asked of a socket nothing answers for ever. One that cannot be told is undone as
-	// a VMM that runs, and its own steps decide.
+	// A VMM PROVED ENDED (#1800), by its own process as every teardown proves it, has no pause to
+	// resume and no guest to let go, and nothing to unmount in: its storage alone is undone, and
+	// the abort says its VMM ended, so its workspace needs recovery rather than a suspension asked
+	// of a socket nothing answers for ever. Its scratch is removed only once nothing holds its
+	// mapping, which the kernel refuses otherwise, so a namespace still pinned is could-not-tell.
+	// One that cannot be told is undone as a VMM that runs, and its own steps decide.
 	_, ended, endedErr := p.runState(ctx, j)
 	ended = endedErr == nil && ended
 
