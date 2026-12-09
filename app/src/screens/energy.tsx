@@ -96,8 +96,8 @@ export function EnergyScreen({ api, ask }: { api: Api; ask: Ask }) {
             }
           </Hint>
         </View>
-        <Link href="/experiments" style={styles.link}>
-          What the data showed
+        <Link href="/jobs" style={styles.link}>
+          Jobs
         </Link>
       </View>
       <View style={styles.toolbar}>
