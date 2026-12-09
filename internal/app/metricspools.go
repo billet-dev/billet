@@ -5,6 +5,7 @@ import (
 	"database/sql"
 
 	"github.com/junioryono/billet/internal/metrics"
+	"github.com/junioryono/billet/internal/state"
 )
 
 // The ledger's connection pools, read from database/sql at every scrape.
@@ -33,7 +34,7 @@ var ledgerPoolFamilies = []metrics.Family{
 
 // ledgerPoolStats is what the ledger's pools say of themselves.
 type ledgerPoolStats interface {
-	PoolStats() (reader, writer sql.DBStats)
+	PoolStats() state.Pools
 }
 
 // LedgerPoolMetrics is how the control plane's ledger lends its connections: a source of
@@ -48,13 +49,13 @@ func ledgerPoolSource(pools ledgerPoolStats) MetricsSource {
 		name:     "ledger_pools",
 		families: ledgerPoolFamilies,
 		read: func(context.Context) (metrics.Snapshot, error) {
-			reader, writer := pools.PoolStats()
+			stats := pools.PoolStats()
 			snap := metrics.Snapshot{}
 
 			for _, p := range []struct {
 				label string
 				stats sql.DBStats
-			}{{poolLabelReader, reader}, {poolLabelWriter, writer}} {
+			}{{poolLabelReader, stats.Reader}, {poolLabelWriter, stats.Writer}} {
 				for family, value := range map[string]float64{
 					familyPoolWaits:  float64(p.stats.WaitCount),
 					familyPoolWaited: p.stats.WaitDuration.Seconds(),

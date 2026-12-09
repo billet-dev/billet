@@ -41,7 +41,7 @@ func TestTheRouterTellsARedirectByItsPattern(t *testing.T) {
 		"/v1/nowhere":       http.StatusNotFound,
 	} {
 		rec := httptest.NewRecorder()
-		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, http.NoBody))
+		handler.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, http.NoBody))
 
 		if rec.Code != status {
 			t.Errorf("GET %s answered %d, want %d", path, rec.Code, status)

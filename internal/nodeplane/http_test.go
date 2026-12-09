@@ -2995,17 +2995,22 @@ func TestEveryRequestOfTheWireIsToldByItsRoutesPattern(t *testing.T) {
 	}
 
 	// A PATH THE ROUTER CLEANS IS REDIRECTED, and the redirect names the node too.
-	dotted, err := http.Get(srv.URL + "/v1/nodes/n1/./cache-policy?kind=actions&owner=Acme&repository=API")
-	if err != nil {
-		t.Fatalf("GET a path the router cleans: %v", err)
-	}
-	_ = dotted.Body.Close()
+	for _, path := range []string{
+		"/v1/nodes/n1/./cache-policy?kind=actions&owner=Acme&repository=API",
+		"/v1/no-such-route",
+	} {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+path, http.NoBody)
+		if err != nil {
+			t.Fatal(err)
+		}
 
-	resp, err := http.Get(srv.URL + "/v1/no-such-route")
-	if err != nil {
-		t.Fatalf("GET an unrouted path: %v", err)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("GET %s: %v", path, err)
+		}
+
+		_ = resp.Body.Close()
 	}
-	_ = resp.Body.Close()
 
 	times.mu.Lock()
 	defer times.mu.Unlock()

@@ -55,12 +55,14 @@ func TestTheLedgerPoolsSayWhoWaitedForAConnection(t *testing.T) {
 
 	for range readers {
 		holding.Go(func() {
-			_ = db.View(t.Context(), func(state.Querier) error {
+			if err := db.View(t.Context(), func(state.Querier) error {
 				held <- struct{}{}
 				<-release
 
 				return nil
-			})
+			}); err != nil {
+				t.Errorf("a read holding its reader: %v", err)
+			}
 		})
 	}
 
@@ -76,7 +78,11 @@ func TestTheLedgerPoolsSayWhoWaitedForAConnection(t *testing.T) {
 		t.Errorf("with every reader lent, the reader pool says %v in use, want %d", got, readers)
 	}
 
-	holding.Go(func() { _ = db.View(t.Context(), func(state.Querier) error { return nil }) })
+	holding.Go(func() {
+		if err := db.View(t.Context(), func(state.Querier) error { return nil }); err != nil {
+			t.Errorf("the read that waited: %v", err)
+		}
+	})
 
 	for deadline := time.Now().Add(10 * time.Second); value(familyPoolWaits, poolLabelReader) <= before; time.Sleep(
 		10 * time.Millisecond) {
