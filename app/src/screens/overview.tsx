@@ -35,8 +35,10 @@ const h = 120;
 const weekdays = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-// bucketWords is when a bucket started, in the browser's time, as its window's length says it: an
-// hour of a day, a day and hour of a week, a date of a month.
+// bucketWords is a moment of a window, in the browser's time, as its window's length says it: a
+// time of a day, a day and time of a week, a date and time of a month. ALWAYS WITH ITS TIME: a
+// window's stretches run from when the control plane read it, never from a clock's boundary, so
+// a month's stretch is a day from that time, and a date alone would name a day it is mostly not.
 export function bucketWords(start: string, window: string): string {
   const t = new Date(start);
   if (Number.isNaN(t.getTime())) {
@@ -49,8 +51,18 @@ export function bucketWords(start: string, window: string): string {
     case "7d":
       return `${weekdays[t.getDay()]} ${hh}`;
     default:
-      return `${months[t.getMonth()]} ${t.getDate()}`;
+      return `${months[t.getMonth()]} ${t.getDate()} ${hh}`;
   }
+}
+
+// stretchWords is a stretch from its start to its end, as bucketWords says each.
+export function stretchWords(start: string, millis: number, window: string): string {
+  const t = new Date(start);
+  if (Number.isNaN(t.getTime())) {
+    return start;
+  }
+
+  return `${bucketWords(start, window)} – ${bucketWords(new Date(t.getTime() + millis).toISOString(), window)}`;
 }
 
 // failedShare is the failed jobs' share of those GitHub gave a result of succeeded, failed or
@@ -61,12 +73,21 @@ export function failedShare(b: Bucket): number | null {
   return finished > 0 ? Math.round((b.failed / finished) * 100) : null;
 }
 
+// A Choice is the stretch the readout says: one pointed at, which the pointer leaving lets go of,
+// or one pinned by a press or the keyboard's steps, which stays until another is.
+export interface Choice {
+  at: number;
+  pinned: boolean;
+}
+
 export function OverviewScreen({ api, ask }: { api: Api; ask: Ask }) {
   const [window, setWindow] = useState("7d");
-  const [chosen, setChosen] = useState<number | null>(null);
-  const [trends, reload] = useLoad(() => ask(api.GET("/api/v1/jobs/trends", { params: { query: { window } } })), [window]);
-  const again = useCallback(() => reload(), [reload]);
+  const [chosen, setChosen] = useState<Choice | null>(null);
+  // A BACKGROUND READ THAT FAILS keeps the dashboard shown, said not live, and is read again.
+  const [trends, reload, refresh] = useLoad(() => ask(api.GET("/api/v1/jobs/trends", { params: { query: { window } } })), [window]);
+  const again = useCallback(() => refresh(), [refresh]);
   usePoll(trends.state === "ok", again, overviewPeriod);
+  const stale = trends.state === "ok" ? trends.stale : undefined;
 
   return (
     <Screen>
@@ -82,6 +103,14 @@ export function OverviewScreen({ api, ask }: { api: Api; ask: Ask }) {
               setWindow(v);
             }}
           />
+          {stale ? (
+            <View style={styles.stale}>
+              <Text style={styles.staleText}>Not live</Text>
+              <Hint about="why it is not live" align="end">
+                {`The last read of these figures failed, so what is shown is as it was; it is read again every minute. ${stale.message}`}
+              </Hint>
+            </View>
+          ) : null}
           <Link href="/jobs" style={styles.link}>
             All jobs
           </Link>
@@ -94,13 +123,24 @@ export function OverviewScreen({ api, ask }: { api: Api; ask: Ask }) {
   );
 }
 
-export function TrendsView({ trends, chosen, onChoose }: { trends: Trends; chosen: number | null; onChoose: (i: number | null) => void }) {
+export function TrendsView({ trends, chosen, onChoose }: { trends: Trends; chosen: Choice | null; onChoose: (c: Choice | null) => void }) {
   const buckets = trends.buckets ?? [];
   const total = trends.total;
   const share = failedShare(total);
-  // THE STRETCH SAID: the one pointed at or chosen, else the latest.
-  const at = chosen !== null && chosen < buckets.length ? chosen : buckets.length - 1;
+  // THE STRETCH SAID: the one pointed at or pinned, else the latest.
+  const at = chosen !== null && chosen.at < buckets.length ? chosen.at : buckets.length - 1;
   const b = buckets[at];
+  const point = (i: number) => {
+    if (!chosen?.pinned) {
+      onChoose({ at: i, pinned: false });
+    }
+  };
+  const pin = (i: number) => onChoose({ at: i, pinned: true });
+  const leave = () => {
+    if (chosen && !chosen.pinned) {
+      onChoose(null);
+    }
+  };
 
   if (total.jobs === 0) {
     return <Text style={styles.empty}>{`No jobs you may see started in the last ${trends.window}.`}</Text>;
@@ -110,19 +150,24 @@ export function TrendsView({ trends, chosen, onChoose }: { trends: Trends; chose
     <View style={styles.body}>
       <View style={styles.tiles}>
         <Tile title="Jobs" value={String(total.jobs)} note={trends.partial ? "at least" : ""} />
-        <Tile title="Failed" value={String(total.failed)} note={share === null ? "" : `${share}%`} tone={total.failed > 0 ? colors.bad : undefined} />
+        <Tile
+          title="Failed"
+          value={String(total.failed)}
+          note={[trends.partial ? "at least" : "", share === null ? "" : `${share}%`].filter((w) => w !== "").join(" · ")}
+          tone={total.failed > 0 ? colors.bad : undefined}
+        />
         <Tile title="Wait p90" value={shortDuration(total.wait_p90_ms)} note={`p50 ${shortDuration(total.wait_p50_ms)}`} />
         <Tile title="Run p90" value={shortDuration(total.run_p90_ms)} note={`p50 ${shortDuration(total.run_p50_ms)}`} />
       </View>
 
       {b ? (
         <View style={styles.readout}>
-          <Pressable role="button" aria-label="Earlier stretch" disabled={at <= 0} onPress={() => onChoose(Math.max(0, at - 1))} style={styles.step}>
+          <Pressable role="button" aria-label="Earlier stretch" disabled={at <= 0} onPress={() => pin(Math.max(0, at - 1))} style={styles.step}>
             <Text style={styles.stepText}>‹</Text>
           </Pressable>
-          <Text style={styles.readoutText}>
+          <Text aria-live="polite" style={styles.readoutText}>
             {[
-              bucketWords(b.start, trends.window),
+              stretchWords(b.start, trends.bucket_ms, trends.window),
               `${b.jobs} ${b.jobs === 1 ? "job" : "jobs"}`,
               `${b.failed} failed`,
               `wait p50 ${shortDuration(b.wait_p50_ms)} p90 ${shortDuration(b.wait_p90_ms)}`,
@@ -133,7 +178,7 @@ export function TrendsView({ trends, chosen, onChoose }: { trends: Trends; chose
             role="button"
             aria-label="Later stretch"
             disabled={at >= buckets.length - 1}
-            onPress={() => onChoose(Math.min(buckets.length - 1, at + 1))}
+            onPress={() => pin(Math.min(buckets.length - 1, at + 1))}
             style={styles.step}
           >
             <Text style={styles.stepText}>›</Text>
@@ -144,9 +189,9 @@ export function TrendsView({ trends, chosen, onChoose }: { trends: Trends; chose
         </View>
       ) : null}
 
-      <Chart title="Jobs" buckets={buckets} at={at} onChoose={onChoose} window={trends.window} kind="results" />
-      <Chart title="Wait" buckets={buckets} at={at} onChoose={onChoose} window={trends.window} kind="wait" />
-      <Chart title="Run" buckets={buckets} at={at} onChoose={onChoose} window={trends.window} kind="run" />
+      <Chart title="Jobs" buckets={buckets} at={at} onPoint={point} onPin={pin} onLeave={leave} trends={trends} kind="results" />
+      <Chart title="Wait" buckets={buckets} at={at} onPoint={point} onPin={pin} onLeave={leave} trends={trends} kind="wait" />
+      <Chart title="Run" buckets={buckets} at={at} onPoint={point} onPin={pin} onLeave={leave} trends={trends} kind="run" />
     </View>
   );
 }
@@ -205,17 +250,22 @@ function Chart({
   title,
   buckets,
   at,
-  onChoose,
-  window,
+  onPoint,
+  onPin,
+  onLeave,
+  trends,
   kind,
 }: {
   title: string;
   buckets: Bucket[];
   at: number;
-  onChoose: (i: number | null) => void;
-  window: string;
+  onPoint: (i: number) => void;
+  onPin: (i: number) => void;
+  onLeave: () => void;
+  trends: Trends;
   kind: "results" | "wait" | "run";
 }) {
+  const window = trends.window;
   const n = buckets.length;
   const step = n > 0 ? w / n : w;
   const p50 = kind === "results" ? [] : buckets.map((b) => timeOf(b, kind, 50));
@@ -250,7 +300,7 @@ function Chart({
         </View>
       </View>
       <View style={styles.plot}>
-        <svg width="100%" height={h} viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" aria-hidden>
+        <svg width="100%" height={h} viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" aria-hidden onMouseLeave={onLeave}>
           {n > 0 && at >= 0 ? <rect data-part="chosen" x={at * step} y={0} width={step} height={h} style={{ fill: colors.accentSoft }} /> : null}
           {kind === "results"
             ? buckets.map((b, i) => {
@@ -288,8 +338,8 @@ function Chart({
               y={0}
               width={step}
               height={h}
-              onMouseEnter={() => onChoose(i)}
-              onClick={() => onChoose(i)}
+              onMouseEnter={() => onPoint(i)}
+              onClick={() => onPin(i)}
               style={{ fill: "transparent", cursor: "pointer" }}
             />
           ))}
@@ -297,7 +347,7 @@ function Chart({
       </View>
       <View style={styles.axis}>
         <Text style={styles.axisText}>{buckets[0] ? bucketWords(buckets[0].start, window) : ""}</Text>
-        <Text style={styles.axisText}>{buckets[n - 1] ? bucketWords(buckets[n - 1]!.start, window) : ""}</Text>
+        <Text style={styles.axisText}>{n > 0 ? "now" : ""}</Text>
       </View>
     </View>
   );
@@ -307,6 +357,8 @@ const styles = StyleSheet.create({
   header: { flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: space.s, zIndex: 2 },
   headRight: { flexDirection: "row", alignItems: "center", gap: space.l },
   link: { fontSize: 13, color: colors.accent },
+  stale: { flexDirection: "row", alignItems: "center", gap: 6 },
+  staleText: { fontSize: type.small, fontWeight: "600", color: colors.warn },
   body: { gap: space.l },
   empty: { fontSize: type.body, color: colors.muted },
   tiles: { flexDirection: "row", flexWrap: "wrap", gap: space.m },

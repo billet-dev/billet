@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react-native";
 import { View } from "react-native";
 
 import { answer, newApi } from "../src/api/client";
-import { bucketWords, failedShare, linePath, OverviewScreen, TrendsView, type Bucket, type Trends } from "../src/screens/overview";
+import { bucketWords, failedShare, linePath, OverviewScreen, stretchWords, TrendsView, type Bucket, type Choice, type Trends } from "../src/screens/overview";
 
 const bucket = (start: string, over: Partial<Bucket> = {}): Bucket => ({
   start,
@@ -55,7 +55,8 @@ describe("the overview's figures", () => {
     const at = new Date(2026, 11, 8, 9, 5);
     expect(bucketWords(at.toISOString(), "24h")).toBe("09:05");
     expect(bucketWords(at.toISOString(), "7d")).toBe("Tue 09:05");
-    expect(bucketWords(at.toISOString(), "30d")).toBe("Dec 8");
+    expect(bucketWords(at.toISOString(), "30d")).toBe("Dec 8 09:05");
+    expect(stretchWords(at.toISOString(), 3_600_000, "24h")).toBe("09:05 – 10:05");
     expect(bucketWords("not a time", "24h")).toBe("not a time");
   });
 
@@ -84,30 +85,71 @@ describe("the overview", () => {
     expect(screen.getByText("p50 2s")).toBeTruthy();
     expect(screen.getByText("9m00s")).toBeTruthy();
     // THE LATEST STRETCH IS SAID UNTIL ANOTHER IS CHOSEN.
-    expect(screen.getByText(/^\d\d:\d\d · 8 jobs · 1 failed · wait p50 2s p90 30s · run p50 4m00s p90 9m00s$/)).toBeTruthy();
+    expect(screen.getByText(/^\d\d:\d\d – \d\d:\d\d · 8 jobs · 1 failed · wait p50 2s p90 30s · run p50 4m00s p90 9m00s$/)).toBeTruthy();
     const drawn = parts();
     expect(drawn.has("succeeded-0")).toBe(true);
     expect(drawn.has("failed-0")).toBe(true);
     expect(drawn.has("cancelled-0")).toBe(false);
     expect(drawn.has("cancelled-2")).toBe(true);
     expect([...drawn.keys()].filter((k) => k.endsWith("-1") && !k.startsWith("hit"))).toEqual([]);
+    // THE HIT AREAS LAST, over the bars, so they take the pointer.
+    const keys = [...drawn.keys()];
+    expect(keys.indexOf("hit-0")).toBeGreaterThan(keys.indexOf("cancelled-2"));
+    expect(screen.getByRole("button", { name: "Later stretch" }).props.accessibilityState?.disabled).toBe(true);
   });
 
-  it("says the stretch pointed at, and steps through them from the keyboard", async () => {
-    const chosen: (number | null)[] = [];
+  it("says a pinned stretch, steps through them from the keyboard, and ignores pointing while one is pinned", async () => {
+    const chosen: (Choice | null)[] = [];
     await render(
       <View>
-        <TrendsView trends={aTrends()} chosen={0} onChoose={(i) => chosen.push(i)} />
+        <TrendsView trends={aTrends()} chosen={{ at: 0, pinned: true }} onChoose={(c) => chosen.push(c)} />
       </View>,
     );
     expect(screen.getByText(/ · 4 jobs · 1 failed · wait p50 1s p90 4s/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Earlier stretch" }).props.accessibilityState?.disabled).toBe(true);
     await fireEvent.press(screen.getByRole("button", { name: "Later stretch" }));
-    expect(chosen).toEqual([1]);
+    expect(chosen).toEqual([{ at: 1, pinned: true }]);
 
     (parts().get("hit-2")!.onMouseEnter as () => void)();
     (parts().get("hit-1")!.onClick as () => void)();
-    expect(chosen).toEqual([1, 2, 1]);
+    expect(chosen).toEqual([
+      { at: 1, pinned: true },
+      { at: 1, pinned: true },
+    ]);
+  });
+
+  it("says a stretch while it is pointed at, and the newest again once the pointer leaves", async () => {
+    const chosen: (Choice | null)[] = [];
+    await render(
+      <View>
+        <TrendsView trends={aTrends()} chosen={{ at: 0, pinned: false }} onChoose={(c) => chosen.push(c)} />
+      </View>,
+    );
+    (parts().get("hit-2")!.onMouseEnter as () => void)();
+    expect(chosen).toEqual([{ at: 2, pinned: false }]);
+
+    const svgs: Record<string, unknown>[] = [];
+    const walk = (n: unknown) => {
+      if (!n || typeof n !== "object") return;
+      if (Array.isArray(n)) return n.forEach(walk);
+      const node = n as { type: string; props: Record<string, unknown>; children: unknown };
+      if (node.type === "svg") svgs.push(node.props);
+      walk(node.children);
+    };
+    walk(screen.toJSON());
+    expect(svgs).toHaveLength(3);
+    (svgs[0]!.onMouseLeave as () => void)();
+    expect(chosen).toEqual([{ at: 2, pinned: false }, null]);
+  });
+
+  it("says a window over more jobs than one read takes as at least, its count and its failures alike", async () => {
+    await render(
+      <View>
+        <TrendsView trends={aTrends({ partial: true })} chosen={null} onChoose={() => {}} />
+      </View>,
+    );
+    expect(screen.getByText("at least")).toBeTruthy();
+    expect(screen.getByText("at least · 17%")).toBeTruthy();
   });
 
   it("says a window with no job as none, and draws nothing", async () => {
@@ -118,6 +160,52 @@ describe("the overview", () => {
     );
     expect(screen.getByText("No jobs you may see started in the last 24h.")).toBeTruthy();
     expect(parts().size).toBe(0);
+  });
+
+  it("keeps its figures shown when a read fails, says they are not live, and reads again", async () => {
+    jest.useFakeTimers();
+    try {
+      let fail = false;
+      const fetchImpl = (async () =>
+        fail
+          ? new Response(JSON.stringify({ error: { code: "unavailable", message: "the jobs could not be read; try again" } }), {
+              status: 503,
+              headers: { "Content-Type": "application/json" },
+            })
+          : new Response(JSON.stringify(aTrends()), { status: 200, headers: { "Content-Type": "application/json" } })) as unknown as typeof fetch;
+      await render(<OverviewScreen api={newApi("https://billet.example.com", fetchImpl)} ask={(c) => answer(c)} />);
+      await screen.findByText("12");
+
+      fail = true;
+      await act(async () => {
+        jest.advanceTimersByTime(60_000);
+      });
+      await screen.findByText("Not live");
+      expect(screen.getByText("12")).toBeTruthy();
+
+      fail = false;
+      await act(async () => {
+        jest.advanceTimersByTime(60_000);
+      });
+      await act(async () => {});
+      expect(screen.queryByText("Not live")).toBeNull();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("lets go of a stretch pointed at when the window changes", async () => {
+    const fetchImpl = (async () => new Response(JSON.stringify(aTrends()), { status: 200, headers: { "Content-Type": "application/json" } })) as unknown as typeof fetch;
+    await render(<OverviewScreen api={newApi("https://billet.example.com", fetchImpl)} ask={(c) => answer(c)} />);
+    await screen.findByText("12");
+    await act(async () => {
+      (parts().get("hit-0")!.onClick as () => void)();
+    });
+    expect(screen.getByText(/ · 4 jobs · /)).toBeTruthy();
+
+    await fireEvent.press(screen.getByRole("button", { name: "24h" }));
+    await screen.findByText("12");
+    expect(screen.getByText(/ · 8 jobs · /)).toBeTruthy();
   });
 
   it("asks for the chosen window, and reads it again once a minute while it is shown", async () => {

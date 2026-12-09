@@ -1,14 +1,18 @@
 package api_test
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
-	"strings"
+	"net/http/httptest"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/junioryono/billet/internal/alloc"
 	"github.com/junioryono/billet/internal/api"
+	"github.com/junioryono/billet/internal/webauth"
 )
 
 const trendsPath = "/api/v1/jobs/trends"
@@ -113,13 +117,95 @@ func TestTrendsAreOnlyWhatTheCallerMaySeeFromTheStatisticsRead(t *testing.T) {
 		if tr.Total.Jobs != want || tr.Total.Failed != 0 {
 			t.Errorf("%q: the window = %+v; want %d of acme/api's and nothing of another's", target, tr.Total, want)
 		}
-		if strings.Contains(string(body), lease(2)) || strings.Contains(string(body), lease(3)) {
-			t.Errorf("%q names a job the caller may not see:\n%s", target, body)
+		// EVERY STRETCH TOO, not only the window's whole.
+		jobs, failed := 0, 0
+		for _, b := range tr.Buckets {
+			jobs, failed = jobs+b.Jobs, failed+b.Failed
+		}
+		if jobs != want || failed != 0 {
+			t.Errorf("%q: the stretches hold %d jobs, %d failed; want %d and none", target, jobs, failed, want)
 		}
 	}
 	if n := len(jobs.factReads()); n != 1 {
 		t.Errorf("the statistics and the trends read the window %d times; want once", n)
 	}
+}
+
+// A WINDOW'S STRETCHES RUN FROM ITS START, the first holding a job that started at it, and to its
+// end, which holds none: a job that started at the very end is the next window's.
+func TestTrendsAreOfTheWindowFromItsStartToBeforeItsEnd(t *testing.T) {
+	t.Parallel()
+
+	since := now.Add(-7 * 24 * time.Hour)
+	jobs := &fakeJobs{facts: []alloc.JobFact{
+		startedAt(1, "acme/api", since, time.Second, time.Minute, "succeeded"),
+		startedAt(2, "acme/api", since.Add(6*time.Hour-time.Second), time.Second, time.Minute, "failed"),
+		startedAt(3, "acme/api", since.Add(6*time.Hour), time.Second, time.Minute, "succeeded"),
+		startedAt(4, "acme/api", now, time.Second, time.Minute, "failed"),
+	}}
+	a, _ := statsAPI(t, jobs)
+	code, body := get(t, a, grantFor(t, "acme/api"), trendsPath, trendsPath+"?window=7d")
+	tr := trendsOf(t, code, body)
+
+	if len(tr.Buckets) != 28 || tr.BucketMillis != (6*time.Hour).Milliseconds() {
+		t.Fatalf("%d stretches of %d ms; want 28 of six hours", len(tr.Buckets), tr.BucketMillis)
+	}
+	if b := tr.Buckets[0]; b.Jobs != 2 || b.Succeeded != 1 || b.Failed != 1 {
+		t.Errorf("the first stretch = %+v; want the job at the window's start and the one just before six hours", b)
+	}
+	if b := tr.Buckets[1]; b.Jobs != 1 || b.Succeeded != 1 || b.Start != since.Add(6*time.Hour).Format(time.RFC3339) {
+		t.Errorf("the second stretch = %+v; want the job at six hours", b)
+	}
+	if tr.Total.Jobs != 3 || tr.Buckets[27].Jobs != 0 {
+		t.Errorf("the window holds %d jobs and its last stretch %d; want the one at its end in neither", tr.Total.Jobs,
+			tr.Buckets[27].Jobs)
+	}
+}
+
+// THE TRENDS COUNT IN THE STATISTICS' OWN PLACES: with all four taken, a request waits, one that
+// gives up is answered nothing, and the one that waited is answered once a place frees.
+func TestTrendsCountInTheStatisticsPlaces(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		jobs := &fakeJobs{facts: []alloc.JobFact{fact(1, "acme/api", "small", 0, time.Minute)}}
+		a, err := api.New(jobs, nil, nil, nil, time.Now)
+		if err != nil {
+			t.Fatalf("api.New: %v", err)
+		}
+		release := api.HoldStatsComputing(a)
+
+		serve := func(ctx context.Context) *httptest.ResponseRecorder {
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequestWithContext(webauth.WithGrant(ctx, grantFor(t, "acme/api")),
+				http.MethodGet, trendsPath, http.NoBody)
+			a.ServeHTTP(rec, req)
+
+			return rec
+		}
+
+		gone, cancel := context.WithCancel(t.Context())
+		var waited, abandoned *httptest.ResponseRecorder
+		var wg sync.WaitGroup
+		wg.Go(func() { waited = serve(t.Context()) })
+		wg.Go(func() { abandoned = serve(gone) })
+		synctest.Wait()
+
+		cancel()
+		synctest.Wait()
+		if abandoned == nil || abandoned.Body.Len() != 0 {
+			t.Fatalf("the caller that gave up while it waited was answered %v; want nothing", abandoned)
+		}
+		if waited != nil {
+			t.Fatalf("a request counted with every place taken: %d", waited.Code)
+		}
+
+		release()
+		wg.Wait()
+		if waited.Code != http.StatusOK {
+			t.Errorf("the request that waited was answered %d; want 200", waited.Code)
+		}
+	})
 }
 
 // A REQUEST THE TRENDS DO NOT UNDERSTAND IS REFUSED BEFORE ANYTHING IS READ, and one person asks
