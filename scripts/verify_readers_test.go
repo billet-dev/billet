@@ -477,16 +477,17 @@ func coversDirectory(declared map[string][]string, target, reader string) bool {
 // package's directory for its Go source, and a string that is a name rather than
 // a path.
 var notReads = map[[2]string]string{
-	{"internal/app", "cmd/billet"}:               "ledger_test.go walks it for Go source",
-	{"internal/app", "internal/node"}:            "ledger_test.go walks it for Go source",
-	{"internal/app", "internal/nodeplane"}:       "ledger_test.go walks it for Go source",
-	{"internal/app", "internal/ops"}:             "ledger_test.go walks it for Go source",
-	{"internal/app", "internal/server"}:          "ledger_test.go walks it for Go source",
-	{"internal/nodeclient", "cmd/billet"}:        "record_drain_test.go reads its Go source",
-	{"internal/nodeclient", "internal/app"}:      "record_drain_test.go reads its Go source",
-	{"internal/nodeclient", "internal/ops/host"}: "record_drain_test.go reads its Go source",
-	{"cmd/billet", "internal/ops"}:               "cliSources globs it for each family's Go source",
-	{"internal/guestclone", "internal/api"}:      "\"../api\" is a repository name guestclone refuses, not a path",
+	{"internal/app", "cmd/billet"}:                  "ledger_test.go walks it for Go source",
+	{"internal/app", "internal/node"}:               "ledger_test.go walks it for Go source",
+	{"internal/app", "internal/nodeplane"}:          "ledger_test.go walks it for Go source",
+	{"internal/app", "internal/ops"}:                "ledger_test.go walks it for Go source",
+	{"internal/app", "internal/server"}:             "ledger_test.go walks it for Go source",
+	{"internal/nodeclient", "cmd/billet"}:           "record_drain_test.go reads its Go source",
+	{"internal/nodeclient", "internal/app"}:         "record_drain_test.go reads its Go source",
+	{"internal/nodeclient", "internal/ops/host"}:    "record_drain_test.go reads its Go source",
+	{"cmd/billet", "internal/ops"}:                  "cliSources globs it for each family's Go source",
+	{"internal/realsandbox", "internal/store/ceph"}: "rbdcalls_test.go parses its Go source for the lock images' constants, and imports it, so a change there selects it",
+	{"internal/guestclone", "internal/api"}:         "\"../api\" is a repository name guestclone refuses, not a path",
 }
 
 // copiedPaths is every path scripts/mknotices/copies.json names that its tests

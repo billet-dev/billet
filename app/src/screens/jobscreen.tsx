@@ -315,6 +315,24 @@ export function caseTime(ms: number): string {
   return ms >= 0 && ms < 1000 ? `${Math.round(ms)} ms` : durationWords(ms);
 }
 
+// stepRows is each step's start counted from the first step's, and how long until the next step
+// began, both by the guest's clock alone (its marks are Unix seconds there, never billet's). A
+// step whose next began before it, which a clock that moved back could record, says no time.
+export function stepRows(steps: { name: string; at_s: number }[]): { name: string; offset: string; took: string | null }[] {
+  const first = steps[0]?.at_s ?? 0;
+
+  return steps.map((s, i) => {
+    const next = steps[i + 1];
+    const span = next !== undefined ? next.at_s - s.at_s : null;
+
+    return {
+      name: s.name,
+      offset: s.at_s >= first ? `+${durationWords((s.at_s - first) * 1000)}` : "earlier",
+      took: span !== null && span >= 0 ? durationWords(span * 1000) : null,
+    };
+  });
+}
+
 const verdictWords: Record<string, string> = {
   complete: "complete",
   partial: "partial",
@@ -342,9 +360,10 @@ function GuestView({ guest, retiredAt }: { guest: JobRecord["guest"]; retiredAt:
       <Field label="Report">{verdictWords[guest.verdict] ?? guest.verdict}</Field>
       {recorded("Why", guest.why)}
       {recorded("Agent", guest.report?.agent_version)}
-      {steps.map((s, i) => (
-        <Field key={`${i}-${s.name}`} label={`Step at ${s.at_s}s`}>
-          {s.name}
+      {steps.length > 0 ? <Body muted>Each step from when the first began, by its VM's clock, and how long until the next began.</Body> : null}
+      {stepRows(steps).map((r, i) => (
+        <Field key={`${i}-${r.name}`} label={r.offset}>
+          {r.took !== null ? `${r.name} (${r.took})` : r.name}
         </Field>
       ))}
     </>
