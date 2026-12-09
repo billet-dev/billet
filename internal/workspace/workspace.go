@@ -730,11 +730,13 @@ type Golden struct {
 // which every golden of it was built from. An alias (`<name>@verified`, or a bare name)
 // moves as generations are published, so each golden of one was built from the generation
 // it named then, which only that golden's own record says.
+//
+// THE PROVIDER'S OWN RULE (firecracker's isAlias): whatever follows the first `@` names a
+// generation unless it is empty or `verified`.
 func (g *Golden) PinnedImage() bool {
 	_, generation, found := strings.Cut(g.Image, "@")
-	_, verified := config.FirecrackerVerifiedImage(g.Image)
 
-	return found && generation != "" && !verified
+	return found && generation != "" && generation != "verified"
 }
 
 // FingerprintKey is what hosts' fingerprints for the golden are recorded and read under: its

@@ -56,10 +56,17 @@ func newWorkspaceAllocator(t *testing.T, opts ...Option) (*Allocator, int64) {
 func publishedGolden(t *testing.T, a *Allocator, nodeEpoch int64) workspace.Golden {
 	t.Helper()
 
+	return publishedGoldenOf(t, a, nodeEpoch, wsImage)
+}
+
+// publishedGoldenOf is publishedGolden of image, its host's fingerprint recorded under its key.
+func publishedGoldenOf(t *testing.T, a *Allocator, nodeEpoch int64, image string) workspace.Golden {
+	t.Helper()
+
 	ctx := t.Context()
 
 	g, b, err := a.RequestGoldenBuild(ctx, GoldenBuildRequest{
-		Scope: "acme/test", RepositoryID: 7777, Image: wsImage, VCPU: 2, Memory: 4 * config.GiB, RequestedBy: "test",
+		Scope: "acme/test", RepositoryID: 7777, Image: image, VCPU: 2, Memory: 4 * config.GiB, RequestedBy: "test",
 	})
 	if err != nil {
 		t.Fatalf("RequestGoldenBuild: %v", err)
@@ -86,7 +93,7 @@ func publishedGolden(t *testing.T, a *Allocator, nodeEpoch int64) workspace.Gold
 		t.Fatalf("PublishGolden: %v", err)
 	}
 
-	if err := a.RecordNodeFingerprint(ctx, wsHost, nodeEpoch, wsImage, wsFingerprint); err != nil {
+	if err := a.RecordNodeFingerprint(ctx, wsHost, nodeEpoch, g.FingerprintKey(), wsFingerprint); err != nil {
 		t.Fatalf("RecordNodeFingerprint: %v", err)
 	}
 

@@ -374,6 +374,11 @@ UPDATE nodes
        forks_workspaces = @forks_workspaces, own_address = @own_address
  WHERE name = @name;
 
+-- name: DeleteNodeFingerprintsFor :exec
+-- Every host's fingerprint recorded under one key: a removed golden's own (#1781), which nothing
+-- reads again.
+DELETE FROM node_fingerprints WHERE image = @image;
+
 -- name: UpsertNodeFingerprint :exec
 INSERT INTO node_fingerprints (node, image, fingerprint, node_epoch, observed_at)
 VALUES (@node, @image, @fingerprint, @node_epoch, @observed_at)

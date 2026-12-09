@@ -187,19 +187,27 @@ func TestStatusNamesTheGoldensNoHostsFingerprintMatches(t *testing.T) {
 	}
 
 	got := unplaceableGoldenLines([]alloc.GoldenUnplaceable{
-		{Golden: workspace.Golden{ID: "aaaa", Image: "ubuntu-2404-x64@verified"}},
+		{Golden: workspace.Golden{ID: "aaaa", Image: "ubuntu-2404-x64@verified", Node: "fc-1"}},
 		{Golden: workspace.Golden{ID: "bbbb", Image: "ubuntu-2404-x64@g1"}, Other: 2},
+		{Golden: workspace.Golden{ID: "cccc", Image: "ubuntu-2404-x64@g1"}},
 	})
 	joined := strings.Join(got, "\n")
 
 	for _, want := range []string{
-		"goldens   2 published golden(s) no host's fingerprint matches, so none of their workspaces is placed",
-		"aaaa                     no host has said its fingerprint for it (its image ubuntu-2404-x64@verified)",
+		"goldens   3 published golden(s) no host's fingerprint matches, so none of their workspaces is placed",
+		"aaaa                     no host has said its fingerprint for it under its current registration (its " +
+			"image ubuntu-2404-x64@verified); only a host at wire",
+		"or later is asked, and until it is shared only its own host, fc-1",
 		"bbbb                     2 host(s) said another fingerprint",
 		"rebuild it",
 	} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("status said\n%s\nwithout %q", joined, want)
 		}
+	}
+
+	// A PINNED IMAGE'S IS ASKED OF EVERY HOST, so nothing of a wire or a holder is said of it.
+	if cccc := got[3]; strings.Contains(cccc, "wire") || strings.Contains(cccc, "own host") {
+		t.Errorf("a pinned golden's line says %q", cccc)
 	}
 }

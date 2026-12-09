@@ -1667,3 +1667,47 @@ func TestAnAliasGoldenIsFingerprintedForItsRecordedGeneration(t *testing.T) {
 		t.Error("a golden this host neither holds nor reads shared was fingerprinted")
 	}
 }
+
+// A HOST THAT DOES NOT HOLD A GOLDEN FINGERPRINTS IT FROM THE RECORD ITS STORE SHARES (#1781), the
+// path every host but its builder takes: for the generation that record names, held to the
+// evidence; one another deployment shared is refused.
+func TestAGoldenSharedHereIsFingerprintedFromItsSharedRecord(t *testing.T) {
+	t.Parallel()
+
+	from, to := newHarness(t), newHarness(t)
+	want := sharedFrom(t, from, to)
+
+	to.disk.mu.Lock()
+	to.disk.kernelAsked = nil
+	to.disk.mu.Unlock()
+
+	got, err := to.p.GoldenFingerprint(t.Context(), "gold-1", want)
+	if err != nil || got != want.Fingerprint {
+		t.Fatalf("GoldenFingerprint of a shared golden = %q (%v); want its record's %q", got, err, want.Fingerprint)
+	}
+
+	to.disk.mu.Lock()
+	asked := slices.Clone(to.disk.kernelAsked)
+	share := to.disk.shares[theBuilder]
+	to.disk.mu.Unlock()
+
+	var record compatibility
+	if err := json.Unmarshal(share.record, &record); err != nil {
+		t.Fatal(err)
+	}
+
+	if !slices.Equal(asked, []string{record.Image}) {
+		t.Errorf("the kernel was asked of %v; want the shared record's %s", asked, record.Image)
+	}
+
+	share.deployment = "another-deployment"
+
+	to.disk.mu.Lock()
+	to.disk.shares[theBuilder] = share
+	to.disk.mu.Unlock()
+
+	if _, err := to.p.GoldenFingerprint(t.Context(), "gold-1", want); err == nil ||
+		!errors.Is(err, errSnapshotNotExpected) {
+		t.Errorf("a golden shared by another deployment was fingerprinted: %v", err)
+	}
+}

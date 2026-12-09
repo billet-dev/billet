@@ -113,7 +113,9 @@ func TestAnAliasGoldenIsFingerprintedByItsOwnGeneration(t *testing.T) {
 	}
 
 	// UNSHARED, so only the host that holds it.
-	_ = c.fingerprints(ctx)
+	if err := c.fingerprints(ctx); err != nil {
+		t.Fatalf("the first pass: %v", err)
+	}
 
 	asked := wire.fingerprintsAsked()
 	if len(asked) != 1 || asked[0].node != netHost {
@@ -125,12 +127,18 @@ func TestAnAliasGoldenIsFingerprintedByItsOwnGeneration(t *testing.T) {
 		t.Errorf("the host was asked %+v; want the golden's snapshot and evidence beside its image", b)
 	}
 
-	// SHARED SINCE, so every host at the wire, never the one below it.
-	_ = c.fingerprints(ctx)
+	// SHARED SINCE, so every host at the wire, never the one below it, each by the golden.
+	if err := c.fingerprints(ctx); err != nil {
+		t.Fatalf("the second pass: %v", err)
+	}
 
 	var nodes []string
 	for _, a := range wire.fingerprintsAsked() {
 		nodes = append(nodes, a.node)
+
+		if a.body.Snapshot != g.Snapshot || a.body.Golden == nil || *a.body.Golden != *goldenEvidence(g) {
+			t.Errorf("%s was asked %+v; want the golden's snapshot and evidence", a.node, a.body)
+		}
 	}
 
 	if slices.Contains(nodes, old) || !slices.Contains(nodes, far) {
@@ -170,7 +178,9 @@ func TestAPinnedGoldenIsFingerprintedByItsImage(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_ = c.fingerprints(ctx)
+	if err := c.fingerprints(ctx); err != nil {
+		t.Fatalf("the pass: %v", err)
+	}
 
 	asked := wire.fingerprintsAsked()
 	if len(asked) != 1 || asked[0].body.Image != netImage || asked[0].body.Snapshot != "" || asked[0].body.Golden != nil {

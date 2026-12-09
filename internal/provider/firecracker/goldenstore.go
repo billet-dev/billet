@@ -301,18 +301,24 @@ func (p *Provider) goldenRecord(ctx context.Context, snapshot string, want provi
 func (p *Provider) publishedRecord(ctx context.Context, snapshot string, want provider.SnapshotEvidence) (
 	compatibility, error,
 ) {
-	held, err := p.openStore(ctx)
-	if err != nil {
+	if err := ctx.Err(); err != nil {
 		return compatibility{}, err
 	}
-	defer held.close()
 
-	dirFD, err := openOwnedDir(held.fd, snapshot)
+	// READ AS A RESTORE AND publishedAs READ IT, never under the publish lock: nothing is
+	// written, and a published golden's record is never changed in place.
+	store, err := openOwnedDir(unix.AT_FDCWD, p.snapshotsDir())
+	if err != nil {
+		return compatibility{}, fmt.Errorf("firecracker: the snapshot store: %w", err)
+	}
+	defer unix.Close(store)
+
+	dirFD, err := openOwnedDir(store, snapshot)
 	if err != nil {
 		return compatibility{}, fmt.Errorf("firecracker: the snapshot %s: %w", snapshot, err)
 	}
 
-	dir := os.NewFile(uintptr(dirFD), filepath.Join(held.path, snapshot))
+	dir := os.NewFile(uintptr(dirFD), filepath.Join(p.snapshotsDir(), snapshot))
 	defer dir.Close()
 
 	record, raw, err := readCompatibilityBytes(dir, filepath.Join(dir.Name(), compatibilityFile))

@@ -1735,12 +1735,15 @@ func (c *Controller) fingerprints(ctx context.Context) error {
 			}
 
 			ask := nodeapi.WorkspaceCommand{Image: g.Image}
+			fence := nodeplane.WorkspaceDispatch{Incarnation: target.Incarnation}
+
+			// AND OF THE PROCESS THAT TAKES IT, not only the registration read above.
 			if !pinned {
 				ask.Snapshot, ask.Golden = g.Snapshot, goldenEvidence(*g)
+				fence.MinWire = nodeapi.VersionGoldenFingerprint
 			}
 
-			res, _, err := c.Ask(ctx, n.Name, nodeapi.CommandNodeFingerprint, ask,
-				nodeplane.WorkspaceDispatch{Incarnation: target.Incarnation})
+			res, _, err := c.Ask(ctx, n.Name, nodeapi.CommandNodeFingerprint, ask, fence)
 			if err != nil || !res.OK {
 				errs = append(errs, fmt.Errorf("fingerprint %s for %s: %w", n.Name, g.Image, resultErr(res, err)))
 

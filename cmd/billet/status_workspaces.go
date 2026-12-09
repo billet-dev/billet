@@ -230,8 +230,18 @@ func unplaceableGoldenLines(goldens []alloc.GoldenUnplaceable) []string {
 		"their workspaces is placed", len(goldens))}
 
 	for _, g := range goldens {
-		why := fmt.Sprintf("no host has said its fingerprint for it (its image %s); a host at wire %d or later "+
-			"says one within a pass of the controller", g.Golden.Image, nodeapi.VersionGoldenFingerprint)
+		why := "no host has said its fingerprint for it under its current registration (its image " +
+			g.Golden.Image + ")"
+
+		// AN UNPINNED IMAGE'S IS ASKED ONLY OF A HOST THAT CAN READ THE GOLDEN'S RECORD, and of its
+		// own host until it is shared: said, so nothing is promised that no host will be asked.
+		if !g.Golden.PinnedImage() {
+			why += fmt.Sprintf("; only a host at wire %d or later is asked", nodeapi.VersionGoldenFingerprint)
+			if !g.Golden.Shared {
+				why += ", and until it is shared only its own host, " + g.Golden.Node
+			}
+		}
+
 		if g.Other > 0 {
 			why = fmt.Sprintf("%d host(s) said another fingerprint: it was built under a host build none of "+
 				"them has now; rebuild it", g.Other)

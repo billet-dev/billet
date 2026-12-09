@@ -532,7 +532,7 @@ func goldenFingerprintHosts(ctx context.Context, q state.ReadOps, golden workspa
 ) {
 	rows, err := q.ListNodeFingerprintsFor(ctx, golden.FingerprintKey())
 	if err != nil {
-		return nil, nil, fmt.Errorf("alloc: read the hosts' fingerprints for %s: %w", golden.Image, err)
+		return nil, nil, fmt.Errorf("alloc: read the hosts' fingerprints for %s: %w", golden.FingerprintKey(), err)
 	}
 
 	matching, other := make(map[string]bool, len(rows)), map[string]bool{}
@@ -1680,7 +1680,7 @@ func (a *Allocator) BeginResume(ctx context.Context, id string, epoch int64) (wo
 		// generation eligible rather than claimed and unloadable.
 		fingerprints, err := q.ListNodeFingerprintsFor(ctx, golden.FingerprintKey())
 		if err != nil {
-			return fmt.Errorf("alloc: read the hosts' fingerprints for %s: %w", golden.Image, err)
+			return fmt.Errorf("alloc: read the hosts' fingerprints for %s: %w", golden.FingerprintKey(), err)
 		}
 
 		matches := false

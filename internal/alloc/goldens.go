@@ -547,6 +547,19 @@ func (a *Allocator) FinishGoldenRemoval(ctx context.Context, id string) error {
 			}
 		}
 
+		golden, err := readGoldenTx(ctx, q, id)
+		if err != nil {
+			return err
+		}
+
+		// A GOLDEN OF AN UNPINNED IMAGE TAKES ITS HOSTS' FINGERPRINTS WITH IT (#1781): they are
+		// keyed by it alone. A pinned image's are every golden of that image's, and stay.
+		if golden.State == workspace.GoldenRemoving && !golden.PinnedImage() {
+			if err := q.DeleteNodeFingerprintsFor(ctx, golden.FingerprintKey()); err != nil {
+				return fmt.Errorf("alloc: remove golden %s's hosts' fingerprints: %w", id, err)
+			}
+		}
+
 		return setGoldenTx(ctx, q, a, id, workspace.GoldenRemoving, workspace.GoldenRemoved, "")
 	})
 }
